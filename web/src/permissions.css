@@ -40,3 +40,10 @@
 .permission-preview dd { margin: .2rem 0 .65rem; overflow-wrap: anywhere; }
 .permission-preview dd:last-child { margin-bottom: 0; }
 .permission-preview p { margin: .35rem 0 .15rem; }
+.permission-editor .condition-branch fieldset {
+  padding: .3rem .75rem .7rem; border-inline-start: 2px solid var(--line);
+}
+.condition-branch legend { font-size: .95rem; }
+.condition-branch button, .proxy-condition > .add-branch { justify-self: start; }
+.proxy-condition .condition-or, .branch-summary strong { color: var(--text-accent); margin: .35rem 0; font-weight: 600; }
+.branch-summary > div + div { margin-block-start: .4rem; }

@@ -517,6 +517,68 @@ async fn publisher_rejects_proxy_credentials_that_do_not_prove_the_current_admin
         201,
     )
     .await;
+    // Queue membership and job permissions are independent signed attributes.
+    let paths = json!({"anyOf":[
+        {"groups":["editors"], "permissions":["draft.write"]},
+        {"groups":["on-call"], "permissions":["release.approve"]}
+    ]});
+    let updated = expect(
+        &app,
+        M::PUT,
+        policy_path,
+        &browser_headers,
+        json!({"organizationId":"publisher", "subject":"browser-admin","revision":revision,
+            "action":"problem.edit","roles":null,"proxyCondition":paths}),
+        200,
+    )
+    .await;
+    revision = updated["revision"].clone();
+    let before = expect(&app, M::GET, PROBLEMS, &reader(), Value::Null, 200).await;
+    for (group, permission) in [("editors", "release.approve"), ("on-call", "draft.write")] {
+        let claims = json!({"groups":[group],"permissions":[permission]});
+        expect(
+            &app,
+            M::POST,
+            PROBLEMS,
+            &draft_agent(claims),
+            fixture("Crossed"),
+            403,
+        )
+        .await;
+    }
+    *role.lock().unwrap() = "viewer";
+    expect(&app, M::POST, PROBLEMS, &write(), fixture("Revoked"), 403).await;
+    *role.lock().unwrap() = "admin";
+    assert_eq!(
+        expect(&app, M::GET, PROBLEMS, &reader(), Value::Null, 200).await,
+        before
+    );
+    let on_call = || {
+        agent_with_claims(
+            "second-user",
+            Some("second-agent"),
+            json!({"groups":["on-call"],"permissions":["release.approve"]}),
+        )
+    };
+    let before = calls.load(Ordering::Relaxed);
+    let saved = expect(
+        &app,
+        M::POST,
+        PROBLEMS,
+        &on_call(),
+        fixture("On-call approval"),
+        201,
+    )
+    .await;
+    assert_eq!(calls.load(Ordering::Relaxed) - before, ordinary_read);
+    let doc = format!("{PROBLEMS}/{}", saved["id"].as_str().unwrap());
+    let update = json!({"revision":saved["revision"],"content":fixture("Edited")});
+    let edited = expect(&app, M::PUT, &doc, &write(), update.clone(), 200).await;
+    expect(&app, M::PUT, &doc, &on_call(), update, 409).await;
+    let after_conflict = expect(&app, M::GET, &doc, &reader(), Value::Null, 200).await;
+    assert_eq!(after_conflict["revision"], edited["revision"]);
+    assert_eq!(after_conflict["content"]["title"], "Edited");
+
     let path = format!("{PROBLEMS}/{}/publish", draft["id"].as_str().unwrap());
     expect(&app, M::POST, &path, &write(), json!({"revision":1}), 403).await;
     expect(&app, M::POST, PROOF_REPLAY, &reader(), Value::Null, 403).await;

@@ -14,7 +14,7 @@
 
 本站沿用现有的 `L4H_PUBLISHER_ORG_ID`。同时配置两个值时，它们必须指向同一组织。查看、编辑、发布或恢复题目，以及复核证明默认仅向管理员开放。通过后台可分别授权。
 
-若代理操作允许两个组且要求一项权限，将操作的 `proxyCondition` 设为 `{"groups":["reviewers","editors"],"permissions":["draft:read"]}`。签名主体须属于其中任一组，且拥有这项权限。网页和代理调用均须满足组织角色和资源访问要求，代理调用还须匹配签名声明。仅修改角色时省略 `proxyCondition` 即可保留条件，发送 `null` 可以移除条件。
+若代理操作允许两个组且要求一项权限，将操作的 `proxyCondition` 设为 `{"groups":["reviewers","editors"],"permissions":["draft:read"]}`。签名主体须属于其中任一组，且拥有这项权限。网页和代理调用均须满足组织角色和资源访问要求，代理调用还须匹配签名声明。放行两种路径时，可以发送 `{"anyOf":[{"groups":["editors"],"permissions":["draft.write"]},{"groups":["on-call"],"permissions":["release.approve"]}]}`。编辑组须拥有草稿写权限，值班组须拥有发布批准权限。组和权限必须在同一条路径内匹配。仅修改角色时省略 `proxyCondition` 即可保留条件，发送 `null` 可以移除条件。
 
 管理员展开声明选择器时，编辑器才请求 `GET /api/v1/admin/permissions/claim-options`。API 使用现有保密 OAuth 客户端和该管理员的浏览器授权，向 NyxID 公布的令牌内省端点读取该账号的角色、组和权限。编辑器还会列出本站策略对同一字段已保存的值。业务请求在应用内检查本次代理调用携带的已验签声明。[身份与 Agent Key](../docs/identity.zh.md)
 

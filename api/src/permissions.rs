@@ -99,6 +99,7 @@ impl Claim {
 enum ProxyCondition {
     Exact(#[schema(inline)] ExactClaim),
     Combined(ClaimAlternatives),
+    AnyOf(ClaimPaths),
 }
 
 #[derive(Clone, Deserialize, Serialize, PartialEq, ToSchema)]
@@ -136,6 +137,14 @@ struct ClaimAlternatives {
     permissions: Vec<String>,
 }
 
+/// Match all fields in at least one path.
+#[derive(Clone, Deserialize, Serialize, PartialEq, ToSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct ClaimPaths {
+    #[schema(min_items = 1)]
+    any_of: Vec<ClaimAlternatives>,
+}
+
 fn selected_values<'de, D: serde::Deserializer<'de>>(
     d: D,
 ) -> std::result::Result<Vec<String>, D::Error> {
@@ -148,30 +157,37 @@ fn selected_values<'de, D: serde::Deserializer<'de>>(
     Ok(values)
 }
 
-impl ProxyCondition {
+impl ClaimAlternatives {
     fn every_field(&self, accepts: impl Fn(Claim, &[String]) -> bool) -> bool {
-        match self {
-            Self::Exact(exact) => accepts(exact.claim, std::slice::from_ref(&exact.value)),
-            Self::Combined(fields) => {
-                let fields = [
-                    (Claim::Roles, &fields.roles),
-                    (Claim::Groups, &fields.groups),
-                    (Claim::Permissions, &fields.permissions),
-                ];
-                fields.iter().any(|(_, values)| !values.is_empty())
-                    && fields
-                        .into_iter()
-                        .all(|(claim, values)| values.is_empty() || accepts(claim, values))
-            }
-        }
+        let fields = [
+            (Claim::Roles, &self.roles),
+            (Claim::Groups, &self.groups),
+            (Claim::Permissions, &self.permissions),
+        ];
+        fields.iter().any(|(_, values)| !values.is_empty())
+            && fields
+                .into_iter()
+                .all(|(claim, values)| values.is_empty() || accepts(claim, values))
     }
 
     fn valid(&self) -> bool {
         self.every_field(|_, values| values.iter().all(|value| valid_value(value)))
     }
+}
+
+impl ProxyCondition {
+    fn valid(&self) -> bool {
+        match self {
+            Self::Exact(exact) => valid_value(&exact.value),
+            Self::Combined(fields) => fields.valid(),
+            Self::AnyOf(paths) => {
+                !paths.any_of.is_empty() && paths.any_of.iter().all(ClaimAlternatives::valid)
+            }
+        }
+    }
 
     fn matches(&self, signed: &Value) -> bool {
-        self.every_field(|claim, alternatives| {
+        let matches_field = |claim: Claim, alternatives: &[String]| {
             signed[claim.field()].as_array().is_some_and(|values| {
                 values.iter().all(Value::is_string)
                     && values.iter().any(|value| {
@@ -180,7 +196,15 @@ impl ProxyCondition {
                             .any(|required| value.as_str() == Some(required.as_str()))
                     })
             })
-        })
+        };
+        match self {
+            Self::Exact(exact) => matches_field(exact.claim, std::slice::from_ref(&exact.value)),
+            Self::Combined(fields) => fields.every_field(matches_field),
+            Self::AnyOf(paths) => paths
+                .any_of
+                .iter()
+                .any(|path| path.every_field(matches_field)),
+        }
     }
 }
 
@@ -421,7 +445,7 @@ pub(super) struct Edit {
     #[schema(required = true)]
     #[serde(deserialize_with = "Deserialize::deserialize")]
     roles: Option<Vec<String>>,
-    /// Omit to keep the condition or send null to clear it. Each selected field must contain one of its configured values.
+    /// Omit to keep a condition, or send null to clear it. Match one selected value per field in at least one complete path.
     #[serde(default, deserialize_with = "condition_change")]
     #[schema(value_type = Option<ProxyCondition>)]
     proxy_condition: Option<Option<ProxyCondition>>,

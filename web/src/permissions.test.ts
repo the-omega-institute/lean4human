@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { conditionFields, checkManagementAccess, requestClaimOptions, requestPermissions, siteClaimValues, validClaimValue } from './permissions.ts'
+import { conditionBranches, checkManagementAccess, requestClaimOptions, requestPermissions, siteClaimValues, validClaimValue } from './permissions.ts'
 
 const subject = 'user:管理'
 const signal = new AbortController().signal
@@ -79,7 +79,8 @@ test('reports stale revisions, session changes and authorization failures for re
 
 test('editing round-trips compound and legacy conditions, preserves untouched conditions and can clear all conditions', async () => {
   for (const condition of [undefined, null, { claim: 'groups' as const, value: 'publication' },
-    { groups: ['review', 'publish'], permissions: ['draft:publish'] }]) {
+    { groups: ['review', 'publish'], permissions: ['draft:publish'] },
+    { anyOf: [{ groups: ['editors'], permissions: ['draft.write'] }, { groups: ['on-call'], permissions: ['release.approve'] }] }]) {
     const change = { organizationId: 'org-a', revision: 2, action: 'review', roles: null,
       ...(condition !== undefined && { proxyCondition: condition }) }
     const data = { ...policy, actions: [{ ...policy.actions[0], supportsProxyCondition: true, proxyCondition: condition ?? null }] }
@@ -97,7 +98,9 @@ test('invalid identity conditions cannot be displayed as an unrestricted operati
   for (const props of [
     { supportsProxyCondition: false, proxyCondition: { claim: 'groups', value: 'review' } },
     { supportsProxyCondition: true },
-    ...[{}, [], { groups: [] }, { groups: 'review' }, { groups: ['review', 7] },
+    ...[{}, [], { anyOf: [] }, { anyOf: [null] }, { anyOf: [{}] }, { anyOf: [{ groups: [] }] },
+      { anyOf: [{ claim: 'groups', value: 'review' }] }, { anyOf: [{ anyOf: [{ groups: ['x'] }] }] },
+      { anyOf: [{ groups: ['x'] }], permissions: ['p'] }, { groups: [] }, { groups: 'review' }, { groups: ['review', 7] },
       { groups: ['review'], other: ['x'] }, { groups: ['review'], claim: 'groups', value: 'review' },
     ].map(proxyCondition => ({ supportsProxyCondition: true, proxyCondition })),
     { supportsProxyCondition: true, proxyCondition: { claim: 'sub', value: 'review' } },
@@ -132,11 +135,12 @@ test('saved choices share only the selected field and keep values no longer visi
     ({ ...policy.actions[0], proxyCondition: { claim: 'groups' as const, value } }))
   const rows = [...groups,
     { ...policy.actions[0], proxyCondition: { roles: ['review'], groups: ['old', 'new'] } },
+    { ...policy.actions[0], proxyCondition: { anyOf: [{ groups: ['on-call'] }, { roles: ['other'], groups: ['night'] }] } },
   ]
-  assert.deepEqual(conditionFields(groups[0].proxyCondition), { groups: ['local'] })
-  assert.deepEqual(conditionFields(null), {})
-  assert.deepEqual(siteClaimValues(rows, 'groups', ['shared']), ['local', 'new', 'old'])
-  assert.deepEqual(siteClaimValues(rows, 'groups', []), ['local', 'new', 'old', 'shared'])
+  assert.deepEqual(conditionBranches(groups[0].proxyCondition), [{ groups: ['local'] }])
+  assert.deepEqual(conditionBranches(null), [])
+  assert.deepEqual(siteClaimValues(rows, 'groups', ['shared']), ['local', 'new', 'night', 'old', 'on-call'])
+  assert.deepEqual(siteClaimValues(rows, 'groups', []), ['local', 'new', 'night', 'old', 'on-call', 'shared'])
 })
 
 test('an administrator can use an exact identifier outside the available and saved choices', async () => {

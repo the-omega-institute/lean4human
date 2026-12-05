@@ -165,6 +165,18 @@ async fn nyxid_discovery_describes_proxy_calls() {
     assert!(conditions
         .iter()
         .any(|schema| schema["$ref"] == "#/components/schemas/ClaimAlternatives"));
+    assert!(conditions
+        .iter()
+        .any(|schema| schema["$ref"] == "#/components/schemas/ClaimPaths"));
+    let paths_schema = &full["components"]["schemas"]["ClaimPaths"];
+    assert_eq!(paths_schema["additionalProperties"], false);
+    assert_eq!(paths_schema["required"], json!(["anyOf"]));
+    let branches = &paths_schema["properties"]["anyOf"];
+    assert_eq!(branches["minItems"], 1);
+    assert_eq!(
+        branches["items"]["$ref"],
+        "#/components/schemas/ClaimAlternatives"
+    );
     let alternatives = &full["components"]["schemas"]["ClaimAlternatives"];
     assert_eq!(alternatives["minProperties"], 1, "{alternatives}");
     assert!(alternatives.get("maxProperties").is_none());
@@ -950,6 +962,32 @@ async fn proxy_contract(redis_url: Option<String>) {
     assert_eq!(identity_calls.load(Ordering::SeqCst), option_requests);
     assert_eq!(send(administrator.clone()).await, 201);
 
+    let paths = json!({"anyOf":[
+        {"groups":["editors"],"permissions":["draft.write"]},
+        {"groups":["on-call"],"permissions":["release.approve"]}
+    ]});
+    edit["proxyCondition"] = paths.clone();
+    let updated = expect(&a, M::PUT, path, &administrator, edit.clone(), 200).await;
+    edit["revision"] = updated["revision"].clone();
+    let reopened = expect(&a, M::GET, path, &administrator, Value::Null, 200).await;
+    assert_eq!(reopened["actions"][1]["proxyCondition"], paths);
+    let initial = count_posts().await.unwrap();
+    for (group, permission, token, status) in [
+        ("editors", "draft.write", "member-token", 201),
+        ("on-call", "release.approve", "bob-member", 201),
+        ("editors", "release.approve", "member-token", 403),
+        ("on-call", "draft.write", "bob-member", 403),
+        ("editors", "draft.write", "viewer-token", 403),
+    ] {
+        let before = calls.load(Ordering::SeqCst);
+        let fields = json!({"groups":[group],"permissions":[permission]});
+        assert_eq!(send(signed_fields(fields, token)).await, status);
+        assert_eq!(calls.load(Ordering::SeqCst) - before, baseline);
+    }
+    assert_eq!(count_posts().await.unwrap(), initial + 2);
+    assert_eq!(identity_calls.load(Ordering::SeqCst), option_requests);
+    assert_eq!(send(administrator.clone()).await, 201);
+
     let mut role_only = edit.clone();
     role_only.as_object_mut().unwrap().remove("proxyCondition");
     let kept = expect(&a, M::PUT, path, &administrator, role_only, 200).await;
@@ -966,6 +1004,18 @@ async fn proxy_contract(redis_url: Option<String>) {
     }
     for (condition, status) in [
         (json!({}), 400),
+        (json!({"anyOf":[]}), 400),
+        (json!({"anyOf":[{"groups":["editors"]},{}]}), 400),
+        (
+            json!({"anyOf":[{"groups":["editors"]},{"permissions":[" "]}]}),
+            400,
+        ),
+        (json!({"anyOf":[{"groups":[]}]}), 422),
+        (json!({"anyOf":[{"anyOf":[{"groups":["editors"]}]}]}), 422),
+        (
+            json!({"anyOf":[{"groups":["editors"]}],"permissions":["draft.write"]}),
+            422,
+        ),
         (json!({"groups":[]}), 422),
         (json!({"groups":["reviewers"],"roles":null}), 422),
         (json!({"groups":["reviewers"],"permissions":[" "]}), 400),

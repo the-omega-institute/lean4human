@@ -1,12 +1,13 @@
 export const claimFields = ['roles', 'groups', 'permissions'] as const
 export type ClaimField = typeof claimFields[number]
 export type FieldConditions = Partial<Record<ClaimField, string[]>>
-export type ProxyCondition = FieldConditions | { claim: ClaimField; value: string }
+export type ProxyCondition = FieldConditions | { claim: ClaimField; value: string } | { anyOf: FieldConditions[] }
 
-export function conditionFields(condition?: ProxyCondition | null): FieldConditions {
-  if (!condition) return {}
-  if ('claim' in condition) return { [condition.claim]: [condition.value] }
-  return condition
+export function conditionBranches(condition?: ProxyCondition | null): FieldConditions[] {
+  if (!condition) return []
+  if ('claim' in condition) return [{ [condition.claim]: [condition.value] }]
+  if ('anyOf' in condition) return condition.anyOf
+  return [condition]
 }
 
 export function validClaimValue(value: unknown): value is string {
@@ -37,6 +38,14 @@ export type PermissionChange = { organizationId: string; revision: number; actio
 const roleList = (value: unknown): value is string[] =>
   Array.isArray(value) && value.every(role => typeof role === 'string' && role.length > 0)
 
+function validFields(fields: unknown): boolean {
+  if (!fields || typeof fields !== 'object' || Array.isArray(fields)) return false
+  const entries = Object.entries(fields)
+  return entries.length > 0 && entries.every(([field, values]) =>
+    claimFields.some(key => key === field) && Array.isArray(values) && values.length > 0 &&
+    values.every(validClaimValue))
+}
+
 function validProxyPolicy(action: PermissionAction): boolean {
   if (action.supportsProxyCondition === undefined) return action.proxyCondition === undefined
   if (typeof action.supportsProxyCondition !== 'boolean') return false
@@ -47,9 +56,11 @@ function validProxyPolicy(action: PermissionAction): boolean {
   if ('claim' in condition) {
     return entries.length === 2 && claimFields.includes(condition.claim) && validClaimValue(condition.value)
   }
-  return entries.length > 0 && entries.every(([field, values]) =>
-    claimFields.some(key => key === field) && Array.isArray(values) && values.length > 0 &&
-    values.every(validClaimValue))
+  if ('anyOf' in condition) {
+    return entries.length === 1 && Array.isArray(condition.anyOf) &&
+      condition.anyOf.length > 0 && condition.anyOf.every(validFields)
+  }
+  return validFields(condition)
 }
 
 export async function requestPermissions(
@@ -120,8 +131,10 @@ export async function requestClaimOptions(
 export function siteClaimValues(actions: PermissionAction[], field: ClaimField, nyxid: string[]) {
   const saved = new Set<string>()
   for (const { proxyCondition } of actions) {
-    for (const value of conditionFields(proxyCondition)[field] ?? []) {
-      if (!nyxid.includes(value)) saved.add(value)
+    for (const branch of conditionBranches(proxyCondition)) {
+      for (const value of branch[field] ?? []) {
+        if (!nyxid.includes(value)) saved.add(value)
+      }
     }
   }
   return [...saved].sort()
