@@ -102,7 +102,7 @@ An organization deployment sets `NYXID_ORG_ID` to the organization that manages 
 
 Discuss uses `GET /api/v1/orgs` to show a signed-in user's organization spaces. An organization thread stores the owner's organization ID. Reading an internal thread checks membership in its owning organization. Managing the site's action policy checks the user's admin role in the deployment organization through `GET /api/v1/orgs/{id}/authorization`.
 
-A service account has an owner. Adding an individual account to an action checks its NyxID management record against the deployment organization. To admit newly created accounts automatically, the site also needs a trusted way to resolve the owner of the calling service account. The action scope alone identifies the operation.
+A service account has an owner. Adding an individual account to an action checks its NyxID management record against the deployment organization. In organization mode the site checks the exact action scope and the verified service account subject. It reads the optional `organization_id` from that subject’s UserInfo response on the trusted provider origin and requires it to equal `NYXID_ORG_ID`. A missing or different organization ID denies the action. For example, an account in another organization can obtain the same scope and still receives HTTP 403.
 
 ### Organization Key or Service Account?
 

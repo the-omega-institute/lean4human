@@ -73,7 +73,7 @@
   "serviceAccountRange": "Service account access",
   "selectedScopedAccounts": "Only selected accounts in this organization with the required scope",
   "allScopedAccounts": "All accounts in this organization with the required scope",
-  "organizationModeHelp": "New service accounts in this organization qualify when they have this scope. Switching back restores the saved selection.",
+  "organizationModeHelp": "New accounts qualify when their token has this scope and NyxID confirms the organization in UserInfo. If NyxID omits the organization, the request is denied. Switching back restores the saved selection.",
   "verifiedAccounts": "Service accounts eligible for this action",
   "verifiedAccountHelp": "Register the account ID and save to verify its organization and active status. A current organization administrator can then grant or revoke access through the organization’s NyxID proxy connection. The active grants appear under “Service accounts allowed for this action”.",
   "registerAccount": "Register account",

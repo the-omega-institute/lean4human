@@ -705,6 +705,7 @@ async fn service_account_actor(a: &App, token: &str, required_scope: &str) -> Re
         name: None,
     };
     let profile = verify_userinfo(a, &user, token).await?;
+    // Use ownership only from the configured NyxID origin bound to this issuer.
     let service_account_organization = if a.org_base.origin() == provider.token_endpoint.origin() {
         profile["organization_id"]
             .as_str()

@@ -106,7 +106,7 @@ Deployment runner  -> update service images               -> chrono-cd service g
 
 Discuss 通过 `GET /api/v1/orgs` 列出登录用户的组织空间。组织话题记录所属组织 ID。读取内部话题时核对用户在话题所属组织的成员资格。管理本站动作权限时，则通过 `GET /api/v1/orgs/{id}/authorization` 核对用户在部署组织是否为 admin。
 
-服务账号有自己的所有者。给指定账号授权时，本站查询该账号的 NyxID 管理记录，核对所有者是否为部署组织。要自动接纳以后新建的服务账号，还需要从可信来源查询调用账号的所有者。动作 scope 只标识操作。
+服务账号有自己的所有者。给指定账号授权时，本站查询该账号的 NyxID 管理记录，核对所有者是否为部署组织。在全部账号模式下，本站核对令牌的精确动作 scope 和已验证的服务账号主体，再从受信身份服务的 UserInfo 响应中读取该主体的可选字段 `organization_id`，与 `NYXID_ORG_ID` 比较。字段缺失或组织不同都会拒绝操作。例如，外组织账号即使取得同名 scope，仍会收到 HTTP 403。
 
 ### 组织普通 Key 与服务账号
 

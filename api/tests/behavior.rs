@@ -2998,8 +2998,26 @@ async fn organization_service_accounts_are_granted_per_registered_action() {
     .await;
     let unlisted_thread = expect(&app, M::POST, thread_path, &unlisted, create(ORG), 201).await;
     assert_eq!(unlisted_thread["thread"]["author"]["subject"], UNLISTED);
+    // The provider did not authorize the second UserInfo origin.
+    let other_origin = MockServer::start(Router::new().route(
+        "/oauth/userinfo",
+        get(|| async { Json(json!({"sub":UNLISTED,"organization_id":ORG})) }),
+    ))
+    .await;
+    Arc::get_mut(&mut app).unwrap().org_base = other_origin.url.clone();
+    expect(&app, M::POST, thread_path, &unlisted, create(ORG), 403).await;
+    Arc::get_mut(&mut app).unwrap().org_base = upstream.url.clone();
     expect(&app, M::PUT, PATH, &admin, mode(7, "selected"), 409).await;
-    let selected = expect(&app, M::PUT, PATH, &admin, mode(8, "selected"), 200).await;
+    let mut restrict_claims = mode(8, "organization");
+    restrict_claims["proxyCondition"] = json!({"permissions":["workflow.approved"]});
+    expect(&app, M::PUT, PATH, &admin, restrict_claims, 200).await;
+    expect(&app, M::POST, thread_path, &unlisted, create(ORG), 403).await;
+    profile.lock().unwrap()["permissions"] = json!(["workflow.approved"]);
+    expect(&app, M::POST, thread_path, &unlisted, create(ORG), 201).await;
+
+    let mut selected_edit = mode(9, "selected");
+    selected_edit["proxyCondition"] = Value::Null;
+    let selected = expect(&app, M::PUT, PATH, &admin, selected_edit, 200).await;
     assert_eq!(selected["actions"][2]["serviceAccountMode"], "selected");
     assert_eq!(
         selected["actions"][2]["serviceAccountSubjects"],

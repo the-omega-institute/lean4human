@@ -73,7 +73,7 @@
   "serviceAccountRange": "服务账号授权范围",
   "selectedScopedAccounts": "本组织持有所需 scope 的指定账号",
   "allScopedAccounts": "本组织持有所需 scope 的全部账号",
-  "organizationModeHelp": "本组织今后新建的服务账号取得此 scope 后也适用。切回「指定账号」时恢复已保存的名单。",
+  "organizationModeHelp": "新账号的令牌须持有此 scope，且 NyxID 须在 UserInfo 中确认其归属。缺少组织信息时请求会被拒绝。切回「指定账号」可恢复原名单。",
   "verifiedAccounts": "可授予此动作的服务账号",
   "verifiedAccountHelp": "登记账号 ID 并保存，本站会核对所属组织和启用状态。当前组织管理员随后可通过组织的 NyxID 代理连接授予或撤回权限。在「已获此动作授权的服务账号」可查看当前授权。",
   "registerAccount": "登记账号",
