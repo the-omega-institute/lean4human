@@ -210,6 +210,15 @@ pub(crate) async fn mock_github(
                 )
                     .into_response();
             }
+            if input
+                == json!({"repository_ids":[id],"permissions":{"contents":"write","pull_requests":"write"}})
+            {
+                return (
+                    StatusCode::CREATED,
+                    Json(json!({"token":"mock-source-review-token"})),
+                )
+                    .into_response();
+            }
             if input["permissions"]["contents"] == "write" {
                 assert_eq!(
                     input,
@@ -409,10 +418,12 @@ pub(crate) async fn mock_github(
         ("GET", p) if p == format!("/repos/lean4human/{name}/rules/branches/main") => {
             assert_eq!(auth, "Bearer mock-rules-token");
             assert_eq!(request_query.as_deref(), Some("per_page=100"));
-            let mut rules = mock.proof_ruleset.as_ref().unwrap()["rules"]
-                .as_array()
-                .unwrap()
-                .clone();
+            let mut rules = mock
+                .proof_ruleset
+                .as_ref()
+                .and_then(|rule| rule["rules"].as_array())
+                .cloned()
+                .unwrap_or_default();
             for rule in &mut rules {
                 rule["ruleset_id"] = json!(24);
             }

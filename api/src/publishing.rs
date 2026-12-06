@@ -27,6 +27,10 @@ pub fn routes() -> Router<App> {
         .route("/api/v1/admin/problems/{id}/publish", post(publish))
         .route("/api/v1/admin/problems/{id}/recover", post(recover))
         .route(
+            "/api/v1/admin/problems/{id}/review",
+            get(review_context).post(review_problem),
+        )
+        .route(
             "/api/v1/admin/problems/{id}/metadata",
             axum::routing::patch(edit_metadata),
         )
@@ -195,6 +199,28 @@ pub(crate) struct TargetRegistration {
     pub authors: Vec<String>,
     pub prior_credit: String,
     pub value: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct SourceReview {
+    pub reviewer_subject: String,
+    pub submission_digest: String,
+    pub reviewer: String,
+    pub source_revision: String,
+    pub target_digest: String,
+    pub proposal: Value,
+    pub audit: Value,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ReviewSubmission {
+    revision: i64,
+    source_revision: String,
+    target_digest: String,
+    proposal: Value,
+    audit: Value,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -1458,6 +1484,146 @@ async fn publish(
     } else {
         Err(REVISION_CONFLICT.into())
     }
+}
+
+fn review_operation(subject: &str, id: ObjectId, source_revision: &str) -> String {
+    let digest = auth::sha256(
+        &json!([
+            "lean4human.source-review.v1",
+            id.to_hex(),
+            source_revision,
+            subject
+        ])
+        .to_string(),
+    );
+    format!("site-review-{digest}")
+}
+
+async fn review_context(
+    State(a): State<App>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<Value>> {
+    let actor = auth::publisher(&a, &headers, Method::GET, &permissions::REVIEW_PROBLEMS).await?;
+    let id = parse_id(&id)?;
+    let row = load(&a, id).await?;
+    let repository = row.get_document("repository").map_err(|_| NOT_PUBLISHED)?;
+    let source_revision = repository
+        .get_str("publicationCommitSha")
+        .map_err(|_| NOT_PUBLISHED)?;
+    let frozen: Frozen = bson::deserialize_from_document(
+        row.get_document("frozen")
+            .map_err(|_| NOT_PUBLISHED)?
+            .clone(),
+    )
+    .map_err(|_| BAD_DATA)?;
+    if frozen.target_registration.is_none() {
+        return Err(NOT_PUBLISHED);
+    }
+    Ok(Json(json!({
+        "revision": row.get_i64("revision").map_err(|_| BAD_DATA)?,
+        "sourceRevision": source_revision,
+        "targetDigest": mathesis_verifier::digest(&provisioning::lean_file(&frozen)),
+        "reviewerOperation": review_operation(&actor.subject, id, source_revision),
+        "repositoryUrl": repository.get_str("url").map_err(|_| BAD_DATA)?,
+        "state": if row.get_str("stage").ok() == Some("ready") { "ready" } else if row.contains_key("sourceReview") { "submitted" } else { "awaiting_review" },
+    })))
+}
+
+async fn review_problem(
+    State(a): State<App>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    body: Body<ReviewSubmission>,
+) -> axum::response::Result<Response> {
+    let reviewer =
+        auth::publisher(&a, &headers, Method::POST, &permissions::REVIEW_PROBLEMS).await?;
+    let id = parse_id(&id)?;
+    let input = input(body)?;
+    let mut filter = revision_filter(id, input.revision)?;
+    let row = load(&a, id).await?;
+    let mut review = SourceReview {
+        reviewer: review_operation(&reviewer.subject, id, &input.source_revision),
+        reviewer_subject: reviewer.subject,
+        submission_digest: auth::sha256(
+            &json!([
+                input.source_revision,
+                input.target_digest,
+                input.proposal,
+                input.audit
+            ])
+            .to_string(),
+        ),
+        source_revision: input.source_revision,
+        target_digest: input.target_digest,
+        proposal: input.proposal,
+        audit: input.audit,
+    };
+    if row.contains_key("sourceReview") {
+        return resume_same_review(&a, id, row, &review).await;
+    }
+    let frozen: Frozen = bson::deserialize_from_document(
+        row.get_document("frozen")
+            .map_err(|_| NOT_PUBLISHED)?
+            .clone(),
+    )
+    .map_err(|_| BAD_DATA)?;
+    if row.get_i64("revision").ok() != Some(input.revision)
+        || row
+            .get_document("repository")
+            .ok()
+            .and_then(|repo| repo.get_str("publicationCommitSha").ok())
+            != Some(&review.source_revision)
+        || mathesis_verifier::digest(&provisioning::lean_file(&frozen)) != review.target_digest
+    {
+        return Err(ApiError(StatusCode::CONFLICT, "stale_source_review").into());
+    }
+    a.problem_provisioner
+        .validate_review(id, &mut review)
+        .await?;
+    filter.extend(doc! {
+        "sourceReview": {"$exists": false}, "provisioning.step":"awaiting_target",
+        "repository.publicationCommitSha": &review.source_revision,
+    });
+    let saved = a
+        .store
+        .problems()
+        .await?
+        .find_one_and_update(
+            filter,
+            doc! {
+                "$set":{"sourceReview": document(&review)?}, "$inc":{"revision":1_i64}
+            },
+        )
+        .return_document(ReturnDocument::After)
+        .await
+        .map_err(ApiError::from)?;
+    match saved {
+        Some(row) => Ok(provision(&a, id, row).await?),
+        None => resume_same_review(&a, id, load(&a, id).await?, &review).await,
+    }
+}
+
+async fn resume_same_review(
+    a: &App,
+    id: ObjectId,
+    row: Document,
+    review: &SourceReview,
+) -> axum::response::Result<Response> {
+    let saved = row
+        .get_document("sourceReview")
+        .ok()
+        .and_then(|doc| bson::deserialize_from_document::<SourceReview>(doc.clone()).ok());
+    if !saved.as_ref().is_some_and(|saved| {
+        saved.reviewer_subject == review.reviewer_subject
+            && saved.submission_digest == review.submission_digest
+    }) {
+        return Err(ApiError(StatusCode::CONFLICT, "source_review_conflict").into());
+    }
+    if row.get_str("stage").ok() == Some("ready") {
+        return Ok(view(row)?.into_response());
+    }
+    Ok(provision(a, id, row).await?)
 }
 
 async fn recover(State(a): State<App>, h: HeaderMap, Path(id): Path<String>) -> Result<Response> {

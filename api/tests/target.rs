@@ -4,6 +4,9 @@ use std::collections::BTreeMap;
 
 pub(crate) const BOUND: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
 const ADVANCED: &str = "abababababababababababababababababababab";
+const REVIEW_PACKET: &str = "3131313131313131313131313131313131313131";
+const REVIEW_CANDIDATE: &str = "3232323232323232323232323232323232323232";
+const REVIEW_ADVANCED: &str = "4949494949494949494949494949494949494949";
 const BACKFILLED: &str = "4444444444444444444444444444444444444444";
 const BOUND_TREE: &str = "5555555555555555555555555555555555555555";
 const BACKFILLED_TREE: &str = "6666666666666666666666666666666666666666";
@@ -67,6 +70,15 @@ pub(crate) struct TargetMock {
     filemap_removed: bool,
     obstructed_source: bool,
     rebound: BTreeMap<String, Vec<u8>>,
+    review_branch: String,
+    review_main_advanced: bool,
+    lose_review_ref: bool,
+    lose_merge: bool,
+    changed_review_actor: bool,
+    review_head: String,
+    review_pull: bool,
+    pub(crate) review_check_complete: bool,
+    review_files: BTreeMap<String, Vec<u8>>,
     admitted: BTreeMap<String, Vec<u8>>,
 }
 
@@ -82,6 +94,8 @@ impl TargetMock {
     pub(super) fn head(&self) -> &'static str {
         if !self.admitted.is_empty() || self.overwrite_branch {
             ADMITTED
+        } else if self.review_main_advanced {
+            REVIEW_ADVANCED
         } else if self.backfilled {
             BACKFILLED
         } else if self.advanced {
@@ -209,6 +223,20 @@ impl TargetMock {
         [admission, elaboration]
     }
 
+    fn review_pull_response(&self, path: &str, id: u64, repo: &str) -> Response {
+        let bot = json!({"login":"publisher[bot]","id":if self.changed_review_actor {86} else {85},"type":"Bot"});
+        let merged = self.head() == ADMITTED;
+        if path == "pulls/3" {
+            Json(json!({"number":3,"merged":merged,"state":if merged{"closed"}else{"open"},
+            "changed_files":self.review_files.len(),"merge_commit_sha":if merged{Some(ADMITTED)}else{None},
+            "user":bot,"merged_by":if merged{bot.clone()}else{Value::Null},
+            "head":{"sha":self.review_head,"ref":self.review_branch,"repo":{"id":id,"full_name":repo}},
+            "base":{"ref":"main","repo":{"id":id,"full_name":repo},"sha":if self.review_main_advanced { REVIEW_ADVANCED } else { BACKFILLED }}})).into_response()
+        } else {
+            Json(self.review_files.keys().map(|path|json!({"filename":path,"status":if path==REGISTRY || path==FILEMAP {"modified"}else{"added"}})).collect::<Vec<_>>()).into_response()
+        }
+    }
+
     pub(super) fn respond(
         &mut self,
         method: &str,
@@ -219,6 +247,63 @@ impl TargetMock {
     ) -> Response {
         let MockRepository { name, id } = &self.repository;
         let repo = format!("lean4human/{name}");
+        let review_path = path.strip_prefix(&format!("/repos/{repo}/")).unwrap_or("");
+        if auth == "Bearer mock-source-review-token" {
+            return match (method, review_path) {
+                ("GET", p) if p.starts_with("git/ref/heads/") => {
+                    if self.review_branch.is_empty() {
+                        StatusCode::NOT_FOUND.into_response()
+                    } else {
+                        assert_eq!(p, format!("git/ref/heads/{}", self.review_branch));
+                        Json(json!({"ref":format!("refs/heads/{}",self.review_branch),"object":{"type":"commit","sha":self.review_head}})).into_response()
+                    }
+                }
+                ("POST", "git/refs") => {
+                    let data: Value = serde_json::from_slice(body).unwrap();
+                    assert!(self.review_branch.is_empty());
+                    assert_eq!(data["sha"], self.head());
+                    self.review_branch = data["ref"]
+                        .as_str()
+                        .unwrap()
+                        .strip_prefix("refs/heads/")
+                        .unwrap()
+                        .into();
+                    self.review_head = self.head().into();
+                    if self.lose_review_ref {
+                        return StatusCode::BAD_GATEWAY.into_response();
+                    }
+                    (StatusCode::CREATED, Json(data)).into_response()
+                }
+                ("GET", "pulls") => Json(if self.review_pull {
+                    json!([{"number":3}])
+                } else {
+                    json!([])
+                })
+                .into_response(),
+                ("POST", "pulls") => {
+                    assert!(!self.review_pull);
+                    assert_eq!(self.review_head, REVIEW_PACKET);
+                    self.review_pull = true;
+                    (StatusCode::CREATED, Json(json!({"number":3}))).into_response()
+                }
+                ("PUT", "pulls/3/merge") => {
+                    let data: Value = serde_json::from_slice(body).unwrap();
+                    assert_eq!(data["sha"], REVIEW_CANDIDATE);
+                    assert!(self.review_check_complete);
+                    self.admitted = self.review_files.clone();
+                    self.admitted
+                        .insert(TARGET.into(), self.rebound[TARGET].clone());
+                    if self.lose_merge {
+                        return StatusCode::BAD_GATEWAY.into_response();
+                    }
+                    Json(json!({"merged":true,"sha":ADMITTED})).into_response()
+                }
+                ("GET", "pulls/3" | "pulls/3/files") => {
+                    self.review_pull_response(review_path, *id, &repo)
+                }
+                _ => panic!("unexpected review request {method} {path}"),
+            };
+        }
         if method == "POST" && path == "/graphql" {
             assert_eq!(auth, "Bearer mock-target-contents-token");
             let request: Value = serde_json::from_slice(body).unwrap();
@@ -227,6 +312,30 @@ impl TargetMock {
                 .unwrap()
                 .contains("createCommitOnBranch"));
             let input = &request["variables"]["input"];
+            if !self.review_branch.is_empty() && input["branch"]["branchName"] == self.review_branch
+            {
+                assert_eq!(input["expectedHeadOid"], self.review_head);
+                for change in input["fileChanges"]["additions"].as_array().unwrap() {
+                    let path = change["path"].as_str().unwrap();
+                    assert!(matches!(path, PROPOSAL | AUDIT | REGISTRY | FILEMAP));
+                    self.review_files.insert(
+                        path.into(),
+                        STANDARD
+                            .decode(change["contents"].as_str().unwrap())
+                            .unwrap(),
+                    );
+                }
+                self.review_head = if self.review_files.contains_key(REGISTRY) {
+                    REVIEW_CANDIDATE
+                } else {
+                    REVIEW_PACKET
+                }
+                .into();
+                return Json(
+                    json!({"data":{"createCommitOnBranch":{"commit":{"oid":self.review_head}}}}),
+                )
+                .into_response();
+            }
             assert_eq!(
                 input["branch"],
                 json!({"repositoryNameWithOwner":repo,"branchName":"main"})
@@ -313,10 +422,38 @@ impl TargetMock {
         }
         assert_eq!(method, "GET");
         let path = path.strip_prefix(&format!("/repos/{repo}/")).unwrap();
+        if !self.review_branch.is_empty() {
+            if matches!(path, "pulls/3" | "pulls/3/files") {
+                return self.review_pull_response(path, *id, &repo);
+            }
+            if path == format!("commits/{BACKFILLED}") {
+                return Json(json!({"sha":BACKFILLED, "commit":{"tree":{"sha":BACKFILLED_TREE}}}))
+                    .into_response();
+            }
+            if path == format!("commits/{BOUND}") {
+                return Json(json!({"sha":BOUND,"author":{"type":"Bot","id":85},"commit":{"verification":{"verified":true}}})).into_response();
+            }
+            if path == "actions/workflows/paper-proof.yml/runs" {
+                let params: BTreeMap<_, _> =
+                    url::form_urlencoded::parse(query.unwrap().as_bytes()).collect();
+                assert_eq!(params["head_sha"], REVIEW_CANDIDATE);
+                assert_eq!(params["branch"], self.review_branch);
+                assert_eq!(params["event"], "pull_request_target");
+                let runs = if self.review_check_complete {
+                    json!([{"id":503,"run_attempt":1,"repository":{"id":id},"head_repository":{"id":id},"path":WORKFLOW,"head_sha":REVIEW_CANDIDATE,"head_branch":self.review_branch,"event":"pull_request_target","status":"completed","conclusion":"success"}])
+                } else {
+                    json!([])
+                };
+                return Json(json!({"workflow_runs":runs})).into_response();
+            }
+            if path == "actions/runs/503/attempts/1/jobs" {
+                return Json(json!({"jobs":[{"name":"Paper contribution checks","conclusion":"success","steps":(["Read candidate Git objects and select the target","Extract target statements for maintenance validation","Preserve actual inputs and receipts","Publish the result for this proof revision"].map(|name|json!({"name":name,"conclusion":"success"})))}]})).into_response();
+            }
+        }
         if let Some(tree) = path.strip_prefix("git/trees/") {
             assert_eq!(auth, "Bearer mock-installation-token");
             assert_eq!(query, Some("recursive=1"));
-            assert!(tree == PINNED_TREE || tree == self.tree());
+            assert!(tree == PINNED_TREE || tree == BACKFILLED_TREE || tree == self.tree());
             let initial = tree == PINNED_TREE;
             let mut files = BTreeMap::from([
                 (MANUSCRIPT, ("100644", "blob")),
@@ -382,8 +519,13 @@ impl TargetMock {
                 (FILEMAP, INITIAL_COMMIT) => {
                     (!self.template_without_filemap).then_some(INITIAL_FILEMAP.as_bytes().to_vec())
                 }
+                (_, REVIEW_PACKET | REVIEW_CANDIDATE) if !self.review_branch.is_empty() => self
+                    .review_files
+                    .get(file)
+                    .or_else(|| self.rebound.get(file))
+                    .cloned(),
                 (FILEMAP, _) => self.current_filemap().map(<[u8]>::to_vec),
-                (WORKFLOW, ADMITTED) => {
+                (WORKFLOW, ADMITTED | BACKFILLED | REVIEW_ADVANCED) => {
                     Some(include_bytes!("fixtures/mathesis/paper-proof.yml").to_vec())
                 }
                 (PUBLISHER, ADMITTED) => {
@@ -404,7 +546,9 @@ impl TargetMock {
                     .or_else(|| self.rebound.get(file))
                     .cloned(),
                 (_, BOUND) if self.head() != BOUND => self.original.get(file).cloned(),
-                (_, BOUND | ADVANCED | BACKFILLED) => self.rebound.get(file).cloned(),
+                (_, BOUND | ADVANCED | BACKFILLED | REVIEW_ADVANCED) => {
+                    self.rebound.get(file).cloned()
+                }
                 _ => panic!("unexpected Git file {file} at {revision}"),
             };
             return match content {
@@ -426,6 +570,10 @@ impl TargetMock {
                 "Bearer mock-installation-token" | "Bearer mock-target-read-token"
             ));
             let (from, to) = range.split_once("...").unwrap();
+            if matches!(from, REVIEW_PACKET | REVIEW_CANDIDATE) {
+                assert_eq!(to, self.head());
+                return Json(json!({"merge_base_commit":{"sha":BACKFILLED}})).into_response();
+            }
             assert!(matches!(
                 from,
                 INITIAL_COMMIT | SOURCE_SHA | BOUND | ADVANCED | BACKFILLED
@@ -436,7 +584,7 @@ impl TargetMock {
         let bot = json!({"id":41898282,"login":"github-actions[bot]","type":"Bot"});
         let result = match path {
             "branches/main" => {
-                json!({"name":"main","protected":!self.unprotected,"commit":{"sha":ADMITTED}})
+                json!({"name":"main","protected":!self.unprotected,"commit":{"sha": self.head()}})
             }
             "actions/runs/502/attempts/1" => {
                 assert!(auth.is_empty());
@@ -536,6 +684,97 @@ async fn save_frozen_registration(fixture: &Fixture) {
                        "zh":{"title":"加零","statement":"自然数加零不变。","value":"检查加法"}}
         }
     }}).await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn reviewed_publication_recovers_branch_and_merge_and_verifies_the_candidate() {
+    let fixture = Fixture::new(Mock::default()).await;
+    save_frozen_registration(&fixture).await;
+    fixture.service().resume(fixture.id).await.unwrap();
+    fixture.assert_waiting_target().await;
+
+    // Supply a persisted, authorized review. The publishing tests exercise its HTTP producer.
+    let review = {
+        let mut mock = fixture.mock.lock().await;
+        let target = &mut mock.target;
+        assert!(target.review_branch.is_empty());
+        target.admit(LEAN, STATEMENT);
+        let proposal: Value = serde_json::from_slice(&target.admitted[PROPOSAL]).unwrap();
+        let audit: Value = serde_json::from_slice(&target.admitted[AUDIT]).unwrap();
+        target.admitted.clear();
+        target.lose_review_ref = true;
+        crate::publishing::SourceReview {
+            reviewer_subject: "reviewer".into(),
+            submission_digest: hash("test-submission"),
+            reviewer: "test-audit-operation".into(),
+            source_revision: BOUND.into(),
+            target_digest: hash(LEAN),
+            proposal,
+            audit,
+        }
+    };
+    fixture
+        .collection
+        .update_one(
+            doc! {"_id":fixture.id},
+            doc! {"$set":{
+                "sourceReview":mongodb::bson::serialize_to_document(&review).unwrap()
+            }},
+        )
+        .await
+        .unwrap();
+    let status = fixture.service().resume(fixture.id).await.unwrap();
+    assert_eq!(
+        failure(&status),
+        FailureCode::TargetInitializationUnconfirmed
+    );
+    {
+        let mut mock = fixture.mock.lock().await;
+        assert!(!mock.target.review_branch.is_empty());
+        assert!(!mock.target.review_pull);
+        mock.target.review_main_advanced = true;
+        mock.target.lose_review_ref = false;
+    }
+    fixture.service().resume(fixture.id).await.unwrap();
+    fixture.assert_waiting_target().await;
+    fixture.service().resume(fixture.id).await.unwrap();
+    let original_target = {
+        let mut mock = fixture.mock.lock().await;
+        assert!(mock.target.review_pull);
+        assert_eq!(mock.target.review_head, REVIEW_CANDIDATE);
+        assert!(mock.target.admitted.is_empty());
+        mock.target.review_check_complete = true;
+        mock.target
+            .review_files
+            .insert(TARGET.into(), b"substituted".to_vec())
+    };
+    assert!(original_target.is_none());
+    let status = fixture.service().resume(fixture.id).await.unwrap();
+    assert_eq!(failure(&status), FailureCode::TargetAdmissionConflict);
+    {
+        let mut mock = fixture.mock.lock().await;
+        assert!(mock.target.admitted.is_empty());
+        mock.target.review_files.remove(TARGET);
+        mock.target.changed_review_actor = true;
+    }
+    let status = fixture.service().resume(fixture.id).await.unwrap();
+    assert_eq!(failure(&status), FailureCode::TargetAdmissionConflict);
+    {
+        let mut mock = fixture.mock.lock().await;
+        assert!(mock.target.admitted.is_empty());
+        mock.target.changed_review_actor = false;
+        mock.target.lose_merge = true;
+    }
+    let status = fixture.service().resume(fixture.id).await.unwrap();
+    assert!(status.error.is_some());
+    assert_eq!(fixture.mock.lock().await.target.head(), ADMITTED);
+    fixture.service().resume(fixture.id).await.unwrap();
+    fixture.assert_waiting_target().await;
+    fixture.mock.lock().await.target.publish_elaboration();
+    fixture.service().resume(fixture.id).await.unwrap();
+    assert_eq!(fixture.saved().await.get_str("stage").unwrap(), "ready");
+    fixture.finish(1).await;
 }
 
 #[tokio::test]
