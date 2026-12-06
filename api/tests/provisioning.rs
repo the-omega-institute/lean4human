@@ -104,6 +104,10 @@ pub(crate) struct Mock {
     initial_commit_errors: VecDeque<StatusCode>,
     initial_commit_error_delays: VecDeque<Duration>,
     initial_commit_reads: u32,
+    pages_build_type: Option<&'static str>,
+    pages_writes: Vec<String>,
+    pages_read_failure: Option<StatusCode>,
+    lose_pages_response: bool,
     hooks_denied: bool,
     hook_create_calls: u32,
     hook_patch_calls: u32,
@@ -186,6 +190,15 @@ pub(crate) async fn mock_github(
         ("POST", "/app/installations/20/access_tokens") => {
             assert_app_jwt(&auth);
             let input = serde_json::from_slice::<Value>(&body).unwrap();
+            if input
+                == json!({"repository_ids":[id],"permissions":{"pages":"write","administration":"write"}})
+            {
+                return (
+                    StatusCode::CREATED,
+                    Json(json!({"token":"mock-pages-token"})),
+                )
+                    .into_response();
+            }
             if input
                 == json!({"repository_ids":[id], "permissions":{
                     "actions":"read","checks":"read","contents":"read","pull_requests":"read"
@@ -356,6 +369,31 @@ pub(crate) async fn mock_github(
                 vec![]
             };
             Json(commit(mock.target.head(), tree, parents)).into_response()
+        }
+        (_, p) if p == format!("/repos/lean4human/{name}/pages") => {
+            assert_eq!(auth, "Bearer mock-pages-token");
+            if method == "GET" {
+                if let Some(status) = mock.pages_read_failure {
+                    return status.into_response();
+                }
+                return match mock.pages_build_type {
+                    Some(build_type) => Json(json!({"build_type":build_type})).into_response(),
+                    None => StatusCode::NOT_FOUND.into_response(),
+                };
+            }
+            let input: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(input, json!({"build_type":"workflow"}));
+            let response = match (method.as_str(), mock.pages_build_type) {
+                ("POST", None) => (StatusCode::CREATED, Json(input)).into_response(),
+                ("PUT", Some("legacy")) => StatusCode::NO_CONTENT.into_response(),
+                _ => panic!("unexpected Pages write {method}"),
+            };
+            mock.pages_writes.push(method);
+            mock.pages_build_type = Some("workflow");
+            if mock.lose_pages_response {
+                return StatusCode::BAD_GATEWAY.into_response();
+            }
+            response
         }
         ("GET", p) if p == format!("/repos/lean4human/{name}/rulesets") => {
             assert_eq!(auth, "Bearer mock-rules-token");
@@ -682,6 +720,65 @@ async fn hook_failure_holds_target_handoff_and_lost_response_recovers_same_hook(
     fixture.service().resume(fixture.id).await.unwrap();
     fixture.assert_waiting_target().await;
     assert_eq!(fixture.mock.lock().await.hook_create_calls, 1);
+    fixture.finish(1).await;
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn pages_uses_actions_before_the_first_publication_commit() {
+    for (initial, writes) in [
+        (None, vec!["POST"]),
+        (Some("legacy"), vec!["PUT"]),
+        (Some("workflow"), vec![]),
+    ] {
+        let fixture = Fixture::new(Mock {
+            pages_build_type: initial,
+            ..Mock::default()
+        })
+        .await;
+        fixture.service().resume(fixture.id).await.unwrap();
+        fixture.assert_waiting_target().await;
+        {
+            let mock = fixture.mock.lock().await;
+            assert_eq!(mock.pages_build_type, Some("workflow"));
+            assert_eq!(mock.pages_writes, writes);
+            assert_eq!(mock.target.mutations, 1);
+        }
+        fixture.finish(1).await;
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn pages_recovers_an_ambiguous_create_before_writing_the_target() {
+    let fixture = Fixture::new(Mock {
+        pages_read_failure: Some(StatusCode::FORBIDDEN),
+        lose_pages_response: true,
+        ..Mock::default()
+    })
+    .await;
+    let result = fixture.service().resume(fixture.id).await.unwrap();
+    assert_eq!(failure(&result), FailureCode::PagesConfigurationUnavailable);
+    assert_eq!(
+        result.error.unwrap().http_status(),
+        Some(StatusCode::FORBIDDEN)
+    );
+    {
+        let mut mock = fixture.mock.lock().await;
+        assert!(mock.pages_writes.is_empty());
+        assert_eq!(mock.target.mutations, 0);
+        mock.pages_read_failure = None;
+    }
+    let result = fixture.service().resume(fixture.id).await.unwrap();
+    assert_eq!(failure(&result), FailureCode::PagesConfigurationUnavailable);
+    assert_eq!(
+        result.error.unwrap().http_status(),
+        Some(StatusCode::BAD_GATEWAY)
+    );
+    assert_eq!(fixture.mock.lock().await.target.mutations, 0);
+    fixture.service().resume(fixture.id).await.unwrap();
+    fixture.assert_waiting_target().await;
+    assert_eq!(fixture.mock.lock().await.pages_writes, ["POST"]);
     fixture.finish(1).await;
 }
 

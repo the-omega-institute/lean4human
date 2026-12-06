@@ -54,6 +54,7 @@ pub enum FailureCode {
     WorkflowHookUnavailable,
     WorkflowHookConflict,
     WorkflowHookUnconfirmed,
+    PagesConfigurationUnavailable,
     TargetWorkspaceConflict,
     TargetFrozenInputUnavailable,
     TargetWriteTokenUnavailable,
@@ -1134,6 +1135,54 @@ impl ReadSession<'_> {
 }
 
 impl Session<'_> {
+    pub(super) async fn ensure_workflow_pages(
+        &self,
+        repository: &Repository,
+    ) -> Result<(), Failure> {
+        let github = self.reader.github;
+        let error = FailureCode::PagesConfigurationUnavailable;
+        let token = github
+            .repository_token(
+                &self.installation_id,
+                repository.id,
+                json!({"pages": "write", "administration": "write"}),
+            )
+            .await?;
+        let path = format!("repos/{}/pages", repository.full_name);
+        let request = |method| github.request(method, &path).bearer_auth(&token);
+        let site = request(Method::GET)
+            .send()
+            .await
+            .map_err(|cause| Failure::from(error).with_transport_error(cause))?;
+        let (method, expected) = if site.status() == StatusCode::NOT_FOUND {
+            (Method::POST, StatusCode::CREATED)
+        } else {
+            let config: Value = decode(site, StatusCode::OK, error).await?;
+            match config["build_type"].as_str() {
+                Some("workflow") => return Ok(()),
+                Some("legacy") => (Method::PUT, StatusCode::NO_CONTENT),
+                _ => return Err(error.into()),
+            }
+        };
+        let response = request(method)
+            .json(&json!({"build_type": "workflow"}))
+            .send()
+            .await
+            .map_err(|cause| Failure::from(error).with_transport_error(cause))?;
+        if response.status() != expected {
+            return Err(Failure::response(error, &response));
+        }
+        let config: Value = if expected == StatusCode::CREATED {
+            decode(response, expected, error).await?
+        } else {
+            read(request(Method::GET), StatusCode::OK, error).await?
+        };
+        if config["build_type"] != "workflow" {
+            return Err(error.into());
+        }
+        Ok(())
+    }
+
     pub(super) async fn commit_target_preparation(
         &self,
         repository: &Repository,
