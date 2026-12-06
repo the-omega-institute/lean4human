@@ -1,7 +1,7 @@
 {
   "title": "Organization permissions",
-  "organization": "NyxID organization ID",
-  "currentRole": "Current organization role reported by NyxID",
+  "organization": "Organization that manages this site (NyxID ID)",
+  "currentRole": "Your role in this organization",
   "actions": "Site actions",
   "webRoles": "Website organization roles",
   "agentRoles": "Agent Key organization roles",

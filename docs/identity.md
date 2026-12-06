@@ -96,6 +96,14 @@ Organization bot   -> use service as the owning org       -> check org's own cla
 Deployment runner  -> update service images               -> chrono-cd service grant
 ```
 
+### Which organization controls site permissions?
+
+An organization deployment sets `NYXID_ORG_ID` to the organization that manages the site. The permissions page shows this ID and the signed-in user's current role in that organization. The site stores the action policy under the organization ID. NyxID maintains the user's memberships. A user who is a viewer in the site's organization and an administrator in another organization has the viewer role here.
+
+Discuss uses `GET /api/v1/orgs` to show a signed-in user's organization spaces. An organization thread stores the owner's organization ID. Reading an internal thread checks membership in its owning organization. Managing the site's action policy checks the user's admin role in the deployment organization through `GET /api/v1/orgs/{id}/authorization`.
+
+A service account has an owner. Adding an individual account to an action checks its NyxID management record against the deployment organization. To admit newly created accounts automatically, the site also needs a trusted way to resolve the owner of the calling service account. The action scope alone identifies the operation.
+
 ### Organization Key or Service Account?
 
 Choose the owner and the machine identity in **NyxID → Organizations → Service Accounts** when a CI job or monitor needs its own credentials. An organization administrator can create a General Service Account under that organization. Assigning roles to it requires a NyxID platform administrator. The owning organization manages the account and its credentials. The site's permission editor manages actions and resource access.

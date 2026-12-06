@@ -1,7 +1,7 @@
 {
   "title": "组织权限",
-  "organization": "NyxID 组织 ID",
-  "currentRole": "NyxID 确认的当前组织角色",
+  "organization": "本站管理组织（NyxID 组织 ID）",
+  "currentRole": "你在该组织的角色",
   "actions": "本站业务操作",
   "webRoles": "网页允许的组织角色",
   "agentRoles": "Agent Key 允许的组织角色",
