@@ -8,6 +8,7 @@ use mongodb::{
     },
     Client, Collection, Database, IndexModel,
 };
+use std::future::IntoFuture;
 use tokio::sync::OnceCell;
 
 const PROBLEMS: &str = "proofProblems";
@@ -84,6 +85,9 @@ impl Store {
                         .build()
                 });
                 problems.create_indexes(indexes).await?;
+                if self.db.name() == "cd_25d5ac8ac4_lean4human" {
+                    self.retire_two_publications(&problems).await?;
+                }
                 let migrated = publishing::migrate_tag_keys(&problems).await?;
                 // The operator receipt covers existing deployments on which there is
                 // nothing left to migrate. It runs once on catalog initialization.
@@ -101,6 +105,55 @@ impl Store {
                 Ok(problems)
             })
             .await
+    }
+
+    // Issue #220. Remove this operation after both original objects are verified absent.
+    async fn retire_two_publications(&self, problems: &Collection<Document>) -> Result<()> {
+        for (id, name, repo, source) in [
+            (
+                "6b15944abea1b05e02063ba0",
+                "L4H-20261206-165850-3BA0-DDMOGScaledSiteArcMinima",
+                "1486008472",
+                "c870d969ed8f3879fbf74144cfacb4ec2987064f",
+            ),
+            (
+                "6b159456bea1b05e02063ba1",
+                "L4H-20261206-165902-3BA1-DDMOGMinimumArcCountWithoutIsolates",
+                "1486013455",
+                "d6eb2f71aa568ec46b4ad31afbccb503fbd2d808",
+            ),
+        ] {
+            let identity = doc! {
+                "_id": ObjectId::parse_str(id).map_err(|_| invalid("invalid_retired_publication"))?,
+                "problemId": name, "repository.id": repo, "repository.publicationCommitSha": source,
+                "stage": "provisioning", "provisioning.step": "awaiting_target", "publishedRevision": 2_i64,
+                "frozen.targetRegistration": {"$exists": false}, "sourceReview": {"$exists": false},
+                "target": {"$exists": false}, "proofDecision": {"$exists": false},
+            };
+            let evidence = doc! {"$or":[{"repositoryId":repo},{"problemId":name}]};
+            let receipts = self.durable_collection(PROOF_RECORDS);
+            let attempts = self.durable_collection("proofWorkflowAttempts");
+            let (proof, attempt) = tokio::try_join!(
+                receipts
+                    .find_one(evidence.clone())
+                    .projection(doc! {"_id":1})
+                    .into_future(),
+                attempts
+                    .find_one(evidence)
+                    .projection(doc! {"_id":1})
+                    .into_future(),
+            )?;
+            if proof.is_some() || attempt.is_some() {
+                eprintln!("Catalog retirement #220 {name}: preserved, proof evidence present");
+                continue;
+            }
+            let result = problems.delete_one(identity).await?;
+            eprintln!(
+                "Catalog retirement #220 {name}: no proof entries, deleted {}",
+                result.deleted_count
+            );
+        }
+        Ok(())
     }
 
     pub(crate) async fn tag_migration_receipt(
@@ -416,5 +469,93 @@ impl Store {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod retired_publication_tests {
+    use super::*;
+
+    #[tokio::test]
+    #[ignore = "requires TEST_MONGODB_URI"]
+    async fn retires_only_the_two_unadmitted_publications_without_proof_evidence() {
+        let settings = Settings::from([
+            (
+                "MONGODB_URI".into(),
+                std::env::var("TEST_MONGODB_URI").unwrap(),
+            ),
+            (
+                "MONGODB_DATABASE".into(),
+                format!("retirement_{}", ObjectId::new()),
+            ),
+        ]);
+        let store = Store::new(&settings).await.unwrap();
+        let catalog = store.durable_collection(PROBLEMS);
+        let first = ObjectId::parse_str("6b15944abea1b05e02063ba0").unwrap();
+        let second = ObjectId::parse_str("6b159456bea1b05e02063ba1").unwrap();
+        let first_name = "L4H-20261206-165850-3BA0-DDMOGScaledSiteArcMinima";
+        let second_name = "L4H-20261206-165902-3BA1-DDMOGMinimumArcCountWithoutIsolates";
+        let mut row = doc! {
+            "_id":first,"problemId":first_name,
+            "repository":{"id":"1486008472","publicationCommitSha":"c870d969ed8f3879fbf74144cfacb4ec2987064f"},
+            "publishedRevision":2_i64,"stage":"provisioning","provisioning":{"step":"awaiting_target"},
+            "frozen":{"leanStatement":"the original target"}
+        };
+        catalog.insert_one(row.clone()).await.unwrap();
+        row.insert("_id", second);
+        row.insert("problemId", second_name);
+        row.insert("repository",doc! {"id":"1486013455","publicationCommitSha":"d6eb2f71aa568ec46b4ad31afbccb503fbd2d808"});
+        catalog.insert_one(row.clone()).await.unwrap();
+        row.insert("_id", ObjectId::new());
+        catalog.insert_one(row).await.unwrap();
+        let proofs = store.durable_collection(PROOF_RECORDS);
+        proofs
+            .insert_one(doc! {"repositoryId":"1486008472"})
+            .await
+            .unwrap();
+        let attempts = store.durable_collection("proofWorkflowAttempts");
+        attempts
+            .insert_one(doc! {"problemId":second_name})
+            .await
+            .unwrap();
+        store.retire_two_publications(&catalog).await.unwrap();
+        assert_eq!(catalog.count_documents(doc! {}).await.unwrap(), 3);
+        proofs
+            .delete_one(doc! {"repositoryId":"1486008472"})
+            .await
+            .unwrap();
+        attempts
+            .delete_one(doc! {"problemId":second_name})
+            .await
+            .unwrap();
+        catalog
+            .update_one(
+                doc! {"_id":second},
+                doc! {"$set":{"frozen.targetRegistration":{"kind":"written-result"}}},
+            )
+            .await
+            .unwrap();
+        store.retire_two_publications(&catalog).await.unwrap();
+        assert!(catalog
+            .find_one(doc! {"_id":first})
+            .await
+            .unwrap()
+            .is_none());
+        assert!(catalog
+            .find_one(doc! {"_id":second})
+            .await
+            .unwrap()
+            .is_some());
+        catalog
+            .update_one(
+                doc! {"_id":second},
+                doc! {"$unset":{"frozen.targetRegistration":""}},
+            )
+            .await
+            .unwrap();
+        store.retire_two_publications(&catalog).await.unwrap();
+        store.retire_two_publications(&catalog).await.unwrap();
+        assert_eq!(catalog.count_documents(doc! {}).await.unwrap(), 1);
+        store.db.drop().await.unwrap();
     }
 }
