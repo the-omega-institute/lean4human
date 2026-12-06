@@ -132,6 +132,10 @@
     {"path": "infra/chrono-cd/README.zh.md", "owner": "host", "surface": "documentation", "cost": "unmeasured", "edges": []},
     {"path": "infra/chrono-cd/credentials.md", "owner": "host", "surface": "documentation", "cost": "unmeasured", "edges": []},
     {"path": "infra/chrono-cd/credentials.zh.md", "owner": "host", "surface": "documentation", "cost": "unmeasured", "edges": []},
+    {"path": "infra/chrono-cd/check-policy.sh", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:deploy-spec"}, {"kind": "test-execution", "to": "test:deploy-spec-tests"}]},
+    {"path": "infra/chrono-cd/policy.mjs", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:deploy-spec"}, {"kind": "test-execution", "to": "test:deploy-spec-tests"}]},
+    {"path": "infra/chrono-cd/policy.rs", "owner": "deploy-spec", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:deploy-spec"}, {"kind": "test-execution", "to": "test:deploy-spec-tests"}],"verification": {"role": "program", "roots": [{"path":"infra/chrono-cd/policy.rs","operation":"verify.deployment"}]}},
+    {"path": "infra/chrono-cd/policy.wasm", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:deploy-spec"}, {"kind": "test-execution", "to": "test:deploy-spec-tests"}]},
     {"path": "infra/chrono-cd/deploy.mjs", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:deploy-spec"}, {"kind": "test-execution", "to": "test:deploy-spec-tests"}]},
     {"path": "infra/chrono-cd/deploy.test.mjs", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:deploy-spec"}, {"kind": "test-execution", "to": "test:deploy-spec-tests"}]},
     {"path": "infra/chrono-cd/release.mjs", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:deploy-spec"}, {"kind": "test-execution", "to": "test:deploy-spec-tests"}]},
@@ -237,7 +241,7 @@
     },
     "test:deploy-spec-tests": {
       "operations": [
-        "test.deploy-spec"
+        "test.deploy-spec", "verify.deployment", "verify.deployment-wasm"
       ],
       "timeout_seconds": 600,
       "output_limit_bytes": 2097152
