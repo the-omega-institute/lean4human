@@ -7,7 +7,7 @@ use mongodb::{
     Collection,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use tokio::sync::Mutex;
 use utoipa::ToSchema;
 
@@ -71,6 +71,8 @@ pub const ACTIONS: &[&Action] = &[
 ];
 const ROLES: &[&str] = &["admin", "member", "viewer"];
 const CONFLICT: ApiError = ApiError(StatusCode::CONFLICT, "policy_conflict");
+const ORGANIZATION_MODE_CONFLICT: ApiError =
+    ApiError(StatusCode::CONFLICT, "organization_service_account_mode");
 const POLICY_ERROR: ApiError = ApiError(StatusCode::INTERNAL_SERVER_ERROR, "invalid_policy");
 const MODEL: &str = r#"
 [request_definition]
@@ -236,6 +238,13 @@ impl ProxyCondition {
     }
 }
 
+#[derive(Clone, Copy, Deserialize, Serialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+enum ServiceAccountMode {
+    Selected,
+    Organization,
+}
+
 #[derive(Clone, Deserialize, Serialize, PartialEq)]
 struct Policy {
     #[serde(rename = "_id")]
@@ -248,6 +257,8 @@ struct Policy {
     proxy_conditions: std::collections::BTreeMap<String, ProxyCondition>,
     #[serde(default)]
     service_accounts: std::collections::BTreeMap<String, Vec<String>>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    organization_service_account_actions: BTreeSet<String>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     verified_service_accounts: BTreeMap<String, BTreeMap<String, String>>,
 }
@@ -268,6 +279,7 @@ impl Policy {
                 agent_overrides: Default::default(),
                 proxy_conditions: Default::default(),
                 service_accounts: Default::default(),
+                organization_service_account_actions: Default::default(),
                 verified_service_accounts: Default::default(),
             }))
     }
@@ -289,6 +301,17 @@ impl Policy {
             Some(Some(roles)) => (roles.iter().map(String::as_str).collect(), true),
             None if action.legacy_shared_roles => self.roles(action),
             _ => (action.default_agent_roles().to_vec(), false),
+        }
+    }
+
+    fn service_account_mode(&self, action: &Action) -> ServiceAccountMode {
+        if self
+            .organization_service_account_actions
+            .contains(action.id)
+        {
+            ServiceAccountMode::Organization
+        } else {
+            ServiceAccountMode::Selected
         }
     }
 
@@ -379,6 +402,7 @@ impl Policy {
                     supports_proxy_condition: true,
                     proxy_condition: self.proxy_conditions.get(action.id).cloned(),
                     service_account_scope: action.scope(app),
+                    service_account_mode: self.service_account_mode(action),
                     service_account_subjects: self.service_account_subjects(action).to_vec(),
                     verified_service_account_subjects: proxy_grant_management(app).then(|| {
                         self.verified_accounts(action)
@@ -428,6 +452,7 @@ pub(super) struct ActionPermissions {
     supports_proxy_condition: bool,
     proxy_condition: Option<ProxyCondition>,
     service_account_scope: String,
+    service_account_mode: ServiceAccountMode,
     service_account_subjects: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     verified_service_account_subjects: Option<Vec<String>>,
@@ -464,6 +489,10 @@ pub async fn allowed(
         return Ok(false);
     }
     let policy = Policy::read(a, organization).await?;
+    let organization_mode = matches!(
+        policy.service_account_mode(action),
+        ServiceAccountMode::Organization
+    );
     let automated = !matches!(principal, Principal::OrganizationRole(_));
     let condition = policy.proxy_conditions.get(action.id).filter(|_| automated);
     let required = condition.is_some();
@@ -479,9 +508,14 @@ pub async fn allowed(
         }
     };
     let (kind, subject) = principal.fields();
-    let granted = enforcer
+    let matched = enforcer
         .enforce((kind, subject, organization, action.id))
         .map_err(|_| POLICY_ERROR)?;
+    let granted = if let Principal::ServiceAccount(_) = principal {
+        decision::service_account_mode_permits(organization_mode, matched, false)
+    } else {
+        matched
+    };
     Ok(decision::permitted(granted, required, matches))
 }
 
@@ -558,7 +592,8 @@ fn service_account_action(a: &App, action: &str, subject: &str) -> Result<&'stat
     params(("action"=String, Path), ("subject"=String, Path)),
     responses((status=200, description="Current grant and policy revision", body=ServiceAccountGrant),
         (status=403, description="Requires a current personal administrator through the trusted NyxID connection"),
-        (status=404, description="Grant management or action is unavailable")))]
+        (status=404, description="Grant management or action is unavailable"),
+        (status=409, description="The action grants access at organization level")))]
 pub(super) async fn read_service_account_grant(
     State(a): State<App>,
     h: HeaderMap,
@@ -568,6 +603,12 @@ pub(super) async fn read_service_account_grant(
     let org = a.organization_id.as_deref().ok_or(MISSING)?;
     auth::grant_administrator(&a, &h, org).await?;
     let policy = Policy::read(&a, org).await?;
+    if matches!(
+        policy.service_account_mode(action),
+        ServiceAccountMode::Organization
+    ) {
+        return Err(ORGANIZATION_MODE_CONFLICT);
+    }
     Ok(Json(ServiceAccountGrant {
         revision: policy.revision,
         allowed: policy.service_account_subjects(action).contains(&subject),
@@ -582,7 +623,7 @@ pub(super) async fn read_service_account_grant(
     responses((status=200, description="Saved grant and policy revision", body=ServiceAccountGrant),
         (status=403, description="Requires a current organization administrator and verified ownership to grant access"),
         (status=404, description="Grant management or action is unavailable"),
-        (status=409, description="Policy revision changed")))]
+        (status=409, description="Policy revision changed or the action grants access at organization level")))]
 pub(super) async fn update_service_account_grant(
     State(a): State<App>,
     h: HeaderMap,
@@ -593,6 +634,12 @@ pub(super) async fn update_service_account_grant(
     let org = a.organization_id.as_deref().ok_or(MISSING)?;
     let issuer = auth::grant_administrator(&a, &h, org).await?;
     let mut policy = Policy::read(&a, org).await?;
+    if matches!(
+        policy.service_account_mode(action),
+        ServiceAccountMode::Organization
+    ) {
+        return Err(ORGANIZATION_MODE_CONFLICT);
+    }
     let candidate = policy
         .verified_accounts(action)
         .and_then(|accounts| accounts.get(&subject))
@@ -743,6 +790,8 @@ pub(super) struct Edit {
     #[serde(default, deserialize_with = "field_change")]
     #[schema(value_type = Option<ProxyCondition>)]
     proxy_condition: Option<Option<ProxyCondition>>,
+    /// Set organization-wide or selected-account access. Omit to preserve the current mode.
+    service_account_mode: Option<ServiceAccountMode>,
     /// Exact NyxID service account IDs. Omit to preserve the grant or send an empty array to revoke it.
     service_account_subjects: Option<Vec<String>>,
     /// Verify and register candidate service accounts for this action. Omit to preserve the registry.
@@ -832,6 +881,19 @@ pub(super) async fn update(
                 .verified_service_accounts
                 .insert(action.id.into(), accounts);
         }
+    }
+    match edit.service_account_mode {
+        Some(ServiceAccountMode::Organization) => {
+            policy
+                .organization_service_account_actions
+                .insert(action.id.into());
+        }
+        Some(ServiceAccountMode::Selected) => {
+            policy
+                .organization_service_account_actions
+                .remove(action.id);
+        }
+        None => {}
     }
     if let Some(accounts) = edit.service_account_subjects {
         let accounts = normalize_ids(accounts, "invalid_service_account_subjects")?;

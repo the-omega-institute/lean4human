@@ -2669,6 +2669,7 @@ async fn organization_service_accounts_are_granted_per_registered_action() {
     let old = expect(&app, M::GET, PATH, &admin, Value::Null, 200).await;
     assert_eq!(old["actions"][0]["serviceAccountScope"], "fixture:read");
     assert_eq!(old["actions"][1]["serviceAccountSubjects"], json!([]));
+    assert_eq!(old["actions"][1]["serviceAccountMode"], "selected");
     assert_eq!(
         old["actions"][2]["serviceAccountScope"],
         "fixture:discussion.create-thread"
@@ -2679,6 +2680,7 @@ async fn organization_service_accounts_are_granted_per_registered_action() {
     assert_eq!(old["actions"][4]["roles"], json!([]));
     assert_eq!(old["actions"][4]["agentRoles"], json!([]));
     assert_eq!(old["actions"][4]["serviceAccountSubjects"], json!([]));
+    assert_eq!(old["actions"][4]["serviceAccountMode"], "selected");
     assert_eq!(old["actions"][0]["roles"], json!(["viewer"]));
 
     let edit = |action: &str, revision: i64, subjects: Value| {
@@ -2921,6 +2923,32 @@ async fn organization_service_accounts_are_granted_per_registered_action() {
     let mut public = create("local");
     public["visibility"] = json!("public");
     expect(&app, M::POST, thread_path, &viewer(), public, 403).await;
+    let mode = |revision, value| {
+        json!({
+            "organizationId":"local","subject":"administrator","revision":revision,
+            "action":permissions::CREATE_THREAD.id,"serviceAccountMode":value,
+        })
+    };
+    let organization = expect(&app, M::PUT, PATH, &admin, mode(7, "organization"), 200).await;
+    assert_eq!(
+        organization["actions"][2]["serviceAccountMode"],
+        "organization"
+    );
+    assert_eq!(
+        organization["actions"][2]["serviceAccountSubjects"],
+        json!([SUBJECT])
+    );
+    assert_eq!(organization["actions"][2]["roles"], json!(["viewer"]));
+    expect(&app, M::POST, thread_path, &viewer(), create("local"), 201).await;
+    expect(&app, M::POST, thread_path, &creator, create("local"), 403).await;
+    expect(&app, M::PUT, PATH, &admin, mode(7, "selected"), 409).await;
+    let selected = expect(&app, M::PUT, PATH, &admin, mode(8, "selected"), 200).await;
+    assert_eq!(selected["actions"][2]["serviceAccountMode"], "selected");
+    assert_eq!(
+        selected["actions"][2]["serviceAccountSubjects"],
+        json!([SUBJECT])
+    );
+    expect(&app, M::POST, thread_path, &creator, create("local"), 201).await;
     app.store.db.drop().await.unwrap();
 }
 
@@ -3205,6 +3233,50 @@ async fn organization_proxy_admin_changes_only_one_verified_service_account_gran
             json!({"revision":5,"allowed":true})
         );
     }
+    let mode = |revision, value| {
+        json!({
+            "organizationId":ORG,"subject":PERSON,"revision":revision,
+            "action":ACTION.id,"serviceAccountMode":value,
+        })
+    };
+    expect(
+        &app,
+        M::PUT,
+        browser_policy,
+        &admin,
+        mode(5, "organization"),
+        200,
+    )
+    .await;
+    assert_eq!(
+        expect(&app, M::GET, &path, &proxy(), Value::Null, 409).await,
+        json!({"error":"organization_service_account_mode"})
+    );
+    assert_eq!(
+        expect(
+            &app,
+            M::PUT,
+            &path,
+            &proxy(),
+            json!({"revision":6,"allowed":false}),
+            409,
+        )
+        .await,
+        json!({"error":"organization_service_account_mode"})
+    );
+    expect(
+        &app,
+        M::PUT,
+        browser_policy,
+        &admin,
+        mode(6, "selected"),
+        200,
+    )
+    .await;
+    assert_eq!(
+        expect(&app, M::GET, &path, &proxy(), Value::Null, 200).await,
+        json!({"revision":7,"allowed":true})
+    );
     let unregistered = action_path(&ACTION, EXISTING);
     assert_eq!(
         expect(
@@ -3212,11 +3284,11 @@ async fn organization_proxy_admin_changes_only_one_verified_service_account_gran
             M::PUT,
             &unregistered,
             &proxy(),
-            json!({"revision":5,"allowed":false}),
+            json!({"revision":7,"allowed":false}),
             200
         )
         .await,
-        json!({"revision":6,"allowed":false})
+        json!({"revision":8,"allowed":false})
     );
     app.store.db.drop().await.unwrap();
 }

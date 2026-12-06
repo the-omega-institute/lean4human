@@ -247,7 +247,7 @@
       "title": "Manage the deployment organization’s permissions",
       "behavior": "NyxID organization administrators reach the permission editor from the account menu or account center, inspect effective roles and edit grants.",
       "acceptance": [
-        "Every registered action exposes independent browser roles, Agent Key roles and service account IDs in the organization permission editor. New actions start with empty grants for all three channels. Every service account grant defaults to empty. A scoped token uses <permissionNamespace>:<action ID>. The next request checks the current action grant, configured automation claims and resource rules. Existing role overrides retain the channel behavior of the previous version until edited. The existing problem.publish grant and scope continue to work.",
+        "Every registered action exposes independent browser roles, Agent Key roles and service account IDs in the organization permission editor. New actions start with empty grants for all three channels. Existing and new service account rules use selected mode by default. An empty list denies all accounts. The administrator may switch an action to organization mode to admit current and future eligible General service accounts of the deployment organization. The exact scope and any configured claims are required in both modes. Switching back to selected mode enforces the preserved list on the next call. A scoped token uses <permissionNamespace>:<action ID>. The next request checks the current action grant, configured automation claims and resource rules. Existing role overrides retain the channel behavior of the previous version until edited. The existing problem.publish grant and scope continue to work.",
         "A current personal organization administrator can read, grant, revoke or restore one eligible service account grant through the existing trusted NyxID connection with signed identity and account:read delegation. The administrator registers a candidate in the browser, where the site verifies active ownership in this organization. The current issuer's candidate record is required for granting. The browser and proxy share the organization policy revision.",
         "The account menu and account center show the localized editor link only after the server confirms administrator access for the current browser account. Guests, denied or unavailable checks, and pending session changes leave it hidden.",
         "A current administrator of the configured organization can inspect the code defaults and effective roles for each registered action.",
@@ -264,7 +264,8 @@
         "https://github.com/the-omega-institute/lean4human/issues/119",
         "https://github.com/the-omega-institute/lean4human/issues/131",
         "https://github.com/ChronoAIProject/chrono-app-template/issues/103",
-        "https://github.com/the-omega-institute/lean4human/issues/197"
+        "https://github.com/the-omega-institute/lean4human/issues/197",
+        "https://github.com/the-omega-institute/lean4human/issues/200"
       ]
     }
   ],
