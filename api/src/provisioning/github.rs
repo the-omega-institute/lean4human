@@ -1198,7 +1198,7 @@ impl Session<'_> {
         repository: &Repository,
         expected_head: &str,
         additions: Vec<serde_json::Value>,
-    ) -> Result<(), Failure> {
+    ) -> Result<String, Failure> {
         let path = format!("app/installations/{}/access_tokens", self.installation_id);
         let error = FailureCode::TargetWriteTokenUnavailable;
         let token: Token = read(
@@ -1231,15 +1231,14 @@ impl Session<'_> {
             StatusCode::OK,
             error,
         ).await?;
-        if response.get("errors").is_none()
-            && response["data"]["createCommitOnBranch"]["commit"]["oid"]
-                .as_str()
-                .is_some_and(valid_sha)
-        {
-            Ok(())
-        } else {
-            Err(error.into())
+        if response.get("errors").is_some() {
+            return Err(error.into());
         }
+        response["data"]["createCommitOnBranch"]["commit"]["oid"]
+            .as_str()
+            .filter(|oid| valid_sha(oid))
+            .map(str::to_owned)
+            .ok_or_else(|| error.into())
     }
 
     pub async fn generate(&self, name: &str, description: &str) -> Result<Repository, Failure> {

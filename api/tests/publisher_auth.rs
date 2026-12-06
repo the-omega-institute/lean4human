@@ -343,6 +343,20 @@ async fn organization_service_account_grant_and_revocation() {
     let mut invalid = direct_content.clone();
     invalid["statement"] = json!("");
     expect(&app, M::POST, PUBLICATIONS, &direct, invalid, 400).await;
+    let mut incomplete = direct_content.clone();
+    incomplete["targetRegistration"]["authors"] = json!([]);
+    incomplete["translations"]["zh"]["title"] = json!("");
+    incomplete["targetRegistration"]["value"]["zh"] = json!("pending");
+    let error = expect(&app, M::POST, PUBLICATIONS, &direct, incomplete, 400).await;
+    assert_eq!(error["error"], "incomplete_target_registration");
+    assert_eq!(
+        error["fields"],
+        json!([
+            "targetRegistration.authors",
+            "translations.zh.title",
+            "targetRegistration.value.zh"
+        ])
+    );
     let mut invalid_target = direct_content.clone();
     invalid_target["leanStatement"] =
         json!("import Mathlib\n\ndef wishpool_target_prop : Prop := by sorry\n");
@@ -415,6 +429,38 @@ async fn organization_service_account_grant_and_revocation() {
     assert_eq!(submitted.get_str("publishedBy").unwrap(), SERVICE_SUBJECT);
     assert_eq!(one["publishedBy"], SERVICE_SUBJECT);
     assert_eq!(submitted.get_i64("publishedRevision").unwrap(), 1);
+    // This is the exact normalized JSON serialized by the pre-registration publisher.
+    let old_bytes = r#"{"translations":{},"title":"Historical claim","statement":"Two is even.","source":"Exercise two.","assumptions":"","leanStatement":"Even (2 : Nat)","leanInputKind":"proposition","tags":[],"subjects":[],"references":[]}"#;
+    let old_content: Value = serde_json::from_str(old_bytes).unwrap();
+    let legacy_key = "33333333-5555-4444-9999-123456789abc";
+    let legacy_id = ObjectId::new();
+    let mut namespace: Value =
+        serde_json::from_str(submitted.get_str("publicationRequest").unwrap()).unwrap();
+    namespace[2] = json!(legacy_key);
+    let mut old = submitted.clone();
+    old.extend(doc! {
+        "_id":legacy_id, "problemId":"L4H-20250101-000000-0001-HistoricalClaim", "problemIdPrefix": "legacy-test-prefix",
+        "publicationRequest":namespace.to_string(), "publicationDigest":crate::auth::sha256(old_bytes),
+    });
+    old.remove("targetRegistration");
+    old.get_document_mut("frozen")
+        .unwrap()
+        .remove("targetRegistration");
+    problems.insert_one(old).await.unwrap();
+    let mut legacy_headers = direct.clone();
+    legacy_headers.insert("Idempotency-Key", legacy_key.parse().unwrap());
+    let replayed = expect(
+        &app,
+        M::POST,
+        PUBLICATIONS,
+        &legacy_headers,
+        old_content,
+        200,
+    )
+    .await;
+    assert_eq!(replayed["id"], legacy_id.to_hex());
+    problems.delete_one(doc! {"_id":legacy_id}).await.unwrap();
+
     let retry = expect(
         &app,
         M::POST,

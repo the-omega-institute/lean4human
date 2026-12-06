@@ -92,7 +92,18 @@ nyxid proxy request "$SERVICE" "$grant_path" --via-service "$CONNECTION_ID" \
   "title": "Adding zero to a natural number",
   "statementSlug": "AddingZero",
   "statement": "For every natural number n, n + 0 = n.",
-  "source": "Original example for the publishing guide.",
+  "source": "Original example for the Lean4Human publishing guide.",
+  "assumptions": "The variable n is a natural number, and + is natural-number addition.",
+  "targetRegistration": {
+    "kind": "written-result",
+    "authors": ["Lean4Human publishing guide contributors"],
+    "locator": "Publishing guide, Adding zero to a natural number",
+    "priorCredit": "The statement is the standard right identity for natural-number addition.",
+    "value": {
+      "en": "It computes the sum of any natural number and zero.",
+      "zh": "它给出任意自然数与零相加的结果。"
+    }
+  },
   "leanInputKind": "proposition",
   "leanStatement": "∀ n : Nat, n + 0 = n",
   "translations": {

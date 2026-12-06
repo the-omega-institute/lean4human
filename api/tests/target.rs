@@ -3,6 +3,7 @@ use ring::digest::{digest, SHA256};
 use std::collections::BTreeMap;
 
 pub(crate) const BOUND: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
+const ADVANCED: &str = "abababababababababababababababababababab";
 const BACKFILLED: &str = "4444444444444444444444444444444444444444";
 const BOUND_TREE: &str = "5555555555555555555555555555555555555555";
 const BACKFILLED_TREE: &str = "6666666666666666666666666666666666666666";
@@ -10,20 +11,20 @@ pub(crate) const ADMITTED: &str = "ffffffffffffffffffffffffffffffffffffffff";
 const SOURCE_SHA: &str = "2222222222222222222222222222222222222222";
 const ADMISSION_PR_HEAD: &str = "1111111111111111111111111111111111111111";
 const TEMPLATE: &str = "the-omega-institute/lean4human-prover-template";
-const ID: &str = "example";
+const ID: &str = "proposition";
 const REGISTRY: &str = "lean/targets.json";
 const ANSWERS: [&str; 2] = [
     ".chrono-harness/template-answers.yml",
     "lean/engineering/.chrono-harness/template-answers.yml",
 ];
-const TARGET: &str = "lean/targets/example/Target.lean";
-const PROPOSAL: &str = "lean/preparation/example/proposal.json";
+const TARGET: &str = "lean/targets/proposition/Target.lean";
+const PROPOSAL: &str = "lean/preparation/proposition/proposal.json";
 const INPUT_README: &str = "lean/preparation/portal-publication/README.md";
 const INPUT_LEAN: &str = "lean/preparation/portal-publication/Target.lean";
 const MANUSCRIPT: &str = "README.md";
 const TEMPLATE_GUIDE: &[u8] = b"# Template guide\n";
 const FILEMAP: &str = ".chrono-harness/FILEMAP.json";
-const AUDIT: &str = "lean/preparation/example/audit.json";
+const AUDIT: &str = "lean/preparation/proposition/audit.json";
 const CHECKER: &str = "55048672a6a06975ea8b588e2d4e93f374581cda";
 const WORKFLOW: &str = ".github/workflows/paper-proof.yml";
 pub(crate) const PUBLISHER: &str = ".github/workflows/paper-publish.yml";
@@ -50,6 +51,9 @@ pub(crate) struct TargetMock {
     pub(crate) mutations: usize,
     pub(crate) lose_response: bool,
     backfilled: bool,
+    advanced: bool,
+    pub(crate) lose_registration_response: bool,
+    original: BTreeMap<String, Vec<u8>>,
     conflict: bool,
     nonempty_initial: bool,
     overwrite_branch: bool,
@@ -58,6 +62,7 @@ pub(crate) struct TargetMock {
     pub(crate) invalid_publisher: bool,
     pub(crate) unprotected: bool,
     permission_denied: bool,
+    changed_admission_target: bool,
     template_without_filemap: bool,
     filemap_removed: bool,
     obstructed_source: bool,
@@ -79,11 +84,31 @@ impl TargetMock {
             ADMITTED
         } else if self.backfilled {
             BACKFILLED
+        } else if self.advanced {
+            ADVANCED
         } else if !self.rebound.is_empty() {
             BOUND
         } else {
             INITIAL_COMMIT
         }
+    }
+
+    pub(crate) fn assert_registered(&self, lean: &str) {
+        let manifest: Value = serde_json::from_slice(&self.rebound[REGISTRY]).unwrap();
+        let row = &manifest["targets"][ID];
+        assert_eq!(manifest["targets"].as_object().unwrap().len(), 1);
+        assert_eq!(row["state"], "preparing");
+        assert_eq!(row["target_digest"], hash(lean));
+        assert_eq!(self.rebound[TARGET], lean.as_bytes());
+        assert_eq!(row["source"]["revision"], BOUND);
+        assert_eq!(row["source"]["path"], MANUSCRIPT);
+        assert_eq!(row["source"]["sha256"], hash(&self.original[MANUSCRIPT]));
+        let map: Value = serde_json::from_slice(&self.rebound[FILEMAP]).unwrap();
+        assert!(map["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["path"] == TARGET));
     }
 
     pub(crate) fn publication(&self) -> (&str, &[u8]) {
@@ -111,31 +136,43 @@ impl TargetMock {
     pub(crate) fn admit(&mut self, lean: &str, statement: &str) {
         let name = &self.repository.name;
         let repo = format!("lean4human/{name}");
-        let mut registry = registry(&repo);
+        let mut registry: Value = serde_json::from_slice(&self.rebound[REGISTRY]).unwrap();
+        let registered = registry["targets"][ID].is_object();
+        let source = if registered {
+            registry["targets"][ID]["source"].clone()
+        } else {
+            json!({"revision":SOURCE_SHA,"path":MANUSCRIPT,"sha256":hash(statement)})
+        };
+        let kind = registry["targets"][ID]["kind"]
+            .as_str()
+            .unwrap_or("open-question")
+            .to_owned();
         let scope = json!({
-            "source_sha256": hash(statement), "target_digest": hash(lean),
+            "source_sha256": source["sha256"], "target_digest": hash(lean),
             "preparer":"test-proposal-operation", "reviewer":"test-audit-operation",
         });
-        let source = json!({"revision":SOURCE_SHA,"path":"README.md","sha256":hash(statement)});
         let proposal = json!({
             "schema":"mathesis.paper-target-proposal.v1","repository":repo,"target_id":ID,
-            "source":source,"source_digest":hash(statement),"kind":"open-question","environment":registry["environment"],
+            "source":source,"source_digest":source["sha256"],"kind":kind,"environment":registry["environment"],
             "target":{"state":"preparing","lean":lean,"target_digest":hash(lean)},
             "producer_operation":"test-proposal-operation","review_scope":scope,
         });
         let canonical = format!("{}\n", serde_json::to_string_pretty(&proposal).unwrap());
         let audit = json!({
             "schema":"mathesis.paper-target-audit.v1","repository":repo,"target_id":ID,
-            "source_digest":hash(statement),"proposal_digest":hash(&canonical),
+            "source_digest":source["sha256"],"proposal_digest":hash(&canonical),
             "reviewer_operation":"test-audit-operation","disposition":"supported","omitted_source_clauses":[],
         }).to_string();
         let mut review = scope;
         review["evidence"] = json!({
             "owner_pull_request":2,"proposal_sha256":hash(&canonical),"audit_sha256":hash(&audit),
         });
-        registry["targets"][ID] = json!({
-            "state":"ready","kind":"open-question","source":source,"target_digest":hash(lean),"review":review,
-        });
+        let row = &mut registry["targets"][ID];
+        row["state"] = json!("ready");
+        row["kind"] = json!(kind);
+        row["source"] = source;
+        row["target_digest"] = json!(hash(lean));
+        row["review"] = review;
         self.admitted.extend([
             (REGISTRY.into(), registry.to_string().into_bytes()),
             (TARGET.into(), lean.into()),
@@ -196,6 +233,11 @@ impl TargetMock {
             );
             assert_eq!(input["expectedHeadOid"], self.head());
             let additions = input["fileChanges"]["additions"].as_array().unwrap();
+            let paths: Vec<_> = additions
+                .iter()
+                .map(|entry| entry["path"].as_str().unwrap())
+                .collect();
+            let registering = matches!(self.head(), BOUND | ADVANCED) && paths == [REGISTRY];
             let mut expected_paths = Vec::new();
             if self.head() == INITIAL_COMMIT {
                 expected_paths.extend([REGISTRY, ANSWERS[0], ANSWERS[1]]);
@@ -205,7 +247,12 @@ impl TargetMock {
                     .into_iter()
                     .filter(|path| !self.rebound.contains_key(*path)),
             );
-            if self.current_filemap().is_some() {
+            if self.head() == INITIAL_COMMIT && paths.contains(&TARGET) {
+                expected_paths.push(TARGET);
+            }
+            if registering {
+                expected_paths.push(REGISTRY);
+            } else if self.current_filemap().is_some() {
                 expected_paths.push(FILEMAP);
             }
             assert_eq!(
@@ -245,9 +292,17 @@ impl TargetMock {
                     .decode(entry["contents"].as_str().unwrap())
                     .unwrap();
                 let previous = self.rebound.insert(path.into(), data);
-                assert!(previous.is_none() || path == FILEMAP || path == MANUSCRIPT);
+                assert!(
+                    previous.is_none()
+                        || path == FILEMAP
+                        || path == MANUSCRIPT
+                        || (registering && path == REGISTRY)
+                );
             }
-            if self.lose_response {
+            if self.original.is_empty() {
+                self.original = self.rebound.clone();
+            }
+            if self.lose_response || (registering && self.lose_registration_response) {
                 let lost = futures_util::stream::once(async {
                     Err::<String, _>(std::io::Error::other("mock target response interrupted"))
                 });
@@ -340,18 +395,30 @@ impl TargetMock {
                         .as_bytes()
                         .to_vec(),
                 ),
+                (TARGET, ADMISSION_PR_HEAD) if self.changed_admission_target => {
+                    Some(b"def changed : Prop := True".to_vec())
+                }
                 (_, ADMITTED | ADMISSION_PR_HEAD | SOURCE_SHA) => self
                     .admitted
                     .get(file)
                     .or_else(|| self.rebound.get(file))
                     .cloned(),
-                (_, BOUND | BACKFILLED) => self.rebound.get(file).cloned(),
+                (_, BOUND) if self.head() != BOUND => self.original.get(file).cloned(),
+                (_, BOUND | ADVANCED | BACKFILLED) => self.rebound.get(file).cloned(),
                 _ => panic!("unexpected Git file {file} at {revision}"),
             };
             return match content {
                 Some(bytes) => Json(json!({"type":"file","path":file,"encoding":"base64","size":bytes.len(),"content":STANDARD.encode(bytes)})).into_response(),
                 None => StatusCode::NOT_FOUND.into_response(),
             };
+        }
+        if path == "commits" {
+            let values: BTreeMap<_, _> =
+                url::form_urlencoded::parse(query.unwrap().as_bytes()).collect();
+            assert_eq!(values["sha"], self.head());
+            assert_eq!(values["path"], TARGET);
+            assert_eq!(values["per_page"], "1");
+            return Json(json!([{"sha":BOUND,"parents":[{"sha":INITIAL_COMMIT}]}])).into_response();
         }
         if let Some(range) = path.strip_prefix("compare/") {
             assert!(matches!(
@@ -361,7 +428,7 @@ impl TargetMock {
             let (from, to) = range.split_once("...").unwrap();
             assert!(matches!(
                 from,
-                INITIAL_COMMIT | SOURCE_SHA | BOUND | BACKFILLED
+                INITIAL_COMMIT | SOURCE_SHA | BOUND | ADVANCED | BACKFILLED
             ));
             assert_eq!(to, self.head());
             return Json(json!({"merge_base_commit":{"sha":from}})).into_response();
@@ -397,8 +464,10 @@ impl TargetMock {
                 "base":{"ref":"main","repo":{"id":id,"full_name":repo}},
                 "merged_by":{"login":"example-owner","id":77,"type":"User"},
             }),
-            "pulls/2/files" => json!([REGISTRY, TARGET, PROPOSAL, AUDIT]
-                .map(|path| json!({"filename":path,"status":"added"}))),
+            "pulls/2/files" => {
+                json!([REGISTRY, PROPOSAL, AUDIT]
+                    .map(|path| json!({"filename":path,"status":"added"})))
+            }
             path if path.starts_with("releases/tags/") => {
                 assert_eq!(path, format!("releases/tags/paper-elaboration-{ADMITTED}"));
                 if !self.published {
@@ -456,6 +525,87 @@ fn hash(bytes: impl AsRef<[u8]>) -> String {
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect()
+}
+
+async fn save_frozen_registration(fixture: &Fixture) {
+    fixture.collection.update_one(doc! {"_id": fixture.id},doc! {"$set": {
+        "frozen.targetRegistration": {
+            "registration": {"kind":"written-result", "authors":["Ada"], "locator":"Example 1", "priorCredit":"Original example",
+            "value":{"en":"Check addition", "zh":"检查加法"}},
+            "reading":{"en":{"title":"Add zero","statement":STATEMENT,"value":"Check addition"},
+                       "zh":{"title":"加零","statement":"自然数加零不变。","value":"检查加法"}}
+        }
+    }}).await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn lost_publication_response_pins_the_original_source_after_branch_advances() {
+    let fixture = Fixture::new(Mock {
+        target: TargetMock {
+            lose_response: true,
+            ..TargetMock::default()
+        },
+        ..Mock::default()
+    })
+    .await;
+    save_frozen_registration(&fixture).await;
+    let status = fixture.service().resume(fixture.id).await.unwrap();
+    assert_eq!(
+        failure(&status),
+        FailureCode::TargetInitializationUnconfirmed
+    );
+    {
+        let mut mock = fixture.mock.lock().await;
+        mock.target.lose_response = false;
+        mock.target.advanced = true;
+    }
+    fixture.service().resume(fixture.id).await.unwrap();
+    fixture.assert_waiting_target().await;
+    let mock = fixture.mock.lock().await;
+    mock.target.assert_registered(LEAN);
+    assert_eq!(mock.target.mutations, 2);
+    drop(mock);
+    fixture.finish(1).await;
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn registered_target_recovers_lost_receipt_and_rejects_changed_lean() {
+    let fixture = Fixture::new(Mock {
+        target: TargetMock {
+            lose_registration_response: true,
+            ..TargetMock::default()
+        },
+        ..Mock::default()
+    })
+    .await;
+    save_frozen_registration(&fixture).await;
+    let status = fixture.service().resume(fixture.id).await.unwrap();
+    assert_eq!(
+        failure(&status),
+        FailureCode::TargetInitializationUnconfirmed
+    );
+    fixture.service().resume(fixture.id).await.unwrap();
+    fixture.assert_waiting_target().await;
+    {
+        let mut mock = fixture.mock.lock().await;
+        mock.target.assert_registered(LEAN);
+        assert_eq!(mock.target.mutations, 2);
+        let manifest: Value = serde_json::from_slice(&mock.target.rebound[REGISTRY]).unwrap();
+        assert_eq!(manifest["targets"][ID]["kind"], "written-result");
+        assert_eq!(manifest["targets"][ID]["source"]["authors"], json!(["Ada"]));
+        mock.target
+            .rebound
+            .insert(TARGET.into(), b"def replacement := True".to_vec());
+    }
+    let status = fixture.service().resume(fixture.id).await.unwrap();
+    assert_eq!(failure(&status), FailureCode::TargetWorkspaceConflict);
+    let mock = fixture.mock.lock().await;
+    assert_eq!(mock.target.rebound[TARGET], b"def replacement := True");
+    assert_eq!(mock.target.mutations, 2);
+    drop(mock);
+    fixture.finish(1).await;
 }
 
 #[tokio::test]
@@ -715,6 +865,13 @@ async fn readback_requires_matching_target_and_authenticated_admission() {
     {
         let mut mock = fixture.mock.lock().await;
         mock.target.invalid_asset = false;
+        mock.target.changed_admission_target = true;
+    }
+    let status = fixture.service().resume(fixture.id).await.unwrap();
+    assert_eq!(failure(&status), FailureCode::TargetAdmissionConflict);
+    {
+        let mut mock = fixture.mock.lock().await;
+        mock.target.changed_admission_target = false;
         mock.target.permission_denied = true;
     }
     let status = fixture.service().resume(fixture.id).await.unwrap();
@@ -746,7 +903,7 @@ async fn readback_requires_matching_target_and_authenticated_admission() {
     assert_eq!(target.get_str("digest").unwrap(), hash(LEAN));
     assert_eq!(target.get_str("id").unwrap(), ID);
     assert_eq!(target.get_str("contributionUrl").unwrap(), format!(
-        "https://github.com/lean4human/{NAME}/new/main?filename=lean%2Fproofs%2Fexample%2FSolution.lean"
+        "https://github.com/lean4human/{NAME}/new/main?filename=lean%2Fproofs%2Fproposition%2FSolution.lean"
     ));
     assert_eq!(fixture.mock.lock().await.target.mutations, 1);
     let mut env = settings();

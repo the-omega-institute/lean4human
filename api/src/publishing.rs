@@ -187,9 +187,50 @@ struct Translation {
     subjects: Vec<SubjectLabel>,
 }
 
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
+pub(crate) struct TargetRegistration {
+    pub kind: String,
+    pub locator: String,
+    pub authors: Vec<String>,
+    pub prior_credit: String,
+    pub value: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct FrozenRegistration {
+    pub registration: TargetRegistration,
+    pub reading: BTreeMap<String, Value>,
+}
+
+// Mathesis checks each source and reading field with reviewed_text when it loads a preparing row.
+fn complete_text(value: &str) -> bool {
+    !value.trim().is_empty()
+        && value.len() <= 30_000
+        && !value.contains('\0')
+        && !matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "todo"
+                | "tbd"
+                | "pending"
+                | "unknown"
+                | "n/a"
+                | "..."
+                | "…"
+                | "not reviewed"
+                | "to be determined"
+                | "see above"
+                | "see paper"
+                | "see source"
+                | "same as source"
+        )
+}
+
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
 struct Content {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    target_registration: Option<TargetRegistration>,
     translations: Translations,
     title: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -216,6 +257,8 @@ pub(crate) enum LeanInputKind {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Frozen {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_registration: Option<FrozenRegistration>,
     pub title: String,
     pub statement: String,
     pub source: String,
@@ -750,18 +793,114 @@ impl Content {
         validate_text(&self.source, 8192)?;
         validate_text(&self.assumptions, 32 * 1024)?;
         validate_text(&self.lean_statement, 64 * 1024)?;
+        if let Some(registration) = &mut self.target_registration {
+            if registration.authors.len() > 128
+                || registration
+                    .value
+                    .keys()
+                    .any(|code| !matches!(code.as_str(), "en" | "zh"))
+            {
+                return Err(invalid("invalid_target_registration"));
+            }
+            for field in registration
+                .authors
+                .iter_mut()
+                .chain(registration.value.values_mut())
+                .chain([
+                    &mut registration.locator,
+                    &mut registration.prior_credit,
+                    &mut registration.kind,
+                ])
+            {
+                normalize_translation(field, 30_000)?;
+            }
+        }
         Ok(self)
     }
 
-    fn frozen(self) -> Result<Frozen> {
-        if !crate::publication_policy::freezable(
-            !self.title.is_empty(),
-            !self.statement.trim().is_empty(),
-            !self.lean_statement.trim().is_empty(),
-        ) {
-            return Err(invalid("incomplete_problem"));
+    fn frozen(self) -> std::result::Result<Frozen, JsonError> {
+        let registration = self.target_registration.unwrap_or_default();
+        let mut missing = Vec::new();
+        let title = !self.title.trim().is_empty();
+        let statement = !self.statement.trim().is_empty();
+        let lean = !self.lean_statement.trim().is_empty();
+        if !crate::publication_policy::freezable(title, statement, lean) {
+            for (field, present) in [
+                ("title", title),
+                ("statement", statement),
+                ("leanStatement", lean),
+            ] {
+                if !present {
+                    missing.push(field.to_owned());
+                }
+            }
+        }
+        for (path, valid) in [
+            ("source", !self.source.trim().is_empty()),
+            ("assumptions", !self.assumptions.trim().is_empty()),
+            (
+                "targetRegistration.kind",
+                matches!(
+                    registration.kind.as_str(),
+                    "open-question" | "written-result"
+                ),
+            ),
+            (
+                "targetRegistration.authors",
+                !registration.authors.is_empty()
+                    && registration.authors.len() <= 128
+                    && registration.authors.iter().all(|name| complete_text(name)),
+            ),
+            (
+                "targetRegistration.locator",
+                complete_text(&registration.locator),
+            ),
+            (
+                "targetRegistration.priorCredit",
+                complete_text(&registration.prior_credit),
+            ),
+        ] {
+            if !valid {
+                missing.push(path.to_owned());
+            }
+        }
+        let mut reading = BTreeMap::new();
+        for locale in ["en", "zh"] {
+            let text = self.translations.get(locale);
+            let title = text
+                .map(|t| t.title.as_str())
+                .filter(|t| !t.is_empty())
+                .unwrap_or(if locale == "en" { &self.title } else { "" });
+            let statement = text
+                .map(|t| t.statement.as_str())
+                .filter(|t| !t.is_empty())
+                .unwrap_or(if locale == "en" { &self.statement } else { "" });
+            let value = registration.value.get(locale).map_or("", String::as_str);
+            for (path, text) in [
+                (format!("translations.{locale}.title"), title),
+                (format!("translations.{locale}.statement"), statement),
+                (format!("targetRegistration.value.{locale}"), value),
+            ] {
+                if !complete_text(text) {
+                    missing.push(path);
+                }
+            }
+            reading.insert(
+                locale.to_owned(),
+                json!({"title":title,"statement":statement,"value":value}),
+            );
+        }
+        if !missing.is_empty() {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error":"incomplete_target_registration","fields":missing})),
+            ));
         }
         Ok(Frozen {
+            target_registration: Some(FrozenRegistration {
+                registration,
+                reading,
+            }),
             title: self.title,
             statement: self.statement,
             source: self.source,
@@ -790,6 +929,7 @@ fn content(row: &Document) -> Result<Content> {
         &[
             "title",
             "statementSlug",
+            "targetRegistration",
             "translations",
             "statement",
             "source",
@@ -1135,6 +1275,9 @@ async fn save(
     )?)?;
     write_aliases(&mut fields, &aliases)?;
     // PUT replaces draft content. Null also lets a caller return to the title-derived slug.
+    if !fields.contains_key("targetRegistration") {
+        fields.insert("targetRegistration", bson::Bson::Null);
+    }
     if !fields.contains_key("statementSlug") {
         fields.insert("statementSlug", bson::Bson::Null);
     }
@@ -1255,13 +1398,28 @@ async fn publish_content(
     let digest = auth::sha256(&serde_json::to_string(&content).map_err(|_| BAD_DATA)?);
     let mut row = document(&content)?;
     write_aliases(&mut row, &aliases)?;
-    let (slug, fields) = publication(content, 1, publisher.subject())?;
-    row.extend(fields);
-    row.insert("revision", 1_i64);
-    let row = a
-        .store
-        .insert_publication(&publisher, key, &slug, &digest, row)
-        .await?;
+    let missing_registration = content.target_registration.is_none();
+    let row = match publication(content, 1, publisher.subject()) {
+        Ok((slug, fields)) => {
+            row.extend(fields);
+            row.insert("revision", 1_i64);
+            a.store
+                .insert_publication(&publisher, key, &slug, &digest, row)
+                .await?
+        }
+        // Older callers may replay an already frozen request that predates registration fields.
+        Err(error) if missing_registration => {
+            match a
+                .store
+                .matching_publication(&publisher, key, &digest)
+                .await?
+            {
+                Some(original) => original,
+                None => return Err(error.into_response().into()),
+            }
+        }
+        Err(error) => return Err(error.into_response().into()),
+    };
     if row.get_str("stage").map_err(|_| BAD_DATA)? == "queued" {
         let id = row.get_object_id("_id").map_err(|_| BAD_DATA)?;
         return Ok(provision(&a, id, row).await?);

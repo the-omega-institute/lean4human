@@ -549,9 +549,15 @@ impl PublisherAttempt<'_> {
                 .read_repository(&reader, &self.intent, &self.verified)
                 .await?;
             let lean = target::lean_file(&self.frozen);
-            let target =
-                target::read_after_publisher(&reader, &repository, &self.verified, &run, &lean)
-                    .await?;
+            let target = target::read_after_publisher(
+                &reader,
+                &repository,
+                &self.verified,
+                &run,
+                &self.frozen,
+                &lean,
+            )
+            .await?;
             Ok::<_, Failure>((repository, target))
         };
         let Ok((repository, Some(mut target))) = read.await else {
@@ -904,6 +910,8 @@ impl Attempt<'_> {
                 .insert("provisioning.revision", self.status.revision);
         }
 
+        let workspace =
+            target::register(session, repository, verified, workspace, frozen, &lean).await?;
         let Some(mut target) =
             target::read_ready(&session.reader, repository, verified, workspace, &lean).await?
         else {
