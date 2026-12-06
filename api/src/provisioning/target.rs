@@ -19,6 +19,9 @@ const PUBLICATION: &str = "lean/preparation/portal-publication";
 const PUBLICATION_README: &str = "lean/preparation/portal-publication/README.md";
 const PUBLICATION_LEAN: &str = "lean/preparation/portal-publication/Target.lean";
 const MANUSCRIPT: &str = "README.md";
+const PREPARED_PROFILE: &str = "docs/layer-mathesis/harness/profiles/trureturing";
+const BASE_ENVIRONMENT_FILES: [&str; 3] = ["lake-manifest.json", "lakefile.toml", "lean-toolchain"];
+const LIBRARY_ENVIRONMENT_FILES: [&str; 2] = ["mathesis-libraries.json", "library-module.txt"];
 const FILEMAP: &str = ".chrono-harness/FILEMAP.json";
 const ANSWERS: [&str; 2] = [
     ".chrono-harness/template-answers.yml",
@@ -623,12 +626,51 @@ async fn rebound_registry(
             )
         })),
     )?;
-    require(descended, WORKSPACE)?;
+    require(descended && registry["auto_merge"] == false, WORKSPACE)?;
+    if registry["environment"] != rebound["environment"] {
+        check_prepared_environment(session, repository, initial, head, rebound, &registry).await?;
+    }
+    Ok(registry)
+}
+
+async fn check_prepared_environment(
+    session: &ReadSession<'_>,
+    repository: &Repository,
+    initial: &str,
+    head: &str,
+    rebound: &Value,
+    registry: &Value,
+) -> Result<(), Failure> {
+    let mut expected = rebound["environment"].clone();
+    require(expected.get("libraries").is_none(), WORKSPACE)?;
+    // Git tree identity binds every filename, mode and blob, including additions.
+    // The profile source is the verified original template tree, even on recovery.
+    let source = format!("git/trees/{initial}:{PREPARED_PROFILE}");
+    let installed = format!("git/trees/{head}:lean/environment");
+    let (source, installed) = tokio::try_join!(
+        provider_json(session.target_read(repository, &source)),
+        provider_json(session.target_read(repository, &installed)),
+    )?;
     require(
-        registry["environment"] == rebound["environment"] && registry["auto_merge"] == false,
+        source["sha"].as_str().is_some_and(valid_sha) && source["sha"] == installed["sha"],
         WORKSPACE,
     )?;
-    Ok(registry)
+    let manifest = format!("{PREPARED_PROFILE}/lake-manifest.json");
+    let declaration = format!("{PREPARED_PROFILE}/mathesis-libraries.json");
+    let (manifest, declaration) = tokio::try_join!(
+        file(session, repository, &manifest, initial),
+        file(session, repository, &declaration, initial),
+    )?;
+    let manifest = serde_json::from_slice(&manifest).map_err(|_| WORKSPACE)?;
+    let libraries =
+        mathesis_verifier::parse_libraries(&declaration, &manifest).map_err(|_| WORKSPACE)?;
+    require(
+        matches!(&libraries[..], [lib] if lib.name == "trureturing"
+            && lib.url.as_deref() == Some("https://github.com/the-omega-institute/trureturing")),
+        WORKSPACE,
+    )?;
+    expected["libraries"] = json!(libraries);
+    require(registry["environment"] == expected, WORKSPACE)
 }
 
 #[derive(Deserialize)]
@@ -1217,7 +1259,12 @@ async fn read_elaboration(
             ADMISSION,
         )?;
     }
-    for environment_file in ["lake-manifest.json", "lakefile.toml", "lean-toolchain"] {
+    let library_files = if registry["environment"].get("libraries").is_some() {
+        LIBRARY_ENVIRONMENT_FILES.as_slice()
+    } else {
+        &[]
+    };
+    for environment_file in BASE_ENVIRONMENT_FILES.iter().chain(library_files).copied() {
         let path = format!("lean/environment/{environment_file}");
         require(
             detail["environment_files"][environment_file]
