@@ -430,12 +430,8 @@ impl Attempt<'_> {
                     "kernelLogSha256": evidence.comparison.report_digest,
                 }
         };
-        if paper_policy(&evidence.identity.harness_revision)
-            .is_some_and(|policy| policy.resolve_upstream)
-        {
-            if let Some(usage) = &evidence.receipt.library_use {
-                citation.insert("trureturingRevision", &usage.libraries[0].revision);
-            }
+        if let Some(revision) = &evidence.upstream_revision {
+            citation.insert("trureturingRevision", revision);
         }
         if let Some(topic) = topic {
             citation
@@ -1907,12 +1903,17 @@ struct Identity {
 }
 #[derive(Deserialize)]
 struct Shard {
+    upstream: Option<Upstream>,
     id: String,
     target: Target,
     environment: Value,
     environment_files: BTreeMap<String, String>,
     input_digest: String,
     verification: VerificationInput,
+}
+#[derive(Deserialize)]
+struct Upstream {
+    revision: String,
 }
 #[derive(Deserialize, PartialEq)]
 struct Target {
@@ -1928,6 +1929,7 @@ struct VerificationInput {
 }
 #[derive(Deserialize)]
 struct Receipt {
+    upstream_revision: Option<String>,
     schema: String,
     identity: Identity,
     target: String,
@@ -2145,9 +2147,20 @@ fn proof_environment_matches(
     prepared: &Value,
     used: Option<&mathesis_verifier::LibraryUse>,
     resolve_upstream: bool,
+    selected: Option<&str>,
+    recorded: Option<&str>,
 ) -> bool {
-    if !resolve_upstream || used.is_none() {
-        return admitted == prepared;
+    if !resolve_upstream {
+        return selected.is_none() && recorded.is_none() && admitted == prepared;
+    }
+    let Some(revision) = selected else {
+        return false;
+    };
+    if recorded != Some(revision) || revision.len() != 40 || !sha(revision) {
+        return false;
+    }
+    if used.is_none() {
+        return admitted == prepared && prepared.get("libraries").is_none();
     }
     let Some([library]) = prepared["libraries"].as_array().map(Vec::as_slice) else {
         return false;
@@ -2162,8 +2175,7 @@ fn proof_environment_matches(
     expected == *prepared
         && pin.name == "trureturing"
         && pin.url.as_deref() == Some(TRURETURING_URL)
-        && pin.revision.len() == 40
-        && sha(&pin.revision)
+        && pin.revision == revision
         && library["name"] == pin.name
         && library["url"] == TRURETURING_URL
         && library["revision"] == pin.revision
@@ -2217,6 +2229,11 @@ fn check_archive(
             paper_policy(&plan.identity.harness_revision)
                 .is_some_and(|policy| policy.resolve_upstream)
                 && run.topic_workflow(),
+            shard
+                .upstream
+                .as_ref()
+                .map(|upstream| upstream.revision.as_str()),
+            receipt.upstream_revision.as_deref(),
         )
         || shard.environment_files.is_empty()
         || !shard.environment_files.values().all(|value| sha256(value))

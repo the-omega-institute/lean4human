@@ -165,35 +165,39 @@ fn upstream_proofs_are_bound_to_their_run_and_the_fixed_mathlib_target() {
     };
     let (first_environment, first_receipt) = binding(BASE);
     let (next_environment, next_receipt) = binding(HEAD);
-    assert!(proof_environment_matches(&admitted, &admitted, None, true));
-    for (environment, receipt) in [
-        (&first_environment, &first_receipt),
-        (&next_environment, &next_receipt),
+    let check =
+        |prepared: &Value, usage: Option<&mathesis_verifier::LibraryUse>, selected, recorded| {
+            proof_environment_matches(&admitted, prepared, usage, true, selected, recorded)
+        };
+    assert!(check(&admitted, None, Some(BASE), Some(BASE)));
+    assert!(!check(&admitted, None, None, None));
+    assert!(!check(&admitted, None, Some(BASE), Some(HEAD)));
+    for (rev, environment, receipt) in [
+        (BASE, &first_environment, &first_receipt),
+        (HEAD, &next_environment, &next_receipt),
     ] {
-        assert!(proof_environment_matches(
-            &admitted,
-            environment,
-            Some(receipt),
-            true
-        ));
+        assert!(check(environment, Some(receipt), Some(rev), Some(rev)));
         assert!(!proof_environment_matches(
             &admitted,
             environment,
             Some(receipt),
-            false
-        ));
-        assert!(!proof_environment_matches(
-            &admitted,
-            environment,
+            false,
             None,
-            true
+            None
         ));
+        assert!(!check(environment, None, Some(rev), Some(rev)));
     }
-    assert!(!proof_environment_matches(
-        &admitted,
+    assert!(!check(
         &next_environment,
         Some(&first_receipt),
-        true
+        Some(HEAD),
+        Some(HEAD)
+    ));
+    assert!(!check(
+        &first_environment,
+        Some(&first_receipt),
+        Some(HEAD),
+        Some(HEAD)
     ));
     for (field, value) in [
         ("mathlib_revision", json!(HEAD)),
@@ -201,11 +205,11 @@ fn upstream_proofs_are_bound_to_their_run_and_the_fixed_mathlib_target() {
     ] {
         let mut changed = first_environment.clone();
         changed[field] = value;
-        assert!(!proof_environment_matches(
-            &admitted,
+        assert!(!check(
             &changed,
             Some(&first_receipt),
-            true
+            Some(BASE),
+            Some(BASE)
         ));
     }
     for (field, value) in [
@@ -221,11 +225,12 @@ fn upstream_proofs_are_bound_to_their_run_and_the_fixed_mathlib_target() {
             "url" => receipt.libraries[0].url = Some(value.into()),
             _ => receipt.libraries[0].revision = value.into(),
         }
-        assert!(!proof_environment_matches(
-            &admitted,
+        let revision = if field == "revision" { value } else { BASE };
+        assert!(!check(
             &changed,
             Some(&receipt),
-            true
+            Some(revision),
+            Some(revision)
         ));
     }
 }
