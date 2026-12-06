@@ -346,11 +346,13 @@ async fn exchange(
         .as_str()
         .filter(|s| !s.is_empty() && s.len() <= 255)
         .ok_or(BAD)?;
-    if c["nonce"] != nonce
-        || c["iat"].as_u64().is_none_or(|v| v > now() + 5)
-        || c.get("azp").is_some_and(|v| v != &b.client)
-        || (c["aud"].as_array().is_some_and(|l| l.len() > 1) && c["azp"] != b.client)
-    {
+    if !access_policy::login_claims(
+        c["nonce"] == nonce,
+        c["iat"].as_u64(),
+        now(),
+        c.get("azp").map(|v| v == &b.client),
+        c["aud"].as_array().is_some_and(|aud| aud.len() > 1),
+    ) {
         return Err(BAD);
     }
     if c.get("at_hash").is_some_and(|v| {
@@ -360,7 +362,7 @@ async fn exchange(
         return Err(BAD);
     }
     let now = now();
-    let until = c["exp"].as_u64().ok_or(BAD)?.min(now + 3600);
+    let until = access_policy::session_end(c["exp"].as_u64().ok_or(BAD)?, now);
     if until <= now {
         return Err(BAD);
     }
@@ -442,11 +444,13 @@ fn expected_subject(
     let Some(value) = one(h, "x-chrono-expected-subject")? else {
         return Ok(());
     };
-    let matches = if value.is_empty() {
-        subject.is_none() && !proxy
-    } else {
-        browser && !proxy && subject.is_some_and(|s| value == encoded_subject(s))
-    };
+    let matches = access_policy::expected_account(
+        value.is_empty(),
+        subject.is_some(),
+        subject.is_some_and(|s| !value.is_empty() && value == encoded_subject(s)),
+        proxy,
+        browser,
+    );
     if matches {
         Ok(())
     } else {
@@ -665,12 +669,12 @@ async fn service_account_actor(a: &App, h: &HeaderMap, required_scope: &str) -> 
             false,
         )
         .await?;
-    if claims["sa"] != true
-        || claims["token_type"] != "access"
-        || claims["exp"]
-            .as_u64()
-            .is_none_or(|expires| expires <= now())
-    {
+    if !access_policy::service_token(
+        claims["sa"] == true,
+        claims["token_type"] == "access",
+        claims["exp"].as_u64(),
+        now(),
+    ) {
         return Err(BAD);
     }
     let subject = claims["sub"]
