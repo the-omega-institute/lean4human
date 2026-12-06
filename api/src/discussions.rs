@@ -256,7 +256,9 @@ async fn list(State(a): State<App>, h: HeaderMap, Query(q): Query<Params>) -> Re
     ))
 }
 async fn create(State(a): State<App>, h: HeaderMap, body: Bytes) -> Result<Response> {
-    let who = auth::actor(&a, &h, &Method::POST).await?.ok_or(LOGIN)?;
+    let who = auth::action_actor(&a, &h, &Method::POST, Some(&permissions::CREATE_THREAD))
+        .await?
+        .ok_or(LOGIN)?;
     let data = input(
         &h,
         &body,
@@ -278,21 +280,38 @@ async fn create(State(a): State<App>, h: HeaderMap, body: Bytes) -> Result<Respo
     } else {
         &who.user.subject
     };
-    let manager = if org {
-        let role = who.role(&a, owner_id).await?.ok_or(DENIED)?;
-        if a.organization_id.as_deref() == Some(owner_id)
-            && !permissions::allowed(
+    let service_account = who.kind == "service_account";
+    let manager = if service_account {
+        if !org
+            || v != "internal"
+            || !permissions::service_account_allowed(
                 &a,
+                &who,
                 owner_id,
-                permissions::Principal::OrganizationRole(&role),
                 &permissions::CREATE_THREAD,
-                who.permission_claims.as_ref(),
             )
             .await?
         {
             return Err(DENIED);
         }
-        access_policy::create_org_thread(thread_role(Some(&role)), v == "public").ok_or(DENIED)?
+        false
+    } else if org {
+        let role = who.role(&a, owner_id).await?.ok_or(DENIED)?;
+        let role_kind = thread_role(Some(&role));
+        if a.organization_id.as_deref() == Some(owner_id) {
+            let granted = permissions::allowed(
+                &a,
+                owner_id,
+                who.organization_principal(&role),
+                &permissions::CREATE_THREAD,
+                who.permission_claims.as_ref(),
+            )
+            .await?;
+            access_policy::create_deployment_thread(granted, role_kind, v == "public")
+                .ok_or(DENIED)?
+        } else {
+            access_policy::create_org_thread(role_kind, v == "public").ok_or(DENIED)?
+        }
     } else {
         true
     };
@@ -301,7 +320,7 @@ async fn create(State(a): State<App>, h: HeaderMap, body: Bytes) -> Result<Respo
     a.store.threads().await?.insert_one(&row).await?;
     Ok((
         StatusCode::CREATED,
-        Json(json!({"thread":thread_view(row,&Access{edit:true,browser:who.kind=="browser",manage:manager,org_role:None,comment:true})?})),
+        Json(json!({"thread":thread_view(row,&Access{edit:!service_account,browser:who.kind=="browser",manage:manager,org_role:None,comment:!service_account})?})),
     )
         .into_response())
 }
@@ -311,19 +330,34 @@ async fn load(
     key: &str,
     projection: Document,
 ) -> Result<(Document, Access, Document)> {
-    let key = id(key)?;
+    let (row, guard) = load_row(a, key, projection, None).await?;
+    let p = access(a, who, &row).await?;
+    Ok((row, p, guard))
+}
+
+async fn load_row(
+    a: &App,
+    key: &str,
+    projection: Document,
+    organization: Option<&str>,
+) -> Result<(Document, Document)> {
+    let mut guard = doc! {"_id":id(key)?};
+    if let Some(organization) = organization {
+        guard.insert("ownerType", "organization");
+        guard.insert("ownerId", organization);
+    }
     let row = a
         .store
         .threads()
         .await?
-        .find_one(doc! {"_id":key})
+        .find_one(guard.clone())
         .projection(projection)
         .await?
         .ok_or(MISSING)?;
-    let p = access(a, who, &row).await?;
-    let guard = doc! {"_id":key,"visibility":field(&row,"visibility")?};
-    Ok((row, p, guard))
+    guard.insert("visibility", field(&row, "visibility")?);
+    Ok((row, guard))
 }
+
 fn check_visibility(row: &Document, expected: Option<&str>) -> Result<()> {
     if expected != Some(field(row, "visibility")?) {
         return Err(CHANGED);
@@ -468,15 +502,38 @@ async fn comment(
     method: Method,
     body: Bytes,
 ) -> Result<Response> {
-    let who = auth::actor(&a, &h, &method).await?;
+    let action = (method == Method::DELETE).then_some(&permissions::MODERATE_COMMENTS);
+    let who = auth::action_actor(&a, &h, &method, action).await?;
     id(&cid)?;
-    let (row, p, mut guard) = load(
-        &a,
-        who.as_ref(),
-        &key,
-        projection(doc! {"$elemMatch":{"id":&cid}}.into()),
-    )
-    .await?;
+    let selected = projection(doc! {"$elemMatch":{"id":&cid}}.into());
+    let (row, access, mut guard) = if let Some(actor) = who
+        .as_ref()
+        .filter(|actor| action.is_some() && actor.kind != "browser")
+    {
+        let org = a.organization_id.as_deref().ok_or(DENIED)?;
+        let action = &permissions::MODERATE_COMMENTS;
+        let allowed = if actor.kind == "service_account" {
+            permissions::service_account_allowed(&a, actor, org, action).await?
+        } else {
+            let role = actor.role(&a, org).await?.ok_or(DENIED)?;
+            permissions::allowed(
+                &a,
+                org,
+                actor.organization_principal(&role),
+                action,
+                actor.permission_claims.as_ref(),
+            )
+            .await?
+        };
+        if !allowed {
+            return Err(DENIED);
+        }
+        let (row, guard) = load_row(&a, &key, selected, Some(org)).await?;
+        (row, None, guard)
+    } else {
+        let (row, access, guard) = load(&a, who.as_ref(), &key, selected).await?;
+        (row, Some(access), guard)
+    };
     let mut item = row
         .get_array("comments")
         .ok()
@@ -484,8 +541,13 @@ async fn comment(
         .and_then(Bson::as_document)
         .ok_or(MISSING)?
         .clone();
-    let moderate = can_moderate_comments(&a, &row, &p).await?;
-    let (edit, delete) = reply_rights(&item, who.as_ref(), &p, moderate);
+    let (edit, delete, moderate) = if let Some(access) = &access {
+        let moderate = can_moderate_comments(&a, &row, access).await?;
+        let (edit, delete) = reply_rights(&item, who.as_ref(), access, moderate);
+        (edit, delete, moderate)
+    } else {
+        (false, true, true)
+    };
     guard.insert("comments.id", &cid);
     let coll = a.store.threads().await?;
     if method == Method::DELETE {
@@ -511,6 +573,7 @@ async fn comment(
     if !edit {
         return Err(DENIED);
     }
+    let p = access.as_ref().ok_or(DENIED)?;
     let data = input(&h, &body, &["body", "expectedVisibility"])?;
     check_visibility(&row, data["expectedVisibility"].as_str())?;
     let body = text(&data["body"], 2000)?;
@@ -528,5 +591,5 @@ async fn comment(
     {
         return Err(CHANGED);
     }
-    Ok(Json(json!({"comment":reply_view(item,who.as_ref(),&p,moderate)?})).into_response())
+    Ok(Json(json!({"comment":reply_view(item,who.as_ref(),p,moderate)?})).into_response())
 }

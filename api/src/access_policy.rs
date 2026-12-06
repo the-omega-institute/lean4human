@@ -143,6 +143,22 @@ pub fn create_org_thread(role: ThreadRole, public: bool) -> Option<bool> {
     }
 }
 
+/// An action grant permits internal creation. Public creation and visibility
+/// management still require the deployment organization's administrator role.
+#[cfg_attr(verus_keep_ghost, verus_spec(manager => ensures
+    (manager == Some(true)) == (granted && role is Admin),
+    (manager == Some(false)) == (granted && !(role is Admin) && !public),
+    manager.is_none() == (!granted || (public && !(role is Admin))),
+))]
+pub fn create_deployment_thread(granted: bool, role: ThreadRole, public: bool) -> Option<bool> {
+    let administrator = matches!(role, ThreadRole::Admin);
+    if granted && (administrator || !public) {
+        Some(administrator)
+    } else {
+        None
+    }
+}
+
 /// A JWT verifier supplies signature, issuer and audience membership. For
 /// multiple audiences OpenID Connect also requires this client's azp.
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures

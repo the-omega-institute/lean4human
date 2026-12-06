@@ -60,8 +60,8 @@
       "post": {
         "operationId": "createDiscussionThread",
         "summary": "Create a personal or organization thread",
-        "description": "The authenticated subject owns a personal thread. Organization members and admins may create internal threads. Publishing an organization thread requires an admin. Requires a same-origin browser session or a signed NyxID proxy identity with access to this resource.",
-        "security": [{"NyxIDProxy": []}, {"BrowserSession": []}],
+        "description": "Browser and Agent Key callers can create personal threads and use their own role policy for the deployment organization. Publishing a public organization thread additionally requires the administrator role. A service account granted discussion.create-thread can create internal threads for the deployment organization.",
+        "security": [{"NyxIDProxy": []}, {"BrowserSession": []}, {"NyxIDServiceAccount": []}],
         "responses": {
           "201": {
             "description": "Create a personal or organization thread",
@@ -338,8 +338,8 @@
       "delete": {
         "operationId": "deleteDiscussionComment",
         "summary": "Delete a comment",
-        "description": "Authorized authors, personal thread owners and organization roles with moderation permission can remove comments. For the deployment organization, the discussion.moderate-comments policy controls moderation and defaults to admins. Check the returned delete permission. Requires a signed-in browser session and matching Origin.",
-        "security": [{"BrowserSession": []}],
+        "description": "Browser authors and personal thread owners can delete their comments where permitted. The deployment organization's discussion.moderate-comments policy independently grants moderation to browser roles, Agent Key roles and service accounts.",
+        "security": [{"BrowserSession": []}, {"NyxIDProxy": []}, {"NyxIDServiceAccount": []}],
         "responses": {
           "204": {"description": "Delete a comment"},
           "400": {"$ref": "#/components/responses/DiscussionError400"},
@@ -353,8 +353,8 @@
           {
             "name": "Origin",
             "in": "header",
-            "required": true,
-            "description": "Browser-supplied origin of this app.",
+            "required": false,
+            "description": "Required for a browser session.",
             "schema": {"type": "string"}
           }
         ]
@@ -571,6 +571,11 @@
         "in": "cookie",
         "name": "__Host-chrono-session",
         "description": "Issued by this deployment after NyxID browser sign-in. Local HTTP development uses chrono-session. Same-origin writes require a matching Origin."
+      },
+      "NyxIDServiceAccount": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "Direct OAuth access token for a NyxID service account with the exact action scope."
       },
       "NyxIDProxy": {
         "type": "apiKey",

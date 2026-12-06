@@ -149,7 +149,7 @@ Org-owned Service Account
       <section><h2>{copy.invoke}</h2>
         <pre aria-hidden="true">{`Browser session   -> org role   --+
 Agent Key / proxy -> org role   --+-> action rule
-Publisher token   -> account ID --+       |
+Service account   -> account ID --+       |
                                          v
                              automation claims *
                                          |
@@ -158,6 +158,12 @@ Publisher token   -> account ID --+       |
         <p>{copy.gateway}</p><p>{copy.checks}</p><p>{copy.identity}</p>
       </section>
     </div>
+    <section className="guide-examples">
+      <h2>{copy.actionsGuide}</h2>
+      <p>{copy.actionsGuideText}</p>
+      <dl className="guide-results">{Object.entries(copy).filter(([key]) => key.startsWith('actionGuide.')).map(([key, description]) =>
+        <div key={key}><dt><code>{key.slice('actionGuide.'.length)}</code></dt><dd>{description}</dd></div>)}</dl>
+    </section>
     <PublicationGuide copy={copy} locale={locale} />
     <RoleMatrix copy={copy} />
     <section className="guide-alternatives">

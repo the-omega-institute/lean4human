@@ -4,9 +4,14 @@ import { conditionBranches, checkManagementAccess, requestClaimOptions, requestP
 
 const subject = 'user:管理'
 const signal = new AbortController().signal
+const review = {
+  id: 'review', defaultRoles: ['admin'], roles: [], overridden: true,
+  defaultAgentRoles: [], agentRoles: [], agentRolesOverridden: false,
+  serviceAccountScope: 'app:review', serviceAccountSubjects: [],
+}
 const policy = {
   organizationId: 'org-a', currentRole: 'admin', roles: ['admin', 'member', 'viewer'],
-  revision: 2, subject, actions: [{ id: 'review', defaultRoles: ['admin'], roles: [], overridden: true }],
+  revision: 2, subject, actions: [review],
 }
 
 test('navigation requires a live administrator policy for the requested subject', async () => {
@@ -44,7 +49,7 @@ test('writes an override or restores defaults for the observed revision and sign
   for (const roles of [null, [], ['member']]) {
     const change = { organizationId: 'org-a', revision: 2, action: 'review', roles }
     const updated = { ...policy, revision: 3, actions: [
-      { id: 'review', roles: roles ?? ['admin'], overridden: roles !== null, defaultRoles: ['admin'] },
+      { ...review, roles: roles ?? ['admin'], overridden: roles !== null },
     ] }
     const received = await requestPermissions(subject, signal, change, async (url, options) => {
       assert.equal(url, '/api/v1/admin/permissions')
@@ -66,6 +71,27 @@ test('consumes policy responses only for the signed-in subject and declared role
     async () => Response.json({ ...policy, actions: [{ ...policy.actions[0], roles: ['other'] }] })), /unavailable/)
 })
 
+test('saves independent Agent Key roles and rejects an acknowledgement for another rule', async () => {
+  const base = { organizationId: 'org-a', revision: 2, action: 'review', roles: [] }
+  const update = { ...base, agentRoles: ['member'] }
+  const saved = { ...review, agentRoles: ['member'], agentRolesOverridden: true }
+  const result = await requestPermissions(subject, signal, update, async (_url, init) => {
+    assert.deepEqual(JSON.parse(String(init?.body)), { ...update, subject })
+    return Response.json({ ...policy, actions: [saved] })
+  })
+  assert.deepEqual(result.actions[0].roles, [])
+  assert.deepEqual(result.actions[0].agentRoles, ['member'])
+  for (const row of [review, { ...saved, roles: ['member'] }, { ...saved, agentRolesOverridden: false }]) {
+    await assert.rejects(requestPermissions(subject, signal, update,
+      async () => Response.json({ ...policy, actions: [row] })), /saveFailed/)
+  }
+  for (const value of [null, []]) {
+    const reply = { ...review, agentRolesOverridden: value !== null }
+    await requestPermissions(subject, signal, { ...base, agentRoles: value },
+      async () => Response.json({ ...policy, actions: [reply] }))
+  }
+})
+
 test('reports stale revisions, session changes and authorization failures for recovery', async () => {
   const cases = [
     [401, 'login_required', 'signInRequired'], [403, 'denied', 'denied'], [404, 'unconfigured', 'unconfigured'],
@@ -81,7 +107,7 @@ test('editing round-trips compound and legacy conditions, preserves untouched co
   for (const condition of [undefined, null, { claim: 'groups' as const, value: 'publication' },
     { groups: ['review', 'publish'], permissions: ['draft:publish'] },
     { anyOf: [{ groups: ['editors'], permissions: ['draft.write'] }, { groups: ['on-call'], permissions: ['release.approve'] }] }]) {
-    const change = { organizationId: 'org-a', revision: 2, action: 'review', roles: null,
+    const change = { organizationId: 'org-a', revision: 2, action: 'review', roles: [],
       ...(condition !== undefined && { proxyCondition: condition }) }
     const data = { ...policy, actions: [{ ...policy.actions[0], supportsProxyCondition: true, proxyCondition: condition ?? null }] }
     const result = await requestPermissions(subject, signal, change, async (_url, options) => {
@@ -105,7 +131,7 @@ test('reads an action’s registered scope and confirms grants and revocation fo
   assert.deepEqual(initial.actions, actions)
 
   for (const [action, expected] of [[actions[1], [id]], [actions[0], []]] as const) {
-    const change = { organizationId: policy.organizationId, action: action.id, revision: 2, roles: null, serviceAccountSubjects: [...expected] }
+    const change = { organizationId: policy.organizationId, action: action.id, revision: 2, roles: [], serviceAccountSubjects: [...expected] }
     const saved = actions.map(row => row.id === action.id ? { ...row, serviceAccountSubjects: expected } : row)
     const result = await requestPermissions(subject, signal, change, async (_url, options) => {
       assert.deepEqual(JSON.parse(String(options?.body)), { ...change, subject })
@@ -121,7 +147,7 @@ test('service account editing requires a registered scope and an exact list of d
   const account = 'df3b4c30-82ec-46bc-987f-e963fc340408'
   const registered = { serviceAccountScope: 'jobs:run', serviceAccountSubjects: [account] }
   for (const props of [
-    { serviceAccountSubjects: [] }, { serviceAccountScope: 'jobs:run' },
+    { serviceAccountSubjects: undefined }, { serviceAccountScope: undefined },
     ...[null, false, '', 'jobs:run roles', 'jobs:run\n', 'invalid"scope', 'invalid\\scope']
       .map(serviceAccountScope => ({ ...registered, serviceAccountScope })),
     ...[null, account, [account, account], ['sa_client'], [account.toUpperCase()], [account + '\n'], [1]]
@@ -135,7 +161,7 @@ test('service account editing requires a registered scope and an exact list of d
 test('registers an eligible account without granting access and confirms what the server saved', async () => {
   const account = 'df3b4c30-82ec-46bc-987f-e963fc340408'
   const action = { ...policy.actions[0], serviceAccountScope: 'jobs:run', serviceAccountSubjects: [] }
-  const change = { organizationId: policy.organizationId, revision: 2, action: action.id, roles: null,
+  const change = { organizationId: policy.organizationId, revision: 2, action: action.id, roles: [],
     verifiedServiceAccountSubjects: [account] }
   const stored = { ...action, verifiedServiceAccountSubjects: [account] }
   const read = (row: object) => async () => Response.json({ ...policy, actions: [row] })
@@ -149,7 +175,7 @@ test('registers an eligible account without granting access and confirms what th
     await assert.rejects(requestPermissions(subject, signal, undefined, read({ ...action, verifiedServiceAccountSubjects: invalid })), /unavailable/)
   }
   await assert.rejects(requestPermissions(subject, signal, undefined, read({
-    ...policy.actions[0], verifiedServiceAccountSubjects: [],
+    ...policy.actions[0], serviceAccountScope: undefined, verifiedServiceAccountSubjects: [],
   })), /unavailable/)
 })
 
@@ -215,7 +241,7 @@ test('an administrator can use an exact identifier outside the available and sav
     const request = JSON.parse(String(init?.body))
     assert.deepEqual(request.proxyCondition, { groups: [supplied] })
     return Response.json({ ...policy, actions: [{ ...policy.actions[0],
-      supportsProxyCondition: true, proxyCondition: request.proxyCondition }] })
+      roles: ['member'], supportsProxyCondition: true, proxyCondition: request.proxyCondition }] })
   })
   assert.deepEqual(siteClaimValues(updated.actions, 'groups', []), [supplied])
   assert.deepEqual(siteClaimValues(updated.actions, 'roles', []), [])

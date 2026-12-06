@@ -23,7 +23,7 @@ export function validServiceAccountSubject(value: unknown): value is string {
 export const accountRuleLists = ['serviceAccountSubjects', 'verifiedServiceAccountSubjects'] as const
 export type AccountRuleList = typeof accountRuleLists[number]
 
-export function sameServiceAccounts(left: string[], right: string[]): boolean {
+export function sameMembers(left: string[], right: string[]): boolean {
   return left.length === right.length && left.every(subject => right.includes(subject))
 }
 
@@ -31,10 +31,13 @@ export type PermissionAction = {
   id: string
   defaultRoles: string[]
   roles: string[]
+  defaultAgentRoles: string[]
+  agentRoles: string[]
+  agentRolesOverridden: boolean
   supportsProxyCondition?: boolean
   proxyCondition?: ProxyCondition | null
-  serviceAccountScope?: string
-  serviceAccountSubjects?: string[]
+  serviceAccountScope: string
+  serviceAccountSubjects: string[]
   verifiedServiceAccountSubjects?: string[]
   overridden: boolean
 }
@@ -53,13 +56,14 @@ export type PermissionChange = {
   revision: number
   action: string
   roles: string[] | null
+  agentRoles?: string[] | null
   proxyCondition?: ProxyCondition | null
   serviceAccountSubjects?: string[]
   verifiedServiceAccountSubjects?: string[]
 }
 
 const roleList = (value: unknown): value is string[] =>
-  Array.isArray(value) && value.every(role => typeof role === 'string' && role.length > 0)
+  Array.isArray(value) && new Set(value).size === value.length && value.every(role => typeof role === 'string' && role.length > 0)
 
 function validFields(fields: unknown): boolean {
   if (!fields || typeof fields !== 'object' || Array.isArray(fields)) return false
@@ -90,7 +94,6 @@ function validServiceAccountPolicy(action: PermissionAction): boolean {
   const accounts = action.serviceAccountSubjects
   const scope = action.serviceAccountScope
   const candidates = action.verifiedServiceAccountSubjects
-  if (scope === undefined) return accounts === undefined && candidates === undefined
   const validIds = (ids: unknown) => Array.isArray(ids) && ids.every(validServiceAccountSubject) && new Set(ids).size === ids.length
   // OAuth scope-token uses printable ASCII except double quote and backslash (RFC 6749 §3.3).
   return typeof scope === 'string' && scope.length > 0 && !/[^!#-\[\]-~]/.test(scope) &&
@@ -123,16 +126,23 @@ export async function requestPermissions(
       !Number.isSafeInteger(data.revision) || data.revision < 0 ||
       !Array.isArray(data.actions) || !data.actions.every((a: PermissionAction | null) => a &&
         typeof a.id === 'string' && a.id && typeof a.overridden === 'boolean' &&
+        typeof a.agentRolesOverridden === 'boolean' && roleList(a.agentRoles) && roleList(a.defaultAgentRoles) &&
         roleList(a.defaultRoles) && roleList(a.roles) && validProxyPolicy(a) && validServiceAccountPolicy(a) &&
-        [...a.roles, ...a.defaultRoles].every(role => data.roles.includes(role)))) {
+        [...a.roles, ...a.defaultRoles, ...a.agentRoles, ...a.defaultAgentRoles].every(role => data.roles.includes(role)))) {
     throw new Error(change ? 'saveFailed' : 'unavailable')
   }
   if (change) {
     const saved = (data as PermissionPolicy).actions.find(action => action.id === change.action)
+    if (!saved || data.organizationId !== change.organizationId ||
+        saved.overridden !== (change.roles !== null) || !sameMembers(saved.roles, change.roles ?? saved.defaultRoles)) {
+      throw new Error('saveFailed')
+    }
+    if (change.agentRoles !== undefined && (saved.agentRolesOverridden !== (change.agentRoles !== null) ||
+        !sameMembers(saved.agentRoles, change.agentRoles ?? saved.defaultAgentRoles))) throw new Error('saveFailed')
     for (const list of accountRuleLists) {
       const expected = change[list]
       const actual = saved?.[list]
-      if (expected && (!actual || !sameServiceAccounts(expected, actual))) throw new Error('saveFailed')
+      if (expected && (!actual || !sameMembers(expected, actual))) throw new Error('saveFailed')
     }
   }
   return data

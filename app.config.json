@@ -1,5 +1,6 @@
 {
   "name": "Lean4Human",
+  "permissionNamespace": "lean4human",
   "layout": "workspace",
   "theme": "nyx"
 }

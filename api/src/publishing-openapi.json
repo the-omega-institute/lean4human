@@ -4,10 +4,10 @@
       "get": {
         "summary": "List problems for authorized publishers",
         "operationId": "listAdminProblems",
-        "security": [{"NyxIDProxy": [], "NyxIDDelegation": []}, {"NyxIDProxy": [], "NyxIDForwardedBearer": []}, {"BrowserSession": []}],
+        "security": [{"NyxIDProxy": [], "NyxIDDelegation": []}, {"NyxIDProxy": [], "NyxIDForwardedBearer": []}, {"BrowserSession": []}, {"NyxIDServiceAccount": []}],
         "responses": {
           "200": {"description": "The next page of summaries, including private stages.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AdminProblemsPage"}}}},
-          "401": {"description": "A browser session with NyxID organization access or a fresh signed proxy assertion with matching NyxID authorization is required.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
+          "401": {"description": "Provide a browser session, a signed NyxID proxy identity with matching authorization, or a current scoped service account token.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
           "403": {"description": "The caller must have the organization permission for this operation. Browser mutations require the same origin.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
           "409": {"description": "The browser account changed or the supplied revision cannot perform the operation.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
           "503": {"description": "Publishing is unconfigured, storage is unavailable, or NyxID could not verify the organization role.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
@@ -21,10 +21,10 @@
       "post": {
         "summary": "Create a private problem draft",
         "operationId": "createProblemDraft",
-        "security": [{"NyxIDProxy": [], "NyxIDDelegation": []}, {"NyxIDProxy": [], "NyxIDForwardedBearer": []}, {"BrowserSession": []}],
+        "security": [{"NyxIDProxy": [], "NyxIDDelegation": []}, {"NyxIDProxy": [], "NyxIDForwardedBearer": []}, {"BrowserSession": []}, {"NyxIDServiceAccount": []}],
         "responses": {
           "201": {"description": "The saved draft starts at revision 1 and has no assigned problem ID.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AdminProblem"}}}},
-          "401": {"description": "A browser session with NyxID organization access or a fresh signed proxy assertion with matching NyxID authorization is required.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
+          "401": {"description": "Provide a browser session, a signed NyxID proxy identity with matching authorization, or a current scoped service account token.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
           "403": {"description": "The caller must have the organization permission for this operation. Browser mutations require the same origin.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
           "409": {"description": "The browser account changed or the supplied revision cannot perform the operation.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
           "503": {"description": "Publishing is unconfigured, storage is unavailable, or NyxID could not verify the organization role.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
@@ -41,11 +41,11 @@
         "summary": "Open a saved problem",
         "operationId": "readAdminProblem",
         "parameters": [{"in": "query", "name": "locale", "schema": {"type": "string"}, "description": "Site locale for the preview, default English. Each missing field falls back to English and then to the original text."}],
-        "security": [{"NyxIDProxy": [], "NyxIDDelegation": []}, {"NyxIDProxy": [], "NyxIDForwardedBearer": []}, {"BrowserSession": []}],
+        "security": [{"NyxIDProxy": [], "NyxIDDelegation": []}, {"NyxIDProxy": [], "NyxIDForwardedBearer": []}, {"BrowserSession": []}, {"NyxIDServiceAccount": []}],
         "responses": {
           "400": {"description": "Invalid preview locale or query."},
           "200": {"description": "The current revision, editable original and translations, and localized preview.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AdminProblem"}}}},
-          "401": {"description": "A browser session with NyxID organization access or a fresh signed proxy assertion with matching NyxID authorization is required.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
+          "401": {"description": "Provide a browser session, a signed NyxID proxy identity with matching authorization, or a current scoped service account token.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
           "403": {"description": "The caller must have the organization permission for this operation. Browser mutations require the same origin.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
           "409": {"description": "The browser account changed or the supplied revision cannot perform the operation.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
           "503": {"description": "Publishing is unconfigured, storage is unavailable, or NyxID could not verify the organization role.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
@@ -55,10 +55,10 @@
       "put": {
         "summary": "Save a new revision of a private draft",
         "operationId": "saveProblemDraft",
-        "security": [{"NyxIDProxy": [], "NyxIDDelegation": []}, {"NyxIDProxy": [], "NyxIDForwardedBearer": []}, {"BrowserSession": []}],
+        "security": [{"NyxIDProxy": [], "NyxIDDelegation": []}, {"NyxIDProxy": [], "NyxIDForwardedBearer": []}, {"BrowserSession": []}, {"NyxIDServiceAccount": []}],
         "responses": {
           "200": {"description": "The saved draft and its new revision.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AdminProblem"}}}},
-          "401": {"description": "A browser session with NyxID organization access or a fresh signed proxy assertion with matching NyxID authorization is required.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
+          "401": {"description": "Provide a browser session, a signed NyxID proxy identity with matching authorization, or a current scoped service account token.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
           "403": {"description": "The caller must have the organization permission for this operation. Browser mutations require the same origin.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
           "409": {"description": "The browser account changed or the supplied revision cannot perform the operation.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
           "503": {"description": "Publishing is unconfigured, storage is unavailable, or NyxID could not verify the organization role.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
@@ -128,10 +128,10 @@
       "post": {
         "summary": "Resume provisioning for the original publication by its internal ID",
         "operationId": "recoverProblemPublication",
-        "security": [{"NyxIDProxy": [], "NyxIDDelegation": []}, {"NyxIDProxy": [], "NyxIDForwardedBearer": []}, {"BrowserSession": []}],
+        "security": [{"NyxIDProxy": [], "NyxIDDelegation": []}, {"NyxIDProxy": [], "NyxIDForwardedBearer": []}, {"BrowserSession": []}, {"NyxIDServiceAccount": []}],
         "responses": {
           "200": {"description": "The existing publication and current provisioning state, including any recorded provider failure. Recovery uses the original published revision and repository name.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AdminProblem"}}}},
-          "401": {"description": "A browser session with NyxID organization access or a fresh signed proxy assertion with matching NyxID authorization is required.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
+          "401": {"description": "Provide a browser session, a signed NyxID proxy identity with matching authorization, or a current scoped service account token.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
           "403": {"description": "The caller must have the organization permission for this operation. Browser mutations require the same origin.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
           "404": {"description": "The internal problem ID does not exist.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
           "409": {"description": "The browser account changed or the problem has no frozen publication.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
@@ -144,10 +144,10 @@
       "patch": {
         "summary": "Correct the title, translations, subjects and references of a published problem",
         "operationId": "editProblemMetadata",
-        "security": [{"NyxIDProxy": [], "NyxIDDelegation": []}, {"NyxIDProxy": [], "NyxIDForwardedBearer": []}, {"BrowserSession": []}],
+        "security": [{"NyxIDProxy": [], "NyxIDDelegation": []}, {"NyxIDProxy": [], "NyxIDForwardedBearer": []}, {"BrowserSession": []}, {"NyxIDServiceAccount": []}],
         "responses": {
           "200": {"description": "The corrected display metadata and new revision. The frozen publication, repo and proof target retain their identities.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AdminProblem"}}}},
-          "401": {"description": "A browser session with NyxID organization access or a fresh signed proxy assertion with matching NyxID authorization is required.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
+          "401": {"description": "Provide a browser session, a signed NyxID proxy identity with matching authorization, or a current scoped service account token.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
           "403": {"description": "The caller must have the organization permission for this operation. Browser mutations require the same origin.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
           "409": {"description": "The browser account changed or the supplied revision cannot perform the operation.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
           "503": {"description": "Publishing is unconfigured, storage is unavailable, or NyxID could not verify the organization role.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
