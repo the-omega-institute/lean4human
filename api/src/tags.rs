@@ -203,14 +203,17 @@ pub(crate) fn english_key(key: &str) -> Option<String> {
     if let Some((en, _, _)) = known_label(key) {
         return Some(en.to_ascii_lowercase().replace(' ', "-"));
     }
-    let valid = key.len() <= crate::publishing::MAX_SUBJECT_BYTES
-        && key.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
-        && key.split('-').all(|word| {
+    let valid = crate::catalog_policy::english_key(
+        key.len(),
+        crate::publishing::MAX_SUBJECT_BYTES,
+        key.as_bytes().first().is_some_and(u8::is_ascii_lowercase),
+        key.split('-').all(|word| {
             !word.is_empty()
                 && word
                     .bytes()
                     .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
-        });
+        }),
+    );
     valid.then(|| key.to_owned())
 }
 
