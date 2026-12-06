@@ -33,6 +33,7 @@ test('shareable page links use the explicit language and survive switching back 
 test('published bookmarks and a legacy OAuth return resolve to the canonical path', () => {
   for (const [before, after] of [
     ['/?auth=cancelled&source=a%2Fb#account', '/zh/account?auth=cancelled&source=a%2Fb'],
+    ['/zh/admin?from=bookmark#permission-guide', '/zh/permission-guide?from=bookmark'],
     ['/zh/#problems/L4H-20261202-120102-ABCD-EveryEvenIntegerAboveTwo', '/zh/problems/L4H-20261202-120102-ABCD-EveryEvenIntegerAboveTwo'],
     ['/zh/account/?source=link#browser-heading', '/zh/account?source=link#browser-heading'],
   ]) {

@@ -1,6 +1,5 @@
-import { PermissionGuide } from './PermissionGuide'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { ArrowLeft, RefreshCw } from 'lucide-react'
+import { ArrowLeft, BookOpen, RefreshCw } from 'lucide-react'
 import { pageHref } from './locale'
 import type { Locale } from './locale'
 import { messages } from './messages'
@@ -304,20 +303,20 @@ function PolicyEditor({ subject, locale, refreshAccount }: { subject: string; lo
   </>
 }
 
-export function PermissionsPage({ locale, account, guideFirst }: { locale: Locale; account: BrowserAccount; guideFirst: boolean }) {
+export function PermissionsPage({ locale, account }: { locale: Locale; account: BrowserAccount }) {
   const copy = messages(locale, 'permissions')
   const session = messages(locale, 'account')
   const subject = account.session?.user?.subject
   return <main className="shell permissions">
     <a className="back-link" href={pageHref(locale, 'account')}><ArrowLeft size={15} aria-hidden="true" />{session.title}</a>
-    <h1 id="permissions-heading" tabIndex={-1}>{copy.title}</h1>
-    {guideFirst ? <PermissionGuide locale={locale} />
-      : <a className="guide-jump" href="#permission-guide">{messages(locale, 'permissionGuide').jump}</a>}
+    <header className="permissions-heading">
+      <h1 id="permissions-heading" tabIndex={-1}>{copy.title}</h1>
+      <a className="back-link" href={pageHref(locale, 'permission-guide')}><BookOpen size={16} aria-hidden="true" />{messages(locale, 'permissionGuide').title}</a>
+    </header>
     {account.error ? <div className="permission-state"><p role="alert">{session[account.error]}</p>
       <button type="button" className="secondary-button" onClick={account.refresh}>{session.check}</button></div>
       : !account.session || account.leaving ? <p role="status">{account.leaving ? session.signingOut : session.checking}</p>
       : subject ? <PolicyEditor key={subject} locale={locale} subject={subject} refreshAccount={account.refresh} />
       : <p className="permission-state">{copy.signInRequired} <a href={pageHref(locale, 'account')}>{session.title}</a></p>}
-    {!guideFirst && <PermissionGuide locale={locale} />}
   </main>
 }

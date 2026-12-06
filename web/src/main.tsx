@@ -11,6 +11,7 @@ import { HomePage } from './HomePage'
 import { LanguageSwitcher } from './LanguageSwitcher'
 import { AccountMenu } from './AccountMenu'
 import { Account } from './AccountPage'
+import { PermissionGuide } from './PermissionGuide'
 import { PermissionsPage } from './PermissionsPage'
 import { useBrowserAccount } from './useBrowserAccount'
 import { requestSession } from './account'
@@ -41,13 +42,14 @@ function Application() {
   const [{ page, locale }, setRoute] = useState(readRoute)
   const [base, setBase] = useState<AppConfig | null>(null)
   const t = messages(locale, 'shell')
-  const title = page === 'admin' ? messages(locale, 'permissions').title : page === 'account' ? messages(locale, 'account').title : t[page]
+  const title = page === 'admin' ? messages(locale, 'permissions').title
+    : page === 'permission-guide' ? messages(locale, 'permissionGuide').title
+    : page === 'account' ? messages(locale, 'account').title : t[page]
   const [accountMenuOpen, setAccountMenuOpen] = useState(false)
   const account = useBrowserAccount(accountMenuOpen || page === 'account')
   const showService = Boolean(base && (base.agentService || location.protocol === 'https:'))
   const atService = page === 'account' && location.hash === '#registration-heading'
-  const anchorHeading = atService ? 'registration-heading'
-    : page === 'admin' && location.hash === '#permission-guide' ? 'permission-guide' : null
+  const anchorHeading = atService ? 'registration-heading' : null
   const destination = anchorHeading ?? page
   const previousDestination = useRef(destination)
   const [serviceChatOwner, setServiceChatOwner] = useState<string | null>(null)
@@ -85,8 +87,8 @@ function Application() {
       heading?.scrollIntoView({ block: 'start' })
     } else if (previousDestination.current !== destination && page === 'account' && !location.hash) {
       document.getElementById('account-heading')?.focus({ preventScroll: true })
-    } else if (previousDestination.current !== destination && page === 'admin') {
-      document.getElementById('permissions-heading')?.focus({ preventScroll: true })
+    } else if (previousDestination.current !== destination && (page === 'admin' || page === 'permission-guide')) {
+      document.getElementById(page === 'admin' ? 'permissions-heading' : 'permission-guide')?.focus({ preventScroll: true })
     }
     previousDestination.current = destination
   }, [page, destination, anchorHeading, atService, showService, locale])
@@ -146,7 +148,7 @@ function Application() {
         <span className="brand-mark"><LibraryBig size={19} strokeWidth={2} aria-hidden="true" /></span>Lean4Human
       </a>
       <nav className="main-nav" aria-label={t.nav}>
-        {portalPages.filter(id => id !== 'account' && id !== 'admin').map(id =>
+        {portalPages.filter(id => id === 'home' || id === 'problems').map(id =>
           <a key={id} aria-current={page === id ? 'page' : undefined} href={pageHref(locale, id)}>{t[id]}</a>)}
       </nav>
       <div className="portal-tools">
@@ -157,7 +159,8 @@ function Application() {
     </div></header>
     {page === 'home' ? <HomePage locale={locale} account={account} />
       : page === 'problems' ? <ProblemsPage locale={locale} url={new URL(location.href)} />
-      : page === 'admin' ? <PermissionsPage locale={locale} account={account} guideFirst={anchorHeading === 'permission-guide'} />
+      : page === 'permission-guide' ? <PermissionGuide locale={locale} />
+      : page === 'admin' ? <PermissionsPage locale={locale} account={account} />
       : <Account config={base} locale={locale} account={account}
           serviceChat={serviceChat} changeChat={() => setServiceChatOwner(serviceChat ? null : subject)} />}
     <footer className="footer"><span>Lean4Human</span><a href={import.meta.env.VITE_SOURCE_URL} target="_blank" rel="noreferrer">GitHub <ArrowUpRight size={12} /></a></footer>

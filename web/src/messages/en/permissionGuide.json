@@ -1,6 +1,5 @@
 {
-  "title": "How callers get permission",
-  "jump": "See how Agent Keys and permissions work",
+  "title": "Permissions guide",
   "example": "Example action",
   "exampleAction": "Publish a problem",
   "configure": "Who supplies the identity and who sets the business rules?",

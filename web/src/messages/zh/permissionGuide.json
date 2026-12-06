@@ -1,6 +1,5 @@
 {
-  "title": "调用者如何获得操作权限",
-  "jump": "查看管理员、Agent Key 和权限的关系图",
+  "title": "权限使用指南",
   "example": "示例操作",
   "exampleAction": "发布题目",
   "configure": "谁提供身份，谁设置业务权限？",

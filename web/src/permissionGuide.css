@@ -1,10 +1,9 @@
-.permission-guide { margin-block-start: 2.5rem; line-height: 1.5; }
+.permission-guide { line-height: 1.5; }
 .permission-guide header { padding-block-end: .9rem; border-bottom: 1px solid var(--line); }
-.permission-guide h2 { scroll-margin-block-start: 5rem; margin: 0; font-size: 1.45rem; }
-.permission-guide h3 { margin: 0 0 .65rem; font-size: 1.05rem; }
+.permission-guide h1 { scroll-margin-block-start: 5rem; }
+.permission-guide h2 { margin: 0 0 .65rem; font-size: 1.05rem; }
 .permission-guide p { margin: .4rem 0; max-width: 72ch; }
 .permission-guide header p, .guide-results dd { color: var(--muted); }
-.guide-jump { display: inline-block; margin-block-end: .9rem; text-decoration: underline; color: var(--text-accent); }
 .guide-paths { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1.5rem; margin-block: 1.25rem; }
 .permission-guide pre { margin: .65rem 0; padding: .75rem; max-width: 100%; overflow: auto; background: var(--panel); border-inline-start: 2px solid var(--text-accent); font: clamp(.75rem, 2.5vw, .85rem)/1.45 ui-monospace, monospace; }
 .guide-examples, .guide-alternatives { border-block-start: 1px solid var(--line); padding-block: 1rem; }

@@ -1,4 +1,6 @@
 import { useState } from 'react'
+import { ArrowLeft } from 'lucide-react'
+import { pageHref } from './locale'
 import type { Locale } from './locale'
 import { messages } from './messages'
 import './permissionGuide.css'
@@ -34,7 +36,7 @@ function RoleMatrix({ copy }: { copy: Record<string, string> }) {
     return allowed.includes(action) ? copy.matrixAllow : copy.matrixDeny
   }
   return <section className="guide-examples" aria-labelledby="role-matrix-title">
-    <h3 id="role-matrix-title">{copy.matrixTitle}</h3>
+    <h2 id="role-matrix-title">{copy.matrixTitle}</h2>
     <p>{copy.matrixOrigin}</p>
     <p>{copy.matrixAssumptions}</p>
     <label className="matrix-action">{copy.matrixChoose}
@@ -56,11 +58,12 @@ function RoleMatrix({ copy }: { copy: Record<string, string> }) {
 
 export function PermissionGuide({ locale }: { locale: Locale }) {
   const copy = messages(locale, 'permissionGuide')
-  return <section className="permission-guide" aria-labelledby="permission-guide">
-    <header><h2 id="permission-guide" tabIndex={-1}>{copy.title}</h2>
+  return <main className="shell permissions permission-guide" aria-labelledby="permission-guide">
+    <a className="back-link" href={pageHref(locale, 'admin')}><ArrowLeft size={15} aria-hidden="true" />{messages(locale, 'permissions').title}</a>
+    <header><h1 id="permission-guide" tabIndex={-1}>{copy.title}</h1>
       <p>{copy.example} · <strong>{copy.exampleAction}</strong></p></header>
     <div className="guide-paths">
-      <section><h3>{copy.configure}</h3>
+      <section><h2>{copy.configure}</h2>
         <pre aria-hidden="true">{`Browser session
   |
   +-- org admin --> edit policy
@@ -74,7 +77,7 @@ Org-owned Service Account
         <p>{copy.configureText}</p>
         <p>{copy.set}</p>
       </section>
-      <section><h3>{copy.invoke}</h3>
+      <section><h2>{copy.invoke}</h2>
         <pre aria-hidden="true">{`Key / OAuth access token
    |
    v
@@ -98,7 +101,7 @@ Org-owned Service Account
     </div>
     <RoleMatrix copy={copy} />
     <section className="guide-alternatives">
-      <h3>{copy.paths}</h3>
+      <h2>{copy.paths}</h2>
       <p>{copy.pathsIntro}</p>
       <pre aria-hidden="true">{`Agent claim alternatives
   |
@@ -114,7 +117,7 @@ Org-owned Service Account
         <div><dt>{copy.webCase}</dt><dd>{copy.webResult}</dd></div>
       </dl>
     </section>
-    <section className="guide-examples"><h3>{copy.automation}</h3>
+    <section className="guide-examples"><h2>{copy.automation}</h2>
       <pre aria-hidden="true">{`Public index -> public GET
 Draft QA -----> problem.read
 Translation --> problem.edit
@@ -134,10 +137,10 @@ Same private draft
         <div><dt>{copy.workloadSALifecycleTask}</dt><dd>{copy.workloadSALifecycle}</dd></div>
       </dl>
     </section>
-    <section className="guide-examples"><h3>{copy.compare}</h3>
+    <section className="guide-examples"><h2>{copy.compare}</h2>
       <dl className="guide-results">{['your','colleague','org','serviceAccount','rotation','foreign','revoked'].map(kind => <div key={kind}>
         <dt>{copy[kind + 'Key']}</dt><dd>{copy[kind + 'Result']}</dd>
       </div>)}</dl>
     </section>
-  </section>
+  </main>
 }
