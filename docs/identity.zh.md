@@ -155,6 +155,8 @@ NyxID 汇总直接角色和组继承角色授予的权限。如果某组已经�
 3. 使用客户端凭据向 NyxID 令牌端点提交 `grant_type=client_credentials` 和 `scope=lean4human:problem.publish`。向 `POST /api/v1/problems/publications` 发送完整的 JSON 题面，以 `Authorization: Bearer <access_token>` 传入令牌，以 `Idempotency-Key` 传入为本次发布生成的小写 UUID。正文填写标题、命题、Lean 目标、原始出处，并按需附译文和参考资料。没有可生成标识的英文标题时，填写 `statementSlug`。任务用这一次请求即可发题。
 4. 将幂等键与原文一起保存。若响应丢失，使用同一键和相同内容重试。成功响应包含永久 `problemId` 和建仓进度。同一发布者用已使用的键提交不同有效内容会收到 409。采用草稿工作流时，仍可将已保存的版本（例如 `{"revision":3}`）提交到 `POST /api/v1/admin/problems/{id}/publish`。两个入口每次都核对 `problem.publish`。[发布接口](../api/src/publishing-openapi.json)
 
+站点指南提供可复制的脚本和完整 JSON 题面，说明如何核对回执中的 `publishedBy` 与服务账号 ID、恢复授权后读回原题号，以及如何将失败的建仓交给有权限的管理员。[用脚本发布题目](https://lean4human-lean4human.apps.nyxid.ai/zh/permission-guide#service-account-publication)
+
 | NyxID 配置 | Lean4Human 可使用的依据 |
 | --- | --- |
 | 选定的组织（`target_org_id`）与服务账号 ID | 管理详情给出实际 `owner_id`。访问令牌和 UserInfo 的 `sub` 标识服务账号。其他组织也能填写同名 scope，所以本站新增授权时核对归属，每次发布时精确匹配主体。 |
