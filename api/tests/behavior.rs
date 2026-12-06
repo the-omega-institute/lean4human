@@ -690,12 +690,16 @@ async fn proxy_contract(redis_url: Option<String>) {
     s.replace_range(i..i + 1, if &s[i..i + 1] == "A" { "B" } else { "A" });
     malformed.insert("x-nyxid-identity-token", s.parse().unwrap());
     expect(&a, M::GET, "/api/v1/me", &malformed, Value::Null, 401).await;
-    let fresh = |subject: &str| {
+    let fresh_claims = |subject: &str| {
         let mut c = claims.clone();
+        let issued = now();
         c["jti"] = json!(ObjectId::new().to_hex());
         c["sub"] = json!(subject);
-        make(&c)
+        c["iat"] = json!(issued);
+        c["exp"] = json!(issued + 60);
+        c
     };
+    let fresh = |subject: &str| make(&fresh_claims(subject));
     let create = json!({"title":"Agent topic","body":"first","ownerType":"personal"});
     let first_call = fresh("alice");
     let row = expect(
@@ -823,9 +827,7 @@ async fn proxy_contract(redis_url: Option<String>) {
     let body =
         json!({"ownerType":"organization","orgId":"org","title":"Claim-gated post","body":"post"});
     let signed_fields = |fields: Value, token: &str| {
-        let mut c = claims.clone();
-        c["jti"] = json!(ObjectId::new().to_hex());
-        c["sub"] = json!(if token == "bob-member" {
+        let mut c = fresh_claims(if token == "bob-member" {
             "bob"
         } else {
             "alice"
