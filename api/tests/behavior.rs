@@ -741,17 +741,9 @@ async fn proxy_contract(redis_url: Option<String>) {
         409,
     )
     .await;
-    expect(&a, M::DELETE, &path, &fresh("alice"), Value::Null, 403).await;
-    // The organization moderation route requires a credential for the live role.
-    expect(
-        &a,
-        M::DELETE,
-        &comment_path,
-        &fresh("alice"),
-        Value::Null,
-        401,
-    )
-    .await;
+    for target in [&path, &comment_path] {
+        expect(&a, M::DELETE, target, &fresh("alice"), Value::Null, 403).await;
+    }
     let readback = expect(&a, M::GET, &reply_path, &fresh("alice"), Value::Null, 200).await;
     assert_eq!(readback["comments"][0]["body"], "revised");
     let org_create =

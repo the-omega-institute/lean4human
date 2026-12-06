@@ -764,14 +764,18 @@ async fn request_actor(
         if method == Method::DELETE && !registered_action {
             return Err(ApiError(StatusCode::FORBIDDEN, "browser_write_required"));
         }
+        let token = match one(h, DELEGATION_HEADER)? {
+            Some(value) => Some(ProxyCredential::Delegated(valid_token(value)?.to_owned())),
+            None => forwarded_bearer(h)?.map(|value| ProxyCredential::Bearer(value.to_owned())),
+        };
+        if method == Method::DELETE && token.is_none() {
+            return Err(DENIED);
+        }
         Some(Actor {
             user,
             kind: "proxy",
             permission_claims: Some(claims),
-            token: match one(h, DELEGATION_HEADER)? {
-                Some(value) => Some(ProxyCredential::Delegated(valid_token(value)?.to_owned())),
-                None => forwarded_bearer(h)?.map(|value| ProxyCredential::Bearer(value.to_owned())),
-            },
+            token,
             grant: None,
         })
     } else {
