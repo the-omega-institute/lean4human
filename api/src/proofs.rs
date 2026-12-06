@@ -14,6 +14,7 @@ use ring::hmac;
 use serde::de::{value::MapAccessDeserializer, MapAccess, Visitor};
 use serde::{Deserialize, Serialize};
 
+mod policy;
 mod receipt;
 
 const MAX_WORKFLOW_BODY: usize = 25 * 1024 * 1024;
@@ -865,13 +866,16 @@ fn claimable_receipt() -> Document {
 
 fn retry_receipt(saved: &Document, lease: DateTime, outcome: ReceiptStatus) -> bool {
     // The claim returned the counter before incrementing it.
-    outcome
-        .reason
-        .is_some_and(|reason| reason == VERIFICATION_TIMED_OUT || receipt::retryable(reason))
-        && saved.get_i32("receiptClaims").unwrap_or_default() < RECEIPT_MAX_RETRIES
-        && saved
+    policy::retry_receipt(
+        outcome
+            .reason
+            .is_some_and(|reason| reason == VERIFICATION_TIMED_OUT || receipt::retryable(reason)),
+        saved.get_i32("receiptClaims").unwrap_or_default(),
+        RECEIPT_MAX_RETRIES,
+        saved
             .get_datetime("expiresAt")
-            .is_ok_and(|expires| *expires > lease)
+            .is_ok_and(|expires| *expires > lease),
+    )
 }
 
 #[test]
@@ -1114,21 +1118,27 @@ async fn publish_receipt(
     attempt: &receipt::Attempt<'_>,
     mut citation: Document,
 ) -> Result<ReceiptStatus> {
-    if citation.get_str("runId").ok() != Some(&attempt.run.to_string())
-        || citation.get_i64("runAttempt").ok() != Some(attempt.attempt)
-    {
-        return Err(CHANGED);
-    }
-    let verdict = citation.get_str("verdict").map_err(|_| CHANGED)?;
-    if verdict == receipt::POLICY_UPGRADE {
-        citation.get_document("topicProof").map_err(|_| CHANGED)?;
-        return Ok(ReceiptStatus {
-            status: receipt::POLICY_UPGRADE,
-            reason: None,
-            merge_pending: true,
-        });
-    }
-    let verdict = ProofVerdict::parse(verdict).ok_or(CHANGED)?;
+    let raw = citation.get_str("verdict").map_err(|_| CHANGED)?;
+    let same_attempt = citation.get_str("runId").ok() == Some(&attempt.run.to_string())
+        && citation.get_i64("runAttempt").ok() == Some(attempt.attempt);
+    let verdict = match policy::publication(
+        same_attempt,
+        raw == receipt::POLICY_UPGRADE,
+        citation.get_document("topicProof").is_ok(),
+        raw == ProofVerdict::Proved.as_str(),
+        raw == ProofVerdict::Disproved.as_str(),
+    ) {
+        policy::Publication::Maintenance => {
+            return Ok(ReceiptStatus {
+                status: receipt::POLICY_UPGRADE,
+                reason: None,
+                merge_pending: true,
+            })
+        }
+        policy::Publication::Proof => ProofVerdict::Proved,
+        policy::Publication::Disproof => ProofVerdict::Disproved,
+        policy::Publication::Reject => return Err(CHANGED),
+    };
     let merge_pending = citation.remove("topicProof").is_some();
     citation.insert("problemId", &attempt.registration.problem_id);
     app.store
@@ -1442,38 +1452,39 @@ async fn land_verified_attempt(
     if active.is_some_and(|active| active.get_str("attemptKey").ok() != Some(key.as_str())) {
         return Err(MERGE_LOCKED);
     }
-    if let Some(merge_commit_sha) =
-        attempt
-            .landed_merge(access, &evidence)
-            .await
-            .map_err(|error| {
-                if active.is_some() {
-                    MERGE_UNKNOWN
-                } else {
-                    merge_check_error(error)
-                }
-            })?
-    {
-        if let Some(active) = active {
-            if active.get_str("base").ok() != Some(evidence.base.as_str())
-                || active.get_str("head").ok() != Some(evidence.head.as_str())
-                || active
-                    .get_str("reportedSha")
-                    .is_ok_and(|reported| reported != merge_commit_sha)
-            {
-                return Err(MERGE_UNKNOWN);
+    let landed = attempt
+        .landed_merge(access, &evidence)
+        .await
+        .map_err(|error| {
+            if active.is_some() {
+                MERGE_UNKNOWN
+            } else {
+                merge_check_error(error)
             }
-            release_proof_merge(
-                problems,
-                snapshot,
-                active.get_object_id("id").map_err(|_| CHANGED)?,
-            )
-            .await?;
+        })?;
+    let lock_matches = active.is_some_and(|lock| {
+        lock.get_str("base").ok() == Some(evidence.base.as_str())
+            && lock.get_str("head").ok() == Some(evidence.head.as_str())
+            && lock
+                .get_str("reportedSha")
+                .ok()
+                .is_none_or(|reported| Some(reported) == landed.as_deref())
+    });
+    match policy::recover_merge(landed.is_some(), active.is_some(), lock_matches) {
+        policy::MergeRecovery::Confirm => {
+            let merge_commit_sha = landed.ok_or(MERGE_UNKNOWN)?;
+            if let Some(active) = active {
+                release_proof_merge(
+                    problems,
+                    snapshot,
+                    active.get_object_id("id").map_err(|_| CHANGED)?,
+                )
+                .await?;
+            }
+            return Ok(LandedProof { merge_commit_sha });
         }
-        return Ok(LandedProof { merge_commit_sha });
-    }
-    if active.is_some() {
-        return Err(MERGE_UNKNOWN);
+        policy::MergeRecovery::Unknown => return Err(MERGE_UNKNOWN),
+        policy::MergeRecovery::Prepare => {}
     }
     // Complete provider preflight before claiming the one outstanding merge write.
     // The strict base rule and the head SHA on the PUT still bind the prepared request.

@@ -1,0 +1,403 @@
+//! Decisions shared by HTTP intake, receipt publication and merge reconciliation.
+//! Adapters provide observations from the exact registered repository and attempt.
+
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
+
+pub enum Workflow {
+    Independent,
+    Topic,
+    Other,
+}
+
+pub enum Event {
+    Pull,
+    PullTarget,
+    Other,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(eligible =>
+    ensures eligible <==>
+        ((path.is_none() || path matches Some(Workflow::Independent))
+            && (event.is_none() || event matches Some(Event::Pull))) ||
+        ((path.is_none() || path matches Some(Workflow::Topic))
+            && (event.is_none() || event matches Some(Event::PullTarget))),
+))]
+pub fn possible_workflow(path: Option<Workflow>, event: Option<Event>) -> bool {
+    match path {
+        Some(Workflow::Independent) => matches!(event, None | Some(Event::Pull)),
+        Some(Workflow::Topic) => matches!(event, None | Some(Event::PullTarget)),
+        Some(Workflow::Other) => false,
+        None => !matches!(event, Some(Event::Other)),
+    }
+}
+
+pub enum SourceEvidence {
+    Conflict,
+    Exact,
+    Partial,
+    Later,
+    Pending,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(outcome =>
+    ensures
+        (outcome matches SourceEvidence::Conflict) <==> conflict,
+        (outcome matches SourceEvidence::Exact) <==> !conflict && current && identity_complete && (topic || file_complete),
+        (outcome matches SourceEvidence::Later) <==> !conflict && !current && identity_complete,
+        (outcome matches SourceEvidence::Pending) <==> !conflict && !topic && !current && !identity_complete,
+        (outcome matches SourceEvidence::Partial) <==> !conflict && (current || topic)
+            && (!identity_complete || (!topic && !file_complete)),
+))]
+pub fn source_evidence(
+    topic: bool,
+    current: bool,
+    identity_complete: bool,
+    file_complete: bool,
+    conflict: bool,
+) -> SourceEvidence {
+    if conflict {
+        SourceEvidence::Conflict
+    } else if current && identity_complete && (topic || file_complete) {
+        SourceEvidence::Exact
+    } else if !current && identity_complete {
+        SourceEvidence::Later
+    } else if current || topic {
+        SourceEvidence::Partial
+    } else {
+        SourceEvidence::Pending
+    }
+}
+
+pub enum Publication {
+    Proof,
+    Disproof,
+    Maintenance,
+    Reject,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(outcome =>
+    ensures
+        (outcome matches Publication::Proof) <==> same_attempt && !maintenance && proved && !disproved,
+        (outcome matches Publication::Disproof) <==> same_attempt && !maintenance && !proved && disproved,
+        (outcome matches Publication::Maintenance) <==> same_attempt && maintenance && topic_binding,
+        (outcome matches Publication::Reject) <==> !same_attempt || (maintenance && !topic_binding) ||
+            (!maintenance && proved == disproved),
+))]
+pub fn publication(
+    same_attempt: bool,
+    maintenance: bool,
+    topic_binding: bool,
+    proved: bool,
+    disproved: bool,
+) -> Publication {
+    if same_attempt {
+        match (maintenance, proved, disproved) {
+            (true, _, _) if topic_binding => return Publication::Maintenance,
+            (false, true, false) => return Publication::Proof,
+            (false, false, true) => return Publication::Disproof,
+            _ => {}
+        }
+    }
+    Publication::Reject
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(eligible =>
+    ensures
+        topic ==> (eligible <==> approved_topic_checker),
+        !topic ==> (eligible <==> baseline && independent_checker && independent_registry),
+))]
+pub fn checker_allowed(
+    topic: bool,
+    baseline: bool,
+    approved_topic_checker: bool,
+    independent_checker: bool,
+    independent_registry: bool,
+) -> bool {
+    if topic {
+        approved_topic_checker
+    } else {
+        baseline && independent_checker && independent_registry
+    }
+}
+
+pub struct Collaborator {
+    pub same_user: bool,
+    pub write_access: bool,
+    pub read_access: bool,
+}
+
+pub enum UpdateAccess {
+    Allowed,
+    ReadPermission,
+    Denied,
+    Unverified,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(access =>
+    ensures
+        (access matches UpdateAccess::Allowed) <==> first_author ||
+            (observation matches Some(p) && p.same_user && p.write_access),
+        (access matches UpdateAccess::ReadPermission) <==> !first_author && observation.is_none(),
+        (access matches UpdateAccess::Denied) <==> !first_author &&
+            (observation matches Some(p) && p.same_user && !p.write_access && p.read_access),
+        (access matches UpdateAccess::Unverified) <==> !first_author &&
+            (observation matches Some(p) && (!p.same_user || (!p.read_access && !p.write_access))),
+))]
+pub fn update_access(first_author: bool, observation: Option<Collaborator>) -> UpdateAccess {
+    if first_author {
+        return UpdateAccess::Allowed;
+    }
+    match observation {
+        None => UpdateAccess::ReadPermission,
+        Some(p) if p.same_user && p.write_access => UpdateAccess::Allowed,
+        Some(p) if p.same_user && p.read_access => UpdateAccess::Denied,
+        Some(_) => UpdateAccess::Unverified,
+    }
+}
+
+pub struct MergeTree {
+    pub candidate_identity: bool,
+    pub base_and_head_parents: bool,
+    pub head_identity: bool,
+    pub valid_head_tree: bool,
+    pub same_tree: bool,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(eligible =>
+    ensures eligible <==> facts.candidate_identity && facts.base_and_head_parents
+        && facts.head_identity && facts.valid_head_tree && facts.same_tree,
+))]
+pub fn checked_tree(facts: MergeTree) -> bool {
+    facts.base_and_head_parents
+        && facts.valid_head_tree
+        && facts.same_tree
+        && facts.candidate_identity
+        && facts.head_identity
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(retry =>
+    ensures retry <==> transient && claims < limit && expires_after_lease,
+))]
+pub fn retry_receipt(transient: bool, claims: i32, limit: i32, expires_after_lease: bool) -> bool {
+    claims < limit && expires_after_lease && transient
+}
+
+pub enum MergeRecovery {
+    Prepare,
+    Confirm,
+    Unknown,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(next =>
+    ensures
+        (next matches MergeRecovery::Prepare) <==> !landed && !locked,
+        (next matches MergeRecovery::Confirm) <==> landed && (!locked || lock_matches),
+        (next matches MergeRecovery::Unknown) <==> locked && (!landed || !lock_matches),
+))]
+pub fn recover_merge(landed: bool, locked: bool, lock_matches: bool) -> MergeRecovery {
+    match (landed, locked) {
+        (true, false) => MergeRecovery::Confirm,
+        (true, true) if lock_matches => MergeRecovery::Confirm,
+        (false, false) => MergeRecovery::Prepare,
+        _ => MergeRecovery::Unknown,
+    }
+}
+
+pub enum ProofStep {
+    Successful,
+    Skipped,
+    Pending,
+    Failed,
+}
+
+pub enum ReceiptJob {
+    Proof,
+    Maintenance,
+    Wait,
+    Reject,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(job =>
+    ensures
+        (job matches ReceiptJob::Proof) <==> step matches ProofStep::Successful,
+        (job matches ReceiptJob::Maintenance) <==> (step matches ProofStep::Skipped) && elaborated,
+        (job matches ReceiptJob::Wait) <==> step matches ProofStep::Pending,
+        (job matches ReceiptJob::Reject) <==> (step matches ProofStep::Failed) || ((step matches ProofStep::Skipped) && !elaborated),
+))]
+pub fn topic_job(step: ProofStep, elaborated: bool) -> ReceiptJob {
+    match step {
+        ProofStep::Successful => ReceiptJob::Proof,
+        ProofStep::Skipped if elaborated => ReceiptJob::Maintenance,
+        ProofStep::Pending => ReceiptJob::Wait,
+        _ => ReceiptJob::Reject,
+    }
+}
+
+/// Normalized facts from the plan, registered target, raw receipt and kernel log.
+pub struct KernelReceipt {
+    pub target_bound: bool,
+    pub solution_bound: bool,
+    pub toolchain_bound: bool,
+    pub comparator_bound: bool,
+    pub sandboxed: bool,
+    pub lean_kernel: bool,
+    pub nanoda: bool,
+    pub log_bound: bool,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(valid =>
+    ensures valid <==> facts.target_bound && facts.solution_bound && facts.toolchain_bound
+        && facts.comparator_bound && facts.sandboxed && facts.lean_kernel && facts.nanoda && facts.log_bound,
+))]
+pub fn kernel_evidence(facts: KernelReceipt) -> bool {
+    let checker_agreement = facts.comparator_bound && facts.lean_kernel && facts.nanoda;
+    let input_agreement = facts.target_bound && facts.solution_bound && facts.toolchain_bound;
+    input_agreement && checker_agreement && facts.sandboxed && facts.log_bound
+}
+
+pub struct RunIdentity {
+    pub repository: u64,
+    pub run: u64,
+    pub attempt: i64,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(bound =>
+    ensures bound <==> expected.repository == actual.repository && expected.run == actual.run
+        && expected.attempt == actual.attempt && workflow != 0 && same_slug,
+))]
+pub fn exact_attempt(
+    expected: RunIdentity,
+    actual: RunIdentity,
+    workflow: u64,
+    same_slug: bool,
+) -> bool {
+    actual.repository == expected.repository
+        && actual.run == expected.run
+        && actual.attempt == expected.attempt
+        && workflow > 0
+        && same_slug
+}
+
+pub struct PullIdentity {
+    pub pull: bool,
+    pub target: bool,
+    pub source: bool,
+    pub author: bool,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(valid =>
+    ensures valid <==> observed.pull && observed.target && observed.source && observed.author,
+))]
+pub fn bound_pull(observed: PullIdentity) -> bool {
+    observed.pull && observed.author && observed.target && observed.source
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(current =>
+    ensures current <==> open && base_matches,
+))]
+pub fn open_at_base(open: bool, base_matches: bool) -> bool {
+    open && base_matches
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(eligible =>
+    ensures eligible <==> closed && distinct_base && distinct_head,
+))]
+pub fn landed_candidate(closed: bool, distinct_base: bool, distinct_head: bool) -> bool {
+    closed && distinct_base && distinct_head
+}
+
+/// The first migration changes the checker. The activation step enables solution updates.
+/// An active topic can later adopt the fork precheck workflow.
+#[cfg_attr(not(verus_keep_ghost), derive(Debug, PartialEq, Eq))]
+#[derive(Clone, Copy)]
+pub enum Checker {
+    Original,
+    Updates,
+    Fork,
+    Unknown,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(result =>
+    ensures
+        (result matches Some(Checker::Original)) <==> prior.is_none() && (base matches Checker::Original) && (next.is_none() || next matches Some(Checker::Updates)),
+        (result matches Some(Checker::Updates)) <==> (prior matches Some(Checker::Original)) && (base matches Checker::Updates) && (next.is_none() || next matches Some(Checker::Updates)),
+        (result matches Some(Checker::Fork)) <==> (prior.is_none() || prior matches Some(Checker::Updates)) && (base matches Checker::Updates) && (next matches Some(Checker::Fork)),
+        !(result matches Some(Checker::Unknown)),
+))]
+pub fn migration(prior: Option<Checker>, base: Checker, next: Option<Checker>) -> Option<Checker> {
+    use Checker::{Fork, Original, Updates};
+    match (prior, base, next) {
+        (None, Original, None | Some(Updates)) => Some(Original),
+        (Some(Original), Updates, None | Some(Updates)) => Some(Updates),
+        (None | Some(Updates), Updates, Some(Fork)) => Some(Fork),
+        _ => None,
+    }
+}
+
+pub enum ArtifactEvidence {
+    Original,
+    Unavailable,
+    Mismatch,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(result =>
+    ensures
+        (result matches ArtifactEvidence::Original) <==> compatible && has_digest && run_bound,
+        (result matches ArtifactEvidence::Unavailable) <==>
+            ((!compatible && !in_window) || (compatible && (!has_digest || !run_bound) && unique_name)),
+        (result matches ArtifactEvidence::Mismatch) <==>
+            ((!compatible && in_window) || (compatible && (!has_digest || !run_bound) && !unique_name)),
+))]
+pub fn original_artifact(
+    compatible: bool,
+    has_digest: bool,
+    run_bound: bool,
+    unique_name: bool,
+    in_window: bool,
+) -> ArtifactEvidence {
+    if compatible {
+        if has_digest && run_bound {
+            ArtifactEvidence::Original
+        } else if unique_name {
+            ArtifactEvidence::Unavailable
+        } else {
+            ArtifactEvidence::Mismatch
+        }
+    } else if in_window {
+        ArtifactEvidence::Mismatch
+    } else {
+        ArtifactEvidence::Unavailable
+    }
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    // Concrete cases exercise the input space of the universal contracts.
+    fn receipt_and_merge_witnesses() {
+        let push = possible_workflow(Some(Workflow::Topic), Some(Event::Other));
+        let topic = possible_workflow(Some(Workflow::Topic), Some(Event::PullTarget));
+        assert(!push && topic);
+
+        let proof = publication(true, false, true, true, false);
+        let disproof = publication(true, false, true, false, true);
+        let upgrade = publication(true, true, true, false, false);
+        let unknown = publication(true, false, true, false, false);
+        assert(proof matches Publication::Proof);
+        assert(disproof matches Publication::Disproof);
+        assert(upgrade matches Publication::Maintenance);
+        assert(unknown matches Publication::Reject);
+
+        let stale = source_evidence(true, false, true, true, false);
+        let fork = source_evidence(true, true, true, true, true);
+        assert(stale matches SourceEvidence::Later);
+        assert(fork matches SourceEvidence::Conflict);
+
+        let blocked = recover_merge(false, true, true);
+        let confirmed = recover_merge(true, true, true);
+        let eligible = recover_merge(false, false, false);
+        assert(blocked matches MergeRecovery::Unknown);
+        assert(confirmed matches MergeRecovery::Confirm);
+        assert(eligible matches MergeRecovery::Prepare);
+    }
+}
