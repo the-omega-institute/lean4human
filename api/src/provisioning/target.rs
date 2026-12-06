@@ -28,6 +28,7 @@ pub(crate) const CHECKER: &str = "55048672a6a06975ea8b588e2d4e93f374581cda";
 pub(crate) const UPDATE_CHECKER: &str = "cf81743c82e46e0ab32f752566fa6f727962e770";
 pub(crate) const FORK_CHECKER: &str = "98baef636c8ad193d53302651ab58eed89208210";
 pub(crate) const VERIFIED_FORK_CHECKER: &str = "5387791f1d524bd114e7303a2df70f0a4a85bf9d";
+pub(crate) const RUN_UPSTREAM_CHECKER: &str = "2a350255490506a8b380f4214a3e796b6912f0d2";
 pub(crate) const PUBLISH_WORKFLOW: &str = ".github/workflows/paper-publish.yml";
 pub(crate) const PROOF_WORKFLOW: &str = ".github/workflows/paper-proof.yml";
 
@@ -40,7 +41,7 @@ pub(crate) struct PaperPolicy {
 }
 
 // SHA-256 of the proof and publication workflows emitted by paper-init at each pinned checker.
-pub(crate) const PAPER_POLICIES: [PaperPolicy; 4] = [
+pub(crate) const PAPER_POLICIES: [PaperPolicy; 5] = [
     PaperPolicy {
         checker: CHECKER,
         proof_digest: "3958fd9a7af43777e5c6fa695711e1e29dcf97432972f24bbc572bcd4cbc2030",
@@ -68,6 +69,13 @@ pub(crate) const PAPER_POLICIES: [PaperPolicy; 4] = [
         publish_digest: "259ecb5f8fad49db51fb598722a63c4955e24c871110a2bc1a3a182f99f337fa",
         allow_solution_updates: true,
         resolve_upstream: false,
+    },
+    PaperPolicy {
+        checker: RUN_UPSTREAM_CHECKER,
+        proof_digest: "2265ffc9da3e013207da61b74292cc0e18561e34fb715e49836317d0f4e29158",
+        publish_digest: "23fffc586dbe3d910503295f4b00050461e3cbdaeeb8fd71a13b6682b2a2e57a",
+        allow_solution_updates: true,
+        resolve_upstream: true,
     },
 ];
 
@@ -961,7 +969,8 @@ fn workspace_registry(bytes: &[u8], repository: &str, branch: &str) -> Result<Va
                 .map_or(!policy.allow_solution_updates, |flag| {
                     flag == policy.allow_solution_updates
                 })
-            && registry["environment"].is_object(),
+            && registry["environment"].is_object()
+            && (!policy.resolve_upstream || registry["environment"].get("libraries").is_none()),
         WORKSPACE,
     )?;
     Ok(registry)

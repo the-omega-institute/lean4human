@@ -80,6 +80,11 @@ fn archive(fixture: &Value, verdict: &str, log: &[u8]) -> Vec<u8> {
 }
 
 fn archive_with_identity(fixture: &Value, verdict: &str, log: &[u8], identity: Value) -> Vec<u8> {
+    let (plan, receipt) = proof_documents(fixture, verdict, identity);
+    proof_zip(&plan, &receipt, log)
+}
+
+fn proof_documents(fixture: &Value, verdict: &str, identity: Value) -> (Value, Value) {
     let target = &fixture["registry"]["targets"][TARGET];
     let plan = json!({
         "schema": SCHEMA, "identity": identity, "branch": "main", "maintenance": false,
@@ -99,11 +104,15 @@ fn archive_with_identity(fixture: &Value, verdict: &str, log: &[u8], identity: V
             "report_digest": hash(b"original kernel result")
         }
     });
+    (plan, receipt)
+}
+
+fn proof_zip(plan: &Value, receipt: &Value, log: &[u8]) -> Vec<u8> {
     zip_artifact([
-        ("plan.json", serde_json::to_vec(&plan).unwrap()),
+        ("plan.json", serde_json::to_vec(plan).unwrap()),
         (
             "proof-output/receipt.json",
-            serde_json::to_vec(&receipt).unwrap(),
+            serde_json::to_vec(receipt).unwrap(),
         ),
         ("proof-output/kernel.log", log.to_vec()),
     ])
@@ -146,93 +155,166 @@ fn zip_artifact<const N: usize>(files: [(&str, Vec<u8>); N]) -> Vec<u8> {
 
 #[test]
 fn upstream_proofs_are_bound_to_their_run_and_the_fixed_mathlib_target() {
-    let admitted = json!({"lean_toolchain":"leanprover/lean4:v4.35.0","mathlib_revision":BASE});
-    let tracked = |revision: &str| {
-        json!({
-            "name":"trureturing", "url":"https://github.com/the-omega-institute/trureturing", "revision":revision
-        })
-    };
-    let binding = |revision: &str| {
-        let used = serde_json::from_value::<mathesis_verifier::LibraryUse>(json!({
-            "libraries": [tracked(revision)], "declarations": [], "total": 0, "complete": true
-        }))
-        .unwrap();
-        let mut library = tracked(revision);
-        library["roots"] = json!(["D5"]);
-        let mut environment = admitted.clone();
-        environment["libraries"] = json!([library]);
-        (environment, used)
-    };
-    let (first_environment, first_receipt) = binding(BASE);
-    let (next_environment, next_receipt) = binding(HEAD);
-    let check =
-        |prepared: &Value, usage: Option<&mathesis_verifier::LibraryUse>, selected, recorded| {
-            proof_environment_matches(&admitted, prepared, usage, true, selected, recorded)
-        };
-    assert!(check(&admitted, None, Some(BASE), Some(BASE)));
-    assert!(!check(&admitted, None, None, None));
-    assert!(!check(&admitted, None, Some(BASE), Some(HEAD)));
-    for (rev, environment, receipt) in [
-        (BASE, &first_environment, &first_receipt),
-        (HEAD, &next_environment, &next_receipt),
-    ] {
-        assert!(check(environment, Some(receipt), Some(rev), Some(rev)));
-        assert!(!proof_environment_matches(
-            &admitted,
-            environment,
-            Some(receipt),
-            false,
+    let mut fixture: Value = serde_json::from_str(MOCK).unwrap();
+    fixture["registry"]["harness_revision"] = json!(RUN_UPSTREAM_CHECKER);
+    let registration = registration();
+    let attempt = attempt(&registration);
+    let mut run: Run = serde_json::from_value(fixture["attempt"].clone()).unwrap();
+    run.path = PROOF_WORKFLOW.into();
+    run.event = "pull_request_target".into();
+    let mut identity = original_identity();
+    identity["harness_revision"] = json!(RUN_UPSTREAM_CHECKER);
+    let (mut plan, receipt) = proof_documents(&fixture, "proved", identity);
+    let check = |plan: &Value, receipt: &Value| {
+        check_archive(
+            &attempt,
+            &run,
             None,
-            None
-        ));
-        assert!(!check(environment, None, Some(rev), Some(rev)));
+            serde_json::from_value(fixture["registry"].clone()).unwrap(),
+            &proof_zip(plan, receipt, b"original kernel result"),
+        )
+        .map(|(receipt, verdict)| (receipt.upstream_revision, verdict.as_str()))
+    };
+    assert_eq!(check(&plan, &receipt), Err("target_binding_mismatch"));
+    plan["shards"][0]["upstream_mode"] = json!("disabled");
+    assert_eq!(check(&plan, &receipt), Ok((None, "proved")));
+    let proof = |revision: &str, modules: &[&str]| {
+        let mut plan = plan.clone();
+        let shard = &mut plan["shards"][0];
+        shard["upstream_mode"] = json!("trureturing");
+        let owners: BTreeMap<_, _> = modules.iter().map(|m| (m, "trureturing")).collect();
+        shard["upstream"] =
+            json!({"revision":revision,"modules":modules,"module_packages":owners,"packages":[]});
+        let mut receipt = receipt.clone();
+        receipt["upstream_revision"] = json!(revision);
+        if !modules.is_empty() {
+            let pin = json!({"name":"trureturing","url":TRURETURING_URL,"revision":revision});
+            receipt["receipt"]["library_use"] = json!({
+                "libraries":[pin], "declarations":[], "total":0, "complete":true
+            });
+            let mut library = pin;
+            library["roots"] = json!(["D5"]);
+            shard["environment"]["libraries"] = json!([library]);
+        }
+        (plan, receipt)
+    };
+    for revision in [BASE, HEAD] {
+        for modules in [vec![], vec!["D5.Example"]] {
+            let (plan, receipt) = proof(revision, &modules);
+            assert_eq!(
+                check(&plan, &receipt),
+                Ok((Some(revision.to_owned()), "proved"))
+            );
+        }
     }
-    assert!(!check(
-        &next_environment,
-        Some(&first_receipt),
-        Some(HEAD),
-        Some(HEAD)
-    ));
-    assert!(!check(
-        &first_environment,
-        Some(&first_receipt),
-        Some(HEAD),
-        Some(HEAD)
-    ));
+    let (first, first_receipt) = proof(BASE, &["D5.Example"]);
+    let (later, later_receipt) = proof(HEAD, &["D5.Example"]);
+    let invalid = Err("target_binding_mismatch");
+    let mut dependency = later.clone();
+    let mut report = later_receipt.clone();
+    let shard = &mut dependency["shards"][0];
+    let omega = json!({"name":"omegamath","url":"https://github.com/the-omega-institute/omegamath","revision":BASE});
+    let omega_module = "OmegaMath.Algebra.Group.Basic";
+    shard["upstream"]["modules"] = json!([omega_module]);
+    shard["upstream"]["module_packages"] = json!({omega_module:"omegamath"});
+    shard["upstream"]["packages"] = json!([omega]);
+    shard["upstream"]["packages"][0]["url"] =
+        json!("https://github.com/the-omega-institute/omegamath.git");
+    report["receipt"]["library_use"]["libraries"] = json!([omega]);
+    let mut library = omega;
+    library["roots"] = json!(["OmegaMath"]);
+    shard["environment"]["libraries"] = json!([library]);
+    assert_eq!(
+        check(&dependency, &report),
+        Ok((Some(HEAD.to_owned()), "proved"))
+    );
+    let mut both = dependency.clone();
+    both["shards"][0]["upstream"]["modules"] = json!(["D5.Example", omega_module]);
+    both["shards"][0]["upstream"]["module_packages"]["D5.Example"] = json!("trureturing");
+    both["shards"][0]["environment"]["libraries"]
+        .as_array_mut()
+        .unwrap()
+        .push(later["shards"][0]["environment"]["libraries"][0].clone());
+    let mut both_report = report.clone();
+    both_report["receipt"]["library_use"]["libraries"]
+        .as_array_mut()
+        .unwrap()
+        .push(later_receipt["receipt"]["library_use"]["libraries"][0].clone());
+    assert_eq!(
+        check(&both, &both_report),
+        Ok((Some(HEAD.to_owned()), "proved"))
+    );
+    assert_eq!(check(&both, &report), invalid);
+
+    let mut reexport = later.clone();
+    reexport["shards"][0]["upstream"]["packages"] =
+        dependency["shards"][0]["upstream"]["packages"].clone();
+    let mut reexport_report = later_receipt.clone();
+    let usage = &mut reexport_report["receipt"]["library_use"];
+    usage["libraries"]
+        .as_array_mut()
+        .unwrap()
+        .push(report["receipt"]["library_use"]["libraries"][0].clone());
+    assert_eq!(check(&reexport, &reexport_report), invalid);
+    reexport_report["receipt"]["library_use"]["declarations"] = json!([{
+        "library":"omegamath", "module":omega_module, "name":"OmegaMath.groupLemma"
+    }]);
+    reexport_report["receipt"]["library_use"]["total"] = json!(1);
+    assert_eq!(
+        check(&reexport, &reexport_report),
+        Ok((Some(HEAD.to_owned()), "proved"))
+    );
+    reexport_report["receipt"]["library_use"]["libraries"][1]["revision"] = json!(HEAD);
+    assert_eq!(check(&reexport, &reexport_report), invalid);
+    let mut substituted = dependency.clone();
+    substituted["shards"][0]["upstream"]["packages"][0]["revision"] = json!(HEAD);
+    assert_eq!(check(&substituted, &report), invalid);
+    let mut disabled = dependency.clone();
+    disabled["shards"][0]["upstream_mode"] = json!("disabled");
+    assert_eq!(check(&disabled, &report), invalid);
+    assert_eq!(check(&later, &first_receipt), invalid);
+    assert_eq!(check(&first, &later_receipt), invalid);
+    let mut missing = later_receipt.clone();
+    missing.as_object_mut().unwrap().remove("upstream_revision");
+    assert_eq!(check(&later, &missing), invalid);
+    let mut missing_use = later_receipt.clone();
+    missing_use["receipt"]
+        .as_object_mut()
+        .unwrap()
+        .remove("library_use");
+    assert_eq!(check(&later, &missing_use), invalid);
     for (field, value) in [
         ("mathlib_revision", json!(HEAD)),
         ("lean_toolchain", json!("unstable")),
     ] {
-        let mut changed = first_environment.clone();
-        changed[field] = value;
-        assert!(!check(
-            &changed,
-            Some(&first_receipt),
-            Some(BASE),
-            Some(BASE)
-        ));
+        let mut changed = later.clone();
+        changed["shards"][0]["environment"][field] = value;
+        assert_eq!(check(&changed, &later_receipt), invalid);
     }
     for (field, value) in [
         ("name", "other"),
         ("url", "https://github.com/visitor/trureturing"),
         ("revision", "dev"),
     ] {
-        let mut changed = first_environment.clone();
-        changed["libraries"][0][field] = json!(value);
-        let mut receipt = first_receipt.clone();
-        match field {
-            "name" => receipt.libraries[0].name = value.into(),
-            "url" => receipt.libraries[0].url = Some(value.into()),
-            _ => receipt.libraries[0].revision = value.into(),
+        let mut changed = later.clone();
+        let mut receipt = later_receipt.clone();
+        changed["shards"][0]["environment"]["libraries"][0][field] = json!(value);
+        receipt["receipt"]["library_use"]["libraries"][0][field] = json!(value);
+        if field == "revision" {
+            changed["shards"][0]["upstream"]["revision"] = json!(value);
+            receipt["upstream_revision"] = json!(value);
         }
-        let revision = if field == "revision" { value } else { BASE };
-        assert!(!check(
-            &changed,
-            Some(&receipt),
-            Some(revision),
-            Some(revision)
-        ));
+        assert_eq!(check(&changed, &receipt), invalid);
     }
+    let mut wrong_modules = later.clone();
+    wrong_modules["shards"][0]["upstream"]["modules"] = json!(["Trureturing.Example"]);
+    assert_eq!(check(&wrong_modules, &later_receipt), invalid);
+    wrong_modules["shards"][0]["upstream"]["modules"] = json!([]);
+    assert_eq!(check(&wrong_modules, &later_receipt), invalid);
+    assert_eq!(
+        check(&first, &first_receipt),
+        Ok((Some(BASE.to_owned()), "proved"))
+    );
 }
 
 #[test]
@@ -346,6 +428,7 @@ fn fork_precheck_upgrade_preserves_the_admitted_topic() {
     for (base, next) in [
         (UPDATE_CHECKER, FORK_CHECKER),
         (FORK_CHECKER, VERIFIED_FORK_CHECKER),
+        (VERIFIED_FORK_CHECKER, RUN_UPSTREAM_CHECKER),
     ] {
         let mut original = fixture["registry"].clone();
         original["harness_revision"] = json!(base);
@@ -361,7 +444,13 @@ fn fork_precheck_upgrade_preserves_the_admitted_topic() {
         };
         assert_eq!(check(&candidate), Ok(next));
         assert_eq!(check(&original), Err(INVALID_UPGRADE));
-        for wrong in [CHECKER, UPDATE_CHECKER, FORK_CHECKER, VERIFIED_FORK_CHECKER] {
+        for wrong in [
+            CHECKER,
+            UPDATE_CHECKER,
+            FORK_CHECKER,
+            VERIFIED_FORK_CHECKER,
+            RUN_UPSTREAM_CHECKER,
+        ] {
             if wrong != next {
                 let mut other = candidate.clone();
                 other["harness_revision"] = json!(wrong);
@@ -423,6 +512,19 @@ fn fork_precheck_upgrade_follows_the_verified_topic_history() {
             doc! {"checkerRevision": VERIFIED_FORK_CHECKER, "nextCheckerRevision": next};
         assert_eq!(
             next_policy_upgrade(Some(VERIFIED_FORK_CHECKER), &downgrade),
+            Err(OWNER_UNVERIFIED)
+        );
+    }
+    let upstream = doc! {"checkerRevision": VERIFIED_FORK_CHECKER, "nextCheckerRevision": RUN_UPSTREAM_CHECKER};
+    for prior in [None, Some(VERIFIED_FORK_CHECKER)] {
+        assert_eq!(
+            next_policy_upgrade(prior, &upstream),
+            Ok(RUN_UPSTREAM_CHECKER)
+        );
+    }
+    for prior in [CHECKER, UPDATE_CHECKER, FORK_CHECKER, RUN_UPSTREAM_CHECKER] {
+        assert_eq!(
+            next_policy_upgrade(Some(prior), &upstream),
             Err(OWNER_UNVERIFIED)
         );
     }

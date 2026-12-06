@@ -249,7 +249,20 @@ pub(crate) fn verified_proofs(mut filter: Document) -> Document {
         "required": ["_id", "verdict", "proofSha", "installationId", "repositoryId", "targetId",
                      "targetDigest", "baselineSha", "runId", "runAttempt", "pullRequestNumber",
                      "receiptEvidence"],
+        "anyOf": [
+            {
+                "not": {"required": ["trureturingRevision"]}
+            },
+            {
+                "required": ["trureturingRevision"],
+                "properties": {"receiptEvidence": {"properties": {"checkerRevision": {"enum":
+                    provisioning::PAPER_POLICIES.iter().filter(|policy| policy.resolve_upstream)
+                        .map(|policy| policy.checker).collect::<Vec<_>>()
+                }}}}
+            },
+        ],
         "properties": {
+            "trureturingRevision": {"bsonType": "string", "pattern": r"^[0-9a-f]{40}\z"},
             "_id": {"bsonType": "objectId"},
             "verdict": {"enum": ["proved", "disproved"]},
             "proofSha": {"bsonType": "string", "pattern": PROOF_SHA_PATTERN},
