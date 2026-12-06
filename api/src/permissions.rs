@@ -20,16 +20,16 @@ pub struct Action {
 }
 
 pub const MODERATE_COMMENTS: Action = Action {
-    service_account_scope: None,
     id: "discussion.moderate-comments",
     supports_proxy_condition: false,
+    service_account_scope: None,
     default_roles: &["admin"],
 };
 pub const CREATE_THREAD: Action = Action {
-    service_account_scope: None,
     id: "discussion.create-thread",
     default_roles: &["admin", "member"],
     supports_proxy_condition: true,
+    service_account_scope: None,
 };
 pub const READ_PROBLEMS: Action = Action {
     service_account_scope: None,
@@ -55,7 +55,7 @@ pub const REVIEW_PROOFS: Action = Action {
     default_roles: &["admin"],
     supports_proxy_condition: true,
 };
-const ACTIONS: &[&Action] = &[
+pub const ACTIONS: &[&Action] = &[
     &MODERATE_COMMENTS,
     &CREATE_THREAD,
     &READ_PROBLEMS,
@@ -281,10 +281,10 @@ impl Policy {
         })
     }
 
-    async fn enforcer(&self) -> casbin::Result<Enforcer> {
+    async fn enforcer(&self, actions: &[&Action]) -> casbin::Result<Enforcer> {
         let model = DefaultModel::from_str(MODEL).await?;
         let mut enforcer = Enforcer::new(model, MemoryAdapter::default()).await?;
-        for action in ACTIONS {
+        for action in actions {
             let roles = self
                 .roles(action)
                 .0
@@ -310,8 +310,8 @@ impl Policy {
         Ok(enforcer)
     }
 
-    fn view(self, subject: String) -> Json<OrganizationPermissions> {
-        let actions = ACTIONS
+    fn view(self, subject: String, registered: &[&Action]) -> Json<OrganizationPermissions> {
+        let actions = registered
             .iter()
             .map(|action| {
                 let (roles, overridden) = self.roles(action);
@@ -410,7 +410,7 @@ pub async fn allowed(
     let enforcer = match cache.as_ref() {
         Some((loaded, enforcer)) if *loaded == policy => enforcer,
         _ => {
-            let enforcer = policy.enforcer().await.map_err(|_| POLICY_ERROR)?;
+            let enforcer = policy.enforcer(a.actions).await.map_err(|_| POLICY_ERROR)?;
             &cache.insert((policy, enforcer)).1
         }
     };
@@ -504,7 +504,9 @@ pub(super) async fn read(
     h: HeaderMap,
 ) -> Result<Json<OrganizationPermissions>> {
     let (org, actor) = administrator(&a, &h, &Method::GET).await?;
-    Ok(Policy::read(&a, org).await?.view(actor.user.subject))
+    Ok(Policy::read(&a, org)
+        .await?
+        .view(actor.user.subject, a.actions))
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -559,7 +561,8 @@ pub(super) async fn update(
     if subject != &edit.subject {
         return Err(ApiError(StatusCode::CONFLICT, "account_changed"));
     }
-    let action = ACTIONS
+    let action = a
+        .actions
         .iter()
         .find(|action| action.id == edit.action)
         .ok_or(invalid("unknown_action"))?;
@@ -639,5 +642,5 @@ pub(super) async fn update(
     {
         return Err(CONFLICT);
     }
-    Ok(policy.view(subject.clone()))
+    Ok(policy.view(subject.clone(), a.actions))
 }

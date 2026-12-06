@@ -94,39 +94,41 @@ test('editing round-trips compound and legacy conditions, preserves untouched co
   }
 })
 
-test('reads, grants and revokes exact service account subjects for publishing', async () => {
-  const publish = { ...policy.actions[0], id: 'problem.publish' }
-  const account = 'df3b4c30-82ec-46bc-987f-e963fc340408'
-  const other = '0ec9544b-cc49-4cd4-a601-6ff8cbcb355f'
-  const revision = { ...policy, actions: [publish] }
-  for (const accounts of [undefined, [account, other], []]) {
-    const change = { organizationId: 'org-a', revision: 2, action: publish.id, roles: null,
-      ...(accounts !== undefined && { serviceAccountSubjects: accounts }) }
-    const saved = accounts === undefined ? publish :
-      { ...publish, serviceAccountSubjects: [...accounts].reverse() }
-    const result = await requestPermissions(subject, signal, change, async (_url, init) => {
-      const body = JSON.parse(String(init?.body))
-      assert.equal(Object.hasOwn(body, 'serviceAccountSubjects'), accounts !== undefined)
-      assert.deepEqual(body.serviceAccountSubjects, accounts)
-      return Response.json({ ...revision, revision: 3, actions: [saved] })
+test('reads an action’s registered scope and confirms grants and revocation for that action', async () => {
+  const id = 'df3b4c30-82ec-46bc-987f-e963fc340408'
+  const actions = [
+    { ...policy.actions[0], id: 'jobs.execute', serviceAccountScope: 'jobs:run', serviceAccountSubjects: [id] },
+    { ...policy.actions[0], id: 'tasks.inspect', serviceAccountScope: 'tasks:inspect', serviceAccountSubjects: [] },
+    policy.actions[0],
+  ]
+  const initial = await requestPermissions(subject, signal, undefined, async () => Response.json({ ...policy, actions }))
+  assert.deepEqual(initial.actions, actions)
+
+  for (const [action, expected] of [[actions[1], [id]], [actions[0], []]] as const) {
+    const change = { organizationId: policy.organizationId, action: action.id, revision: 2, roles: null, serviceAccountSubjects: [...expected] }
+    const saved = actions.map(row => row.id === action.id ? { ...row, serviceAccountSubjects: expected } : row)
+    const result = await requestPermissions(subject, signal, change, async (_url, options) => {
+      assert.deepEqual(JSON.parse(String(options?.body)), { ...change, subject })
+      return Response.json({ ...policy, revision: 3, actions: saved })
     })
-    assert.deepEqual(result.actions, [saved])
+    assert.deepEqual(result.actions, saved)
+    await assert.rejects(requestPermissions(subject, signal, change,
+      async () => Response.json({ ...policy, actions })), /saveFailed/)
   }
-  await assert.rejects(requestPermissions(subject, signal, {
-    organizationId: 'org-a', revision: 2, action: publish.id, roles: null, serviceAccountSubjects: [account],
-  }, async () => Response.json({ ...revision, revision: 3 })), /saveFailed/)
 })
 
-test('rejects malformed service account subjects and grants on other operations', async () => {
+test('service account editing requires a registered scope and an exact list of distinct account IDs', async () => {
   const account = 'df3b4c30-82ec-46bc-987f-e963fc340408'
-  const publish = { ...policy.actions[0], id: 'problem.publish' }
-  for (const action of [
-    { ...policy.actions[0], serviceAccountSubjects: [account] },
+  const registered = { serviceAccountScope: 'jobs:run', serviceAccountSubjects: [account] }
+  for (const props of [
+    { serviceAccountSubjects: [] }, { serviceAccountScope: 'jobs:run' },
+    ...[null, false, '', 'jobs:run roles', 'jobs:run\n', 'invalid"scope', 'invalid\\scope']
+      .map(serviceAccountScope => ({ ...registered, serviceAccountScope })),
     ...[null, account, [account, account], ['sa_client'], [account.toUpperCase()], [account + '\n'], [1]]
-      .map(serviceAccountSubjects => ({ ...publish, serviceAccountSubjects })),
+      .map(serviceAccountSubjects => ({ ...registered, serviceAccountSubjects })),
   ]) {
     await assert.rejects(requestPermissions(subject, signal, undefined,
-      async () => Response.json({ ...policy, actions: [action] })), /unavailable/)
+      async () => Response.json({ ...policy, actions: [{ ...policy.actions[0], ...props }] })), /unavailable/)
   }
 })
 

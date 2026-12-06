@@ -246,6 +246,7 @@
       "title": "Manage the deployment organization’s permissions",
       "behavior": "NyxID organization administrators reach the permission editor from the account menu or account center, inspect effective roles and edit grants.",
       "acceptance": [
+        "An action registered for direct service account calls exposes its required token scope and exact authorized account IDs in the same organization permission editor. A current organization administrator can independently grant or revoke a verified, active account belonging to that organization on each eligible action. The next machine request must satisfy the token scope, the current grant, configured automated claim conditions and the resource checks.",
         "The account menu and account center show the localized editor link only after the server confirms administrator access for the current browser account. Guests, denied or unavailable checks, and pending session changes leave it hidden.",
         "A current administrator of the configured organization can inspect the code defaults and effective roles for each registered action.",
         "Casbin enforces MongoDB overrides on the next business request. Restoring defaults removes the action override. Concurrent edits and writes from another session subject or organization cannot overwrite the displayed policy.",

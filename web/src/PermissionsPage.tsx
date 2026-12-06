@@ -142,7 +142,7 @@ function RuleEditor({ action, policy, copy, locale, saving, save, cancel }: {
     </fieldset>
     {action.serviceAccountSubjects !== undefined && <fieldset className="service-account-condition" disabled={saving}>
       <legend>{copy.serviceAccounts}</legend>
-      <p>{copy.serviceAccountScope}</p>
+      <p>{copy.serviceAccountScope} <code><bdi>{action.serviceAccountScope}</bdi></code></p>
       <div className="condition-values">
         {serviceAccounts.length > 0 && <ul>{serviceAccounts.map(id => <li key={id}>
           <code><bdi>{id}</bdi></code>

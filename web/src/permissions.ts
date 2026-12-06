@@ -2,7 +2,6 @@ export const claimFields = ['roles', 'groups', 'permissions'] as const
 export type ClaimField = typeof claimFields[number]
 export type FieldConditions = Partial<Record<ClaimField, string[]>>
 export type ProxyCondition = FieldConditions | { claim: ClaimField; value: string } | { anyOf: FieldConditions[] }
-const publishAction = 'problem.publish'
 
 export function conditionBranches(condition?: ProxyCondition | null): FieldConditions[] {
   if (!condition) return []
@@ -31,6 +30,7 @@ export type PermissionAction = {
   roles: string[]
   supportsProxyCondition?: boolean
   proxyCondition?: ProxyCondition | null
+  serviceAccountScope?: string
   serviceAccountSubjects?: string[]
   overridden: boolean
 }
@@ -83,8 +83,11 @@ function validProxyPolicy(action: PermissionAction): boolean {
 
 function validServiceAccountPolicy(action: PermissionAction): boolean {
   const accounts = action.serviceAccountSubjects
-  return accounts === undefined || (action.id === publishAction && Array.isArray(accounts) &&
-    accounts.every(validServiceAccountSubject) && new Set(accounts).size === accounts.length)
+  const scope = action.serviceAccountScope
+  if (scope === undefined) return accounts === undefined
+  // OAuth scope-token uses printable ASCII except double quote and backslash (RFC 6749 §3.3).
+  return typeof scope === 'string' && scope.length > 0 && !/[^!#-\[\]-~]/.test(scope) &&
+    Array.isArray(accounts) && accounts.every(validServiceAccountSubject) && new Set(accounts).size === accounts.length
 }
 
 export async function requestPermissions(
