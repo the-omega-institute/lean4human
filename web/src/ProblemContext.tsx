@@ -1,16 +1,33 @@
-import { BookOpen } from 'lucide-react'
 import { messages } from './messages'
 import type { Locale } from './locale'
-import { contributionHeading, literatureBackground, type Literature, type ProofStatus } from './problems'
+import {
+  addTagFilter, allProblems, contributionHeading, removeTagFilter, sameTag, tagOptions,
+  type Literature, type ProblemFilters, type ProblemTag, type ProofStatus,
+} from './problems'
 
 export function ProblemContext({ locale, literature, status }: { locale: Locale; literature?: Literature; status: ProofStatus }) {
-  const copy = messages(locale, 'problems')
-  const heading = contributionHeading(literature, status, copy)
+  const heading = contributionHeading(literature, status, messages(locale, 'problems'))
+  if (!heading) return null
   return <span className="problem-context">
-    {heading && <span className="problem-contribution">{heading}</span>}
-    {heading && <span className="problem-scope">{literature?.contribution?.explanation}</span>}
-    <span className="problem-literature">
-      <BookOpen size={13} aria-hidden="true" />{literatureBackground(literature, copy)}
-    </span>
+    <span className="problem-contribution">{heading}</span>
+    <span className="problem-scope">{literature?.contribution?.explanation}</span>
   </span>
+}
+
+export function ProblemTags({ locale, tags, literature, filters = allProblems }: {
+  locale: Locale; tags: ProblemTag[]; literature?: Literature; filters?: ProblemFilters
+}) {
+  const copy = messages(locale, 'problems')
+  return <ul className="catalog-tags catalog-row-tags" aria-label={copy.tags}>
+    {tagOptions(tags, locale).map(({ tag, label }) => {
+      const selected = filters.tags.some(filter => sameTag(tag, filter))
+      const href = selected ? removeTagFilter(locale, filters, tag) : addTagFilter(locale, filters, tag)
+      let text = label
+      if (tag.category === 'background' && tag.key === 'open-as-of' && literature?.openAsOf) text += ' · ' + literature.openAsOf
+      if (tag.category === 'background' && tag.key === 'original-conjecture' && literature?.roles.length === 1) text += ' · ' + copy.laterStatusUnknown
+      return <li key={tag.category + ':' + tag.key} title={copy[tag.category]}>
+        {href ? <a aria-current={selected ? 'true' : undefined} href={href}>{text}</a> : <span>{text}</span>}
+      </li>
+    })}
+  </ul>
 }

@@ -101,7 +101,11 @@
   "backgroundAll": "All backgrounds",
   "claimSource": "Supporting reference {number}",
   "verifiedContribution": "Verified Lean commit",
-  "originalConjectureOnly": "Originally posed as a conjecture · later status unknown",
   "open-resolution-proved": "Previously open problem resolved · stated target proved",
-  "open-resolution-disproved": "Previously open problem resolved · stated target disproved"
+  "open-resolution-disproved": "Previously open problem resolved · stated target disproved",
+  "contribution": "Contribution",
+  "selectedTags": "Selected tags",
+  "clearTags": "Clear tags",
+  "laterStatusUnknown": "later status unknown",
+  "loadingTags": "Loading tag choices…"
 }

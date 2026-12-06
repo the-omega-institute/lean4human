@@ -304,7 +304,12 @@ pub(crate) fn registered_proofs(mut binding: Document, problem_id: &str) -> Docu
 
 // Both the public conclusion and an annotated solution must belong to this
 // exact published target and satisfy the same receipt verification criteria.
-fn receipt_lookup(as_field: &str, variables: Document, selection: Document) -> Document {
+fn receipt_lookup(
+    as_field: &str,
+    variables: Document,
+    selection: Document,
+    projection: Document,
+) -> Document {
     let equality = proof_binding(
         "$$installation",
         "$$repo",
@@ -332,7 +337,7 @@ fn receipt_lookup(as_field: &str, variables: Document, selection: Document) -> D
                 {"$match": registered_proofs(doc! {"$expr": selection}, "$$problem")},
                 {"$sort": {"_id": 1}},
                 {"$limit": 1},
-                {"$project": {"_id": 0, "verdict": 1, "proofSha": 1}}
+                {"$project": projection}
             ],
             "as": as_field
         }
@@ -348,20 +353,38 @@ pub(crate) fn with_proof_decision() -> Document {
             {"$eq": [{"$type": "$problemId"}, "missing"]},
             {"$eq": ["$_id", "$$decision"]}
         ]},
+        doc! {"_id":0, "verdict":1},
     )
 }
 
 pub(crate) fn with_contribution_receipt() -> Document {
+    // Publishing permits one annotated contribution. Select its reference as a
+    // unit so its kind and SHA always describe the same source.
+    let reference = doc! {"$arrayElemAt":[{"$filter":{
+        "input":{"$ifNull":["$references",[]]}, "as":"ref",
+        "cond":{"$and":[
+            {"$eq":[{"$type":"$$ref.role"},"string"]},
+            {"$eq":[{"$type":"$$ref.contribution"},"object"]}
+        ]}
+    }},0]};
     receipt_lookup(
         "contributionReceipt",
         doc! {
-            "annotatedSha": {"$arrayElemAt": ["$references.contribution.proofSha", 0]},
+            "reference": reference,
             "verdict": decision_verdict(),
         },
         doc! {"$and": [
-            {"$eq": ["$proofSha", "$$annotatedSha"]},
-            {"$eq": ["$verdict", "$$verdict"]}
+            {"$eq": ["$proofSha", "$$reference.contribution.proofSha"]},
+            {"$eq": ["$verdict", "$$verdict"]},
+            {"$or":[
+                {"$in":["$$reference.contribution.kind",["open-resolution","special-case"]]},
+                {"$and":[
+                    {"$eq":["$verdict","proved"]},
+                    {"$in":["$$reference.contribution.kind",["formalized-proof","independent-proof"]]}
+                ]}
+            ]}
         ]},
+        doc! {"_id":0, "proofSha":1, "kind":"$$reference.contribution.kind"},
     )
 }
 

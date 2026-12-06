@@ -2,9 +2,9 @@ import { useEffect, useRef, useState } from 'react'
 import { ArrowRight, ArrowUp, BookOpen, Check, Circle, CircleCheck, CircleSlash, TrendingUp } from 'lucide-react'
 import { pageHref } from './locale'
 import type { Locale } from './locale'
-import { ProblemContext } from './ProblemContext'
+import { ProblemContext, ProblemTags } from './ProblemContext'
 import { messages } from './messages'
-import { catalogHref, problemHref, readVerifiedExample, tagName } from './problems'
+import { allProblems, catalogHref, problemHref, readVerifiedExample } from './problems'
 import { ProblemVoteError, readHotProblems, voteForProblem } from './hotProblems'
 import type { HotProblem } from './hotProblems'
 import type { BrowserAccount } from './useBrowserAccount'
@@ -44,10 +44,9 @@ function VerifiedExample({ locale, status }: { locale: Locale; status: 'proved' 
   </li>
 
   return <li>
-    <span className="home-result-status">{statusText}</span>
     <a className="home-problem-title" href={problemHref(locale, result.problemId)}>{result.title}</a>
     <ProblemContext literature={result.literature} locale={locale} status={result.status} />
-    {result.tags.length > 0 && <p className="home-subjects">{result.tags.map(tag => tagName(tag, locale)).join(' · ')}</p>}
+    <ProblemTags locale={locale} tags={result.tags} literature={result.literature} />
   </li>
 }
 
@@ -62,7 +61,7 @@ function VerifiedExamples({ locale }: { locale: Locale }) {
     </ul>
     <p className="home-no-examples">{copy.noExamples}</p>
     <nav className="home-collections" aria-label={copy.browseStatus}>
-      {proofCollections.map(({ status, Icon }) => <a key={status} href={catalogHref(locale, { status, q: '', subjects: [], tags: [] })}>
+      {proofCollections.map(({ status, Icon }) => <a key={status} href={catalogHref(locale, { ...allProblems, tags: [{ category: 'status', key: status }] })}>
         <Icon size={14} aria-hidden="true" />{problemCopy[status]}
       </a>)}
     </nav>
@@ -145,7 +144,7 @@ export function HomePage({ locale, account }: { locale: Locale; account: Browser
       <div className="home-introduction">
         <h1>{copy.headline}</h1>
         <p className="home-summary">{copy.intro}</p>
-        <a className="primary-button home-catalog" href={catalogHref(locale, { status: 'all', q: '', subjects: [], tags: [] })}>
+        <a className="primary-button home-catalog" href={catalogHref(locale, allProblems)}>
           {copy.catalog}<ArrowRight size={16} aria-hidden="true" />
         </a>
       </div>
@@ -194,10 +193,9 @@ export function HomePage({ locale, account }: { locale: Locale; account: Browser
               <span className="home-rank" aria-hidden="true">{number.format(index + 1)}</span>
               <div className="home-problem-details">
                 <a className="home-problem-title" href={problemHref(locale, problem.problemId)}>{problem.title}</a>
-                <ProblemContext literature={problem.literature} locale={locale} status="unproved" />
+                <ProblemTags locale={locale} tags={problem.tags} literature={problem.literature} />
                 <p className="home-problem-meta">
                   <span className="home-problem-id">{problem.problemId}</span>
-                  {problem.tags.length > 0 && <span className="home-subjects">{problem.tags.map(tag => tagName(tag, locale)).join(' · ')}</span>}
                 </p>
               </div>
               <div className="home-vote">

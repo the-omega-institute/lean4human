@@ -153,9 +153,9 @@ NyxID 发现文档列出发布管理操作。连接为每次调用注入新签�
 
 旧客户端仍可提交 `subjects`。新词要在 `translations.en.subjects` 和 `translations.zh.subjects` 各填写一个同键的 `{key, label}` 条目。英文名 Category theory 会生成键 `category-theory`。英文名无法生成唯一键时，使用 `tags` 显式填写英文键。题目已保存的词和「数学」等已有双语词可以直接复用。
 
-题库、详情和热门榜单均返回双语 `tags`。通过 `GET /api/v1/problems/tags` 获取公开题的标签。默认显示英文，切换中文后显示中文名。比如 `?status=all&tag.source=research-paper&tag.form=open-question&tag.form=conjecture` 查找论文中的提问或猜想。同一类别的多个键取并集，各类别之间取交集。原有链接里的多个 `subject` 继续按并集匹配，包括「集成试点」。账户贡献接口也接受 `locale` 来选择题名语言。
+题库、详情和热门榜单均返回双语 `tags`。通过 `GET /api/v1/problems/tags` 获取公开题的标签。默认显示英文，切换中文后显示中文名。比如 `?tag.status=all&tag.source=research-paper&tag.form=open-question&tag.form=conjecture` 查找论文中的提问或猜想。同一类别的多个键取并集，各类别之间取交集。原有链接里的多个 `subject` 继续按并集匹配，包括「集成试点」。账户贡献接口也接受 `locale` 来选择题名语言。
 
-在带原文定位的引文上填写 `role`。书面证明、原文猜想、先前解答和有日期的开放记录分别用 `written-proof`、`original-conjecture`、`prior-solution` 和 `open-as-of`。例如 `{"citation":"问题综述","locator":"问题 7","role":"open-as-of","asOf":"2024-03-01"}` 表示文献在该日仍列此题为开放。说明本次贡献时，在对应引文的 `contribution` 中填写种类 `kind`、已核验提交 `proofSha` 和中英文 `explanation`。说明应交代先前解答的作者、是否沿用其论证，以及 Lean 目标的覆盖范围。公开题库可用 `?status=all&background=open-as-of` 组合筛选，用 `background=unknown` 查待考的题。
+在带原文定位的引文上填写 `role`。书面证明、原文猜想、先前解答和有日期的开放记录分别用 `written-proof`、`original-conjecture`、`prior-solution` 和 `open-as-of`。例如 `{"citation":"问题综述","locator":"问题 7","role":"open-as-of","asOf":"2024-03-01"}` 表示文献在该日仍列此题为开放。说明本次贡献时，在对应引文的 `contribution` 中填写种类 `kind`、已核验提交 `proofSha` 和中英文 `explanation`。说明应交代先前解答的作者、是否沿用其论证，以及 Lean 目标的覆盖范围。公开题库可用 `?tag.status=all&tag.background=open-as-of` 组合筛选，用 `tag.background=unknown` 查待考的题。联合选择 `tag.contribution=formalized-proof` 与 `tag.status=proved` 可查已验证的原证形式化。
 
 每条文献可单独填写译文，例如 `{"citation":"Motion","locator":"Chapter 2","translations":{"zh":{"citation":"运动","locator":"第 2 章"}}}`。引文和定位分别按字段回退，各语言共用文献链接。
 

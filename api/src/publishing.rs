@@ -1,5 +1,5 @@
 use super::*;
-use crate::tags::{english_key, legacy_key, saved_key, Tag, TagKeyAlias};
+use crate::tags::{english_key, legacy_key, saved_key, Tag, TagCategory, TagKeyAlias};
 use axum::{
     extract::{rejection::JsonRejection, DefaultBodyLimit, Path, Query},
     http::Method,
@@ -123,7 +123,7 @@ impl Reference {
 pub(crate) fn literature(
     references: &[Reference],
     locale: &str,
-    verified: Option<(&str, proofs::ProofVerdict)>,
+    verified_sha: Option<&str>,
 ) -> problems::Literature {
     let mut roles = Vec::new();
     let mut open_as_of = None;
@@ -138,13 +138,8 @@ pub(crate) fn literature(
         if role == "open-as-of" {
             open_as_of = open_as_of.max(reference.as_of.clone());
         }
-        if let (Some(claim), Some((sha, verdict))) = (&reference.contribution, verified) {
-            let proves_target = matches!(
-                claim.kind.as_str(),
-                "formalized-proof" | "independent-proof"
-            );
-            if claim.proof_sha == sha && (!proves_target || verdict == proofs::ProofVerdict::Proved)
-            {
+        if let Some(claim) = &reference.contribution {
+            if verified_sha == Some(claim.proof_sha.as_str()) {
                 let explanation = if locale == "zh" {
                     &claim.explanation.zh
                 } else {
@@ -357,7 +352,15 @@ fn tags_from_subjects(
         .collect()
 }
 
-fn assign_keys(tags: &mut [Tag], aliases: &mut Vec<TagKeyAlias>, historical: bool) -> Result<()> {
+fn assign_keys(
+    tags: &mut Vec<Tag>,
+    aliases: &mut Vec<TagKeyAlias>,
+    historical: bool,
+) -> Result<()> {
+    if historical {
+        tags.retain(|tag| tag.category.is_editorial());
+        aliases.retain(|alias| alias.category.is_editorial());
+    }
     let mut reserved: HashSet<String> = tags
         .iter()
         .filter(|tag| english_key(&tag.key).as_deref() == Some(&tag.key))
@@ -505,6 +508,9 @@ fn normalize_tags(
 ) -> Result<Vec<Tag>> {
     let tags = if let Some(mut tags) = tags {
         for tag in &mut tags {
+            if !tag.category.is_editorial() {
+                return Err(invalid("computed_tag_is_read_only"));
+            }
             for field in [&mut tag.key, &mut tag.en, &mut tag.zh] {
                 normalize_subject(field).map_err(|_| invalid("invalid_tag"))?;
             }
@@ -583,10 +589,9 @@ fn normalize_evidence(references: &mut [Reference], saved: &[Reference]) -> Resu
             reference.role = None;
             continue;
         };
-        if !matches!(
-            role.as_str(),
-            "written-proof" | "open-as-of" | "original-conjecture" | "prior-solution"
-        ) || reference.locator.is_none()
+        if role == "unknown"
+            || !crate::tags::system_key(TagCategory::Background, &role)
+            || reference.locator.is_none()
         {
             return Err(invalid("invalid_reference_evidence"));
         }
@@ -1304,15 +1309,13 @@ mod evidence_tests {
         let input = json!([{"citation":"Survey","locator":"Thm. 3","role":"open-as-of","asOf":"2024-02-29",
             "contribution":{"kind":"open-resolution","proofSha":SHA,"explanation":{"en":"Same assumptions","zh":"假设一致"}}}]);
         let refs = checked(input.clone(), &[]).unwrap();
-        let record = literature(&refs, "zh", Some((SHA, proofs::ProofVerdict::Disproved)));
+        let record = literature(&refs, "zh", Some(SHA));
         assert_eq!(record.open_as_of.as_deref(), Some("2024-02-29"));
         assert_eq!(record.contribution.unwrap().explanation, "假设一致");
         assert!(literature(&refs, "en", None).contribution.is_none());
-        assert!(
-            literature(&refs, "zh", Some(("another", proofs::ProofVerdict::Proved)))
-                .contribution
-                .is_none()
-        );
+        assert!(literature(&refs, "zh", Some("another"))
+            .contribution
+            .is_none());
         for (field, value) in [
             ("role", json!("prior-solution")),
             ("locator", json!(" ")),
@@ -1357,19 +1360,12 @@ mod evidence_tests {
         assert_eq!(incoming[0].role(), None);
         assert_eq!(incoming[1].role(), Some("written-proof"));
         assert_eq!(
-            literature(&incoming, "en", Some((SHA, proofs::ProofVerdict::Proved)))
+            literature(&incoming, "en", Some(SHA))
                 .contribution
                 .unwrap()
                 .reference_index,
             1
         );
-        assert!(literature(
-            &incoming,
-            "en",
-            Some((SHA, proofs::ProofVerdict::Disproved))
-        )
-        .contribution
-        .is_none());
         let updated = checked(json!([{"citation":"Old proof","locator":"p. 2"}]), &saved).unwrap();
         assert_eq!(updated[0].role(), None);
         let cleared = checked(

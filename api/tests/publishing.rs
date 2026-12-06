@@ -73,7 +73,8 @@ async fn existing_tag_keys_are_persisted_once_with_their_aliases_and_frozen_inpu
     {"key":"integration-pilot","category":"form","en":"Other","zh":"另一项"},
     {"key":"集成试点","category":"collection","en":"Integration pilot","zh":"集成试点"},
     {"key":"其他","category":"subject","en":"Example","zh":"其他"},
-    {"key":"别的","category":"subject","en":"Example","zh":"别的"}]};
+    {"key":"别的","category":"subject","en":"Example","zh":"别的"},
+    {"key":"proved","category":"status","en":"Forged","zh":"伪造"}]};
     let alternative_translation = doc! {"_id":"translated", "subjects":["陌生主题"],
     "translations":{"en":{"subjects":[{"key":"陌生主题","label":"Another English name"}]}}};
     records
@@ -114,6 +115,7 @@ async fn existing_tag_keys_are_persisted_once_with_their_aliases_and_frozen_inpu
     assert_eq!(raw.get_i64("revision").unwrap(), 4);
     assert_eq!(raw.get_array("tagKeyAliases").unwrap().len(), 3);
     let native_tags = tags(&native);
+    assert!(native_tags.iter().all(|tag| tag.category.is_editorial()));
     assert_ne!(native_tags[0].key, native_tags[1].key);
     assert_ne!(native_tags[2].key, native_tags[3].key);
     assert_eq!(native.get_array("tagKeyAliases").unwrap().len(), 3);
@@ -289,6 +291,16 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
         json!({"error": "identity_not_configured"})
     );
 
+    for (category, key) in [
+        ("status", "proved"),
+        ("background", "open-as-of"),
+        ("contribution", "open-resolution"),
+    ] {
+        let mut forged = fixture("Metadata cannot establish a result");
+        forged["tags"] = json!([{"key":key,"category":category,"en":"Forged","zh":"伪造"}]);
+        let err = expect(&app, M::POST, PROBLEMS, &headers, forged, 400).await;
+        assert_eq!(err["error"], "computed_tag_is_read_only");
+    }
     let mut forged = fixture("Override");
     forged["problemId"] = json!("L4H-20261201-235959-CDEF-Override");
     expect(&app, M::POST, PROBLEMS, &headers, forged, 400).await;
