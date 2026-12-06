@@ -53,3 +53,15 @@ export function tagAnnotation(background: boolean, dated: boolean, original: boo
   if (background && dated) return 'date'
   return background && original && sole ? 'unknown' : 'plain'
 }
+
+export function validAppearance(name: boolean, layout: boolean, theme: boolean, assistant: boolean, service: boolean) {
+  return name && layout && theme && assistant && service
+}
+
+export function validService(provided: boolean, id: boolean, slug: boolean) {
+  return !provided || (id && slug)
+}
+
+export function formulaMatches(problem: boolean, target: boolean, baseline: boolean, digest: boolean) {
+  return problem && target && baseline && digest
+}

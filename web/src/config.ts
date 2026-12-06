@@ -1,3 +1,5 @@
+import { validAppearance, validService } from './browserPolicy.ts'
+
 export const layouts = ['workspace', 'gallery', 'focus', 'corporate'] as const
 export const themes = ['nyx', 'cma', 'chronoai'] as const
 
@@ -10,12 +12,12 @@ export function isAppConfig(value: unknown): value is AppConfig {
   if (!value || typeof value !== 'object') return false
   const record = value as Record<string, unknown>
   const service = record.agentService as Partial<AgentService> | null | undefined
-  if (service !== undefined && (!service || typeof service.id !== 'string' || !service.id ||
-      (service.catalogSlug !== undefined && (typeof service.catalogSlug !== 'string' || !/^[a-z0-9][a-z0-9-]{0,127}$/.test(service.catalogSlug))))) return false
-  return (record.assistant === undefined || typeof record.assistant === 'boolean') &&
-    typeof record.name === 'string' && record.name.trim().length > 0 &&
-    record.name === record.name.trim() && [...record.name].length <= 80 &&
-    !/\p{Cc}/u.test(record.name) &&
-    typeof record.layout === 'string' && layouts.some(id => id === record.layout) &&
-    typeof record.theme === 'string' && themes.some(id => id === record.theme)
+  const validId = typeof service?.id === 'string' && service.id.length > 0
+  const slug = service?.catalogSlug
+  const validSlug = slug === undefined || (typeof slug === 'string' && /^[a-z0-9][a-z0-9-]{0,127}$/.test(slug))
+  const name = record.name
+  const validName = typeof name === 'string' && name.length > 0 && name === name.trim() &&
+    [...name].length <= 80 && !/\p{Cc}/u.test(name)
+  return validAppearance(validName, layouts.some(id => id === record.layout), themes.some(id => id === record.theme),
+    record.assistant === undefined || typeof record.assistant === 'boolean', validService(service !== undefined, validId, validSlug))
 }

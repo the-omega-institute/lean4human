@@ -30,28 +30,34 @@ impl AgentService {
         let primary = env.get("NYXID_SERVICE_ID");
         let slug = env.get("NYXID_CATALOG_SLUG");
         let catalog_id = env.get("NYXID_CATALOG_SERVICE_ID");
-        if slug.is_none() && catalog_id.is_none() {
-            return Ok(primary.map(|id| Self {
+        let valid_slug = slug.is_some_and(|slug| {
+            (1..=128).contains(&slug.len())
+                && !slug.starts_with('-')
+                && slug
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        });
+        use config_policy::Service;
+        match config_policy::service(
+            primary.is_some(),
+            slug.is_some(),
+            catalog_id.is_some(),
+            valid_slug,
+            catalog_id.is_some_and(|id| identity::ident(id)),
+        ) {
+            Service::Direct => Ok(primary.map(|id| Self {
                 id: id.clone(),
                 catalog_slug: None,
-            }));
+            })),
+            Service::Catalog => Ok(Some(Self {
+                id: catalog_id.expect("complete catalog binding").clone(),
+                catalog_slug: slug.cloned(),
+            })),
+            Service::Incomplete => {
+                Err("configure both NyxID catalog settings and proxy identity".into())
+            }
+            Service::Invalid => Err("invalid NyxID catalog slug or service ID".into()),
         }
-        let (Some(slug), Some(id), Some(_)) = (slug, catalog_id, primary) else {
-            return Err("configure both NyxID catalog settings and proxy identity".into());
-        };
-        if !(1..=128).contains(&slug.len())
-            || slug.starts_with('-')
-            || !slug
-                .bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-            || !identity::ident(id)
-        {
-            return Err("invalid NyxID catalog slug or service ID".into());
-        }
-        Ok(Some(Self {
-            id: id.clone(),
-            catalog_slug: Some(slug.clone()),
-        }))
     }
 }
 #[derive(Clone, Deserialize, Serialize, ToSchema)]
@@ -74,16 +80,18 @@ pub struct AppConfig {
 impl AppConfig {
     pub fn parse(value: Value, env: &Settings) -> std::result::Result<Self, Box<dyn Error>> {
         let mut config: Self = serde_json::from_value(value)?;
-        if config.name.trim().is_empty()
-            || config.name.trim().chars().count() > 80
-            || config.name.chars().any(char::is_control)
-        {
+        if !config_policy::name(
+            config.name.trim().chars().count(),
+            config.name.chars().any(char::is_control),
+        ) {
             return Err("invalid app.config.json name".into());
         }
         config.name = config.name.trim().into();
-        config.assistant = env
+        let enabled = env
             .get("NYX_ASSISTANT_ENABLED")
-            .map_or(Ok(true), |v| v.parse())?;
+            .map(|v| v.parse())
+            .transpose()?;
+        config.assistant = config_policy::assistant(enabled);
         Ok(config)
     }
 }
