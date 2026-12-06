@@ -1,6 +1,5 @@
 {
-  "title": "How callers get permission",
-  "jump": "See how Agent Keys and permissions work",
+  "title": "Permissions guide",
   "example": "Example action",
   "exampleAction": "Publish a problem",
   "configure": "Who supplies the identity and who sets the business rules?",
@@ -49,7 +48,7 @@
   "workloadSALifecycleTask": "Rotate or disable a bot’s credentials",
   "workloadSALifecycle": "NyxID documents that rotating the service account secret invalidates its existing tokens and disabling the account blocks its calls. An independent organization Agent Key keeps its own lifecycle.",
   "matrixTitle": "Which roles can use each action?",
-  "matrixOrigin": "NyxID supplies the signed subject, claims and current organization role. Lean4Human chooses the roles allowed for each action. The organization administrator can change an action’s role rule and its Agent conditions here.",
+  "matrixOrigin": "NyxID supplies the signed subject, claims and current organization role. Lean4Human chooses the roles allowed for each action. The organization administrator can change an action’s role rule and its Agent conditions on the Organization permissions page.",
   "matrixAssumptions": "These examples use the code defaults with no additional Agent conditions, valid service and operation access, and an accessible resource in this deployment. Saved site policies can change the results. An individual’s Key represents that person.",
   "matrixChoose": "Compare access for",
   "matrixSubject": "Subject in this organization",

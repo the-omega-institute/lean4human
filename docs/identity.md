@@ -30,7 +30,7 @@ Browser writes require a signed-in session on the app’s origin. An external ag
 
 ### Limit a proxy operation with a signed identity claim
 
-Open `/en/admin#permission-guide` to see how an administrator sets policy and how a personal or organization Key reaches the app. As an administrator of the deployment organization, open **Account → Organization permissions** and edit **Create an organization thread**. Select each required field. Within a field, a caller can match any selected value. For example, a rule can require membership in either of two review groups and a publishing permission. Every selected field must match.
+Open `/en/permission-guide` to see how an administrator sets policy and how a personal or organization Key reaches the app. As an administrator of the deployment organization, open **Account → Organization permissions** and edit **Create an organization thread**. Select each required field. Within a field, a caller can match any selected value. For example, a rule can require membership in either of two review groups and a publishing permission. Every selected field must match.
 
 Choose values from your NyxID account or from conditions already saved on this site. For a first-use value, copy its exact group, role or permission identifier from a source you can access in NyxID. The editor identifies an administrator-supplied value. Membership is checked against the signed caller when the Agent makes a request. A failed lookup can be retried, and previously saved values can still be kept or removed.
 

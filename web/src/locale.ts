@@ -2,7 +2,7 @@ import registry from '../../locales.json' with { type: 'json' }
 
 export type Locale = string
 export const { defaultLocale, locales } = registry
-export const portalPages = ['home', 'problems', 'account', 'admin'] as const
+export const portalPages = ['home', 'problems', 'account', 'admin', 'permission-guide'] as const
 export type Page = typeof portalPages[number]
 
 export function pageHref(locale: Locale, page: Page): string {
@@ -37,6 +37,10 @@ export function resolveRoute(url: URL, saved: string | null, languages = registr
       path = oldPath
       if (filters) search += (search ? '&' : '?') + filters
     }
+    hash = ''
+  }
+  if (path === 'admin' && hash === '#permission-guide') {
+    path = 'permission-guide'
     hash = ''
   }
   const page = fragmentRoute && !path ? undefined : pageAt(path)

@@ -1,6 +1,5 @@
 {
-  "title": "调用者如何获得操作权限",
-  "jump": "查看管理员、Agent Key 和权限的关系图",
+  "title": "权限使用指南",
   "example": "示例操作",
   "exampleAction": "发布题目",
   "configure": "谁提供身份，谁设置业务权限？",
@@ -49,7 +48,7 @@
   "workloadSALifecycleTask": "独立轮换机器人密钥或停用机器人",
   "workloadSALifecycle": "按 NyxID 文档，轮换服务账号的密钥会使该账号的已有令牌失效，停用该账号会阻止其调用。独立的组织 Agent Key 有自己的生命周期。",
   "matrixTitle": "哪些角色和调用方式可以执行这项操作？",
-  "matrixOrigin": "NyxID 提供签名主体、声明及当前组织角色。Lean4Human 决定每项业务操作允许哪些角色。部署组织管理员可在本页调整业务角色规则及 Agent 附加条件。",
+  "matrixOrigin": "NyxID 提供签名主体、声明及当前组织角色。Lean4Human 决定每项业务操作允许哪些角色。部署组织管理员可在「组织权限」页调整业务角色规则及 Agent 附加条件。",
   "matrixAssumptions": "以下示例使用代码默认角色规则，Agent 附加条件留空，目标服务与操作已获准，资源属于本站部署且状态允许。已保存的本站策略可以改变结果。个人 Key 代表该用户。",
   "matrixChoose": "选择操作以比较访问结果",
   "matrixSubject": "主体及其本站组织角色",

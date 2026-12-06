@@ -1,5 +1,7 @@
 .permissions { max-width: 62rem; }
 .permissions h1 { margin: .4rem 0 1.3rem; font-size: clamp(1.7rem, 4vw, 2.4rem); line-height: 1.15; letter-spacing: -.04em; }
+.permissions-heading { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: .35rem 1rem; margin: .4rem 0 1.3rem; }
+.permissions-heading h1 { margin: 0; }
 .permission-identity { display: flex; flex-wrap: wrap; gap: .8rem 2.25rem; margin-bottom: 1.5rem; }
 .permission-identity dt, .permission-mapping dt, .permission-action code { color: var(--muted); font-size: .84rem; }
 .permission-identity dd, .permission-action code { overflow-wrap: anywhere; }

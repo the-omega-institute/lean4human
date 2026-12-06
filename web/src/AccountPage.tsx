@@ -127,7 +127,7 @@ export function Account({ config, locale, account, serviceChat, changeChat }: {
           {prompt && <CliPrompt key={prompt} prompt={prompt} copy={copy} />}
         </div>
       </section>}
-      <a className="back-link" href={pageHref(locale, 'admin') + '#permission-guide'}>
+      <a className="back-link" href={pageHref(locale, 'permission-guide')}>
         <ShieldCheck size={16} aria-hidden="true" /> {messages(locale, 'permissionGuide').title}
       </a>
     </div>
