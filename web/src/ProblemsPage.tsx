@@ -1,3 +1,4 @@
+import { problemAction } from './browserPolicy.ts'
 import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import {
@@ -302,8 +303,9 @@ function ProblemArticle({ identifier, locale, contribute }: { identifier?: strin
   const problem = result.data
   if (contribute) return <ProofContribution key={locale} locale={locale} problem={problem} />
   const formula = problemFormula(problem, problemFormulas)
-  const disproof = problem.status === 'disproved'
-  const settled = problem.status !== 'unproved'
+  const action = problemAction(problem.status !== 'unproved', problem.status === 'disproved')
+  const disproof = action === 'disproofs'
+  const settled = action !== 'contribute'
   const evidence = contributionEvidence(problem)
   const contributeUrl = contributionHref(locale, problem.problemId)
   return <main className="catalog-frame catalog-article">
@@ -319,7 +321,7 @@ function ProblemArticle({ identifier, locale, contribute }: { identifier?: strin
         <a className="catalog-text-link" href={evidence.commitHref}>{t.verifiedContribution}<ArrowUpRight size={14} aria-hidden="true" /></a>
       </div>}
       <div className="problem-actions">
-        <a className="primary-button" href={settled ? (disproof ? '#disproofs' : '#proofs') : contributeUrl}>
+        <a className="primary-button" href={settled ? '#' + action : contributeUrl}>
           {settled ? (disproof ? t.viewDisproof : t.viewProof) : t.contributeProof}<ArrowRight size={16} aria-hidden="true" />
         </a>
         {settled && <a className="catalog-text-link" href={contributeUrl}>{t.anotherSolution}</a>}

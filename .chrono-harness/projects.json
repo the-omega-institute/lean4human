@@ -43,6 +43,13 @@
             "run",
             "app-install-web"
           ]
+        },
+        "verify_browser": {
+          "operation": "verify.browser-policy",
+          "tool": "sh",
+          "argv": [
+            ".chrono-harness/verification/browser_policy.sh"
+          ]
         }
       },
       "manifest": "web/package.json",
@@ -76,6 +83,50 @@
       "language": "rust",
       "test_project": "api-tests",
       "actions": {
+        "verify_account_access": {
+          "operation": "verify.account-access",
+          "tool": "verus",
+          "argv": [
+            "--crate-type=lib",
+            "--no-cheating",
+            "--no-external-by-default",
+            "--num-threads",
+            "2",
+            "--output-json",
+            "--compile",
+            "--emit=link=.chrono-harness/state/api/verify.account-access.rlib,dep-info=.chrono-harness/state/api/verify.account-access.rlib.d",
+            "api/src/access_policy.rs",
+            "-o",
+            ".chrono-harness/state/api/verify.account-access.rlib",
+            "-Zchecksum-hash-algorithm=sha256"
+          ],
+          "output_contract": {
+            "version": "0.2026.04.24.f8e1704",
+            "commit": "f8e17045c4ac17a02e566b8997070f2eecc255be"
+          }
+        },
+        "verify_github_binding": {
+          "operation": "verify.github-binding",
+          "tool": "verus",
+          "argv": [
+            "--crate-type=lib",
+            "--no-cheating",
+            "--no-external-by-default",
+            "--num-threads",
+            "2",
+            "--output-json",
+            "--compile",
+            "--emit=link=.chrono-harness/state/api/verify.github-binding.rlib,dep-info=.chrono-harness/state/api/verify.github-binding.rlib.d",
+            "api/src/github_binding.rs",
+            "-o",
+            ".chrono-harness/state/api/verify.github-binding.rlib",
+            "-Zchecksum-hash-algorithm=sha256"
+          ],
+          "output_contract": {
+            "version": "0.2026.04.24.f8e1704",
+            "commit": "f8e17045c4ac17a02e566b8997070f2eecc255be"
+          }
+        },
         "build": {
           "operation": "build.api",
           "tool": "rustup",
@@ -202,8 +253,8 @@
             "commit": "f8e17045c4ac17a02e566b8997070f2eecc255be"
           }
         },
-        "verify_account_access": {
-          "operation": "verify.account-access",
+        "verify_publication": {
+          "operation": "verify.publication",
           "tool": "verus",
           "argv": [
             "--crate-type=lib",
@@ -213,32 +264,10 @@
             "2",
             "--output-json",
             "--compile",
-            "--emit=link=.chrono-harness/state/api/verify.account-access.rlib,dep-info=.chrono-harness/state/api/verify.account-access.rlib.d",
-            "api/src/access_policy.rs",
+            "--emit=link=.chrono-harness/state/api/verify.publication.rlib,dep-info=.chrono-harness/state/api/verify.publication.rlib.d",
+            "api/src/publication_policy.rs",
             "-o",
-            ".chrono-harness/state/api/verify.account-access.rlib",
-            "-Zchecksum-hash-algorithm=sha256"
-          ],
-          "output_contract": {
-            "version": "0.2026.04.24.f8e1704",
-            "commit": "f8e17045c4ac17a02e566b8997070f2eecc255be"
-          }
-        },
-        "verify_github_binding": {
-          "operation": "verify.github-binding",
-          "tool": "verus",
-          "argv": [
-            "--crate-type=lib",
-            "--no-cheating",
-            "--no-external-by-default",
-            "--num-threads",
-            "2",
-            "--output-json",
-            "--compile",
-            "--emit=link=.chrono-harness/state/api/verify.github-binding.rlib,dep-info=.chrono-harness/state/api/verify.github-binding.rlib.d",
-            "api/src/github_binding.rs",
-            "-o",
-            ".chrono-harness/state/api/verify.github-binding.rlib",
+            ".chrono-harness/state/api/verify.publication.rlib",
             "-Zchecksum-hash-algorithm=sha256"
           ],
           "output_contract": {

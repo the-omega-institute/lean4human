@@ -2,6 +2,7 @@ use super::policy;
 use super::*;
 use crate::provisioning::{
     paper_policy, ProofAccess, FORK_CHECKER, PROOF_WORKFLOW, PUBLISH_WORKFLOW, UPDATE_CHECKER,
+    VERIFIED_FORK_CHECKER,
 };
 use reqwest::{Method, RequestBuilder};
 use ring::digest::{digest, SHA256};
@@ -1988,7 +1989,10 @@ fn check_upgrade_archive(
         || identity.repository != attempt.slug
         || identity.head != run.head_sha
         || !sha(&identity.base)
-        || !matches!(identity.harness_revision.as_str(), CHECKER | UPDATE_CHECKER)
+        || !matches!(
+            identity.harness_revision.as_str(),
+            CHECKER | UPDATE_CHECKER | FORK_CHECKER
+        )
         || identity.base == attempt.registration.baseline_sha
             && identity.harness_revision != registry.harness_revision
         || identity.contributor_id == 0
@@ -2000,7 +2004,10 @@ fn check_upgrade_archive(
         || registry.schema != "mathesis.paper-targets.v1"
         || registry.repository != attempt.slug
         || registry.branch != "main"
-        || !matches!(registry.harness_revision.as_str(), CHECKER | UPDATE_CHECKER)
+        || !matches!(
+            registry.harness_revision.as_str(),
+            CHECKER | UPDATE_CHECKER | FORK_CHECKER
+        )
         || registry.targets.len() != 1
         || !registry
             .targets
@@ -2063,12 +2070,14 @@ fn next_policy_upgrade(prior: Option<&str>, evidence: &Document) -> Verification
         CHECKER => policy::Checker::Original,
         UPDATE_CHECKER => policy::Checker::Updates,
         FORK_CHECKER => policy::Checker::Fork,
+        VERIFIED_FORK_CHECKER => policy::Checker::VerifiedFork,
         _ => policy::Checker::Unknown,
     };
     match policy::migration(prior.map(revision), revision(checker), next.map(revision)) {
         Some(policy::Checker::Original) => Ok(CHECKER),
         Some(policy::Checker::Updates) => Ok(UPDATE_CHECKER),
         Some(policy::Checker::Fork) => Ok(FORK_CHECKER),
+        Some(policy::Checker::VerifiedFork) => Ok(VERIFIED_FORK_CHECKER),
         _ => Err(OWNER_UNVERIFIED),
     }
 }
@@ -2101,11 +2110,16 @@ fn check_upgrade_registry(
             expected_registry.insert("allow_solution_updates".into(), json!(true));
             UPDATE_CHECKER
         }
-        UPDATE_CHECKER
+        UPDATE_CHECKER | FORK_CHECKER
             if expected_registry.get("allow_solution_updates") == Some(&Value::Bool(true)) =>
         {
-            expected_registry.insert("harness_revision".into(), json!(FORK_CHECKER));
-            FORK_CHECKER
+            let next = if checker == UPDATE_CHECKER {
+                FORK_CHECKER
+            } else {
+                VERIFIED_FORK_CHECKER
+            };
+            expected_registry.insert("harness_revision".into(), json!(next));
+            next
         }
         _ => return Err(INVALID_UPGRADE),
     };

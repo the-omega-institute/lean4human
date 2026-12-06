@@ -107,6 +107,8 @@
   "publicationGrant": "In NyxID, create a General Service Account in the publishing organization and allow the lean4human:problem.publish scope. In the site’s Organization permissions, open problem.publish, add the service account ID and save.",
   "publicationCredentialLink": "How the template verifies service account credentials",
   "publicationDelegate": "When Agent Key management is enabled, edit problem.publish and add your personal parent Key ID under “Agent Keys that can manage these grants”. Register the account under “Service accounts eligible for Agent Key grants” and save. Your Key can then grant or revoke publication for that account. The publishing job still calls the site with its own service account token.",
+  "publicationConnection": "An organization’s NyxID connection ID selects a connection for proxy calls such as GET /api/v1/me. A custom connection can support those calls with catalog_service_id set to null. To enable Agent Key grant management, the deployer configures the Catalog resource server’s UUID once in NYXID_AGENT_KEY_GRANT_SERVICE_ID. Publishing jobs obtain their own service account token and send it directly to the site. They supply neither connection ID in the publication request.",
+  "resourceServerContract": "NyxID resource server contract",
   "publicationInput": "Prepare the problem and its request ID",
   "publicationInputText": "Save the complete body as problem.json. For each new publication, generate its request ID once in a dedicated job directory. Keep that file with the input across retries and worker restarts. The example is a complete request for a test deployment.",
   "publicationRequest": "Request a token and submit the JSON",

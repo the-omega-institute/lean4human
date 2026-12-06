@@ -1,3 +1,4 @@
+import { personalOwner, serviceSetup } from './browserPolicy.ts'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { AssistantHost, z } from '@chronoai/nyx-assistant-sdk'
 import type { AgentService } from './config'
@@ -21,12 +22,18 @@ export function Assistant({ portal, subject, service }: { portal: Portal; subjec
       if (!mounted) return
       if (!customElements.get('nyx-assistant')) customElements.define('nyx-assistant', NyxAssistantElement)
       const widget = document.createElement('nyx-assistant') as InstanceType<typeof NyxAssistantElement>
-      if (service && subject) {
-        widget.dataset.ownerId = subject
+      const mode = serviceSetup(Boolean(service), Boolean(subject), Boolean(service?.catalogSlug))
+      if (mode !== 'none') {
+        widget.dataset.ownerId = subject!
         widget.voiceEnabled = false
-        widget.dataset.services = service.catalogSlug ? ['llm-nyx', 'chrono-llm-public', service.catalogSlug].join(',') : '@key'
-        if (service.catalogSlug) widget.dataset.catalogServices = service.catalogSlug
-        else widget.dataset.keySource = 'existing'
+        if (mode === 'catalog') {
+          const catalog = service!.catalogSlug!
+          widget.dataset.services = ['llm-nyx', 'chrono-llm-public', catalog].join(',')
+          widget.dataset.catalogServices = catalog
+        } else {
+          widget.dataset.services = '@key'
+          widget.dataset.keySource = 'existing'
+        }
       }
       // Some privacy modes deny access to tab storage. Chat can still use a fresh session.
       try {
@@ -46,7 +53,8 @@ export function Assistant({ portal, subject, service }: { portal: Portal; subjec
         release?.()
         const owner = () => {
           const access = widget.access
-          return subject && widget.host === host && access?.ownerType === 'personal' && access.ownerId === subject ? subject : null
+          return personalOwner(Boolean(subject), widget.host === host, access?.ownerType === 'personal',
+            access?.ownerId === subject) ? subject : null
         }
         release = registerPortalTools(host, schema, () => current.current, owner)
       }

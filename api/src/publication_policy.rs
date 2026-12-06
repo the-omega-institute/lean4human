@@ -1,0 +1,352 @@
+//! Decisions taken on an original problem document, provider attempt or admitted target.
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) enum Publish {
+    AlreadyFrozen,
+    Freeze,
+    Conflict,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    (r is AlreadyFrozen) == (assigned && published == Some(request)),
+    (r is Freeze) == (!(assigned && published == Some(request)) && draft && !has_id && stored == request),
+    (r is Conflict) == (!(assigned && published == Some(request)) && (!draft || has_id || stored != request)),
+))]
+pub(crate) fn publish(
+    request: i64,
+    stored: i64,
+    published: Option<i64>,
+    draft: bool,
+    has_id: bool,
+    assigned: bool,
+) -> Publish {
+    if assigned && matches!(published, Some(original) if original == request) {
+        Publish::AlreadyFrozen
+    } else if draft && !has_id && stored == request {
+        Publish::Freeze
+    } else {
+        Publish::Conflict
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == (0 <= rev < 9_007_199_254_740_991int)))]
+pub(crate) fn writable_revision(rev: i64) -> bool {
+    (0..9_007_199_254_740_991).contains(&rev)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == (title && statement && lean)))]
+pub(crate) fn freezable(title: bool, statement: bool, lean: bool) -> bool {
+    title && statement && lean
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) enum Recovery {
+    Read,
+    Resume,
+    Reject,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    (r is Read) == (assigned && ready),
+    (r is Resume) == (assigned && !ready && resumable && revision && frozen),
+    (r is Reject) == (!assigned || (!ready && !(resumable && revision && frozen))),
+))]
+pub(crate) fn recovery(
+    assigned: bool,
+    ready: bool,
+    resumable: bool,
+    revision: bool,
+    frozen: bool,
+) -> Recovery {
+    if assigned && ready {
+        Recovery::Read
+    } else if assigned && resumable && revision && frozen {
+        Recovery::Resume
+    } else {
+        Recovery::Reject
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) enum Collision<T> {
+    LongerPrefix,
+    Replay(T),
+    DifferentContent,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    (r is LongerPrefix) == (original is None),
+    (r is Replay) == (original is Some && same_digest),
+    r matches Collision::Replay(document) ==> Some(document) == original,
+    (r is DifferentContent) == (original is Some && !same_digest),
+))]
+pub(crate) fn id_collision<T>(original: Option<T>, same_digest: bool) -> Collision<T> {
+    match original {
+        None => Collision::LongerPrefix,
+        Some(document) if same_digest => Collision::Replay(document),
+        Some(_) => Collision::DifferentContent,
+    }
+}
+
+/// ObjectId has an eight-character timestamp followed by sixteen hex digits.
+/// Each available prefix consumes a progressively longer suffix of those digits.
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    r is Some <==> attempt < 7,
+    r matches Some(width) ==> width == 4 + 2 * attempt as int && 4 <= width <= 16 && width % 2 == 0,
+))]
+pub(crate) fn suffix_width(attempt: usize) -> Option<usize> {
+    if attempt < 7 {
+        Some(4 + 2 * attempt)
+    } else {
+        None
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == (4 <= width <= 16 && width % 2 == 0)))]
+pub(crate) fn valid_suffix_width(width: usize) -> bool {
+    (4..=16).contains(&width) && width.is_multiple_of(2)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == (code == 400 || code == 401 || code == 403 || code == 404 || code == 429)))]
+pub(crate) fn generation_rejected(code: u16) -> bool {
+    matches!(code, 400 | 401 | 403 | 404 | 429)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) struct Repository {
+    pub id: u64,
+    pub owner: bool,
+    pub name: bool,
+    pub public: bool,
+    pub template: bool,
+    pub saved_id_matches: Option<bool>,
+    pub marker_matches: bool,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    r == (p.id > 0 && p.owner && p.name && p.public && p.template &&
+        match p.saved_id_matches { Some(same) => same, None => p.marker_matches }),
+))]
+pub(crate) fn own_repository(p: Repository) -> bool {
+    p.id > 0
+        && p.owner
+        && p.name
+        && p.public
+        && p.template
+        && match p.saved_id_matches {
+            Some(same) => same,
+            None => p.marker_matches,
+        }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == (parents == 0 && same_tree)))]
+pub(crate) fn initial_commit(parents: usize, same_tree: bool) -> bool {
+    parents == 0 && same_tree
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) enum Persist {
+    Ready,
+    Failed,
+    Provisioning,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    (r is Ready) == target, (r is Failed) == (!target && failure), (r is Provisioning) == (!target && !failure),
+))]
+pub(crate) fn persist(target: bool, failure: bool) -> Persist {
+    if target {
+        Persist::Ready
+    } else if failure {
+        Persist::Failed
+    } else {
+        Persist::Provisioning
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) enum Target {
+    Waiting,
+    Ready,
+    WorkspaceConflict,
+    InvalidAdmission,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    (r is Waiting) == ((count == 0 && !primary) || (count == 1 && valid_id && (!primary || same_id) && preparing)),
+    (r is Ready) == (count == 1 && valid_id && (!primary || same_id) && !preparing && ready && kind),
+    (r is WorkspaceConflict) == (count > 1 || (count == 0 && primary) || (count == 1 && (!valid_id || (primary && !same_id)))),
+    (r is InvalidAdmission) == (count == 1 && valid_id && (!primary || same_id) && !preparing && (!ready || !kind)),
+))]
+pub(crate) fn target(
+    count: usize,
+    primary: bool,
+    same_id: bool,
+    valid_id: bool,
+    preparing: bool,
+    ready: bool,
+    kind: bool,
+) -> Target {
+    if count == 0 && !primary {
+        Target::Waiting
+    } else if count != 1 || !valid_id || (primary && !same_id) {
+        Target::WorkspaceConflict
+    } else if preparing {
+        Target::Waiting
+    } else if ready && kind {
+        Target::Ready
+    } else {
+        Target::InvalidAdmission
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) struct Run {
+    pub id: u64,
+    pub attempt: i128,
+    pub workflow: u64,
+    pub repository: u64,
+}
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) struct RunEvidence {
+    pub id: Option<u64>,
+    pub attempt: Option<i128>,
+    pub workflow: Option<u64>,
+    pub repository: Option<u64>,
+    pub source: Option<u64>,
+    pub head: bool,
+    pub branch: bool,
+    pub path: bool,
+    pub completed: bool,
+    pub success: bool,
+    pub event: bool,
+}
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    r == (e.id == Some(p.id) && e.attempt == Some(p.attempt) && e.workflow == Some(p.workflow)
+       && e.repository == Some(p.repository) && e.source == Some(p.repository)
+       && e.head && e.branch && e.path && e.completed && e.success && e.event),
+))]
+pub(crate) fn matches_run(p: Run, e: RunEvidence) -> bool {
+    matches!(e.id,Some(id) if id==p.id)
+        && matches!(e.attempt,Some(n) if n==p.attempt)
+        && matches!(e.workflow,Some(id) if id==p.workflow)
+        && matches!(e.repository,Some(id) if id==p.repository)
+        && matches!(e.source,Some(id) if id==p.repository)
+        && e.head
+        && e.branch
+        && e.path
+        && e.completed
+        && e.success
+        && e.event
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    r == (user_id && login && (maintainer || (write && maintain_role))),
+))]
+pub(crate) fn owner_admission(
+    user_id: bool,
+    login: bool,
+    maintainer: bool,
+    write: bool,
+    maintain_role: bool,
+) -> bool {
+    user_id && login && (maintainer || (write && maintain_role))
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) struct Installation {
+    pub owner: bool,
+    pub owner_id: u64,
+    pub organization: bool,
+    pub app: bool,
+    pub installation: bool,
+    pub all_repositories: bool,
+    pub active: bool,
+    pub metadata: bool,
+    pub creation: bool,
+    pub contents: bool,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    r == (p.owner && p.owner_id > 0 && p.organization && p.app && p.installation && p.all_repositories
+        && p.active && p.metadata && p.creation && p.contents),
+))]
+pub(crate) fn can_generate(p: Installation) -> bool {
+    p.owner
+        && p.owner_id > 0
+        && p.organization
+        && p.app
+        && p.installation
+        && p.all_repositories
+        && p.active
+        && p.metadata
+        && p.creation
+        && p.contents
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    r == (id > 0 && web && active && config && (legacy || complete)),
+))]
+pub(crate) fn managed_hook(
+    id: u64,
+    web: bool,
+    active: bool,
+    config: bool,
+    legacy: bool,
+    complete: bool,
+) -> bool {
+    id > 0 && web && active && config && (legacy || complete)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) enum Pages {
+    Create,
+    Reuse,
+    Update,
+    Reject,
+}
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    (r is Create) == missing,
+    (r is Reuse) == (!missing && workflow),
+    (r is Update) == (!missing && !workflow && legacy),
+    (r is Reject) == (!missing && !workflow && !legacy),
+))]
+pub(crate) fn pages(missing: bool, workflow: bool, legacy: bool) -> Pages {
+    if missing {
+        Pages::Create
+    } else if workflow {
+        Pages::Reuse
+    } else if legacy {
+        Pages::Update
+    } else {
+        Pages::Reject
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    r == (disposition && no_omissions && original_scope && distinct_reviewer && producer && reviewer),
+))]
+pub(crate) fn supports_source(
+    disposition: bool,
+    no_omissions: bool,
+    original_scope: bool,
+    distinct_reviewer: bool,
+    producer: bool,
+    reviewer: bool,
+) -> bool {
+    disposition && no_omissions && original_scope && distinct_reviewer && producer && reviewer
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    r == (schema && environment && sole_target && closed_proposition),
+))]
+pub(crate) fn elaborated(
+    schema: bool,
+    environment: bool,
+    sole_target: bool,
+    closed_proposition: bool,
+) -> bool {
+    schema && environment && sole_target && closed_proposition
+}

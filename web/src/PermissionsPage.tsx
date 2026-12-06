@@ -1,3 +1,4 @@
+import { permissionView, savePermission } from './browserPolicy.ts'
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react'
 import { ArrowLeft, BookOpen, RefreshCw } from 'lucide-react'
 import { pageHref } from './locale'
@@ -176,9 +177,11 @@ function RuleEditor({ action, policy, copy, locale, saving, save, cancel }: {
   const changed = conditionChanged || Object.keys(listChanges).length > 0 || custom !== action.overridden ||
     (custom && policy.roles.some(role => selected.includes(role) !== action.roles.includes(role)))
 
+  const canSave = savePermission(valid, changed, saving)
+
   return <form className="permission-editor" onSubmit={event => {
     event.preventDefault()
-    if (!valid || !changed || saving) return
+    if (!canSave) return
     const groups = branches.map(branch => branch.fields)
     save({ organizationId: policy.organizationId, revision: policy.revision, action: action.id,
       roles: custom ? selected : null,
@@ -310,7 +313,7 @@ function RuleEditor({ action, policy, copy, locale, saving, save, cancel }: {
       </>}
     </dl>
     <div className="permission-controls">
-      <button className="primary-button" disabled={!valid || !changed || saving}>{saving ? copy.saving : copy.save}</button>
+      <button className="primary-button" disabled={!canSave}>{saving ? copy.saving : copy.save}</button>
       <button type="button" className="secondary-button" disabled={saving} onClick={cancel}>{copy.cancel}</button>
     </div>
   </form>
@@ -397,16 +400,17 @@ export function PermissionsPage({ locale, account }: { locale: Locale; account: 
   const copy = messages(locale, 'permissions')
   const session = messages(locale, 'account')
   const subject = account.session?.user?.subject
+  const view = permissionView(Boolean(account.error), Boolean(account.session), account.leaving, Boolean(subject))
   return <main className="shell permissions">
     <a className="back-link" href={pageHref(locale, 'account')}><ArrowLeft size={15} aria-hidden="true" />{session.title}</a>
     <header className="permissions-heading">
       <h1 id="permissions-heading" tabIndex={-1}>{copy.title}</h1>
       <a className="back-link" href={pageHref(locale, 'permission-guide')}><BookOpen size={16} aria-hidden="true" />{messages(locale, 'permissionGuide').title}</a>
     </header>
-    {account.error ? <div className="permission-state"><p role="alert">{session[account.error]}</p>
+    {view === 'error' ? <div className="permission-state"><p role="alert">{session[account.error!]}</p>
       <button type="button" className="secondary-button" onClick={account.refresh}>{session.check}</button></div>
-      : !account.session || account.leaving ? <p role="status">{account.leaving ? session.signingOut : session.checking}</p>
-      : subject ? <PolicyEditor key={subject} locale={locale} subject={subject} refreshAccount={account.refresh} />
+      : view === 'waiting' ? <p role="status">{account.leaving ? session.signingOut : session.checking}</p>
+      : view === 'editor' ? <PolicyEditor key={subject} locale={locale} subject={subject!} refreshAccount={account.refresh} />
       : <p className="permission-state">{copy.signInRequired} <a href={pageHref(locale, 'account')}>{session.title}</a></p>}
   </main>
 }

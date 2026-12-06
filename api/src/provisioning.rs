@@ -120,7 +120,7 @@ struct VerifiedRepository {
 
 pub(crate) use target::{
     lean_file, paper_policy, publication_url, PublisherRun, CHECKER, FORK_CHECKER, PAPER_POLICIES,
-    PROOF_WORKFLOW, PUBLISH_WORKFLOW, UPDATE_CHECKER,
+    PROOF_WORKFLOW, PUBLISH_WORKFLOW, UPDATE_CHECKER, VERIFIED_FORK_CHECKER,
 };
 
 impl ProblemProvisioner {
@@ -757,7 +757,10 @@ impl Attempt<'_> {
         } else {
             session.reader.initial_commit(&repository).await?
         };
-        if !commit.parents.is_empty() || commit.commit.tree.sha != intent.template.tree_sha {
+        if !crate::publication_policy::initial_commit(
+            commit.parents.len(),
+            commit.commit.tree.sha == intent.template.tree_sha,
+        ) {
             return Err(FailureCode::InitialTreeMismatch.into());
         }
         let verified = VerifiedRepository {
@@ -964,25 +967,24 @@ impl Attempt<'_> {
         intent: &Intent,
         expected_id: Option<&str>,
     ) -> Result<(), Failure> {
-        let identity_matches = repository.id != 0
-            && repository.owner.id.to_string() == intent.owner_id
-            && repository.owner.login == ORGANIZATION
-            && repository.full_name == format!("{ORGANIZATION}/{}", self.name)
-            && !repository.private
-            && repository
-                .visibility
-                .as_deref()
-                .is_none_or(|value| value == "public")
-            && repository
+        let observed = crate::publication_policy::Repository {
+            id: repository.id,
+            owner: repository.owner.id.to_string() == intent.owner_id
+                && repository.owner.login == ORGANIZATION,
+            name: repository.full_name == format!("{ORGANIZATION}/{}", self.name),
+            public: !repository.private
+                && repository
+                    .visibility
+                    .as_deref()
+                    .is_none_or(|value| value == "public"),
+            template: repository
                 .template_repository
                 .as_ref()
-                .is_none_or(|template| template.id.to_string() == intent.template.id);
-        // The saved creation marker binds the generation request before we know the repository ID.
-        let creation_matches = match expected_id {
-            Some(id) => repository.id.to_string() == id,
-            None => repository.description.as_deref() == Some(intent.description.as_str()),
+                .is_none_or(|template| template.id.to_string() == intent.template.id),
+            saved_id_matches: expected_id.map(|id| repository.id.to_string() == id),
+            marker_matches: repository.description.as_deref() == Some(intent.description.as_str()),
         };
-        if identity_matches && creation_matches {
+        if crate::publication_policy::own_repository(observed) {
             Ok(())
         } else {
             Err(FailureCode::RepositoryConflict.into())
@@ -1027,12 +1029,11 @@ impl Attempt<'_> {
         repository: Option<&VerifiedRepository>,
         target: Option<target::Target>,
     ) -> Result<Status, ResumeError> {
-        let stage = if target.is_some() {
-            "ready"
-        } else if status.error.is_some() {
-            "failed"
-        } else {
-            "provisioning"
+        use crate::publication_policy::{persist, Persist};
+        let stage = match persist(target.is_some(), status.error.is_some()) {
+            Persist::Ready => "ready",
+            Persist::Failed => "failed",
+            Persist::Provisioning => "provisioning",
         };
         let mut fields = doc! {
             "stage": stage,

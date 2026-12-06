@@ -25,6 +25,7 @@ const ANSWERS: [&str; 2] = [
 pub(crate) const CHECKER: &str = "55048672a6a06975ea8b588e2d4e93f374581cda";
 pub(crate) const UPDATE_CHECKER: &str = "cf81743c82e46e0ab32f752566fa6f727962e770";
 pub(crate) const FORK_CHECKER: &str = "98baef636c8ad193d53302651ab58eed89208210";
+pub(crate) const VERIFIED_FORK_CHECKER: &str = "5387791f1d524bd114e7303a2df70f0a4a85bf9d";
 pub(crate) const PUBLISH_WORKFLOW: &str = ".github/workflows/paper-publish.yml";
 pub(crate) const PROOF_WORKFLOW: &str = ".github/workflows/paper-proof.yml";
 
@@ -36,7 +37,7 @@ pub(crate) struct PaperPolicy {
 }
 
 // SHA-256 of the proof and publication workflows emitted by paper-init at each pinned checker.
-pub(crate) const PAPER_POLICIES: [PaperPolicy; 3] = [
+pub(crate) const PAPER_POLICIES: [PaperPolicy; 4] = [
     PaperPolicy {
         checker: CHECKER,
         proof_digest: "3958fd9a7af43777e5c6fa695711e1e29dcf97432972f24bbc572bcd4cbc2030",
@@ -53,6 +54,12 @@ pub(crate) const PAPER_POLICIES: [PaperPolicy; 3] = [
         checker: FORK_CHECKER,
         proof_digest: "61b95fe1b80513cf1c858e42c3e78efa81815ec13d6f6fb72a0432a2416a1bb5",
         publish_digest: "e694df6c148cf7aad6ebf28fdfd5da7792b03b47f0f1188b5b486b2d60ec3bcf",
+        allow_solution_updates: true,
+    },
+    PaperPolicy {
+        checker: VERIFIED_FORK_CHECKER,
+        proof_digest: "ce8ee4ad4df421f14c20a7c1fd5ad4eda28cb134cba1dbc1a41e67bd2fd44b5d",
+        publish_digest: "259ecb5f8fad49db51fb598722a63c4955e24c871110a2bc1a3a182f99f337fa",
         allow_solution_updates: true,
     },
 ];
@@ -98,17 +105,21 @@ pub(super) async fn read_after_publisher(
     );
     let run = public_json(reader, repository, &run_path).await?;
     require(
-        run["id"] == publisher.id
-            && run["run_attempt"] == publisher.attempt
-            && run["workflow_id"] == publisher.workflow
-            && run["repository"]["id"] == repository.id
-            && run["head_repository"]["id"] == repository.id
-            && run["head_sha"] == head
-            && run["head_branch"] == repository.default_branch
-            && run["path"] == PUBLISH_WORKFLOW
-            && run["status"] == "completed"
-            && run["conclusion"] == "success"
-            && run["event"] == publisher.event,
+        crate::publication_policy::matches_run(
+            crate::publication_policy::Run {
+                id: publisher.id,
+                attempt: i128::from(publisher.attempt),
+                workflow: publisher.workflow,
+                repository: repository.id,
+            },
+            run_evidence(
+                &run,
+                run["head_sha"] == head,
+                run["head_branch"] == repository.default_branch,
+                PUBLISH_WORKFLOW,
+                run["event"] == publisher.event,
+            ),
+        ),
         ADMISSION,
     )?;
     let (jobs, (rebound, answers)) = tokio::try_join!(
@@ -711,29 +722,29 @@ pub(super) async fn read_ready(
 
 fn ready_target(registry: &Value) -> Result<Option<(&str, &Value)>, Failure> {
     let rows = registry["targets"].as_object().ok_or(WORKSPACE)?;
-    let Some((id, entry)) = rows.iter().next() else {
-        require(registry.get("primary").is_none(), WORKSPACE)?;
-        return Ok(None);
-    };
-    require(
-        rows.len() == 1
-            && component(id)
-            && registry.get("primary").is_none_or(|primary| primary == id),
-        WORKSPACE,
-    )?;
-    match entry["state"].as_str() {
-        Some("preparing") => Ok(None),
-        Some("ready") => {
-            require(
-                matches!(
-                    entry["kind"].as_str(),
-                    Some("open-question" | "written-result")
-                ),
-                ADMISSION,
-            )?;
-            Ok(Some((id, entry)))
-        }
-        _ => Err(ADMISSION.into()),
+    use crate::publication_policy::{target, Target as Admission};
+    let first = rows.iter().next();
+    let primary = registry.get("primary");
+    let state = first.and_then(|(_, entry)| entry["state"].as_str());
+    let supported = first.is_some_and(|(_, entry)| {
+        matches!(
+            entry["kind"].as_str(),
+            Some("open-question" | "written-result")
+        )
+    });
+    match target(
+        rows.len(),
+        primary.is_some(),
+        first.is_some_and(|(id, _)| primary.is_some_and(|p| p == id)),
+        first.is_some_and(|(id, _)| component(id)),
+        state == Some("preparing"),
+        state == Some("ready"),
+        supported,
+    ) {
+        Admission::Waiting => Ok(None),
+        Admission::Ready => Ok(first.map(|(id, entry)| (id.as_str(), entry))),
+        Admission::WorkspaceConflict => Err(WORKSPACE.into()),
+        Admission::InvalidAdmission => Err(ADMISSION.into()),
     }
 }
 
@@ -840,12 +851,16 @@ async fn read_owner_admission(
         provider_json(session.target_read(repo, &format!("collaborators/{actor}/permission")))
             .await?;
     require(
-        permission["user"]["id"] == actor_id
-            && permission["user"]["login"] == actor
-            && (matches!(
+        crate::publication_policy::owner_admission(
+            permission["user"]["id"] == actor_id,
+            permission["user"]["login"] == actor,
+            matches!(
                 permission["permission"].as_str(),
                 Some("admin" | "maintain")
-            ) || permission["permission"] == "write" && permission["role_name"] == "maintain"),
+            ),
+            permission["permission"] == "write",
+            permission["role_name"] == "maintain",
+        ),
         ADMISSION,
     )?;
     let original = workspace_registry(
@@ -932,19 +947,21 @@ async fn read_owner_admission(
             && proposal["target"]["lean"]
                 .as_str()
                 .is_some_and(|text| text.as_bytes() == lean)
-            && proposal["producer_operation"] == producer
             && audit["schema"] == "mathesis.paper-target-audit.v1"
             && audit["repository"] == repo.full_name
             && audit["target_id"] == id
             && audit["source_digest"] == source_hash
             && audit["proposal_digest"] == sha256(canonical_proposal.as_bytes())
-            && proposal["review_scope"] == json!(scope)
-            && audit["reviewer_operation"] == reviewer
-            && reviewer != producer
-            && audit["disposition"] == "supported"
-            && audit["omitted_source_clauses"]
-                .as_array()
-                .is_some_and(Vec::is_empty),
+            && crate::publication_policy::supports_source(
+                audit["disposition"] == "supported",
+                audit["omitted_source_clauses"]
+                    .as_array()
+                    .is_some_and(Vec::is_empty),
+                proposal["review_scope"] == json!(scope),
+                reviewer != producer,
+                proposal["producer_operation"] == producer,
+                audit["reviewer_operation"] == reviewer,
+            ),
         ADMISSION,
     )?;
     Ok(number)
@@ -1004,10 +1021,12 @@ async fn read_elaboration(
                 .as_str()
                 .and_then(|digest| digest.strip_prefix("sha256:"))
                 .is_some_and(sha256_string)
-            && detail["schema"] == "mathesis.target-elaboration.v1"
-            && detail["closed_prop_guard"] == true
-            && detail["environment"] == registry["environment"]
-            && detail["targets"] == json!({target: target_hash}),
+            && crate::publication_policy::elaborated(
+                detail["schema"] == "mathesis.target-elaboration.v1",
+                detail["environment"] == registry["environment"],
+                detail["targets"] == json!({target:target_hash}),
+                detail["closed_prop_guard"] == true,
+            ),
         ADMISSION,
     )?;
     for (path, expected_hash) in [
@@ -1030,18 +1049,21 @@ async fn read_elaboration(
     let run_path = format!("actions/runs/{run_id}/attempts/{attempt}");
     let run = public_json(session, repo, &run_path).await?;
     require(
-        run["id"] == run_id
-            && run["run_attempt"] == attempt
-            && run["workflow_id"] == workflow
-            && run["repository"]["id"] == repo.id
-            && run["head_repository"]["id"] == repo.id
-            && run["head_sha"] == head
-            && run["head_branch"] == repo.default_branch
-            && run["html_url"] == run_url
-            && run["path"] == PROOF_WORKFLOW
-            && run["status"] == "completed"
-            && run["conclusion"] == "success"
-            && matches!(run["event"].as_str(), Some("push" | "workflow_dispatch")),
+        crate::publication_policy::matches_run(
+            crate::publication_policy::Run {
+                id: run_id,
+                attempt: i128::from(attempt),
+                workflow,
+                repository: repo.id,
+            },
+            run_evidence(
+                &run,
+                run["head_sha"] == head,
+                run["head_branch"] == repo.default_branch,
+                PROOF_WORKFLOW,
+                matches!(run["event"].as_str(), Some("push" | "workflow_dispatch")),
+            ),
+        ) && run["html_url"] == run_url,
         ADMISSION,
     )?;
     let jobs = public_json(session, repo, &format!("{run_path}/jobs?per_page=100")).await?;
@@ -1078,6 +1100,31 @@ async fn read_elaboration(
         )?;
     }
     Ok(Some((run_id, attempt)))
+}
+
+fn run_evidence(
+    run: &Value,
+    head: bool,
+    branch: bool,
+    path: &str,
+    event: bool,
+) -> crate::publication_policy::RunEvidence {
+    crate::publication_policy::RunEvidence {
+        id: run["id"].as_u64(),
+        attempt: run["run_attempt"]
+            .as_i64()
+            .map(i128::from)
+            .or_else(|| run["run_attempt"].as_u64().map(i128::from)),
+        workflow: run["workflow_id"].as_u64(),
+        repository: run["repository"]["id"].as_u64(),
+        source: run["head_repository"]["id"].as_u64(),
+        head,
+        branch,
+        path: run["path"] == path,
+        completed: run["status"] == "completed",
+        success: run["conclusion"] == "success",
+        event,
+    }
 }
 
 fn successful_job(jobs: &Value, name: &str, required_steps: &[&str]) -> bool {

@@ -246,38 +246,54 @@ fn topic_source_uses_attempt_and_workflow_path_independent_of_pr_head_link() {
 #[test]
 fn fork_precheck_upgrade_preserves_the_admitted_topic() {
     let fixture: Value = serde_json::from_str(MOCK).unwrap();
-    let mut original = fixture["registry"].clone();
-    original["harness_revision"] = json!(UPDATE_CHECKER);
-    original["allow_solution_updates"] = json!(true);
-    let mut candidate = original.clone();
-    candidate["harness_revision"] = json!(FORK_CHECKER);
-    let check = |registry: &Value| {
-        check_upgrade_registry(
-            &serde_json::to_vec(&original).unwrap(),
-            &serde_json::to_vec(registry).unwrap(),
-            UPDATE_CHECKER,
-        )
-    };
-    assert_eq!(check(&candidate), Ok(FORK_CHECKER));
-    assert_eq!(check(&original), Err(INVALID_UPGRADE));
-    candidate["targets"][TARGET]["target_digest"] = json!(hash(b"changed target"));
-    assert_eq!(check(&candidate), Err(INVALID_UPGRADE));
-
     let registration = registration();
     let attempt = attempt(&registration);
     let mut run: Run = serde_json::from_value(fixture["attempt"].clone()).unwrap();
     run.path = PROOF_WORKFLOW.into();
     run.event = "pull_request_target".into();
-    let mut identity = original_identity();
-    identity["harness_revision"] = json!(UPDATE_CHECKER);
-    let bytes = upgrade_archive(&fixture, identity);
-    let registry = serde_json::from_value(original).unwrap();
-    assert!(check_upgrade_archive(&attempt, &run, None, &registry, &bytes).is_ok());
-    run.head_repository.id += 1;
-    assert_eq!(
-        check_upgrade_archive(&attempt, &run, None, &registry, &bytes).err(),
-        Some(INVALID_UPGRADE)
-    );
+
+    for (base, next) in [
+        (UPDATE_CHECKER, FORK_CHECKER),
+        (FORK_CHECKER, VERIFIED_FORK_CHECKER),
+    ] {
+        let mut original = fixture["registry"].clone();
+        original["harness_revision"] = json!(base);
+        original["allow_solution_updates"] = json!(true);
+        let mut candidate = original.clone();
+        candidate["harness_revision"] = json!(next);
+        let check = |registry: &Value| {
+            check_upgrade_registry(
+                &serde_json::to_vec(&original).unwrap(),
+                &serde_json::to_vec(registry).unwrap(),
+                base,
+            )
+        };
+        assert_eq!(check(&candidate), Ok(next));
+        assert_eq!(check(&original), Err(INVALID_UPGRADE));
+        for wrong in [CHECKER, UPDATE_CHECKER, FORK_CHECKER, VERIFIED_FORK_CHECKER] {
+            if wrong != next {
+                let mut other = candidate.clone();
+                other["harness_revision"] = json!(wrong);
+                assert_eq!(check(&other), Err(INVALID_UPGRADE));
+            }
+        }
+        candidate["targets"][TARGET]["target_digest"] = json!(hash(b"changed target"));
+        assert_eq!(check(&candidate), Err(INVALID_UPGRADE));
+
+        let mut identity = original_identity();
+        identity["harness_revision"] = json!(base);
+        let bytes = upgrade_archive(&fixture, identity);
+        let registry = serde_json::from_value(original).unwrap();
+        assert!(check_upgrade_archive(&attempt, &run, None, &registry, &bytes).is_ok());
+        let mut fork_run: Run = serde_json::from_value(fixture["attempt"].clone()).unwrap();
+        fork_run.path = run.path.clone();
+        fork_run.event = run.event.clone();
+        fork_run.head_repository.id += 1;
+        assert_eq!(
+            check_upgrade_archive(&attempt, &fork_run, None, &registry, &bytes).err(),
+            Some(INVALID_UPGRADE)
+        );
+    }
 }
 
 #[test]
@@ -297,6 +313,28 @@ fn fork_precheck_upgrade_follows_the_verified_topic_history() {
         next_policy_upgrade(Some(FORK_CHECKER), &fork),
         Err(OWNER_UNVERIFIED)
     );
+    let verified =
+        doc! {"checkerRevision": FORK_CHECKER, "nextCheckerRevision": VERIFIED_FORK_CHECKER};
+    for prior in [None, Some(FORK_CHECKER)] {
+        assert_eq!(
+            next_policy_upgrade(prior, &verified),
+            Ok(VERIFIED_FORK_CHECKER)
+        );
+    }
+    for prior in [CHECKER, UPDATE_CHECKER, VERIFIED_FORK_CHECKER] {
+        assert_eq!(
+            next_policy_upgrade(Some(prior), &verified),
+            Err(OWNER_UNVERIFIED)
+        );
+    }
+    for next in [CHECKER, UPDATE_CHECKER, FORK_CHECKER] {
+        let downgrade =
+            doc! {"checkerRevision": VERIFIED_FORK_CHECKER, "nextCheckerRevision": next};
+        assert_eq!(
+            next_policy_upgrade(Some(VERIFIED_FORK_CHECKER), &downgrade),
+            Err(OWNER_UNVERIFIED)
+        );
+    }
     let corrupt = doc! {"checkerRevision": CHECKER, "nextCheckerRevision": false};
     assert_eq!(next_policy_upgrade(None, &corrupt), Err(OWNER_UNVERIFIED));
 }
@@ -311,24 +349,33 @@ fn fork_precheck_cannot_issue_a_receipt_for_the_topic() {
     let attempt = attempt(&registration);
     let mut run: Run = serde_json::from_value(fixture["attempt"].clone()).unwrap();
     run.path = PROOF_WORKFLOW.into();
-    run.event = "pull_request_target".into();
-    let mut identity = original_identity();
-    identity["harness_revision"] = json!(FORK_CHECKER);
-    let receipt = archive_with_identity(&fixture, "disproved", b"original kernel result", identity);
-    let mut registry = fixture["registry"].clone();
-    registry["harness_revision"] = json!(FORK_CHECKER);
-    let check = |run: &Run| {
-        check_archive(
-            &attempt,
-            run,
-            None,
-            serde_json::from_value(registry.clone()).unwrap(),
-            &receipt,
-        )
-    };
-    assert_eq!(check(&run).unwrap().1.as_str(), "disproved");
-    run.event = "push".into();
-    assert_eq!(check(&run).err(), Some("receipt_identity_mismatch"));
+    for checker in [FORK_CHECKER, VERIFIED_FORK_CHECKER] {
+        let mut registry = fixture["registry"].clone();
+        registry["harness_revision"] = json!(checker);
+        let mut identity = original_identity();
+        identity["harness_revision"] = json!(checker);
+        for verdict in ["proved", "disproved"] {
+            let receipt = archive_with_identity(
+                &fixture,
+                verdict,
+                b"original kernel result",
+                identity.clone(),
+            );
+            let check = |run: &Run| {
+                check_archive(
+                    &attempt,
+                    run,
+                    None,
+                    serde_json::from_value(registry.clone()).unwrap(),
+                    &receipt,
+                )
+            };
+            run.event = "pull_request_target".into();
+            assert_eq!(check(&run).unwrap().1.as_str(), verdict);
+            run.event = "push".into();
+            assert_eq!(check(&run).err(), Some("receipt_identity_mismatch"));
+        }
+    }
 }
 
 #[test]

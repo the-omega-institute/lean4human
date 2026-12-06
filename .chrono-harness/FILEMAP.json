@@ -24,6 +24,9 @@
     {"path": ".chrono-harness/template-answers.yml", "owner": "host", "surface": "membership", "cost": "unmeasured", "edges": [{"kind": "test-execution", "to": "test:setup-proof"}]},
     {"path": ".chrono-harness/verification/README.md", "owner": "host", "surface": "documentation", "cost": "unmeasured", "edges": [], "verification": {"role": "data", "roots": []}},
     {"path": ".chrono-harness/verification/README.zh.md", "owner": "host", "surface": "documentation", "cost": "unmeasured", "edges": []},
+    {"path": ".chrono-harness/verification/browser_policy.mjs", "owner": "web", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "test-execution", "to": "test:web-tests"}]},
+    {"path": ".chrono-harness/verification/browser_policy.rs", "owner": "web", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "test-execution", "to": "test:web-tests"}]},
+    {"path": ".chrono-harness/verification/browser_policy.sh", "owner": "web", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "test-execution", "to": "test:web-tests"}]},
     {"path": ".chrono-harness/verification/check.sh", "owner": "setup-proof", "surface": "test", "cost": "unmeasured", "edges": [{"kind": "test-execution", "to": "test:setup-proof"}]},
     {"path": ".chrono-harness/verification/rust_projects.py", "owner": "rust-proof-policy", "surface": "judge-policy", "cost": "unmeasured", "edges": [{"kind": "test-execution", "to": "test:rust-proof-policy-tests"}]},
     {"path": ".chrono-harness/verification/template_setup.rs", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "test-execution", "to": "test:setup-proof"}], "verification": {"role": "program", "roots": [{"path": ".chrono-harness/verification/template_setup.rs", "operation": "verify.setup-source"}]}},
@@ -90,6 +93,7 @@
     {"path": "api/src/provisioning.rs", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:api"}, {"kind": "test-execution", "to": "test:api-tests"}]},
     {"path": "api/src/provisioning/github.rs", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:api"}, {"kind": "test-execution", "to": "test:api-tests"}]},
     {"path": "api/src/provisioning/target.rs", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:api"}, {"kind": "test-execution", "to": "test:api-tests"}]},
+    {"path": "api/src/publication_policy.rs", "owner": "api", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:api"}, {"kind": "test-execution", "to": "test:api-tests"}], "verification": {"role": "program", "roots": [{"path": "api/src/publication_policy.rs", "operation": "verify.publication"}]}},
     {"path": "api/src/publishing-openapi.json", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:api"}, {"kind": "test-execution", "to": "test:api-tests"}]},
     {"path": "api/src/publishing.rs", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:api"}, {"kind": "test-execution", "to": "test:api-tests"}]},
     {"path": "api/src/replay.rs", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:api"}, {"kind": "test-execution", "to": "test:api-tests"}]},
@@ -172,6 +176,7 @@
     {"path": "web/src/hotProblems.test.ts", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "test-execution", "to": "test:web-tests"}]},
     {"path": "web/src/hotProblems.ts", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:web"}, {"kind": "test-execution", "to": "test:web-tests"}]},
     {"path": "web/src/locale.test.ts", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:web"}, {"kind": "test-execution", "to": "test:web-tests"}]},
+    {"path": "web/src/browserPolicy.ts", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:web"}, {"kind": "test-execution", "to": "test:web-tests"}]},
     {"path": "web/src/locale.ts", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:web"}, {"kind": "test-execution", "to": "test:web-tests"}]},
     {"path": "web/src/main.tsx", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:web"}, {"kind": "test-execution", "to": "test:web-tests"}]},
     {"path": "web/src/messages.ts", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:web"}, {"kind": "test-execution", "to": "test:web-tests"}]},
@@ -215,7 +220,8 @@
         "verify.github-binding",
         "verify.proxy-condition",
         "verify.tag-filter-budget",
-        "verify.proof-receipt-policy"
+        "verify.proof-receipt-policy",
+        "verify.publication"
       ],
       "timeout_seconds": 600,
       "output_limit_bytes": 2097152
@@ -223,6 +229,7 @@
     "test:web-tests": {
       "operations": [
         "prepare.web",
+        "verify.browser-policy",
         "test.web"
       ],
       "timeout_seconds": 600,
