@@ -82,6 +82,7 @@
     {"path": "api/src/problems.rs", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:api"}, {"kind": "test-execution", "to": "test:api-tests"}]},
     {"path": "api/src/proof-openapi.json", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:api"}, {"kind": "test-execution", "to": "test:api-tests"}]},
     {"path": "api/src/proofs.rs", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:api"}, {"kind": "test-execution", "to": "test:api-tests"}]},
+    {"path": "api/src/proofs/policy.rs", "owner": "api", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:api"}, {"kind": "test-execution", "to": "test:api-tests"}], "verification": {"role": "program", "roots": [{"path": "api/src/proofs/policy.rs", "operation": "verify.proof-receipt-policy"}]}},
     {"path": "api/src/proofs/receipt.rs", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:api"}, {"kind": "test-execution", "to": "test:api-tests"}]},
     {"path": "api/src/provisioning.rs", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:api"}, {"kind": "test-execution", "to": "test:api-tests"}]},
     {"path": "api/src/provisioning/github.rs", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:api"}, {"kind": "test-execution", "to": "test:api-tests"}]},
@@ -209,6 +210,7 @@
         "verify.discussion-page",
         "verify.proxy-condition",
         "verify.tag-filter-budget",
+        "verify.proof-receipt-policy",
         "verify.publication"
       ],
       "timeout_seconds": 600,
