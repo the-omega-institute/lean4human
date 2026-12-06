@@ -96,7 +96,6 @@
 .home-examples { min-width: 0; }
 .home-example-list { margin-top: 8px; }
 .home-example-list li { padding: 8px 0; border-top: 1px solid var(--line); }
-.home-result-status { display: block; color: var(--text-accent); font-weight: 600; font-size: 12px; }
 .home-example-list .home-subjects, .home-no-examples { color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
 .home-example-list:not(:empty) + .home-no-examples { display: none; }
 .home-collections { display: flex; flex-wrap: wrap; gap: 0 14px; margin-top: 6px; border-top: 1px solid var(--line); }

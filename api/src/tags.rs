@@ -10,10 +10,28 @@ pub(crate) enum TagCategory {
     Source,
     Form,
     Collection,
+    Status,
+    Background,
+    Contribution,
 }
 
 impl TagCategory {
-    pub(crate) const ALL: [Self; 4] = [Self::Subject, Self::Source, Self::Form, Self::Collection];
+    pub(crate) const ALL: [Self; 7] = [
+        Self::Subject,
+        Self::Source,
+        Self::Form,
+        Self::Collection,
+        Self::Status,
+        Self::Background,
+        Self::Contribution,
+    ];
+
+    pub(crate) fn is_editorial(self) -> bool {
+        matches!(
+            self,
+            Self::Subject | Self::Source | Self::Form | Self::Collection
+        )
+    }
 
     pub(crate) fn as_str(self) -> &'static str {
         match self {
@@ -21,6 +39,9 @@ impl TagCategory {
             Self::Source => "source",
             Self::Form => "form",
             Self::Collection => "collection",
+            Self::Status => "status",
+            Self::Background => "background",
+            Self::Contribution => "contribution",
         }
     }
 }
@@ -32,6 +53,96 @@ pub(crate) struct Tag {
     pub category: TagCategory,
     pub en: String,
     pub zh: String,
+}
+
+const SYSTEM_TAGS: &[(TagCategory, &str, &str, &str)] = &[
+    (
+        TagCategory::Status,
+        "unproved",
+        "Awaiting Lean verification",
+        "待 Lean 验证",
+    ),
+    (
+        TagCategory::Status,
+        "proved",
+        "Lean proved this statement",
+        "Lean 已证明本题陈述",
+    ),
+    (
+        TagCategory::Status,
+        "disproved",
+        "Lean disproved this statement",
+        "Lean 已否证本题陈述",
+    ),
+    (
+        TagCategory::Background,
+        "written-proof",
+        "Proof in the literature",
+        "文献载有证明",
+    ),
+    (
+        TagCategory::Background,
+        "open-as-of",
+        "Listed as open",
+        "文献列为开放问题",
+    ),
+    (
+        TagCategory::Background,
+        "original-conjecture",
+        "Originally posed as a conjecture",
+        "原文提出猜想",
+    ),
+    (
+        TagCategory::Background,
+        "prior-solution",
+        "Prior solution",
+        "已有解答",
+    ),
+    (
+        TagCategory::Background,
+        "unknown",
+        "Literature context unknown",
+        "文献背景待考",
+    ),
+    (
+        TagCategory::Contribution,
+        "formalized-proof",
+        "Original proof formalized",
+        "原证明已形式化",
+    ),
+    (
+        TagCategory::Contribution,
+        "independent-proof",
+        "Independent proof",
+        "独立证明",
+    ),
+    (
+        TagCategory::Contribution,
+        "open-resolution",
+        "Previously open problem resolved",
+        "此前开放的问题获解",
+    ),
+    (
+        TagCategory::Contribution,
+        "special-case",
+        "Special case verified",
+        "特例已验证",
+    ),
+];
+
+pub(crate) fn system_tags() -> impl Iterator<Item = Tag> {
+    SYSTEM_TAGS.iter().map(|&(category, key, en, zh)| Tag {
+        category,
+        key: key.to_owned(),
+        en: en.to_owned(),
+        zh: zh.to_owned(),
+    })
+}
+
+pub(crate) fn system_key(category: TagCategory, key: &str) -> bool {
+    SYSTEM_TAGS
+        .iter()
+        .any(|entry| entry.0 == category && entry.1 == key)
 }
 
 // Bilingual fallbacks for the subjects already used in the public catalog.

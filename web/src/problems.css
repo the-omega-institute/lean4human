@@ -29,7 +29,6 @@
 .catalog-skip:focus { display: inline-block; margin-top: 8px; color: var(--text-accent); }
 .catalog-filters {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(10rem, 17rem);
   align-items: start;
   gap: 12px 24px;
   margin-block: 20px;
@@ -38,11 +37,19 @@
   border: 1px solid var(--line);
   border-radius: 6px;
 }
-.catalog-filters h2, .catalog-columns {
+.catalog-filters h2, .catalog-filters h3, .catalog-columns {
   margin: 0 0 5px;
   font: 600 .75rem/1.4 var(--font);
   color: var(--muted);
 }
+.catalog-tag-groups { display: grid; gap: 7px; margin-block: 10px; }
+.catalog-tag-group, .catalog-selection { display: flex; flex-wrap: wrap; align-items: baseline; gap: 5px 12px; }
+.catalog-selection > span { font-size: .8125rem; }
+.catalog-filters .catalog-tags a[aria-current], .catalog-row-tags a[aria-current] { color: var(--text-accent); border-color: var(--text-accent); }
+.catalog-filters .catalog-tag-group h3 { min-width: 8rem; }
+.catalog-manual { margin-block: 5px; max-width: 32rem; }
+.catalog-manual summary { cursor: pointer; font-size: .8125rem; color: var(--muted); }
+.catalog-manual form { margin-top: 4px; }
 .catalog-filters nav { display: flex; flex-wrap: wrap; gap: 4px; }
 .catalog-filters nav a {
   display: inline-flex;
@@ -80,7 +87,6 @@
   border: none;
   outline: none;
 }
-.catalog-tag-control { display: grid; flex: 1; min-width: 0; }
 .catalog-search input { min-height: 36px; }
 .catalog-tag-form input::placeholder, .catalog-search input::placeholder { color: var(--muted); opacity: 1; }
 .catalog-tag-form button, .catalog-search button { align-self: stretch; border: 0; padding-inline: 10px; font-weight: 600; }
@@ -122,7 +128,7 @@
 .catalog-list, .catalog-tags, .problem-history { list-style: none; padding: 0; margin: 0; }
 .catalog-columns, .catalog-row-summary {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(9rem, 23%) minmax(8rem, 18%);
+  grid-template-columns: minmax(0, 1fr) minmax(9rem, 35%) auto;
   align-items: center;
   gap: 6px 18px;
   padding-inline: 10px;
@@ -137,30 +143,7 @@
 .catalog-row-link:hover strong { text-decoration: underline; color: var(--text-accent); }
 .catalog-identifier { display: block; font: .75rem/1.45 ui-monospace, monospace; color: var(--muted); overflow-wrap: anywhere; min-width: 0; }
 .catalog-row-link .catalog-identifier { margin-top: 3px; }
-.problem-literature {
-  display: inline-flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 4px;
-  color: var(--muted);
-  font-size: .78rem;
-  line-height: 1.4;
-}
-.problem-literature svg { flex: none; color: var(--text-accent); }
-
 .problem-contribution { color: var(--text-accent); font-weight: 600; }
-.problem-status {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  width: fit-content;
-  padding: 2px 6px;
-  background: var(--panel-raised);
-  color: var(--text-accent);
-  border-radius: 4px;
-  font-size: .75rem;
-  font-weight: 600;
-}
 .catalog-row-actions { display: flex; grid-column: 3; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
 .catalog-row-actions button {
   position: relative;
@@ -181,9 +164,7 @@
 }
 .catalog-preview h3 { margin: 0 0 4px; font-weight: 600; font-size: .875rem; }
 .catalog-preview p + h3, .catalog-preview .catalog-text-link { margin-block-start: 10px; }
-.problem-status svg, .catalog-tags svg, .catalog-text-link svg { flex: none; }
-.problem-status[data-status="proved"] { color: var(--positive); }
-.problem-status[data-status="disproved"] { color: var(--danger); }
+.catalog-tags svg, .catalog-text-link svg { flex: none; }
 .catalog-tags { display: flex; flex-wrap: wrap; gap: 4px; }
 .catalog-tag-picker .catalog-tags { margin-top: 6px; }
 .catalog-tags li { min-width: 0; max-width: 100%; }
@@ -275,6 +256,7 @@
 
 @media (max-width: 760px) {
   .catalog-filters { grid-template-columns: minmax(0, 1fr); }
+  .catalog-tag-group { align-items: flex-start; flex-direction: column; gap: 2px; }
   .catalog-tag-form { max-width: 28rem; }
   .problem-detail-grid, .contribution-grid { grid-template-columns: minmax(0, 1fr); }
   .contribution-panel + .contribution-panel { padding: 16px 0 0; border-inline-start: 0; border-top: 1px solid var(--line); }

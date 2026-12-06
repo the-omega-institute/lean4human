@@ -140,6 +140,9 @@ async fn hot(
         .await?;
     for problem in &mut problems {
         problem.literature = crate::publishing::literature(&problem.references, locale, None);
+        problem
+            .literature
+            .append_tags(&mut problem.tags, crate::problems::ProofStatus::Unproved);
         problem.problem_id = public_problem_id(std::mem::take(&mut problem.problem_id))?;
     }
     Ok(Json(HotProblems { problems }))

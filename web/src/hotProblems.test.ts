@@ -82,7 +82,7 @@ test('verified examples request only the first localized result of each outcome'
   for (const [locale, status] of [['zh', 'proved'], ['en', 'disproved']] as const) {
     const example = { ...row, status }
     const result = await readVerifiedExample(locale, status, signal, async (url, init) => {
-      assert.equal(url, '/api/v1/problems?locale=' + locale + '&status=' + status + '&limit=1')
+      assert.equal(url, '/api/v1/problems?locale=' + locale + '&tag.status=' + status + '&limit=1')
       assert.equal(init?.signal, signal)
       return Response.json({ problems: [example] })
     })

@@ -1,28 +1,19 @@
 import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import {
-  ArrowLeft, ArrowRight, ArrowUpRight, BookOpen, CircleCheck,
-  CircleDashed, CircleX, Code2, Copy, GitCommitHorizontal, LibraryBig, Search, X,
+  ArrowLeft, ArrowRight, ArrowUpRight, BookOpen, Check,
+  Code2, Copy, GitCommitHorizontal, Search, X,
 } from 'lucide-react'
 import { messages } from './messages'
 import { navigateTo, pageHref, type Locale } from './locale'
 import problemFormulas from './problemFormulas.json'
 import {
-  addTagFilter, backgroundFilters, browseProblems, CatalogError, catalogCollections, catalogHref, contributionEvidence, contributionHref, contributionPrompt, literatureRoleLabel, maxTagKeyBytes, maxTagFilters,
-  problemFormula, problemHref, problemRoute, readProblem, readTags, selectedTag, sameTag, statusFilters, tagCategories, tagName, tagOptions,
+  addTagFilter, allProblems, editorialCategories, browseProblems, CatalogError, catalogCollections, catalogHref, contributionEvidence, contributionHref, contributionPrompt, literatureRoleLabel, maxTagKeyBytes,
+  problemFormula, problemHref, problemRoute, readProblem, readTags, removeTagFilter, selectedTag, sameTag, tagCategories, tagName, tagOptions,
 } from './problems'
-import type { ProblemDetail, ProblemFilters, ProblemPage, Proof, ProofStatus, StatusFilter, TagCategory, ProblemTag } from './problems'
-import { ProblemContext } from './ProblemContext'
+import type { ProblemDetail, ProblemFilters, ProblemPage, Proof, TagCategory } from './problems'
+import { ProblemContext, ProblemTags } from './ProblemContext'
 import './problems.css'
-
-const statusIcons: Record<StatusFilter, typeof CircleCheck> = {
-  unproved: CircleDashed, proved: CircleCheck, disproved: CircleX, all: LibraryBig,
-}
-
-function Status({ status, text }: { status: ProofStatus; text: string }) {
-  const Icon = statusIcons[status]
-  return <span className="problem-status" data-status={status}><Icon size={14} aria-hidden="true" />{text}</span>
-}
 
 function useCatalogRequest<T>(load: (signal: AbortSignal) => Promise<T>) {
   const [result, setResult] = useState<{ data: T } | { error: unknown }>()
@@ -44,6 +35,12 @@ export function ProblemsPage({ locale, url }: { locale: Locale; url: URL }) {
   if (route.rawIdentifier !== undefined) {
     return <ProblemArticle key={url.pathname} identifier={route.identifier} locale={locale} contribute={route.contribute} />
   }
+  if (route.invalidTags) {
+    const t = messages(locale, 'problems')
+    return <main className="catalog-frame"><div className="catalog-message" role="alert">
+      <h1>{t.invalid}</h1><a href={catalogHref(locale, allProblems)}>{t.clear}</a>
+    </div></main>
+  }
   return <ProblemIndex locale={locale} filters={route.filters} />
 }
 
@@ -58,28 +55,7 @@ function ProblemIndex({ locale, filters }: { locale: Locale; filters: ProblemFil
     </header>
     <a className="catalog-skip" href="#catalog-results">{t.browse}</a>
     <aside className="catalog-filters" aria-label={t.filters}>
-      <div>
-        <h2 id="proof-status-heading">{t.status}</h2>
-        <nav aria-labelledby="proof-status-heading">
-          {statusFilters.map(status => {
-            const Icon = statusIcons[status]
-            return <a key={status} href={catalogHref(locale, { ...start, status })}
-              aria-current={filters.status === status ? 'true' : undefined}>
-              <Icon size={16} aria-hidden="true" />{t[status]}
-            </a>
-          })}
-        </nav>
-      </div>
-      <div>
-        <h2 id="literature-heading">{t.background}</h2>
-        <nav aria-labelledby="literature-heading">
-          <a href={catalogHref(locale, { ...start, background: undefined })}
-            aria-current={!filters.background ? 'true' : undefined}>{t.backgroundAll}</a>
-          {backgroundFilters.map(background => <a key={background} href={catalogHref(locale, { ...start, background })}
-            aria-current={filters.background === background ? 'true' : undefined}>{t[background]}</a>)}
-        </nav>
-      </div>
-      <TagPicker key={JSON.stringify([locale, filters.subjects, filters.tags])} locale={locale} filters={start} />
+      <TagPicker key={JSON.stringify([locale, filters.tags])} locale={locale} filters={start} />
     </aside>
     <section className="catalog-results" id="catalog-results" tabIndex={-1} aria-label={t.index}>
       <CatalogResults key={activeQuery} locale={locale} filters={filters} />
@@ -108,105 +84,94 @@ function TagPicker({ locale, filters }: { locale: Locale; filters: ProblemFilter
   const { result, retry } = useCatalogRequest(load)
   const available = result && 'data' in result ? result.data : []
   const [category, setCategory] = useState<TagCategory>('subject')
-  const [selection, setSelection] = useState('')
   const [manualKey, setManualKey] = useState('')
-  const choices = available.filter(tag => tag.category === category && !filters.tags.some(selected => sameTag(selected, tag)))
-  const manual = selection === 'manual'
-  const href = addTagFilter(locale, filters, { category, key: manual ? manualKey : selection.slice(4) })
+  const manualHref = addTagFilter(locale, filters, { category, key: manualKey })
   const collections = catalogCollections(available)
 
-  function add(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    if (href) navigateTo(href)
-  }
-  const selected = [
-    ...filters.subjects.map(key => ({
-      key: 'legacy:' + key, tag: selectedTag(available, key), fallback: key,
-      group: t.legacySubjects, href: catalogHref(locale, { ...filters, subjects: filters.subjects.filter(subject => subject !== key) }),
-    })),
-    ...filters.tags.map(filter => ({
-      key: filter.category + ':' + filter.key, tag: selectedTag(available, filter.key, filter.category), fallback: filter.key,
-      group: t[filter.category], href: catalogHref(locale, { ...filters, tags: filters.tags.filter(tag => !sameTag(tag, filter)) }),
-    })),
-  ]
   return <div className="catalog-tag-picker">
-    <h2 id="catalog-tag-heading">{t.tags}</h2>
-    {selected.length < maxTagFilters && <form className="catalog-tag-form" onSubmit={add}>
-      <div className="catalog-tag-control">
-        <select aria-label={t.tagCategory} value={category} onChange={event => {
-          setCategory(event.target.value as TagCategory)
-          setSelection('')
-          setManualKey('')
-        }}>
-          {tagCategories.map(group => <option key={group} value={group}>{t[group]}</option>)}
-        </select>
-        <select aria-labelledby="catalog-tag-heading" value={selection} onChange={event => setSelection(event.target.value)}>
-          <option value="" disabled>{t.tagHint}</option>
-          {tagOptions(choices, locale).map(({ tag, label }) =>
-            <option key={tag.key} value={'key:' + tag.key}>{label}</option>)}
-          <option value="manual">{t.tagExact}</option>
-        </select>
-        {manual && <input aria-label={t.tagExact} placeholder={t.tagExact} maxLength={maxTagKeyBytes}
-          value={manualKey} onChange={event => setManualKey(event.target.value)} />}
-      </div>
-      <button type="submit" disabled={!href}>{t.add}</button>
-    </form>}
-    {result && 'error' in result && <p role="alert">{t.tagsUnavailable} <button type="button" onClick={retry}>{t.retry}</button></p>}
-    {selected.length > 0 && <ul className="catalog-tags">
-      {selected.map(({ key, tag, group, href, fallback }) => {
-        const label = group + ' · ' + (tag ? tagName(tag, locale) : fallback)
-        return <li key={key}><a aria-label={t.remove.replace('{tag}', () => label)} href={href}>
-          {label}<X size={12} aria-hidden="true" />
-        </a></li>
+    <div className="catalog-selection">
+      <h2>{t.selectedTags}</h2>
+      {filters.tags.length > 0 ? <ul className="catalog-tags">
+        {filters.tags.map(filter => {
+          const tag = filter.category === 'legacy'
+            ? selectedTag(available.filter(option => editorialCategories.some(group => group === option.category)), filter.key)
+            : selectedTag(available, filter.key, filter.category)
+          const label = tag ? tagName(tag, locale) : filter.key
+          return <li key={filter.category + ':' + filter.key}>
+            <a href={removeTagFilter(locale, filters, filter)} aria-label={t.remove.replace('{tag}', () => label)}>
+              {label}<X size={13} aria-hidden="true" />
+            </a>
+          </li>
+        })}
+      </ul> : <span>{t.all}</span>}
+      {filters.tags.length > 0 && <a className="catalog-text-link" href={catalogHref(locale, { ...filters, tags: [] })}>{t.clearTags}</a>}
+    </div>
+    {!result && <p role="status">{t.loadingTags}</p>}
+    <div className="catalog-tag-groups">
+      {tagCategories.map(group => {
+        const choices = tagOptions(available.filter(tag => tag.category === group), locale)
+        if (!choices.length) return null
+        return <div className="catalog-tag-group" key={group}>
+          <h3 id={'group-' + group}>{t[group]}</h3>
+          <ul className="catalog-tags" aria-labelledby={'group-' + group}>
+            {choices.map(({ tag, label }) => {
+              const selected = filters.tags.find(filter => sameTag(tag, filter))
+              const href = selected ? removeTagFilter(locale, filters, selected) : addTagFilter(locale, filters, tag)
+              return <li key={tag.key}>{href ? <a href={href} aria-current={selected ? 'true' : undefined}>
+                {selected && <Check size={13} aria-hidden="true" />}{label}
+              </a> : <span>{label}</span>}</li>
+            })}
+          </ul>
+        </div>
       })}
-    </ul>}
+    </div>
+    {result && 'error' in result && <p role="alert">{t.tagsUnavailable} <button type="button" onClick={retry}>{t.retry}</button></p>}
+    <details className="catalog-manual">
+      <summary>{t.tagExact}</summary>
+      <form className="catalog-tag-form" onSubmit={event => {
+        event.preventDefault()
+        if (manualHref) navigateTo(manualHref)
+      }}>
+        <select aria-label={t.tagCategory} value={category} onChange={event => setCategory(event.target.value as TagCategory)}>
+          {editorialCategories.map(group => <option key={group} value={group}>{t[group]}</option>)}
+        </select>
+        <input aria-label={t.tagExact} value={manualKey} maxLength={maxTagKeyBytes} onChange={event => setManualKey(event.target.value)} />
+        <button type="submit" disabled={!manualHref}>{t.add}</button>
+      </form>
+    </details>
     {collections.length > 0 && <nav aria-label={t.collection}>{collections.map(({ name, tags }) =>
-      <a key={name} href={catalogHref(locale, { status: 'all', q: '', subjects: [], tags })}>{t[name]}</a>
+      <a key={name} href={catalogHref(locale, { ...allProblems, tags })}>{t[name]}</a>
     )}</nav>}
   </div>
-}
-
-function TagLinks({ tags, locale, filters }: { tags: ProblemTag[]; locale: Locale; filters: ProblemFilters }) {
-  const t = messages(locale, 'problems')
-  if (!tags.length) return null
-  return <ul className="catalog-tags catalog-row-tags" aria-label={t.tags}>
-    {tagOptions(tags, locale).map(({ tag, label }) => {
-      const href = addTagFilter(locale, filters, tag)
-      return <li key={tag.category + ':' + tag.key} title={t[tag.category] + ' · ' + label}>
-        {href ? <a href={href}>{label}</a> : <span>{label}</span>}
-      </li>
-    })}
-  </ul>
 }
 
 function CatalogResults({ locale, filters }: { locale: Locale; filters: ProblemFilters }) {
   const t = messages(locale, 'problems')
   const [load] = useState(() => (signal: AbortSignal) => browseProblems(locale, filters, signal))
   const { result, retry } = useCatalogRequest<ProblemPage>(load)
-  const reset: ProblemFilters = { status: 'all', q: '', subjects: [], tags: [] }
   if (!result) return <div className="catalog-message" role="status"><p>{t.loading}</p></div>
   if ('error' in result) {
     const invalid = result.error instanceof CatalogError && result.error.status === 400
     return <div className="catalog-message" role="alert">
       <h3>{invalid ? t.invalid : t.unavailable}</h3>
-      {invalid ? <a href={catalogHref(locale, reset)}>{t.clear} <ArrowRight size={15} aria-hidden="true" /></a>
+      {invalid ? <a href={catalogHref(locale, allProblems)}>{t.clear} <ArrowRight size={15} aria-hidden="true" /></a>
         : <button onClick={retry}>{t.retry}</button>}
     </div>
   }
   if (!result.data.problems.length) {
-    const narrowed = Boolean(filters.q || filters.background || filters.subjects.length || filters.tags.length || filters.before || filters.after)
+    const narrowed = Boolean(filters.q || filters.tags.length || filters.before || filters.after)
     return <div className="catalog-message" role="status">
       <BookOpen size={24} aria-hidden="true" />
-      <h3>{narrowed ? t.noMatches : t[filters.status + 'Empty']}</h3>
-      {filters.status !== 'all' || narrowed
-        ? <a href={catalogHref(locale, reset)}>{t.viewAll} <ArrowRight size={15} aria-hidden="true" /></a>
+      <h3>{narrowed ? t.noMatches : t.allEmpty}</h3>
+      {narrowed
+        ? <a href={catalogHref(locale, allProblems)}>{t.viewAll} <ArrowRight size={15} aria-hidden="true" /></a>
         : <p>{t.emptyNote}</p>}
     </div>
   }
   const { problems, previousAfter, nextBefore } = result.data
   return <>
     <div className="catalog-columns" aria-hidden="true">
-      <span>{t.proposition}</span><span>{t.tags}</span><span>{t.status}</span>
+      <span>{t.proposition}</span><span>{t.tags}</span>
     </div>
     <ol className="catalog-list" aria-label={t.index}>
       {problems.map(problem => <CatalogRow key={problem.problemId} problem={problem} locale={locale} filters={filters} />)}
@@ -234,9 +199,8 @@ function CatalogRow({ problem, locale, filters }: {
         <ProblemContext literature={problem.literature} locale={locale} status={problem.status} />
         <span className="catalog-identifier">{problem.problemId}</span>
       </a>
-      <TagLinks tags={problem.tags} locale={locale} filters={filters} />
+      <ProblemTags tags={problem.tags} literature={problem.literature} locale={locale} filters={filters} />
       <div className="catalog-row-actions">
-        <Status status={problem.status} text={t[problem.status]} />
         <button type="button" aria-expanded={expanded} aria-controls={panelId}
           aria-label={toggleText + ' · ' + problem.title}
           onClick={() => setPreview(expanded ? 'closed' : 'open')}>{toggleText}</button>
@@ -348,7 +312,6 @@ function ProblemArticle({ identifier, locale, contribute }: { identifier?: strin
       <h1>{problem.title}</h1>
       <ProblemContext literature={problem.literature} locale={locale} status={problem.status} />
       <div className="problem-verdict">
-        <Status status={problem.status} text={t[problem.status]} />
         <p>{t[problem.status + 'Explanation']}</p>
       </div>
       {evidence && <div className="problem-actions">
@@ -363,7 +326,7 @@ function ProblemArticle({ identifier, locale, contribute }: { identifier?: strin
       </div>
       <div className="problem-metadata">
         <span className="catalog-identifier">{problem.problemId}</span>
-        <TagLinks tags={problem.tags} locale={locale} filters={{ status: 'all', q: '', subjects: [], tags: [] }} />
+        <ProblemTags tags={problem.tags} literature={problem.literature} locale={locale} />
       </div>
     </header>
     <div className="problem-detail-grid">

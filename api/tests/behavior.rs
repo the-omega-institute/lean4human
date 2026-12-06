@@ -1466,8 +1466,8 @@ async fn hot_problems_rank_durable_votes_from_verified_accounts() {
     assert_eq!(
         initial["problems"],
         json!([
-            {"problemId":newer,"title":"New release","subjects":["Kinematics"],"subjectKeys":["运动学"],"tags":[{"category":"subject","key":"kinematics","en":"Kinematics","zh":"运动学"}],"literature":{"roles":["open-as-of"],"openAsOf":"2010-05-01"},"voted":false,"voteCount":0},
-            {"problemId":older,"title":"Earlier release","subjects":[],"subjectKeys":[],"tags":[],"literature":{"roles":[]},"voted":false,"voteCount":0}
+            {"problemId":newer,"title":"New release","subjects":["Kinematics"],"subjectKeys":["运动学"],"tags":[{"category":"subject","key":"kinematics","en":"Kinematics","zh":"运动学"},{"category":"status","key":"unproved","en":"Awaiting Lean verification","zh":"待 Lean 验证"},{"category":"background","key":"open-as-of","en":"Listed as open","zh":"文献列为开放问题"}],"literature":{"roles":["open-as-of"],"openAsOf":"2010-05-01"},"voted":false,"voteCount":0},
+            {"problemId":older,"title":"Earlier release","subjects":[],"subjectKeys":[],"tags":[{"category":"status","key":"unproved","en":"Awaiting Lean verification","zh":"待 Lean 验证"},{"category":"background","key":"unknown","en":"Literature context unknown","zh":"文献背景待考"}],"literature":{"roles":[]},"voted":false,"voteCount":0}
         ])
     );
     let chinese_feed = format!("{feed}?locale=zh");
@@ -1841,6 +1841,12 @@ async fn public_catalog_only_shows_ready_problems_and_matching_proofs() {
         ("status=all&background=unknown", vec![open_id, older_id]),
         ("status=all&background=prior-solution", vec![]),
         ("status=unproved&background=written-proof", vec![]),
+        ("tag.status=proved&tag.status=disproved&tag.background=written-proof&tag.background=unknown&tag.contribution=formalized-proof&tag.contribution=special-case&tag.subject=physics", vec![proved]),
+        ("tag.status=unproved&tag.contribution=formalized-proof", vec![]),
+        ("tag.background=unknown&tag.status=unproved&limit=1",vec![open_id]),
+        ("tag.contribution=independent-proof", vec![]),
+        ("tag.contribution=formalized-proof&limit=1", vec![proved]),
+        ("tag.subject=Computing&tag.subject=two&tag.subject=three&tag.source=four&tag.source=five&tag.source=six&tag.source=seven&tag.source=eight&status=proved&background=written-proof",vec![]),
     ] {
         let page = expect(
             &app,
@@ -1986,6 +1992,11 @@ async fn public_catalog_only_shows_ready_problems_and_matching_proofs() {
         read_claim().await["literature"]["contribution"]["proofSha"],
         later_sha
     );
+    let contribution_path = format!("{list}?tag.contribution=formalized-proof&limit=1");
+    let contribution_page = || expect(&app, M::GET, &contribution_path, &headers, Value::Null, 200);
+    let page = contribution_page().await;
+    assert_eq!(page["problems"][0]["problemId"], proved);
+    assert_eq!(page["problems"][0]["tags"], read_claim().await["tags"]);
     for correction in [
         doc! {"baselineSha": "c".repeat(40)},
         doc! {"baselineSha": &baseline, "problemId":open_id},
@@ -1998,6 +2009,12 @@ async fn public_catalog_only_shows_ready_problems_and_matching_proofs() {
         let detail = read_claim().await;
         assert_eq!(detail["status"], "proved");
         assert_eq!(detail["literature"], json!({"roles":["written-proof"]}));
+        assert!(detail["tags"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|tag| tag["category"] != "contribution"));
+        assert_eq!(contribution_page().await["problems"], json!([]));
     }
 
     // The selected subject on an existing link can be outside the first 100 suggestions.
@@ -2050,8 +2067,26 @@ async fn catalog_filters_native_and_legacy_tags_across_categories() {
               "tags": [{"key":"private", "category":"collection","en":"Private","zh":"私有"}]},
     ]).await.unwrap();
 
+    // A program writing stale projections after initialization cannot alter public facts.
+    app.store.problems().await.unwrap();
+    problems
+        .update_one(
+            doc! {"problemId":other},
+            doc! {"$push":{
+                "tags":{"key":"proved","category":"status","en":"Forged","zh":"伪造"},
+                "tagKeyAliases":{"key":"proved","category":"status","alias":"not-editorial"}
+            }},
+        )
+        .await
+        .unwrap();
     let list = "/api/v1/problems?status=all";
     for (query, expected) in [
+        ("subject=not-editorial", vec![]),
+        ("subject=proved", vec![]),
+        (
+            "tag.background=unknown&tag.contribution=open-resolution",
+            vec![],
+        ),
         ("tag.source=paper&tag.form=%24conj.1", vec![native]),
         ("tag.form=other&tag.form=%24conj.1", vec![native]),
         (
@@ -2092,7 +2127,7 @@ async fn catalog_filters_native_and_legacy_tags_across_categories() {
             .collect();
         assert_eq!(ids, expected, "{query}");
     }
-    for query in ["tag.status=proved", "tag.source=", "tag.form=%00", "subject=a&subject=b&subject=c&subject=d&tag.source=a&tag.form=b&tag.subject=c&tag.collection=d&tag.collection=e"] {
+    for query in ["tag.status=not-a-status", "tag.source=", "tag.form=%00", "subject=a&subject=b&subject=c&subject=d&tag.source=a&tag.form=b&tag.subject=c&tag.collection=d&tag.collection=e"] {
         for path in ["/api/v1/problems", "/api/v1/problems/tags"] {
             expect(&app, M::GET, &format!("{path}?{query}"), &headers, Value::Null, 400).await;
         }
@@ -2107,7 +2142,15 @@ async fn catalog_filters_native_and_legacy_tags_across_categories() {
     )
     .await;
     let tags = options["tags"].as_array().unwrap();
-    assert_eq!(tags.len(), 5);
+    assert_eq!(tags.len(), 17);
+    for (category, expected) in [("status", 3), ("background", 5), ("contribution", 4)] {
+        assert_eq!(
+            tags.iter()
+                .filter(|tag| tag["category"] == category)
+                .count(),
+            expected
+        );
+    }
     assert_eq!(
         tags[0],
         json!({"category":"form","key":"conj-1-194877846526ead769063014ee20aadb1e0cf3df268b672435065bbafd1de8cd","en":"Conjecture","zh":"猜想","aliases":["$conj.1"]})

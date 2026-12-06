@@ -101,7 +101,11 @@
   "backgroundAll": "全部背景",
   "claimSource": "依据文献 {number}",
   "verifiedContribution": "已验证的 Lean 提交",
-  "originalConjectureOnly": "原文提出猜想，后续待考",
   "open-resolution-proved": "此前开放的问题获解 · 本题陈述获证",
-  "open-resolution-disproved": "此前开放的问题获解 · 本题陈述被否证"
+  "open-resolution-disproved": "此前开放的问题获解 · 本题陈述被否证",
+  "contribution": "贡献类型",
+  "selectedTags": "已选标签",
+  "clearTags": "清空标签",
+  "laterStatusUnknown": "后续待考",
+  "loadingTags": "正在加载标签…"
 }

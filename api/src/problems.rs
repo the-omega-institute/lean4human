@@ -4,7 +4,7 @@ use crate::proofs::{
     with_proof_decision, ProofCitation, ProofRecord, ProofVerdict,
 };
 use crate::publishing::MAX_SUBJECT_BYTES;
-use crate::tags::{Tag, TagCategory};
+use crate::tags::{system_key, system_tags, Tag, TagCategory};
 use axum::extract::{Path, RawQuery};
 use futures_util::TryStreamExt;
 use mongodb::{
@@ -86,8 +86,6 @@ impl From<Option<ProofVerdict>> for ProofStatus {
 
 struct Browse {
     locale: &'static str,
-    status: Option<ProofStatus>,
-    background: Option<String>,
     query: String,
     tags: TagFilters,
     before: Option<String>,
@@ -124,6 +122,16 @@ fn params(raw: Option<&str>, max_bytes: usize) -> Result<url::form_urlencoded::P
 #[derive(Default)]
 struct TagFilters {
     groups: BTreeMap<Option<&'static str>, Vec<String>>,
+    system: BTreeMap<TagCategory, Vec<String>>,
+    aliases: std::collections::BTreeSet<TagCategory>,
+}
+
+fn editorial_category_names() -> Vec<&'static str> {
+    TagCategory::ALL
+        .into_iter()
+        .filter(|c| c.is_editorial())
+        .map(|c| c.as_str())
+        .collect()
 }
 
 impl TagFilters {
@@ -131,14 +139,36 @@ impl TagFilters {
         let category = if param == "subject" {
             None
         } else {
-            let suffix = param.strip_prefix("tag.").ok_or(INVALID_QUERY)?;
-            Some(
-                TagCategory::ALL
-                    .into_iter()
-                    .map(|category| category.as_str())
-                    .find(|name| *name == suffix)
-                    .ok_or(INVALID_QUERY)?,
-            )
+            let alias = matches!(param, "status" | "background");
+            let name = if alias {
+                param
+            } else {
+                param.strip_prefix("tag.").ok_or(INVALID_QUERY)?
+            };
+            let category = TagCategory::ALL
+                .into_iter()
+                .find(|c| c.as_str() == name)
+                .ok_or(INVALID_QUERY)?;
+            if !category.is_editorial() {
+                let all = category == TagCategory::Status && value == "all";
+                let valid = all || system_key(category, value);
+                let keys = self.system.entry(category).or_default();
+                if !valid || self.aliases.contains(&category) || (alias && !keys.is_empty()) {
+                    return Err(INVALID_QUERY);
+                }
+                if keys.iter().any(|key| key == value) {
+                    return Ok(());
+                }
+                if !keys.is_empty() && (all || keys.iter().any(|key| key == "all")) {
+                    return Err(INVALID_QUERY);
+                }
+                if alias {
+                    self.aliases.insert(category);
+                }
+                keys.push(value.to_owned());
+                return Ok(());
+            }
+            Some(category.as_str())
         };
         let key = value.trim();
         let selected = self.groups.values().map(Vec::len).sum();
@@ -166,6 +196,10 @@ impl TagFilters {
                 if let Some(category) = category {
                     tag_query.insert("category", *category);
                     alias_query.insert("category", *category);
+                } else {
+                    let editorial = doc! {"$in":editorial_category_names()};
+                    tag_query.insert("category", editorial.clone());
+                    alias_query.insert("category", editorial);
                 }
                 doc! {"$or": [
                     {"tags": {"$elemMatch": tag_query}},
@@ -201,8 +235,6 @@ impl Browse {
     fn parse(raw: Option<&str>) -> Result<Self> {
         let mut browse = Self {
             locale: &LOCALES.default_locale,
-            status: Some(ProofStatus::Unproved),
-            background: None,
             query: String::new(),
             tags: TagFilters::default(),
             before: None,
@@ -211,7 +243,9 @@ impl Browse {
         };
         let mut seen = std::collections::HashSet::new();
         for (key, value) in params(raw, MAX_BROWSE_QUERY_BYTES)? {
-            if key == "subject" || key.starts_with("tag.") {
+            if matches!(key.as_ref(), "subject" | "status" | "background")
+                || key.starts_with("tag.")
+            {
                 browse.tags.push(&key, &value)?;
                 continue;
             }
@@ -219,27 +253,6 @@ impl Browse {
                 return Err(INVALID_QUERY);
             }
             match key.as_ref() {
-                "status" => {
-                    browse.status = match value.as_ref() {
-                        "unproved" => Some(ProofStatus::Unproved),
-                        "proved" => Some(ProofStatus::Proved),
-                        "disproved" => Some(ProofStatus::Disproved),
-                        "all" => None,
-                        _ => return Err(INVALID_QUERY),
-                    }
-                }
-                "background"
-                    if matches!(
-                        value.as_ref(),
-                        "written-proof"
-                            | "open-as-of"
-                            | "original-conjecture"
-                            | "prior-solution"
-                            | "unknown"
-                    ) =>
-                {
-                    browse.background = Some(value.into_owned());
-                }
                 "locale" => browse.locale = registered_locale(&value).ok_or(INVALID_QUERY)?,
                 "q" => browse.query = bounded(&value, 120)?.to_owned(),
                 "before" | "after" if crate::problem_ids::valid(&value) => {
@@ -263,20 +276,34 @@ impl Browse {
         if browse.after.is_some() && browse.before.is_some() {
             return Err(INVALID_QUERY);
         }
+        let has_new_group = browse
+            .tags
+            .system
+            .keys()
+            .any(|category| !browse.tags.aliases.contains(category));
+        if !has_new_group && !browse.tags.system.contains_key(&TagCategory::Status) {
+            // Historical bare, tag-only and background= links defaulted to unresolved.
+            browse.tags.push("status", "unproved")?;
+        }
         Ok(browse)
     }
 
     fn filter(&self) -> Document {
         let mut filter = ready();
-        if let Some(background) = &self.background {
-            if background == "unknown" {
-                filter.insert("references.role", doc! {"$nin": ["written-proof", "open-as-of", "original-conjecture", "prior-solution"]});
-            } else {
-                filter.insert("references.role", background);
-            }
-        }
         if !self.tags.groups.is_empty() {
             filter.extend(self.tags.catalog_match());
+        }
+        if let Some(keys) = self.tags.system.get(&TagCategory::Background) {
+            let mut matches = vec![doc! {"references.role": {"$in":keys}}];
+            if keys.iter().any(|key| key == "unknown") {
+                let roles: Vec<_> = system_tags()
+                    .filter(|tag| tag.category == TagCategory::Background && tag.key != "unknown")
+                    .map(|tag| tag.key)
+                    .collect();
+                matches.push(doc! {"references.role": {"$nin":roles}});
+            }
+            // Keep this OR group independent of literal title searches and tag aliases.
+            filter = doc! {"$and": [filter, {"$or":matches}]};
         }
         if !self.query.is_empty() {
             let pattern = doc! { "$regex": literal_regex(&self.query), "$options": "i" };
@@ -355,6 +382,30 @@ pub(crate) struct Literature {
     pub(crate) contribution: Option<LiteratureContribution>,
 }
 
+impl Literature {
+    pub(crate) fn append_tags(&self, tags: &mut Vec<Tag>, status: ProofStatus) {
+        let status_key = match status {
+            ProofStatus::Proved => "proved",
+            ProofStatus::Disproved => "disproved",
+            ProofStatus::Unproved => "unproved",
+        };
+        tags.retain(|tag| tag.category.is_editorial());
+        tags.extend(system_tags().filter(|tag| {
+            match tag.category {
+                TagCategory::Status => tag.key == status_key,
+                TagCategory::Background => {
+                    self.roles.contains(&tag.key) || (self.roles.is_empty() && tag.key == "unknown")
+                }
+                TagCategory::Contribution => self
+                    .contribution
+                    .as_ref()
+                    .is_some_and(|c| c.kind == tag.key),
+                _ => false,
+            }
+        }));
+    }
+}
+
 #[derive(Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct LiteratureContribution {
@@ -369,7 +420,6 @@ pub(crate) struct LiteratureContribution {
 #[serde(rename_all = "camelCase")]
 struct ContributionReceipt {
     proof_sha: String,
-    verdict: ProofVerdict,
 }
 
 #[derive(Default, Deserialize)]
@@ -385,7 +435,7 @@ impl LiteratureRow {
         let verified = self
             .verified_contribution
             .as_ref()
-            .map(|r| (r.proof_sha.as_str(), r.verdict));
+            .map(|r| r.proof_sha.as_str());
         publishing::literature(&self.references, locale, verified)
     }
 }
@@ -417,7 +467,9 @@ struct ProblemSummary {
 }
 
 impl ProblemSummary {
-    fn from_row(row: SummaryRow, locale: &str) -> Result<Self> {
+    fn from_row(mut row: SummaryRow, locale: &str) -> Result<Self> {
+        let literature = row.literature.public(locale);
+        literature.append_tags(&mut row.tags, row.status);
         let problem_id = public_problem_id(row.problem_id)?;
         Ok(Self {
             problem_id,
@@ -425,7 +477,7 @@ impl ProblemSummary {
             subjects: row.subjects,
             tags: row.tags,
             status: row.status,
-            literature: row.literature.public(locale),
+            literature,
         })
     }
 }
@@ -452,6 +504,9 @@ struct ProblemPage {
         ("status" = Option<String>, Query, description = "unproved (default), proved, disproved, or all"),
         ("background" = Option<String>, Query, description = "Evidence role: written-proof, open-as-of, original-conjecture, prior-solution, or unknown for no recorded role. Combines with status and other filters."),
         ("subject" = Option<Vec<String>>, Query, style = Form, explode = true, description = "Up to eight repeated stable subjectKeys, matched by union. Each key can be up to 192 UTF-8 bytes or 80 Unicode characters."),
+        ("tag.status" = Option<Vec<String>>, Query, style = Form, explode = true, description = "Lean result keys: unproved, proved, disproved. Use all alone to select every status."),
+        ("tag.background" = Option<Vec<String>>, Query, style = Form, explode = true, description = "Literature roles or unknown. Repeated keys in this category match any."),
+        ("tag.contribution" = Option<Vec<String>>, Query, style = Form, explode = true, description = "Verified contribution kinds. Repeated keys in this category match any."),
         ("tag.subject" = Option<Vec<String>>, Query, style = Form, explode = true, description = "Repeated subject keys match any within this category. Every selected category must match (up to eight keys total)."),
         ("tag.source" = Option<Vec<String>>, Query, style = Form, explode = true, description = "Repeated source keys match any within this category. Every selected category must match (up to eight keys total)."),
         ("tag.form" = Option<Vec<String>>, Query, style = Form, explode = true, description = "Repeated form keys match any within this category. Every selected category must match (up to eight keys total)."),
@@ -475,23 +530,40 @@ async fn list(State(app): State<App>, RawQuery(raw): RawQuery) -> Result<Json<Pr
     }
     pipeline.push(doc! {"$sort": {"problemId": sort}});
     let limit = doc! {"$limit": browse.limit as i64 + 1};
-    if browse.status.is_none() {
+    let statuses = browse
+        .tags
+        .system
+        .get(&TagCategory::Status)
+        .filter(|keys| !keys.iter().any(|key| key == "all"));
+    let contributions = browse.tags.system.get(&TagCategory::Contribution);
+    if statuses.is_none() && contributions.is_none() {
         pipeline.push(limit.clone());
+    }
+    if let Some(keys) = contributions {
+        // Eliminate unrelated annotations before verifying receipts. The receipt
+        // match below still decides whether the contribution may be exposed.
+        pipeline.push(doc! {"$match":{"references.contribution.kind":{"$in":keys}}});
     }
     pipeline.extend([
         with_proof_decision(),
         doc! {"$set": {"status": {"$ifNull": [decision_verdict(), "unproved"]}}},
     ]);
-    if let Some(status) = browse.status {
-        let status = match status {
-            ProofStatus::Unproved => "unproved",
-            ProofStatus::Proved => "proved",
-            ProofStatus::Disproved => "disproved",
-        };
-        pipeline.extend([doc! {"$match": {"status": status}}, limit]);
+    if let Some(keys) = statuses {
+        pipeline.push(doc! {"$match": {"status": {"$in":keys}}});
+        if contributions.is_none() {
+            pipeline.push(limit.clone());
+        }
     }
-    if !matches!(browse.status, Some(ProofStatus::Unproved)) {
+    if !statuses.is_some_and(|keys| keys.len() == 1 && keys[0] == "unproved")
+        || contributions.is_some()
+    {
         pipeline.push(with_contribution_receipt());
+    }
+    if let Some(keys) = contributions {
+        pipeline.extend([
+            doc! {"$match":{"contributionReceipt.kind":{"$in":keys}}},
+            limit,
+        ]);
     }
     pipeline.push(
         doc! {"$project": {
@@ -629,6 +701,9 @@ struct TagOptions {
     params(
         ("locale" = Option<String>, Query, description = "Registered display language used to order suggestions. Defaults to English."),
         ("subject" = Option<Vec<String>>, Query, style = Form, explode = true, description = "Prioritize selected legacy stable keys in any category."),
+        ("tag.status" = Option<Vec<String>>, Query, style = Form, explode = true, description = "Lean result keys: unproved, proved, disproved. Use all alone to select every status."),
+        ("tag.background" = Option<Vec<String>>, Query, style = Form, explode = true, description = "Literature roles or unknown. Repeated keys in this category match any."),
+        ("tag.contribution" = Option<Vec<String>>, Query, style = Form, explode = true, description = "Verified contribution kinds. Repeated keys in this category match any."),
         ("tag.subject" = Option<Vec<String>>, Query, style = Form, explode = true, description = "Prioritize selected subject keys (up to eight total)."),
         ("tag.source" = Option<Vec<String>>, Query, style = Form, explode = true, description = "Prioritize selected source keys (up to eight total)."),
         ("tag.form" = Option<Vec<String>>, Query, style = Form, explode = true, description = "Prioritize selected form keys (up to eight total)."),
@@ -650,10 +725,17 @@ async fn tags(State(app): State<App>, RawQuery(raw): RawQuery) -> Result<Json<Ta
     let language = locale.unwrap_or(&LOCALES.default_locale);
     let collection = app.public_problems.collection(&app.store).await?;
     let selected: Vec<_> = filters.groups.values().flatten().collect();
+    let system: Vec<_> = system_tags()
+        .map(|tag| TagOption {
+            tag,
+            aliases: vec![],
+        })
+        .collect();
     let mut pipeline = vec![
         doc! {"$match": ready()},
         doc! {"$project": {"tags": 1, "tagKeyAliases": 1}},
         doc! {"$unwind": "$tags"},
+        doc! {"$match":{"tags.category":{"$in":editorial_category_names()}}},
     ];
     // Only the aliases in the incoming bookmark are needed to label and
     // canonicalize its filters. Keep the directory response bounded.
@@ -678,10 +760,10 @@ async fn tags(State(app): State<App>, RawQuery(raw): RawQuery) -> Result<Json<Ta
             "in": {"$setUnion": ["$$value", "$$this"]}}}}},
         doc! {"$set": {"selected": filters.option_priority()}},
         doc! {"$sort": {"selected": -1, "_id.category": 1, language: 1, "_id.key": 1}},
-        doc! {"$limit": 100},
+        doc! {"$limit": 100 - system.len() as i64},
         doc! {"$project": {"_id": 0, "category": "$_id.category", "key": "$_id.key", "en": 1, "zh": 1, "aliases": 1}},
     ]);
-    let tags = collection
+    let mut tags: Vec<TagOption> = collection
         .aggregate(pipeline)
         .with_type::<TagOption>()
         .collation(catalog_collation())
@@ -689,6 +771,14 @@ async fn tags(State(app): State<App>, RawQuery(raw): RawQuery) -> Result<Json<Ta
         .await?
         .try_collect()
         .await?;
+    let (selected, rest): (Vec<_>, Vec<_>) = system.into_iter().partition(|option| {
+        filters
+            .system
+            .get(&option.tag.category)
+            .is_some_and(|keys| keys.contains(&option.tag.key))
+    });
+    tags.splice(0..0, selected);
+    tags.extend(rest);
     Ok(Json(TagOptions { tags }))
 }
 
@@ -937,7 +1027,7 @@ async fn detail(
     let query = detail_query(raw.as_deref())?;
     let locale = query.locale.unwrap_or(&LOCALES.default_locale);
     let collection = app.public_problems.collection(&app.store).await?;
-    let row: DetailRow = collection
+    let mut row: DetailRow = collection
         .aggregate([
             doc! {"$match": filter},
             with_proof_decision(),
@@ -1018,6 +1108,7 @@ async fn detail(
         (EvidencePage::default(), EvidencePage::default())
     };
     let literature = row.literature.public(locale);
+    literature.append_tags(&mut row.tags, row.verdict.into());
     let references = row
         .literature
         .references

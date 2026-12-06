@@ -7,6 +7,7 @@ import '@fontsource-variable/geist/wght.css'
 import '@fontsource-variable/inter/wght.css'
 import '@fontsource-variable/inter-tight/wght.css'
 import { ProblemsPage } from './ProblemsPage'
+import { catalogHref, problemRoute } from './problems'
 import { HomePage } from './HomePage'
 import { LanguageSwitcher } from './LanguageSwitcher'
 import { AccountMenu } from './AccountMenu'
@@ -110,7 +111,10 @@ function Application() {
   function selectLanguage(next: Locale) {
     try { localStorage.setItem(languageKey, next) } catch { /* Language URLs work without storage. */ }
     if (locale === next) return
-    navigateTo(languageLocation(new URL(location.href), next))
+    const url = new URL(location.href)
+    const route = problemRoute(url)
+    navigateTo(page === 'problems' && !route.rawIdentifier && !route.invalidTags
+      ? catalogHref(next, route.filters) + url.hash : languageLocation(url, next))
   }
 
   function navigate(page: Page) {

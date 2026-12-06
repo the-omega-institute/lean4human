@@ -2,8 +2,6 @@ import { pageHref, type Locale } from './locale.ts'
 
 const proofStatuses = ['unproved', 'proved', 'disproved'] as const
 export type ProofStatus = (typeof proofStatuses)[number]
-export const statusFilters = [...proofStatuses, 'all'] as const
-export type StatusFilter = (typeof statusFilters)[number]
 
 export const backgroundFilters = ['written-proof', 'open-as-of', 'original-conjecture', 'prior-solution', 'unknown'] as const
 export type BackgroundFilter = (typeof backgroundFilters)[number]
@@ -24,13 +22,6 @@ export type Literature = {
 export function literatureRoleLabel(role: LiteratureRole, date: string | undefined, copy: Record<string, string>) {
   if (role === 'open-as-of' && date) return copy.openOnDate.replace('{date}', date)
   return copy[role]
-}
-
-export function literatureBackground(literature: Literature | undefined, copy: Record<string, string>) {
-  if (literature?.roles.length === 1 && literature.roles[0] === 'original-conjecture') return copy.originalConjectureOnly
-  return literature?.roles.length
-    ? literature.roles.map(role => literatureRoleLabel(role, literature.openAsOf, copy)).join(' · ')
-    : copy.unknown
 }
 
 export function contributionHeading(literature: Literature | undefined, status: ProofStatus, copy: Record<string, string>) {
@@ -68,10 +59,12 @@ function validDate(value: string) {
   return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value
 }
 
-export const tagCategories = ['subject', 'source', 'form', 'collection'] as const
+export const editorialCategories = ['subject', 'source', 'form', 'collection'] as const
+const computedKeys = { status: proofStatuses, background: backgroundFilters, contribution: contributionKinds }
+export const tagCategories = ['status', 'background', 'contribution', ...editorialCategories] as const
 export type TagCategory = (typeof tagCategories)[number]
-export type TagFilter = { category: TagCategory; key: string }
-export type ProblemTag = TagFilter & { en: string; zh: string }
+export type TagFilter = { category: TagCategory | 'legacy'; key: string }
+export type ProblemTag = { category: TagCategory; key: string; en: string; zh: string }
 export type TagOption = ProblemTag & { aliases?: string[] }
 
 export function tagName(tag: ProblemTag, locale: Locale) {
@@ -108,14 +101,13 @@ export function sameTag(left: TagFilter, right: TagFilter) {
 }
 
 export type ProblemFilters = {
-  status: StatusFilter
-  background?: BackgroundFilter
   q: string
-  subjects: string[] // Published subject= links keep their original union across categories.
   tags: TagFilter[]
   before?: string
   after?: string
 }
+
+export const allProblems: ProblemFilters = { q: '', tags: [] }
 
 type Summary = {
   literature?: Literature
@@ -197,38 +189,57 @@ function canonicalId(value: string | null | undefined): string | undefined {
 
 export function problemRoute(url: URL) {
   const params = url.searchParams
-  const status = params.get('status')
-  const background = backgroundFilters.find(value => value === params.get('background'))
-  const subjects = [...new Set(params.getAll('subject').filter(Boolean))].slice(0, maxTagFilters)
-  const tags = tagCategories.flatMap(category =>
-    [...new Set(params.getAll('tag.' + category).filter(Boolean))].map(key => ({ category, key })),
-  ).slice(0, maxTagFilters - subjects.length)
+  // Keep each legacy subject in its original cross-category OR group.
+  const tags: TagFilter[] = []
+  let invalidTags = false
+  const legacyStatus = params.get('status')
+  const legacyBackground = params.get('background')
+  for (const category of ['legacy', ...editorialCategories] as const) {
+    const param = category === 'legacy' ? 'subject' : 'tag.' + category
+    const values = [...new Set(params.getAll(param).filter(Boolean))].slice(0, maxTagFilters - tags.length)
+    tags.push(...values.map(key => ({ category, key })))
+  }
+  // Old bookmarks defaulted to unproved, including editorial-only tag searches.
+  const hasComputed = Object.keys(computedKeys).some(category => params.has('tag.' + category))
+  for (const category of ['status', 'background', 'contribution'] as const) {
+    const values = params.getAll('tag.' + category)
+    if (category === 'status') {
+      if (legacyStatus && values.length) invalidTags = true
+      if (values.includes('all') && values.some(value => value !== 'all')) invalidTags = true
+      if (legacyStatus) values.push(legacyStatus)
+      if (!hasComputed && legacyStatus !== 'all' && !proofStatuses.some(status => status === legacyStatus)) values.push('unproved')
+    }
+    if (category === 'background' && legacyBackground) {
+      if (values.length) invalidTags = true
+      values.push(legacyBackground)
+    }
+    for (const key of new Set(values)) {
+      if (computedKeys[category].some(value => value === key)) tags.push({ category, key })
+      else if (params.getAll('tag.' + category).includes(key) && !(category === 'status' && key === 'all')) invalidTags = true
+    }
+  }
   const filters: ProblemFilters = {
-    status: statusFilters.find(filter => filter === status) ?? 'unproved',
-    ...(background && { background }),
     q: (params.get('q') ?? '').trim(),
-    subjects, tags,
+    tags,
     before: canonicalId(params.get('before')),
     after: params.has('before') ? undefined : canonicalId(params.get('after')),
   }
   const detail = url.pathname.split('/').slice(3).join('/')
   const contribute = detail.endsWith(contributionSuffix)
   const identifier = canonicalId(contribute ? detail.slice(0, -contributionSuffix.length) : detail)
-  return { rawIdentifier: detail || undefined, identifier, contribute, filters }
+  return { rawIdentifier: detail || undefined, identifier, contribute, filters, invalidTags }
 }
 
-function appendTagParams(params: URLSearchParams, filters: Pick<ProblemFilters, 'subjects' | 'tags'>) {
-  for (const key of filters.subjects) params.append('subject', key)
-  for (const { category, key } of filters.tags) params.append('tag.' + category, key)
+function appendTagParams(params: URLSearchParams, tags: TagFilter[]) {
+  for (const { category, key } of tags) params.append(category === 'legacy' ? 'subject' : 'tag.' + category, key)
 }
 
 function filterQuery(filters: ProblemFilters, locale?: Locale) {
   const params = new URLSearchParams()
   if (locale) params.set('locale', locale)
-  if (filters.status !== 'unproved') params.set('status', filters.status)
-  if (filters.background) params.set('background', filters.background)
+  if (!filters.tags.some(tag => tag.category === 'status')) params.set('tag.status', 'all')
   if (filters.q) params.set('q', filters.q)
-  appendTagParams(params, filters)
+  appendTagParams(params, filters.tags)
   if (filters.before) params.set('before', filters.before)
   if (filters.after) params.set('after', filters.after)
   const query = params.toString()
@@ -241,10 +252,16 @@ export function catalogHref(locale: Locale, filters: ProblemFilters) {
 
 export function addTagFilter(locale: Locale, filters: ProblemFilters, { category, key: input }: TagFilter) {
   const key = input.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, '')
-  if (!key || filters.tags.some(tag => sameTag(tag, { category, key })) ||
-    filters.tags.length + filters.subjects.length >= maxTagFilters) return
+  if (!key || filters.tags.some(tag => sameTag(tag, { category, key }))) return
+  if (category === 'status' || category === 'background' || category === 'contribution') {
+    if (!computedKeys[category].some(value => value === key)) return
+  } else if (filters.tags.filter(tag => !(tag.category in computedKeys)).length >= maxTagFilters) return
   if (/\p{Cc}/u.test(key) || (new TextEncoder().encode(key).length > maxTagKeyBytes && [...key].length > legacyKeyCharacters)) return
   return catalogHref(locale, { ...filters, before: undefined, after: undefined, tags: [...filters.tags, { category, key }] })
+}
+
+export function removeTagFilter(locale: Locale, filters: ProblemFilters, tag: TagFilter) {
+  return catalogHref(locale, { ...filters, before: undefined, after: undefined, tags: filters.tags.filter(selected => !sameTag(selected, tag)) })
 }
 
 export function catalogCollections(available: ProblemTag[]) {
@@ -309,7 +326,7 @@ export async function browseProblems(locale: Locale, filters: ProblemFilters, si
 export async function readVerifiedExample(
   locale: Locale, status: 'proved' | 'disproved', signal: AbortSignal, request = fetch,
 ) {
-  const query = new URLSearchParams({ locale, status, limit: '1' })
+  const query = new URLSearchParams({ locale, 'tag.status': status, limit: '1' })
   const page = await get<ProblemPage>(endpoint + '?' + query, signal, request)
   const example = page.problems[0]
   if (!example) return null
@@ -339,9 +356,9 @@ export function selectedTag(options: TagOption[], key: string, category?: TagCat
   return matches.length === 1 ? matches[0] : undefined
 }
 
-export async function readTags(locale: Locale, filters: Pick<ProblemFilters, 'subjects' | 'tags'>, signal: AbortSignal, request = fetch) {
+export async function readTags(locale: Locale, filters: Pick<ProblemFilters, 'tags'>, signal: AbortSignal, request = fetch) {
   const query = new URLSearchParams({ locale })
-  appendTagParams(query, filters)
+  appendTagParams(query, filters.tags)
   const { tags } = await get<{ tags: TagOption[] }>(endpoint + '/tags?' + query, signal, request)
   if (!validTags(tags) || tags.some(tag => tag.aliases !== undefined &&
     (!Array.isArray(tag.aliases) || tag.aliases.some(alias => typeof alias !== 'string')))) {
