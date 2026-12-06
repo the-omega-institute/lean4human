@@ -87,13 +87,14 @@
             "description": "The header is missing, duplicated or malformed, the content is invalid, or the pinned Mathesis checker rejected the target file.",
             "content": {"application/json": {"schema": {"oneOf": [
               {"allOf": [{"$ref": "#/components/schemas/Error"}, {"maxProperties": 1}]},
+              {"$ref": "#/components/schemas/IncompleteTargetRegistration"},
               {"$ref": "#/components/schemas/InvalidLeanTarget"}
             ]}}}
           },
           "413": {"description": "The request exceeds 256 KiB.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
           "415": {"description": "Send JSON with Content-Type application/json.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}}
         },
-        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ProblemDraftContent"}}}}
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ProblemPublicationContent"}}}}
       }
     },
     "/api/v1/admin/problems/{id}/publish": {
@@ -114,6 +115,7 @@
             "description": "The request is invalid or the pinned Mathesis checker rejected the target file.",
             "content": {"application/json": {"schema": {"oneOf": [
               {"allOf": [{"$ref": "#/components/schemas/Error"}, {"maxProperties": 1}]},
+              {"$ref": "#/components/schemas/IncompleteTargetRegistration"},
               {"$ref": "#/components/schemas/InvalidLeanTarget"}
             ]}}}
           },
@@ -272,14 +274,33 @@
         "additionalProperties": {"$ref": "#/components/schemas/ProblemTranslation"},
         "description": "Translations keyed by registered site locale, such as en and zh. Each field is optional."
       },
+      "TargetRegistration": {
+        "type": "object",
+        "description": "Drafts may omit fields. Publication requires all fields. The publisher supplies the original authors, precise location, prior attribution and the mathematical value in both languages. Registration freezes these values along with the Lean code.",
+        "properties": {
+          "kind": {"type":"string","enum":["open-question","written-result"]},
+          "authors": {"type":"array","maxItems":128,"items":{"type":"string","maxLength":30000}},
+          "locator": {"type":"string","maxLength":30000},
+          "priorCredit": {"type":"string","maxLength":30000},
+          "value": {"type":"object","properties":{"en":{"type":"string","maxLength":30000},"zh":{"type":"string","maxLength":30000}},"additionalProperties":false}
+        },
+        "additionalProperties": false
+      },
+      "IncompleteTargetRegistration": {
+        "type": "object",
+        "properties": {"error":{"const":"incomplete_target_registration"},"fields":{"type":"array","items":{"type":"string"},"description":"Paths to missing or incomplete publication fields."}},
+        "required": ["error","fields"],
+        "additionalProperties": false
+      },
       "ProblemDraftContent": {
         "type": "object",
         "properties": {
+          "targetRegistration": {"$ref": "#/components/schemas/TargetRegistration"},
           "title": {"type": "string", "maxLength": 320},
           "translations": {"$ref": "#/components/schemas/ProblemTranslations", "description": "A draft save replaces the set of translations. Omission or an empty object clears them."},
           "statementSlug": {"type": ["string", "null"], "maxLength": 63, "pattern": "^(?=[A-Za-z0-9-]*[A-Za-z])[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*$", "description": "Short English phrase describing the proposition. Draft reads suggest a phrase from the English title when available, falling back to a suitable original title. Send null or omit to derive it on publication. The limit reserves room for the longest collision suffix."},
           "statement": {"type": "string", "maxLength": 32768},
-          "source": {"type": "string", "maxLength": 8192, "description": "Free-text provenance or an original work note. Empty is accepted."},
+          "source": {"type": "string", "maxLength": 8192, "description": "Free-text provenance or an original work note. Required at publication."},
           "assumptions": {"type": "string", "maxLength": 32768},
           "leanStatement": {"type": "string", "maxLength": 65536, "description": "Complete UTF-8 Target.lean text preserved verbatim in file mode, or a closed Lean Prop expression in proposition mode."},
           "leanInputKind": {"type": "string", "enum": ["file", "proposition"], "default": "file"},
@@ -288,7 +309,24 @@
           "references": {"type": "array", "maxItems": 32, "items": {"$ref": "#/components/schemas/ProblemReferenceInput"}}
         },
         "additionalProperties": false,
-        "description": "Omitted strings and arrays default to empty in draft writes. Text limits also apply to UTF-8 bytes. Publication requires a title, original statement, Lean statement and an explicit or title-derived statementSlug. The server uses the draft ObjectId timestamp in UTC and extends its hex suffix if the same timestamp and suffix are already assigned."
+        "description": "Omitted strings and arrays default to empty in draft writes. Text limits also apply to UTF-8 bytes. Publication requires source and assumptions, a title and statement in English and Chinese, a Lean statement, all targetRegistration fields and an explicit or title-derived statementSlug. English uses translations.en when present and falls back to title and statement. Chinese uses translations.zh. The server uses the draft ObjectId timestamp in UTC and extends its hex suffix if the same timestamp and suffix are already assigned."
+      },
+      "ProblemPublicationContent": {
+        "allOf": [
+          {"$ref": "#/components/schemas/ProblemDraftContent"},
+          {
+            "type": "object",
+            "required": ["title", "statement", "source", "assumptions", "leanStatement", "translations", "targetRegistration"],
+            "properties": {
+              "translations": {"type":"object","required":["zh"],"properties":{"zh":{"type":"object","required":["title","statement"]}}},
+              "targetRegistration": {
+                "type": "object",
+                "required": ["kind","authors","locator","priorCredit","value"],
+                "properties": {"authors":{"minItems":1},"value":{"type":"object","required":["en","zh"]}}
+              }
+            }
+          }
+        ]
       },
       "ProblemDraftEdit": {
         "type": "object",

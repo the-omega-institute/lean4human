@@ -157,7 +157,7 @@
 - 旧客户端通过 `subjects` 新增词表外的主题时，须提供中英文名。用明确提供的英文名生成稳定键，重名或无法生成时可改用 `tags` 指定键。已有题目的标签及旧链接仍可继续使用。
 - 管理员可按站点登记的语言保存题名、陈述、假设、来源、引文和原文定位的译文，并按所选语言预览已保存草稿。
 - 已编号命题可按当前版本修正显示题名、译文、标签和文献。冻结输入、仓库、目标和证明记录继续关联原题号。
-- 首次发布冻结已保存版本后启动建仓。建仓按原 BSON ObjectId 读取发布记录，使用正式题号原样建仓，并保留 `frozen` 供初始化使用。
+- 草稿可保存未填完的资料。首次发布要求填写出处、假设、目标类型、作者、原文位置、既有成果归功、中英文题名、陈述和用途，以及 Lean 输入。发布时冻结这些资料，使用正式题号建仓。站点写入原稿和固定的 Lean 文件后，自动用真实原稿提交及其摘要登记目标。恢复须核对原始字节，已发布命题代码不可经站点更改。[发布登记路线图](https://github.com/the-omega-institute/lean4human/issues/205)
 - 发布 API 返回建仓步骤、已验证的仓库及固定提交的冻结输入链接和失败信息。仓库验证后处于 `awaiting_target`，读回已准入且与候选 Lean 文件匹配的目标及原始演绎证据后才设置 `stage: ready` 并进入公开题库。[发布 #5](https://github.com/the-omega-institute/lean4human/issues/5) · [建仓 #6](https://github.com/the-omega-institute/lean4human/issues/6) · [学科 #14](https://github.com/the-omega-institute/lean4human/issues/14) · [文献 #15](https://github.com/the-omega-institute/lean4human/issues/15)
 - 仓库签名的固定 `paper-publish` 工作流在默认分支完成后，门户按已登记的仓库和安装读回已初始化的目标。门户先持久保存签名完成事件并确认收件，随后独立核验证据，不受回调截止时间限制。服务重启后继续未完成的核验，证据通过后才登记就绪。管理员仍可主动恢复。
 

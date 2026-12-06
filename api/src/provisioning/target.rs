@@ -12,6 +12,8 @@ use serde_json::{json, value::RawValue, Value};
 use std::{borrow::Cow, collections::HashSet};
 use url::Url;
 
+const TARGET_ID: &str = "proposition";
+const TARGET_LEAN: &str = "lean/targets/proposition/Target.lean";
 const REGISTRY: &str = "lean/targets.json";
 const PUBLICATION: &str = "lean/preparation/portal-publication";
 const PUBLICATION_README: &str = "lean/preparation/portal-publication/README.md";
@@ -87,6 +89,7 @@ pub(super) async fn read_after_publisher(
     repository: &Repository,
     verified: &VerifiedRepository,
     publisher: &PublisherRun<'_>,
+    frozen: &Frozen,
     lean: &str,
 ) -> Result<Option<Target>, Failure> {
     let Some(publication_commit) = verified.publication_commit_sha.as_deref() else {
@@ -144,6 +147,21 @@ pub(super) async fn read_after_publisher(
         &answers,
     )
     .await?;
+    if frozen.target_registration.is_some() {
+        if ready_target(&workspace.registry)?.is_none() {
+            return Ok(None);
+        }
+        let expected = registered_entry(
+            reader,
+            repository,
+            verified,
+            publication_commit,
+            frozen,
+            lean,
+        )
+        .await?;
+        validate_registration(&workspace.registry, &expected)?;
+    }
     // The shared readback verifies both pinned workflows at this revision and the owner admission.
     read_ready(reader, repository, verified, workspace, lean).await
 }
@@ -185,13 +203,16 @@ pub(crate) fn lean_file(frozen: &Frozen) -> Cow<'_, str> {
 }
 
 fn publication_readme(frozen: &Frozen) -> String {
-    let mut readme = String::from(
-        "# Lean4Human publication\n\n**Status: preparing**\n\n\
-         The portal froze the input below with [Target.lean](Target.lean). \
+    let mut readme = String::from("# Lean4Human publication\n\n**Status: preparing**\n\n");
+    readme.push_str(if frozen.target_registration.is_some() {
+        "The portal freezes the statement below and registers the exact [Lean target](../../targets/proposition/Target.lean). \
+         The [Mathesis worksheet](../../PROPOSITION.md) describes source review and admission.\n"
+    } else {
+        "The portal froze the input below with [Target.lean](Target.lean). \
          Use these files to prepare the target and review it against the original source. \
          Admission requires the source details, proposal, independent audit, owner merge \
-         and pinned elaboration described in the [Mathesis worksheet](../../PROPOSITION.md).\n",
-    );
+         and pinned elaboration described in the [Mathesis worksheet](../../PROPOSITION.md).\n"
+    });
     for (label, value) in std::iter::once(("Title", &frozen.title)).chain(source_sections(frozen)) {
         readme.push_str(&format!("\n## {label}\n\n"));
         if value.trim().is_empty() {
@@ -215,7 +236,7 @@ fn source_sections(frozen: &Frozen) -> [(&'static str, &String); 3] {
     ]
 }
 
-fn publication_manuscript(frozen: &Frozen) -> String {
+fn publication_manuscript(frozen: &Frozen, template_guide: &[u8]) -> Vec<u8> {
     let mut manuscript = format!("# {}\n", frozen.title);
     for (label, value) in source_sections(frozen) {
         let text = if value.trim().is_empty() {
@@ -228,7 +249,10 @@ fn publication_manuscript(frozen: &Frozen) -> String {
     manuscript.push_str(
         "\n[Portal preparation and Lean input](lean/preparation/portal-publication/README.md)\n",
     );
-    manuscript
+    let mut bytes = manuscript.into_bytes();
+    bytes.push(b'\n');
+    bytes.extend_from_slice(template_guide);
+    bytes
 }
 
 pub(super) struct Workspace {
@@ -254,7 +278,40 @@ pub(super) async fn initialize(
         (PUBLICATION_README, readme.as_bytes()),
         (PUBLICATION_LEAN, lean.as_bytes()),
     ];
-    let saved_publication = verified.publication_commit_sha.as_deref();
+    let recovered_source;
+    let saved_publication = match verified.publication_commit_sha.as_deref() {
+        None if frozen.target_registration.is_some() && parent.sha != *initial => {
+            // A lost CAS response can be followed by unrelated commits on main.
+            let history = provider_json(reader.target_read(repository, "commits").query(&[
+                ("sha", parent.sha.as_str()),
+                ("path", TARGET_LEAN),
+                ("per_page", "1"),
+            ]))
+            .await?;
+            let commit = history
+                .as_array()
+                .and_then(|rows| rows.first())
+                .ok_or(WORKSPACE)?;
+            require(
+                commit["parents"]
+                    .as_array()
+                    .is_some_and(|p| p.len() == 1 && p[0]["sha"] == *initial),
+                WORKSPACE,
+            )?;
+            recovered_source = commit_sha(&commit["sha"])?.to_owned();
+            let (source, template, target) = tokio::try_join!(
+                file(reader, repository, MANUSCRIPT, &recovered_source),
+                file(reader, repository, MANUSCRIPT, initial),
+                file(reader, repository, TARGET_LEAN, &recovered_source),
+            )?;
+            require(
+                source == publication_manuscript(frozen, &template) && target == lean.as_bytes(),
+                WORKSPACE,
+            )?;
+            Some(recovered_source.as_str())
+        }
+        saved => saved,
+    };
     let mut additions = Vec::new();
     let registry = if parent.sha == *initial && saved_publication.is_none() {
         require(
@@ -312,14 +369,15 @@ pub(super) async fn initialize(
     };
     // Preserve the template guide following the frozen proposition in the repository front.
     let original_guide = file(reader, repository, MANUSCRIPT, initial).await?;
-    let mut guide = publication_manuscript(frozen).into_bytes();
-    guide.extend_from_slice(b"\n");
-    guide.extend_from_slice(&original_guide);
-    let inputs = [
+    let guide = publication_manuscript(frozen, &original_guide);
+    let mut inputs = vec![
         preparation[0],
         preparation[1],
         (MANUSCRIPT, guide.as_slice()),
     ];
+    if frozen.target_registration.is_some() {
+        inputs.push((TARGET_LEAN, lean.as_bytes()));
+    }
     additions.extend(
         publication_additions(
             reader,
@@ -338,7 +396,12 @@ pub(super) async fn initialize(
             registry,
         });
     }
-    session
+    // Once these bytes have been published, recovery only verifies them.
+    require(
+        frozen.target_registration.is_none() || parent.sha == *initial,
+        WORKSPACE,
+    )?;
+    let created = session
         .commit_target_preparation(repository, &parent.sha, additions)
         .await?;
     let commit = reader.initial_commit(repository).await?;
@@ -348,7 +411,7 @@ pub(super) async fn initialize(
         FailureCode::TargetInitializationUnconfirmed,
     )?;
     require(
-        ancestor(reader, repository, &parent.sha, head).await?,
+        ancestor(reader, repository, &created, head).await?,
         WORKSPACE,
     )?;
     let registry = rebound_registry(reader, repository, initial, head, &rebound, &answers).await?;
@@ -366,10 +429,117 @@ pub(super) async fn initialize(
         WORKSPACE,
     )?;
     Ok(Workspace {
-        publication_commit: saved_publication.unwrap_or(head).to_owned(),
+        publication_commit: saved_publication.unwrap_or(&created).to_owned(),
         head: commit.sha,
         registry,
     })
+}
+
+// A native registry row names an existing source commit. Persist the source commit
+// before this CAS so recovery can never substitute the registration commit for it.
+pub(super) async fn register(
+    session: &Session<'_>,
+    repository: &Repository,
+    verified: &VerifiedRepository,
+    mut workspace: Workspace,
+    frozen: &Frozen,
+    lean: &str,
+) -> Result<Workspace, Failure> {
+    if frozen.target_registration.is_none() {
+        return Ok(workspace);
+    }
+    let expected = registered_entry(
+        &session.reader,
+        repository,
+        verified,
+        &workspace.publication_commit,
+        frozen,
+        lean,
+    )
+    .await?;
+    let rows = workspace.registry["targets"].as_object().ok_or(WORKSPACE)?;
+    if !rows.is_empty() {
+        validate_registration(&workspace.registry, &expected)?;
+        return Ok(workspace);
+    }
+    require(workspace.registry.get("primary").is_none(), WORKSPACE)?;
+    workspace.registry["targets"][TARGET_ID] = expected;
+    let mut bytes = serde_json::to_vec_pretty(&workspace.registry).map_err(|_| WORKSPACE)?;
+    bytes.push(b'\n');
+    session
+        .commit_target_preparation(
+            repository,
+            &workspace.head,
+            vec![addition(REGISTRY, &bytes)],
+        )
+        .await?;
+    let commit = session.reader.initial_commit(repository).await?;
+    let (descended, registry, target) = tokio::try_join!(
+        ancestor(&session.reader, repository, &workspace.head, &commit.sha),
+        file(&session.reader, repository, REGISTRY, &commit.sha),
+        file(&session.reader, repository, TARGET_LEAN, &commit.sha),
+    )?;
+    require(
+        commit.sha != workspace.head && descended,
+        FailureCode::TargetInitializationUnconfirmed,
+    )?;
+    require(
+        serde_json::from_slice::<Value>(&registry).map_err(|_| WORKSPACE)? == workspace.registry,
+        WORKSPACE,
+    )?;
+    require(
+        target == lean.as_bytes(),
+        FailureCode::TargetPropositionMismatch,
+    )?;
+    workspace.head = commit.sha;
+    Ok(workspace)
+}
+
+async fn registered_entry(
+    reader: &ReadSession<'_>,
+    repository: &Repository,
+    verified: &VerifiedRepository,
+    source_commit: &str,
+    frozen: &Frozen,
+    lean: &str,
+) -> Result<Value, Failure> {
+    let registration = frozen.target_registration.as_ref().ok_or(WORKSPACE)?;
+    let (source, template, target) = tokio::try_join!(
+        file(reader, repository, MANUSCRIPT, source_commit),
+        file(reader, repository, MANUSCRIPT, &verified.initial_commit_sha),
+        file(reader, repository, TARGET_LEAN, source_commit)
+    )?;
+    require(
+        source == publication_manuscript(frozen, &template),
+        WORKSPACE,
+    )?;
+    require(
+        target == lean.as_bytes(),
+        FailureCode::TargetPropositionMismatch,
+    )?;
+    let fields = &registration.registration;
+    Ok(json!({
+        "kind": fields.kind, "state": "preparing", "target_digest": sha256(lean.as_bytes()),
+        "source": {"revision":source_commit, "path":MANUSCRIPT, "sha256":sha256(&source),
+                   "authors":fields.authors, "locator":fields.locator, "prior_credit":fields.prior_credit},
+        "reading":registration.reading,
+    }))
+}
+
+fn validate_registration(registry: &Value, expected: &Value) -> Result<(), Failure> {
+    let rows = registry["targets"].as_object().ok_or(WORKSPACE)?;
+    let entry = rows.get(TARGET_ID).ok_or(WORKSPACE)?;
+    require(
+        rows.len() == 1
+            && ["kind", "source", "target_digest", "reading"]
+                .into_iter()
+                .all(|key| entry[key] == expected[key]),
+        WORKSPACE,
+    )?;
+    require(
+        matches!(entry["state"].as_str(), Some("ready" | "preparing")),
+        WORKSPACE,
+    )
 }
 
 async fn workspace_base(
@@ -544,7 +714,10 @@ async fn publication_additions(
     }
     if tree.regular_file(FILEMAP)? {
         let current = file(session, repository, FILEMAP, &head.sha).await?;
-        if let Some(updated) = register_publication(&current)? {
+        if let Some(updated) = register_publication(
+            &current,
+            inputs.iter().any(|(path, _)| *path == TARGET_LEAN),
+        )? {
             additions.push(addition(FILEMAP, updated.as_bytes()));
         }
     } else if tree.sha != verified.initial_tree_sha {
@@ -575,7 +748,10 @@ fn publication_row(path: &str) -> String {
     )
 }
 
-fn register_publication(contents: &[u8]) -> Result<Option<String>, Failure> {
+fn register_publication(
+    contents: &[u8],
+    canonical_target: bool,
+) -> Result<Option<String>, Failure> {
     let text = std::str::from_utf8(contents).map_err(|_| WORKSPACE)?;
     let filemap: FileMap<'_> = serde_json::from_str(text).map_err(|_| WORKSPACE)?;
     require(
@@ -588,7 +764,10 @@ fn register_publication(contents: &[u8]) -> Result<Option<String>, Failure> {
     let mut paths = Vec::new();
     let mut edits = Vec::new();
     let start = |raw: &str| raw.as_ptr() as usize - text.as_ptr() as usize;
-    let generated = [PUBLICATION_README, PUBLICATION_LEAN];
+    let mut generated = vec![PUBLICATION_README, PUBLICATION_LEAN];
+    if canonical_target {
+        generated.push(TARGET_LEAN);
+    }
     for row in &rows {
         let FileMapPath { path } = serde_json::from_str(row.get()).map_err(|_| WORKSPACE)?;
         require(!path.is_empty(), WORKSPACE)?;
@@ -880,12 +1059,12 @@ async fn read_owner_admission(
     let audit_path = format!("lean/preparation/{id}/audit.json");
     let files = public_json(session, repo, &format!("{pr_path}/files?per_page=100")).await?;
     let files = files.as_array().ok_or(ADMISSION)?;
-    for path in [
-        REGISTRY,
-        &proposal_path,
-        &audit_path,
-        &format!("lean/targets/{id}/Target.lean"),
-    ] {
+    let target_path = format!("lean/targets/{id}/Target.lean");
+    require(
+        file(session, repo, &target_path, pr_head).await? == lean,
+        ADMISSION,
+    )?;
+    for path in [REGISTRY, &proposal_path, &audit_path] {
         require(
             files.iter().any(|row| {
                 row["filename"] == path
@@ -1354,7 +1533,7 @@ mod tests {
   "custom": {"value": 1.00}
 }
 "#;
-        let updated = register_publication(original).unwrap().unwrap();
+        let updated = register_publication(original, false).unwrap().unwrap();
         let parsed: Value = serde_json::from_str(&updated).unwrap();
         let paths: Vec<_> = parsed["files"]
             .as_array()
@@ -1374,7 +1553,9 @@ mod tests {
         );
         assert!(updated.contains(r#""unknown": [1, 2]"#));
         assert!(updated.contains(r#""custom": {"value": 1.00}"#));
-        assert!(register_publication(updated.as_bytes()).unwrap().is_none());
+        assert!(register_publication(updated.as_bytes(), false)
+            .unwrap()
+            .is_none());
     }
 
     #[test]
@@ -1385,7 +1566,7 @@ mod tests {
             "{}".to_owned(),
         ] {
             let map = format!(r#"{{"schema_version":2,"status":"active","files":{files}}}"#);
-            assert!(register_publication(map.as_bytes()).is_err());
+            assert!(register_publication(map.as_bytes(), false).is_err());
         }
     }
 }

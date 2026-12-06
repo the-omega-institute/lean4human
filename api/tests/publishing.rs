@@ -11,6 +11,12 @@ fn fixture(title: &str) -> Value {
         "statement": "$d(t_1+t_2)=d(t_1)+d(t_2)$ at fixed velocity.",
         "source": "Original formulation.\n",
         "assumptions": "Fixed velocity.",
+        "translations": {"zh":{"title":"匀速位移","statement":"匀速运动的位移对时间可加。"}},
+        "targetRegistration": {
+            "kind":"written-result","authors":["Example author"],"locator":"Original statement",
+            "priorCredit":"The example applies distributivity of multiplication over addition.",
+            "value":{"en":"It gives the displacement over two successive intervals.","zh":"它给出两个连续时间段的总位移。"}
+        },
         "leanStatement": "import Mathlib\n\ndef wishpool_target_prop : Prop :=\n  ∀ v t₁ t₂ : Int, v * (t₁ + t₂) = v * t₁ + v * t₂\n",
         "subjects": [" Physics ", "数学", "Physics"],
         "references": [
@@ -471,7 +477,35 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
     )
     .await;
     let incomplete_path = format!("{PROBLEMS}/{}/publish", incomplete["id"].as_str().unwrap());
-    publish_revision(&app, &headers, &incomplete_path, 1, 400).await;
+    let rejection = publish_revision(&app, &headers, &incomplete_path, 1, 400).await;
+    assert_eq!(rejection["error"], "incomplete_target_registration");
+    for field in [
+        "statement",
+        "leanStatement",
+        "source",
+        "assumptions",
+        "targetRegistration.authors",
+        "translations.zh.statement",
+    ] {
+        assert!(
+            rejection["fields"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(field)),
+            "{field}"
+        );
+    }
+    let still_draft = expect(
+        &app,
+        M::GET,
+        incomplete_path.strip_suffix("/publish").unwrap(),
+        &headers,
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(still_draft["stage"], "draft");
+    assert!(still_draft["problemId"].is_null());
 
     for slug in ["Ends--WithDash".to_owned(), "x".repeat(64)] {
         let mut content = fixture("Invalid phrase");
@@ -675,7 +709,7 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
     assert_eq!(reset["content"]["statementSlug"], "ResetPhrase");
     assert_eq!(
         reset["content"]["translations"],
-        json!({"en":{"subjects":[{"key":"数学","label":"Mathematics"}]}, "zh":{"subjects":[{"key":"Physics","label":"物理学"},{"key":"数学","label":"数学"}]}})
+        json!({"en":{"subjects":[{"key":"数学","label":"Mathematics"}]}, "zh":{"title":"匀速位移","statement":"匀速运动的位移对时间可加。","subjects":[{"key":"Physics","label":"物理学"},{"key":"数学","label":"数学"}]}})
     );
     assert_eq!(
         reset["preview"]["subjects"],
@@ -707,7 +741,10 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
             draft.insert("statementSlug", slug);
         }
         if let Some(title) = english_title {
-            draft.insert("translations", doc! {"en": {"title": title}});
+            draft
+                .get_document_mut("translations")
+                .unwrap()
+                .insert("en", doc! {"title": title});
         }
         collection.insert_one(draft).await.unwrap();
     }
@@ -1322,6 +1359,11 @@ async fn admin_publication(interrupt_creation: bool) {
     );
     let mut content = fixture("Adding zero");
     content["statement"] = json!(STATEMENT);
+    content["translations"]["zh"] =
+        json!({"title":"自然数加零","statement":"任意自然数加零后数值不变。"});
+    content["targetRegistration"]["priorCredit"] =
+        json!("The source uses the standard right identity for addition.");
+    content["targetRegistration"]["value"] = json!({"en":"Computes the sum with a zero second summand.","zh":"给出第二个加数为零时的和。"});
     content["source"] = json!("Original formulation.\n");
     content["assumptions"] = json!("n is a natural number.");
     content["statementSlug"] = json!("AddingZeroPreservesN");
@@ -1472,6 +1514,7 @@ async fn admin_publication(interrupt_creation: bool) {
     );
     {
         let github = github_state.lock().await;
+        github.target.assert_registered(lean_file);
         let (readme, target) = github.target.publication();
         assert_eq!(target, lean_file.as_bytes());
         assert!(readme.contains("**Status: preparing**"));
@@ -1742,8 +1785,8 @@ async fn admin_publication(interrupt_creation: bool) {
     );
     let provider = github_state.lock().await;
     assert_eq!(provider.generate_calls, 1);
-    assert_eq!(provider.target.mutations, 1);
-    assert_eq!(provider.target.tokens, 1);
+    assert_eq!(provider.target.mutations, 2);
+    assert_eq!(provider.target.tokens, 2);
     drop(provider);
 
     const SECOND_REPOSITORY: u64 = i64::MAX as u64 + 1;
@@ -1768,6 +1811,9 @@ async fn admin_publication(interrupt_creation: bool) {
         "statementSlug": second_slug,
         "statement": second_statement,
         "source": "Lecture notes, page 7.",
+        "assumptions": "Use the definitions on page 7.",
+        "translations": {"zh":{"title":if interrupt_creation {"排序与长度"} else {"两段路程与位移"}, "statement":if interrupt_creation {"排序保持列表长度。"} else {"两段路程之和等于总位移的大小。"}}},
+        "targetRegistration": {"kind":"open-question","authors":["Test lecturer"],"locator":"Page 7","priorCredit":"Lecture notes exercise.","value":{"en":"Checks the exercise on page 7.","zh":"核对第七页的练习。"}},
         "leanInputKind": "file",
         "leanStatement": original_lean,
         "subjects": ["Mathematics"],
@@ -1854,6 +1900,7 @@ async fn admin_publication(interrupt_creation: bool) {
     {
         let mut provider = github_state.lock().await;
         assert_eq!(provider.target.publication().1, second_lean.as_bytes());
+        provider.target.assert_registered(&second_lean);
         provider.target.admit(&second_lean, second_statement);
         provider.target.publish_elaboration();
     }
