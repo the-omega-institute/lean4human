@@ -1,0 +1,315 @@
+//! Decisions for public catalog queries, contributor history and voting.
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
+
+pub struct FilterState {
+    pub valid_key: bool,
+    pub legacy_alias_seen: bool,
+    pub legacy_parameter: bool,
+    pub has_keys: bool,
+    pub duplicate: bool,
+    pub selects_all: bool,
+    pub already_all: bool,
+}
+
+pub enum FilterAction {
+    Append,
+    Keep,
+    Reject,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(action =>
+    ensures
+        (action matches FilterAction::Keep) <==> s.valid_key && !s.legacy_alias_seen
+            && !(s.legacy_parameter && s.has_keys) && s.duplicate,
+        (action matches FilterAction::Append) <==> s.valid_key && !s.legacy_alias_seen
+            && !(s.legacy_parameter && s.has_keys) && !s.duplicate
+            && !(s.has_keys && (s.selects_all || s.already_all)),
+        (action matches FilterAction::Reject) <==> !s.valid_key || s.legacy_alias_seen
+            || (s.legacy_parameter && s.has_keys) || (!s.duplicate && s.has_keys && (s.selects_all || s.already_all)),
+))]
+pub fn system_filter(s: FilterState) -> FilterAction {
+    if !s.valid_key || s.legacy_alias_seen || s.legacy_parameter && s.has_keys {
+        FilterAction::Reject
+    } else if s.duplicate {
+        FilterAction::Keep
+    } else if s.has_keys && (s.selects_all || s.already_all) {
+        FilterAction::Reject
+    } else {
+        FilterAction::Append
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(accepted =>
+    ensures accepted <==> room && bytes > 0 && !control && (bytes <= byte_limit || chars <= legacy_limit),
+))]
+pub fn editorial_key(
+    room: bool,
+    bytes: usize,
+    chars: usize,
+    control: bool,
+    byte_limit: usize,
+    legacy_limit: usize,
+) -> bool {
+    room && bytes != 0 && (bytes <= byte_limit || chars <= legacy_limit) && !control
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(applies =>
+    ensures applies <==> !typed_system && !explicit_status,
+))]
+pub fn default_unproved(typed_system: bool, explicit_status: bool) -> bool {
+    !typed_system && !explicit_status
+}
+
+pub enum LimitAt {
+    Catalog,
+    Status,
+    Contribution,
+}
+
+pub struct EvidenceFilters {
+    pub limit_at: LimitAt,
+    pub read_contribution: bool,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(plan =>
+    ensures
+        (plan.limit_at matches LimitAt::Catalog) <==> !status && !contribution,
+        (plan.limit_at matches LimitAt::Status) <==> status && !contribution,
+        (plan.limit_at matches LimitAt::Contribution) <==> contribution,
+        plan.read_contribution <==> contribution || !only_unproved,
+))]
+pub fn evidence_filters(status: bool, only_unproved: bool, contribution: bool) -> EvidenceFilters {
+    EvidenceFilters {
+        limit_at: if contribution {
+            LimitAt::Contribution
+        } else if status {
+            LimitAt::Status
+        } else {
+            LimitAt::Catalog
+        },
+        read_contribution: !only_unproved || contribution,
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(more =>
+    ensures
+        rows@ == old(rows)@.take(if old(rows)@.len() > limit { limit as int } else { old(rows)@.len() as int }),
+        more <==> old(rows)@.len() > limit,
+))]
+pub fn retain_window<T>(rows: &mut Vec<T>, limit: usize) -> bool {
+    let more = rows.len() > limit;
+    rows.truncate(limit);
+    more
+}
+
+pub enum Direction {
+    Initial,
+    Older,
+    Newer,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(direction =>
+    ensures
+        direction.is_none() <==> after && before,
+        (direction matches Some(Direction::Initial)) <==> !after && !before,
+        (direction matches Some(Direction::Older)) <==> !after && before,
+        (direction matches Some(Direction::Newer)) <==> after && !before,
+))]
+pub fn direction(after: bool, before: bool) -> Option<Direction> {
+    match (after, before) {
+        (false, false) => Some(Direction::Initial),
+        (false, true) => Some(Direction::Older),
+        (true, false) => Some(Direction::Newer),
+        (true, true) => None,
+    }
+}
+
+pub struct Cursors {
+    pub older: bool,
+    pub newer: bool,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(c =>
+    ensures
+        c.older <==> nonempty && (more || (dir matches Direction::Newer)),
+        c.newer <==> nonempty && ((dir matches Direction::Older) || ((dir matches Direction::Newer) && more)),
+))]
+pub fn page_cursors(dir: &Direction, nonempty: bool, more: bool) -> Cursors {
+    Cursors {
+        older: nonempty && (more || matches!(dir, Direction::Newer)),
+        newer: nonempty
+            && match dir {
+                Direction::Initial => false,
+                Direction::Older => true,
+                Direction::Newer => more,
+            },
+    }
+}
+
+pub enum VoterView {
+    Account,
+    Anonymous,
+    AuthenticationError,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(view =>
+    ensures (view matches VoterView::Account) <==> valid_session,
+        (view matches VoterView::Anonymous) <==> !valid_session && !expected_subject,
+        (view matches VoterView::AuthenticationError) <==> !valid_session && expected_subject,
+))]
+pub fn voter_view(expected_subject: bool, valid_session: bool) -> VoterView {
+    if valid_session {
+        VoterView::Account
+    } else if expected_subject {
+        VoterView::AuthenticationError
+    } else {
+        VoterView::Anonymous
+    }
+}
+
+pub enum Vote {
+    Cast,
+    Missing,
+    Resolved,
+}
+#[cfg_attr(verus_keep_ghost, verus_spec(outcome =>
+    ensures (outcome matches Vote::Missing) <==> ready.is_none(),
+        (outcome matches Vote::Cast) <==> ready == Some(false),
+        (outcome matches Vote::Resolved) <==> ready == Some(true),
+))]
+pub fn vote(ready: Option<bool>) -> Vote {
+    match ready {
+        None => Vote::Missing,
+        Some(true) => Vote::Resolved,
+        Some(false) => Vote::Cast,
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok =>
+    ensures ok <==> canonical_digits && !starts_with_zero && fits_u64,
+))]
+pub fn cursor_id(canonical_digits: bool, starts_with_zero: bool, fits_u64: bool) -> bool {
+    !starts_with_zero && canonical_digits && fits_u64
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok =>
+    ensures ok <==> target_github && !query && !fragment,
+))]
+pub fn github_origin(target_github: bool, query: bool, fragment: bool) -> bool {
+    target_github && !query && !fragment
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(allowed =>
+    ensures allowed <==> http_family && host && !user && !password,
+))]
+pub fn external_url(http_family: bool, host: bool, user: bool, password: bool) -> bool {
+    http_family && host && !user && !password
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(allowed =>
+    ensures allowed <==> has_value && !dot && !control,
+))]
+pub fn path_segment(has_value: bool, dot: bool, control: bool) -> bool {
+    has_value && !dot && !control
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(allowed =>
+    ensures allowed <==> starts_lower && words_valid && bytes <= limit,
+))]
+pub fn english_key(bytes: usize, limit: usize, starts_lower: bool, words_valid: bool) -> bool {
+    bytes <= limit && starts_lower && words_valid
+}
+
+pub enum BindingObservation {
+    BeforeRead,
+    AfterRead { same_account: bool },
+}
+pub enum ContributionAccess {
+    Empty,
+    Query,
+    Publish,
+    Changed,
+}
+#[cfg_attr(verus_keep_ghost, verus_spec(outcome =>
+    ensures
+        (outcome matches ContributionAccess::Empty) <==> !initial_binding,
+        (outcome matches ContributionAccess::Query) <==> initial_binding && (observation matches BindingObservation::BeforeRead),
+        (outcome matches ContributionAccess::Publish) <==> initial_binding && (observation matches BindingObservation::AfterRead { same_account: true }),
+        (outcome matches ContributionAccess::Changed) <==> initial_binding && (observation matches BindingObservation::AfterRead { same_account: false }),
+))]
+pub fn contribution_access(
+    initial_binding: bool,
+    observation: BindingObservation,
+) -> ContributionAccess {
+    if !initial_binding {
+        return ContributionAccess::Empty;
+    }
+    match observation {
+        BindingObservation::BeforeRead => ContributionAccess::Query,
+        BindingObservation::AfterRead { same_account: true } => ContributionAccess::Publish,
+        BindingObservation::AfterRead {
+            same_account: false,
+        } => ContributionAccess::Changed,
+    }
+}
+
+pub enum SystemCategory {
+    Status,
+    Background,
+    Contribution,
+    Editorial,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(include =>
+    ensures include <==> match category {
+        SystemCategory::Status => matches_status,
+        SystemCategory::Background => matches_role || (no_roles && unknown),
+        SystemCategory::Contribution => verified_kind,
+        SystemCategory::Editorial => false,
+    },
+))]
+pub fn show_system_tag(
+    category: SystemCategory,
+    matches_status: bool,
+    matches_role: bool,
+    no_roles: bool,
+    unknown: bool,
+    verified_kind: bool,
+) -> bool {
+    match category {
+        SystemCategory::Status => matches_status,
+        SystemCategory::Background if no_roles && unknown => true,
+        SystemCategory::Background => matches_role,
+        SystemCategory::Contribution => verified_kind,
+        SystemCategory::Editorial => false,
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(limit =>
+    ensures limit <= 100,
+        system <= 100 ==> limit as int + system as int == 100,
+        system > 100 ==> limit == 0,
+))]
+pub fn editorial_options_limit(system: usize) -> usize {
+    100_usize.saturating_sub(system)
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    fn catalog_witnesses() {
+        let old = evidence_filters(false, false, false);
+        let annotated = evidence_filters(true, true, true);
+        assert(old.limit_at matches LimitAt::Catalog);
+        assert(annotated.limit_at matches LimitAt::Contribution);
+        assert(annotated.read_contribution);
+        let yes = vote(Some(false));
+        let settled = vote(Some(true));
+        assert(yes matches Vote::Cast);
+        assert(settled matches Vote::Resolved);
+        let ready = contribution_access(true, BindingObservation::AfterRead { same_account: true });
+        let changed = contribution_access(true, BindingObservation::AfterRead { same_account: false });
+        assert(ready matches ContributionAccess::Publish);
+        assert(changed matches ContributionAccess::Changed);
+    }
+}

@@ -1,4 +1,5 @@
 use super::*;
+use crate::catalog_policy as policy;
 use crate::{
     auth::{verified_browser_session, VerifiedBrowserSession},
     problems::{
@@ -99,10 +100,14 @@ async fn hot(
     Query(query): Query<LocaleQuery>,
 ) -> Result<Json<HotProblems>> {
     let session = verified_browser_session(&app, &headers);
-    let voter = if headers.contains_key("x-chrono-expected-subject") {
-        Some(voter_key(&session?.1))
-    } else {
-        session.ok().map(|(_, session)| voter_key(&session))
+    let voter = match policy::voter_view(
+        headers.contains_key("x-chrono-expected-subject"),
+        session.is_ok(),
+    ) {
+        policy::VoterView::Account | policy::VoterView::AuthenticationError => {
+            Some(voter_key(&session?.1))
+        }
+        policy::VoterView::Anonymous => None,
     };
     let locale = query.resolve()?;
     app.problem_votes.collection(&app.store.db).await?;
@@ -178,10 +183,11 @@ async fn cast(
         .max_time(crate::problems::MAX_TIME)
         .await?
         .try_next()
-        .await?
-        .ok_or(MISSING)?;
-    if problem.contains_key("verdict") {
-        return Err(RESOLVED);
+        .await?;
+    match policy::vote(problem.as_ref().map(|ready| ready.contains_key("verdict"))) {
+        policy::Vote::Missing => return Err(MISSING),
+        policy::Vote::Resolved => return Err(RESOLVED),
+        policy::Vote::Cast => {}
     }
     let votes = app.problem_votes.collection(&app.store.db).await?;
     votes

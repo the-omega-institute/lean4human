@@ -1,5 +1,6 @@
 mod auth;
 mod catalog;
+mod catalog_policy;
 mod contributions;
 mod discussions;
 mod github;
