@@ -9,6 +9,7 @@ mod problem_ids;
 mod problems;
 mod proofs;
 mod provisioning;
+mod publication_policy;
 mod publishing;
 mod replay;
 mod store;

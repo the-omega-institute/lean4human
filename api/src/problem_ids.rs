@@ -2,7 +2,6 @@ use mongodb::bson::{doc, oid::ObjectId, Document};
 use time::{Date, Month, OffsetDateTime, Time};
 
 pub(crate) const MAX_ID_BYTES: usize = 100;
-const MIN_HEX_BYTES: usize = 4;
 const MAX_HEX_BYTES: usize = 16;
 const MAX_SLUG_BYTES: usize = MAX_ID_BYTES - "L4H-YYYYMMDD-HHMMSS--".len() - MAX_HEX_BYTES;
 
@@ -71,8 +70,7 @@ pub(crate) fn valid(value: &str) -> bool {
     };
     valid_date(date)
         && valid_time(clock)
-        && (MIN_HEX_BYTES..=MAX_HEX_BYTES).contains(&hex.len())
-        && hex.len().is_multiple_of(2)
+        && crate::publication_policy::valid_suffix_width(hex.len())
         && hex
             .bytes()
             .all(|digit| matches!(digit, b'0'..=b'9' | b'A'..=b'F'))
@@ -93,8 +91,8 @@ pub(crate) fn candidates(id: ObjectId, slug: &str) -> impl Iterator<Item = (Stri
         timestamp.second()
     );
     let hex = id.to_hex().to_ascii_uppercase();
-    (MIN_HEX_BYTES..=MAX_HEX_BYTES)
-        .step_by(2)
+    (0..)
+        .map_while(crate::publication_policy::suffix_width)
         .map(move |width| {
             let prefix = format!("{stamp}-{}", &hex[hex.len() - width..]);
             (format!("{prefix}-{slug}"), prefix)
