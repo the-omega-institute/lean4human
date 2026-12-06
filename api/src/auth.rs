@@ -565,6 +565,8 @@ pub struct Actor {
     #[serde(skip)]
     pub(crate) permission_claims: Option<Value>,
     #[serde(skip)]
+    service_account_organization: Option<String>,
+    #[serde(skip)]
     token: Option<ProxyCredential>,
     #[serde(skip)]
     grant: Option<String>,
@@ -583,6 +585,7 @@ fn browser_actor(a: &App, h: &HeaderMap, write: bool) -> Result<Option<Actor>> {
     Ok(Some(Actor {
         user: session.user,
         kind: "browser",
+        service_account_organization: None,
         permission_claims: None,
         token: None,
         grant: session.grant,
@@ -702,10 +705,19 @@ async fn service_account_actor(a: &App, token: &str, required_scope: &str) -> Re
         name: None,
     };
     let profile = verify_userinfo(a, &user, token).await?;
+    let service_account_organization = if a.org_base.origin() == provider.token_endpoint.origin() {
+        profile["organization_id"]
+            .as_str()
+            .filter(|id| permissions::service_account_id(id))
+            .map(str::to_owned)
+    } else {
+        None
+    };
     Ok(Actor {
         user,
         kind: "service_account",
         permission_claims: Some(profile),
+        service_account_organization,
         token: None,
         grant: None,
     })
@@ -774,6 +786,7 @@ async fn request_actor(
         Some(Actor {
             user,
             kind: "proxy",
+            service_account_organization: None,
             permission_claims: Some(claims),
             token,
             grant: None,
@@ -946,6 +959,10 @@ pub(crate) async fn grant_administrator<'a>(
 }
 
 impl Actor {
+    pub(crate) fn service_account_organization(&self) -> Option<&str> {
+        self.service_account_organization.as_deref()
+    }
+
     pub fn organization_principal<'a>(&'a self, role: &'a str) -> permissions::Principal<'a> {
         match self.kind {
             "browser" => permissions::Principal::OrganizationRole(role),

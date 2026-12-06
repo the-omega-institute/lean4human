@@ -481,6 +481,17 @@ pub async fn allowed(
     action: &Action,
     verified_claims: Option<&Value>,
 ) -> Result<bool> {
+    allowed_for(a, organization, principal, action, verified_claims, None).await
+}
+
+async fn allowed_for(
+    a: &App,
+    organization: &str,
+    principal: Principal<'_>,
+    action: &Action,
+    verified_claims: Option<&Value>,
+    verified_account_organization: Option<&str>,
+) -> Result<bool> {
     let valid = match principal {
         Principal::OrganizationRole(role) | Principal::AgentRole(role) => ROLES.contains(&role),
         Principal::ServiceAccount(subject) => service_account_id(subject),
@@ -512,7 +523,11 @@ pub async fn allowed(
         .enforce((kind, subject, organization, action.id))
         .map_err(|_| POLICY_ERROR)?;
     let granted = if let Principal::ServiceAccount(_) = principal {
-        decision::service_account_mode_permits(organization_mode, matched, false)
+        decision::service_account_mode_permits(
+            organization_mode,
+            matched,
+            verified_account_organization == Some(organization),
+        )
     } else {
         matched
     };
@@ -532,12 +547,13 @@ pub async fn service_account_allowed(
     ) {
         return Ok(false);
     }
-    allowed(
+    allowed_for(
         app,
         organization,
         Principal::ServiceAccount(&actor.user.subject),
         action,
         actor.permission_claims.as_ref(),
+        actor.service_account_organization(),
     )
     .await
 }

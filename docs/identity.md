@@ -144,7 +144,7 @@ NyxID derives permissions from directly assigned roles and roles inherited throu
 
 ### Grant an organization service account an action
 
-Each action has two service account modes. Selected accounts uses the saved ID list, which starts empty. Organization access covers active General service accounts verified to belong to the deployment organization, including newly created accounts. Both modes require the displayed action scope and any configured claims. Switching modes keeps the saved list for later use.
+Each action has two service account modes. Selected accounts uses the saved ID list, which starts empty. Organization access covers active General service accounts verified to belong to the deployment organization, including newly created accounts. Both modes require the displayed action scope and any configured claims. Switching modes keeps the saved list for later use. The proposed provider contract supplies `organization_id` in the trusted UserInfo response for the same signed service account subject. The value must equal the canonical deployment organization ID. A provider that omits the field cannot authorize an organization-mode call. Current production support needs separate verification.
 
 For a scheduled job or CI worker, create a **General Service Account** under the organization that owns the deployment. Its `owner_id` identifies the organization. Its `id` identifies the worker and is the `sub` in its access token. As an organization administrator, open **Organization permissions**, choose a registered action, add the account’s `id` and save. The site checks that the account is active and belongs to this organization. Copy the action’s **Required access token scope** to the account’s allowed scopes in NyxID.
 
