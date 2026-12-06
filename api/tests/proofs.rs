@@ -778,11 +778,15 @@ async fn canonical_history_deduplicates_verified_runs_for_the_pinned_target() {
         .await
         .unwrap();
     let binding = Registration::read(&ready).unwrap().proof_filter();
+    let mut topic_receipt = verified_receipt_fixture();
+    topic_receipt.insert("workflowKind", receipt::TOPIC_SOURCE);
+    topic_receipt.insert("workflowRevision", BASELINE);
+    topic_receipt.insert("checkerRevision", provisioning::FORK_CHECKER);
     let evidence = doc! {
         "problemId": CANONICAL_ID,
         "proofSha": DISPROOF, "verdict": "disproved", "runId": RUN_ID, "runAttempt": 1_i64,
         "pullRequestNumber": "25", "author": {"githubId": AUTHOR, "login": "fork-author"},
-        "receiptEvidence": verified_receipt_fixture(),
+        "receiptEvidence": topic_receipt,
     };
     let mut malformed = binding.clone();
     malformed.extend(evidence.clone());
@@ -794,9 +798,16 @@ async fn canonical_history_deduplicates_verified_runs_for_the_pinned_target() {
     wrong_installation.remove("problemId");
     wrong_installation.insert("proofSha", "5555555555555555555555555555555555555555");
     wrong_installation.insert("installationId", "123");
+    let mut unknown_checker = binding.clone();
+    unknown_checker.extend(evidence.clone());
+    unknown_checker.insert("proofSha", PROOF);
+    unknown_checker
+        .get_document_mut("receiptEvidence")
+        .unwrap()
+        .insert("checkerRevision", BASELINE);
     let records = portal.store.db.collection::<Document>("proofRecords");
     records
-        .insert_many([malformed, wrong_installation])
+        .insert_many([malformed, wrong_installation, unknown_checker])
         .await
         .unwrap();
 
