@@ -79,6 +79,7 @@ function PublicationGuide({ copy, locale }: { copy: Record<string, string>; loca
   return <section className="guide-examples" aria-labelledby="service-account-publication">
     <h2 id="service-account-publication">{copy.publicationHeading}</h2>
     <p>{copy.publicationGrant} <a href={`https://chrono-app-starter-chronoai.apps.nyxid.ai/${locale}/developers/identity`}>{copy.publicationCredentialLink}</a></p>
+    <p>{copy.publicationDelegate}</p>
     <h3>{copy.publicationInput}</h3>
     <p>{copy.publicationInputText}</p>
     <pre><code>{"(set -C; uuidgen | tr 'A-F' 'a-f' > publication.uuid)"}</code></pre>
