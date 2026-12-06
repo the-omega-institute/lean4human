@@ -60,6 +60,7 @@ pub const CREATE_THREAD: Action =
 pub const READ_PROBLEMS: Action = Action::legacy("problem.read", &["admin"], true);
 pub const EDIT_PROBLEMS: Action = Action::legacy("problem.edit", &["admin"], true);
 pub const PUBLISH_PROBLEMS: Action = Action::legacy("problem.publish", &["admin"], true);
+pub const REVIEW_PROBLEMS: Action = Action::legacy("problem.review", &["admin"], true);
 pub const REVIEW_PROOFS: Action = Action::legacy("proof.review", &["admin"], true);
 pub const ACTIONS: &[&Action] = &[
     &MODERATE_COMMENTS,
@@ -67,6 +68,7 @@ pub const ACTIONS: &[&Action] = &[
     &READ_PROBLEMS,
     &EDIT_PROBLEMS,
     &PUBLISH_PROBLEMS,
+    &REVIEW_PROBLEMS,
     &REVIEW_PROOFS,
 ];
 const ROLES: &[&str] = &["admin", "member", "viewer"];

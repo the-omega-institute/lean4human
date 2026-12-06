@@ -496,16 +496,24 @@ async fn webhook(State(app): State<App>, headers: HeaderMap, body: Bytes) -> Res
         return Ok(StatusCode::NO_CONTENT);
     }
 
-    if run.path.as_deref() == Some(provisioning::PUBLISH_WORKFLOW) {
-        let (Some(head), Some(trigger @ ("workflow_run" | "workflow_dispatch"))) = (
-            run.head_sha.as_deref().filter(|head| sha(head)),
-            run.event.as_deref(),
-        ) else {
+    let review_branch = run.head_branch.as_deref().filter(|branch| {
+        completed
+            && matches!(
+                run.event.as_deref(),
+                Some("pull_request" | "pull_request_target")
+            )
+            && branch.starts_with("feat/source-review-")
+    });
+    if review_branch.is_some() || run.path.as_deref() == Some(provisioning::PUBLISH_WORKFLOW) {
+        let Some(head) = run.head_sha.as_deref().filter(|head| sha(head)) else {
             return Ok(StatusCode::NO_CONTENT);
         };
+        let trigger = run.event.as_deref().unwrap_or("");
         if !repository_signature
-            || run.head_branch.as_deref() != Some("main")
             || run.head_repository.as_ref().map(|repo| repo.0.id) != Some(repository_id)
+            || (review_branch.is_none()
+                && (run.head_branch.as_deref() != Some("main")
+                    || !matches!(trigger, "workflow_run" | "workflow_dispatch")))
         {
             return Ok(StatusCode::NO_CONTENT);
         }
@@ -519,6 +527,7 @@ async fn webhook(State(app): State<App>, headers: HeaderMap, body: Bytes) -> Res
                 head,
                 event: trigger,
             },
+            review_branch,
         );
         // The deadline applies to durable intake; provider validation runs independently.
         let accepted = tokio::time::timeout(Duration::from_secs(8), intake)

@@ -1265,16 +1265,22 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
 async fn admin_routes_recover_one_repository_after_an_interrupted_publish() {
-    admin_publication(true).await;
+    admin_publication(true, false).await;
 }
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
 async fn publisher_callback_marks_a_named_agent_publication_ready() {
-    admin_publication(false).await;
+    admin_publication(false, false).await;
 }
 
-async fn admin_publication(interrupt_creation: bool) {
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn source_review_requires_an_independent_request_and_preserves_the_original_target() {
+    admin_publication(false, true).await;
+}
+
+async fn admin_publication(interrupt_creation: bool, site_review: bool) {
     use crate::provisioning::tests as github;
     use github::target_tests::{BOUND, STATEMENT};
     use tokio::sync::Mutex as AsyncMutex;
@@ -1512,6 +1518,122 @@ async fn admin_publication(interrupt_creation: bool) {
             github::target_tests::BOUND
         )
     );
+    if site_review {
+        let endpoint = format!("{path}/review");
+        let context = expect(&restarted, M::GET, &endpoint, &h, Value::Null, 200).await;
+        assert_eq!(context["state"], "awaiting_review");
+        assert_eq!(context["sourceRevision"], BOUND);
+        assert_eq!(
+            context["targetDigest"],
+            mathesis_verifier::digest(lean_file)
+        );
+        assert!(context["reviewerOperation"]
+            .as_str()
+            .unwrap()
+            .starts_with("site-review-"));
+        let argument = "Every natural number has the same value after adding zero on the right; this includes zero itself.";
+        let notes = json!({"motivation":argument,"credit":argument,"contribution":argument});
+        let mut submission = json!({
+            "revision":context["revision"],"sourceRevision":context["sourceRevision"],"targetDigest":context["targetDigest"],
+            "proposal":{"review_scope":{"domains":argument,"boundary_cases":argument,"nonvacuity":argument,"dependencies":argument,
+                "correspondence":{"source_statement":argument,"definitions":argument,"hypotheses":argument,"conclusion":argument,"correspondence":argument,"scope":argument}},
+                "reading":{"en":notes,"zh":{"motivation":"这个表示式可以检验自然数加零的恒等式，包括零这个边界值。","credit":"这是自然数加法的标准恒等式，来自本例给出的原始题面。","contribution":"它给出任意自然数与右侧零相加的确切计算结果。"}},
+                "clauses":[{"id":"identity","excerpt":STATEMENT,"lean_fragment":"∀ n : Nat, n + 0 = n"}]},
+            "audit":{"disposition":"supported", "source_completeness_argument":format!("{argument} {argument}"),
+                "clauses":[{"clause":"identity","verdict":"matches","quantifiers":argument,"definitions":argument,"hypotheses":argument,
+                    "conclusion":argument,"boundary_cases":argument,"nonvacuity":argument,"dependencies":argument,"scope_and_credit":argument}]}
+        });
+        let mut stale = submission.clone();
+        stale["targetDigest"] = json!("a".repeat(64));
+        expect(&restarted, M::POST, &endpoint, &h, stale, 409).await;
+        let mut unanchored = submission.clone();
+        unanchored["proposal"]["clauses"][0]["excerpt"] = json!("a different statement");
+        expect(&restarted, M::POST, &endpoint, &h, unanchored, 400).await;
+        assert_eq!(
+            expect(&restarted, M::GET, &endpoint, &h, Value::Null, 200).await,
+            context
+        );
+        let accepted = expect(&restarted, M::POST, &endpoint, &h, submission.clone(), 200).await;
+        assert!(
+            accepted["provisioning"]["errorCode"].is_null(),
+            "{accepted}"
+        );
+        assert_eq!(accepted["stage"], "provisioning");
+        let resumed = expect(&restarted, M::POST, &endpoint, &h, submission.clone(), 200).await;
+        assert_eq!(accepted["revision"], resumed["revision"]);
+        assert_eq!(
+            expect(&restarted, M::GET, &endpoint, &h, Value::Null, 200).await["state"],
+            "submitted"
+        );
+        submission["audit"]["source_completeness_argument"] =
+            json!(format!("Another audit: {argument} {argument}"));
+        expect(&restarted, M::POST, &endpoint, &h, submission, 409).await;
+        let stored = restarted
+            .store
+            .problems()
+            .await
+            .unwrap()
+            .find_one(doc! {"_id":ObjectId::parse_str(draft["id"].as_str().unwrap()).unwrap()})
+            .await
+            .unwrap()
+            .unwrap();
+        let audit: Value = mongodb::bson::deserialize_from_document(
+            stored
+                .get_document("sourceReview")
+                .unwrap()
+                .get_document("audit")
+                .unwrap()
+                .clone(),
+        )
+        .unwrap();
+        let branch = format!(
+            "feat/source-review-{}",
+            mathesis_verifier::digest(
+                &mathesis_proof_harness::preparation::packed(&audit).unwrap()
+            )
+        );
+        let mut completed = event.clone();
+        completed["workflow_run"]["event"] = json!("pull_request_target");
+        completed["workflow_run"]["path"] = json!(".github/workflows/paper-proof.yml");
+        completed["workflow_run"]["head_branch"] = json!(branch);
+        github_state.lock().await.target.review_check_complete = true;
+        assert_eq!(deliver(&restarted, &completed, secret).await, 202);
+        restarted
+            .problem_provisioner
+            .verify_pending_publishers()
+            .await
+            .unwrap();
+        github_state.lock().await.target.publish_elaboration();
+        assert_eq!(deliver(&restarted, &event, secret).await, 202);
+        restarted
+            .problem_provisioner
+            .verify_pending_publishers()
+            .await
+            .unwrap();
+        let ready = expect(&restarted, M::GET, &path, &h, Value::Null, 200).await;
+        assert_eq!(ready["stage"], "ready", "{ready}");
+        let final_state = restarted
+            .store
+            .problems()
+            .await
+            .unwrap()
+            .find_one(doc! {"_id":stored.get_object_id("_id").unwrap()})
+            .await
+            .unwrap()
+            .unwrap();
+        let final_target = final_state.get_document("target").unwrap();
+        assert_eq!(final_target.get_i64("admissionPullRequest").unwrap(), 3);
+        assert_eq!(
+            final_target.get_str("digest").unwrap(),
+            context["targetDigest"].as_str().unwrap()
+        );
+        assert_eq!(
+            ready["content"]["leanStatement"],
+            draft["content"]["leanStatement"]
+        );
+        restarted.store.db.drop().await.unwrap();
+        return;
+    }
     {
         let github = github_state.lock().await;
         github.target.assert_registered(lean_file);

@@ -143,5 +143,6 @@
   "actionGuide.problem.read": "列出私有题目草稿并读取指定记录。",
   "actionGuide.problem.edit": "创建或保存草稿，修订已编号题目的显示资料。",
   "actionGuide.problem.publish": "发布完整题面或已保存版本，恢复原题目的建仓流程。",
+  "actionGuide.problem.review": "提交来源与已冻结 Lean 命题的逐条核对。",
   "actionGuide.proof.review": "重放符合条件的证明运行，或合入已验证的尝试。本站核对归档证据、登记题仓、候选提交和提供方结果。"
 }
