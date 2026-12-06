@@ -1,3 +1,4 @@
+use super::policy;
 use super::*;
 use crate::provisioning::{
     paper_policy, ProofAccess, FORK_CHECKER, PROOF_WORKFLOW, PUBLISH_WORKFLOW, UPDATE_CHECKER,
@@ -84,14 +85,17 @@ pub(super) fn can_capture_source(path: Option<&str>, event: Option<&str>) -> boo
 }
 
 pub(super) fn can_be_proof_workflow(path: Option<&str>, event: Option<&str>) -> bool {
-    [
-        (PATH, "pull_request"),
-        (PROOF_WORKFLOW, "pull_request_target"),
-    ]
-    .into_iter()
-    .any(|(name, trigger)| {
-        path.is_none_or(|path| path == name) && event.is_none_or(|event| event == trigger)
-    })
+    let path = path.map(|path| match path {
+        PATH => policy::Workflow::Independent,
+        PROOF_WORKFLOW => policy::Workflow::Topic,
+        _ => policy::Workflow::Other,
+    });
+    let event = event.map(|event| match event {
+        "pull_request" => policy::Event::Pull,
+        "pull_request_target" => policy::Event::PullTarget,
+        _ => policy::Event::Other,
+    });
+    policy::possible_workflow(path, event)
 }
 
 #[derive(Deserialize)]
@@ -154,7 +158,11 @@ impl PullAuthor {
         slug: &str,
         owner: &str,
     ) -> Verification<bool> {
-        if self.id.to_string() == owner {
+        let first_author = self.id.to_string() == owner;
+        if matches!(
+            policy::update_access(first_author, None),
+            policy::UpdateAccess::Allowed
+        ) {
             return Ok(true);
         }
         let login = self
@@ -179,12 +187,15 @@ impl PullAuthor {
                 "repository_permission_unverified"
             }
         })?;
-        if permission["user"]["id"] != self.id {
-            return Err("repository_permission_unverified");
-        }
-        match permission["permission"].as_str() {
-            Some("write" | "maintain" | "admin") => Ok(true),
-            Some("none" | "read" | "triage") => Ok(false),
+        let level = permission["permission"].as_str();
+        let collaborator = policy::Collaborator {
+            same_user: permission["user"]["id"] == self.id,
+            write_access: matches!(level, Some("write" | "maintain" | "admin")),
+            read_access: matches!(level, Some("none" | "read" | "triage")),
+        };
+        match policy::update_access(first_author, Some(collaborator)) {
+            policy::UpdateAccess::Allowed => Ok(true),
+            policy::UpdateAccess::Denied => Ok(false),
             _ => Err("repository_permission_unverified"),
         }
     }
@@ -243,12 +254,20 @@ impl Attempt<'_> {
             &format!("repos/{}/actions/runs/{}{suffix}", self.slug, self.run),
         ))
         .await?;
-        if run.id != self.run
-            || run.run_attempt != self.attempt
-            || run.repository.id != self.repository
-            || run.repository.full_name != self.slug
-            || run.workflow_id == 0
-        {
+        if !policy::exact_attempt(
+            policy::RunIdentity {
+                repository: self.repository,
+                run: self.run,
+                attempt: self.attempt,
+            },
+            policy::RunIdentity {
+                repository: run.repository.id,
+                run: run.id,
+                attempt: run.run_attempt,
+            },
+            run.workflow_id,
+            run.repository.full_name == self.slug,
+        ) {
             return Err("run_identity_mismatch");
         }
         Ok(run)
@@ -708,10 +727,11 @@ impl Attempt<'_> {
             .as_deref()
             .filter(|value| sha(value))
             .ok_or("merge_candidate_mismatch")?;
-        if canonical.state.as_deref() != Some("closed")
-            || landed == evidence.base
-            || landed == evidence.head
-        {
+        if !policy::landed_candidate(
+            canonical.state.as_deref() == Some("closed"),
+            landed != evidence.base,
+            landed != evidence.head,
+        ) {
             return Err("merge_candidate_mismatch");
         }
         let prefix = format!("repos/{}", self.slug);
@@ -1118,57 +1138,43 @@ impl Attempt<'_> {
                 .map(|id| id == run.workflow_id),
             attempt.map(|attempt| attempt >= self.attempt),
         ];
-        if identity.contains(&Some(false)) {
-            return Err(SOURCE_MISMATCH);
-        }
-        if run.topic_workflow() {
-            if captured_source.is_some_and(|source| source != TOPIC_SOURCE)
-                || resource_path.is_some_and(|path| {
-                    path != format!("/{}/actions/workflows/paper-proof.yml", self.slug)
-                })
-            {
-                return Err(SOURCE_MISMATCH);
-            }
-            // The file URL describes the contributor head for this event.
-            // Execution provenance comes from the protected default branch.
-            return Ok(
-                match (identity.contains(&None) || resource_path.is_none(), current) {
-                    (true, _) => SourceBinding::CurrentPartial,
-                    (false, true) => SourceBinding::Exact(TOPIC_SOURCE),
-                    (false, false) => SourceBinding::Later,
-                },
-            );
-        }
-        // The required path and any file metadata must agree on one approved source.
-        let source = [SOURCE, ORGANIZATION_SOURCE]
-            .into_iter()
-            .find(|source| {
+        let topic = run.topic_workflow();
+        // A required workflow's file and path must identify the same approved source.
+        // The topic workflow instead executes from the protected default branch.
+        let source = if topic {
+            (captured_source.is_none_or(|name| name == TOPIC_SOURCE)
+                && resource_path.is_none_or(|path| {
+                    path == format!("/{}/actions/workflows/paper-proof.yml", self.slug)
+                }))
+            .then_some(TOPIC_SOURCE)
+        } else {
+            [SOURCE, ORGANIZATION_SOURCE].into_iter().find(|source| {
                 captured_source.is_none_or(|captured| captured == *source)
                     && resource_path.is_none_or(|path| {
                         path == format!("/{}/actions/workflows/required/{source}/{PATH}", self.slug)
                     })
                     && file.is_none_or(|file| file.agrees_with(source, !current))
             })
-            .ok_or(SOURCE_MISMATCH)?;
-        let identity_complete = !identity.contains(&None) && resource_path.is_some();
-        if current {
-            let file_complete = file.is_some_and(|file| {
-                file.path.is_some()
-                    && file.repository_name.is_some()
-                    && file.repository_file_url.is_some()
-            });
-            return Ok(if identity_complete && file_complete {
-                SourceBinding::Exact(source)
-            } else {
-                SourceBinding::CurrentPartial
-            });
-        }
-        // A missing attempt can accompany a branch URL from a rerun.
-        // Wait for the attempt number before classifying the response.
-        if identity_complete {
-            Ok(SourceBinding::Later)
-        } else {
-            Err(SOURCE_PENDING)
+        };
+        let file_complete = file.is_some_and(|file| {
+            file.path.is_some()
+                && file.repository_name.is_some()
+                && file.repository_file_url.is_some()
+        });
+        match policy::source_evidence(
+            topic,
+            current,
+            !identity.contains(&None) && resource_path.is_some(),
+            file_complete,
+            identity.contains(&Some(false)) || source.is_none(),
+        ) {
+            policy::SourceEvidence::Conflict => Err(SOURCE_MISMATCH),
+            policy::SourceEvidence::Exact => {
+                source.map(SourceBinding::Exact).ok_or(SOURCE_MISMATCH)
+            }
+            policy::SourceEvidence::Later => Ok(SourceBinding::Later),
+            policy::SourceEvidence::Partial => Ok(SourceBinding::CurrentPartial),
+            policy::SourceEvidence::Pending => Err(SOURCE_PENDING),
         }
     }
 
@@ -1265,18 +1271,21 @@ impl Attempt<'_> {
                 .iter()
                 .find(|step| step.name == "Check the exact proof in the offline sandbox")
                 .ok_or(UPLOAD_PENDING)?;
-            match proof.conclusion.as_deref() {
-                Some("success") => false,
-                Some("skipped")
-                    if steps.iter().any(|step| {
-                        step.name == "Extract target statements for maintenance validation"
-                            && step.conclusion.as_deref() == Some("success")
-                    }) =>
-                {
-                    true
-                }
-                None => return Err(UPLOAD_PENDING),
-                _ => return Err("stock_proof_step_not_successful"),
+            let step = match proof.conclusion.as_deref() {
+                Some("success") => policy::ProofStep::Successful,
+                Some("skipped") => policy::ProofStep::Skipped,
+                None => policy::ProofStep::Pending,
+                _ => policy::ProofStep::Failed,
+            };
+            let elaborated = steps.iter().any(|s| {
+                s.name == "Extract target statements for maintenance validation"
+                    && s.conclusion.as_deref() == Some("success")
+            });
+            match policy::topic_job(step, elaborated) {
+                policy::ReceiptJob::Proof => false,
+                policy::ReceiptJob::Maintenance => true,
+                policy::ReceiptJob::Wait => return Err(UPLOAD_PENDING),
+                policy::ReceiptJob::Reject => return Err("stock_proof_step_not_successful"),
             }
         } else {
             false
@@ -1426,7 +1435,10 @@ impl TopicProof {
         base: &str,
         head: &str,
     ) -> Verification<()> {
-        if canonical.state.as_deref() != Some("open") || canonical.pull.base.sha != base {
+        if !policy::open_at_base(
+            canonical.state.as_deref() == Some("open"),
+            canonical.pull.base.sha == base,
+        ) {
             return Err("merge_candidate_stale");
         }
         self.check_identity(canonical, attempt, number, head)
@@ -1440,15 +1452,14 @@ impl TopicProof {
         head: &str,
     ) -> Verification<()> {
         let pull = &canonical.pull;
-        if pull.number != number
-            || pull.id.to_string() != self.pull_id
-            || pull.base.repo.id != attempt.repository
-            || pull.base.branch != "main"
-            || pull.head.repo.id.to_string() != self.head_repository
-            || pull.head.branch != self.head_branch
-            || pull.head.sha != head
-            || canonical.user.id.to_string() != self.author_id
-        {
+        if !policy::bound_pull(policy::PullIdentity {
+            pull: pull.number == number && pull.id.to_string() == self.pull_id,
+            target: pull.base.repo.id == attempt.repository && pull.base.branch == "main",
+            source: pull.head.repo.id.to_string() == self.head_repository
+                && pull.head.branch == self.head_branch
+                && pull.head.sha == head,
+            author: canonical.user.id.to_string() == self.author_id,
+        }) {
             return Err("merge_candidate_stale");
         }
         Ok(())
@@ -1506,12 +1517,13 @@ fn check_candidate(
 ) -> Verification<()> {
     let tree = head_commit["tree"]["sha"].as_str().filter(|tree| sha(tree));
     let parents = candidate["parents"].as_array().map(Vec::as_slice);
-    if candidate["sha"] != merge
-        || !matches!(parents, Some([first, second]) if first["sha"] == base && second["sha"] == head)
-        || head_commit["sha"] != head
-        || tree.is_none()
-        || candidate["tree"]["sha"].as_str() != tree
-    {
+    if !policy::checked_tree(policy::MergeTree {
+        candidate_identity: candidate["sha"] == merge,
+        base_and_head_parents: matches!(parents, Some([first, second]) if first["sha"] == base && second["sha"] == head),
+        head_identity: head_commit["sha"] == head,
+        valid_head_tree: tree.is_some(),
+        same_tree: candidate["tree"]["sha"].as_str() == tree,
+    }) {
         return Err("merge_candidate_mismatch");
     }
     Ok(())
@@ -1685,11 +1697,20 @@ impl Artifacts {
                 return Err("artifact_binding_mismatch");
             }
         }
-        match original {
-            Some(item) if item.digest.is_some() && item.workflow_run.is_some() => Ok(item),
-            Some(item) if self.name_is_unique(&item.name) => Err("artifact_unavailable"),
-            None if !in_window => Err("artifact_unavailable"),
-            _ => Err("artifact_binding_mismatch"),
+        let digest = original.is_some_and(|item| item.digest.is_some());
+        let run_bound = original.is_some_and(|item| item.workflow_run.is_some());
+        let unique_name =
+            (!digest || !run_bound) && original.is_some_and(|item| self.name_is_unique(&item.name));
+        match policy::original_artifact(
+            original.is_some(),
+            digest,
+            run_bound,
+            unique_name,
+            in_window,
+        ) {
+            policy::ArtifactEvidence::Original => original.ok_or("artifact_binding_mismatch"),
+            policy::ArtifactEvidence::Unavailable => Err("artifact_unavailable"),
+            policy::ArtifactEvidence::Mismatch => Err("artifact_binding_mismatch"),
         }
     }
 
@@ -2038,10 +2059,16 @@ fn next_policy_upgrade(prior: Option<&str>, evidence: &Document) -> Verification
         .get("nextCheckerRevision")
         .map(|value| value.as_str().ok_or(OWNER_UNVERIFIED))
         .transpose()?;
-    match (prior, checker, next) {
-        (None, CHECKER, None | Some(UPDATE_CHECKER)) => Ok(CHECKER),
-        (Some(CHECKER), UPDATE_CHECKER, None | Some(UPDATE_CHECKER)) => Ok(UPDATE_CHECKER),
-        (None | Some(UPDATE_CHECKER), UPDATE_CHECKER, Some(FORK_CHECKER)) => Ok(FORK_CHECKER),
+    let revision = |pin: &str| match pin {
+        CHECKER => policy::Checker::Original,
+        UPDATE_CHECKER => policy::Checker::Updates,
+        FORK_CHECKER => policy::Checker::Fork,
+        _ => policy::Checker::Unknown,
+    };
+    match policy::migration(prior.map(revision), revision(checker), next.map(revision)) {
+        Some(policy::Checker::Original) => Ok(CHECKER),
+        Some(policy::Checker::Updates) => Ok(UPDATE_CHECKER),
+        Some(policy::Checker::Fork) => Ok(FORK_CHECKER),
         _ => Err(OWNER_UNVERIFIED),
     }
 }
@@ -2144,13 +2171,13 @@ fn check_archive(
         })
         || !sha(&identity.base)
         || identity.head != run.head_sha
-        || if run.topic_workflow() {
-            paper_policy(&identity.harness_revision).is_none()
-        } else {
-            identity.base != registered.baseline_sha
-                || identity.harness_revision != CHECKER
-                || registry.harness_revision != CHECKER
-        }
+        || !policy::checker_allowed(
+            run.topic_workflow(),
+            identity.base == registered.baseline_sha,
+            paper_policy(&identity.harness_revision).is_some(),
+            identity.harness_revision == CHECKER,
+            registry.harness_revision == CHECKER,
+        )
         || identity.contributor_id == 0
         || identity.contributor.is_empty()
         || receipt.identity != *identity
@@ -2160,22 +2187,24 @@ fn check_archive(
     let verdict = &receipt.receipt;
     let comparison = &receipt.comparison;
     if receipt.schema != SCHEMA
-        || receipt.target != shard.id
-        || receipt.kind != shard.target.kind
-        || receipt.source != shard.target.source
-        || receipt.input_digest != shard.input_digest
-        || verdict.target_digest != registered.target_digest
-        || comparison.target_digest != registered.target_digest
-        || !sha256(&verdict.solution_digest)
-        || comparison.solution_digest != verdict.solution_digest
-        || verdict.toolchain.is_empty()
-        || verdict.toolchain != shard.verification.toolchain
-        || comparison.toolchain != verdict.toolchain
-        || comparison.backend != "lean-lake-comparator.v1"
-        || !comparison.sandboxed
-        || !comparison.lean_kernel
-        || !comparison.nanoda
-        || comparison.report_digest != hash(&log)
+        || !policy::kernel_evidence(policy::KernelReceipt {
+            target_bound: receipt.target == shard.id
+                && receipt.kind == shard.target.kind
+                && receipt.source == shard.target.source
+                && receipt.input_digest == shard.input_digest
+                && verdict.target_digest == registered.target_digest
+                && comparison.target_digest == registered.target_digest,
+            solution_bound: sha256(&verdict.solution_digest)
+                && comparison.solution_digest == verdict.solution_digest,
+            toolchain_bound: !verdict.toolchain.is_empty()
+                && verdict.toolchain == shard.verification.toolchain
+                && comparison.toolchain == verdict.toolchain,
+            comparator_bound: comparison.backend == "lean-lake-comparator.v1",
+            sandboxed: comparison.sandboxed,
+            lean_kernel: comparison.lean_kernel,
+            nanoda: comparison.nanoda,
+            log_bound: comparison.report_digest == hash(&log),
+        })
     {
         return Err("receipt_evidence_mismatch");
     }
