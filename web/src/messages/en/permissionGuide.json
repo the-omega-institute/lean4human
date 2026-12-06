@@ -106,6 +106,7 @@
   "publicationHeading": "Publish a problem from a script",
   "publicationGrant": "In NyxID, create a General Service Account in the publishing organization and allow the lean4human:problem.publish scope. In the site’s Organization permissions, open problem.publish, add the service account ID and save.",
   "publicationCredentialLink": "How the template verifies service account credentials",
+  "publicationDelegate": "When Agent Key management is enabled, edit problem.publish and add your personal parent Key ID under “Agent Keys that can manage these grants”. Register the account under “Service accounts eligible for Agent Key grants” and save. Your Key can then grant or revoke publication for that account. The publishing job still calls the site with its own service account token.",
   "publicationInput": "Prepare the problem and its request ID",
   "publicationInputText": "Save the complete body as problem.json. For each new publication, generate its request ID once in a dedicated job directory. Keep that file with the input across retries and worker restarts. The example is a complete request for a test deployment.",
   "publicationRequest": "Request a token and submit the JSON",

@@ -140,9 +140,36 @@ NyxID 汇总直接角色和组继承角色授予的权限。如果某组已经�
 
 ### 为组织服务账号授予动作
 
-定时任务或 CI 可以使用独立的 NyxID General Service Account。先在部署组织下创建账号，再以组织管理员身份打开本站的「组织权限」。选择所需动作，将页面显示的「访问令牌所需的 scope」填入 NyxID 账号的允许 scope。在该动作内添加服务账号 ID 并保存。添加授权时，本站会核对账号是否启用且归部署组织所有。
+为定时任务或 CI 创建 **General 服务账号**，所有者选部署所属的组织。账号的 `owner_id` 是组织 ID，`id` 是任务自己的身份，也是访问令牌中的 `sub`。组织管理员打开本站「组织权限」，选择支持服务账号的动作，填入账号的 `id` 并保存。本站会核对账号是否启用且归该组织所有。将动作显示的「访问令牌所需的 scope」填入 NyxID 账号的允许 scope。
 
-任务使用自己的客户端 ID 和密钥换取带有所示 scope 的短期访问令牌。模板要求 General 服务账号 JWT 的受众（`aud`）与部署配置的 OIDC 发现文档中的签发方一致。请求对应的路由时，本站核对已验证的账号主体和该动作的当前策略。若动作附加了角色或权限条件，令牌还需带有 NyxID 的 `roles` scope，UserInfo 才会返回相应的当前值。General 服务账号的组列表为空。移除账号并保存后，即便继续使用原先仍有效的令牌，下一次请求也会被拒绝。其他动作各自保留其授权。[NyxID 客户端凭据](https://github.com/ChronoAIProject/NyxID/blob/898fdf245d7d5b1f0bfb3ae9a00f2e659579133e/docs/SERVICE_ACCOUNTS.md#L173-L207)
+任务使用单独的 `client_id` 和 `client_secret` 向 NyxID 换票。从任务的密钥存储中注入 `NYXID_CLIENT_ID` 和 `NYXID_CLIENT_SECRET`。将 `NYXID_ISSUER` 设为部署信任的 NyxID HTTPS 源地址，`ACTION_SCOPE` 设为页面显示的 scope，`ACTION_URL` 设为应用为该动作登记的 HTTPS 完整地址。下面以接受 JSON 的 POST 动作为例，按接口文档准备 `request.json`，并补上该操作要求的请求头。
+
+```sh
+set -eu
+access_token=$(
+  printf '%s' "$NYXID_CLIENT_SECRET" |
+    curl --fail --silent --show-error --proto '=https' \
+      --data 'grant_type=client_credentials' \
+      --data-urlencode "client_id=$NYXID_CLIENT_ID" \
+      --data-urlencode 'client_secret@-' \
+      --data-urlencode "scope=$ACTION_SCOPE" "$NYXID_ISSUER/oauth/token" |
+    jq -er '.access_token | strings | select(length > 0)'
+)
+test -n "$access_token"
+printf 'Authorization: Bearer %s\n' "$access_token" |
+  curl --fail --silent --show-error --proto '=https' \
+    --header @- --json @request.json "$ACTION_URL"
+```
+
+NyxID 签发短期访问令牌，任务携带 Bearer 令牌直接请求应用。本站验证令牌，并要求签发方和受众与部署信任的 OIDC 签发方一致，核对服务账号的当前身份，并按该动作的最新授权名单检查 `sub`。若规则要求角色或权限，换票时还需申请 NyxID 的 `roles` scope，UserInfo 才会返回当前值。General 服务账号的组列表为空。从动作中移除账号 ID 并保存，用同一枚仍有效的令牌再次请求，本站会返回 HTTP 403。[NyxID 客户端凭据](https://github.com/ChronoAIProject/NyxID/blob/898fdf245d7d5b1f0bfb3ae9a00f2e659579133e/docs/SERVICE_ACCOUNTS.md#L173-L207)
+
+#### 使用个人 Agent Key 管理一项授权
+
+将 API 的 `NYXID_AGENT_KEY_GRANT_SERVICE_ID` 设为专用资源服务器的 NyxID Catalog UUID，并在该 Catalog 服务的 `introspection_client_ids` 登记本站保密 OAuth 客户端。该服务采用 NyxID 资源服务器支持的无认证模式。个人 General Agent Key 须具备有效连接的服务级 `proxy` 权限。本站每次请求都核对父 Key ID，以及所有者当前的组织管理员身份。[NyxID 的 Agent Key 内省](https://github.com/ChronoAIProject/NyxID/blob/1a692583259ae572fa1c88edba532747dd27fffc/docs/AGENT_ISOLATION.md#service-bound-agent-key-introspection)
+
+以组织管理员身份打开「组织权限」，编辑目标动作。在「允许 Agent Key 授权的服务账号」中登记账号 ID，在「可管理这些授权的 Agent Key」中添加本人的个人父 Key ID 并保存。本站在登记时核对账号归属。实际已授权账号可在「已获此动作授权的服务账号」查看。登记后，本人的 Key 可以首次授予、撤销和再次授予。要收回管理权，在同一动作移除该 Key ID 并保存。浏览器策略 API 中对应字段为 `verifiedServiceAccountSubjects` 和 `agentKeyGrantManagers`。
+
+将个人 Agent Key 作为 Authorization Bearer 凭据直接发送到本站的 `/api/v1/admin/permissions/actions/{action}/service-accounts/{subject}`，其中 `subject` 是服务账号 ID。GET 返回 `revision` 与 `allowed`。PUT 仅接受这两个字段，使用刚读到的版本。授予时填写 `allowed: true`，并在 `X-Chrono-Service-Account-Token` 请求头传入目标账号为该动作申请的有效访问令牌原文。撤销时填写 `allowed: false`。版本冲突返回 HTTP 409，重新读取当前授权后再决定是否修改。
 
 **怎么选条件。** 如果编辑组和值班组都需要同一项权限，一条路径足够。如果组代表工作队列、另外分配的角色代表上岗资格，可以配置两条替代路径：第一条选 `editors` 和 `draft.write`，第二条选 `on-call` 和 `release.approve`。同一字段命中任一值，一条路径内的所有字段都要满足。只属于编辑组且只有值班批准权限时，两条路径均不满足。移除附加条件后仍检查角色和资源。网页使用浏览器会话和允许的组织角色。
 
@@ -151,7 +178,7 @@ NyxID 汇总直接角色和组继承角色授予的权限。如果某组已经�
 ### 用组织服务账号发布题目
 
 1. 在 NyxID 打开部署组织的「服务账号」，创建常规服务账号。在「Allowed Scopes」中填写 `lean4human:problem.publish`。为发布任务保存客户端凭据，并从详情复制**服务账号 ID**。
-2. 以部署组织管理员身份登录 Lean4Human，打开「账号 → 组织权限 → 发布或恢复题目 → 组织服务账号」，填入账号 ID，选择「加入服务账号」并保存。每次新增 ID 时，本站使用管理员的 OAuth 授权核对 NyxID 记录的 `id`、`owner_id`、`purpose=general` 和 `is_active=true`。本版本通过网页管理这项授权，个人 Agent Key 管理仍在开发中。[Agent Key 管理进度](https://github.com/the-omega-institute/lean4human/issues/170)
+2. 以部署组织管理员身份登录 Lean4Human，打开「账号 → 组织权限 → 发布或恢复题目 → 组织服务账号」，填入账号 ID，选择「加入服务账号」并保存。每次新增 ID 时，本站使用管理员的 OAuth 授权核对 NyxID 记录的 `id`、`owner_id`、`purpose=general` 和 `is_active=true`。已启用 Agent Key 管理时，管理员也可将账号登记为允许 Key 授权的候选，并为该动作加入本人的个人父 Key ID。保存后，本人的 Key 可通过 `/api/v1/admin/permissions/actions/problem.publish/service-accounts/{subject}` 管理授权。[使用个人 Agent Key 管理一项授权](#使用个人-agent-key-管理一项授权)
 3. 使用客户端凭据向 NyxID 令牌端点提交 `grant_type=client_credentials` 和 `scope=lean4human:problem.publish`。向 `POST /api/v1/problems/publications` 发送完整的 JSON 题面，以 `Authorization: Bearer <access_token>` 传入令牌，以 `Idempotency-Key` 传入为本次发布生成的小写 UUID。正文填写标题、命题、Lean 目标、原始出处，并按需附译文和参考资料。没有可生成标识的英文标题时，填写 `statementSlug`。任务用这一次请求即可发题。
 4. 将幂等键与原文一起保存。若响应丢失，使用同一键和相同内容重试。成功响应包含永久 `problemId` 和建仓进度。同一发布者用已使用的键提交不同有效内容会收到 409。采用草稿工作流时，仍可将已保存的版本（例如 `{"revision":3}`）提交到 `POST /api/v1/admin/problems/{id}/publish`。两个入口每次都核对 `problem.publish`。[发布接口](../api/src/publishing-openapi.json)
 

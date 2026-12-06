@@ -650,9 +650,8 @@ fn direct_bearer_request(h: &HeaderMap) -> bool {
         && !h.contains_key(DELEGATION_HEADER)
 }
 
-async fn service_account_actor(a: &App, h: &HeaderMap, required_scope: &str) -> Result<Actor> {
+async fn service_account_actor(a: &App, token: &str, required_scope: &str) -> Result<Actor> {
     let browser = a.browser.as_ref().ok_or(BAD)?;
-    let token = forwarded_bearer(h)?.ok_or(BAD)?;
     let provider = browser.provider(&a.http).await?;
     let claims = browser
         .keys
@@ -775,7 +774,8 @@ pub async fn action_actor(
     if let Some(scope) = action.and_then(|entry| entry.service_account_scope) {
         if direct_bearer_request(h) {
             expected(a, h, None, true)?;
-            return service_account_actor(a, h, scope).await.map(Some);
+            let token = forwarded_bearer(h)?.ok_or(BAD)?;
+            return service_account_actor(a, token, scope).await.map(Some);
         }
     }
     let actor = request_actor(a, h, method).await?;
@@ -825,6 +825,122 @@ async fn org_role(a: &App, id: &str, token: &str) -> Result<Option<String>> {
     Ok(Some(role(&row)?.into()))
 }
 
+async fn introspect(
+    a: &App,
+    browser: &Browser,
+    provider: &Provider,
+    token: &str,
+    hint: &str,
+    service: Option<&str>,
+) -> Result<Value> {
+    // Send credentials only to the origin that receives this OAuth client's secret.
+    let remote = provider
+        .introspection_endpoint
+        .as_deref()
+        .and_then(|value| endpoint(value, true).ok())
+        .filter(|url| url.origin() == provider.token_endpoint.origin())
+        .ok_or(ORG_DOWN)?;
+    let mut form = vec![
+        ("token", token),
+        ("token_type_hint", hint),
+        ("client_id", browser.client.as_str()),
+        ("client_secret", browser.secret.as_str()),
+    ];
+    if let Some(service) = service {
+        form.push(("service_id", service));
+    }
+    a.http
+        .post(remote)
+        .form(&form)
+        .send()
+        .await
+        .map_err(|_| ORG_DOWN)?
+        .error_for_status()
+        .map_err(|_| ORG_DOWN)?
+        .json()
+        .await
+        .map_err(|_| ORG_DOWN)
+}
+
+/// A service-bound General Agent Key acting as a current personal organization administrator.
+pub(crate) struct GrantAdministrator {
+    pub issuer: String,
+    pub key_id: String,
+}
+
+pub(crate) async fn agent_key_grant_admin(
+    a: &App,
+    h: &HeaderMap,
+    org: &str,
+) -> Result<GrantAdministrator> {
+    let service = a.agent_key_grant_service_id.as_deref().ok_or(MISSING)?;
+    let browser = a.browser.as_ref().ok_or(ORG_DOWN)?;
+    if h.contains_key("x-nyxid-identity-token") || h.contains_key(DELEGATION_HEADER) {
+        return Err(BAD);
+    }
+    expected(a, h, None, true)?;
+    let key = forwarded_bearer(h)?.ok_or(LOGIN)?;
+    let provider = browser.provider(&a.http).await?;
+    // The same NyxID origin must verify the key and read its owner's membership.
+    if a.org_base.origin() != provider.token_endpoint.origin() {
+        return Err(ORG_DOWN);
+    }
+    let evidence = introspect(a, browser, provider, key, "api_key", Some(service)).await?;
+    let subject = evidence["sub"]
+        .as_str()
+        .filter(|id| permissions::service_account_id(id))
+        .ok_or(DENIED)?;
+    let key_id = evidence["jti"]
+        .as_str()
+        .filter(|id| permissions::service_account_id(id))
+        .ok_or(DENIED)?;
+    if evidence["active"] != true
+        || evidence["token_type"] != "api_key"
+        || evidence["iss"] != provider.issuer
+        || evidence["aud"] != service
+        || !evidence["scope"]
+            .as_str()
+            .is_some_and(|scope| scope.split_ascii_whitespace().any(|word| word == "proxy"))
+        || evidence
+            .get("exp")
+            .is_some_and(|exp| exp.as_u64().is_none_or(|exp| exp <= now()))
+    {
+        return Err(DENIED);
+    }
+    // Direct organization access projects as admin at the organization endpoint.
+    // A membership for this exact subject proves personal membership instead.
+    let membership = read_org(
+        a,
+        &format!("/api/v1/orgs/{org}/members/{subject}/authorization"),
+        key,
+        true,
+    )
+    .await?;
+    if membership["user_id"] != subject
+        || membership["role"] != "admin"
+        || membership.get("revoked_at") != Some(&Value::Null)
+    {
+        return Err(DENIED);
+    }
+    Ok(GrantAdministrator {
+        issuer: provider.issuer.clone(),
+        key_id: key_id.into(),
+    })
+}
+
+pub(crate) async fn verify_grant_target(
+    a: &App,
+    h: &HeaderMap,
+    subject: &str,
+    scope: &str,
+) -> Result<()> {
+    let token = valid_token(one(h, "x-chrono-service-account-token")?.ok_or(LOGIN)?)?;
+    if service_account_actor(a, token, scope).await?.user.subject != subject {
+        return Err(DENIED);
+    }
+    Ok(())
+}
+
 impl Actor {
     pub(crate) async fn verify_service_account_owner(
         &self,
@@ -844,6 +960,19 @@ impl Actor {
             && account["owner_id"] == org
             && account["purpose"] == "general"
             && account["is_active"] == true)
+    }
+
+    pub(crate) async fn verified_account_registration_issuer(a: &App) -> Result<&str> {
+        let provider = a
+            .browser
+            .as_ref()
+            .ok_or(ORG_DOWN)?
+            .provider(&a.http)
+            .await?;
+        if a.org_base.origin() != provider.token_endpoint.origin() {
+            return Err(ORG_DOWN);
+        }
+        Ok(&provider.issuer)
     }
 
     async fn browser_grant(&self, a: &App) -> Result<String> {
@@ -872,32 +1001,8 @@ impl Actor {
     pub(crate) async fn introspect_browser_identity(&self, a: &App) -> Result<Value> {
         let browser = a.browser.as_ref().ok_or(LOGIN)?;
         let provider = browser.provider(&a.http).await?;
-        // The token endpoint already receives this client's secret. Keep the same credential recipient.
-        let remote = provider
-            .introspection_endpoint
-            .as_deref()
-            .and_then(|value| endpoint(value, true).ok())
-            .filter(|url| url.origin() == provider.token_endpoint.origin())
-            .ok_or(ORG_DOWN)?;
         let token = self.browser_grant(a).await?;
-        let response = a
-            .http
-            .post(remote)
-            .form(&[
-                ("token", token.as_str()),
-                ("token_type_hint", "access_token"),
-                ("client_id", browser.client.as_str()),
-                ("client_secret", browser.secret.as_str()),
-            ])
-            .send()
-            .await
-            .map_err(|_| ORG_DOWN)?;
-        let data: Value = response
-            .error_for_status()
-            .map_err(|_| ORG_DOWN)?
-            .json()
-            .await
-            .map_err(|_| ORG_DOWN)?;
+        let data = introspect(a, browser, provider, &token, "access_token", None).await?;
         if data["active"] != true
             || data["sub"] != self.user.subject
             || data["iss"] != provider.issuer

@@ -20,6 +20,9 @@ export function validServiceAccountSubject(value: unknown): value is string {
     /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(value)
 }
 
+export const accountRuleLists = ['serviceAccountSubjects', 'verifiedServiceAccountSubjects', 'agentKeyGrantManagers'] as const
+export type AccountRuleList = typeof accountRuleLists[number]
+
 export function sameServiceAccounts(left: string[], right: string[]): boolean {
   return left.length === right.length && left.every(subject => right.includes(subject))
 }
@@ -32,6 +35,8 @@ export type PermissionAction = {
   proxyCondition?: ProxyCondition | null
   serviceAccountScope?: string
   serviceAccountSubjects?: string[]
+  verifiedServiceAccountSubjects?: string[]
+  agentKeyGrantManagers?: string[]
   overridden: boolean
 }
 
@@ -51,6 +56,8 @@ export type PermissionChange = {
   roles: string[] | null
   proxyCondition?: ProxyCondition | null
   serviceAccountSubjects?: string[]
+  verifiedServiceAccountSubjects?: string[]
+  agentKeyGrantManagers?: string[]
 }
 
 const roleList = (value: unknown): value is string[] =>
@@ -84,10 +91,14 @@ function validProxyPolicy(action: PermissionAction): boolean {
 function validServiceAccountPolicy(action: PermissionAction): boolean {
   const accounts = action.serviceAccountSubjects
   const scope = action.serviceAccountScope
-  if (scope === undefined) return accounts === undefined
+  const managers = action.agentKeyGrantManagers
+  const candidates = action.verifiedServiceAccountSubjects
+  if (scope === undefined) return accounts === undefined && managers === undefined && candidates === undefined
+  if ((managers === undefined) !== (candidates === undefined)) return false
+  const validIds = (ids: unknown) => Array.isArray(ids) && ids.every(validServiceAccountSubject) && new Set(ids).size === ids.length
   // OAuth scope-token uses printable ASCII except double quote and backslash (RFC 6749 §3.3).
   return typeof scope === 'string' && scope.length > 0 && !/[^!#-\[\]-~]/.test(scope) &&
-    Array.isArray(accounts) && accounts.every(validServiceAccountSubject) && new Set(accounts).size === accounts.length
+    validIds(accounts) && (managers === undefined || (validIds(managers) && validIds(candidates)))
 }
 
 export async function requestPermissions(
@@ -120,9 +131,13 @@ export async function requestPermissions(
         [...a.roles, ...a.defaultRoles].every(role => data.roles.includes(role)))) {
     throw new Error(change ? 'saveFailed' : 'unavailable')
   }
-  if (change?.serviceAccountSubjects !== undefined) {
-    const saved = (data as PermissionPolicy).actions.find(action => action.id === change.action)?.serviceAccountSubjects
-    if (saved === undefined || !sameServiceAccounts(change.serviceAccountSubjects, saved)) throw new Error('saveFailed')
+  if (change) {
+    const saved = (data as PermissionPolicy).actions.find(action => action.id === change.action)
+    for (const list of accountRuleLists) {
+      const expected = change[list]
+      const actual = saved?.[list]
+      if (expected && (!actual || !sameServiceAccounts(expected, actual))) throw new Error('saveFailed')
+    }
   }
   return data
 }

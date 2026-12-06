@@ -116,9 +116,9 @@ async fn me(State(a): State<App>, h: HeaderMap) -> Result<Json<Identity>> {
     }))
 }
 #[derive(OpenApi)]
-#[openapi(paths(health, app_config, me, github::status, github::unlink, github::start, github::callback, contributions::list, permissions::read, permissions::update, permissions::options),
+#[openapi(paths(health, app_config, me, github::status, github::unlink, github::start, github::callback, contributions::list, permissions::read, permissions::update, permissions::options, permissions::read_service_account_grant, permissions::update_service_account_grant),
     components(schemas(Health, AppConfig, Identity, github::Status, github::Authorization, github::Identity,
-        contributions::ContributionPage, contributions::Contribution, permissions::OrganizationPermissions, permissions::ActionPermissions, permissions::Edit, permissions::ClaimOptions)),
+        contributions::ContributionPage, contributions::Contribution, permissions::OrganizationPermissions, permissions::ActionPermissions, permissions::Edit, permissions::ClaimOptions, permissions::ServiceAccountGrant, permissions::ServiceAccountGrantUpdate)),
     servers((url = "/")))]
 struct Catalog;
 pub fn document(config: &AppConfig) -> Value {
@@ -163,6 +163,10 @@ pub fn document(config: &AppConfig) -> Value {
     for (path, operation) in proofs.as_object().unwrap() {
         spec["paths"][path] = operation.clone();
     }
+    spec["components"]["securitySchemes"]["NyxIDGrantAgentKey"] = json!({
+        "type": "http", "scheme": "bearer",
+        "description": "A general personal NyxID Agent Key authorized for the grant-management Catalog and explicitly listed for the action."
+    });
     spec
 }
 
