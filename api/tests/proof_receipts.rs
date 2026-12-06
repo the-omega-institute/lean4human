@@ -2623,6 +2623,22 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
 fn book_template_updates_require_the_complete_official_delta_and_preserve_host_files() {
     use super::book_template::{self, MANAGED};
 
+    let manifest = |files: Value| {
+        serde_json::to_vec(&json!({
+            "schema":"trureturing-books.template-manifest.v1",
+            "template":"trureturing-books-template",
+            "files":files
+        }))
+        .unwrap()
+    };
+    let old_manifest = manifest(json!({".github/workflows/ci.yml":"old"}));
+    let official = manifest(json!({".github/workflows/ci.yml":"new"}));
+    assert!(book_template::manifest_delta(&old_manifest, &official).is_ok());
+    let mixed = manifest(
+        json!({".github/workflows/ci.yml":"new","lean/targets/proposition/Target.lean":"unexpected"}),
+    );
+    assert!(book_template::manifest_delta(&old_manifest, &mixed).is_err());
+
     let before = "a".repeat(40);
     let after = "b".repeat(40);
     let host = "c".repeat(40);
@@ -2684,7 +2700,7 @@ fn book_template_updates_require_the_complete_official_delta_and_preserve_host_f
     corrupt["truncated"] = json!(true);
     assert!(verify(&topic, &corrupt).is_err());
 
-    let evidence = doc! {"checkerRevision": ORIGINAL_EVENT_CHECKER, "nextCheckerRevision": ORIGINAL_EVENT_CHECKER, "bookTemplateRevision": book_template::RELEASE};
+    let evidence = doc! {"checkerRevision": ORIGINAL_EVENT_CHECKER, "nextCheckerRevision": ORIGINAL_EVENT_CHECKER, "bookTemplateRevision": &after};
     assert_eq!(
         next_policy_upgrade(None, &evidence),
         Ok(ORIGINAL_EVENT_CHECKER)

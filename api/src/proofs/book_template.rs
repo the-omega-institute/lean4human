@@ -1,18 +1,105 @@
 //! Admit the managed engineering update from the official prover template.
-use super::{sha, Verification, ORIGINAL_EVENT_CHECKER};
+use super::{json, sha, ProofAccess, Verification, ORIGINAL_EVENT_CHECKER};
+use reqwest::Method;
 use serde_json::Value;
 use std::collections::BTreeMap;
 
-pub(super) const BEFORE: &str = "3cf80e7bfc990570f067e9d801b69caa2633dd6a";
-pub(super) const RELEASE: &str = "505f5af4d5c6f373a805823ed5472d852ace9469";
 const INVALID: &str = "invalid_managed_template_update";
-
+const MANIFEST: &str = "template-manifest.json";
 pub(super) const MANAGED: &[&str] = &[
+    MANIFEST,
+    "template.toml",
     ".github/workflows/ci.yml",
     "tools/ci/plan.py",
     "tools/tests/test_ci_transport.py",
-    "template-manifest.json",
+    ".chrono-harness/config-linux-x86_64.json",
+    ".chrono-harness/config-macos-aarch64.json",
+    ".chrono-harness/judges-linux-x86_64.json",
+    ".chrono-harness/judges-macos-aarch64.json",
+    ".config/mise/conf.d/chrono-harness.toml",
+    ".github/actions/harness-tools/action.yml",
 ];
+
+// The topic's installed manifests name the input and output even for two
+// releases that share a version number. Follow only actual default-branch
+// snapshots. Each page continues from an immutable first parent.
+pub(super) async fn revisions(
+    access: &ProofAccess<'_>,
+    base: &Value,
+    head: &Value,
+) -> Verification<(String, String)> {
+    let object = |tree| -> Verification<String> {
+        entries(tree)?
+            .get(MANIFEST)
+            .filter(|entry| entry.kind == "blob" && entry.mode == "100644")
+            .map(|entry| entry.oid.to_owned())
+            .ok_or(INVALID)
+    };
+    let before = object(base)?;
+    let after = object(head)?;
+    if before == after {
+        return Err(INVALID);
+    }
+    let fields = r#"oid file(path:"template-manifest.json"){object{oid}}"#;
+    let mut page = "oid".to_owned();
+    for _ in 0..8 {
+        page = format!("{fields} parents(first:1){{nodes{{{page}}}}}");
+    }
+    let query = format!("query($rev:String!){{repository(owner:\"the-omega-institute\",name:\"lean4human-prover-template\"){{object(expression:$rev){{... on Commit{{{page}}}}}}}}}");
+    let mut revision = "refs/heads/main".to_owned();
+    let mut release = None;
+    loop {
+        let response: Value = json(access.request(Method::POST, "graphql").json(&json!({
+            "query":query, "variables":{"rev":revision}
+        })))
+        .await?;
+        if response.get("errors").is_some() {
+            return Err(INVALID);
+        }
+        let mut commit = &response["data"]["repository"]["object"];
+        while let Some(parents) = commit.get("parents") {
+            let oid = commit["oid"].as_str().filter(|s| sha(s)).ok_or(INVALID)?;
+            let manifest = commit["file"]["object"]["oid"].as_str();
+            if manifest == Some(before.as_str()) {
+                return Ok((oid.to_owned(), release.ok_or(INVALID)?));
+            }
+            if release.is_none() && manifest == Some(after.as_str()) {
+                release = Some(oid.to_owned());
+            }
+            commit = parents["nodes"].get(0).ok_or(INVALID)?;
+        }
+        let next = commit["oid"].as_str().filter(|s| sha(s)).ok_or(INVALID)?;
+        if next == revision {
+            return Err(INVALID);
+        }
+        revision = next.to_owned();
+    }
+}
+
+pub(super) fn manifest_delta(original: &[u8], candidate: &[u8]) -> Verification<()> {
+    let fields = |bytes: &[u8]| -> Verification<Value> {
+        let document: Value = serde_json::from_slice(bytes).map_err(|_| INVALID)?;
+        if document["schema"] != "trureturing-books.template-manifest.v1"
+            || document["template"] != "trureturing-books-template"
+            || !document["files"].is_object()
+        {
+            return Err(INVALID);
+        }
+        Ok(document)
+    };
+    let before = fields(original)?;
+    let after = fields(candidate)?;
+    let old = before["files"].as_object().ok_or(INVALID)?;
+    let new = after["files"].as_object().ok_or(INVALID)?;
+    if old
+        .keys()
+        .chain(new.keys())
+        .any(|path| old.get(path) != new.get(path) && !MANAGED.contains(&path.as_str()))
+    {
+        return Err(INVALID);
+    }
+    Ok(())
+}
 
 #[derive(PartialEq, Eq)]
 struct Entry<'a> {
@@ -83,9 +170,10 @@ pub(super) fn verify(
     }
     // A partially applied template release would register CI files the topic does not run.
     if !changed
-        || !MANAGED
-            .iter()
-            .all(|path| head.contains_key(path) && head.get(path) == release.get(path))
+        || !MANAGED.iter().all(|path| {
+            before.get(path) == release.get(path)
+                || (release.contains_key(path) && head.get(path) == release.get(path))
+        })
     {
         return Err(INVALID);
     }

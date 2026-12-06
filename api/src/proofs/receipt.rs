@@ -508,7 +508,7 @@ impl Attempt<'_> {
         &self,
         access: &ProofAccess<'_>,
         identity: &Identity,
-    ) -> Verification<(&'static str, Option<&'static str>)> {
+    ) -> Verification<(&'static str, Option<String>)> {
         let prefix = format!("repos/{}", self.slug);
         let base = &identity.base;
         let head = &identity.head;
@@ -536,11 +536,15 @@ impl Attempt<'_> {
                     &format!("repos/{source}/git/trees/{revision}?recursive=1"),
                 ))
             };
-            let (topic_base, template_base, template_release) = tokio::try_join!(
+            let (topic_base, old_manifest, new_manifest) = tokio::try_join!(
                 tree_at(self.slug, base),
-                tree_at(SOURCE, book_template::BEFORE),
-                tree_at(SOURCE, book_template::RELEASE),
+                raw_file(access, &prefix, "template-manifest.json", base),
+                raw_file(access, &prefix, "template-manifest.json", head),
             )?;
+            book_template::manifest_delta(&old_manifest, &new_manifest)?;
+            let (before, release) = book_template::revisions(access, &topic_base, &tree).await?;
+            let (template_base, template_release) =
+                tokio::try_join!(tree_at(SOURCE, &before), tree_at(SOURCE, &release),)?;
             book_template::verify(
                 &identity.harness_revision,
                 &topic_base,
@@ -548,7 +552,7 @@ impl Attempt<'_> {
                 &template_base,
                 &template_release,
             )?;
-            return Ok((ORIGINAL_EVENT_CHECKER, Some(book_template::RELEASE)));
+            return Ok((ORIGINAL_EVENT_CHECKER, Some(release)));
         }
         let next = check_upgrade_registry(&original, &candidate, &identity.harness_revision)?;
         let paths: &[_] = if identity.harness_revision == next {
