@@ -2,7 +2,7 @@ use super::policy;
 use super::*;
 use crate::provisioning::{
     paper_policy, ProofAccess, FORK_CHECKER, PROOF_WORKFLOW, PUBLISH_WORKFLOW,
-    RUN_UPSTREAM_CHECKER, UPDATE_CHECKER, VERIFIED_FORK_CHECKER,
+    RUN_UPSTREAM_CHECKER, SITE_REVIEW_CHECKER, UPDATE_CHECKER, VERIFIED_FORK_CHECKER,
 };
 use reqwest::{Method, RequestBuilder};
 use ring::digest::{digest, SHA256};
@@ -375,9 +375,7 @@ impl Attempt<'_> {
         if upload.policy_upgrade {
             let identity = check_upgrade_archive(self, run, pull, &registry, &bytes)?;
             artifacts.check_name(artifact, identity.pull_request, self.attempt, true)?;
-            let topic = self
-                .check_topic(app, access, run, pull, &identity, true)
-                .await?;
+            let topic = self.check_topic(access, run, pull, &identity).await?;
             let next_checker = self.check_policy_change(access, &identity).await?;
             let citation = doc! {
                 "verdict": POLICY_UPGRADE,
@@ -403,7 +401,7 @@ impl Attempt<'_> {
         artifacts.check_name(artifact, number, self.attempt, run.topic_workflow())?;
         let topic = if run.topic_workflow() {
             Some(
-                self.check_topic(app, access, run, pull, &evidence.identity, false)
+                self.check_topic(access, run, pull, &evidence.identity)
                     .await?,
             )
         } else {
@@ -448,12 +446,10 @@ impl Attempt<'_> {
 
     async fn check_topic(
         &self,
-        app: &App,
         access: &ProofAccess<'_>,
         run: &Run,
         pull: Option<&RunPull>,
         identity: &Identity,
-        policy_upgrade: bool,
     ) -> Verification<TopicProof> {
         let canonical = self.fetch_pull(access, identity.pull_request).await?;
         self.check_canonical_pull(run, identity, &canonical)?;
@@ -461,14 +457,11 @@ impl Attempt<'_> {
             return Err("canonical_pull_request_mismatch");
         }
         self.check_topic_source(access, run, identity).await?;
-        let author_id = canonical.user.id.to_string();
-        self.check_proof_author(app, access, &identity.base, policy_upgrade, &canonical.user)
-            .await?;
         Ok(TopicProof {
             pull_id: canonical.pull.id.to_string(),
             head_repository: run.head_repository.id.to_string(),
             head_branch: canonical.pull.head.branch,
-            author_id,
+            author_id: canonical.user.id.to_string(),
             base_sha: Some(identity.base.clone()),
         })
     }
@@ -2012,7 +2005,7 @@ fn check_upgrade_archive(
         || !sha(&identity.base)
         || !matches!(
             identity.harness_revision.as_str(),
-            CHECKER | UPDATE_CHECKER | FORK_CHECKER | VERIFIED_FORK_CHECKER
+            CHECKER | UPDATE_CHECKER | FORK_CHECKER | VERIFIED_FORK_CHECKER | SITE_REVIEW_CHECKER
         )
         || identity.base == attempt.registration.baseline_sha
             && identity.harness_revision != registry.harness_revision
@@ -2027,7 +2020,7 @@ fn check_upgrade_archive(
         || registry.branch != "main"
         || !matches!(
             registry.harness_revision.as_str(),
-            CHECKER | UPDATE_CHECKER | FORK_CHECKER | VERIFIED_FORK_CHECKER
+            CHECKER | UPDATE_CHECKER | FORK_CHECKER | VERIFIED_FORK_CHECKER | SITE_REVIEW_CHECKER
         )
         || registry.targets.len() != 1
         || !registry
@@ -2092,6 +2085,7 @@ fn next_policy_upgrade(prior: Option<&str>, evidence: &Document) -> Verification
         UPDATE_CHECKER => policy::Checker::Updates,
         FORK_CHECKER => policy::Checker::Fork,
         VERIFIED_FORK_CHECKER => policy::Checker::VerifiedFork,
+        SITE_REVIEW_CHECKER => policy::Checker::SiteReview,
         RUN_UPSTREAM_CHECKER => policy::Checker::RunUpstream,
         _ => policy::Checker::Unknown,
     };
@@ -2100,6 +2094,7 @@ fn next_policy_upgrade(prior: Option<&str>, evidence: &Document) -> Verification
         Some(policy::Checker::Updates) => Ok(UPDATE_CHECKER),
         Some(policy::Checker::Fork) => Ok(FORK_CHECKER),
         Some(policy::Checker::VerifiedFork) => Ok(VERIFIED_FORK_CHECKER),
+        Some(policy::Checker::SiteReview) => Ok(SITE_REVIEW_CHECKER),
         Some(policy::Checker::RunUpstream) => Ok(RUN_UPSTREAM_CHECKER),
         _ => Err(OWNER_UNVERIFIED),
     }
@@ -2137,7 +2132,10 @@ fn check_upgrade_registry(
             let next = match checker {
                 UPDATE_CHECKER => FORK_CHECKER,
                 FORK_CHECKER => VERIFIED_FORK_CHECKER,
-                VERIFIED_FORK_CHECKER => RUN_UPSTREAM_CHECKER,
+                VERIFIED_FORK_CHECKER if candidate["harness_revision"] == SITE_REVIEW_CHECKER => {
+                    SITE_REVIEW_CHECKER
+                }
+                VERIFIED_FORK_CHECKER | SITE_REVIEW_CHECKER => RUN_UPSTREAM_CHECKER,
                 _ => return Err(INVALID_UPGRADE),
             };
             expected_registry.insert("harness_revision".into(), json!(next));

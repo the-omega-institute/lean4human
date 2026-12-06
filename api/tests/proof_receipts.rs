@@ -428,7 +428,9 @@ fn fork_precheck_upgrade_preserves_the_admitted_topic() {
     for (base, next) in [
         (UPDATE_CHECKER, FORK_CHECKER),
         (FORK_CHECKER, VERIFIED_FORK_CHECKER),
+        (VERIFIED_FORK_CHECKER, SITE_REVIEW_CHECKER),
         (VERIFIED_FORK_CHECKER, RUN_UPSTREAM_CHECKER),
+        (SITE_REVIEW_CHECKER, RUN_UPSTREAM_CHECKER),
     ] {
         let mut original = fixture["registry"].clone();
         original["harness_revision"] = json!(base);
@@ -449,9 +451,13 @@ fn fork_precheck_upgrade_preserves_the_admitted_topic() {
             UPDATE_CHECKER,
             FORK_CHECKER,
             VERIFIED_FORK_CHECKER,
+            SITE_REVIEW_CHECKER,
             RUN_UPSTREAM_CHECKER,
         ] {
-            if wrong != next {
+            if wrong != next
+                && !(base == VERIFIED_FORK_CHECKER
+                    && matches!(wrong, SITE_REVIEW_CHECKER | RUN_UPSTREAM_CHECKER))
+            {
                 let mut other = candidate.clone();
                 other["harness_revision"] = json!(wrong);
                 assert_eq!(check(&other), Err(INVALID_UPGRADE));
@@ -515,14 +521,39 @@ fn fork_precheck_upgrade_follows_the_verified_topic_history() {
             Err(OWNER_UNVERIFIED)
         );
     }
-    let upstream = doc! {"checkerRevision": VERIFIED_FORK_CHECKER, "nextCheckerRevision": RUN_UPSTREAM_CHECKER};
+    let reviewed =
+        doc! {"checkerRevision": VERIFIED_FORK_CHECKER, "nextCheckerRevision": SITE_REVIEW_CHECKER};
     for prior in [None, Some(VERIFIED_FORK_CHECKER)] {
         assert_eq!(
-            next_policy_upgrade(prior, &upstream),
-            Ok(RUN_UPSTREAM_CHECKER)
+            next_policy_upgrade(prior, &reviewed),
+            Ok(SITE_REVIEW_CHECKER)
         );
     }
-    for prior in [CHECKER, UPDATE_CHECKER, FORK_CHECKER, RUN_UPSTREAM_CHECKER] {
+    for prior in [CHECKER, UPDATE_CHECKER, FORK_CHECKER, SITE_REVIEW_CHECKER] {
+        assert_eq!(
+            next_policy_upgrade(Some(prior), &reviewed),
+            Err(OWNER_UNVERIFIED)
+        );
+    }
+    for checker in [VERIFIED_FORK_CHECKER, SITE_REVIEW_CHECKER] {
+        let upstream =
+            doc! {"checkerRevision": checker, "nextCheckerRevision": RUN_UPSTREAM_CHECKER};
+        for prior in [None, Some(checker)] {
+            assert_eq!(
+                next_policy_upgrade(prior, &upstream),
+                Ok(RUN_UPSTREAM_CHECKER)
+            );
+        }
+    }
+    let upstream =
+        doc! {"checkerRevision": SITE_REVIEW_CHECKER, "nextCheckerRevision": RUN_UPSTREAM_CHECKER};
+    for prior in [
+        CHECKER,
+        UPDATE_CHECKER,
+        FORK_CHECKER,
+        VERIFIED_FORK_CHECKER,
+        RUN_UPSTREAM_CHECKER,
+    ] {
         assert_eq!(
             next_policy_upgrade(Some(prior), &upstream),
             Err(OWNER_UNVERIFIED)
@@ -1875,6 +1906,7 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
         "outsider_update",
         "unverified_first_merge",
         "policy_upgrade",
+        "site_review_upgrade",
         "policy_upgrade_with_unknown_field",
         "policy_upgrade_extra_change",
         "policy_upgrade_enable_updates",
@@ -1910,10 +1942,12 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
             _ => BASE,
         };
         let enable_updates = scenario == "policy_upgrade_enable_updates";
+        let site_review = scenario == "site_review_upgrade";
         let both_upgrades_landed = scenario == "first_proof_after_upgrade";
         let first_upgrade_landed =
             enable_updates || both_upgrades_landed || scenario == "proof_during_policy_upgrade";
         let upgrade = enable_updates
+            || site_review
             || matches!(
                 scenario,
                 "policy_upgrade"
@@ -1928,7 +1962,9 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
         let mut identity = original_identity();
         identity["base"] = json!(base);
         identity["contributor_id"] = json!(contributor);
-        let checker = if base != BASE {
+        let checker = if site_review {
+            VERIFIED_FORK_CHECKER
+        } else if base != BASE {
             provisioning::UPDATE_CHECKER
         } else {
             CHECKER
@@ -1945,7 +1981,7 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
         canonical["base"]["sha"] = json!(base);
         canonical["user"]["id"] = json!(contributor);
         let mut run = run.clone();
-        if upgrade {
+        if upgrade || scenario == "admin_update" {
             canonical["head"]["repo"]["id"] = json!(REPOSITORY);
             run["head_repository"]["id"] = json!(REPOSITORY);
             artifact["workflow_run"]["head_repository_id"] = json!(REPOSITORY);
@@ -2135,18 +2171,31 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
                     path if path == format!("/contents/{PROOF_WORKFLOW}") => {
                         let revision = query.as_deref().and_then(|value| value.strip_prefix("ref="));
                         assert!(revision == Some(base) || upgrade && revision == Some(HEAD));
+                        if site_review {
+                            let version = if revision == Some(HEAD) { SITE_REVIEW_CHECKER } else { checker };
+                            return include_str!("fixtures/mathesis/review-paper-proof.yml").replace(SITE_REVIEW_CHECKER, version).into_response();
+                        }
                         return include_str!("fixtures/mathesis/paper-proof.yml")
                             .replace(CHECKER, if upgrade && revision == Some(HEAD) { UPDATE_CHECKER } else { checker })
                             .into_response();
                     }
                     path if upgrade && path == format!("/contents/{PUBLISH_WORKFLOW}") => {
                         assert_eq!(query, Some(format!("ref={HEAD}")));
+                        if site_review {
+                            return include_str!("fixtures/mathesis/review-paper-publish.yml").into_response();
+                        }
                         return include_str!("fixtures/mathesis/paper-publish.yml")
                             .replace(CHECKER, UPDATE_CHECKER)
                             .into_response();
                     }
                     "/contents/lean/targets.json" => {
-                        if upgrade && query == Some(format!("ref={HEAD}")) {
+                        if site_review {
+                            assert!(query == Some(format!("ref={BASE}")) || query == Some(format!("ref={HEAD}")));
+                            let mut registry = registry;
+                            registry["allow_solution_updates"] = json!(true);
+                            registry["harness_revision"] = json!(if query == Some(format!("ref={HEAD}")) { SITE_REVIEW_CHECKER } else { checker });
+                            registry
+                        } else if upgrade && query == Some(format!("ref={HEAD}")) {
                             let mut candidate = registry;
                             candidate["harness_revision"] = json!(UPDATE_CHECKER);
                             if enable_updates || scenario == "policy_upgrade_with_unknown_field" {
@@ -2347,33 +2396,40 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
                 assert_eq!(posts.load(Ordering::Relaxed), 0);
                 assert!(!initial.contains_key("verifiedReceipt"));
             }
-            _ if should_close || unknown_permission || scenario == "unverified_first_merge" => {
+            _ if should_close
+                || unknown_permission
+                || matches!(
+                    scenario,
+                    "unverified_first_merge" | "proof_during_policy_upgrade"
+                ) =>
+            {
                 assert_eq!(
-                    initial.get_str("receiptReason").unwrap(),
+                    initial.get_str("mergeStatus").unwrap(),
                     if should_close {
                         "proof_author_or_write_access_required"
                     } else if unknown_permission {
                         "repository_permission_unverified"
+                    } else if scenario == "proof_during_policy_upgrade" {
+                        "topic_policy_upgrade_pending"
                     } else {
                         "repository_owner_unverified"
                     }
                 );
-                assert!(!initial.contains_key("verifiedReceipt"));
-                assert!(!initial.contains_key("mergeStatus"));
+                assert_eq!(initial.get_str("receiptStatus").unwrap(), "proved");
+                assert!(initial.contains_key("verifiedReceipt"));
                 assert_eq!(posts.load(Ordering::Relaxed), 0);
                 let history =
                     receipt_json(&app, &format!("/api/v1/problems/{PROBLEM_ID}/proofs")).await;
-                assert!(history["proofs"].as_array().unwrap().is_empty());
+                assert_eq!(history["status"], "proved");
+                assert_eq!(history["proofs"].as_array().unwrap().len(), 1);
+                assert_eq!(
+                    history["proofs"][0]["author"]["githubId"],
+                    contributor.to_string()
+                );
+                assert_eq!(history["proofs"][0]["pullRequestNumber"], "4");
             }
-            "policy_upgrade_extra_change"
-            | "policy_upgrade_with_unknown_field"
-            | "proof_during_policy_upgrade" => {
-                let reason = if scenario == "proof_during_policy_upgrade" {
-                    "topic_policy_upgrade_pending"
-                } else {
-                    INVALID_UPGRADE
-                };
-                assert_eq!(initial.get_str("receiptReason").unwrap(), reason);
+            "policy_upgrade_extra_change" | "policy_upgrade_with_unknown_field" => {
+                assert_eq!(initial.get_str("receiptReason").unwrap(), INVALID_UPGRADE);
                 assert!(!initial.contains_key("verifiedReceipt"));
                 assert_eq!(posts.load(Ordering::Relaxed), 0);
             }
@@ -2418,6 +2474,23 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
                 assert_eq!(history["proofs"].as_array().unwrap().len(), 1);
             }
             _ => {
+                if site_review {
+                    let evidence = initial
+                        .get_document("verifiedReceipt")
+                        .unwrap()
+                        .get_document("citation")
+                        .unwrap()
+                        .get_document("receiptEvidence")
+                        .unwrap();
+                    assert_eq!(
+                        evidence.get_str("checkerRevision").unwrap(),
+                        VERIFIED_FORK_CHECKER
+                    );
+                    assert_eq!(
+                        evidence.get_str("nextCheckerRevision").unwrap(),
+                        SITE_REVIEW_CHECKER
+                    );
+                }
                 let receipt_status = if upgrade { POLICY_UPGRADE } else { "proved" };
                 assert!(initial.contains_key("verifiedReceipt"), "{scenario}");
                 assert_eq!(

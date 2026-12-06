@@ -46,6 +46,7 @@ struct Publication {
     provisioning: Option<Status>,
     repository: Option<VerifiedRepository>,
     frozen: Option<Frozen>,
+    source_review: Option<crate::publishing::SourceReview>,
 }
 
 impl Publication {
@@ -120,7 +121,8 @@ struct VerifiedRepository {
 
 pub(crate) use target::{
     lean_file, paper_policy, publication_url, PublisherRun, CHECKER, FORK_CHECKER, PAPER_POLICIES,
-    PROOF_WORKFLOW, PUBLISH_WORKFLOW, RUN_UPSTREAM_CHECKER, UPDATE_CHECKER, VERIFIED_FORK_CHECKER,
+    PROOF_WORKFLOW, PUBLISH_WORKFLOW, RUN_UPSTREAM_CHECKER, SITE_REVIEW_CHECKER, UPDATE_CHECKER,
+    VERIFIED_FORK_CHECKER,
 };
 
 impl ProblemProvisioner {
@@ -230,7 +232,7 @@ impl ProblemProvisioner {
         let publication = self
             .problems
             .find_one(filter.clone())
-            .projection(doc! {"problemId": 1, "provisioning": 1, "repository": 1, "frozen": 1})
+            .projection(doc! {"problemId": 1, "provisioning": 1, "repository": 1, "frozen": 1, "sourceReview": 1})
             .await
             .map_err(|_| ResumeError::Database)?
             .ok_or(ResumeError::NotPublished)?;
@@ -258,6 +260,7 @@ impl ProblemProvisioner {
             filter,
             status,
             frozen: publication.frozen,
+            source_review: publication.source_review,
         };
         match attempt.run(publication.repository).await {
             Ok(status) => Ok(status),
@@ -272,6 +275,7 @@ impl ProblemProvisioner {
         repository_id: u64,
         installation_id: Option<u64>,
         run: PublisherRun<'_>,
+        review_branch: Option<&str>,
     ) -> Result<bool, ResumeError> {
         if !self.configured() {
             return Ok(false);
@@ -284,6 +288,14 @@ impl ProblemProvisioner {
         let Some(publisher) = self.publisher_attempt(filter).await? else {
             return Ok(false);
         };
+        if let Some(branch) = review_branch {
+            let Some(review) = publisher.attempt.source_review.as_ref() else {
+                return Ok(false);
+            };
+            if target::source_review_branch(review).map_err(|_| ResumeError::Database)? != branch {
+                return Ok(false);
+            }
+        }
         let pending = serialize_to_document(&PendingPublisher {
             name: publisher.attempt.name,
             revision: publisher.attempt.status.revision,
@@ -401,6 +413,53 @@ impl ProblemProvisioner {
         Ok(())
     }
 
+    pub(crate) async fn validate_review(
+        &self,
+        id: ObjectId,
+        review: &mut crate::publishing::SourceReview,
+    ) -> Result<(), crate::JsonError> {
+        let mut filter = publisher_filter();
+        filter.insert("_id", id);
+        let pending = self
+            .publisher_attempt(filter)
+            .await
+            .map_err(|_| crate::publishing::BAD_DATA)?
+            .ok_or(crate::ApiError(
+                reqwest::StatusCode::CONFLICT,
+                "problem_not_awaiting_review",
+            ))?;
+        let github = self.github.as_ref().ok_or(crate::ApiError(
+            reqwest::StatusCode::SERVICE_UNAVAILABLE,
+            "github_app_not_configured",
+        ))?;
+        let repo_id = pending
+            .verified
+            .id
+            .parse()
+            .map_err(|_| crate::publishing::BAD_DATA)?;
+        let unavailable = crate::ApiError(
+            reqwest::StatusCode::SERVICE_UNAVAILABLE,
+            "review_repository_unavailable",
+        );
+        let reader = github
+            .target_access(&pending.verified.installation_id, repo_id)
+            .await
+            .map_err(|_| unavailable)?;
+        let repository = pending
+            .attempt
+            .read_repository(&reader, &pending.intent, &pending.verified)
+            .await
+            .map_err(|_| unavailable)?;
+        target::validate_review(
+            &reader,
+            &repository,
+            &pending.verified,
+            &pending.frozen,
+            review,
+        )
+        .await
+    }
+
     async fn publisher_attempt(
         &self,
         mut filter: Document,
@@ -409,7 +468,7 @@ impl ProblemProvisioner {
             .problems
             .find(filter.clone())
             .limit(2)
-            .projection(doc! {"problemId": 1, "provisioning": 1, "repository": 1, "frozen": 1})
+            .projection(doc! {"problemId": 1, "provisioning": 1, "repository": 1, "frozen": 1, "sourceReview": 1})
             .await
             .map_err(|_| ResumeError::Database)?;
         let Some(publication) = matches
@@ -469,6 +528,7 @@ impl ProblemProvisioner {
             filter,
             status,
             frozen: None,
+            source_review: publication.source_review,
         };
         Ok(Some(PublisherAttempt {
             attempt,
@@ -525,6 +585,19 @@ struct PublisherAttempt<'a> {
 
 impl PublisherAttempt<'_> {
     async fn verify(self, github: &GitHub, saved: &PendingPublisher) -> Result<(), ResumeError> {
+        // A signed review-branch completion only wakes a previously authorized operation.
+        // Delivery independently checks the exact PR, head and successful jobs from GitHub.
+        if matches!(saved.event.as_str(), "pull_request" | "pull_request_target") {
+            if self.attempt.source_review.is_some() {
+                let id = self
+                    .attempt
+                    .filter
+                    .get_object_id("_id")
+                    .map_err(|_| ResumeError::Database)?;
+                self.attempt.service.resume(id).await?;
+            }
+            return Ok(());
+        }
         let repository_id = saved
             .repository_id
             .parse::<u64>()
@@ -556,6 +629,7 @@ impl PublisherAttempt<'_> {
                 &run,
                 &self.frozen,
                 &lean,
+                self.attempt.source_review.as_ref(),
             )
             .await?;
             Ok::<_, Failure>((repository, target))
@@ -602,6 +676,7 @@ struct Attempt<'a> {
     filter: mongodb::bson::Document,
     status: Status,
     frozen: Option<Frozen>,
+    source_review: Option<crate::publishing::SourceReview>,
 }
 
 enum AttemptError {
@@ -912,8 +987,18 @@ impl Attempt<'_> {
 
         let workspace =
             target::register(session, repository, verified, workspace, frozen, &lean).await?;
-        let Some(mut target) =
-            target::read_ready(&session.reader, repository, verified, workspace, &lean).await?
+        if let Some(review) = self.source_review.as_ref() {
+            target::deliver_source_review(session, repository, &workspace, review).await?;
+        }
+        let Some(mut target) = target::read_ready(
+            &session.reader,
+            repository,
+            verified,
+            workspace,
+            &lean,
+            self.source_review.as_ref(),
+        )
+        .await?
         else {
             if self.status.error.is_none() {
                 return Ok(self.status.clone());

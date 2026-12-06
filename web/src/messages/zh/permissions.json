@@ -83,5 +83,6 @@
   "action.problem.read": "查看题目草稿",
   "action.problem.edit": "编辑题目草稿及元数据",
   "action.problem.publish": "发布或恢复题目",
+  "action.problem.review": "审核已固定的题目命题",
   "action.proof.review": "复核并合入已验证的证明"
 }

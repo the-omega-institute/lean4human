@@ -125,6 +125,200 @@
         "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ProblemPublishRevision"}}}}
       }
     },
+    "/api/v1/admin/problems/{id}/review": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{24}$"
+          }
+        }
+      ],
+      "get": {
+        "security": [
+          {
+            "NyxIDProxy": [],
+            "NyxIDDelegation": []
+          },
+          {
+            "NyxIDProxy": [],
+            "NyxIDForwardedBearer": []
+          },
+          {
+            "BrowserSession": []
+          },
+          {
+            "NyxIDServiceAccount": []
+          }
+        ],
+        "summary": "Read the evidence coordinates for an independent source review",
+        "operationId": "getProblemSourceReview",
+        "responses": {
+          "200": {
+            "description": "Current immutable source and caller-specific public review operation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemReviewContext"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Provide a browser session, a signed NyxID proxy identity with matching authorization, or a current scoped service account token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller must have the organization permission for this operation. Browser mutations require the same origin.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The internal problem ID does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Another review won the revision or the frozen repository no longer matches this request.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "$ref": "#/components/responses/AdminProblemUnavailable"
+          },
+          "400": {
+            "description": "The original gaps or unsupported review evidence must be corrected.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "security": [
+          {
+            "NyxIDProxy": [],
+            "NyxIDDelegation": []
+          },
+          {
+            "NyxIDProxy": [],
+            "NyxIDForwardedBearer": []
+          },
+          {
+            "BrowserSession": []
+          },
+          {
+            "NyxIDServiceAccount": []
+          }
+        ],
+        "summary": "Submit an independent source review of the frozen proposition",
+        "description": "Requires problem.review. Supply the two coordinates returned by GET, clause anchors and the reviewer’s mathematical findings. The server constructs the original source packets and computes their digests. An identical submission from the same reviewer resumes the recorded review.",
+        "operationId": "submitProblemSourceReview",
+        "responses": {
+          "200": {
+            "description": "The existing publication and current provisioning state, including any recorded provider failure. Recovery uses the original published revision and repository name.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminProblem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Provide a browser session, a signed NyxID proxy identity with matching authorization, or a current scoped service account token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller must have the organization permission for this operation. Browser mutations require the same origin.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The internal problem ID does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Another review won the revision or the frozen repository no longer matches this request.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "$ref": "#/components/responses/AdminProblemUnavailable"
+          },
+          "400": {
+            "description": "The original gaps or unsupported review evidence must be corrected.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProblemReviewInput"
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/admin/problems/{id}/recover": {
       "parameters": [{"in": "path", "name": "id", "required": true, "schema": {"type": "string", "pattern": "^[0-9a-f]{24}$"}}],
       "post": {
@@ -191,6 +385,313 @@
       }
     },
     "schemas": {
+      "ProblemReviewInput": {
+        "type": "object",
+        "properties": {
+          "revision": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "sourceRevision": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{40}$"
+          },
+          "targetDigest": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "proposal": {
+            "type": "object",
+            "properties": {
+              "reading": {
+                "type": "object",
+                "properties": {
+                  "en": {
+                    "type": "object",
+                    "properties": {
+                      "motivation": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "contribution": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "credit": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    },
+                    "required": [
+                      "motivation",
+                      "contribution",
+                      "credit"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "zh": {
+                    "type": "object",
+                    "properties": {
+                      "motivation": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "contribution": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "credit": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    },
+                    "required": [
+                      "motivation",
+                      "contribution",
+                      "credit"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "required": [
+                  "en",
+                  "zh"
+                ],
+                "additionalProperties": false
+              },
+              "clauses": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 128,
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "excerpt": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "lean_fragment": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "excerpt",
+                    "lean_fragment"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "review_scope": {
+                "type": "object",
+                "properties": {
+                  "correspondence": {
+                    "type": "object",
+                    "properties": {
+                      "source_statement": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "definitions": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "hypotheses": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "conclusion": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "correspondence": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "scope": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    },
+                    "required": [
+                      "source_statement",
+                      "definitions",
+                      "hypotheses",
+                      "conclusion",
+                      "correspondence",
+                      "scope"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "domains": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "boundary_cases": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "nonvacuity": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "dependencies": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "required": [
+                  "correspondence",
+                  "domains",
+                  "boundary_cases",
+                  "nonvacuity",
+                  "dependencies"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "reading",
+              "clauses",
+              "review_scope"
+            ],
+            "additionalProperties": false
+          },
+          "audit": {
+            "type": "object",
+            "properties": {
+              "disposition": {
+                "const": "supported"
+              },
+              "source_completeness_argument": {
+                "type": "string",
+                "minLength": 1
+              },
+              "clauses": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 128,
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "clause": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "verdict": {
+                      "const": "matches"
+                    },
+                    "quantifiers": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "definitions": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "hypotheses": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "conclusion": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "boundary_cases": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "nonvacuity": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "dependencies": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "scope_and_credit": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "required": [
+                    "clause",
+                    "verdict",
+                    "quantifiers",
+                    "definitions",
+                    "hypotheses",
+                    "conclusion",
+                    "boundary_cases",
+                    "nonvacuity",
+                    "dependencies",
+                    "scope_and_credit"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            },
+            "required": [
+              "disposition",
+              "source_completeness_argument",
+              "clauses"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "revision",
+          "sourceRevision",
+          "targetDigest",
+          "proposal",
+          "audit"
+        ],
+        "additionalProperties": false
+      },
+      "ProblemReviewContext": {
+        "type": "object",
+        "properties": {
+          "revision": {
+            "type": "integer"
+          },
+          "sourceRevision": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{40}$"
+          },
+          "targetDigest": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "repositoryUrl": {
+            "type": "string",
+            "minLength": 1
+          },
+          "reviewerOperation": {
+            "type": "string",
+            "minLength": 1
+          },
+          "state": {
+            "enum": [
+              "ready",
+              "submitted",
+              "awaiting_review"
+            ]
+          }
+        },
+        "required": [
+          "revision",
+          "sourceRevision",
+          "targetDigest",
+          "repositoryUrl",
+          "reviewerOperation",
+          "state"
+        ],
+        "additionalProperties": false
+      },
       "InvalidLeanTarget": {
         "type": "object",
         "properties": {

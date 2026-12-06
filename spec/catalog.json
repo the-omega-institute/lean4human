@@ -157,7 +157,8 @@
         "Publish tags with a stable lowercase English URL key, a category (subject, source, form or collection), and English and Chinese labels. Source and form describe the original entry adopted for the proposition. Background references and verified proof status have separate roles. Store free-text or original provenance and multiple structured citations, URLs and locators without external lookup.",
         "Administrators can save translations of title, statement, assumptions, source, citations and locators by registered site language, preview a saved draft in a selected language, and add or correct display translations on a published revision.",
         "Allow display title, tags and references to be corrected with the current revision. Preserve the frozen publication, number, repository, target and existing proof records.",
-        "Return the recorded provisioning step, verified repository and pinned publication input links and actionable failure details to administrators. Keep the problem out of the public catalog through awaiting_target. Set ready after reading back the admitted target and original pinned elaboration for the candidate Lean file."
+        "Return the recorded provisioning step, verified repository and pinned publication input links and actionable failure details to administrators. Keep the problem out of the public catalog through awaiting_target. Set ready after reading back the admitted target and original pinned elaboration for the candidate Lean file.",
+        "A separately authorized reviewer can read the immutable source and target, submit a clause-by-clause review and resume its native admission. Creation and ordinary publication recovery keep a target preparing until the explicit review is accepted. The protected merge and original default-branch elaboration must match before the site opens the target for proof submissions."
       ],
       "requires": [
         "app/nyxid-account",
@@ -176,7 +177,7 @@
       "behavior": "Default first visits to English, support Simplified Chinese, encode the selected locale in the URL and remember it in the browser.",
       "acceptance": [
         "Home, catalog, account and OAuth returns preserve the locale. Switching language retains the page and mounted assistant.",
-        "Use English for the default repository guides, including AGENTS.md and CLAUDE.md after setup. Link to their Simplified Chinese editions. Adding a language requires a registry entry and translated resources without application logic changes.",
+        "Default development collaboration and repository agent replies to Simplified Chinese. After setup, AGENTS.md and CLAUDE.md open the Simplified Chinese guide, which links to the English edition. Adding a language requires a registry entry and translated resources without application logic changes.",
         "The website serves the home page, catalog, problem details and account at shareable locale-prefixed paths. Direct loads, reloads and browser history preserve the destination. Existing catalog and account hash bookmarks open their canonical paths. Removed page URLs return to the catalog in the selected language."
       ]
     },
@@ -233,6 +234,7 @@
         "The proof SHA and original run attempt stay readable after a later failed run or PR closure. Reprocessing the same proved commit leaves one history record.",
         "The target and its Mathlib environment stay fixed. By default a proof uses Mathlib alone. When the contributor enables trureturing, the proof history and detail APIs expose the original resolved upstream commit. Each imported library, including transitive dependencies, must match its own URL and commit in the original plan, compiled environment and compiler receipt.",
         "The PR author's numeric GitHub ID supports deferred attribution and matching to the current account binding.",
+        "Publish every verified proof or disproof receipt with its original PR author regardless of repository role. The App checks repository access when authorizing a merge.",
         "The App automatically merges an eligible proof or disproof PR after verifying its Lean CI receipt, current base, head and candidate tree. The author of the first verified proof or disproof to land on protected main becomes the topic maintainer, identified by numeric GitHub ID. Later proof PRs from that author or a user with write, maintain or admin access to the topic repository must pass the same CI. After the first merge the App closes other authors' open, newly opened and reopened PRs targeting main. When ownership or permissions cannot be verified, it keeps the PR open and withholds merge authorization."
       ],
       "evidence": [
