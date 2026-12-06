@@ -24,6 +24,7 @@ const ANSWERS: [&str; 2] = [
 ];
 pub(crate) const CHECKER: &str = "55048672a6a06975ea8b588e2d4e93f374581cda";
 pub(crate) const UPDATE_CHECKER: &str = "cf81743c82e46e0ab32f752566fa6f727962e770";
+pub(crate) const FORK_CHECKER: &str = "879408508ffc5ebe5ffb98fb1c8dbcbe2b376eeb";
 pub(crate) const PUBLISH_WORKFLOW: &str = ".github/workflows/paper-publish.yml";
 pub(crate) const PROOF_WORKFLOW: &str = ".github/workflows/paper-proof.yml";
 
@@ -35,7 +36,7 @@ pub(crate) struct PaperPolicy {
 }
 
 // SHA-256 of the proof and publication workflows emitted by paper-init at each pinned checker.
-const PAPER_POLICIES: [PaperPolicy; 2] = [
+const PAPER_POLICIES: [PaperPolicy; 3] = [
     PaperPolicy {
         checker: CHECKER,
         proof_digest: "3958fd9a7af43777e5c6fa695711e1e29dcf97432972f24bbc572bcd4cbc2030",
@@ -46,6 +47,12 @@ const PAPER_POLICIES: [PaperPolicy; 2] = [
         checker: UPDATE_CHECKER,
         proof_digest: "c5d07c4eca5d42ad603c52052bde0f30d1725b1ff83635765711521557ba23dd",
         publish_digest: "5f54dfb8846915bb1f10053317c512e22d1e2629e9d3baf7f311fbf57f218e31",
+        allow_solution_updates: true,
+    },
+    PaperPolicy {
+        checker: FORK_CHECKER,
+        proof_digest: "888a5d0f1a188f5f4e9df2cf1cd03aeb2088c1e8fa6779918eb10f92165b671c",
+        publish_digest: "9a865576109a339f584804e984e063b3d9b08b9e883fb819f4f736c1551976c7",
         allow_solution_updates: true,
     },
 ];
