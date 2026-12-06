@@ -43,6 +43,13 @@
             "run",
             "app-install-web"
           ]
+        },
+        "verify_browser": {
+          "operation": "verify.browser-policy",
+          "tool": "sh",
+          "argv": [
+            ".chrono-harness/verification/browser_policy.sh"
+          ]
         }
       },
       "manifest": "web/package.json",

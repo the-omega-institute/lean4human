@@ -1,3 +1,4 @@
+import { claimHeading, showClaimEvidence } from './browserPolicy.ts'
 import { pageHref, type Locale } from './locale.ts'
 
 const proofStatuses = ['unproved', 'proved', 'disproved'] as const
@@ -26,18 +27,20 @@ export function literatureRoleLabel(role: LiteratureRole, date: string | undefin
 
 export function contributionHeading(literature: Literature | undefined, status: ProofStatus, copy: Record<string, string>) {
   const kind = literature?.contribution?.kind
-  if (!kind || status === 'unproved') return
-  return copy[kind === 'open-resolution' ? kind + '-' + status : kind]
+  const heading = claimHeading(Boolean(kind), status !== 'unproved', kind === 'open-resolution')
+  if (heading === 'hidden') return
+  return copy[heading === 'resolution' ? kind + '-' + status : kind!]
 }
 
 export function contributionEvidence(problem: ProblemDetail) {
   const claim = problem.literature?.contribution
-  if (!claim || !problem.references[claim.referenceIndex]) return
-  const referenceNumber = claim.referenceIndex + 1
+  const reference = claim && problem.references[claim.referenceIndex]
+  if (!showClaimEvidence(problem.status !== 'unproved', Boolean(claim), Boolean(reference))) return
+  const referenceNumber = claim!.referenceIndex + 1
   return {
     referenceNumber,
     referenceHref: '#reference-' + referenceNumber,
-    commitHref: problem.repository.url.replace(/\/$/, '') + '/commit/' + claim.proofSha,
+    commitHref: problem.repository.url.replace(/\/$/, '') + '/commit/' + claim!.proofSha,
   }
 }
 

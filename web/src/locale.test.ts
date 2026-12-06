@@ -161,6 +161,7 @@ test('a positive receipt on a counterexample target preserves the recorded scope
     referenceNumber: 2, referenceHref: '#reference-2', commitHref: 'https://github.com/example/two-is-even/commit/' + sha,
   })
   assert.equal(contributionEvidence({ ...record, references: [] }), undefined)
+  assert.equal(contributionEvidence({ ...record, status: 'unproved' }), undefined)
 })
 
 test('the detail formula requires the same problem and pinned target', () => {
