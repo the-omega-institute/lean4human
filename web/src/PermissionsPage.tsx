@@ -50,8 +50,8 @@ const listLabels: Record<AccountRuleList, { title: string; id: string; help: str
   verifiedServiceAccountSubjects: { title: 'verifiedAccounts', id: 'serviceAccountId', help: 'verifiedAccountHelp', add: 'registerAccount', summary: 'verifiedAccounts', empty: 'none' },
 }
 
-function AccountListEditor({ list, ids, draft, copy, disabled, scope, setIds, setDraft }: {
-  list: AccountRuleList; ids: string[]; draft: string; copy: Copy; disabled: boolean; scope?: string
+function AccountListEditor({ list, ids, draft, copy, disabled, setIds, setDraft }: {
+  list: AccountRuleList; ids: string[]; draft: string; copy: Copy; disabled: boolean
   setIds: (ids: string[]) => void; setDraft: (value: string) => void
 }) {
   const input = useRef<HTMLInputElement>(null)
@@ -67,7 +67,6 @@ function AccountListEditor({ list, ids, draft, copy, disabled, scope, setIds, se
   }
   return <fieldset className="service-account-condition" disabled={disabled}>
     <legend>{copy[labels.title]}</legend>
-    {scope && <p>{copy.serviceAccountScope} <code><bdi>{scope}</bdi></code></p>}
     <div className="condition-values">
       {ids.length > 0 && <ul>{ids.map(id => <li key={id}>
         <code><bdi>{id}</bdi></code>
@@ -92,9 +91,10 @@ function AccountListEditor({ list, ids, draft, copy, disabled, scope, setIds, se
   </fieldset>
 }
 
-function AccountSummaries({ action, lists, copy }: {
-  action: PermissionAction; lists: Partial<Record<AccountRuleList, string[]>>; copy: Copy
+function AccountSummaries({ action, mode = action.serviceAccountMode, lists, copy }: {
+  action: PermissionAction; mode?: PermissionAction['serviceAccountMode']; lists: Partial<Record<AccountRuleList, string[]>>; copy: Copy
 }) {
+  if (mode === 'organization') return <><dt>{copy.serviceAccountPreview}</dt><dd>{copy.allScopedAccounts}</dd></>
   return accountRuleLists.map(list => {
     const ids = lists[list]
     if (action[list] === undefined || ids === undefined) return null
@@ -140,6 +140,7 @@ function RuleEditor({ action, policy, copy, locale, saving, save, cancel }: {
 }) {
   const [web, setWeb] = useState({ custom: action.overridden, selected: action.roles })
   const [agent, setAgent] = useState({ custom: action.agentRolesOverridden, selected: action.agentRoles })
+  const [mode, setMode] = useState(action.serviceAccountMode)
   const [lists, setLists] = useState<Record<AccountRuleList, string[]>>({
     serviceAccountSubjects: action.serviceAccountSubjects,
     verifiedServiceAccountSubjects: action.verifiedServiceAccountSubjects ?? [],
@@ -186,17 +187,18 @@ function RuleEditor({ action, policy, copy, locale, saving, save, cancel }: {
     const values = Object.values(branch.fields)
     return values.length > 0 && values.every(selected => selected.length > 0)
   })
-  const valid = validConditions && !Object.values(drafts).some(Boolean)
+  const valid = validConditions && (mode === 'organization' || !Object.values(drafts).some(Boolean))
   const listChanges: Partial<Record<AccountRuleList, string[]>> = {}
   for (const list of accountRuleLists) {
     const saved = action[list]
-    if (saved && !sameMembers(saved, lists[list])) listChanges[list] = lists[list]
+    if (mode === 'selected' && saved && !sameMembers(saved, lists[list])) listChanges[list] = lists[list]
   }
   const webRoles = web.custom ? web.selected : action.defaultRoles
   const agentRoles = agent.custom ? agent.selected : action.defaultAgentRoles
   const webChanged = web.custom !== action.overridden || !sameMembers(webRoles, action.roles)
   const agentChanged = agent.custom !== action.agentRolesOverridden || !sameMembers(agentRoles, action.agentRoles)
-  const changed = conditionChanged || Object.keys(listChanges).length > 0 || webChanged || agentChanged
+  const modeChanged = mode !== action.serviceAccountMode
+  const changed = conditionChanged || Object.keys(listChanges).length > 0 || webChanged || agentChanged || modeChanged
 
   const canSave = savePermission(valid, changed, saving)
 
@@ -207,6 +209,7 @@ function RuleEditor({ action, policy, copy, locale, saving, save, cancel }: {
     save({ organizationId: policy.organizationId, revision: policy.revision, action: action.id,
       ...(webChanged && { roles: web.custom ? web.selected : null }),
       ...(agentChanged && { agentRoles: agent.custom ? agent.selected : null }),
+      ...(modeChanged && { serviceAccountMode: mode }),
       ...(conditionChanged && { proxyCondition: groups.length > 1 ? { anyOf: groups } : groups[0] ?? null }),
       ...listChanges })
   }}>
@@ -214,9 +217,17 @@ function RuleEditor({ action, policy, copy, locale, saving, save, cancel }: {
       copy={copy} locale={locale} disabled={saving} />
     <RoleEditor channel="agentRoles" choice={agent} change={setAgent} roles={policy.roles} defaults={action.defaultAgentRoles}
       copy={copy} locale={locale} disabled={saving} />
-    {accountRuleLists.map(list => action[list] !== undefined && <AccountListEditor key={list}
+    <fieldset className="service-account-condition" disabled={saving}>
+      <legend>{copy.serviceAccountRange}</legend>
+      <p>{copy.serviceAccountScope} <code><bdi>{action.serviceAccountScope}</bdi></code></p>
+      <label><input type="radio" name="serviceAccountMode" value="selected" checked={mode === 'selected'}
+        onChange={() => setMode('selected')} />{copy.selectedScopedAccounts}</label>
+      <label><input type="radio" name="serviceAccountMode" value="organization" checked={mode === 'organization'}
+        onChange={() => setMode('organization')} />{copy.allScopedAccounts}</label>
+      {mode === 'organization' && <small>{copy.organizationModeHelp}</small>}
+    </fieldset>
+    {mode === 'selected' && accountRuleLists.map(list => action[list] !== undefined && <AccountListEditor key={list}
       list={list} ids={lists[list]} draft={drafts[list]} copy={copy} disabled={saving}
-      scope={list === 'serviceAccountSubjects' ? action.serviceAccountScope : undefined}
       setIds={ids => setLists(previous => ({ ...previous, [list]: ids }))}
       setDraft={value => setDrafts(previous => ({ ...previous, [list]: value }))} />)}
     {action.supportsProxyCondition && <fieldset className="proxy-condition" disabled={saving}>
@@ -321,7 +332,7 @@ function RuleEditor({ action, policy, copy, locale, saving, save, cancel }: {
         ? copy.rolePreview.replace('{roles}', roleNames(copy, webRoles, locale)) : copy.denyAll}</dd>
       <dt>{copy.agentPreview}</dt><dd>{agentRoles.length
         ? copy.agentRolePreview.replace('{roles}', roleNames(copy, agentRoles, locale)) : copy.denyAll}</dd>
-      <AccountSummaries action={action} lists={lists} copy={copy} />
+      <AccountSummaries action={action} mode={mode} lists={lists} copy={copy} />
       {action.supportsProxyCondition && <>
         <dt>{copy.proxyCondition}</dt><dd>{pendingValue ? copy.pendingValue : !validConditions ? copy.incompleteBranch :
           <BranchSummary branches={branches.map(branch => branch.fields)} copy={copy} locale={locale} />}</dd>

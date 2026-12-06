@@ -311,6 +311,7 @@ async fn organization_service_account_grant_and_revocation() {
         .iter()
         .find(|action| action["id"] == "problem.publish")
         .unwrap();
+    assert_eq!(action["serviceAccountMode"], "selected");
     assert_eq!(action["serviceAccountSubjects"], json!([SERVICE_SUBJECT]));
     assert_eq!(action["serviceAccountScope"], "lean4human:problem.publish");
     let read = saved["actions"]
@@ -320,6 +321,7 @@ async fn organization_service_account_grant_and_revocation() {
         .find(|action| action["id"] == "problem.read")
         .unwrap();
     assert_eq!(read["serviceAccountScope"], "lean4human:problem.read");
+    assert_eq!(read["serviceAccountMode"], "selected");
     assert_eq!(read["serviceAccountSubjects"], json!([]));
     assert_eq!(
         expect(&app, M::GET, PERMISSIONS, &admin, Value::Null, 200).await,
@@ -597,6 +599,23 @@ async fn organization_service_account_grant_and_revocation() {
         expect(&app, method, path, &scoped, body, 403).await;
         policy_revision += 1;
     }
+    let mut mode = json!({"organizationId":"publisher","subject":"browser-admin","revision":policy_revision,
+        "action":"problem.publish","serviceAccountMode":"organization"});
+    let current = expect(&app, M::PUT, PERMISSIONS, &admin, mode.clone(), 200).await;
+    let action = current["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == "problem.publish")
+        .unwrap();
+    assert_eq!(action["serviceAccountMode"], "organization");
+    assert_eq!(action["serviceAccountSubjects"], json!([]));
+    // This deployment has no credential to verify the organization of a direct caller.
+    publish_revision(&app, &machine, &path, revision, 403).await;
+    mode["revision"] = current["revision"].clone();
+    mode["serviceAccountMode"] = json!("selected");
+    expect(&app, M::PUT, PERMISSIONS, &admin, mode, 200).await;
+    publish_revision(&app, &machine, &path, revision, 403).await;
     app.store.db.drop().await.unwrap();
 }
 

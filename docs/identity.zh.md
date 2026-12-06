@@ -140,6 +140,8 @@ NyxID 汇总直接角色和组继承角色授予的权限。如果某组已经�
 
 ### 为组织服务账号授予动作
 
+服务账号有两种动作授权模式。指定账号使用保存的 ID 名单，默认名单为空。组织模式涵盖已核实归本部署组织所有且启用的常规服务账号，包括后来创建的账号。两种模式都要求该动作的 scope 及已配置的声明条件。切换模式会保留原有名单。
+
 为定时任务或 CI 创建 **General 服务账号**，所有者选部署所属的组织。账号的 `owner_id` 是组织 ID，`id` 是任务自己的身份，也是访问令牌中的 `sub`。组织管理员打开本站「组织权限」，选择已登记的动作，填入账号的 `id` 并保存。本站会核对账号是否启用且归该组织所有。将动作显示的「访问令牌所需的 scope」填入 NyxID 账号的允许 scope。
 
 任务使用单独的 `client_id` 和 `client_secret` 向 NyxID 换票。从任务的密钥存储中注入 `NYXID_CLIENT_ID` 和 `NYXID_CLIENT_SECRET`。将 `NYXID_ISSUER` 设为部署信任的 NyxID HTTPS 源地址，`ACTION_SCOPE` 设为页面显示的 scope，`ACTION_URL` 设为应用为该动作登记的 HTTPS 完整地址。下面以接受 JSON 的 POST 动作为例，按接口文档准备 `request.json`，并补上该操作要求的请求头。
@@ -184,7 +186,7 @@ body=$(jq -nc --argjson revision "$revision" --argjson allowed "$ALLOWED" '{revi
 proxy --request PUT --json "$body"
 ```
 
-GET 和 PUT 返回策略版本及该账号的当前授权状态。收到 HTTP 409 后，先读取当前授权，再决定是否重试。
+在指定账号模式下，GET 和 PUT 返回策略版本和账号授权。版本过期时，先读回当前授权。组织模式下这两个接口返回 HTTP 409 和 `organization_service_account_mode`。切回指定账号模式后可调整单账号授权。
 
 **怎么选条件。** 如果编辑组和值班组都需要同一项权限，一条路径足够。如果组代表工作队列、另外分配的角色代表上岗资格，可以配置两条替代路径：第一条选 `editors` 和 `draft.write`，第二条选 `on-call` 和 `release.approve`。同一字段命中任一值，一条路径内的所有字段都要满足。只属于编辑组且只有值班批准权限时，两条路径均不满足。移除附加条件后仍检查角色和资源。网页使用浏览器会话和允许的组织角色。
 

@@ -22,6 +22,7 @@ export function validServiceAccountSubject(value: unknown): value is string {
 
 export const accountRuleLists = ['serviceAccountSubjects', 'verifiedServiceAccountSubjects'] as const
 export type AccountRuleList = typeof accountRuleLists[number]
+export type ServiceAccountMode = 'selected' | 'organization'
 
 export function sameMembers(left: string[], right: string[]): boolean {
   return left.length === right.length && left.every(subject => right.includes(subject))
@@ -37,6 +38,7 @@ export type PermissionAction = {
   supportsProxyCondition?: boolean
   proxyCondition?: ProxyCondition | null
   serviceAccountScope: string
+  serviceAccountMode: ServiceAccountMode
   serviceAccountSubjects: string[]
   verifiedServiceAccountSubjects?: string[]
   overridden: boolean
@@ -58,6 +60,7 @@ export type PermissionChange = {
   roles?: string[] | null
   agentRoles?: string[] | null
   proxyCondition?: ProxyCondition | null
+  serviceAccountMode?: ServiceAccountMode
   serviceAccountSubjects?: string[]
   verifiedServiceAccountSubjects?: string[]
 }
@@ -97,6 +100,7 @@ function validServiceAccountPolicy(action: PermissionAction): boolean {
   const validIds = (ids: unknown) => Array.isArray(ids) && ids.every(validServiceAccountSubject) && new Set(ids).size === ids.length
   // OAuth scope-token uses printable ASCII except double quote and backslash (RFC 6749 §3.3).
   return typeof scope === 'string' && scope.length > 0 && !/[^!#-\[\]-~]/.test(scope) &&
+    (action.serviceAccountMode === 'selected' || action.serviceAccountMode === 'organization') &&
     validIds(accounts) && (candidates === undefined || validIds(candidates))
 }
 
@@ -134,6 +138,7 @@ export async function requestPermissions(
   if (change) {
     const saved = (data as PermissionPolicy).actions.find(action => action.id === change.action)
     if (!saved || data.organizationId !== change.organizationId) throw new Error('saveFailed')
+    if (change.serviceAccountMode !== undefined && saved.serviceAccountMode !== change.serviceAccountMode) throw new Error('saveFailed')
     if (change.roles !== undefined && (saved.overridden !== (change.roles !== null) ||
         !sameMembers(saved.roles, change.roles ?? saved.defaultRoles))) throw new Error('saveFailed')
     if (change.agentRoles !== undefined && (saved.agentRolesOverridden !== (change.agentRoles !== null) ||
