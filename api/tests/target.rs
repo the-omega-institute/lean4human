@@ -756,7 +756,7 @@ async fn readback_requires_matching_target_and_authenticated_admission() {
     );
     env.insert("MONGODB_DATABASE".into(), fixture.db.name().to_owned());
     let mut app = crate::Application::new(
-        json!({"name":"Lean4Human", "layout":"focus", "theme":"nyx"}),
+        json!({"name":"Lean4Human", "permissionNamespace":"lean4human", "layout":"focus", "theme":"nyx"}),
         &env,
     )
     .await

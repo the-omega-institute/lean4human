@@ -645,7 +645,7 @@ enum ReceiptScenario {
 
 async fn receipt_app(settings: &Settings, origin: &str) -> App {
     let mut app = Application::new(
-        json!({"name":"Lean4Human", "layout":"focus", "theme":"nyx"}),
+        json!({"name":"Lean4Human", "permissionNamespace":"lean4human", "layout":"focus", "theme":"nyx"}),
         settings,
     )
     .await
@@ -1150,7 +1150,7 @@ async fn retry_delivery(scenario: ReceiptScenario) {
 async fn receipt_delivery(verdict: &str) {
     let settings = receipt_settings();
     let mut app = Application::new(
-        json!({"name":"Lean4Human", "layout":"focus", "theme":"nyx"}),
+        json!({"name":"Lean4Human", "permissionNamespace":"lean4human", "layout":"focus", "theme":"nyx"}),
         &settings,
     )
     .await
@@ -1486,7 +1486,7 @@ async fn receipt_delivery(verdict: &str) {
     }
     assert_eq!(history().await["status"], "unproved");
     let mut reopened = Application::new(
-        json!({"name":"Lean4Human", "layout":"focus", "theme":"nyx"}),
+        json!({"name":"Lean4Human", "permissionNamespace":"lean4human", "layout":"focus", "theme":"nyx"}),
         &settings,
     )
     .await

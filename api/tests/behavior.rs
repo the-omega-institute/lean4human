@@ -224,11 +224,23 @@ async fn nyxid_discovery_describes_proxy_calls() {
         ("/api/v1/threads/{threadId}/comments/{commentId}", "patch"),
     ] {
         assert_eq!(paths[path][method]["security"], json!([{"NyxIDProxy": []}]));
-        assert!(paths[path].get("delete").is_none());
+
         let parameters = paths[path][method]["parameters"].as_array().unwrap();
         assert!(!parameters
             .iter()
             .any(|p| p["name"] == "Origin" && p["required"] == true));
+    }
+    assert!(thread.get("delete").is_none());
+    let comments = "/api/v1/threads/{threadId}/comments/{commentId}";
+    assert_eq!(
+        paths[comments]["delete"]["security"],
+        json!([{"NyxIDProxy": []}])
+    );
+    for (path, method) in [("/api/v1/threads", "post"), (comments, "delete")] {
+        assert!(full["paths"][path][method]["security"]
+            .as_array()
+            .unwrap()
+            .contains(&json!({"NyxIDServiceAccount":[]})));
     }
 }
 
@@ -729,9 +741,9 @@ async fn proxy_contract(redis_url: Option<String>) {
         409,
     )
     .await;
-    for target in [&path, &comment_path] {
-        expect(&a, M::DELETE, target, &fresh("alice"), Value::Null, 403).await;
-    }
+    expect(&a, M::DELETE, &path, &fresh("alice"), Value::Null, 403).await;
+    // The organization moderation route requires a credential for the live role.
+    expect(&a, M::DELETE, &comment_path, &fresh("alice"), Value::Null, 401).await;
     let readback = expect(&a, M::GET, &reply_path, &fresh("alice"), Value::Null, 200).await;
     assert_eq!(readback["comments"][0]["body"], "revised");
     let org_create =
@@ -2902,6 +2914,8 @@ async fn organization_service_accounts_are_granted_per_registered_action() {
     .await;
     let created = expect(&app, M::POST, thread_path, &viewer(), create("local"), 201).await;
     assert_eq!(created["thread"]["permissions"]["changeVisibility"], false);
+    assert_eq!(created["thread"]["permissions"]["edit"], false);
+    assert_eq!(created["thread"]["permissions"]["comment"], false);
     let mut public = create("local");
     public["visibility"] = json!("public");
     expect(&app, M::POST, thread_path, &viewer(), public, 403).await;

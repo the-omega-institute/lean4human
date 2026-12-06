@@ -281,7 +281,7 @@ async fn create(State(a): State<App>, h: HeaderMap, body: Bytes) -> Result<Respo
         &who.user.subject
     };
     let service_account = who.kind == "service_account";
-    let manager = if service_account {
+    let (manager, edit) = if service_account {
         if !org
             || v != "internal"
             || !permissions::service_account_allowed(
@@ -294,11 +294,11 @@ async fn create(State(a): State<App>, h: HeaderMap, body: Bytes) -> Result<Respo
         {
             return Err(DENIED);
         }
-        false
+        (false, false)
     } else if org {
         let role = who.role(&a, owner_id).await?.ok_or(DENIED)?;
         let role_kind = thread_role(Some(&role));
-        if a.organization_id.as_deref() == Some(owner_id) {
+        let manager = if a.organization_id.as_deref() == Some(owner_id) {
             let granted = permissions::allowed(
                 &a,
                 owner_id,
@@ -311,16 +311,17 @@ async fn create(State(a): State<App>, h: HeaderMap, body: Bytes) -> Result<Respo
                 .ok_or(DENIED)?
         } else {
             access_policy::create_org_thread(role_kind, v == "public").ok_or(DENIED)?
-        }
+        };
+        (manager, manager || role == "member")
     } else {
-        true
+        (true, true)
     };
     let now = DateTime::now();
     let row = doc! {"_id":ObjectId::new(),"ownerType":owner,"ownerId":owner_id,"visibility":v,"author":author(&who),"title":text(&data["title"],160)?,"body":text(&data["body"],16000)?,"commentCount":0,"comments":[],"createdAt":now,"updatedAt":now};
     a.store.threads().await?.insert_one(&row).await?;
     Ok((
         StatusCode::CREATED,
-        Json(json!({"thread":thread_view(row,&Access{edit:!service_account,browser:who.kind=="browser",manage:manager,org_role:None,comment:!service_account})?})),
+        Json(json!({"thread":thread_view(row,&Access{edit,browser:who.kind=="browser",manage:manager,org_role:None,comment:edit})?})),
     )
         .into_response())
 }
