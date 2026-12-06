@@ -2012,6 +2012,7 @@ fn check_upgrade_archive(
                 | VERIFIED_FORK_CHECKER
                 | SITE_REVIEW_CHECKER
                 | RUN_UPSTREAM_CHECKER
+                | MODULE_CACHE_CHECKER
         )
         || identity.base == attempt.registration.baseline_sha
             && identity.harness_revision != registry.harness_revision
@@ -2032,6 +2033,7 @@ fn check_upgrade_archive(
                 | VERIFIED_FORK_CHECKER
                 | SITE_REVIEW_CHECKER
                 | RUN_UPSTREAM_CHECKER
+                | MODULE_CACHE_CHECKER
         )
         || registry.targets.len() != 1
         || !registry
