@@ -376,10 +376,11 @@ pub(crate) async fn callback(
         Err(_) => return account(None, "unavailable"),
     };
     let lang = flow.lang.as_deref();
-    let code = match (query.error.as_deref(), query.code.as_deref()) {
-        (None, Some(code)) if !code.is_empty() && code.len() <= 2048 => code,
-        (Some("access_denied"), None) => return account(lang, "cancelled"),
-        _ => return account(lang, "failed"),
+    let denial = query.error.as_deref().map(|e| e == "access_denied");
+    let code = match github_binding::callback(denial, query.code.as_deref()) {
+        github_binding::Callback::Exchange(code) => code,
+        github_binding::Callback::Cancelled => return account(lang, "cancelled"),
+        github_binding::Callback::Failed => return account(lang, "failed"),
     };
     let result = async {
         let identity = fetch_identity(oauth, code, &flow.verifier).await?;
@@ -434,14 +435,7 @@ async fn fetch_identity(oauth: &OAuth, code: &str, verifier: &str) -> Result<Ide
         .header("x-github-api-version", "2022-11-28")
         .bearer_auth(token.access_token);
     let user: GitHubUser = oauth.json(user).await?;
-    if user.id == 0
-        || user.login.is_empty()
-        || user.login.len() > 255
-        || !user
-            .login
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
-    {
+    if !github_binding::verified_identity(user.id, user.login.as_bytes()) {
         return Err(AUTHORIZATION_FAILED);
     }
     Ok(Identity {

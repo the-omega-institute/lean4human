@@ -106,8 +106,12 @@ async fn destination(
         }
     }
     let mut setup = Url::parse("https://nyxid.ai/keys").unwrap();
-    match personal.as_slice() {
-        [key] if key.is_active => {
+    match access_policy::connection(
+        personal.len(),
+        personal.first().is_some_and(|k| k.is_active),
+    ) {
+        access_policy::Connect::Existing => {
+            let key = personal.first().ok_or(UNAVAILABLE)?;
             setup.query_pairs_mut().extend_pairs([
                 ("tab", "nyxid"),
                 ("action", "setup-agent"),
@@ -115,8 +119,8 @@ async fn destination(
             ]);
             return Ok(setup);
         }
-        [] => (),
-        _ => {
+        access_policy::Connect::Hosted => (),
+        access_policy::Connect::Manage => {
             setup
                 .path_segments_mut()
                 .unwrap()

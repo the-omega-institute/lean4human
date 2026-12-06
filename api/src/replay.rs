@@ -31,7 +31,7 @@ struct Projection {
 impl Projection {
     fn decide(&self, claim: &ClaimAssertion) -> Result<ReplayEvent> {
         let at = now().max(self.clock);
-        if claim.expires <= at || self.active.get(&claim.id).is_some_and(|exp| *exp > at) {
+        if !access_policy::fresh_claim(claim.expires, at, self.active.get(&claim.id).copied()) {
             return Err(BAD);
         }
         if self.active.len() >= LIMIT
@@ -53,7 +53,7 @@ impl Aggregate for Projection {
     // Both confirmed appends and replay use the same event timestamp and fold.
     fn apply(&mut self, event: ReplayEvent) -> StoreResult<()> {
         let ReplayEvent::AssertionClaimed { id, at, expires } = event;
-        if at < self.clock || expires <= at {
+        if !access_policy::replayable_event(self.clock, at, expires) {
             return Err("invalid assertion event timestamp".into());
         }
         if self.clock != at {

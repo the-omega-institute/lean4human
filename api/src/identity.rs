@@ -198,10 +198,7 @@ impl Verifier {
         if c["aud"] != proxy.audience
             || c.get("token_type").is_some()
             || !c["sub"].as_str().is_some_and(ident)
-            || iat > now + 5
-            || exp <= now
-            || exp <= iat
-            || exp - iat > 60
+            || !access_policy::assertion_time(iat, exp, now)
             || c.get("nbf")
                 .is_some_and(|n| n.as_u64().is_none_or(|n| n >= exp))
         {

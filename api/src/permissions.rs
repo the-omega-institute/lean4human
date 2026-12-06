@@ -182,15 +182,13 @@ fn selected_values<'de, D: serde::Deserializer<'de>>(
 
 impl ClaimAlternatives {
     fn every_field(&self, accepts: impl Fn(Claim, &[String]) -> bool) -> bool {
-        let fields = [
-            (Claim::Roles, &self.roles),
-            (Claim::Groups, &self.groups),
-            (Claim::Permissions, &self.permissions),
-        ];
-        fields.iter().any(|(_, values)| !values.is_empty())
-            && fields
-                .into_iter()
-                .all(|(claim, values)| values.is_empty() || accepts(claim, values))
+        let selected =
+            |claim, values: &[String]| (!values.is_empty()).then(|| accepts(claim, values));
+        access_policy::claim_path(
+            selected(Claim::Roles, &self.roles),
+            selected(Claim::Groups, &self.groups),
+            selected(Claim::Permissions, &self.permissions),
+        )
     }
 
     fn valid(&self) -> bool {

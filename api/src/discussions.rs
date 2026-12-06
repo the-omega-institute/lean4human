@@ -100,6 +100,16 @@ async fn role(a: &App, who: Option<&Actor>, org: &str) -> Result<Option<String>>
         None => Ok(None),
     }
 }
+fn thread_role(role: Option<&str>) -> access_policy::ThreadRole {
+    use access_policy::ThreadRole;
+    match role {
+        Some("admin") => ThreadRole::Admin,
+        Some("member") => ThreadRole::Member,
+        Some(_) => ThreadRole::Observer,
+        None => ThreadRole::None,
+    }
+}
+
 struct Access {
     edit: bool,
     browser: bool,
@@ -120,19 +130,23 @@ async fn access(a: &App, who: Option<&Actor>, row: &Document) -> Result<Access> 
         None
     };
     let own = personal && who.is_some_and(|w| w.user.subject == owner);
-    if !public && !own && role.is_none() {
+    let rights = access_policy::thread_rights(
+        public,
+        own,
+        thread_role(role.as_deref()),
+        who.is_some(),
+        who.is_some_and(|w| author_subject(row) == Some(&w.user.subject)),
+    );
+    if !rights.visible {
         return Err(MISSING);
     }
-    let manager = own || role.as_deref() == Some("admin");
-    let contributor = matches!(role.as_deref(), Some("member" | "admin"));
     let browser = who.is_some_and(|w| w.kind == "browser");
     Ok(Access {
         browser,
         org_role: role,
-        edit: manager
-            || (contributor && who.is_some_and(|w| author_subject(row) == Some(&w.user.subject))),
-        manage: manager,
-        comment: who.is_some() && (public || own || contributor),
+        edit: rights.edit,
+        manage: rights.manage,
+        comment: rights.comment,
     })
 }
 fn view(mut row: Document) -> Result<Value> {
@@ -177,8 +191,12 @@ async fn can_moderate_comments(a: &App, thread: &Document, p: &Access) -> Result
     Ok(p.manage)
 }
 fn reply_rights(row: &Document, who: Option<&Actor>, p: &Access, moderate: bool) -> (bool, bool) {
-    let edit = p.comment && who.is_some_and(|u| author_subject(row) == Some(&u.user.subject));
-    (edit, p.browser && (edit || moderate))
+    access_policy::reply_rights(
+        p.comment,
+        who.is_some_and(|u| author_subject(row) == Some(&u.user.subject)),
+        p.browser,
+        moderate,
+    )
 }
 fn reply_view(row: Document, who: Option<&Actor>, p: &Access, moderate: bool) -> Result<Value> {
     let (edit, delete) = reply_rights(&row, who, p, moderate);
@@ -274,11 +292,7 @@ async fn create(State(a): State<App>, h: HeaderMap, body: Bytes) -> Result<Respo
         {
             return Err(DENIED);
         }
-        match role.as_str() {
-            "admin" => true,
-            "member" if v != "public" => false,
-            _ => return Err(DENIED),
-        }
+        access_policy::create_org_thread(thread_role(Some(&role)), v == "public").ok_or(DENIED)?
     } else {
         true
     };

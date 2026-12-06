@@ -1,9 +1,11 @@
+mod access_policy;
 mod auth;
 mod catalog;
 mod catalog_policy;
 mod contributions;
 mod discussions;
 mod github;
+mod github_binding;
 mod identity;
 mod permissions;
 mod problem_ids;
