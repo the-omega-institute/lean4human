@@ -5,6 +5,69 @@ export type ProofStatus = (typeof proofStatuses)[number]
 export const statusFilters = [...proofStatuses, 'all'] as const
 export type StatusFilter = (typeof statusFilters)[number]
 
+export const backgroundFilters = ['written-proof', 'open-as-of', 'original-conjecture', 'prior-solution', 'unknown'] as const
+export type BackgroundFilter = (typeof backgroundFilters)[number]
+type LiteratureRole = Exclude<BackgroundFilter, 'unknown'>
+const contributionKinds = ['formalized-proof', 'independent-proof', 'open-resolution', 'special-case'] as const
+
+export type Literature = {
+  roles: LiteratureRole[]
+  openAsOf?: string
+  contribution?: {
+    kind: (typeof contributionKinds)[number]
+    proofSha: string
+    referenceIndex: number
+    explanation: string
+  }
+}
+
+export function literatureRoleLabel(role: LiteratureRole, date: string | undefined, copy: Record<string, string>) {
+  if (role === 'open-as-of' && date) return copy.openOnDate.replace('{date}', date)
+  return copy[role]
+}
+
+export function literatureBackground(literature: Literature | undefined, copy: Record<string, string>) {
+  if (literature?.roles.length === 1 && literature.roles[0] === 'original-conjecture') return copy.originalConjectureOnly
+  return literature?.roles.length
+    ? literature.roles.map(role => literatureRoleLabel(role, literature.openAsOf, copy)).join(' · ')
+    : copy.unknown
+}
+
+export function contributionHeading(literature: Literature | undefined, status: ProofStatus, copy: Record<string, string>) {
+  const kind = literature?.contribution?.kind
+  if (!kind || status === 'unproved') return
+  return copy[kind === 'open-resolution' ? kind + '-' + status : kind]
+}
+
+export function contributionEvidence(problem: ProblemDetail) {
+  const claim = problem.literature?.contribution
+  if (!claim || !problem.references[claim.referenceIndex]) return
+  const referenceNumber = claim.referenceIndex + 1
+  return {
+    referenceNumber,
+    referenceHref: '#reference-' + referenceNumber,
+    commitHref: problem.repository.url.replace(/\/$/, '') + '/commit/' + claim.proofSha,
+  }
+}
+
+export function validLiterature(value: unknown): boolean {
+  if (value === undefined) return true // Pages served before literature was recorded.
+  if (!value || typeof value !== 'object') return false
+  const { roles, openAsOf, contribution } = value as Partial<Literature>
+  if (!Array.isArray(roles) || !roles.every(role => backgroundFilters.some(key => key !== 'unknown' && key === role))) return false
+  if (roles.includes('open-as-of') && (typeof openAsOf !== 'string' || !validDate(openAsOf))) return false
+  return contribution == null || (contributionKinds.includes(contribution.kind)
+    && typeof contribution.explanation === 'string' && contribution.explanation.trim().length > 0
+    && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(contribution.proofSha)
+    && Number.isSafeInteger(contribution.referenceIndex) && contribution.referenceIndex >= 0)
+}
+
+function validDate(value: string) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false
+  const date = new Date(value + 'T00:00:00Z')
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value
+}
+
 export const tagCategories = ['subject', 'source', 'form', 'collection'] as const
 export type TagCategory = (typeof tagCategories)[number]
 export type TagFilter = { category: TagCategory; key: string }
@@ -46,6 +109,7 @@ export function sameTag(left: TagFilter, right: TagFilter) {
 
 export type ProblemFilters = {
   status: StatusFilter
+  background?: BackgroundFilter
   q: string
   subjects: string[] // Published subject= links keep their original union across categories.
   tags: TagFilter[]
@@ -54,6 +118,7 @@ export type ProblemFilters = {
 }
 
 type Summary = {
+  literature?: Literature
   tags: ProblemTag[]
   problemId: string
   title: string
@@ -66,7 +131,7 @@ export type ProblemPage = {
   previousAfter: string | null
 }
 
-type Reference = { citation: string; locator?: string; url?: string }
+type Reference = { citation: string; locator?: string; url?: string; role?: LiteratureRole; asOf?: string }
 export type Proof = {
   proofSha: string
   commitUrl: string
@@ -133,12 +198,14 @@ function canonicalId(value: string | null | undefined): string | undefined {
 export function problemRoute(url: URL) {
   const params = url.searchParams
   const status = params.get('status')
+  const background = backgroundFilters.find(value => value === params.get('background'))
   const subjects = [...new Set(params.getAll('subject').filter(Boolean))].slice(0, maxTagFilters)
   const tags = tagCategories.flatMap(category =>
     [...new Set(params.getAll('tag.' + category).filter(Boolean))].map(key => ({ category, key })),
   ).slice(0, maxTagFilters - subjects.length)
   const filters: ProblemFilters = {
     status: statusFilters.find(filter => filter === status) ?? 'unproved',
+    ...(background && { background }),
     q: (params.get('q') ?? '').trim(),
     subjects, tags,
     before: canonicalId(params.get('before')),
@@ -159,6 +226,7 @@ function filterQuery(filters: ProblemFilters, locale?: Locale) {
   const params = new URLSearchParams()
   if (locale) params.set('locale', locale)
   if (filters.status !== 'unproved') params.set('status', filters.status)
+  if (filters.background) params.set('background', filters.background)
   if (filters.q) params.set('q', filters.q)
   appendTagParams(params, filters)
   if (filters.before) params.set('before', filters.before)
@@ -232,6 +300,7 @@ export async function browseProblems(locale: Locale, filters: ProblemFilters, si
   const page = await get<ProblemPage>(endpoint + filterQuery(filters, locale), signal, request)
   for (const problem of page.problems) {
     validateProofStatus(problem?.status)
+    if (!validLiterature(problem.literature)) throw new Error('Invalid literature record')
     if (!validTags(problem.tags)) throw new Error('Invalid catalog tags')
   }
   return page
@@ -245,7 +314,7 @@ export async function readVerifiedExample(
   const example = page.problems[0]
   if (!example) return null
   if (example.status !== status || !validProblemId(example.problemId) ||
-    typeof example.title !== 'string' || !validTags(example.tags)) {
+    typeof example.title !== 'string' || !validTags(example.tags) || !validLiterature(example.literature)) {
     throw new Error('Catalog API returned an invalid verified example')
   }
   return example
@@ -257,6 +326,7 @@ export async function readProblem(
   const query = new URLSearchParams({ locale, ...cursors })
   const problem = await get<ProblemDetail>(endpoint + '/' + encodeURIComponent(identifier) + '?' + query, signal, request)
   validateProofStatus(problem?.status)
+  if (!validLiterature(problem.literature)) throw new Error('Invalid literature record')
   if (!validTags(problem.tags)) throw new Error('Invalid catalog tags')
   return problem
 }

@@ -906,7 +906,7 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
                 "zh": {"title": "位移", "statement": "位移可相加。", "source": "  ",
                     "subjects": legacy_labels(false)}
             },
-            "references": [{"citation": "arXiv:2401.12345v3", "locator": "Thm. 4",
+            "references": [{"citation": "arXiv:2401.12345v3", "locator": "Thm. 4", "role":"open-as-of", "asOf":"2024-02-29",
                 "translations": {"zh": {"locator": "定理四"}}}]
         }),
         200,
@@ -1024,7 +1024,7 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
     assert_eq!(translated["subjects"][1], "数学物理");
     assert_eq!(
         translated["references"],
-        json!([{"citation": "arXiv:2401.12345v3", "locator": "定理四"}])
+        json!([{"citation": "arXiv:2401.12345v3", "locator": "定理四", "role":"open-as-of", "asOf":"2024-02-29"}])
     );
     for field in [
         "problemId",
@@ -1062,6 +1062,10 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
         "revision": 3, "title": edited["title"],
         "subjects": edited["content"]["subjects"], "references": edited["content"]["references"]
     });
+    // Existing clients round-trip just the citation, localized locator and URL.
+    let legacy_reference = metadata["references"][0].as_object_mut().unwrap();
+    legacy_reference.remove("role");
+    legacy_reference.remove("asOf");
     let preserved = expect(
         &restarted,
         M::PATCH,
@@ -1071,6 +1075,7 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
         200,
     )
     .await;
+    assert_eq!(preserved["content"]["references"][0]["asOf"], "2024-02-29");
     assert_eq!(
         preserved["content"]["translations"],
         edited["content"]["translations"]
@@ -1108,6 +1113,7 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
     )
     .await;
     metadata["revision"] = reclassified["revision"].clone();
+    metadata["references"][0]["role"] = Value::Null;
     let cleared = expect(&restarted, M::PATCH, &meta_path, &headers, metadata, 200).await;
     assert_eq!(cleared["content"]["translations"], json!({}));
     let original = expect(
@@ -1122,6 +1128,8 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
     assert_eq!(original["title"], edited["title"]);
     assert_eq!(original["statement"], revised["content"]["statement"]);
     assert_eq!(original["references"][0]["locator"], "Thm. 4");
+    assert!(original["references"][0].get("role").is_none());
+    assert_eq!(original["literature"]["roles"], json!([]));
     assert_eq!(original["assumptions"], revised["content"]["assumptions"]);
     let native = expect(&restarted, M::PATCH, &meta_path, &headers, json!({
         "revision":cleared["revision"], "title":cleared["title"], "references":[],

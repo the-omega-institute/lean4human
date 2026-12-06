@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { ArrowRight, ArrowUp, BookOpen, Check, Circle, CircleCheck, CircleSlash, TrendingUp } from 'lucide-react'
 import { pageHref } from './locale'
 import type { Locale } from './locale'
+import { ProblemContext } from './ProblemContext'
 import { messages } from './messages'
 import { catalogHref, problemHref, readVerifiedExample, tagName } from './problems'
 import { ProblemVoteError, readHotProblems, voteForProblem } from './hotProblems'
@@ -45,6 +46,7 @@ function VerifiedExample({ locale, status }: { locale: Locale; status: 'proved' 
   return <li>
     <span className="home-result-status">{statusText}</span>
     <a className="home-problem-title" href={problemHref(locale, result.problemId)}>{result.title}</a>
+    <ProblemContext literature={result.literature} locale={locale} status={result.status} />
     {result.tags.length > 0 && <p className="home-subjects">{result.tags.map(tag => tagName(tag, locale)).join(' · ')}</p>}
   </li>
 }
@@ -192,6 +194,7 @@ export function HomePage({ locale, account }: { locale: Locale; account: Browser
               <span className="home-rank" aria-hidden="true">{number.format(index + 1)}</span>
               <div className="home-problem-details">
                 <a className="home-problem-title" href={problemHref(locale, problem.problemId)}>{problem.title}</a>
+                <ProblemContext literature={problem.literature} locale={locale} status="unproved" />
                 <p className="home-problem-meta">
                   <span className="home-problem-id">{problem.problemId}</span>
                   {problem.tags.length > 0 && <span className="home-subjects">{problem.tags.map(tag => tagName(tag, locale)).join(' · ')}</span>}

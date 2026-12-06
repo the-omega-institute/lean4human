@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { languageLocation, isPortalPath, pageHref, portalPages, resolveRoute } from './locale.ts'
-import { addTagFilter, browseProblems, selectedTag, catalogCollections, catalogHref, contributionHref, contributionPrompt, maxTagKeyBytes, problemFormula, problemHref, problemRoute, readProblem, readTags, statusFilters, tagName, tagOptions } from './problems.ts'
+import { addTagFilter, backgroundFilters, browseProblems, selectedTag, catalogCollections, catalogHref, contributionEvidence, contributionHeading, contributionHref, contributionPrompt, literatureBackground, maxTagKeyBytes, problemFormula, problemHref, problemRoute, readProblem, readTags, statusFilters, tagName, tagOptions, validLiterature } from './problems.ts'
 import enProblems from './messages/en/problems.json' with { type: 'json' }
 import zhProblems from './messages/zh/problems.json' with { type: 'json' }
 import type { ProblemDetail } from './problems.ts'
@@ -83,7 +83,7 @@ test('the homepage is the default and a canonical problem link survives a locale
   }
 })
 
-test('both catalog entry points expose the same status filters and default to open problems', () => {
+test('both catalog entry points expose the same status filters and default to problems awaiting Lean verification', () => {
   assert.deepEqual(statusFilters, ['unproved', 'proved', 'disproved', 'all'])
   for (const [locale, other] of [['en', 'zh'], ['zh', 'en']] as const) {
     const entry = new URL(`https://app.test/${locale}/problems`)
@@ -102,6 +102,27 @@ test('both catalog entry points expose the same status filters and default to op
   assert.equal(catalogRoute('/en/problems?status=conflicting').filters.status, 'unproved')
 })
 
+test('background filters compose with proof status and survive a shared bookmark', () => {
+  assert.deepEqual(backgroundFilters, ['written-proof', 'open-as-of', 'original-conjecture', 'prior-solution', 'unknown'])
+  const filters = { status: 'proved' as const, background: 'open-as-of' as const, q: 'series', subjects: [], tags: [{ category: 'form' as const, key: 'conjecture' }] }
+  const href = catalogHref('en', filters)
+  assert.equal(href, '/en/problems?status=proved&background=open-as-of&q=series&tag.form=conjecture')
+  assert.equal(catalogHref('zh', { ...filters, background: undefined }), '/zh/problems?status=proved&q=series&tag.form=conjecture')
+  assert.deepEqual(problemRoute(new URL(href, 'https://app.test')).filters, { ...filters, before: undefined, after: undefined })
+  assert.equal(literatureBackground({ roles: ['open-as-of'], openAsOf: '1984-03-01' }, enProblems), 'Listed as open on 1984-03-01')
+  assert.equal(literatureBackground(undefined, zhProblems), '文献背景待考')
+})
+
+test('literature payload validation keeps old records readable and rejects unsupported claims', () => {
+  assert.equal(validLiterature(undefined), true)
+  assert.equal(validLiterature({ roles: ['written-proof'] }), true)
+  assert.equal(validLiterature({ roles: ['open-as-of'], openAsOf: '2024-02-30' }), false)
+  assert.equal(validLiterature({ roles: ['open-as-of'] }), false)
+  assert.equal(validLiterature({ roles: ['made-up'] }), false)
+  assert.equal(validLiterature({ roles: [], contribution: { kind: 'open-resolution', explanation: 'Solved', proofSha: 'a'.repeat(40), referenceIndex: 0 } }), true)
+  assert.equal(validLiterature({ roles: [], contribution: { kind: 'open-resolution', explanation: '', proofSha: 'a'.repeat(40), referenceIndex: 0 } }), false)
+})
+
 const problem: ProblemDetail = {
   problemId: 'L4H-20261202-120102-ABCD-TwoIsEven',
   title: 'Two is even', status: 'unproved', tags: [{ category: 'subject', key: '算术', en: 'Arithmetic', zh: '算术' }],
@@ -114,6 +135,26 @@ const problem: ProblemDetail = {
   target: { id: 'two-is-even', digest: 'a'.repeat(64), baselineSha: 'b'.repeat(40), sourcePath: 'Statement.lean', proofPath: 'Proof.lean' },
   proofs: [], nextProofBefore: null, disproofs: [], nextDisproofBefore: null,
 }
+
+test('a positive receipt on a counterexample target preserves the recorded scope and its exact source', () => {
+  const sha = 'e'.repeat(40)
+  const record = {
+    ...problem, title: 'A counterexample exists', status: 'proved' as const,
+    references: [{ citation: 'Original conjecture' }, { citation: 'Survey of open problems', locator: 'Problem 4' }],
+    literature: {
+      roles: ['open-as-of' as const], openAsOf: '2007-01-15',
+      contribution: { kind: 'open-resolution' as const, proofSha: sha, referenceIndex: 1, explanation: 'The Lean target establishes a counterexample to the original conjecture.' },
+    },
+  }
+  assert.equal(contributionHeading(record.literature, record.status, zhProblems), '此前开放的问题获解 · 本题陈述获证')
+  assert.equal(contributionHeading(record.literature, 'disproved', enProblems), 'Previously open problem resolved · stated target disproved')
+  assert.equal(contributionHeading(record.literature, 'unproved', enProblems), undefined)
+  assert.equal(contributionHeading({ ...record.literature, contribution: { ...record.literature.contribution, kind: 'special-case' } }, 'proved', zhProblems), '特例已验证')
+  assert.deepEqual(contributionEvidence(record), {
+    referenceNumber: 2, referenceHref: '#reference-2', commitHref: 'https://github.com/example/two-is-even/commit/' + sha,
+  })
+  assert.equal(contributionEvidence({ ...record, references: [] }), undefined)
+})
 
 test('the detail formula requires the same problem and pinned target', () => {
   const formula = {

@@ -181,6 +181,7 @@
 - 从题目详情进入同语言的贡献页。访客可以复制包含实际题仓、固定目标和解答文件的 Agent 提示词，也可以打开题仓，按步骤 fork、clone、在本地验证解答并提交 PR。
 - 待证明题从题头进入贡献指南。已证明或已否证的题从题头定位同一命题的相应证据，也可以提交另一份解答。每条记录展示已验证提交、可用的 PR 及其提交者和原始运行尝试。[结论与证据 #106](https://github.com/the-omega-institute/lean4human/issues/106)
 - 证明和否证均须匹配登记的安装、仓库及固定目标 ID、摘要与基线 SHA。详情提供已验证的提交及可用的运行链接。真实题目及固定提交的验收依赖建仓和初始化。[题库 #7](https://github.com/the-omega-institute/lean4human/issues/7) · [学科 #14](https://github.com/the-omega-institute/lean4human/issues/14) · [文献 #15](https://github.com/the-omega-institute/lean4human/issues/15)
+- 文献背景与 Lean 结果独立展示。可定位、可翻译的引文可以注明书面证明、截至日期的开放问题、原文猜想或先前解答。读者可将背景和证明状态及标签组合筛选。贡献说明只有在种类、说明、固定题面和已验证回执 SHA 一致时显示；没有标注的旧引文继续显示为背景待考。
 
 ## 组织权限
 

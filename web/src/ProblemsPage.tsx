@@ -8,10 +8,11 @@ import { messages } from './messages'
 import { navigateTo, pageHref, type Locale } from './locale'
 import problemFormulas from './problemFormulas.json'
 import {
-  addTagFilter, browseProblems, CatalogError, catalogCollections, catalogHref, contributionHref, contributionPrompt, maxTagKeyBytes, maxTagFilters,
+  addTagFilter, backgroundFilters, browseProblems, CatalogError, catalogCollections, catalogHref, contributionEvidence, contributionHref, contributionPrompt, literatureRoleLabel, maxTagKeyBytes, maxTagFilters,
   problemFormula, problemHref, problemRoute, readProblem, readTags, selectedTag, sameTag, statusFilters, tagCategories, tagName, tagOptions,
 } from './problems'
 import type { ProblemDetail, ProblemFilters, ProblemPage, Proof, ProofStatus, StatusFilter, TagCategory, ProblemTag } from './problems'
+import { ProblemContext } from './ProblemContext'
 import './problems.css'
 
 const statusIcons: Record<StatusFilter, typeof CircleCheck> = {
@@ -67,6 +68,15 @@ function ProblemIndex({ locale, filters }: { locale: Locale; filters: ProblemFil
               <Icon size={16} aria-hidden="true" />{t[status]}
             </a>
           })}
+        </nav>
+      </div>
+      <div>
+        <h2 id="literature-heading">{t.background}</h2>
+        <nav aria-labelledby="literature-heading">
+          <a href={catalogHref(locale, { ...start, background: undefined })}
+            aria-current={!filters.background ? 'true' : undefined}>{t.backgroundAll}</a>
+          {backgroundFilters.map(background => <a key={background} href={catalogHref(locale, { ...start, background })}
+            aria-current={filters.background === background ? 'true' : undefined}>{t[background]}</a>)}
         </nav>
       </div>
       <TagPicker key={JSON.stringify([locale, filters.subjects, filters.tags])} locale={locale} filters={start} />
@@ -184,7 +194,7 @@ function CatalogResults({ locale, filters }: { locale: Locale; filters: ProblemF
     </div>
   }
   if (!result.data.problems.length) {
-    const narrowed = Boolean(filters.q || filters.subjects.length || filters.tags.length || filters.before || filters.after)
+    const narrowed = Boolean(filters.q || filters.background || filters.subjects.length || filters.tags.length || filters.before || filters.after)
     return <div className="catalog-message" role="status">
       <BookOpen size={24} aria-hidden="true" />
       <h3>{narrowed ? t.noMatches : t[filters.status + 'Empty']}</h3>
@@ -221,6 +231,7 @@ function CatalogRow({ problem, locale, filters }: {
     <div className="catalog-row-summary">
       <a href={href} className="catalog-row-link">
         <strong>{problem.title}</strong>
+        <ProblemContext literature={problem.literature} locale={locale} status={problem.status} />
         <span className="catalog-identifier">{problem.problemId}</span>
       </a>
       <TagLinks tags={problem.tags} locale={locale} filters={filters} />
@@ -307,7 +318,7 @@ function ProblemArticle({ identifier, locale, contribute }: { identifier?: strin
   useEffect(() => {
     // Shared links may arrive before the asynchronous article has mounted.
     const anchor = location.hash.slice(1)
-    if (result && 'data' in result && !contribute && ['proofs', 'disproofs', 'statement'].includes(anchor)) {
+    if (result && 'data' in result && !contribute && (['proofs', 'disproofs', 'statement'].includes(anchor) || /^reference-[1-9]\d*$/.test(anchor))) {
       const heading = document.getElementById(anchor)
       heading?.focus({ preventScroll: true })
       heading?.scrollIntoView()
@@ -329,15 +340,21 @@ function ProblemArticle({ identifier, locale, contribute }: { identifier?: strin
   const formula = problemFormula(problem, problemFormulas)
   const disproof = problem.status === 'disproved'
   const settled = problem.status !== 'unproved'
+  const evidence = contributionEvidence(problem)
   const contributeUrl = contributionHref(locale, problem.problemId)
   return <main className="catalog-frame catalog-article">
     {back}
     <header className="problem-title">
       <h1>{problem.title}</h1>
+      <ProblemContext literature={problem.literature} locale={locale} status={problem.status} />
       <div className="problem-verdict">
         <Status status={problem.status} text={t[problem.status]} />
         <p>{t[problem.status + 'Explanation']}</p>
       </div>
+      {evidence && <div className="problem-actions">
+        <a className="catalog-text-link" href={evidence.referenceHref}>{t.claimSource.replace('{number}', String(evidence.referenceNumber))}</a>
+        <a className="catalog-text-link" href={evidence.commitHref}>{t.verifiedContribution}<ArrowUpRight size={14} aria-hidden="true" /></a>
+      </div>}
       <div className="problem-actions">
         <a className="primary-button" href={settled ? (disproof ? '#disproofs' : '#proofs') : contributeUrl}>
           {settled ? (disproof ? t.viewDisproof : t.viewProof) : t.contributeProof}<ArrowRight size={16} aria-hidden="true" />
@@ -363,8 +380,9 @@ function ProblemArticle({ identifier, locale, contribute }: { identifier?: strin
           <h2>{t.sources}</h2>
           {problem.source && <p>{problem.source}</p>}
           {problem.references.length > 0 && <ol className="problem-references">
-            {problem.references.map((reference, index) => <li key={index}>
+            {problem.references.map((reference, index) => <li key={index} id={'reference-' + (index + 1)} tabIndex={-1}>
               {reference.url ? <a className="catalog-text-link" href={reference.url}>{reference.citation}<ArrowUpRight size={14} aria-hidden="true" /></a> : reference.citation}
+              {reference.role && <span>{literatureRoleLabel(reference.role, reference.asOf, t)}</span>}
               {reference.locator && <span>{reference.locator}</span>}
             </li>)}
           </ol>}
