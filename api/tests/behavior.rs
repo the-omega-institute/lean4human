@@ -2551,3 +2551,207 @@ async fn organization_admin_edits_the_policy_used_for_comment_moderation() {
     assert_eq!(reset["actions"], defaults["actions"]);
     app.store.db.drop().await.unwrap();
 }
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn organization_service_accounts_are_granted_per_registered_action() {
+    use crate::permissions::{Action, Principal};
+
+    const READ: Action = Action {
+        id: "fixture.read",
+        service_account_scope: Some("fixture:read"),
+        default_roles: &["viewer"],
+        supports_proxy_condition: true,
+    };
+    const WRITE: Action = Action {
+        id: "fixture.write",
+        service_account_scope: Some("fixture:write"),
+        default_roles: &["admin"],
+        supports_proxy_condition: true,
+    };
+    const SUBJECT: &str = "2e8fd33f-d76d-46ef-86bb-fe79b7b598c5";
+    const FOREIGN: &str = "0705a6af-3cc5-44c4-8f39-3b334e590c1f";
+    const PATH: &str = "/api/v1/admin/permissions";
+    const ISSUER: &str = "https://issuer.example";
+    let profile = Arc::new(Mutex::new(json!({"sub": SUBJECT})));
+    let upstream = MockServer::start(Router::new()
+        .route("/keys", get(jwks))
+        .route("/oauth/userinfo", get({
+            let profile = profile.clone();
+            move |h: HeaderMap| {
+                let value = if h["authorization"] == "Bearer browser-token" {
+                    json!({"sub": "administrator"})
+                } else {
+                    profile.lock().unwrap().clone()
+                };
+                async move { Json(value) }
+            }
+        }))
+        .route("/api/v1/orgs/local/authorization", get(|h: HeaderMap| async move {
+            assert_eq!(h["authorization"], "Bearer browser-token");
+            Json(json!({"id": "local", "your_role": "admin"}))
+        }))
+        .route("/api/v1/admin/service-accounts/{id}", get(|axum::extract::Path(id): axum::extract::Path<String>, h: HeaderMap| async move {
+            assert_eq!(h["authorization"], "Bearer browser-token");
+            Json(json!({"id": id, "owner_id": if id == SUBJECT {"local"} else {"other"}, "purpose": "general", "is_active": true}))
+        }))
+    ).await;
+    let mut env = settings();
+    env.insert(
+        "MONGODB_URI".into(),
+        std::env::var("TEST_MONGODB_URI").unwrap(),
+    );
+    env.insert(
+        "MONGODB_DATABASE".into(),
+        format!("template_machine_policy_{}", ObjectId::new()),
+    );
+    env.insert("NYXID_ORG_ID".into(), "local".into());
+    let mut app = Application::new(defaults(), &env).await.unwrap();
+    let state = Arc::get_mut(&mut app).unwrap();
+    state.actions = &[&READ, &WRITE, &permissions::CREATE_THREAD];
+    state.org_base = upstream.url.clone();
+    // Model a previously stored policy which has no machine-grant field.
+    state
+        .store
+        .db
+        .collection::<mongodb::bson::Document>("organizationPermissions")
+        .insert_one(doc! {"_id":"local", "revision": 1_i64, "overrides": []})
+        .await
+        .unwrap();
+    let config = app.browser.as_ref().unwrap();
+    config
+        .provider
+        .set(Provider {
+            issuer: ISSUER.into(),
+            authorization_endpoint: upstream.url.join("authorize").unwrap(),
+            token_endpoint: upstream.url.join("token").unwrap(),
+            jwks_uri: upstream.url.join("keys").unwrap(),
+            introspection_endpoint: None,
+        })
+        .ok()
+        .unwrap();
+    let expires = now() + 600;
+    app.store
+        .grants()
+        .await
+        .unwrap()
+        .insert_one(doc! {
+            "_id": "grant", "subject": "administrator",
+            "ciphertext": config.seal("grant:administrator:grant", "browser-token", expires),
+            "expiresAt": DateTime::from_millis(expires as i64 * 1000),
+        })
+        .await
+        .unwrap();
+    let admin = browser(&app, "administrator", Some("grant".into()));
+    let old = expect(&app, M::GET, PATH, &admin, Value::Null, 200).await;
+    assert_eq!(old["actions"][0]["serviceAccountScope"], "fixture:read");
+    assert_eq!(old["actions"][1]["serviceAccountSubjects"], json!([]));
+    assert!(old["actions"][2].get("serviceAccountScope").is_none());
+    assert_eq!(old["actions"][0]["roles"], json!(["viewer"]));
+
+    let edit = |action: &str, revision: i64, subjects: Value| {
+        json!({
+            "organizationId": "local", "subject": "administrator", "revision": revision,
+            "action": action, "roles": null, "serviceAccountSubjects": subjects,
+            "proxyCondition": {"permissions": ["workflow.approved"]},
+        })
+    };
+    expect(
+        &app,
+        M::PUT,
+        PATH,
+        &admin,
+        edit(READ.id, 1, json!([FOREIGN])),
+        400,
+    )
+    .await;
+    expect(
+        &app,
+        M::PUT,
+        PATH,
+        &admin,
+        edit(permissions::CREATE_THREAD.id, 1, json!([SUBJECT])),
+        400,
+    )
+    .await;
+    let granted = expect(
+        &app,
+        M::PUT,
+        PATH,
+        &admin,
+        edit(WRITE.id, 1, json!([SUBJECT])),
+        200,
+    )
+    .await;
+    assert_eq!(
+        granted["actions"][1]["serviceAccountSubjects"],
+        json!([SUBJECT])
+    );
+    expect(
+        &app,
+        M::PUT,
+        PATH,
+        &admin,
+        edit(READ.id, 1, json!([SUBJECT])),
+        409,
+    )
+    .await;
+    let mut token_claims = json!({"iss": ISSUER,"aud": ISSUER,"sub": SUBJECT,
+        "scope": "fixture:read fixture:write", "exp": expires, "token_type": "access", "sa":true,
+        "permissions":["workflow.approved"]});
+    let bearer = |claims: &Value| {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "authorization",
+            format!("Bearer {}", signed(claims)).parse().unwrap(),
+        );
+        headers
+    };
+    let headers = bearer(&token_claims);
+    async fn check(app: &App, headers: &HeaderMap, action: &Action) -> Result<bool> {
+        let actor = action_actor(app, headers, &M::POST, Some(action))
+            .await?
+            .ok_or(LOGIN)?;
+        assert_eq!(actor.kind, "service_account");
+        permissions::allowed(
+            app,
+            "local",
+            Principal::ServiceAccount(&actor.user.subject),
+            action,
+            actor.permission_claims.as_ref(),
+        )
+        .await
+    }
+    // A token-supplied claim cannot replace the current UserInfo response.
+    assert!(!check(&app, &headers, &WRITE).await.unwrap());
+    *profile.lock().unwrap() = json!({"sub": SUBJECT,"permissions":["workflow.approved"]});
+    assert!(check(&app, &headers, &WRITE).await.unwrap());
+    assert!(!check(&app, &headers, &READ).await.unwrap());
+    token_claims["scope"] = json!("fixture:read");
+    assert_eq!(
+        check(&app, &bearer(&token_claims), &WRITE)
+            .await
+            .unwrap_err()
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        action_actor(&app, &headers, &M::POST, None)
+            .await
+            .err()
+            .unwrap()
+            .0,
+        StatusCode::UNAUTHORIZED
+    );
+    expect(
+        &app,
+        M::PUT,
+        PATH,
+        &admin,
+        edit(WRITE.id, 2, json!([])),
+        200,
+    )
+    .await;
+    assert!(!check(&app, &headers, &WRITE).await.unwrap());
+    app.store.db.drop().await.unwrap();
+}

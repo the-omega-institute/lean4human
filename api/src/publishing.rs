@@ -1258,7 +1258,7 @@ async fn publish(
 }
 
 async fn recover(State(a): State<App>, h: HeaderMap, Path(id): Path<String>) -> Result<Response> {
-    auth::publisher(&a, &h, Method::POST, &permissions::PUBLISH_PROBLEMS).await?;
+    auth::organization_publisher(&a, &h, Method::POST, &permissions::PUBLISH_PROBLEMS).await?;
     let id = parse_id(&id)?;
     let row = load(&a, id).await?;
     if problem_id(&row).is_none() {

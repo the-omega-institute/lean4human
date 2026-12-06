@@ -48,7 +48,7 @@ pub async fn start(
     let actor = Actor {
         user: session.user,
         kind: "browser",
-        proxy_claims: None,
+        permission_claims: None,
         grant: session.grant,
         token: None,
     };

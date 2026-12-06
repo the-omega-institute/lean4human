@@ -3,7 +3,7 @@ import { ArrowLeft, BookOpen, RefreshCw } from 'lucide-react'
 import { pageHref } from './locale'
 import type { Locale } from './locale'
 import { messages } from './messages'
-import { claimFields, conditionBranches, requestClaimOptions, requestPermissions, siteClaimValues, validClaimValue } from './permissions'
+import { claimFields, conditionBranches, requestClaimOptions, requestPermissions, sameServiceAccounts, siteClaimValues, validClaimValue, validServiceAccountSubject } from './permissions'
 import type { ClaimField, ClaimOptions, FieldConditions, PermissionAction, PermissionChange, PermissionPolicy } from './permissions'
 import type { BrowserAccount } from './useBrowserAccount'
 import './permissions.css'
@@ -37,6 +37,13 @@ function BranchSummary({ branches, copy, locale }: { branches: FieldConditions[]
   </div>)}</div>
 }
 
+function ServiceAccountSummary({ subjects, copy }: { subjects: string[]; copy: Copy }) {
+  if (subjects.length === 0) return <>{copy.noServiceAccounts}</>
+  return <ul className="condition-summary">{subjects.map(subject => <li key={subject}>
+    <code><bdi>{subject}</bdi></code>
+  </li>)}</ul>
+}
+
 type BranchDraft = { id: number; fields: FieldConditions; pending: Partial<Record<ClaimField, string>> }
 
 function sameFields(fields: FieldConditions, stored: FieldConditions) {
@@ -53,6 +60,9 @@ function RuleEditor({ action, policy, copy, locale, saving, save, cancel }: {
 }) {
   const [custom, setCustom] = useState(action.overridden)
   const [selected, setSelected] = useState(action.roles)
+  const [serviceAccounts, setServiceAccounts] = useState(action.serviceAccountSubjects ?? [])
+  const [serviceAccountDraft, setServiceAccountDraft] = useState('')
+  const serviceAccountInput = useRef<HTMLInputElement>(null)
   const original = conditionBranches(action.proxyCondition)
   const [branches, setBranches] = useState<BranchDraft[]>(() => original.map((fields, id) => ({ fields, id, pending: {} })))
   const nextId = useRef(original.length)
@@ -90,19 +100,34 @@ function RuleEditor({ action, policy, copy, locale, saving, save, cancel }: {
   const conditionChanged = branches.length !== original.length ||
     branches.some((branch, i) => !sameFields(branch.fields, original[i]))
   const pendingValue = branches.some(branch => Object.values(branch.pending).some(Boolean))
-  const valid = !pendingValue && branches.every(branch => {
+  const validConditions = !pendingValue && branches.every(branch => {
     const values = Object.values(branch.fields)
     return values.length > 0 && values.every(selected => selected.length > 0)
   })
+  const valid = validConditions && !serviceAccountDraft
+  const serviceAccountsChanged = action.serviceAccountSubjects !== undefined &&
+    !sameServiceAccounts(serviceAccounts, action.serviceAccountSubjects)
   const effectiveRoles = custom ? selected : action.defaultRoles
-  const changed = conditionChanged || custom !== action.overridden || (custom && policy.roles.some(role => selected.includes(role) !== action.roles.includes(role)))
+  const changed = conditionChanged || serviceAccountsChanged || custom !== action.overridden ||
+    (custom && policy.roles.some(role => selected.includes(role) !== action.roles.includes(role)))
+  const duplicateServiceAccount = serviceAccounts.includes(serviceAccountDraft)
+  const canAddServiceAccount = validServiceAccountSubject(serviceAccountDraft) && !duplicateServiceAccount
+
+  function addServiceAccount() {
+    if (!canAddServiceAccount) return
+    setServiceAccounts(previous => [...previous, serviceAccountDraft])
+    setServiceAccountDraft('')
+    serviceAccountInput.current?.focus()
+  }
+
   return <form className="permission-editor" onSubmit={event => {
     event.preventDefault()
     if (!valid || !changed || saving) return
     const groups = branches.map(branch => branch.fields)
     save({ organizationId: policy.organizationId, revision: policy.revision, action: action.id,
       roles: custom ? selected : null,
-      ...(conditionChanged && { proxyCondition: groups.length > 1 ? { anyOf: groups } : groups[0] ?? null }) })
+      ...(conditionChanged && { proxyCondition: groups.length > 1 ? { anyOf: groups } : groups[0] ?? null }),
+      ...(serviceAccountsChanged && { serviceAccountSubjects: serviceAccounts }) })
   }}>
     <fieldset disabled={saving}>
       <legend>{copy.editFor.replace('{action}', label(copy, 'action', action.id))}</legend>
@@ -115,6 +140,37 @@ function RuleEditor({ action, policy, copy, locale, saving, save, cancel }: {
           setSelected(previous => checked ? [...previous, role] : previous.filter(item => item !== role))
         }} />{label(copy, 'role', role)}</label>)}</div>}
     </fieldset>
+    {action.serviceAccountSubjects !== undefined && <fieldset className="service-account-condition" disabled={saving}>
+      <legend>{copy.serviceAccounts}</legend>
+      <p>{copy.serviceAccountScope} <code><bdi>{action.serviceAccountScope}</bdi></code></p>
+      <div className="condition-values">
+        {serviceAccounts.length > 0 && <ul>{serviceAccounts.map(id => <li key={id}>
+          <code><bdi>{id}</bdi></code>
+          <button type="button" className="secondary-button" aria-label={copy.removeValue.replace('{value}', id)}
+            onClick={() => {
+              setServiceAccounts(previous => previous.filter(subject => subject !== id))
+              serviceAccountInput.current?.focus()
+            }}>{copy.remove}</button>
+        </li>)}</ul>}
+        <label>{copy.serviceAccountId}
+          <input ref={serviceAccountInput} type="text" value={serviceAccountDraft} spellCheck={false} autoCapitalize="none"
+            autoComplete="off" dir="ltr" aria-describedby="service-account-help"
+            aria-invalid={!!serviceAccountDraft && !canAddServiceAccount}
+            onChange={event => setServiceAccountDraft(event.currentTarget.value)}
+            onKeyDown={event => {
+              if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+                event.preventDefault()
+                addServiceAccount()
+              }
+            }} />
+        </label>
+        <small id="service-account-help">{copy.serviceAccountHelp}</small>
+        {serviceAccountDraft && <small role="status">{duplicateServiceAccount ? copy.duplicateValue :
+          canAddServiceAccount ? copy.pendingValue : copy.invalidServiceAccount}</small>}
+        <button type="button" className="secondary-button" disabled={!canAddServiceAccount}
+          onClick={addServiceAccount}>{copy.addServiceAccount}</button>
+      </div>
+    </fieldset>}
     {action.supportsProxyCondition && <fieldset className="proxy-condition" disabled={saving}>
       <legend>{copy.proxyCondition}</legend>
       <p>{copy.proxyHelp}</p>
@@ -199,7 +255,7 @@ function RuleEditor({ action, policy, copy, locale, saving, save, cancel }: {
             }}>{copy.removeBranch}</button>
         </fieldset>
       </div>)}
-      <button type="button" className="secondary-button add-branch" id="permission-add-branch" disabled={!valid}
+      <button type="button" className="secondary-button add-branch" id="permission-add-branch" disabled={!validConditions}
         onClick={() => {
           const id = nextId.current++
           nextFocus.current = 'permission-branch-' + id
@@ -215,10 +271,16 @@ function RuleEditor({ action, policy, copy, locale, saving, save, cancel }: {
     <dl className="permission-preview" aria-live="polite">
       <dt>{copy.webPreview}</dt><dd>{effectiveRoles.length
         ? copy.rolePreview.replace('{roles}', roleNames(copy, effectiveRoles, locale)) : copy.denyAll}</dd>
-      <dt>{copy.agentPreview}</dt><dd>{copy['agentPreview.' + action.id] ?? (effectiveRoles.length === 0 ? copy.denyAll : pendingValue ? copy.pendingValue : !valid ? copy.incompleteBranch : <>
-          {copy.agentRolePreview.replace('{roles}', roleNames(copy, effectiveRoles, locale))}
-          {branches.length > 0 && <><p>{copy.matchBranches}</p><BranchSummary branches={branches.map(branch => branch.fields)} copy={copy} locale={locale} /></>}
-        </>)}</dd>
+      <dt>{copy.agentPreview}</dt><dd>{copy['agentPreview.' + action.id] ?? (effectiveRoles.length
+        ? copy.agentRolePreview.replace('{roles}', roleNames(copy, effectiveRoles, locale)) : copy.denyAll)}</dd>
+      {action.serviceAccountSubjects !== undefined && <>
+        <dt>{copy.serviceAccountPreview}</dt>
+        <dd><ServiceAccountSummary subjects={serviceAccounts} copy={copy} /></dd>
+      </>}
+      {action.supportsProxyCondition && <>
+        <dt>{copy.proxyCondition}</dt><dd>{pendingValue ? copy.pendingValue : !validConditions ? copy.incompleteBranch :
+          <BranchSummary branches={branches.map(branch => branch.fields)} copy={copy} locale={locale} />}</dd>
+      </>}
     </dl>
     <div className="permission-controls">
       <button className="primary-button" disabled={!valid || !changed || saving}>{saving ? copy.saving : copy.save}</button>
@@ -288,6 +350,10 @@ function PolicyEditor({ subject, locale, refreshAccount }: { subject: string; lo
             onClick={() => { setEditing(action.id); setSaved('') }}>{copy.edit}</button>}</div>
         <dl className="permission-mapping">
           <dt>{copy.allowed}</dt><dd>{roleNames(copy, action.roles, locale)}</dd>
+          {action.serviceAccountSubjects !== undefined && <>
+            <dt>{copy.serviceAccountPreview}</dt>
+            <dd><ServiceAccountSummary subjects={action.serviceAccountSubjects} copy={copy} /></dd>
+          </>}
           {action.supportsProxyCondition && <>
             <dt>{copy.proxyCondition}</dt><dd><BranchSummary branches={conditionBranches(action.proxyCondition)}
               copy={copy} locale={locale} /></dd>

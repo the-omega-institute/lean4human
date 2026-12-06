@@ -99,24 +99,14 @@ Org-owned Service Account
         <p>{copy.set}</p>
       </section>
       <section><h2>{copy.invoke}</h2>
-        <pre aria-hidden="true">{`Key / OAuth access token
-   |
-   v
- NyxID -- deny scope --> stop
-   |
-   v
- signed identity    session
-          |            |
-          +-----+------+
-                v
-               App
-                |
-                +-- org role
-                +-- claims *
-                \`-- resource
-                       |
-                       v
-                  allow / deny`}</pre>
+        <pre aria-hidden="true">{`Browser session   -> org role   --+
+Agent Key / proxy -> org role   --+-> action rule
+Publisher token   -> account ID --+       |
+                                         v
+                             automation claims *
+                                         |
+                                         v
+                            resource and revision`}</pre>
         <p>{copy.gateway}</p><p>{copy.checks}</p><p>{copy.identity}</p>
       </section>
     </div>

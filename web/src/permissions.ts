@@ -15,12 +15,23 @@ export function validClaimValue(value: unknown): value is string {
     !/[\p{Cc}\p{Cs}]/u.test(value) && new TextEncoder().encode(value).length <= 256
 }
 
+export function validServiceAccountSubject(value: unknown): value is string {
+  return typeof value === 'string' && value.length === 36 &&
+    /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(value)
+}
+
+export function sameServiceAccounts(left: string[], right: string[]): boolean {
+  return left.length === right.length && left.every(subject => right.includes(subject))
+}
+
 export type PermissionAction = {
   id: string
   defaultRoles: string[]
   roles: string[]
   supportsProxyCondition?: boolean
   proxyCondition?: ProxyCondition | null
+  serviceAccountScope?: string
+  serviceAccountSubjects?: string[]
   overridden: boolean
 }
 
@@ -33,7 +44,14 @@ export type PermissionPolicy = {
   actions: PermissionAction[]
 }
 
-export type PermissionChange = { organizationId: string; revision: number; action: string; roles: string[] | null; proxyCondition?: ProxyCondition | null }
+export type PermissionChange = {
+  organizationId: string
+  revision: number
+  action: string
+  roles: string[] | null
+  proxyCondition?: ProxyCondition | null
+  serviceAccountSubjects?: string[]
+}
 
 const roleList = (value: unknown): value is string[] =>
   Array.isArray(value) && value.every(role => typeof role === 'string' && role.length > 0)
@@ -63,6 +81,15 @@ function validProxyPolicy(action: PermissionAction): boolean {
   return validFields(condition)
 }
 
+function validServiceAccountPolicy(action: PermissionAction): boolean {
+  const accounts = action.serviceAccountSubjects
+  const scope = action.serviceAccountScope
+  if (scope === undefined) return accounts === undefined
+  // OAuth scope-token uses printable ASCII except double quote and backslash (RFC 6749 §3.3).
+  return typeof scope === 'string' && scope.length > 0 && !/[^!#-\[\]-~]/.test(scope) &&
+    Array.isArray(accounts) && accounts.every(validServiceAccountSubject) && new Set(accounts).size === accounts.length
+}
+
 export async function requestPermissions(
   subject: string, signal: AbortSignal, change?: PermissionChange, request: typeof fetch = fetch,
 ): Promise<PermissionPolicy> {
@@ -89,9 +116,13 @@ export async function requestPermissions(
       !Number.isSafeInteger(data.revision) || data.revision < 0 ||
       !Array.isArray(data.actions) || !data.actions.every((a: PermissionAction | null) => a &&
         typeof a.id === 'string' && a.id && typeof a.overridden === 'boolean' &&
-        roleList(a.defaultRoles) && roleList(a.roles) && validProxyPolicy(a) &&
+        roleList(a.defaultRoles) && roleList(a.roles) && validProxyPolicy(a) && validServiceAccountPolicy(a) &&
         [...a.roles, ...a.defaultRoles].every(role => data.roles.includes(role)))) {
     throw new Error(change ? 'saveFailed' : 'unavailable')
+  }
+  if (change?.serviceAccountSubjects !== undefined) {
+    const saved = (data as PermissionPolicy).actions.find(action => action.id === change.action)?.serviceAccountSubjects
+    if (saved === undefined || !sameServiceAccounts(change.serviceAccountSubjects, saved)) throw new Error('saveFailed')
   }
   return data
 }

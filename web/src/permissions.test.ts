@@ -94,6 +94,44 @@ test('editing round-trips compound and legacy conditions, preserves untouched co
   }
 })
 
+test('reads an action’s registered scope and confirms grants and revocation for that action', async () => {
+  const id = 'df3b4c30-82ec-46bc-987f-e963fc340408'
+  const actions = [
+    { ...policy.actions[0], id: 'jobs.execute', serviceAccountScope: 'jobs:run', serviceAccountSubjects: [id] },
+    { ...policy.actions[0], id: 'tasks.inspect', serviceAccountScope: 'tasks:inspect', serviceAccountSubjects: [] },
+    policy.actions[0],
+  ]
+  const initial = await requestPermissions(subject, signal, undefined, async () => Response.json({ ...policy, actions }))
+  assert.deepEqual(initial.actions, actions)
+
+  for (const [action, expected] of [[actions[1], [id]], [actions[0], []]] as const) {
+    const change = { organizationId: policy.organizationId, action: action.id, revision: 2, roles: null, serviceAccountSubjects: [...expected] }
+    const saved = actions.map(row => row.id === action.id ? { ...row, serviceAccountSubjects: expected } : row)
+    const result = await requestPermissions(subject, signal, change, async (_url, options) => {
+      assert.deepEqual(JSON.parse(String(options?.body)), { ...change, subject })
+      return Response.json({ ...policy, revision: 3, actions: saved })
+    })
+    assert.deepEqual(result.actions, saved)
+    await assert.rejects(requestPermissions(subject, signal, change,
+      async () => Response.json({ ...policy, actions })), /saveFailed/)
+  }
+})
+
+test('service account editing requires a registered scope and an exact list of distinct account IDs', async () => {
+  const account = 'df3b4c30-82ec-46bc-987f-e963fc340408'
+  const registered = { serviceAccountScope: 'jobs:run', serviceAccountSubjects: [account] }
+  for (const props of [
+    { serviceAccountSubjects: [] }, { serviceAccountScope: 'jobs:run' },
+    ...[null, false, '', 'jobs:run roles', 'jobs:run\n', 'invalid"scope', 'invalid\\scope']
+      .map(serviceAccountScope => ({ ...registered, serviceAccountScope })),
+    ...[null, account, [account, account], ['sa_client'], [account.toUpperCase()], [account + '\n'], [1]]
+      .map(serviceAccountSubjects => ({ ...registered, serviceAccountSubjects })),
+  ]) {
+    await assert.rejects(requestPermissions(subject, signal, undefined,
+      async () => Response.json({ ...policy, actions: [{ ...policy.actions[0], ...props }] })), /unavailable/)
+  }
+})
+
 test('invalid identity conditions cannot be displayed as an unrestricted operation', async () => {
   for (const props of [
     { supportsProxyCondition: false, proxyCondition: { claim: 'groups', value: 'review' } },
