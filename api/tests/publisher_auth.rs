@@ -162,7 +162,7 @@ async fn organization_service_account_grant_and_revocation() {
                 assert_eq!(headers["authorization"], "Bearer browser-token");
                 Json(json!({"id": "publisher", "your_role": "admin"}))
             }))
-            .route("/api/v1/orgs/publisher/service-accounts/{id}/authorization", get(
+            .route("/api/v1/admin/service-accounts/{id}", get(
                 |headers: HeaderMap, axum::extract::Path(id): axum::extract::Path<String>| async move {
                     assert_eq!(headers["authorization"], "Bearer browser-token");
                     Json(json!({"id": id, "owner_id": if id == SUBJECT {"publisher"} else {"other-org"},

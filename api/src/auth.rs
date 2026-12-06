@@ -790,7 +790,7 @@ impl Actor {
         let token = self.verified_token(a).await?;
         let account = read_org(
             a,
-            &format!("/api/v1/orgs/{org}/service-accounts/{subject}/authorization"),
+            &format!("/api/v1/admin/service-accounts/{subject}"),
             &token,
             true,
         )
