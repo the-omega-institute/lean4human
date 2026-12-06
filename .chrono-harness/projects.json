@@ -256,10 +256,10 @@
             "2",
             "--output-json",
             "--compile",
-            "--emit=link=.chrono-harness/state/deploy-spec/verify.deployment.rlib,dep-info=.chrono-harness/state/deploy-spec/verify.deployment.rlib.d",
+            "--emit=link=.chrono-harness/state/verify.deployment.rlib,dep-info=.chrono-harness/state/verify.deployment.rlib.d",
             "infra/chrono-cd/policy.rs",
             "-o",
-            ".chrono-harness/state/deploy-spec/verify.deployment.rlib",
+            ".chrono-harness/state/verify.deployment.rlib",
             "-Zchecksum-hash-algorithm=sha256"
           ],
           "output_contract": {
