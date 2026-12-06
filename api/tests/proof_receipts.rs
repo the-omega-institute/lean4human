@@ -1752,7 +1752,7 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
         canonical["base"]["sha"] = json!(base);
         canonical["user"]["id"] = json!(contributor);
         let mut run = run.clone();
-        if upgrade {
+        if upgrade || scenario == "admin_update" {
             canonical["head"]["repo"]["id"] = json!(REPOSITORY);
             run["head_repository"]["id"] = json!(REPOSITORY);
             artifact["workflow_run"]["head_repository_id"] = json!(REPOSITORY);
@@ -2154,33 +2154,40 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
                 assert_eq!(posts.load(Ordering::Relaxed), 0);
                 assert!(!initial.contains_key("verifiedReceipt"));
             }
-            _ if should_close || unknown_permission || scenario == "unverified_first_merge" => {
+            _ if should_close
+                || unknown_permission
+                || matches!(
+                    scenario,
+                    "unverified_first_merge" | "proof_during_policy_upgrade"
+                ) =>
+            {
                 assert_eq!(
-                    initial.get_str("receiptReason").unwrap(),
+                    initial.get_str("mergeStatus").unwrap(),
                     if should_close {
                         "proof_author_or_write_access_required"
                     } else if unknown_permission {
                         "repository_permission_unverified"
+                    } else if scenario == "proof_during_policy_upgrade" {
+                        "topic_policy_upgrade_pending"
                     } else {
                         "repository_owner_unverified"
                     }
                 );
-                assert!(!initial.contains_key("verifiedReceipt"));
-                assert!(!initial.contains_key("mergeStatus"));
+                assert_eq!(initial.get_str("receiptStatus").unwrap(), "proved");
+                assert!(initial.contains_key("verifiedReceipt"));
                 assert_eq!(posts.load(Ordering::Relaxed), 0);
                 let history =
                     receipt_json(&app, &format!("/api/v1/problems/{PROBLEM_ID}/proofs")).await;
-                assert!(history["proofs"].as_array().unwrap().is_empty());
+                assert_eq!(history["status"], "proved");
+                assert_eq!(history["proofs"].as_array().unwrap().len(), 1);
+                assert_eq!(
+                    history["proofs"][0]["author"]["githubId"],
+                    contributor.to_string()
+                );
+                assert_eq!(history["proofs"][0]["pullRequestNumber"], "4");
             }
-            "policy_upgrade_extra_change"
-            | "policy_upgrade_with_unknown_field"
-            | "proof_during_policy_upgrade" => {
-                let reason = if scenario == "proof_during_policy_upgrade" {
-                    "topic_policy_upgrade_pending"
-                } else {
-                    INVALID_UPGRADE
-                };
-                assert_eq!(initial.get_str("receiptReason").unwrap(), reason);
+            "policy_upgrade_extra_change" | "policy_upgrade_with_unknown_field" => {
+                assert_eq!(initial.get_str("receiptReason").unwrap(), INVALID_UPGRADE);
                 assert!(!initial.contains_key("verifiedReceipt"));
                 assert_eq!(posts.load(Ordering::Relaxed), 0);
             }

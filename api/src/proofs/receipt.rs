@@ -374,9 +374,7 @@ impl Attempt<'_> {
         if upload.policy_upgrade {
             let identity = check_upgrade_archive(self, run, pull, &registry, &bytes)?;
             artifacts.check_name(artifact, identity.pull_request, self.attempt, true)?;
-            let topic = self
-                .check_topic(app, access, run, pull, &identity, true)
-                .await?;
+            let topic = self.check_topic(access, run, pull, &identity).await?;
             let next_checker = self.check_policy_change(access, &identity).await?;
             let citation = doc! {
                 "verdict": POLICY_UPGRADE,
@@ -402,7 +400,7 @@ impl Attempt<'_> {
         artifacts.check_name(artifact, number, self.attempt, run.topic_workflow())?;
         let topic = if run.topic_workflow() {
             Some(
-                self.check_topic(app, access, run, pull, &evidence.identity, false)
+                self.check_topic(access, run, pull, &evidence.identity)
                     .await?,
             )
         } else {
@@ -444,12 +442,10 @@ impl Attempt<'_> {
 
     async fn check_topic(
         &self,
-        app: &App,
         access: &ProofAccess<'_>,
         run: &Run,
         pull: Option<&RunPull>,
         identity: &Identity,
-        policy_upgrade: bool,
     ) -> Verification<TopicProof> {
         let canonical = self.fetch_pull(access, identity.pull_request).await?;
         self.check_canonical_pull(run, identity, &canonical)?;
@@ -457,14 +453,11 @@ impl Attempt<'_> {
             return Err("canonical_pull_request_mismatch");
         }
         self.check_topic_source(access, run, identity).await?;
-        let author_id = canonical.user.id.to_string();
-        self.check_proof_author(app, access, &identity.base, policy_upgrade, &canonical.user)
-            .await?;
         Ok(TopicProof {
             pull_id: canonical.pull.id.to_string(),
             head_repository: run.head_repository.id.to_string(),
             head_branch: canonical.pull.head.branch,
-            author_id,
+            author_id: canonical.user.id.to_string(),
             base_sha: Some(identity.base.clone()),
         })
     }
