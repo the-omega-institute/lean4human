@@ -106,6 +106,7 @@
   "publicationHeading": "用脚本发布题目",
   "publicationGrant": "在 NyxID 发布组织下创建 General 服务账号，允许 lean4human:problem.publish scope。在本站「组织权限」打开 problem.publish，填入服务账号 ID 并保存。",
   "publicationCredentialLink": "查看模板如何验证服务账号凭据",
+  "publicationDelegate": "启用 Agent Key 管理后，编辑 problem.publish，在「可管理这些授权的 Agent Key」中加入本人的个人父 Key ID，在「允许 Agent Key 授权的服务账号」中登记目标账号并保存。本人的 Key 随后可以首次授予或撤销该账号的发布权。发布任务本身使用服务账号令牌调用本站。",
   "publicationInput": "准备题面和请求编号",
   "publicationInputText": "将完整正文保存为 problem.json。每道新题使用独立的任务目录，在其中执行以下命令一次，生成请求编号。保存该文件和原始题面，重试或重启任务时继续使用。以下是可在测试站点运行的完整示例。",
   "publicationRequest": "申请令牌并提交 JSON",

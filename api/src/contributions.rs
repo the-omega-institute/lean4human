@@ -1,4 +1,5 @@
 use super::*;
+use crate::catalog_policy as policy;
 use axum::extract::{rejection::QueryRejection, Query};
 use futures_util::TryStreamExt;
 use mongodb::{
@@ -33,9 +34,11 @@ pub(crate) struct ContributionQuery {
 fn cursor_pair(cursor: &str) -> Result<(&str, &str)> {
     let pair = cursor.split_once(':').ok_or(BAD_CURSOR)?;
     if [pair.0, pair.1].into_iter().all(|id| {
-        !id.starts_with('0')
-            && id.bytes().all(|byte| byte.is_ascii_digit())
-            && id.parse::<u64>().is_ok()
+        policy::cursor_id(
+            id.bytes().all(|byte| byte.is_ascii_digit()),
+            id.starts_with('0'),
+            id.parse::<u64>().is_ok(),
+        )
     }) {
         Ok(pair)
     } else {
@@ -196,9 +199,14 @@ pub(crate) async fn list(
     }
     .resolve()?;
     let after = query.cursor.as_deref().map(cursor_pair).transpose()?;
-    let Some(binding) = app.github.identity(&session).await? else {
+    let linked = app.github.identity(&session).await?;
+    if matches!(
+        policy::contribution_access(linked.is_some(), policy::BindingObservation::BeforeRead),
+        policy::ContributionAccess::Empty
+    ) {
         return Ok(Json(ContributionPage::default()));
-    };
+    }
+    let binding = linked.ok_or(BINDING_CHANGED)?;
     let records = app
         .account_contributions
         .records
@@ -223,18 +231,17 @@ pub(crate) async fn list(
         .await?
         .try_collect()
         .await?;
-    if app
-        .github
-        .identity(&session)
-        .await?
+    let observed = app.github.identity(&session).await?;
+    let same_account = observed
         .as_ref()
-        .map(|identity| identity.github_id.as_str())
-        != Some(binding.github_id.as_str())
-    {
+        .is_some_and(|current| current.github_id == binding.github_id);
+    if !matches!(
+        policy::contribution_access(true, policy::BindingObservation::AfterRead { same_account }),
+        policy::ContributionAccess::Publish
+    ) {
         return Err(BINDING_CHANGED);
     }
-    let has_more = rows.len() > PAGE_SIZE;
-    rows.truncate(PAGE_SIZE);
+    let has_more = policy::retain_window(&mut rows, PAGE_SIZE);
     let contributions: Vec<Contribution> = rows
         .into_iter()
         .map(|row| {

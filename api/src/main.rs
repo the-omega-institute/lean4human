@@ -1,6 +1,7 @@
 mod access_policy;
 mod auth;
 mod catalog;
+mod catalog_policy;
 mod contributions;
 mod discussions;
 mod github;
@@ -112,6 +113,7 @@ pub struct Application {
     github: github::GitHub,
     org_base: url::Url,
     organization_id: Option<String>,
+    agent_key_grant_service_id: Option<String>,
     actions: &'static [&'static permissions::Action],
     policy_cache: permissions::PolicyCache,
     http: reqwest::Client,
@@ -171,6 +173,19 @@ impl Application {
         if app_secret.is_some() && app_secret == repository_secret {
             return Err("GitHub App and repository webhooks require distinct secrets".into());
         }
+        let agent_key_grant_service_id = env.get("NYXID_AGENT_KEY_GRANT_SERVICE_ID").cloned();
+        if agent_key_grant_service_id
+            .as_deref()
+            .is_some_and(|service| {
+                !permissions::service_account_id(service)
+                    || organization_id
+                        .as_deref()
+                        .is_none_or(|org| !permissions::service_account_id(org))
+                    || browser.is_none()
+            })
+        {
+            return Err("NYXID_AGENT_KEY_GRANT_SERVICE_ID requires a Catalog service UUID, an organization UUID and NyxID OAuth configuration".into());
+        }
         Ok(Arc::new(Self {
             config,
             spec,
@@ -185,6 +200,7 @@ impl Application {
             github,
             org_base,
             organization_id,
+            agent_key_grant_service_id,
             actions: permissions::ACTIONS,
             policy_cache: Default::default(),
             identity: identity::Verifier::new(env, &store.db, agent_service.as_ref())?,

@@ -1,5 +1,5 @@
 use super::*;
-use axum::http::Method;
+use axum::{extract::Path, http::Method};
 use casbin::{CoreApi, DefaultModel, Enforcer, MemoryAdapter, MgmtApi};
 use mongodb::{
     bson::doc,
@@ -7,6 +7,7 @@ use mongodb::{
     Collection,
 };
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use tokio::sync::Mutex;
 use utoipa::ToSchema;
 
@@ -238,6 +239,10 @@ struct Policy {
     proxy_conditions: std::collections::BTreeMap<String, ProxyCondition>,
     #[serde(default)]
     service_accounts: std::collections::BTreeMap<String, Vec<String>>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    verified_service_accounts: BTreeMap<String, BTreeMap<String, String>>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    agent_key_grant_managers: std::collections::BTreeMap<String, Vec<String>>,
 }
 
 impl Policy {
@@ -255,6 +260,8 @@ impl Policy {
                 overrides: vec![],
                 proxy_conditions: Default::default(),
                 service_accounts: Default::default(),
+                verified_service_accounts: Default::default(),
+                agent_key_grant_managers: Default::default(),
             }))
     }
 
@@ -277,6 +284,42 @@ impl Policy {
                 .map(Vec::as_slice)
                 .unwrap_or_default()
         })
+    }
+
+    fn grant_managers(&self, action: &Action) -> &[String] {
+        self.agent_key_grant_managers
+            .get(action.id)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    }
+
+    fn verified_accounts(&self, action: &Action) -> Option<&BTreeMap<String, String>> {
+        self.verified_service_accounts.get(action.id)
+    }
+
+    async fn save(mut self, a: &App, expected_revision: i64) -> Result<Self> {
+        self.revision = self.revision.checked_add(1).ok_or(POLICY_ERROR)?;
+        let collection = Self::collection(a);
+        if expected_revision == 0 {
+            if let Err(error) = collection.insert_one(&self).await {
+                if matches!(error.kind.as_ref(), ErrorKind::Write(WriteFailure::WriteError(e)) if e.code == 11000)
+                {
+                    return Err(CONFLICT);
+                }
+                return Err(error.into());
+            }
+        } else if collection
+            .replace_one(
+                doc! {"_id": &self.organization, "revision": expected_revision},
+                &self,
+            )
+            .await?
+            .matched_count
+            == 0
+        {
+            return Err(CONFLICT);
+        }
+        Ok(self)
     }
 
     async fn enforcer(&self, actions: &[&Action]) -> casbin::Result<Enforcer> {
@@ -308,7 +351,12 @@ impl Policy {
         Ok(enforcer)
     }
 
-    fn view(self, subject: String, registered: &[&Action]) -> Json<OrganizationPermissions> {
+    fn view(
+        self,
+        subject: String,
+        registered: &[&Action],
+        agent_key_management_enabled: bool,
+    ) -> Json<OrganizationPermissions> {
         let actions = registered
             .iter()
             .map(|action| {
@@ -324,6 +372,18 @@ impl Policy {
                     service_account_subjects: self
                         .service_account_subjects(action)
                         .map(|ids| ids.to_vec()),
+                    agent_key_grant_managers: (agent_key_management_enabled
+                        && action.service_account_scope.is_some())
+                    .then(|| self.grant_managers(action).to_vec()),
+                    verified_service_account_subjects: (agent_key_management_enabled
+                        && action.service_account_scope.is_some())
+                    .then(|| {
+                        self.verified_accounts(action)
+                            .into_iter()
+                            .flat_map(BTreeMap::keys)
+                            .cloned()
+                            .collect()
+                    }),
                 }
             })
             .collect();
@@ -365,6 +425,10 @@ pub(super) struct ActionPermissions {
     service_account_scope: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     service_account_subjects: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    agent_key_grant_managers: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    verified_service_account_subjects: Option<Vec<String>>,
 }
 
 pub(crate) fn service_account_id(subject: &str) -> bool {
@@ -423,7 +487,121 @@ pub fn routes() -> Router<App> {
     Router::new()
         .route("/api/v1/admin/permissions", get(read).put(update))
         .route("/api/v1/admin/permissions/claim-options", get(options))
+        .route(
+            "/api/v1/admin/permissions/actions/{action}/service-accounts/{subject}",
+            get(read_service_account_grant).put(update_service_account_grant),
+        )
         .layer(axum::extract::DefaultBodyLimit::max(8192))
+}
+
+#[derive(Serialize, ToSchema)]
+pub(super) struct ServiceAccountGrant {
+    revision: i64,
+    allowed: bool,
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ServiceAccountGrantUpdate {
+    revision: i64,
+    allowed: bool,
+}
+
+fn service_account_action(a: &App, action: &str, subject: &str) -> Result<&'static Action> {
+    if !service_account_id(subject) {
+        return Err(MISSING);
+    }
+    a.actions
+        .iter()
+        .copied()
+        .find(|entry| entry.id == action && entry.service_account_scope.is_some())
+        .ok_or(MISSING)
+}
+
+#[utoipa::path(get, path="/api/v1/admin/permissions/actions/{action}/service-accounts/{subject}",
+    operation_id="getServiceAccountActionGrant", security(("NyxIDGrantAgentKey"=[])),
+    params(("action"=String, Path), ("subject"=String, Path)),
+    responses((status=200, description="Current grant and policy revision", body=ServiceAccountGrant),
+        (status=403, description="Requires an authorized personal Agent Key and current organization administrator"),
+        (status=404, description="Grant management or action is unavailable")))]
+pub(super) async fn read_service_account_grant(
+    State(a): State<App>,
+    h: HeaderMap,
+    Path((action, subject)): Path<(String, String)>,
+) -> Result<Json<ServiceAccountGrant>> {
+    let action = service_account_action(&a, &action, &subject)?;
+    let org = a.organization_id.as_deref().ok_or(MISSING)?;
+    let admin = auth::agent_key_grant_admin(&a, &h, org).await?;
+    let policy = Policy::read(&a, org).await?;
+    if !policy.grant_managers(action).contains(&admin.key_id) {
+        return Err(DENIED);
+    }
+    Ok(Json(ServiceAccountGrant {
+        revision: policy.revision,
+        allowed: policy
+            .service_account_subjects(action)
+            .is_some_and(|ids| ids.contains(&subject)),
+    }))
+}
+
+#[utoipa::path(put, path="/api/v1/admin/permissions/actions/{action}/service-accounts/{subject}",
+    operation_id="updateServiceAccountActionGrant", security(("NyxIDGrantAgentKey"=[])),
+    params(("action"=String, Path), ("subject"=String, Path),
+        ("X-Chrono-Service-Account-Token"=Option<String>, Header, description="Live target Service Account access token for an allow decision")),
+    request_body=ServiceAccountGrantUpdate,
+    responses((status=200, description="Saved grant and policy revision", body=ServiceAccountGrant),
+        (status=403, description="Admin membership, known ownership or a current target token is required"),
+        (status=404, description="Grant management or action is unavailable"),
+        (status=409, description="Policy revision changed")))]
+pub(super) async fn update_service_account_grant(
+    State(a): State<App>,
+    h: HeaderMap,
+    Path((action, subject)): Path<(String, String)>,
+    Json(edit): Json<ServiceAccountGrantUpdate>,
+) -> Result<Json<ServiceAccountGrant>> {
+    let action = service_account_action(&a, &action, &subject)?;
+    let org = a.organization_id.as_deref().ok_or(MISSING)?;
+    let admin = auth::agent_key_grant_admin(&a, &h, org).await?;
+    let mut policy = Policy::read(&a, org).await?;
+    if !policy.grant_managers(action).contains(&admin.key_id) {
+        return Err(DENIED);
+    }
+    if edit.revision != policy.revision {
+        return Err(CONFLICT);
+    }
+    if edit.allowed {
+        if policy
+            .verified_accounts(action)
+            .and_then(|accounts| accounts.get(&subject))
+            != Some(&admin.issuer)
+        {
+            return Err(DENIED);
+        }
+        auth::verify_grant_target(
+            &a,
+            &h,
+            &subject,
+            action.service_account_scope.ok_or(MISSING)?,
+        )
+        .await?;
+    }
+    let accounts = policy.service_accounts.entry(action.id.into()).or_default();
+    if accounts.contains(&subject) != edit.allowed {
+        if edit.allowed {
+            accounts.push(subject);
+            accounts.sort_unstable();
+        } else {
+            accounts.retain(|id| id != &subject);
+            if accounts.is_empty() {
+                policy.service_accounts.remove(action.id);
+            }
+        }
+        policy = policy.save(&a, edit.revision).await?;
+    }
+    Ok(Json(ServiceAccountGrant {
+        revision: policy.revision,
+        allowed: edit.allowed,
+    }))
 }
 
 async fn administrator<'a>(
@@ -502,9 +680,11 @@ pub(super) async fn read(
     h: HeaderMap,
 ) -> Result<Json<OrganizationPermissions>> {
     let (org, actor) = administrator(&a, &h, &Method::GET).await?;
-    Ok(Policy::read(&a, org)
-        .await?
-        .view(actor.user.subject, a.actions))
+    Ok(Policy::read(&a, org).await?.view(
+        actor.user.subject,
+        a.actions,
+        a.agent_key_grant_service_id.is_some(),
+    ))
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -524,6 +704,19 @@ pub(super) struct Edit {
     proxy_condition: Option<Option<ProxyCondition>>,
     /// Exact NyxID service account IDs. Omit to preserve the grant or send an empty array to revoke it.
     service_account_subjects: Option<Vec<String>>,
+    /// Parent Agent Key IDs permitted to manage this action. Omit to preserve the list.
+    agent_key_grant_managers: Option<Vec<String>>,
+    /// Verify and register candidates for Agent Key grants for this action. Omit to preserve the registry.
+    verified_service_account_subjects: Option<Vec<String>>,
+}
+
+fn normalize_ids(mut ids: Vec<String>, error: &'static str) -> Result<Vec<String>> {
+    ids.sort_unstable();
+    if ids.iter().any(|id| !service_account_id(id)) || ids.windows(2).any(|pair| pair[0] == pair[1])
+    {
+        return Err(invalid(error));
+    }
+    Ok(ids)
 }
 
 fn condition_change<'de, D: serde::Deserializer<'de>>(
@@ -568,16 +761,49 @@ pub(super) async fn update(
     if edit.revision != policy.revision {
         return Err(CONFLICT);
     }
-    if let Some(mut accounts) = edit.service_account_subjects {
+    if let Some(keys) = edit.agent_key_grant_managers {
+        if a.agent_key_grant_service_id.is_none() || action.service_account_scope.is_none() {
+            return Err(invalid("invalid_agent_key_grant_managers"));
+        }
+        let keys = normalize_ids(keys, "invalid_agent_key_grant_managers")?;
+        if keys.is_empty() {
+            policy.agent_key_grant_managers.remove(action.id);
+        } else {
+            policy
+                .agent_key_grant_managers
+                .insert(action.id.into(), keys);
+        }
+    }
+    if let Some(ids) = edit.verified_service_account_subjects {
+        if a.agent_key_grant_service_id.is_none() || action.service_account_scope.is_none() {
+            return Err(invalid("invalid_verified_service_account_subjects"));
+        }
+        let ids = normalize_ids(ids, "invalid_verified_service_account_subjects")?;
+        if ids.is_empty() {
+            policy.verified_service_accounts.remove(action.id);
+        } else {
+            let issuer = auth::Actor::verified_account_registration_issuer(&a).await?;
+            let mut accounts = BTreeMap::new();
+            for id in ids {
+                let already_verified = policy
+                    .verified_accounts(action)
+                    .and_then(|previous| previous.get(&id))
+                    .is_some_and(|value| value == issuer);
+                if !already_verified && !actor.verify_service_account_owner(&a, org, &id).await? {
+                    return Err(invalid("invalid_verified_service_account_subjects"));
+                }
+                accounts.insert(id, issuer.to_owned());
+            }
+            policy
+                .verified_service_accounts
+                .insert(action.id.into(), accounts);
+        }
+    }
+    if let Some(accounts) = edit.service_account_subjects {
         if action.service_account_scope.is_none() {
             return Err(invalid("invalid_service_account_subjects"));
         }
-        accounts.sort_unstable();
-        if accounts.iter().any(|id| !service_account_id(id))
-            || accounts.windows(2).any(|ids| ids[0] == ids[1])
-        {
-            return Err(invalid("invalid_service_account_subjects"));
-        }
+        let accounts = normalize_ids(accounts, "invalid_service_account_subjects")?;
         let previous = policy.service_accounts.get(action.id);
         for id in &accounts {
             if !previous.is_some_and(|ids| ids.contains(id))
@@ -622,23 +848,9 @@ pub(super) async fn update(
             roles: normalized,
         });
     }
-    policy.revision = policy.revision.checked_add(1).ok_or(POLICY_ERROR)?;
-    let collection = Policy::collection(&a);
-    if edit.revision == 0 {
-        if let Err(error) = collection.insert_one(&policy).await {
-            if matches!(error.kind.as_ref(), ErrorKind::Write(WriteFailure::WriteError(e)) if e.code == 11000)
-            {
-                return Err(CONFLICT);
-            }
-            return Err(error.into());
-        }
-    } else if collection
-        .replace_one(doc! {"_id": org, "revision": edit.revision}, &policy)
-        .await?
-        .matched_count
-        == 0
-    {
-        return Err(CONFLICT);
-    }
-    Ok(policy.view(subject.clone(), a.actions))
+    Ok(policy.save(&a, edit.revision).await?.view(
+        subject.clone(),
+        a.actions,
+        a.agent_key_grant_service_id.is_some(),
+    ))
 }
