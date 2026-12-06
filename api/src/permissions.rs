@@ -34,9 +34,9 @@ impl Action {
         legacy_shared_roles: bool,
     ) -> Self {
         Self {
-            id,
             default_roles,
             legacy_shared_roles,
+            ..Self::new(id)
         }
     }
 

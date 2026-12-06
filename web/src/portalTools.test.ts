@@ -10,7 +10,7 @@ const alice = { enabled: true, user: { subject: 'alice', name: 'Alice' } }
 function setup() {
   const calls: string[] = []
   let subject: string | null = 'alice'
-  const base = { name: 'Example', layout: 'workspace', theme: 'nyx' } as const
+  const base = { name: 'Example', permissionNamespace: 'example', layout: 'workspace', theme: 'nyx' } as const
   const portal: Portal = {
     page: 'problems', locale: locales[0].code, base,
     navigate(page) { portal.page = page },

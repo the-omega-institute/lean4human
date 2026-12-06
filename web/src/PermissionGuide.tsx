@@ -186,14 +186,14 @@ Service account   -> account ID --+       |
     <section className="guide-examples"><h2>{copy.automation}</h2>
       <pre aria-hidden="true">{`Public index -> public GET
 Draft QA -----> problem.read
-Translation --> problem.edit
+Translation --> problem.read + problem.edit
 Publish job --> problem.publish
 Proof replay -> proof.review
 Site deploy --> chrono-cd
 
-Same private draft
-  +-- Org Key ---> 200
-  \`-- General SA -> 401`}</pre>
+Private draft read
+  +-- Agent Key -------> allowed Agent role + claims
+  \`-- Service account -> problem.read grant + scope + claims`}</pre>
     </section>
     <section className="guide-examples"><h2>{copy.compare}</h2>
       <dl className="guide-results">{['your','colleague','org','serviceAccount','rotation','foreign','revoked'].map(kind => <div key={kind}>
