@@ -80,6 +80,7 @@ function PublicationGuide({ copy, locale }: { copy: Record<string, string>; loca
     <h2 id="service-account-publication">{copy.publicationHeading}</h2>
     <p>{copy.publicationGrant} <a href={`https://chrono-app-starter-chronoai.apps.nyxid.ai/${locale}/developers/identity`}>{copy.publicationCredentialLink}</a></p>
     <p>{copy.publicationDelegate}</p>
+    <p>{copy.publicationConnection} <a href="https://github.com/ChronoAIProject/NyxID/blob/1a692583259ae572fa1c88edba532747dd27fffc/docs/AGENT_ISOLATION.md#service-bound-agent-key-introspection">{copy.resourceServerContract}</a></p>
     <h3>{copy.publicationInput}</h3>
     <p>{copy.publicationInputText}</p>
     <pre><code>{"(set -C; uuidgen | tr 'A-F' 'a-f' > publication.uuid)"}</code></pre>
