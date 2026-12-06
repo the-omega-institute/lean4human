@@ -1,6 +1,6 @@
 use super::*;
 use crate::provisioning::{
-    paper_policy, ProofAccess, PROOF_WORKFLOW, PUBLISH_WORKFLOW, UPDATE_CHECKER,
+    paper_policy, ProofAccess, FORK_CHECKER, PROOF_WORKFLOW, PUBLISH_WORKFLOW, UPDATE_CHECKER,
 };
 use reqwest::{Method, RequestBuilder};
 use ring::digest::{digest, SHA256};
@@ -357,7 +357,7 @@ impl Attempt<'_> {
             let topic = self
                 .check_topic(app, access, run, pull, &identity, true)
                 .await?;
-            self.check_policy_change(access, &identity).await?;
+            let next_checker = self.check_policy_change(access, &identity).await?;
             let citation = doc! {
                 "verdict": POLICY_UPGRADE,
                 "proofSha": &identity.head,
@@ -369,6 +369,7 @@ impl Attempt<'_> {
                     "workflowKind": TOPIC_SOURCE,
                     "workflowRevision": &identity.base,
                     "checkerRevision": &identity.harness_revision,
+                    "nextCheckerRevision": next_checker,
                     "artifactId": artifact.id.to_string(),
                     "artifactDigest": artifact.digest.as_deref(),
                 },
@@ -480,16 +481,11 @@ impl Attempt<'_> {
         &self,
         access: &ProofAccess<'_>,
         identity: &Identity,
-    ) -> Verification<()> {
-        let paths: &[_] = if identity.harness_revision == CHECKER {
-            &[TARGET_REGISTRY, PROOF_WORKFLOW, PUBLISH_WORKFLOW]
-        } else {
-            &[TARGET_REGISTRY]
-        };
+    ) -> Verification<&'static str> {
         let prefix = format!("repos/{}", self.slug);
         let base = &identity.base;
         let head = &identity.head;
-        let (comparison, tree) = tokio::try_join!(
+        let (comparison, tree, original, candidate) = tokio::try_join!(
             json::<Value>(access.request(
                 Method::GET,
                 &format!("{prefix}/compare/{base}...{head}?per_page=1"),
@@ -498,21 +494,27 @@ impl Attempt<'_> {
                 Method::GET,
                 &format!("{prefix}/git/trees/{head}?recursive=1"),
             )),
-        )?;
-        check_upgrade_paths(&comparison, &tree, base, paths)?;
-        let (original, candidate, proof_workflow, publish_workflow) = tokio::try_join!(
             raw_file(access, &prefix, TARGET_REGISTRY, base),
             raw_file(access, &prefix, TARGET_REGISTRY, head),
+        )?;
+        let next = check_upgrade_registry(&original, &candidate, &identity.harness_revision)?;
+        let paths: &[_] = if identity.harness_revision == next {
+            &[TARGET_REGISTRY]
+        } else {
+            &[TARGET_REGISTRY, PROOF_WORKFLOW, PUBLISH_WORKFLOW]
+        };
+        check_upgrade_paths(&comparison, &tree, base, paths)?;
+        let policy = paper_policy(next).ok_or(INVALID_UPGRADE)?;
+        let (proof_workflow, publish_workflow) = tokio::try_join!(
             raw_file(access, &prefix, PROOF_WORKFLOW, head),
             raw_file(access, &prefix, PUBLISH_WORKFLOW, head),
         )?;
-        let policy = paper_policy(UPDATE_CHECKER).ok_or(INVALID_UPGRADE)?;
         if hash(&proof_workflow) != policy.proof_digest
             || hash(&publish_workflow) != policy.publish_digest
         {
             return Err(INVALID_UPGRADE);
         }
-        check_upgrade_registry(&original, &candidate, &identity.harness_revision)
+        Ok(next)
     }
 
     async fn fetch_pull(
@@ -977,7 +979,7 @@ impl Registration {
             });
             let evidence = inbox
                 .find_one(proof)
-                .projection(doc! {"verifiedReceipt.citation.verdict": 1, "verifiedReceipt.citation.receiptEvidence.checkerRevision": 1})
+                .projection(doc! {"verifiedReceipt.citation.verdict": 1, "verifiedReceipt.citation.receiptEvidence.checkerRevision": 1, "verifiedReceipt.citation.receiptEvidence.nextCheckerRevision": 1})
                 .await
                 .map_err(|_| OWNER_UNVERIFIED)?
                 .ok_or(OWNER_UNVERIFIED)?;
@@ -992,15 +994,10 @@ impl Registration {
                 }
                 "proved" | "disproved" => return Ok(Some(owner)),
                 POLICY_UPGRADE => {
-                    let checker = citation
+                    let evidence = citation
                         .get_document("receiptEvidence")
-                        .and_then(|row| row.get_str("checkerRevision"))
                         .map_err(|_| OWNER_UNVERIFIED)?;
-                    prior_upgrade = match (prior_upgrade, checker) {
-                        (None, CHECKER) => Some(CHECKER),
-                        (Some(CHECKER), UPDATE_CHECKER) => Some(UPDATE_CHECKER),
-                        _ => return Err(OWNER_UNVERIFIED),
-                    };
+                    prior_upgrade = Some(next_policy_upgrade(prior_upgrade, evidence)?);
                 }
                 _ => return Err(OWNER_UNVERIFIED),
             }
@@ -1971,8 +1968,8 @@ fn check_upgrade_archive(
         || identity.head != run.head_sha
         || !sha(&identity.base)
         || !matches!(identity.harness_revision.as_str(), CHECKER | UPDATE_CHECKER)
-        || identity.harness_revision == UPDATE_CHECKER
-            && identity.base == attempt.registration.baseline_sha
+        || identity.base == attempt.registration.baseline_sha
+            && identity.harness_revision != registry.harness_revision
         || identity.contributor_id == 0
         || identity.contributor.is_empty()
         || identity.pull_request == 0
@@ -1982,7 +1979,7 @@ fn check_upgrade_archive(
         || registry.schema != "mathesis.paper-targets.v1"
         || registry.repository != attempt.slug
         || registry.branch != "main"
-        || registry.harness_revision != CHECKER
+        || !matches!(registry.harness_revision.as_str(), CHECKER | UPDATE_CHECKER)
         || registry.targets.len() != 1
         || !registry
             .targets
@@ -2032,7 +2029,28 @@ fn check_upgrade_paths(
     Ok(())
 }
 
-fn check_upgrade_registry(original: &[u8], candidate: &[u8], checker: &str) -> Verification<()> {
+fn next_policy_upgrade(prior: Option<&str>, evidence: &Document) -> Verification<&'static str> {
+    let checker = evidence
+        .get_str("checkerRevision")
+        .map_err(|_| OWNER_UNVERIFIED)?;
+    // Older verified migration receipts only stored the checker at the PR base.
+    let next = evidence
+        .get("nextCheckerRevision")
+        .map(|value| value.as_str().ok_or(OWNER_UNVERIFIED))
+        .transpose()?;
+    match (prior, checker, next) {
+        (None, CHECKER, None | Some(UPDATE_CHECKER)) => Ok(CHECKER),
+        (Some(CHECKER), UPDATE_CHECKER, None | Some(UPDATE_CHECKER)) => Ok(UPDATE_CHECKER),
+        (None | Some(UPDATE_CHECKER), UPDATE_CHECKER, Some(FORK_CHECKER)) => Ok(FORK_CHECKER),
+        _ => Err(OWNER_UNVERIFIED),
+    }
+}
+
+fn check_upgrade_registry(
+    original: &[u8],
+    candidate: &[u8],
+    checker: &str,
+) -> Verification<&'static str> {
     let mut expected: Value = serde_json::from_slice(original).map_err(|_| INVALID_UPGRADE)?;
     let candidate: Value = serde_json::from_slice(candidate).map_err(|_| INVALID_UPGRADE)?;
     let expected_registry = expected.as_object_mut().ok_or(INVALID_UPGRADE)?;
@@ -2043,9 +2061,10 @@ fn check_upgrade_registry(original: &[u8], candidate: &[u8], checker: &str) -> V
     {
         return Err(INVALID_UPGRADE);
     }
-    match checker {
+    let next = match checker {
         CHECKER if !expected_registry.contains_key("allow_solution_updates") => {
             expected_registry.insert("harness_revision".into(), json!(UPDATE_CHECKER));
+            UPDATE_CHECKER
         }
         UPDATE_CHECKER
             if expected_registry
@@ -2053,13 +2072,20 @@ fn check_upgrade_registry(original: &[u8], candidate: &[u8], checker: &str) -> V
                 .is_none_or(|value| value == false) =>
         {
             expected_registry.insert("allow_solution_updates".into(), json!(true));
+            UPDATE_CHECKER
+        }
+        UPDATE_CHECKER
+            if expected_registry.get("allow_solution_updates") == Some(&Value::Bool(true)) =>
+        {
+            expected_registry.insert("harness_revision".into(), json!(FORK_CHECKER));
+            FORK_CHECKER
         }
         _ => return Err(INVALID_UPGRADE),
-    }
+    };
     if candidate != expected {
         return Err(INVALID_UPGRADE);
     }
-    Ok(())
+    Ok(next)
 }
 
 fn check_archive(
