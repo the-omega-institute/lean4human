@@ -14,48 +14,53 @@ use utoipa::ToSchema;
 pub(crate) mod decision;
 
 pub struct Action {
-    pub supports_proxy_condition: bool,
-    pub service_account_scope: Option<&'static str>,
     pub id: &'static str,
-    pub default_roles: &'static [&'static str],
+    default_roles: &'static [&'static str],
+    legacy_shared_roles: bool,
 }
 
-pub const MODERATE_COMMENTS: Action = Action {
-    id: "discussion.moderate-comments",
-    supports_proxy_condition: false,
-    service_account_scope: None,
-    default_roles: &["admin"],
-};
-pub const CREATE_THREAD: Action = Action {
-    id: "discussion.create-thread",
-    default_roles: &["admin", "member"],
-    supports_proxy_condition: true,
-    service_account_scope: None,
-};
-pub const READ_PROBLEMS: Action = Action {
-    service_account_scope: None,
-    id: "problem.read",
-    default_roles: &["admin"],
-    supports_proxy_condition: true,
-};
-pub const EDIT_PROBLEMS: Action = Action {
-    service_account_scope: None,
-    id: "problem.edit",
-    default_roles: &["admin"],
-    supports_proxy_condition: true,
-};
-pub const PUBLISH_PROBLEMS: Action = Action {
-    service_account_scope: Some("lean4human:problem.publish"),
-    id: "problem.publish",
-    default_roles: &["admin"],
-    supports_proxy_condition: true,
-};
-pub const REVIEW_PROOFS: Action = Action {
-    service_account_scope: None,
-    id: "proof.review",
-    default_roles: &["admin"],
-    supports_proxy_condition: true,
-};
+impl Action {
+    pub const fn new(id: &'static str) -> Self {
+        Self {
+            id,
+            default_roles: &[],
+            legacy_shared_roles: false,
+        }
+    }
+
+    pub const fn legacy(
+        id: &'static str,
+        default_roles: &'static [&'static str],
+        legacy_shared_roles: bool,
+    ) -> Self {
+        Self {
+            default_roles,
+            legacy_shared_roles,
+            ..Self::new(id)
+        }
+    }
+
+    pub fn scope(&self, app: &App) -> String {
+        format!("{}:{}", app.config.permission_namespace, self.id)
+    }
+
+    fn default_agent_roles(&self) -> &'static [&'static str] {
+        if self.legacy_shared_roles {
+            self.default_roles
+        } else {
+            &[]
+        }
+    }
+}
+
+pub const MODERATE_COMMENTS: Action =
+    Action::legacy("discussion.moderate-comments", &["admin"], false);
+pub const CREATE_THREAD: Action =
+    Action::legacy("discussion.create-thread", &["admin", "member"], true);
+pub const READ_PROBLEMS: Action = Action::legacy("problem.read", &["admin"], true);
+pub const EDIT_PROBLEMS: Action = Action::legacy("problem.edit", &["admin"], true);
+pub const PUBLISH_PROBLEMS: Action = Action::legacy("problem.publish", &["admin"], true);
+pub const REVIEW_PROOFS: Action = Action::legacy("proof.review", &["admin"], true);
 pub const ACTIONS: &[&Action] = &[
     &MODERATE_COMMENTS,
     &CREATE_THREAD,
@@ -81,6 +86,7 @@ m = r.kind == p.kind && r.subject == p.subject && r.org == p.org && r.act == p.a
 #[derive(Clone, Copy)]
 pub enum Principal<'a> {
     OrganizationRole(&'a str),
+    AgentRole(&'a str),
     ServiceAccount(&'a str),
 }
 
@@ -88,6 +94,7 @@ impl<'a> Principal<'a> {
     fn fields(self) -> (&'static str, &'a str) {
         match self {
             Self::OrganizationRole(role) => ("role", role),
+            Self::AgentRole(role) => ("agent_role", role),
             Self::ServiceAccount(subject) => ("service_account", subject),
         }
     }
@@ -236,6 +243,8 @@ struct Policy {
     revision: i64,
     overrides: Vec<Grant>,
     #[serde(default)]
+    agent_overrides: BTreeMap<String, Option<Vec<String>>>,
+    #[serde(default)]
     proxy_conditions: std::collections::BTreeMap<String, ProxyCondition>,
     #[serde(default)]
     service_accounts: std::collections::BTreeMap<String, Vec<String>>,
@@ -256,6 +265,7 @@ impl Policy {
                 organization: organization.into(),
                 revision: 0,
                 overrides: vec![],
+                agent_overrides: Default::default(),
                 proxy_conditions: Default::default(),
                 service_accounts: Default::default(),
                 verified_service_accounts: Default::default(),
@@ -274,13 +284,19 @@ impl Policy {
         }
     }
 
-    fn service_account_subjects(&self, action: &Action) -> Option<&[String]> {
-        action.service_account_scope.map(|_| {
-            self.service_accounts
-                .get(action.id)
-                .map(Vec::as_slice)
-                .unwrap_or_default()
-        })
+    fn agent_roles(&self, action: &Action) -> (Vec<&str>, bool) {
+        match self.agent_overrides.get(action.id) {
+            Some(Some(roles)) => (roles.iter().map(String::as_str).collect(), true),
+            None if action.legacy_shared_roles => self.roles(action),
+            _ => (action.default_agent_roles().to_vec(), false),
+        }
+    }
+
+    fn service_account_subjects(&self, action: &Action) -> &[String] {
+        self.service_accounts
+            .get(action.id)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
     }
 
     fn verified_accounts(&self, action: &Action) -> Option<&BTreeMap<String, String>> {
@@ -321,12 +337,16 @@ impl Policy {
                 .0
                 .into_iter()
                 .map(Principal::OrganizationRole);
+            let agents = self
+                .agent_roles(action)
+                .0
+                .into_iter()
+                .map(Principal::AgentRole);
             let accounts = self
                 .service_account_subjects(action)
-                .unwrap_or_default()
                 .iter()
                 .map(|id| Principal::ServiceAccount(id));
-            for principal in roles.chain(accounts) {
+            for principal in roles.chain(agents).chain(accounts) {
                 let (kind, subject) = principal.fields();
                 enforcer
                     .add_policy(vec![
@@ -347,20 +367,20 @@ impl Policy {
             .iter()
             .map(|action| {
                 let (roles, overridden) = self.roles(action);
+                let (agent_roles, agent_roles_overridden) = self.agent_roles(action);
                 ActionPermissions {
                     id: action.id,
                     default_roles: action.default_roles,
                     roles: roles.into_iter().map(str::to_owned).collect(),
                     overridden,
-                    supports_proxy_condition: action.supports_proxy_condition,
+                    default_agent_roles: action.default_agent_roles(),
+                    agent_roles: agent_roles.into_iter().map(str::to_owned).collect(),
+                    agent_roles_overridden,
+                    supports_proxy_condition: true,
                     proxy_condition: self.proxy_conditions.get(action.id).cloned(),
-                    service_account_scope: action.service_account_scope,
-                    service_account_subjects: self
-                        .service_account_subjects(action)
-                        .map(|ids| ids.to_vec()),
-                    verified_service_account_subjects: (proxy_grant_management(app)
-                        && action.service_account_scope.is_some())
-                    .then(|| {
+                    service_account_scope: action.scope(app),
+                    service_account_subjects: self.service_account_subjects(action).to_vec(),
+                    verified_service_account_subjects: proxy_grant_management(app).then(|| {
                         self.verified_accounts(action)
                             .into_iter()
                             .flat_map(BTreeMap::keys)
@@ -402,12 +422,13 @@ pub(super) struct ActionPermissions {
     /// Effective roles after applying the stored override.
     roles: Vec<String>,
     overridden: bool,
+    default_agent_roles: &'static [&'static str],
+    agent_roles: Vec<String>,
+    agent_roles_overridden: bool,
     supports_proxy_condition: bool,
     proxy_condition: Option<ProxyCondition>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    service_account_scope: Option<&'static str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    service_account_subjects: Option<Vec<String>>,
+    service_account_scope: String,
+    service_account_subjects: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     verified_service_account_subjects: Option<Vec<String>>,
 }
@@ -436,14 +457,14 @@ pub async fn allowed(
     verified_claims: Option<&Value>,
 ) -> Result<bool> {
     let valid = match principal {
-        Principal::OrganizationRole(role) => ROLES.contains(&role),
+        Principal::OrganizationRole(role) | Principal::AgentRole(role) => ROLES.contains(&role),
         Principal::ServiceAccount(subject) => service_account_id(subject),
     };
     if a.organization_id.as_deref() != Some(organization) || !valid {
         return Ok(false);
     }
     let policy = Policy::read(a, organization).await?;
-    let automated = matches!(principal, Principal::ServiceAccount(_)) || verified_claims.is_some();
+    let automated = !matches!(principal, Principal::OrganizationRole(_));
     let condition = policy.proxy_conditions.get(action.id).filter(|_| automated);
     let required = condition.is_some();
     let matches = condition
@@ -462,6 +483,29 @@ pub async fn allowed(
         .enforce((kind, subject, organization, action.id))
         .map_err(|_| POLICY_ERROR)?;
     Ok(decision::permitted(granted, required, matches))
+}
+
+pub async fn service_account_allowed(
+    app: &App,
+    actor: &auth::Actor,
+    organization: &str,
+    action: &Action,
+) -> Result<bool> {
+    if !decision::scoped_service_account(
+        actor.kind == "service_account",
+        app.organization_id.as_deref() == Some(organization),
+        app.actions.iter().any(|entry| entry.id == action.id),
+    ) {
+        return Ok(false);
+    }
+    allowed(
+        app,
+        organization,
+        Principal::ServiceAccount(&actor.user.subject),
+        action,
+        actor.permission_claims.as_ref(),
+    )
+    .await
 }
 
 pub fn routes() -> Router<App> {
@@ -504,7 +548,7 @@ fn service_account_action(a: &App, action: &str, subject: &str) -> Result<&'stat
     a.actions
         .iter()
         .copied()
-        .find(|entry| entry.id == action && entry.service_account_scope.is_some())
+        .find(|entry| entry.id == action)
         .ok_or(MISSING)
 }
 
@@ -526,9 +570,7 @@ pub(super) async fn read_service_account_grant(
     let policy = Policy::read(&a, org).await?;
     Ok(Json(ServiceAccountGrant {
         revision: policy.revision,
-        allowed: policy
-            .service_account_subjects(action)
-            .is_some_and(|ids| ids.contains(&subject)),
+        allowed: policy.service_account_subjects(action).contains(&subject),
     }))
 }
 
@@ -555,7 +597,7 @@ pub(super) async fn update_service_account_grant(
         .verified_accounts(action)
         .and_then(|accounts| accounts.get(&subject))
         .is_some_and(|registered_issuer| registered_issuer == issuer);
-    let accounts = policy.service_account_subjects(action).unwrap_or_default();
+    let accounts = policy.service_account_subjects(action);
     let current_position = accounts.iter().position(|account| account == &subject);
     use decision::GrantUpdate;
     let changed_accounts = match decision::grant_update(
@@ -689,18 +731,34 @@ pub(super) struct Edit {
     subject: String,
     revision: i64,
     action: String,
-    /// Selected NyxID roles. Send an empty array to deny every role or null to restore the code default.
-    #[schema(required = true)]
-    #[serde(deserialize_with = "Deserialize::deserialize")]
-    roles: Option<Vec<String>>,
+    /// Browser roles. Omit to preserve them, send [] to deny all, or null to restore defaults.
+    #[serde(default, deserialize_with = "field_change")]
+    #[schema(value_type = Option<Vec<String>>)]
+    roles: Option<Option<Vec<String>>>,
+    /// Agent Key roles. Omit to preserve them, send [] to deny all, or null to restore defaults.
+    #[serde(default, deserialize_with = "field_change")]
+    #[schema(value_type = Option<Vec<String>>)]
+    agent_roles: Option<Option<Vec<String>>>,
     /// Omit to keep a condition, or send null to clear it. Match one selected value per field in at least one complete path.
-    #[serde(default, deserialize_with = "condition_change")]
+    #[serde(default, deserialize_with = "field_change")]
     #[schema(value_type = Option<ProxyCondition>)]
     proxy_condition: Option<Option<ProxyCondition>>,
     /// Exact NyxID service account IDs. Omit to preserve the grant or send an empty array to revoke it.
     service_account_subjects: Option<Vec<String>>,
     /// Verify and register candidate service accounts for this action. Omit to preserve the registry.
     verified_service_account_subjects: Option<Vec<String>>,
+}
+
+fn normalize_roles(roles: Vec<String>, error: &'static str) -> Result<Vec<String>> {
+    let normalized: Vec<String> = ROLES
+        .iter()
+        .filter(|role| roles.iter().any(|entry| entry == **role))
+        .map(|role| (*role).to_owned())
+        .collect();
+    if normalized.len() != roles.len() {
+        return Err(invalid(error));
+    }
+    Ok(normalized)
 }
 
 fn normalize_ids(mut ids: Vec<String>, error: &'static str) -> Result<Vec<String>> {
@@ -712,9 +770,9 @@ fn normalize_ids(mut ids: Vec<String>, error: &'static str) -> Result<Vec<String
     Ok(ids)
 }
 
-fn condition_change<'de, D: serde::Deserializer<'de>>(
+fn field_change<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
     deserializer: D,
-) -> std::result::Result<Option<Option<ProxyCondition>>, D::Error> {
+) -> std::result::Result<Option<Option<T>>, D::Error> {
     Option::deserialize(deserializer).map(Some)
 }
 
@@ -755,7 +813,7 @@ pub(super) async fn update(
         return Err(CONFLICT);
     }
     if let Some(ids) = edit.verified_service_account_subjects {
-        if !proxy_grant_management(&a) || action.service_account_scope.is_none() {
+        if !proxy_grant_management(&a) {
             return Err(invalid("invalid_verified_service_account_subjects"));
         }
         let ids = normalize_ids(ids, "invalid_verified_service_account_subjects")?;
@@ -776,9 +834,6 @@ pub(super) async fn update(
         }
     }
     if let Some(accounts) = edit.service_account_subjects {
-        if action.service_account_scope.is_none() {
-            return Err(invalid("invalid_service_account_subjects"));
-        }
         let accounts = normalize_ids(accounts, "invalid_service_account_subjects")?;
         let previous = policy.service_accounts.get(action.id);
         for id in &accounts {
@@ -796,7 +851,7 @@ pub(super) async fn update(
     }
     match edit.proxy_condition {
         Some(Some(condition)) => {
-            if !action.supports_proxy_condition || !condition.valid() {
+            if !condition.valid() {
                 return Err(invalid("invalid_proxy_condition"));
             }
             policy
@@ -808,21 +863,35 @@ pub(super) async fn update(
         }
         None => {}
     }
-    policy.overrides.retain(|grant| grant.action != edit.action);
-    if let Some(roles) = edit.roles {
-        // Store each declared role at most once, in the same order as the editor.
-        let normalized: Vec<String> = ROLES
+    if let Some(agent_roles) = edit.agent_roles {
+        policy.agent_overrides.insert(
+            edit.action.clone(),
+            agent_roles
+                .map(|roles| normalize_roles(roles, "invalid_agent_roles"))
+                .transpose()?,
+        );
+    } else if decision::snapshot_legacy_agent_roles(
+        action.legacy_shared_roles,
+        policy.agent_overrides.contains_key(action.id),
+        edit.roles.is_some(),
+    ) {
+        let shared_override = policy
+            .overrides
             .iter()
-            .filter(|role| roles.iter().any(|r| r == **role))
-            .map(|role| (*role).to_owned())
-            .collect();
-        if normalized.len() != roles.len() {
-            return Err(invalid("invalid_roles"));
+            .find(|grant| grant.action == action.id)
+            .map(|grant| grant.roles.clone());
+        policy
+            .agent_overrides
+            .insert(edit.action.clone(), shared_override);
+    }
+    if let Some(roles) = edit.roles {
+        policy.overrides.retain(|grant| grant.action != edit.action);
+        if let Some(roles) = roles {
+            policy.overrides.push(Grant {
+                action: edit.action,
+                roles: normalize_roles(roles, "invalid_roles")?,
+            });
         }
-        policy.overrides.push(Grant {
-            action: edit.action,
-            roles: normalized,
-        });
     }
     Ok(policy
         .save(&a, edit.revision)

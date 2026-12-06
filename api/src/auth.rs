@@ -589,15 +589,6 @@ fn browser_actor(a: &App, h: &HeaderMap, write: bool) -> Result<Option<Actor>> {
     }))
 }
 
-pub async fn publisher(
-    a: &App,
-    h: &HeaderMap,
-    method: Method,
-    action: &permissions::Action,
-) -> Result<User> {
-    authorize_publisher(a, h, method, action, true).await
-}
-
 /// Identifies the organization and publisher for this request's idempotency namespace.
 pub(crate) struct PublicationPublisher<'a> {
     organization: &'a Option<String>,
@@ -625,21 +616,11 @@ pub(crate) async fn publication_publisher<'a>(
     })
 }
 
-pub async fn organization_publisher(
+pub async fn publisher(
     a: &App,
     h: &HeaderMap,
     method: Method,
     action: &permissions::Action,
-) -> Result<User> {
-    authorize_publisher(a, h, method, action, false).await
-}
-
-async fn authorize_publisher(
-    a: &App,
-    h: &HeaderMap,
-    method: Method,
-    action: &permissions::Action,
-    accept_service_accounts: bool,
 ) -> Result<User> {
     let org = a.organization_id.as_deref().ok_or(ApiError(
         StatusCode::SERVICE_UNAVAILABLE,
@@ -647,11 +628,11 @@ async fn authorize_publisher(
     ))?;
     // Browser publishers bind the expected subject for every configured OIDC issuer.
     let actor = if direct_bearer_request(h) {
-        action_actor(a, h, &method, accept_service_accounts.then_some(action))
+        action_actor(a, h, &method, Some(action))
             .await?
             .ok_or(LOGIN)?
     } else {
-        let actor = request_actor(a, h, &method).await?.ok_or(LOGIN)?;
+        let actor = request_actor(a, h, &method, true).await?.ok_or(LOGIN)?;
         expected_subject(
             h,
             Some(&actor.user.subject),
@@ -660,16 +641,20 @@ async fn authorize_publisher(
         )?;
         actor
     };
-    let role;
-    let principal = if actor.kind == "service_account" {
-        permissions::Principal::ServiceAccount(&actor.user.subject)
+    let allowed = if actor.kind == "service_account" {
+        permissions::service_account_allowed(a, &actor, org, action).await?
     } else {
         let token = actor.verified_token(a).await?;
-        role = org_role(a, org, &token).await?.ok_or(DENIED)?;
-        permissions::Principal::OrganizationRole(&role)
+        let role = org_role(a, org, &token).await?.ok_or(DENIED)?;
+        permissions::allowed(
+            a,
+            org,
+            actor.organization_principal(&role),
+            action,
+            actor.permission_claims.as_ref(),
+        )
+        .await?
     };
-    let allowed =
-        permissions::allowed(a, org, principal, action, actor.permission_claims.as_ref()).await?;
     crate::publication_policy::admitted_publisher(allowed, actor.user).ok_or(DENIED)
 }
 
@@ -767,21 +752,30 @@ fn forwarded_bearer(h: &HeaderMap) -> Result<Option<&str>> {
         .transpose()
 }
 
-async fn request_actor(a: &App, h: &HeaderMap, method: &Method) -> Result<Option<Actor>> {
+async fn request_actor(
+    a: &App,
+    h: &HeaderMap,
+    method: &Method,
+    registered_action: bool,
+) -> Result<Option<Actor>> {
     let write = method != Method::GET;
     let actor = if proxy_request(h) {
         let (user, claims) = proxy_user(a, h).await?;
-        if method == Method::DELETE {
+        if method == Method::DELETE && !registered_action {
             return Err(ApiError(StatusCode::FORBIDDEN, "browser_write_required"));
+        }
+        let token = match one(h, DELEGATION_HEADER)? {
+            Some(value) => Some(ProxyCredential::Delegated(valid_token(value)?.to_owned())),
+            None => forwarded_bearer(h)?.map(|value| ProxyCredential::Bearer(value.to_owned())),
+        };
+        if method == Method::DELETE && token.is_none() {
+            return Err(DENIED);
         }
         Some(Actor {
             user,
             kind: "proxy",
             permission_claims: Some(claims),
-            token: match one(h, DELEGATION_HEADER)? {
-                Some(value) => Some(ProxyCredential::Delegated(valid_token(value)?.to_owned())),
-                None => forwarded_bearer(h)?.map(|value| ProxyCredential::Bearer(value.to_owned())),
-            },
+            token,
             grant: None,
         })
     } else {
@@ -800,14 +794,17 @@ pub async fn action_actor(
     method: &Method,
     action: Option<&permissions::Action>,
 ) -> Result<Option<Actor>> {
-    if let Some(scope) = action.and_then(|entry| entry.service_account_scope) {
+    let registered = action.filter(|action| a.actions.iter().any(|entry| entry.id == action.id));
+    if let Some(action) = registered {
         if direct_bearer_request(h) {
             expected(a, h, None, true)?;
             let token = forwarded_bearer(h)?.ok_or(BAD)?;
-            return service_account_actor(a, token, scope).await.map(Some);
+            return service_account_actor(a, token, &action.scope(a))
+                .await
+                .map(Some);
         }
     }
-    let actor = request_actor(a, h, method).await?;
+    let actor = request_actor(a, h, method, registered.is_some()).await?;
     expected(
         a,
         h,
@@ -949,6 +946,14 @@ pub(crate) async fn grant_administrator<'a>(
 }
 
 impl Actor {
+    pub fn organization_principal<'a>(&'a self, role: &'a str) -> permissions::Principal<'a> {
+        match self.kind {
+            "browser" => permissions::Principal::OrganizationRole(role),
+            "proxy" => permissions::Principal::AgentRole(role),
+            _ => permissions::Principal::ServiceAccount(&self.user.subject),
+        }
+    }
+
     pub(crate) async fn verify_service_account_owner(
         &self,
         a: &App,

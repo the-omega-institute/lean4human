@@ -38,7 +38,7 @@ fn verified_receipt_fixture() -> Document {
 
 async fn app(settings: &Settings) -> App {
     Application::new(
-        json!({"name":"Lean4Human", "layout":"focus", "theme":"nyx"}),
+        json!({"name":"Lean4Human", "permissionNamespace":"lean4human", "layout":"focus", "theme":"nyx"}),
         settings,
     )
     .await

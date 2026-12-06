@@ -4,7 +4,7 @@ import { ArrowLeft, BookOpen, RefreshCw } from 'lucide-react'
 import { pageHref } from './locale'
 import type { Locale } from './locale'
 import { messages } from './messages'
-import { accountRuleLists, claimFields, conditionBranches, requestClaimOptions, requestPermissions, sameServiceAccounts, siteClaimValues, validClaimValue, validServiceAccountSubject } from './permissions'
+import { accountRuleLists, claimFields, conditionBranches, requestClaimOptions, requestPermissions, sameMembers, siteClaimValues, validClaimValue, validServiceAccountSubject } from './permissions'
 import type { AccountRuleList, ClaimField, ClaimOptions, FieldConditions, PermissionAction, PermissionChange, PermissionPolicy } from './permissions'
 import type { BrowserAccount } from './useBrowserAccount'
 import './permissions.css'
@@ -113,14 +113,35 @@ function sameFields(fields: FieldConditions, stored: FieldConditions) {
   })
 }
 
+type RoleChoice = { custom: boolean; selected: string[] }
+
+function RoleEditor({ channel, choice, change, roles, defaults, copy, locale, disabled }: {
+  channel: 'webRoles' | 'agentRoles'; choice: RoleChoice; change: (choice: RoleChoice) => void
+  roles: string[]; defaults: string[]; copy: Copy; locale: Locale; disabled: boolean
+}) {
+  return <fieldset disabled={disabled}>
+    <legend>{copy[channel]}</legend>
+    <label><input type="radio" name={channel} checked={!choice.custom}
+      onChange={() => change({ ...choice, custom: false })} />
+      {copy.useDefault.replace('{roles}', roleNames(copy, defaults, locale))}</label>
+    <label><input type="radio" name={channel} checked={choice.custom}
+      onChange={() => change({ ...choice, custom: true })} />{copy.useCustom}</label>
+    {choice.custom && <div className="permission-choices">{roles.map(role => <label key={role}>
+      <input type="checkbox" checked={choice.selected.includes(role)} onChange={event => change({
+        custom: true, selected: event.currentTarget.checked
+          ? [...choice.selected, role] : choice.selected.filter(item => item !== role),
+      })} />{label(copy, 'role', role)}</label>)}</div>}
+  </fieldset>
+}
+
 function RuleEditor({ action, policy, copy, locale, saving, save, cancel }: {
   action: PermissionAction; policy: PermissionPolicy; copy: Copy; locale: Locale
   saving: boolean; save: (change: PermissionChange) => void; cancel: () => void
 }) {
-  const [custom, setCustom] = useState(action.overridden)
-  const [selected, setSelected] = useState(action.roles)
+  const [web, setWeb] = useState({ custom: action.overridden, selected: action.roles })
+  const [agent, setAgent] = useState({ custom: action.agentRolesOverridden, selected: action.agentRoles })
   const [lists, setLists] = useState<Record<AccountRuleList, string[]>>({
-    serviceAccountSubjects: action.serviceAccountSubjects ?? [],
+    serviceAccountSubjects: action.serviceAccountSubjects,
     verifiedServiceAccountSubjects: action.verifiedServiceAccountSubjects ?? [],
   })
   const [drafts, setDrafts] = useState({ serviceAccountSubjects: '', verifiedServiceAccountSubjects: '' })
@@ -169,11 +190,13 @@ function RuleEditor({ action, policy, copy, locale, saving, save, cancel }: {
   const listChanges: Partial<Record<AccountRuleList, string[]>> = {}
   for (const list of accountRuleLists) {
     const saved = action[list]
-    if (saved && !sameServiceAccounts(saved, lists[list])) listChanges[list] = lists[list]
+    if (saved && !sameMembers(saved, lists[list])) listChanges[list] = lists[list]
   }
-  const effectiveRoles = custom ? selected : action.defaultRoles
-  const changed = conditionChanged || Object.keys(listChanges).length > 0 || custom !== action.overridden ||
-    (custom && policy.roles.some(role => selected.includes(role) !== action.roles.includes(role)))
+  const webRoles = web.custom ? web.selected : action.defaultRoles
+  const agentRoles = agent.custom ? agent.selected : action.defaultAgentRoles
+  const webChanged = web.custom !== action.overridden || !sameMembers(webRoles, action.roles)
+  const agentChanged = agent.custom !== action.agentRolesOverridden || !sameMembers(agentRoles, action.agentRoles)
+  const changed = conditionChanged || Object.keys(listChanges).length > 0 || webChanged || agentChanged
 
   const canSave = savePermission(valid, changed, saving)
 
@@ -182,21 +205,15 @@ function RuleEditor({ action, policy, copy, locale, saving, save, cancel }: {
     if (!canSave) return
     const groups = branches.map(branch => branch.fields)
     save({ organizationId: policy.organizationId, revision: policy.revision, action: action.id,
-      roles: custom ? selected : null,
+      ...(webChanged && { roles: web.custom ? web.selected : null }),
+      ...(agentChanged && { agentRoles: agent.custom ? agent.selected : null }),
       ...(conditionChanged && { proxyCondition: groups.length > 1 ? { anyOf: groups } : groups[0] ?? null }),
       ...listChanges })
   }}>
-    <fieldset disabled={saving}>
-      <legend>{copy.editFor.replace('{action}', label(copy, 'action', action.id))}</legend>
-      <label><input type="radio" name="source" checked={!custom} onChange={() => setCustom(false)} />
-        {copy.useDefault.replace('{roles}', roleNames(copy, action.defaultRoles, locale))}</label>
-      <label><input type="radio" name="source" checked={custom} onChange={() => setCustom(true)} />{copy.useCustom}</label>
-      {custom && <div className="permission-choices">{policy.roles.map(role => <label key={role}>
-        <input type="checkbox" checked={selected.includes(role)} onChange={event => {
-          const checked = event.currentTarget.checked
-          setSelected(previous => checked ? [...previous, role] : previous.filter(item => item !== role))
-        }} />{label(copy, 'role', role)}</label>)}</div>}
-    </fieldset>
+    <RoleEditor channel="webRoles" choice={web} change={setWeb} roles={policy.roles} defaults={action.defaultRoles}
+      copy={copy} locale={locale} disabled={saving} />
+    <RoleEditor channel="agentRoles" choice={agent} change={setAgent} roles={policy.roles} defaults={action.defaultAgentRoles}
+      copy={copy} locale={locale} disabled={saving} />
     {accountRuleLists.map(list => action[list] !== undefined && <AccountListEditor key={list}
       list={list} ids={lists[list]} draft={drafts[list]} copy={copy} disabled={saving}
       scope={list === 'serviceAccountSubjects' ? action.serviceAccountScope : undefined}
@@ -300,10 +317,10 @@ function RuleEditor({ action, policy, copy, locale, saving, save, cancel }: {
       </>}
     </fieldset>}
     <dl className="permission-preview" aria-live="polite">
-      <dt>{copy.webPreview}</dt><dd>{effectiveRoles.length
-        ? copy.rolePreview.replace('{roles}', roleNames(copy, effectiveRoles, locale)) : copy.denyAll}</dd>
-      <dt>{copy.agentPreview}</dt><dd>{copy['agentPreview.' + action.id] ?? (effectiveRoles.length
-        ? copy.agentRolePreview.replace('{roles}', roleNames(copy, effectiveRoles, locale)) : copy.denyAll)}</dd>
+      <dt>{copy.webPreview}</dt><dd>{webRoles.length
+        ? copy.rolePreview.replace('{roles}', roleNames(copy, webRoles, locale)) : copy.denyAll}</dd>
+      <dt>{copy.agentPreview}</dt><dd>{agentRoles.length
+        ? copy.agentRolePreview.replace('{roles}', roleNames(copy, agentRoles, locale)) : copy.denyAll}</dd>
       <AccountSummaries action={action} lists={lists} copy={copy} />
       {action.supportsProxyCondition && <>
         <dt>{copy.proxyCondition}</dt><dd>{pendingValue ? copy.pendingValue : !validConditions ? copy.incompleteBranch :
@@ -377,14 +394,13 @@ function PolicyEditor({ subject, locale, refreshAccount }: { subject: string; lo
             aria-label={copy.editFor.replace('{action}', label(copy, 'action', action.id))}
             onClick={() => { setEditing(action.id); setSaved('') }}>{copy.edit}</button>}</div>
         <dl className="permission-mapping">
-          <dt>{copy.allowed}</dt><dd>{roleNames(copy, action.roles, locale)}</dd>
+          <dt>{copy.webRoles}</dt><dd>{roleNames(copy, action.roles, locale)} · {action.overridden ? copy.database : copy.code}</dd>
+          <dt>{copy.agentRoles}</dt><dd>{roleNames(copy, action.agentRoles, locale)} · {action.agentRolesOverridden ? copy.database : copy.code}</dd>
           <AccountSummaries action={action} lists={action} copy={copy} />
           {action.supportsProxyCondition && <>
             <dt>{copy.proxyCondition}</dt><dd><BranchSummary branches={conditionBranches(action.proxyCondition)}
               copy={copy} locale={locale} /></dd>
           </>}
-          <dt>{copy.source}</dt><dd>{action.overridden ? copy.database : copy.code}</dd>
-          {action.overridden && <><dt>{copy.code}</dt><dd>{roleNames(copy, action.defaultRoles, locale)}</dd></>}
         </dl>
         {editing === action.id && <RuleEditor action={action} policy={policy} copy={copy} locale={locale}
           saving={saving} save={change => void synchronize(change)} cancel={() => setEditing(null)} />}

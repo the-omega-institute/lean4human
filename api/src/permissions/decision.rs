@@ -95,3 +95,27 @@ pub fn update_grant_membership<T>(
     }
     accounts
 }
+
+/// The router selects a registered action and the handler selects the resource's organization.
+#[cfg_attr(verus_keep_ghost, verus_spec(allowed => ensures
+    allowed == (service_account && matching_organization && registered_action),
+))]
+pub fn scoped_service_account(
+    service_account: bool,
+    matching_organization: bool,
+    registered_action: bool,
+) -> bool {
+    service_account && matching_organization && registered_action
+}
+
+/// Capture legacy proxy roles before changing the inherited browser source.
+#[cfg_attr(verus_keep_ghost, verus_spec(capture => ensures
+    capture == (used_shared_roles && !already_independent && browser_edit),
+))]
+pub fn snapshot_legacy_agent_roles(
+    used_shared_roles: bool,
+    already_independent: bool,
+    browser_edit: bool,
+) -> bool {
+    used_shared_roles && !already_independent && browser_edit
+}

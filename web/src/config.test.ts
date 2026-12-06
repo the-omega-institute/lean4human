@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import { isAppConfig } from './config.ts'
 import type { AppConfig } from './config.ts'
 
-const base: AppConfig = { name: 'Fixture', layout: 'workspace', theme: 'nyx' }
+const base: AppConfig = { name: 'Fixture', permissionNamespace: 'fixture', layout: 'workspace', theme: 'nyx' }
 
 test('all supported deployed layout and palette pairs validate', () => {
   for (const layout of ['workspace', 'gallery', 'focus', 'corporate'] as const) {

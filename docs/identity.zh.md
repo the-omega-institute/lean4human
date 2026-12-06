@@ -78,7 +78,7 @@ Resource + requested change   -> ownership, visibility or revision
 ```text
 Browser         -> browser session       -> organization role  --+
 Agent Key       -> signed proxy identity -> organization role  --+--> action rule
-Service account -> publish access token  -> verified account ID -+        |
+Service account -> action-scoped token   -> verified account ID -+        |
                                                                          v
                      automated calls match one full condition group, if set
                                                                          |
@@ -93,12 +93,12 @@ Service account -> publish access token  -> verified account ID -+        |
 ```text
 Public indexer     -> read published material             -> public route
 Discussion bot     -> create internal thread              -> create-thread rule
-Moderator          -> delete another person's org comment -> browser + moderation rule
+Moderator          -> delete another person's org comment -> moderation grant + thread owner
 Organization bot   -> use service as the owning org       -> check org's own claims
 Deployment runner  -> update service images               -> chrono-cd service grant
 ```
 
-公开索引可匿名运行。内部发帖使用创建组织话题的授权。删除组织话题中其他人的评论要求浏览器会话及评论管理权限。组织机器人按组织主体的声明判断。部署程序使用 chrono-cd 服务的授权更新镜像。
+公开索引可匿名运行。内部发帖使用创建组织话题的授权。删除组织话题中其他人的评论要求对应渠道获得评论管理权限。组织机器人按组织主体的声明判断。部署程序使用 chrono-cd 服务的授权更新镜像。
 
 ### 组织普通 Key 与服务账号
 
@@ -118,7 +118,7 @@ Ordinary organization Key          Organization-owned General Service Account
   org roles, groups, permissions     direct roles -> permissions, groups = []
        |                                   |
        v                                   v
-  proxy call checks org role         direct publish checks account ID
+  proxy call checks org role         direct action checks ID and scope
 ```
 
 普通组织 Key 的主体是组织。常规服务账号的凭据记录归组织管理，NyxID 签发给本站的 `sub` 是服务账号自身的 ID。服务账号可在已授予的 OAuth scope 范围内申请访问令牌。代理访问需要 `proxy` scope 或其受支持的别名，以及可按实际所有者解析的服务连接。签名声明的 `roles[]` 和 `permissions[]` 来自直接分配给服务账号的角色。它的 `groups[]` 为空，要求组成员身份的路径无法命中。通过代理调用时，本站会核对签名主体在目标组织中执行动作所需的组织角色。[NyxID 服务账号文档](https://github.com/ChronoAIProject/NyxID/blob/1a692583259ae572fa1c88edba532747dd27fffc/docs/SERVICE_ACCOUNTS.md) · [分配角色](https://github.com/ChronoAIProject/NyxID/blob/1a692583259ae572fa1c88edba532747dd27fffc/backend/src/handlers/admin_service_accounts.rs#L314) · [签名主体](https://github.com/ChronoAIProject/NyxID/blob/1a692583259ae572fa1c88edba532747dd27fffc/backend/src/services/identity_service.rs#L64)
@@ -140,7 +140,7 @@ NyxID 汇总直接角色和组继承角色授予的权限。如果某组已经�
 
 ### 为组织服务账号授予动作
 
-为定时任务或 CI 创建 **General 服务账号**，所有者选部署所属的组织。账号的 `owner_id` 是组织 ID，`id` 是任务自己的身份，也是访问令牌中的 `sub`。组织管理员打开本站「组织权限」，选择支持服务账号的动作，填入账号的 `id` 并保存。本站会核对账号是否启用且归该组织所有。将动作显示的「访问令牌所需的 scope」填入 NyxID 账号的允许 scope。
+为定时任务或 CI 创建 **General 服务账号**，所有者选部署所属的组织。账号的 `owner_id` 是组织 ID，`id` 是任务自己的身份，也是访问令牌中的 `sub`。组织管理员打开本站「组织权限」，选择已登记的动作，填入账号的 `id` 并保存。本站会核对账号是否启用且归该组织所有。将动作显示的「访问令牌所需的 scope」填入 NyxID 账号的允许 scope。
 
 任务使用单独的 `client_id` 和 `client_secret` 向 NyxID 换票。从任务的密钥存储中注入 `NYXID_CLIENT_ID` 和 `NYXID_CLIENT_SECRET`。将 `NYXID_ISSUER` 设为部署信任的 NyxID HTTPS 源地址，`ACTION_SCOPE` 设为页面显示的 scope，`ACTION_URL` 设为应用为该动作登记的 HTTPS 完整地址。下面以接受 JSON 的 POST 动作为例，按接口文档准备 `request.json`，并补上该操作要求的请求头。
 
@@ -190,6 +190,10 @@ GET 和 PUT 返回策略版本及该账号的当前授权状态。收到 HTTP 40
 
 NyxID 汇总直接角色和组继承角色授予的权限。如果某组已经通过角色授予某项权限，属于该组就意味着具备该权限。签名中提供合并后的权限列表，无法追溯某项权限由哪个角色贡献。同一主体的两个任务携带相同声明，对同一动作和资源会得到相同的本站判定。管理员可从本人声明和本站已有值中选取候选，也可录入已知标识。实际调用时再以签名值匹配。[NyxID 权限计算](https://github.com/ChronoAIProject/NyxID/blob/1a692583259ae572fa1c88edba532747dd27fffc/backend/src/services/rbac_helpers.rs#L54)
 
+### 按题库动作授权
+
+每个已登记动作可分别设置网页角色、Agent Key 角色和服务账号授权。服务账号申请 `lean4human:<动作 ID>`，以自己的主体调用。管理员可在 `problem.read` 的网页角色中勾选 viewer，同时在 Agent Key 角色中移除 viewer。即使由人类管理员创建，服务账号仍需获得自己的授权。六个动作涵盖组织话题创建和评论管理、草稿读写、发布和建仓恢复、证明复核。恢复建仓、证明重放及合入使用站点在已登记题仓上的 GitHub App 安装凭据，并核对原冻结输入或已验证的尝试。[动作指南](https://lean4human-lean4human.apps.nyxid.ai/zh/permission-guide)
+
 ### 用组织服务账号发布题目
 
 1. 在 NyxID 打开部署组织的「服务账号」，创建常规服务账号。在「Allowed Scopes」中填写 `lean4human:problem.publish`。为发布任务保存客户端凭据，并从详情复制**服务账号 ID**。
@@ -197,7 +201,7 @@ NyxID 汇总直接角色和组继承角色授予的权限。如果某组已经�
 3. 使用客户端凭据向 NyxID 令牌端点提交 `grant_type=client_credentials` 和 `scope=lean4human:problem.publish`。向 `POST /api/v1/problems/publications` 发送完整的 JSON 题面，以 `Authorization: Bearer <access_token>` 传入令牌，以 `Idempotency-Key` 传入为本次发布生成的小写 UUID。正文填写标题、命题、Lean 目标、原始出处，并按需附译文和参考资料。没有可生成标识的英文标题时，填写 `statementSlug`。任务用这一次请求即可发题。
 4. 将幂等键与原文一起保存。若响应丢失，使用同一键和相同内容重试。成功响应包含永久 `problemId` 和建仓进度。同一发布者用已使用的键提交不同有效内容会收到 409。采用草稿工作流时，仍可将已保存的版本（例如 `{"revision":3}`）提交到 `POST /api/v1/admin/problems/{id}/publish`。两个入口每次都核对 `problem.publish`。[发布接口](../api/src/publishing-openapi.json)
 
-站点指南提供可复制的脚本和完整 JSON 题面，说明如何核对回执中的 `publishedBy` 与服务账号 ID、恢复授权后读回原题号，以及如何将失败的建仓交给有权限的管理员。[用脚本发布题目](https://lean4human-lean4human.apps.nyxid.ai/zh/permission-guide#service-account-publication)
+站点指南提供可复制的脚本和完整 JSON 题面，说明如何核对回执中的 `publishedBy` 与服务账号 ID、恢复授权后读回原题号，以及如何使用发布授权恢复失败的建仓。[用脚本发布题目](https://lean4human-lean4human.apps.nyxid.ai/zh/permission-guide#service-account-publication)
 
 | NyxID 配置 | Lean4Human 可使用的依据 |
 | --- | --- |
@@ -216,8 +220,7 @@ NyxID 汇总直接角色和组继承角色授予的权限。如果某组已经�
 Nightly index   -> public catalog + proof history      -> public GET
 Quality check   -> draft list + draft detail           -> problem.read
 Translator      -> draft contents + translations       -> problem.read + problem.edit
-Browser / proxy -> publish or recover a numbered item  -> problem.publish
-Service Account -> submit content or publish a revision   -> problem.publish + any claim requirements
+Release worker  -> publish content or recover an item  -> problem.publish
 Proof operator  -> replay / merge a verified attempt   -> proof.review
 Repository CI   -> signed GitHub event + proof receipt -> verified proof workflow
 Site deployer   -> update web/API images               -> chrono-cd service
@@ -230,7 +233,7 @@ Site deployer   -> update web/API images               -> chrono-cd service
 | 夜间索引与热门榜单 | 匿名读取已发布题目和公开证明历史。未发布草稿另有管理读取入口。 |
 | 草稿质检 | 给该主体草稿读取权。列出及读取草稿成功，单独请求保存或发布时分别检查编辑、发布权。 |
 | 翻译任务 | 读取草稿并写入译文需要读、编辑两个动作。编辑动作同时允许写正文或元数据。「只准写译文」需要更细的字段权限。 |
-| 定时发布及故障恢复 | 满足组织角色和动作授权的网页或签名代理调用者可发布及恢复。已列入规则且满足相同附加条件的服务账号可直接发布已知草稿版本。查询草稿、编辑内容、复核证明另行授权。 |
+| 定时发布及故障恢复 | 网页、代理或服务账号在对应渠道获得授权后，均可发布完整题面或已保存的草稿版本，也可恢复已编号题目的建仓。自动化调用还须满足已配置的声明条件。查询草稿、编辑内容、复核证明另行授权。 |
 | 过期的发布输入 | 即使角色和声明匹配，其他编辑已改变草稿版本时仍应拒绝旧版本写入。 |
 | 证明复核 | GitHub 事件经过签名及仓库核验，证明还需通过 CI。人工或代理重放、显式合入共用复核权限。重放本身可排入后续合并；目前无法承诺“仅重放且绝不触发合并”。 |
 | 管理员与助手分工 | 网页管理员可编辑权限规则。使用同一账号的个人 Key 调用浏览器专属的规则编辑接口会被拒绝。 |
@@ -253,13 +256,13 @@ Site deployer   -> update web/API images               -> chrono-cd service
 | 本组织 viewer，网页 / 个人 Key | 读 | 读 | 默认拒绝 | 拒绝 |
 | 本组织 member，网页 / 个人 Key | 读 | 读、回复，默认可建内部话题 | 默认拒绝 | 拒绝 |
 | 本组织 admin，网页 | 读 | 读、回复、管理 | 默认允许 | 允许 |
-| 本组织 admin 的个人 Key | 读 | 读、回复和按资源权限编辑；删除需网页 | 默认允许，另查 Agent 条件 | 拒绝 |
+| 本组织 admin 的个人 Key | 读 | 读、回复和按资源权限编辑。管理其他作者的评论需要对应的 Agent 授权 | 默认允许，另查 Agent 条件 | 拒绝 |
 | 本组织拥有的普通 Key | 读 | 取决于可核实角色；仅有匹配本组织的签名主体时，只取得内部读取资格 | 通过委托或支持的转发凭据查询到自身组织为 admin 后，仍检查条件 | 拒绝 |
-| 本组织名下的 General Service Account，使用 OAuth 客户端凭据 | 读公开题库 | 本次配置无法核实该主体的成员角色 | 直接发布须有显式账号授权，并满足已配置的声明条件。草稿读取、编辑、恢复和复核另有授权要求 | 拒绝 |
+| 本组织名下的 General Service Account，使用 OAuth 客户端凭据 | 读公开题库 | 可单独授权创建本组织内部话题，或管理本组织话题的评论 | 默认没有授权。须在所选动作中明确授权该账号，携带匹配的 scope 并满足已配置的声明条件 | 拒绝 |
 | 其他组织的普通 Key | 读 | 无目标组织资格时拒绝 | 无目标组织资格时拒绝 | 拒绝 |
 | 已撤回本组织资格的账号或个人 Key | 读 | 无当前角色时拒绝 | 无当前角色时拒绝 | 拒绝 |
 
-本站可把 `problem.read` 单独授予 viewer 或 member；这不会授予编辑、发布或复核权。只有网页登录的目标组织管理员可保存本站规则。后台为操作配置的组织角色列表为空时，所有角色都被拒绝；Agent 附加条件为空时，仍执行组织角色和资源检查。组织内部话题另有硬性资源约束：viewer 的创建请求即使匹配角色策略，仍无法发布内部话题。
+本站可把 `problem.read` 单独授予 viewer 或 member；这不会授予编辑、发布或复核权。只有网页登录的目标组织管理员可保存本站规则。后台为操作配置的组织角色列表为空时，所有角色都被拒绝；Agent 附加条件为空时，仍执行组织角色和资源检查。显式获得创建授权的 viewer 可创建本组织内部话题。代表组织创建公开话题还需管理员角色。
 
 ### 用 NyxID 实际签发的凭据访问会怎样？
 
