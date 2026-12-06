@@ -235,6 +235,7 @@
         "The target and its Mathlib environment stay fixed. By default a proof uses Mathlib alone. When the contributor enables trureturing, the proof history and detail APIs expose the original resolved upstream commit and the public history links to that commit. Each imported library, including transitive dependencies, must match its own URL and commit in the original plan, compiled environment and compiler receipt.",
         "The PR author's numeric GitHub ID supports deferred attribution and matching to the current account binding.",
         "Publish every verified proof or disproof receipt with its original PR author regardless of repository role. The App checks repository access when authorizing a merge.",
+        "For a managed engineering update the App verifies the entire topic delta against the pinned official prover-template trees and records the accepted template revision. The frozen proposition and public proof history preserve their original content and identity.",
         "The App automatically merges an eligible proof or disproof PR after verifying its Lean CI receipt, current base, head and candidate tree. The author of the first verified proof or disproof to land on protected main becomes the topic maintainer, identified by numeric GitHub ID. Later proof PRs from that author or a user with write, maintain or admin access to the topic repository must pass the same CI. After the first merge the App closes other authors' open, newly opened and reopened PRs targeting main. When ownership or permissions cannot be verified, it keeps the PR open and withholds merge authorization."
       ],
       "evidence": [
@@ -243,7 +244,8 @@
         "https://github.com/the-omega-institute/lean4human-prover-template/issues/4",
         "https://github.com/the-omega-institute/lean4human/issues/79",
         "https://github.com/the-omega-institute/lean4human/issues/133",
-        "https://github.com/the-omega-institute/lean4human/issues/210"
+        "https://github.com/the-omega-institute/lean4human/issues/210",
+        "https://github.com/the-omega-institute/lean4human/issues/227"
       ]
     },
     {
