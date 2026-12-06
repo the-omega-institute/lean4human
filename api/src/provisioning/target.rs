@@ -1046,7 +1046,7 @@ async fn read_elaboration(
             crate::publication_policy::Run {
                 id: run_id,
                 attempt: i128::from(attempt),
-                workflow: workflow,
+                workflow,
                 repository: repo.id,
             },
             run_evidence(

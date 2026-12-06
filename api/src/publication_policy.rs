@@ -106,7 +106,7 @@ pub(crate) fn suffix_width(attempt: usize) -> Option<usize> {
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == (4 <= width <= 16 && width % 2 == 0)))]
 pub(crate) fn valid_suffix_width(width: usize) -> bool {
-    4 <= width && width <= 16 && width % 2 == 0
+    (4..=16).contains(&width) && width.is_multiple_of(2)
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == (code == 400 || code == 401 || code == 403 || code == 404 || code == 429)))]
