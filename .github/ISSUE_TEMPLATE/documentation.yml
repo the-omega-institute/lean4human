@@ -1,18 +1,18 @@
-name: Improve documentation / 改进文档
-description: Correct or extend guides, examples or references. / 修正或补充指南、示例和参考资料。
+name: 改进文档
+description: 修正或补充指南、示例和参考资料。
 labels: [documentation]
 body:
   - type: textarea
     id: location
     attributes:
-      label: Which document needs an update? / 哪份文档需要改进？
-      description: Identify the page, file or command. / 给出页面、文件或命令的名称或链接。
+      label: 哪份文档需要改进？
+      description: 给出页面、文件或命令的名称或链接。
     validations:
       required: true
   - type: textarea
     id: change
     attributes:
-      label: What does the reader need? / 读者需要什么信息？
-      description: Describe the missing step or correction. / 说明有疑问的内容、缺少的步骤或应修正的说法。
+      label: 读者需要什么信息？
+      description: 说明有疑问的内容、缺少的步骤或应修正的说法。
     validations:
       required: true

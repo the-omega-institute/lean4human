@@ -176,7 +176,7 @@
       "behavior": "Default first visits to English, support Simplified Chinese, encode the selected locale in the URL and remember it in the browser.",
       "acceptance": [
         "Home, catalog, account and OAuth returns preserve the locale. Switching language retains the page and mounted assistant.",
-        "Use English for the default repository guides, including AGENTS.md and CLAUDE.md after setup. Link to their Simplified Chinese editions. Adding a language requires a registry entry and translated resources without application logic changes.",
+        "Default development collaboration and repository agent replies to Simplified Chinese. After setup, AGENTS.md and CLAUDE.md open the Simplified Chinese guide, which links to the English edition. Adding a language requires a registry entry and translated resources without application logic changes.",
         "The website serves the home page, catalog, problem details and account at shareable locale-prefixed paths. Direct loads, reloads and browser history preserve the destination. Existing catalog and account hash bookmarks open their canonical paths. Removed page URLs return to the catalog in the selected language."
       ]
     },
