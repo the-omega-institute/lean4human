@@ -60,6 +60,7 @@
   "evidenceEmpty": "暂无可供查看的结论记录。",
   "prBy": "PR 提交者",
   "attempt": "第 {number} 次尝试",
+  "upstreamCommit": "trureturing 提交",
   "commit": "已验证的提交",
   "backToProblem": "返回题目",
   "agentHeading": "使用编程 Agent",
