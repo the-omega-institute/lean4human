@@ -1,7 +1,7 @@
 use super::*;
 use crate::proofs::{
-    decision_verdict, proof_binding, registered_proofs, sha, with_proof_decision, ProofCitation,
-    ProofRecord, ProofVerdict,
+    decision_verdict, proof_binding, registered_proofs, sha, with_contribution_receipt,
+    with_proof_decision, ProofCitation, ProofRecord, ProofVerdict,
 };
 use crate::publishing::MAX_SUBJECT_BYTES;
 use crate::tags::{Tag, TagCategory};
@@ -87,6 +87,7 @@ impl From<Option<ProofVerdict>> for ProofStatus {
 struct Browse {
     locale: &'static str,
     status: Option<ProofStatus>,
+    background: Option<String>,
     query: String,
     tags: TagFilters,
     before: Option<String>,
@@ -201,6 +202,7 @@ impl Browse {
         let mut browse = Self {
             locale: &LOCALES.default_locale,
             status: Some(ProofStatus::Unproved),
+            background: None,
             query: String::new(),
             tags: TagFilters::default(),
             before: None,
@@ -225,6 +227,18 @@ impl Browse {
                         "all" => None,
                         _ => return Err(INVALID_QUERY),
                     }
+                }
+                "background"
+                    if matches!(
+                        value.as_ref(),
+                        "written-proof"
+                            | "open-as-of"
+                            | "original-conjecture"
+                            | "prior-solution"
+                            | "unknown"
+                    ) =>
+                {
+                    browse.background = Some(value.into_owned());
                 }
                 "locale" => browse.locale = registered_locale(&value).ok_or(INVALID_QUERY)?,
                 "q" => browse.query = bounded(&value, 120)?.to_owned(),
@@ -254,6 +268,13 @@ impl Browse {
 
     fn filter(&self) -> Document {
         let mut filter = ready();
+        if let Some(background) = &self.background {
+            if background == "unknown" {
+                filter.insert("references.role", doc! {"$nin": ["written-proof", "open-as-of", "original-conjecture", "prior-solution"]});
+            } else {
+                filter.insert("references.role", background);
+            }
+        }
         if !self.tags.groups.is_empty() {
             filter.extend(self.tags.catalog_match());
         }
@@ -324,6 +345,51 @@ pub(crate) fn ready() -> Document {
     }}
 }
 
+#[derive(Default, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Literature {
+    pub(crate) roles: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) open_as_of: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) contribution: Option<LiteratureContribution>,
+}
+
+#[derive(Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct LiteratureContribution {
+    pub(crate) kind: String,
+    pub(crate) explanation: String,
+    pub(crate) proof_sha: String,
+    /// Zero-based position in the problem detail's reference list.
+    pub(crate) reference_index: usize,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ContributionReceipt {
+    proof_sha: String,
+    verdict: ProofVerdict,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LiteratureRow {
+    #[serde(default)]
+    references: Vec<publishing::Reference>,
+    verified_contribution: Option<ContributionReceipt>,
+}
+
+impl LiteratureRow {
+    fn public(&self, locale: &str) -> Literature {
+        let verified = self
+            .verified_contribution
+            .as_ref()
+            .map(|r| (r.proof_sha.as_str(), r.verdict));
+        publishing::literature(&self.references, locale, verified)
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SummaryRow {
@@ -333,6 +399,8 @@ struct SummaryRow {
     subjects: Subjects,
     tags: Vec<Tag>,
     status: ProofStatus,
+    #[serde(flatten)]
+    literature: LiteratureRow,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -345,12 +413,11 @@ struct ProblemSummary {
     subjects: Subjects,
     tags: Vec<Tag>,
     status: ProofStatus,
+    literature: Literature,
 }
 
-impl TryFrom<SummaryRow> for ProblemSummary {
-    type Error = ApiError;
-
-    fn try_from(row: SummaryRow) -> Result<Self> {
+impl ProblemSummary {
+    fn from_row(row: SummaryRow, locale: &str) -> Result<Self> {
         let problem_id = public_problem_id(row.problem_id)?;
         Ok(Self {
             problem_id,
@@ -358,6 +425,7 @@ impl TryFrom<SummaryRow> for ProblemSummary {
             subjects: row.subjects,
             tags: row.tags,
             status: row.status,
+            literature: row.literature.public(locale),
         })
     }
 }
@@ -382,6 +450,7 @@ struct ProblemPage {
         ("locale" = Option<String>, Query, description = "Registered site language for display and translated title search. Defaults to English. Missing fields use English, then original text."),
         ("q" = Option<String>, Query, description = "Literal title substring or exact-case proposition identifier, up to 120 characters"),
         ("status" = Option<String>, Query, description = "unproved (default), proved, disproved, or all"),
+        ("background" = Option<String>, Query, description = "Evidence role: written-proof, open-as-of, original-conjecture, prior-solution, or unknown for no recorded role. Combines with status and other filters."),
         ("subject" = Option<Vec<String>>, Query, style = Form, explode = true, description = "Up to eight repeated stable subjectKeys, matched by union. Each key can be up to 192 UTF-8 bytes or 80 Unicode characters."),
         ("tag.subject" = Option<Vec<String>>, Query, style = Form, explode = true, description = "Repeated subject keys match any within this category. Every selected category must match (up to eight keys total)."),
         ("tag.source" = Option<Vec<String>>, Query, style = Form, explode = true, description = "Repeated source keys match any within this category. Every selected category must match (up to eight keys total)."),
@@ -421,10 +490,14 @@ async fn list(State(app): State<App>, RawQuery(raw): RawQuery) -> Result<Json<Pr
         };
         pipeline.extend([doc! {"$match": {"status": status}}, limit]);
     }
+    if !matches!(browse.status, Some(ProofStatus::Unproved)) {
+        pipeline.push(with_contribution_receipt());
+    }
     pipeline.push(
         doc! {"$project": {
             "_id": 0, "problemId": 1, "title": translated(browse.locale, "title", "$title"),
-            "subjectKeys": {"$ifNull": ["$subjects", []]}, "subjects": translated_subjects(browse.locale), "tags": {"$ifNull": ["$tags", []]}, "status": 1
+            "subjectKeys": {"$ifNull": ["$subjects", []]}, "subjects": translated_subjects(browse.locale), "tags": {"$ifNull": ["$tags", []]}, "status": 1,
+            "references": 1, "verifiedContribution": {"$arrayElemAt": ["$contributionReceipt", 0]}
         }},
     );
     let mut rows: Vec<SummaryRow> = collection
@@ -442,7 +515,7 @@ async fn list(State(app): State<App>, RawQuery(raw): RawQuery) -> Result<Json<Pr
     }
     let problems = rows
         .into_iter()
-        .map(ProblemSummary::try_from)
+        .map(|row| ProblemSummary::from_row(row, browse.locale))
         .collect::<Result<Vec<_>>>()?;
     let next_before = problems
         .last()
@@ -620,8 +693,13 @@ async fn tags(State(app): State<App>, RawQuery(raw): RawQuery) -> Result<Json<Ta
 }
 
 #[derive(Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct Reference {
     pub(crate) citation: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) role: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) as_of: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) locator: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -672,8 +750,8 @@ struct DetailRow {
     #[serde(flatten)]
     subjects: Subjects,
     tags: Vec<Tag>,
-    #[serde(default)]
-    references: Vec<publishing::Reference>,
+    #[serde(flatten)]
+    literature: LiteratureRow,
     repository: RepositoryRow,
     target: Target,
     verdict: Option<ProofVerdict>,
@@ -702,6 +780,7 @@ struct ProblemDetail {
     subjects: Subjects,
     tags: Vec<Tag>,
     references: Vec<Reference>,
+    literature: Literature,
     repository: Repository,
     target: Target,
     proofs: Vec<PublicProof>,
@@ -862,6 +941,7 @@ async fn detail(
         .aggregate([
             doc! {"$match": filter},
             with_proof_decision(),
+            with_contribution_receipt(),
             doc! {"$project": {
                 "_id": 0, "problemId": 1, "title": translated(locale, "title", "$title"),
                 "statement": translated(locale, "statement", doc! {"$ifNull": ["$frozen.statement", "$statement"]}),
@@ -870,7 +950,7 @@ async fn detail(
                 "leanStatement": {"$ifNull": ["$frozen.leanStatement", "$leanStatement"]},
                 "subjectKeys": {"$ifNull": ["$subjects", []]}, "subjects": translated_subjects(locale), "tags": {"$ifNull": ["$tags", []]}, "references": 1,
                 "repository.id": 1, "repository.url": 1, "repository.installationId": 1, "target": 1,
-                "verdict": decision_verdict()
+                "verdict": decision_verdict(), "verifiedContribution": {"$arrayElemAt": ["$contributionReceipt", 0]}
             }},
         ])
         .with_type()
@@ -937,7 +1017,9 @@ async fn detail(
     } else {
         (EvidencePage::default(), EvidencePage::default())
     };
+    let literature = row.literature.public(locale);
     let references = row
+        .literature
         .references
         .into_iter()
         .map(|reference| {
@@ -962,6 +1044,7 @@ async fn detail(
         subjects: row.subjects,
         tags: row.tags,
         references,
+        literature,
         repository,
         target: row.target,
         proofs: proofs.entries,
@@ -979,6 +1062,8 @@ async fn detail(
         ProblemPage,
         ProblemSummary,
         ProblemDetail,
+        Literature,
+        LiteratureContribution,
         Reference,
         Repository,
         Target,

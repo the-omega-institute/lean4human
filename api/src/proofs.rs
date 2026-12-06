@@ -302,7 +302,9 @@ pub(crate) fn registered_proofs(mut binding: Document, problem_id: &str) -> Docu
     binding
 }
 
-pub(crate) fn with_proof_decision() -> Document {
+// Both the public conclusion and an annotated solution must belong to this
+// exact published target and satisfy the same receipt verification criteria.
+fn receipt_lookup(as_field: &str, variables: Document, selection: Document) -> Document {
     let equality = proof_binding(
         "$$installation",
         "$$repo",
@@ -313,36 +315,54 @@ pub(crate) fn with_proof_decision() -> Document {
     .into_iter()
     .map(|(field, binding)| doc! {"$eq": [format!("${field}"), binding]})
     .collect::<Vec<_>>();
+    let mut bindings = doc! {
+        "repo": "$repository.id", "installation": "$repository.installationId",
+        "target": "$target.id", "digest": "$target.digest", "baseline": "$target.baselineSha",
+        "problem": "$problemId"
+    };
+    bindings.extend(variables);
     doc! {
         "$lookup": {
             "from": store::PROOF_RECORDS,
             "localField": "repository.id",
             "foreignField": "repositoryId",
-            "let": {
-                "repo": "$repository.id", "installation": "$repository.installationId",
-                "target": "$target.id", "digest": "$target.digest", "baseline": "$target.baselineSha",
-                "problem": "$problemId", "decision": "$proofDecision"
-            },
+            "let": bindings,
             "pipeline": [
                 {"$match": verified_proofs(doc! {"$expr": {"$and": equality}})},
-                {"$match": {"$expr": {"$cond": [
-                    {"$eq": [{"$type": "$$decision"}, "missing"]},
-                    {"$eq": [{"$type": "$problemId"}, "missing"]},
-                    {"$and": [
-                        {"$eq": ["$_id", "$$decision"]},
-                        {"$or": [
-                            {"$eq": [{"$type": "$problemId"}, "missing"]},
-                            {"$eq": ["$problemId", "$$problem"]}
-                        ]}
-                    ]}
-                ]}}},
+                {"$match": registered_proofs(doc! {"$expr": selection}, "$$problem")},
                 {"$sort": {"_id": 1}},
                 {"$limit": 1},
-                {"$project": {"_id": 0, "verdict": 1}}
+                {"$project": {"_id": 0, "verdict": 1, "proofSha": 1}}
             ],
-            "as": "proofConclusion"
+            "as": as_field
         }
     }
+}
+
+pub(crate) fn with_proof_decision() -> Document {
+    receipt_lookup(
+        "proofConclusion",
+        doc! {"decision": "$proofDecision"},
+        doc! {"$cond": [
+            {"$eq": [{"$type": "$$decision"}, "missing"]},
+            {"$eq": [{"$type": "$problemId"}, "missing"]},
+            {"$eq": ["$_id", "$$decision"]}
+        ]},
+    )
+}
+
+pub(crate) fn with_contribution_receipt() -> Document {
+    receipt_lookup(
+        "contributionReceipt",
+        doc! {
+            "annotatedSha": {"$arrayElemAt": ["$references.contribution.proofSha", 0]},
+            "verdict": decision_verdict(),
+        },
+        doc! {"$and": [
+            {"$eq": ["$proofSha", "$$annotatedSha"]},
+            {"$eq": ["$verdict", "$$verdict"]}
+        ]},
+    )
 }
 
 pub(crate) fn decision_verdict() -> Document {

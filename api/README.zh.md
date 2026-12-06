@@ -153,6 +153,8 @@ NyxID 发现文档列出发布管理操作。连接为每次调用注入新签�
 
 题库、详情和热门榜单均返回双语 `tags`。通过 `GET /api/v1/problems/tags` 获取公开题的标签。默认显示英文，切换中文后显示中文名。比如 `?status=all&tag.source=research-paper&tag.form=open-question&tag.form=conjecture` 查找论文中的提问或猜想。同一类别的多个键取并集，各类别之间取交集。原有链接里的多个 `subject` 继续按并集匹配，包括「集成试点」。账户贡献接口也接受 `locale` 来选择题名语言。
 
+在带原文定位的引文上填写 `role`。书面证明、原文猜想、先前解答和有日期的开放记录分别用 `written-proof`、`original-conjecture`、`prior-solution` 和 `open-as-of`。例如 `{"citation":"问题综述","locator":"问题 7","role":"open-as-of","asOf":"2024-03-01"}` 表示文献在该日仍列此题为开放。说明本次贡献时，在对应引文的 `contribution` 中填写种类 `kind`、已核验提交 `proofSha` 和中英文 `explanation`。说明应交代先前解答的作者、是否沿用其论证，以及 Lean 目标的覆盖范围。公开题库可用 `?status=all&background=open-as-of` 组合筛选，用 `background=unknown` 查待考的题。
+
 每条文献可单独填写译文，例如 `{"citation":"Motion","locator":"Chapter 2","translations":{"zh":{"citation":"运动","locator":"第 2 章"}}}`。引文和定位分别按字段回退，各语言共用文献链接。
 
 公开列表和详情也接受 `locale`，默认英文。每个字段依次取所选语言、英文和原文。例如 `GET /api/v1/problems?locale=zh&q=偶数` 按题名搜索并返回中文结果。两种语言共用题号、Lean 输入与证明记录。
