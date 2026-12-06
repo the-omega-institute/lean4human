@@ -19,7 +19,7 @@ pub enum Callback<'a> {
 ))]
 pub fn callback<'a>(provider_denial: Option<bool>, code: Option<&'a str>) -> Callback<'a> {
     match (provider_denial, code) {
-        (None, Some(c)) if c.len() > 0 && c.len() <= 2048 => Callback::Exchange(c),
+        (None, Some(c)) if matches!(c.len(), 1..=2048) => Callback::Exchange(c),
         (Some(true), None) => Callback::Cancelled,
         _ => Callback::Failed,
     }
@@ -46,12 +46,7 @@ pub fn verified_identity(id: u64, login: &[u8]) -> bool {
     ))]
     while i < login.len() {
         let b = login[i];
-        if !((b >= 97 && b <= 122)
-            || (b >= 65 && b <= 90)
-            || (b >= 48 && b <= 57)
-            || b == 45
-            || b == 95)
-        {
+        if !matches!(b, 48..=57 | 65..=90 | 97..=122 | 45 | 95) {
             return false;
         }
         i += 1;
