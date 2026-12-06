@@ -23,7 +23,10 @@ pub fn routes() -> Router<App> {
     Router::new()
         .route("/api/v1/problems/publications", post(publish_content))
         .route("/api/v1/admin/problems", get(list).post(create))
-        .route("/api/v1/admin/problems/{id}", get(read).put(save))
+        .route(
+            "/api/v1/admin/problems/{id}",
+            get(read).put(save).delete(delete_problem),
+        )
         .route("/api/v1/admin/problems/{id}/publish", post(publish))
         .route("/api/v1/admin/problems/{id}/recover", post(recover))
         .route(
@@ -1064,6 +1067,13 @@ fn problem_id(row: &Document) -> Option<&str> {
         .filter(|id| problem_ids::valid(id))
 }
 
+fn ensure_not_deleted(row: &Document) -> Result<()> {
+    if row.get_str("stage").ok() == Some("deleted") {
+        return Err(ApiError(StatusCode::CONFLICT, "problem_deleted"));
+    }
+    Ok(())
+}
+
 fn summary(row: &Document) -> Result<Value> {
     Ok(json!({
         "id": row.get_object_id("_id").map_err(|_| BAD_DATA)?.to_hex(),
@@ -1251,7 +1261,7 @@ async fn load(a: &App, id: ObjectId) -> Result<Document> {
 }
 
 fn admin_filter() -> Document {
-    doc! {"$or": [doc! {"stage": "draft"}, problem_ids::assigned_filter()]}
+    doc! {"$or": [doc! {"stage": {"$in":["draft","deleted"]}}, problem_ids::assigned_filter()]}
 }
 
 async fn read(
@@ -1263,6 +1273,39 @@ async fn read(
     auth::publisher(&a, &h, Method::GET, &permissions::READ_PROBLEMS).await?;
     let locale = query.resolve()?;
     localized_view(load(&a, parse_id(&id)?).await?, locale)
+}
+
+async fn delete_problem(
+    State(a): State<App>,
+    h: HeaderMap,
+    Path(id): Path<String>,
+    body: Body<Publish>,
+) -> Result<Json<Value>> {
+    auth::publisher(&a, &h, Method::DELETE, &permissions::PUBLISH_PROBLEMS).await?;
+    let id = parse_id(&id)?;
+    let mut filter = revision_filter(id, input(body)?.revision)?;
+    filter.insert(
+        "stage",
+        doc! {"$in":["draft","queued","provisioning","ready","failed"]},
+    );
+    let updated = a
+        .store
+        .problems()
+        .await?
+        .find_one_and_update(
+            filter,
+            doc! {"$set":{"stage":"deleted"},"$inc":{"revision":1_i64}},
+        )
+        .return_document(ReturnDocument::After)
+        .await?;
+    if let Some(row) = updated {
+        return view(row);
+    }
+    let row = load(&a, id).await?;
+    if row.get_str("stage").ok() == Some("deleted") {
+        return view(row);
+    }
+    Err(REVISION_CONFLICT)
 }
 
 async fn edit(a: &App, filter: Document, fields: Document, id: ObjectId) -> Result<Json<Value>> {
@@ -1446,6 +1489,7 @@ async fn publish_content(
         }
         Err(error) => return Err(error.into_response().into()),
     };
+    ensure_not_deleted(&row)?;
     if row.get_str("stage").map_err(|_| BAD_DATA)? == "queued" {
         let id = row.get_object_id("_id").map_err(|_| BAD_DATA)?;
         return Ok(provision(&a, id, row).await?);
@@ -1464,6 +1508,7 @@ async fn publish(
     let revision = input(body)?.revision;
     let filter = draft_filter(id, revision)?;
     let row = load(&a, id).await?;
+    ensure_not_deleted(&row)?;
     use crate::publication_policy::Publish;
     match publication_action(&row, revision) {
         Publish::AlreadyFrozen => return Ok(view(row)?.into_response()),
@@ -1507,6 +1552,7 @@ async fn review_context(
     let actor = auth::publisher(&a, &headers, Method::GET, &permissions::REVIEW_PROBLEMS).await?;
     let id = parse_id(&id)?;
     let row = load(&a, id).await?;
+    ensure_not_deleted(&row)?;
     let repository = row.get_document("repository").map_err(|_| NOT_PUBLISHED)?;
     let source_revision = repository
         .get_str("publicationCommitSha")
@@ -1542,6 +1588,7 @@ async fn review_problem(
     let input = input(body)?;
     let mut filter = revision_filter(id, input.revision)?;
     let row = load(&a, id).await?;
+    ensure_not_deleted(&row)?;
     let mut review = SourceReview {
         reviewer: review_operation(&reviewer.subject, id, &input.source_revision),
         reviewer_subject: reviewer.subject,
@@ -1630,6 +1677,7 @@ async fn recover(State(a): State<App>, h: HeaderMap, Path(id): Path<String>) -> 
     auth::publisher(&a, &h, Method::POST, &permissions::PUBLISH_PROBLEMS).await?;
     let id = parse_id(&id)?;
     let row = load(&a, id).await?;
+    ensure_not_deleted(&row)?;
     let assigned = problem_id(&row).is_some();
     let stage = match row.get_str("stage") {
         Ok(stage) => stage,

@@ -30,8 +30,9 @@ fn service_token(action: &str) -> HeaderMap {
     }))
 }
 const PUBLICATIONS: &str = "/api/v1/problems/publications";
-const PUBLISHER_OPERATIONS: [(&str, &str, &str); 10] = [
+const PUBLISHER_OPERATIONS: [(&str, &str, &str); 11] = [
     (PUBLICATIONS, "post", "publishProblemContent"),
+    ("/api/v1/admin/problems/{id}", "delete", "deleteProblem"),
     (PROBLEMS, "get", "listAdminProblems"),
     (PROBLEMS, "post", "createProblemDraft"),
     ("/api/v1/admin/problems/{id}", "get", "readAdminProblem"),
@@ -71,6 +72,7 @@ async fn publishing_discovery_requires_authorization() {
     for (method, path) in [
         (M::POST, PUBLICATIONS),
         (M::GET, PROBLEMS),
+        (M::DELETE, "/api/v1/admin/problems/000000000000000000000001"),
         (M::POST, PROBLEMS),
         (
             M::POST,

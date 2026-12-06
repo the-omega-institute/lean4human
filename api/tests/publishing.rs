@@ -1631,6 +1631,38 @@ async fn admin_publication(interrupt_creation: bool, site_review: bool) {
             ready["content"]["leanStatement"],
             draft["content"]["leanStatement"]
         );
+        let delete = json!({"revision":ready["revision"]});
+        expect(&restarted, M::DELETE, &path, &h, json!({"revision":0}), 409).await;
+        let removed = expect(&restarted, M::DELETE, &path, &h, delete.clone(), 200).await;
+        assert_eq!(removed["stage"], "deleted");
+        assert_eq!(
+            removed["revision"].as_i64().unwrap(),
+            ready["revision"].as_i64().unwrap() + 1
+        );
+        assert_eq!(removed["repository"], ready["repository"]);
+        assert_eq!(removed["content"], ready["content"]);
+        assert_eq!(
+            expect(&restarted, M::DELETE, &path, &h, delete, 200).await,
+            removed
+        );
+        assert_eq!(
+            expect(&restarted, M::GET, &path, &h, Value::Null, 200).await,
+            removed
+        );
+        assert_eq!(
+            expect(&restarted, M::POST, &recover, &h, Value::Null, 409).await["error"],
+            "problem_deleted"
+        );
+        expect(&restarted, M::GET, &endpoint, &h, Value::Null, 409).await;
+        expect(
+            &restarted,
+            M::POST,
+            &publish,
+            &h,
+            json!({"revision":revision}),
+            409,
+        )
+        .await;
         restarted.store.db.drop().await.unwrap();
         return;
     }
