@@ -1,8 +1,9 @@
 use super::policy;
 use super::*;
 use crate::provisioning::{
-    paper_policy, ProofAccess, FORK_CHECKER, PROOF_WORKFLOW, PUBLISH_WORKFLOW,
-    RUN_UPSTREAM_CHECKER, SITE_REVIEW_CHECKER, UPDATE_CHECKER, VERIFIED_FORK_CHECKER,
+    paper_policy, ProofAccess, FORK_CHECKER, MODULE_CACHE_CHECKER, PROOF_WORKFLOW,
+    PUBLISH_WORKFLOW, RUN_UPSTREAM_CHECKER, SITE_REVIEW_CHECKER, UPDATE_CHECKER,
+    VERIFIED_FORK_CHECKER,
 };
 use reqwest::{Method, RequestBuilder};
 use ring::digest::{digest, SHA256};
@@ -2005,7 +2006,12 @@ fn check_upgrade_archive(
         || !sha(&identity.base)
         || !matches!(
             identity.harness_revision.as_str(),
-            CHECKER | UPDATE_CHECKER | FORK_CHECKER | VERIFIED_FORK_CHECKER | SITE_REVIEW_CHECKER
+            CHECKER
+                | UPDATE_CHECKER
+                | FORK_CHECKER
+                | VERIFIED_FORK_CHECKER
+                | SITE_REVIEW_CHECKER
+                | RUN_UPSTREAM_CHECKER
         )
         || identity.base == attempt.registration.baseline_sha
             && identity.harness_revision != registry.harness_revision
@@ -2020,7 +2026,12 @@ fn check_upgrade_archive(
         || registry.branch != "main"
         || !matches!(
             registry.harness_revision.as_str(),
-            CHECKER | UPDATE_CHECKER | FORK_CHECKER | VERIFIED_FORK_CHECKER | SITE_REVIEW_CHECKER
+            CHECKER
+                | UPDATE_CHECKER
+                | FORK_CHECKER
+                | VERIFIED_FORK_CHECKER
+                | SITE_REVIEW_CHECKER
+                | RUN_UPSTREAM_CHECKER
         )
         || registry.targets.len() != 1
         || !registry
@@ -2087,6 +2098,7 @@ fn next_policy_upgrade(prior: Option<&str>, evidence: &Document) -> Verification
         VERIFIED_FORK_CHECKER => policy::Checker::VerifiedFork,
         SITE_REVIEW_CHECKER => policy::Checker::SiteReview,
         RUN_UPSTREAM_CHECKER => policy::Checker::RunUpstream,
+        MODULE_CACHE_CHECKER => policy::Checker::ModuleCache,
         _ => policy::Checker::Unknown,
     };
     match policy::migration(prior.map(revision), revision(checker), next.map(revision)) {
@@ -2096,6 +2108,7 @@ fn next_policy_upgrade(prior: Option<&str>, evidence: &Document) -> Verification
         Some(policy::Checker::VerifiedFork) => Ok(VERIFIED_FORK_CHECKER),
         Some(policy::Checker::SiteReview) => Ok(SITE_REVIEW_CHECKER),
         Some(policy::Checker::RunUpstream) => Ok(RUN_UPSTREAM_CHECKER),
+        Some(policy::Checker::ModuleCache) => Ok(MODULE_CACHE_CHECKER),
         _ => Err(OWNER_UNVERIFIED),
     }
 }
@@ -2136,6 +2149,7 @@ fn check_upgrade_registry(
                     SITE_REVIEW_CHECKER
                 }
                 VERIFIED_FORK_CHECKER | SITE_REVIEW_CHECKER => RUN_UPSTREAM_CHECKER,
+                RUN_UPSTREAM_CHECKER => MODULE_CACHE_CHECKER,
                 _ => return Err(INVALID_UPGRADE),
             };
             expected_registry.insert("harness_revision".into(), json!(next));
