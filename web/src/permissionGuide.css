@@ -22,3 +22,8 @@
 .role-matrix th, .role-matrix td { padding: .4rem; border-block-end: 1px solid var(--line); text-align: start; vertical-align: top; overflow-wrap: anywhere; }
 .role-matrix th:first-child { width: 50%; }
 .role-matrix tbody th { font-weight: 500; }
+
+.guide-recipes { padding-block: 1.25rem; border-bottom: 1px solid var(--line); }
+.guide-recipes label { display: grid; gap: .35rem; max-width: 36rem; }
+.guide-recipes select { width: 100%; min-width: 0; padding: .5rem; font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: .3rem; }
+.guide-recipes dd { white-space: pre-line; overflow-wrap: anywhere; }

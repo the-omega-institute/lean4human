@@ -56,12 +56,33 @@ function RoleMatrix({ copy }: { copy: Record<string, string> }) {
   </section>
 }
 
+function ScenarioRecipes({ copy, examples }: { copy: Record<string, string>; examples: readonly string[] }) {
+  const [selected, setSelected] = useState(examples[0])
+  return <section className="guide-recipes" aria-labelledby="recipe-heading">
+    <h2 id="recipe-heading">{copy.recipeHeading}</h2>
+    <label>{copy.recipeChoose}
+      <select value={selected} onChange={event => setSelected(event.currentTarget.value)}>
+        {examples.map(id => <option key={id} value={id}>{copy['recipe.' + id + '.title']}</option>)}
+      </select>
+    </label>
+    <dl className="guide-results">
+      {['identity', 'policy', 'check'].map(step => <div key={step}>
+        <dt>{copy['recipe.' + step]}</dt>
+        <dd>{copy['recipe.' + selected + '.' + step]}</dd>
+      </div>)}
+    </dl>
+  </section>
+}
+
 export function PermissionGuide({ locale }: { locale: Locale }) {
   const copy = messages(locale, 'permissionGuide')
   return <main className="shell permissions permission-guide" aria-labelledby="permission-guide">
     <a className="back-link" href={pageHref(locale, 'admin')}><ArrowLeft size={15} aria-hidden="true" />{messages(locale, 'permissions').title}</a>
-    <header><h1 id="permission-guide" tabIndex={-1}>{copy.title}</h1>
-      <p>{copy.example} · <strong>{copy.exampleAction}</strong></p></header>
+    <header><h1 id="permission-guide" tabIndex={-1}>{copy.title}</h1></header>
+    <ScenarioRecipes copy={copy} examples={[
+      'indexer', 'qa', 'translation', 'scheduled', 'replay', 'deployment', 'orgKey', 'orgMonitor',
+      'memberThread', 'pairedThread', 'browserModeration',
+    ]} />
     <div className="guide-paths">
       <section><h2>{copy.configure}</h2>
         <pre aria-hidden="true">{`Browser session
@@ -128,14 +149,6 @@ Site deploy --> chrono-cd
 Same private draft
   +-- Org Key ---> 200
   \`-- General SA -> 401`}</pre>
-      <dl className="guide-results">{['indexer','qa','translation','scheduled','replay','deployment'].map(task => <div key={task}>
-        <dt>{copy[task + 'Task']}</dt><dd>{copy[task + 'Access']}</dd>
-      </div>)}</dl>
-      <p>{copy.scopeAndDelegation}</p>
-      <dl className="guide-results">
-        <div><dt>{copy.workloadSATask}</dt><dd>{copy.workloadSAScope}</dd></div>
-        <div><dt>{copy.workloadSALifecycleTask}</dt><dd>{copy.workloadSALifecycle}</dd></div>
-      </dl>
     </section>
     <section className="guide-examples"><h2>{copy.compare}</h2>
       <dl className="guide-results">{['your','colleague','org','serviceAccount','rotation','foreign','revoked'].map(kind => <div key={kind}>
