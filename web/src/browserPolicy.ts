@@ -1,0 +1,55 @@
+export function localeSource(explicit: boolean, saved: boolean) {
+  if (explicit) return 'url'
+  return saved ? 'saved' : 'fallback'
+}
+
+export function restoreBookmark(eligible: boolean, known: boolean, canonical: boolean) {
+  return eligible && known && canonical
+}
+
+export function permissionBookmark(admin: boolean, guide: boolean) {
+  return admin && guide
+}
+
+export function serviceSetup(service: boolean, subject: boolean, catalog: boolean) {
+  if (!service || !subject) return 'none'
+  return catalog ? 'catalog' : 'connection'
+}
+
+export function personalOwner(subject: boolean, host: boolean, personal: boolean, matches: boolean) {
+  return subject && host && personal && matches
+}
+
+export function accountView(owner: boolean, current: boolean, browser: boolean) {
+  if (!owner) return 'redacted'
+  return current && browser ? 'personal' : 'denied'
+}
+
+export function permissionView(error: boolean, session: boolean, leaving: boolean, subject: boolean) {
+  if (error) return 'error'
+  if (!session || leaving) return 'waiting'
+  return subject ? 'editor' : 'signin'
+}
+
+export function savePermission(valid: boolean, changed: boolean, saving: boolean) {
+  return valid && changed && !saving
+}
+
+export function claimHeading(claim: boolean, resolved: boolean, open: boolean) {
+  if (!claim || !resolved) return 'hidden'
+  return open ? 'resolution' : 'kind'
+}
+
+export function showClaimEvidence(resolved: boolean, claim: boolean, reference: boolean) {
+  return resolved && claim && reference
+}
+
+export function problemAction(resolved: boolean, disproof: boolean) {
+  if (!resolved) return 'contribute'
+  return disproof ? 'disproofs' : 'proofs'
+}
+
+export function tagAnnotation(background: boolean, dated: boolean, original: boolean, sole: boolean) {
+  if (background && dated) return 'date'
+  return background && original && sole ? 'unknown' : 'plain'
+}
