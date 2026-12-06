@@ -167,7 +167,7 @@ NyxID 签发短期访问令牌，任务携带 Bearer 令牌直接请求应用。
 
 使用本站已有的 NyxID 组织服务连接。连接记录的 `id` 用于选择连接，自定义连接也使用这个 ID。在连接上启用签名 JWT 身份及 `account:read` 委托，并在 NyxID 授权组织管理员的个人 Agent Key 使用该连接。本站核验签名断言的签发方、受众、受信连接 ID 和一次性 ID，并核对签名委托的主体与断言一致且 scope 为 `account:read`。每次请求都会查询调用者当前的个人组织管理员成员资格。
 
-打开「组织权限」，编辑目标动作。在「此动作的候选服务账号」中填入 NyxID 服务账号 ID 并保存。本站核对账号是否启用及是否归该组织所有。「已获此动作授权的服务账号」显示当前授权。浏览器策略 API 使用 `verifiedServiceAccountSubjects` 登记候选。服务账号执行业务动作时使用自己的 OAuth 访问令牌。
+打开「组织权限」，编辑目标动作。在「可授予此动作的服务账号」中填入 NyxID 服务账号 ID 并保存。本站核对账号是否启用及是否归该组织所有。「已获此动作授权的服务账号」显示当前授权。浏览器策略 API 使用 `verifiedServiceAccountSubjects` 登记候选。服务账号执行业务动作时使用自己的 OAuth 访问令牌。
 
 将 `NYXID_API_ORIGIN` 设为 NyxID 代理源地址，将 `CONNECTION_SLUG` 和 `CONNECTION_ID` 设为现有连接的 slug 和 ID，`ACTION_ID` 设为已登记的动作，`ACCOUNT_ID` 设为服务账号 ID。通过密钥存储把管理员的个人 Key 注入 `NYXID_AGENT_KEY`。将 `ALLOWED` 设为 `true` 可授予或恢复权限，设为 `false` 可撤销权限。
 
