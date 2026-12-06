@@ -864,6 +864,10 @@ impl Attempt<'_> {
             .filter(|frozen| !frozen.lean_statement.trim().is_empty())
             .ok_or(FailureCode::TargetFrozenInputUnavailable)?;
         let lean = target::lean_file(frozen);
+        if verified.publication_commit_sha.is_none() {
+            // The initialization push can start the template's Pages deployment.
+            session.ensure_workflow_pages(repository).await?;
+        }
         let workspace = target::initialize(session, repository, verified, frozen, &lean).await?;
         let awaiting = Checkpoint::AwaitingTarget {
             intent: intent.clone(),
