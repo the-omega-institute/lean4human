@@ -1,3 +1,6 @@
+#[path = "book_template.rs"]
+mod book_template;
+
 use super::policy;
 use super::*;
 use crate::provisioning::{
@@ -377,8 +380,8 @@ impl Attempt<'_> {
             let identity = check_upgrade_archive(self, run, pull, &registry, &bytes)?;
             artifacts.check_name(artifact, identity.pull_request, self.attempt, true)?;
             let topic = self.check_topic(access, run, pull, &identity).await?;
-            let next_checker = self.check_policy_change(access, &identity).await?;
-            let citation = doc! {
+            let (next_checker, book_release) = self.check_policy_change(access, &identity).await?;
+            let mut citation = doc! {
                 "verdict": POLICY_UPGRADE,
                 "proofSha": &identity.head,
                 "runId": self.run.to_string(),
@@ -395,6 +398,12 @@ impl Attempt<'_> {
                 },
                 "topicProof": serialize_to_document(&topic).map_err(|_| INVALID_UPGRADE)?,
             };
+            if let Some(revision) = book_release {
+                citation
+                    .get_document_mut("receiptEvidence")
+                    .map_err(|_| INVALID_UPGRADE)?
+                    .insert("bookTemplateRevision", revision);
+            }
             return Ok((citation, bytes));
         }
         let (evidence, verdict) = check_archive(self, run, pull, registry, &bytes)?;
@@ -499,7 +508,7 @@ impl Attempt<'_> {
         &self,
         access: &ProofAccess<'_>,
         identity: &Identity,
-    ) -> Verification<&'static str> {
+    ) -> Verification<(&'static str, Option<String>)> {
         let prefix = format!("repos/{}", self.slug);
         let base = &identity.base;
         let head = &identity.head;
@@ -515,6 +524,42 @@ impl Attempt<'_> {
             raw_file(access, &prefix, TARGET_REGISTRY, base),
             raw_file(access, &prefix, TARGET_REGISTRY, head),
         )?;
+        if original == candidate && identity.harness_revision == ORIGINAL_EVENT_CHECKER {
+            if comparison["base_commit"]["sha"] != *base
+                || comparison["merge_base_commit"]["sha"] != *base
+            {
+                return Err(INVALID_UPGRADE);
+            }
+            let tree_at = |source: &str, revision: &str| {
+                json::<Value>(access.request(
+                    Method::GET,
+                    &format!("repos/{source}/git/trees/{revision}?recursive=1"),
+                ))
+            };
+            let (topic_base, old_manifest, new_manifest) = tokio::try_join!(
+                tree_at(self.slug, base),
+                raw_file(access, &prefix, "template-manifest.json", base),
+                raw_file(access, &prefix, "template-manifest.json", head),
+            )?;
+            let (old_version, new_version) =
+                book_template::manifest_delta(&old_manifest, &new_manifest)?;
+            let (old_config, new_config) = tokio::try_join!(
+                raw_file(access, &prefix, "template.toml", base),
+                raw_file(access, &prefix, "template.toml", head),
+            )?;
+            book_template::version_edit(&old_config, &new_config, &old_version, &new_version)?;
+            let (before, release) = book_template::revisions(access, &topic_base, &tree).await?;
+            let (template_base, template_release) =
+                tokio::try_join!(tree_at(SOURCE, &before), tree_at(SOURCE, &release),)?;
+            book_template::verify(
+                &identity.harness_revision,
+                &topic_base,
+                &tree,
+                &template_base,
+                &template_release,
+            )?;
+            return Ok((ORIGINAL_EVENT_CHECKER, Some(release)));
+        }
         let next = check_upgrade_registry(&original, &candidate, &identity.harness_revision)?;
         let paths: &[_] = if identity.harness_revision == next {
             &[TARGET_REGISTRY]
@@ -532,7 +577,7 @@ impl Attempt<'_> {
         {
             return Err(INVALID_UPGRADE);
         }
-        Ok(next)
+        Ok((next, None))
     }
 
     async fn fetch_pull(
@@ -998,7 +1043,7 @@ impl Registration {
             });
             let evidence = inbox
                 .find_one(proof)
-                .projection(doc! {"verifiedReceipt.citation.verdict": 1, "verifiedReceipt.citation.receiptEvidence.checkerRevision": 1, "verifiedReceipt.citation.receiptEvidence.nextCheckerRevision": 1})
+                .projection(doc! {"verifiedReceipt.citation.verdict": 1, "verifiedReceipt.citation.receiptEvidence.checkerRevision": 1, "verifiedReceipt.citation.receiptEvidence.nextCheckerRevision": 1, "verifiedReceipt.citation.receiptEvidence.bookTemplateRevision": 1})
                 .await
                 .map_err(|_| OWNER_UNVERIFIED)?
                 .ok_or(OWNER_UNVERIFIED)?;
@@ -2013,6 +2058,7 @@ fn check_upgrade_archive(
                 | SITE_REVIEW_CHECKER
                 | RUN_UPSTREAM_CHECKER
                 | MODULE_CACHE_CHECKER
+                | ORIGINAL_EVENT_CHECKER
         )
         || identity.base == attempt.registration.baseline_sha
             && identity.harness_revision != registry.harness_revision
@@ -2034,6 +2080,7 @@ fn check_upgrade_archive(
                 | SITE_REVIEW_CHECKER
                 | RUN_UPSTREAM_CHECKER
                 | MODULE_CACHE_CHECKER
+                | ORIGINAL_EVENT_CHECKER
         )
         || registry.targets.len() != 1
         || !registry
@@ -2093,6 +2140,14 @@ fn next_policy_upgrade(prior: Option<&str>, evidence: &Document) -> Verification
         .get("nextCheckerRevision")
         .map(|value| value.as_str().ok_or(OWNER_UNVERIFIED))
         .transpose()?;
+    if let Some(release) = evidence.get("bookTemplateRevision") {
+        return (release.as_str().is_some_and(sha)
+            && checker == ORIGINAL_EVENT_CHECKER
+            && next == Some(checker)
+            && prior.is_none_or(|pin| pin == checker))
+        .then_some(ORIGINAL_EVENT_CHECKER)
+        .ok_or(OWNER_UNVERIFIED);
+    }
     let revision = |pin: &str| match pin {
         CHECKER => policy::Checker::Original,
         UPDATE_CHECKER => policy::Checker::Updates,

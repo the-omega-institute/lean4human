@@ -2618,3 +2618,109 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
         app.store.db.drop().await.unwrap();
     }
 }
+
+#[test]
+fn book_template_updates_require_the_complete_official_delta_and_preserve_host_files() {
+    use super::book_template::{self, MANAGED};
+
+    let manifest = |files: Value| {
+        serde_json::to_vec(&json!({
+            "schema":"trureturing-books.template-manifest.v1",
+            "template":"trureturing-books-template", "version":"1.38.13",
+            "files":files
+        }))
+        .unwrap()
+    };
+    let original_config = b"[template]\nversion = \"1.38.12\"\n[managed]\npaths = []\n";
+    let new_config = b"[template]\nversion = \"1.38.13\"\n[managed]\npaths = []\n";
+    assert!(book_template::version_edit(original_config, new_config, "1.38.12", "1.38.13").is_ok());
+    assert!(book_template::version_edit(
+        original_config,
+        b"[template]\nversion = \"1.38.13\"\n",
+        "1.38.12",
+        "1.38.13"
+    )
+    .is_err());
+    let old_manifest = manifest(json!({".github/workflows/ci.yml":"old"}));
+    let official = manifest(json!({".github/workflows/ci.yml":"new"}));
+    assert!(book_template::manifest_delta(&old_manifest, &official).is_ok());
+    let mixed = manifest(
+        json!({".github/workflows/ci.yml":"new","lean/targets/proposition/Target.lean":"unexpected"}),
+    );
+    assert!(book_template::manifest_delta(&old_manifest, &mixed).is_err());
+
+    let before = "a".repeat(40);
+    let after = "b".repeat(40);
+    let host = "c".repeat(40);
+    let mut base = json!({"truncated": false, "tree": []});
+    let leaf =
+        |path: &str, oid: &str| json!({"path": path, "type": "blob", "mode": "100644", "sha": oid});
+    for path in MANAGED {
+        base["tree"]
+            .as_array_mut()
+            .unwrap()
+            .push(leaf(path, &before));
+    }
+    let mut release = base.clone();
+    for entry in release["tree"].as_array_mut().unwrap() {
+        entry["sha"] = json!(after);
+    }
+    let mut topic = base.clone();
+    topic["tree"]
+        .as_array_mut()
+        .unwrap()
+        .push(leaf("lean/targets/proposition/Target.lean", &host));
+    let mut candidate = release.clone();
+    candidate["tree"]
+        .as_array_mut()
+        .unwrap()
+        .push(leaf("lean/targets/proposition/Target.lean", &host));
+    let verify = |original: &Value, proposed: &Value| {
+        book_template::verify(ORIGINAL_EVENT_CHECKER, original, proposed, &base, &release)
+    };
+    assert!(verify(&topic, &candidate).is_ok());
+    assert!(verify(&topic, &topic).is_err());
+
+    let mut corrupt = candidate.clone();
+    corrupt["tree"][0]["sha"] = json!(host);
+    assert!(verify(&topic, &corrupt).is_err());
+    corrupt["tree"][0]["sha"] = json!(before);
+    assert!(verify(&topic, &corrupt).is_err());
+
+    let mut host_override = topic.clone();
+    host_override["tree"][0]["sha"] = json!(host);
+    assert!(verify(&host_override, &candidate).is_err());
+
+    corrupt = candidate.clone();
+    corrupt["tree"][MANAGED.len()]["sha"] = json!(after);
+    assert!(verify(&topic, &corrupt).is_err());
+    corrupt = candidate.clone();
+    corrupt["tree"][0]["mode"] = json!("100755");
+    assert!(verify(&topic, &corrupt).is_err());
+    corrupt = candidate.clone();
+    corrupt["tree"]
+        .as_array_mut()
+        .unwrap()
+        .push(leaf("lean/proofs/proposition/Solution.lean", &host));
+    assert!(verify(&topic, &corrupt).is_err());
+    corrupt = candidate.clone();
+    corrupt["tree"].as_array_mut().unwrap().pop();
+    assert!(verify(&topic, &corrupt).is_err());
+    corrupt = candidate.clone();
+    corrupt["truncated"] = json!(true);
+    assert!(verify(&topic, &corrupt).is_err());
+
+    let evidence = doc! {"checkerRevision": ORIGINAL_EVENT_CHECKER, "nextCheckerRevision": ORIGINAL_EVENT_CHECKER, "bookTemplateRevision": &after};
+    assert_eq!(
+        next_policy_upgrade(None, &evidence),
+        Ok(ORIGINAL_EVENT_CHECKER)
+    );
+    assert_eq!(
+        next_policy_upgrade(Some(ORIGINAL_EVENT_CHECKER), &evidence),
+        Ok(ORIGINAL_EVENT_CHECKER)
+    );
+    assert_eq!(
+        next_policy_upgrade(Some(SITE_REVIEW_CHECKER), &evidence),
+        Err(OWNER_UNVERIFIED)
+    );
+}
