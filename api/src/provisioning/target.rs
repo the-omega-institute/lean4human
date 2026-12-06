@@ -28,6 +28,7 @@ pub(crate) const CHECKER: &str = "55048672a6a06975ea8b588e2d4e93f374581cda";
 pub(crate) const UPDATE_CHECKER: &str = "cf81743c82e46e0ab32f752566fa6f727962e770";
 pub(crate) const FORK_CHECKER: &str = "98baef636c8ad193d53302651ab58eed89208210";
 pub(crate) const VERIFIED_FORK_CHECKER: &str = "5387791f1d524bd114e7303a2df70f0a4a85bf9d";
+pub(crate) const SITE_REVIEW_CHECKER: &str = "2902e03cd84c8b2489a5fbbd1887559faf51ba1d";
 pub(crate) const PUBLISH_WORKFLOW: &str = ".github/workflows/paper-publish.yml";
 pub(crate) const PROOF_WORKFLOW: &str = ".github/workflows/paper-proof.yml";
 
@@ -39,7 +40,7 @@ pub(crate) struct PaperPolicy {
 }
 
 // SHA-256 of the proof and publication workflows emitted by paper-init at each pinned checker.
-pub(crate) const PAPER_POLICIES: [PaperPolicy; 4] = [
+pub(crate) const PAPER_POLICIES: [PaperPolicy; 5] = [
     PaperPolicy {
         checker: CHECKER,
         proof_digest: "3958fd9a7af43777e5c6fa695711e1e29dcf97432972f24bbc572bcd4cbc2030",
@@ -64,7 +65,17 @@ pub(crate) const PAPER_POLICIES: [PaperPolicy; 4] = [
         publish_digest: "259ecb5f8fad49db51fb598722a63c4955e24c871110a2bc1a3a182f99f337fa",
         allow_solution_updates: true,
     },
+    PaperPolicy {
+        checker: SITE_REVIEW_CHECKER,
+        proof_digest: "13acd7400efdb7c93772e899a9fcfb1fff3b0c40feb948f335cc2f12a2c32c60",
+        publish_digest: "7443cc3c739649ba146267ae72545498e20d0d7cfd1c0895fbfdd813f1487a69",
+        allow_solution_updates: true,
+    },
 ];
+
+fn supports_site_review(registry: &Value) -> bool {
+    registry["harness_revision"] == SITE_REVIEW_CHECKER
+}
 
 pub(crate) fn paper_policy(checker: &str) -> Option<&'static PaperPolicy> {
     PAPER_POLICIES
@@ -561,6 +572,13 @@ pub(super) async fn validate_review(
     let mut registry =
         workspace_registry(&registry, &repository.full_name, &repository.default_branch)
             .map_err(|_| conflict)?;
+    if !supports_site_review(&registry) {
+        return Err(crate::ApiError(
+            StatusCode::CONFLICT,
+            "source_review_checker_upgrade_required",
+        )
+        .into());
+    }
     validate_registration(&registry, &expected).map_err(|_| conflict)?;
     if canonical != lean.as_bytes() || registry["targets"][TARGET_ID]["state"] != "preparing" {
         return Err(conflict.into());
@@ -588,7 +606,12 @@ pub(super) async fn validate_review(
         &review.audit,
         std::str::from_utf8(&manuscript).map_err(|_| conflict)?,
     )
-    .map_err(|diagnostic| (StatusCode::BAD_REQUEST, axum::Json(json!({"error":"invalid_source_review","diagnostic":diagnostic}))))?;
+    .map_err(|diagnostic| {
+        (
+            StatusCode::BAD_REQUEST,
+            axum::Json(json!({"error":"invalid_source_review","diagnostic":diagnostic})),
+        )
+    })?;
     Ok(())
 }
 
@@ -1210,6 +1233,7 @@ async fn read_owner_admission(
     )?;
     if pr["merged_by"]["type"] == "Bot" {
         let approved = review.ok_or(ADMISSION)?;
+        require(supports_site_review(registry), ADMISSION)?;
         source_review::verify_site_pull(session, repo, &pr, approved).await?;
     } else {
         require(pr["merged_by"]["type"] == "User", ADMISSION)?;
@@ -1616,6 +1640,10 @@ async fn file(
             .query(&[("ref", revision)]),
     )
     .await?;
+    file_bytes(&record, path)
+}
+
+fn file_bytes(record: &Value, path: &str) -> Result<Vec<u8>, Failure> {
     require(
         record["type"] == "file" && record["path"] == path && record["encoding"] == "base64",
         READ,

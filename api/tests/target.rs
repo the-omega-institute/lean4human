@@ -28,7 +28,7 @@ const MANUSCRIPT: &str = "README.md";
 const TEMPLATE_GUIDE: &[u8] = b"# Template guide\n";
 const FILEMAP: &str = ".chrono-harness/FILEMAP.json";
 const AUDIT: &str = "lean/preparation/proposition/audit.json";
-const CHECKER: &str = "55048672a6a06975ea8b588e2d4e93f374581cda";
+const CHECKER: &str = "2902e03cd84c8b2489a5fbbd1887559faf51ba1d";
 const WORKFLOW: &str = ".github/workflows/paper-proof.yml";
 pub(crate) const PUBLISHER: &str = ".github/workflows/paper-publish.yml";
 pub(crate) const STATEMENT: &str = "For every natural number n, n + 0 = n.";
@@ -78,6 +78,7 @@ pub(crate) struct TargetMock {
     review_head: String,
     review_pull: bool,
     pub(crate) review_check_complete: bool,
+    review_check_failed: bool,
     review_files: BTreeMap<String, Vec<u8>>,
     admitted: BTreeMap<String, Vec<u8>>,
 }
@@ -440,7 +441,7 @@ impl TargetMock {
                 assert_eq!(params["branch"], self.review_branch);
                 assert_eq!(params["event"], "pull_request_target");
                 let runs = if self.review_check_complete {
-                    json!([{"id":503,"run_attempt":1,"repository":{"id":id},"head_repository":{"id":id},"path":WORKFLOW,"head_sha":REVIEW_CANDIDATE,"head_branch":self.review_branch,"event":"pull_request_target","status":"completed","conclusion":"success"}])
+                    json!([{"id":503,"run_attempt":1,"repository":{"id":id},"head_repository":{"id":id},"path":WORKFLOW,"head_sha":REVIEW_CANDIDATE,"head_branch":self.review_branch,"event":"pull_request_target","status":"completed","conclusion":if self.review_check_failed {"failure"} else {"success"}}])
                 } else {
                     json!([])
                 };
@@ -526,10 +527,10 @@ impl TargetMock {
                     .cloned(),
                 (FILEMAP, _) => self.current_filemap().map(<[u8]>::to_vec),
                 (WORKFLOW, ADMITTED | BACKFILLED | REVIEW_ADVANCED) => {
-                    Some(include_bytes!("fixtures/mathesis/paper-proof.yml").to_vec())
+                    Some(include_bytes!("fixtures/mathesis/review-paper-proof.yml").to_vec())
                 }
                 (PUBLISHER, ADMITTED) => {
-                    Some(include_bytes!("fixtures/mathesis/paper-publish.yml").to_vec())
+                    Some(include_bytes!("fixtures/mathesis/review-paper-publish.yml").to_vec())
                 }
                 (_, ADMITTED) if file.starts_with("lean/environment/") => Some(
                     file.strip_prefix("lean/environment/")
@@ -662,7 +663,7 @@ impl TargetMock {
 fn registry(repo: &str) -> Value {
     json!({
         "schema":"mathesis.paper-targets.v1","repository":repo,"branch":"main","auto_merge":false,
-        "harness_revision":CHECKER,"targets":{},
+        "harness_revision":CHECKER,"allow_solution_updates":true,"targets":{},
         "environment":{"lean_toolchain":"leanprover/lean4:v4.35.0","mathlib_revision":"56a005855ea17e0b0958f73ec801ae140b0a1679"},
     })
 }
@@ -764,6 +765,14 @@ async fn reviewed_publication_recovers_branch_and_merge_and_verifies_the_candida
         let mut mock = fixture.mock.lock().await;
         assert!(mock.target.admitted.is_empty());
         mock.target.changed_review_actor = false;
+        mock.target.review_check_failed = true;
+    }
+    let status = fixture.service().resume(fixture.id).await.unwrap();
+    assert_eq!(failure(&status), FailureCode::TargetAdmissionConflict);
+    {
+        let mut mock = fixture.mock.lock().await;
+        assert!(mock.target.admitted.is_empty());
+        mock.target.review_check_failed = false;
         mock.target.lose_merge = true;
     }
     let status = fixture.service().resume(fixture.id).await.unwrap();

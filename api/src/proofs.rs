@@ -498,7 +498,10 @@ async fn webhook(State(app): State<App>, headers: HeaderMap, body: Bytes) -> Res
 
     let review_branch = run.head_branch.as_deref().filter(|branch| {
         completed
-            && matches!(run.event.as_deref(), Some("pull_request" | "pull_request_target"))
+            && matches!(
+                run.event.as_deref(),
+                Some("pull_request" | "pull_request_target")
+            )
             && branch.starts_with("feat/source-review-")
     });
     if review_branch.is_some() || run.path.as_deref() == Some(provisioning::PUBLISH_WORKFLOW) {

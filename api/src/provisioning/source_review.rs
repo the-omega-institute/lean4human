@@ -6,6 +6,57 @@ use reqwest::Method;
 const PROPOSAL: &str = "lean/preparation/proposition/proposal.json";
 const AUDIT: &str = "lean/preparation/proposition/audit.json";
 
+// The first proof arrives after admission. Its two supported paths must be
+// registered in the base tree before the contributor creates any Lean files.
+fn review_filemap(original: &[u8]) -> Result<Option<String>, Failure> {
+    let file_rows = register_paths(original, &[PROPOSAL, AUDIT])?;
+    let text = match file_rows.as_deref() {
+        Some(updated) => updated,
+        None => std::str::from_utf8(original).map_err(|_| WORKSPACE)?,
+    };
+    let fields: std::collections::BTreeMap<String, &RawValue> =
+        serde_json::from_str(text).map_err(|_| WORKSPACE)?;
+    let array = fields.get("reserved_files").map(|raw| raw.get());
+    let existing: Vec<Value> =
+        serde_json::from_str(array.unwrap_or("[]")).map_err(|_| WORKSPACE)?;
+    let mut missing = Vec::new();
+    for selector in [
+        json!({"path": format!("lean/proofs/{TARGET_ID}/Solution.lean")}),
+        json!({"directory": format!("lean/proofs/{TARGET_ID}/Modules"), "suffix": ".lean"}),
+    ] {
+        let row = json!({
+            "selector": selector, "owner": "verification", "surface": "product", "cost": "unmeasured",
+            "verification": {"role": "data", "roots": []},
+            "edges": [{"kind": "runtime-input", "to": format!("file:{PROOF_WORKFLOW}")}],
+        });
+        let mut matches = existing
+            .iter()
+            .filter(|entry| entry["selector"] == selector);
+        match matches.next() {
+            None => missing.push(row.to_string()),
+            Some(entry) => require(*entry == row && matches.next().is_none(), WORKSPACE)?,
+        }
+    }
+    if missing.is_empty() {
+        return Ok(file_rows);
+    }
+    let mut updated = text.to_owned();
+    let additions = missing.join(",\n    ");
+    // Insert into the original JSON so other template-owned entries keep their bytes.
+    if let Some(array) = array {
+        let end = array.as_ptr() as usize - text.as_ptr() as usize + array.len() - 1;
+        let comma = if existing.is_empty() { "" } else { "," };
+        updated.insert_str(end, &format!("{comma}\n    {additions}\n  "));
+    } else {
+        let start = text.find('{').ok_or(WORKSPACE)? + 1;
+        updated.insert_str(
+            start,
+            &format!("\n  \"reserved_files\": [\n    {additions}\n  ],"),
+        );
+    }
+    Ok(Some(updated))
+}
+
 fn bytes(value: &Value) -> Result<Vec<u8>, Failure> {
     let mut bytes = serde_json::to_vec_pretty(value).map_err(|_| ADMISSION)?;
     bytes.push(b'\n');
@@ -129,6 +180,7 @@ pub(in crate::provisioning) async fn deliver_source_review(
     workspace: &Workspace,
     review: &SourceReview,
 ) -> Result<(), Failure> {
+    require(supports_site_review(&workspace.registry), ADMISSION)?;
     let row = &workspace.registry["targets"][TARGET_ID];
     if row["state"] == "ready" {
         return Ok(());
@@ -197,7 +249,7 @@ pub(in crate::provisioning) async fn deliver_source_review(
         ];
         if tree.regular_file(FILEMAP)? {
             let original = file(reader, repo, FILEMAP, &head).await?;
-            if let Some(updated) = register_paths(&original, &[PROPOSAL, AUDIT])? {
+            if let Some(updated) = review_filemap(&original)? {
                 changes.push(addition(FILEMAP, updated.as_bytes()));
             }
         }
@@ -220,9 +272,17 @@ pub(in crate::provisioning) async fn deliver_source_review(
     let rows = pulls.as_array().ok_or(ADMISSION)?;
     let number = match rows.as_slice() {
         [] => {
-            let pull = create(request(Method::POST,"pulls").json(&json!({"base":repo.default_branch,"head":branch,
-                "title":"feat(source): admit the reviewed frozen proposition",
-                "body":"The publisher recorded an independent source review for this frozen Lean proposition. The review artifacts identify the manuscript, reviewer and exact target digest."}))).await?;
+            let body = format!(
+                "Lean4Human received an independent review of the frozen proposition at commit `{}`.\n\nThe proposal and audit bind the source to target digest `{}`. This PR registers those records for Mathesis maintenance validation.",
+                review.source_revision, review.target_digest
+            );
+            let pull = create(request(Method::POST, "pulls").json(&json!({
+                "base": repo.default_branch,
+                "head": branch,
+                "title": "feat(source): admit the reviewed frozen proposition",
+                "body": body,
+            })))
+            .await?;
             positive(&pull["number"])?
         }
         [pull] => positive(&pull["number"])?,
@@ -260,19 +320,36 @@ pub(in crate::provisioning) async fn deliver_source_review(
             }),
         ADMISSION,
     )?;
-    if files.iter().any(|f| f["filename"] == FILEMAP) {
-        let (old, candidate) = tokio::try_join!(
-            file(reader, repo, FILEMAP, base),
-            file(reader, repo, FILEMAP, head)
-        )?;
-        let expected = register_paths(&old, &[PROPOSAL, AUDIT])?.ok_or(ADMISSION)?;
-        require(candidate == expected.as_bytes(), ADMISSION)?;
+    let changed = |path: &str| files.iter().any(|f| f["filename"] == path);
+    require(changed(PROPOSAL) && changed(AUDIT), ADMISSION)?;
+    let original_map = optional(
+        reader
+            .target_read(repo, &format!("contents/{FILEMAP}"))
+            .query(&[("ref", base)]),
+    )
+    .await?;
+    if let Some(record) = original_map {
+        let original = file_bytes(&record, FILEMAP)?;
+        let expected = review_filemap(&original)?;
+        require(changed(FILEMAP) == expected.is_some(), ADMISSION)?;
+        if let Some(updated) = expected {
+            require(
+                file(reader, repo, FILEMAP, head).await? == updated.as_bytes(),
+                ADMISSION,
+            )?;
+        }
+    } else {
+        require(!changed(FILEMAP), ADMISSION)?;
     }
     let mut ready = workspace.registry.clone();
     let target = &mut ready["targets"][TARGET_ID];
     target["state"] = json!("ready");
     target["review"] = proposal["review_scope"].clone();
-    target["review"]["evidence"] = json!({"owner_pull_request":number,"proposal_sha256":sha256(&proposal_bytes),"audit_sha256":sha256(&audit_bytes)});
+    target["review"]["evidence"] = json!({
+        "owner_pull_request": number,
+        "proposal_sha256": sha256(&proposal_bytes),
+        "audit_sha256": sha256(&audit_bytes),
+    });
     let current: Value = serde_json::from_slice(&manifest).map_err(|_| ADMISSION)?;
     if current == workspace.registry {
         session
@@ -286,7 +363,7 @@ pub(in crate::provisioning) async fn deliver_source_review(
             .await?;
         return Ok(());
     }
-    require(current == ready, ADMISSION)?;
+    require(current == ready && changed(REGISTRY), ADMISSION)?;
     let checker = workspace.registry["harness_revision"]
         .as_str()
         .and_then(paper_policy)
@@ -304,12 +381,53 @@ pub(in crate::provisioning) async fn deliver_source_review(
         .send()
         .await
         .map_err(|_| FailureCode::TargetInitializationUnconfirmed)?;
-    if response.status() == StatusCode::METHOD_NOT_ALLOWED {
-        return Ok(());
-    }
     let merged: Value = decode(response, StatusCode::OK, ADMISSION).await?;
     require(
         merged["merged"] == true && merged["sha"].as_str().is_some_and(valid_sha),
         ADMISSION,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn admission_registers_proof_paths_once_and_preserves_existing_rows() {
+        let map = br#"{"schema_version":2,"status":"active","files":[],"custom":1.00}"#;
+        let first = review_filemap(map).unwrap().unwrap();
+        assert!(first.contains(r#""custom":1.00"#));
+        let mut parsed: Value = serde_json::from_str(&first).unwrap();
+        let rows = parsed["reserved_files"].as_array_mut().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(
+            rows[0]["selector"],
+            json!({"path":"lean/proofs/proposition/Solution.lean"})
+        );
+        assert_eq!(
+            rows[1]["selector"],
+            json!({"directory":"lean/proofs/proposition/Modules","suffix":".lean"})
+        );
+        for row in rows.iter() {
+            assert_eq!(row["verification"], json!({"role":"data","roots":[]}));
+            assert_eq!(
+                row["edges"][0]["to"],
+                "file:.github/workflows/paper-proof.yml"
+            );
+        }
+        assert!(review_filemap(first.as_bytes()).unwrap().is_none());
+
+        let solution = rows.remove(0);
+        let other = json!({"selector":{"path":"other-file"},"owner":"other"});
+        rows.push(other.clone());
+        let restored = review_filemap(&serde_json::to_vec(&parsed).unwrap())
+            .unwrap()
+            .unwrap();
+        let restored: Value = serde_json::from_str(&restored).unwrap();
+        assert_eq!(restored["reserved_files"][1], other);
+        assert_eq!(restored["reserved_files"][2], solution);
+
+        parsed["reserved_files"][0]["owner"] = json!("different-owner");
+        assert!(review_filemap(&serde_json::to_vec(&parsed).unwrap()).is_err());
+    }
 }

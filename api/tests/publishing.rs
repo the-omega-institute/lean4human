@@ -1523,7 +1523,10 @@ async fn admin_publication(interrupt_creation: bool, site_review: bool) {
         let context = expect(&restarted, M::GET, &endpoint, &h, Value::Null, 200).await;
         assert_eq!(context["state"], "awaiting_review");
         assert_eq!(context["sourceRevision"], BOUND);
-        assert_eq!(context["targetDigest"], mathesis_verifier::digest(lean_file));
+        assert_eq!(
+            context["targetDigest"],
+            mathesis_verifier::digest(lean_file)
+        );
         assert!(context["reviewerOperation"]
             .as_str()
             .unwrap()
@@ -1565,6 +1568,69 @@ async fn admin_publication(interrupt_creation: bool, site_review: bool) {
         submission["audit"]["source_completeness_argument"] =
             json!(format!("Another audit: {argument} {argument}"));
         expect(&restarted, M::POST, &endpoint, &h, submission, 409).await;
+        let stored = restarted
+            .store
+            .problems()
+            .await
+            .unwrap()
+            .find_one(doc! {"_id":ObjectId::parse_str(draft["id"].as_str().unwrap()).unwrap()})
+            .await
+            .unwrap()
+            .unwrap();
+        let audit: Value = mongodb::bson::deserialize_from_document(
+            stored
+                .get_document("sourceReview")
+                .unwrap()
+                .get_document("audit")
+                .unwrap()
+                .clone(),
+        )
+        .unwrap();
+        let branch = format!(
+            "feat/source-review-{}",
+            mathesis_verifier::digest(
+                &mathesis_proof_harness::preparation::packed(&audit).unwrap()
+            )
+        );
+        let mut completed = event.clone();
+        completed["workflow_run"]["event"] = json!("pull_request_target");
+        completed["workflow_run"]["path"] = json!(".github/workflows/paper-proof.yml");
+        completed["workflow_run"]["head_branch"] = json!(branch);
+        github_state.lock().await.target.review_check_complete = true;
+        assert_eq!(deliver(&restarted, &completed, secret).await, 202);
+        restarted
+            .problem_provisioner
+            .verify_pending_publishers()
+            .await
+            .unwrap();
+        github_state.lock().await.target.publish_elaboration();
+        assert_eq!(deliver(&restarted, &event, secret).await, 202);
+        restarted
+            .problem_provisioner
+            .verify_pending_publishers()
+            .await
+            .unwrap();
+        let ready = expect(&restarted, M::GET, &path, &h, Value::Null, 200).await;
+        assert_eq!(ready["stage"], "ready", "{ready}");
+        let final_state = restarted
+            .store
+            .problems()
+            .await
+            .unwrap()
+            .find_one(doc! {"_id":stored.get_object_id("_id").unwrap()})
+            .await
+            .unwrap()
+            .unwrap();
+        let final_target = final_state.get_document("target").unwrap();
+        assert_eq!(final_target.get_i64("admissionPullRequest").unwrap(), 3);
+        assert_eq!(
+            final_target.get_str("digest").unwrap(),
+            context["targetDigest"].as_str().unwrap()
+        );
+        assert_eq!(
+            ready["content"]["leanStatement"],
+            draft["content"]["leanStatement"]
+        );
         restarted.store.db.drop().await.unwrap();
         return;
     }
