@@ -202,15 +202,17 @@ impl Hook {
     }
 
     fn managed(&self, url: &Url) -> bool {
-        self.id != 0
-            && self.name == "web"
-            && self.active
-            && (self.events == ["workflow_run"]
-                || (self.events.len() == HOOK_EVENTS.len()
-                    && HOOK_EVENTS
-                        .iter()
-                        .all(|event| self.events.iter().any(|value| value == event))))
-            && self.config.matches(url)
+        crate::publication_policy::managed_hook(
+            self.id,
+            self.name == "web",
+            self.active,
+            self.config.matches(url),
+            self.events == ["workflow_run"],
+            self.events.len() == HOOK_EVENTS.len()
+                && HOOK_EVENTS
+                    .iter()
+                    .all(|event| self.events.iter().any(|value| value == event)),
+        )
     }
 }
 
@@ -937,20 +939,21 @@ impl GitHub {
             FailureCode::InstallationUnavailable,
         )
         .await?;
-        if installation.account.owner.login != ORGANIZATION
-            || installation.account.owner.id == 0
-            || installation.account.kind != "Organization"
-            || installation.id.to_string() != self.installation_id
-            || installation.app_id.to_string() != self.app_id
-            || installation.repository_selection != "all"
-            || installation.suspended_at.is_some()
-            || installation.permissions.metadata.as_deref() != Some("read")
-            || installation.permissions.repository_creation.as_deref() != Some("write")
-            || !matches!(
+        if !crate::publication_policy::can_generate(crate::publication_policy::Installation {
+            owner: installation.account.owner.login == ORGANIZATION,
+            owner_id: installation.account.owner.id,
+            organization: installation.account.kind == "Organization",
+            app: installation.app_id.to_string() == self.app_id,
+            installation: installation.id.to_string() == self.installation_id,
+            all_repositories: installation.repository_selection == "all",
+            active: installation.suspended_at.is_none(),
+            metadata: installation.permissions.metadata.as_deref() == Some("read"),
+            creation: installation.permissions.repository_creation.as_deref() == Some("write"),
+            contents: matches!(
                 installation.permissions.contents.as_deref(),
                 Some("read" | "write")
-            )
-        {
+            ),
+        }) {
             return Err(FailureCode::InstallationScope.into());
         }
         if installation.permissions.repository_hooks.as_deref() != Some("write") {
@@ -1154,15 +1157,22 @@ impl Session<'_> {
             .send()
             .await
             .map_err(|cause| Failure::from(error).with_transport_error(cause))?;
-        let (method, expected) = if site.status() == StatusCode::NOT_FOUND {
-            (Method::POST, StatusCode::CREATED)
+        let missing = site.status() == StatusCode::NOT_FOUND;
+        let config = if missing {
+            Value::Null
         } else {
-            let config: Value = decode(site, StatusCode::OK, error).await?;
-            match config["build_type"].as_str() {
-                Some("workflow") => return Ok(()),
-                Some("legacy") => (Method::PUT, StatusCode::NO_CONTENT),
-                _ => return Err(error.into()),
-            }
+            decode(site, StatusCode::OK, error).await?
+        };
+        use crate::publication_policy::{pages, Pages};
+        let (method, expected) = match pages(
+            missing,
+            config["build_type"] == "workflow",
+            config["build_type"] == "legacy",
+        ) {
+            Pages::Create => (Method::POST, StatusCode::CREATED),
+            Pages::Reuse => return Ok(()),
+            Pages::Update => (Method::PUT, StatusCode::NO_CONTENT),
+            Pages::Reject => return Err(error.into()),
         };
         let response = request(method)
             .json(&json!({"build_type": "workflow"}))
@@ -1248,9 +1258,10 @@ impl Session<'_> {
             .send()
             .await
             .map_err(|_| FailureCode::CreationUnconfirmed)?;
-        let error = match response.status().as_u16() {
-            400 | 401 | 403 | 404 | 429 => FailureCode::CreationRejected,
-            _ => FailureCode::CreationUnconfirmed,
+        let error = if crate::publication_policy::generation_rejected(response.status().as_u16()) {
+            FailureCode::CreationRejected
+        } else {
+            FailureCode::CreationUnconfirmed
         };
         decode(response, StatusCode::CREATED, error).await
     }

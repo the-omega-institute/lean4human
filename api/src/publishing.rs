@@ -753,10 +753,11 @@ impl Content {
     }
 
     fn frozen(self) -> Result<Frozen> {
-        if self.title.is_empty()
-            || self.statement.trim().is_empty()
-            || self.lean_statement.trim().is_empty()
-        {
+        if !crate::publication_policy::freezable(
+            !self.title.is_empty(),
+            !self.statement.trim().is_empty(),
+            !self.lean_statement.trim().is_empty(),
+        ) {
             return Err(invalid("incomplete_problem"));
         }
         Ok(Frozen {
@@ -1008,7 +1009,7 @@ fn parse_id(id: &str) -> Result<ObjectId> {
 }
 
 fn revision_filter(id: ObjectId, revision: i64) -> Result<Document> {
-    if !(0..9_007_199_254_740_991).contains(&revision) {
+    if !crate::publication_policy::writable_revision(revision) {
         return Err(invalid("invalid_problem_revision"));
     }
     let mut filter = doc! {"_id": id, "revision": revision};
@@ -1192,8 +1193,15 @@ async fn edit_metadata(
     edit(&a, filter, fields, id).await
 }
 
-fn published(row: &Document, revision: i64) -> bool {
-    row.get_i64("publishedRevision").ok() == Some(revision) && problem_id(row).is_some()
+fn publication_action(row: &Document, revision: i64) -> crate::publication_policy::Publish {
+    crate::publication_policy::publish(
+        revision,
+        row.get_i64("revision").unwrap_or(0),
+        row.get_i64("publishedRevision").ok(),
+        row.get_str("stage").ok() == Some("draft"),
+        row.contains_key("problemId"),
+        problem_id(row).is_some(),
+    )
 }
 
 fn draft_filter(id: ObjectId, revision: i64) -> Result<Document> {
@@ -1273,14 +1281,11 @@ async fn publish(
     let revision = input(body)?.revision;
     let filter = draft_filter(id, revision)?;
     let row = load(&a, id).await?;
-    if published(&row, revision) {
-        return Ok(view(row)?.into_response());
-    }
-    if row.get_str("stage").ok() != Some("draft")
-        || row.contains_key("problemId")
-        || row.get_i64("revision").unwrap_or(0) != revision
-    {
-        return Err(REVISION_CONFLICT.into());
+    use crate::publication_policy::Publish;
+    match publication_action(&row, revision) {
+        Publish::AlreadyFrozen => return Ok(view(row)?.into_response()),
+        Publish::Conflict => return Err(REVISION_CONFLICT.into()),
+        Publish::Freeze => {}
     }
     let (slug, publication) = publication(content(&row)?, revision, &publisher.subject)?;
     let updated = a
@@ -1291,7 +1296,7 @@ async fn publish(
         return Ok(provision(&a, id, row).await?);
     }
     let row = load(&a, id).await?;
-    if published(&row, revision) {
+    if matches!(publication_action(&row, revision), Publish::AlreadyFrozen) {
         Ok(view(row)?.into_response())
     } else {
         Err(REVISION_CONFLICT.into())
@@ -1302,17 +1307,23 @@ async fn recover(State(a): State<App>, h: HeaderMap, Path(id): Path<String>) -> 
     auth::organization_publisher(&a, &h, Method::POST, &permissions::PUBLISH_PROBLEMS).await?;
     let id = parse_id(&id)?;
     let row = load(&a, id).await?;
-    if problem_id(&row).is_none() {
-        return Err(NOT_PUBLISHED);
-    }
-    match row.get_str("stage").map_err(|_| BAD_DATA)? {
-        "ready" => Ok(view(row)?.into_response()),
-        "queued" | "provisioning" | "failed"
-            if row.get_i64("publishedRevision").is_ok() && row.get_document("frozen").is_ok() =>
-        {
-            provision(&a, id, row).await
-        }
-        _ => Err(NOT_PUBLISHED),
+    let assigned = problem_id(&row).is_some();
+    let stage = match row.get_str("stage") {
+        Ok(stage) => stage,
+        Err(_) if assigned => return Err(BAD_DATA),
+        Err(_) => return Err(NOT_PUBLISHED),
+    };
+    use crate::publication_policy::{recovery, Recovery};
+    match recovery(
+        assigned,
+        stage == "ready",
+        matches!(stage, "queued" | "provisioning" | "failed"),
+        row.get_i64("publishedRevision").is_ok(),
+        row.get_document("frozen").is_ok(),
+    ) {
+        Recovery::Read => Ok(view(row)?.into_response()),
+        Recovery::Resume => provision(&a, id, row).await,
+        Recovery::Reject => Err(NOT_PUBLISHED),
     }
 }
 

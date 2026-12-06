@@ -162,14 +162,20 @@ impl Store {
             match problems.insert_one(&row).await {
                 Ok(_) => return Ok(row),
                 Err(error) if duplicate_key(&error) => {
-                    if let Some(existing) = problems
+                    let existing = problems
                         .find_one(doc! {PUBLICATION_REQUEST: request})
-                        .await?
-                    {
-                        if existing.get_str("publicationDigest").ok() == Some(digest) {
-                            return Ok(existing);
+                        .await?;
+                    let same_digest = existing
+                        .as_ref()
+                        .and_then(|row| row.get_str("publicationDigest").ok())
+                        == Some(digest);
+                    use crate::publication_policy::{id_collision, Collision};
+                    match id_collision(existing, same_digest) {
+                        Collision::Replay(original) => return Ok(original),
+                        Collision::DifferentContent => {
+                            return Err(ApiError(StatusCode::CONFLICT, "idempotency_conflict"))
                         }
-                        return Err(ApiError(StatusCode::CONFLICT, "idempotency_conflict"));
+                        Collision::LongerPrefix => {}
                     }
                     // The request is new. Reserve a longer public ID prefix on collision.
                 }
