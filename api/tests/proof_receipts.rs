@@ -2626,11 +2626,21 @@ fn book_template_updates_require_the_complete_official_delta_and_preserve_host_f
     let manifest = |files: Value| {
         serde_json::to_vec(&json!({
             "schema":"trureturing-books.template-manifest.v1",
-            "template":"trureturing-books-template",
+            "template":"trureturing-books-template", "version":"1.38.13",
             "files":files
         }))
         .unwrap()
     };
+    let original_config = b"[template]\nversion = \"1.38.12\"\n[managed]\npaths = []\n";
+    let new_config = b"[template]\nversion = \"1.38.13\"\n[managed]\npaths = []\n";
+    assert!(book_template::version_edit(original_config, new_config, "1.38.12", "1.38.13").is_ok());
+    assert!(book_template::version_edit(
+        original_config,
+        b"[template]\nversion = \"1.38.13\"\n",
+        "1.38.12",
+        "1.38.13"
+    )
+    .is_err());
     let old_manifest = manifest(json!({".github/workflows/ci.yml":"old"}));
     let official = manifest(json!({".github/workflows/ci.yml":"new"}));
     assert!(book_template::manifest_delta(&old_manifest, &official).is_ok());

@@ -541,7 +541,13 @@ impl Attempt<'_> {
                 raw_file(access, &prefix, "template-manifest.json", base),
                 raw_file(access, &prefix, "template-manifest.json", head),
             )?;
-            book_template::manifest_delta(&old_manifest, &new_manifest)?;
+            let (old_version, new_version) =
+                book_template::manifest_delta(&old_manifest, &new_manifest)?;
+            let (old_config, new_config) = tokio::try_join!(
+                raw_file(access, &prefix, "template.toml", base),
+                raw_file(access, &prefix, "template.toml", head),
+            )?;
+            book_template::version_edit(&old_config, &new_config, &old_version, &new_version)?;
             let (before, release) = book_template::revisions(access, &topic_base, &tree).await?;
             let (template_base, template_release) =
                 tokio::try_join!(tree_at(SOURCE, &before), tree_at(SOURCE, &release),)?;

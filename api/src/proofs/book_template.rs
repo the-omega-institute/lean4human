@@ -9,6 +9,7 @@ const MANIFEST: &str = "template-manifest.json";
 pub(super) const MANAGED: &[&str] = &[
     MANIFEST,
     "template.toml",
+    "docs/CHANGELOG.md",
     ".github/workflows/ci.yml",
     "tools/ci/plan.py",
     "tools/tests/test_ci_transport.py",
@@ -76,7 +77,7 @@ pub(super) async fn revisions(
     }
 }
 
-pub(super) fn manifest_delta(original: &[u8], candidate: &[u8]) -> Verification<()> {
+pub(super) fn manifest_delta(original: &[u8], candidate: &[u8]) -> Verification<(String, String)> {
     let fields = |bytes: &[u8]| -> Verification<Value> {
         let document: Value = serde_json::from_slice(bytes).map_err(|_| INVALID)?;
         if document["schema"] != "trureturing-books.template-manifest.v1"
@@ -98,7 +99,59 @@ pub(super) fn manifest_delta(original: &[u8], candidate: &[u8]) -> Verification<
     {
         return Err(INVALID);
     }
-    Ok(())
+    let version = |v: &Value| {
+        v["version"]
+            .as_str()
+            .filter(|version| !version.is_empty())
+            .map(str::to_owned)
+            .ok_or(INVALID)
+    };
+    Ok((version(&before)?, version(&after)?))
+}
+
+pub(super) fn version_edit(
+    original: &[u8],
+    candidate: &[u8],
+    before: &str,
+    after: &str,
+) -> Verification<()> {
+    if before == after {
+        return if original == candidate {
+            Ok(())
+        } else {
+            Err(INVALID)
+        };
+    }
+    // The managed release file has a single version assignment in [template].
+    // Keep every other setting, managed path and comment byte-for-byte.
+    let text = std::str::from_utf8(original).map_err(|_| INVALID)?;
+    let (prefix, template) = text.split_once("[template]\n").ok_or(INVALID)?;
+    let old = format!("version = \"{before}\"");
+    let new = format!("version = \"{after}\"");
+    let mut changed = false;
+    let mut section = true;
+    let mut expected = format!("{prefix}[template]\n");
+    for line in template.split_inclusive('\n') {
+        let content = line.trim_end_matches('\n');
+        if content.starts_with('[') {
+            section = false;
+        }
+        if section && content == old {
+            if changed {
+                return Err(INVALID);
+            }
+            changed = true;
+            expected.push_str(&new);
+            expected.push_str(&line[content.len()..]);
+        } else {
+            expected.push_str(line);
+        }
+    }
+    if changed && expected.as_bytes() == candidate {
+        Ok(())
+    } else {
+        Err(INVALID)
+    }
 }
 
 #[derive(PartialEq, Eq)]
