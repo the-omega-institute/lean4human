@@ -140,6 +140,37 @@ function RuleEditor({ action, policy, copy, locale, saving, save, cancel }: {
           setSelected(previous => checked ? [...previous, role] : previous.filter(item => item !== role))
         }} />{label(copy, 'role', role)}</label>)}</div>}
     </fieldset>
+    {action.serviceAccountSubjects !== undefined && <fieldset className="service-account-condition" disabled={saving}>
+      <legend>{copy.serviceAccounts}</legend>
+      <p>{copy.serviceAccountScope}</p>
+      <div className="condition-values">
+        {serviceAccounts.length > 0 && <ul>{serviceAccounts.map(id => <li key={id}>
+          <code><bdi>{id}</bdi></code>
+          <button type="button" className="secondary-button" aria-label={copy.removeValue.replace('{value}', id)}
+            onClick={() => {
+              setServiceAccounts(previous => previous.filter(subject => subject !== id))
+              serviceAccountInput.current?.focus()
+            }}>{copy.remove}</button>
+        </li>)}</ul>}
+        <label>{copy.serviceAccountId}
+          <input ref={serviceAccountInput} type="text" value={serviceAccountDraft} spellCheck={false} autoCapitalize="none"
+            autoComplete="off" dir="ltr" aria-describedby="service-account-help"
+            aria-invalid={!!serviceAccountDraft && !canAddServiceAccount}
+            onChange={event => setServiceAccountDraft(event.currentTarget.value)}
+            onKeyDown={event => {
+              if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+                event.preventDefault()
+                addServiceAccount()
+              }
+            }} />
+        </label>
+        <small id="service-account-help">{copy.serviceAccountHelp}</small>
+        {serviceAccountDraft && <small role="status">{duplicateServiceAccount ? copy.duplicateValue :
+          canAddServiceAccount ? copy.pendingValue : copy.invalidServiceAccount}</small>}
+        <button type="button" className="secondary-button" disabled={!canAddServiceAccount}
+          onClick={addServiceAccount}>{copy.addServiceAccount}</button>
+      </div>
+    </fieldset>}
     {action.supportsProxyCondition && <fieldset className="proxy-condition" disabled={saving}>
       <legend>{copy.proxyCondition}</legend>
       <p>{copy.proxyHelp}</p>
@@ -237,47 +268,18 @@ function RuleEditor({ action, policy, copy, locale, saving, save, cancel }: {
         </div> : !options && <p role="status">{copy.loadingOptions}</p>}
       </>}
     </fieldset>}
-    {action.serviceAccountSubjects !== undefined && <fieldset className="service-account-condition" disabled={saving}>
-      <legend>{copy.serviceAccounts}</legend>
-      <p>{copy.serviceAccountScope}</p>
-      <div className="condition-values">
-        {serviceAccounts.length > 0 && <ul>{serviceAccounts.map(id => <li key={id}>
-          <code><bdi>{id}</bdi></code>
-          <button type="button" className="secondary-button" aria-label={copy.removeValue.replace('{value}', id)}
-            onClick={() => {
-              setServiceAccounts(previous => previous.filter(subject => subject !== id))
-              serviceAccountInput.current?.focus()
-            }}>{copy.remove}</button>
-        </li>)}</ul>}
-        <label>{copy.serviceAccountId}
-          <input ref={serviceAccountInput} type="text" value={serviceAccountDraft} spellCheck={false} autoCapitalize="none"
-            autoComplete="off" dir="ltr" aria-describedby="service-account-help"
-            aria-invalid={!!serviceAccountDraft && !canAddServiceAccount}
-            onChange={event => setServiceAccountDraft(event.currentTarget.value)}
-            onKeyDown={event => {
-              if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
-                event.preventDefault()
-                addServiceAccount()
-              }
-            }} />
-        </label>
-        <small id="service-account-help">{copy.serviceAccountHelp}</small>
-        {serviceAccountDraft && <small role="status">{duplicateServiceAccount ? copy.duplicateValue :
-          canAddServiceAccount ? copy.pendingValue : copy.invalidServiceAccount}</small>}
-        <button type="button" className="secondary-button" disabled={!canAddServiceAccount}
-          onClick={addServiceAccount}>{copy.addServiceAccount}</button>
-      </div>
-    </fieldset>}
     <dl className="permission-preview" aria-live="polite">
       <dt>{copy.webPreview}</dt><dd>{effectiveRoles.length
         ? copy.rolePreview.replace('{roles}', roleNames(copy, effectiveRoles, locale)) : copy.denyAll}</dd>
-      <dt>{copy.agentPreview}</dt><dd>{copy['agentPreview.' + action.id] ?? (effectiveRoles.length === 0 ? copy.denyAll : pendingValue ? copy.pendingValue : !validConditions ? copy.incompleteBranch : <>
-          {copy.agentRolePreview.replace('{roles}', roleNames(copy, effectiveRoles, locale))}
-          {branches.length > 0 && <><p>{copy.matchBranches}</p><BranchSummary branches={branches.map(branch => branch.fields)} copy={copy} locale={locale} /></>}
-        </>)}</dd>
+      <dt>{copy.agentPreview}</dt><dd>{copy['agentPreview.' + action.id] ?? (effectiveRoles.length
+        ? copy.agentRolePreview.replace('{roles}', roleNames(copy, effectiveRoles, locale)) : copy.denyAll)}</dd>
       {action.serviceAccountSubjects !== undefined && <>
         <dt>{copy.serviceAccountPreview}</dt>
         <dd><ServiceAccountSummary subjects={serviceAccounts} copy={copy} /></dd>
+      </>}
+      {action.supportsProxyCondition && <>
+        <dt>{copy.proxyCondition}</dt><dd>{pendingValue ? copy.pendingValue : !validConditions ? copy.incompleteBranch :
+          <BranchSummary branches={branches.map(branch => branch.fields)} copy={copy} locale={locale} />}</dd>
       </>}
     </dl>
     <div className="permission-controls">
@@ -348,13 +350,13 @@ function PolicyEditor({ subject, locale, refreshAccount }: { subject: string; lo
             onClick={() => { setEditing(action.id); setSaved('') }}>{copy.edit}</button>}</div>
         <dl className="permission-mapping">
           <dt>{copy.allowed}</dt><dd>{roleNames(copy, action.roles, locale)}</dd>
-          {action.supportsProxyCondition && <>
-            <dt>{copy.proxyCondition}</dt><dd><BranchSummary branches={conditionBranches(action.proxyCondition)}
-              copy={copy} locale={locale} /></dd>
-          </>}
           {action.serviceAccountSubjects !== undefined && <>
             <dt>{copy.serviceAccountPreview}</dt>
             <dd><ServiceAccountSummary subjects={action.serviceAccountSubjects} copy={copy} /></dd>
+          </>}
+          {action.supportsProxyCondition && <>
+            <dt>{copy.proxyCondition}</dt><dd><BranchSummary branches={conditionBranches(action.proxyCondition)}
+              copy={copy} locale={locale} /></dd>
           </>}
           <dt>{copy.source}</dt><dd>{action.overridden ? copy.database : copy.code}</dd>
           {action.overridden && <><dt>{copy.code}</dt><dd>{roleNames(copy, action.defaultRoles, locale)}</dd></>}

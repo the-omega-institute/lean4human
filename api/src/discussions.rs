@@ -162,7 +162,14 @@ async fn can_moderate_comments(a: &App, thread: &Document, p: &Access) -> Result
     {
         return match p.org_role.as_deref() {
             Some(role) => {
-                permissions::allowed(a, owner, role, &permissions::MODERATE_COMMENTS, None).await
+                permissions::allowed(
+                    a,
+                    owner,
+                    permissions::Principal::OrganizationRole(role),
+                    &permissions::MODERATE_COMMENTS,
+                    None,
+                )
+                .await
             }
             None => Ok(false),
         };
@@ -259,9 +266,9 @@ async fn create(State(a): State<App>, h: HeaderMap, body: Bytes) -> Result<Respo
             && !permissions::allowed(
                 &a,
                 owner_id,
-                &role,
+                permissions::Principal::OrganizationRole(&role),
                 &permissions::CREATE_THREAD,
-                who.proxy_claims.as_ref(),
+                who.permission_claims.as_ref(),
             )
             .await?
         {

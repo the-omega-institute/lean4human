@@ -1209,7 +1209,7 @@ async fn publish(
     Path(id): Path<String>,
     body: Body<Publish>,
 ) -> Result<Response> {
-    let publisher = auth::publish_problem(&a, &h).await?;
+    let publisher = auth::publisher(&a, &h, Method::POST, &permissions::PUBLISH_PROBLEMS).await?;
     let id = parse_id(&id)?;
     let revision = input(body)?.revision;
     let filter = draft_filter(id, revision)?;
@@ -1258,7 +1258,7 @@ async fn publish(
 }
 
 async fn recover(State(a): State<App>, h: HeaderMap, Path(id): Path<String>) -> Result<Response> {
-    auth::publisher(&a, &h, Method::POST, &permissions::PUBLISH_PROBLEMS).await?;
+    auth::organization_publisher(&a, &h, Method::POST, &permissions::PUBLISH_PROBLEMS).await?;
     let id = parse_id(&id)?;
     let row = load(&a, id).await?;
     if problem_id(&row).is_none() {

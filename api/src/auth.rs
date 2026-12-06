@@ -27,7 +27,6 @@ const ORG_LOGIN: ApiError = ApiError(StatusCode::UNAUTHORIZED, "organization_sig
 const ORG_DOWN: ApiError = ApiError(StatusCode::SERVICE_UNAVAILABLE, "organization_unavailable");
 const IDENTITY_HEADER: &str = "x-nyxid-identity-token";
 const DELEGATION_HEADER: &str = "x-nyxid-delegation-token";
-const PROBLEM_PUBLISH_SCOPE: &str = "lean4human:problem.publish";
 pub struct Browser {
     pub discovery: Url,
     origin: String,
@@ -560,7 +559,7 @@ pub struct Actor {
     pub user: User,
     pub kind: &'static str,
     #[serde(skip)]
-    pub(crate) proxy_claims: Option<Value>,
+    pub(crate) permission_claims: Option<Value>,
     #[serde(skip)]
     token: Option<ProxyCredential>,
     #[serde(skip)]
@@ -580,7 +579,7 @@ fn browser_actor(a: &App, h: &HeaderMap, write: bool) -> Result<Option<Actor>> {
     Ok(Some(Actor {
         user: session.user,
         kind: "browser",
-        proxy_claims: None,
+        permission_claims: None,
         token: None,
         grant: session.grant,
     }))
@@ -592,37 +591,68 @@ pub async fn publisher(
     method: Method,
     action: &permissions::Action,
 ) -> Result<User> {
+    authorize_publisher(a, h, method, action, true).await
+}
+
+pub async fn organization_publisher(
+    a: &App,
+    h: &HeaderMap,
+    method: Method,
+    action: &permissions::Action,
+) -> Result<User> {
+    authorize_publisher(a, h, method, action, false).await
+}
+
+async fn authorize_publisher(
+    a: &App,
+    h: &HeaderMap,
+    method: Method,
+    action: &permissions::Action,
+    accept_service_accounts: bool,
+) -> Result<User> {
     let org = a.organization_id.as_deref().ok_or(ApiError(
         StatusCode::SERVICE_UNAVAILABLE,
         "publishing_unconfigured",
     ))?;
-    let actor = request_actor(a, h, &method).await?.ok_or(LOGIN)?;
-    expected_subject(
-        h,
-        Some(&actor.user.subject),
-        actor.kind == "proxy",
-        actor.kind == "browser",
-    )?;
-    let token = actor.verified_token(a).await?;
-    let role = org_role(a, org, &token).await?.ok_or(DENIED)?;
-    if permissions::allowed(a, org, &role, action, actor.proxy_claims.as_ref()).await? {
+    // Browser publishers bind the expected subject for every configured OIDC issuer.
+    let actor = if direct_bearer_request(h) {
+        action_actor(a, h, &method, accept_service_accounts.then_some(action))
+            .await?
+            .ok_or(LOGIN)?
+    } else {
+        let actor = request_actor(a, h, &method).await?.ok_or(LOGIN)?;
+        expected_subject(
+            h,
+            Some(&actor.user.subject),
+            actor.kind == "proxy",
+            actor.kind == "browser",
+        )?;
+        actor
+    };
+    let role;
+    let principal = if actor.kind == "service_account" {
+        permissions::Principal::ServiceAccount(&actor.user.subject)
+    } else {
+        let token = actor.verified_token(a).await?;
+        role = org_role(a, org, &token).await?.ok_or(DENIED)?;
+        permissions::Principal::OrganizationRole(&role)
+    };
+    if permissions::allowed(a, org, principal, action, actor.permission_claims.as_ref()).await? {
         Ok(actor.user)
     } else {
         Err(DENIED)
     }
 }
 
-pub async fn publish_problem(a: &App, h: &HeaderMap) -> Result<User> {
-    if h.contains_key(IDENTITY_HEADER)
-        || h.contains_key(DELEGATION_HEADER)
-        || !h.contains_key("authorization")
-    {
-        return publisher(a, h, Method::POST, &permissions::PUBLISH_PROBLEMS).await;
-    }
+fn direct_bearer_request(h: &HeaderMap) -> bool {
+    h.contains_key("authorization")
+        && !h.contains_key(IDENTITY_HEADER)
+        && !h.contains_key(DELEGATION_HEADER)
+}
+
+async fn service_account_actor(a: &App, h: &HeaderMap, required_scope: &str) -> Result<Actor> {
     let browser = a.browser.as_ref().ok_or(BAD)?;
-    let org = a.organization_id.as_deref().ok_or(DENIED)?;
     let token = forwarded_bearer(h)?.ok_or(BAD)?;
-    expected_subject(h, None, true, false)?;
     let provider = browser.provider(&a.http).await?;
     let claims = browser
         .keys
@@ -650,7 +680,7 @@ pub async fn publish_problem(a: &App, h: &HeaderMap) -> Result<User> {
     if !claims["scope"].as_str().is_some_and(|scope| {
         scope
             .split_ascii_whitespace()
-            .any(|name| name == PROBLEM_PUBLISH_SCOPE)
+            .any(|name| name == required_scope)
     }) {
         return Err(DENIED);
     }
@@ -658,14 +688,14 @@ pub async fn publish_problem(a: &App, h: &HeaderMap) -> Result<User> {
         subject: subject.into(),
         name: None,
     };
-    // UserInfo checks the current service account and token status.
-    verify_userinfo(a, &user, token).await?;
-    if !permissions::service_account_allowed(a, org, &permissions::PUBLISH_PROBLEMS, subject)
-        .await?
-    {
-        return Err(DENIED);
-    }
-    Ok(user)
+    let profile = verify_userinfo(a, &user, token).await?;
+    Ok(Actor {
+        user,
+        kind: "service_account",
+        permission_claims: Some(profile),
+        token: None,
+        grant: None,
+    })
 }
 
 fn proxy_request(h: &HeaderMap) -> bool {
@@ -719,7 +749,7 @@ async fn request_actor(a: &App, h: &HeaderMap, method: &Method) -> Result<Option
         Some(Actor {
             user,
             kind: "proxy",
-            proxy_claims: Some(claims),
+            permission_claims: Some(claims),
             token: match one(h, DELEGATION_HEADER)? {
                 Some(value) => Some(ProxyCredential::Delegated(valid_token(value)?.to_owned())),
                 None => forwarded_bearer(h)?.map(|value| ProxyCredential::Bearer(value.to_owned())),
@@ -733,6 +763,21 @@ async fn request_actor(a: &App, h: &HeaderMap, method: &Method) -> Result<Option
 }
 
 pub async fn actor(a: &App, h: &HeaderMap, method: &Method) -> Result<Option<Actor>> {
+    action_actor(a, h, method, None).await
+}
+
+pub async fn action_actor(
+    a: &App,
+    h: &HeaderMap,
+    method: &Method,
+    action: Option<&permissions::Action>,
+) -> Result<Option<Actor>> {
+    if let Some(scope) = action.and_then(|entry| entry.service_account_scope) {
+        if direct_bearer_request(h) {
+            expected(a, h, None, true)?;
+            return service_account_actor(a, h, scope).await.map(Some);
+        }
+    }
     let actor = request_actor(a, h, method).await?;
     expected(
         a,
@@ -761,12 +806,12 @@ async fn read_org(a: &App, path: &str, token: &str, allow_inaccessible: bool) ->
     }
 }
 
-async fn verify_userinfo(a: &App, user: &User, token: &str) -> Result<()> {
+async fn verify_userinfo(a: &App, user: &User, token: &str) -> Result<Value> {
     let profile = read_org(a, "/oauth/userinfo", token, false).await?;
     if profile["sub"] != user.subject {
         return Err(BAD);
     }
-    Ok(())
+    Ok(profile)
 }
 
 async fn org_role(a: &App, id: &str, token: &str) -> Result<Option<String>> {

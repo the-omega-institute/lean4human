@@ -14,36 +14,43 @@ mod decision;
 
 pub struct Action {
     pub supports_proxy_condition: bool,
+    pub service_account_scope: Option<&'static str>,
     pub id: &'static str,
     pub default_roles: &'static [&'static str],
 }
 
 pub const MODERATE_COMMENTS: Action = Action {
+    service_account_scope: None,
     id: "discussion.moderate-comments",
     supports_proxy_condition: false,
     default_roles: &["admin"],
 };
 pub const CREATE_THREAD: Action = Action {
+    service_account_scope: None,
     id: "discussion.create-thread",
     default_roles: &["admin", "member"],
     supports_proxy_condition: true,
 };
 pub const READ_PROBLEMS: Action = Action {
+    service_account_scope: None,
     id: "problem.read",
     default_roles: &["admin"],
     supports_proxy_condition: true,
 };
 pub const EDIT_PROBLEMS: Action = Action {
+    service_account_scope: None,
     id: "problem.edit",
     default_roles: &["admin"],
     supports_proxy_condition: true,
 };
 pub const PUBLISH_PROBLEMS: Action = Action {
+    service_account_scope: Some("lean4human:problem.publish"),
     id: "problem.publish",
     default_roles: &["admin"],
     supports_proxy_condition: true,
 };
 pub const REVIEW_PROOFS: Action = Action {
+    service_account_scope: None,
     id: "proof.review",
     default_roles: &["admin"],
     supports_proxy_condition: true,
@@ -61,14 +68,29 @@ const CONFLICT: ApiError = ApiError(StatusCode::CONFLICT, "policy_conflict");
 const POLICY_ERROR: ApiError = ApiError(StatusCode::INTERNAL_SERVER_ERROR, "invalid_policy");
 const MODEL: &str = r#"
 [request_definition]
-r = role, org, act
+r = kind, subject, org, act
 [policy_definition]
-p = role, org, act
+p = kind, subject, org, act
 [policy_effect]
 e = some(where (p.eft == allow))
 [matchers]
-m = r.role == p.role && r.org == p.org && r.act == p.act
+m = r.kind == p.kind && r.subject == p.subject && r.org == p.org && r.act == p.act
 "#;
+
+#[derive(Clone, Copy)]
+pub enum Principal<'a> {
+    OrganizationRole(&'a str),
+    ServiceAccount(&'a str),
+}
+
+impl<'a> Principal<'a> {
+    fn fields(self) -> (&'static str, &'a str) {
+        match self {
+            Self::OrganizationRole(role) => ("role", role),
+            Self::ServiceAccount(subject) => ("service_account", subject),
+        }
+    }
+}
 
 #[derive(Clone, Deserialize, Serialize, PartialEq)]
 struct Grant {
@@ -186,9 +208,9 @@ impl ProxyCondition {
         }
     }
 
-    fn matches(&self, signed: &Value) -> bool {
+    fn matches(&self, claims: &Value) -> bool {
         let matches_field = |claim: Claim, alternatives: &[String]| {
-            signed[claim.field()].as_array().is_some_and(|values| {
+            claims[claim.field()].as_array().is_some_and(|values| {
                 values.iter().all(Value::is_string)
                     && values.iter().any(|value| {
                         alternatives
@@ -250,14 +272,35 @@ impl Policy {
         }
     }
 
+    fn service_account_subjects(&self, action: &Action) -> Option<&[String]> {
+        action.service_account_scope.map(|_| {
+            self.service_accounts
+                .get(action.id)
+                .map(Vec::as_slice)
+                .unwrap_or_default()
+        })
+    }
+
     async fn enforcer(&self) -> casbin::Result<Enforcer> {
         let model = DefaultModel::from_str(MODEL).await?;
         let mut enforcer = Enforcer::new(model, MemoryAdapter::default()).await?;
         for action in ACTIONS {
-            for role in self.roles(action).0 {
+            let roles = self
+                .roles(action)
+                .0
+                .into_iter()
+                .map(Principal::OrganizationRole);
+            let accounts = self
+                .service_account_subjects(action)
+                .unwrap_or_default()
+                .iter()
+                .map(|id| Principal::ServiceAccount(id));
+            for principal in roles.chain(accounts) {
+                let (kind, subject) = principal.fields();
                 enforcer
                     .add_policy(vec![
-                        role.into(),
+                        kind.into(),
+                        subject.into(),
                         self.organization.clone(),
                         action.id.into(),
                     ])
@@ -279,12 +322,10 @@ impl Policy {
                     overridden,
                     supports_proxy_condition: action.supports_proxy_condition,
                     proxy_condition: self.proxy_conditions.get(action.id).cloned(),
-                    service_account_subjects: (action.id == PUBLISH_PROBLEMS.id).then(|| {
-                        self.service_accounts
-                            .get(action.id)
-                            .cloned()
-                            .unwrap_or_default()
-                    }),
+                    service_account_scope: action.service_account_scope,
+                    service_account_subjects: self
+                        .service_account_subjects(action)
+                        .map(|ids| ids.to_vec()),
                 }
             })
             .collect();
@@ -323,6 +364,8 @@ pub(super) struct ActionPermissions {
     supports_proxy_condition: bool,
     proxy_condition: Option<ProxyCondition>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    service_account_scope: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     service_account_subjects: Option<Vec<String>>,
 }
 
@@ -337,22 +380,6 @@ pub(crate) fn service_account_id(subject: &str) -> bool {
         })
 }
 
-pub async fn service_account_allowed(
-    a: &App,
-    organization: &str,
-    action: &Action,
-    subject: &str,
-) -> Result<bool> {
-    if a.organization_id.as_deref() != Some(organization) || action.id != PUBLISH_PROBLEMS.id {
-        return Ok(false);
-    }
-    Ok(Policy::read(a, organization)
-        .await?
-        .service_accounts
-        .get(action.id)
-        .is_some_and(|subjects| subjects.iter().any(|saved| saved == subject)))
-}
-
 // Each check reads the authoritative Mongo document. Replicas can reuse their compiled
 // Casbin model while its complete policy (including edits made directly in Mongo) matches.
 #[derive(Default)]
@@ -361,17 +388,24 @@ pub struct PolicyCache(Mutex<Option<(Policy, Enforcer)>>);
 pub async fn allowed(
     a: &App,
     organization: &str,
-    verified_role: &str,
+    principal: Principal<'_>,
     action: &Action,
-    signed_claims: Option<&Value>,
+    verified_claims: Option<&Value>,
 ) -> Result<bool> {
-    if a.organization_id.as_deref() != Some(organization) || !ROLES.contains(&verified_role) {
+    let valid = match principal {
+        Principal::OrganizationRole(role) => ROLES.contains(&role),
+        Principal::ServiceAccount(subject) => service_account_id(subject),
+    };
+    if a.organization_id.as_deref() != Some(organization) || !valid {
         return Ok(false);
     }
     let policy = Policy::read(a, organization).await?;
-    let proxy_check = signed_claims.zip(policy.proxy_conditions.get(action.id));
-    let required = proxy_check.is_some();
-    let matches = proxy_check.is_some_and(|(signed, condition)| condition.matches(signed));
+    let automated = matches!(principal, Principal::ServiceAccount(_)) || verified_claims.is_some();
+    let condition = policy.proxy_conditions.get(action.id).filter(|_| automated);
+    let required = condition.is_some();
+    let matches = condition
+        .zip(verified_claims)
+        .is_some_and(|(condition, claims)| condition.matches(claims));
     let mut cache = a.policy_cache.0.lock().await;
     let enforcer = match cache.as_ref() {
         Some((loaded, enforcer)) if *loaded == policy => enforcer,
@@ -380,10 +414,11 @@ pub async fn allowed(
             &cache.insert((policy, enforcer)).1
         }
     };
-    let role_allowed = enforcer
-        .enforce((verified_role, organization, action.id))
+    let (kind, subject) = principal.fields();
+    let granted = enforcer
+        .enforce((kind, subject, organization, action.id))
         .map_err(|_| POLICY_ERROR)?;
-    Ok(decision::permitted(role_allowed, required, matches))
+    Ok(decision::permitted(granted, required, matches))
 }
 
 pub fn routes() -> Router<App> {
@@ -533,7 +568,7 @@ pub(super) async fn update(
         return Err(CONFLICT);
     }
     if let Some(mut accounts) = edit.service_account_subjects {
-        if action.id != PUBLISH_PROBLEMS.id {
+        if action.service_account_scope.is_none() {
             return Err(invalid("invalid_service_account_subjects"));
         }
         accounts.sort_unstable();

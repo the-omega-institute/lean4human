@@ -109,7 +109,7 @@ async fn publishing_discovery_requires_authorization() {
             operation_security
                 .as_array_mut()
                 .unwrap()
-                .push(json!({"NyxIDProblemPublisher": []}));
+                .push(json!({"NyxIDServiceAccount": []}));
         }
         assert_eq!(
             full["paths"][path][method]["security"], operation_security,
@@ -136,22 +136,24 @@ async fn organization_service_account_grant_and_revocation() {
 
     const SUBJECT: &str = "2e8fd33f-d76d-46ef-86bb-fe79b7b598c5";
     const FOREIGN: &str = "01234567-0123-4123-8123-0123456789ab";
-    const PUBLISH: &str = "/api/v1/admin/problems/invalid-id/publish";
     const PERMISSIONS: &str = "/api/v1/admin/permissions";
     const ISSUER: &str = "https://issuer.test";
     let active = Arc::new(AtomicBool::new(true));
+    let profile = Arc::new(Mutex::new(json!({"sub": SUBJECT})));
     let upstream = MockServer::start(
         Router::new()
             .route("/keys", get(jwks))
             .route("/oauth/userinfo", get({
                 let active = active.clone();
+                let profile = profile.clone();
                 move |headers: HeaderMap| {
                     let machine_active = active.load(Ordering::Relaxed);
+                    let profile = profile.lock().unwrap().clone();
                     async move {
                         if headers["authorization"] == "Bearer browser-token" {
                             Json(json!({"sub": "browser-admin"})).into_response()
                         } else if machine_active {
-                            Json(json!({"sub": SUBJECT})).into_response()
+                            Json(profile).into_response()
                         } else {
                             StatusCode::UNAUTHORIZED.into_response()
                         }
@@ -208,7 +210,8 @@ async fn organization_service_account_grant_and_revocation() {
     };
     let mut claims = json!({
         "iss": ISSUER, "aud": ISSUER, "sub": SUBJECT, "exp": expires,
-        "sa": true, "token_type": "access", "scope": "lean4human:problem.publish",
+        "sa": true, "token_type": "access", "scope": "lean4human:problem.publish roles",
+        "permissions": ["release.approve"],
     });
     let bearer = |claims: &Value| {
         let mut headers = HeaderMap::new();
@@ -219,8 +222,14 @@ async fn organization_service_account_grant_and_revocation() {
         headers
     };
     let machine = bearer(&claims);
-    let publish = json!({"revision": 1});
-    expect(&app, M::POST, PUBLISH, &machine, publish.clone(), 403).await;
+    let mut content = fixture("Displacement");
+    content["statementSlug"] = json!("Displacement");
+    let draft = expect(&app, M::POST, PROBLEMS, &admin, content, 201).await;
+    let draft_id = draft["id"].as_str().unwrap();
+    let revision = draft["revision"].as_i64().unwrap();
+    let path = format!("{PROBLEMS}/{draft_id}/publish");
+    let publish = json!({"revision": revision});
+    publish_revision(&app, &machine, &path, revision, 403).await;
     expect(
         &app,
         M::PUT,
@@ -239,6 +248,12 @@ async fn organization_service_account_grant_and_revocation() {
         400,
     )
     .await;
+    let mut unsupported = edit(0, json!([SUBJECT]));
+    unsupported["action"] = json!("problem.read");
+    assert_eq!(
+        expect(&app, M::PUT, PERMISSIONS, &admin, unsupported, 400).await,
+        json!({"error": "invalid_service_account_subjects"})
+    );
     let saved = expect(
         &app,
         M::PUT,
@@ -255,12 +270,55 @@ async fn organization_service_account_grant_and_revocation() {
         .find(|action| action["id"] == "problem.publish")
         .unwrap();
     assert_eq!(action["serviceAccountSubjects"], json!([SUBJECT]));
+    assert_eq!(action["serviceAccountScope"], "lean4human:problem.publish");
+    let read = saved["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|action| action["id"] == "problem.read")
+        .unwrap();
+    assert!(read.get("serviceAccountScope").is_none());
+    assert!(read.get("serviceAccountSubjects").is_none());
     assert_eq!(
         expect(&app, M::GET, PERMISSIONS, &admin, Value::Null, 200).await,
         saved
     );
+    let published = publish_revision(&app, &machine, &path, revision, 200).await;
     assert_eq!(
-        expect(&app, M::POST, PUBLISH, &machine, publish.clone(), 404).await,
+        published["problemId"],
+        draft["problemIdPreview"].as_str().unwrap()
+    );
+    let problems = app.store.problems().await.unwrap();
+    let filter = doc! {"_id": ObjectId::parse_str(draft_id).unwrap()};
+    let stored = problems.find_one(filter.clone()).await.unwrap().unwrap();
+    assert_eq!(stored.get_str("publishedBy").unwrap(), SUBJECT);
+    assert_eq!(stored.get_i64("publishedRevision").unwrap(), revision);
+    assert_eq!(
+        publish_revision(&app, &machine, &path, revision, 200).await,
+        published
+    );
+    assert_eq!(problems.find_one(filter).await.unwrap().unwrap(), stored);
+    let mut edit_condition = edit(1, json!([SUBJECT]));
+    edit_condition["proxyCondition"] = json!({"permissions": ["release.approve"]});
+    expect(&app, M::PUT, PERMISSIONS, &admin, edit_condition, 200).await;
+    // The same signed access token is used throughout. Its own permission field
+    // cannot satisfy the rule when NyxID UserInfo omits or removes the permission.
+    publish_revision(&app, &machine, &path, revision, 403).await;
+    publish_revision(&app, &admin, &path, revision, 200).await;
+    profile.lock().unwrap()["permissions"] = json!(["release.inspect"]);
+    publish_revision(&app, &machine, &path, revision, 403).await;
+    profile.lock().unwrap()["permissions"] = json!(["release.approve"]);
+    publish_revision(&app, &machine, &path, revision, 200).await;
+    assert_eq!(
+        expect(
+            &app,
+            M::POST,
+            "/api/v1/admin/problems/invalid-id/publish",
+            &machine,
+            publish.clone(),
+            404
+        )
+        .await,
         json!({"error":"not_found"})
     );
     for (method, path) in [
@@ -288,7 +346,7 @@ async fn organization_service_account_grant_and_revocation() {
         expect(
             &app,
             M::POST,
-            PUBLISH,
+            &path,
             &bearer(&claims),
             publish.clone(),
             status,
@@ -297,11 +355,11 @@ async fn organization_service_account_grant_and_revocation() {
         claims[field] = original;
     }
     active.store(false, Ordering::Relaxed);
-    expect(&app, M::POST, PUBLISH, &machine, publish.clone(), 401).await;
+    publish_revision(&app, &machine, &path, revision, 401).await;
     active.store(true, Ordering::Relaxed);
     expect(&app, M::PUT, PERMISSIONS, &admin, edit(0, json!([])), 409).await;
-    expect(&app, M::PUT, PERMISSIONS, &admin, edit(1, json!([])), 200).await;
-    expect(&app, M::POST, PUBLISH, &machine, publish, 403).await;
+    expect(&app, M::PUT, PERMISSIONS, &admin, edit(2, json!([])), 200).await;
+    publish_revision(&app, &machine, &path, revision, 403).await;
     app.store.db.drop().await.unwrap();
 }
 

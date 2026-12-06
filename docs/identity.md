@@ -74,16 +74,14 @@ Resource + requested change   -> ownership, visibility or revision
 **Request architecture**
 
 ```text
-Browser -> NyxID login -> browser session -----------------------+
-                                                                 |
-Agent -> NyxID checks Key, service and applicable operation      |
-           |                                                     |
-           +-> signed subject, service and RBAC claims ----------+-> App
-           +-> delegation or supported forwarded access token ---+    |
-                                                                      v
-                  current org role -> action policy -> resource checks
-                                         |
-                        for Agent: one complete claim path must match
+Browser         -> browser session       -> organization role  --+
+Agent Key       -> signed proxy identity -> organization role  --+--> action rule
+Service account -> publish access token  -> verified account ID -+        |
+                                                                         v
+                     automated calls match one full condition group, if set
+                                                                         |
+                                                                         v
+                                                            resource and revision
 ```
 
 The site checks the current role for the target organization. NyxID's organization authorization lookup reports direct ownership of the same organization as `admin`. An organization Key used on another organization's service must qualify for that target organization. A connection that injects a delegation token refuses Keys carrying operation scopes at the gateway. An app-side role setting can only apply to requests the gateway delivers. The normal signed assertion carries the subject and service. Its `jti` identifies this assertion. The site uses these inputs to decide each request. [NyxID delegation limits](https://github.com/ChronoAIProject/NyxID/blob/1a692583259ae572fa1c88edba532747dd27fffc/docs/AGENT_OPERATION_SCOPES.md#L129) · [Organization authorization](https://github.com/ChronoAIProject/NyxID/blob/1a692583259ae572fa1c88edba532747dd27fffc/backend/src/handlers/orgs.rs#L775)
@@ -139,14 +137,14 @@ NyxID derives permissions from directly assigned roles and roles inherited throu
 ### Publish a saved problem with an organization Service Account
 
 1. In NyxID, open the deployment organization’s **Service Accounts** tab and create a General Service Account. Enter `lean4human:problem.publish` in **Allowed Scopes**. Save the client credentials for the worker and copy the account’s **ID** from its details.
-2. Sign in to Lean4Human as an administrator of the deployment organization. Open **Account → Organization permissions → Publish or recover a problem → Publishing service accounts**. Enter the account ID, select **Add service account** and save. For each new ID, the site uses the administrator’s OAuth grant to check the NyxID record’s `id`, `owner_id`, `purpose=general` and `is_active=true`. This version supports browser administration. Personal Agent Key administration is in development. [Agent Key management status](https://github.com/the-omega-institute/lean4human/issues/170)
-3. Use the client credentials at NyxID’s token endpoint with `grant_type=client_credentials` and `scope=lean4human:problem.publish`. Send the resulting access token directly to the site as `Authorization: Bearer <access_token>` on `POST /api/v1/admin/problems/{id}/publish`. Supply the internal draft ID and a JSON body such as `{"revision":3}` for saved revision 3. The site verifies the signed access token, checks the exact scope and `sa=true`, confirms the subject through live UserInfo, then matches that subject against the current publishing policy. This grant covers only this endpoint. Draft reads, editing, publication recovery, proof review and policy administration require other authorization. [Publishing API](../api/src/publishing-openapi.json)
+2. Sign in to Lean4Human as an administrator of the deployment organization. Open **Account → Organization permissions → Publish or recover a problem → Organization service accounts**. Enter the account ID, select **Add service account** and save. For each new ID, the site uses the administrator’s OAuth grant to check the NyxID record’s `id`, `owner_id`, `purpose=general` and `is_active=true`. This version supports browser administration. Personal Agent Key administration is in development. [Agent Key management status](https://github.com/the-omega-institute/lean4human/issues/170)
+3. Use the client credentials at NyxID’s token endpoint with `grant_type=client_credentials` and `scope=lean4human:problem.publish`. Send the resulting access token directly to the site as `Authorization: Bearer <access_token>` on `POST /api/v1/admin/problems/{id}/publish`. Supply the internal draft ID and a JSON body such as `{"revision":3}` for saved revision 3. The site verifies the signed access token, checks the exact scope and `sa=true`, checks the subject through live UserInfo, then applies the current problem.publish rule to the account ID and UserInfo claims. This grant covers only this endpoint. Draft reads, editing, publication recovery, proof review and policy administration require other authorization. [Publishing API](../api/src/publishing-openapi.json)
 
 | NyxID configuration | Evidence Lean4Human can use |
 | --- | --- |
 | Selected organization (`target_org_id`) and account ID | The management record gives the effective `owner_id`. The access token and UserInfo identify the account by `sub`. Other organizations can configure the same custom scope, so the site checks ownership when adding the account and the exact subject on each publication. |
-| `allowed_scopes` | The signed `scope` contains the subset issued for this token. The worker needs one scope for this operation. |
-| `role_ids` | With the `roles` scope, UserInfo returns current role slugs and their permissions. With `groups`, Service Accounts return an empty group list. The direct publishing grant uses the account ID. Role, group and permission conditions in the editor apply to signed Agent proxy requests. |
+| `allowed_scopes` | The signed `scope` contains the subset issued for this token. An account publishing under a rule with no additional claim requirements needs only the publishing scope. |
+| `role_ids` | With the `roles` scope, UserInfo returns current role slugs and their permissions. With `groups`, Service Accounts return an empty group list. The rule uses the same role, group and permission conditions for signed proxy calls and direct service account calls. If a condition group requires a value missing from UserInfo, the account cannot satisfy that group. |
 | `name`, `description`, `rate_limit_override` | UserInfo includes the display name. The account details expose the description and rate setting. All three are metadata for this publishing rule. |
 
 [NyxID organization form](https://github.com/ChronoAIProject/NyxID/blob/898fdf245d7d5b1f0bfb3ae9a00f2e659579133e/frontend/src/components/orgs/org-service-accounts-tab.tsx#L127-L146) · [Service Account access token](https://github.com/ChronoAIProject/NyxID/blob/898fdf245d7d5b1f0bfb3ae9a00f2e659579133e/backend/src/crypto/jwt.rs#L1256-L1304) · [UserInfo](https://github.com/ChronoAIProject/NyxID/blob/898fdf245d7d5b1f0bfb3ae9a00f2e659579133e/backend/src/handlers/oauth.rs#L3091-L3151)
@@ -160,7 +158,7 @@ Nightly index   -> public catalog + proof history      -> public GET
 Quality check   -> draft list + draft detail           -> problem.read
 Translator      -> draft contents + translations       -> problem.read + problem.edit
 Browser / proxy -> publish or recover a numbered item  -> problem.publish
-Service Account -> publish a saved revision directly   -> exact subject + publish scope
+Service Account -> publish a saved revision directly   -> problem.publish + any claim requirements
 Proof operator  -> replay / merge a verified attempt   -> proof.review
 Repository CI   -> signed GitHub event + proof receipt -> verified proof workflow
 Site deployer   -> update web/API images               -> chrono-cd service
@@ -173,7 +171,7 @@ These are example grants for real application operations. Organization administr
 | Nightly catalog index | Anonymous requests can read published problems, rankings and public proof history. Drafts have a separate management read operation. |
 | Draft quality checker | Grant draft read access. Listing and reading drafts succeeds. Saving and publishing each require their own grants. |
 | Translation job | Reading a draft and saving translations requires read and edit access. The edit action also covers content and metadata. Translation-only writing would require field-level authorization. |
-| Release and recovery worker | A browser or signed proxy caller with the required organization role can publish and recover. A directly authorized Service Account can publish a known draft revision. Reading drafts, changing contents and reviewing proofs each require separate grants. |
+| Release and recovery worker | A browser or signed proxy caller with the required organization role can publish and recover. A listed Service Account meeting the same claim requirements can publish a known draft revision. Reading drafts, changing contents and reviewing proofs each require separate grants. |
 | Stale release input | A concurrent save changes the draft revision. Even a correctly authorized caller must supply the current revision to update it. |
 | Proof operator | GitHub events require signature and repository verification. Proofs also need verified CI. Replay and explicit merge share one review action. A replay can queue a later merge, so the existing workflow cannot grant replay with a guarantee of no merge. |
 | Administrator and assistant | The administrator can edit policy from a browser session. Calling the browser-only policy editor through the same person's Key is denied. |
@@ -198,7 +196,7 @@ Use this deployment's organization as the target. Published problems and draft a
 | Target admin, browser | Read | Read, reply and manage | Allowed by default | Allowed |
 | Target admin's personal Key | Read | Read, reply and edit as permitted; deletion needs a browser | Allowed by default, subject to Agent conditions | Denied |
 | Ordinary Key owned by the target org | Read | Verified role applies; a matching org subject alone allows internal reading | A compatible credential must establish the live own-org admin role, then Agent conditions apply | Denied |
-| General Service Account owned by the target org, OAuth client credentials | Read public catalog | No verified target membership in this setup | Direct publishing requires an explicit account grant. Draft reads, editing, recovery and proof review remain restricted | Denied |
+| General Service Account owned by the target org, OAuth client credentials | Read public catalog | No verified target membership in this setup | Direct publishing requires an explicit account grant and any configured claims. Draft reads, editing, recovery and proof review remain restricted | Denied |
 | Ordinary Key owned by another org | Read | Denied without target org access | Denied without target org access | Denied |
 | Former target member, browser or personal Key | Read | Denied without a current role | Denied without a current role | Denied |
 
