@@ -28,7 +28,7 @@ pub(crate) const CHECKER: &str = "55048672a6a06975ea8b588e2d4e93f374581cda";
 pub(crate) const UPDATE_CHECKER: &str = "cf81743c82e46e0ab32f752566fa6f727962e770";
 pub(crate) const FORK_CHECKER: &str = "98baef636c8ad193d53302651ab58eed89208210";
 pub(crate) const VERIFIED_FORK_CHECKER: &str = "5387791f1d524bd114e7303a2df70f0a4a85bf9d";
-pub(crate) const RUN_UPSTREAM_CHECKER: &str = "2a350255490506a8b380f4214a3e796b6912f0d2";
+pub(crate) const RUN_UPSTREAM_CHECKER: &str = "6a95a4b647fe66128e2057b8e31444b8da2e7bee";
 pub(crate) const PUBLISH_WORKFLOW: &str = ".github/workflows/paper-publish.yml";
 pub(crate) const PROOF_WORKFLOW: &str = ".github/workflows/paper-proof.yml";
 
@@ -72,8 +72,8 @@ pub(crate) const PAPER_POLICIES: [PaperPolicy; 5] = [
     },
     PaperPolicy {
         checker: RUN_UPSTREAM_CHECKER,
-        proof_digest: "2265ffc9da3e013207da61b74292cc0e18561e34fb715e49836317d0f4e29158",
-        publish_digest: "23fffc586dbe3d910503295f4b00050461e3cbdaeeb8fd71a13b6682b2a2e57a",
+        proof_digest: "06f6078414389029d038ce94bbd0244cc9ebddf74c51fa5b44d83cff9e11065f",
+        publish_digest: "cdfd7f29b1960ba5a31fb3d8f3bcbd5186cea36b6f728f0217387a5df7df82ec",
         allow_solution_updates: true,
         resolve_upstream: true,
     },
