@@ -316,6 +316,7 @@ pub enum Checker {
     Updates,
     Fork,
     VerifiedFork,
+    SiteReview,
     Unknown,
 }
 
@@ -325,15 +326,17 @@ pub enum Checker {
         (result matches Some(Checker::Updates)) <==> (prior matches Some(Checker::Original)) && (base matches Checker::Updates) && (next.is_none() || next matches Some(Checker::Updates)),
         (result matches Some(Checker::Fork)) <==> (prior.is_none() || prior matches Some(Checker::Updates)) && (base matches Checker::Updates) && (next matches Some(Checker::Fork)),
         (result matches Some(Checker::VerifiedFork)) <==> (prior.is_none() || prior matches Some(Checker::Fork)) && (base matches Checker::Fork) && (next matches Some(Checker::VerifiedFork)),
+        (result matches Some(Checker::SiteReview)) <==> (prior.is_none() || prior matches Some(Checker::VerifiedFork)) && (base matches Checker::VerifiedFork) && (next matches Some(Checker::SiteReview)),
         !(result matches Some(Checker::Unknown)),
 ))]
 pub fn migration(prior: Option<Checker>, base: Checker, next: Option<Checker>) -> Option<Checker> {
-    use Checker::{Fork, Original, Updates, VerifiedFork};
+    use Checker::{Fork, Original, SiteReview, Updates, VerifiedFork};
     match (prior, base, next) {
         (None, Original, None | Some(Updates)) => Some(Original),
         (Some(Original), Updates, None | Some(Updates)) => Some(Updates),
         (None | Some(Updates), Updates, Some(Fork)) => Some(Fork),
         (None | Some(Fork), Fork, Some(VerifiedFork)) => Some(VerifiedFork),
+        (None | Some(VerifiedFork), VerifiedFork, Some(SiteReview)) => Some(SiteReview),
         _ => None,
     }
 }
