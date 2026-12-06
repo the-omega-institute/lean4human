@@ -244,6 +244,28 @@
             "infra/chrono-cd/release.mjs",
             "manifest"
           ]
+        },
+        "verify": {
+          "operation": "verify.deployment",
+          "tool": "verus",
+          "argv": [
+            "--crate-type=lib",
+            "--no-cheating",
+            "--no-external-by-default",
+            "--num-threads",
+            "2",
+            "--output-json",
+            "--compile",
+            "--emit=link=.chrono-harness/state/deploy-spec/verify.deployment.rlib,dep-info=.chrono-harness/state/deploy-spec/verify.deployment.rlib.d",
+            "infra/chrono-cd/policy.rs",
+            "-o",
+            ".chrono-harness/state/deploy-spec/verify.deployment.rlib",
+            "-Zchecksum-hash-algorithm=sha256"
+          ],
+          "output_contract": {
+            "version": "0.2026.04.24.f8e1704",
+            "commit": "f8e17045c4ac17a02e566b8997070f2eecc255be"
+          }
         }
       }
     },
@@ -261,6 +283,13 @@
             "infra/chrono-cd/release.test.mjs",
             "infra/chrono-cd/deploy.test.mjs",
             "infra/chrono-cd/scope.test.mjs"
+          ]
+        },
+        "verify_wasm": {
+          "operation": "verify.deployment-wasm",
+          "tool": "sh",
+          "argv": [
+            "infra/chrono-cd/check-policy.sh"
           ]
         }
       }

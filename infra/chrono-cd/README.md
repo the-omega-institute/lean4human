@@ -71,3 +71,9 @@ After a timeout or apply error, inspect the app and `/status` using the paths in
 | api | `/api` | 8080 | `/api/healthz` |
 
 chrono-cd uses longest-prefix routing on the app origin. Both containers run as numeric non-root users. The build tags record the Git commit. Deployment uses the exact `@sha256:…` references returned by the push. Service names are normally `<app>-web` and `<app>-api`. Long app names and reserved service prefixes produce short derived names. Use the actual keys in the artifact.
+
+### Verified deployment decisions
+
+The deploy and scope commands load `policy.wasm` with Node's built-in WebAssembly runtime. The registered deployment check proves `policy.rs` with Verus. A second operation recompiles the same Rust file with Rust 1.95.0 for `wasm32-unknown-unknown` and compares the entire module with the file loaded at runtime. Run `sh infra/chrono-cd/check-policy.sh --write` when updating the implementation.
+
+The contracts cover the target app, project and owner, accepted positive generation, explicit missing-app response, whether a write is necessary for the web and API image observations, the next generation and final readback. Rollout acceptance checks the route, desired replica count, counts of ready and updated replicas, and digest observations for all ready pods. The scope command uses the same identity predicate and checks for one bound service and one uniquely identified matching operation. JavaScript supplies the decoded HTTP fields, image-string comparisons, service enumeration and request bodies. Fixtures exercise those adapters. Registry provenance, the deployment provider, the Kubernetes observations, Rust code generation and the Node runtime are external assumptions.
