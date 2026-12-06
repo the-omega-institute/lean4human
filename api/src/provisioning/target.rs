@@ -30,6 +30,7 @@ pub(crate) const FORK_CHECKER: &str = "98baef636c8ad193d53302651ab58eed89208210"
 pub(crate) const VERIFIED_FORK_CHECKER: &str = "5387791f1d524bd114e7303a2df70f0a4a85bf9d";
 pub(crate) const SITE_REVIEW_CHECKER: &str = "2902e03cd84c8b2489a5fbbd1887559faf51ba1d";
 pub(crate) const RUN_UPSTREAM_CHECKER: &str = "6a95a4b647fe66128e2057b8e31444b8da2e7bee";
+pub(crate) const MODULE_CACHE_CHECKER: &str = "24b379018529c912f0359754e8cdbb2c49616234";
 pub(crate) const PUBLISH_WORKFLOW: &str = ".github/workflows/paper-publish.yml";
 pub(crate) const PROOF_WORKFLOW: &str = ".github/workflows/paper-proof.yml";
 
@@ -42,7 +43,7 @@ pub(crate) struct PaperPolicy {
 }
 
 // SHA-256 of the proof and publication workflows emitted by paper-init at each pinned checker.
-pub(crate) const PAPER_POLICIES: [PaperPolicy; 6] = [
+pub(crate) const PAPER_POLICIES: [PaperPolicy; 7] = [
     PaperPolicy {
         checker: CHECKER,
         proof_digest: "3958fd9a7af43777e5c6fa695711e1e29dcf97432972f24bbc572bcd4cbc2030",
@@ -85,12 +86,19 @@ pub(crate) const PAPER_POLICIES: [PaperPolicy; 6] = [
         allow_solution_updates: true,
         resolve_upstream: false,
     },
+    PaperPolicy {
+        checker: MODULE_CACHE_CHECKER,
+        proof_digest: "572ec22fbd1581054d9348f34d002ab7c9cdad2b5fa573775474be1031b659d2",
+        publish_digest: "de90c5f2ffaaa1d78a7d9d084970224e377a6db3cdfa45c967deed18586f52e5",
+        allow_solution_updates: true,
+        resolve_upstream: true,
+    },
 ];
 
 fn supports_site_review(registry: &Value) -> bool {
     matches!(
         registry["harness_revision"].as_str(),
-        Some(SITE_REVIEW_CHECKER | RUN_UPSTREAM_CHECKER)
+        Some(SITE_REVIEW_CHECKER | RUN_UPSTREAM_CHECKER | MODULE_CACHE_CHECKER)
     )
 }
 

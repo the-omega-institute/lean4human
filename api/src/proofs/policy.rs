@@ -354,6 +354,7 @@ pub enum Checker {
     VerifiedFork,
     SiteReview,
     RunUpstream,
+    ModuleCache,
     Unknown,
 }
 
@@ -365,10 +366,11 @@ pub enum Checker {
         (result matches Some(Checker::VerifiedFork)) <==> (prior.is_none() || prior matches Some(Checker::Fork)) && (base matches Checker::Fork) && (next matches Some(Checker::VerifiedFork)),
         (result matches Some(Checker::SiteReview)) <==> (prior.is_none() || prior matches Some(Checker::VerifiedFork)) && (base matches Checker::VerifiedFork) && (next matches Some(Checker::SiteReview)),
         (result matches Some(Checker::RunUpstream)) <==> (((prior.is_none() || prior matches Some(Checker::VerifiedFork)) && (base matches Checker::VerifiedFork)) || ((prior.is_none() || prior matches Some(Checker::SiteReview)) && (base matches Checker::SiteReview))) && (next matches Some(Checker::RunUpstream)),
+        (result matches Some(Checker::ModuleCache)) <==> (prior.is_none() || prior matches Some(Checker::RunUpstream)) && (base matches Checker::RunUpstream) && (next matches Some(Checker::ModuleCache)),
         !(result matches Some(Checker::Unknown)),
 ))]
 pub fn migration(prior: Option<Checker>, base: Checker, next: Option<Checker>) -> Option<Checker> {
-    use Checker::{Fork, Original, RunUpstream, SiteReview, Updates, VerifiedFork};
+    use Checker::{Fork, ModuleCache, Original, RunUpstream, SiteReview, Updates, VerifiedFork};
     match (prior, base, next) {
         (None, Original, None | Some(Updates)) => Some(Original),
         (Some(Original), Updates, None | Some(Updates)) => Some(Updates),
@@ -377,6 +379,7 @@ pub fn migration(prior: Option<Checker>, base: Checker, next: Option<Checker>) -
         (None | Some(VerifiedFork), VerifiedFork, Some(SiteReview)) => Some(SiteReview),
         (None | Some(VerifiedFork), VerifiedFork, Some(RunUpstream)) => Some(RunUpstream),
         (None | Some(SiteReview), SiteReview, Some(RunUpstream)) => Some(RunUpstream),
+        (None | Some(RunUpstream), RunUpstream, Some(ModuleCache)) => Some(ModuleCache),
         _ => None,
     }
 }

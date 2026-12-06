@@ -431,6 +431,7 @@ fn fork_precheck_upgrade_preserves_the_admitted_topic() {
         (VERIFIED_FORK_CHECKER, SITE_REVIEW_CHECKER),
         (VERIFIED_FORK_CHECKER, RUN_UPSTREAM_CHECKER),
         (SITE_REVIEW_CHECKER, RUN_UPSTREAM_CHECKER),
+        (RUN_UPSTREAM_CHECKER, MODULE_CACHE_CHECKER),
     ] {
         let mut original = fixture["registry"].clone();
         original["harness_revision"] = json!(base);
@@ -558,6 +559,14 @@ fn fork_precheck_upgrade_follows_the_verified_topic_history() {
             next_policy_upgrade(Some(prior), &upstream),
             Err(OWNER_UNVERIFIED)
         );
+    }
+    let cache =
+        doc! {"checkerRevision": RUN_UPSTREAM_CHECKER, "nextCheckerRevision": MODULE_CACHE_CHECKER};
+    for prior in [None, Some(RUN_UPSTREAM_CHECKER)] {
+        assert_eq!(next_policy_upgrade(prior, &cache), Ok(MODULE_CACHE_CHECKER));
+    }
+    for prior in [Some(SITE_REVIEW_CHECKER), Some(MODULE_CACHE_CHECKER)] {
+        assert_eq!(next_policy_upgrade(prior, &cache), Err(OWNER_UNVERIFIED));
     }
     let corrupt = doc! {"checkerRevision": CHECKER, "nextCheckerRevision": false};
     assert_eq!(next_policy_upgrade(None, &corrupt), Err(OWNER_UNVERIFIED));
