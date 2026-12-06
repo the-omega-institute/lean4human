@@ -275,7 +275,7 @@ pub(crate) fn verified_proofs(mut filter: Document) -> Document {
                      "properties": {
                         "workflowKind": {"enum": [receipt::TOPIC_SOURCE]},
                         "workflowRevision": {"bsonType": "string", "pattern": PROOF_SHA_PATTERN},
-                        "checkerRevision": {"enum": [receipt::CHECKER, crate::provisioning::UPDATE_CHECKER]},
+                        "checkerRevision": {"enum": provisioning::PAPER_POLICIES.map(|policy| policy.checker)},
                      }},
                 ],
                 "properties": {

@@ -36,7 +36,7 @@ pub(crate) struct PaperPolicy {
 }
 
 // SHA-256 of the proof and publication workflows emitted by paper-init at each pinned checker.
-const PAPER_POLICIES: [PaperPolicy; 3] = [
+pub(crate) const PAPER_POLICIES: [PaperPolicy; 3] = [
     PaperPolicy {
         checker: CHECKER,
         proof_digest: "3958fd9a7af43777e5c6fa695711e1e29dcf97432972f24bbc572bcd4cbc2030",
