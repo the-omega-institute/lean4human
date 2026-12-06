@@ -73,9 +73,15 @@ type App = Arc<Application>;
 type Result<T> = std::result::Result<T, ApiError>;
 #[derive(Debug, Clone, Copy)]
 struct ApiError(StatusCode, &'static str);
+type JsonError = (StatusCode, Json<Value>);
+impl From<ApiError> for JsonError {
+    fn from(error: ApiError) -> Self {
+        (error.0, Json(json!({"error": error.1})))
+    }
+}
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        (self.0, Json(json!({"error":self.1}))).into_response()
+        JsonError::from(self).into_response()
     }
 }
 impl From<mongodb::error::Error> for ApiError {

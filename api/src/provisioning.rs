@@ -206,9 +206,22 @@ impl ProblemProvisioner {
         }
     }
 
-    /// Called after the admin flow has authorized access and frozen a publication.
+    /// Start only while no provider checkpoint has been recorded. A retry of an intake
+    /// interrupted before its first step may race the original caller.
+    pub(crate) async fn start(&self, id: ObjectId) -> Result<Status, ResumeError> {
+        self.run_publication(id, true).await
+    }
+
     /// An explicit retry resumes the persisted step for that same MongoDB object.
     pub async fn resume(&self, id: ObjectId) -> Result<Status, ResumeError> {
+        self.run_publication(id, false).await
+    }
+
+    async fn run_publication(
+        &self,
+        id: ObjectId,
+        only_unstarted: bool,
+    ) -> Result<Status, ResumeError> {
         let mut filter = problem_ids::assigned_filter();
         filter.extend(doc! {
             "_id": id,
@@ -225,6 +238,7 @@ impl ProblemProvisioner {
             .repository_name(&mut filter)
             .ok_or(ResumeError::NotPublished)?;
         let status = match publication.provisioning {
+            Some(_) if only_unstarted => return Err(ResumeError::Changed),
             Some(status) => {
                 filter.insert("provisioning.revision", status.revision);
                 status

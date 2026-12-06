@@ -16,6 +16,15 @@ pub(crate) const PROOF_DUE_INDEX: &str = "proof_receipt_due";
 const ID_UNAVAILABLE: ApiError =
     ApiError(StatusCode::SERVICE_UNAVAILABLE, "problem_id_unavailable");
 const PROBLEM_ID_PREFIX: &str = "problemIdPrefix";
+const PUBLICATION_REQUEST: &str = "publicationRequest";
+
+fn duplicate_key(error: &mongodb::error::Error) -> bool {
+    match error.kind.as_ref() {
+        ErrorKind::Command(error) => error.code == 11000,
+        ErrorKind::Write(WriteFailure::WriteError(error)) => error.code == 11000,
+        _ => false,
+    }
+}
 
 pub struct Store {
     pub db: Database,
@@ -60,6 +69,7 @@ impl Store {
                 let indexes = [
                     ("problemId", "proof_problem_id"),
                     (PROBLEM_ID_PREFIX, "proof_problem_id_prefix"),
+                    (PUBLICATION_REQUEST, "proof_problem_publication_request"),
                 ]
                 .map(|(field, name)| {
                     IndexModel::builder()
@@ -128,17 +138,44 @@ impl Store {
                 .await
             {
                 Ok(updated) => return Ok(updated),
-                Err(error) => match error.kind.as_ref() {
-                    // Only the two identity keys change among the unique indexes.
-                    ErrorKind::Command(error) if error.code == 11000 => continue,
-                    ErrorKind::Write(WriteFailure::WriteError(error)) if error.code == 11000 => {
-                        continue
-                    }
-                    _ => return Err(error.into()),
-                },
+                Err(error) if duplicate_key(&error) => continue,
+                Err(error) => return Err(error.into()),
             }
         }
         // The longest suffix and timestamp together identify this ObjectId.
+        Err(ID_UNAVAILABLE)
+    }
+
+    pub async fn insert_publication(
+        &self,
+        slug: &str,
+        request: &str,
+        digest: &str,
+        mut row: Document,
+    ) -> Result<Document> {
+        let problems = self.problems().await?;
+        let id = ObjectId::new();
+        row.extend(doc! {"_id": id, PUBLICATION_REQUEST: request, "publicationDigest": digest});
+        for (name, prefix) in problem_ids::candidates(id, slug) {
+            row.insert("problemId", name);
+            row.insert(PROBLEM_ID_PREFIX, prefix);
+            match problems.insert_one(&row).await {
+                Ok(_) => return Ok(row),
+                Err(error) if duplicate_key(&error) => {
+                    if let Some(existing) = problems
+                        .find_one(doc! {PUBLICATION_REQUEST: request})
+                        .await?
+                    {
+                        if existing.get_str("publicationDigest").ok() == Some(digest) {
+                            return Ok(existing);
+                        }
+                        return Err(ApiError(StatusCode::CONFLICT, "idempotency_conflict"));
+                    }
+                    // The request is new. Reserve a longer public ID prefix on collision.
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
         Err(ID_UNAVAILABLE)
     }
 

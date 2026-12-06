@@ -20,6 +20,7 @@ pub(crate) const MAX_SUBJECT_BYTES: usize = 192;
 
 pub fn routes() -> Router<App> {
     Router::new()
+        .route("/api/v1/problems/publications", post(publish_content))
         .route("/api/v1/admin/problems", get(list).post(create))
         .route("/api/v1/admin/problems/{id}", get(read).put(save))
         .route("/api/v1/admin/problems/{id}/publish", post(publish))
@@ -967,6 +968,7 @@ fn localized_view(row: Document, locale: &str) -> Result<Json<Value>> {
     value["preview"] = Value::Object(preview);
     value["content"] = content;
     value["publishedRevision"] = json!(row.get_i64("publishedRevision").ok());
+    value["publishedBy"] = json!(row.get_str("publishedBy").ok());
     value["provisioning"] = row
         .get_document("provisioning")
         .ok()
@@ -1203,12 +1205,69 @@ fn draft_filter(id: ObjectId, revision: i64) -> Result<Document> {
     Ok(filter)
 }
 
+fn publication(
+    content: Content,
+    revision: i64,
+    publisher: &str,
+) -> std::result::Result<(String, Document), JsonError> {
+    let slug = content.statement_slug();
+    let frozen = content.frozen()?;
+    let slug = slug.ok_or_else(|| invalid("statement_slug_required"))?;
+    if !problem_ids::valid_slug(&slug) {
+        return Err(invalid("invalid_statement_slug").into());
+    }
+    if let Err(diagnostic) = mathesis_verifier::validate_target(&provisioning::lean_file(&frozen)) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "invalid_lean_target", "diagnostic": diagnostic})),
+        ));
+    }
+    let publication = doc! {
+        "statementSlug": &slug, "stage": "queued", "publishedRevision": revision,
+        "frozen": document(&frozen)?, "publishedAt": DateTime::now(),
+        "publishedBy": publisher,
+    };
+    Ok((slug, publication))
+}
+
+async fn publish_content(
+    State(a): State<App>,
+    h: HeaderMap,
+    body: Body<Content>,
+) -> axum::response::Result<Response> {
+    let publisher = auth::publisher(&a, &h, Method::POST, &permissions::PUBLISH_PROBLEMS).await?;
+    let bad_key = invalid("invalid_idempotency_key");
+    let key = identity::one(&h, "idempotency-key")
+        .map_err(|_| bad_key)?
+        .filter(|key| bson::Uuid::parse_str(key).is_ok_and(|uuid| uuid.to_string() == *key))
+        .ok_or(bad_key)?;
+    let request = serde_json::to_string(&(&a.organization_id, &publisher.subject, key))
+        .map_err(|_| BAD_DATA)?;
+    let mut aliases = Vec::new();
+    let content = input(body)?.normalized(&[], &mut aliases, &[])?;
+    let digest = auth::sha256(&serde_json::to_string(&content).map_err(|_| BAD_DATA)?);
+    let mut row = document(&content)?;
+    write_aliases(&mut row, &aliases)?;
+    let (slug, fields) = publication(content, 1, &publisher.subject)?;
+    row.extend(fields);
+    row.insert("revision", 1_i64);
+    let row = a
+        .store
+        .insert_publication(&slug, &request, &digest, row)
+        .await?;
+    if row.get_str("stage").map_err(|_| BAD_DATA)? == "queued" {
+        let id = row.get_object_id("_id").map_err(|_| BAD_DATA)?;
+        return Ok(provision(&a, id, row).await?);
+    }
+    Ok(view(row)?.into_response())
+}
+
 async fn publish(
     State(a): State<App>,
     h: HeaderMap,
     Path(id): Path<String>,
     body: Body<Publish>,
-) -> Result<Response> {
+) -> axum::response::Result<Response> {
     let publisher = auth::publisher(&a, &h, Method::POST, &permissions::PUBLISH_PROBLEMS).await?;
     let id = parse_id(&id)?;
     let revision = input(body)?.revision;
@@ -1221,39 +1280,21 @@ async fn publish(
         || row.contains_key("problemId")
         || row.get_i64("revision").unwrap_or(0) != revision
     {
-        return Err(REVISION_CONFLICT);
+        return Err(REVISION_CONFLICT.into());
     }
-    let content = content(&row)?;
-    let slug = content.statement_slug();
-    let frozen = content.frozen()?;
-    let slug = slug.ok_or_else(|| invalid("statement_slug_required"))?;
-    if !problem_ids::valid_slug(&slug) {
-        return Err(invalid("invalid_statement_slug"));
-    }
-    if let Err(diagnostic) = mathesis_verifier::validate_target(&provisioning::lean_file(&frozen)) {
-        return Ok((
-            StatusCode::BAD_REQUEST,
-            Json(json!({"error": "invalid_lean_target", "diagnostic": diagnostic})),
-        )
-            .into_response());
-    }
-    let publication = doc! {
-        "statementSlug": &slug, "stage": "queued", "publishedRevision": revision,
-        "frozen": document(&frozen)?, "publishedAt": DateTime::now(),
-        "publishedBy": publisher.subject,
-    };
+    let (slug, publication) = publication(content(&row)?, revision, &publisher.subject)?;
     let updated = a
         .store
         .freeze_problem(id, &slug, filter, publication)
         .await?;
     if let Some(row) = updated {
-        return provision(&a, id, row).await;
+        return Ok(provision(&a, id, row).await?);
     }
     let row = load(&a, id).await?;
     if published(&row, revision) {
         Ok(view(row)?.into_response())
     } else {
-        Err(REVISION_CONFLICT)
+        Err(REVISION_CONFLICT.into())
     }
 }
 
@@ -1278,7 +1319,11 @@ async fn recover(State(a): State<App>, h: HeaderMap, Path(id): Path<String>) -> 
 async fn provision(a: &App, id: ObjectId, last_saved: Document) -> Result<Response> {
     use provisioning::ResumeError;
 
-    let attempt = a.problem_provisioner.resume(id).await;
+    let attempt = if last_saved.get_str("stage").ok() == Some("queued") {
+        a.problem_provisioner.start(id).await
+    } else {
+        a.problem_provisioner.resume(id).await
+    };
     let current = load(a, id).await;
     match (attempt, current) {
         (_, Err(error)) if error.0 == StatusCode::NOT_FOUND => Err(error),
