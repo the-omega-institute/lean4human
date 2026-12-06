@@ -308,13 +308,14 @@ pub fn landed_candidate(closed: bool, distinct_base: bool, distinct_head: bool) 
 }
 
 /// The first migration changes the checker. The activation step enables solution updates.
-/// An active topic can later adopt the fork precheck workflow.
+/// An active topic can adopt the fork precheck workflow, then its verified revision.
 #[cfg_attr(not(verus_keep_ghost), derive(Debug, PartialEq, Eq))]
 #[derive(Clone, Copy)]
 pub enum Checker {
     Original,
     Updates,
     Fork,
+    VerifiedFork,
     Unknown,
 }
 
@@ -323,14 +324,16 @@ pub enum Checker {
         (result matches Some(Checker::Original)) <==> prior.is_none() && (base matches Checker::Original) && (next.is_none() || next matches Some(Checker::Updates)),
         (result matches Some(Checker::Updates)) <==> (prior matches Some(Checker::Original)) && (base matches Checker::Updates) && (next.is_none() || next matches Some(Checker::Updates)),
         (result matches Some(Checker::Fork)) <==> (prior.is_none() || prior matches Some(Checker::Updates)) && (base matches Checker::Updates) && (next matches Some(Checker::Fork)),
+        (result matches Some(Checker::VerifiedFork)) <==> (prior.is_none() || prior matches Some(Checker::Fork)) && (base matches Checker::Fork) && (next matches Some(Checker::VerifiedFork)),
         !(result matches Some(Checker::Unknown)),
 ))]
 pub fn migration(prior: Option<Checker>, base: Checker, next: Option<Checker>) -> Option<Checker> {
-    use Checker::{Fork, Original, Updates};
+    use Checker::{Fork, Original, Updates, VerifiedFork};
     match (prior, base, next) {
         (None, Original, None | Some(Updates)) => Some(Original),
         (Some(Original), Updates, None | Some(Updates)) => Some(Updates),
         (None | Some(Updates), Updates, Some(Fork)) => Some(Fork),
+        (None | Some(Fork), Fork, Some(VerifiedFork)) => Some(VerifiedFork),
         _ => None,
     }
 }
@@ -392,6 +395,11 @@ verus! {
         let fork = source_evidence(true, true, true, true, true);
         assert(stale matches SourceEvidence::Later);
         assert(fork matches SourceEvidence::Conflict);
+
+        let upgrade = migration(Some(Checker::Fork), Checker::Fork, Some(Checker::VerifiedFork));
+        let skipped = migration(Some(Checker::Updates), Checker::Fork, Some(Checker::VerifiedFork));
+        assert(upgrade matches Some(Checker::VerifiedFork));
+        assert(skipped.is_none());
 
         let blocked = recover_merge(false, true, true);
         let confirmed = recover_merge(true, true, true);
