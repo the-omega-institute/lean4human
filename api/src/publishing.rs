@@ -1209,7 +1209,7 @@ fn publication(
     content: Content,
     revision: i64,
     publisher: &str,
-) -> axum::response::Result<(String, Document)> {
+) -> std::result::Result<(String, Document), JsonError> {
     let slug = content.statement_slug();
     let frozen = content.frozen()?;
     let slug = slug.ok_or_else(|| invalid("statement_slug_required"))?;
@@ -1220,8 +1220,7 @@ fn publication(
         return Err((
             StatusCode::BAD_REQUEST,
             Json(json!({"error": "invalid_lean_target", "diagnostic": diagnostic})),
-        )
-            .into());
+        ));
     }
     let publication = doc! {
         "statementSlug": &slug, "stage": "queued", "publishedRevision": revision,
