@@ -425,14 +425,17 @@ fn fork_precheck_upgrade_preserves_the_admitted_topic() {
     run.path = PROOF_WORKFLOW.into();
     run.event = "pull_request_target".into();
 
-    for (base, next) in [
+    let upgrades = [
         (UPDATE_CHECKER, FORK_CHECKER),
         (FORK_CHECKER, VERIFIED_FORK_CHECKER),
         (VERIFIED_FORK_CHECKER, SITE_REVIEW_CHECKER),
         (VERIFIED_FORK_CHECKER, RUN_UPSTREAM_CHECKER),
         (SITE_REVIEW_CHECKER, RUN_UPSTREAM_CHECKER),
         (RUN_UPSTREAM_CHECKER, MODULE_CACHE_CHECKER),
-    ] {
+        (RUN_UPSTREAM_CHECKER, ORIGINAL_EVENT_CHECKER),
+        (MODULE_CACHE_CHECKER, ORIGINAL_EVENT_CHECKER),
+    ];
+    for (base, next) in upgrades {
         let mut original = fixture["registry"].clone();
         original["harness_revision"] = json!(base);
         original["allow_solution_updates"] = json!(true);
@@ -454,11 +457,10 @@ fn fork_precheck_upgrade_preserves_the_admitted_topic() {
             VERIFIED_FORK_CHECKER,
             SITE_REVIEW_CHECKER,
             RUN_UPSTREAM_CHECKER,
+            MODULE_CACHE_CHECKER,
+            ORIGINAL_EVENT_CHECKER,
         ] {
-            if wrong != next
-                && !(base == VERIFIED_FORK_CHECKER
-                    && matches!(wrong, SITE_REVIEW_CHECKER | RUN_UPSTREAM_CHECKER))
-            {
+            if !upgrades.contains(&(base, wrong)) {
                 let mut other = candidate.clone();
                 other["harness_revision"] = json!(wrong);
                 assert_eq!(check(&other), Err(INVALID_UPGRADE));
@@ -567,6 +569,28 @@ fn fork_precheck_upgrade_follows_the_verified_topic_history() {
     }
     for prior in [Some(SITE_REVIEW_CHECKER), Some(MODULE_CACHE_CHECKER)] {
         assert_eq!(next_policy_upgrade(prior, &cache), Err(OWNER_UNVERIFIED));
+    }
+    for base in [RUN_UPSTREAM_CHECKER, MODULE_CACHE_CHECKER] {
+        let update = doc! {"checkerRevision": base, "nextCheckerRevision": ORIGINAL_EVENT_CHECKER};
+        for prior in [None, Some(base)] {
+            assert_eq!(
+                next_policy_upgrade(prior, &update),
+                Ok(ORIGINAL_EVENT_CHECKER)
+            );
+        }
+        for other in [
+            SITE_REVIEW_CHECKER,
+            RUN_UPSTREAM_CHECKER,
+            MODULE_CACHE_CHECKER,
+            ORIGINAL_EVENT_CHECKER,
+        ] {
+            if other != base {
+                assert_eq!(
+                    next_policy_upgrade(Some(other), &update),
+                    Err(OWNER_UNVERIFIED)
+                );
+            }
+        }
     }
     let corrupt = doc! {"checkerRevision": CHECKER, "nextCheckerRevision": false};
     assert_eq!(next_policy_upgrade(None, &corrupt), Err(OWNER_UNVERIFIED));
