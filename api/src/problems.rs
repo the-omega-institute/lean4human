@@ -1,4 +1,5 @@
 use super::*;
+use crate::catalog_policy as policy;
 use crate::proofs::{
     decision_verdict, proof_binding, registered_proofs, sha, with_contribution_receipt,
     with_proof_decision, ProofCitation, ProofRecord, ProofVerdict,
@@ -88,6 +89,7 @@ struct Browse {
     locale: &'static str,
     query: String,
     tags: TagFilters,
+    direction: policy::Direction,
     before: Option<String>,
     after: Option<String>,
     limit: usize,
@@ -153,14 +155,19 @@ impl TagFilters {
                 let all = category == TagCategory::Status && value == "all";
                 let valid = all || system_key(category, value);
                 let keys = self.system.entry(category).or_default();
-                if !valid || self.aliases.contains(&category) || (alias && !keys.is_empty()) {
-                    return Err(INVALID_QUERY);
-                }
-                if keys.iter().any(|key| key == value) {
-                    return Ok(());
-                }
-                if !keys.is_empty() && (all || keys.iter().any(|key| key == "all")) {
-                    return Err(INVALID_QUERY);
+                let action = policy::system_filter(policy::FilterState {
+                    valid_key: valid,
+                    legacy_alias_seen: self.aliases.contains(&category),
+                    legacy_parameter: alias,
+                    has_keys: !keys.is_empty(),
+                    duplicate: keys.iter().any(|key| key == value),
+                    selects_all: all,
+                    already_all: keys.iter().any(|key| key == "all"),
+                });
+                match action {
+                    policy::FilterAction::Reject => return Err(INVALID_QUERY),
+                    policy::FilterAction::Keep => return Ok(()),
+                    policy::FilterAction::Append => {}
                 }
                 if alias {
                     self.aliases.insert(category);
@@ -172,11 +179,14 @@ impl TagFilters {
         };
         let key = value.trim();
         let selected = self.groups.values().map(Vec::len).sum();
-        if !crate::tag_filter_budget::can_add(selected)
-            || key.is_empty()
-            || (key.len() > MAX_SUBJECT_BYTES && key.chars().count() > MAX_LEGACY_SUBJECT_CHARS)
-            || key.chars().any(char::is_control)
-        {
+        if !policy::editorial_key(
+            crate::tag_filter_budget::can_add(selected),
+            key.len(),
+            key.chars().count(),
+            key.chars().any(char::is_control),
+            MAX_SUBJECT_BYTES,
+            MAX_LEGACY_SUBJECT_CHARS,
+        ) {
             return Err(INVALID_QUERY);
         }
         self.groups
@@ -237,6 +247,7 @@ impl Browse {
             locale: &LOCALES.default_locale,
             query: String::new(),
             tags: TagFilters::default(),
+            direction: policy::Direction::Initial,
             before: None,
             after: None,
             limit: 20,
@@ -273,15 +284,17 @@ impl Browse {
                 _ => return Err(INVALID_QUERY),
             }
         }
-        if browse.after.is_some() && browse.before.is_some() {
-            return Err(INVALID_QUERY);
-        }
+        browse.direction = policy::direction(browse.after.is_some(), browse.before.is_some())
+            .ok_or(INVALID_QUERY)?;
         let has_new_group = browse
             .tags
             .system
             .keys()
             .any(|category| !browse.tags.aliases.contains(category));
-        if !has_new_group && !browse.tags.system.contains_key(&TagCategory::Status) {
+        if policy::default_unproved(
+            has_new_group,
+            browse.tags.system.contains_key(&TagCategory::Status),
+        ) {
             // Historical bare, tag-only and background= links defaulted to unresolved.
             browse.tags.push("status", "unproved")?;
         }
@@ -391,17 +404,22 @@ impl Literature {
         };
         tags.retain(|tag| tag.category.is_editorial());
         tags.extend(system_tags().filter(|tag| {
-            match tag.category {
-                TagCategory::Status => tag.key == status_key,
-                TagCategory::Background => {
-                    self.roles.contains(&tag.key) || (self.roles.is_empty() && tag.key == "unknown")
-                }
-                TagCategory::Contribution => self
-                    .contribution
+            let category = match tag.category {
+                TagCategory::Status => policy::SystemCategory::Status,
+                TagCategory::Background => policy::SystemCategory::Background,
+                TagCategory::Contribution => policy::SystemCategory::Contribution,
+                _ => policy::SystemCategory::Editorial,
+            };
+            policy::show_system_tag(
+                category,
+                tag.key == status_key,
+                self.roles.contains(&tag.key),
+                self.roles.is_empty(),
+                tag.key == "unknown",
+                self.contribution
                     .as_ref()
                     .is_some_and(|c| c.kind == tag.key),
-                _ => false,
-            }
+            )
         }));
     }
 }
@@ -520,7 +538,11 @@ struct ProblemPage {
 async fn list(State(app): State<App>, RawQuery(raw): RawQuery) -> Result<Json<ProblemPage>> {
     let browse = Browse::parse(raw.as_deref())?;
     let collection = app.public_problems.collection(&app.store).await?;
-    let sort = if browse.after.is_some() { 1 } else { -1 };
+    let sort = if matches!(browse.direction, policy::Direction::Newer) {
+        1
+    } else {
+        -1
+    };
     let mut pipeline = vec![doc! { "$match": browse.filter() }];
     if let Some(cursor) = &browse.before {
         pipeline.push(doc! {"$match": {"problemId": {"$lt": cursor}}});
@@ -536,7 +558,12 @@ async fn list(State(app): State<App>, RawQuery(raw): RawQuery) -> Result<Json<Pr
         .get(&TagCategory::Status)
         .filter(|keys| !keys.iter().any(|key| key == "all"));
     let contributions = browse.tags.system.get(&TagCategory::Contribution);
-    if statuses.is_none() && contributions.is_none() {
+    let plan = policy::evidence_filters(
+        statuses.is_some(),
+        statuses.is_some_and(|keys| keys.len() == 1 && keys[0] == "unproved"),
+        contributions.is_some(),
+    );
+    if matches!(plan.limit_at, policy::LimitAt::Catalog) {
         pipeline.push(limit.clone());
     }
     if let Some(keys) = contributions {
@@ -550,13 +577,11 @@ async fn list(State(app): State<App>, RawQuery(raw): RawQuery) -> Result<Json<Pr
     ]);
     if let Some(keys) = statuses {
         pipeline.push(doc! {"$match": {"status": {"$in":keys}}});
-        if contributions.is_none() {
+        if matches!(plan.limit_at, policy::LimitAt::Status) {
             pipeline.push(limit.clone());
         }
     }
-    if !statuses.is_some_and(|keys| keys.len() == 1 && keys[0] == "unproved")
-        || contributions.is_some()
-    {
+    if plan.read_contribution {
         pipeline.push(with_contribution_receipt());
     }
     if let Some(keys) = contributions {
@@ -580,28 +605,22 @@ async fn list(State(app): State<App>, RawQuery(raw): RawQuery) -> Result<Json<Pr
         .await?
         .try_collect()
         .await?;
-    let more = rows.len() > browse.limit;
-    rows.truncate(browse.limit);
-    if browse.after.is_some() {
+    let more = policy::retain_window(&mut rows, browse.limit);
+    if matches!(browse.direction, policy::Direction::Newer) {
         rows.reverse();
     }
     let problems = rows
         .into_iter()
         .map(|row| ProblemSummary::from_row(row, browse.locale))
         .collect::<Result<Vec<_>>>()?;
+    let cursors = policy::page_cursors(&browse.direction, !problems.is_empty(), more);
     let next_before = problems
         .last()
-        .filter(|_| browse.after.is_some() || more)
+        .filter(|_| cursors.older)
         .map(|problem| problem.problem_id.clone());
     let previous_after = problems
         .first()
-        .filter(|_| {
-            if browse.after.is_some() {
-                more
-            } else {
-                browse.before.is_some()
-            }
-        })
+        .filter(|_| cursors.newer)
         .map(|problem| problem.problem_id.clone());
     Ok(Json(ProblemPage {
         problems,
@@ -760,7 +779,7 @@ async fn tags(State(app): State<App>, RawQuery(raw): RawQuery) -> Result<Json<Ta
             "in": {"$setUnion": ["$$value", "$$this"]}}}}},
         doc! {"$set": {"selected": filters.option_priority()}},
         doc! {"$sort": {"selected": -1, "_id.category": 1, language: 1, "_id.key": 1}},
-        doc! {"$limit": 100 - system.len() as i64},
+        doc! {"$limit": policy::editorial_options_limit(system.len()) as i64},
         doc! {"$project": {"_id": 0, "category": "$_id.category", "key": "$_id.key", "en": 1, "zh": 1, "aliases": 1}},
     ]);
     let mut tags: Vec<TagOption> = collection
@@ -881,19 +900,22 @@ struct ProblemDetail {
 
 fn external_url(text: &str) -> Option<Url> {
     let url = Url::parse(text).ok()?;
-    (matches!(url.scheme(), "http" | "https")
-        && url.host_str().is_some()
-        && url.username().is_empty()
-        && url.password().is_none())
+    policy::external_url(
+        matches!(url.scheme(), "http" | "https"),
+        url.host_str().is_some(),
+        !url.username().is_empty(),
+        url.password().is_some(),
+    )
     .then_some(url)
 }
 
 pub(crate) fn repository_url(text: &str) -> Option<Url> {
     let mut base = external_url(text)?;
-    if base.origin().ascii_serialization() != "https://github.com"
-        || base.query().is_some()
-        || base.fragment().is_some()
-    {
+    if !policy::github_origin(
+        base.origin().ascii_serialization() == "https://github.com",
+        base.query().is_some(),
+        base.fragment().is_some(),
+    ) {
         return None;
     }
     let path = base.path().trim_end_matches('/');
@@ -921,7 +943,11 @@ pub(crate) fn github_link(
         let mut path = link.path_segments_mut().map_err(|_| INVALID_RECORD)?;
         for part in parts {
             let part = part.as_ref();
-            if part.is_empty() || matches!(part, "." | "..") || part.chars().any(char::is_control) {
+            if !policy::path_segment(
+                !part.is_empty(),
+                matches!(part, "." | ".."),
+                part.chars().any(char::is_control),
+            ) {
                 return Err(INVALID_RECORD);
             }
             path.push(part);
@@ -984,8 +1010,7 @@ async fn evidence_page(
         .await?
         .try_collect()
         .await?;
-    let more = history.len() > PROOF_PAGE_SIZE;
-    history.truncate(PROOF_PAGE_SIZE);
+    let more = policy::retain_window(&mut history, PROOF_PAGE_SIZE);
     let next_before = history
         .last()
         .filter(|_| more)
