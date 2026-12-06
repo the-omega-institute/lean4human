@@ -178,7 +178,7 @@ NyxID 汇总直接角色和组继承角色授予的权限。如果某组已经�
 ### 用组织服务账号发布题目
 
 1. 在 NyxID 打开部署组织的「服务账号」，创建常规服务账号。在「Allowed Scopes」中填写 `lean4human:problem.publish`。为发布任务保存客户端凭据，并从详情复制**服务账号 ID**。
-2. 以部署组织管理员身份登录 Lean4Human，打开「账号 → 组织权限 → 发布或恢复题目 → 组织服务账号」，填入账号 ID，选择「加入服务账号」并保存。每次新增 ID 时，本站使用管理员的 OAuth 授权核对 NyxID 记录的 `id`、`owner_id`、`purpose=general` 和 `is_active=true`。已启用 Agent Key 管理时，管理员也可将账号登记为允许 Key 授权的候选，并为该动作加入本人的个人父 Key ID。保存后，本人的 Key 可通过 `/api/v1/admin/permissions/actions/problem.publish/service-accounts/{subject}` 管理授权。[使用个人 Agent Key 管理一项授权](#使用个人-agent-key-管理一项授权)
+2. 以部署组织管理员身份登录 Lean4Human，打开「账号 → 组织权限 → 发布或恢复题目 → 组织服务账号」，填入账号 ID，选择「加入服务账号」并保存。每次新增 ID 时，本站使用管理员的 OAuth 授权核对 NyxID 记录的 `id`、`owner_id`、`purpose=general` 和 `is_active=true`。要从 CLI 管理授权，在「可授予此动作的服务账号」登记该账号并保存，再用本人的个人 Agent Key 经组织已有 NyxID 连接调用授权接口。本站核对当前组织管理员角色。[发布指南和 CLI 示例](https://lean4human-lean4human.apps.nyxid.ai/zh/permission-guide#service-account-publication)
 3. 使用客户端凭据向 NyxID 令牌端点提交 `grant_type=client_credentials` 和 `scope=lean4human:problem.publish`。向 `POST /api/v1/problems/publications` 发送完整的 JSON 题面，以 `Authorization: Bearer <access_token>` 传入令牌，以 `Idempotency-Key` 传入为本次发布生成的小写 UUID。正文填写标题、命题、Lean 目标、原始出处，并按需附译文和参考资料。没有可生成标识的英文标题时，填写 `statementSlug`。任务用这一次请求即可发题。
 4. 将幂等键与原文一起保存。若响应丢失，使用同一键和相同内容重试。成功响应包含永久 `problemId` 和建仓进度。同一发布者用已使用的键提交不同有效内容会收到 409。采用草稿工作流时，仍可将已保存的版本（例如 `{"revision":3}`）提交到 `POST /api/v1/admin/problems/{id}/publish`。两个入口每次都核对 `problem.publish`。[发布接口](../api/src/publishing-openapi.json)
 
