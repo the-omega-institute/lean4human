@@ -70,6 +70,32 @@
         "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ProblemDraftEdit"}}}}
       }
     },
+    "/api/v1/problems/publications": {
+      "post": {
+        "summary": "Publish complete problem content and start repository provisioning",
+        "operationId": "publishProblemContent",
+        "description": "Submit the complete content with a title, statement, Lean target and a usable statement slug or English title. The server validates the content and generated Target.lean before creating the publication. The caller may repeat a request with the same key and content to read the same publication.",
+        "parameters": [{"in": "header", "name": "Idempotency-Key", "required": true, "description": "Use a distinct lowercase UUID per logical publication by this caller. Reuse it on retries.", "schema": {"type": "string", "format": "uuid", "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"}}],
+        "security": [{"NyxIDProxy": [], "NyxIDDelegation": []}, {"NyxIDProxy": [], "NyxIDForwardedBearer": []}, {"BrowserSession": []}, {"NyxIDServiceAccount": []}],
+        "responses": {
+          "200": {"description": "The publication with its permanent identifier and current provisioning status, including any recorded provider failure. The first successful request and subsequent identical requests return HTTP 200 and the current state of the same publication.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AdminProblem"}}}},
+          "401": {"description": "Provide an authorized browser session, a fresh signed proxy assertion with matching authorization, or a current NyxID service account access token.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
+          "403": {"description": "The organization policy must grant problem.publish to the caller. A service account also needs the lean4human:problem.publish token scope and any automation claims required by the rule. Browser mutations require the same origin.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
+          "409": {"description": "This caller previously used this key with different content, or the browser account changed.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
+          "503": {"$ref": "#/components/responses/AdminProblemUnavailable"},
+          "400": {
+            "description": "The header is missing, duplicated or malformed, the content is invalid, or the pinned Mathesis checker rejected the target file.",
+            "content": {"application/json": {"schema": {"oneOf": [
+              {"allOf": [{"$ref": "#/components/schemas/Error"}, {"maxProperties": 1}]},
+              {"$ref": "#/components/schemas/InvalidLeanTarget"}
+            ]}}}
+          },
+          "413": {"description": "The request exceeds 256 KiB.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
+          "415": {"description": "Send JSON with Content-Type application/json.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}}
+        },
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ProblemDraftContent"}}}}
+      }
+    },
     "/api/v1/admin/problems/{id}/publish": {
       "parameters": [{"in": "path", "name": "id", "required": true, "schema": {"type": "string", "pattern": "^[0-9a-f]{24}$"}}],
       "post": {

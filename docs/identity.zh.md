@@ -148,11 +148,12 @@ NyxID 汇总直接角色和组继承角色授予的权限。如果某组已经�
 
 NyxID 汇总直接角色和组继承角色授予的权限。如果某组已经通过角色授予某项权限，属于该组就意味着具备该权限。签名中提供合并后的权限列表，无法追溯某项权限由哪个角色贡献。同一主体的两个任务携带相同声明，对同一动作和资源会得到相同的本站判定。管理员可从本人声明和本站已有值中选取候选，也可录入已知标识。实际调用时再以签名值匹配。[NyxID 权限计算](https://github.com/ChronoAIProject/NyxID/blob/1a692583259ae572fa1c88edba532747dd27fffc/backend/src/services/rbac_helpers.rs#L54)
 
-### 用组织服务账号发布已保存的题目
+### 用组织服务账号发布题目
 
 1. 在 NyxID 打开部署组织的「服务账号」，创建常规服务账号。在「Allowed Scopes」中填写 `lean4human:problem.publish`。为发布任务保存客户端凭据，并从详情复制**服务账号 ID**。
 2. 以部署组织管理员身份登录 Lean4Human，打开「账号 → 组织权限 → 发布或恢复题目 → 组织服务账号」，填入账号 ID，选择「加入服务账号」并保存。每次新增 ID 时，本站使用管理员的 OAuth 授权核对 NyxID 记录的 `id`、`owner_id`、`purpose=general` 和 `is_active=true`。本版本通过网页管理这项授权，个人 Agent Key 管理仍在开发中。[Agent Key 管理进度](https://github.com/the-omega-institute/lean4human/issues/170)
-3. 发布任务使用客户端凭据向 NyxID 令牌端点提交 `grant_type=client_credentials` 和 `scope=lean4human:problem.publish`。携带 `Authorization: Bearer <access_token>` 直接请求本站 `POST /api/v1/admin/problems/{id}/publish`。路径中填写内部草稿 ID，JSON 正文填写已保存的版本，例如版本 3 对应 `{"revision":3}`。本站验证访问令牌的签名、精确 scope 和 `sa=true`，用此令牌向 UserInfo 实时确认主体和声明，再按当前 problem.publish 规则核对账号 ID 和已配置的附加条件。这项授权仅覆盖此发布接口。读取草稿、编辑、恢复发布、复核证明和管理权限各有授权要求。[发布接口](../api/src/publishing-openapi.json)
+3. 使用客户端凭据向 NyxID 令牌端点提交 `grant_type=client_credentials` 和 `scope=lean4human:problem.publish`。向 `POST /api/v1/problems/publications` 发送完整的 JSON 题面，以 `Authorization: Bearer <access_token>` 传入令牌，以 `Idempotency-Key` 传入为本次发布生成的小写 UUID。正文填写标题、命题、Lean 目标、原始出处，并按需附译文和参考资料。没有可生成标识的英文标题时，填写 `statementSlug`。任务用这一次请求即可发题。
+4. 将幂等键与原文一起保存。若响应丢失，使用同一键和相同内容重试。成功响应包含永久 `problemId` 和建仓进度。同一发布者用已使用的键提交不同有效内容会收到 409。采用草稿工作流时，仍可将已保存的版本（例如 `{"revision":3}`）提交到 `POST /api/v1/admin/problems/{id}/publish`。两个入口每次都核对 `problem.publish`。[发布接口](../api/src/publishing-openapi.json)
 
 | NyxID 配置 | Lean4Human 可使用的依据 |
 | --- | --- |
@@ -163,7 +164,7 @@ NyxID 汇总直接角色和组继承角色授予的权限。如果某组已经�
 
 [NyxID 组织创建表单](https://github.com/ChronoAIProject/NyxID/blob/898fdf245d7d5b1f0bfb3ae9a00f2e659579133e/frontend/src/components/orgs/org-service-accounts-tab.tsx#L127-L146) · [服务账号访问令牌](https://github.com/ChronoAIProject/NyxID/blob/898fdf245d7d5b1f0bfb3ae9a00f2e659579133e/backend/src/crypto/jwt.rs#L1256-L1304) · [UserInfo](https://github.com/ChronoAIProject/NyxID/blob/898fdf245d7d5b1f0bfb3ae9a00f2e659579133e/backend/src/handlers/oauth.rs#L3091-L3151)
 
-验收新发布时，提交一份确认要公开的已保存草稿，核对永久 `problemId`、`publishedRevision`、建仓阶段和公开目录中的题目。重复提交同一版本会返回已有发布结果。撤权时，在同一权限页移除账号 ID 并保存，再用同一枚仍然有效的令牌重试，应得到 403。缩减 NyxID 的允许 scope 对后续签发的令牌生效。停用账号、撤销其令牌或轮换密钥也会使已签发的令牌失效。[NyxID 令牌校验](https://github.com/ChronoAIProject/NyxID/blob/898fdf245d7d5b1f0bfb3ae9a00f2e659579133e/backend/src/services/service_account_service.rs#L713-L742)
+验收新发布时，提交一份确认要公开的完整题面，核对永久 `problemId`、`publishedRevision`、建仓阶段和公开目录中的题目。以同一键重发相同内容会返回已有发布结果。撤权时，在同一权限页移除账号 ID 并保存，再用同一枚仍然有效的令牌重试，应得到 403。缩减 NyxID 的允许 scope 对后续签发的令牌生效。停用账号、撤销其令牌或轮换密钥也会使已签发的令牌失效。[NyxID 令牌校验](https://github.com/ChronoAIProject/NyxID/blob/898fdf245d7d5b1f0bfb3ae9a00f2e659579133e/backend/src/services/service_account_service.rs#L713-L742)
 
 ## 题库自动化可以隔离哪些工作？
 
@@ -172,7 +173,7 @@ Nightly index   -> public catalog + proof history      -> public GET
 Quality check   -> draft list + draft detail           -> problem.read
 Translator      -> draft contents + translations       -> problem.read + problem.edit
 Browser / proxy -> publish or recover a numbered item  -> problem.publish
-Service Account -> publish a saved revision directly   -> problem.publish + any claim requirements
+Service Account -> submit content or publish a revision   -> problem.publish + any claim requirements
 Proof operator  -> replay / merge a verified attempt   -> proof.review
 Repository CI   -> signed GitHub event + proof receipt -> verified proof workflow
 Site deployer   -> update web/API images               -> chrono-cd service

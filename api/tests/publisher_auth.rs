@@ -4,7 +4,9 @@ const PROOF_REPLAY: &str =
     "/api/v1/admin/problems/L4H-20261201-235959-CDEF-AddZero/proof-attempts/2/1/replay";
 const PROOF_MERGE: &str =
     "/api/v1/admin/problems/L4H-20261201-235959-CDEF-AddZero/proof-attempts/2/1/merge";
-const PUBLISHER_OPERATIONS: [(&str, &str, &str); 9] = [
+const PUBLICATIONS: &str = "/api/v1/problems/publications";
+const PUBLISHER_OPERATIONS: [(&str, &str, &str); 10] = [
+    (PUBLICATIONS, "post", "publishProblemContent"),
     (PROBLEMS, "get", "listAdminProblems"),
     (PROBLEMS, "post", "createProblemDraft"),
     ("/api/v1/admin/problems/{id}", "get", "readAdminProblem"),
@@ -42,6 +44,7 @@ async fn publishing_discovery_requires_authorization() {
     env.insert("L4H_PUBLISHER_ORG_ID".into(), "publisher".into());
     let app = Application::new(defaults(), &env).await.unwrap();
     for (method, path) in [
+        (M::POST, PUBLICATIONS),
         (M::GET, PROBLEMS),
         (M::POST, PROBLEMS),
         (
@@ -105,7 +108,7 @@ async fn publishing_discovery_requires_authorization() {
         .push(json!({"BrowserSession": []}));
     for (path, method, operation) in PUBLISHER_OPERATIONS {
         let mut operation_security = full_security.clone();
-        if operation == "publishProblem" {
+        if matches!(operation, "publishProblem" | "publishProblemContent") {
             operation_security
                 .as_array_mut()
                 .unwrap()
@@ -224,6 +227,34 @@ async fn organization_service_account_grant_and_revocation() {
     let machine = bearer(&claims);
     let mut content = fixture("Displacement");
     content["statementSlug"] = json!("Displacement");
+    let mut direct = machine.clone();
+    direct.insert(
+        "Idempotency-Key",
+        "50be32c1-16c4-4844-8a6b-9ccba40db367".parse().unwrap(),
+    );
+    let mut direct_content = fixture("Constant velocity from two observations");
+    direct_content["statementSlug"] = json!("VelocityFromTwoObservations");
+    direct_content["translations"] =
+        json!({"zh":{"title":"两次观测的恒定速度","statement":"给定两次观测求恒定速度。"}});
+    expect(
+        &app,
+        M::POST,
+        PUBLICATIONS,
+        &direct,
+        direct_content.clone(),
+        403,
+    )
+    .await;
+    assert_eq!(
+        app.store
+            .problems()
+            .await
+            .unwrap()
+            .count_documents(doc! {})
+            .await
+            .unwrap(),
+        0
+    );
     let draft = expect(&app, M::POST, PROBLEMS, &admin, content, 201).await;
     let draft_id = draft["id"].as_str().unwrap();
     let revision = draft["revision"].as_i64().unwrap();
@@ -282,6 +313,136 @@ async fn organization_service_account_grant_and_revocation() {
     assert_eq!(
         expect(&app, M::GET, PERMISSIONS, &admin, Value::Null, 200).await,
         saved
+    );
+    let problems = app.store.problems().await.unwrap();
+    let baseline = problems.count_documents(doc! {}).await.unwrap();
+    let mut wrong_scope = claims.clone();
+    wrong_scope["scope"] = json!("roles");
+    let mut denied = bearer(&wrong_scope);
+    denied.insert("Idempotency-Key", direct["Idempotency-Key"].clone());
+    expect(
+        &app,
+        M::POST,
+        PUBLICATIONS,
+        &denied,
+        direct_content.clone(),
+        403,
+    )
+    .await;
+    let mut invalid = direct_content.clone();
+    invalid["statement"] = json!("");
+    expect(&app, M::POST, PUBLICATIONS, &direct, invalid, 400).await;
+    let mut invalid_target = direct_content.clone();
+    invalid_target["leanStatement"] =
+        json!("import Mathlib\n\ndef wishpool_target_prop : Prop := by sorry\n");
+    let target_error = expect(&app, M::POST, PUBLICATIONS, &direct, invalid_target, 400).await;
+    assert_eq!(target_error["error"], "invalid_lean_target");
+    expect(
+        &app,
+        M::POST,
+        PUBLICATIONS,
+        &machine,
+        direct_content.clone(),
+        400,
+    )
+    .await;
+    let mut duplicate = direct.clone();
+    duplicate.append("Idempotency-Key", direct["Idempotency-Key"].clone());
+    expect(
+        &app,
+        M::POST,
+        PUBLICATIONS,
+        &duplicate,
+        direct_content.clone(),
+        400,
+    )
+    .await;
+    assert_eq!(problems.count_documents(doc! {}).await.unwrap(), baseline);
+
+    let (one, two) = tokio::join!(
+        expect(
+            &app,
+            M::POST,
+            PUBLICATIONS,
+            &direct,
+            direct_content.clone(),
+            200
+        ),
+        expect(
+            &app,
+            M::POST,
+            PUBLICATIONS,
+            &direct,
+            direct_content.clone(),
+            200
+        ),
+    );
+    assert!(one["problemId"]
+        .as_str()
+        .unwrap()
+        .ends_with("-VelocityFromTwoObservations"));
+    assert_eq!(one["id"], two["id"]);
+    assert_eq!(one["problemId"], two["problemId"]);
+    assert_eq!(
+        one["content"]["translations"]["zh"]["title"],
+        "两次观测的恒定速度"
+    );
+    assert_eq!(one["content"]["source"], direct_content["source"]);
+    assert_eq!(
+        one["content"]["references"][0]["citation"],
+        direct_content["references"][0]["citation"]
+    );
+    assert_eq!(
+        one["content"]["references"][0]["url"],
+        direct_content["references"][0]["url"]
+    );
+    let submitted = problems
+        .find_one(doc! {"_id": ObjectId::parse_str(one["id"].as_str().unwrap()).unwrap()})
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(submitted.get_str("publishedBy").unwrap(), SUBJECT);
+    assert_eq!(submitted.get_i64("publishedRevision").unwrap(), 1);
+    let retry = expect(
+        &app,
+        M::POST,
+        PUBLICATIONS,
+        &direct,
+        direct_content.clone(),
+        200,
+    )
+    .await;
+    assert_eq!(retry["problemId"], one["problemId"]);
+    // Recreate the committed state after a worker stops before its first provisioning call.
+    problems
+        .update_one(
+            doc! {"_id": submitted.get_object_id("_id").unwrap()},
+            doc! {"$set": {"stage":"queued"}, "$unset":{"provisioning":""}},
+        )
+        .await
+        .unwrap();
+    let resumed = expect(
+        &app,
+        M::POST,
+        PUBLICATIONS,
+        &direct,
+        direct_content.clone(),
+        200,
+    )
+    .await;
+    assert_eq!(resumed["problemId"], one["problemId"]);
+    assert_eq!(resumed["stage"], "failed");
+    assert_eq!(
+        resumed["provisioning"]["errorCode"],
+        "github_app_not_configured"
+    );
+    let mut changed = direct_content.clone();
+    changed["title"] = json!("Different question");
+    let conflict = expect(&app, M::POST, PUBLICATIONS, &direct, changed, 409).await;
+    assert_eq!(conflict["error"], "idempotency_conflict");
+    assert_eq!(
+        problems.count_documents(doc! {}).await.unwrap(),
+        baseline + 1
     );
     let published = publish_revision(&app, &machine, &path, revision, 200).await;
     assert_eq!(
@@ -360,6 +521,7 @@ async fn organization_service_account_grant_and_revocation() {
     expect(&app, M::PUT, PERMISSIONS, &admin, edit(0, json!([])), 409).await;
     expect(&app, M::PUT, PERMISSIONS, &admin, edit(2, json!([])), 200).await;
     publish_revision(&app, &machine, &path, revision, 403).await;
+    expect(&app, M::POST, PUBLICATIONS, &direct, direct_content, 403).await;
     app.store.db.drop().await.unwrap();
 }
 

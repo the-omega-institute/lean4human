@@ -858,10 +858,18 @@ async fn concurrent_retry_does_not_repeat_a_creation_that_may_be_in_flight() {
     .await;
     let service = fixture.service();
     let id = fixture.id;
-    let first = tokio::spawn(async move { service.resume(id).await });
+    let first = tokio::spawn(async move { service.start(id).await });
     tokio::time::timeout(std::time::Duration::from_secs(5), gate.submitted.notified())
         .await
         .unwrap();
+    let in_flight = fixture.saved().await;
+    let checkpoint = in_flight.get_document("provisioning").unwrap();
+    assert_eq!(checkpoint.get_str("step").unwrap(), "creating_repository");
+    assert!(matches!(
+        fixture.service().start(id).await,
+        Err(ResumeError::Changed)
+    ));
+    assert_eq!(fixture.saved().await, in_flight);
     let result = fixture.service().resume(id).await.unwrap();
     assert_eq!(failure(&result), FailureCode::CreationUnconfirmed);
     gate.release.notify_one();
