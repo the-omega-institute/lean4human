@@ -72,7 +72,7 @@ test('consumes policy responses only for the signed-in subject and declared role
 })
 
 test('saves independent Agent Key roles and rejects an acknowledgement for another rule', async () => {
-  const base = { organizationId: 'org-a', revision: 2, action: 'review', roles: [] }
+  const base = { organizationId: 'org-a', revision: 2, action: 'review' }
   const update = { ...base, agentRoles: ['member'] }
   const saved = { ...review, agentRoles: ['member'], agentRolesOverridden: true }
   const result = await requestPermissions(subject, signal, update, async (_url, init) => {
@@ -81,10 +81,12 @@ test('saves independent Agent Key roles and rejects an acknowledgement for anoth
   })
   assert.deepEqual(result.actions[0].roles, [])
   assert.deepEqual(result.actions[0].agentRoles, ['member'])
-  for (const row of [review, { ...saved, roles: ['member'] }, { ...saved, agentRolesOverridden: false }]) {
+  for (const row of [review, { ...saved, agentRolesOverridden: false }]) {
     await assert.rejects(requestPermissions(subject, signal, update,
       async () => Response.json({ ...policy, actions: [row] })), /saveFailed/)
   }
+  await assert.rejects(requestPermissions(subject, signal, { ...update, roles: [] },
+    async () => Response.json({ ...policy, actions: [{ ...saved, roles: ['member'] }] })), /saveFailed/)
   for (const value of [null, []]) {
     const reply = { ...review, agentRolesOverridden: value !== null }
     await requestPermissions(subject, signal, { ...base, agentRoles: value },

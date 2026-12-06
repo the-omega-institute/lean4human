@@ -205,7 +205,7 @@ function RuleEditor({ action, policy, copy, locale, saving, save, cancel }: {
     if (!canSave) return
     const groups = branches.map(branch => branch.fields)
     save({ organizationId: policy.organizationId, revision: policy.revision, action: action.id,
-      roles: web.custom ? web.selected : null,
+      ...(webChanged && { roles: web.custom ? web.selected : null }),
       ...(agentChanged && { agentRoles: agent.custom ? agent.selected : null }),
       ...(conditionChanged && { proxyCondition: groups.length > 1 ? { anyOf: groups } : groups[0] ?? null }),
       ...listChanges })

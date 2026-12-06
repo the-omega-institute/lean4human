@@ -55,7 +55,7 @@ export type PermissionChange = {
   organizationId: string
   revision: number
   action: string
-  roles: string[] | null
+  roles?: string[] | null
   agentRoles?: string[] | null
   proxyCondition?: ProxyCondition | null
   serviceAccountSubjects?: string[]
@@ -133,10 +133,9 @@ export async function requestPermissions(
   }
   if (change) {
     const saved = (data as PermissionPolicy).actions.find(action => action.id === change.action)
-    if (!saved || data.organizationId !== change.organizationId ||
-        saved.overridden !== (change.roles !== null) || !sameMembers(saved.roles, change.roles ?? saved.defaultRoles)) {
-      throw new Error('saveFailed')
-    }
+    if (!saved || data.organizationId !== change.organizationId) throw new Error('saveFailed')
+    if (change.roles !== undefined && (saved.overridden !== (change.roles !== null) ||
+        !sameMembers(saved.roles, change.roles ?? saved.defaultRoles))) throw new Error('saveFailed')
     if (change.agentRoles !== undefined && (saved.agentRolesOverridden !== (change.agentRoles !== null) ||
         !sameMembers(saved.agentRoles, change.agentRoles ?? saved.defaultAgentRoles))) throw new Error('saveFailed')
     for (const list of accountRuleLists) {
