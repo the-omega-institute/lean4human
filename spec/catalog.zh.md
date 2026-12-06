@@ -143,9 +143,10 @@
 
 `lean4human/problem-publishing`
 
-部署者在 API 设置 `L4H_PUBLISHER_ORG_ID`。当前发布组织的 NyxID 管理员可通过发布 API 保存和重开草稿、发布及恢复建仓。每次发布读写都重新查询当前组织角色并执行该操作的授权策略。代码默认仅向管理员授权。浏览器写请求校验同源，带有预期主体的请求还要核对当前浏览器账号。
+部署者在 API 设置 `L4H_PUBLISHER_ORG_ID`。当前发布组织的 NyxID 管理员可通过发布 API 保存和重开草稿、发布及恢复建仓。浏览器和代理每次读写都重新查询当前组织角色并执行该操作的授权策略。代码默认仅向管理员授权。浏览器写请求校验同源，带有预期主体的请求还要核对当前浏览器账号。
 
 - Agent Key 通过 NyxID OpenAPI 发现列表、草稿读取和保存、发布、恢复、元数据修正及证明重放。每次代理调用都校验新签名断言，使用短期 `account:read` 委托令牌核对同一主体的活跃账号及其当前组织角色。无委托头时，可使用 NyxID 转发的 bearer 和匹配的用户信息核对当前角色。代理请求以签名主体授权，忽略浏览器 Cookie。
+- 组织管理员可在组织权限中为活跃且归本组织管理的 NyxID General 服务账号授予或撤销 `problem.publish`。获准账号可用带 `lean4human:problem.publish` scope 的 `client_credentials` 访问令牌提交已保存的版本。API 每次核对令牌签名、签发方、受众、有效期、NyxID 令牌状态和本站有效授权。服务账号授权仅用于发布入口。
 
 - 首次发布需要题名、数学原文和 Lean 陈述。请求只提交已保存的版本号。服务端冻结该版本的题名、原文、来源、假设和 Lean 陈述，同时记录发布者和永久题号。冻结 Lean 输入格式，完整文件保持原字节，封闭 Prop 表达式生成确定的 `wishpool_target_prop` 模块。
 - 首次发布在冻结草稿、分配题号及请求建仓之前，使用固定版本的 Mathesis 检查实际要写入 GitHub 的 `Target.lean` 字节。检查失败时返回 HTTP 400，包含 `invalid_lean_target` 和验证器的原始诊断。管理员可以编辑草稿后重新提交。[发布前检查 #68](https://github.com/the-omega-institute/lean4human/issues/68)

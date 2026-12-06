@@ -76,11 +76,11 @@
         "summary": "Freeze a saved draft revision and start repository provisioning",
         "operationId": "publishProblem",
         "description": "On first publication, validate the exact Target.lean file produced from the saved draft before freezing the revision, assigning an identifier, or provisioning the repository. A rejected draft can be edited and resubmitted.",
-        "security": [{"NyxIDProxy": [], "NyxIDDelegation": []}, {"NyxIDProxy": [], "NyxIDForwardedBearer": []}, {"BrowserSession": []}],
+        "security": [{"NyxIDProxy": [], "NyxIDDelegation": []}, {"NyxIDProxy": [], "NyxIDForwardedBearer": []}, {"BrowserSession": []}, {"NyxIDProblemPublisher": []}],
         "responses": {
           "200": {"description": "The publication with its permanent identifier and current provisioning status, including any recorded provider failure. Replaying the same revision reads the original publication.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AdminProblem"}}}},
-          "401": {"description": "A browser session with NyxID organization access or a fresh signed proxy assertion with matching NyxID authorization is required.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
-          "403": {"description": "The caller must have the organization permission for this operation. Browser mutations require the same origin.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
+          "401": {"description": "Provide an authorized browser session, a fresh signed proxy assertion with matching authorization, or a current NyxID service account access token.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
+          "403": {"description": "A service account needs the publication scope and an exact subject grant in site policy. Other callers need the current organization permission. Browser mutations require the same origin.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
           "409": {"description": "The browser account changed or the supplied revision cannot perform the operation.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
           "503": {"$ref": "#/components/responses/AdminProblemUnavailable"},
           "404": {"description": "The internal problem ID does not exist.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
@@ -146,6 +146,11 @@
         "type": "http",
         "scheme": "bearer",
         "description": "NyxID access token forwarded when the delegation header is absent. NyxID userinfo must match the signed subject and the verified current organization role must be allowed by the action policy."
+      },
+      "NyxIDProblemPublisher": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "NyxID client_credentials access token with scope lean4human:problem.publish and the exact service account subject granted in Organization permissions."
       }
     },
     "responses": {

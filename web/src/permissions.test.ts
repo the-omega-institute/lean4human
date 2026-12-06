@@ -94,6 +94,42 @@ test('editing round-trips compound and legacy conditions, preserves untouched co
   }
 })
 
+test('reads, grants and revokes exact service account subjects for publishing', async () => {
+  const publish = { ...policy.actions[0], id: 'problem.publish' }
+  const account = 'df3b4c30-82ec-46bc-987f-e963fc340408'
+  const other = '0ec9544b-cc49-4cd4-a601-6ff8cbcb355f'
+  const revision = { ...policy, actions: [publish] }
+  for (const accounts of [undefined, [account, other], []]) {
+    const change = { organizationId: 'org-a', revision: 2, action: publish.id, roles: null,
+      ...(accounts !== undefined && { serviceAccountSubjects: accounts }) }
+    const saved = accounts === undefined ? publish :
+      { ...publish, serviceAccountSubjects: [...accounts].reverse() }
+    const result = await requestPermissions(subject, signal, change, async (_url, init) => {
+      const body = JSON.parse(String(init?.body))
+      assert.equal(Object.hasOwn(body, 'serviceAccountSubjects'), accounts !== undefined)
+      assert.deepEqual(body.serviceAccountSubjects, accounts)
+      return Response.json({ ...revision, revision: 3, actions: [saved] })
+    })
+    assert.deepEqual(result.actions, [saved])
+  }
+  await assert.rejects(requestPermissions(subject, signal, {
+    organizationId: 'org-a', revision: 2, action: publish.id, roles: null, serviceAccountSubjects: [account],
+  }, async () => Response.json({ ...revision, revision: 3 })), /saveFailed/)
+})
+
+test('rejects malformed service account subjects and grants on other operations', async () => {
+  const account = 'df3b4c30-82ec-46bc-987f-e963fc340408'
+  const publish = { ...policy.actions[0], id: 'problem.publish' }
+  for (const action of [
+    { ...policy.actions[0], serviceAccountSubjects: [account] },
+    ...[null, account, [account, account], ['sa_client'], [account.toUpperCase()], [account + '\n'], [1]]
+      .map(serviceAccountSubjects => ({ ...publish, serviceAccountSubjects })),
+  ]) {
+    await assert.rejects(requestPermissions(subject, signal, undefined,
+      async () => Response.json({ ...policy, actions: [action] })), /unavailable/)
+  }
+})
+
 test('invalid identity conditions cannot be displayed as an unrestricted operation', async () => {
   for (const props of [
     { supportsProxyCondition: false, proxyCondition: { claim: 'groups', value: 'review' } },

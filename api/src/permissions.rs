@@ -216,6 +216,8 @@ struct Policy {
     overrides: Vec<Grant>,
     #[serde(default)]
     proxy_conditions: std::collections::BTreeMap<String, ProxyCondition>,
+    #[serde(default)]
+    service_accounts: std::collections::BTreeMap<String, Vec<String>>,
 }
 
 impl Policy {
@@ -232,6 +234,7 @@ impl Policy {
                 revision: 0,
                 overrides: vec![],
                 proxy_conditions: Default::default(),
+                service_accounts: Default::default(),
             }))
     }
 
@@ -276,6 +279,12 @@ impl Policy {
                     overridden,
                     supports_proxy_condition: action.supports_proxy_condition,
                     proxy_condition: self.proxy_conditions.get(action.id).cloned(),
+                    service_account_subjects: (action.id == PUBLISH_PROBLEMS.id).then(|| {
+                        self.service_accounts
+                            .get(action.id)
+                            .cloned()
+                            .unwrap_or_default()
+                    }),
                 }
             })
             .collect();
@@ -313,6 +322,35 @@ pub(super) struct ActionPermissions {
     overridden: bool,
     supports_proxy_condition: bool,
     proxy_condition: Option<ProxyCondition>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    service_account_subjects: Option<Vec<String>>,
+}
+
+pub(crate) fn service_account_id(subject: &str) -> bool {
+    subject.len() == 36
+        && subject.bytes().enumerate().all(|(index, byte)| {
+            if matches!(index, 8 | 13 | 18 | 23) {
+                byte == b'-'
+            } else {
+                byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)
+            }
+        })
+}
+
+pub async fn service_account_allowed(
+    a: &App,
+    organization: &str,
+    action: &Action,
+    subject: &str,
+) -> Result<bool> {
+    if a.organization_id.as_deref() != Some(organization) || action.id != PUBLISH_PROBLEMS.id {
+        return Ok(false);
+    }
+    Ok(Policy::read(a, organization)
+        .await?
+        .service_accounts
+        .get(action.id)
+        .is_some_and(|subjects| subjects.iter().any(|saved| saved == subject)))
 }
 
 // Each check reads the authoritative Mongo document. Replicas can reuse their compiled
@@ -449,6 +487,8 @@ pub(super) struct Edit {
     #[serde(default, deserialize_with = "condition_change")]
     #[schema(value_type = Option<ProxyCondition>)]
     proxy_condition: Option<Option<ProxyCondition>>,
+    /// Exact NyxID service account IDs. Omit to preserve the grant or send an empty array to revoke it.
+    service_account_subjects: Option<Vec<String>>,
 }
 
 fn condition_change<'de, D: serde::Deserializer<'de>>(
@@ -477,11 +517,11 @@ pub(super) async fn update(
     Json(edit): Json<Edit>,
 ) -> Result<Json<OrganizationPermissions>> {
     let (org, actor) = administrator(&a, &h, &Method::PUT).await?;
-    let subject = actor.user.subject;
+    let subject = &actor.user.subject;
     if edit.organization_id != org {
         return Err(CONFLICT);
     }
-    if subject != edit.subject {
+    if subject != &edit.subject {
         return Err(ApiError(StatusCode::CONFLICT, "account_changed"));
     }
     let action = ACTIONS
@@ -491,6 +531,30 @@ pub(super) async fn update(
     let mut policy = Policy::read(&a, org).await?;
     if edit.revision != policy.revision {
         return Err(CONFLICT);
+    }
+    if let Some(mut accounts) = edit.service_account_subjects {
+        if action.id != PUBLISH_PROBLEMS.id {
+            return Err(invalid("invalid_service_account_subjects"));
+        }
+        accounts.sort_unstable();
+        if accounts.iter().any(|id| !service_account_id(id))
+            || accounts.windows(2).any(|ids| ids[0] == ids[1])
+        {
+            return Err(invalid("invalid_service_account_subjects"));
+        }
+        let previous = policy.service_accounts.get(action.id);
+        for id in &accounts {
+            if !previous.is_some_and(|ids| ids.contains(id))
+                && !actor.verify_service_account_owner(&a, org, id).await?
+            {
+                return Err(invalid("invalid_service_account_subjects"));
+            }
+        }
+        if accounts.is_empty() {
+            policy.service_accounts.remove(action.id);
+        } else {
+            policy.service_accounts.insert(action.id.into(), accounts);
+        }
     }
     match edit.proxy_condition {
         Some(Some(condition)) => {
@@ -540,5 +604,5 @@ pub(super) async fn update(
     {
         return Err(CONFLICT);
     }
-    Ok(policy.view(subject))
+    Ok(policy.view(subject.clone()))
 }

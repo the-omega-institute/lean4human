@@ -104,8 +104,15 @@ async fn publishing_discovery_requires_authorization() {
         .unwrap()
         .push(json!({"BrowserSession": []}));
     for (path, method, operation) in PUBLISHER_OPERATIONS {
+        let mut operation_security = full_security.clone();
+        if operation == "publishProblem" {
+            operation_security
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"NyxIDProblemPublisher": []}));
+        }
         assert_eq!(
-            full["paths"][path][method]["security"], full_security,
+            full["paths"][path][method]["security"], operation_security,
             "{operation}"
         );
         assert_eq!(discovery["paths"][path][method]["operationId"], operation);
@@ -120,6 +127,182 @@ async fn publishing_discovery_requires_authorization() {
         "X-NyxID-Delegation-Token"
     );
     assert_eq!(schemes["NyxIDForwardedBearer"]["scheme"], "bearer");
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn organization_service_account_grant_and_revocation() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    const SUBJECT: &str = "2e8fd33f-d76d-46ef-86bb-fe79b7b598c5";
+    const FOREIGN: &str = "01234567-0123-4123-8123-0123456789ab";
+    const PUBLISH: &str = "/api/v1/admin/problems/invalid-id/publish";
+    const PERMISSIONS: &str = "/api/v1/admin/permissions";
+    const ISSUER: &str = "https://issuer.test";
+    let active = Arc::new(AtomicBool::new(true));
+    let upstream = MockServer::start(
+        Router::new()
+            .route("/keys", get(jwks))
+            .route("/oauth/userinfo", get({
+                let active = active.clone();
+                move |headers: HeaderMap| {
+                    let machine_active = active.load(Ordering::Relaxed);
+                    async move {
+                        if headers["authorization"] == "Bearer browser-token" {
+                            Json(json!({"sub": "browser-admin"})).into_response()
+                        } else if machine_active {
+                            Json(json!({"sub": SUBJECT})).into_response()
+                        } else {
+                            StatusCode::UNAUTHORIZED.into_response()
+                        }
+                    }
+                }
+            }))
+            .route("/api/v1/orgs/publisher/authorization", get(|headers: HeaderMap| async move {
+                assert_eq!(headers["authorization"], "Bearer browser-token");
+                Json(json!({"id": "publisher", "your_role": "admin"}))
+            }))
+            .route("/api/v1/orgs/publisher/service-accounts/{id}/authorization", get(
+                |headers: HeaderMap, axum::extract::Path(id): axum::extract::Path<String>| async move {
+                    assert_eq!(headers["authorization"], "Bearer browser-token");
+                    Json(json!({"id": id, "owner_id": if id == SUBJECT {"publisher"} else {"other-org"},
+                        "purpose": "general", "is_active": true}))
+                }
+            )),
+    ).await;
+    let mut env = settings();
+    env.insert("L4H_PUBLISHER_ORG_ID".into(), "publisher".into());
+    env.insert(
+        "MONGODB_URI".into(),
+        std::env::var("TEST_MONGODB_URI").unwrap(),
+    );
+    env.insert(
+        "MONGODB_DATABASE".into(),
+        format!("publisher_service_account_{}", ObjectId::new()),
+    );
+    let mut app = Application::new(defaults(), &env).await.unwrap();
+    Arc::get_mut(&mut app).unwrap().org_base = upstream.url.clone();
+    let browser_settings = app.browser.as_ref().unwrap();
+    assert!(browser_settings
+        .provider
+        .set(Provider {
+            issuer: ISSUER.into(),
+            authorization_endpoint: upstream.url.join("authorize").unwrap(),
+            token_endpoint: upstream.url.join("token").unwrap(),
+            jwks_uri: upstream.url.join("keys").unwrap(),
+            introspection_endpoint: None,
+        })
+        .is_ok());
+    let expires = now() + 600;
+    app.store.grants().await.unwrap().insert_one(doc! {
+        "_id": "browser-grant", "subject": "browser-admin",
+        "ciphertext": browser_settings.seal("grant:browser-admin:browser-grant", "browser-token", expires),
+        "expiresAt": DateTime::from_millis(expires as i64 * 1000),
+    }).await.unwrap();
+    let admin = browser(&app, "browser-admin", Some("browser-grant".into()));
+    let edit = |revision, subjects: Value| {
+        json!({
+            "organizationId": "publisher", "subject": "browser-admin", "revision": revision,
+            "action": "problem.publish", "roles": null, "serviceAccountSubjects": subjects,
+        })
+    };
+    let mut claims = json!({
+        "iss": ISSUER, "aud": ISSUER, "sub": SUBJECT, "exp": expires,
+        "sa": true, "token_type": "access", "scope": "lean4human:problem.publish",
+    });
+    let bearer = |claims: &Value| {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "authorization",
+            format!("Bearer {}", signed(claims)).parse().unwrap(),
+        );
+        headers
+    };
+    let machine = bearer(&claims);
+    let publish = json!({"revision": 1});
+    expect(&app, M::POST, PUBLISH, &machine, publish.clone(), 403).await;
+    expect(
+        &app,
+        M::PUT,
+        PERMISSIONS,
+        &admin,
+        edit(0, json!([FOREIGN])),
+        400,
+    )
+    .await;
+    expect(
+        &app,
+        M::PUT,
+        PERMISSIONS,
+        &admin,
+        edit(0, json!([SUBJECT, SUBJECT])),
+        400,
+    )
+    .await;
+    let saved = expect(
+        &app,
+        M::PUT,
+        PERMISSIONS,
+        &admin,
+        edit(0, json!([SUBJECT])),
+        200,
+    )
+    .await;
+    let action = saved["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|action| action["id"] == "problem.publish")
+        .unwrap();
+    assert_eq!(action["serviceAccountSubjects"], json!([SUBJECT]));
+    assert_eq!(
+        expect(&app, M::GET, PERMISSIONS, &admin, Value::Null, 200).await,
+        saved
+    );
+    assert_eq!(
+        expect(&app, M::POST, PUBLISH, &machine, publish.clone(), 404).await,
+        json!({"error":"not_found"})
+    );
+    for (method, path) in [
+        (M::GET, PROBLEMS),
+        (M::POST, PROBLEMS),
+        (M::POST, "/api/v1/admin/problems/invalid-id/recover"),
+        (M::POST, PROOF_REPLAY),
+        (M::PUT, PERMISSIONS),
+    ] {
+        let request = if path == PERMISSIONS {
+            edit(1, json!([]))
+        } else {
+            publish.clone()
+        };
+        expect(&app, method, path, &machine, request, 401).await;
+    }
+    for (field, value, status) in [
+        ("sa", json!(false), 401),
+        ("token_type", json!("refresh"), 401),
+        ("scope", json!("lean4human:problem.publish.other"), 403),
+        ("aud", json!("https://other.example"), 401),
+        ("exp", json!(now() - 60), 401),
+    ] {
+        let original = std::mem::replace(&mut claims[field], value);
+        expect(
+            &app,
+            M::POST,
+            PUBLISH,
+            &bearer(&claims),
+            publish.clone(),
+            status,
+        )
+        .await;
+        claims[field] = original;
+    }
+    active.store(false, Ordering::Relaxed);
+    expect(&app, M::POST, PUBLISH, &machine, publish.clone(), 401).await;
+    active.store(true, Ordering::Relaxed);
+    expect(&app, M::PUT, PERMISSIONS, &admin, edit(0, json!([])), 409).await;
+    expect(&app, M::PUT, PERMISSIONS, &admin, edit(1, json!([])), 200).await;
+    expect(&app, M::POST, PUBLISH, &machine, publish, 403).await;
+    app.store.db.drop().await.unwrap();
 }
 
 #[tokio::test]

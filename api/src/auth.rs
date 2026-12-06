@@ -27,6 +27,7 @@ const ORG_LOGIN: ApiError = ApiError(StatusCode::UNAUTHORIZED, "organization_sig
 const ORG_DOWN: ApiError = ApiError(StatusCode::SERVICE_UNAVAILABLE, "organization_unavailable");
 const IDENTITY_HEADER: &str = "x-nyxid-identity-token";
 const DELEGATION_HEADER: &str = "x-nyxid-delegation-token";
+const PROBLEM_PUBLISH_SCOPE: &str = "lean4human:problem.publish";
 pub struct Browser {
     pub discovery: Url,
     origin: String,
@@ -611,6 +612,62 @@ pub async fn publisher(
     }
 }
 
+pub async fn publish_problem(a: &App, h: &HeaderMap) -> Result<User> {
+    if h.contains_key(IDENTITY_HEADER)
+        || h.contains_key(DELEGATION_HEADER)
+        || !h.contains_key("authorization")
+    {
+        return publisher(a, h, Method::POST, &permissions::PUBLISH_PROBLEMS).await;
+    }
+    let browser = a.browser.as_ref().ok_or(BAD)?;
+    let org = a.organization_id.as_deref().ok_or(DENIED)?;
+    let token = forwarded_bearer(h)?.ok_or(BAD)?;
+    expected_subject(h, None, true, false)?;
+    let provider = browser.provider(&a.http).await?;
+    let claims = browser
+        .keys
+        .claims(
+            &a.http,
+            &provider.jwks_uri,
+            &provider.issuer,
+            &provider.issuer,
+            token,
+            false,
+        )
+        .await?;
+    if claims["sa"] != true
+        || claims["token_type"] != "access"
+        || claims["exp"]
+            .as_u64()
+            .is_none_or(|expires| expires <= now())
+    {
+        return Err(BAD);
+    }
+    let subject = claims["sub"]
+        .as_str()
+        .filter(|subject| permissions::service_account_id(subject))
+        .ok_or(BAD)?;
+    if !claims["scope"].as_str().is_some_and(|scope| {
+        scope
+            .split_ascii_whitespace()
+            .any(|name| name == PROBLEM_PUBLISH_SCOPE)
+    }) {
+        return Err(DENIED);
+    }
+    let user = User {
+        subject: subject.into(),
+        name: None,
+    };
+    // UserInfo checks the current service account and token status.
+    verify_userinfo(a, &user, token).await?;
+    if !permissions::service_account_allowed(a, org, &permissions::PUBLISH_PROBLEMS, subject)
+        .await?
+    {
+        return Err(DENIED);
+    }
+    Ok(user)
+}
+
 fn proxy_request(h: &HeaderMap) -> bool {
     h.contains_key(IDENTITY_HEADER)
         || h.contains_key("authorization")
@@ -724,6 +781,26 @@ async fn org_role(a: &App, id: &str, token: &str) -> Result<Option<String>> {
 }
 
 impl Actor {
+    pub(crate) async fn verify_service_account_owner(
+        &self,
+        a: &App,
+        org: &str,
+        subject: &str,
+    ) -> Result<bool> {
+        let token = self.verified_token(a).await?;
+        let account = read_org(
+            a,
+            &format!("/api/v1/orgs/{org}/service-accounts/{subject}/authorization"),
+            &token,
+            true,
+        )
+        .await?;
+        Ok(account["id"] == subject
+            && account["owner_id"] == org
+            && account["purpose"] == "general"
+            && account["is_active"] == true)
+    }
+
     async fn browser_grant(&self, a: &App) -> Result<String> {
         let id = self.grant.as_ref().ok_or(ORG_LOGIN)?;
         let sub = &self.user.subject;

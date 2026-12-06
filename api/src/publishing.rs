@@ -1209,7 +1209,7 @@ async fn publish(
     Path(id): Path<String>,
     body: Body<Publish>,
 ) -> Result<Response> {
-    let publisher = auth::publisher(&a, &h, Method::POST, &permissions::PUBLISH_PROBLEMS).await?;
+    let publisher = auth::publish_problem(&a, &h).await?;
     let id = parse_id(&id)?;
     let revision = input(body)?.revision;
     let filter = draft_filter(id, revision)?;
