@@ -71,6 +71,46 @@ function ScenarioRecipes({ copy, examples }: { copy: Record<string, string>; exa
         <dd>{copy['recipe.' + selected + '.' + step]}</dd>
       </div>)}
     </dl>
+    {selected === 'scheduled' && <a href="#service-account-publication">{copy.publicationHeading}</a>}
+  </section>
+}
+
+function PublicationGuide({ copy, locale }: { copy: Record<string, string>; locale: Locale }) {
+  return <section className="guide-examples" aria-labelledby="service-account-publication">
+    <h2 id="service-account-publication">{copy.publicationHeading}</h2>
+    <p>{copy.publicationGrant} <a href={`https://chrono-app-starter-chronoai.apps.nyxid.ai/${locale}/developers/identity`}>{copy.publicationCredentialLink}</a></p>
+    <h3>{copy.publicationInput}</h3>
+    <p>{copy.publicationInputText}</p>
+    <pre><code>{"(set -C; uuidgen | tr 'A-F' 'a-f' > publication.uuid)"}</code></pre>
+    <pre><code>{`{
+  "title": "Adding zero to a natural number",
+  "statementSlug": "AddingZero",
+  "statement": "For every natural number n, n + 0 = n.",
+  "source": "Original example for the publishing guide.",
+  "leanInputKind": "proposition",
+  "leanStatement": "∀ n : Nat, n + 0 = n",
+  "translations": {
+    "zh": {"title": "自然数加零", "statement": "任意自然数 n 都满足 n + 0 = n。"}
+  }
+}`}</code></pre>
+    <h3>{copy.publicationRequest}</h3>
+    <p>{copy.publicationEnv}</p>
+    <pre><code>{String.raw`set -euo pipefail
+access_token=$(
+  printf '%s' "$NYXID_CLIENT_SECRET" | curl -fsS "$NYXID_TOKEN_ENDPOINT" \
+    --data-urlencode grant_type=client_credentials \
+    --data-urlencode "client_id=$NYXID_CLIENT_ID" \
+    --data-urlencode 'client_secret@-' \
+    --data-urlencode scope=lean4human:problem.publish | jq -er '.access_token'
+)
+curl -sS --fail-with-body "$SITE_ORIGIN/api/v1/problems/publications" \
+  -H "Authorization: Bearer $access_token" \
+  -H "Idempotency-Key: $(cat publication.uuid)" \
+  -H 'Content-Type: application/json' \
+  --data-binary @problem.json`}</code></pre>
+    <h3>{copy.publicationResult}</h3>
+    <ul>{['publicationReceipt', 'publicationConflict', 'publicationRevocation', 'publicationRecovery'].map(key =>
+      <li key={key}>{copy[key]}</li>)}</ul>
   </section>
 }
 
@@ -110,6 +150,7 @@ Publisher token   -> account ID --+       |
         <p>{copy.gateway}</p><p>{copy.checks}</p><p>{copy.identity}</p>
       </section>
     </div>
+    <PublicationGuide copy={copy} locale={locale} />
     <RoleMatrix copy={copy} />
     <section className="guide-alternatives">
       <h2>{copy.paths}</h2>
