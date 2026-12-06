@@ -159,13 +159,28 @@ printf 'Authorization: Bearer %s\n' "$access_token" |
 
 NyxID issues the short-lived access token. The worker sends this Bearer token directly to the application. The site verifies the token and requires its issuer and audience to match the trusted OIDC issuer, checks the service account’s live identity and compares its `sub` with the current grant for that action. If the rule requires roles or permissions, include the NyxID `roles` scope so UserInfo can return their current values. A General Service Account has an empty group list. Remove its ID from the action, save, and repeat the request with the same still-valid token. The site refuses the next call with HTTP 403. [NyxID client credentials](https://github.com/ChronoAIProject/NyxID/blob/898fdf245d7d5b1f0bfb3ae9a00f2e659579133e/docs/SERVICE_ACCOUNTS.md#L173-L207)
 
-#### Manage one grant using a personal Agent Key
+#### Manage one grant through the organization connection
 
-Set the API’s `NYXID_AGENT_KEY_GRANT_SERVICE_ID` to the dedicated resource server’s NyxID Catalog UUID. Register the site’s confidential OAuth client under that Catalog service’s `introspection_client_ids`. Use a no-auth Catalog service that meets NyxID’s resource-server contract and a personal General Agent Key with `proxy` access to its active connection. The key uses service access because NyxID rejects operation-scoped keys for this introspection contract. The site checks the current administrator membership and the allowed parent Key ID for every request. [NyxID agent-key introspection](https://github.com/ChronoAIProject/NyxID/blob/1a692583259ae572fa1c88edba532747dd27fffc/docs/AGENT_ISOLATION.md#service-bound-agent-key-introspection)
+Use the site's existing NyxID organization service connection. Its `id` selects the connection, including a custom connection. Enable signed JWT identity and the `account:read` delegation on the connection, then grant a personal administrator’s Agent Key access to it in NyxID. The site verifies the assertion’s issuer, audience, trusted connection ID and one-time ID. It checks that the signed delegation names the same subject and carries `account:read`, then looks up the person’s current organization membership.
 
-As an organization administrator, open **Organization permissions** and edit the action. Under **Service accounts eligible for Agent Key grants**, register the target account ID. Under **Agent Keys that can manage these grants**, add your personal parent Key ID and save. The site verifies the account’s ownership when you register it. Registration leaves the current grant as shown under **Service accounts allowed for this action**. Your listed Key can now make the first grant, revoke it and grant it again. To withdraw the Key’s management access, remove its ID and save. The browser policy API exposes these lists as `verifiedServiceAccountSubjects` and `agentKeyGrantManagers`.
+Open **Organization permissions**, edit the action, enter the service account’s **NyxID service account ID** under **Service accounts eligible for this action** and save. The site checks that the account is active and belongs to this organization. **Service accounts allowed for this action** shows the current grant. The browser policy API uses `verifiedServiceAccountSubjects` for candidate registration. The service account uses its own OAuth access token when it runs the business action.
 
-Send the raw personal Agent Key as an Authorization Bearer credential directly to **the site’s** `/api/v1/admin/permissions/actions/{action}/service-accounts/{subject}` endpoint. GET returns `revision` and `allowed`. PUT accepts only those two fields. Use the current revision. For `allowed: true`, also send the target account’s own short-lived access token with the action’s required scope, without the Bearer prefix, in `X-Chrono-Service-Account-Token`. The site checks the token and its current status with NyxID. `allowed: false` revokes one grant. A stale revision returns HTTP 409.
+Set `NYXID_API_ORIGIN` to the NyxID proxy origin, `CONNECTION_SLUG` and `CONNECTION_ID` to the existing connection’s slug and ID, `ACTION_ID` to the registered action, and `ACCOUNT_ID` to the service account ID. Provide the administrator’s personal Key as `NYXID_AGENT_KEY` from secret storage. Set `ALLOWED` to `true` to grant or restore access and `false` to revoke it.
+
+```sh
+set -eu
+url="$NYXID_API_ORIGIN/api/v1/proxy/s/$CONNECTION_SLUG/api/v1/admin/permissions/actions/$ACTION_ID/service-accounts/$ACCOUNT_ID?_nyxid_via=$CONNECTION_ID"
+proxy() {
+  printf 'Authorization: Bearer %s\n' "$NYXID_AGENT_KEY" |
+    curl --fail --silent --show-error --proto '=https' --header @- "$@" "$url"
+}
+current=$(proxy)
+revision=$(printf '%s\n' "$current" | jq -er '.revision')
+body=$(jq -nc --argjson revision "$revision" --argjson allowed "$ALLOWED" '{revision:$revision,allowed:$allowed}')
+proxy --request PUT --json "$body"
+```
+
+GET and PUT return the policy revision and whether the account is granted the action. After HTTP 409, read the current grant before deciding whether to retry.
 
 **Choosing a condition.** A single path is sufficient when an action requires group A or B and the same permission for both. Use two alternative paths when the roles that grant permissions are assigned independently of the groups. For instance, select `editors` with `draft.write` in the first path and `on-call` with `release.approve` in the second. Each field within a path must match. Any selected value of that field suffices. A caller in `editors` with only `release.approve` matches neither path. An empty condition leaves the role and resource checks in force. The browser uses its own session and the allowed organization roles.
 

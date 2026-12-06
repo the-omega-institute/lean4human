@@ -48,7 +48,6 @@ function AccountListSummary({ subjects, empty }: { subjects: string[]; empty: st
 const listLabels: Record<AccountRuleList, { title: string; id: string; help: string; add: string; summary: string; empty: string }> = {
   serviceAccountSubjects: { title: 'serviceAccounts', id: 'serviceAccountId', help: 'serviceAccountHelp', add: 'addServiceAccount', summary: 'serviceAccountPreview', empty: 'noServiceAccounts' },
   verifiedServiceAccountSubjects: { title: 'verifiedAccounts', id: 'serviceAccountId', help: 'verifiedAccountHelp', add: 'registerAccount', summary: 'verifiedAccounts', empty: 'none' },
-  agentKeyGrantManagers: { title: 'managerKeys', id: 'managerKeyId', help: 'managerKeyHelp', add: 'addManagerKey', summary: 'managerKeys', empty: 'none' },
 }
 
 function AccountListEditor({ list, ids, draft, copy, disabled, scope, setIds, setDraft }: {
@@ -123,9 +122,8 @@ function RuleEditor({ action, policy, copy, locale, saving, save, cancel }: {
   const [lists, setLists] = useState<Record<AccountRuleList, string[]>>({
     serviceAccountSubjects: action.serviceAccountSubjects ?? [],
     verifiedServiceAccountSubjects: action.verifiedServiceAccountSubjects ?? [],
-    agentKeyGrantManagers: action.agentKeyGrantManagers ?? [],
   })
-  const [drafts, setDrafts] = useState({ serviceAccountSubjects: '', verifiedServiceAccountSubjects: '', agentKeyGrantManagers: '' })
+  const [drafts, setDrafts] = useState({ serviceAccountSubjects: '', verifiedServiceAccountSubjects: '' })
   const original = conditionBranches(action.proxyCondition)
   const [branches, setBranches] = useState<BranchDraft[]>(() => original.map((fields, id) => ({ fields, id, pending: {} })))
   const nextId = useRef(original.length)

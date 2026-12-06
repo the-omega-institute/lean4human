@@ -112,6 +112,10 @@ pub struct Verifier {
     keys: Keys,
 }
 impl Verifier {
+    pub fn configured(&self) -> bool {
+        self.proxy.is_some()
+    }
+
     pub fn new(
         env: &Settings,
         db: &mongodb::Database,

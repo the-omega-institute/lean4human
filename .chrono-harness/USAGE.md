@@ -58,6 +58,8 @@ To expire the last successful full check report too, add `-d 'expire_local_check
 
 Threads and comments use `api/src/discussions/pagination.rs`. The registered `verify.discussion-page` action proves that the API keeps the ordered prefix and selects its last row for a continuation cursor exactly when more rows exist. The API behavior tests cover MongoDB ordering and HTTP responses. For new Rust decisions, write the business contract on the function used in production and register its source, Verus operation and test plan in FILEMAP and projects. Run `mise exec -- chrono-harness check` on the committed candidate.
 
+Service account grants use the registered `verify.proxy-condition` operation and the production functions in `api/src/permissions/decision.rs`. The proof covers the personal administrator decision, candidate and revision requirements, and an update to one account list entry. It assumes the site has authenticated the NyxID signature, replay check and delegated responses, looked up the same action and subject in its policy, and applied a MongoDB revision check when persisting. The HTTP tests exercise those boundaries.
+
 ## Dependency updates
 
 This template checks GitHub Actions, web npm packages (including Assistant SDK tags) and API Cargo dependencies daily against the current default branch. Enable **Allow auto-merge** and require the applicable PR checks for that branch to allow passing Dependabot PRs to merge automatically.

@@ -20,7 +20,7 @@ export function validServiceAccountSubject(value: unknown): value is string {
     /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(value)
 }
 
-export const accountRuleLists = ['serviceAccountSubjects', 'verifiedServiceAccountSubjects', 'agentKeyGrantManagers'] as const
+export const accountRuleLists = ['serviceAccountSubjects', 'verifiedServiceAccountSubjects'] as const
 export type AccountRuleList = typeof accountRuleLists[number]
 
 export function sameServiceAccounts(left: string[], right: string[]): boolean {
@@ -36,7 +36,6 @@ export type PermissionAction = {
   serviceAccountScope?: string
   serviceAccountSubjects?: string[]
   verifiedServiceAccountSubjects?: string[]
-  agentKeyGrantManagers?: string[]
   overridden: boolean
 }
 
@@ -57,7 +56,6 @@ export type PermissionChange = {
   proxyCondition?: ProxyCondition | null
   serviceAccountSubjects?: string[]
   verifiedServiceAccountSubjects?: string[]
-  agentKeyGrantManagers?: string[]
 }
 
 const roleList = (value: unknown): value is string[] =>
@@ -91,14 +89,12 @@ function validProxyPolicy(action: PermissionAction): boolean {
 function validServiceAccountPolicy(action: PermissionAction): boolean {
   const accounts = action.serviceAccountSubjects
   const scope = action.serviceAccountScope
-  const managers = action.agentKeyGrantManagers
   const candidates = action.verifiedServiceAccountSubjects
-  if (scope === undefined) return accounts === undefined && managers === undefined && candidates === undefined
-  if ((managers === undefined) !== (candidates === undefined)) return false
+  if (scope === undefined) return accounts === undefined && candidates === undefined
   const validIds = (ids: unknown) => Array.isArray(ids) && ids.every(validServiceAccountSubject) && new Set(ids).size === ids.length
   // OAuth scope-token uses printable ASCII except double quote and backslash (RFC 6749 §3.3).
   return typeof scope === 'string' && scope.length > 0 && !/[^!#-\[\]-~]/.test(scope) &&
-    validIds(accounts) && (managers === undefined || (validIds(managers) && validIds(candidates)))
+    validIds(accounts) && (candidates === undefined || validIds(candidates))
 }
 
 export async function requestPermissions(

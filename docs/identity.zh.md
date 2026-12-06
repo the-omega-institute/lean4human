@@ -163,13 +163,28 @@ printf 'Authorization: Bearer %s\n' "$access_token" |
 
 NyxID 签发短期访问令牌，任务携带 Bearer 令牌直接请求应用。本站验证令牌，并要求签发方和受众与部署信任的 OIDC 签发方一致，核对服务账号的当前身份，并按该动作的最新授权名单检查 `sub`。若规则要求角色或权限，换票时还需申请 NyxID 的 `roles` scope，UserInfo 才会返回当前值。General 服务账号的组列表为空。从动作中移除账号 ID 并保存，用同一枚仍有效的令牌再次请求，本站会返回 HTTP 403。[NyxID 客户端凭据](https://github.com/ChronoAIProject/NyxID/blob/898fdf245d7d5b1f0bfb3ae9a00f2e659579133e/docs/SERVICE_ACCOUNTS.md#L173-L207)
 
-#### 使用个人 Agent Key 管理一项授权
+#### 通过组织连接管理一项授权
 
-将 API 的 `NYXID_AGENT_KEY_GRANT_SERVICE_ID` 设为专用资源服务器的 NyxID Catalog UUID，并在该 Catalog 服务的 `introspection_client_ids` 登记本站保密 OAuth 客户端。该服务采用 NyxID 资源服务器支持的无认证模式。个人 General Agent Key 须具备有效连接的服务级 `proxy` 权限。本站每次请求都核对父 Key ID，以及所有者当前的组织管理员身份。[NyxID 的 Agent Key 内省](https://github.com/ChronoAIProject/NyxID/blob/1a692583259ae572fa1c88edba532747dd27fffc/docs/AGENT_ISOLATION.md#service-bound-agent-key-introspection)
+使用本站已有的 NyxID 组织服务连接。连接记录的 `id` 用于选择连接，自定义连接也使用这个 ID。在连接上启用签名 JWT 身份及 `account:read` 委托，并在 NyxID 授权组织管理员的个人 Agent Key 使用该连接。本站核验签名断言的签发方、受众、受信连接 ID 和一次性 ID，并核对签名委托的主体与断言一致且 scope 为 `account:read`。每次请求都会查询调用者当前的个人组织管理员成员资格。
 
-以组织管理员身份打开「组织权限」，编辑目标动作。在「允许 Agent Key 授权的服务账号」中登记账号 ID，在「可管理这些授权的 Agent Key」中添加本人的个人父 Key ID 并保存。本站在登记时核对账号归属。实际已授权账号可在「已获此动作授权的服务账号」查看。登记后，本人的 Key 可以首次授予、撤销和再次授予。要收回管理权，在同一动作移除该 Key ID 并保存。浏览器策略 API 中对应字段为 `verifiedServiceAccountSubjects` 和 `agentKeyGrantManagers`。
+打开「组织权限」，编辑目标动作。在「此动作的候选服务账号」中填入 NyxID 服务账号 ID 并保存。本站核对账号是否启用及是否归该组织所有。「已获此动作授权的服务账号」显示当前授权。浏览器策略 API 使用 `verifiedServiceAccountSubjects` 登记候选。服务账号执行业务动作时使用自己的 OAuth 访问令牌。
 
-将个人 Agent Key 作为 Authorization Bearer 凭据直接发送到本站的 `/api/v1/admin/permissions/actions/{action}/service-accounts/{subject}`，其中 `subject` 是服务账号 ID。GET 返回 `revision` 与 `allowed`。PUT 仅接受这两个字段，使用刚读到的版本。授予时填写 `allowed: true`，并在 `X-Chrono-Service-Account-Token` 请求头传入目标账号为该动作申请的有效访问令牌原文。撤销时填写 `allowed: false`。版本冲突返回 HTTP 409，重新读取当前授权后再决定是否修改。
+将 `NYXID_API_ORIGIN` 设为 NyxID 代理源地址，将 `CONNECTION_SLUG` 和 `CONNECTION_ID` 设为现有连接的 slug 和 ID，`ACTION_ID` 设为已登记的动作，`ACCOUNT_ID` 设为服务账号 ID。通过密钥存储把管理员的个人 Key 注入 `NYXID_AGENT_KEY`。将 `ALLOWED` 设为 `true` 可授予或恢复权限，设为 `false` 可撤销权限。
+
+```sh
+set -eu
+url="$NYXID_API_ORIGIN/api/v1/proxy/s/$CONNECTION_SLUG/api/v1/admin/permissions/actions/$ACTION_ID/service-accounts/$ACCOUNT_ID?_nyxid_via=$CONNECTION_ID"
+proxy() {
+  printf 'Authorization: Bearer %s\n' "$NYXID_AGENT_KEY" |
+    curl --fail --silent --show-error --proto '=https' --header @- "$@" "$url"
+}
+current=$(proxy)
+revision=$(printf '%s\n' "$current" | jq -er '.revision')
+body=$(jq -nc --argjson revision "$revision" --argjson allowed "$ALLOWED" '{revision:$revision,allowed:$allowed}')
+proxy --request PUT --json "$body"
+```
+
+GET 和 PUT 返回策略版本及该账号的当前授权状态。收到 HTTP 409 后，先读取当前授权，再决定是否重试。
 
 **怎么选条件。** 如果编辑组和值班组都需要同一项权限，一条路径足够。如果组代表工作队列、另外分配的角色代表上岗资格，可以配置两条替代路径：第一条选 `editors` 和 `draft.write`，第二条选 `on-call` 和 `release.approve`。同一字段命中任一值，一条路径内的所有字段都要满足。只属于编辑组且只有值班批准权限时，两条路径均不满足。移除附加条件后仍检查角色和资源。网页使用浏览器会话和允许的组织角色。
 

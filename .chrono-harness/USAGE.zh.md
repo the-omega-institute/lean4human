@@ -58,6 +58,8 @@ uvx --from copier==9.19.1 copier update --defaults --vcs-ref :current: --answers
 
 讨论区话题和评论共用 `api/src/discussions/pagination.rs`。`verify.discussion-page` 证明保留的记录是输入的前缀，以及返回的游标位置是本页最后一条。MongoDB 查询顺序和 HTTP 响应由 API 行为测试验收。修改 Rust 业务时，先写明业务契约，再把生产函数、Verus 操作和受影响的测试登记在 FILEMAP 和 projects 中。运行 `mise exec -- chrono-harness check` 检查已提交的候选。
 
+服务账号授权复用已登记的 `verify.proxy-condition` 操作和 `api/src/permissions/decision.rs` 中的生产函数。证明覆盖个人管理员判定、候选与版本要求、更新一项账号记录。证明以站点已验证 NyxID 签名、防重放与委托查询结果、按同一动作和主体查询策略、以及以 MongoDB 版本条件写入为前提。HTTP 测试覆盖这些边界。
+
 ## 依赖更新
 
 模板每天检查 GitHub Actions、网页 npm 包（含 Assistant SDK 标签）和 API 的 Cargo 依赖，更新目标是仓库当前的默认分支。在 GitHub 仓库设置中开启 **Allow auto-merge**，并为该分支指定实际 PR 状态检查为必需，Dependabot PR 便会在检查通过后自动合并。
