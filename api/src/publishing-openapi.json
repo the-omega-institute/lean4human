@@ -349,11 +349,12 @@
           "content": {"$ref": "#/components/schemas/ProblemDraftContent"},
           "preview": {"$ref": "#/components/schemas/ProblemPreview", "readOnly": true, "description": "Display text with per-field fallback. GET accepts a locale. Write responses use English."},
           "publishedRevision": {"type": ["integer", "null"], "minimum": 0, "maximum": 9007199254740991, "description": "The originally published revision, when assigned."},
+          "publishedBy": {"type": ["string", "null"], "readOnly": true, "description": "Verified NyxID subject recorded when the problem was published, when available."},
           "provisioning": {"$ref": "#/components/schemas/AdminProblemProvisioning"},
           "repository": {"$ref": "#/components/schemas/AdminProblemRepository"},
           "error": {"type": "string", "const": "provisioning_unavailable"}
         },
-        "required": ["id", "revision", "problemId", "problemIdPreview", "stage", "title", "content", "preview", "publishedRevision", "provisioning", "repository"],
+        "required": ["id", "revision", "problemId", "problemIdPreview", "stage", "title", "content", "preview", "publishedRevision", "publishedBy", "provisioning", "repository"],
         "additionalProperties": false
       },
       "AdminProblemPartial": {

@@ -402,6 +402,7 @@ async fn organization_service_account_grant_and_revocation() {
         .unwrap()
         .unwrap();
     assert_eq!(submitted.get_str("publishedBy").unwrap(), SUBJECT);
+    assert_eq!(one["publishedBy"], SUBJECT);
     assert_eq!(submitted.get_i64("publishedRevision").unwrap(), 1);
     let retry = expect(
         &app,

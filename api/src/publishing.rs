@@ -968,6 +968,7 @@ fn localized_view(row: Document, locale: &str) -> Result<Json<Value>> {
     value["preview"] = Value::Object(preview);
     value["content"] = content;
     value["publishedRevision"] = json!(row.get_i64("publishedRevision").ok());
+    value["publishedBy"] = json!(row.get_str("publishedBy").ok());
     value["provisioning"] = row
         .get_document("provisioning")
         .ok()
