@@ -117,6 +117,8 @@ curl -sS --fail-with-body "$SITE_ORIGIN/api/v1/problems/publications" \
     <h3>{copy.publicationResult}</h3>
     <ul>{['publicationReceipt', 'publicationConflict', 'publicationRevocation', 'publicationRecovery'].map(key =>
       <li key={key}>{copy[key]}</li>)}</ul>
+    <p>{copy.publicationEvidence} <a href="https://github.com/the-omega-institute/lean4human/blob/dev/api/src/publication_policy.rs">{copy.publicationProofLink}</a>
+      {' · '}<a href="https://github.com/the-omega-institute/lean4human/blob/dev/api/tests/publisher_auth.rs">{copy.publicationHTTPLink}</a></p>
   </section>
 }
 
