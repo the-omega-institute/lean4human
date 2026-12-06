@@ -19,9 +19,6 @@ const PUBLICATION: &str = "lean/preparation/portal-publication";
 const PUBLICATION_README: &str = "lean/preparation/portal-publication/README.md";
 const PUBLICATION_LEAN: &str = "lean/preparation/portal-publication/Target.lean";
 const MANUSCRIPT: &str = "README.md";
-const PREPARED_PROFILE: &str = "docs/layer-mathesis/harness/profiles/trureturing";
-const BASE_ENVIRONMENT_FILES: [&str; 3] = ["lake-manifest.json", "lakefile.toml", "lean-toolchain"];
-const LIBRARY_ENVIRONMENT_FILES: [&str; 2] = ["mathesis-libraries.json", "library-module.txt"];
 const FILEMAP: &str = ".chrono-harness/FILEMAP.json";
 const ANSWERS: [&str; 2] = [
     ".chrono-harness/template-answers.yml",
@@ -39,6 +36,7 @@ pub(crate) struct PaperPolicy {
     pub proof_digest: &'static str,
     pub(crate) publish_digest: &'static str,
     allow_solution_updates: bool,
+    pub(crate) resolve_upstream: bool,
 }
 
 // SHA-256 of the proof and publication workflows emitted by paper-init at each pinned checker.
@@ -48,24 +46,28 @@ pub(crate) const PAPER_POLICIES: [PaperPolicy; 4] = [
         proof_digest: "3958fd9a7af43777e5c6fa695711e1e29dcf97432972f24bbc572bcd4cbc2030",
         publish_digest: "c28799dfd672623b064c363ea618b3338f00349d25e130a10fb42b19945fd3a2",
         allow_solution_updates: false,
+        resolve_upstream: false,
     },
     PaperPolicy {
         checker: UPDATE_CHECKER,
         proof_digest: "c5d07c4eca5d42ad603c52052bde0f30d1725b1ff83635765711521557ba23dd",
         publish_digest: "5f54dfb8846915bb1f10053317c512e22d1e2629e9d3baf7f311fbf57f218e31",
         allow_solution_updates: true,
+        resolve_upstream: false,
     },
     PaperPolicy {
         checker: FORK_CHECKER,
         proof_digest: "61b95fe1b80513cf1c858e42c3e78efa81815ec13d6f6fb72a0432a2416a1bb5",
         publish_digest: "e694df6c148cf7aad6ebf28fdfd5da7792b03b47f0f1188b5b486b2d60ec3bcf",
         allow_solution_updates: true,
+        resolve_upstream: false,
     },
     PaperPolicy {
         checker: VERIFIED_FORK_CHECKER,
         proof_digest: "ce8ee4ad4df421f14c20a7c1fd5ad4eda28cb134cba1dbc1a41e67bd2fd44b5d",
         publish_digest: "259ecb5f8fad49db51fb598722a63c4955e24c871110a2bc1a3a182f99f337fa",
         allow_solution_updates: true,
+        resolve_upstream: false,
     },
 ];
 
@@ -626,51 +628,12 @@ async fn rebound_registry(
             )
         })),
     )?;
-    require(descended && registry["auto_merge"] == false, WORKSPACE)?;
-    if registry["environment"] != rebound["environment"] {
-        check_prepared_environment(session, repository, initial, head, rebound, &registry).await?;
-    }
+    require(descended, WORKSPACE)?;
+    require(
+        registry["environment"] == rebound["environment"] && registry["auto_merge"] == false,
+        WORKSPACE,
+    )?;
     Ok(registry)
-}
-
-async fn check_prepared_environment(
-    session: &ReadSession<'_>,
-    repository: &Repository,
-    initial: &str,
-    head: &str,
-    rebound: &Value,
-    registry: &Value,
-) -> Result<(), Failure> {
-    let mut expected = rebound["environment"].clone();
-    require(expected.get("libraries").is_none(), WORKSPACE)?;
-    // Git tree identity binds every filename, mode and blob, including additions.
-    // The profile source is the verified original template tree, even on recovery.
-    let source = format!("git/trees/{initial}:{PREPARED_PROFILE}");
-    let installed = format!("git/trees/{head}:lean/environment");
-    let (source, installed) = tokio::try_join!(
-        provider_json(session.target_read(repository, &source)),
-        provider_json(session.target_read(repository, &installed)),
-    )?;
-    require(
-        source["sha"].as_str().is_some_and(valid_sha) && source["sha"] == installed["sha"],
-        WORKSPACE,
-    )?;
-    let manifest = format!("{PREPARED_PROFILE}/lake-manifest.json");
-    let declaration = format!("{PREPARED_PROFILE}/mathesis-libraries.json");
-    let (manifest, declaration) = tokio::try_join!(
-        file(session, repository, &manifest, initial),
-        file(session, repository, &declaration, initial),
-    )?;
-    let manifest = serde_json::from_slice(&manifest).map_err(|_| WORKSPACE)?;
-    let libraries =
-        mathesis_verifier::parse_libraries(&declaration, &manifest).map_err(|_| WORKSPACE)?;
-    require(
-        matches!(&libraries[..], [lib] if lib.name == "trureturing"
-            && lib.url.as_deref() == Some("https://github.com/the-omega-institute/trureturing")),
-        WORKSPACE,
-    )?;
-    expected["libraries"] = json!(libraries);
-    require(registry["environment"] == expected, WORKSPACE)
 }
 
 #[derive(Deserialize)]
@@ -1259,12 +1222,7 @@ async fn read_elaboration(
             ADMISSION,
         )?;
     }
-    let library_files = if registry["environment"].get("libraries").is_some() {
-        LIBRARY_ENVIRONMENT_FILES.as_slice()
-    } else {
-        &[]
-    };
-    for environment_file in BASE_ENVIRONMENT_FILES.iter().chain(library_files).copied() {
+    for environment_file in ["lake-manifest.json", "lakefile.toml", "lean-toolchain"] {
         let path = format!("lean/environment/{environment_file}");
         require(
             detail["environment_files"][environment_file]

@@ -1571,6 +1571,7 @@ fn merge_check_error(reason: &'static str) -> ApiError {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ProofRecord {
+    trureturing_revision: Option<String>,
     pub(crate) verdict: ProofVerdict,
     pub(crate) proof_sha: String,
     run_id: Option<String>,
@@ -1727,6 +1728,8 @@ pub(crate) struct PublicProof {
 #[derive(Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ProofCitation {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    trureturing_revision: Option<String>,
     run_id: Option<String>,
     run_attempt: Option<i64>,
     run_url: Option<String>,
@@ -1761,6 +1764,7 @@ impl ProofRecord {
             proof_url: format!("{repository_url}/commit/{}", self.proof_sha),
             proof_sha: self.proof_sha,
             citation: ProofCitation {
+                trureturing_revision: self.trureturing_revision,
                 run_url,
                 pull_request_url: self
                     .pull_request_number

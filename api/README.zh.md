@@ -145,8 +145,6 @@ NyxID 发现文档列出发布管理操作。连接为每次调用注入新签�
 
 配置 webhook 后，站点将发布的原稿、`lean/preparation/portal-publication/` 下的冻结文件及正式的 `lean/targets/proposition/Target.lean` 写入已核验的题仓，绑定题仓身份，并在题仓含有 FILEMAP 时登记新增路径。随后程序将原稿所在的实际提交 SHA、原稿路径和摘要、Lean 摘要、来源归功及中英双语题目说明写入 `lean/targets.json`。两次提交均核对写入前的分支提交，写权限限于该题仓。中断恢复会先核对已保存的输入及仓库内容，遇到冲突则报错。
 
-题目准入前，维护者可选择题仓初始模板提交随附的 trureturing 证明环境。门户将 `lean/environment/` 的完整 Git 树与该提交的 `docs/layer-mathesis/harness/profiles/trureturing/` 比对，核对库声明、Lake 固定版本及命题检查回执里的文件摘要。命题继续使用 Mathlib，解答可引用该上游版本已经编译的模块。
-
 管理员可在草稿的 `translations` 对象中填写译文。例如 `"translations": {"en": {"title": "Two is even"}, "zh": {"title": "二是偶数", "statement": "自然数二是偶数。"}}`。每个已登记的语言可分别提供题名、陈述、假设和来源。通过 `GET /api/v1/admin/problems/{id}?locale=zh` 读取草稿，`preview` 返回读者会看到的内容，`content` 返回可编辑的字段。发布后，向元数据 PATCH 端点提交当前版本、题名、标签、文献及完整的译文对象即可补译。省略译文对象会保留已有译文，传入空对象会清空译文。
 
 新命题采用非英文原文时，请在 `translations.en` 中填写已录入的题名、陈述、来源及假设的英文版本。引用的书目信息和原文位置需要翻译时，在该条引用中补充英文。发布前查看默认预览，可编辑内容保留作者原文。草稿省略 `statementSlug` 时，预览和首次发布优先从英文题名生成仓名短句，然后尝试使用符合仓名规则的原题名。

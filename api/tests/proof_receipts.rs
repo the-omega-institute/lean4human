@@ -145,6 +145,92 @@ fn zip_artifact<const N: usize>(files: [(&str, Vec<u8>); N]) -> Vec<u8> {
 }
 
 #[test]
+fn upstream_proofs_are_bound_to_their_run_and_the_fixed_mathlib_target() {
+    let admitted = json!({"lean_toolchain":"leanprover/lean4:v4.35.0","mathlib_revision":BASE});
+    let tracked = |revision: &str| {
+        json!({
+            "name":"trureturing", "url":"https://github.com/the-omega-institute/trureturing", "revision":revision
+        })
+    };
+    let binding = |revision: &str| {
+        let used = serde_json::from_value::<mathesis_verifier::LibraryUse>(json!({
+            "libraries": [tracked(revision)], "declarations": [], "total": 0, "complete": true
+        }))
+        .unwrap();
+        let mut library = tracked(revision);
+        library["roots"] = json!(["D5"]);
+        let mut environment = admitted.clone();
+        environment["libraries"] = json!([library]);
+        (environment, used)
+    };
+    let (first_environment, first_receipt) = binding(BASE);
+    let (next_environment, next_receipt) = binding(HEAD);
+    assert!(proof_environment_matches(&admitted, &admitted, None, true));
+    for (environment, receipt) in [
+        (&first_environment, &first_receipt),
+        (&next_environment, &next_receipt),
+    ] {
+        assert!(proof_environment_matches(
+            &admitted,
+            environment,
+            Some(receipt),
+            true
+        ));
+        assert!(!proof_environment_matches(
+            &admitted,
+            environment,
+            Some(receipt),
+            false
+        ));
+        assert!(!proof_environment_matches(
+            &admitted,
+            environment,
+            None,
+            true
+        ));
+    }
+    assert!(!proof_environment_matches(
+        &admitted,
+        &next_environment,
+        Some(&first_receipt),
+        true
+    ));
+    for (field, value) in [
+        ("mathlib_revision", json!(HEAD)),
+        ("lean_toolchain", json!("unstable")),
+    ] {
+        let mut changed = first_environment.clone();
+        changed[field] = value;
+        assert!(!proof_environment_matches(
+            &admitted,
+            &changed,
+            Some(&first_receipt),
+            true
+        ));
+    }
+    for (field, value) in [
+        ("name", "other"),
+        ("url", "https://github.com/visitor/trureturing"),
+        ("revision", "dev"),
+    ] {
+        let mut changed = first_environment.clone();
+        changed["libraries"][0][field] = json!(value);
+        let mut receipt = first_receipt.clone();
+        match field {
+            "name" => receipt.libraries[0].name = value.into(),
+            "url" => receipt.libraries[0].url = Some(value.into()),
+            _ => receipt.libraries[0].revision = value.into(),
+        }
+        assert!(!proof_environment_matches(
+            &admitted,
+            &changed,
+            Some(&receipt),
+            true
+        ));
+    }
+}
+
+#[test]
 fn exact_source_and_pinned_receipt_are_required() {
     let fixture: Value = serde_json::from_str(MOCK).unwrap();
     let registration = registration();

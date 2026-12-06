@@ -1001,7 +1001,7 @@ async fn evidence_page(
     let mut history: Vec<ProofRecord> = collection
         .find(filter)
         .projection(doc! {
-            "_id": 0, "verdict": 1, "proofSha": 1, "runId": 1, "runAttempt": 1, "runUrl": 1, "pullRequestNumber": 1, "author": 1
+            "_id": 0, "verdict": 1, "proofSha": 1, "trureturingRevision": 1, "runId": 1, "runAttempt": 1, "runUrl": 1, "pullRequestNumber": 1, "author": 1
         })
         .sort(doc! {"proofSha": -1})
         .limit(PROOF_PAGE_SIZE as i64 + 1)

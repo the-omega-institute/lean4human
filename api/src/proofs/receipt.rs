@@ -14,6 +14,7 @@ use std::{
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 
 pub(super) const TOPIC_SOURCE: &str = "protected_default_branch";
+const TRURETURING_URL: &str = "https://github.com/the-omega-institute/trureturing";
 const MAIN_REF: &str = "refs/heads/main";
 const SOURCE: &str = "the-omega-institute/lean4human-prover-template";
 const ORGANIZATION_SOURCE: &str = "lean4human/lean4human-proof-policy";
@@ -429,6 +430,13 @@ impl Attempt<'_> {
                     "kernelLogSha256": evidence.comparison.report_digest,
                 }
         };
+        if paper_policy(&evidence.identity.harness_revision)
+            .is_some_and(|policy| policy.resolve_upstream)
+        {
+            if let Some(usage) = &evidence.receipt.library_use {
+                citation.insert("trureturingRevision", &usage.libraries[0].revision);
+            }
+        }
         if let Some(topic) = topic {
             citation
                 .get_document_mut("receiptEvidence")
@@ -1931,6 +1939,7 @@ struct Receipt {
 }
 #[derive(Deserialize)]
 struct Verdict {
+    library_use: Option<mathesis_verifier::LibraryUse>,
     verdict: String,
     target_digest: String,
     solution_digest: String,
@@ -2129,6 +2138,37 @@ fn check_upgrade_registry(
     Ok(next)
 }
 
+// The admitted proposition uses a fixed Mathlib base. A proof run can extend
+// that exact base with the upstream commit compiled for this attempt.
+fn proof_environment_matches(
+    admitted: &Value,
+    prepared: &Value,
+    used: Option<&mathesis_verifier::LibraryUse>,
+    resolve_upstream: bool,
+) -> bool {
+    if !resolve_upstream || used.is_none() {
+        return admitted == prepared;
+    }
+    let Some([library]) = prepared["libraries"].as_array().map(Vec::as_slice) else {
+        return false;
+    };
+    let Some([pin]) = used.map(|report| report.libraries.as_slice()) else {
+        return false;
+    };
+    let mut expected = admitted.clone();
+    if expected.get("libraries").is_none() {
+        expected["libraries"] = prepared["libraries"].clone();
+    }
+    expected == *prepared
+        && pin.name == "trureturing"
+        && pin.url.as_deref() == Some(TRURETURING_URL)
+        && pin.revision.len() == 40
+        && sha(&pin.revision)
+        && library["name"] == pin.name
+        && library["url"] == TRURETURING_URL
+        && library["revision"] == pin.revision
+}
+
 fn check_archive(
     attempt: &Attempt<'_>,
     run: &Run,
@@ -2170,7 +2210,14 @@ fn check_archive(
         || !sha256(&shard.target.target_digest)
         || shard.verification.target_digest != registered.target_digest
         || !registry.environment.is_object()
-        || registry.environment != shard.environment
+        || !proof_environment_matches(
+            &registry.environment,
+            &shard.environment,
+            receipt.receipt.library_use.as_ref(),
+            paper_policy(&plan.identity.harness_revision)
+                .is_some_and(|policy| policy.resolve_upstream)
+                && run.topic_workflow(),
+        )
         || shard.environment_files.is_empty()
         || !shard.environment_files.values().all(|value| sha256(value))
         || !sha256(&shard.input_digest)

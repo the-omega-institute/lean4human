@@ -21,8 +21,6 @@ const TARGET: &str = "lean/targets/proposition/Target.lean";
 const PROPOSAL: &str = "lean/preparation/proposition/proposal.json";
 const INPUT_README: &str = "lean/preparation/portal-publication/README.md";
 const INPUT_LEAN: &str = "lean/preparation/portal-publication/Target.lean";
-const PROFILE: &str = "docs/layer-mathesis/harness/profiles/trureturing";
-const UPSTREAM: &str = "https://github.com/the-omega-institute/trureturing";
 const MANUSCRIPT: &str = "README.md";
 const TEMPLATE_GUIDE: &[u8] = b"# Template guide\n";
 const FILEMAP: &str = ".chrono-harness/FILEMAP.json";
@@ -65,8 +63,6 @@ pub(crate) struct TargetMock {
     pub(crate) unprotected: bool,
     permission_denied: bool,
     changed_admission_target: bool,
-    changed_profile_tree: bool,
-    bad_module_digest: bool,
     template_without_filemap: bool,
     filemap_removed: bool,
     obstructed_source: bool,
@@ -192,23 +188,14 @@ impl TargetMock {
 
     fn release_assets(&self) -> [Vec<u8>; 2] {
         let name = &self.repository.name;
-        let admitted: Value = serde_json::from_slice(&self.admitted[REGISTRY]).unwrap();
-        let mut files = json!({
-            "lake-manifest.json":hash("lake-manifest.json"),
-            "lakefile.toml":hash("lakefile.toml"),
-            "lean-toolchain":hash("lean-toolchain"),
-        });
-        if admitted["environment"]["libraries"].is_array() {
-            files["mathesis-libraries.json"] = json!(hash("mathesis-libraries.json"));
-            files["library-module.txt"] = json!(hash(if self.bad_module_digest {
-                "modified module"
-            } else {
-                "library-module.txt"
-            }));
-        }
         let elaboration = json!({
             "schema":"mathesis.target-elaboration.v1", "closed_prop_guard":true,
-            "environment":admitted["environment"], "environment_files":files,
+            "environment":registry(TEMPLATE)["environment"],
+            "environment_files":{
+                "lake-manifest.json":hash("lake-manifest.json"),
+                "lakefile.toml":hash("lakefile.toml"),
+                "lean-toolchain":hash("lean-toolchain"),
+            },
             "targets":{ID: hash(&self.admitted[TARGET])},
         })
         .to_string()
@@ -326,17 +313,6 @@ impl TargetMock {
         }
         assert_eq!(method, "GET");
         let path = path.strip_prefix(&format!("/repos/{repo}/")).unwrap();
-        if path == format!("git/trees/{INITIAL_COMMIT}:{PROFILE}") {
-            return Json(json!({"sha": PINNED_TREE})).into_response();
-        }
-        if path == format!("git/trees/{ADMITTED}:lean/environment") {
-            let oid = if self.changed_profile_tree {
-                OTHER_TREE
-            } else {
-                PINNED_TREE
-            };
-            return Json(json!({"sha": oid})).into_response();
-        }
         if let Some(tree) = path.strip_prefix("git/trees/") {
             assert_eq!(auth, "Bearer mock-installation-token");
             assert_eq!(query, Some("recursive=1"));
@@ -384,14 +360,6 @@ impl TargetMock {
             let revision = query.unwrap().strip_prefix("ref=").unwrap();
             let content = match (file, revision) {
                 (MANUSCRIPT, INITIAL_COMMIT) => Some(TEMPLATE_GUIDE.to_vec()),
-                (_, INITIAL_COMMIT) if file == format!("{PROFILE}/lake-manifest.json") => Some(
-                    json!({"packages":[{"name":"trureturing","url":UPSTREAM,"rev":SOURCE_SHA}]})
-                        .to_string()
-                        .into_bytes(),
-                ),
-                (_, INITIAL_COMMIT) if file == format!("{PROFILE}/mathesis-libraries.json") => {
-                    Some(br#"{"libraries":[{"package":"trureturing","roots":["D5"]}]}"#.to_vec())
-                }
                 (MANUSCRIPT, BOUND | BACKFILLED) if !self.rebound.contains_key(MANUSCRIPT) => {
                     Some(TEMPLATE_GUIDE.to_vec())
                 }
@@ -868,54 +836,6 @@ async fn unsafe_template_and_competing_branch_write_never_overwrite_remote_files
     assert_eq!(mock.target.mutations, 1);
     assert!(mock.target.rebound.is_empty());
     drop(mock);
-    fixture.finish(1).await;
-}
-
-#[tokio::test]
-#[ignore = "requires TEST_MONGODB_URI"]
-async fn admit_the_original_prepared_library_profile_and_check_its_elaboration() {
-    let fixture = Fixture::new(Mock::default()).await;
-    save_frozen_registration(&fixture).await;
-    fixture.service().resume(fixture.id).await.unwrap();
-    {
-        let mut mock = fixture.mock.lock().await;
-        let mut manifest: Value = serde_json::from_slice(&mock.target.rebound[REGISTRY]).unwrap();
-        manifest["environment"]["libraries"] = json!([{
-            "name":"trureturing","revision":SOURCE_SHA,"roots":["D5"],"url":UPSTREAM
-        }]);
-        mock.target
-            .rebound
-            .insert(REGISTRY.into(), manifest.to_string().into_bytes());
-        mock.target.admit(LEAN, STATEMENT);
-        mock.target.publish_elaboration();
-        mock.target.changed_profile_tree = true;
-    }
-    let status = fixture.service().resume(fixture.id).await.unwrap();
-    assert_eq!(failure(&status), FailureCode::TargetWorkspaceConflict);
-    let original = {
-        let mut mock = fixture.mock.lock().await;
-        mock.target.changed_profile_tree = false;
-        let original = mock.target.admitted[REGISTRY].clone();
-        let mut manifest: Value = serde_json::from_slice(&original).unwrap();
-        manifest["environment"]["libraries"][0]["revision"] = json!(ADVANCED);
-        mock.target
-            .admitted
-            .insert(REGISTRY.into(), manifest.to_string().into_bytes());
-        original
-    };
-    let status = fixture.service().resume(fixture.id).await.unwrap();
-    assert_eq!(failure(&status), FailureCode::TargetWorkspaceConflict);
-    {
-        let mut mock = fixture.mock.lock().await;
-        mock.target.admitted.insert(REGISTRY.into(), original);
-        mock.target.bad_module_digest = true;
-    }
-    let status = fixture.service().resume(fixture.id).await.unwrap();
-    assert_eq!(failure(&status), FailureCode::TargetAdmissionConflict);
-    assert!(!fixture.saved().await.contains_key("target"));
-    fixture.mock.lock().await.target.bad_module_digest = false;
-    fixture.service().resume(fixture.id).await.unwrap();
-    assert_eq!(fixture.saved().await.get_str("stage").unwrap(), "ready");
     fixture.finish(1).await;
 }
 
