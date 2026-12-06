@@ -29,6 +29,7 @@ pub(crate) const UPDATE_CHECKER: &str = "cf81743c82e46e0ab32f752566fa6f727962e77
 pub(crate) const FORK_CHECKER: &str = "98baef636c8ad193d53302651ab58eed89208210";
 pub(crate) const VERIFIED_FORK_CHECKER: &str = "5387791f1d524bd114e7303a2df70f0a4a85bf9d";
 pub(crate) const SITE_REVIEW_CHECKER: &str = "2902e03cd84c8b2489a5fbbd1887559faf51ba1d";
+pub(crate) const RUN_UPSTREAM_CHECKER: &str = "6a95a4b647fe66128e2057b8e31444b8da2e7bee";
 pub(crate) const PUBLISH_WORKFLOW: &str = ".github/workflows/paper-publish.yml";
 pub(crate) const PROOF_WORKFLOW: &str = ".github/workflows/paper-proof.yml";
 
@@ -37,44 +38,60 @@ pub(crate) struct PaperPolicy {
     pub proof_digest: &'static str,
     pub(crate) publish_digest: &'static str,
     allow_solution_updates: bool,
+    pub(crate) resolve_upstream: bool,
 }
 
 // SHA-256 of the proof and publication workflows emitted by paper-init at each pinned checker.
-pub(crate) const PAPER_POLICIES: [PaperPolicy; 5] = [
+pub(crate) const PAPER_POLICIES: [PaperPolicy; 6] = [
     PaperPolicy {
         checker: CHECKER,
         proof_digest: "3958fd9a7af43777e5c6fa695711e1e29dcf97432972f24bbc572bcd4cbc2030",
         publish_digest: "c28799dfd672623b064c363ea618b3338f00349d25e130a10fb42b19945fd3a2",
         allow_solution_updates: false,
+        resolve_upstream: false,
     },
     PaperPolicy {
         checker: UPDATE_CHECKER,
         proof_digest: "c5d07c4eca5d42ad603c52052bde0f30d1725b1ff83635765711521557ba23dd",
         publish_digest: "5f54dfb8846915bb1f10053317c512e22d1e2629e9d3baf7f311fbf57f218e31",
         allow_solution_updates: true,
+        resolve_upstream: false,
     },
     PaperPolicy {
         checker: FORK_CHECKER,
         proof_digest: "61b95fe1b80513cf1c858e42c3e78efa81815ec13d6f6fb72a0432a2416a1bb5",
         publish_digest: "e694df6c148cf7aad6ebf28fdfd5da7792b03b47f0f1188b5b486b2d60ec3bcf",
         allow_solution_updates: true,
+        resolve_upstream: false,
     },
     PaperPolicy {
         checker: VERIFIED_FORK_CHECKER,
         proof_digest: "ce8ee4ad4df421f14c20a7c1fd5ad4eda28cb134cba1dbc1a41e67bd2fd44b5d",
         publish_digest: "259ecb5f8fad49db51fb598722a63c4955e24c871110a2bc1a3a182f99f337fa",
         allow_solution_updates: true,
+        resolve_upstream: false,
+    },
+    PaperPolicy {
+        checker: RUN_UPSTREAM_CHECKER,
+        proof_digest: "06f6078414389029d038ce94bbd0244cc9ebddf74c51fa5b44d83cff9e11065f",
+        publish_digest: "cdfd7f29b1960ba5a31fb3d8f3bcbd5186cea36b6f728f0217387a5df7df82ec",
+        allow_solution_updates: true,
+        resolve_upstream: true,
     },
     PaperPolicy {
         checker: SITE_REVIEW_CHECKER,
         proof_digest: "13acd7400efdb7c93772e899a9fcfb1fff3b0c40feb948f335cc2f12a2c32c60",
         publish_digest: "7443cc3c739649ba146267ae72545498e20d0d7cfd1c0895fbfdd813f1487a69",
         allow_solution_updates: true,
+        resolve_upstream: false,
     },
 ];
 
 fn supports_site_review(registry: &Value) -> bool {
-    registry["harness_revision"] == SITE_REVIEW_CHECKER
+    matches!(
+        registry["harness_revision"].as_str(),
+        Some(SITE_REVIEW_CHECKER | RUN_UPSTREAM_CHECKER)
+    )
 }
 
 pub(crate) fn paper_policy(checker: &str) -> Option<&'static PaperPolicy> {
@@ -1162,7 +1179,8 @@ fn workspace_registry(bytes: &[u8], repository: &str, branch: &str) -> Result<Va
                 .map_or(!policy.allow_solution_updates, |flag| {
                     flag == policy.allow_solution_updates
                 })
-            && registry["environment"].is_object(),
+            && registry["environment"].is_object()
+            && (!policy.resolve_upstream || registry["environment"].get("libraries").is_none()),
         WORKSPACE,
     )?;
     Ok(registry)

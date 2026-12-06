@@ -469,6 +469,10 @@ function ProofHistory({ locale, problem, disproof = false }: { locale: Locale; p
         <a className="catalog-text-link" href={proof.commitUrl} title={proof.proofSha} aria-label={t.commit + ' ' + proof.proofSha}>
           <GitCommitHorizontal size={16} aria-hidden="true" /><code>{proof.proofSha.slice(0, 12)}</code><ArrowUpRight size={14} aria-hidden="true" />
         </a>
+        {proof.trureturingRevision && <a className="catalog-text-link" href={'https://github.com/the-omega-institute/trureturing/commit/' + proof.trureturingRevision}
+          title={proof.trureturingRevision} aria-label={t.upstreamCommit + ' ' + proof.trureturingRevision}>
+          {t.upstreamCommit} <code>{proof.trureturingRevision.slice(0, 12)}</code><ArrowUpRight size={14} aria-hidden="true" />
+        </a>}
         {proof.runUrl && <a className="catalog-text-link evidence-run" href={proof.runUrl}>
           {t.run}{proof.runId && ' ' + proof.runId}{proof.runAttempt && ' · ' + t.attempt.replace('{number}', String(proof.runAttempt))}
           <ArrowUpRight size={14} aria-hidden="true" />

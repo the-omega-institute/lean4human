@@ -234,6 +234,42 @@ pub fn topic_job(step: ProofStep, elaborated: bool) -> ReceiptJob {
     }
 }
 
+pub struct UpstreamSelection {
+    pub revision_bound: bool,
+    pub imports_library: bool,
+    pub has_library_report: bool,
+    pub compiled_library_bound: bool,
+}
+
+pub enum ProofUpstream {
+    Absent,
+    Incomplete,
+    Selected(UpstreamSelection),
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(valid =>
+    ensures valid <==>
+        (exact_environment && upstream matches ProofUpstream::Absent) ||
+        (per_run && (upstream matches ProofUpstream::Selected(selection) && selection.revision_bound
+            && ((!selection.imports_library && !selection.has_library_report && exact_environment)
+            || (selection.imports_library && selection.has_library_report && selection.compiled_library_bound)))),
+))]
+pub fn proof_environment(per_run: bool, exact_environment: bool, upstream: ProofUpstream) -> bool {
+    match upstream {
+        ProofUpstream::Absent => exact_environment,
+        ProofUpstream::Incomplete => false,
+        ProofUpstream::Selected(selection) => {
+            per_run
+                && selection.revision_bound
+                && if selection.imports_library {
+                    selection.has_library_report && selection.compiled_library_bound
+                } else {
+                    !selection.has_library_report && exact_environment
+                }
+        }
+    }
+}
+
 /// Normalized facts from the plan, registered target, raw receipt and kernel log.
 pub struct KernelReceipt {
     pub target_bound: bool,
@@ -308,7 +344,7 @@ pub fn landed_candidate(closed: bool, distinct_base: bool, distinct_head: bool) 
 }
 
 /// The first migration changes the checker. The activation step enables solution updates.
-/// An active topic can adopt the fork precheck workflow, then its verified revision.
+/// Active topics adopt the fork precheck, its verified revision, then per-run upstream resolution.
 #[cfg_attr(not(verus_keep_ghost), derive(Debug, PartialEq, Eq))]
 #[derive(Clone, Copy)]
 pub enum Checker {
@@ -317,6 +353,7 @@ pub enum Checker {
     Fork,
     VerifiedFork,
     SiteReview,
+    RunUpstream,
     Unknown,
 }
 
@@ -327,16 +364,19 @@ pub enum Checker {
         (result matches Some(Checker::Fork)) <==> (prior.is_none() || prior matches Some(Checker::Updates)) && (base matches Checker::Updates) && (next matches Some(Checker::Fork)),
         (result matches Some(Checker::VerifiedFork)) <==> (prior.is_none() || prior matches Some(Checker::Fork)) && (base matches Checker::Fork) && (next matches Some(Checker::VerifiedFork)),
         (result matches Some(Checker::SiteReview)) <==> (prior.is_none() || prior matches Some(Checker::VerifiedFork)) && (base matches Checker::VerifiedFork) && (next matches Some(Checker::SiteReview)),
+        (result matches Some(Checker::RunUpstream)) <==> (((prior.is_none() || prior matches Some(Checker::VerifiedFork)) && (base matches Checker::VerifiedFork)) || ((prior.is_none() || prior matches Some(Checker::SiteReview)) && (base matches Checker::SiteReview))) && (next matches Some(Checker::RunUpstream)),
         !(result matches Some(Checker::Unknown)),
 ))]
 pub fn migration(prior: Option<Checker>, base: Checker, next: Option<Checker>) -> Option<Checker> {
-    use Checker::{Fork, Original, SiteReview, Updates, VerifiedFork};
+    use Checker::{Fork, Original, RunUpstream, SiteReview, Updates, VerifiedFork};
     match (prior, base, next) {
         (None, Original, None | Some(Updates)) => Some(Original),
         (Some(Original), Updates, None | Some(Updates)) => Some(Updates),
         (None | Some(Updates), Updates, Some(Fork)) => Some(Fork),
         (None | Some(Fork), Fork, Some(VerifiedFork)) => Some(VerifiedFork),
         (None | Some(VerifiedFork), VerifiedFork, Some(SiteReview)) => Some(SiteReview),
+        (None | Some(VerifiedFork), VerifiedFork, Some(RunUpstream)) => Some(RunUpstream),
+        (None | Some(SiteReview), SiteReview, Some(RunUpstream)) => Some(RunUpstream),
         _ => None,
     }
 }
@@ -403,6 +443,10 @@ verus! {
         let skipped = migration(Some(Checker::Updates), Checker::Fork, Some(Checker::VerifiedFork));
         assert(upgrade matches Some(Checker::VerifiedFork));
         assert(skipped.is_none());
+        let rolling = migration(Some(Checker::VerifiedFork), Checker::VerifiedFork, Some(Checker::RunUpstream));
+        let rollback = migration(Some(Checker::RunUpstream), Checker::RunUpstream, Some(Checker::VerifiedFork));
+        assert(rolling matches Some(Checker::RunUpstream));
+        assert(rollback.is_none());
 
         let blocked = recover_merge(false, true, true);
         let confirmed = recover_merge(true, true, true);

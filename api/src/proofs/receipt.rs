@@ -1,19 +1,20 @@
 use super::policy;
 use super::*;
 use crate::provisioning::{
-    paper_policy, ProofAccess, FORK_CHECKER, PROOF_WORKFLOW, PUBLISH_WORKFLOW, SITE_REVIEW_CHECKER,
-    UPDATE_CHECKER, VERIFIED_FORK_CHECKER,
+    paper_policy, ProofAccess, FORK_CHECKER, PROOF_WORKFLOW, PUBLISH_WORKFLOW,
+    RUN_UPSTREAM_CHECKER, SITE_REVIEW_CHECKER, UPDATE_CHECKER, VERIFIED_FORK_CHECKER,
 };
 use reqwest::{Method, RequestBuilder};
 use ring::digest::{digest, SHA256};
 use serde::de::DeserializeOwned;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     io::{Cursor, Read},
 };
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 
 pub(super) const TOPIC_SOURCE: &str = "protected_default_branch";
+const TRURETURING_URL: &str = "https://github.com/the-omega-institute/trureturing";
 const MAIN_REF: &str = "refs/heads/main";
 const SOURCE: &str = "the-omega-institute/lean4human-prover-template";
 const ORGANIZATION_SOURCE: &str = "lean4human/lean4human-proof-policy";
@@ -427,6 +428,9 @@ impl Attempt<'_> {
                     "kernelLogSha256": evidence.comparison.report_digest,
                 }
         };
+        if let Some(revision) = &evidence.upstream_revision {
+            citation.insert("trureturingRevision", revision);
+        }
         if let Some(topic) = topic {
             citation
                 .get_document_mut("receiptEvidence")
@@ -1892,12 +1896,27 @@ struct Identity {
 }
 #[derive(Deserialize)]
 struct Shard {
+    upstream_mode: Option<String>,
+    upstream: Option<Upstream>,
     id: String,
     target: Target,
     environment: Value,
     environment_files: BTreeMap<String, String>,
     input_digest: String,
     verification: VerificationInput,
+}
+#[derive(Deserialize)]
+struct Upstream {
+    revision: String,
+    modules: Vec<String>,
+    module_packages: BTreeMap<String, String>,
+    packages: Vec<PackagePin>,
+}
+#[derive(Deserialize)]
+struct PackagePin {
+    name: String,
+    url: String,
+    revision: String,
 }
 #[derive(Deserialize, PartialEq)]
 struct Target {
@@ -1913,6 +1932,7 @@ struct VerificationInput {
 }
 #[derive(Deserialize)]
 struct Receipt {
+    upstream_revision: Option<String>,
     schema: String,
     identity: Identity,
     target: String,
@@ -1924,6 +1944,7 @@ struct Receipt {
 }
 #[derive(Deserialize)]
 struct Verdict {
+    library_use: Option<mathesis_verifier::LibraryUse>,
     verdict: String,
     target_digest: String,
     solution_digest: String,
@@ -1984,7 +2005,7 @@ fn check_upgrade_archive(
         || !sha(&identity.base)
         || !matches!(
             identity.harness_revision.as_str(),
-            CHECKER | UPDATE_CHECKER | FORK_CHECKER | VERIFIED_FORK_CHECKER
+            CHECKER | UPDATE_CHECKER | FORK_CHECKER | VERIFIED_FORK_CHECKER | SITE_REVIEW_CHECKER
         )
         || identity.base == attempt.registration.baseline_sha
             && identity.harness_revision != registry.harness_revision
@@ -1999,7 +2020,7 @@ fn check_upgrade_archive(
         || registry.branch != "main"
         || !matches!(
             registry.harness_revision.as_str(),
-            CHECKER | UPDATE_CHECKER | FORK_CHECKER | VERIFIED_FORK_CHECKER
+            CHECKER | UPDATE_CHECKER | FORK_CHECKER | VERIFIED_FORK_CHECKER | SITE_REVIEW_CHECKER
         )
         || registry.targets.len() != 1
         || !registry
@@ -2065,6 +2086,7 @@ fn next_policy_upgrade(prior: Option<&str>, evidence: &Document) -> Verification
         FORK_CHECKER => policy::Checker::Fork,
         VERIFIED_FORK_CHECKER => policy::Checker::VerifiedFork,
         SITE_REVIEW_CHECKER => policy::Checker::SiteReview,
+        RUN_UPSTREAM_CHECKER => policy::Checker::RunUpstream,
         _ => policy::Checker::Unknown,
     };
     match policy::migration(prior.map(revision), revision(checker), next.map(revision)) {
@@ -2073,6 +2095,7 @@ fn next_policy_upgrade(prior: Option<&str>, evidence: &Document) -> Verification
         Some(policy::Checker::Fork) => Ok(FORK_CHECKER),
         Some(policy::Checker::VerifiedFork) => Ok(VERIFIED_FORK_CHECKER),
         Some(policy::Checker::SiteReview) => Ok(SITE_REVIEW_CHECKER),
+        Some(policy::Checker::RunUpstream) => Ok(RUN_UPSTREAM_CHECKER),
         _ => Err(OWNER_UNVERIFIED),
     }
 }
@@ -2105,13 +2128,15 @@ fn check_upgrade_registry(
             expected_registry.insert("allow_solution_updates".into(), json!(true));
             UPDATE_CHECKER
         }
-        UPDATE_CHECKER | FORK_CHECKER | VERIFIED_FORK_CHECKER
-            if expected_registry.get("allow_solution_updates") == Some(&Value::Bool(true)) =>
-        {
+        _ if expected_registry.get("allow_solution_updates") == Some(&Value::Bool(true)) => {
             let next = match checker {
                 UPDATE_CHECKER => FORK_CHECKER,
                 FORK_CHECKER => VERIFIED_FORK_CHECKER,
-                _ => SITE_REVIEW_CHECKER,
+                VERIFIED_FORK_CHECKER if candidate["harness_revision"] == SITE_REVIEW_CHECKER => {
+                    SITE_REVIEW_CHECKER
+                }
+                VERIFIED_FORK_CHECKER | SITE_REVIEW_CHECKER => RUN_UPSTREAM_CHECKER,
+                _ => return Err(INVALID_UPGRADE),
             };
             expected_registry.insert("harness_revision".into(), json!(next));
             next
@@ -2122,6 +2147,106 @@ fn check_upgrade_registry(
         return Err(INVALID_UPGRADE);
     }
     Ok(next)
+}
+
+// The admitted proposition uses a fixed Mathlib base. A proof run can extend
+// that exact base with the upstream commit compiled for this attempt.
+fn proof_environment_matches(
+    admitted: &Value,
+    prepared: &Value,
+    used: Option<&mathesis_verifier::LibraryUse>,
+    resolve_upstream: bool,
+    mode: Option<&str>,
+    selected: Option<&Upstream>,
+    recorded: Option<&str>,
+) -> bool {
+    let upstream = match (resolve_upstream, mode, selected, recorded) {
+        (false, None, None, None) => policy::ProofUpstream::Absent,
+        (true, Some("disabled"), None, None)
+            if used.is_none() && admitted.get("libraries").is_none() =>
+        {
+            policy::ProofUpstream::Absent
+        }
+        (true, Some("trureturing"), Some(upstream), Some(revision)) => {
+            policy::ProofUpstream::Selected(policy::UpstreamSelection {
+                revision_bound: upstream.revision == revision
+                    && revision.len() == 40
+                    && sha(revision)
+                    && admitted.get("libraries").is_none()
+                    && upstream.modules.iter().eq(upstream.module_packages.keys()),
+                imports_library: !upstream.modules.is_empty(),
+                has_library_report: used.is_some(),
+                compiled_library_bound: used.is_some_and(|usage| {
+                    compiled_library_matches(admitted, prepared, usage, upstream)
+                }),
+            })
+        }
+        _ => policy::ProofUpstream::Incomplete,
+    };
+    policy::proof_environment(resolve_upstream, admitted == prepared, upstream)
+}
+
+fn compiled_library_matches(
+    admitted: &Value,
+    prepared: &Value,
+    used: &mathesis_verifier::LibraryUse,
+    upstream: &Upstream,
+) -> bool {
+    let Some(libraries) = prepared["libraries"].as_array() else {
+        return false;
+    };
+    let mut origins =
+        BTreeMap::from([("trureturing", (TRURETURING_URL, upstream.revision.as_str()))]);
+    for pin in &upstream.packages {
+        if !sha(&pin.revision)
+            || pin.revision.len() != 40
+            || origins
+                .insert(&pin.name, (pin.url.trim_end_matches(".git"), &pin.revision))
+                .is_some()
+        {
+            return false;
+        }
+    }
+    let mut roots_by_package = BTreeMap::<&str, BTreeSet<&str>>::new();
+    for (module, package) in &upstream.module_packages {
+        roots_by_package
+            .entry(package)
+            .or_default()
+            .insert(module.split('.').next().unwrap_or_default());
+    }
+    let mut expected = admitted.clone();
+    expected["libraries"] = prepared["libraries"].clone();
+    if expected != *prepared || libraries.len() != roots_by_package.len() {
+        return false;
+    }
+    let direct_matches = roots_by_package.iter().all(|(name, roots)| {
+        let Some(&(url, revision)) = origins.get(name) else {
+            return false;
+        };
+        libraries.iter().any(|lib| {
+            lib["name"] == *name
+                && lib["url"] == url
+                && lib["revision"] == revision
+                && lib["roots"] == json!(roots)
+        })
+    });
+    // References to re-exported declarations can add a locked library to the
+    // compiler report even when the proof only imports its parent package.
+    let cited: BTreeSet<_> = roots_by_package
+        .keys()
+        .copied()
+        .chain(used.declarations.iter().map(|decl| decl.library.as_str()))
+        .collect();
+    direct_matches
+        && used.libraries.len() == cited.len()
+        && cited.into_iter().all(|name| {
+            let Some(&(url, revision)) = origins.get(name) else {
+                return false;
+            };
+            used.libraries.iter().any(|pin| {
+                pin.name == name && pin.url.as_deref() == Some(url) && pin.revision == revision
+            })
+        })
 }
 
 fn check_archive(
@@ -2165,7 +2290,17 @@ fn check_archive(
         || !sha256(&shard.target.target_digest)
         || shard.verification.target_digest != registered.target_digest
         || !registry.environment.is_object()
-        || registry.environment != shard.environment
+        || !proof_environment_matches(
+            &registry.environment,
+            &shard.environment,
+            receipt.receipt.library_use.as_ref(),
+            paper_policy(&plan.identity.harness_revision)
+                .is_some_and(|policy| policy.resolve_upstream)
+                && run.topic_workflow(),
+            shard.upstream_mode.as_deref(),
+            shard.upstream.as_ref(),
+            receipt.upstream_revision.as_deref(),
+        )
         || shard.environment_files.is_empty()
         || !shard.environment_files.values().all(|value| sha256(value))
         || !sha256(&shard.input_digest)

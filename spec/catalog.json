@@ -232,6 +232,7 @@
         "A completed workflow event signed by the GitHub App or a registered repository hook is retained once per registered installation, repository and run attempt. The portal acknowledges a durably queued proof completion before fetching its evidence and resumes unfinished verification after a restart. Publisher admins can replay the original attempt. The catalog, problem detail and public history start at unproved. The first accepted proof of the fixed proposition P settles it as proved, and an accepted proof of its negation settles it as disproved. A settled result persists across later failures, closed PRs and repeated delivery. Verify the pinned independent workflow, original PR and commit, frozen target and environment, receipt and kernel log for either result.",
         "The inbox can capture the pinned workflow source after a signed in-progress event while GitHub still identifies that exact attempt. When the first successful completion arrives after a failed rerun, the original attempt remains verifiable with its captured source. Missing or inconsistent source leaves the attempt unverified.",
         "The proof SHA and original run attempt stay readable after a later failed run or PR closure. Reprocessing the same proved commit leaves one history record.",
+        "The target and its Mathlib environment stay fixed. By default a proof uses Mathlib alone. When the contributor enables trureturing, the proof history and detail APIs expose the original resolved upstream commit and the public history links to that commit. Each imported library, including transitive dependencies, must match its own URL and commit in the original plan, compiled environment and compiler receipt.",
         "The PR author's numeric GitHub ID supports deferred attribution and matching to the current account binding.",
         "Publish every verified proof or disproof receipt with its original PR author regardless of repository role. The App checks repository access when authorizing a merge.",
         "The App automatically merges an eligible proof or disproof PR after verifying its Lean CI receipt, current base, head and candidate tree. The author of the first verified proof or disproof to land on protected main becomes the topic maintainer, identified by numeric GitHub ID. Later proof PRs from that author or a user with write, maintain or admin access to the topic repository must pass the same CI. After the first merge the App closes other authors' open, newly opened and reopened PRs targeting main. When ownership or permissions cannot be verified, it keeps the PR open and withholds merge authorization."
@@ -241,7 +242,8 @@
         "https://github.com/the-omega-institute/lean4human/issues/10",
         "https://github.com/the-omega-institute/lean4human-prover-template/issues/4",
         "https://github.com/the-omega-institute/lean4human/issues/79",
-        "https://github.com/the-omega-institute/lean4human/issues/133"
+        "https://github.com/the-omega-institute/lean4human/issues/133",
+        "https://github.com/the-omega-institute/lean4human/issues/210"
       ]
     },
     {

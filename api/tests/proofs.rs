@@ -765,7 +765,11 @@ async fn history_keeps_verified_commit_and_author_and_hides_unready_or_wrong_tar
 async fn canonical_history_deduplicates_verified_runs_for_the_pinned_target() {
     let settings = mongo_settings();
     let portal = app(&settings).await;
-    let ready = ready_problem(CANONICAL_ID);
+    let mut ready = ready_problem(CANONICAL_ID);
+    ready.extend(doc! {"title":"Test proposition","statement":"True","source":"","assumptions":"","leanStatement":"True"});
+    let target = ready.get_document_mut("target").unwrap();
+    target.insert("sourcePath", "Target.lean");
+    target.insert("proofPath", "Proof.lean");
     let mut draft = ready.clone();
     let draft_id = CANONICAL_ID.replace("7A3C", "7A3D");
     draft.insert("problemId", &draft_id);
@@ -781,12 +785,12 @@ async fn canonical_history_deduplicates_verified_runs_for_the_pinned_target() {
     let mut topic_receipt = verified_receipt_fixture();
     topic_receipt.insert("workflowKind", receipt::TOPIC_SOURCE);
     topic_receipt.insert("workflowRevision", BASELINE);
-    topic_receipt.insert("checkerRevision", provisioning::FORK_CHECKER);
+    topic_receipt.insert("checkerRevision", provisioning::RUN_UPSTREAM_CHECKER);
     let evidence = doc! {
         "problemId": CANONICAL_ID,
         "proofSha": DISPROOF, "verdict": "disproved", "runId": RUN_ID, "runAttempt": 1_i64,
         "pullRequestNumber": "25", "author": {"githubId": AUTHOR, "login": "fork-author"},
-        "receiptEvidence": topic_receipt,
+        "receiptEvidence": topic_receipt, "trureturingRevision": PROOF,
     };
     let mut malformed = binding.clone();
     malformed.extend(evidence.clone());
@@ -805,9 +809,26 @@ async fn canonical_history_deduplicates_verified_runs_for_the_pinned_target() {
         .get_document_mut("receiptEvidence")
         .unwrap()
         .insert("checkerRevision", BASELINE);
+    let mut legacy_with_upstream = binding.clone();
+    legacy_with_upstream.extend(evidence.clone());
+    legacy_with_upstream.insert("proofSha", "6666666666666666666666666666666666666666");
+    legacy_with_upstream
+        .get_document_mut("receiptEvidence")
+        .unwrap()
+        .insert("checkerRevision", provisioning::FORK_CHECKER);
+    let mut unresolved_upstream = binding.clone();
+    unresolved_upstream.extend(evidence.clone());
+    unresolved_upstream.insert("proofSha", "7777777777777777777777777777777777777777");
+    unresolved_upstream.insert("trureturingRevision", "dev");
     let records = portal.store.db.collection::<Document>("proofRecords");
     records
-        .insert_many([malformed, wrong_installation, unknown_checker])
+        .insert_many([
+            malformed,
+            wrong_installation,
+            unknown_checker,
+            legacy_with_upstream,
+            unresolved_upstream,
+        ])
         .await
         .unwrap();
 
@@ -829,6 +850,7 @@ async fn canonical_history_deduplicates_verified_runs_for_the_pinned_target() {
         .unwrap();
     let mut retry = evidence.clone();
     retry.insert("runAttempt", 2_i64);
+    retry.insert("trureturingRevision", DISPROOF);
     portal
         .store
         .insert_verified_proof(binding.clone(), retry)
@@ -845,6 +867,9 @@ async fn canonical_history_deduplicates_verified_runs_for_the_pinned_target() {
     assert_eq!(history["proofs"].as_array().unwrap().len(), 1);
     assert_eq!(history["proofs"][0]["verdict"], "disproved");
     assert_eq!(history["proofs"][0]["runAttempt"], 1);
+    assert_eq!(history["proofs"][0]["trureturingRevision"], PROOF);
+    let (_, detail) = read(&reopened, &format!("/api/v1/problems/{CANONICAL_ID}")).await;
+    assert_eq!(detail["disproofs"][0]["trureturingRevision"], PROOF);
     assert_eq!(history["proofs"][0]["author"]["githubId"], AUTHOR);
 
     let (_, page) = read(&reopened, &format!("{path}?after={PROOF}")).await;

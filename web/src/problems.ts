@@ -128,6 +128,7 @@ export type ProblemPage = {
 
 type Reference = { citation: string; locator?: string; url?: string; role?: LiteratureRole; asOf?: string }
 export type Proof = {
+  trureturingRevision?: string
   proofSha: string
   commitUrl: string
   runUrl: string | null
