@@ -598,6 +598,33 @@ pub async fn publisher(
     authorize_publisher(a, h, method, action, true).await
 }
 
+/// Identifies the organization and publisher for this request's idempotency namespace.
+pub(crate) struct PublicationPublisher<'a> {
+    organization: &'a Option<String>,
+    subject: String,
+}
+
+impl PublicationPublisher<'_> {
+    pub(crate) fn subject(&self) -> &str {
+        &self.subject
+    }
+
+    pub(crate) fn request_key(&self, key: &str) -> serde_json::Result<String> {
+        serde_json::to_string(&(self.organization, &self.subject, key))
+    }
+}
+
+pub(crate) async fn publication_publisher<'a>(
+    a: &'a App,
+    headers: &HeaderMap,
+) -> Result<PublicationPublisher<'a>> {
+    let caller = publisher(a, headers, Method::POST, &permissions::PUBLISH_PROBLEMS).await?;
+    Ok(PublicationPublisher {
+        organization: &a.organization_id,
+        subject: caller.subject,
+    })
+}
+
 pub async fn organization_publisher(
     a: &App,
     h: &HeaderMap,
@@ -641,11 +668,9 @@ async fn authorize_publisher(
         role = org_role(a, org, &token).await?.ok_or(DENIED)?;
         permissions::Principal::OrganizationRole(&role)
     };
-    if permissions::allowed(a, org, principal, action, actor.permission_claims.as_ref()).await? {
-        Ok(actor.user)
-    } else {
-        Err(DENIED)
-    }
+    let allowed =
+        permissions::allowed(a, org, principal, action, actor.permission_claims.as_ref()).await?;
+    crate::publication_policy::admitted_publisher(allowed, actor.user).ok_or(DENIED)
 }
 
 fn direct_bearer_request(h: &HeaderMap) -> bool {
