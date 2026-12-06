@@ -598,6 +598,33 @@ pub async fn publisher(
     authorize_publisher(a, h, method, action, true).await
 }
 
+/// Identifies the organization and publisher for this request's idempotency namespace.
+pub(crate) struct PublicationPublisher<'a> {
+    organization: &'a Option<String>,
+    subject: String,
+}
+
+impl PublicationPublisher<'_> {
+    pub(crate) fn subject(&self) -> &str {
+        &self.subject
+    }
+
+    pub(crate) fn request_key(&self, key: &str) -> serde_json::Result<String> {
+        serde_json::to_string(&(self.organization, &self.subject, key))
+    }
+}
+
+pub(crate) async fn publication_publisher<'a>(
+    a: &'a App,
+    headers: &HeaderMap,
+) -> Result<PublicationPublisher<'a>> {
+    let caller = publisher(a, headers, Method::POST, &permissions::PUBLISH_PROBLEMS).await?;
+    Ok(PublicationPublisher {
+        organization: &a.organization_id,
+        subject: caller.subject,
+    })
+}
+
 pub async fn organization_publisher(
     a: &App,
     h: &HeaderMap,
@@ -641,11 +668,9 @@ async fn authorize_publisher(
         role = org_role(a, org, &token).await?.ok_or(DENIED)?;
         permissions::Principal::OrganizationRole(&role)
     };
-    if permissions::allowed(a, org, principal, action, actor.permission_claims.as_ref()).await? {
-        Ok(actor.user)
-    } else {
-        Err(DENIED)
-    }
+    let allowed =
+        permissions::allowed(a, org, principal, action, actor.permission_claims.as_ref()).await?;
+    crate::publication_policy::admitted_publisher(allowed, actor.user).ok_or(DENIED)
 }
 
 fn direct_bearer_request(h: &HeaderMap) -> bool {
@@ -829,14 +854,7 @@ async fn org_role(a: &App, id: &str, token: &str) -> Result<Option<String>> {
     Ok(Some(role(&row)?.into()))
 }
 
-async fn introspect(
-    a: &App,
-    browser: &Browser,
-    provider: &Provider,
-    token: &str,
-    hint: &str,
-    service: Option<&str>,
-) -> Result<Value> {
+async fn introspect(a: &App, browser: &Browser, provider: &Provider, token: &str) -> Result<Value> {
     // Send credentials only to the origin that receives this OAuth client's secret.
     let remote = provider
         .introspection_endpoint
@@ -844,15 +862,12 @@ async fn introspect(
         .and_then(|value| endpoint(value, true).ok())
         .filter(|url| url.origin() == provider.token_endpoint.origin())
         .ok_or(ORG_DOWN)?;
-    let mut form = vec![
+    let form = [
         ("token", token),
-        ("token_type_hint", hint),
+        ("token_type_hint", "access_token"),
         ("client_id", browser.client.as_str()),
         ("client_secret", browser.secret.as_str()),
     ];
-    if let Some(service) = service {
-        form.push(("service_id", service));
-    }
     a.http
         .post(remote)
         .form(&form)
@@ -866,83 +881,71 @@ async fn introspect(
         .map_err(|_| ORG_DOWN)
 }
 
-/// A service-bound General Agent Key acting as a current personal organization administrator.
-pub(crate) struct GrantAdministrator {
-    pub issuer: String,
-    pub key_id: String,
-}
-
-pub(crate) async fn agent_key_grant_admin(
-    a: &App,
+pub(crate) async fn grant_administrator<'a>(
+    a: &'a App,
     h: &HeaderMap,
     org: &str,
-) -> Result<GrantAdministrator> {
-    let service = a.agent_key_grant_service_id.as_deref().ok_or(MISSING)?;
+) -> Result<&'a str> {
     let browser = a.browser.as_ref().ok_or(ORG_DOWN)?;
-    if h.contains_key("x-nyxid-identity-token") || h.contains_key(DELEGATION_HEADER) {
+    if h.contains_key("authorization") {
         return Err(BAD);
     }
     expected(a, h, None, true)?;
-    let key = forwarded_bearer(h)?.ok_or(LOGIN)?;
+    let delegation = valid_token(one(h, DELEGATION_HEADER)?.ok_or(LOGIN)?)?;
+    let assertion = a.identity.verify(&a.http, h).await?;
+    let subject = assertion["sub"]
+        .as_str()
+        .filter(|id| permissions::service_account_id(id))
+        .ok_or(DENIED)?;
     let provider = browser.provider(&a.http).await?;
-    // The same NyxID origin must verify the key and read its owner's membership.
-    if a.org_base.origin() != provider.token_endpoint.origin() {
+    if a.org_base.origin() != provider.token_endpoint.origin()
+        || assertion["iss"] != provider.issuer
+    {
         return Err(ORG_DOWN);
     }
-    let evidence = introspect(a, browser, provider, key, "api_key", Some(service)).await?;
-    let subject = evidence["sub"]
-        .as_str()
-        .filter(|id| permissions::service_account_id(id))
-        .ok_or(DENIED)?;
-    let key_id = evidence["jti"]
-        .as_str()
-        .filter(|id| permissions::service_account_id(id))
-        .ok_or(DENIED)?;
-    if evidence["active"] != true
-        || evidence["token_type"] != "api_key"
-        || evidence["iss"] != provider.issuer
-        || evidence["aud"] != service
-        || !evidence["scope"]
-            .as_str()
-            .is_some_and(|scope| scope.split_ascii_whitespace().any(|word| word == "proxy"))
-        || evidence
-            .get("exp")
-            .is_some_and(|exp| exp.as_u64().is_none_or(|exp| exp <= now()))
-    {
+    let claims = browser
+        .keys
+        .claims(
+            &a.http,
+            &provider.jwks_uri,
+            &provider.issuer,
+            &provider.issuer,
+            delegation,
+            false,
+        )
+        .await?;
+    let trusted_delegation = claims["sub"] == subject
+        && claims["token_type"] == "access"
+        && claims["delegated"] == true
+        && claims["scope"] == "account:read"
+        && claims["delegation_origin"] == "service"
+        && claims["exp"].as_u64().is_some_and(|exp| exp > now());
+    if !trusted_delegation {
         return Err(DENIED);
     }
-    // Direct organization access projects as admin at the organization endpoint.
-    // A membership for this exact subject proves personal membership instead.
+    let profile = read_org(a, "/api/v1/users/me", delegation, true).await?;
     let membership = read_org(
         a,
         &format!("/api/v1/orgs/{org}/members/{subject}/authorization"),
-        key,
+        delegation,
         true,
     )
     .await?;
-    if membership["user_id"] != subject
-        || membership["role"] != "admin"
-        || membership.get("revoked_at") != Some(&Value::Null)
-    {
-        return Err(DENIED);
+    // Organization keys can project admin at the organization endpoint itself.
+    // Require a personal account and its exact, current membership instead.
+    if permissions::decision::grant_administrator(
+        trusted_delegation,
+        profile["id"] == subject,
+        profile["user_type"] == "person",
+        profile["is_active"] == true,
+        membership["user_id"] == subject,
+        membership["role"] == "admin",
+        membership.get("revoked_at") == Some(&Value::Null),
+    ) {
+        Ok(&provider.issuer)
+    } else {
+        Err(DENIED)
     }
-    Ok(GrantAdministrator {
-        issuer: provider.issuer.clone(),
-        key_id: key_id.into(),
-    })
-}
-
-pub(crate) async fn verify_grant_target(
-    a: &App,
-    h: &HeaderMap,
-    subject: &str,
-    scope: &str,
-) -> Result<()> {
-    let token = valid_token(one(h, "x-chrono-service-account-token")?.ok_or(LOGIN)?)?;
-    if service_account_actor(a, token, scope).await?.user.subject != subject {
-        return Err(DENIED);
-    }
-    Ok(())
 }
 
 impl Actor {
@@ -1006,7 +1009,7 @@ impl Actor {
         let browser = a.browser.as_ref().ok_or(LOGIN)?;
         let provider = browser.provider(&a.http).await?;
         let token = self.browser_grant(a).await?;
-        let data = introspect(a, browser, provider, &token, "access_token", None).await?;
+        let data = introspect(a, browser, provider, &token).await?;
         if data["active"] != true
             || data["sub"] != self.user.subject
             || data["iss"] != provider.issuer

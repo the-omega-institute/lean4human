@@ -2758,8 +2758,8 @@ async fn organization_service_accounts_are_granted_per_registered_action() {
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
-async fn personal_agent_key_changes_only_one_verified_service_account_grant() {
-    use axum::{extract::Path, routing::post};
+async fn organization_proxy_admin_changes_only_one_verified_service_account_grant() {
+    use axum::extract::Path;
 
     const ACTION: permissions::Action = permissions::Action {
         id: "fixture.publish",
@@ -2774,76 +2774,55 @@ async fn personal_agent_key_changes_only_one_verified_service_account_grant() {
         supports_proxy_condition: false,
     };
     const ORG: &str = "1094cd5a-824b-4bd2-a412-7dec27837752";
-    const CATALOG: &str = "32ec56f2-41c7-4de4-9477-f5439e11b39a";
+    const CUSTOM: &str = "687d98de-1795-4d59-a009-3250863ebedb";
     const PERSON: &str = "c22978dc-3e07-4261-9f09-37de3752d92a";
-    const KEY: &str = "ad429e7a-8477-49ca-8505-5b90b9ed4256";
     const TARGET: &str = "2e8fd33f-d76d-46ef-86bb-fe79b7b598c5";
-    const FOREIGN: &str = "0705a6af-3cc5-44c4-8f39-3b334e590c1f";
+    const EXISTING: &str = "0705a6af-3cc5-44c4-8f39-3b334e590c1f";
+    const FOREIGN: &str = "ad429e7a-8477-49ca-8505-5b90b9ed4256";
     const ISSUER: &str = "https://issuer.example";
-    let owner_role = Arc::new(Mutex::new("admin"));
-    let target_active = Arc::new(Mutex::new(true));
-    let upstream = MockServer::start(Router::new()
-        .route("/keys", get(jwks))
-        .route("/oauth/introspect", post(|Form(fields): Form<HashMap<String, String>>| async move {
-            assert_eq!(fields["token_type_hint"], "api_key");
-            assert_eq!(fields["client_id"], "client");
-            assert_eq!(fields["client_secret"], "test-client-secret");
-            assert_eq!(fields["service_id"], CATALOG);
-            let token = fields["token"].as_str();
-            if token == "revoked" {
-                return Json(json!({"active":false}));
-            }
-            let (subject, key) = match token {
-                "allowed" | "wrong-catalog" => (PERSON, KEY),
-                "org-key" => (ORG, KEY),
-                "different-key" => (PERSON, FOREIGN),
-                _ => panic!("unexpected introspection input"),
-            };
-            let audience = if token == "wrong-catalog" {FOREIGN} else {CATALOG};
-            Json(json!({"active":true, "token_type":"api_key", "sub":subject,
-                "jti":key, "scope":"proxy", "aud":audience, "iss":ISSUER,
-                "exp":now() + 600}))
-        }))
-        .route("/oauth/userinfo", get({
-            let target_active = target_active.clone();
-            move |headers: HeaderMap| {
-                let active = *target_active.lock().unwrap();
-                async move {
-                    match headers["authorization"].to_str().unwrap() {
-                        "Bearer browser-token" => Json(json!({"sub": PERSON})).into_response(),
-                        value if value.starts_with("Bearer ey") && active =>
-                            Json(json!({"sub": TARGET})).into_response(),
-                        value if value.starts_with("Bearer ey") => StatusCode::UNAUTHORIZED.into_response(),
-                        _ => panic!("unexpected token passed to UserInfo"),
+    let profile = Arc::new(Mutex::new(("person", true)));
+    let membership = Arc::new(Mutex::new(("admin", Value::Null)));
+    let upstream = MockServer::start(
+        Router::new()
+            .route("/keys", get(jwks))
+            .route("/oauth/userinfo", get(|headers: HeaderMap| async move {
+                assert_eq!(headers["authorization"], "Bearer browser-token");
+                Json(json!({"sub":PERSON}))
+            }))
+            .route("/api/v1/orgs/{org}/authorization", get(|Path(org): Path<String>, headers: HeaderMap| async move {
+                assert_eq!(org, ORG);
+                assert_eq!(headers["authorization"], "Bearer browser-token");
+                Json(json!({"id":ORG,"your_role":"admin"}))
+            }))
+            .route("/api/v1/users/me", get({
+                let profile = profile.clone();
+                move |headers: HeaderMap| {
+                    let (kind, active) = *profile.lock().unwrap();
+                    async move {
+                        assert!(headers["authorization"].to_str().unwrap().starts_with("Bearer ey"));
+                        Json(json!({"id":PERSON,"user_type":kind,"is_active":active}))
                     }
                 }
-            }
-        }))
-        .route("/api/v1/orgs/{org}/authorization", get(|Path(org): Path<String>, headers: HeaderMap| async move {
-            assert_eq!(org, ORG);
-            assert_eq!(headers["authorization"], "Bearer browser-token");
-            Json(json!({"id": ORG, "your_role": "admin"}))
-        }))
-        .route("/api/v1/orgs/{org}/members/{subject}/authorization", get({
-            let owner_role = owner_role.clone();
-            move |Path((org, subject)): Path<(String, String)>, headers: HeaderMap| {
-                let role = *owner_role.lock().unwrap();
-                async move {
-                    assert_eq!(org, ORG);
-                    match (subject.as_str(), headers["authorization"].to_str().unwrap()) {
-                        (PERSON, "Bearer allowed" | "Bearer different-key") =>
-                            Json(json!({"user_id": PERSON, "role": role, "revoked_at": null})).into_response(),
-                        (ORG, "Bearer org-key") => StatusCode::NOT_FOUND.into_response(),
-                        _ => panic!("unexpected member authorization request"),
+            }))
+            .route("/api/v1/orgs/{org}/members/{subject}/authorization", get({
+                let membership = membership.clone();
+                move |Path((org, subject)): Path<(String, String)>, headers: HeaderMap| {
+                    let (role, revoked_at) = membership.lock().unwrap().clone();
+                    async move {
+                        assert_eq!(org, ORG);
+                        assert!(headers["authorization"].to_str().unwrap().starts_with("Bearer ey"));
+                        if subject != PERSON {
+                            return StatusCode::NOT_FOUND.into_response();
+                        }
+                        Json(json!({"user_id":PERSON,"role":role,"revoked_at":revoked_at})).into_response()
                     }
                 }
-            }
-        }))
-        .route("/api/v1/admin/service-accounts/{subject}", get(|Path(subject): Path<String>, headers: HeaderMap| async move {
-            assert_eq!(headers["authorization"], "Bearer browser-token");
-            assert_eq!(subject, TARGET);
-            Json(json!({"id":TARGET, "owner_id":ORG, "purpose":"general", "is_active":true}))
-        }))
+            }))
+            .route("/api/v1/admin/service-accounts/{subject}", get(|Path(subject): Path<String>, headers: HeaderMap| async move {
+                assert_eq!(headers["authorization"], "Bearer browser-token");
+                let owner = if subject == TARGET { ORG } else { FOREIGN };
+                Json(json!({"id":subject,"owner_id":owner,"purpose":"general","is_active":true}))
+            })),
     ).await;
     let mut env = settings();
     env.insert("NYXID_ORG_ID".into(), ORG.into());
@@ -2855,222 +2834,229 @@ async fn personal_agent_key_changes_only_one_verified_service_account_grant() {
         "MONGODB_DATABASE".into(),
         format!("machine_grant_manager_{}", ObjectId::new()),
     );
+    let action_path = |action: &permissions::Action, subject: &str| {
+        format!(
+            "/api/v1/admin/permissions/actions/{}/service-accounts/{subject}",
+            action.id
+        )
+    };
+    let path = action_path(&ACTION, TARGET);
     let mut disabled = Application::new(defaults(), &env).await.unwrap();
     Arc::get_mut(&mut disabled).unwrap().actions = &[&ACTION];
-    let path = format!(
-        "/api/v1/admin/permissions/actions/{}/service-accounts/{TARGET}",
-        ACTION.id
-    );
-    let headers_for = |token: &str| {
-        let mut headers = HeaderMap::new();
-        headers.insert("authorization", format!("Bearer {token}").parse().unwrap());
-        headers
-    };
     expect(
         &disabled,
         M::GET,
         &path,
-        &headers_for("allowed"),
+        &HeaderMap::new(),
         Value::Null,
         404,
     )
     .await;
 
-    env.insert("NYXID_AGENT_KEY_GRANT_SERVICE_ID".into(), CATALOG.into());
+    env.insert("NYXID_SERVICE_ID".into(), CUSTOM.into());
+    env.insert("NYXID_JWT_ISSUER".into(), ISSUER.into());
+    env.insert("NYXID_JWT_AUDIENCE".into(), ORIGIN.into());
+    env.insert(
+        "NYXID_JWKS_URL".into(),
+        "https://issuer.example/keys".into(),
+    );
     let mut app = Application::new(defaults(), &env).await.unwrap();
     let state = Arc::get_mut(&mut app).unwrap();
     state.actions = &[&ACTION, &OTHER_ACTION];
     state.org_base = upstream.url.clone();
+    state
+        .identity
+        .test_key_url(upstream.url.join("keys").unwrap());
     let config = app.browser.as_ref().unwrap();
-    config
+    assert!(config
         .provider
         .set(Provider {
             issuer: ISSUER.into(),
             authorization_endpoint: upstream.url.join("authorize").unwrap(),
             token_endpoint: upstream.url.join("token").unwrap(),
             jwks_uri: upstream.url.join("keys").unwrap(),
-            introspection_endpoint: Some(
-                upstream.url.join("oauth/introspect").unwrap().to_string(),
-            ),
+            introspection_endpoint: None,
         })
-        .ok()
-        .unwrap();
+        .is_ok());
     let expires = now() + 600;
     app.store
         .grants()
         .await
         .unwrap()
         .insert_one(doc! {
-            "_id": "grant", "subject": PERSON,
-            "ciphertext": config.seal(&format!("grant:{PERSON}:grant"), "browser-token", expires),
-            "expiresAt": DateTime::from_millis(expires as i64 * 1000),
+            "_id":"grant", "subject":PERSON,
+            "ciphertext":config.seal(&format!("grant:{PERSON}:grant"), "browser-token", expires),
+            "expiresAt":DateTime::from_millis(expires as i64 * 1000),
         })
         .await
         .unwrap();
+    app.store
+        .db
+        .collection::<mongodb::bson::Document>("organizationPermissions")
+        .insert_one(doc! {
+            "_id":ORG,
+            "revision":1_i64,
+            "overrides":[],
+            "agent_key_grant_managers":{ (ACTION.id): [FOREIGN] },
+            "service_accounts":{ (ACTION.id): [EXISTING], (OTHER_ACTION.id): [TARGET] },
+        })
+        .await
+        .unwrap();
+
+    let proof =
+        |service: &str, subject: &str, delegated: &str, scope: &str| {
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                "x-nyxid-identity-token",
+                signed(&json!({
+                    "iss":ISSUER,"aud":ORIGIN,"sub":subject,"exp":now()+60,"iat":now(),
+                    "jti":ObjectId::new().to_string(),"nyx_service_id":service,
+                }))
+                .parse()
+                .unwrap(),
+            );
+            headers.insert("x-nyxid-delegation-token",signed(&json!({
+            "iss":ISSUER,"aud":ISSUER,"sub":delegated,"exp":now()+60,"iat":now(),
+            "token_type":"access","delegated":true,"delegation_origin":"service","scope":scope,
+        })).parse().unwrap());
+            headers
+        };
+    let proxy = || proof(CUSTOM, PERSON, PERSON, "account:read");
+    let mut bearer = HeaderMap::new();
+    for token in [
+        "nyx_raw_agent_key".to_owned(),
+        signed(
+            &json!({"iss":ISSUER,"aud":ISSUER,"sub":TARGET,"sa":true,"exp":expires,"token_type":"access"}),
+        ),
+    ] {
+        bearer.insert("authorization", format!("Bearer {token}").parse().unwrap());
+        expect(&app, M::GET, &path, &bearer, Value::Null, 401).await;
+    }
+    let mut missing = proxy();
+    missing.remove("x-nyxid-delegation-token");
+    expect(&app, M::GET, &path, &missing, Value::Null, 401).await;
+    for (headers, status) in [
+        (proof(FOREIGN, PERSON, PERSON, "account:read"), 401),
+        (proof(CUSTOM, PERSON, PERSON, "account:read proxy"), 403),
+        (proof(CUSTOM, ORG, ORG, "account:read"), 403),
+        (proof(CUSTOM, PERSON, ORG, "account:read"), 403),
+    ] {
+        expect(&app, M::GET, &path, &headers, Value::Null, status).await;
+    }
+    for (kind, active) in [("org", true), ("person", false)] {
+        *profile.lock().unwrap() = (kind, active);
+        expect(&app, M::GET, &path, &proxy(), Value::Null, 403).await;
+    }
+    *profile.lock().unwrap() = ("person", true);
+    for (role, revoked_at) in [
+        ("member", Value::Null),
+        ("admin", json!("2026-07-01T00:00:00Z")),
+    ] {
+        *membership.lock().unwrap() = (role, revoked_at);
+        expect(&app, M::GET, &path, &proxy(), Value::Null, 403).await;
+    }
+    *membership.lock().unwrap() = ("admin", Value::Null);
+
+    let reusable = proxy();
+    assert_eq!(
+        expect(&app, M::GET, &path, &reusable, Value::Null, 200).await,
+        json!({"revision":1,"allowed":false})
+    );
+    expect(&app, M::GET, &path, &reusable, Value::Null, 401).await;
+    expect(
+        &app,
+        M::PUT,
+        &path,
+        &proxy(),
+        json!({"revision":1,"allowed":true}),
+        403,
+    )
+    .await;
+
     let admin = browser(&app, PERSON, Some("grant".into()));
-    let allow = headers_for("allowed");
-    expect(&app, M::GET, &path, &allow, Value::Null, 403).await;
     let browser_policy = "/api/v1/admin/permissions";
-    let configured = expect(&app, M::PUT, browser_policy, &admin, json!({
-        "organizationId":ORG, "subject":PERSON, "revision":0, "action":ACTION.id,
-        "roles":["admin"], "proxyCondition":{"roles":["release"]}, "agentKeyGrantManagers":[KEY],
-        "serviceAccountSubjects":[], "verifiedServiceAccountSubjects":[TARGET],
-    }), 200).await;
-    assert_eq!(configured["revision"], 1);
+    let register = |revision, account| {
+        json!({
+            "organizationId":ORG,"subject":PERSON,"revision":revision,"action":ACTION.id,
+            "roles":["admin"],"proxyCondition":{"roles":["release"]},"verifiedServiceAccountSubjects":[account],
+        })
+    };
+    expect(
+        &app,
+        M::PUT,
+        browser_policy,
+        &admin,
+        register(1, FOREIGN),
+        400,
+    )
+    .await;
+    let configured = expect(
+        &app,
+        M::PUT,
+        browser_policy,
+        &admin,
+        register(1, TARGET),
+        200,
+    )
+    .await;
+    assert_eq!(configured["revision"], 2);
     assert_eq!(
         configured["actions"][0]["serviceAccountSubjects"],
-        json!([])
+        json!([EXISTING])
     );
     assert_eq!(
         configured["actions"][0]["verifiedServiceAccountSubjects"],
         json!([TARGET])
     );
-    for invalid in ["wrong-catalog", "org-key", "different-key", "revoked"] {
-        expect(&app, M::GET, &path, &headers_for(invalid), Value::Null, 403).await;
-    }
-    *owner_role.lock().unwrap() = "member";
-    expect(
-        &app,
-        M::PUT,
-        &path,
-        &allow,
-        json!({"revision":1,"allowed":false}),
-        403,
-    )
-    .await;
-    *owner_role.lock().unwrap() = "admin";
-    assert_eq!(
-        expect(&app, M::GET, &path, &allow, Value::Null, 200).await,
-        json!({"revision":1,"allowed":false})
-    );
-    let mut target_claims = json!({"iss": ISSUER,"aud":ISSUER,"sub":TARGET,
-        "scope":"fixture:publish","exp":expires,"token_type":"access","sa":true});
-    let target_headers = |claims: &Value| {
-        let mut headers = allow.clone();
-        headers.insert(
-            "x-chrono-service-account-token",
-            signed(claims).parse().unwrap(),
+
+    for (previous, allowed, revision) in [(2, true, 3), (3, false, 4), (4, true, 5), (5, true, 5)] {
+        assert_eq!(
+            expect(
+                &app,
+                M::PUT,
+                &path,
+                &proxy(),
+                json!({"revision":previous,"allowed":allowed}),
+                200
+            )
+            .await,
+            json!({"revision":revision,"allowed":allowed})
         );
-        headers
-    };
-    assert_eq!(
-        expect(
-            &app,
-            M::PUT,
-            &path,
-            &target_headers(&target_claims),
-            json!({"revision":1,"allowed":true}),
-            200
-        )
-        .await,
-        json!({"revision":2,"allowed":true})
-    );
-    assert_eq!(
-        expect(
-            &app,
-            M::PUT,
-            &path,
-            &allow,
-            json!({"revision":2,"allowed":false}),
-            200
-        )
-        .await,
-        json!({"revision":3,"allowed":false})
-    );
+        assert_eq!(
+            expect(&app, M::GET, &path, &proxy(), Value::Null, 200).await,
+            json!({"revision":revision,"allowed":allowed})
+        );
+    }
     expect(
         &app,
         M::PUT,
         &path,
-        &allow,
-        json!({"revision":1,"allowed":false}),
+        &proxy(),
+        json!({"revision":2,"allowed":false}),
         409,
     )
     .await;
-    expect(
-        &app,
-        M::PUT,
-        &path,
-        &allow,
-        json!({"revision":3,"allowed":true}),
-        401,
-    )
-    .await;
-    let restore = json!({"revision":3,"allowed":true});
-    let foreign = path.replace(TARGET, FOREIGN);
-    expect(
-        &app,
-        M::PUT,
-        &foreign,
-        &target_headers(&target_claims),
-        restore.clone(),
-        403,
-    )
-    .await;
-    target_claims["sub"] = json!(FOREIGN);
-    // The mock returns the real target, which must still match the signed token.
-    expect(
-        &app,
-        M::PUT,
-        &path,
-        &target_headers(&target_claims),
-        restore.clone(),
-        401,
-    )
-    .await;
-    target_claims["sub"] = json!(TARGET);
-    target_claims["scope"] = json!("fixture:review");
-    expect(
-        &app,
-        M::PUT,
-        &path,
-        &target_headers(&target_claims),
-        restore.clone(),
-        403,
-    )
-    .await;
-    target_claims["scope"] = json!("fixture:publish");
-    *target_active.lock().unwrap() = false;
-    expect(
-        &app,
-        M::PUT,
-        &path,
-        &target_headers(&target_claims),
-        restore.clone(),
-        401,
-    )
-    .await;
-    *target_active.lock().unwrap() = true;
+    for other in [
+        action_path(&ACTION, EXISTING),
+        action_path(&OTHER_ACTION, TARGET),
+    ] {
+        assert_eq!(
+            expect(&app, M::GET, &other, &proxy(), Value::Null, 200).await,
+            json!({"revision":5,"allowed":true})
+        );
+    }
+    let unregistered = action_path(&ACTION, EXISTING);
     assert_eq!(
         expect(
             &app,
             M::PUT,
-            &path,
-            &target_headers(&target_claims),
-            restore,
+            &unregistered,
+            &proxy(),
+            json!({"revision":5,"allowed":false}),
             200
         )
         .await,
-        json!({"revision":4,"allowed":true})
+        json!({"revision":6,"allowed":false})
     );
-    let policy = expect(&app, M::GET, browser_policy, &admin, Value::Null, 200).await;
-    assert_eq!(policy["actions"][0]["roles"], json!(["admin"]));
-    assert_eq!(
-        policy["actions"][0]["proxyCondition"],
-        json!({"roles":["release"]})
-    );
-    assert_eq!(
-        policy["actions"][0]["serviceAccountSubjects"],
-        json!([TARGET])
-    );
-    assert_eq!(policy["actions"][1]["serviceAccountSubjects"], json!([]));
-    expect(
-        &app,
-        M::GET,
-        &path.replace(ACTION.id, OTHER_ACTION.id),
-        &allow,
-        Value::Null,
-        403,
-    )
-    .await;
     app.store.db.drop().await.unwrap();
 }

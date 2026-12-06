@@ -2,6 +2,19 @@
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
+/// Release the verified caller identity only when the current action policy grants access.
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    r is Some <==> allowed,
+    r matches Some(publisher) ==> publisher == caller,
+))]
+pub(crate) fn admitted_publisher<T>(allowed: bool, caller: T) -> Option<T> {
+    if allowed {
+        Some(caller)
+    } else {
+        None
+    }
+}
+
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) enum Publish {
     AlreadyFrozen,

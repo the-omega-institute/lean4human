@@ -13,7 +13,8 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 
 const PAGE_SIZE: usize = 20;
-const BAD_DATA: ApiError = ApiError(StatusCode::INTERNAL_SERVER_ERROR, "invalid_problem_data");
+pub(super) const BAD_DATA: ApiError =
+    ApiError(StatusCode::INTERNAL_SERVER_ERROR, "invalid_problem_data");
 const REVISION_CONFLICT: ApiError = ApiError(StatusCode::CONFLICT, "problem_revision_conflict");
 const NOT_PUBLISHED: ApiError = ApiError(StatusCode::CONFLICT, "problem_not_published");
 pub(crate) const MAX_SUBJECT_BYTES: usize = 192;
@@ -1243,25 +1244,23 @@ async fn publish_content(
     h: HeaderMap,
     body: Body<Content>,
 ) -> axum::response::Result<Response> {
-    let publisher = auth::publisher(&a, &h, Method::POST, &permissions::PUBLISH_PROBLEMS).await?;
+    let publisher = auth::publication_publisher(&a, &h).await?;
     let bad_key = invalid("invalid_idempotency_key");
     let key = identity::one(&h, "idempotency-key")
         .map_err(|_| bad_key)?
         .filter(|key| bson::Uuid::parse_str(key).is_ok_and(|uuid| uuid.to_string() == *key))
         .ok_or(bad_key)?;
-    let request = serde_json::to_string(&(&a.organization_id, &publisher.subject, key))
-        .map_err(|_| BAD_DATA)?;
     let mut aliases = Vec::new();
     let content = input(body)?.normalized(&[], &mut aliases, &[])?;
     let digest = auth::sha256(&serde_json::to_string(&content).map_err(|_| BAD_DATA)?);
     let mut row = document(&content)?;
     write_aliases(&mut row, &aliases)?;
-    let (slug, fields) = publication(content, 1, &publisher.subject)?;
+    let (slug, fields) = publication(content, 1, publisher.subject())?;
     row.extend(fields);
     row.insert("revision", 1_i64);
     let row = a
         .store
-        .insert_publication(&slug, &request, &digest, row)
+        .insert_publication(&publisher, key, &slug, &digest, row)
         .await?;
     if row.get_str("stage").map_err(|_| BAD_DATA)? == "queued" {
         let id = row.get_object_id("_id").map_err(|_| BAD_DATA)?;

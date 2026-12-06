@@ -132,27 +132,24 @@ test('service account editing requires a registered scope and an exact list of d
   }
 })
 
-test('management registration and key selection round-trip independently of an active grant', async () => {
+test('registers an eligible account without granting access and confirms what the server saved', async () => {
   const account = 'df3b4c30-82ec-46bc-987f-e963fc340408'
-  const manager = 'd34c8fd0-d2ea-4817-b0ec-0a6cb0c23cce'
   const action = { ...policy.actions[0], serviceAccountScope: 'jobs:run', serviceAccountSubjects: [] }
   const change = { organizationId: policy.organizationId, revision: 2, action: action.id, roles: null,
-    verifiedServiceAccountSubjects: [account], agentKeyGrantManagers: [manager] }
-  const stored = { ...action, verifiedServiceAccountSubjects: [account], agentKeyGrantManagers: [manager] }
+    verifiedServiceAccountSubjects: [account] }
+  const stored = { ...action, verifiedServiceAccountSubjects: [account] }
   const read = (row: object) => async () => Response.json({ ...policy, actions: [row] })
   const updated = await requestPermissions(subject, signal, change, async (_url, options) => {
     assert.deepEqual(JSON.parse(String(options?.body)), { ...change, subject })
     return Response.json({ ...policy, actions: [stored] })
   })
   assert.deepEqual(updated.actions[0], stored)
-  for (const list of ['verifiedServiceAccountSubjects', 'agentKeyGrantManagers'] as const) {
-    await assert.rejects(requestPermissions(subject, signal, change, read({ ...stored, [list]: [] })), /saveFailed/)
-    for (const invalid of [undefined, [account, account], ['invalid']]) {
-      await assert.rejects(requestPermissions(subject, signal, undefined, read({ ...stored, [list]: invalid })), /unavailable/)
-    }
+  await assert.rejects(requestPermissions(subject, signal, change, read({ ...stored, verifiedServiceAccountSubjects: [] })), /saveFailed/)
+  for (const invalid of [[account, account], ['invalid']]) {
+    await assert.rejects(requestPermissions(subject, signal, undefined, read({ ...action, verifiedServiceAccountSubjects: invalid })), /unavailable/)
   }
   await assert.rejects(requestPermissions(subject, signal, undefined, read({
-    ...policy.actions[0], verifiedServiceAccountSubjects: [], agentKeyGrantManagers: [],
+    ...policy.actions[0], verifiedServiceAccountSubjects: [],
   })), /unavailable/)
 })
 

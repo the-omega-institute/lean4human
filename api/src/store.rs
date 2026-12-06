@@ -148,14 +148,18 @@ impl Store {
 
     pub async fn insert_publication(
         &self,
+        publisher: &auth::PublicationPublisher<'_>,
+        key: &str,
         slug: &str,
-        request: &str,
         digest: &str,
         mut row: Document,
     ) -> Result<Document> {
+        let request = publisher
+            .request_key(key)
+            .map_err(|_| publishing::BAD_DATA)?;
         let problems = self.problems().await?;
         let id = ObjectId::new();
-        row.extend(doc! {"_id": id, PUBLICATION_REQUEST: request, "publicationDigest": digest});
+        row.extend(doc! {"_id": id, PUBLICATION_REQUEST: &request, "publicationDigest": digest});
         for (name, prefix) in problem_ids::candidates(id, slug) {
             row.insert("problemId", name);
             row.insert(PROBLEM_ID_PREFIX, prefix);
@@ -163,7 +167,7 @@ impl Store {
                 Ok(_) => return Ok(row),
                 Err(error) if duplicate_key(&error) => {
                     let existing = problems
-                        .find_one(doc! {PUBLICATION_REQUEST: request})
+                        .find_one(doc! {PUBLICATION_REQUEST: &request})
                         .await?;
                     let same_digest = existing
                         .as_ref()
