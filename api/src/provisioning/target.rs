@@ -538,81 +538,181 @@ async fn registered_entry(
     }))
 }
 
-pub(super) async fn validate_review(
+pub(crate) struct ReviewTarget {
+    pub id: String,
+    pub producer: String,
+    pub source_revision: String,
+    pub registry: Value,
+    pub manuscript: String,
+    pub lean: String,
+}
+
+fn preparing_target(registry: &Value) -> Result<(&str, &Value), Failure> {
+    let rows = registry["targets"].as_object().ok_or(WORKSPACE)?;
+    let (id, row) = rows.iter().next().ok_or(WORKSPACE)?;
+    require(
+        rows.len() == 1
+            && component(id)
+            && row["state"] == "preparing"
+            && registry.get("primary").is_none_or(|primary| primary == id),
+        WORKSPACE,
+    )?;
+    Ok((id, row))
+}
+
+fn verify_existing_reading(entry: &Value, wording: &Value, frozen: &Frozen) -> Result<(), Failure> {
+    let reading = &entry["reading"];
+    require(
+        reading["en"]["title"] == frozen.title
+            && reading["en"]["statement"] == frozen.statement
+            && ["en", "zh"].into_iter().all(|locale| {
+                ["title", "statement"].into_iter().all(|field| {
+                    reading[locale][field].is_string()
+                        && reading[locale][field] == wording[locale][field]
+                })
+            }),
+        WORKSPACE,
+    )
+}
+
+pub(super) async fn review_target(
     reader: &ReadSession<'_>,
     repository: &Repository,
     verified: &VerifiedRepository,
     frozen: &Frozen,
-    review: &mut crate::publishing::SourceReview,
-) -> Result<(), crate::JsonError> {
-    let unavailable = crate::ApiError(
-        StatusCode::SERVICE_UNAVAILABLE,
-        "review_repository_unavailable",
-    );
-    let conflict = crate::ApiError(StatusCode::CONFLICT, "stale_source_review");
-    let source_revision = verified.publication_commit_sha.as_deref().ok_or(conflict)?;
-    if review.source_revision != source_revision {
-        return Err(conflict.into());
-    }
-    let lean = lean_file(frozen);
-    let head = reader
-        .initial_commit(repository)
-        .await
-        .map_err(|_| unavailable)?
-        .sha;
-    let expected = registered_entry(reader, repository, verified, source_revision, frozen, &lean)
-        .await
-        .map_err(|_| conflict)?;
-    let (registry, manuscript, canonical) = tokio::try_join!(
+    wording: &Value,
+) -> Result<ReviewTarget, Failure> {
+    let source = verified
+        .publication_commit_sha
+        .as_deref()
+        .ok_or(WORKSPACE)?;
+    let head = reader.initial_commit(repository).await?.sha;
+    let (manifest, manuscript, template, original) = tokio::try_join!(
         file(reader, repository, REGISTRY, &head),
-        file(reader, repository, MANUSCRIPT, source_revision),
-        file(reader, repository, TARGET_LEAN, &head)
-    )
-    .map_err(|_| unavailable)?;
-    let mut registry =
-        workspace_registry(&registry, &repository.full_name, &repository.default_branch)
-            .map_err(|_| conflict)?;
-    if !supports_site_review(&registry) {
-        return Err(crate::ApiError(
-            StatusCode::CONFLICT,
-            "source_review_checker_upgrade_required",
-        )
-        .into());
-    }
-    validate_registration(&registry, &expected).map_err(|_| conflict)?;
-    if canonical != lean.as_bytes() || registry["targets"][TARGET_ID]["state"] != "preparing" {
-        return Err(conflict.into());
-    }
-    complete_review_packets(
-        review,
-        &expected,
-        &registry["environment"],
-        &repository.full_name,
-        lean.as_ref(),
+        file(reader, repository, MANUSCRIPT, source),
+        file(reader, repository, MANUSCRIPT, &verified.initial_commit_sha),
+        file(reader, repository, PUBLICATION_LEAN, source)
     )?;
-    let proposal = &review.proposal;
-    // The native preparation API validates a candidate before inserting it into a registry.
-    // Reconstruct that input from the already bound preparing row and discard its generated row.
-    registry["targets"]
-        .as_object_mut()
-        .ok_or(conflict)?
-        .remove(TARGET_ID);
-    registry.as_object_mut().ok_or(conflict)?.remove("primary");
-    let registry = serde_json::from_value(registry).map_err(|_| conflict)?;
-    mathesis_proof_harness::paper::source_review::prepare(
-        &registry,
-        TARGET_ID,
-        proposal,
-        &review.audit,
-        std::str::from_utf8(&manuscript).map_err(|_| conflict)?,
-    )
-    .map_err(|diagnostic| {
-        (
-            StatusCode::BAD_REQUEST,
-            axum::Json(json!({"error":"invalid_source_review","diagnostic":diagnostic})),
+    let registry =
+        workspace_registry(&manifest, &repository.full_name, &repository.default_branch)?;
+    let native: mathesis_proof_harness::paper::Registry =
+        serde_json::from_value(registry.clone()).map_err(|_| WORKSPACE)?;
+    native.validate().map_err(|_| WORKSPACE)?;
+    let (id, row) = preparing_target(&registry)?;
+    let lean = lean_file(frozen).into_owned();
+    require(
+        original == lean.as_bytes()
+            && manuscript == publication_manuscript(frozen, &template)
+            && row["source"]["revision"] == source
+            && row["source"]["path"] == MANUSCRIPT
+            && row["source"]["sha256"] == sha256(&manuscript)
+            && row["target_digest"] == sha256(&original),
+        WORKSPACE,
+    )?;
+    let path = format!("lean/targets/{id}/Target.lean");
+    require(
+        file(reader, repository, &path, &head).await? == original,
+        WORKSPACE,
+    )?;
+    let producer = if frozen.target_registration.is_some() {
+        let expected =
+            registered_entry(reader, repository, verified, source, frozen, &lean).await?;
+        validate_registration(&registry, &expected)?;
+        format!("site-publication-{source}")
+    } else {
+        verify_existing_reading(row, wording, frozen)?;
+        // A preparing commit supplies the old reading and credit. Keep its actual
+        // Git identity distinct from the earlier site commit that froze the source.
+        let history = provider_json(reader.target_read(repository, "commits").query(&[
+            ("sha", head.as_str()),
+            ("path", path.as_str()),
+            ("per_page", "1"),
+        ]))
+        .await?;
+        let preparation = history
+            .as_array()
+            .and_then(|rows| rows.first())
+            .ok_or(WORKSPACE)?;
+        let revision = commit_sha(&preparation["sha"])?;
+        let (manifest, canonical, descended) = tokio::try_join!(
+            file(reader, repository, REGISTRY, revision),
+            file(reader, repository, &path, revision),
+            ancestor(reader, repository, source, revision)
+        )?;
+        let prepared: Value = serde_json::from_slice(&manifest).map_err(|_| WORKSPACE)?;
+        require(
+            descended && canonical == original && prepared["targets"][id] == *row,
+            WORKSPACE,
+        )?;
+        format!("github-preparation-{revision}")
+    };
+    Ok(ReviewTarget {
+        id: id.to_owned(),
+        producer,
+        source_revision: source.to_owned(),
+        registry,
+        manuscript: String::from_utf8(manuscript).map_err(|_| WORKSPACE)?,
+        lean,
+    })
+}
+
+impl ReviewTarget {
+    pub(crate) fn validate_review(
+        self,
+        review: &mut crate::publishing::SourceReview,
+    ) -> Result<(), crate::JsonError> {
+        let conflict = crate::ApiError(StatusCode::CONFLICT, "stale_source_review");
+        if self.source_revision != review.source_revision {
+            return Err(conflict.into());
+        }
+        let ReviewTarget {
+            id,
+            producer,
+            mut registry,
+            manuscript,
+            lean,
+            ..
+        } = self;
+        if !supports_site_review(&registry) {
+            return Err(crate::ApiError(
+                StatusCode::CONFLICT,
+                "source_review_checker_upgrade_required",
+            )
+            .into());
+        }
+        complete_review_packets(
+            review,
+            &registry["targets"][&id],
+            &registry["environment"],
+            registry["repository"].as_str().ok_or(conflict)?,
+            &lean,
+            &id,
+            &producer,
+        )?;
+        let proposal = &review.proposal;
+        // The native preparation API validates a candidate before inserting it into a registry.
+        // Reconstruct that input from the already bound preparing row and discard its generated row.
+        registry["targets"]
+            .as_object_mut()
+            .ok_or(conflict)?
+            .remove(&id);
+        registry.as_object_mut().ok_or(conflict)?.remove("primary");
+        let registry = serde_json::from_value(registry).map_err(|_| conflict)?;
+        mathesis_proof_harness::paper::source_review::prepare(
+            &registry,
+            &id,
+            proposal,
+            &review.audit,
+            &manuscript,
         )
-    })?;
-    Ok(())
+        .map_err(|diagnostic| {
+            (
+                StatusCode::BAD_REQUEST,
+                axum::Json(json!({"error":"invalid_source_review","diagnostic":diagnostic})),
+            )
+        })?;
+        Ok(())
+    }
 }
 
 fn complete_review_packets(
@@ -621,6 +721,8 @@ fn complete_review_packets(
     environment: &Value,
     repository: &str,
     lean: &str,
+    id: &str,
+    producer: &str,
 ) -> crate::Result<()> {
     let invalid = crate::invalid("invalid_source_review");
     let proposal = &mut review.proposal;
@@ -669,7 +771,6 @@ fn complete_review_packets(
         return Err(crate::invalid("invalid_source_review_scope"));
     }
     let source = &expected["source"];
-    let producer = format!("site-publication-{}", review.source_revision);
     scope["source_sha256"] = source["sha256"].clone();
     scope["target_digest"] = expected["target_digest"].clone();
     scope["preparer"] = json!(producer);
@@ -695,7 +796,7 @@ fn complete_review_packets(
     for (name, value) in [
         ("schema", json!("mathesis.paper-target-proposal.v1")),
         ("repository", json!(repository)),
-        ("target_id", json!(TARGET_ID)),
+        ("target_id", json!(id)),
         ("kind", expected["kind"].clone()),
         ("source", source.clone()),
         ("source_digest", source["sha256"].clone()),
@@ -714,7 +815,7 @@ fn complete_review_packets(
     }
     audit["schema"] = json!("mathesis.paper-target-audit.v1");
     audit["repository"] = json!(repository);
-    audit["target_id"] = json!(TARGET_ID);
+    audit["target_id"] = json!(id);
     audit["source_digest"] = source["sha256"].clone();
     audit["reviewer_operation"] = json!(review.reviewer);
     audit["proposal_digest"] = json!(sha256(
@@ -1720,6 +1821,36 @@ fn require(valid: bool, failure: FailureCode) -> Result<(), Failure> {
 mod tests {
     use super::{publication_row, ready_target, register_publication, ADMISSION, PUBLICATION_LEAN};
     use serde_json::{json, Value};
+
+    #[test]
+    fn existing_registration_requires_one_named_target_and_the_published_wording() {
+        let frozen: super::Frozen = serde_json::from_value(json!({
+            "title":"Cycle lengths", "statement":"A fixed mathematical statement",
+            "leanStatement":"def wishpool_target_prop : Prop := True", "source":"A paper", "assumptions":""
+        })).unwrap();
+        let wording = json!({
+            "en":{"title":"Cycle lengths", "statement":"A fixed mathematical statement"},
+            "zh":{"title":"圈长", "statement":"已经固定的数学陈述"}
+        });
+        let row = json!({"state":"preparing", "reading":wording});
+        let mut manifest = json!({"targets":{"scaled-site-counts":row}});
+        let (id, entry) = super::preparing_target(&manifest).unwrap();
+        assert_eq!(id, "scaled-site-counts");
+        super::verify_existing_reading(entry, &wording, &frozen).unwrap();
+        let mut changed = wording.clone();
+        changed["zh"]["statement"] = json!("改动后的题面");
+        assert!(super::verify_existing_reading(entry, &changed, &frozen).is_err());
+        let mut changed = row.clone();
+        changed["reading"]["en"]["statement"] = json!("different proposition");
+        assert!(super::verify_existing_reading(&changed, &changed["reading"], &frozen).is_err());
+        manifest["targets"]["second"] = row.clone();
+        assert!(super::preparing_target(&manifest).is_err());
+        assert!(super::preparing_target(&json!({"targets":{"../wrong":row}})).is_err());
+        assert!(
+            super::preparing_target(&json!({"targets":{"single":row}, "primary":"missing"}))
+                .is_err()
+        );
+    }
 
     #[test]
     fn a_single_target_can_be_ready_for_either_kind() {

@@ -412,11 +412,11 @@ impl ProblemProvisioner {
         Ok(())
     }
 
-    pub(crate) async fn validate_review(
+    pub(crate) async fn review_target(
         &self,
         id: ObjectId,
-        review: &mut crate::publishing::SourceReview,
-    ) -> Result<(), crate::JsonError> {
+        wording: &serde_json::Value,
+    ) -> crate::Result<target::ReviewTarget> {
         let mut filter = publisher_filter();
         filter.insert("_id", id);
         let pending = self
@@ -449,14 +449,21 @@ impl ProblemProvisioner {
             .read_repository(&reader, &pending.intent, &pending.verified)
             .await
             .map_err(|_| unavailable)?;
-        target::validate_review(
+        target::review_target(
             &reader,
             &repository,
             &pending.verified,
             &pending.frozen,
-            review,
+            wording,
         )
         .await
+        .map_err(|error| {
+            if matches!(error.code, FailureCode::TargetReadUnavailable) {
+                unavailable
+            } else {
+                crate::ApiError(reqwest::StatusCode::CONFLICT, "stale_source_review")
+            }
+        })
     }
 
     async fn publisher_attempt(

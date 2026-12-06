@@ -670,6 +670,14 @@
             "type": "string",
             "minLength": 1
           },
+          "targetId": {
+            "type": "string",
+            "description": "The existing canonical identifier in the topic registry."
+          },
+          "preparerOperation": {
+            "type": "string",
+            "description": "The source publication or historical preparation commit responsible for the registered proposition."
+          },
           "reviewerOperation": {
             "type": "string",
             "minLength": 1
@@ -687,6 +695,8 @@
           "sourceRevision",
           "targetDigest",
           "repositoryUrl",
+          "targetId",
+          "preparerOperation",
           "reviewerOperation",
           "state"
         ],

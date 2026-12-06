@@ -171,6 +171,7 @@ impl TargetMock {
             "source":source,"source_digest":source["sha256"],"kind":kind,"environment":registry["environment"],
             "target":{"state":"preparing","lean":lean,"target_digest":hash(lean)},
             "producer_operation":"test-proposal-operation","review_scope":scope,
+            "reading":registry["targets"][ID]["reading"],
         });
         let canonical = format!("{}\n", serde_json::to_string_pretty(&proposal).unwrap());
         let audit = json!({
@@ -561,6 +562,9 @@ impl TargetMock {
             let values: BTreeMap<_, _> =
                 url::form_urlencoded::parse(query.unwrap().as_bytes()).collect();
             assert_eq!(values["sha"], self.head());
+            if values["path"] == "lean/targets/scaled-site-counts/Target.lean" {
+                return Json(json!([{"sha":BACKFILLED}])).into_response();
+            }
             assert_eq!(values["path"], TARGET);
             assert_eq!(values["per_page"], "1");
             return Json(json!([{"sha":BOUND,"parents":[{"sha":INITIAL_COMMIT}]}])).into_response();
@@ -674,6 +678,70 @@ fn hash(bytes: impl AsRef<[u8]>) -> String {
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect()
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn review_binds_the_existing_target_and_the_historical_preparation() {
+    let fixture = Fixture::new(Mock::default()).await;
+    fixture.service().resume(fixture.id).await.unwrap();
+    let site = fixture.saved().await;
+    let frozen = site.get_document("frozen").unwrap();
+    assert!(!frozen.contains_key("targetRegistration"));
+    let wording = json!({
+        "en":{"title": frozen.get_str("title").unwrap(), "statement":frozen.get_str("statement").unwrap()},
+        "zh":{"title":"加零", "statement":"自然数加零不变。"}
+    });
+    let path = "lean/targets/scaled-site-counts/Target.lean";
+    {
+        let mut provider = fixture.mock.lock().await;
+        let topic = &mut provider.target;
+        topic.original = topic.rebound.clone();
+        let mut registry: Value = serde_json::from_slice(&topic.original[REGISTRY]).unwrap();
+        let mut reading = wording.clone();
+        reading["en"]["value"] = json!("A checkable right identity for addition.");
+        reading["zh"]["value"] = json!("可核实的自然数加法右单位元。");
+        let original = topic.original[INPUT_LEAN].clone();
+        registry["targets"]["scaled-site-counts"] = json!({
+            "state":"preparing","kind":"written-result", "target_digest":hash(&original),
+            "reading":reading, "source":{"path":MANUSCRIPT,"revision":BOUND,
+                "sha256":hash(&topic.original[MANUSCRIPT]), "authors":["Ada"],
+                "locator":"The natural number example", "prior_credit":"Original formulation in the manuscript."}
+        });
+        topic.rebound.insert(path.into(), original);
+        topic
+            .rebound
+            .insert(REGISTRY.into(), registry.to_string().into_bytes());
+        topic.backfilled = true;
+    }
+    let target = fixture
+        .service()
+        .review_target(fixture.id, &wording)
+        .await
+        .unwrap();
+    assert_eq!(target.id, "scaled-site-counts");
+    assert_eq!(target.source_revision, BOUND);
+    assert_eq!(target.producer, format!("github-preparation-{BACKFILLED}"));
+    let mut altered = wording.clone();
+    altered["zh"]["title"] = json!("另一个题目");
+    assert!(fixture
+        .service()
+        .review_target(fixture.id, &altered)
+        .await
+        .is_err());
+    fixture
+        .mock
+        .lock()
+        .await
+        .target
+        .rebound
+        .insert(path.into(), b"changed Lean".to_vec());
+    assert!(fixture
+        .service()
+        .review_target(fixture.id, &wording)
+        .await
+        .is_err());
+    fixture.finish(1).await;
 }
 
 async fn save_frozen_registration(fixture: &Fixture) {

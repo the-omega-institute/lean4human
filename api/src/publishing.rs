@@ -1517,12 +1517,34 @@ async fn review_context(
             .clone(),
     )
     .map_err(|_| BAD_DATA)?;
-    if frozen.target_registration.is_none() {
-        return Err(NOT_PUBLISHED);
-    }
+    let (target_id, preparer) = if let Ok(saved) = row.get_document("sourceReview") {
+        let review: SourceReview =
+            bson::deserialize_from_document(saved.clone()).map_err(|_| BAD_DATA)?;
+        (
+            review.proposal["target_id"]
+                .as_str()
+                .ok_or(BAD_DATA)?
+                .to_owned(),
+            review.proposal["producer_operation"]
+                .as_str()
+                .ok_or(BAD_DATA)?
+                .to_owned(),
+        )
+    } else if frozen.target_registration.is_some() {
+        (
+            "proposition".to_owned(),
+            format!("site-publication-{source_revision}"),
+        )
+    } else {
+        let wording = serde_json::to_value(content(&row)?.translations).map_err(|_| BAD_DATA)?;
+        let target = a.problem_provisioner.review_target(id, &wording).await?;
+        (target.id, target.producer)
+    };
     Ok(Json(json!({
         "revision": row.get_i64("revision").map_err(|_| BAD_DATA)?,
         "sourceRevision": source_revision,
+        "targetId": target_id,
+        "preparerOperation": preparer,
         "targetDigest": mathesis_verifier::digest(&provisioning::lean_file(&frozen)),
         "reviewerOperation": review_operation(&actor.subject, id, source_revision),
         "repositoryUrl": repository.get_str("url").map_err(|_| BAD_DATA)?,
@@ -1578,9 +1600,11 @@ async fn review_problem(
     {
         return Err(ApiError(StatusCode::CONFLICT, "stale_source_review").into());
     }
+    let wording = serde_json::to_value(content(&row)?.translations).map_err(|_| BAD_DATA)?;
     a.problem_provisioner
-        .validate_review(id, &mut review)
-        .await?;
+        .review_target(id, &wording)
+        .await?
+        .validate_review(&mut review)?;
     filter.extend(doc! {
         "sourceReview": {"$exists": false}, "provisioning.step":"awaiting_target",
         "repository.publicationCommitSha": &review.source_revision,
