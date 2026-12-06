@@ -129,6 +129,24 @@ fn tag_annotation(background: bool, dated: bool, original: bool, sole: bool) -> 
     if background && dated { Date } else if background && original && sole { Unknown } else { Plain }
 }
 
+fn valid_appearance(name: bool, layout: bool, theme: bool, assistant: bool, service: bool) -> (result: bool)
+    ensures result == (name && layout && theme && assistant && service),
+{
+    name && layout && theme && assistant && service
+}
+
+fn valid_service(provided: bool, id: bool, slug: bool) -> (result: bool)
+    ensures result == (!provided || (id && slug)),
+{
+    !provided || (id && slug)
+}
+
+fn formula_matches(problem: bool, target: bool, baseline: bool, digest: bool) -> (result: bool)
+    ensures result == (problem && target && baseline && digest),
+{
+    problem && target && baseline && digest
+}
+
 }
 
 #[verifier::external]
@@ -186,5 +204,17 @@ fn main() {
     for mask in 0..(1 << 4) {
         let result = tag_annotation(bit(mask, 0), bit(mask, 1), bit(mask, 2), bit(mask, 3));
         println!("tagAnnotation {mask} {result:?}");
+    }
+    for mask in 0..(1 << 5) {
+        let result = valid_appearance(bit(mask, 0), bit(mask, 1), bit(mask, 2), bit(mask, 3), bit(mask, 4));
+        println!("validAppearance {mask} {result:?}");
+    }
+    for mask in 0..(1 << 3) {
+        let result = valid_service(bit(mask, 0), bit(mask, 1), bit(mask, 2));
+        println!("validService {mask} {result:?}");
+    }
+    for mask in 0..(1 << 4) {
+        let result = formula_matches(bit(mask, 0), bit(mask, 1), bit(mask, 2), bit(mask, 3));
+        println!("formulaMatches {mask} {result:?}");
     }
 }

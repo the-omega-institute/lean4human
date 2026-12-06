@@ -1,4 +1,4 @@
-import { claimHeading, showClaimEvidence } from './browserPolicy.ts'
+import { formulaMatches, claimHeading, showClaimEvidence } from './browserPolicy.ts'
 import { pageHref, type Locale } from './locale.ts'
 
 const proofStatuses = ['unproved', 'proved', 'disproved'] as const
@@ -161,12 +161,8 @@ type ProblemFormula = {
 }
 
 export function problemFormula({ problemId, target }: Pick<ProblemDetail, 'problemId' | 'target'>, formulas: readonly ProblemFormula[]) {
-  return formulas.find(formula =>
-    formula.problemId === problemId &&
-    formula.targetId === target.id &&
-    formula.baselineSha === target.baselineSha &&
-    formula.digest === target.digest
-  )?.latex
+  return formulas.find(formula => formulaMatches(formula.problemId === problemId,
+    formula.targetId === target.id, formula.baselineSha === target.baselineSha, formula.digest === target.digest))?.latex
 }
 
 const endpoint = '/api/v1/problems'

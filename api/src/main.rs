@@ -2,6 +2,7 @@ mod access_policy;
 mod auth;
 mod catalog;
 mod catalog_policy;
+mod config_policy;
 mod contributions;
 mod discussions;
 mod github;
