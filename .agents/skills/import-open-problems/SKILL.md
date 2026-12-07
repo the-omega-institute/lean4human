@@ -25,8 +25,8 @@ description: 从 trureturing 或指定论文批量录入 Lean4Human 开放问题
 
 ## 逐题去重，再发布
 
-1. 比较本批候选、同一任务中已分配的条目以及库内记录。读完 `GET /api/v1/problems?tag.status=all` 的各页；用现有授权读完 `GET /api/v1/admin/problems`，将 `nextCursor` 作为下一页的 `before`。检查草稿、建仓中、就绪及撤回记录的详情，必要时打开已有题仓的冻结原稿、`Target.lean`、待合入和已合入 PR。公开列表的默认筛选只含待验证题。
-2. 用 DOI 或带版本 arXiv ID、原题号/页码、作者和标题别名找候选，再比对定义、量词、假设和结论。翻译、改题名或等价改写复用同一题号；同一论文的不同子问、一般题与特例分别比对。复用已有草稿的 ID 和 revision，已编号的条目沿原记录继续。遇到已撤回的同题，查清撤回原因和原记录后再处置。无法判定是否重复时保留两个定位，暂停该条写入。同一命题由一个录入者提交。
+1. 比较本批候选、同一任务中已分配的条目以及库内记录。读完 `GET /api/v1/problems?tag.status=all`，将 `nextBefore` 作为下一页的 `before` 并保留筛选参数。用现有授权读完 `GET /api/v1/admin/problems`，将 `nextCursor` 作为下一页的 `before`。检查草稿、建仓中、就绪及撤回记录的详情，必要时打开已有题仓的冻结原稿、`Target.lean`、待合入和已合入 PR。公开列表的默认筛选只含待验证题。
+2. 用 DOI 或带版本 arXiv ID、原题号/页码、作者和标题别名找候选，再比对定义、量词、假设和结论。翻译、改题名或等价改写复用同一题号；同一论文的不同子问、一般题与特例分别比对。已有同题草稿时，打开原 ID 核实缺项，按当前 revision 补存原稿或 Lean 输入，用保存后的新 revision 发布。已编号的条目沿原记录继续。遇到已撤回的同题，查清撤回原因和原记录后再处置。无法判定是否重复时保留两个定位，暂停该条写入。同一命题由一个录入者提交。
 3. 发布前准备原作者、精确定位、已有成果归功、中英文题名／题面／价值、假设、Lean 输入及带定位的参考文献。Lean 定义由读者能对照原文的数学对象构成。用现有授权连接和部署的接口提交。完整新题使用 `POST /api/v1/problems/publications`，每个逻辑发布保存一个小写 UUID `Idempotency-Key` 和原请求。同主体、同键、同内容可重放；已有草稿走 `POST /api/v1/admin/problems/{id}/publish` 加保存的 revision。失败读回原 ObjectId、错误和建仓步骤，已编号时按需要在原记录 `recover`。[发布字段与返回值](../../../api/src/publishing-openapi.json) · [连接与发布身份](../../../docs/identity.zh.md)
 4. 从 `GET /api/v1/admin/problems/{id}/review` 取冻结原稿坐标。逐项核对论文、原稿与实际 Lean 文件，依据真实发现提交来源审核，跟进题仓维护 PR 及目标准入。读回原题号的 `ready`、题面、标签和引文。未解决的样例到此记录其实际 Lean 状态。
 
