@@ -1,39 +1,30 @@
 type Contributor = {
   githubId: string
   login: string
-  acceptedSolutions: number
+  count: number
 }
 
-type ClassifiedContributor = Contributor & {
-  formalizations: number
-  openResolutions: number
-}
-
-type Leaderboard = { updatedAt: string; entries: (Contributor | ClassifiedContributor)[] }
+type Leaderboard = { updatedAt: string; formalizations: Contributor[]; openResolutions: Contributor[] }
 export type LeaderboardState = { snapshot: Leaderboard | null; status: 'loading' | 'ready' | 'delayed' | 'error' }
 
 const tenMinutes = 10 * 60 * 1000
 const publicationGrace = 15_000
 
-function isCount(value: unknown): value is number {
-  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+function validContributor(row: Partial<Contributor> | null): row is Contributor {
+  return row !== null && typeof row.githubId === 'string' && /^[1-9]\d*$/.test(row.githubId)
+    && typeof row.login === 'string' && row.login.trim().length > 0
+    && typeof row.count === 'number' && Number.isSafeInteger(row.count) && row.count > 0
 }
 
-function validContributor(row: Partial<ClassifiedContributor> | null): row is Contributor | ClassifiedContributor {
-  if (!row || typeof row.githubId !== 'string' || !/^[1-9]\d*$/.test(row.githubId)
-    || typeof row.login !== 'string' || !row.login.trim()
-    || !isCount(row.acceptedSolutions) || row.acceptedSolutions === 0) return false
-  const { formalizations, openResolutions } = row
-  if (formalizations === undefined && openResolutions === undefined) return true
-  return isCount(formalizations) && isCount(openResolutions)
-    && formalizations + openResolutions <= row.acceptedSolutions
+function validRanking(rows: unknown): rows is Contributor[] {
+  return Array.isArray(rows) && rows.every(validContributor)
 }
 
 async function readSnapshot(response: Response): Promise<Leaderboard> {
   if (!response.ok) throw new Error('Leaderboard request failed.')
   const data = await response.json()
   if (typeof data?.updatedAt !== 'string' || !Number.isFinite(Date.parse(data.updatedAt))
-    || !Array.isArray(data.entries) || !data.entries.every(validContributor)) {
+    || !validRanking(data.formalizations) || !validRanking(data.openResolutions)) {
     throw new Error('Unexpected leaderboard response.')
   }
   return data

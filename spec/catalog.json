@@ -95,13 +95,14 @@
       "behavior": "Visitors can open the contributor leaderboard from the main navigation in English or Chinese without signing in.",
       "acceptance": [
         "Award one point per currently published problem to the author of the first verified proof or disproof merged into its protected main branch. Require the merged PR and its verified receipt for this target. Later mathematical updates by the first solver or a repository writer remain in the verified history and earn no additional points.",
-        "Show up to 100 contributors by descending count of first solutions, breaking ties by ascending numeric GitHub ID. Display position, GitHub login, number of problems and snapshot time. Problem details link the same first solver to the original PR and merge commit.",
-        "Show two subtotals for each contributor using the published original-statement form tags. A proved-in-source form counts toward formalizations. Either conjecture or open-question counts toward openResolutions. A first solution counts at most once in its category. Missing, other-only or conflicting forms count only toward the overall total. The next snapshot reflects changes to the form tags.",
+        "Display two leaderboards side by side on wide screens and stacked on narrow screens. Each ranks up to 100 contributors with a positive category count, ordered by that count descending and numeric GitHub ID ascending. Show each board’s position starting at 1, GitHub login, category count and empty state, with one shared snapshot time. A contributor can rank on both. Problem details link the first solver to the original PR and merge commit.",
+        "Classify each first solution using only the published original-statement form tags. Count proved-in-source under formalizations and conjecture or open-question under openResolutions. Count overlapping tags within a category once. Missing, other-only or conflicting forms contribute only to the overall count. Rank each category across all contributors before applying its limit. The public v1 API returns both rankings alongside its existing overall entries. The next snapshot reflects changes to the form tags.",
         "Publish at startup and at every UTC ten-minute boundary, including when there are no HTTP requests. Opening the page reads the latest successful snapshot, and the open page fetches each new window. If a refresh fails, retain the last successful snapshot and its time, show the failure and allow retry. A successful empty snapshot has its own empty state."
       ],
       "evidence": [
         "https://github.com/the-omega-institute/lean4human/issues/252",
-        "https://github.com/the-omega-institute/lean4human/issues/272"
+        "https://github.com/the-omega-institute/lean4human/issues/272",
+        "https://github.com/the-omega-institute/lean4human/issues/297"
       ]
     },
     {
