@@ -1142,6 +1142,12 @@ fn problem_id(row: &Document) -> Option<&str> {
         .filter(|id| problem_ids::valid(id))
 }
 
+fn publication_repository_url(row: &Document, repo: &Document) -> Option<url::Url> {
+    let id = problem_id(row)?;
+    let root = problems::repository_url(repo.get_str("url").ok()?)?;
+    (root.path() == format!("/{}/{id}", provisioning::ORGANIZATION)).then_some(root)
+}
+
 fn ensure_not_deleted(row: &Document) -> Result<()> {
     if row.get_str("stage").ok() == Some("deleted") {
         return Err(ApiError(StatusCode::CONFLICT, "problem_deleted"));
@@ -1238,10 +1244,7 @@ fn localized_view(row: Document, locale: &str) -> Result<Json<Value>> {
         .get_document("repository")
         .ok()
         .map_or(Value::Null, |repo| {
-            let root = problem_id(&row).and_then(|id| {
-                let root = problems::repository_url(repo.get_str("url").ok()?)?;
-                (root.path() == format!("/{}/{id}", provisioning::ORGANIZATION)).then_some(root)
-            });
+            let root = publication_repository_url(&row, repo);
             let publication_url = root.as_ref().and_then(|root| {
                 provisioning::publication_url(root, repo.get_str("publicationCommitSha").ok()?)
             });
@@ -1638,12 +1641,17 @@ async fn review_context(
     if frozen.target_registration.is_none() {
         return Err(NOT_PUBLISHED);
     }
+    let root = publication_repository_url(&row, repository).ok_or(BAD_DATA)?;
+    let (manuscript_url, target_url) =
+        provisioning::review_material_urls(&root, source_revision).ok_or(BAD_DATA)?;
     Ok(Json(json!({
         "revision": row.get_i64("revision").map_err(|_| BAD_DATA)?,
         "sourceRevision": source_revision,
+        "manuscriptUrl": manuscript_url,
+        "targetUrl": target_url,
         "targetDigest": mathesis_verifier::digest(&provisioning::lean_file(&frozen)),
         "reviewerOperation": review_operation(&actor.subject, id, source_revision),
-        "repositoryUrl": repository.get_str("url").map_err(|_| BAD_DATA)?,
+        "repositoryUrl": root.as_str(),
         "state": if row.get_str("stage").ok() == Some("ready") { "ready" } else if row.contains_key("sourceReview") { "submitted" } else { "awaiting_review" },
     })))
 }

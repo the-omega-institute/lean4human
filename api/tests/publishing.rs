@@ -1593,6 +1593,15 @@ async fn admin_publication(interrupt_creation: bool, site_review: bool) {
         let context = expect(&restarted, M::GET, &endpoint, &h, Value::Null, 200).await;
         assert_eq!(context["state"], "awaiting_review");
         assert_eq!(context["sourceRevision"], BOUND);
+        let published_blob = format!("https://github.com/lean4human/{name}/blob/{BOUND}");
+        assert_eq!(
+            context["manuscriptUrl"],
+            format!("{published_blob}/README.md")
+        );
+        assert_eq!(
+            context["targetUrl"],
+            format!("{published_blob}/lean/targets/proposition/Target.lean")
+        );
         assert_eq!(
             context["targetDigest"],
             mathesis_verifier::digest(lean_file)

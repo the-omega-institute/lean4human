@@ -753,6 +753,16 @@
             "type": "string",
             "minLength": 1
           },
+          "manuscriptUrl": {
+            "type": "string",
+            "format": "uri",
+            "description": "GitHub link to the original manuscript at sourceRevision."
+          },
+          "targetUrl": {
+            "type": "string",
+            "format": "uri",
+            "description": "GitHub link to the registered Target.lean at sourceRevision."
+          },
           "reviewerOperation": {
             "type": "string",
             "minLength": 1
@@ -770,6 +780,8 @@
           "sourceRevision",
           "targetDigest",
           "repositoryUrl",
+          "manuscriptUrl",
+          "targetUrl",
           "reviewerOperation",
           "state"
         ],
