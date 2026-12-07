@@ -11,9 +11,8 @@ use mongodb::{
     options::ReturnDocument,
 };
 
-mod pagination;
 type Params = HashMap<String, String>;
-const PAGE: i64 = pagination::PAGE_SIZE as i64;
+const PAGE_SIZE: usize = 20;
 const BAD_DATA: ApiError = ApiError(StatusCode::INTERNAL_SERVER_ERROR, "internal_error");
 pub fn routes() -> Router<App> {
     Router::new()
@@ -205,7 +204,7 @@ fn reply_view(row: Document, who: Option<&Actor>, p: &Access, moderate: bool) ->
     Ok(value)
 }
 fn page(key: &str, mut rows: Vec<Value>) -> Json<Value> {
-    let cursor = pagination::retain_page(&mut rows).map(|last| rows[last]["id"].clone());
+    let cursor = pagination::retain_page(&mut rows, PAGE_SIZE).map(|last| rows[last]["id"].clone());
     Json(json!({(key):rows,"nextCursor":cursor}))
 }
 async fn context(State(a): State<App>, h: HeaderMap) -> Result<Json<Value>> {
@@ -246,7 +245,7 @@ async fn list(State(a): State<App>, h: HeaderMap, Query(q): Query<Params>) -> Re
         .find(filter)
         .projection(doc! {"comments":0,"body":0})
         .sort(doc! {"_id":-1})
-        .limit(PAGE + 1)
+        .limit(PAGE_SIZE as i64 + 1)
         .await?
         .try_collect()
         .await?;
@@ -445,7 +444,7 @@ async fn comments(
         let cond = before(&q)?
             .map(|id| Bson::Document(doc! {"$lt":["$$c.id",id.to_hex()]}))
             .unwrap_or(Bson::Boolean(true));
-        let selection = doc! {"$slice":[{"$sortArray":{"input":{"$filter":{"input":"$comments","as":"c","cond":cond}},"sortBy":{"id":-1}}},PAGE+1]};
+        let selection = doc! {"$slice":[{"$sortArray":{"input":{"$filter":{"input":"$comments","as":"c","cond":cond}},"sortBy":{"id":-1}}},PAGE_SIZE as i64 + 1]};
         let (row, p, _) = load(&a, who.as_ref(), &key, projection(selection.into())).await?;
         let moderate = can_moderate_comments(&a, &row, &p).await?;
         let items = row

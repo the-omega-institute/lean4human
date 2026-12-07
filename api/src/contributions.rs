@@ -247,7 +247,7 @@ pub(crate) async fn list(
     ) {
         return Err(BINDING_CHANGED);
     }
-    let has_more = policy::retain_window(&mut rows, PAGE_SIZE);
+    let cursor_row = crate::pagination::retain_page(&mut rows, PAGE_SIZE);
     let contributions: Vec<Contribution> = rows
         .into_iter()
         .map(|row| {
@@ -255,10 +255,10 @@ pub(crate) async fn list(
             Contribution::try_from(row)
         })
         .collect::<Result<_>>()?;
-    let next_cursor = contributions
-        .last()
-        .filter(|_| has_more)
-        .map(|last| format!("{}:{}", last.repository_id, last.pull_request_number));
+    let next_cursor = cursor_row.map(|index| {
+        let last = &contributions[index];
+        format!("{}:{}", last.repository_id, last.pull_request_number)
+    });
     Ok(Json(ContributionPage {
         github_id: Some(binding.github_id),
         contributions,

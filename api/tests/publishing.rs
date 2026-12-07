@@ -244,6 +244,36 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
         "x-chrono-expected-subject",
         "publisher-user".parse().unwrap(),
     );
+    // Fixed IDs keep the order independent of when the drafts were inserted.
+    let draft_id = |n: u8| ObjectId::from_bytes([n; 12]);
+    let drafts = (1..=21).map(|n| doc! {"_id": draft_id(n), "stage": "draft", "title": "Draft"});
+    app.store
+        .problems()
+        .await
+        .unwrap()
+        .insert_many(drafts)
+        .await
+        .unwrap();
+    let first = expect(&app, M::GET, PROBLEMS, &headers, Value::Null, 200).await;
+    let rows = first["problems"].as_array().unwrap();
+    assert_eq!(rows.len(), 20);
+    assert_eq!(rows[0]["id"], draft_id(21).to_hex());
+    let cursor = first["nextCursor"].as_str().unwrap();
+    assert_eq!(cursor, draft_id(2).to_hex());
+    assert_eq!(rows[19]["id"], cursor);
+    let second = expect(
+        &app,
+        M::GET,
+        &format!("{PROBLEMS}?before={cursor}"),
+        &headers,
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(second["problems"].as_array().unwrap().len(), 1);
+    assert_eq!(second["problems"][0]["id"], draft_id(1).to_hex());
+    assert_eq!(second["nextCursor"], Value::Null);
+
     let other = browser(&app, "other-user", Some("grant2".into()));
     expect(
         &app,

@@ -2040,12 +2040,8 @@ async fn history(
         .await?
         .try_collect()
         .await?;
-    let next_cursor = if proofs.len() > PAGE_SIZE {
-        proofs.truncate(PAGE_SIZE);
-        proofs.last().map(|proof| proof.proof_sha.clone())
-    } else {
-        None
-    };
+    let next_cursor = crate::pagination::retain_page(&mut proofs, PAGE_SIZE)
+        .map(|last| proofs[last].proof_sha.clone());
 
     let now = DateTime::now();
     let slug = repository_url.path().trim_start_matches('/');

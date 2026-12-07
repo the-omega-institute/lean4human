@@ -169,7 +169,7 @@ To review a published target, use `GET /api/v1/admin/problems/{id}/review` with 
 
 ### Verified public catalog rules
 
-The API's `verify.catalog-policy` operation uses the Rust functions called by the public catalog, tag options, voting and contribution handlers. Its contracts specify how conflicting filter aliases are rejected, when duplicate or exclusive status keys are accepted, which links may be emitted, how bound account reads can be published and how evidence filters choose the point where MongoDB can limit a page. They also prove that retained rows form an ordered prefix and when older and newer cursors may be offered. [Decision functions](src/catalog_policy.rs) · [Catalog and tag options](src/problems.rs) · [Tag keys](src/tags.rs) · [Votes](src/votes.rs) · [Contribution history](src/contributions.rs)
+The API's `verify.catalog-policy` operation uses the Rust functions called by the public catalog, tag options, voting and contribution handlers. Its contracts specify how conflicting filter aliases are rejected, when duplicate or exclusive status keys are accepted, which links may be emitted, how bound account reads can be published and how evidence filters choose the point where MongoDB can limit a page. They also specify when the catalog can offer older and newer cursors. The shared pagination function proves which ordered prefix to retain and which row supplies the continuation cursor. [Pagination](src/pagination.rs) · [Decision functions](src/catalog_policy.rs) · [Catalog and tag options](src/problems.rs) · [Tag keys](src/tags.rs) · [Votes](src/votes.rs) · [Contribution history](src/contributions.rs)
 
 | Route or output | Behavior checked at the boundary |
 | --- | --- |

@@ -16,6 +16,21 @@ use mongodb::bson::oid::ObjectId;
 use std::sync::{LazyLock, Mutex};
 use tower::ServiceExt;
 
+#[test]
+fn pagination_preserves_the_prefix_and_selects_its_continuation() {
+    let check = |input: &[u8], limit, expected: &[u8], cursor| {
+        let mut rows = input.to_vec();
+        assert_eq!(crate::pagination::retain_page(&mut rows, limit), cursor);
+        assert_eq!(rows, expected);
+    };
+    check(&[], 2, &[], None);
+    check(&[7, 3], 0, &[], None);
+    check(&[7], 2, &[7], None);
+    check(&[7, 3], 2, &[7, 3], None);
+    check(&[7, 3, 9], 2, &[7, 3], Some(1));
+    check(&[7, 3], 1, &[7], Some(0));
+}
+
 const VERIFIED_DIGEST: &str = "c40c9b0d14e28bd1e6bbf8c5876b3b0c8f408bed7b4be0438f966a1a72c89c4e";
 
 fn verified_receipt_fixture() -> mongodb::bson::Document {
@@ -2778,6 +2793,15 @@ async fn catalog_pages_only_by_canonical_ids_with_verified_evidence() {
     assert_eq!(detail["proofs"][0]["proofSha"], proof_sha);
     assert_eq!(detail["disproofs"].as_array().unwrap().len(), 1);
     assert_eq!(detail["disproofs"][0]["proofSha"], disproof_sha);
+    let proof_page = detail["proofs"].as_array().unwrap();
+    assert_eq!(proof_page.len(), 20);
+    let cursor = detail["nextProofBefore"].as_str().unwrap();
+    assert_eq!(cursor, format!("c{:039x}", 30));
+    assert_eq!(proof_page[19]["proofSha"], cursor);
+    let older = browse(format!("{list}/{extended}?proofBefore={cursor}")).await;
+    assert_eq!(older["proofs"][0]["proofSha"], format!("c{:039x}", 29));
+    assert_eq!(older["disproofs"], detail["disproofs"]);
+    assert_eq!(older["nextDisproofBefore"], Value::Null);
     let history_path = format!("{list}/{extended}/proofs");
     let history = browse(history_path.clone()).await;
     assert_eq!(history["status"], "proved");
