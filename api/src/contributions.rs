@@ -17,6 +17,7 @@ const BAD_RECORD: ApiError = ApiError(
     "contribution_data_unavailable",
 );
 const BINDING_CHANGED: ApiError = ApiError(StatusCode::CONFLICT, "github_binding_changed");
+const DECIMAL: &str = r"^[1-9][0-9]{0,19}\z";
 
 #[derive(Default)]
 pub(crate) struct AccountContributions {
@@ -112,6 +113,9 @@ fn pipeline(github_id: &str, after: Option<(&str, &str)>, locale: &str) -> Vec<D
     let mut filter = doc! {
         "author.githubId": github_id,
         "$expr": { "$eq": ["$author.githubId", github_id] },
+        "pullRequestNumber": { "$regex": DECIMAL },
+        "runId": { "$regex": DECIMAL },
+        "runAttempt": { "$type": ["int", "long"], "$gt": 0 },
     };
     if let Some((repository_id, pull_request_number)) = after {
         filter.insert("$or", [
@@ -119,20 +123,6 @@ fn pipeline(github_id: &str, after: Option<(&str, &str)>, locale: &str) -> Vec<D
             doc! { "repositoryId": repository_id, "pullRequestNumber": { "$gt": pull_request_number } },
         ]);
     }
-    let problem_fields = doc! {
-        "_id": 0, "problemId": 1, "title": problems::translated(locale, "title", "$title"),
-        "repository.url": 1
-    };
-    let mut stages = verified_prs(filter, problem_fields);
-    stages.extend([
-        doc! { "$sort": { "repositoryId": 1, "pullRequestNumber": 1 } },
-        doc! { "$limit": (PAGE_SIZE + 1) as i64 },
-    ]);
-    stages
-}
-
-// Both public rankings and personal history count a PR against a currently published target.
-pub(super) fn verified_prs(filter: Document, problem_fields: Document) -> Vec<Document> {
     let mut published = problems::ready();
     published.extend(doc! {
         "title": {"$type": "string", "$ne": ""},
@@ -162,7 +152,7 @@ pub(super) fn verified_prs(filter: Document, problem_fields: Document) -> Vec<Do
                 ]}} },
                 { "$sort": { "problemId": -1 } },
                 { "$limit": 1 },
-                { "$project": problem_fields },
+                { "$project": { "_id": 0, "problemId": 1, "title": problems::translated(locale, "title", "$title"), "repository.url": 1 } },
             ],
             "as": "problem",
         } },
@@ -172,17 +162,18 @@ pub(super) fn verified_prs(filter: Document, problem_fields: Document) -> Vec<Do
             "repositoryId": 1, "pullRequestNumber": 1, "proofSha": 1, "runId": 1, "runAttempt": 1,
             "problemId": "$problem.problemId", "problemTitle": "$problem.title",
             "repositoryUrl": "$problem.repository.url",
-            "githubId": "$author.githubId", "login": "$author.login",
             "numericRun": { "$toDecimal": "$runId" },
         } },
         // Keep one verified result for each repository and PR, using the greatest run and attempt.
         doc! { "$group": {
             "_id": { "repositoryId": "$repositoryId", "pullRequestNumber": "$pullRequestNumber" },
             "proof": { "$top": {
-                "sortBy": { "numericRun": -1, "runAttempt": -1, "proofSha": 1, "problemId": 1, "githubId": 1, "login": 1 },
+                "sortBy": { "numericRun": -1, "runAttempt": -1, "proofSha": 1, "problemId": 1 },
                 "output": "$$ROOT",
             } },
         } },
+        doc! { "$sort": { "_id.repositoryId": 1, "_id.pullRequestNumber": 1 } },
+        doc! { "$limit": (PAGE_SIZE + 1) as i64 },
         doc! { "$replaceWith": "$proof" },
     ]
 }

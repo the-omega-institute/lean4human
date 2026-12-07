@@ -203,6 +203,9 @@
 .catalog-back { min-height: 32px; color: var(--muted); font-size: .8125rem; }
 .problem-title { padding-block: 8px 16px; border-bottom: 1px solid var(--line); }
 .problem-verdict, .problem-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin-top: 10px; }
+.solution-acceptance { margin-block-start: 10px; color: var(--muted); overflow-wrap: anywhere; }
+.solution-evidence { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; margin-bottom: 4px; }
+.solution-evidence strong { color: var(--fg); }
 .problem-verdict p { color: var(--muted); }
 .problem-context { display: grid; gap: 2px; margin-block: 3px; overflow-wrap: anywhere; }
 .problem-contribution, .problem-scope { font-size: .875rem; line-height: 1.4; }

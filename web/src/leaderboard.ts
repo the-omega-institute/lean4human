@@ -1,7 +1,7 @@
 type Contributor = {
   githubId: string
   login: string
-  verifiedPrs: number
+  acceptedSolutions: number
 }
 
 type Leaderboard = { updatedAt: string; entries: Contributor[] }
@@ -13,7 +13,7 @@ const publicationGrace = 15_000
 function validContributor(row: Partial<Contributor> | null): row is Contributor {
   return row !== null && typeof row.githubId === 'string' && /^[1-9]\d*$/.test(row.githubId)
     && typeof row.login === 'string' && row.login.trim().length > 0
-    && typeof row.verifiedPrs === 'number' && Number.isSafeInteger(row.verifiedPrs) && row.verifiedPrs > 0
+    && typeof row.acceptedSolutions === 'number' && Number.isSafeInteger(row.acceptedSolutions) && row.acceptedSolutions > 0
 }
 
 async function readSnapshot(response: Response): Promise<Leaderboard> {

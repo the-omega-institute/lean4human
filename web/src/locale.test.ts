@@ -140,7 +140,7 @@ const problem: ProblemDetail = {
     proofUrl: 'https://github.com/example/two-is-even/blob/main/Proof.lean',
   },
   target: { id: 'two-is-even', digest: 'a'.repeat(64), baselineSha: 'b'.repeat(40), sourcePath: 'Statement.lean', proofPath: 'Proof.lean' },
-  proofs: [], nextProofBefore: null, disproofs: [], nextDisproofBefore: null,
+  acceptedSolution: null, proofs: [], nextProofBefore: null, disproofs: [], nextDisproofBefore: null,
 }
 
 test('a positive receipt on a counterexample target preserves the recorded scope and its exact source', () => {
@@ -207,6 +207,31 @@ test('the copied prompt uses the selected language for every field and preserves
       copy.promptIntroduction, '', ...labels.map((label, index) => label + values[index]), '', copy.promptInstructions,
     ].join('\n'))
   }
+})
+
+test('verified history alone cannot credit an author or turn the contribution prompt into an update', async () => {
+  const sha = 'c'.repeat(40)
+  const accepted = {
+    githubId: '9007199254740993', login: 'ada', pullRequestNumber: '31', mergeSha: sha,
+    pullRequestUrl: problem.repository.url + '/pull/31', mergeUrl: problem.repository.url + '/commit/' + sha,
+  }
+  const record = { ...problem, status: 'disproved', disproofs: [{
+    proofSha: 'd'.repeat(40), author: { githubId: '25', login: 'another-author' },
+  }] }
+  const read = (acceptedSolution: typeof accepted | null) => readProblem('zh', problem.problemId,
+    new AbortController().signal, undefined, async () => Response.json({ ...record, acceptedSolution }))
+  const pending = await read(null)
+  assert.equal(pending.acceptedSolution, null)
+  assert.deepEqual(pending.disproofs, record.disproofs)
+  const merged = await read(accepted)
+  assert.deepEqual(merged.acceptedSolution, accepted)
+  for (const copy of [enProblems, zhProblems]) {
+    assert.ok(contributionPrompt(pending, copy).startsWith(copy.promptIntroduction))
+    const prompt = contributionPrompt(merged, copy)
+    assert.ok(prompt.includes(accepted.mergeUrl))
+    assert.ok(prompt.includes('@ada'))
+  }
+  await assert.rejects(read({ ...accepted, mergeUrl: accepted.pullRequestUrl }), /accepted solution/i)
 })
 
 test('classified tag links and legacy subjects preserve key groups across languages and pagination', async () => {

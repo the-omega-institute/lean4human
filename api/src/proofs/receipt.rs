@@ -980,6 +980,21 @@ impl Registration {
         base: &str,
         policy_upgrade: bool,
     ) -> Verification<Option<String>> {
+        Ok(self
+            .first_solution(access, slug, inbox, base, policy_upgrade, None)
+            .await?
+            .map(|solution| solution.owner))
+    }
+
+    pub(super) async fn first_solution(
+        &self,
+        access: &ProofAccess<'_>,
+        slug: &str,
+        inbox: &Collection<Document>,
+        base: &str,
+        policy_upgrade: bool,
+        legacy_records: Option<&Collection<Document>>,
+    ) -> Verification<Option<FirstSolution>> {
         let admission = self.baseline_sha.as_str();
         if base == admission {
             return Ok(None);
@@ -1031,6 +1046,12 @@ impl Registration {
                 return Err(OWNER_UNVERIFIED);
             }
             let owner = pull.user.id.to_string();
+            let solution = FirstSolution {
+                owner: owner.clone(),
+                number: pull.number,
+                head: head.clone(),
+                merge,
+            };
             let mut proof = self.proof_filter();
             proof.extend(doc! {
                 "problemId": &self.problem_id,
@@ -1045,8 +1066,22 @@ impl Registration {
                 .find_one(proof)
                 .projection(doc! {"verifiedReceipt.citation.verdict": 1, "verifiedReceipt.citation.receiptEvidence.checkerRevision": 1, "verifiedReceipt.citation.receiptEvidence.nextCheckerRevision": 1, "verifiedReceipt.citation.receiptEvidence.bookTemplateRevision": 1})
                 .await
-                .map_err(|_| OWNER_UNVERIFIED)?
-                .ok_or(OWNER_UNVERIFIED)?;
+                .map_err(|_| OWNER_UNVERIFIED)?;
+            let Some(evidence) = evidence else {
+                // Early verified receipts can predate the attempt archive. The canonical merged
+                // PR must still match their target, exact head, PR number and stable author.
+                if let Some(records) = legacy_records.filter(|_| prior_upgrade != Some(CHECKER)) {
+                    if self
+                        .solution_record(records, &solution)
+                        .await
+                        .map_err(|_| OWNER_UNVERIFIED)?
+                        .is_some()
+                    {
+                        return Ok(Some(solution));
+                    }
+                }
+                return Err(OWNER_UNVERIFIED);
+            };
             let citation = evidence
                 .get_document("verifiedReceipt")
                 .and_then(|row| row.get_document("citation"))
@@ -1056,7 +1091,7 @@ impl Registration {
                 "proved" | "disproved" if prior_upgrade == Some(CHECKER) => {
                     return Err(OWNER_UNVERIFIED);
                 }
-                "proved" | "disproved" => return Ok(Some(owner)),
+                "proved" | "disproved" => return Ok(Some(solution)),
                 POLICY_UPGRADE => {
                     let evidence = citation
                         .get_document("receiptEvidence")
@@ -1535,6 +1570,13 @@ struct MergedPull {
     user: GithubId,
     merged_at: Option<String>,
     merge_commit_sha: Option<String>,
+}
+
+pub(super) struct FirstSolution {
+    pub(super) owner: String,
+    pub(super) number: u64,
+    pub(super) head: String,
+    pub(super) merge: String,
 }
 
 impl CanonicalPull {

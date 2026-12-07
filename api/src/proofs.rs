@@ -14,7 +14,9 @@ use ring::hmac;
 use serde::de::{value::MapAccessDeserializer, MapAccess, Visitor};
 use serde::{Deserialize, Serialize};
 
+mod acceptance;
 mod policy;
+pub(crate) use acceptance::recover_accepted_solutions;
 mod receipt;
 
 const MAX_WORKFLOW_BODY: usize = 25 * 1024 * 1024;
@@ -33,7 +35,7 @@ const AUTHOR_RETRY_MS: i64 = 15 * 60 * 1_000;
 const PAGE_SIZE: usize = 50;
 const PROOF_SHA_PATTERN: &str = r"^[0-9a-f]{40}([0-9a-f]{24})?\z";
 const SHA256_PATTERN: &str = r"^[0-9a-f]{64}\z";
-pub(super) const GITHUB_ID_PATTERN: &str = r"^[1-9][0-9]{0,19}\z";
+const GITHUB_ID_PATTERN: &str = r"^[1-9][0-9]{0,19}\z";
 const WEBHOOK_UNAVAILABLE: ApiError = ApiError(
     StatusCode::SERVICE_UNAVAILABLE,
     "github_webhook_unavailable",
@@ -368,6 +370,32 @@ pub(crate) fn with_proof_decision() -> Document {
             {"$eq": ["$_id", "$$decision"]}
         ]},
         doc! {"_id":0, "verdict":1},
+    )
+}
+
+pub(crate) fn with_accepted_solution() -> Document {
+    receipt_lookup(
+        "acceptedSolutionReceipt",
+        doc! { "proof": "$acceptedSolution.proofId", "merge": "$acceptedSolution.mergeSha" },
+        doc! { "$and": [
+            {"$eq": ["$_id", "$$proof"]},
+            {"$eq": [{"$type": "$author.login"}, "string"]},
+            {"$ne": ["$author.login", ""]},
+            {"$regexMatch": {
+                "input": {"$cond": [{"$eq": [{"$type": "$author.githubId"}, "string"]}, "$author.githubId", ""]},
+                "regex": GITHUB_ID_PATTERN
+            }},
+            {"$lte": [
+                {"$convert": {"input": "$author.githubId", "to": "decimal", "onError": null, "onNull": null}},
+                {"$toDecimal": u64::MAX.to_string()}
+            ]},
+            {"$regexMatch": {
+                "input": {"$cond": [{"$eq": [{"$type": "$$merge"}, "string"]}, "$$merge", ""]},
+                "regex": r"^[0-9a-f]{40}\z"
+            }}
+        ]},
+        doc! {"_id": 0, "author": 1, "verdict": 1, "pullRequestNumber": 1, "runId": 1,
+        "runAttempt": 1, "proofSha": 1},
     )
 }
 
@@ -1503,7 +1531,9 @@ async fn land_verified_attempt(
                 )
                 .await?;
             }
-            return Ok(LandedProof { merge_commit_sha });
+            return attempt
+                .record_landing(app, problem, access, &evidence, citation, merge_commit_sha)
+                .await;
         }
         policy::MergeRecovery::Unknown => return Err(MERGE_UNKNOWN),
         policy::MergeRecovery::Prepare => {}
@@ -1565,7 +1595,9 @@ async fn land_verified_attempt(
         return Err(MERGE_UNKNOWN);
     }
     release_proof_merge(problems, snapshot, lock).await?;
-    Ok(LandedProof { merge_commit_sha })
+    attempt
+        .record_landing(app, problem, access, &evidence, citation, merge_commit_sha)
+        .await
 }
 
 async fn release_proof_merge(

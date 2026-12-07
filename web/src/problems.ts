@@ -139,7 +139,17 @@ export type Proof = {
   runAttempt: number | null
 }
 
+type AcceptedSolution = {
+  githubId: string
+  login: string
+  pullRequestNumber: string
+  pullRequestUrl: string
+  mergeSha: string
+  mergeUrl: string
+}
+
 export type ProblemDetail = Summary & {
+  acceptedSolution: AcceptedSolution | null
   statement: string
   source: string
   assumptions: string
@@ -289,7 +299,11 @@ export function contributionPrompt(problem: ProblemDetail, copy: Record<string, 
     sourceUrl: repository.sourceUrl, sourcePath: target.sourcePath, proofPath: target.proofPath,
   }
   const fields = copy.promptFields.replace(/\{(\w+)\}/g, (placeholder, key: string) => values[key] ?? placeholder)
-  return [copy.promptIntroduction, fields, copy.promptInstructions].join('\n\n')
+  const accepted = problem.acceptedSolution
+  const introduction = accepted
+    ? copy.updatePrompt.replace('{author}', '@' + accepted.login).replace('{mergeUrl}', accepted.mergeUrl)
+    : copy.promptIntroduction
+  return [introduction, fields, copy.promptInstructions].join('\n\n')
 }
 
 export class CatalogError extends Error {
@@ -345,6 +359,20 @@ export async function readProblem(
   validateProofStatus(problem?.status)
   if (!validLiterature(problem.literature)) throw new Error('Invalid literature record')
   if (!validTags(problem.tags)) throw new Error('Invalid catalog tags')
+  const accepted = problem.acceptedSolution
+  if (accepted != null) {
+    const root = problem.repository.url.replace(/\/$/, '')
+    const positiveId = /^[1-9][0-9]{0,19}$/
+    if (!/^https:\/\/github\.com\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/.test(root)
+      || typeof accepted.githubId !== 'string' || !positiveId.test(accepted.githubId)
+      || typeof accepted.login !== 'string' || !accepted.login.trim()
+      || typeof accepted.pullRequestNumber !== 'string' || !positiveId.test(accepted.pullRequestNumber)
+      || typeof accepted.mergeSha !== 'string' || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(accepted.mergeSha)
+      || accepted.pullRequestUrl !== root + '/pull/' + accepted.pullRequestNumber
+      || accepted.mergeUrl !== root + '/commit/' + accepted.mergeSha) {
+      throw new Error('Invalid accepted solution evidence')
+    }
+  }
   return problem
 }
 

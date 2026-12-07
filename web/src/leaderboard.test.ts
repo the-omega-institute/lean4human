@@ -5,7 +5,7 @@ import { watchLeaderboard, type LeaderboardState } from './leaderboard.ts'
 const start = Date.parse('2026-12-07T08:09:58.000Z')
 const first = {
   updatedAt: '2026-12-07T08:00:03Z',
-  entries: [{ githubId: '9007199254740993', login: 'nova', verifiedPrs: 3 }],
+  entries: [{ githubId: '9007199254740993', login: 'nova', acceptedSolutions: 3 }],
 }
 const second = { updatedAt: '2026-12-07T08:20:01Z', entries: [] }
 

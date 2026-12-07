@@ -313,6 +313,7 @@ function ProblemArticle({ identifier, locale, contribute, account }: {
   const settled = action !== 'contribute'
   const evidence = contributionEvidence(problem)
   const contributeUrl = contributionHref(locale, problem.problemId)
+  const contributeLabel = problem.acceptedSolution ? t.updateSolution : t.contributeProof
   return <main className="catalog-frame catalog-article">
     {back}
     <header className="problem-title">
@@ -321,16 +322,17 @@ function ProblemArticle({ identifier, locale, contribute, account }: {
       <div className="problem-verdict">
         <p>{t[problem.status + 'Explanation']}</p>
       </div>
+      <SolutionAcceptance problem={problem} copy={t} />
       {evidence && <div className="problem-actions">
         <a className="catalog-text-link" href={evidence.referenceHref}>{t.claimSource.replace('{number}', String(evidence.referenceNumber))}</a>
         <a className="catalog-text-link" href={evidence.commitHref}>{t.verifiedContribution}<ArrowUpRight size={14} aria-hidden="true" /></a>
       </div>}
       <div className="problem-actions">
         <a className="primary-button" href={settled ? '#' + action : contributeUrl}>
-          {settled ? (disproof ? t.viewDisproof : t.viewProof) : t.contributeProof}<ArrowRight size={16} aria-hidden="true" />
+          {settled ? (disproof ? t.viewDisproof : t.viewProof) : contributeLabel}<ArrowRight size={16} aria-hidden="true" />
         </a>
-        {settled ? <a className="catalog-text-link" href={contributeUrl}>{t.anotherSolution}</a>
-          : <DetailVote key={JSON.stringify(account.session?.user?.subject ?? null)} locale={locale}
+        {settled && <a className="catalog-text-link" href={contributeUrl}>{contributeLabel}</a>}
+        {!settled && !problem.acceptedSolution && <DetailVote key={JSON.stringify(account.session?.user?.subject ?? null)} locale={locale}
               problemId={problem.problemId} title={problem.title} account={account} />}
       </div>
       <div className="problem-metadata">
@@ -374,6 +376,21 @@ function ProblemArticle({ identifier, locale, contribute, account }: {
   </main>
 }
 
+function SolutionAcceptance({ problem, copy }: { problem: ProblemDetail; copy: Record<string, string> }) {
+  const accepted = problem.acceptedSolution
+  if (!accepted) return problem.status === 'unproved' ? null : <p className="solution-acceptance">{copy.unconfirmedMerge}</p>
+  return <div className="solution-acceptance">
+    <div className="solution-evidence">
+      <strong>{copy.firstAcceptedBy.replace('{author}', '@' + accepted.login)}</strong>
+      <a className="catalog-text-link" href={accepted.pullRequestUrl}>{copy.pullRequest} #{accepted.pullRequestNumber}</a>
+      <a className="catalog-text-link" href={accepted.mergeUrl} title={accepted.mergeSha}>
+        {copy.mergeCommit} <code>{accepted.mergeSha.slice(0, 12)}</code>
+      </a>
+    </div>
+    <p>{copy.updateAccess}</p>
+  </div>
+}
+
 function ProofContribution({ locale, problem }: { locale: Locale; problem: ProblemDetail }) {
   const t = messages(locale, 'problems')
   const prompt = contributionPrompt(problem, t)
@@ -404,9 +421,10 @@ function ProofContribution({ locale, problem }: { locale: Locale; problem: Probl
       <ArrowLeft size={15} aria-hidden="true" />{t.backToProblem}
     </a>
     <header className="problem-title">
-      <h1>{problem.status === 'unproved' ? t.contributeProof : t.anotherSolution}</h1>
+      <h1>{problem.acceptedSolution ? t.updateSolution : t.contributeProof}</h1>
       <p className="contribution-problem-name">{problem.title}</p>
       <span className="catalog-identifier">{problem.problemId}</span>
+      <SolutionAcceptance problem={problem} copy={t} />
     </header>
     <div className="contribution-grid">
       <section className="contribution-panel" aria-labelledby="agent-heading">

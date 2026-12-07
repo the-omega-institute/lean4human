@@ -2364,6 +2364,7 @@ async fn catalog_pages_only_by_canonical_ids_with_verified_evidence() {
     assert_eq!(detail["problemId"], canonical);
     assert!(detail.get("number").is_none());
     assert_eq!(detail["status"], "disproved");
+    assert_eq!(detail.get("acceptedSolution"), Some(&Value::Null));
     assert_eq!(detail["statement"], "The frozen statement");
     assert_eq!(detail["leanStatement"], "False");
     assert_eq!(
@@ -2447,6 +2448,32 @@ async fn catalog_pages_only_by_canonical_ids_with_verified_evidence() {
             Some(expected)
         );
     }
+    let settled = app
+        .store
+        .db
+        .collection::<mongodb::bson::Document>("proofProblems");
+    let merge_sha = "9".repeat(40);
+    let winner = evidence(4, "2", "disproved", disproof_sha.clone());
+    settled.update_one(doc! {"problemId": canonical},
+        doc! {"$set": {"acceptedSolution": {"proofId": winner.get_object_id("_id").unwrap(), "mergeSha": &merge_sha}}}
+    ).await.unwrap();
+    let accepted = json!({
+        "githubId":"42", "login":"fixture-author", "pullRequestNumber":"15",
+        "pullRequestUrl":"https://github.com/example/renamed/pull/15",
+        "mergeSha": merge_sha, "mergeUrl": format!("https://github.com/example/renamed/commit/{merge_sha}"),
+    });
+    let landed = browse(format!("{list}/{canonical}")).await;
+    assert_eq!(landed["acceptedSolution"], accepted);
+    assert_eq!(landed["status"], "disproved");
+    let mut followup = evidence(60, "2", "proved", "f".repeat(40));
+    followup.insert("author", doc! {"githubId":"73", "login":"maintainer"});
+    followup.insert("pullRequestNumber", "22");
+    proofs.insert_one(followup).await.unwrap();
+    let revised = browse(format!("{list}/{canonical}")).await;
+    assert_eq!(revised["acceptedSolution"], accepted);
+    assert_eq!(revised["proofs"][0]["author"]["login"], "maintainer");
+    assert_eq!(revised["proofs"][0]["pullRequestNumber"], "22");
+
     for identifier in ["1", "L4H-000001"] {
         for path in [
             format!("{list}/{identifier}"),

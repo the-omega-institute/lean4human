@@ -672,21 +672,30 @@ async fn public_leaderboard_serves_the_last_background_snapshot() {
         .await
         .unwrap();
 
+    let first_id = ObjectId::new();
+    let mut first = proof("100", "42", "19", "10", 1, &"b".repeat(40));
+    first.insert("_id", first_id);
+    let later = proof("100", "43", "20", "11", 1, &"c".repeat(40));
+    let mut target = problem(
+        "L4H-20261202-120103-ABCD-FirstStatement",
+        "ready",
+        "100",
+        "first",
+    );
+    target.insert(
+        "acceptedSolution",
+        doc! {"proofId": first_id, "mergeSha": "e".repeat(40)},
+    );
     app.store
         .db
         .collection("proofProblems")
-        .insert_one(problem(
-            "L4H-20261202-120103-ABCD-FirstStatement",
-            "ready",
-            "100",
-            "first",
-        ))
+        .insert_one(target)
         .await
         .unwrap();
     app.store
         .db
         .collection("proofRecords")
-        .insert_one(proof("100", "42", "19", "10", 1, &"b".repeat(40)))
+        .insert_many([first, later])
         .await
         .unwrap();
 
@@ -713,83 +722,90 @@ async fn public_leaderboard_serves_the_last_background_snapshot() {
     let current = expect(&app, M::GET, LEADERBOARD, &guest, Value::Null, 200).await;
     assert_eq!(
         current["entries"],
-        json!([{"githubId":"19", "login":"old-login", "verifiedPrs":1}])
+        json!([{"githubId":"19", "login":"old-login", "acceptedSolutions":1}])
     );
     app.store.db.drop().await.unwrap();
 }
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
-async fn public_leaderboard_ranks_distinct_verified_prs_for_current_published_targets() {
+async fn public_leaderboard_counts_only_the_first_landed_solution_of_each_current_target() {
     let app = mongo_app().await;
     let leader = "9007199254740993";
-    let first = "L4H-20261202-120103-ABCD-FirstStatement";
-    let second = "L4H-20261202-120102-ABCD-SecondStatement";
-    let draft = "L4H-20261202-120101-ABCD-DraftStatement";
+    let mut targets = vec![];
+    let mut records = vec![];
+    for sequence in 1..=108 {
+        let repo = sequence.to_string();
+        let problem_id = format!("L4H-20261202-120103-{sequence:04X}-Statement");
+        let mut target = problem(
+            &problem_id,
+            if sequence == 105 { "draft" } else { "ready" },
+            &repo,
+            &repo,
+        );
+        let author = if sequence <= 2 || sequence >= 103 {
+            leader.to_string()
+        } else {
+            (sequence - 1).to_string()
+        };
+        let id = ObjectId::new();
+        let mut winner = proof(&repo, "42", &author, &repo, 1, &"b".repeat(40));
+        winner.insert("_id", id);
+        winner.insert(
+            "author",
+            doc! {"githubId": &author, "login": format!("user-{author}")},
+        );
+        if sequence != 1 {
+            winner.insert("problemId", &problem_id);
+        } // A historic published receipt.
+        if sequence == 2 {
+            winner.insert("verdict", "disproved");
+            winner.insert("author", doc! {"githubId": &author, "login":"renamed"});
+        }
+        let merge = if sequence == 103 {
+            "invalid".into()
+        } else {
+            "d".repeat(40)
+        };
+        if sequence != 104 {
+            target.insert("acceptedSolution", doc! {"proofId": id, "mergeSha": merge});
+        }
+        if sequence == 106 {
+            winner.insert("targetDigest", "f".repeat(64));
+        }
+        if sequence == 107 {
+            winner.remove("receiptEvidence");
+        }
+        if sequence == 108 {
+            winner.insert("problemId", "wrong-topic");
+        }
+        // A published decision and later verified update can cite another author.
+        let mut later = proof(&repo, "44", "555", "1234", 1, &"c".repeat(40));
+        let later_id = ObjectId::new();
+        later.insert("_id", later_id);
+        target.insert("proofDecision", later_id);
+        records.extend([later, winner]);
+        targets.push(target);
+    }
     app.store
         .db
         .collection("proofProblems")
-        .insert_many([
-            problem(first, "ready", "100", "first"),
-            problem(second, "ready", "101", "second"),
-            problem(draft, "draft", "102", "draft"),
-        ])
+        .insert_many(targets)
         .await
         .unwrap();
-
-    let receipt = |repo: &str, pr: u64, author: &str, run: u64, attempt: i64| {
-        let sha = format!("{pr:016x}{run:016x}{attempt:08x}");
-        proof(
-            repo,
-            &pr.to_string(),
-            author,
-            &run.to_string(),
-            attempt,
-            &sha,
-        )
-    };
-    let mut renamed = receipt("100", 42, leader, 10, 2);
-    renamed.insert("author", doc! {"githubId":leader, "login":"new-login"});
-    let mut disproof = receipt("101", 42, leader, 8, 1);
-    disproof.insert("verdict", "disproved");
-
-    let mut unverified = receipt("100", 43, leader, 11, 1);
-    unverified.remove("receiptEvidence");
-    let mut outdated = receipt("100", 44, leader, 12, 1);
-    outdated.insert("targetDigest", "f".repeat(64));
-    let mut anonymous = receipt("100", 45, leader, 13, 1);
-    anonymous.remove("author");
-    let mut wrong_problem = receipt("100", 47, leader, 14, 1);
-    wrong_problem.insert("problemId", second);
-
-    let mut records = vec![
-        receipt("100", 42, leader, 9, 1),
-        receipt("100", 42, leader, 10, 1),
-        renamed,
-        disproof,
-        unverified,
-        outdated,
-        anonymous,
-        wrong_problem,
-        receipt("102", 46, leader, 15, 1),
-    ];
-    for id in (2..=101).rev() {
-        let github_id = id.to_string();
-        let mut record = receipt("100", 100 + id, &github_id, 100 + id, 1);
-        record.insert(
-            "author",
-            doc! {"githubId":github_id, "login":format!("user-{id}")},
-        );
-        records.push(record);
-    }
     app.store
         .db
         .collection("proofRecords")
         .insert_many(records)
         .await
         .unwrap();
-
-    leaderboard::refresh(&app, DateTime::now()).await.unwrap();
+    let now = DateTime::now();
+    let (a, b) = tokio::join!(
+        leaderboard::refresh(&app, now),
+        leaderboard::refresh(&app, now)
+    );
+    a.unwrap();
+    b.unwrap();
     let result = expect(
         &app,
         M::GET,
@@ -799,10 +815,10 @@ async fn public_leaderboard_ranks_distinct_verified_prs_for_current_published_ta
         200,
     )
     .await;
-    let mut expected = vec![json!({"githubId":leader, "login":"new-login", "verifiedPrs":2})];
+    let mut expected = vec![json!({"githubId":leader, "login":"renamed", "acceptedSolutions":2})];
     expected.extend((2..=100).map(|id| {
         json!({
-            "githubId":id.to_string(), "login":format!("user-{id}"), "verifiedPrs":1,
+            "githubId":id.to_string(), "login":format!("user-{id}"), "acceptedSolutions":1
         })
     }));
     assert_eq!(result["entries"], Value::Array(expected));

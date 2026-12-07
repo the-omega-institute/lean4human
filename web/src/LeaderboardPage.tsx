@@ -42,7 +42,7 @@ export function LeaderboardPage({ locale }: { locale: Locale }) {
       <tbody>{snapshot.entries.map((entry, index) => <tr key={entry.githubId}>
         <td>{number.format(index + 1)}</td>
         <th scope="row">{entry.login}</th>
-        <td>{number.format(entry.verifiedPrs)}</td>
+        <td>{number.format(entry.acceptedSolutions)}</td>
       </tr>)}</tbody>
     </table>}
     {snapshot?.entries.length === 0 && <p className="leaderboard-status" role="status">{copy.empty}</p>}

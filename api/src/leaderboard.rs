@@ -25,7 +25,7 @@ const BAD_DATA: ApiError = ApiError(StatusCode::SERVICE_UNAVAILABLE, "leaderboar
 pub(super) struct LeaderboardEntry {
     github_id: String,
     login: String,
-    verified_prs: i64,
+    accepted_solutions: i64,
 }
 
 #[derive(Clone, Serialize, ToSchema)]
@@ -39,6 +39,7 @@ pub(super) struct Leaderboard {
 
 pub(super) struct ContributorBoard {
     worker: ActorRef<BoardWorker>,
+    recovery_due: tokio::sync::Notify,
     latest: watch::Receiver<Option<(i64, Leaderboard)>>,
 }
 
@@ -51,6 +52,7 @@ impl ContributorBoard {
                 published,
             }),
             latest,
+            recovery_due: tokio::sync::Notify::new(),
         }
     }
 
@@ -117,7 +119,17 @@ pub(super) async fn refresh(app: &Application, at: DateTime) -> Result<()> {
         })
 }
 
-pub(super) async fn scheduled_refresh(app: &Application) {
+pub(super) async fn run_recovery(app: &App) {
+    loop {
+        app.leaderboard.recovery_due.notified().await;
+        if let Err(error) = proofs::recover_accepted_solutions(app).await {
+            eprintln!("First solution recovery failed: {error:?}");
+        }
+    }
+}
+
+pub(super) async fn scheduled_refresh(app: &App) {
+    app.leaderboard.recovery_due.notify_one();
     if let Err(error) = refresh(app, DateTime::now()).await {
         eprintln!("Contributor leaderboard refresh failed: {error:?}");
     }
@@ -139,36 +151,29 @@ pub(super) async fn start_schedule(
 }
 
 async fn ranked_entries(database: &Database) -> Result<Vec<LeaderboardEntry>> {
-    let author = doc! {
-        "author.githubId": {"$regex": proofs::GITHUB_ID_PATTERN},
-        "author.login": {"$ne": ""},
-        "$expr": {"$and": [
-            {"$eq": [{"$type": "$author.githubId"}, "string"]},
-            {"$eq": [{"$type": "$author.login"}, "string"]},
-        ]},
-        // A GitHub ID is an unsigned 64-bit integer encoded as a canonical decimal string.
-        "$or": [
-            {"author.githubId": {"$regex": r"^[0-9]{1,19}\z"}},
-            {"author.githubId": {"$lte": u64::MAX.to_string()}},
-        ]
-    };
-    let mut stages = contributions::verified_prs(author, doc! {"_id": 0, "problemId": 1});
-    stages.extend([
+    let mut published = problems::ready();
+    published.insert("acceptedSolution.proofId", doc! {"$type": "objectId"});
+    let stages = [
+        doc! {"$match": published},
+        proofs::with_accepted_solution(),
+        doc! {"$unwind": "$acceptedSolutionReceipt"},
+        doc! {"$replaceWith": "$acceptedSolutionReceipt"},
+        doc! {"$set": {"numericRun": {"$toDecimal": "$runId"}}},
         doc! {"$group": {
-            "_id": "$githubId",
-            "verifiedPrs": {"$sum": 1_i64},
+            "_id": "$author.githubId",
+            "acceptedSolutions": {"$sum": 1_i64},
             "login": {"$top": {
-                "sortBy": {"numericRun": -1, "runAttempt": -1, "login": 1},
-                "output": "$login"
+                "sortBy": {"numericRun": -1, "runAttempt": -1, "author.login": 1},
+                "output": "$author.login"
             }}
         }},
         doc! {"$set": {"numericId": {"$toDecimal": "$_id"}}},
-        doc! {"$sort": {"verifiedPrs": -1, "numericId": 1}},
+        doc! {"$sort": {"acceptedSolutions": -1, "numericId": 1}},
         doc! {"$limit": LIMIT},
-        doc! {"$project": {"_id": 0, "githubId": "$_id", "login": 1, "verifiedPrs": 1}},
-    ]);
+        doc! {"$project": {"_id": 0, "githubId": "$_id", "login": 1, "acceptedSolutions": 1}},
+    ];
     let entries = database
-        .collection::<Document>(store::PROOF_RECORDS)
+        .collection::<Document>("proofProblems")
         .aggregate(stages)
         .with_type::<LeaderboardEntry>()
         .collation(problems::catalog_collation())
@@ -179,9 +184,9 @@ async fn ranked_entries(database: &Database) -> Result<Vec<LeaderboardEntry>> {
     Ok(entries)
 }
 
-/// Rank public proof contributors by distinct verified PRs, refreshed in ten-minute UTC windows.
+/// Rank public proof contributors by first accepted solutions, refreshed in ten-minute UTC windows.
 #[utoipa::path(get, path = "/api/v1/leaderboard", operation_id = "getContributorLeaderboard",
-    responses((status = 200, description = "Top 100 contributors by verified PR count, then numeric GitHub ID", body = Leaderboard),
+    responses((status = 200, description = "Top 100 contributors by first accepted solution count, then numeric GitHub ID", body = Leaderboard),
         (status = 503, description = "The first successful snapshot is not yet available")))]
 pub(super) async fn read(State(app): State<App>) -> Result<Json<Leaderboard>> {
     app.leaderboard

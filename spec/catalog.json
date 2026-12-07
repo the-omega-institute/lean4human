@@ -91,11 +91,11 @@
     },
     {
       "id": "lean4human/proof-contributor-leaderboard",
-      "title": "Compare contributors by verified proof PRs",
+      "title": "Compare contributors by accepted first solutions",
       "behavior": "Visitors can open the contributor leaderboard from the main navigation in English or Chinese without signing in.",
       "acceptance": [
-        "Count a verified proof or disproof PR once per repository and pull request for a currently published target. Attribute it to the original author's stable GitHub user ID across reruns and account renames.",
-        "Show up to 100 contributors by descending PR count, breaking ties by ascending numeric GitHub ID. Display the position, GitHub login, PR count and snapshot time.",
+        "Award one point per currently published problem to the author of the first verified proof or disproof merged into its protected main branch. Require the merged PR and its verified receipt for this target. Later mathematical updates by the first solver or a repository writer remain in the verified history and earn no additional points.",
+        "Show up to 100 contributors by descending count of first solutions, breaking ties by ascending numeric GitHub ID. Display position, GitHub login, number of problems and snapshot time. Problem details link the same first solver to the original PR and merge commit.",
         "Publish at startup and at every UTC ten-minute boundary, including when there are no HTTP requests. Opening the page reads the latest successful snapshot, and the open page fetches each new window. If a refresh fails, retain the last successful snapshot and its time, show the failure and allow retry. A successful empty snapshot has its own empty state."
       ],
       "evidence": [

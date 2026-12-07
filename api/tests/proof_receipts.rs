@@ -2630,6 +2630,60 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
                 );
             }
         }
+        if scenario == "owner_update" {
+            // The candidate PR is still open. Only the original PR in protected main's
+            // first-parent history can receive credit, including after archive migration.
+            let records = app.store.db.collection::<Document>(store::PROOF_RECORDS);
+            let first_id = ObjectId::new();
+            let mut first = records
+                .find_one(doc! {"proofSha": HEAD})
+                .await
+                .unwrap()
+                .unwrap();
+            first.extend(doc! {
+                "_id": first_id, "proofSha": FIRST_HEAD, "pullRequestNumber": "3",
+                "runId": LATER_RUN.to_string(), "runAttempt": 1_i64,
+                "author": {"githubId": "234", "login": "first-proof-author"}
+            });
+            first
+                .get_document_mut("receiptEvidence")
+                .unwrap()
+                .insert("workflowRevision", BASE);
+            records.insert_one(first).await.unwrap();
+            let problems = app.store.db.collection::<Document>("proofProblems");
+            let target = doc! {"problemId": PROBLEM_ID};
+            let expected = doc! {"proofId": first_id, "mergeSha": FIRST_MERGE};
+            recover_accepted_solutions(&app).await.unwrap();
+            let saved = problems.find_one(target.clone()).await.unwrap().unwrap();
+            assert_eq!(saved.get_document("acceptedSolution").unwrap(), &expected);
+
+            problems
+                .update_one(target.clone(), doc! {"$unset":{"acceptedSolution":""}})
+                .await
+                .unwrap();
+            inbox
+                .delete_one(doc! {"runId": LATER_RUN.to_string()})
+                .await
+                .unwrap();
+            records
+                .update_one(doc! {"_id": first_id}, doc! {"$unset":{"problemId":""}})
+                .await
+                .unwrap();
+            recover_accepted_solutions(&app).await.unwrap();
+            let saved = problems.find_one(target).await.unwrap().unwrap();
+            assert_eq!(saved.get_document("acceptedSolution").unwrap(), &expected);
+        } else if scenario == "unmerged_prior_proof" {
+            recover_accepted_solutions(&app).await.unwrap();
+            let row = app
+                .store
+                .db
+                .collection::<Document>("proofProblems")
+                .find_one(doc! {"problemId": PROBLEM_ID})
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(!row.contains_key("acceptedSolution"));
+        }
         stop.send(()).unwrap();
         server.await.unwrap();
         app.store.db.drop().await.unwrap();
