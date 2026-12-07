@@ -159,21 +159,32 @@ async fn github_pull_author_comes_from_the_base_repository_and_survives_closed_p
     let (base, mock) = mock_pull().await;
     let http = reqwest::Client::new();
     let endpoint = format!("{base}/pulls/25");
-    let author = pull_author(&http, &endpoint, REPOSITORY, "25")
+    let (author, created_at) = checked_pull(&http, &endpoint, REPOSITORY, "25")
         .await
+        .unwrap()
+        .unwrap()
+        .attribution()
         .unwrap();
     assert_eq!(
         (author.github_id.as_str(), author.login.as_str()),
         (AUTHOR, "fork-author")
     );
-    assert!(pull_author(&http, &endpoint, "87", "25").await.is_none());
-    assert!(pull_author(&http, &endpoint, REPOSITORY, "26")
+    assert_eq!(created_at.as_deref(), Some("2026-11-28T04:05:06Z"));
+    assert!(checked_pull(&http, &endpoint, "87", "25")
         .await
+        .unwrap()
         .is_none());
-    assert!(
-        pull_author(&http, &format!("{base}/missing"), REPOSITORY, "25")
+    assert!(checked_pull(&http, &endpoint, REPOSITORY, "26")
+        .await
+        .unwrap()
+        .is_none());
+    assert_eq!(
+        checked_pull(&http, &format!("{base}/missing"), REPOSITORY, "25")
             .await
-            .is_none()
+            .err()
+            .unwrap()
+            .status(),
+        Some(StatusCode::NOT_FOUND),
     );
     mock.abort();
     assert!(mock.await.unwrap_err().is_cancelled());
@@ -1064,9 +1075,80 @@ async fn attribution_can_arrive_later_without_changing_proof_identity() {
     .await;
     let persisted = records.find_one(filter).await.unwrap().unwrap();
     assert_eq!(persisted.author.unwrap().github_id, AUTHOR);
+    assert_eq!(
+        persisted.pull_request_created_at.as_deref(),
+        Some("2026-11-28T04:05:06Z")
+    );
     assert_eq!(persisted.proof_sha, PROOF);
     assert_eq!(persisted.run_attempt, Some(1));
     assert!(persisted.author_retry_at.is_none());
+    mock.abort();
+    assert!(mock.await.unwrap_err().is_cancelled());
+    app.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn recovery_fills_only_missing_dates_once_per_verified_pr() {
+    use std::sync::atomic::AtomicUsize;
+    let app = app(&mongo_settings()).await;
+    let registration = Registration::read(&ready_problem(CANONICAL_ID)).unwrap();
+    let records = app
+        .store
+        .proof_records()
+        .await
+        .unwrap()
+        .clone_with_type::<Document>();
+    let row = |index: u32, pr: &str| {
+        let mut row = registration.proof_filter();
+        row.extend(doc! {
+            "_id": ObjectId::new(), "verdict": "proved", "proofSha": format!("{index:040x}"),
+            "runId": RUN_ID, "runAttempt": 1_i64, "pullRequestNumber": pr,
+            "author": {"githubId": AUTHOR, "login": "original-login"},
+            "receiptEvidence": verified_receipt_fixture(),
+        });
+        row
+    };
+    let proof = row(1, "25");
+    let mut disproof = row(2, "25");
+    disproof.insert("verdict", "disproved");
+    let mut dated = row(3, "25");
+    dated.insert("pullRequestCreatedAt", "2026-12-01T00:00:00Z");
+    let mut unverified = row(4, "25");
+    unverified.remove("receiptEvidence");
+    let mismatched = row(5, "26");
+    let original = [proof, disproof, dated, unverified, mismatched];
+    records.insert_many(original.iter()).await.unwrap();
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let routes = Router::new().route(
+        &format!("/repositories/{REPOSITORY}/pulls/{{number}}"),
+        get({
+            let calls = calls.clone();
+            move || async move {
+                calls.fetch_add(1, Ordering::Relaxed);
+                Json(serde_json::from_str::<Value>(PULL).unwrap())
+            }
+        }),
+    );
+    let mock = tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
+    recover_pr_creation_times(&app, &origin).await.unwrap();
+    assert_eq!(calls.load(Ordering::Relaxed), 2);
+    for (i, mut expected) in original.into_iter().enumerate() {
+        if i < 2 {
+            expected.insert("pullRequestCreatedAt", "2026-11-28T04:05:06Z");
+        }
+        let actual = records
+            .find_one(doc! {"_id": expected.get("_id").unwrap()})
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(actual, expected);
+    }
+    recover_pr_creation_times(&app, &origin).await.unwrap();
+    assert_eq!(calls.load(Ordering::Relaxed), 3); // only the previously mismatched PR is still missing
     mock.abort();
     assert!(mock.await.unwrap_err().is_cancelled());
     app.store.db.drop().await.unwrap();

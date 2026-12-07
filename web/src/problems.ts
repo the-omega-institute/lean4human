@@ -114,6 +114,7 @@ export const allProblems: ProblemFilters = { q: '', tags: [] }
 
 type Summary = {
   literature?: Literature
+  publishedAt?: string | null
   tags: ProblemTag[]
   problemId: string
   title: string
@@ -133,6 +134,7 @@ export type Proof = {
   commitUrl: string
   runUrl: string | null
   pullRequestUrl: string | null
+  pullRequestCreatedAt?: string | null
   pullRequestNumber: string | null
   author: { githubId: string; login: string } | null
   runId: string | null
@@ -144,6 +146,7 @@ type AcceptedSolution = {
   login: string
   pullRequestNumber: string
   pullRequestUrl: string
+  pullRequestCreatedAt?: string | null
   mergeSha: string
   mergeUrl: string
 }

@@ -138,6 +138,8 @@ impl Run {
 #[derive(Deserialize)]
 struct RunPull {
     id: u64,
+    #[serde(default, deserialize_with = "optional_pr_time")]
+    created_at: Option<String>,
     number: u64,
     base: PullRef,
     head: PullRef,
@@ -379,7 +381,7 @@ impl Attempt<'_> {
         if upload.policy_upgrade {
             let identity = check_upgrade_archive(self, run, pull, &registry, &bytes)?;
             artifacts.check_name(artifact, identity.pull_request, self.attempt, true)?;
-            let topic = self.check_topic(access, run, pull, &identity).await?;
+            let (topic, _) = self.check_topic(access, run, pull, &identity).await?;
             let (next_checker, book_release) = self.check_policy_change(access, &identity).await?;
             let mut citation = doc! {
                 "verdict": POLICY_UPGRADE,
@@ -409,17 +411,17 @@ impl Attempt<'_> {
         let (evidence, verdict) = check_archive(self, run, pull, registry, &bytes)?;
         let number = evidence.identity.pull_request;
         artifacts.check_name(artifact, number, self.attempt, run.topic_workflow())?;
-        let topic = if run.topic_workflow() {
-            Some(
-                self.check_topic(access, run, pull, &evidence.identity)
-                    .await?,
-            )
+        let (topic, created_at) = if run.topic_workflow() {
+            let (topic, time) = self
+                .check_topic(access, run, pull, &evidence.identity)
+                .await?;
+            (Some(topic), time)
+        } else if let Some(original) = pull {
+            (None, original.created_at.clone())
         } else {
-            if pull.is_none() {
-                let canonical = self.fetch_pull(access, number).await?;
-                self.check_canonical_pull(run, &evidence.identity, &canonical)?;
-            }
-            None
+            let canonical = self.fetch_pull(access, number).await?;
+            self.check_canonical_pull(run, &evidence.identity, &canonical)?;
+            (None, canonical.pull.created_at)
         };
         let mut citation = doc! {
                 "verdict": verdict.as_str(),
@@ -438,6 +440,9 @@ impl Attempt<'_> {
                     "kernelLogSha256": evidence.comparison.report_digest,
                 }
         };
+        if let Some(created_at) = created_at {
+            citation.insert("pullRequestCreatedAt", created_at);
+        }
         if let Some(revision) = &evidence.upstream_revision {
             citation.insert("trureturingRevision", revision);
         }
@@ -460,20 +465,23 @@ impl Attempt<'_> {
         run: &Run,
         pull: Option<&RunPull>,
         identity: &Identity,
-    ) -> Verification<TopicProof> {
+    ) -> Verification<(TopicProof, Option<String>)> {
         let canonical = self.fetch_pull(access, identity.pull_request).await?;
         self.check_canonical_pull(run, identity, &canonical)?;
         if pull.is_some_and(|original| original.id != canonical.pull.id) {
             return Err("canonical_pull_request_mismatch");
         }
         self.check_topic_source(access, run, identity).await?;
-        Ok(TopicProof {
-            pull_id: canonical.pull.id.to_string(),
-            head_repository: run.head_repository.id.to_string(),
-            head_branch: canonical.pull.head.branch,
-            author_id: canonical.user.id.to_string(),
-            base_sha: Some(identity.base.clone()),
-        })
+        Ok((
+            TopicProof {
+                pull_id: canonical.pull.id.to_string(),
+                head_repository: run.head_repository.id.to_string(),
+                head_branch: canonical.pull.head.branch,
+                author_id: canonical.user.id.to_string(),
+                base_sha: Some(identity.base.clone()),
+            },
+            canonical.pull.created_at,
+        ))
     }
 
     async fn check_proof_author(
@@ -1846,7 +1854,7 @@ impl Artifact {
     }
 }
 
-fn stamp(value: Option<&str>) -> Option<OffsetDateTime> {
+pub(super) fn stamp(value: Option<&str>) -> Option<OffsetDateTime> {
     OffsetDateTime::parse(value?, &Rfc3339).ok()
 }
 

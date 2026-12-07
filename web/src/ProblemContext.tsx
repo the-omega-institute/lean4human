@@ -1,11 +1,12 @@
 import { tagAnnotation } from './browserPolicy.ts'
+import type { ReactNode } from 'react'
 import {
   BadgeCheck, BookOpen, Braces, CalendarClock, Check, CircleCheck, CircleHelp, CircleSlash, Clock3,
   FileCheck, GitBranch, History, LibraryBig, Lightbulb, Network, NotebookText, Puzzle,
   Quote, ScanLine, Trophy, type LucideIcon,
 } from 'lucide-react'
 import { messages } from './messages'
-import type { Locale } from './locale'
+import { formatEventTime, type Locale } from './locale'
 import {
   addTagFilter, allProblems, contributionHeading, removeTagFilter, sameTag, tagOptions,
   type Literature, type ProblemFilters, type ProblemTag, type ProofStatus, type TagCategory, type TagFilter,
@@ -34,12 +35,19 @@ export function TagIcon({ category, tagKey }: { category: TagFilter['category'];
   return Icon ? <Icon className="catalog-symbol" data-tone={tagKey} size={15} aria-hidden="true" /> : null
 }
 
-export function ProblemContext({ locale, literature, status }: { locale: Locale; literature?: Literature; status: ProofStatus }) {
+export function ProblemTime({ locale, label, value }: { locale: Locale; label: string; value?: string | null }) {
+  const formatted = formatEventTime(locale, value)
+  return formatted && value ? <span className="problem-time">{label} <time dateTime={value}>{formatted}</time></span> : null
+}
+
+export function ProblemContext({ locale, literature, status, citation }: {
+  locale: Locale; literature?: Literature; status: ProofStatus; citation?: ReactNode
+}) {
   const heading = contributionHeading(literature, status, messages(locale, 'problems'))
   if (!heading) return null
   return <span className="problem-context">
     <span className="problem-contribution">{heading}</span>
-    <span className="problem-scope">{literature?.contribution?.explanation}</span>
+    <span className="problem-scope">{literature?.contribution?.explanation}{citation && <> {citation}</>}</span>
   </span>
 }
 

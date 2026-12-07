@@ -31,6 +31,7 @@
       "id": 5596777803,
       "number": 4,
       "state": "closed",
+      "created_at": "2026-11-27T04:05:06Z",
       "base": {"repo": {"id": 1479996813}, "ref": "main", "sha": "7b8fcf2e96fb1a49c2824ec0202ed046806c2994"},
       "head": {"repo": {"id": 1480000234}, "ref": "fork-proof", "sha": "bf0d8f8e5c27235e68877a78d4a7d2500accb6fd"},
       "user": {"id": 234, "login": "renamed-author"}

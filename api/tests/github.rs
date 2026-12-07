@@ -515,11 +515,13 @@ async fn contributions_follow_binding_changes_and_deduplicate_verified_prs_befor
     missing_verdict.remove("verdict");
     let mut disproof = proof("101", "44", first_id, "44", 1, &"f".repeat(40));
     disproof.insert("verdict", "disproved");
+    let mut selected = proof("100", "42", first_id, "10", 2, &positive);
+    selected.insert("pullRequestCreatedAt", "2026-11-28T04:05:06Z");
     records
         .insert_many([
             proof("100", "42", first_id, "9", 3, &"c".repeat(40)),
             proof("100", "42", first_id, "10", 1, &"d".repeat(40)),
-            proof("100", "42", first_id, "10", 2, &positive),
+            selected,
             proof("100", "42", first_id, "10", 2, &"e".repeat(40)),
             proof("100", "52", alternate_id, "12", 1, &"f".repeat(40)),
             proof("101", "42", first_id, "13", 1, &"b".repeat(40)),
@@ -579,7 +581,7 @@ async fn contributions_follow_binding_changes_and_deduplicate_verified_prs_befor
         rows[18],
         json!({
             "problemId":first_problem_id, "problemTitle":"English title", "repositoryId":"100",
-            "pullRequestNumber":"42", "proofSha": positive,
+            "pullRequestNumber":"42", "proofSha": positive, "pullRequestCreatedAt":"2026-11-28T04:05:06Z",
             "pullRequestUrl":"https://github.com/lean4human/first/pull/42",
             "commitUrl":format!("https://github.com/lean4human/first/commit/{positive}"),
             "runUrl":"https://github.com/lean4human/first/actions/runs/10/attempts/2",
@@ -589,6 +591,7 @@ async fn contributions_follow_binding_changes_and_deduplicate_verified_prs_befor
     assert_eq!(rows[19]["problemId"], problem_id);
     assert!(rows[19].get("problemNumber").is_none());
     assert_eq!(rows[19]["pullRequestNumber"], "42");
+    assert!(rows[19].get("pullRequestCreatedAt").is_none());
     let localized = expect(
         &app,
         M::GET,

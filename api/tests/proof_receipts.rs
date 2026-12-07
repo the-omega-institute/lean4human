@@ -1779,6 +1779,10 @@ async fn receipt_delivery(verdict: &str) {
         .unwrap()
         .ends_with(&format!("/actions/runs/{RUN}/attempts/1")));
     assert_eq!(public["proofs"][0]["pullRequestNumber"], "4");
+    assert_eq!(
+        public["proofs"][0]["pullRequestCreatedAt"],
+        "2026-11-27T04:05:06Z"
+    );
     assert_eq!(public["proofs"][0]["author"]["githubId"], "234");
     assert_eq!(public["proofs"][0]["author"]["login"], "fixture-author");
     assert_eq!(public["proofs"].as_array().unwrap().len(), 1);
@@ -2471,6 +2475,10 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
                     contributor.to_string()
                 );
                 assert_eq!(history["proofs"][0]["pullRequestNumber"], "4");
+                assert_eq!(
+                    history["proofs"][0]["pullRequestCreatedAt"],
+                    "2026-11-27T04:05:06Z"
+                );
             }
             "policy_upgrade_extra_change" | "policy_upgrade_with_unknown_field" => {
                 assert_eq!(initial.get_str("receiptReason").unwrap(), INVALID_UPGRADE);

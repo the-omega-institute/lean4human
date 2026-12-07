@@ -3,6 +3,22 @@ import registry from '../../locales.json' with { type: 'json' }
 
 export type Locale = string
 export const { defaultLocale, locales } = registry
+const eventTimeFormats = new Map<string, Intl.DateTimeFormat>()
+
+export function formatEventTime(locale: Locale, value?: string | null) {
+  if (typeof value !== 'string' || !/(?:Z|[+-]\d{2}:\d{2})$/.test(value)) return
+  const instant = Date.parse(value)
+  if (!Number.isFinite(instant)) return
+  let formatter = eventTimeFormats.get(locale)
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat(locale, {
+      year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short',
+    })
+    eventTimeFormats.set(locale, formatter)
+  }
+  return formatter.format(instant)
+}
+
 export const portalPages = ['home', 'problems', 'leaderboard', 'account', 'admin', 'permission-guide'] as const
 export type Page = typeof portalPages[number]
 

@@ -458,11 +458,20 @@ impl LiteratureRow {
     }
 }
 
+fn publication_time() -> Document {
+    doc! {"$cond": [
+        {"$eq": [{"$type": "$publishedAt"}, "date"]},
+        {"$dateToString": {"date": "$publishedAt"}},
+        null
+    ]}
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SummaryRow {
     problem_id: String,
     title: String,
+    published_at: Option<String>,
     #[serde(flatten)]
     subjects: Subjects,
     tags: Vec<Tag>,
@@ -477,6 +486,10 @@ struct ProblemSummary {
     /// Permanent, exact-case proposition identifier.
     problem_id: String,
     title: String,
+    /// Time the publication record was frozen, in UTC.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(format = DateTime)]
+    published_at: Option<String>,
     #[serde(flatten)]
     subjects: Subjects,
     tags: Vec<Tag>,
@@ -492,6 +505,7 @@ impl ProblemSummary {
         Ok(Self {
             problem_id,
             title: row.title,
+            published_at: row.published_at,
             subjects: row.subjects,
             tags: row.tags,
             status: row.status,
@@ -593,6 +607,7 @@ async fn list(State(app): State<App>, RawQuery(raw): RawQuery) -> Result<Json<Pr
     pipeline.push(
         doc! {"$project": {
             "_id": 0, "problemId": 1, "title": translated(browse.locale, "title", "$title"),
+            "publishedAt": publication_time(),
             "subjectKeys": {"$ifNull": ["$subjects", []]}, "subjects": translated_subjects(browse.locale), "tags": {"$ifNull": ["$tags", []]}, "status": 1,
             "references": 1, "verifiedContribution": {"$arrayElemAt": ["$contributionReceipt", 0]}
         }},
@@ -852,6 +867,7 @@ struct Target {
 struct DetailRow {
     problem_id: String,
     title: String,
+    published_at: Option<String>,
     statement: String,
     source: String,
     assumptions: String,
@@ -873,6 +889,13 @@ struct AcceptedSolutionReceipt {
     github_id: String,
     login: String,
     pull_request_number: String,
+    #[serde(
+        default,
+        deserialize_with = "crate::proofs::optional_pr_time",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schema(format = DateTime)]
+    pull_request_created_at: Option<String>,
     merge_sha: String,
 }
 
@@ -909,6 +932,10 @@ struct PublicProof {
 struct ProblemDetail {
     problem_id: String,
     title: String,
+    /// Time the publication record was frozen, in UTC.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(format = DateTime)]
+    published_at: Option<String>,
     status: ProofStatus,
     /// First solution accepted on the repository default branch, when the landing has been verified.
     accepted_solution: Option<AcceptedSolution>,
@@ -1032,7 +1059,7 @@ async fn evidence_page(
     let mut history: Vec<ProofRecord> = collection
         .find(filter)
         .projection(doc! {
-            "_id": 0, "verdict": 1, "proofSha": 1, "trureturingRevision": 1, "runId": 1, "runAttempt": 1, "runUrl": 1, "pullRequestNumber": 1, "author": 1
+            "_id": 0, "verdict": 1, "proofSha": 1, "trureturingRevision": 1, "runId": 1, "runAttempt": 1, "runUrl": 1, "pullRequestNumber": 1, "pullRequestCreatedAt": 1, "author": 1
         })
         .sort(doc! {"proofSha": -1})
         .limit(PROOF_PAGE_SIZE as i64 + 1)
@@ -1091,6 +1118,7 @@ async fn detail(
             with_accepted_solution(),
             doc! {"$project": {
                 "_id": 0, "problemId": 1, "title": translated(locale, "title", "$title"),
+                "publishedAt": publication_time(),
                 "statement": translated(locale, "statement", doc! {"$ifNull": ["$frozen.statement", "$statement"]}),
                 "source": translated(locale, "source", doc! {"$ifNull": ["$frozen.source", "$source"]}),
                 "assumptions": translated(locale, "assumptions", doc! {"$ifNull": ["$frozen.assumptions", "$assumptions"]}),
@@ -1100,7 +1128,8 @@ async fn detail(
                 "acceptedSolution": {"$arrayElemAt": [{"$map": {
                     "input": "$acceptedSolutionReceipt", "as": "receipt",
                     "in": {"githubId": "$$receipt.author.githubId", "login": "$$receipt.author.login",
-                        "pullRequestNumber": "$$receipt.pullRequestNumber", "mergeSha": "$acceptedSolution.mergeSha"}
+                        "pullRequestNumber": "$$receipt.pullRequestNumber", "pullRequestCreatedAt": "$$receipt.pullRequestCreatedAt",
+                        "mergeSha": "$acceptedSolution.mergeSha"}
                 }}, 0]},
                 "verdict": decision_verdict(), "verifiedContribution": {"$arrayElemAt": ["$contributionReceipt", 0]}
             }},
@@ -1189,6 +1218,7 @@ async fn detail(
     Ok(Json(ProblemDetail {
         problem_id,
         title: row.title,
+        published_at: row.published_at,
         status: row.verdict.into(),
         accepted_solution: row
             .accepted_solution

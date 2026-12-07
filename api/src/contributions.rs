@@ -54,6 +54,8 @@ struct Row {
     problem_id: String,
     problem_title: String,
     pull_request_number: String,
+    #[serde(default, deserialize_with = "proofs::optional_pr_time")]
+    pull_request_created_at: Option<String>,
     proof_sha: String,
     run_id: String,
     run_attempt: i64,
@@ -66,6 +68,9 @@ pub(crate) struct Contribution {
     problem_id: String,
     problem_title: String,
     pull_request_number: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(format = DateTime)]
+    pull_request_created_at: Option<String>,
     proof_sha: String,
     commit_url: String,
     pull_request_url: String,
@@ -95,6 +100,7 @@ impl TryFrom<Row> for Contribution {
             problem_id,
             problem_title: row.problem_title,
             pull_request_number: row.pull_request_number,
+            pull_request_created_at: row.pull_request_created_at,
             proof_sha: row.proof_sha,
         })
     }
@@ -159,7 +165,7 @@ fn pipeline(github_id: &str, after: Option<(&str, &str)>, locale: &str) -> Vec<D
         doc! { "$unwind": "$problem" },
         doc! { "$project": {
             "_id": 0,
-            "repositoryId": 1, "pullRequestNumber": 1, "proofSha": 1, "runId": 1, "runAttempt": 1,
+            "repositoryId": 1, "pullRequestNumber": 1, "pullRequestCreatedAt": 1, "proofSha": 1, "runId": 1, "runAttempt": 1,
             "problemId": "$problem.problemId", "problemTitle": "$problem.title",
             "repositoryUrl": "$problem.repository.url",
             "numericRun": { "$toDecimal": "$runId" },

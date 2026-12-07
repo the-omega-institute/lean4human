@@ -394,7 +394,7 @@ pub(crate) fn with_accepted_solution() -> Document {
                 "regex": r"^[0-9a-f]{40}\z"
             }}
         ]},
-        doc! {"_id": 0, "author": 1, "verdict": 1, "pullRequestNumber": 1, "runId": 1,
+        doc! {"_id": 0, "author": 1, "verdict": 1, "pullRequestNumber": 1, "pullRequestCreatedAt": 1, "runId": 1,
         "runAttempt": 1, "proofSha": 1},
     )
 }
@@ -816,7 +816,12 @@ pub(crate) async fn run_pending(app: &App) {
             eprintln!("First solution recovery failed: {error:?}");
         }
     };
-    tokio::join!(backfill, run_receipt_inbox(app));
+    let pr_dates = async {
+        if let Err(error) = recover_pr_creation_times(app, "https://api.github.com").await {
+            eprintln!("PR creation time recovery failed: {error:?}");
+        }
+    };
+    tokio::join!(backfill, pr_dates, run_receipt_inbox(app));
 }
 
 async fn run_receipt_inbox(app: &App) {
@@ -1646,6 +1651,8 @@ pub(crate) struct ProofRecord {
     run_attempt: Option<i64>,
     run_url: Option<String>,
     pull_request_number: Option<String>,
+    #[serde(default, deserialize_with = "optional_pr_time")]
+    pull_request_created_at: Option<String>,
     #[serde(default, deserialize_with = "optional_attribution")]
     author: Option<ProofAuthor>,
     #[serde(default, deserialize_with = "optional_attribution")]
@@ -1662,6 +1669,15 @@ where
     Ok(mongodb::bson::deserialize_from_bson(value).ok())
 }
 
+// PR creation time is optional display metadata in both provider responses and old records.
+pub(crate) fn optional_pr_time<'de, D>(input: D) -> std::result::Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value: Option<String> = optional_attribution(input)?;
+    Ok(value.filter(|raw| receipt::stamp(Some(raw)).is_some()))
+}
+
 #[derive(Deserialize, Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 struct ProofAuthor {
@@ -1672,6 +1688,8 @@ struct ProofAuthor {
 #[derive(Deserialize)]
 struct GithubPull {
     number: u64,
+    #[serde(default, deserialize_with = "optional_pr_time")]
+    created_at: Option<String>,
     base: GithubPullBase,
     user: Option<GithubUser>,
 }
@@ -1687,35 +1705,81 @@ struct GithubUser {
     login: String,
 }
 
-async fn pull_author(
+async fn checked_pull(
     http: &reqwest::Client,
     endpoint: &str,
     repository_id: &str,
     pull_request_number: &str,
-) -> Option<ProofAuthor> {
+) -> std::result::Result<Option<GithubPull>, reqwest::Error> {
     let pull: GithubPull = http
         .get(endpoint)
         .header("User-Agent", "lean4human")
         .header("Accept", "application/vnd.github+json")
         .timeout(Duration::from_secs(2))
         .send()
-        .await
-        .ok()?
-        .error_for_status()
-        .ok()?
+        .await?
+        .error_for_status()?
         .json()
-        .await
-        .ok()?;
-    if pull.base.repo.id.to_string() != repository_id
-        || pull.number.to_string() != pull_request_number
-    {
-        return None;
+        .await?;
+    Ok((pull.base.repo.id.to_string() == repository_id
+        && pull.number.to_string() == pull_request_number)
+        .then_some(pull))
+}
+
+impl GithubPull {
+    fn attribution(self) -> Option<(ProofAuthor, Option<String>)> {
+        let user = self.user?;
+        (user.id > 0 && !user.login.is_empty()).then(|| {
+            (
+                ProofAuthor {
+                    github_id: user.id.to_string(),
+                    login: user.login,
+                },
+                self.created_at,
+            )
+        })
     }
-    let user = pull.user?;
-    (user.id > 0 && !user.login.is_empty()).then(|| ProofAuthor {
-        github_id: user.id.to_string(),
-        login: user.login,
-    })
+}
+
+async fn recover_pr_creation_times(app: &App, api_origin: &str) -> Result<()> {
+    let records = app.store.proof_records().await?;
+    let missing = verified_proofs(doc! {"pullRequestCreatedAt": null});
+    let mut pairs = records.aggregate([
+        doc! {"$match": &missing},
+        doc! {"$group": {"_id": {"repositoryId": "$repositoryId", "pullRequestNumber": "$pullRequestNumber"}}},
+    ]).await?;
+    while let Some(row) = pairs.try_next().await? {
+        let pair = row.get_document("_id").map_err(|_| BAD_REGISTRY)?;
+        let repository = pair.get_str("repositoryId").map_err(|_| BAD_REGISTRY)?;
+        let number = pair
+            .get_str("pullRequestNumber")
+            .map_err(|_| BAD_REGISTRY)?;
+        if !decimal(repository) || !decimal(number) {
+            continue;
+        }
+        let endpoint = format!("{api_origin}/repositories/{repository}/pulls/{number}");
+        let pull = match checked_pull(&app.http, &endpoint, repository, number).await {
+            Ok(pull) => pull,
+            Err(error) => {
+                eprintln!("PR creation time for repository {repository}, PR {number}: {error}");
+                if matches!(
+                    error.status(),
+                    Some(StatusCode::FORBIDDEN | StatusCode::TOO_MANY_REQUESTS)
+                ) {
+                    break;
+                }
+                continue;
+            }
+        };
+        if let Some(created_at) = pull.and_then(|pull| pull.created_at) {
+            let mut filter = missing.clone();
+            filter.extend(pair.clone());
+            records
+                .update_many(filter, doc! {"$set": {"pullRequestCreatedAt": created_at}})
+                .await?;
+        }
+    }
+    Ok(())
 }
 
 async fn refresh_author(
@@ -1754,13 +1818,24 @@ async fn refresh_author(
     let Some(number) = proof.pull_request_number.as_deref() else {
         return;
     };
-    if let Some(author) = pull_author(http, endpoint, &registration.repository_id, number).await {
+    if let Some((author, created_at)) =
+        checked_pull(http, endpoint, &registration.repository_id, number)
+            .await
+            .ok()
+            .flatten()
+            .and_then(GithubPull::attribution)
+    {
         if let Ok(author_doc) = serialize_to_document(&author) {
+            let mut attribution = doc! {"author": author_doc};
+            if let Some(created_at) = created_at {
+                attribution.insert("pullRequestCreatedAt", &created_at);
+                proof.pull_request_created_at = Some(created_at);
+            }
             let _ = records
                 .update_one(
                     filter,
                     doc! {
-                        "$set": {"author": author_doc},
+                        "$set": attribution,
                         "$unset": {"authorRetryAt": ""}
                     },
                 )
@@ -1803,6 +1878,10 @@ pub(crate) struct ProofCitation {
     run_url: Option<String>,
     pull_request_number: Option<String>,
     pull_request_url: Option<String>,
+    /// GitHub creation time of the associated PR, when present in its metadata.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(format = DateTime)]
+    pull_request_created_at: Option<String>,
     author: Option<ProofAuthor>,
 }
 
@@ -1839,6 +1918,7 @@ impl ProofRecord {
                     .as_deref()
                     .filter(|number| decimal(number))
                     .map(|number| format!("{repository_url}/pull/{number}")),
+                pull_request_created_at: self.pull_request_created_at,
                 run_id: self.run_id,
                 run_attempt: self.run_attempt,
                 pull_request_number: self.pull_request_number,

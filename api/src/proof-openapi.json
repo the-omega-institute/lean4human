@@ -115,6 +115,7 @@
                         "runAttempt": { "type": ["integer", "null"], "format": "int64", "minimum": 1 },
                         "runUrl": { "type": ["string", "null"], "format": "uri" },
                         "pullRequestNumber": { "type": ["string", "null"], "pattern": "^[1-9][0-9]*$" },
+                        "pullRequestCreatedAt": { "type": "string", "format": "date-time", "description": "Creation time from the bound GitHub pull request, when recorded." },
                         "pullRequestUrl": { "type": ["string", "null"], "format": "uri" },
                         "author": {
                           "type": ["object", "null"],
