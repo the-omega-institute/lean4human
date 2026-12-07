@@ -2226,7 +2226,10 @@ async fn catalog_filters_native_and_legacy_tags_across_categories() {
     )
     .await;
     let tags = options["tags"].as_array().unwrap();
-    assert_eq!(tags.len(), 17);
+    assert_eq!(tags.len(), 18);
+    assert!(tags.contains(&json!({
+        "category":"form", "key":"proved-in-source", "en":"Proved in the original source", "zh":"原文已证"
+    })));
     for (category, expected) in [("status", 3), ("background", 5), ("contribution", 4)] {
         assert_eq!(
             tags.iter()
@@ -2244,6 +2247,34 @@ async fn catalog_filters_native_and_legacy_tags_across_categories() {
     ));
     assert!(tags
         .contains(&json!({"category":"subject","key":"arithmetic","en":"Arithmetic","zh":"算术"})));
+    problems.update_one(doc! {"problemId":other}, doc! {"$push":{
+        "tags":{"category":"form","key":"proved-in-source","en":"Proved in the original source","zh":"原文已证"},
+        "tagKeyAliases":{"category":"form","key":"proved-in-source","alias":"source-proof"}
+    }}).await.unwrap();
+    let options = expect(
+        &app,
+        M::GET,
+        "/api/v1/problems/tags?tag.form=source-proof",
+        &headers,
+        Value::Null,
+        200,
+    )
+    .await;
+    let original_form = &options["tags"][0];
+    assert_eq!(original_form["key"], "proved-in-source");
+    assert_eq!(original_form["aliases"], json!(["source-proof"]));
+    assert_eq!(options["tags"].as_array().unwrap().len(), 18);
+    let page = expect(
+        &app,
+        M::GET,
+        "/api/v1/problems?tag.status=all&tag.form=proved-in-source",
+        &headers,
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(page["problems"].as_array().unwrap().len(), 1);
+    assert_eq!(page["problems"][0]["problemId"], other);
     app.store.db.drop().await.unwrap();
 }
 

@@ -725,7 +725,8 @@ async fn public_leaderboard_serves_the_last_background_snapshot() {
     let current = expect(&app, M::GET, LEADERBOARD, &guest, Value::Null, 200).await;
     assert_eq!(
         current["entries"],
-        json!([{"githubId":"19", "login":"old-login", "acceptedSolutions":1}])
+        json!([{"githubId":"19", "login":"old-login", "acceptedSolutions":1,
+            "formalizations":0, "openResolutions":0}])
     );
     app.store.db.drop().await.unwrap();
 }
@@ -746,6 +747,23 @@ async fn public_leaderboard_counts_only_the_first_landed_solution_of_each_curren
             &repo,
             &repo,
         );
+        let form = |key: &str| doc! {"category":"form", "key":key};
+        let tags = match sequence {
+            1 => vec![form("proved-in-source"), form("proved-in-source")],
+            2 => vec![form("conjecture")],
+            3 => vec![form("open-question")],
+            4 => vec![form("proved-in-source"), form("conjecture")],
+            5 => vec![
+                form("other"),
+                doc! {"category":"subject","key":"proved-in-source"},
+            ],
+            6 => vec![form("conjecture"), form("open-question")],
+            _ => Vec::new(),
+        };
+        target.insert("tags", tags);
+        if sequence == 2 {
+            target.insert("references", vec![doc! {"role":"prior-solution"}]);
+        }
         let author = if sequence <= 2 || sequence >= 103 {
             leader.to_string()
         } else {
@@ -818,10 +836,14 @@ async fn public_leaderboard_counts_only_the_first_landed_solution_of_each_curren
         200,
     )
     .await;
-    let mut expected = vec![json!({"githubId":leader, "login":"renamed", "acceptedSolutions":2})];
+    let mut expected = vec![json!({
+        "githubId":leader, "login":"renamed", "acceptedSolutions":2,
+        "formalizations":1, "openResolutions":1
+    })];
     expected.extend((2..=100).map(|id| {
         json!({
-            "githubId":id.to_string(), "login":format!("user-{id}"), "acceptedSolutions":1
+            "githubId":id.to_string(), "login":format!("user-{id}"), "acceptedSolutions":1,
+            "formalizations":0, "openResolutions":i64::from(id == 2 || id == 5)
         })
     }));
     assert_eq!(result["entries"], Value::Array(expected));

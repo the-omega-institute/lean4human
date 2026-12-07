@@ -730,7 +730,7 @@ struct TagOptions {
     tags: Vec<TagOption>,
 }
 
-/// Return up to 100 bilingual tag options from public problems, prioritizing selected keys.
+/// Return up to 100 bilingual tag options, including the original-source proof form before its first use.
 #[utoipa::path(get, path = "/api/v1/problems/tags", operation_id = "listProofTags",
     params(
         ("locale" = Option<String>, Query, description = "Registered display language used to order suggestions. Defaults to English."),
@@ -770,6 +770,12 @@ async fn tags(State(app): State<App>, RawQuery(raw): RawQuery) -> Result<Json<Ta
         doc! {"$project": {"tags": 1, "tagKeyAliases": 1}},
         doc! {"$unwind": "$tags"},
         doc! {"$match":{"tags.category":{"$in":editorial_category_names()}}},
+        // Include the standard editorial choice even when the catalog has no problems.
+        doc! {"$unionWith": {"pipeline": [{"$documents": [{
+            "tags": {"category": "form", "key": crate::tags::PROVED_IN_SOURCE,
+                     "en": "Proved in the original source", "zh": "原文已证"},
+            "suggested": true
+        }]}]}},
     ];
     // Only the aliases in the incoming bookmark are needed to label and
     // canonicalize its filters. Keep the directory response bounded.
@@ -788,12 +794,13 @@ async fn tags(State(app): State<App>, RawQuery(raw): RawQuery) -> Result<Json<Ta
         doc! {"$group": {
             "_id": {"category": "$tags.category", "key": "$tags.key"},
             "en": {"$max": "$tags.en"}, "zh": {"$max": "$tags.zh"},
-            "aliasSets": {"$addToSet": aliases}
+            "aliasSets": {"$addToSet": aliases},
+            "suggested": {"$max": "$suggested"}
         }},
         doc! {"$set": {"aliases": {"$reduce": {"input": "$aliasSets", "initialValue": [],
             "in": {"$setUnion": ["$$value", "$$this"]}}}}},
         doc! {"$set": {"selected": filters.option_priority()}},
-        doc! {"$sort": {"selected": -1, "_id.category": 1, language: 1, "_id.key": 1}},
+        doc! {"$sort": {"selected": -1, "suggested": -1, "_id.category": 1, language: 1, "_id.key": 1}},
         doc! {"$limit": policy::editorial_options_limit(system.len()) as i64},
         doc! {"$project": {"_id": 0, "category": "$_id.category", "key": "$_id.key", "en": 1, "zh": 1, "aliases": 1}},
     ]);

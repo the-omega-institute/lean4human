@@ -25,6 +25,7 @@ export function LeaderboardPage({ locale }: { locale: Locale }) {
     <header className="leaderboard-heading">
       <h1 id="leaderboard-heading" tabIndex={-1}>{copy.title}</h1>
       <p>{copy.scoring}</p>
+      <p>{copy.classification}</p>
     </header>
     <div className="leaderboard-time">
       <span>{copy.schedule}</span>
@@ -35,16 +36,27 @@ export function LeaderboardPage({ locale }: { locale: Locale }) {
       <p role="status">{snapshot ? copy.stale : copy.unavailable}</p>
       <button className="secondary-button" onClick={() => void board.current?.refresh()}>{copy.retry}</button>
     </div>}
-    {snapshot && snapshot.entries.length > 0 && <table aria-labelledby="leaderboard-heading">
-      <thead><tr>
-        <th scope="col">{copy.rank}</th><th scope="col">{copy.contributor}</th><th scope="col">{copy.count}</th>
-      </tr></thead>
-      <tbody>{snapshot.entries.map((entry, index) => <tr key={entry.githubId}>
-        <td>{number.format(index + 1)}</td>
-        <th scope="row">{entry.login}</th>
-        <td>{number.format(entry.acceptedSolutions)}</td>
-      </tr>)}</tbody>
-    </table>}
+    {snapshot && snapshot.entries.length > 0 && <div className="leaderboard-scroll"
+      role="region" aria-labelledby="leaderboard-heading" tabIndex={0}>
+      <table aria-labelledby="leaderboard-heading">
+        <thead><tr>
+          <th scope="col">{copy.rank}</th>
+          <th scope="col">{copy.contributor}</th>
+          <th scope="col">{copy.count}</th>
+          <th scope="col">{copy.formalizations}</th>
+          <th scope="col">{copy.openResolutions}</th>
+        </tr></thead>
+        <tbody>{snapshot.entries.map((entry, index) => <tr key={entry.githubId}>
+          <td>{number.format(index + 1)}</td>
+          <th scope="row">{entry.login}</th>
+          <td className="leaderboard-total">{number.format(entry.acceptedSolutions)}</td>
+          {'formalizations' in entry ? <>
+            <td>{number.format(entry.formalizations)}</td>
+            <td>{number.format(entry.openResolutions)}</td>
+          </> : <td colSpan={2}>{copy.breakdownUnavailable}</td>}
+        </tr>)}</tbody>
+      </table>
+    </div>}
     {snapshot?.entries.length === 0 && <p className="leaderboard-status" role="status">{copy.empty}</p>}
     {!snapshot && status === 'loading' && <p className="leaderboard-status" role="status">{copy.loading}</p>}
   </main>
