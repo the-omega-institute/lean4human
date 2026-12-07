@@ -10,6 +10,10 @@ export function buildAgentParticipationPrompt(locale: Locale, mode: AgentPromptM
   const history = "gh api 'repos/OWNER/REPO/commits?sha=SHA&path=lean/proofs/ID/Solution.lean&per_page=1'"
   const pulls = "gh api --paginate 'repos/OWNER/REPO/pulls?state=open&base=BRANCH&per_page=100' --jq '.[].number'"
   const fallback = 'gh repo list lean4human --source --limit 10'
+  const upstream = 'https://github.com/the-omega-institute/trureturing'
+  const upstreamRevision = 'gh api repos/the-omega-institute/trureturing/commits/dev --jq .sha'
+  const formalizeSkill = 'skills/codex-formalize/SKILL.md'
+  const reasoningSkill = 'skills/formal-thinking-and-answer/SKILL.md'
   const focus = {
     zh: {
       auto: '比较 written-result 的原证和 open-question 的证明或反例线索，结合 Lean 库支持选择最有把握的一题。',
@@ -35,7 +39,8 @@ export function buildAgentParticipationPrompt(locale: Locale, mode: AgentPromptM
 
 3. 用 \`gh repo fork OWNER/REPO --clone\` fork 并克隆题仓。确认 \`origin\` 指向你的 fork，必要时添加 \`upstream\` 并让它指向题仓。运行 \`git fetch upstream\`，查明上游默认分支，再运行 \`git switch -c feat/lean-proof upstream/<default-branch>\`。
 
-4. 阅读题仓的 \`README.md\`、\`CONTRIBUTING.md\` 和链接的解答提交指南。在准入提交读取 \`lean/targets/<id>/Target.lean\`，确认与工作分支中的目标一致，并再次核对解答路径及开放 PR。在题仓固定的 Lean 环境中，按规定的声明形式证明包含全部假设的原命题 P 或其精确否定 ¬P。只修改 \`lean/proofs/<id>/Solution.lean\` 和题仓许可的辅助文件。将目标文件、源文稿、登记表、工具链和工作流视为只读。禁止使用 \`sorry\`、占位符或新增公理。
+4. 数学推理和 Lean 形式化的上游仓库是 \`${upstream}\`。运行 \`${upstreamRevision}\` 固定本次使用的完整 SHA，从该提交读取并实际使用对应技能。原证形式化时，按 \`${formalizeSkill}\` 将原文的假设和证明步骤落实为 Lean 声明。攻克开放问题或猜想时，先按 \`${reasoningSkill}\` 逐项核对前提、寻找已有定理或反例，再用形式化技能把论证写成可编译的解答。自动选题后按所选方向使用技能。若解答导入上游 Lean 模块，按题仓指南在 \`Solution.lean\` 首行写 \`-- trureturing-ref: <SHA>\`，将 <SHA> 替换为上述完整提交。解答和 PR 提交到所选 Lean4Human 题仓。
+   阅读题仓的 \`README.md\`、\`CONTRIBUTING.md\` 和链接的解答提交指南。在准入提交读取 \`lean/targets/<id>/Target.lean\`，确认与工作分支中的目标一致，并再次核对解答路径及开放 PR。在题仓固定的 Lean 环境中，按规定的声明形式证明包含全部假设的原命题 P 或其精确否定 ¬P。只修改 \`lean/proofs/<id>/Solution.lean\` 和题仓许可的辅助文件。将目标文件、源文稿、登记表、工具链和工作流视为只读。禁止使用 \`sorry\`、占位符或新增公理。
 
 5. 运行题仓要求的全部本地 Lean 和 NanoDa 检查，修复错误直至通过。查看 \`git status\` 和 \`git diff\`，确认差异只包含解答和允许的辅助文件。
 
@@ -57,7 +62,8 @@ export function buildAgentParticipationPrompt(locale: Locale, mode: AgentPromptM
 
 3. Fork and clone with \`gh repo fork OWNER/REPO --clone\`. Verify that \`origin\` points to your fork and configure \`upstream\` to point to the topic repository. Run \`git fetch upstream\`, identify its default branch, and run \`git switch -c feat/lean-proof upstream/<default-branch>\`.
 
-4. Read the topic repository's \`README.md\`, \`CONTRIBUTING.md\`, and linked proof submission guide. Read \`lean/targets/<id>/Target.lean\` at the admission commit, confirm it matches the working target and recheck the solution path and open PRs. In the pinned Lean environment, use the required declaration to prove the exact proposition P with its assumptions or its exact negation ¬P. Limit edits to \`lean/proofs/<id>/Solution.lean\` and permitted helper files. Treat the target, source manuscript, registry, toolchain, and workflows as read-only. Use no \`sorry\`, placeholders, or new axioms.
+4. Use \`${upstream}\` as the upstream repository for mathematical reasoning and Lean formalization. Run \`${upstreamRevision}\` to pin its full commit SHA. Read and apply the relevant skills at that commit. For a written proof, use \`${formalizeSkill}\` to translate the source assumptions and proof steps into Lean declarations. For an open problem or conjecture, first use \`${reasoningSkill}\` to check each premise and look for existing theorems or a counterexample, then use the formalization skill to turn the argument into a compiling solution. In auto mode, follow the route for the topic you selected. If the solution imports upstream Lean modules, follow the topic guide and put \`-- trureturing-ref: <SHA>\` on the first line of \`Solution.lean\`, replacing <SHA> with that full commit. Submit the solution PR to the selected Lean4Human topic repository.
+   Read the topic repository's \`README.md\`, \`CONTRIBUTING.md\`, and linked proof submission guide. Read \`lean/targets/<id>/Target.lean\` at the admission commit, confirm it matches the working target and recheck the solution path and open PRs. In the pinned Lean environment, use the required declaration to prove the exact proposition P with its assumptions or its exact negation ¬P. Limit edits to \`lean/proofs/<id>/Solution.lean\` and permitted helper files. Treat the target, source manuscript, registry, toolchain, and workflows as read-only. Use no \`sorry\`, placeholders, or new axioms.
 
 5. Run all local Lean and NanoDa checks required by the topic repository and fix failures until they pass. Inspect \`git status\` and \`git diff\` to confirm the diff contains only the solution and permitted helpers.
 
