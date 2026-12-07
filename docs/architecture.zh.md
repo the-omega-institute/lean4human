@@ -29,6 +29,10 @@ Browser
 
 浏览器访问 `/` 加载网页，访问同一 HTTPS 源下的 `/api` 则由 Rust 服务处理。API 通过 NyxID 处理登录和组织角色，在 MongoDB 中保存 OAuth 授权和讨论。每通电话使用自己的麦克风轨道和 WebRTC 连接，挂断时在浏览器中释放两者。[部署路由](../infra/chrono-cd/README.zh.md#服务) · [身份与助手指南](identity.zh.md)
 
+### 题仓发布和证明恢复
+
+每个 Lean4Human API 副本绑定配置的 `PORT`，提供 summer-web 装配的路由。同一 Tokio 进程还处理待发布题仓和待处理证明。这三项工作共用启动时创建的应用，包括 MongoDB 连接、身份校验器、策略缓存和题仓初始化器。新增业务动作时在动作表登记，并在负责该资源的处理函数中鉴权。网页、Agent Key 和服务账号请求分别执行对应的 NyxID 和 Casbin 检查。[进程入口](../api/src/main.rs) · [业务动作与授权](../api/src/permissions.rs)
+
 ### ReplayGuard
 
 每个 API 进程用一个 Kameo `ReplayGuard` 为所有用户判重。签发方、受众及服务 ID 相同的副本共享同一条事件流。actor 等事件存储按预期版本确认持久化后，才更新内存并接受断言。各副本合计最多记录 10,000 个未过期的断言编号，一个用户用三份新断言发起请求会占三条。进程重启时先读最近的快照，再重放后续事件。[断言恢复、快照与日志清理](../api/README.zh.md#断言状态恢复) · [身份指南](identity.zh.md)

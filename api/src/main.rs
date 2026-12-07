@@ -29,6 +29,8 @@ use axum::{
     Json, Router,
 };
 use serde_json::{json, Value};
+use summer::plugin::MutableComponentRegistry;
+use summer_web::{WebConfigurator, WebPlugin};
 use std::{collections::HashMap, env, error::Error, sync::Arc, time::Duration};
 
 #[derive(serde::Deserialize)]
@@ -230,6 +232,16 @@ fn router(app: App) -> Router {
         ))
         .with_state(app)
 }
+async fn runtime_router(app: App) -> std::result::Result<Router, Box<dyn Error>> {
+    let runtime = summer::App::new()
+        .add_router(router(app.clone()))
+        .add_component(app)
+        .add_plugin(WebPlugin)
+        .build()
+        .await?;
+    Ok(summer_web::finalize_router(&runtime, ""))
+}
+
 #[tokio::main]
 async fn main() -> std::result::Result<(), Box<dyn Error>> {
     let env = env::vars().collect::<Settings>();
@@ -239,11 +251,12 @@ async fn main() -> std::result::Result<(), Box<dyn Error>> {
             .unwrap_or("../app.config.json"),
     )?;
     let app = Application::new(serde_json::from_str(&config)?, &env).await?;
+    let api = runtime_router(app.clone()).await?;
     let port = env.get("PORT").map_or(Ok(3001), |p| p.parse::<u16>())?;
     let listener = tokio::net::TcpListener::bind(("0.0.0.0", port)).await?;
     println!("Chrono API listening on {}", listener.local_addr()?);
     tokio::select! {
-        result = axum::serve(listener, router(app.clone())) => result?,
+        result = axum::serve(listener, api) => result?,
         _ = app.problem_provisioner.run_pending_publishers() => unreachable!(),
         _ = proofs::run_pending(&app) => unreachable!(),
     }

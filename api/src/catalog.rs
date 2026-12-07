@@ -1,5 +1,6 @@
 use super::*;
 use serde::{Deserialize, Serialize};
+use summer_web::extractor::Component;
 use utoipa::{OpenApi, ToSchema};
 
 #[derive(Clone, Deserialize, Serialize, ToSchema)]
@@ -122,7 +123,7 @@ async fn health() -> Json<Health> {
 }
 /// Read the app name and default appearance
 #[utoipa::path(get,path="/api/app",operation_id="getAppConfig",responses((status=200,description="Published application defaults",body=AppConfig)))]
-async fn app_config(State(a): State<App>) -> Json<AppConfig> {
+async fn app_config(Component(a): Component<App>) -> Json<AppConfig> {
     Json(a.config.clone())
 }
 /// Read the caller's verified NyxID identity

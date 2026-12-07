@@ -70,7 +70,13 @@ async fn call(
         .body(Body::from(body.to_string()))
         .unwrap();
     req.headers_mut().extend(headers);
-    let (parts, body) = router(app.clone()).oneshot(req).await.unwrap().into_parts();
+    let (parts, body) = runtime_router(app.clone())
+        .await
+        .unwrap()
+        .oneshot(req)
+        .await
+        .unwrap()
+        .into_parts();
     let bytes = to_bytes(body, 8 << 20).await.unwrap();
     (
         parts.status,

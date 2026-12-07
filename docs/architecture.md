@@ -29,6 +29,10 @@ Browser
 
 Browser requests to `/` load the web interface. Requests to `/api` reach the Rust service on the same HTTPS origin. The API uses NyxID for sign-in and organization roles and MongoDB for OAuth grants and discussions. Each voice call has its own microphone track and WebRTC connection. Hanging up releases both in the browser. [Deployment routing](../infra/chrono-cd/README.md#services) · [Identity and Assistant guide](identity.md)
 
+### Publishing and proof recovery
+
+Each Lean4Human API replica binds the configured `PORT` and serves the router assembled by summer-web. The same Tokio process also runs the pending publication and proof handlers. All three use the application created at startup, including its MongoDB connection, identity verifier, policy cache and provisioner. New business actions belong in the action registry and in the handler that owns the resource. Browser, Agent Key and service-account requests retain their separate NyxID and Casbin checks. [Process entry point](../api/src/main.rs) · [Registered actions and authorization](../api/src/permissions.rs)
+
 ### ReplayGuard
 
 Each API process shares one Kameo `ReplayGuard` across its users. Replicas with the same issuer, audience and service ID use the same event stream. The actor accepts an assertion only after the selected event store durably appends it at the expected revision. The stream tracks up to 10,000 unexpired assertion IDs across replicas. Three calls using fresh assertions occupy three entries. On restart, the actor loads the latest snapshot and replays subsequent events. [Assertion recovery, snapshot and log retention](../api/README.md#assertion-recovery) · [Identity guide](identity.md)
