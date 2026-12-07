@@ -100,7 +100,7 @@ export function StoryPage({ locale }: { locale: Locale }) {
 
   return <main className="shell story-page">
     <header className="story-hero">
-      <MathObservatory3D leadSpecimen="klein" className="hero-backdrop-3d" />
+      <MathObservatory3D className="hero-backdrop-3d" />
       <div className="story-hero-text">
         <p className="engraved-label story-eyebrow">{copy.eyebrow}</p>
         <h1 id="story-heading" tabIndex={-1}>{copy.manifestoTitle}</h1>

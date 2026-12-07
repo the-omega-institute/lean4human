@@ -1,6 +1,52 @@
 export const mathSpecimenIds = Object.freeze(['hopf', 'arc-cell', 'klein', 'golden-breath'] as const)
 export type MathSpecimenId = (typeof mathSpecimenIds)[number]
 
+export function shuffleSpecimenCycle(previousLast?: MathSpecimenId, random: () => number = Math.random): MathSpecimenId[] {
+  const order = [...mathSpecimenIds]
+  for (let index = order.length - 1; index > 0; index -= 1) {
+    const swap = Math.min(index, Math.floor(random() * (index + 1)))
+    const specimen = order[index]
+    order[index] = order[swap]
+    order[swap] = specimen
+  }
+  if (order[0] === previousLast) {
+    const swap = Math.min(order.length - 1, 1 + Math.floor(random() * (order.length - 1)))
+    order[0] = order[swap]
+    order[swap] = previousLast
+  }
+  return order
+}
+
+export function sampleSpecimenCycle(elapsedSeconds: number, holdSeconds = 14, transitionSeconds = 1.6): {
+  stepIndex: number; opacity: number; scale: number; floorPulse: number
+} {
+  const slot = holdSeconds + transitionSeconds
+  if (!Number.isFinite(elapsedSeconds) || elapsedSeconds <= 0 || slot <= 0) {
+    return { stepIndex: 0, opacity: 1, scale: 1, floorPulse: 0 }
+  }
+
+  const stepIndex = Math.floor(elapsedSeconds / slot)
+  // Use the slot's absolute boundaries to avoid rounding a slot start back into the previous transition.
+  const transitionStart = stepIndex * slot + holdSeconds
+  if (elapsedSeconds < transitionStart || transitionSeconds <= 0) {
+    return { stepIndex, opacity: 1, scale: 1, floorPulse: 0 }
+  }
+
+  const fadeDuration = 0.46 * transitionSeconds
+  const fadeInStart = transitionStart + 0.54 * transitionSeconds
+  if (elapsedSeconds < transitionStart + fadeDuration) {
+    const u = Math.min(1, (elapsedSeconds - transitionStart) / fadeDuration)
+    const eased = u * u * (3 - 2 * u)
+    return { stepIndex, opacity: 1 - eased, scale: 1 - 0.08 * eased, floorPulse: Math.sin(u * Math.PI * 0.5) }
+  }
+  if (elapsedSeconds < fadeInStart) {
+    return { stepIndex: stepIndex + 1, opacity: 0, scale: 0.92, floorPulse: 1 }
+  }
+  const u = Math.min(1, (elapsedSeconds - fadeInStart) / fadeDuration)
+  const eased = u * u * (3 - 2 * u)
+  return { stepIndex: stepIndex + 1, opacity: eased, scale: 0.92 + 0.08 * eased, floorPulse: Math.cos(u * Math.PI * 0.5) }
+}
+
 /**
  * Material slots for Archival Obsidian & Engraved Gold rendering.
  * 0 = Deep Obsidian Glass

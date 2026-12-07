@@ -50,11 +50,12 @@ button, a { touch-action: manipulation; }
    100vw overhangs the page by the scrollbar width; .site clips that overhang,
    so the page never scrolls sideways. On wide heroes the camera composes the
    orrery right of the text and the mask keeps the left dark; on stacked heroes
-   the camera lowers it behind the actions and the mask dims the text above. */
+   the band drops into the flow below the text and the camera centres the
+   orrery in it, so no text or action covers any part of it. */
 :is(.home-hero, .story-hero) { position: relative; isolation: isolate; }
 .hero-backdrop-3d {
   --backdrop-fade-x: linear-gradient(90deg, transparent, #000 8%, #000 90%, transparent);
-  --backdrop-fade-y: linear-gradient(180deg, transparent, #000 15%, #000 72%, transparent);
+  --backdrop-fade-y: linear-gradient(180deg, transparent, #000 8%, #000 84%, transparent);
   position: absolute;
   z-index: 0;
   inset-block: 0;
@@ -80,10 +81,22 @@ button, a { touch-action: manipulation; }
   pointer-events: none;
 }
 @media (min-width: 641px) {
-  .hero-backdrop-3d { --backdrop-fade-x: linear-gradient(90deg, transparent 0 18%, rgb(0 0 0 / .5) 40%, #000 58%, #000 90%, transparent); }
+  .hero-backdrop-3d { --backdrop-fade-x: linear-gradient(90deg, transparent 0 18%, rgb(0 0 0 / .5) 40%, #000 58%, #000 95%, transparent); }
 }
+/* Stacked: 640px matches stackedBreakpoint in observatoryGl.ts. */
 @media (max-width: 640px) {
-  .hero-backdrop-3d { --backdrop-fade-y: linear-gradient(180deg, transparent, rgb(0 0 0 / .4) 26%, #000 58%, #000 88%, transparent); }
+  :is(.home-hero, .story-hero) { display: flex; flex-direction: column; }
+  .hero-backdrop-3d {
+    --backdrop-fade-x: linear-gradient(90deg, transparent, #000 7%, #000 93%, transparent);
+    --backdrop-fade-y: linear-gradient(180deg, transparent, #000 7%, #000 88%, transparent);
+    position: relative;
+    inset: auto;
+    order: 2;
+    width: 100vw;
+    height: clamp(248px, 68vw, 300px);
+    margin: 4px calc(50% - 50vw) 0;
+  }
+  :is(.home-introduction, .story-hero-text)::before { content: none; }
 }
 .site nyx-assistant {
   color-scheme: inherit;

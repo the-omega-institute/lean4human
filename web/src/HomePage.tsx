@@ -248,7 +248,7 @@ export function HomePage({ locale, account }: { locale: Locale; account: Browser
 
   return <main className="shell home-page">
     <header className="home-hero">
-      <MathObservatory3D leadSpecimen="hopf" className="hero-backdrop-3d" />
+      <MathObservatory3D className="hero-backdrop-3d" />
       <div className="home-introduction">
         <p className="home-eyebrow engraved-label">{copy.eyebrow}</p>
         <h1>{copy.headline}</h1>

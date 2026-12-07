@@ -270,8 +270,9 @@
   .home-step + .home-step::before { inset-inline-start: 24px; top: -5px; }
 }
 @media (max-width: 640px) {
-  /* Stacked: the text spans the page and the orrery rises below the actions. */
-  .home-hero { align-items: flex-start; min-height: 0; padding-bottom: clamp(128px, 40vw, 190px); }
+  /* Stacked: the text spans the page; the orrery band below the actions
+     (styles.css) fades out on its own, so the ledger follows it directly. */
+  .home-hero { align-items: flex-start; min-height: 0; padding-bottom: 0; }
   .home-introduction { width: 100%; }
   .home-ledger-time { flex-direction: column; align-items: flex-start; }
   .home-ledger-time > span + span::before { content: none; }
