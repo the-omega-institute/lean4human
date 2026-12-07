@@ -205,8 +205,9 @@
   .story-chain li:not(:last-child)::before { display: none; }
 }
 @media (max-width: 640px) {
-  /* Stacked: the text spans the page and the orrery rises below it. */
-  .story-hero { align-items: flex-start; min-height: 0; padding-bottom: clamp(128px, 40vw, 190px); }
+  /* Stacked: the text spans the page; the orrery band below it (styles.css)
+     fades out on its own, so the next section follows it directly. */
+  .story-hero { align-items: flex-start; min-height: 0; padding-bottom: 0; }
   .story-hero-text { width: 100%; }
 }
 @media (max-width: 760px) {

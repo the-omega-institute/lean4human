@@ -71,9 +71,21 @@ const cameraPitch = 0.28
 const fieldOfView = 34 * Math.PI / 180
 // mathModels: a positive frustum shift moves the optical centre left. On wide
 // canvases the negative shift composes the orrery right of the headline; on
-// stacked layouts the vertical shift lowers it behind the actions instead.
-const sideShift = -0.33
+// portrait canvases the vertical shift lowers it behind the actions instead.
+const sideShift = -0.48
 const belowShift = 0.58
+// At or below 640 CSS px (the stacked @media in styles.css) the canvas is its
+// own band under the text, so the orrery sits dead centre. From this distance
+// the bounding sphere and the outer ring span 23%–80% of the band height at
+// any aspect, inside the 12%–84% the mask leaves fully opaque.
+const stackedBreakpoint = 640
+const stackedDistance = 13
+// Optical-centre offset right of the canvas middle, in CSS px: 24.5% of the
+// width, capped so ultrawide screens keep it inside the 1220px .shell column.
+function sideOffsetShift(cssWidth?: number) {
+  if (!cssWidth || cssWidth <= 0) return sideShift
+  return -Math.min(355, cssWidth * 0.245) / (cssWidth / 2)
+}
 
 function normalize([x, y, z]: Vec3): Vec3 {
   const length = Math.hypot(x, y, z) || 1
@@ -93,15 +105,17 @@ function wideness(aspect: number) {
   return t * t * (3 - 2 * t)
 }
 
-export function observatoryCamera(frame: ObservatoryFrame, aspect: number) {
+export function observatoryCamera(frame: ObservatoryFrame, aspect: number, cssWidth?: number) {
+  // A stacked band is wide (390 × 257 has aspect 1.52) but must not shift right.
+  const stacked = cssWidth !== undefined && cssWidth <= stackedBreakpoint
   const wide = wideness(aspect)
   // Narrower canvases step back so the orrery keeps its margins.
-  const distance = cameraDistance * Math.max(1, (2.4 / aspect) ** 0.3, (1.15 / aspect) ** 0.6)
+  const distance = stacked ? stackedDistance : cameraDistance * Math.max(1, (2.4 / aspect) ** 0.3, (1.15 / aspect) ** 0.6)
   const eye = orbitCameraPosition(frame.yaw, cameraPitch + frame.pitch, distance, cameraTargetY)
   const view = mat4LookAt(eye, [0, cameraTargetY, 0], [0, 1, 0])
-  const projection = mat4Perspective(fieldOfView, aspect, 0.1, 80, sideShift * wide)
+  const projection = mat4Perspective(fieldOfView, aspect, 0.1, 80, stacked ? 0 : sideOffsetShift(cssWidth) * wide)
   // Column 2, row 1: the vertical counterpart of ndcShiftX. Positive moves the scene down.
-  projection[9] = belowShift * (1 - wide)
+  projection[9] = stacked ? 0 : belowShift * (1 - wide)
   return { eye, distance, viewProjection: mat4Multiply(projection, view) }
 }
 
@@ -593,7 +607,7 @@ export function createGlObservatory(canvas: HTMLCanvasElement, onUnavailable: ()
     if (!r || lost || disposed) return
     const ratio = resize()
     const { width, height } = canvas
-    const { eye, distance, viewProjection } = observatoryCamera(frame, width / height)
+    const { eye, distance, viewProjection } = observatoryCamera(frame, width / height, canvas.clientWidth || width)
     const centre = projectWorldPoint([0, 0, 0], viewProjection, width, height)
     const edgeFade: [number, number] = [distance - 1.2, distance + 3.2]
 

@@ -89,7 +89,7 @@ export function createCanvasObservatory(canvas: HTMLCanvasElement): ObservatoryR
     if (disposed) return
     const ratio = resize()
     const width = canvas.width / ratio, height = canvas.height / ratio
-    const { eye, viewProjection } = observatoryCamera(frame, width / height)
+    const { eye, viewProjection } = observatoryCamera(frame, width / height, canvas.clientWidth || width)
     // Points behind the camera or past the far plane have NDC depth outside (-1, 1).
     const project = (point: Vec3): Projected | null => {
       const p = projectWorldPoint(point, viewProjection, width, height)
