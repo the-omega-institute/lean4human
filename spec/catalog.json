@@ -8,7 +8,7 @@
       "behavior": "After creating and cloning a repository, its maintainer can install the selected harness tools using mise and the generated host configuration.",
       "acceptance": [
         "Run the registered harness-setup in a fresh checkout without Python and execute the selected released tools from outside the worktree.",
-        "Adopt a published stable Copier release and install stable component releases. The required PR check verifies this repository and its default branch on Linux x64 and macOS arm64."
+        "Adopt a published stable Copier release and install stable component releases. Installation checks are skipped by default. With the repository Actions variable CHRONO_TEMPLATE_SETUP_CI set to true, the required PR check verifies this repository and its default branch on Linux x64 and macOS arm64."
       ],
       "requires": [
         "main/component-ownership",
