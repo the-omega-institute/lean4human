@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
+import { sampleSpecimenCycle, shuffleSpecimenCycle } from './mathModels'
 import type { MathSpecimenId } from './mathModels'
 import { createGlObservatory } from './observatoryGl'
 import { createCanvasObservatory } from './observatoryCanvas'
 import './observatory3d.css'
 
 type Engine = 'webgl2' | 'canvas2d'
+type Playback = { time: number; opening: MathSpecimenId; cycle: MathSpecimenId[]; cycleIndex: number }
 
 const reducedMotionQuery = '(prefers-reduced-motion: reduce)'
 const finePointerQuery = '(any-pointer: fine)'
@@ -17,41 +19,58 @@ const maxStep = 0.05 // seconds; a long gap between frames does not jump the sce
 // It takes no input and carries no text: assistive technology skips it and the
 // pointer passes through. A pointer moving anywhere on the page tilts the view
 // slightly; reduced motion shows one still frame.
-export function MathObservatory3D({ leadSpecimen = 'hopf', className }: { leadSpecimen?: MathSpecimenId; className?: string }) {
+export function MathObservatory3D({ className }: { className?: string }) {
   const [engine, setEngine] = useState<Engine>('webgl2')
   const hostRef = useRef<HTMLDivElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
+  const playbackRef = useRef<Playback | null>(null)
 
   useEffect(() => {
     const canvas = canvasRef.current
     const host = hostRef.current
     if (!canvas || !host) return
     const renderer = engine === 'webgl2'
-      ? createGlObservatory(canvas, leadSpecimen, () => setEngine('canvas2d'))
-      : createCanvasObservatory(canvas, leadSpecimen)
+      ? createGlObservatory(canvas, () => setEngine('canvas2d'))
+      : createCanvasObservatory(canvas)
     if (!renderer) {
       // A canvas that already holds a WebGL2 context cannot give a 2D one, so the fallback gets a new canvas.
       if (engine === 'webgl2') setEngine('canvas2d')
       return
     }
 
+    if (!playbackRef.current) {
+      const cycle = shuffleSpecimenCycle()
+      playbackRef.current = { time: 0, opening: cycle[0], cycle, cycleIndex: 0 }
+    }
+    const playback = playbackRef.current
     const reducedMotion = window.matchMedia(reducedMotionQuery)
     const finePointer = window.matchMedia(finePointerQuery).matches
     let still = reducedMotion.matches
-    let inView = true
+    let inView = false
     let pageVisible = document.visibilityState !== 'hidden'
-    let time = 0, yaw = 0, pitch = 0, aimYaw = 0, aimPitch = 0
+    let yaw = 0, pitch = 0, aimYaw = 0, aimPitch = 0
     let frame = 0
     let previous: number | null = null
 
-    const paint = () => renderer.renderFrame({ time, yaw, pitch })
+    const paint = () => {
+      const time = still ? 0 : playback.time
+      const { stepIndex, opacity, scale, floorPulse } = sampleSpecimenCycle(time)
+      const count = playback.cycle.length
+      const cycleIndex = Math.floor(stepIndex / count)
+      if (!still && cycleIndex > playback.cycleIndex) {
+        playback.cycle = shuffleSpecimenCycle(playback.cycle[count - 1])
+        playback.cycleIndex = cycleIndex
+      }
+      const specimen = still ? playback.opening : playback.cycle[stepIndex % count]
+      renderer.renderFrame({ time, yaw, pitch, specimen, opacity, scale, floorPulse })
+    }
     const running = () => !still && inView && pageVisible
 
     function tick(now: number) {
       frame = 0
       const dt = previous === null ? 0 : Math.min((now - previous) / 1000, maxStep)
       previous = now
-      time += dt
+      playback.time += dt
       const settle = 1 - Math.exp(-parallaxEase * dt)
       yaw += (aimYaw - yaw) * settle
       pitch += (aimPitch - pitch) * settle
@@ -113,10 +132,10 @@ export function MathObservatory3D({ leadSpecimen = 'hopf', className }: { leadSp
       window.removeEventListener('pointermove', look)
       renderer.dispose()
     }
-  }, [engine, leadSpecimen])
+  }, [engine])
 
   return <div ref={hostRef} className={className ? 'observatory3d ' + className : 'observatory3d'} data-engine={engine} aria-hidden="true">
-    {/* A disposed renderer releases its context, so a new engine or lead gets a fresh canvas. */}
-    <canvas key={engine + ':' + leadSpecimen} ref={canvasRef} className="observatory3d-canvas" />
+    {/* A disposed renderer releases its context, so a new engine gets a fresh canvas. */}
+    <canvas key={engine} ref={canvasRef} className="observatory3d-canvas" />
   </div>
 }

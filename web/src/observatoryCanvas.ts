@@ -1,12 +1,12 @@
 // Canvas2D fallback for the orrery when WebGL2 is unavailable. It draws the same
 // scene as observatoryGl.ts with the same camera: the constellation, the
-// astrolabe deck, and all four structures from their low-detail meshes as
-// painter-sorted shaded faces with crease edges, ordered back to front each frame.
+// astrolabe deck, and one structure drawn with low-detail shaded faces and
+// crease edges, ordered back to front each frame.
 import { buildConstellationField, buildMathSpecimen, projectWorldPoint } from './mathModels'
-import type { MathMaterialSlot, MathSpecimenId, MathTriangleMesh, StarPoint } from './mathModels'
+import type { MathMaterialSlot, StarPoint } from './mathModels'
 import {
-  abyss, auraGold, canvasPixelRatio, cardinalEvery, companionsOf, constellationModel, coolSlate, engravedGold, fillLight, floorRadius,
-  floorY, keyLight, materials, observatoryCamera, orbitRings, orrerySculptures, outerRing, pearl, starCount, tickCount,
+  abyss, auraGold, canvasPixelRatio, cardinalEvery, constellationModel, coolSlate, engravedGold, fillLight, floorPulseGlow,
+  floorRadius, floorY, keyLight, materials, observatoryCamera, orbitRings, outerRing, pearl, sculptureModel, starCount, tickCount,
 } from './observatoryGl'
 import type { ObservatoryFrame, ObservatoryRenderer, Vec3 } from './observatoryGl'
 
@@ -64,14 +64,12 @@ function shadeFace(normal: Vec3, centre: Vec3, eye: Vec3, slot: MathMaterialSlot
   }) as Vec3)
 }
 
-export function createCanvasObservatory(canvas: HTMLCanvasElement, lead: MathSpecimenId): ObservatoryRenderer | null {
+export function createCanvasObservatory(canvas: HTMLCanvasElement): ObservatoryRenderer | null {
   const context = canvas.getContext('2d', { alpha: false })
   if (!context) return null
   const ctx: CanvasRenderingContext2D = context
-  const meshes = new Map<MathSpecimenId, MathTriangleMesh>(
-    [lead, ...companionsOf(lead)].map(id => [id, buildMathSpecimen(id, 'low')]),
-  )
   const stars: StarPoint[] = buildConstellationField(starCount)
+  let fadeLayer: CanvasRenderingContext2D | null | undefined
   let lastFrame: ObservatoryFrame | null = null
   let disposed = false
 
@@ -97,17 +95,14 @@ export function createCanvasObservatory(canvas: HTMLCanvasElement, lead: MathSpe
       const p = projectWorldPoint(point, viewProjection, width, height)
       return p.depth > -1 && p.depth < 1 ? p : null
     }
-    const distance = (point: Vec3) => Math.hypot(point[0] - eye[0], point[1] - eye[1], point[2] - eye[2])
-    const sculptures = orrerySculptures(lead, frame.time)
     ctx.setTransform(ratio, 0, 0, ratio, 0, 0)
     ctx.lineCap = 'round'
     ctx.lineJoin = 'round'
 
-    // The sky is exactly --bg; the warm aura around the lead fades out well inside the canvas.
+    // The sky is exactly --bg; the central aura fades out well inside the canvas.
     ctx.fillStyle = rgb(abyss)
     ctx.fillRect(0, 0, width, height)
-    const leadModel = sculptures[0].model
-    const centre = project([leadModel[12], leadModel[13], leadModel[14]]) ?? { x: width / 2, y: height / 2 }
+    const centre = project([0, 0, 0]) ?? { x: width / 2, y: height / 2 }
     const aura = ctx.createRadialGradient(centre.x, centre.y, 0, centre.x, centre.y, height * 0.42)
     aura.addColorStop(0, rgb(auraGold, 0.16))
     aura.addColorStop(0.45, rgb(auraGold, 0.05))
@@ -130,63 +125,84 @@ export function createCanvasObservatory(canvas: HTMLCanvasElement, lead: MathSpe
       ctx.fill()
     }
 
-    drawFloor(project, frame.time, width, height)
+    drawFloor(project, frame.floorPulse, width, height)
+    if (frame.opacity > 0) drawSculpture(frame, project, eye, ratio)
+  }
 
-    // Painter's algorithm over all four structures: faces and crease edges share
-    // one distance order, so nearer faces hide the edges behind them.
+  function drawSculpture(frame: ObservatoryFrame, project: (point: Vec3) => Projected | null, eye: Vec3, ratio: number) {
+    const mesh = buildMathSpecimen(frame.specimen, 'low')
+    const model = sculptureModel(frame)
+    const distance = (point: Vec3) => Math.hypot(point[0] - eye[0], point[1] - eye[1], point[2] - eye[2])
+    let target = ctx
+    if (frame.opacity < 1) {
+      // Fade the finished sculpture so its rear faces stay hidden.
+      if (fadeLayer === undefined) fadeLayer = document.createElement('canvas').getContext('2d')
+      if (fadeLayer) {
+        target = fadeLayer
+        if (target.canvas.width !== canvas.width) target.canvas.width = canvas.width
+        if (target.canvas.height !== canvas.height) target.canvas.height = canvas.height
+        target.setTransform(ratio, 0, 0, ratio, 0, 0)
+        target.clearRect(0, 0, canvas.width / ratio, canvas.height / ratio)
+        target.lineCap = 'round'
+        target.lineJoin = 'round'
+      } else {
+        ctx.globalAlpha = frame.opacity
+      }
+    }
+
+    // Shade faces and crease edges in one back-to-front order.
     const items: Item[] = []
-    for (const sculpture of sculptures) {
-      const mesh = meshes.get(sculpture.specimen)
-      if (!mesh) continue
-      const model = sculpture.model
-      const edgeAlpha = sculpture.lead ? 1 : 0.8
-      for (const face of mesh.canvasFaces) {
-        const world = face.verts.map(vertex => transform(model, vertex))
-        const points = world.map(project)
-        if (points.some(point => !point)) continue
-        const middle = world.reduce<Vec3>((sum, p) => [sum[0] + p[0] / world.length, sum[1] + p[1] / world.length, sum[2] + p[2] / world.length], [0, 0, 0])
-        const fill = shadeFace(turn(model, face.normal), middle, eye, face.mat)
-        items.push({
-          distance: distance(middle),
-          draw: () => {
-            ctx.fillStyle = fill
-            ctx.strokeStyle = fill
-            ctx.lineWidth = 0.6
-            ctx.beginPath()
-            for (const [index, point] of (points as Projected[]).entries()) {
-              if (index) ctx.lineTo(point.x, point.y)
-              else ctx.moveTo(point.x, point.y)
-            }
-            ctx.closePath()
-            ctx.fill()
-            ctx.stroke()
-          },
-        })
-      }
-      for (const edge of mesh.canvasEdges) {
-        const start = transform(model, edge.from), end = transform(model, edge.to)
-        const from = project(start), to = project(end)
-        if (!from || !to) continue
-        const [r, g, b, alpha] = materials[edge.mat].edge
-        const stroke = rgb([r, g, b], alpha * edgeAlpha)
-        items.push({
-          distance: distance([(start[0] + end[0]) / 2, (start[1] + end[1]) / 2, (start[2] + end[2]) / 2]) - 0.03,
-          draw: () => {
-            ctx.strokeStyle = stroke
-            ctx.lineWidth = 1
-            ctx.beginPath()
-            ctx.moveTo(from.x, from.y)
-            ctx.lineTo(to.x, to.y)
-            ctx.stroke()
-          },
-        })
-      }
+    for (const face of mesh.canvasFaces) {
+      const world = face.verts.map(vertex => transform(model, vertex))
+      const points = world.map(project)
+      if (points.some(point => !point)) continue
+      const middle = world.reduce<Vec3>((sum, p) => [sum[0] + p[0] / world.length, sum[1] + p[1] / world.length, sum[2] + p[2] / world.length], [0, 0, 0])
+      const fill = shadeFace(turn(model, face.normal), middle, eye, face.mat)
+      items.push({
+        distance: distance(middle),
+        draw: () => {
+          target.fillStyle = fill
+          target.strokeStyle = fill
+          target.lineWidth = 0.6
+          target.beginPath()
+          for (const [index, point] of (points as Projected[]).entries()) {
+            if (index) target.lineTo(point.x, point.y)
+            else target.moveTo(point.x, point.y)
+          }
+          target.closePath()
+          target.fill()
+          target.stroke()
+        },
+      })
+    }
+    for (const edge of mesh.canvasEdges) {
+      const start = transform(model, edge.from), end = transform(model, edge.to)
+      const from = project(start), to = project(end)
+      if (!from || !to) continue
+      const [r, g, b, alpha] = materials[edge.mat].edge
+      const stroke = rgb([r, g, b], alpha)
+      items.push({
+        distance: distance([(start[0] + end[0]) / 2, (start[1] + end[1]) / 2, (start[2] + end[2]) / 2]) - 0.03,
+        draw: () => {
+          target.strokeStyle = stroke
+          target.lineWidth = 1
+          target.beginPath()
+          target.moveTo(from.x, from.y)
+          target.lineTo(to.x, to.y)
+          target.stroke()
+        },
+      })
     }
     items.sort((left, right) => right.distance - left.distance)
     for (const item of items) item.draw()
+    if (target !== ctx) {
+      ctx.globalAlpha = frame.opacity
+      ctx.drawImage(target.canvas, 0, 0, canvas.width / ratio, canvas.height / ratio)
+    }
+    ctx.globalAlpha = 1
   }
 
-  function drawFloor(project: (point: Vec3) => Projected | null, time: number, width: number, height: number) {
+  function drawFloor(project: (point: Vec3) => Projected | null, pulse: number, width: number, height: number) {
     const onFloor = (angle: number, radius: number) => project([Math.cos(angle) * radius, floorY, Math.sin(angle) * radius])
     const ring = (radius: number) => {
       let open = true
@@ -216,14 +232,13 @@ export function createCanvasObservatory(canvas: HTMLCanvasElement, lead: MathSpe
       ctx.stroke()
     }
 
-    // The deck is the sky colour here; only the warm pool under the lead is
-    // painted, as a free gradient, so no outline of the deck can show.
+    // A soft pool of light brightens under the sculpture during the handoff.
     const origin = project([0, floorY, 0])
     const edge = project([floorRadius, floorY, 0])
     if (origin && edge) {
       const reach = Math.max(Math.hypot(edge.x - origin.x, edge.y - origin.y), 1)
       const pool = ctx.createRadialGradient(origin.x, origin.y, 0, origin.x, origin.y, reach * 0.5)
-      pool.addColorStop(0, rgb(engravedGold, 0.14))
+      pool.addColorStop(0, rgb(engravedGold, 0.14 + floorPulseGlow * pulse))
       pool.addColorStop(1, rgb(engravedGold, 0))
       ctx.fillStyle = pool
       ctx.fillRect(0, 0, width, height)
@@ -245,13 +260,13 @@ export function createCanvasObservatory(canvas: HTMLCanvasElement, lead: MathSpe
     ctx.lineWidth = 0.5
     ctx.strokeStyle = rgb(coolSlate, 0.28)
     ctx.stroke()
-
-    const phase = time * 0.06 % 1
-    strokeRings([phase * (outerRing + 0.2)], 2, rgb(engravedGold, 0.28 * Math.sin(phase * Math.PI)))
   }
 
+  // Resizing clears the canvas; repaint only when the backing size actually changed.
   const observer = new ResizeObserver(() => {
-    if (lastFrame) draw(lastFrame)
+    const { width, height } = canvas
+    resize()
+    if (lastFrame && (canvas.width !== width || canvas.height !== height)) draw(lastFrame)
   })
   observer.observe(canvas)
 

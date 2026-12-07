@@ -1,8 +1,7 @@
 // WebGL2 renderer for the ambient mathematical orrery behind the home and story
 // heroes: an obsidian sky that returns to the page background at every edge, a
-// reflective 72-tick astrolabe deck, a drifting constellation, the lead
-// structure in high detail at the centre and the other three trureturing-books
-// structures in low detail orbiting the outer ring. Returns null when WebGL2 or
+// reflective 72-tick astrolabe deck, a drifting constellation and one
+// high-detail trureturing-books structure. Returns null when WebGL2 or
 // a shader is unavailable so the caller can switch to Canvas2D.
 import {
   buildConstellationField,
@@ -12,7 +11,6 @@ import {
   mat4Multiply,
   mat4Perspective,
   mat4RotateY,
-  mathSpecimenIds,
   orbitCameraPosition,
   projectWorldPoint,
 } from './mathModels'
@@ -20,9 +18,16 @@ import type { MathMaterialSlot, MathSpecimenId, MathTriangleMesh, StarPoint } fr
 
 export type Vec3 = [number, number, number]
 
-// One moment of the scene. Time drives every motion; yaw and pitch (radians)
-// offset the resting camera for the pointer parallax.
-export type ObservatoryFrame = { time: number; yaw: number; pitch: number }
+// One moment of the scene, shared by both renderers.
+export type ObservatoryFrame = {
+  time: number
+  yaw: number
+  pitch: number
+  specimen: MathSpecimenId
+  opacity: number
+  scale: number
+  floorPulse: number
+}
 
 export type ObservatoryRenderer = {
   readonly engine: 'webgl2' | 'canvas2d'
@@ -33,7 +38,7 @@ export type ObservatoryRenderer = {
 // Scene constants shared with observatoryCanvas.ts so both paths draw the same orrery.
 export const floorY = -1.55
 export const floorRadius = 3.9
-// Inner gold, slate and outer gold rings. The outer gold ring is the companions' track.
+// Inner gold, slate and outer gold rings.
 export const orbitRings: Vec3 = [1.2, 1.95, 2.65]
 export const outerRing = 3.4
 export const tickCount = 72
@@ -43,6 +48,7 @@ export const keyLight: Vec3 = normalize([-0.48, 0.82, 0.42])
 export const fillLight: Vec3 = normalize([0.62, 0.22, -0.75])
 export const engravedGold: Vec3 = [0.906, 0.761, 0.471]
 export const auraGold: Vec3 = [0.831, 0.635, 0.298]
+export const floorPulseGlow = 0.22
 export const coolSlate: Vec3 = [0.48, 0.54, 0.64]
 export const pearl: Vec3 = [0.9, 0.92, 0.96]
 // Exactly --bg (#0b0c0f), so the canvas border matches the page.
@@ -58,20 +64,7 @@ export const materials: Record<MathMaterialSlot, SurfaceMaterial> = {
 }
 const materialSlots = [0, 1, 2, 3, 4] as const
 
-// mathModels scales every structure to this bounding radius.
-const sculptureRadius = 1.45
-// Companions: three structures a third of a turn apart on the outer gold ring.
-const companionOrbit = orbitRings[2]
-const companionScale = 0.43
-const companionHeight = floorY + companionScale * sculptureRadius + 0.22
-// At time 0 one companion stands back right, one front and one back left,
-// so a reduced-motion still shows all four structures.
-const companionPhase = -0.4
-const revolution = 0.045 // radians per second: one revolution in about 140 s
-const leadSpin = 0.8 // times the specimen's own orbit speed
-const companionSpin = 1.3
-
-const tau = Math.PI * 2
+const sculptureSpin = 0.8 // times the specimen's own orbit speed
 const cameraTargetY = -0.6
 const cameraDistance = 10
 const cameraPitch = 0.28
@@ -112,52 +105,17 @@ export function observatoryCamera(frame: ObservatoryFrame, aspect: number) {
   return { eye, distance, viewProjection: mat4Multiply(projection, view) }
 }
 
-// Column-major translate · rotateY · uniform scale.
-function placement(x: number, y: number, z: number, turn: number, scale: number) {
+export function sculptureModel({ specimen, time, scale }: ObservatoryFrame): Float32Array {
+  const info = getMathSpecimenInfo(specimen)
+  const y = info.verticalOffset + 0.06 * Math.sin(time * 0.9)
+  const turn = -(info.defaultYaw + info.orbitSpeed * sculptureSpin * time)
   const c = Math.cos(turn) * scale, s = Math.sin(turn) * scale
-  return new Float32Array([c, 0, -s, 0, 0, scale, 0, 0, s, 0, c, 0, x, y, z, 1])
-}
-
-export function companionsOf(lead: MathSpecimenId): MathSpecimenId[] {
-  return mathSpecimenIds.filter(id => id !== lead)
-}
-
-type Sculpture = { specimen: MathSpecimenId; lead: boolean; model: Float32Array }
-
-// The lead levitates over the centre and turns on its own axis; each companion
-// revolves on the outer ring, floats on its own phase and turns at its own speed.
-export function orrerySculptures(lead: MathSpecimenId, time: number): Sculpture[] {
-  const info = getMathSpecimenInfo(lead)
-  const sculptures: Sculpture[] = [{
-    specimen: lead,
-    lead: true,
-    model: placement(0, info.verticalOffset + 0.06 * Math.sin(time * 0.9), 0, -(info.defaultYaw + info.orbitSpeed * leadSpin * time), 1),
-  }]
-  companionsOf(lead).forEach((specimen, index) => {
-    const companion = getMathSpecimenInfo(specimen)
-    const angle = companionPhase + index * tau / 3 + revolution * time
-    sculptures.push({
-      specimen,
-      lead: false,
-      model: placement(
-        companionOrbit * Math.cos(angle),
-        companionHeight + 0.07 * Math.sin(time * 0.75 + index * 2.1),
-        companionOrbit * Math.sin(angle),
-        -(companion.defaultYaw + companion.orbitSpeed * companionSpin * time),
-        companionScale,
-      ),
-    })
-  })
-  return sculptures
+  // Column-major translate · rotateY · uniform scale.
+  return new Float32Array([c, 0, -s, 0, 0, scale, 0, 0, s, 0, c, 0, 0, y, 0, 1])
 }
 
 export function constellationModel(time: number) {
   return mat4RotateY(-time * 0.018)
-}
-
-// Distance from the eye to a model's origin, for back-to-front ordering.
-function modelDistance(model: Float32Array, eye: Vec3) {
-  return Math.hypot(model[12] - eye[0], model[13] - eye[1], model[14] - eye[2])
 }
 
 // Reflection about the floor plane y = floorY, applied after the sculpture model.
@@ -266,7 +224,7 @@ uniform vec3 uGold;
 uniform vec3 uSlate;
 uniform vec3 uAbyss;
 uniform float uRadius;
-uniform float uTime;
+uniform float uFloorPulse;
 uniform float uTicks;
 uniform float uCardinal;
 out vec4 outColor;
@@ -290,7 +248,7 @@ void main() {
   float grain = sin(p.x * 23.0 + p.y * 7.0) * sin(p.x * 5.0 - p.y * 19.0);
   vec3 col = uAbyss * (0.8 + 0.06 * grain);
   col += vec3(0.05, 0.056, 0.072) * fres;
-  col += uGold * exp(-r * r * 0.9) * 0.16;
+  col += uGold * exp(-r * r * 0.9) * (0.16 + ${glsl(floorPulseGlow)} * uFloorPulse);
 
   float gold = line(r - uRings.x, 0.01) * 0.8 + line(r - uRings.z, 0.014) * 0.95;
   gold += line(r - (uRings.z - 0.08), 0.004) * 0.32 + line(r - (uRings.x - 0.06), 0.003) * 0.26;
@@ -308,10 +266,6 @@ void main() {
   float spokeCell = ang / TAU * (uTicks / uCardinal);
   float spokeArc = abs(spokeCell - floor(spokeCell + 0.5)) * TAU * r / (uTicks / uCardinal);
   slate += line(spokeArc, 0.0025) * within(r, uRings.x + 0.08, uRings.z - 0.12) * 0.3;
-
-  float phase = fract(uTime * 0.06);
-  float waveRadius = phase * (uOuter + 0.2);
-  gold += exp(-pow((r - waveRadius) / 0.06, 2.0)) * sin(phase * 3.14159) * 0.28;
 
   col += uGold * gold + uSlate * slate;
   float glint = pow(max(dot(vec3(0.0, 1.0, 0.0), normalize(uKey + V)), 0.0), 140.0);
@@ -361,6 +315,7 @@ uniform vec3 uFill;
 uniform float uFacing;
 uniform float uMirror;
 uniform float uFloorY;
+uniform float uOpacity;
 out vec4 outColor;
 void main() {
   vec3 N = normalize(vNormal);
@@ -393,7 +348,7 @@ void main() {
     alpha = 0.3 * exp(-max(uFloorY - world.y, 0.0) * 1.25) * ${MIRROR_FADE};
     col *= vec3(0.86, 0.88, 0.95);
   }
-  outColor = vec4(col, alpha);
+  outColor = vec4(col, alpha * uOpacity);
 }`
 
 const EDGE_VS = `#version 300 es
@@ -404,7 +359,7 @@ uniform mat4 uModel;
 uniform vec4 uEdge[5];
 uniform vec3 uEye;
 uniform vec2 uEdgeFade;
-uniform float uEdgeAlpha;
+uniform float uOpacity;
 uniform float uMirror;
 uniform float uFloorY;
 out vec4 vColor;
@@ -412,7 +367,7 @@ void main() {
   int slot = clamp(int(aMat + 0.5), 0, 4);
   vec4 world = uModel * vec4(aPos, 1.0);
   vec4 c = uEdge[slot];
-  c.a *= uEdgeAlpha * mix(1.0, 0.45, smoothstep(uEdgeFade.x, uEdgeFade.y, length(uEye - world.xyz)));
+  c.a *= uOpacity * mix(1.0, 0.45, smoothstep(uEdgeFade.x, uEdgeFade.y, length(uEye - world.xyz)));
   if (uMirror > 0.5) c.a *= 0.28 * exp(-max(uFloorY - world.y, 0.0) * 1.25) * ${MIRROR_FADE};
   vColor = c;
   gl_Position = uViewProj * world;
@@ -508,7 +463,7 @@ function starData(stars: StarPoint[]) {
   return data
 }
 
-function createResources(gl: WebGL2RenderingContext, lead: MathSpecimenId): Resources | null {
+function createResources(gl: WebGL2RenderingContext): Resources | null {
   const sky = compile(gl, SKY_VS, SKY_FS)
   const stars = compile(gl, STAR_VS, STAR_FS)
   const floor = compile(gl, FLOOR_VS, FLOOR_FS)
@@ -522,9 +477,6 @@ function createResources(gl: WebGL2RenderingContext, lead: MathSpecimenId): Reso
   const field = starData(buildConstellationField(starCount))
   const starBuffer = staticBuffer(gl, field)
   const floorBuffer = staticBuffer(gl, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]))
-  // The lead is the only structure seen up close; the companions use the low-detail mesh.
-  const meshes = new Map<MathSpecimenId, GpuMesh>([[lead, uploadMesh(gl, buildMathSpecimen(lead, 'high'))]])
-  for (const id of companionsOf(lead)) meshes.set(id, uploadMesh(gl, buildMathSpecimen(id, 'low')))
   gl.bindBuffer(gl.ARRAY_BUFFER, null)
 
   const resources: Resources = {
@@ -532,7 +484,7 @@ function createResources(gl: WebGL2RenderingContext, lead: MathSpecimenId): Reso
     skyArray: gl.createVertexArray(),
     starArray: vertexArray(gl, starBuffer, [[0, 3], [1, 1], [2, 1], [3, 1]]), starBuffer, starTotal: field.length / 6,
     floorArray: vertexArray(gl, floorBuffer, [[0, 2]]), floorBuffer,
-    meshes,
+    meshes: new Map(),
   }
 
   // Material tables and scene constants never change, so set them once per program.
@@ -579,11 +531,11 @@ function releaseResources(gl: WebGL2RenderingContext, resources: Resources) {
   for (const { program } of [resources.sky, resources.stars, resources.floor, resources.solid, resources.edges]) gl.deleteProgram(program)
 }
 
-export function createGlObservatory(canvas: HTMLCanvasElement, lead: MathSpecimenId, onUnavailable: () => void): ObservatoryRenderer | null {
+export function createGlObservatory(canvas: HTMLCanvasElement, onUnavailable: () => void): ObservatoryRenderer | null {
   const context = canvas.getContext('webgl2', { antialias: true, alpha: false, powerPreference: 'low-power' })
   if (!context || context.isContextLost()) return null
   const gl: WebGL2RenderingContext = context
-  let resources = createResources(gl, lead)
+  let resources = createResources(gl)
   if (!resources) return null
 
   let lost = false
@@ -601,20 +553,26 @@ export function createGlObservatory(canvas: HTMLCanvasElement, lead: MathSpecime
     return ratio
   }
 
-  function drawSculpture(r: Resources, viewProjection: Float32Array, eye: Vec3, edgeFade: [number, number], sculpture: Sculpture, mirror: boolean) {
-    const mesh = r.meshes.get(sculpture.specimen)
-    if (!mesh) return
-    const model = mirror ? mat4Multiply(floorMirror, sculpture.model) : sculpture.model
+  function drawSculpture(r: Resources, mesh: GpuMesh, model: Float32Array, viewProjection: Float32Array, eye: Vec3, edgeFade: [number, number], opacity: number, mirror: boolean) {
     gl.useProgram(r.solid.program)
     gl.uniformMatrix4fv(r.solid.uniform('uViewProj'), false, viewProjection)
     gl.uniformMatrix4fv(r.solid.uniform('uModel'), false, model)
     gl.uniform3fv(r.solid.uniform('uEye'), eye)
     gl.uniform1f(r.solid.uniform('uFacing'), mirror ? -mesh.facing : mesh.facing)
     gl.uniform1f(r.solid.uniform('uMirror'), mirror ? 1 : 0)
+    gl.uniform1f(r.solid.uniform('uOpacity'), opacity)
     gl.bindVertexArray(mesh.solidArray)
     gl.enable(gl.POLYGON_OFFSET_FILL)
     gl.polygonOffset(1, 1)
+    if (opacity < 1) {
+      // Resolve self-occlusion first so rear faces cannot pile up during the fade.
+      gl.colorMask(false, false, false, false)
+      gl.drawArrays(gl.TRIANGLES, 0, mesh.vertexCount)
+      gl.colorMask(true, true, true, true)
+      gl.depthFunc(gl.EQUAL)
+    }
     gl.drawArrays(gl.TRIANGLES, 0, mesh.vertexCount)
+    gl.depthFunc(gl.LEQUAL)
     gl.disable(gl.POLYGON_OFFSET_FILL)
 
     gl.useProgram(r.edges.program)
@@ -622,7 +580,7 @@ export function createGlObservatory(canvas: HTMLCanvasElement, lead: MathSpecime
     gl.uniformMatrix4fv(r.edges.uniform('uModel'), false, model)
     gl.uniform3fv(r.edges.uniform('uEye'), eye)
     gl.uniform2f(r.edges.uniform('uEdgeFade'), edgeFade[0], edgeFade[1])
-    gl.uniform1f(r.edges.uniform('uEdgeAlpha'), sculpture.lead ? 1 : 0.8)
+    gl.uniform1f(r.edges.uniform('uOpacity'), opacity)
     gl.uniform1f(r.edges.uniform('uMirror'), mirror ? 1 : 0)
     gl.bindVertexArray(mesh.edgeArray)
     gl.depthMask(false)
@@ -636,11 +594,7 @@ export function createGlObservatory(canvas: HTMLCanvasElement, lead: MathSpecime
     const ratio = resize()
     const { width, height } = canvas
     const { eye, distance, viewProjection } = observatoryCamera(frame, width / height)
-    // Farthest first, so a nearer structure is never overdrawn by one behind it.
-    const sculptures = orrerySculptures(lead, frame.time)
-      .sort((left, right) => modelDistance(right.model, eye) - modelDistance(left.model, eye))
-    const leadModel = sculptures.find(sculpture => sculpture.lead)!.model
-    const centre = projectWorldPoint([leadModel[12], leadModel[13], leadModel[14]], viewProjection, width, height)
+    const centre = projectWorldPoint([0, 0, 0], viewProjection, width, height)
     const edgeFade: [number, number] = [distance - 1.2, distance + 3.2]
 
     gl.viewport(0, 0, width, height)
@@ -666,19 +620,28 @@ export function createGlObservatory(canvas: HTMLCanvasElement, lead: MathSpecime
     gl.bindVertexArray(r.starArray)
     gl.drawArrays(gl.POINTS, 0, r.starTotal)
 
-    // The deck only blends over the sky; the mirrored structures then show through it.
+    // The deck blends over the sky before the sculpture's reflection.
     gl.useProgram(r.floor.program)
     gl.uniformMatrix4fv(r.floor.uniform('uViewProj'), false, viewProjection)
     gl.uniform3fv(r.floor.uniform('uEye'), eye)
-    gl.uniform1f(r.floor.uniform('uTime'), frame.time)
+    gl.uniform1f(r.floor.uniform('uFloorPulse'), frame.floorPulse)
     gl.bindVertexArray(r.floorArray)
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4)
 
-    gl.enable(gl.DEPTH_TEST)
-    gl.depthFunc(gl.LEQUAL)
-    for (const sculpture of sculptures) drawSculpture(r, viewProjection, eye, edgeFade, sculpture, true)
-    gl.clear(gl.DEPTH_BUFFER_BIT)
-    for (const sculpture of sculptures) drawSculpture(r, viewProjection, eye, edgeFade, sculpture, false)
+    if (frame.opacity > 0) {
+      let mesh = r.meshes.get(frame.specimen)
+      if (!mesh) {
+        mesh = uploadMesh(gl, buildMathSpecimen(frame.specimen, 'high'))
+        r.meshes.set(frame.specimen, mesh)
+        gl.bindBuffer(gl.ARRAY_BUFFER, null)
+      }
+      const model = sculptureModel(frame)
+      gl.enable(gl.DEPTH_TEST)
+      gl.depthFunc(gl.LEQUAL)
+      drawSculpture(r, mesh, mat4Multiply(floorMirror, model), viewProjection, eye, edgeFade, frame.opacity, true)
+      gl.clear(gl.DEPTH_BUFFER_BIT)
+      drawSculpture(r, mesh, model, viewProjection, eye, edgeFade, frame.opacity, false)
+    }
     gl.bindVertexArray(null)
   }
 
@@ -689,7 +652,7 @@ export function createGlObservatory(canvas: HTMLCanvasElement, lead: MathSpecime
   }
 
   function contextRestored() {
-    resources = createResources(gl, lead)
+    resources = createResources(gl)
     if (!resources) {
       onUnavailable()
       return
@@ -699,8 +662,11 @@ export function createGlObservatory(canvas: HTMLCanvasElement, lead: MathSpecime
   }
 
   // Resizing clears the drawing buffer, so repaint the last frame even while paused.
+  // Skip the repaint when the backing size is unchanged, e.g. the initial observation.
   const observer = new ResizeObserver(() => {
-    if (lastFrame) draw(lastFrame)
+    const { width, height } = canvas
+    resize()
+    if (lastFrame && (canvas.width !== width || canvas.height !== height)) draw(lastFrame)
   })
   canvas.addEventListener('webglcontextlost', contextLost)
   canvas.addEventListener('webglcontextrestored', contextRestored)

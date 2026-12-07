@@ -13,7 +13,78 @@ import {
   mathSpecimens,
   orbitCameraPosition,
   projectWorldPoint,
+  sampleSpecimenCycle,
+  shuffleSpecimenCycle,
 } from './mathModels.ts'
+
+test('Fisher–Yates uses the supplied randomness and returns all four IDs once', () => {
+  const values = [0.6, 0.9, 0.1]
+  const order = shuffleSpecimenCycle(undefined, () => values.shift()!)
+  assert.deepEqual(order, ['arc-cell', 'hopf', 'golden-breath', 'klein'])
+  assert.deepEqual(values, [])
+  assert.deepEqual(new Set(order), new Set(mathSpecimenIds))
+})
+
+test('constant random values cannot repeat the last specimen at a cycle boundary', () => {
+  for (const value of [0, 0.5, 0.999999, 1]) {
+    for (const last of mathSpecimenIds) {
+      const order = shuffleSpecimenCycle(last, () => value)
+      assert.equal(order.length, mathSpecimenIds.length)
+      assert.deepEqual(new Set(order), new Set(mathSpecimenIds))
+      assert.notEqual(order[0], last)
+    }
+  }
+})
+
+test('each slot starts fully visible and keeps its specimen for the hold', () => {
+  for (const elapsed of [-10, 0, 8, 13.999]) {
+    assert.deepEqual(sampleSpecimenCycle(elapsed), { stepIndex: 0, opacity: 1, scale: 1, floorPulse: 0 })
+  }
+  assert.deepEqual(sampleSpecimenCycle(15.6 + 8), { stepIndex: 1, opacity: 1, scale: 1, floorPulse: 0 })
+  assert.deepEqual(sampleSpecimenCycle(4.25, 2, 0.5), { stepIndex: 1, opacity: 1, scale: 1, floorPulse: 0 })
+})
+
+test('each transition fades out, gives the star dial a clear breath, and fades in the next specimen', () => {
+  const start = sampleSpecimenCycle(14)
+  assert.deepEqual(start, { stepIndex: 0, opacity: 1, scale: 1, floorPulse: 0 })
+  const fadeOutAt = (progress: number) => sampleSpecimenCycle(14 + 1.6 * 0.46 * progress)
+  const fadeInAt = (progress: number) => sampleSpecimenCycle(14 + 1.6 * (0.54 + 0.46 * progress))
+  for (const [progress, eased] of [[0.25, 0.15625], [0.5, 0.5], [0.75, 0.84375]]) {
+    const outgoing = fadeOutAt(progress)
+    assert.equal(outgoing.stepIndex, 0)
+    near(outgoing.opacity, 1 - eased)
+    near(outgoing.scale, 1 - 0.08 * eased)
+    near(outgoing.floorPulse, Math.sin(progress * Math.PI / 2))
+
+    const incoming = fadeInAt(progress)
+    assert.equal(incoming.stepIndex, 1)
+    near(incoming.opacity, eased)
+    near(incoming.scale, 0.92 + 0.08 * eased)
+    near(incoming.floorPulse, Math.cos(progress * Math.PI / 2))
+  }
+  for (const elapsed of [14.736, 14.8, 14.864]) {
+    assert.deepEqual(sampleSpecimenCycle(elapsed), { stepIndex: 1, opacity: 0, scale: 0.92, floorPulse: 1 })
+  }
+})
+
+test('opacity and floor pulse stay bounded and continuous across successive slot boundaries', () => {
+  for (let slot = 1; slot <= 8; slot += 1) {
+    const boundary = slot * 15.6
+    for (const elapsed of [boundary - 1e-7, boundary, boundary + 1e-7]) {
+      const sample = sampleSpecimenCycle(elapsed)
+      assert.equal(sample.stepIndex, slot)
+      near(sample.opacity, 1)
+      near(sample.scale, 1)
+      near(sample.floorPulse, 0)
+    }
+    assert.deepEqual(sampleSpecimenCycle(boundary - 0.8), { stepIndex: slot, opacity: 0, scale: 0.92, floorPulse: 1 })
+  }
+  for (let tick = 0; tick <= 80_000; tick += 37) {
+    const { opacity, floorPulse } = sampleSpecimenCycle(tick / 1000)
+    assert.ok(opacity >= 0 && opacity <= 1)
+    assert.ok(floorPulse >= 0 && floorPulse <= 1)
+  }
+})
 
 type Point = readonly [number, number, number]
 

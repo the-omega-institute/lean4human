@@ -9,25 +9,27 @@
 ## 1. 设计目标与工程约束
 
 1. **保留原品牌配色，升级空间质感**：保持既有核心色值（`#0b0c0f` 黑曜石底、`#13151a` 面板、`#e7c278` / `#d4a24c` 铭刻鎏金、`#6cd4a0` 证明绿、`#80b9fa` 否证蓝），让三维星象仪直接融入首页与故事页 Hero 的黑曜石全幅背景，四周自然溶入 `#0b0c0f`，无展柜外框、无边线、无角标或 HUD 文本遮挡。
-2. **纯粹视觉提升，零手动选择控件**：全部 4 组三维模型均直接源自 `~/trureturing-books` 中的真实参数方程与多面体构造，但不把 Hero 做成结构科普卡片，也不要求访客手动点击切换 `01..04` 模型、开关旋转或查看坐标读数；改为自动编排的中心主结构 + 外环三组缓慢公转卫星结构。
+2. **每次展示一个结构。** 源自 `~/trureturing-books` 的四种结构轮流悬于星盘中央。全幅背景没有手动控件或 HUD。
 3. **聚焦核心信息，移除首屏首证卡片**：从首页 Hero 移除原有的 `HeroInscriptionPlate` 单题铭牌，让首屏标题、核心行动按钮、实时「命题账本」与「AI 一键参与」成为视觉焦点；已结题铭牌与发现者署名保留在下方「铭刻发现」、故事页「账本上的实证」、题库与题目详情页。
 4. **零新增重型 3D npm 依赖与严格性能边界**：
    - 纯 TypeScript 几何内核 + 零依赖 WebGL2（`#version 300 es`）着色器 + 自动 Canvas2D 画家算法降级路径；
    - `pointer-events: none` 与 `aria-hidden="true"`，永不拦截页面滚动、文本选择或按钮点击，仅在桌面细指针下响应极轻量的被动视差；
    - `IntersectionObserver` 在 Hero 滚出视口时暂停 `requestAnimationFrame`；`document.visibilitychange` 在标签页隐藏时休眠；
-   - `prefers-reduced-motion: reduce` 渲染静止高清开场画面，关闭公转与指针视差；
+   - `prefers-reduced-motion: reduce` 显示随机选定的静态首帧，关闭旋转、轮换和指针视差；
    - 完整处理 `webglcontextlost` / `webglcontextrestored` 与卸载 GPU 资源释放；无 WebGL2 环境无缝切至 Canvas2D，零黑屏、零报错。
 
 ---
 
-## 2. 四组数学结构星象仪编排（源自 `~/trureturing-books`）
+## 2. 数学结构轮换
 
-| 标识 | 数学结构 | 记号 | 来源模块（`~/trureturing-books`） | 星象仪角色 |
-| --- | --- | --- | --- | --- |
-| `hopf` | Clifford–Hopf 纤维丛（三股立体投影斜角纤维带 + 黄金克利福德环面核） | $S^3 \to S^2$ | `quantum-geometry/viz/taiji-clifford-hopf-hexagram-fractran-sandbox`（Ch.38 §38.18） | 首页 Hero 中心主结构；故事页外环卫星 |
-| `arc-cell` | 极小圆弧测地体与黄金二十面体骨架（球面测地三角壳层） | $\mathcal{B}_\Omega \cdot S^2$ | `quantum-geometry/viz/clifford-monad-tiling-sandbox` 与 `spherical-trihedron-cell` | 外环缓慢公转结构（低模并行渲染） |
-| `klein` | 8 字克莱因—莫比乌斯浸入曲面（不可定向流形与经纬测地线） | $F_8(u, v)$ | `quantum-geometry/viz/taiji-klein-mobius-reflux-sandbox` | 故事页 Hero 中心主结构；首页外环卫星 |
-| `golden-breath` | 黄金谐波球与 $\mathrm{Cl}(3,0)$ 反射格雷码立方 | $\mathrm{Cl}(3,0) \cdot \varphi$ | `quantum-geometry/viz/blade-multiplication` 与 `auric-trivalent-gold-observer-focus-sandbox` | 外环缓慢公转结构（低模并行渲染） |
+每次访问用 Fisher–Yates 随机排列四种结构。每轮结束后重新洗牌，下一轮首个结构与上一轮末尾不同。每件主体以完整不透明度展示 14 秒。接下来的 1.6 秒内，当前主体淡出并略微缩小，主体完全消隐时星盘金光达到峰值，随后下一件主体淡入并恢复原尺寸。两种渲染器每帧接收同一个结构及其不透明度、缩放值和星盘脉冲值。[单主体随机轮换 #339](https://github.com/the-omega-institute/lean4human/issues/339)
+
+| 标识 | 数学结构 | 记号 | 来源模块（`~/trureturing-books`） |
+| --- | --- | --- | --- |
+| `hopf` | Clifford–Hopf 纤维丛（三股立体投影斜角纤维带 + 黄金克利福德环面核） | $S^3 \to S^2$ | `quantum-geometry/viz/taiji-clifford-hopf-hexagram-fractran-sandbox`（Ch.38 §38.18） |
+| `arc-cell` | 极小圆弧测地体与黄金二十面体骨架（球面测地三角壳层） | $\mathcal{B}_\Omega \cdot S^2$ | `quantum-geometry/viz/clifford-monad-tiling-sandbox` 与 `spherical-trihedron-cell` |
+| `klein` | 8 字克莱因—莫比乌斯浸入曲面（不可定向流形与经纬测地线） | $F_8(u, v)$ | `quantum-geometry/viz/taiji-klein-mobius-reflux-sandbox` |
+| `golden-breath` | 黄金谐波球与 $\mathrm{Cl}(3,0)$ 反射格雷码立方 | $\mathrm{Cl}(3,0) \cdot \varphi$ | `quantum-geometry/viz/blade-multiplication` 与 `auric-trivalent-gold-observer-focus-sandbox` |
 
 ---
 
@@ -35,27 +37,26 @@
 
 ```text
 web/src/mathModels.ts (+ mathModels.test.ts)
-  |  Pure TS, zero DOM/GL deps:
-  |  - 4 authentic parametric/polyhedral generators (high & low detail)
-  |  - Deterministic seeded constellation field
-  |  - Mat4 perspective (with optical ndcShiftX) / lookAt / rotateY / orbit camera / projection
+  |  纯 TypeScript，不依赖 DOM 或 WebGL
+  |  - 四种参数曲面或多面体的高、低精度网格
+  |  - shuffleSpecimenCycle 与 sampleSpecimenCycle
+  |  - 固定种子的星场与透视投影矩阵（含光心偏移）
   |
   +---> web/src/observatoryGl.ts (WebGL2 #version 300 es)
-  |       - Full-bleed 4-structure Obsidian & Gold mathematical orrery
-  |       - Central high-detail lead sculpture + 3 low-detail orbital companions + floor reflections
-  |       - Anti-aliased 72-tick reflective obsidian astrolabe floor + golden pulse wave + starfield
-  |       - Optical frustum shift placing focal sculpture in desktop right expanse while edge-fading to #0b0c0f
+  |       - 单个高精度结构与星盘倒影
+  |       - 72 刻度抗锯齿星盘、过渡金光和星场
+  |       - 偏移光心，在桌面端将主体落在右侧留白
   |
-  +---> web/src/observatoryCanvas.ts (Automatic Canvas2D Fallback)
-  |       - Same 4-structure low-detail orrery, optical shift, depth-sorted faces & crease lines
+  +---> web/src/observatoryCanvas.ts（Canvas2D 后备渲染）
+  |       - 单个低精度结构及按深度排序的面与折痕线
+  |       - 共用相机、星场与星盘脉冲
   |
   +---> web/src/MathObservatory3D.tsx (+ observatory3d.css)
-          - Pure ambient background layer (aria-hidden="true", pointer-events: none, zero buttons/HUD)
-          - Autonomous gentle orbit + subtle passive window pointer parallax
-          - IntersectionObserver + visibilitychange + prefers-reduced-motion guards
-          - Mounted directly as full-bleed Hero backdrop in:
-              1) HomePage.tsx  (.home-hero: leadSpecimen="hopf")
-              2) StoryPage.tsx (.story-hero: leadSpecimen="klein")
+          - 共用播放时钟、洗牌顺序和被动指针视差
+          - IntersectionObserver、visibilitychange 与 prefers-reduced-motion
+          - 全幅装饰背景（aria-hidden="true"、pointer-events: none）
+              1) HomePage.tsx  (.home-hero)
+              2) StoryPage.tsx (.story-hero)
 ```
 
 ---
@@ -70,6 +71,6 @@ web/src/mathModels.ts (+ mathModels.test.ts)
 
 ## 5. 验收与门禁
 
-- **几何与数学单测**：`web/src/mathModels.test.ts` 接入 `npm --prefix web test`，校验全部 4 组高/低精度模型的有限性、单位法向、非空折痕边、归一化包围球半径、星座确定性与矩阵投影（含光学偏移）不变量。
-- **双路径实机验证**：在本地与线上环境使用 Playwright `chromium_headless_shell` 验证 WebGL2 路径、WebGL 禁用后的 Canvas2D 自动降级路径、`prefers-reduced-motion: reduce` 静态路径、无手动控件/无首屏首证卡，以及 1440px 桌面端与 390px 移动端零控制台错误、零页面异常、零横向溢出。
-- **全仓门禁**：完整通过 `mise exec -- chrono-harness check`、`browser_policy.sh`、Web 构建与单测，并在合入 `dev` 部署生产后对线上页面进行截图目视验收。
+- `npm --prefix web test` 验证几何、矩阵投影、确定性洗牌、跨轮去重及淡出、消隐和淡入的时序。在 `web` 目录运行 `npx tsc --noEmit` 进行类型检查。
+- 双路径目视验收在 1440px 桌面端和 390px 移动端检查 WebGL2 和 Canvas2D 的单主体切换、星盘脉冲、减弱动态效果、离屏和标签页隐藏暂停，以及首屏构图。
+- Web 构建、`browser_policy.sh` 和 `mise exec -- chrono-harness check` 执行登记的构建与政策检查。合入 `dev` 并部署后，对线上页面做截图目视验收。
