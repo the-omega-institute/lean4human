@@ -56,7 +56,7 @@ uvx --from copier==9.19.1 copier update --defaults --vcs-ref :current: --answers
 
 ## Rust 业务验证
 
-讨论区话题和评论共用 `api/src/discussions/pagination.rs`。`verify.discussion-page` 证明保留的记录是输入的前缀，以及返回的游标位置是本页最后一条。MongoDB 查询顺序和 HTTP 响应由 API 行为测试验收。修改 Rust 业务时，先写明业务契约，再把生产函数、Verus 操作和受影响的测试登记在 FILEMAP 和 projects 中。运行 `mise exec -- chrono-harness check` 检查已提交的候选。
+列表处理函数把已排序的记录和页长传给 `api/src/pagination.rs`。`verify.pagination` 证明函数按页长保留输入前缀，仅在前缀非空且还有记录时返回末项下标。页长为零时返回空页和空游标。讨论区话题和评论传入页长 20，从返回的下标取得记录 ID。MongoDB 查询顺序和 HTTP 响应由 API 行为测试验收。修改 Rust 业务时，先写明业务契约，再把生产函数、Verus 操作和受影响的测试登记在 FILEMAP 和 projects 中。运行 `mise exec -- chrono-harness check` 检查已提交的候选。
 
 服务账号授权复用已登记的 `verify.proxy-condition` 操作和 `api/src/permissions/decision.rs` 中的生产函数。证明覆盖个人管理员判定、候选与版本要求、更新一项账号记录。证明以站点已验证 NyxID 签名、防重放与委托查询结果、按同一动作和主体查询策略、以及以 MongoDB 版本条件写入为前提。HTTP 测试覆盖这些边界。
 

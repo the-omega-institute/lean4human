@@ -144,7 +144,7 @@
           ]
         },
         "verify": {
-          "operation": "verify.discussion-page",
+          "operation": "verify.pagination",
           "tool": "verus",
           "argv": [
             "--crate-type=lib",
@@ -154,10 +154,10 @@
             "2",
             "--output-json",
             "--compile",
-            "--emit=link=.chrono-harness/state/api/verify.discussion-page.rlib,dep-info=.chrono-harness/state/api/verify.discussion-page.rlib.d",
-            "api/src/discussions/pagination.rs",
+            "--emit=link=.chrono-harness/state/api/verify.pagination.rlib,dep-info=.chrono-harness/state/api/verify.pagination.rlib.d",
+            "api/src/pagination.rs",
             "-o",
-            ".chrono-harness/state/api/verify.discussion-page.rlib",
+            ".chrono-harness/state/api/verify.pagination.rlib",
             "-Zchecksum-hash-algorithm=sha256"
           ],
           "output_contract": {
