@@ -1,5 +1,5 @@
 use super::*;
-use mongodb::bson::{doc, Document};
+use mongodb::bson::{doc, DateTime, Document};
 
 const IDENTITY: &str = "/api/auth/github/identity";
 const START: &str = "/api/auth/github/start?lang=zh";
@@ -664,26 +664,56 @@ async fn contributions_follow_binding_changes_and_deduplicate_verified_prs_befor
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
-async fn public_leaderboard_can_return_an_empty_snapshot() {
+async fn public_leaderboard_serves_the_last_background_snapshot() {
     let app = mongo_app().await;
-    let result = expect(
-        &app,
-        M::GET,
-        LEADERBOARD,
-        &HeaderMap::new(),
-        Value::Null,
-        200,
-    )
-    .await;
+    let guest = HeaderMap::new();
+    expect(&app, M::GET, LEADERBOARD, &guest, Value::Null, 503).await;
+    leaderboard::refresh(&app, DateTime::from_millis(600_000))
+        .await
+        .unwrap();
+
+    app.store
+        .db
+        .collection("proofProblems")
+        .insert_one(problem(
+            "L4H-20261202-120103-ABCD-FirstStatement",
+            "ready",
+            "100",
+            "first",
+        ))
+        .await
+        .unwrap();
+    app.store
+        .db
+        .collection("proofRecords")
+        .insert_one(proof("100", "42", "19", "10", 1, &"b".repeat(40)))
+        .await
+        .unwrap();
+
+    // The empty snapshot was published before this contribution was written.
+    let previous = expect(&app, M::GET, LEADERBOARD, &guest, Value::Null, 200).await;
     let updated = time::OffsetDateTime::parse(
-        result["updatedAt"].as_str().unwrap(),
+        previous["updatedAt"].as_str().unwrap(),
         &time::format_description::well_known::Rfc3339,
     )
     .unwrap();
     assert_eq!(updated.offset(), time::UtcOffset::UTC);
     assert_eq!(
-        result,
-        json!({"updatedAt": result["updatedAt"], "entries":[]})
+        previous,
+        json!({"updatedAt": previous["updatedAt"], "entries":[]})
+    );
+    assert_eq!(
+        expect(&app, M::GET, LEADERBOARD, &guest, Value::Null, 200).await,
+        previous
+    );
+
+    leaderboard::refresh(&app, DateTime::from_millis(1_200_000))
+        .await
+        .unwrap();
+    let current = expect(&app, M::GET, LEADERBOARD, &guest, Value::Null, 200).await;
+    assert_eq!(
+        current["entries"],
+        json!([{"githubId":"19", "login":"old-login", "verifiedPrs":1}])
     );
     app.store.db.drop().await.unwrap();
 }
@@ -759,6 +789,7 @@ async fn public_leaderboard_ranks_distinct_verified_prs_for_current_published_ta
         .await
         .unwrap();
 
+    leaderboard::refresh(&app, DateTime::now()).await.unwrap();
     let result = expect(
         &app,
         M::GET,

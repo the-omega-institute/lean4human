@@ -5,9 +5,10 @@ type Contributor = {
 }
 
 type Leaderboard = { updatedAt: string; entries: Contributor[] }
-export type LeaderboardState = { snapshot: Leaderboard | null; status: 'loading' | 'ready' | 'error' }
+export type LeaderboardState = { snapshot: Leaderboard | null; status: 'loading' | 'ready' | 'delayed' | 'error' }
 
 const tenMinutes = 10 * 60 * 1000
+const publicationGrace = 15_000
 
 function validContributor(row: Partial<Contributor> | null): row is Contributor {
   return row !== null && typeof row.githubId === 'string' && /^[1-9]\d*$/.test(row.githubId)
@@ -15,10 +16,7 @@ function validContributor(row: Partial<Contributor> | null): row is Contributor 
     && typeof row.verifiedPrs === 'number' && Number.isSafeInteger(row.verifiedPrs) && row.verifiedPrs > 0
 }
 
-async function readLeaderboard(signal: AbortSignal, request: typeof fetch): Promise<Leaderboard> {
-  const response = await request('/api/v1/leaderboard', {
-    credentials: 'omit', cache: 'no-store', headers: { Accept: 'application/json' }, signal,
-  })
+async function readSnapshot(response: Response): Promise<Leaderboard> {
   if (!response.ok) throw new Error('Leaderboard request failed.')
   const data = await response.json()
   if (typeof data?.updatedAt !== 'string' || !Number.isFinite(Date.parse(data.updatedAt))
@@ -33,18 +31,34 @@ export function watchLeaderboard(publish: (state: LeaderboardState) => void, req
   let pending: AbortController | undefined
   let timer: ReturnType<typeof setTimeout>
 
-  async function refresh() {
+  function schedule(delay: number, allowFollowup = true) {
     clearTimeout(timer)
-    timer = setTimeout(refresh, tenMinutes - Date.now() % tenMinutes)
+    timer = setTimeout(() => void refresh(allowFollowup), delay)
+  }
+
+  async function refresh(allowFollowup = true) {
+    schedule(tenMinutes - Date.now() % tenMinutes)
     pending?.abort()
     const current = new AbortController()
     pending = current
     publish({ snapshot, status: 'loading' })
     try {
-      const result = await readLeaderboard(current.signal, request)
+      const response = await request('/api/v1/leaderboard', {
+        credentials: 'omit', cache: 'no-store', headers: { Accept: 'application/json' }, signal: current.signal,
+      })
+      const result = response.status === 503 ? null : await readSnapshot(response)
       if (current.signal.aborted) return
-      snapshot = result
-      publish({ snapshot, status: 'ready' })
+      const responseDate = Date.parse(response.headers.get('Date') ?? '')
+      const now = Number.isFinite(responseDate) ? responseDate : Date.now()
+      const windowStart = now - now % tenMinutes
+      const untilBoundary = windowStart + tenMinutes - now
+      if (result && (!snapshot || Date.parse(result.updatedAt) >= Date.parse(snapshot.updatedAt))) snapshot = result
+      const fresh = snapshot && Date.parse(snapshot.updatedAt) >= windowStart
+      const status = !result ? 'error' : fresh ? 'ready' : 'delayed'
+      // The scheduled job may still be publishing at the UTC boundary.
+      if (status !== 'ready' && allowFollowup && publicationGrace < untilBoundary) schedule(publicationGrace, false)
+      else schedule(untilBoundary)
+      publish({ snapshot, status })
     } catch {
       if (!current.signal.aborted) publish({ snapshot, status: 'error' })
     }

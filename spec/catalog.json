@@ -96,7 +96,7 @@
       "acceptance": [
         "Count a verified proof or disproof PR once per repository and pull request for a currently published target. Attribute it to the original author's stable GitHub user ID across reruns and account renames.",
         "Show up to 100 contributors by descending PR count, breaking ties by ascending numeric GitHub ID. Display the position, GitHub login, PR count and snapshot time.",
-        "Load on entry and refresh the open page at each UTC ten-minute boundary. If a refresh fails, retain the last successful snapshot and its time, show the failure and allow retry. A successful empty snapshot has its own empty state."
+        "Publish at startup and at every UTC ten-minute boundary, including when there are no HTTP requests. Opening the page reads the latest successful snapshot, and the open page fetches each new window. If a refresh fails, retain the last successful snapshot and its time, show the failure and allow retry. A successful empty snapshot has its own empty state."
       ],
       "evidence": [
         "https://github.com/the-omega-institute/lean4human/issues/252"

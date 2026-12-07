@@ -30,6 +30,7 @@ export function LeaderboardPage({ locale }: { locale: Locale }) {
       <span>{copy.schedule}</span>
       {snapshot && <span>{copy.updated} <time dateTime={snapshot.updatedAt}>{date.format(new Date(snapshot.updatedAt))}</time></span>}
     </div>
+    {status === 'delayed' && <p className="leaderboard-status" role="status">{copy.delayed}</p>}
     {status === 'error' && <div className="leaderboard-status">
       <p role="status">{snapshot ? copy.stale : copy.unavailable}</p>
       <button className="secondary-button" onClick={() => void board.current?.refresh()}>{copy.retry}</button>

@@ -9,6 +9,7 @@
   "loading": "Loading leaderboard…",
   "empty": "No verified proof contributions yet.",
   "unavailable": "The leaderboard couldn’t be loaded.",
+  "delayed": "The latest ranking is still pending. Showing the previous update.",
   "stale": "The update failed. Showing the last successful ranking.",
   "retry": "Retry"
 }

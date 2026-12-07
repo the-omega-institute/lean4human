@@ -31,7 +31,7 @@ use axum::{
 };
 use serde_json::{json, Value};
 use std::{collections::HashMap, env, error::Error, sync::Arc, time::Duration};
-use summer::plugin::MutableComponentRegistry;
+use summer::plugin::{ComponentRegistry, MutableComponentRegistry};
 use summer_web::{WebConfigurator, WebPlugin};
 
 #[derive(serde::Deserialize)]
@@ -113,7 +113,7 @@ pub struct Application {
     public_problems: problems::PublicProblems,
     problem_votes: votes::ProblemVotes,
     account_contributions: contributions::AccountContributions,
-    leaderboard: leaderboard::LeaderboardCache,
+    leaderboard: leaderboard::ContributorBoard,
     identity: identity::Verifier,
     browser: Option<auth::Browser>,
     github: github::GitHub,
@@ -196,15 +196,15 @@ impl Application {
             actions: permissions::ACTIONS,
             policy_cache: Default::default(),
             identity,
+            leaderboard: leaderboard::ContributorBoard::new(store.db.clone()),
             store,
             public_problems: problems::PublicProblems::default(),
             problem_votes: votes::ProblemVotes::default(),
             account_contributions: contributions::AccountContributions::default(),
-            leaderboard: leaderboard::LeaderboardCache::default(),
         }))
     }
 }
-async fn router(app: App) -> std::result::Result<Router, Box<dyn Error>> {
+fn portal(app: App) -> summer::app::AppBuilder {
     let routes = catalog::routes()
         .route("/api/auth/nyxid/login", get(auth::login))
         .route("/api/auth/nyxid/callback", get(auth::callback))
@@ -235,14 +235,18 @@ async fn router(app: App) -> std::result::Result<Router, Box<dyn Error>> {
             },
         ))
         .with_state(app.clone());
-    let runtime = summer::App::new()
+    let mut portal = summer::App::new();
+    portal
         .use_config_str("")
         .add_component(app)
         .add_router(routes)
-        .add_plugin(WebPlugin)
-        .build()
-        .await?;
-    Ok(summer_web::finalize_router(&runtime, ""))
+        .add_plugin(WebPlugin);
+    portal
+}
+
+#[cfg(test)]
+async fn router(app: App) -> std::result::Result<Router, Box<dyn Error>> {
+    Ok(summer_web::finalize_router(&portal(app).build().await?, ""))
 }
 
 #[tokio::main]
@@ -254,14 +258,27 @@ async fn main() -> std::result::Result<(), Box<dyn Error>> {
             .unwrap_or("../app.config.json"),
     )?;
     let app = Application::new(serde_json::from_str(&config)?, &env).await?;
-    let api = router(app.clone()).await?;
+    let runtime = portal(app.clone())
+        .add_plugin(summer_job::JobPlugin)
+        .build()
+        .await?;
+    let api = summer_web::finalize_router(&runtime, "");
+    let mut scheduler = runtime.get_expect_component::<summer_job::JobScheduler>();
     let port = env.get("PORT").map_or(Ok(3001), |p| p.parse::<u16>())?;
     let listener = tokio::net::TcpListener::bind(("0.0.0.0", port)).await?;
+    leaderboard::start_schedule(&scheduler, &app).await?;
     println!("Chrono API listening on {}", listener.local_addr()?);
-    tokio::select! {
-        result = axum::serve(listener, api) => result?,
-        _ = app.problem_provisioner.run_pending_publishers() => unreachable!(),
-        _ = proofs::run_pending(&app) => unreachable!(),
-    }
+    let server =
+        axum::serve(listener, api).with_graceful_shutdown(summer::signal::shutdown_signal("api"));
+    let (_, served) = tokio::join!(leaderboard::scheduled_refresh(&app), async {
+        tokio::select! {
+            result = server => result,
+            _ = app.problem_provisioner.run_pending_publishers() => unreachable!(),
+            _ = proofs::run_pending(&app) => unreachable!(),
+        }
+    });
+    scheduler.shutdown().await?;
+    app.leaderboard.stop().await?;
+    served?;
     Ok(())
 }

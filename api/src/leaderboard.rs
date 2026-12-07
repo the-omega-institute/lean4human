@@ -1,9 +1,19 @@
 use super::*;
 use futures_util::TryStreamExt;
-use mongodb::bson::{doc, DateTime, Document};
+use kameo::{
+    actor::{ActorRef, Spawn},
+    error::SendError,
+    message::{Context, Message},
+    Actor,
+};
+use mongodb::{
+    bson::{doc, DateTime, Document},
+    Database,
+};
 use serde::{Deserialize, Serialize};
 use std::future::Future;
-use tokio::sync::Mutex;
+use summer_job::JobScheduler;
+use tokio::sync::watch;
 use utoipa::ToSchema;
 
 const WINDOW_MS: i64 = 600_000;
@@ -27,34 +37,108 @@ pub(super) struct Leaderboard {
     entries: Vec<LeaderboardEntry>,
 }
 
-#[derive(Default)]
-pub(super) struct LeaderboardCache {
-    current: Mutex<Option<(i64, Leaderboard)>>,
+pub(super) struct ContributorBoard {
+    worker: ActorRef<BoardWorker>,
+    latest: watch::Receiver<Option<(i64, Leaderboard)>>,
 }
 
-impl LeaderboardCache {
-    async fn snapshot(
-        &self,
-        clock: impl FnOnce() -> DateTime,
-        read: impl Future<Output = Result<Vec<LeaderboardEntry>>>,
-    ) -> Result<Leaderboard> {
-        // Readers queued behind a refresh must check their own window after taking the lock.
-        let mut cached = self.current.lock().await;
-        let now = clock();
-        let window = now.timestamp_millis().div_euclid(WINDOW_MS);
-        if let Some((_, board)) = cached.as_ref().filter(|(saved, _)| *saved == window) {
-            return Ok(board.clone());
+impl ContributorBoard {
+    pub(super) fn new(database: Database) -> Self {
+        let (published, latest) = watch::channel(None);
+        Self {
+            worker: BoardWorker::spawn(BoardWorker {
+                database,
+                published,
+            }),
+            latest,
         }
-        let board = Leaderboard {
-            updated_at: now.try_to_rfc3339_string().map_err(|_| BAD_DATA)?,
-            entries: read.await?,
-        };
-        *cached = Some((window, board.clone()));
-        Ok(board)
+    }
+
+    pub(super) async fn stop(&self) -> std::result::Result<(), Box<dyn Error>> {
+        self.worker.stop_gracefully().await?;
+        self.worker.wait_for_shutdown().await;
+        Ok(())
     }
 }
 
-async fn ranked_entries(app: &Application) -> Result<Vec<LeaderboardEntry>> {
+#[derive(Actor)]
+struct BoardWorker {
+    database: Database,
+    published: watch::Sender<Option<(i64, Leaderboard)>>,
+}
+
+struct Refresh(DateTime);
+
+impl Message<Refresh> for BoardWorker {
+    type Reply = Result<()>;
+
+    async fn handle(
+        &mut self,
+        Refresh(at): Refresh,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let query = tokio::time::timeout(Duration::from_secs(8), ranked_entries(&self.database));
+        publish(&self.published, at, async {
+            query.await.map_err(|_| BAD_DATA)?
+        })
+        .await
+    }
+}
+
+async fn publish(
+    published: &watch::Sender<Option<(i64, Leaderboard)>>,
+    at: DateTime,
+    read: impl Future<Output = Result<Vec<LeaderboardEntry>>>,
+) -> Result<()> {
+    let window = at.timestamp_millis().div_euclid(WINDOW_MS);
+    if published
+        .borrow()
+        .as_ref()
+        .is_some_and(|(last, _)| *last >= window)
+    {
+        return Ok(());
+    }
+    let snapshot = Leaderboard {
+        updated_at: at.try_to_rfc3339_string().map_err(|_| BAD_DATA)?,
+        entries: read.await?,
+    };
+    published.send_replace(Some((window, snapshot)));
+    Ok(())
+}
+
+pub(super) async fn refresh(app: &Application, at: DateTime) -> Result<()> {
+    app.leaderboard
+        .worker
+        .ask(Refresh(at))
+        .await
+        .map_err(|error| match error {
+            SendError::HandlerError(cause) => cause,
+            _ => BAD_DATA,
+        })
+}
+
+pub(super) async fn scheduled_refresh(app: &Application) {
+    if let Err(error) = refresh(app, DateTime::now()).await {
+        eprintln!("Contributor leaderboard refresh failed: {error:?}");
+    }
+}
+
+pub(super) async fn start_schedule(
+    scheduler: &JobScheduler,
+    app: &App,
+) -> std::result::Result<(), Box<dyn Error>> {
+    let source = app.clone();
+    // Summer's Job::cron uses local time. Its scheduler's native constructor uses UTC.
+    let job = tokio_cron_scheduler::Job::new_async("0 */10 * * * *", move |_, _| {
+        let app = source.clone();
+        Box::pin(async move { scheduled_refresh(&app).await })
+    })?;
+    scheduler.add(job).await?;
+    scheduler.start().await?;
+    Ok(())
+}
+
+async fn ranked_entries(database: &Database) -> Result<Vec<LeaderboardEntry>> {
     let author = doc! {
         "author.githubId": {"$regex": proofs::GITHUB_ID_PATTERN},
         "author.login": {"$ne": ""},
@@ -83,9 +167,7 @@ async fn ranked_entries(app: &Application) -> Result<Vec<LeaderboardEntry>> {
         doc! {"$limit": LIMIT},
         doc! {"$project": {"_id": 0, "githubId": "$_id", "login": 1, "verifiedPrs": 1}},
     ]);
-    let entries = app
-        .store
-        .db
+    let entries = database
         .collection::<Document>(store::PROOF_RECORDS)
         .aggregate(stages)
         .with_type::<LeaderboardEntry>()
@@ -100,12 +182,14 @@ async fn ranked_entries(app: &Application) -> Result<Vec<LeaderboardEntry>> {
 /// Rank public proof contributors by distinct verified PRs, refreshed in ten-minute UTC windows.
 #[utoipa::path(get, path = "/api/v1/leaderboard", operation_id = "getContributorLeaderboard",
     responses((status = 200, description = "Top 100 contributors by verified PR count, then numeric GitHub ID", body = Leaderboard),
-        (status = 503, description = "The current snapshot could not be built")))]
+        (status = 503, description = "The first successful snapshot is not yet available")))]
 pub(super) async fn read(State(app): State<App>) -> Result<Json<Leaderboard>> {
     app.leaderboard
-        .snapshot(DateTime::now, ranked_entries(&app))
-        .await
-        .map(Json)
+        .latest
+        .borrow()
+        .as_ref()
+        .map(|(_, board)| Json(board.clone()))
+        .ok_or(BAD_DATA)
 }
 
 #[cfg(test)]
@@ -113,32 +197,31 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn concurrent_reads_share_the_window_and_failed_refresh_can_recover() {
-        let cache = LeaderboardCache::default();
-        let calls = std::cell::Cell::new(0);
-        let load = || async {
-            calls.set(calls.get() + 1);
-            tokio::task::yield_now().await;
-            Ok(vec![])
-        };
-        let old = || DateTime::from_millis(5_000);
-        let next = || DateTime::from_millis(600_000);
-
-        let (first, simultaneous) =
-            tokio::join!(cache.snapshot(old, load()), cache.snapshot(old, load()));
-        let first = first.unwrap();
-        assert_eq!(first.updated_at, simultaneous.unwrap().updated_at);
-        let end_of_window = cache
-            .snapshot(|| DateTime::from_millis(599_999), load())
+    async fn scheduled_refresh_retains_the_last_success_until_the_next_success() {
+        let (published, latest) = watch::channel(None);
+        let old = DateTime::from_millis(599_999);
+        let next = DateTime::from_millis(600_000);
+        assert!(latest.borrow().is_none());
+        publish(&published, old, async { Ok(vec![]) })
             .await
             .unwrap();
-        assert_eq!(first.updated_at, end_of_window.updated_at);
-        assert_eq!(calls.get(), 1);
-
-        assert!(cache.snapshot(next, async { Err(BAD_DATA) }).await.is_err());
-        let fresh = cache.snapshot(next, load()).await.unwrap();
-        assert_eq!(fresh.updated_at, next().try_to_rfc3339_string().unwrap());
-        assert!(fresh.entries.is_empty());
-        assert_eq!(calls.get(), 2);
+        // A duplicate tick in the same window must not execute its query.
+        publish(&published, old, async { panic!("duplicate query") })
+            .await
+            .unwrap();
+        assert!(publish(&published, next, async { Err(BAD_DATA) })
+            .await
+            .is_err());
+        assert_eq!(
+            latest.borrow().as_ref().unwrap().1.updated_at,
+            old.try_to_rfc3339_string().unwrap()
+        );
+        publish(&published, next, async { Ok(vec![]) })
+            .await
+            .unwrap();
+        assert_eq!(
+            latest.borrow().as_ref().unwrap().1.updated_at,
+            next.try_to_rfc3339_string().unwrap()
+        );
     }
 }

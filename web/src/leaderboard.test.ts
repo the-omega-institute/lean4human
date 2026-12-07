@@ -21,9 +21,9 @@ function observation() {
   }
 }
 
-test('reads anonymously on open and each UTC ten-minute boundary, preserving the snapshot after failure', async t => {
+test('reads anonymously on open and each UTC ten-minute boundary, preserving the snapshot after failure', { timeout: 3_000 }, async t => {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: start })
-  const responses = [Response.json(first), new Response(null, { status: 503 }), Response.json(second)]
+  const responses = [Response.json(first), new Response(null, { status: 500 }), Response.json(second)]
   let reads = 0
   const events = observation()
   const initial = events.take()
@@ -47,7 +47,7 @@ test('reads anonymously on open and each UTC ten-minute boundary, preserving the
   assert.deepEqual(await recovered, { snapshot: second, status: 'ready' })
 })
 
-test('an invalid initial snapshot offers a retry without recording a successful update', async t => {
+test('an invalid initial snapshot offers a retry without recording a successful update', { timeout: 3_000 }, async t => {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: start })
   const events = observation()
   const initial = events.take()
@@ -60,7 +60,7 @@ test('an invalid initial snapshot offers a retry without recording a successful 
   assert.deepEqual(await retried, { snapshot: first, status: 'ready' })
 })
 
-test('superseded requests and responses arriving after unmount cannot publish or restart the timer', async t => {
+test('superseded requests and responses arriving after unmount cannot publish or restart the timer', { timeout: 3_000 }, async t => {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: start })
   const calls: { signal: AbortSignal; done: ReturnType<typeof Promise.withResolvers<Response>> }[] = []
   const states: LeaderboardState[] = []
@@ -87,4 +87,37 @@ test('superseded requests and responses arriving after unmount cannot publish or
   t.mock.timers.tick(1_200_000)
   assert.equal(calls.length, 3)
   assert.deepEqual(states.filter(state => state.status !== 'loading'), [{ snapshot: second, status: 'ready' }])
+})
+
+test('a snapshot from the previous server window gets one follow-up even when the browser clock is behind', { timeout: 3_000 }, async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: start })
+  const events = observation()
+  const responses = ['08:10:00', '08:10:15', '08:20:00'].map((time, i) =>
+    Response.json(i === 2 ? second : first, { headers: { Date: 'Mon, 07 Dec 2026 ' + time + ' GMT' } }))
+  const read = t.mock.fn(async () => responses.shift()!)
+  const initial = events.take()
+  const board = watchLeaderboard(events.publish, read)
+  t.after(board.stop)
+  assert.deepEqual(await initial, { snapshot: first, status: 'delayed' })
+  const followup = events.take()
+  t.mock.timers.tick(15_000)
+  assert.deepEqual(await followup, { snapshot: first, status: 'delayed' })
+  t.mock.timers.tick(584_999)
+  assert.equal(read.mock.callCount(), 2)
+  const recovered = events.take()
+  t.mock.timers.tick(1)
+  assert.deepEqual(await recovered, { snapshot: second, status: 'ready' })
+})
+
+test('a cold server at the ten-minute boundary can publish its first snapshot before the next window', { timeout: 3_000 }, async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.parse('2026-12-07T08:20:00Z') })
+  const events = observation()
+  const responses = [new Response(null, { status: 503 }), Response.json(second)]
+  const initial = events.take()
+  const board = watchLeaderboard(events.publish, async () => responses.shift()!)
+  t.after(board.stop)
+  assert.deepEqual(await initial, { snapshot: null, status: 'error' })
+  const ready = events.take()
+  t.mock.timers.tick(15_000)
+  assert.deepEqual(await ready, { snapshot: second, status: 'ready' })
 })
