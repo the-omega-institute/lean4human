@@ -248,7 +248,21 @@ pub(crate) fn valid_state(s: &str) -> bool {
         && s.bytes()
             .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
 }
-pub async fn login(
+pub(crate) const AUTHORIZE_PATH: &str = "/api/auth/nyxid/authorize";
+
+pub async fn login(State(a): State<App>, Query(q): Query<HashMap<String, String>>) -> Response {
+    let lang = q.get("lang").map(String::as_str);
+    let Some(b) = &a.browser else {
+        return redirect(&account(lang, Some("unavailable")));
+    };
+    // Establish the callback origin before issuing its host-only flow cookie.
+    let lang = lang
+        .and_then(registered_locale)
+        .unwrap_or(&LOCALES.default_locale);
+    redirect(&format!("{}{AUTHORIZE_PATH}?lang={lang}", b.origin))
+}
+
+pub async fn authorize(
     State(a): State<App>,
     h: HeaderMap,
     Query(q): Query<HashMap<String, String>>,

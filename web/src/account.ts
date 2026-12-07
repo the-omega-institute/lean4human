@@ -22,6 +22,22 @@ export type BrowserSession = {
   user: { subject: string; name: string | null } | null
 }
 
+type BrowserAccountState = {
+  session: BrowserSession | null
+  displayIdentity?: string
+}
+
+export function updateBrowserAccount(
+  previous: BrowserAccountState, result: BrowserSession | 'unavailable' | 'changed',
+): BrowserAccountState {
+  if (result === 'unavailable') return { ...previous, session: null }
+  if (result === 'changed') return { session: null }
+  return {
+    session: result,
+    displayIdentity: result.user?.name?.trim() || result.user?.subject,
+  }
+}
+
 export const accountChannelName = 'chrono-app:account'
 
 export function expectedSubjectHeader(subject: string) {

@@ -5,6 +5,7 @@
   "checking": "正在检查登录状态…",
   "check": "检查登录状态",
   "sessionError": "暂时无法检查登录状态，请重试。",
+  "lastSessionError": "暂时无法核实当前登录状态。显示的是上次确认的账号。",
   "logoutError": "暂时无法确认是否已退出，请先检查登录状态。",
   "appFallback": "此应用",
   "signedIn": "已登录{appName}。",

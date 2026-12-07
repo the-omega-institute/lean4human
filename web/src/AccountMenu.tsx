@@ -17,7 +17,7 @@ export function AccountMenu({ account, label, locale, atCenter, atService, atAdm
   const href = pageHref(locale, 'account')
   const { session, leaving, error } = account
   const user = session?.user
-  const identity = user?.name?.trim() || user?.subject
+  const identity = account.displayIdentity
   const [signedOut, setSignedOut] = useState<BrowserSession | null>(null)
   const sessionGroup = useRef<HTMLDivElement>(null)
 
