@@ -78,6 +78,7 @@ pub(crate) struct TargetMock {
     review_head: String,
     review_pull: bool,
     review_draft: bool,
+    stale_bound_pull: bool,
     lose_ready_response: bool,
     pub(crate) review_check_complete: bool,
     review_check_failed: bool,
@@ -230,10 +231,15 @@ impl TargetMock {
         let bot = json!({"login":"publisher[bot]","id":if self.changed_review_actor {86} else {85},"type":"Bot"});
         let merged = self.head() == ADMITTED;
         if path == "pulls/3" {
+            let visible_head = if self.stale_bound_pull && self.review_head == REVIEW_CANDIDATE {
+                REVIEW_PACKET
+            } else {
+                &self.review_head
+            };
             Json(json!({"number":3,"node_id":"PR_test_review","draft":self.review_draft,"merged":merged,"state":if merged{"closed"}else{"open"},
             "changed_files":self.review_files.len(),"merge_commit_sha":if merged{Some(ADMITTED)}else{None},
             "user":bot,"merged_by":if merged{bot.clone()}else{Value::Null},
-            "head":{"sha":self.review_head,"ref":self.review_branch,"repo":{"id":id,"full_name":repo}},
+            "head":{"sha":visible_head,"ref":self.review_branch,"repo":{"id":id,"full_name":repo}},
             "base":{"ref":"main","repo":{"id":id,"full_name":repo},"sha":if self.review_main_advanced { REVIEW_ADVANCED } else { BACKFILLED }}})).into_response()
         } else {
             Json(self.review_files.keys().map(|path|json!({"filename":path,"status":if path==REGISTRY || path==FILEMAP {"modified"}else{"added"}})).collect::<Vec<_>>()).into_response()
@@ -771,6 +777,17 @@ async fn reviewed_publication_recovers_branch_and_merge_and_verifies_the_candida
         assert!(!mock.target.review_pull);
         mock.target.review_main_advanced = true;
         mock.target.lose_review_ref = false;
+        mock.target.stale_bound_pull = true;
+    }
+    fixture.service().resume(fixture.id).await.unwrap();
+    fixture.assert_waiting_target().await;
+    fixture.service().resume(fixture.id).await.unwrap();
+    fixture.assert_waiting_target().await;
+    {
+        let mut mock = fixture.mock.lock().await;
+        assert_eq!(mock.target.review_head, REVIEW_CANDIDATE);
+        assert!(mock.target.review_draft);
+        mock.target.stale_bound_pull = false;
         mock.target.lose_ready_response = true;
     }
     let status = fixture.service().resume(fixture.id).await.unwrap();
