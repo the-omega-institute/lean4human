@@ -248,6 +248,7 @@ pub struct Repository {
     pub full_name: String,
     pub default_branch: String,
     pub description: Option<String>,
+    homepage: Option<String>,
     pub visibility: Option<String>,
     pub template_repository: Option<TemplateRepository>,
     #[serde(default)]
@@ -1169,31 +1170,59 @@ impl Session<'_> {
             decode(site, StatusCode::OK, error).await?
         };
         use crate::publication_policy::{pages, Pages};
-        let (method, expected) = match pages(
+        let workflow = json!({"build_type": "workflow"});
+        let site: Value = match pages(
             missing,
             config["build_type"] == "workflow",
             config["build_type"] == "legacy",
         ) {
-            Pages::Create => (Method::POST, StatusCode::CREATED),
-            Pages::Reuse => return Ok(()),
-            Pages::Update => (Method::PUT, StatusCode::NO_CONTENT),
+            Pages::Create => {
+                read(
+                    request(Method::POST).json(&workflow),
+                    StatusCode::CREATED,
+                    error,
+                )
+                .await?
+            }
+            Pages::Reuse => config,
+            Pages::Update => {
+                let response = request(Method::PUT)
+                    .json(&workflow)
+                    .send()
+                    .await
+                    .map_err(|cause| Failure::from(error).with_transport_error(cause))?;
+                if response.status() != StatusCode::NO_CONTENT {
+                    return Err(Failure::response(error, &response));
+                }
+                read(request(Method::GET), StatusCode::OK, error).await?
+            }
             Pages::Reject => return Err(error.into()),
         };
-        let response = request(method)
-            .json(&json!({"build_type": "workflow"}))
-            .send()
-            .await
-            .map_err(|cause| Failure::from(error).with_transport_error(cause))?;
-        if response.status() != expected {
-            return Err(Failure::response(error, &response));
-        }
-        let config: Value = if expected == StatusCode::CREATED {
-            decode(response, expected, error).await?
-        } else {
-            read(request(Method::GET), StatusCode::OK, error).await?
-        };
-        if config["build_type"] != "workflow" {
+        if site["build_type"] != "workflow" {
             return Err(error.into());
+        }
+        if repository
+            .homepage
+            .as_deref()
+            .unwrap_or_default()
+            .is_empty()
+        {
+            let homepage = site["html_url"]
+                .as_str()
+                .filter(|url| !url.is_empty())
+                .ok_or(error)?;
+            let updated: Repository = read(
+                github
+                    .request(Method::PATCH, &format!("repos/{}", repository.full_name))
+                    .bearer_auth(&token)
+                    .json(&json!({"homepage": homepage})),
+                StatusCode::OK,
+                error,
+            )
+            .await?;
+            if updated.id != repository.id || updated.homepage.as_deref() != Some(homepage) {
+                return Err(error.into());
+            }
         }
         Ok(())
     }

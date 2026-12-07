@@ -108,6 +108,8 @@ pub(crate) struct Mock {
     pages_writes: Vec<String>,
     pages_read_failure: Option<StatusCode>,
     lose_pages_response: bool,
+    initial_homepage: Option<&'static str>,
+    lose_homepage_response: bool,
     hooks_denied: bool,
     hook_create_calls: u32,
     hook_patch_calls: u32,
@@ -336,7 +338,8 @@ pub(crate) async fn mock_github(
                     .into_response();
             }
             assert!(mock.repository.is_none());
-            let repo = repository(&name, id, description, true);
+            let mut repo = repository(&name, id, description, true);
+            repo["homepage"] = json!(mock.initial_homepage);
             mock.repository = Some(repo.clone());
             if mock.lose_response {
                 let lost = futures_util::stream::once(async {
@@ -386,14 +389,18 @@ pub(crate) async fn mock_github(
                     return status.into_response();
                 }
                 return match mock.pages_build_type {
-                    Some(build_type) => Json(json!({"build_type":build_type})).into_response(),
+                    Some(build_type) => Json(json!({
+                        "build_type": build_type, "html_url": format!("https://papers.example.test/{name}/")
+                    })).into_response(),
                     None => StatusCode::NOT_FOUND.into_response(),
                 };
             }
             let input: Value = serde_json::from_slice(&body).unwrap();
             assert_eq!(input, json!({"build_type":"workflow"}));
             let response = match (method.as_str(), mock.pages_build_type) {
-                ("POST", None) => (StatusCode::CREATED, Json(input)).into_response(),
+                ("POST", None) => (StatusCode::CREATED, Json(json!({
+                    "build_type": "workflow", "html_url": format!("https://papers.example.test/{name}/")
+                }))).into_response(),
                 ("PUT", Some("legacy")) => StatusCode::NO_CONTENT.into_response(),
                 _ => panic!("unexpected Pages write {method}"),
             };
@@ -403,6 +410,24 @@ pub(crate) async fn mock_github(
                 return StatusCode::BAD_GATEWAY.into_response();
             }
             response
+        }
+        ("PATCH", p) if p == format!("/repos/lean4human/{name}") => {
+            assert_eq!(auth, "Bearer mock-pages-token");
+            assert_eq!(mock.pages_build_type, Some("workflow"));
+            assert_eq!(mock.target.mutations, 0);
+            let input: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(
+                input,
+                json!({"homepage": format!("https://papers.example.test/{name}/")})
+            );
+            let repo = mock.repository.as_mut().unwrap();
+            assert!(repo["homepage"].as_str().unwrap_or_default().is_empty());
+            repo["homepage"] = input["homepage"].clone();
+            let updated = repo.clone();
+            if mock.lose_homepage_response {
+                return StatusCode::BAD_GATEWAY.into_response();
+            }
+            Json(updated).into_response()
         }
         ("GET", p) if p == format!("/repos/lean4human/{name}/rulesets") => {
             assert_eq!(auth, "Bearer mock-rules-token");
@@ -737,13 +762,15 @@ async fn hook_failure_holds_target_handoff_and_lost_response_recovers_same_hook(
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
 async fn pages_uses_actions_before_the_first_publication_commit() {
-    for (initial, writes) in [
-        (None, vec!["POST"]),
-        (Some("legacy"), vec!["PUT"]),
-        (Some("workflow"), vec![]),
+    for (initial, homepage, writes) in [
+        (None, None, vec!["POST"]),
+        (Some("legacy"), Some(""), vec!["PUT"]),
+        (Some("workflow"), None, vec![]),
+        (Some("workflow"), Some("https://author.example/"), vec![]),
     ] {
         let fixture = Fixture::new(Mock {
             pages_build_type: initial,
+            initial_homepage: homepage,
             ..Mock::default()
         })
         .await;
@@ -753,10 +780,36 @@ async fn pages_uses_actions_before_the_first_publication_commit() {
             let mock = fixture.mock.lock().await;
             assert_eq!(mock.pages_build_type, Some("workflow"));
             assert_eq!(mock.pages_writes, writes);
+            let site = format!("https://papers.example.test/{NAME}/");
+            assert_eq!(
+                mock.repository.as_ref().unwrap()["homepage"],
+                homepage.filter(|url| !url.is_empty()).unwrap_or(&site)
+            );
             assert_eq!(mock.target.mutations, 1);
         }
         fixture.finish(1).await;
     }
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn pages_recovers_a_saved_homepage_after_a_lost_response() {
+    let fixture = Fixture::new(Mock {
+        lose_homepage_response: true,
+        ..Mock::default()
+    })
+    .await;
+    let result = fixture.service().resume(fixture.id).await.unwrap();
+    assert_eq!(failure(&result), FailureCode::PagesConfigurationUnavailable);
+    assert_eq!(
+        result.error.unwrap().http_status(),
+        Some(StatusCode::BAD_GATEWAY)
+    );
+    assert_eq!(fixture.mock.lock().await.target.mutations, 0);
+    fixture.service().resume(fixture.id).await.unwrap();
+    fixture.assert_waiting_target().await;
+    assert_eq!(fixture.mock.lock().await.pages_writes, ["POST"]);
+    fixture.finish(1).await;
 }
 
 #[tokio::test]
