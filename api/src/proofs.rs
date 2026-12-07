@@ -816,7 +816,12 @@ pub(crate) async fn run_pending(app: &App) {
             eprintln!("First solution recovery failed: {error:?}");
         }
     };
-    tokio::join!(backfill, run_receipt_inbox(app));
+    let pr_dates = async {
+        if let Err(error) = recover_pr_creation_times(app, "https://api.github.com").await {
+            eprintln!("PR creation time recovery failed: {error:?}");
+        }
+    };
+    tokio::join!(backfill, pr_dates, run_receipt_inbox(app));
 }
 
 async fn run_receipt_inbox(app: &App) {
@@ -1700,40 +1705,81 @@ struct GithubUser {
     login: String,
 }
 
-async fn pull_attribution(
+async fn checked_pull(
     http: &reqwest::Client,
     endpoint: &str,
     repository_id: &str,
     pull_request_number: &str,
-) -> Option<(ProofAuthor, Option<String>)> {
+) -> std::result::Result<Option<GithubPull>, reqwest::Error> {
     let pull: GithubPull = http
         .get(endpoint)
         .header("User-Agent", "lean4human")
         .header("Accept", "application/vnd.github+json")
         .timeout(Duration::from_secs(2))
         .send()
-        .await
-        .ok()?
-        .error_for_status()
-        .ok()?
+        .await?
+        .error_for_status()?
         .json()
-        .await
-        .ok()?;
-    if pull.base.repo.id.to_string() != repository_id
-        || pull.number.to_string() != pull_request_number
-    {
-        return None;
+        .await?;
+    Ok((pull.base.repo.id.to_string() == repository_id
+        && pull.number.to_string() == pull_request_number)
+        .then_some(pull))
+}
+
+impl GithubPull {
+    fn attribution(self) -> Option<(ProofAuthor, Option<String>)> {
+        let user = self.user?;
+        (user.id > 0 && !user.login.is_empty()).then(|| {
+            (
+                ProofAuthor {
+                    github_id: user.id.to_string(),
+                    login: user.login,
+                },
+                self.created_at,
+            )
+        })
     }
-    let user = pull.user?;
-    (user.id > 0 && !user.login.is_empty()).then(|| {
-        (
-            ProofAuthor {
-                github_id: user.id.to_string(),
-                login: user.login,
-            },
-            pull.created_at,
-        )
-    })
+}
+
+async fn recover_pr_creation_times(app: &App, api_origin: &str) -> Result<()> {
+    let records = app.store.proof_records().await?;
+    let missing = verified_proofs(doc! {"pullRequestCreatedAt": null});
+    let mut pairs = records.aggregate([
+        doc! {"$match": &missing},
+        doc! {"$group": {"_id": {"repositoryId": "$repositoryId", "pullRequestNumber": "$pullRequestNumber"}}},
+    ]).await?;
+    while let Some(row) = pairs.try_next().await? {
+        let pair = row.get_document("_id").map_err(|_| BAD_REGISTRY)?;
+        let repository = pair.get_str("repositoryId").map_err(|_| BAD_REGISTRY)?;
+        let number = pair
+            .get_str("pullRequestNumber")
+            .map_err(|_| BAD_REGISTRY)?;
+        if !decimal(repository) || !decimal(number) {
+            continue;
+        }
+        let endpoint = format!("{api_origin}/repositories/{repository}/pulls/{number}");
+        let pull = match checked_pull(&app.http, &endpoint, repository, number).await {
+            Ok(pull) => pull,
+            Err(error) => {
+                eprintln!("PR creation time for repository {repository}, PR {number}: {error}");
+                if matches!(
+                    error.status(),
+                    Some(StatusCode::FORBIDDEN | StatusCode::TOO_MANY_REQUESTS)
+                ) {
+                    break;
+                }
+                continue;
+            }
+        };
+        if let Some(created_at) = pull.and_then(|pull| pull.created_at) {
+            let mut filter = missing.clone();
+            filter.extend(pair.clone());
+            records
+                .update_many(filter, doc! {"$set": {"pullRequestCreatedAt": created_at}})
+                .await?;
+        }
+    }
+    Ok(())
 }
 
 async fn refresh_author(
@@ -1773,7 +1819,11 @@ async fn refresh_author(
         return;
     };
     if let Some((author, created_at)) =
-        pull_attribution(http, endpoint, &registration.repository_id, number).await
+        checked_pull(http, endpoint, &registration.repository_id, number)
+            .await
+            .ok()
+            .flatten()
+            .and_then(GithubPull::attribution)
     {
         if let Ok(author_doc) = serialize_to_document(&author) {
             let mut attribution = doc! {"author": author_doc};
