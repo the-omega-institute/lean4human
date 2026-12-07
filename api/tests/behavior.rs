@@ -3383,12 +3383,15 @@ async fn organization_admin_edits_the_policy_used_for_comment_moderation() {
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
 async fn organization_service_accounts_are_granted_per_registered_action() {
-    use crate::permissions::{Action, Principal};
+    use crate::permissions::Action;
 
     const READ: Action = Action::legacy("read", &["viewer"], true);
     const WRITE: Action = Action::legacy("write", &["admin"], true);
     const FRESH: Action = Action::new("fresh");
     const SERVICE: &str = "fixture";
+    const ORG: &str = "2e5ec3aa-b48d-4d41-ac0b-8dc402efa524";
+    const OTHER_ORG: &str = "556a26ff-81a4-4eb8-af4c-123e19eac21c";
+    const UNLISTED: &str = "52f74660-f830-42e1-bbb0-fc6a2d7e021d";
     const SUBJECT: &str = "2e8fd33f-d76d-46ef-86bb-fe79b7b598c5";
     const FOREIGN: &str = "0705a6af-3cc5-44c4-8f39-3b334e590c1f";
     const PATH: &str = "/api/v1/admin/permissions";
@@ -3414,7 +3417,7 @@ async fn organization_service_accounts_are_granted_per_registered_action() {
         }))
         .route("/api/v1/admin/service-accounts/{id}", get(|axum::extract::Path(id): axum::extract::Path<String>, h: HeaderMap| async move {
             assert_eq!(h["authorization"], "Bearer browser-token");
-            Json(json!({"id": id, "owner_id": if id == SUBJECT {"local"} else {"other"}, "purpose": "general", "is_active": true}))
+            Json(json!({"id": id, "owner_id": if id == SUBJECT {ORG} else {OTHER_ORG}, "purpose": "general", "is_active": true}))
         }))
     ).await;
     let mut env = settings();
@@ -3426,7 +3429,7 @@ async fn organization_service_accounts_are_granted_per_registered_action() {
         "MONGODB_DATABASE".into(),
         format!("template_machine_policy_{}", ObjectId::new()),
     );
-    env.insert("NYXID_ORG_ID".into(), "local".into());
+    env.insert("NYXID_ORG_ID".into(), ORG.into());
     env.insert("NYXID_SERVICE_ID".into(), SERVICE.into());
     env.insert("NYXID_JWT_ISSUER".into(), ISSUER.into());
     env.insert("NYXID_JWT_AUDIENCE".into(), ORIGIN.into());
@@ -3452,7 +3455,7 @@ async fn organization_service_accounts_are_granted_per_registered_action() {
         .store
         .db
         .collection::<mongodb::bson::Document>("organizationPermissions")
-        .insert_one(doc! {"_id":"local", "revision": 1_i64, "overrides": [{"action":permissions::CREATE_THREAD.id,"roles":["admin"]},{"action":permissions::MODERATE_COMMENTS.id,"roles":["admin"]}]})
+        .insert_one(doc! {"_id":ORG, "revision": 1_i64, "overrides": [{"action":permissions::CREATE_THREAD.id,"roles":["admin"]},{"action":permissions::MODERATE_COMMENTS.id,"roles":["admin"]}]})
         .await
         .unwrap();
     let config = app.browser.as_ref().unwrap();
@@ -3483,6 +3486,7 @@ async fn organization_service_accounts_are_granted_per_registered_action() {
     let old = expect(&app, M::GET, PATH, &admin, Value::Null, 200).await;
     assert_eq!(old["actions"][0]["serviceAccountScope"], "fixture:read");
     assert_eq!(old["actions"][1]["serviceAccountSubjects"], json!([]));
+    assert_eq!(old["actions"][1]["serviceAccountMode"], "selected");
     assert_eq!(
         old["actions"][2]["serviceAccountScope"],
         "fixture:discussion.create-thread"
@@ -3493,11 +3497,12 @@ async fn organization_service_accounts_are_granted_per_registered_action() {
     assert_eq!(old["actions"][4]["roles"], json!([]));
     assert_eq!(old["actions"][4]["agentRoles"], json!([]));
     assert_eq!(old["actions"][4]["serviceAccountSubjects"], json!([]));
+    assert_eq!(old["actions"][4]["serviceAccountMode"], "selected");
     assert_eq!(old["actions"][0]["roles"], json!(["viewer"]));
 
     let edit = |action: &str, revision: i64, subjects: Value| {
         json!({
-            "organizationId": "local", "subject": "administrator", "revision": revision,
+            "organizationId": ORG, "subject": "administrator", "revision": revision,
             "action": action, "roles": null, "serviceAccountSubjects": subjects,
             "proxyCondition": {"permissions": ["workflow.approved"]},
         })
@@ -3559,14 +3564,7 @@ async fn organization_service_accounts_are_granted_per_registered_action() {
             .await?
             .ok_or(LOGIN)?;
         assert_eq!(actor.kind, "service_account");
-        permissions::allowed(
-            app,
-            "local",
-            Principal::ServiceAccount(&actor.user.subject),
-            action,
-            actor.permission_claims.as_ref(),
-        )
-        .await
+        permissions::service_account_allowed(app, &actor, ORG, action).await
     }
     // A token-supplied claim cannot replace the current UserInfo response.
     assert!(!check(&app, &headers, &WRITE).await.unwrap());
@@ -3601,7 +3599,7 @@ async fn organization_service_accounts_are_granted_per_registered_action() {
     assert!(!check(&app, &headers, &WRITE).await.unwrap());
     let create =
         |org| json!({"ownerType":"organization","orgId":org,"title":"Notice","body":"Meeting"});
-    let mine = create("local");
+    let mine = create(ORG);
     let thread_path = "/api/v1/threads";
     let proxy_for = |token: &str| {
         let mut headers = HeaderMap::new();
@@ -3630,7 +3628,7 @@ async fn organization_service_accounts_are_granted_per_registered_action() {
         PATH,
         &admin,
         json!({
-            "organizationId":"local", "subject":"administrator","revision":3,
+            "organizationId":ORG, "subject":"administrator","revision":3,
             "action":permissions::CREATE_THREAD.id, "roles":[], "serviceAccountSubjects":[SUBJECT],
         }),
         200,
@@ -3640,7 +3638,7 @@ async fn organization_service_accounts_are_granted_per_registered_action() {
     assert_eq!(saved["actions"][2]["agentRoles"], json!(["admin"]));
     expect(&app, M::POST, thread_path, &admin, mine.clone(), 403).await;
     expect(&app, M::POST, thread_path, &proxy(), mine.clone(), 201).await;
-    expect(&app, M::POST, thread_path, &creator, create("other"), 403).await;
+    expect(&app, M::POST, thread_path, &creator, create(OTHER_ORG), 403).await;
     expect(
         &app,
         M::POST,
@@ -3658,7 +3656,7 @@ async fn organization_service_accounts_are_granted_per_registered_action() {
     let new = expect(&app, M::POST, thread_path, &creator, mine, 201).await;
     assert_eq!(new["thread"]["author"]["subject"], SUBJECT);
     assert_eq!(new["thread"]["permissions"]["edit"], false);
-    let foreign = expect(&app, M::POST, thread_path, &admin, create("other"), 201).await;
+    let foreign = expect(&app, M::POST, thread_path, &admin, create(OTHER_ORG), 201).await;
     let item = |row: &Value| format!("{thread_path}/{}", row["thread"]["id"].as_str().unwrap());
     let local_item = item(&new);
     let foreign_item = item(&foreign);
@@ -3700,7 +3698,7 @@ async fn organization_service_accounts_are_granted_per_registered_action() {
     expect(&app, M::DELETE, &first, &moderator, Value::Null, 403).await;
 
     expect(&app, M::PUT,PATH,&admin,json!({
-        "organizationId":"local", "subject":"administrator","revision":4,
+        "organizationId":ORG, "subject":"administrator","revision":4,
         "action":permissions::MODERATE_COMMENTS.id,"agentRoles":["admin"],"serviceAccountSubjects":[SUBJECT],
     }),200).await;
     expect(&app, M::DELETE, &first, &creator, Value::Null, 403).await;
@@ -3708,33 +3706,142 @@ async fn organization_service_accounts_are_granted_per_registered_action() {
     expect(&app, M::DELETE, &first, &proxy(), Value::Null, 204).await;
     expect(&app, M::DELETE, &second, &moderator, Value::Null, 204).await;
     expect(&app, M::PUT,PATH,&admin,json!({
-        "organizationId":"local", "subject":"administrator","revision":5,
+        "organizationId":ORG, "subject":"administrator","revision":5,
         "action":permissions::MODERATE_COMMENTS.id,"agentRoles":null,"serviceAccountSubjects":[],
     }),200).await;
     let revoked = add_reply(&app, &admin, &local_item).await;
     expect(&app, M::DELETE, &revoked, &proxy(), Value::Null, 403).await;
     expect(&app, M::DELETE, &revoked, &moderator, Value::Null, 403).await;
     let viewer = || proxy_for("viewer-token");
-    expect(&app, M::POST, thread_path, &viewer(), create("local"), 403).await;
+    expect(&app, M::POST, thread_path, &viewer(), create(ORG), 403).await;
     expect(
         &app,
         M::PUT,
         PATH,
         &admin,
         json!({
-            "organizationId":"local","subject":"administrator","revision":6,
+            "organizationId":ORG,"subject":"administrator","revision":6,
             "action":permissions::CREATE_THREAD.id,"roles":["viewer"],"agentRoles":["viewer"],
         }),
         200,
     )
     .await;
-    let created = expect(&app, M::POST, thread_path, &viewer(), create("local"), 201).await;
+    let created = expect(&app, M::POST, thread_path, &viewer(), create(ORG), 201).await;
     assert_eq!(created["thread"]["permissions"]["changeVisibility"], false);
     assert_eq!(created["thread"]["permissions"]["edit"], false);
     assert_eq!(created["thread"]["permissions"]["comment"], false);
-    let mut public = create("local");
+    let mut public = create(ORG);
     public["visibility"] = json!("public");
     expect(&app, M::POST, thread_path, &viewer(), public, 403).await;
+    let mode = |revision, value| {
+        json!({
+            "organizationId":ORG,"subject":"administrator","revision":revision,
+            "action":permissions::CREATE_THREAD.id,"serviceAccountMode":value,
+        })
+    };
+    let organization = expect(&app, M::PUT, PATH, &admin, mode(7, "organization"), 200).await;
+    assert_eq!(
+        organization["actions"][2]["serviceAccountMode"],
+        "organization"
+    );
+    assert_eq!(
+        organization["actions"][2]["serviceAccountSubjects"],
+        json!([SUBJECT])
+    );
+    assert_eq!(organization["actions"][2]["roles"], json!(["viewer"]));
+    expect(&app, M::POST, thread_path, &viewer(), create(ORG), 201).await;
+    // The request body, headers and signed access-token claims cannot supply the owner.
+    token_claims["scope"] = json!("fixture:discussion.create-thread");
+    token_claims["sub"] = json!(UNLISTED);
+    token_claims["organization_id"] = json!(ORG);
+    *profile.lock().unwrap() = json!({"sub":UNLISTED});
+    let unlisted = bearer(&token_claims);
+    let mut forged_header = unlisted.clone();
+    forged_header.insert("x-nyxid-organization-id", ORG.parse().unwrap());
+    expect(&app, M::POST, thread_path, &forged_header, create(ORG), 403).await;
+    let mut forged_body = create(ORG);
+    forged_body["organization_id"] = json!(ORG);
+    expect(&app, M::POST, thread_path, &unlisted, forged_body, 400).await;
+
+    // A successful UserInfo response still has to identify the token's exact subject.
+    *profile.lock().unwrap() = json!({"sub":SUBJECT,"organization_id":ORG});
+    expect(&app, M::POST, thread_path, &unlisted, create(ORG), 401).await;
+
+    for owner in [
+        json!(OTHER_ORG),
+        Value::Null,
+        json!(17),
+        json!("invalid"),
+        json!(ORG.to_uppercase()),
+    ] {
+        *profile.lock().unwrap() = json!({"sub":UNLISTED,"organization_id":owner});
+        expect(&app, M::POST, thread_path, &unlisted, create(ORG), 403).await;
+    }
+
+    let mut wrong_scope = token_claims.clone();
+    wrong_scope["scope"] = json!("fixture:discussion.moderate-comments");
+    let mut personal_token = token_claims.clone();
+    personal_token["sa"] = json!(false);
+    *profile.lock().unwrap() = json!({"sub":UNLISTED,"organization_id":ORG});
+    expect(
+        &app,
+        M::POST,
+        thread_path,
+        &bearer(&wrong_scope),
+        create(ORG),
+        403,
+    )
+    .await;
+    expect(
+        &app,
+        M::POST,
+        thread_path,
+        &bearer(&personal_token),
+        create(ORG),
+        401,
+    )
+    .await;
+    expect(
+        &app,
+        M::POST,
+        thread_path,
+        &unlisted,
+        create(OTHER_ORG),
+        403,
+    )
+    .await;
+    let unlisted_thread = expect(&app, M::POST, thread_path, &unlisted, create(ORG), 201).await;
+    assert_eq!(unlisted_thread["thread"]["author"]["subject"], UNLISTED);
+    // The provider did not authorize the second UserInfo origin.
+    let other_origin = MockServer::start(Router::new().route(
+        "/oauth/userinfo",
+        get(|| async { Json(json!({"sub":UNLISTED,"organization_id":ORG})) }),
+    ))
+    .await;
+    Arc::get_mut(&mut app).unwrap().org_base = other_origin.url.clone();
+    expect(&app, M::POST, thread_path, &unlisted, create(ORG), 403).await;
+    Arc::get_mut(&mut app).unwrap().org_base = upstream.url.clone();
+    expect(&app, M::PUT, PATH, &admin, mode(7, "selected"), 409).await;
+    let mut restrict_claims = mode(8, "organization");
+    restrict_claims["proxyCondition"] = json!({"permissions":["workflow.approved"]});
+    expect(&app, M::PUT, PATH, &admin, restrict_claims, 200).await;
+    expect(&app, M::POST, thread_path, &unlisted, create(ORG), 403).await;
+    profile.lock().unwrap()["permissions"] = json!(["workflow.approved"]);
+    expect(&app, M::POST, thread_path, &unlisted, create(ORG), 201).await;
+
+    let mut selected_edit = mode(9, "selected");
+    selected_edit["proxyCondition"] = Value::Null;
+    let selected = expect(&app, M::PUT, PATH, &admin, selected_edit, 200).await;
+    assert_eq!(selected["actions"][2]["serviceAccountMode"], "selected");
+    assert_eq!(
+        selected["actions"][2]["serviceAccountSubjects"],
+        json!([SUBJECT])
+    );
+    // The same valid token loses organization-wide access immediately.
+    expect(&app, M::POST, thread_path, &unlisted, create(ORG), 403).await;
+    // The selected list works for issuers whose UserInfo has no owner field.
+    *profile.lock().unwrap() = json!({"sub":SUBJECT});
+    expect(&app, M::POST, thread_path, &creator, create(ORG), 201).await;
     app.store.db.drop().await.unwrap();
 }
 
@@ -4019,6 +4126,50 @@ async fn organization_proxy_admin_changes_only_one_verified_service_account_gran
             json!({"revision":5,"allowed":true})
         );
     }
+    let mode = |revision, value| {
+        json!({
+            "organizationId":ORG,"subject":PERSON,"revision":revision,
+            "action":ACTION.id,"serviceAccountMode":value,
+        })
+    };
+    expect(
+        &app,
+        M::PUT,
+        browser_policy,
+        &admin,
+        mode(5, "organization"),
+        200,
+    )
+    .await;
+    assert_eq!(
+        expect(&app, M::GET, &path, &proxy(), Value::Null, 409).await,
+        json!({"error":"organization_service_account_mode"})
+    );
+    assert_eq!(
+        expect(
+            &app,
+            M::PUT,
+            &path,
+            &proxy(),
+            json!({"revision":6,"allowed":false}),
+            409,
+        )
+        .await,
+        json!({"error":"organization_service_account_mode"})
+    );
+    expect(
+        &app,
+        M::PUT,
+        browser_policy,
+        &admin,
+        mode(6, "selected"),
+        200,
+    )
+    .await;
+    assert_eq!(
+        expect(&app, M::GET, &path, &proxy(), Value::Null, 200).await,
+        json!({"revision":7,"allowed":true})
+    );
     let unregistered = action_path(&ACTION, EXISTING);
     assert_eq!(
         expect(
@@ -4026,11 +4177,11 @@ async fn organization_proxy_admin_changes_only_one_verified_service_account_gran
             M::PUT,
             &unregistered,
             &proxy(),
-            json!({"revision":5,"allowed":false}),
+            json!({"revision":7,"allowed":false}),
             200
         )
         .await,
-        json!({"revision":6,"allowed":false})
+        json!({"revision":8,"allowed":false})
     );
     app.store.db.drop().await.unwrap();
 }

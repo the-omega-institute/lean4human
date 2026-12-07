@@ -119,3 +119,21 @@ pub fn snapshot_legacy_agent_roles(
 ) -> bool {
     used_shared_roles && !already_independent && browser_edit
 }
+
+/// Organization ownership comes from an authoritative binding of the current
+/// credential subject. The selected list remains available for switching back.
+#[cfg_attr(verus_keep_ghost, verus_spec(allowed => ensures
+    organization_mode ==> allowed == verified_organization_owner,
+    !organization_mode ==> allowed == selected,
+))]
+pub fn service_account_mode_permits(
+    organization_mode: bool,
+    selected: bool,
+    verified_organization_owner: bool,
+) -> bool {
+    if organization_mode {
+        verified_organization_owner
+    } else {
+        selected
+    }
+}

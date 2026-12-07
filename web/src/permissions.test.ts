@@ -7,7 +7,7 @@ const signal = new AbortController().signal
 const review = {
   id: 'review', defaultRoles: ['admin'], roles: [], overridden: true,
   defaultAgentRoles: [], agentRoles: [], agentRolesOverridden: false,
-  serviceAccountScope: 'app:review', serviceAccountSubjects: [],
+  serviceAccountScope: 'app:review', serviceAccountMode: 'selected', serviceAccountSubjects: [],
 }
 const policy = {
   organizationId: 'org-a', currentRole: 'admin', roles: ['admin', 'member', 'viewer'],
@@ -149,6 +149,7 @@ test('service account editing requires a registered scope and an exact list of d
   const account = 'df3b4c30-82ec-46bc-987f-e963fc340408'
   const registered = { serviceAccountScope: 'jobs:run', serviceAccountSubjects: [account] }
   for (const props of [
+    ...[undefined, null, true, '*', 'all'].map(serviceAccountMode => ({ serviceAccountMode })),
     { serviceAccountSubjects: undefined }, { serviceAccountScope: undefined },
     ...[null, false, '', 'jobs:run roles', 'jobs:run\n', 'invalid"scope', 'invalid\\scope']
       .map(serviceAccountScope => ({ ...registered, serviceAccountScope })),
@@ -157,6 +158,22 @@ test('service account editing requires a registered scope and an exact list of d
   ]) {
     await assert.rejects(requestPermissions(subject, signal, undefined,
       async () => Response.json({ ...policy, actions: [{ ...policy.actions[0], ...props }] })), /unavailable/)
+  }
+})
+
+test('switches scope between selected accounts and the organization without replacing the saved list', async () => {
+  const ids = ['df3b4c30-82ec-46bc-987f-e963fc340408']
+  for (const serviceAccountMode of ['organization', 'selected'] as const) {
+    const change = { organizationId: policy.organizationId, action: review.id, revision: 2, serviceAccountMode }
+    const saved = { ...review, serviceAccountSubjects: ids, serviceAccountMode }
+    const result = await requestPermissions(subject, signal, change, async (_url, options) => {
+      assert.deepEqual(JSON.parse(String(options?.body)), { ...change, subject })
+      return Response.json({ ...policy, revision: 3, actions: [saved] })
+    })
+    assert.deepEqual(result.actions[0], saved)
+    const other = serviceAccountMode === 'organization' ? 'selected' : 'organization'
+    await assert.rejects(requestPermissions(subject, signal, change, async () =>
+      Response.json({ ...policy, revision: 3, actions: [{ ...saved, serviceAccountMode: other }] })), /saveFailed/)
   }
 })
 

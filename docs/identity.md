@@ -96,6 +96,14 @@ Organization bot   -> use service as the owning org       -> check org's own cla
 Deployment runner  -> update service images               -> chrono-cd service grant
 ```
 
+### Which organization controls site permissions?
+
+An organization deployment sets `NYXID_ORG_ID` to the organization that manages the site. The permissions page shows this ID and the signed-in user's current role in that organization. The site stores the action policy under the organization ID. NyxID maintains the user's memberships. A user who is a viewer in the site's organization and an administrator in another organization has the viewer role here.
+
+Discuss uses `GET /api/v1/orgs` to show a signed-in user's organization spaces. An organization thread stores the owner's organization ID. Reading an internal thread checks membership in its owning organization. Managing the site's action policy checks the user's admin role in the deployment organization through `GET /api/v1/orgs/{id}/authorization`.
+
+A service account has an owner. Adding an individual account to an action checks its NyxID management record against the deployment organization. In organization mode the site checks the exact action scope and the verified service account subject. It reads the optional `organization_id` from that subject’s UserInfo response on the trusted provider origin and requires it to equal `NYXID_ORG_ID`. A missing or different organization ID denies the action. For example, an account in another organization can obtain the same scope and still receives HTTP 403.
+
 ### Organization Key or Service Account?
 
 Choose the owner and the machine identity in **NyxID → Organizations → Service Accounts** when a CI job or monitor needs its own credentials. An organization administrator can create a General Service Account under that organization. Assigning roles to it requires a NyxID platform administrator. The owning organization manages the account and its credentials. The site's permission editor manages actions and resource access.
@@ -135,6 +143,8 @@ NyxID derives permissions from directly assigned roles and roles inherited throu
 
 
 ### Configure a business action
+
+Each action has two service account modes. Selected accounts uses the saved ID list, which starts empty. Organization access covers active General service accounts verified to belong to the deployment organization, including newly created accounts. Both modes require the displayed action scope and any configured claims. Switching modes keeps the saved list for later use. The proposed provider contract supplies `organization_id` in the trusted UserInfo response for the same signed service account subject. The value must equal the canonical deployment organization ID. A provider that omits the field cannot authorize an organization-mode call. Current production support needs separate verification.
 
 For a scheduled job or CI worker, create a **General Service Account** under the organization that owns the deployment. Its `owner_id` identifies the organization. Its `id` identifies the worker and is the `sub` in its access token. As an organization administrator, open **Organization permissions**, choose a registered action, add the account’s `id` and save. The site checks that the account is active and belongs to this organization. Copy the action’s **Required access token scope** to the account’s allowed scopes in NyxID.
 
@@ -180,7 +190,7 @@ body=$(jq -nc --argjson revision "$revision" --argjson allowed "$ALLOWED" '{revi
 proxy --request PUT --json "$body"
 ```
 
-GET and PUT return the policy revision and whether the account is granted the action. After HTTP 409, read the current grant before deciding whether to retry.
+In selected mode, GET and PUT return the policy revision and the individual grant. In organization mode these operations return HTTP 409 with `organization_service_account_mode`. Switch back to selected accounts before changing individual grants.
 
 **Choosing a condition.** A single path is sufficient when an action requires group A or B and the same permission for both. Use two alternative paths when the roles that grant permissions are assigned independently of the groups. For instance, select `editors` with `draft.write` in the first path and `on-call` with `release.approve` in the second. Each field within a path must match. Any selected value of that field suffices. A caller in `editors` with only `release.approve` matches neither path. An empty condition leaves the role and resource checks in force. The browser uses its own session and the allowed organization roles.
 

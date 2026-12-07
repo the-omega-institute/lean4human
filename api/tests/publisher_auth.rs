@@ -161,6 +161,8 @@ async fn publishing_discovery_requires_authorization() {
 async fn organization_service_account_grant_and_revocation() {
     use std::sync::atomic::{AtomicBool, Ordering};
 
+    const ORGANIZATION: &str = "ca9b8508-ac73-4e44-a94b-fd31eb76ab3c";
+    const OTHER_ORGANIZATION: &str = "5fe1a260-872a-4513-941b-17191060c454";
     const FOREIGN: &str = "01234567-0123-4123-8123-0123456789ab";
     let active = Arc::new(AtomicBool::new(true));
     let profile = Arc::new(Mutex::new(json!({"sub": SERVICE_SUBJECT})));
@@ -184,20 +186,20 @@ async fn organization_service_account_grant_and_revocation() {
                     }
                 }
             }))
-            .route("/api/v1/orgs/publisher/authorization", get(|headers: HeaderMap| async move {
+            .route(&format!("/api/v1/orgs/{ORGANIZATION}/authorization"), get(|headers: HeaderMap| async move {
                 assert_eq!(headers["authorization"], "Bearer browser-token");
-                Json(json!({"id": "publisher", "your_role": "admin"}))
+                Json(json!({"id": ORGANIZATION, "your_role": "admin"}))
             }))
             .route("/api/v1/admin/service-accounts/{id}", get(
                 |headers: HeaderMap, axum::extract::Path(id): axum::extract::Path<String>| async move {
                     assert_eq!(headers["authorization"], "Bearer browser-token");
-                    Json(json!({"id": id, "owner_id": if id == SERVICE_SUBJECT {"publisher"} else {"other-org"},
+                    Json(json!({"id": id, "owner_id": if id == SERVICE_SUBJECT {ORGANIZATION} else {OTHER_ORGANIZATION},
                         "purpose": "general", "is_active": true}))
                 }
             )),
     ).await;
     let mut env = settings();
-    env.insert("L4H_PUBLISHER_ORG_ID".into(), "publisher".into());
+    env.insert("L4H_PUBLISHER_ORG_ID".into(), ORGANIZATION.into());
     env.insert(
         "MONGODB_URI".into(),
         std::env::var("TEST_MONGODB_URI").unwrap(),
@@ -228,7 +230,7 @@ async fn organization_service_account_grant_and_revocation() {
     let admin = browser(&app, "browser-admin", Some("browser-grant".into()));
     let edit = |revision, subjects: Value| {
         json!({
-            "organizationId": "publisher", "subject": "browser-admin", "revision": revision,
+            "organizationId": ORGANIZATION, "subject": "browser-admin", "revision": revision,
             "action": "problem.publish", "roles": null, "serviceAccountSubjects": subjects,
         })
     };
@@ -313,6 +315,7 @@ async fn organization_service_account_grant_and_revocation() {
         .iter()
         .find(|action| action["id"] == "problem.publish")
         .unwrap();
+    assert_eq!(action["serviceAccountMode"], "selected");
     assert_eq!(action["serviceAccountSubjects"], json!([SERVICE_SUBJECT]));
     assert_eq!(action["serviceAccountScope"], "lean4human:problem.publish");
     let read = saved["actions"]
@@ -322,6 +325,7 @@ async fn organization_service_account_grant_and_revocation() {
         .find(|action| action["id"] == "problem.read")
         .unwrap();
     assert_eq!(read["serviceAccountScope"], "lean4human:problem.read");
+    assert_eq!(read["serviceAccountMode"], "selected");
     assert_eq!(read["serviceAccountSubjects"], json!([]));
     assert_eq!(
         expect(&app, M::GET, PERMISSIONS, &admin, Value::Null, 200).await,
@@ -645,6 +649,73 @@ async fn organization_service_account_grant_and_revocation() {
         expect(&app, method, path, &scoped, body, 403).await;
         policy_revision += 1;
     }
+    let mut mode = json!({"organizationId":ORGANIZATION,"subject":"browser-admin","revision":policy_revision,
+        "action":"problem.publish","serviceAccountMode":"organization"});
+    let current = expect(&app, M::PUT, PERMISSIONS, &admin, mode.clone(), 200).await;
+    let action = current["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == "problem.publish")
+        .unwrap();
+    assert_eq!(action["serviceAccountMode"], "organization");
+    assert_eq!(action["serviceAccountSubjects"], json!([]));
+    // UserInfo comes from the test issuer. Both accounts have identical token scopes.
+    // Earlier publication by SERVICE_SUBJECT does not authorize a new caller.
+    let new_subject = "eca4e7a5-f5a1-4401-8f8e-40d3312cdd85";
+    let mut new_claims = claims.clone();
+    new_claims["sub"] = json!(new_subject);
+    let newly_created = bearer(&new_claims);
+    let other_claims = json!({"sub":FOREIGN, "organization_id":OTHER_ORGANIZATION,"permissions":["release.approve"]});
+    let mut external_token = claims.clone();
+    external_token["sub"] = json!(FOREIGN);
+    let outside = bearer(&external_token);
+
+    *profile.lock().unwrap() = other_claims;
+    publish_revision(&app, &outside, &path, revision, 403).await;
+    *profile.lock().unwrap() = json!({"sub":new_subject, "permissions":["release.approve"]});
+    publish_revision(&app, &newly_created, &path, revision, 403).await;
+    *profile.lock().unwrap() = json!({"sub":new_subject, "organization_id":ORGANIZATION});
+    publish_revision(&app, &newly_created, &path, revision, 403).await;
+    profile.lock().unwrap()["permissions"] = json!(["release.approve"]);
+    let mut wrong_action = new_claims.clone();
+    wrong_action["scope"] = json!("lean4human:problem.read");
+    publish_revision(&app, &bearer(&wrong_action), &path, revision, 403).await;
+    let read = expect(
+        &app,
+        M::GET,
+        PROBLEMS,
+        &bearer(&wrong_action),
+        Value::Null,
+        403,
+    )
+    .await;
+    assert_eq!(read["error"], "forbidden");
+    // Matching organization and claims still require the saved draft revision.
+    publish_revision(&app, &newly_created, &path, revision + 1, 409).await;
+    let result = publish_revision(&app, &newly_created, &path, revision, 200).await;
+    assert_eq!(result["problemId"], published["problemId"]);
+    assert_eq!(result["publishedBy"], SERVICE_SUBJECT);
+
+    let mut new_work = fixture("Organization-owned publishing worker");
+    new_work["statementSlug"] = json!("OrganizationPublishingWorker");
+    let mut submit = newly_created.clone();
+    submit.insert(
+        "Idempotency-Key",
+        "c5d23d42-38a3-4888-b535-68583b0232d9".parse().unwrap(),
+    );
+    let result = expect(&app, M::POST, PUBLICATIONS, &submit, new_work.clone(), 200).await;
+    assert_eq!(result["publishedBy"], new_subject);
+    assert!(result["problemId"]
+        .as_str()
+        .unwrap()
+        .ends_with("-OrganizationPublishingWorker"));
+
+    mode["revision"] = current["revision"].clone();
+    mode["serviceAccountMode"] = json!("selected");
+    expect(&app, M::PUT, PERMISSIONS, &admin, mode, 200).await;
+    expect(&app, M::POST, PUBLICATIONS, &submit, new_work, 403).await;
+    publish_revision(&app, &newly_created, &path, revision, 403).await;
     app.store.db.drop().await.unwrap();
 }
 
