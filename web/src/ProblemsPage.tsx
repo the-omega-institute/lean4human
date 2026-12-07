@@ -13,7 +13,7 @@ import {
   problemFormula, problemHref, problemRoute, readProblem, readTags, removeTagFilter, selectedTag, sameTag, tagCategories, tagName, tagOptions,
 } from './problems'
 import type { ProblemDetail, ProblemFilters, ProblemPage, Proof, TagCategory } from './problems'
-import { ProblemContext, ProblemTags, TagIcon } from './ProblemContext'
+import { CategoryIcon, ProblemContext, ProblemTags, TagIcon } from './ProblemContext'
 import { DetailVote } from './ProblemVote'
 import type { BrowserAccount } from './useBrowserAccount'
 import './problems.css'
@@ -116,7 +116,7 @@ function TagPicker({ locale, filters }: { locale: Locale; filters: ProblemFilter
         const choices = tagOptions(available.filter(tag => tag.category === group), locale)
         if (!choices.length) return null
         return <div className="catalog-tag-group" key={group}>
-          <h3 id={'group-' + group}><TagIcon category={group} />{t[group]}</h3>
+          <h3 id={'group-' + group}><CategoryIcon category={group} />{t[group]}</h3>
           <ul className="catalog-tags" aria-labelledby={'group-' + group}>
             {choices.map(({ tag, label }) => {
               const selected = filters.tags.find(filter => sameTag(tag, filter))
@@ -144,7 +144,7 @@ function TagPicker({ locale, filters }: { locale: Locale; filters: ProblemFilter
       </form>
     </details>
     {collections.length > 0 && <nav aria-label={t.collection}>{collections.map(({ name, tags }) =>
-      <a key={name} href={catalogHref(locale, { ...allProblems, tags })}><TagIcon category={tags[0].category} />{t[name]}</a>
+      <a key={name} href={catalogHref(locale, { ...allProblems, tags })}>{t[name]}</a>
     )}</nav>}
   </div>
 }

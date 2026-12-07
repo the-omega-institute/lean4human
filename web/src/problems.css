@@ -172,13 +172,11 @@
 .catalog-preview p + h3, .catalog-preview .catalog-text-link { margin-block-start: 10px; }
 .catalog-tags svg, .catalog-text-link svg { flex: none; }
 .catalog-symbol { flex: none; color: var(--muted); }
-.catalog-symbol[data-tone='status'], .catalog-symbol[data-tone='form'] { color: #aab9d3; }
-.catalog-symbol[data-tone='unproved'], .catalog-symbol[data-tone='background'] { color: #e8bd7f; }
-.catalog-symbol[data-tone='proved'], .catalog-symbol[data-tone='contribution'] { color: var(--positive); }
+.catalog-symbol:is([data-tone='unproved'], [data-tone='open-as-of'], [data-tone='special-case']) { color: #e8bd7f; }
+.catalog-symbol:is([data-tone='proved'], [data-tone='prior-solution'], [data-tone='open-resolution']) { color: var(--positive); }
 .catalog-symbol[data-tone='disproved'] { color: var(--danger); }
-.catalog-symbol[data-tone='subject'] { color: #87c5e3; }
-.catalog-symbol[data-tone='source'] { color: #90c9ba; }
-.catalog-symbol[data-tone='collection'] { color: #c8acf0; }
+.catalog-symbol:is([data-tone='written-proof'], [data-tone='formalized-proof']) { color: #87c5e3; }
+.catalog-symbol:is([data-tone='original-conjecture'], [data-tone='independent-proof']) { color: #c8acf0; }
 .catalog-tags { display: flex; flex-wrap: wrap; gap: 4px; }
 .catalog-tags li { min-width: 0; max-width: 100%; }
 .catalog-tags :is(a, span) {

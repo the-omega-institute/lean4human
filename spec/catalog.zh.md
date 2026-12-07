@@ -181,7 +181,7 @@
 `lean4human/public-proof-catalog`
 
 - 匿名访客从中英文首页进入题库，用题号或标题搜索，在同一标签选择器组合学科、出处、原文表述、专题、文献背景、Lean 状态和经过核验的贡献，再按筛选结果分页。同类多选取并集，跨类别取交集。默认展示待证明题，只有已就绪的题可被访问。
-- 首页、题库和详情用一致的图标、颜色和本地化文字表示 Lean 状态。筛选类别和标签带有图标，选中与移除有可见的操作提示。[题库筛选 #248](https://github.com/the-omega-institute/lean4human/issues/248)
+- 首页、题库和详情用一致的图标、颜色和本地化文字表示 Lean 状态。Lean 状态、文献背景、贡献类型三个类别内的固定选项各用不同图形与颜色。学科、出处、原文表述和专题仅在组标题显示类别图标，各个自由标签和状态名称使用中性文字。选中与移除有可见的操作提示。[题库筛选 #248](https://github.com/the-omega-institute/lean4human/issues/248)
 - 访客可在同一结果页分别展开多道题的完整题面和非空假设。首次展开读取当前语言详情，再次展开复用该行已读内容。加载、重试及题目撤下提示均在对应行显示。[行内预览 #105](https://github.com/the-omega-institute/lean4human/issues/105)
 - 题库默认显示英文。每个缺译字段回退到英文，再回退到原文。标签默认显示英文，两种语言新生成的链接都使用英文稳定键，例如 `tag.subject=algorithms`。已分享的中文分类标签链接按原键匹配。旧学科链接继续匹配所选键的并集，包括已归入专题的「集成试点」。[多语言学科与文献 #101](https://github.com/the-omega-institute/lean4human/issues/101)
 - 搜索可匹配所选语言、英文或原文标题中的文字，以及完整题号。[多语言题目 #75](https://github.com/the-omega-institute/lean4human/issues/75)
