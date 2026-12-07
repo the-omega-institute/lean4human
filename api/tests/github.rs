@@ -667,11 +667,8 @@ async fn contributions_follow_binding_changes_and_deduplicate_verified_prs_befor
 async fn public_leaderboard_serves_the_last_background_snapshot() {
     let app = mongo_app().await;
     let guest = HeaderMap::new();
-    expect(&app, M::GET, LEADERBOARD, &guest, Value::Null, 503).await;
-    leaderboard::refresh(&app, DateTime::from_millis(600_000))
-        .await
-        .unwrap();
-
+    // The actor completes its first aggregation during startup, before any HTTP read.
+    app.leaderboard.wait_for_startup().await;
     let first_id = ObjectId::new();
     let mut first = proof("100", "42", "19", "10", 1, &"b".repeat(40));
     first.insert("_id", first_id);
@@ -716,7 +713,10 @@ async fn public_leaderboard_serves_the_last_background_snapshot() {
         previous
     );
 
-    leaderboard::refresh(&app, DateTime::from_millis(1_200_000))
+    app.leaderboard
+        .ask(leaderboard::RefreshAt(DateTime::from_millis(
+            DateTime::now().timestamp_millis() + 600_000,
+        )))
         .await
         .unwrap();
     let current = expect(&app, M::GET, LEADERBOARD, &guest, Value::Null, 200).await;
@@ -799,10 +799,10 @@ async fn public_leaderboard_counts_only_the_first_landed_solution_of_each_curren
         .insert_many(records)
         .await
         .unwrap();
-    let now = DateTime::now();
+    let next_window = DateTime::from_millis(DateTime::now().timestamp_millis() + 600_000);
     let (a, b) = tokio::join!(
-        leaderboard::refresh(&app, now),
-        leaderboard::refresh(&app, now)
+        app.leaderboard.ask(leaderboard::RefreshAt(next_window)),
+        app.leaderboard.ask(leaderboard::RefreshAt(next_window))
     );
     a.unwrap();
     b.unwrap();

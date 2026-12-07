@@ -17,7 +17,7 @@ impl Registration {
             .await?)
     }
 
-    async fn save_first_solution(
+    pub(super) async fn save_first_solution(
         &self,
         app: &App,
         problem: &Document,

@@ -1,8 +1,8 @@
 use super::*;
 use futures_util::TryStreamExt;
 use kameo::{
-    actor::{ActorRef, Spawn},
-    error::SendError,
+    actor::{ActorRef, WeakActorRef},
+    error::{ActorStopReason, Infallible},
     message::{Context, Message},
     Actor,
 };
@@ -12,8 +12,7 @@ use mongodb::{
 };
 use serde::{Deserialize, Serialize};
 use std::future::Future;
-use summer_job::JobScheduler;
-use tokio::sync::watch;
+use tokio::task::JoinHandle;
 use utoipa::ToSchema;
 
 const WINDOW_MS: i64 = 600_000;
@@ -38,116 +37,118 @@ pub(super) struct Leaderboard {
 }
 
 pub(super) struct ContributorBoard {
-    worker: ActorRef<BoardWorker>,
-    recovery_due: tokio::sync::Notify,
-    latest: watch::Receiver<Option<(i64, Leaderboard)>>,
+    database: Database,
+    snapshots: Snapshots,
+    wakeup: Option<JoinHandle<()>>,
 }
 
-impl ContributorBoard {
-    pub(super) fn new(database: Database) -> Self {
-        let (published, latest) = watch::channel(None);
-        Self {
-            worker: BoardWorker::spawn(BoardWorker {
-                database,
-                published,
-            }),
-            latest,
-            recovery_due: tokio::sync::Notify::new(),
+#[derive(Default)]
+struct Snapshots {
+    latest: Option<Leaderboard>,
+    attempted_window: Option<i64>,
+}
+
+impl Snapshots {
+    async fn update(
+        &mut self,
+        at: DateTime,
+        load: impl Future<Output = Result<Vec<LeaderboardEntry>>>,
+    ) -> Result<()> {
+        let window = at.timestamp_millis().div_euclid(WINDOW_MS);
+        if self.attempted_window.is_some_and(|last| last >= window) {
+            return Ok(());
         }
+        self.attempted_window = Some(window);
+        self.latest = Some(Leaderboard {
+            updated_at: at.try_to_rfc3339_string().map_err(|_| BAD_DATA)?,
+            entries: load.await?,
+        });
+        Ok(())
     }
 
-    pub(super) async fn stop(&self) -> std::result::Result<(), Box<dyn Error>> {
-        self.worker.stop_gracefully().await?;
-        self.worker.wait_for_shutdown().await;
+    fn until_next(&self, now: DateTime) -> Duration {
+        let millis = now.timestamp_millis();
+        if self
+            .attempted_window
+            .is_none_or(|last| last < millis.div_euclid(WINDOW_MS))
+        {
+            return Duration::ZERO;
+        }
+        Duration::from_millis((WINDOW_MS - millis.rem_euclid(WINDOW_MS)) as u64)
+    }
+}
+
+struct Refresh;
+struct GetSnapshot;
+
+impl Actor for ContributorBoard {
+    type Args = Database;
+    type Error = Infallible;
+
+    async fn on_start(
+        database: Database,
+        actor: ActorRef<Self>,
+    ) -> std::result::Result<Self, Infallible> {
+        let mut board = Self {
+            database,
+            snapshots: Snapshots::default(),
+            wakeup: None,
+        };
+        board.refresh_and_schedule(&actor).await;
+        Ok(board)
+    }
+
+    async fn on_stop(
+        &mut self,
+        _: WeakActorRef<Self>,
+        _: ActorStopReason,
+    ) -> std::result::Result<(), Infallible> {
+        if let Some(wakeup) = self.wakeup.take() {
+            wakeup.abort();
+            let _ = wakeup.await;
+        }
         Ok(())
     }
 }
 
-#[derive(Actor)]
-struct BoardWorker {
-    database: Database,
-    published: watch::Sender<Option<(i64, Leaderboard)>>,
-}
-
-struct Refresh(DateTime);
-
-impl Message<Refresh> for BoardWorker {
-    type Reply = Result<()>;
-
-    async fn handle(
-        &mut self,
-        Refresh(at): Refresh,
-        _: &mut Context<Self, Self::Reply>,
-    ) -> Self::Reply {
+impl ContributorBoard {
+    async fn refresh(&mut self, at: DateTime) -> Result<()> {
         let query = tokio::time::timeout(Duration::from_secs(8), ranked_entries(&self.database));
-        publish(&self.published, at, async {
-            query.await.map_err(|_| BAD_DATA)?
-        })
-        .await
+        self.snapshots
+            .update(at, async { query.await.map_err(|_| BAD_DATA)? })
+            .await
     }
-}
 
-async fn publish(
-    published: &watch::Sender<Option<(i64, Leaderboard)>>,
-    at: DateTime,
-    read: impl Future<Output = Result<Vec<LeaderboardEntry>>>,
-) -> Result<()> {
-    let window = at.timestamp_millis().div_euclid(WINDOW_MS);
-    if published
-        .borrow()
-        .as_ref()
-        .is_some_and(|(last, _)| *last >= window)
-    {
-        return Ok(());
-    }
-    let snapshot = Leaderboard {
-        updated_at: at.try_to_rfc3339_string().map_err(|_| BAD_DATA)?,
-        entries: read.await?,
-    };
-    published.send_replace(Some((window, snapshot)));
-    Ok(())
-}
-
-pub(super) async fn refresh(app: &Application, at: DateTime) -> Result<()> {
-    app.leaderboard
-        .worker
-        .ask(Refresh(at))
-        .await
-        .map_err(|error| match error {
-            SendError::HandlerError(cause) => cause,
-            _ => BAD_DATA,
-        })
-}
-
-pub(super) async fn run_recovery(app: &App) {
-    loop {
-        app.leaderboard.recovery_due.notified().await;
-        if let Err(error) = proofs::recover_accepted_solutions(app).await {
-            eprintln!("First solution recovery failed: {error:?}");
+    async fn refresh_and_schedule(&mut self, actor: &ActorRef<Self>) {
+        if let Err(error) = self.refresh(DateTime::now()).await {
+            eprintln!("Contributor leaderboard refresh failed: {error:?}");
         }
+        let delay = self.snapshots.until_next(DateTime::now());
+        let actor = actor.downgrade();
+        // A sleeping sender must release the actor when its last external owner disappears.
+        self.wakeup = Some(tokio::spawn(async move {
+            tokio::time::sleep(delay).await;
+            if let Some(actor) = actor.upgrade() {
+                let _ = actor.tell(Refresh).await;
+            }
+        }));
     }
 }
 
-pub(super) async fn scheduled_refresh(app: &App) {
-    app.leaderboard.recovery_due.notify_one();
-    if let Err(error) = refresh(app, DateTime::now()).await {
-        eprintln!("Contributor leaderboard refresh failed: {error:?}");
+impl Message<Refresh> for ContributorBoard {
+    type Reply = ();
+
+    async fn handle(&mut self, _: Refresh, context: &mut Context<Self, ()>) {
+        self.refresh_and_schedule(context.actor_ref()).await;
     }
 }
 
-pub(super) async fn start_schedule(
-    scheduler: &JobScheduler,
-    app: &App,
-) -> std::result::Result<(), Box<dyn Error>> {
-    let source = app.clone();
-    // Summer's Job::cron uses local time. Its scheduler's native constructor uses UTC.
-    let job = tokio_cron_scheduler::Job::new_async("0 */10 * * * *", move |_, _| {
-        let app = source.clone();
-        Box::pin(async move { scheduled_refresh(&app).await })
-    })?;
-    scheduler.add(job).await?;
-    scheduler.start().await?;
-    Ok(())
+impl Message<GetSnapshot> for ContributorBoard {
+    type Reply = Result<Leaderboard>;
+
+    async fn handle(&mut self, _: GetSnapshot, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        self.snapshots.latest.clone().ok_or(BAD_DATA)
+    }
 }
 
 async fn ranked_entries(database: &Database) -> Result<Vec<LeaderboardEntry>> {
@@ -190,43 +191,68 @@ async fn ranked_entries(database: &Database) -> Result<Vec<LeaderboardEntry>> {
         (status = 503, description = "The first successful snapshot is not yet available")))]
 pub(super) async fn read(State(app): State<App>) -> Result<Json<Leaderboard>> {
     app.leaderboard
-        .latest
-        .borrow()
-        .as_ref()
-        .map(|(_, board)| Json(board.clone()))
-        .ok_or(BAD_DATA)
+        .ask(GetSnapshot)
+        .await
+        .map(Json)
+        .map_err(|_| BAD_DATA)
+}
+
+#[cfg(test)]
+#[derive(Debug)]
+pub(crate) struct RefreshAt(pub(crate) DateTime);
+
+#[cfg(test)]
+impl Message<RefreshAt> for ContributorBoard {
+    type Reply = Result<()>;
+
+    async fn handle(&mut self, at: RefreshAt, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        self.refresh(at.0).await
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn at(hour: i64, minute: i64, second: i64) -> DateTime {
+        DateTime::from_millis(((hour * 60 + minute) * 60 + second) * 1_000)
+    }
+
     #[tokio::test]
-    async fn scheduled_refresh_retains_the_last_success_until_the_next_success() {
-        let (published, latest) = watch::channel(None);
-        let old = DateTime::from_millis(599_999);
-        let next = DateTime::from_millis(600_000);
-        assert!(latest.borrow().is_none());
-        publish(&published, old, async { Ok(vec![]) })
+    async fn refreshes_on_the_clock_and_keeps_the_last_success_after_a_failed_window() {
+        let mut snapshots = Snapshots::default();
+        assert_eq!(snapshots.until_next(at(12, 7, 0)), Duration::ZERO);
+        snapshots
+            .update(at(12, 7, 0), async { Ok(vec![]) })
             .await
             .unwrap();
-        // A duplicate tick in the same window must not execute its query.
-        publish(&published, old, async { panic!("duplicate query") })
+        assert_eq!(snapshots.until_next(at(12, 7, 0)), Duration::from_secs(180));
+        snapshots
+            .update(at(12, 9, 59), async { panic!("early refresh") })
             .await
             .unwrap();
-        assert!(publish(&published, next, async { Err(BAD_DATA) })
+        assert_eq!(snapshots.until_next(at(12, 10, 3)), Duration::ZERO);
+        assert!(snapshots
+            .update(at(12, 10, 3), async { Err(BAD_DATA) })
             .await
             .is_err());
-        assert_eq!(
-            latest.borrow().as_ref().unwrap().1.updated_at,
-            old.try_to_rfc3339_string().unwrap()
-        );
-        publish(&published, next, async { Ok(vec![]) })
+        snapshots
+            .update(at(12, 11, 0), async { panic!("retried a failed window") })
             .await
             .unwrap();
         assert_eq!(
-            latest.borrow().as_ref().unwrap().1.updated_at,
-            next.try_to_rfc3339_string().unwrap()
+            snapshots.latest.as_ref().unwrap().updated_at,
+            at(12, 7, 0).try_to_rfc3339_string().unwrap()
         );
+        assert_eq!(
+            snapshots.until_next(at(12, 10, 3)),
+            Duration::from_secs(597)
+        );
+        snapshots
+            .update(at(12, 50, 0), async { Ok(vec![]) })
+            .await
+            .unwrap();
+        assert_eq!(snapshots.until_next(at(12, 59, 59)), Duration::from_secs(1));
+        assert_eq!(snapshots.until_next(at(13, 0, 0)), Duration::ZERO);
     }
 }

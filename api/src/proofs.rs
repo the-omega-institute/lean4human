@@ -695,13 +695,18 @@ async fn update_pull_access(
         .await
         .map_err(merge_check_error)?;
     let inbox = app.store.proof_attempts().await?;
-    if let Some(owner) = registration
-        .repository_owner(&access, slug, inbox, &base, true)
+    if let Some(first) = registration
+        .first_solution(&access, slug, inbox, &base, true, None)
         .await
         .map_err(merge_check_error)?
     {
+        if !problem.contains_key("acceptedSolution") {
+            if let Err(error) = registration.save_first_solution(app, problem, &first).await {
+                eprintln!("First solution recovery for {slug}: {error:?}");
+            }
+        }
         registration
-            .close_ineligible_pulls(&access, slug, repository, &owner, pull)
+            .close_ineligible_pulls(&access, slug, repository, &first.owner, pull)
             .await
             .map_err(merge_check_error)?;
     }
@@ -806,6 +811,15 @@ pub(crate) async fn run_pending(app: &App) {
     if !app.problem_provisioner.configured() {
         std::future::pending::<()>().await;
     }
+    let backfill = async {
+        if let Err(error) = recover_accepted_solutions(app).await {
+            eprintln!("First solution recovery failed: {error:?}");
+        }
+    };
+    tokio::join!(backfill, run_receipt_inbox(app));
+}
+
+async fn run_receipt_inbox(app: &App) {
     app.problem_provisioner.migrate_proof_hooks(app).await;
     loop {
         match process_pending(app).await {
