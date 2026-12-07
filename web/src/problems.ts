@@ -1,6 +1,8 @@
 import { formulaMatches, claimHeading, showClaimEvidence } from './browserPolicy.ts'
 import { pageHref, type Locale } from './locale.ts'
 
+const commitHash = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/
+
 export const proofStatuses = ['unproved', 'proved', 'disproved'] as const
 export type ProofStatus = (typeof proofStatuses)[number]
 
@@ -52,7 +54,7 @@ export function validLiterature(value: unknown): boolean {
   if (roles.includes('open-as-of') && (typeof openAsOf !== 'string' || !validDate(openAsOf))) return false
   return contribution == null || (contributionKinds.includes(contribution.kind)
     && typeof contribution.explanation === 'string' && contribution.explanation.trim().length > 0
-    && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(contribution.proofSha)
+    && commitHash.test(contribution.proofSha)
     && Number.isSafeInteger(contribution.referenceIndex) && contribution.referenceIndex >= 0)
 }
 
@@ -112,13 +114,66 @@ export type ProblemFilters = {
 
 export const allProblems: ProblemFilters = { q: '', tags: [] }
 
-type Summary = {
+// The first trusted receipt that settled a proposition. The API omits it for unproved problems.
+export type ProofInscription = {
+  verdict: 'proved' | 'disproved'
+  proofSha: string
+  commitUrl: string
+  trureturingRevision?: string
+  runId: string | null
+  runAttempt: number | null
+  runUrl: string | null
+  pullRequestNumber: string | null
+  pullRequestUrl: string | null
+  author: { githubId: string; login: string } | null
+  verifiedAt: string
+}
+
+export type ProblemSummary = {
   literature?: Literature
   publishedAt?: string | null
+  inscription?: ProofInscription
   tags: ProblemTag[]
   problemId: string
   title: string
   status: ProofStatus
+}
+type Summary = ProblemSummary
+
+const nullableString = (value: unknown) => value === null || typeof value === 'string'
+
+export function validInscription(value: unknown, status: unknown): boolean {
+  if (value === undefined) return true // Unproved problems and catalogs served before inscriptions.
+  if (!value || typeof value !== 'object') return false
+  const inscription = value as Partial<Record<keyof ProofInscription, unknown>>
+  const { verdict, proofSha, commitUrl, verifiedAt, author, runAttempt, trureturingRevision } = inscription
+  if ((verdict !== 'proved' && verdict !== 'disproved') || verdict !== status) return false
+  if (typeof proofSha !== 'string' || !commitHash.test(proofSha) || typeof commitUrl !== 'string') return false
+  if (typeof verifiedAt !== 'string' || !Number.isFinite(Date.parse(verifiedAt))) return false
+  if (trureturingRevision !== undefined && typeof trureturingRevision !== 'string') return false
+  if (!['runId', 'runUrl', 'pullRequestNumber', 'pullRequestUrl'].every(key => nullableString(inscription[key as keyof ProofInscription]))) return false
+  if (runAttempt !== null && !Number.isSafeInteger(runAttempt)) return false
+  if (author === null) return true
+  if (!author || typeof author !== 'object') return false
+  const { githubId, login } = author as Partial<Record<'githubId' | 'login', unknown>>
+  return typeof githubId === 'string' && typeof login === 'string' && login.length > 0
+}
+
+// The UTC calendar day of the verifying receipt, e.g. 2026-12-07.
+export function inscriptionDate(inscription: Pick<ProofInscription, 'verifiedAt'>) {
+  return new Date(inscription.verifiedAt).toISOString().slice(0, 10)
+}
+
+export function shortSha(sha: string) {
+  return sha.slice(0, 12)
+}
+
+export type CatalogOverview = {
+  totalProblems: number
+  unprovedProblems: number
+  provedProblems: number
+  disprovedProblems: number
+  inscribedDiscoverers: number
 }
 
 export type ProblemPage = {
@@ -335,6 +390,7 @@ export async function browseProblems(locale: Locale, filters: ProblemFilters, si
   for (const problem of page.problems) {
     validateProofStatus(problem?.status)
     if (!validLiterature(problem.literature)) throw new Error('Invalid literature record')
+    if (!validInscription(problem.inscription, problem.status)) throw new Error('Invalid proof inscription')
     if (!validTags(problem.tags)) throw new Error('Invalid catalog tags')
   }
   return page
@@ -348,7 +404,8 @@ export async function readVerifiedExample(
   const example = page.problems[0]
   if (!example) return null
   if (example.status !== status || !validProblemId(example.problemId) ||
-    typeof example.title !== 'string' || !validTags(example.tags) || !validLiterature(example.literature)) {
+    typeof example.title !== 'string' || !validTags(example.tags) || !validLiterature(example.literature) ||
+    !validInscription(example.inscription, example.status)) {
     throw new Error('Catalog API returned an invalid verified example')
   }
   return example
@@ -361,6 +418,7 @@ export async function readProblem(
   const problem = await get<ProblemDetail>(endpoint + '/' + encodeURIComponent(identifier) + '?' + query, signal, request)
   validateProofStatus(problem?.status)
   if (!validLiterature(problem.literature)) throw new Error('Invalid literature record')
+  if (!validInscription(problem.inscription, problem.status)) throw new Error('Invalid proof inscription')
   if (!validTags(problem.tags)) throw new Error('Invalid catalog tags')
   const accepted = problem.acceptedSolution
   if (accepted != null) {
@@ -377,6 +435,20 @@ export async function readProblem(
     }
   }
   return problem
+}
+
+const overviewCounts = ['totalProblems', 'unprovedProblems', 'provedProblems', 'disprovedProblems', 'inscribedDiscoverers'] as const
+
+export async function readCatalogOverview(signal: AbortSignal, request = fetch): Promise<CatalogOverview> {
+  const overview = await get<Partial<Record<keyof CatalogOverview, unknown>> | null>(endpoint + '/overview', signal, request)
+  if (!overview || typeof overview !== 'object') throw new Error('Invalid catalog overview')
+  const counts = overviewCounts.map(key => overview[key])
+  if (!counts.every(count => typeof count === 'number' && Number.isSafeInteger(count) && count >= 0)) {
+    throw new Error('Invalid catalog overview')
+  }
+  const [totalProblems, unprovedProblems, provedProblems, disprovedProblems, inscribedDiscoverers] = counts as number[]
+  if (unprovedProblems + provedProblems + disprovedProblems !== totalProblems) throw new Error('Inconsistent catalog overview')
+  return { totalProblems, unprovedProblems, provedProblems, disprovedProblems, inscribedDiscoverers }
 }
 
 // Look up the display label of a historical selection. Keep its literal key

@@ -191,9 +191,9 @@
       "title": "Localize the website and repository guides",
       "behavior": "Default first visits to English, support Simplified Chinese, encode the selected locale in the URL and remember it in the browser.",
       "acceptance": [
-        "Home, catalog, account and OAuth returns preserve the locale. Switching language retains the page and mounted assistant.",
+        "Home, catalog, story, account and OAuth returns preserve the locale. Switching language retains the page and mounted assistant.",
         "Default development collaboration and repository agent replies to Simplified Chinese. After setup, AGENTS.md and CLAUDE.md open the Simplified Chinese guide, which links to the English edition. Adding a language requires a registry entry and translated resources without application logic changes.",
-        "The website serves the home page, catalog, problem details and account at shareable locale-prefixed paths. Direct loads, reloads and browser history preserve the destination. Existing catalog and account hash bookmarks open their canonical paths. Removed page URLs return to the catalog in the selected language."
+        "The website serves the home page, catalog, problem details, story and account at shareable locale-prefixed paths. The story is available at /{locale}/story. Direct loads, reloads and browser history preserve the destination. Existing catalog and account hash bookmarks open their canonical paths. Removed page URLs return to the catalog in the selected language."
       ]
     },
     {
@@ -212,7 +212,8 @@
         "From a published problem, open a localized contribution page. Copy a prompt that identifies the actual repository, pinned target and solution file. Open the repository and follow the steps to fork, clone and validate the solution locally. For topics that require fork prechecks, the contributor can locate the proof job for the pushed commit and open a PR after it passes. Contributors who opened a PR early can then close it and open a new PR from the same branch, or reopen the original to keep its discussion.",
         "Use the verified conclusion to guide the reader from the problem heading to the matching proof or disproof evidence. Link each record to its verified commit and available PR, PR author and original run attempt. Unresolved problems lead directly to contribution, and settled problems also accept further solutions.",
         "Show proved or disproved for a matching verified receipt of P or its negation, bound to the registered installation, repository, target ID, digest and baseline SHA. Link to the verified commit and original run. A failed run leaves the claim unresolved in the absence of prior evidence. The first real published problem and its baseline require repository initialization.",
-        "Show documented literature background independently from the Lean result. A localized, dated reference can state written proof, open as of a date, original conjecture or prior solution. Expose evidence-backed background, status and contribution as read-only catalog tags. Apply selected contribution tags before pagination. Existing status, background and subject bookmarks retain their meanings. Show a contribution only when its kind, explanation and proof SHA match a verified receipt for the same frozen target. Missing annotations remain unknown, and old references stay readable."
+        "Show documented literature background independently from the Lean result. A localized, dated reference can state written proof, open as of a date, original conjecture or prior solution. Expose evidence-backed background, status and contribution as read-only catalog tags. Apply selected contribution tags before pagination. Existing status, background and subject bookmarks retain their meanings. Show a contribution only when its kind, explanation and proof SHA match a verified receipt for the same frozen target. Missing annotations remain unknown, and old references stay readable.",
+        "Public list and detail responses for settled problems include an inscription from the acceptedSolution receipt of the first verified proof or disproof merged into protected main. It contains the verdict, commit SHA, PR and original CI run links, the UTC verification time, and the author's GitHub identity. Omit the inscription until the landing and author are verified. The public GET /api/v1/problems/overview endpoint returns live counts for all public problems, unproved, proved and disproved problems, and inscribed discoverers deduplicated by numeric GitHub ID. The home page, standalone bilingual story (/{locale}/story), catalog, problem detail, contribution page and account page present the story of mining for mathematical discoveries and permanently inscribing the first discoverer's name, alongside first-proof inscription plates. Distinguish authors of the original literature from discoverers credited by the site's first verified receipts."
       ],
       "evidence": [
         "https://github.com/the-omega-institute/lean4human/issues/270",
@@ -226,7 +227,10 @@
         "https://github.com/the-omega-institute/lean4human/issues/96",
         "https://github.com/the-omega-institute/lean4human/issues/100",
         "https://github.com/the-omega-institute/lean4human/issues/101",
-        "https://github.com/the-omega-institute/lean4human/issues/248"
+        "https://github.com/the-omega-institute/lean4human/issues/248",
+        "https://github.com/the-omega-institute/lean4human/issues/260",
+        "https://github.com/the-omega-institute/lean4human/issues/263",
+        "https://github.com/the-omega-institute/lean4human/issues/264"
       ]
     },
     {

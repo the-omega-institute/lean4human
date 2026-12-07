@@ -295,6 +295,24 @@ pub fn editorial_options_limit(system: usize) -> usize {
     100_usize.saturating_sub(system)
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(visible =>
+    ensures visible <==> settled && has_accepted_proof && valid_repository,
+))]
+pub fn inscription_visible(
+    settled: bool,
+    has_accepted_proof: bool,
+    valid_repository: bool,
+) -> bool {
+    settled && has_accepted_proof && valid_repository
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(consistent =>
+    ensures consistent <==> total as int == unproved as int + proved as int + disproved as int,
+))]
+pub fn overview_totals_consistent(total: u64, unproved: u64, proved: u64, disproved: u64) -> bool {
+    total as u128 == unproved as u128 + proved as u128 + disproved as u128
+}
+
 #[cfg(verus_keep_ghost)]
 verus! {
     fn catalog_witnesses() {
@@ -311,5 +329,15 @@ verus! {
         let changed = contribution_access(true, BindingObservation::AfterRead { same_account: false });
         assert(ready matches ContributionAccess::Publish);
         assert(changed matches ContributionAccess::Changed);
+        let visible = inscription_visible(true, true, true);
+        let pending_merge = inscription_visible(true, false, true);
+        let unproved = inscription_visible(false, true, true);
+        let invalid_repository = inscription_visible(true, true, false);
+        assert(visible && !pending_merge && !unproved && !invalid_repository);
+        let empty = overview_totals_consistent(0, 0, 0, 0);
+        let mixed = overview_totals_consistent(8, 1, 6, 1);
+        let inconsistent = overview_totals_consistent(8, 1, 6, 0);
+        let overflow = overview_totals_consistent(0, u64::MAX, 1, 0);
+        assert(empty && mixed && !inconsistent && !overflow);
     }
 }

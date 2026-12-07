@@ -1,6 +1,12 @@
 @import './theme.css';
 
 * { box-sizing: border-box; }
+/* Engraved archival label: tracked small caps in Latin scripts, plain in Chinese. */
+.engraved-label { font: 650 .6875rem/1.3 var(--font); letter-spacing: var(--label-tracking); text-transform: uppercase; }
+.visually-hidden {
+  position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; border: 0;
+  overflow: hidden; clip-path: inset(50%); white-space: nowrap;
+}
 :root {
   --page-width: min(1220px, calc(100% - clamp(28px, 6vw, 96px)));
   --page-title: clamp(1.625rem, 1.35rem + 1vw, 2.125rem);
@@ -19,7 +25,7 @@ button, label { -webkit-tap-highlight-color: transparent; }
 button { color: inherit; cursor: pointer; }
 button, a { touch-action: manipulation; }
 :where(button, a, input, textarea, select, summary, [tabindex]):focus-visible { outline: 2px solid var(--text-accent); outline-offset: 4px; }
-.site { min-height: 100svh; display: flex; flex-direction: column; }
+.site { min-height: 100svh; display: flex; flex-direction: column; overflow-x: clip; }
 .site nyx-assistant {
   color-scheme: inherit;
   --nyx-surface: var(--panel);
@@ -47,8 +53,17 @@ button, a { touch-action: manipulation; }
 .secondary-button { color: var(--fg); background: var(--panel); }
 .secondary-button:hover { border-color: var(--text-accent); color: var(--text-accent); }
 .secondary-button:disabled { cursor: wait; opacity: .7; }
-.footer { display: flex; align-items: center; gap: 14px; padding-block: 12px; color: var(--muted); border-top: 1px solid var(--line); font-size: .75rem; }
-.footer span { color: var(--fg); font-weight: 620; }
+.footer {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 24px;
+  padding-block: 14px; color: var(--muted); border-top: 1px solid var(--line); font-size: .75rem;
+}
+/* Keep footer links above the fixed Assistant launcher at the bottom of the page. */
+.site:has(nyx-assistant) .footer { padding-block-end: 4rem; }
+.footer-brand { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; min-height: 28px; }
+.footer-mark { flex: none; }
+.footer-brand span { color: var(--fg); font-weight: 650; letter-spacing: -.02em; }
+.footer-brand small { color: var(--subtle); font: 600 .6875rem/1.4 var(--font); letter-spacing: var(--label-tracking); text-transform: uppercase; }
+.footer-links { display: flex; flex-wrap: wrap; align-items: center; gap: 0 18px; }
 .footer a, .back-link { display: inline-flex; align-items: center; gap: 6px; }
 .footer a:hover, .back-link:hover { color: var(--text-accent); text-decoration: underline; }
 .back-link { color: var(--muted); font-size: 13px; }

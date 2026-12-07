@@ -2,13 +2,13 @@
 
 **English** · [简体中文](README.zh.md)
 
-Lean4Human is a public catalog for mathematical problems formalized in Lean. Browse without signing in. [English catalog](https://lean4human-lean4human.apps.nyxid.ai/en/problems) · [中文题库](https://lean4human-lean4human.apps.nyxid.ai/zh/problems)
+Lean4Human is an open mathematical discovery ledger backed by Lean kernel verification. Every published proposition is frozen into its own permanently numbered GitHub repository (`L4H-`). Prove `P` or `¬P` by hand or with a coding agent. The first solution to pass offline CI and merge into the topic’s protected `main` permanently inscribes its discoverer’s GitHub identity alongside the commit SHA and kernel run. Browse without signing in. [English catalog](https://lean4human-lean4human.apps.nyxid.ai/en/problems) · [中文题库](https://lean4human-lean4human.apps.nyxid.ai/zh/problems) · [Story](https://lean4human-lean4human.apps.nyxid.ai/en/story)
 
-When a problem is published, search by its permanent `L4H-` number or title. Open the result to read the Lean statement, then select **Start a proof**. Copy a prompt into your coding agent or follow the steps to fork the repository, work locally and open a GitHub pull request.
+Search published propositions by permanent `L4H-` identifier, tags or title. Open any entry to read the mathematical statement, literature provenance, frozen Lean target and discoverer inscription, or select **Submit a proof or disproof** to copy a coding-agent prompt and open a GitHub pull request.
 
 Publishers can invoke `$import-open-problems` in this checkout to import a batch from the original papers, reuse existing entries and cite earlier formalizations in topic-repository PRs. [Import skill](.agents/skills/import-open-problems/SKILL.md)
 
-The catalog is live. The first public problem and a verified proof submission are milestones for the initial release. To contribute to the portal itself, open an issue or submit a pull request in this repository. [Release roadmap #4](https://github.com/the-omega-institute/lean4human/issues/4) · [Portal issues](https://github.com/the-omega-institute/lean4human/issues)
+The live ledger hosts published propositions and CI-verified proofs and disproofs in production. To contribute to the portal itself, open an issue or submit a pull request in this repository. [Brand audit & story blueprint](docs/brand-audit-and-strategy.md) · [Discovery inscription architecture](docs/architecture-brand-story.md) · [Brand & story roadmap #260](https://github.com/the-omega-institute/lean4human/issues/260) · [Portal issues](https://github.com/the-omega-institute/lean4human/issues)
 
 ## Portal development
 

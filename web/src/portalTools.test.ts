@@ -48,6 +48,15 @@ test('Assistant navigation and language tools use the live portal routes', async
   assert.equal((await invoke('navigate_page', { page: 'account' })).ok, false)
 })
 
+test('Assistant navigation opens the story and keeps it open when switching language', async () => {
+  const { invoke, portal, release } = setup()
+  assert.deepEqual(await invoke('navigate_page', { page: 'story' }), { ok: true, value: { page: 'story' } })
+  assert.equal((await invoke('set_language', { locale: 'zh' })).ok, true)
+  assert.equal(portal.page, 'story')
+  assert.equal(portal.locale, 'zh')
+  release()
+})
+
 test('account details and logout depend on the verified owner at the time of the call', async () => {
   const { invoke, calls, portal, owner } = setup()
   assert.deepEqual(await invoke('account_status'), { ok: true, value: { ...alice, signedIn: true } })
