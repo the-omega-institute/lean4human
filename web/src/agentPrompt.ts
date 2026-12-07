@@ -3,82 +3,39 @@ import type { Locale } from './locale.ts'
 export const agentPromptModes = ['auto', 'formalize', 'open'] as const
 export type AgentPromptMode = (typeof agentPromptModes)[number]
 
-export const defaultPortalOrigin = 'https://lean4human-lean4human.apps.nyxid.ai'
-
-export function normalizePortalOrigin(origin?: string | null): string {
-  const value = origin?.trim()
-  if (!value) return defaultPortalOrigin
-
-  try {
-    const url = new URL(value)
-    if ((url.protocol === 'http:' || url.protocol === 'https:') && !url.username && !url.password) {
-      return url.origin
-    }
-  } catch {
-    return defaultPortalOrigin
-  }
-  return defaultPortalOrigin
-}
-
-export function buildAgentParticipationPrompt(
-  locale: Locale,
-  mode: AgentPromptMode,
-  origin?: string | null,
-): string {
-  const language = locale === 'zh' ? 'zh' : 'en'
-  const portal = normalizePortalOrigin(origin)
-  const catalog = `${portal}/${language}/problems`
-  const api = `${portal}/api/v1/problems`
-  const detail = `${api}/{problemId}?locale=${language}`
-  const unproved = `${api}?tag.status=unproved`
-  const all = `${unproved}&locale=${language}`
-  const formalize = `${unproved}&tag.form=proved-in-source&locale=${language}`
-  const open = `${unproved}&tag.form=open-question&tag.form=conjecture&locale=${language}`
-  const hot = `${api}/hot?locale=${language}`
-
-  const selection = {
+export function buildAgentParticipationPrompt(locale: Locale, mode: AgentPromptMode): string {
+  const term = { auto: 'ready', formalize: 'written-result', open: 'open-question' }[mode]
+  const search = `gh search code ${term} path:lean --filename targets.json --owner lean4human --limit 10 --json repository,path`
+  const registry = "gh api -H 'Accept: application/vnd.github.raw+json' 'repos/OWNER/REPO/contents/lean/targets.json?ref=SHA'"
+  const history = "gh api 'repos/OWNER/REPO/commits?sha=SHA&path=lean/proofs/ID/Solution.lean&per_page=1'"
+  const pulls = "gh api --paginate 'repos/OWNER/REPO/pulls?state=open&base=BRANCH&per_page=100' --jq '.[].number'"
+  const fallback = 'gh repo list lean4human --source --limit 10'
+  const focus = {
     zh: {
-      auto: `比较两类待证题，根据已有证明或反例线索、Lean 库支持和所需工作量，选最有把握完成的一题。
-   - 原文已证 \`${formalize}\`
-   - 开放问题与猜想 \`${open}\`
-   - 热门待证题 \`${hot}\`
-   - 全部待证题 \`${all}\``,
-      formalize: `选择原文已有书面证明的待证命题，阅读原证并写成 Lean 证明。
-   - 优先查原文已证列表 \`${formalize}\`
-   - 找不到合适的题时，查询全部待证题并根据原文核实是否有书面证明 \`${all}\``,
-      open: `选择开放问题或猜想，尝试证明原命题，或用反例等方法证明它的精确否定。
-   - 开放问题与猜想 \`${open}\`
-   - 热门待证题也可作为候选，只选其中标为开放问题或猜想的题 \`${hot}\``,
+      auto: '比较 written-result 的原证和 open-question 的证明或反例线索，结合 Lean 库支持选择最有把握的一题。',
+      formalize: '只选 written-result，并从登记的出处找到原文已有的书面证明，再将其形式化。',
+      open: '只选 open-question，核对出处中的开放问题或猜想，尝试证明原命题或其精确否定。',
     },
     en: {
-      auto: `Compare both groups and pick the most tractable proposition based on available proof or counterexample ideas, Lean library support, and scope.
-   - Source-proved propositions \`${formalize}\`
-   - Open questions and conjectures \`${open}\`
-   - Popular unproved propositions \`${hot}\`
-   - All unproved propositions \`${all}\``,
-      formalize: `Choose an unproved proposition with a written proof in its source and formalize that proof in Lean.
-   - Start with source-proved propositions \`${formalize}\`
-   - If none are tractable, search all unproved propositions and verify the written proof in the source \`${all}\``,
-      open: `Choose an open question or conjecture and try to prove it or derive its exact negation, for example from a counterexample.
-   - Open questions and conjectures \`${open}\`
-   - Also consider popular unproved propositions tagged as open questions or conjectures \`${hot}\``,
+      auto: 'Compare the source proofs for written-result targets with proof or counterexample ideas for open-question targets. Pick a tractable one given the available Lean libraries.',
+      formalize: 'Choose a written-result target and locate the existing written proof in the cited source to formalize it.',
+      open: 'Choose an open-question target, confirm the open problem or conjecture in its source, and try to prove the proposition or its exact negation.',
     },
-  }[language][mode]
+  }
 
-  if (language === 'zh') {
-    return `请自主参与 Lean4Human，从选题、编写 Lean 解答到提交 PR 和跟进验证。公开题库 \`${catalog}\`
+  if (locale === 'zh') {
+    return `请自主参与 Lean4Human，在 GitHub 选题、编写 Lean 解答、提交 PR 并跟进验证。
 
-1. 运行 \`gh auth status\`、\`git --version\` 和 \`curl --version\`，确认已登录 GitHub 且工具可用。Lean 版本以题仓的工具链配置为准，通过 \`elan\` 和 \`lake\` 使用该版本。
+1. 运行 \`gh auth status\` 和 \`git --version\`。用 \`elan\` 和 \`lake\` 使用题仓固定的工具链。
 
-2. 如果我在末尾指定了 \`L4H-...\` 题号或链接，保留题号的大小写并直接查该题。否则，用 \`curl\` 请求以下公开 API，记得给 URL 加引号。
-   ${selection}
-   列表中从 \`problems\` 读取候选题。要翻到下一页时，用列表响应的 \`nextBefore\` 作为同一查询的 \`before\` 参数。
-   用题号替换 \`{problemId}\` 查询详情 \`${detail}\`。响应包含 \`problemId\`、\`title\`、\`statement\`、\`assumptions\`、\`leanStatement\`、\`references\`、\`repository.url\`、\`target.baselineSha\`、\`target.sourcePath\`、\`target.proofPath\`、\`status\` 和 \`acceptedSolution\`。
-   确认 \`status == "unproved"\` 且 \`acceptedSolution == null\`。阅读命题、假设、Lean 陈述和文献。用 \`gh pr list -R <owner>/<repo>\` 列出题仓的开放 PR，用 \`gh pr checks <number> -R <owner>/<repo>\` 查看证明检查，避开已有通过证明检查的 PR 的题。动手前简报所选 \`problemId\`、标题、仓库 URL、方向（证明 P 或以 Lean 证明 ¬P 来否证）和计划，然后继续执行。
+2. 在 GitHub 查找候选。如果我指定了题号、题仓或题页链接，从中提取保留大小写的题号，直接查看 \`lean4human/L4H-...\`，只核对这一题。否则运行 \`${search}\`，只取 \`lean4human/L4H-\` 题仓中路径恰为 \`lean/targets.json\` 的结果。若搜索漏收新仓或未找到合适候选，可用 \`${fallback}\` 取一小批题仓。逐个核对，找到合适题目即可停止。
+   ${focus.zh[mode]}
+   确认是该组织内未归档的非 fork 题仓。查明默认分支 BRANCH 和当前提交 SHA。用实际值替换命令中的 OWNER/REPO、BRANCH、SHA、目标键 ID 和 PR 编号 NUMBER。运行 \`${registry}\`，核对仓库和分支匹配，从 \`targets\` 中取唯一的 \`ready\` 目标及其 \`kind\`。按登记的 \`source.revision\` 和 \`source.path\` 阅读原文、假设与出处。从题仓准入发布 \`paper-elaboration-<sha>\` 的 elaboration.json 中核对该目标的摘要与登记的 \`target_digest\` 一致，记下发布标签中的准入提交。
+   \`ready\` 表示目标准入。运行 \`${history}\`，检查该默认分支上精确解答路径的提交历史。有历史就跳过该题。成功返回空数组后，用 \`${pulls}\` 列出指向默认分支的开放 PR。检查哪些 PR 修改 \`lean/proofs/<id>/Solution.lean\`，用 \`gh pr checks NUMBER -R OWNER/REPO\` 查其最新提交的证明检查。如果证明或否证已经通过，跳过该题。若限流、读取失败或证据不全，报告未确认并停止处理该题。指定题不可选时说明原因。选定后简报题号、标题、仓库、证明 P 或否证 ¬P 的方向和计划。
 
-3. 用 \`gh repo fork <repository.url> --clone\` fork 并克隆题仓。确认 \`origin\` 指向你的 fork，必要时添加 \`upstream\` 并让它指向题仓。运行 \`git fetch upstream\`，查明上游默认分支，再运行 \`git switch -c feat/lean-proof upstream/<default-branch>\`。
+3. 用 \`gh repo fork OWNER/REPO --clone\` fork 并克隆题仓。确认 \`origin\` 指向你的 fork，必要时添加 \`upstream\` 并让它指向题仓。运行 \`git fetch upstream\`，查明上游默认分支，再运行 \`git switch -c feat/lean-proof upstream/<default-branch>\`。
 
-4. 阅读题仓的 \`README.md\`、\`CONTRIBUTING.md\` 和链接的解答提交指南。查阅 \`target.baselineSha\` 版本的 \`target.sourcePath\` 和工作分支中的 \`target.proofPath\`（若已存在）。在题仓固定的 Lean 环境中，按规定的声明形式证明包含全部假设的原命题 P 或其精确否定 ¬P。只修改 \`target.proofPath\` 和题仓许可的辅助文件。将目标文件、源文稿、登记表、工具链和工作流视为只读。禁止使用 \`sorry\`、占位符或新增公理。
+4. 阅读题仓的 \`README.md\`、\`CONTRIBUTING.md\` 和链接的解答提交指南。在准入提交读取 \`lean/targets/<id>/Target.lean\`，确认与工作分支中的目标一致，并再次核对解答路径及开放 PR。在题仓固定的 Lean 环境中，按规定的声明形式证明包含全部假设的原命题 P 或其精确否定 ¬P。只修改 \`lean/proofs/<id>/Solution.lean\` 和题仓许可的辅助文件。将目标文件、源文稿、登记表、工具链和工作流视为只读。禁止使用 \`sorry\`、占位符或新增公理。
 
 5. 运行题仓要求的全部本地 Lean 和 NanoDa 检查，修复错误直至通过。查看 \`git status\` 和 \`git diff\`，确认差异只包含解答和允许的辅助文件。
 
@@ -89,19 +46,18 @@ export function buildAgentParticipationPrompt(
 想指定题目，可以在末尾追加 \`L4H-...\` 题号或链接。`
   }
 
-  return `Participate in Lean4Human autonomously, from selecting a proposition and writing a Lean solution to submitting a PR and following verification. Public catalog \`${catalog}\`
+  return `Participate in Lean4Human autonomously. Select a proposition on GitHub, write a Lean solution, submit a PR and follow verification.
 
-1. Run \`gh auth status\`, \`git --version\`, and \`curl --version\` to confirm GitHub login and tool availability. Use \`elan\` and \`lake\` with the Lean toolchain pinned by the topic repository.
+1. Run \`gh auth status\` and \`git --version\`. Use \`elan\` and \`lake\` with the toolchain pinned by the topic repository.
 
-2. If I appended an \`L4H-...\` ID or URL, use that exact-case ID to look up the specified problem. Otherwise, browse these public APIs with \`curl\` and quote the URLs.
-   ${selection}
-   Read candidates from \`problems\`. To get the next catalog page, pass the list response's \`nextBefore\` as the \`before\` parameter with the same filters.
-   Fetch the detail by replacing \`{problemId}\` in \`${detail}\`. It returns \`problemId\`, \`title\`, \`statement\`, \`assumptions\`, \`leanStatement\`, \`references\`, \`repository.url\`, \`target.baselineSha\`, \`target.sourcePath\`, \`target.proofPath\`, \`status\`, and \`acceptedSolution\`.
-   Verify \`status == "unproved"\` and \`acceptedSolution == null\`. Read the statement, assumptions, Lean statement, and references. List open PRs with \`gh pr list -R <owner>/<repo>\` and check their proof CI with \`gh pr checks <number> -R <owner>/<repo>\` to avoid duplicating a PR whose proof checks already pass. Before coding, briefly report the chosen \`problemId\`, title, repository URL, direction (prove P or establish ¬P as a disproof), and plan, then proceed.
+2. Find candidates on GitHub. If I supplied a problem ID, repository URL or problem page URL, extract the exact-case ID, open \`lean4human/L4H-...\` directly and check only that topic. Otherwise run \`${search}\`. Keep only \`lean4human/L4H-\` repositories with a match at exactly \`lean/targets.json\`. If new repositories are missing from search or no suitable candidate appears, try a small batch from \`${fallback}\`. Check candidates individually and stop when one qualifies.
+   ${focus.en[mode]}
+   Confirm the topic is an unarchived, non-fork repository in the organization. Identify the default branch BRANCH and its current commit SHA. Substitute actual values for OWNER/REPO, BRANCH, SHA, the target key ID and PR number NUMBER. Run \`${registry}\`, confirm that its repository and branch match, and read the single \`ready\` entry and its \`kind\` from \`targets\`. Read the original statement, assumptions and references at \`source.path\` in \`source.revision\`. Find the admission release \`paper-elaboration-<sha>\`, match the target hash in its elaboration.json to the registered \`target_digest\`, and record the admission commit from the tag.
+   \`ready\` means the target was admitted. Run \`${history}\` to check the exact solution path's history on the default branch. Skip a topic with any such history. After a successful empty response, list open PRs against the default branch with \`${pulls}\`. Identify PRs changing \`lean/proofs/<id>/Solution.lean\` and inspect their current head's proof checks with \`gh pr checks NUMBER -R OWNER/REPO\`. Skip the topic if a proof or disproof already passed. If rate-limited or evidence is unreadable or incomplete, report the uncertainty and stop work on that candidate. If a specified topic is ineligible, explain why. Before coding, report the ID, title, repository, direction (prove P or establish ¬P) and plan.
 
-3. Fork and clone with \`gh repo fork <repository.url> --clone\`. Verify that \`origin\` points to your fork and configure \`upstream\` to point to the topic repository. Run \`git fetch upstream\`, identify its default branch, and run \`git switch -c feat/lean-proof upstream/<default-branch>\`.
+3. Fork and clone with \`gh repo fork OWNER/REPO --clone\`. Verify that \`origin\` points to your fork and configure \`upstream\` to point to the topic repository. Run \`git fetch upstream\`, identify its default branch, and run \`git switch -c feat/lean-proof upstream/<default-branch>\`.
 
-4. Read the topic repository's \`README.md\`, \`CONTRIBUTING.md\`, and linked proof submission guide. Read \`target.sourcePath\` at \`target.baselineSha\` and inspect \`target.proofPath\` on your branch if it exists. In the pinned Lean environment, use the required declaration to prove the exact proposition P with its assumptions or its exact negation ¬P. Limit edits to \`target.proofPath\` and permitted helper files. Treat the target, source manuscript, registry, toolchain, and workflows as read-only. Use no \`sorry\`, placeholders, or new axioms.
+4. Read the topic repository's \`README.md\`, \`CONTRIBUTING.md\`, and linked proof submission guide. Read \`lean/targets/<id>/Target.lean\` at the admission commit, confirm it matches the working target and recheck the solution path and open PRs. In the pinned Lean environment, use the required declaration to prove the exact proposition P with its assumptions or its exact negation ¬P. Limit edits to \`lean/proofs/<id>/Solution.lean\` and permitted helper files. Treat the target, source manuscript, registry, toolchain, and workflows as read-only. Use no \`sorry\`, placeholders, or new axioms.
 
 5. Run all local Lean and NanoDa checks required by the topic repository and fix failures until they pass. Inspect \`git status\` and \`git diff\` to confirm the diff contains only the solution and permitted helpers.
 
