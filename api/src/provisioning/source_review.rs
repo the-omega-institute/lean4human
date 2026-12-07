@@ -236,7 +236,7 @@ pub(in crate::provisioning) async fn deliver_source_review(
         base.clone()
     };
     // A lost ref creation response can leave the branch at an older main commit.
-    if ancestor(reader, repo, &head, base).await? {
+    let branch_head = if ancestor(reader, repo, &head, base).await? {
         let commit = provider_json(reader.target_read(repo, &format!("commits/{head}"))).await?;
         require(commit["sha"] == head, WORKSPACE)?;
         let tree = git_tree(reader, repo, commit_sha(&commit["commit"]["tree"]["sha"])?).await?;
@@ -262,8 +262,10 @@ pub(in crate::provisioning) async fn deliver_source_review(
                 changes,
                 "Record the independent source review",
             )
-            .await?;
-    }
+            .await?
+    } else {
+        head
+    };
     let pulls = provider_json(request(Method::GET, "pulls").query(&[
         ("state", "all"),
         ("base", repo.default_branch.as_str()),
@@ -298,6 +300,9 @@ pub(in crate::provisioning) async fn deliver_source_review(
         ADMISSION,
     )?;
     let head = commit_sha(&pull["head"]["sha"])?;
+    if head != branch_head {
+        return Ok(());
+    }
     let (stored_proposal, stored_audit, stored_target, manifest, files) = tokio::try_join!(
         file(reader, repo, PROPOSAL, head),
         file(reader, repo, AUDIT, head),
@@ -354,7 +359,8 @@ pub(in crate::provisioning) async fn deliver_source_review(
     });
     let current: Value = serde_json::from_slice(&manifest).map_err(|_| ADMISSION)?;
     let bound_head;
-    let head = if current == workspace.registry {
+    let updated;
+    let (pull, head) = if current == workspace.registry {
         bound_head = session
             .commit_review_files(
                 repo,
@@ -364,10 +370,21 @@ pub(in crate::provisioning) async fn deliver_source_review(
                 "Bind the source review to its admission PR",
             )
             .await?;
-        bound_head.as_str()
+        // The Git ref can advance before GitHub updates the pull request that
+        // supplies the head for the ready_for_review event.
+        updated = provider_json(request(Method::GET, &path)).await?;
+        if commit_sha(&updated["head"]["sha"])? != bound_head {
+            return Ok(());
+        }
+        verify_site_pull(reader, repo, &updated, review).await?;
+        require(
+            updated["state"] == "open" && updated["base"]["sha"] == *base,
+            ADMISSION,
+        )?;
+        (&updated, bound_head.as_str())
     } else {
         require(current == ready && changed(REGISTRY), ADMISSION)?;
-        head
+        (&pull, head)
     };
     let checker = workspace.registry["harness_revision"]
         .as_str()
