@@ -6,6 +6,8 @@ Lean4Human 是一个公开题库，收录用 Lean 形式化的数学问题。访
 
 题目发布后，可以按永久 `L4H-` 题号或标题搜索。打开题目详情阅读 Lean 陈述，再点击**开始证明**。你可以复制提示词给编程 Agent，也可以按步骤 fork 题仓，在本地完成解答后提交 GitHub PR。
 
+录入者可在本仓调用 `$import-open-problems`，按原论文批量录题，查找已有条目，并在题仓 PR 中引用既有形式化结果。[批量录题技能](.agents/skills/import-open-problems/SKILL.md)
+
 题库已上线。首道公开题目和经验证的证明提交仍是首版验收目标。参与门户开发可以在本仓提交 Issue 或 PR。[首版路线图 #4](https://github.com/the-omega-institute/lean4human/issues/4) · [门户 Issues](https://github.com/the-omega-institute/lean4human/issues)
 
 ## 门户开发
