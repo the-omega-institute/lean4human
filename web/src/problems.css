@@ -8,13 +8,15 @@
 
 .catalog-heading {
   display: flex;
-  align-items: center;
+  align-items: flex-end;
   justify-content: space-between;
   gap: 12px 24px;
 }
+.catalog-title { min-width: 0; }
+.catalog-title p { max-width: 68ch; margin-top: 6px; color: var(--muted); font-size: .875rem; line-height: 1.55; }
 .catalog-heading h1, .problem-title h1 {
-  font: 600 var(--page-title)/1.18 var(--heading-font, var(--font));
-  letter-spacing: -.035em;
+  font: 620 var(--page-title)/1.18 var(--heading-font, var(--font));
+  letter-spacing: var(--heading-tracking);
   overflow-wrap: anywhere;
   text-wrap: pretty;
 }
@@ -149,6 +151,7 @@
 .catalog-row-link:hover strong { text-decoration: underline; color: var(--text-accent); }
 .catalog-identifier { display: block; font: .75rem/1.45 ui-monospace, monospace; color: var(--muted); overflow-wrap: anywhere; min-width: 0; }
 .catalog-row-link .catalog-identifier { margin-top: 3px; }
+.catalog-row-link .inscription-badge { margin-top: 6px; }
 .problem-contribution { color: var(--fg); font-weight: 600; }
 .catalog-row-actions { display: flex; grid-column: 3; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
 .catalog-row-actions button {
@@ -207,7 +210,14 @@
 
 .catalog-article { padding-top: 12px; }
 .catalog-back { min-height: 32px; color: var(--muted); font-size: .8125rem; }
-.problem-title { padding-block: 8px 16px; border-bottom: 1px solid var(--line); }
+.problem-title { padding-block: 8px 18px; border-bottom: 1px solid var(--line); }
+.problem-title--plaque {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(250px, 26%);
+  align-items: start;
+  gap: 16px clamp(20px, 3vw, 42px);
+}
+.problem-title-main { min-width: 0; }
 .problem-verdict, .problem-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin-top: 10px; }
 .solution-acceptance { margin-block-start: 10px; color: var(--muted); overflow-wrap: anywhere; }
 .solution-evidence { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; margin-bottom: 4px; }
@@ -263,9 +273,49 @@
 .evidence-pr, .evidence-run { overflow-wrap: anywhere; }
 .evidence-pr span { color: var(--muted); }
 .problem-history a { min-height: 30px; margin-inline-end: 8px; }
+.problem-history li:has(.evidence-founding) { margin-inline: -14px; padding-inline: 12px 14px; border-inline-start: 2px solid var(--accent); }
+.evidence-founding {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-bottom: 4px;
+  padding: 1px 7px;
+  border: 1px solid var(--gold-border);
+  border-radius: 3px;
+  background: var(--gold-soft);
+  color: var(--text-accent);
+  font: 650 .6875rem/1.5 var(--font);
+  letter-spacing: var(--label-tracking);
+  text-transform: uppercase;
+}
+.evidence-founding svg { flex: none; }
 .catalog-more { margin-top: 8px; }
 
 .contribution-problem-name { margin-top: 8px; overflow-wrap: anywhere; font-weight: 550; }
+.contribution-stakes {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+  margin-top: 18px;
+  padding: 16px 20px;
+  border: 1px solid var(--gold-border);
+  border-radius: 4px;
+  background: linear-gradient(180deg, var(--gold-soft), var(--panel) 85%);
+  box-shadow: inset 0 0 0 3px var(--panel), inset 0 0 0 4px color-mix(in srgb, #e7c278 14%, transparent);
+}
+.contribution-stakes h2 {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0;
+  color: var(--text-accent);
+  font: 650 .6875rem/1.3 var(--font);
+  letter-spacing: var(--label-tracking);
+  text-transform: uppercase;
+}
+.contribution-stakes h2 svg { flex: none; }
+.contribution-stakes p { max-width: 78ch; font-size: .9375rem; line-height: 1.6; }
+.contribution-stakes .contribution-stakes-note { color: var(--muted); font-size: .8125rem; }
 .contribution-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .contribution-panel + .contribution-panel { padding-inline-start: clamp(16px, 2vw, 30px); border-inline-start: 1px solid var(--line); }
 .contribution-panel p, .contribution-steps { color: var(--muted); line-height: 1.55; }
@@ -282,7 +332,7 @@
   .catalog-tag-group { grid-template-columns: minmax(0, 1fr); gap: 4px; }
   .catalog-tag-groups { gap: 10px; }
   .catalog-tag-form { max-width: 28rem; }
-  .problem-detail-grid, .contribution-grid { grid-template-columns: minmax(0, 1fr); }
+  .problem-detail-grid, .contribution-grid, .problem-title--plaque { grid-template-columns: minmax(0, 1fr); }
   .contribution-panel + .contribution-panel { padding: 16px 0 0; border-inline-start: 0; border-top: 1px solid var(--line); }
 }
 @media (max-width: 600px) {

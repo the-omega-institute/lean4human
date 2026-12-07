@@ -2,13 +2,13 @@
 
 [English](README.md) · **简体中文**
 
-Lean4Human 是一个公开题库，收录用 Lean 形式化的数学问题。访客可以直接浏览题库。[中文题库](https://lean4human-lean4human.apps.nyxid.ai/zh/problems) · [English catalog](https://lean4human-lean4human.apps.nyxid.ai/en/problems)
+Lean4Human 是由 Lean 内核验证驱动的公开数学发现账本。每道已发布命题都冻结为独立的永久编号仓库（`L4H-`）；无论手写证明还是驱动编程 Agent，首个通过离线内核试金并合入的证明或否证，都会将发现者的 GitHub 身份、提交摘要与原始运行永久铭刻在命题之上。访客可匿名浏览。[中文题库](https://lean4human-lean4human.apps.nyxid.ai/zh/problems) · [English catalog](https://lean4human-lean4human.apps.nyxid.ai/en/problems) · [品牌故事](https://lean4human-lean4human.apps.nyxid.ai/zh/story)
 
-题目发布后，可以按永久 `L4H-` 题号或标题搜索。打开题目详情阅读 Lean 陈述，再点击**开始证明**。你可以复制提示词给编程 Agent，也可以按步骤 fork 题仓，在本地完成解答后提交 GitHub PR。
+按永久 `L4H-` 题号、分类标签或标题检索命题。打开详情即可阅读数学原文、文献背景、冻结 Lean 目标与首证发现者铭牌；点击**提交证明或否证**即可复制编程 Agent 提示词或按步骤在本地完成解答并提交 GitHub PR。
 
 录入者可在本仓调用 `$import-open-problems`，按原论文批量录题，查找已有条目，并在题仓 PR 中引用既有形式化结果。[批量录题技能](.agents/skills/import-open-problems/SKILL.md)
 
-题库已上线。首道公开题目和经验证的证明提交仍是首版验收目标。参与门户开发可以在本仓提交 Issue 或 PR。[首版路线图 #4](https://github.com/the-omega-institute/lean4human/issues/4) · [门户 Issues](https://github.com/the-omega-institute/lean4human/issues)
+生产账本已持续运行并收录多道经 Lean 内核验证的真实命题与解答。参与门户开发可以在本仓提交 Issue 或 PR。[品牌审计与战略方案](docs/brand-audit-and-strategy.zh.md) · [发现铭刻架构设计](docs/architecture-brand-story.zh.md) · [品牌故事路线图 #260](https://github.com/the-omega-institute/lean4human/issues/260) · [门户 Issues](https://github.com/the-omega-institute/lean4human/issues)
 
 ## 门户开发
 

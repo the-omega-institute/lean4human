@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import {
   ArrowLeft, ArrowRight, ArrowUpRight, BookOpen, Check,
-  Code2, Copy, GitCommitHorizontal, ListFilter, Search, X,
+  Award, Code2, Copy, GitCommitHorizontal, ListFilter, Search, X,
 } from 'lucide-react'
 import { messages } from './messages'
 import { navigateTo, pageHref, type Locale } from './locale'
@@ -15,6 +15,7 @@ import {
 import type { ProblemDetail, ProblemFilters, ProblemPage, Proof, TagCategory } from './problems'
 import { CategoryIcon, ProblemContext, ProblemTags, ProblemTime, TagIcon } from './ProblemContext'
 import { DetailVote } from './ProblemVote'
+import { DetailInscriptionPlaque, InlineInscriptionBadge, UnclaimedVeinBanner } from './DiscoveryInscription'
 import type { BrowserAccount } from './useBrowserAccount'
 import './problems.css'
 
@@ -53,7 +54,10 @@ function ProblemIndex({ locale, filters }: { locale: Locale; filters: ProblemFil
   const activeQuery = catalogHref(locale, filters)
   return <main className="problem-index catalog-frame">
     <header className="catalog-heading">
-      <h1>{t.title}</h1>
+      <div className="catalog-title">
+        <h1>{t.title}</h1>
+        <p>{t.catalogSubtitle}</p>
+      </div>
       <SearchForm key={filters.q} locale={locale} filters={start} />
     </header>
     <a className="catalog-skip" href="#catalog-results">{t.browse}</a>
@@ -201,6 +205,7 @@ function CatalogRow({ problem, locale, filters }: {
       <a href={href} className="catalog-row-link">
         <strong>{problem.title}</strong>
         <ProblemContext literature={problem.literature} locale={locale} status={problem.status} />
+        <InlineInscriptionBadge locale={locale} status={problem.status} inscription={problem.inscription} />
         <span className="catalog-identifier">{problem.problemId}</span>
         <ProblemTime locale={locale} label={t.publishedAt} value={problem.publishedAt} />
       </a>
@@ -289,7 +294,7 @@ function ProblemArticle({ identifier, locale, contribute, account }: {
   useEffect(() => {
     // Shared links may arrive before the asynchronous article has mounted.
     const anchor = location.hash.slice(1)
-    if (result && 'data' in result && !contribute && (['proofs', 'disproofs', 'statement'].includes(anchor) || /^reference-[1-9]\d*$/.test(anchor))) {
+    if (result && 'data' in result && !contribute && (['proofs', 'disproofs', 'statement', 'sources'].includes(anchor) || /^reference-[1-9]\d*$/.test(anchor))) {
       const heading = document.getElementById(anchor)
       heading?.focus({ preventScroll: true })
       heading?.scrollIntoView()
@@ -315,33 +320,41 @@ function ProblemArticle({ identifier, locale, contribute, account }: {
   const evidence = contributionEvidence(problem)
   const contributeUrl = contributionHref(locale, problem.problemId)
   const contributeLabel = problem.acceptedSolution ? t.updateSolution : t.contributeProof
+  const hasSources = Boolean(problem.source || problem.references.length > 0)
+  const plaque = !settled ? <UnclaimedVeinBanner locale={locale} />
+    : problem.inscription ? <DetailInscriptionPlaque locale={locale} status={problem.status}
+        inscription={problem.inscription} sourcesHref={hasSources ? '#sources' : undefined} />
+    : null
   return <main className="catalog-frame catalog-article">
     {back}
-    <header className="problem-title">
-      <h1>{problem.title}</h1>
-      <ProblemContext literature={problem.literature} locale={locale} status={problem.status}
-        citation={evidence && <a className="catalog-text-link" href={evidence.referenceHref}
-          aria-label={t.claimSource.replace('{number}', String(evidence.referenceNumber))}>[{evidence.referenceNumber}]</a>} />
-      <div className="problem-verdict">
-        <p>{t[problem.status + 'Explanation']}</p>
+    <header className={plaque ? 'problem-title problem-title--plaque' : 'problem-title'}>
+      <div className="problem-title-main">
+        <h1>{problem.title}</h1>
+        <ProblemContext literature={problem.literature} locale={locale} status={problem.status}
+          citation={evidence && <a className="catalog-text-link" href={evidence.referenceHref}
+            aria-label={t.claimSource.replace('{number}', String(evidence.referenceNumber))}>[{evidence.referenceNumber}]</a>} />
+        <div className="problem-verdict">
+          <p>{t[problem.status + 'Explanation']}</p>
+        </div>
+        <SolutionAcceptance problem={problem} copy={t} locale={locale} />
+        {evidence && <div className="problem-actions">
+          <a className="catalog-text-link" href={evidence.commitHref}>{t.verifiedContribution}<ArrowUpRight size={14} aria-hidden="true" /></a>
+        </div>}
+        <div className="problem-actions">
+          <a className="primary-button" href={settled ? '#' + action : contributeUrl}>
+            {settled ? (disproof ? t.viewDisproof : t.viewProof) : contributeLabel}<ArrowRight size={16} aria-hidden="true" />
+          </a>
+          {settled && <a className="catalog-text-link" href={contributeUrl}>{contributeLabel}</a>}
+          {!settled && !problem.acceptedSolution && <DetailVote key={JSON.stringify(account.session?.user?.subject ?? null)} locale={locale}
+                problemId={problem.problemId} title={problem.title} account={account} />}
+        </div>
+        <div className="problem-metadata">
+          <span className="catalog-identifier">{problem.problemId}</span>
+          <ProblemTime locale={locale} label={t.publishedAt} value={problem.publishedAt} />
+          <ProblemTags tags={problem.tags} literature={problem.literature} locale={locale} />
+        </div>
       </div>
-      <SolutionAcceptance problem={problem} copy={t} locale={locale} />
-      {evidence && <div className="problem-actions">
-        <a className="catalog-text-link" href={evidence.commitHref}>{t.verifiedContribution}<ArrowUpRight size={14} aria-hidden="true" /></a>
-      </div>}
-      <div className="problem-actions">
-        <a className="primary-button" href={settled ? '#' + action : contributeUrl}>
-          {settled ? (disproof ? t.viewDisproof : t.viewProof) : contributeLabel}<ArrowRight size={16} aria-hidden="true" />
-        </a>
-        {settled && <a className="catalog-text-link" href={contributeUrl}>{contributeLabel}</a>}
-        {!settled && !problem.acceptedSolution && <DetailVote key={JSON.stringify(account.session?.user?.subject ?? null)} locale={locale}
-              problemId={problem.problemId} title={problem.title} account={account} />}
-      </div>
-      <div className="problem-metadata">
-        <span className="catalog-identifier">{problem.problemId}</span>
-        <ProblemTime locale={locale} label={t.publishedAt} value={problem.publishedAt} />
-        <ProblemTags tags={problem.tags} literature={problem.literature} locale={locale} />
-      </div>
+      {plaque}
     </header>
     <div className="problem-detail-grid">
       <div className="problem-paper">
@@ -353,8 +366,8 @@ function ProblemArticle({ identifier, locale, contribute, account }: {
           <pre tabIndex={0}><code>{problem.leanStatement}</code></pre>
           <a className="catalog-text-link" href={problem.repository.sourceUrl}>{t.pinnedSource}<ArrowUpRight size={15} aria-hidden="true" /></a>
         </section>
-        {(problem.source || problem.references.length > 0) && <section>
-          <h2>{t.sources}</h2>
+        {hasSources && <section>
+          <h2 id="sources" tabIndex={-1}>{t.sources}</h2>
           {problem.source && <p>{problem.source}</p>}
           {problem.references.length > 0 && <ol className="problem-references" role="list">
             {problem.references.map((reference, index) => <li key={index} id={'reference-' + (index + 1)} tabIndex={-1}>
@@ -433,6 +446,12 @@ function ProofContribution({ locale, problem }: { locale: Locale; problem: Probl
       <span className="catalog-identifier">{problem.problemId}</span>
       <SolutionAcceptance problem={problem} copy={t} locale={locale} />
     </header>
+    <section className="contribution-stakes" aria-labelledby="stakes-heading">
+      <h2 id="stakes-heading"><Award size={16} aria-hidden="true" />{t.stakesTitle}</h2>
+      <p>{problem.status === 'unproved' ? t.stakesOpen : t.stakesSettled}</p>
+      <InlineInscriptionBadge locale={locale} status={problem.status} inscription={problem.inscription} />
+      <p className="contribution-stakes-note">{t.stakesHonesty}</p>
+    </section>
     <div className="contribution-grid">
       <section className="contribution-panel" aria-labelledby="agent-heading">
         <h2 id="agent-heading">{t.agentHeading}</h2>
@@ -492,6 +511,9 @@ function ProofHistory({ locale, problem, disproof = false }: { locale: Locale; p
     <a className="catalog-text-link evidence-return" href="#statement">{t.backToStatement}</a>
     {proofs.length === 0 ? <p>{t.evidenceEmpty}</p> : <ul className="problem-history">
       {proofs.map(proof => <li key={proof.proofSha}>
+        {proof.proofSha === problem.inscription?.proofSha && <span className="evidence-founding">
+          <Award size={13} aria-hidden="true" />{t.foundingInscription}
+        </span>}
         {proof.pullRequestUrl && <div className="evidence-pr">
           <a className="catalog-text-link" href={proof.pullRequestUrl}>
             {t.pullRequest}{proof.pullRequestNumber && ' #' + proof.pullRequestNumber}<ArrowUpRight size={14} aria-hidden="true" />

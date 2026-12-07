@@ -42,6 +42,7 @@ export function AccountContributions({ locale, subject, githubId, bindingChanged
   return <section className="account-card account-contributions" aria-labelledby="account-contributions-heading">
     <h2 id="account-contributions-heading"><BookCheck aria-hidden="true" />{copy.contributionsTitle}</h2>
     <div className="account-body">
+      <p>{copy.contributionsIntro}</p>
       {failed ? <>
         <p role="alert">{copy.contributionsError}</p>
         <button className="secondary-button" onClick={() => { setResult(null); setAttempt(value => value + 1) }}>

@@ -309,6 +309,291 @@ async fn public_problem_openapi_lists_only_supported_statuses() {
     assert!(!schema["properties"]["status"]
         .to_string()
         .contains("conflicting"));
+    let overview = &paths["/api/v1/problems/overview"]["get"];
+    assert_eq!(overview["operationId"], "getProofCatalogOverview");
+    assert_eq!(
+        overview["responses"]["200"]["content"]["application/json"]["schema"]["$ref"],
+        "#/components/schemas/CatalogOverview"
+    );
+    assert!(overview["responses"]["400"]["description"].is_string());
+    let schemas = &contract["components"]["schemas"];
+    for name in ["ProblemSummary", "ProblemDetail"] {
+        let schema = &schemas[name];
+        assert!(schema
+            .to_string()
+            .contains("#/components/schemas/ProofInscription"));
+        assert!(!schema["required"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|field| field == "inscription"));
+    }
+    assert_eq!(
+        schemas["ProofVerdict"]["enum"],
+        json!(["proved", "disproved"])
+    );
+}
+
+#[tokio::test]
+async fn catalog_overview_rejects_query_parameters() {
+    let app = Application::new(defaults(), &Settings::new())
+        .await
+        .unwrap();
+    let headers = HeaderMap::new();
+    for path in [
+        "/api/v1/problems/overview?locale=en",
+        "/api/v1/problems/overview?unexpected",
+    ] {
+        let response = expect(&app, M::GET, path, &headers, Value::Null, 400).await;
+        assert_eq!(response["error"], "invalid_catalog_query");
+    }
+}
+
+#[test]
+fn catalog_inscription_and_overview_policy_covers_boundary_values() {
+    use crate::catalog_policy::{inscription_visible, overview_totals_consistent};
+
+    assert!(inscription_visible(true, true));
+    assert!(!inscription_visible(true, false));
+    assert!(!inscription_visible(false, true));
+    assert!(!inscription_visible(false, false));
+    assert!(overview_totals_consistent(0, 0, 0, 0));
+    assert!(overview_totals_consistent(8, 1, 6, 1));
+    assert!(overview_totals_consistent(u64::MAX, 1, u64::MAX - 2, 1));
+    assert!(!overview_totals_consistent(8, 1, 6, 0));
+    assert!(!overview_totals_consistent(0, u64::MAX, 1, 0));
+    assert!(!overview_totals_consistent(
+        u64::MAX,
+        u64::MAX,
+        u64::MAX,
+        u64::MAX
+    ));
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn public_catalog_inscription_and_overview_use_the_deciding_receipt() {
+    use mongodb::bson::{doc, Bson, Document};
+
+    let app = mongo_app().await;
+    let headers = HeaderMap::new();
+    let overview = "/api/v1/problems/overview";
+    assert_eq!(
+        expect(&app, M::GET, overview, &headers, Value::Null, 200).await,
+        json!({
+            "totalProblems": 0, "unprovedProblems": 0, "provedProblems": 0,
+            "disprovedProblems": 0, "inscribedDiscoverers": 0
+        })
+    );
+
+    let repository = "https://github.com/example/problem";
+    let id = |name: &str| format!("L4H-20261207-112000-ABCD-{name}");
+    let baseline = "a".repeat(40);
+    let digest = VERIFIED_DIGEST;
+    let author = |github_id: Bson, login| doc! {"githubId": github_id, "login": login};
+    let cases = [
+        (
+            "Proved",
+            "ready",
+            Some("proved"),
+            Some(author("123".into(), "original")),
+        ),
+        (
+            "Disproved",
+            "ready",
+            Some("disproved"),
+            Some(author("123".into(), "renamed")),
+        ),
+        ("Unproved", "ready", None, None),
+        ("Anonymous", "ready", Some("proved"), None),
+        (
+            "Overflow",
+            "ready",
+            Some("proved"),
+            Some(author("18446744073709551616".into(), "overflow")),
+        ),
+        (
+            "Malformed",
+            "ready",
+            Some("disproved"),
+            Some(author(789_i64.into(), "number")),
+        ),
+        (
+            "MissingRepositoryUrl",
+            "ready",
+            Some("proved"),
+            Some(author("456".into(), "other")),
+        ),
+        (
+            "InvalidRepositoryUrl",
+            "ready",
+            Some("proved"),
+            Some(author("123".into(), "original")),
+        ),
+        (
+            "Draft",
+            "draft",
+            Some("proved"),
+            Some(author("345".into(), "private")),
+        ),
+        (
+            "InvalidId",
+            "ready",
+            Some("proved"),
+            Some(author("678".into(), "invalid")),
+        ),
+        (
+            "LeadingZero",
+            "ready",
+            Some("proved"),
+            Some(author("0123".into(), "leading-zero")),
+        ),
+        (
+            "EmptyLogin",
+            "ready",
+            Some("proved"),
+            Some(author("123".into(), "")),
+        ),
+    ];
+    let problems = app.store.db.collection::<Document>("proofProblems");
+    let receipts = app.store.db.collection::<Document>("proofRecords");
+    let mut rows = Vec::new();
+    let mut proof_rows = Vec::new();
+    let mut later_receipt = Document::new();
+    for (index, (name, stage, verdict, attribution)) in cases.into_iter().enumerate() {
+        let problem_id = if name == "InvalidId" {
+            name.into()
+        } else {
+            id(name)
+        };
+        let mut repository_row = doc! {"id": "97", "installationId": "99"};
+        match name {
+            "MissingRepositoryUrl" => {}
+            "InvalidRepositoryUrl" => {
+                repository_row.insert("url", "https://example.org/example/problem");
+            }
+            _ => {
+                repository_row.insert("url", format!("{repository}/"));
+            }
+        }
+        let mut problem = doc! {
+            "problemId": &problem_id, "stage": stage, "title": name, "statement": "Let A be …",
+            "source": "Research note", "assumptions": "A is finite",
+            "leanStatement": "theorem problem : True := by sorry",
+            "repository": repository_row,
+            "target": {"id": "target", "digest": digest, "baselineSha": &baseline,
+                       "sourcePath": "Lean/Statement.lean", "proofPath": "Lean/Proof.lean"}
+        };
+        if let Some(verdict) = verdict {
+            let decision = ObjectId::parse_str(format!("6b169660{index:016x}")).unwrap();
+            problem.insert("proofDecision", decision);
+            let mut proof = doc! {
+                "_id": decision, "problemId": &problem_id, "repositoryId": "97",
+                "installationId": "99", "targetDigest": digest, "targetId": "target",
+                "baselineSha": &baseline, "verdict": verdict, "proofSha": format!("{index:040x}"),
+                "runId": "101", "runAttempt": 2_i64, "pullRequestNumber": "25",
+                "runUrl": "https://example.org/untrusted",
+                "receiptEvidence": verified_receipt_fixture()
+            };
+            if let Some(attribution) = attribution {
+                proof.insert("author", attribution);
+            }
+            if name == "Proved" {
+                later_receipt = proof.clone();
+                later_receipt.insert(
+                    "_id",
+                    ObjectId::parse_str("6b1696610000000000000000").unwrap(),
+                );
+                later_receipt.insert("proofSha", "f".repeat(40));
+                later_receipt.insert("author", author("321".into(), "later"));
+            }
+            proof_rows.push(proof);
+        }
+        rows.push(problem);
+    }
+    proof_rows.push(later_receipt);
+    receipts.insert_many(proof_rows).await.unwrap();
+    problems.insert_many(rows).await.unwrap();
+
+    let page = expect(
+        &app,
+        M::GET,
+        "/api/v1/problems?status=all",
+        &headers,
+        Value::Null,
+        200,
+    )
+    .await;
+    let summary = |name: &str| {
+        page["problems"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["problemId"] == id(name))
+            .unwrap()
+    };
+    for (index, (name, verdict, login)) in [
+        ("Proved", "proved", "original"),
+        ("Disproved", "disproved", "renamed"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let sha = format!("{index:040x}");
+        assert_eq!(
+            summary(name)["inscription"],
+            json!({
+                "verdict": verdict, "proofSha": sha, "commitUrl": format!("{repository}/commit/{sha}"),
+                "runId": "101", "runAttempt": 2, "runUrl": format!("{repository}/actions/runs/101/attempts/2"),
+                "pullRequestNumber": "25", "pullRequestUrl": format!("{repository}/pull/25"),
+                "author": {"githubId": "123", "login": login}, "verifiedAt": "2026-12-07T11:20:00Z"
+            })
+        );
+    }
+    for name in ["Unproved", "MissingRepositoryUrl", "InvalidRepositoryUrl"] {
+        assert!(summary(name).get("inscription").is_none(), "{name}");
+    }
+    for name in [
+        "Anonymous",
+        "Overflow",
+        "Malformed",
+        "LeadingZero",
+        "EmptyLogin",
+    ] {
+        assert_eq!(
+            summary(name)["inscription"].get("author"),
+            Some(&Value::Null),
+            "{name}"
+        );
+    }
+    for name in ["Proved", "Disproved", "Anonymous", "Unproved"] {
+        let detail = expect(
+            &app,
+            M::GET,
+            &format!("/api/v1/problems/{}", id(name)),
+            &headers,
+            Value::Null,
+            200,
+        )
+        .await;
+        assert_eq!(
+            detail.get("inscription"),
+            summary(name).get("inscription"),
+            "{name}"
+        );
+        if name == "Proved" {
+            assert_eq!(detail["proofs"].as_array().unwrap().len(), 2);
+            assert_eq!(detail["proofs"][0]["proofSha"], "f".repeat(40));
+        }
+    }
+    assert_eq!(
+        expect(&app, M::GET, overview, &headers, Value::Null, 200).await,
+        json!({
+            "totalProblems": 10, "unprovedProblems": 1, "provedProblems": 7,
+            "disprovedProblems": 2, "inscribedDiscoverers": 2
+        })
+    );
+    app.store.db.drop().await.unwrap();
 }
 
 #[tokio::test]

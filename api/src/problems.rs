@@ -1,8 +1,9 @@
 use super::*;
 use crate::catalog_policy as policy;
 use crate::proofs::{
-    decision_verdict, proof_binding, registered_proofs, sha, with_accepted_solution,
-    with_contribution_receipt, with_proof_decision, ProofCitation, ProofRecord, ProofVerdict,
+    decimal, decision_verdict, proof_binding, registered_proofs, sha, with_accepted_solution,
+    with_contribution_receipt, with_proof_decision, ProofCitation, ProofDecisionRow,
+    ProofInscription, ProofRecord, ProofVerdict, GITHUB_ID_PATTERN,
 };
 use crate::publishing::MAX_SUBJECT_BYTES;
 use crate::tags::{system_key, system_tags, Tag, TagCategory};
@@ -476,6 +477,8 @@ struct SummaryRow {
     subjects: Subjects,
     tags: Vec<Tag>,
     status: ProofStatus,
+    repository: Option<Bson>,
+    decision: Option<ProofDecisionRow>,
     #[serde(flatten)]
     literature: LiteratureRow,
 }
@@ -495,6 +498,20 @@ struct ProblemSummary {
     tags: Vec<Tag>,
     status: ProofStatus,
     literature: Literature,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    inscription: Option<ProofInscription>,
+}
+
+fn inscription(
+    decision: Option<ProofDecisionRow>,
+    repository: Option<&Url>,
+) -> Option<ProofInscription> {
+    if !policy::inscription_visible(decision.is_some(), repository.is_some()) {
+        return None;
+    }
+    decision
+        .zip(repository)
+        .map(|(decision, repository)| decision.into_inscription(repository))
 }
 
 impl ProblemSummary {
@@ -502,6 +519,12 @@ impl ProblemSummary {
         let literature = row.literature.public(locale);
         literature.append_tags(&mut row.tags, row.status);
         let problem_id = public_problem_id(row.problem_id)?;
+        let base = row
+            .repository
+            .as_ref()
+            .and_then(Bson::as_document)
+            .and_then(|repository| repository.get_str("url").ok())
+            .and_then(repository_url);
         Ok(Self {
             problem_id,
             title: row.title,
@@ -510,6 +533,7 @@ impl ProblemSummary {
             tags: row.tags,
             status: row.status,
             literature,
+            inscription: inscription(row.decision, base.as_ref()),
         })
     }
 }
@@ -609,7 +633,8 @@ async fn list(State(app): State<App>, RawQuery(raw): RawQuery) -> Result<Json<Pr
             "_id": 0, "problemId": 1, "title": translated(browse.locale, "title", "$title"),
             "publishedAt": publication_time(),
             "subjectKeys": {"$ifNull": ["$subjects", []]}, "subjects": translated_subjects(browse.locale), "tags": {"$ifNull": ["$tags", []]}, "status": 1,
-            "references": 1, "verifiedContribution": {"$arrayElemAt": ["$contributionReceipt", 0]}
+            "references": 1, "verifiedContribution": {"$arrayElemAt": ["$contributionReceipt", 0]},
+            "repository.url": 1, "decision": {"$arrayElemAt": ["$proofConclusion", 0]}
         }},
     );
     let mut rows: Vec<SummaryRow> = collection
@@ -641,6 +666,98 @@ async fn list(State(app): State<App>, RawQuery(raw): RawQuery) -> Result<Json<Pr
         problems,
         next_before,
         previous_after,
+    }))
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OverviewRow {
+    total_problems: u64,
+    unproved_problems: u64,
+    proved_problems: u64,
+    disproved_problems: u64,
+    discoverer_ids: Vec<Bson>,
+}
+
+#[derive(Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+struct CatalogOverview {
+    total_problems: u64,
+    unproved_problems: u64,
+    proved_problems: u64,
+    disproved_problems: u64,
+    inscribed_discoverers: u64,
+}
+
+/// Count public problems by current verdict and unique discoverers by GitHub ID.
+#[utoipa::path(get, path = "/api/v1/problems/overview", operation_id = "getProofCatalogOverview",
+    responses((status = 200, description = "Counts for the public proof catalog", body = CatalogOverview),
+        (status = 400, description = "Invalid catalog query"),
+        (status = 503, description = "Catalog unavailable"))
+)]
+async fn overview(
+    State(app): State<App>,
+    RawQuery(raw): RawQuery,
+) -> Result<Json<CatalogOverview>> {
+    if raw.is_some_and(|query| !query.is_empty()) {
+        return Err(INVALID_QUERY);
+    }
+    let collection = app.public_problems.collection(&app.store).await?;
+    let row = collection
+        .aggregate([
+            doc! {"$match": ready()},
+            with_proof_decision(),
+            doc! {"$project": {
+                "_id": 0,
+                "status": {"$ifNull": [decision_verdict(), "unproved"]},
+                "discovererId": {"$let": {
+                    "vars": {"id": {"$arrayElemAt": ["$proofConclusion.author.githubId", 0]}},
+                    "in": {"$cond": [
+                        {"$eq": [{"$type": "$$id"}, "string"]},
+                        {"$cond": [
+                            {"$regexMatch": {"input": "$$id", "regex": GITHUB_ID_PATTERN}},
+                            "$$id", Bson::Null
+                        ]},
+                        Bson::Null
+                    ]}
+                }}
+            }},
+            doc! {"$group": {
+                "_id": Bson::Null,
+                "totalProblems": {"$sum": 1},
+                "unprovedProblems": {"$sum": {"$cond": [{"$eq": ["$status", "unproved"]}, 1, 0]}},
+                "provedProblems": {"$sum": {"$cond": [{"$eq": ["$status", "proved"]}, 1, 0]}},
+                "disprovedProblems": {"$sum": {"$cond": [{"$eq": ["$status", "disproved"]}, 1, 0]}},
+                "discovererIds": {"$addToSet": "$discovererId"}
+            }},
+        ])
+        .with_type::<OverviewRow>()
+        .collation(catalog_collation())
+        .max_time(MAX_TIME)
+        .await?
+        .try_next()
+        .await?
+        .unwrap_or_default();
+    if !policy::overview_totals_consistent(
+        row.total_problems,
+        row.unproved_problems,
+        row.proved_problems,
+        row.disproved_problems,
+    ) {
+        return Err(INVALID_RECORD);
+    }
+    let inscribed_discoverers = row
+        .discoverer_ids
+        .iter()
+        .filter_map(Bson::as_str)
+        .filter(|id| decimal(id))
+        .count() as u64;
+    Ok(Json(CatalogOverview {
+        total_problems: row.total_problems,
+        unproved_problems: row.unproved_problems,
+        proved_problems: row.proved_problems,
+        disproved_problems: row.disproved_problems,
+        inscribed_discoverers,
     }))
 }
 
@@ -879,8 +996,8 @@ struct DetailRow {
     literature: LiteratureRow,
     repository: RepositoryRow,
     target: Target,
-    verdict: Option<ProofVerdict>,
     accepted_solution: Option<AcceptedSolutionReceipt>,
+    decision: Option<ProofDecisionRow>,
 }
 
 #[derive(Deserialize, Serialize, ToSchema)]
@@ -954,6 +1071,8 @@ struct ProblemDetail {
     next_proof_before: Option<String>,
     disproofs: Vec<PublicProof>,
     next_disproof_before: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    inscription: Option<ProofInscription>,
 }
 
 fn external_url(text: &str) -> Option<Url> {
@@ -1131,7 +1250,8 @@ async fn detail(
                         "pullRequestNumber": "$$receipt.pullRequestNumber", "pullRequestCreatedAt": "$$receipt.pullRequestCreatedAt",
                         "mergeSha": "$acceptedSolution.mergeSha"}
                 }}, 0]},
-                "verdict": decision_verdict(), "verifiedContribution": {"$arrayElemAt": ["$contributionReceipt", 0]}
+                "decision": {"$arrayElemAt": ["$proofConclusion", 0]},
+                "verifiedContribution": {"$arrayElemAt": ["$contributionReceipt", 0]}
             }},
         ])
         .with_type()
@@ -1166,7 +1286,7 @@ async fn detail(
             (expected.as_str() == stored).then(|| stored.clone())
         }),
     };
-    let (proofs, disproofs) = if row.verdict.is_some() {
+    let (proofs, disproofs) = if row.decision.is_some() {
         let evidence = app.store.proof_records().await?.clone_with_type();
         let binding = registered_proofs(
             proof_binding(
@@ -1198,8 +1318,9 @@ async fn detail(
     } else {
         (EvidencePage::default(), EvidencePage::default())
     };
+    let status = row.decision.as_ref().map(ProofDecisionRow::verdict).into();
     let literature = row.literature.public(locale);
-    literature.append_tags(&mut row.tags, row.verdict.into());
+    literature.append_tags(&mut row.tags, status);
     let references = row
         .literature
         .references
@@ -1219,7 +1340,7 @@ async fn detail(
         problem_id,
         title: row.title,
         published_at: row.published_at,
-        status: row.verdict.into(),
+        status,
         accepted_solution: row
             .accepted_solution
             .map(|receipt| receipt.public(&base))
@@ -1238,14 +1359,18 @@ async fn detail(
         next_proof_before: proofs.next_before,
         disproofs: disproofs.entries,
         next_disproof_before: disproofs.next_before,
+        inscription: inscription(row.decision, Some(&base)),
     }))
 }
 
 #[derive(utoipa::OpenApi)]
 #[openapi(
-    paths(list, detail, subjects, tags),
+    paths(list, overview, detail, subjects, tags),
     components(schemas(
+        CatalogOverview,
         ProofStatus,
+        ProofVerdict,
+        ProofInscription,
         ProblemPage,
         ProblemSummary,
         ProblemDetail,
@@ -1269,6 +1394,7 @@ pub struct ProblemCatalog;
 pub fn routes() -> Router<App> {
     Router::new()
         .route("/api/v1/problems", get(list))
+        .route("/api/v1/problems/overview", get(overview))
         .route("/api/v1/problems/subjects", get(subjects))
         .route("/api/v1/problems/tags", get(tags))
         .route("/api/v1/problems/{problemId}", get(detail))

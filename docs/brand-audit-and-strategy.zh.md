@@ -1,0 +1,212 @@
+# Lean4Human 全站品牌审计、品牌战略与叙事方案
+
+[English](brand-audit-and-strategy.md) · **简体中文**
+
+本报告基于开源专业品牌方法论体系 [Brand-building-skills](https://github.com/arnabbagxd/Brand-building-skills)（`brand-audit`、`brand-strategy`、`brand-story`、`brand-positioning`、`brand-messaging`、`brand-manifesto`、`brand-identity`）与 [copywriting](https://github.com/coreyhaines31/marketingskills/blob/main/skills/copywriting/SKILL.md) 三问检验（画面感、可证伪性、竞品替换测试）完成，对照 `the-omega-institute/lean4human` 当前主干（`9f4d51d`）、生产题库接口（`lean4human-lean4human.apps.nyxid.ai`）以及上游题仓模板 `the-omega-institute/lean4human-prover-template` 逐页审计，为“让网站把故事讲起来——数学发现是掘金，会铭刻发现者的名字”提供战略、文案与视觉落地的唯一权威蓝本。
+
+---
+
+## 01 — 品牌健康度审计（Brand Audit Scorecard）
+
+### 综合评分
+
+| 维度 | 当前得分 | 状态 | 核心诊断 |
+| --- | :---: | :---: | --- |
+| 定位清晰度（Positioning Clarity） | **2.0 / 5** | 🔴 急需重塑 | 首页标题「数学命题图谱 / Problem atlas」与副标「选择一个 Lean 命题，尝试证明或否证」像作业题库，5 秒内无法传达“公开矿脉、内核试金、首证铭名”的独特命题。 |
+| 视觉识别一致性（Visual Identity） | **2.0 / 5** | 🔴 急需重塑 | 直接沿用模板默认 `nyx` 紫色（`#5a2af1`），`web/src/theme.css` 缺少 Lean4Human 下游品牌层；`web/index.html` 残留浅色 `theme-color: #f7f6f1` 且缺少 favicon 与 SEO/OG 描述；首页的三叶结插图与数学发现/铭刻叙事脱节。 |
+| 信息传递一致性（Messaging Consistency） | **2.0 / 5** | 🔴 急需重塑 | 最核心机制——“首个合入 `main` 的已验证证明或否证永久铭刻发现者 GitHub 身份并授予题仓维护权”——被埋在贡献页第 3 步细则与规格书深处；首页、题库列表、用户中心和上游题仓 `README.md` 均未传达。 |
+| 语调与声音（Voice & Tone） | **2.5 / 5** | 🟡 有底色缺张力 | 学术克制、事实严谨是珍贵资产（如严格区分“文献背景”与“Lean 验证结果”），但整体行文像后台运维文档，缺乏探索感、分量感与对贡献者的致敬。 |
+| 受众契合度（Audience Alignment） | **2.5 / 5** | 🟡 偏内部视角 | 界面多处使用内部术语（如“待 Lean 验证”、“PR 提交者 @loning”灰字藏在右侧栏底端），未直接回应数学研究者、形式化贡献者与 AI 证明开发者最在乎的“值不值得投入”与“归属是否可永久核验”。 |
+| 竞争差异化（Competitive Differentiation） | **2.0 / 5** | 🔴 护城河隐身 | Lean4Human 拥有极强工程壁垒（一题一固定仓 + 冻结 `Target.lean` + 离线 Lean/NanoDa 内核回执 + 首证铭名与维护权 + 文献史与形式化诚实分列），但网站几乎把这些差异化全部藏在后台代码里。 |
+
+**总分：13.0 / 30（2.17 / 5）** —— 底层工程与可信机制已经达到生产级，但品牌叙事、视觉识别与前端署名曝光严重落后于产品真实实力。
+
+### 逐触点实证问题清单
+
+| 触点 / 负责位置 | 当前表现（实证） | 品牌与产品缺口 |
+| --- | --- | --- |
+| 首页 Hero（`web/src/HomePage.tsx`、`messages/*/home.json`） | `数学命题图谱 / Problem atlas` + `选择一个 Lean 命题，尝试证明或否证` + 静态三叶结插图 | 讲不出故事，看不到活数据，看不到发现者名字，无法通过竞品替换测试。 |
+| 首页“已有验证结果”（`HomePage.tsx`） | 仅列出 1 道已证明题和 1 道已否证题的标题和标签 | `GET /api/v1/problems` 未返回首证决定回执（`inscription`），页面连是谁证出来的都显示不了。 |
+| 题库列表（`ProblemsPage.tsx`、`api/src/problems.rs`） | 已结题行只显示题名、题号、标签 | 无法在浏览题库时一眼看到“已由 `@author` 铭刻”或“待首个发现者摘取”。 |
+| 命题详情页（`ProblemsPage.tsx`） | 结论仅有一行灰字说明；提交者 `@login` 缩在右侧栏“已验证的证明”小号灰字里，且按 `proofSha` 哈希降序排列 | 看不出哪条记录是**首证决定（`proofDecision`）**，没有“发现铭牌”仪式感，也未清晰对照“原文作者”与“本站首证发现者”。 |
+| 贡献页（`/contribute`） | 只有克隆命令和提示词框，首证归属规则藏在步骤 3 末尾 | 贡献者在动手前不知道“第一个通过内核试金并合入者将永久铭名并成为题仓维护者”。 |
+| 用户中心（`AccountPage.tsx`、`AccountContributions.tsx`） | 文案为“绑定你用于提交证明的 GitHub 账户” | 未与“认领并汇集你刻在 Lean4Human 账本上的每一项已验证发现”建立情感与叙事联结。 |
+| 站点元信息与导航（`web/index.html`、`main.tsx`） | `theme-color` 错配为 `#f7f6f1`；无 favicon；无 `meta description` / OpenGraph；无“品牌故事 / 机制说明”独立页 | 分享到社交平台、学术群组或 GitHub 时缺少品牌摘要与统一暗金识别；首次访客无处读懂为何存在。 |
+| 上游题仓模板（`the-omega-institute/lean4human-prover-template/README.md`） | 标题小写 `lean4human Proof Workspace`；直接以空模板建仓说明开头；未写明首证作者永久署名与题仓维护权规则（`#133`），也未链接回 Lean4Human 门户 | 每个新生成的题仓（如埃尔德什第 7 题）都在 GitHub 首页丢失品牌上下文和首证激励规则。 |
+| 仓库说明（`README.md`、`README.zh.md`） | 仍写着“首个公开题目与已验证提交是首版里程碑” | 与生产站已上线 8 道真实命题、7 道获验（含 Agama 猜想与 DDMOG 论文问题）的事实脱节。 |
+
+---
+
+## 02 — 品牌战略与核心隐喻（Brand Strategy & Metaphor Boundary）
+
+### 核心命题（Brand Truth）
+
+> **数学发现是掘金。每条未解命题都是一条公开矿脉；Lean 内核是无人能贿赂的试金石；第一个交出有效证明或否证的人，名字会与精确提交、原始运行一起，永久铭刻在命题账本与独立仓库中。**
+
+### 比喻的边界（遵循 `communication.plain-language` 与 `PRD-problem-context.zh.md`）
+
+我们显式界定“掘金与铭刻”比喻的适用处与失效处，避免学术失真或空洞炒作：
+
+- **哪里一致（怎样检验）：**
+  1. **公开矿脉**：每道开放问题或待形式化命题都拥有永久 `L4H-` 题号与独立 GitHub 仓库，命题字节（`Target.lean`）冻结且对全球匿名可读。
+  2. **客观试金**：任何人都可用人类推导或编程 Agent 提交 PR，但离线受限沙箱中的 Lean 内核与独立校验器会拒绝一切 `sorry`、新增公理和改题企图；纯金通过，愚人金立即淘汰。
+  3. **永久铭名**：首个通过可信 CI 核验并合入受保护 `main` 的证明或否证确定首证作者（以不可改名的 GitHub 数字 ID 绑定），其署名、提交 SHA、PR 与原始 CI 运行永久留在门户账本与仓库历史中，并获得该题仓后续维护权。
+- **哪里失效（绝不越过的红线）：**
+  1. **不把“本站首证”夸大为“人类历史首解”**：如果古籍或论文已有书面证明，铭牌和卡片必须并列注明“文献载有证明 / 已有解答”与“本站 Lean 形式化首证”，原作者与形式化发现者各自署名、互不侵占。
+  2. **不靠喧嚣赌博感吸引流量**：拒绝加密货币、赌场镀金或榜单噱头；所有视觉与文字保持数学档案、菲尔兹奖章铭刻与学术出版物的克制与庄严。
+
+### 核心价值观（Brand Values）
+
+1. **内核裁决（Kernel-Verified Truth）**：不靠声望、人情或投票判定对错。唯有冻结题面下通过 Lean 内核与独立回执核验的提交，才能落锤定音。
+2. **首证铭刻（Permanent Attribution）**：发现值得被长久记住。以 GitHub 数字身份、提交摘要和原始 CI 运行把首证发现者与命题永久绑定，不随改名、重跑或后续 PR 流失。
+3. **诚实记史（Honest Provenance）**：清晰分列数学史上的原问题提出者、已有书面证明作者与 Lean 形式化贡献者。证据到哪一步，公开文案就只说到哪一步。
+4. **人机共探（Open to Humans and Agents）**：无论独立手写证明还是驱动编程 Agent 攻关，门户给出同一份精确靶点、同一条公开 PR 通道、同一把试金尺。
+
+### 目标受众画像（Audience Personas）
+
+1. **林砚（31 岁，数论与组合数学博士后）**
+   - *心声*：“论文里的一个小猜想或者反例，发在 arXiv 附录没人复查；如果它能用 Lean 锁死、并且我的证明与名字能被永久引用，我愿意花一个周末拿下它。”
+   - *痛点*：传统形式化社区门槛高、归属分散；公开开放问题列表往往缺少精确可机检陈述。
+   - *Lean4Human 的解法*：给出带文献出处与固定 `Target.lean` 的独立矿脉，首证合入即永久铭名并托管题仓。
+2. **Alex Chen（26 岁，AI 推理与形式化工程开发者）**
+   - *心声*：“我做了一套驱动 Lean 的 Agent 流水线，但基准集都是做烂的旧题。我要真实、未解、有独立裁判的靶场。”
+   - *痛点*：自建评测容易数据泄露或自说自话；缺少一键可喂给编程 Agent 的标准化命题入口。
+   - *Lean4Human 的解法*：提供可复制的 Agent 提示词、离线独立回执和公开可核查的发现者账本。
+3. **顾衡（42 岁，数学科普作者与审稿人）**
+   - *心声*：“看到一道猜想被 Lean 证明了，我最想立刻确认三件事：它以前到底是不是开放问题、证明了原命题还是反例、到底是谁证出来的。”
+   - *痛点*：新闻常把“形式化旧证明”误报成“攻克百年难题”，且难以直接跳到原始内核日志核对。
+   - *Lean4Human 的解法*：首页、题库和详情并列展示文献背景、Lean 结论、首证发现者铭牌和直达提交/CI 运行的证据链。
+
+---
+
+## 03 — 竞争定位（Brand Positioning）
+
+### 竞争格局对比
+
+| 参照对象 | 他们占领的心智 | 局限 | Lean4Human 的独特定位 |
+| --- | --- | --- | --- |
+| **Mathlib** | 通用数学基础库 | 目标是系统化基础设施，不以单题悬赏/首证发现者铭刻为核心体验 | 一题一仓，聚焦前沿开放问题与待证命题的公开攻关与首证署名 |
+| **Erdős Problems 等专题列表** | 经典开放问题档案 | 以自然语言为主，无统一机检裁判与自动归属账本 | 命题冻结为 `Target.lean`，由 Lean 内核自动裁决 `P` 或 `¬P` 并即时铭刻 |
+| **arXiv / 传统期刊** | 学术论文发布 | 审稿周期长，证明存在隐含漏洞风险，反例与补证分散 | 离线内核回执即时给答案，零模糊空间，每条提交可独立复核 |
+| **Kaggle / 竞赛榜单** | 刷分与排名 | 偏重短期积分而非永久学术命题归属 | 每道题是一座独立纪念碑，铭刻的是具体命题上的首证发现者与维护者 |
+
+### 定位陈述（Positioning Statement）
+
+- **中文版**：面向数学研究者、形式化贡献者与 AI 证明构建者，**Lean4Human** 是公开的数学发现账本与 Lean 试金场——每一道冻结命题都是一条等待发掘的公开矿脉，首个通过 Lean 内核验证的证明或否证，会将发现者的名字与原始证据永久铭刻在命题之上。
+- **English**：For mathematicians, formalizers, and AI-assisted provers, **Lean4Human** is the open mathematical discovery ledger where every frozen Lean proposition is an open vein, the Lean kernel assays every claim without bias, and the first verified proof or disproof permanently inscribes its discoverer’s name alongside immutable cryptographic and CI evidence.
+
+### Lean4Human 拒绝成为什么
+
+- 不做只堆列表、藏起贡献者的冷冰冰数据库。
+- 不做虚报“世纪突破”、混淆古证形式化与新解的标题党。
+- 不做依赖人工裁判背书或黑盒评审的封闭竞赛。
+
+---
+
+## 04 — 品牌故事与宣言（Brand Story & Manifesto）
+
+### 一句话缘起（One-Liner Origin）
+
+- **中文**：Lean4Human 的起点很直接：当一道数学命题终于被证明或证伪时，判断对错不该靠人情与漫长等待，而第一个把它从未知里挖出来的人，名字应该被清清楚楚刻在石头上。
+- **English**：Lean4Human exists because proving a mathematical claim should be settled by an incorruptible kernel, and the first person to unearth a verified proof or disproof deserves to have their name permanently inscribed on the proposition itself.
+
+### 首页短故事（Short Story，用于首页与介绍块）
+
+- **中文**：数学发现像在广袤矿区里掘金。论文末尾的开放问题、悬而未决的猜想、尚未经机器检验的经典定理，都在公开场域里静静等待。在 Lean4Human，每道命题被冻结成一份永久编号的 `Target.lean` 仓库；你可以独自推导，也可以带上编程 Agent 一起开掘。当你交出证明或反例，离线 Lean 内核会像试金石一样逐行检验，不留 `sorry`，不允改题。一旦首个有效解答通过核验，你的 GitHub 身份、提交摘要与原始运行就会永久铭刻在这道命题之上——同时清晰保留文献原作者的史料归功。
+- **English**：Mathematical discovery is prospecting in open ground. Open questions from recent papers, longstanding conjectures, and classical theorems still awaiting machine verification sit exposed for anyone to examine. On Lean4Human, every proposition is frozen into a permanently numbered repository with an immutable `Target.lean`. Work by hand or alongside a coding agent. When you open a pull request, an offline Lean kernel assays your proof of `P` or `¬P`—rejecting placeholders, extra axioms, and target edits. The first verified solution settles the proposition and permanently inscribes your GitHub identity, commit hash, and kernel run onto the ledger, right beside the historical credit of the original literature.
+
+### 品牌宣言（Brand Manifesto — 克制笃定体，用于 `/story` 故事页）
+
+- **中文（节选核心结构，完整版入驻 `/zh/story`）**：
+  > **真金不怕内核验，发现值得刻姓名。**
+  >
+  > 长久以来，太多数学命题沉睡在论文角落。有人发现了反例，却埋在邮件列表里；有人补齐了形式化证明，名字却消失在庞大代码树的深层日志中；读者点开“已证明”，依然分不清这是重现了百年前的纸面论证，还是首次解开了一道悬案。
+  >
+  > 我们相信数学发现应该像一场公开、澄澈的掘金。
+  > 矿脉公开——每道题冻结原文、出处与精确的 Lean 目标，编号永久不变。
+  > 试金公正——不看头衔，不靠投票定真假，只认离线 Lean 内核签发的原始回执。
+  > 铭名长存——谁第一个挖出有效证明或否证，谁的名字就刻在命题首证铭牌上，并接过该题仓的长期维护权。文献原作者的历史功劳同样并列在侧，绝不混淆，绝不夸大。
+  >
+  > 无论你是伏案推演的数学家，还是打磨证明 Agent 的工程师，这里都有尚未落锤的命题。选一条矿脉，交出你的解答，把名字留在数学账本上。
+
+- **English (core manifesto for `/en/story`)**：
+  > **Pure proof passes the kernel. Every discovery earns its inscription.**
+  >
+  > For decades, mathematical breakthroughs and counterexamples have been buried in appendices, mailing lists, and anonymous commit logs. Even when a theorem gets formalized, readers are left guessing: was this a century-old argument transcribed into code, or an open question resolved for the first time? And who actually did the work?
+  >
+  > Mathematical discovery is gold prospecting in the open. Every proposition on Lean4Human is staked as an immutable `L4H-` repository with its exact source and frozen `Target.lean`. Anyone—working by hand or with a coding agent—can submit a proof of `P` or its negation `¬P`. An offline Lean kernel assays every submission: no `sorry`, no hidden axioms, no moving the goalposts.
+  >
+  > The first verified proof or disproof settles the proposition, permanently inscribes its discoverer’s GitHub identity alongside the commit SHA and kernel run, and grants topic maintainership—while standing honestly beside the authors of the original literature.
+  >
+  > Pick an unclaimed proposition. Pass the assay. Leave your name on the ledger.
+
+---
+
+## 05 — 信息层级与文案规范（Messaging Architecture & Copywriting Gates）
+
+### 标语方案评估（Tagline Options）
+
+| 标语方案（中 / 英） | 风格 | 三问检验（画面/可证伪/不可替换） | 评价 |
+| --- | --- | --- | --- |
+| **数学发现是掘金，每个经验证的证明都铭刻发现者的名字。** / *Mathematical discovery is prospecting for gold. Every verified proof inscribes its discoverer’s name.* | 叙事宣言型 | ✅ 画面清晰 / ✅ 绑定可核查铭牌 / ✅ 竞品无法套用 | **推荐主叙事（首页 Hero 核心表达）** |
+| **冻结命题，内核试金，首证铭名。** / *Frozen claims. Kernel assay. Inscribed names.* | 凝练记忆型 | ✅ 动作具体 / ✅ 逐项可验 / ✅ 辨识度极强 | **推荐副标 / 页脚与三步流程锚点** |
+| 数学命题图谱 / *Problem atlas*（现状） | 静态目录型 | ❌ 无画面 / ❌ 无承诺 / ❌ 任意题库皆可用 | **淘汰** |
+
+### 四层信息架构（Messaging Hierarchy）
+
+1. **Level 1 — Hero 主标题（首页第一眼）**
+   - 中文：`每一道待证命题，都是等待铭名的数学矿脉`（眉标：`LEAN4HUMAN · 数学发现账本`）
+   - English：`Every open proposition is a vein waiting for a name` (Eyebrow: `LEAN4HUMAN · MATHEMATICAL DISCOVERY LEDGER`)
+2. **Level 2 — 支撑说明（1–2 句，具体且零 AI 腔）**
+   - 中文：`数学发现是掘金。在 Lean4Human，每道题都以冻结的 Lean 目标公开立仓；提交证明或否证，通过离线内核试金，首个有效解答会将你的名字永久铭刻在命题账本上。`
+   - English：`Mathematical discovery is prospecting for gold. Each proposition is frozen in its own Lean repository; prove P or ¬P under offline kernel verification, and the first accepted solution permanently inscribes your name on the ledger.`
+3. **Level 3 — 三步叙事支柱（掘金三步：立题 · 验真 · 铭名）**
+   - **01 锁定公开矿脉 / Stake an open vein**：每道命题分配永久 `L4H-` 编号与独立 GitHub 仓库，原文、假设、文献背景与 `Target.lean` 一经准入即冻结。
+   - **02 接受内核试金 / Pass the Lean assay**：手动编写或调用编程 Agent 提交 PR。离线沙箱核对精确命题、Lean 内核与 NanoDa 回执，拒绝占位符、新公理与改题。
+   - **03 铭刻发现者名字 / Inscribe your name**：首个通过核验并合入的证明或否证敲定结论，以不可变 GitHub 数字身份永久铭刻首证发现者并授予题仓维护权。
+4. **Level 4 — 实证锚点（全部来自生产数据库实时读数，禁止杜撰）**
+   - 实时账本遥测条（`GET /api/v1/problems/overview`）：已发布命题总数 · 待掘矿脉（待证） · Lean 已证明 · Lean 已否证 · 已铭刻发现者人数。
+   - 首页铭刻陈列与题库/详情首证铭牌：展示真实 `@login`、验证日期、12 位短 SHA、PR 链接与原始 CI 运行尝试。
+
+### 禁说清单（Things Not To Say）
+
+- 禁止 AI 套话：绝不使用“这不是 X，而是 Y”、“不是……而是……”、“无需 X，无需 Y，只需 Z”、“世界一流”、“革命性”、“赋能”等空洞修辞。
+- 禁止夸大数学史实：没有文献开放性依据时，绝不把“本站首证”写成“世界首次攻克”；保留并强化 `PRD-problem-context.zh.md` 的文献与贡献诚实标签。
+- 禁止伪造数据：未加载成功或尚无验证作者时，诚实降级展示已验证提交与运行链接，绝不编造数字或占位作者。
+
+---
+
+## 06 — 视觉识别系统（Brand Identity Brief）
+
+### 视觉策略陈述（Identity Strategy Statement）
+
+将 Lean4Human 从通用的暗紫 SaaS 模板（`nyx` `#5a2af1`）升级为**“黑曜石铭刻档案”（Archival Obsidian & Engraved Gold）**视觉语言：以深黑曜石底色模拟碑刻与天文铜仪的沉静空间，以温润的锻金/黄铜色作为掘金与铭牌的主强调色，配合清晰的高对比度翡翠绿（已证明）与朱砂红（已否证），让数学公式、Lean 代码与发现者铭牌在零冗余装饰中自然散发出“经得起时间检验的科学纪念碑”气质。
+
+### 色彩体系（下游覆盖层 `web/src/theme.css`，兼容 `app.config.json`）
+
+| 角色 | Token | 色值 | 语义与对比度约束 |
+| --- | --- | --- | --- |
+| 碑石底色 | `--bg` | `#0b0c0f` | 深黑曜石主背景，同步写入 `web/index.html` `theme-color` |
+| 档案面板 | `--panel` | `#13151a` | 卡片、筛选栏与侧边档案面板 |
+| 浮起铭牌面 | `--panel-raised` | `#1b1e25` | 铭刻匾额、代码框与悬浮控件 |
+| 刻线分隔 | `--line` | `#292d38` | 锐利而克制的 1px 细线 |
+| 主文字 | `--fg` | `#f5f2eb` | 暖象牙白，减轻纯白刺眼感，对比度 > 16:1 |
+| 次文字 | `--muted` | `#aca89e` | 暖石灰，对比度 > 7:1 |
+| 辅助文字 | `--subtle` | `#87837a` | 题号、编号等低频元数据，对比度 >= 4.7:1 |
+| 锻金主强调 | `--accent` | `#d4a24c` | 主按钮与品牌徽章底色；配 `--on-accent: #0b0c0f`（深墨字，对比度 > 8.5:1） |
+| 铭文亮金 | `--text-accent` | `#e7c278` | 暗底上的链接、发现者署名高亮与重点刻字（对比度 > 10.5:1） |
+| 铭牌金晕 | `--gold-soft` | `color-mix(in srgb, #e7c278 12%, var(--panel))` | 铭牌底纹与细微金边 |
+| 已证明翡翠 | `--positive` | `#6cd4a0` | Lean 证明成立（兼容 PR #251 图标语义） |
+| 已否证朱砂 | `--danger` | `#f59384` | Lean 否证成立（兼容 PR #251 图标语义） |
+
+### 品牌标识与主视觉（Brand Mark & Hero Plate）
+
+1. **专属几何 BrandMark（`BrandMark.tsx` & `web/public/favicon.svg`）**：淘汰通用书架图标 `LibraryBig`，改用定制几何铭印 SVG——外框为切角八边/棱形碑印，内含抽象的“试金棱镜 / 刻刀与推导符号 `⊢`”，在 16px favicon 与 28px 页头下均锐利清晰。
+2. **首页主视觉——发现铭牌标本（Hero Inscription Specimen）**：淘汰与叙事无关的三叶结插图。在 Hero 右侧呈现一张真实数据驱动的**“最新铭刻发现标本”铭牌卡片**（由生产 API 已验证命题的 `inscription` 实时填充：显示永久 `L4H-` 题号、命题标题、Lean 结论徽章、**铭刻发现者 `@login`**、验证日期与 12 位提交哈希，点击直达该命题；若尚无已验证命题或加载中，则展示清晰的“试金流程铭板”降级态：`Target.lean → Lean Assay → @discoverer`）。
+
+### 设计原则（Design Principles）
+
+1. **碑刻克制，拒绝花哨**：不滥用发光霓虹、浮夸渐变或动画噪音；用 1px 细金线、等宽哈希刻度、宽敞字距与清晰层级塑造“可传世的数学档案”质感。
+2. **发现者永远在一级视野**：只要命题已有可信决定回执，发现者的 `@handle` 就是主角之一——在首页铭刻墙、题库列表行与详情页顶部铭牌均清晰可见。
+3. **证据紧贴宣言**：每一句品牌承诺下方都紧跟可点击的真实证据（实时统计数字、GitHub 提交 SHA、PR 编号、CI 运行链接），让读者 1 秒验证而非盲信。
+4. **双语同等精致**：中英文排版分别优化字距与行高（中文取消负字距、保留清晰标点节奏；英文利用 `Inter Tight` / `Mona Sans` 紧凑标题张力），窄屏手机端触控热区 >= 44px。

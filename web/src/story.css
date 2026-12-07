@@ -1,0 +1,224 @@
+.story-page.shell { padding-block: 0 48px; }
+
+/* Manifesto masthead with the seal. */
+.story-hero {
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: clamp(24px, 5vw, 88px);
+  padding-block: clamp(40px, 7vw, 104px) clamp(32px, 5vw, 72px);
+  border-bottom: 1px solid var(--line);
+}
+.story-hero::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  inset: 0 calc(50% - 50vw);
+  --grid-line: color-mix(in srgb, var(--text-accent) 6%, transparent);
+  background-image:
+    radial-gradient(36% 70% at 84% 50%, var(--gold-glow), transparent 72%),
+    linear-gradient(var(--grid-line) 1px, transparent 1px),
+    linear-gradient(90deg, var(--grid-line) 1px, transparent 1px);
+  background-size: auto, 32px 32px, 32px 32px;
+  background-position: center;
+  mask-image: linear-gradient(180deg, #000 45%, transparent);
+  pointer-events: none;
+}
+.story-hero-text { min-width: 0; }
+.story-eyebrow { display: flex; align-items: center; gap: 10px; color: var(--text-accent); }
+.story-eyebrow::before { content: ''; flex: none; width: 22px; border-top: 1px solid var(--accent); }
+.story-hero h1 {
+  max-width: 19ch;
+  margin-top: 18px;
+  font: 650 clamp(2.25rem, 1.35rem + 3.5vw, 4.125rem)/1.03 var(--heading-font);
+  letter-spacing: var(--display-tracking);
+  text-wrap: balance;
+}
+:lang(zh) .story-hero h1 { max-width: 13em; line-height: 1.2; font-weight: 700; word-break: keep-all; overflow-wrap: anywhere; }
+.story-lead {
+  max-width: 64ch;
+  margin-top: 24px;
+  color: var(--muted);
+  font-size: clamp(1rem, .95rem + .25vw, 1.125rem);
+  line-height: 1.7;
+}
+:lang(zh) .story-lead { line-height: 1.9; }
+.story-seal { width: clamp(96px, 13vw, 168px); height: auto; filter: drop-shadow(0 0 36px var(--gold-glow)); }
+
+.story-section { padding-block: clamp(36px, 5vw, 72px); border-bottom: 1px solid var(--line); }
+.story-section-heading { display: grid; gap: 8px; max-width: 68ch; margin-bottom: clamp(18px, 2.4vw, 28px); }
+.story-section-heading .engraved-label { color: var(--text-accent); }
+.story-section-heading h2 {
+  font: 650 clamp(1.5rem, 1.2rem + 1.2vw, 2.125rem)/1.15 var(--heading-font);
+  letter-spacing: var(--heading-tracking);
+  text-wrap: balance;
+}
+.story-section-heading p:not(.engraved-label) { color: var(--muted); font-size: .9375rem; line-height: 1.65; }
+
+/* Belief and three tenets. */
+.story-manifesto {
+  display: grid;
+  grid-template-columns: minmax(0, .85fr) minmax(0, 1.15fr);
+  align-items: start;
+  gap: 24px clamp(24px, 5vw, 80px);
+}
+.story-belief {
+  max-width: 20ch;
+  font: 620 clamp(1.375rem, 1.1rem + 1vw, 1.875rem)/1.3 var(--heading-font);
+  letter-spacing: var(--heading-tracking);
+  text-wrap: balance;
+}
+:lang(zh) .story-belief { max-width: 14em; line-height: 1.5; }
+.story-tenets { margin: 0; padding: 0; list-style: none; border-top: 1px solid var(--gold-border); }
+.story-tenets li { display: grid; grid-template-columns: 3ch minmax(0, 1fr); gap: 14px; padding: 18px 0; border-bottom: 1px solid var(--line); }
+.story-tenet-number { color: var(--text-accent); font: 500 .8125rem/1.75 var(--mono); }
+.story-tenets p { color: var(--muted); font-size: 1rem; line-height: 1.7; }
+.story-tenets strong { margin-inline-end: .4em; color: var(--fg); font-weight: 650; }
+:lang(zh) .story-tenets strong { margin-inline-end: 0; }
+.story-signoff {
+  grid-column: 2;
+  padding-inline-start: 18px;
+  border-inline-start: 2px solid var(--accent);
+  color: var(--fg);
+  font-size: 1.0625rem;
+  line-height: 1.7;
+}
+
+/* Where the metaphor holds and where it stops. */
+.story-metaphor {
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--panel);
+}
+.story-ledger-column { min-width: 0; padding: 20px clamp(16px, 2.4vw, 30px) 6px; }
+.story-ledger-column + .story-ledger-column { border-inline-start: 1px solid var(--line); }
+.story-ledger-column[data-kind='stops'] { background: color-mix(in srgb, var(--danger) 3%, var(--panel)); }
+.story-ledger-column h3 {
+  margin: 0 0 8px;
+  color: var(--text-accent);
+  font: 650 .6875rem/1.3 var(--font);
+  letter-spacing: var(--label-tracking);
+  text-transform: uppercase;
+}
+.story-ledger-column[data-kind='stops'] h3 { color: var(--danger); }
+.story-ledger-column ul { margin: 0; padding: 0; list-style: none; }
+.story-ledger-column li { display: grid; grid-template-columns: 22px minmax(0, 1fr); gap: 12px; padding: 16px 0; border-top: 1px solid var(--line); }
+.story-ledger-column li > svg { margin-top: 2px; color: var(--text-accent); }
+.story-ledger-column[data-kind='stops'] li > svg { color: var(--danger); }
+.story-ledger-column h4 { margin: 0 0 4px; font: 620 1rem/1.35 var(--heading-font); letter-spacing: var(--heading-tracking); }
+.story-ledger-column p { max-width: 60ch; color: var(--muted); font-size: .875rem; line-height: 1.65; }
+
+/* The chain of trust: four linked octagonal nodes. */
+.story-chain {
+  --chain-gap: clamp(14px, 2.2vw, 28px);
+  --node: 52px;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 18px var(--chain-gap);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.story-chain li { position: relative; display: grid; align-content: start; gap: 6px; min-width: 0; }
+.story-chain li:not(:last-child)::after {
+  content: '';
+  position: absolute;
+  top: calc(var(--node) / 2);
+  inset-inline-start: calc(var(--node) + 10px);
+  inset-inline-end: calc(10px - var(--chain-gap));
+  border-top: 1px solid var(--gold-border);
+}
+.story-chain li:not(:last-child)::before {
+  content: '';
+  position: absolute;
+  top: calc(var(--node) / 2 - 3.5px);
+  inset-inline-end: calc(11px - var(--chain-gap));
+  width: 7px;
+  height: 7px;
+  border-top: 1px solid var(--text-accent);
+  border-right: 1px solid var(--text-accent);
+  transform: rotate(45deg);
+}
+.story-chain-node {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: var(--node);
+  height: var(--node);
+  margin-bottom: 8px;
+  background: var(--gold-border);
+  color: var(--text-accent);
+  clip-path: var(--octagon);
+}
+.story-chain-node::before { content: ''; position: absolute; inset: 1px; background: var(--bg); clip-path: var(--octagon); }
+.story-chain-node svg { position: relative; }
+.story-chain li:last-child .story-chain-node { background: var(--accent); color: var(--on-accent); }
+.story-chain li:last-child .story-chain-node::before { display: none; }
+.story-chain-number { color: var(--subtle); font: 500 .75rem/1 var(--mono); letter-spacing: .08em; }
+.story-chain h3 { margin: 2px 0 0; font: 620 1rem/1.35 var(--heading-font); letter-spacing: var(--heading-tracking); }
+.story-chain p { color: var(--muted); font-size: .8125rem; line-height: 1.6; }
+
+/* Live evidence. */
+.story-ledger .home-ledger { margin-bottom: 24px; }
+.story-plates { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 290px), 1fr)); gap: 18px; margin: 0; padding: 0; list-style: none; }
+.story-plates li { display: flex; min-width: 0; }
+.story-plates .inscription-plate { flex: 1; box-shadow: var(--plate-frame); }
+.story-settled { margin: 18px 0 0; padding: 0; list-style: none; border-top: 1px solid var(--line); }
+.story-settled li { display: grid; justify-items: start; gap: 3px; padding: 12px 0; border-bottom: 1px solid var(--line); }
+.story-settled a { font-weight: 600; overflow-wrap: anywhere; }
+.story-settled a:hover { color: var(--text-accent); text-decoration: underline; text-underline-offset: 3px; }
+.story-settled-verdict { display: inline-flex; align-items: center; gap: 5px; color: var(--muted); font-size: .75rem; }
+.story-ledger-message { padding: 16px; border: 1px dashed var(--gold-border); border-radius: 4px; color: var(--muted); }
+.story-ledger-all { min-height: 36px; margin-top: 16px; }
+
+/* Closing call to action. */
+.story-closing {
+  display: grid;
+  justify-items: center;
+  gap: 12px;
+  margin-top: clamp(36px, 5vw, 72px);
+  padding: clamp(28px, 5vw, 60px) 20px;
+  border: 1px solid var(--gold-border);
+  border-radius: 4px;
+  background: radial-gradient(ellipse at 50% 0%, var(--gold-glow), transparent 70%), var(--panel);
+  box-shadow: var(--plate-frame);
+  text-align: center;
+}
+.story-closing h2 {
+  font: 650 clamp(1.5rem, 1.2rem + 1.4vw, 2.25rem)/1.15 var(--heading-font);
+  letter-spacing: var(--heading-tracking);
+  text-wrap: balance;
+}
+.story-closing p { max-width: 60ch; color: var(--muted); line-height: 1.65; }
+.story-closing-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px 12px; margin-top: 8px; }
+.story-closing-actions a { min-height: 42px; padding: 9px 16px; font-size: .9375rem; }
+.story-closing-actions svg { flex: none; }
+
+@media (max-width: 900px) {
+  .story-chain { grid-template-columns: minmax(0, 1fr); row-gap: 22px; }
+  .story-chain li { grid-template-columns: var(--node) minmax(0, 1fr); column-gap: 16px; row-gap: 4px; }
+  .story-chain-node { grid-row: 1 / span 3; margin-bottom: 0; }
+  .story-chain li > :not(.story-chain-node) { grid-column: 2; }
+  .story-chain li:not(:last-child)::after {
+    top: calc(var(--node) + 6px);
+    bottom: -16px;
+    inset-inline: calc(var(--node) / 2) auto;
+    border-top: 0;
+    border-inline-start: 1px solid var(--gold-border);
+  }
+  .story-chain li:not(:last-child)::before { display: none; }
+}
+@media (max-width: 760px) {
+  .story-hero { grid-template-columns: minmax(0, 1fr); }
+  .story-seal { grid-row: 1; width: 72px; }
+  .story-manifesto, .story-metaphor { grid-template-columns: minmax(0, 1fr); }
+  .story-signoff { grid-column: 1; }
+  .story-ledger-column + .story-ledger-column { border-inline-start: 0; border-top: 1px solid var(--line); }
+}
+@media (pointer: coarse) {
+  .story-closing-actions a, .story-ledger-all { min-height: 44px; }
+}

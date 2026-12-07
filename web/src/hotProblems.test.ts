@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { readVerifiedExample } from './problems.ts'
+import { CatalogError, readCatalogOverview, readVerifiedExample, type ProofInscription } from './problems.ts'
 import { ProblemVoteError, readHotProblems, readProblemVote, voteForProblem } from './hotProblems.ts'
 
 const problemId = 'L4H-20261202-120102-ABCD-TwoIsEven'
@@ -102,12 +102,17 @@ test('a stale problem or changed account surfaces the API failure', async () => 
       (cause: unknown) => cause instanceof ProblemVoteError && cause.code === error && cause.status === status)
   }
 })
+const proofSha = 'f'.repeat(40)
+const inscription: ProofInscription = {
+  verdict: 'proved', proofSha, commitUrl: `https://github.com/example/two-is-even/commit/${proofSha}`,
+  runId: null, runAttempt: null, runUrl: null, pullRequestNumber: null, pullRequestUrl: null,
+  author: { githubId: '42', login: 'ada' }, verifiedAt: '2026-12-07T00:15:30Z',
+}
 
-
-test('verified examples request only the first localized result of each outcome', async () => {
+test('verified examples request the first localized result and preserve its inscription', async () => {
   const signal = new AbortController().signal
   for (const [locale, status] of [['zh', 'proved'], ['en', 'disproved']] as const) {
-    const example = { ...row, status }
+    const example = { ...row, status, inscription: { ...inscription, verdict: status } }
     const result = await readVerifiedExample(locale, status, signal, async (url, init) => {
       assert.equal(url, '/api/v1/problems?locale=' + locale + '&tag.status=' + status + '&limit=1')
       assert.equal(init?.signal, signal)
@@ -123,4 +128,33 @@ test('an empty example is distinct from an unavailable or mismatched result', as
   assert.equal(await read(Response.json({ problems: [] })), null)
   await assert.rejects(read(new Response(null, { status: 503 })), /503/)
   await assert.rejects(read(Response.json({ problems: [{ ...row, status: 'disproved' }] })), /example/)
+  await assert.rejects(read(Response.json({ problems: [{ ...row, status: 'proved',
+    inscription: { ...inscription, verdict: 'disproved' } }] })), /invalid verified example/)
+})
+
+const overview = { totalProblems: 10, unprovedProblems: 7, provedProblems: 2, disprovedProblems: 1, inscribedDiscoverers: 2 }
+
+test('the public catalog overview returns the live counts', async () => {
+  const signal = new AbortController().signal
+  const result = await readCatalogOverview(signal, async (url, init) => {
+    assert.equal(url, '/api/v1/problems/overview')
+    assert.equal(init?.signal, signal)
+    return Response.json(overview)
+  })
+  assert.deepEqual(result, overview)
+})
+
+test('the catalog overview rejects inconsistent totals and non-integer or negative counts', async () => {
+  const signal = new AbortController().signal
+  const read = (change: Partial<typeof overview>) =>
+    readCatalogOverview(signal, async () => Response.json({ ...overview, ...change }))
+  await assert.rejects(read({ totalProblems: 11 }), /Inconsistent catalog overview/)
+  await assert.rejects(read({ unprovedProblems: -1, provedProblems: 10 }), /Invalid catalog overview/)
+  await assert.rejects(read({ inscribedDiscoverers: 1.5 }), /Invalid catalog overview/)
+})
+
+test('the catalog overview reports an unsuccessful HTTP response as a CatalogError', async () => {
+  const signal = new AbortController().signal
+  await assert.rejects(readCatalogOverview(signal, async () => new Response(null, { status: 503 })),
+    (cause: unknown) => cause instanceof CatalogError && cause.status === 503)
 })
