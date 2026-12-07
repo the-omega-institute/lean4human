@@ -9,6 +9,7 @@ mod github;
 mod github_binding;
 mod identity;
 mod leaderboard;
+mod pagination;
 mod permissions;
 mod problem_ids;
 mod problems;

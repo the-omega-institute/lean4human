@@ -101,7 +101,9 @@ Entity.execute
 | `CatalogTaxonomyBoard` | `GET /api/v1/problems/tags`、`GET /api/v1/problems/subjects` | 否（纯内存完成选中置顶、别名过滤、排序与 100 项截断） | 启动 + UTC 每 10 分钟 |
 | `HotProblemsBoard` | `GET /api/v1/problems/hot` | 匿名请求否；已登录请求仅对返回的 ≤20 道题做覆盖索引点查以标记 `voted` | 启动 + UTC 每 10 分钟；`PUT /vote` 新增票后通过内存 `RecordVote` 即时更新排序，发现已结题时内存移除 |
 
-关于榜单口径：每道已发布的题目最多贡献一分。门户核对题仓受保护 main 的第一父提交历史、原 PR 作者和当前目标的证明或否证回执，把首解的回执 ID 与合入提交固定在题目上。题目详情用这份记录展示作者、PR 和合入提交。匿名接口 `GET /api/v1/leaderboard` 按同一记录上的 GitHub 数字 ID 汇总题数，返回前 100 人。通过验证的后续解答仍可在个人贡献和题目验证历史中查看。排行榜页与首页/故事页的命题账本概览条均在打开后立即读快照，并在每个十分钟 UTC 边界自动同步；当新快照仍在生成时保留上次成功内容与时间，稍后补读一次。[计分规格](../spec/catalog.zh.md#按被接纳的首解题数比较贡献者) · [公开聚合 Actor 路线图 #288](https://github.com/the-omega-institute/lean4human/issues/288)
+每道已发布的题目最多贡献一分。门户核对题仓受保护 main 的第一父提交历史、原 PR 作者和当前目标的证明或否证回执，把首解的回执 ID 与合入提交固定在题目上。题目详情用这份记录展示作者、PR 和合入提交。匿名接口 `GET /api/v1/leaderboard` 按这份记录的 GitHub 数字 ID 汇总题数，并依原文表述标签给首解分类。每份十分钟快照从全部贡献者中分别选出原文已证（`formalizations`）和猜想或开放问题（`openResolutions`）的正分前 100 人。页面读取同一快照中的两份榜单。v1 响应同时保留原有的总榜字段 `entries`。通过验证的后续解答仍可在个人贡献和题目验证历史中查看。[计分规格](../spec/catalog.zh.md#按被接纳的首解题数比较贡献者)
+
+排行榜页与首页/故事页的命题账本概览条均在打开后立即读快照，并在每个十分钟 UTC 边界自动同步；当新快照仍在生成时保留上次成功内容与时间，稍后补读一次。[计分规格](../spec/catalog.zh.md#按被接纳的首解题数比较贡献者) · [公开聚合 Actor 路线图 #288](https://github.com/the-omega-institute/lean4human/issues/288)
 
 ### 查询投影与自动扩容
 

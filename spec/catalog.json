@@ -95,13 +95,14 @@
       "behavior": "Visitors can open the contributor leaderboard from the main navigation in English or Chinese without signing in.",
       "acceptance": [
         "Award one point per currently published problem to the author of the first verified proof or disproof merged into its protected main branch. Require the merged PR and its verified receipt for this target. Later mathematical updates by the first solver or a repository writer remain in the verified history and earn no additional points.",
-        "Show up to 100 contributors by descending count of first solutions, breaking ties by ascending numeric GitHub ID. Display position, GitHub login, number of problems and snapshot time. Problem details link the same first solver to the original PR and merge commit.",
-        "Show two subtotals for each contributor using the published original-statement form tags. A proved-in-source form counts toward formalizations. Either conjecture or open-question counts toward openResolutions. A first solution counts at most once in its category. Missing, other-only or conflicting forms count only toward the overall total. The next snapshot reflects changes to the form tags.",
+        "Display two leaderboards side by side on wide screens and stacked on narrow screens. Each ranks up to 100 contributors with a positive category count, ordered by that count descending and numeric GitHub ID ascending. Show each board’s position starting at 1, GitHub login, category count and empty state, with one shared snapshot time. A contributor can rank on both. Problem details link the first solver to the original PR and merge commit.",
+        "Classify each first solution using only the published original-statement form tags. Count proved-in-source under formalizations and conjecture or open-question under openResolutions. Count overlapping tags within a category once. Missing, other-only or conflicting forms contribute only to the overall count. Rank each category across all contributors before applying its limit. The public v1 API returns both rankings alongside its existing overall entries. The next snapshot reflects changes to the form tags.",
         "Publish at startup and at every UTC ten-minute boundary, including when there are no HTTP requests. Opening the page reads the latest successful snapshot, and the open page fetches each new window. If a refresh fails, retain the last successful snapshot and its time, show the failure and allow retry. A successful empty snapshot has its own empty state."
       ],
       "evidence": [
         "https://github.com/the-omega-institute/lean4human/issues/252",
-        "https://github.com/the-omega-institute/lean4human/issues/272"
+        "https://github.com/the-omega-institute/lean4human/issues/272",
+        "https://github.com/the-omega-institute/lean4human/issues/297"
       ]
     },
     {
@@ -113,7 +114,8 @@
         "Current organization viewers can read internal threads. Members can also create internal threads and comment. Admins can manage and publish organization threads. A revoked role loses its access, and an unavailable role lookup grants no organization privileges.",
         "Thread lists, details and comments enforce the stored owner and audience. Signed NyxID proxy subjects can create threads, reply and edit within the same ownership, organization role and audience rules. Deletion requires a same-origin signed-in browser.",
         "Unpublished replies remain confidential during concurrent publication and posting. Publishing an existing restricted thread requires deleting its comments first. The API rejects a reply or edit submitted with the previous audience.",
-        "A standalone MongoDB persists threads across API restarts. One thread and its bounded comments share a document so a single write can check the audience and update the content together. CI exercises role changes, visibility races and pagination against MongoDB, and reads the public feed through the built API image."
+        "A standalone MongoDB persists threads across API restarts. One thread and its bounded comments share a document so a single write can check the audience and update the content together. CI exercises role changes, visibility races and pagination against MongoDB, and reads the public feed through the built API image.",
+        "Thread and comment pages retain the first 20 ordered rows and return the last visible ID as nextCursor exactly when another row exists. List handlers choose their own page size. Verus checks that the shared production function preserves the ordered prefix and gives its last index when the page is nonempty and more rows exist. A zero page size yields an empty page and no cursor."
       ],
       "evidence": [
         "https://github.com/ChronoAIProject/chrono-app-template/issues/16"

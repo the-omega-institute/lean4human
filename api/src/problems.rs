@@ -657,7 +657,7 @@ async fn list(State(app): State<App>, RawQuery(raw): RawQuery) -> Result<Json<Pr
         .await?
         .try_collect()
         .await?;
-    let more = policy::retain_window(&mut rows, browse.limit);
+    let more = crate::pagination::retain_page(&mut rows, browse.limit).is_some();
     if matches!(browse.direction, policy::Direction::Newer) {
         rows.reverse();
     }
@@ -1302,11 +1302,8 @@ async fn evidence_page(
         .await?
         .try_collect()
         .await?;
-    let more = policy::retain_window(&mut history, PROOF_PAGE_SIZE);
-    let next_before = history
-        .last()
-        .filter(|_| more)
-        .map(|proof| proof.proof_sha.clone());
+    let next_before = crate::pagination::retain_page(&mut history, PROOF_PAGE_SIZE)
+        .map(|last| history[last].proof_sha.clone());
     let entries = history
         .into_iter()
         .map(|record| {

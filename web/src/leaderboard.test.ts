@@ -5,13 +5,10 @@ import { watchLeaderboard, type LeaderboardState } from './leaderboard.ts'
 const start = Date.parse('2026-12-07T08:09:58.000Z')
 const first = {
   updatedAt: '2026-12-07T08:00:03Z',
-  entries: [{ githubId: '9007199254740993', login: 'nova', acceptedSolutions: 3 }],
+  formalizations: [{ githubId: '9007199254740993', login: 'nova', count: 3 }],
+  openResolutions: [],
 }
-const second = { updatedAt: '2026-12-07T08:20:01Z', entries: [] }
-const classified = {
-  ...first,
-  entries: [{ ...first.entries[0], formalizations: 3, openResolutions: 0 }],
-}
+const second = { updatedAt: '2026-12-07T08:20:01Z', formalizations: [], openResolutions: [] }
 
 function observation() {
   let next = Promise.withResolvers<LeaderboardState>()
@@ -25,46 +22,46 @@ function observation() {
   }
 }
 
-test('keeps legacy totals and accepts fully or partially classified first solutions', async t => {
+test('keeps the independent order of both rankings and displays either category alone', async t => {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: start })
+  const nova = first.formalizations[0]
+  const ash = { githubId: '17', login: 'ash', count: 1 }
+  const openOnly = { ...first, formalizations: [], openResolutions: [ash] }
+  const both = { ...first, formalizations: [nova, ash], openResolutions: [{ ...ash, count: 5 }, nova] }
+  const responses = [first, openOnly, both].map(snapshot => Response.json(snapshot))
   const events = observation()
   const initial = events.take()
-  const partial = { ...first, entries: [{ ...first.entries[0], formalizations: 1, openResolutions: 1 }] }
-  const responses = [first, classified, partial].map(snapshot => Response.json(snapshot))
   const board = watchLeaderboard(events.publish, async () => responses.shift()!)
   t.after(board.stop)
   assert.deepEqual(await initial, { snapshot: first, status: 'ready' })
-  const updated = events.take()
-  await board.refresh()
-  assert.deepEqual(await updated, { snapshot: classified, status: 'ready' })
-  const historical = events.take()
-  await board.refresh()
-  assert.deepEqual(await historical, { snapshot: partial, status: 'ready' })
-})
-
-test('an invalid breakdown cannot replace a valid snapshot', async t => {
-  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: start })
-  const events = observation()
-  const initial = events.take()
-  const invalid = [
-    { formalizations: 3 },
-    { openResolutions: 3 },
-    { formalizations: 2, openResolutions: -1 },
-    { formalizations: 2, openResolutions: 2 },
-    { formalizations: 1.5, openResolutions: 1.5 },
-    { formalizations: 2, openResolutions: '1' },
-    { formalizations: null, openResolutions: null },
-  ]
-  const responses = [classified, ...invalid.map(counts => ({
-    ...first, entries: [{ ...first.entries[0], ...counts }],
-  }))]
-  const board = watchLeaderboard(events.publish, async () => Response.json(responses.shift()))
-  t.after(board.stop)
-  assert.deepEqual(await initial, { snapshot: classified, status: 'ready' })
-  for (const counts of invalid) {
+  for (const snapshot of [openOnly, both]) {
     const updated = events.take()
     await board.refresh()
-    assert.deepEqual(await updated, { snapshot: classified, status: 'error' }, JSON.stringify(counts))
+    assert.deepEqual(await updated, { snapshot, status: 'ready' })
+  }
+})
+
+test('a missing category or invalid count in either ranking preserves the previous pair', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: start })
+  const entry = first.formalizations[0]
+  const invalid = [
+    { updatedAt: first.updatedAt, entries: [] },
+    { ...first, openResolutions: null },
+    { ...first, formalizations: [{}] },
+    { ...first, openResolutions: [{ ...entry, count: 0 }] },
+    { ...first, formalizations: [{ ...entry, count: 1.5 }] },
+    { ...first, openResolutions: [{ ...entry, count: '1' }] },
+  ]
+  const responses = [first, ...invalid]
+  const events = observation()
+  const initial = events.take()
+  const board = watchLeaderboard(events.publish, async () => Response.json(responses.shift()))
+  t.after(board.stop)
+  assert.deepEqual(await initial, { snapshot: first, status: 'ready' })
+  for (const snapshot of invalid) {
+    const updated = events.take()
+    await board.refresh()
+    assert.deepEqual(await updated, { snapshot: first, status: 'error' }, JSON.stringify(snapshot))
   }
 })
 
