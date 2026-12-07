@@ -1,30 +1,18 @@
 .story-page.shell { padding-block: 0 48px; }
 
-/* Manifesto masthead with the seal. */
+/* Manifesto masthead beside the observatory monument. The spotlight, orbits and
+   floor grid behind it come from the shared hero backdrop in styles.css. */
 .story-hero {
+  /* Centre of the monument column, measured from the page centre. */
+  --observatory-focus: calc(50% + min(348px, 26.5vw)) 50%;
   position: relative;
   isolation: isolate;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1.08fr) minmax(320px, .92fr);
   align-items: center;
   gap: clamp(24px, 5vw, 88px);
-  padding-block: clamp(40px, 7vw, 104px) clamp(32px, 5vw, 72px);
+  padding-block: clamp(32px, 5.5vw, 80px) clamp(32px, 5vw, 72px);
   border-bottom: 1px solid var(--line);
-}
-.story-hero::before {
-  content: '';
-  position: absolute;
-  z-index: -1;
-  inset: 0 calc(50% - 50vw);
-  --grid-line: color-mix(in srgb, var(--text-accent) 6%, transparent);
-  background-image:
-    radial-gradient(36% 70% at 84% 50%, var(--gold-glow), transparent 72%),
-    linear-gradient(var(--grid-line) 1px, transparent 1px),
-    linear-gradient(90deg, var(--grid-line) 1px, transparent 1px);
-  background-size: auto, 32px 32px, 32px 32px;
-  background-position: center;
-  mask-image: linear-gradient(180deg, #000 45%, transparent);
-  pointer-events: none;
 }
 .story-hero-text { min-width: 0; }
 .story-eyebrow { display: flex; align-items: center; gap: 10px; color: var(--text-accent); }
@@ -45,7 +33,27 @@
   line-height: 1.7;
 }
 :lang(zh) .story-lead { line-height: 1.9; }
-.story-seal { width: clamp(96px, 13vw, 168px); height: auto; filter: drop-shadow(0 0 36px var(--gold-glow)); }
+/* The monument: the 3D chamber in an archival gold frame. */
+.story-monument {
+  position: relative;
+  isolation: isolate;
+  min-width: 0;
+  border: 1px solid var(--gold-border);
+  border-radius: 6px;
+  background: var(--glass-panel);
+  box-shadow: var(--depth-shadow), 0 40px 90px -48px var(--gold-glow);
+  overflow: hidden;
+}
+/* The chamber paints over an inset sheen, so draw it above the chamber. */
+.story-monument::after {
+  content: '';
+  position: absolute;
+  z-index: 3;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: var(--specular-gold);
+  pointer-events: none;
+}
 
 .story-section { padding-block: clamp(36px, 5vw, 72px); border-bottom: 1px solid var(--line); }
 .story-section-heading { display: grid; gap: 8px; max-width: 68ch; margin-bottom: clamp(18px, 2.4vw, 28px); }
@@ -92,11 +100,14 @@
   grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
   border: 1px solid var(--line);
   border-radius: 4px;
-  background: var(--panel);
+  background: var(--glass-panel);
+  box-shadow: var(--specular-top), var(--depth-shadow-soft);
 }
 .story-ledger-column { min-width: 0; padding: 20px clamp(16px, 2.4vw, 30px) 6px; }
 .story-ledger-column + .story-ledger-column { border-inline-start: 1px solid var(--line); }
-.story-ledger-column[data-kind='stops'] { background: color-mix(in srgb, var(--danger) 3%, var(--panel)); }
+/* Translucent tints, so the card's specular top edge shows through both columns. */
+.story-ledger-column[data-kind='holds'] { background: radial-gradient(ellipse 80% 60% at 0% 0%, color-mix(in srgb, #d4a24c 6%, transparent), transparent 70%); }
+.story-ledger-column[data-kind='stops'] { background: color-mix(in srgb, var(--danger) 3%, transparent); }
 .story-ledger-column h3 {
   margin: 0 0 8px;
   color: var(--text-accent);
@@ -143,6 +154,8 @@
   border-right: 1px solid var(--text-accent);
   transform: rotate(45deg);
 }
+/* Octagonal node: the 1px rim brightens toward the top like lit brass, and a
+   gold glow rises inside. clip-path would cut any outer shadow, so both stay inside. */
 .story-chain-node {
   position: relative;
   display: grid;
@@ -150,13 +163,19 @@
   width: var(--node);
   height: var(--node);
   margin-bottom: 8px;
-  background: var(--gold-border);
+  background: linear-gradient(180deg, color-mix(in srgb, #e7c278 72%, var(--line)), var(--gold-border) 55%);
   color: var(--text-accent);
   clip-path: var(--octagon);
 }
-.story-chain-node::before { content: ''; position: absolute; inset: 1px; background: var(--bg); clip-path: var(--octagon); }
+.story-chain-node::before {
+  content: '';
+  position: absolute;
+  inset: 1px;
+  background: radial-gradient(circle at 50% 0%, color-mix(in srgb, #e7c278 16%, var(--bg)), var(--bg) 72%);
+  clip-path: var(--octagon);
+}
 .story-chain-node svg { position: relative; }
-.story-chain li:last-child .story-chain-node { background: var(--accent); color: var(--on-accent); }
+.story-chain li:last-child .story-chain-node { background: linear-gradient(180deg, color-mix(in srgb, #f5f2eb 22%, var(--accent)), var(--accent) 60%); color: var(--on-accent); }
 .story-chain li:last-child .story-chain-node::before { display: none; }
 .story-chain-number { color: var(--subtle); font: 500 .75rem/1 var(--mono); letter-spacing: .08em; }
 .story-chain h3 { margin: 2px 0 0; font: 620 1rem/1.35 var(--heading-font); letter-spacing: var(--heading-tracking); }
@@ -166,7 +185,7 @@
 .story-ledger .home-ledger { margin-bottom: 24px; }
 .story-plates { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 290px), 1fr)); gap: 18px; margin: 0; padding: 0; list-style: none; }
 .story-plates li { display: flex; min-width: 0; }
-.story-plates .inscription-plate { flex: 1; box-shadow: var(--plate-frame); }
+.story-plates .inscription-plate { flex: 1; box-shadow: var(--plate-depth); }
 .story-settled { margin: 18px 0 0; padding: 0; list-style: none; border-top: 1px solid var(--line); }
 .story-settled li { display: grid; justify-items: start; gap: 3px; padding: 12px 0; border-bottom: 1px solid var(--line); }
 .story-settled a { font-weight: 600; overflow-wrap: anywhere; }
@@ -184,8 +203,8 @@
   padding: clamp(28px, 5vw, 60px) 20px;
   border: 1px solid var(--gold-border);
   border-radius: 4px;
-  background: radial-gradient(ellipse at 50% 0%, var(--gold-glow), transparent 70%), var(--panel);
-  box-shadow: var(--plate-frame);
+  background: radial-gradient(ellipse at 50% 0%, var(--gold-glow), transparent 70%), var(--glass-panel);
+  box-shadow: var(--specular-gold), var(--plate-frame), var(--depth-shadow);
   text-align: center;
 }
 .story-closing h2 {
@@ -212,9 +231,15 @@
   }
   .story-chain li:not(:last-child)::before { display: none; }
 }
+@media (max-width: 960px) {
+  /* Stacked: the monument sits under the text, starting at the page's left edge. */
+  .story-hero {
+    --observatory-focus: calc((100% - var(--page-width)) / 2 + min(19rem, var(--page-width) / 2)) 72%;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .story-monument { max-width: 38rem; }
+}
 @media (max-width: 760px) {
-  .story-hero { grid-template-columns: minmax(0, 1fr); }
-  .story-seal { grid-row: 1; width: 72px; }
   .story-manifesto, .story-metaphor { grid-template-columns: minmax(0, 1fr); }
   .story-signoff { grid-column: 1; }
   .story-ledger-column + .story-ledger-column { border-inline-start: 0; border-top: 1px solid var(--line); }

@@ -3,6 +3,8 @@
 :root {
   --octagon: polygon(29% 0, 71% 0, 100% 29%, 100% 71%, 71% 100%, 29% 100%, 0 71%, 0 29%);
   --plate-frame: inset 0 0 0 4px var(--panel), inset 0 0 0 5px color-mix(in srgb, #e7c278 16%, transparent);
+  /* Engraved plate depth: gold top sheen above the frame, then a soft drop. */
+  --plate-depth: var(--specular-gold), var(--plate-frame), var(--depth-shadow-soft);
 }
 
 .plate-eyebrow, .plate-role, .plaque-role, .vein-banner h2 {
@@ -50,8 +52,10 @@
   border: 1px solid var(--gold-border);
   border-radius: 4px;
   background: linear-gradient(180deg, color-mix(in srgb, #e7c278 5%, var(--panel-raised)), var(--panel) 58%);
-  box-shadow: var(--plate-frame), 0 28px 64px -36px var(--gold-glow);
+  box-shadow: var(--plate-depth), 0 28px 64px -36px var(--gold-glow);
+  transition: box-shadow .2s ease;
 }
+.inscription-plate:hover { box-shadow: var(--plate-depth), 0 28px 72px -30px color-mix(in srgb, #d4a24c 30%, transparent); }
 .plate-bar {
   display: flex;
   flex-wrap: wrap;
@@ -154,7 +158,7 @@
   border: 1px solid var(--gold-border);
   border-radius: 4px;
   background: linear-gradient(180deg, color-mix(in srgb, #e7c278 5%, var(--panel-raised)), var(--panel) 70%);
-  box-shadow: var(--plate-frame);
+  box-shadow: var(--plate-depth);
 }
 .plaque-role { display: flex; align-items: center; gap: 7px; margin: 0; }
 .plaque-role svg { flex: none; color: var(--text-accent); }
@@ -224,5 +228,5 @@
   .plate-evidence a, .plaque-links a { min-height: 44px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .plate-evidence a, .plaque-links a { transition: none; }
+  .inscription-plate, .plate-evidence a, .plaque-links a { transition: none; }
 }

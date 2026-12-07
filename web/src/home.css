@@ -4,30 +4,19 @@
   padding-block: 0 40px;
 }
 
-/* Act 1 — masthead and live specimen. */
+/* Act 1 — masthead and the observatory vitrine. The spotlight, orbits and floor
+   grid behind it come from the shared hero backdrop in styles.css. */
 .home-hero {
+  /* Centre of the vitrine column, measured from the page centre: half the
+     1220px page minus half the .96fr column, scaled down with the viewport. */
+  --observatory-focus: calc(50% + min(334px, 25.5vw)) 40%;
   position: relative;
   isolation: isolate;
   display: grid;
-  grid-template-columns: minmax(0, 1.18fr) minmax(300px, .82fr);
+  grid-template-columns: minmax(0, 1.04fr) minmax(340px, .96fr);
   align-items: center;
   gap: clamp(24px, 4.5vw, 72px);
-  padding-block: clamp(28px, 5.5vw, 72px) clamp(28px, 4.5vw, 56px);
-}
-.home-hero::before {
-  content: '';
-  position: absolute;
-  z-index: -1;
-  inset: 0 calc(50% - 50vw);
-  --grid-line: color-mix(in srgb, var(--text-accent) 6%, transparent);
-  background-image:
-    radial-gradient(42% 70% at 78% 46%, var(--gold-glow), transparent 72%),
-    linear-gradient(var(--grid-line) 1px, transparent 1px),
-    linear-gradient(90deg, var(--grid-line) 1px, transparent 1px);
-  background-size: auto, 32px 32px, 32px 32px;
-  background-position: center;
-  mask-image: linear-gradient(180deg, #000 40%, transparent);
-  pointer-events: none;
+  padding-block: clamp(24px, 4vw, 56px) clamp(28px, 4.5vw, 56px);
 }
 .home-introduction { min-width: 0; container-type: inline-size; }
 .engraved-label { margin: 0; color: var(--text-accent); }
@@ -62,7 +51,46 @@
 .home-actions { display: flex; flex-wrap: wrap; gap: 10px 12px; margin-top: 26px; }
 .home-actions :is(.primary-button, .secondary-button) { min-height: 42px; padding: 9px 16px; font-size: .9375rem; }
 .home-actions svg { flex: none; }
-.home-story { border-color: var(--gold-border); background: transparent; }
+/* Two classes: styles.css loads after this file and would win a one-class tie. */
+.home-actions .home-story { border-color: var(--gold-border); }
+.home-actions .home-story:hover { border-color: var(--text-accent); }
+
+/* Museum vitrine: the 3D observatory chamber above, the live inscription docked
+   beneath it as the engraved pedestal, in one gold-framed chassis. */
+.home-vitrine {
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  gap: 0;
+  min-width: 0;
+  border: 1px solid var(--gold-border);
+  border-radius: 6px;
+  background: var(--glass-panel);
+  box-shadow: var(--depth-shadow), 0 40px 90px -48px var(--gold-glow);
+  overflow: hidden;
+}
+/* The chamber and plate paint over an inset sheen, so draw it above them. */
+.home-vitrine::after {
+  content: '';
+  position: absolute;
+  z-index: 3;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: var(--specular-gold);
+  pointer-events: none;
+}
+.home-vitrine .inscription-plate, .home-vitrine .inscription-plate:hover {
+  border: 0;
+  border-top: 1px solid var(--gold-border);
+  border-radius: 0;
+  box-shadow: none;
+  background: linear-gradient(180deg, color-mix(in srgb, #e7c278 6%, var(--panel)), var(--panel));
+}
+/* Tighter pedestal so the chamber and the discoverer's name share the first screen. */
+.home-vitrine .plate-bar { margin: 0; padding: 8px 16px 7px; }
+.home-vitrine .plate-body { padding-top: 10px; }
+.home-vitrine .plate-nameplate { margin-block: 10px 8px; padding-block: 10px 9px; }
+.home-vitrine .plate-evidence { padding-bottom: 8px; }
 
 /* Catalog ledger: counts from the snapshot the catalog actor publishes every 10 minutes. */
 .home-ledger {
@@ -70,8 +98,14 @@
   overflow: hidden;
   border: 1px solid var(--line);
   border-radius: 4px;
-  background: var(--panel);
+  background: var(--glass-panel);
 }
+/* Shared card depth: smoked glass, a specular top edge that turns gold on hover. */
+.home-ledger, .home-steps {
+  box-shadow: var(--specular-top), var(--depth-shadow-soft);
+  transition: box-shadow .2s ease;
+}
+.home-ledger:hover, .home-steps:hover { box-shadow: var(--specular-gold), var(--depth-shadow-soft); }
 .home-ledger-header {
   display: flex;
   flex-wrap: wrap;
@@ -159,7 +193,7 @@
   list-style: none;
   border: 1px solid var(--line);
   border-radius: 4px;
-  background: var(--panel);
+  background: var(--glass-panel);
 }
 .home-step {
   position: relative;
@@ -237,13 +271,16 @@
 .problem-vote-button[aria-disabled='true'] { cursor: default; color: var(--muted); }
 .problem-vote-button[aria-pressed='true'] { color: var(--text-accent); }
 .home-examples {
+  --examples-frame: inset 0 0 0 3px var(--panel), inset 0 0 0 4px color-mix(in srgb, #e7c278 12%, transparent);
   min-width: 0;
   padding: 16px 18px 6px;
   border: 1px solid var(--gold-border);
   border-radius: 4px;
-  background: linear-gradient(180deg, var(--gold-soft), var(--panel) 40%);
-  box-shadow: inset 0 0 0 3px var(--panel), inset 0 0 0 4px color-mix(in srgb, #e7c278 12%, transparent);
+  background: linear-gradient(180deg, var(--gold-soft), var(--glass-panel) 40%);
+  box-shadow: var(--specular-gold), var(--examples-frame), var(--depth-shadow-soft);
+  transition: box-shadow .2s ease;
 }
+.home-examples:hover { box-shadow: var(--specular-gold), var(--examples-frame), var(--depth-shadow-soft), 0 24px 60px -34px var(--gold-glow); }
 .home-example-list { margin-top: 10px; }
 .home-example-list > li { display: grid; justify-items: start; gap: 4px; padding: 12px 0; border-top: 1px solid var(--line); }
 .home-example-list > li[role] { color: var(--muted); font-size: 13px; }
@@ -257,8 +294,12 @@
 .home-collections a:hover { color: var(--text-accent); text-decoration: underline; text-underline-offset: 3px; }
 
 @media (max-width: 960px) {
-  .home-hero { grid-template-columns: minmax(0, 1fr); }
-  .home-hero .inscription-plate { max-width: 34rem; }
+  /* Stacked: the vitrine sits under the text, starting at the page's left edge. */
+  .home-hero {
+    --observatory-focus: calc((100% - var(--page-width)) / 2 + min(19rem, var(--page-width) / 2)) 70%;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .home-vitrine { max-width: 38rem; }
 }
 @media (max-width: 760px) {
   .home-ledger-header { flex-direction: column; align-items: flex-start; }
@@ -291,4 +332,7 @@
 @media (pointer: coarse) {
   .home-actions :is(.primary-button, .secondary-button), .home-vote button, .home-collections a, .home-retry, .home-sign-in, .home-ledger-total { min-height: 44px; }
   .home-ledger-discoverers { min-height: 52px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .home-ledger, .home-steps, .home-examples, .home-ledger-total svg, .home-ledger-cue svg { transition: none; }
 }

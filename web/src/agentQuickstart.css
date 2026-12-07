@@ -5,8 +5,11 @@
   border: 1px solid var(--gold-border);
   border-radius: 4px;
   background: linear-gradient(180deg, var(--gold-soft), var(--panel) 36%);
-  box-shadow: inset 0 0 0 3px var(--panel), inset 0 0 0 4px color-mix(in srgb, #e7c278 12%, transparent);
+  --quickstart-depth: var(--specular-gold), inset 0 0 0 3px var(--panel), inset 0 0 0 4px color-mix(in srgb, #e7c278 12%, transparent), var(--depth-shadow-soft);
+  box-shadow: var(--quickstart-depth);
+  transition: box-shadow .2s ease;
 }
+.agent-quickstart:hover { box-shadow: var(--quickstart-depth), 0 24px 60px -34px var(--gold-glow); }
 
 .agent-quickstart-header {
   display: flex;
@@ -131,4 +134,7 @@
 }
 @media (pointer: coarse) {
   .agent-quickstart-mode, .agent-quickstart-toggle, .agent-quickstart-catalog { min-height: 44px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .agent-quickstart, .agent-quickstart-catalog svg { transition: none; }
 }
