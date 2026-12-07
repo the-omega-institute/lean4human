@@ -8,6 +8,7 @@ import '@fontsource-variable/inter/wght.css'
 import '@fontsource-variable/inter-tight/wght.css'
 import { ProblemsPage } from './ProblemsPage'
 import { catalogHref, problemRoute } from './problems'
+import { LeaderboardPage } from './LeaderboardPage'
 import { HomePage } from './HomePage'
 import { LanguageSwitcher } from './LanguageSwitcher'
 import { AccountMenu } from './AccountMenu'
@@ -86,8 +87,8 @@ function Application() {
       const heading = document.getElementById(anchorHeading)
       heading?.focus({ preventScroll: true })
       heading?.scrollIntoView({ block: 'start' })
-    } else if (previousDestination.current !== destination && page === 'account' && !location.hash) {
-      document.getElementById('account-heading')?.focus({ preventScroll: true })
+    } else if (previousDestination.current !== destination && (page === 'account' || page === 'leaderboard') && !location.hash) {
+      document.getElementById(page + '-heading')?.focus({ preventScroll: true })
     } else if (previousDestination.current !== destination && (page === 'admin' || page === 'permission-guide')) {
       document.getElementById(page === 'admin' ? 'permissions-heading' : 'permission-guide')?.focus({ preventScroll: true })
     }
@@ -152,7 +153,7 @@ function Application() {
         <span className="brand-mark"><LibraryBig size={19} strokeWidth={2} aria-hidden="true" /></span>Lean4Human
       </a>
       <nav className="main-nav" aria-label={t.nav}>
-        {portalPages.filter(id => id === 'home' || id === 'problems').map(id =>
+        {portalPages.filter(id => id === 'home' || id === 'problems' || id === 'leaderboard').map(id =>
           <a key={id} aria-current={page === id ? 'page' : undefined} href={pageHref(locale, id)}>{t[id]}</a>)}
       </nav>
       <div className="portal-tools">
@@ -163,6 +164,7 @@ function Application() {
     </div></header>
     {page === 'home' ? <HomePage locale={locale} account={account} />
       : page === 'problems' ? <ProblemsPage locale={locale} url={new URL(location.href)} />
+      : page === 'leaderboard' ? <LeaderboardPage locale={locale} />
       : page === 'permission-guide' ? <PermissionGuide locale={locale} />
       : page === 'admin' ? <PermissionsPage locale={locale} account={account} />
       : <Account config={base} locale={locale} account={account}

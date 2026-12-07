@@ -5,6 +5,7 @@ const IDENTITY: &str = "/api/auth/github/identity";
 const START: &str = "/api/auth/github/start?lang=zh";
 const CALLBACK: &str = "/api/auth/github/callback";
 const CONTRIBUTIONS: &str = "/api/v1/account/contributions";
+const LEADERBOARD: &str = "/api/v1/leaderboard";
 
 #[tokio::test]
 async fn contributions_require_the_verified_browser_principal() {
@@ -63,6 +64,11 @@ async fn contributions_require_the_verified_browser_principal() {
     )
     .await;
     assert!(discovery["paths"].get(CONTRIBUTIONS).is_none());
+    assert!(
+        discovery["paths"][LEADERBOARD]["get"]["responses"]["200"]["content"]["application/json"]
+            ["schema"]
+            .is_object()
+    );
 }
 
 #[tokio::test]
@@ -431,6 +437,25 @@ async fn github_binding_preserves_both_unique_owners_and_updates_the_same_id() {
     app.store.db.drop().await.unwrap();
 }
 
+fn problem(id: &str, stage: &str, repository: &str, slug: &str) -> Document {
+    doc! {
+        "problemId": id, "stage": stage, "title": "Proof problem",
+        "repository": {"id": repository, "installationId": "123", "url": format!("https://github.com/lean4human/{slug}")},
+        "target": {"id": "statement", "digest": VERIFIED_DIGEST, "baselineSha": "a".repeat(40),
+            "sourcePath": "Statement.lean", "proofPath": "Proof.lean"},
+    }
+}
+
+// Start with exactly the normalized fields from the proof producer.
+fn proof(repository: &str, pr: &str, author: &str, run: &str, attempt: i64, sha: &str) -> Document {
+    doc! {
+        "repositoryId": repository, "installationId": "123", "verdict": "proved", "pullRequestNumber": pr, "author": {"githubId": author, "login": "old-login"},
+        "targetId": "statement", "targetDigest": VERIFIED_DIGEST, "baselineSha": "a".repeat(40),
+        "runId": run, "runAttempt": attempt, "proofSha": sha,
+        "receiptEvidence": verified_receipt_fixture(),
+    }
+}
+
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
 async fn contributions_follow_binding_changes_and_deduplicate_verified_prs_before_paging() {
@@ -452,16 +477,7 @@ async fn contributions_follow_binding_changes_and_deduplicate_verified_prs_befor
     let first_problem_id = "L4H-20261202-120103-ABCD-FirstStatement";
     let problem_id = "L4H-20261202-120102-ABCD-ProvesItsStatement";
     let draft_id = "L4H-20261202-120101-ABCD-DraftStatement";
-    let baseline = "a".repeat(40);
     let positive = "b".repeat(40);
-    let problem = |id: &str, stage, repository, slug| {
-        doc! {
-            "problemId": id, "stage": stage, "title": "Proof problem",
-            "repository": {"id": repository, "installationId": "123", "url": format!("https://github.com/lean4human/{slug}")},
-            "target": {"id": "statement", "digest": VERIFIED_DIGEST, "baselineSha": &baseline,
-                "sourcePath": "Statement.lean", "proofPath": "Proof.lean"},
-        }
-    };
     let mut retired = problem(first_problem_id, "ready", "103", "retired");
     retired.remove("problemId");
     retired.insert("number", 86_i64);
@@ -482,15 +498,6 @@ async fn contributions_follow_binding_changes_and_deduplicate_verified_prs_befor
         .await
         .unwrap();
 
-    // Start with exactly the normalized fields from the proof producer.
-    let proof = |repository: &str, pr: &str, author: &str, run: &str, attempt: i64, sha: &str| {
-        doc! {
-            "repositoryId": repository, "installationId": "123", "verdict": "proved", "pullRequestNumber": pr, "author": {"githubId": author, "login": "old-login"},
-            "targetId": "statement", "targetDigest": VERIFIED_DIGEST, "baselineSha": &baseline,
-            "runId": run, "runAttempt": attempt, "proofSha": sha,
-            "receiptEvidence": verified_receipt_fixture(),
-        }
-    };
     let records = app.store.db.collection::<Document>("proofRecords");
     let mut unattributed = proof("101", "43", first_id, "37", 1, &"d".repeat(40));
     unattributed.remove("author");
@@ -652,5 +659,121 @@ async fn contributions_follow_binding_changes_and_deduplicate_verified_prs_befor
     assert_eq!(rebound["githubId"], alternate_id);
     assert_eq!(rebound["contributions"].as_array().unwrap().len(), 1);
     assert_eq!(rebound["contributions"][0]["pullRequestNumber"], "52");
+    app.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn public_leaderboard_can_return_an_empty_snapshot() {
+    let app = mongo_app().await;
+    let result = expect(
+        &app,
+        M::GET,
+        LEADERBOARD,
+        &HeaderMap::new(),
+        Value::Null,
+        200,
+    )
+    .await;
+    let updated = time::OffsetDateTime::parse(
+        result["updatedAt"].as_str().unwrap(),
+        &time::format_description::well_known::Rfc3339,
+    )
+    .unwrap();
+    assert_eq!(updated.offset(), time::UtcOffset::UTC);
+    assert_eq!(
+        result,
+        json!({"updatedAt": result["updatedAt"], "entries":[]})
+    );
+    app.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn public_leaderboard_ranks_distinct_verified_prs_for_current_published_targets() {
+    let app = mongo_app().await;
+    let leader = "9007199254740993";
+    let first = "L4H-20261202-120103-ABCD-FirstStatement";
+    let second = "L4H-20261202-120102-ABCD-SecondStatement";
+    let draft = "L4H-20261202-120101-ABCD-DraftStatement";
+    app.store
+        .db
+        .collection("proofProblems")
+        .insert_many([
+            problem(first, "ready", "100", "first"),
+            problem(second, "ready", "101", "second"),
+            problem(draft, "draft", "102", "draft"),
+        ])
+        .await
+        .unwrap();
+
+    let receipt = |repo: &str, pr: u64, author: &str, run: u64, attempt: i64| {
+        let sha = format!("{pr:016x}{run:016x}{attempt:08x}");
+        proof(
+            repo,
+            &pr.to_string(),
+            author,
+            &run.to_string(),
+            attempt,
+            &sha,
+        )
+    };
+    let mut renamed = receipt("100", 42, leader, 10, 2);
+    renamed.insert("author", doc! {"githubId":leader, "login":"new-login"});
+    let mut disproof = receipt("101", 42, leader, 8, 1);
+    disproof.insert("verdict", "disproved");
+
+    let mut unverified = receipt("100", 43, leader, 11, 1);
+    unverified.remove("receiptEvidence");
+    let mut outdated = receipt("100", 44, leader, 12, 1);
+    outdated.insert("targetDigest", "f".repeat(64));
+    let mut anonymous = receipt("100", 45, leader, 13, 1);
+    anonymous.remove("author");
+    let mut wrong_problem = receipt("100", 47, leader, 14, 1);
+    wrong_problem.insert("problemId", second);
+
+    let mut records = vec![
+        receipt("100", 42, leader, 9, 1),
+        receipt("100", 42, leader, 10, 1),
+        renamed,
+        disproof,
+        unverified,
+        outdated,
+        anonymous,
+        wrong_problem,
+        receipt("102", 46, leader, 15, 1),
+    ];
+    for id in (2..=101).rev() {
+        let github_id = id.to_string();
+        let mut record = receipt("100", 100 + id, &github_id, 100 + id, 1);
+        record.insert(
+            "author",
+            doc! {"githubId":github_id, "login":format!("user-{id}")},
+        );
+        records.push(record);
+    }
+    app.store
+        .db
+        .collection("proofRecords")
+        .insert_many(records)
+        .await
+        .unwrap();
+
+    let result = expect(
+        &app,
+        M::GET,
+        LEADERBOARD,
+        &HeaderMap::new(),
+        Value::Null,
+        200,
+    )
+    .await;
+    let mut expected = vec![json!({"githubId":leader, "login":"new-login", "verifiedPrs":2})];
+    expected.extend((2..=100).map(|id| {
+        json!({
+            "githubId":id.to_string(), "login":format!("user-{id}"), "verifiedPrs":1,
+        })
+    }));
+    assert_eq!(result["entries"], Value::Array(expected));
     app.store.db.drop().await.unwrap();
 }

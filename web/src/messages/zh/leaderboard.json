@@ -1,0 +1,14 @@
+{
+  "title": "证明贡献榜",
+  "scoring": "按已验证的证明与否证 PR 数展示前 100 位贡献者。同一 PR 只计一次。",
+  "schedule": "每 10 分钟更新",
+  "updated": "最近更新",
+  "rank": "名次",
+  "contributor": "GitHub 贡献者",
+  "count": "已验证 PR 数",
+  "loading": "正在加载贡献榜…",
+  "empty": "目前还没有已验证的证明贡献。",
+  "unavailable": "暂时无法加载贡献榜。",
+  "stale": "本次更新失败，当前显示上次成功更新的排名。",
+  "retry": "重试"
+}

@@ -1,0 +1,14 @@
+{
+  "title": "Proof contributor leaderboard",
+  "scoring": "The top 100 contributors by verified proof and disproof pull requests. Each PR counts once.",
+  "schedule": "Updates every 10 minutes",
+  "updated": "Last updated",
+  "rank": "Rank",
+  "contributor": "GitHub contributor",
+  "count": "Verified PRs",
+  "loading": "Loading leaderboard…",
+  "empty": "No verified proof contributions yet.",
+  "unavailable": "The leaderboard couldn’t be loaded.",
+  "stale": "The update failed. Showing the last successful ranking.",
+  "retry": "Retry"
+}

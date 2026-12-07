@@ -8,6 +8,7 @@ mod discussions;
 mod github;
 mod github_binding;
 mod identity;
+mod leaderboard;
 mod permissions;
 mod problem_ids;
 mod problems;
@@ -112,6 +113,7 @@ pub struct Application {
     public_problems: problems::PublicProblems,
     problem_votes: votes::ProblemVotes,
     account_contributions: contributions::AccountContributions,
+    leaderboard: leaderboard::LeaderboardCache,
     identity: identity::Verifier,
     browser: Option<auth::Browser>,
     github: github::GitHub,
@@ -198,6 +200,7 @@ impl Application {
             public_problems: problems::PublicProblems::default(),
             problem_votes: votes::ProblemVotes::default(),
             account_contributions: contributions::AccountContributions::default(),
+            leaderboard: leaderboard::LeaderboardCache::default(),
         }))
     }
 }
@@ -215,6 +218,7 @@ async fn router(app: App) -> std::result::Result<Router, Box<dyn Error>> {
         .merge(publishing::routes())
         .merge(permissions::routes())
         .route("/api/v1/account/contributions", get(contributions::list))
+        .route("/api/v1/leaderboard", get(leaderboard::read))
         .merge(proofs::routes())
         .fallback(|| async { MISSING })
         .method_not_allowed_fallback(|| async { METHOD })

@@ -33,7 +33,7 @@ const AUTHOR_RETRY_MS: i64 = 15 * 60 * 1_000;
 const PAGE_SIZE: usize = 50;
 const PROOF_SHA_PATTERN: &str = r"^[0-9a-f]{40}([0-9a-f]{24})?\z";
 const SHA256_PATTERN: &str = r"^[0-9a-f]{64}\z";
-const GITHUB_ID_PATTERN: &str = r"^[1-9][0-9]{0,19}\z";
+pub(super) const GITHUB_ID_PATTERN: &str = r"^[1-9][0-9]{0,19}\z";
 const WEBHOOK_UNAVAILABLE: ApiError = ApiError(
     StatusCode::SERVICE_UNAVAILABLE,
     "github_webhook_unavailable",

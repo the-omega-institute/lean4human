@@ -90,6 +90,12 @@ Use ordinary MongoDB documents for discussions, comments and OAuth grants. The t
 
 Use an event-sourced Kameo actor when commands for the same business entity must agree on their order, or when the business needs to reconstruct past decisions. ReplayGuard records one-use assertions. An order service can put each order in its own stream. Independent streams can run on different workers. A single hot stream still serializes writes. ReplayGuard currently shares a stream per issuer, audience and service, so adding API replicas alone cannot increase that stream’s write capacity.
 
+### Contributor leaderboard
+
+Opening `/en/leaderboard` or `/zh/leaderboard` sends an anonymous request to the same-origin `GET /api/v1/leaderboard`. The API shares the personal contribution feed's checks for verified receipts and currently published targets. MongoDB groups runs by repository and pull request, then counts distinct PRs by the original author's numeric GitHub ID. The response contains the top 100 contributors and uses public logins from verified receipts. This read depends only on problem and proof records. [Scoring criteria](../spec/catalog.json)
+
+Each API replica keeps one successful snapshot in memory. The first read in a UTC ten-minute window computes the standings, and concurrent readers on that replica share the result. Idle windows require no work. A restarted replica rebuilds from MongoDB. Replicas can read at different times within a window, and each response reports its own read time in `updatedAt`. The open page fetches again at the next ten-minute boundary. On failure it keeps the previous standings and timestamp and offers a retry.
+
 ### Query projections and autoscaling
 
 For a separate read model, a projection worker reads a snapshot and later events and writes a versioned query document. **MongoDB** supports indexed filtering, sorting and cursor pagination. **Elasticsearch** supports tokenized text, relevance ranking and search aggregations. Both accept retryable updates and preserve newer versions when workers finish out of order. Queue jobs by stream ID, retry failed jobs and reconcile missed streams. Use authoritative state for authorization and decisions that must see a just-committed write. [Projection implementations and examples](https://github.com/ChronoAIProject/chrono-kameo-es/tree/v0.4.0#构建查询投影)
