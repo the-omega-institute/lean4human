@@ -156,7 +156,7 @@ pub(super) async fn read_after_publisher(
         "actions/runs/{}/attempts/{}",
         publisher.id, publisher.attempt
     );
-    let run = public_json(reader, repository, &run_path).await?;
+    let run = repository_json(reader, repository, &run_path).await?;
     require(
         crate::publication_policy::matches_run(
             crate::publication_policy::Run {
@@ -176,7 +176,9 @@ pub(super) async fn read_after_publisher(
         ADMISSION,
     )?;
     let (jobs, (rebound, answers)) = tokio::try_join!(
-        async { public_json(reader, repository, &format!("{run_path}/jobs?per_page=100")).await },
+        async {
+            repository_json(reader, repository, &format!("{run_path}/jobs?per_page=100")).await
+        },
         workspace_base(reader, repository, verified),
     )?;
     require(
@@ -1258,7 +1260,7 @@ async fn read_owner_admission(
     let evidence = scope.remove("evidence").ok_or(ADMISSION)?;
     let number = positive(&evidence["owner_pull_request"])?;
     let pr_path = format!("pulls/{number}");
-    let pr = public_json(session, repo, &pr_path).await?;
+    let pr = repository_json(session, repo, &pr_path).await?;
     let merge = commit_sha(&pr["merge_commit_sha"])?;
     let pr_head = commit_sha(&pr["head"]["sha"])?;
     require(
@@ -1313,7 +1315,7 @@ async fn read_owner_admission(
 
     let proposal_path = format!("lean/preparation/{id}/proposal.json");
     let audit_path = format!("lean/preparation/{id}/audit.json");
-    let files = public_json(session, repo, &format!("{pr_path}/files?per_page=100")).await?;
+    let files = repository_json(session, repo, &format!("{pr_path}/files?per_page=100")).await?;
     let files = files.as_array().ok_or(ADMISSION)?;
     let target_path = format!("lean/targets/{id}/Target.lean");
     require(
@@ -1422,7 +1424,7 @@ async fn read_elaboration(
         .ok_or(ADMISSION)?;
     let tag = format!("paper-elaboration-{head}");
     let response = session
-        .public_repository_read(repo, &format!("releases/tags/{tag}"))
+        .target_read(repo, &format!("releases/tags/{tag}"))
         .send()
         .await
         .map_err(|_| READ)?;
@@ -1488,7 +1490,7 @@ async fn read_elaboration(
         )?;
     }
     let run_path = format!("actions/runs/{run_id}/attempts/{attempt}");
-    let run = public_json(session, repo, &run_path).await?;
+    let run = repository_json(session, repo, &run_path).await?;
     require(
         crate::publication_policy::matches_run(
             crate::publication_policy::Run {
@@ -1507,7 +1509,7 @@ async fn read_elaboration(
         ) && run["html_url"] == run_url,
         ADMISSION,
     )?;
-    let jobs = public_json(session, repo, &format!("{run_path}/jobs?per_page=100")).await?;
+    let jobs = repository_json(session, repo, &format!("{run_path}/jobs?per_page=100")).await?;
     require(
         successful_job(
             &jobs,
@@ -1521,7 +1523,7 @@ async fn read_elaboration(
     )?;
     // The publisher preserves the original bytes beyond GitHub's artifact retention.
     // Check the provider's artifact binding whenever the original is still listed.
-    let artifacts = public_json(
+    let artifacts = repository_json(
         session,
         repo,
         &format!("actions/runs/{run_id}/artifacts?per_page=100"),
@@ -1600,7 +1602,7 @@ async fn asset(
         ADMISSION,
     )?;
     let response = session
-        .public_repository_read(repo, &format!("releases/assets/{id}"))
+        .target_read(repo, &format!("releases/assets/{id}"))
         .headers(reqwest::header::HeaderMap::from_iter([(
             reqwest::header::ACCEPT,
             reqwest::header::HeaderValue::from_static("application/octet-stream"),
@@ -1609,18 +1611,13 @@ async fn asset(
         .await
         .map_err(|_| READ)?;
     let response = if response.status() == StatusCode::FOUND {
-        let url = response
+        let request = response
             .headers()
             .get("location")
             .and_then(|value| value.to_str().ok())
-            .and_then(|raw| Url::parse(raw).ok())
-            .filter(|url| {
-                url.origin().ascii_serialization() == "https://release-assets.githubusercontent.com"
-                    && url.username().is_empty()
-                    && url.password().is_none()
-            })
+            .and_then(|location| session.release_asset_request(location))
             .ok_or(ADMISSION)?;
-        session.public_request(url).send().await.map_err(|_| READ)?
+        request.send().await.map_err(|_| READ)?
     } else {
         response
     };
@@ -1636,12 +1633,12 @@ fn actions_bot(value: &Value) -> bool {
     value["id"] == 41898282 && value["login"] == "github-actions[bot]" && value["type"] == "Bot"
 }
 
-async fn public_json(
+async fn repository_json(
     session: &ReadSession<'_>,
     repo: &Repository,
     path: &str,
 ) -> Result<Value, Failure> {
-    provider_json(session.public_repository_read(repo, path)).await
+    provider_json(session.target_read(repo, path)).await
 }
 
 async fn provider_json(request: RequestBuilder) -> Result<Value, Failure> {

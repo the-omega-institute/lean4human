@@ -235,6 +235,17 @@ pub(crate) async fn mock_github(
                     .into_response();
             }
             if input == json!({"repository_ids":[id],"permissions":{"contents":"read"}}) {
+                return (
+                    StatusCode::CREATED,
+                    Json(json!({"token":"mock-target-read-token"})),
+                )
+                    .into_response();
+            }
+            if input
+                == json!({"repository_ids":[id],"permissions":{
+                    "actions":"read","contents":"read","pull_requests":"read"
+                }})
+            {
                 mock.target_read_tokens += 1;
                 if let Some(gate) = mock.publisher_gate.take() {
                     drop(mock);
