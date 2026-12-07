@@ -683,6 +683,10 @@ async fn public_leaderboard_serves_the_last_background_snapshot() {
         "first",
     );
     target.insert(
+        "tags",
+        vec![doc! {"category":"form","key":"proved-in-source"}],
+    );
+    target.insert(
         "acceptedSolution",
         doc! {"proofId": first_id, "mergeSha": "e".repeat(40)},
     );
@@ -709,7 +713,7 @@ async fn public_leaderboard_serves_the_last_background_snapshot() {
     assert_eq!(updated.offset(), time::UtcOffset::UTC);
     assert_eq!(
         previous,
-        json!({"updatedAt": previous["updatedAt"], "entries":[]})
+        json!({"updatedAt": previous["updatedAt"], "entries":[], "formalizations":[], "openResolutions":[]})
     );
     assert_eq!(
         expect(&app, M::GET, LEADERBOARD, &guest, Value::Null, 200).await,
@@ -726,8 +730,13 @@ async fn public_leaderboard_serves_the_last_background_snapshot() {
     assert_eq!(
         current["entries"],
         json!([{"githubId":"19", "login":"old-login", "acceptedSolutions":1,
-            "formalizations":0, "openResolutions":0}])
+            "formalizations":1, "openResolutions":0}])
     );
+    assert_eq!(
+        current["formalizations"],
+        json!([{"githubId":"19","login":"old-login","count":1}])
+    );
+    assert_eq!(current["openResolutions"], json!([]));
     app.store.db.drop().await.unwrap();
 }
 
@@ -738,7 +747,7 @@ async fn public_leaderboard_counts_only_the_first_landed_solution_of_each_curren
     let leader = "9007199254740993";
     let mut targets = vec![];
     let mut records = vec![];
-    for sequence in 1..=108 {
+    for sequence in 1..=314 {
         let repo = sequence.to_string();
         let problem_id = format!("L4H-20261202-120103-{sequence:04X}-Statement");
         let mut target = problem(
@@ -758,16 +767,21 @@ async fn public_leaderboard_counts_only_the_first_landed_solution_of_each_curren
                 doc! {"category":"subject","key":"proved-in-source"},
             ],
             6 => vec![form("conjecture"), form("open-question")],
+            // More than 100 distinct authors have a positive count in each category.
+            109..=209 | 311 | 313 => vec![form("proved-in-source")],
+            210..=310 | 312 | 314 => vec![form("open-question")],
             _ => Vec::new(),
         };
         target.insert("tags", tags);
         if sequence == 2 {
             target.insert("references", vec![doc! {"role":"prior-solution"}]);
         }
-        let author = if sequence <= 2 || sequence >= 103 {
-            leader.to_string()
-        } else {
-            (sequence - 1).to_string()
+        let author = match sequence {
+            1 | 2 | 103..=108 | 313 | 314 => leader.to_string(),
+            3..=102 => (sequence - 1).to_string(),
+            311 => "109".to_string(),
+            312 => "210".to_string(),
+            _ => repo.clone(),
         };
         let id = ObjectId::new();
         let mut winner = proof(&repo, "42", &author, &repo, 1, &"b".repeat(40));
@@ -779,7 +793,7 @@ async fn public_leaderboard_counts_only_the_first_landed_solution_of_each_curren
         if sequence != 1 {
             winner.insert("problemId", &problem_id);
         } // A historic published receipt.
-        if sequence == 2 {
+        if matches!(sequence, 2 | 313 | 314) {
             winner.insert("verdict", "disproved");
             winner.insert("author", doc! {"githubId": &author, "login":"renamed"});
         }
@@ -836,16 +850,29 @@ async fn public_leaderboard_counts_only_the_first_landed_solution_of_each_curren
         200,
     )
     .await;
-    let mut expected = vec![json!({
-        "githubId":leader, "login":"renamed", "acceptedSolutions":2,
-        "formalizations":1, "openResolutions":1
-    })];
-    expected.extend((2..=100).map(|id| {
+    let mut expected = vec![
+        json!({"githubId":leader, "login":"renamed", "acceptedSolutions":4,
+            "formalizations":2, "openResolutions":2}),
+        json!({"githubId":"109", "login":"user-109", "acceptedSolutions":2,
+            "formalizations":2, "openResolutions":0}),
+        json!({"githubId":"210", "login":"user-210", "acceptedSolutions":2,
+            "formalizations":0, "openResolutions":2}),
+    ];
+    expected.extend((2..=98).map(|id| {
         json!({
             "githubId":id.to_string(), "login":format!("user-{id}"), "acceptedSolutions":1,
             "formalizations":0, "openResolutions":i64::from(id == 2 || id == 5)
         })
     }));
     assert_eq!(result["entries"], Value::Array(expected));
+
+    let entry = |id: u64, count: i64| json!({"githubId":id.to_string(), "login":format!("user-{id}"), "count":count});
+    let on_both = json!({"githubId":leader, "login":"renamed", "count":2});
+    let mut formalizations = vec![entry(109, 2), on_both.clone()];
+    formalizations.extend((110..=207).map(|id| entry(id, 1)));
+    assert_eq!(result["formalizations"], Value::Array(formalizations));
+    let mut open_resolutions = vec![entry(210, 2), on_both, entry(2, 1), entry(5, 1)];
+    open_resolutions.extend((211..=306).map(|id| entry(id, 1)));
+    assert_eq!(result["openResolutions"], Value::Array(open_resolutions));
     app.store.db.drop().await.unwrap();
 }

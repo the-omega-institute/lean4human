@@ -33,13 +33,34 @@ pub(super) struct LeaderboardEntry {
     open_resolutions: i64,
 }
 
+#[derive(Clone, Deserialize, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct CategoryEntry {
+    github_id: String,
+    login: String,
+    /// Number of first accepted solutions in this category.
+    count: i64,
+}
+
+#[derive(Clone, Default, Deserialize, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Rankings {
+    /// Overall top 100 by accepted solution count.
+    entries: Vec<LeaderboardEntry>,
+    /// Top 100 with a positive count of solutions to results proved in the original source.
+    formalizations: Vec<CategoryEntry>,
+    /// Top 100 with a positive count of solutions to original conjectures or open questions.
+    open_resolutions: Vec<CategoryEntry>,
+}
+
 #[derive(Clone, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Leaderboard {
     /// UTC time at which this successful read began.
     #[schema(format = DateTime)]
     updated_at: String,
-    entries: Vec<LeaderboardEntry>,
+    #[serde(flatten)]
+    rankings: Rankings,
 }
 
 pub(super) struct ContributorBoard {
@@ -58,7 +79,7 @@ impl Snapshots {
     async fn update(
         &mut self,
         at: DateTime,
-        load: impl Future<Output = Result<Vec<LeaderboardEntry>>>,
+        load: impl Future<Output = Result<Rankings>>,
     ) -> Result<()> {
         let window = at.timestamp_millis().div_euclid(WINDOW_MS);
         if self.attempted_window.is_some_and(|last| last >= window) {
@@ -67,7 +88,7 @@ impl Snapshots {
         self.attempted_window = Some(window);
         self.latest = Some(Leaderboard {
             updated_at: at.try_to_rfc3339_string().map_err(|_| BAD_DATA)?,
-            entries: load.await?,
+            rankings: load.await?,
         });
         Ok(())
     }
@@ -157,7 +178,16 @@ impl Message<GetSnapshot> for ContributorBoard {
     }
 }
 
-async fn ranked_entries(database: &Database) -> Result<Vec<LeaderboardEntry>> {
+fn category_ranking(count: &str) -> Vec<Document> {
+    vec![
+        doc! {"$match": {count: {"$gt": 0}}},
+        doc! {"$sort": {count: -1, "numericId": 1}},
+        doc! {"$limit": LIMIT},
+        doc! {"$project": {"_id": 0, "githubId": "$_id", "login": 1, "count": format!("${count}")}},
+    ]
+}
+
+async fn ranked_entries(database: &Database) -> Result<Rankings> {
     let mut published = problems::ready();
     published.insert("acceptedSolution.proofId", doc! {"$type": "objectId"});
     let form_keys = doc! {"$map": {
@@ -198,28 +228,34 @@ async fn ranked_entries(database: &Database) -> Result<Vec<LeaderboardEntry>> {
             }}
         }},
         doc! {"$set": {"numericId": {"$toDecimal": "$_id"}}},
-        doc! {"$sort": {"acceptedSolutions": -1, "numericId": 1}},
-        doc! {"$limit": LIMIT},
-        doc! {"$project": {
-            "_id": 0, "githubId": "$_id", "login": 1, "acceptedSolutions": 1,
-            "formalizations": 1, "openResolutions": 1
+        doc! {"$facet": {
+            "entries": [
+                {"$sort": {"acceptedSolutions": -1, "numericId": 1}},
+                {"$limit": LIMIT},
+                {"$project": {
+                    "_id": 0, "githubId": "$_id", "login": 1, "acceptedSolutions": 1,
+                    "formalizations": 1, "openResolutions": 1
+                }}
+            ],
+            "formalizations": category_ranking("formalizations"),
+            "openResolutions": category_ranking("openResolutions")
         }},
     ];
-    let entries = database
+    database
         .collection::<Document>("proofProblems")
         .aggregate(stages)
-        .with_type::<LeaderboardEntry>()
+        .with_type::<Rankings>()
         .collation(problems::catalog_collation())
         .max_time(Duration::from_secs(3))
         .await?
-        .try_collect()
-        .await?;
-    Ok(entries)
+        .try_next()
+        .await?
+        .ok_or(BAD_DATA)
 }
 
 /// Rank public proof contributors by first accepted solutions, refreshed in ten-minute UTC windows.
 #[utoipa::path(get, path = "/api/v1/leaderboard", operation_id = "getContributorLeaderboard",
-    responses((status = 200, description = "Top 100 contributors by first accepted solution count, then numeric GitHub ID", body = Leaderboard),
+    responses((status = 200, description = "Independent top 100 contributors per category by positive count, plus the overall top 100. Ties are ordered by ascending numeric GitHub ID.", body = Leaderboard),
         (status = 503, description = "The first successful snapshot is not yet available")))]
 pub(super) async fn read(State(app): State<App>) -> Result<Json<Leaderboard>> {
     app.leaderboard
@@ -255,7 +291,7 @@ mod tests {
         let mut snapshots = Snapshots::default();
         assert_eq!(snapshots.until_next(at(12, 7, 0)), Duration::ZERO);
         snapshots
-            .update(at(12, 7, 0), async { Ok(vec![]) })
+            .update(at(12, 7, 0), async { Ok(Rankings::default()) })
             .await
             .unwrap();
         assert_eq!(snapshots.until_next(at(12, 7, 0)), Duration::from_secs(180));
@@ -281,7 +317,7 @@ mod tests {
             Duration::from_secs(597)
         );
         snapshots
-            .update(at(12, 50, 0), async { Ok(vec![]) })
+            .update(at(12, 50, 0), async { Ok(Rankings::default()) })
             .await
             .unwrap();
         assert_eq!(snapshots.until_next(at(12, 59, 59)), Duration::from_secs(1));
