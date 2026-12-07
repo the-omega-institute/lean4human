@@ -1292,7 +1292,7 @@ async fn list(State(a): State<App>, h: HeaderMap, Query(q): Query<Page>) -> Resu
     if let Some(id) = q.before {
         filter.insert("_id", doc! {"$lt": parse_id(&id)?});
     }
-    let rows: Vec<_> = a
+    let mut rows: Vec<_> = a
         .store
         .problems()
         .await?
@@ -1305,12 +1305,9 @@ async fn list(State(a): State<App>, h: HeaderMap, Query(q): Query<Page>) -> Resu
         .await?
         .try_collect()
         .await?;
-    let results: Vec<_> = rows
-        .iter()
-        .take(PAGE_SIZE)
-        .map(summary)
-        .collect::<Result<_>>()?;
-    let next = (rows.len() > PAGE_SIZE).then(|| &results[PAGE_SIZE - 1]["id"]);
+    let cursor_row = crate::pagination::retain_page(&mut rows, PAGE_SIZE);
+    let results: Vec<_> = rows.iter().map(summary).collect::<Result<_>>()?;
+    let next = cursor_row.map(|last| &results[last]["id"]);
     Ok(Json(json!({"problems": results, "nextCursor": next})))
 }
 

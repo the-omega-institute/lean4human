@@ -2778,6 +2778,15 @@ async fn catalog_pages_only_by_canonical_ids_with_verified_evidence() {
     assert_eq!(detail["proofs"][0]["proofSha"], proof_sha);
     assert_eq!(detail["disproofs"].as_array().unwrap().len(), 1);
     assert_eq!(detail["disproofs"][0]["proofSha"], disproof_sha);
+    let proof_page = detail["proofs"].as_array().unwrap();
+    assert_eq!(proof_page.len(), 20);
+    let cursor = detail["nextProofBefore"].as_str().unwrap();
+    assert_eq!(cursor, format!("c{:039x}", 30));
+    assert_eq!(proof_page[19]["proofSha"], cursor);
+    let older = browse(format!("{list}/{extended}?proofBefore={cursor}")).await;
+    assert_eq!(older["proofs"][0]["proofSha"], format!("c{:039x}", 29));
+    assert_eq!(older["disproofs"], detail["disproofs"]);
+    assert_eq!(older["nextDisproofBefore"], Value::Null);
     let history_path = format!("{list}/{extended}/proofs");
     let history = browse(history_path.clone()).await;
     assert_eq!(history["status"], "proved");

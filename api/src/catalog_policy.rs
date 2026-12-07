@@ -92,17 +92,6 @@ pub fn evidence_filters(status: bool, only_unproved: bool, contribution: bool) -
     }
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(more =>
-    ensures
-        rows@ == old(rows)@.take(if old(rows)@.len() > limit { limit as int } else { old(rows)@.len() as int }),
-        more <==> old(rows)@.len() > limit,
-))]
-pub fn retain_window<T>(rows: &mut Vec<T>, limit: usize) -> bool {
-    let more = rows.len() > limit;
-    rows.truncate(limit);
-    more
-}
-
 pub enum Direction {
     Initial,
     Older,
