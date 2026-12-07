@@ -242,6 +242,16 @@ pub(super) struct Target {
     elaboration_run_attempt: u64,
 }
 
+pub(crate) fn review_material_urls(root: &Url, sha: &str) -> Option<(String, String)> {
+    if !valid_sha(sha) {
+        return None;
+    }
+    let blob = |path: &str| {
+        crate::problems::github_link(root, ["blob", sha].into_iter().chain(path.split('/'))).ok()
+    };
+    Some((blob(MANUSCRIPT)?, blob(TARGET_LEAN)?))
+}
+
 pub(crate) fn publication_url(root: &Url, sha: &str) -> Option<String> {
     if !valid_sha(sha) {
         return None;

@@ -167,4 +167,4 @@ NyxID 发现文档列出发布管理操作。连接为每次调用注入新签�
 
 新题目的登记状态为 `preparing`。来源准入继续核验原始提案、独立来源审核、受保护分支的维护者合入记录及 Mathesis 默认分支的演绎结果。站点核对目标文件与冻结 Lean 输入逐字节相同，才会将通过准入的题目转为就绪。公开题库链接到固定目标与证明提交路径，站点收到通过核验的回执后登记证明。
 
-有审核权限的调用者通过 `GET /api/v1/admin/problems/{id}/review` 读取固定原稿和 Lean 命题。核对后向同一路径 `POST`，提交读取到的版本、原稿提交和命题摘要，以及每条原文与 Lean 的对应关系、双语说明和独立审核意见。站点绑定实际登录的审核者，生成原生审核记录并通过题仓维护 PR 交付。重复提交相同审核可继续中断的交付。固定目标或已提交的审核发生冲突时会返回错误。维护 PR 合入且默认分支演绎通过后，站点将题目标为就绪。解答者可提交 `lean/proofs/proposition/Solution.lean`。[审核 API 契约](src/publishing-openapi.json)
+有审核权限的调用者通过 `GET /api/v1/admin/problems/{id}/review` 取得 `manuscriptUrl` 和 `targetUrl`，分别打开同一发布提交的原稿和 Lean 命题。核对后向同一路径 `POST`，提交读取到的版本、原稿提交和命题摘要，以及每条原文与 Lean 的对应关系、双语说明和独立审核意见。站点绑定实际登录的审核者，生成原生审核记录并通过题仓维护 PR 交付。重复提交相同审核可继续中断的交付。固定目标或已提交的审核发生冲突时会返回错误。维护 PR 合入且默认分支演绎通过后，站点将题目标为就绪。解答者可提交 `lean/proofs/proposition/Solution.lean`。[审核 API 契约](src/publishing-openapi.json)
