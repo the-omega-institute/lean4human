@@ -1,6 +1,6 @@
 import { tagAnnotation } from './browserPolicy.ts'
 import {
-  BadgeCheck, BookOpen, Braces, CalendarClock, CircleCheck, CircleHelp, CircleSlash, Clock3,
+  BadgeCheck, BookOpen, Braces, CalendarClock, Check, CircleCheck, CircleHelp, CircleSlash, Clock3,
   FileCheck, GitBranch, History, LibraryBig, Lightbulb, Network, NotebookText, Puzzle,
   Quote, ScanLine, Trophy, type LucideIcon,
 } from 'lucide-react'
@@ -58,7 +58,7 @@ export function ProblemTags({ locale, tags, literature, filters = allProblems }:
       if (annotation === 'unknown') text += ' · ' + copy.laterStatusUnknown
       return <li key={tag.category + ':' + tag.key} title={copy[tag.category]}>
         {href ? <a aria-current={selected ? 'true' : undefined} href={href}>
-          <TagIcon category={tag.category} tagKey={tag.key} />{text}
+          <TagIcon category={tag.category} tagKey={tag.key} />{text}{selected && <Check size={13} aria-hidden="true" />}
         </a> : <span><TagIcon category={tag.category} tagKey={tag.key} />{text}</span>}
       </li>
     })}

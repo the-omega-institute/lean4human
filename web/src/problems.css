@@ -50,8 +50,8 @@
 .catalog-selection > span { font-size: .8125rem; }
 .catalog-tags a[aria-current], .catalog-selection .catalog-tags a {
   color: var(--fg);
-  border-color: var(--text-accent);
-  background: color-mix(in srgb, var(--text-accent) 11%, var(--panel));
+  border-color: var(--subtle);
+  background: var(--panel-raised);
 }
 .catalog-manual { margin-block: 5px; max-width: 32rem; }
 .catalog-manual summary { cursor: pointer; font-size: .8125rem; color: var(--muted); }
@@ -149,7 +149,7 @@
 .catalog-row-link:hover strong { text-decoration: underline; color: var(--text-accent); }
 .catalog-identifier { display: block; font: .75rem/1.45 ui-monospace, monospace; color: var(--muted); overflow-wrap: anywhere; min-width: 0; }
 .catalog-row-link .catalog-identifier { margin-top: 3px; }
-.problem-contribution { color: var(--text-accent); font-weight: 600; }
+.problem-contribution { color: var(--fg); font-weight: 600; }
 .catalog-row-actions { display: flex; grid-column: 3; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
 .catalog-row-actions button {
   position: relative;
@@ -172,11 +172,17 @@
 .catalog-preview p + h3, .catalog-preview .catalog-text-link { margin-block-start: 10px; }
 .catalog-tags svg, .catalog-text-link svg { flex: none; }
 .catalog-symbol { flex: none; color: var(--muted); }
-.catalog-symbol:is([data-tone='unproved'], [data-tone='open-as-of'], [data-tone='special-case']) { color: #e8bd7f; }
-.catalog-symbol:is([data-tone='proved'], [data-tone='prior-solution'], [data-tone='open-resolution']) { color: var(--positive); }
-.catalog-symbol[data-tone='disproved'] { color: var(--danger); }
-.catalog-symbol:is([data-tone='written-proof'], [data-tone='formalized-proof']) { color: #87c5e3; }
-.catalog-symbol:is([data-tone='original-conjecture'], [data-tone='independent-proof']) { color: #c8acf0; }
+/* The strongest colors identify the three possible Lean results. */
+.catalog-symbol[data-tone='unproved'] { color: #e8b75f; }
+.catalog-symbol[data-tone='proved'] { color: #73d4aa; }
+.catalog-symbol[data-tone='disproved'] { color: #80b9fa; }
+/* Quieter marks describe the record and the contribution behind the result. */
+.catalog-symbol:is([data-tone='written-proof'], [data-tone='formalized-proof']) { color: #9bafd0; }
+.catalog-symbol:is([data-tone='original-conjecture'], [data-tone='independent-proof']) { color: #b59dbb; }
+.catalog-symbol[data-tone='open-as-of'] { color: #bca180; }
+.catalog-symbol[data-tone='prior-solution'] { color: #86acb4; }
+.catalog-symbol[data-tone='open-resolution'] { color: #c6b283; }
+.catalog-symbol[data-tone='special-case'] { color: #c1a4aa; }
 .catalog-tags { display: flex; flex-wrap: wrap; gap: 4px; }
 .catalog-tags li { min-width: 0; max-width: 100%; }
 .catalog-tags :is(a, span) {
@@ -194,7 +200,7 @@
 }
 .catalog-tag-picker .catalog-tags :is(a, span) { min-height: 29px; padding-inline: 8px; }
 .catalog-row-tags a { position: relative; }
-.catalog-tags a:hover { color: var(--text-accent); border-color: var(--text-accent); }
+.catalog-tags a:hover { color: var(--fg); text-decoration: underline; text-underline-offset: 3px; }
 .catalog-pagination { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 10px; padding-top: 6px; }
 .catalog-pagination a { min-height: 36px; }
 .catalog-pagination a:has(svg:last-child) { margin-inline-start: auto; }
