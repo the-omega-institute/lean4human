@@ -185,7 +185,7 @@ jobs:
 
   deploy:
     needs: publish
-    if: github.event_name == 'push' && github.ref_name == github.event.repository.default_branch
+    if: ${{ !cancelled() && needs.publish.result == 'success' && github.event_name == 'push' && github.ref_name == github.event.repository.default_branch }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     environment:
