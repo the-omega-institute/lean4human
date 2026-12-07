@@ -1,22 +1,14 @@
 use super::*;
+use crate::snapshots::{GetSnapshot, PeriodicSnapshot, SnapshotSource};
 use crate::tags::PROVED_IN_SOURCE;
 use futures_util::TryStreamExt;
-use kameo::{
-    actor::{ActorRef, WeakActorRef},
-    error::{ActorStopReason, Infallible},
-    message::{Context, Message},
-    Actor,
-};
 use mongodb::{
     bson::{doc, DateTime, Document},
     Database,
 };
 use serde::{Deserialize, Serialize};
-use std::future::Future;
-use tokio::task::JoinHandle;
 use utoipa::ToSchema;
 
-const WINDOW_MS: i64 = 600_000;
 const LIMIT: i64 = 100;
 const BAD_DATA: ApiError = ApiError(StatusCode::SERVICE_UNAVAILABLE, "leaderboard_unavailable");
 
@@ -63,118 +55,23 @@ pub(super) struct Leaderboard {
     rankings: Rankings,
 }
 
-pub(super) struct ContributorBoard {
-    database: Database,
-    snapshots: Snapshots,
-    wakeup: Option<JoinHandle<()>>,
-}
+pub(super) type ContributorBoard = PeriodicSnapshot<ContributorSource>;
 
-#[derive(Default)]
-struct Snapshots {
-    latest: Option<Leaderboard>,
-    attempted_window: Option<i64>,
-}
+pub(super) struct ContributorSource(pub(super) Database);
 
-impl Snapshots {
-    async fn update(
-        &mut self,
-        at: DateTime,
-        load: impl Future<Output = Result<Rankings>>,
-    ) -> Result<()> {
-        let window = at.timestamp_millis().div_euclid(WINDOW_MS);
-        if self.attempted_window.is_some_and(|last| last >= window) {
-            return Ok(());
-        }
-        self.attempted_window = Some(window);
-        self.latest = Some(Leaderboard {
-            updated_at: at.try_to_rfc3339_string().map_err(|_| BAD_DATA)?,
-            rankings: load.await?,
-        });
-        Ok(())
-    }
+impl SnapshotSource for ContributorSource {
+    type Snapshot = Leaderboard;
+    const UNAVAILABLE: ApiError = BAD_DATA;
 
-    fn until_next(&self, now: DateTime) -> Duration {
-        let millis = now.timestamp_millis();
-        if self
-            .attempted_window
-            .is_none_or(|last| last < millis.div_euclid(WINDOW_MS))
-        {
-            return Duration::ZERO;
-        }
-        Duration::from_millis((WINDOW_MS - millis.rem_euclid(WINDOW_MS)) as u64)
-    }
-}
-
-struct Refresh;
-struct GetSnapshot;
-
-impl Actor for ContributorBoard {
-    type Args = Database;
-    type Error = Infallible;
-
-    async fn on_start(
-        database: Database,
-        actor: ActorRef<Self>,
-    ) -> std::result::Result<Self, Infallible> {
-        let mut board = Self {
-            database,
-            snapshots: Snapshots::default(),
-            wakeup: None,
-        };
-        board.refresh_and_schedule(&actor).await;
-        Ok(board)
-    }
-
-    async fn on_stop(
-        &mut self,
-        _: WeakActorRef<Self>,
-        _: ActorStopReason,
-    ) -> std::result::Result<(), Infallible> {
-        if let Some(wakeup) = self.wakeup.take() {
-            wakeup.abort();
-            let _ = wakeup.await;
-        }
-        Ok(())
-    }
-}
-
-impl ContributorBoard {
-    async fn refresh(&mut self, at: DateTime) -> Result<()> {
-        let query = tokio::time::timeout(Duration::from_secs(8), ranked_entries(&self.database));
-        self.snapshots
-            .update(at, async { query.await.map_err(|_| BAD_DATA)? })
+    async fn load(&self, at: DateTime) -> Result<Leaderboard> {
+        let updated_at = at.try_to_rfc3339_string().map_err(|_| BAD_DATA)?;
+        let rankings = tokio::time::timeout(Duration::from_secs(8), ranked_entries(&self.0))
             .await
-    }
-
-    async fn refresh_and_schedule(&mut self, actor: &ActorRef<Self>) {
-        if let Err(error) = self.refresh(DateTime::now()).await {
-            eprintln!("Contributor leaderboard refresh failed: {error:?}");
-        }
-        let delay = self.snapshots.until_next(DateTime::now());
-        let actor = actor.downgrade();
-        // A sleeping sender must release the actor when its last external owner disappears.
-        self.wakeup = Some(tokio::spawn(async move {
-            tokio::time::sleep(delay).await;
-            if let Some(actor) = actor.upgrade() {
-                let _ = actor.tell(Refresh).await;
-            }
-        }));
-    }
-}
-
-impl Message<Refresh> for ContributorBoard {
-    type Reply = ();
-
-    async fn handle(&mut self, _: Refresh, context: &mut Context<Self, ()>) {
-        self.refresh_and_schedule(context.actor_ref()).await;
-    }
-}
-
-impl Message<GetSnapshot> for ContributorBoard {
-    type Reply = Result<Leaderboard>;
-
-    async fn handle(&mut self, _: GetSnapshot, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
-        self.snapshots.latest.clone().ok_or(BAD_DATA)
+            .map_err(|_| BAD_DATA)??;
+        Ok(Leaderboard {
+            updated_at,
+            rankings,
+        })
     }
 }
 
@@ -263,64 +160,4 @@ pub(super) async fn read(State(app): State<App>) -> Result<Json<Leaderboard>> {
         .await
         .map(Json)
         .map_err(|_| BAD_DATA)
-}
-
-#[cfg(test)]
-#[derive(Debug)]
-pub(crate) struct RefreshAt(pub(crate) DateTime);
-
-#[cfg(test)]
-impl Message<RefreshAt> for ContributorBoard {
-    type Reply = Result<()>;
-
-    async fn handle(&mut self, at: RefreshAt, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
-        self.refresh(at.0).await
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn at(hour: i64, minute: i64, second: i64) -> DateTime {
-        DateTime::from_millis(((hour * 60 + minute) * 60 + second) * 1_000)
-    }
-
-    #[tokio::test]
-    async fn refreshes_on_the_clock_and_keeps_the_last_success_after_a_failed_window() {
-        let mut snapshots = Snapshots::default();
-        assert_eq!(snapshots.until_next(at(12, 7, 0)), Duration::ZERO);
-        snapshots
-            .update(at(12, 7, 0), async { Ok(Rankings::default()) })
-            .await
-            .unwrap();
-        assert_eq!(snapshots.until_next(at(12, 7, 0)), Duration::from_secs(180));
-        snapshots
-            .update(at(12, 9, 59), async { panic!("early refresh") })
-            .await
-            .unwrap();
-        assert_eq!(snapshots.until_next(at(12, 10, 3)), Duration::ZERO);
-        assert!(snapshots
-            .update(at(12, 10, 3), async { Err(BAD_DATA) })
-            .await
-            .is_err());
-        snapshots
-            .update(at(12, 11, 0), async { panic!("retried a failed window") })
-            .await
-            .unwrap();
-        assert_eq!(
-            snapshots.latest.as_ref().unwrap().updated_at,
-            at(12, 7, 0).try_to_rfc3339_string().unwrap()
-        );
-        assert_eq!(
-            snapshots.until_next(at(12, 10, 3)),
-            Duration::from_secs(597)
-        );
-        snapshots
-            .update(at(12, 50, 0), async { Ok(Rankings::default()) })
-            .await
-            .unwrap();
-        assert_eq!(snapshots.until_next(at(12, 59, 59)), Duration::from_secs(1));
-        assert_eq!(snapshots.until_next(at(13, 0, 0)), Duration::ZERO);
-    }
 }

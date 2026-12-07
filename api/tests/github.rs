@@ -721,9 +721,7 @@ async fn public_leaderboard_serves_the_last_background_snapshot() {
     );
 
     app.leaderboard
-        .ask(leaderboard::RefreshAt(DateTime::from_millis(
-            DateTime::now().timestamp_millis() + 600_000,
-        )))
+        .ask(snapshots::RefreshAt(next_snapshot_window(DateTime::now())))
         .await
         .unwrap();
     let current = expect(&app, M::GET, LEADERBOARD, &guest, Value::Null, 200).await;
@@ -834,10 +832,10 @@ async fn public_leaderboard_counts_only_the_first_landed_solution_of_each_curren
         .insert_many(records)
         .await
         .unwrap();
-    let next_window = DateTime::from_millis(DateTime::now().timestamp_millis() + 600_000);
+    let next_window = next_snapshot_window(DateTime::now());
     let (a, b) = tokio::join!(
-        app.leaderboard.ask(leaderboard::RefreshAt(next_window)),
-        app.leaderboard.ask(leaderboard::RefreshAt(next_window))
+        app.leaderboard.ask(snapshots::RefreshAt(next_window)),
+        app.leaderboard.ask(snapshots::RefreshAt(next_window))
     );
     a.unwrap();
     b.unwrap();

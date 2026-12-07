@@ -1,5 +1,6 @@
 use super::*;
 use crate::catalog_policy as policy;
+use crate::snapshots::{PeriodicSnapshot, SnapshotSource};
 use crate::{
     auth::{verified_browser_session, VerifiedBrowserSession},
     problems::{
@@ -10,22 +11,29 @@ use crate::{
 };
 use axum::extract::{Path, Query};
 use futures_util::TryStreamExt;
+use kameo::message::{Context, Message};
 use mongodb::{
-    bson::{doc, oid::ObjectId, Document},
-    options::{CollectionOptions, IndexOptions, WriteConcern},
+    bson::{doc, oid::ObjectId, DateTime, Document},
+    options::{CollectionOptions, Hint, IndexOptions, WriteConcern},
     Collection, Database, IndexModel,
 };
 use serde::{Deserialize, Serialize};
-use tokio::sync::OnceCell;
+use tokio::sync::{OnceCell, RwLock};
 use utoipa::ToSchema;
 
 const COLLECTION: &str = "proofProblemVotes";
-const FEED_LIMIT: i64 = 20;
+const VOTER_INDEX: &str = "one_vote_per_problem_and_account";
+const FEED_LIMIT: usize = 20;
+const MAX_CACHED_OPEN: i64 = 5_000;
+const UNAVAILABLE: ApiError = ApiError(StatusCode::SERVICE_UNAVAILABLE, "catalog_data_unavailable");
 const RESOLVED: ApiError = ApiError(StatusCode::CONFLICT, "problem_resolved");
 
 #[derive(Default)]
 pub struct ProblemVotes {
     collection: OnceCell<Collection<Document>>,
+    // Orders durable inserts against successful snapshot reads. Never hold this
+    // lock while asking the actor, since a refresh can be waiting for it.
+    snapshot_revision: RwLock<u64>,
 }
 
 impl ProblemVotes {
@@ -44,7 +52,7 @@ impl ProblemVotes {
                             .keys(doc! {"problemId": 1, "voter": 1})
                             .options(
                                 IndexOptions::builder()
-                                    .name("one_vote_per_problem_and_account".to_owned())
+                                    .name(VOTER_INDEX.to_owned())
                                     .unique(true)
                                     .collation(catalog_collation())
                                     .build(),
@@ -89,7 +97,7 @@ fn group_votes(voter: Option<String>) -> Document {
     }}
 }
 
-#[derive(Deserialize, Serialize, ToSchema)]
+#[derive(Clone, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 struct HotProblem {
     problem_id: String,
@@ -99,10 +107,6 @@ struct HotProblem {
     tags: Vec<crate::tags::Tag>,
     vote_count: u64,
     voted: bool,
-    #[serde(default, skip_serializing)]
-    #[schema(ignore)]
-    references: Vec<crate::publishing::Reference>,
-    #[serde(skip_deserializing)]
     literature: Literature,
 }
 
@@ -111,13 +115,6 @@ struct HotProblems {
     problems: Vec<HotProblem>,
 }
 
-/// List up to 20 unresolved published problems by vote count and publication time.
-#[utoipa::path(get, path = "/api/v1/problems/hot", operation_id = "listHotProblems",
-    security((), ("BrowserSession" = [])),
-    params(("locale" = Option<String>, Query, description = "Registered site language for titles and subject labels. Defaults to English. Missing fields use English, then the original text."),
-        ("X-Chrono-Expected-Subject" = Option<String>, Header, description = "When supplied, require the browser session to match this encoded NyxID subject")),
-    responses((status = 200, description = "Ranked unresolved published problems", body = HotProblems), (status = 400, description = "Invalid language query"), (status = 401, description = "Expected browser session is missing"), (status = 409, description = "Browser account changed"), (status = 503, description = "Catalog unavailable"))
-)]
 async fn hot(
     State(app): State<App>,
     headers: HeaderMap,
@@ -125,29 +122,140 @@ async fn hot(
 ) -> Result<Json<HotProblems>> {
     let voter = read_voter(&app, &headers)?;
     let locale = query.resolve()?;
-    app.problem_votes.collection(&app.store.db).await?;
-    let catalog = app.public_problems.collection(&app.store).await?;
-    let mut problems: Vec<HotProblem> = catalog
+    let mut problems = app
+        .hot_problems
+        .ask(GetHot(locale))
+        .await
+        .map_err(|_| UNAVAILABLE)?;
+    if let Some(voter) = voter.filter(|_| !problems.is_empty()) {
+        let ids: Vec<_> = problems.iter().map(|problem| &problem.problem_id).collect();
+        let voted: Vec<VotedProblem> = app
+            .problem_votes
+            .collection(&app.store.db)
+            .await?
+            .clone_with_type::<VotedProblem>()
+            .find(doc! {"problemId": {"$in": ids}, "voter": voter})
+            .projection(doc! {"_id": 0, "problemId": 1})
+            .hint(Hint::Name(VOTER_INDEX.to_owned()))
+            .collation(catalog_collation())
+            .max_time(crate::problems::MAX_TIME)
+            .await?
+            .try_collect()
+            .await?;
+        let voted: std::collections::HashSet<_> =
+            voted.into_iter().map(|row| row.problem_id).collect();
+        for problem in &mut problems {
+            if voted.contains(&problem.problem_id) {
+                problem.voted = true;
+                problem.vote_count = problem.vote_count.max(1);
+            }
+        }
+    }
+    Ok(Json(HotProblems { problems }))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct VotedProblem {
+    problem_id: String,
+}
+
+pub(super) type HotProblemsBoard = PeriodicSnapshot<HotProblemsSource>;
+
+pub(super) struct HotProblemsSource {
+    pub(super) store: Arc<store::Store>,
+    pub(super) catalog: Arc<problems::PublicProblems>,
+    pub(super) votes: Arc<ProblemVotes>,
+}
+
+pub(super) struct HotSnapshot {
+    revision: u64,
+    problems: Vec<RankedProblem>,
+}
+
+struct RankedProblem {
+    problem_id: String,
+    published_at: Option<DateTime>,
+    vote_count: u64,
+    localized: HashMap<&'static str, HotProblem>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct HotRow {
+    problem_id: String,
+    published_at: Option<DateTime>,
+    vote_count: u64,
+    tags: Vec<crate::tags::Tag>,
+    #[serde(default)]
+    references: Vec<crate::publishing::Reference>,
+    localized: HashMap<String, HotDisplay>,
+}
+
+#[derive(Deserialize)]
+struct HotDisplay {
+    title: String,
+    #[serde(flatten)]
+    subjects: Subjects,
+}
+
+impl SnapshotSource for HotProblemsSource {
+    type Snapshot = HotSnapshot;
+    const UNAVAILABLE: ApiError = UNAVAILABLE;
+
+    async fn load(&self, _: DateTime) -> Result<HotSnapshot> {
+        self.votes.collection(&self.store.db).await?;
+        let catalog = self.catalog.collection(&self.store).await?;
+        let mut revision = self.votes.snapshot_revision.write().await;
+        let problems = ranked_problems(catalog).await?;
+        *revision += 1;
+        Ok(HotSnapshot {
+            revision: *revision,
+            problems,
+        })
+    }
+}
+
+async fn ranked_problems(catalog: &Collection<Document>) -> Result<Vec<RankedProblem>> {
+    let localized: Document = LOCALES
+        .locales
+        .iter()
+        .map(|locale| {
+            let code = &locale.code;
+            (
+                code.clone(),
+                doc! {
+                    "title": translated(code, "title", "$title"),
+                    "subjectKeys": {"$ifNull": ["$subjects", []]},
+                    "subjects": translated_subjects(code)
+                }
+                .into(),
+            )
+        })
+        .collect();
+    let rows: Vec<HotRow> = catalog
         .aggregate([
             doc! {"$match": ready()},
             with_proof_decision(),
             doc! {"$match": {"proofConclusion.0": {"$exists": false}}},
             doc! {"$project": {
-                "_id": 0, "problemId": 1, "title": translated(locale, "title", "$title"),
-                "subjectKeys": {"$ifNull": ["$subjects", []]}, "subjects": translated_subjects(locale), "tags": {"$ifNull": ["$tags", []]}, "references": 1, "publishedAt": 1
+                "_id": 0, "problemId": 1, "title": 1, "translations": 1, "subjects": 1,
+                "tags": 1, "references": 1, "publishedAt": 1
             }},
             doc! {"$lookup": {
                 "from": COLLECTION, "localField": "problemId", "foreignField": "problemId",
-                "pipeline": [group_votes(voter)],
+                "pipeline": [{"$count": "voteCount"}],
                 "as": "votes"
             }},
             doc! {"$set": {
-                "voteCount": {"$ifNull": [{"$arrayElemAt": ["$votes.voteCount", 0]}, 0]},
-                "voted": {"$ifNull": [{"$arrayElemAt": ["$votes.voted", 0]}, false]}
+                "voteCount": {"$ifNull": [{"$arrayElemAt": ["$votes.voteCount", 0]}, 0]}
             }},
             doc! {"$sort": {"voteCount": -1, "publishedAt": -1, "problemId": -1}},
-            doc! {"$limit": FEED_LIMIT},
-            doc! {"$unset": ["votes", "publishedAt"]},
+            doc! {"$limit": MAX_CACHED_OPEN},
+            doc! {"$project": {
+                "problemId": 1, "publishedAt": 1, "voteCount": 1, "references": 1,
+                "tags": {"$ifNull": ["$tags", []]}, "localized": localized
+            }},
         ])
         .with_type()
         .collation(catalog_collation())
@@ -155,14 +263,108 @@ async fn hot(
         .await?
         .try_collect()
         .await?;
-    for problem in &mut problems {
-        problem.literature = crate::publishing::literature(&problem.references, locale, None);
-        problem
-            .literature
-            .append_tags(&mut problem.tags, crate::problems::ProofStatus::Unproved);
-        problem.problem_id = public_problem_id(std::mem::take(&mut problem.problem_id))?;
+    rows.into_iter().map(RankedProblem::from_row).collect()
+}
+
+impl RankedProblem {
+    fn from_row(row: HotRow) -> Result<Self> {
+        let problem_id = public_problem_id(row.problem_id)?;
+        let mut localized = HashMap::new();
+        let mut displays = row.localized;
+        for locale in &LOCALES.locales {
+            let code = locale.code.as_str();
+            let display = displays.remove(code).ok_or(UNAVAILABLE)?;
+            let literature = crate::publishing::literature(&row.references, code, None);
+            let mut tags = row.tags.clone();
+            literature.append_tags(&mut tags, crate::problems::ProofStatus::Unproved);
+            localized.insert(
+                code,
+                HotProblem {
+                    problem_id: problem_id.clone(),
+                    title: display.title,
+                    subjects: display.subjects,
+                    tags,
+                    vote_count: row.vote_count,
+                    voted: false,
+                    literature,
+                },
+            );
+        }
+        Ok(Self {
+            problem_id,
+            published_at: row.published_at,
+            vote_count: row.vote_count,
+            localized,
+        })
     }
-    Ok(Json(HotProblems { problems }))
+}
+
+struct GetHot(&'static str);
+
+impl Message<GetHot> for HotProblemsBoard {
+    type Reply = Result<Vec<HotProblem>>;
+
+    async fn handle(&mut self, locale: GetHot, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        self.latest()
+            .ok_or(UNAVAILABLE)?
+            .problems
+            .iter()
+            .take(FEED_LIMIT)
+            .map(|row| {
+                let mut problem = row.localized.get(locale.0).ok_or(UNAVAILABLE)?.clone();
+                problem.vote_count = row.vote_count;
+                Ok(problem)
+            })
+            .collect()
+    }
+}
+
+struct RecordVote {
+    problem_id: String,
+    revision: u64,
+}
+
+impl Message<RecordVote> for HotProblemsBoard {
+    type Reply = ();
+
+    async fn handle(&mut self, vote: RecordVote, _: &mut Context<Self, ()>) {
+        let Some(snapshot) = self
+            .latest_mut()
+            .filter(|snapshot| snapshot.revision == vote.revision)
+        else {
+            // A later successful refresh already counted this durable insert.
+            return;
+        };
+        if let Some(problem) = snapshot
+            .problems
+            .iter_mut()
+            .find(|row| row.problem_id == vote.problem_id)
+        {
+            problem.vote_count += 1;
+            snapshot.problems.sort_unstable_by(|a, b| {
+                b.vote_count
+                    .cmp(&a.vote_count)
+                    .then_with(|| b.published_at.cmp(&a.published_at))
+                    .then_with(|| b.problem_id.cmp(&a.problem_id))
+            });
+        }
+    }
+}
+
+pub(super) struct MarkResolved {
+    pub(super) problem_id: String,
+}
+
+impl Message<MarkResolved> for HotProblemsBoard {
+    type Reply = ();
+
+    async fn handle(&mut self, resolved: MarkResolved, _: &mut Context<Self, ()>) {
+        if let Some(snapshot) = self.latest_mut() {
+            snapshot
+                .problems
+                .retain(|row| row.problem_id != resolved.problem_id);
+        }
+    }
 }
 
 async fn require_open_problem(app: &App, problem_id: &str) -> Result<()> {
@@ -182,7 +384,15 @@ async fn require_open_problem(app: &App, problem_id: &str) -> Result<()> {
         .await?;
     match policy::vote(problem.as_ref().map(|ready| ready.contains_key("verdict"))) {
         policy::Vote::Missing => Err(MISSING),
-        policy::Vote::Resolved => Err(RESOLVED),
+        policy::Vote::Resolved => {
+            let _ = app
+                .hot_problems
+                .tell(MarkResolved {
+                    problem_id: problem_id.to_owned(),
+                })
+                .await;
+            Err(RESOLVED)
+        }
         policy::Vote::Cast => Ok(()),
     }
 }
@@ -238,20 +448,32 @@ async fn cast(
     browser.origin(&headers)?;
     require_open_problem(&app, &problem_id).await?;
     let votes = app.problem_votes.collection(&app.store.db).await?;
-    votes
+    let snapshot_revision = app.problem_votes.snapshot_revision.read().await;
+    let updated = votes
         .update_one(
-            doc! {"problemId": problem_id, "voter": voter_key(&session)},
+            doc! {"problemId": &problem_id, "voter": voter_key(&session)},
             doc! {"$setOnInsert": {"_id": ObjectId::new()}},
         )
         .upsert(true)
         .collation(catalog_collation())
         .await?;
+    let revision = *snapshot_revision;
+    drop(snapshot_revision);
+    if updated.upserted_id.is_some() {
+        let _ = app
+            .hot_problems
+            .ask(RecordVote {
+                problem_id,
+                revision,
+            })
+            .await;
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(utoipa::OpenApi)]
 #[openapi(
-    paths(hot, read, cast),
+    paths(read, cast),
     components(schemas(HotProblems, HotProblem, VoteSummary))
 )]
 pub struct VoteCatalog;

@@ -1,4 +1,86 @@
 {
+  "/api/v1/problems/overview": {
+    "get": {
+      "operationId": "getProofCatalogOverview",
+      "summary": "Public catalog overview snapshot",
+      "description": "Read the latest successful snapshot of public problems by verdict and unique inscribed discoverers by GitHub ID. The snapshot refreshes at startup and at UTC ten-minute boundaries. The required updatedAt field is an RFC 3339 UTC date-time for the start of the successful read.",
+      "responses": {
+        "200": {
+          "description": "Latest successful counts for the public proof catalog",
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CatalogOverview" } } }
+        },
+        "400": { "description": "Invalid catalog query" },
+        "503": { "description": "The first successful snapshot is not yet available" }
+      }
+    }
+  },
+  "/api/v1/problems/subjects": {
+    "get": {
+      "operationId": "listProofSubjects",
+      "summary": "Subject options snapshot",
+      "description": "Read up to 100 subject keys in key order from the ten-minute UTC taxonomy snapshot. Selected keys come first. Labels use the requested language, then English, then the original key.",
+      "parameters": [
+        {"name": "locale", "in": "query", "description": "Registered display language. Defaults to English.", "required": false, "schema": {"type": "string"}},
+        {"name": "subject", "in": "query", "description": "Include up to eight selected stable keys before filling the remaining options.", "required": false, "style": "form", "explode": true, "schema": {"type": "array", "items": {"type": "string"}}}
+      ],
+      "responses": {
+        "200": {
+          "description": "Available subject filters for published problems",
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Subjects" } } }
+        },
+        "400": { "description": "Invalid catalog query" },
+        "503": { "description": "The first successful snapshot is not yet available" }
+      }
+    }
+  },
+  "/api/v1/problems/tags": {
+    "get": {
+      "operationId": "listProofTags",
+      "summary": "Tag options snapshot",
+      "description": "Read up to 100 bilingual tag options from the ten-minute UTC taxonomy snapshot. Selected options come first. Include aliases that match editorial keys in the request and offer the original-source proof form before its first use.",
+      "parameters": [
+        {"name": "locale", "in": "query", "description": "Registered display language used to order suggestions. Defaults to English.", "required": false, "schema": {"type": "string"}},
+        {"name": "subject", "in": "query", "description": "Prioritize selected legacy stable keys in any category.", "required": false, "style": "form", "explode": true, "schema": {"type": "array", "items": {"type": "string"}}},
+        {"name": "tag.status", "in": "query", "description": "Lean result keys: unproved, proved, disproved. Use all alone to select every status.", "required": false, "style": "form", "explode": true, "schema": {"type": "array", "items": {"type": "string"}}},
+        {"name": "tag.background", "in": "query", "description": "Literature roles or unknown. Repeated keys in this category match any.", "required": false, "style": "form", "explode": true, "schema": {"type": "array", "items": {"type": "string"}}},
+        {"name": "tag.contribution", "in": "query", "description": "Verified contribution kinds. Repeated keys in this category match any.", "required": false, "style": "form", "explode": true, "schema": {"type": "array", "items": {"type": "string"}}},
+        {"name": "tag.subject", "in": "query", "description": "Prioritize selected subject keys (up to eight total).", "required": false, "style": "form", "explode": true, "schema": {"type": "array", "items": {"type": "string"}}},
+        {"name": "tag.source", "in": "query", "description": "Prioritize selected source keys (up to eight total).", "required": false, "style": "form", "explode": true, "schema": {"type": "array", "items": {"type": "string"}}},
+        {"name": "tag.form", "in": "query", "description": "Prioritize selected form keys (up to eight total).", "required": false, "style": "form", "explode": true, "schema": {"type": "array", "items": {"type": "string"}}},
+        {"name": "tag.collection", "in": "query", "description": "Prioritize selected collection keys (up to eight total).", "required": false, "style": "form", "explode": true, "schema": {"type": "array", "items": {"type": "string"}}}
+      ],
+      "responses": {
+        "200": {
+          "description": "Available tag filters for published problems",
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/TagOptions" } } }
+        },
+        "400": { "description": "Invalid catalog query" },
+        "503": { "description": "The first successful snapshot is not yet available" }
+      }
+    }
+  },
+  "/api/v1/problems/hot": {
+    "get": {
+      "operationId": "listHotProblems",
+      "summary": "Hot problems snapshot",
+      "description": "Read up to 20 unresolved problems ordered by descending vote count, publication time and problem ID. The snapshot refreshes at startup and at UTC ten-minute boundaries. New local votes and verified decisions update the ranking in memory. An account-bound request also looks up that account’s ballot for the ranked problems.",
+      "security": [{}, {"BrowserSession": []}],
+      "parameters": [
+        {"name": "locale", "in": "query", "description": "Registered site language for titles and subject labels. Defaults to English. Missing fields use English, then the original text.", "required": false, "schema": {"type": "string"}},
+        {"name": "X-Chrono-Expected-Subject", "in": "header", "description": "When supplied, require the browser session to match this encoded NyxID subject", "required": false, "schema": {"type": "string"}}
+      ],
+      "responses": {
+        "200": {
+          "description": "Ranked unresolved problems with immediate local vote updates and optional account ballot flags",
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/HotProblems" } } }
+        },
+        "400": { "description": "Invalid language query" },
+        "401": { "description": "Expected browser session is missing" },
+        "409": { "description": "Browser account changed" },
+        "503": { "description": "The first successful snapshot or the account ballot is unavailable" }
+      }
+    }
+  },
   "/api/github/webhook": {
     "post": {
       "operationId": "githubProofWebhook",

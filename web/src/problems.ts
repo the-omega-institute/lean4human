@@ -187,6 +187,7 @@ export function shortSha(sha: string) {
 }
 
 export type CatalogOverview = {
+  updatedAt?: string
   totalProblems: number
   unprovedProblems: number
   provedProblems: number
@@ -458,7 +459,18 @@ export async function readProblem(
 const overviewCounts = ['totalProblems', 'unprovedProblems', 'provedProblems', 'disprovedProblems', 'inscribedDiscoverers'] as const
 
 export async function readCatalogOverview(signal: AbortSignal, request = fetch): Promise<CatalogOverview> {
-  const overview = await get<Partial<Record<keyof CatalogOverview, unknown>> | null>(endpoint + '/overview', signal, request)
+  return readOverviewSnapshot(await requestOverview(signal, request))
+}
+
+function requestOverview(signal: AbortSignal, request: typeof fetch) {
+  return request(endpoint + '/overview', {
+    credentials: 'omit', cache: 'no-store', headers: { Accept: 'application/json' }, signal,
+  })
+}
+
+async function readOverviewSnapshot(response: Response): Promise<CatalogOverview> {
+  if (!response.ok) throw new CatalogError(response.status)
+  const overview: Partial<Record<keyof CatalogOverview, unknown>> | null = await response.json()
   if (!overview || typeof overview !== 'object') throw new Error('Invalid catalog overview')
   const counts = overviewCounts.map(key => overview[key])
   if (!counts.every(count => typeof count === 'number' && Number.isSafeInteger(count) && count >= 0)) {
@@ -466,7 +478,80 @@ export async function readCatalogOverview(signal: AbortSignal, request = fetch):
   }
   const [totalProblems, unprovedProblems, provedProblems, disprovedProblems, inscribedDiscoverers] = counts as number[]
   if (unprovedProblems + provedProblems + disprovedProblems !== totalProblems) throw new Error('Inconsistent catalog overview')
-  return { totalProblems, unprovedProblems, provedProblems, disprovedProblems, inscribedDiscoverers }
+  const updatedAt = overview.updatedAt
+  if (updatedAt !== undefined && (typeof updatedAt !== 'string' || !Number.isFinite(Date.parse(updatedAt)))) {
+    throw new Error('Invalid catalog overview timestamp')
+  }
+  return {
+    totalProblems, unprovedProblems, provedProblems, disprovedProblems, inscribedDiscoverers,
+    ...(updatedAt === undefined ? {} : { updatedAt }),
+  }
+}
+
+export type CatalogOverviewState = {
+  snapshot: CatalogOverview | null
+  status: 'loading' | 'ready' | 'delayed' | 'error'
+}
+
+const overviewWindow = 10 * 60 * 1000
+const overviewPublicationGrace = 15_000
+
+export function watchCatalogOverview(
+  publish: (state: CatalogOverviewState) => void,
+  request = fetch,
+): { refresh: (allowFollowup?: boolean) => Promise<void>; stop: () => void } {
+  let snapshot: CatalogOverview | null = null
+  let pending: AbortController | undefined
+  let timer: ReturnType<typeof setTimeout>
+  let stopped = false
+
+  function schedule(delay: number, allowFollowup = true) {
+    clearTimeout(timer)
+    timer = setTimeout(() => void refresh(allowFollowup), delay)
+  }
+
+  async function refresh(allowFollowup = true) {
+    if (stopped) return
+    schedule(overviewWindow - Date.now() % overviewWindow)
+    pending?.abort()
+    const current = new AbortController()
+    pending = current
+    publish({ snapshot, status: 'loading' })
+    try {
+      const response = await requestOverview(current.signal, request)
+      const result = response.status === 503 ? null : await readOverviewSnapshot(response)
+      if (current.signal.aborted) return
+      const responseDate = Date.parse(response.headers.get('Date') ?? '')
+      const now = Number.isFinite(responseDate) ? responseDate : Date.now()
+      const windowStart = now - now % overviewWindow
+      const untilBoundary = windowStart + overviewWindow - now
+      if (result && (!snapshot?.updatedAt ||
+        (result.updatedAt && Date.parse(result.updatedAt) >= Date.parse(snapshot.updatedAt)))) {
+        snapshot = result
+      }
+      const fresh = result?.updatedAt === undefined ||
+        (snapshot?.updatedAt !== undefined && Date.parse(snapshot.updatedAt) >= windowStart)
+      const status = !result ? 'error' : fresh ? 'ready' : 'delayed'
+      if (status !== 'ready' && allowFollowup && overviewPublicationGrace < untilBoundary) {
+        schedule(overviewPublicationGrace, false)
+      } else {
+        schedule(untilBoundary)
+      }
+      publish({ snapshot, status })
+    } catch {
+      if (!current.signal.aborted) publish({ snapshot, status: 'error' })
+    }
+  }
+
+  void refresh()
+  return {
+    refresh,
+    stop() {
+      stopped = true
+      clearTimeout(timer)
+      pending?.abort()
+    },
+  }
 }
 
 // Look up the display label of a historical selection. Keep its literal key
