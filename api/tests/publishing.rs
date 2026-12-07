@@ -968,7 +968,7 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
                     "subjects": legacy_labels(false)}
             },
             "references": [{"citation": "arXiv:2401.12345v3", "locator": "Thm. 4", "role":"open-as-of", "asOf":"2024-02-29",
-                "origin":{"proposers":["Original Author"],"year":1909},
+                "origin":{"proposers":["Original Author"],"sourceYear":1909},
                 "translations": {"zh": {"locator": "定理四"}}}]
         }),
         200,
@@ -1070,7 +1070,8 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
     assert_eq!(public["problemId"], first_name);
     assert_eq!(public["source"], revised["content"]["source"]);
     assert_eq!(public["references"], edited["preview"]["references"]);
-    let attribution = json!({"proposers":["Original Author"], "year":1909, "referenceIndex":0});
+    let attribution =
+        json!({"proposers":["Original Author"], "sourceYear":1909, "referenceIndex":0});
     assert_eq!(public["literature"]["origin"], attribution);
     assert_eq!(public["assumptions"], "Constant velocity");
     let detail_url = format!("/api/v1/problems/{first_name}");

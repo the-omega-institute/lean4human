@@ -2,6 +2,8 @@
   "proposedByYear": "{names} 于 {year} 年提出",
   "proposedBy": "{names} 提出，年份待考",
   "proposedInYear": "{year} 年提出，提出者待考",
+  "proposedBySourceYear": "{names} 提出，见于 {year} 年原文",
+  "sourcePublishedInYear": "原文发表于 {year} 年",
   "originUnknown": "原始提出者与年份待考",
   "originReference": "查阅问题出处，参考文献 {number}",
   "siteRecord": "本站记录",

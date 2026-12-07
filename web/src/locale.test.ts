@@ -21,6 +21,21 @@ test('historical attribution uses only the cited names and year in each language
   }
 })
 
+test('source publication year is identified as a fallback for an unconfirmed proposal year', () => {
+  const source = { proposers: [], sourceYear: 1957, referenceIndex: 0 }
+  assert.ok(validLiterature({ roles: [], origin: source }))
+  assert.equal(originByline(source, 'zh', zhProblems), '原文发表于 1957 年')
+  assert.equal(originByline(source, 'en', enProblems), 'Source published in 1957')
+  const credited = { ...source, proposers: ['Paul Erdős'] }
+  assert.equal(originByline(credited, 'zh', zhProblems), 'Paul Erdős 提出，见于 1957 年原文')
+  assert.equal(originByline(credited, 'en', enProblems), 'Proposed by Paul Erdős, documented in the 1957 source')
+  assert.equal(originByline({ ...credited, year: 1950 }, 'zh', zhProblems), 'Paul Erdős 于 1950 年提出')
+  assert.equal(originByline({ ...source, year: 1950 }, 'en', enProblems), 'Proposed in 1950 (proposer unconfirmed)')
+  for (const invalid of [0, -1, 10000, 1957.5, '1957']) {
+    assert.equal(validLiterature({ roles: [], origin: { ...credited, sourceYear: invalid } }), false)
+  }
+})
+
 test('record times identify the same instant in each locale and omit missing or unzoned dates', () => {
   const instant = '2026-12-07T03:04:00Z'
   for (const locale of ['en', 'zh']) {

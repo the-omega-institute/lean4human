@@ -87,19 +87,24 @@ where
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct Origin {
     #[serde(default)]
     proposers: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     year: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source_year: Option<u16>,
 }
 
 impl Origin {
     fn normalize(&mut self) -> Result<()> {
         if self.proposers.len() > 128
-            || (self.proposers.is_empty() && self.year.is_none())
-            || self.year.is_some_and(|year| !(1..=9999).contains(&year))
+            || (self.proposers.is_empty() && self.year.is_none() && self.source_year.is_none())
+            || [self.year, self.source_year]
+                .into_iter()
+                .flatten()
+                .any(|year| !(1..=9999).contains(&year))
         {
             return Err(invalid("invalid_reference_origin"));
         }
@@ -177,6 +182,7 @@ pub(crate) fn literature(
             origin = Some(problems::LiteratureOrigin {
                 proposers: source.proposers.clone(),
                 year: source.year,
+                source_year: source.source_year,
                 reference_index,
             });
         }
@@ -1841,6 +1847,14 @@ mod evidence_tests {
             |origin: Value| json!({"citation":"Paper","locator":"p. 10","origin":origin});
         for (partial, expected) in [
             (
+                json!({"sourceYear":1970}),
+                json!({"sourceYear":1970,"proposers":[],"referenceIndex":0}),
+            ),
+            (
+                json!({"year":1957,"sourceYear":1970,"proposers":["A. Author"]}),
+                json!({"year":1957,"sourceYear":1970,"proposers":["A. Author"],"referenceIndex":0}),
+            ),
+            (
                 json!({"year":2011}),
                 json!({"year":2011,"proposers":[],"referenceIndex":0}),
             ),
@@ -1857,6 +1871,8 @@ mod evidence_tests {
             json!({"proposers":["  "]}),
             json!({"year":0}),
             json!({"year":10000}),
+            json!({"sourceYear":0}),
+            json!({"year":1957,"sourceYear":10000}),
         ] {
             assert!(checked(json!([reference(origin)]), &[]).is_err());
         }

@@ -2,6 +2,8 @@
   "proposedByYear": "Proposed by {names} in {year}",
   "proposedBy": "Proposed by {names} (year unconfirmed)",
   "proposedInYear": "Proposed in {year} (proposer unconfirmed)",
+  "proposedBySourceYear": "Proposed by {names}, documented in the {year} source",
+  "sourcePublishedInYear": "Source published in {year}",
   "originUnknown": "Original proposer and year unconfirmed",
   "originReference": "Read the original source, reference {number}",
   "siteRecord": "Catalog record",

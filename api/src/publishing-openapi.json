@@ -796,11 +796,13 @@
         "additionalProperties": false,
         "properties": {
           "proposers": {"type":"array","maxItems":128,"items":{"type":"string","minLength":1,"maxLength":320},"description":"Names in source order. Each name is limited to 320 UTF-8 bytes."},
-          "year": {"type":"integer","minimum":1,"maximum":9999,"description":"Documented year the proposition was posed."}
+          "year": {"type":"integer","minimum":1,"maximum":9999,"description":"Documented year the proposition was posed."},
+          "sourceYear": {"type":"integer","minimum":1,"maximum":9999,"description":"Year of the cited work. May be recorded alone. Display this as the source year when the proposal year is unknown."}
         },
         "anyOf": [
           {"required":["proposers"],"properties":{"proposers":{"minItems":1}}},
-          {"required":["year"]}
+          {"required":["year"]},
+          {"required":["sourceYear"]}
         ]
       },
       "ProblemReferenceInput": {
