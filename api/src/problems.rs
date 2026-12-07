@@ -394,6 +394,8 @@ pub(crate) struct Literature {
     pub(crate) open_as_of: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) contribution: Option<LiteratureContribution>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) origin: Option<LiteratureOrigin>,
 }
 
 impl Literature {
@@ -423,6 +425,21 @@ impl Literature {
             )
         }));
     }
+}
+
+#[derive(Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct LiteratureOrigin {
+    /// Proposers identified by the cited source, in credit order.
+    pub(crate) proposers: Vec<String>,
+    /// Year of the proposal as documented by the cited source.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) year: Option<u16>,
+    /// Year of the cited work. Display as the source year when the proposal year is unknown.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) source_year: Option<u16>,
+    /// Zero-based position in the problem detail's reference list.
+    pub(crate) reference_index: usize,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -1402,6 +1419,7 @@ async fn detail(
         AcceptedSolutionReceipt,
         Literature,
         LiteratureContribution,
+        LiteratureOrigin,
         Reference,
         Repository,
         Target,

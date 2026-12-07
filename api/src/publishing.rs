@@ -63,20 +63,59 @@ pub(crate) struct Reference {
     // Omission by older clients preserves an unchanged citation's annotation.
     // Explicit null removes it. Writes normalize null to an absent BSON field.
     #[serde(
-        deserialize_with = "reference_role",
+        deserialize_with = "present_optional",
         skip_serializing_if = "Option::is_none"
     )]
     role: Option<Option<String>>,
+    #[serde(
+        deserialize_with = "present_optional",
+        skip_serializing_if = "Option::is_none"
+    )]
+    origin: Option<Option<Origin>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     as_of: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     contribution: Option<Contribution>,
 }
 
-fn reference_role<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> std::result::Result<Option<Option<String>>, D::Error> {
-    Option::<String>::deserialize(deserializer).map(Some)
+fn present_optional<'de, D, T>(deserializer: D) -> std::result::Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Origin {
+    #[serde(default)]
+    proposers: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    year: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source_year: Option<u16>,
+}
+
+impl Origin {
+    fn normalize(&mut self) -> Result<()> {
+        if self.proposers.len() > 128
+            || (self.proposers.is_empty() && self.year.is_none() && self.source_year.is_none())
+            || [self.year, self.source_year]
+                .into_iter()
+                .flatten()
+                .any(|year| !(1..=9999).contains(&year))
+        {
+            return Err(invalid("invalid_reference_origin"));
+        }
+        for name in &mut self.proposers {
+            *name = name.trim().to_owned();
+            if name.is_empty() || name.len() > 320 || name.chars().any(char::is_control) {
+                return Err(invalid("invalid_reference_origin"));
+            }
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -137,7 +176,16 @@ pub(crate) fn literature(
     let mut roles = Vec::new();
     let mut open_as_of = None;
     let mut contribution = None;
+    let mut origin = None;
     for (reference_index, reference) in references.iter().enumerate() {
+        if let Some(Some(source)) = &reference.origin {
+            origin = Some(problems::LiteratureOrigin {
+                proposers: source.proposers.clone(),
+                year: source.year,
+                source_year: source.source_year,
+                reference_index,
+            });
+        }
         let Some(role) = reference.role() else {
             continue;
         };
@@ -167,6 +215,7 @@ pub(crate) fn literature(
         roles,
         open_as_of,
         contribution,
+        origin,
     }
 }
 
@@ -630,31 +679,57 @@ fn normalize_tags(
     Ok(tags)
 }
 
+fn restore_reference_annotations(reference: &mut Reference, saved: &[Reference]) -> Result<()> {
+    let missing_role =
+        reference.role.is_none() && reference.as_of.is_none() && reference.contribution.is_none();
+    let missing_origin = reference.origin.is_none();
+    if !missing_role && !missing_origin {
+        return Ok(());
+    }
+    let matching: Vec<_> = saved
+        .iter()
+        .filter(|previous| {
+            previous.citation == reference.citation
+                && previous.locator == reference.locator
+                && previous.url == reference.url
+        })
+        .collect();
+    match matching.as_slice() {
+        [previous] => {
+            if missing_role {
+                reference.role = previous.role.clone();
+                reference.as_of = previous.as_of.clone();
+                reference.contribution = previous.contribution.clone();
+            }
+            if missing_origin {
+                reference.origin = previous.origin.clone();
+            }
+        }
+        duplicates
+            if duplicates.iter().any(|item| {
+                (missing_role && item.role().is_some()) || (missing_origin && item.origin.is_some())
+            }) =>
+        {
+            return Err(invalid("ambiguous_reference_evidence"))
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 fn normalize_evidence(references: &mut [Reference], saved: &[Reference]) -> Result<()> {
     let mut contribution_kind = None;
     let mut prior_solution = false;
+    let mut has_origin = false;
     for reference in references {
-        if reference.role.is_none() && reference.as_of.is_none() && reference.contribution.is_none()
-        {
-            let matching: Vec<_> = saved
-                .iter()
-                .filter(|previous| {
-                    previous.citation == reference.citation
-                        && previous.locator == reference.locator
-                        && previous.url == reference.url
-                })
-                .collect();
-            match matching.as_slice() {
-                [previous] => {
-                    reference.role = previous.role.clone();
-                    reference.as_of = previous.as_of.clone();
-                    reference.contribution = previous.contribution.clone();
-                }
-                duplicates if duplicates.iter().any(|item| item.role().is_some()) => {
-                    return Err(invalid("ambiguous_reference_evidence"));
-                }
-                _ => {}
+        restore_reference_annotations(reference, saved)?;
+        reference.origin = reference.origin.take().flatten().map(Some);
+        if let Some(Some(origin)) = &mut reference.origin {
+            if reference.locator.is_none() || has_origin {
+                return Err(invalid("invalid_reference_origin"));
             }
+            origin.normalize()?;
+            has_origin = true;
         }
         let Some(role) = reference.role().map(str::to_owned) else {
             if reference.as_of.is_some() || reference.contribution.is_some() {
@@ -1729,6 +1804,87 @@ mod evidence_tests {
         let mut refs: Vec<Reference> = serde_json::from_value(input).unwrap();
         normalize_metadata(&mut String::new(), &mut vec![], &mut refs, saved)?;
         Ok(refs)
+    }
+
+    #[test]
+    fn historic_origin_follows_its_citation_through_metadata_edits() {
+        let mut basis = json!({"citation":"Original paper","url":"https://example.org/paper","locator":"Question 1"});
+        let origin = json!({"proposers":["A. Author","B. Author"],"year":1957});
+        let saved = checked(json!([{
+            "citation":basis["citation"],"url":basis["url"],"locator":basis["locator"],"origin":origin
+        }]), &[]).unwrap();
+        let other = json!({"citation":"Modern proof","locator":"p. 1"});
+        // A client that knows literature roles but predates historic attribution can edit the role.
+        basis["role"] = json!("original-conjecture");
+        let moved = checked(json!([other, basis]), &saved).unwrap();
+        for locale in ["en", "zh"] {
+            assert_eq!(
+                json!(literature(&moved, locale, None))["origin"],
+                json!({"proposers":["A. Author","B. Author"],"year":1957,"referenceIndex":1})
+            );
+        }
+        for (field, value) in [
+            ("citation", "Different work"),
+            ("url", "https://example.org/other"),
+            ("locator", "Question 2"),
+        ] {
+            let mut replaced = basis.clone();
+            replaced[field] = json!(value);
+            let changed = checked(json!([replaced]), &saved).unwrap();
+            assert!(json!(literature(&changed, "en", None))
+                .get("origin")
+                .is_none());
+        }
+        basis["origin"] = Value::Null;
+        let cleared = checked(json!([basis]), &saved).unwrap();
+        assert!(json!(cleared)[0].get("origin").is_none());
+        assert_eq!(cleared[0].role(), Some("original-conjecture"));
+    }
+
+    #[test]
+    fn a_single_located_origin_can_record_only_the_known_names_or_year() {
+        let reference =
+            |origin: Value| json!({"citation":"Paper","locator":"p. 10","origin":origin});
+        for (partial, expected) in [
+            (
+                json!({"sourceYear":1970}),
+                json!({"sourceYear":1970,"proposers":[],"referenceIndex":0}),
+            ),
+            (
+                json!({"year":1957,"sourceYear":1970,"proposers":["A. Author"]}),
+                json!({"year":1957,"sourceYear":1970,"proposers":["A. Author"],"referenceIndex":0}),
+            ),
+            (
+                json!({"year":2011}),
+                json!({"year":2011,"proposers":[],"referenceIndex":0}),
+            ),
+            (
+                json!({"proposers":[" A. Author "]}),
+                json!({"proposers":["A. Author"],"referenceIndex":0}),
+            ),
+        ] {
+            let refs = checked(json!([reference(partial)]), &[]).unwrap();
+            assert_eq!(json!(literature(&refs, "en", None))["origin"], expected);
+        }
+        for origin in [
+            json!({}),
+            json!({"proposers":["  "]}),
+            json!({"year":0}),
+            json!({"year":10000}),
+            json!({"sourceYear":0}),
+            json!({"year":1957,"sourceYear":10000}),
+        ] {
+            assert!(checked(json!([reference(origin)]), &[]).is_err());
+        }
+        let annotated = reference(json!({"year":1957}));
+        let mut unlocated = annotated.clone();
+        unlocated["locator"] = json!(" ");
+        assert!(checked(json!([unlocated]), &[]).is_err());
+        assert!(checked(json!([annotated, reference(json!({"year":1974}))]), &[]).is_err());
+
+        let duplicate = json!({"citation":"Paper","locator":"p. 10"});
+        let saved = checked(json!([annotated, duplicate]), &[]).unwrap();
+        assert!(checked(json!([duplicate]), &saved).is_err());
     }
 
     #[test]

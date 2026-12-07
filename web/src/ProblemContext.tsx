@@ -8,8 +8,8 @@ import {
 import { messages } from './messages'
 import { formatEventTime, type Locale } from './locale'
 import {
-  addTagFilter, allProblems, contributionHeading, removeTagFilter, sameTag, tagOptions,
-  type Literature, type ProblemFilters, type ProblemTag, type ProofStatus, type TagCategory, type TagFilter,
+  addTagFilter, allProblems, contributionHeading, originByline, removeTagFilter, sameTag, tagOptions,
+  type Literature, type ProblemOrigin, type ProblemFilters, type ProblemTag, type ProofStatus, type TagCategory, type TagFilter,
 } from './problems'
 
 const categoryIcons = {
@@ -38,6 +38,21 @@ export function TagIcon({ category, tagKey }: { category: TagFilter['category'];
 export function ProblemTime({ locale, label, value }: { locale: Locale; label: string; value?: string | null }) {
   const formatted = formatEventTime(locale, value)
   return formatted && value ? <span className="problem-time">{label} <time dateTime={value}>{formatted}</time></span> : null
+}
+
+export function OriginByline({ locale, origin, articleHref, locator }: {
+  locale: Locale; origin?: ProblemOrigin; articleHref?: string; locator?: string
+}) {
+  const copy = messages(locale, 'problems')
+  if (!origin) return articleHref ? null : <p className="origin-unrecorded">{copy.originUnknown}</p>
+  const number = origin.referenceIndex + 1
+  return <div className="problem-origin">
+    <p>{originByline(origin, locale, copy)}{'\u00a0'}
+      <a className="origin-reference" href={(articleHref ?? '') + '#reference-' + number}
+        aria-label={copy.originReference.replace('{number}', String(number))}>[{number}]</a>
+    </p>
+    {locator && <p className="origin-locator">{locator}</p>}
+  </div>
 }
 
 export function ProblemContext({ locale, literature, status, citation }: {

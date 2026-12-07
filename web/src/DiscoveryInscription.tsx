@@ -5,7 +5,7 @@ import type { ReactNode } from 'react'
 import { inscriptionDisplay } from './browserPolicy.ts'
 import type { Locale } from './locale'
 import { messages } from './messages'
-import { ProblemContext, TagIcon } from './ProblemContext'
+import { OriginByline, ProblemContext, TagIcon } from './ProblemContext'
 import { inscriptionDate, problemHref, shortSha } from './problems'
 import type { ProblemSummary, ProofInscription, ProofStatus } from './problems'
 import './inscription.css'
@@ -102,6 +102,7 @@ export function InscriptionPlate({ locale, problem: specimen }: { locale: Locale
     <div className="plate-body">
       <span className="plate-id" title={specimen.problemId} translate="no">{stampOf(specimen.problemId)}</span>
       <a className="plate-title" href={problemHref(locale, specimen.problemId)}>{specimen.title}</a>
+      <OriginByline locale={locale} origin={specimen.literature?.origin} articleHref={problemHref(locale, specimen.problemId)} />
       <ProblemContext literature={specimen.literature} locale={locale} status={specimen.status} />
     </div>
     <div className="plate-nameplate">

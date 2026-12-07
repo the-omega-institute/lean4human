@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { ArrowRight, Award, BookOpen, Pickaxe, ScanLine, ScrollText, TrendingUp } from 'lucide-react'
 import { pageHref } from './locale'
 import type { Locale } from './locale'
-import { ProblemContext, ProblemTags, TagIcon } from './ProblemContext'
+import { OriginByline, ProblemContext, ProblemTags, TagIcon } from './ProblemContext'
 import { messages } from './messages'
 import { VoteButton, VoteCount } from './ProblemVote'
 import { allProblems, catalogHref, problemHref, proofStatuses, readCatalogOverview, readVerifiedExample } from './problems'
@@ -62,8 +62,9 @@ function VerifiedExample({ locale, status, example, retry }: { locale: Locale; s
   </li>
 
   return <li className="home-example">
-    <InlineInscriptionBadge locale={locale} status={example.status} inscription={example.inscription} />
     <a className="home-problem-title" href={problemHref(locale, example.problemId)}>{example.title}</a>
+    <OriginByline locale={locale} origin={example.literature?.origin} articleHref={problemHref(locale, example.problemId)} />
+    <InlineInscriptionBadge locale={locale} status={example.status} inscription={example.inscription} />
     <ProblemContext literature={example.literature} locale={locale} status={example.status} />
     <ProblemTags locale={locale} tags={example.tags} literature={example.literature} />
   </li>
@@ -284,6 +285,7 @@ export function HomePage({ locale, account }: { locale: Locale; account: Browser
               <span className="home-rank" aria-hidden="true">{number.format(index + 1)}</span>
               <div className="home-problem-details">
                 <a className="home-problem-title" href={problemHref(locale, problem.problemId)}>{problem.title}</a>
+                <OriginByline locale={locale} origin={problem.literature?.origin} articleHref={problemHref(locale, problem.problemId)} />
                 <ProblemTags locale={locale} tags={problem.tags} literature={problem.literature} />
                 <p className="home-problem-meta">
                   <span className="home-problem-id">{problem.problemId}</span>

@@ -783,6 +783,7 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
         fixture("")["leanStatement"]
     );
     let mut content = fixture("Displacement, revised");
+    content["references"][0]["origin"] = json!({"proposers":["First Author"],"year":1910});
     content["assumptions"] = json!("Constant velocity and one dimension.");
     content["statementSlug"] = json!("DisplacementAtConstantVelocity");
     let revised = expect(
@@ -890,7 +891,18 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
     }
     assert!(!stored.contains_key("repository"));
     assert!(!stored.contains_key("target"));
-    assert_eq!(stored.get_array("references").unwrap().len(), 2);
+    let published_refs = stored.get_array("references").unwrap();
+    assert_eq!(published_refs.len(), 2);
+    assert_eq!(
+        published_refs[0]
+            .as_document()
+            .unwrap()
+            .get_document("origin")
+            .unwrap()
+            .get_i32("year")
+            .unwrap(),
+        1910
+    );
 
     let anonymous = HeaderMap::new();
     let repository = doc! {
@@ -956,6 +968,7 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
                     "subjects": legacy_labels(false)}
             },
             "references": [{"citation": "arXiv:2401.12345v3", "locator": "Thm. 4", "role":"open-as-of", "asOf":"2024-02-29",
+                "origin":{"proposers":["Original Author"],"sourceYear":1909},
                 "translations": {"zh": {"locator": "定理四"}}}]
         }),
         200,
@@ -1057,6 +1070,9 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
     assert_eq!(public["problemId"], first_name);
     assert_eq!(public["source"], revised["content"]["source"]);
     assert_eq!(public["references"], edited["preview"]["references"]);
+    let attribution =
+        json!({"proposers":["Original Author"], "sourceYear":1909, "referenceIndex":0});
+    assert_eq!(public["literature"]["origin"], attribution);
     assert_eq!(public["assumptions"], "Constant velocity");
     let detail_url = format!("/api/v1/problems/{first_name}");
     let translated = expect(
@@ -1107,6 +1123,23 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
     assert_eq!(found["problems"].as_array().unwrap().len(), 1);
     assert_eq!(found["problems"][0]["problemId"], first_name);
     assert_eq!(found["problems"][0]["title"], "位移");
+    assert_eq!(found["problems"][0]["literature"]["origin"], attribution);
+    let hot = expect(
+        &restarted,
+        M::GET,
+        "/api/v1/problems/hot?locale=zh",
+        &anonymous,
+        Value::Null,
+        200,
+    )
+    .await;
+    let featured = hot["problems"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["problemId"] == first_name)
+        .unwrap();
+    assert_eq!(featured["literature"]["origin"], attribution);
     let mut metadata = json!({
         "revision": 3, "title": edited["title"],
         "subjects": edited["content"]["subjects"], "references": edited["content"]["references"]
@@ -1115,6 +1148,7 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
     let legacy_reference = metadata["references"][0].as_object_mut().unwrap();
     legacy_reference.remove("role");
     legacy_reference.remove("asOf");
+    legacy_reference.remove("origin");
     let preserved = expect(
         &restarted,
         M::PATCH,
@@ -1125,6 +1159,10 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
     )
     .await;
     assert_eq!(preserved["content"]["references"][0]["asOf"], "2024-02-29");
+    assert_eq!(
+        preserved["content"]["references"][0]["origin"],
+        edited["content"]["references"][0]["origin"]
+    );
     assert_eq!(
         preserved["content"]["translations"],
         edited["content"]["translations"]
@@ -1163,6 +1201,7 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
     .await;
     metadata["revision"] = reclassified["revision"].clone();
     metadata["references"][0]["role"] = Value::Null;
+    metadata["references"][0]["origin"] = Value::Null;
     let cleared = expect(&restarted, M::PATCH, &meta_path, &headers, metadata, 200).await;
     assert_eq!(cleared["content"]["translations"], json!({}));
     let original = expect(
@@ -1179,6 +1218,7 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
     assert_eq!(original["references"][0]["locator"], "Thm. 4");
     assert!(original["references"][0].get("role").is_none());
     assert_eq!(original["literature"]["roles"], json!([]));
+    assert!(original["literature"].get("origin").is_none());
     assert_eq!(original["assumptions"], revised["content"]["assumptions"]);
     let native = expect(&restarted, M::PATCH, &meta_path, &headers, json!({
         "revision":cleared["revision"], "title":cleared["title"], "references":[],
