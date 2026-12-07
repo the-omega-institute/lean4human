@@ -1,64 +1,34 @@
 import { useEffect, useRef, useState } from 'react'
-import { RotateCcw } from 'lucide-react'
-import type { Locale } from './locale'
-import { messages } from './messages'
-import { getMathSpecimenInfo, mathSpecimenIds } from './mathModels'
 import type { MathSpecimenId } from './mathModels'
 import { createGlObservatory } from './observatoryGl'
 import { createCanvasObservatory } from './observatoryCanvas'
 import './observatory3d.css'
 
 type Engine = 'webgl2' | 'canvas2d'
-type Control = { select(id: MathSpecimenId): void; calm(value: boolean): void; reset(): void }
 
-const specimenNames: Record<MathSpecimenId, string> = {
-  hopf: 'observatoryHopf',
-  'arc-cell': 'observatoryArcCell',
-  klein: 'observatoryKlein',
-  'golden-breath': 'observatoryGoldenBreath',
-}
 const reducedMotionQuery = '(prefers-reduced-motion: reduce)'
-const minPitch = 0.1
-const maxPitch = 1.0
-const dragRate = 0.0085 // radians per CSS pixel
-const maxSpin = 4 // radians per second after a fling
-const inertiaDamping = 4.2 // velocity decay per second
-const resetSeconds = 0.7
-const flingWindow = 90 // ms; a slower release does not fling
+const finePointerQuery = '(any-pointer: fine)'
+const parallaxYaw = 3.5 * Math.PI / 180
+const parallaxPitch = 1.6 * Math.PI / 180
+const parallaxEase = 2.4 // per second: the view settles about a second after the pointer stops
+const maxStep = 0.05 // seconds; a long gap between frames does not jump the scene
 
-const clampPitch = (pitch: number) => Math.min(maxPitch, Math.max(minPitch, pitch))
-const clampSpin = (speed: number) => Math.min(maxSpin, Math.max(-maxSpin, speed))
-const ease = (t: number) => t < 0.5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2
-// The yaw that reaches `to` from `from` by the shorter way around.
-const nearestTurn = (from: number, to: number) => from + Math.atan2(Math.sin(to - from), Math.cos(to - from))
-
-function prefersReducedMotion() {
-  return typeof window.matchMedia === 'function' && window.matchMedia(reducedMotionQuery).matches
-}
-
-export function MathObservatory3D({ locale, defaultSpecimen = 'hopf', variant = 'vitrine', className }: {
-  locale: Locale; defaultSpecimen?: MathSpecimenId; variant?: 'vitrine' | 'monument'; className?: string
-}) {
-  const copy = messages(locale, 'home')
-  const [specimen, setSpecimen] = useState<MathSpecimenId>(defaultSpecimen)
-  const [calm, setCalm] = useState(prefersReducedMotion)
+// Decorative orrery of the four trureturing-books structures behind a hero.
+// It takes no input and carries no text: assistive technology skips it and the
+// pointer passes through. A pointer moving anywhere on the page tilts the view
+// slightly; reduced motion shows one still frame.
+export function MathObservatory3D({ leadSpecimen = 'hopf', className }: { leadSpecimen?: MathSpecimenId; className?: string }) {
   const [engine, setEngine] = useState<Engine>('webgl2')
-  const region = useRef<HTMLElement>(null)
+  const hostRef = useRef<HTMLDivElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
-  const azimuth = useRef<HTMLElement>(null)
-  const elevation = useRef<HTMLElement>(null)
-  const control = useRef<Control | null>(null)
-  // Read when a renderer starts, including after a switch to the Canvas2D fallback.
-  const latest = useRef({ specimen: defaultSpecimen, calm })
 
   useEffect(() => {
     const canvas = canvasRef.current
-    const host = region.current
+    const host = hostRef.current
     if (!canvas || !host) return
-    const start = latest.current
     const renderer = engine === 'webgl2'
-      ? createGlObservatory(canvas, start.specimen, () => setEngine('canvas2d'))
-      : createCanvasObservatory(canvas, start.specimen)
+      ? createGlObservatory(canvas, leadSpecimen, () => setEngine('canvas2d'))
+      : createCanvasObservatory(canvas, leadSpecimen)
     if (!renderer) {
       // A canvas that already holds a WebGL2 context cannot give a 2D one, so the fallback gets a new canvas.
       if (engine === 'webgl2') setEngine('canvas2d')
@@ -66,236 +36,87 @@ export function MathObservatory3D({ locale, defaultSpecimen = 'hopf', variant = 
     }
 
     const reducedMotion = window.matchMedia(reducedMotionQuery)
-    let current = start.specimen
-    let info = getMathSpecimenInfo(current)
-    let still = start.calm
-    let yaw = info.defaultYaw, pitch = info.defaultPitch, time = 0
-    let yawVelocity = 0, pitchVelocity = 0
-    let drag: { id: number; x: number; y: number; at: number } | null = null
-    let tween: { fromYaw: number; fromPitch: number; toYaw: number; toPitch: number; progress: number } | null = null
+    const finePointer = window.matchMedia(finePointerQuery).matches
+    let still = reducedMotion.matches
     let inView = true
     let pageVisible = document.visibilityState !== 'hidden'
+    let time = 0, yaw = 0, pitch = 0, aimYaw = 0, aimPitch = 0
     let frame = 0
     let previous: number | null = null
-    let shown = ''
 
-    function readout() {
-      const az = Math.round(((yaw * 180 / Math.PI) % 360 + 360) % 360) % 360
-      const el = Math.round(pitch * 180 / Math.PI)
-      const text = az + ':' + el
-      if (text === shown) return
-      shown = text
-      if (azimuth.current) azimuth.current.textContent = String(az).padStart(3, '0') + '°'
-      if (elevation.current) elevation.current.textContent = '+' + String(el).padStart(2, '0') + '°'
+    const paint = () => renderer.renderFrame({ time, yaw, pitch })
+    const running = () => !still && inView && pageVisible
+
+    function tick(now: number) {
+      frame = 0
+      const dt = previous === null ? 0 : Math.min((now - previous) / 1000, maxStep)
+      previous = now
+      time += dt
+      const settle = 1 - Math.exp(-parallaxEase * dt)
+      yaw += (aimYaw - yaw) * settle
+      pitch += (aimPitch - pitch) * settle
+      paint()
+      if (running()) frame = requestAnimationFrame(tick)
+      else previous = null
     }
 
-    function paint() {
-      renderer!.renderFrame({ time, yaw, pitch })
-      readout()
-    }
-
-    function moving() {
-      return !still || drag !== null || tween !== null || Math.abs(yawVelocity) + Math.abs(pitchVelocity) > 1e-3
-    }
-
-    function request() {
-      if (!frame && inView && pageVisible) frame = requestAnimationFrame(tick)
-    }
-
-    function halt() {
+    function follow() {
+      if (running()) {
+        if (!frame) frame = requestAnimationFrame(tick)
+        return
+      }
       cancelAnimationFrame(frame)
       frame = 0
       previous = null
     }
 
-    function tick(now: number) {
-      frame = 0
-      const dt = previous === null ? 0 : Math.min((now - previous) / 1000, 0.05)
-      previous = now
-      if (tween) {
-        tween.progress = Math.min(1, tween.progress + dt / resetSeconds)
-        const k = ease(tween.progress)
-        yaw = tween.fromYaw + (tween.toYaw - tween.fromYaw) * k
-        pitch = tween.fromPitch + (tween.toPitch - tween.fromPitch) * k
-        if (tween.progress >= 1) tween = null
-      } else if (!drag) {
-        yaw += yawVelocity * dt
-        pitch = clampPitch(pitch + pitchVelocity * dt)
-        const decay = Math.exp(-inertiaDamping * dt)
-        yawVelocity *= decay
-        pitchVelocity *= decay
-        if (!still) yaw += info.orbitSpeed * dt
-      }
-      // Calm freezes the levitation, the constellation and the floor pulse too.
-      if (!still) time += dt
-      paint()
-      if (moving()) request()
-      else previous = null
+    function look(event: PointerEvent) {
+      if (still || event.pointerType === 'touch') return
+      aimYaw = (event.clientX / Math.max(window.innerWidth, 1) * 2 - 1) * parallaxYaw
+      aimPitch = (event.clientY / Math.max(window.innerHeight, 1) * 2 - 1) * parallaxPitch
     }
 
-    function aim(toYaw: number, toPitch: number) {
-      yawVelocity = pitchVelocity = 0
-      if (reducedMotion.matches) {
-        tween = null
-        yaw = toYaw
-        pitch = toPitch
+    function motionChange() {
+      still = reducedMotion.matches
+      if (still) {
+        // Settle on the resting view at once rather than drifting there.
+        aimYaw = aimPitch = yaw = pitch = 0
         paint()
-        return
       }
-      tween = { fromYaw: yaw, fromPitch: pitch, toYaw: nearestTurn(yaw, toYaw), toPitch, progress: 0 }
-      request()
-    }
-
-    function pointerDown(event: PointerEvent) {
-      if (event.pointerType === 'mouse' && event.button !== 0) return
-      drag = { id: event.pointerId, x: event.clientX, y: event.clientY, at: event.timeStamp }
-      tween = null
-      yawVelocity = pitchVelocity = 0
-      canvas!.setPointerCapture(event.pointerId)
-      canvas!.dataset.dragging = ''
-      request()
-    }
-
-    function pointerMove(event: PointerEvent) {
-      if (!drag || event.pointerId !== drag.id) return
-      const dx = event.clientX - drag.x
-      const dy = event.clientY - drag.y
-      const seconds = Math.max((event.timeStamp - drag.at) / 1000, 1 / 240)
-      yaw -= dx * dragRate
-      pitch = clampPitch(pitch + dy * dragRate)
-      yawVelocity = clampSpin(-dx * dragRate / seconds)
-      pitchVelocity = clampSpin(dy * dragRate / seconds)
-      drag = { id: drag.id, x: event.clientX, y: event.clientY, at: event.timeStamp }
-      request()
-    }
-
-    function pointerEnd(event: PointerEvent) {
-      if (!drag || event.pointerId !== drag.id) return
-      if (reducedMotion.matches || event.timeStamp - drag.at > flingWindow) yawVelocity = pitchVelocity = 0
-      drag = null
-      delete canvas!.dataset.dragging
-      if (canvas!.hasPointerCapture(event.pointerId)) canvas!.releasePointerCapture(event.pointerId)
-      request()
-    }
-
-    function reset() {
-      aim(info.defaultYaw, info.defaultPitch)
+      follow()
     }
 
     function pageChange() {
       pageVisible = document.visibilityState !== 'hidden'
-      if (pageVisible) request()
-      else halt()
+      follow()
     }
 
     const visibility = new IntersectionObserver(entries => {
       inView = entries[entries.length - 1].isIntersecting
-      if (inView) request()
-      else halt()
+      follow()
     })
     visibility.observe(host)
     document.addEventListener('visibilitychange', pageChange)
-    canvas.addEventListener('pointerdown', pointerDown)
-    canvas.addEventListener('pointermove', pointerMove)
-    canvas.addEventListener('pointerup', pointerEnd)
-    canvas.addEventListener('pointercancel', pointerEnd)
-    canvas.addEventListener('dblclick', reset)
+    reducedMotion.addEventListener('change', motionChange)
+    if (finePointer) window.addEventListener('pointermove', look, { passive: true })
 
-    control.current = {
-      select(id) {
-        if (id === current) return
-        current = id
-        info = getMathSpecimenInfo(id)
-        renderer.setSpecimen(id)
-        aim(info.defaultYaw, info.defaultPitch)
-      },
-      calm(value) {
-        still = value
-        request()
-      },
-      reset,
-    }
-    // Draw the first frame now, so a calm or reduced-motion visitor sees a finished still.
+    // Draw the opening frame now: with reduced motion it stays as a finished still.
     paint()
-    request()
+    follow()
 
     return () => {
-      control.current = null
-      halt()
+      cancelAnimationFrame(frame)
+      frame = 0
       visibility.disconnect()
       document.removeEventListener('visibilitychange', pageChange)
-      canvas.removeEventListener('pointerdown', pointerDown)
-      canvas.removeEventListener('pointermove', pointerMove)
-      canvas.removeEventListener('pointerup', pointerEnd)
-      canvas.removeEventListener('pointercancel', pointerEnd)
-      canvas.removeEventListener('dblclick', reset)
+      reducedMotion.removeEventListener('change', motionChange)
+      window.removeEventListener('pointermove', look)
       renderer.dispose()
     }
-  }, [engine])
+  }, [engine, leadSpecimen])
 
-  useEffect(() => {
-    latest.current.specimen = specimen
-    control.current?.select(specimen)
-  }, [specimen])
-
-  useEffect(() => {
-    latest.current.calm = calm
-    control.current?.calm(calm)
-  }, [calm])
-
-  // Turning on reduced motion while the page is open stops the orbit as well.
-  useEffect(() => {
-    const query = window.matchMedia(reducedMotionQuery)
-    const follow = () => { if (query.matches) setCalm(true) }
-    query.addEventListener('change', follow)
-    return () => query.removeEventListener('change', follow)
-  }, [])
-
-  const info = getMathSpecimenInfo(specimen)
-  const name = copy[specimenNames[specimen]]
-  const ordinal = new Intl.NumberFormat(locale, { minimumIntegerDigits: 2 })
-  const source = 'trureturing-books/' + info.sourceBook + '/viz/' + info.sourceSlug
-
-  return <section ref={region} className={className ? 'observatory3d ' + className : 'observatory3d'}
-    data-variant={variant} data-engine={engine} aria-label={copy.observatoryLabel}>
-    <div className="observatory3d-stage">
-      <canvas key={engine} ref={canvasRef} className="observatory3d-canvas" role="img"
-        aria-label={copy.observatoryCanvas.replace('{name}', name).replace('{formula}', info.formula)} />
-      {(['top-left', 'top-right', 'bottom-left', 'bottom-right'] as const).map(corner =>
-        <span key={corner} className="observatory3d-reticle" data-corner={corner} aria-hidden="true" />)}
-      <div className="observatory3d-hud">
-        <p className="observatory3d-telemetry">
-          <span className="observatory3d-title">
-            <span className="observatory3d-formula" translate="no">{info.formula}</span>
-            <span className="observatory3d-name">{name}</span>
-          </span>
-          <span className="observatory3d-source" translate="no" title={source}>trureturing-books</span>
-        </p>
-        <div className="observatory3d-controls">
-          <span className="observatory3d-azel" aria-hidden="true">
-            AZ <b ref={azimuth}>000°</b> EL <b ref={elevation}>+00°</b>
-          </span>
-          <button type="button" className="observatory3d-motion" aria-pressed={calm} aria-label={copy.observatoryCalm}
-            onClick={() => setCalm(value => !value)}>
-            <span data-active={calm || undefined}>{copy.observatoryCalm}</span>
-            <span aria-hidden="true">/</span>
-            <span data-active={!calm || undefined}>{copy.observatoryOrbit}</span>
-          </button>
-          <button type="button" className="observatory3d-reset" aria-label={copy.observatoryReset} title={copy.observatoryReset}
-            onClick={() => control.current?.reset()}>
-            <RotateCcw size={13} aria-hidden="true" />
-          </button>
-        </div>
-      </div>
-    </div>
-    <div className="observatory3d-strip">
-      <div className="observatory3d-specimens" role="group" aria-label={copy.observatorySpecimens}>
-        {mathSpecimenIds.map((id, index) => <button key={id} type="button" aria-pressed={id === specimen} onClick={() => setSpecimen(id)}>
-          <span className="observatory3d-index" aria-hidden="true">{ordinal.format(index + 1)}</span>
-          <span>{copy[specimenNames[id]]}</span>
-        </button>)}
-      </div>
-      <p className="observatory3d-hint">{copy.observatoryHint}</p>
-    </div>
-  </section>
+  return <div ref={hostRef} className={className ? 'observatory3d ' + className : 'observatory3d'} data-engine={engine} aria-hidden="true">
+    {/* A disposed renderer releases its context, so a new engine or lead gets a fresh canvas. */}
+    <canvas key={engine + ':' + leadSpecimen} ref={canvasRef} className="observatory3d-canvas" />
+  </div>
 }

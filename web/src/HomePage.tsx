@@ -10,7 +10,7 @@ import { allProblems, catalogHref, problemHref, proofStatuses, readVerifiedExamp
 import type { CatalogOverviewState, ProblemSummary, ProofStatus } from './problems'
 import { ProblemVoteError, readHotProblems, voteForProblem } from './hotProblems'
 import type { HotProblem } from './hotProblems'
-import { HeroInscriptionPlate, InlineInscriptionBadge } from './DiscoveryInscription'
+import { InlineInscriptionBadge } from './DiscoveryInscription'
 import { AgentQuickstart } from './AgentQuickstart'
 import { MathObservatory3D } from './MathObservatory3D'
 import type { BrowserAccount } from './useBrowserAccount'
@@ -38,20 +38,6 @@ function useVerifiedExample(locale: Locale, status: Settled) {
   }, [locale, status, attempt])
   const example: Example = loaded?.locale === locale && loaded.attempt === attempt ? loaded.example : undefined
   return { example, retry: () => setAttempt(value => value + 1) }
-}
-
-// Show the most recent named inscription; fall back to the most recent receipt.
-// Wait for both results so the hero does not switch specimens after rendering one.
-function heroSpecimen(examples: Example[]): Example {
-  if (examples.includes(undefined)) return undefined
-  const inscribed = examples.filter((example): example is ProblemSummary => typeof example === 'object' && Boolean(example?.inscription))
-  const rank = (example: ProblemSummary) => [example.inscription!.author ? 1 : 0, Date.parse(example.inscription!.verifiedAt)]
-  inscribed.sort((left, right) => {
-    const [a, b] = [rank(left), rank(right)]
-    return b[0] - a[0] || b[1] - a[1]
-  })
-  if (inscribed.length) return inscribed[0]
-  return examples.includes('error') ? 'error' : null
 }
 
 function VerifiedExample({ locale, status, example, retry }: { locale: Locale; status: Settled; example: Example; retry: () => void }) {
@@ -262,6 +248,7 @@ export function HomePage({ locale, account }: { locale: Locale; account: Browser
 
   return <main className="shell home-page">
     <header className="home-hero">
+      <MathObservatory3D leadSpecimen="hopf" className="hero-backdrop-3d" />
       <div className="home-introduction">
         <p className="home-eyebrow engraved-label">{copy.eyebrow}</p>
         <h1>{copy.headline}</h1>
@@ -273,12 +260,6 @@ export function HomePage({ locale, account }: { locale: Locale; account: Browser
           <a className="secondary-button home-story" href={pageHref(locale, 'story')}>
             <ScrollText size={16} aria-hidden="true" />{copy.storyLink}
           </a>
-        </div>
-      </div>
-      <div className="home-vitrine">
-        <MathObservatory3D locale={locale} defaultSpecimen="hopf" variant="vitrine" />
-        <div className="hero-inscription">
-          <HeroInscriptionPlate locale={locale} specimen={heroSpecimen([proved.example, disproved.example])} />
         </div>
       </div>
     </header>

@@ -4,21 +4,17 @@
   padding-block: 0 40px;
 }
 
-/* Act 1 — masthead and the observatory vitrine. The spotlight, orbits and floor
-   grid behind it come from the shared hero backdrop in styles.css. */
+/* Act 1 — the masthead over the ambient orrery. The full-bleed backdrop, its
+   edge mask and the text halo are shared with the story page in styles.css.
+   A compact hero keeps the ledger and the agent quickstart near the first screen. */
 .home-hero {
-  /* Centre of the vitrine column, measured from the page centre: half the
-     1220px page minus half the .96fr column, scaled down with the viewport. */
-  --observatory-focus: calc(50% + min(334px, 25.5vw)) 40%;
-  position: relative;
-  isolation: isolate;
-  display: grid;
-  grid-template-columns: minmax(0, 1.04fr) minmax(340px, .96fr);
+  display: flex;
   align-items: center;
-  gap: clamp(24px, 4.5vw, 72px);
-  padding-block: clamp(24px, 4vw, 56px) clamp(28px, 4.5vw, 56px);
+  min-height: clamp(390px, 48vh, 500px);
+  padding-block: clamp(28px, 4vw, 56px) clamp(32px, 4.5vw, 60px);
 }
-.home-introduction { min-width: 0; container-type: inline-size; }
+/* The left column of a wide hero; the camera composes the orrery to its right. */
+.home-introduction { width: min(38rem, 54%); min-width: 0; container-type: inline-size; }
 .engraved-label { margin: 0; color: var(--text-accent); }
 .home-eyebrow { display: flex; align-items: center; gap: 10px; }
 .home-eyebrow::before { content: ''; flex: none; width: 22px; border-top: 1px solid var(--accent); }
@@ -54,43 +50,6 @@
 /* Two classes: styles.css loads after this file and would win a one-class tie. */
 .home-actions .home-story { border-color: var(--gold-border); }
 .home-actions .home-story:hover { border-color: var(--text-accent); }
-
-/* Museum vitrine: the 3D observatory chamber above, the live inscription docked
-   beneath it as the engraved pedestal, in one gold-framed chassis. */
-.home-vitrine {
-  position: relative;
-  isolation: isolate;
-  display: grid;
-  gap: 0;
-  min-width: 0;
-  border: 1px solid var(--gold-border);
-  border-radius: 6px;
-  background: var(--glass-panel);
-  box-shadow: var(--depth-shadow), 0 40px 90px -48px var(--gold-glow);
-  overflow: hidden;
-}
-/* The chamber and plate paint over an inset sheen, so draw it above them. */
-.home-vitrine::after {
-  content: '';
-  position: absolute;
-  z-index: 3;
-  inset: 0;
-  border-radius: inherit;
-  box-shadow: var(--specular-gold);
-  pointer-events: none;
-}
-.home-vitrine .inscription-plate, .home-vitrine .inscription-plate:hover {
-  border: 0;
-  border-top: 1px solid var(--gold-border);
-  border-radius: 0;
-  box-shadow: none;
-  background: linear-gradient(180deg, color-mix(in srgb, #e7c278 6%, var(--panel)), var(--panel));
-}
-/* Tighter pedestal so the chamber and the discoverer's name share the first screen. */
-.home-vitrine .plate-bar { margin: 0; padding: 8px 16px 7px; }
-.home-vitrine .plate-body { padding-top: 10px; }
-.home-vitrine .plate-nameplate { margin-block: 10px 8px; padding-block: 10px 9px; }
-.home-vitrine .plate-evidence { padding-bottom: 8px; }
 
 /* Catalog ledger: counts from the snapshot the catalog actor publishes every 10 minutes. */
 .home-ledger {
@@ -293,14 +252,6 @@
 .home-collections svg { flex: none; }
 .home-collections a:hover { color: var(--text-accent); text-decoration: underline; text-underline-offset: 3px; }
 
-@media (max-width: 960px) {
-  /* Stacked: the vitrine sits under the text, starting at the page's left edge. */
-  .home-hero {
-    --observatory-focus: calc((100% - var(--page-width)) / 2 + min(19rem, var(--page-width) / 2)) 70%;
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .home-vitrine { max-width: 38rem; }
-}
 @media (max-width: 760px) {
   .home-ledger-header { flex-direction: column; align-items: flex-start; }
   .home-ledger-body { grid-template-columns: minmax(0, 1fr); }
@@ -319,6 +270,9 @@
   .home-step + .home-step::before { inset-inline-start: 24px; top: -5px; }
 }
 @media (max-width: 640px) {
+  /* Stacked: the text spans the page and the orrery rises below the actions. */
+  .home-hero { align-items: flex-start; min-height: 0; padding-bottom: clamp(128px, 40vw, 190px); }
+  .home-introduction { width: 100%; }
   .home-ledger-time { flex-direction: column; align-items: flex-start; }
   .home-ledger-time > span + span::before { content: none; }
   .home-ledger-stats a { align-content: start; min-height: 0; padding-block: 12px 14px; }

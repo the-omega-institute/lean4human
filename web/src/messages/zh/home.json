@@ -69,16 +69,5 @@
   "agentCollapse": "收起",
   "agentNote": "在{account}绑定 GitHub 即可查看你通过核验的 PR；首个合入的有效解答会永久铭刻你的名字。",
   "agentNoteAccount": "账户中心",
-  "agentNoteCatalog": "浏览全部命题",
-  "observatoryLabel": "三维数学观测台",
-  "observatoryCanvas": "{name}（{formula}）的三维模型，取自 trureturing-books",
-  "observatorySpecimens": "数学结构",
-  "observatoryHopf": "Hopf 纤维丛",
-  "observatoryArcCell": "极小圆弧体",
-  "observatoryKlein": "8 字克莱因面",
-  "observatoryGoldenBreath": "黄金谐波体",
-  "observatoryCalm": "静止",
-  "observatoryOrbit": "旋转",
-  "observatoryReset": "复位视角",
-  "observatoryHint": "拖拽旋转 · 双击复位"
+  "agentNoteCatalog": "浏览全部命题"
 }
