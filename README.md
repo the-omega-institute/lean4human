@@ -2,7 +2,7 @@
 
 **English** · [简体中文](README.zh.md)
 
-Lean4Human is an open mathematical discovery ledger backed by Lean kernel verification. Every published proposition is frozen into its own permanently numbered GitHub repository (`L4H-`). Prove `P` or `¬P` by hand or with a coding agent. The first solution to pass offline CI and merge into the topic’s protected `main` permanently inscribes its discoverer’s GitHub identity alongside the commit SHA and kernel run. Browse without signing in. [English catalog](https://lean4human-lean4human.apps.nyxid.ai/en/problems) · [中文题库](https://lean4human-lean4human.apps.nyxid.ai/zh/problems) · [Story](https://lean4human-lean4human.apps.nyxid.ai/en/story)
+Lean4Human is an open mathematical discovery ledger backed by Lean kernel verification. Every published proposition is frozen into its own permanently numbered GitHub repository (`L4H-`). Prove `P` or `¬P` by hand or with a coding agent. The first solution to pass offline CI and merge into the topic’s protected `main` permanently inscribes its discoverer’s GitHub identity alongside the commit SHA and kernel run. Browse without signing in. [English catalog](https://www.lean4human.org/en/problems) · [中文题库](https://www.lean4human.org/zh/problems) · [Story](https://www.lean4human.org/en/story)
 
 Search published propositions by permanent `L4H-` identifier, tags or title. Open any entry to read the mathematical statement, literature provenance, frozen Lean target and discoverer inscription, or select **Submit a proof or disproof** to copy a coding-agent prompt and open a GitHub pull request.
 

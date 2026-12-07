@@ -86,7 +86,7 @@
 
 迁移前，维护者从自己的 fork 提交证明，PR 开放期间正式站已显示「已证明」。首次成功运行经管理员重放登记。同一 PR 后续提交了错误余数，CI 验证失败，原成功记录仍可查。恢复正确解答后，门户自动登记新提交 `703b4c28` 和 PR 作者 `loning`。两次成功提交各有独立凭据。旧组织规则和镜像同步已停用，历史回执沿用原运行链接。[试点 PR](https://github.com/lean4human/L4H-20261202-190604-F2F4-DetlefsFourResidueCharacterizationHasACounterexample/pull/2) · [自动登记的 CI 运行](https://github.com/lean4human/L4H-20261202-190604-F2F4-DetlefsFourResidueCharacterizationHasACounterexample/actions/runs/46966300377) · [迁移验收 #64](https://github.com/the-omega-institute/lean4human/issues/64#issuecomment-7361898511)
 
-正式站部署 `25b5040` 后，Detlefs PR #6 的解答和 Lean 辅助文件通过标准工作流。门户自动登记运行 `46991829514` 的 `proved` 回执，公开历史也保留旧记录。现行规则要求 App 状态，修改命题或工作流的 PR 被阻止合入。 [门户 PR #66](https://github.com/the-omega-institute/lean4human/pull/66) · [生产部署](https://github.com/the-omega-institute/lean4human/actions/runs/46989710025) · [证明 PR #6](https://github.com/lean4human/L4H-20261202-190604-F2F4-DetlefsFourResidueCharacterizationHasACounterexample/pull/6) · [原始运行](https://github.com/lean4human/L4H-20261202-190604-F2F4-DetlefsFourResidueCharacterizationHasACounterexample/actions/runs/46991829514/attempts/1) · [门户公开历史](https://lean4human-lean4human.apps.nyxid.ai/api/v1/problems/L4H-20261202-190604-F2F4-DetlefsFourResidueCharacterizationHasACounterexample/proofs)
+正式站部署 `25b5040` 后，Detlefs PR #6 的解答和 Lean 辅助文件通过标准工作流。门户自动登记运行 `46991829514` 的 `proved` 回执，公开历史也保留旧记录。现行规则要求 App 状态，修改命题或工作流的 PR 被阻止合入。 [门户 PR #66](https://github.com/the-omega-institute/lean4human/pull/66) · [生产部署](https://github.com/the-omega-institute/lean4human/actions/runs/46989710025) · [证明 PR #6](https://github.com/lean4human/L4H-20261202-190604-F2F4-DetlefsFourResidueCharacterizationHasACounterexample/pull/6) · [原始运行](https://github.com/lean4human/L4H-20261202-190604-F2F4-DetlefsFourResidueCharacterizationHasACounterexample/actions/runs/46991829514/attempts/1) · [门户公开历史](https://www.lean4human.org/api/v1/problems/L4H-20261202-190604-F2F4-DetlefsFourResidueCharacterizationHasACounterexample/proofs)
 
 管理员发布页的两个复制按钮已用隔离 Chrome 验收。用正式站网页和管理员 API 的只读响应回放页面，剪贴板分别得到与 GitHub 仓名逐字一致的题号和可匿名打开的 HTTPS 永久链接。[编号与链接 #48](https://github.com/the-omega-institute/lean4human/issues/48)
 
@@ -103,4 +103,4 @@
 
 各项的最新进度和原始验收证据维护在同一份[首版路线图](https://github.com/the-omega-institute/lean4human/issues/4)。
 
-默认分支 `dev` 持续部署到 NyxID 的 `lean4human/apps/lean4human`。GitHub 账户绑定使用该站的 `/api/auth/github/callback`，六个题仓的证明事件投递到该站的 `/api/github/webhook`。[生产门户](https://lean4human-lean4human.apps.nyxid.ai/zh/problems) · [生产部署记录](https://github.com/the-omega-institute/lean4human/actions/runs/47367865882/job/145283033424)
+默认分支 `dev` 持续部署到 NyxID 的 `lean4human/apps/lean4human`。GitHub 账户绑定使用该站的 `/api/auth/github/callback`，六个题仓的证明事件投递到该站的 `/api/github/webhook`。[生产门户](https://www.lean4human.org/zh/problems) · [生产部署记录](https://github.com/the-omega-institute/lean4human/actions/runs/47367865882/job/145283033424)
