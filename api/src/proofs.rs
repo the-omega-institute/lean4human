@@ -35,7 +35,7 @@ const AUTHOR_RETRY_MS: i64 = 15 * 60 * 1_000;
 const PAGE_SIZE: usize = 50;
 const PROOF_SHA_PATTERN: &str = r"^[0-9a-f]{40}([0-9a-f]{24})?\z";
 const SHA256_PATTERN: &str = r"^[0-9a-f]{64}\z";
-const GITHUB_ID_PATTERN: &str = r"^[1-9][0-9]{0,19}\z";
+pub(crate) const GITHUB_ID_PATTERN: &str = r"^[1-9][0-9]{0,19}\z";
 const WEBHOOK_UNAVAILABLE: ApiError = ApiError(
     StatusCode::SERVICE_UNAVAILABLE,
     "github_webhook_unavailable",
@@ -213,7 +213,7 @@ pub(crate) fn proof_binding(
     }
 }
 
-#[derive(Clone, Copy, Deserialize, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Deserialize, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum ProofVerdict {
     Proved,
@@ -369,7 +369,7 @@ pub(crate) fn with_proof_decision() -> Document {
             {"$eq": [{"$type": "$problemId"}, "missing"]},
             {"$eq": ["$_id", "$$decision"]}
         ]},
-        doc! {"_id":0, "verdict":1},
+        doc! {"_id": 0, "verdict": 1},
     )
 }
 
@@ -394,8 +394,8 @@ pub(crate) fn with_accepted_solution() -> Document {
                 "regex": r"^[0-9a-f]{40}\z"
             }}
         ]},
-        doc! {"_id": 0, "author": 1, "verdict": 1, "pullRequestNumber": 1, "pullRequestCreatedAt": 1, "runId": 1,
-        "runAttempt": 1, "proofSha": 1},
+        doc! {"_id": 1, "author": 1, "verdict": 1, "pullRequestNumber": 1, "pullRequestCreatedAt": 1,
+        "runId": 1, "runAttempt": 1, "runUrl": 1, "proofSha": 1, "trureturingRevision": 1},
     )
 }
 
@@ -441,7 +441,7 @@ fn registered_str<'a>(doc: &'a Document, field: &str) -> Result<&'a str> {
         .ok_or(BAD_REGISTRY)
 }
 
-fn decimal(value: &str) -> bool {
+pub(crate) fn decimal(value: &str) -> bool {
     !value.starts_with('0')
         && value.parse::<u64>().is_ok()
         && value.bytes().all(|b| b.is_ascii_digit())
@@ -1659,6 +1659,40 @@ pub(crate) struct ProofRecord {
     author_retry_at: Option<DateTime>,
 }
 
+#[derive(Deserialize)]
+pub(crate) struct AcceptedProofRow {
+    #[serde(rename = "_id")]
+    id: ObjectId,
+    #[serde(flatten)]
+    record: ProofRecord,
+}
+
+impl AcceptedProofRow {
+    pub(crate) fn into_inscription(self, repository: &url::Url) -> ProofInscription {
+        let proof = self.record.public(repository.as_str());
+        ProofInscription {
+            verdict: proof.verdict,
+            proof_sha: proof.proof_sha,
+            commit_url: proof.proof_url,
+            citation: proof.citation,
+            verified_at: verified_at(self.id),
+        }
+    }
+}
+
+fn verified_at(id: ObjectId) -> String {
+    let timestamp =
+        time::OffsetDateTime::from_unix_timestamp(id.timestamp().timestamp_millis() / 1000)
+            .expect("ObjectId's u32 timestamp fits OffsetDateTime");
+    format!(
+        "{}T{:02}:{:02}:{:02}Z",
+        timestamp.date(),
+        timestamp.hour(),
+        timestamp.minute(),
+        timestamp.second()
+    )
+}
+
 // Attribution is enriched independently of the receipt and may be absent.
 fn optional_attribution<'de, D, T>(input: D) -> std::result::Result<Option<T>, D::Error>
 where
@@ -1866,6 +1900,19 @@ pub(crate) struct PublicProof {
     pub(crate) proof_url: String,
     #[serde(flatten)]
     pub(crate) citation: ProofCitation,
+}
+
+#[derive(Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ProofInscription {
+    verdict: ProofVerdict,
+    proof_sha: String,
+    commit_url: String,
+    #[serde(flatten)]
+    citation: ProofCitation,
+    /// UTC verification time from the accepted proof receipt's ObjectId.
+    #[schema(format = DateTime)]
+    verified_at: String,
 }
 
 #[derive(Serialize, utoipa::ToSchema)]

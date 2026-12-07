@@ -8,6 +8,20 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::{oneshot, watch, Notify};
 use tower::ServiceExt;
 
+#[test]
+fn verified_at_formats_object_id_seconds_in_utc() {
+    for (prefix, expected) in [
+        ("00000000", "1970-01-01T00:00:00Z"),
+        ("38bc5d7f", "2000-02-29T23:59:59Z"),
+        ("65dfc900", "2024-02-29T00:00:00Z"),
+        ("6b169660", "2026-12-07T11:20:00Z"),
+        ("ffffffff", "2106-02-07T06:28:15Z"),
+    ] {
+        let id = ObjectId::parse_str(format!("{prefix}1234567890abcdef")).unwrap();
+        assert_eq!(verified_at(id), expected);
+    }
+}
+
 const KEY: &str = "test-webhook-key";
 const REPOSITORY_KEY: &str = "test-repository-webhook-key";
 const REPOSITORY: &str = "9007199254740995";
@@ -889,6 +903,7 @@ async fn canonical_history_deduplicates_verified_runs_for_the_pinned_target() {
     assert_eq!(history["proofs"][0]["trureturingRevision"], PROOF);
     let (_, detail) = read(&reopened, &format!("/api/v1/problems/{CANONICAL_ID}")).await;
     assert_eq!(detail["disproofs"][0]["trureturingRevision"], PROOF);
+    assert!(detail.get("inscription").is_none());
     assert_eq!(history["proofs"][0]["author"]["githubId"], AUTHOR);
 
     let (_, page) = read(&reopened, &format!("{path}?after={PROOF}")).await;

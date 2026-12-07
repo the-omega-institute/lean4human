@@ -1,10 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { formatEventTime, languageLocation, isPortalPath, pageHref, portalPages, resolveRoute } from './locale.ts'
-import { addTagFilter, allProblems, browseProblems, removeTagFilter, selectedTag, catalogCollections, catalogHref, contributionEvidence, contributionHeading, contributionHref, contributionPrompt, maxTagKeyBytes, problemFormula, problemHref, problemRoute, readProblem, readTags, tagName, tagOptions, validLiterature } from './problems.ts'
+import { addTagFilter, allProblems, browseProblems, removeTagFilter, selectedTag, catalogCollections, catalogHref, contributionEvidence, contributionHeading, contributionHref, contributionPrompt, inscriptionDate, maxTagKeyBytes, problemFormula, problemHref, problemRoute, readProblem, readTags, shortSha, tagName, tagOptions, validInscription, validLiterature } from './problems.ts'
 import enProblems from './messages/en/problems.json' with { type: 'json' }
 import zhProblems from './messages/zh/problems.json' with { type: 'json' }
-import type { ProblemDetail } from './problems.ts'
+import type { ProblemDetail, ProofInscription } from './problems.ts'
 
 test('record times identify the same instant in each locale and omit missing or unzoned dates', () => {
   const instant = '2026-12-07T03:04:00Z'
@@ -41,6 +41,15 @@ test('shareable page links use the explicit language and survive switching back 
   }
   assert.equal(pageHref('zh', 'account'), '/zh/account')
   for (const path of ['/api/auth/nyxid/login', '/assets/index.js', '/en/other']) assert.equal(isPortalPath(path), false)
+})
+
+test('direct story links resolve and switch between English and Chinese', () => {
+  for (const [locale, other] of [['en', 'zh'], ['zh', 'en']]) {
+    const url = new URL(`/${locale}/story`, 'https://app.test')
+    assert.equal(isPortalPath(url.pathname), true)
+    assert.deepEqual(resolveRoute(url, other), { locale, page: 'story', suffix: '/story' })
+    assert.equal(languageLocation(url, other), `/${other}/story`)
+  }
 })
 
 test('published bookmarks and a legacy OAuth return resolve to the canonical path', () => {
@@ -324,6 +333,44 @@ test('catalog shortcuts use known published categories and retain both question 
   ])
 })
 
+const proofSha = '0123456789abcdef0123456789abcdef01234567'
+const inscription: ProofInscription = {
+  verdict: 'proved', proofSha, commitUrl: `${problem.repository.url}/commit/${proofSha}`,
+  runId: '123', runAttempt: 2, runUrl: `${problem.repository.url}/actions/runs/123/attempts/2`,
+  pullRequestNumber: '7', pullRequestUrl: `${problem.repository.url}/pull/7`,
+  author: { githubId: '42', login: 'ada' }, verifiedAt: '2026-12-07T00:15:30Z',
+}
+
+test('inscriptions may be absent and both verified verdicts may have a named or unknown author', () => {
+  for (const status of ['unproved', 'proved', 'disproved'] as const) {
+    assert.equal(validInscription(undefined, status), true, status)
+  }
+  for (const verdict of ['proved', 'disproved'] as const) {
+    for (const author of [inscription.author, null]) {
+      assert.equal(validInscription({ ...inscription, verdict, author }, verdict), true)
+    }
+  }
+})
+
+test('inscriptions reject an unsettled or mismatched status and malformed receipt fields', () => {
+  assert.equal(validInscription(inscription, 'unproved'), false)
+  assert.equal(validInscription(inscription, 'disproved'), false)
+  for (const [label, fields] of Object.entries({
+    'bad SHA': { proofSha: '0123456789ab' },
+    'invalid verification date': { verifiedAt: 'yesterday' },
+    'empty GitHub login': { author: { githubId: '42', login: '' } },
+    'fractional run attempt': { runAttempt: 1.5 },
+  })) {
+    assert.equal(validInscription({ ...inscription, ...fields }, 'proved'), false, label)
+  }
+})
+
+test('inscription metadata uses the UTC calendar day and the first 12 SHA characters', () => {
+  assert.equal(inscriptionDate(inscription), '2026-12-07')
+  assert.equal(inscriptionDate({ verifiedAt: '2026-12-06T19:15:30-05:00' }), '2026-12-07')
+  assert.equal(shortSha(proofSha), '0123456789ab')
+})
+
 test('catalog list and detail accept the initial status and both terminal outcomes', async () => {
   const signal = new AbortController().signal
   for (const status of ['unproved', 'proved', 'disproved'] as const) {
@@ -334,6 +381,21 @@ test('catalog list and detail accept the initial status and both terminal outcom
     assert.deepEqual(await browseProblems('en', filters, signal, async () => Response.json(page)), page)
     assert.deepEqual(await readProblem('en', detail.problemId, signal, undefined, async () => Response.json(detail)), detail)
   }
+})
+
+test('catalog list and detail preserve valid inscriptions and reject malformed ones', async () => {
+  const signal = new AbortController().signal
+  const summary = { problemId: problem.problemId, title: problem.title, tags: problem.tags, status: 'proved' }
+  const detail = { ...problem, ...summary, inscription }
+  const page = { problems: [{ ...summary, inscription }], nextBefore: null, previousAfter: null }
+  const browse = (payload: unknown) => browseProblems('en', allProblems, signal, async () => Response.json(payload))
+  const read = (payload: unknown) => readProblem('en', problem.problemId, signal, undefined, async () => Response.json(payload))
+  assert.deepEqual(await browse(page), page)
+  assert.deepEqual(await read(detail), detail)
+
+  const malformed = { ...inscription, proofSha: 'invalid' }
+  await assert.rejects(browse({ ...page, problems: [...page.problems, { ...summary, inscription: malformed }] }), /Invalid proof inscription/)
+  await assert.rejects(read({ ...detail, inscription: malformed }), /Invalid proof inscription/)
 })
 
 test('catalog list and detail reject unsupported verdicts before rendering', async () => {

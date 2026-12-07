@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
-import { ArrowUpRight, LibraryBig } from 'lucide-react'
+import { ArrowUpRight } from 'lucide-react'
 import '@fontsource-variable/mona-sans/wght.css'
 import '@fontsource-variable/geist/wght.css'
 import '@fontsource-variable/inter/wght.css'
@@ -10,6 +10,8 @@ import { ProblemsPage } from './ProblemsPage'
 import { catalogHref, problemRoute } from './problems'
 import { LeaderboardPage } from './LeaderboardPage'
 import { HomePage } from './HomePage'
+import { StoryPage } from './StoryPage'
+import { BrandMark } from './BrandMark'
 import { LanguageSwitcher } from './LanguageSwitcher'
 import { AccountMenu } from './AccountMenu'
 import { Account } from './AccountPage'
@@ -45,6 +47,7 @@ function Application() {
   const [base, setBase] = useState<AppConfig | null>(null)
   const t = messages(locale, 'shell')
   const title = page === 'admin' ? messages(locale, 'permissions').title
+    : page === 'story' ? messages(locale, 'story').title
     : page === 'permission-guide' ? messages(locale, 'permissionGuide').title
     : page === 'account' ? messages(locale, 'account').title : t[page]
   const [accountMenuOpen, setAccountMenuOpen] = useState(false)
@@ -91,6 +94,8 @@ function Application() {
       document.getElementById(page + '-heading')?.focus({ preventScroll: true })
     } else if (previousDestination.current !== destination && (page === 'admin' || page === 'permission-guide')) {
       document.getElementById(page === 'admin' ? 'permissions-heading' : 'permission-guide')?.focus({ preventScroll: true })
+    } else if (previousDestination.current !== destination && page === 'story' && !location.hash) {
+      document.getElementById('story-heading')?.focus({ preventScroll: true })
     }
     previousDestination.current = destination
   }, [page, destination, anchorHeading, atService, showService, locale])
@@ -150,10 +155,10 @@ function Application() {
   }}>
     <header className="topbar portal-header"><div className="topbar-inner">
       <a className="portal-brand" href={pageHref(locale, 'home')} aria-label={t.brand}>
-        <span className="brand-mark"><LibraryBig size={19} strokeWidth={2} aria-hidden="true" /></span>Lean4Human
+        <BrandMark />Lean4Human
       </a>
       <nav className="main-nav" aria-label={t.nav}>
-        {portalPages.filter(id => id === 'home' || id === 'problems' || id === 'leaderboard').map(id =>
+        {portalPages.filter(id => id === 'home' || id === 'problems' || id === 'leaderboard' || id === 'story').map(id =>
           <a key={id} aria-current={page === id ? 'page' : undefined} href={pageHref(locale, id)}>{t[id]}</a>)}
       </nav>
       <div className="portal-tools">
@@ -165,11 +170,21 @@ function Application() {
     {page === 'home' ? <HomePage locale={locale} account={account} />
       : page === 'problems' ? <ProblemsPage account={account} locale={locale} url={new URL(location.href)} />
       : page === 'leaderboard' ? <LeaderboardPage locale={locale} />
+      : page === 'story' ? <StoryPage locale={locale} />
       : page === 'permission-guide' ? <PermissionGuide locale={locale} />
       : page === 'admin' ? <PermissionsPage locale={locale} account={account} />
       : <Account config={base} locale={locale} account={account}
           serviceChat={serviceChat} changeChat={() => setServiceChatOwner(serviceChat ? null : subject)} />}
-    <footer className="footer"><span>Lean4Human</span><a href={import.meta.env.VITE_SOURCE_URL} target="_blank" rel="noreferrer">GitHub <ArrowUpRight size={12} /></a></footer>
+    <footer className="footer">
+      <p className="footer-brand">
+        <BrandMark size={20} className="footer-mark" /><span>Lean4Human</span><small>{t.tagline}</small>
+      </p>
+      <nav className="footer-links" aria-label={t.footerNav}>
+        <a href={pageHref(locale, 'story')}>{t.story}</a>
+        <a href={pageHref(locale, 'problems')}>{t.problems}</a>
+        <a href={import.meta.env.VITE_SOURCE_URL} target="_blank" rel="noreferrer">GitHub <ArrowUpRight size={12} aria-hidden="true" /></a>
+      </nav>
+    </footer>
     {portal && (account.session || account.error) && <Assistant portal={portal}
       key={JSON.stringify([subject, serviceChat])} subject={subject} service={serviceChat ? base?.agentService : undefined} />}
   </div>

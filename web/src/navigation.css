@@ -2,7 +2,7 @@
 .topbar-inner, .shell, .footer { width: var(--page-width); margin-inline: auto; }
 .topbar-inner { display: flex; flex-wrap: wrap; align-items: center; gap: 0 clamp(16px, 3vw, 40px); min-height: 52px; }
 .portal-brand { display: inline-flex; align-items: center; gap: 7px; color: var(--fg); font-weight: 700; font-size: 1.1875rem; line-height: 1; letter-spacing: -.05em; white-space: nowrap; }
-.brand-mark { display: grid; place-items: center; width: 27px; height: 27px; border-radius: 6px; background: var(--accent); color: var(--on-accent); }
+.portal-brand .brand-mark { flex: none; width: 28px; height: 28px; }
 .main-nav, .portal-tools { display: flex; align-items: center; }
 .main-nav { align-self: stretch; align-items: stretch; gap: clamp(12px, 1.6vw, 24px); }
 .main-nav a { position: relative; display: inline-flex; align-items: center; font-size: .875rem; font-weight: 500; color: var(--muted); }
@@ -76,12 +76,12 @@
   .topbar-inner { justify-content: space-between; column-gap: 4px; }
   .portal-tools { margin-inline-start: 0; }
   .portal-brand { font-size: 1rem; gap: 5px; }
-  .brand-mark { width: 24px; height: 24px; }
+  .portal-brand .brand-mark { width: 24px; height: 24px; }
   .brand-mark svg { width: 17px; height: 17px; }
-  .main-nav { order: 1; width: 100%; min-height: 36px; gap: 18px; }
-  .portal-brand, .portal-tools { min-height: 44px; }
+  .main-nav { order: 1; width: 100%; min-height: 36px; gap: 18px; border-top: 1px solid var(--line); }
   .language-name, .menu-chevron { display: none; }
   .language-selector summary { min-width: 44px; gap: 3px; padding-inline: 4px; }
+  .portal-brand, .portal-tools { min-height: 44px; }
 }
 @media (pointer: coarse) {
   .portal-brand, .main-nav a, .header-menu summary, .header-menu-panel :is(a, button) { min-height: 44px; }

@@ -1,0 +1,228 @@
+/* Discovery inscriptions: engraved brass on obsidian. One hairline gold frame,
+   an inner engraved rule, monospace evidence and no decoration beyond that. */
+:root {
+  --octagon: polygon(29% 0, 71% 0, 100% 29%, 100% 71%, 71% 100%, 29% 100%, 0 71%, 0 29%);
+  --plate-frame: inset 0 0 0 4px var(--panel), inset 0 0 0 5px color-mix(in srgb, #e7c278 16%, transparent);
+}
+
+.plate-eyebrow, .plate-role, .plaque-role, .vein-banner h2 {
+  font: 650 .6875rem/1.3 var(--font);
+  letter-spacing: var(--label-tracking);
+  text-transform: uppercase;
+}
+
+/* Compact badge for catalog rows and home cards. */
+.inscription-badge {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 7px;
+  width: fit-content;
+  max-width: 100%;
+  padding: 2px 8px 2px 6px;
+  border: 1px solid var(--gold-border);
+  border-radius: 3px;
+  background: var(--gold-soft);
+  color: var(--text-accent);
+  font-size: .75rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.inscription-badge svg { flex: none; }
+.inscription-badge-name { font-weight: 650; }
+.inscription-badge code, .inscription-plate code, .inscription-plaque code { font: .94em/1.4 var(--mono); }
+.inscription-badge-date {
+  padding-inline-start: 7px;
+  border-inline-start: 1px solid var(--gold-border);
+  color: var(--muted);
+  font: .6875rem/1.4 var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+.inscription-badge[data-display='commit'] { border-color: var(--line); background: var(--panel-raised); color: var(--muted); }
+.inscription-badge[data-display='commit'] svg { color: var(--positive); }
+
+/* Hero specimen and its blueprint fallback. */
+.inscription-plate {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  margin: 0;
+  border: 1px solid var(--gold-border);
+  border-radius: 4px;
+  background: linear-gradient(180deg, color-mix(in srgb, #e7c278 5%, var(--panel-raised)), var(--panel) 58%);
+  box-shadow: var(--plate-frame), 0 28px 64px -36px var(--gold-glow);
+}
+.plate-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 10px;
+  margin: 5px 5px 0;
+  padding: 10px 13px 9px;
+  border-bottom: 1px solid var(--gold-border);
+}
+.plate-eyebrow { display: inline-flex; align-items: center; gap: 7px; color: var(--text-accent); }
+.plate-eyebrow svg { flex: none; fill: currentColor; }
+.plate-verdict { display: inline-flex; align-items: center; gap: 5px; color: var(--fg); font-size: .75rem; font-weight: 600; }
+.plate-body { display: grid; justify-items: start; gap: 4px; padding: 14px 18px 2px; min-width: 0; }
+.plate-id { color: var(--subtle); font: .6875rem/1.4 var(--mono); letter-spacing: .02em; }
+.plate-title {
+  font: 620 1.0625rem/1.35 var(--heading-font);
+  letter-spacing: -.01em;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+}
+.plate-title:hover { color: var(--text-accent); text-decoration: underline; text-underline-offset: 3px; }
+.plate-body .problem-context { margin: 2px 0 0; font-size: .8125rem; }
+.plate-nameplate {
+  display: grid;
+  justify-items: center;
+  gap: 4px;
+  margin: 14px 18px 12px;
+  padding: 16px 12px 14px;
+  border-block: 1px solid var(--gold-border);
+  background: radial-gradient(ellipse at 50% 0%, var(--gold-glow), transparent 72%);
+  text-align: center;
+}
+.plate-role, .plaque-role { color: var(--muted); }
+.plate-name {
+  max-width: 100%;
+  color: var(--text-accent);
+  font: 650 clamp(1.375rem, 1.1rem + 1vw, 1.875rem)/1.15 var(--heading-font);
+  letter-spacing: var(--heading-tracking);
+  overflow-wrap: anywhere;
+}
+.plate-name-pending, .plaque-name-pending { color: var(--fg); font-size: 1.125rem; }
+.plate-note { color: var(--muted); font-size: .75rem; }
+.inscription-date { color: var(--muted); font-size: .75rem; }
+.inscription-date time { color: var(--fg); font-family: var(--mono); font-variant-numeric: tabular-nums; }
+.plate-evidence {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 2px 18px;
+  margin-top: auto;
+  padding: 0 16px 12px;
+  font-size: .75rem;
+}
+.plate-evidence a, .plaque-links a { transition: color 120ms ease, border-color 120ms ease; }
+.plate-evidence a { display: inline-flex; align-items: center; gap: 5px; min-height: 28px; color: var(--muted); }
+.plate-evidence a:hover { color: var(--text-accent); text-decoration: underline; text-underline-offset: 3px; }
+
+.blueprint-flow { display: grid; gap: 16px; margin: 0; padding: 16px 18px 14px; list-style: none; }
+.blueprint-flow li { position: relative; display: grid; grid-template-columns: 34px minmax(0, 1fr); align-items: start; gap: 12px; }
+.blueprint-flow li + li::before {
+  content: '';
+  position: absolute;
+  inset-inline-start: 16.5px;
+  top: -16px;
+  height: 16px;
+  border-inline-start: 1px dashed var(--gold-border);
+}
+.blueprint-node {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  background: var(--gold-border);
+  color: var(--text-accent);
+  clip-path: var(--octagon);
+}
+.blueprint-node::before { content: ''; position: absolute; inset: 1px; background: var(--bg); clip-path: var(--octagon); }
+.blueprint-node svg { position: relative; }
+.blueprint-text { display: grid; gap: 1px; min-width: 0; padding-top: 1px; }
+.blueprint-text strong { font: 620 .9375rem/1.35 var(--heading-font); }
+.blueprint-text strong[translate='no'] { font-family: var(--mono); font-size: .875rem; color: var(--text-accent); }
+.blueprint-text span { color: var(--muted); font-size: .8125rem; line-height: 1.45; }
+.inscription-blueprint figcaption {
+  margin: auto 5px 5px;
+  padding: 10px 13px;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: .75rem;
+}
+
+/* Detail page: first verified solution. */
+.inscription-plaque {
+  display: grid;
+  align-content: start;
+  gap: 6px;
+  min-width: 0;
+  padding: 18px 20px 16px;
+  border: 1px solid var(--gold-border);
+  border-radius: 4px;
+  background: linear-gradient(180deg, color-mix(in srgb, #e7c278 5%, var(--panel-raised)), var(--panel) 70%);
+  box-shadow: var(--plate-frame);
+}
+.plaque-role { display: flex; align-items: center; gap: 7px; margin: 0; }
+.plaque-role svg { flex: none; color: var(--text-accent); }
+.plaque-name {
+  color: var(--text-accent);
+  font: 650 clamp(1.5rem, 1.2rem + 1.1vw, 2rem)/1.12 var(--heading-font);
+  letter-spacing: var(--heading-tracking);
+  overflow-wrap: anywhere;
+}
+.plaque-meta { display: flex; flex-wrap: wrap; gap: 2px 14px; color: var(--muted); font-size: .8125rem; }
+.plaque-meta .inscription-date { font-size: inherit; }
+.plaque-meta [translate='no'] { font-family: var(--mono); font-size: .75rem; }
+.plaque-links { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 0; padding: 0; list-style: none; }
+.plaque-links a {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 4px 10px;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  background: var(--bg);
+  color: var(--fg);
+  font-size: .8125rem;
+  font-weight: 550;
+  overflow-wrap: anywhere;
+}
+.plaque-links a:hover { border-color: var(--text-accent); color: var(--text-accent); }
+.plaque-links svg { flex: none; }
+.plaque-links code { white-space: nowrap; }
+.plaque-links svg:first-child { color: var(--text-accent); }
+.plaque-note {
+  margin-top: 6px;
+  padding-top: 9px;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: .75rem;
+  line-height: 1.55;
+}
+.plaque-note a, .vein-banner a { color: var(--text-accent); text-decoration: underline; text-underline-offset: 3px; }
+
+/* Unproved detail page: an empty plaque waiting for a name. */
+.vein-banner {
+  display: grid;
+  align-content: start;
+  gap: 8px;
+  min-width: 0;
+  padding: 16px 18px;
+  border: 1px dashed var(--gold-border);
+  border-radius: 4px;
+  background: var(--panel);
+}
+.vein-banner h2 { display: flex; align-items: center; gap: 7px; margin: 0; color: var(--text-accent); }
+.vein-banner h2 svg { flex: none; }
+.vein-banner p { max-width: 56ch; color: var(--muted); font-size: .875rem; line-height: 1.55; }
+.vein-slot {
+  display: block;
+  width: min(100%, 14rem);
+  margin-top: 4px;
+  padding-bottom: 2px;
+  border-bottom: 1px dashed var(--gold-border);
+  color: var(--subtle);
+  font: 600 1.25rem/1.2 var(--heading-font);
+}
+
+@media (pointer: coarse) {
+  .plate-evidence a, .plaque-links a { min-height: 44px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .plate-evidence a, .plaque-links a { transition: none; }
+}

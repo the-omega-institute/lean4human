@@ -1,0 +1,97 @@
+# Lean4Human Brand Audit, Strategy & Narrative Blueprint
+
+**English** · [简体中文](brand-audit-and-strategy.zh.md)
+
+This report applies the open-source [Brand-building-skills](https://github.com/arnabbagxd/Brand-building-skills) methodology (`brand-audit`, `brand-strategy`, `brand-story`, `brand-positioning`, `brand-messaging`, `brand-manifesto`, `brand-identity`) together with the three-question copywriting gate (picturable, falsifiable, competitor swap test) from [copywriting](https://github.com/coreyhaines31/marketingskills/blob/main/skills/copywriting/SKILL.md). Every finding is grounded in the current `the-omega-institute/lean4human` trunk (`9f4d51d`), live production catalog data (`lean4human-lean4human.apps.nyxid.ai`), and the upstream topic template (`the-omega-institute/lean4human-prover-template`).
+
+---
+
+## 01 — Brand Health Scorecard
+
+| Dimension | Score | Status | Core Diagnosis |
+| --- | :---: | :---: | --- |
+| Positioning Clarity | **2.0 / 5** | 🔴 Needs work | The homepage headline ("Problem atlas") and intro ("Find a Lean statement to prove or disprove.") read like a generic exercise index; within five seconds a visitor cannot tell that Lean4Human is an open discovery frontier with permanent discoverer inscription. |
+| Visual Identity Consistency | **2.0 / 5** | 🔴 Needs work | Uses the default `nyx` purple template preset (`#5a2af1`) with no downstream brand layer in `web/src/theme.css`; `web/index.html` retains a stale light `theme-color: #f7f6f1` on a dark site and lacks a favicon and meta/OG descriptions; the trefoil illustration is decorative and disconnected from mathematical discovery or inscription. |
+| Messaging Consistency | **2.0 / 5** | 🔴 Needs work | The platform's defining promise—that the first verified proof or disproof merged to `main` permanently inscribes its discoverer's GitHub identity and grants topic maintainership—is buried inside step 3 of `/contribute` and deep spec prose, absent from the homepage, catalog rows, account center, and upstream topic repository READMEs. |
+| Voice & Tone | **2.5 / 5** | 🟡 Developing | Scientifically honest and precise (a genuine asset worth keeping), but bureaucratic and flat, lacking narrative stakes or recognition of the people who settle propositions. |
+| Audience Alignment | **2.5 / 5** | 🟡 Developing | Written from an internal maintainer's lens ("Awaiting Lean verification", muted gray `PR submitted by @loning` buried in the sidebar) rather than speaking to mathematicians, formalizers, AI-prover engineers, and readers seeking verifiable discovery provenance. |
+| Competitive Differentiation | **2.0 / 5** | 🔴 Needs work | Lean4Human's real moat—one permanently numbered repository per frozen Lean target, offline kernel verification, permanent first-verifier inscription with topic maintainership, and strict separation of literature history from Lean results—remains largely invisible to first-time visitors. |
+
+**Overall Score: 13.0 / 30 (2.17 / 5)** — Trust-grade engineering is already live, while brand narrative, visual identity, and discoverer prominence lag far behind the actual product.
+
+---
+
+## 02 — Brand Strategy & Metaphor Boundary
+
+### Brand Truth
+
+> **Mathematical discovery is prospecting for gold. Every open proposition is an exposed vein; the Lean kernel is an incorruptible assay; and the first person to land a verified proof or disproof has their name permanently inscribed on the proposition's ledger and repository.**
+
+### Where the Metaphor Holds — and Where It Stops
+
+Following `communication.plain-language` and [PRD-problem-context.zh.md](PRD-problem-context.zh.md):
+
+- **Where the metaphor matches (verifiable mechanics):**
+  1. **Open veins:** Every published proposition carries a permanent `L4H-` identifier, mathematical source, and dedicated GitHub repository whose `Target.lean` bytes are frozen and publicly readable.
+  2. **Incorruptible assay:** Anyone—working solo or with a coding agent—can submit a PR proving `P` or `¬P`. Offline trusted CI checks the exact proposition through Lean's kernel and NanoDa, rejecting `sorry`, new axioms, and target modifications.
+  3. **Permanent inscription:** The first verified proof or disproof to settle the proposition binds the discoverer's immutable numeric GitHub ID, commit SHA, PR number, and CI run attempt onto the public ledger and grants topic maintainership on protected `main`.
+- **Where the metaphor stops (mathematical honesty boundary):**
+  1. **Never conflate "first verified on Lean4Human" with "first proof in history":** When a paper or classic book already holds a written proof, cards and plaques always show literature provenance alongside the Lean4Human first-verifier inscription. Both original authors and formalizers receive honest credit.
+  2. **No hype or speculative aesthetics:** No crypto-style gloss or exaggerated claims. The visual and verbal register is archival, monumental, and scholarly—like an engraved bronze plaque in an observatory or mathematical press.
+
+### Core Values
+
+1. **Kernel-Verified Truth:** Neither authority nor popularity settles a claim. Only a verified Lean kernel receipt against frozen bytes moves a proposition from open to proved or disproved.
+2. **Permanent Attribution:** Discovery deserves a lasting record. Discoverers are bound by numeric GitHub ID, commit hash, and original CI run so attribution survives renames, reruns, and subsequent PRs.
+3. **Honest Provenance:** Literature history and formal verification remain distinct, auditable chains. Copy never outruns evidence.
+4. **Open to Humans and Agents:** Solo mathematicians and coding-agent builders compete on the same frozen target, same pull-request workflow, and same offline kernel standard.
+
+### Target Personas
+
+1. **Research Mathematicians & Formalizers** — Want crisp, high-value open questions and unformalized conjectures where a verified proof or counterexample yields permanent, citable credit.
+2. **AI-Proving & Coding-Agent Builders** — Need uncontaminated, real-world mathematical targets with copyable agent prompts and independent offline kernel receipts.
+3. **Mathematical Readers & Reviewers** — Want to tell in five seconds whether a result resolved an open problem or formalized an existing paper proof, and whose name is inscribed on the verified solution.
+
+---
+
+## 03 — Competitive Positioning
+
+- **vs. Mathlib:** Mathlib builds general reusable foundations; Lean4Human stakes individual frontier propositions in dedicated repositories with permanent first-discoverer inscription.
+- **vs. Erdős Problems / paper lists:** Natural-language catalogs lack a machine-checked verdict engine; Lean4Human pairs literature citations with frozen `Target.lean` targets and offline kernel receipts.
+- **vs. arXiv / journals:** Peer review takes months and cannot rule out subtle gaps; Lean4Human provides deterministic kernel verification with auditable artifacts.
+- **vs. Leaderboard-only competitions:** Points fade; Lean4Human turns every settled proposition into an enduring, shareable monument inscribed with its discoverer's name.
+
+**Positioning Statement:** For mathematicians, formalizers, and AI-assisted provers, **Lean4Human** is the open mathematical discovery ledger where every frozen Lean proposition is an open vein, the Lean kernel assays every claim without bias, and the first verified proof or disproof permanently inscribes its discoverer’s name alongside immutable cryptographic and CI evidence.
+
+---
+
+## 04 — Brand Story, Manifesto & Messaging Architecture
+
+### Messaging Hierarchy
+
+- **Headline (Hero):** `Every open proposition is a vein waiting for a name` (Eyebrow: `LEAN4HUMAN · MATHEMATICAL DISCOVERY LEDGER`)
+- **Supporting Statement:** `Mathematical discovery is prospecting for gold. Each proposition is frozen in its own Lean repository; prove P or ¬P under offline kernel verification, and the first accepted solution permanently inscribes your name on the ledger.`
+- **Three-Stage Journey:**
+  1. **01 · Stake an open vein** — Permanent `L4H-` ID, mathematical provenance, and frozen `Target.lean` repository.
+  2. **02 · Pass the Lean assay** — Prove `P` or `¬P` by hand or with a coding agent; offline CI rejects `sorry`, extra axioms, and target edits.
+  3. **03 · Inscribe your name** — The first verified solution settles the claim, inscribes your GitHub identity on the ledger, and grants topic maintainership.
+- **Live Proof Points (zero fabricated numbers):** Real-time telemetry from `GET /api/v1/problems/overview` (total published propositions, open veins, proved, disproved, inscribed discoverers) plus live discoverer inscriptions (`@login`, verified date, short SHA, PR, run) across Homepage, Catalog, and Problem Detail.
+
+### Things Not To Say
+
+- Zero AI clichés ("It's not X, it's Y", "world-class", "revolutionary", "seamless").
+- Never inflate a formalized prior proof into an original mathematical resolution; keep `PRD-problem-context.zh.md` evidence tags front and center.
+- Never fabricate statistics or placeholder author handles when attribution is absent.
+
+---
+
+## 05 — Visual Identity System (Archival Obsidian & Engraved Gold)
+
+Lean4Human adds a downstream brand layer in `web/src/theme.css` (after `@layer presets`, preserving `app.config.json` preset support):
+
+- **Ground & Surfaces:** Deep archival obsidian `--bg: #0b0c0f` (synced to `web/index.html` `theme-color`), warm stone `--panel: #13151a`, elevated plaque surface `--panel-raised: #1b1e25`, crisp `--line: #292d38`.
+- **Ink:** Warm ivory `--fg: #f5f2eb`, muted stone `--muted: #aca89e`, subtle metadata `--subtle: #87837a`.
+- **Engraved Gold Accent:** `--accent: #d4a24c` with dark obsidian `--on-accent: #0b0c0f` (>8.5:1 contrast), bright inscription gold `--text-accent: #e7c278` (>10.5:1 on obsidian), subtle gold plaque tint `--gold-soft`.
+- **Semantic Status Harmony (aligned with PR #251):** `--positive: #6cd4a0` (proved), `--danger: #f59384` (disproved), warm gold for open veins and inscribed discoverer badges.
+- **Custom BrandMark & Favicon:** Geometric octagonal assay seal containing a stylized turnstile/prism mark (`BrandMark.tsx` & `web/public/favicon.svg`), replacing the generic bookshelf icon.
+- **Hero Discovery Inscription Plate:** Replaces the unrelated trefoil illustration with a live-data-backed Discovery Inscription Specimen card displaying the latest verified proposition's `L4H-` ID, verdict, inscribed discoverer `@login`, verified date, and short commit SHA (gracefully falling back to the 3-step Assay Blueprint when no verified discovery is loaded yet).

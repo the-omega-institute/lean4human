@@ -48,7 +48,7 @@ export function LeaderboardPage({ locale }: { locale: Locale }) {
         </tr></thead>
         <tbody>{snapshot.entries.map((entry, index) => <tr key={entry.githubId}>
           <td>{number.format(index + 1)}</td>
-          <th scope="row">{entry.login}</th>
+          <th scope="row">@{entry.login}</th>
           <td className="leaderboard-total">{number.format(entry.acceptedSolutions)}</td>
           {'formalizations' in entry ? <>
             <td>{number.format(entry.formalizations)}</td>

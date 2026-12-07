@@ -53,3 +53,39 @@
     --danger: #ffb8ad;
   }
 }
+
+/* Lean4Human brand layer — Archival Obsidian & Engraved Gold.
+   Unlayered, so it takes precedence over every preset above while the
+   presets stay available to other downstream apps. Keep --bg in sync with
+   the theme-color in web/index.html and the seal in web/public/favicon.svg. */
+:root {
+  color-scheme: dark;
+  --bg: #0b0c0f;
+  --panel: #13151a;
+  --panel-raised: #1b1e25;
+  --line: #292d38;
+  --fg: #f5f2eb;
+  --muted: #aca89e;
+  --subtle: #87837a;
+  --accent: #d4a24c;
+  --on-accent: #0b0c0f;
+  --text-accent: #e7c278;
+  --gold-border: color-mix(in srgb, #e7c278 34%, var(--line));
+  --gold-soft: color-mix(in srgb, #e7c278 10%, var(--panel));
+  --gold-glow: color-mix(in srgb, #d4a24c 18%, transparent);
+  --positive: #6cd4a0;
+  --danger: #f59384;
+  --art: 40;
+  --font: 'Inter Variable', 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans SC', 'Microsoft YaHei', system-ui, sans-serif;
+  --heading-font: 'Inter Tight Variable', var(--font);
+  --mono: ui-monospace, 'SF Mono', 'Cascadia Mono', 'JetBrains Mono', Menlo, Consolas, monospace;
+  /* Engraved labels: small caps feel in Latin scripts, plain spacing in Chinese. */
+  --label-tracking: .14em;
+  --heading-tracking: -.015em;
+  --display-tracking: -.025em;
+}
+:root:lang(zh) {
+  --label-tracking: .06em;
+  --heading-tracking: 0;
+  --display-tracking: 0;
+}

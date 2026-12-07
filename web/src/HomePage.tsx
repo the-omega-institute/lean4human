@@ -1,71 +1,167 @@
 import { useEffect, useRef, useState } from 'react'
-import { ArrowRight, BookOpen, TrendingUp } from 'lucide-react'
+import { ArrowRight, Award, BookOpen, Pickaxe, ScanLine, ScrollText, TrendingUp } from 'lucide-react'
 import { pageHref } from './locale'
 import type { Locale } from './locale'
 import { ProblemContext, ProblemTags, TagIcon } from './ProblemContext'
 import { messages } from './messages'
 import { VoteButton, VoteCount } from './ProblemVote'
-import { allProblems, catalogHref, problemHref, proofStatuses, readVerifiedExample } from './problems'
+import { allProblems, catalogHref, problemHref, proofStatuses, readCatalogOverview, readVerifiedExample } from './problems'
+import type { CatalogOverview, ProblemSummary, ProofStatus } from './problems'
 import { ProblemVoteError, readHotProblems, voteForProblem } from './hotProblems'
 import type { HotProblem } from './hotProblems'
+import { HeroInscriptionPlate, InlineInscriptionBadge } from './DiscoveryInscription'
 import type { BrowserAccount } from './useBrowserAccount'
-import trefoil from './assets/trefoil.webp'
 import './home.css'
 
 type FeedRequest = { locale: Locale; subject: string | null; revision: number }
+type Settled = 'proved' | 'disproved'
+// undefined while loading, null when the catalog has no example with this result.
+type Example = ProblemSummary | null | undefined | 'error'
 
-function VerifiedExample({ locale, status }: { locale: Locale; status: 'proved' | 'disproved' }) {
-  const copy = messages(locale, 'home')
-  const statusText = messages(locale, 'problems')[status]
+function statusHref(locale: Locale, ...statuses: ProofStatus[]) {
+  return catalogHref(locale, { ...allProblems, tags: statuses.map(key => ({ category: 'status' as const, key })) })
+}
+
+function useVerifiedExample(locale: Locale, status: Settled) {
   const [attempt, setAttempt] = useState(0)
-  const [result, setResult] = useState<Awaited<ReturnType<typeof readVerifiedExample>> | 'error'>()
+  const [loaded, setLoaded] = useState<{ locale: Locale; attempt: number; example: Exclude<Example, undefined> }>()
   useEffect(() => {
     const request = new AbortController()
     void readVerifiedExample(locale, status, request.signal).then(
-      example => { if (!request.signal.aborted) setResult(example) },
-      () => { if (!request.signal.aborted) setResult('error') },
+      example => { if (!request.signal.aborted) setLoaded({ locale, attempt, example }) },
+      () => { if (!request.signal.aborted) setLoaded({ locale, attempt, example: 'error' }) },
     )
     return () => request.abort()
   }, [locale, status, attempt])
+  const example: Example = loaded?.locale === locale && loaded.attempt === attempt ? loaded.example : undefined
+  return { example, retry: () => setAttempt(value => value + 1) }
+}
 
-  if (result === null) return null
-  if (result === undefined) return <li role="status">{copy.loadingExample.replace('{status}', statusText)}</li>
-  if (result === 'error') return <li role="alert">
+// Show the most recent named inscription; fall back to the most recent receipt.
+// Wait for both results so the hero does not switch specimens after rendering one.
+function heroSpecimen(examples: Example[]): Example {
+  if (examples.includes(undefined)) return undefined
+  const inscribed = examples.filter((example): example is ProblemSummary => typeof example === 'object' && Boolean(example?.inscription))
+  const rank = (example: ProblemSummary) => [example.inscription!.author ? 1 : 0, Date.parse(example.inscription!.verifiedAt)]
+  inscribed.sort((left, right) => {
+    const [a, b] = [rank(left), rank(right)]
+    return b[0] - a[0] || b[1] - a[1]
+  })
+  if (inscribed.length) return inscribed[0]
+  return examples.includes('error') ? 'error' : null
+}
+
+function VerifiedExample({ locale, status, example, retry }: { locale: Locale; status: Settled; example: Example; retry: () => void }) {
+  const copy = messages(locale, 'home')
+  const statusText = messages(locale, 'problems')[status]
+  if (example === null) return null
+  if (example === undefined) return <li role="status">{copy.loadingExample.replace('{status}', statusText)}</li>
+  if (example === 'error') return <li role="alert">
     {copy.exampleError.replace('{status}', statusText)}{' '}
-    <button type="button" className="home-retry" onClick={() => {
-      setResult(undefined)
-      setAttempt(value => value + 1)
-    }}>{copy.retry}</button>
+    <button type="button" className="home-retry" onClick={retry}>{copy.retry}</button>
   </li>
 
-  return <li>
-    <a className="home-problem-title" href={problemHref(locale, result.problemId)}>{result.title}</a>
-    <ProblemContext literature={result.literature} locale={locale} status={result.status} />
-    <ProblemTags locale={locale} tags={result.tags} literature={result.literature} />
+  return <li className="home-example">
+    <InlineInscriptionBadge locale={locale} status={example.status} inscription={example.inscription} />
+    <a className="home-problem-title" href={problemHref(locale, example.problemId)}>{example.title}</a>
+    <ProblemContext literature={example.literature} locale={locale} status={example.status} />
+    <ProblemTags locale={locale} tags={example.tags} literature={example.literature} />
   </li>
 }
 
-function VerifiedExamples({ locale }: { locale: Locale }) {
+function VerifiedExamples({ locale, proved, disproved }: {
+  locale: Locale; proved: ReturnType<typeof useVerifiedExample>; disproved: ReturnType<typeof useVerifiedExample>
+}) {
   const copy = messages(locale, 'home')
   const problemCopy = messages(locale, 'problems')
   return <section className="home-examples" aria-labelledby="examples-heading">
-    <div className="home-section-title"><BookOpen size={18} aria-hidden="true" /><h2 id="examples-heading">{copy.examples}</h2></div>
+    <div className="home-section-title"><Award size={18} aria-hidden="true" /><h2 id="examples-heading">{copy.examples}</h2></div>
+    <p className="home-section-note">{copy.examplesIntro}</p>
     <ul className="home-example-list">
-      <VerifiedExample locale={locale} status="proved" />
-      <VerifiedExample locale={locale} status="disproved" />
+      <VerifiedExample locale={locale} status="proved" example={proved.example} retry={proved.retry} />
+      <VerifiedExample locale={locale} status="disproved" example={disproved.example} retry={disproved.retry} />
     </ul>
     <p className="home-no-examples">{copy.noExamples}</p>
     <nav className="home-collections" aria-label={copy.browseStatus}>
-      {proofStatuses.map(status => <a key={status} href={catalogHref(locale, { ...allProblems, tags: [{ category: 'status', key: status }] })}>
+      <a href={catalogHref(locale, allProblems)}><BookOpen size={15} aria-hidden="true" />{problemCopy.all}</a>
+      {proofStatuses.map(status => <a key={status} href={statusHref(locale, status)}>
         <TagIcon category="status" tagKey={status} />{problemCopy[status]}
       </a>)}
     </nav>
   </section>
 }
 
+export function LedgerTelemetry({ locale }: { locale: Locale }) {
+  const copy = messages(locale, 'home')
+  const problemCopy = messages(locale, 'problems')
+  const [attempt, setAttempt] = useState(0)
+  const [loaded, setLoaded] = useState<{ attempt: number; overview: CatalogOverview | 'error' }>()
+  useEffect(() => {
+    const request = new AbortController()
+    void readCatalogOverview(request.signal).then(
+      overview => { if (!request.signal.aborted) setLoaded({ attempt, overview }) },
+      () => { if (!request.signal.aborted) setLoaded({ attempt, overview: 'error' }) },
+    )
+    return () => request.abort()
+  }, [attempt])
+  const overview = loaded?.attempt === attempt ? loaded.overview : undefined
+
+  if (overview === 'error') return <p className="home-ledger-unavailable" role="status">
+    {copy.ledgerUnavailable} <button type="button" className="home-retry" onClick={() => setAttempt(value => value + 1)}>{copy.retry}</button>
+  </p>
+
+  const number = new Intl.NumberFormat(locale)
+  const stats = [
+    { key: 'unprovedProblems', label: copy.statOpen, href: statusHref(locale, 'unproved'), icon: <TagIcon category="status" tagKey="unproved" /> },
+    { key: 'provedProblems', label: problemCopy.verdictProved, href: statusHref(locale, 'proved'), icon: <TagIcon category="status" tagKey="proved" /> },
+    { key: 'disprovedProblems', label: problemCopy.verdictDisproved, href: statusHref(locale, 'disproved'), icon: <TagIcon category="status" tagKey="disproved" /> },
+    { key: 'inscribedDiscoverers', label: copy.statDiscoverers, href: statusHref(locale, 'proved', 'disproved'), icon: <Award className="home-stat-award" size={15} aria-hidden="true" /> },
+  ] as const
+  const total = overview && (new Intl.PluralRules(locale).select(overview.totalProblems) === 'one' ? copy.ledgerTotalOne : copy.ledgerTotalOther)
+    .replace('{count}', number.format(overview.totalProblems))
+
+  return <section className="home-ledger" aria-labelledby="ledger-heading" aria-busy={!overview}>
+    <div className="home-ledger-caption">
+      <h2 id="ledger-heading"><span className="home-live-dot" aria-hidden="true" />{copy.ledgerTitle}</h2>
+      <p>{total ?? copy.ledgerLoading}</p>
+    </div>
+    <ul className="home-ledger-stats">
+      {stats.map(stat => <li key={stat.key}>
+        <a href={stat.href}>
+          <span className="home-stat-value">{overview ? number.format(overview[stat.key]) : '—'}</span>
+          <span className="home-stat-label">{stat.icon}{stat.label}</span>
+        </a>
+      </li>)}
+    </ul>
+  </section>
+}
+
+function DiscoveryJourney({ locale }: { locale: Locale }) {
+  const copy = messages(locale, 'home')
+  const number = new Intl.NumberFormat(locale, { minimumIntegerDigits: 2 })
+  const steps = [
+    { icon: Pickaxe, title: copy.stepStake, text: copy.stepStakeText },
+    { icon: ScanLine, title: copy.stepAssay, text: copy.stepAssayText },
+    { icon: Award, title: copy.stepInscribe, text: copy.stepInscribeText },
+  ]
+  return <section className="home-journey" aria-labelledby="journey-heading">
+    <h2 id="journey-heading" className="engraved-label">{copy.journeyTitle}</h2>
+    <ol className="home-steps">
+      {steps.map(({ icon: Icon, title, text }, index) => <li className="home-step" key={index}>
+        <span className="home-step-number" aria-hidden="true">{number.format(index + 1)}</span>
+        <Icon className="home-step-icon" size={20} strokeWidth={1.75} aria-hidden="true" />
+        <h3>{title}</h3>
+        <p>{text}</p>
+      </li>)}
+    </ol>
+  </section>
+}
+
 export function HomePage({ locale, account }: { locale: Locale; account: BrowserAccount }) {
   const copy = messages(locale, 'home')
-  const examples = <VerifiedExamples key={locale} locale={locale} />
+  const proved = useVerifiedExample(locale, 'proved')
+  const disproved = useVerifiedExample(locale, 'disproved')
+  const examples = <VerifiedExamples key={locale} locale={locale} proved={proved} disproved={disproved} />
   const number = new Intl.NumberFormat(locale)
   const subject = account.session?.user?.subject ?? null
   const [revision, setRevision] = useState(0)
@@ -136,19 +232,22 @@ export function HomePage({ locale, account }: { locale: Locale; account: Browser
   return <main className="shell home-page">
     <header className="home-hero">
       <div className="home-introduction">
+        <p className="home-eyebrow engraved-label">{copy.eyebrow}</p>
         <h1>{copy.headline}</h1>
         <p className="home-summary">{copy.intro}</p>
-        <a className="primary-button home-catalog" href={catalogHref(locale, allProblems)}>
-          {copy.catalog}<ArrowRight size={16} aria-hidden="true" />
-        </a>
-      </div>
-      <figure className="home-plate">
-        <div className="home-graph">
-          <img src={trefoil} alt="" width="943" height="760" fetchPriority="high" />
+        <div className="home-actions">
+          <a className="primary-button home-catalog" href={statusHref(locale, 'unproved')}>
+            {copy.catalog}<ArrowRight size={16} aria-hidden="true" />
+          </a>
+          <a className="secondary-button home-story" href={pageHref(locale, 'story')}>
+            <ScrollText size={16} aria-hidden="true" />{copy.storyLink}
+          </a>
         </div>
-        <figcaption><span>{copy.knot}</span><span>3₁</span></figcaption>
-      </figure>
+      </div>
+      <HeroInscriptionPlate locale={locale} specimen={heroSpecimen([proved.example, disproved.example])} />
     </header>
+    <LedgerTelemetry locale={locale} />
+    <DiscoveryJourney locale={locale} />
     <div className="home-directory">
       {!hasOpenProblems && examples}
       <section key="ranking" className="home-ranking" aria-labelledby="hot-heading">

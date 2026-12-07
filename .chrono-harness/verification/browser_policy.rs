@@ -117,6 +117,19 @@ fn problem_action(resolved: bool, disproof: bool) -> (result: ProblemAction)
 }
 
 #[derive(Debug)]
+enum InscriptionDisplay { Hidden, Commit, Named }
+
+fn inscription_display(settled: bool, has_inscription: bool, has_author: bool) -> (result: InscriptionDisplay)
+    ensures
+        (result is Hidden) == (!settled || !has_inscription),
+        (result is Commit) == (settled && has_inscription && !has_author),
+        (result is Named) == (settled && has_inscription && has_author),
+{
+    use InscriptionDisplay::*;
+    if !settled || !has_inscription { Hidden } else if has_author { Named } else { Commit }
+}
+
+#[derive(Debug)]
 enum TagAnnotation { Date, Unknown, Plain }
 
 fn tag_annotation(background: bool, dated: bool, original: bool, sole: bool) -> (result: TagAnnotation)
@@ -200,6 +213,10 @@ fn main() {
     for mask in 0..(1 << 2) {
         let result = problem_action(bit(mask, 0), bit(mask, 1));
         println!("problemAction {mask} {result:?}");
+    }
+    for mask in 0..(1 << 3) {
+        let result = inscription_display(bit(mask, 0), bit(mask, 1), bit(mask, 2));
+        println!("inscriptionDisplay {mask} {result:?}");
     }
     for mask in 0..(1 << 4) {
         let result = tag_annotation(bit(mask, 0), bit(mask, 1), bit(mask, 2), bit(mask, 3));
