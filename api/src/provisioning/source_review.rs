@@ -406,6 +406,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn exact_review_reservations_avoid_rewriting_the_registry() {
+        let mut map: Value = serde_json::from_str(
+            &review_filemap(br#"{"schema_version":2,"status":"active","files":[]}"#)
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        for mut row in std::mem::take(map["files"].as_array_mut().unwrap()) {
+            let fields = row.as_object_mut().unwrap();
+            let path = fields.remove("path").unwrap();
+            fields.insert("selector".to_owned(), json!({"path":path}));
+            map["reserved_files"].as_array_mut().unwrap().push(row);
+        }
+        assert!(review_filemap(&serde_json::to_vec(&map).unwrap())
+            .unwrap()
+            .is_none());
+        let mut ambiguous = map.clone();
+        let duplicate = ambiguous["reserved_files"][2].clone();
+        ambiguous["reserved_files"]
+            .as_array_mut()
+            .unwrap()
+            .push(duplicate);
+        assert!(review_filemap(&serde_json::to_vec(&ambiguous).unwrap()).is_err());
+        map["reserved_files"][2]["edges"] = json!([]);
+        assert!(review_filemap(&serde_json::to_vec(&map).unwrap()).is_err());
+    }
+
+    #[test]
     fn admission_registers_proof_paths_once_and_preserves_existing_rows() {
         let map = br#"{"schema_version":2,"status":"active","files":[],"custom":1.00}"#;
         let first = review_filemap(map).unwrap().unwrap();

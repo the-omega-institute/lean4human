@@ -28,7 +28,7 @@ const MANUSCRIPT: &str = "README.md";
 const TEMPLATE_GUIDE: &[u8] = b"# Template guide\n";
 const FILEMAP: &str = ".chrono-harness/FILEMAP.json";
 const AUDIT: &str = "lean/preparation/proposition/audit.json";
-const CHECKER: &str = "2902e03cd84c8b2489a5fbbd1887559faf51ba1d";
+const CHECKER: &str = "b8483ecf90939dddd5500b13a3a2fc55d423f7f0";
 const WORKFLOW: &str = ".github/workflows/paper-proof.yml";
 pub(crate) const PUBLISHER: &str = ".github/workflows/paper-publish.yml";
 pub(crate) const STATEMENT: &str = "For every natural number n, n + 0 = n.";
@@ -563,10 +563,10 @@ impl TargetMock {
                     .cloned(),
                 (FILEMAP, _) => self.current_filemap().map(<[u8]>::to_vec),
                 (WORKFLOW, ADMITTED | BACKFILLED | REVIEW_ADVANCED) => {
-                    Some(include_bytes!("fixtures/mathesis/review-paper-proof.yml").to_vec())
+                    Some(include_bytes!("fixtures/mathesis/staged-paper-proof.yml").to_vec())
                 }
                 (PUBLISHER, ADMITTED) => {
-                    Some(include_bytes!("fixtures/mathesis/review-paper-publish.yml").to_vec())
+                    Some(include_bytes!("fixtures/mathesis/staged-paper-publish.yml").to_vec())
                 }
                 (_, ADMITTED) if file.starts_with("lean/environment/") => Some(
                     file.strip_prefix("lean/environment/")
