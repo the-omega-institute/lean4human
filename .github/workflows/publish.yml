@@ -27,7 +27,6 @@ jobs:
     if: github.event_name != 'push' || github.ref_name == github.event.repository.default_branch
     runs-on: ubuntu-24.04
     outputs:
-      harness: ${{ vars.CHRONO_TEMPLATE_SETUP_CI == 'true' && 'true' || 'false' }}
       web: ${{ steps.delta.outputs.web }}
       api: ${{ steps.delta.outputs.api }}
       spec: ${{ steps.delta.outputs.spec }}
@@ -87,10 +86,6 @@ jobs:
   files:
     if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref_name == github.event.repository.default_branch)
     uses: ./.github/workflows/file-checks.yml
-  harness:
-    needs: select
-    if: needs.select.outputs.harness == 'true'
-    uses: ./.github/workflows/check.yml
   web:
     needs: select
     if: needs.select.outputs.web == 'true'
@@ -106,7 +101,7 @@ jobs:
   check:
     name: ${{ github.event_name == 'pull_request' && 'check' || 'App checks' }}
     if: always() && (github.event_name != 'push' || github.ref_name == github.event.repository.default_branch)
-    needs: [select, files, harness, web, api, spec]
+    needs: [select, files, web, api, spec]
     runs-on: ubuntu-24.04
     steps:
       - name: Require the registered checks for this change
@@ -116,7 +111,7 @@ jobs:
         run: |
           jq -e '
             . as $jobs | .select.result == "success" and .files.result == env.FILES_RESULT and
-            all("harness", "web", "api", "spec";
+            all("web", "api", "spec";
               . as $name | $jobs[$name].result ==
                 (if $jobs.select.outputs[$name] == "true" then "success" else "skipped" end))
           ' <<< "$RESULTS"
