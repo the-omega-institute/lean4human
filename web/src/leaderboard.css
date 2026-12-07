@@ -19,8 +19,11 @@
 }
 .leaderboard table { width: 100%; border-collapse: collapse; }
 .leaderboard :is(td, th) { padding: 11px 8px; text-align: start; border-bottom: 1px solid var(--line); }
-.leaderboard thead { background: var(--panel); color: var(--muted); }
-.leaderboard thead th { font-weight: 550; font-size: .8125rem; line-height: 1.35; }
+/* Smoked-glass header strip with a specular top edge; rows warm slightly on hover. */
+.leaderboard thead { background: linear-gradient(180deg, color-mix(in srgb, #f5f2eb 3%, transparent), transparent) var(--glass-panel); color: var(--muted); }
+.leaderboard thead th { font-weight: 550; font-size: .8125rem; line-height: 1.35; box-shadow: var(--specular-top); }
+.leaderboard tbody tr { transition: background-color .15s ease; }
+.leaderboard tbody tr:hover { background: color-mix(in srgb, var(--text-accent) 5%, var(--glass-panel)); }
 .leaderboard :is(th, td):first-child { color: var(--muted); width: 1%; white-space: nowrap; }
 .leaderboard :is(th, td):last-child { text-align: end; }
 .leaderboard tbody th { overflow-wrap: anywhere; font-weight: 600; }
@@ -36,4 +39,7 @@
 .leaderboard-status {
   display: flex; align-items: center; flex-wrap: wrap; gap: 10px;
   border-top: 1px solid var(--line); padding-block: 16px; color: var(--muted);
+}
+@media (prefers-reduced-motion: reduce) {
+  .leaderboard tbody tr { transition: none; }
 }

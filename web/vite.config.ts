@@ -9,6 +9,18 @@ const sourceUrl = 'https://github.com/' + repo
 export default defineConfig({
   define: { 'import.meta.env.VITE_SOURCE_URL': JSON.stringify(sourceUrl) },
   plugins: [react()],
+  build: {
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            { name: 'vendor-react', test: /node_modules[\\/](react|react-dom|scheduler)[\\/]/ },
+            { name: 'assistant-zod', test: /node_modules[\\/]zod[\\/]/ },
+          ],
+        },
+      },
+    },
+  },
   server: {
     fs: { allow: [root('./'), root('../locales.json')] },
     proxy: { '/api': 'http://127.0.0.1:3001' },

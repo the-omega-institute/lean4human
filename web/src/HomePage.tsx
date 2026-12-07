@@ -12,6 +12,7 @@ import { ProblemVoteError, readHotProblems, voteForProblem } from './hotProblems
 import type { HotProblem } from './hotProblems'
 import { HeroInscriptionPlate, InlineInscriptionBadge } from './DiscoveryInscription'
 import { AgentQuickstart } from './AgentQuickstart'
+import { MathObservatory3D } from './MathObservatory3D'
 import type { BrowserAccount } from './useBrowserAccount'
 import './home.css'
 
@@ -274,7 +275,12 @@ export function HomePage({ locale, account }: { locale: Locale; account: Browser
           </a>
         </div>
       </div>
-      <HeroInscriptionPlate locale={locale} specimen={heroSpecimen([proved.example, disproved.example])} />
+      <div className="home-vitrine">
+        <MathObservatory3D locale={locale} defaultSpecimen="hopf" variant="vitrine" />
+        <div className="hero-inscription">
+          <HeroInscriptionPlate locale={locale} specimen={heroSpecimen([proved.example, disproved.example])} />
+        </div>
+      </div>
     </header>
     <LedgerTelemetry locale={locale} />
     <AgentQuickstart locale={locale} />

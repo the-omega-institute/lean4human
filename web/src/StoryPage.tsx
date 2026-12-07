@@ -2,9 +2,9 @@ import { useEffect, useState } from 'react'
 import {
   ArrowRight, Award, Ban, Fingerprint, FileCode2, GitPullRequest, Link2, Pickaxe, ScanLine, Scale,
 } from 'lucide-react'
-import { BrandMark } from './BrandMark'
 import { InscriptionPlate } from './DiscoveryInscription'
 import { LedgerTelemetry } from './HomePage'
+import { MathObservatory3D } from './MathObservatory3D'
 import { pageHref } from './locale'
 import type { Locale } from './locale'
 import { messages } from './messages'
@@ -105,7 +105,7 @@ export function StoryPage({ locale }: { locale: Locale }) {
         <h1 id="story-heading" tabIndex={-1}>{copy.manifestoTitle}</h1>
         <p className="story-lead">{copy.manifestoLead}</p>
       </div>
-      <BrandMark size={168} className="story-seal" />
+      <div className="story-monument"><MathObservatory3D locale={locale} defaultSpecimen="klein" variant="monument" /></div>
     </header>
 
     <section className="story-section story-manifesto" aria-labelledby="manifesto-heading">
