@@ -153,6 +153,10 @@ button, a { touch-action: manipulation; }
 .account-contribution-links { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; max-width: 100%; }
 .account-contribution-list .account-contribution-links { margin-top: 5px; }
 .account-contribution-links a { max-width: 100%; color: var(--text-accent); font-size: .8125rem; text-decoration: underline; text-underline-offset: .2em; }
+.problem-origin { margin-block: 4px; color: var(--fg); font: 500 .9375rem/1.5 var(--font); overflow-wrap: anywhere; }
+.problem-origin > p { margin: 0; }
+.problem-origin .origin-locator, .origin-unrecorded { color: var(--muted); font: 400 .875rem/1.5 var(--font); margin-top: 3px; }
+.origin-reference { color: var(--text-accent); font-weight: 600; text-decoration: underline; text-underline-offset: .15em; }
 .problem-time { color: var(--muted); font-size: .8125rem; line-height: 1.45; }
 .account-proof-link:hover strong { color: var(--text-accent); text-decoration: underline; text-underline-offset: .18em; }
 @media (max-width: 40rem) {

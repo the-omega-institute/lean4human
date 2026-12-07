@@ -11,7 +11,10 @@ export type BackgroundFilter = (typeof backgroundFilters)[number]
 type LiteratureRole = Exclude<BackgroundFilter, 'unknown'>
 const contributionKinds = ['formalized-proof', 'independent-proof', 'open-resolution', 'special-case'] as const
 
+export type ProblemOrigin = { proposers: string[]; year?: number; referenceIndex: number }
+
 export type Literature = {
+  origin?: ProblemOrigin
   roles: LiteratureRole[]
   openAsOf?: string
   contribution?: {
@@ -20,6 +23,12 @@ export type Literature = {
     referenceIndex: number
     explanation: string
   }
+}
+
+export function originByline(origin: ProblemOrigin, locale: Locale, copy: Record<string, string>) {
+  const names = locale === 'zh' ? origin.proposers.join('、') : new Intl.ListFormat(locale).format(origin.proposers)
+  const template = names ? (origin.year ? copy.proposedByYear : copy.proposedBy) : copy.proposedInYear
+  return template.replace(/\{(names|year)\}/g, (_, field) => field === 'names' ? names : String(origin.year))
 }
 
 export function literatureRoleLabel(role: LiteratureRole, date: string | undefined, copy: Record<string, string>) {
@@ -49,8 +58,13 @@ export function contributionEvidence(problem: ProblemDetail) {
 export function validLiterature(value: unknown): boolean {
   if (value === undefined) return true // Pages served before literature was recorded.
   if (!value || typeof value !== 'object') return false
-  const { roles, openAsOf, contribution } = value as Partial<Literature>
+  const { roles, openAsOf, contribution, origin } = value as Partial<Literature>
   if (!Array.isArray(roles) || !roles.every(role => backgroundFilters.some(key => key !== 'unknown' && key === role))) return false
+  if (origin !== undefined) {
+    if (!origin || !Array.isArray(origin.proposers) || !origin.proposers.every(name => typeof name === 'string' && name.trim().length > 0)) return false
+    if (origin.year !== undefined && (!Number.isInteger(origin.year) || origin.year < 1 || origin.year > 9999)) return false
+    if (!Number.isSafeInteger(origin.referenceIndex) || origin.referenceIndex < 0 || (!origin.proposers.length && !origin.year)) return false
+  }
   if (roles.includes('open-as-of') && (typeof openAsOf !== 'string' || !validDate(openAsOf))) return false
   return contribution == null || (contributionKinds.includes(contribution.kind)
     && typeof contribution.explanation === 'string' && contribution.explanation.trim().length > 0

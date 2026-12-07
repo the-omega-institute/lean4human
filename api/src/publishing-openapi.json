@@ -791,12 +791,25 @@
         ],
         "description": "Publisher-defined tags. Status, background and contribution tags are derived by public queries."
       },
+      "ProblemOriginInput": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "proposers": {"type":"array","maxItems":128,"items":{"type":"string","minLength":1,"maxLength":320},"description":"Names in source order. Each name is limited to 320 UTF-8 bytes."},
+          "year": {"type":"integer","minimum":1,"maximum":9999,"description":"Documented year the proposition was posed."}
+        },
+        "anyOf": [
+          {"required":["proposers"],"properties":{"proposers":{"minItems":1}}},
+          {"required":["year"]}
+        ]
+      },
       "ProblemReferenceInput": {
         "type": "object",
         "properties": {
           "citation": {"type": "string", "minLength": 1, "maxLength": 2048},
           "url": {"type": "string", "format": "uri", "maxLength": 2048, "description": "Optional HTTP or HTTPS URL."},
           "locator": {"type": "string", "maxLength": 512, "description": "Theorem, equation, section, or page."},
+          "origin": {"oneOf": [{"$ref": "#/components/schemas/ProblemOriginInput"}, {"type": "null"}], "description": "Historical attribution for the mathematical proposition. Attach it to one located reference. On an unchanged citation, URL and locator, omission preserves its origin and explicit null clears it."},
           "role": {"type": ["string", "null"], "enum": ["written-proof", "open-as-of", "original-conjecture", "prior-solution", null], "description": "Role of this exact citation and locator. Supply null to clear the annotation. Omitting the entire annotation preserves it on an unchanged citation, URL and locator."},
           "asOf": {"type": "string", "format": "date", "description": "YYYY-MM-DD. Required for open-as-of."},
           "contribution": {"oneOf": [{"$ref": "#/components/schemas/ProblemContributionInput"}, {"type": "null"}], "description": "One citation per problem may support a contribution. Supply the role to replace its annotation. A public claim requires a matching verified receipt."},

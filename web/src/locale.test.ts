@@ -1,10 +1,25 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { formatEventTime, languageLocation, isPortalPath, pageHref, portalPages, resolveRoute } from './locale.ts'
-import { addTagFilter, allProblems, browseProblems, removeTagFilter, selectedTag, catalogCollections, catalogHref, contributionEvidence, contributionHeading, contributionHref, contributionPrompt, inscriptionDate, maxTagKeyBytes, problemFormula, problemHref, problemRoute, readProblem, readTags, shortSha, tagName, tagOptions, validInscription, validLiterature } from './problems.ts'
+import { addTagFilter, allProblems, browseProblems, removeTagFilter, selectedTag, catalogCollections, catalogHref, contributionEvidence, contributionHeading, contributionHref, contributionPrompt, inscriptionDate, maxTagKeyBytes, originByline, problemFormula, problemHref, problemRoute, readProblem, readTags, shortSha, tagName, tagOptions, validInscription, validLiterature } from './problems.ts'
 import enProblems from './messages/en/problems.json' with { type: 'json' }
 import zhProblems from './messages/zh/problems.json' with { type: 'json' }
 import type { ProblemDetail, ProofInscription } from './problems.ts'
+
+test('historical attribution uses only the cited names and year in each language', () => {
+  const origin = { proposers: ['Ada', 'Emil'], year: 1957, referenceIndex: 1 }
+  assert.equal(originByline(origin, 'en', enProblems), 'Proposed by Ada and Emil in 1957')
+  assert.equal(originByline(origin, 'zh', zhProblems), 'Ada、Emil 于 1957 年提出')
+  assert.equal(originByline({ ...origin, year: undefined }, 'zh', zhProblems), 'Ada、Emil 提出，年份待考')
+  assert.equal(originByline({ ...origin, proposers: [] }, 'en', enProblems), 'Proposed in 1957 (proposer unconfirmed)')
+  for (const valid of [origin, { ...origin, year: undefined }, { ...origin, proposers: [] }]) {
+    assert.equal(validLiterature({ roles: [], origin: valid }), true)
+  }
+  for (const invalid of [{ ...origin, proposers: [], year: undefined }, { ...origin, year: -1 },
+    { ...origin, proposers: [3] }, { ...origin, referenceIndex: -1 }]) {
+    assert.equal(validLiterature({ roles: [], origin: invalid }), false)
+  }
+})
 
 test('record times identify the same instant in each locale and omit missing or unzoned dates', () => {
   const instant = '2026-12-07T03:04:00Z'

@@ -13,7 +13,7 @@ import {
   problemFormula, problemHref, problemRoute, readProblem, readTags, removeTagFilter, selectedTag, sameTag, tagCategories, tagName, tagOptions,
 } from './problems'
 import type { ProblemDetail, ProblemFilters, ProblemPage, Proof, TagCategory } from './problems'
-import { CategoryIcon, ProblemContext, ProblemTags, ProblemTime, TagIcon } from './ProblemContext'
+import { CategoryIcon, OriginByline, ProblemContext, ProblemTags, ProblemTime, TagIcon } from './ProblemContext'
 import { DetailVote } from './ProblemVote'
 import { DetailInscriptionPlaque, InlineInscriptionBadge, UnclaimedVeinBanner } from './DiscoveryInscription'
 import type { BrowserAccount } from './useBrowserAccount'
@@ -114,42 +114,45 @@ function TagPicker({ locale, filters }: { locale: Locale; filters: ProblemFilter
       </ul> : <span>{t.all}</span>}
       {filters.tags.length > 0 && <a className="catalog-text-link" href={catalogHref(locale, { ...filters, tags: [] })}>{t.clearTags}</a>}
     </div>
-    {!result && <p role="status">{t.loadingTags}</p>}
-    <div className="catalog-tag-groups">
-      {tagCategories.map(group => {
-        const choices = tagOptions(available.filter(tag => tag.category === group), locale)
-        if (!choices.length) return null
-        return <div className="catalog-tag-group" key={group}>
-          <h3 id={'group-' + group}><CategoryIcon category={group} />{t[group]}</h3>
-          <ul className="catalog-tags" aria-labelledby={'group-' + group}>
-            {choices.map(({ tag, label }) => {
-              const selected = filters.tags.find(filter => sameTag(tag, filter))
-              const href = selected ? removeTagFilter(locale, filters, selected) : addTagFilter(locale, filters, tag)
-              return <li key={tag.key}>{href ? <a href={href} aria-current={selected ? 'true' : undefined}>
-                <TagIcon category={group} tagKey={tag.key} />{label}{selected && <Check size={13} aria-hidden="true" />}
-              </a> : <span><TagIcon category={group} tagKey={tag.key} />{label}</span>}</li>
-            })}
-          </ul>
-        </div>
-      })}
-    </div>
-    {result && 'error' in result && <p role="alert">{t.tagsUnavailable} <button type="button" onClick={retry}>{t.retry}</button></p>}
-    <details className="catalog-manual">
-      <summary>{t.tagExact}</summary>
-      <form className="catalog-tag-form" onSubmit={event => {
-        event.preventDefault()
-        if (manualHref) navigateTo(manualHref)
-      }}>
-        <select aria-label={t.tagCategory} value={category} onChange={event => setCategory(event.target.value as TagCategory)}>
-          {editorialCategories.map(group => <option key={group} value={group}>{t[group]}</option>)}
-        </select>
-        <input aria-label={t.tagExact} value={manualKey} maxLength={maxTagKeyBytes} onChange={event => setManualKey(event.target.value)} />
-        <button type="submit" disabled={!manualHref}>{t.add}</button>
-      </form>
+    <details className="catalog-filter-options">
+      <summary>{t.filters}</summary>
+      {!result && <p role="status">{t.loadingTags}</p>}
+      <div className="catalog-tag-groups">
+        {tagCategories.map(group => {
+          const choices = tagOptions(available.filter(tag => tag.category === group), locale)
+          if (!choices.length) return null
+          return <div className="catalog-tag-group" key={group}>
+            <h3 id={'group-' + group}><CategoryIcon category={group} />{t[group]}</h3>
+            <ul className="catalog-tags" aria-labelledby={'group-' + group}>
+              {choices.map(({ tag, label }) => {
+                const selected = filters.tags.find(filter => sameTag(tag, filter))
+                const href = selected ? removeTagFilter(locale, filters, selected) : addTagFilter(locale, filters, tag)
+                return <li key={tag.key}>{href ? <a href={href} aria-current={selected ? 'true' : undefined}>
+                  <TagIcon category={group} tagKey={tag.key} />{label}{selected && <Check size={13} aria-hidden="true" />}
+                </a> : <span><TagIcon category={group} tagKey={tag.key} />{label}</span>}</li>
+              })}
+            </ul>
+          </div>
+        })}
+      </div>
+      {result && 'error' in result && <p role="alert">{t.tagsUnavailable} <button type="button" onClick={retry}>{t.retry}</button></p>}
+      <details className="catalog-manual">
+        <summary>{t.tagExact}</summary>
+        <form className="catalog-tag-form" onSubmit={event => {
+          event.preventDefault()
+          if (manualHref) navigateTo(manualHref)
+        }}>
+          <select aria-label={t.tagCategory} value={category} onChange={event => setCategory(event.target.value as TagCategory)}>
+            {editorialCategories.map(group => <option key={group} value={group}>{t[group]}</option>)}
+          </select>
+          <input aria-label={t.tagExact} value={manualKey} maxLength={maxTagKeyBytes} onChange={event => setManualKey(event.target.value)} />
+          <button type="submit" disabled={!manualHref}>{t.add}</button>
+        </form>
+      </details>
+      {collections.length > 0 && <nav aria-label={t.collection}>{collections.map(({ name, tags }) =>
+        <a key={name} href={catalogHref(locale, { ...allProblems, tags })}>{t[name]}</a>
+      )}</nav>}
     </details>
-    {collections.length > 0 && <nav aria-label={t.collection}>{collections.map(({ name, tags }) =>
-      <a key={name} href={catalogHref(locale, { ...allProblems, tags })}>{t[name]}</a>
-    )}</nav>}
   </div>
 }
 
@@ -202,13 +205,16 @@ function CatalogRow({ problem, locale, filters }: {
   const toggleText = expanded ? t.hidePreview : t.showPreview
   return <li className="catalog-row">
     <div className="catalog-row-summary">
-      <a href={href} className="catalog-row-link">
-        <strong>{problem.title}</strong>
+      <div className="catalog-row-main">
+        <a href={href} className="catalog-row-link"><strong>{problem.title}</strong></a>
+        <OriginByline locale={locale} origin={problem.literature?.origin} articleHref={href} />
         <ProblemContext literature={problem.literature} locale={locale} status={problem.status} />
         <InlineInscriptionBadge locale={locale} status={problem.status} inscription={problem.inscription} />
-        <span className="catalog-identifier">{problem.problemId}</span>
-        <ProblemTime locale={locale} label={t.publishedAt} value={problem.publishedAt} />
-      </a>
+        <div className="catalog-row-record">
+          <span className="catalog-identifier" title={problem.problemId}>{problem.problemId}</span>
+          <ProblemTime locale={locale} label={t.publishedAt} value={problem.publishedAt} />
+        </div>
+      </div>
       <ProblemTags tags={problem.tags} literature={problem.literature} locale={locale} filters={filters} />
       <div className="catalog-row-actions">
         <button type="button" aria-expanded={expanded} aria-controls={panelId}
@@ -327,34 +333,18 @@ function ProblemArticle({ identifier, locale, contribute, account }: {
     : null
   return <main className="catalog-frame catalog-article">
     {back}
-    <header className={plaque ? 'problem-title problem-title--plaque' : 'problem-title'}>
-      <div className="problem-title-main">
-        <h1>{problem.title}</h1>
-        <ProblemContext literature={problem.literature} locale={locale} status={problem.status}
-          citation={evidence && <a className="catalog-text-link" href={evidence.referenceHref}
-            aria-label={t.claimSource.replace('{number}', String(evidence.referenceNumber))}>[{evidence.referenceNumber}]</a>} />
-        <div className="problem-verdict">
-          <p>{t[problem.status + 'Explanation']}</p>
-        </div>
-        <SolutionAcceptance problem={problem} copy={t} locale={locale} />
-        {evidence && <div className="problem-actions">
-          <a className="catalog-text-link" href={evidence.commitHref}>{t.verifiedContribution}<ArrowUpRight size={14} aria-hidden="true" /></a>
-        </div>}
-        <div className="problem-actions">
-          <a className="primary-button" href={settled ? '#' + action : contributeUrl}>
-            {settled ? (disproof ? t.viewDisproof : t.viewProof) : contributeLabel}<ArrowRight size={16} aria-hidden="true" />
-          </a>
-          {settled && <a className="catalog-text-link" href={contributeUrl}>{contributeLabel}</a>}
-          {!settled && !problem.acceptedSolution && <DetailVote key={JSON.stringify(account.session?.user?.subject ?? null)} locale={locale}
-                problemId={problem.problemId} title={problem.title} account={account} />}
-        </div>
-        <div className="problem-metadata">
-          <span className="catalog-identifier">{problem.problemId}</span>
-          <ProblemTime locale={locale} label={t.publishedAt} value={problem.publishedAt} />
-          <ProblemTags tags={problem.tags} literature={problem.literature} locale={locale} />
-        </div>
+    <header className="problem-title">
+      <h1>{problem.title}</h1>
+      <OriginByline locale={locale} origin={problem.literature?.origin}
+        locator={problem.literature?.origin && problem.references[problem.literature.origin.referenceIndex]?.locator} />
+      <div className="problem-actions">
+        <a className="primary-button" href={settled ? '#' + action : contributeUrl}>
+          {settled ? (disproof ? t.viewDisproof : t.viewProof) : contributeLabel}<ArrowRight size={16} aria-hidden="true" />
+        </a>
+        {settled && <a className="catalog-text-link" href={contributeUrl}>{contributeLabel}</a>}
+        {!settled && !problem.acceptedSolution && <DetailVote key={JSON.stringify(account.session?.user?.subject ?? null)} locale={locale}
+              problemId={problem.problemId} title={problem.title} account={account} />}
       </div>
-      {plaque}
     </header>
     <div className="problem-detail-grid">
       <div className="problem-paper">
@@ -382,6 +372,21 @@ function ProblemArticle({ identifier, locale, contribute, account }: {
         </section>}
       </div>
       <aside className="problem-sidebar">
+        {plaque}
+        <section>
+          <h2>{t.siteRecord}</h2>
+          <p>{t[problem.status + 'Explanation']}</p>
+          <ProblemContext literature={problem.literature} locale={locale} status={problem.status}
+            citation={evidence && <a className="catalog-text-link" href={evidence.referenceHref}
+              aria-label={t.claimSource.replace('{number}', String(evidence.referenceNumber))}>[{evidence.referenceNumber}]</a>} />
+          {evidence && <a className="catalog-text-link" href={evidence.commitHref}>{t.verifiedContribution}<ArrowUpRight size={14} aria-hidden="true" /></a>}
+          <SolutionAcceptance problem={problem} copy={t} locale={locale} />
+          <div className="problem-metadata">
+            <ProblemTime locale={locale} label={t.publishedAt} value={problem.publishedAt} />
+            <span className="catalog-identifier">{problem.problemId}</span>
+            <ProblemTags tags={problem.tags} literature={problem.literature} locale={locale} />
+          </div>
+        </section>
         {settled && <ProofHistory locale={locale} problem={problem} disproof={disproof} />}
         {disproof && problem.proofs.length > 0 && <ProofHistory locale={locale} problem={problem} />}
         {!disproof && problem.disproofs.length > 0 && <ProofHistory locale={locale} problem={problem} disproof />}
@@ -443,6 +448,7 @@ function ProofContribution({ locale, problem }: { locale: Locale; problem: Probl
     <header className="problem-title">
       <h1>{problem.acceptedSolution ? t.updateSolution : t.contributeProof}</h1>
       <p className="contribution-problem-name">{problem.title}</p>
+      <OriginByline locale={locale} origin={problem.literature?.origin} articleHref={problemHref(locale, problem.problemId)} />
       <span className="catalog-identifier">{problem.problemId}</span>
       <SolutionAcceptance problem={problem} copy={t} locale={locale} />
     </header>
