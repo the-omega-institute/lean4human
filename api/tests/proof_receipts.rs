@@ -2724,3 +2724,32 @@ fn book_template_updates_require_the_complete_official_delta_and_preserve_host_f
         Err(OWNER_UNVERIFIED)
     );
 }
+
+#[test]
+fn installed_verifier_recovery_uses_the_release_for_the_actual_workflows() {
+    use super::book_template;
+    let old = "1".repeat(40);
+    let current = "2".repeat(40);
+    let wrong = "3".repeat(40);
+    let tree = |verifier: &str, workflow: &str, target: &str| {
+        json!({
+            "truncated": false,
+            "tree": [
+                {"path":"lean/engineering/paper_workflows.py","type":"blob","mode":"100644","sha":verifier},
+                {"path":PROOF_WORKFLOW,"type":"blob","mode":"100644","sha":workflow},
+                {"path":PUBLISH_WORKFLOW,"type":"blob","mode":"100644","sha":workflow},
+                {"path":"lean/targets/proposition/Target.lean","type":"blob","mode":"100644","sha":target}
+            ]
+        })
+    };
+    let release = tree(&current, &current, &old);
+    let verify = |base: Value, head: Value| {
+        book_template::verify(ORIGINAL_EVENT_CHECKER, &base, &head, &release, &release)
+    };
+    let base = tree(&old, &current, &wrong);
+    assert!(verify(base.clone(), tree(&current, &current, &wrong)).is_ok());
+    assert!(verify(base.clone(), tree(&wrong, &current, &wrong)).is_err());
+    assert!(verify(base.clone(), tree(&current, &current, &old)).is_err());
+    assert!(verify(tree(&old, &old, &old), tree(&current, &old, &old)).is_err());
+    assert!(verify(base.clone(), base).is_err());
+}
