@@ -159,19 +159,22 @@ async fn github_pull_author_comes_from_the_base_repository_and_survives_closed_p
     let (base, mock) = mock_pull().await;
     let http = reqwest::Client::new();
     let endpoint = format!("{base}/pulls/25");
-    let author = pull_author(&http, &endpoint, REPOSITORY, "25")
+    let (author, created_at) = pull_attribution(&http, &endpoint, REPOSITORY, "25")
         .await
         .unwrap();
     assert_eq!(
         (author.github_id.as_str(), author.login.as_str()),
         (AUTHOR, "fork-author")
     );
-    assert!(pull_author(&http, &endpoint, "87", "25").await.is_none());
-    assert!(pull_author(&http, &endpoint, REPOSITORY, "26")
+    assert_eq!(created_at.as_deref(), Some("2026-11-28T04:05:06Z"));
+    assert!(pull_attribution(&http, &endpoint, "87", "25")
+        .await
+        .is_none());
+    assert!(pull_attribution(&http, &endpoint, REPOSITORY, "26")
         .await
         .is_none());
     assert!(
-        pull_author(&http, &format!("{base}/missing"), REPOSITORY, "25")
+        pull_attribution(&http, &format!("{base}/missing"), REPOSITORY, "25")
             .await
             .is_none()
     );
@@ -1064,6 +1067,10 @@ async fn attribution_can_arrive_later_without_changing_proof_identity() {
     .await;
     let persisted = records.find_one(filter).await.unwrap().unwrap();
     assert_eq!(persisted.author.unwrap().github_id, AUTHOR);
+    assert_eq!(
+        persisted.pull_request_created_at.as_deref(),
+        Some("2026-11-28T04:05:06Z")
+    );
     assert_eq!(persisted.proof_sha, PROOF);
     assert_eq!(persisted.run_attempt, Some(1));
     assert!(persisted.author_retry_at.is_none());

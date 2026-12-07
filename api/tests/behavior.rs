@@ -1643,6 +1643,10 @@ async fn public_catalog_only_shows_ready_problems_and_matching_proofs() {
                    "subjects": [{"key": "$legacy.Math", "label": "离散数学"}, {"key": "Physics", "label": "物理学"}]},
         },
     );
+    first.insert(
+        "publishedAt",
+        mongodb::bson::DateTime::from_millis(1_700_000_000_123),
+    );
     first.insert("subjects", vec!["Computing", "Physics", "$legacy.Math"]);
     first.insert("references", vec![
         doc! {"citation": "arXiv:1234.56789v2", "locator": "Lemma 2", "url": "https://arxiv.org/abs/1234.56789v2",
@@ -1782,6 +1786,11 @@ async fn public_catalog_only_shows_ready_problems_and_matching_proofs() {
     .await;
     assert_eq!(filtered["problems"].as_array().unwrap().len(), 2);
     assert_eq!(filtered["problems"][0]["problemId"], proved);
+    assert_eq!(
+        filtered["problems"][0]["publishedAt"],
+        "2023-11-14T22:13:20.123Z"
+    );
+    assert!(open["problems"][0].get("publishedAt").is_none());
     let subjects = expect(
         &app,
         M::GET,
@@ -1892,6 +1901,7 @@ async fn public_catalog_only_shows_ready_problems_and_matching_proofs() {
         chinese["references"][0],
         json!({"citation": "ArXiv preprint", "locator": "引理 2", "url": "https://arxiv.org/abs/1234.56789v2"})
     );
+    assert_eq!(detail["publishedAt"], "2023-11-14T22:13:20.123Z");
     assert_eq!(detail["references"][0]["citation"], "ArXiv preprint");
     let evidence = json!({"kind":"formalized-proof","proofSha":proof_sha,"referenceIndex":1,
                           "explanation":"复现第七页的推导。"});
@@ -2289,6 +2299,7 @@ async fn catalog_pages_only_by_canonical_ids_with_verified_evidence() {
             "targetDigest": VERIFIED_DIGEST, "baselineSha": &baseline, "verdict": verdict,
             "proofSha": proof_sha, "runId": if verdict == "proved" { "301" } else { "300" },
             "runAttempt": 2_i64, "pullRequestNumber": "15",
+            "pullRequestCreatedAt": if verdict == "disproved" { "2026-11-28T23:00:00Z" } else { "unavailable" },
             "author": {"githubId": "42", "login": "fixture-author"},
             "receiptEvidence": verified_receipt_fixture(),
         }
@@ -2385,6 +2396,8 @@ async fn catalog_pages_only_by_canonical_ids_with_verified_evidence() {
     );
     let citation = &detail["disproofs"][0];
     assert_eq!(citation["pullRequestNumber"], "15");
+    assert_eq!(citation["pullRequestCreatedAt"], "2026-11-28T23:00:00Z");
+    assert!(detail["proofs"][0].get("pullRequestCreatedAt").is_none());
     assert_eq!(citation["author"]["login"], "fixture-author");
     assert_eq!(citation["runId"], "300");
     assert_eq!(citation["runAttempt"], 2);
@@ -2459,6 +2472,7 @@ async fn catalog_pages_only_by_canonical_ids_with_verified_evidence() {
     ).await.unwrap();
     let accepted = json!({
         "githubId":"42", "login":"fixture-author", "pullRequestNumber":"15",
+        "pullRequestCreatedAt":"2026-11-28T23:00:00Z",
         "pullRequestUrl":"https://github.com/example/renamed/pull/15",
         "mergeSha": merge_sha, "mergeUrl": format!("https://github.com/example/renamed/commit/{merge_sha}"),
     });

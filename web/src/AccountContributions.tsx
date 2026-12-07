@@ -4,11 +4,13 @@ import { readContributions, type ContributionPage } from './account'
 import type { Locale } from './locale'
 import { messages } from './messages'
 import { problemHref } from './problems'
+import { ProblemTime } from './ProblemContext'
 
 export function AccountContributions({ locale, subject, githubId, bindingChanged }: {
   locale: Locale; subject: string; githubId: string; bindingChanged: () => void
 }) {
   const copy = messages(locale, 'account')
+  const prTimeLabel = messages(locale, 'problems').pullRequestCreatedAt
   const [cursors, setCursors] = useState<(string | undefined)[]>([undefined])
   const [result, setResult] = useState<{ locale: Locale; page: ContributionPage | null } | null>(null)
   const page = result?.locale === locale ? result.page : null
@@ -55,6 +57,7 @@ export function AccountContributions({ locale, subject, githubId, bindingChanged
               </a>
               <div className="account-contribution-links">
                 <a href={row.pullRequestUrl}>{copy.contributionPr.replace('{number}', row.pullRequestNumber)}</a>
+                <ProblemTime locale={locale} label={prTimeLabel} value={row.pullRequestCreatedAt} />
                 <a href={row.commitUrl}>{copy.contributionCommit} <code>{row.proofSha}</code></a>
                 <a href={row.runUrl}>{copy.contributionRun}</a>
               </div>

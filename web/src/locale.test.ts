@@ -1,10 +1,23 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { languageLocation, isPortalPath, pageHref, portalPages, resolveRoute } from './locale.ts'
+import { formatEventTime, languageLocation, isPortalPath, pageHref, portalPages, resolveRoute } from './locale.ts'
 import { addTagFilter, allProblems, browseProblems, removeTagFilter, selectedTag, catalogCollections, catalogHref, contributionEvidence, contributionHeading, contributionHref, contributionPrompt, maxTagKeyBytes, problemFormula, problemHref, problemRoute, readProblem, readTags, tagName, tagOptions, validLiterature } from './problems.ts'
 import enProblems from './messages/en/problems.json' with { type: 'json' }
 import zhProblems from './messages/zh/problems.json' with { type: 'json' }
 import type { ProblemDetail } from './problems.ts'
+
+test('record times identify the same instant in each locale and omit missing or unzoned dates', () => {
+  const instant = '2026-12-07T03:04:00Z'
+  for (const locale of ['en', 'zh']) {
+    const expected = new Intl.DateTimeFormat(locale, {
+      year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short',
+    }).format(new Date(instant))
+    assert.equal(formatEventTime(locale, '2026-12-07T11:04:00+08:00'), expected)
+    for (const absent of [undefined, null, '', '2026-12-07T03:04:00', 'badZ']) {
+      assert.equal(formatEventTime(locale, absent), undefined)
+    }
+  }
+})
 
 test('the first visit uses English and a returning visit uses the saved language', () => {
   assert.equal(resolveRoute(new URL('https://app.test/'), null).locale, 'en')

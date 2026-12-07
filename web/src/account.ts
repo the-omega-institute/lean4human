@@ -129,6 +129,7 @@ type Contribution = {
   pullRequestNumber: string
   proofSha: string
   pullRequestUrl: string
+  pullRequestCreatedAt?: string | null
   commitUrl: string
   runUrl: string
 }

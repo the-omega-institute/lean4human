@@ -13,7 +13,7 @@ import {
   problemFormula, problemHref, problemRoute, readProblem, readTags, removeTagFilter, selectedTag, sameTag, tagCategories, tagName, tagOptions,
 } from './problems'
 import type { ProblemDetail, ProblemFilters, ProblemPage, Proof, TagCategory } from './problems'
-import { CategoryIcon, ProblemContext, ProblemTags, TagIcon } from './ProblemContext'
+import { CategoryIcon, ProblemContext, ProblemTags, ProblemTime, TagIcon } from './ProblemContext'
 import { DetailVote } from './ProblemVote'
 import type { BrowserAccount } from './useBrowserAccount'
 import './problems.css'
@@ -202,6 +202,7 @@ function CatalogRow({ problem, locale, filters }: {
         <strong>{problem.title}</strong>
         <ProblemContext literature={problem.literature} locale={locale} status={problem.status} />
         <span className="catalog-identifier">{problem.problemId}</span>
+        <ProblemTime locale={locale} label={t.publishedAt} value={problem.publishedAt} />
       </a>
       <ProblemTags tags={problem.tags} literature={problem.literature} locale={locale} filters={filters} />
       <div className="catalog-row-actions">
@@ -318,13 +319,14 @@ function ProblemArticle({ identifier, locale, contribute, account }: {
     {back}
     <header className="problem-title">
       <h1>{problem.title}</h1>
-      <ProblemContext literature={problem.literature} locale={locale} status={problem.status} />
+      <ProblemContext literature={problem.literature} locale={locale} status={problem.status}
+        citation={evidence && <a className="catalog-text-link" href={evidence.referenceHref}
+          aria-label={t.claimSource.replace('{number}', String(evidence.referenceNumber))}>[{evidence.referenceNumber}]</a>} />
       <div className="problem-verdict">
         <p>{t[problem.status + 'Explanation']}</p>
       </div>
-      <SolutionAcceptance problem={problem} copy={t} />
+      <SolutionAcceptance problem={problem} copy={t} locale={locale} />
       {evidence && <div className="problem-actions">
-        <a className="catalog-text-link" href={evidence.referenceHref}>{t.claimSource.replace('{number}', String(evidence.referenceNumber))}</a>
         <a className="catalog-text-link" href={evidence.commitHref}>{t.verifiedContribution}<ArrowUpRight size={14} aria-hidden="true" /></a>
       </div>}
       <div className="problem-actions">
@@ -337,6 +339,7 @@ function ProblemArticle({ identifier, locale, contribute, account }: {
       </div>
       <div className="problem-metadata">
         <span className="catalog-identifier">{problem.problemId}</span>
+        <ProblemTime locale={locale} label={t.publishedAt} value={problem.publishedAt} />
         <ProblemTags tags={problem.tags} literature={problem.literature} locale={locale} />
       </div>
     </header>
@@ -353,11 +356,14 @@ function ProblemArticle({ identifier, locale, contribute, account }: {
         {(problem.source || problem.references.length > 0) && <section>
           <h2>{t.sources}</h2>
           {problem.source && <p>{problem.source}</p>}
-          {problem.references.length > 0 && <ol className="problem-references">
+          {problem.references.length > 0 && <ol className="problem-references" role="list">
             {problem.references.map((reference, index) => <li key={index} id={'reference-' + (index + 1)} tabIndex={-1}>
-              {reference.url ? <a className="catalog-text-link" href={reference.url}>{reference.citation}<ArrowUpRight size={14} aria-hidden="true" /></a> : reference.citation}
-              {reference.role && <span>{literatureRoleLabel(reference.role, reference.asOf, t)}</span>}
-              {reference.locator && <span>{reference.locator}</span>}
+              <span>[{index + 1}]</span>
+              <div>
+                {reference.url ? <a className="catalog-text-link" href={reference.url}>{reference.citation}<ArrowUpRight size={14} aria-hidden="true" /></a> : reference.citation}
+                {reference.locator && <> {reference.locator}</>}
+                {reference.role && <span className="reference-role">{literatureRoleLabel(reference.role, reference.asOf, t)}</span>}
+              </div>
             </li>)}
           </ol>}
         </section>}
@@ -376,13 +382,14 @@ function ProblemArticle({ identifier, locale, contribute, account }: {
   </main>
 }
 
-function SolutionAcceptance({ problem, copy }: { problem: ProblemDetail; copy: Record<string, string> }) {
+function SolutionAcceptance({ problem, copy, locale }: { problem: ProblemDetail; copy: Record<string, string>; locale: Locale }) {
   const accepted = problem.acceptedSolution
   if (!accepted) return problem.status === 'unproved' ? null : <p className="solution-acceptance">{copy.unconfirmedMerge}</p>
   return <div className="solution-acceptance">
     <div className="solution-evidence">
       <strong>{copy.firstAcceptedBy.replace('{author}', '@' + accepted.login)}</strong>
       <a className="catalog-text-link" href={accepted.pullRequestUrl}>{copy.pullRequest} #{accepted.pullRequestNumber}</a>
+      <ProblemTime locale={locale} label={copy.pullRequestCreatedAt} value={accepted.pullRequestCreatedAt} />
       <a className="catalog-text-link" href={accepted.mergeUrl} title={accepted.mergeSha}>
         {copy.mergeCommit} <code>{accepted.mergeSha.slice(0, 12)}</code>
       </a>
@@ -424,7 +431,7 @@ function ProofContribution({ locale, problem }: { locale: Locale; problem: Probl
       <h1>{problem.acceptedSolution ? t.updateSolution : t.contributeProof}</h1>
       <p className="contribution-problem-name">{problem.title}</p>
       <span className="catalog-identifier">{problem.problemId}</span>
-      <SolutionAcceptance problem={problem} copy={t} />
+      <SolutionAcceptance problem={problem} copy={t} locale={locale} />
     </header>
     <div className="contribution-grid">
       <section className="contribution-panel" aria-labelledby="agent-heading">
@@ -490,6 +497,7 @@ function ProofHistory({ locale, problem, disproof = false }: { locale: Locale; p
             {t.pullRequest}{proof.pullRequestNumber && ' #' + proof.pullRequestNumber}<ArrowUpRight size={14} aria-hidden="true" />
           </a>
           {proof.author && <span>{t.prBy} @{proof.author.login}</span>}
+          <ProblemTime locale={locale} label={t.pullRequestCreatedAt} value={proof.pullRequestCreatedAt} />
         </div>}
         <a className="catalog-text-link" href={proof.commitUrl} title={proof.proofSha} aria-label={t.commit + ' ' + proof.proofSha}>
           <GitCommitHorizontal size={16} aria-hidden="true" /><code>{proof.proofSha.slice(0, 12)}</code><ArrowUpRight size={14} aria-hidden="true" />

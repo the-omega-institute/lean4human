@@ -394,7 +394,7 @@ pub(crate) fn with_accepted_solution() -> Document {
                 "regex": r"^[0-9a-f]{40}\z"
             }}
         ]},
-        doc! {"_id": 0, "author": 1, "verdict": 1, "pullRequestNumber": 1, "runId": 1,
+        doc! {"_id": 0, "author": 1, "verdict": 1, "pullRequestNumber": 1, "pullRequestCreatedAt": 1, "runId": 1,
         "runAttempt": 1, "proofSha": 1},
     )
 }
@@ -1646,6 +1646,8 @@ pub(crate) struct ProofRecord {
     run_attempt: Option<i64>,
     run_url: Option<String>,
     pull_request_number: Option<String>,
+    #[serde(default, deserialize_with = "optional_pr_time")]
+    pull_request_created_at: Option<String>,
     #[serde(default, deserialize_with = "optional_attribution")]
     author: Option<ProofAuthor>,
     #[serde(default, deserialize_with = "optional_attribution")]
@@ -1662,6 +1664,15 @@ where
     Ok(mongodb::bson::deserialize_from_bson(value).ok())
 }
 
+// PR creation time is optional display metadata in both provider responses and old records.
+pub(crate) fn optional_pr_time<'de, D>(input: D) -> std::result::Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value: Option<String> = optional_attribution(input)?;
+    Ok(value.filter(|raw| receipt::stamp(Some(raw)).is_some()))
+}
+
 #[derive(Deserialize, Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 struct ProofAuthor {
@@ -1672,6 +1683,8 @@ struct ProofAuthor {
 #[derive(Deserialize)]
 struct GithubPull {
     number: u64,
+    #[serde(default, deserialize_with = "optional_pr_time")]
+    created_at: Option<String>,
     base: GithubPullBase,
     user: Option<GithubUser>,
 }
@@ -1687,12 +1700,12 @@ struct GithubUser {
     login: String,
 }
 
-async fn pull_author(
+async fn pull_attribution(
     http: &reqwest::Client,
     endpoint: &str,
     repository_id: &str,
     pull_request_number: &str,
-) -> Option<ProofAuthor> {
+) -> Option<(ProofAuthor, Option<String>)> {
     let pull: GithubPull = http
         .get(endpoint)
         .header("User-Agent", "lean4human")
@@ -1712,9 +1725,14 @@ async fn pull_author(
         return None;
     }
     let user = pull.user?;
-    (user.id > 0 && !user.login.is_empty()).then(|| ProofAuthor {
-        github_id: user.id.to_string(),
-        login: user.login,
+    (user.id > 0 && !user.login.is_empty()).then(|| {
+        (
+            ProofAuthor {
+                github_id: user.id.to_string(),
+                login: user.login,
+            },
+            pull.created_at,
+        )
     })
 }
 
@@ -1754,13 +1772,20 @@ async fn refresh_author(
     let Some(number) = proof.pull_request_number.as_deref() else {
         return;
     };
-    if let Some(author) = pull_author(http, endpoint, &registration.repository_id, number).await {
+    if let Some((author, created_at)) =
+        pull_attribution(http, endpoint, &registration.repository_id, number).await
+    {
         if let Ok(author_doc) = serialize_to_document(&author) {
+            let mut attribution = doc! {"author": author_doc};
+            if let Some(created_at) = created_at {
+                attribution.insert("pullRequestCreatedAt", &created_at);
+                proof.pull_request_created_at = Some(created_at);
+            }
             let _ = records
                 .update_one(
                     filter,
                     doc! {
-                        "$set": {"author": author_doc},
+                        "$set": attribution,
                         "$unset": {"authorRetryAt": ""}
                     },
                 )
@@ -1803,6 +1828,10 @@ pub(crate) struct ProofCitation {
     run_url: Option<String>,
     pull_request_number: Option<String>,
     pull_request_url: Option<String>,
+    /// GitHub creation time of the associated PR, when present in its metadata.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(format = DateTime)]
+    pull_request_created_at: Option<String>,
     author: Option<ProofAuthor>,
 }
 
@@ -1839,6 +1868,7 @@ impl ProofRecord {
                     .as_deref()
                     .filter(|number| decimal(number))
                     .map(|number| format!("{repository_url}/pull/{number}")),
+                pull_request_created_at: self.pull_request_created_at,
                 run_id: self.run_id,
                 run_attempt: self.run_attempt,
                 pull_request_number: self.pull_request_number,

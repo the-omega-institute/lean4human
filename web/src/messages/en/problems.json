@@ -91,6 +91,8 @@
   "disprovedEmpty": "No problems have verified disproofs yet.",
   "disproofHistory": "Verified disproofs",
   "pullRequest": "Pull request",
+  "publishedAt": "Published",
+  "pullRequestCreatedAt": "PR opened",
   "moreDisproofs": "More disproof commits",
   "proposition": "Proposition",
   "repositoryHeading": "Repository",
