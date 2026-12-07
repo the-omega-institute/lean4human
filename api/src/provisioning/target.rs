@@ -40,6 +40,7 @@ pub(crate) const PROOF_WORKFLOW: &str = ".github/workflows/paper-proof.yml";
 pub(crate) struct PaperPolicy {
     pub checker: &'static str,
     pub proof_digest: &'static str,
+    pub(crate) receipt_upload_step: u64,
     pub(crate) publish_digest: &'static str,
     allow_solution_updates: bool,
     pub(crate) resolve_upstream: bool,
@@ -49,6 +50,7 @@ pub(crate) struct PaperPolicy {
 pub(crate) const PAPER_POLICIES: [PaperPolicy; 10] = [
     PaperPolicy {
         checker: CHECKER,
+        receipt_upload_step: 19,
         proof_digest: "3958fd9a7af43777e5c6fa695711e1e29dcf97432972f24bbc572bcd4cbc2030",
         publish_digest: "c28799dfd672623b064c363ea618b3338f00349d25e130a10fb42b19945fd3a2",
         allow_solution_updates: false,
@@ -56,6 +58,7 @@ pub(crate) const PAPER_POLICIES: [PaperPolicy; 10] = [
     },
     PaperPolicy {
         checker: UPDATE_CHECKER,
+        receipt_upload_step: 19,
         proof_digest: "c5d07c4eca5d42ad603c52052bde0f30d1725b1ff83635765711521557ba23dd",
         publish_digest: "5f54dfb8846915bb1f10053317c512e22d1e2629e9d3baf7f311fbf57f218e31",
         allow_solution_updates: true,
@@ -63,6 +66,7 @@ pub(crate) const PAPER_POLICIES: [PaperPolicy; 10] = [
     },
     PaperPolicy {
         checker: FORK_CHECKER,
+        receipt_upload_step: 19,
         proof_digest: "61b95fe1b80513cf1c858e42c3e78efa81815ec13d6f6fb72a0432a2416a1bb5",
         publish_digest: "e694df6c148cf7aad6ebf28fdfd5da7792b03b47f0f1188b5b486b2d60ec3bcf",
         allow_solution_updates: true,
@@ -70,6 +74,7 @@ pub(crate) const PAPER_POLICIES: [PaperPolicy; 10] = [
     },
     PaperPolicy {
         checker: VERIFIED_FORK_CHECKER,
+        receipt_upload_step: 19,
         proof_digest: "ce8ee4ad4df421f14c20a7c1fd5ad4eda28cb134cba1dbc1a41e67bd2fd44b5d",
         publish_digest: "259ecb5f8fad49db51fb598722a63c4955e24c871110a2bc1a3a182f99f337fa",
         allow_solution_updates: true,
@@ -77,6 +82,7 @@ pub(crate) const PAPER_POLICIES: [PaperPolicy; 10] = [
     },
     PaperPolicy {
         checker: RUN_UPSTREAM_CHECKER,
+        receipt_upload_step: 19,
         proof_digest: "06f6078414389029d038ce94bbd0244cc9ebddf74c51fa5b44d83cff9e11065f",
         publish_digest: "cdfd7f29b1960ba5a31fb3d8f3bcbd5186cea36b6f728f0217387a5df7df82ec",
         allow_solution_updates: true,
@@ -84,6 +90,7 @@ pub(crate) const PAPER_POLICIES: [PaperPolicy; 10] = [
     },
     PaperPolicy {
         checker: SITE_REVIEW_CHECKER,
+        receipt_upload_step: 19,
         proof_digest: "13acd7400efdb7c93772e899a9fcfb1fff3b0c40feb948f335cc2f12a2c32c60",
         publish_digest: "7443cc3c739649ba146267ae72545498e20d0d7cfd1c0895fbfdd813f1487a69",
         allow_solution_updates: true,
@@ -91,6 +98,7 @@ pub(crate) const PAPER_POLICIES: [PaperPolicy; 10] = [
     },
     PaperPolicy {
         checker: MODULE_CACHE_CHECKER,
+        receipt_upload_step: 19,
         proof_digest: "572ec22fbd1581054d9348f34d002ab7c9cdad2b5fa573775474be1031b659d2",
         publish_digest: "de90c5f2ffaaa1d78a7d9d084970224e377a6db3cdfa45c967deed18586f52e5",
         allow_solution_updates: true,
@@ -98,6 +106,7 @@ pub(crate) const PAPER_POLICIES: [PaperPolicy; 10] = [
     },
     PaperPolicy {
         checker: ORIGINAL_EVENT_CHECKER,
+        receipt_upload_step: 19,
         proof_digest: "c17ad12e3e1f9ce2754f39754625792726ee05b5f132e003a2cdda696404175d",
         publish_digest: "72eee4bb7722c446ec74eedaf81226b96b1620a3a74f3be63473e9002407252e",
         allow_solution_updates: true,
@@ -105,6 +114,7 @@ pub(crate) const PAPER_POLICIES: [PaperPolicy; 10] = [
     },
     PaperPolicy {
         checker: STAGED_CHECKER,
+        receipt_upload_step: 19,
         proof_digest: "320cb46ddf504ef2db0eb4084a6b582c03b3cc5d3f3fbdfc41688332f63156f4",
         publish_digest: "b6494c797fd1a973f1435a324de89f9f587c372a444771197306d07c468ff8ca",
         allow_solution_updates: true,
@@ -112,6 +122,7 @@ pub(crate) const PAPER_POLICIES: [PaperPolicy; 10] = [
     },
     PaperPolicy {
         checker: PUBLICATION_CHECKER,
+        receipt_upload_step: 18,
         proof_digest: "2fe01dd2a8121e6a29a0da337c7159418f51b1f01f9cc825c00f0040239541e4",
         publish_digest: "3c2433ea9bb921688d3b24d85e098107b62a838083d8e5b2b7ca545fecdee5e7",
         allow_solution_updates: true,

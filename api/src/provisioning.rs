@@ -120,9 +120,9 @@ struct VerifiedRepository {
 }
 
 pub(crate) use target::{
-    lean_file, paper_policy, publication_url, review_material_urls, PublisherRun, CHECKER,
-    FORK_CHECKER, MODULE_CACHE_CHECKER, ORIGINAL_EVENT_CHECKER, PAPER_POLICIES, PROOF_WORKFLOW,
-    PUBLISH_WORKFLOW, RUN_UPSTREAM_CHECKER, SITE_REVIEW_CHECKER, UPDATE_CHECKER,
+    lean_file, paper_policy, publication_url, review_material_urls, PaperPolicy, PublisherRun,
+    CHECKER, FORK_CHECKER, MODULE_CACHE_CHECKER, ORIGINAL_EVENT_CHECKER, PAPER_POLICIES,
+    PROOF_WORKFLOW, PUBLISH_WORKFLOW, RUN_UPSTREAM_CHECKER, SITE_REVIEW_CHECKER, UPDATE_CHECKER,
     VERIFIED_FORK_CHECKER,
 };
 
