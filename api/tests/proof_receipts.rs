@@ -916,6 +916,8 @@ async fn receipt_app(settings: &Settings, origin: &str) -> App {
 
 async fn receipt_get(app: &App, path: &str) -> axum::response::Response {
     router(app.clone())
+        .await
+        .unwrap()
         .oneshot(Request::get(path).body(Body::empty()).unwrap())
         .await
         .unwrap()
@@ -1090,6 +1092,8 @@ async fn retry_delivery(scenario: ReceiptScenario) {
     let read_attempt = || async { inbox.find_one(key.clone()).await.unwrap().unwrap() };
     let deliver = async |event: &Value| {
         router(app.clone())
+            .await
+            .unwrap()
             .oneshot(signed_request(&app, event))
             .await
             .unwrap()
@@ -1605,7 +1609,8 @@ async fn receipt_delivery(verdict: &str) {
         .await
         .unwrap();
     let completed = completed_event(1);
-    let send_event = |event: &Value| router(app.clone()).oneshot(signed_request(&app, event));
+    let service = router(app.clone()).await.unwrap();
+    let send_event = |event: &Value| service.clone().oneshot(signed_request(&app, event));
     let deliver_and_verify = || async {
         let response = send_event(&completed).await.unwrap();
         assert_eq!(response.status(), StatusCode::ACCEPTED);
@@ -1613,6 +1618,8 @@ async fn receipt_delivery(verdict: &str) {
     };
     let get = async |path: String| {
         let response = router(app.clone())
+            .await
+            .unwrap()
             .oneshot(Request::get(&path).body(Body::empty()).unwrap())
             .await
             .unwrap();
@@ -2380,6 +2387,8 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
             let mut failed = event.clone();
             failed["workflow_run"]["conclusion"] = json!("failure");
             let response = router(app.clone())
+                .await
+                .unwrap()
                 .oneshot(signed_request(&app, &failed))
                 .await
                 .unwrap();
@@ -2388,6 +2397,8 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
         }
         let deliver = || async {
             router(app.clone())
+                .await
+                .unwrap()
                 .oneshot(signed_request(&app, &event))
                 .await
                 .unwrap()
@@ -2597,7 +2608,13 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
                         .headers_mut()
                         .insert("x-github-event", "pull_request".parse().unwrap());
                     assert_eq!(
-                        router(app.clone()).oneshot(request).await.unwrap().status(),
+                        router(app.clone())
+                            .await
+                            .unwrap()
+                            .oneshot(request)
+                            .await
+                            .unwrap()
+                            .status(),
                         if unknown_permission {
                             StatusCode::SERVICE_UNAVAILABLE
                         } else {

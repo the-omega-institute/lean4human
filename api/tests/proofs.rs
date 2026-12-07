@@ -72,7 +72,13 @@ fn signed_request(body: &str, signature_body: &str, secret: &str) -> Request<Bod
 }
 
 async fn status(app: &App, request: Request<Body>) -> StatusCode {
-    router(app.clone()).oneshot(request).await.unwrap().status()
+    router(app.clone())
+        .await
+        .unwrap()
+        .oneshot(request)
+        .await
+        .unwrap()
+        .status()
 }
 
 #[tokio::test]
@@ -210,6 +216,8 @@ fn mongo_settings() -> Settings {
 
 async fn read(app: &App, path: &str) -> (StatusCode, Value) {
     let (parts, body) = router(app.clone())
+        .await
+        .unwrap()
         .oneshot(Request::get(path).body(Body::empty()).unwrap())
         .await
         .unwrap()
