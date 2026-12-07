@@ -5,6 +5,12 @@ description: 从 trureturing 线索或指定论文批量录入 Lean4Human 开放
 
 # 批量录入开放问题
 
+## 并行派发
+
+使用 SSHX Codex runner 按题并行。先按论文固定版本、原题号或段落、独立子问确定每题的范围和归属，再为每题各派一名实现者和一名独立评审者。通过已安装 SSHX 技能的 `scripts/run-codex-worker.sh` 派发 `implementation` 和 `review`，每题使用独立工作目录。实现者负责查重、准备题面和 Lean，并在有完整解答时准备题仓 PR。评审者直接读论文和固定提交中的文件，独立核对题面及解答。不同题并行推进，同一题先取得冻结题面再审核，先取得目标准入再提交解答。等待 runner 退出或收到完成通知后读取一次实际结果。
+
+每题沿同一题号交接。交接材料包含原题位置、已核对的数学范围、发布请求及幂等键、草稿 ID 或永久题号。已有解答时附固定上游提交、声明位置及拟提交的 Lean 文件。评审结果指明本次核对的提交、结论和发现的问题，修订后由该题评审者复核受影响的范围。
+
 ## 从索引回到原文
 
 从 `the-omega-institute/trureturing` 解析并固定本批使用的完整提交 SHA。读该版本的 `skills/autonomous-research/SKILL.md` 中关于外部问题和 `Problems/` 的约定，从问题档案追到所引论文、原题位置、研究记录及 Lean 声明。批量枚举可用 Git 的子树清单；使用 GitHub API 时取 `Problems` 子树，检查分页和 `truncated`。记录扫描版本、范围、档案数与本批实际核读数。一份档案可能涉及多个问题或子问。只扫描目录时，只报告目录覆盖范围。
@@ -35,15 +41,15 @@ description: 从 trureturing 线索或指定论文批量录入 Lean4Human 开放
 
 原论文以开放问题或猜想提出、且在该版本中未给出完整答案的命题，按原文登记 `targetRegistration.kind=open-question`。即使 trureturing 已有完整 Lean 证明或否证，仍保留该登记和原文分类，并提交或复用管理员引用 PR。trureturing 只列作引用来源。后续书面解答注明实际作者、版本和出处。原论文自身给出完整解答时才在原文背景中写“原文已解”。Lean4Human 的 `proved` / `disproved` 由固定目标的站内验证回执产生。[文献角色与结果展示](../../../docs/architecture-literature-context.zh.md)
 
-## 逐题去重，再发布
+## 第一阶段：录入题面并完成来源审核
 
 1. 比较本批候选、同一任务中已分配的条目以及库内记录。读完 `GET /api/v1/problems?tag.status=all`，将 `nextBefore` 作为下一页的 `before` 并保留筛选参数。用现有授权读完 `GET /api/v1/admin/problems`，将 `nextCursor` 作为下一页的 `before`。检查草稿、建仓中、就绪及撤回记录的详情，必要时打开已有题仓的冻结原稿、`Target.lean`、待合入和已合入 PR。公开列表的默认筛选只含待验证题。
 2. 用 DOI 或带版本 arXiv ID、原题号/页码、作者和标题别名找候选，再比对定义、量词、假设和结论。翻译、改题名或等价改写复用同一题号；同一论文的不同子问、一般题与特例分别比对。已有同题草稿时，打开原 ID 核实缺项，用 `PUT /api/v1/admin/problems/{id}` 提交当前 revision 和补齐的完整 content，用返回的新 revision 发布。已编号的条目沿原记录继续。遇到已撤回的同题，查明原记录及撤回依据，在本批标注跳过。无法判定是否重复时保留两个定位，暂停该条写入。同一命题由一个录入者提交。
 3. 发布前准备原作者、精确定位、已有成果归功、中英文题名／题面／价值、假设、Lean 输入及带定位的参考文献。Lean 定义由读者能对照原文的数学对象构成。用现有授权连接和部署的接口提交 JSON。通过 NyxID CLI 写入时显式传 `--header 'Content-Type: application/json'`。完整新题使用 `POST /api/v1/problems/publications`，每个逻辑发布保存一个小写 UUID `Idempotency-Key` 和原请求。同主体、同键、同内容可重放；已有草稿走 `POST /api/v1/admin/problems/{id}/publish` 加保存的 revision。失败读回原 ObjectId、错误和建仓步骤，已编号时按需要在原记录 `recover`。[发布字段与返回值](../../../api/src/publishing-openapi.json) · [连接与发布身份](../../../docs/identity.zh.md)
-4. 从 `GET /api/v1/admin/problems/{id}/review` 取冻结原稿坐标。逐项核对论文、原稿与实际 Lean 文件，依据真实发现提交来源审核，跟进题仓维护 PR 及目标准入。读回原题号的 `ready`、题面、标签和引文。未解决的样例到此记录其实际 Lean 状态。
+4. 评审者从 `GET /api/v1/admin/problems/{id}/review` 取冻结原稿坐标，逐项对照论文、冻结原稿和实际 `Target.lean`，提交与该版本相符的来源审核。跟进题仓维护 PR 及默认分支目标准入，读回原题号的 `ready`、题面、标签和引文。尚无完整形式化解答的题到此记录其实际状态。
 
-## 用管理员题仓 PR 引用已有解答
+## 第二阶段：通过管理员题仓 PR 合入已有解答
 
 对有完整已解证据的题，查题仓是否已有同一目标、同一方向的引用 PR 或回执。有则复用；缺少时，在获准的管理员账号下从题仓当前默认分支开同仓证明 PR。先读该题仓的投稿契约。在允许的解答文件中导入冻结目标及上游模块，按题仓约定用 `-- trureturing-ref: <完整提交 SHA>` 固定上游，调用实际声明证明目标或其否定。PR 正文指明原论文作者、题号、原文状态和固定声明链接，解释该声明为何能回答完整原题。有书面解答时另附作者和定位。只有文字文献时可以引用，尚缺可验证的证明时把该项记为待办。已有书面答案的题同样等待本站回执。[管理员引用 PR 实例](https://github.com/lean4human/L4H-20261206-202132-4942-DDMOGScaledSiteArcMinima/pull/2)
 
-沿题仓登记的检查和合入流程，核对默认分支落地 SHA、实际 `paper-proof` 运行及公开 `GET /api/v1/problems/{problemId}/proofs`。逐项对照起初的全文清单，回报原文定位、文献状态、决定（新增、复用或待核实）、草稿 ID 或永久题号，以及已有的管理员 PR 和站内验证方向。待核实项写明缺口；尚无完整形式化解答的题止于题目录入。以同一批重新查重，核实第二次会复用哪些记录。
+评审者按同一冻结目标检查解答的完整范围、证明或否证方向、固定的上游提交和声明，以及该 PR 提交对应的实际检查结果。沿题仓登记流程合入，核对默认分支落地 SHA、成功的 `paper-proof` 运行及公开 `GET /api/v1/problems/{problemId}/proofs`。逐项对照起初的全文清单，回报原文定位、文献状态、决定（新增、复用或待核实）、草稿 ID 或永久题号，以及解答 PR 和站内验证方向。待核实项写明具体缺口。以同一批重新查重，核实第二次会复用哪些记录。
