@@ -17,6 +17,12 @@ description: 从 trureturing 线索或指定论文批量录入 Lean4Human 开放
 
 ## 给各项结论找到出处
 
+所引版本有 HTML 全文时，默认把该题的网页直达链接填入 `references[].url`，并在同条引文的 `locator` 写明题号、子问或可检索的原句。题仓 Issue 和 PR 引用原文时复用该题的定位。
+
+- 优先取网页已有的问题、猜想、定理或段落锚点，核对落点处的原句。
+- 缺少逐题锚点时，可用已验证能选中原句的文本片段链接（`#:~:text=…`）。仍无法直达时，链接到最近的章节或全文网页，保留文字定位。
+- 仅有 PDF 全文时，链接到对应页（`#page=N`，从文件首页起计），在 `locator` 写论文印刷页码或原题号。
+
 | 读到的证据 | 在 Lean4Human 的写法 |
 | --- | --- |
 | 论文标为 Conjecture，或作者实际提出 Question / Problem | 复用 `source`、`form` 标签，分别按出处和原文选 `research-paper`、`conjecture` 或 `open-question`。原文有猜想时可为该处引文标 `original-conjecture`。 |
