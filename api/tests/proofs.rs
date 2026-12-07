@@ -903,7 +903,7 @@ async fn canonical_history_deduplicates_verified_runs_for_the_pinned_target() {
     assert_eq!(history["proofs"][0]["trureturingRevision"], PROOF);
     let (_, detail) = read(&reopened, &format!("/api/v1/problems/{CANONICAL_ID}")).await;
     assert_eq!(detail["disproofs"][0]["trureturingRevision"], PROOF);
-    assert_eq!(detail["inscription"]["trureturingRevision"], PROOF);
+    assert!(detail.get("inscription").is_none());
     assert_eq!(history["proofs"][0]["author"]["githubId"], AUTHOR);
 
     let (_, page) = read(&reopened, &format!("{path}?after={PROOF}")).await;

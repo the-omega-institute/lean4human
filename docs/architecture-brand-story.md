@@ -54,7 +54,7 @@ This document pairs with the [Brand Audit, Strategy & Narrative Blueprint](brand
 +------------------------------------------------------------------------------+
 |  Rust Axum API (api/src/problems.rs, api/src/proofs.rs, catalog_policy.rs)   |
 |                                                                              |
-|  - with_proof_decision() projects _id (UTC verifiedAt), verdict, proofSha,   |
+|  - with_accepted_solution() projects _id (UTC verifiedAt), verdict, proofSha, |
 |    pullRequestNumber, runId, runAttempt, runUrl, author { githubId, login }  |
 |  - GET /api/v1/problems          -> ProblemSummary (+ optional inscription)  |
 |  - GET /api/v1/problems/{id}     -> ProblemDetail  (+ optional inscription)  |
@@ -65,7 +65,7 @@ This document pairs with the [Brand Audit, Strategy & Narrative Blueprint](brand
                                        v
 +------------------------------------------------------------------------------+
 |  MongoDB (Existing collections — ZERO schema migration)                      |
-|  - proofProblems (stage="ready", proofDecision -> ObjectId, repository.url)  |
+|  - proofProblems (stage="ready", proofDecision, acceptedSolution, repository) |
 |  - proofRecords  (_id -> UTC verifiedAt, verdict, proofSha, PR, run, author) |
 +------------------------------------------------------------------------------+
 
@@ -82,18 +82,17 @@ This document pairs with the [Brand Audit, Strategy & Narrative Blueprint](brand
 
 ### Root Cause
 
-`with_proof_decision()` in `api/src/proofs.rs` already resolves the deciding receipt (`_id == $proofDecision`) in `proofRecords`, yet projects only `{"_id": 0, "verdict": 1}`, discarding the discoverer's `author`, `proofSha`, PR number, CI run metadata, and MongoDB ObjectId timestamp. Consequently, neither the Homepage nor the Catalog can show whose name is inscribed on a settled proposition, and `ProblemDetail` cannot highlight the deciding first verification among hash-ordered proof commits.
+`proofDecision` supplies the catalog verdict from the deciding CI receipt. The existing `acceptedSolution` projection identifies the first verified proof or disproof to land on protected `main`. Showing the PR author, proof SHA, CI run and receipt timestamp from that same accepted proof links the inscription to the landed solution.
 
 ### Backwards-Compatible Extensions
 
 1. **Optional `inscription: Option<ProofInscription>` on `ProblemSummary` and `ProblemDetail`:**
-   - Exposed only when a verified deciding receipt exists and the registered `repository.url` is valid; omitted on `unproved` problems.
+   - Exposed for settled problems with a valid repository URL and a verified `acceptedSolution` receipt. While merge evidence or author identity is pending, the field is omitted and the verification history remains available.
    - Fields: `verdict` (`proved` | `disproved`), `proofSha`, `commitUrl`, `pullRequestNumber`, `pullRequestUrl`, `runId`, `runAttempt`, `runUrl`, `author` (`{ githubId, login } | null`), and `verifiedAt` (UTC RFC3339 derived from `proofRecords._id.timestamp()`).
-   - Graceful degradation: when `author` is absent on a historical receipt, `inscription` still exposes the verified commit, PR, run, and timestamp without fabricating an author handle.
 2. **`GET /api/v1/problems/overview` (`CatalogOverview`):**
    - Rejects unknown query parameters with HTTP `400 invalid_catalog_query`.
-   - Returns `{ totalProblems, unprovedProblems, provedProblems, disprovedProblems, inscribedDiscoverers }`, computed directly over `problems::ready()` + `with_proof_decision()` with a 3-second `max_time` budget.
-   - `inscribedDiscoverers` counts distinct valid decimal `author.githubId` values across deciding receipts on ready problems so renames never double-count.
+   - Returns `{ totalProblems, unprovedProblems, provedProblems, disprovedProblems, inscribedDiscoverers }` over `problems::ready()` with a 3-second aggregation budget.
+   - `with_proof_decision()` supplies status counts. `inscribedDiscoverers` deduplicates the GitHub IDs of discoverers whose accepted proofs qualify for public inscriptions.
 3. **Verus Policy Proofs:**
    - `api/src/catalog_policy.rs`: verified pure helpers covering `inscription` exposure eligibility and overview total consistency.
    - `.chrono-harness/verification/browser_policy.rs` & `web/src/browserPolicy.ts`: `inscription_display(settled, has_inscription, has_author) -> Hidden | CommitOnly | Named`.

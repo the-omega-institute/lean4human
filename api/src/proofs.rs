@@ -369,10 +369,7 @@ pub(crate) fn with_proof_decision() -> Document {
             {"$eq": [{"$type": "$problemId"}, "missing"]},
             {"$eq": ["$_id", "$$decision"]}
         ]},
-        doc! {
-            "_id": 1, "verdict": 1, "proofSha": 1, "trureturingRevision": 1,
-            "runId": 1, "runAttempt": 1, "runUrl": 1, "pullRequestNumber": 1, "author": 1
-        },
+        doc! {"_id": 0, "verdict": 1},
     )
 }
 
@@ -397,8 +394,8 @@ pub(crate) fn with_accepted_solution() -> Document {
                 "regex": r"^[0-9a-f]{40}\z"
             }}
         ]},
-        doc! {"_id": 0, "author": 1, "verdict": 1, "pullRequestNumber": 1, "pullRequestCreatedAt": 1, "runId": 1,
-        "runAttempt": 1, "proofSha": 1},
+        doc! {"_id": 1, "author": 1, "verdict": 1, "pullRequestNumber": 1, "pullRequestCreatedAt": 1,
+        "runId": 1, "runAttempt": 1, "runUrl": 1, "proofSha": 1, "trureturingRevision": 1},
     )
 }
 
@@ -1663,18 +1660,14 @@ pub(crate) struct ProofRecord {
 }
 
 #[derive(Deserialize)]
-pub(crate) struct ProofDecisionRow {
+pub(crate) struct AcceptedProofRow {
     #[serde(rename = "_id")]
     id: ObjectId,
     #[serde(flatten)]
     record: ProofRecord,
 }
 
-impl ProofDecisionRow {
-    pub(crate) fn verdict(&self) -> ProofVerdict {
-        self.record.verdict
-    }
-
+impl AcceptedProofRow {
     pub(crate) fn into_inscription(self, repository: &url::Url) -> ProofInscription {
         let proof = self.record.public(repository.as_str());
         ProofInscription {
@@ -1917,7 +1910,7 @@ pub(crate) struct ProofInscription {
     commit_url: String,
     #[serde(flatten)]
     citation: ProofCitation,
-    /// UTC time from the deciding receipt's ObjectId, to the second.
+    /// UTC verification time from the accepted proof receipt's ObjectId.
     #[schema(format = DateTime)]
     verified_at: String,
 }

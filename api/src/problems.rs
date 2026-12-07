@@ -1,9 +1,9 @@
 use super::*;
 use crate::catalog_policy as policy;
 use crate::proofs::{
-    decimal, decision_verdict, proof_binding, registered_proofs, sha, with_accepted_solution,
-    with_contribution_receipt, with_proof_decision, ProofCitation, ProofDecisionRow,
-    ProofInscription, ProofRecord, ProofVerdict, GITHUB_ID_PATTERN,
+    decision_verdict, proof_binding, registered_proofs, sha, with_accepted_solution,
+    with_contribution_receipt, with_proof_decision, AcceptedProofRow, ProofCitation,
+    ProofInscription, ProofRecord, ProofVerdict,
 };
 use crate::publishing::MAX_SUBJECT_BYTES;
 use crate::tags::{system_key, system_tags, Tag, TagCategory};
@@ -15,7 +15,7 @@ use mongodb::{
     Collection, IndexModel,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use tokio::sync::OnceCell;
 use url::Url;
 use utoipa::ToSchema;
@@ -478,7 +478,7 @@ struct SummaryRow {
     tags: Vec<Tag>,
     status: ProofStatus,
     repository: Option<Bson>,
-    decision: Option<ProofDecisionRow>,
+    accepted_proof: Option<AcceptedProofRow>,
     #[serde(flatten)]
     literature: LiteratureRow,
 }
@@ -503,15 +503,20 @@ struct ProblemSummary {
 }
 
 fn inscription(
-    decision: Option<ProofDecisionRow>,
+    status: ProofStatus,
+    accepted_proof: Option<AcceptedProofRow>,
     repository: Option<&Url>,
 ) -> Option<ProofInscription> {
-    if !policy::inscription_visible(decision.is_some(), repository.is_some()) {
+    if !policy::inscription_visible(
+        !matches!(status, ProofStatus::Unproved),
+        accepted_proof.is_some(),
+        repository.is_some(),
+    ) {
         return None;
     }
-    decision
+    accepted_proof
         .zip(repository)
-        .map(|(decision, repository)| decision.into_inscription(repository))
+        .map(|(proof, repository)| proof.into_inscription(repository))
 }
 
 impl ProblemSummary {
@@ -533,7 +538,7 @@ impl ProblemSummary {
             tags: row.tags,
             status: row.status,
             literature,
-            inscription: inscription(row.decision, base.as_ref()),
+            inscription: inscription(row.status, row.accepted_proof, base.as_ref()),
         })
     }
 }
@@ -628,15 +633,16 @@ async fn list(State(app): State<App>, RawQuery(raw): RawQuery) -> Result<Json<Pr
             limit,
         ]);
     }
-    pipeline.push(
+    pipeline.extend([
+        with_accepted_solution(),
         doc! {"$project": {
             "_id": 0, "problemId": 1, "title": translated(browse.locale, "title", "$title"),
             "publishedAt": publication_time(),
             "subjectKeys": {"$ifNull": ["$subjects", []]}, "subjects": translated_subjects(browse.locale), "tags": {"$ifNull": ["$tags", []]}, "status": 1,
             "references": 1, "verifiedContribution": {"$arrayElemAt": ["$contributionReceipt", 0]},
-            "repository.url": 1, "decision": {"$arrayElemAt": ["$proofConclusion", 0]}
+            "repository.url": 1, "acceptedProof": {"$arrayElemAt": ["$acceptedSolutionReceipt", 0]}
         }},
-    );
+    ]);
     let mut rows: Vec<SummaryRow> = collection
         .aggregate(pipeline)
         .with_type()
@@ -676,7 +682,14 @@ struct OverviewRow {
     unproved_problems: u64,
     proved_problems: u64,
     disproved_problems: u64,
-    discoverer_ids: Vec<Bson>,
+    discoverers: Vec<Option<OverviewDiscoverer>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OverviewDiscoverer {
+    github_id: String,
+    repository_url: String,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -707,20 +720,20 @@ async fn overview(
         .aggregate([
             doc! {"$match": ready()},
             with_proof_decision(),
+            with_accepted_solution(),
             doc! {"$project": {
                 "_id": 0,
                 "status": {"$ifNull": [decision_verdict(), "unproved"]},
-                "discovererId": {"$let": {
-                    "vars": {"id": {"$arrayElemAt": ["$proofConclusion.author.githubId", 0]}},
-                    "in": {"$cond": [
-                        {"$eq": [{"$type": "$$id"}, "string"]},
-                        {"$cond": [
-                            {"$regexMatch": {"input": "$$id", "regex": GITHUB_ID_PATTERN}},
-                            "$$id", Bson::Null
-                        ]},
-                        Bson::Null
-                    ]}
-                }}
+                "discoverer": {"$cond": [
+                    {"$and": [
+                        {"$gt": [{"$size": "$proofConclusion"}, 0]},
+                        {"$gt": [{"$size": "$acceptedSolutionReceipt"}, 0]},
+                        {"$eq": [{"$type": "$repository.url"}, "string"]}
+                    ]},
+                    {"githubId": {"$arrayElemAt": ["$acceptedSolutionReceipt.author.githubId", 0]},
+                        "repositoryUrl": "$repository.url"},
+                    Bson::Null
+                ]}
             }},
             doc! {"$group": {
                 "_id": Bson::Null,
@@ -728,7 +741,7 @@ async fn overview(
                 "unprovedProblems": {"$sum": {"$cond": [{"$eq": ["$status", "unproved"]}, 1, 0]}},
                 "provedProblems": {"$sum": {"$cond": [{"$eq": ["$status", "proved"]}, 1, 0]}},
                 "disprovedProblems": {"$sum": {"$cond": [{"$eq": ["$status", "disproved"]}, 1, 0]}},
-                "discovererIds": {"$addToSet": "$discovererId"}
+                "discoverers": {"$addToSet": "$discoverer"}
             }},
         ])
         .with_type::<OverviewRow>()
@@ -747,11 +760,13 @@ async fn overview(
         return Err(INVALID_RECORD);
     }
     let inscribed_discoverers = row
-        .discoverer_ids
-        .iter()
-        .filter_map(Bson::as_str)
-        .filter(|id| decimal(id))
-        .count() as u64;
+        .discoverers
+        .into_iter()
+        .flatten()
+        .filter(|entry| repository_url(&entry.repository_url).is_some())
+        .map(|entry| entry.github_id)
+        .collect::<HashSet<_>>()
+        .len() as u64;
     Ok(Json(CatalogOverview {
         total_problems: row.total_problems,
         unproved_problems: row.unproved_problems,
@@ -997,7 +1012,8 @@ struct DetailRow {
     repository: RepositoryRow,
     target: Target,
     accepted_solution: Option<AcceptedSolutionReceipt>,
-    decision: Option<ProofDecisionRow>,
+    verdict: Option<ProofVerdict>,
+    accepted_proof: Option<AcceptedProofRow>,
 }
 
 #[derive(Deserialize, Serialize, ToSchema)]
@@ -1250,7 +1266,8 @@ async fn detail(
                         "pullRequestNumber": "$$receipt.pullRequestNumber", "pullRequestCreatedAt": "$$receipt.pullRequestCreatedAt",
                         "mergeSha": "$acceptedSolution.mergeSha"}
                 }}, 0]},
-                "decision": {"$arrayElemAt": ["$proofConclusion", 0]},
+                "verdict": decision_verdict(),
+                "acceptedProof": {"$arrayElemAt": ["$acceptedSolutionReceipt", 0]},
                 "verifiedContribution": {"$arrayElemAt": ["$contributionReceipt", 0]}
             }},
         ])
@@ -1286,7 +1303,7 @@ async fn detail(
             (expected.as_str() == stored).then(|| stored.clone())
         }),
     };
-    let (proofs, disproofs) = if row.decision.is_some() {
+    let (proofs, disproofs) = if row.verdict.is_some() {
         let evidence = app.store.proof_records().await?.clone_with_type();
         let binding = registered_proofs(
             proof_binding(
@@ -1318,7 +1335,7 @@ async fn detail(
     } else {
         (EvidencePage::default(), EvidencePage::default())
     };
-    let status = row.decision.as_ref().map(ProofDecisionRow::verdict).into();
+    let status = row.verdict.into();
     let literature = row.literature.public(locale);
     literature.append_tags(&mut row.tags, status);
     let references = row
@@ -1359,7 +1376,7 @@ async fn detail(
         next_proof_before: proofs.next_before,
         disproofs: disproofs.entries,
         next_disproof_before: disproofs.next_before,
-        inscription: inscription(row.decision, Some(&base)),
+        inscription: inscription(status, row.accepted_proof, Some(&base)),
     }))
 }
 

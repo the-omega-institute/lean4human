@@ -296,10 +296,14 @@ pub fn editorial_options_limit(system: usize) -> usize {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(visible =>
-    ensures visible <==> has_decision && valid_repository,
+    ensures visible <==> settled && has_accepted_proof && valid_repository,
 ))]
-pub fn inscription_visible(has_decision: bool, valid_repository: bool) -> bool {
-    has_decision && valid_repository
+pub fn inscription_visible(
+    settled: bool,
+    has_accepted_proof: bool,
+    valid_repository: bool,
+) -> bool {
+    settled && has_accepted_proof && valid_repository
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(consistent =>
@@ -325,10 +329,11 @@ verus! {
         let changed = contribution_access(true, BindingObservation::AfterRead { same_account: false });
         assert(ready matches ContributionAccess::Publish);
         assert(changed matches ContributionAccess::Changed);
-        let visible = inscription_visible(true, true);
-        let no_decision = inscription_visible(false, true);
-        let invalid_repository = inscription_visible(true, false);
-        assert(visible && !no_decision && !invalid_repository);
+        let visible = inscription_visible(true, true, true);
+        let pending_merge = inscription_visible(true, false, true);
+        let unproved = inscription_visible(false, true, true);
+        let invalid_repository = inscription_visible(true, true, false);
+        assert(visible && !pending_merge && !unproved && !invalid_repository);
         let empty = overview_totals_consistent(0, 0, 0, 0);
         let mixed = overview_totals_consistent(8, 1, 6, 1);
         let inconsistent = overview_totals_consistent(8, 1, 6, 0);

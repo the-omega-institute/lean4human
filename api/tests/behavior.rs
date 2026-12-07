@@ -353,10 +353,10 @@ async fn catalog_overview_rejects_query_parameters() {
 fn catalog_inscription_and_overview_policy_covers_boundary_values() {
     use crate::catalog_policy::{inscription_visible, overview_totals_consistent};
 
-    assert!(inscription_visible(true, true));
-    assert!(!inscription_visible(true, false));
-    assert!(!inscription_visible(false, true));
-    assert!(!inscription_visible(false, false));
+    assert!(inscription_visible(true, true, true));
+    assert!(!inscription_visible(false, true, true));
+    assert!(!inscription_visible(true, false, true));
+    assert!(!inscription_visible(true, true, false));
     assert!(overview_totals_consistent(0, 0, 0, 0));
     assert!(overview_totals_consistent(8, 1, 6, 1));
     assert!(overview_totals_consistent(u64::MAX, 1, u64::MAX - 2, 1));
@@ -372,7 +372,7 @@ fn catalog_inscription_and_overview_policy_covers_boundary_values() {
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
-async fn public_catalog_inscription_and_overview_use_the_deciding_receipt() {
+async fn public_catalog_inscription_and_overview_require_the_first_landed_receipt() {
     use mongodb::bson::{doc, Bson, Document};
 
     let app = mongo_app().await;
@@ -405,6 +405,12 @@ async fn public_catalog_inscription_and_overview_use_the_deciding_receipt() {
             Some(author("123".into(), "renamed")),
         ),
         ("Unproved", "ready", None, None),
+        (
+            "PendingMerge",
+            "ready",
+            Some("proved"),
+            Some(author("654".into(), "pending")),
+        ),
         ("Anonymous", "ready", Some("proved"), None),
         (
             "Overflow",
@@ -498,7 +504,20 @@ async fn public_catalog_inscription_and_overview_use_the_deciding_receipt() {
             if let Some(attribution) = attribution {
                 proof.insert("author", attribution);
             }
+            if name != "PendingMerge" {
+                problem.insert(
+                    "acceptedSolution",
+                    doc! {"proofId": decision, "mergeSha": "b".repeat(40)},
+                );
+            }
             if name == "Proved" {
+                let verified_only_id = ObjectId::parse_str("6b16965f0000000000000000").unwrap();
+                let mut verified_only = proof.clone();
+                verified_only.insert("_id", verified_only_id);
+                verified_only.insert("proofSha", "e".repeat(40));
+                verified_only.insert("author", author("987".into(), "verified-only"));
+                proof_rows.push(verified_only);
+                problem.insert("proofDecision", verified_only_id);
                 later_receipt = proof.clone();
                 later_receipt.insert(
                     "_id",
@@ -550,23 +569,27 @@ async fn public_catalog_inscription_and_overview_use_the_deciding_receipt() {
             })
         );
     }
-    for name in ["Unproved", "MissingRepositoryUrl", "InvalidRepositoryUrl"] {
-        assert!(summary(name).get("inscription").is_none(), "{name}");
-    }
     for name in [
+        "Unproved",
+        "PendingMerge",
+        "MissingRepositoryUrl",
+        "InvalidRepositoryUrl",
         "Anonymous",
         "Overflow",
         "Malformed",
         "LeadingZero",
         "EmptyLogin",
     ] {
-        assert_eq!(
-            summary(name)["inscription"].get("author"),
-            Some(&Value::Null),
-            "{name}"
-        );
+        assert!(summary(name).get("inscription").is_none(), "{name}");
     }
-    for name in ["Proved", "Disproved", "Anonymous", "Unproved"] {
+    assert_eq!(summary("PendingMerge")["status"], "proved");
+    for name in [
+        "Proved",
+        "Disproved",
+        "PendingMerge",
+        "Anonymous",
+        "Unproved",
+    ] {
         let detail = expect(
             &app,
             M::GET,
@@ -581,16 +604,36 @@ async fn public_catalog_inscription_and_overview_use_the_deciding_receipt() {
             summary(name).get("inscription"),
             "{name}"
         );
+        if let Some(inscription) = detail.get("inscription") {
+            assert_eq!(
+                inscription["author"]["githubId"],
+                detail["acceptedSolution"]["githubId"]
+            );
+            assert_eq!(
+                inscription["author"]["login"],
+                detail["acceptedSolution"]["login"]
+            );
+            assert_eq!(
+                inscription["pullRequestNumber"],
+                detail["acceptedSolution"]["pullRequestNumber"]
+            );
+            assert_eq!(
+                inscription["pullRequestUrl"],
+                detail["acceptedSolution"]["pullRequestUrl"]
+            );
+        } else {
+            assert!(detail["acceptedSolution"].is_null(), "{name}");
+        }
         if name == "Proved" {
-            assert_eq!(detail["proofs"].as_array().unwrap().len(), 2);
+            assert_eq!(detail["proofs"].as_array().unwrap().len(), 3);
             assert_eq!(detail["proofs"][0]["proofSha"], "f".repeat(40));
         }
     }
     assert_eq!(
         expect(&app, M::GET, overview, &headers, Value::Null, 200).await,
         json!({
-            "totalProblems": 10, "unprovedProblems": 1, "provedProblems": 7,
-            "disprovedProblems": 2, "inscribedDiscoverers": 2
+            "totalProblems": 11, "unprovedProblems": 1, "provedProblems": 8,
+            "disprovedProblems": 2, "inscribedDiscoverers": 1
         })
     );
     app.store.db.drop().await.unwrap();
