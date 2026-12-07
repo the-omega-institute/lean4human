@@ -36,11 +36,13 @@ export type ObservatoryRenderer = {
 }
 
 // Scene constants shared with observatoryCanvas.ts so both paths draw the same orrery.
-export const floorY = -1.55
-export const floorRadius = 3.9
+// The deck is sized to one sculpture: the tallest specimen (arc-cell, half-height
+// 1.233 at its scale of 1) still clears floorY by 0.277 at the lowest point of its bob.
+export const floorY = -1.45
+export const floorRadius = 3.25
 // Inner gold, slate and outer gold rings.
-export const orbitRings: Vec3 = [1.2, 1.95, 2.65]
-export const outerRing = 3.4
+export const orbitRings: Vec3 = [1.05, 1.65, 2.25]
+export const outerRing = 2.78
 export const tickCount = 72
 export const cardinalEvery = 6
 export const starCount = 240
@@ -65,8 +67,25 @@ export const materials: Record<MathMaterialSlot, SurfaceMaterial> = {
 const materialSlots = [0, 1, 2, 3, 4] as const
 
 const sculptureSpin = 0.8 // times the specimen's own orbit speed
-const cameraTargetY = -0.6
-const cameraDistance = 10
+// Per-specimen scale so the four read at a similar size: the squat hopf and
+// klein grow most and arc-cell, the tallest, stays at its modelled size. On
+// 1440 × 460 the resting heights are hopf 43%, klein 38%, golden-breath 49%
+// and arc-cell 54% of the canvas.
+const specimenScale: Record<MathSpecimenId, number> = {
+  hopf: 1.35,
+  'arc-cell': 1,
+  klein: 1.4,
+  'golden-breath': 1.15,
+}
+const sculptureLift = 0.12
+// Raising the target raises the camera, which moves the scene down the canvas.
+// At this height and distance, raised by wideRaise (NDC), on 1440 × 460 and
+// 1920 × 480 every specimen rests centred at 38%–39% of the height and stays
+// within 10%–65% under full pointer parallax, inside the 8%–84% the mask
+// leaves fully opaque; the outer ring spans 50%–91%.
+const cameraTargetY = -0.46
+const cameraDistance = 8.85
+const wideRaise = 0.06
 const cameraPitch = 0.28
 const fieldOfView = 34 * Math.PI / 180
 // mathModels: a positive frustum shift moves the optical centre left. On wide
@@ -75,11 +94,14 @@ const fieldOfView = 34 * Math.PI / 180
 const sideShift = -0.48
 const belowShift = 0.58
 // At or below 640 CSS px (the stacked @media in styles.css) the canvas is its
-// own band under the text, so the orrery sits dead centre. From this distance
-// the bounding sphere and the outer ring span 23%–80% of the band height at
-// any aspect, inside the 12%–84% the mask leaves fully opaque.
+// own band under the text, so the orrery is centred across it. From this
+// distance, raised by stackedRaise (NDC), every specimen stays within 14%–64%
+// of the band height at any aspect and the outer ring within 50%–87%, inside
+// the 7%–88% the mask leaves fully opaque, so the tallest one starts just under
+// the actions.
 const stackedBreakpoint = 640
-const stackedDistance = 13
+const stackedDistance = 9.6
+const stackedRaise = 0.05
 // Optical-centre offset right of the canvas middle, in CSS px: 24.5% of the
 // width, capped so ultrawide screens keep it inside the 1220px .shell column.
 function sideOffsetShift(cssWidth?: number) {
@@ -115,14 +137,15 @@ export function observatoryCamera(frame: ObservatoryFrame, aspect: number, cssWi
   const view = mat4LookAt(eye, [0, cameraTargetY, 0], [0, 1, 0])
   const projection = mat4Perspective(fieldOfView, aspect, 0.1, 80, stacked ? 0 : sideOffsetShift(cssWidth) * wide)
   // Column 2, row 1: the vertical counterpart of ndcShiftX. Positive moves the scene down.
-  projection[9] = stacked ? 0 : belowShift * (1 - wide)
+  projection[9] = stacked ? -stackedRaise : belowShift * (1 - wide) - wideRaise * wide
   return { eye, distance, viewProjection: mat4Multiply(projection, view) }
 }
 
-export function sculptureModel({ specimen, time, scale }: ObservatoryFrame): Float32Array {
+export function sculptureModel({ specimen, time, scale: handoffScale }: ObservatoryFrame): Float32Array {
   const info = getMathSpecimenInfo(specimen)
-  const y = info.verticalOffset + 0.06 * Math.sin(time * 0.9)
+  const y = info.verticalOffset + sculptureLift + 0.06 * Math.sin(time * 0.9)
   const turn = -(info.defaultYaw + info.orbitSpeed * sculptureSpin * time)
+  const scale = handoffScale * specimenScale[specimen]
   const c = Math.cos(turn) * scale, s = Math.sin(turn) * scale
   // Column-major translate · rotateY · uniform scale.
   return new Float32Array([c, 0, -s, 0, 0, scale, 0, 0, s, 0, c, 0, 0, y, 0, 1])
