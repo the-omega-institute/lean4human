@@ -2,31 +2,32 @@
 
 **English** · [简体中文](architecture-3d-visual-upgrade.zh.md)
 
-This document extends the [Brand Audit, Strategy & Narrative Blueprint](brand-audit-and-strategy.md) under [Roadmap #323](https://github.com/the-omega-institute/lean4human/issues/323). It preserves Lean4Human's **Archival Obsidian & Engraved Gold** palette (`#0b0c0f`, `#13151a`, `#e7c278`, `#d4a24c`, `#6cd4a0`, `#80b9fa`) while elevating the portal with the spatial observatory depth of [`live.trureturing.org`](https://live.trureturing.org/) and four authentic 3D mathematical structures extracted from `~/trureturing-books`.
+This document extends the [Brand Audit, Strategy & Narrative Blueprint](brand-audit-and-strategy.md) under [Roadmap #323](https://github.com/the-omega-institute/lean4human/issues/323) and [Ambient Backdrop Redesign #335](https://github.com/the-omega-institute/lean4human/issues/335). It preserves Lean4Human's **Archival Obsidian & Engraved Gold** palette (`#0b0c0f`, `#13151a`, `#e7c278`, `#d4a24c`, `#6cd4a0`, `#80b9fa`) while rendering four authentic 3D mathematical structures extracted from `~/trureturing-books` directly inside a full-bleed, zero-chrome atmospheric Hero background inspired by [`live.trureturing.org`](https://live.trureturing.org/).
 
 ---
 
 ## 1. Objectives & Engineering Constraints
 
-1. **Preserve palette, elevate spatial craft:** Keep the existing obsidian-and-gold color identity untouched while introducing atmospheric celestial meridian depth, a frosted-glass sticky topbar, specular top-rim hairlines, corner reticles, and tactile elevation across every page.
-2. **Authentic mathematical structures only:** Every 3D sculpture comes directly from verified parametric surfaces and polyhedral constructions in `~/trureturing-books`, displaying its real mathematical notation and book provenance.
-3. **Zero heavy 3D npm dependencies:** Rather than adding a multi-hundred-kilobyte external 3D library, implement a pure TypeScript geometry kernel paired with a zero-dependency WebGL2 (`#version 300 es`) engine and an automatic Canvas2D painter's-algorithm fallback.
-4. **Strict performance and accessibility guards:**
-   - `IntersectionObserver` pauses `requestAnimationFrame` whenever a viewport leaves the screen;
-   - `document.visibilitychange` pauses rendering while the browser tab is hidden;
-   - `prefers-reduced-motion: reduce` renders a crisp static opening frame without auto-orbit while preserving manual drag and specimen switching;
+1. **Preserve palette, place 3D directly in the background:** Keep the obsidian-and-gold color identity untouched while embedding the 3D mathematical orrery directly into the full-bleed Home and Story Hero background—melting into `#0b0c0f` on every edge with zero card box, zero border frame, zero corner reticles, and zero HUD text.
+2. **Pure visual elevation with zero manual controls:** All 4 mathematical manifolds come from verified parametric and polyhedral constructions in `~/trureturing-books`, choreographed automatically (one central lead sculpture + three outer orbital companions) rather than presented as a specimen picker widget—no manual 01–04 tabs, no calm/reset buttons, no coordinate readouts, and no drag hints.
+3. **Streamlined first screen:** Retire the Hero `HeroInscriptionPlate` card so the headline, primary CTAs, live Catalog Ledger (`LedgerTelemetry`), and one-paste AI Quickstart (`AgentQuickstart`) own the opening viewport. Verified discoverer inscriptions remain in the lower Home examples rail, Story evidence gallery, catalog rows, and problem detail pages.
+4. **Zero heavy 3D npm dependencies & strict performance guards:**
+   - Pure TypeScript geometry kernel + zero-dependency WebGL2 (`#version 300 es`) shader + automatic Canvas2D painter's-algorithm fallback;
+   - `aria-hidden="true"` and `pointer-events: none` so the background never blocks scrolling or clicks, paired with ultra-subtle passive `window` pointer parallax on desktop fine pointers;
+   - `IntersectionObserver` pauses `requestAnimationFrame` offscreen; `document.visibilitychange` pauses rendering when the tab is hidden;
+   - `prefers-reduced-motion: reduce` paints a complete static opening frame with zero orbital motion and zero parallax;
    - Graceful `webglcontextlost` / `webglcontextrestored` handling, complete GPU resource disposal on unmount, and transparent Canvas2D fallback when WebGL2 is unavailable.
 
 ---
 
-## 2. Authentic Mathematical Structures (from `~/trureturing-books`)
+## 2. Four-Structure Mathematical Orrery (from `~/trureturing-books`)
 
-| ID | Structure | Notation | Source (`~/trureturing-books`) | Role in Lean4Human |
+| ID | Structure | Notation | Source (`~/trureturing-books`) | Orrery Role |
 | --- | --- | --- | --- | --- |
-| `hopf` | Clifford–Hopf Fibration (three beveled stereographic fiber bands + golden Clifford core) | $S^3 \to S^2$ | `quantum-geometry/viz/taiji-clifford-hopf-hexagram-fractran-sandbox` (Ch.38 §38.18) | Topological invariance of offline Lean kernel verification; default Homepage vitrine sculpture |
-| `arc-cell` | Minimal Arc Geodesic Solid & Golden Icosahedral Cage | $\mathcal{B}_\Omega \cdot S^2$ | `quantum-geometry/viz/clifford-monad-tiling-sandbox` & `spherical-trihedron-cell` | Frozen proposition target and rigid boundary; selectable observatory specimen |
-| `klein` | Figure-8 Klein–Möbius Immersion (non-orientable manifold + geodesic grid) | $F_8(u, v)$ | `quantum-geometry/viz/taiji-klein-mobius-reflux-sandbox` | Duality of proof $P$ and disproof $\neg P$; default Story Page hero monument |
-| `golden-breath` | Golden-Breath Harmonic Sphere & $\mathrm{Cl}(3,0)$ Gray-Cycle Cube | $\mathrm{Cl}(3,0) \cdot \varphi$ | `quantum-geometry/viz/blade-multiplication` & `auric-trivalent-gold-observer-focus-sandbox` | Golden-ratio harmonics and discrete discovery ledger; selectable observatory specimen |
+| `hopf` | Clifford–Hopf Fibration (three beveled stereographic fiber bands + golden Clifford core) | $S^3 \to S^2$ | `quantum-geometry/viz/taiji-clifford-hopf-hexagram-fractran-sandbox` (Ch.38 §38.18) | Homepage Hero central lead; Story outer companion |
+| `arc-cell` | Minimal Arc Geodesic Solid & Golden Icosahedral Cage | $\mathcal{B}_\Omega \cdot S^2$ | `quantum-geometry/viz/clifford-monad-tiling-sandbox` & `spherical-trihedron-cell` | Outer astrolabe orbital companion (low-detail mesh) |
+| `klein` | Figure-8 Klein–Möbius Immersion (non-orientable manifold + geodesic grid) | $F_8(u, v)$ | `quantum-geometry/viz/taiji-klein-mobius-reflux-sandbox` | Story Hero central lead; Homepage outer companion |
+| `golden-breath` | Golden-Breath Harmonic Sphere & $\mathrm{Cl}(3,0)$ Gray-Cycle Cube | $\mathrm{Cl}(3,0) \cdot \varphi$ | `quantum-geometry/viz/blade-multiplication` & `auric-trivalent-gold-observer-focus-sandbox` | Outer astrolabe orbital companion (low-detail mesh) |
 
 ---
 
@@ -37,31 +38,31 @@ web/src/mathModels.ts (+ mathModels.test.ts)
   |  Pure TS, zero DOM/GL deps:
   |  - 4 authentic parametric/polyhedral generators (high & low detail)
   |  - Deterministic seeded constellation field
-  |  - Mat4 perspective / lookAt / rotateY / orbit camera / world-to-screen projection
+  |  - Mat4 perspective (with optical ndcShiftX) / lookAt / rotateY / orbit camera / projection
   |
   +---> web/src/observatoryGl.ts (WebGL2 #version 300 es)
-  |       - Obsidian-glass & burnished-gold double-sided shader (Fresnel rim + Blinn-Phong)
-  |       - Sharp crease-edge GL_LINES pass with polygonOffset
-  |       - Anti-aliased 72-tick reflective obsidian astrolabe floor + golden pulse wave
-  |       - Ambient proof constellation GL_POINTS
+  |       - Full-bleed 4-structure Obsidian & Gold mathematical orrery
+  |       - Central high-detail lead sculpture + 3 low-detail orbital companions + floor reflections
+  |       - Anti-aliased 72-tick reflective obsidian astrolabe floor + golden pulse wave + starfield
+  |       - Optical frustum shift placing focal sculpture in desktop right expanse while edge-fading to #0b0c0f
   |
   +---> web/src/observatoryCanvas.ts (Automatic Canvas2D Fallback)
-  |       - Depth-sorted painter's-algorithm faces + crease wireframes + projected astrolabe
+  |       - Same 4-structure low-detail orrery, optical shift, depth-sorted faces & crease lines
   |
   +---> web/src/MathObservatory3D.tsx (+ observatory3d.css)
-          - Pointer drag-to-orbit with inertia damping, dbl-click reset, Calm toggle
-          - 4-specimen selector, live AZ/EL telemetry, formula & book provenance
+          - Pure ambient background layer (aria-hidden="true", pointer-events: none, zero buttons/HUD)
+          - Autonomous gentle orbit + subtle passive window pointer parallax
           - IntersectionObserver + visibilitychange + prefers-reduced-motion guards
-          - Mounted in:
-              1) HomePage.tsx  (.home-vitrine: 3D Observatory Dome + HeroInscriptionPlate base)
-              2) StoryPage.tsx (.story-monument: Interactive 3D Hero Monument)
+          - Mounted directly as full-bleed Hero backdrop in:
+              1) HomePage.tsx  (.home-hero: leadSpecimen="hopf")
+              2) StoryPage.tsx (.story-hero: leadSpecimen="klein")
 ```
 
 ---
 
 ## 4. Site-Wide Spatial Polish & Verification Gates
 
+- **Full-bleed ambient 3D Hero (`home.css`, `HomePage.tsx`, `story.css`, `StoryPage.tsx`):** Dissolves boxed vitrine frames and removes the Homepage Hero `HeroInscriptionPlate`, letting typography float cleanly over a soft obsidian directional scrim with AAA legibility while lifting the live Catalog Ledger and AI Quickstart into prime view.
 - **Frosted sticky topbar (`navigation.css`):** Translucent smoked obsidian glass with subtle gold specular hairline and active nav glow.
-- **Museum vitrine Homepage Hero (`home.css`, `HomePage.tsx`):** Unifies the interactive 3D mathematical dome directly above the live engraved-gold `@discoverer` inscription pedestal so both shine above the fold.
-- **Cohesive surface elevation:** Subtle top specular edges (`--specular-top` / `--specular-gold`), deep ambient shadows, and whisper-quiet celestial meridian watermarks across `/`, `/problems`, `/leaderboard`, `/story`, and `/account` without compromising WCAG contrast.
-- **Verification:** Pure geometry & matrix tests in `web/src/mathModels.test.ts`, full `npm --prefix web test` & `build`, `browser_policy.sh`, `mise exec -- chrono-harness check`, and real headless Chrome visual checks covering WebGL2, WebGL-disabled Canvas2D fallback, `prefers-reduced-motion`, 1440px desktop, and 390px mobile.
+- **Cohesive surface elevation:** Subtle top specular edges (`--specular-top` / `--specular-gold`), deep ambient shadows, and retired dead blueprint/HUD styles and unused i18n keys.
+- **Verification:** Pure geometry & matrix tests in `web/src/mathModels.test.ts`, full `npm --prefix web test` & `build`, `browser_policy.sh`, `mise exec -- chrono-harness check`, and Playwright `chromium_headless_shell` visual checks covering WebGL2, WebGL-disabled Canvas2D fallback, `prefers-reduced-motion`, 1440px desktop, and 390px mobile.

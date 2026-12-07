@@ -1,5 +1,5 @@
 import {
-  ArrowUpRight, Award, BadgeCheck, Diamond, FileCode2, GitCommitHorizontal, GitPullRequest, Pickaxe, PlayCircle, ScanLine,
+  ArrowUpRight, Award, BadgeCheck, Diamond, GitCommitHorizontal, GitPullRequest, Pickaxe, PlayCircle,
 } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { inscriptionDisplay } from './browserPolicy.ts'
@@ -48,44 +48,6 @@ export function InlineInscriptionBadge({ locale, status, inscription }: {
     <span>{fill(copy.inscribedBadge, 'login', <span className="inscription-badge-name"><Login login={inscription.author!.login} /></span>)}</span>
     <time className="inscription-badge-date" dateTime={inscription.verifiedAt}>{inscriptionDate(inscription)}</time>
   </span>
-}
-
-function Blueprint({ locale, state }: { locale: Locale; state: 'loading' | 'empty' | 'error' }) {
-  const copy = messages(locale, 'problems')
-  const steps = [
-    { icon: FileCode2, title: 'Target.lean', note: copy.blueprintTargetNote },
-    { icon: ScanLine, title: copy.blueprintAssay, note: copy.blueprintAssayNote },
-    { icon: Award, title: copy.blueprintInscription, note: copy.blueprintInscriptionNote },
-  ]
-  const caption = state === 'loading' ? copy.blueprintLoading : state === 'error' ? copy.blueprintError : copy.blueprintEmpty
-  return <figure className="inscription-plate inscription-blueprint" aria-busy={state === 'loading'}>
-    <div className="plate-bar">
-      <span className="plate-eyebrow"><Diamond size={12} aria-hidden="true" />{copy.assayBlueprint}</span>
-    </div>
-    <ol className="blueprint-flow">
-      {steps.map(({ icon: Icon, title, note }, index) => <li key={index}>
-        <span className="blueprint-node"><Icon size={17} strokeWidth={1.75} aria-hidden="true" /></span>
-        <span className="blueprint-text">
-          <strong translate={index === 0 ? 'no' : undefined}>{title}</strong>
-          <span>{note}</span>
-        </span>
-      </li>)}
-    </ol>
-    <figcaption role="status">{caption}</figcaption>
-  </figure>
-}
-
-// The hero specimen: the latest inscribed discovery, or the assay blueprint
-// while loading and whenever no inscription can be shown.
-export function HeroInscriptionPlate({ locale, specimen }: {
-  locale: Locale; specimen: ProblemSummary | null | undefined | 'error'
-}) {
-  if (specimen === undefined) return <Blueprint locale={locale} state="loading" />
-  if (specimen === 'error') return <Blueprint locale={locale} state="error" />
-  if (!specimen || inscriptionDisplay(specimen.status !== 'unproved', Boolean(specimen.inscription), Boolean(specimen.inscription?.author)) === 'hidden') {
-    return <Blueprint locale={locale} state="empty" />
-  }
-  return <InscriptionPlate locale={locale} problem={specimen} />
 }
 
 // An archival plaque for one settled proposition; nothing when it has no inscription.

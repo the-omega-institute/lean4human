@@ -45,41 +45,45 @@ button, a { touch-action: manipulation; }
     radial-gradient(ellipse 82vmax 21vmax at 50% 104%, transparent 98.4%, var(--sky-meridian) 99.2%, transparent 100%);
   pointer-events: none;
 }
-/* Shared observatory backdrop for the home and story mastheads: a volumetric
-   gold spotlight and orbit rings centred on --observatory-focus (set by each
-   page on its 3D chamber), over a perspective floor grid fading into the dark. */
-:is(.home-hero, .story-hero) {
-  --observatory-focus: 76% 46%;
-  --observatory-orbit: color-mix(in srgb, var(--text-accent) 8%, transparent);
-  --observatory-grid: color-mix(in srgb, var(--text-accent) 7%, transparent);
+/* Ambient orrery behind the home and story mastheads (MathObservatory3D): a
+   full-bleed band whose every edge melts into --bg. Under a classic scrollbar
+   100vw overhangs the page by the scrollbar width; .site clips that overhang,
+   so the page never scrolls sideways. On wide heroes the camera composes the
+   orrery right of the text and the mask keeps the left dark; on stacked heroes
+   the camera lowers it behind the actions and the mask dims the text above. */
+:is(.home-hero, .story-hero) { position: relative; isolation: isolate; }
+.hero-backdrop-3d {
+  --backdrop-fade-x: linear-gradient(90deg, transparent, #000 8%, #000 90%, transparent);
+  --backdrop-fade-y: linear-gradient(180deg, transparent, #000 15%, #000 72%, transparent);
+  position: absolute;
+  z-index: 0;
+  inset-block: 0;
+  inset-inline: calc(50% - 50vw);
+  mask-image: var(--backdrop-fade-x), var(--backdrop-fade-y);
+  mask-composite: intersect;
 }
-:is(.home-hero, .story-hero)::before, :is(.home-hero, .story-hero)::after {
+/* The text floats above the band on a soft obsidian halo, so the headline and
+   summary keep their contrast wherever the orrery turns: at 92% even a gold
+   crease behind --fg text leaves about 15:1. The headline and summary sit at
+   least two blur radii inside the halo's edge, where it covers 97% or more.
+   The halo stops at the actions, which carry their own surfaces, so the
+   orrery shows below them. */
+:is(.home-introduction, .story-hero-text) { position: relative; z-index: 2; }
+:is(.home-introduction, .story-hero-text)::before {
   content: '';
   position: absolute;
   z-index: -1;
+  inset: -28px -40px 0;
+  border-radius: 40px;
+  background: color-mix(in srgb, var(--bg) 92%, transparent);
+  filter: blur(20px);
   pointer-events: none;
 }
-:is(.home-hero, .story-hero)::before {
-  inset: 0 calc(50% - 50vw);
-  background-image:
-    radial-gradient(26% 60% at var(--observatory-focus), color-mix(in srgb, #d4a24c 15%, transparent), transparent 72%),
-    radial-gradient(circle at var(--observatory-focus),
-      transparent 0 229px, var(--observatory-orbit) 230px, transparent 231px
-      329px, var(--observatory-orbit) 330px, transparent 331px
-      459px, color-mix(in srgb, var(--text-accent) 5%, transparent) 460px, transparent 461px);
-  mask-image: linear-gradient(180deg, #000 55%, transparent);
+@media (min-width: 641px) {
+  .hero-backdrop-3d { --backdrop-fade-x: linear-gradient(90deg, transparent 0 18%, rgb(0 0 0 / .5) 40%, #000 58%, #000 90%, transparent); }
 }
-:is(.home-hero, .story-hero)::after {
-  inset: auto calc(50% - 50vw) 0;
-  height: 75%;
-  background-image:
-    linear-gradient(var(--observatory-grid) 1px, transparent 1px),
-    linear-gradient(90deg, var(--observatory-grid) 1px, transparent 1px);
-  background-size: 48px 48px;
-  background-position: 50% 100%;
-  transform: perspective(640px) rotateX(52deg);
-  transform-origin: 50% 100%;
-  mask-image: linear-gradient(0deg, transparent, #000 22%, #000 40%, transparent 92%);
+@media (max-width: 640px) {
+  .hero-backdrop-3d { --backdrop-fade-y: linear-gradient(180deg, transparent, rgb(0 0 0 / .4) 26%, #000 58%, #000 88%, transparent); }
 }
 .site nyx-assistant {
   color-scheme: inherit;

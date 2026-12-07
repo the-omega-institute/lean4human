@@ -69,16 +69,5 @@
   "agentCollapse": "Collapse",
   "agentNote": "Link GitHub in {account} to see your verified PRs. The first merged verified solution permanently inscribes your name.",
   "agentNoteAccount": "Account Center",
-  "agentNoteCatalog": "Browse all propositions",
-  "observatoryLabel": "3D mathematical observatory",
-  "observatoryCanvas": "3D model of {name} ({formula}) from trureturing-books",
-  "observatorySpecimens": "Mathematical structures",
-  "observatoryHopf": "Hopf fibration",
-  "observatoryArcCell": "Minimal arc cell",
-  "observatoryKlein": "Figure-8 Klein surface",
-  "observatoryGoldenBreath": "Golden harmonic",
-  "observatoryCalm": "Calm",
-  "observatoryOrbit": "Orbit",
-  "observatoryReset": "Reset view",
-  "observatoryHint": "Drag to orbit · Double-click to reset"
+  "agentNoteCatalog": "Browse all propositions"
 }

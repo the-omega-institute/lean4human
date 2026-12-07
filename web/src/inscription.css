@@ -43,7 +43,7 @@
 .inscription-badge[data-display='commit'] { border-color: var(--line); background: var(--panel-raised); color: var(--muted); }
 .inscription-badge[data-display='commit'] svg { color: var(--positive); }
 
-/* Hero specimen and its blueprint fallback. */
+/* Archival plate for one settled proposition (story page ledger). */
 .inscription-plate {
   display: flex;
   flex-direction: column;
@@ -113,40 +113,6 @@
 .plate-evidence a, .plaque-links a { transition: color 120ms ease, border-color 120ms ease; }
 .plate-evidence a { display: inline-flex; align-items: center; gap: 5px; min-height: 28px; color: var(--muted); }
 .plate-evidence a:hover { color: var(--text-accent); text-decoration: underline; text-underline-offset: 3px; }
-
-.blueprint-flow { display: grid; gap: 16px; margin: 0; padding: 16px 18px 14px; list-style: none; }
-.blueprint-flow li { position: relative; display: grid; grid-template-columns: 34px minmax(0, 1fr); align-items: start; gap: 12px; }
-.blueprint-flow li + li::before {
-  content: '';
-  position: absolute;
-  inset-inline-start: 16.5px;
-  top: -16px;
-  height: 16px;
-  border-inline-start: 1px dashed var(--gold-border);
-}
-.blueprint-node {
-  position: relative;
-  display: grid;
-  place-items: center;
-  width: 34px;
-  height: 34px;
-  background: var(--gold-border);
-  color: var(--text-accent);
-  clip-path: var(--octagon);
-}
-.blueprint-node::before { content: ''; position: absolute; inset: 1px; background: var(--bg); clip-path: var(--octagon); }
-.blueprint-node svg { position: relative; }
-.blueprint-text { display: grid; gap: 1px; min-width: 0; padding-top: 1px; }
-.blueprint-text strong { font: 620 .9375rem/1.35 var(--heading-font); }
-.blueprint-text strong[translate='no'] { font-family: var(--mono); font-size: .875rem; color: var(--text-accent); }
-.blueprint-text span { color: var(--muted); font-size: .8125rem; line-height: 1.45; }
-.inscription-blueprint figcaption {
-  margin: auto 5px 5px;
-  padding: 10px 13px;
-  border-top: 1px solid var(--line);
-  color: var(--muted);
-  font-size: .75rem;
-}
 
 /* Detail page: first verified solution. */
 .inscription-plaque {

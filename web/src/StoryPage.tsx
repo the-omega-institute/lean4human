@@ -100,12 +100,12 @@ export function StoryPage({ locale }: { locale: Locale }) {
 
   return <main className="shell story-page">
     <header className="story-hero">
+      <MathObservatory3D leadSpecimen="klein" className="hero-backdrop-3d" />
       <div className="story-hero-text">
         <p className="engraved-label story-eyebrow">{copy.eyebrow}</p>
         <h1 id="story-heading" tabIndex={-1}>{copy.manifestoTitle}</h1>
         <p className="story-lead">{copy.manifestoLead}</p>
       </div>
-      <div className="story-monument"><MathObservatory3D locale={locale} defaultSpecimen="klein" variant="monument" /></div>
     </header>
 
     <section className="story-section story-manifesto" aria-labelledby="manifesto-heading">

@@ -1,20 +1,15 @@
 .story-page.shell { padding-block: 0 48px; }
 
-/* Manifesto masthead beside the observatory monument. The spotlight, orbits and
-   floor grid behind it come from the shared hero backdrop in styles.css. */
+/* Manifesto masthead over the ambient orrery. The full-bleed backdrop, its
+   edge mask and the text halo are shared with the home page in styles.css. */
 .story-hero {
-  /* Centre of the monument column, measured from the page centre. */
-  --observatory-focus: calc(50% + min(348px, 26.5vw)) 50%;
-  position: relative;
-  isolation: isolate;
-  display: grid;
-  grid-template-columns: minmax(0, 1.08fr) minmax(320px, .92fr);
+  display: flex;
   align-items: center;
-  gap: clamp(24px, 5vw, 88px);
+  min-height: clamp(420px, 54vh, 560px);
   padding-block: clamp(32px, 5.5vw, 80px) clamp(32px, 5vw, 72px);
-  border-bottom: 1px solid var(--line);
 }
-.story-hero-text { min-width: 0; }
+/* The left column of a wide hero; the camera composes the orrery to its right. */
+.story-hero-text { width: min(40rem, 56%); min-width: 0; }
 .story-eyebrow { display: flex; align-items: center; gap: 10px; color: var(--text-accent); }
 .story-eyebrow::before { content: ''; flex: none; width: 22px; border-top: 1px solid var(--accent); }
 .story-hero h1 {
@@ -33,28 +28,6 @@
   line-height: 1.7;
 }
 :lang(zh) .story-lead { line-height: 1.9; }
-/* The monument: the 3D chamber in an archival gold frame. */
-.story-monument {
-  position: relative;
-  isolation: isolate;
-  min-width: 0;
-  border: 1px solid var(--gold-border);
-  border-radius: 6px;
-  background: var(--glass-panel);
-  box-shadow: var(--depth-shadow), 0 40px 90px -48px var(--gold-glow);
-  overflow: hidden;
-}
-/* The chamber paints over an inset sheen, so draw it above the chamber. */
-.story-monument::after {
-  content: '';
-  position: absolute;
-  z-index: 3;
-  inset: 0;
-  border-radius: inherit;
-  box-shadow: var(--specular-gold);
-  pointer-events: none;
-}
-
 .story-section { padding-block: clamp(36px, 5vw, 72px); border-bottom: 1px solid var(--line); }
 .story-section-heading { display: grid; gap: 8px; max-width: 68ch; margin-bottom: clamp(18px, 2.4vw, 28px); }
 .story-section-heading .engraved-label { color: var(--text-accent); }
@@ -231,13 +204,10 @@
   }
   .story-chain li:not(:last-child)::before { display: none; }
 }
-@media (max-width: 960px) {
-  /* Stacked: the monument sits under the text, starting at the page's left edge. */
-  .story-hero {
-    --observatory-focus: calc((100% - var(--page-width)) / 2 + min(19rem, var(--page-width) / 2)) 72%;
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .story-monument { max-width: 38rem; }
+@media (max-width: 640px) {
+  /* Stacked: the text spans the page and the orrery rises below it. */
+  .story-hero { align-items: flex-start; min-height: 0; padding-bottom: clamp(128px, 40vw, 190px); }
+  .story-hero-text { width: 100%; }
 }
 @media (max-width: 760px) {
   .story-manifesto, .story-metaphor { grid-template-columns: minmax(0, 1fr); }
