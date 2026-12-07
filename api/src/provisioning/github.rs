@@ -1276,6 +1276,32 @@ impl Session<'_> {
             .request(method, &format!("repos/{}/{path}", repository.full_name))
             .bearer_auth(token)
     }
+    pub(super) async fn ready_source_review(
+        &self,
+        token: &str,
+        node: &str,
+        head: &str,
+    ) -> Result<(), Failure> {
+        let error = FailureCode::TargetInitializationUnconfirmed;
+        let response: Value = read(
+            self.reader.github.request(Method::POST, "graphql").bearer_auth(token).json(&json!({
+                "query": "mutation($id: ID!) { markPullRequestReadyForReview(input: {pullRequestId: $id}) { pullRequest { id isDraft headRefOid } } }",
+                "variables": {"id": node}
+            })),
+            StatusCode::OK,
+            error,
+        ).await?;
+        let pull = &response["data"]["markPullRequestReadyForReview"]["pullRequest"];
+        if response.get("errors").is_some()
+            || pull["id"] != node
+            || pull["isDraft"] != false
+            || pull["headRefOid"] != head
+        {
+            return Err(error.into());
+        }
+        Ok(())
+    }
+
     pub(super) async fn commit_target_preparation(
         &self,
         repository: &Repository,
