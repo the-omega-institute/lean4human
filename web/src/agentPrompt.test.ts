@@ -23,6 +23,10 @@ for (const locale of ['en', 'zh']) {
       assert.match(prompt, /gh pr checks/)
       assert.match(prompt, /target_digest/)
       for (const fragment of [
+        'https://github.com/the-omega-institute/trureturing',
+        'gh api repos/the-omega-institute/trureturing/commits/dev --jq .sha',
+        'skills/codex-formalize/SKILL.md', 'skills/formal-thinking-and-answer/SKILL.md',
+        '-- trureturing-ref: <SHA>',
         'gh auth status', 'git --version', 'elan', 'lake',
         'gh repo fork OWNER/REPO --clone', 'git fetch upstream',
         'git switch -c feat/lean-proof upstream/<default-branch>', 'README.md', 'CONTRIBUTING.md',
