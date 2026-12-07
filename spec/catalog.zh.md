@@ -23,7 +23,7 @@
 用户通过 GitHub 模板创建新仓并克隆，安装 mise 后即可从已生成的宿主配置完成首次安装。
 
 - 在未安装 Python 的新检出执行登记的 harness-setup，可从工作树外的安装目录运行所选发行工具。
-- 采用已发布的 Copier 正式版并安装正式版组件。默认跳过安装验收。仓库的 Actions 变量 `CHRONO_TEMPLATE_SETUP_CI` 设为 `true` 时，PR 的必需检查在 Linux x64 和 macOS arm64 分别核对当前仓库与默认分支。
+- 采用已发布的 Copier 正式版并安装正式版组件。
 
 ## 从模板启动自己的 Nyx 应用
 

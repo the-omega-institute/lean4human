@@ -18,7 +18,6 @@
   },
   "integration": {
     "tests": [
-      "setup-proof",
       "api-tests",
       "web-tests",
       "deploy-spec-tests",
@@ -37,7 +36,20 @@
     ],
     "evidence": ".chrono-harness/state/integration.json"
   },
-  "retirements": [],
+  "retirements": [
+    {
+      "kind": "test",
+      "id": "setup-proof",
+      "replacement": null,
+      "reason": "The chrono-harness template owns installation acceptance."
+    },
+    {
+      "kind": "script",
+      "id": "setup",
+      "replacement": null,
+      "reason": "The upstream template owns the proof source. Developers install tools with the registered mise task."
+    }
+  ],
   "migrations": [],
   "historical_profiles": []
 }

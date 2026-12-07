@@ -64,8 +64,6 @@ Service account grants use the registered `verify.proxy-condition` operation and
 
 This template checks GitHub Actions, web npm packages (including Assistant SDK tags) and API Cargo dependencies daily against the current default branch. Enable **Allow auto-merge** and require the applicable PR checks for that branch to allow passing Dependabot PRs to merge automatically.
 
-The app workflow skips harness installation checks by default. To verify installation on Linux x64 and macOS arm64, set the repository Actions variable `CHRONO_TEMPLATE_SETUP_CI` to `true`. The app’s aggregate check then requires both platforms to pass. Dependabot updates the pinned host-bootstrap, PR client and release verifier Actions separately.
-
 Run `mise run harness-setup` once and commit the repository and branch settings before changing dependency updates. Copier's `dependabot_updates` accepts native v2 update entries with `package-ecosystem`, `directory` or `directories`, and `schedule`. For a weekly schedule, use `schedule.interval: weekly`. Put the full desired list under the top-level key `dependabot_updates` in a YAML data file, then apply it with the following command.
 
 ```sh
