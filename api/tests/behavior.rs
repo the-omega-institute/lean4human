@@ -1474,6 +1474,7 @@ async fn hot_problems_rank_durable_votes_from_verified_accounts() {
             doc! {"problemId": newer},
             doc! {"$set": {
                 "subjects": ["运动学"],
+                "frozen.targetRegistration.registration.kind": "written-result",
                 "references": [{"citation":"Survey","locator":"Section 3","role":"open-as-of","asOf":"2010-05-01"}],
                 "translations": {"en": {"title": "New release", "subjects": [{"key": "运动学", "label": "Kinematics"}]},
                                  "zh": {"title": "新题", "subjects": [{"key": "运动学", "label": "运动学"}]}}
@@ -1494,8 +1495,8 @@ async fn hot_problems_rank_durable_votes_from_verified_accounts() {
     assert_eq!(
         initial["problems"],
         json!([
-            {"problemId":newer,"title":"New release","subjects":["Kinematics"],"subjectKeys":["运动学"],"tags":[{"category":"subject","key":"kinematics","en":"Kinematics","zh":"运动学"},{"category":"status","key":"unproved","en":"Awaiting Lean verification","zh":"待 Lean 验证"},{"category":"background","key":"open-as-of","en":"Listed as open","zh":"文献列为开放问题"}],"literature":{"roles":["open-as-of"],"openAsOf":"2010-05-01"},"voted":false,"voteCount":0},
-            {"problemId":older,"title":"Earlier release","subjects":[],"subjectKeys":[],"tags":[{"category":"status","key":"unproved","en":"Awaiting Lean verification","zh":"待 Lean 验证"},{"category":"background","key":"unknown","en":"Literature context unknown","zh":"文献背景待考"}],"literature":{"roles":[]},"voted":false,"voteCount":0}
+            {"problemId":newer,"title":"New release","subjects":["Kinematics"],"subjectKeys":["运动学"],"tags":[{"category":"subject","key":"kinematics","en":"Kinematics","zh":"运动学"},{"category":"status","key":"unproved","en":"Awaiting Lean verification","zh":"待 Lean 验证"},{"category":"source-status","key":"written-result","en":"Result given in the original source","zh":"原文给出结果"}],"voted":false,"voteCount":0},
+            {"problemId":older,"title":"Earlier release","subjects":[],"subjectKeys":[],"tags":[{"category":"status","key":"unproved","en":"Awaiting Lean verification","zh":"待 Lean 验证"},{"category":"source-status","key":"unknown","en":"Original source status unknown","zh":"原文状态待考"}],"voted":false,"voteCount":0}
         ])
     );
     let chinese_feed = format!("{feed}?locale=zh");
@@ -1644,16 +1645,24 @@ async fn public_catalog_only_shows_ready_problems_and_matching_proofs() {
         },
     );
     first.insert("subjects", vec!["Computing", "Physics", "$legacy.Math"]);
+    first.insert(
+        "frozen",
+        doc! {"targetRegistration":{"registration":{"kind":"open-question"}}},
+    );
     first.insert("references", vec![
         doc! {"citation": "arXiv:1234.56789v2", "locator": "Lemma 2", "url": "https://arxiv.org/abs/1234.56789v2",
               "translations": {"en": {"citation": "ArXiv preprint"}, "zh": {"locator": "引理 2"}}},
-        doc! {"citation": "Research notes", "locator": "page 7", "role":"written-proof",
+        doc! {"citation": "Research notes", "locator": "page 7", "role":"prior-solution",
               "contribution":{"kind":"formalized-proof", "proofSha": &proof_sha,
               "explanation":{"en":"Follows the derivation on page 7.", "zh":"复现第七页的推导。"}}},
     ]);
     let unverified_digest = "d".repeat(64);
     let mut second = make_problem(open_id, "ready", "Untyped subject", &unverified_digest);
     second.insert("subjects", vec!["Physics"]);
+    second.insert(
+        "frozen",
+        doc! {"targetRegistration":{"registration":{"kind":"written-result"}}},
+    );
     second.insert(
         "translations",
         doc! {"en": {"subjects": [{"key": "Physics", "label": "Physical science"}]}},
@@ -1893,33 +1902,24 @@ async fn public_catalog_only_shows_ready_problems_and_matching_proofs() {
         json!({"citation": "ArXiv preprint", "locator": "引理 2", "url": "https://arxiv.org/abs/1234.56789v2"})
     );
     assert_eq!(detail["references"][0]["citation"], "ArXiv preprint");
-    let evidence = json!({"kind":"formalized-proof","proofSha":proof_sha,"referenceIndex":1,
-                          "explanation":"复现第七页的推导。"});
+    assert!(chinese.get("literature").is_none());
+    assert!(by_key["problems"][0].get("literature").is_none());
     assert_eq!(
-        chinese["literature"],
-        json!({"roles":["written-proof"], "contribution":evidence})
+        chinese["references"][1],
+        json!({"citation":"Research notes", "locator":"page 7"})
     );
-    assert_eq!(chinese["literature"], by_key["problems"][0]["literature"]);
-    assert_eq!(chinese["references"][1]["role"], "written-proof");
-    assert!(chinese["references"][1].get("contribution").is_none());
-    assert_eq!(
-        detail["literature"]["contribution"]["explanation"],
-        "Follows the derivation on page 7."
-    );
+    assert!(chinese["tags"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|tag| tag["category"] == "source-status" && tag["key"] == "open-question"));
     for (query, expected) in [
-        (
-            "status=proved&background=written-proof&tag.subject=physics",
-            vec![proved],
-        ),
-        ("status=all&background=unknown", vec![open_id, older_id]),
-        ("status=all&background=prior-solution", vec![]),
-        ("status=unproved&background=written-proof", vec![]),
-        ("tag.status=proved&tag.status=disproved&tag.background=written-proof&tag.background=unknown&tag.contribution=formalized-proof&tag.contribution=special-case&tag.subject=physics", vec![proved]),
-        ("tag.status=unproved&tag.contribution=formalized-proof", vec![]),
-        ("tag.background=unknown&tag.status=unproved&limit=1",vec![open_id]),
-        ("tag.contribution=independent-proof", vec![]),
-        ("tag.contribution=formalized-proof&limit=1", vec![proved]),
-        ("tag.subject=Computing&tag.subject=two&tag.subject=three&tag.source=four&tag.source=five&tag.source=six&tag.source=seven&tag.source=eight&status=proved&background=written-proof",vec![]),
+        ("status=proved&tag.source-status=open-question&tag.subject=physics", vec![proved]),
+        ("tag.source-status=written-result&limit=1", vec![open_id]),
+        ("tag.source-status=unknown&limit=1", vec![older_id]),
+        ("tag.status=unproved&tag.source-status=open-question", vec![]),
+        ("tag.source-status=open-question&tag.source-status=written-result", vec![proved, open_id]),
+        ("tag.subject=Computing&tag.subject=two&tag.subject=three&tag.source=four&tag.source=five&tag.source=six&tag.source=seven&tag.source=eight&status=proved&tag.source-status=open-question",vec![]),
     ] {
         let page = expect(
             &app,
@@ -1939,8 +1939,10 @@ async fn public_catalog_only_shows_ready_problems_and_matching_proofs() {
         assert_eq!(ids, expected, "{query}");
     }
     for query in [
-        "background=typo",
-        "background=unknown&background=open-as-of",
+        "background=prior-solution",
+        "tag.background=written-proof",
+        "tag.contribution=formalized-proof",
+        "tag.source-status=prior-solution",
     ] {
         expect(
             &app,
@@ -2046,50 +2048,17 @@ async fn public_catalog_only_shows_ready_problems_and_matching_proofs() {
     .await;
     assert_eq!(bad["error"], "invalid_catalog_query");
 
-    // An annotation can identify a later verified solution to the same target.
-    // A receipt for a different baseline or problem must never authorize it.
-    let later_sha = "f".repeat(40);
-    let mut later_record = verified.clone();
-    later_record.insert("proofSha", &later_sha);
-    later_record.insert("problemId", proved);
-    let proofs = app.store.db.collection("proofRecords");
-    proofs.insert_one(later_record).await.unwrap();
+    // Replacing the entire bibliography cannot change the registered source status.
     problems
         .update_one(
             doc! {"problemId": proved},
-            doc! {"$set":{"references.1.contribution.proofSha": &later_sha}},
+            doc! {"$set": {"references": []}},
         )
         .await
         .unwrap();
-    let read_claim = || expect(&app, M::GET, &path, &headers, Value::Null, 200);
-    assert_eq!(
-        read_claim().await["literature"]["contribution"]["proofSha"],
-        later_sha
-    );
-    let contribution_path = format!("{list}?tag.contribution=formalized-proof&limit=1");
-    let contribution_page = || expect(&app, M::GET, &contribution_path, &headers, Value::Null, 200);
-    let page = contribution_page().await;
-    assert_eq!(page["problems"][0]["problemId"], proved);
-    assert_eq!(page["problems"][0]["tags"], read_claim().await["tags"]);
-    for correction in [
-        doc! {"baselineSha": "c".repeat(40)},
-        doc! {"baselineSha": &baseline, "problemId":open_id},
-        doc! {"baselineSha": &baseline, "problemId":proved, "verdict":"disproved"},
-    ] {
-        proofs
-            .update_one(doc! {"proofSha": &later_sha}, doc! {"$set": correction})
-            .await
-            .unwrap();
-        let detail = read_claim().await;
-        assert_eq!(detail["status"], "proved");
-        assert_eq!(detail["literature"], json!({"roles":["written-proof"]}));
-        assert!(detail["tags"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|tag| tag["category"] != "contribution"));
-        assert_eq!(contribution_page().await["problems"], json!([]));
-    }
+    let revised = expect(&app, M::GET, &path, &headers, Value::Null, 200).await;
+    assert_eq!(revised["tags"], detail["tags"]);
+    assert_eq!(revised["references"], json!([]));
 
     // The selected subject on an existing link can be outside the first 100 suggestions.
     for batch in 0..4 {
@@ -2157,10 +2126,7 @@ async fn catalog_filters_native_and_legacy_tags_across_categories() {
     for (query, expected) in [
         ("subject=not-editorial", vec![]),
         ("subject=proved", vec![]),
-        (
-            "tag.background=unknown&tag.contribution=open-resolution",
-            vec![],
-        ),
+        ("tag.source-status=open-question", vec![]),
         ("tag.source=paper&tag.form=%24conj.1", vec![native]),
         ("tag.form=other&tag.form=%24conj.1", vec![native]),
         (
@@ -2216,8 +2182,8 @@ async fn catalog_filters_native_and_legacy_tags_across_categories() {
     )
     .await;
     let tags = options["tags"].as_array().unwrap();
-    assert_eq!(tags.len(), 17);
-    for (category, expected) in [("status", 3), ("background", 5), ("contribution", 4)] {
+    assert_eq!(tags.len(), 11);
+    for (category, expected) in [("status", 3), ("source-status", 3)] {
         assert_eq!(
             tags.iter()
                 .filter(|tag| tag["category"] == category)

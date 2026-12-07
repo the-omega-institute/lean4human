@@ -722,7 +722,8 @@ async fn public_leaderboard_serves_the_last_background_snapshot() {
     let current = expect(&app, M::GET, LEADERBOARD, &guest, Value::Null, 200).await;
     assert_eq!(
         current["entries"],
-        json!([{"githubId":"19", "login":"old-login", "acceptedSolutions":1}])
+        json!([{"githubId":"19", "login":"old-login", "acceptedSolutions":1,
+            "formalizations":0, "openResolutions":0, "otherSolutions":1}])
     );
     app.store.db.drop().await.unwrap();
 }
@@ -758,9 +759,34 @@ async fn public_leaderboard_counts_only_the_first_landed_solution_of_each_curren
         if sequence != 1 {
             winner.insert("problemId", &problem_id);
         } // A historic published receipt.
+        if sequence <= 3 {
+            let kind = if sequence == 1 {
+                "written-result"
+            } else {
+                "open-question"
+            };
+            target.insert(
+                "frozen",
+                doc! {"targetRegistration":{"registration":{"kind":kind}}},
+            );
+        }
+        // A later paper can give the solution to a conjecture left open by the original author.
         if sequence == 2 {
             winner.insert("verdict", "disproved");
             winner.insert("author", doc! {"githubId": &author, "login":"renamed"});
+            target.insert(
+                "references",
+                vec![doc! {
+                    "citation":"Later paper", "locator":"Theorem 1", "role":"prior-solution"
+                }],
+            );
+        }
+        if sequence == 4 {
+            // An editable draft kind and a literature label cannot replace a missing frozen kind.
+            target.insert("targetRegistration", doc! {"kind":"open-question"});
+            target.insert("references", vec![doc! {
+                "citation":"Original paper", "locator":"Conjecture 1", "role":"original-conjecture"
+            }]);
         }
         let merge = if sequence == 103 {
             "invalid".into()
@@ -815,10 +841,20 @@ async fn public_leaderboard_counts_only_the_first_landed_solution_of_each_curren
         200,
     )
     .await;
-    let mut expected = vec![json!({"githubId":leader, "login":"renamed", "acceptedSolutions":2})];
-    expected.extend((2..=100).map(|id| {
+    let mut expected = vec![
         json!({
-            "githubId":id.to_string(), "login":format!("user-{id}"), "acceptedSolutions":1
+            "githubId":leader, "login":"renamed", "acceptedSolutions":2,
+            "formalizations":1, "openResolutions":1, "otherSolutions":0
+        }),
+        json!({
+            "githubId":"2", "login":"user-2", "acceptedSolutions":1,
+            "formalizations":0, "openResolutions":1, "otherSolutions":0
+        }),
+    ];
+    expected.extend((3..=100).map(|id| {
+        json!({
+            "githubId":id.to_string(), "login":format!("user-{id}"), "acceptedSolutions":1,
+            "formalizations":0, "openResolutions":0, "otherSolutions":1
         })
     }));
     assert_eq!(result["entries"], Value::Array(expected));

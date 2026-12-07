@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { languageLocation, isPortalPath, pageHref, portalPages, resolveRoute } from './locale.ts'
-import { addTagFilter, allProblems, browseProblems, removeTagFilter, selectedTag, catalogCollections, catalogHref, contributionEvidence, contributionHeading, contributionHref, contributionPrompt, maxTagKeyBytes, problemFormula, problemHref, problemRoute, readProblem, readTags, tagName, tagOptions, validLiterature } from './problems.ts'
+import { addTagFilter, allProblems, browseProblems, removeTagFilter, selectedTag, catalogCollections, catalogHref, contributionHref, contributionPrompt, maxTagKeyBytes, problemFormula, problemHref, problemRoute, readProblem, readTags, tagName, tagOptions } from './problems.ts'
 import enProblems from './messages/en/problems.json' with { type: 'json' }
 import zhProblems from './messages/zh/problems.json' with { type: 'json' }
 import type { ProblemDetail } from './problems.ts'
@@ -90,44 +90,34 @@ test('default, legacy and shared scopes select the same tags in both languages',
     const pending = [{ category: 'status', key: 'unproved' }]
     assert.deepEqual(browse(origin.href).tags, pending)
     assert.deepEqual(browse('?tag.source=paper').tags, [{ category: 'source', key: 'paper' }, ...pending])
-    assert.deepEqual(browse('?background=unknown').tags, [...pending, { category: 'background', key: 'unknown' }])
-    assert.deepEqual(browse('?tag.background=unknown').tags, [{ category: 'background', key: 'unknown' }])
-    const combined = browse('?status=disproved&background=written-proof')
-    assert.deepEqual(combined.tags, [{ category: 'status', key: 'disproved' }, { category: 'background', key: 'written-proof' }])
+    assert.deepEqual(browse('?tag.source-status=unknown').tags, [{ category: 'source-status', key: 'unknown' }])
+    const combined = browse('?status=disproved&tag.source-status=written-result')
+    assert.deepEqual(combined.tags, [{ category: 'status', key: 'disproved' }, { category: 'source-status', key: 'written-result' }])
     assert.deepEqual(browse(catalogHref(locale, combined)), combined)
-    for (const query of ['?status=all&tag.status=proved', '?tag.status=all&tag.status=proved', '?tag.contribution=made-up']) {
+    for (const query of ['?status=all&tag.status=proved', '?tag.status=all&tag.status=proved', '?tag.source-status=made-up',
+      '?background=prior-solution', '?tag.background=prior-solution', '?tag.contribution=open-resolution']) {
       assert.equal(problemRoute(new URL(query, origin)).invalidTags, true)
     }
     assert.equal(catalogHref(locale, allProblems), '/' + locale + '/problems?tag.status=all')
-    const shared = catalogHref('zh', browse('?tag.status=proved&tag.status=disproved&tag.background=written-proof&tag.contribution=special-case&q=test'))
+    const shared = catalogHref('zh', browse('?tag.status=proved&tag.status=disproved&tag.source-status=written-result&tag.source-status=open-question&q=test'))
     const translated = languageLocation(new URL(shared, origin), 'en')
     assert.deepEqual(browse(shared), browse(translated))
     const withoutProof = removeTagFilter(locale, browse(shared), { category: 'status', key: 'proved' })
     const lastRemoved = removeTagFilter(locale, browse(withoutProof), { category: 'status', key: 'disproved' })
-    assert.deepEqual(browse(lastRemoved).tags, [{ category: 'background', key: 'written-proof' }, { category: 'contribution', key: 'special-case' }])
+    assert.deepEqual(browse(lastRemoved).tags, [{ category: 'source-status', key: 'written-result' }, { category: 'source-status', key: 'open-question' }])
     assert.equal(browse(lastRemoved).q, 'test')
     assert.match(lastRemoved, /tag.status=all/)
   }
 })
 
-test('all eight historical subject slots can coexist with an old status and background', () => {
+test('all eight historical subject slots can coexist with Lean and original publication statuses', () => {
   const keys = Array.from({ length: 8 }, (_, i) => 'subject=' + i).join('&')
-  const { filters } = catalogRoute('/en/problems?status=proved&background=open-as-of&' + keys)
+  const { filters } = catalogRoute('/en/problems?status=proved&tag.source-status=written-result&' + keys)
   assert.equal(filters.tags.length, 10)
-  const next = addTagFilter('en', filters, { category: 'contribution', key: 'open-resolution' })
+  const next = addTagFilter('en', filters, { category: 'source-status', key: 'open-question' })
   assert.ok(next)
   assert.equal(catalogRoute(next).filters.tags.length, 11)
   assert.equal(addTagFilter('en', filters, { category: 'collection', key: 'new' }), undefined)
-})
-
-test('literature payload validation keeps old records readable and rejects unsupported claims', () => {
-  assert.equal(validLiterature(undefined), true)
-  assert.equal(validLiterature({ roles: ['written-proof'] }), true)
-  assert.equal(validLiterature({ roles: ['open-as-of'], openAsOf: '2024-02-30' }), false)
-  assert.equal(validLiterature({ roles: ['open-as-of'] }), false)
-  assert.equal(validLiterature({ roles: ['made-up'] }), false)
-  assert.equal(validLiterature({ roles: [], contribution: { kind: 'open-resolution', explanation: 'Solved', proofSha: 'a'.repeat(40), referenceIndex: 0 } }), true)
-  assert.equal(validLiterature({ roles: [], contribution: { kind: 'open-resolution', explanation: '', proofSha: 'a'.repeat(40), referenceIndex: 0 } }), false)
 })
 
 const problem: ProblemDetail = {
@@ -142,27 +132,6 @@ const problem: ProblemDetail = {
   target: { id: 'two-is-even', digest: 'a'.repeat(64), baselineSha: 'b'.repeat(40), sourcePath: 'Statement.lean', proofPath: 'Proof.lean' },
   acceptedSolution: null, proofs: [], nextProofBefore: null, disproofs: [], nextDisproofBefore: null,
 }
-
-test('a positive receipt on a counterexample target preserves the recorded scope and its exact source', () => {
-  const sha = 'e'.repeat(40)
-  const record = {
-    ...problem, title: 'A counterexample exists', status: 'proved' as const,
-    references: [{ citation: 'Original conjecture' }, { citation: 'Survey of open problems', locator: 'Problem 4' }],
-    literature: {
-      roles: ['open-as-of' as const], openAsOf: '2007-01-15',
-      contribution: { kind: 'open-resolution' as const, proofSha: sha, referenceIndex: 1, explanation: 'The Lean target establishes a counterexample to the original conjecture.' },
-    },
-  }
-  assert.equal(contributionHeading(record.literature, record.status, zhProblems), '此前开放的问题获解 · 本题陈述获证')
-  assert.equal(contributionHeading(record.literature, 'disproved', enProblems), 'Previously open problem resolved · stated target disproved')
-  assert.equal(contributionHeading(record.literature, 'unproved', enProblems), undefined)
-  assert.equal(contributionHeading({ ...record.literature, contribution: { ...record.literature.contribution, kind: 'special-case' } }, 'proved', zhProblems), '特例已验证')
-  assert.deepEqual(contributionEvidence(record), {
-    referenceNumber: 2, referenceHref: '#reference-2', commitHref: 'https://github.com/example/two-is-even/commit/' + sha,
-  })
-  assert.equal(contributionEvidence({ ...record, references: [] }), undefined)
-  assert.equal(contributionEvidence({ ...record, status: 'unproved' }), undefined)
-})
 
 test('the detail formula requires the same problem and pinned target', () => {
   const formula = {

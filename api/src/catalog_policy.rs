@@ -61,37 +61,6 @@ pub fn default_unproved(typed_system: bool, explicit_status: bool) -> bool {
     !typed_system && !explicit_status
 }
 
-pub enum LimitAt {
-    Catalog,
-    Status,
-    Contribution,
-}
-
-pub struct EvidenceFilters {
-    pub limit_at: LimitAt,
-    pub read_contribution: bool,
-}
-
-#[cfg_attr(verus_keep_ghost, verus_spec(plan =>
-    ensures
-        (plan.limit_at matches LimitAt::Catalog) <==> !status && !contribution,
-        (plan.limit_at matches LimitAt::Status) <==> status && !contribution,
-        (plan.limit_at matches LimitAt::Contribution) <==> contribution,
-        plan.read_contribution <==> contribution || !only_unproved,
-))]
-pub fn evidence_filters(status: bool, only_unproved: bool, contribution: bool) -> EvidenceFilters {
-    EvidenceFilters {
-        limit_at: if contribution {
-            LimitAt::Contribution
-        } else if status {
-            LimitAt::Status
-        } else {
-            LimitAt::Catalog
-        },
-        read_contribution: !only_unproved || contribution,
-    }
-}
-
 #[cfg_attr(verus_keep_ghost, verus_spec(more =>
     ensures
         rows@ == old(rows)@.take(if old(rows)@.len() > limit { limit as int } else { old(rows)@.len() as int }),
@@ -254,38 +223,6 @@ pub fn contribution_access(
     }
 }
 
-pub enum SystemCategory {
-    Status,
-    Background,
-    Contribution,
-    Editorial,
-}
-
-#[cfg_attr(verus_keep_ghost, verus_spec(include =>
-    ensures include <==> match category {
-        SystemCategory::Status => matches_status,
-        SystemCategory::Background => matches_role || (no_roles && unknown),
-        SystemCategory::Contribution => verified_kind,
-        SystemCategory::Editorial => false,
-    },
-))]
-pub fn show_system_tag(
-    category: SystemCategory,
-    matches_status: bool,
-    matches_role: bool,
-    no_roles: bool,
-    unknown: bool,
-    verified_kind: bool,
-) -> bool {
-    match category {
-        SystemCategory::Status => matches_status,
-        SystemCategory::Background if no_roles && unknown => true,
-        SystemCategory::Background => matches_role,
-        SystemCategory::Contribution => verified_kind,
-        SystemCategory::Editorial => false,
-    }
-}
-
 #[cfg_attr(verus_keep_ghost, verus_spec(limit =>
     ensures limit <= 100,
         system <= 100 ==> limit as int + system as int == 100,
@@ -298,11 +235,6 @@ pub fn editorial_options_limit(system: usize) -> usize {
 #[cfg(verus_keep_ghost)]
 verus! {
     fn catalog_witnesses() {
-        let old = evidence_filters(false, false, false);
-        let annotated = evidence_filters(true, true, true);
-        assert(old.limit_at matches LimitAt::Catalog);
-        assert(annotated.limit_at matches LimitAt::Contribution);
-        assert(annotated.read_contribution);
         let yes = vote(Some(false));
         let settled = vote(Some(true));
         assert(yes matches Vote::Cast);

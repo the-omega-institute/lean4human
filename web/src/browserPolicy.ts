@@ -35,23 +35,9 @@ export function savePermission(valid: boolean, changed: boolean, saving: boolean
   return valid && changed && !saving
 }
 
-export function claimHeading(claim: boolean, resolved: boolean, open: boolean) {
-  if (!claim || !resolved) return 'hidden'
-  return open ? 'resolution' : 'kind'
-}
-
-export function showClaimEvidence(resolved: boolean, claim: boolean, reference: boolean) {
-  return resolved && claim && reference
-}
-
 export function problemAction(resolved: boolean, disproof: boolean) {
   if (!resolved) return 'contribute'
   return disproof ? 'disproofs' : 'proofs'
-}
-
-export function tagAnnotation(background: boolean, dated: boolean, original: boolean, sole: boolean) {
-  if (background && dated) return 'date'
-  return background && original && sole ? 'unknown' : 'plain'
 }
 
 export function validAppearance(name: boolean, layout: boolean, theme: boolean, assistant: boolean, service: boolean) {

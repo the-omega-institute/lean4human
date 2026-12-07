@@ -2,7 +2,7 @@ use super::*;
 use crate::catalog_policy as policy;
 use crate::proofs::{
     decision_verdict, proof_binding, registered_proofs, sha, with_accepted_solution,
-    with_contribution_receipt, with_proof_decision, ProofCitation, ProofRecord, ProofVerdict,
+    with_proof_decision, ProofCitation, ProofRecord, ProofVerdict,
 };
 use crate::publishing::MAX_SUBJECT_BYTES;
 use crate::tags::{system_key, system_tags, Tag, TagCategory};
@@ -141,7 +141,7 @@ impl TagFilters {
         let category = if param == "subject" {
             None
         } else {
-            let alias = matches!(param, "status" | "background");
+            let alias = param == "status";
             let name = if alias {
                 param
             } else {
@@ -254,9 +254,7 @@ impl Browse {
         };
         let mut seen = std::collections::HashSet::new();
         for (key, value) in params(raw, MAX_BROWSE_QUERY_BYTES)? {
-            if matches!(key.as_ref(), "subject" | "status" | "background")
-                || key.starts_with("tag.")
-            {
+            if matches!(key.as_ref(), "subject" | "status") || key.starts_with("tag.") {
                 browse.tags.push(&key, &value)?;
                 continue;
             }
@@ -295,7 +293,7 @@ impl Browse {
             has_new_group,
             browse.tags.system.contains_key(&TagCategory::Status),
         ) {
-            // Historical bare, tag-only and background= links defaulted to unresolved.
+            // Bare and editorial-only queries default to unresolved.
             browse.tags.push("status", "unproved")?;
         }
         Ok(browse)
@@ -306,17 +304,8 @@ impl Browse {
         if !self.tags.groups.is_empty() {
             filter.extend(self.tags.catalog_match());
         }
-        if let Some(keys) = self.tags.system.get(&TagCategory::Background) {
-            let mut matches = vec![doc! {"references.role": {"$in":keys}}];
-            if keys.iter().any(|key| key == "unknown") {
-                let roles: Vec<_> = system_tags()
-                    .filter(|tag| tag.category == TagCategory::Background && tag.key != "unknown")
-                    .map(|tag| tag.key)
-                    .collect();
-                matches.push(doc! {"references.role": {"$nin":roles}});
-            }
-            // Keep this OR group independent of literal title searches and tag aliases.
-            filter = doc! {"$and": [filter, {"$or":matches}]};
+        if let Some(keys) = self.tags.system.get(&TagCategory::SourceStatus) {
+            filter.insert("$expr", doc! {"$in": [source_status_expr(), keys]});
         }
         if !self.query.is_empty() {
             let pattern = doc! { "$regex": literal_regex(&self.query), "$options": "i" };
@@ -385,77 +374,28 @@ pub(crate) fn ready() -> Document {
     }}
 }
 
-#[derive(Default, Serialize, ToSchema)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct Literature {
-    pub(crate) roles: Vec<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) open_as_of: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) contribution: Option<LiteratureContribution>,
+/// The publication freezes the editor's original-source classification with the target.
+pub(crate) fn source_status_expr() -> Document {
+    let kind = "$frozen.targetRegistration.registration.kind";
+    doc! {"$cond": [{"$in": [kind, ["written-result", "open-question"]]}, kind, "unknown"]}
 }
 
-impl Literature {
-    pub(crate) fn append_tags(&self, tags: &mut Vec<Tag>, status: ProofStatus) {
-        let status_key = match status {
-            ProofStatus::Proved => "proved",
-            ProofStatus::Disproved => "disproved",
-            ProofStatus::Unproved => "unproved",
-        };
-        tags.retain(|tag| tag.category.is_editorial());
-        tags.extend(system_tags().filter(|tag| {
-            let category = match tag.category {
-                TagCategory::Status => policy::SystemCategory::Status,
-                TagCategory::Background => policy::SystemCategory::Background,
-                TagCategory::Contribution => policy::SystemCategory::Contribution,
-                _ => policy::SystemCategory::Editorial,
-            };
-            policy::show_system_tag(
-                category,
-                tag.key == status_key,
-                self.roles.contains(&tag.key),
-                self.roles.is_empty(),
-                tag.key == "unknown",
-                self.contribution
-                    .as_ref()
-                    .is_some_and(|c| c.kind == tag.key),
-            )
-        }));
-    }
+pub(crate) fn editorial_tags_expr() -> Document {
+    doc! {"$filter": {"input": {"$ifNull": ["$tags", []]}, "as": "tag",
+    "cond": {"$in": ["$$tag.category", editorial_category_names()]}}}
 }
 
-#[derive(Serialize, ToSchema)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct LiteratureContribution {
-    pub(crate) kind: String,
-    pub(crate) explanation: String,
-    pub(crate) proof_sha: String,
-    /// Zero-based position in the problem detail's reference list.
-    pub(crate) reference_index: usize,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ContributionReceipt {
-    proof_sha: String,
-}
-
-#[derive(Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct LiteratureRow {
-    #[serde(default)]
-    references: Vec<publishing::Reference>,
-    verified_contribution: Option<ContributionReceipt>,
-}
-
-impl LiteratureRow {
-    fn public(&self, locale: &str) -> Literature {
-        let verified = self
-            .verified_contribution
-            .as_ref()
-            .map(|r| r.proof_sha.as_str());
-        publishing::literature(&self.references, locale, verified)
-    }
+pub(crate) fn append_system_tags(tags: &mut Vec<Tag>, status: ProofStatus, source_status: &str) {
+    let status_key = match status {
+        ProofStatus::Proved => "proved",
+        ProofStatus::Disproved => "disproved",
+        ProofStatus::Unproved => "unproved",
+    };
+    tags.extend(system_tags().filter(|tag| match tag.category {
+        TagCategory::Status => tag.key == status_key,
+        TagCategory::SourceStatus => tag.key == source_status,
+        _ => false,
+    }));
 }
 
 #[derive(Deserialize)]
@@ -467,8 +407,7 @@ struct SummaryRow {
     subjects: Subjects,
     tags: Vec<Tag>,
     status: ProofStatus,
-    #[serde(flatten)]
-    literature: LiteratureRow,
+    source_status: String,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -481,13 +420,11 @@ struct ProblemSummary {
     subjects: Subjects,
     tags: Vec<Tag>,
     status: ProofStatus,
-    literature: Literature,
 }
 
 impl ProblemSummary {
-    fn from_row(mut row: SummaryRow, locale: &str) -> Result<Self> {
-        let literature = row.literature.public(locale);
-        literature.append_tags(&mut row.tags, row.status);
+    fn from_row(mut row: SummaryRow) -> Result<Self> {
+        append_system_tags(&mut row.tags, row.status, &row.source_status);
         let problem_id = public_problem_id(row.problem_id)?;
         Ok(Self {
             problem_id,
@@ -495,7 +432,6 @@ impl ProblemSummary {
             subjects: row.subjects,
             tags: row.tags,
             status: row.status,
-            literature,
         })
     }
 }
@@ -520,11 +456,9 @@ struct ProblemPage {
         ("locale" = Option<String>, Query, description = "Registered site language for display and translated title search. Defaults to English. Missing fields use English, then original text."),
         ("q" = Option<String>, Query, description = "Literal title substring or exact-case proposition identifier, up to 120 characters"),
         ("status" = Option<String>, Query, description = "unproved (default), proved, disproved, or all"),
-        ("background" = Option<String>, Query, description = "Evidence role: written-proof, open-as-of, original-conjecture, prior-solution, or unknown for no recorded role. Combines with status and other filters."),
         ("subject" = Option<Vec<String>>, Query, style = Form, explode = true, description = "Up to eight repeated stable subjectKeys, matched by union. Each key can be up to 192 UTF-8 bytes or 80 Unicode characters."),
         ("tag.status" = Option<Vec<String>>, Query, style = Form, explode = true, description = "Lean result keys: unproved, proved, disproved. Use all alone to select every status."),
-        ("tag.background" = Option<Vec<String>>, Query, style = Form, explode = true, description = "Literature roles or unknown. Repeated keys in this category match any."),
-        ("tag.contribution" = Option<Vec<String>>, Query, style = Form, explode = true, description = "Verified contribution kinds. Repeated keys in this category match any."),
+        ("tag.source-status" = Option<Vec<String>>, Query, style = Form, explode = true, description = "Original source registration: open-question, written-result or unknown. Repeated keys match any."),
         ("tag.subject" = Option<Vec<String>>, Query, style = Form, explode = true, description = "Repeated subject keys match any within this category. Every selected category must match (up to eight keys total)."),
         ("tag.source" = Option<Vec<String>>, Query, style = Form, explode = true, description = "Repeated source keys match any within this category. Every selected category must match (up to eight keys total)."),
         ("tag.form" = Option<Vec<String>>, Query, style = Form, explode = true, description = "Repeated form keys match any within this category. Every selected category must match (up to eight keys total)."),
@@ -557,19 +491,8 @@ async fn list(State(app): State<App>, RawQuery(raw): RawQuery) -> Result<Json<Pr
         .system
         .get(&TagCategory::Status)
         .filter(|keys| !keys.iter().any(|key| key == "all"));
-    let contributions = browse.tags.system.get(&TagCategory::Contribution);
-    let plan = policy::evidence_filters(
-        statuses.is_some(),
-        statuses.is_some_and(|keys| keys.len() == 1 && keys[0] == "unproved"),
-        contributions.is_some(),
-    );
-    if matches!(plan.limit_at, policy::LimitAt::Catalog) {
+    if statuses.is_none() {
         pipeline.push(limit.clone());
-    }
-    if let Some(keys) = contributions {
-        // Eliminate unrelated annotations before verifying receipts. The receipt
-        // match below still decides whether the contribution may be exposed.
-        pipeline.push(doc! {"$match":{"references.contribution.kind":{"$in":keys}}});
     }
     pipeline.extend([
         with_proof_decision(),
@@ -577,24 +500,13 @@ async fn list(State(app): State<App>, RawQuery(raw): RawQuery) -> Result<Json<Pr
     ]);
     if let Some(keys) = statuses {
         pipeline.push(doc! {"$match": {"status": {"$in":keys}}});
-        if matches!(plan.limit_at, policy::LimitAt::Status) {
-            pipeline.push(limit.clone());
-        }
-    }
-    if plan.read_contribution {
-        pipeline.push(with_contribution_receipt());
-    }
-    if let Some(keys) = contributions {
-        pipeline.extend([
-            doc! {"$match":{"contributionReceipt.kind":{"$in":keys}}},
-            limit,
-        ]);
+        pipeline.push(limit);
     }
     pipeline.push(
         doc! {"$project": {
             "_id": 0, "problemId": 1, "title": translated(browse.locale, "title", "$title"),
-            "subjectKeys": {"$ifNull": ["$subjects", []]}, "subjects": translated_subjects(browse.locale), "tags": {"$ifNull": ["$tags", []]}, "status": 1,
-            "references": 1, "verifiedContribution": {"$arrayElemAt": ["$contributionReceipt", 0]}
+            "subjectKeys": {"$ifNull": ["$subjects", []]}, "subjects": translated_subjects(browse.locale), "tags": editorial_tags_expr(), "status": 1,
+            "sourceStatus": source_status_expr()
         }},
     );
     let mut rows: Vec<SummaryRow> = collection
@@ -611,7 +523,7 @@ async fn list(State(app): State<App>, RawQuery(raw): RawQuery) -> Result<Json<Pr
     }
     let problems = rows
         .into_iter()
-        .map(|row| ProblemSummary::from_row(row, browse.locale))
+        .map(ProblemSummary::from_row)
         .collect::<Result<Vec<_>>>()?;
     let cursors = policy::page_cursors(&browse.direction, !problems.is_empty(), more);
     let next_before = problems
@@ -721,8 +633,7 @@ struct TagOptions {
         ("locale" = Option<String>, Query, description = "Registered display language used to order suggestions. Defaults to English."),
         ("subject" = Option<Vec<String>>, Query, style = Form, explode = true, description = "Prioritize selected legacy stable keys in any category."),
         ("tag.status" = Option<Vec<String>>, Query, style = Form, explode = true, description = "Lean result keys: unproved, proved, disproved. Use all alone to select every status."),
-        ("tag.background" = Option<Vec<String>>, Query, style = Form, explode = true, description = "Literature roles or unknown. Repeated keys in this category match any."),
-        ("tag.contribution" = Option<Vec<String>>, Query, style = Form, explode = true, description = "Verified contribution kinds. Repeated keys in this category match any."),
+        ("tag.source-status" = Option<Vec<String>>, Query, style = Form, explode = true, description = "Original source registration: open-question, written-result or unknown. Repeated keys match any."),
         ("tag.subject" = Option<Vec<String>>, Query, style = Form, explode = true, description = "Prioritize selected subject keys (up to eight total)."),
         ("tag.source" = Option<Vec<String>>, Query, style = Form, explode = true, description = "Prioritize selected source keys (up to eight total)."),
         ("tag.form" = Option<Vec<String>>, Query, style = Form, explode = true, description = "Prioritize selected form keys (up to eight total)."),
@@ -806,10 +717,6 @@ async fn tags(State(app): State<App>, RawQuery(raw): RawQuery) -> Result<Json<Ta
 pub(crate) struct Reference {
     pub(crate) citation: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) role: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) as_of: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) locator: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) url: Option<String>,
@@ -859,8 +766,9 @@ struct DetailRow {
     #[serde(flatten)]
     subjects: Subjects,
     tags: Vec<Tag>,
-    #[serde(flatten)]
-    literature: LiteratureRow,
+    source_status: String,
+    #[serde(default, deserialize_with = "publishing::stored_references")]
+    references: Vec<publishing::Reference>,
     repository: RepositoryRow,
     target: Target,
     verdict: Option<ProofVerdict>,
@@ -920,7 +828,6 @@ struct ProblemDetail {
     subjects: Subjects,
     tags: Vec<Tag>,
     references: Vec<Reference>,
-    literature: Literature,
     repository: Repository,
     target: Target,
     proofs: Vec<PublicProof>,
@@ -1087,7 +994,6 @@ async fn detail(
         .aggregate([
             doc! {"$match": filter},
             with_proof_decision(),
-            with_contribution_receipt(),
             with_accepted_solution(),
             doc! {"$project": {
                 "_id": 0, "problemId": 1, "title": translated(locale, "title", "$title"),
@@ -1095,14 +1001,14 @@ async fn detail(
                 "source": translated(locale, "source", doc! {"$ifNull": ["$frozen.source", "$source"]}),
                 "assumptions": translated(locale, "assumptions", doc! {"$ifNull": ["$frozen.assumptions", "$assumptions"]}),
                 "leanStatement": {"$ifNull": ["$frozen.leanStatement", "$leanStatement"]},
-                "subjectKeys": {"$ifNull": ["$subjects", []]}, "subjects": translated_subjects(locale), "tags": {"$ifNull": ["$tags", []]}, "references": 1,
+                "subjectKeys": {"$ifNull": ["$subjects", []]}, "subjects": translated_subjects(locale), "tags": editorial_tags_expr(), "references": 1,
                 "repository.id": 1, "repository.url": 1, "repository.installationId": 1, "target": 1,
                 "acceptedSolution": {"$arrayElemAt": [{"$map": {
                     "input": "$acceptedSolutionReceipt", "as": "receipt",
                     "in": {"githubId": "$$receipt.author.githubId", "login": "$$receipt.author.login",
                         "pullRequestNumber": "$$receipt.pullRequestNumber", "mergeSha": "$acceptedSolution.mergeSha"}
                 }}, 0]},
-                "verdict": decision_verdict(), "verifiedContribution": {"$arrayElemAt": ["$contributionReceipt", 0]}
+                "verdict": decision_verdict(), "sourceStatus": source_status_expr()
             }},
         ])
         .with_type()
@@ -1169,10 +1075,8 @@ async fn detail(
     } else {
         (EvidencePage::default(), EvidencePage::default())
     };
-    let literature = row.literature.public(locale);
-    literature.append_tags(&mut row.tags, row.verdict.into());
+    append_system_tags(&mut row.tags, row.verdict.into(), &row.source_status);
     let references = row
-        .literature
         .references
         .into_iter()
         .map(|reference| {
@@ -1201,7 +1105,6 @@ async fn detail(
         subjects: row.subjects,
         tags: row.tags,
         references,
-        literature,
         repository,
         target: row.target,
         proofs: proofs.entries,
@@ -1221,8 +1124,6 @@ async fn detail(
         ProblemDetail,
         AcceptedSolution,
         AcceptedSolutionReceipt,
-        Literature,
-        LiteratureContribution,
         Reference,
         Repository,
         Target,

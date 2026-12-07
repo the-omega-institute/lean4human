@@ -9,11 +9,11 @@ import { messages } from './messages'
 import { navigateTo, pageHref, type Locale } from './locale'
 import problemFormulas from './problemFormulas.json'
 import {
-  addTagFilter, allProblems, editorialCategories, browseProblems, CatalogError, catalogCollections, catalogHref, contributionEvidence, contributionHref, contributionPrompt, literatureRoleLabel, maxTagKeyBytes,
+  addTagFilter, allProblems, editorialCategories, browseProblems, CatalogError, catalogCollections, catalogHref, contributionHref, contributionPrompt, maxTagKeyBytes,
   problemFormula, problemHref, problemRoute, readProblem, readTags, removeTagFilter, selectedTag, sameTag, tagCategories, tagName, tagOptions,
 } from './problems'
 import type { ProblemDetail, ProblemFilters, ProblemPage, Proof, TagCategory } from './problems'
-import { CategoryIcon, ProblemContext, ProblemTags, TagIcon } from './ProblemContext'
+import { CategoryIcon, ProblemTags, TagIcon } from './ProblemContext'
 import { DetailVote } from './ProblemVote'
 import type { BrowserAccount } from './useBrowserAccount'
 import './problems.css'
@@ -200,10 +200,9 @@ function CatalogRow({ problem, locale, filters }: {
     <div className="catalog-row-summary">
       <a href={href} className="catalog-row-link">
         <strong>{problem.title}</strong>
-        <ProblemContext literature={problem.literature} locale={locale} status={problem.status} />
         <span className="catalog-identifier">{problem.problemId}</span>
       </a>
-      <ProblemTags tags={problem.tags} literature={problem.literature} locale={locale} filters={filters} />
+      <ProblemTags tags={problem.tags} locale={locale} filters={filters} />
       <div className="catalog-row-actions">
         <button type="button" aria-expanded={expanded} aria-controls={panelId}
           aria-label={toggleText + ' · ' + problem.title}
@@ -311,22 +310,16 @@ function ProblemArticle({ identifier, locale, contribute, account }: {
   const action = problemAction(problem.status !== 'unproved', problem.status === 'disproved')
   const disproof = action === 'disproofs'
   const settled = action !== 'contribute'
-  const evidence = contributionEvidence(problem)
   const contributeUrl = contributionHref(locale, problem.problemId)
   const contributeLabel = problem.acceptedSolution ? t.updateSolution : t.contributeProof
   return <main className="catalog-frame catalog-article">
     {back}
     <header className="problem-title">
       <h1>{problem.title}</h1>
-      <ProblemContext literature={problem.literature} locale={locale} status={problem.status} />
       <div className="problem-verdict">
         <p>{t[problem.status + 'Explanation']}</p>
       </div>
       <SolutionAcceptance problem={problem} copy={t} />
-      {evidence && <div className="problem-actions">
-        <a className="catalog-text-link" href={evidence.referenceHref}>{t.claimSource.replace('{number}', String(evidence.referenceNumber))}</a>
-        <a className="catalog-text-link" href={evidence.commitHref}>{t.verifiedContribution}<ArrowUpRight size={14} aria-hidden="true" /></a>
-      </div>}
       <div className="problem-actions">
         <a className="primary-button" href={settled ? '#' + action : contributeUrl}>
           {settled ? (disproof ? t.viewDisproof : t.viewProof) : contributeLabel}<ArrowRight size={16} aria-hidden="true" />
@@ -337,7 +330,7 @@ function ProblemArticle({ identifier, locale, contribute, account }: {
       </div>
       <div className="problem-metadata">
         <span className="catalog-identifier">{problem.problemId}</span>
-        <ProblemTags tags={problem.tags} literature={problem.literature} locale={locale} />
+        <ProblemTags tags={problem.tags} locale={locale} />
       </div>
     </header>
     <div className="problem-detail-grid">
@@ -356,7 +349,6 @@ function ProblemArticle({ identifier, locale, contribute, account }: {
           {problem.references.length > 0 && <ol className="problem-references">
             {problem.references.map((reference, index) => <li key={index} id={'reference-' + (index + 1)} tabIndex={-1}>
               {reference.url ? <a className="catalog-text-link" href={reference.url}>{reference.citation}<ArrowUpRight size={14} aria-hidden="true" /></a> : reference.citation}
-              {reference.role && <span>{literatureRoleLabel(reference.role, reference.asOf, t)}</span>}
               {reference.locator && <span>{reference.locator}</span>}
             </li>)}
           </ol>}

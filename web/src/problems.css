@@ -149,7 +149,6 @@
 .catalog-row-link:hover strong { text-decoration: underline; color: var(--text-accent); }
 .catalog-identifier { display: block; font: .75rem/1.45 ui-monospace, monospace; color: var(--muted); overflow-wrap: anywhere; min-width: 0; }
 .catalog-row-link .catalog-identifier { margin-top: 3px; }
-.problem-contribution { color: var(--fg); font-weight: 600; }
 .catalog-row-actions { display: flex; grid-column: 3; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
 .catalog-row-actions button {
   position: relative;
@@ -176,13 +175,9 @@
 .catalog-symbol[data-tone='unproved'] { color: #e8b75f; }
 .catalog-symbol[data-tone='proved'] { color: #73d4aa; }
 .catalog-symbol[data-tone='disproved'] { color: #80b9fa; }
-/* Quieter marks describe the record and the contribution behind the result. */
-.catalog-symbol:is([data-tone='written-proof'], [data-tone='formalized-proof']) { color: #9bafd0; }
-.catalog-symbol:is([data-tone='original-conjecture'], [data-tone='independent-proof']) { color: #b59dbb; }
-.catalog-symbol[data-tone='open-as-of'] { color: #bca180; }
-.catalog-symbol[data-tone='prior-solution'] { color: #86acb4; }
-.catalog-symbol[data-tone='open-resolution'] { color: #c6b283; }
-.catalog-symbol[data-tone='special-case'] { color: #c1a4aa; }
+/* The source's published status is independent of the Lean result. */
+.catalog-symbol[data-tone='written-result'] { color: #9bafd0; }
+.catalog-symbol[data-tone='open-question'] { color: #b59dbb; }
 .catalog-tags { display: flex; flex-wrap: wrap; gap: 4px; }
 .catalog-tags li { min-width: 0; max-width: 100%; }
 .catalog-tags :is(a, span) {
@@ -213,9 +208,6 @@
 .solution-evidence { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; margin-bottom: 4px; }
 .solution-evidence strong { color: var(--fg); }
 .problem-verdict p { color: var(--muted); }
-.problem-context { display: grid; gap: 2px; margin-block: 3px; overflow-wrap: anywhere; }
-.problem-contribution, .problem-scope { font-size: .875rem; line-height: 1.4; }
-.problem-title .problem-context { margin-block: 8px; }
 .problem-metadata { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin-top: 10px; }
 .problem-title > .catalog-identifier { margin-top: 4px; }
 .problem-detail-grid, .contribution-grid { display: grid; align-items: start; gap: clamp(20px, 3vw, 42px); margin-top: 20px; }

@@ -1,11 +1,10 @@
 import { expectedSubjectHeader } from './account.ts'
 import type { Locale } from './locale.ts'
-import { CatalogError, isProblemTag, validLiterature, validProblemId, type Literature, type ProblemTag } from './problems.ts'
+import { CatalogError, isProblemTag, validProblemId, type ProblemTag } from './problems.ts'
 
 export type ProblemVote = { voteCount: number; voted: boolean }
 
 export type HotProblem = ProblemVote & {
-  literature?: Literature
   problemId: string
   title: string
   tags: ProblemTag[]
@@ -22,7 +21,7 @@ function isHotProblem(row: Partial<HotProblem> | null): row is HotProblem {
   return Boolean(row && typeof row.problemId === 'string' && validProblemId(row.problemId)
     && typeof row.title === 'string' && Array.isArray(row.tags)
     && row.tags.every(isProblemTag)
-    && validLiterature(row.literature) && isProblemVote(row))
+    && isProblemVote(row))
 }
 
 function voteReadOptions(subject: string | null, signal: AbortSignal): RequestInit {

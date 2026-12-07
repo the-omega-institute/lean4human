@@ -8,6 +8,10 @@ const first = {
   entries: [{ githubId: '9007199254740993', login: 'nova', acceptedSolutions: 3 }],
 }
 const second = { updatedAt: '2026-12-07T08:20:01Z', entries: [] }
+const classified = {
+  ...first,
+  entries: [{ ...first.entries[0], formalizations: 2, openResolutions: 1, otherSolutions: 0 }],
+}
 
 function observation() {
   let next = Promise.withResolvers<LeaderboardState>()
@@ -20,6 +24,44 @@ function observation() {
     },
   }
 }
+
+test('keeps legacy totals and accepts a complete breakdown, including zero counts', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: start })
+  const events = observation()
+  const initial = events.take()
+  const responses = [Response.json(first), Response.json(classified)]
+  const board = watchLeaderboard(events.publish, async () => responses.shift()!)
+  t.after(board.stop)
+  assert.deepEqual(await initial, { snapshot: first, status: 'ready' })
+  const updated = events.take()
+  await board.refresh()
+  assert.deepEqual(await updated, { snapshot: classified, status: 'ready' })
+})
+
+test('an invalid breakdown cannot replace a valid snapshot', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: start })
+  const events = observation()
+  const initial = events.take()
+  const invalid = [
+    { formalizations: 3 },
+    { formalizations: 2, openResolutions: 2, otherSolutions: -1 },
+    { formalizations: 1.5, openResolutions: 1.5, otherSolutions: 0 },
+    { formalizations: 2, openResolutions: '1', otherSolutions: 0 },
+    { formalizations: null, openResolutions: null, otherSolutions: null },
+    { formalizations: 1, openResolutions: 1, otherSolutions: 0 },
+  ]
+  const responses = [classified, ...invalid.map(counts => ({
+    ...first, entries: [{ ...first.entries[0], ...counts }],
+  }))]
+  const board = watchLeaderboard(events.publish, async () => Response.json(responses.shift()))
+  t.after(board.stop)
+  assert.deepEqual(await initial, { snapshot: classified, status: 'ready' })
+  for (const counts of invalid) {
+    const updated = events.take()
+    await board.refresh()
+    assert.deepEqual(await updated, { snapshot: classified, status: 'error' }, JSON.stringify(counts))
+  }
+})
 
 test('reads anonymously on open and each UTC ten-minute boundary, preserving the snapshot after failure', { timeout: 3_000 }, async t => {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: start })

@@ -318,7 +318,7 @@ pub(crate) fn registered_proofs(mut binding: Document, problem_id: &str) -> Docu
     binding
 }
 
-// Both the public conclusion and an annotated solution must belong to this
+// Both the public conclusion and an accepted solution must belong to this
 // exact published target and satisfy the same receipt verification criteria.
 fn receipt_lookup(
     as_field: &str,
@@ -396,37 +396,6 @@ pub(crate) fn with_accepted_solution() -> Document {
         ]},
         doc! {"_id": 0, "author": 1, "verdict": 1, "pullRequestNumber": 1, "runId": 1,
         "runAttempt": 1, "proofSha": 1},
-    )
-}
-
-pub(crate) fn with_contribution_receipt() -> Document {
-    // Publishing permits one annotated contribution. Select its reference as a
-    // unit so its kind and SHA always describe the same source.
-    let reference = doc! {"$arrayElemAt":[{"$filter":{
-        "input":{"$ifNull":["$references",[]]}, "as":"ref",
-        "cond":{"$and":[
-            {"$eq":[{"$type":"$$ref.role"},"string"]},
-            {"$eq":[{"$type":"$$ref.contribution"},"object"]}
-        ]}
-    }},0]};
-    receipt_lookup(
-        "contributionReceipt",
-        doc! {
-            "reference": reference,
-            "verdict": decision_verdict(),
-        },
-        doc! {"$and": [
-            {"$eq": ["$proofSha", "$$reference.contribution.proofSha"]},
-            {"$eq": ["$verdict", "$$verdict"]},
-            {"$or":[
-                {"$in":["$$reference.contribution.kind",["open-resolution","special-case"]]},
-                {"$and":[
-                    {"$eq":["$verdict","proved"]},
-                    {"$in":["$$reference.contribution.kind",["formalized-proof","independent-proof"]]}
-                ]}
-            ]}
-        ]},
-        doc! {"_id":0, "proofSha":1, "kind":"$$reference.contribution.kind"},
     )
 }
 

@@ -1,5 +1,5 @@
 use super::*;
-use crate::tags::{english_key, legacy_key, saved_key, Tag, TagCategory, TagKeyAlias};
+use crate::tags::{english_key, legacy_key, saved_key, Tag, TagKeyAlias};
 use axum::{
     extract::{rejection::JsonRejection, DefaultBodyLimit, Path, Query},
     http::Method,
@@ -60,38 +60,22 @@ pub(crate) struct Reference {
     locator: Option<String>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     translations: BTreeMap<String, ReferenceTranslation>,
-    // Omission by older clients preserves an unchanged citation's annotation.
-    // Explicit null removes it. Writes normalize null to an absent BSON field.
-    #[serde(
-        deserialize_with = "reference_role",
-        skip_serializing_if = "Option::is_none"
-    )]
-    role: Option<Option<String>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    as_of: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    contribution: Option<Contribution>,
 }
 
-fn reference_role<'de, D: serde::Deserializer<'de>>(
+// Accept the old document shape only while decoding stored bibliography.
+// Incoming drafts and metadata edits deserialize Reference directly.
+pub(crate) fn stored_references<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
-) -> std::result::Result<Option<Option<String>>, D::Error> {
-    Option::<String>::deserialize(deserializer).map(Some)
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-struct Contribution {
-    kind: String,
-    proof_sha: String,
-    explanation: Explanation,
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Explanation {
-    en: String,
-    zh: String,
+) -> std::result::Result<Vec<Reference>, D::Error> {
+    Vec::<Document>::deserialize(deserializer)?
+        .into_iter()
+        .map(|mut reference| {
+            for field in ["role", "asOf", "contribution"] {
+                reference.remove(field);
+            }
+            bson::deserialize_from_document(reference).map_err(serde::de::Error::custom)
+        })
+        .collect()
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -104,10 +88,6 @@ struct ReferenceTranslation {
 }
 
 impl Reference {
-    fn role(&self) -> Option<&str> {
-        self.role.as_ref().and_then(Option::as_deref)
-    }
-
     pub(crate) fn localized(&self, locale: &str) -> problems::Reference {
         let translations =
             || display_locales(locale).filter_map(|code| self.translations.get(code));
@@ -123,50 +103,7 @@ impl Reference {
                 .or(self.locator.as_ref())
                 .cloned(),
             url: self.url.clone(),
-            role: self.role().map(str::to_owned),
-            as_of: self.as_of.clone(),
         }
-    }
-}
-
-pub(crate) fn literature(
-    references: &[Reference],
-    locale: &str,
-    verified_sha: Option<&str>,
-) -> problems::Literature {
-    let mut roles = Vec::new();
-    let mut open_as_of = None;
-    let mut contribution = None;
-    for (reference_index, reference) in references.iter().enumerate() {
-        let Some(role) = reference.role() else {
-            continue;
-        };
-        if !roles.iter().any(|existing| existing == role) {
-            roles.push(role.to_owned());
-        }
-        if role == "open-as-of" {
-            open_as_of = open_as_of.max(reference.as_of.clone());
-        }
-        if let Some(claim) = &reference.contribution {
-            if verified_sha == Some(claim.proof_sha.as_str()) {
-                let explanation = if locale == "zh" {
-                    &claim.explanation.zh
-                } else {
-                    &claim.explanation.en
-                };
-                contribution = Some(problems::LiteratureContribution {
-                    kind: claim.kind.clone(),
-                    explanation: explanation.clone(),
-                    proof_sha: claim.proof_sha.clone(),
-                    reference_index,
-                });
-            }
-        }
-    }
-    problems::Literature {
-        roles,
-        open_as_of,
-        contribution,
     }
 }
 
@@ -630,97 +567,10 @@ fn normalize_tags(
     Ok(tags)
 }
 
-fn normalize_evidence(references: &mut [Reference], saved: &[Reference]) -> Result<()> {
-    let mut contribution_kind = None;
-    let mut prior_solution = false;
-    for reference in references {
-        if reference.role.is_none() && reference.as_of.is_none() && reference.contribution.is_none()
-        {
-            let matching: Vec<_> = saved
-                .iter()
-                .filter(|previous| {
-                    previous.citation == reference.citation
-                        && previous.locator == reference.locator
-                        && previous.url == reference.url
-                })
-                .collect();
-            match matching.as_slice() {
-                [previous] => {
-                    reference.role = previous.role.clone();
-                    reference.as_of = previous.as_of.clone();
-                    reference.contribution = previous.contribution.clone();
-                }
-                duplicates if duplicates.iter().any(|item| item.role().is_some()) => {
-                    return Err(invalid("ambiguous_reference_evidence"));
-                }
-                _ => {}
-            }
-        }
-        let Some(role) = reference.role().map(str::to_owned) else {
-            if reference.as_of.is_some() || reference.contribution.is_some() {
-                return Err(invalid("reference_role_required"));
-            }
-            reference.role = None;
-            continue;
-        };
-        if role == "unknown"
-            || !crate::tags::system_key(TagCategory::Background, &role)
-            || reference.locator.is_none()
-        {
-            return Err(invalid("invalid_reference_evidence"));
-        }
-        prior_solution |= role == "prior-solution";
-        if let Some(date) = reference.as_of.as_deref() {
-            let valid = date.len() == 10
-                && date.as_bytes()[4] == b'-'
-                && date.as_bytes()[7] == b'-'
-                && !date.starts_with("0000")
-                && time::Date::parse(
-                    date,
-                    &time::format_description::well_known::Iso8601::DEFAULT,
-                )
-                .is_ok();
-            if !valid {
-                return Err(invalid("invalid_reference_date"));
-            }
-        } else if role == "open-as-of" {
-            return Err(invalid("reference_date_required"));
-        }
-        let Some(claim) = &mut reference.contribution else {
-            continue;
-        };
-        let applicable = match claim.kind.as_str() {
-            "formalized-proof" | "independent-proof" => {
-                matches!(role.as_str(), "written-proof" | "prior-solution")
-            }
-            "open-resolution" => role == "open-as-of",
-            "special-case" => true,
-            _ => false,
-        };
-        if !applicable || !proofs::sha(&claim.proof_sha) {
-            return Err(invalid("invalid_contribution"));
-        }
-        for text in [&mut claim.explanation.en, &mut claim.explanation.zh] {
-            normalize_translation(text, 2048)?;
-            if text.is_empty() {
-                return Err(invalid("contribution_explanation_required"));
-            }
-        }
-        if contribution_kind.replace(claim.kind.as_str()).is_some() {
-            return Err(invalid("multiple_contributions"));
-        }
-    }
-    if contribution_kind == Some("open-resolution") && prior_solution {
-        return Err(invalid("prior_solution_already_recorded"));
-    }
-    Ok(())
-}
-
 fn normalize_metadata(
     title: &mut String,
     subjects: &mut Vec<String>,
     references: &mut [Reference],
-    saved_references: &[Reference],
 ) -> Result<()> {
     validate_text(title, 320)?;
     *title = title.trim().to_owned();
@@ -770,7 +620,7 @@ fn normalize_metadata(
         }
         reference.url = reference.url.take().filter(|text| !text.is_empty());
     }
-    normalize_evidence(references, saved_references)
+    Ok(())
 }
 
 impl Content {
@@ -792,18 +642,8 @@ impl Content {
         Ok(tags)
     }
 
-    fn normalized(
-        mut self,
-        saved_tags: &[Tag],
-        aliases: &mut Vec<TagKeyAlias>,
-        saved_references: &[Reference],
-    ) -> Result<Self> {
-        normalize_metadata(
-            &mut self.title,
-            &mut self.subjects,
-            &mut self.references,
-            saved_references,
-        )?;
+    fn normalized(mut self, saved_tags: &[Tag], aliases: &mut Vec<TagKeyAlias>) -> Result<Self> {
+        normalize_metadata(&mut self.title, &mut self.subjects, &mut self.references)?;
         self.tags = Some(normalize_tags(
             self.tags.take(),
             &mut self.subjects,
@@ -953,7 +793,12 @@ fn from_fields<T: DeserializeOwned>(row: &Document, fields: &[&str]) -> Result<T
 }
 
 fn content(row: &Document) -> Result<Content> {
-    from_fields(
+    #[derive(Deserialize)]
+    struct Bibliography {
+        #[serde(default, deserialize_with = "stored_references")]
+        references: Vec<Reference>,
+    }
+    let mut content: Content = from_fields(
         row,
         &[
             "title",
@@ -967,9 +812,10 @@ fn content(row: &Document) -> Result<Content> {
             "leanInputKind",
             "subjects",
             "tags",
-            "references",
         ],
-    )
+    )?;
+    content.references = from_fields::<Bibliography>(row, &["references"])?.references;
+    Ok(content)
 }
 
 fn stored_aliases(row: &Document) -> Result<Vec<TagKeyAlias>> {
@@ -1242,7 +1088,7 @@ async fn list(State(a): State<App>, h: HeaderMap, Query(q): Query<Page>) -> Resu
 async fn create(State(a): State<App>, h: HeaderMap, body: Body<Content>) -> Result<Response> {
     auth::publisher(&a, &h, Method::POST, &permissions::EDIT_PROBLEMS).await?;
     let mut aliases = Vec::new();
-    let mut row = document(&input(body)?.normalized(&[], &mut aliases, &[])?)?;
+    let mut row = document(&input(body)?.normalized(&[], &mut aliases)?)?;
     write_aliases(&mut row, &aliases)?;
     row.extend(doc! {"_id": ObjectId::new(), "revision": 1_i64, "stage": "draft"});
     a.store.problems().await?.insert_one(&row).await?;
@@ -1337,11 +1183,7 @@ async fn save(
     let mut aliases = stored_aliases(&saved)?;
     let mut saved = content(&saved)?;
     let saved_tags = saved.take_saved_tags(&mut aliases)?;
-    let mut fields = document(&input.content.normalized(
-        &saved_tags,
-        &mut aliases,
-        &saved.references,
-    )?)?;
+    let mut fields = document(&input.content.normalized(&saved_tags, &mut aliases)?)?;
     write_aliases(&mut fields, &aliases)?;
     // PUT replaces draft content. Null also lets a caller return to the title-derived slug.
     if !fields.contains_key("targetRegistration") {
@@ -1375,12 +1217,7 @@ async fn edit_metadata(
     let saved = load(&a, id).await?;
     let mut aliases = stored_aliases(&saved)?;
     let mut saved = content(&saved)?;
-    normalize_metadata(
-        &mut input.title,
-        subjects,
-        &mut input.references,
-        &saved.references,
-    )?;
+    normalize_metadata(&mut input.title, subjects, &mut input.references)?;
     if input.title.is_empty() {
         return Err(invalid("incomplete_problem"));
     }
@@ -1463,7 +1300,7 @@ async fn publish_content(
         .filter(|key| bson::Uuid::parse_str(key).is_ok_and(|uuid| uuid.to_string() == *key))
         .ok_or(bad_key)?;
     let mut aliases = Vec::new();
-    let content = input(body)?.normalized(&[], &mut aliases, &[])?;
+    let content = input(body)?.normalized(&[], &mut aliases)?;
     let digest = auth::sha256(&serde_json::to_string(&content).map_err(|_| BAD_DATA)?);
     let mut row = document(&content)?;
     write_aliases(&mut row, &aliases)?;
@@ -1722,87 +1559,33 @@ async fn provision(a: &App, id: ObjectId, last_saved: Document) -> Result<Respon
 }
 
 #[cfg(test)]
-mod evidence_tests {
+mod reference_tests {
     use super::*;
-    const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
-    fn checked(input: Value, saved: &[Reference]) -> Result<Vec<Reference>> {
-        let mut refs: Vec<Reference> = serde_json::from_value(input).unwrap();
-        normalize_metadata(&mut String::new(), &mut vec![], &mut refs, saved)?;
-        Ok(refs)
-    }
 
     #[test]
-    fn open_resolution_needs_a_located_dated_reference_and_exact_verified_commit() {
-        let input = json!([{"citation":"Survey","locator":"Thm. 3","role":"open-as-of","asOf":"2024-02-29",
-            "contribution":{"kind":"open-resolution","proofSha":SHA,"explanation":{"en":"Same assumptions","zh":"假设一致"}}}]);
-        let refs = checked(input.clone(), &[]).unwrap();
-        let record = literature(&refs, "zh", Some(SHA));
-        assert_eq!(record.open_as_of.as_deref(), Some("2024-02-29"));
-        assert_eq!(record.contribution.unwrap().explanation, "假设一致");
-        assert!(literature(&refs, "en", None).contribution.is_none());
-        assert!(literature(&refs, "zh", Some("another"))
-            .contribution
-            .is_none());
-        for (field, value) in [
-            ("role", json!("prior-solution")),
-            ("locator", json!(" ")),
-            ("asOf", json!("2023-02-29")),
-            ("asOf", Value::Null),
-            ("asOf", json!("0000-01-01")),
-            ("asOf", json!("2024-2-29")),
-        ] {
-            let mut bad = input.clone();
-            bad[0][field] = value;
-            assert!(checked(bad, &[]).is_err(), "{field}");
-        }
-        let mut contradiction = input.clone();
-        contradiction
-            .as_array_mut()
-            .unwrap()
-            .push(json!({"citation":"Earlier proof","role":"prior-solution","locator":"p. 2"}));
-        assert!(checked(contradiction, &[]).is_err());
-        let mut duplicate = input.clone();
-        duplicate.as_array_mut().unwrap().push(input[0].clone());
-        assert!(checked(duplicate, &[]).is_err());
-        for (field, value) in [
-            ("kind", json!("formalized-proof")),
-            ("proofSha", json!(SHA.to_uppercase())),
-            ("explanation", json!({"en":" ","zh":"摘要"})),
-        ] {
-            let mut bad = input.clone();
-            bad[0]["contribution"][field] = value;
-            assert!(checked(bad, &[]).is_err(), "{field}");
-        }
-    }
-
-    #[test]
-    fn older_clients_preserve_evidence_only_for_the_same_citation_and_locator() {
-        let unannotated = json!({"citation":"Old proof","locator":"p. 1"});
-        let mut annotated = unannotated.clone();
-        annotated["role"] = json!("written-proof");
-        annotated["contribution"] = json!({"kind":"formalized-proof","proofSha":SHA,
-            "explanation":{"en":"Reproduced step 1","zh":"复现第一步"}});
-        let saved = checked(json!([annotated]), &[]).unwrap();
-        let incoming = checked(json!([{"citation":"Elsewhere"},unannotated]), &saved).unwrap();
-        assert_eq!(incoming[0].role(), None);
-        assert_eq!(incoming[1].role(), Some("written-proof"));
+    fn historical_references_round_trip_as_bibliography_and_new_annotations_are_rejected() {
+        let stored = doc! { "references": [{
+            "citation": "Paper", "locator": "3.2", "url": "https://example.org/paper",
+            "translations": {"zh": {"citation": "论文"}},
+            "role": "prior-solution", "asOf": "2020-04-01",
+            "contribution": {"kind": "open-resolution"}
+        }]};
+        let saved = content(&stored).unwrap();
         assert_eq!(
-            literature(&incoming, "en", Some(SHA))
-                .contribution
-                .unwrap()
-                .reference_index,
-            1
+            json!(saved.references),
+            json!([{
+                "citation":"Paper", "locator":"3.2", "url":"https://example.org/paper",
+                "translations":{"zh":{"citation":"论文"}}
+            }])
         );
-        let updated = checked(json!([{"citation":"Old proof","locator":"p. 2"}]), &saved).unwrap();
-        assert_eq!(updated[0].role(), None);
-        let cleared = checked(
-            json!([{"citation":"Old proof","locator":"p. 1","role":null}]),
-            &saved,
-        )
-        .unwrap();
-        assert_eq!(json!(cleared), json!([unannotated]));
-        let corrected=checked(json!([{"citation":"Old proof","locator":"p. 1","role":"written-proof","contribution":null}]), &saved).unwrap();
-        assert_eq!(corrected[0].role(), Some("written-proof"));
-        assert!(corrected[0].contribution.is_none());
+        for key in ["role", "asOf", "contribution"] {
+            let mut citation = json!({"citation":"Paper"});
+            citation[key] = Value::Null;
+            let draft = json!({"references":[citation.clone()]});
+            assert!(serde_json::from_value::<Content>(draft).is_err());
+            let edit =
+                json!({"revision":1, "title":"Title", "subjects":[], "references":[citation]});
+            assert!(serde_json::from_value::<MetadataEdit>(edit).is_err());
+        }
     }
 }

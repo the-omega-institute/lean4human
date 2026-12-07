@@ -1,15 +1,20 @@
 {
   "title": "Proof contributor leaderboard",
-  "scoring": "The top 100 contributors by problems solved. Each problem counts once, for the author of the first verified proof or disproof merged into the problem repository.",
+  "scoring": "The top 100 contributors are ranked by total first accepted solutions. Each problem counts once, for the author of the first verified proof or disproof merged into its repository.",
   "schedule": "Updates every 10 minutes",
   "updated": "Last updated",
   "rank": "Rank",
   "contributor": "GitHub contributor",
-  "count": "Problems solved",
+  "count": "Total",
   "loading": "Loading leaderboard…",
   "empty": "No problems have an accepted solution yet.",
   "unavailable": "The leaderboard couldn’t be loaded.",
   "delayed": "The latest ranking is still pending. Showing the previous update.",
   "stale": "The update failed. Showing the last successful ranking.",
-  "retry": "Retry"
+  "retry": "Retry",
+  "classification": "Counts reflect the problem’s status in the original publication. An open problem or conjecture counts as resolved by either a proof or a disproof.",
+  "formalizations": "Published results formalized",
+  "openResolutions": "Open problems resolved",
+  "otherSolutions": "Original status unknown",
+  "breakdownUnavailable": "Breakdown unavailable for this snapshot"
 }

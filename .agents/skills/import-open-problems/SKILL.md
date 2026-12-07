@@ -15,17 +15,11 @@ description: 从 trureturing 线索或指定论文批量录入 Lean4Human 开放
 
 有通行名称的题，中英文标题写出该名称的全称。用原论文或明确使用该名称的研究文献核对人名、数学对象和命题范围，并在引文中保留定位。原文只给题号时可用「作者、论文名、题号」加简短题意。只录特例时在标题写明限定条件。查重时一并检索通行名、别名和原题号。已发布题通过 `PATCH /api/v1/admin/problems/{id}/metadata` 在原题号更新双语标题，保留其他展示字段，再从两个语言的公开题页核对。
 
-## 给各项结论找到出处
+## 按所采用的原文登记
 
-| 读到的证据 | 在 Lean4Human 的写法 |
-| --- | --- |
-| 论文标为 Conjecture，或作者实际提出 Question / Problem | 复用 `source`、`form` 标签，分别按出处和原文选 `research-paper`、`conjecture` 或 `open-question`。原文有猜想时可为该处引文标 `original-conjecture`。 |
-| 有文献在某日期明确记载问题开放 | 在该处引文标 `open-as-of` 及其有据可查的 `asOf`。只有早期提问、后续情况缺证时，写明原文提问及后续待考。 |
-| 原文给出证明、反例，或其定理已直接蕴含答案 | 保留作者对原题的称呼，按书面已知结果登记 `targetRegistration.kind=written-result`。引用相应定理或反例并解释推论步骤，在 `priorCredit` 写原作者及确切范围。书面证明可用 `written-proof`，已知解答可用 `prior-solution`。 |
-| 后来文献解决同一完整命题 | 区分提出者、解答者、两个位置和时间。按已有解答登记背景；将后来的归功放到相应引文。 |
-| trureturing 有相关论文、Lean 定理、有限计算或特例 | 在引文中注明文献作者、固定版本、实际结论与适用范围。核对与原命题同域、同量词、同方向，或有完整蕴含推导。特例只说明该范围，一般问题保留其有据可查的状态。 |
+读完原文的指定版本，逐题核对作者是否给出了该固定命题的完整答案。若作者只提出开放问题或猜想，登记 `targetRegistration.kind=open-question`。若原文给出该命题的证明、反例或能直接导出答案的定理，登记 `written-result`，写明定位、作者、推导和确切范围。原文只回答部分子问时分别登记实际收录的命题。用 `source`、`form` 标签记录出处和原文表述，例如 `research-paper` 和 `conjecture`。
 
-原论文以开放问题或猜想提出、且在该版本中未给出完整答案的命题，按原文登记 `targetRegistration.kind=open-question`。即使 trureturing 已有完整 Lean 证明或否证，仍保留该登记和原文分类，并提交或复用管理员引用 PR。trureturing 只列作引用来源。后续书面解答注明实际作者、版本和出处。原论文自身给出完整解答时才在原文背景中写“原文已解”。Lean4Human 的 `proved` / `disproved` 由固定目标的站内验证回执产生。[文献角色与结果展示](../../../docs/architecture-literature-context.zh.md)
+后来的论文、形式化模块和特例均可作为普通书目，记录作者、固定版本、适用范围与定位。引用使用 `citation`、`locator`、`url` 及译文。增补这些资料时沿用原文登记。本站 Lean 结论来自验证回执。[原文状态与计分](../../../docs/architecture-literature-context.zh.md)
 
 ## 逐题去重，再发布
 
@@ -34,8 +28,8 @@ description: 从 trureturing 线索或指定论文批量录入 Lean4Human 开放
 3. 发布前准备原作者、精确定位、已有成果归功、中英文题名／题面／价值、假设、Lean 输入及带定位的参考文献。Lean 定义由读者能对照原文的数学对象构成。用现有授权连接和部署的接口提交 JSON。通过 NyxID CLI 写入时显式传 `--header 'Content-Type: application/json'`。完整新题使用 `POST /api/v1/problems/publications`，每个逻辑发布保存一个小写 UUID `Idempotency-Key` 和原请求。同主体、同键、同内容可重放；已有草稿走 `POST /api/v1/admin/problems/{id}/publish` 加保存的 revision。失败读回原 ObjectId、错误和建仓步骤，已编号时按需要在原记录 `recover`。[发布字段与返回值](../../../api/src/publishing-openapi.json) · [连接与发布身份](../../../docs/identity.zh.md)
 4. 从 `GET /api/v1/admin/problems/{id}/review` 取冻结原稿坐标。逐项核对论文、原稿与实际 Lean 文件，依据真实发现提交来源审核，跟进题仓维护 PR 及目标准入。读回原题号的 `ready`、题面、标签和引文。未解决的样例到此记录其实际 Lean 状态。
 
-## 用管理员题仓 PR 引用已有解答
+## 用管理员题仓 PR 提交可复核的形式化证明
 
 对有完整已解证据的题，查题仓是否已有同一目标、同一方向的引用 PR 或回执。有则复用；缺少时，在获准的管理员账号下从题仓当前默认分支开同仓证明 PR。先读该题仓的投稿契约。在允许的解答文件中导入冻结目标及上游模块，按题仓约定用 `-- trureturing-ref: <完整提交 SHA>` 固定上游，调用实际声明证明目标或其否定。PR 正文指明原论文作者、题号、原文状态和固定声明链接，解释该声明为何能回答完整原题。有书面解答时另附作者和定位。只有文字文献时可以引用，尚缺可验证的证明时把该项记为待办。已有书面答案的题同样等待本站回执。[管理员引用 PR 实例](https://github.com/lean4human/L4H-20261206-202132-4942-DDMOGScaledSiteArcMinima/pull/2)
 
-沿题仓登记的检查和合入流程，核对默认分支落地 SHA、实际 `paper-proof` 运行及公开 `GET /api/v1/problems/{problemId}/proofs`。逐项对照起初的全文清单，回报原文定位、文献状态、决定（新增、复用或待核实）、草稿 ID 或永久题号，以及已有的管理员 PR 和站内验证方向。待核实项写明缺口；尚无完整形式化解答的题止于题目录入。以同一批重新查重，核实第二次会复用哪些记录。
+沿题仓登记的检查和合入流程，核对默认分支落地 SHA、实际 `paper-proof` 运行及公开 `GET /api/v1/problems/{problemId}/proofs`。逐项对照起初的全文清单，回报原文定位、原文登记状态、决定（新增、复用或待核实）、草稿 ID 或永久题号，以及已有的管理员 PR 和站内验证方向。待核实项写明缺口；尚无完整形式化解答的题止于题目录入。以同一批重新查重，核实第二次会复用哪些记录。

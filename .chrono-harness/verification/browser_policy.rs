@@ -84,26 +84,6 @@ fn save_permission(valid: bool, changed: bool, saving: bool) -> (result: bool)
 }
 
 #[derive(Debug)]
-enum ClaimHeading { Hidden, Resolution, Kind }
-
-fn claim_heading(claim: bool, resolved: bool, open: bool) -> (result: ClaimHeading)
-    ensures
-        (result is Hidden) == (!claim || !resolved),
-        (result is Resolution) == (claim && resolved && open),
-        (result is Kind) == (claim && resolved && !open),
-{
-    use ClaimHeading::*;
-    if !claim || !resolved { Hidden } else if open { Resolution } else { Kind }
-}
-
-fn show_claim_evidence(resolved: bool, claim: bool, reference: bool) -> (result: bool)
-    ensures
-        result == (resolved && claim && reference),
-{
-    reference && resolved && claim
-}
-
-#[derive(Debug)]
 enum ProblemAction { Contribute, Disproofs, Proofs }
 
 fn problem_action(resolved: bool, disproof: bool) -> (result: ProblemAction)
@@ -114,19 +94,6 @@ fn problem_action(resolved: bool, disproof: bool) -> (result: ProblemAction)
 {
     use ProblemAction::*;
     if !resolved { Contribute } else if disproof { Disproofs } else { Proofs }
-}
-
-#[derive(Debug)]
-enum TagAnnotation { Date, Unknown, Plain }
-
-fn tag_annotation(background: bool, dated: bool, original: bool, sole: bool) -> (result: TagAnnotation)
-    ensures
-        (result is Date) == (background && dated),
-        (result is Unknown) == (background && !dated && original && sole),
-        (result is Plain) == (!background || (!dated && (!original || !sole))),
-{
-    use TagAnnotation::*;
-    if background && dated { Date } else if background && original && sole { Unknown } else { Plain }
 }
 
 fn valid_appearance(name: bool, layout: bool, theme: bool, assistant: bool, service: bool) -> (result: bool)
@@ -189,21 +156,9 @@ fn main() {
         let result = save_permission(bit(mask, 0), bit(mask, 1), bit(mask, 2));
         println!("savePermission {mask} {result:?}");
     }
-    for mask in 0..(1 << 3) {
-        let result = claim_heading(bit(mask, 0), bit(mask, 1), bit(mask, 2));
-        println!("claimHeading {mask} {result:?}");
-    }
-    for mask in 0..(1 << 3) {
-        let result = show_claim_evidence(bit(mask, 0), bit(mask, 1), bit(mask, 2));
-        println!("showClaimEvidence {mask} {result:?}");
-    }
     for mask in 0..(1 << 2) {
         let result = problem_action(bit(mask, 0), bit(mask, 1));
         println!("problemAction {mask} {result:?}");
-    }
-    for mask in 0..(1 << 4) {
-        let result = tag_annotation(bit(mask, 0), bit(mask, 1), bit(mask, 2), bit(mask, 3));
-        println!("tagAnnotation {mask} {result:?}");
     }
     for mask in 0..(1 << 5) {
         let result = valid_appearance(bit(mask, 0), bit(mask, 1), bit(mask, 2), bit(mask, 3), bit(mask, 4));

@@ -11,19 +11,18 @@ pub(crate) enum TagCategory {
     Form,
     Collection,
     Status,
-    Background,
-    Contribution,
+    #[serde(rename = "source-status")]
+    SourceStatus,
 }
 
 impl TagCategory {
-    pub(crate) const ALL: [Self; 7] = [
+    pub(crate) const ALL: [Self; 6] = [
         Self::Subject,
         Self::Source,
         Self::Form,
         Self::Collection,
         Self::Status,
-        Self::Background,
-        Self::Contribution,
+        Self::SourceStatus,
     ];
 
     pub(crate) fn is_editorial(self) -> bool {
@@ -40,8 +39,7 @@ impl TagCategory {
             Self::Form => "form",
             Self::Collection => "collection",
             Self::Status => "status",
-            Self::Background => "background",
-            Self::Contribution => "contribution",
+            Self::SourceStatus => "source-status",
         }
     }
 }
@@ -75,58 +73,22 @@ const SYSTEM_TAGS: &[(TagCategory, &str, &str, &str)] = &[
         "Lean 已否证本题陈述",
     ),
     (
-        TagCategory::Background,
-        "written-proof",
-        "Proof in the literature",
-        "文献载有证明",
+        TagCategory::SourceStatus,
+        "written-result",
+        "Result given in the original source",
+        "原文给出结果",
     ),
     (
-        TagCategory::Background,
-        "open-as-of",
-        "Listed as open",
-        "文献列为开放问题",
+        TagCategory::SourceStatus,
+        "open-question",
+        "Open question or conjecture in the original source",
+        "原文未解的问题或猜想",
     ),
     (
-        TagCategory::Background,
-        "original-conjecture",
-        "Originally posed as a conjecture",
-        "原文提出猜想",
-    ),
-    (
-        TagCategory::Background,
-        "prior-solution",
-        "Prior solution",
-        "已有解答",
-    ),
-    (
-        TagCategory::Background,
+        TagCategory::SourceStatus,
         "unknown",
-        "Literature context unknown",
-        "文献背景待考",
-    ),
-    (
-        TagCategory::Contribution,
-        "formalized-proof",
-        "Original proof formalized",
-        "原证明已形式化",
-    ),
-    (
-        TagCategory::Contribution,
-        "independent-proof",
-        "Independent proof",
-        "独立证明",
-    ),
-    (
-        TagCategory::Contribution,
-        "open-resolution",
-        "Previously open problem resolved",
-        "此前开放的问题获解",
-    ),
-    (
-        TagCategory::Contribution,
-        "special-case",
-        "Special case verified",
-        "特例已验证",
+        "Original source status unknown",
+        "原文状态待考",
     ),
 ];
 

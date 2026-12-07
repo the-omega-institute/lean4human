@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { ArrowRight, BookOpen, TrendingUp } from 'lucide-react'
 import { pageHref } from './locale'
 import type { Locale } from './locale'
-import { ProblemContext, ProblemTags, TagIcon } from './ProblemContext'
+import { ProblemTags, TagIcon } from './ProblemContext'
 import { messages } from './messages'
 import { VoteButton, VoteCount } from './ProblemVote'
 import { allProblems, catalogHref, problemHref, proofStatuses, readVerifiedExample } from './problems'
@@ -40,8 +40,7 @@ function VerifiedExample({ locale, status }: { locale: Locale; status: 'proved' 
 
   return <li>
     <a className="home-problem-title" href={problemHref(locale, result.problemId)}>{result.title}</a>
-    <ProblemContext literature={result.literature} locale={locale} status={result.status} />
-    <ProblemTags locale={locale} tags={result.tags} literature={result.literature} />
+    <ProblemTags locale={locale} tags={result.tags} />
   </li>
 }
 
@@ -185,7 +184,7 @@ export function HomePage({ locale, account }: { locale: Locale; account: Browser
               <span className="home-rank" aria-hidden="true">{number.format(index + 1)}</span>
               <div className="home-problem-details">
                 <a className="home-problem-title" href={problemHref(locale, problem.problemId)}>{problem.title}</a>
-                <ProblemTags locale={locale} tags={problem.tags} literature={problem.literature} />
+                <ProblemTags locale={locale} tags={problem.tags} />
                 <p className="home-problem-meta">
                   <span className="home-problem-id">{problem.problemId}</span>
                 </p>

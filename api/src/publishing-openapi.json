@@ -789,7 +789,7 @@
           {"$ref": "#/components/schemas/Tag"},
           {"type": "object", "properties": {"category": {"type": "string", "enum": ["subject", "source", "form", "collection"]}}}
         ],
-        "description": "Publisher-defined tags. Status, background and contribution tags are derived by public queries."
+        "description": "Publisher-defined tags. Public queries add Lean status and the frozen target registration kind."
       },
       "ProblemReferenceInput": {
         "type": "object",
@@ -797,9 +797,6 @@
           "citation": {"type": "string", "minLength": 1, "maxLength": 2048},
           "url": {"type": "string", "format": "uri", "maxLength": 2048, "description": "Optional HTTP or HTTPS URL."},
           "locator": {"type": "string", "maxLength": 512, "description": "Theorem, equation, section, or page."},
-          "role": {"type": ["string", "null"], "enum": ["written-proof", "open-as-of", "original-conjecture", "prior-solution", null], "description": "Role of this exact citation and locator. Supply null to clear the annotation. Omitting the entire annotation preserves it on an unchanged citation, URL and locator."},
-          "asOf": {"type": "string", "format": "date", "description": "YYYY-MM-DD. Required for open-as-of."},
-          "contribution": {"oneOf": [{"$ref": "#/components/schemas/ProblemContributionInput"}, {"type": "null"}], "description": "One citation per problem may support a contribution. Supply the role to replace its annotation. A public claim requires a matching verified receipt."},
           "translations": {
             "type": "object",
             "description": "Translations of this reference keyed by registered site locale. Citation and locator fall back independently. Each draft or metadata write replaces the references array, including these translations.",
@@ -815,19 +812,6 @@
         },
         "required": ["citation"],
         "additionalProperties": false
-      },
-      "ProblemContributionInput": {
-        "type": "object",
-        "properties": {
-          "kind": {"type": "string", "enum": ["formalized-proof", "independent-proof", "open-resolution", "special-case"], "description": "Formalized and independent proofs require written-proof or prior-solution. An open resolution requires open-as-of and no prior-solution."},
-          "proofSha": {"type": "string", "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$"},
-          "explanation": {
-            "type": "object", "description": "Explain how the verified target and its assumptions relate to the source, including the scope, direction and attribution of the result.",
-            "properties": {"en": {"type": "string", "minLength": 1, "maxLength": 2048}, "zh": {"type": "string", "minLength": 1, "maxLength": 2048}},
-            "required": ["en", "zh"], "additionalProperties": false
-          }
-        },
-        "required": ["kind", "proofSha", "explanation"], "additionalProperties": false
       },
       "ProblemTranslation": {
         "type": "object",
@@ -862,7 +846,7 @@
         "type": "object",
         "description": "Drafts may omit fields. Publication requires all fields. The publisher supplies the original authors, precise location, prior attribution and the mathematical value in both languages. Registration freezes these values along with the Lean code.",
         "properties": {
-          "kind": {"type":"string","enum":["open-question","written-result"]},
+          "kind": {"type":"string","enum":["open-question","written-result"],"description":"State of this exact target in the adopted original source: the source leaves it open or supplies its result."},
           "authors": {"type":"array","maxItems":128,"items":{"type":"string","maxLength":30000}},
           "locator": {"type":"string","maxLength":30000},
           "priorCredit": {"type":"string","maxLength":30000},

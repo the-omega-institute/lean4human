@@ -3,8 +3,9 @@ use crate::catalog_policy as policy;
 use crate::{
     auth::{verified_browser_session, VerifiedBrowserSession},
     problems::{
-        catalog_collation, problem_identifier_filter, public_problem_id, ready, translated,
-        translated_subjects, Literature, Subjects,
+        append_system_tags, catalog_collation, editorial_tags_expr, problem_identifier_filter,
+        public_problem_id, ready, source_status_expr, translated, translated_subjects, ProofStatus,
+        Subjects,
     },
     proofs::{decision_verdict, with_proof_decision},
 };
@@ -99,11 +100,9 @@ struct HotProblem {
     tags: Vec<crate::tags::Tag>,
     vote_count: u64,
     voted: bool,
-    #[serde(default, skip_serializing)]
+    #[serde(skip_serializing)]
     #[schema(ignore)]
-    references: Vec<crate::publishing::Reference>,
-    #[serde(skip_deserializing)]
-    literature: Literature,
+    source_status: String,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -134,7 +133,7 @@ async fn hot(
             doc! {"$match": {"proofConclusion.0": {"$exists": false}}},
             doc! {"$project": {
                 "_id": 0, "problemId": 1, "title": translated(locale, "title", "$title"),
-                "subjectKeys": {"$ifNull": ["$subjects", []]}, "subjects": translated_subjects(locale), "tags": {"$ifNull": ["$tags", []]}, "references": 1, "publishedAt": 1
+                "subjectKeys": {"$ifNull": ["$subjects", []]}, "subjects": translated_subjects(locale), "tags": editorial_tags_expr(), "sourceStatus": source_status_expr(), "publishedAt": 1
             }},
             doc! {"$lookup": {
                 "from": COLLECTION, "localField": "problemId", "foreignField": "problemId",
@@ -156,10 +155,11 @@ async fn hot(
         .try_collect()
         .await?;
     for problem in &mut problems {
-        problem.literature = crate::publishing::literature(&problem.references, locale, None);
-        problem
-            .literature
-            .append_tags(&mut problem.tags, crate::problems::ProofStatus::Unproved);
+        append_system_tags(
+            &mut problem.tags,
+            ProofStatus::Unproved,
+            &problem.source_status,
+        );
         problem.problem_id = public_problem_id(std::mem::take(&mut problem.problem_id))?;
     }
     Ok(Json(HotProblems { problems }))

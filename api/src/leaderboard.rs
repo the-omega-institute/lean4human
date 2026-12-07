@@ -25,6 +25,12 @@ pub(super) struct LeaderboardEntry {
     github_id: String,
     login: String,
     accepted_solutions: i64,
+    /// Accepted first solutions for results established in the original source.
+    formalizations: i64,
+    /// Accepted first solutions for problems or conjectures left open in the original source.
+    open_resolutions: i64,
+    /// Accepted first solutions with an undetermined original-source classification.
+    other_solutions: i64,
 }
 
 #[derive(Clone, Serialize, ToSchema)]
@@ -158,11 +164,17 @@ async fn ranked_entries(database: &Database) -> Result<Vec<LeaderboardEntry>> {
         doc! {"$match": published},
         proofs::with_accepted_solution(),
         doc! {"$unwind": "$acceptedSolutionReceipt"},
-        doc! {"$replaceWith": "$acceptedSolutionReceipt"},
-        doc! {"$set": {"numericRun": {"$toDecimal": "$runId"}}},
+        doc! {"$project": {
+            "author": "$acceptedSolutionReceipt.author",
+            "numericRun": {"$toDecimal": "$acceptedSolutionReceipt.runId"},
+            "runAttempt": "$acceptedSolutionReceipt.runAttempt",
+            "sourceStatus": problems::source_status_expr()
+        }},
         doc! {"$group": {
             "_id": "$author.githubId",
             "acceptedSolutions": {"$sum": 1_i64},
+            "formalizations": {"$sum": {"$cond": [{"$eq": ["$sourceStatus", "written-result"]}, 1_i64, 0_i64]}},
+            "openResolutions": {"$sum": {"$cond": [{"$eq": ["$sourceStatus", "open-question"]}, 1_i64, 0_i64]}},
             "login": {"$top": {
                 "sortBy": {"numericRun": -1, "runAttempt": -1, "author.login": 1},
                 "output": "$author.login"
@@ -171,7 +183,11 @@ async fn ranked_entries(database: &Database) -> Result<Vec<LeaderboardEntry>> {
         doc! {"$set": {"numericId": {"$toDecimal": "$_id"}}},
         doc! {"$sort": {"acceptedSolutions": -1, "numericId": 1}},
         doc! {"$limit": LIMIT},
-        doc! {"$project": {"_id": 0, "githubId": "$_id", "login": 1, "acceptedSolutions": 1}},
+        doc! {"$project": {
+            "_id": 0, "githubId": "$_id", "login": 1, "acceptedSolutions": 1,
+            "formalizations": 1, "openResolutions": 1,
+            "otherSolutions": {"$subtract": ["$acceptedSolutions", {"$add": ["$formalizations", "$openResolutions"]}]}
+        }},
     ];
     let entries = database
         .collection::<Document>("proofProblems")
