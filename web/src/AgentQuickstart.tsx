@@ -23,7 +23,7 @@ export function AgentQuickstart({ locale }: { locale: Locale }) {
   const [expanded, setExpanded] = useState(false)
   const [feedback, setFeedback] = useState<Feedback | null>(null)
   const field = useRef<HTMLTextAreaElement>(null)
-  const prompt = buildAgentParticipationPrompt(locale, mode, typeof window === 'undefined' ? undefined : window.location.origin)
+  const prompt = buildAgentParticipationPrompt(locale, mode)
   // Feedback belongs to the prompt it copied; switching mode or language clears it.
   const result = feedback?.locale === locale && feedback.mode === mode ? feedback.result : null
 
