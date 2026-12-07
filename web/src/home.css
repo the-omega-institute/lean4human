@@ -89,10 +89,11 @@
 .home-problem-id { color: var(--subtle); font: 12px/1.5 ui-monospace, monospace; }
 .home-subjects { color: var(--muted); }
 .home-vote { display: flex; flex-wrap: wrap; align-items: center; justify-content: end; gap: 6px; }
-.home-vote-count { color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
+.problem-vote-count { color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
+.detail-vote { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 8px; color: var(--muted); }
 .home-vote button { min-height: 32px; padding: 5px 9px; gap: 4px; }
-.home-vote button[aria-disabled='true'] { cursor: default; color: var(--muted); }
-.home-vote button[aria-pressed='true'] { color: var(--text-accent); }
+.problem-vote-button[aria-disabled='true'] { cursor: default; color: var(--muted); }
+.problem-vote-button[aria-pressed='true'] { color: var(--text-accent); }
 .home-examples { min-width: 0; }
 .home-example-list { margin-top: 8px; }
 .home-example-list li { padding: 8px 0; border-top: 1px solid var(--line); }

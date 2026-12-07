@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import {
   ArrowLeft, ArrowRight, ArrowUpRight, BookOpen, Check,
-  Code2, Copy, GitCommitHorizontal, Search, X,
+  Code2, Copy, GitCommitHorizontal, ListFilter, Search, X,
 } from 'lucide-react'
 import { messages } from './messages'
 import { navigateTo, pageHref, type Locale } from './locale'
@@ -13,7 +13,9 @@ import {
   problemFormula, problemHref, problemRoute, readProblem, readTags, removeTagFilter, selectedTag, sameTag, tagCategories, tagName, tagOptions,
 } from './problems'
 import type { ProblemDetail, ProblemFilters, ProblemPage, Proof, TagCategory } from './problems'
-import { ProblemContext, ProblemTags } from './ProblemContext'
+import { CategoryIcon, ProblemContext, ProblemTags, TagIcon } from './ProblemContext'
+import { DetailVote } from './ProblemVote'
+import type { BrowserAccount } from './useBrowserAccount'
 import './problems.css'
 
 function useCatalogRequest<T>(load: (signal: AbortSignal) => Promise<T>) {
@@ -31,10 +33,10 @@ function useCatalogRequest<T>(load: (signal: AbortSignal) => Promise<T>) {
   return { result, retry }
 }
 
-export function ProblemsPage({ locale, url }: { locale: Locale; url: URL }) {
+export function ProblemsPage({ locale, url, account }: { locale: Locale; url: URL; account: BrowserAccount }) {
   const route = problemRoute(url)
   if (route.rawIdentifier !== undefined) {
-    return <ProblemArticle key={url.pathname} identifier={route.identifier} locale={locale} contribute={route.contribute} />
+    return <ProblemArticle key={url.pathname} account={account} identifier={route.identifier} locale={locale} contribute={route.contribute} />
   }
   if (route.invalidTags) {
     const t = messages(locale, 'problems')
@@ -91,7 +93,7 @@ function TagPicker({ locale, filters }: { locale: Locale; filters: ProblemFilter
 
   return <div className="catalog-tag-picker">
     <div className="catalog-selection">
-      <h2>{t.selectedTags}</h2>
+      <h2><ListFilter size={16} aria-hidden="true" />{t.selectedTags}</h2>
       {filters.tags.length > 0 ? <ul className="catalog-tags">
         {filters.tags.map(filter => {
           const tag = filter.category === 'legacy'
@@ -100,6 +102,7 @@ function TagPicker({ locale, filters }: { locale: Locale; filters: ProblemFilter
           const label = tag ? tagName(tag, locale) : filter.key
           return <li key={filter.category + ':' + filter.key}>
             <a href={removeTagFilter(locale, filters, filter)} aria-label={t.remove.replace('{tag}', () => label)}>
+              <TagIcon category={tag?.category ?? filter.category} tagKey={tag?.key ?? filter.key} />
               {label}<X size={13} aria-hidden="true" />
             </a>
           </li>
@@ -113,14 +116,14 @@ function TagPicker({ locale, filters }: { locale: Locale; filters: ProblemFilter
         const choices = tagOptions(available.filter(tag => tag.category === group), locale)
         if (!choices.length) return null
         return <div className="catalog-tag-group" key={group}>
-          <h3 id={'group-' + group}>{t[group]}</h3>
+          <h3 id={'group-' + group}><CategoryIcon category={group} />{t[group]}</h3>
           <ul className="catalog-tags" aria-labelledby={'group-' + group}>
             {choices.map(({ tag, label }) => {
               const selected = filters.tags.find(filter => sameTag(tag, filter))
               const href = selected ? removeTagFilter(locale, filters, selected) : addTagFilter(locale, filters, tag)
               return <li key={tag.key}>{href ? <a href={href} aria-current={selected ? 'true' : undefined}>
-                {selected && <Check size={13} aria-hidden="true" />}{label}
-              </a> : <span>{label}</span>}</li>
+                <TagIcon category={group} tagKey={tag.key} />{label}{selected && <Check size={13} aria-hidden="true" />}
+              </a> : <span><TagIcon category={group} tagKey={tag.key} />{label}</span>}</li>
             })}
           </ul>
         </div>
@@ -275,7 +278,9 @@ function ProblemMath({ text, wrap = false }: { text: string; wrap?: boolean }) {
   return <p key={String(wrap) + text} className={className} ref={paragraph}>{text}</p>
 }
 
-function ProblemArticle({ identifier, locale, contribute }: { identifier?: string; locale: Locale; contribute: boolean }) {
+function ProblemArticle({ identifier, locale, contribute, account }: {
+  identifier?: string; locale: Locale; contribute: boolean; account: BrowserAccount
+}) {
   const t = messages(locale, 'problems')
   const [load] = useState(() => (signal: AbortSignal) =>
     identifier ? readProblem(locale, identifier, signal) : Promise.reject(new CatalogError(404)))
@@ -324,7 +329,9 @@ function ProblemArticle({ identifier, locale, contribute }: { identifier?: strin
         <a className="primary-button" href={settled ? '#' + action : contributeUrl}>
           {settled ? (disproof ? t.viewDisproof : t.viewProof) : t.contributeProof}<ArrowRight size={16} aria-hidden="true" />
         </a>
-        {settled && <a className="catalog-text-link" href={contributeUrl}>{t.anotherSolution}</a>}
+        {settled ? <a className="catalog-text-link" href={contributeUrl}>{t.anotherSolution}</a>
+          : <DetailVote key={JSON.stringify(account.session?.user?.subject ?? null)} locale={locale}
+              problemId={problem.problemId} title={problem.title} account={account} />}
       </div>
       <div className="problem-metadata">
         <span className="catalog-identifier">{problem.problemId}</span>

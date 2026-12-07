@@ -1,7 +1,7 @@
 import { formulaMatches, claimHeading, showClaimEvidence } from './browserPolicy.ts'
 import { pageHref, type Locale } from './locale.ts'
 
-const proofStatuses = ['unproved', 'proved', 'disproved'] as const
+export const proofStatuses = ['unproved', 'proved', 'disproved'] as const
 export type ProofStatus = (typeof proofStatuses)[number]
 
 export const backgroundFilters = ['written-proof', 'open-as-of', 'original-conjecture', 'prior-solution', 'unknown'] as const

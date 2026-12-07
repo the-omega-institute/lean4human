@@ -8,6 +8,8 @@
   "loading": "Loading hot problems…",
   "loadError": "Could not load hot problems.",
   "empty": "No propositions await Lean verification.",
+  "loadingVotes": "Loading votes…",
+  "voteLoadError": "Could not load the vote count.",
   "voteCountOne": "{count} vote",
   "voteCountOther": "{count} votes",
   "vote": "Vote",

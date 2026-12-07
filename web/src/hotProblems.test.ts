@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { readVerifiedExample } from './problems.ts'
-import { ProblemVoteError, readHotProblems, voteForProblem } from './hotProblems.ts'
+import { ProblemVoteError, readHotProblems, readProblemVote, voteForProblem } from './hotProblems.ts'
 
 const problemId = 'L4H-20261202-120102-ABCD-TwoIsEven'
 const row = { problemId, title: 'Two is even', tags: [{ category: 'subject', key: 'Arithmetic', en: 'Arithmetic', zh: '算术' }], voteCount: 3, voted: false }
@@ -50,6 +50,33 @@ test('the feed rejects invalid identifiers or inconsistent vote counts before re
   for (const change of [{ problemId: '1' }, { voteCount: -1 }, { voteCount: 2.5 }, { voted: true, voteCount: 0 }]) {
     await assert.rejects(readHotProblems('zh', null, signal, async () => Response.json({ problems: [{ ...row, ...change }] })),
       /Unexpected hot problems response/)
+  }
+})
+
+test('the detail reads one problem with either a public or account-bound request', async () => {
+  const signal = new AbortController().signal
+  for (const voter of [null, subject]) {
+    const expected = { voteCount: 7, voted: voter !== null }
+    const result = await readProblemVote(problemId, voter, signal, async (url, init) => {
+      assert.equal(url, '/api/v1/problems/' + problemId + '/vote')
+      assert.equal(init?.credentials, voter ? 'same-origin' : 'omit')
+      assert.equal(init?.cache, 'no-store')
+      assert.equal(init?.signal, signal)
+      assert.equal(new Headers(init?.headers).get('X-Chrono-Expected-Subject'), voter && encodeURIComponent(voter))
+      return Response.json(expected)
+    })
+    assert.deepEqual(result, expected)
+  }
+})
+
+test('detail rejects inconsistent votes and preserves the reason a read failed', async () => {
+  const signal = new AbortController().signal
+  for (const data of [{ voted: true, voteCount: 0 }, { voted: false, voteCount: -1 }, { voteCount: 2 }, null]) {
+    await assert.rejects(readProblemVote(problemId, null, signal, async () => Response.json(data)), /Unexpected vote/)
+  }
+  for (const [status, error] of [[401, 'login_required'], [409, 'problem_resolved'], [409, 'account_changed'], [404, 'missing']] as const) {
+    await assert.rejects(readProblemVote(problemId, subject, signal, async () => Response.json({ error }, { status })),
+      (cause: unknown) => cause instanceof ProblemVoteError && cause.status === status && cause.code === error)
   }
 })
 
