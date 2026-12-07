@@ -1,5 +1,5 @@
 [env]
-CHRONO_INSTRUCTIONS_LOCALE = "en"
+CHRONO_INSTRUCTIONS_LOCALE = "zh-CN"
 
 [settings]
 disable_tools = []

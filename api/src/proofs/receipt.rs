@@ -1,19 +1,24 @@
+#[path = "book_template.rs"]
+mod book_template;
+
 use super::policy;
 use super::*;
 use crate::provisioning::{
-    paper_policy, ProofAccess, FORK_CHECKER, PROOF_WORKFLOW, PUBLISH_WORKFLOW, UPDATE_CHECKER,
+    paper_policy, ProofAccess, FORK_CHECKER, MODULE_CACHE_CHECKER, ORIGINAL_EVENT_CHECKER,
+    PROOF_WORKFLOW, PUBLISH_WORKFLOW, RUN_UPSTREAM_CHECKER, SITE_REVIEW_CHECKER, UPDATE_CHECKER,
     VERIFIED_FORK_CHECKER,
 };
 use reqwest::{Method, RequestBuilder};
 use ring::digest::{digest, SHA256};
 use serde::de::DeserializeOwned;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     io::{Cursor, Read},
 };
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 
 pub(super) const TOPIC_SOURCE: &str = "protected_default_branch";
+const TRURETURING_URL: &str = "https://github.com/the-omega-institute/trureturing";
 const MAIN_REF: &str = "refs/heads/main";
 const SOURCE: &str = "the-omega-institute/lean4human-prover-template";
 const ORGANIZATION_SOURCE: &str = "lean4human/lean4human-proof-policy";
@@ -374,11 +379,9 @@ impl Attempt<'_> {
         if upload.policy_upgrade {
             let identity = check_upgrade_archive(self, run, pull, &registry, &bytes)?;
             artifacts.check_name(artifact, identity.pull_request, self.attempt, true)?;
-            let topic = self
-                .check_topic(app, access, run, pull, &identity, true)
-                .await?;
-            let next_checker = self.check_policy_change(access, &identity).await?;
-            let citation = doc! {
+            let topic = self.check_topic(access, run, pull, &identity).await?;
+            let (next_checker, book_release) = self.check_policy_change(access, &identity).await?;
+            let mut citation = doc! {
                 "verdict": POLICY_UPGRADE,
                 "proofSha": &identity.head,
                 "runId": self.run.to_string(),
@@ -395,6 +398,12 @@ impl Attempt<'_> {
                 },
                 "topicProof": serialize_to_document(&topic).map_err(|_| INVALID_UPGRADE)?,
             };
+            if let Some(revision) = book_release {
+                citation
+                    .get_document_mut("receiptEvidence")
+                    .map_err(|_| INVALID_UPGRADE)?
+                    .insert("bookTemplateRevision", revision);
+            }
             return Ok((citation, bytes));
         }
         let (evidence, verdict) = check_archive(self, run, pull, registry, &bytes)?;
@@ -402,7 +411,7 @@ impl Attempt<'_> {
         artifacts.check_name(artifact, number, self.attempt, run.topic_workflow())?;
         let topic = if run.topic_workflow() {
             Some(
-                self.check_topic(app, access, run, pull, &evidence.identity, false)
+                self.check_topic(access, run, pull, &evidence.identity)
                     .await?,
             )
         } else {
@@ -429,6 +438,9 @@ impl Attempt<'_> {
                     "kernelLogSha256": evidence.comparison.report_digest,
                 }
         };
+        if let Some(revision) = &evidence.upstream_revision {
+            citation.insert("trureturingRevision", revision);
+        }
         if let Some(topic) = topic {
             citation
                 .get_document_mut("receiptEvidence")
@@ -444,12 +456,10 @@ impl Attempt<'_> {
 
     async fn check_topic(
         &self,
-        app: &App,
         access: &ProofAccess<'_>,
         run: &Run,
         pull: Option<&RunPull>,
         identity: &Identity,
-        policy_upgrade: bool,
     ) -> Verification<TopicProof> {
         let canonical = self.fetch_pull(access, identity.pull_request).await?;
         self.check_canonical_pull(run, identity, &canonical)?;
@@ -457,14 +467,11 @@ impl Attempt<'_> {
             return Err("canonical_pull_request_mismatch");
         }
         self.check_topic_source(access, run, identity).await?;
-        let author_id = canonical.user.id.to_string();
-        self.check_proof_author(app, access, &identity.base, policy_upgrade, &canonical.user)
-            .await?;
         Ok(TopicProof {
             pull_id: canonical.pull.id.to_string(),
             head_repository: run.head_repository.id.to_string(),
             head_branch: canonical.pull.head.branch,
-            author_id,
+            author_id: canonical.user.id.to_string(),
             base_sha: Some(identity.base.clone()),
         })
     }
@@ -501,7 +508,7 @@ impl Attempt<'_> {
         &self,
         access: &ProofAccess<'_>,
         identity: &Identity,
-    ) -> Verification<&'static str> {
+    ) -> Verification<(&'static str, Option<String>)> {
         let prefix = format!("repos/{}", self.slug);
         let base = &identity.base;
         let head = &identity.head;
@@ -517,6 +524,42 @@ impl Attempt<'_> {
             raw_file(access, &prefix, TARGET_REGISTRY, base),
             raw_file(access, &prefix, TARGET_REGISTRY, head),
         )?;
+        if original == candidate && identity.harness_revision == ORIGINAL_EVENT_CHECKER {
+            if comparison["base_commit"]["sha"] != *base
+                || comparison["merge_base_commit"]["sha"] != *base
+            {
+                return Err(INVALID_UPGRADE);
+            }
+            let tree_at = |source: &str, revision: &str| {
+                json::<Value>(access.request(
+                    Method::GET,
+                    &format!("repos/{source}/git/trees/{revision}?recursive=1"),
+                ))
+            };
+            let (topic_base, old_manifest, new_manifest) = tokio::try_join!(
+                tree_at(self.slug, base),
+                raw_file(access, &prefix, "template-manifest.json", base),
+                raw_file(access, &prefix, "template-manifest.json", head),
+            )?;
+            let (old_version, new_version) =
+                book_template::manifest_delta(&old_manifest, &new_manifest)?;
+            let (old_config, new_config) = tokio::try_join!(
+                raw_file(access, &prefix, "template.toml", base),
+                raw_file(access, &prefix, "template.toml", head),
+            )?;
+            book_template::version_edit(&old_config, &new_config, &old_version, &new_version)?;
+            let (before, release) = book_template::revisions(access, &topic_base, &tree).await?;
+            let (template_base, template_release) =
+                tokio::try_join!(tree_at(SOURCE, &before), tree_at(SOURCE, &release),)?;
+            book_template::verify(
+                &identity.harness_revision,
+                &topic_base,
+                &tree,
+                &template_base,
+                &template_release,
+            )?;
+            return Ok((ORIGINAL_EVENT_CHECKER, Some(release)));
+        }
         let next = check_upgrade_registry(&original, &candidate, &identity.harness_revision)?;
         let paths: &[_] = if identity.harness_revision == next {
             &[TARGET_REGISTRY]
@@ -534,7 +577,7 @@ impl Attempt<'_> {
         {
             return Err(INVALID_UPGRADE);
         }
-        Ok(next)
+        Ok((next, None))
     }
 
     async fn fetch_pull(
@@ -1000,7 +1043,7 @@ impl Registration {
             });
             let evidence = inbox
                 .find_one(proof)
-                .projection(doc! {"verifiedReceipt.citation.verdict": 1, "verifiedReceipt.citation.receiptEvidence.checkerRevision": 1, "verifiedReceipt.citation.receiptEvidence.nextCheckerRevision": 1})
+                .projection(doc! {"verifiedReceipt.citation.verdict": 1, "verifiedReceipt.citation.receiptEvidence.checkerRevision": 1, "verifiedReceipt.citation.receiptEvidence.nextCheckerRevision": 1, "verifiedReceipt.citation.receiptEvidence.bookTemplateRevision": 1})
                 .await
                 .map_err(|_| OWNER_UNVERIFIED)?
                 .ok_or(OWNER_UNVERIFIED)?;
@@ -1899,12 +1942,27 @@ struct Identity {
 }
 #[derive(Deserialize)]
 struct Shard {
+    upstream_mode: Option<String>,
+    upstream: Option<Upstream>,
     id: String,
     target: Target,
     environment: Value,
     environment_files: BTreeMap<String, String>,
     input_digest: String,
     verification: VerificationInput,
+}
+#[derive(Deserialize)]
+struct Upstream {
+    revision: String,
+    modules: Vec<String>,
+    module_packages: BTreeMap<String, String>,
+    packages: Vec<PackagePin>,
+}
+#[derive(Deserialize)]
+struct PackagePin {
+    name: String,
+    url: String,
+    revision: String,
 }
 #[derive(Deserialize, PartialEq)]
 struct Target {
@@ -1920,6 +1978,7 @@ struct VerificationInput {
 }
 #[derive(Deserialize)]
 struct Receipt {
+    upstream_revision: Option<String>,
     schema: String,
     identity: Identity,
     target: String,
@@ -1931,6 +1990,7 @@ struct Receipt {
 }
 #[derive(Deserialize)]
 struct Verdict {
+    library_use: Option<mathesis_verifier::LibraryUse>,
     verdict: String,
     target_digest: String,
     solution_digest: String,
@@ -1991,7 +2051,14 @@ fn check_upgrade_archive(
         || !sha(&identity.base)
         || !matches!(
             identity.harness_revision.as_str(),
-            CHECKER | UPDATE_CHECKER | FORK_CHECKER
+            CHECKER
+                | UPDATE_CHECKER
+                | FORK_CHECKER
+                | VERIFIED_FORK_CHECKER
+                | SITE_REVIEW_CHECKER
+                | RUN_UPSTREAM_CHECKER
+                | MODULE_CACHE_CHECKER
+                | ORIGINAL_EVENT_CHECKER
         )
         || identity.base == attempt.registration.baseline_sha
             && identity.harness_revision != registry.harness_revision
@@ -2006,7 +2073,14 @@ fn check_upgrade_archive(
         || registry.branch != "main"
         || !matches!(
             registry.harness_revision.as_str(),
-            CHECKER | UPDATE_CHECKER | FORK_CHECKER
+            CHECKER
+                | UPDATE_CHECKER
+                | FORK_CHECKER
+                | VERIFIED_FORK_CHECKER
+                | SITE_REVIEW_CHECKER
+                | RUN_UPSTREAM_CHECKER
+                | MODULE_CACHE_CHECKER
+                | ORIGINAL_EVENT_CHECKER
         )
         || registry.targets.len() != 1
         || !registry
@@ -2066,11 +2140,23 @@ fn next_policy_upgrade(prior: Option<&str>, evidence: &Document) -> Verification
         .get("nextCheckerRevision")
         .map(|value| value.as_str().ok_or(OWNER_UNVERIFIED))
         .transpose()?;
+    if let Some(release) = evidence.get("bookTemplateRevision") {
+        return (release.as_str().is_some_and(sha)
+            && checker == ORIGINAL_EVENT_CHECKER
+            && next == Some(checker)
+            && prior.is_none_or(|pin| pin == checker))
+        .then_some(ORIGINAL_EVENT_CHECKER)
+        .ok_or(OWNER_UNVERIFIED);
+    }
     let revision = |pin: &str| match pin {
         CHECKER => policy::Checker::Original,
         UPDATE_CHECKER => policy::Checker::Updates,
         FORK_CHECKER => policy::Checker::Fork,
         VERIFIED_FORK_CHECKER => policy::Checker::VerifiedFork,
+        SITE_REVIEW_CHECKER => policy::Checker::SiteReview,
+        RUN_UPSTREAM_CHECKER => policy::Checker::RunUpstream,
+        MODULE_CACHE_CHECKER => policy::Checker::ModuleCache,
+        ORIGINAL_EVENT_CHECKER => policy::Checker::OriginalEvent,
         _ => policy::Checker::Unknown,
     };
     match policy::migration(prior.map(revision), revision(checker), next.map(revision)) {
@@ -2078,6 +2164,10 @@ fn next_policy_upgrade(prior: Option<&str>, evidence: &Document) -> Verification
         Some(policy::Checker::Updates) => Ok(UPDATE_CHECKER),
         Some(policy::Checker::Fork) => Ok(FORK_CHECKER),
         Some(policy::Checker::VerifiedFork) => Ok(VERIFIED_FORK_CHECKER),
+        Some(policy::Checker::SiteReview) => Ok(SITE_REVIEW_CHECKER),
+        Some(policy::Checker::RunUpstream) => Ok(RUN_UPSTREAM_CHECKER),
+        Some(policy::Checker::ModuleCache) => Ok(MODULE_CACHE_CHECKER),
+        Some(policy::Checker::OriginalEvent) => Ok(ORIGINAL_EVENT_CHECKER),
         _ => Err(OWNER_UNVERIFIED),
     }
 }
@@ -2110,13 +2200,19 @@ fn check_upgrade_registry(
             expected_registry.insert("allow_solution_updates".into(), json!(true));
             UPDATE_CHECKER
         }
-        UPDATE_CHECKER | FORK_CHECKER
-            if expected_registry.get("allow_solution_updates") == Some(&Value::Bool(true)) =>
-        {
-            let next = if checker == UPDATE_CHECKER {
-                FORK_CHECKER
-            } else {
-                VERIFIED_FORK_CHECKER
+        _ if expected_registry.get("allow_solution_updates") == Some(&Value::Bool(true)) => {
+            let next = match checker {
+                UPDATE_CHECKER => FORK_CHECKER,
+                FORK_CHECKER => VERIFIED_FORK_CHECKER,
+                VERIFIED_FORK_CHECKER if candidate["harness_revision"] == SITE_REVIEW_CHECKER => {
+                    SITE_REVIEW_CHECKER
+                }
+                VERIFIED_FORK_CHECKER | SITE_REVIEW_CHECKER => RUN_UPSTREAM_CHECKER,
+                RUN_UPSTREAM_CHECKER if candidate["harness_revision"] == MODULE_CACHE_CHECKER => {
+                    MODULE_CACHE_CHECKER
+                }
+                RUN_UPSTREAM_CHECKER | MODULE_CACHE_CHECKER => ORIGINAL_EVENT_CHECKER,
+                _ => return Err(INVALID_UPGRADE),
             };
             expected_registry.insert("harness_revision".into(), json!(next));
             next
@@ -2127,6 +2223,106 @@ fn check_upgrade_registry(
         return Err(INVALID_UPGRADE);
     }
     Ok(next)
+}
+
+// The admitted proposition uses a fixed Mathlib base. A proof run can extend
+// that exact base with the upstream commit compiled for this attempt.
+fn proof_environment_matches(
+    admitted: &Value,
+    prepared: &Value,
+    used: Option<&mathesis_verifier::LibraryUse>,
+    resolve_upstream: bool,
+    mode: Option<&str>,
+    selected: Option<&Upstream>,
+    recorded: Option<&str>,
+) -> bool {
+    let upstream = match (resolve_upstream, mode, selected, recorded) {
+        (false, None, None, None) => policy::ProofUpstream::Absent,
+        (true, Some("disabled"), None, None)
+            if used.is_none() && admitted.get("libraries").is_none() =>
+        {
+            policy::ProofUpstream::Absent
+        }
+        (true, Some("trureturing"), Some(upstream), Some(revision)) => {
+            policy::ProofUpstream::Selected(policy::UpstreamSelection {
+                revision_bound: upstream.revision == revision
+                    && revision.len() == 40
+                    && sha(revision)
+                    && admitted.get("libraries").is_none()
+                    && upstream.modules.iter().eq(upstream.module_packages.keys()),
+                imports_library: !upstream.modules.is_empty(),
+                has_library_report: used.is_some(),
+                compiled_library_bound: used.is_some_and(|usage| {
+                    compiled_library_matches(admitted, prepared, usage, upstream)
+                }),
+            })
+        }
+        _ => policy::ProofUpstream::Incomplete,
+    };
+    policy::proof_environment(resolve_upstream, admitted == prepared, upstream)
+}
+
+fn compiled_library_matches(
+    admitted: &Value,
+    prepared: &Value,
+    used: &mathesis_verifier::LibraryUse,
+    upstream: &Upstream,
+) -> bool {
+    let Some(libraries) = prepared["libraries"].as_array() else {
+        return false;
+    };
+    let mut origins =
+        BTreeMap::from([("trureturing", (TRURETURING_URL, upstream.revision.as_str()))]);
+    for pin in &upstream.packages {
+        if !sha(&pin.revision)
+            || pin.revision.len() != 40
+            || origins
+                .insert(&pin.name, (pin.url.trim_end_matches(".git"), &pin.revision))
+                .is_some()
+        {
+            return false;
+        }
+    }
+    let mut roots_by_package = BTreeMap::<&str, BTreeSet<&str>>::new();
+    for (module, package) in &upstream.module_packages {
+        roots_by_package
+            .entry(package)
+            .or_default()
+            .insert(module.split('.').next().unwrap_or_default());
+    }
+    let mut expected = admitted.clone();
+    expected["libraries"] = prepared["libraries"].clone();
+    if expected != *prepared || libraries.len() != roots_by_package.len() {
+        return false;
+    }
+    let direct_matches = roots_by_package.iter().all(|(name, roots)| {
+        let Some(&(url, revision)) = origins.get(name) else {
+            return false;
+        };
+        libraries.iter().any(|lib| {
+            lib["name"] == *name
+                && lib["url"] == url
+                && lib["revision"] == revision
+                && lib["roots"] == json!(roots)
+        })
+    });
+    // References to re-exported declarations can add a locked library to the
+    // compiler report even when the proof only imports its parent package.
+    let cited: BTreeSet<_> = roots_by_package
+        .keys()
+        .copied()
+        .chain(used.declarations.iter().map(|decl| decl.library.as_str()))
+        .collect();
+    direct_matches
+        && used.libraries.len() == cited.len()
+        && cited.into_iter().all(|name| {
+            let Some(&(url, revision)) = origins.get(name) else {
+                return false;
+            };
+            used.libraries.iter().any(|pin| {
+                pin.name == name && pin.url.as_deref() == Some(url) && pin.revision == revision
+            })
+        })
 }
 
 fn check_archive(
@@ -2170,7 +2366,17 @@ fn check_archive(
         || !sha256(&shard.target.target_digest)
         || shard.verification.target_digest != registered.target_digest
         || !registry.environment.is_object()
-        || registry.environment != shard.environment
+        || !proof_environment_matches(
+            &registry.environment,
+            &shard.environment,
+            receipt.receipt.library_use.as_ref(),
+            paper_policy(&plan.identity.harness_revision)
+                .is_some_and(|policy| policy.resolve_upstream)
+                && run.topic_workflow(),
+            shard.upstream_mode.as_deref(),
+            shard.upstream.as_ref(),
+            receipt.upstream_revision.as_deref(),
+        )
         || shard.environment_files.is_empty()
         || !shard.environment_files.values().all(|value| sha256(value))
         || !sha256(&shard.input_digest)

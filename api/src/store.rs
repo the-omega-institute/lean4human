@@ -146,6 +146,24 @@ impl Store {
         Err(ID_UNAVAILABLE)
     }
 
+    pub async fn matching_publication(
+        &self,
+        publisher: &auth::PublicationPublisher<'_>,
+        key: &str,
+        digest: &str,
+    ) -> Result<Option<Document>> {
+        let request = publisher
+            .request_key(key)
+            .map_err(|_| publishing::BAD_DATA)?;
+        Ok(self
+            .problems()
+            .await?
+            .find_one(doc! {
+                PUBLICATION_REQUEST: request, "publicationDigest": digest,
+            })
+            .await?)
+    }
+
     pub async fn insert_publication(
         &self,
         publisher: &auth::PublicationPublisher<'_>,

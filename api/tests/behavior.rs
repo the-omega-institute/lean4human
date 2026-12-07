@@ -1562,6 +1562,7 @@ async fn public_catalog_only_shows_ready_problems_and_matching_proofs() {
     let list = "/api/v1/problems";
     let problems = app.store.db.collection("proofProblems");
     let proved = "L4H-20261202-120103-ABCD-Preservation";
+    let deleted = "L4H-20261202-120109-ABCD-Withdrawn";
     let open_id = "L4H-20261202-120102-ABCD-UntypedSubject";
     let older_id = "L4H-20261202-120101-ABCD-EarlierResult";
     let draft = "L4H-20261202-120104-ABCD-Private";
@@ -1608,6 +1609,7 @@ async fn public_catalog_only_shows_ready_problems_and_matching_proofs() {
     );
     problems
         .insert_many([
+            make_problem(deleted, "deleted", "Withdrawn problem", "withdrawn"),
             first,
             second,
             make_problem(older_id, "ready", "Earlier result", "older"),
@@ -1964,6 +1966,7 @@ async fn public_catalog_only_shows_ready_problems_and_matching_proofs() {
     assert!(detail["repository"].get("installationId").is_none());
 
     for id in [
+        deleted,
         draft,
         failed,
         queued,

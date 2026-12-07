@@ -1,0 +1,182 @@
+# Repository working instructions
+
+**English** · [简体中文](CLAUDE.md)
+
+In a fresh checkout, run the following commands at the repository root to install the selected tools and bind this checkout to its GitHub repository and default branch.
+
+```sh
+mise trust
+mise run harness-setup
+```
+
+The tool selections are in `.chrono-harness/template-answers.yml`. Run `mise current` to see installed versions. The rules below are selected by `.chrono-harness/rules.json`. [Maintainer guide](.chrono-harness/USAGE.md) · [Application file registry](.chrono-harness/FILEMAP.json) · [Rule attribution](.chrono-harness/licenses/methodology-attribution.md) · [Apache 2.0](.chrono-harness/licenses/trureturing-Apache-2.0.txt)
+
+<!-- chrono-instructions:begin -->
+Generated from registered rules. Edit sources and regenerate, not this file alone. Generation proves neither compliance nor executed checks.
+
+<!-- Instructions are modified, generalized and translated from Copyright 2026 The Omega Institute, Apache-2.0. Accompanying license/provenance are optional legal reading, not policy. -->
+
+## goal.deliverable
+
+Clarify requirements. Check the user’s goal, scope, constraints, real consumer and observable acceptance against the current SPEC. Follow requirement → audit → refactor → develop; verify consumption, then revisit SPEC. Consider the affected relationships before choosing the smallest sufficient change.
+
+Apply directions for the current task within that task. For a lasting change, identify the responsible repository from the current SPEC, declared component responsibilities and actual consumers before filing an issue or editing files. Use the current checkout as context. Keep ownership unknown when evidence is missing.
+
+Ask why for every object. For features, fields, inputs, dependencies, tests, scripts, judges, CI jobs, caches, reports, documents and generated projections, keep asking who currently consumes it, what problem that solves, which current result would fail without it, and who consumes that result. Stop at a fixed endpoint with observable acceptance, either currently connected or a concrete goal in progress: user behavior, a production/release/external-interface obligation, or a correctness, completeness, safety or recovery result bound to a real requirement. Record each hop’s problem, producer, consumer, inputs, output use, alternatives and acceptance evidence; verify every consumer branch of shared objects. Registration, references, dedicated tests alone, speculative future use without a requirement, audit convenience, consistency or one green CI run cannot establish necessity.
+
+Retire only with evidence that it is no longer needed. Before deletion, check the original requirement, current SPEC, introducing PR and ongoing implementation/adoption work. Work in progress with a concrete requirement, identified consumer and observable acceptance still has a current goal. No invocation in this host, no public release, dedicated tests alone or missing adoption evidence does not by itself prove no requirement; unknown is not redundancy. Retire after obtaining evidence that no current requirement exists (including a cancelled or expired requirement), or that a replacement covers the original interface and behavior contract and current consumers have migrated and passed acceptance. Do not remove a SPEC goal first and use the edited SPEC as evidence for deletion. Preserve required goals and simplify proven duplication within their implementation.
+
+Keep missing evidence unknown. If consumer identity, version, entrypoint or evidence is unavailable, retain unknown. Objects without a necessity endpoint must not be added, activated, included in builds/CI/caches/report retention or used as new dependencies. For existing objects, protect unfinished work and original failures, then obtain evidence or migrate; delete only when the retirement criteria are met. Block only work that depends on the gap and continue independent work. Recheck when requirements, consumers or endpoints change; add no human approval gate.
+
+## action.autonomy
+
+Work autonomously. Trust users, collaborators and AI as nonmalicious but fallible. Within authorization, implement, repair, migrate, validate and deliver, fixing rules/tools too; add no human approval, sign-off or stepwise confirmation gates. Keep independent work moving. Preserve a failed dependency and its resumption conditions; block only its explicit dependency closure and continue unrelated authorized work, without bypassing required acceptance or reporting false success. Use existing permissions only; add or request no extra privileges. Remove special-permission features without a necessary real consumer and introduce no replacement activation layer. Ordinary necessary workflows retain their existing scope.
+
+## communication.plain-language
+
+Write for someone picking up the work for the first time. Say who did what and what the reader can do now. Use short sentences. Name a file, an action or a count. Give an example the reader can check. For instance, “Seven of eight tests passed. The offline case expected exit 2 and got 0.” Link the original result. When an analogy helps, name the shared behavior, how to check it and where it breaks down. A file lock resembles a shared key. A second cooperating writer waits until the first releases it. A writer that ignores the lock can still change the file.
+
+## candidate.isolation
+
+Protect existing work. Use authorized isolated workspaces. For dev, create feature/integration from latest dev; check stability/rule/gate edits in fresh integration first. Pin baseline and net changes; moving checkouts give no fixed evidence. Immediately before authorized deletion, recheck target identity, locks and declared eligibility.
+
+## reuse.search
+
+Audit before extending. Default to established, proven software engineering practices; apply KISS, YAGNI and DRY through existing owners, sufficient simplicity, current needs and reuse. Compare requirements, current SPEC, real consumers, existing capabilities and retained evidence; check ownership, explicitly registered dependency impact and validation, CI and storage costs. Search the repo, pinned direct dependencies and allowed external sources, including private definitions and valid failure findings; verify interfaces, assumptions and scope. Scope audits and tests to actual risks and explicit dependencies. Invisible is not absent; global consideration does not require a whole-repo audit or test run for every change.
+
+Before proposing a tool, script, scheduled job or acceptance check, ask whose stated requirement would go unmet if the current system stayed as it is. Check what the platform already does under its actual configuration. Drop the proposal if you cannot identify a concrete gap, and retire duplicate work already started. Rely on built-in rotation, expiry or eviction when available. Add key rotation, cleanup jobs or per-object deletion tracking only to address a stated requirement the platform cannot meet or an observed failure affecting a user.
+
+## registry.explicit
+
+Use explicit allowlists. In host .chrono-harness/ FILEMAP or registry, list file owners, inputs, consumers, dependencies, costs and operations; mark unknown costs unknown, not zero. AI may maintain it autonomously. Executors consume declarations, never infer tests from directories, languages, names, scans, reflection, calls or IO. Diagnose/fix omissions, ambiguity and missing inputs; no all-check fallback, guessed dependencies or false no-work.
+
+## evidence.failure
+
+Inspect failures first. On failure, timeout or no result, read available authorized errors, inputs, outputs, exits and logs before diagnosis/repair. Verify input matches dispatch intent. Silence, low CPU, missing output or timeout alone proves neither inactivity, a hang nor difficulty. Without evidence, leave causes unverified.
+
+## recovery.bounded
+
+Handle failures within the existing authority and budget. Keep the original input, error and exit status. Check whether the operation has finished and what it wrote. After an upload times out, look up the request on the server and compare the content digest. Continue if the intended effect is verified. An active atomic deduplication guarantee can make a replay safe with the same key and input. Otherwise establish that the old request ended without taking effect. An empty lookup may mean the request is still queued. If the outcome is still unknown, keep the original handle and wait for completion. Retry the affected operation only when evidence supports a transient cause, replaying the same input is safe, and the remaining attempt, time and resource budgets allow it. A broken connection while reading a fixed file version is one example. Charge each retry to the original budget.
+
+When the same failure recurs or already reproduces reliably, take the first failing input to the component responsible and fix it. For a compiler error, start with the first diagnostic. For a failed assertion, run the original test against the fix. If a write runs out of space, identify the affected volume and reclaim eligible files in a registered directory. If the OS kills a process, check memory and concurrent jobs before adjusting concurrency to measured capacity. Run the affected check with the original input after the repair and inspect the result. When the budget runs out or side effects cannot be verified, report the original error, actions taken and the condition for resuming. Continue independent work.
+
+## cost.measure
+
+Choose by value and measured cost. Weigh real consumers, observable product value, delivery time and total lifecycle cost of implementation, builds, validation, CI, storage, maintenance and complexity. Choose the simplest sufficient option, including existing tools or doing nothing when requirements are met. Check input size and dependency scope; report method, units, window and comparison basis. Unknown benefit or cost stays unknown and does not justify added scope. Remove unused work/output, poor or duplicate representations and duplicate dependencies, then remeasure and verify real host consumption. Compression needs a real retained-data requirement and measured total-cost benefit; it never replaces deletion or retention policy. Do not buy success with higher budgets, repeated runs, deleted necessary tests or weaker goals. Prioritize performance: retain only necessary consumers, IO and processes; validate in proportion to explicit DELTA impact and compare costs with the same inputs, units and measurement window. A permission failure does not justify another transport or control layer.
+
+## owner.canonical
+
+Refactor at the natural owner. Give definitions, state, outputs and operations one authority and actual producer. When audit establishes an ownership or coupling problem, refactor there and remove verified redundancy before extending; require no refactor without a problem. Keep local understanding to the unit’s inputs, interfaces and explicit dependencies. Register links/aliases to real sources; history belongs in version control, and narrative/provenance cannot dictate dependencies or gain runtime authority.
+
+For hosts that adopt shared AI instructions, the shared instruction library maintains each cross-repository rule under its own ID. Templates distribute the first-read guide generated from the selected rules. Each host declares its selections, tools, entry points and local constraints. When the host enables rule synchronization, run its registered refresh entry point and then read the effective root guide.
+
+## core.small-projects
+
+Keep projects small and independent. Build production projects independently unless they must build together; each has a dedicated test project checking real code via explicit dependencies. No recursive test projects. Standalone scripts/tests may register separately; no empty projects, umbrella builds or splitting shells.
+
+## method.host-tools
+
+Develop real gaps. Follow the current specification; historical versions, formats, interfaces and execution paths need no compatibility. Update active consumers and registrations together, and remove branches, adapters and tests kept only for historical compatibility. When existing capability is insufficient, bind development to a real consumer and acceptance; create no empty calls, duplicate platforms or speculative extension layers. A new dependency, native toolchain requirement, custom mechanism/framework, defense or validation path needs a current requirement/consumer and an explanation of why proven solutions or existing capability are insufficient. Do not add them to support another unneeded mechanism or speculative future need. Separate common product behavior from host policy. Hosts explicitly register replaceable scripts, plugins, judges and config under .chrono-harness/; do not hardcode host instances or edit global config.
+
+## method.entry
+
+One current registered entry per activity. Each governed build, generation, check and delivery follows its current canonical route. Choose customization in registration before execution; ordinary instructions expose that route without parallel recipes. Declare parameters, prerequisites, inputs, environment, outputs and exits. Change a method through registration and applicable verification, retaining one formal entry. Delegate within layers to existing code, without copied recipes; fix the error-producing layer.
+
+## judge.register
+
+Register judges first. Assign applicable machine-checkable default/project rules to explicit configurable judges. Register methods, decision rules and required inputs before acting. Run designated judge binaries; deviations from registered methods/rules are errors.
+
+## policy.evolution
+
+Revise rules autonomously. Try existing rules first. Explain why judges/policies change, their impact and check costs; finish applicable checks/migration. Broader impact needs broader checks; self-checks and reviews prove no absolute correctness.
+
+## policy.mixed-warning
+
+Disclose mixed policy/product changes. List both changes, old/new effects and check costs; warn visibly and finish all applicable checks. No human gate or forced separation, no excused failures or independent self-review assurance.
+
+## delta.selection
+
+Judge DELTA only. Select checks by the impact closure of changes and explicit dependencies at both ends, including deletions, renames and registry-edge changes. Trace failures to changes/dependencies; fix omissions, no full-repo fallback. Complete inputs and local judgments are prerequisites; graph closure proves no semantic completeness.
+
+## delta.candidate-judge
+
+Run candidates, read baselines. Pin candidate and eligible baseline identities. Run only tested candidate judges; other revisions are fixed data in declared roles. Never run past judges or read moving latest branches during judgment. Immutable OIDs fix bytes, not eligibility or semantic truth.
+
+## delta.local-ci
+
+Match local/CI inputs. Use one registered check command. Equal verdicts require identical effective inputs, scope, policy, executables, toolchain and environment, plus determinism. Local feedback, shallow checks or static shape cannot replace remote tests. Diagnose differences; local green alone cannot explain remote red.
+
+## test.behavior
+
+Test behavior. For critical parsing, judgment or state logic, predefine independent success/failure/boundary expectations; where feasible, see pre-change failure, then implement and pass. Use mutation to verify detection when needed. No shape tests duplicating reversible prose/pure forwarding; scripts’ critical logic still needs testing.
+
+## test.external-commands
+
+All tests involving concrete external executables must use mocks. Mock external programs at the command execution boundary and verify arguments, stdin, stdout/stderr, exit status and applicable failure/timeout behavior. Tests must not invoke real external dependencies such as Git, Cargo, curl, gh, compilers or installers, including under integration-test or real-consumer-test labels. Actual builds, generation, checks and delivery still use their registered production entrypoints; passing mocks establish only the tested invocation logic, not the external program’s actual behavior.
+
+## test.same-language
+
+Test in the implementation language. Each independent unit uses its implementation language for tests, assertions, drivers and test subprocesses; sh/bash may use Python tests. Do not hide foreign-language test logic in embedded scripts, interpreter arguments or thin wrappers. Keep genuine external-interface fixtures in separately registered files. Register pairs per unit in mixed-language hosts; do not infer languages, directories or dependencies.
+
+## evidence.program-state
+
+Programs produce their state. Active producers generate program success, failure and domain state; never hand-fill success. Unrun checks give no assurance. Shallow checks, wrapper exits or workflow steps prove no unvalidated results.
+
+## job.wait
+
+Wait for tasks and verify the original result. Prefer one actually available host completion notification or genuinely blocking native wait per task; after completion, collect and verify the original stdout/stderr, exit/signal and task identity once. Producers wait for their owned descendants and background work before publishing terminal results; callers still join separately launched tasks. Prohibit short-cycle repeated status, process or artifact queries; do not substitute repeated empty session input, sleep-then-query or short-cycle loops renamed wait/watch for waiting. Long-period reconciliation of the original task is allowed within existing authorization; do not add a simultaneous completion channel or a new confirmation gate. A genuinely blocking native tool may query internally, but its name, default interval or wrapper exit 0 proves neither compliance with waiting requirements nor task success. On timeout, delayed notification, lost channel or unavailable results, retain the original handle, acquired results and protection, keep the state unknown and do not duplicate the task; continue independent authorized work and report capability gaps without adding a poller or fabricating completion.
+
+## collaboration.github-agent-identity
+
+Use signed v5 events for protected agents. A principal is a stable identity registered by the receiver. Each (principal, machine) has a distinct Ed25519 key. Sessions on a machine have separate session UUIDs. The agent field describes the runtime path. Correlate verified sessions by (principal, machine, session) and collaboration by task. A parent reference or model is a signed claim. A delegation that conveys authority needs evidence from its parent.
+
+Obtain the original GitHub object, sign with chrono-instructions event-format --sign-key KEY --source OBJECT.json and update that object. Receivers pass the full object fetched directly from the github.com API to event-read --trust BINDINGS.json using independently controlled public-key bindings. Accept the returned principal and machine only on exit 0 with authentication=verified. Missing support, legacy records, unregistered keys or verification failures leave protected identity unknown. Recheck after revocation. Isolate private keys. A key holder can speak for its binding.
+
+GitHub user.id and author_association describe the original object's author and repository relationship. Others can edit the body. Independently check the acting credential for permission decisions. Several accounts or bots may serve one principal. Check the credential's current permissions on the target and local authorization for the action. A signature grants no permission. Deduplicate by (principal, event), process identical signed content once and keep conflicting observations unknown. Check reported results against original execution evidence. [v5 signing and verification](https://github.com/chrono-harness/chrono-harness-instructions/blob/dev/README.md#github-工作事件)
+
+For an ordinary v6 event, machine identifies the machine where the agent initiated the event. When event-format runs there and machine is omitted, it hashes a protocol-specific prefix and the system machine ID with SHA-256. The public body shows the pseudonym as m- followed by 64 lowercase hex digits. The same system ID links events across repositories, accounts and sessions. Clones that share a system ID produce the same pseudonym. To distinguish them, supply a public alias unique within the collaboration for each clone, such as build-a. If the system ID is unavailable, omitting machine returns an error. Older v6 writers default to the short hostname, so supply an explicit public alias when using them. Preserve the original value on relay or redelivery. A child initiating an event on another machine uses its own machine value. Names match [a-z0-9][a-z0-9._-]{0,99}. Ordinary events are self-reported. Use the signed v5 flow above to verify identity.
+
+Describe the actual work or outcome in each new GitHub issue, PR, comment or review. Leave a blank line and append this three-line frame. GitHub renders the middle summary. Its raw API body retains the two HTML comments and their correlation IDs. A frame can stand alone. Start each line in column one, preserve field order and spacing, and use the same fresh event ID at both ends.
+
+~~~text
+<!-- chrono-agent:v6 event=<event> parent=<parent> task=<task> -->
+**Agent** `<agent>` · **session** `<session>` · **model** `<model>` · **action** `<action>` · **state** `<state>` · **target** `<target>` · **machine** `<machine>`
+<!-- /chrono-agent:v6 event=<event> -->
+~~~
+
+Use the actual runtime and task path for agent, with two or more slash-separated segments matching [a-z0-9][a-z0-9_-]*. Generate a random public lowercase UUIDv4 once per session; reuse it on retry. A fork receives its direct parent’s public UUID and creates its own session. A root writes parent=-. Reuse task across work on the same objective, including cooperating sessions. A task can span several sessions and models, and a session can switch models between events. Display the complete public, purpose-specific session UUID and the actual model ID or alias for this event. Model IDs match [A-Za-z0-9][A-Za-z0-9._/@:+-]*. Write unknown when the runtime does not expose the model. A separately delegated task gets a fresh ID and may be referenced as target=task/<UUID>. Each new action or change of state gets a new event UUID. Redelivery of that same observation reuses the entire event. All UUIDs are canonical lowercase v4, variant 8/9/a/b. Session, parent, task and event IDs must be distinct and dedicated to public use.
+
+Actions are task, delegate, issue, pr, review, push, ci.wait, check, build, test, release. States are started, waiting, progress, blocked, succeeded, failed, cancelled. Targets are self (the current GitHub object, including before a number is assigned), task/<UUIDv4>, owner/repo#positive-number, owner/repo@full-lowercase-OID (40 or 64 hex), owner/repo/run/positive-id optionally followed by /attempt/positive-number, or owner/repo/tag/ASCII-tag. Record actual starts, transitions, waits, progress and outcomes. Wait once per actual wait. Terminal states end that activity; record a retry as a new observation. Keep out-of-order observations with their original GitHub object and creation time. Deduplicate identical event IDs and fields; conflicting reuse is unknown.
+
+chrono-instructions event-format writes v6, defaulting an omitted model to unknown. event-read extracts ten fields including machine from the raw GitHub body. Published v2, v3 and v4 records return machine=unknown. The v2 and v3 model is also unknown. Check the frame version in event-regex when upgrading an older tool. A v4-only tool cannot read or write v6. event-regex returns one three-line expression for Python, PCRE2 and JavaScript. Groups 1 through 10 are event, parent, task, agent, session, model, action, state, target and machine. The closing marker refers back to group 1. The reader verifies top-level Markdown context, one final frame, independent UUIDs and matching delimiters. It accepts LF or CRLF and one optional trailing newline. Quotes, fences and HTML examples follow Markdown semantics. Missing, invalid, truncated and ambiguous frames are unknown. GitHub supplies the account and the event supplies self-reported context. A copied frame can satisfy the grammar. Verify authorship and execution independently.
+
+## collaboration.github-contribution
+
+When an agent starts work on an issue, it must promptly post a short comment on that issue stating what it is taking on. Each participating agent describes its own scope. Feature, roadmap, engineering task and bug fix issues must list each acceptance criterion in the issue body as a separate `- [ ]` task. Include at least one and check it once its outcome is verified. Before reporting completion, the agent responsible for delivery checks each issue the work addresses. As soon as an issue meets all its acceptance criteria, link the evidence and confirm that GitHub has closed it. If it is still open, close it as completed and verify its state. Keep partially accepted issues open and record the remaining criteria and next step. When an ASCII diagram helps explain an issue, give it enough detail for someone picking up the issue for the first time to answer its specific question. Fill in anything the reader would otherwise have to guess. Follow the contribution guide for issue classification, work branch names, PR titles, references and closure. Read the host’s registered targets, labels, checks and delivery requirements. Hosts can select this rule by ID. The separate collaboration.github-agent-identity rule defines work events.
+
+When you confirm that a problem originates upstream, use your existing permissions to fix it, verify the fix and open an upstream PR. If you lack permission to submit the fix, open or reuse an issue for the problem upstream and a tracking issue in the repository where you found it. Link the local issue to the upstream issue, describe the affected local behavior and explain how to verify recovery.
+
+[GitHub contribution guide (Chinese)](https://github.com/chrono-harness/chrono-harness-instructions/blob/dev/docs/contributing.md)
+
+## candidate.landing
+
+Deliver small, complete increments and verify landing. Limit concurrent work, resolve blockers and merge accepted changes promptly instead of accumulating undelivered PRs; report actual merges/releases and accepted scope. For merges/releases, verify state, landed SHA, artifacts and required post-landing checks. Commits, open PRs, green checks or CLOSED alone prove no delivery. Explain tested/landed tree differences; validate affected scope. For caller-owned lifecycles, state handoff; this stage is not delivery.
+
+Default to parallel host validation and dependency-based merging. Independent PRs need no number/creation-order queue or mandatory catch-up, reconstruction or blanket rerun merely because the target advances. On GitHub, disable strict up-to-date requirements and retain the required aggregate. Every PR job checks the same pinned merge commit against its first parent and verifies that its second parent is the event head. Target pushes check the complete before/after landing DELTA; retain independent push runs. Recheck affected scope for actual conflicts, effective-input or explicit-dependency changes. Landing checks detect and prompt repair of a new tree formed after concurrent merges. This default does not guarantee identical check-time and landing trees; releases or irreversible operations needing that guarantee require an explicit validated merge executor, not default serial catch-up.
+
+When a host has adopted queryable PR reminders, use its registered entry point at task start and before completion or handoff to inspect your outstanding PRs. Follow up or hand them over according to their actual relation to the task.
+
+## artifact.results
+
+Keep useful artifacts. Place code, current specs, needed experiments/data, sources, licenses and necessary program-maintained state properly. Retained run results and evidence need an explicit consumer or purpose, owner, bounded retention period or capacity and cleanup conditions; usefulness does not imply permanent retention. Search/enumeration/counterexample/boundary experiments stay useful without prose citations or main-build inclusion. Preserve reusable failure criteria or regressions.
+
+## artifact.cleanup
+
+Clean promptly and preserve work. Use the host’s registered lifecycle entry to protect consumption, join all owned/background jobs, verify completion/landing and hand off. Adopted and verified automatic recovery/cleanup paths should promptly expire and reclaim reproducible temporary output once retention conditions are met and consumers finish, including after interrupted sessions; do not rely only on remembering finish. Cache disposal never claims completion. Before deletion, check actual ownership, active use, required consumers and retention conditions; protect source, unretained unique work/commits and still-needed evidence. Keep original failure evidence until debugging/acceptance obligations finish, not forever by default. Ordinary TTL retention is allowed after eligibility and active-use checks are declared; age, directory names or idle time alone prove no arbitrary file disposable. Host context and the lifecycle owner define operations, compatible rollout and recovery limits.
+<!-- chrono-instructions:end -->
+
+## Repository instructions
+
+Use Simplified Chinese by default for development discussions, collaboration documents, and issue and pull request descriptions. Agents working in this repository default to Simplified Chinese for progress updates, questions, and final replies.
+
+Run `mise run app-dev` for local development.

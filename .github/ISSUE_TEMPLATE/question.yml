@@ -1,11 +1,11 @@
-name: Ask a question / 提出问题
-description: Ask about usage, behavior or design. / 需要理解用法、行为或设计选择。
+name: 提出问题
+description: 需要理解用法、行为或设计选择。
 labels: [question]
 body:
   - type: textarea
     id: question
     attributes:
-      label: What would you like to know? / 想了解什么？
-      description: Describe your use case and question. / 描述你的使用场景和具体问题。
+      label: 想了解什么？
+      description: 描述你的使用场景和具体问题。
     validations:
       required: true

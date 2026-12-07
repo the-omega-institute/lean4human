@@ -143,7 +143,7 @@ NyxID 发现文档列出发布管理操作。连接为每次调用注入新签�
 
 写入首次题目发布提交前，API 自动为已核验的题仓开通 GitHub Pages，将发布源设为 **GitHub Actions**。App 安装需要 Pages 和 Administration 写入权限，API 只对该题仓 ID 申请这两项权限。开通失败后，发布恢复接口会先检查同一站点，再继续初始化。网站由模板自带的 Pages 工作流部署。[GitHub Pages API](https://docs.github.com/en/rest/pages/pages#create-a-github-pages-site)
 
-保存 webhook 后，API 在同一个 GitHub 提交中改绑空的 Mathesis 工作区并写入冻结发布输入。App 安装需要 Contents 写入权限。初始化仅为已核验的题目仓库 ID 申请权限，通过 `createCommitOnBranch` 按原分支提交核对后写入。提交修改 `lean/targets.json`、根目录和 `lean/engineering/` 下两个 `.chrono-harness/template-answers.yml` 的仓库身份，并新增 `lean/preparation/portal-publication/README.md`（标题、原始陈述、来源、假设与准备说明）及该目录下的 `Target.lean`。冻结的标题、原始陈述、来源和假设也会写入仓库 README，后面保留模板说明。目标仓有 FILEMAP 时，同一提交登记两个新建的准备文件。恢复时按固定提交核对文件，记录已核验的 GitHub 提交，供发布接口返回。等待准入的旧版工作区可按已核验的当前分支提交补写缺失的发布文件和登记，并保留已有文件及已保存的准备链接。[模板维护约定](https://github.com/the-omega-institute/lean4human-prover-template/blob/a303e47a6fb6b9cd6970b4e58124ec56117e877d/PROJECT.md) · [Mathesis 命题准备指南](https://github.com/the-omega-institute/lean4human-prover-template/blob/a303e47a6fb6b9cd6970b4e58124ec56117e877d/lean/PROPOSITION.md) · [GitHub 原子提交](https://docs.github.com/en/graphql/reference/mutations#createcommitonbranch)
+配置 webhook 后，站点将发布的原稿、`lean/preparation/portal-publication/` 下的冻结文件及正式的 `lean/targets/proposition/Target.lean` 写入已核验的题仓，绑定题仓身份，并在题仓含有 FILEMAP 时登记新增路径。随后程序将原稿所在的实际提交 SHA、原稿路径和摘要、Lean 摘要、来源归功及中英双语题目说明写入 `lean/targets.json`。两次提交均核对写入前的分支提交，写权限限于该题仓。中断恢复会先核对已保存的输入及仓库内容，遇到冲突则报错。
 
 管理员可在草稿的 `translations` 对象中填写译文。例如 `"translations": {"en": {"title": "Two is even"}, "zh": {"title": "二是偶数", "statement": "自然数二是偶数。"}}`。每个已登记的语言可分别提供题名、陈述、假设和来源。通过 `GET /api/v1/admin/problems/{id}?locale=zh` 读取草稿，`preview` 返回读者会看到的内容，`content` 返回可编辑的字段。发布后，向元数据 PATCH 端点提交当前版本、题名、标签、文献及完整的译文对象即可补译。省略译文对象会保留已有译文，传入空对象会清空译文。
 
@@ -165,4 +165,6 @@ NyxID 发现文档列出发布管理操作。连接为每次调用注入新签�
 
 首次发布时，API 使用固定版本的 Mathesis 检查即将写入 GitHub 的 `Target.lean`。检查失败时返回 HTTP 400，`error` 为 `invalid_lean_target`，`diagnostic` 为验证器的原始消息。管理员可以编辑草稿后提交修正的版本。题仓工作流随后执行 Lean 演绎检查。
 
-准备目录提供候选 Lean 文件和管理员提供的原文。维护者需补齐原始稿件文件、有效提案、独立来源审核、受保护分支的维护者 PR 和 Mathesis 默认分支演绎证据，才可结束准备状态。由于原生准备中的目标条目也需要完整来源信息，新工作区的严格登记表保持为空。证据齐全后，恢复接口会核对登记的开放命题是否与候选 Lean 文件字节一致，并核验来源、准入合入提交以及 `paper-elaboration-<commit>` 资产和原运行尝试。空仓、准备中的目标或缺演绎证据时仍为 `awaiting_target`。冲突会显示保存的失败步骤。核验成功时，目标与 `ready` 同时写入数据库，公开题库链接到固定 Target.lean 和 GitHub 贡献编辑器。常规证明 PR 按受信工作流核验。公开证明状态以核验后的 `proved` 回执为准。
+新题目的登记状态为 `preparing`。来源准入继续核验原始提案、独立来源审核、受保护分支的维护者合入记录及 Mathesis 默认分支的演绎结果。站点核对目标文件与冻结 Lean 输入逐字节相同，才会将通过准入的题目转为就绪。公开题库链接到固定目标与证明提交路径，站点收到通过核验的回执后登记证明。
+
+有审核权限的调用者通过 `GET /api/v1/admin/problems/{id}/review` 读取固定原稿和 Lean 命题。核对后向同一路径 `POST`，提交读取到的版本、原稿提交和命题摘要，以及每条原文与 Lean 的对应关系、双语说明和独立审核意见。站点绑定实际登录的审核者，生成原生审核记录并通过题仓维护 PR 交付。重复提交相同审核可继续中断的交付。固定目标或已提交的审核发生冲突时会返回错误。维护 PR 合入且默认分支演绎通过后，站点将题目标为就绪。解答者可提交 `lean/proofs/proposition/Solution.lean`。[审核 API 契约](src/publishing-openapi.json)

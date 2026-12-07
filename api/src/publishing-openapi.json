@@ -52,6 +52,89 @@
           "404": {"description": "The internal problem ID does not exist.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}}
         }
       },
+      "delete": {
+        "summary": "Mark a problem deleted while retaining its publication and proof history",
+        "operationId": "deleteProblem",
+        "description": "Requires problem.publish. Supply the current revision. Retrying after deletion returns the same deleted record.",
+        "security": [
+          {
+            "NyxIDProxy": [],
+            "NyxIDDelegation": []
+          },
+          {
+            "NyxIDProxy": [],
+            "NyxIDForwardedBearer": []
+          },
+          {
+            "BrowserSession": []
+          },
+          {
+            "NyxIDServiceAccount": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The retained problem document with stage set to deleted.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminProblem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Provide an authorized browser session, a fresh signed proxy assertion with matching authorization, or a current NyxID service account access token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The organization policy must grant problem.publish to the caller. A service account also needs the lean4human:problem.publish token scope and any automation claims required by the rule. Browser mutations require the same origin.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The browser account changed or the supplied revision cannot perform the operation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The internal problem ID does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProblemPublishRevision"
+              }
+            }
+          }
+        }
+      },
       "put": {
         "summary": "Save a new revision of a private draft",
         "operationId": "saveProblemDraft",
@@ -87,13 +170,14 @@
             "description": "The header is missing, duplicated or malformed, the content is invalid, or the pinned Mathesis checker rejected the target file.",
             "content": {"application/json": {"schema": {"oneOf": [
               {"allOf": [{"$ref": "#/components/schemas/Error"}, {"maxProperties": 1}]},
+              {"$ref": "#/components/schemas/IncompleteTargetRegistration"},
               {"$ref": "#/components/schemas/InvalidLeanTarget"}
             ]}}}
           },
           "413": {"description": "The request exceeds 256 KiB.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
           "415": {"description": "Send JSON with Content-Type application/json.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}}
         },
-        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ProblemDraftContent"}}}}
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ProblemPublicationContent"}}}}
       }
     },
     "/api/v1/admin/problems/{id}/publish": {
@@ -114,6 +198,7 @@
             "description": "The request is invalid or the pinned Mathesis checker rejected the target file.",
             "content": {"application/json": {"schema": {"oneOf": [
               {"allOf": [{"$ref": "#/components/schemas/Error"}, {"maxProperties": 1}]},
+              {"$ref": "#/components/schemas/IncompleteTargetRegistration"},
               {"$ref": "#/components/schemas/InvalidLeanTarget"}
             ]}}}
           },
@@ -121,6 +206,200 @@
           "415": {"description": "Send JSON with Content-Type application/json.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}}
         },
         "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ProblemPublishRevision"}}}}
+      }
+    },
+    "/api/v1/admin/problems/{id}/review": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{24}$"
+          }
+        }
+      ],
+      "get": {
+        "security": [
+          {
+            "NyxIDProxy": [],
+            "NyxIDDelegation": []
+          },
+          {
+            "NyxIDProxy": [],
+            "NyxIDForwardedBearer": []
+          },
+          {
+            "BrowserSession": []
+          },
+          {
+            "NyxIDServiceAccount": []
+          }
+        ],
+        "summary": "Read the evidence coordinates for an independent source review",
+        "operationId": "getProblemSourceReview",
+        "responses": {
+          "200": {
+            "description": "Current immutable source and caller-specific public review operation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemReviewContext"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Provide a browser session, a signed NyxID proxy identity with matching authorization, or a current scoped service account token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller must have the organization permission for this operation. Browser mutations require the same origin.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The internal problem ID does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Another review won the revision or the frozen repository no longer matches this request.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "$ref": "#/components/responses/AdminProblemUnavailable"
+          },
+          "400": {
+            "description": "The original gaps or unsupported review evidence must be corrected.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "security": [
+          {
+            "NyxIDProxy": [],
+            "NyxIDDelegation": []
+          },
+          {
+            "NyxIDProxy": [],
+            "NyxIDForwardedBearer": []
+          },
+          {
+            "BrowserSession": []
+          },
+          {
+            "NyxIDServiceAccount": []
+          }
+        ],
+        "summary": "Submit an independent source review of the frozen proposition",
+        "description": "Requires problem.review. Supply the two coordinates returned by GET, clause anchors and the reviewer’s mathematical findings. The server constructs the original source packets and computes their digests. An identical submission from the same reviewer resumes the recorded review.",
+        "operationId": "submitProblemSourceReview",
+        "responses": {
+          "200": {
+            "description": "The existing publication and current provisioning state, including any recorded provider failure. Recovery uses the original published revision and repository name.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminProblem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Provide a browser session, a signed NyxID proxy identity with matching authorization, or a current scoped service account token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller must have the organization permission for this operation. Browser mutations require the same origin.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The internal problem ID does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Another review won the revision or the frozen repository no longer matches this request.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "$ref": "#/components/responses/AdminProblemUnavailable"
+          },
+          "400": {
+            "description": "The original gaps or unsupported review evidence must be corrected.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProblemReviewInput"
+              }
+            }
+          }
+        }
       }
     },
     "/api/v1/admin/problems/{id}/recover": {
@@ -189,6 +468,313 @@
       }
     },
     "schemas": {
+      "ProblemReviewInput": {
+        "type": "object",
+        "properties": {
+          "revision": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "sourceRevision": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{40}$"
+          },
+          "targetDigest": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "proposal": {
+            "type": "object",
+            "properties": {
+              "reading": {
+                "type": "object",
+                "properties": {
+                  "en": {
+                    "type": "object",
+                    "properties": {
+                      "motivation": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "contribution": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "credit": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    },
+                    "required": [
+                      "motivation",
+                      "contribution",
+                      "credit"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "zh": {
+                    "type": "object",
+                    "properties": {
+                      "motivation": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "contribution": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "credit": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    },
+                    "required": [
+                      "motivation",
+                      "contribution",
+                      "credit"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "required": [
+                  "en",
+                  "zh"
+                ],
+                "additionalProperties": false
+              },
+              "clauses": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 128,
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "excerpt": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "lean_fragment": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "excerpt",
+                    "lean_fragment"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "review_scope": {
+                "type": "object",
+                "properties": {
+                  "correspondence": {
+                    "type": "object",
+                    "properties": {
+                      "source_statement": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "definitions": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "hypotheses": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "conclusion": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "correspondence": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "scope": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    },
+                    "required": [
+                      "source_statement",
+                      "definitions",
+                      "hypotheses",
+                      "conclusion",
+                      "correspondence",
+                      "scope"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "domains": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "boundary_cases": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "nonvacuity": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "dependencies": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "required": [
+                  "correspondence",
+                  "domains",
+                  "boundary_cases",
+                  "nonvacuity",
+                  "dependencies"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "reading",
+              "clauses",
+              "review_scope"
+            ],
+            "additionalProperties": false
+          },
+          "audit": {
+            "type": "object",
+            "properties": {
+              "disposition": {
+                "const": "supported"
+              },
+              "source_completeness_argument": {
+                "type": "string",
+                "minLength": 1
+              },
+              "clauses": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 128,
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "clause": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "verdict": {
+                      "const": "matches"
+                    },
+                    "quantifiers": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "definitions": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "hypotheses": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "conclusion": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "boundary_cases": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "nonvacuity": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "dependencies": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "scope_and_credit": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "required": [
+                    "clause",
+                    "verdict",
+                    "quantifiers",
+                    "definitions",
+                    "hypotheses",
+                    "conclusion",
+                    "boundary_cases",
+                    "nonvacuity",
+                    "dependencies",
+                    "scope_and_credit"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            },
+            "required": [
+              "disposition",
+              "source_completeness_argument",
+              "clauses"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "revision",
+          "sourceRevision",
+          "targetDigest",
+          "proposal",
+          "audit"
+        ],
+        "additionalProperties": false
+      },
+      "ProblemReviewContext": {
+        "type": "object",
+        "properties": {
+          "revision": {
+            "type": "integer"
+          },
+          "sourceRevision": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{40}$"
+          },
+          "targetDigest": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "repositoryUrl": {
+            "type": "string",
+            "minLength": 1
+          },
+          "reviewerOperation": {
+            "type": "string",
+            "minLength": 1
+          },
+          "state": {
+            "enum": [
+              "ready",
+              "submitted",
+              "awaiting_review"
+            ]
+          }
+        },
+        "required": [
+          "revision",
+          "sourceRevision",
+          "targetDigest",
+          "repositoryUrl",
+          "reviewerOperation",
+          "state"
+        ],
+        "additionalProperties": false
+      },
       "InvalidLeanTarget": {
         "type": "object",
         "properties": {
@@ -272,14 +858,33 @@
         "additionalProperties": {"$ref": "#/components/schemas/ProblemTranslation"},
         "description": "Translations keyed by registered site locale, such as en and zh. Each field is optional."
       },
+      "TargetRegistration": {
+        "type": "object",
+        "description": "Drafts may omit fields. Publication requires all fields. The publisher supplies the original authors, precise location, prior attribution and the mathematical value in both languages. Registration freezes these values along with the Lean code.",
+        "properties": {
+          "kind": {"type":"string","enum":["open-question","written-result"]},
+          "authors": {"type":"array","maxItems":128,"items":{"type":"string","maxLength":30000}},
+          "locator": {"type":"string","maxLength":30000},
+          "priorCredit": {"type":"string","maxLength":30000},
+          "value": {"type":"object","properties":{"en":{"type":"string","maxLength":30000},"zh":{"type":"string","maxLength":30000}},"additionalProperties":false}
+        },
+        "additionalProperties": false
+      },
+      "IncompleteTargetRegistration": {
+        "type": "object",
+        "properties": {"error":{"const":"incomplete_target_registration"},"fields":{"type":"array","items":{"type":"string"},"description":"Paths to missing or incomplete publication fields."}},
+        "required": ["error","fields"],
+        "additionalProperties": false
+      },
       "ProblemDraftContent": {
         "type": "object",
         "properties": {
+          "targetRegistration": {"$ref": "#/components/schemas/TargetRegistration"},
           "title": {"type": "string", "maxLength": 320},
           "translations": {"$ref": "#/components/schemas/ProblemTranslations", "description": "A draft save replaces the set of translations. Omission or an empty object clears them."},
           "statementSlug": {"type": ["string", "null"], "maxLength": 63, "pattern": "^(?=[A-Za-z0-9-]*[A-Za-z])[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*$", "description": "Short English phrase describing the proposition. Draft reads suggest a phrase from the English title when available, falling back to a suitable original title. Send null or omit to derive it on publication. The limit reserves room for the longest collision suffix."},
           "statement": {"type": "string", "maxLength": 32768},
-          "source": {"type": "string", "maxLength": 8192, "description": "Free-text provenance or an original work note. Empty is accepted."},
+          "source": {"type": "string", "maxLength": 8192, "description": "Free-text provenance or an original work note. Required at publication."},
           "assumptions": {"type": "string", "maxLength": 32768},
           "leanStatement": {"type": "string", "maxLength": 65536, "description": "Complete UTF-8 Target.lean text preserved verbatim in file mode, or a closed Lean Prop expression in proposition mode."},
           "leanInputKind": {"type": "string", "enum": ["file", "proposition"], "default": "file"},
@@ -288,7 +893,24 @@
           "references": {"type": "array", "maxItems": 32, "items": {"$ref": "#/components/schemas/ProblemReferenceInput"}}
         },
         "additionalProperties": false,
-        "description": "Omitted strings and arrays default to empty in draft writes. Text limits also apply to UTF-8 bytes. Publication requires a title, original statement, Lean statement and an explicit or title-derived statementSlug. The server uses the draft ObjectId timestamp in UTC and extends its hex suffix if the same timestamp and suffix are already assigned."
+        "description": "Omitted strings and arrays default to empty in draft writes. Text limits also apply to UTF-8 bytes. Publication requires source and assumptions, a title and statement in English and Chinese, a Lean statement, all targetRegistration fields and an explicit or title-derived statementSlug. English uses translations.en when present and falls back to title and statement. Chinese uses translations.zh. The server uses the draft ObjectId timestamp in UTC and extends its hex suffix if the same timestamp and suffix are already assigned."
+      },
+      "ProblemPublicationContent": {
+        "allOf": [
+          {"$ref": "#/components/schemas/ProblemDraftContent"},
+          {
+            "type": "object",
+            "required": ["title", "statement", "source", "assumptions", "leanStatement", "translations", "targetRegistration"],
+            "properties": {
+              "translations": {"type":"object","required":["zh"],"properties":{"zh":{"type":"object","required":["title","statement"]}}},
+              "targetRegistration": {
+                "type": "object",
+                "required": ["kind","authors","locator","priorCredit","value"],
+                "properties": {"authors":{"minItems":1},"value":{"type":"object","required":["en","zh"]}}
+              }
+            }
+          }
+        ]
       },
       "ProblemDraftEdit": {
         "type": "object",
@@ -317,7 +939,7 @@
           "id": {"type": "string", "pattern": "^[0-9a-f]{24}$"},
           "revision": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
           "problemId": {"type": ["string", "null"], "maxLength": 100, "pattern": "^L4H-[0-9]{8}-(?:[01][0-9]|2[0-3])[0-5][0-9][0-5][0-9]-(?:[0-9A-F]{2}){2,8}-(?=[A-Za-z0-9-]*[A-Za-z])[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*$", "readOnly": true, "description": "Canonical, case-sensitive identifier. The repository uses this exact name. Null for drafts."},
-          "stage": {"type": "string", "enum": ["draft", "queued", "provisioning", "ready", "failed"], "readOnly": true},
+          "stage": {"type": "string", "enum": ["draft", "queued", "provisioning", "ready", "failed", "deleted"], "readOnly": true},
           "title": {"type": "string", "maxLength": 320}
         },
         "required": ["id", "revision", "problemId", "stage", "title"],
@@ -344,7 +966,7 @@
           "revision": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
           "problemId": {"type": ["string", "null"], "maxLength": 100, "pattern": "^L4H-[0-9]{8}-(?:[01][0-9]|2[0-3])[0-5][0-9][0-5][0-9]-(?:[0-9A-F]{2}){2,8}-(?=[A-Za-z0-9-]*[A-Za-z])[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*$", "readOnly": true, "description": "Canonical, case-sensitive identifier. The repository uses this exact name. Null for drafts."},
           "problemIdPreview": {"type": ["string", "null"], "maxLength": 100, "readOnly": true, "description": "Draft name with its four-character suffix before reservation. Publication can use more hex characters if a prefix is already assigned. Null when a draft has no valid phrase or the publication is frozen."},
-          "stage": {"type": "string", "enum": ["draft", "queued", "provisioning", "ready", "failed"], "readOnly": true},
+          "stage": {"type": "string", "enum": ["draft", "queued", "provisioning", "ready", "failed", "deleted"], "readOnly": true},
           "title": {"type": "string", "maxLength": 320},
           "content": {"$ref": "#/components/schemas/ProblemDraftContent"},
           "preview": {"$ref": "#/components/schemas/ProblemPreview", "readOnly": true, "description": "Display text with per-field fallback. GET accepts a locale. Write responses use English."},

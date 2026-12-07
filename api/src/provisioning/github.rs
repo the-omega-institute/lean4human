@@ -772,6 +772,17 @@ impl GitHub {
         repository: &Repository,
         baseline: &str,
     ) -> Result<u64, Failure> {
+        self.ensure_main_rules(installation, repository, baseline, true)
+            .await
+    }
+
+    async fn ensure_main_rules(
+        &self,
+        installation: &str,
+        repository: &Repository,
+        baseline: &str,
+        proof_gate: bool,
+    ) -> Result<u64, Failure> {
         let unavailable = FailureCode::ProofRulesetUnavailable;
         let conflict = FailureCode::ProofRulesetConflict;
         let token = self
@@ -833,7 +844,11 @@ impl GitHub {
                 .await?
                 .ok_or_else(|| created.err().unwrap_or_else(|| unavailable.into()))
         };
-        let proof_id = ensure_ruleset(&proof).await?;
+        let proof_id = if proof_gate {
+            Some(ensure_ruleset(&proof).await?)
+        } else {
+            None
+        };
         let updates_id = ensure_ruleset(&updates).await?;
         let prefix = format!("repos/{}", repository.full_name);
         let (current, branch, rules): (Repository, Value, Vec<Value>) = tokio::try_join!(
@@ -858,18 +873,8 @@ impl GitHub {
                 unavailable
             ),
         )?;
-        let effective = [(proof_id, proof), (updates_id, updates)]
-            .iter()
-            .all(|(id, ruleset)| {
-                ruleset["rules"].as_array().is_some_and(|expected| {
-                    expected.iter().all(|rule| {
-                        rules
-                            .iter()
-                            .any(|actual| actual["ruleset_id"] == *id && same_rule(actual, rule))
-                    })
-                })
-            })
-            && proof_id != updates_id;
+        let effective = ruleset_effective(&rules, updates_id, &updates)
+            && proof_id.is_none_or(|id| id != updates_id && ruleset_effective(&rules, id, &proof));
         if current.id != repository.id
             || current.full_name != repository.full_name
             || current.private
@@ -880,7 +885,7 @@ impl GitHub {
         {
             return Err(conflict.into());
         }
-        Ok(proof_id)
+        Ok(proof_id.unwrap_or(updates_id))
     }
 
     pub(super) async fn target_access(
@@ -1193,12 +1198,68 @@ impl Session<'_> {
         Ok(())
     }
 
+    pub(super) async fn protect_review_merge(
+        &self,
+        repository: &Repository,
+        base: &str,
+    ) -> Result<(), Failure> {
+        self.reader
+            .github
+            .ensure_main_rules(&self.installation_id, repository, base, false)
+            .await
+            .map(|_| ())
+    }
+
+    pub(super) async fn source_review_token(
+        &self,
+        repository: &Repository,
+    ) -> Result<String, Failure> {
+        self.reader
+            .github
+            .repository_token(
+                &self.installation_id,
+                repository.id,
+                json!({"contents":"write","pull_requests":"write"}),
+            )
+            .await
+    }
+
+    pub(super) fn review_request(
+        &self,
+        repository: &Repository,
+        token: &str,
+        method: Method,
+        path: &str,
+    ) -> reqwest::RequestBuilder {
+        self.reader
+            .github
+            .request(method, &format!("repos/{}/{path}", repository.full_name))
+            .bearer_auth(token)
+    }
     pub(super) async fn commit_target_preparation(
         &self,
         repository: &Repository,
         expected_head: &str,
         additions: Vec<serde_json::Value>,
-    ) -> Result<(), Failure> {
+    ) -> Result<String, Failure> {
+        self.commit_review_files(
+            repository,
+            &repository.default_branch,
+            expected_head,
+            additions,
+            "Prepare the frozen Lean4Human publication",
+        )
+        .await
+    }
+
+    pub(super) async fn commit_review_files(
+        &self,
+        repository: &Repository,
+        branch: &str,
+        expected_head: &str,
+        additions: Vec<Value>,
+        message: &str,
+    ) -> Result<String, Failure> {
         let path = format!("app/installations/{}/access_tokens", self.installation_id);
         let error = FailureCode::TargetWriteTokenUnavailable;
         let token: Token = read(
@@ -1222,24 +1283,23 @@ impl Session<'_> {
             self.reader.github.request(Method::POST, "graphql").bearer_auth(&token.token).json(&serde_json::json!({
                 "query": "mutation($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { oid } } }",
                 "variables": {"input": {
-                    "branch": {"repositoryNameWithOwner": repository.full_name, "branchName": repository.default_branch},
+                    "branch": {"repositoryNameWithOwner": repository.full_name, "branchName": branch},
                     "expectedHeadOid": expected_head,
-                    "message": {"headline": "Prepare the frozen Lean4Human publication"},
+                    "message": {"headline": message},
                     "fileChanges": {"additions": additions}
                 }}
             })),
             StatusCode::OK,
             error,
         ).await?;
-        if response.get("errors").is_none()
-            && response["data"]["createCommitOnBranch"]["commit"]["oid"]
-                .as_str()
-                .is_some_and(valid_sha)
-        {
-            Ok(())
-        } else {
-            Err(error.into())
+        if response.get("errors").is_some() {
+            return Err(error.into());
         }
+        response["data"]["createCommitOnBranch"]["commit"]["oid"]
+            .as_str()
+            .filter(|oid| valid_sha(oid))
+            .map(str::to_owned)
+            .ok_or_else(|| error.into())
     }
 
     pub async fn generate(&self, name: &str, description: &str) -> Result<Repository, Failure> {

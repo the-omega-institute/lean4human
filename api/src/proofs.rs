@@ -249,7 +249,20 @@ pub(crate) fn verified_proofs(mut filter: Document) -> Document {
         "required": ["_id", "verdict", "proofSha", "installationId", "repositoryId", "targetId",
                      "targetDigest", "baselineSha", "runId", "runAttempt", "pullRequestNumber",
                      "receiptEvidence"],
+        "anyOf": [
+            {
+                "not": {"required": ["trureturingRevision"]}
+            },
+            {
+                "required": ["trureturingRevision"],
+                "properties": {"receiptEvidence": {"properties": {"checkerRevision": {"enum":
+                    provisioning::PAPER_POLICIES.iter().filter(|policy| policy.resolve_upstream)
+                        .map(|policy| policy.checker).collect::<Vec<_>>()
+                }}}}
+            },
+        ],
         "properties": {
+            "trureturingRevision": {"bsonType": "string", "pattern": r"^[0-9a-f]{40}\z"},
             "_id": {"bsonType": "objectId"},
             "verdict": {"enum": ["proved", "disproved"]},
             "proofSha": {"bsonType": "string", "pattern": PROOF_SHA_PATTERN},
@@ -496,16 +509,24 @@ async fn webhook(State(app): State<App>, headers: HeaderMap, body: Bytes) -> Res
         return Ok(StatusCode::NO_CONTENT);
     }
 
-    if run.path.as_deref() == Some(provisioning::PUBLISH_WORKFLOW) {
-        let (Some(head), Some(trigger @ ("workflow_run" | "workflow_dispatch"))) = (
-            run.head_sha.as_deref().filter(|head| sha(head)),
-            run.event.as_deref(),
-        ) else {
+    let review_branch = run.head_branch.as_deref().filter(|branch| {
+        completed
+            && matches!(
+                run.event.as_deref(),
+                Some("pull_request" | "pull_request_target")
+            )
+            && branch.starts_with("feat/source-review-")
+    });
+    if review_branch.is_some() || run.path.as_deref() == Some(provisioning::PUBLISH_WORKFLOW) {
+        let Some(head) = run.head_sha.as_deref().filter(|head| sha(head)) else {
             return Ok(StatusCode::NO_CONTENT);
         };
+        let trigger = run.event.as_deref().unwrap_or("");
         if !repository_signature
-            || run.head_branch.as_deref() != Some("main")
             || run.head_repository.as_ref().map(|repo| repo.0.id) != Some(repository_id)
+            || (review_branch.is_none()
+                && (run.head_branch.as_deref() != Some("main")
+                    || !matches!(trigger, "workflow_run" | "workflow_dispatch")))
         {
             return Ok(StatusCode::NO_CONTENT);
         }
@@ -519,6 +540,7 @@ async fn webhook(State(app): State<App>, headers: HeaderMap, body: Bytes) -> Res
                 head,
                 event: trigger,
             },
+            review_branch,
         );
         // The deadline applies to durable intake; provider validation runs independently.
         let accepted = tokio::time::timeout(Duration::from_secs(8), intake)
@@ -1571,6 +1593,7 @@ fn merge_check_error(reason: &'static str) -> ApiError {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ProofRecord {
+    trureturing_revision: Option<String>,
     pub(crate) verdict: ProofVerdict,
     pub(crate) proof_sha: String,
     run_id: Option<String>,
@@ -1727,6 +1750,8 @@ pub(crate) struct PublicProof {
 #[derive(Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ProofCitation {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    trureturing_revision: Option<String>,
     run_id: Option<String>,
     run_attempt: Option<i64>,
     run_url: Option<String>,
@@ -1761,6 +1786,7 @@ impl ProofRecord {
             proof_url: format!("{repository_url}/commit/{}", self.proof_sha),
             proof_sha: self.proof_sha,
             citation: ProofCitation {
+                trureturing_revision: self.trureturing_revision,
                 run_url,
                 pull_request_url: self
                     .pull_request_number

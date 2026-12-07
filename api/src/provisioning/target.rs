@@ -12,6 +12,8 @@ use serde_json::{json, value::RawValue, Value};
 use std::{borrow::Cow, collections::HashSet};
 use url::Url;
 
+const TARGET_ID: &str = "proposition";
+const TARGET_LEAN: &str = "lean/targets/proposition/Target.lean";
 const REGISTRY: &str = "lean/targets.json";
 const PUBLICATION: &str = "lean/preparation/portal-publication";
 const PUBLICATION_README: &str = "lean/preparation/portal-publication/README.md";
@@ -26,6 +28,10 @@ pub(crate) const CHECKER: &str = "55048672a6a06975ea8b588e2d4e93f374581cda";
 pub(crate) const UPDATE_CHECKER: &str = "cf81743c82e46e0ab32f752566fa6f727962e770";
 pub(crate) const FORK_CHECKER: &str = "98baef636c8ad193d53302651ab58eed89208210";
 pub(crate) const VERIFIED_FORK_CHECKER: &str = "5387791f1d524bd114e7303a2df70f0a4a85bf9d";
+pub(crate) const SITE_REVIEW_CHECKER: &str = "2902e03cd84c8b2489a5fbbd1887559faf51ba1d";
+pub(crate) const RUN_UPSTREAM_CHECKER: &str = "6a95a4b647fe66128e2057b8e31444b8da2e7bee";
+pub(crate) const MODULE_CACHE_CHECKER: &str = "24b379018529c912f0359754e8cdbb2c49616234";
+pub(crate) const ORIGINAL_EVENT_CHECKER: &str = "66556b0dfdcccd410e160362aab8b2c16217be07";
 pub(crate) const PUBLISH_WORKFLOW: &str = ".github/workflows/paper-publish.yml";
 pub(crate) const PROOF_WORKFLOW: &str = ".github/workflows/paper-proof.yml";
 
@@ -34,35 +40,80 @@ pub(crate) struct PaperPolicy {
     pub proof_digest: &'static str,
     pub(crate) publish_digest: &'static str,
     allow_solution_updates: bool,
+    pub(crate) resolve_upstream: bool,
 }
 
 // SHA-256 of the proof and publication workflows emitted by paper-init at each pinned checker.
-pub(crate) const PAPER_POLICIES: [PaperPolicy; 4] = [
+pub(crate) const PAPER_POLICIES: [PaperPolicy; 8] = [
     PaperPolicy {
         checker: CHECKER,
         proof_digest: "3958fd9a7af43777e5c6fa695711e1e29dcf97432972f24bbc572bcd4cbc2030",
         publish_digest: "c28799dfd672623b064c363ea618b3338f00349d25e130a10fb42b19945fd3a2",
         allow_solution_updates: false,
+        resolve_upstream: false,
     },
     PaperPolicy {
         checker: UPDATE_CHECKER,
         proof_digest: "c5d07c4eca5d42ad603c52052bde0f30d1725b1ff83635765711521557ba23dd",
         publish_digest: "5f54dfb8846915bb1f10053317c512e22d1e2629e9d3baf7f311fbf57f218e31",
         allow_solution_updates: true,
+        resolve_upstream: false,
     },
     PaperPolicy {
         checker: FORK_CHECKER,
         proof_digest: "61b95fe1b80513cf1c858e42c3e78efa81815ec13d6f6fb72a0432a2416a1bb5",
         publish_digest: "e694df6c148cf7aad6ebf28fdfd5da7792b03b47f0f1188b5b486b2d60ec3bcf",
         allow_solution_updates: true,
+        resolve_upstream: false,
     },
     PaperPolicy {
         checker: VERIFIED_FORK_CHECKER,
         proof_digest: "ce8ee4ad4df421f14c20a7c1fd5ad4eda28cb134cba1dbc1a41e67bd2fd44b5d",
         publish_digest: "259ecb5f8fad49db51fb598722a63c4955e24c871110a2bc1a3a182f99f337fa",
         allow_solution_updates: true,
+        resolve_upstream: false,
+    },
+    PaperPolicy {
+        checker: RUN_UPSTREAM_CHECKER,
+        proof_digest: "06f6078414389029d038ce94bbd0244cc9ebddf74c51fa5b44d83cff9e11065f",
+        publish_digest: "cdfd7f29b1960ba5a31fb3d8f3bcbd5186cea36b6f728f0217387a5df7df82ec",
+        allow_solution_updates: true,
+        resolve_upstream: true,
+    },
+    PaperPolicy {
+        checker: SITE_REVIEW_CHECKER,
+        proof_digest: "13acd7400efdb7c93772e899a9fcfb1fff3b0c40feb948f335cc2f12a2c32c60",
+        publish_digest: "7443cc3c739649ba146267ae72545498e20d0d7cfd1c0895fbfdd813f1487a69",
+        allow_solution_updates: true,
+        resolve_upstream: false,
+    },
+    PaperPolicy {
+        checker: MODULE_CACHE_CHECKER,
+        proof_digest: "572ec22fbd1581054d9348f34d002ab7c9cdad2b5fa573775474be1031b659d2",
+        publish_digest: "de90c5f2ffaaa1d78a7d9d084970224e377a6db3cdfa45c967deed18586f52e5",
+        allow_solution_updates: true,
+        resolve_upstream: true,
+    },
+    PaperPolicy {
+        checker: ORIGINAL_EVENT_CHECKER,
+        proof_digest: "c17ad12e3e1f9ce2754f39754625792726ee05b5f132e003a2cdda696404175d",
+        publish_digest: "72eee4bb7722c446ec74eedaf81226b96b1620a3a74f3be63473e9002407252e",
+        allow_solution_updates: true,
+        resolve_upstream: true,
     },
 ];
+
+fn supports_site_review(registry: &Value) -> bool {
+    matches!(
+        registry["harness_revision"].as_str(),
+        Some(
+            SITE_REVIEW_CHECKER
+                | RUN_UPSTREAM_CHECKER
+                | MODULE_CACHE_CHECKER
+                | ORIGINAL_EVENT_CHECKER
+        )
+    )
+}
 
 pub(crate) fn paper_policy(checker: &str) -> Option<&'static PaperPolicy> {
     PAPER_POLICIES
@@ -87,7 +138,9 @@ pub(super) async fn read_after_publisher(
     repository: &Repository,
     verified: &VerifiedRepository,
     publisher: &PublisherRun<'_>,
+    frozen: &Frozen,
     lean: &str,
+    review: Option<&crate::publishing::SourceReview>,
 ) -> Result<Option<Target>, Failure> {
     let Some(publication_commit) = verified.publication_commit_sha.as_deref() else {
         return Ok(None);
@@ -144,8 +197,23 @@ pub(super) async fn read_after_publisher(
         &answers,
     )
     .await?;
+    if frozen.target_registration.is_some() {
+        if ready_target(&workspace.registry)?.is_none() {
+            return Ok(None);
+        }
+        let expected = registered_entry(
+            reader,
+            repository,
+            verified,
+            publication_commit,
+            frozen,
+            lean,
+        )
+        .await?;
+        validate_registration(&workspace.registry, &expected)?;
+    }
     // The shared readback verifies both pinned workflows at this revision and the owner admission.
-    read_ready(reader, repository, verified, workspace, lean).await
+    read_ready(reader, repository, verified, workspace, lean, review).await
 }
 
 #[derive(Serialize)]
@@ -185,13 +253,16 @@ pub(crate) fn lean_file(frozen: &Frozen) -> Cow<'_, str> {
 }
 
 fn publication_readme(frozen: &Frozen) -> String {
-    let mut readme = String::from(
-        "# Lean4Human publication\n\n**Status: preparing**\n\n\
-         The portal froze the input below with [Target.lean](Target.lean). \
+    let mut readme = String::from("# Lean4Human publication\n\n**Status: preparing**\n\n");
+    readme.push_str(if frozen.target_registration.is_some() {
+        "The portal freezes the statement below and registers the exact [Lean target](../../targets/proposition/Target.lean). \
+         The [Mathesis worksheet](../../PROPOSITION.md) describes source review and admission.\n"
+    } else {
+        "The portal froze the input below with [Target.lean](Target.lean). \
          Use these files to prepare the target and review it against the original source. \
          Admission requires the source details, proposal, independent audit, owner merge \
-         and pinned elaboration described in the [Mathesis worksheet](../../PROPOSITION.md).\n",
-    );
+         and pinned elaboration described in the [Mathesis worksheet](../../PROPOSITION.md).\n"
+    });
     for (label, value) in std::iter::once(("Title", &frozen.title)).chain(source_sections(frozen)) {
         readme.push_str(&format!("\n## {label}\n\n"));
         if value.trim().is_empty() {
@@ -215,7 +286,7 @@ fn source_sections(frozen: &Frozen) -> [(&'static str, &String); 3] {
     ]
 }
 
-fn publication_manuscript(frozen: &Frozen) -> String {
+fn publication_manuscript(frozen: &Frozen, template_guide: &[u8]) -> Vec<u8> {
     let mut manuscript = format!("# {}\n", frozen.title);
     for (label, value) in source_sections(frozen) {
         let text = if value.trim().is_empty() {
@@ -228,7 +299,10 @@ fn publication_manuscript(frozen: &Frozen) -> String {
     manuscript.push_str(
         "\n[Portal preparation and Lean input](lean/preparation/portal-publication/README.md)\n",
     );
-    manuscript
+    let mut bytes = manuscript.into_bytes();
+    bytes.push(b'\n');
+    bytes.extend_from_slice(template_guide);
+    bytes
 }
 
 pub(super) struct Workspace {
@@ -254,7 +328,40 @@ pub(super) async fn initialize(
         (PUBLICATION_README, readme.as_bytes()),
         (PUBLICATION_LEAN, lean.as_bytes()),
     ];
-    let saved_publication = verified.publication_commit_sha.as_deref();
+    let recovered_source;
+    let saved_publication = match verified.publication_commit_sha.as_deref() {
+        None if frozen.target_registration.is_some() && parent.sha != *initial => {
+            // A lost CAS response can be followed by unrelated commits on main.
+            let history = provider_json(reader.target_read(repository, "commits").query(&[
+                ("sha", parent.sha.as_str()),
+                ("path", TARGET_LEAN),
+                ("per_page", "1"),
+            ]))
+            .await?;
+            let commit = history
+                .as_array()
+                .and_then(|rows| rows.first())
+                .ok_or(WORKSPACE)?;
+            require(
+                commit["parents"]
+                    .as_array()
+                    .is_some_and(|p| p.len() == 1 && p[0]["sha"] == *initial),
+                WORKSPACE,
+            )?;
+            recovered_source = commit_sha(&commit["sha"])?.to_owned();
+            let (source, template, target) = tokio::try_join!(
+                file(reader, repository, MANUSCRIPT, &recovered_source),
+                file(reader, repository, MANUSCRIPT, initial),
+                file(reader, repository, TARGET_LEAN, &recovered_source),
+            )?;
+            require(
+                source == publication_manuscript(frozen, &template) && target == lean.as_bytes(),
+                WORKSPACE,
+            )?;
+            Some(recovered_source.as_str())
+        }
+        saved => saved,
+    };
     let mut additions = Vec::new();
     let registry = if parent.sha == *initial && saved_publication.is_none() {
         require(
@@ -312,14 +419,15 @@ pub(super) async fn initialize(
     };
     // Preserve the template guide following the frozen proposition in the repository front.
     let original_guide = file(reader, repository, MANUSCRIPT, initial).await?;
-    let mut guide = publication_manuscript(frozen).into_bytes();
-    guide.extend_from_slice(b"\n");
-    guide.extend_from_slice(&original_guide);
-    let inputs = [
+    let guide = publication_manuscript(frozen, &original_guide);
+    let mut inputs = vec![
         preparation[0],
         preparation[1],
         (MANUSCRIPT, guide.as_slice()),
     ];
+    if frozen.target_registration.is_some() {
+        inputs.push((TARGET_LEAN, lean.as_bytes()));
+    }
     additions.extend(
         publication_additions(
             reader,
@@ -338,7 +446,12 @@ pub(super) async fn initialize(
             registry,
         });
     }
-    session
+    // Once these bytes have been published, recovery only verifies them.
+    require(
+        frozen.target_registration.is_none() || parent.sha == *initial,
+        WORKSPACE,
+    )?;
+    let created = session
         .commit_target_preparation(repository, &parent.sha, additions)
         .await?;
     let commit = reader.initial_commit(repository).await?;
@@ -348,7 +461,7 @@ pub(super) async fn initialize(
         FailureCode::TargetInitializationUnconfirmed,
     )?;
     require(
-        ancestor(reader, repository, &parent.sha, head).await?,
+        ancestor(reader, repository, &created, head).await?,
         WORKSPACE,
     )?;
     let registry = rebound_registry(reader, repository, initial, head, &rebound, &answers).await?;
@@ -366,10 +479,304 @@ pub(super) async fn initialize(
         WORKSPACE,
     )?;
     Ok(Workspace {
-        publication_commit: saved_publication.unwrap_or(head).to_owned(),
+        publication_commit: saved_publication.unwrap_or(&created).to_owned(),
         head: commit.sha,
         registry,
     })
+}
+
+// A native registry row names an existing source commit. Persist the source commit
+// before this CAS so recovery can never substitute the registration commit for it.
+pub(super) async fn register(
+    session: &Session<'_>,
+    repository: &Repository,
+    verified: &VerifiedRepository,
+    mut workspace: Workspace,
+    frozen: &Frozen,
+    lean: &str,
+) -> Result<Workspace, Failure> {
+    if frozen.target_registration.is_none() {
+        return Ok(workspace);
+    }
+    let expected = registered_entry(
+        &session.reader,
+        repository,
+        verified,
+        &workspace.publication_commit,
+        frozen,
+        lean,
+    )
+    .await?;
+    let rows = workspace.registry["targets"].as_object().ok_or(WORKSPACE)?;
+    if !rows.is_empty() {
+        validate_registration(&workspace.registry, &expected)?;
+        return Ok(workspace);
+    }
+    require(workspace.registry.get("primary").is_none(), WORKSPACE)?;
+    workspace.registry["targets"][TARGET_ID] = expected;
+    let mut bytes = serde_json::to_vec_pretty(&workspace.registry).map_err(|_| WORKSPACE)?;
+    bytes.push(b'\n');
+    session
+        .commit_target_preparation(
+            repository,
+            &workspace.head,
+            vec![addition(REGISTRY, &bytes)],
+        )
+        .await?;
+    let commit = session.reader.initial_commit(repository).await?;
+    let (descended, registry, target) = tokio::try_join!(
+        ancestor(&session.reader, repository, &workspace.head, &commit.sha),
+        file(&session.reader, repository, REGISTRY, &commit.sha),
+        file(&session.reader, repository, TARGET_LEAN, &commit.sha),
+    )?;
+    require(
+        commit.sha != workspace.head && descended,
+        FailureCode::TargetInitializationUnconfirmed,
+    )?;
+    require(
+        serde_json::from_slice::<Value>(&registry).map_err(|_| WORKSPACE)? == workspace.registry,
+        WORKSPACE,
+    )?;
+    require(
+        target == lean.as_bytes(),
+        FailureCode::TargetPropositionMismatch,
+    )?;
+    workspace.head = commit.sha;
+    Ok(workspace)
+}
+
+async fn registered_entry(
+    reader: &ReadSession<'_>,
+    repository: &Repository,
+    verified: &VerifiedRepository,
+    source_commit: &str,
+    frozen: &Frozen,
+    lean: &str,
+) -> Result<Value, Failure> {
+    let registration = frozen.target_registration.as_ref().ok_or(WORKSPACE)?;
+    let (source, template, target) = tokio::try_join!(
+        file(reader, repository, MANUSCRIPT, source_commit),
+        file(reader, repository, MANUSCRIPT, &verified.initial_commit_sha),
+        file(reader, repository, TARGET_LEAN, source_commit)
+    )?;
+    require(
+        source == publication_manuscript(frozen, &template),
+        WORKSPACE,
+    )?;
+    require(
+        target == lean.as_bytes(),
+        FailureCode::TargetPropositionMismatch,
+    )?;
+    let fields = &registration.registration;
+    Ok(json!({
+        "kind": fields.kind, "state": "preparing", "target_digest": sha256(lean.as_bytes()),
+        "source": {"revision":source_commit, "path":MANUSCRIPT, "sha256":sha256(&source),
+                   "authors":fields.authors, "locator":fields.locator, "prior_credit":fields.prior_credit},
+        "reading":registration.reading,
+    }))
+}
+
+pub(super) async fn validate_review(
+    reader: &ReadSession<'_>,
+    repository: &Repository,
+    verified: &VerifiedRepository,
+    frozen: &Frozen,
+    review: &mut crate::publishing::SourceReview,
+) -> Result<(), crate::JsonError> {
+    let unavailable = crate::ApiError(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "review_repository_unavailable",
+    );
+    let conflict = crate::ApiError(StatusCode::CONFLICT, "stale_source_review");
+    let source_revision = verified.publication_commit_sha.as_deref().ok_or(conflict)?;
+    if review.source_revision != source_revision {
+        return Err(conflict.into());
+    }
+    let lean = lean_file(frozen);
+    let head = reader
+        .initial_commit(repository)
+        .await
+        .map_err(|_| unavailable)?
+        .sha;
+    let expected = registered_entry(reader, repository, verified, source_revision, frozen, &lean)
+        .await
+        .map_err(|_| conflict)?;
+    let (registry, manuscript, canonical) = tokio::try_join!(
+        file(reader, repository, REGISTRY, &head),
+        file(reader, repository, MANUSCRIPT, source_revision),
+        file(reader, repository, TARGET_LEAN, &head)
+    )
+    .map_err(|_| unavailable)?;
+    let mut registry =
+        workspace_registry(&registry, &repository.full_name, &repository.default_branch)
+            .map_err(|_| conflict)?;
+    if !supports_site_review(&registry) {
+        return Err(crate::ApiError(
+            StatusCode::CONFLICT,
+            "source_review_checker_upgrade_required",
+        )
+        .into());
+    }
+    validate_registration(&registry, &expected).map_err(|_| conflict)?;
+    if canonical != lean.as_bytes() || registry["targets"][TARGET_ID]["state"] != "preparing" {
+        return Err(conflict.into());
+    }
+    complete_review_packets(
+        review,
+        &expected,
+        &registry["environment"],
+        &repository.full_name,
+        lean.as_ref(),
+    )?;
+    let proposal = &review.proposal;
+    // The native preparation API validates a candidate before inserting it into a registry.
+    // Reconstruct that input from the already bound preparing row and discard its generated row.
+    registry["targets"]
+        .as_object_mut()
+        .ok_or(conflict)?
+        .remove(TARGET_ID);
+    registry.as_object_mut().ok_or(conflict)?.remove("primary");
+    let registry = serde_json::from_value(registry).map_err(|_| conflict)?;
+    mathesis_proof_harness::paper::source_review::prepare(
+        &registry,
+        TARGET_ID,
+        proposal,
+        &review.audit,
+        std::str::from_utf8(&manuscript).map_err(|_| conflict)?,
+    )
+    .map_err(|diagnostic| {
+        (
+            StatusCode::BAD_REQUEST,
+            axum::Json(json!({"error":"invalid_source_review","diagnostic":diagnostic})),
+        )
+    })?;
+    Ok(())
+}
+
+fn complete_review_packets(
+    review: &mut crate::publishing::SourceReview,
+    expected: &Value,
+    environment: &Value,
+    repository: &str,
+    lean: &str,
+) -> crate::Result<()> {
+    let invalid = crate::invalid("invalid_source_review");
+    let proposal = &mut review.proposal;
+    let audit = &mut review.audit;
+    let fields = |object: &Value, allowed: &[&str]| {
+        object
+            .as_object()
+            .is_some_and(|m| m.keys().all(|key| allowed.contains(&key.as_str())))
+    };
+    if expected["target_digest"] != review.target_digest
+        || !fields(proposal, &["reading", "clauses", "review_scope"])
+        || !fields(
+            audit,
+            &[
+                "disposition",
+                "source_completeness_argument",
+                "clauses",
+                "omitted_source_clauses",
+            ],
+        )
+        || audit["disposition"] != "supported"
+    {
+        return Err(crate::invalid("invalid_source_review_header"));
+    }
+    let scope = &mut proposal["review_scope"];
+    if !fields(
+        scope,
+        &[
+            "correspondence",
+            "domains",
+            "nonvacuity",
+            "dependencies",
+            "boundary_cases",
+        ],
+    ) || !fields(
+        &scope["correspondence"],
+        &[
+            "source_statement",
+            "definitions",
+            "hypotheses",
+            "conclusion",
+            "correspondence",
+            "scope",
+        ],
+    ) {
+        return Err(crate::invalid("invalid_source_review_scope"));
+    }
+    let source = &expected["source"];
+    let producer = format!("site-publication-{}", review.source_revision);
+    scope["source_sha256"] = source["sha256"].clone();
+    scope["target_digest"] = expected["target_digest"].clone();
+    scope["preparer"] = json!(producer);
+    scope["reviewer"] = json!(review.reviewer);
+    scope["correspondence"]["reviewer"] = json!(review.reviewer);
+    if !fields(&proposal["reading"], &["en", "zh"]) {
+        return Err(crate::invalid("invalid_source_review_readings"));
+    }
+    for locale in ["en", "zh"] {
+        let row = &mut proposal["reading"][locale];
+        if !fields(row, &["motivation", "credit", "contribution"]) {
+            return Err(crate::invalid("invalid_source_review_reading"));
+        }
+        row["title"] = expected["reading"][locale]["title"].clone();
+        row["statement"] = expected["reading"][locale]["statement"].clone();
+    }
+    for clause in proposal["clauses"].as_array_mut().ok_or(invalid)? {
+        if !fields(clause, &["id", "excerpt", "lean_fragment"]) {
+            return Err(crate::invalid("invalid_source_review_clause"));
+        }
+        clause["source"] = json!(MANUSCRIPT);
+    }
+    for (name, value) in [
+        ("schema", json!("mathesis.paper-target-proposal.v1")),
+        ("repository", json!(repository)),
+        ("target_id", json!(TARGET_ID)),
+        ("kind", expected["kind"].clone()),
+        ("source", source.clone()),
+        ("source_digest", source["sha256"].clone()),
+        ("environment", environment.clone()),
+        ("sources", json!({(MANUSCRIPT):{"sha256":source["sha256"]}})),
+        ("producer_operation", json!(producer)),
+        (
+            "target",
+            json!({"state":"preparing","lean":lean,"target_digest":review.target_digest}),
+        ),
+    ] {
+        proposal[name] = value;
+    }
+    if audit.get("omitted_source_clauses").is_none() {
+        audit["omitted_source_clauses"] = json!([]);
+    }
+    audit["schema"] = json!("mathesis.paper-target-audit.v1");
+    audit["repository"] = json!(repository);
+    audit["target_id"] = json!(TARGET_ID);
+    audit["source_digest"] = source["sha256"].clone();
+    audit["reviewer_operation"] = json!(review.reviewer);
+    audit["proposal_digest"] = json!(sha256(
+        mathesis_proof_harness::preparation::packed(proposal)
+            .map_err(|_| invalid)?
+            .as_bytes()
+    ));
+    Ok(())
+}
+
+fn validate_registration(registry: &Value, expected: &Value) -> Result<(), Failure> {
+    let rows = registry["targets"].as_object().ok_or(WORKSPACE)?;
+    let entry = rows.get(TARGET_ID).ok_or(WORKSPACE)?;
+    require(
+        rows.len() == 1
+            && ["kind", "source", "target_digest", "reading"]
+                .into_iter()
+                .all(|key| entry[key] == expected[key]),
+        WORKSPACE,
+    )?;
+    require(
+        matches!(entry["state"].as_str(), Some("ready" | "preparing")),
+        WORKSPACE,
+    )
 }
 
 async fn workspace_base(
@@ -544,7 +951,10 @@ async fn publication_additions(
     }
     if tree.regular_file(FILEMAP)? {
         let current = file(session, repository, FILEMAP, &head.sha).await?;
-        if let Some(updated) = register_publication(&current)? {
+        if let Some(updated) = register_publication(
+            &current,
+            inputs.iter().any(|(path, _)| *path == TARGET_LEAN),
+        )? {
             additions.push(addition(FILEMAP, updated.as_bytes()));
         }
     } else if tree.sha != verified.initial_tree_sha {
@@ -575,7 +985,18 @@ fn publication_row(path: &str) -> String {
     )
 }
 
-fn register_publication(contents: &[u8]) -> Result<Option<String>, Failure> {
+fn register_publication(
+    contents: &[u8],
+    canonical_target: bool,
+) -> Result<Option<String>, Failure> {
+    let mut generated = vec![PUBLICATION_README, PUBLICATION_LEAN];
+    if canonical_target {
+        generated.push(TARGET_LEAN);
+    }
+    register_paths(contents, &generated)
+}
+
+fn register_paths(contents: &[u8], generated: &[&str]) -> Result<Option<String>, Failure> {
     let text = std::str::from_utf8(contents).map_err(|_| WORKSPACE)?;
     let filemap: FileMap<'_> = serde_json::from_str(text).map_err(|_| WORKSPACE)?;
     require(
@@ -588,7 +1009,6 @@ fn register_publication(contents: &[u8]) -> Result<Option<String>, Failure> {
     let mut paths = Vec::new();
     let mut edits = Vec::new();
     let start = |raw: &str| raw.as_ptr() as usize - text.as_ptr() as usize;
-    let generated = [PUBLICATION_README, PUBLICATION_LEAN];
     for row in &rows {
         let FileMapPath { path } = serde_json::from_str(row.get()).map_err(|_| WORKSPACE)?;
         require(!path.is_empty(), WORKSPACE)?;
@@ -618,7 +1038,8 @@ fn register_publication(contents: &[u8]) -> Result<Option<String>, Failure> {
         paths.push(path);
     }
     let missing = generated
-        .into_iter()
+        .iter()
+        .copied()
         .filter(|path| !existing.contains(*path));
     let mut insertions = vec![Vec::new(); rows.len() + 1];
     let sorted = paths.windows(2).all(|pair| pair[0] < pair[1]);
@@ -670,6 +1091,7 @@ pub(super) async fn read_ready(
     verified: &VerifiedRepository,
     workspace: Workspace,
     frozen_lean: &str,
+    review: Option<&crate::publishing::SourceReview>,
 ) -> Result<Option<Target>, Failure> {
     let Workspace { registry, head, .. } = workspace;
     let Some((id, entry)) = ready_target(&registry)? else {
@@ -689,7 +1111,8 @@ pub(super) async fn read_ready(
     else {
         return Ok(None);
     };
-    let pull = read_owner_admission(session, repository, &head, id, &registry, &lean).await?;
+    let pull =
+        read_owner_admission(session, repository, &head, id, &registry, &lean, review).await?;
     let branch = provider_json(session.target_read(repository, "branches/main")).await?;
     require(
         branch["protected"] == true && branch["commit"]["sha"] == head,
@@ -777,7 +1200,8 @@ fn workspace_registry(bytes: &[u8], repository: &str, branch: &str) -> Result<Va
                 .map_or(!policy.allow_solution_updates, |flag| {
                     flag == policy.allow_solution_updates
                 })
-            && registry["environment"].is_object(),
+            && registry["environment"].is_object()
+            && (!policy.resolve_upstream || registry["environment"].get("libraries").is_none()),
         WORKSPACE,
     )?;
     Ok(registry)
@@ -816,6 +1240,10 @@ fn addition(path: &str, bytes: &[u8]) -> Value {
     json!({"path":path,"contents":STANDARD.encode(bytes)})
 }
 
+#[path = "source_review.rs"]
+mod source_review;
+pub(in crate::provisioning) use source_review::{deliver_source_review, source_review_branch};
+
 async fn read_owner_admission(
     session: &ReadSession<'_>,
     repo: &Repository,
@@ -823,6 +1251,7 @@ async fn read_owner_admission(
     id: &str,
     registry: &Value,
     lean: &[u8],
+    review: Option<&crate::publishing::SourceReview>,
 ) -> Result<u64, Failure> {
     let entry = &registry["targets"][id];
     let mut scope = entry["review"].as_object().cloned().ok_or(ADMISSION)?;
@@ -830,11 +1259,6 @@ async fn read_owner_admission(
     let number = positive(&evidence["owner_pull_request"])?;
     let pr_path = format!("pulls/{number}");
     let pr = public_json(session, repo, &pr_path).await?;
-    let actor = pr["merged_by"]["login"]
-        .as_str()
-        .filter(|name| component(name))
-        .ok_or(ADMISSION)?;
-    let actor_id = positive(&pr["merged_by"]["id"])?;
     let merge = commit_sha(&pr["merge_commit_sha"])?;
     let pr_head = commit_sha(&pr["head"]["sha"])?;
     require(
@@ -843,26 +1267,37 @@ async fn read_owner_admission(
             && pr["base"]["repo"]["id"] == repo.id
             && pr["base"]["repo"]["full_name"] == repo.full_name
             && pr["base"]["ref"] == repo.default_branch
-            && pr["merged_by"]["type"] == "User"
             && ancestor(session, repo, merge, head).await?,
         ADMISSION,
     )?;
-    let permission =
-        provider_json(session.target_read(repo, &format!("collaborators/{actor}/permission")))
-            .await?;
-    require(
-        crate::publication_policy::owner_admission(
-            permission["user"]["id"] == actor_id,
-            permission["user"]["login"] == actor,
-            matches!(
-                permission["permission"].as_str(),
-                Some("admin" | "maintain")
+    if pr["merged_by"]["type"] == "Bot" {
+        let approved = review.ok_or(ADMISSION)?;
+        require(supports_site_review(registry), ADMISSION)?;
+        source_review::verify_site_pull(session, repo, &pr, approved).await?;
+    } else {
+        require(pr["merged_by"]["type"] == "User", ADMISSION)?;
+        let actor = pr["merged_by"]["login"]
+            .as_str()
+            .filter(|name| component(name))
+            .ok_or(ADMISSION)?;
+        let actor_id = positive(&pr["merged_by"]["id"])?;
+        let permission =
+            provider_json(session.target_read(repo, &format!("collaborators/{actor}/permission")))
+                .await?;
+        require(
+            crate::publication_policy::owner_admission(
+                permission["user"]["id"] == actor_id,
+                permission["user"]["login"] == actor,
+                matches!(
+                    permission["permission"].as_str(),
+                    Some("admin" | "maintain")
+                ),
+                permission["permission"] == "write",
+                permission["role_name"] == "maintain",
             ),
-            permission["permission"] == "write",
-            permission["role_name"] == "maintain",
-        ),
-        ADMISSION,
-    )?;
+            ADMISSION,
+        )?;
+    }
     let original = workspace_registry(
         &file(session, repo, REGISTRY, pr_head).await?,
         &repo.full_name,
@@ -880,12 +1315,12 @@ async fn read_owner_admission(
     let audit_path = format!("lean/preparation/{id}/audit.json");
     let files = public_json(session, repo, &format!("{pr_path}/files?per_page=100")).await?;
     let files = files.as_array().ok_or(ADMISSION)?;
-    for path in [
-        REGISTRY,
-        &proposal_path,
-        &audit_path,
-        &format!("lean/targets/{id}/Target.lean"),
-    ] {
+    let target_path = format!("lean/targets/{id}/Target.lean");
+    require(
+        file(session, repo, &target_path, pr_head).await? == lean,
+        ADMISSION,
+    )?;
+    for path in [REGISTRY, &proposal_path, &audit_path] {
         require(
             files.iter().any(|row| {
                 row["filename"] == path
@@ -913,6 +1348,12 @@ async fn read_owner_admission(
         "{}\n",
         serde_json::to_string_pretty(proposal).map_err(|_| ADMISSION)?
     );
+    if let Some(approved) = review {
+        require(
+            proposal == &approved.proposal && audit == &approved.audit,
+            ADMISSION,
+        )?;
+    }
     let source = &entry["source"];
     let source_sha = commit_sha(&source["revision"])?;
     let source_path = source["path"]
@@ -1238,6 +1679,10 @@ async fn file(
             .query(&[("ref", revision)]),
     )
     .await?;
+    file_bytes(&record, path)
+}
+
+fn file_bytes(record: &Value, path: &str) -> Result<Vec<u8>, Failure> {
     require(
         record["type"] == "file" && record["path"] == path && record["encoding"] == "base64",
         READ,
@@ -1354,7 +1799,7 @@ mod tests {
   "custom": {"value": 1.00}
 }
 "#;
-        let updated = register_publication(original).unwrap().unwrap();
+        let updated = register_publication(original, false).unwrap().unwrap();
         let parsed: Value = serde_json::from_str(&updated).unwrap();
         let paths: Vec<_> = parsed["files"]
             .as_array()
@@ -1374,7 +1819,9 @@ mod tests {
         );
         assert!(updated.contains(r#""unknown": [1, 2]"#));
         assert!(updated.contains(r#""custom": {"value": 1.00}"#));
-        assert!(register_publication(updated.as_bytes()).unwrap().is_none());
+        assert!(register_publication(updated.as_bytes(), false)
+            .unwrap()
+            .is_none());
     }
 
     #[test]
@@ -1385,7 +1832,7 @@ mod tests {
             "{}".to_owned(),
         ] {
             let map = format!(r#"{{"schema_version":2,"status":"active","files":{files}}}"#);
-            assert!(register_publication(map.as_bytes()).is_err());
+            assert!(register_publication(map.as_bytes(), false).is_err());
         }
     }
 }

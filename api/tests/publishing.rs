@@ -11,6 +11,12 @@ fn fixture(title: &str) -> Value {
         "statement": "$d(t_1+t_2)=d(t_1)+d(t_2)$ at fixed velocity.",
         "source": "Original formulation.\n",
         "assumptions": "Fixed velocity.",
+        "translations": {"zh":{"title":"匀速位移","statement":"匀速运动的位移对时间可加。"}},
+        "targetRegistration": {
+            "kind":"written-result","authors":["Example author"],"locator":"Original statement",
+            "priorCredit":"The example applies distributivity of multiplication over addition.",
+            "value":{"en":"It gives the displacement over two successive intervals.","zh":"它给出两个连续时间段的总位移。"}
+        },
         "leanStatement": "import Mathlib\n\ndef wishpool_target_prop : Prop :=\n  ∀ v t₁ t₂ : Int, v * (t₁ + t₂) = v * t₁ + v * t₂\n",
         "subjects": [" Physics ", "数学", "Physics"],
         "references": [
@@ -471,7 +477,35 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
     )
     .await;
     let incomplete_path = format!("{PROBLEMS}/{}/publish", incomplete["id"].as_str().unwrap());
-    publish_revision(&app, &headers, &incomplete_path, 1, 400).await;
+    let rejection = publish_revision(&app, &headers, &incomplete_path, 1, 400).await;
+    assert_eq!(rejection["error"], "incomplete_target_registration");
+    for field in [
+        "statement",
+        "leanStatement",
+        "source",
+        "assumptions",
+        "targetRegistration.authors",
+        "translations.zh.statement",
+    ] {
+        assert!(
+            rejection["fields"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(field)),
+            "{field}"
+        );
+    }
+    let still_draft = expect(
+        &app,
+        M::GET,
+        incomplete_path.strip_suffix("/publish").unwrap(),
+        &headers,
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(still_draft["stage"], "draft");
+    assert!(still_draft["problemId"].is_null());
 
     for slug in ["Ends--WithDash".to_owned(), "x".repeat(64)] {
         let mut content = fixture("Invalid phrase");
@@ -675,7 +709,7 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
     assert_eq!(reset["content"]["statementSlug"], "ResetPhrase");
     assert_eq!(
         reset["content"]["translations"],
-        json!({"en":{"subjects":[{"key":"数学","label":"Mathematics"}]}, "zh":{"subjects":[{"key":"Physics","label":"物理学"},{"key":"数学","label":"数学"}]}})
+        json!({"en":{"subjects":[{"key":"数学","label":"Mathematics"}]}, "zh":{"title":"匀速位移","statement":"匀速运动的位移对时间可加。","subjects":[{"key":"Physics","label":"物理学"},{"key":"数学","label":"数学"}]}})
     );
     assert_eq!(
         reset["preview"]["subjects"],
@@ -707,7 +741,10 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
             draft.insert("statementSlug", slug);
         }
         if let Some(title) = english_title {
-            draft.insert("translations", doc! {"en": {"title": title}});
+            draft
+                .get_document_mut("translations")
+                .unwrap()
+                .insert("en", doc! {"title": title});
         }
         collection.insert_one(draft).await.unwrap();
     }
@@ -1228,16 +1265,22 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
 async fn admin_routes_recover_one_repository_after_an_interrupted_publish() {
-    admin_publication(true).await;
+    admin_publication(true, false).await;
 }
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
 async fn publisher_callback_marks_a_named_agent_publication_ready() {
-    admin_publication(false).await;
+    admin_publication(false, false).await;
 }
 
-async fn admin_publication(interrupt_creation: bool) {
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn source_review_requires_an_independent_request_and_preserves_the_original_target() {
+    admin_publication(false, true).await;
+}
+
+async fn admin_publication(interrupt_creation: bool, site_review: bool) {
     use crate::provisioning::tests as github;
     use github::target_tests::{BOUND, STATEMENT};
     use tokio::sync::Mutex as AsyncMutex;
@@ -1322,6 +1365,11 @@ async fn admin_publication(interrupt_creation: bool) {
     );
     let mut content = fixture("Adding zero");
     content["statement"] = json!(STATEMENT);
+    content["translations"]["zh"] =
+        json!({"title":"自然数加零","statement":"任意自然数加零后数值不变。"});
+    content["targetRegistration"]["priorCredit"] =
+        json!("The source uses the standard right identity for addition.");
+    content["targetRegistration"]["value"] = json!({"en":"Computes the sum with a zero second summand.","zh":"给出第二个加数为零时的和。"});
     content["source"] = json!("Original formulation.\n");
     content["assumptions"] = json!("n is a natural number.");
     content["statementSlug"] = json!("AddingZeroPreservesN");
@@ -1470,8 +1518,157 @@ async fn admin_publication(interrupt_creation: bool) {
             github::target_tests::BOUND
         )
     );
+    if site_review {
+        let endpoint = format!("{path}/review");
+        let context = expect(&restarted, M::GET, &endpoint, &h, Value::Null, 200).await;
+        assert_eq!(context["state"], "awaiting_review");
+        assert_eq!(context["sourceRevision"], BOUND);
+        assert_eq!(
+            context["targetDigest"],
+            mathesis_verifier::digest(lean_file)
+        );
+        assert!(context["reviewerOperation"]
+            .as_str()
+            .unwrap()
+            .starts_with("site-review-"));
+        let argument = "Every natural number has the same value after adding zero on the right; this includes zero itself.";
+        let notes = json!({"motivation":argument,"credit":argument,"contribution":argument});
+        let mut submission = json!({
+            "revision":context["revision"],"sourceRevision":context["sourceRevision"],"targetDigest":context["targetDigest"],
+            "proposal":{"review_scope":{"domains":argument,"boundary_cases":argument,"nonvacuity":argument,"dependencies":argument,
+                "correspondence":{"source_statement":argument,"definitions":argument,"hypotheses":argument,"conclusion":argument,"correspondence":argument,"scope":argument}},
+                "reading":{"en":notes,"zh":{"motivation":"这个表示式可以检验自然数加零的恒等式，包括零这个边界值。","credit":"这是自然数加法的标准恒等式，来自本例给出的原始题面。","contribution":"它给出任意自然数与右侧零相加的确切计算结果。"}},
+                "clauses":[{"id":"identity","excerpt":STATEMENT,"lean_fragment":"∀ n : Nat, n + 0 = n"}]},
+            "audit":{"disposition":"supported", "source_completeness_argument":format!("{argument} {argument}"),
+                "clauses":[{"clause":"identity","verdict":"matches","quantifiers":argument,"definitions":argument,"hypotheses":argument,
+                    "conclusion":argument,"boundary_cases":argument,"nonvacuity":argument,"dependencies":argument,"scope_and_credit":argument}]}
+        });
+        let mut stale = submission.clone();
+        stale["targetDigest"] = json!("a".repeat(64));
+        expect(&restarted, M::POST, &endpoint, &h, stale, 409).await;
+        let mut unanchored = submission.clone();
+        unanchored["proposal"]["clauses"][0]["excerpt"] = json!("a different statement");
+        expect(&restarted, M::POST, &endpoint, &h, unanchored, 400).await;
+        assert_eq!(
+            expect(&restarted, M::GET, &endpoint, &h, Value::Null, 200).await,
+            context
+        );
+        let accepted = expect(&restarted, M::POST, &endpoint, &h, submission.clone(), 200).await;
+        assert!(
+            accepted["provisioning"]["errorCode"].is_null(),
+            "{accepted}"
+        );
+        assert_eq!(accepted["stage"], "provisioning");
+        let resumed = expect(&restarted, M::POST, &endpoint, &h, submission.clone(), 200).await;
+        assert_eq!(accepted["revision"], resumed["revision"]);
+        assert_eq!(
+            expect(&restarted, M::GET, &endpoint, &h, Value::Null, 200).await["state"],
+            "submitted"
+        );
+        submission["audit"]["source_completeness_argument"] =
+            json!(format!("Another audit: {argument} {argument}"));
+        expect(&restarted, M::POST, &endpoint, &h, submission, 409).await;
+        let stored = restarted
+            .store
+            .problems()
+            .await
+            .unwrap()
+            .find_one(doc! {"_id":ObjectId::parse_str(draft["id"].as_str().unwrap()).unwrap()})
+            .await
+            .unwrap()
+            .unwrap();
+        let audit: Value = mongodb::bson::deserialize_from_document(
+            stored
+                .get_document("sourceReview")
+                .unwrap()
+                .get_document("audit")
+                .unwrap()
+                .clone(),
+        )
+        .unwrap();
+        let branch = format!(
+            "feat/source-review-{}",
+            mathesis_verifier::digest(
+                &mathesis_proof_harness::preparation::packed(&audit).unwrap()
+            )
+        );
+        let mut completed = event.clone();
+        completed["workflow_run"]["event"] = json!("pull_request_target");
+        completed["workflow_run"]["path"] = json!(".github/workflows/paper-proof.yml");
+        completed["workflow_run"]["head_branch"] = json!(branch);
+        github_state.lock().await.target.review_check_complete = true;
+        assert_eq!(deliver(&restarted, &completed, secret).await, 202);
+        restarted
+            .problem_provisioner
+            .verify_pending_publishers()
+            .await
+            .unwrap();
+        github_state.lock().await.target.publish_elaboration();
+        assert_eq!(deliver(&restarted, &event, secret).await, 202);
+        restarted
+            .problem_provisioner
+            .verify_pending_publishers()
+            .await
+            .unwrap();
+        let ready = expect(&restarted, M::GET, &path, &h, Value::Null, 200).await;
+        assert_eq!(ready["stage"], "ready", "{ready}");
+        let final_state = restarted
+            .store
+            .problems()
+            .await
+            .unwrap()
+            .find_one(doc! {"_id":stored.get_object_id("_id").unwrap()})
+            .await
+            .unwrap()
+            .unwrap();
+        let final_target = final_state.get_document("target").unwrap();
+        assert_eq!(final_target.get_i64("admissionPullRequest").unwrap(), 3);
+        assert_eq!(
+            final_target.get_str("digest").unwrap(),
+            context["targetDigest"].as_str().unwrap()
+        );
+        assert_eq!(
+            ready["content"]["leanStatement"],
+            draft["content"]["leanStatement"]
+        );
+        let delete = json!({"revision":ready["revision"]});
+        expect(&restarted, M::DELETE, &path, &h, json!({"revision":0}), 409).await;
+        let removed = expect(&restarted, M::DELETE, &path, &h, delete.clone(), 200).await;
+        assert_eq!(removed["stage"], "deleted");
+        assert_eq!(
+            removed["revision"].as_i64().unwrap(),
+            ready["revision"].as_i64().unwrap() + 1
+        );
+        assert_eq!(removed["repository"], ready["repository"]);
+        assert_eq!(removed["content"], ready["content"]);
+        assert_eq!(
+            expect(&restarted, M::DELETE, &path, &h, delete, 200).await,
+            removed
+        );
+        assert_eq!(
+            expect(&restarted, M::GET, &path, &h, Value::Null, 200).await,
+            removed
+        );
+        assert_eq!(
+            expect(&restarted, M::POST, &recover, &h, Value::Null, 409).await["error"],
+            "problem_deleted"
+        );
+        expect(&restarted, M::GET, &endpoint, &h, Value::Null, 409).await;
+        expect(
+            &restarted,
+            M::POST,
+            &publish,
+            &h,
+            json!({"revision":revision}),
+            409,
+        )
+        .await;
+        restarted.store.db.drop().await.unwrap();
+        return;
+    }
     {
         let github = github_state.lock().await;
+        github.target.assert_registered(lean_file);
         let (readme, target) = github.target.publication();
         assert_eq!(target, lean_file.as_bytes());
         assert!(readme.contains("**Status: preparing**"));
@@ -1742,8 +1939,8 @@ async fn admin_publication(interrupt_creation: bool) {
     );
     let provider = github_state.lock().await;
     assert_eq!(provider.generate_calls, 1);
-    assert_eq!(provider.target.mutations, 1);
-    assert_eq!(provider.target.tokens, 1);
+    assert_eq!(provider.target.mutations, 2);
+    assert_eq!(provider.target.tokens, 2);
     drop(provider);
 
     const SECOND_REPOSITORY: u64 = i64::MAX as u64 + 1;
@@ -1768,6 +1965,9 @@ async fn admin_publication(interrupt_creation: bool) {
         "statementSlug": second_slug,
         "statement": second_statement,
         "source": "Lecture notes, page 7.",
+        "assumptions": "Use the definitions on page 7.",
+        "translations": {"zh":{"title":if interrupt_creation {"排序与长度"} else {"两段路程与位移"}, "statement":if interrupt_creation {"排序保持列表长度。"} else {"两段路程之和等于总位移的大小。"}}},
+        "targetRegistration": {"kind":"open-question","authors":["Test lecturer"],"locator":"Page 7","priorCredit":"Lecture notes exercise.","value":{"en":"Checks the exercise on page 7.","zh":"核对第七页的练习。"}},
         "leanInputKind": "file",
         "leanStatement": original_lean,
         "subjects": ["Mathematics"],
@@ -1854,6 +2054,7 @@ async fn admin_publication(interrupt_creation: bool) {
     {
         let mut provider = github_state.lock().await;
         assert_eq!(provider.target.publication().1, second_lean.as_bytes());
+        provider.target.assert_registered(&second_lean);
         provider.target.admit(&second_lean, second_statement);
         provider.target.publish_elaboration();
     }

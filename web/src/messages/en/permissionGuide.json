@@ -143,5 +143,6 @@
   "actionGuide.problem.read": "List private problem drafts and read an individual record.",
   "actionGuide.problem.edit": "Create or save a draft and edit the supported metadata of a numbered problem.",
   "actionGuide.problem.publish": "Publish complete content or a saved revision and resume repository provisioning.",
+  "actionGuide.problem.review": "Submit a source correspondence review of the immutable Lean proposition.",
   "actionGuide.proof.review": "Replay an eligible proof attempt or merge a verified attempt. The site checks the archived evidence, authorized repository, candidate and provider result."
 }

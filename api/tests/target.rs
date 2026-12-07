@@ -3,6 +3,10 @@ use ring::digest::{digest, SHA256};
 use std::collections::BTreeMap;
 
 pub(crate) const BOUND: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
+const ADVANCED: &str = "abababababababababababababababababababab";
+const REVIEW_PACKET: &str = "3131313131313131313131313131313131313131";
+const REVIEW_CANDIDATE: &str = "3232323232323232323232323232323232323232";
+const REVIEW_ADVANCED: &str = "4949494949494949494949494949494949494949";
 const BACKFILLED: &str = "4444444444444444444444444444444444444444";
 const BOUND_TREE: &str = "5555555555555555555555555555555555555555";
 const BACKFILLED_TREE: &str = "6666666666666666666666666666666666666666";
@@ -10,21 +14,21 @@ pub(crate) const ADMITTED: &str = "ffffffffffffffffffffffffffffffffffffffff";
 const SOURCE_SHA: &str = "2222222222222222222222222222222222222222";
 const ADMISSION_PR_HEAD: &str = "1111111111111111111111111111111111111111";
 const TEMPLATE: &str = "the-omega-institute/lean4human-prover-template";
-const ID: &str = "example";
+const ID: &str = "proposition";
 const REGISTRY: &str = "lean/targets.json";
 const ANSWERS: [&str; 2] = [
     ".chrono-harness/template-answers.yml",
     "lean/engineering/.chrono-harness/template-answers.yml",
 ];
-const TARGET: &str = "lean/targets/example/Target.lean";
-const PROPOSAL: &str = "lean/preparation/example/proposal.json";
+const TARGET: &str = "lean/targets/proposition/Target.lean";
+const PROPOSAL: &str = "lean/preparation/proposition/proposal.json";
 const INPUT_README: &str = "lean/preparation/portal-publication/README.md";
 const INPUT_LEAN: &str = "lean/preparation/portal-publication/Target.lean";
 const MANUSCRIPT: &str = "README.md";
 const TEMPLATE_GUIDE: &[u8] = b"# Template guide\n";
 const FILEMAP: &str = ".chrono-harness/FILEMAP.json";
-const AUDIT: &str = "lean/preparation/example/audit.json";
-const CHECKER: &str = "55048672a6a06975ea8b588e2d4e93f374581cda";
+const AUDIT: &str = "lean/preparation/proposition/audit.json";
+const CHECKER: &str = "2902e03cd84c8b2489a5fbbd1887559faf51ba1d";
 const WORKFLOW: &str = ".github/workflows/paper-proof.yml";
 pub(crate) const PUBLISHER: &str = ".github/workflows/paper-publish.yml";
 pub(crate) const STATEMENT: &str = "For every natural number n, n + 0 = n.";
@@ -50,6 +54,9 @@ pub(crate) struct TargetMock {
     pub(crate) mutations: usize,
     pub(crate) lose_response: bool,
     backfilled: bool,
+    advanced: bool,
+    pub(crate) lose_registration_response: bool,
+    original: BTreeMap<String, Vec<u8>>,
     conflict: bool,
     nonempty_initial: bool,
     overwrite_branch: bool,
@@ -58,10 +65,21 @@ pub(crate) struct TargetMock {
     pub(crate) invalid_publisher: bool,
     pub(crate) unprotected: bool,
     permission_denied: bool,
+    changed_admission_target: bool,
     template_without_filemap: bool,
     filemap_removed: bool,
     obstructed_source: bool,
     rebound: BTreeMap<String, Vec<u8>>,
+    review_branch: String,
+    review_main_advanced: bool,
+    lose_review_ref: bool,
+    lose_merge: bool,
+    changed_review_actor: bool,
+    review_head: String,
+    review_pull: bool,
+    pub(crate) review_check_complete: bool,
+    review_check_failed: bool,
+    review_files: BTreeMap<String, Vec<u8>>,
     admitted: BTreeMap<String, Vec<u8>>,
 }
 
@@ -77,13 +95,35 @@ impl TargetMock {
     pub(super) fn head(&self) -> &'static str {
         if !self.admitted.is_empty() || self.overwrite_branch {
             ADMITTED
+        } else if self.review_main_advanced {
+            REVIEW_ADVANCED
         } else if self.backfilled {
             BACKFILLED
+        } else if self.advanced {
+            ADVANCED
         } else if !self.rebound.is_empty() {
             BOUND
         } else {
             INITIAL_COMMIT
         }
+    }
+
+    pub(crate) fn assert_registered(&self, lean: &str) {
+        let manifest: Value = serde_json::from_slice(&self.rebound[REGISTRY]).unwrap();
+        let row = &manifest["targets"][ID];
+        assert_eq!(manifest["targets"].as_object().unwrap().len(), 1);
+        assert_eq!(row["state"], "preparing");
+        assert_eq!(row["target_digest"], hash(lean));
+        assert_eq!(self.rebound[TARGET], lean.as_bytes());
+        assert_eq!(row["source"]["revision"], BOUND);
+        assert_eq!(row["source"]["path"], MANUSCRIPT);
+        assert_eq!(row["source"]["sha256"], hash(&self.original[MANUSCRIPT]));
+        let map: Value = serde_json::from_slice(&self.rebound[FILEMAP]).unwrap();
+        assert!(map["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["path"] == TARGET));
     }
 
     pub(crate) fn publication(&self) -> (&str, &[u8]) {
@@ -111,31 +151,43 @@ impl TargetMock {
     pub(crate) fn admit(&mut self, lean: &str, statement: &str) {
         let name = &self.repository.name;
         let repo = format!("lean4human/{name}");
-        let mut registry = registry(&repo);
+        let mut registry: Value = serde_json::from_slice(&self.rebound[REGISTRY]).unwrap();
+        let registered = registry["targets"][ID].is_object();
+        let source = if registered {
+            registry["targets"][ID]["source"].clone()
+        } else {
+            json!({"revision":SOURCE_SHA,"path":MANUSCRIPT,"sha256":hash(statement)})
+        };
+        let kind = registry["targets"][ID]["kind"]
+            .as_str()
+            .unwrap_or("open-question")
+            .to_owned();
         let scope = json!({
-            "source_sha256": hash(statement), "target_digest": hash(lean),
+            "source_sha256": source["sha256"], "target_digest": hash(lean),
             "preparer":"test-proposal-operation", "reviewer":"test-audit-operation",
         });
-        let source = json!({"revision":SOURCE_SHA,"path":"README.md","sha256":hash(statement)});
         let proposal = json!({
             "schema":"mathesis.paper-target-proposal.v1","repository":repo,"target_id":ID,
-            "source":source,"source_digest":hash(statement),"kind":"open-question","environment":registry["environment"],
+            "source":source,"source_digest":source["sha256"],"kind":kind,"environment":registry["environment"],
             "target":{"state":"preparing","lean":lean,"target_digest":hash(lean)},
             "producer_operation":"test-proposal-operation","review_scope":scope,
         });
         let canonical = format!("{}\n", serde_json::to_string_pretty(&proposal).unwrap());
         let audit = json!({
             "schema":"mathesis.paper-target-audit.v1","repository":repo,"target_id":ID,
-            "source_digest":hash(statement),"proposal_digest":hash(&canonical),
+            "source_digest":source["sha256"],"proposal_digest":hash(&canonical),
             "reviewer_operation":"test-audit-operation","disposition":"supported","omitted_source_clauses":[],
         }).to_string();
         let mut review = scope;
         review["evidence"] = json!({
             "owner_pull_request":2,"proposal_sha256":hash(&canonical),"audit_sha256":hash(&audit),
         });
-        registry["targets"][ID] = json!({
-            "state":"ready","kind":"open-question","source":source,"target_digest":hash(lean),"review":review,
-        });
+        let row = &mut registry["targets"][ID];
+        row["state"] = json!("ready");
+        row["kind"] = json!(kind);
+        row["source"] = source;
+        row["target_digest"] = json!(hash(lean));
+        row["review"] = review;
         self.admitted.extend([
             (REGISTRY.into(), registry.to_string().into_bytes()),
             (TARGET.into(), lean.into()),
@@ -172,6 +224,20 @@ impl TargetMock {
         [admission, elaboration]
     }
 
+    fn review_pull_response(&self, path: &str, id: u64, repo: &str) -> Response {
+        let bot = json!({"login":"publisher[bot]","id":if self.changed_review_actor {86} else {85},"type":"Bot"});
+        let merged = self.head() == ADMITTED;
+        if path == "pulls/3" {
+            Json(json!({"number":3,"merged":merged,"state":if merged{"closed"}else{"open"},
+            "changed_files":self.review_files.len(),"merge_commit_sha":if merged{Some(ADMITTED)}else{None},
+            "user":bot,"merged_by":if merged{bot.clone()}else{Value::Null},
+            "head":{"sha":self.review_head,"ref":self.review_branch,"repo":{"id":id,"full_name":repo}},
+            "base":{"ref":"main","repo":{"id":id,"full_name":repo},"sha":if self.review_main_advanced { REVIEW_ADVANCED } else { BACKFILLED }}})).into_response()
+        } else {
+            Json(self.review_files.keys().map(|path|json!({"filename":path,"status":if path==REGISTRY || path==FILEMAP {"modified"}else{"added"}})).collect::<Vec<_>>()).into_response()
+        }
+    }
+
     pub(super) fn respond(
         &mut self,
         method: &str,
@@ -182,6 +248,63 @@ impl TargetMock {
     ) -> Response {
         let MockRepository { name, id } = &self.repository;
         let repo = format!("lean4human/{name}");
+        let review_path = path.strip_prefix(&format!("/repos/{repo}/")).unwrap_or("");
+        if auth == "Bearer mock-source-review-token" {
+            return match (method, review_path) {
+                ("GET", p) if p.starts_with("git/ref/heads/") => {
+                    if self.review_branch.is_empty() {
+                        StatusCode::NOT_FOUND.into_response()
+                    } else {
+                        assert_eq!(p, format!("git/ref/heads/{}", self.review_branch));
+                        Json(json!({"ref":format!("refs/heads/{}",self.review_branch),"object":{"type":"commit","sha":self.review_head}})).into_response()
+                    }
+                }
+                ("POST", "git/refs") => {
+                    let data: Value = serde_json::from_slice(body).unwrap();
+                    assert!(self.review_branch.is_empty());
+                    assert_eq!(data["sha"], self.head());
+                    self.review_branch = data["ref"]
+                        .as_str()
+                        .unwrap()
+                        .strip_prefix("refs/heads/")
+                        .unwrap()
+                        .into();
+                    self.review_head = self.head().into();
+                    if self.lose_review_ref {
+                        return StatusCode::BAD_GATEWAY.into_response();
+                    }
+                    (StatusCode::CREATED, Json(data)).into_response()
+                }
+                ("GET", "pulls") => Json(if self.review_pull {
+                    json!([{"number":3}])
+                } else {
+                    json!([])
+                })
+                .into_response(),
+                ("POST", "pulls") => {
+                    assert!(!self.review_pull);
+                    assert_eq!(self.review_head, REVIEW_PACKET);
+                    self.review_pull = true;
+                    (StatusCode::CREATED, Json(json!({"number":3}))).into_response()
+                }
+                ("PUT", "pulls/3/merge") => {
+                    let data: Value = serde_json::from_slice(body).unwrap();
+                    assert_eq!(data["sha"], REVIEW_CANDIDATE);
+                    assert!(self.review_check_complete);
+                    self.admitted = self.review_files.clone();
+                    self.admitted
+                        .insert(TARGET.into(), self.rebound[TARGET].clone());
+                    if self.lose_merge {
+                        return StatusCode::BAD_GATEWAY.into_response();
+                    }
+                    Json(json!({"merged":true,"sha":ADMITTED})).into_response()
+                }
+                ("GET", "pulls/3" | "pulls/3/files") => {
+                    self.review_pull_response(review_path, *id, &repo)
+                }
+                _ => panic!("unexpected review request {method} {path}"),
+            };
+        }
         if method == "POST" && path == "/graphql" {
             assert_eq!(auth, "Bearer mock-target-contents-token");
             let request: Value = serde_json::from_slice(body).unwrap();
@@ -190,12 +313,41 @@ impl TargetMock {
                 .unwrap()
                 .contains("createCommitOnBranch"));
             let input = &request["variables"]["input"];
+            if !self.review_branch.is_empty() && input["branch"]["branchName"] == self.review_branch
+            {
+                assert_eq!(input["expectedHeadOid"], self.review_head);
+                for change in input["fileChanges"]["additions"].as_array().unwrap() {
+                    let path = change["path"].as_str().unwrap();
+                    assert!(matches!(path, PROPOSAL | AUDIT | REGISTRY | FILEMAP));
+                    self.review_files.insert(
+                        path.into(),
+                        STANDARD
+                            .decode(change["contents"].as_str().unwrap())
+                            .unwrap(),
+                    );
+                }
+                self.review_head = if self.review_files.contains_key(REGISTRY) {
+                    REVIEW_CANDIDATE
+                } else {
+                    REVIEW_PACKET
+                }
+                .into();
+                return Json(
+                    json!({"data":{"createCommitOnBranch":{"commit":{"oid":self.review_head}}}}),
+                )
+                .into_response();
+            }
             assert_eq!(
                 input["branch"],
                 json!({"repositoryNameWithOwner":repo,"branchName":"main"})
             );
             assert_eq!(input["expectedHeadOid"], self.head());
             let additions = input["fileChanges"]["additions"].as_array().unwrap();
+            let paths: Vec<_> = additions
+                .iter()
+                .map(|entry| entry["path"].as_str().unwrap())
+                .collect();
+            let registering = matches!(self.head(), BOUND | ADVANCED) && paths == [REGISTRY];
             let mut expected_paths = Vec::new();
             if self.head() == INITIAL_COMMIT {
                 expected_paths.extend([REGISTRY, ANSWERS[0], ANSWERS[1]]);
@@ -205,7 +357,12 @@ impl TargetMock {
                     .into_iter()
                     .filter(|path| !self.rebound.contains_key(*path)),
             );
-            if self.current_filemap().is_some() {
+            if self.head() == INITIAL_COMMIT && paths.contains(&TARGET) {
+                expected_paths.push(TARGET);
+            }
+            if registering {
+                expected_paths.push(REGISTRY);
+            } else if self.current_filemap().is_some() {
                 expected_paths.push(FILEMAP);
             }
             assert_eq!(
@@ -245,9 +402,17 @@ impl TargetMock {
                     .decode(entry["contents"].as_str().unwrap())
                     .unwrap();
                 let previous = self.rebound.insert(path.into(), data);
-                assert!(previous.is_none() || path == FILEMAP || path == MANUSCRIPT);
+                assert!(
+                    previous.is_none()
+                        || path == FILEMAP
+                        || path == MANUSCRIPT
+                        || (registering && path == REGISTRY)
+                );
             }
-            if self.lose_response {
+            if self.original.is_empty() {
+                self.original = self.rebound.clone();
+            }
+            if self.lose_response || (registering && self.lose_registration_response) {
                 let lost = futures_util::stream::once(async {
                     Err::<String, _>(std::io::Error::other("mock target response interrupted"))
                 });
@@ -258,10 +423,38 @@ impl TargetMock {
         }
         assert_eq!(method, "GET");
         let path = path.strip_prefix(&format!("/repos/{repo}/")).unwrap();
+        if !self.review_branch.is_empty() {
+            if matches!(path, "pulls/3" | "pulls/3/files") {
+                return self.review_pull_response(path, *id, &repo);
+            }
+            if path == format!("commits/{BACKFILLED}") {
+                return Json(json!({"sha":BACKFILLED, "commit":{"tree":{"sha":BACKFILLED_TREE}}}))
+                    .into_response();
+            }
+            if path == format!("commits/{BOUND}") {
+                return Json(json!({"sha":BOUND,"author":{"type":"Bot","id":85},"commit":{"verification":{"verified":true}}})).into_response();
+            }
+            if path == "actions/workflows/paper-proof.yml/runs" {
+                let params: BTreeMap<_, _> =
+                    url::form_urlencoded::parse(query.unwrap().as_bytes()).collect();
+                assert_eq!(params["head_sha"], REVIEW_CANDIDATE);
+                assert_eq!(params["branch"], self.review_branch);
+                assert_eq!(params["event"], "pull_request_target");
+                let runs = if self.review_check_complete {
+                    json!([{"id":503,"run_attempt":1,"repository":{"id":id},"head_repository":{"id":id},"path":WORKFLOW,"head_sha":REVIEW_CANDIDATE,"head_branch":self.review_branch,"event":"pull_request_target","status":"completed","conclusion":if self.review_check_failed {"failure"} else {"success"}}])
+                } else {
+                    json!([])
+                };
+                return Json(json!({"workflow_runs":runs})).into_response();
+            }
+            if path == "actions/runs/503/attempts/1/jobs" {
+                return Json(json!({"jobs":[{"name":"Paper contribution checks","conclusion":"success","steps":(["Read candidate Git objects and select the target","Extract target statements for maintenance validation","Preserve actual inputs and receipts","Publish the result for this proof revision"].map(|name|json!({"name":name,"conclusion":"success"})))}]})).into_response();
+            }
+        }
         if let Some(tree) = path.strip_prefix("git/trees/") {
             assert_eq!(auth, "Bearer mock-installation-token");
             assert_eq!(query, Some("recursive=1"));
-            assert!(tree == PINNED_TREE || tree == self.tree());
+            assert!(tree == PINNED_TREE || tree == BACKFILLED_TREE || tree == self.tree());
             let initial = tree == PINNED_TREE;
             let mut files = BTreeMap::from([
                 (MANUSCRIPT, ("100644", "blob")),
@@ -327,12 +520,17 @@ impl TargetMock {
                 (FILEMAP, INITIAL_COMMIT) => {
                     (!self.template_without_filemap).then_some(INITIAL_FILEMAP.as_bytes().to_vec())
                 }
+                (_, REVIEW_PACKET | REVIEW_CANDIDATE) if !self.review_branch.is_empty() => self
+                    .review_files
+                    .get(file)
+                    .or_else(|| self.rebound.get(file))
+                    .cloned(),
                 (FILEMAP, _) => self.current_filemap().map(<[u8]>::to_vec),
-                (WORKFLOW, ADMITTED) => {
-                    Some(include_bytes!("fixtures/mathesis/paper-proof.yml").to_vec())
+                (WORKFLOW, ADMITTED | BACKFILLED | REVIEW_ADVANCED) => {
+                    Some(include_bytes!("fixtures/mathesis/review-paper-proof.yml").to_vec())
                 }
                 (PUBLISHER, ADMITTED) => {
-                    Some(include_bytes!("fixtures/mathesis/paper-publish.yml").to_vec())
+                    Some(include_bytes!("fixtures/mathesis/review-paper-publish.yml").to_vec())
                 }
                 (_, ADMITTED) if file.starts_with("lean/environment/") => Some(
                     file.strip_prefix("lean/environment/")
@@ -340,12 +538,18 @@ impl TargetMock {
                         .as_bytes()
                         .to_vec(),
                 ),
+                (TARGET, ADMISSION_PR_HEAD) if self.changed_admission_target => {
+                    Some(b"def changed : Prop := True".to_vec())
+                }
                 (_, ADMITTED | ADMISSION_PR_HEAD | SOURCE_SHA) => self
                     .admitted
                     .get(file)
                     .or_else(|| self.rebound.get(file))
                     .cloned(),
-                (_, BOUND | BACKFILLED) => self.rebound.get(file).cloned(),
+                (_, BOUND) if self.head() != BOUND => self.original.get(file).cloned(),
+                (_, BOUND | ADVANCED | BACKFILLED | REVIEW_ADVANCED) => {
+                    self.rebound.get(file).cloned()
+                }
                 _ => panic!("unexpected Git file {file} at {revision}"),
             };
             return match content {
@@ -353,15 +557,27 @@ impl TargetMock {
                 None => StatusCode::NOT_FOUND.into_response(),
             };
         }
+        if path == "commits" {
+            let values: BTreeMap<_, _> =
+                url::form_urlencoded::parse(query.unwrap().as_bytes()).collect();
+            assert_eq!(values["sha"], self.head());
+            assert_eq!(values["path"], TARGET);
+            assert_eq!(values["per_page"], "1");
+            return Json(json!([{"sha":BOUND,"parents":[{"sha":INITIAL_COMMIT}]}])).into_response();
+        }
         if let Some(range) = path.strip_prefix("compare/") {
             assert!(matches!(
                 auth,
                 "Bearer mock-installation-token" | "Bearer mock-target-read-token"
             ));
             let (from, to) = range.split_once("...").unwrap();
+            if matches!(from, REVIEW_PACKET | REVIEW_CANDIDATE) {
+                assert_eq!(to, self.head());
+                return Json(json!({"merge_base_commit":{"sha":BACKFILLED}})).into_response();
+            }
             assert!(matches!(
                 from,
-                INITIAL_COMMIT | SOURCE_SHA | BOUND | BACKFILLED
+                INITIAL_COMMIT | SOURCE_SHA | BOUND | ADVANCED | BACKFILLED
             ));
             assert_eq!(to, self.head());
             return Json(json!({"merge_base_commit":{"sha":from}})).into_response();
@@ -369,7 +585,7 @@ impl TargetMock {
         let bot = json!({"id":41898282,"login":"github-actions[bot]","type":"Bot"});
         let result = match path {
             "branches/main" => {
-                json!({"name":"main","protected":!self.unprotected,"commit":{"sha":ADMITTED}})
+                json!({"name":"main","protected":!self.unprotected,"commit":{"sha": self.head()}})
             }
             "actions/runs/502/attempts/1" => {
                 assert!(auth.is_empty());
@@ -397,8 +613,10 @@ impl TargetMock {
                 "base":{"ref":"main","repo":{"id":id,"full_name":repo}},
                 "merged_by":{"login":"example-owner","id":77,"type":"User"},
             }),
-            "pulls/2/files" => json!([REGISTRY, TARGET, PROPOSAL, AUDIT]
-                .map(|path| json!({"filename":path,"status":"added"}))),
+            "pulls/2/files" => {
+                json!([REGISTRY, PROPOSAL, AUDIT]
+                    .map(|path| json!({"filename":path,"status":"added"})))
+            }
             path if path.starts_with("releases/tags/") => {
                 assert_eq!(path, format!("releases/tags/paper-elaboration-{ADMITTED}"));
                 if !self.published {
@@ -445,7 +663,7 @@ impl TargetMock {
 fn registry(repo: &str) -> Value {
     json!({
         "schema":"mathesis.paper-targets.v1","repository":repo,"branch":"main","auto_merge":false,
-        "harness_revision":CHECKER,"targets":{},
+        "harness_revision":CHECKER,"allow_solution_updates":true,"targets":{},
         "environment":{"lean_toolchain":"leanprover/lean4:v4.35.0","mathlib_revision":"56a005855ea17e0b0958f73ec801ae140b0a1679"},
     })
 }
@@ -456,6 +674,186 @@ fn hash(bytes: impl AsRef<[u8]>) -> String {
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect()
+}
+
+async fn save_frozen_registration(fixture: &Fixture) {
+    fixture.collection.update_one(doc! {"_id": fixture.id},doc! {"$set": {
+        "frozen.targetRegistration": {
+            "registration": {"kind":"written-result", "authors":["Ada"], "locator":"Example 1", "priorCredit":"Original example",
+            "value":{"en":"Check addition", "zh":"检查加法"}},
+            "reading":{"en":{"title":"Add zero","statement":STATEMENT,"value":"Check addition"},
+                       "zh":{"title":"加零","statement":"自然数加零不变。","value":"检查加法"}}
+        }
+    }}).await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn reviewed_publication_recovers_branch_and_merge_and_verifies_the_candidate() {
+    let fixture = Fixture::new(Mock::default()).await;
+    save_frozen_registration(&fixture).await;
+    fixture.service().resume(fixture.id).await.unwrap();
+    fixture.assert_waiting_target().await;
+
+    // Supply a persisted, authorized review. The publishing tests exercise its HTTP producer.
+    let review = {
+        let mut mock = fixture.mock.lock().await;
+        let target = &mut mock.target;
+        assert!(target.review_branch.is_empty());
+        target.admit(LEAN, STATEMENT);
+        let proposal: Value = serde_json::from_slice(&target.admitted[PROPOSAL]).unwrap();
+        let audit: Value = serde_json::from_slice(&target.admitted[AUDIT]).unwrap();
+        target.admitted.clear();
+        target.lose_review_ref = true;
+        crate::publishing::SourceReview {
+            reviewer_subject: "reviewer".into(),
+            submission_digest: hash("test-submission"),
+            reviewer: "test-audit-operation".into(),
+            source_revision: BOUND.into(),
+            target_digest: hash(LEAN),
+            proposal,
+            audit,
+        }
+    };
+    fixture
+        .collection
+        .update_one(
+            doc! {"_id":fixture.id},
+            doc! {"$set":{
+                "sourceReview":mongodb::bson::serialize_to_document(&review).unwrap()
+            }},
+        )
+        .await
+        .unwrap();
+    let status = fixture.service().resume(fixture.id).await.unwrap();
+    assert_eq!(
+        failure(&status),
+        FailureCode::TargetInitializationUnconfirmed
+    );
+    {
+        let mut mock = fixture.mock.lock().await;
+        assert!(!mock.target.review_branch.is_empty());
+        assert!(!mock.target.review_pull);
+        mock.target.review_main_advanced = true;
+        mock.target.lose_review_ref = false;
+    }
+    fixture.service().resume(fixture.id).await.unwrap();
+    fixture.assert_waiting_target().await;
+    fixture.service().resume(fixture.id).await.unwrap();
+    let original_target = {
+        let mut mock = fixture.mock.lock().await;
+        assert!(mock.target.review_pull);
+        assert_eq!(mock.target.review_head, REVIEW_CANDIDATE);
+        assert!(mock.target.admitted.is_empty());
+        mock.target.review_check_complete = true;
+        mock.target
+            .review_files
+            .insert(TARGET.into(), b"substituted".to_vec())
+    };
+    assert!(original_target.is_none());
+    let status = fixture.service().resume(fixture.id).await.unwrap();
+    assert_eq!(failure(&status), FailureCode::TargetAdmissionConflict);
+    {
+        let mut mock = fixture.mock.lock().await;
+        assert!(mock.target.admitted.is_empty());
+        mock.target.review_files.remove(TARGET);
+        mock.target.changed_review_actor = true;
+    }
+    let status = fixture.service().resume(fixture.id).await.unwrap();
+    assert_eq!(failure(&status), FailureCode::TargetAdmissionConflict);
+    {
+        let mut mock = fixture.mock.lock().await;
+        assert!(mock.target.admitted.is_empty());
+        mock.target.changed_review_actor = false;
+        mock.target.review_check_failed = true;
+    }
+    let status = fixture.service().resume(fixture.id).await.unwrap();
+    assert_eq!(failure(&status), FailureCode::TargetAdmissionConflict);
+    {
+        let mut mock = fixture.mock.lock().await;
+        assert!(mock.target.admitted.is_empty());
+        mock.target.review_check_failed = false;
+        mock.target.lose_merge = true;
+    }
+    let status = fixture.service().resume(fixture.id).await.unwrap();
+    assert!(status.error.is_some());
+    assert_eq!(fixture.mock.lock().await.target.head(), ADMITTED);
+    fixture.service().resume(fixture.id).await.unwrap();
+    fixture.assert_waiting_target().await;
+    fixture.mock.lock().await.target.publish_elaboration();
+    fixture.service().resume(fixture.id).await.unwrap();
+    assert_eq!(fixture.saved().await.get_str("stage").unwrap(), "ready");
+    fixture.finish(1).await;
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn lost_publication_response_pins_the_original_source_after_branch_advances() {
+    let fixture = Fixture::new(Mock {
+        target: TargetMock {
+            lose_response: true,
+            ..TargetMock::default()
+        },
+        ..Mock::default()
+    })
+    .await;
+    save_frozen_registration(&fixture).await;
+    let status = fixture.service().resume(fixture.id).await.unwrap();
+    assert_eq!(
+        failure(&status),
+        FailureCode::TargetInitializationUnconfirmed
+    );
+    {
+        let mut mock = fixture.mock.lock().await;
+        mock.target.lose_response = false;
+        mock.target.advanced = true;
+    }
+    fixture.service().resume(fixture.id).await.unwrap();
+    fixture.assert_waiting_target().await;
+    let mock = fixture.mock.lock().await;
+    mock.target.assert_registered(LEAN);
+    assert_eq!(mock.target.mutations, 2);
+    drop(mock);
+    fixture.finish(1).await;
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn registered_target_recovers_lost_receipt_and_rejects_changed_lean() {
+    let fixture = Fixture::new(Mock {
+        target: TargetMock {
+            lose_registration_response: true,
+            ..TargetMock::default()
+        },
+        ..Mock::default()
+    })
+    .await;
+    save_frozen_registration(&fixture).await;
+    let status = fixture.service().resume(fixture.id).await.unwrap();
+    assert_eq!(
+        failure(&status),
+        FailureCode::TargetInitializationUnconfirmed
+    );
+    fixture.service().resume(fixture.id).await.unwrap();
+    fixture.assert_waiting_target().await;
+    {
+        let mut mock = fixture.mock.lock().await;
+        mock.target.assert_registered(LEAN);
+        assert_eq!(mock.target.mutations, 2);
+        let manifest: Value = serde_json::from_slice(&mock.target.rebound[REGISTRY]).unwrap();
+        assert_eq!(manifest["targets"][ID]["kind"], "written-result");
+        assert_eq!(manifest["targets"][ID]["source"]["authors"], json!(["Ada"]));
+        mock.target
+            .rebound
+            .insert(TARGET.into(), b"def replacement := True".to_vec());
+    }
+    let status = fixture.service().resume(fixture.id).await.unwrap();
+    assert_eq!(failure(&status), FailureCode::TargetWorkspaceConflict);
+    let mock = fixture.mock.lock().await;
+    assert_eq!(mock.target.rebound[TARGET], b"def replacement := True");
+    assert_eq!(mock.target.mutations, 2);
+    drop(mock);
+    fixture.finish(1).await;
 }
 
 #[tokio::test]
@@ -715,6 +1113,13 @@ async fn readback_requires_matching_target_and_authenticated_admission() {
     {
         let mut mock = fixture.mock.lock().await;
         mock.target.invalid_asset = false;
+        mock.target.changed_admission_target = true;
+    }
+    let status = fixture.service().resume(fixture.id).await.unwrap();
+    assert_eq!(failure(&status), FailureCode::TargetAdmissionConflict);
+    {
+        let mut mock = fixture.mock.lock().await;
+        mock.target.changed_admission_target = false;
         mock.target.permission_denied = true;
     }
     let status = fixture.service().resume(fixture.id).await.unwrap();
@@ -746,7 +1151,7 @@ async fn readback_requires_matching_target_and_authenticated_admission() {
     assert_eq!(target.get_str("digest").unwrap(), hash(LEAN));
     assert_eq!(target.get_str("id").unwrap(), ID);
     assert_eq!(target.get_str("contributionUrl").unwrap(), format!(
-        "https://github.com/lean4human/{NAME}/new/main?filename=lean%2Fproofs%2Fexample%2FSolution.lean"
+        "https://github.com/lean4human/{NAME}/new/main?filename=lean%2Fproofs%2Fproposition%2FSolution.lean"
     ));
     assert_eq!(fixture.mock.lock().await.target.mutations, 1);
     let mut env = settings();

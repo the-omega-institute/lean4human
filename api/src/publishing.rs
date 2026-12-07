@@ -23,9 +23,16 @@ pub fn routes() -> Router<App> {
     Router::new()
         .route("/api/v1/problems/publications", post(publish_content))
         .route("/api/v1/admin/problems", get(list).post(create))
-        .route("/api/v1/admin/problems/{id}", get(read).put(save))
+        .route(
+            "/api/v1/admin/problems/{id}",
+            get(read).put(save).delete(delete_problem),
+        )
         .route("/api/v1/admin/problems/{id}/publish", post(publish))
         .route("/api/v1/admin/problems/{id}/recover", post(recover))
+        .route(
+            "/api/v1/admin/problems/{id}/review",
+            get(review_context).post(review_problem),
+        )
         .route(
             "/api/v1/admin/problems/{id}/metadata",
             axum::routing::patch(edit_metadata),
@@ -187,9 +194,72 @@ struct Translation {
     subjects: Vec<SubjectLabel>,
 }
 
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
+pub(crate) struct TargetRegistration {
+    pub kind: String,
+    pub locator: String,
+    pub authors: Vec<String>,
+    pub prior_credit: String,
+    pub value: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct SourceReview {
+    pub reviewer_subject: String,
+    pub submission_digest: String,
+    pub reviewer: String,
+    pub source_revision: String,
+    pub target_digest: String,
+    pub proposal: Value,
+    pub audit: Value,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ReviewSubmission {
+    revision: i64,
+    source_revision: String,
+    target_digest: String,
+    proposal: Value,
+    audit: Value,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct FrozenRegistration {
+    pub registration: TargetRegistration,
+    pub reading: BTreeMap<String, Value>,
+}
+
+// Mathesis checks each source and reading field with reviewed_text when it loads a preparing row.
+fn complete_text(value: &str) -> bool {
+    !value.trim().is_empty()
+        && value.len() <= 30_000
+        && !value.contains('\0')
+        && !matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "todo"
+                | "tbd"
+                | "pending"
+                | "unknown"
+                | "n/a"
+                | "..."
+                | "…"
+                | "not reviewed"
+                | "to be determined"
+                | "see above"
+                | "see paper"
+                | "see source"
+                | "same as source"
+        )
+}
+
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
 struct Content {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    target_registration: Option<TargetRegistration>,
     translations: Translations,
     title: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -216,6 +286,8 @@ pub(crate) enum LeanInputKind {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Frozen {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_registration: Option<FrozenRegistration>,
     pub title: String,
     pub statement: String,
     pub source: String,
@@ -750,18 +822,114 @@ impl Content {
         validate_text(&self.source, 8192)?;
         validate_text(&self.assumptions, 32 * 1024)?;
         validate_text(&self.lean_statement, 64 * 1024)?;
+        if let Some(registration) = &mut self.target_registration {
+            if registration.authors.len() > 128
+                || registration
+                    .value
+                    .keys()
+                    .any(|code| !matches!(code.as_str(), "en" | "zh"))
+            {
+                return Err(invalid("invalid_target_registration"));
+            }
+            for field in registration
+                .authors
+                .iter_mut()
+                .chain(registration.value.values_mut())
+                .chain([
+                    &mut registration.locator,
+                    &mut registration.prior_credit,
+                    &mut registration.kind,
+                ])
+            {
+                normalize_translation(field, 30_000)?;
+            }
+        }
         Ok(self)
     }
 
-    fn frozen(self) -> Result<Frozen> {
-        if !crate::publication_policy::freezable(
-            !self.title.is_empty(),
-            !self.statement.trim().is_empty(),
-            !self.lean_statement.trim().is_empty(),
-        ) {
-            return Err(invalid("incomplete_problem"));
+    fn frozen(self) -> std::result::Result<Frozen, JsonError> {
+        let registration = self.target_registration.unwrap_or_default();
+        let mut missing = Vec::new();
+        let title = !self.title.trim().is_empty();
+        let statement = !self.statement.trim().is_empty();
+        let lean = !self.lean_statement.trim().is_empty();
+        if !crate::publication_policy::freezable(title, statement, lean) {
+            for (field, present) in [
+                ("title", title),
+                ("statement", statement),
+                ("leanStatement", lean),
+            ] {
+                if !present {
+                    missing.push(field.to_owned());
+                }
+            }
+        }
+        for (path, valid) in [
+            ("source", !self.source.trim().is_empty()),
+            ("assumptions", !self.assumptions.trim().is_empty()),
+            (
+                "targetRegistration.kind",
+                matches!(
+                    registration.kind.as_str(),
+                    "open-question" | "written-result"
+                ),
+            ),
+            (
+                "targetRegistration.authors",
+                !registration.authors.is_empty()
+                    && registration.authors.len() <= 128
+                    && registration.authors.iter().all(|name| complete_text(name)),
+            ),
+            (
+                "targetRegistration.locator",
+                complete_text(&registration.locator),
+            ),
+            (
+                "targetRegistration.priorCredit",
+                complete_text(&registration.prior_credit),
+            ),
+        ] {
+            if !valid {
+                missing.push(path.to_owned());
+            }
+        }
+        let mut reading = BTreeMap::new();
+        for locale in ["en", "zh"] {
+            let text = self.translations.get(locale);
+            let title = text
+                .map(|t| t.title.as_str())
+                .filter(|t| !t.is_empty())
+                .unwrap_or(if locale == "en" { &self.title } else { "" });
+            let statement = text
+                .map(|t| t.statement.as_str())
+                .filter(|t| !t.is_empty())
+                .unwrap_or(if locale == "en" { &self.statement } else { "" });
+            let value = registration.value.get(locale).map_or("", String::as_str);
+            for (path, text) in [
+                (format!("translations.{locale}.title"), title),
+                (format!("translations.{locale}.statement"), statement),
+                (format!("targetRegistration.value.{locale}"), value),
+            ] {
+                if !complete_text(text) {
+                    missing.push(path);
+                }
+            }
+            reading.insert(
+                locale.to_owned(),
+                json!({"title":title,"statement":statement,"value":value}),
+            );
+        }
+        if !missing.is_empty() {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error":"incomplete_target_registration","fields":missing})),
+            ));
         }
         Ok(Frozen {
+            target_registration: Some(FrozenRegistration {
+                registration,
+                reading,
+            }),
             title: self.title,
             statement: self.statement,
             source: self.source,
@@ -790,6 +958,7 @@ fn content(row: &Document) -> Result<Content> {
         &[
             "title",
             "statementSlug",
+            "targetRegistration",
             "translations",
             "statement",
             "source",
@@ -896,6 +1065,13 @@ fn problem_id(row: &Document) -> Option<&str> {
     row.get_str("problemId")
         .ok()
         .filter(|id| problem_ids::valid(id))
+}
+
+fn ensure_not_deleted(row: &Document) -> Result<()> {
+    if row.get_str("stage").ok() == Some("deleted") {
+        return Err(ApiError(StatusCode::CONFLICT, "problem_deleted"));
+    }
+    Ok(())
 }
 
 fn summary(row: &Document) -> Result<Value> {
@@ -1085,7 +1261,7 @@ async fn load(a: &App, id: ObjectId) -> Result<Document> {
 }
 
 fn admin_filter() -> Document {
-    doc! {"$or": [doc! {"stage": "draft"}, problem_ids::assigned_filter()]}
+    doc! {"$or": [doc! {"stage": {"$in":["draft","deleted"]}}, problem_ids::assigned_filter()]}
 }
 
 async fn read(
@@ -1097,6 +1273,39 @@ async fn read(
     auth::publisher(&a, &h, Method::GET, &permissions::READ_PROBLEMS).await?;
     let locale = query.resolve()?;
     localized_view(load(&a, parse_id(&id)?).await?, locale)
+}
+
+async fn delete_problem(
+    State(a): State<App>,
+    h: HeaderMap,
+    Path(id): Path<String>,
+    body: Body<Publish>,
+) -> Result<Json<Value>> {
+    auth::publisher(&a, &h, Method::DELETE, &permissions::PUBLISH_PROBLEMS).await?;
+    let id = parse_id(&id)?;
+    let mut filter = revision_filter(id, input(body)?.revision)?;
+    filter.insert(
+        "stage",
+        doc! {"$in":["draft","queued","provisioning","ready","failed"]},
+    );
+    let updated = a
+        .store
+        .problems()
+        .await?
+        .find_one_and_update(
+            filter,
+            doc! {"$set":{"stage":"deleted"},"$inc":{"revision":1_i64}},
+        )
+        .return_document(ReturnDocument::After)
+        .await?;
+    if let Some(row) = updated {
+        return view(row);
+    }
+    let row = load(&a, id).await?;
+    if row.get_str("stage").ok() == Some("deleted") {
+        return view(row);
+    }
+    Err(REVISION_CONFLICT)
 }
 
 async fn edit(a: &App, filter: Document, fields: Document, id: ObjectId) -> Result<Json<Value>> {
@@ -1135,6 +1344,9 @@ async fn save(
     )?)?;
     write_aliases(&mut fields, &aliases)?;
     // PUT replaces draft content. Null also lets a caller return to the title-derived slug.
+    if !fields.contains_key("targetRegistration") {
+        fields.insert("targetRegistration", bson::Bson::Null);
+    }
     if !fields.contains_key("statementSlug") {
         fields.insert("statementSlug", bson::Bson::Null);
     }
@@ -1255,13 +1467,29 @@ async fn publish_content(
     let digest = auth::sha256(&serde_json::to_string(&content).map_err(|_| BAD_DATA)?);
     let mut row = document(&content)?;
     write_aliases(&mut row, &aliases)?;
-    let (slug, fields) = publication(content, 1, publisher.subject())?;
-    row.extend(fields);
-    row.insert("revision", 1_i64);
-    let row = a
-        .store
-        .insert_publication(&publisher, key, &slug, &digest, row)
-        .await?;
+    let missing_registration = content.target_registration.is_none();
+    let row = match publication(content, 1, publisher.subject()) {
+        Ok((slug, fields)) => {
+            row.extend(fields);
+            row.insert("revision", 1_i64);
+            a.store
+                .insert_publication(&publisher, key, &slug, &digest, row)
+                .await?
+        }
+        // Older callers may replay an already frozen request that predates registration fields.
+        Err(error) if missing_registration => {
+            match a
+                .store
+                .matching_publication(&publisher, key, &digest)
+                .await?
+            {
+                Some(original) => original,
+                None => return Err(error.into_response().into()),
+            }
+        }
+        Err(error) => return Err(error.into_response().into()),
+    };
+    ensure_not_deleted(&row)?;
     if row.get_str("stage").map_err(|_| BAD_DATA)? == "queued" {
         let id = row.get_object_id("_id").map_err(|_| BAD_DATA)?;
         return Ok(provision(&a, id, row).await?);
@@ -1280,6 +1508,7 @@ async fn publish(
     let revision = input(body)?.revision;
     let filter = draft_filter(id, revision)?;
     let row = load(&a, id).await?;
+    ensure_not_deleted(&row)?;
     use crate::publication_policy::Publish;
     match publication_action(&row, revision) {
         Publish::AlreadyFrozen => return Ok(view(row)?.into_response()),
@@ -1302,10 +1531,153 @@ async fn publish(
     }
 }
 
+fn review_operation(subject: &str, id: ObjectId, source_revision: &str) -> String {
+    let digest = auth::sha256(
+        &json!([
+            "lean4human.source-review.v1",
+            id.to_hex(),
+            source_revision,
+            subject
+        ])
+        .to_string(),
+    );
+    format!("site-review-{digest}")
+}
+
+async fn review_context(
+    State(a): State<App>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<Value>> {
+    let actor = auth::publisher(&a, &headers, Method::GET, &permissions::REVIEW_PROBLEMS).await?;
+    let id = parse_id(&id)?;
+    let row = load(&a, id).await?;
+    ensure_not_deleted(&row)?;
+    let repository = row.get_document("repository").map_err(|_| NOT_PUBLISHED)?;
+    let source_revision = repository
+        .get_str("publicationCommitSha")
+        .map_err(|_| NOT_PUBLISHED)?;
+    let frozen: Frozen = bson::deserialize_from_document(
+        row.get_document("frozen")
+            .map_err(|_| NOT_PUBLISHED)?
+            .clone(),
+    )
+    .map_err(|_| BAD_DATA)?;
+    if frozen.target_registration.is_none() {
+        return Err(NOT_PUBLISHED);
+    }
+    Ok(Json(json!({
+        "revision": row.get_i64("revision").map_err(|_| BAD_DATA)?,
+        "sourceRevision": source_revision,
+        "targetDigest": mathesis_verifier::digest(&provisioning::lean_file(&frozen)),
+        "reviewerOperation": review_operation(&actor.subject, id, source_revision),
+        "repositoryUrl": repository.get_str("url").map_err(|_| BAD_DATA)?,
+        "state": if row.get_str("stage").ok() == Some("ready") { "ready" } else if row.contains_key("sourceReview") { "submitted" } else { "awaiting_review" },
+    })))
+}
+
+async fn review_problem(
+    State(a): State<App>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    body: Body<ReviewSubmission>,
+) -> axum::response::Result<Response> {
+    let reviewer =
+        auth::publisher(&a, &headers, Method::POST, &permissions::REVIEW_PROBLEMS).await?;
+    let id = parse_id(&id)?;
+    let input = input(body)?;
+    let mut filter = revision_filter(id, input.revision)?;
+    let row = load(&a, id).await?;
+    ensure_not_deleted(&row)?;
+    let mut review = SourceReview {
+        reviewer: review_operation(&reviewer.subject, id, &input.source_revision),
+        reviewer_subject: reviewer.subject,
+        submission_digest: auth::sha256(
+            &json!([
+                input.source_revision,
+                input.target_digest,
+                input.proposal,
+                input.audit
+            ])
+            .to_string(),
+        ),
+        source_revision: input.source_revision,
+        target_digest: input.target_digest,
+        proposal: input.proposal,
+        audit: input.audit,
+    };
+    if row.contains_key("sourceReview") {
+        return resume_same_review(&a, id, row, &review).await;
+    }
+    let frozen: Frozen = bson::deserialize_from_document(
+        row.get_document("frozen")
+            .map_err(|_| NOT_PUBLISHED)?
+            .clone(),
+    )
+    .map_err(|_| BAD_DATA)?;
+    if row.get_i64("revision").ok() != Some(input.revision)
+        || row
+            .get_document("repository")
+            .ok()
+            .and_then(|repo| repo.get_str("publicationCommitSha").ok())
+            != Some(&review.source_revision)
+        || mathesis_verifier::digest(&provisioning::lean_file(&frozen)) != review.target_digest
+    {
+        return Err(ApiError(StatusCode::CONFLICT, "stale_source_review").into());
+    }
+    a.problem_provisioner
+        .validate_review(id, &mut review)
+        .await?;
+    filter.extend(doc! {
+        "sourceReview": {"$exists": false}, "provisioning.step":"awaiting_target",
+        "repository.publicationCommitSha": &review.source_revision,
+    });
+    let saved = a
+        .store
+        .problems()
+        .await?
+        .find_one_and_update(
+            filter,
+            doc! {
+                "$set":{"sourceReview": document(&review)?}, "$inc":{"revision":1_i64}
+            },
+        )
+        .return_document(ReturnDocument::After)
+        .await
+        .map_err(ApiError::from)?;
+    match saved {
+        Some(row) => Ok(provision(&a, id, row).await?),
+        None => resume_same_review(&a, id, load(&a, id).await?, &review).await,
+    }
+}
+
+async fn resume_same_review(
+    a: &App,
+    id: ObjectId,
+    row: Document,
+    review: &SourceReview,
+) -> axum::response::Result<Response> {
+    let saved = row
+        .get_document("sourceReview")
+        .ok()
+        .and_then(|doc| bson::deserialize_from_document::<SourceReview>(doc.clone()).ok());
+    if !saved.as_ref().is_some_and(|saved| {
+        saved.reviewer_subject == review.reviewer_subject
+            && saved.submission_digest == review.submission_digest
+    }) {
+        return Err(ApiError(StatusCode::CONFLICT, "source_review_conflict").into());
+    }
+    if row.get_str("stage").ok() == Some("ready") {
+        return Ok(view(row)?.into_response());
+    }
+    Ok(provision(a, id, row).await?)
+}
+
 async fn recover(State(a): State<App>, h: HeaderMap, Path(id): Path<String>) -> Result<Response> {
     auth::publisher(&a, &h, Method::POST, &permissions::PUBLISH_PROBLEMS).await?;
     let id = parse_id(&id)?;
     let row = load(&a, id).await?;
+    ensure_not_deleted(&row)?;
     let assigned = problem_id(&row).is_some();
     let stage = match row.get_str("stage") {
         Ok(stage) => stage,

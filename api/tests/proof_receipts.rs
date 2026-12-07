@@ -80,6 +80,11 @@ fn archive(fixture: &Value, verdict: &str, log: &[u8]) -> Vec<u8> {
 }
 
 fn archive_with_identity(fixture: &Value, verdict: &str, log: &[u8], identity: Value) -> Vec<u8> {
+    let (plan, receipt) = proof_documents(fixture, verdict, identity);
+    proof_zip(&plan, &receipt, log)
+}
+
+fn proof_documents(fixture: &Value, verdict: &str, identity: Value) -> (Value, Value) {
     let target = &fixture["registry"]["targets"][TARGET];
     let plan = json!({
         "schema": SCHEMA, "identity": identity, "branch": "main", "maintenance": false,
@@ -99,11 +104,15 @@ fn archive_with_identity(fixture: &Value, verdict: &str, log: &[u8], identity: V
             "report_digest": hash(b"original kernel result")
         }
     });
+    (plan, receipt)
+}
+
+fn proof_zip(plan: &Value, receipt: &Value, log: &[u8]) -> Vec<u8> {
     zip_artifact([
-        ("plan.json", serde_json::to_vec(&plan).unwrap()),
+        ("plan.json", serde_json::to_vec(plan).unwrap()),
         (
             "proof-output/receipt.json",
-            serde_json::to_vec(&receipt).unwrap(),
+            serde_json::to_vec(receipt).unwrap(),
         ),
         ("proof-output/kernel.log", log.to_vec()),
     ])
@@ -142,6 +151,170 @@ fn zip_artifact<const N: usize>(files: [(&str, Vec<u8>); N]) -> Vec<u8> {
         writer.write_all(&bytes).unwrap();
     }
     writer.finish().unwrap().into_inner()
+}
+
+#[test]
+fn upstream_proofs_are_bound_to_their_run_and_the_fixed_mathlib_target() {
+    let mut fixture: Value = serde_json::from_str(MOCK).unwrap();
+    fixture["registry"]["harness_revision"] = json!(RUN_UPSTREAM_CHECKER);
+    let registration = registration();
+    let attempt = attempt(&registration);
+    let mut run: Run = serde_json::from_value(fixture["attempt"].clone()).unwrap();
+    run.path = PROOF_WORKFLOW.into();
+    run.event = "pull_request_target".into();
+    let mut identity = original_identity();
+    identity["harness_revision"] = json!(RUN_UPSTREAM_CHECKER);
+    let (mut plan, receipt) = proof_documents(&fixture, "proved", identity);
+    let check = |plan: &Value, receipt: &Value| {
+        check_archive(
+            &attempt,
+            &run,
+            None,
+            serde_json::from_value(fixture["registry"].clone()).unwrap(),
+            &proof_zip(plan, receipt, b"original kernel result"),
+        )
+        .map(|(receipt, verdict)| (receipt.upstream_revision, verdict.as_str()))
+    };
+    assert_eq!(check(&plan, &receipt), Err("target_binding_mismatch"));
+    plan["shards"][0]["upstream_mode"] = json!("disabled");
+    assert_eq!(check(&plan, &receipt), Ok((None, "proved")));
+    let proof = |revision: &str, modules: &[&str]| {
+        let mut plan = plan.clone();
+        let shard = &mut plan["shards"][0];
+        shard["upstream_mode"] = json!("trureturing");
+        let owners: BTreeMap<_, _> = modules.iter().map(|m| (m, "trureturing")).collect();
+        shard["upstream"] =
+            json!({"revision":revision,"modules":modules,"module_packages":owners,"packages":[]});
+        let mut receipt = receipt.clone();
+        receipt["upstream_revision"] = json!(revision);
+        if !modules.is_empty() {
+            let pin = json!({"name":"trureturing","url":TRURETURING_URL,"revision":revision});
+            receipt["receipt"]["library_use"] = json!({
+                "libraries":[pin], "declarations":[], "total":0, "complete":true
+            });
+            let mut library = pin;
+            library["roots"] = json!(["D5"]);
+            shard["environment"]["libraries"] = json!([library]);
+        }
+        (plan, receipt)
+    };
+    for revision in [BASE, HEAD] {
+        for modules in [vec![], vec!["D5.Example"]] {
+            let (plan, receipt) = proof(revision, &modules);
+            assert_eq!(
+                check(&plan, &receipt),
+                Ok((Some(revision.to_owned()), "proved"))
+            );
+        }
+    }
+    let (first, first_receipt) = proof(BASE, &["D5.Example"]);
+    let (later, later_receipt) = proof(HEAD, &["D5.Example"]);
+    let invalid = Err("target_binding_mismatch");
+    let mut dependency = later.clone();
+    let mut report = later_receipt.clone();
+    let shard = &mut dependency["shards"][0];
+    let omega = json!({"name":"omegamath","url":"https://github.com/the-omega-institute/omegamath","revision":BASE});
+    let omega_module = "OmegaMath.Algebra.Group.Basic";
+    shard["upstream"]["modules"] = json!([omega_module]);
+    shard["upstream"]["module_packages"] = json!({omega_module:"omegamath"});
+    shard["upstream"]["packages"] = json!([omega]);
+    shard["upstream"]["packages"][0]["url"] =
+        json!("https://github.com/the-omega-institute/omegamath.git");
+    report["receipt"]["library_use"]["libraries"] = json!([omega]);
+    let mut library = omega;
+    library["roots"] = json!(["OmegaMath"]);
+    shard["environment"]["libraries"] = json!([library]);
+    assert_eq!(
+        check(&dependency, &report),
+        Ok((Some(HEAD.to_owned()), "proved"))
+    );
+    let mut both = dependency.clone();
+    both["shards"][0]["upstream"]["modules"] = json!(["D5.Example", omega_module]);
+    both["shards"][0]["upstream"]["module_packages"]["D5.Example"] = json!("trureturing");
+    both["shards"][0]["environment"]["libraries"]
+        .as_array_mut()
+        .unwrap()
+        .push(later["shards"][0]["environment"]["libraries"][0].clone());
+    let mut both_report = report.clone();
+    both_report["receipt"]["library_use"]["libraries"]
+        .as_array_mut()
+        .unwrap()
+        .push(later_receipt["receipt"]["library_use"]["libraries"][0].clone());
+    assert_eq!(
+        check(&both, &both_report),
+        Ok((Some(HEAD.to_owned()), "proved"))
+    );
+    assert_eq!(check(&both, &report), invalid);
+
+    let mut reexport = later.clone();
+    reexport["shards"][0]["upstream"]["packages"] =
+        dependency["shards"][0]["upstream"]["packages"].clone();
+    let mut reexport_report = later_receipt.clone();
+    let usage = &mut reexport_report["receipt"]["library_use"];
+    usage["libraries"]
+        .as_array_mut()
+        .unwrap()
+        .push(report["receipt"]["library_use"]["libraries"][0].clone());
+    assert_eq!(check(&reexport, &reexport_report), invalid);
+    reexport_report["receipt"]["library_use"]["declarations"] = json!([{
+        "library":"omegamath", "module":omega_module, "name":"OmegaMath.groupLemma"
+    }]);
+    reexport_report["receipt"]["library_use"]["total"] = json!(1);
+    assert_eq!(
+        check(&reexport, &reexport_report),
+        Ok((Some(HEAD.to_owned()), "proved"))
+    );
+    reexport_report["receipt"]["library_use"]["libraries"][1]["revision"] = json!(HEAD);
+    assert_eq!(check(&reexport, &reexport_report), invalid);
+    let mut substituted = dependency.clone();
+    substituted["shards"][0]["upstream"]["packages"][0]["revision"] = json!(HEAD);
+    assert_eq!(check(&substituted, &report), invalid);
+    let mut disabled = dependency.clone();
+    disabled["shards"][0]["upstream_mode"] = json!("disabled");
+    assert_eq!(check(&disabled, &report), invalid);
+    assert_eq!(check(&later, &first_receipt), invalid);
+    assert_eq!(check(&first, &later_receipt), invalid);
+    let mut missing = later_receipt.clone();
+    missing.as_object_mut().unwrap().remove("upstream_revision");
+    assert_eq!(check(&later, &missing), invalid);
+    let mut missing_use = later_receipt.clone();
+    missing_use["receipt"]
+        .as_object_mut()
+        .unwrap()
+        .remove("library_use");
+    assert_eq!(check(&later, &missing_use), invalid);
+    for (field, value) in [
+        ("mathlib_revision", json!(HEAD)),
+        ("lean_toolchain", json!("unstable")),
+    ] {
+        let mut changed = later.clone();
+        changed["shards"][0]["environment"][field] = value;
+        assert_eq!(check(&changed, &later_receipt), invalid);
+    }
+    for (field, value) in [
+        ("name", "other"),
+        ("url", "https://github.com/visitor/trureturing"),
+        ("revision", "dev"),
+    ] {
+        let mut changed = later.clone();
+        let mut receipt = later_receipt.clone();
+        changed["shards"][0]["environment"]["libraries"][0][field] = json!(value);
+        receipt["receipt"]["library_use"]["libraries"][0][field] = json!(value);
+        if field == "revision" {
+            changed["shards"][0]["upstream"]["revision"] = json!(value);
+            receipt["upstream_revision"] = json!(value);
+        }
+        assert_eq!(check(&changed, &receipt), invalid);
+    }
+    let mut wrong_modules = later.clone();
+    wrong_modules["shards"][0]["upstream"]["modules"] = json!(["Trureturing.Example"]);
+    assert_eq!(check(&wrong_modules, &later_receipt), invalid);
+    wrong_modules["shards"][0]["upstream"]["modules"] = json!([]);
+    assert_eq!(check(&wrong_modules, &later_receipt), invalid);
+    assert_eq!(
+        check(&first, &first_receipt),
+        Ok((Some(BASE.to_owned()), "proved"))
+    );
 }
 
 #[test]
@@ -252,10 +425,17 @@ fn fork_precheck_upgrade_preserves_the_admitted_topic() {
     run.path = PROOF_WORKFLOW.into();
     run.event = "pull_request_target".into();
 
-    for (base, next) in [
+    let upgrades = [
         (UPDATE_CHECKER, FORK_CHECKER),
         (FORK_CHECKER, VERIFIED_FORK_CHECKER),
-    ] {
+        (VERIFIED_FORK_CHECKER, SITE_REVIEW_CHECKER),
+        (VERIFIED_FORK_CHECKER, RUN_UPSTREAM_CHECKER),
+        (SITE_REVIEW_CHECKER, RUN_UPSTREAM_CHECKER),
+        (RUN_UPSTREAM_CHECKER, MODULE_CACHE_CHECKER),
+        (RUN_UPSTREAM_CHECKER, ORIGINAL_EVENT_CHECKER),
+        (MODULE_CACHE_CHECKER, ORIGINAL_EVENT_CHECKER),
+    ];
+    for (base, next) in upgrades {
         let mut original = fixture["registry"].clone();
         original["harness_revision"] = json!(base);
         original["allow_solution_updates"] = json!(true);
@@ -270,8 +450,17 @@ fn fork_precheck_upgrade_preserves_the_admitted_topic() {
         };
         assert_eq!(check(&candidate), Ok(next));
         assert_eq!(check(&original), Err(INVALID_UPGRADE));
-        for wrong in [CHECKER, UPDATE_CHECKER, FORK_CHECKER, VERIFIED_FORK_CHECKER] {
-            if wrong != next {
+        for wrong in [
+            CHECKER,
+            UPDATE_CHECKER,
+            FORK_CHECKER,
+            VERIFIED_FORK_CHECKER,
+            SITE_REVIEW_CHECKER,
+            RUN_UPSTREAM_CHECKER,
+            MODULE_CACHE_CHECKER,
+            ORIGINAL_EVENT_CHECKER,
+        ] {
+            if !upgrades.contains(&(base, wrong)) {
                 let mut other = candidate.clone();
                 other["harness_revision"] = json!(wrong);
                 assert_eq!(check(&other), Err(INVALID_UPGRADE));
@@ -334,6 +523,74 @@ fn fork_precheck_upgrade_follows_the_verified_topic_history() {
             next_policy_upgrade(Some(VERIFIED_FORK_CHECKER), &downgrade),
             Err(OWNER_UNVERIFIED)
         );
+    }
+    let reviewed =
+        doc! {"checkerRevision": VERIFIED_FORK_CHECKER, "nextCheckerRevision": SITE_REVIEW_CHECKER};
+    for prior in [None, Some(VERIFIED_FORK_CHECKER)] {
+        assert_eq!(
+            next_policy_upgrade(prior, &reviewed),
+            Ok(SITE_REVIEW_CHECKER)
+        );
+    }
+    for prior in [CHECKER, UPDATE_CHECKER, FORK_CHECKER, SITE_REVIEW_CHECKER] {
+        assert_eq!(
+            next_policy_upgrade(Some(prior), &reviewed),
+            Err(OWNER_UNVERIFIED)
+        );
+    }
+    for checker in [VERIFIED_FORK_CHECKER, SITE_REVIEW_CHECKER] {
+        let upstream =
+            doc! {"checkerRevision": checker, "nextCheckerRevision": RUN_UPSTREAM_CHECKER};
+        for prior in [None, Some(checker)] {
+            assert_eq!(
+                next_policy_upgrade(prior, &upstream),
+                Ok(RUN_UPSTREAM_CHECKER)
+            );
+        }
+    }
+    let upstream =
+        doc! {"checkerRevision": SITE_REVIEW_CHECKER, "nextCheckerRevision": RUN_UPSTREAM_CHECKER};
+    for prior in [
+        CHECKER,
+        UPDATE_CHECKER,
+        FORK_CHECKER,
+        VERIFIED_FORK_CHECKER,
+        RUN_UPSTREAM_CHECKER,
+    ] {
+        assert_eq!(
+            next_policy_upgrade(Some(prior), &upstream),
+            Err(OWNER_UNVERIFIED)
+        );
+    }
+    let cache =
+        doc! {"checkerRevision": RUN_UPSTREAM_CHECKER, "nextCheckerRevision": MODULE_CACHE_CHECKER};
+    for prior in [None, Some(RUN_UPSTREAM_CHECKER)] {
+        assert_eq!(next_policy_upgrade(prior, &cache), Ok(MODULE_CACHE_CHECKER));
+    }
+    for prior in [Some(SITE_REVIEW_CHECKER), Some(MODULE_CACHE_CHECKER)] {
+        assert_eq!(next_policy_upgrade(prior, &cache), Err(OWNER_UNVERIFIED));
+    }
+    for base in [RUN_UPSTREAM_CHECKER, MODULE_CACHE_CHECKER] {
+        let update = doc! {"checkerRevision": base, "nextCheckerRevision": ORIGINAL_EVENT_CHECKER};
+        for prior in [None, Some(base)] {
+            assert_eq!(
+                next_policy_upgrade(prior, &update),
+                Ok(ORIGINAL_EVENT_CHECKER)
+            );
+        }
+        for other in [
+            SITE_REVIEW_CHECKER,
+            RUN_UPSTREAM_CHECKER,
+            MODULE_CACHE_CHECKER,
+            ORIGINAL_EVENT_CHECKER,
+        ] {
+            if other != base {
+                assert_eq!(
+                    next_policy_upgrade(Some(other), &update),
+                    Err(OWNER_UNVERIFIED)
+                );
+            }
+        }
     }
     let corrupt = doc! {"checkerRevision": CHECKER, "nextCheckerRevision": false};
     assert_eq!(next_policy_upgrade(None, &corrupt), Err(OWNER_UNVERIFIED));
@@ -1682,6 +1939,7 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
         "outsider_update",
         "unverified_first_merge",
         "policy_upgrade",
+        "site_review_upgrade",
         "policy_upgrade_with_unknown_field",
         "policy_upgrade_extra_change",
         "policy_upgrade_enable_updates",
@@ -1717,10 +1975,12 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
             _ => BASE,
         };
         let enable_updates = scenario == "policy_upgrade_enable_updates";
+        let site_review = scenario == "site_review_upgrade";
         let both_upgrades_landed = scenario == "first_proof_after_upgrade";
         let first_upgrade_landed =
             enable_updates || both_upgrades_landed || scenario == "proof_during_policy_upgrade";
         let upgrade = enable_updates
+            || site_review
             || matches!(
                 scenario,
                 "policy_upgrade"
@@ -1735,7 +1995,9 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
         let mut identity = original_identity();
         identity["base"] = json!(base);
         identity["contributor_id"] = json!(contributor);
-        let checker = if base != BASE {
+        let checker = if site_review {
+            VERIFIED_FORK_CHECKER
+        } else if base != BASE {
             provisioning::UPDATE_CHECKER
         } else {
             CHECKER
@@ -1752,7 +2014,7 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
         canonical["base"]["sha"] = json!(base);
         canonical["user"]["id"] = json!(contributor);
         let mut run = run.clone();
-        if upgrade {
+        if upgrade || scenario == "admin_update" {
             canonical["head"]["repo"]["id"] = json!(REPOSITORY);
             run["head_repository"]["id"] = json!(REPOSITORY);
             artifact["workflow_run"]["head_repository_id"] = json!(REPOSITORY);
@@ -1942,18 +2204,31 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
                     path if path == format!("/contents/{PROOF_WORKFLOW}") => {
                         let revision = query.as_deref().and_then(|value| value.strip_prefix("ref="));
                         assert!(revision == Some(base) || upgrade && revision == Some(HEAD));
+                        if site_review {
+                            let version = if revision == Some(HEAD) { SITE_REVIEW_CHECKER } else { checker };
+                            return include_str!("fixtures/mathesis/review-paper-proof.yml").replace(SITE_REVIEW_CHECKER, version).into_response();
+                        }
                         return include_str!("fixtures/mathesis/paper-proof.yml")
                             .replace(CHECKER, if upgrade && revision == Some(HEAD) { UPDATE_CHECKER } else { checker })
                             .into_response();
                     }
                     path if upgrade && path == format!("/contents/{PUBLISH_WORKFLOW}") => {
                         assert_eq!(query, Some(format!("ref={HEAD}")));
+                        if site_review {
+                            return include_str!("fixtures/mathesis/review-paper-publish.yml").into_response();
+                        }
                         return include_str!("fixtures/mathesis/paper-publish.yml")
                             .replace(CHECKER, UPDATE_CHECKER)
                             .into_response();
                     }
                     "/contents/lean/targets.json" => {
-                        if upgrade && query == Some(format!("ref={HEAD}")) {
+                        if site_review {
+                            assert!(query == Some(format!("ref={BASE}")) || query == Some(format!("ref={HEAD}")));
+                            let mut registry = registry;
+                            registry["allow_solution_updates"] = json!(true);
+                            registry["harness_revision"] = json!(if query == Some(format!("ref={HEAD}")) { SITE_REVIEW_CHECKER } else { checker });
+                            registry
+                        } else if upgrade && query == Some(format!("ref={HEAD}")) {
                             let mut candidate = registry;
                             candidate["harness_revision"] = json!(UPDATE_CHECKER);
                             if enable_updates || scenario == "policy_upgrade_with_unknown_field" {
@@ -2154,33 +2429,40 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
                 assert_eq!(posts.load(Ordering::Relaxed), 0);
                 assert!(!initial.contains_key("verifiedReceipt"));
             }
-            _ if should_close || unknown_permission || scenario == "unverified_first_merge" => {
+            _ if should_close
+                || unknown_permission
+                || matches!(
+                    scenario,
+                    "unverified_first_merge" | "proof_during_policy_upgrade"
+                ) =>
+            {
                 assert_eq!(
-                    initial.get_str("receiptReason").unwrap(),
+                    initial.get_str("mergeStatus").unwrap(),
                     if should_close {
                         "proof_author_or_write_access_required"
                     } else if unknown_permission {
                         "repository_permission_unverified"
+                    } else if scenario == "proof_during_policy_upgrade" {
+                        "topic_policy_upgrade_pending"
                     } else {
                         "repository_owner_unverified"
                     }
                 );
-                assert!(!initial.contains_key("verifiedReceipt"));
-                assert!(!initial.contains_key("mergeStatus"));
+                assert_eq!(initial.get_str("receiptStatus").unwrap(), "proved");
+                assert!(initial.contains_key("verifiedReceipt"));
                 assert_eq!(posts.load(Ordering::Relaxed), 0);
                 let history =
                     receipt_json(&app, &format!("/api/v1/problems/{PROBLEM_ID}/proofs")).await;
-                assert!(history["proofs"].as_array().unwrap().is_empty());
+                assert_eq!(history["status"], "proved");
+                assert_eq!(history["proofs"].as_array().unwrap().len(), 1);
+                assert_eq!(
+                    history["proofs"][0]["author"]["githubId"],
+                    contributor.to_string()
+                );
+                assert_eq!(history["proofs"][0]["pullRequestNumber"], "4");
             }
-            "policy_upgrade_extra_change"
-            | "policy_upgrade_with_unknown_field"
-            | "proof_during_policy_upgrade" => {
-                let reason = if scenario == "proof_during_policy_upgrade" {
-                    "topic_policy_upgrade_pending"
-                } else {
-                    INVALID_UPGRADE
-                };
-                assert_eq!(initial.get_str("receiptReason").unwrap(), reason);
+            "policy_upgrade_extra_change" | "policy_upgrade_with_unknown_field" => {
+                assert_eq!(initial.get_str("receiptReason").unwrap(), INVALID_UPGRADE);
                 assert!(!initial.contains_key("verifiedReceipt"));
                 assert_eq!(posts.load(Ordering::Relaxed), 0);
             }
@@ -2225,6 +2507,23 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
                 assert_eq!(history["proofs"].as_array().unwrap().len(), 1);
             }
             _ => {
+                if site_review {
+                    let evidence = initial
+                        .get_document("verifiedReceipt")
+                        .unwrap()
+                        .get_document("citation")
+                        .unwrap()
+                        .get_document("receiptEvidence")
+                        .unwrap();
+                    assert_eq!(
+                        evidence.get_str("checkerRevision").unwrap(),
+                        VERIFIED_FORK_CHECKER
+                    );
+                    assert_eq!(
+                        evidence.get_str("nextCheckerRevision").unwrap(),
+                        SITE_REVIEW_CHECKER
+                    );
+                }
                 let receipt_status = if upgrade { POLICY_UPGRADE } else { "proved" };
                 assert!(initial.contains_key("verifiedReceipt"), "{scenario}");
                 assert_eq!(
@@ -2318,4 +2617,139 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
         server.await.unwrap();
         app.store.db.drop().await.unwrap();
     }
+}
+
+#[test]
+fn book_template_updates_require_the_complete_official_delta_and_preserve_host_files() {
+    use super::book_template::{self, MANAGED};
+
+    let manifest = |files: Value| {
+        serde_json::to_vec(&json!({
+            "schema":"trureturing-books.template-manifest.v1",
+            "template":"trureturing-books-template", "version":"1.38.13",
+            "files":files
+        }))
+        .unwrap()
+    };
+    let original_config = b"[template]\nversion = \"1.38.12\"\n[managed]\npaths = []\n";
+    let new_config = b"[template]\nversion = \"1.38.13\"\n[managed]\npaths = []\n";
+    assert!(book_template::version_edit(original_config, new_config, "1.38.12", "1.38.13").is_ok());
+    assert!(book_template::version_edit(
+        original_config,
+        b"[template]\nversion = \"1.38.13\"\n",
+        "1.38.12",
+        "1.38.13"
+    )
+    .is_err());
+    let old_manifest = manifest(json!({".github/workflows/ci.yml":"old"}));
+    let official = manifest(json!({".github/workflows/ci.yml":"new"}));
+    assert!(book_template::manifest_delta(&old_manifest, &official).is_ok());
+    let mixed = manifest(
+        json!({".github/workflows/ci.yml":"new","lean/targets/proposition/Target.lean":"unexpected"}),
+    );
+    assert!(book_template::manifest_delta(&old_manifest, &mixed).is_err());
+
+    let before = "a".repeat(40);
+    let after = "b".repeat(40);
+    let host = "c".repeat(40);
+    let mut base = json!({"truncated": false, "tree": []});
+    let leaf =
+        |path: &str, oid: &str| json!({"path": path, "type": "blob", "mode": "100644", "sha": oid});
+    for path in MANAGED {
+        base["tree"]
+            .as_array_mut()
+            .unwrap()
+            .push(leaf(path, &before));
+    }
+    let mut release = base.clone();
+    for entry in release["tree"].as_array_mut().unwrap() {
+        entry["sha"] = json!(after);
+    }
+    let mut topic = base.clone();
+    topic["tree"]
+        .as_array_mut()
+        .unwrap()
+        .push(leaf("lean/targets/proposition/Target.lean", &host));
+    let mut candidate = release.clone();
+    candidate["tree"]
+        .as_array_mut()
+        .unwrap()
+        .push(leaf("lean/targets/proposition/Target.lean", &host));
+    let verify = |original: &Value, proposed: &Value| {
+        book_template::verify(ORIGINAL_EVENT_CHECKER, original, proposed, &base, &release)
+    };
+    assert!(verify(&topic, &candidate).is_ok());
+    assert!(verify(&topic, &topic).is_err());
+
+    let mut corrupt = candidate.clone();
+    corrupt["tree"][0]["sha"] = json!(host);
+    assert!(verify(&topic, &corrupt).is_err());
+    corrupt["tree"][0]["sha"] = json!(before);
+    assert!(verify(&topic, &corrupt).is_err());
+
+    let mut host_override = topic.clone();
+    host_override["tree"][0]["sha"] = json!(host);
+    assert!(verify(&host_override, &candidate).is_err());
+
+    corrupt = candidate.clone();
+    corrupt["tree"][MANAGED.len()]["sha"] = json!(after);
+    assert!(verify(&topic, &corrupt).is_err());
+    corrupt = candidate.clone();
+    corrupt["tree"][0]["mode"] = json!("100755");
+    assert!(verify(&topic, &corrupt).is_err());
+    corrupt = candidate.clone();
+    corrupt["tree"]
+        .as_array_mut()
+        .unwrap()
+        .push(leaf("lean/proofs/proposition/Solution.lean", &host));
+    assert!(verify(&topic, &corrupt).is_err());
+    corrupt = candidate.clone();
+    corrupt["tree"].as_array_mut().unwrap().pop();
+    assert!(verify(&topic, &corrupt).is_err());
+    corrupt = candidate.clone();
+    corrupt["truncated"] = json!(true);
+    assert!(verify(&topic, &corrupt).is_err());
+
+    let evidence = doc! {"checkerRevision": ORIGINAL_EVENT_CHECKER, "nextCheckerRevision": ORIGINAL_EVENT_CHECKER, "bookTemplateRevision": &after};
+    assert_eq!(
+        next_policy_upgrade(None, &evidence),
+        Ok(ORIGINAL_EVENT_CHECKER)
+    );
+    assert_eq!(
+        next_policy_upgrade(Some(ORIGINAL_EVENT_CHECKER), &evidence),
+        Ok(ORIGINAL_EVENT_CHECKER)
+    );
+    assert_eq!(
+        next_policy_upgrade(Some(SITE_REVIEW_CHECKER), &evidence),
+        Err(OWNER_UNVERIFIED)
+    );
+}
+
+#[test]
+fn installed_verifier_recovery_uses_the_release_for_the_actual_workflows() {
+    use super::book_template;
+    let old = "1".repeat(40);
+    let current = "2".repeat(40);
+    let wrong = "3".repeat(40);
+    let tree = |verifier: &str, workflow: &str, target: &str| {
+        json!({
+            "truncated": false,
+            "tree": [
+                {"path":"lean/engineering/paper_workflows.py","type":"blob","mode":"100644","sha":verifier},
+                {"path":PROOF_WORKFLOW,"type":"blob","mode":"100644","sha":workflow},
+                {"path":PUBLISH_WORKFLOW,"type":"blob","mode":"100644","sha":workflow},
+                {"path":"lean/targets/proposition/Target.lean","type":"blob","mode":"100644","sha":target}
+            ]
+        })
+    };
+    let release = tree(&current, &current, &old);
+    let verify = |base: Value, head: Value| {
+        book_template::verify(ORIGINAL_EVENT_CHECKER, &base, &head, &release, &release)
+    };
+    let base = tree(&old, &current, &wrong);
+    assert!(verify(base.clone(), tree(&current, &current, &wrong)).is_ok());
+    assert!(verify(base.clone(), tree(&wrong, &current, &wrong)).is_err());
+    assert!(verify(base.clone(), tree(&current, &current, &old)).is_err());
+    assert!(verify(tree(&old, &old, &old), tree(&current, &old, &old)).is_err());
+    assert!(verify(base.clone(), base).is_err());
 }

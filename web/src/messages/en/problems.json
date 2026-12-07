@@ -60,6 +60,7 @@
   "evidenceEmpty": "No records are available for this conclusion.",
   "prBy": "PR submitted by",
   "attempt": "attempt {number}",
+  "upstreamCommit": "trureturing commit",
   "commit": "Verified commit",
   "backToProblem": "Back to problem",
   "agentHeading": "Use a coding agent",
