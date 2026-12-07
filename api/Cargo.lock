@@ -504,8 +504,8 @@ dependencies = [
 
 [[package]]
 name = "chrono-kameo-es"
-version = "0.4.0"
-source = "git+https://github.com/ChronoAIProject/chrono-kameo-es?tag=v0.4.0#cf7239d5b593b898ee543d2800c02735921e4734"
+version = "0.4.3"
+source = "git+https://github.com/ChronoAIProject/chrono-kameo-es?tag=v0.4.3#47a0ee2a9543f33e1068164ce946dc5d8710c050"
 dependencies = [
  "async-trait",
  "mongodb",
