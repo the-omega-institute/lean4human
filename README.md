@@ -6,6 +6,8 @@ Lean4Human is a public catalog for mathematical problems formalized in Lean. Bro
 
 When a problem is published, search by its permanent `L4H-` number or title. Open the result to read the Lean statement, then select **Start a proof**. Copy a prompt into your coding agent or follow the steps to fork the repository, work locally and open a GitHub pull request.
 
+Publishers can invoke `$import-open-problems` in this checkout to import a batch from the original papers, reuse existing entries and cite earlier formalizations in topic-repository PRs. [Import skill](.agents/skills/import-open-problems/SKILL.md)
+
 The catalog is live. The first public problem and a verified proof submission are milestones for the initial release. To contribute to the portal itself, open an issue or submit a pull request in this repository. [Release roadmap #4](https://github.com/the-omega-institute/lean4human/issues/4) · [Portal issues](https://github.com/the-omega-institute/lean4human/issues)
 
 ## Portal development
