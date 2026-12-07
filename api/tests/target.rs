@@ -77,6 +77,8 @@ pub(crate) struct TargetMock {
     changed_review_actor: bool,
     review_head: String,
     review_pull: bool,
+    review_draft: bool,
+    lose_ready_response: bool,
     pub(crate) review_check_complete: bool,
     review_check_failed: bool,
     review_files: BTreeMap<String, Vec<u8>>,
@@ -228,7 +230,7 @@ impl TargetMock {
         let bot = json!({"login":"publisher[bot]","id":if self.changed_review_actor {86} else {85},"type":"Bot"});
         let merged = self.head() == ADMITTED;
         if path == "pulls/3" {
-            Json(json!({"number":3,"merged":merged,"state":if merged{"closed"}else{"open"},
+            Json(json!({"number":3,"node_id":"PR_test_review","draft":self.review_draft,"merged":merged,"state":if merged{"closed"}else{"open"},
             "changed_files":self.review_files.len(),"merge_commit_sha":if merged{Some(ADMITTED)}else{None},
             "user":bot,"merged_by":if merged{bot.clone()}else{Value::Null},
             "head":{"sha":self.review_head,"ref":self.review_branch,"repo":{"id":id,"full_name":repo}},
@@ -250,6 +252,26 @@ impl TargetMock {
         let repo = format!("lean4human/{name}");
         let review_path = path.strip_prefix(&format!("/repos/{repo}/")).unwrap_or("");
         if auth == "Bearer mock-source-review-token" {
+            if method == "POST" && path == "/graphql" {
+                let request: Value = serde_json::from_slice(body).unwrap();
+                assert!(request["query"]
+                    .as_str()
+                    .unwrap()
+                    .contains("markPullRequestReadyForReview"));
+                assert_eq!(request["variables"]["id"], "PR_test_review");
+                assert_eq!(self.review_head, REVIEW_CANDIDATE);
+                assert!(self.review_draft);
+                self.review_draft = false;
+                if self.lose_ready_response {
+                    return StatusCode::BAD_GATEWAY.into_response();
+                }
+                return Json(
+                    json!({"data":{"markPullRequestReadyForReview":{"pullRequest":{
+                        "id":"PR_test_review", "isDraft":false, "headRefOid":self.review_head
+                    }}}}),
+                )
+                .into_response();
+            }
             return match (method, review_path) {
                 ("GET", p) if p.starts_with("git/ref/heads/") => {
                     if self.review_branch.is_empty() {
@@ -284,13 +306,17 @@ impl TargetMock {
                 ("POST", "pulls") => {
                     assert!(!self.review_pull);
                     assert_eq!(self.review_head, REVIEW_PACKET);
+                    let input: Value = serde_json::from_slice(body).unwrap();
+                    assert_eq!(input["draft"], true);
                     self.review_pull = true;
+                    self.review_draft = true;
                     (StatusCode::CREATED, Json(json!({"number":3}))).into_response()
                 }
                 ("PUT", "pulls/3/merge") => {
                     let data: Value = serde_json::from_slice(body).unwrap();
                     assert_eq!(data["sha"], REVIEW_CANDIDATE);
                     assert!(self.review_check_complete);
+                    assert!(!self.review_draft);
                     self.admitted = self.review_files.clone();
                     self.admitted
                         .insert(TARGET.into(), self.rebound[TARGET].clone());
@@ -745,9 +771,18 @@ async fn reviewed_publication_recovers_branch_and_merge_and_verifies_the_candida
         assert!(!mock.target.review_pull);
         mock.target.review_main_advanced = true;
         mock.target.lose_review_ref = false;
+        mock.target.lose_ready_response = true;
     }
-    fixture.service().resume(fixture.id).await.unwrap();
-    fixture.assert_waiting_target().await;
+    let status = fixture.service().resume(fixture.id).await.unwrap();
+    assert_eq!(
+        failure(&status),
+        FailureCode::TargetInitializationUnconfirmed
+    );
+    {
+        let mock = fixture.mock.lock().await;
+        assert!(!mock.target.review_draft);
+        assert!(mock.target.admitted.is_empty());
+    }
     fixture.service().resume(fixture.id).await.unwrap();
     let original_target = {
         let mut mock = fixture.mock.lock().await;

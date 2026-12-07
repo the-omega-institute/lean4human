@@ -147,7 +147,7 @@ async fn maintenance_checked(
             && run["event"] == "pull_request_target",
         ADMISSION,
     )?;
-    if run["status"] != "completed" {
+    if run["status"] != "completed" || run["conclusion"] == "skipped" {
         return Ok(false);
     }
     require(run["conclusion"] == "success", ADMISSION)?;
@@ -280,6 +280,7 @@ pub(in crate::provisioning) async fn deliver_source_review(
             let pull = create(request(Method::POST, "pulls").json(&json!({
                 "base": repo.default_branch,
                 "head": branch,
+                "draft": true,
                 "title": "feat(source): admit the reviewed frozen proposition",
                 "body": body,
             })))
@@ -352,8 +353,9 @@ pub(in crate::provisioning) async fn deliver_source_review(
         "audit_sha256": sha256(&audit_bytes),
     });
     let current: Value = serde_json::from_slice(&manifest).map_err(|_| ADMISSION)?;
-    if current == workspace.registry {
-        session
+    let bound_head;
+    let head = if current == workspace.registry {
+        bound_head = session
             .commit_review_files(
                 repo,
                 &branch,
@@ -362,9 +364,11 @@ pub(in crate::provisioning) async fn deliver_source_review(
                 "Bind the source review to its admission PR",
             )
             .await?;
-        return Ok(());
-    }
-    require(current == ready && changed(REGISTRY), ADMISSION)?;
+        bound_head.as_str()
+    } else {
+        require(current == ready && changed(REGISTRY), ADMISSION)?;
+        head
+    };
     let checker = workspace.registry["harness_revision"]
         .as_str()
         .and_then(paper_policy)
@@ -373,6 +377,14 @@ pub(in crate::provisioning) async fn deliver_source_review(
         sha256(&file(reader, repo, PROOF_WORKFLOW, base).await?) == checker.proof_digest,
         ADMISSION,
     )?;
+    if pull["draft"].as_bool().ok_or(ADMISSION)? {
+        let node = pull["node_id"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .ok_or(ADMISSION)?;
+        session.ready_source_review(&token, node, head).await?;
+        return Ok(());
+    }
     if !maintenance_checked(reader, repo, head, &branch).await? {
         return Ok(());
     }
