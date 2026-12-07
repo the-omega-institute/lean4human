@@ -33,9 +33,9 @@ This document pairs with the [Brand Audit, Strategy & Narrative Blueprint](brand
 |                                                                              |
 |  1. Home (/{locale}/)                                                        |
 |     - Hero Masthead + Live Inscription Specimen (backed by inscription)      |
-|     - Live Ledger Telemetry Bar (GET /api/v1/problems/overview)              |
+|     - Catalog Ledger Snapshot Bar (GET /api/v1/problems/overview, 10m Actor) |
 |     - 3-Step Discovery Journey (Stake -> Lean Assay -> Permanent Name)       |
-|     - Hot Frontier Veins (/api/v1/problems/hot + Vote)                       |
+|     - Hot Frontier Veins (/api/v1/problems/hot Actor + Vote)                 |
 |     - Inscribed Discoveries Gallery (proved/disproved + @discoverer plaque)  |
 |                                                                              |
 |  2. Story (/{locale}/story)                                                  |
@@ -58,7 +58,9 @@ This document pairs with the [Brand Audit, Strategy & Narrative Blueprint](brand
 |    pullRequestNumber, runId, runAttempt, runUrl, author { githubId, login }  |
 |  - GET /api/v1/problems          -> ProblemSummary (+ optional inscription)  |
 |  - GET /api/v1/problems/{id}     -> ProblemDetail  (+ optional inscription)  |
-|  - GET /api/v1/problems/overview -> CatalogOverview (live counts)            |
+|  - GET /api/v1/problems/overview -> CatalogOverviewBoard (Kameo Actor, 10m)  |
+|  - GET /api/v1/problems/tags|subjects -> CatalogTaxonomyBoard (Kameo Actor)  |
+|  - GET /api/v1/problems/hot      -> HotProblemsBoard (Kameo Actor + Vote)    |
 |  - Verus policies: api/src/catalog_policy.rs & browser_policy.rs             |
 +--------------------------------------+---------------------------------------+
                                        | ReadConcern::majority()
@@ -89,10 +91,10 @@ This document pairs with the [Brand Audit, Strategy & Narrative Blueprint](brand
 1. **Optional `inscription: Option<ProofInscription>` on `ProblemSummary` and `ProblemDetail`:**
    - Exposed for settled problems with a valid repository URL and a verified `acceptedSolution` receipt. While merge evidence or author identity is pending, the field is omitted and the verification history remains available.
    - Fields: `verdict` (`proved` | `disproved`), `proofSha`, `commitUrl`, `pullRequestNumber`, `pullRequestUrl`, `runId`, `runAttempt`, `runUrl`, `author` (`{ githubId, login } | null`), and `verifiedAt` (UTC RFC3339 derived from `proofRecords._id.timestamp()`).
-2. **`GET /api/v1/problems/overview` (`CatalogOverview`):**
+2. **`GET /api/v1/problems/overview` (`CatalogOverview`, Kameo Actor snapshot):**
    - Rejects unknown query parameters with HTTP `400 invalid_catalog_query`.
-   - Returns `{ totalProblems, unprovedProblems, provedProblems, disprovedProblems, inscribedDiscoverers }` over `problems::ready()` with a 3-second aggregation budget.
-   - `with_proof_decision()` supplies status counts. `inscribedDiscoverers` deduplicates the GitHub IDs of discoverers whose accepted proofs qualify for public inscriptions.
+   - Served purely from `CatalogOverviewBoard` (Kameo actor sharing `api/src/snapshots.rs` UTC ten-minute windows), returning `{ updatedAt, totalProblems, unprovedProblems, provedProblems, disprovedProblems, inscribedDiscoverers }` with zero MongoDB queries per HTTP read, last-success retention on DB error, and `503` before the first successful snapshot.
+   - `with_proof_decision()` supplies status counts. `inscribedDiscoverers` deduplicates the GitHub IDs of discoverers whose accepted proofs qualify for public inscriptions and links directly to `/{locale}/leaderboard` from the catalog ledger bar.
 3. **Verus Policy Proofs:**
    - `api/src/catalog_policy.rs`: verified pure helpers covering `inscription` exposure eligibility and overview total consistency.
    - `.chrono-harness/verification/browser_policy.rs` & `web/src/browserPolicy.ts`: `inscription_display(settled, has_inscription, has_author) -> Hidden | CommitOnly | Named`.

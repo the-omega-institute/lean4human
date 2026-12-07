@@ -6,11 +6,12 @@ use crate::proofs::{
     ProofInscription, ProofRecord, ProofVerdict,
 };
 use crate::publishing::MAX_SUBJECT_BYTES;
+use crate::snapshots::{GetSnapshot, PeriodicSnapshot, SnapshotSource};
 use crate::tags::{system_key, system_tags, Tag, TagCategory};
 use axum::extract::{Path, RawQuery};
 use futures_util::TryStreamExt;
 use mongodb::{
-    bson::{doc, Bson, Document},
+    bson::{doc, Bson, DateTime, Document},
     options::{Collation, IndexOptions},
     Collection, IndexModel,
 };
@@ -221,24 +222,12 @@ impl TagFilters {
         doc! {"$and": clauses}
     }
 
-    fn option_priority(&self) -> Bson {
-        let clauses: Vec<_> = self
-            .groups
-            .iter()
-            .map(|(category, keys)| {
-                let key_matches = doc! {"$or": [
-                    {"$in": ["$_id.key", {"$literal": keys}]},
-                    {"$gt": [{"$size": {"$setIntersection": ["$aliases", {"$literal": keys}]}}, 0]}
-                ]};
-                match category {
-                    Some(category) => {
-                        doc! {"$and": [{"$eq": ["$_id.category", *category]}, key_matches]}
-                    }
-                    None => key_matches,
-                }
-            })
-            .collect();
-        doc! {"$or": clauses}.into()
+    fn option_priority(&self, option: &TagOption) -> bool {
+        self.groups.iter().any(|(category, keys)| {
+            category.is_none_or(|category| category == option.tag.category.as_str())
+                && (keys.contains(&option.tag.key)
+                    || option.aliases.iter().any(|alias| keys.contains(alias)))
+        })
     }
 }
 
@@ -386,7 +375,7 @@ pub(crate) fn ready() -> Document {
     }}
 }
 
-#[derive(Default, Serialize, ToSchema)]
+#[derive(Clone, Default, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Literature {
     pub(crate) roles: Vec<String>,
@@ -427,7 +416,7 @@ impl Literature {
     }
 }
 
-#[derive(Serialize, ToSchema)]
+#[derive(Clone, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct LiteratureOrigin {
     /// Proposers identified by the cited source, in credit order.
@@ -442,7 +431,7 @@ pub(crate) struct LiteratureOrigin {
     pub(crate) reference_index: usize,
 }
 
-#[derive(Serialize, ToSchema)]
+#[derive(Clone, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct LiteratureContribution {
     pub(crate) kind: String,
@@ -709,9 +698,12 @@ struct OverviewDiscoverer {
     repository_url: String,
 }
 
-#[derive(Serialize, ToSchema)]
+#[derive(Clone, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
-struct CatalogOverview {
+pub(super) struct CatalogOverview {
+    /// UTC time at which this successful read began.
+    #[schema(format = DateTime)]
+    updated_at: String,
     total_problems: u64,
     unproved_problems: u64,
     proved_problems: u64,
@@ -719,12 +711,6 @@ struct CatalogOverview {
     inscribed_discoverers: u64,
 }
 
-/// Count public problems by current verdict and unique discoverers by GitHub ID.
-#[utoipa::path(get, path = "/api/v1/problems/overview", operation_id = "getProofCatalogOverview",
-    responses((status = 200, description = "Counts for the public proof catalog", body = CatalogOverview),
-        (status = 400, description = "Invalid catalog query"),
-        (status = 503, description = "Catalog unavailable"))
-)]
 async fn overview(
     State(app): State<App>,
     RawQuery(raw): RawQuery,
@@ -732,7 +718,31 @@ async fn overview(
     if raw.is_some_and(|query| !query.is_empty()) {
         return Err(INVALID_QUERY);
     }
-    let collection = app.public_problems.collection(&app.store).await?;
+    app.catalog_overview
+        .ask(GetSnapshot)
+        .await
+        .map(Json)
+        .map_err(|_| INVALID_RECORD)
+}
+
+pub(super) type CatalogOverviewBoard = PeriodicSnapshot<OverviewSource>;
+
+pub(super) struct OverviewSource(pub(super) Arc<store::Store>, pub(super) Arc<PublicProblems>);
+
+impl SnapshotSource for OverviewSource {
+    type Snapshot = CatalogOverview;
+    const UNAVAILABLE: ApiError = INVALID_RECORD;
+
+    async fn load(&self, at: DateTime) -> Result<CatalogOverview> {
+        let updated_at = at.try_to_rfc3339_string().map_err(|_| INVALID_RECORD)?;
+        catalog_overview(self.1.collection(&self.0).await?, updated_at).await
+    }
+}
+
+async fn catalog_overview(
+    collection: &Collection<Document>,
+    updated_at: String,
+) -> Result<CatalogOverview> {
     let row = collection
         .aggregate([
             doc! {"$match": ready()},
@@ -784,16 +794,17 @@ async fn overview(
         .map(|entry| entry.github_id)
         .collect::<HashSet<_>>()
         .len() as u64;
-    Ok(Json(CatalogOverview {
+    Ok(CatalogOverview {
+        updated_at,
         total_problems: row.total_problems,
         unproved_problems: row.unproved_problems,
         proved_problems: row.proved_problems,
         disproved_problems: row.disproved_problems,
         inscribed_discoverers,
-    }))
+    })
 }
 
-#[derive(Deserialize, Serialize, ToSchema)]
+#[derive(Clone, Deserialize, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Subjects {
     /// Display labels in the requested locale, in the same order as subjectKeys.
@@ -806,17 +817,17 @@ pub struct Subjects {
 struct SubjectRow {
     #[serde(rename = "_id")]
     key: String,
-    label: String,
+    labels: HashMap<String, Option<String>>,
 }
 
-/// List up to 100 subject keys used by published problems and their localized labels.
-#[utoipa::path(get, path = "/api/v1/problems/subjects", operation_id = "listProofSubjects",
-    params(
-        ("locale" = Option<String>, Query, description = "Registered display language. Defaults to English."),
-        ("subject" = Option<Vec<String>>, Query, style = Form, explode = true, description = "Include up to eight selected stable keys before filling the remaining options.")
-    ),
-    responses((status = 200, description = "Available subject filters for published problems", body = Subjects), (status = 400, description = "Invalid catalog query"), (status = 503, description = "Catalog unavailable"))
-)]
+impl SubjectRow {
+    fn label(&self, locale: &str) -> &str {
+        display_locales(locale)
+            .find_map(|code| self.labels.get(code).and_then(Option::as_deref))
+            .unwrap_or(&self.key)
+    }
+}
+
 async fn subjects(State(app): State<App>, RawQuery(raw): RawQuery) -> Result<Json<Subjects>> {
     let mut locale = None;
     let mut filters = TagFilters::default();
@@ -830,27 +841,44 @@ async fn subjects(State(app): State<App>, RawQuery(raw): RawQuery) -> Result<Jso
         }
     }
     let selected = filters.groups.remove(&None).unwrap_or_default();
-    // Any ready problem can supply a label for its key. Prefer the requested language
-    // across all of them, then English. Within one language choose a deterministic label.
+    let snapshot = app
+        .catalog_taxonomy
+        .ask(GetSnapshot)
+        .await
+        .map_err(|_| INVALID_RECORD)?;
+    let locale = locale.unwrap_or(&LOCALES.default_locale);
+    let mut rows: Vec<_> = snapshot.subjects.iter().collect();
+    // The cached rows are already in simple collation key order.
+    rows.sort_by_key(|row| !selected.contains(&row.key));
+    let (subject_keys, subjects) = rows
+        .into_iter()
+        .take(100)
+        .map(|row| (row.key.clone(), row.label(locale).to_owned()))
+        .unzip();
+    Ok(Json(Subjects {
+        subject_keys,
+        subjects,
+    }))
+}
+
+async fn subject_rows(collection: &Collection<Document>) -> Result<Vec<SubjectRow>> {
+    // Any ready problem can supply a label. Choose one deterministic label per locale.
     let mut group = doc! {"_id": "$subjects"};
-    let mut labels = Vec::new();
-    for code in display_locales(locale.unwrap_or(&LOCALES.default_locale)) {
+    let mut labels = doc! {};
+    for locale in &LOCALES.locales {
+        let code = &locale.code;
         let field = format!("label_{code}");
-        labels.push(format!("${field}"));
+        labels.insert(code, format!("${field}"));
         group.insert(field, doc! {"$max": subject_translation(code, "$subjects")});
     }
-    labels.push("$_id".to_owned());
-    let collection = app.public_problems.collection(&app.store).await?;
     let pipeline = [
         doc! {"$match": ready()},
         doc! {"$unwind": "$subjects"},
         doc! {"$match": {"subjects": {"$type": "string", "$ne": ""}}},
         doc! {"$group": group},
-        doc! {"$project": {"label": {"$ifNull": labels}, "selected": {"$in": ["$_id", {"$literal": selected}]}}},
-        doc! {"$sort": {"selected": -1, "_id": 1}},
-        doc! {"$limit": 100},
+        doc! {"$project": {"labels": labels}},
     ];
-    let rows: Vec<SubjectRow> = collection
+    let mut rows: Vec<SubjectRow> = collection
         .aggregate(pipeline)
         .with_type()
         .collation(catalog_collation())
@@ -858,14 +886,11 @@ async fn subjects(State(app): State<App>, RawQuery(raw): RawQuery) -> Result<Jso
         .await?
         .try_collect()
         .await?;
-    let (subject_keys, subjects) = rows.into_iter().map(|row| (row.key, row.label)).unzip();
-    Ok(Json(Subjects {
-        subject_keys,
-        subjects,
-    }))
+    rows.sort_unstable_by(|a, b| a.key.as_str().cmp(b.key.as_str()));
+    Ok(rows)
 }
 
-#[derive(Deserialize, Serialize, ToSchema)]
+#[derive(Clone, Deserialize, Serialize, ToSchema)]
 struct TagOption {
     #[serde(flatten)]
     tag: Tag,
@@ -879,21 +904,6 @@ struct TagOptions {
     tags: Vec<TagOption>,
 }
 
-/// Return up to 100 bilingual tag options, including the original-source proof form before its first use.
-#[utoipa::path(get, path = "/api/v1/problems/tags", operation_id = "listProofTags",
-    params(
-        ("locale" = Option<String>, Query, description = "Registered display language used to order suggestions. Defaults to English."),
-        ("subject" = Option<Vec<String>>, Query, style = Form, explode = true, description = "Prioritize selected legacy stable keys in any category."),
-        ("tag.status" = Option<Vec<String>>, Query, style = Form, explode = true, description = "Lean result keys: unproved, proved, disproved. Use all alone to select every status."),
-        ("tag.background" = Option<Vec<String>>, Query, style = Form, explode = true, description = "Literature roles or unknown. Repeated keys in this category match any."),
-        ("tag.contribution" = Option<Vec<String>>, Query, style = Form, explode = true, description = "Verified contribution kinds. Repeated keys in this category match any."),
-        ("tag.subject" = Option<Vec<String>>, Query, style = Form, explode = true, description = "Prioritize selected subject keys (up to eight total)."),
-        ("tag.source" = Option<Vec<String>>, Query, style = Form, explode = true, description = "Prioritize selected source keys (up to eight total)."),
-        ("tag.form" = Option<Vec<String>>, Query, style = Form, explode = true, description = "Prioritize selected form keys (up to eight total)."),
-        ("tag.collection" = Option<Vec<String>>, Query, style = Form, explode = true, description = "Prioritize selected collection keys (up to eight total).")
-    ),
-    responses((status = 200, description = "Available tag filters for published problems", body = TagOptions), (status = 400, description = "Invalid catalog query"), (status = 503, description = "Catalog unavailable"))
-)]
 async fn tags(State(app): State<App>, RawQuery(raw): RawQuery) -> Result<Json<TagOptions>> {
     let mut locale = None;
     let mut filters = TagFilters::default();
@@ -906,14 +916,90 @@ async fn tags(State(app): State<App>, RawQuery(raw): RawQuery) -> Result<Json<Ta
         }
     }
     let language = locale.unwrap_or(&LOCALES.default_locale);
-    let collection = app.public_problems.collection(&app.store).await?;
-    let selected: Vec<_> = filters.groups.values().flatten().collect();
+    let snapshot = app
+        .catalog_taxonomy
+        .ask(GetSnapshot)
+        .await
+        .map_err(|_| INVALID_RECORD)?;
+    let selected: HashSet<&str> = filters
+        .groups
+        .values()
+        .flatten()
+        .map(String::as_str)
+        .collect();
     let system: Vec<_> = system_tags()
         .map(|tag| TagOption {
             tag,
             aliases: vec![],
         })
         .collect();
+    let mut editorial: Vec<_> = snapshot.tags.iter().collect();
+    editorial.sort_unstable_by_key(|row| {
+        let tag = &row.option.tag;
+        let label = match language {
+            "en" => tag.en.as_str(),
+            "zh" => tag.zh.as_str(),
+            _ => "",
+        };
+        (
+            !filters.option_priority(&row.option),
+            !row.suggested.unwrap_or_default(),
+            tag.category.as_str(),
+            label,
+            tag.key.as_str(),
+        )
+    });
+    let mut tags: Vec<_> = editorial
+        .into_iter()
+        .take(policy::editorial_options_limit(system.len()))
+        .map(|row| {
+            let mut option = row.option.clone();
+            option
+                .aliases
+                .retain(|alias| selected.contains(alias.as_str()));
+            option
+        })
+        .collect();
+    let (selected, rest): (Vec<_>, Vec<_>) = system.into_iter().partition(|option| {
+        filters
+            .system
+            .get(&option.tag.category)
+            .is_some_and(|keys| keys.contains(&option.tag.key))
+    });
+    tags.splice(0..0, selected);
+    tags.extend(rest);
+    Ok(Json(TagOptions { tags }))
+}
+
+#[derive(Deserialize)]
+struct EditorialTagRow {
+    #[serde(flatten)]
+    option: TagOption,
+    suggested: Option<bool>,
+}
+
+pub(super) struct Taxonomy {
+    tags: Vec<EditorialTagRow>,
+    subjects: Vec<SubjectRow>,
+}
+
+pub(super) type CatalogTaxonomyBoard = PeriodicSnapshot<TaxonomySource>;
+
+pub(super) struct TaxonomySource(pub(super) Arc<store::Store>, pub(super) Arc<PublicProblems>);
+
+impl SnapshotSource for TaxonomySource {
+    type Snapshot = Arc<Taxonomy>;
+    const UNAVAILABLE: ApiError = INVALID_RECORD;
+
+    async fn load(&self, _: DateTime) -> Result<Self::Snapshot> {
+        let collection = self.1.collection(&self.0).await?;
+        let (tags, subjects) =
+            tokio::try_join!(editorial_tag_rows(collection), subject_rows(collection))?;
+        Ok(Arc::new(Taxonomy { tags, subjects }))
+    }
+}
+
+async fn editorial_tag_rows(collection: &Collection<Document>) -> Result<Vec<EditorialTagRow>> {
     let mut pipeline = vec![
         doc! {"$match": ready()},
         doc! {"$project": {"tags": 1, "tagKeyAliases": 1}},
@@ -926,15 +1012,12 @@ async fn tags(State(app): State<App>, RawQuery(raw): RawQuery) -> Result<Json<Ta
             "suggested": true
         }]}]}},
     ];
-    // Only the aliases in the incoming bookmark are needed to label and
-    // canonicalize its filters. Keep the directory response bounded.
     let aliases = doc! {"$map": {
         "input": {"$filter": {
             "input": {"$ifNull": ["$tagKeyAliases", []]}, "as": "a",
             "cond": {"$and": [
                 {"$eq": ["$$a.category", "$tags.category"]},
-                {"$eq": ["$$a.key", "$tags.key"]},
-                {"$in": ["$$a.alias", {"$literal": selected}]}
+                {"$eq": ["$$a.key", "$tags.key"]}
             ]}
         }},
         "as": "a", "in": "$$a.alias"
@@ -948,28 +1031,20 @@ async fn tags(State(app): State<App>, RawQuery(raw): RawQuery) -> Result<Json<Ta
         }},
         doc! {"$set": {"aliases": {"$reduce": {"input": "$aliasSets", "initialValue": [],
             "in": {"$setUnion": ["$$value", "$$this"]}}}}},
-        doc! {"$set": {"selected": filters.option_priority()}},
-        doc! {"$sort": {"selected": -1, "suggested": -1, "_id.category": 1, language: 1, "_id.key": 1}},
-        doc! {"$limit": policy::editorial_options_limit(system.len()) as i64},
-        doc! {"$project": {"_id": 0, "category": "$_id.category", "key": "$_id.key", "en": 1, "zh": 1, "aliases": 1}},
+        doc! {"$project": {"_id": 0, "category": "$_id.category", "key": "$_id.key", "en": 1, "zh": 1, "aliases": 1, "suggested": 1}},
     ]);
-    let mut tags: Vec<TagOption> = collection
+    let mut rows: Vec<EditorialTagRow> = collection
         .aggregate(pipeline)
-        .with_type::<TagOption>()
+        .with_type()
         .collation(catalog_collation())
         .max_time(MAX_TIME)
         .await?
         .try_collect()
         .await?;
-    let (selected, rest): (Vec<_>, Vec<_>) = system.into_iter().partition(|option| {
-        filters
-            .system
-            .get(&option.tag.category)
-            .is_some_and(|keys| keys.contains(&option.tag.key))
-    });
-    tags.splice(0..0, selected);
-    tags.extend(rest);
-    Ok(Json(TagOptions { tags }))
+    for row in &mut rows {
+        row.option.aliases.sort_unstable();
+    }
+    Ok(rows)
 }
 
 #[derive(Serialize, ToSchema)]
@@ -1406,7 +1481,7 @@ async fn detail(
 
 #[derive(utoipa::OpenApi)]
 #[openapi(
-    paths(list, overview, detail, subjects, tags),
+    paths(list, detail),
     components(schemas(
         CatalogOverview,
         ProofStatus,

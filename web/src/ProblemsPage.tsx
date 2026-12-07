@@ -2,8 +2,8 @@ import { problemAction } from './browserPolicy.ts'
 import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import {
-  ArrowLeft, ArrowRight, ArrowUpRight, BookOpen, Check,
-  Award, Code2, Copy, GitCommitHorizontal, ListFilter, Search, X,
+  ArrowLeft, ArrowRight, ArrowUpRight, BookOpen, Check, ChevronDown,
+  Award, Code2, Copy, GitCommitHorizontal, ListFilter, Search, SlidersHorizontal, X,
 } from 'lucide-react'
 import { messages } from './messages'
 import { navigateTo, pageHref, type Locale } from './locale'
@@ -94,34 +94,44 @@ function TagPicker({ locale, filters }: { locale: Locale; filters: ProblemFilter
   const [manualKey, setManualKey] = useState('')
   const manualHref = addTagFilter(locale, filters, { category, key: manualKey })
   const collections = catalogCollections(available)
+  const [expanded, setExpanded] = useState(false)
 
   return <div className="catalog-tag-picker">
-    <div className="catalog-selection">
-      <h2><ListFilter size={16} aria-hidden="true" />{t.selectedTags}</h2>
-      {filters.tags.length > 0 ? <ul className="catalog-tags">
-        {filters.tags.map(filter => {
-          const tag = filter.category === 'legacy'
-            ? selectedTag(available.filter(option => editorialCategories.some(group => group === option.category)), filter.key)
-            : selectedTag(available, filter.key, filter.category)
-          const label = tag ? tagName(tag, locale) : filter.key
-          return <li key={filter.category + ':' + filter.key}>
-            <a href={removeTagFilter(locale, filters, filter)} aria-label={t.remove.replace('{tag}', () => label)}>
-              <TagIcon category={tag?.category ?? filter.category} tagKey={tag?.key ?? filter.key} />
-              {label}<X size={13} aria-hidden="true" />
-            </a>
-          </li>
-        })}
-      </ul> : <span>{t.all}</span>}
-      {filters.tags.length > 0 && <a className="catalog-text-link" href={catalogHref(locale, { ...filters, tags: [] })}>{t.clearTags}</a>}
+    <div className="catalog-filter-bar">
+      <div className="catalog-selection">
+        <h2><ListFilter size={15} aria-hidden="true" />{t.selectedTags}</h2>
+        {filters.tags.length > 0 ? <ul className="catalog-tags">
+          {filters.tags.map(filter => {
+            const tag = filter.category === 'legacy'
+              ? selectedTag(available.filter(option => editorialCategories.some(group => group === option.category)), filter.key)
+              : selectedTag(available, filter.key, filter.category)
+            const label = tag ? tagName(tag, locale) : filter.key
+            return <li key={filter.category + ':' + filter.key}>
+              <a href={removeTagFilter(locale, filters, filter)} aria-label={t.remove.replace('{tag}', () => label)}>
+                <TagIcon category={tag?.category ?? filter.category} tagKey={tag?.key ?? filter.key} />
+                {label}<X size={13} aria-hidden="true" />
+              </a>
+            </li>
+          })}
+        </ul> : <span>{t.all}</span>}
+        {filters.tags.length > 0 && <a className="catalog-text-link" href={catalogHref(locale, { ...filters, tags: [] })}>{t.clearTags}</a>}
+      </div>
+      {collections.length > 0 && <nav className="catalog-shortcuts" aria-label={t.collection}>{collections.map(({ name, tags }) => {
+        const current = tags.length === filters.tags.length && tags.every(tag => filters.tags.some(filter => sameTag(tag, filter)))
+        return <a key={name} href={catalogHref(locale, { ...allProblems, tags })} aria-current={current ? 'true' : undefined}>{t[name]}</a>
+      })}</nav>}
+      <button type="button" className="catalog-filter-toggle" aria-expanded={expanded} aria-controls="catalog-filter-drawer"
+        onClick={() => setExpanded(open => !open)}>
+        <SlidersHorizontal size={15} aria-hidden="true" />{t.filters}<ChevronDown size={15} aria-hidden="true" />
+      </button>
     </div>
-    <details className="catalog-filter-options">
-      <summary>{t.filters}</summary>
+    <div className="catalog-filter-drawer" id="catalog-filter-drawer" hidden={!expanded}>
       {!result && <p role="status">{t.loadingTags}</p>}
       <div className="catalog-tag-groups">
         {tagCategories.map(group => {
           const choices = tagOptions(available.filter(tag => tag.category === group), locale)
           if (!choices.length) return null
-          return <div className="catalog-tag-group" key={group}>
+          return <div className="catalog-tag-group" key={group} data-wide={choices.length > 6 ? 'true' : undefined}>
             <h3 id={'group-' + group}><CategoryIcon category={group} />{t[group]}</h3>
             <ul className="catalog-tags" aria-labelledby={'group-' + group}>
               {choices.map(({ tag, label }) => {
@@ -135,24 +145,23 @@ function TagPicker({ locale, filters }: { locale: Locale; filters: ProblemFilter
           </div>
         })}
       </div>
-      {result && 'error' in result && <p role="alert">{t.tagsUnavailable} <button type="button" onClick={retry}>{t.retry}</button></p>}
-      <details className="catalog-manual">
-        <summary>{t.tagExact}</summary>
-        <form className="catalog-tag-form" onSubmit={event => {
-          event.preventDefault()
-          if (manualHref) navigateTo(manualHref)
-        }}>
-          <select aria-label={t.tagCategory} value={category} onChange={event => setCategory(event.target.value as TagCategory)}>
-            {editorialCategories.map(group => <option key={group} value={group}>{t[group]}</option>)}
-          </select>
-          <input aria-label={t.tagExact} value={manualKey} maxLength={maxTagKeyBytes} onChange={event => setManualKey(event.target.value)} />
-          <button type="submit" disabled={!manualHref}>{t.add}</button>
-        </form>
-      </details>
-      {collections.length > 0 && <nav aria-label={t.collection}>{collections.map(({ name, tags }) =>
-        <a key={name} href={catalogHref(locale, { ...allProblems, tags })}>{t[name]}</a>
-      )}</nav>}
-    </details>
+      <div className="catalog-filter-footer">
+        {result && 'error' in result && <p role="alert">{t.tagsUnavailable} <button type="button" onClick={retry}>{t.retry}</button></p>}
+        <details className="catalog-manual">
+          <summary>{t.tagExact}</summary>
+          <form className="catalog-tag-form" onSubmit={event => {
+            event.preventDefault()
+            if (manualHref) navigateTo(manualHref)
+          }}>
+            <select aria-label={t.tagCategory} value={category} onChange={event => setCategory(event.target.value as TagCategory)}>
+              {editorialCategories.map(group => <option key={group} value={group}>{t[group]}</option>)}
+            </select>
+            <input aria-label={t.tagExact} value={manualKey} maxLength={maxTagKeyBytes} onChange={event => setManualKey(event.target.value)} />
+            <button type="submit" disabled={!manualHref}>{t.add}</button>
+          </form>
+        </details>
+      </div>
+    </div>
   </div>
 }
 

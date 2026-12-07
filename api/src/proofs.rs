@@ -1213,6 +1213,12 @@ async fn publish_receipt(
     app.store
         .insert_verified_proof(attempt.registration.proof_filter(), citation)
         .await?;
+    let _ = app
+        .hot_problems
+        .tell(votes::MarkResolved {
+            problem_id: attempt.registration.problem_id.clone(),
+        })
+        .await;
     Ok(ReceiptStatus {
         merge_pending,
         ..ReceiptStatus::verified(verdict)

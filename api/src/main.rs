@@ -17,6 +17,7 @@ mod provisioning;
 mod publication_policy;
 mod publishing;
 mod replay;
+mod snapshots;
 mod store;
 mod tag_filter_budget;
 mod tags;
@@ -110,11 +111,14 @@ pub struct Application {
     config: catalog::AppConfig,
     spec: Value,
     pub problem_provisioner: provisioning::ProblemProvisioner,
-    store: store::Store,
-    public_problems: problems::PublicProblems,
-    problem_votes: votes::ProblemVotes,
+    store: Arc<store::Store>,
+    public_problems: Arc<problems::PublicProblems>,
+    problem_votes: Arc<votes::ProblemVotes>,
     account_contributions: contributions::AccountContributions,
     leaderboard: ActorRef<leaderboard::ContributorBoard>,
+    catalog_overview: ActorRef<problems::CatalogOverviewBoard>,
+    catalog_taxonomy: ActorRef<problems::CatalogTaxonomyBoard>,
+    hot_problems: ActorRef<votes::HotProblemsBoard>,
     identity: identity::Verifier,
     browser: Option<auth::Browser>,
     github: github::GitHub,
@@ -153,7 +157,7 @@ impl Application {
         if org_base.path() != "/" {
             return Err("NYXID_BASE_URL must be an origin".into());
         }
-        let store = store::Store::new(env).await?;
+        let store = Arc::new(store::Store::new(env).await?);
         let github = github::GitHub::new(env, browser.as_ref(), &store.db)?;
         let deployed_org = env.get("NYXID_ORG_ID");
         let publisher_org = env.get("L4H_PUBLISHER_ORG_ID");
@@ -180,6 +184,8 @@ impl Application {
             return Err("GitHub App and repository webhooks require distinct secrets".into());
         }
         let identity = identity::Verifier::new(env, &store.db, agent_service.as_ref())?;
+        let public_problems = Arc::new(problems::PublicProblems::default());
+        let problem_votes = Arc::new(votes::ProblemVotes::default());
         Ok(Arc::new(Self {
             config,
             spec,
@@ -197,10 +203,25 @@ impl Application {
             actions: permissions::ACTIONS,
             policy_cache: Default::default(),
             identity,
-            leaderboard: leaderboard::ContributorBoard::spawn(store.db.clone()),
+            leaderboard: leaderboard::ContributorBoard::spawn(leaderboard::ContributorSource(
+                store.db.clone(),
+            )),
+            catalog_overview: problems::CatalogOverviewBoard::spawn(problems::OverviewSource(
+                store.clone(),
+                public_problems.clone(),
+            )),
+            catalog_taxonomy: problems::CatalogTaxonomyBoard::spawn(problems::TaxonomySource(
+                store.clone(),
+                public_problems.clone(),
+            )),
+            hot_problems: votes::HotProblemsBoard::spawn(votes::HotProblemsSource {
+                store: store.clone(),
+                catalog: public_problems.clone(),
+                votes: problem_votes.clone(),
+            }),
             store,
-            public_problems: problems::PublicProblems::default(),
-            problem_votes: votes::ProblemVotes::default(),
+            public_problems,
+            problem_votes,
             account_contributions: contributions::AccountContributions::default(),
         }))
     }
@@ -271,8 +292,22 @@ async fn main() -> std::result::Result<(), Box<dyn Error>> {
         _ = app.problem_provisioner.run_pending_publishers() => unreachable!(),
         _ = proofs::run_pending(&app) => unreachable!(),
     };
-    app.leaderboard.stop_gracefully().await?;
-    app.leaderboard.wait_for_shutdown().await;
+    let stops = tokio::join!(
+        app.leaderboard.stop_gracefully(),
+        app.catalog_overview.stop_gracefully(),
+        app.catalog_taxonomy.stop_gracefully(),
+        app.hot_problems.stop_gracefully(),
+    );
+    tokio::join!(
+        app.leaderboard.wait_for_shutdown(),
+        app.catalog_overview.wait_for_shutdown(),
+        app.catalog_taxonomy.wait_for_shutdown(),
+        app.hot_problems.wait_for_shutdown(),
+    );
+    stops.0?;
+    stops.1?;
+    stops.2?;
+    stops.3?;
     served?;
     Ok(())
 }

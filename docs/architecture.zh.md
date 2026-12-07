@@ -90,11 +90,18 @@ Entity.execute
 
 **需要命令顺序或历史恢复时用 Kameo 事件溯源。** ReplayGuard 记录已经消费的一次性断言。订单系统可以每个订单一条流，不同订单交给不同 worker 并行处理。同一条热点流的写入仍要串行。模板的 ReplayGuard 按签发方、受众和服务共享流，单纯增加 API 副本无法提高这条流的写入上限。
 
-### 贡献者排行榜
+### 贡献者排行榜与公开聚合快照 Actor
 
-每道已发布的题目最多贡献一分。门户核对题仓受保护 main 的第一父提交历史、原 PR 作者和当前目标的证明或否证回执，把首解的回执 ID 与合入提交固定在题目上。题目详情用这份记录展示作者、PR 和合入提交。匿名接口 `GET /api/v1/leaderboard` 按同一记录上的 GitHub 数字 ID 汇总题数，返回前 100 人。通过验证的后续解答仍可在个人贡献和题目验证历史中查看。[计分规格](../spec/catalog.zh.md#按被接纳的首解题数比较贡献者)
+全仓 5 个全局公开聚合读接口全部由常驻 Kameo actor 托管内存快照，避免浏览器高频刷新对 MongoDB 施加全表聚合压力。这些 actor 共用 [`api/src/snapshots.rs`](../api/src/snapshots.rs) 的周期快照调度：每个 API 副本在启动时立即计算首个快照，随后为自己安排下一次 UTC 整十分钟（`:00 / :10 / :20 / :30 / :40 / :50`）的刷新消息；无人访问时也会照常更新，计时等待期间仍可处理读取消息。聚合失败时保留上次成功快照，首次成功前返回 503；服务退出时在 `main.rs` 统一优雅关闭全部 actor。不同副本的取数时间可能有秒级差异。
 
-每个 API 副本启动一个常驻的 Kameo actor。actor 首次运行时计算榜单，随后为自己安排下一次 UTC 整十分钟的刷新消息。计时等待期间仍可处理读取消息。actor 串行处理消息，计算成功后替换自己保存的榜单和 `updatedAt`。即使无人访问，作业也会照常执行。HTTP 请求只读最近发布的结果。聚合失败时保留上次成功快照，首次成功前返回 503。不同副本的取数时间可能有秒级差异。网页按十分钟边界取榜，当新榜仍在生成时会保留旧榜和时间，稍后补读一次。
+| Kameo Actor | 负责接口 | 读请求是否查询 DB | 更新方式 |
+| --- | --- | --- | --- |
+| `ContributorBoard` | `GET /api/v1/leaderboard` | 否（纯内存快照，带 `updatedAt`） | 启动 + UTC 每 10 分钟 |
+| `CatalogOverviewBoard` | `GET /api/v1/problems/overview` | 否（纯内存快照，带 `updatedAt`） | 启动 + UTC 每 10 分钟 |
+| `CatalogTaxonomyBoard` | `GET /api/v1/problems/tags`、`GET /api/v1/problems/subjects` | 否（纯内存完成选中置顶、别名过滤、排序与 100 项截断） | 启动 + UTC 每 10 分钟 |
+| `HotProblemsBoard` | `GET /api/v1/problems/hot` | 匿名请求否；已登录请求仅对返回的 ≤20 道题做覆盖索引点查以标记 `voted` | 启动 + UTC 每 10 分钟；`PUT /vote` 新增票后通过内存 `RecordVote` 即时更新排序，发现已结题时内存移除 |
+
+关于榜单口径：每道已发布的题目最多贡献一分。门户核对题仓受保护 main 的第一父提交历史、原 PR 作者和当前目标的证明或否证回执，把首解的回执 ID 与合入提交固定在题目上。题目详情用这份记录展示作者、PR 和合入提交。匿名接口 `GET /api/v1/leaderboard` 按同一记录上的 GitHub 数字 ID 汇总题数，返回前 100 人。通过验证的后续解答仍可在个人贡献和题目验证历史中查看。排行榜页与首页/故事页的命题账本概览条均在打开后立即读快照，并在每个十分钟 UTC 边界自动同步；当新快照仍在生成时保留上次成功内容与时间，稍后补读一次。[计分规格](../spec/catalog.zh.md#按被接纳的首解题数比较贡献者) · [公开聚合 Actor 路线图 #288](https://github.com/the-omega-institute/lean4human/issues/288)
 
 ### 查询投影与自动扩容
 

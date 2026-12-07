@@ -9,7 +9,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
-    "test": "node --test src/permissions.test.ts src/config.test.ts src/account.test.ts src/locale.test.ts src/portalTools.test.ts src/hotProblems.test.ts src/leaderboard.test.ts"
+    "test": "node --test src/permissions.test.ts src/config.test.ts src/account.test.ts src/locale.test.ts src/portalTools.test.ts src/hotProblems.test.ts src/leaderboard.test.ts src/problems.test.ts src/agentPrompt.test.ts"
   },
   "dependencies": {
     "@chronoai/nyx-assistant-sdk": "github:ChronoAIProject/nyx-assistant-sdk#v0.3.0",

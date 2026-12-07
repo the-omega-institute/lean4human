@@ -1,15 +1,17 @@
 import { useEffect, useRef, useState } from 'react'
+import type { ReactNode } from 'react'
 import { ArrowRight, Award, BookOpen, Pickaxe, ScanLine, ScrollText, TrendingUp } from 'lucide-react'
 import { pageHref } from './locale'
 import type { Locale } from './locale'
 import { OriginByline, ProblemContext, ProblemTags, TagIcon } from './ProblemContext'
 import { messages } from './messages'
 import { VoteButton, VoteCount } from './ProblemVote'
-import { allProblems, catalogHref, problemHref, proofStatuses, readCatalogOverview, readVerifiedExample } from './problems'
-import type { CatalogOverview, ProblemSummary, ProofStatus } from './problems'
+import { allProblems, catalogHref, problemHref, proofStatuses, readVerifiedExample, watchCatalogOverview } from './problems'
+import type { CatalogOverviewState, ProblemSummary, ProofStatus } from './problems'
 import { ProblemVoteError, readHotProblems, voteForProblem } from './hotProblems'
 import type { HotProblem } from './hotProblems'
 import { HeroInscriptionPlate, InlineInscriptionBadge } from './DiscoveryInscription'
+import { AgentQuickstart } from './AgentQuickstart'
 import type { BrowserAccount } from './useBrowserAccount'
 import './home.css'
 
@@ -92,48 +94,75 @@ function VerifiedExamples({ locale, proved, disproved }: {
   </section>
 }
 
+// The catalog actor publishes a snapshot every 10 minutes. Keep the last good
+// counts on screen while a newer snapshot is pending or a refresh fails.
 export function LedgerTelemetry({ locale }: { locale: Locale }) {
   const copy = messages(locale, 'home')
   const problemCopy = messages(locale, 'problems')
-  const [attempt, setAttempt] = useState(0)
-  const [loaded, setLoaded] = useState<{ attempt: number; overview: CatalogOverview | 'error' }>()
+  const shellCopy = messages(locale, 'shell')
+  const [{ snapshot, status }, setState] = useState<CatalogOverviewState>({ snapshot: null, status: 'loading' })
+  const watcher = useRef<ReturnType<typeof watchCatalogOverview> | null>(null)
   useEffect(() => {
-    const request = new AbortController()
-    void readCatalogOverview(request.signal).then(
-      overview => { if (!request.signal.aborted) setLoaded({ attempt, overview }) },
-      () => { if (!request.signal.aborted) setLoaded({ attempt, overview: 'error' }) },
-    )
-    return () => request.abort()
-  }, [attempt])
-  const overview = loaded?.attempt === attempt ? loaded.overview : undefined
-
-  if (overview === 'error') return <p className="home-ledger-unavailable" role="status">
-    {copy.ledgerUnavailable} <button type="button" className="home-retry" onClick={() => setAttempt(value => value + 1)}>{copy.retry}</button>
-  </p>
+    const view = watchCatalogOverview(setState)
+    watcher.current = view
+    return () => {
+      view.stop()
+      watcher.current = null
+    }
+  }, [])
 
   const number = new Intl.NumberFormat(locale)
+  const date = new Intl.DateTimeFormat(locale, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short' })
+  // An API that predates updatedAt still returns valid counts without a time.
+  const updatedAt = snapshot?.updatedAt
+  const total = snapshot ? (new Intl.PluralRules(locale).select(snapshot.totalProblems) === 'one' ? copy.ledgerTotalOne : copy.ledgerTotalOther)
+    .replace('{count}', number.format(snapshot.totalProblems)) : copy.ledgerAll
   const stats = [
-    { key: 'unprovedProblems', label: copy.statOpen, href: statusHref(locale, 'unproved'), icon: <TagIcon category="status" tagKey="unproved" /> },
-    { key: 'provedProblems', label: problemCopy.verdictProved, href: statusHref(locale, 'proved'), icon: <TagIcon category="status" tagKey="proved" /> },
-    { key: 'disprovedProblems', label: problemCopy.verdictDisproved, href: statusHref(locale, 'disproved'), icon: <TagIcon category="status" tagKey="disproved" /> },
-    { key: 'inscribedDiscoverers', label: copy.statDiscoverers, href: statusHref(locale, 'proved', 'disproved'), icon: <Award className="home-stat-award" size={15} aria-hidden="true" /> },
+    { key: 'unprovedProblems', status: 'unproved', label: problemCopy.unproved },
+    { key: 'provedProblems', status: 'proved', label: problemCopy.verdictProved },
+    { key: 'disprovedProblems', status: 'disproved', label: problemCopy.verdictDisproved },
   ] as const
-  const total = overview && (new Intl.PluralRules(locale).select(overview.totalProblems) === 'one' ? copy.ledgerTotalOne : copy.ledgerTotalOther)
-    .replace('{count}', number.format(overview.totalProblems))
+  const value = (icon: ReactNode, count?: number) => <span className="home-stat-value" data-pending={count === undefined || undefined}>
+    {icon}{count === undefined ? '—' : number.format(count)}
+  </span>
+  const retry = <button type="button" className="home-retry" onClick={() => void watcher.current?.refresh()}>{copy.retry}</button>
 
-  return <section className="home-ledger" aria-labelledby="ledger-heading" aria-busy={!overview}>
-    <div className="home-ledger-caption">
-      <h2 id="ledger-heading"><span className="home-live-dot" aria-hidden="true" />{copy.ledgerTitle}</h2>
-      <p>{total ?? copy.ledgerLoading}</p>
+  return <section className="home-ledger" aria-labelledby="ledger-heading" aria-busy={status === 'loading'}>
+    <header className="home-ledger-header">
+      <div className="home-ledger-title">
+        <h2 id="ledger-heading">{copy.ledgerTitle}</h2>
+        <a className="home-ledger-total" href={catalogHref(locale, allProblems)}>{total}<ArrowRight size={14} aria-hidden="true" /></a>
+      </div>
+      <p className="home-ledger-time">
+        <span>{copy.ledgerSchedule}</span>
+        {updatedAt && <span>{copy.ledgerUpdated} <time dateTime={updatedAt}>{date.format(new Date(updatedAt))}</time></span>}
+        {!snapshot && status === 'loading' && <span role="status">{copy.ledgerLoading}</span>}
+      </p>
+    </header>
+    {/* Segments reuse the status icon tones, so the bar matches the icons below. */}
+    <div className="home-ledger-bar" aria-hidden="true">
+      {snapshot && snapshot.totalProblems > 0 && stats.map(stat => snapshot[stat.key] > 0
+        && <span key={stat.key} className="catalog-symbol" data-tone={stat.status} style={{ flexGrow: snapshot[stat.key] }} />)}
     </div>
-    <ul className="home-ledger-stats">
-      {stats.map(stat => <li key={stat.key}>
-        <a href={stat.href}>
-          <span className="home-stat-value">{overview ? number.format(overview[stat.key]) : '—'}</span>
-          <span className="home-stat-label">{stat.icon}{stat.label}</span>
+    {snapshot && status === 'delayed' && <p className="home-ledger-notice" role="status">{copy.ledgerDelayed}</p>}
+    {snapshot && status === 'error' && <p className="home-ledger-notice"><span role="status">{copy.ledgerStale}</span> {retry}</p>}
+    {!snapshot && status === 'error'
+      ? <p className="home-ledger-unavailable"><span role="status">{copy.ledgerUnavailable}</span> {retry}</p>
+      : <div className="home-ledger-body">
+        <ul className="home-ledger-stats" aria-label={copy.browseStatus}>
+          {stats.map(stat => <li key={stat.key}>
+            <a href={statusHref(locale, stat.status)}>
+              {value(<TagIcon category="status" tagKey={stat.status} />, snapshot?.[stat.key])}
+              <span className="home-stat-label">{stat.label}</span>
+            </a>
+          </li>)}
+        </ul>
+        <a className="home-ledger-discoverers" href={pageHref(locale, 'leaderboard')}>
+          {value(<Award size={15} aria-hidden="true" />, snapshot?.inscribedDiscoverers)}
+          <span className="home-stat-label">{copy.statDiscoverers}</span>
+          <span className="home-ledger-cue">{shellCopy.leaderboard}<ArrowRight size={14} aria-hidden="true" /></span>
         </a>
-      </li>)}
-    </ul>
+      </div>}
   </section>
 }
 
@@ -248,6 +277,7 @@ export function HomePage({ locale, account }: { locale: Locale; account: Browser
       <HeroInscriptionPlate locale={locale} specimen={heroSpecimen([proved.example, disproved.example])} />
     </header>
     <LedgerTelemetry locale={locale} />
+    <AgentQuickstart locale={locale} />
     <DiscoveryJourney locale={locale} />
     <div className="home-directory">
       {!hasOpenProblems && examples}

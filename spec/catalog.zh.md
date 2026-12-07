@@ -180,7 +180,7 @@
 
 `lean4human/hot-problem-voting`
 
-- 中英文首页最多展示 20 道已经公开且待证明的题，按累计票数、发布时间和正式题号降序排列。题名和标签按所选语言显示，缺译时依次使用英文和原文。每道题链接到详情，首页提供完整题库入口。
+- 中英文首页最多展示 20 道已经公开且待证明的题，按累计票数、发布时间和正式题号降序排列。题名和标签按所选语言显示，缺译时依次使用英文和原文。热门待证榜由常驻 Kameo actor 在启动与 UTC 整十分钟窗口聚合维护；匿名读取纯内存返回，已登录请求仅对返回的 ≤20 道题做覆盖索引点查标记本人投票状态，新增投票通过内存增量即时反映。每道题链接到详情，首页提供完整题库入口。[聚合 Actor #289](https://github.com/the-omega-institute/lean4human/issues/289)
 - 首页从同语言题库分别取第一道已证明题和已否证题，展示题名、标签与状态入口。待证榜为空时先读已结题示例。某类读取失败可单独重试，暂无示例的类别仍可浏览。[首页结果示例 #104](https://github.com/the-omega-institute/lean4human/issues/104)
 - 登录 NyxID 后，每个账号可为每道题投一票。用户可在首页或任何待验证命题的详情投票，包括热门榜外的命题。同源会话提交投票，并发和重试只计一次。两处刷新后均读回总票数和当前账号的投票状态。[详情投票 #246](https://github.com/the-omega-institute/lean4human/issues/246)
 - 草稿和已证明或已否证的题不能接收新投票。证明与否证继续以已验证的证据为准。[投票 #76](https://github.com/the-omega-institute/lean4human/issues/76)
@@ -191,7 +191,7 @@
 
 - 题库列表与详情在题名下先显示有据可查的提出者和提出年份，提出年份待考时展示可核对的原文年份并标明“原文”。仅能证实姓名或一种年份时可单独展示。多人按原文顺序显示；编号指向有原文定位的相应书目。发布与修订沿用同一文献入口。[学术署名路线图 #283](https://github.com/the-omega-institute/lean4human/issues/283)
 - 题库列表与详情显示题目发布时记录的时间。首证、证明与否证历史、账户贡献里的 PR 显示 GitHub 记录的创建时间。界面标注事件和时区，历史记录缺少时间时仍可阅读。正文使用方括号顺序编码，如 `[2]`，链接到同号书目并保留原文定位和网址。[时间 #270](https://github.com/the-omega-institute/lean4human/issues/270) · [引用 #271](https://github.com/the-omega-institute/lean4human/issues/271)
-- 匿名访客从中英文首页进入题库，用题号或标题搜索，在同一标签选择器组合学科、出处、原文表述、专题、文献背景、Lean 状态和经过核验的贡献，再按筛选结果分页。同类多选取并集，跨类别取交集。默认展示待证明题，只有已就绪的题可被访问。
+- 匿名访客从中英文首页进入题库，用题号或标题搜索，在单行紧凑筛选工具栏与高密度展开抽屉中组合学科、出处、原文表述、专题、文献背景、Lean 状态和经过核验的贡献，再按筛选结果分页。同类多选取并集，跨类别取交集。默认展示待证明题，只有已就绪的题可被访问。[筛选条空间优化 #305](https://github.com/the-omega-institute/lean4human/issues/305)
 - 首页、题库和详情用一致的图标、颜色和本地化文字表示 Lean 状态。Lean 状态、文献背景、贡献类型三个类别内的固定选项各用不同图形与颜色。学科、出处、原文表述和专题仅在组标题显示类别图标，各个自由标签和状态名称使用中性文字。选中与移除有可见的操作提示。[题库筛选 #248](https://github.com/the-omega-institute/lean4human/issues/248)
 - 访客可在同一结果页分别展开多道题的完整题面和非空假设。首次展开读取当前语言详情，再次展开复用该行已读内容。加载、重试及题目撤下提示均在对应行显示。[行内预览 #105](https://github.com/the-omega-institute/lean4human/issues/105)
 - 题库默认显示英文。每个缺译字段回退到英文，再回退到原文。标签默认显示英文，两种语言新生成的链接都使用英文稳定键，例如 `tag.subject=algorithms`。已分享的中文分类标签链接按原键匹配。旧学科链接继续匹配所选键的并集，包括已归入专题的「集成试点」。[多语言学科与文献 #101](https://github.com/the-omega-institute/lean4human/issues/101)
@@ -199,11 +199,11 @@
 - 访客可分享带语言和题号的永久链接。详情显示题面、假设、冻结的 Lean 陈述和来源，以及当前分类标签、引文和原文定位，并链接仓库及固定提交中的目标文件。
 - 发布者可在题面和假设的原文及译文中用 `$...$` 或 `\(...\)` 写行内公式，用 `$$...$$` 或 `\[...\]` 写独立公式。题目详情用 KaTeX 排版，普通文本和无法渲染的公式仍显示原文。
 - Detlefs 等已生成公式的题目，在题号、目标 ID、基线提交和源文件摘要都与已发布目标匹配时，中英文详情显示同一公式，按逻辑子句分行，窄屏时可在子句内按运算符折行。详情提供固定的 Lean 源码。[公式展示 #93](https://github.com/the-omega-institute/lean4human/issues/93)
-- 从题目详情进入同语言的贡献页。访客可以复制包含实际题仓、固定目标和解答文件的 Agent 提示词，也可以打开题仓，按步骤 fork、clone、在本地验证解答并提交 PR。题仓要求 fork 预检时，贡献者可找到推送提交的证明任务，等预检通过后再开 PR。若已提前开了 PR，可在预检通过后关闭它，从同一分支新开 PR，或重新打开原 PR 以保留讨论。
+- 从题目详情进入同语言的贡献页。访客可以复制包含实际题仓、固定目标和解答文件的 Agent 提示词，也可以打开题仓，按步骤 fork、clone、在本地验证解答并提交 PR。中英文首页在命题账本概览条正下方提供显著的「AI 一键参与」提示词面板，支持「自动选题（推荐）」「原证形式化」「攻克开放问题 / 猜想」三种预设，一键复制即可让编程 Agent 自动调用公开 API 选定待证命题、核对已有 PR、fork/clone 题仓、在本地跑通 Lean 核验并提交符合规范的 PR。[AI 一键参与提示词 #296](https://github.com/the-omega-institute/lean4human/issues/296) · 题仓要求 fork 预检时，贡献者可找到推送提交的证明任务，等预检通过后再开 PR。若已提前开了 PR，可在预检通过后关闭它，从同一分支新开 PR，或重新打开原 PR 以保留讨论。
 - 待证明题从题头进入贡献指南。已证明或已否证的题从题头定位同一命题的相应证据，可查看首解作者、原 PR 和合入提交。首解被接纳后，首证作者或题仓写者可以继续更新；只有验证记录时页面注明首解归属待确认。每条记录展示已验证提交、可用的 PR 及其提交者和原始运行尝试。[结论与证据 #106](https://github.com/the-omega-institute/lean4human/issues/106)
 - 证明和否证均须匹配登记的安装、仓库及固定目标 ID、摘要与基线 SHA。详情提供已验证的提交及可用的运行链接。真实题目及固定提交的验收依赖建仓和初始化。[题库 #7](https://github.com/the-omega-institute/lean4human/issues/7) · [学科 #14](https://github.com/the-omega-institute/lean4human/issues/14) · [文献 #15](https://github.com/the-omega-institute/lean4human/issues/15)
 - 文献背景与 Lean 结果独立展示。可定位、可翻译的引文可以注明书面证明、截至日期的开放问题、原文猜想或先前解答。证据支持的背景、状态和贡献均可点选为标签，既有书签沿用原义。贡献说明只有在种类、说明、固定题面和已验证回执 SHA 一致时显示；没有标注的旧引文继续显示为背景待考。
-- 已结题的公开命题在列表与详情中按首个核验通过并合入受保护 `main` 的回执（`acceptedSolution`）返回可选的 `inscription` 铭刻信息，包含结论、提交摘要、PR 与原始 CI 运行链接、UTC 验证时间及作者的 GitHub 身份。合入或作者待确认时省略铭刻。公开接口 `GET /api/v1/problems/overview` 返回实时公开命题总数、待证/已证/已否证计数及按 GitHub 数字 ID 去重的已铭刻发现者人数。首页、独立中英文故事页（`/{locale}/story`）、题库、详情、贡献页与用户中心围绕“数学发现是掘金，首证永久铭刻发现者名字”呈现完整叙事与首证铭牌，并保持文献原作者与本站首证发现者的诚实区分。[品牌故事与铭刻路线图 #260](https://github.com/the-omega-institute/lean4human/issues/260) · [首证铭刻 API #263](https://github.com/the-omega-institute/lean4human/issues/263) · [品牌视觉与故事页 #264](https://github.com/the-omega-institute/lean4human/issues/264)
+- 已结题的公开命题在列表与详情中按首个核验通过并合入受保护 `main` 的回执（`acceptedSolution`）返回可选的 `inscription` 铭刻信息，包含结论、提交摘要、PR 与原始 CI 运行链接、UTC 验证时间及作者的 GitHub 身份。合入或作者待确认时省略铭刻。公开接口 `GET /api/v1/problems/overview`、`GET /api/v1/problems/tags` 与 `GET /api/v1/problems/subjects` 均由常驻 Kameo actor 在启动及 UTC 整十分钟窗口生成内存快照，HTTP 读取不直接触发全表聚合，失败时保留上次成功快照、首次成功前返回 503；其中 `GET /api/v1/problems/overview` 返回最近快照时间 `updatedAt`、公开命题总数、待证/已证/已否证计数及按 GitHub 数字 ID 去重的已铭刻发现者人数。首页与独立中英文故事页（`/{locale}/story`）的命题账本概览条如实展示快照时间并按十分钟边界自动同步，将总题数链向全部题库、已铭刻发现者链向贡献榜（`/{locale}/leaderboard`），与题库、详情、贡献页及用户中心共同围绕“数学发现是掘金，首证永久铭刻发现者名字”呈现完整叙事与首证铭牌，并保持文献原作者与本站首证发现者的诚实区分。[品牌故事与铭刻路线图 #260](https://github.com/the-omega-institute/lean4human/issues/260) · [首证铭刻 API #263](https://github.com/the-omega-institute/lean4human/issues/263) · [品牌视觉与故事页 #264](https://github.com/the-omega-institute/lean4human/issues/264) · [公开聚合 Actor 与账本概览路线图 #288](https://github.com/the-omega-institute/lean4human/issues/288) · [聚合 Actor #289](https://github.com/the-omega-institute/lean4human/issues/289) · [账本概览条重构 #290](https://github.com/the-omega-institute/lean4human/issues/290)
 
 ## 组织权限
 

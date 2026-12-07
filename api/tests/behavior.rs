@@ -121,7 +121,7 @@ fn browser(a: &App, sub: &str, grant: Option<String>) -> HeaderMap {
     );
     h
 }
-async fn mongo_app() -> App {
+fn mongo_settings() -> Settings {
     let uri =
         std::env::var("TEST_MONGODB_URI").expect("set TEST_MONGODB_URI for database acceptance");
     let mut e = settings();
@@ -130,7 +130,27 @@ async fn mongo_app() -> App {
         "MONGODB_DATABASE".into(),
         format!("rust_api_test_{}", ObjectId::new()),
     );
-    Application::new(defaults(), &e).await.unwrap()
+    e
+}
+
+async fn mongo_app() -> App {
+    Application::new(defaults(), &mongo_settings())
+        .await
+        .unwrap()
+}
+
+async fn mongo_fixture() -> (Settings, mongodb::Database) {
+    let env = mongo_settings();
+    let client = mongodb::Client::with_uri_str(&env["MONGODB_URI"])
+        .await
+        .unwrap();
+    let db = client.database(&env["MONGODB_DATABASE"]);
+    (env, db)
+}
+
+fn next_snapshot_window(at: mongodb::bson::DateTime) -> mongodb::bson::DateTime {
+    let window = at.timestamp_millis().div_euclid(snapshots::WINDOW_MS);
+    mongodb::bson::DateTime::from_millis((window + 1) * snapshots::WINDOW_MS)
 }
 
 #[tokio::test]
@@ -316,6 +336,13 @@ async fn public_problem_openapi_lists_only_supported_statuses() {
         "#/components/schemas/CatalogOverview"
     );
     assert!(overview["responses"]["400"]["description"].is_string());
+    let schema = &contract["components"]["schemas"]["CatalogOverview"];
+    assert!(schema["required"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("updatedAt")));
+    assert_eq!(schema["properties"]["updatedAt"]["type"], "string");
+    assert_eq!(schema["properties"]["updatedAt"]["format"], "date-time");
     let schemas = &contract["components"]["schemas"];
     for name in ["ProblemSummary", "ProblemDetail"] {
         let schema = &schemas[name];
@@ -335,7 +362,7 @@ async fn public_problem_openapi_lists_only_supported_statuses() {
 }
 
 #[tokio::test]
-async fn catalog_overview_rejects_query_parameters() {
+async fn catalog_snapshots_reject_invalid_queries_before_reading_the_actor() {
     let app = Application::new(defaults(), &Settings::new())
         .await
         .unwrap();
@@ -343,10 +370,21 @@ async fn catalog_overview_rejects_query_parameters() {
     for path in [
         "/api/v1/problems/overview?locale=en",
         "/api/v1/problems/overview?unexpected",
+        "/api/v1/problems/tags?locale=unknown",
+        "/api/v1/problems/subjects?tag.subject=arithmetic",
     ] {
         let response = expect(&app, M::GET, path, &headers, Value::Null, 400).await;
         assert_eq!(response["error"], "invalid_catalog_query");
     }
+    expect(
+        &app,
+        M::GET,
+        "/api/v1/problems/hot?locale=unknown",
+        &headers,
+        Value::Null,
+        400,
+    )
+    .await;
 }
 
 #[test]
@@ -373,14 +411,17 @@ fn catalog_inscription_and_overview_policy_covers_boundary_values() {
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
 async fn public_catalog_inscription_and_overview_require_the_first_landed_receipt() {
-    use mongodb::bson::{doc, Bson, Document};
+    use mongodb::bson::{doc, Bson, DateTime, Document};
 
     let app = mongo_app().await;
     let headers = HeaderMap::new();
     let overview = "/api/v1/problems/overview";
+    let empty = expect(&app, M::GET, overview, &headers, Value::Null, 200).await;
+    let next_window = next_snapshot_window(DateTime::now());
     assert_eq!(
-        expect(&app, M::GET, overview, &headers, Value::Null, 200).await,
+        empty,
         json!({
+            "updatedAt": empty["updatedAt"],
             "totalProblems": 0, "unprovedProblems": 0, "provedProblems": 0,
             "disprovedProblems": 0, "inscribedDiscoverers": 0
         })
@@ -629,9 +670,14 @@ async fn public_catalog_inscription_and_overview_require_the_first_landed_receip
             assert_eq!(detail["proofs"][0]["proofSha"], "f".repeat(40));
         }
     }
+    app.catalog_overview
+        .ask(snapshots::RefreshAt(next_window))
+        .await
+        .unwrap();
     assert_eq!(
         expect(&app, M::GET, overview, &headers, Value::Null, 200).await,
         json!({
+            "updatedAt": next_window.try_to_rfc3339_string().unwrap(),
             "totalProblems": 11, "unprovedProblems": 1, "provedProblems": 8,
             "disprovedProblems": 2, "inscribedDiscoverers": 1
         })
@@ -1750,13 +1796,176 @@ async fn discussions_persist_and_guard_visibility_and_pagination() {
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
-async fn hot_problems_rank_durable_votes_from_verified_accounts() {
-    use mongodb::bson::{doc, DateTime};
+async fn public_catalog_snapshots_refresh_by_window_and_apply_durable_votes_locally() {
+    use mongodb::bson::{doc, DateTime, Document};
 
-    let app = mongo_app().await;
+    let (env, db) = mongo_fixture().await;
+    let problems = db.collection::<Document>("proofProblems");
+    let ballots = db.collection::<Document>("proofProblemVotes");
+    let id = "L4H-20261207-120000-ABCD-Arithmetic";
+    let late = "L4H-20261207-120001-ABCD-Geometry";
+    let fixture = |problem_id, subject, key, published_at| {
+        doc! {
+            "problemId": problem_id, "stage": "ready", "title": subject,
+            "publishedAt": DateTime::from_millis(published_at),
+            "subjects": [subject],
+            "tags": [{"category":"subject", "key":key, "en":subject, "zh":subject}],
+        }
+    };
+    problems
+        .insert_one(fixture(id, "Arithmetic", "arithmetic", 1))
+        .await
+        .unwrap();
+
+    let app = Application::new(defaults(), &env).await.unwrap();
+    app.leaderboard.wait_for_startup().await;
     let guest = HeaderMap::new();
     let alice = browser(&app, "alice", None);
     let bob = browser(&app, "bob", None);
+    let overview = "/api/v1/problems/overview";
+    let tags = "/api/v1/problems/tags";
+    let subjects = "/api/v1/problems/subjects";
+    let hot = "/api/v1/problems/hot";
+    let paths = [overview, tags, subjects, hot];
+    let mut before = Vec::new();
+    for path in paths {
+        before.push(expect(&app, M::GET, path, &guest, Value::Null, 200).await);
+    }
+    assert_eq!(before[0]["totalProblems"], 1);
+    assert_eq!(before[2]["subjectKeys"], json!(["Arithmetic"]));
+    assert_eq!(before[3]["problems"][0]["voteCount"], 0);
+    let updated_at = time::OffsetDateTime::parse(
+        before[0]["updatedAt"].as_str().unwrap(),
+        &time::format_description::well_known::Rfc3339,
+    )
+    .unwrap();
+    assert_eq!(updated_at.offset(), time::UtcOffset::UTC);
+    let startup = DateTime::from_millis((updated_at.unix_timestamp_nanos() / 1_000_000) as i64);
+    let next = next_snapshot_window(startup);
+
+    // The profiler is scoped to this fixture database and the three catalog collections.
+    let namespaces = ["proofProblems", "proofRecords", "proofProblemVotes"]
+        .map(|name| format!("{}.{name}", db.name()));
+    db.run_command(doc! {"profile": 2, "filter": {"ns": {"$in": &namespaces}}})
+        .await
+        .unwrap();
+    let profile = db.collection::<Document>("system.profile");
+    let catalog_commands = doc! {"ns": {"$in": namespaces}};
+
+    problems
+        .insert_one(fixture(late, "Geometry", "geometry", 2))
+        .await
+        .unwrap();
+    let (_, session) = auth::verified_browser_session(&app, &bob).unwrap();
+    let voter = auth::sha256(&json!([session.issuer, session.subject]).to_string());
+    ballots
+        .insert_one(doc! {"problemId": id, "voter": voter})
+        .await
+        .unwrap();
+    let commands = profile
+        .count_documents(catalog_commands.clone())
+        .await
+        .unwrap();
+    let (a, b, c) = tokio::join!(
+        app.catalog_overview.ask(snapshots::RefreshAt(startup)),
+        app.catalog_taxonomy.ask(snapshots::RefreshAt(startup)),
+        app.hot_problems.ask(snapshots::RefreshAt(startup)),
+    );
+    a.unwrap();
+    b.unwrap();
+    c.unwrap();
+    for (path, expected) in paths.into_iter().zip(&before) {
+        assert_eq!(
+            expect(&app, M::GET, path, &guest, Value::Null, 200).await,
+            *expected
+        );
+    }
+    assert_eq!(
+        profile
+            .count_documents(catalog_commands.clone())
+            .await
+            .unwrap(),
+        commands
+    );
+
+    let personal = expect(&app, M::GET, hot, &bob, Value::Null, 200).await;
+    assert_eq!(personal["problems"][0]["voted"], true);
+    assert_eq!(personal["problems"][0]["voteCount"], 1);
+    assert_eq!(
+        profile.count_documents(catalog_commands).await.unwrap(),
+        commands + 1
+    );
+    let lookup = profile
+        .find_one(doc! {"command.find": "proofProblemVotes"})
+        .await
+        .unwrap()
+        .unwrap();
+    let command = lookup.get_document("command").unwrap();
+    assert_eq!(
+        command.get_document("projection").unwrap(),
+        &doc! {"_id": 0, "problemId": 1}
+    );
+    assert_eq!(
+        command.get_str("hint").unwrap(),
+        "one_vote_per_problem_and_account"
+    );
+    assert_eq!(
+        lookup
+            .get("docsExamined")
+            .and_then(mongodb::bson::Bson::as_i64)
+            .or_else(|| lookup.get_i32("docsExamined").ok().map(i64::from)),
+        Some(0)
+    );
+
+    let vote = format!("/api/v1/problems/{id}/vote");
+    expect(&app, M::PUT, &vote, &alice, Value::Null, 204).await;
+    let voted = expect(&app, M::GET, hot, &guest, Value::Null, 200).await;
+    assert_eq!(voted["problems"].as_array().unwrap().len(), 1);
+    assert_eq!(voted["problems"][0]["voteCount"], 1);
+    assert_eq!(voted["problems"][0]["voted"], false);
+    assert_eq!(
+        profile
+            .count_documents(doc! {"command.aggregate":"proofProblems"})
+            .await
+            .unwrap(),
+        1
+    );
+
+    let (a, b, c) = tokio::join!(
+        app.catalog_overview.ask(snapshots::RefreshAt(next)),
+        app.catalog_taxonomy.ask(snapshots::RefreshAt(next)),
+        app.hot_problems.ask(snapshots::RefreshAt(next)),
+    );
+    a.unwrap();
+    b.unwrap();
+    c.unwrap();
+    let fresh = expect(&app, M::GET, overview, &guest, Value::Null, 200).await;
+    assert_eq!(fresh["totalProblems"], 2);
+    assert_eq!(fresh["unprovedProblems"], 2);
+    assert_eq!(fresh["updatedAt"], next.try_to_rfc3339_string().unwrap());
+    let options = expect(&app, M::GET, tags, &guest, Value::Null, 200).await;
+    assert!(options["tags"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|tag| tag["key"] == "geometry"));
+    let options = expect(&app, M::GET, subjects, &guest, Value::Null, 200).await;
+    assert_eq!(options["subjectKeys"], json!(["Arithmetic", "Geometry"]));
+    let ranking = expect(&app, M::GET, hot, &guest, Value::Null, 200).await;
+    assert_eq!(ranking["problems"].as_array().unwrap().len(), 2);
+    assert_eq!(ranking["problems"][0]["voteCount"], 2);
+    assert_eq!(ranking["problems"][1]["problemId"], late);
+    db.run_command(doc! {"profile": 0}).await.unwrap();
+    db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn hot_problems_rank_durable_votes_from_verified_accounts() {
+    use mongodb::bson::{doc, DateTime};
+
+    let (env, db) = mongo_fixture().await;
+    let guest = HeaderMap::new();
     let feed = "/api/v1/problems/hot";
     let newer = "L4H-20261202-120101-ABCD-NewerPublication";
     let older = "L4H-20261202-120102-ABCD-EarlierPublication";
@@ -1764,7 +1973,7 @@ async fn hot_problems_rank_durable_votes_from_verified_accounts() {
     let resolved = "L4H-20261202-120104-ABCD-SettledProblem";
     let ballot = |id| format!("/api/v1/problems/{id}/vote");
     let baseline = "a".repeat(40);
-    let problems = app.store.db.collection("proofProblems");
+    let problems = db.collection("proofProblems");
     for (id, stage, published, repository) in [
         (newer, "ready", 200, "61"),
         (older, "ready", 100, "62"),
@@ -1781,7 +1990,7 @@ async fn hot_problems_rank_durable_votes_from_verified_accounts() {
             .await
             .unwrap();
     }
-    let records = app.store.db.collection("proofRecords");
+    let records = db.collection("proofRecords");
     let record = |repository, verdict, sha: String| {
         doc! {
             "repositoryId": repository, "installationId": "71", "targetId": "target",
@@ -1818,6 +2027,9 @@ async fn hot_problems_rank_durable_votes_from_verified_accounts() {
         )
         .await
         .unwrap();
+    let app = Application::new(defaults(), &env).await.unwrap();
+    let alice = browser(&app, "alice", None);
+    let bob = browser(&app, "bob", None);
     let initial = expect(&app, M::GET, feed, &guest, Value::Null, 200).await;
     assert_eq!(
         initial["problems"],
@@ -1826,6 +2038,7 @@ async fn hot_problems_rank_durable_votes_from_verified_accounts() {
             {"problemId":older,"title":"Earlier release","subjects":[],"subjectKeys":[],"tags":[{"category":"status","key":"unproved","en":"Awaiting Lean verification","zh":"待 Lean 验证"},{"category":"background","key":"unknown","en":"Literature context unknown","zh":"文献背景待考"}],"literature":{"roles":[]},"voted":false,"voteCount":0}
         ])
     );
+    let next_window = next_snapshot_window(DateTime::now());
     let chinese_feed = format!("{feed}?locale=zh");
     let chinese = expect(&app, M::GET, &chinese_feed, &guest, Value::Null, 200).await;
     assert_eq!(chinese["problems"][0]["title"], "新题");
@@ -1896,10 +2109,11 @@ async fn hot_problems_rank_durable_votes_from_verified_accounts() {
         .insert_one(record("62", "proved", "c".repeat(40)))
         .await
         .unwrap();
+    // A resolved ballot evicts the cached entry without a catalog refresh.
+    expect(&app, M::PUT, &path, &alice, Value::Null, 409).await;
     let remaining = expect(&app, M::GET, feed, &alice, Value::Null, 200).await;
     assert_eq!(remaining["problems"].as_array().unwrap().len(), 1);
     assert_eq!(remaining["problems"][0]["problemId"], newer);
-    expect(&app, M::PUT, &path, &alice, Value::Null, 409).await;
     expect(&app, M::GET, &path, &alice, Value::Null, 409).await;
     let off_rank = "L4H-20261202-120105-ABCD-NotInRanking";
     let publications = (0..20).map(|n| {
@@ -1916,6 +2130,10 @@ async fn hot_problems_rank_durable_votes_from_verified_accounts() {
         }
     });
     problems.insert_many(publications).await.unwrap();
+    app.hot_problems
+        .ask(snapshots::RefreshAt(next_window))
+        .await
+        .unwrap();
     let ranking = expect(&app, M::GET, feed, &guest, Value::Null, 200).await;
     let ranked = ranking["problems"].as_array().unwrap();
     assert_eq!(ranked.len(), 20);
@@ -1936,10 +2154,10 @@ async fn hot_problems_rank_durable_votes_from_verified_accounts() {
 async fn public_catalog_only_shows_ready_problems_and_matching_proofs() {
     use mongodb::bson::doc;
 
-    let app = mongo_app().await;
+    let (env, db) = mongo_fixture().await;
     let headers = HeaderMap::new();
     let list = "/api/v1/problems";
-    let problems = app.store.db.collection("proofProblems");
+    let problems = db.collection("proofProblems");
     let proved = "L4H-20261202-120103-ABCD-Preservation";
     let deleted = "L4H-20261202-120109-ABCD-Withdrawn";
     let open_id = "L4H-20261202-120102-ABCD-UntypedSubject";
@@ -2054,13 +2272,12 @@ async fn public_catalog_only_shows_ready_problems_and_matching_proofs() {
     }) {
         row.insert("proofSha", format!("{index:040x}"));
     }
-    app.store
-        .db
-        .collection("proofRecords")
+    db.collection("proofRecords")
         .insert_many(records)
         .await
         .unwrap();
 
+    let app = Application::new(defaults(), &env).await.unwrap();
     let empty = expect(
         &app,
         M::GET,
@@ -2442,6 +2659,12 @@ async fn public_catalog_only_shows_ready_problems_and_matching_proofs() {
             .await
             .unwrap();
     }
+    app.catalog_taxonomy
+        .ask(snapshots::RefreshAt(next_snapshot_window(
+            mongodb::bson::DateTime::now(),
+        )))
+        .await
+        .unwrap();
     let path = "/api/v1/problems/subjects?locale=zh&subject=Physics&subject=%24legacy.Math";
     let selected = expect(&app, M::GET, path, &headers, Value::Null, 200).await;
     let keys = selected["subjectKeys"].as_array().unwrap();
@@ -2458,9 +2681,9 @@ async fn public_catalog_only_shows_ready_problems_and_matching_proofs() {
 async fn catalog_filters_native_and_legacy_tags_across_categories() {
     use mongodb::bson::doc;
 
-    let app = mongo_app().await;
+    let (env, db) = mongo_fixture().await;
     let headers = HeaderMap::new();
-    let problems = app.store.db.collection("proofProblems");
+    let problems = db.collection("proofProblems");
     let native = "L4H-20261202-120103-ABCD-Native";
     let legacy = "L4H-20261202-120102-ABCD-Legacy";
     let other = "L4H-20261202-120101-ABCD-Other";
@@ -2479,6 +2702,7 @@ async fn catalog_filters_native_and_legacy_tags_across_categories() {
               "tags": [{"key":"private", "category":"collection","en":"Private","zh":"私有"}]},
     ]).await.unwrap();
 
+    let app = Application::new(defaults(), &env).await.unwrap();
     // A program writing stale projections after initialization cannot alter public facts.
     app.store.problems().await.unwrap();
     problems
@@ -2579,6 +2803,12 @@ async fn catalog_filters_native_and_legacy_tags_across_categories() {
         "tags":{"category":"form","key":"proved-in-source","en":"Proved in the original source","zh":"原文已证"},
         "tagKeyAliases":{"category":"form","key":"proved-in-source","alias":"source-proof"}
     }}).await.unwrap();
+    app.catalog_taxonomy
+        .ask(snapshots::RefreshAt(next_snapshot_window(
+            mongodb::bson::DateTime::now(),
+        )))
+        .await
+        .unwrap();
     let options = expect(
         &app,
         M::GET,
