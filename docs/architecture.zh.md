@@ -14,7 +14,7 @@ Browser
 |                 |
 |                 +-- /     --> Web (Nginx) --> HTML / JS / CSS
 |                 |
-|                 +-- /api  --> Rust API (Axum + Tokio)
+|                 +-- /api  --> Rust API (summer-web + Axum + Tokio)
 |                               +-- Login and roles --> NyxID
 |                               +-- Grants and discussions --> MongoDB
 |                               +-- Signed proxy assertions
@@ -28,6 +28,16 @@ Browser
 ```
 
 浏览器访问 `/` 加载网页，访问同一 HTTPS 源下的 `/api` 则由 Rust 服务处理。API 通过 NyxID 处理登录和组织角色，在 MongoDB 中保存 OAuth 授权和讨论。每通电话使用自己的麦克风轨道和 WebRTC 连接，挂断时在浏览器中释放两者。[部署路由](../infra/chrono-cd/README.zh.md#服务) · [身份与助手指南](identity.zh.md)
+
+### 扩展 API
+
+API 读取 `APP_CONFIG_PATH`（默认 `../app.config.json`）和部署环境，构建共享的 `Application`。Rust 入口将该实例登记到 summer-rs，通过 `WebPlugin` 装配 Axum 路由。公开接口 `GET /api/app` 用 `Component<App>` 取得共享配置。将新业务路由挂入现有路由树即可复用数据库和身份校验器。需要管理员分配授权的操作，同时登记到 `permissions::ACTIONS`。[服务装配](../api/src/main.rs) · [公开配置接口](../api/src/catalog.rs) · [组织操作](../api/src/permissions.rs)
+
+应用监听 `PORT`（默认 3001）并运行装配好的路由。端口绑定失败会使进程以错误状态退出。派生应用的后台任务可与 HTTP 服务一同运行。受保护的业务操作通过 NyxID 核验身份，并读取 MongoDB 当前策略。策略相同时 Casbin 复用已编译的执行器，管理员的修改在下一次请求生效。
+
+### 题仓发布和证明恢复
+
+每个 Lean4Human API 副本绑定配置的 `PORT`，提供 summer-web 装配的路由。同一 Tokio 进程还处理待发布题仓和待处理证明。这三项工作共用启动时创建的应用，包括 MongoDB 连接、身份校验器、策略缓存和题仓初始化器。新增业务动作时在动作表登记，并在负责该资源的处理函数中鉴权。网页、Agent Key 和服务账号请求分别执行对应的 NyxID 和 Casbin 检查。[进程入口](../api/src/main.rs) · [业务动作与授权](../api/src/permissions.rs)
 
 ### ReplayGuard
 

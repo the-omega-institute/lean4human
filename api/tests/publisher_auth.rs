@@ -1381,7 +1381,7 @@ async fn proof_merge_reconciles_the_original_request_without_sending_it_twice() 
             .body(body)
             .unwrap();
             request.headers_mut().extend(headers);
-            let response = router(app).oneshot(request).await.unwrap();
+            let response = router(app).await.unwrap().oneshot(request).await.unwrap();
             let (parts, body) = response.into_parts();
             let data: Value = serde_json::from_slice(&to_bytes(body, 4096).await.unwrap()).unwrap();
             (parts.status, data)

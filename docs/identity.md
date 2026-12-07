@@ -134,7 +134,7 @@ For monitoring and CI, `proxy` (or `proxy:*`) allows the ordinary proxy scope ch
 NyxID derives permissions from directly assigned roles and roles inherited through groups. If every member of a group already inherits a permission through that group, membership implies the permission. The signature contains all resolved permissions together. It does not identify which role contributed each one. Two jobs using the same subject and identical claims receive the same app decision for the same action and resource. Administrators can inspect account candidates or reuse saved identifiers. A manually supplied identifier becomes effective when a caller presents the matching signed value. [NyxID's RBAC resolver](https://github.com/ChronoAIProject/NyxID/blob/1a692583259ae572fa1c88edba532747dd27fffc/backend/src/services/rbac_helpers.rs#L54)
 
 
-### Grant an organization service account an action
+### Configure a business action
 
 For a scheduled job or CI worker, create a **General Service Account** under the organization that owns the deployment. Its `owner_id` identifies the organization. Its `id` identifies the worker and is the `sub` in its access token. As an organization administrator, open **Organization permissions**, choose a registered action, add the account’s `id` and save. The site checks that the account is active and belongs to this organization. Copy the action’s **Required access token scope** to the account’s allowed scopes in NyxID.
 

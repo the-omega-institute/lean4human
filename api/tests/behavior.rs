@@ -70,7 +70,13 @@ async fn call(
         .body(Body::from(body.to_string()))
         .unwrap();
     req.headers_mut().extend(headers);
-    let (parts, body) = router(app.clone()).oneshot(req).await.unwrap().into_parts();
+    let (parts, body) = router(app.clone())
+        .await
+        .unwrap()
+        .oneshot(req)
+        .await
+        .unwrap()
+        .into_parts();
     let bytes = to_bytes(body, 8 << 20).await.unwrap();
     (
         parts.status,
@@ -350,13 +356,14 @@ async fn service_setup_requires_the_account_shown_and_an_explicit_browser_post()
         id: "studio-id".into(),
         catalog_slug: Some("studio".into()),
     });
+    let service = router(app.clone()).await.unwrap();
     let post = |headers: HeaderMap| {
         let mut request = Request::post("/api/auth/nyxid/service")
             .header("content-type", "application/x-www-form-urlencoded")
             .body(Body::from("subject=alice&lang=zh"))
             .unwrap();
         request.headers_mut().extend(headers);
-        router(app.clone()).oneshot(request)
+        service.clone().oneshot(request)
     };
     let different_user = post(browser(&app, "bob", None)).await.unwrap();
     assert_eq!(different_user.status(), StatusCode::SEE_OTHER);
@@ -1231,7 +1238,12 @@ async fn hosted_setup_uses_personal_connections_and_checks_the_provider_handoff(
             .unwrap();
         req.headers_mut()
             .extend(browser(&app, "alice", Some("grant-id".into())));
-        let response = router(app.clone()).oneshot(req).await.unwrap();
+        let response = router(app.clone())
+            .await
+            .unwrap()
+            .oneshot(req)
+            .await
+            .unwrap();
         assert_eq!(response.status(), StatusCode::SEE_OTHER);
         response.headers()["location"].to_str().unwrap().to_owned()
     };
