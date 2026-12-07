@@ -8,10 +8,7 @@ use crate::{
     },
     proofs::{decision_verdict, with_proof_decision},
 };
-use axum::{
-    extract::{Path, Query},
-    routing::put,
-};
+use axum::extract::{Path, Query};
 use futures_util::TryStreamExt;
 use mongodb::{
     bson::{doc, oid::ObjectId, Document},
@@ -65,6 +62,33 @@ fn voter_key(session: &VerifiedBrowserSession) -> String {
     auth::sha256(&json!([session.issuer, session.subject]).to_string())
 }
 
+fn read_voter(app: &App, headers: &HeaderMap) -> Result<Option<String>> {
+    let session = verified_browser_session(app, headers);
+    match policy::voter_view(
+        headers.contains_key("x-chrono-expected-subject"),
+        session.is_ok(),
+    ) {
+        policy::VoterView::Account | policy::VoterView::AuthenticationError => {
+            Ok(Some(voter_key(&session?.1)))
+        }
+        policy::VoterView::Anonymous => Ok(None),
+    }
+}
+
+#[derive(Default, Deserialize, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+struct VoteSummary {
+    vote_count: u64,
+    voted: bool,
+}
+
+fn group_votes(voter: Option<String>) -> Document {
+    doc! {"$group": {
+        "_id": null, "voteCount": {"$sum": 1},
+        "voted": {"$max": {"$eq": ["$voter", voter]}}
+    }}
+}
+
 #[derive(Deserialize, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 struct HotProblem {
@@ -99,16 +123,7 @@ async fn hot(
     headers: HeaderMap,
     Query(query): Query<LocaleQuery>,
 ) -> Result<Json<HotProblems>> {
-    let session = verified_browser_session(&app, &headers);
-    let voter = match policy::voter_view(
-        headers.contains_key("x-chrono-expected-subject"),
-        session.is_ok(),
-    ) {
-        policy::VoterView::Account | policy::VoterView::AuthenticationError => {
-            Some(voter_key(&session?.1))
-        }
-        policy::VoterView::Anonymous => None,
-    };
+    let voter = read_voter(&app, &headers)?;
     let locale = query.resolve()?;
     app.problem_votes.collection(&app.store.db).await?;
     let catalog = app.public_problems.collection(&app.store).await?;
@@ -123,15 +138,12 @@ async fn hot(
             }},
             doc! {"$lookup": {
                 "from": COLLECTION, "localField": "problemId", "foreignField": "problemId",
-                "pipeline": [{"$group": {
-                    "_id": null, "count": {"$sum": 1},
-                    "own": {"$max": {"$eq": ["$voter", voter]}}
-                }}],
+                "pipeline": [group_votes(voter)],
                 "as": "votes"
             }},
             doc! {"$set": {
-                "voteCount": {"$ifNull": [{"$arrayElemAt": ["$votes.count", 0]}, 0]},
-                "voted": {"$ifNull": [{"$arrayElemAt": ["$votes.own", 0]}, false]}
+                "voteCount": {"$ifNull": [{"$arrayElemAt": ["$votes.voteCount", 0]}, 0]},
+                "voted": {"$ifNull": [{"$arrayElemAt": ["$votes.voted", 0]}, false]}
             }},
             doc! {"$sort": {"voteCount": -1, "publishedAt": -1, "problemId": -1}},
             doc! {"$limit": FEED_LIMIT},
@@ -153,6 +165,60 @@ async fn hot(
     Ok(Json(HotProblems { problems }))
 }
 
+async fn require_open_problem(app: &App, problem_id: &str) -> Result<()> {
+    let mut filter = ready();
+    filter.extend(problem_identifier_filter(problem_id).ok_or(MISSING)?);
+    let catalog = app.public_problems.collection(&app.store).await?;
+    let problem = catalog
+        .aggregate([
+            doc! {"$match": filter},
+            with_proof_decision(),
+            doc! {"$project": {"_id": 0, "verdict": decision_verdict()}},
+        ])
+        .collation(catalog_collation())
+        .max_time(crate::problems::MAX_TIME)
+        .await?
+        .try_next()
+        .await?;
+    match policy::vote(problem.as_ref().map(|ready| ready.contains_key("verdict"))) {
+        policy::Vote::Missing => Err(MISSING),
+        policy::Vote::Resolved => Err(RESOLVED),
+        policy::Vote::Cast => Ok(()),
+    }
+}
+
+/// Read the ballot for one unresolved published problem.
+#[utoipa::path(get, path = "/api/v1/problems/{problemId}/vote", operation_id = "getProblemVote",
+    security((), ("BrowserSession" = [])),
+    params(
+        ("problemId" = String, Path, description = "Exact-case canonical proposition identifier"),
+        ("X-Chrono-Expected-Subject" = Option<String>, Header, description = "When supplied, require the browser session to match this encoded NyxID subject")
+    ),
+    responses((status = 200, description = "Total votes and whether this browser account voted", body = VoteSummary), (status = 401, description = "Expected browser session is missing"), (status = 404, description = "No published problem for this identifier"), (status = 409, description = "Problem resolved or browser account changed"), (status = 503, description = "Catalog unavailable"))
+)]
+async fn read(
+    State(app): State<App>,
+    Path(problem_id): Path<String>,
+    headers: HeaderMap,
+) -> Result<Json<VoteSummary>> {
+    let voter = read_voter(&app, &headers)?;
+    require_open_problem(&app, &problem_id).await?;
+    let votes = app.problem_votes.collection(&app.store.db).await?;
+    let summary = votes
+        .aggregate([
+            doc! {"$match": {"problemId": problem_id}},
+            group_votes(voter),
+        ])
+        .with_type::<VoteSummary>()
+        .collation(catalog_collation())
+        .max_time(crate::problems::MAX_TIME)
+        .await?
+        .try_next()
+        .await?
+        .unwrap_or_default();
+    Ok(Json(summary))
+}
+
 /// Cast the current browser account's one vote for an unresolved published problem.
 #[utoipa::path(put, path = "/api/v1/problems/{problemId}/vote", operation_id = "castProblemVote",
     security(("BrowserSession" = [])),
@@ -170,25 +236,7 @@ async fn cast(
 ) -> Result<StatusCode> {
     let (browser, session) = verified_browser_session(&app, &headers)?;
     browser.origin(&headers)?;
-    let mut filter = ready();
-    filter.extend(problem_identifier_filter(&problem_id).ok_or(MISSING)?);
-    let catalog = app.public_problems.collection(&app.store).await?;
-    let problem = catalog
-        .aggregate([
-            doc! {"$match": filter},
-            with_proof_decision(),
-            doc! {"$project": {"_id": 0, "verdict": decision_verdict()}},
-        ])
-        .collation(catalog_collation())
-        .max_time(crate::problems::MAX_TIME)
-        .await?
-        .try_next()
-        .await?;
-    match policy::vote(problem.as_ref().map(|ready| ready.contains_key("verdict"))) {
-        policy::Vote::Missing => return Err(MISSING),
-        policy::Vote::Resolved => return Err(RESOLVED),
-        policy::Vote::Cast => {}
-    }
+    require_open_problem(&app, &problem_id).await?;
     let votes = app.problem_votes.collection(&app.store.db).await?;
     votes
         .update_one(
@@ -202,11 +250,14 @@ async fn cast(
 }
 
 #[derive(utoipa::OpenApi)]
-#[openapi(paths(hot, cast), components(schemas(HotProblems, HotProblem)))]
+#[openapi(
+    paths(hot, read, cast),
+    components(schemas(HotProblems, HotProblem, VoteSummary))
+)]
 pub struct VoteCatalog;
 
 pub fn routes() -> Router<App> {
     Router::new()
         .route("/api/v1/problems/hot", get(hot))
-        .route("/api/v1/problems/{problemId}/vote", put(cast))
+        .route("/api/v1/problems/{problemId}/vote", get(read).put(cast))
 }
