@@ -29,9 +29,9 @@ use axum::{
     Json, Router,
 };
 use serde_json::{json, Value};
+use std::{collections::HashMap, env, error::Error, sync::Arc, time::Duration};
 use summer::plugin::MutableComponentRegistry;
 use summer_web::{WebConfigurator, WebPlugin};
-use std::{collections::HashMap, env, error::Error, sync::Arc, time::Duration};
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
