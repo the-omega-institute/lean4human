@@ -1761,6 +1761,7 @@ async fn admin_publication(interrupt_creation: bool, site_review: bool) {
         github_state.lock().await.target.publish_elaboration();
         expect(&restarted, M::POST, &recover, &h, Value::Null, 200).await
     } else {
+        let tokens_before_ignored = github_state.lock().await.target_read_tokens;
         let mut bad_installation = event.clone();
         bad_installation["installation"] = json!({"id":21});
         let mut fork = event.clone();
@@ -1780,7 +1781,10 @@ async fn admin_publication(interrupt_creation: bool, site_review: bool) {
         for ignored in [bad_installation, fork, unrelated, source_run] {
             assert_eq!(deliver(&restarted, &ignored, secret).await, 204);
         }
-        assert_eq!(github_state.lock().await.target_read_tokens, 0);
+        assert_eq!(
+            github_state.lock().await.target_read_tokens,
+            tokens_before_ignored
+        );
 
         let rejected = |input: Value| {
             let restarted = restarted.clone();

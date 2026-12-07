@@ -423,6 +423,13 @@ impl TargetMock {
         }
         assert_eq!(method, "GET");
         let path = path.strip_prefix(&format!("/repos/{repo}/")).unwrap();
+        // Admission must still work when GitHub refuses anonymous API reads.
+        if path.starts_with("actions/")
+            || path.starts_with("pulls/")
+            || path.starts_with("releases/")
+        {
+            assert_eq!(auth, "Bearer mock-target-read-token");
+        }
         if !self.review_branch.is_empty() {
             if matches!(path, "pulls/3" | "pulls/3/files") {
                 return self.review_pull_response(path, *id, &repo);
@@ -452,7 +459,10 @@ impl TargetMock {
             }
         }
         if let Some(tree) = path.strip_prefix("git/trees/") {
-            assert_eq!(auth, "Bearer mock-installation-token");
+            assert!(matches!(
+                auth,
+                "Bearer mock-installation-token" | "Bearer mock-target-read-token"
+            ));
             assert_eq!(query, Some("recursive=1"));
             assert!(tree == PINNED_TREE || tree == BACKFILLED_TREE || tree == self.tree());
             let initial = tree == PINNED_TREE;
@@ -588,7 +598,6 @@ impl TargetMock {
                 json!({"name":"main","protected":!self.unprotected,"commit":{"sha": self.head()}})
             }
             "actions/runs/502/attempts/1" => {
-                assert!(auth.is_empty());
                 json!({
                     "id":502, "run_attempt":1, "workflow_id":18, "repository":{"id":id},
                     "head_repository":{"id":id}, "head_sha":ADMITTED, "head_branch":"main",

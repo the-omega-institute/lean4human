@@ -615,7 +615,7 @@ impl PublisherAttempt<'_> {
         // An incoming run can only read an already initialized publication.
         let read = async {
             let reader = github
-                .target_access(&self.verified.installation_id, repository_id)
+                .evidence_access(&self.verified.installation_id, repository_id)
                 .await?;
             let repository = self
                 .attempt
@@ -987,11 +987,19 @@ impl Attempt<'_> {
 
         let workspace =
             target::register(session, repository, verified, workspace, frozen, &lean).await?;
+        let github = self
+            .service
+            .github
+            .as_ref()
+            .ok_or(FailureCode::GithubAppNotConfigured)?;
+        let reader = github
+            .evidence_access(&verified.installation_id, repository.id)
+            .await?;
         if let Some(review) = self.source_review.as_ref() {
-            target::deliver_source_review(session, repository, &workspace, review).await?;
+            target::deliver_source_review(session, &reader, repository, &workspace, review).await?;
         }
         let Some(mut target) = target::read_ready(
-            &session.reader,
+            &reader,
             repository,
             verified,
             workspace,
@@ -1015,11 +1023,6 @@ impl Attempt<'_> {
                 .await
                 .map_err(Into::into);
         };
-        let github = self
-            .service
-            .github
-            .as_ref()
-            .ok_or(FailureCode::GithubAppNotConfigured)?;
         github
             .ensure_proof_hook_events(verified, &workflow_hook_id, &intent)
             .await?;

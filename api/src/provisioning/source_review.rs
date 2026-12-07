@@ -78,7 +78,8 @@ pub(super) async fn verify_site_pull(
     pull: &Value,
     review: &SourceReview,
 ) -> Result<(), Failure> {
-    let source = public_json(reader, repo, &format!("commits/{}", review.source_revision)).await?;
+    let source =
+        repository_json(reader, repo, &format!("commits/{}", review.source_revision)).await?;
     let actor = positive(&source["author"]["id"])?;
     require(
         source["sha"] == review.source_revision
@@ -125,7 +126,7 @@ async fn maintenance_checked(
 ) -> Result<bool, Failure> {
     let runs = provider_json(
         reader
-            .public_repository_read(repo, "actions/workflows/paper-proof.yml/runs")
+            .target_read(repo, "actions/workflows/paper-proof.yml/runs")
             .query(&[
                 ("head_sha", head),
                 ("branch", branch),
@@ -152,7 +153,7 @@ async fn maintenance_checked(
     require(run["conclusion"] == "success", ADMISSION)?;
     let id = positive(&run["id"])?;
     let attempt = positive(&run["run_attempt"])?;
-    let jobs = public_json(
+    let jobs = repository_json(
         reader,
         repo,
         &format!("actions/runs/{id}/attempts/{attempt}/jobs?per_page=100"),
@@ -176,6 +177,7 @@ async fn maintenance_checked(
 
 pub(in crate::provisioning) async fn deliver_source_review(
     session: &Session<'_>,
+    reader: &ReadSession<'_>,
     repo: &Repository,
     workspace: &Workspace,
     review: &SourceReview,
@@ -205,7 +207,6 @@ pub(in crate::provisioning) async fn deliver_source_review(
             && audit["proposal_digest"] == sha256(&proposal_bytes),
         ADMISSION,
     )?;
-    let reader = &session.reader;
     require(
         file(reader, repo, TARGET_LEAN, &workspace.head).await?
             == proposal["target"]["lean"]

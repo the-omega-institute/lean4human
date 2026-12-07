@@ -888,6 +888,24 @@ impl GitHub {
         Ok(proof_id.unwrap_or(updates_id))
     }
 
+    pub(super) async fn evidence_access(
+        &self,
+        installation: &str,
+        repository: u64,
+    ) -> Result<ReadSession<'_>, Failure> {
+        let token = self
+            .repository_token(
+                installation,
+                repository,
+                serde_json::json!({"actions": "read", "contents": "read", "pull_requests": "read"}),
+            )
+            .await?;
+        Ok(ReadSession {
+            github: self,
+            token,
+        })
+    }
+
     pub(super) async fn target_access(
         &self,
         installation: &str,
@@ -1070,19 +1088,12 @@ impl ReadSession<'_> {
             .bearer_auth(&self.token)
     }
 
-    pub(super) fn public_request(&self, url: Url) -> reqwest::RequestBuilder {
-        self.github.request_url(Method::GET, url)
-    }
-
-    pub(super) fn public_repository_read(
-        &self,
-        repository: &Repository,
-        path: &str,
-    ) -> reqwest::RequestBuilder {
-        self.github.request(
-            Method::GET,
-            &format!("repos/{}/{path}", repository.full_name),
-        )
+    pub(super) fn release_asset_request(&self, location: &str) -> Option<reqwest::RequestBuilder> {
+        let url = Url::parse(location).ok()?;
+        (url.origin().ascii_serialization() == "https://release-assets.githubusercontent.com"
+            && url.username().is_empty()
+            && url.password().is_none())
+        .then(|| self.github.request_url(Method::GET, url))
     }
 
     pub async fn repository(&self, name: &str) -> Result<Option<Repository>, Failure> {
@@ -1467,6 +1478,33 @@ pub(super) async fn decode<T: DeserializeOwned>(
 #[cfg(test)]
 mod proof_merge_rules_tests {
     use super::*;
+
+    #[test]
+    fn release_redirect_uses_only_the_asset_origin_without_the_repository_token() {
+        let github = GitHub::new(&crate::provisioning::tests::settings())
+            .unwrap()
+            .unwrap();
+        let reader = ReadSession {
+            github: &github,
+            token: "fixture-installation".into(),
+        };
+        let location = "https://release-assets.githubusercontent.com/download?sig=fixture";
+        let download = reader
+            .release_asset_request(location)
+            .unwrap()
+            .build()
+            .unwrap();
+        assert_eq!(download.url().as_str(), location);
+        assert!(!download
+            .headers()
+            .contains_key(reqwest::header::AUTHORIZATION));
+        assert!(reader
+            .release_asset_request("https://other.example/download")
+            .is_none());
+        assert!(reader
+            .release_asset_request("https://user@release-assets.githubusercontent.com/download")
+            .is_none());
+    }
 
     #[test]
     fn app_only_rule_requires_pull_request_bypass_and_an_effective_update_restriction() {
