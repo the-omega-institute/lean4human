@@ -55,6 +55,8 @@ pub(crate) struct Tag {
     pub zh: String,
 }
 
+pub(crate) const PROVED_IN_SOURCE: &str = "proved-in-source";
+
 const SYSTEM_TAGS: &[(TagCategory, &str, &str, &str)] = &[
     (
         TagCategory::Status,

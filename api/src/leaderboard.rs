@@ -1,4 +1,5 @@
 use super::*;
+use crate::tags::PROVED_IN_SOURCE;
 use futures_util::TryStreamExt;
 use kameo::{
     actor::{ActorRef, WeakActorRef},
@@ -24,7 +25,12 @@ const BAD_DATA: ApiError = ApiError(StatusCode::SERVICE_UNAVAILABLE, "leaderboar
 pub(super) struct LeaderboardEntry {
     github_id: String,
     login: String,
+    /// All first accepted solutions, including problems with missing or conflicting form tags.
     accepted_solutions: i64,
+    /// First accepted solutions to problems tagged as proved in the original source.
+    formalizations: i64,
+    /// First accepted solutions to problems tagged as conjectures or open questions.
+    open_resolutions: i64,
 }
 
 #[derive(Clone, Serialize, ToSchema)]
@@ -154,15 +160,38 @@ impl Message<GetSnapshot> for ContributorBoard {
 async fn ranked_entries(database: &Database) -> Result<Vec<LeaderboardEntry>> {
     let mut published = problems::ready();
     published.insert("acceptedSolution.proofId", doc! {"$type": "objectId"});
+    let form_keys = doc! {"$map": {
+        "input": {"$filter": {
+            "input": {"$cond": [{"$isArray": "$tags"}, "$tags", []]},
+            "as": "tag", "cond": {"$eq": ["$$tag.category", "form"]}
+        }},
+        "as": "tag", "in": "$$tag.key"
+    }};
     let stages = [
         doc! {"$match": published},
         proofs::with_accepted_solution(),
         doc! {"$unwind": "$acceptedSolutionReceipt"},
-        doc! {"$replaceWith": "$acceptedSolutionReceipt"},
-        doc! {"$set": {"numericRun": {"$toDecimal": "$runId"}}},
+        doc! {"$project": {
+            "author": "$acceptedSolutionReceipt.author",
+            "numericRun": {"$toDecimal": "$acceptedSolutionReceipt.runId"},
+            "runAttempt": "$acceptedSolutionReceipt.runAttempt",
+            "formKeys": form_keys
+        }},
+        doc! {"$set": {
+            "provedInSource": {"$in": [PROVED_IN_SOURCE, "$formKeys"]},
+            "openInSource": {"$or": [
+                {"$in": ["open-question", "$formKeys"]}, {"$in": ["conjecture", "$formKeys"]}
+            ]}
+        }},
         doc! {"$group": {
             "_id": "$author.githubId",
             "acceptedSolutions": {"$sum": 1_i64},
+            "formalizations": {"$sum": {"$cond": [
+                {"$and": ["$provedInSource", {"$not": ["$openInSource"]}]}, 1_i64, 0_i64
+            ]}},
+            "openResolutions": {"$sum": {"$cond": [
+                {"$and": ["$openInSource", {"$not": ["$provedInSource"]}]}, 1_i64, 0_i64
+            ]}},
             "login": {"$top": {
                 "sortBy": {"numericRun": -1, "runAttempt": -1, "author.login": 1},
                 "output": "$author.login"
@@ -171,7 +200,10 @@ async fn ranked_entries(database: &Database) -> Result<Vec<LeaderboardEntry>> {
         doc! {"$set": {"numericId": {"$toDecimal": "$_id"}}},
         doc! {"$sort": {"acceptedSolutions": -1, "numericId": 1}},
         doc! {"$limit": LIMIT},
-        doc! {"$project": {"_id": 0, "githubId": "$_id", "login": 1, "acceptedSolutions": 1}},
+        doc! {"$project": {
+            "_id": 0, "githubId": "$_id", "login": 1, "acceptedSolutions": 1,
+            "formalizations": 1, "openResolutions": 1
+        }},
     ];
     let entries = database
         .collection::<Document>("proofProblems")

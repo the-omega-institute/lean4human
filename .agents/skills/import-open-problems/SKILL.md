@@ -27,7 +27,7 @@ description: 从 trureturing 线索或指定论文批量录入 Lean4Human 开放
 | --- | --- |
 | 论文标为 Conjecture，或作者实际提出 Question / Problem | 复用 `source`、`form` 标签，分别按出处和原文选 `research-paper`、`conjecture` 或 `open-question`。原文有猜想时可为该处引文标 `original-conjecture`。 |
 | 有文献在某日期明确记载问题开放 | 在该处引文标 `open-as-of` 及其有据可查的 `asOf`。只有早期提问、后续情况缺证时，写明原文提问及后续待考。 |
-| 原文给出证明、反例，或其定理已直接蕴含答案 | 保留作者对原题的称呼，按书面已知结果登记 `targetRegistration.kind=written-result`。引用相应定理或反例并解释推论步骤，在 `priorCredit` 写原作者及确切范围。书面证明可用 `written-proof`，已知解答可用 `prior-solution`。 |
+| 原文给出证明、反例，或其定理已直接蕴含答案 | 保留作者对原题的称呼，按书面已知结果登记 `targetRegistration.kind=written-result`。引用相应定理或反例并解释推论步骤，在 `priorCredit` 写原作者及确切范围。原文实际给出所录命题的证明时，添加 `form=proved-in-source`（原文已证）。书面证明可用 `written-proof`，已知解答可用 `prior-solution`。 |
 | 后来文献解决同一完整命题 | 区分提出者、解答者、两个位置和时间。按已有解答登记背景；将后来的归功放到相应引文。 |
 | trureturing 有相关论文、Lean 定理、有限计算或特例 | 在引文中注明文献作者、固定版本、实际结论与适用范围。核对与原命题同域、同量词、同方向，或有完整蕴含推导。特例只说明该范围，一般问题保留其有据可查的状态。 |
 
