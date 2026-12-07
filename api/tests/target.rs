@@ -28,7 +28,7 @@ const MANUSCRIPT: &str = "README.md";
 const TEMPLATE_GUIDE: &[u8] = b"# Template guide\n";
 const FILEMAP: &str = ".chrono-harness/FILEMAP.json";
 const AUDIT: &str = "lean/preparation/proposition/audit.json";
-const CHECKER: &str = "b8483ecf90939dddd5500b13a3a2fc55d423f7f0";
+const CHECKER: &str = "e23bd358a985e46c85333ec5d51cdba90b7c58e2";
 const WORKFLOW: &str = ".github/workflows/paper-proof.yml";
 pub(crate) const PUBLISHER: &str = ".github/workflows/paper-publish.yml";
 pub(crate) const STATEMENT: &str = "For every natural number n, n + 0 = n.";
@@ -62,6 +62,7 @@ pub(crate) struct TargetMock {
     overwrite_branch: bool,
     published: bool,
     pub(crate) invalid_asset: bool,
+    substituted_workflow: Option<&'static str>,
     pub(crate) invalid_publisher: bool,
     pub(crate) unprotected: bool,
     permission_denied: bool,
@@ -539,6 +540,12 @@ impl TargetMock {
             ));
             let revision = query.unwrap().strip_prefix("ref=").unwrap();
             let content = match (file, revision) {
+                (WORKFLOW, ADMITTED) if self.substituted_workflow == Some(WORKFLOW) => {
+                    Some(include_bytes!("fixtures/mathesis/review-paper-proof.yml").to_vec())
+                }
+                (PUBLISHER, ADMITTED) if self.substituted_workflow == Some(PUBLISHER) => {
+                    Some(include_bytes!("fixtures/mathesis/review-paper-publish.yml").to_vec())
+                }
                 (MANUSCRIPT, INITIAL_COMMIT) => Some(TEMPLATE_GUIDE.to_vec()),
                 (MANUSCRIPT, BOUND | BACKFILLED) if !self.rebound.contains_key(MANUSCRIPT) => {
                     Some(TEMPLATE_GUIDE.to_vec())
@@ -1152,7 +1159,8 @@ async fn unsafe_template_and_competing_branch_write_never_overwrite_remote_files
 #[ignore = "requires TEST_MONGODB_URI"]
 async fn readback_requires_matching_target_and_authenticated_admission() {
     let fixture = Fixture::new(Mock::default()).await;
-    fixture.service().resume(fixture.id).await.unwrap();
+    let initialized = fixture.service().resume(fixture.id).await.unwrap();
+    assert!(initialized.error.is_none(), "{:?}", initialized.error);
     fixture
         .mock
         .lock()
@@ -1164,9 +1172,16 @@ async fn readback_requires_matching_target_and_authenticated_admission() {
     fixture.mock.lock().await.target.admit(LEAN, STATEMENT);
     fixture.service().resume(fixture.id).await.unwrap();
     fixture.assert_waiting_target().await;
+    fixture.mock.lock().await.target.publish_elaboration();
+    for workflow in [WORKFLOW, PUBLISHER] {
+        fixture.mock.lock().await.target.substituted_workflow = Some(workflow);
+        let status = fixture.service().resume(fixture.id).await.unwrap();
+        assert_eq!(failure(&status), FailureCode::TargetAdmissionConflict);
+        assert!(!fixture.saved().await.contains_key("target"));
+    }
     {
         let mut mock = fixture.mock.lock().await;
-        mock.target.publish_elaboration();
+        mock.target.substituted_workflow = None;
         mock.target.invalid_asset = true;
     }
     let status = fixture.service().resume(fixture.id).await.unwrap();
