@@ -374,9 +374,9 @@ pub(crate) fn ready() -> Document {
     }}
 }
 
-/// The publication freezes the editor's original-source classification with the target.
+/// Editors record what the original author states about the exact published proposition.
 pub(crate) fn source_status_expr() -> Document {
-    let kind = "$frozen.targetRegistration.registration.kind";
+    let kind = "$sourceStatus";
     doc! {"$cond": [{"$in": [kind, ["written-result", "open-question"]]}, kind, "unknown"]}
 }
 

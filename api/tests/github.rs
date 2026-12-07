@@ -765,13 +765,14 @@ async fn public_leaderboard_counts_only_the_first_landed_solution_of_each_curren
             } else {
                 "open-question"
             };
-            target.insert(
-                "frozen",
-                doc! {"targetRegistration":{"registration":{"kind":kind}}},
-            );
+            target.insert("sourceStatus", kind);
         }
         // A later paper can give the solution to a conjecture left open by the original author.
         if sequence == 2 {
+            target.insert(
+                "frozen",
+                doc! {"targetRegistration":{"registration":{"kind":"written-result"}}},
+            );
             winner.insert("verdict", "disproved");
             winner.insert("author", doc! {"githubId": &author, "login":"renamed"});
             target.insert(
@@ -782,7 +783,7 @@ async fn public_leaderboard_counts_only_the_first_landed_solution_of_each_curren
             );
         }
         if sequence == 4 {
-            // An editable draft kind and a literature label cannot replace a missing frozen kind.
+            // A Lean target kind and an old citation role cannot supply an author's source status.
             target.insert("targetRegistration", doc! {"kind":"open-question"});
             target.insert("references", vec![doc! {
                 "citation":"Original paper", "locator":"Conjecture 1", "role":"original-conjecture"

@@ -155,7 +155,7 @@ NyxID 发现文档列出发布管理操作。连接为每次调用注入新签�
 
 题库、详情和热门榜单均返回双语 `tags`。通过 `GET /api/v1/problems/tags` 获取公开题的标签。默认显示英文，切换中文后显示中文名。比如 `?tag.status=all&tag.source=research-paper&tag.form=open-question&tag.form=conjecture` 查找论文中的提问或猜想。同一类别的多个键取并集，各类别之间取交集。原有链接里的多个 `subject` 继续按并集匹配，包括「集成试点」。账户贡献接口也接受 `locale` 来选择题名语言。
 
-按原文版本在 `targetRegistration.kind` 登记固定命题的状态。原文给出完整答案时选 `written-result`，原文留下问题或猜想时选 `open-question`。公开查询读冻结登记，缺登记时为 `unknown`。例如 `?tag.status=proved&tag.source-status=open-question` 返回原文未解且本站 Lean 已证明的命题。引文保存书目信息及译文。
+按作者在原文版本中的明确表述，在草稿、直接发布或元数据修订中填写 `sourceStatus`。作者给出完整答案时选 `written-result`，原文留下问题或猜想时选 `open-question`。可在当前修订上更正状态。缺登记时为 `unknown`。例如 `?tag.status=proved&tag.source-status=open-question` 返回原文未解且本站 Lean 已证明的命题。引文保存书目信息及译文。
 
 每条文献可单独填写译文，例如 `{"citation":"Motion","locator":"Chapter 2","translations":{"zh":{"citation":"运动","locator":"第 2 章"}}}`。引文和定位分别按字段回退，各语言共用文献链接。
 

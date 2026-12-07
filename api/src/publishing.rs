@@ -1,5 +1,5 @@
 use super::*;
-use crate::tags::{english_key, legacy_key, saved_key, Tag, TagKeyAlias};
+use crate::tags::{english_key, legacy_key, saved_key, system_key, Tag, TagCategory, TagKeyAlias};
 use axum::{
     extract::{rejection::JsonRejection, DefaultBodyLimit, Path, Query},
     http::Method,
@@ -195,6 +195,11 @@ fn complete_text(value: &str) -> bool {
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
 struct Content {
+    #[serde(
+        deserialize_with = "source_status",
+        skip_serializing_if = "Option::is_none"
+    )]
+    source_status: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     target_registration: Option<TargetRegistration>,
     translations: Translations,
@@ -244,6 +249,13 @@ struct DraftEdit {
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct MetadataEdit {
+    #[serde(
+        rename = "sourceStatus",
+        default,
+        deserialize_with = "source_status",
+        skip_serializing_if = "Option::is_none"
+    )]
+    source_status: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     translations: Option<Translations>,
     #[serde(skip_serializing)]
@@ -254,6 +266,17 @@ struct MetadataEdit {
     #[serde(default, deserialize_with = "present_array")]
     subjects: Option<Vec<String>>,
     references: Vec<Reference>,
+}
+
+fn source_status<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Option<String>, D::Error> {
+    let status = String::deserialize(deserializer)?;
+    if system_key(TagCategory::SourceStatus, &status) {
+        Ok(Some(status))
+    } else {
+        Err(serde::de::Error::custom("invalid sourceStatus"))
+    }
 }
 
 fn present_array<'de, D, T>(deserializer: D) -> std::result::Result<Option<Vec<T>>, D::Error>
@@ -803,6 +826,7 @@ fn content(row: &Document) -> Result<Content> {
         &[
             "title",
             "statementSlug",
+            "sourceStatus",
             "targetRegistration",
             "translations",
             "statement",
@@ -937,6 +961,9 @@ fn view(row: Document) -> Result<Json<Value>> {
 fn localized_view(row: Document, locale: &str) -> Result<Json<Value>> {
     let mut value = summary(&row)?;
     let mut content = content(&row)?;
+    content
+        .source_status
+        .get_or_insert_with(|| "unknown".to_string());
     let preview = if row.get_str("stage").ok() == Some("draft") {
         content.statement_slug = content.statement_slug();
         let id = row.get_object_id("_id").map_err(|_| BAD_DATA)?;

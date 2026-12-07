@@ -17,7 +17,7 @@ description: 从 trureturing 线索或指定论文批量录入 Lean4Human 开放
 
 ## 按所采用的原文登记
 
-读完原文的指定版本，逐题核对作者是否给出了该固定命题的完整答案。若作者只提出开放问题或猜想，登记 `targetRegistration.kind=open-question`。若原文给出该命题的证明、反例或能直接导出答案的定理，登记 `written-result`，写明定位、作者、推导和确切范围。原文只回答部分子问时分别登记实际收录的命题。用 `source`、`form` 标签记录出处和原文表述，例如 `research-paper` 和 `conjecture`。
+读完原文的指定版本，逐题核对作者是否给出了该固定命题的完整答案。若作者明确将该题作为未解问题或猜想，填写 `sourceStatus=open-question`。若作者在该版本中明确给出该题的结果，填写 `sourceStatus=written-result`。写明题号、页码、作者和确切范围。仅凭另一条定理能导出答案，仍以作者对该题的明示状态为准。资料不足时填 `unknown`。另按固定 Lean 目标的准入要求填写 `targetRegistration.kind`。原文只回答部分子问时分别登记实际收录的命题。用 `source`、`form` 标签记录出处和原文表述，例如 `research-paper` 和 `conjecture`。
 
 后来的论文、形式化模块和特例均可作为普通书目，记录作者、固定版本、适用范围与定位。引用使用 `citation`、`locator`、`url` 及译文。增补这些资料时沿用原文登记。本站 Lean 结论来自验证回执。[原文状态与计分](../../../docs/architecture-literature-context.zh.md)
 

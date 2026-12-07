@@ -1474,7 +1474,7 @@ async fn hot_problems_rank_durable_votes_from_verified_accounts() {
             doc! {"problemId": newer},
             doc! {"$set": {
                 "subjects": ["运动学"],
-                "frozen.targetRegistration.registration.kind": "written-result",
+                "sourceStatus": "written-result",
                 "references": [{"citation":"Survey","locator":"Section 3","role":"open-as-of","asOf":"2010-05-01"}],
                 "translations": {"en": {"title": "New release", "subjects": [{"key": "运动学", "label": "Kinematics"}]},
                                  "zh": {"title": "新题", "subjects": [{"key": "运动学", "label": "运动学"}]}}
@@ -1645,9 +1645,10 @@ async fn public_catalog_only_shows_ready_problems_and_matching_proofs() {
         },
     );
     first.insert("subjects", vec!["Computing", "Physics", "$legacy.Math"]);
+    first.insert("sourceStatus", "open-question");
     first.insert(
         "frozen",
-        doc! {"targetRegistration":{"registration":{"kind":"open-question"}}},
+        doc! {"targetRegistration":{"registration":{"kind":"written-result"}}},
     );
     first.insert("references", vec![
         doc! {"citation": "arXiv:1234.56789v2", "locator": "Lemma 2", "url": "https://arxiv.org/abs/1234.56789v2",
@@ -1659,10 +1660,7 @@ async fn public_catalog_only_shows_ready_problems_and_matching_proofs() {
     let unverified_digest = "d".repeat(64);
     let mut second = make_problem(open_id, "ready", "Untyped subject", &unverified_digest);
     second.insert("subjects", vec!["Physics"]);
-    second.insert(
-        "frozen",
-        doc! {"targetRegistration":{"registration":{"kind":"written-result"}}},
-    );
+    second.insert("sourceStatus", "written-result");
     second.insert(
         "translations",
         doc! {"en": {"subjects": [{"key": "Physics", "label": "Physical science"}]}},

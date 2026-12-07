@@ -789,7 +789,7 @@
           {"$ref": "#/components/schemas/Tag"},
           {"type": "object", "properties": {"category": {"type": "string", "enum": ["subject", "source", "form", "collection"]}}}
         ],
-        "description": "Publisher-defined tags. Public queries add Lean status and the frozen target registration kind."
+        "description": "Publisher-defined tags. Public queries add the verified Lean status and the recorded original-source status."
       },
       "ProblemReferenceInput": {
         "type": "object",
@@ -846,7 +846,7 @@
         "type": "object",
         "description": "Drafts may omit fields. Publication requires all fields. The publisher supplies the original authors, precise location, prior attribution and the mathematical value in both languages. Registration freezes these values along with the Lean code.",
         "properties": {
-          "kind": {"type":"string","enum":["open-question","written-result"],"description":"State of this exact target in the adopted original source: the source leaves it open or supplies its result."},
+          "kind": {"type":"string","enum":["open-question","written-result"],"description":"Kind of mathematical target registered with the repository verifier."},
           "authors": {"type":"array","maxItems":128,"items":{"type":"string","maxLength":30000}},
           "locator": {"type":"string","maxLength":30000},
           "priorCredit": {"type":"string","maxLength":30000},
@@ -860,10 +860,16 @@
         "required": ["error","fields"],
         "additionalProperties": false
       },
+      "ProblemSourceStatus": {
+        "type": "string",
+        "enum": ["open-question", "written-result", "unknown"],
+        "description": "Record whether the original source leaves this exact problem open or gives its result. Unknown means its status in that source has yet to be established. Omitting the field on an edit preserves the saved status. Send unknown to withdraw the classification."
+      },
       "ProblemDraftContent": {
         "type": "object",
         "properties": {
           "targetRegistration": {"$ref": "#/components/schemas/TargetRegistration"},
+          "sourceStatus": {"$ref": "#/components/schemas/ProblemSourceStatus"},
           "title": {"type": "string", "maxLength": 320},
           "translations": {"$ref": "#/components/schemas/ProblemTranslations", "description": "A draft save replaces the set of translations. Omission or an empty object clears them."},
           "statementSlug": {"type": ["string", "null"], "maxLength": 63, "pattern": "^(?=[A-Za-z0-9-]*[A-Za-z])[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*$", "description": "Short English phrase describing the proposition. Draft reads suggest a phrase from the English title when available, falling back to a suitable original title. Send null or omit to derive it on publication. The limit reserves room for the longest collision suffix."},
@@ -906,6 +912,7 @@
       "ProblemMetadataEdit": {
         "type": "object",
         "properties": {
+          "sourceStatus": {"$ref": "#/components/schemas/ProblemSourceStatus"},
           "revision": {"type": "integer", "minimum": 0, "maximum": 9007199254740990},
           "translations": {"$ref": "#/components/schemas/ProblemTranslations", "description": "Supply the complete replacement set, or {} to clear translations. Omission preserves saved text and labels for subjects still assigned."},
           "title": {"type": "string", "maxLength": 320},

@@ -417,16 +417,28 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
         expect(&app, M::POST, PROBLEMS, &headers, json!({"tags":tags}), 400).await;
     }
     let algebra = json!({"key":"algebra","category":"subject","en":"Algebra","zh":"代数"});
+    for value in [json!("proved"), Value::Null] {
+        expect(
+            &app,
+            M::POST,
+            PROBLEMS,
+            &headers,
+            json!({"sourceStatus":value}),
+            400,
+        )
+        .await;
+    }
     let created = expect(
         &app,
         M::POST,
         PROBLEMS,
         &headers,
-        json!({"tags":[paper, algebra]}),
+        json!({"tags":[paper, algebra], "sourceStatus":"open-question"}),
         201,
     )
     .await;
     assert_eq!(created["content"]["tags"], json!([paper, algebra]));
+    assert_eq!(created["content"]["sourceStatus"], "open-question");
     assert_eq!(
         created["preview"]["tags"],
         json!(["Research paper", "Algebra"])
@@ -443,6 +455,7 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
         200,
     )
     .await;
+    assert_eq!(legacy_save["content"]["sourceStatus"], "open-question");
     assert_eq!(
         legacy_save["content"]["tags"],
         json!([
@@ -767,6 +780,7 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
     let midnight_publish = format!("{PROBLEMS}/{midnight_id}/publish");
     let first = expect(&app, M::GET, &first_path, &headers, Value::Null, 200).await;
     assert_eq!(first["stage"], "draft");
+    assert_eq!(first["content"]["sourceStatus"], "unknown");
     assert!(first.get("number").is_none());
     assert!(first["problemId"].is_null());
     assert_eq!(
@@ -779,6 +793,7 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
         fixture("")["leanStatement"]
     );
     let mut content = fixture("Displacement, revised");
+    content["sourceStatus"] = json!("open-question");
     content["assumptions"] = json!("Constant velocity and one dimension.");
     content["statementSlug"] = json!("DisplacementAtConstantVelocity");
     let revised = expect(
@@ -791,6 +806,7 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
     )
     .await;
     assert_eq!(revised["revision"], 2);
+    assert_eq!(revised["content"]["sourceStatus"], "open-question");
     assert_eq!(revised["content"]["subjects"], json!(["Physics", "数学"]));
     assert_eq!(
         revised["problemIdPreview"],
@@ -959,6 +975,7 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
     .await;
     assert_eq!(edited["problemId"], published["problemId"]);
     assert_eq!(edited["revision"], 3);
+    assert_eq!(edited["content"]["sourceStatus"], "open-question");
     assert_eq!(edited["content"]["source"], revised["content"]["source"]);
     assert_eq!(
         edited["content"]["statementSlug"],
@@ -1122,6 +1139,7 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
         edited["content"]["translations"]
     );
     metadata["revision"] = preserved["revision"].clone();
+    metadata["sourceStatus"] = json!("written-result");
     metadata["subjects"] = json!([]);
     let reclassified = expect(
         &restarted,
@@ -1132,6 +1150,7 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
         200,
     )
     .await;
+    assert_eq!(reclassified["content"]["sourceStatus"], "written-result");
     assert_eq!(
         reclassified["content"]["translations"]["zh"]["title"],
         "位移"
@@ -1154,10 +1173,12 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
     )
     .await;
     metadata["revision"] = reclassified["revision"].clone();
+    metadata["sourceStatus"] = json!("unknown");
     let mut annotated = metadata.clone();
     annotated["references"][0]["role"] = json!("prior-solution");
     expect(&restarted, M::PATCH, &meta_path, &headers, annotated, 400).await;
     let cleared = expect(&restarted, M::PATCH, &meta_path, &headers, metadata, 200).await;
+    assert_eq!(cleared["content"]["sourceStatus"], "unknown");
     assert_eq!(cleared["content"]["translations"], json!({}));
     let original = expect(
         &restarted,

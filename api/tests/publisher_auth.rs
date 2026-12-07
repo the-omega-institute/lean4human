@@ -246,6 +246,7 @@ async fn organization_service_account_grant_and_revocation() {
         "50be32c1-16c4-4844-8a6b-9ccba40db367".parse().unwrap(),
     );
     let mut direct_content = fixture("Constant velocity from two observations");
+    direct_content["sourceStatus"] = json!("open-question");
     direct_content["statementSlug"] = json!("VelocityFromTwoObservations");
     direct_content["translations"] =
         json!({"zh":{"title":"两次观测的恒定速度","statement":"给定两次观测求恒定速度。"}});
@@ -415,6 +416,7 @@ async fn organization_service_account_grant_and_revocation() {
         "两次观测的恒定速度"
     );
     assert_eq!(one["content"]["source"], direct_content["source"]);
+    assert_eq!(one["content"]["sourceStatus"], "open-question");
     assert_eq!(
         one["content"]["references"][0]["citation"],
         direct_content["references"][0]["citation"]
@@ -445,6 +447,7 @@ async fn organization_service_account_grant_and_revocation() {
         "publicationRequest":namespace.to_string(), "publicationDigest":crate::auth::sha256(old_bytes),
     });
     old.remove("targetRegistration");
+    old.remove("sourceStatus");
     old.get_document_mut("frozen")
         .unwrap()
         .remove("targetRegistration");
