@@ -801,6 +801,49 @@ async fn startup_and_public_routes() {
 }
 
 #[tokio::test]
+async fn alias_login_moves_to_the_callback_origin_before_setting_the_flow_cookie() {
+    let mut env = settings();
+    env.insert(
+        "PUBLIC_BASE_URL".into(),
+        "https://www.lean4human.org".into(),
+    );
+    let a = Application::new(defaults(), &env).await.unwrap();
+    let provider = Url::parse("https://identity.example/").unwrap();
+    assert!(a
+        .browser
+        .as_ref()
+        .unwrap()
+        .provider
+        .set(Provider {
+            issuer: provider.origin().ascii_serialization(),
+            authorization_endpoint: provider.join("authorize").unwrap(),
+            token_endpoint: provider.join("token").unwrap(),
+            jwks_uri: provider.join("keys").unwrap(),
+            introspection_endpoint: None,
+        })
+        .is_ok());
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        "host",
+        "lean4human-lean4human.apps.nyxid.ai".parse().unwrap(),
+    );
+    for (query, lang) in [
+        ("?lang=zh&next=https%3A%2F%2Fother.example", "zh"),
+        ("?lang=unregistered", "en"),
+        ("", "en"),
+    ] {
+        let path = format!("/api/auth/nyxid/login{query}");
+        let (status, reply, _) = call(&a, M::GET, &path, headers.clone(), Value::Null).await;
+        assert!(status.is_redirection());
+        assert_eq!(
+            reply[LOCATION],
+            format!("https://www.lean4human.org/api/auth/nyxid/authorize?lang={lang}")
+        );
+        assert!(!reply.contains_key(SET_COOKIE));
+    }
+}
+
+#[tokio::test]
 async fn session_purpose_authority_expiry_and_write_origin() {
     let a = Application::new(defaults(), &settings()).await.unwrap();
     let b = a.browser.as_ref().unwrap();
@@ -810,6 +853,25 @@ async fn session_purpose_authority_expiry_and_write_origin() {
         .open::<String>("flow-example", &b.seal("flow-example", "value", now()))
         .is_none());
     let mut h = browser(&a, "user", None);
+    let profile = b.read::<Session>(&h, "session").unwrap();
+    let expired = b.seal("session", profile, now());
+    let mut expired_headers = HeaderMap::new();
+    expired_headers.insert(
+        "cookie",
+        format!("__Host-chrono-session={expired}").parse().unwrap(),
+    );
+    assert_eq!(
+        expect(
+            &a,
+            M::GET,
+            "/api/auth/nyxid/session",
+            &expired_headers,
+            Value::Null,
+            200
+        )
+        .await,
+        json!({"enabled":true,"hostedNyxID":true,"user":null})
+    );
     h.insert("x-chrono-expected-subject", "other".parse().unwrap());
     expect(&a, M::GET, "/api/auth/nyxid/session", &h, Value::Null, 409).await;
     h.insert("x-chrono-expected-subject", "user".parse().unwrap());
@@ -1429,10 +1491,23 @@ async fn oidc_login_pkce_org_roles_and_logout() {
             introspection_endpoint: None
         })
         .is_ok());
+    let mut login_headers = HeaderMap::new();
+    login_headers.insert("host", "portal.example".parse().unwrap());
     let (_, reply, _) = call(
         &a,
         M::GET,
         "/api/auth/nyxid/login?lang=zh",
+        login_headers,
+        Value::Null,
+    )
+    .await;
+    let start = Url::parse(reply[LOCATION].to_str().unwrap()).unwrap();
+    assert_eq!(start.origin().ascii_serialization(), ORIGIN);
+    assert!(!reply.contains_key(SET_COOKIE));
+    let (_, reply, _) = call(
+        &a,
+        M::GET,
+        &start[url::Position::BeforePath..],
         HeaderMap::new(),
         Value::Null,
     )
@@ -1465,6 +1540,10 @@ async fn oidc_login_pkce_org_roles_and_logout() {
         session.split(';').next().unwrap().parse().unwrap(),
     );
     h.insert("origin", ORIGIN.parse().unwrap());
+    assert_eq!(
+        expect(&a, M::GET, "/api/auth/nyxid/session", &h, Value::Null, 200).await["user"],
+        json!({"subject":"alice","name":null})
+    );
     let (_, verified) = verified_browser_session(&a, &h).unwrap();
     assert_eq!(verified.issuer, "https://identity.example");
     assert_eq!(verified.subject, "alice");
@@ -1502,7 +1581,28 @@ async fn oidc_login_pkce_org_roles_and_logout() {
     assert_eq!(p["thread"]["permissions"]["comment"], false);
     *role.lock().unwrap() = "revoked".into();
     expect(&a, M::GET, &path, &h, Value::Null, 404).await;
-    expect(&a, M::POST, "/api/auth/nyxid/logout", &h, Value::Null, 200).await;
+    let (status, reply, body) = call(&a, M::POST, "/api/auth/nyxid/logout", h, Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, json!({"enabled":true,"user":null}));
+    let removal: Vec<_> = reply[SET_COOKIE].to_str().unwrap().split("; ").collect();
+    assert_eq!(removal[0], "__Host-chrono-session=");
+    assert!(
+        removal.contains(&"Path=/")
+            && removal.contains(&"Max-Age=0")
+            && removal.contains(&"Secure")
+    );
+    assert_eq!(
+        expect(
+            &a,
+            M::GET,
+            "/api/auth/nyxid/session",
+            &HeaderMap::new(),
+            Value::Null,
+            200
+        )
+        .await,
+        json!({"enabled":true,"hostedNyxID":true,"user":null})
+    );
     assert!(db
         .find_one(doc! {"subject":"alice"})
         .await

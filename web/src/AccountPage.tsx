@@ -92,7 +92,7 @@ export function Account({ config, locale, account, serviceChat, changeChat }: {
     <section className="account-identity" aria-labelledby="browser-heading">
       <span className="identity-icon"><Fingerprint size={28} aria-hidden="true" /></span>
       <div className="identity-summary">
-        <h2 id="browser-heading">{session?.user?.name?.trim() ? <bdi translate="no">{session.user.name}</bdi> : copy.session}</h2>
+        <h2 id="browser-heading">{account.displayIdentity ? <bdi translate="no">{account.displayIdentity}</bdi> : copy.session}</h2>
         {identityDescription}
       </div>
       {sessionAction}

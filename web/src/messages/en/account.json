@@ -5,6 +5,7 @@
   "checking": "Checking your session…",
   "check": "Check session",
   "sessionError": "Your session could not be checked. Try again.",
+  "lastSessionError": "Your session could not be checked. The account shown was last confirmed on this page.",
   "logoutError": "Sign-out could not be confirmed. Check your session before trying again.",
   "appFallback": "this app",
   "signedIn": "Signed in to {appName}.",

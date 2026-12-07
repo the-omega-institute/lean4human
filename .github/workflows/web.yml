@@ -23,5 +23,10 @@ jobs:
           docker run -d --name web -p 127.0.0.1:8080:8080 -e PORT=8080 nyx-app-web
           curl --fail --silent --show-error --retry 4 --retry-all-errors http://127.0.0.1:8080/healthz
           curl --fail --silent http://127.0.0.1:8080/ | grep -Fq 'id="root"'
+          account_url='/zh/account?lang=zh'
+          destination=$(curl --silent --show-error --output /dev/null --write-out '%{http_code} %{redirect_url}' \
+            --header 'Host: lean4human-lean4human.apps.nyxid.ai' "http://127.0.0.1:8080$account_url")
+          test "$destination" = "302 https://www.lean4human.org$account_url"
+          curl --fail --silent --header 'Host: www.lean4human.org' "http://127.0.0.1:8080$account_url" | grep -Fq 'id="root"'
       - if: failure() && steps.container.outcome == 'failure'
         run: docker logs web
