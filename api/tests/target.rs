@@ -79,6 +79,8 @@ pub(crate) struct TargetMock {
     review_pull: bool,
     pub(crate) review_check_complete: bool,
     review_check_failed: bool,
+    pub(crate) native_check_status: Option<&'static str>,
+    native_origin_pull: Option<u64>,
     review_files: BTreeMap<String, Vec<u8>>,
     admitted: BTreeMap<String, Vec<u8>>,
 }
@@ -236,6 +238,23 @@ impl TargetMock {
         } else {
             Json(self.review_files.keys().map(|path|json!({"filename":path,"status":if path==REGISTRY || path==FILEMAP {"modified"}else{"added"}})).collect::<Vec<_>>()).into_response()
         }
+    }
+
+    pub(super) fn detector_archive(&self) -> Vec<u8> {
+        use std::io::{Cursor, Write};
+        let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let options =
+            zip::write::SimpleFileOptions::default().last_modified_time(zip::DateTime::default());
+        writer.start_file("worktree-origin.json", options).unwrap();
+        let origin = json!({
+            "pull_number":self.native_origin_pull.unwrap_or(3),
+            "repository":format!("lean4human/{}", self.repository.name),
+            "target_ref":"main","head":REVIEW_CANDIDATE,"run":504,"attempt":1,
+        });
+        writer
+            .write_all(&serde_json::to_vec(&origin).unwrap())
+            .unwrap();
+        writer.finish().unwrap().into_inner()
     }
 
     pub(super) fn respond(
@@ -433,6 +452,42 @@ impl TargetMock {
             }
             if path == format!("commits/{BOUND}") {
                 return Json(json!({"sha":BOUND,"author":{"type":"Bot","id":85},"commit":{"verification":{"verified":true}}})).into_response();
+            }
+            if path == "contents/.chrono-harness/ci/github.json" {
+                assert_eq!(auth, "Bearer mock-target-read-token");
+                assert_eq!(query, Some(format!("ref={}", self.head()).as_str()));
+                return Json(json!({
+                    "full_contexts":{"worktree_origin":{"source":"github-branch-publication"}},
+                    "reusable_caller":{"workflow":".github/workflows/file-checks.yml"}
+                }))
+                .into_response();
+            }
+            if path == "actions/workflows/file-checks.yml/runs" {
+                assert_eq!(auth, "Bearer mock-target-read-token");
+                let params: BTreeMap<_, _> =
+                    url::form_urlencoded::parse(query.unwrap().as_bytes()).collect();
+                assert_eq!(params["branch"], self.review_branch);
+                assert_eq!(params["head_sha"], REVIEW_CANDIDATE);
+                assert_eq!(params["event"], "pull_request");
+                let state = self.native_check_status.unwrap_or("success");
+                return Json(json!({"total_count":1,"workflow_runs":[{
+                    "id":504, "run_attempt":1, "repository":{"id":id},"head_repository":{"id":id},
+                    "event":"pull_request","path":".github/workflows/file-checks.yml",
+                    "head_sha":REVIEW_CANDIDATE,"head_branch":self.review_branch,"pull_requests":[],
+                    "status":if state == "in_progress" { "in_progress" } else { "completed" },
+                    "conclusion":state
+                }]}))
+                .into_response();
+            }
+            if path == "actions/runs/504/artifacts" {
+                assert_eq!(auth, "Bearer mock-target-read-token");
+                let archive = self.detector_archive();
+                return Json(json!({"total_count":1,"artifacts":[{
+                    "id":801,"name":"chrono-detector-evidence-504-1",
+                    "size_in_bytes":archive.len(),"expired":false,"digest":format!("sha256:{}",hash(&archive)),
+                    "created_at":"2026-12-07T11:16:00Z",
+                    "workflow_run":{"id":504,"repository_id":id,"head_repository_id":id,"head_sha":REVIEW_CANDIDATE}
+                }]})).into_response();
             }
             if path == "actions/workflows/paper-proof.yml/runs" {
                 let params: BTreeMap<_, _> =
@@ -773,6 +828,26 @@ async fn reviewed_publication_recovers_branch_and_merge_and_verifies_the_candida
         let mut mock = fixture.mock.lock().await;
         assert!(mock.target.admitted.is_empty());
         mock.target.review_check_failed = false;
+        mock.target.native_check_status = Some("in_progress");
+    }
+    fixture.service().resume(fixture.id).await.unwrap();
+    fixture.assert_waiting_target().await;
+    assert!(fixture.mock.lock().await.target.admitted.is_empty());
+    fixture.mock.lock().await.target.native_check_status = Some("failure");
+    let status = fixture.service().resume(fixture.id).await.unwrap();
+    assert_eq!(failure(&status), FailureCode::TargetAdmissionConflict);
+    {
+        let mut mock = fixture.mock.lock().await;
+        assert!(mock.target.admitted.is_empty());
+        mock.target.native_check_status = Some("success");
+        mock.target.native_origin_pull = Some(9);
+    }
+    fixture.service().resume(fixture.id).await.unwrap();
+    fixture.assert_waiting_target().await;
+    {
+        let mut mock = fixture.mock.lock().await;
+        assert!(mock.target.admitted.is_empty());
+        mock.target.native_origin_pull = Some(3);
         mock.target.lose_merge = true;
     }
     let status = fixture.service().resume(fixture.id).await.unwrap();

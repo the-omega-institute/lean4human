@@ -157,6 +157,19 @@ pub(crate) async fn mock_github(
         .get("authorization")
         .map_or("", |header| header.to_str().unwrap())
         .to_owned();
+    if path == "/storage/detector.zip" {
+        assert!(auth.is_empty());
+        return state.lock().await.target.detector_archive().into_response();
+    }
+    if method == "GET" && path.ends_with("/actions/artifacts/801/zip") {
+        assert_eq!(auth, "Bearer mock-target-read-token");
+        let host = request.headers()["host"].to_str().unwrap();
+        return (
+            StatusCode::FOUND,
+            [("location", format!("http://{host}/storage/detector.zip"))],
+        )
+            .into_response();
+    }
     assert_eq!(request.headers()["x-github-api-version"], "2022-11-28");
     let limit = if path == "/graphql" { 2 << 20 } else { 4096 };
     let body = to_bytes(request.into_body(), limit).await.unwrap();

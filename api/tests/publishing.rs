@@ -1596,7 +1596,21 @@ async fn admin_publication(interrupt_creation: bool, site_review: bool) {
         completed["workflow_run"]["event"] = json!("pull_request_target");
         completed["workflow_run"]["path"] = json!(".github/workflows/paper-proof.yml");
         completed["workflow_run"]["head_branch"] = json!(branch);
-        github_state.lock().await.target.review_check_complete = true;
+        {
+            let mut github = github_state.lock().await;
+            github.target.review_check_complete = true;
+            github.target.native_check_status = Some("in_progress");
+        }
+        assert_eq!(deliver(&restarted, &completed, secret).await, 202);
+        restarted
+            .problem_provisioner
+            .verify_pending_publishers()
+            .await
+            .unwrap();
+        github_state.lock().await.target.native_check_status = Some("success");
+        completed["workflow_run"]["id"] = json!(504);
+        completed["workflow_run"]["event"] = json!("pull_request");
+        completed["workflow_run"]["path"] = json!(".github/workflows/file-checks.yml");
         assert_eq!(deliver(&restarted, &completed, secret).await, 202);
         restarted
             .problem_provisioner

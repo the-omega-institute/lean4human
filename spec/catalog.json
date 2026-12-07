@@ -160,6 +160,7 @@
         "Administrators can save translations of title, statement, assumptions, source, citations and locators by registered site language, preview a saved draft in a selected language, and add or correct display translations on a published revision.",
         "Allow display title, tags and references to be corrected with the current revision. Preserve the frozen publication, number, repository, target and existing proof records.",
         "Return the recorded provisioning step, verified repository and pinned publication input links and actionable failure details to administrators. Keep the problem out of the public catalog through awaiting_target. Set ready after reading back the admitted target and original pinned elaboration for the candidate Lean file.",
+        "When a topic uses the successful native PR workflow as the origin of landed checks, the portal waits for that workflow on the candidate before merging a source review or verified proof. A subsequent successful run can resume the same PR.",
         "A separately authorized reviewer can read the immutable source and target, submit a clause-by-clause review and resume its native admission. Creation and ordinary publication recovery keep a target preparing until the explicit review is accepted. The protected merge and original default-branch elaboration must match before the site opens the target for proof submissions."
       ],
       "requires": [

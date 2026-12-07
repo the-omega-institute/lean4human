@@ -314,6 +314,23 @@ pub(crate) struct ProofAccess<'a> {
     token: String,
 }
 
+pub(crate) struct TopicPull<'a> {
+    pub repo_id: u64,
+    pub head_repo_id: u64,
+    pub number: u64,
+    pub base: &'a str,
+    pub branch: &'a str,
+    pub head: &'a str,
+    pub head_branch: &'a str,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum TopicCheck {
+    Passed,
+    Pending,
+    Failed,
+}
+
 impl ProofAccess<'_> {
     pub(crate) fn request(&self, method: Method, path: &str) -> reqwest::RequestBuilder {
         self.github.request(method, path).bearer_auth(&self.token)
@@ -331,6 +348,117 @@ impl ProofAccess<'_> {
             .header("accept", "application/vnd.github.raw+json")
             .header("x-github-api-version", "2022-11-28")
             .bearer_auth(&self.token)
+    }
+
+    /// A host using a PR origin for landed checks needs its native workflow to finish before merge.
+    pub(crate) async fn topic_pr_check(
+        &self,
+        repo: &str,
+        candidate: TopicPull<'_>,
+    ) -> Result<TopicCheck, Failure> {
+        let unavailable = FailureCode::TargetReadUnavailable;
+        let conflict = FailureCode::TargetAdmissionConflict;
+        let response = self
+            .raw(&format!(
+                "repos/{repo}/contents/.chrono-harness/ci/github.json"
+            ))
+            .query(&[("ref", candidate.base)])
+            .send()
+            .await
+            .map_err(|cause| Failure::from(unavailable).with_transport_error(cause))?;
+        if response.status() == StatusCode::NOT_FOUND {
+            return Ok(TopicCheck::Passed);
+        }
+        let config: Value = decode(response, StatusCode::OK, unavailable).await?;
+        if config
+            .pointer("/full_contexts/worktree_origin/source")
+            .and_then(Value::as_str)
+            != Some("github-branch-publication")
+        {
+            return Ok(TopicCheck::Passed);
+        }
+        let path = config
+            .pointer("/reusable_caller/workflow")
+            .or_else(|| config.pointer("/collection/workflow_path"))
+            .and_then(Value::as_str)
+            .ok_or(conflict)?;
+        let filename = path
+            .strip_prefix(".github/workflows/")
+            .filter(|name| {
+                !name.is_empty()
+                    && name
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+                    && (name.ends_with(".yml") || name.ends_with(".yaml"))
+            })
+            .ok_or(conflict)?;
+        let url = format!("repos/{repo}/actions/workflows/{filename}/runs");
+        let list: Value = read(
+            self.request(Method::GET, &url).query(&[
+                ("event", "pull_request"),
+                ("head_sha", candidate.head),
+                ("branch", candidate.head_branch),
+                ("per_page", "100"),
+            ]),
+            StatusCode::OK,
+            unavailable,
+        )
+        .await?;
+        let runs = list["workflow_runs"].as_array().ok_or(conflict)?;
+        if list["total_count"].as_u64() != Some(runs.len() as u64) {
+            return Err(unavailable.into());
+        }
+        let mut matching: Vec<_> = runs
+            .iter()
+            .filter(|run| {
+                run["repository"]["id"] == candidate.repo_id
+                    && run["head_repository"]["id"] == candidate.head_repo_id
+                    && run["path"] == path
+                    && run["event"] == "pull_request"
+                    && run["head_sha"] == candidate.head
+                    && run["head_branch"] == candidate.head_branch
+            })
+            .collect();
+        matching.sort_unstable_by_key(|run| std::cmp::Reverse(run["id"].as_u64()));
+        for run in matching {
+            let pulls = run["pull_requests"].as_array().ok_or(conflict)?;
+            let completed = run["status"] == "completed";
+            let applies = if pulls.is_empty() {
+                if !completed {
+                    continue;
+                }
+                let number = crate::proofs::detector_pull_number(
+                    self,
+                    &self.github.http,
+                    repo,
+                    run,
+                    candidate.branch,
+                )
+                .await
+                .map_err(|reason| {
+                    let mut failure = Failure::from(unavailable);
+                    failure.transport_unavailable = reason == "github_temporarily_unavailable";
+                    failure
+                })?;
+                number == Some(candidate.number)
+            } else {
+                pulls.iter().any(|pr| {
+                    pr["number"] == candidate.number
+                        && pr["base"]["ref"] == candidate.branch
+                        && pr["head"]["sha"] == candidate.head
+                })
+            };
+            if applies {
+                return Ok(if !completed {
+                    TopicCheck::Pending
+                } else if run["conclusion"] == "success" {
+                    TopicCheck::Passed
+                } else {
+                    TopicCheck::Failed
+                });
+            }
+        }
+        Ok(TopicCheck::Pending)
     }
 
     pub(crate) async fn close_pull(
@@ -1196,6 +1324,16 @@ impl Session<'_> {
             return Err(error.into());
         }
         Ok(())
+    }
+
+    pub(super) async fn topic_check_access(
+        &self,
+        repository: &Repository,
+    ) -> Result<ProofAccess<'_>, Failure> {
+        self.reader
+            .github
+            .proof_access(&self.installation_id, repository.id)
+            .await
     }
 
     pub(super) async fn protect_review_merge(

@@ -20,7 +20,7 @@ use url::Url;
 pub use github::ConfigError;
 #[cfg(test)]
 pub(crate) use github::PROOF_GATE_CONTEXT;
-pub(crate) use github::{ProofAccess, ORGANIZATION};
+pub(crate) use github::{ProofAccess, TopicCheck, TopicPull, ORGANIZATION};
 const CREATION_PREFIX: &str = "Lean4Human publication ";
 
 pub struct ProblemProvisioner {

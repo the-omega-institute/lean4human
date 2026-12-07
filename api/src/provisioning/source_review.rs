@@ -375,6 +375,21 @@ pub(in crate::provisioning) async fn deliver_source_review(
     if !maintenance_checked(reader, repo, head, &branch).await? {
         return Ok(());
     }
+    let access = session.topic_check_access(repo).await?;
+    let candidate = crate::provisioning::TopicPull {
+        repo_id: repo.id,
+        head_repo_id: repo.id,
+        number,
+        base,
+        branch: &repo.default_branch,
+        head,
+        head_branch: &branch,
+    };
+    match access.topic_pr_check(&repo.full_name, candidate).await? {
+        crate::provisioning::TopicCheck::Passed => (),
+        crate::provisioning::TopicCheck::Pending => return Ok(()),
+        crate::provisioning::TopicCheck::Failed => return Err(ADMISSION.into()),
+    }
     session.protect_review_merge(repo, base).await?;
     let response = request(Method::PUT, &format!("{path}/merge"))
         .json(&json!({"sha":head,"merge_method":"merge"}))

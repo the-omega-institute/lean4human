@@ -1165,8 +1165,9 @@ async fn proof_merge_reconciles_the_original_request_without_sending_it_twice() 
 
     let landed = Arc::new(AtomicBool::new(false));
     let writes = Arc::new(AtomicUsize::new(0));
+    let file_check_state = Arc::new(AtomicUsize::new(0));
     let provider = MockServer::start(Router::new().route("/keys", get(jwks)).fallback({
-        let (landed, writes) = (landed.clone(), writes.clone());
+        let (landed, writes, file_check_state) = (landed.clone(), writes.clone(), file_check_state.clone());
         move |request: axum::extract::Request| async move {
             let path = request.uri().path();
             let method = request.method().clone();
@@ -1205,6 +1206,21 @@ async fn proof_merge_reconciles_the_original_request_without_sending_it_twice() 
             }
             let prefix = format!("/repos/{SLUG}");
             let relative = path.strip_prefix(&prefix).expect("topic path");
+            if relative == "/contents/.chrono-harness/ci/github.json" {
+                return Json(json!({"full_contexts":{"worktree_origin":{"source":"github-branch-publication"}},
+                    "reusable_caller":{"workflow":".github/workflows/file-checks.yml"}})).into_response();
+            }
+            if relative == "/actions/workflows/file-checks.yml/runs" {
+                let state = file_check_state.load(Ordering::Relaxed);
+                return Json(json!({"total_count":1,"workflow_runs":[{
+                    "id":90,"repository":{"id":7},"head_repository":{"id":8},
+                    "path":".github/workflows/file-checks.yml","head_branch":"proof","event":"pull_request",
+                    "head_sha":HEAD,"pull_requests":[{"number":4,"base":{"ref":"main","sha":BASE,"repo":{"id":7}},
+                        "head":{"ref":"proof","sha":HEAD,"repo":{"id":8}}}],
+                    "status": if state == 0 {"in_progress"} else {"completed"},
+                    "conclusion": match state { 0 => None, 1 => Some("failure"), _ => Some("success") }
+                }]})).into_response();
+            }
             if relative == format!("/statuses/{HEAD}") {
                 assert_eq!(method, M::POST);
                 assert_eq!(request.headers()["authorization"], "Bearer status");
@@ -1282,6 +1298,7 @@ async fn proof_merge_reconciles_the_original_request_without_sending_it_twice() 
 
     let mut env = settings();
     env.extend(crate::provisioning::tests::settings());
+    let hook_secret = env["GITHUB_REPOSITORY_WEBHOOK_SECRET"].clone();
     env.insert("L4H_PUBLISHER_ORG_ID".into(), "publisher".into());
     env.insert(
         "MONGODB_URI".into(),
@@ -1401,6 +1418,29 @@ async fn proof_merge_reconciles_the_original_request_without_sending_it_twice() 
         "verifiedReceipt.citation.receiptEvidence.inputDigest":DIGEST,
         "verifiedReceipt.citation.receiptEvidence.kernelLogSha256":DIGEST
     }}).await.unwrap();
+    assert_eq!(crate::proofs::process_pending(&app).await.unwrap(), 1);
+    let blocked = inbox.find_one(winner.clone()).await.unwrap().unwrap();
+    assert_eq!(
+        blocked.get_str("mergeStatus").unwrap(),
+        "topic_pr_check_pending"
+    );
+    assert!(!blocked.contains_key("receiptDueAt"));
+    assert_eq!(writes.load(Ordering::Relaxed), 0);
+    file_check_state.store(1, Ordering::Relaxed);
+    assert_eq!(
+        send(2, Body::empty()).await.1["error"],
+        "topic_pr_check_failed"
+    );
+    assert_eq!(writes.load(Ordering::Relaxed), 0);
+    let mut completion = json!({"action":"completed","repository":{"id":7},
+        "workflow_run":{"id":90,"run_attempt":2,"workflow_id":91,"repository":{"id":7},
+            "head_repository":{"id":8},"path":".github/workflows/file-checks.yml","event":"pull_request",
+            "head_branch":"proof","head_sha":LANDED,"status":"completed","conclusion":"success"}});
+    file_check_state.store(2, Ordering::Relaxed);
+    assert_eq!(deliver(&app, &completion, &hook_secret).await, 202);
+    assert_eq!(crate::proofs::process_pending(&app).await.unwrap(), 0);
+    completion["workflow_run"]["head_sha"] = json!(HEAD);
+    assert_eq!(deliver(&app, &completion, &hook_secret).await, 202);
     assert_eq!(crate::proofs::process_pending(&app).await.unwrap(), 1);
     assert_eq!(writes.load(Ordering::Relaxed), 1);
     assert_eq!(send(3, Body::empty()).await.0, StatusCode::CONFLICT);

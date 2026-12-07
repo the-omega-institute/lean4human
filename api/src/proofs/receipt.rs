@@ -38,6 +38,8 @@ const UPLOAD_UNAVAILABLE: &str = "artifact_upload_unavailable";
 const OWNER_UNVERIFIED: &str = "repository_owner_unverified";
 const INVALID_UPGRADE: &str = "invalid_topic_policy_upgrade";
 pub(super) const POLICY_UPGRADE: &str = "topic_policy_upgrade_verified";
+pub(super) const TOPIC_CHECK_PENDING: &str = "topic_pr_check_pending";
+pub(super) const TOPIC_CHECK_FAILED: &str = "topic_pr_check_failed";
 const TARGET_REGISTRY: &str = "lean/targets.json";
 const UPLOAD_STEP: &str = "Run actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02";
 const SOURCE_QUERY: &str = r#"
@@ -808,6 +810,35 @@ impl Attempt<'_> {
         access: &ProofAccess<'_>,
         evidence: &MergeEvidence,
     ) -> Verification<RequestBuilder> {
+        let candidate = crate::provisioning::TopicPull {
+            repo_id: self.repository,
+            head_repo_id: evidence
+                .topic
+                .head_repository
+                .parse()
+                .map_err(|_| "invalid_topic_binding")?,
+            number: evidence.number,
+            base: &evidence.base,
+            branch: "main",
+            head: &evidence.head,
+            head_branch: &evidence.topic.head_branch,
+        };
+        match access
+            .topic_pr_check(self.slug, candidate)
+            .await
+            .map_err(|error| {
+                if error.is_transport_unavailable()
+                    || error.http_status().is_some_and(temporary_status)
+                {
+                    "github_temporarily_unavailable"
+                } else {
+                    "proof_merge_provider_unavailable"
+                }
+            })? {
+            crate::provisioning::TopicCheck::Passed => (),
+            crate::provisioning::TopicCheck::Pending => return Err(TOPIC_CHECK_PENDING),
+            crate::provisioning::TopicCheck::Failed => return Err(TOPIC_CHECK_FAILED),
+        }
         let url = format!(
             "https://github.com/{}/actions/runs/{}/attempts/{}",
             self.slug, self.run, self.attempt
@@ -1852,6 +1883,74 @@ async fn bounded(mut response: reqwest::Response, limit: usize) -> Verification<
         bytes.extend_from_slice(&chunk);
     }
     Ok(bytes)
+}
+
+/// Recover the PR identity used by the landed checker when GitHub omits it from the run.
+pub(crate) async fn detector_pull_number(
+    access: &ProofAccess<'_>,
+    http: &reqwest::Client,
+    slug: &str,
+    run: &Value,
+    target_branch: &str,
+) -> Verification<Option<u64>> {
+    let invalid = "invalid_detector_artifact";
+    let id = run["id"].as_u64().filter(|id| *id > 0).ok_or(invalid)?;
+    let attempt = run["run_attempt"]
+        .as_u64()
+        .filter(|n| *n > 0)
+        .ok_or(invalid)?;
+    let name = format!("chrono-detector-evidence-{id}-{attempt}");
+    let artifacts: Artifacts = json(
+        access
+            .request(
+                Method::GET,
+                &format!("repos/{slug}/actions/runs/{id}/artifacts"),
+            )
+            .query(&[("name", &name)]),
+    )
+    .await?;
+    if artifacts.total_count == 0 && artifacts.artifacts.is_empty() {
+        return Ok(None);
+    }
+    let [artifact] = artifacts.artifacts.as_slice() else {
+        return Err(invalid);
+    };
+    if artifacts.total_count != 1 || artifact.name != name || artifact.id == 0 {
+        return Err(invalid);
+    }
+    if artifact.expired {
+        return Ok(None);
+    }
+    if !(1..=MAX_ARCHIVE).contains(&artifact.size_in_bytes)
+        || !artifact.workflow_run.as_ref().is_some_and(|binding| {
+            binding.id == id
+                && run["repository"]["id"] == binding.repository_id
+                && run["head_repository"]["id"] == binding.head_repository_id
+                && run["head_sha"] == binding.head_sha
+        })
+    {
+        return Err(invalid);
+    }
+    let bytes = download(access, http, slug, artifact).await?;
+    let mut zip = zip::ZipArchive::new(Cursor::new(bytes.as_slice())).map_err(|_| invalid)?;
+    let origin: Value =
+        serde_json::from_slice(&entry(&mut zip, "worktree-origin.json", 64 * 1024)?)
+            .map_err(|_| invalid)?;
+    if origin["run"] != id
+        || origin["attempt"] != attempt
+        || origin["repository"] != slug
+        || origin["head"] != run["head_sha"]
+    {
+        return Err(invalid);
+    }
+    if origin["target_ref"] != target_branch {
+        return Ok(None);
+    }
+    origin["pull_number"]
+        .as_u64()
+        .filter(|n| *n > 0)
+        .map(Some)
+        .ok_or(invalid)
 }
 
 async fn download(

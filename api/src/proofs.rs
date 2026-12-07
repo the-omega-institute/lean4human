@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 
 mod policy;
 mod receipt;
+pub(crate) use receipt::detector_pull_number;
 
 const MAX_WORKFLOW_BODY: usize = 25 * 1024 * 1024;
 const MAX_WORKFLOW_DEPTH: usize = 64;
@@ -561,6 +562,26 @@ async fn webhook(State(app): State<App>, headers: HeaderMap, body: Bytes) -> Res
     if let Some(Object(installation)) = event.installation.as_ref() {
         if registration.installation_id != installation.id.to_string() {
             return Ok(StatusCode::NO_CONTENT);
+        }
+    }
+    // A completion wakes this PR's archived proof. The worker reads the registered
+    // workflow from the fixed base and checks the candidate again before merging.
+    if completed && run.event.as_deref() == Some("pull_request") {
+        if let (Some(head), Some(branch), Some(Object(source))) = (
+            run.head_sha.as_deref().filter(|head| sha(head)),
+            run.head_branch.as_deref(),
+            run.head_repository.as_ref(),
+        ) {
+            wake_checked_proof(
+                &app,
+                &registration,
+                head,
+                branch,
+                source.id,
+                run.id,
+                run.run_attempt,
+            )
+            .await?;
         }
     }
     let url = registered_repository_url(&problem)?;
@@ -1303,6 +1324,46 @@ async fn queue_archived_merge_replay(app: &App, attempt: &receipt::Attempt<'_>) 
         .await??
         .modified_count
         == 1
+    {
+        app.proof_wakeup.notify_one();
+    }
+    Ok(())
+}
+
+async fn wake_checked_proof(
+    app: &App,
+    registration: &Registration,
+    head: &str,
+    branch: &str,
+    head_repository: u64,
+    run: u64,
+    attempt: i64,
+) -> Result<()> {
+    let signal = format!("{run}:{attempt}");
+    let mut filter = registration.proof_filter();
+    filter.extend(doc! {
+        "problemId": &registration.problem_id,
+        "verifiedReceipt.citation.proofSha": head,
+        "verifiedReceipt.citation.topicProof.headBranch": branch,
+        "verifiedReceipt.citation.topicProof.headRepository": head_repository.to_string(),
+        "mergeClaims": {"$gt": 0},
+        "mergeStatus": {"$in": [mongodb::bson::Bson::Null, mongodb::bson::Bson::from(receipt::TOPIC_CHECK_PENDING), mongodb::bson::Bson::from(receipt::TOPIC_CHECK_FAILED)]},
+        "lastMergeCheckSignal": {"$ne": &signal},
+    });
+    // Changing the original lease also invalidates a stale worker's pending
+    // result if the completion arrived during its GitHub read.
+    let update = doc! {
+        "$set": {"receiptDueAt": DateTime::now(), "lastMergeCheckSignal": signal},
+        "$unset": {"mergeStatus": "", "mergeClaims": ""},
+    };
+    if app
+        .store
+        .proof_attempts()
+        .await?
+        .update_many(filter, update)
+        .await?
+        .modified_count
+        > 0
     {
         app.proof_wakeup.notify_one();
     }
