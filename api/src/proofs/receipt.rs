@@ -381,7 +381,9 @@ impl Attempt<'_> {
         if upload.policy_upgrade {
             let identity = check_upgrade_archive(self, run, pull, &registry, &bytes)?;
             artifacts.check_name(artifact, identity.pull_request, self.attempt, true)?;
-            let (topic, _) = self.check_topic(access, run, pull, &identity).await?;
+            let (topic, _) = self
+                .check_topic(access, run, pull, &identity, &upload)
+                .await?;
             let (next_checker, book_release) = self.check_policy_change(access, &identity).await?;
             let mut citation = doc! {
                 "verdict": POLICY_UPGRADE,
@@ -413,7 +415,7 @@ impl Attempt<'_> {
         artifacts.check_name(artifact, number, self.attempt, run.topic_workflow())?;
         let (topic, created_at) = if run.topic_workflow() {
             let (topic, time) = self
-                .check_topic(access, run, pull, &evidence.identity)
+                .check_topic(access, run, pull, &evidence.identity, &upload)
                 .await?;
             (Some(topic), time)
         } else if let Some(original) = pull {
@@ -465,13 +467,15 @@ impl Attempt<'_> {
         run: &Run,
         pull: Option<&RunPull>,
         identity: &Identity,
+        upload: &UploadWindow,
     ) -> Verification<(TopicProof, Option<String>)> {
         let canonical = self.fetch_pull(access, identity.pull_request).await?;
         self.check_canonical_pull(run, identity, &canonical)?;
         if pull.is_some_and(|original| original.id != canonical.pull.id) {
             return Err("canonical_pull_request_mismatch");
         }
-        self.check_topic_source(access, run, identity).await?;
+        self.check_topic_source(access, run, identity, upload)
+            .await?;
         Ok((
             TopicProof {
                 pull_id: canonical.pull.id.to_string(),
@@ -601,10 +605,12 @@ impl Attempt<'_> {
         access: &ProofAccess<'_>,
         run: &Run,
         identity: &Identity,
+        upload: &UploadWindow,
     ) -> Verification<()> {
         let base = &identity.base;
         let policy =
             paper_policy(&identity.harness_revision).ok_or("topic_workflow_pin_mismatch")?;
+        upload.check_topic_step(policy)?;
         let created = stamp(run.created_at.as_deref()).ok_or("run_creation_time_unavailable")?;
         let prefix = format!("repos/{}", self.slug);
         let (activity, workflow, _) = tokio::try_join!(
@@ -1377,19 +1383,28 @@ impl Attempt<'_> {
         } else {
             false
         };
-        let (number, name) = if stock {
-            (19, "Preserve actual inputs and receipts")
-        } else {
-            (10, UPLOAD_STEP)
+        // A topic's pinned workflow revision is in its original receipt. Select the
+        // unique upload by name here and verify its position against that pin below.
+        let upload_name = |step: &Step| {
+            step.name == UPLOAD_STEP || stock && step.name == "Preserve actual inputs and receipts"
         };
-        let upload_name = |step: &Step| step.name == name || stock && step.name == UPLOAD_STEP;
-        let mut upload = steps
-            .iter()
-            .filter(|step| step.number == number || upload_name(step));
-        let step = upload.next().ok_or(UPLOAD_PENDING)?;
-        if upload.next().is_some()
-            || step.number != number
-            || !upload_name(step)
+        let mut uploads = steps.iter().filter(|step| upload_name(step));
+        let step = uploads.next().ok_or_else(|| {
+            if stock && !steps.is_empty() && job.conclusion.is_some()
+                || !stock && steps.iter().any(|step| step.number == 10)
+            {
+                UPLOAD_UNAVAILABLE
+            } else {
+                UPLOAD_PENDING
+            }
+        })?;
+        if uploads.next().is_some()
+            || steps
+                .iter()
+                .filter(|other| other.number == step.number)
+                .count()
+                != 1
+            || !stock && step.number != 10
             || step
                 .conclusion
                 .as_deref()
@@ -1414,6 +1429,7 @@ impl Attempt<'_> {
             return Err(UPLOAD_PENDING);
         }
         Ok(UploadWindow {
+            number: step.number,
             started,
             completed,
             policy_upgrade,
@@ -1741,9 +1757,19 @@ struct Step {
     completed_at: Option<String>,
 }
 struct UploadWindow {
+    number: u64,
     started: OffsetDateTime,
     completed: OffsetDateTime,
     policy_upgrade: bool,
+}
+
+impl UploadWindow {
+    fn check_topic_step(&self, policy: &crate::provisioning::PaperPolicy) -> Verification<()> {
+        if self.number != policy.receipt_upload_step {
+            return Err(UPLOAD_UNAVAILABLE);
+        }
+        Ok(())
+    }
 }
 
 #[derive(Deserialize)]
@@ -2684,12 +2710,50 @@ mod availability_tests {
     }
 
     #[test]
+    fn topic_upload_uses_the_position_in_the_proof_workflow_pin() {
+        with_attempt(|attempt, _, fixture| {
+            let mut topic = fixture["attempt"].clone();
+            topic["path"] = json!(PROOF_WORKFLOW);
+            topic["event"] = json!("pull_request_target");
+            let run = serde_json::from_value(topic).unwrap();
+            let mut jobs = fixture["jobs"].clone();
+            let job = &mut jobs["jobs"][0];
+            job["name"] = json!("Paper contribution checks");
+            job["steps"][0]["name"] = json!("Preserve actual inputs and receipts");
+            job["steps"][0]["number"] = json!(18);
+            job["steps"].as_array_mut().unwrap().extend([
+                json!({"number":16,"name":"Check the exact proof in the offline sandbox","conclusion":"success"}),
+                json!({"number":19,"name":"Clean disposable sources and build scratch","conclusion":"success"}),
+            ]);
+            let check = |jobs: &Value, checker: &str| {
+                let jobs = serde_json::from_value(jobs.clone()).unwrap();
+                let upload = attempt.check_upload(&run, &jobs)?;
+                upload.check_topic_step(paper_policy(checker).unwrap())
+            };
+            let current = "e23bd358a985e46c85333ec5d51cdba90b7c58e2";
+            assert_eq!(check(&jobs, current), Ok(()));
+            assert_eq!(check(&jobs, CHECKER), Err(UPLOAD_UNAVAILABLE));
+            let mut duplicate = jobs.clone();
+            duplicate["jobs"][0]["steps"][2]["name"] = json!(UPLOAD_STEP);
+            assert_eq!(check(&duplicate, current), Err(UPLOAD_UNAVAILABLE));
+            duplicate["jobs"][0]["steps"][2]["name"] = json!("other");
+            duplicate["jobs"][0]["steps"][2]["number"] = json!(18);
+            assert_eq!(check(&duplicate, current), Err(UPLOAD_UNAVAILABLE));
+            jobs["jobs"][0]["steps"][0]["number"] = json!(19);
+            jobs["jobs"][0]["steps"][2]["number"] = json!(20);
+            assert_eq!(check(&jobs, CHECKER), Ok(()));
+            assert_eq!(check(&jobs, current), Err(UPLOAD_UNAVAILABLE));
+        });
+    }
+
+    #[test]
     fn absent_or_incomplete_artifacts_are_pending_without_conflicting_metadata() {
         with_attempt(|attempt, run, fixture| {
             let mut item = fixture["artifact"].clone();
             item["size_in_bytes"] = json!(1000);
             item["digest"] = json!(format!("sha256:{}", hash(b"archive")));
             let upload = UploadWindow {
+                number: 10,
                 started: stamp(Some("2026-12-01T23:47:11Z")).unwrap(),
                 completed: stamp(Some("2026-12-01T23:47:13Z")).unwrap(),
                 policy_upgrade: false,

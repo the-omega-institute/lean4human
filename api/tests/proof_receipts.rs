@@ -727,6 +727,7 @@ fn selects_the_attempt_artifact_before_checking_its_name() {
     let mut decoy = candidate.clone();
     decoy["id"] = json!(123457);
     let upload = UploadWindow {
+        number: 10,
         started: stamp(Some("2026-12-01T23:47:11Z")).unwrap(),
         completed: stamp(Some("2026-12-01T23:47:13Z")).unwrap(),
         policy_upgrade: false,
