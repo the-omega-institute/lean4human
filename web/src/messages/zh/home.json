@@ -8,6 +8,8 @@
   "loading": "正在加载热门命题…",
   "loadError": "无法加载热门命题。",
   "empty": "暂无待 Lean 验证的命题",
+  "loadingVotes": "正在加载票数…",
+  "voteLoadError": "无法读取票数。",
   "voteCountOne": "{count} 票",
   "voteCountOther": "{count} 票",
   "vote": "投票",

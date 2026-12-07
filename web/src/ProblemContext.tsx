@@ -1,10 +1,38 @@
 import { tagAnnotation } from './browserPolicy.ts'
+import {
+  BadgeCheck, BookOpen, Braces, CalendarClock, CircleCheck, CircleHelp, CircleSlash, Clock3,
+  FileCheck, GitBranch, History, LibraryBig, Lightbulb, Network, NotebookText, Puzzle,
+  Quote, ScanLine, Trophy, type LucideIcon,
+} from 'lucide-react'
 import { messages } from './messages'
 import type { Locale } from './locale'
 import {
   addTagFilter, allProblems, contributionHeading, removeTagFilter, sameTag, tagOptions,
-  type Literature, type ProblemFilters, type ProblemTag, type ProofStatus,
+  type Literature, type ProblemFilters, type ProblemTag, type ProofStatus, type TagCategory, type TagFilter,
 } from './problems'
+
+const categoryIcons = {
+  status: ScanLine, background: BookOpen, contribution: BadgeCheck,
+  subject: Network, source: NotebookText, form: Quote, collection: LibraryBig,
+}
+const valueIcons: Record<string, LucideIcon | undefined> = {
+  'status.unproved': Clock3, 'status.proved': CircleCheck, 'status.disproved': CircleSlash,
+  'background.written-proof': FileCheck, 'background.open-as-of': CalendarClock,
+  'background.original-conjecture': Lightbulb, 'background.prior-solution': History,
+  'background.unknown': CircleHelp,
+  'contribution.formalized-proof': Braces, 'contribution.independent-proof': GitBranch,
+  'contribution.open-resolution': Trophy, 'contribution.special-case': Puzzle,
+}
+
+export function CategoryIcon({ category }: { category: TagCategory }) {
+  const Icon = categoryIcons[category]
+  return <Icon className="catalog-symbol" size={15} aria-hidden="true" />
+}
+
+export function TagIcon({ category, tagKey }: { category: TagFilter['category']; tagKey: string }) {
+  const Icon = valueIcons[category + '.' + tagKey]
+  return Icon ? <Icon className="catalog-symbol" data-tone={tagKey} size={15} aria-hidden="true" /> : null
+}
 
 export function ProblemContext({ locale, literature, status }: { locale: Locale; literature?: Literature; status: ProofStatus }) {
   const heading = contributionHeading(literature, status, messages(locale, 'problems'))
@@ -29,7 +57,9 @@ export function ProblemTags({ locale, tags, literature, filters = allProblems }:
       if (annotation === 'date') text += ' · ' + literature?.openAsOf
       if (annotation === 'unknown') text += ' · ' + copy.laterStatusUnknown
       return <li key={tag.category + ':' + tag.key} title={copy[tag.category]}>
-        {href ? <a aria-current={selected ? 'true' : undefined} href={href}>{text}</a> : <span>{text}</span>}
+        {href ? <a aria-current={selected ? 'true' : undefined} href={href}>
+          <TagIcon category={tag.category} tagKey={tag.key} />{text}
+        </a> : <span><TagIcon category={tag.category} tagKey={tag.key} />{text}</span>}
       </li>
     })}
   </ul>

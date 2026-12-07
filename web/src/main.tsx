@@ -163,7 +163,7 @@ function Application() {
       </div>
     </div></header>
     {page === 'home' ? <HomePage locale={locale} account={account} />
-      : page === 'problems' ? <ProblemsPage locale={locale} url={new URL(location.href)} />
+      : page === 'problems' ? <ProblemsPage account={account} locale={locale} url={new URL(location.href)} />
       : page === 'leaderboard' ? <LeaderboardPage locale={locale} />
       : page === 'permission-guide' ? <PermissionGuide locale={locale} />
       : page === 'admin' ? <PermissionsPage locale={locale} account={account} />

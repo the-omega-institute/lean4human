@@ -1,21 +1,16 @@
 import { useEffect, useRef, useState } from 'react'
-import { ArrowRight, ArrowUp, BookOpen, Check, Circle, CircleCheck, CircleSlash, TrendingUp } from 'lucide-react'
+import { ArrowRight, BookOpen, TrendingUp } from 'lucide-react'
 import { pageHref } from './locale'
 import type { Locale } from './locale'
-import { ProblemContext, ProblemTags } from './ProblemContext'
+import { ProblemContext, ProblemTags, TagIcon } from './ProblemContext'
 import { messages } from './messages'
-import { allProblems, catalogHref, problemHref, readVerifiedExample } from './problems'
+import { VoteButton, VoteCount } from './ProblemVote'
+import { allProblems, catalogHref, problemHref, proofStatuses, readVerifiedExample } from './problems'
 import { ProblemVoteError, readHotProblems, voteForProblem } from './hotProblems'
 import type { HotProblem } from './hotProblems'
 import type { BrowserAccount } from './useBrowserAccount'
 import trefoil from './assets/trefoil.webp'
 import './home.css'
-
-const proofCollections = [
-  { status: 'unproved', Icon: Circle },
-  { status: 'proved', Icon: CircleCheck },
-  { status: 'disproved', Icon: CircleSlash },
-] as const
 
 type FeedRequest = { locale: Locale; subject: string | null; revision: number }
 
@@ -61,8 +56,8 @@ function VerifiedExamples({ locale }: { locale: Locale }) {
     </ul>
     <p className="home-no-examples">{copy.noExamples}</p>
     <nav className="home-collections" aria-label={copy.browseStatus}>
-      {proofCollections.map(({ status, Icon }) => <a key={status} href={catalogHref(locale, { ...allProblems, tags: [{ category: 'status', key: status }] })}>
-        <Icon size={14} aria-hidden="true" />{problemCopy[status]}
+      {proofStatuses.map(status => <a key={status} href={catalogHref(locale, { ...allProblems, tags: [{ category: 'status', key: status }] })}>
+        <TagIcon category="status" tagKey={status} />{problemCopy[status]}
       </a>)}
     </nav>
   </section>
@@ -72,7 +67,6 @@ export function HomePage({ locale, account }: { locale: Locale; account: Browser
   const copy = messages(locale, 'home')
   const examples = <VerifiedExamples key={locale} locale={locale} />
   const number = new Intl.NumberFormat(locale)
-  const plural = new Intl.PluralRules(locale)
   const subject = account.session?.user?.subject ?? null
   const [revision, setRevision] = useState(0)
   const [loadedFeed, setFeed] = useState<(FeedRequest & Awaited<ReturnType<typeof readHotProblems>>) | null>(null)
@@ -187,8 +181,6 @@ export function HomePage({ locale, account }: { locale: Locale; account: Browser
           {feed.problems.map((problem, index) => {
             const voted = subject !== null && currentFeed && problem.voted
             const pending = submitting === problem.problemId
-            const count = copy[plural.select(problem.voteCount) === 'one' ? 'voteCountOne' : 'voteCountOther']
-              .replace('{count}', number.format(problem.voteCount))
             return <li key={problem.problemId} className="home-problem">
               <span className="home-rank" aria-hidden="true">{number.format(index + 1)}</span>
               <div className="home-problem-details">
@@ -199,13 +191,10 @@ export function HomePage({ locale, account }: { locale: Locale; account: Browser
                 </p>
               </div>
               <div className="home-vote">
-                <span className="home-vote-count">{count}</span>
-                {subject && !requiresSignIn && <button type="button" className="secondary-button" aria-disabled={!currentFeed || voted || submitting !== null}
-                  aria-label={(pending ? copy.voting : voted ? copy.votedFor : copy.voteFor).replace('{title}', () => problem.title)}
-                  aria-pressed={voted} onClick={() => void vote(problem)}>
-                  {voted ? <Check size={15} aria-hidden="true" /> : <ArrowUp size={15} aria-hidden="true" />}
-                  {pending ? copy.pending : voted ? copy.voted : copy.vote}
-                </button>}
+                <VoteCount count={problem.voteCount} locale={locale} />
+                {subject && !requiresSignIn && <VoteButton locale={locale} title={problem.title}
+                  voted={voted} pending={pending} disabled={!currentFeed || submitting !== null || account.leaving}
+                  onVote={() => void vote(problem)} />}
               </div>
             </li>
           })}

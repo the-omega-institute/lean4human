@@ -202,6 +202,7 @@
       "behavior": "Anonymous visitors reach the bilingual problem catalog from the home page and share permanent locale links keyed by the published proposition ID.",
       "acceptance": [
         "List only ready problems. The bare catalog defaults to unproved. Use one tag selection for subject, source, form, collection, literature background, Lean status and verified contribution (any selected key in each category, all selected categories), search by number or literal title substring, and page through results. Drafts and failed or incomplete publications are inaccessible.",
+        "Show consistent icons, colors and localized text for Lean results on the home page, in the catalog and on problem details. Give each fixed Lean result, literature background and contribution type a distinct icon and color within its category. Show open-ended editorial tags as neutral text with category icons in the group headings. Keep selection and removal controls visible.",
         "Independently expand multiple catalog rows to compare localized statements and available assumptions. Fetch each detail on first expansion per results page, reuse it when reopened, and handle loading, retries and missing problems within their own row.",
         "Catalog entries and details default to English. Each translated field falls back to English and then the original text. Tag filters and their shared links use stable keys across languages. New links in both languages use the stored English key. Old subject and categorized tag bookmarks resolve their original keys, including keys now classified as collections. Search accepts a literal substring of the selected, English or original title, or the exact problem ID.",
         "Through a stable locale link, read the statement, assumptions, frozen Lean statement and free-text source, along with the current categorized tags, citations and locators. Navigate to the repository and the target file pinned to the baseline.",
@@ -221,7 +222,8 @@
         "https://github.com/the-omega-institute/lean4human/issues/93",
         "https://github.com/the-omega-institute/lean4human/issues/96",
         "https://github.com/the-omega-institute/lean4human/issues/100",
-        "https://github.com/the-omega-institute/lean4human/issues/101"
+        "https://github.com/the-omega-institute/lean4human/issues/101",
+        "https://github.com/the-omega-institute/lean4human/issues/248"
       ]
     },
     {
@@ -231,12 +233,13 @@
       "acceptance": [
         "Show up to 20 public ready problems with no verified proof or disproof. Order by descending total votes, publication time and canonical problem ID. Show titles and tag labels in the selected language, defaulting to English. Link each entry to its problem detail and offer access to the full catalog.",
         "The home page also links to the first proved and first disproved problem in localized catalog order, with their tags and status filters. Readers see examples before an empty ranking, can retry an unavailable category independently, and can still browse empty categories.",
-        "Use a same-origin NyxID browser session to record a vote. Concurrent submissions and retries by the same account count once. The home page reads the public total and restores the current account's voted state after a reload.",
+        "Use a same-origin NyxID browser session to record a vote. Concurrent submissions and retries by the same account count once. Readers can vote directly on any unresolved published problem from its detail page, including problems outside the home ranking. Both pages read the public total and restore the current account's voted state after a reload.",
         "Reject votes on unpublished or resolved problems. Proof and disproof continue to come from verified evidence."
       ],
       "evidence": [
         "https://github.com/the-omega-institute/lean4human/issues/76",
-        "https://github.com/the-omega-institute/lean4human/issues/104"
+        "https://github.com/the-omega-institute/lean4human/issues/104",
+        "https://github.com/the-omega-institute/lean4human/issues/246"
       ]
     },
     {

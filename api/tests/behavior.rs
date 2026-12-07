@@ -217,7 +217,9 @@ async fn nyxid_discovery_describes_proxy_calls() {
         paths["/api/v1/problems/hot"]["get"]["security"],
         json!([{}])
     );
-    assert!(paths.get("/api/v1/problems/{problemId}/vote").is_none());
+    let ballot = &paths["/api/v1/problems/{problemId}/vote"];
+    assert_eq!(ballot["get"]["security"], json!([{}]));
+    assert!(ballot.get("put").is_none());
     assert!(paths.get("/api/github/webhook").is_none());
     let thread = &paths["/api/v1/threads/{threadId}"];
     assert_eq!(thread["get"]["operationId"], "getDiscussionThread");
@@ -1515,6 +1517,10 @@ async fn hot_problems_rank_durable_votes_from_verified_accounts() {
     )
     .await;
     let path = ballot(older);
+    assert_eq!(
+        expect(&app, M::GET, &path, &guest, Value::Null, 200).await,
+        json!({"voteCount": 0, "voted": false})
+    );
     expect(&app, M::PUT, &path, &guest, Value::Null, 401).await;
     let mut cross_origin = alice.clone();
     cross_origin.insert("origin", "https://other.example".parse().unwrap());
@@ -1523,6 +1529,11 @@ async fn hot_problems_rank_durable_votes_from_verified_accounts() {
     switched.insert("x-chrono-expected-subject", "alice".parse().unwrap());
     expect(&app, M::PUT, &path, &switched, Value::Null, 409).await;
     expect(&app, M::GET, feed, &switched, Value::Null, 409).await;
+    expect(&app, M::GET, &path, &switched, Value::Null, 409).await;
+    let mut expired = HeaderMap::new();
+    expired.insert("x-chrono-expected-subject", "alice".parse().unwrap());
+    expect(&app, M::GET, &path, &expired, Value::Null, 401).await;
+    expect(&app, M::GET, &ballot(draft), &guest, Value::Null, 404).await;
     expect(&app, M::PUT, &ballot(draft), &alice, Value::Null, 404).await;
     expect(&app, M::PUT, &ballot(resolved), &alice, Value::Null, 409).await;
 
@@ -1540,6 +1551,12 @@ async fn hot_problems_rank_durable_votes_from_verified_accounts() {
     assert_eq!(personal["problems"][0]["voted"], true);
     let other = expect(&app, M::GET, feed, &bob, Value::Null, 200).await;
     assert_eq!(other["problems"][0]["voted"], false);
+    for (headers, voted) in [(&alice, true), (&bob, false), (&guest, false)] {
+        assert_eq!(
+            expect(&app, M::GET, &path, headers, Value::Null, 200).await,
+            json!({"voteCount": 1, "voted": voted})
+        );
+    }
     expect(&app, M::PUT, &path, &bob, Value::Null, 204).await;
     expect(&app, M::PUT, &ballot(newer), &alice, Value::Null, 204).await;
     let public = expect(&app, M::GET, feed, &guest, Value::Null, 200).await;
@@ -1555,6 +1572,34 @@ async fn hot_problems_rank_durable_votes_from_verified_accounts() {
     assert_eq!(remaining["problems"].as_array().unwrap().len(), 1);
     assert_eq!(remaining["problems"][0]["problemId"], newer);
     expect(&app, M::PUT, &path, &alice, Value::Null, 409).await;
+    expect(&app, M::GET, &path, &alice, Value::Null, 409).await;
+    let off_rank = "L4H-20261202-120105-ABCD-NotInRanking";
+    let publications = (0..20).map(|n| {
+        let id = if n == 0 {
+            off_rank.to_owned()
+        } else {
+            format!("L4H-20261202-120105-ABCD-NewPublication{n}")
+        };
+        doc! {
+            "problemId": id, "stage": "ready", "title": "Public proposition",
+            "publishedAt": DateTime::from_millis(n),
+            "repository": {"id": "65", "installationId": "71"},
+            "target": {"id": "target", "digest": VERIFIED_DIGEST, "baselineSha": &baseline}
+        }
+    });
+    problems.insert_many(publications).await.unwrap();
+    let ranking = expect(&app, M::GET, feed, &guest, Value::Null, 200).await;
+    let ranked = ranking["problems"].as_array().unwrap();
+    assert_eq!(ranked.len(), 20);
+    assert!(ranked
+        .iter()
+        .all(|problem| problem["problemId"] != off_rank));
+    let path = ballot(off_rank);
+    expect(&app, M::PUT, &path, &alice, Value::Null, 204).await;
+    assert_eq!(
+        expect(&app, M::GET, &path, &alice, Value::Null, 200).await,
+        json!({"voteCount": 1, "voted": true})
+    );
     app.store.db.drop().await.unwrap();
 }
 
