@@ -1,11 +1,14 @@
 //! Admit the managed engineering update from the official prover template.
-use super::{json, sha, ProofAccess, Verification, ORIGINAL_EVENT_CHECKER};
+use super::{
+    json, sha, ProofAccess, Verification, ORIGINAL_EVENT_CHECKER, PROOF_WORKFLOW, PUBLISH_WORKFLOW,
+};
 use reqwest::Method;
 use serde_json::Value;
 use std::collections::BTreeMap;
 
 const INVALID: &str = "invalid_managed_template_update";
 const MANIFEST: &str = "template-manifest.json";
+const WORKFLOW_VERIFIER: &str = "lean/engineering/paper_workflows.py";
 pub(super) const MANAGED: &[&str] = &[
     MANIFEST,
     "template.toml",
@@ -38,9 +41,6 @@ pub(super) async fn revisions(
     };
     let before = object(base)?;
     let after = object(head)?;
-    if before == after {
-        return Err(INVALID);
-    }
     let fields = r#"oid file(path:"template-manifest.json"){object{oid}}"#;
     let mut page = "oid".to_owned();
     for _ in 0..8 {
@@ -62,7 +62,12 @@ pub(super) async fn revisions(
             let oid = commit["oid"].as_str().filter(|s| sha(s)).ok_or(INVALID)?;
             let manifest = commit["file"]["object"]["oid"].as_str();
             if manifest == Some(before.as_str()) {
-                return Ok((oid.to_owned(), release.ok_or(INVALID)?));
+                let after_oid = if before == after {
+                    oid.to_owned()
+                } else {
+                    release.ok_or(INVALID)?
+                };
+                return Ok((oid.to_owned(), after_oid));
             }
             if release.is_none() && manifest == Some(after.as_str()) {
                 release = Some(oid.to_owned());
@@ -209,12 +214,25 @@ pub(super) fn verify(
         if original.kind == "tree" && updated.kind == "tree" && original.mode == updated.mode {
             continue;
         }
-        if !MANAGED.contains(path)
+        // Topics upgraded to the new fork workflow can still carry its previous
+        // verifier. Bind its replacement to the release and both installed workflows.
+        let verifier = *path == WORKFLOW_VERIFIER;
+        let source_matches = if verifier {
+            [PROOF_WORKFLOW, PUBLISH_WORKFLOW].iter().all(|workflow| {
+                head.get(workflow).is_some_and(|entry| {
+                    entry.kind == "blob"
+                        && entry.mode == "100644"
+                        && release.get(workflow) == Some(entry)
+                })
+            }) && updated.mode == "100644"
+        } else {
+            MANAGED.contains(path) && before.get(path) == Some(original)
+        };
+        if !source_matches
             || original.kind != "blob"
             || updated.kind != "blob"
             || original.mode != updated.mode
             || !matches!(updated.mode, "100644" | "100755")
-            || before.get(path) != Some(original)
             || release.get(path) != Some(updated)
         {
             return Err(INVALID);
