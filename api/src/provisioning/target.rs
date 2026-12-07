@@ -32,6 +32,7 @@ pub(crate) const SITE_REVIEW_CHECKER: &str = "2902e03cd84c8b2489a5fbbd1887559faf
 pub(crate) const RUN_UPSTREAM_CHECKER: &str = "6a95a4b647fe66128e2057b8e31444b8da2e7bee";
 pub(crate) const MODULE_CACHE_CHECKER: &str = "24b379018529c912f0359754e8cdbb2c49616234";
 pub(crate) const ORIGINAL_EVENT_CHECKER: &str = "66556b0dfdcccd410e160362aab8b2c16217be07";
+const STAGED_CHECKER: &str = "b8483ecf90939dddd5500b13a3a2fc55d423f7f0";
 pub(crate) const PUBLISH_WORKFLOW: &str = ".github/workflows/paper-publish.yml";
 pub(crate) const PROOF_WORKFLOW: &str = ".github/workflows/paper-proof.yml";
 
@@ -44,7 +45,7 @@ pub(crate) struct PaperPolicy {
 }
 
 // SHA-256 of the proof and publication workflows emitted by paper-init at each pinned checker.
-pub(crate) const PAPER_POLICIES: [PaperPolicy; 8] = [
+pub(crate) const PAPER_POLICIES: [PaperPolicy; 9] = [
     PaperPolicy {
         checker: CHECKER,
         proof_digest: "3958fd9a7af43777e5c6fa695711e1e29dcf97432972f24bbc572bcd4cbc2030",
@@ -101,6 +102,13 @@ pub(crate) const PAPER_POLICIES: [PaperPolicy; 8] = [
         allow_solution_updates: true,
         resolve_upstream: true,
     },
+    PaperPolicy {
+        checker: STAGED_CHECKER,
+        proof_digest: "320cb46ddf504ef2db0eb4084a6b582c03b3cc5d3f3fbdfc41688332f63156f4",
+        publish_digest: "b6494c797fd1a973f1435a324de89f9f587c372a444771197306d07c468ff8ca",
+        allow_solution_updates: true,
+        resolve_upstream: true,
+    },
 ];
 
 fn supports_site_review(registry: &Value) -> bool {
@@ -111,6 +119,7 @@ fn supports_site_review(registry: &Value) -> bool {
                 | RUN_UPSTREAM_CHECKER
                 | MODULE_CACHE_CHECKER
                 | ORIGINAL_EVENT_CHECKER
+                | STAGED_CHECKER
         )
     )
 }
@@ -972,6 +981,8 @@ struct FileMap<'a> {
     status: &'a str,
     #[serde(borrow)]
     files: &'a RawValue,
+    #[serde(default)]
+    reserved_files: Vec<Value>,
 }
 
 #[derive(Deserialize)]
@@ -1038,6 +1049,22 @@ fn register_paths(contents: &[u8], generated: &[&str]) -> Result<Option<String>,
         }
         require(existing.insert(path.clone()), WORKSPACE)?;
         paths.push(path);
+    }
+    for row in &filemap.reserved_files {
+        let Some(path) = row["selector"]["path"].as_str() else {
+            continue;
+        };
+        if generated.contains(&path) {
+            let mut expected: Value =
+                serde_json::from_str(&publication_row(path)).map_err(|_| WORKSPACE)?;
+            let fields = expected.as_object_mut().ok_or(WORKSPACE)?;
+            fields.remove("path");
+            fields.insert("selector".to_owned(), json!({"path":path}));
+            require(
+                row == &expected && existing.insert(path.to_owned()),
+                WORKSPACE,
+            )?;
+        }
     }
     let missing = generated
         .iter()

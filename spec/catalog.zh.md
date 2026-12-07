@@ -171,7 +171,7 @@
 - 已编号命题可按当前版本修正显示题名、译文、标签和文献。冻结输入、仓库、目标和证明记录继续关联原题号。
 - 草稿可保存未填完的资料。首次发布要求填写出处、假设、目标类型、作者、原文位置、既有成果归功、中英文题名、陈述和用途，以及 Lean 输入。发布时冻结这些资料，使用正式题号建仓。站点写入原稿和固定的 Lean 文件后，自动用真实原稿提交及其摘要登记目标。恢复须核对原始字节，已发布命题代码不可经站点更改。[发布登记路线图](https://github.com/the-omega-institute/lean4human/issues/205)
 
-- 独立审核接口接受真实的逐项题意核对并记录已认证审核者，将审核绑定到原稿提交和冻结 Lean 文件。成功交付原生审核证据并核验默认分支演绎后才开放证明投稿。门户以草稿创建准入 PR，登记实际 PR 编号后才标为待审并验证该提交。重试从已有 PR 的状态继续。相同审核可以幂等恢复，矛盾的审核或不同的命题不能替换既有记录。[审核 #213](https://github.com/the-omega-institute/lean4human/issues/213)
+- 独立审核接口接受真实的逐项题意核对并记录已认证审核者，将审核绑定到原稿提交和冻结 Lean 文件。成功交付原生审核证据并核验默认分支演绎后才开放证明投稿。门户以草稿创建准入 PR，登记实际 PR 编号后才标为待审并验证该提交。重试从已有 PR 的状态继续。审核文件已按相同路径、归属及依赖预留时复用原登记，声明冲突时停止准入。相同审核可以幂等恢复，矛盾的审核或不同的命题不能替换既有记录。[审核 #213](https://github.com/the-omega-institute/lean4human/issues/213)
 - 发布 API 返回建仓步骤、已验证的仓库及固定提交的冻结输入链接和失败信息。仓库验证后处于 `awaiting_target`，读回已准入且与候选 Lean 文件匹配的目标及原始演绎证据后才设置 `stage: ready` 并进入公开题库。[发布 #5](https://github.com/the-omega-institute/lean4human/issues/5) · [建仓 #6](https://github.com/the-omega-institute/lean4human/issues/6) · [学科 #14](https://github.com/the-omega-institute/lean4human/issues/14) · [文献 #15](https://github.com/the-omega-institute/lean4human/issues/15)
 - 仓库签名的固定 `paper-publish` 工作流在默认分支完成后，门户按已登记的仓库和安装读回已初始化的目标。门户先持久保存签名完成事件并确认收件，随后独立核验证据，不受回调截止时间限制。服务重启后继续未完成的核验，证据通过后才登记就绪。管理员仍可主动恢复。
 
