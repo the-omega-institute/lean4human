@@ -1,0 +1,15 @@
+{
+  "title": "Proof contributor leaderboard",
+  "scoring": "The top 100 contributors by problems solved. Each problem counts once, for the author of the first verified proof or disproof merged into the problem repository.",
+  "schedule": "Updates every 10 minutes",
+  "updated": "Last updated",
+  "rank": "Rank",
+  "contributor": "GitHub contributor",
+  "count": "Problems solved",
+  "loading": "Loading leaderboard…",
+  "empty": "No problems have an accepted solution yet.",
+  "unavailable": "The leaderboard couldn’t be loaded.",
+  "delayed": "The latest ranking is still pending. Showing the previous update.",
+  "stale": "The update failed. Showing the last successful ranking.",
+  "retry": "Retry"
+}

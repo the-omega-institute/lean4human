@@ -14,7 +14,9 @@ use ring::hmac;
 use serde::de::{value::MapAccessDeserializer, MapAccess, Visitor};
 use serde::{Deserialize, Serialize};
 
+mod acceptance;
 mod policy;
+pub(crate) use acceptance::recover_accepted_solutions;
 mod receipt;
 
 const MAX_WORKFLOW_BODY: usize = 25 * 1024 * 1024;
@@ -371,6 +373,32 @@ pub(crate) fn with_proof_decision() -> Document {
     )
 }
 
+pub(crate) fn with_accepted_solution() -> Document {
+    receipt_lookup(
+        "acceptedSolutionReceipt",
+        doc! { "proof": "$acceptedSolution.proofId", "merge": "$acceptedSolution.mergeSha" },
+        doc! { "$and": [
+            {"$eq": ["$_id", "$$proof"]},
+            {"$eq": [{"$type": "$author.login"}, "string"]},
+            {"$ne": ["$author.login", ""]},
+            {"$regexMatch": {
+                "input": {"$cond": [{"$eq": [{"$type": "$author.githubId"}, "string"]}, "$author.githubId", ""]},
+                "regex": GITHUB_ID_PATTERN
+            }},
+            {"$lte": [
+                {"$convert": {"input": "$author.githubId", "to": "decimal", "onError": null, "onNull": null}},
+                {"$toDecimal": u64::MAX.to_string()}
+            ]},
+            {"$regexMatch": {
+                "input": {"$cond": [{"$eq": [{"$type": "$$merge"}, "string"]}, "$$merge", ""]},
+                "regex": r"^[0-9a-f]{40}\z"
+            }}
+        ]},
+        doc! {"_id": 0, "author": 1, "verdict": 1, "pullRequestNumber": 1, "runId": 1,
+        "runAttempt": 1, "proofSha": 1},
+    )
+}
+
 pub(crate) fn with_contribution_receipt() -> Document {
     // Publishing permits one annotated contribution. Select its reference as a
     // unit so its kind and SHA always describe the same source.
@@ -667,13 +695,18 @@ async fn update_pull_access(
         .await
         .map_err(merge_check_error)?;
     let inbox = app.store.proof_attempts().await?;
-    if let Some(owner) = registration
-        .repository_owner(&access, slug, inbox, &base, true)
+    if let Some(first) = registration
+        .first_solution(&access, slug, inbox, &base, true, None)
         .await
         .map_err(merge_check_error)?
     {
+        if !problem.contains_key("acceptedSolution") {
+            if let Err(error) = registration.save_first_solution(app, problem, &first).await {
+                eprintln!("First solution recovery for {slug}: {error:?}");
+            }
+        }
         registration
-            .close_ineligible_pulls(&access, slug, repository, &owner, pull)
+            .close_ineligible_pulls(&access, slug, repository, &first.owner, pull)
             .await
             .map_err(merge_check_error)?;
     }
@@ -778,6 +811,15 @@ pub(crate) async fn run_pending(app: &App) {
     if !app.problem_provisioner.configured() {
         std::future::pending::<()>().await;
     }
+    let backfill = async {
+        if let Err(error) = recover_accepted_solutions(app).await {
+            eprintln!("First solution recovery failed: {error:?}");
+        }
+    };
+    tokio::join!(backfill, run_receipt_inbox(app));
+}
+
+async fn run_receipt_inbox(app: &App) {
     app.problem_provisioner.migrate_proof_hooks(app).await;
     loop {
         match process_pending(app).await {
@@ -1503,7 +1545,9 @@ async fn land_verified_attempt(
                 )
                 .await?;
             }
-            return Ok(LandedProof { merge_commit_sha });
+            return attempt
+                .record_landing(app, problem, access, &evidence, citation, merge_commit_sha)
+                .await;
         }
         policy::MergeRecovery::Unknown => return Err(MERGE_UNKNOWN),
         policy::MergeRecovery::Prepare => {}
@@ -1565,7 +1609,9 @@ async fn land_verified_attempt(
         return Err(MERGE_UNKNOWN);
     }
     release_proof_merge(problems, snapshot, lock).await?;
-    Ok(LandedProof { merge_commit_sha })
+    attempt
+        .record_landing(app, problem, access, &evidence, citation, merge_commit_sha)
+        .await
 }
 
 async fn release_proof_merge(

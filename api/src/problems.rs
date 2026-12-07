@@ -1,8 +1,8 @@
 use super::*;
 use crate::catalog_policy as policy;
 use crate::proofs::{
-    decision_verdict, proof_binding, registered_proofs, sha, with_contribution_receipt,
-    with_proof_decision, ProofCitation, ProofRecord, ProofVerdict,
+    decision_verdict, proof_binding, registered_proofs, sha, with_accepted_solution,
+    with_contribution_receipt, with_proof_decision, ProofCitation, ProofRecord, ProofVerdict,
 };
 use crate::publishing::MAX_SUBJECT_BYTES;
 use crate::tags::{system_key, system_tags, Tag, TagCategory};
@@ -864,6 +864,35 @@ struct DetailRow {
     repository: RepositoryRow,
     target: Target,
     verdict: Option<ProofVerdict>,
+    accepted_solution: Option<AcceptedSolutionReceipt>,
+}
+
+#[derive(Deserialize, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+struct AcceptedSolutionReceipt {
+    github_id: String,
+    login: String,
+    pull_request_number: String,
+    merge_sha: String,
+}
+
+#[derive(Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+struct AcceptedSolution {
+    #[serde(flatten)]
+    receipt: AcceptedSolutionReceipt,
+    pull_request_url: String,
+    merge_url: String,
+}
+
+impl AcceptedSolutionReceipt {
+    fn public(self, repository: &Url) -> Result<AcceptedSolution> {
+        Ok(AcceptedSolution {
+            pull_request_url: github_link(repository, ["pull", &self.pull_request_number])?,
+            merge_url: github_link(repository, ["commit", &self.merge_sha])?,
+            receipt: self,
+        })
+    }
 }
 
 #[derive(Serialize, ToSchema)]
@@ -881,6 +910,8 @@ struct ProblemDetail {
     problem_id: String,
     title: String,
     status: ProofStatus,
+    /// First solution accepted on the repository default branch, when the landing has been verified.
+    accepted_solution: Option<AcceptedSolution>,
     statement: String,
     source: String,
     assumptions: String,
@@ -1057,6 +1088,7 @@ async fn detail(
             doc! {"$match": filter},
             with_proof_decision(),
             with_contribution_receipt(),
+            with_accepted_solution(),
             doc! {"$project": {
                 "_id": 0, "problemId": 1, "title": translated(locale, "title", "$title"),
                 "statement": translated(locale, "statement", doc! {"$ifNull": ["$frozen.statement", "$statement"]}),
@@ -1065,6 +1097,11 @@ async fn detail(
                 "leanStatement": {"$ifNull": ["$frozen.leanStatement", "$leanStatement"]},
                 "subjectKeys": {"$ifNull": ["$subjects", []]}, "subjects": translated_subjects(locale), "tags": {"$ifNull": ["$tags", []]}, "references": 1,
                 "repository.id": 1, "repository.url": 1, "repository.installationId": 1, "target": 1,
+                "acceptedSolution": {"$arrayElemAt": [{"$map": {
+                    "input": "$acceptedSolutionReceipt", "as": "receipt",
+                    "in": {"githubId": "$$receipt.author.githubId", "login": "$$receipt.author.login",
+                        "pullRequestNumber": "$$receipt.pullRequestNumber", "mergeSha": "$acceptedSolution.mergeSha"}
+                }}, 0]},
                 "verdict": decision_verdict(), "verifiedContribution": {"$arrayElemAt": ["$contributionReceipt", 0]}
             }},
         ])
@@ -1153,6 +1190,10 @@ async fn detail(
         problem_id,
         title: row.title,
         status: row.verdict.into(),
+        accepted_solution: row
+            .accepted_solution
+            .map(|receipt| receipt.public(&base))
+            .transpose()?,
         statement: row.statement,
         source: row.source,
         assumptions: row.assumptions,
@@ -1178,6 +1219,8 @@ async fn detail(
         ProblemPage,
         ProblemSummary,
         ProblemDetail,
+        AcceptedSolution,
+        AcceptedSolutionReceipt,
         Literature,
         LiteratureContribution,
         Reference,

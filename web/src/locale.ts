@@ -3,7 +3,7 @@ import registry from '../../locales.json' with { type: 'json' }
 
 export type Locale = string
 export const { defaultLocale, locales } = registry
-export const portalPages = ['home', 'problems', 'account', 'admin', 'permission-guide'] as const
+export const portalPages = ['home', 'problems', 'leaderboard', 'account', 'admin', 'permission-guide'] as const
 export type Page = typeof portalPages[number]
 
 export function pageHref(locale: Locale, page: Page): string {
