@@ -36,6 +36,9 @@ struct OAuth {
     client: String,
     secret: String,
     callback: String,
+}
+
+struct Provider {
     http: reqwest::Client,
     #[cfg(test)]
     mock_provider: Option<(reqwest::Client, Url)>,
@@ -52,7 +55,7 @@ enum AuthorizationOperation {
     ReadUser,
 }
 
-impl OAuth {
+impl Provider {
     async fn json<T: DeserializeOwned>(
         &self,
         request: reqwest::RequestBuilder,
@@ -142,7 +145,7 @@ struct Flow {
 }
 
 pub(crate) struct GitHub {
-    oauth: Option<OAuth>,
+    oauth: Option<(OAuth, Provider)>,
     db: Database,
     identities: OnceCell<Collection<Identity>>,
     flows: OnceCell<Collection<Flow>>,
@@ -162,14 +165,18 @@ impl GitHub {
                 if !client.trim().is_empty() && !secret.trim().is_empty() =>
             {
                 let browser = browser.ok_or("GitHub binding requires NyxID browser sign-in")?;
-                Some(OAuth {
-                    client: client.clone(),
-                    secret: secret.clone(),
-                    callback: format!("{}{CALLBACK}", browser.public_origin()),
-                    http: provider_client().https_only(true).build()?,
-                    #[cfg(test)]
-                    mock_provider: None,
-                })
+                Some((
+                    OAuth {
+                        client: client.clone(),
+                        secret: secret.clone(),
+                        callback: format!("{}{CALLBACK}", browser.public_origin()),
+                    },
+                    Provider {
+                        http: provider_client().https_only(true).build()?,
+                        #[cfg(test)]
+                        mock_provider: None,
+                    },
+                ))
             }
             _ => {
                 return Err(
@@ -246,9 +253,9 @@ impl GitHub {
 
     #[cfg(test)]
     pub(crate) fn mock_provider(&mut self, base: &Url) {
-        let oauth = self.oauth.as_mut().unwrap();
+        let (_, provider) = self.oauth.as_mut().unwrap();
         let http = provider_client().no_proxy().build().unwrap();
-        oauth.mock_provider = Some((http, base.clone()));
+        provider.mock_provider = Some((http, base.clone()));
     }
 
     async fn bind(&self, session: &VerifiedBrowserSession, identity: Identity) -> Result<()> {
@@ -340,7 +347,7 @@ pub(crate) async fn start(
 ) -> Result<Json<Authorization>> {
     let (browser, session) = verified_browser_session(&app, &headers)?;
     browser.origin(&headers)?;
-    let oauth = app.github.oauth.as_ref().ok_or(UNAVAILABLE)?;
+    let (oauth, _) = app.github.oauth.as_ref().ok_or(UNAVAILABLE)?;
     let state = secret();
     let verifier = secret();
     let mut url = Url::parse(AUTHORIZE).expect("GitHub authorize URL");
@@ -393,7 +400,7 @@ pub(crate) async fn callback(
     if headers.contains_key("origin") && browser.origin(&headers).is_err() {
         return account(None, "failed");
     }
-    let Some(oauth) = &app.github.oauth else {
+    let Some((oauth, provider)) = &app.github.oauth else {
         return account(None, "unavailable");
     };
     let Some(state) = query.state.as_deref().filter(|s| valid_state(s)) else {
@@ -425,7 +432,7 @@ pub(crate) async fn callback(
         github_binding::Callback::Failed => return account(lang, "failed"),
     };
     let result = async {
-        let identity = fetch_identity(oauth, code, &flow.verifier).await?;
+        let identity = fetch_identity(oauth, provider, code, &flow.verifier).await?;
         app.github.bind(&session, identity).await
     }
     .await;
@@ -450,8 +457,13 @@ struct GitHubUser {
     login: String,
 }
 
-async fn fetch_identity(oauth: &OAuth, code: &str, verifier: &str) -> Result<Identity> {
-    let exchange = oauth
+async fn fetch_identity(
+    oauth: &OAuth,
+    provider: &Provider,
+    code: &str,
+    verifier: &str,
+) -> Result<Identity> {
+    let exchange = provider
         .http
         .post("https://github.com/login/oauth/access_token")
         .header("accept", "application/json")
@@ -462,7 +474,7 @@ async fn fetch_identity(oauth: &OAuth, code: &str, verifier: &str) -> Result<Ide
             ("redirect_uri", &oauth.callback),
             ("code_verifier", verifier),
         ]);
-    let token: Token = oauth
+    let token: Token = provider
         .json(exchange, AuthorizationOperation::ExchangeToken)
         .await?;
     if !token.token_type.eq_ignore_ascii_case("bearer")
@@ -471,14 +483,16 @@ async fn fetch_identity(oauth: &OAuth, code: &str, verifier: &str) -> Result<Ide
     {
         return Err(AUTHORIZATION_FAILED);
     }
-    let user = oauth
+    let user = provider
         .http
         .get("https://api.github.com/user")
         .header(USER_AGENT, "lean4human")
         .header("accept", "application/vnd.github+json")
         .header("x-github-api-version", "2022-11-28")
         .bearer_auth(token.access_token);
-    let user: GitHubUser = oauth.json(user, AuthorizationOperation::ReadUser).await?;
+    let user: GitHubUser = provider
+        .json(user, AuthorizationOperation::ReadUser)
+        .await?;
     if !github_binding::verified_identity(user.id, user.login.as_bytes()) {
         return Err(AUTHORIZATION_FAILED);
     }
