@@ -217,3 +217,110 @@ async fn exercise_failover() {
     }
     db.drop().await.unwrap();
 }
+
+#[derive(Clone)]
+pub(super) struct CommitGate {
+    entered: Arc<tokio::sync::Notify>,
+    release: Arc<tokio::sync::Notify>,
+    lose: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl CommitGate {
+    pub(super) fn lose_response(&self, account: &str) -> bool {
+        account == "lost" && self.lose.swap(false, std::sync::atomic::Ordering::SeqCst)
+    }
+    pub(super) async fn hold(&self, account: &str) {
+        if account == "slow" {
+            self.entered.notify_one();
+            self.release.notified().await;
+        }
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn another_account_commits_while_one_write_is_held() {
+    let database = format!("dispatch_{}", ObjectId::new().to_hex());
+    let env = crate::Settings::from([
+        ("MONGODB_DATABASE".into(), database),
+        (
+            "MONGODB_URI".into(),
+            std::env::var("TEST_MONGODB_URI").unwrap(),
+        ),
+    ]);
+    let cfg =
+        json!({"name":"Dispatch","permissionNamespace":"fixture","layout":"focus","theme":"nyx"});
+    let app = Application::new(cfg, &env).await.unwrap();
+    let rounds = app.store.db.collection::<Document>("papers");
+    for n in 0..2 {
+        rounds.insert_one(doc!{"_id":ObjectId::new(),"title":"Test round","owner":format!("writer{n}"),
+            "pointCount":0,"points":[],"sourceUrl":"https://example.org/paper","sourceSha256":"a".repeat(64),
+            "status":"pending","decisionSlot":"test","approvalThreshold":1,"reviewAuthors":[format!("writer{n}")]}).await.unwrap();
+    }
+    let gate = CommitGate {
+        entered: Arc::new(Default::default()),
+        release: Arc::new(Default::default()),
+        lose: Arc::new(true.into()),
+    };
+    let node = app
+        .paper_dispatch
+        .node
+        .get_or_try_init(|| Node::start(&app))
+        .await
+        .unwrap();
+    node.actor.ask(gate.clone()).await.unwrap();
+    let spawn_claim = |user: &'static str| {
+        let app = app.clone();
+        tokio::spawn(async move { claim(&app, user).await.unwrap() })
+    };
+    let slow = spawn_claim("slow");
+    tokio::time::timeout(Duration::from_secs(30), gate.entered.notified())
+        .await
+        .expect("slow reached the commit boundary");
+    let duplicate = spawn_claim("slow");
+    let other = tokio::time::timeout(Duration::from_secs(10), spawn_claim("other"))
+        .await
+        .expect("independent account blocked behind slow write")
+        .unwrap();
+    assert!(other["assignmentId"].is_string());
+    assert_eq!(
+        rounds
+            .count_documents(doc! {"tickets.account":"slow"})
+            .await
+            .unwrap(),
+        0
+    );
+    assert!(!slow.is_finished());
+    gate.release.notify_one();
+    let done = slow.await.unwrap();
+    assert!(done["assignmentId"].is_string());
+    assert_eq!(done, duplicate.await.unwrap());
+    assert_ne!(done["paper"]["id"], other["paper"]["id"]);
+    rounds.insert_one(doc!{"_id":ObjectId::new(),"title":"Lost reply","owner":"writer2",
+        "pointCount":0,"points":[],"sourceUrl":"https://example.org/paper","sourceSha256":"b".repeat(64),
+        "status":"pending","decisionSlot":"test","approvalThreshold":1,"reviewAuthors":["writer2"]}).await.unwrap();
+    assert_eq!(
+        claim(&app, "lost").await.unwrap_err().0,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    let row = rounds
+        .find_one(doc! {"tickets.account":"lost"})
+        .await
+        .unwrap()
+        .unwrap();
+    let original = row.get_array("tickets").unwrap()[0]
+        .as_document()
+        .unwrap()
+        .get_str("id")
+        .unwrap();
+    assert_eq!(claim(&app, "lost").await.unwrap()["assignmentId"], original);
+    assert_eq!(
+        rounds
+            .count_documents(doc! {"tickets.account":"lost"})
+            .await
+            .unwrap(),
+        1
+    );
+    app.paper_dispatch.shutdown(&app).await.unwrap();
+    app.store.db.drop().await.unwrap();
+}

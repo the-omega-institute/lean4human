@@ -7,16 +7,12 @@ mod governance;
 pub(super) use governance::{account_status, can_report_concern, submission_limit};
 
 pub(super) const REVIEWABLE: [&str; 2] = ["pending", "adjudicating"];
-const DAY_MS: i64 = 86_400_000;
 const REVOKED: ApiError = ApiError(StatusCode::FORBIDDEN, "paper_participation_restricted");
 
-fn date_after(now: DateTime, delay: i64) -> DateTime {
-    DateTime::from_millis(now.timestamp_millis() + delay)
-}
-fn text_field<'a>(row: &'a Document, key: &str) -> Result<&'a str> {
+pub(super) fn text_field<'a>(row: &'a Document, key: &str) -> Result<&'a str> {
     row.get_str(key).map_err(|_| DATA)
 }
-fn docs<'a>(row: &'a Document, field: &str) -> Result<Vec<&'a Document>> {
+pub(super) fn docs<'a>(row: &'a Document, field: &str) -> Result<Vec<&'a Document>> {
     match row.get(field) {
         None => Ok(Vec::new()),
         Some(Bson::Array(values)) => values.iter().map(|v| v.as_document().ok_or(DATA)).collect(),
@@ -65,7 +61,7 @@ pub(super) async fn authors(rounds: &Collection<Document>, row: &Document) -> Re
     Ok(result)
 }
 
-fn revision(row: &Document) -> Result<Document> {
+pub(super) fn revision(row: &Document) -> Result<Document> {
     let mut filter =
         doc! {"_id":row.get_object_id("_id").map_err(|_|DATA)?, "status":text_field(row,"status")?};
     filter.insert("decisionWork", doc! {"$ne":"select"});
@@ -107,140 +103,11 @@ async fn principal(a: &App, h: &HeaderMap, agent_only: bool) -> Result<String> {
     Ok(account_key(&issuer, &sub))
 }
 
-async fn own_assignment(
-    rounds: &Collection<Document>,
-    key: &str,
-    now: DateTime,
-    lease_valid: &Document,
-) -> Result<Option<Value>> {
-    let Some(row)=rounds.find_one(doc!{"status":{"$in":REVIEWABLE.to_vec()},"tickets":{"$elemMatch":{"account":key,"expiresAt":{"$gt":now}}}}).await? else {return Ok(None)};
-    let tickets = docs(&row, "tickets")?;
-    let ticket = tickets
-        .iter()
-        .find(|t| t.get_str("account").ok() == Some(key))
-        .ok_or(DATA)?;
-    if ticket.get_bool("claimed").ok() != Some(true) {
-        // A holder returning from an older release keeps the original ID and expiry.
-        // Reserve a current seat if one remains; a live legacy report may still finish either way.
-        let mut guard = revision(&row)?;
-        guard.insert(
-            "tickets",
-            doc! {"$elemMatch":{"account":key,"id":text_field(ticket,"id")?,
-            "expiresAt":{"$gt":now},"claimed":{"$ne":true}}},
-        );
-        guard.insert("$expr", doc! {"$and":[lease_valid,open_seat()]});
-        rounds
-            .update_one(
-                guard,
-                doc! {"$set":{"tickets.$.claimed":true},"$inc":{"reviewRevision":1_i64}},
-            )
-            .await?;
-    }
-    let objection = row
-        .get_document("objection")
-        .ok()
-        .and_then(|v| v.get_document("report").ok());
-    Ok(Some(
-        json!({"paper":view(&row)?,"assignmentId":text_field(ticket,"id")?,
-        "expiresAt":ticket.get_datetime("expiresAt").map_err(|_|DATA)?.try_to_rfc3339_string().map_err(|_|DATA)?,
-        "objection":objection}),
-    ))
-}
-
-/// Only tickets issued in response to an active claim reserve capacity. Legacy
-/// invitations can still submit their original report until a phase ends.
-fn open_seat() -> Document {
-    let claimed = doc! {"$size":{"$filter":{
-        "input":{"$ifNull":["$tickets",[]]}, "as":"ticket",
-        "cond":{"$eq":["$$ticket.claimed",true]}
-    }}};
-    doc! {"$lt":[claimed,{"$cond":[{"$eq":["$status","adjudicating"]},1,
-    {"$subtract":[{"$ifNull":["$approvalThreshold",3]},{"$ifNull":["$approvals",0]}]}]}]}
-}
-
-fn claim_candidates(account: &str) -> Document {
-    doc! {
-        "status":{"$in":REVIEWABLE.to_vec()}, "decisionWork":{"$ne":"select"},
-        "owner":{"$ne":account}, "reviewAuthors":{"$ne":account},
-        "votes.account":{"$ne":account}, "tickets.account":{"$ne":account},
-        "$expr":open_seat()
-    }
-}
-
-/// Called by the dispatcher for the authenticated request principal only.
-pub(crate) async fn claim_for(a: &App, account: &str, valid_until: DateTime) -> Result<Value> {
-    if governance::restriction(a, account).await? != "normal" {
-        return Err(REVOKED);
-    }
-    let rounds = collection(a).await?;
-    // The dispatcher lease and its expiry are both judged on the MongoDB primary.
-    let lease_valid = doc! {"$lt":["$$NOW",valid_until]};
-    let now = DateTime::now();
-    if let Some(task) = own_assignment(rounds, account, now, &lease_valid).await? {
-        return Ok(task);
-    }
-    rounds
-        .update_many(
-            doc! {"status":{"$in":REVIEWABLE.to_vec()},"tickets.expiresAt":{"$lte":now},"$expr":&lease_valid},
-            doc! {"$pull":{"tickets":{"expiresAt":{"$lte":now}}},"$inc":{"reviewRevision":1_i64}},
-        )
-        .await?;
-    let mut filter = claim_candidates(account);
-    let mut omitted = Vec::new();
-    loop {
-        let candidate = rounds
-            .aggregate([
-                doc! {"$match":&filter},
-                doc! {"$sample":{"size":1}},
-                doc! {"$project":{"_id":1,"owner":1,"status":1,"reviewRevision":1,
-                "reviewAuthors":1,"decisionSlot":1,"supersedes":1,"leaseValid":&lease_valid}},
-            ])
-            .await?
-            .try_next()
-            .await?;
-        let Some(row) = candidate else {
-            return Ok(
-                own_assignment(rounds, account, DateTime::now(), &lease_valid)
-                    .await?
-                    .unwrap_or_else(|| json!({"paper":null})),
-            );
-        };
-        if !row.get_bool("leaseValid").map_err(|_| DATA)? {
-            return Err(ApiError(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "paper_dispatch_lease_expired",
-            ));
-        }
-        if row.contains_key("decisionSlot")
-            && !row.contains_key("reviewAuthors")
-            && authors(rounds, &row)
-                .await?
-                .iter()
-                .any(|author| author == account)
-        {
-            omitted.push(row.get_object_id("_id").map_err(|_| DATA)?);
-            filter.insert("_id", doc! {"$nin":&omitted});
-            continue;
-        }
-        let issued = DateTime::now();
-        let ticket = doc! {"account":account,"id":ObjectId::new().to_hex(),"claimed":true,
-        "issuedAt":issued,"expiresAt":date_after(issued,DAY_MS)};
-        let mut guard = revision(&row)?;
-        guard.insert("$expr", &lease_valid);
-        let saved = rounds
-            .update_one(
-                guard,
-                doc! {"$push":{"tickets":ticket},"$inc":{"reviewRevision":1_i64}},
-            )
-            .await;
-        match saved {
-            Ok(_) => {}
-            Err(e) if store::duplicate_key(&e) => {}
-            Err(e) => return Err(e.into()),
-        }
-        if let Some(task) = own_assignment(rounds, account, DateTime::now(), &lease_valid).await? {
-            return Ok(task);
-        }
+pub(super) async fn check_reviewer(a: &App, account: &str) -> Result<()> {
+    if governance::restriction(a, account).await? == "normal" {
+        Ok(())
+    } else {
+        Err(REVOKED)
     }
 }
 
@@ -283,9 +150,7 @@ async fn review(
             }
             return Ok(receipt);
         }
-        if governance::restriction(&a, &key).await? != "normal" {
-            return Err(REVOKED);
-        }
+        check_reviewer(&a, &key).await?;
         let state = text_field(&row, "status")?;
         if !REVIEWABLE.contains(&state) || text_field(&row, "owner")? == key {
             return Err(STALE);
