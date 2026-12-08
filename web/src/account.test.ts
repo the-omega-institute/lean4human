@@ -209,3 +209,14 @@ test('a public HTTPS deployment can be added personally with or without an exist
     assert.deepEqual(catalog.split('\n').filter(line => line.startsWith('nyxid service add ')), [])
   }
 })
+
+test('hosted personal paper access verifies the signed account and its own connection', () => {
+  for (const copy of [en, zh]) {
+    const origin = 'https://public.example'
+    const active = cliServicePrompt(copy, origin, { id: 'shared-7' }, true)
+    assert.ok(active?.includes('--delegation-token-scope account:read'))
+    assert.ok(active.includes('--identity-jwt-audience ' + origin))
+    assert.ok(active.includes('nyxid proxy request <slug> api/v1/me --via-service <connection-id>'))
+    assert.ok(!cliServicePrompt(copy, origin, { id: 'shared-7' })?.includes('account:read'))
+  }
+})

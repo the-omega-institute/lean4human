@@ -504,3 +504,6 @@ async fn reasoned_refutation_can_release_a_round_and_only_effective_reports_earn
 
 #[path = "agent_activity.rs"]
 mod agent_activity;
+
+#[path = "personal_papers.rs"]
+mod personal_papers;

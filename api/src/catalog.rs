@@ -129,7 +129,7 @@ async fn app_config(Component(a): Component<App>) -> Json<AppConfig> {
 /// Read the caller's verified NyxID identity
 #[utoipa::path(get,path="/api/v1/me",operation_id="getMyIdentity",security(("NyxIDProxy"=[])),responses((status=200,description="Verified caller",body=Identity),(status=401,description="Invalid assertion"),(status=503,description="Identity service unavailable")))]
 async fn me(State(a): State<App>, h: HeaderMap) -> Result<Json<Identity>> {
-    let c = a.identity.verify(&a.http, &h).await?;
+    let c = auth::account_assertion(&a, &h).await?;
     Ok(Json(Identity {
         subject: c["sub"].as_str().unwrap().into(),
         service_id: c["nyx_service_id"].as_str().unwrap().into(),

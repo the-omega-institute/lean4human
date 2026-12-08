@@ -1,4 +1,6 @@
+mod personal;
 pub mod service_setup;
+pub(crate) use personal::account_assertion;
 
 use super::*;
 use crate::identity::{endpoint, now, one, Keys, BAD};
@@ -368,7 +370,7 @@ async fn exchange(
             &a.http,
             &p.jwks_uri,
             &p.issuer,
-            &b.client,
+            &[&b.client],
             &tok.id_token,
             false,
         )
@@ -707,7 +709,7 @@ async fn service_account_actor(a: &App, token: &str, required_scope: &str) -> Re
             &a.http,
             &provider.jwks_uri,
             &provider.issuer,
-            &provider.issuer,
+            &[&provider.issuer],
             token,
             false,
         )
@@ -786,6 +788,15 @@ fn forwarded_bearer(h: &HeaderMap) -> Result<Option<&str>> {
         .transpose()
 }
 
+fn proxy_credential(h: &HeaderMap) -> Result<Option<ProxyCredential>> {
+    match one(h, DELEGATION_HEADER)? {
+        Some(value) => Ok(Some(ProxyCredential::Delegated(
+            valid_token(value)?.to_owned(),
+        ))),
+        None => Ok(forwarded_bearer(h)?.map(|value| ProxyCredential::Bearer(value.to_owned()))),
+    }
+}
+
 async fn request_actor(
     a: &App,
     h: &HeaderMap,
@@ -798,10 +809,7 @@ async fn request_actor(
         if method == Method::DELETE && !registered_action {
             return Err(ApiError(StatusCode::FORBIDDEN, "browser_write_required"));
         }
-        let token = match one(h, DELEGATION_HEADER)? {
-            Some(value) => Some(ProxyCredential::Delegated(valid_token(value)?.to_owned())),
-            None => forwarded_bearer(h)?.map(|value| ProxyCredential::Bearer(value.to_owned())),
-        };
+        let token = proxy_credential(h)?;
         if method == Method::DELETE && token.is_none() {
             return Err(DENIED);
         }
@@ -858,14 +866,16 @@ pub(crate) async fn paper_principal(
     agent_only: bool,
 ) -> Result<(String, String, &'static str)> {
     if proxy_request(headers) {
-        let actor = actor(app, headers, method).await?.ok_or(LOGIN)?;
-        let claims = actor.permission_claims.as_ref().ok_or(BAD)?;
+        let claims = account_assertion(app, headers).await?;
+        proxy_credential(headers)?;
+        let subject = claims["sub"].as_str().ok_or(BAD)?;
+        expected(app, headers, Some(subject), true)?;
         if claims["sa"] == true {
             return Err(DENIED);
         }
         return Ok((
             claims["iss"].as_str().ok_or(BAD)?.to_owned(),
-            actor.user.subject,
+            subject.to_owned(),
             "proxy",
         ));
     }
@@ -968,7 +978,7 @@ pub(crate) async fn grant_administrator<'a>(
             &a.http,
             &provider.jwks_uri,
             &provider.issuer,
-            &provider.issuer,
+            &[&provider.issuer],
             delegation,
             false,
         )
