@@ -52,13 +52,17 @@ export function updateSpec(current, services) {
   return spec;
 }
 
-function verifyStatus(status, images) {
+function verifyStatus(status, images, spec) {
   if (!policy.route_serving(status?.phase === 'ready', status?.route?.serving === true)) {
     throw new Error('Deployment verification failed with cluster phase ' + (status?.phase ?? 'unknown') +
       ', route.serving=' + String(status?.route?.serving));
   }
   for (const [name, { image }] of Object.entries(images)) {
     const service = status.services?.[name];
+    const desired = spec.services[name];
+    if (!desired.autoscaling && service?.replicas !== (desired.replicas ?? 1)) {
+      throw new Error(name + ' replicas: expected ' + (desired.replicas ?? 1) + ', observed ' + service?.replicas);
+    }
     const digest = image.split('@')[1];
     const readyPods = service?.pods?.filter(pod => pod.ready === true) ?? [];
     const allDigests = readyPods.every(pod => {
@@ -121,7 +125,7 @@ export async function deploy(options, manifest, {
   }
   report('Reading cluster status at ' + target.paths.status + ', generation ' + applied.generation);
   const status = await call(target.paths.status);
-  verifyStatus(status, services);
+  verifyStatus(status, services, spec);
   const actual = await call(target.paths.app);
   checkIdentity(actual, options);
   if (!policy.same_rollout(integer(applied.generation), integer(actual.generation), actual.owner === applied.owner)) {

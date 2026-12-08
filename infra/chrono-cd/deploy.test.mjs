@@ -144,3 +144,20 @@ test('a pending rollout or missing/old active pod is not verified', async () => 
   const io = transport([[200, applied], [200, status], [200, { ...applied, generation: 4 }]]);
   await assert.rejects(deploy(options, manifest, io));
 });
+
+test('verifies fixed replica counts from the submitted spec and accepts HPA-managed replicas', async () => {
+  const scaled = structuredClone(applied);
+  scaled.spec.services['demo-api'].replicas = 3;
+  const stale = transport([[200, scaled], [200, status], [200, scaled]]);
+  await assert.rejects(deploy(options, manifest, stale), /replicas/);
+
+  const complete = structuredClone(status);
+  const api = complete.services['demo-api'];
+  Object.assign(api, { replicas: 3, ready: 3, updated: 3, available: 3,
+    pods: Array.from({ length: 3 }, () => structuredClone(api.pods[0])) });
+  await deploy(options, manifest, transport([[200, scaled], [200, complete], [200, scaled]]));
+
+  const autoscaled = structuredClone(applied);
+  autoscaled.spec.services['demo-api'].autoscaling = { min_replicas: 1, max_replicas: 3, cpu_utilization: 65 };
+  await deploy(options, manifest, transport([[200, autoscaled], [200, complete], [200, autoscaled]]));
+});
