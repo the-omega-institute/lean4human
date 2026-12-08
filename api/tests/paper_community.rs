@@ -125,6 +125,130 @@ fn history_only_publishes_round_totals_and_ordered_utc_days() {
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
+async fn active_claim_does_not_assign_absent_accounts_or_consume_their_former_registration() {
+    let (app, _server) = fixture().await;
+    // A previous deployment could leave an available account even after returning no paper.
+    let absent = crate::auth::sha256(&json!(["https://issuer.test", "absent"]).to_string());
+    app.store
+        .db
+        .collection::<Document>("paperReviewers")
+        .insert_one(doc! {"_id":&absent,"availableUntil":DateTime::from_millis(i64::MAX)})
+        .await
+        .unwrap();
+    assert!(claim(&app, "offline").await["paper"].is_null());
+    let paper = create(&app, "author", 'a').await;
+    assert!(claim(&app, "author").await["paper"].is_null());
+    let expired = crate::papers::claim_for(&app, "expired-host-probe", DateTime::from_millis(1))
+        .await
+        .unwrap_err();
+    assert_eq!(expired.1, "paper_dispatch_lease_expired");
+    let claimed = claim(&app, "present").await;
+    assert_eq!(claimed["paper"]["id"], paper["id"]);
+    let rounds = app.store.db.collection::<Document>("papers");
+    let row = rounds
+        .find_one(doc! {"_id":ObjectId::parse_str(paper["id"].as_str().unwrap()).unwrap()})
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.get_array("tickets").unwrap().len(), 1);
+    assert_eq!(
+        row.get_array("tickets").unwrap()[0]
+            .as_document()
+            .unwrap()
+            .get_str("id")
+            .unwrap(),
+        claimed["assignmentId"]
+    );
+    assert_eq!(
+        claim(&app, "present").await["assignmentId"],
+        claimed["assignmentId"]
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn replica_writes_for_the_same_account_return_one_ticket_across_eligible_rounds() {
+    let (app, _server) = fixture().await;
+    create(&app, "first-author", 'a').await;
+    create(&app, "second-author", 'b').await;
+    let mut env = mongo_settings();
+    env.insert("MONGODB_DATABASE".into(), app.store.db.name().to_owned());
+    let replica = Application::new(defaults(), &env).await.unwrap();
+    let fence = DateTime::from_millis(DateTime::now().timestamp_millis() + 60_000);
+    // Two independent worker instances see the same MongoDB and both can choose either round.
+    let (first, second) = tokio::join!(
+        crate::papers::claim_for(&app, "independent-reader", fence),
+        crate::papers::claim_for(&replica, "independent-reader", fence),
+    );
+    let first = first.unwrap();
+    assert!(first["assignmentId"].is_string());
+    assert_eq!(first, second.unwrap());
+    assert_eq!(
+        app.store
+            .db
+            .collection::<Document>("papers")
+            .count_documents(doc! {"tickets.account":"independent-reader"})
+            .await
+            .unwrap(),
+        1
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn active_last_seat_and_legacy_ticket_retain_one_final_decision() {
+    for (legacy_first, reclaims_early) in [(true, false), (false, false), (true, true)] {
+        let (app, _server) = fixture().await;
+        let paper = create(&app, "author", 'b').await;
+        let id = ObjectId::parse_str(paper["id"].as_str().unwrap()).unwrap();
+        for who in ["reviewer1", "reviewer2"] {
+            let original = ballot(&claim(&app, who).await);
+            expect(&app, M::POST, CAST, &agent(who), original, 200).await;
+        }
+        let legacy = claim(&app, "legacy").await;
+        let rounds = app.store.db.collection::<Document>("papers");
+        rounds
+            .update_one(doc! {"_id":id}, doc! {"$unset":{"tickets.0.claimed":""}})
+            .await
+            .unwrap();
+        if reclaims_early {
+            assert_eq!(
+                claim(&app, "legacy").await["assignmentId"],
+                legacy["assignmentId"]
+            );
+            assert!(claim(&app, "alice").await["paper"].is_null());
+            expect(&app, M::POST, CAST, &agent("legacy"), ballot(&legacy), 200).await;
+            continue;
+        }
+        let (alice, bob) = tokio::join!(claim(&app, "alice"), claim(&app, "bob"));
+        assert_ne!(alice["paper"].is_object(), bob["paper"].is_object());
+        let (user, active) = if alice["paper"].is_object() {
+            ("alice", alice)
+        } else {
+            ("bob", bob)
+        };
+        assert_eq!(
+            claim(&app, "legacy").await["assignmentId"],
+            legacy["assignmentId"]
+        );
+        let (winner, accepted, late_user, late) = if legacy_first {
+            ("legacy", ballot(&legacy), user, ballot(&active))
+        } else {
+            (user, ballot(&active), "legacy", ballot(&legacy))
+        };
+        expect(&app, M::POST, CAST, &agent(winner), accepted.clone(), 200).await;
+        let rejected = expect(&app, M::POST, CAST, &agent(late_user), late, 409).await;
+        assert_eq!(rejected["error"], "paper_review_changed");
+        expect(&app, M::POST, CAST, &agent(winner), accepted, 200).await;
+        let row = rounds.find_one(doc! {"_id":id}).await.unwrap().unwrap();
+        assert_eq!(row.get_str("status").unwrap(), "verified");
+        assert_eq!(row.get_array("votes").unwrap().len(), 3);
+        assert_eq!(row.get_i32("approvals").unwrap(), 3);
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
 async fn assignment_binds_the_round_and_principal_and_requires_three_reports() {
     let (app, _server) = fixture().await;
     let paper = create(&app, "owner", 'a').await;
