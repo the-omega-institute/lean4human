@@ -1,6 +1,6 @@
 //! Cross-replica invalidation of public statistics on standalone or replicated MongoDB.
 use crate::{
-    catalog_policy::advances_window,
+    catalog_policy::{advances_window, affected_stats},
     snapshots::{PeriodicSnapshot, RefreshChanged, SnapshotSource},
     App, Result,
 };
@@ -23,36 +23,28 @@ const HOT: &str = "hotRevision";
 const BOARD: &str = "boardRevision";
 pub(crate) const LEDGER: &str = "ledgerRevision";
 
-#[derive(Debug)]
-pub(crate) enum Change {
-    Hot,
-    Catalog,
-    Inscription,
-    Metadata,
-    Withdrawal,
-}
-
-impl Change {
-    fn increments(&self) -> Document {
-        match self {
-            Self::Hot => doc! {HOT: 1_i64},
-            Self::Catalog => doc! {HOT: 1_i64, LEDGER: 1_i64},
-            Self::Inscription => doc! {BOARD: 1_i64, LEDGER: 1_i64},
-            Self::Metadata => doc! {HOT: 1_i64, BOARD: 1_i64},
-            Self::Withdrawal => doc! {HOT: 1_i64, BOARD: 1_i64, LEDGER: 1_i64},
-        }
-    }
-}
+pub(crate) use crate::catalog_policy::PublicChange as Change;
 
 // The business write is already committed. Periodic source reads also cover a
 // crash between the writes or an unavailable marker document.
 pub(crate) async fn record(db: &Database, change: Change) {
+    let affected = affected_stats(&change);
+    let mut increments = Document::new();
+    for (field, changed) in [
+        (HOT, affected.hot),
+        (BOARD, affected.board),
+        (LEDGER, affected.ledger),
+    ] {
+        if changed {
+            increments.insert(field, 1_i64);
+        }
+    }
     let result = crate::store::durable_collection(db, COLLECTION)
-        .update_one(doc! {"_id": OVERVIEW}, doc! {"$inc": change.increments()})
+        .update_one(doc! {"_id": OVERVIEW}, doc! {"$inc": increments})
         .upsert(true)
         .await;
     if let Err(error) = result {
-        tracing::warn!(event = "public_stats_marker_failed", ?change, %error);
+        tracing::warn!(event = "public_stats_marker_failed", hot = affected.hot, board = affected.board, ledger = affected.ledger, %error);
     }
 }
 
