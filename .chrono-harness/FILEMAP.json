@@ -2,6 +2,7 @@
   "schema_version": 2,
   "status": "active",
   "files": [
+    {"path": ".agents/skills/app-frameworks/SKILL.md", "owner": "host", "surface": "instruction-policy", "cost": "unmeasured", "edges": [], "verification": {"role": "data", "roots": []}},
     {"path": ".agents/skills/import-open-problems/SKILL.md", "owner": "host", "surface": "documentation", "cost": "unmeasured", "edges": [], "verification": {"role": "data", "roots": []}},
     {"path": ".chrono-harness/.gitignore", "owner": "host", "surface": "membership", "cost": "unmeasured", "edges": [], "verification": {"role": "data", "roots": []}},
     {"path": ".chrono-harness/FILEMAP.json", "owner": "host", "surface": "judge-policy", "cost": "unmeasured", "edges": [{"kind": "test-execution", "to": "test:rust-proof-policy-tests"}], "verification": {"role": "data", "roots": []}},

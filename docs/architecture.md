@@ -86,7 +86,7 @@ In the order example, set `ORDER_WRITE_MODE=write_behind`. Set `WRITE_QUEUE_PROV
 
 ### Discussion writes and assertion claims
 
-Use ordinary MongoDB documents for discussions, comments and OAuth grants. The template already checks permissions against current documents. Posting a reply returns HTTP 201 after MongoDB acknowledges a conditional update that matches the thread. After an API restart, the next request reads the thread and its replies from the same MongoDB collection. Its public feed uses a compound index on `visibility` and `_id` for cursor pagination. Add API replicas behind the load balancer as traffic grows. Check query plans, connection counts and database capacity alongside API CPU. [Discussion spaces and storage](../api/README.md#discussion-spaces)
+Use ordinary MongoDB documents for discussions, comments and OAuth grants. The template already checks permissions against current documents. Posting a reply returns HTTP 201 after MongoDB acknowledges a conditional update that matches the thread. After an API restart, the next request reads the thread and its replies from the same MongoDB collection. Add API replicas behind the load balancer as traffic grows. Check query plans, connection counts and database capacity alongside API CPU. [Discussion spaces and storage](../api/README.md#discussion-spaces)
 
 Use an event-sourced Kameo actor when commands for the same business entity must agree on their order, or when the business needs to reconstruct past decisions. ReplayGuard records one-use assertions. An order service can put each order in its own stream. Independent streams can run on different workers. A single hot stream still serializes writes. ReplayGuard currently shares a stream per issuer, audience and service, so adding API replicas alone cannot increase that stream’s write capacity.
 
@@ -104,6 +104,25 @@ All five global public aggregation read endpoints are served from in-memory snap
 Each published problem awards at most one point. The portal verifies the protected main branch's first-parent history, the original PR author and the proof or disproof receipt for the current target. It records the first solution's receipt ID and merge commit on the problem. Problem details expose the author, pull request and merge commit from this record. The anonymous `GET /api/v1/leaderboard` groups these problems by numeric GitHub ID and classifies first solutions by the original statement’s form tags. Each ten-minute snapshot ranks all contributors separately for `formalizations` and `openResolutions`, taking the top 100 positive counts in each category. The page reads both rankings from that snapshot. The v1 response also includes its existing overall ranking in `entries`. Verified updates remain visible in personal contributions and the problem's proof history.
 
 Both the leaderboard page and the home/story catalog ledger bar read immediately on load and refresh at each ten-minute UTC boundary, making one delayed follow-up read if a new snapshot is still publishing while keeping the previous values and timestamp visible. [Scoring criteria](../spec/catalog.json) · [Actor aggregation roadmap #288](https://github.com/the-omega-institute/lean4human/issues/288)
+
+### Cursor pagination and indexes
+
+The template uses summer 0.7.2 and summer-web 0.7.3 to wire the Axum API. The MongoDB Rust driver 3.10.2 runs the discussion queries and creates their indexes. For SQL applications using MySQL, PostgreSQL or SQLite, Summer's SeaORM plugin provides `PaginationExt::page`. It accepts a page number and size, counts the matching rows, then fetches that page with SQL `LIMIT` and `OFFSET`. The MongoDB feed serves the browser's “load more” action with the last visible thread ID as its continuation. [Template dependencies](../api/Cargo.lock) · [Summer WebPlugin](https://docs.rs/summer-web/0.7.3/summer_web/struct.WebPlugin.html) · [Summer SQL pagination](https://github.com/summer-rs/summer-rs/blob/018aeee8c9b483a0f4851f14e9761c876cb544cc/summer-sea-orm/src/pagination.rs#L254) · [SeaORM query](https://github.com/SeaQL/sea-orm/blob/2.0.0-rc.38/src/executor/paginator.rs#L45)
+
+The public feed filters on `visibility: "public"`, sorts by the immutable, unique `_id` descending and reads up to 21 documents. For a page size of 20, the 21st document tells the API to return the 20th ID as `nextCursor`. The next request sends it as `before`, keeps the same space and filters, and adds `_id < ObjectId(before)`. A page with at most 20 matches returns a null cursor. When adapting this to a non-unique sort field, add a stable unique tie-breaker and carry both fields in the cursor, range condition and index. [Thread query](../api/src/discussions.rs) · [Page boundary](../api/src/pagination.rs) · [MongoDB range pagination](https://github.com/mongodb/docs/blob/8240438911cf7b2a75f7609fb9a9f21c0034b05d/source/reference/method/cursor.skip.txt#L113)
+
+The `public_feed` index orders keys by `{visibility: 1, _id: -1}`. The personal and organization feeds use `owner_feed` on `{ownerType: 1, ownerId: 1, _id: -1}`. In both cases equality on the leading fields lets MongoDB seek to the cursor and read the next matching keys in order. [Index definitions](../api/src/store.rs) · [MongoDB compound index ordering](https://github.com/mongodb/docs/blob/8240438911cf7b2a75f7609fb9a9f21c0034b05d/source/tutorial/equality-sort-range-guideline.txt)
+
+To measure a deep page, set `before` in mongosh to the cursor string returned by a preceding page late in a representative public feed. For the first-page measurement, omit the `_id` condition. Keep the data, filters, projection and limit the same for both runs.
+
+```javascript
+db.discussionThreads.find(
+  { visibility: "public", _id: { $lt: ObjectId(before) } },
+  { comments: 0, body: 0 }
+).sort({ _id: -1 }).limit(21).explain("executionStats")
+```
+
+Check the winning plan to see which index the `IXSCAN` uses and whether a separate `SORT` appears. Expect `public_feed` for this query. The index can supply this order directly. For a full page with more results, compare `totalKeysExamined` and `totalDocsExamined` with the 21 documents returned by the query. Counts close to 21 at both depths show that the server reached the page without scanning through earlier pages. Additional filters may require more candidates. For lists that compute eligibility in an aggregation, measure the complete pipeline, including lookups and filters before the limit. [MongoDB execution statistics](https://github.com/mongodb/docs/blob/8240438911cf7b2a75f7609fb9a9f21c0034b05d/source/reference/explain-results.txt)
 
 ### Query projections and autoscaling
 
