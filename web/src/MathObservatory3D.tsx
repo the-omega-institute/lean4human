@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { sampleSpecimenCycle, shuffleSpecimenCycle } from './mathModels'
 import type { MathSpecimenId } from './mathModels'
-import { createGlObservatory } from './observatoryGl'
+import { createGlObservatory, type ObservatoryRenderer } from './observatoryGl'
 import { createCanvasObservatory } from './observatoryCanvas'
 import './observatory3d.css'
 
@@ -29,14 +29,7 @@ export function MathObservatory3D({ className }: { className?: string }) {
     const canvas = canvasRef.current
     const host = hostRef.current
     if (!canvas || !host) return
-    const renderer = engine === 'webgl2'
-      ? createGlObservatory(canvas, () => setEngine('canvas2d'))
-      : createCanvasObservatory(canvas)
-    if (!renderer) {
-      // A canvas that already holds a WebGL2 context cannot give a 2D one, so the fallback gets a new canvas.
-      if (engine === 'webgl2') setEngine('canvas2d')
-      return
-    }
+    let renderer: ObservatoryRenderer | null = null
 
     if (!playbackRef.current) {
       const cycle = shuffleSpecimenCycle()
@@ -62,7 +55,7 @@ export function MathObservatory3D({ className }: { className?: string }) {
         playback.cycleIndex = cycleIndex
       }
       const specimen = still ? playback.opening : playback.cycle[stepIndex % count]
-      renderer.renderFrame({ time, yaw, pitch, specimen, opacity, scale, floorPulse })
+      renderer?.renderFrame({ time, yaw, pitch, specimen, opacity, scale, floorPulse })
     }
     const running = () => !still && inView && pageVisible
 
@@ -79,7 +72,18 @@ export function MathObservatory3D({ className }: { className?: string }) {
       else previous = null
     }
 
-    function follow() {
+    const follow = () => {
+      // Let the page start its data requests before creating the graphics context.
+      if (inView && pageVisible && !renderer) {
+        renderer = engine === 'webgl2'
+          ? createGlObservatory(canvas, () => setEngine('canvas2d'))
+          : createCanvasObservatory(canvas)
+        if (!renderer) {
+          if (engine === 'webgl2') setEngine('canvas2d')
+          return
+        }
+        paint()
+      }
       if (running()) {
         if (!frame) frame = requestAnimationFrame(tick)
         return
@@ -119,18 +123,15 @@ export function MathObservatory3D({ className }: { className?: string }) {
     reducedMotion.addEventListener('change', motionChange)
     if (finePointer) window.addEventListener('pointermove', look, { passive: true })
 
-    // Draw the opening frame now: with reduced motion it stays as a finished still.
-    paint()
-    follow()
-
     return () => {
       cancelAnimationFrame(frame)
       frame = 0
+      visibility.takeRecords()
       visibility.disconnect()
       document.removeEventListener('visibilitychange', pageChange)
       reducedMotion.removeEventListener('change', motionChange)
       window.removeEventListener('pointermove', look)
-      renderer.dispose()
+      renderer?.dispose()
     }
   }, [engine])
 
