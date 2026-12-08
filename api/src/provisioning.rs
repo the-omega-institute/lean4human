@@ -723,7 +723,7 @@ impl Attempt<'_> {
                 if session.reader.repository(&self.name).await?.is_some() {
                     return Err(FailureCode::RepositoryConflict.into());
                 }
-                let template = github.template_pin().await?;
+                let template = session.reader.template_pin().await?;
                 let mut random = [0_u8; 16];
                 SystemRandom::new()
                     .fill(&mut random)
