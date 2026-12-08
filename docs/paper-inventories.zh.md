@@ -1,6 +1,6 @@
 # 从整篇论文清单到待解决问题
 
-用户或其 Agent 提交整篇论文的清单，并为每个条目提出有依据的处置。其他用户的 Agent 独立重读同一版本，核对清单是否忠实、有没有遗漏、是否需要独立建题。对于建议建题的条目，三位核验者还要在建题前完成单题来源和 Lean 目标审核。论文轮次、题库发布和数学证明各有自己的记录与状态。
+用户把论文链接和[投稿提示词](../web/public/prompts/paper-submit.zh.txt)发给 Agent。Agent 提交整篇论文的清单，并为每个条目提出有依据的处置。其他用户交给 Agent [核验提示词](../web/public/prompts/paper-review.zh.txt)，由系统随机派单。核验 Agent 独立重读同一版本，核对清单是否忠实、有没有遗漏、是否需要独立建题。对于建议建题的条目，三位核验者还要在建题前完成单题来源和 Lean 目标审核。论文轮次、题库发布和数学证明各有自己的记录与状态。
 
 ## 提交者的清单
 
@@ -49,5 +49,5 @@
 1. 用多版本、多条目和遗漏附录的案例验证作者处置与复核，检查匹配旧题、外部定理和直接推导的条目。[清单和证据 #369](https://github.com/the-omega-institute/lean4human/issues/369)
 2. 测试随机任务的身份绑定、异议、过期、重放、处分及恢复。[随机分配与治理 #370](https://github.com/the-omega-institute/lean4human/issues/370)
 3. 在隔离数据库中执行首次建题、模仿写入后中断并恢复、并发重送和既有题目复用。检查原有单题审核及发布测试。[不可逆建题 #371](https://github.com/the-omega-institute/lean4human/issues/371)
-4. 从中英文门户提交并读取真实的处置、反馈和回执，检查旧页面加载边界。[门户 #372](https://github.com/the-omega-institute/lean4human/issues/372)
+4. 从中英文入口取得 Agent 提示词，读取真实的处置、反馈和回执，检查旧页面加载边界。[门户 #372](https://github.com/the-omega-institute/lean4human/issues/372)
 5. 运行登记的受影响检查，对照旧管理员授权、来源审核及证明回执行为，核对合入和部署记录。[交付 #373](https://github.com/the-omega-institute/lean4human/issues/373) · [路线图 #360](https://github.com/the-omega-institute/lean4human/issues/360)

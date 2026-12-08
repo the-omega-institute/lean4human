@@ -1,11 +1,11 @@
 import { useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
-import { formatEventTime, navigateTo, pageHref, type Locale } from './locale'
+import { formatEventTime, pageHref, type Locale } from './locale'
 import { problemHref } from './problems'
 import en from './messages/en/papers.json'
 import zh from './messages/zh/papers.json'
-import { dispositions, editPoint, inventoryPayload, needsTarget, ownerActions, paperRequest, reviewTemplates, sourceForms } from './papers'
-import type { DispositionKind, EditablePoint, Paper, PaperListPage, PlanResult } from './papers'
+import { dispositions, ownerActions, paperRequest } from './papers'
+import type { DispositionKind, Paper, PaperListPage, PlanResult } from './papers'
 import './papers.css'
 
 type Copy = Record<string, string>
@@ -15,75 +15,8 @@ function errorMessage(copy: Copy, err: unknown) {
   return (err instanceof Error && copy[err.message]) || copy.unavailable
 }
 
-function SubmitInventory({ locale, copy, subject, prior }: { locale: Locale; copy: Copy; subject: string; prior?: Paper }) {
-  const [points, setPoints] = useState<EditablePoint[]>(() => prior?.points.map(editPoint) ?? [editPoint()])
-  const [sending, setSending] = useState(false)
-  const [error, setError] = useState('')
-  function change(index: number, patch: Partial<EditablePoint>) {
-    setPoints(rows => rows.map((row, i) => i === index ? { ...row, ...patch } : row))
-  }
-  async function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    const fields = new FormData(event.currentTarget)
-    setSending(true)
-    setError('')
-    try {
-      const payload = await inventoryPayload(fields, points, prior)
-      const result = await paperRequest<Paper>('/api/v1/papers', subject, { method: 'POST', body: JSON.stringify(payload) })
-      navigateTo(paperHref(locale, result.id))
-    } catch (err) { setError(errorMessage(copy, err)) }
-    finally { setSending(false) }
-  }
-  return <details className="paper-submit"><summary>{prior ? copy.revise : copy.submitTitle}</summary>
-    <form onSubmit={submit}><fieldset disabled={sending}>
-      <label>{copy.title}<input required name="title" defaultValue={prior?.title} maxLength={512} /></label>
-      <label>{copy.identity}<input required name="paperIdentity" type="url" pattern="https://.+" defaultValue={prior?.paperIdentity} readOnly={Boolean(prior?.paperIdentity)} placeholder="https://doi.org/…" /></label>
-      <label>{copy.sourceUrl}<input required name="url" type="url" pattern="https://.+" defaultValue={prior?.sourceUrl} placeholder="https://" /></label>
-      {prior ? <p><small>{copy.frozenFile} <code>{prior.sourceSha256}</code></small></p> : <>
-        <label>{copy.sourceFile}<input required name="file" type="file" /></label>
-        <p>{copy.fileHint}</p>
-      </>}
-      {points.map((point, index) => {
-        const d = point.disposition
-        return <fieldset key={index} className="paper-point">
-          <legend>{copy.point} {index + 1}</legend>
-          <label>{copy.locator}<input required value={point.locator} onChange={e => change(index, { locator: e.target.value })} /></label>
-          <label>{copy.form}<select value={point.form} onChange={e => change(index, { form: e.target.value as EditablePoint['form'] })}>
-            {sourceForms.map(form => <option key={form} value={form}>{copy[form]}</option>)}</select></label>
-          <label>{copy.quote}<textarea required rows={2} value={point.quote} onChange={e => change(index, { quote: e.target.value })} /></label>
-          <label>{copy.statement}<textarea required rows={2} value={point.statement} onChange={e => change(index, { statement: e.target.value })} /></label>
-          <label>{copy.proposed}<select required value={d.kind}
-            onChange={e => change(index, { disposition: { ...d, kind: e.target.value as DispositionKind, target: '' } })}>
-            <option value="">{copy.chooseDisposition}</option>
-            {dispositions.map(kind => <option key={kind} value={kind}>{copy['kind-' + kind]}</option>)}
-          </select></label>
-          {needsTarget(d.kind) && <label>{copy['target-' + d.kind]}<input required
-            type={d.kind === 'external' ? 'url' : 'text'} pattern={d.kind === 'external' ? 'https://.+' : undefined}
-            value={d.target ?? ''} onChange={e => change(index, { disposition: { ...d, target: e.target.value } })} /></label>}
-          {d.kind === 'create' && <>
-            <p>{copy.createReviewHint} <a href="/api/openapi.json" target="_blank" rel="noreferrer">{copy.apiReference} ↗</a></p>
-            {(!d.publicationText || !d.proposalText) && <button className="secondary-button" type="button" onClick={event => {
-              const fields = new FormData(event.currentTarget.form!)
-              const template = reviewTemplates(point, String(fields.get('url') ?? ''), String(fields.get('title') ?? ''))
-              change(index, { disposition: { ...d, publicationText: d.publicationText || template.publicationText, proposalText: d.proposalText || template.proposalText } })
-            }}>{copy.fillTemplate}</button>}
-            <label>{copy.publicationJson}<textarea required rows={6} spellCheck={false} className="paper-json"
-              value={d.publicationText ?? ''} onChange={e => change(index, { disposition: { ...d, publicationText: e.target.value } })} /></label>
-            <label>{copy.proposalJson}<textarea required rows={6} spellCheck={false} className="paper-json"
-              value={d.proposalText ?? ''} onChange={e => change(index, { disposition: { ...d, proposalText: e.target.value } })} /></label>
-          </>}
-          <label>{copy['reason-' + d.kind] ?? copy.reason}<textarea required rows={2} value={d.reason}
-            onChange={e => change(index, { disposition: { ...d, reason: e.target.value } })} /></label>
-          <label>{copy.searchEvidence}<textarea required rows={2} value={d.searchEvidence}
-            onChange={e => change(index, { disposition: { ...d, searchEvidence: e.target.value } })} /></label>
-          {points.length > 1 && <button type="button" className="secondary-button" onClick={() => setPoints(points.filter((_, i) => i !== index))}>{copy.remove}</button>}
-        </fieldset>
-      })}
-      <div className="paper-actions"><button type="button" className="secondary-button" disabled={points.length >= 512} onClick={() => setPoints([...points, editPoint()])}>{copy.add}</button>
-        <button type="submit" className="primary-button">{sending ? copy.sending : copy.submit}</button></div>
-      {error && <p role="alert">{error}</p>}
-    </fieldset></form>
-  </details>
+function promptHref(locale: Locale, task: 'submit' | 'review') {
+  return `/prompts/paper-${task}.${locale === 'zh' ? 'zh' : 'en'}.txt`
 }
 
 function ReportForm({ endpoint, subject, copy, appeal, onSaved }: {
@@ -241,7 +174,7 @@ function Detail({ locale, subject, id, copy }: { locale: Locale; subject: string
             {check.disposition.target && <ResultTarget kind={check.disposition.kind} target={check.disposition.target} locale={locale} points={paper.points} />}
             <p>{check.disposition.searchEvidence}</p></>}
         </div>)}</details>)}
-      {actions?.revise && subject && <SubmitInventory prior={paper} subject={subject} locale={locale} copy={copy} />}
+      {actions?.revise && subject && <p><a href={promptHref(locale, 'submit')}>{copy.revise}</a> · <code>{paper.id}</code></p>}
       {actions?.withdraw && subject && <button className="secondary-button" disabled={withdrawing} onClick={withdraw}>{copy.withdraw}</button>}
       {subject && <ReportForm endpoint={endpoint + '/concerns'} subject={subject} copy={copy} />}
     </>}
@@ -254,11 +187,8 @@ export default function PapersPage({ locale, subject, id }: { locale: Locale; su
   return <main className="shell papers-page">{id
     ? <Detail key={id} locale={locale} subject={subject} id={id} copy={copy} />
     : <><h1>{copy.heading}</h1><p>{copy.intro}</p>
-      {subject ? <><SubmitInventory subject={subject} locale={locale} copy={copy} />
-        <PaperList mine subject={subject} locale={locale} copy={copy} /></>
-        : <a href={pageHref(locale, 'account')}>{copy.signIn}</a>}
-      <details><summary>{copy.reviewTitle}</summary><p>{copy.reviewHint}</p>
-        <a href={pageHref(locale, 'account')}>{copy.reviewAccount}</a></details>
+      <p><a href={promptHref(locale, 'submit')}>{copy.submitPrompt}</a> · <a href={promptHref(locale, 'review')}>{copy.reviewPrompt}</a></p>
+      {subject && <PaperList mine subject={subject} locale={locale} copy={copy} />}
       <PaperList mine={false} subject={null} locale={locale} copy={copy} />
     </>}</main>
 }

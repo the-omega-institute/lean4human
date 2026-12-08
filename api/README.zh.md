@@ -173,7 +173,7 @@ NyxID 发现文档列出发布管理操作。连接为每次调用注入新签�
 
 ## 论文提取与独立核验
 
-普通用户从「论文」页提交完整清单。用户的 Agent 可通过 NyxID 调用 `submitPaperInventory`。用 `paperIdentity` 标识文献，用公开 HTTPS 版本链接 `sourceUrl` 和原文件的十六进制 SHA-256 `sourceSha256` 标识本次版本。每个条目包含定位、逐字引句、完整命题、原文类别和 `disposition`。提交者先检索既有形式化或 Problem，再为每项填写查重证据和理由，并选择新建（`create`）、关联本站题号（`local`）、关联外部成果（`external`）、随主条目处理（`derived`）或待判断（`uncertain`）。其中，`local` 使用已有公开题号，`external` 使用固定链接，`derived` 使用本清单的主条目定位。
+用户把论文链接和[投稿提示词](../web/public/prompts/paper-submit.zh.txt)发给个人 Agent。参与第三方核验时，将[独立核验提示词](../web/public/prompts/paper-review.zh.txt)发给自己的 Agent 即可。投稿 Agent 通过 NyxID 调用 `submitPaperInventory`。用 `paperIdentity` 标识文献，用公开 HTTPS 版本链接 `sourceUrl` 和原文件的十六进制 SHA-256 `sourceSha256` 标识本次版本。每个条目包含定位、逐字引句、完整命题、原文类别和 `disposition`。提交者先检索既有形式化或 Problem，再为每项填写查重证据和理由，并选择新建（`create`）、关联本站题号（`local`）、关联外部成果（`external`）、随主条目处理（`derived`）或待判断（`uncertain`）。其中，`local` 使用已有公开题号，`external` 使用固定链接，`derived` 使用本清单的主条目定位。
 
 每项新建提议须附 `publication`（可发布的 `ProblemPublicationContent`）和 `proposal`（`ProblemReviewInput.proposal`）。填写出处、原文引句、完整假设、中文和英文的题面与用途，以及准确的 Lean 命题。文献引用须有论文 URL 和原文定位。使每个 `proposal.clauses[].excerpt` 可在该条引句和单题提取稿内逐字查到。修订时用 `supersedes` 指向上一轮。
 
