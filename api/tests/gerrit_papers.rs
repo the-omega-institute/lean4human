@@ -52,6 +52,19 @@ async fn mock_request(
             api.accounts.insert(name.to_string(), n);
             json_response(json!({"_account_id":n,"username":name}))
         }
+        (M::GET, ["changes"]) => {
+            let query = url::form_urlencoded::parse(uri.query().unwrap().as_bytes())
+                .find(|(k, _)| k == "q")
+                .unwrap()
+                .1
+                .into_owned();
+            let cid = query.strip_prefix("change:").unwrap();
+            json_response(json!(api
+                .changes
+                .values()
+                .filter(|change| change["change_id"] == cid)
+                .collect::<Vec<_>>()))
+        }
         (M::POST, ["changes"]) => {
             let project = body["project"].as_str().unwrap();
             let branch = body["branch"].as_str().unwrap();
@@ -61,7 +74,8 @@ async fn mock_request(
                 .rsplit("Change-Id: ")
                 .next()
                 .unwrap();
-            let ck = format!("{project}~{branch}~{cid}");
+            let number = api.changes.len() as u64 + 1;
+            let ck = number.to_string();
             let sha = &mathesis_verifier::digest(&ck)[..40];
             let patch = body["patch"]["patch"]
                 .as_str()
@@ -74,10 +88,10 @@ async fn mock_request(
             api.inventories.insert(ck.clone(), format!("{patch}\n"));
             api.changes.insert(
                 ck,
-                json!({"project":project,"branch":branch,"status":"NEW","current_revision":sha,
+                json!({"_number":number,"change_id":cid,"project":project,"branch":branch,"status":"NEW","current_revision":sha,
                 "revisions":{sha:{"commit":{"parents":[{"commit":BASE}]}}}}),
             );
-            json_response(json!({}))
+            json_response(json!({"_number":number}))
         }
         (M::GET, ["changes", key, "detail"]) => {
             let Some(mut d) = api.changes.get(*key).cloned() else {
@@ -155,7 +169,12 @@ async fn paper_gerrit_round_uses_third_party_accounts_and_the_merged_revision() 
     problems.insert_one(doc!{"_id":ObjectId::new(),"problemId":local,"stage":"ready","statement":"The opposite identity holds."}).await.unwrap();
     let sibling_owner = browser(&app, "another-author", None);
     let owner = browser(&app, "author", None);
-    let paper = expect(&app, M::POST, PAPERS, &owner, input.clone(), 200).await;
+    let (first, repeated) = tokio::join!(
+        expect(&app, M::POST, PAPERS, &owner, input.clone(), 200),
+        expect(&app, M::POST, PAPERS, &owner, input.clone(), 200)
+    );
+    assert_eq!(first["id"], repeated["id"]);
+    let paper = first;
     let oid = ObjectId::parse_str(paper["id"].as_str().unwrap()).unwrap();
     assert_eq!(
         expect(&app, M::POST, PAPERS, &owner, input.clone(), 200).await["id"],
@@ -183,6 +202,30 @@ async fn paper_gerrit_round_uses_third_party_accounts_and_the_merged_revision() 
         original.get_str("gerritRevision").unwrap(),
         amended.get_str("gerritRevision").unwrap()
     );
+    // Recover the numeric change as after a creation response loss.
+    rounds
+        .update_one(
+            doc! {"_id":oid},
+            doc! {"$unset":{"gerritRevision":"","gerritChange":""}},
+        )
+        .await
+        .unwrap();
+    crate::papers::execution::run_due(&app).await.unwrap();
+    let restored = rounds.find_one(doc! {"_id":oid}).await.unwrap().unwrap();
+    assert_eq!(
+        original.get_str("gerritChange").unwrap(),
+        restored.get_str("gerritChange").unwrap()
+    );
+    assert!(restored
+        .get_str("gerritChange")
+        .unwrap()
+        .parse::<u64>()
+        .is_ok());
+    assert_eq!(
+        original.get_str("gerritRevision").unwrap(),
+        restored.get_str("gerritRevision").unwrap()
+    );
+    assert!(claim(&app, "author").await["paper"].is_null());
     let mut counts = HashMap::new();
     let mut last = Vec::new();
     for index in 0..2 * threshold {

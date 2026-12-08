@@ -109,7 +109,11 @@ async fn distribute(a: &App, rounds: &Collection<Document>, now: DateTime) -> Re
     else {
         return Ok(());
     };
-    let mut excluded = vec![text_field(&row, "owner")?.to_string()];
+    let mut excluded = if version_review::managed(&row) {
+        version_review::authors(rounds, &row).await?
+    } else {
+        vec![text_field(&row, "owner")?.to_string()]
+    };
     for entry in docs(&row, "votes")?
         .into_iter()
         .chain(docs(&row, "tickets")?)
@@ -254,6 +258,9 @@ async fn review(
         }
         let yes = approves(&report, &row, &key)?;
         if version_review::managed(&row) {
+            if version_review::authors(rounds, &row).await?.contains(&key) {
+                return Err(STALE);
+            }
             return version_review::record(&a, &row, &key, &submitted, yes).await;
         }
         let prior = docs(&row, "votes")?;

@@ -26,14 +26,56 @@ fn branch(row: &Document) -> Result<String> {
     }
     Ok(format!("paper-{slot}"))
 }
-fn change(g: &Gerrit, row: &Document) -> Result<String> {
-    // A change key is scoped to its project and branch, even when two slots reuse an inventory.
-    Ok(format!(
-        "{}~{}~I{}",
-        &g.project,
-        branch(row)?,
-        &mathesis_verifier::digest(&id(row)?)[..40]
-    ))
+// A correction inherits only its declared predecessor's authors. Parallel authors
+// remain eligible unless they contributed to this exact lineage.
+pub(super) async fn authors(rounds: &Collection<Document>, row: &Document) -> Result<Vec<String>> {
+    let mut authors = HashSet::from([field(row, "owner")?.to_owned()]);
+    let mut seen = HashSet::new();
+    let mut predecessor = row.get_str("supersedes").ok().map(str::to_owned);
+    if let Ok(saved) = row.get_array("reviewAuthors") {
+        for author in saved {
+            authors.insert(author.as_str().ok_or(DATA)?.to_owned());
+        }
+        return Ok(authors.into_iter().collect());
+    }
+    while let Some(ref prior) = predecessor {
+        if !seen.insert(prior.clone()) {
+            return Err(DATA);
+        }
+        let previous = rounds
+            .find_one(doc! {"_id":parse_id(prior)?})
+            .projection(doc! {"owner":1,"supersedes":1,"reviewAuthors":1})
+            .await?
+            .ok_or(DATA)?;
+        authors.insert(field(&previous, "owner")?.to_owned());
+        if let Ok(saved) = previous.get_array("reviewAuthors") {
+            for author in saved {
+                authors.insert(author.as_str().ok_or(DATA)?.to_owned());
+            }
+            break;
+        }
+        predecessor = previous.get_str("supersedes").ok().map(str::to_owned);
+    }
+    Ok(authors.into_iter().collect())
+}
+async fn find_existing(a: &App, target: &str, change_id: &str) -> Result<Option<u64>> {
+    let g = service(a)?;
+    let query = format!("change:{change_id}");
+    let found = g
+        .request(&a.http, Verb::GET, &["changes"], &[("q", &query)], None)
+        .await?;
+    found
+        .as_array()
+        .ok_or(DATA)?
+        .iter()
+        .filter(|change| {
+            change["project"] == g.project
+                && change["branch"] == target
+                && change["change_id"] == change_id
+        })
+        .map(|change| change["_number"].as_u64().ok_or(DATA))
+        .collect::<Result<Vec<_>>>()
+        .map(|numbers| numbers.into_iter().min())
 }
 async fn detail(a: &App, key: &str) -> Result<Value> {
     service(a)?
@@ -76,17 +118,32 @@ pub(super) async fn reviewed_submission(a: &App, row: &Document) -> Result<Value
         return view(row);
     }
     let g = service(a)?;
-    let key = change(g, row)?;
+    let change_id = format!("I{}", &mathesis_verifier::digest(&id(row)?)[..40]);
     let target = branch(row)?;
     let base = field(row, "decisionBase")?;
     let oid = row.get_object_id("_id").map_err(|_| DATA)?;
-    if row.contains_key("gerritRevision") {
+    if row.contains_key("gerritRevision") || field(row, "status")? != "pending" {
         return view(row);
     }
     let c = collection(a).await?;
-    let data = match detail(a, &key).await {
-        Ok(value) => value,
-        Err(e) if e.0 == StatusCode::NOT_FOUND => {
+    let now = mongodb::bson::DateTime::now();
+    let until = mongodb::bson::DateTime::from_millis(now.timestamp_millis() + 60_000);
+    let started = c
+        .update_one(
+            doc! {"_id":oid,"status":"pending","gerritRevision":{"$exists":false},
+            "$or":[{"gerritCreatingUntil":{"$exists":false}},{"gerritCreatingUntil":{"$lte":now}}]},
+            doc! {"$set":{"gerritCreatingUntil":until}},
+        )
+        .await?;
+    if started.matched_count == 0 {
+        let current = c.find_one(doc! {"_id":oid}).await?.ok_or(STALE)?;
+        return view(&current);
+    }
+    // Gerrit can assign multiple numeric changes to a repeated Change-Id.
+    // A lost creation response is recovered by search, then only the bound number is used.
+    let number = match find_existing(a, &target, &change_id).await? {
+        Some(number) => number,
+        None => {
             match g
                 .project_request(
                     &a.http,
@@ -110,24 +167,21 @@ pub(super) async fn reviewed_submission(a: &App, row: &Document) -> Result<Value
             }
             let contents = inventory_file(row)?;
             let patch=format!("diff --git a/inventory.json b/inventory.json\nnew file mode 100644\n--- /dev/null\n+++ b/inventory.json\n@@ -0,0 +1 @@\n+{contents}\n");
-            let change_id = key.rsplit('~').next().ok_or(DATA)?;
             let message = format!("Paper inventory {}\n\nChange-Id: {change_id}", id(row)?);
             let input = json!({"project":g.project,"branch":target,"subject":message,"base_commit":base,"notify":"NONE","patch":{"patch":patch}});
-            match g
-                .request(&a.http, Verb::POST, &["changes"], &[], Some(&input))
-                .await
-            {
-                Ok(_) => {}
-                Err(e) if e.0 == StatusCode::CONFLICT => {}
-                Err(e) => return Err(e),
-            }
-            detail(a, &key).await?
+            g.request(&a.http, Verb::POST, &["changes"], &[], Some(&input))
+                .await?["_number"]
+                .as_u64()
+                .ok_or(DATA)?
         }
-        Err(e) => return Err(e),
     };
+    let key = number.to_string();
+    let data = detail(a, &key).await?;
     let revision = Gerrit::revision(&data["current_revision"])?;
     let expected_parent = &data["revisions"][revision]["commit"]["parents"];
-    if data["project"] != g.project
+    if data["_number"].as_u64() != Some(number)
+        || data["change_id"] != change_id
+        || data["project"] != g.project
         || data["branch"] != target
         || expected_parent
             .as_array()
@@ -151,8 +205,9 @@ pub(super) async fn reviewed_submission(a: &App, row: &Document) -> Result<Value
     if saved_content != format!("{}\n", inventory_file(row)?).as_bytes() {
         return Err(CONFLICT);
     }
-    let saved=c.find_one_and_update(doc!{"_id":oid,"$or":[{"gerritRevision":{"$exists":false}},{"gerritRevision":revision}]},
-        doc!{"$set":{"gerritChange":&key,"gerritRevision":revision}}).return_document(ReturnDocument::After).await?.ok_or(CONFLICT)?;
+    c.update_one(doc!{"_id":oid,"status":"pending","gerritRevision":{"$exists":false},"gerritCreatingUntil":until},
+        doc!{"$set":{"gerritChange":&key,"gerritRevision":revision},"$unset":{"gerritCreatingUntil":""}}).await?;
+    let saved = c.find_one(doc! {"_id":oid}).await?.ok_or(STALE)?;
     view(&saved)
 }
 
@@ -250,6 +305,9 @@ pub(super) async fn reconcile(a: &App, oid: ObjectId) -> Result<()> {
         let Some(fresh) = c.find_one(doc! {"_id":oid,"status":"pending"}).await? else {
             return Ok(());
         };
+        if !fresh.contains_key("gerritRevision") {
+            return Ok(());
+        }
         row = fresh;
     }
     let g = service(a)?;

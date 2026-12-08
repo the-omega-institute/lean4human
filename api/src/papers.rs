@@ -455,6 +455,7 @@ async fn submit(
         let base =
             corrections::decision_base(&a, gerrit, &input.source_sha256, predecessor.as_ref())
                 .await?;
+        row.insert("reviewAuthors", version_review::authors(c, &row).await?);
         row.extend(doc! { "reviewBackend":"gerrit", "decisionSlot":&input.source_sha256, "decisionBase":base, "active":false });
     }
     for slot in 0..limit {
