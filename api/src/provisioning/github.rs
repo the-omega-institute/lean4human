@@ -83,8 +83,6 @@ pub struct Failure {
     request_id: Option<String>,
     #[serde(skip)]
     transport_unavailable: bool,
-    #[serde(skip)]
-    primary_rate_limit_reset: Option<u64>,
 }
 
 impl From<FailureCode> for Failure {
@@ -94,7 +92,6 @@ impl From<FailureCode> for Failure {
             http_status: None,
             request_id: None,
             transport_unavailable: false,
-            primary_rate_limit_reset: None,
         }
     }
 }
@@ -113,16 +110,12 @@ impl Failure {
         self.request_id.as_deref()
     }
 
-    pub(super) fn primary_rate_limit_reset(&self) -> Option<u64> {
-        self.primary_rate_limit_reset
-    }
-
     fn with_transport_error(mut self, error: reqwest::Error) -> Self {
         self.transport_unavailable = error.is_timeout() || error.is_connect();
         self
     }
 
-    fn response(code: FailureCode, response: &Response, reset: Option<u64>) -> Self {
+    fn response(code: FailureCode, response: &Response) -> Self {
         let request_id = response
             .headers()
             .get("x-github-request-id")
@@ -138,7 +131,6 @@ impl Failure {
             http_status: Some(response.status().as_u16()),
             request_id,
             transport_unavailable: false,
-            primary_rate_limit_reset: reset,
         }
     }
 
@@ -1621,18 +1613,17 @@ impl ResponseDiagnostics {
             });
         let remaining = number("x-ratelimit-remaining");
         let reset = number("x-ratelimit-reset");
-        let primary_rate_limit_reset = if matches!(
-            response.status(),
-            StatusCode::FORBIDDEN | StatusCode::TOO_MANY_REQUESTS
-        ) && resource == Some("core")
-            && remaining == Some(0)
+        let retry_after = number("retry-after");
+        let status = response.status();
+        let core_exhausted = resource == Some("core") && remaining == Some(0);
+        if status == StatusCode::TOO_MANY_REQUESTS
+            || status == StatusCode::FORBIDDEN && (core_exhausted || retry_after.is_some())
         {
-            reset.filter(|timestamp| *timestamp > 0)
-        } else {
-            None
-        };
+            let reset = reset.filter(|_| core_exhausted);
+            note_rate_limit(retry_after, reset);
+        }
         Self {
-            failure: Failure::response(code, response, primary_rate_limit_reset),
+            failure: Failure::response(code, response),
             method: response.extensions().get::<Method>().cloned(),
             endpoint: response
                 .extensions()
@@ -1643,7 +1634,7 @@ impl ResponseDiagnostics {
             remaining,
             used: number("x-ratelimit-used"),
             reset,
-            retry_after: number("retry-after"),
+            retry_after,
             resource: resource.map(str::to_owned),
             accepted_permissions: accepted_permissions.map(str::to_owned),
         }
@@ -1676,6 +1667,24 @@ impl ResponseDiagnostics {
             github_reason = reason,
         );
     }
+}
+
+fn note_rate_limit(retry_after: Option<u64>, reset: Option<u64>) {
+    let now = mongodb::bson::DateTime::now()
+        .timestamp_millis()
+        .div_euclid(1000);
+    let relative = retry_after
+        .and_then(|seconds| i64::try_from(seconds).ok())
+        .map(|seconds| now.saturating_add(seconds.max(1)));
+    let absolute = reset
+        .and_then(|seconds| i64::try_from(seconds).ok())
+        .filter(|until| *until > now);
+    let deadline = absolute
+        .into_iter()
+        .chain(relative)
+        .max()
+        .unwrap_or_else(|| now.saturating_add(60));
+    super::note_publisher_rate_limit(deadline);
 }
 
 fn header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
@@ -1817,7 +1826,24 @@ async fn response_failure(
         completed: false,
     };
     match tokio::time::timeout_at(deadline, read_json::<Value>(response, ERROR_BODY_LIMIT)).await {
-        Ok(Ok(value)) => diagnostic.log(status, operation, "http_error", response_reason(&value)),
+        Ok(Ok(value)) => {
+            let reason = response_reason(&value);
+            if diagnostic.failure.http_status() == Some(StatusCode::FORBIDDEN)
+                && matches!(
+                    reason,
+                    Some(
+                        "primary_rate_limit"
+                            | "secondary_rate_limit"
+                            | "rate_limited"
+                            | "abuse_detection"
+                    )
+                )
+            {
+                let reset = diagnostic.reset.filter(|_| diagnostic.remaining == Some(0));
+                note_rate_limit(diagnostic.retry_after, reset);
+            }
+            diagnostic.log(status, operation, "http_error", reason);
+        }
         Ok(Err(error)) => diagnostic.log(status, operation, error.detail(), None),
         Err(_) => diagnostic.log(status, operation, "body_timeout", None),
     }

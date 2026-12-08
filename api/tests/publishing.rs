@@ -2219,30 +2219,51 @@ async fn admin_publication(scenario: PublicationPath) {
             .unwrap()
             + Duration::from_secs(120))
         .as_secs();
+        let workers = restarted
+            .store
+            .db
+            .collection::<mongodb::bson::Document>("problemPublicationWorkers");
+        let lease = doc! {"_id": "publication-completion"};
+        let expired = mongodb::bson::DateTime::from_millis(0);
+        workers
+            .update_one(lease.clone(), doc! {"$set": {"leaseUntil": expired}})
+            .await
+            .unwrap();
         github_state.lock().await.publisher_artifact_rate_limit = Some(reset);
-        assert_eq!(
-            restarted
-                .problem_provisioner
-                .verify_pending_publishers()
-                .await
-                .unwrap(),
-            Some(reset)
-        );
+        use crate::provisioning::ProblemProvisioner;
+        assert!(ProblemProvisioner::publisher_actor_cycle(&restarted)
+            .await
+            .is_some());
+        let worker = workers.find_one(lease.clone()).await.unwrap().unwrap();
+        let reset_at = mongodb::bson::DateTime::from_millis(i64::try_from(reset).unwrap() * 1000);
+        assert_eq!(worker.get_datetime("deferredUntil").unwrap(), &reset_at);
         let deferred = pending().await;
         assert_eq!(deferred.get_array("pendingPublisherRuns").unwrap(), inbox);
         assert_eq!(deferred.get_str("stage").unwrap(), "provisioning");
+        let tokens = github_state.lock().await.target_read_tokens;
+        workers
+            .update_one(lease.clone(), doc! {"$set": {"leaseUntil": expired}})
+            .await
+            .unwrap();
+        let replica = connect().await;
+        assert!(ProblemProvisioner::publisher_actor_cycle(&replica)
+            .await
+            .is_some());
+        assert_eq!(github_state.lock().await.target_read_tokens, tokens);
+        workers
+            .update_one(lease, doc! {"$set": {"deferredUntil": expired}})
+            .await
+            .unwrap();
         github_state.lock().await.publisher_artifact_rate_limit = None;
 
         // A restarted server recovers the signed event with no redelivery or admin action.
         // The two provider reads alone take over eight seconds.
-        let replica = connect().await;
         github_state.lock().await.publisher_read_delay = Duration::from_millis(4250);
         let start = tokio::time::Instant::now();
-        replica
-            .problem_provisioner
-            .verify_pending_publishers()
-            .await
-            .unwrap();
+        assert_eq!(
+            ProblemProvisioner::publisher_actor_cycle(&replica).await,
+            None
+        );
         assert!(start.elapsed() >= Duration::from_secs(8));
         github_state.lock().await.publisher_read_delay = Duration::ZERO;
         assert!(!pending().await.contains_key("pendingPublisherRuns"));
