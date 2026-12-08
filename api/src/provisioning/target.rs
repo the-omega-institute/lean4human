@@ -1,6 +1,6 @@
 use super::github::{
-    decode, read, send, valid_sha, Commit, Failure, FailureCode, ReadSession, Repository, Session,
-    TEMPLATE,
+    decode, read, send, valid_sha, Commit, Failure, FailureCode, ReadSession, Repository,
+    ResponseDiagnostics, Session, TEMPLATE,
 };
 use super::VerifiedRepository;
 use crate::publishing::{Frozen, LeanInputKind};
@@ -1725,8 +1725,16 @@ async fn asset(
             .headers()
             .get("location")
             .and_then(|value| value.to_str().ok())
-            .and_then(|location| session.release_asset_request(location))
-            .ok_or(ADMISSION)?;
+            .and_then(|location| session.release_asset_request(location));
+        let Some(request) = request else {
+            ResponseDiagnostics::new(ADMISSION, &response).log(
+                StatusCode::FOUND,
+                None,
+                "invalid_download_redirect",
+                None,
+            );
+            return Err(ADMISSION.into());
+        };
         send(request, READ).await?
     } else {
         response
@@ -1804,9 +1812,16 @@ async fn read_bytes(mut response: reqwest::Response, limit: usize) -> Result<Vec
     if response.status() != StatusCode::OK {
         return decode(response, StatusCode::OK, READ).await;
     }
+    let diagnostic = ResponseDiagnostics::new(READ, &response);
     let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|_| READ)? {
-        require(bytes.len() + chunk.len() <= limit, ADMISSION)?;
+    while let Some(chunk) = response.chunk().await.map_err(|_| {
+        diagnostic.log(StatusCode::OK, None, "body_read_failed", None);
+        READ
+    })? {
+        if chunk.len() > limit - bytes.len() {
+            diagnostic.log(StatusCode::OK, None, "body_too_large", None);
+            return Err(ADMISSION.into());
+        }
         bytes.extend_from_slice(&chunk);
     }
     Ok(bytes)

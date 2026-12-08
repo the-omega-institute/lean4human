@@ -405,11 +405,13 @@ pub(in crate::provisioning) async fn deliver_source_review(
     let request = request(Method::PUT, &format!("{path}/merge"))
         .json(&json!({"sha":head,"merge_method":"merge"}));
     let response = send(request, FailureCode::TargetInitializationUnconfirmed).await?;
+    let diagnostic = ResponseDiagnostics::new(ADMISSION, &response);
     let merged: Value = decode(response, StatusCode::OK, ADMISSION).await?;
-    require(
-        merged["merged"] == true && merged["sha"].as_str().is_some_and(valid_sha),
-        ADMISSION,
-    )
+    if merged["merged"] != true || !merged["sha"].as_str().is_some_and(valid_sha) {
+        diagnostic.log(StatusCode::OK, None, "merge_unconfirmed", None);
+        return Err(ADMISSION.into());
+    }
+    Ok(())
 }
 
 #[cfg(test)]

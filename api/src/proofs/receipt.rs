@@ -1932,9 +1932,11 @@ async fn decode_provider_json<T: DeserializeOwned>(
     diagnostic: &ResponseDiagnostics,
     operation: Option<&str>,
 ) -> Verification<T> {
-    let bytes = bounded(response, MAX_JSON).await.inspect_err(|failure| {
-        diagnostic.log(StatusCode::OK, operation, failure, None);
-    })?;
+    let bytes = read_bounded(response, MAX_JSON)
+        .await
+        .inspect_err(|failure| {
+            diagnostic.log(StatusCode::OK, operation, failure, None);
+        })?;
     serde_json::from_slice(&bytes).map_err(|_| {
         diagnostic.log(StatusCode::OK, operation, "decode_failed", None);
         "invalid_github_response"
@@ -1980,7 +1982,14 @@ fn read_status(status: StatusCode, reason: &'static str) -> &'static str {
     }
 }
 
-async fn bounded(mut response: reqwest::Response, limit: usize) -> Verification<Vec<u8>> {
+async fn bounded(response: reqwest::Response, limit: usize) -> Verification<Vec<u8>> {
+    let diagnostic = ResponseDiagnostics::new(FailureCode::TargetReadUnavailable, &response);
+    read_bounded(response, limit).await.inspect_err(|reason| {
+        diagnostic.log(StatusCode::OK, None, reason, None);
+    })
+}
+
+async fn read_bounded(mut response: reqwest::Response, limit: usize) -> Verification<Vec<u8>> {
     if response.content_length().is_some_and(|n| n > limit as u64) {
         return Err("github_response_too_large");
     }
@@ -2020,8 +2029,16 @@ async fn download(
                 return true;
             }
             download_host(url)
-        })
-        .ok_or("artifact_download_origin_mismatch")?;
+        });
+    let Some(url) = url else {
+        ResponseDiagnostics::new(FailureCode::TargetReadUnavailable, &response).log(
+            StatusCode::FOUND,
+            None,
+            "invalid_download_redirect",
+            None,
+        );
+        return Err("artifact_download_origin_mismatch");
+    };
     // The artifact redirect is signed by GitHub. The storage request carries no App token.
     let response =
         provider_response(http.get(url), StatusCode::OK, "artifact_download_failed").await?;

@@ -870,9 +870,8 @@ impl Attempt<'_> {
                 }
                 let repository = session
                     .reader
-                    .repository(&self.name)
-                    .await?
-                    .ok_or(FailureCode::CreationUnconfirmed)?;
+                    .existing_repository(&self.name, FailureCode::CreationUnconfirmed)
+                    .await?;
                 (intent, repository, None, false)
             }
             Checkpoint::VerifyingInitialTree {
@@ -884,9 +883,8 @@ impl Attempt<'_> {
                 }
                 let repository = session
                     .reader
-                    .repository(&self.name)
-                    .await?
-                    .ok_or(FailureCode::RepositoryUnavailable)?;
+                    .existing_repository(&self.name, FailureCode::RepositoryUnavailable)
+                    .await?;
                 (intent, repository, Some(repository_id), false)
             }
             Checkpoint::ConfiguringWorkflowHook {
@@ -994,9 +992,8 @@ impl Attempt<'_> {
         verified: &VerifiedRepository,
     ) -> Result<Repository, Failure> {
         let repository = reader
-            .repository(&self.name)
-            .await?
-            .ok_or(FailureCode::RepositoryUnavailable)?;
+            .existing_repository(&self.name, FailureCode::RepositoryUnavailable)
+            .await?;
         self.check_identity(&repository, intent, Some(&verified.id))?;
         Ok(repository)
     }

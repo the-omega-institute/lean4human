@@ -32,7 +32,7 @@ const TARGET: &str = "detlefs-a008365";
 const DIGEST: &str = "c40c9b0d14e28bd1e6bbf8c5876b3b0c8f408bed7b4be0438f966a1a72c89c4e";
 
 #[tokio::test]
-async fn proof_graphql_logs_the_provider_failure_without_changing_the_outcome() {
+async fn proof_reads_log_provider_failures_without_changing_outcomes() {
     use summer::tracing::instrument::WithSubscriber;
 
     #[derive(Clone, Default)]
@@ -46,19 +46,29 @@ async fn proof_graphql_logs_the_provider_failure_without_changing_the_outcome() 
         }
     }
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}/graphql", listener.local_addr().unwrap());
-    let fixture = axum::Router::new().route(
-        "/graphql",
-        axum::routing::post(|| async {
-            (
-                [("x-github-request-id", "BEAD:1234")],
-                axum::Json(json!({"data": null, "errors": [{
-                    "type": "FORBIDDEN",
-                    "message": "private fixture details"
-                }]})),
-            )
-        }),
-    );
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let fixture = axum::Router::new()
+        .route(
+            "/graphql",
+            axum::routing::post(|| async {
+                (
+                    [("x-github-request-id", "BEAD:1234")],
+                    axum::Json(json!({"data": null, "errors": [{
+                        "type": "FORBIDDEN",
+                        "message": "private fixture details"
+                    }]})),
+                )
+            }),
+        )
+        .route(
+            "/repos/lean4human/example/artifact",
+            axum::routing::get(|| async {
+                (
+                    [("x-github-request-id", "CDEF:6789")],
+                    "private artifact body",
+                )
+            }),
+        );
     let server = tokio::spawn(async move { axum::serve(listener, fixture).await });
     let capture = Capture::default();
     let writer = capture.clone();
@@ -67,25 +77,45 @@ async fn proof_graphql_logs_the_provider_failure_without_changing_the_outcome() 
         .with_writer(move || writer.clone())
         .finish();
     let client = reqwest::Client::new();
-    let failure = graphql::<Graphql<SourceData>>(
-        client.post(url),
-        "workflowSource",
-        |reply| (!reply.errors.is_empty()).then_some(reply.errors.as_slice()),
-        "workflow_source_unavailable",
-    )
+    async {
+        let failure = graphql::<Graphql<SourceData>>(
+            client.post(format!("{origin}/graphql")),
+            "workflowSource",
+            |reply| (!reply.errors.is_empty()).then_some(reply.errors.as_slice()),
+            "workflow_source_unavailable",
+        )
+        .await;
+        assert_eq!(failure.err(), Some("workflow_source_unavailable"));
+        let request = client.get(format!("{origin}/repos/lean4human/example/artifact"));
+        let response = provider_response(request, StatusCode::OK, "artifact_download_failed")
+            .await
+            .unwrap();
+        assert_eq!(
+            bounded(response, 4).await.unwrap_err(),
+            "github_response_too_large"
+        );
+    }
     .with_subscriber(subscriber)
     .await;
     server.abort();
     assert!(server.await.unwrap_err().is_cancelled());
-    assert_eq!(failure.err(), Some("workflow_source_unavailable"));
     let bytes = capture.0.lock().unwrap();
     let raw = std::str::from_utf8(&bytes).unwrap();
-    assert!(!raw.contains("private fixture details"));
-    let event: Value = serde_json::from_str(raw.trim()).unwrap();
+    assert!(!raw.contains("private "));
+    let events: Vec<Value> = raw
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let [event, artifact] = events.as_slice() else {
+        panic!("{raw}")
+    };
     assert_eq!(event["fields"]["operation"], "workflowSource");
     assert_eq!(event["fields"]["http_status"], 200);
     assert_eq!(event["fields"]["github_request_id"], "BEAD:1234");
     assert_eq!(event["fields"]["github_reason"], "forbidden");
+    assert_eq!(artifact["fields"]["http_status"], 200);
+    assert_eq!(artifact["fields"]["github_request_id"], "CDEF:6789");
+    assert_eq!(artifact["fields"]["details"], "github_response_too_large");
 }
 
 fn registration_document() -> Document {

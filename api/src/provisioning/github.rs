@@ -1099,15 +1099,33 @@ impl ReadSession<'_> {
 
     pub async fn repository(&self, name: &str) -> Result<Option<Repository>, Failure> {
         let error = FailureCode::RepositoryUnavailable;
-        let request = self
-            .github
-            .request(Method::GET, &format!("repos/{ORGANIZATION}/{name}"))
-            .bearer_auth(&self.token);
-        let response = send(request, error).await?;
+        let response = self.repository_response(name).await?;
         if response.status() == StatusCode::NOT_FOUND {
             return Ok(None);
         }
         decode(response, StatusCode::OK, error).await.map(Some)
+    }
+
+    pub(super) async fn existing_repository(
+        &self,
+        name: &str,
+        missing: FailureCode,
+    ) -> Result<Repository, Failure> {
+        let response = self.repository_response(name).await?;
+        let code = if response.status() == StatusCode::NOT_FOUND {
+            missing
+        } else {
+            FailureCode::RepositoryUnavailable
+        };
+        decode(response, StatusCode::OK, code).await
+    }
+
+    async fn repository_response(&self, name: &str) -> Result<Response, Failure> {
+        let request = self
+            .github
+            .request(Method::GET, &format!("repos/{ORGANIZATION}/{name}"))
+            .bearer_auth(&self.token);
+        send(request, FailureCode::RepositoryUnavailable).await
     }
 
     pub async fn initial_commit(&self, repository: &Repository) -> Result<Commit, Failure> {
@@ -1901,6 +1919,16 @@ mod proof_merge_rules_tests {
                         Body::from_stream(stalled),
                     )
                 }),
+            )
+            .route(
+                "/repos/lean4human/missing",
+                get(|| async {
+                    (
+                        StatusCode::NOT_FOUND,
+                        [("x-github-request-id", "ABCD:5678")],
+                        Json(json!({"message": "Not Found"})),
+                    )
+                }),
             );
         let server = tokio::spawn(async move { axum::serve(listener, fixture).await });
         let output = Capture::default();
@@ -1910,6 +1938,14 @@ mod proof_merge_rules_tests {
             .with_writer(move || writer.clone())
             .finish();
         let http = reqwest::Client::new();
+        let mut github = GitHub::new(&crate::provisioning::tests::settings())
+            .unwrap()
+            .unwrap();
+        github.origin = Url::parse(&origin).unwrap();
+        let reader = ReadSession {
+            github: &github,
+            token: "private-token".into(),
+        };
         async {
             let denied = read::<Value>(
                 http.get(format!("{origin}/repos/lean4human/example?token=private-query"))
@@ -1950,6 +1986,15 @@ mod proof_merge_rules_tests {
             let denied = near_deadline.err().unwrap();
             assert_eq!(denied.http_status(), Some(StatusCode::FORBIDDEN));
             assert_eq!(denied.request_id(), Some("CDEF:1234"));
+            assert!(reader.repository("missing").await.unwrap().is_none());
+            let missing = reader
+                .existing_repository("missing", FailureCode::CreationUnconfirmed)
+                .await
+                .err()
+                .unwrap();
+            assert_eq!(missing.code, FailureCode::CreationUnconfirmed);
+            assert_eq!(missing.http_status(), Some(StatusCode::NOT_FOUND));
+            assert_eq!(missing.request_id(), Some("ABCD:5678"));
         }
         .with_subscriber(subscriber)
         .await;
@@ -1962,7 +2007,7 @@ mod proof_merge_rules_tests {
             .lines()
             .map(|line| serde_json::from_str(line).unwrap())
             .collect();
-        assert_eq!(events.len(), 4);
+        assert_eq!(events.len(), 5);
         let fields = &events[0]["fields"];
         for (key, expected) in [
             ("event", json!("github_response_failed")),
@@ -1995,6 +2040,8 @@ mod proof_merge_rules_tests {
         assert_eq!(events[2]["fields"]["details"], "body_too_large");
         assert_eq!(events[3]["fields"]["details"], "body_timeout");
         assert_eq!(events[3]["fields"]["github_request_id"], "CDEF:1234");
+        assert_eq!(events[4]["fields"]["github_request_id"], "ABCD:5678");
+        assert_eq!(events[4]["fields"]["http_status"], 404);
     }
 
     #[test]
