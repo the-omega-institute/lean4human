@@ -5,6 +5,7 @@ import {
   ArrowLeft, ArrowRight, ArrowUpRight, BookOpen, Check, ChevronDown,
   Award, Code2, GitCommitHorizontal, ListFilter, Search, SlidersHorizontal, X,
 } from 'lucide-react'
+import { MathText } from './MathText'
 import { SkillInvocation } from './SkillInvocation'
 import { messages } from './messages'
 import { navigateTo, pageHref, type Locale } from './locale'
@@ -253,51 +254,15 @@ function ProblemPreview({ locale, identifier }: { locale: Locale; identifier: st
   const { statement, assumptions } = result.data
   return <>
     <h3>{t.statement}</h3>
-    <ProblemMath text={statement} />
+    <MathText text={statement} />
     {assumptions && <>
       <h3>{t.assumptions}</h3>
-      <ProblemMath text={assumptions} />
+      <MathText text={assumptions} />
     </>}
     <a className="catalog-text-link" href={problemHref(locale, identifier)}>
       {t.openProblem}<ArrowRight size={15} aria-hidden="true" />
     </a>
   </>
-}
-
-function ProblemMath({ text, wrap = false }: { text: string; wrap?: boolean }) {
-  const paragraph = useRef<HTMLParagraphElement>(null)
-  useEffect(() => {
-    const element = paragraph.current
-    if (!element || !/\$|\\(?:\(|\[)/.test(text)) return
-
-    let active = true
-    void Promise.all([
-      import('katex/contrib/auto-render'),
-      import('katex/dist/katex.min.css'),
-    ]).then(([{ default: renderMath }]) => {
-      if (!active) return
-      renderMath(element, {
-        delimiters: [
-          { left: '$$', right: '$$', display: true },
-          { left: '\\[', right: '\\]', display: true },
-          { left: '$', right: '$', display: false },
-          { left: '\\(', right: '\\)', display: false },
-        ],
-        trust: false,
-        // Keep the mathematical line breaks and let narrow screens wrap within each line.
-        preProcess: wrap
-          ? math => math.replaceAll('\\left(', '\\bigl(').replaceAll('\\right)', '\\bigr)')
-            .replaceAll('\n', '\\newline\\quad ')
-          : undefined,
-        strict: wrap ? code => code === 'newLineInDisplayMode' ? 'ignore' : 'warn' : undefined,
-      })
-    }, () => { /* The original text remains visible if the assets fail to load. */ })
-    return () => { active = false }
-  }, [text, wrap])
-
-  // KaTeX updates this paragraph's descendants. Replace the node if its input changes.
-  const className = wrap ? 'problem-math problem-math--wrap' : 'problem-math'
-  return <p key={String(wrap) + text} className={className} ref={paragraph}>{text}</p>
 }
 
 function ProblemArticle({ identifier, locale, contribute, account }: {
@@ -358,9 +323,9 @@ function ProblemArticle({ identifier, locale, contribute, account }: {
     </header>
     <div className="problem-detail-grid">
       <div className="problem-paper">
-        <section><h2 id="statement" tabIndex={-1}>{t.statement}</h2><ProblemMath text={problem.statement} /></section>
-        {problem.assumptions && <section><h2>{t.assumptions}</h2><ProblemMath text={problem.assumptions} /></section>}
-        {formula && <section><h2>{t.formula}</h2><ProblemMath text={String.raw`\[${formula}\]`} wrap /></section>}
+        <section><h2 id="statement" tabIndex={-1}>{t.statement}</h2><MathText text={problem.statement} /></section>
+        {problem.assumptions && <section><h2>{t.assumptions}</h2><MathText text={problem.assumptions} /></section>}
+        {formula && <section><h2>{t.formula}</h2><MathText text={String.raw`\[${formula}\]`} wrap /></section>}
         <section>
           <h2><Code2 size={19} aria-hidden="true" />{t.lean}</h2>
           <pre tabIndex={0}><code>{problem.leanStatement}</code></pre>

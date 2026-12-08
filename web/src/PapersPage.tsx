@@ -1,14 +1,15 @@
 import { useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
 import { SkillInvocation } from './SkillInvocation'
+import { ArrowDown, ArrowUpRight, BookOpenText, FileText } from 'lucide-react'
 import { PaperProgress, PaperStatus } from './PaperProgress'
+import { PaperInventory, ResultTarget } from './PaperInventory'
 import { paperReviewPrompt, paperSubmitPrompt } from './agentPrompt'
 import { formatEventTime, pageHref, type Locale } from './locale'
-import { problemHref } from './problems'
 import en from './messages/en/papers.json'
 import zh from './messages/zh/papers.json'
-import { dispositions, ownerActions, paperRequest } from './papers'
-import type { DispositionKind, Paper, PaperListPage, PlanResult } from './papers'
+import { ownerActions, paperRequest } from './papers'
+import type { Paper, PaperListPage } from './papers'
 
 type Copy = Record<string, string>
 const catalogs: Record<string, Copy> = { en, zh }
@@ -78,33 +79,22 @@ function PaperList({ locale, subject, mine, copy }: { locale: Locale; subject: s
     </>}
     {page?.papers.length === 0 && <p>{copy.empty}</p>}
     <ul className="paper-list">{page?.papers.map(row => <li key={row.id}>
-      <div><a href={paperHref(locale, row.id, mine)}>{row.title}</a>
-        <small>{row.pointCount} {row.pointCount === 1 ? copy.point : copy.points}</small></div>
-      <PaperStatus status={row.status} copy={copy} />
+      <a className="paper-record" href={paperHref(locale, row.id, mine)}
+        aria-labelledby={'paper-title-' + row.id} aria-describedby={'paper-meta-' + row.id}>
+        <FileText className="paper-record-icon" aria-hidden="true" size={23} />
+        <span className="paper-record-text">
+          <span className="paper-record-title" id={'paper-title-' + row.id}>{row.title}</span>
+          <span className="paper-record-meta" id={'paper-meta-' + row.id}><PaperStatus status={row.status} copy={copy} />
+            <span>{row.pointCount} {row.pointCount === 1 ? copy.point : copy.points}</span>
+          </span>
+        </span>
+        <ArrowUpRight size={19} aria-hidden="true" />
+      </a>
     </li>)}</ul>
     {busy && <p role="status">{copy.loading}</p>}
     {error ? <p role="alert">{error} <button onClick={() => setRetry(retry + 1)}>{copy.retry}</button></p>
       : page?.nextCursor && <button disabled={busy} className="secondary-button" onClick={() => setCursor(page.nextCursor!)}>{copy.more}</button>}
   </section>
-}
-
-function ResultTarget({ kind, target, locale, points }: {
-  kind: DispositionKind; target: string; locale: Locale; points: Paper['points']
-}) {
-  if (kind === 'local') return <a href={problemHref(locale, target)}>{target}</a>
-  if (kind === 'external' && target.startsWith('https://')) return <a href={target} rel="noopener noreferrer" target="_blank">{target}</a>
-  const index = kind === 'derived' ? points.findIndex(p => p.locator === target) : -1
-  return index >= 0 ? <a href={'#point-' + (index + 1)}>{target}</a> : <span>{target}</span>
-}
-
-function Receipt({ copy, result, paper, locale }: { copy: Copy; result: PlanResult; paper: Paper; locale: Locale }) {
-  return <p className="paper-receipt"><strong>{copy.result} · {copy['result-' + result.kind]}</strong>{' '}
-    {result.draftId && <><span>{copy.draftId} </span><code>{result.draftId}</code>{' '}</>}
-    {result.problemId && (result.kind === 'local' || result.publicationStage === 'ready'
-      ? <a href={problemHref(locale, result.problemId)}>{result.problemId}</a> : <code>{result.problemId}</code>)}
-    {result.publicationStage && <> · {copy['stage-' + result.publicationStage] ?? result.publicationStage}</>}
-    {result.target && result.target !== result.problemId && <ResultTarget kind={result.kind} target={result.target} locale={locale} points={paper.points} />}
-  </p>
 }
 
 function Detail({ locale, subject, id, mine, copy }: { locale: Locale; subject: string | null; id: string; mine: boolean; copy: Copy }) {
@@ -137,8 +127,20 @@ function Detail({ locale, subject, id, mine, copy }: { locale: Locale; subject: 
   return <><a className="back-link" href={pageHref(locale, 'papers') + (mine ? '?view=mine' : '')}>← {mine ? copy.mine : copy.back}</a>
     {error && <p role="alert">{error}</p>}
     {!paper && !error && <p role="status">{copy.loading}</p>}
-    {paper && <><h1>{paper.title}</h1>
-      <p>{paper.pointCount} {paper.pointCount === 1 ? copy.point : copy.points}</p>
+    {paper && <><header className="paper-reading-heading">
+      <h1>{paper.title}</h1>
+      <nav className="paper-reading-links" aria-label={copy.paperNavigation}>
+        <a href="#paper-plan"><BookOpenText size={17} aria-hidden="true" />
+          {copy.readInventory.replace('{count}', String(paper.pointCount))}<ArrowDown size={14} aria-hidden="true" />
+        </a>
+        <a href={paper.sourceUrl} target="_blank" rel="noopener noreferrer">{copy.original}<ArrowUpRight size={15} aria-hidden="true" /></a>
+      </nav>
+      <details className="paper-source"><summary>{copy.sourceRecord}</summary>
+        <dl>{paper.paperIdentity && <><dt>{copy.identity}</dt><dd><a href={paper.paperIdentity} target="_blank" rel="noopener noreferrer">{paper.paperIdentity}</a></dd></>}
+          <dt>{copy.originalDigest}</dt><dd><code>{paper.sourceSha256}</code></dd>
+        </dl>
+      </details>
+    </header>
       <PaperProgress status={paper.status} copy={copy}>
         {paper.status === 'verified' && paper.executeAfter && <p>{copy.executeAfter}{' '}
           <time dateTime={paper.executeAfter}>{formatEventTime(locale, paper.executeAfter) ?? paper.executeAfter}</time>
@@ -164,34 +166,7 @@ function Detail({ locale, subject, id, mine, copy }: { locale: Locale; subject: 
           {actions?.withdraw && subject && <button className="secondary-button" disabled={withdrawing} onClick={withdraw}>{copy.withdraw}</button>}
         </div>
       </PaperProgress>
-      {paper.paperIdentity && <p>{copy.identity} <a href={paper.paperIdentity} target="_blank" rel="noopener noreferrer">{paper.paperIdentity}</a></p>}
-      <a href={paper.sourceUrl} target="_blank" rel="noopener noreferrer">{copy.original} ↗</a>
-      <p><small>{copy.originalDigest} <code>{paper.sourceSha256}</code></small></p>
-      <h2 id="paper-plan" tabIndex={-1}>{copy.dispositionPlan}</h2>
-      <ul className="paper-plan-counts">{dispositions.map(kind => {
-        const count = paper.points.filter(point => point.disposition?.kind === kind).length
-        return count ? <li key={kind}>{copy['kind-' + kind]} · {count}</li> : null
-      })}</ul>
-      <ol className="paper-targets">{paper.points.map((point, index) => {
-        const d = point.disposition
-        const result = results.get(point.locator)
-        return <li id={'point-' + (index + 1)} key={point.locator}>
-          <h3><a href={'#point-' + (index + 1)}>{point.locator}</a> <small>{copy[point.form]}</small></h3>
-          <p>{point.statement}</p><blockquote>{point.quote}</blockquote>
-          {d && <><h4>{copy.proposed} · {copy['kind-' + d.kind]}</h4>
-            {d.target && <ResultTarget kind={d.kind} target={d.target} locale={locale} points={paper.points} />}
-            {d.kind === 'create' && d.publication && <details><summary>{copy.targetReview}</summary>
-              {point.reviewMaterial && <>
-                <details><summary>{copy.manuscript}</summary><code>{point.reviewMaterial.sourceDigest}</code><pre>{point.reviewMaterial.manuscript}</pre></details>
-                <details><summary>{copy.leanFile}</summary><code>{point.reviewMaterial.targetDigest}</code><pre>{point.reviewMaterial.lean}</pre></details>
-              </>}
-              <details><summary>{copy.publicationJson}</summary><pre>{JSON.stringify(d.publication, null, 2)}</pre></details>
-              {d.proposal && <details><summary>{copy.proposalJson}</summary><pre>{JSON.stringify(d.proposal, null, 2)}</pre></details>}
-            </details>}
-            <p>{d.reason}</p><details><summary>{copy.searchEvidence}</summary><p>{d.searchEvidence}</p></details></>}
-          {result && <Receipt result={result} paper={paper} copy={copy} locale={locale} />}
-        </li>
-      })}</ol>
+      <PaperInventory paper={paper} locale={locale} copy={copy} />
       {paper.feedback?.map((report, i) => <details key={i} id={i === 0 ? 'paper-feedback' : undefined}><summary>{copy.feedback} {i + 1}</summary>
         <p>{report.coverage}</p>{report.checks.map(check => <div key={check.locator}>
           <p><strong>{check.locator}</strong> · {check.evidence}</p>
@@ -219,19 +194,20 @@ export default function PapersPage({ locale, subject, query }: { locale: Locale;
       <header className="paper-catalog-heading"><h1>{copy.heading}</h1>
         {subject && <a href={href + '?view=mine'}>{copy.mine}</a>}
       </header>
-      <div className="paper-catalog-actions">
-        <section className="paper-skill-panel" id="paper-submit" aria-labelledby="paper-submit-title">
-          <h2 id="paper-submit-title">{copy.submitPrompt}</h2>
-          <p>{copy.submitHint}</p>
-          <SkillInvocation locale={locale} label={copy.submitPrompt} prompt={paperSubmitPrompt(locale)} />
-        </section>
-        <section className="paper-skill-panel" id="paper-review" aria-labelledby="paper-review-title">
-          <h2 id="paper-review-title">{copy.reviewPrompt}</h2>
-          <p>{copy.reviewHint}</p>
-          <SkillInvocation locale={locale} label={copy.reviewPrompt} prompt={paperReviewPrompt(locale)} />
-        </section>
-      </div>
+      <p className="paper-catalog-intro">{copy.catalogIntro}</p>
     </>}
     <PaperList key={mine ? 'mine' : 'public'} mine={mine} subject={mine ? subject : null} locale={locale} copy={copy} />
+    {!mine && <div className="paper-catalog-actions">
+      <section className="paper-skill-panel" id="paper-submit" aria-labelledby="paper-submit-title">
+        <h2 id="paper-submit-title">{copy.submitPrompt}</h2>
+        <p>{copy.submitHint}</p>
+        <SkillInvocation locale={locale} label={copy.submitPrompt} prompt={paperSubmitPrompt(locale)} />
+      </section>
+      <section className="paper-skill-panel" id="paper-review" aria-labelledby="paper-review-title">
+        <h2 id="paper-review-title">{copy.reviewPrompt}</h2>
+        <p>{copy.reviewHint}</p>
+        <SkillInvocation locale={locale} label={copy.reviewPrompt} prompt={paperReviewPrompt(locale)} />
+      </section>
+    </div>}
   </main>
 }

@@ -1,8 +1,24 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { mathRenderSource } from './mathSource.ts'
 import {
   readCatalogOverview, watchCatalogOverview, type CatalogOverviewState,
 } from './problems.ts'
+
+test('paper quotes allow complete bare TeX expressions while preserving surrounding prose', () => {
+  const formula = String.raw`\varphi(n)\psi(n)\geq n^{2}-1`
+  const mixed = 'For every $n > 1$, we have $a+b > n$.'
+  assert.equal(mathRenderSource(formula, true), '\\[' + formula + '\\]')
+  assert.equal(mathRenderSource(formula, false), null)
+  for (const bare of ['a\\leq b', 'x^{n-1}', '\\operatorname{rank}(A)\\geq 1']) {
+    assert.equal(mathRenderSource(bare, true), '\\[' + bare + '\\]')
+  }
+  assert.equal(mathRenderSource(mixed, true), mixed)
+  assert.equal(mathRenderSource(mixed, false), mixed)
+  for (const plain of ['For every integer n ≥ 2.', '若 n ≥ 2，则成立。', '\\alpha is a parameter.']) {
+    assert.equal(mathRenderSource(plain, true), null)
+  }
+})
 
 const start = Date.parse('2026-12-07T08:09:58.000Z')
 const legacy = {

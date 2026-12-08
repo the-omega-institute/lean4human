@@ -259,11 +259,6 @@
 }
 .problem-paper h2 { display: flex; align-items: center; gap: 7px; }
 .problem-paper p, .catalog-preview .problem-math { white-space: pre-wrap; overflow-wrap: anywhere; font-size: .9375rem; line-height: 1.6; }
-.problem-math { overflow-x: auto; }
-.problem-math .katex { overflow-wrap: normal; }
-.problem-math .katex-display { overflow: auto hidden; padding-block: .22em; }
-.problem-math--wrap .katex-display > .katex { white-space: normal; text-align: start; }
-.problem-math--wrap .katex-newline { margin-block-start: .38em; }
 .problem-paper pre, .contribution-steps pre {
   overflow: auto;
   padding: 10px 12px;
