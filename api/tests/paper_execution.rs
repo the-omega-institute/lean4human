@@ -644,6 +644,8 @@ async fn site_consensus_threshold_and_concurrent_versions_materialize_one_proble
         .await;
         assert_eq!(late["id"], idle["id"]);
         assert_eq!(late["status"], "superseded");
+        other.paper_dispatch.shutdown(&other).await.unwrap();
+        a.paper_dispatch.shutdown(&a).await.unwrap();
         drop(other);
         drop(a);
         a = replica().await;
