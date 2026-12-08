@@ -13,7 +13,7 @@ jobs:
       - name: Check out exact candidate
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: ${{ inputs.candidate || github.sha }}
+          ref: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.candidate || github.sha }}
           fetch-depth: 0
           persist-credentials: true
       - name: Bootstrap registered tools

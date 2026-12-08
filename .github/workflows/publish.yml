@@ -84,6 +84,10 @@ jobs:
               }
             fi
             publish=true
+          elif [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" != "refs/heads/$DEFAULT_BRANCH" ]]; then
+            web=false
+            api=false
+            spec=false
           else
             if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
               test "$(git rev-parse HEAD^2)" = "$PR_HEAD"
