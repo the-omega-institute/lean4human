@@ -28,6 +28,7 @@ const PINNED_TREE: &str = "cccccccccccccccccccccccccccccccccccccccc";
 const OTHER_TREE: &str = "dddddddddddddddddddddddddddddddddddddddd";
 const SOURCE: &str = "/repos/the-omega-institute/lean4human-prover-template";
 const PORTAL: &str = "https://portal.example.test";
+const NEW_PORTAL: &str = "https://apex.example.test";
 const HOOK_ID: u64 = 81;
 static HOOK_SECRET: LazyLock<String> = LazyLock::new(|| ObjectId::new().to_hex());
 static HOOK_TOKEN: LazyLock<String> = LazyLock::new(|| ObjectId::new().to_hex());
@@ -117,6 +118,7 @@ pub(crate) struct Mock {
     hooks_denied: bool,
     hook_create_calls: u32,
     hook_patch_calls: u32,
+    hook_create_origin: Option<&'static str>,
     hook: Option<Value>,
     lose_hook_response: bool,
     gate: Option<Arc<Gate>>,
@@ -584,11 +586,12 @@ pub(crate) async fn mock_github(
                 .unwrap()
                 .strip_prefix("Lean4Human publication ")
                 .unwrap();
+            let origin = mock.hook_create_origin.unwrap_or(PORTAL);
             assert_eq!(
                 input,
                 json!({
                     "name": "web", "active": true, "events": ["workflow_run", "pull_request"],
-                    "config": {"url": format!("{PORTAL}/api/github/webhook?publication={publication}"),
+                    "config": {"url": format!("{origin}/api/github/webhook?publication={publication}"),
                         "content_type": "json", "insecure_ssl": "0"}
                 })
             );
@@ -756,7 +759,11 @@ impl Fixture {
     }
 
     fn service(&self) -> ProblemProvisioner {
-        let mut service = ProblemProvisioner::new(&self.db, &settings()).unwrap();
+        self.service_with_settings(&settings())
+    }
+
+    fn service_with_settings(&self, settings: &crate::Settings) -> ProblemProvisioner {
+        let mut service = ProblemProvisioner::new(&self.db, settings).unwrap();
         service.set_test_origin(self.origin.clone());
         service
     }
@@ -853,6 +860,106 @@ async fn hook_failure_holds_target_handoff_and_lost_response_recovers_same_hook(
         .await
         .unwrap();
     fixture.service().resume(fixture.id).await.unwrap();
+    fixture.assert_waiting_target().await;
+    assert_eq!(fixture.mock.lock().await.hook_create_calls, 1);
+    fixture.finish(1).await;
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn workflow_hook_origin_transition_recovers_only_the_same_publication() {
+    let fixture = Fixture::new(Mock {
+        lose_hook_response: true,
+        ..Mock::default()
+    })
+    .await;
+    let result = fixture.service().resume(fixture.id).await.unwrap();
+    assert_eq!(failure(&result), FailureCode::WorkflowHookUnconfirmed);
+
+    let mut config = settings();
+    config.insert("PUBLIC_BASE_URL".into(), NEW_PORTAL.into());
+    let result = fixture
+        .service_with_settings(&config)
+        .resume(fixture.id)
+        .await
+        .unwrap();
+    assert_eq!(failure(&result), FailureCode::WorkflowHookConflict);
+
+    config.insert(
+        "GITHUB_REPOSITORY_WEBHOOK_PREVIOUS_BASE_URL".into(),
+        PORTAL.into(),
+    );
+    let restarted = fixture.service_with_settings(&config);
+    let original_url = fixture.mock.lock().await.hook.as_ref().unwrap()["config"]["url"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut unfamiliar = url::Url::parse(&original_url).unwrap();
+    unfamiliar.set_host(Some("other.example.test")).unwrap();
+    let mut wrong_publication = url::Url::parse(&original_url).unwrap();
+    wrong_publication.set_query(Some("publication=some-other-publication"));
+    let bad_urls = [unfamiliar, wrong_publication];
+    for url in &bad_urls {
+        fixture.mock.lock().await.hook.as_mut().unwrap()["config"]["url"] = json!(url);
+        let result = restarted.resume(fixture.id).await.unwrap();
+        assert_eq!(failure(&result), FailureCode::WorkflowHookConflict);
+    }
+    fixture.mock.lock().await.hook.as_mut().unwrap()["config"]["url"] = json!(original_url);
+    restarted.resume(fixture.id).await.unwrap();
+    fixture.assert_waiting_target().await;
+
+    {
+        let mut mock = fixture.mock.lock().await;
+        mock.hook.as_mut().unwrap()["events"] = json!(["workflow_run"]);
+        mock.target
+            .admit(target_tests::LEAN, target_tests::STATEMENT);
+        mock.target.publish_elaboration();
+    }
+    for url in bad_urls {
+        fixture.mock.lock().await.hook.as_mut().unwrap()["config"]["url"] = json!(url);
+        let result = restarted.resume(fixture.id).await.unwrap();
+        assert_eq!(failure(&result), FailureCode::WorkflowHookConflict);
+        assert!(!fixture.saved().await.contains_key("target"));
+    }
+    fixture.mock.lock().await.hook.as_mut().unwrap()["config"]["url"] = json!(original_url);
+    restarted.resume(fixture.id).await.unwrap();
+    let saved = fixture.saved().await;
+    assert_eq!(saved.get_str("stage").unwrap(), "ready");
+    assert_eq!(
+        saved
+            .get_document("provisioning")
+            .unwrap()
+            .get_str("workflowHookId")
+            .unwrap(),
+        HOOK_ID.to_string(),
+    );
+    let mock = fixture.mock.lock().await;
+    assert_eq!(mock.hook_create_calls, 1);
+    assert_eq!(mock.hook_patch_calls, 2);
+    assert_eq!(mock.hook.as_ref().unwrap()["config"]["url"], original_url);
+    drop(mock);
+    fixture.finish(1).await;
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn workflow_hook_origin_transition_creates_new_publications_on_the_current_origin() {
+    let fixture = Fixture::new(Mock {
+        hook_create_origin: Some(NEW_PORTAL),
+        ..Mock::default()
+    })
+    .await;
+    let mut config = settings();
+    config.insert("PUBLIC_BASE_URL".into(), NEW_PORTAL.into());
+    config.insert(
+        "GITHUB_REPOSITORY_WEBHOOK_PREVIOUS_BASE_URL".into(),
+        PORTAL.into(),
+    );
+    fixture
+        .service_with_settings(&config)
+        .resume(fixture.id)
+        .await
+        .unwrap();
     fixture.assert_waiting_target().await;
     assert_eq!(fixture.mock.lock().await.hook_create_calls, 1);
     fixture.finish(1).await;
@@ -982,6 +1089,22 @@ fn github_configuration_is_optional_and_partial_or_invalid_values_are_rejected()
         .unwrap()
         .workflow_hook
         .is_none());
+
+    config = settings();
+    for invalid in [
+        "",
+        "http://old.example.test",
+        "https://old.example.test/api/github/webhook",
+        "https://user:password@old.example.test",
+        "https://old.example.test/?publication=test",
+        "https://old.example.test/#fragment",
+    ] {
+        config.insert(
+            "GITHUB_REPOSITORY_WEBHOOK_PREVIOUS_BASE_URL".into(),
+            invalid.into(),
+        );
+        assert!(GitHub::new(&config).is_err());
+    }
 }
 
 #[tokio::test]

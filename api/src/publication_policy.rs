@@ -313,6 +313,12 @@ pub(crate) fn managed_hook(
     id > 0 && web && active && config && (legacy || complete)
 }
 
+/// An unmatched URL can still identify a conflicting hook on the verified repository.
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == (same_publication || portal_publication)))]
+pub(crate) fn conflicting_hook_url(same_publication: bool, portal_publication: bool) -> bool {
+    same_publication || portal_publication
+}
+
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) enum Pages {
     Create,

@@ -172,29 +172,95 @@ struct Token {
 
 pub(super) struct WorkflowHook {
     endpoint: Url,
+    previous_endpoint: Option<Url>,
     secret: String,
 }
 
 impl WorkflowHook {
-    fn from_settings(settings: &crate::Settings) -> Option<Self> {
-        let mut endpoint =
-            crate::identity::endpoint(settings.get("PUBLIC_BASE_URL")?, false).ok()?;
-        let secret = settings.get("GITHUB_REPOSITORY_WEBHOOK_SECRET")?;
-        if endpoint.path() != "/" || secret.trim().is_empty() {
+    fn from_settings(settings: &crate::Settings) -> Result<Option<Self>, ConfigError> {
+        let previous_endpoint = settings
+            .get("GITHUB_REPOSITORY_WEBHOOK_PREVIOUS_BASE_URL")
+            .map(|raw| Self::endpoint(raw).ok_or(ConfigError))
+            .transpose()?;
+        let Some(endpoint) = settings
+            .get("PUBLIC_BASE_URL")
+            .and_then(|raw| Self::endpoint(raw))
+        else {
+            return Ok(None);
+        };
+        let Some(secret) = settings
+            .get("GITHUB_REPOSITORY_WEBHOOK_SECRET")
+            .filter(|secret| !secret.trim().is_empty())
+        else {
+            return Ok(None);
+        };
+        Ok(Some(Self {
+            endpoint,
+            previous_endpoint,
+            secret: secret.clone(),
+        }))
+    }
+
+    fn endpoint(raw: &str) -> Option<Url> {
+        let mut endpoint = crate::identity::endpoint(raw, false).ok()?;
+        if endpoint.path() != "/" {
             return None;
         }
         endpoint.set_path("/api/github/webhook");
-        Some(Self {
-            endpoint,
-            secret: secret.clone(),
-        })
+        Some(endpoint)
     }
 
-    pub(super) fn url(&self, publication: &str) -> Url {
-        let mut url = self.endpoint.clone();
-        url.query_pairs_mut()
-            .append_pair("publication", publication);
-        url
+    pub(super) fn urls<'a>(
+        &self,
+        intent: &'a super::Intent,
+    ) -> Result<WorkflowHookUrls<'a>, FailureCode> {
+        // The existing random creation identifier keeps each managed hook URL distinct.
+        let publication = intent
+            .description
+            .strip_prefix(super::CREATION_PREFIX)
+            .filter(|value| !value.is_empty())
+            .ok_or(FailureCode::CreationIdentityUnavailable)?;
+        let with_publication = |endpoint: &Url| {
+            let mut url = endpoint.clone();
+            url.query_pairs_mut()
+                .append_pair("publication", publication);
+            url
+        };
+        Ok(WorkflowHookUrls {
+            current: with_publication(&self.endpoint),
+            previous: self.previous_endpoint.as_ref().map(with_publication),
+            publication,
+        })
+    }
+}
+
+pub(super) struct WorkflowHookUrls<'a> {
+    pub(super) current: Url,
+    previous: Option<Url>,
+    publication: &'a str,
+}
+
+impl WorkflowHookUrls<'_> {
+    pub(super) fn matching(&self, raw: &str) -> Option<&Url> {
+        std::iter::once(&self.current)
+            .chain(self.previous.as_ref())
+            .find(|expected| expected.as_str() == raw)
+    }
+
+    fn conflicts(&self, raw: &str) -> bool {
+        let Ok(url) = Url::parse(raw) else {
+            return false;
+        };
+        let mut publications = url.query_pairs().filter(|(key, _)| key == "publication");
+        let Some((_, value)) = publications.next() else {
+            return false;
+        };
+        let same_publication =
+            value == self.publication || publications.any(|(_, value)| value == self.publication);
+        let portal_callback = std::iter::once(&self.current)
+            .chain(self.previous.as_ref())
+            .any(|portal| url.origin() == portal.origin() && url.path() == portal.path());
+        crate::publication_policy::conflicting_hook_url(same_publication, portal_callback)
     }
 }
 
@@ -664,7 +730,7 @@ impl GitHub {
             app_id: app_id.clone(),
             installation_id: installation_id.clone(),
             key,
-            workflow_hook: WorkflowHook::from_settings(settings),
+            workflow_hook: WorkflowHook::from_settings(settings)?,
         }))
     }
 
@@ -730,7 +796,7 @@ impl GitHub {
             .workflow_hook
             .as_ref()
             .ok_or(FailureCode::WorkflowHookNotConfigured)?;
-        let expected_url = super::Attempt::hook_url(settings, intent)?;
+        let urls = settings.urls(intent)?;
         let repo_url = crate::problems::repository_url(&verified.url).ok_or(conflict)?;
         let slug = repo_url.path().trim_start_matches('/');
         if slug.split_once('/').map(|(owner, _)| owner) != Some(ORGANIZATION) {
@@ -750,10 +816,16 @@ impl GitHub {
             FailureCode::WorkflowHookUnavailable,
         )
         .await?;
-        if hook.id != id || !hook.managed(&expected_url) {
+        let expected_url = hook
+            .config
+            .url
+            .as_deref()
+            .and_then(|url| urls.matching(url))
+            .ok_or(conflict)?;
+        if hook.id != id || !hook.managed(expected_url) {
             return Err(conflict.into());
         }
-        if hook.matches(&expected_url) {
+        if hook.matches(expected_url) {
             return Ok(());
         }
         let updated: Hook = read(
@@ -764,7 +836,7 @@ impl GitHub {
             FailureCode::WorkflowHookUnconfirmed,
         )
         .await?;
-        if updated.id != id || !updated.matches(&expected_url) {
+        if updated.id != id || !updated.matches(expected_url) {
             return Err(conflict.into());
         }
         Ok(())
@@ -1401,8 +1473,9 @@ impl Session<'_> {
     pub(super) async fn ensure_workflow_hook(
         &self,
         repository: &Repository,
-        url: &Url,
+        checkpoint_url: &Url,
         settings: &WorkflowHook,
+        urls: &WorkflowHookUrls<'_>,
     ) -> Result<u64, Failure> {
         let path = format!("app/installations/{}/access_tokens", self.installation_id);
         let token: Token = read(
@@ -1438,11 +1511,16 @@ impl Session<'_> {
             )
             .await?;
             for hook in &hooks {
-                if hook.config.url.as_deref() == Some(url.as_str()) {
-                    if existing.is_some() || !hook.managed(url) {
+                let Some(observed) = hook.config.url.as_deref() else {
+                    continue;
+                };
+                if let Some(expected_url) = urls.matching(observed) {
+                    if existing.is_some() || !hook.managed(expected_url) {
                         return Err(FailureCode::WorkflowHookConflict.into());
                     }
-                    existing = Some(hook.id);
+                    existing = Some((hook.id, expected_url));
+                } else if urls.conflicts(observed) {
+                    return Err(FailureCode::WorkflowHookConflict.into());
                 }
             }
             if hooks.len() < PAGE_SIZE {
@@ -1451,7 +1529,7 @@ impl Session<'_> {
         }
 
         let error = FailureCode::WorkflowHookUnconfirmed;
-        if let Some(id) = existing {
+        if let Some((id, expected_url)) = existing {
             // GitHub masks the secret on read. Reapply it only to this publication's hook.
             let hook: Hook = read(
                 self.reader
@@ -1463,15 +1541,15 @@ impl Session<'_> {
                 error,
             )
             .await?;
-            return if hook.id == id && hook.matches(url) {
+            return if hook.id == id && hook.matches(expected_url) {
                 Ok(id)
             } else {
                 Err(FailureCode::WorkflowHookConflict.into())
             };
         }
 
-        // GitHub rejects overlapping events for the same configuration. If the result
-        // is ambiguous, the next explicit resume reads the hooks before trying again.
+        // A retry uses the URL saved before the first request. GitHub rejects overlapping
+        // events for that configuration, including during a rollout of a new origin.
         let hook: Hook = read(
             self.reader
                 .github
@@ -1480,7 +1558,7 @@ impl Session<'_> {
                 .json(&serde_json::json!({
                     "name": "web", "active": true, "events": HOOK_EVENTS,
                     "config": {
-                        "url": url.as_str(), "content_type": "json", "insecure_ssl": "0",
+                        "url": checkpoint_url.as_str(), "content_type": "json", "insecure_ssl": "0",
                         "secret": settings.secret
                     }
                 })),
@@ -1488,7 +1566,7 @@ impl Session<'_> {
             error,
         )
         .await?;
-        if hook.matches(url) {
+        if hook.matches(checkpoint_url) {
             Ok(hook.id)
         } else {
             Err(error.into())

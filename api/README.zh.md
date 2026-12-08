@@ -141,6 +141,8 @@ NyxID 发现文档列出发布管理操作。连接为每次调用注入新签�
 
 将 `PUBLIC_BASE_URL` 设为门户的 HTTPS 来源，由 API 密钥存储注入 `GITHUB_REPOSITORY_WEBHOOK_SECRET`。核对仓库身份和初始树后，服务另行签发仅对该仓库 ID 有 Webhooks 写入权限的令牌，并向门户的 `/api/github/webhook` 配置订阅 `workflow_run` 和 `pull_request` 事件的 JSON webhook。投递 URL 携带发布标识，重试可据此在原仓找回 webhook 并重新写入签名密钥。发现配置冲突时，发布保留在 `configuring_workflow_hook` 并记录错误。[仓库 webhook](https://docs.github.com/en/rest/repos/webhooks#create-a-repository-webhook)
 
+切换门户 origin 时，在 API 服务将 `GITHUB_REPOSITORY_WEBHOOK_PREVIOUS_BASE_URL` 设为一个此前的 HTTPS origin。`/api/github/webhook` 须继续通过该 origin 到达同一 API。恢复和准入可核验仍指向原 origin 的同一发布 webhook。开始配置 webhook 时记录 `PUBLIC_BASE_URL`，重试沿用该步骤已记录的回调地址。只要题仓仍向旧 origin 投递，就应保留旧路由及该配置。
+
 写入首次题目发布提交前，API 自动为已核验的题仓开通 GitHub Pages，将发布源设为 **GitHub Actions**。如果仓库的 Website 为空，API 会填入 GitHub 返回的 Pages 网址，读者可以从仓库的 About 区域打开论文。App 安装需要 Pages 和 Administration 写入权限，API 只对该题仓 ID 申请这两项权限。开通失败后，发布恢复接口会先检查同一站点，再继续初始化。网站由模板自带的 Pages 工作流部署。[GitHub Pages API](https://docs.github.com/en/rest/pages/pages#create-a-github-pages-site)
 
 配置 webhook 后，站点将发布的原稿、`lean/preparation/portal-publication/` 下的冻结文件及正式的 `lean/targets/proposition/Target.lean` 写入已核验的题仓，绑定题仓身份，并在题仓含有 FILEMAP 时登记新增路径。随后程序将原稿所在的实际提交 SHA、原稿路径和摘要、Lean 摘要、来源归功及中英双语题目说明写入 `lean/targets.json`。两次提交均核对写入前的分支提交，写权限限于该题仓。中断恢复会先核对已保存的输入及仓库内容，遇到冲突则报错。

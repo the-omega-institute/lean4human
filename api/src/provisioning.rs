@@ -1166,7 +1166,7 @@ impl Attempt<'_> {
                 verified,
                 url,
             } => {
-                if Self::hook_url(hook, &intent)? != url {
+                if hook.urls(&intent)?.matching(url.as_str()).is_none() {
                     return Err(FailureCode::WorkflowHookConflict.into());
                 }
                 let repository = self
@@ -1238,16 +1238,6 @@ impl Attempt<'_> {
             .await
     }
 
-    fn hook_url(hook: &WorkflowHook, intent: &Intent) -> Result<Url, FailureCode> {
-        // The existing random creation identifier keeps each managed hook URL distinct.
-        let publication = intent
-            .description
-            .strip_prefix(CREATION_PREFIX)
-            .filter(|value| !value.is_empty())
-            .ok_or(FailureCode::CreationIdentityUnavailable)?;
-        Ok(hook.url(publication))
-    }
-
     async fn verified_repository(
         &self,
         session: &Session<'_>,
@@ -1285,7 +1275,7 @@ impl Attempt<'_> {
         intent: Intent,
         hook: &WorkflowHook,
     ) -> Result<Status, AttemptError> {
-        let url = Self::hook_url(hook, &intent)?;
+        let url = hook.urls(&intent)?.current;
         self.advance(Checkpoint::ConfiguringWorkflowHook {
             intent: intent.clone(),
             verified: Box::new(verified.clone()),
@@ -1305,8 +1295,9 @@ impl Attempt<'_> {
         url: &Url,
         hook: &WorkflowHook,
     ) -> Result<Status, AttemptError> {
+        let urls = hook.urls(&intent)?;
         let hook_id = session
-            .ensure_workflow_hook(repository, url, hook)
+            .ensure_workflow_hook(repository, url, hook, &urls)
             .await?
             .to_string();
         self.status = self
