@@ -118,12 +118,20 @@ export function watchPublicSnapshot<T extends { updatedAt?: string }>(
 
   void refresh()
   const unsubscribe = subscribeJson(path + '/live', data => {
-    const unavailable = typeof data === 'object' && data !== null && 'type' in data && data.type === 'unavailable'
-    const result = unavailable ? null : decode(data)
+    if (typeof data === 'object' && data !== null && 'type' in data && data.type === 'unavailable') {
+      // A cold replica can report this while HTTP is reading a published snapshot.
+      if (streaming) {
+        streaming = false
+        display(null)
+      }
+      return
+    }
+    const result = decode(data)
     streaming = true
     pending?.abort()
     display(result)
   }, () => {
+    if (!streaming) return
     streaming = false
     void refresh()
   }, open)

@@ -318,6 +318,23 @@ pub(crate) fn registered_proofs(mut binding: Document, problem_id: &str) -> Docu
     binding
 }
 
+fn catalog_binding() -> Document {
+    proof_binding(
+        "$repository.installationId",
+        "$repository.id",
+        "$target.id",
+        "$target.digest",
+        "$target.baselineSha",
+    )
+}
+
+fn receipt_equalities(binding_prefix: &str) -> Vec<Document> {
+    catalog_binding()
+        .keys()
+        .map(|field| doc! {"$eq": [format!("${field}"), format!("{binding_prefix}{field}")]})
+        .collect()
+}
+
 // Both the public conclusion and an annotated solution must belong to this
 // exact published target and satisfy the same receipt verification criteria.
 fn receipt_lookup(
@@ -326,21 +343,9 @@ fn receipt_lookup(
     selection: Document,
     projection: Document,
 ) -> Document {
-    let equality = proof_binding(
-        "$$installation",
-        "$$repo",
-        "$$target",
-        "$$digest",
-        "$$baseline",
-    )
-    .into_iter()
-    .map(|(field, binding)| doc! {"$eq": [format!("${field}"), binding]})
-    .collect::<Vec<_>>();
-    let mut bindings = doc! {
-        "repo": "$repository.id", "installation": "$repository.installationId",
-        "target": "$target.id", "digest": "$target.digest", "baseline": "$target.baselineSha",
-        "problem": "$problemId"
-    };
+    let equality = receipt_equalities("$$");
+    let mut bindings = catalog_binding();
+    bindings.insert("problem", "$problemId");
     bindings.extend(variables);
     doc! {
         "$lookup": {
@@ -360,42 +365,97 @@ fn receipt_lookup(
     }
 }
 
+fn selected_decision(decision: &str) -> Document {
+    doc! {"$cond": [
+        {"$eq": [{"$type": decision}, "missing"]},
+        {"$eq": [{"$type": "$problemId"}, "missing"]},
+        {"$eq": ["$_id", decision]}
+    ]}
+}
+
 pub(crate) fn with_proof_decision() -> Document {
     receipt_lookup(
         "proofConclusion",
         doc! {"decision": "$proofDecision"},
-        doc! {"$cond": [
-            {"$eq": [{"$type": "$$decision"}, "missing"]},
-            {"$eq": [{"$type": "$problemId"}, "missing"]},
-            {"$eq": ["$_id", "$$decision"]}
-        ]},
+        selected_decision("$$decision"),
         doc! {"_id": 0, "verdict": 1},
     )
+}
+
+fn accepted_solution(proof: &str, merge: &str) -> Document {
+    doc! { "$and": [
+        {"$eq": ["$_id", proof]},
+        {"$eq": [{"$type": "$author.login"}, "string"]},
+        {"$ne": ["$author.login", ""]},
+        {"$regexMatch": {
+            "input": {"$cond": [{"$eq": [{"$type": "$author.githubId"}, "string"]}, "$author.githubId", ""]},
+            "regex": GITHUB_ID_PATTERN
+        }},
+        {"$lte": [
+            {"$convert": {"input": "$author.githubId", "to": "decimal", "onError": null, "onNull": null}},
+            {"$toDecimal": u64::MAX.to_string()}
+        ]},
+        {"$regexMatch": {
+            "input": {"$cond": [{"$eq": [{"$type": merge}, "string"]}, merge, ""]},
+            "regex": r"^[0-9a-f]{40}\z"
+        }}
+    ]}
 }
 
 pub(crate) fn with_accepted_solution() -> Document {
     receipt_lookup(
         "acceptedSolutionReceipt",
         doc! { "proof": "$acceptedSolution.proofId", "merge": "$acceptedSolution.mergeSha" },
-        doc! { "$and": [
-            {"$eq": ["$_id", "$$proof"]},
-            {"$eq": [{"$type": "$author.login"}, "string"]},
-            {"$ne": ["$author.login", ""]},
-            {"$regexMatch": {
-                "input": {"$cond": [{"$eq": [{"$type": "$author.githubId"}, "string"]}, "$author.githubId", ""]},
-                "regex": GITHUB_ID_PATTERN
-            }},
-            {"$lte": [
-                {"$convert": {"input": "$author.githubId", "to": "decimal", "onError": null, "onNull": null}},
-                {"$toDecimal": u64::MAX.to_string()}
-            ]},
-            {"$regexMatch": {
-                "input": {"$cond": [{"$eq": [{"$type": "$$merge"}, "string"]}, "$$merge", ""]},
-                "regex": r"^[0-9a-f]{40}\z"
-            }}
-        ]},
+        accepted_solution("$$proof", "$$merge"),
         doc! {"_id": 1, "author": 1, "verdict": 1, "pullRequestNumber": 1, "pullRequestCreatedAt": 1,
         "runId": 1, "runAttempt": 1, "runUrl": 1, "proofSha": 1, "trureturingRevision": 1},
+    )
+}
+
+// A full board joins by an indexed equality, then validates the unwound
+// receipts together. The target, problem ID and evidence checks are the same
+// ones used by a single-problem lookup.
+fn batch_receipts(
+    local_field: &str,
+    foreign_field: &str,
+    mut catalog_fields: Document,
+    selection: Document,
+) -> [Document; 4] {
+    catalog_fields.insert("binding", catalog_binding());
+    catalog_fields.insert("problemId", "$problemId");
+    let mut matches = receipt_equalities("$catalog.binding.");
+    matches.push(selection);
+    let filter = registered_proofs(doc! {"$expr": {"$and": matches}}, "$catalog.problemId");
+    [
+        doc! {"$lookup": {"from": store::PROOF_RECORDS, "localField": local_field,
+        "foreignField": foreign_field, "as": "receipt"}},
+        doc! {"$unwind": "$receipt"},
+        doc! {"$replaceWith": {"$mergeObjects": ["$receipt", {"catalog": catalog_fields}]}},
+        doc! {"$match": verified_proofs(filter)},
+    ]
+}
+
+// Produce a marker for each proven or disproven catalog row. Any valid
+// legacy decision is sufficient to exclude that row from the open board.
+pub(crate) fn settled_catalog_rows() -> Vec<Document> {
+    let mut stages = vec![doc! {"$match": problems::ready()}];
+    stages.extend(batch_receipts(
+        "repository.id",
+        "repositoryId",
+        doc! {"id": "$_id", "decision": "$proofDecision"},
+        selected_decision("$catalog.decision"),
+    ));
+    stages.push(doc! {"$project": {"_id": "$catalog.id", "settled": {"$literal": true}}});
+    stages
+}
+
+pub(crate) fn contributor_receipts() -> [Document; 4] {
+    batch_receipts(
+        "acceptedSolution.proofId",
+        "_id",
+        doc! {"proof": "$acceptedSolution.proofId", "merge": "$acceptedSolution.mergeSha",
+        "tags": "$tags"},
+        accepted_solution("$catalog.proof", "$catalog.merge"),
     )
 }
 

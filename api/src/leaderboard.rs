@@ -101,19 +101,18 @@ async fn ranked_entries(database: &Database) -> Result<Rankings> {
     published.insert("acceptedSolution.proofId", doc! {"$type": "objectId"});
     let form_keys = doc! {"$map": {
         "input": {"$filter": {
-            "input": {"$cond": [{"$isArray": "$tags"}, "$tags", []]},
+            "input": {"$cond": [{"$isArray": "$catalog.tags"}, "$catalog.tags", []]},
             "as": "tag", "cond": {"$eq": ["$$tag.category", "form"]}
         }},
         "as": "tag", "in": "$$tag.key"
     }};
-    let stages = [
-        doc! {"$match": published},
-        proofs::with_accepted_solution(),
-        doc! {"$unwind": "$acceptedSolutionReceipt"},
+    let mut stages = vec![doc! {"$match": published}];
+    stages.extend(proofs::contributor_receipts());
+    stages.extend([
         doc! {"$project": {
-            "author": "$acceptedSolutionReceipt.author",
-            "numericRun": {"$toDecimal": "$acceptedSolutionReceipt.runId"},
-            "runAttempt": "$acceptedSolutionReceipt.runAttempt",
+            "author": 1,
+            "numericRun": {"$toDecimal": "$runId"},
+            "runAttempt": 1,
             "formKeys": form_keys
         }},
         doc! {"$set": {
@@ -149,7 +148,7 @@ async fn ranked_entries(database: &Database) -> Result<Rankings> {
             "formalizations": category_ranking("formalizations"),
             "openResolutions": category_ranking("openResolutions")
         }},
-    ];
+    ]);
     database
         .collection::<Document>("proofProblems")
         .aggregate(stages)

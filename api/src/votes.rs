@@ -249,12 +249,15 @@ async fn ranked_problems(catalog: &Collection<Document>) -> Result<Vec<RankedPro
     let rows: Vec<HotRow> = catalog
         .aggregate([
             doc! {"$match": ready()},
-            with_proof_decision(),
-            doc! {"$match": {"proofConclusion.0": {"$exists": false}}},
             doc! {"$project": {
-                "_id": 0, "problemId": 1, "title": 1, "translations": 1, "subjects": 1,
+                "problemId": 1, "title": 1, "translations": 1, "subjects": 1,
                 "tags": 1, "references": 1, "publishedAt": 1
             }},
+            doc! {"$unionWith": {"coll": catalog.name(), "pipeline": proofs::settled_catalog_rows()}},
+            doc! {"$group": {"_id": "$_id", "candidate": {"$first": "$$ROOT"},
+                "settled": {"$max": "$settled"}}},
+            doc! {"$match": {"settled": {"$ne": true}}},
+            doc! {"$replaceWith": "$candidate"},
             doc! {"$lookup": {
                 "from": COLLECTION, "localField": "problemId", "foreignField": "problemId",
                 "pipeline": [{"$count": "voteCount"}],

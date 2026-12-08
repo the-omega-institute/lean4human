@@ -2270,6 +2270,7 @@ async fn hot_problems_rank_durable_votes_from_verified_accounts() {
     let older = "L4H-20261202-120102-ABCD-EarlierPublication";
     let draft = "L4H-20261202-120103-ABCD-PrivateDraft";
     let resolved = "L4H-20261202-120104-ABCD-SettledProblem";
+    let selected = "L4H-20261202-120106-ABCD-SelectedReceipt";
     let ballot = |id| format!("/api/v1/problems/{id}/vote");
     let baseline = "a".repeat(40);
     let problems = db.collection("proofProblems");
@@ -2278,6 +2279,7 @@ async fn hot_problems_rank_durable_votes_from_verified_accounts() {
         (older, "ready", 100, "62"),
         (draft, "draft", 400, "63"),
         (resolved, "ready", 300, "64"),
+        (selected, "ready", 500, "66"),
     ] {
         problems
             .insert_one(doc! {
@@ -2303,6 +2305,26 @@ async fn hot_problems_rank_durable_votes_from_verified_accounts() {
     };
     records
         .insert_one(record("64", "disproved", "b".repeat(40)))
+        .await
+        .unwrap();
+    // A modern receipt settles only the selected problem and target. A legacy
+    // receipt without an explicit problem ID still settles its matching target.
+    let mut modern = record("66", "proved", "d".repeat(40));
+    modern.insert("problemId", selected);
+    let decision = records.insert_one(modern).await.unwrap().inserted_id;
+    problems
+        .update_one(
+            doc! {"problemId": selected},
+            doc! {"$set": {"proofDecision": decision}},
+        )
+        .await
+        .unwrap();
+    let mut unselected = record("61", "proved", "e".repeat(40));
+    unselected.insert("problemId", newer);
+    let mut other_target = record("62", "disproved", "f".repeat(40));
+    other_target.insert("targetDigest", "0".repeat(64));
+    records
+        .insert_many([unselected, other_target])
         .await
         .unwrap();
     problems
