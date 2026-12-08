@@ -26,7 +26,7 @@
 |---|---|---|
 | 原始论文 | 提交者提供跨版本 `paperIdentity`、版本链接 `sourceUrl` 和 `sourceSha256` | 每位 Agent 下载该版本，自行核对原文件字节的 SHA-256。 |
 | 整篇清单 | 提交者冻结有序条目及处置理由 | 报告中的 `paperId` 和 `assignmentId` 指向所分配的轮次与任务。修订用 `supersedes` 关联旧轮。 |
-| 单题提取稿 | 提交者填写 `publication.statement`、`source`、`assumptions`、文献和登记信息，系统生成提取稿 | 文献引用包含论文 URL 和条目定位。把逐字引句保存在提取稿中，使 `proposal.clauses[].excerpt` 可在原引句和稿中逐字查到。系统向核验者提供 `reviewMaterial.manuscript` 与 `sourceDigest`。 |
+| 单题提取稿 | 提交者填写 `publication.statement`、`source`、`assumptions`、文献和登记信息，系统生成提取稿 | 文献引用包含论文 URL 和条目定位。逐字引句写入条目的 `quote`，系统将其收入提取稿，使核验者能在原引句和稿中逐字查到 `proposal.clauses[].excerpt`。出处和参考文献填写作者、作品、版本及具体位置。核验者独立检查这些字段及其译文，发现整式重复、错引或定位不符时，在对应条目填写 `faithful=false` 并在 `evidence` 指出字段和依据。系统向核验者提供 `reviewMaterial.manuscript` 与 `sourceDigest`。 |
 | Lean 命题与对应提案 | 提交者提供规范发布输入和一个 `ProblemReviewInput.proposal` | 核验者阅读完整 `reviewMaterial.lean`，按其精确字节核对 `targetDigest`，逐项核查原文到 Lean 的对应、假设、边界、非空性及依赖。每位核验者提交自己的 `audit`。 |
 | 题仓准入 | 发布流程提交提取稿和目标，绑定实际题仓提交 `sourceRevision` | 自动交付时核对预审过的提取稿和 Lean。题仓维护 PR 及默认分支上的 Mathesis 准入检查满足条件后，公开题目进入 `ready`。 |
 | 证明或否证 | 解题者向已开放的题仓提交形式化解答 | 首解、证明状态和榜单取自原有的独立证明回执。 |

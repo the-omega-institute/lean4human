@@ -414,7 +414,7 @@ async fn submission_receipt(a: &App, row: &Document) -> Result<Json<Value>> {
     Ok(Json(view(row)?))
 }
 
-#[utoipa::path(post,path="/api/v1/papers",operation_id="submitPaperInventory",request_body=Inventory,security(("NyxIDProxy"=[]),("BrowserSession"=[])),responses((status=200,description="Frozen inventory and review state"),(status=409,description="Source version already submitted"),(status=429,description="Pending submission limit reached")))]
+#[utoipa::path(post,path="/api/v1/papers",operation_id="submitPaperInventory",request_body=Inventory,security(("NyxIDProxy"=[]),("BrowserSession"=[])),responses((status=200,description="Frozen inventory and review state"),(status=400,description="Invalid inventory, including paper_formula_in_source or paper_formula_in_reference when a new proposal repeats its formula in bibliographic metadata"),(status=409,description="Source version already submitted"),(status=429,description="Pending submission limit reached")))]
 async fn submit(
     State(a): State<App>,
     h: HeaderMap,
@@ -459,8 +459,14 @@ async fn submit(
                 .to_string()
         };
     }
+    for point in &input.points {
+        if let Some(publication) = &point.disposition.publication {
+            publishing::paper_review::bibliography(publication, &point.quote, &point.statement)?;
+        }
+    }
     let comment_authors = corrections::addressed_authors(&a, &input).await?;
     let mut row = serialize_to_document(&input).map_err(|_| BAD)?;
+    row.insert("reviewBibliography", true);
     row.extend(
         doc! {"_id":ObjectId::new(),"owner":&owner,"submissionChannel":attribution, "inventoryKey":&key,
         "status":"pending","active":false,"pointCount":input.points.len() as i32,

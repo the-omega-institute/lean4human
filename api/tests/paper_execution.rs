@@ -346,6 +346,12 @@ async fn paper_execution_drives_a_verified_inventory_into_the_public_catalogue()
     problems.insert_one(doc!{"_id":ObjectId::new(),"problemId":OLD,"stage":"ready","statement":"The opposite identity holds."}).await.unwrap();
     let round = verified(&a, inventory(STATEMENT)).await;
     execute(&a, round).await.unwrap();
+    assert_ready(&a, &github, round).await;
+    a.store.db.drop().await.unwrap();
+}
+
+async fn assert_ready(a: &App, github: &AsyncMutex<provider::Mock>, round: ObjectId) {
+    let problems = a.store.problems().await.unwrap();
     let rounds = a.store.db.collection::<Document>("papers");
     let plan = rounds.find_one(doc! {"_id":round}).await.unwrap().unwrap();
     let first = plan.get_array("planResults").unwrap()[0]
@@ -356,7 +362,7 @@ async fn paper_execution_drives_a_verified_inventory_into_the_public_catalogue()
         .lock()
         .await
         .expect_repository(name, provider::REPOSITORY);
-    run_due(&a).await.unwrap();
+    run_due(a).await.unwrap();
     let stored = || async {
         problems
             .find_one(doc! {"problemId":name})
@@ -373,7 +379,7 @@ async fn paper_execution_drives_a_verified_inventory_into_the_public_catalogue()
             .unwrap(),
         "awaiting_target"
     );
-    run_due(&a).await.unwrap();
+    run_due(a).await.unwrap();
     let reviewed = stored().await;
     let review = reviewed.get_document("sourceReview").unwrap_or_else(|_| {
         panic!(
@@ -425,21 +431,21 @@ async fn paper_execution_drives_a_verified_inventory_into_the_public_catalogue()
     let env = provider::settings();
     let secret = &env["GITHUB_REPOSITORY_WEBHOOK_SECRET"];
     github.lock().await.target.review_check_complete = true;
-    assert_eq!(deliver(&a, &checked, secret).await, 202);
+    assert_eq!(deliver(a, &checked, secret).await, 202);
     a.problem_provisioner
         .verify_pending_publishers()
         .await
         .unwrap();
     github.lock().await.target.publish_elaboration();
-    assert_eq!(deliver(&a, &event, secret).await, 202);
+    assert_eq!(deliver(a, &event, secret).await, 202);
     a.problem_provisioner
         .verify_pending_publishers()
         .await
         .unwrap();
-    run_due(&a).await.unwrap();
+    run_due(a).await.unwrap();
     assert_eq!(stored().await.get_str("stage").unwrap(), "ready");
     let catalog = expect(
-        &a,
+        a,
         M::GET,
         &format!("/api/v1/problems/{name}"),
         &HeaderMap::new(),
@@ -449,7 +455,7 @@ async fn paper_execution_drives_a_verified_inventory_into_the_public_catalogue()
     .await;
     assert_eq!(catalog["problemId"], name);
     let plan = expect(
-        &a,
+        a,
         M::GET,
         &format!("{PAPERS}/{round}"),
         &HeaderMap::new(),
@@ -459,7 +465,6 @@ async fn paper_execution_drives_a_verified_inventory_into_the_public_catalogue()
     .await;
     assert_eq!(plan["planResults"][0]["publicationStage"], "ready");
     assert_eq!(github.lock().await.generate_calls, 1);
-    a.store.db.drop().await.unwrap();
 }
 
 #[tokio::test]
@@ -817,4 +822,190 @@ async fn site_consensus_threshold_and_concurrent_versions_materialize_one_proble
         );
         a.store.db.drop().await.unwrap();
     }
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn paper_bibliography_48e7_source_and_reviews() {
+    let (app, _upstream, github) = setup().await;
+    let fixture: Value =
+        serde_json::from_str(include_str!("fixtures/paper-48e7-inventory.json")).unwrap();
+    let original = fixture["inventory"].clone();
+    let claim = "/api/v1/papers/review-task";
+    let reviews = "/api/v1/papers/reviews";
+    let paper = &original["points"][0];
+    let mut historical = mongodb::bson::serialize_to_document(&original).unwrap();
+    historical.extend(doc! {"_id":ObjectId::new(),"owner":"historical"});
+    let fixed_point = mongodb::bson::serialize_to_document(paper).unwrap();
+    let old = crate::publishing::paper_review::material(&historical, &fixed_point).unwrap();
+    assert_eq!(old["sourceDigest"], fixture["legacySourceDigest"]);
+    assert!(old.get("bibliographyCheck").is_none());
+    let rejected = expect(
+        &app,
+        M::POST,
+        PAPERS,
+        &agent("author", None),
+        original.clone(),
+        400,
+    )
+    .await;
+    assert_eq!(rejected["error"], "paper_formula_in_source");
+    let mut corrected = original;
+    let publication = &mut corrected["points"][0]["disposition"]["publication"];
+    let (provenance, formula) = publication["source"]
+        .as_str()
+        .unwrap()
+        .rsplit_once('\n')
+        .unwrap();
+    let formula = formula.to_owned();
+    publication["source"] = json!(provenance);
+    let mut bad_ref = corrected.clone();
+    bad_ref["points"][0]["disposition"]["publication"]["references"][0]["translations"]["zh"] =
+        json!({"locator":formula});
+    let rejected = expect(&app, M::POST, PAPERS, &agent("author", None), bad_ref, 400).await;
+    assert_eq!(rejected["error"], "paper_formula_in_reference");
+
+    // A plausible but incorrect literature attribution needs an independent read.
+    let mut disputed = corrected.clone();
+    disputed["points"][0]["disposition"]["publication"]["source"] =
+        json!("Sándor and Gryszka, Theorem 13, inequality (14).");
+    let first = expect(&app, M::POST, PAPERS, &agent("author", None), disputed, 200).await;
+    let names = [
+        "objector",
+        "referee",
+        "reviewer-a",
+        "reviewer-b",
+        "reviewer-c",
+    ];
+    let rounds = app.store.durable_collection("papers");
+    for (index, who) in names.into_iter().enumerate() {
+        // Test accounts have independent windows of availability.
+        app.store
+            .durable_collection("paperReviewers")
+            .update_many(
+                doc! {},
+                doc! {"$set":{"availableUntil":DateTime::from_millis(1)}},
+            )
+            .await
+            .unwrap();
+        let task = expect(&app, M::POST, claim, &agent(who, None), Value::Null, 200).await;
+        let round = &task["paper"];
+        let p = &round["points"][0];
+        let m = &p["reviewMaterial"];
+        assert!(m["bibliographyCheck"]
+            .as_str()
+            .unwrap()
+            .contains("reference"));
+        assert!(m["manuscript"].as_str().unwrap().contains(&format!(
+            "## Original paper\n\n{}",
+            round["title"].as_str().unwrap()
+        )));
+        let mut d = p["disposition"].clone();
+        d.as_object_mut().unwrap().remove("publication");
+        d.as_object_mut().unwrap().remove("proposal");
+        let supporting = index >= 2;
+        let mut check = json!({"locator":p["locator"],"faithful":supporting,"disposition":d,
+            "evidence":"Checked §2 against Theorem 12, inequality (14), in the cited Sándor–Gryszka paper."});
+        if supporting {
+            check["sourceDigest"] = m["sourceDigest"].clone();
+            check["targetDigest"] = m["targetDigest"].clone();
+            check["audit"] = fixture["audit"].clone();
+        } else {
+            check["evidence"]=json!("publication.source cites Theorem 13; the cited 2025 paper states the bound in Theorem 12, inequality (14).");
+        }
+        let mut vote = json!({"paperId":round["id"],"assignmentId":task["assignmentId"],"sourceSha256":round["sourceSha256"],
+            "complete":true,"coverage":"Checked the fixed edition and cited literature.","checks":[check]});
+        if index == 1 {
+            vote["objectionResponse"] =
+                json!("Independently verified the source's numbering: Theorem 12.");
+        }
+        expect(&app, M::POST, reviews, &agent(who, None), vote, 200).await;
+        if index == 1 {
+            let oid = ObjectId::parse_str(first["id"].as_str().unwrap()).unwrap();
+            assert_eq!(
+                rounds
+                    .find_one(doc! {"_id":oid})
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .get_str("status")
+                    .unwrap(),
+                "changes-requested"
+            );
+            corrected["supersedes"] = first["id"].clone();
+            expect(
+                &app,
+                M::POST,
+                PAPERS,
+                &agent("author", None),
+                corrected.clone(),
+                200,
+            )
+            .await;
+        }
+    }
+    run_due(&app).await.unwrap();
+    let row = app
+        .store
+        .problems()
+        .await
+        .unwrap()
+        .find_one(doc! {"paperOrigin":{"$exists":true}})
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(crate::problem_ids::valid(row.get_str("problemId").unwrap()));
+    let frozen = row.get_document("frozen").unwrap();
+    assert!(frozen.get_str("paperCitation").unwrap().contains(&formula));
+    assert!(!frozen.get_str("source").unwrap().contains(&formula));
+    assert_eq!(
+        row.get_document("paperPreReview")
+            .unwrap()
+            .get_array("reviews")
+            .unwrap()
+            .len(),
+        3
+    );
+    let origin = row.get_document("paperOrigin").unwrap();
+    let round = ObjectId::parse_str(origin.get_str("roundId").unwrap()).unwrap();
+    assert_ready(&app, &github, round).await;
+    app.store.db.drop().await.unwrap();
+}
+
+#[test]
+fn paper_bibliography_all_fields_distinguish_assertions_from_math_titles() {
+    use crate::publishing::paper_review::bibliography;
+    let quote = r"Suppose the bound is \(x \le y\).";
+    let assertion = json!(r"Source. $x \le y$.");
+    for malformed in [
+        json!({"source":assertion}),
+        json!({"translations":{"zh":{"source":assertion}}}),
+    ] {
+        assert_eq!(
+            bibliography(&malformed, quote, "").unwrap_err().1,
+            "paper_formula_in_source"
+        );
+    }
+    let displayed = json!({"source":"Jones, Lemma 3.\n\\[x \\le\n y\\]"});
+    assert_eq!(
+        bibliography(&displayed, quote, "").unwrap_err().1,
+        "paper_formula_in_source"
+    );
+    for reference in [
+        json!({"locator":assertion}),
+        json!({"citation":assertion}),
+        json!({"translations":{"zh":{"citation":assertion}}}),
+        json!({"translations":{"zh":{"locator":assertion}}}),
+    ] {
+        assert_eq!(
+            bibliography(&json!({"references":[reference]}), quote, "")
+                .unwrap_err()
+                .1,
+            "paper_formula_in_reference"
+        );
+    }
+    let title = json!({"source":r"Jones, Bounds for $x \le y$, Lemma 3."});
+    assert!(bibliography(&title, quote, "").is_ok());
+    let symbol = r"\left(\varphi,\psi\right)";
+    assert!(bibliography(&json!({"source":symbol}), symbol, "").is_ok());
 }

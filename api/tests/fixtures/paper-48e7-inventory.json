@@ -1,0 +1,120 @@
+{
+  "inventory": {
+    "title": "Lower bounds on expressions depending on the functions φ(n), ψ(n) and σ(n), III",
+    "sourceSha256": "125e2ede391f828555aa3dd2a191f668c0eb3d336437e73e89958c8c8274b259",
+    "sourceUrl": "https://arxiv.org/pdf/2606.12484v1",
+    "paperIdentity": "https://arxiv.org/abs/2606.12484",
+    "points": [
+      {
+        "disposition": {
+          "kind": "create",
+          "proposal": {
+            "clauses": [
+              {
+                "excerpt": "\\displaystyle\\varphi^{k}(n)\\big(\\psi(n)+\\sigma(n)\\big)+\\psi^{k}(n)\\big(\\varphi(n)+\\sigma(n)\\big)+\\sigma^{k}(n)\\big(\\varphi(n)+\\psi(n)\\big) \\displaystyle\\geq 2(n+1)[(n-1)^{k}+2n(n+1)^{k-1}].",
+                "id": "bound",
+                "lean_fragment": "a ^ k * (b + c) + b ^ k * (a + c) + c ^ k * (a + b) ≥ 2 * (N + 1) * ((N - 1) ^ k + 2 * N * (N + 1) ^ (k - 1))"
+              }
+            ],
+            "reading": {
+              "en": {
+                "contribution": "The requested formalization preserves the quantified domain and the explicit lower bound aᵏ(b+c) + bᵏ(a+c) + cᵏ(a+b) ≥ 2(n+1)((n−1)ᵏ + 2n(n+1)^(k−1)).",
+                "credit": "Dimitrov credits his earlier papers for low powers in §2. J. Sándor and K. Gryszka, On certain inequalities for φ, ψ, σ and related functions, III (2025) gives the cited bound at Theorem 12, inequality (14).",
+                "motivation": "This gives a uniform lower bound for a sum of powered terms multiplied by unpowered pair sums."
+              },
+              "zh": {
+                "contribution": "本题要求形式化原不等式的量词、算术函数及所给下界 aᵏ(b+c) + bᵏ(a+c) + cᵏ(a+b) ≥ 2(n+1)((n−1)ᵏ + 2n(n+1)^(k−1))。",
+                "credit": "原文第 2 节将这条不等式归为前人成果。证明与归属见 J. Sándor and K. Gryszka, On certain inequalities for φ, ψ, σ and related functions, III (2025)，Theorem 12, inequality (14)。",
+                "motivation": "给出单项取幂、其余两项相加时三个混合乘积之和的下界。"
+              }
+            },
+            "review_scope": {
+              "boundary_cases": "The bound includes n = 2 and the minimum exponent k = 2. Subtractions in the displayed bound use real arithmetic. The exponent k - 1 is computed in ℕ with k ≥ 2.",
+              "correspondence": {
+                "conclusion": "aᵏ(b+c) + bᵏ(a+c) + cᵏ(a+b) ≥ 2(n+1)((n−1)ᵏ + 2n(n+1)^(k−1)).",
+                "correspondence": "Map n to its real cast N and the three arithmetic functions to a,b,c in source order. The inequality in the Lean conclusion is a ^ k * (b + c) + b ^ k * (a + c) + c ^ k * (a + b) ≥ 2 * (N + 1) * ((N - 1) ^ k + 2 * N * (N + 1) ^ (k - 1)).",
+                "definitions": "The product over n.primeFactors of p^(n.factorization p - 1) * (p + 1) is the prime-power definition of Dedekind psi in §1. ArithmeticFunction.sigma 1 n is the sum of divisors; Nat.totient n is Euler’s totient. Natural values are cast into the reals before forming the bound.",
+                "hypotheses": "For every natural number n ≥ 2 and every natural exponent k ≥ 2.",
+                "scope": "This is the displayed bound recalled in the introduction. Its original proof is attributed to the references above.",
+                "source_statement": "Write a = φ(n) for Euler’s totient, b = ψ(n) for the Dedekind psi function and c = σ(n) for the sum of the positive divisors of n. For every natural number n ≥ 2 and every natural exponent k ≥ 2, aᵏ(b+c) + bᵏ(a+c) + cᵏ(a+b) ≥ 2(n+1)((n−1)ᵏ + 2n(n+1)^(k−1))."
+              },
+              "dependencies": "The product over n.primeFactors of p^(n.factorization p - 1) * (p + 1) is the prime-power definition of Dedekind psi in §1. ArithmeticFunction.sigma 1 n is the sum of divisors; Nat.totient n is Euler’s totient. Natural values are cast into the reals before forming the bound.",
+              "domains": "For every natural number n ≥ 2 and every natural exponent k ≥ 2, Write a = φ(n) for Euler’s totient, b = ψ(n) for the Dedekind psi function and c = σ(n) for the sum of the positive divisors of n.",
+              "nonvacuity": "n = 2 gives a = 1, b = 3 and c = 3 and attains the lower bound at the minimum admissible exponent."
+            }
+          },
+          "publication": {
+            "assumptions": "For every natural number n ≥ 2 and every natural exponent k ≥ 2. Write a = φ(n) for Euler’s totient, b = ψ(n) for the Dedekind psi function and c = σ(n) for the sum of the positive divisors of n.",
+            "leanInputKind": "proposition",
+            "leanStatement": "∀ n : ℕ, 2 ≤ n → ∀ k : ℕ, 2 ≤ k →\n  let a : ℝ := Nat.totient n\n  let b : ℝ := (n.primeFactors.prod (fun p => p ^ (n.factorization p - 1) * (p + 1)) : ℕ)\n  let c : ℝ := ArithmeticFunction.sigma 1 n\n  let N : ℝ := n\n  a ^ k * (b + c) + b ^ k * (a + c) + c ^ k * (a + b) ≥ 2 * (N + 1) * ((N - 1) ^ k + 2 * N * (N + 1) ^ (k - 1))",
+            "references": [
+              {
+                "citation": "S. I. Dimitrov, Lower bounds on expressions depending on the functions φ(n), ψ(n) and σ(n), III, arXiv:2606.12484v1",
+                "locator": "§2, p. 2, introductory bound 4 (Mixed power sum)",
+                "url": "https://arxiv.org/pdf/2606.12484v1"
+              },
+              {
+                "citation": "J. Sándor and K. Gryszka, On certain inequalities for φ, ψ, σ and related functions, III (2025)",
+                "locator": "Theorem 12, inequality (14)",
+                "role": "written-proof",
+                "url": "https://doi.org/10.7546/nntdm.2025.31.2.361-369"
+              }
+            ],
+            "source": "In §2 of Lower bounds on expressions depending on the functions φ(n), ψ(n) and σ(n), III (arXiv:2606.12484v1), Dimitrov recalls this theorem from the literature. Dimitrov credits his earlier papers for low powers in §2. J. Sándor and K. Gryszka, On certain inequalities for φ, ψ, σ and related functions, III (2025) gives the cited bound at Theorem 12, inequality (14).\n\\displaystyle\\varphi^{k}(n)\\big(\\psi(n)+\\sigma(n)\\big)+\\psi^{k}(n)\\big(\\varphi(n)+\\sigma(n)\\big)+\\sigma^{k}(n)\\big(\\varphi(n)+\\psi(n)\\big) \\displaystyle\\geq 2(n+1)[(n-1)^{k}+2n(n+1)^{k-1}].",
+            "statement": "Write a = φ(n) for Euler’s totient, b = ψ(n) for the Dedekind psi function and c = σ(n) for the sum of the positive divisors of n. For every natural number n ≥ 2 and every natural exponent k ≥ 2, aᵏ(b+c) + bᵏ(a+c) + cᵏ(a+b) ≥ 2(n+1)((n−1)ᵏ + 2n(n+1)^(k−1)).",
+            "statementSlug": "PhiPsiSigmaMixedPowerSum",
+            "subjects": [
+              "Number theory"
+            ],
+            "targetRegistration": {
+              "authors": [
+                "J. Sándor",
+                "K. Gryszka"
+              ],
+              "kind": "written-result",
+              "locator": "§2, p. 2, introductory bound 4 (Mixed power sum)",
+              "priorCredit": "Dimitrov credits his earlier papers for low powers in §2. J. Sándor and K. Gryszka, On certain inequalities for φ, ψ, σ and related functions, III (2025) gives the cited bound at Theorem 12, inequality (14).",
+              "value": {
+                "en": "This gives a uniform lower bound for a sum of powered terms multiplied by unpowered pair sums.",
+                "zh": "给出单项取幂、其余两项相加时三个混合乘积之和的下界。"
+              }
+            },
+            "title": "Lower bound for the mixed power sum of φ, ψ and σ",
+            "translations": {
+              "zh": {
+                "statement": "对任意自然数 n ≥ 2 和自然数 k ≥ 2，令 a 为欧拉函数 φ(n)，b 为戴德金 ψ(n)，c 为 n 的正因子和 σ(n)。有 aᵏ(b+c) + bᵏ(a+c) + cᵏ(a+b) ≥ 2(n+1)((n−1)ᵏ + 2n(n+1)^(k−1))。",
+                "title": "φ、ψ、σ 的混合幂和下界"
+              }
+            }
+          },
+          "reason": "This gives a uniform lower bound for a sum of powered terms multiplied by unpowered pair sums. The paper cites this as a previously proved theorem. It has a separate statement and proof in the cited literature.",
+          "searchEvidence": "Compared all 326 public problem titles, the publication catalogue, the nine Part III Lean targets and their cited formalizations, the trureturing problem directory at 6a8f937d37846efcc7c664305f7b5038f5239c57 and Mathlib arithmetic-function modules. The existing nine targets concern ratios or products with reciprocals. This bound treats mixed power sum. The original written theorem was checked at https://doi.org/10.7546/nntdm.2025.31.2.361-369 (Theorem 12, inequality (14))."
+        },
+        "form": "other",
+        "locator": "§2, p. 2, introductory bound 4 (Mixed power sum)",
+        "quote": "\\displaystyle\\varphi^{k}(n)\\big(\\psi(n)+\\sigma(n)\\big)+\\psi^{k}(n)\\big(\\varphi(n)+\\sigma(n)\\big)+\\sigma^{k}(n)\\big(\\varphi(n)+\\psi(n)\\big) \\displaystyle\\geq 2(n+1)[(n-1)^{k}+2n(n+1)^{k-1}].",
+        "statement": "Write a = φ(n) for Euler’s totient, b = ψ(n) for the Dedekind psi function and c = σ(n) for the sum of the positive divisors of n. For every natural number n ≥ 2 and every natural exponent k ≥ 2, aᵏ(b+c) + bᵏ(a+c) + cᵏ(a+b) ≥ 2(n+1)((n−1)ᵏ + 2n(n+1)^(k−1))."
+      }
+    ]
+  },
+  "legacySourceDigest": "c73215a22dec223606d5f70fcfd5367dec4c655a0e71365af8e5b3462de050b5",
+  "audit": {
+    "disposition": "supported",
+    "source_completeness_argument": "Read every section of the assigned extraction manuscript and the complete Lean string. The single bound clause covers all three outer powers, all three unpowered inner sums, both domain bounds and the entire factored right side. The assigned quotation includes that entire formula and the excerpt and Lean fragment match literally. The target does not include the separate intermediate refinement of the cited Theorem 12. The two exact UTF-8 byte digests were independently recomputed.",
+    "clauses": [
+      {
+        "boundary_cases": "For k>=2, natural k-1 equals the ordinary nonnegative integer exponent. N-1 is real subtraction. The pair n=2,k=2 gives 78=78, and the prime-input substitution gives equality for all allowed k. No division or limit is involved.",
+        "clause": "bound",
+        "conclusion": "a^k*(b+c)+b^k*(a+c)+c^k*(a+b) >= 2*(N+1)*((N-1)^k+2*N*(N+1)^(k-1)) reproduces all coefficients, grouping and exponent positions.",
+        "definitions": "a=phi(n), b=psi(n), c=sigma(n) are natural values cast to R, and N is the real cast of n. The product-form psi uses the actual prime-factor valuations. Only a,b,c themselves, not their inner pair sums, are raised to k in the left side.",
+        "dependencies": "Only Mathlib definitions, finite products, arithmetic and natural powers occur. The conclusion is not hidden in an assumption, and the statement does not invoke a source-specific axiom or a ratio result.",
+        "hypotheses": "n>=2 and k>=2 are both explicit; there is no extra primality, coprimality or equality hypothesis.",
+        "nonvacuity": "The permitted pair (2,2), with (a,b,c)=(1,3,3), supplies a concrete instance of the target and attains the bound.",
+        "quantifiers": "Universal n,k : Nat with 2<=n and 2<=k, the same integer ranges as the source recalled theorem.",
+        "scope_and_credit": "The source credit distinguishes Dimitrov's low-power cases from Sandor-Gryszka's all-k Theorem 12 (14). The manuscript and registration identify this as earlier written work; no new mathematical priority is claimed.",
+        "verdict": "matches"
+      }
+    ],
+    "omitted_source_clauses": []
+  }
+}

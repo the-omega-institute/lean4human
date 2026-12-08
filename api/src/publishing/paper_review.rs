@@ -11,6 +11,99 @@ fn field<'a>(doc: &'a Document, key: &str) -> Result<&'a str> {
     doc.get_str(key).map_err(|_| INVALID)
 }
 
+/// Ignore display wrappers when comparing a copied assertion with its source.
+fn formula_text(value: &str) -> String {
+    let compact: String = value
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != '$')
+        .collect();
+    compact
+        .replace(r"\displaystyle", "")
+        .replace(r"\(", "")
+        .replace(r"\)", "")
+        .replace(r"\[", "")
+        .replace(r"\]", "")
+        .trim_end_matches(['.', ',', ';', '。', '，'])
+        .to_owned()
+}
+
+// An occurrence must reproduce a complete mathematical assertion from this
+// point. A symbol or a function name in an author's title is valid metadata.
+fn formula_assertions(source: &str) -> Vec<String> {
+    let separated = source
+        .replace(r"\[", "$")
+        .replace(r"\]", "$")
+        .replace(r"\(", "$")
+        .replace(r"\)", "$")
+        .replace("$$", "$");
+    source
+        .lines()
+        .chain(separated.split('$').skip(1).step_by(2))
+        .filter(|value| {
+            value.contains(['=', '<', '>', '≤', '≥', '≠', '≡', '⇒', '↔', '∈'])
+                || value.split('\\').skip(1).any(|command| {
+                    let end = command
+                        .find(|c: char| !c.is_ascii_alphabetic())
+                        .unwrap_or(command.len());
+                    matches!(
+                        &command[..end],
+                        "ge" | "geq"
+                            | "le"
+                            | "leq"
+                            | "ne"
+                            | "neq"
+                            | "equiv"
+                            | "in"
+                            | "implies"
+                            | "iff"
+                    )
+                })
+        })
+        .map(formula_text)
+        .filter(|value| value.chars().count() >= 3)
+        .collect()
+}
+
+pub(crate) fn bibliography(publication: &Value, quote: &str, statement: &str) -> Result<()> {
+    let mut assertions = formula_assertions(quote);
+    assertions.extend(formula_assertions(statement));
+    if assertions.is_empty() {
+        return Ok(());
+    }
+    let copied = |value: &Value| {
+        value.as_str().is_some_and(|value| {
+            // Only reject an assertion presented as its own block or sentence.
+            // A book title can legitimately contain the same mathematical notation.
+            let blocks = value.replace(". ", "\n");
+            let displays = value.replace(r"\[", "$$").replace(r"\]", "$$");
+            std::iter::once(value)
+                .chain(displays.split("$$").skip(1).step_by(2))
+                .chain(blocks.split(['\n', '。', ':', '：', ';', '；']))
+                .map(formula_text)
+                .any(|block| assertions.contains(&block))
+        })
+    };
+    let source_copied = copied(&publication["source"])
+        || publication["translations"]
+            .as_object()
+            .is_some_and(|translations| translations.values().any(|t| copied(&t["source"])));
+    if source_copied {
+        return Err(invalid("paper_formula_in_source"));
+    }
+    let citation_copied = |r: &Value| copied(&r["citation"]) || copied(&r["locator"]);
+    if publication["references"].as_array().is_some_and(|refs| {
+        refs.iter().any(|r| {
+            citation_copied(r)
+                || r["translations"]
+                    .as_object()
+                    .is_some_and(|ts| ts.values().any(citation_copied))
+        })
+    }) {
+        return Err(invalid("paper_formula_in_reference"));
+    }
+    Ok(())
+}
+
 struct Materials {
     manuscript: String,
     lean: String,
@@ -132,9 +225,11 @@ impl Materials {
 
 pub(crate) fn material(round: &Document, point: &Document) -> Result<Value> {
     let m = Materials::new(round, point)?;
-    Ok(
-        json!({"sourceDigest":m.expected["source"]["sha256"],"targetDigest":m.expected["target_digest"],"manuscript":m.manuscript,"lean":m.lean}),
-    )
+    let mut material = json!({"sourceDigest":m.expected["source"]["sha256"],"targetDigest":m.expected["target_digest"],"manuscript":m.manuscript,"lean":m.lean});
+    if round.get_bool("reviewBibliography").ok() == Some(true) {
+        material["bibliographyCheck"]=json!("Independently compare the source and reference citations, including translations, with the cited work, authors and locator. Report copied theorem formulas, incorrect attribution or locations with faithful=false and field-specific evidence.");
+    }
+    Ok(material)
 }
 
 pub(crate) fn check(
