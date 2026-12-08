@@ -51,8 +51,10 @@ description: 从 trureturing 线索或指定论文批量录入 Lean4Human 开放
 
 1. 比较本批候选、同一任务中已分配的条目以及库内记录。读完 `GET /api/v1/problems?tag.status=all`，将 `nextBefore` 作为下一页的 `before` 并保留筛选参数。用现有授权读完 `GET /api/v1/admin/problems`，将 `nextCursor` 作为下一页的 `before`。检查草稿、建仓中、就绪及撤回记录的详情，必要时打开已有题仓的冻结原稿、`Target.lean`、待合入和已合入 PR。公开列表的默认筛选只含待验证题。
 2. 用 DOI 或带版本 arXiv ID、原题号/页码、作者和标题别名找候选，再比对定义、量词、假设和结论。翻译、改题名或等价改写复用同一题号；同一论文的不同子问、一般题与特例分别比对。已有同题草稿时，打开原 ID 核实缺项，用 `PUT /api/v1/admin/problems/{id}` 提交当前 revision 和补齐的完整 content，用返回的新 revision 发布。已编号的条目沿原记录继续。遇到已撤回的同题，查明原记录及撤回依据，在本批标注跳过。无法判定是否重复时保留两个定位，暂停该条写入。同一命题由一个录入者提交。
-3. 发布前准备原作者、精确定位、已有成果归功、中英文题名／题面／价值、假设、Lean 输入及带定位的参考文献。Lean 定义由读者能对照原文的数学对象构成。用现有授权连接和部署的接口提交 JSON。通过 NyxID CLI 写入时显式传 `--header 'Content-Type: application/json'`。完整新题使用 `POST /api/v1/problems/publications`，每个逻辑发布保存一个小写 UUID `Idempotency-Key` 和原请求。同主体、同键、同内容可重放；已有草稿走 `POST /api/v1/admin/problems/{id}/publish` 加保存的 revision。失败读回原 ObjectId、错误和建仓步骤，已编号时按需要在原记录 `recover`。[发布字段与返回值](../../../api/src/publishing-openapi.json) · [连接与发布身份](../../../docs/identity.zh.md)
+3. 发布前准备原作者、精确定位、已有成果归功、中英文题名／题面／价值、假设、Lean 输入及带定位的参考文献。Lean 定义由读者能对照原文的数学对象构成。解码待提交的 JSON，逐项核对两种语言的题面和假设中的数学表达式，检查公式命令的反斜线，再把 `targetRegistration` 的作者、原题定位和已有成果归功对回文献。用现有授权连接和部署的接口提交 JSON。通过 NyxID CLI 写入时显式传 `--header 'Content-Type: application/json'`。完整新题使用 `POST /api/v1/problems/publications`，每个逻辑发布保存一个小写 UUID `Idempotency-Key` 和原请求。同主体、同键、同内容可重放；已有草稿走 `POST /api/v1/admin/problems/{id}/publish` 加保存的 revision。失败读回原 ObjectId、错误和建仓步骤，已编号时按需要在原记录 `recover`。[发布字段与返回值](../../../api/src/publishing-openapi.json) · [连接与发布身份](../../../docs/identity.zh.md)
 4. 评审者从 `GET /api/v1/admin/problems/{id}/review` 取冻结原稿坐标，逐项对照论文、冻结原稿和实际 `Target.lean`，提交与该版本相符的来源审核。跟进题仓维护 PR 及默认分支目标准入，读回原题号的 `ready`、题面、标签和引文。尚无完整形式化解答的题到此记录其实际状态。
+
+来源审核发现冻结稿有误时，沿用原题号，记录固定稿坐标和校正稿。以审核入口返回的固定稿为准，由原评审者复核校正内容后再完成准入。
 
 保存来源审核的原请求与响应。来源维护 PR 由 Lean4Human App 合入。应用在合并前为 `main` 安装 `Lean4Human App-only topic merges` 规则。审核已受理且维护 PR 仍为草稿时，核对原对象状态为 `submitted`，用同一审核身份向原 `POST /api/v1/admin/problems/{id}/review` 重放原请求。读回同一 PR 的草稿状态与 head，按实际触发的工作流验收。
 
