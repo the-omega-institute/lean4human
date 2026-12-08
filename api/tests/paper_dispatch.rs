@@ -271,6 +271,7 @@ pub(super) struct CommitGate {
     entered: Arc<tokio::sync::Notify>,
     release: Arc<tokio::sync::Notify>,
     lose: Arc<std::sync::atomic::AtomicBool>,
+    hold_once: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl CommitGate {
@@ -278,7 +279,11 @@ impl CommitGate {
         account == "lost" && self.lose.swap(false, std::sync::atomic::Ordering::SeqCst)
     }
     pub(super) async fn hold(&self, account: &str) {
-        if account == "slow" {
+        if account == "slow"
+            && self
+                .hold_once
+                .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
             self.entered.notify_one();
             self.release.notified().await;
         }
@@ -309,6 +314,7 @@ async fn another_account_commits_while_one_write_is_held() {
         entered: Arc::new(Default::default()),
         release: Arc::new(Default::default()),
         lose: Arc::new(true.into()),
+        hold_once: Arc::new(true.into()),
     };
     let node = app
         .paper_dispatch

@@ -538,7 +538,8 @@ async fn site_consensus_threshold_and_concurrent_versions_materialize_one_proble
         );
         let mut received = std::collections::HashMap::new();
         let mut decisive = Vec::new();
-        for i in 0..(2 * threshold) {
+        // A version may fill its spare seat before the other version gets its final reviewer.
+        for i in 0..(2 * threshold + 1) {
             let who = format!("reviewer-{i}");
             let h = agent(&who, None);
             let task = expect(&a, M::POST, claim, &h, Value::Null, 200).await;
@@ -546,9 +547,15 @@ async fn site_consensus_threshold_and_concurrent_versions_materialize_one_proble
                 .entry(task["paper"]["id"].as_str().unwrap().to_owned())
                 .or_insert(0);
             *count += 1;
+            if *count > threshold {
+                continue;
+            }
             let report = paper_ballot(&task);
             if *count == threshold {
                 decisive.push((who, report));
+                if decisive.len() == 2 {
+                    break;
+                }
             } else {
                 expect(&a, M::POST, submit, &agent(&who, None), report.clone(), 200).await;
                 expect(&a, M::POST, submit, &agent(&who, None), report, 200).await;
