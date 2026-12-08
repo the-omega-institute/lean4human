@@ -200,6 +200,40 @@ async fn commitment_expiry_and_confirmed_objection_return_evidence_and_credits()
             1
         );
     }
+    let mut amended = inventory('a');
+    amended["supersedes"] = paper["id"].clone();
+    let mut different_source = amended.clone();
+    different_source["sourceSha256"] = json!("b".repeat(64));
+    expect(
+        &app,
+        M::POST,
+        PAPERS,
+        &agent("owner"),
+        different_source,
+        409,
+    )
+    .await;
+    expect(&app, M::POST, PAPERS, &agent("alice"), amended.clone(), 409).await;
+    let mut cycle = amended.clone();
+    cycle["points"][1]["disposition"]["target"] = json!("Cor. 2");
+    expect(&app, M::POST, PAPERS, &agent("owner"), cycle, 400).await;
+    let revision = expect(&app, M::POST, PAPERS, &agent("owner"), amended, 200).await;
+    assert_ne!(revision["id"], paper["id"]);
+    assert_eq!(revision["supersedes"], paper["id"]);
+    assert_eq!(revision["sourceSha256"], paper["sourceSha256"]);
+    assert_eq!(revision["status"], "pending");
+    let endpoint = format!("{PAPERS}/{}/withdraw", revision["id"].as_str().unwrap());
+    expect(&app, M::POST, &endpoint, &agent("owner"), Value::Null, 200).await;
+    assert_eq!(
+        app.store
+            .problems()
+            .await
+            .unwrap()
+            .count_documents(doc! {})
+            .await
+            .unwrap(),
+        0
+    );
     app.store.db.drop().await.unwrap();
 }
 #[tokio::test]
