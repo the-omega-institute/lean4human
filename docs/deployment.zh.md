@@ -17,6 +17,8 @@
 
 ## 验证线上应用
 
+如本机已有资源清单，可在 `git rev-parse --path-format=absolute --git-common-dir` 返回的目录下查看 `lean4human/local-resources.md`。
+
 打开创建或更新响应中的 `url`。执行 Summary 中的状态命令，确认 `phase: ready`、网页、API 的就绪副本分别为 2 和 3，并且 `route.serving: true`。用 `images.patch.json` 核对 `pods[].app_container.image_id` 中的运行镜像摘要。访问同一域名的 `/api/app`，核对发布的 `name`、`layout` 和 `theme`。
 
 ## 合并后自动部署
