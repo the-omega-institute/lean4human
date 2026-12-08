@@ -176,14 +176,18 @@ test('live invalidations batch authenticated reads and stopping discards a late 
   const change = () => socket.onmessage!(new MessageEvent('message', { data: '{"type":"invalidate"}' }))
   change()
   change()
-  change()
+  // A vote finishing during an invalidation waits for the trailing authenticated read.
+  let confirmed = false
+  const confirmation = view.refresh()!.then(() => { confirmed = true })
   assert.equal(pending.length, 1)
   const flush = () => new Promise<void>(resolve => setImmediate(resolve))
   pending[0].resolve(Response.json({ problems: [row] }))
   await flush()
   assert.equal(pending.length, 2)
+  assert.equal(confirmed, false)
   pending[1].resolve(Response.json({ problems: [{ ...row, voted: true }] }))
-  await flush()
+  await confirmation
+  assert.equal(confirmed, true)
   assert.deepEqual(feeds, [false, true])
   change()
   view.stop()

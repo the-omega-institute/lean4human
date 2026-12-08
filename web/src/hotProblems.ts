@@ -97,7 +97,7 @@ export function watchHotProblems(
   failed: () => void, request = fetch, open?: OpenSocket,
 ) {
   const lifetime = new AbortController()
-  let reading = false
+  let reading: Promise<void> | undefined
   let again = false
   let streaming = false
   let timer: ReturnType<typeof setTimeout>
@@ -107,10 +107,17 @@ export function watchHotProblems(
     if (!streaming && !lifetime.signal.aborted) timer = setTimeout(refresh, 10 * 60 * 1000)
   }
 
-  async function refresh() {
+  function refresh() {
     if (lifetime.signal.aborted) return
-    if (reading) { again = true; return }
-    reading = true
+    if (reading) {
+      again = true
+    } else {
+      reading = readChanges()
+    }
+    return reading
+  }
+
+  async function readChanges() {
     do {
       again = false
       try {
@@ -120,7 +127,7 @@ export function watchHotProblems(
         if (!lifetime.signal.aborted) failed()
       }
     } while (again && !lifetime.signal.aborted)
-    reading = false
+    reading = undefined
     scheduleFallback()
   }
 
