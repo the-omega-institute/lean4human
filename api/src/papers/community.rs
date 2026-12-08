@@ -1,4 +1,4 @@
-//! Random invitations and immutable, account-bound review receipts.
+//! Pull-based random assignments and immutable, account-bound review receipts.
 use super::*;
 use mongodb::bson::{Bson, DateTime};
 
@@ -77,9 +77,6 @@ fn revision(row: &Document) -> Result<Document> {
     );
     Ok(filter)
 }
-fn reviewers(a: &App) -> Collection<Document> {
-    a.store.durable_collection("paperReviewers")
-}
 pub(super) async fn indexes(a: &App, rounds: &Collection<Document>) -> Result<()> {
     rounds
         .create_indexes([
@@ -102,14 +99,6 @@ pub(super) async fn indexes(a: &App, rounds: &Collection<Document>) -> Result<()
                 .build(),
         )
         .await?;
-    reviewers(a)
-        .create_index(
-            IndexModel::builder()
-                .keys(doc! {"availableUntil":1})
-                .options(IndexOptions::builder().expire_after(Duration::ZERO).build())
-                .build(),
-        )
-        .await?;
     governance::indexes(a).await
 }
 
@@ -122,6 +111,7 @@ async fn own_assignment(
     rounds: &Collection<Document>,
     key: &str,
     now: DateTime,
+    lease_valid: &Document,
 ) -> Result<Option<Value>> {
     let Some(row)=rounds.find_one(doc!{"status":{"$in":REVIEWABLE.to_vec()},"tickets":{"$elemMatch":{"account":key,"expiresAt":{"$gt":now}}}}).await? else {return Ok(None)};
     let tickets = docs(&row, "tickets")?;
@@ -129,6 +119,23 @@ async fn own_assignment(
         .iter()
         .find(|t| t.get_str("account").ok() == Some(key))
         .ok_or(DATA)?;
+    if ticket.get_bool("claimed").ok() != Some(true) {
+        // A holder returning from an older release keeps the original ID and expiry.
+        // Reserve a current seat if one remains; a live legacy report may still finish either way.
+        let mut guard = revision(&row)?;
+        guard.insert(
+            "tickets",
+            doc! {"$elemMatch":{"account":key,"id":text_field(ticket,"id")?,
+            "expiresAt":{"$gt":now},"claimed":{"$ne":true}}},
+        );
+        guard.insert("$expr", doc! {"$and":[lease_valid,open_seat()]});
+        rounds
+            .update_one(
+                guard,
+                doc! {"$set":{"tickets.$.claimed":true},"$inc":{"reviewRevision":1_i64}},
+            )
+            .await?;
+    }
     let objection = row
         .get_document("objection")
         .ok()
@@ -140,107 +147,107 @@ async fn own_assignment(
     ))
 }
 
-/// Draw a round and then draw eligible accounts from the currently available pool.
-/// Invitations live in the round, so a report and its consumed seat share a CAS.
-async fn distribute(a: &App, rounds: &Collection<Document>, now: DateTime) -> Result<()> {
+/// Only tickets issued in response to an active claim reserve capacity. Legacy
+/// invitations can still submit their original report until a phase ends.
+fn open_seat() -> Document {
+    let claimed = doc! {"$size":{"$filter":{
+        "input":{"$ifNull":["$tickets",[]]}, "as":"ticket",
+        "cond":{"$eq":["$$ticket.claimed",true]}
+    }}};
+    doc! {"$lt":[claimed,{"$cond":[{"$eq":["$status","adjudicating"]},1,
+    {"$subtract":[{"$ifNull":["$approvalThreshold",3]},{"$ifNull":["$approvals",0]}]}]}]}
+}
+
+fn claim_candidates(account: &str) -> Document {
+    doc! {
+        "status":{"$in":REVIEWABLE.to_vec()}, "decisionWork":{"$ne":"select"},
+        "owner":{"$ne":account}, "reviewAuthors":{"$ne":account},
+        "votes.account":{"$ne":account}, "tickets.account":{"$ne":account},
+        "$expr":open_seat()
+    }
+}
+
+/// Called by the dispatcher for the authenticated request principal only.
+pub(crate) async fn claim_for(a: &App, account: &str, valid_until: DateTime) -> Result<Value> {
+    if governance::restriction(a, account).await? != "normal" {
+        return Err(REVOKED);
+    }
+    let rounds = collection(a).await?;
+    // The dispatcher lease and its expiry are both judged on the MongoDB primary.
+    let lease_valid = doc! {"$lt":["$$NOW",valid_until]};
+    let now = DateTime::now();
+    if let Some(task) = own_assignment(rounds, account, now, &lease_valid).await? {
+        return Ok(task);
+    }
     rounds
         .update_many(
-            doc! {"status":{"$in":REVIEWABLE.to_vec()},"tickets.expiresAt":{"$lte":now}},
+            doc! {"status":{"$in":REVIEWABLE.to_vec()},"tickets.expiresAt":{"$lte":now},"$expr":&lease_valid},
             doc! {"$pull":{"tickets":{"expiresAt":{"$lte":now}}},"$inc":{"reviewRevision":1_i64}},
         )
         .await?;
-    let candidate = doc! {"decisionWork":{"$ne":"select"},"$or":[{"status":"pending","$expr":{"$lt":[
-    {"$add":[{"$size":{"$ifNull":["$tickets",[]]}},{"$ifNull":["$approvals",0]}]},{"$ifNull":["$approvalThreshold",3]}]}},
-    {"status":"adjudicating","tickets.0":{"$exists":false}}]};
-    let Some(row) = rounds
-        .aggregate([doc! {"$match":candidate}, doc! {"$sample":{"size":1}}])
-        .await?
-        .try_next()
-        .await?
-    else {
-        return Ok(());
-    };
-    let mut excluded = if row.contains_key("decisionSlot") {
-        authors(rounds, &row).await?
-    } else {
-        vec![text_field(&row, "owner")?.to_owned()]
-    };
-    for entry in docs(&row, "votes")?
-        .into_iter()
-        .chain(docs(&row, "tickets")?)
-    {
-        excluded.push(text_field(entry, "account")?.to_string());
-    }
-    let tickets = docs(&row, "tickets")?;
-    let capacity = if row.get_str("status").ok() == Some("adjudicating") {
-        1
-    } else {
-        threshold(&row)? as i32 - row.get_i32("approvals").unwrap_or(0) - tickets.len() as i32
-    };
-    if capacity <= 0 {
-        return Ok(());
-    }
-    let candidates:Vec<Document>=reviewers(a).aggregate([
-        doc!{"$match":{"_id":{"$nin":excluded},"availableUntil":{"$gt":now}}},
-        doc!{"$lookup":{"from":"papers","localField":"_id","foreignField":"tickets.account",
-            "pipeline":[{"$match":{"status":{"$in":REVIEWABLE.to_vec()}}},{"$project":{"_id":1}}],"as":"busy"}},
-        doc!{"$match":{"busy.0":{"$exists":false}}},doc!{"$sample":{"size":capacity}}
-    ]).await?.try_collect().await?;
-    let mut invitations = Vec::new();
-    for candidate in candidates {
-        let key = text_field(&candidate, "_id")?;
-        if governance::restriction(a, key).await? == "normal" {
-            invitations.push(doc!{"account":key,"id":ObjectId::new().to_hex(),"issuedAt":now,"expiresAt":date_after(now,DAY_MS)});
+    let mut filter = claim_candidates(account);
+    let mut omitted = Vec::new();
+    loop {
+        let candidate = rounds
+            .aggregate([
+                doc! {"$match":&filter},
+                doc! {"$sample":{"size":1}},
+                doc! {"$project":{"_id":1,"owner":1,"status":1,"reviewRevision":1,
+                "reviewAuthors":1,"decisionSlot":1,"supersedes":1,"leaseValid":&lease_valid}},
+            ])
+            .await?
+            .try_next()
+            .await?;
+        let Some(row) = candidate else {
+            return Ok(
+                own_assignment(rounds, account, DateTime::now(), &lease_valid)
+                    .await?
+                    .unwrap_or_else(|| json!({"paper":null})),
+            );
+        };
+        if !row.get_bool("leaseValid").map_err(|_| DATA)? {
+            return Err(ApiError(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "paper_dispatch_lease_expired",
+            ));
         }
-    }
-    if !invitations.is_empty() {
-        match rounds
-            .update_one(
-                revision(&row)?,
-                doc! {"$push":{"tickets":{"$each":invitations}},"$inc":{"reviewRevision":1_i64}},
-            )
-            .await
+        if row.contains_key("decisionSlot")
+            && !row.contains_key("reviewAuthors")
+            && authors(rounds, &row)
+                .await?
+                .iter()
+                .any(|author| author == account)
         {
+            omitted.push(row.get_object_id("_id").map_err(|_| DATA)?);
+            filter.insert("_id", doc! {"$nin":&omitted});
+            continue;
+        }
+        let issued = DateTime::now();
+        let ticket = doc! {"account":account,"id":ObjectId::new().to_hex(),"claimed":true,
+        "issuedAt":issued,"expiresAt":date_after(issued,DAY_MS)};
+        let mut guard = revision(&row)?;
+        guard.insert("$expr", &lease_valid);
+        let saved = rounds
+            .update_one(
+                guard,
+                doc! {"$push":{"tickets":ticket},"$inc":{"reviewRevision":1_i64}},
+            )
+            .await;
+        match saved {
             Ok(_) => {}
             Err(e) if store::duplicate_key(&e) => {}
             Err(e) => return Err(e.into()),
         }
+        if let Some(task) = own_assignment(rounds, account, DateTime::now(), &lease_valid).await? {
+            return Ok(task);
+        }
     }
-    Ok(())
 }
 
-#[utoipa::path(post,path="/api/v1/papers/review-task",operation_id="claimIndependentPaperReview",security(("NyxIDProxy"=[])),responses((status=200,description="Register availability for 24 hours. Returns the same random assignment until expiry, or a null paper if no assignment is ready.")))]
+#[utoipa::path(post,path="/api/v1/papers/review-task",operation_id="claimIndependentPaperReview",security(("NyxIDProxy"=[])),responses((status=200,description="Return the caller's active assignment or assign this caller a random eligible round for 24 hours. A null paper means no eligible round was available.")))]
 async fn claim(State(a): State<App>, h: HeaderMap) -> Result<Json<Value>> {
-    let key = principal(&a, &h, true).await?;
-    let rounds = collection(&a).await?;
-    if governance::restriction(&a, &key).await? != "normal" {
-        return Err(REVOKED);
-    }
-    let now = DateTime::now();
-    if let Some(task) = own_assignment(rounds, &key, now).await? {
-        return Ok(Json(task));
-    }
-    let pool = reviewers(&a);
-    let filter = doc! {"_id":&key};
-    let update = doc! {"$set":{"availableUntil":date_after(now,DAY_MS)}};
-    match pool
-        .update_one(filter.clone(), update.clone())
-        .upsert(true)
-        .await
-    {
-        Err(e) if store::duplicate_key(&e) => {
-            pool.update_one(filter, update).await?;
-        }
-        other => {
-            other?;
-        }
-    }
-    distribute(&a, rounds, now).await?;
-    Ok(Json(
-        own_assignment(rounds, &key, now)
-            .await?
-            .unwrap_or_else(|| json!({"paper":null})),
-    ))
+    let account = principal(&a, &h, true).await?;
+    Ok(Json(crate::paper_dispatch::claim(&a, &account).await?))
 }
 
 fn replay(row: &Document, account: &str, report: &Document) -> Result<Option<Json<Value>>> {
@@ -266,8 +273,9 @@ async fn review(
     let rounds = collection(&a).await?;
     let oid = parse_id(&report.paper_id)?;
     let submitted = serialize_to_document(&report).map_err(|_| BAD)?;
-    // At most three active seats compete within the current phase. Refresh only after a failed CAS.
-    for _ in 0..4 {
+    // Re-read after a concurrent revision. The original phase, receipt and expiry
+    // decide whether an outstanding legacy or current report can still count.
+    loop {
         let row = rounds.find_one(doc! {"_id":oid}).await?.ok_or(STALE)?;
         if let Some(receipt) = replay(&row, &key, &submitted)? {
             if row.get_str("decisionWork").ok() == Some("select") {
@@ -400,7 +408,6 @@ async fn review(
             return Ok(Json(json!({"recorded":true})));
         }
     }
-    Err(STALE)
 }
 fn submitted_size(report: &Document) -> Result<usize> {
     mongodb::bson::serialize_to_vec(report)

@@ -12,7 +12,7 @@ jobs:
         ports:
           - 6379/tcp
         options: --health-cmd "redis-cli ping" --health-interval 5s --health-retries 12 --health-timeout 3s
-      mongodb:
+      mongodb: &mongodb
         image: mongo:7.0.34
         ports:
           - 27017/tcp
@@ -42,6 +42,15 @@ jobs:
           cargo clippy --all-targets --locked -- -D warnings
           cargo test --locked
           cargo test --locked -- --ignored
+  check-image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    services:
+      mongodb: *mongodb
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
       - name: Build and start the production image
         id: container
         run: |
