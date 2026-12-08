@@ -92,7 +92,7 @@ struct VoteSummary {
 
 fn group_votes(voter: Option<String>) -> Document {
     doc! {"$group": {
-        "_id": null, "voteCount": {"$sum": 1},
+        "_id": "$problemId", "voteCount": {"$sum": 1},
         "voted": {"$max": {"$eq": ["$voter", voter]}}
     }}
 }
@@ -101,6 +101,8 @@ fn group_votes(voter: Option<String>) -> Document {
 #[serde(rename_all = "camelCase")]
 struct HotProblem {
     problem_id: String,
+    #[serde(skip)]
+    published_at: Option<DateTime>,
     title: String,
     #[serde(flatten)]
     subjects: Subjects,
@@ -129,35 +131,43 @@ async fn hot(
         .map_err(|_| UNAVAILABLE)?;
     if let Some(voter) = voter.filter(|_| !problems.is_empty()) {
         let ids: Vec<_> = problems.iter().map(|problem| &problem.problem_id).collect();
-        let voted: Vec<VotedProblem> = app
+        let mut votes: HashMap<_, _> = app
             .problem_votes
             .collection(&app.store.db)
             .await?
-            .clone_with_type::<VotedProblem>()
-            .find(doc! {"problemId": {"$in": ids}, "voter": voter})
-            .projection(doc! {"_id": 0, "problemId": 1})
+            .aggregate([
+                doc! {"$match": {"problemId": {"$in": ids}}},
+                group_votes(Some(voter)),
+            ])
+            .with_type::<ProblemBallot>()
             .hint(Hint::Name(VOTER_INDEX.to_owned()))
             .collation(catalog_collation())
             .max_time(crate::problems::MAX_TIME)
             .await?
+            .map_ok(|row| (row.problem_id, row.summary))
             .try_collect()
             .await?;
-        let voted: std::collections::HashSet<_> =
-            voted.into_iter().map(|row| row.problem_id).collect();
         for problem in &mut problems {
-            if voted.contains(&problem.problem_id) {
-                problem.voted = true;
-                problem.vote_count = problem.vote_count.max(1);
-            }
+            let summary = votes.remove(&problem.problem_id).unwrap_or_default();
+            problem.vote_count = summary.vote_count;
+            problem.voted = summary.voted;
         }
+        problems.sort_unstable_by(|a, b| {
+            b.vote_count
+                .cmp(&a.vote_count)
+                .then_with(|| b.published_at.cmp(&a.published_at))
+                .then_with(|| b.problem_id.cmp(&a.problem_id))
+        });
     }
     Ok(Json(HotProblems { problems }))
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct VotedProblem {
+struct ProblemBallot {
+    #[serde(rename = "_id")]
     problem_id: String,
+    #[serde(flatten)]
+    summary: VoteSummary,
 }
 
 pub(super) type HotProblemsBoard = PeriodicSnapshot<HotProblemsSource>;
@@ -281,6 +291,7 @@ impl RankedProblem {
                 code,
                 HotProblem {
                     problem_id: problem_id.clone(),
+                    published_at: row.published_at,
                     title: display.title,
                     subjects: display.subjects,
                     tags,
