@@ -10,6 +10,7 @@ mod github_binding;
 mod identity;
 mod leaderboard;
 mod pagination;
+mod papers;
 mod permissions;
 mod problem_ids;
 mod problems;
@@ -240,6 +241,7 @@ fn portal(app: App) -> summer::app::AppBuilder {
         .merge(problems::routes())
         .merge(votes::routes())
         .merge(publishing::routes())
+        .merge(papers::routes())
         .merge(permissions::routes())
         .route("/api/v1/account/contributions", get(contributions::list))
         .route("/api/v1/leaderboard", get(leaderboard::read))

@@ -363,3 +363,27 @@ pub(crate) fn elaborated(
 ) -> bool {
     schema && environment && sole_target && closed_proposition
 }
+
+/// Each independent principal can contribute one ballot to an immutable inventory.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[derive(Debug, PartialEq)]
+pub(crate) enum PaperDecision {
+    Pending,
+    Accepted,
+    ChangesRequested,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    (r is Accepted) == (approvals >= 3 && objections < 3),
+    (r is ChangesRequested) == (objections >= 3),
+    (r is Pending) == (approvals < 3 && objections < 3),
+))]
+pub(crate) fn paper_decision(approvals: usize, objections: usize) -> PaperDecision {
+    if objections >= 3 {
+        PaperDecision::ChangesRequested
+    } else if approvals >= 3 {
+        PaperDecision::Accepted
+    } else {
+        PaperDecision::Pending
+    }
+}

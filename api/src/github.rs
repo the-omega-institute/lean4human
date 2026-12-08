@@ -195,10 +195,18 @@ impl GitHub {
         &self,
         session: &VerifiedBrowserSession,
     ) -> Result<Option<Identity>> {
+        self.identity_for(&session.issuer, &session.subject).await
+    }
+
+    pub(crate) async fn identity_for(
+        &self,
+        issuer: &str,
+        subject: &str,
+    ) -> Result<Option<Identity>> {
         Ok(self
             .identities()
             .await?
-            .find_one(principal(session))
+            .find_one(doc! {"issuer": issuer, "subject": subject})
             .await?)
     }
 

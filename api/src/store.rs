@@ -18,7 +18,7 @@ const ID_UNAVAILABLE: ApiError =
 const PROBLEM_ID_PREFIX: &str = "problemIdPrefix";
 const PUBLICATION_REQUEST: &str = "publicationRequest";
 
-fn duplicate_key(error: &mongodb::error::Error) -> bool {
+pub(crate) fn duplicate_key(error: &mongodb::error::Error) -> bool {
     match error.kind.as_ref() {
         ErrorKind::Command(error) => error.code == 11000,
         ErrorKind::Write(WriteFailure::WriteError(error)) => error.code == 11000,
@@ -28,6 +28,7 @@ fn duplicate_key(error: &mongodb::error::Error) -> bool {
 
 pub struct Store {
     pub db: Database,
+    pub(crate) papers: OnceCell<Collection<Document>>,
     threads: OnceCell<Collection<Document>>,
     grants: OnceCell<Collection<Document>>,
     problems: OnceCell<Collection<Document>>,
@@ -53,6 +54,7 @@ impl Store {
             .unwrap_or_else(|| client.database("chrono_app"));
         Ok(Self {
             db,
+            papers: OnceCell::new(),
             threads: OnceCell::new(),
             grants: OnceCell::new(),
             problems: OnceCell::new(),
@@ -207,7 +209,7 @@ impl Store {
         Err(ID_UNAVAILABLE)
     }
 
-    fn durable_collection(&self, name: &str) -> Collection<Document> {
+    pub(crate) fn durable_collection(&self, name: &str) -> Collection<Document> {
         let concern = WriteConcern::builder()
             .w(Acknowledgment::Majority)
             .journal(true)

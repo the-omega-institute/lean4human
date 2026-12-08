@@ -19,7 +19,7 @@ export function formatEventTime(locale: Locale, value?: string | null) {
   return formatter.format(instant)
 }
 
-export const portalPages = ['home', 'problems', 'leaderboard', 'story', 'account', 'admin', 'permission-guide'] as const
+export const portalPages = ['home', 'problems', 'papers', 'leaderboard', 'story', 'account', 'admin', 'permission-guide'] as const
 export type Page = typeof portalPages[number]
 
 export function pageHref(locale: Locale, page: Page): string {

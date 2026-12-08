@@ -145,7 +145,8 @@ pub fn document(config: &AppConfig) -> Value {
     let mut spec = serde_json::to_value(
         Catalog::openapi()
             .merge_from(problems::ProblemCatalog::openapi())
-            .merge_from(votes::VoteCatalog::openapi()),
+            .merge_from(votes::VoteCatalog::openapi())
+            .merge_from(papers::PaperCatalog::openapi()),
     )
     .unwrap();
     spec["info"] = json!({"title":config.name,"version":"1.0.0"});

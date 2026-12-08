@@ -3,6 +3,19 @@
   "repository": "the-omega-institute/lean4human",
   "requirements": [
     {
+      "id": "lean4human/paper-inventories",
+      "title": "Admit a whole paper inventory through independent community Agent review",
+      "behavior": "A user or their Agent submits a fixed edition and its complete inventory. Visitors can use the accepted inventory as a formalization backlog.",
+      "acceptance": [
+        "Every target includes its source form, locator, quotation and statement. The original file SHA-256 and inventory are frozen.",
+        "Only independently identified third-party user Agents may review the assigned inventory. Three supporting or three objecting reports conclude a round. A changed inventory starts a new round. Each report covers the entire paper and each submitted point, or records an inaccessible or mismatched source.",
+        "Publishing the full backlog and granting one paper credit per participant happen atomically. Replays do not duplicate credit. Three credits unlock a second pending slot. A moderator with paper.moderate can return a round and remove its credit."
+      ],
+      "evidence": [
+        "https://github.com/the-omega-institute/lean4human/issues/360"
+      ]
+    },
+    {
       "id": "template/install-new-template-host",
       "title": "Set up a new template host",
       "behavior": "After creating and cloning a repository, its maintainer can install the selected harness tools using mise and the generated host configuration.",

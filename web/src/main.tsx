@@ -6,6 +6,7 @@ import '@fontsource-variable/mona-sans/wght.css'
 import '@fontsource-variable/geist/wght.css'
 import '@fontsource-variable/inter/wght.css'
 import '@fontsource-variable/inter-tight/wght.css'
+import { PapersPage } from './PapersPage'
 import { ProblemsPage } from './ProblemsPage'
 import { catalogHref, problemRoute } from './problems'
 import { LeaderboardPage } from './LeaderboardPage'
@@ -51,7 +52,7 @@ function Application() {
     : page === 'permission-guide' ? messages(locale, 'permissionGuide').title
     : page === 'account' ? messages(locale, 'account').title : t[page]
   const [accountMenuOpen, setAccountMenuOpen] = useState(false)
-  const account = useBrowserAccount(accountMenuOpen || page === 'account')
+  const account = useBrowserAccount(accountMenuOpen || page === 'account' || page === 'papers')
   const showService = Boolean(base && (base.agentService || location.protocol === 'https:'))
   const atService = page === 'account' && location.hash === '#registration-heading'
   const anchorHeading = atService ? 'registration-heading' : null
@@ -158,7 +159,7 @@ function Application() {
         <BrandMark />Lean4Human
       </a>
       <nav className="main-nav" aria-label={t.nav}>
-        {portalPages.filter(id => id === 'home' || id === 'problems' || id === 'leaderboard' || id === 'story').map(id =>
+        {portalPages.filter(id => id === 'home' || id === 'problems' || id === 'papers' || id === 'leaderboard' || id === 'story').map(id =>
           <a key={id} aria-current={page === id ? 'page' : undefined} href={pageHref(locale, id)}>{t[id]}</a>)}
       </nav>
       <div className="portal-tools">
@@ -169,6 +170,7 @@ function Application() {
     </div></header>
     {page === 'home' ? <HomePage locale={locale} account={account} />
       : page === 'problems' ? <ProblemsPage account={account} locale={locale} url={new URL(location.href)} />
+      : page === 'papers' ? <PapersPage key={JSON.stringify([subject,locale])} locale={locale} subject={subject} id={new URLSearchParams(location.search).get('id')} />
       : page === 'leaderboard' ? <LeaderboardPage locale={locale} />
       : page === 'story' ? <StoryPage locale={locale} />
       : page === 'permission-guide' ? <PermissionGuide locale={locale} />
