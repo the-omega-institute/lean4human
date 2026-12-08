@@ -260,11 +260,17 @@ pub(super) async fn sanction(
 ) -> Result<Json<Value>> {
     let actor = moderator(&a, &h, Method::POST).await?;
     finding(&input.reason, &input.evidence)?;
-    let severity = match (input.category.as_str(), input.restriction.as_str()) {
-        ("recurrent-quality" | "fabrication" | "collusion" | "circumvention", "downgraded") => 1,
-        ("fabrication" | "collusion" | "circumvention", "banned") => 2,
-        _ => return Err(BAD),
+    let cause = match input.category.as_str() {
+        "recurrent-quality" => revisions::Cause::Quality,
+        "fabrication" | "collusion" | "circumvention" => revisions::Cause::Abuse,
+        _ => revisions::Cause::Other,
     };
+    let restriction_kind = match input.restriction.as_str() {
+        "downgraded" => revisions::Restriction::Downgrade,
+        "banned" => revisions::Restriction::Ban,
+        _ => revisions::Restriction::Other,
+    };
+    let severity = revisions::sanction(cause, restriction_kind).ok_or(BAD)?;
     let rounds = collection(&a).await?;
     let row = rounds
         .find_one(doc! {"_id":parse_id(&raw)?})
@@ -347,12 +353,16 @@ pub(super) async fn resolve(
     collection(&a).await?;
     let c = cases(&a);
     let oid = parse_id(&raw)?;
-    let status = if input.restore { "restored" } else { "upheld" };
+    let (decision, active) = revisions::resolve_appeal(input.restore);
+    let status = match decision {
+        revisions::Appeal::Restored => "restored",
+        revisions::Appeal::Upheld => "upheld",
+    };
     let row = c
         .find_one_and_update(
             doc! {"_id":oid,"kind":"sanction","appealStatus":"pending"},
             doc! {"$set":{"appealStatus":status,
-            "active":!input.restore,"decisionReason":&input.reason,"decidedBy":actor}},
+            "active":active,"decisionReason":&input.reason,"decidedBy":actor}},
         )
         .return_document(ReturnDocument::After)
         .await?;
@@ -382,39 +392,37 @@ pub(super) async fn moderate(
     for _ in 0..3 {
         let row = rounds.find_one(doc! {"_id":oid}).await?.ok_or(MISSING)?;
         let stage = text_field(&row, "status")?;
-        if stage == "returned"
-            || (stage == "materializing" && row.get_bool("pauseRequested").ok() == Some(true))
-        {
-            return if row.get_str("reason").ok() == Some(&input.reason) {
-                Ok(Json(summary(&row)?))
-            } else {
-                Err(STALE)
-            };
-        }
+        use revisions::Moderation;
+        let action = revisions::moderation(
+            Phase::from_stored(stage),
+            row.get_bool("pauseRequested").ok() == Some(true),
+            row.get_str("reason").ok() == Some(&input.reason),
+        );
         let mut set = doc! {"reason":&input.reason,"moderatedBy":&actor};
-        match stage {
-            "pending" | "adjudicating" | "verified" | "blocked" | "completed"
-            | "changes-requested" => {
-                set.extend(doc! {"status":"returned","active":false,"credits":[]});
+        match action {
+            Moderation::Replay => return Ok(Json(summary(&row)?)),
+            Moderation::Reject => return Err(STALE),
+            Moderation::Return => {
+                set.extend(doc! {"status":"returned","active":false,"credits":[]})
             }
-            "materializing" => {
+            Moderation::Pause => {
                 set.insert("pauseRequested", true);
             }
-            _ => return Err(STALE),
         }
         let mut update = doc! {"$set":set};
-        if stage != "materializing" {
+        if matches!(action, Moderation::Return) {
             update.insert(
                 "$pull",
                 doc! {"tickets":cancellable_tickets(DateTime::now())},
             );
             update.insert("$push", doc! {"milestones":milestone("returned")});
         }
+        let mut guard = doc! {"_id":oid,"status":stage,"decisionWork":{"$ne":"select"}};
+        if matches!(action, Moderation::Pause) {
+            guard.insert("pauseRequested", doc! {"$ne":true});
+        }
         if let Some(updated) = rounds
-            .find_one_and_update(
-                doc! {"_id":oid,"status":stage,"decisionWork":{"$ne":"select"}},
-                update,
-            )
+            .find_one_and_update(guard, update)
             .return_document(ReturnDocument::After)
             .await?
         {
