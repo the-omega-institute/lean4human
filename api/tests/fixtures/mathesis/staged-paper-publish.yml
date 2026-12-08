@@ -61,17 +61,26 @@ jobs:
             push|workflow_dispatch) evidence_step='Extract target statements for maintenance validation' ;;
             *) exit 1 ;;
           esac
+          # A completed run can reach this workflow before GitHub finishes indexing
+          # its steps. Skip only when the original job or a required step was skipped.
           produced=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$ORIGIN_RUN/attempts/$ORIGIN_ATTEMPT/jobs?per_page=100" |
-            jq -r --arg step "$evidence_step" 'any(.jobs[];
-              .name == "Paper contribution checks" and .conclusion == "success" and
-              any(.steps[]; .name == $step and .conclusion == "success") and
-              any(.steps[]; .name == "Preserve actual inputs and receipts" and .conclusion == "success"))')
+            jq -r --arg step "$evidence_step" '
+              def needs_receipt_publisher($evidence_step):
+                [.jobs[] | select(.name == "Paper contribution checks")] |
+                if length != 1 then true
+                else .[0] |
+                  (.conclusion == "skipped" or
+                   any(.steps[]?;
+                     (.name == $evidence_step or .name == "Preserve actual inputs and receipts") and
+                     .conclusion == "skipped")) | not
+                end;
+              needs_receipt_publisher($step)')
           echo "produced=$produced" >> "$GITHUB_OUTPUT"
       - if: github.event_name == 'workflow_dispatch' || steps.origin.outputs.produced == 'true'
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           repository: the-omega-institute/mathesis
-          ref: abebdce16014650a62b105edfc9566425543bd7f
+          ref: 37a30f9844354f84a03ea53e59afca8da5f730cf
           persist-credentials: false
       - if: github.event_name == 'workflow_dispatch' || steps.origin.outputs.produced == 'true'
         uses: dtolnay/rust-toolchain@1961bfc0c4a8bf07e0a0c98e1e2459c642ea70a0
@@ -84,4 +93,4 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          sdk/proof-harness/target/release/mathesis-proof-harness paper-publish "$GITHUB_EVENT_PATH" "$GITHUB_REPOSITORY" abebdce16014650a62b105edfc9566425543bd7f
+          sdk/proof-harness/target/release/mathesis-proof-harness paper-publish "$GITHUB_EVENT_PATH" "$GITHUB_REPOSITORY" 37a30f9844354f84a03ea53e59afca8da5f730cf

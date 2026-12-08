@@ -235,12 +235,16 @@ async fn hold(
     if error.0.is_server_error() {
         return Err(error);
     }
-    c.update_one(
+    let id = filter.get_object_id("_id").map_err(|_| INVALID)?;
+    let changed = c.update_one(
         filter,
         doc! {"$set":{"status":"blocked","active":false,"blockedReason":error.1,"blockedLocator":locator},
         "$unset":{"writingPoint":""}},
     )
     .await?;
+    if changed.modified_count == 1 {
+        tracing::warn!(event="paper_plan_state", round_id=%id, status="blocked", code=error.1);
+    }
     Ok(())
 }
 
@@ -255,6 +259,9 @@ pub(crate) async fn execute(a: &App, id: ObjectId) -> Result<()> {
     let Some(round) = papers.find_one(selection).await? else {
         return Ok(());
     };
+    if round.contains_key("decisionSlot") && !super::decision::owns(a, &round).await? {
+        return Err(INVALID);
+    }
     let status = field(&round, "status")?;
     let base = doc! {"_id":id,"active":true,"status":status};
     let items = match prepare(&round) {
@@ -303,6 +310,7 @@ pub(crate) async fn execute(a: &App, id: ObjectId) -> Result<()> {
         if changed.matched_count == 0 {
             return Ok(());
         }
+        tracing::info!(event="paper_plan_state", round_id=%id, status="materializing");
     }
     loop {
         let active = doc! {"_id":id,"status":"materializing","active":true};
@@ -334,9 +342,10 @@ pub(crate) async fn execute(a: &App, id: ObjectId) -> Result<()> {
             }
             progress.insert("pauseRequested", doc! {"$ne":true});
             if index == items.len() {
-                papers
-                    .update_one(progress, doc! {"$set":{"status":"completed","deliveryPending":items.iter().any(|item|item.draft.is_some())}})
-                    .await?;
+                let completed=papers.update_one(progress, doc! {"$set":{"status":"completed","deliveryPending":items.iter().any(|item|item.draft.is_some())}}).await?;
+                if completed.modified_count == 1 {
+                    tracing::info!(event="paper_plan_state", round_id=%id, status="completed");
+                }
                 return Ok(());
             }
             if index > items.len() {
@@ -368,11 +377,16 @@ pub(crate) async fn execute(a: &App, id: ObjectId) -> Result<()> {
                 .await
             }
         };
+        let problem = receipt.get_str("problemId").ok().map(str::to_owned);
         let mut update = doc! {"$push":{"planResults":receipt},"$inc":{"planCursor":1},"$unset":{"writingPoint":""}};
         if item.draft.is_some() {
             update.insert("$set", doc! {"deliveryPending":true});
         }
-        papers.update_one(progress, update).await?;
+        if papers.update_one(progress, update).await?.modified_count == 1 && item.draft.is_some() {
+            if let Some(name) = problem {
+                tracing::info!(event="paper_problem_recorded", round_id=%id, problem_id=%name);
+            }
+        }
     }
 }
 
@@ -386,6 +400,7 @@ pub(crate) async fn run_pending(a: &App) {
 }
 
 pub(crate) async fn run_due(a: &App) -> Result<()> {
+    super::decision::recover(a).await?;
     let mut rows = super::collection(a)
         .await?
         .find(executable_rounds())
@@ -394,7 +409,7 @@ pub(crate) async fn run_due(a: &App) -> Result<()> {
     while let Some(row) = rows.try_next().await? {
         let id = row.get_object_id("_id").map_err(|_| INVALID)?;
         if let Err(error) = execute(a, id).await {
-            tracing::error!(event = "paper_plan_execution_failed", code = error.1);
+            tracing::error!(event = "paper_plan_execution_failed", round_id=%id, code = error.1);
         }
     }
     if a.problem_provisioner.configured() {
@@ -426,13 +441,16 @@ async fn deliver_pending(a: &App) -> Result<()> {
                 Ok(stage) => {
                     finished &= matches!(stage.as_str(), "ready" | "deleted");
                     if receipt.get_str("publicationStage").ok() != Some(&stage) {
-                        papers.update_one(doc!{"_id":round,"deliveryPending":true,"planResults":{"$elemMatch":{"draftId":id.to_hex(),"publicationStage":receipt.get("publicationStage")}}},
-                            doc!{"$set":{"planResults.$.publicationStage":stage}}).await?;
+                        let changed = papers.update_one(doc!{"_id":round,"deliveryPending":true,"planResults":{"$elemMatch":{"draftId":id.to_hex(),"publicationStage":receipt.get("publicationStage")}}},
+                            doc!{"$set":{"planResults.$.publicationStage":&stage}}).await?;
+                        if changed.modified_count == 1 {
+                            tracing::info!(event="paper_target_state",round_id=%round,problem_id=name,status=%stage);
+                        }
                     }
                 }
                 Err(error) => {
                     finished = false;
-                    tracing::error!(event = "paper_target_delivery_failed", code = error.1);
+                    tracing::error!(event = "paper_target_delivery_failed", round_id=%round, problem_id=name, code = error.1);
                 }
             }
         }

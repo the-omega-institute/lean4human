@@ -69,6 +69,26 @@ fn inventory(statement: &str) -> Value {
         point("Lemma 4","The source records a separate theorem.","external",Some("https://example.org/src/commit/123/Lemma"))]})
 }
 
+fn paper_ballot(task: &Value) -> Value {
+    let checks:Vec<_>=task["paper"]["points"].as_array().unwrap().iter().map(|point|{
+            let mut d=point["disposition"].clone();
+            let object=d.as_object_mut().unwrap();
+            object.remove("publication");
+            object.remove("proposal");
+            let mut check=json!({"locator":point["locator"],"faithful":true,"evidence":"Verified the scope and checked the cited pages.","disposition":d});
+            if d["kind"]=="create"{
+                let material=&point["reviewMaterial"];
+                assert!(material["manuscript"].as_str().unwrap().contains(point["quote"].as_str().unwrap()));
+                check["sourceDigest"]=material["sourceDigest"].clone();
+                check["targetDigest"]=material["targetDigest"].clone();
+                check["audit"]=review_evidence(point["quote"].as_str().unwrap())["audit"].clone();
+            }
+            check
+        }).collect();
+    json!({"paperId":task["paper"]["id"],"assignmentId":task["assignmentId"],
+            "sourceSha256":task["paper"]["sourceSha256"],"complete":true,"coverage":"All four statements and the final appendix were examined.","checks":checks})
+}
+
 async fn verified(a: &App, submission: Value) -> ObjectId {
     let bad_excerpt = "This quotation is absent from the source.";
     let mut bad = submission.clone();
@@ -99,23 +119,7 @@ async fn verified(a: &App, submission: Value) -> ObjectId {
         )
         .await;
         assert_eq!(task["paper"]["id"], id.to_hex());
-        let checks:Vec<_>=task["paper"]["points"].as_array().unwrap().iter().map(|point|{
-            let mut d=point["disposition"].clone();
-            let object=d.as_object_mut().unwrap();
-            object.remove("publication");
-            object.remove("proposal");
-            let mut check=json!({"locator":point["locator"],"faithful":true,"evidence":"Verified the scope and checked the cited pages.","disposition":d});
-            if d["kind"]=="create"{
-                let material=&point["reviewMaterial"];
-                assert!(material["manuscript"].as_str().unwrap().contains(point["quote"].as_str().unwrap()));
-                check["sourceDigest"]=material["sourceDigest"].clone();
-                check["targetDigest"]=material["targetDigest"].clone();
-                check["audit"]=review_evidence(point["quote"].as_str().unwrap())["audit"].clone();
-            }
-            check
-        }).collect();
-        let report = json!({"paperId":paper["id"],"assignmentId":task["assignmentId"],
-            "sourceSha256":paper["sourceSha256"],"complete":true,"coverage":"All four statements and the final appendix were examined.","checks":checks});
+        let report = paper_ballot(&task);
         if index == 0 {
             let mut wrong = report.clone();
             wrong["checks"][0]["targetDigest"] = json!("f".repeat(64));
@@ -456,4 +460,361 @@ async fn paper_execution_drives_a_verified_inventory_into_the_public_catalogue()
     assert_eq!(plan["planResults"][0]["publicationStage"], "ready");
     assert_eq!(github.lock().await.generate_calls, 1);
     a.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn site_consensus_threshold_and_concurrent_versions_materialize_one_problem() {
+    for threshold in [2, 4] {
+        let (mut a, upstream, _provider) = setup().await;
+        let mut second_config = mongo_settings();
+        second_config.insert("MONGODB_DATABASE".into(), a.store.db.name().to_owned());
+        enable_proxy(&mut second_config);
+        second_config.extend(provider::settings());
+        let replica = || async {
+            let mut new = Application::new(defaults(), &second_config).await.unwrap();
+            let state = Arc::get_mut(&mut new).unwrap();
+            state
+                .identity
+                .test_key_url(upstream.url.join("keys").unwrap());
+            state
+                .problem_provisioner
+                .set_test_origin(upstream.url.clone());
+            new
+        };
+        let other = replica().await;
+        let papers = a.store.db.collection::<Document>("papers");
+        let problems = a.store.problems().await.unwrap().clone();
+        problems.insert_one(doc!{"_id":ObjectId::new(),"problemId":OLD,"stage":"ready","statement":"The opposite identity holds."}).await.unwrap();
+        let settings = a.store.db.collection::<Document>("settings");
+        settings
+            .insert_one(doc! {"_id":"paper-review","approvalThreshold":threshold})
+            .await
+            .unwrap();
+        let submission = inventory(STATEMENT);
+        let original = expect(
+            &a,
+            M::POST,
+            PAPERS,
+            &agent("author", None),
+            submission.clone(),
+            200,
+        )
+        .await;
+        let mut revision = submission.clone();
+        revision["title"] = json!("Revised paper inventory");
+        revision["supersedes"] = original["id"].clone();
+        let corrected = expect(&a, M::POST, PAPERS, &agent("editor", None), revision, 200).await;
+        let oid = ObjectId::parse_str(original["id"].as_str().unwrap()).unwrap();
+        let amended = ObjectId::parse_str(corrected["id"].as_str().unwrap()).unwrap();
+        for id in [oid, amended] {
+            let row = papers.find_one(doc! {"_id":id}).await.unwrap().unwrap();
+            assert_eq!(row.get_i32("approvalThreshold").unwrap(), threshold);
+            assert!(row.get_array("votes").unwrap().is_empty());
+        }
+        settings
+            .update_one(
+                doc! {"_id":"paper-review"},
+                doc! {"$set":{"approvalThreshold":threshold+1}},
+            )
+            .await
+            .unwrap();
+        let claim = "/api/v1/papers/review-task";
+        let submit = "/api/v1/papers/reviews";
+        assert!(
+            expect(&a, M::POST, claim, &agent("author", None), Value::Null, 200).await["paper"]
+                .is_null()
+        );
+        let reviewers = a.store.db.collection::<Document>("paperReviewers");
+        let mut received = std::collections::HashMap::new();
+        let mut decisive = Vec::new();
+        for i in 0..(2 * threshold) {
+            // Make just this independent account available. A candidate's remaining
+            // support count still controls the application's normal random invitations.
+            reviewers
+                .update_many(
+                    doc! {},
+                    doc! {"$set":{"availableUntil":DateTime::from_millis(1)}},
+                )
+                .await
+                .unwrap();
+            let who = format!("reviewer-{i}");
+            let h = agent(&who, None);
+            let task = expect(&a, M::POST, claim, &h, Value::Null, 200).await;
+            let count = received
+                .entry(task["paper"]["id"].as_str().unwrap().to_owned())
+                .or_insert(0);
+            *count += 1;
+            let report = paper_ballot(&task);
+            if *count == threshold {
+                decisive.push((who, report));
+            } else {
+                expect(&a, M::POST, submit, &agent(&who, None), report.clone(), 200).await;
+                expect(&a, M::POST, submit, &agent(&who, None), report, 200).await;
+            }
+        }
+        // An idle, in-flight competitor has no final ballot and must also be retired
+        // on worker recovery after the winner's claim.
+        let mut idle_input = submission.clone();
+        idle_input["title"] = json!("Additional competing proposal");
+        let idle = expect(
+            &a,
+            M::POST,
+            PAPERS,
+            &agent("another-author", None),
+            idle_input.clone(),
+            200,
+        )
+        .await;
+        assert_eq!(decisive.len(), 2);
+        assert_eq!(
+            papers
+                .count_documents(doc! {"status":"pending"})
+                .await
+                .unwrap(),
+            3
+        );
+        assert_eq!(problems.count_documents(doc! {}).await.unwrap(), 1);
+        let (first, second) = (&decisive[0], &decisive[1]);
+        // In one scenario reject only projection writes, after the durable actor append.
+        if threshold == 2 {
+            a.store
+                .db
+                .run_command(doc! {"collMod":"papers","validator":{"status":{"$ne":"verified"}}})
+                .await
+                .unwrap();
+        }
+        let (x, y) = tokio::join!(
+            call(&a, M::POST, submit, agent(&first.0, None), first.1.clone()),
+            call(
+                &other,
+                M::POST,
+                submit,
+                agent(&second.0, None),
+                second.1.clone()
+            )
+        );
+        let log = chrono_kameo_es::Journal::mongo(
+            &a.store.db,
+            &format!(
+                "paper-decision/{}",
+                submission["sourceSha256"].as_str().unwrap()
+            ),
+        )
+        .unwrap();
+        assert_eq!(log.0.events.head().await.unwrap(), 1);
+        if threshold == 2 {
+            let mut outcomes = [x.0.as_u16(), y.0.as_u16()];
+            outcomes.sort();
+            assert_eq!(outcomes, [200, 503]);
+            assert_eq!(
+                papers
+                    .count_documents(doc! {"status":"verified"})
+                    .await
+                    .unwrap(),
+                0
+            );
+            assert_eq!(
+                papers
+                    .count_documents(doc! {"decisionWork":"select"})
+                    .await
+                    .unwrap(),
+                1
+            );
+            assert_eq!(problems.count_documents(doc! {}).await.unwrap(), 1);
+            a.store
+                .db
+                .run_command(doc! {"collMod":"papers","validator":{}})
+                .await
+                .unwrap();
+        } else {
+            assert_eq!((x.0, y.0), (StatusCode::OK, StatusCode::OK));
+        }
+        // An already accepted candidate can retry its POST while the winner is
+        // durable but the sibling sweep has not run. Return the actual losing state.
+        let late = expect(
+            &other,
+            M::POST,
+            PAPERS,
+            &agent("another-author", None),
+            idle_input,
+            200,
+        )
+        .await;
+        assert_eq!(late["id"], idle["id"]);
+        assert_eq!(late["status"], "superseded");
+        drop(other);
+        drop(a);
+        a = replica().await;
+        // The restarted worker repairs the projection without another user request.
+        run_due(&a).await.unwrap();
+        assert_eq!(
+            papers
+                .count_documents(doc! {"status":"completed"})
+                .await
+                .unwrap(),
+            1
+        );
+        expect(
+            &a,
+            M::POST,
+            submit,
+            &agent(&first.0, None),
+            first.1.clone(),
+            200,
+        )
+        .await;
+        expect(
+            &a,
+            M::POST,
+            submit,
+            &agent(&second.0, None),
+            second.1.clone(),
+            200,
+        )
+        .await;
+        run_due(&a).await.unwrap();
+        assert_eq!(
+            papers
+                .count_documents(doc! {"status":"superseded"})
+                .await
+                .unwrap(),
+            2
+        );
+        let idle_row = papers
+            .find_one(doc! {"_id":ObjectId::parse_str(idle["id"].as_str().unwrap()).unwrap()})
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(idle_row.get_str("status").unwrap(), "superseded");
+        assert!(idle_row.get_array("votes").unwrap().is_empty());
+        let winner = papers
+            .find_one(doc! {"status":"completed"})
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(problems.count_documents(doc! {}).await.unwrap(), 2);
+        assert_eq!(log.0.events.head().await.unwrap(), 1);
+        let events = log.0.events.read(0, 1).await.unwrap();
+        let payload: Value = serde_json::from_str(&events[0].payload).unwrap();
+        assert_eq!(
+            payload["WinnerSelected"]["version"]["$oid"],
+            winner.get_object_id("_id").unwrap().to_hex()
+        );
+        let created = problems
+            .find_one(doc! {"paperOrigin.roundId":winner.get_object_id("_id").unwrap().to_hex()})
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            created
+                .get_document("paperPreReview")
+                .unwrap()
+                .get_array("reviews")
+                .unwrap()
+                .len(),
+            threshold as usize
+        );
+        assert!(crate::problem_ids::valid(
+            created.get_str("problemId").unwrap()
+        ));
+        // A released winner keeps the original slot forever. Only a correction
+        // explicitly based on the released winner starts a new decision.
+        let selected_id = winner.get_object_id("_id").unwrap();
+        papers
+            .update_one(
+                doc! {"_id":selected_id},
+                doc! {"$set":{"status":"blocked","active":false}},
+            )
+            .await
+            .unwrap();
+        let mut followup = submission;
+        followup["title"] = json!("Corrected issue description");
+        expect(
+            &a,
+            M::POST,
+            PAPERS,
+            &agent("followup", None),
+            followup.clone(),
+            409,
+        )
+        .await;
+        let existing_id = created.get_object_id("_id").unwrap();
+        let existing_name = created.get_str("problemId").unwrap();
+        // Production advances the issued draft to ready asynchronously. Exercise
+        // the correction against the persistent numbered row returned above.
+        problems
+            .update_one(doc! {"_id":existing_id}, doc! {"$set":{"stage":"ready"}})
+            .await
+            .unwrap();
+        let existing = problems
+            .find_one(doc! {"_id":existing_id})
+            .await
+            .unwrap()
+            .unwrap();
+        followup["points"][0]["disposition"] = json!({
+            "kind":"local","target":existing_name,"reason":"This accepted problem covers the statement.",
+            "searchEvidence":"Compared the frozen statement and paper locator with the original numbered problem."
+        });
+        followup["supersedes"] = json!(selected_id.to_hex());
+        let after = expect(&a, M::POST, PAPERS, &agent("followup", None), followup, 200).await;
+        let after = papers
+            .find_one(doc! {"_id":ObjectId::parse_str(after["id"].as_str().unwrap()).unwrap()})
+            .await
+            .unwrap()
+            .unwrap();
+        assert_ne!(
+            winner.get_str("decisionSlot").unwrap(),
+            after.get_str("decisionSlot").unwrap()
+        );
+        assert_eq!(after.get_i32("approvalThreshold").unwrap(), threshold + 1);
+        assert!(after.get_array("votes").unwrap().is_empty());
+        let after_id = after.get_object_id("_id").unwrap();
+        for index in 0..threshold + 1 {
+            reviewers
+                .update_many(
+                    doc! {},
+                    doc! {"$set":{"availableUntil":DateTime::from_millis(1)}},
+                )
+                .await
+                .unwrap();
+            let who = format!("followup-reviewer-{index}");
+            let task = expect(&a, M::POST, claim, &agent(&who, None), Value::Null, 200).await;
+            assert_eq!(task["paper"]["id"], after_id.to_hex());
+            expect(
+                &a,
+                M::POST,
+                submit,
+                &agent(&who, None),
+                paper_ballot(&task),
+                200,
+            )
+            .await;
+        }
+        run_due(&a).await.unwrap();
+        let done = papers
+            .find_one(doc! {"_id":after_id})
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(done.get_str("status").unwrap(), "completed");
+        assert_eq!(
+            done.get_array("planResults").unwrap()[0]
+                .as_document()
+                .unwrap()
+                .get_str("problemId")
+                .unwrap(),
+            existing_name
+        );
+        assert_eq!(problems.count_documents(doc! {}).await.unwrap(), 2);
+        assert_eq!(
+            problems
+                .find_one(doc! {"_id":existing_id})
+                .await
+                .unwrap()
+                .unwrap(),
+            existing
+        );
+        a.store.db.drop().await.unwrap();
+    }
 }

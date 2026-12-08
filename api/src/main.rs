@@ -133,6 +133,7 @@ pub struct Application {
     github_webhook_key: Option<ring::hmac::Key>,
     github_repository_webhook_key: Option<ring::hmac::Key>,
     proof_wakeup: tokio::sync::Notify,
+    paper_decisions: papers::decision::Decisions,
 }
 impl Application {
     async fn new(config: Value, env: &Settings) -> std::result::Result<App, &'static str> {
@@ -206,6 +207,7 @@ impl Application {
             github_repository_webhook_key: repository_secret
                 .map(|secret| ring::hmac::Key::new(ring::hmac::HMAC_SHA256, secret.as_bytes())),
             proof_wakeup: tokio::sync::Notify::new(),
+            paper_decisions: Default::default(),
             browser,
             github,
             org_base,

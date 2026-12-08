@@ -372,7 +372,10 @@ pub(super) async fn moderate(
             _ => return Err(STALE),
         }
         if let Some(updated) = rounds
-            .find_one_and_update(doc! {"_id":oid,"status":stage}, doc! {"$set":set})
+            .find_one_and_update(
+                doc! {"_id":oid,"status":stage,"decisionWork":{"$ne":"select"}},
+                doc! {"$set":set},
+            )
             .return_document(ReturnDocument::After)
             .await?
         {

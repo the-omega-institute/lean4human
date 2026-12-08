@@ -3338,6 +3338,39 @@ async fn organization_admin_edits_the_policy_used_for_comment_moderation() {
     }
     let alice = browser(&app, "alice", Some("alice".into()));
     let bob = browser(&app, "bob", Some("bob".into()));
+    let paper_settings = "/api/v1/admin/papers/settings";
+    let initial = expect(&app, M::GET, paper_settings, &alice, Value::Null, 200).await;
+    assert_eq!(initial, json!({"approvalThreshold":3}));
+    let threshold = json!({"approvalThreshold":4});
+    expect(&app, M::PUT, paper_settings, &bob, threshold.clone(), 403).await;
+    let mut switched = alice.clone();
+    switched.insert("x-chrono-expected-subject", "bob".parse().unwrap());
+    expect(
+        &app,
+        M::PUT,
+        paper_settings,
+        &switched,
+        threshold.clone(),
+        409,
+    )
+    .await;
+    expect(
+        &app,
+        M::PUT,
+        paper_settings,
+        &alice,
+        json!({"approvalThreshold":0}),
+        400,
+    )
+    .await;
+    assert_eq!(
+        expect(&app, M::PUT, paper_settings, &alice, threshold.clone(), 200).await,
+        threshold
+    );
+    assert_eq!(
+        expect(&app, M::GET, paper_settings, &alice, Value::Null, 200).await,
+        threshold
+    );
     let settings_path = "/api/v1/admin/permissions";
     expect(
         &app,
