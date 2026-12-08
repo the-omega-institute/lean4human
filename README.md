@@ -29,6 +29,16 @@ mise run app-dev
 
 Open <http://localhost:5173>. The first start installs both packages. Vite forwards same-origin API requests to port 3001. The same task installs and runs MongoDB 7.0.34 on loopback port 27018. Data persists under `.local/mongodb/`. Press Ctrl+C to stop the local services. [Use an existing database](infra/chrono-cd/README.md#mongodb)
 
+## Find local test resources
+
+Run this command in an existing checkout to find the test resources kept on this machine. All linked worktrees share the same index.
+
+```sh
+cat "$(git rev-parse --path-format=absolute --git-common-dir)/lean4human/local-resources.md"
+```
+
+The test coordinator records how to start each VM, where its disk lives, which container and user to resume, and where to find source papers and receipts for the issue. Each clone has its own index. From a fresh clone, the issue identifies the coordinating machine and public receipts. To resume a session, first run `nyxid whoami` as the recorded user inside the original container. That user's NyxID client stores the credentials. [Paper consensus test](https://github.com/the-omega-institute/lean4human/issues/387)
+
 ## Connect identity
 
 Open **Account** to try NyxID sign-in. Use your deployment's own OAuth client for browser sessions and register its `/api/nyxid/openapi.json` document so authorized agents can invoke `getAppConfig` and `getMyIdentity`. [Identity guide](docs/identity.md) · [中文身份指南](docs/identity.zh.md) · [Browser OAuth setup](api/oauth.md) · [Register your API](api/README.md)

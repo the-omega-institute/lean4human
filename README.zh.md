@@ -29,6 +29,16 @@ mise run app-dev
 
 首次启动会安装两个应用的依赖。打开 <http://localhost:5173/zh/> 即可进入题库。页面从同源的 `/api/app` 读取配置，本地开发时 Vite 会把请求转给 3001 端口的 API。该命令还会安装 MongoDB 7.0.34，在本机回环地址的 27018 端口启动数据库。按 Ctrl+C 结束本地进程，数据保存在 `.local/mongodb/`。[使用已有开发数据库](infra/chrono-cd/README.zh.md#mongodb)
 
+## 找回本机联测资源
+
+在已有的仓库检出中运行下面的命令，查看这台机器保存的联测资源。它从任一关联工作树都指向同一份清单。
+
+```sh
+cat "$(git rev-parse --path-format=absolute --git-common-dir)/lean4human/local-resources.md"
+```
+
+联测协调者在清单里记录虚拟机的启动方式、持久磁盘位置、容器与登录用户，以及对应 Issue 的原文和回执位置。清单只属于当前克隆。新克隆可从联测 Issue 找到协调机器和公开回执。恢复登录时，先在记录的容器内用原用户运行 `nyxid whoami`。凭证由该用户的 NyxID 客户端保存。[论文联测 Issue](https://github.com/the-omega-institute/lean4human/issues/387)
+
 ## 站点配色
 
 在 `app.config.json` 中配置部署使用的配色。
