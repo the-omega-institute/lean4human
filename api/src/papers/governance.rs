@@ -32,7 +32,30 @@ pub(super) async fn restriction(a: &App, key: &str) -> Result<String> {
         .map(|v| text_field(v, "restriction").map(str::to_owned))
         .unwrap_or(Ok("normal".into()))
 }
-pub(in crate::papers) async fn submission_limit(a: &App, key: &str, credits: u64) -> Result<i32> {
+/// Read settled and not-yet-collected timeouts together. Moving an expired ticket
+/// into its per-account count is atomic on the same round, including after closure.
+pub(in crate::papers) async fn credits(rounds: &Collection<Document>, key: &str) -> Result<i64> {
+    let now = DateTime::now();
+    let count = format!("reviewTimeouts.{key}");
+    let due = doc! {"account":key,"timeoutPenalty":1,"expiresAt":{"$lte":now}};
+    let overdue_count = doc! {"$size":{"$filter":{"input":{"$ifNull":["$tickets",[]]},"as":"t",
+    "cond":{"$and":[{"$eq":["$$t.account",key]},{"$eq":["$$t.timeoutPenalty",1]},
+        {"$lte":["$$t.expiresAt",now]}]}}}};
+    let earned = doc! {"$cond":[{"$in":[key,{"$ifNull":["$credits",[]]}]},1_i64,0_i64]};
+    let missed = doc! {"$add":[{"$ifNull":[format!("${count}"),0_i64]},overdue_count]};
+    let mut totals = rounds.aggregate([
+        doc! {"$match":{"$or":[{"credits":key},{&count:{"$exists":true}},{"tickets":{"$elemMatch":due}}]}},
+        doc! {"$group":{"_id":null,"balance":{"$sum":{"$subtract":[earned,missed]}}}},
+    ]).await?;
+    totals
+        .try_next()
+        .await?
+        .map(|row| row.get_i64("balance").map_err(|_| DATA))
+        .transpose()
+        .map(|balance| balance.unwrap_or(0))
+}
+
+pub(in crate::papers) async fn submission_limit(a: &App, key: &str, credits: i64) -> Result<i32> {
     match restriction(a, key).await?.as_str() {
         "normal" => Ok(if credits >= 3 { 2 } else { 1 }),
         "downgraded" => Ok(1),
@@ -137,14 +160,14 @@ async fn insert_case(a: &App, mut row: Document, uniqueness: &Value) -> Result<J
 }
 
 fn concern_participant(row: &Document, key: &str) -> Result<bool> {
+    let status = text_field(row, "status")?;
+    let held_by_caller = |record: &&Document| record.get_str("account").ok() == Some(key);
     Ok(matches!(
-        text_field(row, "status")?,
+        status,
         "verified" | "materializing" | "blocked" | "completed"
     ) || text_field(row, "owner")? == key
-        || docs(row, "votes")?
-            .into_iter()
-            .chain(docs(row, "tickets")?)
-            .any(|r| r.get_str("account").ok() == Some(key)))
+        || docs(row, "votes")?.iter().any(held_by_caller)
+        || (REVIEWABLE.contains(&status) && docs(row, "tickets")?.iter().any(held_by_caller)))
 }
 
 pub(in crate::papers) async fn can_report_concern(
@@ -256,10 +279,12 @@ pub(super) async fn sanction(
         &json!(["sanction",raw,input.target,input.category,input.restriction,input.evidence])).await?;
     // Replays of a restored case must not cancel later legitimate assignments.
     if restriction(&a, key).await? != "normal" {
+        let mut remove = cancellable_tickets(DateTime::now());
+        remove.insert("account", key);
         rounds
             .update_many(
                 doc! {"status":{"$in":REVIEWABLE.to_vec()},"tickets.account":key},
-                doc! {"$pull":{"tickets":{"account":key}},"$inc":{"reviewRevision":1_i64}},
+                doc! {"$pull":{"tickets":remove},"$inc":{"reviewRevision":1_i64}},
             )
             .await?;
     }
@@ -364,7 +389,7 @@ pub(super) async fn moderate(
         match stage {
             "pending" | "adjudicating" | "verified" | "blocked" | "completed"
             | "changes-requested" => {
-                set.extend(doc! {"status":"returned","active":false,"credits":[],"tickets":[]});
+                set.extend(doc! {"status":"returned","active":false,"credits":[]});
             }
             "materializing" => {
                 set.insert("pauseRequested", true);
@@ -373,6 +398,10 @@ pub(super) async fn moderate(
         }
         let mut update = doc! {"$set":set};
         if stage != "materializing" {
+            update.insert(
+                "$pull",
+                doc! {"tickets":cancellable_tickets(DateTime::now())},
+            );
             update.insert("$push", doc! {"milestones":milestone("returned")});
         }
         if let Some(updated) = rounds

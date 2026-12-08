@@ -158,18 +158,19 @@ async fn active_claim_does_not_assign_absent_accounts_or_consume_their_former_re
         .unwrap()
         .unwrap();
     assert_eq!(row.get_array("tickets").unwrap().len(), 1);
+    let ticket = row.get_array("tickets").unwrap()[0].as_document().unwrap();
+    assert_eq!(ticket.get_str("id").unwrap(), claimed["assignmentId"]);
+    assert_eq!(ticket.get_i32("timeoutPenalty").unwrap(), 1);
+    let expiry = ticket.get_datetime("expiresAt").unwrap();
     assert_eq!(
-        row.get_array("tickets").unwrap()[0]
-            .as_document()
-            .unwrap()
-            .get_str("id")
-            .unwrap(),
-        claimed["assignmentId"]
+        expiry.timestamp_millis() - ticket.get_datetime("issuedAt").unwrap().timestamp_millis(),
+        2 * 60 * 60 * 1000
     );
     assert_eq!(
-        claim(&app, "present").await["assignmentId"],
-        claimed["assignmentId"]
+        claimed["expiresAt"],
+        expiry.try_to_rfc3339_string().unwrap()
     );
+    assert_eq!(claim(&app, "present").await, claimed);
 }
 
 #[tokio::test]
@@ -253,29 +254,30 @@ async fn active_last_seat_and_legacy_ticket_retain_one_final_decision() {
         }
         let legacy = claim(&app, "legacy").await;
         let rounds = app.store.db.collection::<Document>("papers");
-        rounds
-            .update_one(doc! {"_id":id}, doc! {"$unset":{"tickets.0.claimed":""}})
-            .await
-            .unwrap();
+        let legacy_expiry =
+            DateTime::from_millis(DateTime::now().timestamp_millis() + 24 * 60 * 60 * 1000);
+        rounds.update_one(doc! {"_id":id}, doc! {"$unset":{"tickets.0.claimed":"","tickets.0.timeoutPenalty":""}, "$set":{"tickets.0.expiresAt":legacy_expiry}}).await.unwrap();
         if reclaims_early {
+            let returned = claim(&app, "legacy").await;
+            assert_eq!(returned["assignmentId"], legacy["assignmentId"]);
             assert_eq!(
-                claim(&app, "legacy").await["assignmentId"],
-                legacy["assignmentId"]
+                returned["expiresAt"],
+                legacy_expiry.try_to_rfc3339_string().unwrap()
             );
-            assert!(claim(&app, "alice").await["paper"].is_null());
-            expect(&app, M::POST, CAST, &agent("legacy"), ballot(&legacy), 200).await;
-            continue;
         }
         let (alice, bob) = tokio::join!(claim(&app, "alice"), claim(&app, "bob"));
-        assert_ne!(alice["paper"].is_object(), bob["paper"].is_object());
-        let (user, active) = if alice["paper"].is_object() {
-            ("alice", alice)
-        } else {
-            ("bob", bob)
-        };
+        let claimed: Vec<_> = [("alice", alice), ("bob", bob)]
+            .into_iter()
+            .filter(|(_, task)| task["paper"].is_object())
+            .collect();
+        assert_eq!(claimed.len(), if reclaims_early { 1 } else { 2 });
+        assert!(claim(&app, "overflow").await["paper"].is_null());
+        let (user, active) = claimed.into_iter().next().unwrap();
+        let returned = claim(&app, "legacy").await;
+        assert_eq!(returned["assignmentId"], legacy["assignmentId"]);
         assert_eq!(
-            claim(&app, "legacy").await["assignmentId"],
-            legacy["assignmentId"]
+            returned["expiresAt"],
+            legacy_expiry.try_to_rfc3339_string().unwrap()
         );
         let (winner, accepted, late_user, late) = if legacy_first {
             ("legacy", ballot(&legacy), user, ballot(&active))
@@ -473,6 +475,126 @@ async fn public_catalogue_reads_delivery_stages_and_earlier_source_inventories()
     app.store.db.drop().await.unwrap();
 }
 
+async fn personal_balance(app: &App, who: &str) -> (i64, i64) {
+    let account = expect(
+        app,
+        M::GET,
+        MINE,
+        &browser(app, who, None),
+        Value::Null,
+        200,
+    )
+    .await;
+    (
+        account["credits"].as_i64().unwrap(),
+        account["pendingLimit"].as_i64().unwrap(),
+    )
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn timeout_debits_once_across_parallel_account_reads_and_old_tickets_keep_their_terms() {
+    let (app, _server) = fixture().await;
+    let paper = create(&app, "author", 'a').await;
+    let rounds = app.store.db.collection::<Document>("papers");
+    let round = ObjectId::parse_str(paper["id"].as_str().unwrap()).unwrap();
+    let new = claim(&app, "new-reader").await;
+    let old = claim(&app, "old-reader").await;
+    let frequent = claim(&app, "frequent").await;
+    let account = crate::auth::sha256(&json!(["https://issuer.test", "frequent"]).to_string());
+    // Three previously accepted contributions give this account two pending slots.
+    for _ in 0..3 {
+        rounds
+            .insert_one(doc! {"_id":ObjectId::new(),"status":"completed","credits":[&account]})
+            .await
+            .unwrap();
+    }
+    assert_eq!(personal_balance(&app, "frequent").await, (3, 2));
+    for task in [&new, &old, &frequent] {
+        let id = task["assignmentId"].as_str().unwrap();
+        let mut change = doc! {"$set":{"tickets.$.expiresAt":DateTime::from_millis(1)}};
+        if id == old["assignmentId"] {
+            change.insert("$unset", doc! {"tickets.$.timeoutPenalty":""});
+        }
+        let updated = rounds
+            .update_one(doc! {"_id":round,"tickets.id":id}, change)
+            .await
+            .unwrap();
+        assert_eq!(updated.modified_count, 1);
+    }
+    let (read, repeated, late) = tokio::join!(
+        personal_balance(&app, "new-reader"),
+        personal_balance(&app, "new-reader"),
+        call(&app, M::POST, CAST, agent("new-reader"), ballot(&new))
+    );
+    assert_eq!(late.0, StatusCode::CONFLICT);
+    assert_eq!(read, (-1, 1));
+    assert_eq!(repeated, read);
+    let replacement = claim(&app, "new-reader").await;
+    assert_ne!(replacement["assignmentId"], new["assignmentId"]);
+    assert_eq!(personal_balance(&app, "new-reader").await, (-1, 1));
+    assert_eq!(personal_balance(&app, "frequent").await, (2, 1));
+    assert_eq!(personal_balance(&app, "old-reader").await, (0, 1));
+    app.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn redundant_initial_and_adjudication_tickets_cancel_without_penalizing_the_spare() {
+    let (app, _server) = fixture().await;
+    let paper = create(&app, "author", 'a').await;
+    let id = ObjectId::parse_str(paper["id"].as_str().unwrap()).unwrap();
+    let initial = claim(&app, "objector").await;
+    for user in ["spare-1", "spare-2", "spare-3"] {
+        assert_eq!(claim(&app, user).await["paper"]["id"], paper["id"]);
+    }
+    assert!(claim(&app, "overflow").await["paper"].is_null());
+    let mut objection = ballot(&initial);
+    objection["complete"] = json!(false);
+    expect(&app, M::POST, CAST, &agent("objector"), objection, 200).await;
+    let (alice, bob) = tokio::join!(claim(&app, "arbiter-a"), claim(&app, "arbiter-b"));
+    for task in [&alice, &bob] {
+        assert_eq!(task["paper"]["id"], paper["id"]);
+        assert!(task["objection"].is_object());
+    }
+    assert!(claim(&app, "overflow").await["paper"].is_null());
+    let decision = |task: &Value| {
+        let mut report = ballot(task);
+        report["complete"] = json!(false);
+        report["objectionResponse"] =
+            json!("I independently checked that the appendix is missing.");
+        report
+    };
+    let (left, right) = tokio::join!(
+        call(&app, M::POST, CAST, agent("arbiter-a"), decision(&alice)),
+        call(&app, M::POST, CAST, agent("arbiter-b"), decision(&bob))
+    );
+    let mut statuses = [left.0.as_u16(), right.0.as_u16()];
+    statuses.sort();
+    assert_eq!(statuses, [200, 409]);
+    let spare = if left.0 == StatusCode::OK {
+        "arbiter-b"
+    } else {
+        "arbiter-a"
+    };
+    assert_eq!(personal_balance(&app, spare).await, (0, 1));
+    for user in ["spare-1", "spare-2", "spare-3"] {
+        assert_eq!(personal_balance(&app, user).await, (0, 1));
+    }
+    let row = app
+        .store
+        .db
+        .collection::<Document>("papers")
+        .find_one(doc! {"_id":id})
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.get_str("status").unwrap(), "changes-requested");
+    assert_eq!(row.get_array("votes").unwrap().len(), 2);
+    assert!(row.get_array("tickets").unwrap().is_empty());
+    app.store.db.drop().await.unwrap();
+}
+
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
 async fn commitment_expiry_and_confirmed_objection_return_evidence_and_credits() {
@@ -535,7 +657,7 @@ async fn commitment_expiry_and_confirmed_objection_return_evidence_and_credits()
         .unwrap()
         .unwrap();
     assert_eq!(row.get_array("credits").unwrap().len(), 2);
-    for who in ["alice", "referee"] {
+    for (who, balance) in [("alice", 0), ("referee", 1)] {
         assert_eq!(
             expect(
                 &app,
@@ -546,7 +668,7 @@ async fn commitment_expiry_and_confirmed_objection_return_evidence_and_credits()
                 200
             )
             .await["credits"],
-            1
+            balance
         );
     }
     let mut amended = inventory('a');

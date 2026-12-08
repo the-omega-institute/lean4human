@@ -4,7 +4,7 @@ use mongodb::bson::{Bson, DateTime};
 
 #[path = "governance.rs"]
 mod governance;
-pub(super) use governance::{account_status, can_report_concern, submission_limit};
+pub(super) use governance::{account_status, can_report_concern, credits, submission_limit};
 
 pub(super) const REVIEWABLE: [&str; 2] = ["pending", "adjudicating"];
 const REVOKED: ApiError = ApiError(StatusCode::FORBIDDEN, "paper_participation_restricted");
@@ -73,6 +73,12 @@ pub(super) fn revision(row: &Document) -> Result<Document> {
     );
     Ok(filter)
 }
+/// Cancellation releases live tickets. A marked ticket already due is retained until
+/// dispatch transfers its debit to the round's per-account count in one atomic write.
+pub(super) fn cancellable_tickets(now: DateTime) -> Document {
+    doc! {"$or":[{"timeoutPenalty":{"$ne":1}},{"expiresAt":{"$gt":now}}]}
+}
+
 pub(super) async fn indexes(a: &App, rounds: &Collection<Document>) -> Result<()> {
     rounds
         .create_indexes([
@@ -95,6 +101,13 @@ pub(super) async fn indexes(a: &App, rounds: &Collection<Document>) -> Result<()
                 .build(),
         )
         .await?;
+    rounds
+        .create_index(
+            IndexModel::builder()
+                .keys(doc! {"reviewTimeouts.$**":1})
+                .build(),
+        )
+        .await?;
     governance::indexes(a).await
 }
 
@@ -111,7 +124,7 @@ pub(super) async fn check_reviewer(a: &App, account: &str) -> Result<()> {
     }
 }
 
-#[utoipa::path(post,path="/api/v1/papers/review-task",operation_id="claimIndependentPaperReview",security(("NyxIDProxy"=[])),responses((status=200,description="Return the caller's active assignment or assign this caller a random eligible round for 24 hours. A null paper means no eligible round was available.")))]
+#[utoipa::path(post,path="/api/v1/papers/review-task",operation_id="claimIndependentPaperReview",security(("NyxIDProxy"=[])),responses((status=200,description="Return the caller's active assignment or assign this caller a random eligible round for two hours. A null paper means no eligible round was available.")))]
 async fn claim(State(a): State<App>, h: HeaderMap) -> Result<Json<Value>> {
     let account = principal(&a, &h, true).await?;
     Ok(Json(crate::paper_dispatch::claim(&a, &account).await?))
@@ -196,11 +209,6 @@ async fn review(
             .filter(|v| v.get_bool("approved").ok() == Some(true))
             .count()
             + usize::from(yes);
-        let mut remaining: Vec<Document> = tickets
-            .into_iter()
-            .filter(|t| t.get_str("id").ok() != Some(&report.assignment_id))
-            .cloned()
-            .collect();
         let mut set = doc! {"approvals":approvals as i32};
         let vote = doc! {"id":&report.assignment_id,"account":&key,"approved":yes,"recordedAt":now,"report":submitted.clone()};
         use publication_policy::PaperDecision;
@@ -232,7 +240,6 @@ async fn review(
                 credits.dedup();
                 if has_slot {
                     set.extend(doc! {"decisionWork":"select","qualifiedCredits":credits});
-                    remaining.clear();
                 } else {
                     set.extend(doc! {"status":"verified","credits":credits});
                 }
@@ -248,17 +255,18 @@ async fn review(
             }
             PaperDecision::Continue => {}
         }
-        if set.contains_key("status") {
-            remaining.clear();
-        }
-        set.insert("tickets", remaining);
         let electing = set.get_str("decisionWork").ok() == Some("select");
+        let retired = if electing || set.contains_key("status") {
+            cancellable_tickets(now)
+        } else {
+            doc! {"id":&report.assignment_id}
+        };
         let saved_status = set.get_str("status").unwrap_or(state).to_owned();
         let mut receipts = doc! {"votes":&vote};
         if let Ok(status) = set.get_str("status") {
             receipts.insert("milestones", milestone(status));
         }
-        let mut update = doc! {"$set":set,"$push":receipts,"$inc":{"reviewRevision":1_i64}};
+        let mut update = doc! {"$set":set,"$pull":{"tickets":retired},"$push":receipts,"$inc":{"reviewRevision":1_i64}};
         if adjudicating {
             update.insert("$unset", doc! {"objection":""});
         }

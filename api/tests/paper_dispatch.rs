@@ -252,9 +252,13 @@ async fn exercise_failover() {
     assert_ne!(successor.get_str("incarnation").unwrap(), id);
     let mut restart = Peer::start(&dbname);
     restart.send("other-reader");
+    let spare = restart.result();
+    assert!(spare["assignmentId"].is_string());
+    assert_ne!(spare["assignmentId"], receipt);
+    restart.send("overflow-reader");
     assert_eq!(restart.result(), json!({"paper":null}));
     let round = rounds.find_one(doc! {}).await.unwrap().unwrap();
-    assert_eq!(round.get_array("tickets").unwrap().len(), 1);
+    assert_eq!(round.get_array("tickets").unwrap().len(), 2);
     restart.stop();
     for peer in &mut peers {
         peer.stop();
@@ -339,7 +343,14 @@ async fn another_account_commits_while_one_write_is_held() {
     let done = slow.await.unwrap();
     assert!(done["assignmentId"].is_string());
     assert_eq!(done, duplicate.await.unwrap());
-    assert_ne!(done["paper"]["id"], other["paper"]["id"]);
+    assert_ne!(done["assignmentId"], other["assignmentId"]);
+    assert_eq!(
+        rounds
+            .count_documents(doc! {"tickets.account":"slow"})
+            .await
+            .unwrap(),
+        1
+    );
     rounds.insert_one(doc!{"_id":ObjectId::new(),"title":"Lost reply","owner":"writer2",
         "pointCount":0,"points":[],"sourceUrl":"https://example.org/paper","sourceSha256":"b".repeat(64),
         "status":"pending","decisionSlot":"test","approvalThreshold":1,"reviewAuthors":["writer2"]}).await.unwrap();
@@ -352,8 +363,12 @@ async fn another_account_commits_while_one_write_is_held() {
         .await
         .unwrap()
         .unwrap();
-    let original = row.get_array("tickets").unwrap()[0]
-        .as_document()
+    let original = row
+        .get_array("tickets")
+        .unwrap()
+        .iter()
+        .filter_map(|ticket| ticket.as_document())
+        .find(|ticket| ticket.get_str("account").ok() == Some("lost"))
         .unwrap()
         .get_str("id")
         .unwrap();
