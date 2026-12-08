@@ -333,7 +333,7 @@ function ProblemArticle({ identifier, locale, contribute, account }: {
         </section>
         {hasSources && <section>
           <h2 id="sources" tabIndex={-1}>{t.sources}</h2>
-          {problem.source && <p>{problem.source}</p>}
+          {problem.source && <MathText text={problem.source} sourceLines />}
           {problem.references.length > 0 && <ol className="problem-references" role="list">
             {problem.references.map((reference, index) => <li key={index} id={'reference-' + (index + 1)} tabIndex={-1}>
               <span>[{index + 1}]</span>
