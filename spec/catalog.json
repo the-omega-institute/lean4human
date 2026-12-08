@@ -177,6 +177,8 @@
         "Administrators can save translations of title, statement, assumptions, source, citations and locators by registered site language, preview a saved draft in a selected language, and add or correct display translations on a published revision.",
         "Allow display title, tags and references to be corrected with the current revision. Preserve the frozen publication, number, repository, target and existing proof records.",
         "Return the recorded provisioning step, verified repository and pinned publication input links and actionable failure details to administrators. Keep the problem out of the public catalog through awaiting_target. Set ready after reading back the admitted target and original pinned elaboration for the candidate Lean file.",
+        "Before any source review is accepted, a caller with problem.publish can correct the registered manuscript and attribution at its current editor revision, source commit and Lean digest. Save the correction before writing, keep the permanent ID, repository and exact Lean bytes, and bind the preparing registry to a distinct signed source commit. Keep earlier manuscripts addressable in Git history.",
+        "Compare and swap the saved source before accepting a review or applying a correction. While the correction is pending, expose that state and reject review submissions. Resume identical corrections from the inspected Git commits after a lost response. After the registry is confirmed, accept only reviews anchored to that corrected source and the same Lean digest. Already accepted reviews and admitted targets retain their existing workflows.",
         "A separately authorized reviewer can open direct links to the manuscript and target at the same immutable publication commit, submit a clause-by-clause review and resume its native admission. Creation and ordinary publication recovery keep a target preparing until the explicit review is accepted. The portal opens the admission pull request as a draft, binds the registry to its number, and marks the bound head ready for the maintenance check. A retry reads the existing pull request before continuing. Identical template reservations for the review files are reused. Conflicting registrations stop admission. The protected merge and original default-branch elaboration must match before the site opens the target for proof submissions."
       ],
       "requires": [
@@ -184,6 +186,7 @@
         "app/numbered-repository-provisioning"
       ],
       "evidence": [
+        "https://github.com/the-omega-institute/lean4human/issues/355",
         "https://github.com/the-omega-institute/lean4human/issues/5",
         "https://github.com/the-omega-institute/lean4human/issues/14",
         "https://github.com/the-omega-institute/lean4human/issues/15",

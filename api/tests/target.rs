@@ -3,6 +3,8 @@ use ring::digest::{digest, SHA256};
 use std::collections::BTreeMap;
 
 pub(crate) const BOUND: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
+pub(crate) const CORRECTED: &str = "5555000055550000555500005555000055550000";
+const CORRECTED_REGISTRY: &str = "6666000066660000666600006666000066660000";
 const ADVANCED: &str = "abababababababababababababababababababab";
 const REVIEW_PACKET: &str = "3131313131313131313131313131313131313131";
 const REVIEW_CANDIDATE: &str = "3232323232323232323232323232323232323232";
@@ -56,6 +58,10 @@ pub(crate) struct TargetMock {
     backfilled: bool,
     advanced: bool,
     pub(crate) lose_registration_response: bool,
+    pub(crate) lose_correction_response: bool,
+    correction_message: Option<String>,
+    corrected_source: BTreeMap<String, Vec<u8>>,
+    corrected_registry: bool,
     original: BTreeMap<String, Vec<u8>>,
     conflict: bool,
     nonempty_initial: bool,
@@ -99,6 +105,10 @@ impl TargetMock {
     pub(super) fn head(&self) -> &'static str {
         if !self.admitted.is_empty() || self.overwrite_branch {
             ADMITTED
+        } else if self.corrected_registry {
+            CORRECTED_REGISTRY
+        } else if self.correction_message.is_some() {
+            CORRECTED
         } else if self.review_main_advanced {
             REVIEW_ADVANCED
         } else if self.backfilled {
@@ -139,6 +149,24 @@ impl TargetMock {
 
     pub(crate) fn manuscript(&self) -> &str {
         std::str::from_utf8(&self.rebound[MANUSCRIPT]).unwrap()
+    }
+
+    pub(crate) fn assert_corrected(&self, lean: &str, excerpt: &str) {
+        assert_eq!(self.rebound[TARGET], lean.as_bytes());
+        assert_eq!(self.rebound[INPUT_LEAN], lean.as_bytes());
+        assert_eq!(self.original[TARGET], self.rebound[TARGET]);
+        assert!(self.manuscript().contains(excerpt));
+        assert!(!std::str::from_utf8(&self.original[MANUSCRIPT])
+            .unwrap()
+            .contains(excerpt));
+        let registry: Value = serde_json::from_slice(&self.rebound[REGISTRY]).unwrap();
+        assert_eq!(registry["targets"][ID]["source"]["revision"], CORRECTED);
+        assert_eq!(
+            registry["targets"][ID]["source"]["sha256"],
+            hash(&self.rebound[MANUSCRIPT])
+        );
+        assert_eq!(registry["targets"][ID]["target_digest"], hash(lean));
+        assert_eq!(self.mutations, 4);
     }
 
     fn current_filemap(&self) -> Option<&[u8]> {
@@ -241,7 +269,7 @@ impl TargetMock {
             "changed_files":self.review_files.len(),"merge_commit_sha":if merged{Some(ADMITTED)}else{None},
             "user":bot,"merged_by":if merged{bot.clone()}else{Value::Null},
             "head":{"sha":visible_head,"ref":self.review_branch,"repo":{"id":id,"full_name":repo}},
-            "base":{"ref":"main","repo":{"id":id,"full_name":repo},"sha":if self.review_main_advanced { REVIEW_ADVANCED } else { BACKFILLED }}})).into_response()
+            "base":{"ref":"main","repo":{"id":id,"full_name":repo},"sha":if self.corrected_registry { CORRECTED_REGISTRY } else if self.review_main_advanced { REVIEW_ADVANCED } else { BACKFILLED }}})).into_response()
         } else {
             Json(self.review_files.keys().map(|path|json!({"filename":path,"status":if path==REGISTRY || path==FILEMAP {"modified"}else{"added"}})).collect::<Vec<_>>()).into_response()
         }
@@ -374,12 +402,46 @@ impl TargetMock {
                 input["branch"],
                 json!({"repositoryNameWithOwner":repo,"branchName":"main"})
             );
-            assert_eq!(input["expectedHeadOid"], self.head());
+            if input["expectedHeadOid"] != self.head() {
+                return Json(json!({"errors":[{"message":"head changed"}]})).into_response();
+            }
             let additions = input["fileChanges"]["additions"].as_array().unwrap();
             let paths: Vec<_> = additions
                 .iter()
                 .map(|entry| entry["path"].as_str().unwrap())
                 .collect();
+            let message = input["message"]["headline"].as_str().unwrap();
+            let correction = message.starts_with("Correct Lean4Human frozen manuscript (");
+            let rebind = self.head() == CORRECTED && paths == [REGISTRY];
+            if correction || rebind {
+                if correction {
+                    assert_eq!(self.head(), BACKFILLED);
+                    assert_eq!(paths, [MANUSCRIPT, INPUT_README]);
+                    self.correction_message = Some(message.to_owned());
+                } else {
+                    self.corrected_registry = true;
+                }
+                self.mutations += 1;
+                for entry in additions {
+                    let path = entry["path"].as_str().unwrap();
+                    let data = STANDARD
+                        .decode(entry["contents"].as_str().unwrap())
+                        .unwrap();
+                    assert!(self.rebound.insert(path.into(), data).is_some());
+                }
+                if correction {
+                    self.corrected_source = self.rebound.clone();
+                }
+                if (correction && self.lose_correction_response)
+                    || (rebind && self.lose_registration_response)
+                {
+                    return StatusCode::BAD_GATEWAY.into_response();
+                }
+                return Json(
+                    json!({"data":{"createCommitOnBranch":{"commit":{"oid":self.head()}}}}),
+                )
+                .into_response();
+            }
             let registering = matches!(self.head(), BOUND | ADVANCED) && paths == [REGISTRY];
             let mut expected_paths = Vec::new();
             if self.head() == INITIAL_COMMIT {
@@ -471,8 +533,11 @@ impl TargetMock {
                 return Json(json!({"sha":BACKFILLED, "commit":{"tree":{"sha":BACKFILLED_TREE}}}))
                     .into_response();
             }
-            if path == format!("commits/{BOUND}") {
-                return Json(json!({"sha":BOUND,"author":{"type":"Bot","id":85},"commit":{"verification":{"verified":true}}})).into_response();
+            if path == format!("commits/{CORRECTED_REGISTRY}") {
+                return Json(
+                    json!({"sha":CORRECTED_REGISTRY, "commit":{"tree":{"sha":BOUND_TREE}}}),
+                )
+                .into_response();
             }
             if path == "actions/workflows/paper-proof.yml/runs" {
                 let params: BTreeMap<_, _> =
@@ -490,6 +555,17 @@ impl TargetMock {
             if path == "actions/runs/503/attempts/1/jobs" {
                 return Json(json!({"jobs":[{"name":"Paper contribution checks","conclusion":"success","steps":(["Read candidate Git objects and select the target","Extract target statements for maintenance validation","Preserve actual inputs and receipts","Publish the result for this proof revision"].map(|name|json!({"name":name,"conclusion":"success"})))}]})).into_response();
             }
+        }
+        if path == format!("commits/{BOUND}") {
+            return Json(json!({"sha":BOUND,"author":{"type":"Bot","id":85},"commit":{"verification":{"verified":true}}})).into_response();
+        }
+        if path == format!("commits/{CORRECTED}") {
+            return Json(json!({
+                "sha":CORRECTED, "author":{"type":"Bot","id":85},
+                "parents":[{"sha":BACKFILLED}],
+                "commit":{"message":self.correction_message,"verification":{"verified":true}},
+                "files":([MANUSCRIPT, INPUT_README].map(|filename| json!({"filename":filename,"status":"modified"}))),
+            })).into_response();
         }
         if let Some(tree) = path.strip_prefix("git/trees/") {
             assert!(matches!(
@@ -575,7 +651,7 @@ impl TargetMock {
                     .or_else(|| self.rebound.get(file))
                     .cloned(),
                 (FILEMAP, _) => self.current_filemap().map(<[u8]>::to_vec),
-                (WORKFLOW, ADMITTED | BACKFILLED | REVIEW_ADVANCED) => {
+                (WORKFLOW, ADMITTED | BACKFILLED | REVIEW_ADVANCED | CORRECTED_REGISTRY) => {
                     Some(include_bytes!("fixtures/mathesis/staged-paper-proof.yml").to_vec())
                 }
                 (PUBLISHER, ADMITTED) => {
@@ -595,8 +671,9 @@ impl TargetMock {
                     .get(file)
                     .or_else(|| self.rebound.get(file))
                     .cloned(),
+                (_, CORRECTED) => self.corrected_source.get(file).cloned(),
                 (_, BOUND) if self.head() != BOUND => self.original.get(file).cloned(),
-                (_, BOUND | ADVANCED | BACKFILLED | REVIEW_ADVANCED) => {
+                (_, BOUND | ADVANCED | BACKFILLED | REVIEW_ADVANCED | CORRECTED_REGISTRY) => {
                     self.rebound.get(file).cloned()
                 }
                 _ => panic!("unexpected Git file {file} at {revision}"),
@@ -610,8 +687,12 @@ impl TargetMock {
             let values: BTreeMap<_, _> =
                 url::form_urlencoded::parse(query.unwrap().as_bytes()).collect();
             assert_eq!(values["sha"], self.head());
-            assert_eq!(values["path"], TARGET);
             assert_eq!(values["per_page"], "1");
+            if values["path"] == MANUSCRIPT {
+                assert!(self.correction_message.is_some());
+                return Json(json!([{"sha":CORRECTED}])).into_response();
+            }
+            assert_eq!(values["path"], TARGET);
             return Json(json!([{"sha":BOUND,"parents":[{"sha":INITIAL_COMMIT}]}])).into_response();
         }
         if let Some(range) = path.strip_prefix("compare/") {
@@ -626,9 +707,15 @@ impl TargetMock {
             }
             assert!(matches!(
                 from,
-                INITIAL_COMMIT | SOURCE_SHA | BOUND | ADVANCED | BACKFILLED
+                INITIAL_COMMIT
+                    | SOURCE_SHA
+                    | BOUND
+                    | ADVANCED
+                    | BACKFILLED
+                    | CORRECTED
+                    | CORRECTED_REGISTRY
             ));
-            assert_eq!(to, self.head());
+            assert!(to == self.head() || to == CORRECTED);
             return Json(json!({"merge_base_commit":{"sha":from}})).into_response();
         }
         let bot = json!({"id":41898282,"login":"github-actions[bot]","type":"Bot"});

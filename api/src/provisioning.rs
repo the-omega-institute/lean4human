@@ -230,6 +230,7 @@ impl ProblemProvisioner {
             "_id": id,
             "stage": {"$in": ["queued", "provisioning", "failed"]},
         });
+        filter.extend(crate::publishing::source_correction_idle());
         let publication = self
             .problems
             .find_one(filter.clone())
@@ -461,6 +462,88 @@ impl ProblemProvisioner {
         .await
     }
 
+    pub(crate) async fn check_source_correction(
+        &self,
+        filter: Document,
+        corrected: &Frozen,
+    ) -> crate::Result<()> {
+        let pending = self
+            .publisher_attempt(filter)
+            .await
+            .map_err(|_| crate::publishing::BAD_DATA)?
+            .ok_or(crate::publishing::SOURCE_CORRECTION_CONFLICT)?;
+        let github = self.github.as_ref().ok_or(crate::ApiError(
+            reqwest::StatusCode::SERVICE_UNAVAILABLE,
+            "github_app_not_configured",
+        ))?;
+        let unavailable = crate::ApiError(
+            reqwest::StatusCode::SERVICE_UNAVAILABLE,
+            "review_repository_unavailable",
+        );
+        let repo_id = pending
+            .verified
+            .id
+            .parse()
+            .map_err(|_| crate::publishing::BAD_DATA)?;
+        let reader = github
+            .target_access(&pending.verified.installation_id, repo_id)
+            .await
+            .map_err(|_| unavailable)?;
+        let repository = pending
+            .attempt
+            .read_repository(&reader, &pending.intent, &pending.verified)
+            .await
+            .map_err(|_| unavailable)?;
+        target::check_source_correction(
+            &reader,
+            &repository,
+            &pending.verified,
+            &pending.frozen,
+            corrected,
+        )
+        .await
+        .map_err(|failure| match failure.code {
+            FailureCode::TargetReadUnavailable => unavailable,
+            _ => crate::publishing::SOURCE_CORRECTION_CONFLICT,
+        })
+    }
+
+    pub(crate) async fn apply_source_correction(
+        &self,
+        filter: Document,
+        corrected: &Frozen,
+        digest: &str,
+    ) -> Result<String, Failure> {
+        let pending = self
+            .publisher_attempt(filter)
+            .await
+            .map_err(|_| FailureCode::TargetReadUnavailable)?
+            .ok_or(FailureCode::TargetWorkspaceConflict)?;
+        let github = self
+            .github
+            .as_ref()
+            .ok_or(FailureCode::GithubAppNotConfigured)?;
+        let session = github.installation().await?;
+        if session.owner_id != pending.intent.owner_id
+            || session.installation_id != pending.verified.installation_id
+        {
+            return Err(FailureCode::InstallationScope.into());
+        }
+        let repository = pending
+            .attempt
+            .read_repository(&session.reader, &pending.intent, &pending.verified)
+            .await?;
+        target::apply_source_correction(
+            &session,
+            &repository,
+            &pending.verified,
+            &pending.frozen,
+            corrected,
+            digest,
+        )
+        .await
+    }
+
     async fn publisher_attempt(
         &self,
         mut filter: Document,
@@ -541,13 +624,28 @@ impl ProblemProvisioner {
     }
 }
 
-fn publisher_filter() -> Document {
+fn awaiting_target_filter() -> Document {
     let mut filter = problem_ids::assigned_filter();
     filter.extend(doc! {
         "stage": {"$in": ["provisioning", "failed"]},
         "provisioning.step": "awaiting_target",
         "provisioning.workflowHookId": {"$type": "string"},
         "repository.publicationCommitSha": {"$type": "string"},
+    });
+    filter
+}
+
+fn publisher_filter() -> Document {
+    let mut filter = awaiting_target_filter();
+    filter.extend(crate::publishing::source_correction_idle());
+    filter
+}
+
+pub(crate) fn source_correction_filter() -> Document {
+    let mut filter = awaiting_target_filter();
+    filter.extend(doc! {
+        "sourceReview": {"$exists": false},
+        "target": {"$exists": false},
     });
     filter
 }

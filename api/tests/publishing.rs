@@ -1335,26 +1335,54 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
 async fn admin_routes_recover_one_repository_after_an_interrupted_publish() {
-    admin_publication(true, false).await;
+    admin_publication(PublicationPath::InterruptedCreation).await;
 }
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
 async fn publisher_callback_marks_a_named_agent_publication_ready() {
-    admin_publication(false, false).await;
+    admin_publication(PublicationPath::PublisherCallback).await;
 }
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
 async fn source_review_requires_an_independent_request_and_preserves_the_original_target() {
-    admin_publication(false, true).await;
+    admin_publication(PublicationPath::SourceReview).await;
 }
 
-async fn admin_publication(interrupt_creation: bool, site_review: bool) {
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn source_correction_recovers_both_commits_and_invalidates_old_review() {
+    admin_publication(PublicationPath::CorrectionRecovery).await;
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn source_correction_freezes_chinese_assumptions_already_edited_for_display() {
+    admin_publication(PublicationPath::ChineseAssumptionsCorrection).await;
+}
+
+#[derive(PartialEq)]
+enum PublicationPath {
+    InterruptedCreation,
+    PublisherCallback,
+    SourceReview,
+    CorrectionRecovery,
+    ChineseAssumptionsCorrection,
+}
+
+async fn admin_publication(scenario: PublicationPath) {
     use crate::provisioning::tests as github;
     use github::target_tests::{BOUND, STATEMENT};
     use tokio::sync::Mutex as AsyncMutex;
 
+    let interrupt_creation = scenario == PublicationPath::InterruptedCreation;
+    let site_review = matches!(
+        scenario,
+        PublicationPath::SourceReview
+            | PublicationPath::CorrectionRecovery
+            | PublicationPath::ChineseAssumptionsCorrection
+    );
     let gate = Arc::new(github::Gate::default());
     let github_state = Arc::new(AsyncMutex::new(if interrupt_creation {
         github::Mock::interrupted_creation(gate.clone())
@@ -1610,6 +1638,63 @@ async fn admin_publication(interrupt_creation: bool, site_review: bool) {
             .as_str()
             .unwrap()
             .starts_with("site-review-"));
+        let correction_path = format!("{path}/source-correction");
+        if scenario == PublicationPath::ChineseAssumptionsCorrection {
+            let assumptions = "加数 n 是自然数。";
+            let mut translations = recovered["content"]["translations"].clone();
+            translations["zh"]["assumptions"] = json!(assumptions);
+            let displayed = expect(
+                &restarted,
+                M::PATCH,
+                &format!("{path}/metadata"),
+                &h,
+                json!({
+                    "revision":context["revision"], "title":recovered["title"],
+                    "tags":recovered["content"]["tags"], "references":recovered["content"]["references"],
+                    "translations":translations
+                }),
+                200,
+            )
+            .await;
+            assert_eq!(
+                displayed["content"]["translations"]["zh"]["assumptions"],
+                assumptions
+            );
+            let mut request = json!({
+                "revision":displayed["revision"], "sourceRevision":context["sourceRevision"],
+                "targetDigest":context["targetDigest"],
+                "changes":{"zh":{
+                    "statement":translations["zh"]["statement"], "assumptions":assumptions
+                }}
+            });
+            expect(
+                &restarted,
+                M::POST,
+                &correction_path,
+                &h,
+                request.clone(),
+                200,
+            )
+            .await;
+            let corrected = expect(&restarted, M::GET, &endpoint, &h, Value::Null, 200).await;
+            assert_eq!(corrected["state"], "awaiting_review");
+            assert_eq!(corrected["sourceRevision"], github::target_tests::CORRECTED);
+            assert_eq!(corrected["targetDigest"], context["targetDigest"]);
+            request["revision"] = corrected["revision"].clone();
+            request["sourceRevision"] = corrected["sourceRevision"].clone();
+            assert_eq!(
+                expect(&restarted, M::POST, &correction_path, &h, request, 400).await["error"],
+                "invalid_source_correction"
+            );
+            {
+                let mock = github_state.lock().await;
+                let section = format!("## 中文假设\n\n{assumptions}\n");
+                mock.target.assert_corrected(lean_file, &section);
+                assert!(mock.target.publication().0.contains(&section));
+            }
+            restarted.store.db.drop().await.unwrap();
+            return;
+        }
         let argument = "Every natural number has the same value after adding zero on the right; this includes zero itself.";
         let notes = json!({"motivation":argument,"credit":argument,"contribution":argument});
         let mut submission = json!({
@@ -1632,6 +1717,139 @@ async fn admin_publication(interrupt_creation: bool, site_review: bool) {
             expect(&restarted, M::GET, &endpoint, &h, Value::Null, 200).await,
             context
         );
+        let corrected_statement = r"For every $n \in \mathbb{N}$, $n + 0 = n$.";
+        let correction_request = |context: &Value| {
+            json!({
+                "revision": context["revision"],
+                "sourceRevision": context["sourceRevision"],
+                "targetDigest": context["targetDigest"],
+                "changes": {
+                    "en":{"statement":corrected_statement,"assumptions":"n ranges over the natural numbers."},
+                    "zh":{"statement":r"对每个 $n \in \mathbb{N}$，都有 $n + 0 = n$。","assumptions":"n 是自然数。"},
+                    "attribution":{"authors":["Source Author"],"locator":"Proposition 1","priorCredit":"Source Author stated the original proposition."}
+                }
+            })
+        };
+        let mut context = context;
+        if scenario == PublicationPath::CorrectionRecovery {
+            let request = correction_request(&context);
+            let mut invalid = request.clone();
+            invalid["changes"]["en"]["statement"] = json!("TODO");
+            assert_eq!(
+                expect(&restarted, M::POST, &correction_path, &h, invalid, 400).await["error"],
+                "invalid_source_correction"
+            );
+            let mut changes_lean = request.clone();
+            changes_lean["changes"]["leanStatement"] = json!("False");
+            expect(&restarted, M::POST, &correction_path, &h, changes_lean, 400).await;
+            expect(
+                &restarted,
+                M::POST,
+                &correction_path,
+                &wrong_origin,
+                request.clone(),
+                403,
+            )
+            .await;
+            assert_eq!(
+                expect(&restarted, M::GET, &endpoint, &h, Value::Null, 200).await,
+                context
+            );
+            assert_eq!(github_state.lock().await.target.mutations, 2);
+
+            let gate = Arc::new(github::Gate::default());
+            {
+                let mut mock = github_state.lock().await;
+                mock.correction_gate = Some(gate.clone());
+                mock.target.lose_correction_response = true;
+                mock.target.lose_registration_response = true;
+            }
+            let write = expect(
+                &restarted,
+                M::POST,
+                &correction_path,
+                &h,
+                request.clone(),
+                503,
+            );
+            let compete = async {
+                tokio::time::timeout(Duration::from_secs(5), gate.submitted.notified())
+                    .await
+                    .unwrap();
+                let pending = expect(&restarted, M::GET, &endpoint, &h, Value::Null, 200).await;
+                assert_eq!(pending["state"], "correction_pending");
+                assert_eq!(pending["sourceRevision"], BOUND);
+                assert_eq!(
+                    expect(&restarted, M::POST, &endpoint, &h, submission.clone(), 409).await
+                        ["error"],
+                    "source_correction_conflict"
+                );
+                let mut different = request.clone();
+                different["changes"]["en"]["assumptions"] = json!("A competing explanation.");
+                expect(&restarted, M::POST, &correction_path, &h, different, 409).await;
+                gate.release.notify_one();
+            };
+            let (lost_source, ()) = tokio::join!(write, compete);
+            assert_eq!(lost_source["error"], "source_correction_unavailable");
+            assert_eq!(lost_source["provider"]["httpStatus"], 502);
+            assert_eq!(github_state.lock().await.target.mutations, 3);
+
+            let lost_registry = expect(
+                &restarted,
+                M::POST,
+                &correction_path,
+                &h,
+                request.clone(),
+                503,
+            )
+            .await;
+            assert_eq!(lost_registry["provider"]["httpStatus"], 502);
+            assert_eq!(github_state.lock().await.target.mutations, 4);
+            let corrected = expect(&restarted, M::POST, &recover, &h, Value::Null, 200).await;
+            let repeated = expect(&restarted, M::POST, &correction_path, &h, request, 200).await;
+            assert_eq!(repeated, corrected);
+            assert_eq!(corrected["problemId"], recovered["problemId"]);
+            assert_eq!(corrected["repository"]["id"], recovered["repository"]["id"]);
+            assert_eq!(
+                corrected["publishedRevision"],
+                recovered["publishedRevision"]
+            );
+            assert_eq!(
+                corrected["content"]["translations"]["en"]["statement"],
+                corrected_statement
+            );
+            assert_eq!(
+                corrected["content"]["targetRegistration"]["authors"],
+                json!(["Source Author"])
+            );
+            github_state
+                .lock()
+                .await
+                .target
+                .assert_corrected(lean_file, corrected_statement);
+            let new_context = expect(&restarted, M::GET, &endpoint, &h, Value::Null, 200).await;
+            assert_eq!(new_context["state"], "awaiting_review");
+            assert_eq!(
+                new_context["sourceRevision"],
+                github::target_tests::CORRECTED
+            );
+            assert_eq!(new_context["targetDigest"], context["targetDigest"]);
+            assert_ne!(
+                new_context["reviewerOperation"],
+                context["reviewerOperation"]
+            );
+            let mut old = submission.clone();
+            old["revision"] = new_context["revision"].clone();
+            assert_eq!(
+                expect(&restarted, M::POST, &endpoint, &h, old, 409).await["error"],
+                "stale_source_review"
+            );
+            context = new_context;
+            submission["revision"] = context["revision"].clone();
+            submission["sourceRevision"] = context["sourceRevision"].clone();
+            expect(&restarted, M::POST, &endpoint, &h, submission.clone(), 400).await;
+            submission["proposal"]["clauses"][0]["excerpt"] = json!(corrected_statement);
+        }
         let accepted = expect(&restarted, M::POST, &endpoint, &h, submission.clone(), 200).await;
         assert!(
             accepted["provisioning"]["errorCode"].is_null(),
@@ -1644,6 +1862,11 @@ async fn admin_publication(interrupt_creation: bool, site_review: bool) {
             expect(&restarted, M::GET, &endpoint, &h, Value::Null, 200).await["state"],
             "submitted"
         );
+        let submitted = expect(&restarted, M::GET, &endpoint, &h, Value::Null, 200).await;
+        let mut competing = correction_request(&submitted);
+        competing["changes"]["en"]["assumptions"] =
+            json!("Another correction to a submitted source.");
+        expect(&restarted, M::POST, &correction_path, &h, competing, 409).await;
         submission["audit"]["source_completeness_argument"] =
             json!(format!("Another audit: {argument} {argument}"));
         expect(&restarted, M::POST, &endpoint, &h, submission, 409).await;
@@ -1691,6 +1914,16 @@ async fn admin_publication(interrupt_creation: bool, site_review: bool) {
             .unwrap();
         let ready = expect(&restarted, M::GET, &path, &h, Value::Null, 200).await;
         assert_eq!(ready["stage"], "ready", "{ready}");
+        let ready_context = expect(&restarted, M::GET, &endpoint, &h, Value::Null, 200).await;
+        expect(
+            &restarted,
+            M::POST,
+            &correction_path,
+            &h,
+            correction_request(&ready_context),
+            409,
+        )
+        .await;
         let final_state = restarted
             .store
             .problems()

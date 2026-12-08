@@ -12,6 +12,13 @@ use mongodb::{
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 
+#[path = "source_correction.rs"]
+mod source_correction;
+
+pub(crate) use source_correction::{
+    idle as source_correction_idle, CONFLICT as SOURCE_CORRECTION_CONFLICT,
+};
+
 const PAGE_SIZE: usize = 20;
 pub(super) const BAD_DATA: ApiError =
     ApiError(StatusCode::INTERNAL_SERVER_ERROR, "invalid_problem_data");
@@ -29,6 +36,10 @@ pub fn routes() -> Router<App> {
         )
         .route("/api/v1/admin/problems/{id}/publish", post(publish))
         .route("/api/v1/admin/problems/{id}/recover", post(recover))
+        .route(
+            "/api/v1/admin/problems/{id}/source-correction",
+            post(source_correction::submit),
+        )
         .route(
             "/api/v1/admin/problems/{id}/review",
             get(review_context).post(review_problem),
@@ -243,7 +254,7 @@ struct Translation {
     subjects: Vec<SubjectLabel>,
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
 pub(crate) struct TargetRegistration {
     pub kind: String,
@@ -275,7 +286,7 @@ struct ReviewSubmission {
     audit: Value,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct FrozenRegistration {
     pub registration: TargetRegistration,
     pub reading: BTreeMap<String, Value>,
@@ -332,7 +343,7 @@ pub(crate) enum LeanInputKind {
     Proposition,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Frozen {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -344,6 +355,15 @@ pub(crate) struct Frozen {
     pub lean_statement: String,
     #[serde(default)]
     pub lean_input_kind: LeanInputKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manuscript: Option<RevisedManuscript>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RevisedManuscript {
+    pub previous_revision: String,
+    pub chinese_assumptions: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1011,6 +1031,7 @@ impl Content {
             assumptions: self.assumptions,
             lean_statement: self.lean_statement,
             lean_input_kind: self.lean_input_kind,
+            manuscript: None,
         })
     }
 }
@@ -1363,6 +1384,7 @@ async fn delete_problem(
         "stage",
         doc! {"$in":["draft","queued","provisioning","ready","failed"]},
     );
+    filter.extend(source_correction::idle());
     let updated = a
         .store
         .problems()
@@ -1443,6 +1465,7 @@ async fn edit_metadata(
         doc! {"$in": ["queued", "provisioning", "ready", "failed"]},
     );
     filter.extend(problem_ids::assigned_filter());
+    filter.extend(source_correction::idle());
     if input.tags.is_none() && input.subjects.is_none() {
         return Err(invalid("invalid_problem_input"));
     }
@@ -1644,6 +1667,15 @@ async fn review_context(
     let root = publication_repository_url(&row, repository).ok_or(BAD_DATA)?;
     let (manuscript_url, target_url) =
         provisioning::review_material_urls(&root, source_revision).ok_or(BAD_DATA)?;
+    let state = if row.get_str("stage").ok() == Some("ready") {
+        "ready"
+    } else if row.contains_key("sourceReview") {
+        "submitted"
+    } else if source_correction::pending(&row) {
+        "correction_pending"
+    } else {
+        "awaiting_review"
+    };
     Ok(Json(json!({
         "revision": row.get_i64("revision").map_err(|_| BAD_DATA)?,
         "sourceRevision": source_revision,
@@ -1652,7 +1684,7 @@ async fn review_context(
         "targetDigest": mathesis_verifier::digest(&provisioning::lean_file(&frozen)),
         "reviewerOperation": review_operation(&actor.subject, id, source_revision),
         "repositoryUrl": root.as_str(),
-        "state": if row.get_str("stage").ok() == Some("ready") { "ready" } else if row.contains_key("sourceReview") { "submitted" } else { "awaiting_review" },
+        "state": state,
     })))
 }
 
@@ -1686,6 +1718,17 @@ async fn review_problem(
         proposal: input.proposal,
         audit: input.audit,
     };
+    if source_correction::pending(&row) {
+        return Err(source_correction::CONFLICT.into());
+    }
+    if row
+        .get_document("repository")
+        .ok()
+        .and_then(|repo| repo.get_str("publicationCommitSha").ok())
+        != Some(&review.source_revision)
+    {
+        return Err(ApiError(StatusCode::CONFLICT, "stale_source_review").into());
+    }
     if row.contains_key("sourceReview") {
         return resume_same_review(&a, id, row, &review).await;
     }
@@ -1696,11 +1739,6 @@ async fn review_problem(
     )
     .map_err(|_| BAD_DATA)?;
     if row.get_i64("revision").ok() != Some(input.revision)
-        || row
-            .get_document("repository")
-            .ok()
-            .and_then(|repo| repo.get_str("publicationCommitSha").ok())
-            != Some(&review.source_revision)
         || mathesis_verifier::digest(&provisioning::lean_file(&frozen)) != review.target_digest
     {
         return Err(ApiError(StatusCode::CONFLICT, "stale_source_review").into());
@@ -1712,10 +1750,10 @@ async fn review_problem(
         "sourceReview": {"$exists": false}, "provisioning.step":"awaiting_target",
         "repository.publicationCommitSha": &review.source_revision,
     });
+    filter.extend(source_correction::idle());
     let saved = a
         .store
-        .problems()
-        .await?
+        .problems_with_decisions()
         .find_one_and_update(
             filter,
             doc! {
@@ -1727,7 +1765,13 @@ async fn review_problem(
         .map_err(ApiError::from)?;
     match saved {
         Some(row) => Ok(provision(&a, id, row).await?),
-        None => resume_same_review(&a, id, load(&a, id).await?, &review).await,
+        None => {
+            let row = load(&a, id).await?;
+            if source_correction::pending(&row) {
+                return Err(source_correction::CONFLICT.into());
+            }
+            resume_same_review(&a, id, row, &review).await
+        }
     }
 }
 
@@ -1758,6 +1802,9 @@ async fn recover(State(a): State<App>, h: HeaderMap, Path(id): Path<String>) -> 
     let id = parse_id(&id)?;
     let row = load(&a, id).await?;
     ensure_not_deleted(&row)?;
+    if source_correction::pending(&row) {
+        return source_correction::recover(&a, id).await;
+    }
     let assigned = problem_id(&row).is_some();
     let stage = match row.get_str("stage") {
         Ok(stage) => stage,

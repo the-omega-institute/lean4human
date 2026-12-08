@@ -85,6 +85,7 @@ pub(crate) struct Mock {
     pub(crate) generate_calls: u32,
     pub(crate) target_read_tokens: u32,
     pub(crate) publisher_gate: Option<Arc<Gate>>,
+    pub(crate) correction_gate: Option<Arc<Gate>>,
     pub(crate) publisher_read_delay: Duration,
     pub(crate) target: target_tests::TargetMock,
     repository: Option<Value>,
@@ -166,6 +167,19 @@ pub(crate) async fn mock_github(
     let body = to_bytes(request.into_body(), limit).await.unwrap();
     let mut mock = state.lock().await;
     let MockRepository { name, id } = mock.target.repository.clone();
+    if path == "/graphql"
+        && body
+            .windows(b"Correct Lean4Human frozen manuscript".len())
+            .any(|bytes| bytes == b"Correct Lean4Human frozen manuscript")
+    {
+        if let Some(gate) = mock.correction_gate.take() {
+            drop(mock);
+            gate.submitted.notify_one();
+            gate.release.notified().await;
+            mock = state.lock().await;
+        }
+    }
+
     // Delay two separate reads, each below the provider's eight-second request timeout.
     if auth == "Bearer mock-target-read-token"
         && (path == format!("/repos/lean4human/{name}")
