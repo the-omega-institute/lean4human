@@ -74,6 +74,14 @@
 
 网页使用同源 `/api`，chrono-cd 按最长前缀路由。两个容器使用数字非 root 用户。构建标签记录 Git 提交，部署请求引用本次推送返回的 `@sha256:…`。服务名通常是 `<app>-web` 和 `<app>-api`。长应用名及平台保留的服务名前缀使用从应用名派生的短名，具体以工件内的键为准。
 
+### 排查 GitHub App 调用失败
+
+在 API 服务的留存日志中按 `fields.event:"problem_provisioning_failed"` 和题号找到出错步骤，再用同一 `fields.github_request_id` 查找 `github_response_failed`。后者记录 GitHub 操作、HTTP 状态、响应附带的限流和权限字段，以及可识别的错误原因。限流重置时间使用 Unix 秒。网络错误记录为 `github_request_failed`。
+
+HTTP 状态异常的正文限读 8 KiB 和 250 毫秒。题仓 REST JSON 响应限读 16 MiB。GraphQL 响应沿用请求时限，写操作限读 8 KiB，证明查询限读 4 MiB。日志只记录识别出的原因，省略原始正文、凭据和 URL 查询字符串。GitHub 返回 HTTP 200 且正文包含 GraphQL 错误时，日志保留真实 HTTP 状态和 GraphQL 操作。
+
+并行请求提前结束时，已经收到的异常响应以 `body_cancelled` 保存响应头。建仓后提交暂不可读的 409 以 `initial_commit_pending` 立即记录。账户绑定的失败可按 `exchangeUserToken` 和 `readAuthorizedUser` 查询。
+
 ### 部署判定的形式化验证
 
 部署与授权作用域命令会用 Node 自带的 WebAssembly 运行时加载 `policy.wasm`。已登记的部署检查用 Verus 验证 `policy.rs`，再用 Rust 1.95.0 将同一文件编译为 `wasm32-unknown-unknown`，逐字节比较线上命令加载的模块。修改判定逻辑后，可运行 `sh infra/chrono-cd/check-policy.sh --write` 更新模块。

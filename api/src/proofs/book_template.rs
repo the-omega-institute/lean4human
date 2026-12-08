@@ -1,6 +1,7 @@
 //! Admit the managed engineering update from the official prover template.
 use super::{
-    json, sha, ProofAccess, Verification, ORIGINAL_EVENT_CHECKER, PROOF_WORKFLOW, PUBLISH_WORKFLOW,
+    graphql, json, sha, ProofAccess, Verification, ORIGINAL_EVENT_CHECKER, PROOF_WORKFLOW,
+    PUBLISH_WORKFLOW,
 };
 use reqwest::Method;
 use serde_json::Value;
@@ -50,13 +51,19 @@ pub(super) async fn revisions(
     let mut revision = "refs/heads/main".to_owned();
     let mut release = None;
     loop {
-        let response: Value = json(access.request(Method::POST, "graphql").json(&json!({
+        let request = access.request(Method::POST, "graphql").json(&json!({
             "query":query, "variables":{"rev":revision}
-        })))
+        }));
+        let response: Value = graphql(
+            request,
+            "managedTemplateRevisions",
+            |body: &Value| {
+                body.get("errors")
+                    .map(|errors| errors.as_array().map_or(&[][..], Vec::as_slice))
+            },
+            INVALID,
+        )
         .await?;
-        if response.get("errors").is_some() {
-            return Err(INVALID);
-        }
         let mut commit = &response["data"]["repository"]["object"];
         while let Some(parents) = commit.get("parents") {
             let oid = commit["oid"].as_str().filter(|s| sha(s)).ok_or(INVALID)?;

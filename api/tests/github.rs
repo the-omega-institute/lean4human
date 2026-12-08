@@ -172,6 +172,9 @@ async fn github_app() -> (App, MockServer, Arc<ProviderCalls>) {
                     assert_eq!(form["redirect_uri"], format!("{ORIGIN}{CALLBACK}"));
                     let expected = calls.challenges.lock().unwrap().remove(code).unwrap();
                     assert_eq!(sha256(&form["code_verifier"]), expected);
+                    if code == "denied-token" {
+                        return (StatusCode::FORBIDDEN, [("x-github-request-id", "ABCD:1100")], Json(json!({"message":"Bad credentials"}))).into_response();
+                    }
                     let token = Json(json!({"token_type":"bearer", "access_token":format!("fixture-{code}"), "refresh_token":"fixture-refresh"}));
                     if code == "redirect-token" {
                         return (StatusCode::TEMPORARY_REDIRECT, [("location", "/redirected")], token).into_response();
@@ -185,6 +188,9 @@ async fn github_app() -> (App, MockServer, Arc<ProviderCalls>) {
             assert_eq!(headers["accept"], "application/vnd.github+json");
             let token = headers["authorization"].to_str().unwrap();
             let code = token.strip_prefix("Bearer fixture-").unwrap();
+            if code == "denied-user" {
+                return (StatusCode::FORBIDDEN, [("x-github-request-id", "ABCD:2200")], Json(json!({"message":"Resource not accessible by integration"}))).into_response();
+            }
             if code == "non-numeric-id" {
                 return Json(json!({"id":"9007199254740993", "login":"wrong-id-type"})).into_response();
             }
@@ -344,7 +350,12 @@ async fn github_callback_requires_the_original_session_and_consumes_state_once()
     );
     assert_eq!(calls.exchanged.load(SeqCst), 2);
 
-    for code in ["redirect-token", "redirect-user"] {
+    for code in [
+        "redirect-token",
+        "redirect-user",
+        "denied-token",
+        "denied-user",
+    ] {
         let state = github_start(&app, &ada, &calls, code).await;
         assert_eq!(
             github_callback(&app, &ada, &state, &format!("code={code}")).await,

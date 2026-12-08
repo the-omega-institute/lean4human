@@ -1,8 +1,10 @@
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
-use reqwest::{Method, Response, StatusCode};
+use reqwest::{header::HeaderMap, Method, RequestBuilder, Response, StatusCode};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::time::Duration;
+use summer::tracing;
+use tokio::time::Instant;
 use url::Url;
 
 pub const ORGANIZATION: &str = "lean4human";
@@ -12,6 +14,10 @@ const PROOF_RULESET: &str = "Lean4Human proof-only main";
 const PROOF_UPDATE_RULESET: &str = "Lean4Human App-only topic merges";
 const HOOK_EVENTS: [&str; 2] = ["workflow_run", "pull_request"];
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(8);
+const ERROR_BODY_LIMIT: usize = 8 * 1024;
+const ERROR_BODY_TIMEOUT: Duration = Duration::from_millis(250);
+// Recursive Git trees have a documented GitHub limit of 7 MB.
+const REST_JSON_LIMIT: usize = 16 * 1024 * 1024;
 
 pub struct GitHub {
     pub(super) origin: Url,
@@ -64,6 +70,7 @@ pub enum FailureCode {
     TargetPropositionMismatch,
     ProofRulesetUnavailable,
     ProofRulesetConflict,
+    UserAuthorizationFailed,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -97,6 +104,10 @@ impl Failure {
 
     pub(crate) fn is_transport_unavailable(&self) -> bool {
         self.transport_unavailable
+    }
+
+    pub(super) fn request_id(&self) -> Option<&str> {
+        self.request_id.as_deref()
     }
 
     fn with_transport_error(mut self, error: reqwest::Error) -> Self {
@@ -375,7 +386,8 @@ impl ProofAccess<'_> {
             .github
             .repository_token(installation, repository, json!({"statuses": "write"}))
             .await?;
-        self.github
+        let request = self
+            .github
             .request(Method::POST, path)
             .bearer_auth(token)
             .json(&json!({
@@ -383,15 +395,10 @@ impl ProofAccess<'_> {
                 "context": PROOF_GATE_CONTEXT,
                 "description": "Verified Mathesis receipt for this merge candidate",
                 "target_url": url
-            }))
-            .send()
-            .await
-            .map_err(|error| Failure {
-                transport_unavailable: error.is_timeout()
-                    || error.is_connect()
-                    || error.is_request(),
-                ..FailureCode::ProofRulesetUnavailable.into()
-            })
+            }));
+        let code = FailureCode::ProofRulesetUnavailable;
+        let response = send_proof_request(request, code).await?;
+        expect_status(response, StatusCode::CREATED, code).await
     }
 
     pub(crate) async fn prepare_guarded_merge(
@@ -424,17 +431,13 @@ impl ProofAccess<'_> {
             .await?;
         let prefix = format!("repos/{slug}");
         let pull_path = format!("{prefix}/pulls/{number}");
-        let status = self
-            .proof_status(
-                installation,
-                repository,
-                &format!("{prefix}/statuses/{head}"),
-                status_url,
-            )
-            .await?;
-        if status.status() != StatusCode::CREATED {
-            return Err(Failure::response(unavailable, &status));
-        }
+        self.proof_status(
+            installation,
+            repository,
+            &format!("{prefix}/statuses/{head}"),
+            status_url,
+        )
+        .await?;
         let token = self
             .github
             .repository_token(installation, repository, json!({"contents": "write"}))
@@ -1057,6 +1060,11 @@ impl ReadSession<'_> {
         if branch.is_empty() || matches!(branch, "." | "..") {
             return Err(error.into());
         }
+        let response = send(self.branch_commit_request(repo_path, branch), error).await?;
+        decode_commit(response, error).await
+    }
+
+    fn branch_commit_request(&self, repo_path: &str, branch: &str) -> RequestBuilder {
         let mut url = self
             .github
             .origin
@@ -1066,16 +1074,9 @@ impl ReadSession<'_> {
             .expect("GitHub origin is hierarchical")
             .push("commits")
             .push(branch);
-        let request = self
-            .github
+        self.github
             .request_url(Method::GET, url)
-            .bearer_auth(&self.token);
-        let commit: Commit = read(request, StatusCode::OK, error).await?;
-        if valid_sha(&commit.sha) && valid_sha(&commit.commit.tree.sha) {
-            Ok(commit)
-        } else {
-            Err(error.into())
-        }
+            .bearer_auth(&self.token)
     }
 
     pub(super) fn target_read(
@@ -1101,17 +1102,33 @@ impl ReadSession<'_> {
 
     pub async fn repository(&self, name: &str) -> Result<Option<Repository>, Failure> {
         let error = FailureCode::RepositoryUnavailable;
-        let response = self
-            .github
-            .request(Method::GET, &format!("repos/{ORGANIZATION}/{name}"))
-            .bearer_auth(&self.token)
-            .send()
-            .await
-            .map_err(|_| error)?;
+        let response = self.repository_response(name).await?;
         if response.status() == StatusCode::NOT_FOUND {
             return Ok(None);
         }
         decode(response, StatusCode::OK, error).await.map(Some)
+    }
+
+    pub(super) async fn existing_repository(
+        &self,
+        name: &str,
+        missing: FailureCode,
+    ) -> Result<Repository, Failure> {
+        let response = self.repository_response(name).await?;
+        let code = if response.status() == StatusCode::NOT_FOUND {
+            missing
+        } else {
+            FailureCode::RepositoryUnavailable
+        };
+        decode(response, StatusCode::OK, code).await
+    }
+
+    async fn repository_response(&self, name: &str) -> Result<Response, Failure> {
+        let request = self
+            .github
+            .request(Method::GET, &format!("repos/{ORGANIZATION}/{name}"))
+            .bearer_auth(&self.token);
+        send(request, FailureCode::RepositoryUnavailable).await
     }
 
     pub async fn initial_commit(&self, repository: &Repository) -> Result<Commit, Failure> {
@@ -1128,9 +1145,16 @@ impl ReadSession<'_> {
         &self,
         repository: &Repository,
     ) -> Result<Commit, Failure> {
+        let code = FailureCode::InitialTreeUnavailable;
+        let branch = &repository.default_branch;
+        if branch.is_empty() || matches!(branch.as_str(), "." | "..") {
+            return Err(code.into());
+        }
+        let path = format!("repositories/{}", repository.id);
+        let request = || self.branch_commit_request(&path, branch);
         // Share one request's time budget across the first read and any retries.
-        let deadline = tokio::time::Instant::now() + REQUEST_TIMEOUT;
-        let mut result = self.initial_commit(repository).await;
+        let deadline = Instant::now() + REQUEST_TIMEOUT;
+        let mut result = decode_initial_commit(send(request(), code).await?, deadline).await;
         // GitHub can briefly return 409 while the new repository's branch becomes readable.
         for delay_ms in [100, 250, 500, 1_000, 2_000, 3_000] {
             if !result
@@ -1139,16 +1163,16 @@ impl ReadSession<'_> {
             {
                 break;
             }
-            let retry = async {
-                tokio::time::sleep(Duration::from_millis(delay_ms)).await;
-                self.initial_commit(repository).await
+            let Some(next) = Box::pin(retry_initial_commit(
+                request(),
+                Duration::from_millis(delay_ms),
+                deadline,
+            ))
+            .await
+            else {
+                break;
             };
-            tokio::select! {
-                biased;
-                // Keep the last completed GitHub error when the retry window closes.
-                _ = tokio::time::sleep_until(deadline) => break,
-                next = retry => result = next,
-            }
+            result = next;
         }
         result
     }
@@ -1170,10 +1194,7 @@ impl Session<'_> {
             .await?;
         let path = format!("repos/{}/pages", repository.full_name);
         let request = |method| github.request(method, &path).bearer_auth(&token);
-        let site = request(Method::GET)
-            .send()
-            .await
-            .map_err(|cause| Failure::from(error).with_transport_error(cause))?;
+        let site = send(request(Method::GET), error).await?;
         let missing = site.status() == StatusCode::NOT_FOUND;
         let config = if missing {
             Value::Null
@@ -1197,14 +1218,8 @@ impl Session<'_> {
             }
             Pages::Reuse => config,
             Pages::Update => {
-                let response = request(Method::PUT)
-                    .json(&workflow)
-                    .send()
-                    .await
-                    .map_err(|cause| Failure::from(error).with_transport_error(cause))?;
-                if response.status() != StatusCode::NO_CONTENT {
-                    return Err(Failure::response(error, &response));
-                }
+                let response = send(request(Method::PUT).json(&workflow), error).await?;
+                expect_status(response, StatusCode::NO_CONTENT, error).await?;
                 read(request(Method::GET), StatusCode::OK, error).await?
             }
             Pages::Reject => return Err(error.into()),
@@ -1283,20 +1298,16 @@ impl Session<'_> {
         head: &str,
     ) -> Result<(), Failure> {
         let error = FailureCode::TargetInitializationUnconfirmed;
-        let response: Value = read(
+        let response = read_graphql(
             self.reader.github.request(Method::POST, "graphql").bearer_auth(token).json(&json!({
                 "query": "mutation($id: ID!) { markPullRequestReadyForReview(input: {pullRequestId: $id}) { pullRequest { id isDraft headRefOid } } }",
                 "variables": {"id": node}
             })),
-            StatusCode::OK,
+            "markPullRequestReadyForReview",
             error,
         ).await?;
         let pull = &response["data"]["markPullRequestReadyForReview"]["pullRequest"];
-        if response.get("errors").is_some()
-            || pull["id"] != node
-            || pull["isDraft"] != false
-            || pull["headRefOid"] != head
-        {
+        if pull["id"] != node || pull["isDraft"] != false || pull["headRefOid"] != head {
             return Err(error.into());
         }
         Ok(())
@@ -1345,7 +1356,7 @@ impl Session<'_> {
             return Err(error.into());
         }
         let error = FailureCode::TargetInitializationUnconfirmed;
-        let response: serde_json::Value = read(
+        let response = read_graphql(
             self.reader.github.request(Method::POST, "graphql").bearer_auth(&token.token).json(&serde_json::json!({
                 "query": "mutation($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { oid } } }",
                 "variables": {"input": {
@@ -1355,12 +1366,9 @@ impl Session<'_> {
                     "fileChanges": {"additions": additions}
                 }}
             })),
-            StatusCode::OK,
+            "createCommitOnBranch",
             error,
         ).await?;
-        if response.get("errors").is_some() {
-            return Err(error.into());
-        }
         response["data"]["createCommitOnBranch"]["commit"]["oid"]
             .as_str()
             .filter(|oid| valid_sha(oid))
@@ -1369,7 +1377,7 @@ impl Session<'_> {
     }
 
     pub async fn generate(&self, name: &str, description: &str) -> Result<Repository, Failure> {
-        let response = self
+        let request = self
             .reader
             .github
             .request(Method::POST, &format!("repos/{TEMPLATE}/generate"))
@@ -1380,10 +1388,8 @@ impl Session<'_> {
                 "description": description,
                 "include_all_branches": false,
                 "private": false
-            }))
-            .send()
-            .await
-            .map_err(|_| FailureCode::CreationUnconfirmed)?;
+            }));
+        let response = send(request, FailureCode::CreationUnconfirmed).await?;
         let error = if crate::publication_policy::generation_rejected(response.status().as_u16()) {
             FailureCode::CreationRejected
         } else {
@@ -1502,15 +1508,390 @@ pub(super) fn valid_sha(sha: &str) -> bool {
             .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
 }
 
-async fn read<T: DeserializeOwned>(
-    request: reqwest::RequestBuilder,
+fn endpoint(url: &Url) -> &str {
+    if url.host_str() != Some("api.github.com") {
+        #[cfg(test)]
+        if url.host_str() == Some("127.0.0.1") {
+            return github_api_path(url.path());
+        }
+        return "download";
+    }
+    github_api_path(url.path())
+}
+
+fn github_api_path(path: &str) -> &str {
+    if matches!(path, "/graphql" | "/app")
+        || (["/repos/", "/repositories/", "/orgs/", "/app/"]
+            .iter()
+            .any(|prefix| path.starts_with(prefix))
+            && path.len() <= 240
+            && path.bytes().all(|byte| {
+                byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'-' | b'_' | b'.')
+            }))
+    {
+        path
+    } else {
+        "other"
+    }
+}
+
+async fn send_logged(request: RequestBuilder, code: FailureCode) -> reqwest::Result<Response> {
+    let (client, request) = request.build_split();
+    let request = request.inspect_err(|_| {
+        tracing::warn!(event = "github_request_failed", error_code = ?code, failure = "build_request");
+    })?;
+    let method = request.method().clone();
+    let path = endpoint(request.url()).to_owned();
+    let mut response = client.execute(request).await.inspect_err(|cause| {
+        let failure = if cause.is_timeout() {
+            "timeout"
+        } else if cause.is_connect() {
+            "connect"
+        } else {
+            "request"
+        };
+        tracing::warn!(event = "github_request_failed", error_code = ?code, %method, endpoint = path, failure);
+    })?;
+    response.extensions_mut().insert(method);
+    Ok(response)
+}
+
+#[derive(Clone)]
+pub(crate) struct FixedEndpoint(pub(crate) &'static str);
+
+pub(super) async fn send(request: RequestBuilder, code: FailureCode) -> Result<Response, Failure> {
+    Box::pin(send_logged(request, code))
+        .await
+        .map_err(|cause| Failure::from(code).with_transport_error(cause))
+}
+
+pub(crate) async fn send_proof_request(
+    request: RequestBuilder,
+    code: FailureCode,
+) -> Result<Response, Failure> {
+    Box::pin(send_logged(request, code))
+        .await
+        .map_err(|cause| Failure {
+            transport_unavailable: cause.is_timeout() || cause.is_connect() || cause.is_request(),
+            ..code.into()
+        })
+}
+
+pub(crate) struct ResponseDiagnostics {
+    failure: Failure,
+    method: Option<Method>,
+    endpoint: String,
+    rate_limit: Option<u64>,
+    remaining: Option<u64>,
+    used: Option<u64>,
+    reset: Option<u64>,
+    retry_after: Option<u64>,
+    resource: Option<String>,
+    accepted_permissions: Option<String>,
+}
+
+impl ResponseDiagnostics {
+    pub(crate) fn new(code: FailureCode, response: &Response) -> Self {
+        let headers = response.headers();
+        let number = |name| header(headers, name).and_then(|value| value.parse::<u64>().ok());
+        let resource = header(headers, "x-ratelimit-resource").filter(|value| {
+            !value.is_empty()
+                && value.len() <= 40
+                && value.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
+        });
+        let accepted_permissions =
+            header(headers, "x-accepted-github-permissions").filter(|value| {
+                !value.is_empty()
+                    && value.len() <= 240
+                    && value.split([';', ',']).all(|entry| {
+                        entry.trim().split_once('=').is_some_and(|(name, access)| {
+                            !name.is_empty()
+                                && name.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
+                                && matches!(access, "read" | "write" | "admin" | "none")
+                        })
+                    })
+            });
+        Self {
+            failure: Failure::response(code, response),
+            method: response.extensions().get::<Method>().cloned(),
+            endpoint: response
+                .extensions()
+                .get::<FixedEndpoint>()
+                .map_or_else(|| endpoint(response.url()), |route| route.0)
+                .to_owned(),
+            rate_limit: number("x-ratelimit-limit"),
+            remaining: number("x-ratelimit-remaining"),
+            used: number("x-ratelimit-used"),
+            reset: number("x-ratelimit-reset"),
+            retry_after: number("retry-after"),
+            resource: resource.map(str::to_owned),
+            accepted_permissions: accepted_permissions.map(str::to_owned),
+        }
+    }
+
+    pub(crate) fn log(
+        &self,
+        expected: StatusCode,
+        operation: Option<&str>,
+        result: &str,
+        reason: Option<&str>,
+    ) {
+        tracing::warn!(
+            event = "github_response_failed",
+            error_code = ?self.failure.code,
+            method = self.method.as_ref().map(Method::as_str),
+            endpoint = self.endpoint,
+            operation,
+            http_status = self.failure.http_status,
+            expected_status = expected.as_u16(),
+            github_request_id = self.failure.request_id(),
+            rate_limit = self.rate_limit,
+            rate_limit_remaining = self.remaining,
+            rate_limit_used = self.used,
+            rate_limit_reset = self.reset,
+            retry_after_seconds = self.retry_after,
+            rate_limit_resource = self.resource.as_deref(),
+            accepted_github_permissions = self.accepted_permissions.as_deref(),
+            details = result,
+            github_reason = reason,
+        );
+    }
+}
+
+fn header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    headers.get(name)?.to_str().ok()
+}
+
+pub(crate) fn github_reason(error: &Value) -> Option<&'static str> {
+    // GitHub can interpolate request data in messages. Keep recognizable causes
+    // and GraphQL codes without writing arbitrary provider text to logs.
+    if let Some(message) = error["message"].as_str() {
+        let message = message.to_ascii_lowercase();
+        for (phrase, reason) in [
+            (
+                "you have exceeded a secondary rate limit",
+                "secondary_rate_limit",
+            ),
+            ("secondary rate limit", "secondary_rate_limit"),
+            ("api rate limit exceeded", "primary_rate_limit"),
+            (
+                "resource not accessible by integration",
+                "integration_permission",
+            ),
+            (
+                "resource not accessible by personal access token",
+                "token_permission",
+            ),
+            ("bad credentials", "bad_credentials"),
+            ("installation suspended", "installation_suspended"),
+            ("not found", "not_found"),
+            ("validation failed", "validation_failed"),
+            ("abuse detection", "abuse_detection"),
+        ] {
+            if message.starts_with(phrase) {
+                return Some(reason);
+            }
+        }
+    }
+    match error["type"]
+        .as_str()
+        .or_else(|| error["extensions"]["code"].as_str())?
+    {
+        "RATE_LIMITED" => Some("rate_limited"),
+        "FORBIDDEN" => Some("forbidden"),
+        "UNAUTHORIZED" => Some("unauthorized"),
+        "NOT_FOUND" => Some("not_found"),
+        "STALE_DATA" => Some("stale_data"),
+        "UNPROCESSABLE" => Some("unprocessable"),
+        _ => None,
+    }
+}
+
+enum JsonReadError {
+    Body(reqwest::Error),
+    Limit,
+    Empty,
+    Invalid,
+}
+
+impl JsonReadError {
+    fn detail(&self) -> &'static str {
+        match self {
+            Self::Body(_) => "body_read_failed",
+            Self::Limit => "body_too_large",
+            Self::Empty => "body_empty",
+            Self::Invalid => "body_not_json",
+        }
+    }
+
+    fn failure(self, failure: Failure) -> Failure {
+        match self {
+            Self::Body(cause) => failure.with_transport_error(cause),
+            _ => failure,
+        }
+    }
+}
+
+async fn read_json<T: DeserializeOwned>(
+    mut response: Response,
+    limit: usize,
+) -> Result<T, JsonReadError> {
+    if response
+        .content_length()
+        .is_some_and(|size| size > limit as u64)
+    {
+        return Err(JsonReadError::Limit);
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(JsonReadError::Body)? {
+        if chunk.len() > limit - bytes.len() {
+            return Err(JsonReadError::Limit);
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    if bytes.is_empty() {
+        return Err(JsonReadError::Empty);
+    }
+    serde_json::from_slice(&bytes).map_err(|_| JsonReadError::Invalid)
+}
+
+pub(crate) async fn expect_status(
+    response: Response,
+    status: StatusCode,
+    code: FailureCode,
+) -> Result<Response, Failure> {
+    expect_status_for(response, status, code, None).await
+}
+
+pub(crate) async fn expect_status_for(
+    response: Response,
+    status: StatusCode,
+    code: FailureCode,
+    operation: Option<&str>,
+) -> Result<Response, Failure> {
+    if response.status() == status {
+        return Ok(response);
+    }
+    Err(Box::pin(response_failure(
+        response,
+        status,
+        code,
+        operation,
+        Instant::now() + ERROR_BODY_TIMEOUT,
+    ))
+    .await)
+}
+
+async fn response_failure(
+    response: Response,
+    status: StatusCode,
+    code: FailureCode,
+    operation: Option<&str>,
+    deadline: Instant,
+) -> Failure {
+    let diagnostic = ResponseDiagnostics::new(code, &response);
+    let mut pending = PendingFailure {
+        diagnostic: &diagnostic,
+        expected: status,
+        operation,
+        completed: false,
+    };
+    match tokio::time::timeout_at(deadline, read_json::<Value>(response, ERROR_BODY_LIMIT)).await {
+        Ok(Ok(value)) => diagnostic.log(status, operation, "http_error", response_reason(&value)),
+        Ok(Err(error)) => diagnostic.log(status, operation, error.detail(), None),
+        Err(_) => diagnostic.log(status, operation, "body_timeout", None),
+    }
+    pending.completed = true;
+    drop(pending);
+    diagnostic.failure
+}
+
+struct PendingFailure<'a> {
+    diagnostic: &'a ResponseDiagnostics,
+    expected: StatusCode,
+    operation: Option<&'a str>,
+    completed: bool,
+}
+
+impl Drop for PendingFailure<'_> {
+    fn drop(&mut self) {
+        if !self.completed {
+            self.diagnostic
+                .log(self.expected, self.operation, "body_cancelled", None);
+        }
+    }
+}
+
+async fn decode_commit(response: Response, error: FailureCode) -> Result<Commit, Failure> {
+    let commit: Commit = decode(response, StatusCode::OK, error).await?;
+    if valid_sha(&commit.sha) && valid_sha(&commit.commit.tree.sha) {
+        Ok(commit)
+    } else {
+        Err(error.into())
+    }
+}
+
+async fn retry_initial_commit(
+    request: RequestBuilder,
+    delay: Duration,
+    deadline: Instant,
+) -> Option<Result<Commit, Failure>> {
+    let code = FailureCode::InitialTreeUnavailable;
+    let attempt = async {
+        tokio::time::sleep(delay).await;
+        send(request, code).await
+    };
+    let response = tokio::select! {
+        biased;
+        _ = tokio::time::sleep_until(deadline) => return None,
+        response = attempt => response,
+    };
+    let response = match response {
+        Ok(response) => response,
+        Err(error) => return Some(Err(error)),
+    };
+    if response.status() != StatusCode::OK {
+        return Some(decode_initial_commit(response, deadline).await);
+    }
+    let diagnostic = ResponseDiagnostics::new(code, &response);
+    tokio::select! {
+        biased;
+        _ = tokio::time::sleep_until(deadline) => {
+            diagnostic.log(StatusCode::OK, None, "body_timeout", None);
+            None
+        }
+        result = decode_commit(response, code) => Some(result),
+    }
+}
+
+async fn decode_initial_commit(response: Response, deadline: Instant) -> Result<Commit, Failure> {
+    let code = FailureCode::InitialTreeUnavailable;
+    match response.status() {
+        StatusCode::OK => decode_commit(response, code).await,
+        StatusCode::CONFLICT => {
+            // A newly generated branch can return 409 until it becomes readable.
+            // Save the headers immediately and leave the retry window for the next read.
+            let diagnostic = ResponseDiagnostics::new(code, &response);
+            diagnostic.log(StatusCode::OK, None, "initial_commit_pending", None);
+            Err(diagnostic.failure)
+        }
+        _ => {
+            let deadline = deadline.min(Instant::now() + ERROR_BODY_TIMEOUT);
+            Err(response_failure(response, StatusCode::OK, code, None, deadline).await)
+        }
+    }
+}
+
+fn response_reason(body: &Value) -> Option<&'static str> {
+    github_reason(body).or_else(|| body["errors"].as_array()?.iter().find_map(github_reason))
+}
+
+pub(super) async fn read<T: DeserializeOwned>(
+    request: RequestBuilder,
     status: StatusCode,
     error: FailureCode,
 ) -> Result<T, Failure> {
-    let response = request
-        .send()
-        .await
-        .map_err(|cause| Failure::from(error).with_transport_error(cause))?;
+    let response = send(request, error).await?;
     decode(response, status, error).await
 }
 
@@ -1519,20 +1900,317 @@ pub(super) async fn decode<T: DeserializeOwned>(
     status: StatusCode,
     error: FailureCode,
 ) -> Result<T, Failure> {
-    let failure = Failure::response(error, &response);
-    if response.status() == status {
-        response
-            .json::<T>()
-            .await
-            .map_err(|cause| failure.with_transport_error(cause))
-    } else {
-        Err(failure)
+    decode_for(response, status, error, None).await
+}
+
+pub(crate) async fn decode_for<T: DeserializeOwned>(
+    response: Response,
+    status: StatusCode,
+    error: FailureCode,
+    operation: Option<&str>,
+) -> Result<T, Failure> {
+    let response = expect_status_for(response, status, error, operation).await?;
+    let diagnostic = ResponseDiagnostics::new(error, &response);
+    Box::pin(read_json::<T>(response, REST_JSON_LIMIT))
+        .await
+        .map_err(|error| {
+            diagnostic.log(status, operation, error.detail(), None);
+            error.failure(diagnostic.failure)
+        })
+}
+
+async fn read_graphql(
+    request: RequestBuilder,
+    operation: &'static str,
+    code: FailureCode,
+) -> Result<Value, Failure> {
+    let status = StatusCode::OK;
+    let response =
+        expect_status_for(send(request, code).await?, status, code, Some(operation)).await?;
+    let diagnostic = ResponseDiagnostics::new(code, &response);
+    match Box::pin(read_json::<Value>(response, ERROR_BODY_LIMIT)).await {
+        Ok(body) if body.get("errors").is_some() => {
+            diagnostic.log(
+                status,
+                Some(operation),
+                "graphql_error",
+                response_reason(&body),
+            );
+            Err(diagnostic.failure)
+        }
+        Ok(body) => Ok(body),
+        Err(error) => {
+            diagnostic.log(status, Some(operation), error.detail(), None);
+            Err(error.failure(diagnostic.failure))
+        }
     }
 }
 
 #[cfg(test)]
 mod proof_merge_rules_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn github_failures_emit_upstream_evidence_without_secrets() {
+        use axum::{
+            body::Body,
+            response::IntoResponse,
+            routing::{get, post},
+            Json, Router,
+        };
+        use std::{
+            io::{self, Write},
+            sync::{Arc, Mutex},
+        };
+        use tracing::instrument::WithSubscriber;
+
+        #[derive(Clone, Default)]
+        struct Capture(Arc<Mutex<Vec<u8>>>);
+        impl Write for Capture {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                self.0.lock().unwrap().write(bytes)
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let fixture = Router::new()
+            .route(
+                "/repos/lean4human/example",
+                get(|| async {
+                    (
+                        StatusCode::FORBIDDEN,
+                        [
+                            ("x-github-request-id", "ABC0:1234:DEF5"),
+                            ("x-ratelimit-limit", "5000"),
+                            ("x-ratelimit-remaining", "42"),
+                            ("x-ratelimit-used", "4958"),
+                            ("x-ratelimit-reset", "1796749999"),
+                            ("x-ratelimit-resource", "core"),
+                            ("retry-after", "60"),
+                            ("x-accepted-github-permissions", "contents=read; metadata=read"),
+                            ("set-cookie", "private-cookie"),
+                        ],
+                        Json(json!({"message": "You have exceeded a secondary rate limit. private-body"})),
+                    )
+                        .into_response()
+                }),
+            )
+            .route(
+                "/graphql",
+                post(|| async {
+                    (
+                        [("x-github-request-id", "9876:5432")],
+                        Json(json!({"errors": [{
+                            "type": "FORBIDDEN",
+                            "message": "Resource not accessible by integration. private-graphql"
+                        }]})),
+                    )
+                }),
+            )
+            .route(
+                "/app/large",
+                get(|| async { (StatusCode::BAD_GATEWAY, "private-large".repeat(1024)) }),
+            )
+            .route(
+                "/repositories/42/commits/main",
+                get(|| async {
+                    let stalled = futures_util::stream::pending::<Result<&'static str, io::Error>>();
+                    (
+                        StatusCode::FORBIDDEN,
+                        [("x-github-request-id", "CDEF:1234")],
+                        Body::from_stream(stalled),
+                    )
+                }),
+            )
+            .route(
+                "/repositories/43/commits/main",
+                get(|| async {
+                    let stalled = futures_util::stream::pending::<Result<&'static str, io::Error>>();
+                    (
+                        StatusCode::OK,
+                        [("x-github-request-id", "CDEF:4321")],
+                        Body::from_stream(stalled),
+                    )
+                }),
+            )
+            .route(
+                "/repositories/44/commits/main",
+                get(|| async {
+                    let stalled = futures_util::stream::pending::<Result<&'static str, io::Error>>();
+                    (
+                        StatusCode::CONFLICT,
+                        [("x-github-request-id", "CAFE:4444")],
+                        Body::from_stream(stalled),
+                    )
+                }),
+            )
+            .route(
+                "/repos/lean4human/missing",
+                get(|| async {
+                    (
+                        StatusCode::NOT_FOUND,
+                        [("x-github-request-id", "ABCD:5678")],
+                        Json(json!({"message": "Not Found"})),
+                    )
+                }),
+            );
+        let server = tokio::spawn(async move { axum::serve(listener, fixture).await });
+        let output = Capture::default();
+        let writer = output.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_writer(move || writer.clone())
+            .finish();
+        let http = reqwest::Client::new();
+        let mut github = GitHub::new(&crate::provisioning::tests::settings())
+            .unwrap()
+            .unwrap();
+        github.origin = Url::parse(&origin).unwrap();
+        let reader = ReadSession {
+            github: &github,
+            token: "private-token".into(),
+        };
+        async {
+            let denied = read::<Value>(
+                http.get(format!("{origin}/repos/lean4human/example?token=private-query"))
+                    .bearer_auth("private-token"),
+                StatusCode::OK,
+                FailureCode::RepositoryUnavailable,
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(
+                serde_json::to_value(denied).unwrap(),
+                json!({"code":"repository_unavailable","httpStatus":403,"requestId":"ABC0:1234:DEF5"})
+            );
+            let graphql = read_graphql(
+                http.post(format!("{origin}/graphql")).json(&json!({"secret":"private-request"})),
+                "createCommitOnBranch",
+                FailureCode::TargetInitializationUnconfirmed,
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(graphql.request_id(), Some("9876:5432"));
+            assert_eq!(graphql.http_status(), Some(StatusCode::OK));
+            let large = read::<Value>(
+                http.get(format!("{origin}/app/large")),
+                StatusCode::OK,
+                FailureCode::InstallationUnavailable,
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(large.http_status(), Some(StatusCode::BAD_GATEWAY));
+            let near_deadline = retry_initial_commit(
+                http.get(format!("{origin}/repositories/42/commits/main")),
+                Duration::ZERO,
+                Instant::now() + Duration::from_millis(160),
+            )
+            .await
+            .expect("GitHub sent the failure headers before the retry deadline");
+            let denied = near_deadline.err().unwrap();
+            assert_eq!(denied.http_status(), Some(StatusCode::FORBIDDEN));
+            assert_eq!(denied.request_id(), Some("CDEF:1234"));
+            assert!(reader.repository("missing").await.unwrap().is_none());
+            let missing = reader
+                .existing_repository("missing", FailureCode::CreationUnconfirmed)
+                .await
+                .err()
+                .unwrap();
+            assert_eq!(missing.code, FailureCode::CreationUnconfirmed);
+            assert_eq!(missing.http_status(), Some(StatusCode::NOT_FOUND));
+            assert_eq!(missing.request_id(), Some("ABCD:5678"));
+            assert!(retry_initial_commit(
+                http.get(format!("{origin}/repositories/43/commits/main")),
+                Duration::ZERO,
+                Instant::now() + Duration::from_millis(160),
+            ).await.is_none());
+            let stalled = send(
+                http.get(format!("{origin}/repositories/42/commits/main")),
+                FailureCode::InitialTreeUnavailable,
+            )
+            .await
+            .unwrap();
+            let mut pending = Box::pin(expect_status(
+                stalled,
+                StatusCode::OK,
+                FailureCode::InitialTreeUnavailable,
+            ));
+            assert!(futures_util::poll!(pending.as_mut()).is_pending());
+            drop(pending);
+
+            let conflict = send(
+                http.get(format!("{origin}/repositories/44/commits/main")),
+                FailureCode::InitialTreeUnavailable,
+            )
+            .await
+            .unwrap();
+            let mut decode = Box::pin(decode_initial_commit(
+                conflict,
+                Instant::now() + REQUEST_TIMEOUT,
+            ));
+            let std::task::Poll::Ready(Err(conflict)) = futures_util::poll!(decode.as_mut()) else {
+                panic!("retryable conflicts must return from the response headers");
+            };
+            assert_eq!(conflict.http_status(), Some(StatusCode::CONFLICT));
+        }
+        .with_subscriber(subscriber)
+        .await;
+        server.abort();
+        assert!(server.await.unwrap_err().is_cancelled());
+        let bytes = output.0.lock().unwrap();
+        let events = std::str::from_utf8(&bytes).unwrap();
+        assert!(!events.contains("private-"), "{events}");
+        let events: Vec<Value> = events
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(events.len(), 8);
+        let fields = &events[0]["fields"];
+        for (key, expected) in [
+            ("event", json!("github_response_failed")),
+            ("github_request_id", json!("ABC0:1234:DEF5")),
+            ("method", json!("GET")),
+            ("endpoint", json!("/repos/lean4human/example")),
+            ("http_status", json!(403)),
+            ("expected_status", json!(200)),
+            ("rate_limit", json!(5000)),
+            ("rate_limit_remaining", json!(42)),
+            ("rate_limit_used", json!(4958)),
+            ("rate_limit_reset", json!(1796749999)),
+            ("rate_limit_resource", json!("core")),
+            ("retry_after_seconds", json!(60)),
+            (
+                "accepted_github_permissions",
+                json!("contents=read; metadata=read"),
+            ),
+            ("github_reason", json!("secondary_rate_limit")),
+        ] {
+            assert_eq!(fields[key], expected, "field {key}");
+        }
+        assert_eq!(events[1]["fields"]["details"], "graphql_error");
+        assert_eq!(events[1]["fields"]["method"], "POST");
+        assert_eq!(events[1]["fields"]["operation"], "createCommitOnBranch");
+        assert_eq!(
+            events[1]["fields"]["github_reason"],
+            "integration_permission"
+        );
+        assert_eq!(events[2]["fields"]["details"], "body_too_large");
+        assert_eq!(events[3]["fields"]["details"], "body_timeout");
+        assert_eq!(events[3]["fields"]["github_request_id"], "CDEF:1234");
+        assert_eq!(events[4]["fields"]["github_request_id"], "ABCD:5678");
+        assert_eq!(events[4]["fields"]["http_status"], 404);
+        assert_eq!(events[5]["fields"]["http_status"], 200);
+        assert_eq!(events[5]["fields"]["details"], "body_timeout");
+        assert_eq!(events[5]["fields"]["github_request_id"], "CDEF:4321");
+        assert_eq!(events[6]["fields"]["details"], "body_cancelled");
+        assert_eq!(events[6]["fields"]["github_request_id"], "CDEF:1234");
+        assert_eq!(events[7]["fields"]["details"], "initial_commit_pending");
+        assert_eq!(events[7]["fields"]["github_request_id"], "CAFE:4444");
+    }
 
     #[test]
     fn release_redirect_uses_only_the_asset_origin_without_the_repository_token() {

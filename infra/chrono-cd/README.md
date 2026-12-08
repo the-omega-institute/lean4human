@@ -74,6 +74,14 @@ After a timeout or apply error, inspect the app and `/status` using the paths in
 
 chrono-cd uses longest-prefix routing on the app origin. Both containers run as numeric non-root users. The build tags record the Git commit. Deployment uses the exact `@sha256:…` references returned by the push. Service names are normally `<app>-web` and `<app>-api`. Long app names and reserved service prefixes produce short derived names. Use the actual keys in the artifact.
 
+### Troubleshoot GitHub App failures
+
+In the API service's stored logs, filter by `fields.event:"problem_provisioning_failed"` and the problem ID to find the failed step. Use the same `fields.github_request_id` to find `github_response_failed`. That event records the GitHub operation, HTTP status, available rate-limit and permission fields, and a recognized error reason. The rate-limit reset uses Unix seconds. Network errors use `github_request_failed`.
+
+Unexpected HTTP status bodies are limited to 8 KiB and 250 milliseconds. Topic provisioning REST JSON responses are limited to 16 MiB. GraphQL bodies use the request deadline, with an 8 KiB cap for mutations and a 4 MiB cap for proof queries. The logs record recognized reasons and omit raw bodies, credentials, and URL query strings. When GitHub returns GraphQL errors with HTTP 200, the event records the actual HTTP status and the GraphQL operation.
+
+If a parallel request ends early after receiving an unexpected response, `body_cancelled` preserves its response headers. Initial commit reads that return a retryable 409 are recorded immediately as `initial_commit_pending`. Find account linking failures by the `exchangeUserToken` or `readAuthorizedUser` operation.
+
 ### Verified deployment decisions
 
 The deploy and scope commands load `policy.wasm` with Node's built-in WebAssembly runtime. The registered deployment check proves `policy.rs` with Verus. A second operation recompiles the same Rust file with Rust 1.95.0 for `wasm32-unknown-unknown` and compares the entire module with the file loaded at runtime. Run `sh infra/chrono-cd/check-policy.sh --write` when updating the implementation.

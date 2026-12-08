@@ -1,5 +1,5 @@
 use summer::tracing;
-mod github;
+pub(crate) mod github;
 mod target;
 pub(crate) use target::{complete_review_packets, publication_manuscript};
 
@@ -870,9 +870,8 @@ impl Attempt<'_> {
                 }
                 let repository = session
                     .reader
-                    .repository(&self.name)
-                    .await?
-                    .ok_or(FailureCode::CreationUnconfirmed)?;
+                    .existing_repository(&self.name, FailureCode::CreationUnconfirmed)
+                    .await?;
                 (intent, repository, None, false)
             }
             Checkpoint::VerifyingInitialTree {
@@ -884,9 +883,8 @@ impl Attempt<'_> {
                 }
                 let repository = session
                     .reader
-                    .repository(&self.name)
-                    .await?
-                    .ok_or(FailureCode::RepositoryUnavailable)?;
+                    .existing_repository(&self.name, FailureCode::RepositoryUnavailable)
+                    .await?;
                 (intent, repository, Some(repository_id), false)
             }
             Checkpoint::ConfiguringWorkflowHook {
@@ -914,9 +912,14 @@ impl Attempt<'_> {
                     .verified_repository(&session, &intent, &verified)
                     .await?;
                 if let Some(hook_id) = workflow_hook_id {
-                    return self
-                        .finish_target(&session, &repository, &verified, intent, hook_id)
-                        .await;
+                    return Box::pin(self.finish_target(
+                        &session,
+                        &repository,
+                        &verified,
+                        intent,
+                        hook_id,
+                    ))
+                    .await;
                 }
                 return self
                     .start_workflow_hook(&session, &repository, verified, intent, hook)
@@ -994,9 +997,8 @@ impl Attempt<'_> {
         verified: &VerifiedRepository,
     ) -> Result<Repository, Failure> {
         let repository = reader
-            .repository(&self.name)
-            .await?
-            .ok_or(FailureCode::RepositoryUnavailable)?;
+            .existing_repository(&self.name, FailureCode::RepositoryUnavailable)
+            .await?;
         self.check_identity(&repository, intent, Some(&verified.id))?;
         Ok(repository)
     }
@@ -1048,8 +1050,7 @@ impl Attempt<'_> {
             .await?;
         self.filter
             .insert("provisioning.revision", self.status.revision);
-        self.finish_target(session, repository, &verified, intent, hook_id)
-            .await
+        Box::pin(self.finish_target(session, repository, &verified, intent, hook_id)).await
     }
 
     async fn finish_target(
@@ -1239,6 +1240,11 @@ impl Attempt<'_> {
             "stage": stage,
             "provisioning": serialize_to_document(&status).map_err(|_| ResumeError::Database)?,
         };
+        let checkpoint = fields
+            .get_document("provisioning")
+            .and_then(|value| value.get_str("step"))
+            .ok()
+            .map(str::to_owned);
         if let Some(repository) = repository {
             fields.insert(
                 "repository",
@@ -1266,6 +1272,17 @@ impl Attempt<'_> {
             .await
             .map_err(|_| ResumeError::Database)?;
         if result.matched_count == 1 {
+            if let Some(error) = &status.error {
+                tracing::warn!(
+                    event = "problem_provisioning_failed",
+                    problem_id = self.name,
+                    checkpoint = checkpoint.as_deref(),
+                    revision = status.revision,
+                    error_code = ?error.code,
+                    http_status = error.http_status().map(|value| value.as_u16()),
+                    github_request_id = error.request_id(),
+                );
+            }
             Ok(status)
         } else {
             Err(ResumeError::Changed)
