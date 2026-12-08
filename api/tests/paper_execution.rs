@@ -278,8 +278,8 @@ async fn paper_execution_preflight_concurrency_recovery_and_target_deduplication
             .unwrap(),
         "Edited after creation"
     );
-    assert_eq!(interrupted.get_bool("active").unwrap(), false);
-    assert_eq!(interrupted.get_bool("deliveryPending").unwrap(), true);
+    assert!(!interrupted.get_bool("active").unwrap());
+    assert!(interrupted.get_bool("deliveryPending").unwrap());
     github
         .lock()
         .await
