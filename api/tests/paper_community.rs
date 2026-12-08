@@ -947,6 +947,35 @@ async fn attributed_corrections_are_bound_to_the_parent_and_awarded_once() {
         );
     }
     let rounds = app.store.durable_collection("papers");
+    // The third submitter credits no new comments. Its parent snapshot still
+    // excludes the original submitter, previous editor and correction author.
+    let mut next = inventory('b');
+    next["supersedes"] = revised["id"].clone();
+    let third = expect(&app, M::POST, PAPERS, &agent("third"), next, 200).await;
+    let third_id = third["id"].as_str().unwrap();
+    let stored = rounds
+        .find_one(doc! {"_id":ObjectId::parse_str(third_id).unwrap()})
+        .await
+        .unwrap()
+        .unwrap();
+    let mut expected: Vec<_> = ["author", "editor", "reader", "third"]
+        .into_iter()
+        .map(|who| crate::auth::sha256(&json!(["https://issuer.test", who]).to_string()))
+        .collect();
+    expected.sort();
+    assert_eq!(
+        serde_json::to_value(stored.get_array("reviewAuthors").unwrap()).unwrap(),
+        json!(expected)
+    );
+    expect(
+        &app,
+        M::POST,
+        &format!("{PAPERS}/{third_id}/withdraw"),
+        &agent("third"),
+        Value::Null,
+        200,
+    )
+    .await;
     // The original author withdraws the older candidate, so the random draw has one eligible revision.
     expect(
         &app,

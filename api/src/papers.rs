@@ -515,6 +515,7 @@ async fn submit(
         return submission_receipt(&a, &existing).await;
     }
     let mut decision_slot = input.source_sha256.clone();
+    let mut inherited_authors = Vec::new();
     if let Some(prior) = &input.supersedes {
         let previous = c.find_one(doc!{"_id":parse_id(prior)?, "paperIdentity":&input.paper_identity, "sourceSha256":&input.source_sha256}).await?.ok_or(STALE)?;
         let status = previous.get_str("status").map_err(|_| DATA)?;
@@ -537,6 +538,7 @@ async fn submit(
                 .unwrap_or(&input.source_sha256)
                 .to_string()
         };
+        inherited_authors = community::authors(c, &previous).await?;
     }
     let comment_authors = corrections::addressed_authors(&a, &input).await?;
     let mut row = serialize_to_document(&input).map_err(|_| BAD)?;
@@ -549,8 +551,11 @@ async fn submit(
     row.insert("decisionSlot", &decision_slot);
     row.insert("decisionWork", "admit");
     row.insert("approvalThreshold", settings::approval_threshold(&a).await?);
-    let mut authors = community::authors(c, &row).await?;
-    authors.extend(comment_authors.iter().cloned());
+    let mut authors = publication_policy::paper_version_authors(
+        inherited_authors,
+        owner.clone(),
+        comment_authors.clone(),
+    );
     authors.sort();
     authors.dedup();
     row.insert("reviewAuthors", authors);
@@ -663,7 +668,7 @@ fn approves(report: &PaperReport, row: &Document, reviewer: &str) -> Result<bool
     if points.len() != report.checks.len() {
         return Err(BAD);
     }
-    let mut agree = true;
+    let mut supports = report.complete;
     for (p, check) in points.iter().zip(&report.checks) {
         check.disposition.validate()?;
         if check.disposition.publication.is_some() || check.disposition.proposal.is_some() {
@@ -674,9 +679,13 @@ fn approves(report: &PaperReport, row: &Document, reviewer: &str) -> Result<bool
             point.get_document("disposition").map_err(|_| DATA)?.clone(),
         )
         .map_err(|_| DATA)?;
-        agree &= saved.kind != DispositionKind::Uncertain
-            && saved.kind == check.disposition.kind
-            && saved.target == check.disposition.target;
+        supports = publication_policy::paper_point_support(
+            supports,
+            check.faithful,
+            saved.kind != DispositionKind::Uncertain,
+            saved.kind == check.disposition.kind,
+            saved.target == check.disposition.target,
+        );
         if check.faithful
             && saved.kind == DispositionKind::Create
             && saved.kind == check.disposition.kind
@@ -695,7 +704,7 @@ fn approves(report: &PaperReport, row: &Document, reviewer: &str) -> Result<bool
             return Err(BAD);
         }
     }
-    Ok(report.complete && agree && report.checks.iter().all(|p| p.faithful))
+    Ok(supports)
 }
 
 fn has_uncertain(row: &Document) -> Result<bool> {
