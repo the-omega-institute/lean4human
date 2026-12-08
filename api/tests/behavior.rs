@@ -4126,6 +4126,18 @@ async fn request_logs_correlate_each_response_using_only_safe_fields() {
         .with_max_level(summer::tracing::Level::DEBUG)
         .with_writer(move || writer.clone())
         .finish();
+    let mut env = settings();
+    for (key, value) in [
+        ("NYXID_JWT_ISSUER", "https://issuer.test"),
+        ("NYXID_JWKS_URL", "https://issuer.test/keys"),
+        ("NYXID_JWT_AUDIENCE", ORIGIN),
+        ("NYXID_SERVICE_ID", "portal"),
+    ] {
+        env.insert(key.into(), value.into());
+    }
+    let configured_app = Application::new(defaults(), &env).await.unwrap();
+    let session = browser(&configured_app, "private-person", None);
+    let configured = router(configured_app).await.unwrap();
     let mut seen_ids = std::collections::HashSet::new();
 
     async {
@@ -4184,6 +4196,129 @@ async fn request_logs_correlate_each_response_using_only_safe_fields() {
             assert_eq!(fields["route"], route);
             assert_eq!(fields["status"], status);
             assert!(fields["duration_ms"].is_u64());
+            assert!(fields.get("identity_header_present").is_none());
+            assert!(fields.get("delegation_header_present").is_none());
+        }
+
+        let inventory = json!({"title":"private-paper","paperIdentity":"private-identity",
+            "sourceUrl":"private-source","sourceSha256":"private-hash","points":[]});
+        let report = json!({"assignmentId":"private-assignment","paperId":"private-paper",
+            "sourceSha256":null,"complete":false,"coverage":"private-material","checks":[]});
+        for (method, path, identity, delegation, use_session, body, status, diagnostic) in [
+            (
+                "GET",
+                "/api/v1/me",
+                false,
+                false,
+                false,
+                Value::Null,
+                401,
+                true,
+            ),
+            (
+                "GET",
+                "/api/v1/me",
+                true,
+                true,
+                false,
+                Value::Null,
+                401,
+                true,
+            ),
+            (
+                "POST",
+                "/api/v1/papers",
+                true,
+                false,
+                false,
+                inventory,
+                401,
+                true,
+            ),
+            (
+                "POST",
+                "/api/v1/papers/review-task",
+                false,
+                true,
+                false,
+                Value::Null,
+                401,
+                true,
+            ),
+            (
+                "POST",
+                "/api/v1/papers/reviews",
+                false,
+                false,
+                true,
+                report,
+                403,
+                true,
+            ),
+            (
+                "GET",
+                "/api/v1/account/agent-activity",
+                true,
+                true,
+                false,
+                Value::Null,
+                401,
+                false,
+            ),
+            (
+                "GET",
+                "/api/v1/papers/review-task",
+                true,
+                true,
+                false,
+                Value::Null,
+                405,
+                false,
+            ),
+        ] {
+            output.0.lock().unwrap().clear();
+            let mut request = Request::builder()
+                .method(method)
+                .uri(path)
+                .header("content-type", "application/json");
+            if identity {
+                request = request.header(IDENTITY_HEADER, "private-identity-token");
+            }
+            if delegation {
+                request = request.header(DELEGATION_HEADER, "private-delegation-token");
+            }
+            let mut request = request.body(Body::from(body.to_string())).unwrap();
+            if use_session {
+                request.headers_mut().extend(session.clone());
+            }
+            let response = configured.clone().oneshot(request).await.unwrap();
+            assert_eq!(response.status().as_u16(), status, "{method} {path}");
+            let bytes = output.0.lock().unwrap();
+            let text = std::str::from_utf8(&bytes).unwrap();
+            assert!(!text.contains("private"), "{text}");
+            let mut events = text
+                .lines()
+                .map(|line| serde_json::from_str::<Value>(line).unwrap())
+                .filter(|line| line["fields"]["event"] == "http_request");
+            let record = events.next().unwrap();
+            assert!(events.next().is_none());
+            let fields = &record["fields"];
+            assert_eq!(record["level"], "WARN");
+            assert_eq!(
+                fields["request_id"],
+                response.headers()["x-request-id"].to_str().unwrap()
+            );
+            assert_eq!(fields["method"], method);
+            assert_eq!(fields["route"], path);
+            assert_eq!(fields["status"], status);
+            assert_eq!(
+                fields.get("identity_header_present"),
+                diagnostic.then(|| json!(identity)).as_ref()
+            );
+            assert_eq!(
+                fields.get("delegation_header_present"),
+                diagnostic.then(|| json!(delegation)).as_ref()
+            );
         }
     }
     .with_subscriber(subscriber)
