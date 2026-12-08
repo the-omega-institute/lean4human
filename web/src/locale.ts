@@ -1,4 +1,5 @@
 import { localeSource, permissionBookmark, restoreBookmark } from './browserPolicy.ts'
+import { paperPath, parsePaperRoute } from './paperRoutes.ts'
 import registry from '../../locales.json' with { type: 'json' }
 
 export type Locale = string
@@ -21,6 +22,7 @@ export function formatEventTime(locale: Locale, value?: string | null) {
 
 export const portalPages = ['home', 'problems', 'papers', 'leaderboard', 'story', 'account', 'account/agent-activity', 'admin', 'permission-guide'] as const
 export type Page = typeof portalPages[number]
+export const agentQuickstartId = 'agent-quickstart'
 
 export function pageHref(locale: Locale, page: Page): string {
   return '/' + locale + '/' + (page === 'home' ? '' : page)
@@ -29,6 +31,7 @@ export function pageHref(locale: Locale, page: Page): string {
 function pageAt(path: string) {
   if (!path) return 'home'
   if (path.startsWith('problems/')) return 'problems'
+  if (path.startsWith('papers/')) return 'papers'
   return portalPages.find(page => page !== 'home' && page === path)
 }
 
@@ -47,7 +50,7 @@ export function resolveRoute(url: URL, saved: string | null, languages = registr
   let path = segments.join('/').replace(/\/$/, '')
   let hash = url.hash
   let search = url.search
-  const fragmentRoute = !path && Boolean(hash)
+  const fragmentRoute = !path && Boolean(hash) && hash !== '#' + agentQuickstartId
   if (fragmentRoute) {
     // Previously published bookmarks stored the route in the fragment on the locale home.
     const [oldPath, filters] = hash.slice(1).split('?', 2)
@@ -65,6 +68,11 @@ export function resolveRoute(url: URL, saved: string | null, languages = registr
     hash = ''
   }
   const page = fragmentRoute && !path ? undefined : pageAt(path)
+  if (page === 'papers') {
+    const paper = parsePaperRoute(path, search)
+    const suffix = (paper ? paperPath(paper) : '/papers/unavailable') + hash
+    return { locale, page, suffix, paper }
+  }
   const suffix = '/' + (page ? path : 'problems') + search + (page ? hash : '')
   return { locale, page: page ?? 'problems', suffix }
 }

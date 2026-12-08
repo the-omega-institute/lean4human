@@ -42,7 +42,8 @@ function readRoute() {
 }
 
 function Application() {
-  const [{ page, locale }, setRoute] = useState(readRoute)
+  const [route, setRoute] = useState(readRoute)
+  const { page, locale } = route
   const [base, setBase] = useState<AppConfig | null>(null)
   const t = messages(locale, 'shell')
   const showService = Boolean(base && (base.agentService || location.protocol === 'https:'))
@@ -150,7 +151,7 @@ function Application() {
     </div></header>
     {page === 'home' ? <HomePage locale={locale} account={account} />
       : page === 'problems' ? <ProblemsPage account={account} locale={locale} url={new URL(location.href)} />
-      : page === 'papers' ? <Suspense fallback={<main className="shell" aria-busy="true"><h1>{t.papers}</h1></main>}><PapersPage key={JSON.stringify([subject,locale])} locale={locale} subject={subject} query={new URLSearchParams(location.search)} /></Suspense>
+      : page === 'papers' ? <Suspense fallback={<main className="shell" aria-busy="true"><h1>{t.papers}</h1></main>}><PapersPage key={JSON.stringify([subject,locale])} locale={locale} subject={subject} route={route.paper} hash={location.hash} /></Suspense>
       : page === 'account/agent-activity' ? <Suspense fallback={<main className="shell" aria-busy="true"><h1>{title}</h1></main>}>
         <AgentActivityPage locale={locale} account={account} /></Suspense>
       : page === 'leaderboard' ? <LeaderboardPage locale={locale} />

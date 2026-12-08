@@ -6,6 +6,7 @@ import { messages } from './messages'
 import enPapers from './messages/en/papers.json'
 import zhPapers from './messages/zh/papers.json'
 import { paperRequest, type PaperSummary, type PlanResult } from './papers'
+import { paperHref } from './paperRoutes'
 import { PaperStatus } from './PaperProgress'
 import { problemHref } from './problems'
 import type { BrowserAccount } from './useBrowserAccount'
@@ -67,7 +68,7 @@ function ReviewDetails({ roundId, subject, copy, paperCopy }: { roundId: string;
 function Round({ row, subject, locale, copy, paperCopy }: { row: ActivityRound; subject: string; locale: Locale; copy: Copy; paperCopy: Copy }) {
   const review = row.review
   return <li>
-    <h2>{row.canReadPaper ? <a href={pageHref(locale, 'papers') + '?id=' + encodeURIComponent(row.id)}>{row.title}</a> : row.title}</h2>
+    <h2>{row.canReadPaper ? <a href={paperHref(locale, { id: row.id })}>{row.title}</a> : row.title}</h2>
     <div className="account-contribution-links">
       <span>{copy.activityRound} <code>{row.id}</code></span>
       <EventTime label={copy.activityCreated} value={row.createdAt} locale={locale} />
