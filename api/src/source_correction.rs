@@ -73,20 +73,12 @@ impl Changes {
         Ok(())
     }
 
-    fn changes_source(&self, old: &Frozen, row: &Document) -> Result<bool> {
+    fn changes_source(&self, old: &Frozen) -> Result<bool> {
         let registration = old.target_registration.as_ref().ok_or(CONFLICT)?;
         let old_chinese_assumptions = old
             .manuscript
             .as_ref()
-            .and_then(|source| source.chinese_assumptions.as_deref())
-            .or_else(|| {
-                row.get_document("translations")
-                    .ok()?
-                    .get_document("zh")
-                    .ok()?
-                    .get_str("assumptions")
-                    .ok()
-            });
+            .and_then(|source| source.chinese_assumptions.as_deref());
         Ok(self.en.as_ref().is_some_and(|text| {
             old.statement != text.statement
                 || old.assumptions != text.assumptions
@@ -236,7 +228,7 @@ pub(super) async fn submit(
         return Err(CONFLICT);
     }
 
-    if !request.changes.changes_source(&old, &row)? {
+    if !request.changes.changes_source(&old)? {
         return Err(INVALID);
     }
     // Check the already registered preparing target before reserving a write.

@@ -1335,32 +1335,54 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
 async fn admin_routes_recover_one_repository_after_an_interrupted_publish() {
-    admin_publication(true, false, false).await;
+    admin_publication(PublicationPath::InterruptedCreation).await;
 }
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
 async fn publisher_callback_marks_a_named_agent_publication_ready() {
-    admin_publication(false, false, false).await;
+    admin_publication(PublicationPath::PublisherCallback).await;
 }
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
 async fn source_review_requires_an_independent_request_and_preserves_the_original_target() {
-    admin_publication(false, true, false).await;
+    admin_publication(PublicationPath::SourceReview).await;
 }
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
 async fn source_correction_recovers_both_commits_and_invalidates_old_review() {
-    admin_publication(false, true, true).await;
+    admin_publication(PublicationPath::CorrectionRecovery).await;
 }
 
-async fn admin_publication(interrupt_creation: bool, site_review: bool, correct_source: bool) {
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn source_correction_freezes_chinese_assumptions_already_edited_for_display() {
+    admin_publication(PublicationPath::ChineseAssumptionsCorrection).await;
+}
+
+#[derive(PartialEq)]
+enum PublicationPath {
+    InterruptedCreation,
+    PublisherCallback,
+    SourceReview,
+    CorrectionRecovery,
+    ChineseAssumptionsCorrection,
+}
+
+async fn admin_publication(scenario: PublicationPath) {
     use crate::provisioning::tests as github;
     use github::target_tests::{BOUND, STATEMENT};
     use tokio::sync::Mutex as AsyncMutex;
 
+    let interrupt_creation = scenario == PublicationPath::InterruptedCreation;
+    let site_review = matches!(
+        scenario,
+        PublicationPath::SourceReview
+            | PublicationPath::CorrectionRecovery
+            | PublicationPath::ChineseAssumptionsCorrection
+    );
     let gate = Arc::new(github::Gate::default());
     let github_state = Arc::new(AsyncMutex::new(if interrupt_creation {
         github::Mock::interrupted_creation(gate.clone())
@@ -1616,6 +1638,63 @@ async fn admin_publication(interrupt_creation: bool, site_review: bool, correct_
             .as_str()
             .unwrap()
             .starts_with("site-review-"));
+        let correction_path = format!("{path}/source-correction");
+        if scenario == PublicationPath::ChineseAssumptionsCorrection {
+            let assumptions = "加数 n 是自然数。";
+            let mut translations = recovered["content"]["translations"].clone();
+            translations["zh"]["assumptions"] = json!(assumptions);
+            let displayed = expect(
+                &restarted,
+                M::PATCH,
+                &format!("{path}/metadata"),
+                &h,
+                json!({
+                    "revision":context["revision"], "title":recovered["title"],
+                    "tags":recovered["content"]["tags"], "references":recovered["content"]["references"],
+                    "translations":translations
+                }),
+                200,
+            )
+            .await;
+            assert_eq!(
+                displayed["content"]["translations"]["zh"]["assumptions"],
+                assumptions
+            );
+            let mut request = json!({
+                "revision":displayed["revision"], "sourceRevision":context["sourceRevision"],
+                "targetDigest":context["targetDigest"],
+                "changes":{"zh":{
+                    "statement":translations["zh"]["statement"], "assumptions":assumptions
+                }}
+            });
+            expect(
+                &restarted,
+                M::POST,
+                &correction_path,
+                &h,
+                request.clone(),
+                200,
+            )
+            .await;
+            let corrected = expect(&restarted, M::GET, &endpoint, &h, Value::Null, 200).await;
+            assert_eq!(corrected["state"], "awaiting_review");
+            assert_eq!(corrected["sourceRevision"], github::target_tests::CORRECTED);
+            assert_eq!(corrected["targetDigest"], context["targetDigest"]);
+            request["revision"] = corrected["revision"].clone();
+            request["sourceRevision"] = corrected["sourceRevision"].clone();
+            assert_eq!(
+                expect(&restarted, M::POST, &correction_path, &h, request, 400).await["error"],
+                "invalid_source_correction"
+            );
+            {
+                let mock = github_state.lock().await;
+                let section = format!("## 中文假设\n\n{assumptions}\n");
+                mock.target.assert_corrected(lean_file, &section);
+                assert!(mock.target.publication().0.contains(&section));
+            }
+            restarted.store.db.drop().await.unwrap();
+            return;
+        }
         let argument = "Every natural number has the same value after adding zero on the right; this includes zero itself.";
         let notes = json!({"motivation":argument,"credit":argument,"contribution":argument});
         let mut submission = json!({
@@ -1638,7 +1717,6 @@ async fn admin_publication(interrupt_creation: bool, site_review: bool, correct_
             expect(&restarted, M::GET, &endpoint, &h, Value::Null, 200).await,
             context
         );
-        let correction_path = format!("{path}/source-correction");
         let corrected_statement = r"For every $n \in \mathbb{N}$, $n + 0 = n$.";
         let correction_request = |context: &Value| {
             json!({
@@ -1653,7 +1731,7 @@ async fn admin_publication(interrupt_creation: bool, site_review: bool, correct_
             })
         };
         let mut context = context;
-        if correct_source {
+        if scenario == PublicationPath::CorrectionRecovery {
             let request = correction_request(&context);
             let mut invalid = request.clone();
             invalid["changes"]["en"]["statement"] = json!("TODO");
