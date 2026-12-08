@@ -150,6 +150,93 @@ async fn assignment_binds_the_round_and_principal_and_requires_three_reports() {
     assert_eq!(mine["credits"], 1);
     app.store.db.drop().await.unwrap();
 }
+async fn public_catalogue(app: &App, paper: &Value, status: &str, public: bool) {
+    let anonymous = HeaderMap::new();
+    let catalog = expect(app, M::GET, PAPERS, &anonymous, Value::Null, 200).await;
+    let listed = catalog["papers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == paper["id"]);
+    let endpoint = format!("{PAPERS}/{}", paper["id"].as_str().unwrap());
+    if public {
+        assert_eq!(
+            listed.unwrap(),
+            &json!({"id":paper["id"],"title":paper["title"],"status":status,"pointCount":paper["pointCount"]})
+        );
+        let detail = expect(app, M::GET, &endpoint, &anonymous, Value::Null, 200).await;
+        assert_eq!(detail["status"], status);
+        assert_eq!(detail["points"], paper["points"]);
+        assert_eq!(detail["isOwner"], false);
+        assert_eq!(detail["canReportConcern"], false);
+        for key in [
+            "owner",
+            "tickets",
+            "votes",
+            "claim",
+            "objection",
+            "feedback",
+            "moderationReason",
+            "credits",
+            "approvals",
+            "assignmentId",
+        ] {
+            assert!(
+                detail.get(key).is_none(),
+                "{key} in public {status} response"
+            );
+        }
+    } else {
+        assert!(listed.is_none(), "{status} listed");
+        expect(app, M::GET, &endpoint, &anonymous, Value::Null, 404).await;
+        let own = expect(
+            app,
+            M::GET,
+            &endpoint,
+            &browser(app, "owner", None),
+            Value::Null,
+            200,
+        )
+        .await;
+        assert_eq!(own["status"], status);
+        assert_eq!(own["isOwner"], true);
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn public_catalogue_reads_delivery_stages_and_earlier_source_inventories() {
+    let (app, _server) = fixture().await;
+    let paper = create(&app, "owner", 'a').await;
+    let rounds = app.store.db.collection::<Document>("papers");
+    let oid = ObjectId::parse_str(paper["id"].as_str().unwrap()).unwrap();
+    for status in [
+        "verified",
+        "materializing",
+        "completed",
+        "blocked",
+        "returned",
+    ] {
+        rounds
+            .update_one(doc! {"_id":oid}, doc! {"$set":{"status":status}})
+            .await
+            .unwrap();
+        public_catalogue(&app, &paper, status, status != "returned").await;
+    }
+
+    // The first inventory format stored an edition URL and digest without a separate work identifier.
+    rounds.update_one(doc! {"_id":oid}, doc! {"$set":{"status":"pending"},"$unset":{"paperIdentity":"","points.$[].disposition":""}}).await.unwrap();
+    let endpoint = format!("{PAPERS}/{oid}");
+    let legacy = expect(&app, M::GET, &endpoint, &HeaderMap::new(), Value::Null, 200).await;
+    assert!(legacy.get("paperIdentity").is_none());
+    assert_eq!(legacy["sourceUrl"], paper["sourceUrl"]);
+    assert_eq!(
+        legacy["points"][0]["statement"],
+        paper["points"][0]["statement"]
+    );
+    app.store.db.drop().await.unwrap();
+}
+
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
 async fn commitment_expiry_and_confirmed_objection_return_evidence_and_credits() {
@@ -157,7 +244,31 @@ async fn commitment_expiry_and_confirmed_objection_return_evidence_and_credits()
     let paper = create(&app, "owner", 'a').await;
     let rounds = app.store.db.collection::<Document>("papers");
     let first = claim(&app, "alice").await;
+    public_catalogue(&app, &paper, "pending", true).await;
+    let endpoint = format!("{PAPERS}/{}", paper["id"].as_str().unwrap());
+    for (name, can_report) in [("unassigned", false), ("alice", true), ("owner", true)] {
+        let detail = expect(
+            &app,
+            M::GET,
+            &endpoint,
+            &browser(&app, name, None),
+            Value::Null,
+            200,
+        )
+        .await;
+        assert_eq!(detail["canReportConcern"], can_report);
+    }
     let expired = ballot(&first);
+    expect(&app, M::POST, CAST, &HeaderMap::new(), expired.clone(), 401).await;
+    expect(
+        &app,
+        M::POST,
+        CAST,
+        &agent("unassigned"),
+        expired.clone(),
+        409,
+    )
+    .await;
     rounds
         .update_one(
             doc! {"_id":ObjectId::parse_str(paper["id"].as_str().unwrap()).unwrap()},
@@ -175,11 +286,13 @@ async fn commitment_expiry_and_confirmed_objection_return_evidence_and_credits()
     assert!(claim(&app, "alice").await["paper"].is_null());
     let referee = claim(&app, "referee").await;
     assert_eq!(referee["objection"]["coverage"], "Appendix lemma 7 omitted");
+    public_catalogue(&app, &paper, "adjudicating", true).await;
     let mut answer = ballot(&referee);
     expect(&app, M::POST, CAST, &agent("referee"), answer.clone(), 400).await;
     answer["objectionResponse"] = json!("Independently confirmed lemma 7 in appendix B");
     answer["complete"] = json!(false);
     expect(&app, M::POST, CAST, &agent("referee"), answer, 200).await;
+    public_catalogue(&app, &paper, "changes-requested", false).await;
     let row = rounds
         .find_one(doc! {"status":"changes-requested"})
         .await
@@ -224,6 +337,7 @@ async fn commitment_expiry_and_confirmed_objection_return_evidence_and_credits()
     assert_eq!(revision["status"], "pending");
     let endpoint = format!("{PAPERS}/{}/withdraw", revision["id"].as_str().unwrap());
     expect(&app, M::POST, &endpoint, &agent("owner"), Value::Null, 200).await;
+    public_catalogue(&app, &revision, "withdrawn", false).await;
     assert_eq!(
         app.store
             .problems()
@@ -273,6 +387,16 @@ async fn sanctions_require_specific_evidence_and_are_appealable_from_a_banned_ac
     input["restriction"] = json!("banned");
     input["category"] = json!("fabrication");
     let penalty = expect(&app, M::POST, &path, &moderator(), input.clone(), 200).await;
+    let detail = expect(
+        &app,
+        M::GET,
+        &format!("{PAPERS}/{id}"),
+        &owner,
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(detail["canReportConcern"], false);
     assert_eq!(
         penalty["id"],
         expect(&app, M::POST, &path, &moderator(), input, 200).await["id"]

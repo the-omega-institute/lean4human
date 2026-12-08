@@ -20,3 +20,8 @@
 .papers-page pre { white-space: pre-wrap; overflow-wrap: anywhere; margin-inline: 0; }
 .paper-receipt { padding: .7rem 1rem; background: var(--panel); border-inline-start: 2px solid var(--text-accent); }
 .paper-plan-counts { display: flex; flex-wrap: wrap; gap: .4rem 1.25rem; padding: 0; list-style: none; color: var(--muted); }
+
+.paper-catalog-heading, .paper-catalog-actions { display: flex; align-items: center; flex-wrap: wrap; gap: .75rem 1rem; }
+.paper-catalog-heading { justify-content: space-between; margin-block-end: 1.25rem; }
+.paper-catalog-heading h1 { margin: 0; }
+.paper-catalog-actions a.primary-button { color: var(--on-accent); }

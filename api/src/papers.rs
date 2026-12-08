@@ -21,6 +21,14 @@ const BAD: ApiError = ApiError(StatusCode::BAD_REQUEST, "invalid_paper_inventory
 const STALE: ApiError = ApiError(StatusCode::CONFLICT, "paper_review_changed");
 const DATA: ApiError = ApiError(StatusCode::SERVICE_UNAVAILABLE, "invalid_paper_record");
 const PAGE: usize = 20;
+const PUBLIC_STATES: [&str; 6] = [
+    "pending",
+    "adjudicating",
+    "verified",
+    "materializing",
+    "completed",
+    "blocked",
+];
 
 #[derive(Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "kebab-case")]
@@ -233,13 +241,6 @@ fn parse_id(raw: &str) -> Result<ObjectId> {
     ObjectId::parse_str(raw).map_err(|_| MISSING)
 }
 
-fn publicly_readable(status: &str) -> bool {
-    matches!(
-        status,
-        "verified" | "materializing" | "completed" | "blocked"
-    )
-}
-
 fn summary(row: &Document) -> Result<Value> {
     Ok(
         json!({"id":id(row)?, "title":row.get_str("title").map_err(|_|DATA)?,
@@ -248,7 +249,7 @@ fn summary(row: &Document) -> Result<Value> {
 }
 fn view(row: &Document) -> Result<Value> {
     let mut data = summary(row)?;
-    for field in ["paperIdentity", "sourceUrl", "sourceSha256", "points"] {
+    for field in ["sourceUrl", "sourceSha256", "points"] {
         data[field] = serde_json::to_value(row.get(field).ok_or(DATA)?).map_err(|_| DATA)?;
     }
     if let Some(points) = data["points"].as_array_mut() {
@@ -263,6 +264,7 @@ fn view(row: &Document) -> Result<Value> {
         }
     }
     for field in [
+        "paperIdentity",
         "supersedes",
         "planResults",
         "blockedReason",
@@ -301,25 +303,25 @@ async fn page(c: &Collection<Document>, mut filter: Document, q: Page) -> Result
     Ok(json!({"papers":rows.iter().map(summary).collect::<Result<Vec<_>>>()?, "nextCursor":next}))
 }
 
-#[utoipa::path(get,path="/api/v1/papers",operation_id="listAcceptedPapers",params(("before"=Option<String>, Query)),responses((status=200,description="Accepted paper inventories, newest first")))]
+#[utoipa::path(get,path="/api/v1/papers",operation_id="listAcceptedPapers",params(("before"=Option<String>, Query)),responses((status=200,description="Public paper inventories, newest round first, including submissions awaiting independent review and rounds under adjudication. Each entry reports its current status.")))]
 async fn list(State(a): State<App>, Query(q): Query<Page>) -> Result<Json<Value>> {
     Ok(Json(
         page(
             collection(&a).await?,
-            doc! {"status":{"$in":["verified","materializing","blocked","completed"]}},
+            doc! {"status":{"$in":PUBLIC_STATES.to_vec()}},
             q,
         )
         .await?,
     ))
 }
-#[utoipa::path(get,path="/api/v1/papers/{id}",operation_id="readPaperInventory",params(("id"=String,Path)),security((),("NyxIDProxy"=[]),("BrowserSession"=[])),responses((status=200,description="Paper with all points in source order. Unaccepted rounds are visible only to the submitter.")))]
+#[utoipa::path(get,path="/api/v1/papers/{id}",operation_id="readPaperInventory",params(("id"=String,Path)),security((),("NyxIDProxy"=[]),("BrowserSession"=[])),responses((status=200,description="Public inventory with its current status and all points in source order. Withdrawn, revision-requested and returned inventories are readable only by their submitter. Reviewer reports, assignments and private feedback are excluded from public reads.")))]
 async fn read(State(a): State<App>, h: HeaderMap, Path(raw): Path<String>) -> Result<Json<Value>> {
     let row = collection(&a)
         .await?
         .find_one(doc! {"_id":parse_id(&raw)?})
         .await?
         .ok_or(MISSING)?;
-    let public = publicly_readable(row.get_str("status").map_err(|_| DATA)?);
+    let public = PUBLIC_STATES.contains(&row.get_str("status").map_err(|_| DATA)?);
     let authenticated = h.contains_key("x-nyxid-identity-token")
         || h.contains_key("cookie")
         || h.contains_key("authorization")
@@ -346,6 +348,10 @@ async fn read(State(a): State<App>, h: HeaderMap, Path(raw): Path<String>) -> Re
     }
     let mut data = view(&row)?;
     data["isOwner"] = json!(is_owner);
+    data["canReportConcern"] = json!(match caller.as_deref() {
+        Some(key) => community::can_report_concern(&a, &row, key).await?,
+        None => false,
+    });
     if is_owner
         && matches!(
             row.get_str("status"),

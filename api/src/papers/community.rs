@@ -4,7 +4,7 @@ use mongodb::bson::{Bson, DateTime};
 
 #[path = "governance.rs"]
 mod governance;
-pub(super) use governance::{account_status, submission_limit};
+pub(super) use governance::{account_status, can_report_concern, submission_limit};
 
 pub(super) const REVIEWABLE: [&str; 2] = ["pending", "adjudicating"];
 const DAY_MS: i64 = 86_400_000;

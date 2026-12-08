@@ -39,7 +39,7 @@ fn entry(row: &Document) -> Result<Value> {
         })
         .collect::<Result<Vec<_>>>()?;
     item["canReadPaper"] =
-        json!(owner || publicly_readable(row.get_str("status").map_err(|_| DATA)?));
+        json!(owner || PUBLIC_STATES.contains(&row.get_str("status").map_err(|_| DATA)?));
     item["createdAt"] = json!(timestamp(
         row.get_object_id("_id").map_err(|_| DATA)?.timestamp()
     )?);

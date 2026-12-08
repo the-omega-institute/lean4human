@@ -18,7 +18,7 @@ export type PaperPoint = {
 export type PaperSummary = { id: string; title: string; status: string; pointCount: number }
 export type PlanResult = { locator: string; kind: DispositionKind; draftId?: string; problemId?: string; target?: string; publicationStage?: string }
 export type Paper = PaperSummary & {
-  isOwner?: boolean; paperIdentity?: string; sourceUrl: string; sourceSha256: string; points: PaperPoint[]
+  isOwner?: boolean; canReportConcern?: boolean; paperIdentity?: string; sourceUrl: string; sourceSha256: string; points: PaperPoint[]
   supersedes?: string; planResults?: PlanResult[]; blockedReason?: string; blockedLocator?: string; executeAfter?: string; moderationReason?: string
   feedback?: { coverage: string; checks: { locator: string; faithful: boolean; evidence: string; disposition?: Disposition }[] }[]
 }
