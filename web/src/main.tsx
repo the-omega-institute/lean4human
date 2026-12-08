@@ -173,7 +173,7 @@ function Application() {
     </div></header>
     {page === 'home' ? <HomePage locale={locale} account={account} />
       : page === 'problems' ? <ProblemsPage account={account} locale={locale} url={new URL(location.href)} />
-      : page === 'papers' ? <Suspense fallback={<main className="shell" aria-busy="true"><h1>{t.papers}</h1></main>}><PapersPage key={JSON.stringify([subject,locale])} locale={locale} subject={subject} id={new URLSearchParams(location.search).get('id')} /></Suspense>
+      : page === 'papers' ? <Suspense fallback={<main className="shell" aria-busy="true"><h1>{t.papers}</h1></main>}><PapersPage key={JSON.stringify([subject,locale])} locale={locale} subject={subject} query={new URLSearchParams(location.search)} /></Suspense>
       : page === 'account/agent-activity' ? <Suspense fallback={<main className="shell" aria-busy="true"><h1>{title}</h1></main>}>
         <AgentActivityPage locale={locale} account={account} /></Suspense>
       : page === 'leaderboard' ? <LeaderboardPage locale={locale} />

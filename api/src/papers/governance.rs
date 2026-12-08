@@ -136,6 +136,25 @@ async fn insert_case(a: &App, mut row: Document, uniqueness: &Value) -> Result<J
     }
 }
 
+fn concern_participant(row: &Document, key: &str) -> Result<bool> {
+    Ok(matches!(
+        text_field(row, "status")?,
+        "verified" | "materializing" | "blocked" | "completed"
+    ) || text_field(row, "owner")? == key
+        || docs(row, "votes")?
+            .into_iter()
+            .chain(docs(row, "tickets")?)
+            .any(|r| r.get_str("account").ok() == Some(key)))
+}
+
+pub(in crate::papers) async fn can_report_concern(
+    a: &App,
+    row: &Document,
+    key: &str,
+) -> Result<bool> {
+    Ok(concern_participant(row, key)? && restriction(a, key).await? != "banned")
+}
+
 #[utoipa::path(post,path="/api/v1/papers/{id}/concerns",operation_id="reportPaperConcern",params(("id"=String,Path)),request_body=Finding,security(("BrowserSession"=[]),("NyxIDProxy"=[])),responses((status=200,description="Evidence reported to paper moderators. A complaint alone does not sanction an account.")))]
 pub(super) async fn concern(
     State(a): State<App>,
@@ -153,15 +172,7 @@ pub(super) async fn concern(
         .find_one(doc! {"_id":parse_id(&raw)?})
         .await?
         .ok_or(MISSING)?;
-    if !matches!(
-        text_field(&row, "status")?,
-        "verified" | "materializing" | "blocked" | "completed"
-    ) && text_field(&row, "owner")? != key
-        && !docs(&row, "votes")?
-            .iter()
-            .chain(docs(&row, "tickets")?.iter())
-            .any(|r| r.get_str("account").ok() == Some(&key))
-    {
+    if !concern_participant(&row, &key)? {
         return Err(MISSING);
     }
     insert_case(&a,doc!{"kind":"concern","paperId":&raw,"reporter":&key,"reason":&input.reason,"evidence":&input.evidence},

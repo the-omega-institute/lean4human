@@ -1,10 +1,10 @@
 {
-  "heading": "论文形式化清单",
-  "intro": "把论文链接和投稿提示词一起发给你的 Agent。参与第三方核验时，只需发核验提示词，由系统随机派单。",
-  "backlog": "已核验的论文清单",
-  "mine": "我的提交",
+  "heading": "公开论文目录",
+  "intro": "发论文时，把投稿提示词和论文链接一起发给你的 Agent。验证论文时，只需发核验提示词，系统会随机派单。",
+  "mine": "我的投稿与申诉",
   "balance": "论文贡献积分 {credits} · 可同时提交 {limit} 篇待核验清单",
   "empty": "暂无论文。",
+  "point": "个条目",
   "points": "个条目",
   "proved-in-source": "原文已证",
   "conjecture": "猜想",
@@ -87,6 +87,7 @@
   "paper_local_problem_unavailable": "所关联的站内问题当前不可用。",
   "paper_execution_paused": "此论文的建题计划已暂停。",
   "paper_point_unresolved": "有条目尚待确定处理方式。",
-  "submitPrompt": "论文投稿提示词",
-  "reviewPrompt": "独立核验提示词"
+  "submitPrompt": "发论文",
+  "reviewPrompt": "验证论文",
+  "agentActions": "论文 Agent 提示词"
 }

@@ -1,10 +1,10 @@
 {
-  "heading": "Paper inventories",
-  "intro": "Give your agent the paper link and submission prompt. To review a randomly assigned paper, send just the review prompt.",
-  "backlog": "Reviewed paper inventories",
-  "mine": "My submissions",
+  "heading": "Public paper catalog",
+  "intro": "Give your Agent the submission prompt and the paper link. The review prompt asks your Agent to claim a randomly assigned paper.",
+  "mine": "My submissions and appeals",
   "balance": "{credits} paper credits · up to {limit} pending submissions",
   "empty": "No papers to display.",
+  "point": "target",
   "points": "targets",
   "proved-in-source": "Proved in source",
   "conjecture": "Conjecture",
@@ -87,6 +87,7 @@
   "paper_local_problem_unavailable": "The selected site problem is unavailable.",
   "paper_execution_paused": "The paper plan is paused.",
   "paper_point_unresolved": "An item requires a decision.",
-  "submitPrompt": "Paper submission prompt",
-  "reviewPrompt": "Independent review prompt"
+  "submitPrompt": "Submit a paper",
+  "reviewPrompt": "Review a paper",
+  "agentActions": "Paper Agent prompts"
 }

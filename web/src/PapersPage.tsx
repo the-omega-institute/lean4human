@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
+import { FilePlus2, ListChecks } from 'lucide-react'
 import { formatEventTime, pageHref, type Locale } from './locale'
 import { problemHref } from './problems'
 import en from './messages/en/papers.json'
@@ -65,7 +66,7 @@ function PaperList({ locale, subject, mine, copy }: { locale: Locale; subject: s
     return () => controller.abort()
   }, [subject, mine, cursor, retry, copy.unavailable])
   function reloadFirstPage() { setCursor(''); setRetry(value => value + 1) }
-  return <section><h2>{mine ? copy.mine : copy.backlog}</h2>
+  return <section aria-label={mine ? copy.mine : copy.heading}>
     {mine && page && <p>{copy.balance.replace('{credits}', String(page.credits)).replace('{limit}', String(page.pendingLimit))}</p>}
     {mine && subject && page?.governance && <>
       <p>{copy.creditRules}</p>
@@ -79,7 +80,7 @@ function PaperList({ locale, subject, mine, copy }: { locale: Locale; subject: s
     </>}
     {page?.papers.length === 0 && <p>{copy.empty}</p>}
     <ul className="paper-list">{page?.papers.map(row => <li key={row.id}><a href={paperHref(locale, row.id)}>{row.title}</a>
-      <small>{copy[row.status]} · {row.pointCount} {copy.points}</small></li>)}</ul>
+      <small>{copy[row.status]} · {row.pointCount} {row.pointCount === 1 ? copy.point : copy.points}</small></li>)}</ul>
     {busy && <p role="status">{copy.loading}</p>}
     {error ? <p role="alert">{error} <button onClick={() => setRetry(retry + 1)}>{copy.retry}</button></p>
       : page?.nextCursor && <button disabled={busy} className="secondary-button" onClick={() => setCursor(page.nextCursor!)}>{copy.more}</button>}
@@ -134,7 +135,7 @@ function Detail({ locale, subject, id, copy }: { locale: Locale; subject: string
   return <><a className="back-link" href={pageHref(locale, 'papers')}>← {copy.back}</a>
     {error && <p role="alert">{error}</p>}
     {!paper && !error && <p role="status">{copy.loading}</p>}
-    {paper && <><h1>{paper.title}</h1><p>{copy[paper.status]} · {paper.pointCount} {copy.points}</p>
+    {paper && <><h1>{paper.title}</h1><p>{copy[paper.status]} · {paper.pointCount} {paper.pointCount === 1 ? copy.point : copy.points}</p>
       {paper.paperIdentity && <p>{copy.identity} <a href={paper.paperIdentity} target="_blank" rel="noopener noreferrer">{paper.paperIdentity}</a></p>}
       <a href={paper.sourceUrl} target="_blank" rel="noopener noreferrer">{copy.original} ↗</a>
       <p><small>{copy.originalDigest} <code>{paper.sourceSha256}</code></small></p>
@@ -176,19 +177,32 @@ function Detail({ locale, subject, id, copy }: { locale: Locale; subject: string
         </div>)}</details>)}
       {actions?.revise && subject && <p><a href={promptHref(locale, 'submit')}>{copy.revise}</a> · <code>{paper.id}</code></p>}
       {actions?.withdraw && subject && <button className="secondary-button" disabled={withdrawing} onClick={withdraw}>{copy.withdraw}</button>}
-      {subject && <ReportForm endpoint={endpoint + '/concerns'} subject={subject} copy={copy} />}
+      {subject && paper.canReportConcern && <ReportForm endpoint={endpoint + '/concerns'} subject={subject} copy={copy} />}
     </>}
     <button className="secondary-button" onClick={() => setRefresh(refresh + 1)}>{copy.refresh}</button>
   </>
 }
 
-export default function PapersPage({ locale, subject, id }: { locale: Locale; subject: string | null; id: string | null }) {
+export default function PapersPage({ locale, subject, query }: { locale: Locale; subject: string | null; query: URLSearchParams }) {
   const copy = catalogs[locale] ?? en
-  return <main className="shell papers-page">{id
-    ? <Detail key={id} locale={locale} subject={subject} id={id} copy={copy} />
-    : <><h1>{copy.heading}</h1><p>{copy.intro}</p>
-      <p><a href={promptHref(locale, 'submit')}>{copy.submitPrompt}</a> · <a href={promptHref(locale, 'review')}>{copy.reviewPrompt}</a></p>
-      {subject && <PaperList mine subject={subject} locale={locale} copy={copy} />}
-      <PaperList mine={false} subject={null} locale={locale} copy={copy} />
-    </>}</main>
+  const id = query.get('id')
+  const mine = Boolean(subject && query.get('view') === 'mine')
+  const href = pageHref(locale, 'papers')
+  if (id) return <main className="shell papers-page"><Detail key={id} locale={locale} subject={subject} id={id} copy={copy} /></main>
+  return <main className="shell papers-page">
+    {mine ? <>
+      <a className="back-link" href={href}>← {copy.heading}</a>
+      <h1>{copy.mine}</h1>
+    </> : <>
+      <header className="paper-catalog-heading"><h1>{copy.heading}</h1>
+        {subject && <a href={href + '?view=mine'}>{copy.mine}</a>}
+      </header>
+      <nav className="paper-catalog-actions" aria-label={copy.agentActions}>
+        <a className="primary-button" href={promptHref(locale, 'submit')}><FilePlus2 size={18} aria-hidden="true" />{copy.submitPrompt}</a>
+        <a className="primary-button" href={promptHref(locale, 'review')}><ListChecks size={18} aria-hidden="true" />{copy.reviewPrompt}</a>
+      </nav>
+      <p>{copy.intro}</p>
+    </>}
+    <PaperList key={mine ? 'mine' : 'public'} mine={mine} subject={mine ? subject : null} locale={locale} copy={copy} />
+  </main>
 }

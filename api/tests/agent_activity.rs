@@ -31,7 +31,7 @@ async fn activity_reads_only_current_assignments_own_votes_and_author_receipts()
     let task = &pending["papers"][0];
     assert_eq!(task["assignment"]["expiresAt"], assigned["expiresAt"]);
     assert!(task["assignment"]["at"].is_string());
-    assert_eq!(task["canReadPaper"], false);
+    assert_eq!(task["canReadPaper"], true);
     assert_eq!(task["id"], paper["id"]);
     assert_eq!(task["submission"], Value::Null);
     let mut report = ballot(&assigned);
@@ -87,7 +87,7 @@ async fn activity_reads_only_current_assignments_own_votes_and_author_receipts()
         &format!("{PAPERS}/{}", paper["id"].as_str().unwrap()),
         &bob,
         Value::Null,
-        404,
+        200,
     )
     .await;
     let rounds = app.store.db.collection::<Document>("papers");
@@ -146,6 +146,7 @@ async fn activity_pagination_issuer_isolation_and_legacy_facts() {
     let first_page = activity(&app, &alice).await;
     let rows = first_page["papers"].as_array().unwrap();
     assert_eq!(rows.len(), 20);
+    assert_eq!(rows[0]["canReadPaper"], false);
     assert_eq!(
         rows[0]["review"],
         json!({"approved":null,"at":null,"coverage":"my old report","objectionResponse":null})
