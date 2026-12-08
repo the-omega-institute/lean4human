@@ -26,20 +26,6 @@ pub(crate) fn duplicate_key(error: &mongodb::error::Error) -> bool {
     }
 }
 
-pub(crate) fn durable_collection(db: &Database, name: &str) -> Collection<Document> {
-    let concern = WriteConcern::builder()
-        .w(Acknowledgment::Majority)
-        .journal(true)
-        .build();
-    db.collection_with_options(
-        name,
-        CollectionOptions::builder()
-            .write_concern(concern)
-            .read_concern(ReadConcern::majority())
-            .build(),
-    )
-}
-
 pub struct Store {
     pub db: Database,
     pub(crate) papers: OnceCell<Collection<Document>>,
@@ -103,9 +89,6 @@ impl Store {
                 });
                 problems.create_indexes(indexes).await?;
                 let migrated = publishing::migrate_tag_keys(&problems).await?;
-                if migrated > 0 {
-                    crate::stats::record(&self.db, crate::stats::Change::Metadata).await;
-                }
                 // The operator receipt covers existing deployments on which there is
                 // nothing left to migrate. It runs once on catalog initialization.
                 match tokio::time::timeout(
@@ -230,7 +213,17 @@ impl Store {
     }
 
     pub(crate) fn durable_collection(&self, name: &str) -> Collection<Document> {
-        durable_collection(&self.db, name)
+        let concern = WriteConcern::builder()
+            .w(Acknowledgment::Majority)
+            .journal(true)
+            .build();
+        self.db.collection_with_options(
+            name,
+            CollectionOptions::builder()
+                .write_concern(concern)
+                .read_concern(ReadConcern::majority())
+                .build(),
+        )
     }
     pub fn problems_with_decisions(&self) -> Collection<Document> {
         self.durable_collection(PROBLEMS)
@@ -367,8 +360,7 @@ impl Store {
                 .collation(collation.clone())
                 .await?
             {
-                self.publish_proof_decision(&problems, &registration, &prior)
-                    .await?;
+                Self::publish_proof_decision(&problems, &registration, &prior).await?;
                 decided = true;
             }
         }
@@ -391,14 +383,12 @@ impl Store {
             .await?
             .ok_or(CHANGED)?;
         if !decided {
-            self.publish_proof_decision(&problems, &registration, &citation)
-                .await?;
+            Self::publish_proof_decision(&problems, &registration, &citation).await?;
         }
         Ok(())
     }
 
     async fn publish_proof_decision(
-        &self,
         problems: &Collection<Document>,
         registration: &Document,
         citation: &Document,
@@ -415,11 +405,9 @@ impl Store {
             )
             .collation(collation.clone())
             .await?
-            .modified_count
-            == 1
+            .matched_count
+            == 0
         {
-            crate::stats::record(&self.db, crate::stats::Change::Catalog).await;
-        } else {
             let mut decided = registration.clone();
             decided.insert("proofDecision", doc! {"$type": "objectId"});
             if problems

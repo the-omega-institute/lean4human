@@ -3,7 +3,7 @@
     "get": {
       "operationId": "getProofCatalogOverview",
       "summary": "Public catalog overview snapshot",
-      "description": "Read the latest published catalog overview. All API replicas read the same MongoDB document. Background refreshes publish after relevant business writes and reconcile at startup and at UTC ten-minute boundaries. If a refresh fails, the previous publication remains available. The required updatedAt field is the RFC 3339 UTC start time of the successful source read. Discoverers are counted by distinct GitHub ID.",
+      "description": "Read the latest published catalog overview. All API replicas read the same MongoDB document. Background refreshes run at startup and at UTC ten-minute boundaries. If a refresh fails, the previous publication remains available. The required updatedAt field is the RFC 3339 UTC start time of the successful source read. Discoverers are counted by distinct GitHub ID.",
       "responses": {
         "200": {
           "description": "Latest successful counts for the public proof catalog",
@@ -63,11 +63,10 @@
     "get": {
       "operationId": "listHotProblems",
       "summary": "Hot problems snapshot",
-      "description": "Read up to 20 unresolved problems ordered by descending vote count, publication time and problem ID. The snapshot refreshes after relevant business writes, at startup and at UTC ten-minute boundaries. An account-bound request also looks up that account’s ballot for the ranked problems.",
+      "description": "Read up to 20 unresolved problems ordered by descending vote count, publication time and problem ID. The snapshot refreshes at startup and at UTC ten-minute boundaries. New local votes and verified decisions update the ranking in memory. An account-bound request also looks up that account’s ballot for the ranked problems.",
       "security": [{}, {"BrowserSession": []}],
       "parameters": [
         {"name": "locale", "in": "query", "description": "Registered site language for titles and subject labels. Defaults to English. Missing fields use English, then the original text.", "required": false, "schema": {"type": "string"}},
-        {"name": "X-Chrono-Hot-Update", "in": "header", "description": "Send 1 when rereading after a live notification. The serving replica catches up to the shared hot-list revision before responding.", "required": false, "schema": {"type": "string", "enum": ["1"]}},
         {"name": "X-Chrono-Expected-Subject", "in": "header", "description": "When supplied, require the browser session to match this encoded NyxID subject", "required": false, "schema": {"type": "string"}}
       ],
       "responses": {
@@ -78,7 +77,7 @@
         "400": { "description": "Invalid language query" },
         "401": { "description": "Expected browser session is missing" },
         "409": { "description": "Browser account changed" },
-        "503": { "description": "The first successful snapshot, the requested live update or the account ballot is unavailable" }
+        "503": { "description": "The first successful snapshot or the account ballot is unavailable" }
       }
     }
   },

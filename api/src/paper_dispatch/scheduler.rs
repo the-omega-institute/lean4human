@@ -311,12 +311,13 @@ impl AssignmentActor {
         // The storage snapshot can predate other workers' writes. Reserve against
         // both the sampled capacity and the not-yet-confirmed choices in memory.
         let chosen = candidates.into_iter().find(|c| {
-            self.pending
+            let reserved = self
+                .pending
                 .values()
                 .filter_map(|p| p.reservation.as_ref())
                 .filter(|r| r.candidate.round == c.round)
-                .count()
-                < c.available
+                .count();
+            crate::publication_policy::assignment::can_reserve(c.available, reserved)
         });
         if let Some(candidate) = chosen {
             self.pending.get_mut(&account).unwrap().reservation = Some(Reservation {

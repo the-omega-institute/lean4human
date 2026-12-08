@@ -1,6 +1,14 @@
 //! Decisions taken on an original problem document, provider attempt or admitted target.
+#![cfg_attr(verus_keep_ghost, feature(proc_macro_hygiene))]
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
+
+#[path = "publication_policy/assignment.rs"]
+pub(crate) mod assignment;
+#[path = "papers/execution_policy.rs"]
+pub(crate) mod paper_execution;
+#[path = "publication_policy/revisions.rs"]
+pub(crate) mod revisions;
 
 /// Release the verified caller identity only when the current action policy grants access.
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
@@ -364,6 +372,133 @@ pub(crate) fn elaborated(
     schema && environment && sole_target && closed_proposition
 }
 
+/// Inputs to the immutable version's contributor snapshot, before the
+/// storage adapter canonicalizes the list with sort and dedup.
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    r@ == inherited@.push(owner) + corrections@,
+))]
+pub(crate) fn paper_version_authors<T>(
+    mut inherited: Vec<T>,
+    owner: T,
+    mut corrections: Vec<T>,
+) -> Vec<T> {
+    inherited.push(owner);
+    inherited.append(&mut corrections);
+    inherited
+}
+
+/// A stored vote projected from the exact round being reviewed. A receipt
+/// exists only for the calling account and compares the entire saved report.
+#[derive(Clone, Copy)]
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) struct PriorPaperVote {
+    pub receipt_matches: Option<bool>,
+    pub supports: bool,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) enum PaperVoteHistory {
+    New(usize),
+    Recorded,
+    Conflict,
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    spec fn paper_support_count(votes: Seq<PriorPaperVote>, end: nat) -> nat
+        decreases end
+    {
+        if end == 0 { 0 } else {
+            let index = end - 1;
+            paper_support_count(votes, index as nat)
+                + if votes[index].supports { 1nat } else { 0nat }
+        }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    (r is New) == (forall|i:int| 0 <= i < votes.len() ==> votes@[i].receipt_matches.is_none()),
+    r matches PaperVoteHistory::New(n) ==> n == paper_support_count(votes@, votes.len() as nat),
+    (r is Recorded) == (exists|i:int| 0 <= i < votes.len() && votes@[i].receipt_matches == Some(true)
+        && (forall|j:int| 0 <= j < i ==> votes@[j].receipt_matches.is_none())),
+    (r is Conflict) == (exists|i:int| 0 <= i < votes.len() && votes@[i].receipt_matches == Some(false)
+        && (forall|j:int| 0 <= j < i ==> votes@[j].receipt_matches.is_none())),
+))]
+pub(crate) fn paper_vote_history(votes: &[PriorPaperVote]) -> PaperVoteHistory {
+    let mut support = 0;
+    let mut i = 0;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant i <= votes.len(), support <= i,
+            support == paper_support_count(votes@, i as nat),
+            forall|j:int| 0 <= j < i ==> votes@[j].receipt_matches.is_none(),
+        decreases votes.len() - i,
+    ))]
+    while i < votes.len() {
+        let vote = votes[i];
+        if let Some(same) = vote.receipt_matches {
+            return if same {
+                PaperVoteHistory::Recorded
+            } else {
+                PaperVoteHistory::Conflict
+            };
+        }
+        if vote.supports {
+            support += 1;
+        }
+        i += 1;
+    }
+    PaperVoteHistory::New(support)
+}
+
+/// The persisted counter is a BSON Int32. Check its range before recording
+/// the additional ballot so a corrupt or out-of-range count cannot wrap.
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    r is Some <==> previous + (if supports {1int} else {0int}) <= i32::MAX,
+    r matches Some(n) ==> n == previous + (if supports {1int} else {0int}),
+))]
+pub(crate) fn paper_total_approvals(previous: usize, supports: bool) -> Option<i32> {
+    let previous = i32::try_from(previous).ok()?;
+    previous.checked_add(supports as i32)
+}
+
+/// The adapter derives the two identity facts from the signed account and the
+/// stored version owner, ancestors and credited correction authors.
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    r == (reviewable && live_assignment && !is_owner && !is_contributor),
+))]
+pub(crate) fn paper_vote_eligible(
+    reviewable: bool,
+    live_assignment: bool,
+    is_owner: bool,
+    is_contributor: bool,
+) -> bool {
+    reviewable && live_assignment && !is_owner && !is_contributor
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    r == (if adjudicating { response == Some(true) } else { response.is_none() }),
+))]
+pub(crate) fn paper_response_allowed(adjudicating: bool, response: Option<bool>) -> bool {
+    if adjudicating {
+        response == Some(true)
+    } else {
+        response.is_none()
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    r == (prior && faithful && resolved && same_kind && same_target),
+))]
+pub(crate) fn paper_point_support(
+    prior: bool,
+    faithful: bool,
+    resolved: bool,
+    same_kind: bool,
+    same_target: bool,
+) -> bool {
+    prior && faithful && resolved && same_kind && same_target
+}
+
 /// Select the transition for a new, evidence-checked ballot on its bound round.
 /// The caller admits at most one ballot per eligible account and supplies the
 /// affirmative total including this ballot. A referee must address the open objection.
@@ -380,10 +515,11 @@ pub(crate) enum PaperDecision {
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
     (r is Verify) == (supports && approvals >= required && !unresolved),
     (r is ConfirmObjection) == (!supports && adjudicating),
-    (r is Adjudicate) ==> !supports && !adjudicating,
-    (r is Resume) ==> supports && adjudicating && approvals < required,
-    (!supports && !adjudicating && !exhausted) ==> (r is Adjudicate),
-    (supports && unresolved && approvals >= required) ==> (r is Return),
+    (r is Adjudicate) == (!supports && !adjudicating && !exhausted),
+    (r is Resume) == (supports && adjudicating && approvals < required && !exhausted),
+    (r is Continue) == (supports && !adjudicating && approvals < required && !exhausted),
+    (r is Return) == ((supports && approvals >= required && unresolved)
+        || (exhausted && ((supports && approvals < required) || (!supports && !adjudicating)))),
 ))]
 pub(crate) fn paper_decision(
     supports: bool,

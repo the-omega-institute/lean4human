@@ -947,6 +947,35 @@ async fn attributed_corrections_are_bound_to_the_parent_and_awarded_once() {
         );
     }
     let rounds = app.store.durable_collection("papers");
+    // The third submitter credits no new comments. Its parent snapshot still
+    // excludes the original submitter, previous editor and correction author.
+    let mut next = inventory('b');
+    next["supersedes"] = revised["id"].clone();
+    let third = expect(&app, M::POST, PAPERS, &agent("third"), next, 200).await;
+    let third_id = third["id"].as_str().unwrap();
+    let stored = rounds
+        .find_one(doc! {"_id":ObjectId::parse_str(third_id).unwrap()})
+        .await
+        .unwrap()
+        .unwrap();
+    let mut expected: Vec<_> = ["author", "editor", "reader", "third"]
+        .into_iter()
+        .map(|who| crate::auth::sha256(&json!(["https://issuer.test", who]).to_string()))
+        .collect();
+    expected.sort();
+    assert_eq!(
+        serde_json::to_value(stored.get_array("reviewAuthors").unwrap()).unwrap(),
+        json!(expected)
+    );
+    expect(
+        &app,
+        M::POST,
+        &format!("{PAPERS}/{third_id}/withdraw"),
+        &agent("third"),
+        Value::Null,
+        200,
+    )
+    .await;
     // The original author withdraws the older candidate, so the random draw has one eligible revision.
     expect(
         &app,
@@ -972,6 +1001,52 @@ async fn attributed_corrections_are_bound_to_the_parent_and_awarded_once() {
             .await
             .unwrap(),
         1
+    );
+    app.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn concurrent_pause_requests_keep_the_first_reason_and_execution_receipts() {
+    let (app, _server) = fixture().await;
+    let paper = create(&app, "owner", 'a').await;
+    let id = paper["id"].as_str().unwrap();
+    let rounds = app.store.db.collection::<Document>("papers");
+    let key = doc! {"_id": ObjectId::parse_str(id).unwrap()};
+    let receipts = vec![doc! {"locator":"Theorem 1","kind":"local","problemId":"existing"}];
+    rounds
+        .update_one(
+            key.clone(),
+            doc! {"$set":{"status":"materializing","planCursor":1,"planResults":&receipts}},
+        )
+        .await
+        .unwrap();
+    app.store.db.collection::<Document>("organizationPermissions").insert_one(doc! {
+        "_id":"portal","revision":1_i64,"overrides":[],"agent_overrides":{"paper.moderate":["admin"]}
+    }).await.unwrap();
+    let path = format!("/api/v1/admin/papers/{id}/return");
+    let first = json!({"reason":"The submitted quotation has a missing hypothesis."});
+    let second = json!({"reason":"The cited release does not contain the declared theorem."});
+    let (left, right) = tokio::join!(
+        call(&app, M::POST, &path, moderator(), first.clone()),
+        call(&app, M::POST, &path, moderator(), second.clone())
+    );
+    let accepted = match (left.0.as_u16(), right.0.as_u16()) {
+        (200, 409) => first,
+        (409, 200) => second,
+        result => panic!("unexpected competing pause outcomes {result:?}"),
+    };
+    expect(&app, M::POST, &path, &moderator(), accepted.clone(), 200).await;
+    let stored = rounds.find_one(key).await.unwrap().unwrap();
+    assert_eq!(
+        stored.get_str("reason").unwrap(),
+        accepted["reason"].as_str().unwrap()
+    );
+    assert!(stored.get_bool("pauseRequested").unwrap());
+    assert_eq!(stored.get_str("status").unwrap(), "materializing");
+    assert_eq!(
+        stored.get_array("planResults").unwrap()[0].as_document(),
+        Some(&receipts[0])
     );
     app.store.db.drop().await.unwrap();
 }

@@ -351,6 +351,45 @@ async fn paper_execution_preflight_concurrency_recovery_and_target_deduplication
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
+async fn paper_execution_blocks_broken_progress_and_derived_cycles_before_numbering() {
+    let (a, _upstream, _provider) = setup().await;
+    let rounds = a.store.db.collection::<Document>("papers");
+    let problems = a.store.problems().await.unwrap();
+    let id = verified(&a, inventory(STATEMENT)).await;
+    // A restored cursor cannot authorize numbering if its prefix has a different length.
+    rounds.update_one(doc! {"_id":id}, doc! {"$set":{
+        "status":"materializing","planCursor":0,"writingPoint":0,"planResults":[{"locator":"extra"}]
+    }}).await.unwrap();
+    execute(&a, id).await.unwrap();
+    let row = rounds.find_one(doc! {"_id":id}).await.unwrap().unwrap();
+    assert_eq!(row.get_str("blockedReason").unwrap(), "paper_plan_invalid");
+    assert_eq!(row.get_array("planResults").unwrap().len(), 1);
+    assert_eq!(problems.count_documents(doc! {}).await.unwrap(), 0);
+
+    // The submission endpoint rejects a cycle. Exercise recovery of persisted
+    // data at the worker boundary, after admission of the original valid plan.
+    let cyclic = verified(&a, inventory(STATEMENT)).await;
+    rounds
+        .update_one(
+            doc! {"_id":cyclic},
+            doc! {"$set":{
+                "points.1.disposition.target":"Lemma 3",
+                "points.2.disposition.kind":"derived",
+                "points.2.disposition.target":"Corollary 2"
+            }},
+        )
+        .await
+        .unwrap();
+    execute(&a, cyclic).await.unwrap();
+    let row = rounds.find_one(doc! {"_id":cyclic}).await.unwrap().unwrap();
+    assert_eq!(row.get_str("blockedReason").unwrap(), "paper_plan_invalid");
+    assert!(!row.contains_key("planResults"));
+    assert_eq!(problems.count_documents(doc! {}).await.unwrap(), 0);
+    a.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
 async fn paper_execution_drives_a_verified_inventory_into_the_public_catalogue() {
     let (a, _upstream, github) = setup().await;
     let problems = a.store.problems().await.unwrap();

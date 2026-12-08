@@ -87,11 +87,13 @@ pub(super) async fn addressed_authors(a: &App, input: &Inventory) -> Result<Vec<
 }
 
 pub(super) fn can_revise(row: &Document) -> bool {
-    row.contains_key("decisionSlot")
-        && matches!(
-            row.get_str("status"),
-            Ok("pending" | "adjudicating" | "changes-requested" | "blocked")
+    row.get_str("status").is_ok_and(|raw| {
+        revisions::may_revise(
+            Phase::from_stored(raw),
+            row.contains_key("decisionSlot"),
+            false,
         )
+    })
 }
 
 async fn public_round(a: &App, raw: &str) -> Result<Document> {
