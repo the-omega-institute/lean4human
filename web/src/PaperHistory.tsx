@@ -1,8 +1,9 @@
 import type { ReactNode } from 'react'
 import { paperHistoryDays, paperProgress, type Paper } from './papers'
 import type { Locale } from './locale'
+import type en from './messages/en/papers.json'
 
-type Copy = Record<string, string>
+type Copy = typeof en
 
 export function PublicAlias({ id, copy }: { id: string; copy: Copy }) {
   if (id.length <= 17) return <code>{id}</code>
@@ -32,6 +33,12 @@ export function PaperHistory({ paper, copy, locale, corrections }: {
   const history = paper.history
   const review = history?.review
   const records = history && paperHistoryDays(history)
+  const eventLabels: Record<string, string> = {
+    submitted: copy['event-submitted'],
+    pending: copy['event-pending'],
+    adjudicating: copy['event-adjudicating'],
+    verified: copy['event-verified'],
+  }
   const dateFormat = new Intl.DateTimeFormat(locale, { year: 'numeric', month: 'short', day: 'numeric', timeZone: 'UTC' })
   const timeFormat = new Intl.DateTimeFormat(locale, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: 'UTC' })
   const reportCount = review && review.supports + review.objections
@@ -49,7 +56,7 @@ export function PaperHistory({ paper, copy, locale, corrections }: {
             .replace('{objections}', String(day.review.objections))}</p>}
           {day.events.map(event => <p className="paper-day-event" key={event.status + event.at}>
             <time dateTime={event.at}>{timeFormat.format(new Date(event.at))}</time>
-            <span>{copy['event-' + event.status] ?? copy[paperProgress(event.status).status]}</span>
+            <span>{Object.hasOwn(eventLabels, event.status) ? eventLabels[event.status] : copy[paperProgress(event.status).status]}</span>
           </p>)}
         </li>)}</ol> : <p className="paper-record-note">{copy.datesUnavailable}</p>}
       {records && records.undated > 0 && <p className="paper-record-note">{copy.undatedReviews.replace('{count}', String(records.undated))}</p>}
@@ -60,7 +67,7 @@ export function PaperHistory({ paper, copy, locale, corrections }: {
       <dl className="paper-roles">
         <div><dt>{copy.roundSubmitter}</dt><dd>{paper.contributor
           ? <PublicAlias id={paper.contributor} copy={copy} /> : copy.noPublicAttribution}</dd></div>
-        <div><dt>{copy.independentReviewers}</dt><dd>{reportCount == null ? copy.reportCountUnavailable
+        <div><dt>{copy.independentReviewers}</dt><dd>{reportCount == null ? copy.reviewerCountUnavailable
           : reportCount === 0 ? copy.noReviewers : copy.anonymousReviews.replace('{count}', String(reportCount))}</dd></div>
       </dl>
       {corrections}

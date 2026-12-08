@@ -12,7 +12,7 @@ import zh from './messages/zh/papers.json'
 import { ownerActions, paperRequest } from './papers'
 import type { Paper, PaperListPage } from './papers'
 
-type Copy = Record<string, string>
+type Copy = typeof en & Record<string, string>
 const catalogs: Record<string, Copy> = { en, zh }
 const paperHref = (locale: Locale, id: string, mine: boolean) =>
   pageHref(locale, 'papers') + '?id=' + encodeURIComponent(id) + (mine ? '&view=mine' : '')
