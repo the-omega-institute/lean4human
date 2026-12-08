@@ -3,7 +3,7 @@ import { validProblemId } from './problems.ts'
 
 import type { AgentService } from './config'
 
-export function cliServicePrompt(copy: Record<string, string>, origin: string, service?: AgentService): string | null {
+export function cliServicePrompt(copy: Record<string, string>, origin: string, service?: AgentService, personalPapers = false): string | null {
   if (new URL(origin).protocol !== 'https:') return null
   const values: Record<string, string> = { origin, id: service?.id ?? '', slug: service?.catalogSlug ?? '' }
   const steps = [copy.cliStart]
@@ -12,6 +12,7 @@ export function cliServicePrompt(copy: Record<string, string>, origin: string, s
     steps.push(copy.cliPublic, copy.cliPublicAdd,
       'nyxid service add --custom --terminal --slug "$PUBLIC_SLUG" --label "{origin} (public)" --auth-method none --endpoint-url "{origin}" --openapi-spec-url "{origin}/api/nyxid/openapi.json" --output json',
       copy.cliPublicVerify)
+    if (personalPapers && service) steps.push(copy.cliPaperIdentity, copy.cliPaperVerify)
   }
   return steps.join('\n\n').replace(/\{(origin|id|slug)\}/g, (_, name: string) => values[name])
 }

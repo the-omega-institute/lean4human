@@ -35,9 +35,10 @@ export function Account({ config, locale, account, serviceChat, changeChat }: {
   const copy = messages(locale, 'account')
   const displayName = config?.name || copy.appFallback
   const agent = config?.agentService
-  const prompt = config && cliServicePrompt(copy, location.origin, agent)
+  const personalPapers = Boolean(agent && account.session?.hostedNyxID)
+  const prompt = config && cliServicePrompt(copy, location.origin, agent, personalPapers)
   const { session, leaving, error } = account
-  const setupDescription = !agent?.catalogSlug ? copy.existingDescription
+  const setupDescription = !agent?.catalogSlug ? (personalPapers ? copy.personalPaperDescription : copy.existingDescription)
     : session && !session.hostedNyxID ? copy.hostedSignInRequired
     : session?.user ? copy.addDescription : copy.signInForService
   const [notice, setNotice] = useState(() => authNotice(new URLSearchParams(location.search).get('auth')))
@@ -121,7 +122,7 @@ export function Account({ config, locale, account, serviceChat, changeChat }: {
                 <button type="submit" className="primary-button">{copy.addService} <ArrowUpRight size={14} /></button>
               </form>}
               <a className="secondary-button" target="_blank" rel="noreferrer"
-                href={'https://nyxid.ai/keys?' + new URLSearchParams({ tab: 'nyxid', action: 'setup-agent', ...(agent.catalogSlug ? {} : { service: agent.id }) })}>
+                href={'https://nyxid.ai/keys?' + new URLSearchParams({ tab: 'nyxid', action: 'setup-agent', ...(agent.catalogSlug || personalPapers ? {} : { service: agent.id }) })}>
                 {copy.authorizeKey} <ArrowUpRight size={14} /></a>
             </div>
             {config?.assistant && session?.hostedNyxID && session.user && <>

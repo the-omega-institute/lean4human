@@ -45,7 +45,7 @@ impl Keys {
         http: &reqwest::Client,
         uri: &Url,
         issuer: &str,
-        audience: &str,
+        audiences: &[&str],
         token: &str,
         proxy: bool,
     ) -> Result<Value> {
@@ -93,7 +93,7 @@ impl Keys {
         drop(cache);
         let mut v = Validation::new(Algorithm::RS256);
         v.set_issuer(&[issuer]);
-        v.set_audience(&[audience]);
+        v.set_audience(audiences);
         v.validate_nbf = true;
         v.leeway = 5;
         v.set_required_spec_claims(&["iss", "sub", "aud", "exp"]);
@@ -105,6 +105,7 @@ struct Proxy {
     jwks: Url,
     audience: String,
     services: HashMap<String, ActorRef<ReplayGuard>>,
+    personal: ActorRef<ReplayGuard>,
 }
 
 pub struct Verifier {
@@ -136,6 +137,16 @@ impl Verifier {
                 return Err("incomplete NYXID JWT settings".into());
             }
             let mut services = HashMap::new();
+            let guard = |namespace| -> std::result::Result<_, Box<dyn Error>> {
+                let stores =
+                    chrono_kameo_es::providers(db, &serde_json::to_string(&namespace)?, env)
+                        .map_err(|e| e as Box<dyn Error>)?;
+                Ok(ReplayGuard::start(
+                    stores,
+                    env.get("NYXID_REPLAY_PRUNE_LOGS")
+                        .map_or(Ok(false), |s| s.parse())?,
+                ))
+            };
             let configured = std::iter::once(svc)
                 .chain(agent_service.map(|service| service.id.as_str()))
                 .chain(
@@ -150,24 +161,14 @@ impl Verifier {
                 if services.contains_key(id) {
                     continue;
                 }
-                let stores = chrono_kameo_es::providers(
-                    db,
-                    &serde_json::to_string(&["nyxReplay", issuer, aud, id])?,
-                    env,
-                )
-                .map_err(|e| e as Box<dyn Error>)?;
-                let guard = ReplayGuard::start(
-                    stores,
-                    env.get("NYXID_REPLAY_PRUNE_LOGS")
-                        .map_or(Ok(false), |s| s.parse())?,
-                );
-                services.insert(id.to_owned(), guard);
+                services.insert(id.to_owned(), guard(vec!["nyxReplay", issuer, aud, id])?);
             }
             Some(Proxy {
                 issuer: issuer.into(),
                 jwks: endpoint(url, false)?,
                 audience: aud.into(),
                 services,
+                personal: guard(vec!["nyxPersonalReplay", issuer])?,
             })
         } else {
             None
@@ -178,6 +179,17 @@ impl Verifier {
         })
     }
     pub async fn verify(&self, http: &reqwest::Client, h: &HeaderMap) -> Result<Value> {
+        Ok(self.verify_connection(http, h, None).await?.0)
+    }
+
+    /// Registered services retain their own replay stream. Ordinary account endpoints can also
+    /// validate unregistered connections against the portal origin and an online NyxID delegation.
+    pub(crate) async fn verify_connection(
+        &self,
+        http: &reqwest::Client,
+        h: &HeaderMap,
+        personal_origin: Option<&str>,
+    ) -> Result<(Value, bool)> {
         let proxy = self.proxy.as_ref().ok_or(ApiError(
             StatusCode::SERVICE_UNAVAILABLE,
             "identity_not_configured",
@@ -191,7 +203,7 @@ impl Verifier {
                 http,
                 &proxy.jwks,
                 &proxy.issuer,
-                &proxy.audience,
+                &[&proxy.audience, personal_origin.unwrap_or(&proxy.audience)],
                 token,
                 true,
             )
@@ -199,8 +211,7 @@ impl Verifier {
         let iat = c["iat"].as_u64().ok_or(BAD)?;
         let exp = c["exp"].as_u64().ok_or(BAD)?;
         let now = now();
-        if c["aud"] != proxy.audience
-            || c.get("token_type").is_some()
+        if c.get("token_type").is_some()
             || !c["sub"].as_str().is_some_and(ident)
             || !access_policy::assertion_time(iat, exp, now)
             || c.get("nbf")
@@ -210,9 +221,19 @@ impl Verifier {
         }
         let id = c["jti"].as_str().filter(|v| ident(v)).ok_or(BAD)?;
         let service = c["nyx_service_id"].as_str().ok_or(BAD)?;
-        let guard = proxy.services.get(service).ok_or(BAD)?;
+        let registered = proxy.services.get(service);
+        let guard = match registered {
+            Some(guard) if c["aud"] == proxy.audience => guard,
+            None if personal_origin.is_some_and(|origin| c["aud"] == origin)
+                && permissions::service_account_id(service)
+                && permissions::service_account_id(c["sub"].as_str().ok_or(BAD)?) =>
+            {
+                &proxy.personal
+            }
+            _ => return Err(BAD),
+        };
         ReplayGuard::claim(guard, id, exp).await?;
-        Ok(c)
+        Ok((c, registered.is_none()))
     }
 }
 
