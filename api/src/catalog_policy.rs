@@ -2,6 +2,17 @@
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
+/// A live reader advances only when a producer observes a newer committed window.
+#[cfg_attr(verus_keep_ghost, verus_spec(advance =>
+    ensures advance <==> previous.is_none() || (previous matches Some(old) && old < window),
+))]
+pub fn advances_window(previous: Option<i64>, window: i64) -> bool {
+    match previous {
+        Some(last) => window > last,
+        None => true,
+    }
+}
+
 pub struct FilterState {
     pub valid_key: bool,
     pub legacy_alias_seen: bool,

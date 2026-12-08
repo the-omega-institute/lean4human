@@ -946,6 +946,15 @@ struct MockServer {
     task: tokio::task::JoinHandle<()>,
 }
 impl MockServer {
+    async fn live(&self, path: &str) -> crate::live::tests::Client {
+        let mut url = self.url.join(path).unwrap();
+        url.set_scheme("ws").unwrap();
+        tokio_tungstenite::connect_async(url.as_str())
+            .await
+            .unwrap()
+            .0
+    }
+
     async fn start(routes: Router) -> Self {
         let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = Url::parse(&format!("http://{}/", socket.local_addr().unwrap())).unwrap();
@@ -2113,6 +2122,28 @@ async fn public_catalog_snapshots_refresh_by_window_and_apply_durable_votes_loca
         .count_documents(catalog_commands.clone())
         .await
         .unwrap();
+    // The other replica already holds the committed window. This connection
+    // receives it when our existing claim observes the shared row.
+    let server = MockServer::start(router(app.clone()).await.unwrap()).await;
+    let mut ledger_live = server.live("/api/v1/problems/overview/live").await;
+    let mut hot_live = server.live("/api/v1/problems/hot/live").await;
+    let mut board_live = server.live("/api/v1/leaderboard/live").await;
+    use crate::live::tests::frame;
+    assert_eq!(frame(&mut ledger_live).await, json!({"type":"unavailable"}));
+    let invalidate = json!({"type":"invalidate"});
+    assert_eq!(frame(&mut hot_live).await, invalidate);
+    assert_eq!(
+        frame(&mut board_live).await,
+        expect(
+            &app,
+            M::GET,
+            "/api/v1/leaderboard",
+            &guest,
+            Value::Null,
+            200
+        )
+        .await
+    );
     let (a, b, c) = tokio::join!(
         app.catalog_overview.refresh(startup),
         app.catalog_taxonomy.ask(snapshots::RefreshAt(startup)),
@@ -2121,6 +2152,7 @@ async fn public_catalog_snapshots_refresh_by_window_and_apply_durable_votes_loca
     a.unwrap();
     b.unwrap();
     c.unwrap();
+    assert_eq!(frame(&mut ledger_live).await, before[0]);
     for (path, expected) in paths.into_iter().zip(&before) {
         assert_eq!(
             expect(&app, M::GET, path, &guest, Value::Null, 200).await,
@@ -2167,6 +2199,7 @@ async fn public_catalog_snapshots_refresh_by_window_and_apply_durable_votes_loca
 
     let carol = browser(&app, "carol", None);
     expect(&app, M::PUT, &vote, &carol, Value::Null, 204).await;
+    assert_eq!(frame(&mut hot_live).await, invalidate);
     let voted = expect(&app, M::GET, hot, &guest, Value::Null, 200).await;
     assert_eq!(voted["problems"].as_array().unwrap().len(), 1);
     assert_eq!(voted["problems"][0]["voteCount"], 1);
@@ -2188,6 +2221,27 @@ async fn public_catalog_snapshots_refresh_by_window_and_apply_durable_votes_loca
     b.unwrap();
     c.unwrap();
     let fresh = expect(&app, M::GET, overview, &guest, Value::Null, 200).await;
+    assert_eq!(frame(&mut ledger_live).await, fresh);
+    assert_eq!(frame(&mut hot_live).await, invalidate);
+    app.leaderboard
+        .ask(snapshots::RefreshAt(next))
+        .await
+        .unwrap();
+    assert_eq!(
+        frame(&mut board_live).await,
+        expect(
+            &app,
+            M::GET,
+            "/api/v1/leaderboard",
+            &guest,
+            Value::Null,
+            200
+        )
+        .await
+    );
+    ledger_live.close(None).await.unwrap();
+    hot_live.close(None).await.unwrap();
+    board_live.close(None).await.unwrap();
     assert_eq!(fresh["totalProblems"], 2);
     assert_eq!(fresh["unprovedProblems"], 2);
     assert_eq!(fresh["updatedAt"], next.try_to_rfc3339_string().unwrap());
@@ -2376,8 +2430,14 @@ async fn hot_problems_rank_durable_votes_from_verified_accounts() {
         .insert_one(record("62", "proved", "c".repeat(40)))
         .await
         .unwrap();
+    let server = MockServer::start(router(app.clone()).await.unwrap()).await;
+    let mut hot_live = server.live("/api/v1/problems/hot/live").await;
+    let invalidate = json!({"type":"invalidate"});
+    assert_eq!(crate::live::tests::frame(&mut hot_live).await, invalidate);
     // A resolved ballot evicts the cached entry without a catalog refresh.
     expect(&app, M::PUT, &path, &alice, Value::Null, 409).await;
+    assert_eq!(crate::live::tests::frame(&mut hot_live).await, invalidate);
+    hot_live.close(None).await.unwrap();
     let remaining = expect(&app, M::GET, feed, &alice, Value::Null, 200).await;
     assert_eq!(remaining["problems"].as_array().unwrap().len(), 1);
     assert_eq!(remaining["problems"][0]["problemId"], newer);

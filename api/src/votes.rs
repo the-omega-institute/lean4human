@@ -173,6 +173,7 @@ struct ProblemBallot {
 pub(super) type HotProblemsBoard = PeriodicSnapshot<HotProblemsSource>;
 
 pub(super) struct HotProblemsSource {
+    pub(super) feed: live::Feed,
     pub(super) store: Arc<store::Store>,
     pub(super) catalog: Arc<problems::PublicProblems>,
     pub(super) votes: Arc<ProblemVotes>,
@@ -220,6 +221,7 @@ impl SnapshotSource for HotProblemsSource {
         let mut revision = self.votes.snapshot_revision.write().await;
         let problems = ranked_problems(catalog).await?;
         *revision += 1;
+        self.feed.invalidate();
         Ok(HotSnapshot {
             revision: *revision,
             problems,
@@ -359,6 +361,7 @@ impl Message<RecordVote> for HotProblemsBoard {
                     .then_with(|| b.published_at.cmp(&a.published_at))
                     .then_with(|| b.problem_id.cmp(&a.problem_id))
             });
+            self.source.feed.invalidate();
         }
     }
 }
@@ -372,9 +375,13 @@ impl Message<MarkResolved> for HotProblemsBoard {
 
     async fn handle(&mut self, resolved: MarkResolved, _: &mut Context<Self, ()>) {
         if let Some(snapshot) = self.latest_mut() {
+            let old_len = snapshot.problems.len();
             snapshot
                 .problems
                 .retain(|row| row.problem_id != resolved.problem_id);
+            if snapshot.problems.len() != old_len {
+                self.source.feed.invalidate();
+            }
         }
     }
 }

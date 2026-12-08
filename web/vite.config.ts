@@ -23,6 +23,6 @@ export default defineConfig({
   },
   server: {
     fs: { allow: [root('./'), root('../locales.json')] },
-    proxy: { '/api': 'http://127.0.0.1:3001' },
+    proxy: { '/api': { target: 'http://127.0.0.1:3001', ws: true } },
   },
 })

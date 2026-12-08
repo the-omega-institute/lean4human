@@ -165,3 +165,47 @@ test('a cold server at the ten-minute boundary can publish its first snapshot be
   t.mock.timers.tick(15_000)
   assert.deepEqual(await ready, { snapshot: second, status: 'ready' })
 })
+
+test('a valid push supersedes HTTP, an unavailable publication preserves data, and reconnect resumes from the current replica', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: start })
+  const sockets: WebSocket[] = []
+  const requests: { done: ReturnType<typeof Promise.withResolvers<Response>>; signal: AbortSignal }[] = []
+  const states: LeaderboardState[] = []
+  const view = watchLeaderboard(state => states.push(state), async (_, init) => {
+    const done = Promise.withResolvers<Response>()
+    requests.push({ done, signal: init!.signal! })
+    return done.promise
+  }, path => {
+    assert.equal(path, '/api/v1/leaderboard/live')
+    const socket = { close() {} } as WebSocket
+    sockets.push(socket)
+    return socket
+  })
+  const push = (socket: WebSocket, data: unknown) => socket.onmessage!(new MessageEvent('message', { data: JSON.stringify(data) }))
+  const flush = () => new Promise<void>(resolve => setImmediate(resolve))
+  push(sockets[0], second)
+  assert.equal(requests[0].signal.aborted, true)
+  requests[0].done.resolve(Response.json(first))
+  await flush()
+  push(sockets[0], first)
+  assert.deepEqual(states.at(-1), { snapshot: second, status: 'ready' })
+  t.mock.timers.tick(1_200_000)
+  assert.equal(requests.length, 1)
+  push(sockets[0], { type: 'unavailable' })
+  assert.deepEqual(states.at(-1), { snapshot: second, status: 'error' })
+  sockets[0].onclose!(new Event('close') as CloseEvent)
+  assert.equal(requests.length, 2)
+  requests[1].done.resolve(Response.json(first))
+  await flush()
+  assert.deepEqual(states.at(-1)?.snapshot, second)
+  t.mock.timers.tick(1000)
+  assert.equal(sockets.length, 2)
+  push(sockets[1], { ...second, updatedAt: '2026-12-07T08:30:00Z' })
+  assert.equal(states.at(-1)?.snapshot?.updatedAt, '2026-12-07T08:30:00Z')
+  view.stop()
+  const before = states.length
+  push(sockets[1], second)
+  t.mock.timers.tick(1_200_000)
+  assert.equal(states.length, before)
+  assert.equal(requests.length, 2)
+})

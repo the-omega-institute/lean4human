@@ -8,7 +8,7 @@ import { messages } from './messages'
 import { VoteButton, VoteCount } from './ProblemVote'
 import { allProblems, catalogHref, problemHref, proofStatuses, readVerifiedExample, watchCatalogOverview } from './problems'
 import type { CatalogOverviewState, ProblemSummary, ProofStatus } from './problems'
-import { ProblemVoteError, readHotProblems, voteForProblem } from './hotProblems'
+import { ProblemVoteError, watchHotProblems, voteForProblem } from './hotProblems'
 import type { HotProblem } from './hotProblems'
 import { InlineInscriptionBadge } from './DiscoveryInscription'
 import { AgentQuickstart } from './AgentQuickstart'
@@ -16,7 +16,7 @@ import { MathObservatory3D } from './MathObservatory3D'
 import type { BrowserAccount } from './useBrowserAccount'
 import './home.css'
 
-type FeedRequest = { locale: Locale; subject: string | null; revision: number }
+type FeedRequest = { locale: Locale; subject: string | null }
 type Settled = 'proved' | 'disproved'
 // undefined while loading, null when the catalog has no example with this result.
 type Example = ProblemSummary | null | undefined | 'error'
@@ -181,26 +181,29 @@ export function HomePage({ locale, account }: { locale: Locale; account: Browser
   const examples = <VerifiedExamples key={locale} locale={locale} proved={proved} disproved={disproved} />
   const number = new Intl.NumberFormat(locale)
   const subject = account.session?.user?.subject ?? null
-  const [revision, setRevision] = useState(0)
-  const [loadedFeed, setFeed] = useState<(FeedRequest & Awaited<ReturnType<typeof readHotProblems>>) | null>(null)
+  const feedWatcher = useRef<ReturnType<typeof watchHotProblems> | null>(null)
+  const [loadedFeed, setFeed] = useState<(FeedRequest & { problems: HotProblem[]; requiresSignIn: boolean }) | null>(null)
   const [failed, setFailed] = useState<FeedRequest | null>(null)
   const [submitting, setSubmitting] = useState<string | null>(null)
   const [notice, setNotice] = useState<{ subject: string; message: string } | null>(null)
   const voteRequest = useRef<AbortController | null>(null)
-  const feed = loadedFeed?.locale === locale ? loadedFeed : null
-  const currentFeed = feed?.subject === subject && feed.revision === revision
-  const loadFailed = failed?.locale === locale && failed.subject === subject && failed.revision === revision
-  const refreshing = !currentFeed && !loadFailed
+  const feed = loadedFeed?.locale === locale && loadedFeed.subject === subject ? loadedFeed : null
+  const loadFailed = failed?.locale === locale && failed.subject === subject
+  const currentFeed = feed !== null && !loadFailed
+  const refreshing = !feed && !loadFailed
   const requiresSignIn = currentFeed && feed.requiresSignIn
 
   useEffect(() => {
-    const request = new AbortController()
-    void readHotProblems(locale, subject, request.signal).then(
-      result => { if (!request.signal.aborted) setFeed({ locale, subject, revision, ...result }) },
-      () => { if (!request.signal.aborted) setFailed({ locale, subject, revision }) },
-    )
-    return () => request.abort()
-  }, [locale, subject, revision])
+    const watcher = watchHotProblems(locale, subject, result => {
+      setFailed(null)
+      setFeed({ locale, subject, ...result })
+    }, () => setFailed({ locale, subject }))
+    feedWatcher.current = watcher
+    return () => {
+      watcher.stop()
+      feedWatcher.current = null
+    }
+  }, [locale, subject])
 
   useEffect(() => {
     setSubmitting(null)
@@ -214,7 +217,7 @@ export function HomePage({ locale, account }: { locale: Locale; account: Browser
   const hasOpenProblems = Boolean(feed?.problems.length)
 
   function reload() {
-    setRevision(value => value + 1)
+    return feedWatcher.current?.refresh()
   }
 
   async function vote(problem: HotProblem) {
@@ -227,7 +230,7 @@ export function HomePage({ locale, account }: { locale: Locale; account: Browser
       await voteForProblem(problem.problemId, subject, request.signal)
       if (request.signal.aborted) return
       setNotice({ subject, message: 'voteSaved' })
-      reload()
+      await reload()
     } catch (error) {
       if (request.signal.aborted) return
       if (error instanceof ProblemVoteError && (error.status === 401 || error.code === 'account_changed')) {
@@ -283,7 +286,7 @@ export function HomePage({ locale, account }: { locale: Locale; account: Browser
           {copy.sessionError} <button type="button" className="home-retry" onClick={account.refresh}>{copy.retry}</button>
         </p>}
         {notice && notice.subject === subject && <p className="home-feedback" role="status">{copy[notice.message]}</p>}
-        {refreshing && !feed?.problems.length && <p className="home-message" role="status">{copy.loading}</p>}
+        {refreshing && <p className="home-message" role="status">{copy.loading}</p>}
         {loadFailed && <div className="home-message" role="alert">
           <span>{copy.loadError}</span> <button type="button" className="home-retry" onClick={() => {
             void account.refresh()
