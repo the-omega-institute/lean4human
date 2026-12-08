@@ -76,6 +76,6 @@ description: 从 trureturing 线索或指定论文批量录入 Lean4Human 开放
 
 对于多宇宙目标，先让 Lean 从冻结目标推断 `wishpool_solution` 或 `wishpool_disproof` 声明的宇宙参数。若 Comparator 报声明不匹配，从本次正式运行的 `plan.json` 和 `receipt.json` 固定原输入，复现并比较生成的挑战声明和解答声明。核对宇宙参数名称、顺序及其在类型里的实参。确认差异后修订原 PR 的解答，由该题评审者复核，再验证新提交的正式检查。 [已有修复](https://github.com/lean4human/L4H-20261208-023634-C9B0-CFVCountableEvolutionEnvelopeFiniteRank/pull/2)
 
-评审者按同一冻结目标检查解答的完整范围、证明或否证方向、固定的上游提交和声明。提交前复核题仓默认分支上 `Target.lean` 的摘要与冻结目标一致，拟提交的解答与评审通过的文件一致。提交 PR 并记下 head 后继续下一批。集中对账时，以公开 `GET /api/v1/problems/{problemId}/proofs` 的 `pullRequestUrl`、`verdict`、`proofSha`、`runId` 和 `trureturingRevision` 核对同一次提交。把结果写回逐题清单，每一待核实项写明具体缺口。
+评审者按同一冻结目标检查解答的完整范围、证明或否证方向、固定的上游提交和声明。提交前复核题仓默认分支上 `Target.lean` 的摘要与冻结目标一致，拟提交的解答与评审通过的文件一致。提交 PR 并记下 head 后继续下一批。集中对账时，从公开题详情的 `acceptedSolution` 读取 `pullRequestUrl` 和 `mergeSha`，再与公开 `GET /api/v1/problems/{problemId}/proofs` 中同一 PR 的 `verdict`、`proofSha`、`runId` 和 `trureturingRevision` 对照。把合并 SHA 和证明回执写回逐题清单，尚未出现的证据留到下一批。
 
 排查证明回执未同步时，若已有确认当前证明或否证的 `receipt.json`，核对原 PR、head 和运行次数。使用现有的证明复核权限调用 `POST /api/v1/admin/problems/{problemId}/proof-attempts/{run}/{attempt}/replay`，再从网站读回原题号的回执。[回执重放接口](../../../api/src/proof-openapi.json)
