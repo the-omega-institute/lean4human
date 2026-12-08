@@ -41,7 +41,7 @@ fn point(locator: &str, statement: &str, kind: &str, target: Option<&str>) -> Va
     json!({"locator":locator,"quote":statement,"statement":statement,"form":"proved-in-source","disposition":d})
 }
 
-fn inventory(statement: &str) -> Value {
+pub(in super::super) fn inventory(statement: &str) -> Value {
     let id = ObjectId::new();
     let url = format!("https://paper.example/{id}/v1.pdf");
     let mut c = fixture(TITLE);

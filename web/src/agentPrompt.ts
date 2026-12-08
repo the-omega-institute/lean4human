@@ -21,3 +21,8 @@ export function paperSubmitPrompt(locale: Locale, previousRound?: string): strin
 export function paperReviewPrompt(locale: Locale): string {
   return skillPrompt(locale, '$lean4human-paper-review')
 }
+
+export function paperCommentPrompt(locale: Locale, roundId: string, locator?: string): string {
+  const item = locator ? '\n' + (locale === 'zh' ? '原文定位' : 'Source locator') + ' · ' + JSON.stringify(locator) : ''
+  return skillPrompt(locale, '$lean4human-paper-submit comment=' + roundId + item)
+}

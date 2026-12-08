@@ -16,6 +16,7 @@
         "Three supporting reviews, a resolved disposition for every point and no open objections confirm the proposed plan for execution. The author has a one-hour withdrawal window. After preflight, execution allocates one problem ID per new item and records an outcome for each item. A blocked round releases its edition for a linked correction, preserves completed work and continues delivery for previously allocated problem IDs. Replay reuses existing records.",
         "Delivery verifies the reviewed manuscript and Lean bytes at the actual problem repository revision. The existing maintenance PR and default-branch admission checks establish readiness. Direct submissions retain independent problem review. Proof or disproof requires a verified solution receipt.",
         "From their account users can read their own paper submissions, active assignments, review outcomes and issued problem IDs. A signed NyxID subject scopes the results. Submission channel and report timestamps are shown when recorded.",
+        "Public versioned reviews bind the fixed edition and complete inventory to a Gerrit revision. Any ordinary participant can comment or propose a replacement. Only independent accounts reviewing that revision count toward its project submit requirement (default three). Administrators manage the requirement in the portal. A merged revision determines which competing plan may execute. Public version history and correction comments preserve contributor attribution.",
         "Accepted contributions and confirmed corrections earn paper credit once. Three credits unlock a second pending slot. A moderator with paper.moderate can return a round, downgrade or ban paper participation on evidence, and decide an appeal. Existing problem IDs and proof records are preserved."
       ],
       "evidence": [
@@ -23,7 +24,8 @@
         "https://github.com/the-omega-institute/lean4human/issues/383",
         "https://github.com/the-omega-institute/lean4human/issues/389",
         "https://github.com/the-omega-institute/lean4human/issues/401",
-        "https://github.com/the-omega-institute/lean4human/issues/406"
+        "https://github.com/the-omega-institute/lean4human/issues/406",
+        "https://github.com/the-omega-institute/lean4human/issues/413"
       ]
     },
     {

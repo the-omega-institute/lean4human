@@ -14,7 +14,7 @@ export function PaperStatus({ status, copy }: { status: string; copy: Copy }) {
   </span>
 }
 
-export function PaperProgress({ status, copy, children }: { status: string; copy: Copy; children: ReactNode }) {
+export function PaperProgress({ status, copy, children, versioned }: { status: string; copy: Copy; children: ReactNode; versioned?: boolean }) {
   const progress = paperProgress(status)
   const current = progress.stage === null ? -1 : paperStages.indexOf(progress.stage)
   return <section className="paper-progress" aria-labelledby="paper-progress-heading">
@@ -36,14 +36,14 @@ export function PaperProgress({ status, copy, children }: { status: string; copy
       })}
     </ol>
     <div className="paper-progress-note">
-      <p>{copy['next-' + progress.status]}</p>
+      <p>{(versioned && copy['versioned-' + progress.status]) || copy['next-' + progress.status]}</p>
       {children}
     </div>
     <details className="paper-branches">
       <summary>{copy.showTransitions}</summary>
       <dl>
-        <dt>{copy.branchReview}</dt><dd>{copy.branchReviewRule}</dd>
-        <dt>{copy.branchExecution}</dt><dd>{copy.branchExecutionRule}</dd>
+        <dt>{copy.branchReview}</dt><dd>{versioned ? copy.versionedReviewRule : copy.branchReviewRule}</dd>
+        <dt>{copy.branchExecution}</dt><dd>{versioned ? copy.versionedExecutionRule : copy.branchExecutionRule}</dd>
         <dt>{copy.branchEnd}</dt><dd>{copy.branchEndRule}</dd>
       </dl>
     </details>

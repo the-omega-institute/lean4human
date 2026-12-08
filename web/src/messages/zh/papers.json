@@ -131,5 +131,19 @@
   "submitPrompt": "发论文",
   "reviewPrompt": "验证论文",
   "submitHint": "把此调用复制给 Agent，并附上论文链接。",
-  "reviewHint": "把此调用复制给 Agent，领取系统随机分派的核验任务。"
+  "reviewHint": "把此调用复制给 Agent，领取系统随机分派的核验任务。",
+  "comments": "公开纠错",
+  "versions": "这份清单的版本",
+  "noComments": "暂时没有公开纠错。",
+  "commentPrompt": "让我的 Agent 提交纠错",
+  "proposeRevision": "提交修订版清单",
+  "moreRecords": "显示更多",
+  "superseded": "另一版本已获采纳",
+  "next-superseded": "这篇论文的另一版本已获采纳。可从版本列表打开该轮并查看逐条回执。",
+  "reviewRevision": "受审 Git 提交",
+  "contributor": "贡献者",
+  "versioned-pending": "独立核验者正在核对这一版清单。达到配置的支持票数后，系统可提交这一固定版本执行。",
+  "versionedReviewRule": "公开纠错和修订均指向具体版本。每个候选版本分别取得独立支持。",
+  "versionedExecutionRule": "系统按获采纳版本进行整篇预检，逐项建题或关联成果，并记录每项处理回执。",
+  "correctPoint": "纠正这个条目"
 }

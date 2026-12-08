@@ -85,5 +85,11 @@
   "action.problem.edit": "编辑题目草稿及元数据",
   "action.problem.publish": "发布或恢复题目",
   "action.problem.review": "审核已固定的题目命题",
-  "action.proof.review": "复核并合入已验证的证明"
+  "action.proof.review": "复核并合入已验证的证明",
+  "paperReview": "论文核验设置",
+  "thresholdLabel": "每个版本需要的独立支持票数",
+  "thresholdSave": "保存票数",
+  "thresholdSaved": "Gerrit 已确认所需支持票数为 {count}。",
+  "thresholdUnavailable": "无法确认 Gerrit 当前的核验规则。",
+  "thresholdReload": "重新读取核验规则"
 }

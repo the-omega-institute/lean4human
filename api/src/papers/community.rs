@@ -8,7 +8,6 @@ pub(super) use governance::{account_status, can_report_concern, submission_limit
 
 pub(super) const REVIEWABLE: [&str; 2] = ["pending", "adjudicating"];
 const DAY_MS: i64 = 86_400_000;
-const HOUR_MS: i64 = 3_600_000;
 const REVOKED: ApiError = ApiError(StatusCode::FORBIDDEN, "paper_participation_restricted");
 
 fn date_after(now: DateTime, delay: i64) -> DateTime {
@@ -27,6 +26,9 @@ fn docs<'a>(row: &'a Document, field: &str) -> Result<Vec<&'a Document>> {
 fn revision(row: &Document) -> Result<Document> {
     let mut filter =
         doc! {"_id":row.get_object_id("_id").map_err(|_|DATA)?, "status":text_field(row,"status")?};
+    if version_review::managed(row) {
+        filter.insert("gerritSealed", doc! {"$ne":true});
+    }
     filter.insert(
         "reviewRevision",
         row.get("reviewRevision")
@@ -70,7 +72,7 @@ async fn own_assignment(
     key: &str,
     now: DateTime,
 ) -> Result<Option<Value>> {
-    let Some(row)=rounds.find_one(doc!{"status":{"$in":REVIEWABLE.to_vec()},"tickets":{"$elemMatch":{"account":key,"expiresAt":{"$gt":now}}}}).await? else {return Ok(None)};
+    let Some(row)=rounds.find_one(doc!{"status":{"$in":REVIEWABLE.to_vec()},"gerritSealed":{"$ne":true},"tickets":{"$elemMatch":{"account":key,"expiresAt":{"$gt":now}}}}).await? else {return Ok(None)};
     let tickets = docs(&row, "tickets")?;
     let ticket = tickets
         .iter()
@@ -96,7 +98,7 @@ async fn distribute(a: &App, rounds: &Collection<Document>, now: DateTime) -> Re
             doc! {"$pull":{"tickets":{"expiresAt":{"$lte":now}}},"$inc":{"reviewRevision":1_i64}},
         )
         .await?;
-    let candidate = doc! {"$or":[{"status":"pending","$expr":{"$lt":[
+    let candidate = doc! {"$or":[{"status":"pending","reviewBackend":"gerrit","gerritRevision":{"$type":"string"},"gerritSealed":{"$ne":true},"tickets.0":{"$exists":false}},{"status":"pending","reviewBackend":{"$ne":"gerrit"},"$expr":{"$lt":[
     {"$add":[{"$size":{"$ifNull":["$tickets",[]]}},{"$ifNull":["$approvals",0]}]},3]}},
     {"status":"adjudicating","tickets.0":{"$exists":false}}]};
     let Some(row) = rounds
@@ -115,11 +117,12 @@ async fn distribute(a: &App, rounds: &Collection<Document>, now: DateTime) -> Re
         excluded.push(text_field(entry, "account")?.to_string());
     }
     let tickets = docs(&row, "tickets")?;
-    let capacity = if row.get_str("status").ok() == Some("adjudicating") {
-        1
-    } else {
-        3 - row.get_i32("approvals").unwrap_or(0) - tickets.len() as i32
-    };
+    let capacity =
+        if version_review::managed(&row) || row.get_str("status").ok() == Some("adjudicating") {
+            1
+        } else {
+            3 - row.get_i32("approvals").unwrap_or(0) - tickets.len() as i32
+        };
     if capacity <= 0 {
         return Ok(());
     }
@@ -186,7 +189,11 @@ async fn claim(State(a): State<App>, h: HeaderMap) -> Result<Json<Value>> {
     ))
 }
 
-fn replay(row: &Document, account: &str, report: &Document) -> Result<Option<Json<Value>>> {
+pub(super) fn replay(
+    row: &Document,
+    account: &str,
+    report: &Document,
+) -> Result<Option<Json<Value>>> {
     if let Some(ballot) = docs(row, "votes")?
         .into_iter()
         .find(|v| v.get_str("account").ok() == Some(account))
@@ -213,6 +220,9 @@ async fn review(
     for _ in 0..4 {
         let row = rounds.find_one(doc! {"_id":oid}).await?.ok_or(STALE)?;
         if let Some(receipt) = replay(&row, &key, &submitted)? {
+            if version_review::managed(&row) {
+                version_review::reconcile(&a, oid).await?;
+            }
             return Ok(receipt);
         }
         if governance::restriction(&a, &key).await? != "normal" {
@@ -243,6 +253,9 @@ async fn review(
             return Err(BAD);
         }
         let yes = approves(&report, &row, &key)?;
+        if version_review::managed(&row) {
+            return version_review::record(&a, &row, &key, &submitted, yes).await;
+        }
         let prior = docs(&row, "votes")?;
         // Reject an oversize stream of disputed reports before the BSON document limit.
         // Nonconverging rounds return their accumulated evidence for a new submission.
@@ -284,7 +297,7 @@ async fn review(
                         credits.push(text_field(prior_vote, "account")?);
                     }
                 }
-                set.extend(doc!{"status":"verified","executeAfter":date_after(now,HOUR_MS),"credits":credits});
+                set.extend(doc! {"status":"verified","credits":credits});
             }
             PaperDecision::Return => {
                 set.extend(doc! {"status":"changes-requested","active":false});

@@ -1,7 +1,10 @@
 //! Immutable paper inventory rounds and the evidence used to choose each point’s disposition.
 mod activity;
 mod community;
+mod corrections;
 pub(crate) mod execution;
+mod settings;
+mod version_review;
 use super::*;
 use axum::{
     extract::{DefaultBodyLimit, Path, Query},
@@ -343,11 +346,16 @@ async fn read(State(a): State<App>, h: HeaderMap, Path(raw): Path<String>) -> Re
     let is_owner = caller
         .as_deref()
         .is_some_and(|v| row.get_str("owner").ok() == Some(v));
-    if !public && !is_owner {
+    if !public && !is_owner && !corrections::comments_public(&row) {
         return Err(MISSING);
     }
     let mut data = view(&row)?;
     data["isOwner"] = json!(is_owner);
+    data["canProposeRevision"] = json!(corrections::can_revise(&a, &row));
+    data["canComment"] = json!(corrections::comments_public(&row));
+    if let Ok(revision) = row.get_str("gerritRevision") {
+        data["reviewRevisionId"] = json!(revision);
+    }
     data["canReportConcern"] = json!(match caller.as_deref() {
         Some(key) => community::can_report_concern(&a, &row, key).await?,
         None => false,
@@ -381,6 +389,13 @@ async fn mine(State(a): State<App>, h: HeaderMap, Query(q): Query<Page>) -> Resu
     Ok(Json(data))
 }
 
+async fn submission_receipt(a: &App, row: &Document) -> Result<Json<Value>> {
+    if version_review::managed(row) {
+        return Ok(Json(version_review::reviewed_submission(a, row).await?));
+    }
+    Ok(Json(view(row)?))
+}
+
 #[utoipa::path(post,path="/api/v1/papers",operation_id="submitPaperInventory",request_body=Inventory,security(("NyxIDProxy"=[]),("BrowserSession"=[])),responses((status=200,description="Frozen inventory and review state"),(status=409,description="Source version already submitted"),(status=429,description="Pending submission limit reached")))]
 async fn submit(
     State(a): State<App>,
@@ -393,13 +408,31 @@ async fn submit(
     input.validate()?;
     let key = auth::sha256(&serde_json::to_string(&input).map_err(|_| BAD)?);
     let c = collection(&a).await?;
-    if let Some(prior) = input.supersedes.as_ref() {
-        let previous=c.find_one(doc!{"_id":parse_id(prior)?,"owner":&owner,"paperIdentity":&input.paper_identity,
-            "sourceSha256":&input.source_sha256,"status":{"$in":["changes-requested","returned","withdrawn","blocked"]}}).await?.ok_or(STALE)?;
-        if previous.get_bool("active").ok() == Some(true) {
-            return Err(STALE);
-        }
+    if let Some(existing) = c
+        .find_one(doc! {"owner":&owner,"inventoryKey":&key})
+        .await?
+    {
+        return submission_receipt(&a, &existing).await;
     }
+    let predecessor = match &input.supersedes {
+        Some(prior) => {
+            let previous = c.find_one(doc! {
+                "_id":parse_id(prior)?, "paperIdentity":&input.paper_identity, "sourceSha256":&input.source_sha256,
+            }).await?.ok_or(STALE)?;
+            let status = previous.get_str("status").map_err(|_| DATA)?;
+            let legacy_owner = previous.get_str("owner").ok() == Some(&owner);
+            let legacy_revisable = legacy_owner
+                && matches!(
+                    status,
+                    "changes-requested" | "returned" | "withdrawn" | "blocked"
+                );
+            if !(legacy_revisable || corrections::can_revise(&a, &previous)) {
+                return Err(STALE);
+            }
+            Some(previous)
+        }
+        None => None,
+    };
     let mut row = serialize_to_document(&input).map_err(|_| BAD)?;
     row.extend(
         doc! {"_id":ObjectId::new(),"owner":&owner,"submissionChannel":attribution, "inventoryKey":&key,
@@ -407,7 +440,7 @@ async fn submit(
         "votes":[],"credits":[],"approvals":0,"objections":0},
     );
     // Validate the exact output a reviewer will receive before committing a round.
-    let submitted_view = view(&row)?;
+    view(&row)?;
     let points = c.count_documents(doc! {"credits":&owner}).await?;
     let limit = community::submission_limit(&a, &owner, points).await?;
     if limit == 0 {
@@ -416,16 +449,30 @@ async fn submit(
             "paper_participation_restricted",
         ));
     }
+    if let Some(gerrit) = a.gerrit.as_ref() {
+        // New competitors share an immutable Git base. Only the merged one reserves the edition for execution.
+        if c.find_one(doc! {"sourceSha256":&input.source_sha256,"active":true})
+            .projection(doc! {"_id":1})
+            .await?
+            .is_some()
+        {
+            return Err(ApiError(StatusCode::CONFLICT, "paper_version_exists"));
+        }
+        let base =
+            corrections::decision_base(&a, gerrit, &input.source_sha256, predecessor.as_ref())
+                .await?;
+        row.extend(doc! { "reviewBackend":"gerrit", "decisionSlot":&input.source_sha256, "decisionBase":base, "active":false });
+    }
     for slot in 0..limit {
         row.insert("slot", slot);
         match c.insert_one(&row).await {
-            Ok(_) => return Ok(Json(submitted_view)),
+            Ok(_) => return submission_receipt(&a, &row).await,
             Err(e) if store::duplicate_key(&e) => {
                 if let Some(own) = c
                     .find_one(doc! {"owner":&owner,"inventoryKey":&key})
                     .await?
                 {
-                    return Ok(Json(view(&own)?));
+                    return submission_receipt(&a, &own).await;
                 }
                 if c.find_one(doc! {"active":true,"sourceSha256":&input.source_sha256})
                     .projection(doc! {"_id":1})
@@ -555,13 +602,26 @@ async fn withdraw(
     Path(raw): Path<String>,
 ) -> Result<Json<Value>> {
     let (issuer, subject, _) = auth::paper_principal(&a, &h, &Method::POST, false).await?;
-    let saved=collection(&a).await?.find_one_and_update(doc!{"_id":parse_id(&raw)?,"owner":account_key(&issuer,&subject),"status":{"$in":["pending","adjudicating","verified"]}},
+    let saved=collection(&a).await?.find_one_and_update(doc!{"_id":parse_id(&raw)?,"owner":account_key(&issuer,&subject),"gerritSealed":{"$ne":true},"status":{"$in":["pending","adjudicating","verified"]}},
         doc!{"$set":{"status":"withdrawn","active":false,"credits":[],"tickets":[]}}).return_document(ReturnDocument::After).await?.ok_or(STALE)?;
     Ok(Json(summary(&saved)?))
 }
 #[derive(OpenApi)]
 #[openapi(
-    paths(list, read, mine, submit, withdraw, activity::read, activity::review),
+    paths(
+        list,
+        read,
+        mine,
+        submit,
+        withdraw,
+        activity::read,
+        activity::review,
+        settings::read,
+        settings::update,
+        corrections::list,
+        corrections::post_comment,
+        corrections::versions
+    ),
     components(schemas(
         Inventory,
         PaperPoint,
@@ -569,7 +629,10 @@ async fn withdraw(
         Disposition,
         DispositionKind,
         PaperReport,
-        PointCheck
+        PointCheck,
+        settings::ReviewSettings,
+        settings::ThresholdChange,
+        corrections::CommentInput
     ))
 )]
 pub(crate) struct PaperCatalog;
@@ -587,6 +650,15 @@ pub(crate) fn routes() -> Router<App> {
             get(activity::review),
         )
         .route("/api/v1/papers/{id}/withdraw", post(withdraw))
+        .route(
+            "/api/v1/admin/papers/settings",
+            get(settings::read).put(settings::update),
+        )
+        .route(
+            "/api/v1/papers/{id}/comments",
+            get(corrections::list).post(corrections::post_comment),
+        )
+        .route("/api/v1/papers/{id}/versions", get(corrections::versions))
         .merge(community::routes())
         .layer(DefaultBodyLimit::max(1024 * 1024))
 }

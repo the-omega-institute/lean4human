@@ -153,11 +153,23 @@ pub(crate) fn attestation(round: &Document, point: &Document) -> Result<Document
     let owner = field(round, "owner")?;
     let locator = field(point, "locator")?;
     let mut accounts = HashSet::new();
+    let gerrit = round.get_str("reviewBackend").ok() == Some("gerrit");
+    let mut gerrit_accounts = HashSet::new();
+    if gerrit && field(round, "gerritMergedRevision")? != field(round, "gerritRevision")? {
+        return Err(INVALID);
+    }
     let mut receipts = Vec::new();
     for vote in round.get_array("votes").map_err(|_| INVALID)? {
         let vote = vote.as_document().ok_or(INVALID)?;
         if vote.get_bool("approved").ok() != Some(true) {
             continue;
+        }
+        if gerrit
+            && (vote.get_bool("gerritSent").ok() != Some(true)
+                || field(vote, "gerritRevision")? != field(round, "gerritMergedRevision")?
+                || !gerrit_accounts.insert(vote.get_i64("gerritAccount").map_err(|_| INVALID)?))
+        {
+            return Err(INVALID);
         }
         let signer = field(vote, "account")?;
         let report = vote.get_document("report").map_err(|_| INVALID)?;
@@ -198,7 +210,7 @@ pub(crate) fn attestation(round: &Document, point: &Document) -> Result<Document
             doc! {"reviewerKey":signer,"assignmentId":field(vote,"id")?,"audit":audit.clone()},
         );
     }
-    if receipts.len() != 3 {
+    if receipts.is_empty() || (!gerrit && receipts.len() != 3) {
         return Err(INVALID);
     }
     let first = &receipts[0];

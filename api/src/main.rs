@@ -5,6 +5,7 @@ mod catalog_policy;
 mod config_policy;
 mod contributions;
 mod discussions;
+mod gerrit;
 mod github;
 mod github_binding;
 mod identity;
@@ -124,6 +125,7 @@ pub struct Application {
     hot_problems: ActorRef<votes::HotProblemsBoard>,
     identity: identity::Verifier,
     browser: Option<auth::Browser>,
+    pub(crate) gerrit: Option<gerrit::Gerrit>,
     github: github::GitHub,
     org_base: url::Url,
     organization_id: Option<String>,
@@ -207,6 +209,7 @@ impl Application {
                 .map(|secret| ring::hmac::Key::new(ring::hmac::HMAC_SHA256, secret.as_bytes())),
             proof_wakeup: tokio::sync::Notify::new(),
             browser,
+            gerrit: gerrit::Gerrit::configured(env)?,
             github,
             org_base,
             organization_id,

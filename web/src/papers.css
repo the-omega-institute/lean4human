@@ -104,3 +104,10 @@
   .paper-steps li[data-done]::after { border-inline-start: 1px solid var(--text-accent); }
   .paper-step-label { padding-block-start: .15rem; }
 }
+
+
+.paper-records { margin-block: 2rem; overflow-wrap: anywhere; }
+.paper-records ul { display: grid; gap: .8rem; padding-inline-start: 1.25rem; }
+.paper-records li p { margin-block: 0 .3rem; white-space: pre-wrap; }
+.paper-records li small { color: var(--muted); }
+.paper-records li > a:last-child:not(:first-child) { margin-inline-start: .5rem; }

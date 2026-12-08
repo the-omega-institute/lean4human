@@ -28,10 +28,11 @@ fn fixture(title: &str) -> Value {
 
 #[path = "paper_execution.rs"]
 mod paper_execution;
+pub(super) use paper_execution::inventory as paper_inventory;
 
 const IDENTITY_ARGUMENT: &str = "Every natural number has the same value after adding zero on the right; this includes zero itself.";
 
-fn review_evidence(excerpt: &str) -> Value {
+pub(super) fn review_evidence(excerpt: &str) -> Value {
     let argument = IDENTITY_ARGUMENT;
     let notes = json!({"motivation":argument,"credit":argument,"contribution":argument});
     json!({

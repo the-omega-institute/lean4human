@@ -1,3 +1,5 @@
+import { paperCommentPrompt } from './agentPrompt'
+import { SkillInvocation } from './SkillInvocation'
 import { useLayoutEffect, useSyncExternalStore } from 'react'
 import { ChevronDown } from 'lucide-react'
 import { MathText } from './MathText'
@@ -69,6 +71,9 @@ function ItemReading({ point, paper, locale, copy, statement, result }: {
         {d.proposal && <details><summary>{copy.proposalJson}</summary><pre>{JSON.stringify(d.proposal, null, 2)}</pre></details>}
       </details>}
     </div>}
+    {paper.canComment && <details><summary>{copy.correctPoint}</summary>
+      <SkillInvocation locale={locale} label={copy.correctPoint} prompt={paperCommentPrompt(locale, paper.id, point.locator)} />
+    </details>}
     {result && <Receipt result={result} paper={paper} copy={copy} locale={locale} />}
   </div>
 }

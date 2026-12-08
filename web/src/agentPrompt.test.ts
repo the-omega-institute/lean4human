@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { agentPromptModes, buildAgentParticipationPrompt, paperReviewPrompt, paperSubmitPrompt } from './agentPrompt.ts'
+import { agentPromptModes, buildAgentParticipationPrompt, paperCommentPrompt, paperReviewPrompt, paperSubmitPrompt } from './agentPrompt.ts'
 
 for (const locale of ['zh', 'en']) {
   test(`proof calls select each requested mode in ${locale}`, () => {
@@ -15,6 +15,8 @@ for (const locale of ['zh', 'en']) {
   test(`paper calls distinguish submission, revision and random review in ${locale}`, () => {
     assert.equal(paperSubmitPrompt(locale).split('\n')[0], '$lean4human-paper-submit')
     assert.equal(paperSubmitPrompt(locale, 'round-B92').split('\n')[0], '$lean4human-paper-submit supersedes=round-B92')
+    assert.equal(paperCommentPrompt(locale, 'round-B92').split('\n')[0], '$lean4human-paper-submit comment=round-B92')
+    assert.ok(paperCommentPrompt(locale, 'round-B92', 'Theorem 3(a)').includes(JSON.stringify('Theorem 3(a)')))
     assert.equal(paperReviewPrompt(locale).split('\n')[0], '$lean4human-paper-review')
   })
 }

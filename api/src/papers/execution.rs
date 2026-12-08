@@ -3,7 +3,7 @@
 use crate::{problems, publishing, store, ApiError, App, Result, StatusCode};
 use futures_util::TryStreamExt;
 use mongodb::{
-    bson::{doc, oid::ObjectId, DateTime, Document},
+    bson::{doc, oid::ObjectId, Document},
     options::IndexOptions,
     Collection, IndexModel,
 };
@@ -244,17 +244,26 @@ async fn hold(
     Ok(())
 }
 
-fn due(now: DateTime) -> Document {
-    doc! {"active":true, "$or":[{"status":"verified","executeAfter":{"$lte":now}},{"status":"materializing"}]}
+fn executable_rounds() -> Document {
+    doc! {"active":true,"status":{"$in":["verified","materializing"]}}
 }
 
 pub(crate) async fn execute(a: &App, id: ObjectId) -> Result<()> {
     let papers = super::collection(a).await?;
-    let mut selection = due(DateTime::now());
+    let mut selection = executable_rounds();
     selection.insert("_id", id);
     let Some(round) = papers.find_one(selection).await? else {
         return Ok(());
     };
+    if super::version_review::managed(&round)
+        && round
+            .get_str("gerritRevision")
+            .ok()
+            .zip(round.get_str("gerritMergedRevision").ok())
+            .is_none_or(|(a, b)| a != b)
+    {
+        return Err(INVALID);
+    }
     let status = field(&round, "status")?;
     let base = doc! {"_id":id,"active":true,"status":status};
     let items = match prepare(&round) {
@@ -386,9 +395,10 @@ pub(crate) async fn run_pending(a: &App) {
 }
 
 pub(crate) async fn run_due(a: &App) -> Result<()> {
+    super::version_review::recover(a).await?;
     let mut rows = super::collection(a)
         .await?
-        .find(due(DateTime::now()))
+        .find(executable_rounds())
         .projection(doc! {"_id":1})
         .await?;
     while let Some(row) = rows.try_next().await? {

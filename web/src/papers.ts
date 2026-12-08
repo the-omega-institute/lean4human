@@ -18,6 +18,7 @@ export type PaperPoint = {
 export type PaperSummary = { id: string; title: string; status: string; pointCount: number }
 export type PlanResult = { locator: string; kind: DispositionKind; draftId?: string; problemId?: string; target?: string; publicationStage?: string }
 export type Paper = PaperSummary & {
+  canProposeRevision?: boolean; canComment?: boolean; contributor?: string; reviewRevisionId?: string
   isOwner?: boolean; canReportConcern?: boolean; paperIdentity?: string; sourceUrl: string; sourceSha256: string; points: PaperPoint[]
   supersedes?: string; planResults?: PlanResult[]; blockedReason?: string; blockedLocator?: string; executeAfter?: string; moderationReason?: string
   feedback?: { coverage: string; checks: { locator: string; faithful: boolean; evidence: string; disposition?: Disposition }[] }[]
@@ -45,6 +46,7 @@ const progressByStatus = {
   completed: { stage: 'complete', tone: 'success' },
   returned: { stage: null, tone: 'attention' },
   withdrawn: { stage: null, tone: 'neutral' },
+  superseded: { stage: null, tone: 'neutral' },
   accepted: { stage: null, tone: 'neutral' },
 } as const satisfies Record<string, PhaseDisplay>
 

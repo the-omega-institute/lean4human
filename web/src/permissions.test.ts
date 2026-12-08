@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { conditionBranches, checkManagementAccess, requestClaimOptions, requestPermissions, siteClaimValues, validClaimValue } from './permissions.ts'
+import { conditionBranches, checkManagementAccess, paperReviewThreshold, requestClaimOptions, requestPermissions, siteClaimValues, validClaimValue } from './permissions.ts'
 
 const subject = 'user:管理'
 const signal = new AbortController().signal
@@ -247,4 +247,18 @@ test('an administrator can use an exact identifier outside the available and sav
   })
   assert.deepEqual(siteClaimValues(updated.actions, 'groups', []), [supplied])
   assert.deepEqual(siteClaimValues(updated.actions, 'roles', []), [])
+})
+
+test('paper settings preserve unavailable configuration and confirm writes on the expected account', async () => {
+  assert.equal(await paperReviewThreshold(subject, signal, undefined, async () => Response.json({ approvalThreshold: null })), null)
+  assert.equal(await paperReviewThreshold(subject, signal, 3, async (url, init) => {
+    assert.equal(url, '/api/v1/admin/papers/settings')
+    assert.equal(init?.method, 'PUT')
+    assert.equal(new Headers(init?.headers).get('X-Chrono-Expected-Subject'), encodeURIComponent(subject))
+    assert.deepEqual(JSON.parse(String(init?.body)), { approvalThreshold: 3 })
+    return Response.json({ approvalThreshold: 3 })
+  }), 3)
+  for (const reply of [Response.json({ approvalThreshold: 2 }), Response.json({ approvalThreshold: null }), new Response(null, { status: 503 })]) {
+    await assert.rejects(paperReviewThreshold(subject, signal, 3, async () => reply), /thresholdUnavailable/)
+  }
 })

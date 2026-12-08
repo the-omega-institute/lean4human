@@ -1,3 +1,4 @@
+import { expectedSubjectHeader } from './account.ts'
 export const claimFields = ['roles', 'groups', 'permissions'] as const
 export type ClaimField = typeof claimFields[number]
 export type FieldConditions = Partial<Record<ClaimField, string[]>>
@@ -189,4 +190,20 @@ export function siteClaimValues(actions: PermissionAction[], field: ClaimField, 
     }
   }
   return [...saved].sort()
+}
+
+export async function paperReviewThreshold(subject: string, signal: AbortSignal, value?: number, request: typeof fetch = fetch): Promise<number | null> {
+  const updating = value !== undefined
+  const response = await request('/api/v1/admin/papers/settings', {
+    method: updating ? 'PUT' : 'GET', signal, credentials: 'same-origin', cache: 'no-store',
+    headers: { Accept: 'application/json', ...expectedSubjectHeader(subject),
+      ...(updating ? { 'Content-Type': 'application/json' } : {}) },
+    ...(updating ? { body: JSON.stringify({ approvalThreshold: value }) } : {}),
+  })
+  if (!response.ok) throw new Error('thresholdUnavailable')
+  const data = await response.json()
+  const confirmed = data?.approvalThreshold
+  if (confirmed === null && !updating) return null
+  if (!Number.isSafeInteger(confirmed) || confirmed < 1 || (updating && confirmed !== value)) throw new Error('thresholdUnavailable')
+  return confirmed
 }

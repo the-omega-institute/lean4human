@@ -32,6 +32,7 @@ test('paper progress reports the current phase for primary and branching round s
     ['completed', 'complete', 'success'],
     ['returned', null, 'attention'],
     ['withdrawn', null, 'neutral'],
+    ['superseded', null, 'neutral'],
     ['accepted', null, 'neutral'],
   ] as const
   for (const [status, stage, tone] of cases) {

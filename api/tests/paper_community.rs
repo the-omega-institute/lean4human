@@ -507,3 +507,6 @@ mod agent_activity;
 
 #[path = "personal_papers.rs"]
 mod personal_papers;
+
+#[path = "gerrit_papers.rs"]
+mod gerrit_papers;

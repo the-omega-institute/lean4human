@@ -371,8 +371,12 @@ pub(super) async fn moderate(
             }
             _ => return Err(STALE),
         }
+        let mut filter = doc! {"_id":oid,"status":stage};
+        if stage == "pending" && version_review::managed(&row) {
+            filter.insert("gerritSealed", doc! {"$ne":true});
+        }
         if let Some(updated) = rounds
-            .find_one_and_update(doc! {"_id":oid,"status":stage}, doc! {"$set":set})
+            .find_one_and_update(filter, doc! {"$set":set})
             .return_document(ReturnDocument::After)
             .await?
         {
