@@ -71,7 +71,7 @@
       "title": "Deploy with the derived repository’s images and identity",
       "behavior": "Maintainers publish their web and API images, then use chrono-cd to create and update a personal or organization-owned app.",
       "acceptance": [
-        "Publish two linux/amd64 GHCR images running as numeric non-root users. The spec uses actual build digests and service names derived from the app name.",
+        "Publish two linux/amd64 GHCR images running as numeric non-root users. Each service is built once. Smoke-test its immutable manifest digest before publishing that same digest to GHCR and to the deployment spec. Service names derive from the app name. Manual publishing verifies the selected commit and first parent through the registered file checks, or inventories a parentless commit.",
         "Use platform concurrency and partial-update semantics for an existing app. Route / and /api on the same site to the respective healthy services.",
         "Every PR gets a required check aggregating affected suites. Deploy enabled repositories from the default branch, using a target-scoped credential in their production environment.",
         "Create and update Lean4Human with two Web replicas and three API replicas. Preserve unrelated live configuration, verify generation, routes, all five ready replicas and their running image digests, and publish the verified URL in GitHub Deployments and the workflow summary.",

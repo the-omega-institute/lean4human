@@ -1,5 +1,15 @@
 name: API checks
-on: workflow_call
+on:
+  workflow_call:
+    inputs:
+      release:
+        type: boolean
+        default: false
+    outputs:
+      artifact:
+        value: ${{ jobs.check-image.outputs.artifact }}
+      digest:
+        value: ${{ jobs.check-image.outputs.digest }}
 permissions:
   contents: read
 jobs:
@@ -43,6 +53,9 @@ jobs:
           cargo test --locked
           cargo test --locked -- --ignored
   check-image:
+    outputs:
+      artifact: ${{ steps.archive.outputs.artifact-id }}
+      digest: ${{ steps.build.outputs.digest }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     services:
@@ -51,15 +64,30 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - name: Build and start the production image
+      - id: build
+        uses: ./.github/actions/candidate-image
+        with:
+          service: api
+          release: ${{ inputs.release }}
+      - name: Smoke-test the production image
         id: container
+        env:
+          IMAGE: ${{ steps.build.outputs.image }}
         run: |
-          docker build -f api/Dockerfile -t nyx-app-api .
           docker run -d --name api --network "${{ job.services.mongodb.network }}" \
             -p 127.0.0.1:8080:8080 -e PORT=8080 \
-            -e MONGODB_URI=mongodb://mongodb:27017/chrono_test -e MONGODB_DATABASE=chrono_test nyx-app-api
+            -e MONGODB_URI=mongodb://mongodb:27017/chrono_test -e MONGODB_DATABASE=chrono_test "$IMAGE"
           curl --fail --silent --show-error --retry 4 --retry-all-errors http://127.0.0.1:8080/api/healthz
           curl --fail --silent http://127.0.0.1:8080/api/app | jq -e --slurpfile expected app.config.json '.assistant == true and ({layout, theme} == ($expected[0] | {layout, theme}))'
           curl --fail --silent --show-error 'http://127.0.0.1:8080/api/v1/threads?space=public' | jq -e '.threads == [] and .nextCursor == null'
       - if: failure() && steps.container.outcome == 'failure'
         run: docker logs api
+      - id: archive
+        if: inputs.release
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: api-image-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/candidate-image/
+          retention-days: 7
+          compression-level: 0
+          if-no-files-found: error

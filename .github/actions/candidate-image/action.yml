@@ -1,0 +1,48 @@
+name: Build a smoke-test candidate
+description: Build the service image and prepare a digest-preserving transfer for a release
+inputs:
+  service:
+    required: true
+    description: Web or API Dockerfile directory
+  release:
+    required: true
+    description: Export the candidate for publication after checks
+outputs:
+  image:
+    description: Image reference for the smoke test
+    value: ${{ steps.build.outputs.image }}
+  digest:
+    description: Manifest digest for a release candidate
+    value: ${{ steps.build.outputs.digest }}
+runs:
+  using: composite
+  steps:
+    - id: build
+      shell: bash
+      env:
+        SERVICE: ${{ inputs.service }}
+        RELEASE: ${{ inputs.release }}
+      run: |
+        set -euo pipefail
+        image="nyx-app-$SERVICE"
+        if [[ "$RELEASE" == true ]]; then
+          docker run -d --name candidate-registry -p 127.0.0.1::5000 registry:2.8.3
+          address=$(docker port candidate-registry 5000/tcp)
+          image="$address/$image"
+        fi
+        args=()
+        if [[ "$SERVICE" == web ]]; then args+=(--build-arg "SOURCE_REPOSITORY=$GITHUB_REPOSITORY"); fi
+        docker build --platform linux/amd64 --provenance=false "${args[@]}" \
+          --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+          -f "$SERVICE/Dockerfile" -t "$image" .
+        if [[ "$RELEASE" == true ]]; then
+          docker push "$image"
+          image=$(docker image inspect --format '{{index .RepoDigests 0}}' "$image")
+          digest=${image##*@}
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          skopeo copy --all --preserve-digests --src-tls-verify=false \
+            "docker://$image" "dir:$RUNNER_TEMP/candidate-image"
+          test "$(skopeo manifest-digest "$RUNNER_TEMP/candidate-image/manifest.json")" = "$digest"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+        fi
+        echo "image=$image" >> "$GITHUB_OUTPUT"
