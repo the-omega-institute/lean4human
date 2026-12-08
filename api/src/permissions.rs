@@ -62,6 +62,7 @@ pub const EDIT_PROBLEMS: Action = Action::legacy("problem.edit", &["admin"], tru
 pub const PUBLISH_PROBLEMS: Action = Action::legacy("problem.publish", &["admin"], true);
 pub const REVIEW_PROBLEMS: Action = Action::legacy("problem.review", &["admin"], true);
 pub const REVIEW_PROOFS: Action = Action::legacy("proof.review", &["admin"], true);
+pub const MODERATE_PAPERS: Action = Action::new("paper.moderate");
 pub const ACTIONS: &[&Action] = &[
     &MODERATE_COMMENTS,
     &CREATE_THREAD,
@@ -70,6 +71,7 @@ pub const ACTIONS: &[&Action] = &[
     &PUBLISH_PROBLEMS,
     &REVIEW_PROBLEMS,
     &REVIEW_PROOFS,
+    &MODERATE_PAPERS,
 ];
 const ROLES: &[&str] = &["admin", "member", "viewer"];
 const CONFLICT: ApiError = ApiError(StatusCode::CONFLICT, "policy_conflict");

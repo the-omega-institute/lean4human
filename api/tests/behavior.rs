@@ -4042,3 +4042,6 @@ async fn organization_proxy_admin_changes_only_one_verified_service_account_gran
     );
     app.store.db.drop().await.unwrap();
 }
+
+#[path = "paper_community.rs"]
+mod paper_community;

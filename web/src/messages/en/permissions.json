@@ -1,4 +1,5 @@
 {
+  "action.paper.moderate": "Return inventories, restrict paper participation and decide appeals",
   "title": "Organization permissions",
   "organization": "NyxID organization ID",
   "currentRole": "Current organization role reported by NyxID",

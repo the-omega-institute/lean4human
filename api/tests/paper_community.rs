@@ -1,0 +1,379 @@
+use super::*;
+use mongodb::bson::{doc, DateTime, Document};
+
+const CLAIM: &str = "/api/v1/papers/review-task";
+const CAST: &str = "/api/v1/papers/reviews";
+const PAPERS: &str = "/api/v1/papers";
+const MINE: &str = "/api/v1/account/papers";
+fn agent(name: &str) -> HeaderMap {
+    let claims = json!({"iss":"https://issuer.test","aud":"portal","sub":name,"nyx_service_id":"service",
+        "iat":now(),"exp":now()+60,"jti":ObjectId::new().to_hex()});
+    let mut h = HeaderMap::new();
+    h.insert("x-nyxid-identity-token", signed(&claims).parse().unwrap());
+    h
+}
+fn moderator() -> HeaderMap {
+    let mut h = agent("moderator");
+    h.insert("x-nyxid-delegation-token", "delegated".parse().unwrap());
+    h
+}
+async fn fixture() -> (App, MockServer) {
+    let server = MockServer::start(
+        Router::new()
+            .route("/keys", get(jwks))
+            .route(
+                "/api/v1/users/me/authorization",
+                get(|| async { Json(json!({"id":"moderator","is_active":true})) }),
+            )
+            .route(
+                "/api/v1/orgs/portal/authorization",
+                get(|| async { Json(json!({"id":"portal","your_role":"admin"})) }),
+            ),
+    )
+    .await;
+    let mut env = mongo_settings();
+    for (k, v) in [
+        ("NYXID_SERVICE_ID", "service"),
+        ("NYXID_JWT_ISSUER", "https://issuer.test"),
+        ("NYXID_JWKS_URL", "https://issuer.test/keys"),
+        ("NYXID_JWT_AUDIENCE", "portal"),
+        ("NYXID_ORG_ID", "portal"),
+    ] {
+        env.insert(k.into(), v.into());
+    }
+    let mut app = Application::new(defaults(), &env).await.unwrap();
+    let state = Arc::get_mut(&mut app).unwrap();
+    state.org_base = server.url.clone();
+    state
+        .identity
+        .test_key_url(server.url.join("keys").unwrap());
+    (app, server)
+}
+fn inventory(digit: char) -> Value {
+    let external = json!({"kind":"external","target":"https://paper.example/repository/commit/abc",
+        "reason":"The existing theorem covers every natural number.","searchEvidence":"Repository A, theorem Count."});
+    let derived = json!({"kind":"derived","target":"Prop. 1","reason":"Instantiate n = 2.","searchEvidence":"Compare Prop. 1 and Cor. 2."});
+    json!({"title":"Example","paperIdentity":"https://paper.example/work","sourceUrl":"https://paper.example/v1.pdf","sourceSha256":digit.to_string().repeat(64),
+        "points":[{"locator":"Prop. 1","quote":"For each n…","statement":"For each n…","form":"proved-in-source","disposition":external},
+                  {"locator":"Cor. 2","quote":"For n=2…","statement":"Take n=2.","form":"proved-in-source","disposition":derived}]})
+}
+fn ballot(task: &Value) -> Value {
+    let paper = &task["paper"];
+    let checks:Vec<Value>=paper["points"].as_array().unwrap().iter().map(|p|
+        json!({"locator":p["locator"],"faithful":true,"evidence":"Compared source page 3 with the referenced result.","disposition":p["disposition"]})).collect();
+    json!({"paperId":paper["id"],"assignmentId":task["assignmentId"],"sourceSha256":paper["sourceSha256"],"complete":true,"coverage":"Read sections 1–4 and appendix A.","checks":checks})
+}
+async fn claim(app: &App, who: &str) -> Value {
+    expect(app, M::POST, CLAIM, &agent(who), Value::Null, 200).await
+}
+async fn create(app: &App, owner: &str, digit: char) -> Value {
+    expect(
+        app,
+        M::POST,
+        PAPERS,
+        &browser(app, owner, None),
+        inventory(digit),
+        200,
+    )
+    .await
+}
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn assignment_binds_the_round_and_principal_and_requires_three_reports() {
+    let (app, _server) = fixture().await;
+    let paper = create(&app, "owner", 'a').await;
+    assert!(claim(&app, "owner").await["paper"].is_null());
+    expect(
+        &app,
+        M::POST,
+        CLAIM,
+        &browser(&app, "alice", None),
+        Value::Null,
+        403,
+    )
+    .await;
+    let (first, second) = tokio::join!(claim(&app, "alice"), claim(&app, "alice"));
+    let task = if first["paper"].is_object() {
+        &first
+    } else {
+        &second
+    };
+    assert_eq!(task["paper"]["id"], paper["id"]);
+    assert_eq!(
+        claim(&app, "alice").await["assignmentId"],
+        task["assignmentId"]
+    );
+    assert!(task["paper"].get("votes").is_none());
+    let a = ballot(task);
+    expect(&app, M::POST, CAST, &agent("someone"), a.clone(), 409).await;
+    let mut wrong = a.clone();
+    wrong["assignmentId"] = json!("copied-other-assignment");
+    expect(&app, M::POST, CAST, &agent("alice"), wrong, 409).await;
+    let (one, two) = tokio::join!(
+        call(&app, M::POST, CAST, agent("alice"), a.clone()),
+        call(&app, M::POST, CAST, agent("alice"), a.clone())
+    );
+    assert_eq!((one.0, two.0), (StatusCode::OK, StatusCode::OK));
+    let mut changed = a.clone();
+    changed["coverage"] = json!("different report");
+    expect(&app, M::POST, CAST, &agent("alice"), changed, 409).await;
+    let mut ballots = Vec::new();
+    for who in ["bob", "carol"] {
+        ballots.push(ballot(&claim(&app, who).await));
+    }
+    let (two, three) = tokio::join!(
+        call(&app, M::POST, CAST, agent("bob"), ballots[0].clone()),
+        call(&app, M::POST, CAST, agent("carol"), ballots[1].clone())
+    );
+    assert_eq!((two.0, three.0), (StatusCode::OK, StatusCode::OK));
+    expect(&app, M::POST, CAST, &agent("alice"), a, 200).await;
+    let row = app
+        .store
+        .db
+        .collection::<Document>("papers")
+        .find_one(doc! {"status":"verified"})
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.get_array("credits").unwrap().len(), 4);
+    assert_eq!(row.get_array("votes").unwrap().len(), 3);
+    assert!(row.get_datetime("executeAfter").unwrap() > &DateTime::now());
+    let mine = expect(
+        &app,
+        M::GET,
+        MINE,
+        &browser(&app, "alice", None),
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(mine["credits"], 1);
+    app.store.db.drop().await.unwrap();
+}
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn commitment_expiry_and_confirmed_objection_return_evidence_and_credits() {
+    let (app, _server) = fixture().await;
+    let paper = create(&app, "owner", 'a').await;
+    let rounds = app.store.db.collection::<Document>("papers");
+    let first = claim(&app, "alice").await;
+    let expired = ballot(&first);
+    rounds
+        .update_one(
+            doc! {"_id":ObjectId::parse_str(paper["id"].as_str().unwrap()).unwrap()},
+            doc! {"$set":{"tickets.0.expiresAt":DateTime::from_millis(1)}},
+        )
+        .await
+        .unwrap();
+    expect(&app, M::POST, CAST, &agent("alice"), expired, 409).await;
+    let replacement = claim(&app, "alice").await;
+    assert_ne!(first["assignmentId"], replacement["assignmentId"]);
+    let mut objection = ballot(&replacement);
+    objection["complete"] = json!(false);
+    objection["coverage"] = json!("Appendix lemma 7 omitted");
+    expect(&app, M::POST, CAST, &agent("alice"), objection, 200).await;
+    assert!(claim(&app, "alice").await["paper"].is_null());
+    let referee = claim(&app, "referee").await;
+    assert_eq!(referee["objection"]["coverage"], "Appendix lemma 7 omitted");
+    let mut answer = ballot(&referee);
+    expect(&app, M::POST, CAST, &agent("referee"), answer.clone(), 400).await;
+    answer["objectionResponse"] = json!("Independently confirmed lemma 7 in appendix B");
+    answer["complete"] = json!(false);
+    expect(&app, M::POST, CAST, &agent("referee"), answer, 200).await;
+    let row = rounds
+        .find_one(doc! {"status":"changes-requested"})
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.get_array("credits").unwrap().len(), 2);
+    for who in ["alice", "referee"] {
+        assert_eq!(
+            expect(
+                &app,
+                M::GET,
+                MINE,
+                &browser(&app, who, None),
+                Value::Null,
+                200
+            )
+            .await["credits"],
+            1
+        );
+    }
+    let mut amended = inventory('a');
+    amended["supersedes"] = paper["id"].clone();
+    let mut different_source = amended.clone();
+    different_source["sourceSha256"] = json!("b".repeat(64));
+    expect(
+        &app,
+        M::POST,
+        PAPERS,
+        &agent("owner"),
+        different_source,
+        409,
+    )
+    .await;
+    expect(&app, M::POST, PAPERS, &agent("alice"), amended.clone(), 409).await;
+    let mut cycle = amended.clone();
+    cycle["points"][1]["disposition"]["target"] = json!("Cor. 2");
+    expect(&app, M::POST, PAPERS, &agent("owner"), cycle, 400).await;
+    let revision = expect(&app, M::POST, PAPERS, &agent("owner"), amended, 200).await;
+    assert_ne!(revision["id"], paper["id"]);
+    assert_eq!(revision["supersedes"], paper["id"]);
+    assert_eq!(revision["sourceSha256"], paper["sourceSha256"]);
+    assert_eq!(revision["status"], "pending");
+    let endpoint = format!("{PAPERS}/{}/withdraw", revision["id"].as_str().unwrap());
+    expect(&app, M::POST, &endpoint, &agent("owner"), Value::Null, 200).await;
+    assert_eq!(
+        app.store
+            .problems()
+            .await
+            .unwrap()
+            .count_documents(doc! {})
+            .await
+            .unwrap(),
+        0
+    );
+    app.store.db.drop().await.unwrap();
+}
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn sanctions_require_specific_evidence_and_are_appealable_from_a_banned_account() {
+    let (app, _server) = fixture().await;
+    let paper = create(&app, "owner", 'a').await;
+    let id = paper["id"].as_str().unwrap();
+    let owner = browser(&app, "owner", None);
+    let complaint = json!({"reason":"Identified a fabricated quotation","evidence":"Section 2, p. 4 has a different theorem."});
+    expect(
+        &app,
+        M::POST,
+        &format!("/api/v1/papers/{id}/concerns"),
+        &owner,
+        complaint,
+        200,
+    )
+    .await;
+    let path = format!("/api/v1/admin/papers/{id}/sanctions");
+    let mut input = json!({"target":"author","category":"fabrication","restriction":"banned","reason":"Quotation was falsified in this round","evidence":"Compare fixed source p.4 and Prop. 1."});
+    expect(&app, M::POST, &path, &moderator(), input.clone(), 403).await;
+    app.store.db.collection::<Document>("organizationPermissions").insert_one(doc!{
+        "_id":"portal","revision":1_i64,"overrides":[],"agent_overrides":{"paper.moderate":["admin"]}
+    }).await.unwrap();
+    input["category"] = json!("recurrent-quality");
+    expect(&app, M::POST, &path, &moderator(), input.clone(), 400).await;
+    // A lesser restriction leaves submission open but removes review participation.
+    input["restriction"] = json!("downgraded");
+    let demotion = expect(&app, M::POST, &path, &moderator(), input.clone(), 200).await;
+    let mine = expect(&app, M::GET, MINE, &owner, Value::Null, 200).await;
+    assert_eq!(mine["governance"]["restriction"], "downgraded");
+    assert_eq!(mine["pendingLimit"], 1);
+    expect(&app, M::POST, CLAIM, &agent("owner"), Value::Null, 403).await;
+    // The open paper occupies the ordinary user's single allowed slot.
+    expect(&app, M::POST, PAPERS, &owner, inventory('b'), 429).await;
+    input["restriction"] = json!("banned");
+    input["category"] = json!("fabrication");
+    let penalty = expect(&app, M::POST, &path, &moderator(), input.clone(), 200).await;
+    assert_eq!(
+        penalty["id"],
+        expect(&app, M::POST, &path, &moderator(), input, 200).await["id"]
+    );
+    expect(&app, M::POST, CLAIM, &agent("owner"), Value::Null, 403).await;
+    expect(&app, M::POST, PAPERS, &owner, inventory('b'), 403).await;
+    let mine = expect(&app, M::GET, MINE, &owner, Value::Null, 200).await;
+    assert_eq!(mine["governance"]["restriction"], "banned");
+    let case = penalty["id"].as_str().unwrap();
+    let appeal = format!("/api/v1/account/papers/appeals/{case}");
+    let reason = json!({"reason":"The cited version was typeset differently; p. 5 contains the matching passage."});
+    expect(
+        &app,
+        M::POST,
+        &appeal,
+        &browser(&app, "other", None),
+        reason.clone(),
+        404,
+    )
+    .await;
+    expect(&app, M::POST, &appeal, &owner, reason, 200).await;
+    let resolution = json!({"restore":true,"reason":"Verified both pagination systems; reversed."});
+    expect(
+        &app,
+        M::POST,
+        &format!("/api/v1/admin/papers/appeals/{case}"),
+        &moderator(),
+        resolution,
+        200,
+    )
+    .await;
+    let mine = expect(&app, M::GET, MINE, &owner, Value::Null, 200).await;
+    assert_eq!(mine["governance"]["restriction"], "downgraded");
+    assert!(mine["governance"]["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|row| row["id"] == penalty["id"] && row["appealStatus"] == "restored"));
+    let demotion_id = demotion["id"].as_str().unwrap();
+    expect(
+        &app,
+        M::POST,
+        &format!("/api/v1/account/papers/appeals/{demotion_id}"),
+        &owner,
+        json!({"reason":"Further evidence resolves the earlier quality finding."}),
+        200,
+    )
+    .await;
+    expect(
+        &app,
+        M::POST,
+        &format!("/api/v1/admin/papers/appeals/{demotion_id}"),
+        &moderator(),
+        json!({"restore":true,"reason":"Correction reviewed."}),
+        200,
+    )
+    .await;
+    let mine = expect(&app, M::GET, MINE, &owner, Value::Null, 200).await;
+    assert_eq!(mine["governance"]["restriction"], "normal");
+    claim(&app, "owner").await;
+    app.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn reasoned_refutation_can_release_a_round_and_only_effective_reports_earn_credit() {
+    let (app, _server) = fixture().await;
+    create(&app, "owner", 'a').await;
+    let mut objection = ballot(&claim(&app, "dissenter").await);
+    objection["coverage"] = json!("Possible omission of theorem on page 7");
+    objection["complete"] = json!(false);
+    expect(&app, M::POST, CAST, &agent("dissenter"), objection, 200).await;
+    let mut rebuttal = ballot(&claim(&app, "referee").await);
+    rebuttal["objectionResponse"] =
+        json!("Page 7 restates Prop. 1 with n=2 and is present as Cor. 2");
+    expect(&app, M::POST, CAST, &agent("referee"), rebuttal, 200).await;
+    for who in ["third", "fourth"] {
+        let assigned = claim(&app, who).await;
+        assert!(assigned["objection"].is_null());
+        expect(&app, M::POST, CAST, &agent(who), ballot(&assigned), 200).await;
+    }
+    let row = app
+        .store
+        .db
+        .collection::<Document>("papers")
+        .find_one(doc! {"status":"verified"})
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.get_array("votes").unwrap().len(), 4);
+    assert_eq!(row.get_array("credits").unwrap().len(), 4);
+    let mine = expect(
+        &app,
+        M::GET,
+        MINE,
+        &browser(&app, "dissenter", None),
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(mine["credits"], 0);
+    assert_eq!(mine["governance"]["restriction"], "normal");
+    app.store.db.drop().await.unwrap();
+}

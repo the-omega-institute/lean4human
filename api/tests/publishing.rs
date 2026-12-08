@@ -26,6 +26,26 @@ fn fixture(title: &str) -> Value {
     })
 }
 
+#[path = "paper_execution.rs"]
+mod paper_execution;
+
+const IDENTITY_ARGUMENT: &str = "Every natural number has the same value after adding zero on the right; this includes zero itself.";
+
+fn review_evidence(excerpt: &str) -> Value {
+    let argument = IDENTITY_ARGUMENT;
+    let notes = json!({"motivation":argument,"credit":argument,"contribution":argument});
+    json!({
+
+        "proposal":{"review_scope":{"domains":argument,"boundary_cases":argument,"nonvacuity":argument,"dependencies":argument,
+            "correspondence":{"source_statement":argument,"definitions":argument,"hypotheses":argument,"conclusion":argument,"correspondence":argument,"scope":argument}},
+            "reading":{"en":notes,"zh":{"motivation":"这个表示式可以检验自然数加零的恒等式，包括零这个边界值。","credit":"这是自然数加法的标准恒等式，来自本例给出的原始题面。","contribution":"它给出任意自然数与右侧零相加的确切计算结果。"}},
+            "clauses":[{"id":"identity","excerpt":excerpt,"lean_fragment":"∀ n : Nat, n + 0 = n"}]},
+        "audit":{"disposition":"supported", "source_completeness_argument":format!("{argument} {argument}"),
+            "clauses":[{"clause":"identity","verdict":"matches","quantifiers":argument,"definitions":argument,"hypotheses":argument,
+                "conclusion":argument,"boundary_cases":argument,"nonvacuity":argument,"dependencies":argument,"scope_and_credit":argument}]}
+    })
+}
+
 async fn publish_revision(a: &App, h: &HeaderMap, path: &str, revision: i64, status: u16) -> Value {
     expect(a, M::POST, path, h, json!({"revision": revision}), status).await
 }
@@ -1695,18 +1715,10 @@ async fn admin_publication(scenario: PublicationPath) {
             restarted.store.db.drop().await.unwrap();
             return;
         }
-        let argument = "Every natural number has the same value after adding zero on the right; this includes zero itself.";
-        let notes = json!({"motivation":argument,"credit":argument,"contribution":argument});
-        let mut submission = json!({
-            "revision":context["revision"],"sourceRevision":context["sourceRevision"],"targetDigest":context["targetDigest"],
-            "proposal":{"review_scope":{"domains":argument,"boundary_cases":argument,"nonvacuity":argument,"dependencies":argument,
-                "correspondence":{"source_statement":argument,"definitions":argument,"hypotheses":argument,"conclusion":argument,"correspondence":argument,"scope":argument}},
-                "reading":{"en":notes,"zh":{"motivation":"这个表示式可以检验自然数加零的恒等式，包括零这个边界值。","credit":"这是自然数加法的标准恒等式，来自本例给出的原始题面。","contribution":"它给出任意自然数与右侧零相加的确切计算结果。"}},
-                "clauses":[{"id":"identity","excerpt":STATEMENT,"lean_fragment":"∀ n : Nat, n + 0 = n"}]},
-            "audit":{"disposition":"supported", "source_completeness_argument":format!("{argument} {argument}"),
-                "clauses":[{"clause":"identity","verdict":"matches","quantifiers":argument,"definitions":argument,"hypotheses":argument,
-                    "conclusion":argument,"boundary_cases":argument,"nonvacuity":argument,"dependencies":argument,"scope_and_credit":argument}]}
-        });
+        let mut submission = review_evidence(STATEMENT);
+        submission["revision"] = context["revision"].clone();
+        submission["sourceRevision"] = context["sourceRevision"].clone();
+        submission["targetDigest"] = context["targetDigest"].clone();
         let mut stale = submission.clone();
         stale["targetDigest"] = json!("a".repeat(64));
         expect(&restarted, M::POST, &endpoint, &h, stale, 409).await;
@@ -1867,8 +1879,9 @@ async fn admin_publication(scenario: PublicationPath) {
         competing["changes"]["en"]["assumptions"] =
             json!("Another correction to a submitted source.");
         expect(&restarted, M::POST, &correction_path, &h, competing, 409).await;
-        submission["audit"]["source_completeness_argument"] =
-            json!(format!("Another audit: {argument} {argument}"));
+        submission["audit"]["source_completeness_argument"] = json!(format!(
+            "Another audit: {IDENTITY_ARGUMENT} {IDENTITY_ARGUMENT}"
+        ));
         expect(&restarted, M::POST, &endpoint, &h, submission, 409).await;
         let stored = restarted
             .store

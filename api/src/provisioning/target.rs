@@ -352,7 +352,7 @@ fn source_sections(frozen: &Frozen) -> [(&'static str, &String); 3] {
     ]
 }
 
-fn publication_manuscript(frozen: &Frozen, template_guide: &[u8]) -> Vec<u8> {
+pub(crate) fn publication_manuscript(frozen: &Frozen, template_guide: &[u8]) -> Vec<u8> {
     let mut manuscript = format!("# {}\n", frozen.title);
     for (label, value) in source_sections(frozen) {
         let text = if value.trim().is_empty() {
@@ -368,7 +368,12 @@ fn publication_manuscript(frozen: &Frozen, template_guide: &[u8]) -> Vec<u8> {
     );
     let mut bytes = manuscript.into_bytes();
     bytes.push(b'\n');
-    bytes.extend_from_slice(template_guide);
+    if let Some(citation) = &frozen.paper_citation {
+        bytes.extend_from_slice(b"## Original paper\n\n");
+        bytes.extend_from_slice(citation.as_bytes());
+    } else {
+        bytes.extend_from_slice(template_guide);
+    }
     bytes
 }
 
@@ -729,7 +734,7 @@ pub(super) async fn validate_review(
     Ok(())
 }
 
-fn complete_review_packets(
+pub(crate) fn complete_review_packets(
     review: &mut crate::publishing::SourceReview,
     expected: &Value,
     environment: &Value,

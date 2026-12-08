@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
 import { ArrowUpRight } from 'lucide-react'
@@ -28,6 +28,8 @@ import type { Locale, Page } from './locale'
 import { messages } from './messages'
 import './styles.css'
 import './navigation.css'
+
+const PapersPage = lazy(() => import('./PapersPage'))
 
 const languageKey = 'chrono-app:language'
 
@@ -158,7 +160,7 @@ function Application() {
         <BrandMark />Lean4Human
       </a>
       <nav className="main-nav" aria-label={t.nav}>
-        {portalPages.filter(id => id === 'home' || id === 'problems' || id === 'leaderboard' || id === 'story').map(id =>
+        {portalPages.filter(id => id === 'home' || id === 'problems' || id === 'papers' || id === 'leaderboard' || id === 'story').map(id =>
           <a key={id} aria-current={page === id ? 'page' : undefined} href={pageHref(locale, id)}>{t[id]}</a>)}
       </nav>
       <div className="portal-tools">
@@ -169,6 +171,7 @@ function Application() {
     </div></header>
     {page === 'home' ? <HomePage locale={locale} account={account} />
       : page === 'problems' ? <ProblemsPage account={account} locale={locale} url={new URL(location.href)} />
+      : page === 'papers' ? <Suspense fallback={<main className="shell" aria-busy="true"><h1>{t.papers}</h1></main>}><PapersPage key={JSON.stringify([subject,locale])} locale={locale} subject={subject} id={new URLSearchParams(location.search).get('id')} /></Suspense>
       : page === 'leaderboard' ? <LeaderboardPage locale={locale} />
       : page === 'story' ? <StoryPage locale={locale} />
       : page === 'permission-guide' ? <PermissionGuide locale={locale} />

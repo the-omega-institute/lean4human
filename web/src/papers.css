@@ -1,0 +1,24 @@
+.papers-page { max-width: 62rem; padding-block: 3rem 5rem; overflow-wrap: anywhere; }
+.papers-page h1 { font-size: clamp(2rem, 5vw, 3.2rem); line-height: 1.15; }
+.papers-page section, .papers-page details { margin-block: 1.6rem; }
+.papers-page summary, .papers-page button { cursor: pointer; }
+.papers-page a { color: var(--text-accent); }
+.paper-submit { padding: 1rem 1.25rem; border: 1px solid var(--line); border-radius: .5rem; background: var(--panel); }
+.paper-submit summary { font-weight: 650; }
+.paper-submit fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
+.paper-submit fieldset.paper-point, .paper-targets > li { margin-block: 1.5rem; border-block-start: 1px solid var(--line); }
+.paper-submit legend { padding-inline-end: .75rem; }
+.paper-submit label { display: grid; gap: .3rem; margin-block: .9rem; }
+.paper-submit :is(input, textarea, select) { width: 100%; padding: .6rem; color: var(--fg); background: var(--bg); border: 1px solid var(--line); border-radius: .3rem; font: inherit; }
+.paper-actions { display: flex; flex-wrap: wrap; gap: .75rem; }
+.paper-list { list-style: none; padding: 0; }
+.paper-list li { display: grid; gap: .25rem; padding-block: .8rem; border-block-end: 1px solid var(--line); }
+.papers-page small, .papers-page blockquote { color: var(--muted); }
+.paper-targets { padding-inline-start: 1.7rem; }
+.paper-targets p, .paper-targets blockquote { white-space: pre-wrap; }
+.paper-targets blockquote { margin-inline: 0; padding-inline-start: 1rem; border-inline-start: 2px solid var(--line); }
+
+.papers-page pre, .paper-submit textarea.paper-json { font-family: ui-monospace, monospace; }
+.papers-page pre { white-space: pre-wrap; overflow-wrap: anywhere; margin-inline: 0; }
+.paper-receipt { padding: .7rem 1rem; background: var(--panel); border-inline-start: 2px solid var(--text-accent); }
+.paper-plan-counts { display: flex; flex-wrap: wrap; gap: .4rem 1.25rem; padding: 0; list-style: none; color: var(--muted); }

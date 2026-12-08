@@ -830,6 +830,33 @@ pub async fn action_actor(
     }
     Ok(actor)
 }
+/// The same issuer and subject name an account in its browser and delegated Agent sessions.
+pub(crate) async fn paper_principal(
+    app: &App,
+    headers: &HeaderMap,
+    method: &Method,
+    agent_only: bool,
+) -> Result<(String, String)> {
+    if proxy_request(headers) {
+        let actor = actor(app, headers, method).await?.ok_or(LOGIN)?;
+        let claims = actor.permission_claims.as_ref().ok_or(BAD)?;
+        if claims["sa"] == true {
+            return Err(DENIED);
+        }
+        return Ok((
+            claims["iss"].as_str().ok_or(BAD)?.to_owned(),
+            actor.user.subject,
+        ));
+    }
+    let (browser, session) = verified_browser_session(app, headers)?;
+    if agent_only {
+        return Err(DENIED);
+    }
+    if method != Method::GET {
+        browser.origin(headers)?;
+    }
+    Ok((session.issuer, session.subject))
+}
 async fn read_org(a: &App, path: &str, token: &str, allow_inaccessible: bool) -> Result<Value> {
     let reply = a
         .http

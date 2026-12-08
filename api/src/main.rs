@@ -10,6 +10,7 @@ mod github_binding;
 mod identity;
 mod leaderboard;
 mod pagination;
+mod papers;
 mod permissions;
 mod problem_ids;
 mod problems;
@@ -240,6 +241,7 @@ fn portal(app: App) -> summer::app::AppBuilder {
         .merge(problems::routes())
         .merge(votes::routes())
         .merge(publishing::routes())
+        .merge(papers::routes())
         .merge(permissions::routes())
         .route("/api/v1/account/contributions", get(contributions::list))
         .route("/api/v1/leaderboard", get(leaderboard::read))
@@ -293,6 +295,7 @@ async fn main() -> std::result::Result<(), Box<dyn Error>> {
         result = server => result,
         _ = app.problem_provisioner.run_pending_publishers() => unreachable!(),
         _ = proofs::run_pending(&app) => unreachable!(),
+        _ = papers::execution::run_pending(&app) => unreachable!(),
     };
     let stops = tokio::join!(
         app.leaderboard.stop_gracefully(),
