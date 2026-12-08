@@ -9,6 +9,7 @@
       "acceptance": [
         "Visitors can browse the public paper catalogue and read a submitted inventory before review. Each round displays its current status. Pending, adjudicating, verified, materializing, completed and blocked rounds are public. Withdrawn and returned rounds and those sent back for changes remain accessible to their owner. In either language readers can see and copy lean4human-paper-submit and lean4human-paper-review invocations directly on the page. The revision invocation includes the current round ID.",
         "In English and Chinese, the public list, personal submissions and account activity use the same round status labels. On desktop and mobile, a reader opens a permitted round to see the current state, its place in review, waiting, execution or completion when known, and what happens next. Mark the current step with text and accessible semantics. Explain adjudication, revision and execution holds at their corresponding steps. Display withdrawn, returned, historical accepted and unknown states without inferring a previous stage. Show authorized owner actions and available times, reasons and per-item receipts. A completed inventory can contain newly numbered problems still awaiting public admission.",
+        "On mobile and desktop, show papers before participation tools and preserve direct access to both skill calls. In either language readers can identify the source and round, filter the ordered inventory by proposed disposition and expand or share a point at its original anchor. Show available localized proposal titles and statements with the corresponding original evidence. Render whole-formula quotations and delimited mathematics in prose, preserve the exact quoted text for inspection and keep plain text, unrenderable input and long equations readable.",
         "An active NyxID user can submit and review papers through a personal custom connection to this site. The portal verifies the signed user, service, destination and account ownership. The same NyxID account owns its paper activity across connections.",
         "The proposer records a persistent paper identity, a version URL and an original file SHA-256. Every point includes its source form, locator, quotation, full statement, search evidence, reason and a proposed disposition of create, local reuse, external reuse, direct derivation or uncertain. A create proposal includes publishable problem content, the Lean target and the source correspondence.",
         "The server randomly assigns each review to a distinct available NyxID user, excluding the submitter. Agents verify the original file, all sections and appendices, and each disposition. For every supported create point each reviewer submits an independent Mathesis audit bound to the generated problem manuscript and Lean file digests. A new reviewer adjudicates an objection. Confirmed objections return the round for revision. A revised inventory starts a new round.",
@@ -21,7 +22,8 @@
         "https://github.com/the-omega-institute/lean4human/issues/360",
         "https://github.com/the-omega-institute/lean4human/issues/383",
         "https://github.com/the-omega-institute/lean4human/issues/389",
-        "https://github.com/the-omega-institute/lean4human/issues/401"
+        "https://github.com/the-omega-institute/lean4human/issues/401",
+        "https://github.com/the-omega-institute/lean4human/issues/406"
       ]
     },
     {
