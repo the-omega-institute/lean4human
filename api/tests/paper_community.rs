@@ -1,4 +1,5 @@
 use super::*;
+use crate::papers::assignment_io::{commit, inspect, Commit, Inspect, Inspection, Outcome};
 use mongodb::bson::{doc, DateTime, Document};
 
 const CLAIM: &str = "/api/v1/papers/review-task";
@@ -138,9 +139,15 @@ async fn active_claim_does_not_assign_absent_accounts_or_consume_their_former_re
     assert!(claim(&app, "offline").await["paper"].is_null());
     let paper = create(&app, "author", 'a').await;
     assert!(claim(&app, "author").await["paper"].is_null());
-    let expired = crate::papers::claim_for(&app, "expired-host-probe", DateTime::from_millis(1))
-        .await
-        .unwrap_err();
+    let expired = inspect(
+        &app,
+        Inspect {
+            account: "expired-host-probe".into(),
+            until: DateTime::from_millis(1),
+        },
+    )
+    .await
+    .unwrap_err();
     assert_eq!(expired.1, "paper_dispatch_lease_expired");
     let claimed = claim(&app, "present").await;
     assert_eq!(claimed["paper"]["id"], paper["id"]);
@@ -175,14 +182,53 @@ async fn replica_writes_for_the_same_account_return_one_ticket_across_eligible_r
     env.insert("MONGODB_DATABASE".into(), app.store.db.name().to_owned());
     let replica = Application::new(defaults(), &env).await.unwrap();
     let fence = DateTime::from_millis(DateTime::now().timestamp_millis() + 60_000);
-    // Two independent worker instances see the same MongoDB and both can choose either round.
-    let (first, second) = tokio::join!(
-        crate::papers::claim_for(&app, "independent-reader", fence),
-        crate::papers::claim_for(&replica, "independent-reader", fence),
+    let query = || Inspect {
+        account: "independent-reader".into(),
+        until: fence,
+    };
+    let (first, second) = tokio::join!(inspect(&app, query()), inspect(&replica, query()));
+    let Inspection::Candidates(first) = first.unwrap() else {
+        panic!("new claimant had an assignment")
+    };
+    let Inspection::Candidates(second) = second.unwrap() else {
+        panic!("new claimant had an assignment")
+    };
+    assert_eq!(first.len(), 2);
+    let first = first.into_iter().next().unwrap();
+    let second = second
+        .into_iter()
+        .find(|item| item.round != first.round)
+        .unwrap();
+    let plan = |candidate| Commit {
+        account: "independent-reader".into(),
+        candidate,
+        ticket: ObjectId::new(),
+        until: fence,
+    };
+    let first = plan(first);
+    let second = plan(second);
+    let (left, right) = tokio::join!(
+        commit(&app, first.clone()),
+        commit(&replica, second.clone())
     );
-    let first = first.unwrap();
-    assert!(first["assignmentId"].is_string());
-    assert_eq!(first, second.unwrap());
+    let Outcome::Confirmed(left) = left.unwrap() else {
+        panic!("first writer did not recover the persisted assignment")
+    };
+    let Outcome::Confirmed(right) = right.unwrap() else {
+        panic!("second writer did not recover the persisted assignment")
+    };
+    assert_eq!(left, right);
+    // Losing a successful response and replaying the same plan returns the same durable ID.
+    let replay = if left["assignmentId"] == first.ticket.to_hex() {
+        first
+    } else {
+        second
+    };
+    assert_eq!(left["assignmentId"], replay.ticket.to_hex());
+    let Outcome::Confirmed(again) = commit(&replica, replay).await.unwrap() else {
+        panic!("missing replay receipt")
+    };
+    assert_eq!(again, left);
     assert_eq!(
         app.store
             .db
