@@ -7,7 +7,10 @@ use crate::{
     identity::now,
     provisioning::github::{decode_for, FailureCode, FixedEndpoint},
 };
-use axum::{extract::Query, http::header::USER_AGENT};
+use axum::{
+    extract::Query,
+    http::{header::USER_AGENT, Method},
+};
 use mongodb::{
     bson::{doc, DateTime},
     error::{ErrorKind, WriteFailure},
