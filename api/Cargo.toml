@@ -30,9 +30,11 @@ summer-web = { version = "0.7.3", default-features = false }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "sync", "time"] }
 url = { version = "2", features = ["serde"] }
 utoipa = { package = "meteroid-utoipa", version = "6.0", features = ["axum_extras"] }
+uuid = { version = "1", features = ["v4"] }
 zip = { version = "9.9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [dev-dependencies]
+tracing-subscriber = { version = "0.3", features = ["json"] }
 tower = { version = "0.5", features = ["util"] }
 aws-lc-rs = "1"
 pkcs8 = "0.11"

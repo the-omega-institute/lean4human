@@ -74,11 +74,12 @@ pub(crate) async fn recover_accepted_solutions(app: &App) -> Result<()> {
         .await?;
     while let Some(problem) = candidates.try_next().await? {
         let result = tokio::time::timeout(RECEIPT_TIMEOUT, recover_problem(app, &problem)).await;
-        if !matches!(result, Ok(Ok(()))) {
-            eprintln!(
-                "First solution recovery for {:?}: {result:?}",
-                problem.get_str("problemId")
-            );
+        match result {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => {
+                tracing::error!(event = "first_solution_recovery_failed", code = error.1)
+            }
+            Err(_) => tracing::warn!(event = "first_solution_recovery_timeout"),
         }
     }
     Ok(())
@@ -164,10 +165,7 @@ impl receipt::Attempt<'_> {
             // The merge has already landed. A transient projection failure is recoverable
             // from protected history without replaying the merge or misreporting its outcome.
             if let Err(error) = record.await {
-                eprintln!(
-                    "Record first solution for {}: {error:?}",
-                    self.registration.problem_id
-                );
+                tracing::error!(event = "first_solution_save_failed", code = error.1);
             }
         }
         Ok(LandedProof {

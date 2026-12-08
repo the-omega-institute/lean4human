@@ -11,6 +11,7 @@ use std::{
     collections::{HashMap, HashSet},
     time::Duration,
 };
+use summer::tracing;
 
 const INVALID: ApiError = ApiError(StatusCode::CONFLICT, "paper_plan_invalid");
 const DUPLICATE: ApiError = ApiError(StatusCode::CONFLICT, "paper_problem_requires_deduplication");
@@ -378,7 +379,7 @@ pub(crate) async fn execute(a: &App, id: ObjectId) -> Result<()> {
 pub(crate) async fn run_pending(a: &App) {
     loop {
         if let Err(error) = run_due(a).await {
-            eprintln!("Paper plan recovery: {error:?}");
+            tracing::error!(event = "paper_plan_recovery_failed", code = error.1);
         }
         tokio::time::sleep(Duration::from_secs(60)).await;
     }
@@ -393,7 +394,7 @@ pub(crate) async fn run_due(a: &App) -> Result<()> {
     while let Some(row) = rows.try_next().await? {
         let id = row.get_object_id("_id").map_err(|_| INVALID)?;
         if let Err(error) = execute(a, id).await {
-            eprintln!("Paper plan {id}: {error:?}");
+            tracing::error!(event = "paper_plan_execution_failed", code = error.1);
         }
     }
     if a.problem_provisioner.configured() {
@@ -431,7 +432,7 @@ async fn deliver_pending(a: &App) -> Result<()> {
                 }
                 Err(error) => {
                     finished = false;
-                    eprintln!("Paper target {name} delivery: {error:?}");
+                    tracing::error!(event = "paper_target_delivery_failed", code = error.1);
                 }
             }
         }

@@ -4098,3 +4098,113 @@ async fn organization_proxy_admin_changes_only_one_verified_service_account_gran
 
 #[path = "paper_community.rs"]
 mod paper_community;
+
+#[tokio::test]
+async fn request_logs_correlate_each_response_using_only_safe_fields() {
+    use std::io::{self, Write};
+    use summer::tracing::instrument::WithSubscriber;
+
+    #[derive(Clone, Default)]
+    struct Captured(Arc<Mutex<Vec<u8>>>);
+    impl Write for Captured {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.0.lock().unwrap().write(buf)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let app = Application::new(defaults(), &Settings::new())
+        .await
+        .unwrap();
+    let service = router(app).await.unwrap();
+    let output = Captured::default();
+    let writer = output.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .json()
+        .with_max_level(summer::tracing::Level::DEBUG)
+        .with_writer(move || writer.clone())
+        .finish();
+    let mut seen_ids = std::collections::HashSet::new();
+
+    async {
+        for (method, path, route, expected_method, status, level) in [
+            (
+                "GET",
+                "/api/app?token=private-query",
+                "/api/app",
+                "GET",
+                200,
+                "INFO",
+            ),
+            ("GET", "/api/healthz", "/api/healthz", "GET", 200, "DEBUG"),
+            ("GET", "/private-unknown", "unmatched", "GET", 404, "WARN"),
+            (
+                "PRIVATE-METHOD",
+                "/api/v1/threads/private-thread",
+                "/api/v1/threads/{thread}",
+                "OTHER",
+                405,
+                "WARN",
+            ),
+            ("GET", "/api/v1/me", "/api/v1/me", "GET", 503, "ERROR"),
+        ] {
+            output.0.lock().unwrap().clear();
+            let req = Request::builder()
+                .method(method)
+                .uri(path)
+                .header("x-request-id", "private-forged-id")
+                .header("authorization", "Bearer private-bearer")
+                .header("cookie", "session=private-cookie")
+                .body(Body::from("private-body"))
+                .unwrap();
+            let response = service.clone().oneshot(req).await.unwrap();
+            assert_eq!(response.status().as_u16(), status);
+            assert_eq!(response.headers()["cache-control"], "no-store");
+            let id = response.headers()["x-request-id"].to_str().unwrap();
+            assert_eq!(uuid::Uuid::parse_str(id).unwrap().get_version_num(), 4);
+            assert!(seen_ids.insert(id.to_owned()));
+
+            let bytes = output.0.lock().unwrap();
+            let text = std::str::from_utf8(&bytes).unwrap();
+            assert!(!text.to_lowercase().contains("private"), "{text}");
+            let records: Vec<Value> = text
+                .lines()
+                .map(|line| serde_json::from_str::<Value>(line).unwrap())
+                .filter(|line| line["fields"]["event"] == "http_request")
+                .collect();
+            assert_eq!(records.len(), 1);
+            let record = &records[0];
+            assert!(record["timestamp"].is_string());
+            assert_eq!(record["level"], level);
+            let fields = &record["fields"];
+            assert_eq!(fields["request_id"], id);
+            assert_eq!(fields["method"], expected_method);
+            assert_eq!(fields["route"], route);
+            assert_eq!(fields["status"], status);
+            assert!(fields["duration_ms"].is_u64());
+        }
+    }
+    .with_subscriber(subscriber)
+    .await;
+}
+
+#[tokio::test]
+async fn startup_failures_report_only_the_failed_operation() {
+    let mut settings = Settings::from([(
+        "APP_CONFIG_PATH".into(),
+        "missing-config-with-private-marker.json".into(),
+    )]);
+    assert_eq!(load_application(&settings).await.err(), Some("read_config"));
+
+    settings.insert(
+        "APP_CONFIG_PATH".into(),
+        concat!(env!("CARGO_MANIFEST_DIR"), "/../app.config.json").into(),
+    );
+    settings.insert("MONGODB_URI".into(), "private-connection-marker".into());
+    assert_eq!(
+        load_application(&settings).await.err(),
+        Some("initialize_database")
+    );
+}
