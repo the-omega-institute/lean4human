@@ -1624,7 +1624,7 @@ impl ResponseDiagnostics {
         let primary_rate_limit_reset = if matches!(
             response.status(),
             StatusCode::FORBIDDEN | StatusCode::TOO_MANY_REQUESTS
-        ) && resource.as_deref() == Some("core")
+        ) && resource == Some("core")
             && remaining == Some(0)
         {
             reset.filter(|timestamp| *timestamp > 0)
