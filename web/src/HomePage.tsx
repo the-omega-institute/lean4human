@@ -81,8 +81,7 @@ function VerifiedExamples({ locale, proved, disproved }: {
   </section>
 }
 
-// The catalog actor publishes a snapshot every 10 minutes. Keep the last good
-// counts on screen while a newer snapshot is pending or a refresh fails.
+// Keep the last published counts while a newer snapshot is pending.
 export function LedgerTelemetry({ locale }: { locale: Locale }) {
   const copy = messages(locale, 'home')
   const problemCopy = messages(locale, 'problems')

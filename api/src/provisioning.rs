@@ -39,6 +39,7 @@ const PUBLISHER_RECOVERY_INTERVAL: Duration = Duration::from_secs(60);
 const PUBLISHER_DEFERRAL_RETRY: Duration = Duration::from_secs(5);
 
 pub struct ProblemProvisioner {
+    db: Database,
     problems: Collection<Publication>,
     github: Option<GitHub>,
     publisher_wakeup: Notify,
@@ -301,6 +302,7 @@ impl ProblemProvisioner {
             )
             .build();
         Ok(Self {
+            db: db.clone(),
             problems: db.collection_with_options("proofProblems", options.clone()),
             github: GitHub::new(settings)?,
             publisher_wakeup: Notify::new(),
@@ -1546,6 +1548,9 @@ impl Attempt<'_> {
             .await
             .map_err(|_| ResumeError::Database)?;
         if result.matched_count == 1 {
+            if stage == "ready" && result.modified_count == 1 {
+                crate::stats::record(&self.service.db, crate::stats::Change::Catalog).await;
+            }
             if let Some(error) = &status.error {
                 tracing::warn!(
                     event = "problem_provisioning_failed",

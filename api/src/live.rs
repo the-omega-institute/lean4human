@@ -149,13 +149,75 @@ pub(crate) mod tests {
 
     pub(crate) type Client = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
 
+    /// A separately initialized API replica with its production refresh task.
+    pub(crate) struct Replica {
+        address: std::net::SocketAddr,
+        stop: oneshot::Sender<()>,
+        server: tokio::task::JoinHandle<()>,
+    }
+
+    impl Replica {
+        pub(crate) async fn start(app: App) -> Self {
+            // Establish the pre-write baseline only once both initial actor loads completed.
+            tokio::join!(
+                app.leaderboard.wait_for_startup(),
+                app.hot_problems.wait_for_startup()
+            );
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let routes = crate::router(app.clone()).await.unwrap();
+            let (first, warmed) = oneshot::channel();
+            let (stop, stopped) = oneshot::channel();
+            let server = tokio::spawn(async move {
+                let api = axum::serve(listener, routes).with_graceful_shutdown(async {
+                    let _ = stopped.await;
+                });
+                tokio::select! {
+                    result = api => result.unwrap(),
+                    _ = crate::stats::run(&app, first) => panic!("refresh task stopped"),
+                }
+            });
+            warmed.await.unwrap();
+            Self {
+                address,
+                stop,
+                server,
+            }
+        }
+
+        pub(crate) async fn subscribe(&self, path: &str) -> Client {
+            connect_async(format!("ws://{}{path}", self.address))
+                .await
+                .unwrap()
+                .0
+        }
+
+        pub(crate) async fn stop(self) {
+            self.stop.send(()).unwrap();
+            self.server.await.unwrap();
+        }
+    }
+
+    pub(crate) async fn assert_visible(
+        started: time::Instant,
+        change: &str,
+        observed: impl std::future::Future<Output = ()>,
+    ) {
+        time::timeout_at(started + Duration::from_secs(10), observed)
+            .await
+            .unwrap_or_else(|_| panic!("{change}: reader missed 10 s deadline"));
+        eprintln!("{change}: {} ms", started.elapsed().as_millis());
+    }
+
+    pub(crate) async fn next_value(client: &mut Client) -> Value {
+        let frame = client.next().await.unwrap().unwrap();
+        serde_json::from_str(frame.to_text().unwrap()).unwrap()
+    }
+
     pub(crate) async fn frame(client: &mut Client) -> Value {
-        let frame = time::timeout(Duration::from_secs(3), client.next())
+        time::timeout(Duration::from_secs(3), next_value(client))
             .await
             .expect("missing pushed snapshot")
-            .unwrap()
-            .unwrap();
-        serde_json::from_str(frame.to_text().unwrap()).unwrap()
     }
 
     #[tokio::test]
