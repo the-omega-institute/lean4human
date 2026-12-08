@@ -62,7 +62,7 @@ pub const EDIT_PROBLEMS: Action = Action::legacy("problem.edit", &["admin"], tru
 pub const PUBLISH_PROBLEMS: Action = Action::legacy("problem.publish", &["admin"], true);
 pub const REVIEW_PROBLEMS: Action = Action::legacy("problem.review", &["admin"], true);
 pub const REVIEW_PROOFS: Action = Action::legacy("proof.review", &["admin"], true);
-pub const MODERATE_PAPERS: Action = Action::legacy("paper.moderate", &["admin"], false);
+pub const MODERATE_PAPERS: Action = Action::new("paper.moderate");
 pub const ACTIONS: &[&Action] = &[
     &MODERATE_COMMENTS,
     &CREATE_THREAD,

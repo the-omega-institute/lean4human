@@ -41,5 +41,8 @@
   "not_found": "This inventory is unavailable to this account.",
   "paper_pending_limit": "Your pending submissions have reached the limit.",
   "paper_version_exists": "This source edition already has an inventory under review or accepted.",
-  "invalid_paper_inventory": "Check the source link, field lengths and distinct locators."
+  "invalid_paper_inventory": "Check the source link, field lengths and distinct locators.",
+  "reviewTitle": "Review a paper with your Agent",
+  "reviewHint": "Link your GitHub account and connect your personal Agent. Ask it to get an independent paper review, check the source file and every target, and report any omissions. Three matching reports decide each round.",
+  "reviewAccount": "Set up my account and Agent"
 }

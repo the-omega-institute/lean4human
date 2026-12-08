@@ -136,6 +136,8 @@ export function PapersPage({ locale, subject, id }: { locale: Locale; subject: s
       {subject ? <><SubmitInventory subject={subject} locale={locale} copy={copy} />
         <PaperList mine subject={subject} locale={locale} copy={copy} /></>
         : <a href={pageHref(locale, 'account')}>{copy.signIn}</a>}
+      <details><summary>{copy.reviewTitle}</summary><p>{copy.reviewHint}</p>
+        <a href={pageHref(locale, 'account')}>{copy.reviewAccount}</a></details>
       <PaperList mine={false} subject={null} locale={locale} copy={copy} />
     </>}</main>
 }

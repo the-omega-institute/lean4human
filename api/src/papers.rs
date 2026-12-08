@@ -389,28 +389,28 @@ async fn record(
     let report_doc = serialize_to_document(&report).map_err(|_| BAD)?;
     // At most five distinct ballots can change a pending round before a majority of three.
     for _ in 0..=5 {
-        if let Some(prior) = c
-            .find_one(doc! {"_id":oid,"votes.account":&who.key})
-            .projection(doc! {"votes":{"$elemMatch":{"account":&who.key}}})
+        let Some(row) = next(c, who)
             .await?
-        {
-            let same = prior
+            .filter(|r| r.get_object_id("_id").ok() == Some(oid))
+        else {
+            // A simultaneous identical request may already have consumed the assignment.
+            let prior = c
+                .find_one(doc! {"_id":oid,"votes.account":&who.key})
+                .projection(doc! {"votes":{"$elemMatch":{"account":&who.key}}})
+                .await?
+                .ok_or(STALE)?;
+            let saved = prior
                 .get_array("votes")
                 .ok()
                 .and_then(|v| v.first())
                 .and_then(|v| v.as_document())
-                .and_then(|v| v.get_document("report").ok())
-                == Some(&report_doc);
-            return if same {
-                Ok(Json(json!({"recorded":true})))
+                .and_then(|v| v.get_document("report").ok());
+            return if saved == Some(&report_doc) {
+                Ok(Json(json!({"recorded": true})))
             } else {
                 Err(STALE)
             };
-        }
-        let row = next(c, who)
-            .await?
-            .filter(|r| r.get_object_id("_id").ok() == Some(oid))
-            .ok_or(STALE)?;
+        };
         let yes = approves(&report, &row)?;
         let approvals = row.get_i32("approvals").map_err(|_| DATA)?;
         let objections = row.get_i32("objections").map_err(|_| DATA)?;

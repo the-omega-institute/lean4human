@@ -41,5 +41,8 @@
   "not_found": "当前账户无法查看此清单。",
   "paper_pending_limit": "待核验清单已达到当前额度。",
   "paper_version_exists": "该版本已有待核验或已接纳的清单。",
-  "invalid_paper_inventory": "请核对原文链接、字段长度及逐条定位是否重复。"
+  "invalid_paper_inventory": "请核对原文链接、字段长度及逐条定位是否重复。",
+  "reviewTitle": "让我的 Agent 参与论文核验",
+  "reviewHint": "在账户页绑定 GitHub 并连接个人 Agent。请它领取独立论文核验任务，核对原文文件和所有条目，列出漏项并提交报告。每轮累计三份同向意见即出结果。",
+  "reviewAccount": "前往账户和 Agent 设置"
 }
