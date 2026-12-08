@@ -157,24 +157,7 @@ async fn verified(a: &App, submission: Value) -> ObjectId {
     let rounds = a.store.db.collection::<Document>("papers");
     let verified = rounds.find_one(doc! {"_id":id}).await.unwrap().unwrap();
     assert_eq!(verified.get_str("status").unwrap(), "verified");
-    execute(a, id).await.unwrap();
-    assert_eq!(
-        rounds
-            .find_one(doc! {"_id":id})
-            .await
-            .unwrap()
-            .unwrap()
-            .get_str("status")
-            .unwrap(),
-        "verified"
-    );
-    rounds
-        .update_one(
-            doc! {"_id":id},
-            doc! {"$set":{"executeAfter":DateTime::from_millis(1)}},
-        )
-        .await
-        .unwrap();
+    assert!(!verified.contains_key("executeAfter"));
     id
 }
 
@@ -185,7 +168,19 @@ async fn paper_execution_preflight_concurrency_recovery_and_target_deduplication
     let rounds = a.store.db.collection::<Document>("papers");
     let problems = a.store.problems().await.unwrap();
     let missing = verified(&a, inventory(STATEMENT)).await;
-    execute(&a, missing).await.unwrap();
+    // A verified round from the previous release is runnable on the next worker scan.
+    rounds.update_one(doc! {"_id":missing},doc! {"$set":{"executeAfter":DateTime::from_millis(DateTime::now().timestamp_millis()+3_600_000)}}).await.unwrap();
+    let public = expect(
+        &a,
+        M::GET,
+        &format!("{PAPERS}/{missing}"),
+        &HeaderMap::new(),
+        Value::Null,
+        200,
+    )
+    .await;
+    assert!(public.get("executeAfter").is_none());
+    run_due(&a).await.unwrap();
     let blocked = rounds
         .find_one(doc! {"_id":missing})
         .await
@@ -201,6 +196,15 @@ async fn paper_execution_preflight_concurrency_recovery_and_target_deduplication
     y.unwrap();
     let done = rounds.find_one(doc! {"_id":id}).await.unwrap().unwrap();
     assert_eq!(done.get_str("status").unwrap(), "completed");
+    expect(
+        &a,
+        M::POST,
+        &format!("{PAPERS}/{id}/withdraw"),
+        &agent("paper-author", None),
+        Value::Null,
+        409,
+    )
+    .await;
     let receipts = done.get_array("planResults").unwrap();
     assert_eq!(receipts.len(), 4);
     assert_eq!(

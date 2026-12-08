@@ -21,12 +21,12 @@ test('owner actions follow round state while public visitors only read the plan 
 })
 
 test('paper progress reports the current phase for primary and branching round states', () => {
-  assert.deepEqual(paperStages, ['review', 'wait', 'execute', 'complete'])
+  assert.deepEqual(paperStages, ['review', 'execute', 'complete'])
   const cases = [
     ['pending', 'review', 'active'],
     ['adjudicating', 'review', 'attention'],
     ['changes-requested', 'review', 'attention'],
-    ['verified', 'wait', 'active'],
+    ['verified', 'execute', 'active'],
     ['materializing', 'execute', 'active'],
     ['blocked', 'execute', 'attention'],
     ['completed', 'complete', 'success'],

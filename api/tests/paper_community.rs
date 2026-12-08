@@ -137,7 +137,7 @@ async fn assignment_binds_the_round_and_principal_and_requires_three_reports() {
         .unwrap();
     assert_eq!(row.get_array("credits").unwrap().len(), 4);
     assert_eq!(row.get_array("votes").unwrap().len(), 3);
-    assert!(row.get_datetime("executeAfter").unwrap() > &DateTime::now());
+    assert!(!row.contains_key("executeAfter"));
     let mine = expect(
         &app,
         M::GET,
@@ -148,6 +148,27 @@ async fn assignment_binds_the_round_and_principal_and_requires_three_reports() {
     )
     .await;
     assert_eq!(mine["credits"], 1);
+    let round = row.get_object_id("_id").unwrap();
+    expect(
+        &app,
+        M::POST,
+        &format!("{PAPERS}/{round}/withdraw"),
+        &agent("owner"),
+        Value::Null,
+        200,
+    )
+    .await;
+    crate::papers::execution::run_due(&app).await.unwrap();
+    let withdrawn = app
+        .store
+        .db
+        .collection::<Document>("papers")
+        .find_one(doc! {"_id":round})
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(withdrawn.get_str("status").unwrap(), "withdrawn");
+    assert!(!withdrawn.contains_key("planResults"));
     app.store.db.drop().await.unwrap();
 }
 async fn public_catalogue(app: &App, paper: &Value, status: &str, public: bool) {
