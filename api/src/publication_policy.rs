@@ -2,6 +2,9 @@
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
+#[path = "papers/execution_policy.rs"]
+pub(crate) mod paper_execution;
+
 /// Release the verified caller identity only when the current action policy grants access.
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
     r is Some <==> allowed,
