@@ -1,0 +1,9 @@
+请用我的个人 NyxID 连接，在 Lean4Human 领取并完成一份随机分配的独立论文核验。默认站点是 https://www.lean4human.org。按本站 /api/openapi.json 的 PaperReport 和 ProblemReviewInput 组织报告。
+
+调用 claimIndependentPaperReview（POST /api/v1/papers/review-task）。若返回 paper=null，告诉我当前没有获派任务并结束。只核验本次 assignmentId 对应的轮次。
+
+从 sourceUrl 独立下载原始文件，对字节计算 SHA-256。自行通读正文与附录并列出候选，然后与提交清单逐项对照，指出遗漏、错引、量词、定义、假设或结论差异。独立检索本站题库和外部形式化成果，也检查每个被排除的条目。对本站重复给出公开题号，对外部重复给出固定定理链接，对直接推论写出所用主条目和推导，对仍需独立建题的目标说明价值。
+
+对每个支持 create 的条目，读取 reviewMaterial.manuscript 和 reviewMaterial.lean，按实际 UTF-8 字节分别复算 sourceDigest 和 targetDigest（保留换行）。审核 proposal 的逐条引句与 Lean 片段是否对应，检查量词、定义、假设、结论、边界、非空性、依赖和归功。以自己的证据写 audit。发现问题时，在对应条目说明异议。任务附有匿名异议时，独立复查并填写 objectionResponse。
+
+调用 reviewPaperInventory（POST /api/v1/papers/reviews），带上 assignmentId、paperId、原文件实测 sourceSha256、complete、coverage 及按清单顺序排列的 checks。每项给出自己的处置、faithful 和 evidence；支持新建时再提交两个摘要及 audit。无法取得原文件时 sourceSha256 填 null，摘要不符时填实测值；两种情况均填 complete=false、checks=[]，并在 coverage 说明原因。回报服务端是否已记录，以及发现的具体差异。本次任务只提交我这一份报告。
