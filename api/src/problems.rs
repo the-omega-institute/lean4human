@@ -620,6 +620,23 @@ async fn list(State(app): State<App>, RawQuery(raw): RawQuery) -> Result<Json<Pr
         // match below still decides whether the contribution may be exposed.
         pipeline.push(doc! {"$match":{"references.contribution.kind":{"$in":keys}}});
     }
+    if let Some(verdicts) = statuses.filter(|keys| !keys.iter().any(|key| key == "unproved")) {
+        // A settled problem needs a receipt of the requested kind in its repository.
+        // The decision lookup below still verifies the exact target and selects the
+        // authoritative receipt, including for problems predating proofDecision.
+        pipeline.extend([
+            doc! {"$lookup": {
+                "from": store::PROOF_RECORDS,
+                "localField": "repository.id", "foreignField": "repositoryId",
+                "pipeline": [
+                    {"$match": {"verdict": {"$in": verdicts}}},
+                    {"$limit": 1}, {"$project": {"_id": 1}}
+                ],
+                "as": "candidateReceipt"
+            }},
+            doc! {"$match": {"candidateReceipt.0": {"$exists": true}}},
+        ]);
+    }
     pipeline.extend([
         with_proof_decision(),
         doc! {"$set": {"status": {"$ifNull": [decision_verdict(), "unproved"]}}},

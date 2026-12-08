@@ -2323,12 +2323,17 @@ async fn public_catalog_only_shows_ready_problems_and_matching_proofs() {
         "translations",
         doc! {"en": {"subjects": [{"key": "Physics", "label": "Physical science"}]}},
     );
+    let mut older = make_problem(older_id, "ready", "Earlier result", "older");
+    older
+        .get_document_mut("repository")
+        .unwrap()
+        .insert("id", "9007199254741010");
     problems
         .insert_many([
             make_problem(deleted, "deleted", "Withdrawn problem", "withdrawn"),
             first,
             second,
-            make_problem(older_id, "ready", "Earlier result", "older"),
+            older,
             make_problem(draft, "draft", "Private", "never"),
             make_problem(failed, "failed", "Failed", "never"),
             make_problem(queued, "queued", "Queued", "never"),
@@ -2581,6 +2586,9 @@ async fn public_catalog_only_shows_ready_problems_and_matching_proofs() {
             "status=proved&background=written-proof&tag.subject=physics",
             vec![proved],
         ),
+        ("tag.status=proved&limit=1", vec![proved]),
+        ("tag.status=disproved&limit=1", vec![]),
+        ("tag.status=proved&tag.status=unproved", vec![proved, open_id, older_id]),
         ("status=all&background=unknown", vec![open_id, older_id]),
         ("status=all&background=prior-solution", vec![]),
         ("status=unproved&background=written-proof", vec![]),
