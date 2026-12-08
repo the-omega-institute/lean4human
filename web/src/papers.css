@@ -50,7 +50,7 @@
 .paper-progress-heading { justify-content: space-between; }
 .paper-progress-heading h2 { font: 650 var(--section-title)/1.25 var(--heading-font); }
 .paper-steps {
-  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
   list-style: none; margin: 1.35rem 0 1rem; padding: 0;
 }
 .paper-steps li {

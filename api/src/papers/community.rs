@@ -8,7 +8,6 @@ pub(super) use governance::{account_status, can_report_concern, submission_limit
 
 pub(super) const REVIEWABLE: [&str; 2] = ["pending", "adjudicating"];
 const DAY_MS: i64 = 86_400_000;
-const HOUR_MS: i64 = 3_600_000;
 const REVOKED: ApiError = ApiError(StatusCode::FORBIDDEN, "paper_participation_restricted");
 
 fn date_after(now: DateTime, delay: i64) -> DateTime {
@@ -284,7 +283,7 @@ async fn review(
                         credits.push(text_field(prior_vote, "account")?);
                     }
                 }
-                set.extend(doc!{"status":"verified","executeAfter":date_after(now,HOUR_MS),"credits":credits});
+                set.extend(doc! {"status":"verified","credits":credits});
             }
             PaperDecision::Return => {
                 set.extend(doc! {"status":"changes-requested","active":false});
