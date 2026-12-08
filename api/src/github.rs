@@ -145,7 +145,8 @@ struct Flow {
 }
 
 pub(crate) struct GitHub {
-    oauth: Option<(OAuth, Provider)>,
+    oauth: Option<OAuth>,
+    provider: Option<Provider>,
     db: Database,
     identities: OnceCell<Collection<Identity>>,
     flows: OnceCell<Collection<Flow>>,
@@ -165,18 +166,11 @@ impl GitHub {
                 if !client.trim().is_empty() && !secret.trim().is_empty() =>
             {
                 let browser = browser.ok_or("GitHub binding requires NyxID browser sign-in")?;
-                Some((
-                    OAuth {
-                        client: client.clone(),
-                        secret: secret.clone(),
-                        callback: format!("{}{CALLBACK}", browser.public_origin()),
-                    },
-                    Provider {
-                        http: provider_client().https_only(true).build()?,
-                        #[cfg(test)]
-                        mock_provider: None,
-                    },
-                ))
+                Some(OAuth {
+                    client: client.clone(),
+                    secret: secret.clone(),
+                    callback: format!("{}{CALLBACK}", browser.public_origin()),
+                })
             }
             _ => {
                 return Err(
@@ -184,8 +178,18 @@ impl GitHub {
                 )
             }
         };
+        let provider = if oauth.is_some() {
+            Some(Provider {
+                http: provider_client().https_only(true).build()?,
+                #[cfg(test)]
+                mock_provider: None,
+            })
+        } else {
+            None
+        };
         Ok(Self {
             oauth,
+            provider,
             db: db.clone(),
             identities: OnceCell::new(),
             flows: OnceCell::new(),
@@ -253,7 +257,7 @@ impl GitHub {
 
     #[cfg(test)]
     pub(crate) fn mock_provider(&mut self, base: &Url) {
-        let (_, provider) = self.oauth.as_mut().unwrap();
+        let provider = self.provider.as_mut().unwrap();
         let http = provider_client().no_proxy().build().unwrap();
         provider.mock_provider = Some((http, base.clone()));
     }
@@ -347,7 +351,7 @@ pub(crate) async fn start(
 ) -> Result<Json<Authorization>> {
     let (browser, session) = verified_browser_session(&app, &headers)?;
     browser.origin(&headers)?;
-    let (oauth, _) = app.github.oauth.as_ref().ok_or(UNAVAILABLE)?;
+    let oauth = app.github.oauth.as_ref().ok_or(UNAVAILABLE)?;
     let state = secret();
     let verifier = secret();
     let mut url = Url::parse(AUTHORIZE).expect("GitHub authorize URL");
@@ -400,7 +404,10 @@ pub(crate) async fn callback(
     if headers.contains_key("origin") && browser.origin(&headers).is_err() {
         return account(None, "failed");
     }
-    let Some((oauth, provider)) = &app.github.oauth else {
+    let Some(oauth) = &app.github.oauth else {
+        return account(None, "unavailable");
+    };
+    let Some(provider) = &app.github.provider else {
         return account(None, "unavailable");
     };
     let Some(state) = query.state.as_deref().filter(|s| valid_state(s)) else {
