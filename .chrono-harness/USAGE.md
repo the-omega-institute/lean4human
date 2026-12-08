@@ -4,6 +4,19 @@
 
 Run `mise trust` and `mise run harness-setup` from the repository root. The default `pinned` policy uses the committed versions and platform SHA-256 checksums in the [mise recipe](../.config/mise/conf.d/chrono-harness.toml). Clean CI installs the same tools. After a temporary channel override, run the default setup again to restore the committed selection.
 
+## Open the first configuration PR
+
+After setup in a new repository with a single parentless commit, create its first integration worktree from the remote default branch.
+
+```sh
+mise exec -- chrono-worktree start --host-root . --config .chrono-harness/worktree.json --kind integration --name first-setup --path ../first-setup
+cd ../first-setup
+mise trust
+mise run harness-setup
+```
+
+Commit the generated host configuration in that worktree and open the PR against the repository's default branch. After the first commit gains a successor, worktree creation follows the registered workflow target.
+
 ## Update the upstream template
 
 The application upstream for Lean4Human is the dev branch of Chrono App Template. Copier manages the tool choices in `template-answers.yml`. This repository maintains its own [application file registry](FILEMAP.json). [Upstream template](https://github.com/ChronoAIProject/chrono-app-template)

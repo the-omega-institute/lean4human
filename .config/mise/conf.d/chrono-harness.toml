@@ -17,11 +17,11 @@ linux-x64 = { url = "https://github.com/chrono-harness/chrono-harness-cache/rele
 macos-arm64 = { url = "https://github.com/chrono-harness/chrono-harness-cache/releases/download/v0.1.11/chrono-cache-macos-aarch64", checksum = "sha256:051dc2d99c0517761dc4278420881baac72e823f2fe98133379e01f5c6873e7c" }
 
 [tools."http:chrono-ci"]
-version = "0.1.22"
+version = "0.1.23"
 bin = "chrono-ci"
 [tools."http:chrono-ci".platforms]
-linux-x64 = { url = "https://github.com/chrono-harness/chrono-harness-ci/releases/download/v0.1.22/chrono-ci-linux-x86_64", checksum = "sha256:3831ac658910a1ab7fbcc6ba461896a338b57c10cfb11a0a26e5d5be26d85f0e" }
-macos-arm64 = { url = "https://github.com/chrono-harness/chrono-harness-ci/releases/download/v0.1.22/chrono-ci-macos-aarch64", checksum = "sha256:937a39d9a4230b2863c699409ed485ecd9e1ca7e646cb638334f29240179036b" }
+linux-x64 = { url = "https://github.com/chrono-harness/chrono-harness-ci/releases/download/v0.1.23/chrono-ci-linux-x86_64", checksum = "sha256:0bf00e297a52d8dba0f698861cc44e44953e8a73b96a7c9ff925c9452e7c00cb" }
+macos-arm64 = { url = "https://github.com/chrono-harness/chrono-harness-ci/releases/download/v0.1.23/chrono-ci-macos-aarch64", checksum = "sha256:7147abf3bda5fa0cffaede523c8e535b89428f5ecc1b069b96e69798e04f9b8d" }
 
 [tools."http:chrono-diagnostics"]
 version = "0.1.8"
@@ -45,11 +45,11 @@ linux-x64 = { url = "https://github.com/chrono-harness/chrono-harness-runner/rel
 macos-arm64 = { url = "https://github.com/chrono-harness/chrono-harness-runner/releases/download/v0.1.37/chrono-harness-macos-aarch64", checksum = "sha256:5af5a027385695ef4ec1f3265d11bab444aa8996dcf69e6d87c5a913d1b4621e" }
 
 [tools."http:chrono-host-bootstrap"]
-version = "0.1.16"
+version = "0.1.17"
 bin = "chrono-host-bootstrap"
 [tools."http:chrono-host-bootstrap".platforms]
-linux-x64 = { url = "https://github.com/chrono-harness/chrono-harness-host-bootstrap/releases/download/v0.1.16/chrono-host-bootstrap-linux-x86_64", checksum = "sha256:b3b3ef6f1e822f02564b4dec59b1bef4a2abce195aadbdaacd256ba99a745777" }
-macos-arm64 = { url = "https://github.com/chrono-harness/chrono-harness-host-bootstrap/releases/download/v0.1.16/chrono-host-bootstrap-macos-aarch64", checksum = "sha256:d2176db9b119e4c4d255a4ba8523b7156fd243118d1129ddc61210607537e861" }
+linux-x64 = { url = "https://github.com/chrono-harness/chrono-harness-host-bootstrap/releases/download/v0.1.17/chrono-host-bootstrap-linux-x86_64", checksum = "sha256:230c1afa13c190a0cf929b0ec914494cc214658242c2d343898f866f92bc12e3" }
+macos-arm64 = { url = "https://github.com/chrono-harness/chrono-harness-host-bootstrap/releases/download/v0.1.17/chrono-host-bootstrap-macos-aarch64", checksum = "sha256:3806135d2217d4b2eb53810ad5465e746c8f2ec9218e852cead3de946420006c" }
 
 [tools."http:chrono-host-release"]
 version = "0.1.15"
@@ -150,11 +150,11 @@ linux-x64 = { url = "https://github.com/chrono-harness/chrono-harness-test-git/r
 macos-arm64 = { url = "https://github.com/chrono-harness/chrono-harness-test-git/releases/download/v0.1.7/chrono-test-git-profile-macos-aarch64", checksum = "sha256:613a76d5c08ca70b1ad3f28bcf033173664fd6dfd78e7f9de3ce789c0ec2e3db" }
 
 [tools."http:chrono-worktree"]
-version = "0.1.25"
+version = "0.1.27"
 bin = "chrono-worktree"
 [tools."http:chrono-worktree".platforms]
-linux-x64 = { url = "https://github.com/chrono-harness/chrono-harness-worktree/releases/download/v0.1.25/chrono-worktree-linux-x86_64", checksum = "sha256:0f04a8c043a481bdea991676fe9d3ea6fba281169f0924432c3b0261d9141b72" }
-macos-arm64 = { url = "https://github.com/chrono-harness/chrono-harness-worktree/releases/download/v0.1.25/chrono-worktree-macos-aarch64", checksum = "sha256:c1ffaf9b8dc45a594209bc5920a4d06b39728a9a0bbb919c4b6763e456bdc0ac" }
+linux-x64 = { url = "https://github.com/chrono-harness/chrono-harness-worktree/releases/download/v0.1.27/chrono-worktree-linux-x86_64", checksum = "sha256:75bb7c95c640d9784474e8cfe1b8deb630a911f1e2ddaf5cb819cf0c9addae2a" }
+macos-arm64 = { url = "https://github.com/chrono-harness/chrono-harness-worktree/releases/download/v0.1.27/chrono-worktree-macos-aarch64", checksum = "sha256:9fe2f596811d1f6974e9edf0cbaafc894ae5a07edeab20992b397468919063d2" }
 
 [tools.rust]
 version = "1.95.0"

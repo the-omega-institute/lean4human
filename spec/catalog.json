@@ -36,7 +36,8 @@
       "acceptance": [
         "Run the registered harness-setup in a fresh checkout without Python and execute the selected released tools from outside the worktree.",
         "Adopt a published stable Copier release and install stable component releases.",
-        "The first push on a derived host inventories its actual default branch using the original GitHub event, including a custom default branch name."
+        "The first push on a derived host inventories its actual default branch using the original GitHub event, including a custom default branch name.",
+        "The first integration worktree starts from the derived host's observed remote default branch when its initial commit has no parents. Later worktrees use the registered workflow target."
       ],
       "requires": [
         "main/component-ownership",

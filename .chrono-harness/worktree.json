@@ -4,6 +4,7 @@
   "diagnostics_program": "chrono-diagnostics",
   "registration_program": "chrono-judge-registration",
   "remote": "origin",
+  "initial_remote_default": true,
   "git": {
     "program": "git",
     "expected_version": null,
