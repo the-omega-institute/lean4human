@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useLayoutEffect, useState } from 'react'
 import type { FormEvent } from 'react'
 import { SkillInvocation } from './SkillInvocation'
 import { ArrowDown, ArrowUpRight, BookOpenText, FileText } from 'lucide-react'
@@ -6,16 +6,15 @@ import { PaperProgress, PaperStatus } from './PaperProgress'
 import { ConsensusTally, PaperHistory, PublicAlias } from './PaperHistory'
 import { PaperInventory, ResultTarget, RoundProblems } from './PaperInventory'
 import { paperCommentPrompt, paperReviewPrompt, paperSubmitPrompt } from './agentPrompt'
-import { formatEventTime, pageHref, type Locale } from './locale'
+import { formatEventTime, type Locale } from './locale'
 import en from './messages/en/papers.json'
 import zh from './messages/zh/papers.json'
 import { ownerActions, paperRequest } from './papers'
 import type { Paper, PaperListPage } from './papers'
+import { paperHref, type PaperRoute } from './paperRoutes'
 
 type Copy = typeof en & Record<string, string>
 const catalogs: Record<string, Copy> = { en, zh }
-const paperHref = (locale: Locale, id: string, mine: boolean) =>
-  pageHref(locale, 'papers') + '?id=' + encodeURIComponent(id) + (mine ? '&view=mine' : '')
 function errorMessage(copy: Copy, err: unknown) {
   return (err instanceof Error && copy[err.message]) || copy.unavailable
 }
@@ -80,7 +79,7 @@ function PaperList({ locale, subject, mine, copy }: { locale: Locale; subject: s
     </>}
     {page?.papers.length === 0 && <p>{copy.empty}</p>}
     <ul className="paper-list">{page?.papers.map(row => <li key={row.id}>
-      <a className="paper-record" href={paperHref(locale, row.id, mine)}
+      <a className="paper-record" href={paperHref(locale, { id: row.id, mine })}
         aria-labelledby={'paper-title-' + row.id} aria-describedby={'paper-meta-' + row.id}>
         <FileText className="paper-record-icon" aria-hidden="true" size={23} />
         <span className="paper-record-text">
@@ -142,7 +141,7 @@ function PublicRoundRecords({ kind, paper, copy, locale, commentId }: {
     return () => controller.abort()
   }, [paper.id, cursor, kind, retry, commentId])
   useEffect(() => {
-    if (commentId && comments.some(row => row.id === commentId)) document.getElementById('comment-' + commentId)?.scrollIntoView()
+    if (commentId && (!location.hash || location.hash === '#paper-comments') && comments.some(row => row.id === commentId)) document.getElementById('comment-' + commentId)?.scrollIntoView()
   }, [comments, commentId])
   return <section className="paper-records" id={'paper-' + kind}>
     {kind === 'comments' ? <h3>{copy.commentAuthors}</h3> : <h2>{copy.versions}</h2>}
@@ -151,7 +150,7 @@ function PublicRoundRecords({ kind, paper, copy, locale, commentId }: {
         const index = paper.points.findIndex(point => point.locator === comment.locator)
         return <li key={comment.id} id={'comment-' + comment.id}>
           <div className="paper-correction-byline"><PublicAlias id={comment.contributor} copy={copy} />
-            <a href={paperHref(locale, paper.id, false) + '&comment=' + encodeURIComponent(comment.id) + '#paper-comments'}><time dateTime={comment.createdAt}>{formatEventTime(locale, comment.createdAt) ?? comment.createdAt}</time></a>
+            <a href={paperHref(locale, { id: paper.id, commentId: comment.id }) + '#paper-comments'}><time dateTime={comment.createdAt}>{formatEventTime(locale, comment.createdAt) ?? comment.createdAt}</time></a>
           </div>
           {comment.message.length > 200
             ? <details className="paper-correction-text" open={commentId === comment.id || undefined}>
@@ -161,20 +160,20 @@ function PublicRoundRecords({ kind, paper, copy, locale, commentId }: {
           {comment.locator && (index >= 0 ? <a href={'#point-' + (index + 1)}>{comment.locator}</a> : <span>{comment.locator}</span>)}{' '}
         </li>
       })}</ul>
-      {commentId && <a href={paperHref(locale, paper.id, false) + '#paper-comments'}>{copy.allComments}</a>}
+      {commentId && <a href={paperHref(locale, { id: paper.id }) + '#paper-comments'}>{copy.allComments}</a>}
       {!comments.length && !loading && !error && <p>{copy.noComments}</p>}
       <details><summary>{copy.commentPrompt}</summary>
         <SkillInvocation locale={locale} label={copy.commentPrompt} prompt={paperCommentPrompt(locale, paper.id)} />
       </details>
     </>}
     {kind === 'versions' && <ul>{versions.map(version => <li key={version.id}>
-      <a href={paperHref(locale, version.id, false)} aria-current={version.id === paper.id ? 'page' : undefined}>{version.title} · <code>{version.id}</code></a>{' '}
+      <a href={paperHref(locale, { id: version.id })} aria-current={version.id === paper.id ? 'page' : undefined}>{version.title} · <code>{version.id}</code></a>{' '}
       <PaperStatus status={version.status} copy={copy} />
       <div className="paper-correction-byline">
         {version.submittedAt && <small>{copy.submittedOn}{' '}<time dateTime={version.submittedAt}>{formatEventTime(locale, version.submittedAt) ?? version.submittedAt}</time></small>}
         {version.contributor && <><small>{copy.roundSubmitter}</small><PublicAlias id={version.contributor} copy={copy} /></>}
       </div>
-      {version.supersedes && <a href={paperHref(locale, version.supersedes, false)}>{copy.previousRound}</a>}
+      {version.supersedes && <a href={paperHref(locale, { id: version.supersedes })}>{copy.previousRound}</a>}
     </li>)}</ul>}
     {error && <><p role="alert">{copy.unavailable}</p><button type="button" onClick={() => setRetry(value => value + 1)}>{copy.retry}</button></>}
     {loading && <p role="status">{copy.loading}</p>}
@@ -182,7 +181,11 @@ function PublicRoundRecords({ kind, paper, copy, locale, commentId }: {
   </section>
 }
 
-function Detail({ locale, subject, id, mine, copy, commentId }: { locale: Locale; subject: string | null; id: string; mine: boolean; copy: Copy; commentId: string | null }) {
+function Detail({ locale, subject, id, route, copy, hash }: {
+  locale: Locale; subject: string | null; id: string; route: PaperRoute; copy: Copy; hash: string
+}) {
+  const mine = Boolean(subject && route.mine)
+  const { commentId } = route
   const [paper, setPaper] = useState<Paper>()
   const [error, setError] = useState('')
   const [refresh, setRefresh] = useState(0)
@@ -196,6 +199,11 @@ function Detail({ locale, subject, id, mine, copy, commentId }: { locale: Locale
       .catch(err => { if (!controller.signal.aborted) { setPaper(undefined); setError(errorMessage(copy, err)) } })
     return () => controller.abort()
   }, [endpoint, subject, refresh, copy])
+  useLayoutEffect(() => {
+    if (paper && hash && !hash.startsWith('#point-') && hash !== '#paper-plan') {
+      document.getElementById(hash.slice(1))?.scrollIntoView({ block: 'start' })
+    }
+  }, [paper, hash])
   async function withdraw() {
     if (!subject) return
     setWithdrawing(true)
@@ -209,7 +217,7 @@ function Detail({ locale, subject, id, mine, copy, commentId }: { locale: Locale
   const actions = paper && ownerActions(paper)
   const results = new Map(paper?.planResults?.map(result => [result.locator, result]))
   const blockedIndex = paper?.points.findIndex(point => point.locator === paper.blockedLocator) ?? -1
-  return <><a className="back-link" href={pageHref(locale, 'papers') + (mine ? '?view=mine' : '')}>← {mine ? copy.mine : copy.back}</a>
+  return <><a className="back-link" href={paperHref(locale, { mine })}>← {mine ? copy.mine : copy.back}</a>
     {error && <p role="alert">{error}</p>}
     {!paper && !error && <p role="status">{copy.loading}</p>}
     {paper && <><header className="paper-reading-heading">
@@ -238,7 +246,7 @@ function Detail({ locale, subject, id, mine, copy, commentId }: { locale: Locale
           {actions?.revise && <p>{copy.blockedRevision}</p>}
         </>}
         {paper.moderationReason && <p>{paper.moderationReason}</p>}
-        {(paper.isOwner || paper.canComment) && paper.supersedes && <p><a href={paperHref(locale, paper.supersedes, mine)}>{copy.previousRound}</a></p>}
+        {(paper.isOwner || paper.canComment) && paper.supersedes && <p><a href={paperHref(locale, { id: paper.supersedes, mine })}>{copy.previousRound}</a></p>}
         <RoundProblems paper={paper} results={results} locale={locale} copy={copy} />
         {(results.size > 0 || Boolean(paper.feedback?.length)) && <div className="paper-progress-links">
           {results.size > 0 && <a href="#paper-plan">{copy.itemResults.replace('{count}', String(results.size)).replace('{total}', String(paper.pointCount))}</a>}
@@ -258,7 +266,7 @@ function Detail({ locale, subject, id, mine, copy, commentId }: { locale: Locale
       } />
       {paper.supersedes && Boolean(paper.addressedComments?.length) && <section className="paper-records">
         <h2>{copy.addressedCorrections}</h2><ul>{paper.addressedComments?.map(id => <li key={id}>
-          <a href={paperHref(locale, paper.supersedes!, false) + '&comment=' + encodeURIComponent(id) + '#paper-comments'}>{copy.previousCorrection} · <code>{id}</code></a>
+          <a href={paperHref(locale, { id: paper.supersedes!, commentId: id }) + '#paper-comments'}>{copy.previousCorrection} · <code>{id}</code></a>
         </li>)}</ul>
       </section>}
       {Boolean(paper.revisionFindings?.length) && <section className="paper-records">
@@ -267,7 +275,7 @@ function Detail({ locale, subject, id, mine, copy, commentId }: { locale: Locale
           {finding.objectionResponse && <p>{copy.objectionResponse} · {finding.objectionResponse}</p>}
         </article>)}
       </section>}
-      <PaperInventory paper={paper} results={results} locale={locale} copy={copy} />
+      <PaperInventory paper={paper} results={results} locale={locale} copy={copy} route={route} hash={hash} />
       {paper.feedback?.map((report, i) => <details key={i} id={i === 0 ? 'paper-feedback' : undefined}><summary>{copy.feedback} {i + 1}</summary>
         <p>{report.coverage}</p>{report.checks.map(check => <div key={check.locator}>
           <p><strong>{check.locator}</strong> · {check.evidence}</p>
@@ -282,19 +290,25 @@ function Detail({ locale, subject, id, mine, copy, commentId }: { locale: Locale
   </>
 }
 
-export default function PapersPage({ locale, subject, query }: { locale: Locale; subject: string | null; query: URLSearchParams }) {
+export default function PapersPage({ locale, subject, route, hash }: {
+  locale: Locale; subject: string | null; route: PaperRoute | null; hash: string
+}) {
   const copy = catalogs[locale] ?? en
-  const id = query.get('id')
-  const mine = Boolean(subject && query.get('view') === 'mine')
-  const href = pageHref(locale, 'papers')
-  if (id) return <main className="shell papers-page"><Detail key={JSON.stringify([id, subject])} commentId={query.get('comment')} locale={locale} subject={subject} id={id} mine={mine} copy={copy} /></main>
+  const id = route?.id
+  const mine = Boolean(subject && route?.mine)
+  const href = paperHref(locale, {})
+  useLayoutEffect(() => {
+    if (!id && hash) document.getElementById(hash.slice(1))?.scrollIntoView({ block: 'start' })
+  }, [id, hash])
+  if (!route) return <main className="shell papers-page"><a className="back-link" href={href}>← {copy.back}</a><p role="alert">{copy.not_found}</p></main>
+  if (id) return <main className="shell papers-page"><Detail key={JSON.stringify([id, subject])} locale={locale} subject={subject} id={id} route={route} hash={hash} copy={copy} /></main>
   return <main className="shell papers-page">
     {mine ? <>
       <a className="back-link" href={href}>← {copy.heading}</a>
       <h1>{copy.mine}</h1>
     </> : <>
       <header className="paper-catalog-heading"><h1>{copy.heading}</h1>
-        {subject && <a href={href + '?view=mine'}>{copy.mine}</a>}
+        {subject && <a href={paperHref(locale, { mine: true })}>{copy.mine}</a>}
       </header>
       <p className="paper-catalog-intro">{copy.catalogIntro}</p>
     </>}

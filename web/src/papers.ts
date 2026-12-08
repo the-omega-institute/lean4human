@@ -1,7 +1,5 @@
 import { expectedSubjectHeader } from './account.ts'
-
-export const dispositions = ['create', 'local', 'external', 'derived', 'uncertain'] as const
-export type DispositionKind = typeof dispositions[number]
+import type { DispositionKind } from './paperRoutes.ts'
 type JSONObject = Record<string, unknown>
 export type Disposition = {
   kind: DispositionKind; reason: string; searchEvidence: string; target?: string

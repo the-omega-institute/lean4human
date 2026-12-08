@@ -1,8 +1,8 @@
-import { useState } from 'react'
+import { useLayoutEffect, useState } from 'react'
 import { ArrowRight, Terminal } from 'lucide-react'
 import { agentPromptModes, buildAgentParticipationPrompt } from './agentPrompt'
 import type { AgentPromptMode } from './agentPrompt'
-import { pageHref } from './locale'
+import { agentQuickstartId, pageHref } from './locale'
 import type { Locale } from './locale'
 import { messages } from './messages'
 import { allProblems, catalogHref } from './problems'
@@ -21,7 +21,11 @@ export function AgentQuickstart({ locale }: { locale: Locale }) {
   const prompt = buildAgentParticipationPrompt(locale, mode)
   const [noteBefore, noteAfter = ''] = copy.agentNote.split('{account}')
 
-  return <section className="agent-quickstart" id="agent-quickstart" aria-labelledby="agent-quickstart-heading">
+  useLayoutEffect(() => {
+    if (location.hash === '#' + agentQuickstartId) document.getElementById(agentQuickstartId)?.scrollIntoView()
+  }, [locale])
+
+  return <section className="agent-quickstart" id={agentQuickstartId} aria-labelledby="agent-quickstart-heading">
     <header className="agent-quickstart-header">
       <div className="agent-quickstart-intro">
         <p className="agent-quickstart-eyebrow engraved-label"><Terminal size={14} strokeWidth={2} aria-hidden="true" />{copy.agentEyebrow}</p>

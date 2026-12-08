@@ -1,10 +1,11 @@
 import { paperCommentPrompt } from './agentPrompt'
 import { SkillInvocation } from './SkillInvocation'
-import { useLayoutEffect, useSyncExternalStore } from 'react'
+import { useLayoutEffect } from 'react'
 import { ChevronDown } from 'lucide-react'
 import { MathText } from './MathText'
-import { navigationEvent, type Locale } from './locale'
-import { dispositions, hasPublicProblem, roundProblemItems, type DispositionKind, type Paper, type PaperPoint, type PlanResult } from './papers'
+import type { Locale } from './locale'
+import { dispositions, paperHref, type DispositionKind, type PaperRoute } from './paperRoutes'
+import { hasPublicProblem, roundProblemItems, type Paper, type PaperPoint, type PlanResult } from './papers'
 import { problemHref } from './problems'
 import './paperInventory.css'
 
@@ -102,46 +103,29 @@ function ItemReading({ point, paper, locale, copy, statement, result }: {
   </div>
 }
 
-function subscribeAddress(listener: () => void) {
-  window.addEventListener('hashchange', listener)
-  window.addEventListener('popstate', listener)
-  window.addEventListener(navigationEvent, listener)
-  return () => {
-    window.removeEventListener('hashchange', listener)
-    window.removeEventListener('popstate', listener)
-    window.removeEventListener(navigationEvent, listener)
-  }
-}
-const currentAddress = () => window.location.href
-
-export function PaperInventory({ paper, results, locale, copy }: {
-  paper: Paper; results: ReadonlyMap<string, PlanResult>; locale: Locale; copy: Copy
+export function PaperInventory({ paper, results, locale, copy, route, hash }: {
+  paper: Paper; results: ReadonlyMap<string, PlanResult>; locale: Locale; copy: Copy; route: PaperRoute; hash: string
 }) {
-  const address = useSyncExternalStore(subscribeAddress, currentAddress)
-  const url = new URL(address)
-  const fragment = /^#point-(heading-)?([1-9]\d*)$/.exec(url.hash)
+  const fragment = /^#point-(heading-)?([1-9]\d*)$/.exec(hash)
   const pointNumber = Number(fragment?.[2])
   const selected = paper.points[pointNumber - 1]
   const counts = new Map<DispositionKind, number>()
   for (const { disposition } of paper.points) {
     if (disposition) counts.set(disposition.kind, (counts.get(disposition.kind) ?? 0) + 1)
   }
-  const requestedFilter = dispositions.find(kind => kind === url.searchParams.get('disposition') && counts.has(kind))
+  const requestedFilter = route.disposition && counts.has(route.disposition) ? route.disposition : undefined
   // A source link can lead to a main item outside the current filter.
   const filter = selected && selected.disposition?.kind !== requestedFilter ? undefined : requestedFilter
 
   function filterHref(kind?: DispositionKind) {
-    const next = new URL(address)
-    if (kind) next.searchParams.set('disposition', kind)
-    else next.searchParams.delete('disposition')
-    return next.pathname + next.search + '#paper-plan'
+    return paperHref(locale, { ...route, disposition: kind }) + '#paper-plan'
   }
 
   useLayoutEffect(() => {
-    const destination = document.getElementById(url.hash.slice(1))
-    if (url.hash === '#paper-plan' || selected) destination?.scrollIntoView({ block: 'start' })
+    const destination = document.getElementById(hash.slice(1))
+    if (hash === '#paper-plan' || selected) destination?.scrollIntoView({ block: 'start' })
     if (selected) document.getElementById('point-heading-' + pointNumber)?.focus({ preventScroll: true })
-  }, [address, pointNumber, selected, url.hash])
+  }, [filter, pointNumber, selected, hash])
 
   return <section className="paper-inventory" aria-labelledby="paper-plan">
     <h2 id="paper-plan" tabIndex={-1}>{copy.dispositionPlan}</h2>

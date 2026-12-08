@@ -5,6 +5,7 @@ import { addTagFilter, allProblems, browseProblems, removeTagFilter, selectedTag
 import enProblems from './messages/en/problems.json' with { type: 'json' }
 import zhProblems from './messages/zh/problems.json' with { type: 'json' }
 import type { ProblemDetail, ProofInscription } from './problems.ts'
+import { dispositions, paperHref } from './paperRoutes.ts'
 
 test('historical attribution uses only the cited names and year in each language', () => {
   const origin = { proposers: ['Ada', 'Emil'], year: 1957, referenceIndex: 1 }
@@ -73,12 +74,65 @@ test('shareable page links use the explicit language and survive switching back 
   for (const path of ['/api/auth/nyxid/login', '/assets/index.js', '/en/other']) assert.equal(isPortalPath(path), false)
 })
 
+test('published agent quickstart links open the home section in either language', () => {
+  for (const [locale, other] of [['en', 'zh'], ['zh', 'en']]) {
+    const url = new URL('/' + locale + '/#agent-quickstart', 'https://app.test')
+    assert.deepEqual(resolveRoute(url, other), { locale, page: 'home', suffix: '/#agent-quickstart' })
+    assert.equal(languageLocation(url, other), '/' + other + '/#agent-quickstart')
+  }
+})
+
 test('direct story links resolve and switch between English and Chinese', () => {
   for (const [locale, other] of [['en', 'zh'], ['zh', 'en']]) {
     const url = new URL(`/${locale}/story`, 'https://app.test')
     assert.equal(isPortalPath(url.pathname), true)
     assert.deepEqual(resolveRoute(url, other), { locale, page: 'story', suffix: '/story' })
     assert.equal(languageLocation(url, other), `/${other}/story`)
+  }
+})
+
+test('paper bookmarks migrate to localized reading paths and keep their anchors', () => {
+  const id = '6b17ecd029676c97f0c62451'
+  const comment = 'rM-_2HY' + 'A'.repeat(36)
+  for (const [query, path, hash] of [
+    ['', '', '#paper-submit'],
+    ['?view=mine', '/mine', ''],
+    ['?id=' + id, '/' + id, '#paper-timeline'],
+    ['?view=mine&id=' + id, '/mine/' + id, ''],
+    ['?id=' + id + '&comment=' + comment, '/' + id + '/comments/' + comment, '#paper-comments'],
+    ['?id=' + id + '&disposition=local', '/' + id + '/disposition/local', '#point-4'],
+    ['?view=mine&id=' + id + '&disposition=derived&comment=' + comment, '/mine/' + id + '/comments/' + comment + '/disposition/derived', '#paper-plan'],
+  ]) {
+    const old = new URL('https://app.test/zh/papers' + query + hash)
+    const canonical = new URL('/zh/papers' + path + hash, old)
+    assert.equal(resolveRoute(old, null).suffix, '/papers' + path + hash)
+    assert.deepEqual(resolveRoute(old, null), resolveRoute(canonical, 'en'))
+    assert.equal(isPortalPath(canonical.pathname), true)
+    assert.equal(languageLocation(old, 'en'), '/en/papers' + path + hash)
+    assert.equal(languageLocation(new URL(languageLocation(old, 'en'), old), 'zh'), canonical.pathname + hash)
+  }
+})
+
+test('paper path selects the exact revision, correction and filter on every visit', () => {
+  const id = '6b17ecd029676c97f0c62451'
+  const commentId = 'Abc_de-f' + 'A'.repeat(35)
+  for (const mine of [false, true]) {
+    for (const disposition of dispositions) {
+      const selection = { id, mine, commentId, disposition }
+      const link = new URL(paperHref('en', selection), 'https://app.test')
+      assert.equal(link.search, '')
+      link.search = '?id=111111111111111111111111&view=mine&disposition=other'
+      assert.deepEqual(resolveRoute(link, null).paper, selection)
+      assert.equal(languageLocation(link, 'zh'), paperHref('zh', selection))
+    }
+  }
+  const encoded = new URL('https://app.test/en/papers/' + id.toUpperCase() + '/comments/%41' + commentId.slice(1))
+  assert.equal(languageLocation(encoded, 'en'), paperHref('en', { id, commentId }))
+  for (const path of ['?id=mine', '?id=..', '/%ZZ', '/' + id + '/comments/%2F', '/' + id + '/unexpected']) {
+    const result = resolveRoute(new URL('https://app.test/en/papers' + path), null)
+    assert.equal(result.page, 'papers')
+    assert.equal(result.paper, null)
+    assert.equal(result.suffix, '/papers/unavailable')
   }
 })
 
