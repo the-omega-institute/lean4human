@@ -154,7 +154,7 @@
   "timeline": "Round timeline",
   "participants": "Participants",
   "datesUnavailable": "Dates are unavailable for this round.",
-  "reviewDay": "Daily review totals · {supports} approvals / {objections} objections",
+  "reviewDay": "Daily reviews · Approvals ({supports}) · Objections ({objections})",
   "undatedReviews": "Reports with no recorded date: {count}.",
   "statusDateUnavailable": "“{status}” has no recorded date.",
   "roundSubmitter": "Inventory submitter",
