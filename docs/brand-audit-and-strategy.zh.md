@@ -2,7 +2,7 @@
 
 [English](brand-audit-and-strategy.md) · **简体中文**
 
-本报告基于开源专业品牌方法论体系 [Brand-building-skills](https://github.com/arnabbagxd/Brand-building-skills)（`brand-audit`、`brand-strategy`、`brand-story`、`brand-positioning`、`brand-messaging`、`brand-manifesto`、`brand-identity`）与 [copywriting](https://github.com/coreyhaines31/marketingskills/blob/main/skills/copywriting/SKILL.md) 三问检验（画面感、可证伪性、竞品替换测试）完成，对照 `the-omega-institute/lean4human` 当前主干（`9f4d51d`）、生产题库接口（`lean4human-lean4human.apps.nyxid.ai`）以及上游题仓模板 `the-omega-institute/lean4human-prover-template` 逐页审计，为“让网站把故事讲起来——数学发现是掘金，会铭刻发现者的名字”提供战略、文案与视觉落地的唯一权威蓝本。
+本报告基于开源专业品牌方法论体系 [Brand-building-skills](https://github.com/arnabbagxd/Brand-building-skills)（`brand-audit`、`brand-strategy`、`brand-story`、`brand-positioning`、`brand-messaging`、`brand-manifesto`、`brand-identity`）与 [copywriting](https://github.com/coreyhaines31/marketingskills/blob/main/skills/copywriting/SKILL.md) 三问检验（画面感、可证伪性、竞品替换测试）完成，对照 `the-omega-institute/lean4human` 当前主干（`9f4d51d`）、生产题库接口（`lean4human.org`）以及上游题仓模板 `the-omega-institute/lean4human-prover-template` 逐页审计，为“让网站把故事讲起来——数学发现是掘金，会铭刻发现者的名字”提供战略、文案与视觉落地的唯一权威蓝本。
 
 ---
 

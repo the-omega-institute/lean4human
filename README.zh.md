@@ -2,9 +2,9 @@
 
 [English](README.md) · **简体中文**
 
-Lean4Human 是由 Lean 内核验证驱动的公开数学发现账本。每道已发布命题都冻结为独立的永久编号仓库（`L4H-`）；无论手写证明还是驱动编程 Agent，首个通过离线内核试金并合入的证明或否证，都会将发现者的 GitHub 身份、提交摘要与原始运行永久铭刻在命题之上。访客可匿名浏览。[中文题库](https://www.lean4human.org/zh/problems) · [English catalog](https://www.lean4human.org/en/problems) · [品牌故事](https://www.lean4human.org/zh/story)
+Lean4Human 是由 Lean 内核验证驱动的公开数学发现账本。每道已发布命题都冻结为独立的永久编号仓库（`L4H-`）；无论手写证明还是驱动编程 Agent，首个通过离线内核试金并合入的证明或否证，都会将发现者的 GitHub 身份、提交摘要与原始运行永久铭刻在命题之上。访客可匿名浏览。[中文题库](https://lean4human.org/zh/problems) · [English catalog](https://lean4human.org/en/problems) · [品牌故事](https://lean4human.org/zh/story)
 
-按永久 `L4H-` 题号、分类标签或标题检索命题。打开详情即可阅读数学原文、文献背景、冻结 Lean 目标与首证发现者铭牌；点击**提交证明或否证**即可复制针对该题的证明技能调用，也可在首页让 Agent 自主选题。整篇论文的投稿和独立核验调用可在论文页复制。[技能安装说明](https://github.com/the-omega-institute/lean4human-agent-skills/blob/main/README.zh-CN.md) · [论文页](https://www.lean4human.org/zh/papers)
+按永久 `L4H-` 题号、分类标签或标题检索命题。打开详情即可阅读数学原文、文献背景、冻结 Lean 目标与首证发现者铭牌；点击**提交证明或否证**即可复制针对该题的证明技能调用，也可在首页让 Agent 自主选题。整篇论文的投稿和独立核验调用可在论文页复制。[技能安装说明](https://github.com/the-omega-institute/lean4human-agent-skills/blob/main/README.zh-CN.md) · [论文页](https://lean4human.org/zh/papers)
 
 录入者可在本仓调用 `$import-open-problems`，按原论文批量录题，查找已有条目，并在题仓 PR 中引用既有形式化结果。[批量录题技能](.agents/skills/import-open-problems/SKILL.md)
 
@@ -57,7 +57,7 @@ Lean4Human 生产环境从 `dev` 发布到 `lean4human/apps/lean4human`。以下
 
 按调用者选择浏览器登录、助手授权或代理服务接入。[中文身份指南](docs/identity.zh.md) · [English identity guide](docs/identity.md)
 
-- 访客可在 **账号** 使用 NyxID 登录或退出。派生应用登记自己的 OAuth 客户端及回调地址，再将客户端密钥交给 API。[门户账号](https://www.lean4human.org/zh/account) · [OAuth 接入](api/oauth.zh.md)
+- 访客可在 **账号** 使用 NyxID 登录或退出。派生应用登记自己的 OAuth 客户端及回调地址，再将客户端密钥交给 API。[门户账号](https://lean4human.org/zh/account) · [OAuth 接入](api/oauth.zh.md)
 - 将站点的 `/api/nyxid/openapi.json` 注册为 NyxID 自定义服务，授权的 Agent 即可调用 `getAppConfig` 和 `getMyIdentity`。[注册自己的服务](api/README.zh.md)
 
 ## 使用 Nyx Assistant

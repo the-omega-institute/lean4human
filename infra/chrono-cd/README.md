@@ -53,7 +53,7 @@ Complete the first deployment, then configure these settings in your generated r
 
 Every PR gets a `check` covering the affected components and harness setup. Changes to release inputs on the default branch run the application and deployment checks, then publish both images to GHCR. The production job reads the creation artifact from the same run, checks for newer releases under the deployment lock and updates against the current generation. **Deployments → production → View deployment** opens the verified site. The Summary includes its URL and version.
 
-This repository deploys `dev` to the Lean4Human organization's `apps / lean4human`. [Production site](https://www.lean4human.org/en/) · [Release workflow](../../.github/workflows/publish.yml)
+This repository deploys `dev` to the Lean4Human organization's `apps / lean4human`. [Production site](https://lean4human.org/en/) · [Release workflow](../../.github/workflows/publish.yml)
 
 ## Updates and recovery
 

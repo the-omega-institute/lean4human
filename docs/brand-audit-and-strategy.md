@@ -2,7 +2,7 @@
 
 **English** · [简体中文](brand-audit-and-strategy.zh.md)
 
-This report applies the open-source [Brand-building-skills](https://github.com/arnabbagxd/Brand-building-skills) methodology (`brand-audit`, `brand-strategy`, `brand-story`, `brand-positioning`, `brand-messaging`, `brand-manifesto`, `brand-identity`) together with the three-question copywriting gate (picturable, falsifiable, competitor swap test) from [copywriting](https://github.com/coreyhaines31/marketingskills/blob/main/skills/copywriting/SKILL.md). Every finding is grounded in the current `the-omega-institute/lean4human` trunk (`9f4d51d`), live production catalog data (`lean4human-lean4human.apps.nyxid.ai`), and the upstream topic template (`the-omega-institute/lean4human-prover-template`).
+This report applies the open-source [Brand-building-skills](https://github.com/arnabbagxd/Brand-building-skills) methodology (`brand-audit`, `brand-strategy`, `brand-story`, `brand-positioning`, `brand-messaging`, `brand-manifesto`, `brand-identity`) together with the three-question copywriting gate (picturable, falsifiable, competitor swap test) from [copywriting](https://github.com/coreyhaines31/marketingskills/blob/main/skills/copywriting/SKILL.md). Every finding is grounded in the current `the-omega-institute/lean4human` trunk (`9f4d51d`), live production catalog data (`lean4human.org`), and the upstream topic template (`the-omega-institute/lean4human-prover-template`).
 
 ---
 

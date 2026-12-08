@@ -194,16 +194,16 @@ NyxID 汇总直接角色和组继承角色授予的权限。如果某组已经�
 
 ### 按题库动作授权
 
-每个已登记动作可分别设置网页角色、Agent Key 角色和服务账号授权。服务账号申请 `lean4human:<动作 ID>`，以自己的主体调用。管理员可在 `problem.read` 的网页角色中勾选 viewer，同时在 Agent Key 角色中移除 viewer。即使由人类管理员创建，服务账号仍需获得自己的授权。六个动作涵盖组织话题创建和评论管理、草稿读写、发布和建仓恢复、证明复核。恢复建仓、证明重放及合入使用站点在已登记题仓上的 GitHub App 安装凭据，并核对原冻结输入或已验证的尝试。[动作指南](https://www.lean4human.org/zh/permission-guide)
+每个已登记动作可分别设置网页角色、Agent Key 角色和服务账号授权。服务账号申请 `lean4human:<动作 ID>`，以自己的主体调用。管理员可在 `problem.read` 的网页角色中勾选 viewer，同时在 Agent Key 角色中移除 viewer。即使由人类管理员创建，服务账号仍需获得自己的授权。六个动作涵盖组织话题创建和评论管理、草稿读写、发布和建仓恢复、证明复核。恢复建仓、证明重放及合入使用站点在已登记题仓上的 GitHub App 安装凭据，并核对原冻结输入或已验证的尝试。[动作指南](https://lean4human.org/zh/permission-guide)
 
 ### 用组织服务账号发布题目
 
 1. 在 NyxID 打开部署组织的「服务账号」，创建常规服务账号。在「Allowed Scopes」中填写 `lean4human:problem.publish`。为发布任务保存客户端凭据，并从详情复制**服务账号 ID**。
-2. 以部署组织管理员身份登录 Lean4Human，打开「账号 → 组织权限 → 发布或恢复题目 → 组织服务账号」，填入账号 ID，选择「加入服务账号」并保存。每次新增 ID 时，本站使用管理员的 OAuth 授权核对 NyxID 记录的 `id`、`owner_id`、`purpose=general` 和 `is_active=true`。要从 CLI 管理授权，在「可授予此动作的服务账号」登记该账号并保存，再用本人的个人 Agent Key 经组织已有 NyxID 连接调用授权接口。本站核对当前组织管理员角色。[发布指南和 CLI 示例](https://www.lean4human.org/zh/permission-guide#service-account-publication)
+2. 以部署组织管理员身份登录 Lean4Human，打开「账号 → 组织权限 → 发布或恢复题目 → 组织服务账号」，填入账号 ID，选择「加入服务账号」并保存。每次新增 ID 时，本站使用管理员的 OAuth 授权核对 NyxID 记录的 `id`、`owner_id`、`purpose=general` 和 `is_active=true`。要从 CLI 管理授权，在「可授予此动作的服务账号」登记该账号并保存，再用本人的个人 Agent Key 经组织已有 NyxID 连接调用授权接口。本站核对当前组织管理员角色。[发布指南和 CLI 示例](https://lean4human.org/zh/permission-guide#service-account-publication)
 3. 使用客户端凭据向 NyxID 令牌端点提交 `grant_type=client_credentials` 和 `scope=lean4human:problem.publish`。向 `POST /api/v1/problems/publications` 发送完整的 JSON 题面，以 `Authorization: Bearer <access_token>` 传入令牌，以 `Idempotency-Key` 传入为本次发布生成的小写 UUID。正文填写中英文题名和陈述、假设、Lean 目标、原始出处，以及 `targetRegistration` 中的目标类型、作者、原文位置、既有成果归功和双语用途。没有可生成标识的英文标题时，填写 `statementSlug`。任务用这一次请求即可发题。
 4. 将幂等键与原文一起保存。若响应丢失，使用同一键和相同内容重试。成功响应包含永久 `problemId` 和建仓进度。同一发布者用已使用的键提交不同有效内容会收到 409。采用草稿工作流时，仍可将已保存的版本（例如 `{"revision":3}`）提交到 `POST /api/v1/admin/problems/{id}/publish`。两个入口每次都核对 `problem.publish`。[发布接口](../api/src/publishing-openapi.json)
 
-站点指南提供可复制的脚本和完整 JSON 题面，说明如何核对回执中的 `publishedBy` 与服务账号 ID、恢复授权后读回原题号，以及如何使用发布授权恢复失败的建仓。[用脚本发布题目](https://www.lean4human.org/zh/permission-guide#service-account-publication)
+站点指南提供可复制的脚本和完整 JSON 题面，说明如何核对回执中的 `publishedBy` 与服务账号 ID、恢复授权后读回原题号，以及如何使用发布授权恢复失败的建仓。[用脚本发布题目](https://lean4human.org/zh/permission-guide#service-account-publication)
 
 | NyxID 配置 | Lean4Human 可使用的依据 |
 | --- | --- |
