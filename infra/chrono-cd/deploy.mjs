@@ -37,14 +37,20 @@ function organizationMatches(live, desired) {
   return (live?.env?.NYXID_ORG_ID ?? publisher) === desired.NYXID_ORG_ID;
 }
 
+function fixedReplicasMatch(live, replicas) {
+  return live?.replicas === replicas && !live.autoscaling;
+}
+
 export function updateSpec(current, services) {
   const spec = structuredClone(current.spec);
-  for (const [name, { image, env }] of Object.entries(services)) {
+  for (const [name, { image, env, replicas }] of Object.entries(services)) {
     const live = spec?.services?.[name];
     if (live?.image?.split(/[:@]/)[0] !== image.split(/[:@]/)[0]) {
       throw new Error('Cannot deploy ' + name + ' because its image belongs to a different repository');
     }
     live.image = image;
+    live.replicas = replicas;
+    delete live.autoscaling;
     if (!organizationMatches(live, env)) live.env = { ...live.env, ...env };
   }
   // image_digest is the registry observation on a GET, not part of the writable spec.
@@ -52,13 +58,17 @@ export function updateSpec(current, services) {
   return spec;
 }
 
-function verifyStatus(status, images) {
+function verifyStatus(status, images, spec) {
   if (!policy.route_serving(status?.phase === 'ready', status?.route?.serving === true)) {
     throw new Error('Deployment verification failed with cluster phase ' + (status?.phase ?? 'unknown') +
       ', route.serving=' + String(status?.route?.serving));
   }
   for (const [name, { image }] of Object.entries(images)) {
     const service = status.services?.[name];
+    const desired = spec.services[name];
+    if (!desired.autoscaling && service?.replicas !== (desired.replicas ?? 1)) {
+      throw new Error(name + ' replicas: expected ' + (desired.replicas ?? 1) + ', observed ' + service?.replicas);
+    }
     const digest = image.split('@')[1];
     const readyPods = service?.pods?.filter(pod => pod.ready === true) ?? [];
     const allDigests = readyPods.every(pod => {
@@ -106,9 +116,9 @@ export async function deploy(options, manifest, {
     checkIdentity(current, options);
     spec = updateSpec(current, services);
   }
-  const matches = current ? Object.entries(services).map(([name, { image, env }]) => {
+  const matches = current ? Object.entries(services).map(([name, { image, env, replicas }]) => {
     const live = current.spec.services[name];
-    return live.image === image && organizationMatches(live, env);
+    return live.image === image && fixedReplicasMatch(live, replicas) && organizationMatches(live, env);
   }) : [false, false];
   let applied = current;
   if (policy.apply(Boolean(current), matches[0], matches[1])) {
@@ -121,14 +131,15 @@ export async function deploy(options, manifest, {
   }
   report('Reading cluster status at ' + target.paths.status + ', generation ' + applied.generation);
   const status = await call(target.paths.status);
-  verifyStatus(status, services);
+  verifyStatus(status, services, spec);
   const actual = await call(target.paths.app);
   checkIdentity(actual, options);
   if (!policy.same_rollout(integer(applied.generation), integer(actual.generation), actual.owner === applied.owner)) {
     throw new Error('The target app changed during deployment verification');
   }
-  for (const [name, { image, env }] of Object.entries(services)) {
+  for (const [name, { image, env, replicas }] of Object.entries(services)) {
     const live = actual.spec?.services?.[name];
+    if (!fixedReplicasMatch(live, replicas)) throw new Error(name + ' live replicas differ from the requested count');
     if (!organizationMatches(live, env)) {
       throw new Error(name + ' 的 NYXID_ORG_ID 与部署组织不符');
     }

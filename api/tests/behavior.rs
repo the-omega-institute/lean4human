@@ -1098,6 +1098,7 @@ async fn proxy_contract(redis_url: Option<String>) {
     };
     let a = replica().await;
     let b = replica().await;
+    let c = replica().await;
     let mut claims = json!({"iss":"https://id.example","aud":"portal","sub":"alice","nyx_service_id":"service","iat":now(),"exp":now()+60,"jti":"single"});
     let make = |c: &Value| {
         let mut h = HeaderMap::new();
@@ -1119,23 +1120,39 @@ async fn proxy_contract(redis_url: Option<String>) {
     assert_eq!(response["serviceId"], "admin-service");
     expect(&a, M::GET, "/api/v1/me", &make(&admin), Value::Null, 401).await;
     let h = make(&claims);
-    let (first, second) = tokio::join!(
-        call(&b, M::GET, "/api/v1/me", h.clone(), Value::Null),
-        call(&a, M::GET, "/api/v1/me", h.clone(), Value::Null)
+    let replicas = [&a, &b, &c];
+    let mut responses = futures_util::future::join_all(
+        replicas.map(|app| call(app, M::GET, "/api/v1/me", h.clone(), Value::Null)),
+    )
+    .await;
+    responses.sort_by_key(|(status, _, _)| *status);
+    assert_eq!(responses[0].0, StatusCode::OK);
+    assert_eq!(
+        responses[0].2,
+        json!({"subject":"alice","serviceId":"service"})
     );
-    let (accepted, replayed) = if first.0 == StatusCode::OK {
-        (first, second)
-    } else {
-        (second, first)
-    };
-    assert_eq!(accepted.0, StatusCode::OK);
-    assert_eq!(accepted.2, json!({"subject":"alice","serviceId":"service"}));
-    assert_eq!(replayed.0, StatusCode::UNAUTHORIZED);
-    assert_eq!(replayed.2, json!({"error":"invalid_identity"}));
-    drop(a);
-    drop(b);
+    for (status, _, body) in &responses[1..] {
+        assert_eq!(*status, StatusCode::UNAUTHORIZED);
+        assert_eq!(*body, json!({"error":"invalid_identity"}));
+    }
+
+    let fresh = ["first", "second", "third"].map(|id| {
+        let mut unique = claims.clone();
+        unique["jti"] = json!(id);
+        make(&unique)
+    });
+    futures_util::future::join_all(
+        replicas
+            .into_iter()
+            .zip(&fresh)
+            .map(|(app, headers)| expect(app, M::GET, "/api/v1/me", headers, Value::Null, 200)),
+    )
+    .await;
+    drop((a, b, c));
     let a = replica().await;
-    expect(&a, M::GET, "/api/v1/me", &h, Value::Null, 401).await;
+    for claimed in [&h].into_iter().chain(&fresh) {
+        expect(&a, M::GET, "/api/v1/me", claimed, Value::Null, 401).await;
+    }
     claims["jti"] = json!("fresh");
     for (k, v) in [
         ("exp", json!(now() - 1)),
@@ -1924,7 +1941,6 @@ async fn public_catalog_snapshots_refresh_by_window_and_apply_durable_votes_loca
 
     let (env, db) = mongo_fixture().await;
     let problems = db.collection::<Document>("proofProblems");
-    let ballots = db.collection::<Document>("proofProblemVotes");
     let id = "L4H-20261207-120000-ABCD-Arithmetic";
     let late = "L4H-20261207-120001-ABCD-Geometry";
     let fixture = |problem_id, subject, key, published_at| {
@@ -1941,6 +1957,11 @@ async fn public_catalog_snapshots_refresh_by_window_and_apply_durable_votes_loca
         .unwrap();
 
     let app = Application::new(defaults(), &env).await.unwrap();
+    let writer = Application::new(defaults(), &env).await.unwrap();
+    writer.leaderboard.wait_for_startup().await;
+    writer.catalog_overview.wait_for_startup().await;
+    writer.catalog_taxonomy.wait_for_startup().await;
+    writer.hot_problems.wait_for_startup().await;
     app.leaderboard.wait_for_startup().await;
     let guest = HeaderMap::new();
     let alice = browser(&app, "alice", None);
@@ -1979,12 +2000,9 @@ async fn public_catalog_snapshots_refresh_by_window_and_apply_durable_votes_loca
         .insert_one(fixture(late, "Geometry", "geometry", 2))
         .await
         .unwrap();
-    let (_, session) = auth::verified_browser_session(&app, &bob).unwrap();
-    let voter = auth::sha256(&json!([session.issuer, session.subject]).to_string());
-    ballots
-        .insert_one(doc! {"problemId": id, "voter": voter})
-        .await
-        .unwrap();
+    let vote = format!("/api/v1/problems/{id}/vote");
+    expect(&writer, M::PUT, &vote, &bob, Value::Null, 204).await;
+    expect(&writer, M::PUT, &vote, &alice, Value::Null, 204).await;
     let commands = profile
         .count_documents(catalog_commands.clone())
         .await
@@ -2013,20 +2031,21 @@ async fn public_catalog_snapshots_refresh_by_window_and_apply_durable_votes_loca
 
     let personal = expect(&app, M::GET, hot, &bob, Value::Null, 200).await;
     assert_eq!(personal["problems"][0]["voted"], true);
-    assert_eq!(personal["problems"][0]["voteCount"], 1);
+    assert_eq!(personal["problems"][0]["voteCount"], 2);
     assert_eq!(
         profile.count_documents(catalog_commands).await.unwrap(),
         commands + 1
     );
     let lookup = profile
-        .find_one(doc! {"command.find": "proofProblemVotes"})
+        .find_one(doc! {"command.aggregate": "proofProblemVotes"})
         .await
         .unwrap()
         .unwrap();
     let command = lookup.get_document("command").unwrap();
+    let pipeline = command.get_array("pipeline").unwrap();
     assert_eq!(
-        command.get_document("projection").unwrap(),
-        &doc! {"_id": 0, "problemId": 1}
+        pipeline[0].as_document().unwrap(),
+        &doc! {"$match": {"problemId": {"$in": [id]}}}
     );
     assert_eq!(
         command.get_str("hint").unwrap(),
@@ -2040,8 +2059,8 @@ async fn public_catalog_snapshots_refresh_by_window_and_apply_durable_votes_loca
         Some(0)
     );
 
-    let vote = format!("/api/v1/problems/{id}/vote");
-    expect(&app, M::PUT, &vote, &alice, Value::Null, 204).await;
+    let carol = browser(&app, "carol", None);
+    expect(&app, M::PUT, &vote, &carol, Value::Null, 204).await;
     let voted = expect(&app, M::GET, hot, &guest, Value::Null, 200).await;
     assert_eq!(voted["problems"].as_array().unwrap().len(), 1);
     assert_eq!(voted["problems"][0]["voteCount"], 1);
@@ -2051,7 +2070,7 @@ async fn public_catalog_snapshots_refresh_by_window_and_apply_durable_votes_loca
             .count_documents(doc! {"command.aggregate":"proofProblems"})
             .await
             .unwrap(),
-        1
+        3
     );
 
     let (a, b, c) = tokio::join!(
@@ -2076,7 +2095,7 @@ async fn public_catalog_snapshots_refresh_by_window_and_apply_durable_votes_loca
     assert_eq!(options["subjectKeys"], json!(["Arithmetic", "Geometry"]));
     let ranking = expect(&app, M::GET, hot, &guest, Value::Null, 200).await;
     assert_eq!(ranking["problems"].as_array().unwrap().len(), 2);
-    assert_eq!(ranking["problems"][0]["voteCount"], 2);
+    assert_eq!(ranking["problems"][0]["voteCount"], 3);
     assert_eq!(ranking["problems"][1]["problemId"], late);
     db.run_command(doc! {"profile": 0}).await.unwrap();
     db.drop().await.unwrap();
@@ -2151,6 +2170,8 @@ async fn hot_problems_rank_durable_votes_from_verified_accounts() {
         .await
         .unwrap();
     let app = Application::new(defaults(), &env).await.unwrap();
+    let reader = Application::new(defaults(), &env).await.unwrap();
+    reader.hot_problems.wait_for_startup().await;
     let alice = browser(&app, "alice", None);
     let bob = browser(&app, "bob", None);
     let initial = expect(&app, M::GET, feed, &guest, Value::Null, 200).await;
@@ -2223,10 +2244,27 @@ async fn hot_problems_rank_durable_votes_from_verified_accounts() {
     }
     expect(&app, M::PUT, &path, &bob, Value::Null, 204).await;
     expect(&app, M::PUT, &ballot(newer), &alice, Value::Null, 204).await;
+    let across = expect(&reader, M::GET, feed, &bob, Value::Null, 200).await;
+    let rows = across["problems"].as_array().unwrap();
+    assert_eq!(rows[0]["problemId"], older);
+    assert_eq!(rows[0]["voteCount"], 2);
+    assert_eq!(rows[0]["voted"], true);
+    assert_eq!(rows[1]["problemId"], newer);
+    assert_eq!(rows[1]["voteCount"], 1);
+    assert_eq!(rows[1]["voted"], false);
     let public = expect(&app, M::GET, feed, &guest, Value::Null, 200).await;
     assert_eq!(public["problems"][0]["voteCount"], 2);
     assert_eq!(public["problems"][0]["voted"], false);
     assert_eq!(public["problems"][1]["voteCount"], 1);
+
+    // The writer's local order still puts the older problem first. A vote on
+    // the other replica ties the totals, so publication time decides the order.
+    expect(&reader, M::PUT, &ballot(newer), &bob, Value::Null, 204).await;
+    let tied = expect(&app, M::GET, feed, &bob, Value::Null, 200).await;
+    assert_eq!(tied["problems"][0]["problemId"], newer);
+    assert_eq!(tied["problems"][0]["voteCount"], 2);
+    assert_eq!(tied["problems"][1]["problemId"], older);
+    assert_eq!(tied["problems"][1]["voteCount"], 2);
 
     records
         .insert_one(record("62", "proved", "c".repeat(40)))
@@ -2263,6 +2301,13 @@ async fn hot_problems_rank_durable_votes_from_verified_accounts() {
     assert!(ranked
         .iter()
         .all(|problem| problem["problemId"] != off_rank));
+    let personal = expect(&app, M::GET, feed, &alice, Value::Null, 200).await;
+    assert_eq!(personal["problems"].as_array().unwrap().len(), 20);
+    assert!(personal["problems"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|row| row["problemId"] != off_rank));
     let path = ballot(off_rank);
     expect(&app, M::PUT, &path, &alice, Value::Null, 204).await;
     assert_eq!(

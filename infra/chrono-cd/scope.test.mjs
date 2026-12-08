@@ -16,6 +16,9 @@ const current = { name: opts.app, project: opts.project, owner_type: 'person', o
 
 test('scope restricts paths and query and fixes every non-image field in the live update', () => {
   const view = structuredClone(current);
+  view.spec.services['sample-web'].replicas = 1;
+  delete view.spec.services['sample-api'].replicas;
+  view.spec.services['sample-api'].autoscaling = { min_replicas: 1, max_replicas: 3, cpu_utilization: 65 };
   view.spec.services['sample-web'].image_digest = 'read-only';
   view.spec.services['sample-api'].env = { CUSTOM: 'keep' };
   view.spec.services.worker = { image: 'ghcr.io/other/worker:current', port: 8080, image_digest: 'read-only' };
@@ -31,6 +34,9 @@ test('scope restricts paths and query and fixes every non-image field in the liv
   assert.deepEqual(services.required.sort(), ['sample-api', 'sample-web', 'worker']);
   assert.deepEqual(services.properties.worker, { type: 'exact', value: { image: 'ghcr.io/other/worker:current', port: 8080 } });
   assert.deepEqual(services.properties['sample-api'].properties.env, { type: 'exact', value: { CUSTOM: 'keep' } });
+  assert.deepEqual(services.properties['sample-web'].properties.replicas, { type: 'exact', value: 2 });
+  assert.deepEqual(services.properties['sample-api'].properties.replicas, { type: 'exact', value: 3 });
+  assert.equal(services.properties['sample-api'].properties.autoscaling, undefined);
   assert.equal(services.properties['sample-web'].properties.image.type, 'string');
   assert.equal(services.properties['sample-web'].properties.image_digest, undefined);
 });
