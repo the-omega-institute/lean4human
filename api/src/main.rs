@@ -119,7 +119,7 @@ pub struct Application {
     problem_votes: Arc<votes::ProblemVotes>,
     account_contributions: contributions::AccountContributions,
     leaderboard: ActorRef<leaderboard::ContributorBoard>,
-    catalog_overview: ActorRef<problems::CatalogOverviewBoard>,
+    catalog_overview: problems::overview_view::LedgerView,
     catalog_taxonomy: ActorRef<problems::CatalogTaxonomyBoard>,
     hot_problems: ActorRef<votes::HotProblemsBoard>,
     identity: identity::Verifier,
@@ -218,10 +218,10 @@ impl Application {
             leaderboard: leaderboard::ContributorBoard::spawn(leaderboard::ContributorSource(
                 store.db.clone(),
             )),
-            catalog_overview: problems::CatalogOverviewBoard::spawn(problems::OverviewSource(
+            catalog_overview: problems::overview_view::LedgerView::new(
                 store.clone(),
                 public_problems.clone(),
-            )),
+            ),
             catalog_taxonomy: problems::CatalogTaxonomyBoard::spawn(problems::TaxonomySource(
                 store.clone(),
                 public_problems.clone(),
@@ -334,31 +334,38 @@ async fn serve() -> std::result::Result<(), &'static str> {
         .local_addr()
         .map_err(|_| "read_listener_address")?
         .port();
+    let (first_attempt, warmed) = tokio::sync::oneshot::channel();
+    let publisher = app.catalog_overview.run(first_attempt);
+    tokio::pin!(publisher);
+    // Give a fresh install one catalog query budget before serving requests.
+    // If the query takes longer, the same publisher continues alongside HTTP.
+    tokio::select! {
+        _ = &mut publisher => unreachable!(),
+        _ = tokio::time::timeout(problems::MAX_TIME, warmed) => {},
+    }
     tracing::info!(event = "service_listening", port);
     let server =
         axum::serve(listener, api).with_graceful_shutdown(summer::signal::shutdown_signal("api"));
     let served = tokio::select! {
         result = server => result,
+        _ = &mut publisher => unreachable!(),
         _ = app.problem_provisioner.run_pending_publishers() => unreachable!(),
         _ = proofs::run_pending(&app) => unreachable!(),
         _ = papers::execution::run_pending(&app) => unreachable!(),
     };
     let stops = tokio::join!(
         app.leaderboard.stop_gracefully(),
-        app.catalog_overview.stop_gracefully(),
         app.catalog_taxonomy.stop_gracefully(),
         app.hot_problems.stop_gracefully(),
     );
     tokio::join!(
         app.leaderboard.wait_for_shutdown(),
-        app.catalog_overview.wait_for_shutdown(),
         app.catalog_taxonomy.wait_for_shutdown(),
         app.hot_problems.wait_for_shutdown(),
     );
     stops.0.map_err(|_| "stop_leaderboard")?;
-    stops.1.map_err(|_| "stop_catalog_overview")?;
-    stops.2.map_err(|_| "stop_catalog_taxonomy")?;
-    stops.3.map_err(|_| "stop_hot_problems")?;
+    stops.1.map_err(|_| "stop_catalog_taxonomy")?;
+    stops.2.map_err(|_| "stop_hot_problems")?;
     served.map_err(|_| "serve_http")?;
     tracing::info!(event = "service_stopped");
     Ok(())

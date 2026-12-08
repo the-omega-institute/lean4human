@@ -377,7 +377,7 @@ async fn public_problem_openapi_lists_only_supported_statuses() {
 }
 
 #[tokio::test]
-async fn catalog_snapshots_reject_invalid_queries_before_reading_the_actor() {
+async fn catalog_snapshots_reject_invalid_queries_before_reading_data() {
     let app = Application::new(defaults(), &Settings::new())
         .await
         .unwrap();
@@ -431,8 +431,10 @@ async fn public_catalog_inscription_and_overview_require_the_first_landed_receip
     let app = mongo_app().await;
     let headers = HeaderMap::new();
     let overview = "/api/v1/problems/overview";
+    let startup = DateTime::now();
+    app.catalog_overview.refresh(startup).await.unwrap();
     let empty = expect(&app, M::GET, overview, &headers, Value::Null, 200).await;
-    let next_window = next_snapshot_window(DateTime::now());
+    let next_window = next_snapshot_window(startup);
     assert_eq!(
         empty,
         json!({
@@ -685,10 +687,7 @@ async fn public_catalog_inscription_and_overview_require_the_first_landed_receip
             assert_eq!(detail["proofs"][0]["proofSha"], "f".repeat(40));
         }
     }
-    app.catalog_overview
-        .ask(snapshots::RefreshAt(next_window))
-        .await
-        .unwrap();
+    app.catalog_overview.refresh(next_window).await.unwrap();
     assert_eq!(
         expect(&app, M::GET, overview, &headers, Value::Null, 200).await,
         json!({
@@ -1936,6 +1935,109 @@ async fn discussions_persist_and_guard_visibility_and_pagination() {
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
+async fn ledger_replicas_read_one_publication_and_do_not_aggregate_on_get() {
+    use futures_util::TryStreamExt;
+    use mongodb::bson::{doc, DateTime, Document};
+
+    let (env, db) = mongo_fixture().await;
+    let catalog = db.collection::<Document>("proofProblems");
+    catalog
+        .insert_one(doc! {
+            "problemId": "L4H-20261207-120000-ABCD-Arithmetic", "stage": "ready",
+        })
+        .await
+        .unwrap();
+    let a = Application::new(defaults(), &env).await.unwrap();
+    let b = Application::new(defaults(), &env).await.unwrap();
+    let c = Application::new(defaults(), &env).await.unwrap();
+    let path = "/api/v1/problems/overview";
+    let guest = HeaderMap::new();
+    let first = expect(&a, M::GET, path, &guest, Value::Null, 503).await;
+    assert_eq!(first["error"], "catalog_data_unavailable");
+
+    db.run_command(doc! {"profile": 2, "filter": {"$or": [
+        {"command.aggregate": "proofProblems"}, {"command.find": "catalogSnapshots"}
+    ]}})
+    .await
+    .unwrap();
+    let at = DateTime::now();
+    let (ra, rb, rc) = tokio::join!(
+        a.catalog_overview.refresh(at),
+        b.catalog_overview.refresh(at),
+        c.catalog_overview.refresh(at)
+    );
+    ra.unwrap();
+    rb.unwrap();
+    rc.unwrap();
+    let saved = expect(&a, M::GET, path, &guest, Value::Null, 200).await;
+    assert_eq!(saved["totalProblems"], 1);
+    for replica in [&b, &c] {
+        assert_eq!(
+            expect(replica, M::GET, path, &guest, Value::Null, 200).await,
+            saved
+        );
+    }
+    let profile = db.collection::<Document>("system.profile");
+    let aggregates: Vec<Document> = profile
+        .find(doc! {"command.aggregate": "proofProblems"})
+        .await
+        .unwrap()
+        .try_collect()
+        .await
+        .unwrap();
+    let ledger_computations = aggregates
+        .iter()
+        .filter(|entry| {
+            entry
+                .get_document("command")
+                .unwrap()
+                .get_array("pipeline")
+                .unwrap()
+                .iter()
+                .any(|stage| {
+                    stage
+                        .as_document()
+                        .and_then(|stage| stage.get_document("$group").ok())
+                        .is_some_and(|group| group.contains_key("totalProblems"))
+                })
+        })
+        .count();
+    assert_eq!(ledger_computations, 1);
+    assert!(
+        profile
+            .count_documents(doc! {"command.find": "catalogSnapshots",
+            "command.filter._id": "overview"})
+            .await
+            .unwrap()
+            >= 3
+    );
+
+    // A new replica must serve the published result even if it cannot initialize the source.
+    catalog
+        .drop_index("public_ready_problem_id_order")
+        .await
+        .unwrap();
+    db.run_command(doc! {"createIndexes": "proofProblems", "indexes": [{
+        "key": {"other": 1}, "name": "public_ready_problem_id_order"
+    }]})
+    .await
+    .unwrap();
+    let cold = Application::new(defaults(), &env).await.unwrap();
+    assert!(cold
+        .catalog_overview
+        .refresh(next_snapshot_window(at))
+        .await
+        .is_err());
+    assert_eq!(
+        expect(&cold, M::GET, path, &guest, Value::Null, 200).await,
+        saved
+    );
+    db.run_command(doc! {"profile": 0}).await.unwrap();
+    db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
 async fn public_catalog_snapshots_refresh_by_window_and_apply_durable_votes_locally() {
     use mongodb::bson::{doc, DateTime, Document};
 
@@ -1959,7 +2061,11 @@ async fn public_catalog_snapshots_refresh_by_window_and_apply_durable_votes_loca
     let app = Application::new(defaults(), &env).await.unwrap();
     let writer = Application::new(defaults(), &env).await.unwrap();
     writer.leaderboard.wait_for_startup().await;
-    writer.catalog_overview.wait_for_startup().await;
+    writer
+        .catalog_overview
+        .refresh(DateTime::now())
+        .await
+        .unwrap();
     writer.catalog_taxonomy.wait_for_startup().await;
     writer.hot_problems.wait_for_startup().await;
     app.leaderboard.wait_for_startup().await;
@@ -2008,7 +2114,7 @@ async fn public_catalog_snapshots_refresh_by_window_and_apply_durable_votes_loca
         .await
         .unwrap();
     let (a, b, c) = tokio::join!(
-        app.catalog_overview.ask(snapshots::RefreshAt(startup)),
+        app.catalog_overview.refresh(startup),
         app.catalog_taxonomy.ask(snapshots::RefreshAt(startup)),
         app.hot_problems.ask(snapshots::RefreshAt(startup)),
     );
@@ -2074,7 +2180,7 @@ async fn public_catalog_snapshots_refresh_by_window_and_apply_durable_votes_loca
     );
 
     let (a, b, c) = tokio::join!(
-        app.catalog_overview.ask(snapshots::RefreshAt(next)),
+        app.catalog_overview.refresh(next),
         app.catalog_taxonomy.ask(snapshots::RefreshAt(next)),
         app.hot_problems.ask(snapshots::RefreshAt(next)),
     );

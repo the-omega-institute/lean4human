@@ -3,14 +3,14 @@
     "get": {
       "operationId": "getProofCatalogOverview",
       "summary": "Public catalog overview snapshot",
-      "description": "Read the latest successful snapshot of public problems by verdict and unique inscribed discoverers by GitHub ID. The snapshot refreshes at startup and at UTC ten-minute boundaries. The required updatedAt field is an RFC 3339 UTC date-time for the start of the successful read.",
+      "description": "Read the latest published catalog overview. All API replicas read the same MongoDB document. Background refreshes run at startup and at UTC ten-minute boundaries. If a refresh fails, the previous publication remains available. The required updatedAt field is the RFC 3339 UTC start time of the successful source read. Discoverers are counted by distinct GitHub ID.",
       "responses": {
         "200": {
           "description": "Latest successful counts for the public proof catalog",
           "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CatalogOverview" } } }
         },
         "400": { "description": "Invalid catalog query" },
-        "503": { "description": "The first successful snapshot is not yet available" }
+        "503": { "description": "No catalog overview has been published, or the published result could not be read" }
       }
     }
   },

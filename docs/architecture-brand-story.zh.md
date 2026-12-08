@@ -33,7 +33,7 @@
 |                                                                              |
 |  1. Home (/{locale}/)                                                        |
 |     - Hero Masthead + Live Inscription Specimen (uses inscription)           |
-|     - Catalog Ledger Snapshot Bar (GET /api/v1/problems/overview, 10m Actor) |
+|     - Catalog ledger bar (GET /api/v1/problems/overview, 10m materialized view)|
 |     - 3-Step Gold-Mining Journey (Stake -> Lean Assay -> Permanent Name)     |
 |     - Hot Frontier Veins (/api/v1/problems/hot Actor + Vote)                 |
 |     - Inscribed Discoveries Gallery (proved/disproved + @discoverer plaque)  |
@@ -59,7 +59,7 @@
 |                  runId, runAttempt, runUrl, author { githubId, login }       |
 |  - GET /api/v1/problems          -> ProblemSummary (+ optional inscription)  |
 |  - GET /api/v1/problems/{id}     -> ProblemDetail  (+ optional inscription)  |
-|  - GET /api/v1/problems/overview -> CatalogOverviewBoard (Kameo Actor, 10m)  |
+|  - GET /api/v1/problems/overview -> catalogSnapshots / overview / published  |
 |  - GET /api/v1/problems/tags|subjects -> CatalogTaxonomyBoard (Kameo Actor)  |
 |  - GET /api/v1/problems/hot      -> HotProblemsBoard (Kameo Actor + Vote)    |
 |  - Verus policy: api/src/catalog_policy.rs & browser_policy.rs               |
@@ -67,9 +67,10 @@
                                        | ReadConcern::majority()
                                        v
 +------------------------------------------------------------------------------+
-|  MongoDB (Existing collections — ZERO schema migration)                      |
+|  MongoDB                                                                     |
 |  - proofProblems (stage="ready", proofDecision, acceptedSolution, repository) |
 |  - proofRecords  (_id -> UTC verifiedAt, verdict, proofSha, PR, run, author) |
+|  - catalogSnapshots (_id="overview", published counts and read time)         |
 +------------------------------------------------------------------------------+
 
 +------------------------------------------------------------------------------+
@@ -114,7 +115,7 @@
 - **时间来源**：直接从 `proofRecords._id`（MongoDB `ObjectId`）提取 UTC 秒级时间戳并格式化为 ISO-8601 `YYYY-MM-DDTHH:MM:SSZ`（无需新增字段，覆盖所有历史已验证记录）。
 - **URL 安全构造**：复用现有 `problems::repository_url` 与 `ProofRecord::public` 的校验规则；对 `ProblemSummary` 的聚合投影增加 `repository.url` 字段以便构造可信链接。
 
-#### B. `GET /api/v1/problems/overview`（公开账本概览，Kameo Actor 快照）
+#### B. `GET /api/v1/problems/overview`（公开账本物化视图）
 
 - **OpenAPI operationId**：`getProofCatalogOverview`（不接受多余查询参数，未知参数返回 `400 invalid_catalog_query`）。
 - **响应结构（`CatalogOverview`）**：
@@ -130,8 +131,8 @@
 }
 ```
 
-- **统计口径与 Actor 托管**：
-  - 由 `CatalogOverviewBoard` Kameo Actor（共用 `api/src/snapshots.rs`）在启动时及每个 UTC 整十分钟窗口后台聚合，HTTP 请求纯内存读取、不直接查询 MongoDB；失败时保留上次成功快照，首次成功前返回 `503`；
+- **统计口径与发布**
+  - 所有 API 副本按同一主键读取 MongoDB 中已发布的账本。刷新失败时仍显示上一次成功发布的统计和原始时间。首次发布前或点读失败时返回 HTTP 503。[账本发布与恢复](architecture.zh.md#发布命题账本)
   - 仅统计 `problems::ready()` 的公开就绪命题；
   - `unprovedProblems + provedProblems + disprovedProblems == totalProblems`（在 `api/src/catalog_policy.rs` 用 Verus 证明守恒与分类一致性）；
   - `proofDecision` 决定命题状态。对于能显示首解铭刻的命题，`inscribedDiscoverers` 按已接纳首解的 `author.githubId` 去重，并在前端账本条中以独立鎏金发现者格链向 `/{locale}/leaderboard`；

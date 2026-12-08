@@ -21,6 +21,9 @@ use tokio::sync::OnceCell;
 use url::Url;
 use utoipa::ToSchema;
 
+#[path = "problems/overview.rs"]
+pub(crate) mod overview_view;
+
 const INVALID_QUERY: ApiError = ApiError(StatusCode::BAD_REQUEST, "invalid_catalog_query");
 const INVALID_RECORD: ApiError =
     ApiError(StatusCode::SERVICE_UNAVAILABLE, "catalog_data_unavailable");
@@ -715,7 +718,7 @@ struct OverviewDiscoverer {
     repository_url: String,
 }
 
-#[derive(Clone, Serialize, ToSchema)]
+#[derive(Clone, Deserialize, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct CatalogOverview {
     /// UTC time at which this successful read began.
@@ -735,25 +738,7 @@ async fn overview(
     if raw.is_some_and(|query| !query.is_empty()) {
         return Err(INVALID_QUERY);
     }
-    app.catalog_overview
-        .ask(GetSnapshot)
-        .await
-        .map(Json)
-        .map_err(|_| INVALID_RECORD)
-}
-
-pub(super) type CatalogOverviewBoard = PeriodicSnapshot<OverviewSource>;
-
-pub(super) struct OverviewSource(pub(super) Arc<store::Store>, pub(super) Arc<PublicProblems>);
-
-impl SnapshotSource for OverviewSource {
-    type Snapshot = CatalogOverview;
-    const UNAVAILABLE: ApiError = INVALID_RECORD;
-
-    async fn load(&self, at: DateTime) -> Result<CatalogOverview> {
-        let updated_at = at.try_to_rfc3339_string().map_err(|_| INVALID_RECORD)?;
-        catalog_overview(self.1.collection(&self.0).await?, updated_at).await
-    }
+    app.catalog_overview.read().await.map(Json)
 }
 
 async fn catalog_overview(
