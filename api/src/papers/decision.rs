@@ -123,7 +123,7 @@ pub(super) async fn apply(a: &App, id: ObjectId) -> Result<()> {
             return Err(DATA);
         }
         rounds.update_many(doc!{"decisionSlot":slot,"_id":{"$ne":id},"status":{"$in":community::REVIEWABLE.to_vec()},"decisionWork":{"$ne":"select"}},
-            doc!{"$set":{"status":"superseded","active":false,"tickets":[]},"$push":{"milestones":milestone("superseded")},"$unset":{"decisionWork":""},"$inc":{"reviewRevision":1_i64}}).await?;
+            doc!{"$set":{"status":"superseded","active":false},"$pull":{"tickets":community::cancellable_tickets(mongodb::bson::DateTime::now())},"$push":{"milestones":milestone("superseded")},"$unset":{"decisionWork":""},"$inc":{"reviewRevision":1_i64}}).await?;
         rounds
             .update_one(key, doc! {"$unset":{"decisionWork":""}})
             .await?;
@@ -156,7 +156,7 @@ pub(super) async fn apply(a: &App, id: ObjectId) -> Result<()> {
             Some("verified")
         }
         Some(chosen) if chosen != id => {
-            update = doc! {"$set":{"status":"superseded","active":false,"tickets":[]},"$unset":{"qualifiedCredits":"","decisionWork":""},"$inc":{"reviewRevision":1_i64}};
+            update = doc! {"$set":{"status":"superseded","active":false},"$pull":{"tickets":community::cancellable_tickets(mongodb::bson::DateTime::now())},"$unset":{"qualifiedCredits":"","decisionWork":""},"$inc":{"reviewRevision":1_i64}};
             Some("superseded")
         }
         None if recorded_work.is_none() => return Ok(()),

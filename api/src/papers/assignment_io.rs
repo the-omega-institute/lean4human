@@ -9,7 +9,7 @@ use kameo::{
 use mongodb::bson::DateTime;
 use std::{convert::Infallible, sync::Weak};
 
-const DAY_MS: i64 = 86_400_000;
+const ASSIGNMENT_TTL_MS: i64 = 2 * 60 * 60 * 1000;
 const LOST_LEASE: ApiError = ApiError(
     StatusCode::SERVICE_UNAVAILABLE,
     "paper_dispatch_lease_expired",
@@ -120,11 +120,48 @@ fn assignment(row: &Document, ticket: &Document) -> Result<Value> {
 }
 
 fn remaining_seats() -> Document {
-    let limit = doc! {"$cond":[{"$eq":["$status","adjudicating"]},1,
+    let required = doc! {"$cond":[{"$eq":["$status","adjudicating"]},1,
     {"$subtract":[{"$ifNull":["$approvalThreshold",3]},{"$ifNull":["$approvals",0]}]}]};
     let reserved = doc! {"$size":{"$filter":{"input":{"$ifNull":["$tickets",[]]},
     "as":"ticket","cond":{"$eq":["$$ticket.claimed",true]}}}};
-    doc! {"$subtract":[limit,reserved]}
+    // One additional reviewer can work while another account holds its seat.
+    doc! {"$subtract":[{"$add":[required, 1_i64]}, reserved]}
+}
+
+/// Fold expired tickets into counters before reusing the slots. A ticket ID can match
+/// this atomic removal only once. Closing a round and a concurrent sweep may both
+/// see the same ticket without producing a second debit.
+async fn collect_expired(
+    rounds: &Collection<Document>,
+    now: DateTime,
+    lease_valid: &Document,
+) -> Result<()> {
+    let mut expired = rounds
+        .aggregate([
+            doc! {"$match":{"tickets.expiresAt":{"$lte":now},"$expr":lease_valid}},
+            doc! {"$project":{"tickets":{"$filter":{"input":"$tickets","as":"ticket",
+            "cond":{"$lte":["$$ticket.expiresAt",now]}}}}},
+        ])
+        .await?;
+    while let Some(row) = expired.try_next().await? {
+        let round = row.get_object_id("_id").map_err(|_| DATA)?;
+        for ticket in docs(&row, "tickets")? {
+            let id = text_field(ticket, "id")?;
+            let mut increment = doc! {"reviewRevision":1_i64};
+            if ticket.get_i32("timeoutPenalty").ok() == Some(1) {
+                let account = text_field(ticket, "account")?;
+                increment.insert(format!("reviewTimeouts.{account}"), 1_i64);
+            }
+            rounds
+                .update_one(
+                    doc! {"_id":round,"tickets":{"$elemMatch":{"id":id,"expiresAt":{"$lte":now}}},
+                    "$expr":lease_valid},
+                    doc! {"$pull":{"tickets":{"id":id}},"$inc":increment},
+                )
+                .await?;
+        }
+    }
+    Ok(())
 }
 
 pub(crate) async fn inspect(app: &App, query: Inspect) -> Result<Inspection> {
@@ -135,10 +172,7 @@ pub(crate) async fn inspect(app: &App, query: Inspect) -> Result<Inspection> {
     if let Some(task) = own_assignment(rounds, &query.account, now, &lease_valid).await? {
         return Ok(Inspection::Existing(task));
     }
-    rounds.update_many(
-        doc! {"status":{"$in":REVIEWABLE.to_vec()},"tickets.expiresAt":{"$lte":now},"$expr":&lease_valid},
-        doc! {"$pull":{"tickets":{"expiresAt":{"$lte":now}}},"$inc":{"reviewRevision":1_i64}},
-    ).await?;
+    collect_expired(rounds, now, &lease_valid).await?;
     let mut eligible = doc! {"status":{"$in":REVIEWABLE.to_vec()},"decisionWork":{"$ne":"select"},
     "owner":{"$ne":&query.account},"reviewAuthors":{"$ne":&query.account},
     "tickets.account":{"$ne":&query.account},"votes.account":{"$ne":&query.account},
@@ -175,7 +209,7 @@ pub(crate) async fn inspect(app: &App, query: Inspect) -> Result<Inspection> {
             }
             candidates.push(Candidate {
                 round,
-                available: usize::try_from(row.get_i32("available").map_err(|_| DATA)?)
+                available: usize::try_from(row.get_i64("available").map_err(|_| DATA)?)
                     .map_err(|_| DATA)?,
                 guard: revision(&row)?,
             });
@@ -200,14 +234,14 @@ pub(crate) async fn commit(app: &App, plan: Commit) -> Result<Outcome> {
     check_reviewer(app, &plan.account).await?;
     let id = plan.ticket.to_hex();
     let issued = plan.ticket.timestamp();
-    let expires = DateTime::from_millis(issued.timestamp_millis() + DAY_MS);
+    let expires = DateTime::from_millis(issued.timestamp_millis() + ASSIGNMENT_TTL_MS);
     let lease_valid = doc! {"$lt":["$$NOW",plan.until]};
     let mut guard = plan.candidate.guard.clone();
     guard.insert(
         "$expr",
         doc! {"$and":[&lease_valid,{"$lt":["$$NOW",expires]}]},
     );
-    let ticket = doc! {"account":&plan.account,"id":&id,"claimed":true,"issuedAt":issued,"expiresAt":expires};
+    let ticket = doc! {"account":&plan.account,"id":&id,"claimed":true,"issuedAt":issued,"expiresAt":expires,"timeoutPenalty":1_i32};
     let written = rounds
         .find_one_and_update(
             guard,

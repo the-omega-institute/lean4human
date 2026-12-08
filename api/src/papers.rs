@@ -467,7 +467,7 @@ async fn mine(State(a): State<App>, h: HeaderMap, Query(q): Query<Page>) -> Resu
     let (issuer, sub, _) = auth::paper_principal(&a, &h, &Method::GET, false).await?;
     let key = account_key(&issuer, &sub);
     let c = collection(&a).await?;
-    let points = c.count_documents(doc! {"credits":&key}).await?;
+    let points = community::credits(c, &key).await?;
     let mut data = page(c, doc! {"owner":&key}, q).await?;
     data["credits"] = json!(points);
     data["pendingLimit"] = json!(community::submission_limit(&a, &key, points).await?);
@@ -559,7 +559,7 @@ async fn submit(
     }
     // Validate the exact output a reviewer will receive before committing a round.
     view(&row)?;
-    let points = c.count_documents(doc! {"credits":&owner}).await?;
+    let points = community::credits(c, &owner).await?;
     let limit = community::submission_limit(&a, &owner, points).await?;
     if limit == 0 {
         return Err(ApiError(
@@ -720,7 +720,7 @@ async fn withdraw(
 ) -> Result<Json<Value>> {
     let (issuer, subject, _) = auth::paper_principal(&a, &h, &Method::POST, false).await?;
     let saved=collection(&a).await?.find_one_and_update(doc!{"_id":parse_id(&raw)?,"owner":account_key(&issuer,&subject),"decisionWork":{"$ne":"select"},"$or":[{"status":{"$in":community::REVIEWABLE.to_vec()}},{"status":"verified","decisionSlot":{"$exists":false}}]},
-        doc!{"$set":{"status":"withdrawn","active":false,"credits":[],"tickets":[]},"$push":{"milestones":milestone("withdrawn")}}).return_document(ReturnDocument::After).await?.ok_or(STALE)?;
+        doc!{"$set":{"status":"withdrawn","active":false,"credits":[]},"$pull":{"tickets":community::cancellable_tickets(mongodb::bson::DateTime::now())},"$push":{"milestones":milestone("withdrawn")}}).return_document(ReturnDocument::After).await?.ok_or(STALE)?;
     Ok(Json(summary(&saved)?))
 }
 #[derive(OpenApi)]
