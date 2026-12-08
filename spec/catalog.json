@@ -52,7 +52,8 @@
       "acceptance": [
         "Both health endpoints respond and /api/app serves the chosen name and appearance to the same-origin website.",
         "The protected read-only operation verifies a NyxID assertion for this service. Replicas sharing a stream accept an assertion once across restarts. The actor uses the chrono-kameo-es library. The architecture guide compares direct MongoDB CRUD, volatile actors, write-behind, durable-first streams, indexed MongoDB and Elasticsearch projections, crash recovery and scaling limits. The architecture guide documents independent write-behind queue selection (bounded memory by default, Redis Streams or Kafka), broker acknowledgement and stream ownership. MongoDB is the default for events and snapshots. Redis Streams is an alternative EventStore. Recovery replays events after the MongoDB snapshot and optional idle cleanup removes only covered log entries. The public site also works without identity configuration.",
-        "The API registers its shared application with summer-rs. The mounted public configuration endpoint uses that instance. The service listens on PORT (default 3001) and exits with an error if the port cannot be bound.",
+        "The API registers its shared application with summer-rs. The mounted public configuration endpoint uses that instance. The service listens on PORT (default 3001) and exits with an error if the port cannot be bound. The Vite development proxy forwards same-origin HTTP and WebSocket requests to the same port.",
+        "A derived portal renders account, admin and permission-guide through the shared account shell. Product routes, including account subpages, use the same browser session and remain under the host's control.",
         "The local development task starts a persistent MongoDB on loopback or uses the supplied MONGODB_URI. Restarting the API preserves discussions."
       ]
     },
@@ -70,7 +71,7 @@
       "title": "Deploy with the derived repository’s images and identity",
       "behavior": "Maintainers publish their web and API images, then use chrono-cd to create and update a personal or organization-owned app.",
       "acceptance": [
-        "Publish two linux/amd64 GHCR images running as numeric non-root users. The spec uses actual build digests and service names derived from the app name.",
+        "Publish two linux/amd64 GHCR images running as numeric non-root users. Each service is built once. Smoke-test its immutable manifest digest before publishing that same digest to GHCR and to the deployment spec. Service names derive from the app name. Manual publishing verifies the complete branch delta against the default-branch merge base (first parent for a commit already on the default branch) through the registered file checks, or inventories a parentless commit.",
         "Use platform concurrency and partial-update semantics for an existing app. Route / and /api on the same site to the respective healthy services.",
         "Every PR gets a required check aggregating affected suites. Deploy enabled repositories from the default branch, using a target-scoped credential in their production environment.",
         "Create and update Lean4Human with two Web replicas and three API replicas. Preserve unrelated live configuration, verify generation, routes, all five ready replicas and their running image digests, and publish the verified URL in GitHub Deployments and the workflow summary.",

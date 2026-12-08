@@ -1,0 +1,69 @@
+---
+name: chrono-app-participate
+description: Connect an ordinary user's terminal agent to a deployed Chrono App, discover its public API, set up a personal NyxID connection, and perform the user's authorized actions with verifiable receipts.
+---
+
+# Participate in a deployed Chrono App
+
+Start with the HTTPS origin the user chose. Set `APP_URL` to that origin without the trailing slash. This skill works from a shell with HTTPS access, on a machine without a template checkout, Git, GitHub CLI, Node.js or an existing NyxID installation.
+
+## Discover what this deployment supports
+
+Read the public configuration and NyxID-facing OpenAPI document from that origin. Look up the operation the user requested, its path, method, input, security requirements and readback operation.
+
+```sh
+curl -fsS "$APP_URL/api/app"
+curl -fsS "$APP_URL/api/nyxid/openapi.json"
+```
+
+For public reads, call the advertised same-origin GET directly. Complete a public-only task here unless the user also requested a personal connection. For authenticated work, record the deployment's `agentService.id`, optional `catalogSlug`, and any published personal-connection authentication instructions. A tenant may offer a public API while accepting signed requests only through specific connections.
+
+## Install the official CLI and sign in
+
+Run `command -v nyxid`. If unavailable, use Step 1 of the official installer for the current user. On supported macOS and Linux targets, including WSL, a shell with Bash, curl and the standard system utilities can install the released binary. Running the CLI is enough for this workflow. [NyxID installation and supported platforms](https://github.com/ChronoAIProject/NyxID/blob/main/skills/INSTALL.md)
+
+The released Linux arm64 CLI uses the D-Bus runtime library. On a minimal Debian or Ubuntu installation, install the distribution package `libdbus-1-3` with the system administrator’s normal package manager if it is absent, then run the installer. If the loader reports `libdbus-1.so.3`, installing that package and retrying the installer restores the missing library.
+
+```sh
+installer=$(mktemp)
+curl -fsSL https://raw.githubusercontent.com/ChronoAIProject/NyxID/main/skills/nyxid/scripts/install.sh -o "$installer" && bash "$installer"
+rm -f "$installer"
+export PATH="$HOME/.local/bin:$PATH"
+nyxid --version
+```
+
+Run `nyxid whoami --output json` and retain the requesting account's subject for the identity check. Keep credentials in NyxID. If login is required on a headless machine, run `nyxid login --no-wait --output json`. Give the user the returned verification URL and user code to complete in their own browser. Keep its request ID. After the user completes approval, run `nyxid login resume <request-id> --output json` on the same machine/profile, then check `whoami` again. Preserve the pending request while awaiting consent.
+
+## Choose or create the user's connection
+
+Use `nyxid service list --output json`. For a published catalog service, verify its slug and canonical service ID against the site's configuration. Reuse an accessible connection or use `nyxid connect <catalog-slug>`. A site can also advertise an existing trusted connection directly. Use the intended personal connection ID for routing, and the advertised canonical catalog ID for identifying a catalog service's signed response.
+
+For a personal custom connection, match a live personal record (`credential_source.type=personal`) by exact HTTPS endpoint and the site's OpenAPI URL, with `auth_method=none` and token forwarding disabled. Resolve ambiguity using the user's intended connection. When it is missing, choose a free personal slug, set `SERVICE_SLUG`, and run the following once.
+
+```sh
+nyxid service add --custom --terminal --slug "$SERVICE_SLUG" --label "$APP_URL" \
+  --endpoint-url "$APP_URL" --openapi-spec-url "$APP_URL/api/nyxid/openapi.json" \
+  --auth-method none --output json
+```
+
+Set `SERVICE_ID` and `SERVICE_SLUG` from the returned connection. If creation was interrupted, find the existing matching record before retrying. Use `nyxid service show "$SERVICE_ID" --output json` to check the saved fields. Read `api/app` through this connection and match the direct response. Agent discovery can be checked with `nyxid mcp discover --output json`.
+
+```sh
+nyxid proxy request "$SERVICE_SLUG" api/app --via-service "$SERVICE_ID" --output json
+```
+
+For a deployment that explicitly supports signed personal custom connections, apply its published mode, audience and minimum delegation requirements to this connection. A tenant that specifies signed JWTs and `account:read` delegation can use the command below **when the local help lists both identity flags**. Set the audience to the tenant's advertised value.
+
+```sh
+nyxid service update "$SERVICE_ID" --identity-propagation-mode jwt \
+  --identity-jwt-audience "$AUDIENCE" --forward-access-token false \
+  --inject-delegation-token true --delegation-token-scope account:read
+```
+
+For older CLI builds, use the documented authenticated NyxID console update on the user's connection, then read it back. The existing REST endpoint is `PUT /api/v1/keys/{id}`; its fields are `identity_propagation_mode`, `identity_jwt_audience`, `forward_access_token`, `inject_delegation_token` and `delegation_token_scope`. Use the owner's normal NyxID session. NyxID rejects delegation injection for guests and operation-scoped Agent Keys. [Connection configuration](https://github.com/ChronoAIProject/chrono-app-template/blob/dev/api/README.md) · [NyxID operation scopes](https://github.com/ChronoAIProject/NyxID/blob/main/docs/AGENT_OPERATION_SCOPES.md)
+
+## Verify identity and carry out the requested action
+
+Find the authenticated identity operation in the deployment's discovery document or participation instructions. The template advertises `getMyIdentity`. Call the site's documented identity path through the selected connection. Verify the returned subject against the user's NyxID account and the returned service ID against the trusted connection or catalog ID. For a personal custom connection the expected signed ID is the connection's own ID. An HTTP 401/403 or a mismatch leaves signed participation unverified. Report the failed step and the verified public access. Check which trusted connection or authorization the site requires.
+
+Use the site's own skill or OpenAPI schema for the specific business action. Send only the intended mutation through the verified connection using `nyxid proxy request "$SERVICE_SLUG" <path> --via-service "$SERVICE_ID" --method <method> --data @<request-file> --output json`. Where the site supports an idempotency key, preserve its value and exact input across retries. Read the resulting object, status or receipt from the advertised read endpoint and report its identifier. If the write times out, resolve its status before repeating it. A successful login, public read or identity response confirms only that particular step.

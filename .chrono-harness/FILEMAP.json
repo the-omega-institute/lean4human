@@ -3,6 +3,7 @@
   "status": "active",
   "files": [
     {"path": ".agents/skills/app-frameworks/SKILL.md", "owner": "host", "surface": "instruction-policy", "cost": "unmeasured", "edges": [], "verification": {"role": "data", "roots": []}},
+    {"path": ".agents/skills/chrono-app-participate/SKILL.md", "owner": "host", "surface": "instruction-policy", "cost": "unmeasured", "edges": [], "verification": {"role": "data", "roots": []}},
     {"path": ".agents/skills/import-open-problems/SKILL.md", "owner": "host", "surface": "documentation", "cost": "unmeasured", "edges": [], "verification": {"role": "data", "roots": []}},
     {"path": ".chrono-harness/.gitignore", "owner": "host", "surface": "membership", "cost": "unmeasured", "edges": [], "verification": {"role": "data", "roots": []}},
     {"path": ".chrono-harness/FILEMAP.json", "owner": "host", "surface": "judge-policy", "cost": "unmeasured", "edges": [{"kind": "test-execution", "to": "test:rust-proof-policy-tests"}], "verification": {"role": "data", "roots": []}},
@@ -38,6 +39,7 @@
     {"path": ".config/mise/conf.d/selected-chrono-harness.toml", "owner": "host", "surface": "membership", "cost": "unmeasured", "edges": []},
     {"path": ".config/mise/conf.d/template-bootstrap.toml", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": []},
     {"path": ".dockerignore", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:web"}, {"kind": "runtime-input", "to": "project:api"}, {"kind": "test-execution", "to": "test:web-tests"}, {"kind": "test-execution", "to": "test:api-tests"}]},
+    {"path": ".github/actions/candidate-image/action.yml", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:web"}, {"kind": "runtime-input", "to": "project:api"}, {"kind": "test-execution", "to": "test:web-tests"}, {"kind": "test-execution", "to": "test:api-tests"}]},
     {"path": ".github/ISSUE_TEMPLATE/bug.yml", "owner": "host", "surface": "documentation", "cost": "unmeasured", "edges": [], "verification": {"role": "data", "roots": []}},
     {"path": ".github/ISSUE_TEMPLATE/documentation.yml", "owner": "host", "surface": "documentation", "cost": "unmeasured", "edges": [], "verification": {"role": "data", "roots": []}},
     {"path": ".github/ISSUE_TEMPLATE/enhancement.yml", "owner": "host", "surface": "documentation", "cost": "unmeasured", "edges": [], "verification": {"role": "data", "roots": []}},
@@ -285,8 +287,10 @@
     {"path": "web/src/styles.css", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:web"}, {"kind": "test-execution", "to": "test:web-tests"}, {"kind": "runtime-input", "to": "file:web/src/HomePage.tsx"}, {"kind": "runtime-input", "to": "file:web/src/StoryPage.tsx"}, {"kind": "runtime-input", "to": "file:web/src/main.tsx"}]},
     {"path": "web/src/theme.css", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:web"}, {"kind": "test-execution", "to": "test:web-tests"}, {"kind": "runtime-input", "to": "file:web/src/home.css"}, {"kind": "runtime-input", "to": "file:web/src/inscription.css"}, {"kind": "runtime-input", "to": "file:web/src/story.css"}, {"kind": "runtime-input", "to": "file:web/src/styles.css"}]},
     {"path": "web/src/useBrowserAccount.ts", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:web"}, {"kind": "test-execution", "to": "test:web-tests"}]},
+    {"path": "web/src/useAccountShell.tsx", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:web"}, {"kind": "test-execution", "to": "test:web-tests"}]},
     {"path": "web/tsconfig.json", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:web"}, {"kind": "test-execution", "to": "test:web-tests"}]},
-    {"path": "web/vite.config.ts", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:web"}, {"kind": "test-execution", "to": "test:web-tests"}]}
+    {"path": "web/vite.config.ts", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:web"}, {"kind": "test-execution", "to": "test:web-tests"}]},
+    {"path": "web/vite.config.test.ts", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:web"}, {"kind": "test-execution", "to": "test:web-tests"}]}
   ],
   "project_edges": [],
   "execution_plans": {

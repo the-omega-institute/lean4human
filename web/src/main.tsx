@@ -13,11 +13,7 @@ import { HomePage } from './HomePage'
 import { StoryPage } from './StoryPage'
 import { BrandMark } from './BrandMark'
 import { LanguageSwitcher } from './LanguageSwitcher'
-import { AccountMenu } from './AccountMenu'
-import { Account } from './AccountPage'
-import { PermissionGuide } from './PermissionGuide'
-import { PermissionsPage } from './PermissionsPage'
-import { useBrowserAccount } from './useBrowserAccount'
+import { useAccountShell } from './useAccountShell'
 import { requestSession } from './account'
 import type { Portal } from './portalTools'
 import { Assistant } from './Assistant'
@@ -49,22 +45,12 @@ function Application() {
   const [{ page, locale }, setRoute] = useState(readRoute)
   const [base, setBase] = useState<AppConfig | null>(null)
   const t = messages(locale, 'shell')
-  const title = page === 'admin' ? messages(locale, 'permissions').title
-    : page === 'story' ? messages(locale, 'story').title
-    : page === 'permission-guide' ? messages(locale, 'permissionGuide').title
-    : page === 'account/agent-activity' ? messages(locale, 'account').activityTitle
-    : page === 'account' ? messages(locale, 'account').title : t[page]
-  const [accountMenuOpen, setAccountMenuOpen] = useState(false)
-  const account = useBrowserAccount(accountMenuOpen || page === 'account')
   const showService = Boolean(base && (base.agentService || location.protocol === 'https:'))
-  const atService = page === 'account' && location.hash === '#registration-heading'
-  const anchorHeading = atService ? 'registration-heading' : null
-  const destination = anchorHeading ?? page
-  const previousDestination = useRef(destination)
-  const [serviceChatOwner, setServiceChatOwner] = useState<string | null>(null)
-  const subject = account.session?.user?.subject ?? null
-  const serviceChat = Boolean(account.session?.hostedNyxID && subject && subject === serviceChatOwner && base?.agentService)
-  useEffect(() => { setServiceChatOwner(null) }, [subject])
+  const shell = useAccountShell(page, locale, base, showService)
+  const { account, serviceChat, subject } = shell
+  const title = shell.title ?? (page === 'story' ? messages(locale, 'story').title
+    : page === 'account/agent-activity' ? messages(locale, 'account').activityTitle : t[page])
+  const previousPage = useRef(page)
 
   useEffect(() => {
     let previousPath = location.pathname
@@ -90,19 +76,11 @@ function Application() {
   }, [title, base?.name])
 
   useEffect(() => {
-    if (anchorHeading && (!atService || showService)) {
-      const heading = document.getElementById(anchorHeading)
-      heading?.focus({ preventScroll: true })
-      heading?.scrollIntoView({ block: 'start' })
-    } else if (previousDestination.current !== destination && (page === 'account' || page === 'leaderboard') && !location.hash) {
+    if (previousPage.current !== page && (page === 'leaderboard' || page === 'story') && !location.hash) {
       document.getElementById(page + '-heading')?.focus({ preventScroll: true })
-    } else if (previousDestination.current !== destination && (page === 'admin' || page === 'permission-guide')) {
-      document.getElementById(page === 'admin' ? 'permissions-heading' : 'permission-guide')?.focus({ preventScroll: true })
-    } else if (previousDestination.current !== destination && page === 'story' && !location.hash) {
-      document.getElementById('story-heading')?.focus({ preventScroll: true })
     }
-    previousDestination.current = destination
-  }, [page, destination, anchorHeading, atService, showService, locale])
+    previousPage.current = page
+  }, [page])
 
   useEffect(() => {
     const request = new AbortController()
@@ -167,8 +145,7 @@ function Application() {
       </nav>
       <div className="portal-tools">
         <LanguageSwitcher locale={locale} label={t.language} onSelect={selectLanguage} />
-        <AccountMenu account={account} label={t.account} locale={locale} atCenter={page === 'account' && !atService}
-          atActivity={page === 'account/agent-activity'} atService={atService} atAdmin={page === 'admin'} showService={showService} onOpenChange={setAccountMenuOpen} />
+        {shell.menu}
       </div>
     </div></header>
     {page === 'home' ? <HomePage locale={locale} account={account} />
@@ -178,10 +155,7 @@ function Application() {
         <AgentActivityPage locale={locale} account={account} /></Suspense>
       : page === 'leaderboard' ? <LeaderboardPage locale={locale} />
       : page === 'story' ? <StoryPage locale={locale} />
-      : page === 'permission-guide' ? <PermissionGuide locale={locale} />
-      : page === 'admin' ? <PermissionsPage locale={locale} account={account} />
-      : <Account config={base} locale={locale} account={account}
-          serviceChat={serviceChat} changeChat={() => setServiceChatOwner(serviceChat ? null : subject)} />}
+      : shell.content}
     <footer className="footer">
       <p className="footer-brand">
         <BrandMark size={20} className="footer-mark" /><span>Lean4Human</span><small>{t.tagline}</small>

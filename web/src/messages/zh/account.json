@@ -90,7 +90,7 @@
   "cliCopy": "复制提示词",
   "cliCopied": "已复制提示词。",
   "cliManual": "请选中上方提示词并复制。",
-  "cliStart": "请把 {origin} 接入我的 NyxID 账号。先执行 command -v nyxid。若缺少 CLI，按 https://github.com/ChronoAIProject/NyxID/blob/main/skills/INSTALL.md 的第 1 步为当前用户安装官方 CLI，再执行 nyxid --version。已安装就复用。用 nyxid whoami 核对当前账号。需要登录时执行 nyxid login，让我在 NyxID 完成登录。凭据只在 NyxID 中输入。",
+  "cliStart": "请把 {origin} 接入我的 NyxID 账号。先执行 command -v nyxid。若缺少 CLI，按 https://github.com/ChronoAIProject/NyxID/blob/main/skills/INSTALL.md 的第 1 步为当前用户安装官方 CLI，再执行 nyxid --version。已安装就复用。用 nyxid whoami 核对当前账号。需要登录时执行 nyxid login，让我在 NyxID 完成登录。凭据只在 NyxID 中输入。 无浏览器登录与身份核验见参与技能 https://raw.githubusercontent.com/ChronoAIProject/chrono-app-template/8cc780bee962072e7c8d3827a27403e6eceb53f0/.agents/skills/chrono-app-participate/SKILL.md",
   "cliCatalog": "执行 nyxid catalog show {slug} --output json，确认目录 ID 为 {id}、服务根地址为 {origin}。执行 nyxid service list --output json，查找 catalog_service_id 为 {id} 的个人连接。如果只有一条且已启用，直接复用。若没有匹配的连接，运行 nyxid connect {slug}，让我在 NyxID 确认，然后重新读取列表。若有多条匹配或连接已停用，先让我选择要用的连接。",
   "cliShared": "执行 nyxid service list --output json。若可使用 ID 为 {id}、服务根地址为 {origin} 的已启用共享连接，复用该连接，按下一步验证签名访问。若用不了该共享连接，直接执行下方的个人公开服务接入步骤。",
   "cliVerify": "对签名连接，从列表取出该连接自己的 slug 和连接 ID，代入 nyxid proxy request <slug> api/v1/me --via-service <connection-id> --output json。返回已验证的调用者主体且 serviceId 为 {id} 时完成接入。验证失败则报告实际错误。",

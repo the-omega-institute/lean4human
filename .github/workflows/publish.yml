@@ -5,6 +5,18 @@ on:
     branches: ["**"]
   workflow_dispatch:
     inputs:
+      candidate:
+        description: Full commit SHA of the selected release ref
+        type: string
+        required: true
+      base:
+        description: Full verification baseline SHA (empty for the root commit)
+        type: string
+        required: false
+      initial:
+        description: Verify a parentless initial commit
+        type: boolean
+        default: false
       project:
         description: chrono-cd project
         type: string
@@ -40,6 +52,10 @@ jobs:
       - name: Select checks from the event revisions
         id: delta
         env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          MANUAL_CANDIDATE: ${{ inputs.candidate }}
+          MANUAL_BASE: ${{ inputs.base }}
+          MANUAL_INITIAL: ${{ inputs.initial }}
           BEFORE: ${{ github.event.before }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
           CD_PROJECT: ${{ vars.CD_PROJECT }}
@@ -52,6 +68,21 @@ jobs:
           spec=true
           publish=false
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            test "$MANUAL_CANDIDATE" = "$GITHUB_SHA"
+            parents=$(git log -1 --format=%P "$GITHUB_SHA")
+            if [[ -z "$parents" ]]; then
+              test "$MANUAL_INITIAL" = true && test -z "$MANUAL_BASE" || exit 1
+            else
+              test "$MANUAL_INITIAL" = false
+              [[ "$MANUAL_BASE" =~ ^([a-f0-9]{40}|[a-f0-9]{64})$ ]]
+              default_tip=$(git rev-parse "refs/remotes/origin/$DEFAULT_BRANCH")
+              boundary=$(git merge-base "$GITHUB_SHA" "$default_tip")
+              if [[ "$boundary" == "$GITHUB_SHA" ]]; then boundary=${parents%% *}; fi
+              git merge-base --is-ancestor "$MANUAL_BASE" "$boundary" || {
+                echo "Choose $boundary or one of its ancestors as the verification baseline." >&2
+                exit 1
+              }
+            fi
             publish=true
           else
             if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
@@ -84,16 +115,20 @@ jobs:
           fi
           printf 'web=%s\napi=%s\nspec=%s\npublish=%s\n' "$web" "$api" "$spec" "$publish" >> "$GITHUB_OUTPUT"
   files:
-    if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref_name == github.event.repository.default_branch)
+    if: github.event_name != 'push' || github.ref_name == github.event.repository.default_branch
     uses: ./.github/workflows/file-checks.yml
   web:
     needs: select
     if: needs.select.outputs.web == 'true'
     uses: ./.github/workflows/web.yml
+    with:
+      release: ${{ needs.select.outputs.publish == 'true' }}
   api:
     needs: select
     if: needs.select.outputs.api == 'true'
     uses: ./.github/workflows/api.yml
+    with:
+      release: ${{ needs.select.outputs.publish == 'true' }}
   spec:
     needs: select
     if: needs.select.outputs.spec == 'true'
@@ -107,16 +142,15 @@ jobs:
       - name: Require the registered checks for this change
         env:
           RESULTS: ${{ toJSON(needs) }}
-          FILES_RESULT: ${{ github.event_name == 'workflow_dispatch' && 'skipped' || 'success' }}
         run: |
           jq -e '
-            . as $jobs | .select.result == "success" and .files.result == env.FILES_RESULT and
+            . as $jobs | .select.result == "success" and .files.result == "success" and
             all("web", "api", "spec";
               . as $name | $jobs[$name].result ==
                 (if $jobs.select.outputs[$name] == "true" then "success" else "skipped" end))
           ' <<< "$RESULTS"
   publish:
-    needs: [select, check]
+    needs: [select, check, web, api]
     if: ${{ !cancelled() && needs.select.result == 'success' && needs.check.result == 'success' && needs.select.outputs.publish == 'true' }}
     permissions:
       contents: read
@@ -136,39 +170,44 @@ jobs:
       - name: Prepare destination and image names
         id: target
         run: node infra/chrono-cd/release.mjs prepare
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+      - name: Download tested web image
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ needs.web.outputs.artifact }}
+          path: ${{ runner.temp }}/web
+          merge-multiple: true
+      - name: Download tested api image
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ needs.api.outputs.artifact }}
+          path: ${{ runner.temp }}/api
+          merge-multiple: true
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Publish web
-        id: web
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: .
-          file: web/Dockerfile
-          build-args: SOURCE_REPOSITORY=${{ github.repository }}
-          platforms: linux/amd64
-          push: true
-          provenance: false
-          tags: ${{ steps.target.outputs.prefix }}-web:${{ github.sha }}
-          labels: org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
-      - name: Publish API
-        id: api
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: .
-          file: api/Dockerfile
-          platforms: linux/amd64
-          push: true
-          provenance: false
-          tags: ${{ steps.target.outputs.prefix }}-api:${{ github.sha }}
-          labels: org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+      - name: Publish tested manifests and verify their registry digests
+        env:
+          PREFIX: ${{ steps.target.outputs.prefix }}
+          WEB_DIGEST: ${{ needs.web.outputs.digest }}
+          API_DIGEST: ${{ needs.api.outputs.digest }}
+        run: |
+          for service in web api; do
+            digest=$WEB_DIGEST
+            if [[ "$service" == api ]]; then digest=$API_DIGEST; fi
+            source="$RUNNER_TEMP/$service"
+            test "$(skopeo manifest-digest "$source/manifest.json")" = "$digest"
+            ref="$PREFIX-$service:$GITHUB_SHA"
+            skopeo copy --all --preserve-digests "dir:$source" "docker://$ref"
+            skopeo inspect --raw "docker://$ref" > "$RUNNER_TEMP/published-manifest.json"
+            test "$(skopeo manifest-digest "$RUNNER_TEMP/published-manifest.json")" = "$digest"
+            echo "$ref verified at $digest"
+          done
       - name: Prepare chrono-cd manifests and commands
         env:
-          WEB_DIGEST: ${{ steps.web.outputs.digest }}
-          API_DIGEST: ${{ steps.api.outputs.digest }}
+          WEB_DIGEST: ${{ needs.web.outputs.digest }}
+          API_DIGEST: ${{ needs.api.outputs.digest }}
         run: node infra/chrono-cd/release.mjs manifest
       - id: files
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

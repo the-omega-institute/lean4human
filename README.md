@@ -14,6 +14,8 @@ The live ledger hosts published propositions and CI-verified proofs and disproof
 
 Lean4Human builds on the Chrono App Template. React and TypeScript serve the web interface at `/`. A Rust API built with Axum, Kameo, Tokio and MongoDB runs as a separate service on the same origin at `/api`. [Upstream app template](https://github.com/ChronoAIProject/chrono-app-template) · [Template quick start](https://chrono-app-starter-chronoai.apps.nyxid.ai/en/developers/quickstart) · [API, identity and Assistant](docs/identity.md) · [Architecture and data](docs/architecture.md) · [Deploy and verify](docs/deployment.md)
 
+To use a deployed site with a terminal agent, give the agent the site's HTTPS origin and the participation skill. It covers official CLI installation, headless sign-in, personal connections and verifying a requested action. [Read the participation skill](.agents/skills/chrono-app-participate/SKILL.md)
+
 ## Runtime architecture
 
 The architecture guide follows requests from the browser through chrono-cd to the API, NyxID and MongoDB. It explains ReplayGuard and compares MongoDB CRUD, ordered actor commands, and indexed MongoDB and Elasticsearch read models. [Request routing and recovery](docs/architecture.md#runtime-architecture) · [Storage and scaling](docs/architecture.md#choosing-storage-and-scaling-the-service)
@@ -27,7 +29,7 @@ mise trust
 mise run app-dev
 ```
 
-Open <http://localhost:5173>. The first start installs both packages. Vite forwards same-origin API requests to port 3001. The same task installs and runs MongoDB 7.0.34 on loopback port 27018. Data persists under `.local/mongodb/`. Press Ctrl+C to stop the local services. [Use an existing database](infra/chrono-cd/README.md#mongodb)
+Open <http://localhost:5173>. The first start installs both packages. Vite forwards same-origin HTTP and WebSocket API requests to the port selected by `PORT` (default 3001). The same task installs and runs MongoDB 7.0.34 on loopback port 27018. Data persists under `.local/mongodb/`. Press Ctrl+C to stop the local services. [Use an existing database](infra/chrono-cd/README.md#mongodb)
 
 ## Connect identity
 

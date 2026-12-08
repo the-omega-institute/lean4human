@@ -2,7 +2,7 @@
 
 [English](USAGE.md) · **简体中文**
 
-在仓库根目录运行 `mise trust` 和 `mise run harness-setup`。安装器使用 `tool_versions` 中指定的发行版本，为其余工具按公开发布时间选择最新正式版，并校验当前平台的 SHA-256。安装通道适用于任意分支与直接检出的提交。Rust 和 Verus 使用模板登记的配套版本。安装成功后取得的版本和 Linux、macOS SHA-256 存在 `.chrono-harness/state/tool-selection/versions.toml`。检出中的 `.config/mise/conf.d/selected-chrono-harness.toml` 为 mise 提供对应的下载地址。读取 GitHub 分页失败时，安装器退出并保留上次成功的选版。
+在仓库根目录运行 `mise trust` 和 `mise run harness-setup`。默认的 `pinned` 策略从[已提交的 mise 配方](../.config/mise/conf.d/chrono-harness.toml)读取版本和当前平台的 SHA-256。干净 CI 安装同一组工具。临时试用其他通道后，再执行默认安装即可恢复仓库固定的选版。
 
 ### 更新上游模板
 
@@ -28,7 +28,7 @@ uvx --from copier==9.19.1 copier update --defaults --vcs-ref :current: \
 mise run harness-setup
 ```
 
-把 Copier 更新的答案和生成文件一并提交，其他检出和 CI 就会使用相同的选择。`tool_versions` 的键是工具命令名，每个值都可以是 `stable`、`preview` 或精确的发行标签。`tool_install_channels` 还支持 `pinned`，用来读取仓库的固定配方。[固定配方](../.config/mise/conf.d/chrono-harness.toml)
+将答案和生成文件一并提交。干净 CI 使用相同的安装器和通道选择。`tool_versions` 的键是工具命令名，每个值都可以是 `stable`、`preview` 或精确的发行标签。`tool_install_channels` 还支持 `pinned`，用来读取仓库的固定配方。[固定配方](../.config/mise/conf.d/chrono-harness.toml)
 
 要临时让全部已选组织工具跟随最新测试版，在仓库根目录运行 `CHRONO_TOOL_CHANNEL=preview mise run harness-setup`。下次运行普通的 `mise run harness-setup` 会再次采用保存的逐工具选择和仓库默认值。`CHRONO_TOOL_CHANNEL` 也接受 `stable` 或完整标签；每个已选工具都须提供对应发行。用 `mise current` 查看实际安装的版本。
 

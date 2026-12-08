@@ -2,7 +2,7 @@
 
 **English** · [简体中文](USAGE.zh.md)
 
-In the repository root, run `mise trust` and `mise run harness-setup`. The installer uses the exact releases in `tool_versions` and selects the most recent stable releases for the remaining tools. It verifies the SHA-256 for the current platform. This channel applies to branches and detached commits. Rust and Verus use the compatible versions in the template. Successful selections and Linux/macOS checksums are stored in `.chrono-harness/state/tool-selection/versions.toml`. The generated mise configuration resolves download URLs. A GitHub pagination error stops installation and preserves the previous successful selection.
+Run `mise trust` and `mise run harness-setup` from the repository root. The default `pinned` policy uses the committed versions and platform SHA-256 checksums in the [mise recipe](../.config/mise/conf.d/chrono-harness.toml). Clean CI installs the same tools. After a temporary channel override, run the default setup again to restore the committed selection.
 
 ## Update the upstream template
 
@@ -28,7 +28,7 @@ uvx --from copier==9.19.1 copier update --defaults --vcs-ref :current: \
 mise run harness-setup
 ```
 
-Commit the updated answers and generated files together so CI and fresh checkouts use those selections. Keys in `tool_versions` are executable names. Values can be `stable`, `preview` or an exact tag. The repository-wide `tool_install_channels` also accepts `pinned` to use the fixed recipe. [Pinned tool configuration](../.config/mise/conf.d/chrono-harness.toml)
+Commit the updated answers and generated files together. Clean CI uses the same installer and channel selection. Keys in `tool_versions` are executable names. Values can be `stable`, `preview` or an exact tag. The repository-wide `tool_install_channels` also accepts `pinned` to use the fixed recipe. [Pinned tool configuration](../.config/mise/conf.d/chrono-harness.toml)
 
 Set `CHRONO_TOOL_CHANNEL=preview` for a single `mise run harness-setup` to temporarily select previews for all selected organization tools. The next normal run uses the saved channels. This override also accepts `stable` or an exact tag available for every selected tool. Inspect installed versions with `mise current`. To disable a tool, set e.g. `disable_tools = ["http:chrono-cache"]` in the mise `[settings]` and rerun setup.
 

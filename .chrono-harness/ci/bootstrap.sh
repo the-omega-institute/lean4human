@@ -17,7 +17,8 @@ fi
 
 if [ "$#" -eq 0 ] && [ "${GITHUB_ACTIONS:-}" = true ]; then
     mise trust
-    mise install
+    sh .chrono-harness/install-tools.sh
+    set -- --installed
 fi
 
 bin=.chrono-harness/bin
