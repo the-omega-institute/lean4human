@@ -1010,10 +1010,14 @@ impl GitHub {
             installation_id: installation.id.to_string(),
         })
     }
+}
 
-    pub async fn template_pin(&self) -> Result<TemplatePin, Failure> {
+impl ReadSession<'_> {
+    pub(super) async fn template_pin(&self) -> Result<TemplatePin, Failure> {
         let repo: Repository = read(
-            self.request(Method::GET, &format!("repos/{TEMPLATE}")),
+            self.github
+                .request(Method::GET, &format!("repos/{TEMPLATE}"))
+                .bearer_auth(&self.token),
             StatusCode::OK,
             FailureCode::TemplateUnavailable,
         )
@@ -1029,11 +1033,11 @@ impl GitHub {
         if !repo.is_template {
             return Err(FailureCode::TemplateNotEnabled.into());
         }
+        // Bind the read to the verified repository and the branch, even if a tag is also named main.
         let commit = self
             .branch_commit(
-                &format!("repos/{TEMPLATE}"),
-                "main",
-                None,
+                &format!("repositories/{}", repo.id),
+                "refs/heads/main",
                 FailureCode::TemplateUnavailable,
             )
             .await?;
@@ -1048,13 +1052,13 @@ impl GitHub {
         &self,
         repo_path: &str,
         branch: &str,
-        token: Option<&str>,
         error: FailureCode,
     ) -> Result<Commit, Failure> {
         if branch.is_empty() || matches!(branch, "." | "..") {
             return Err(error.into());
         }
         let mut url = self
+            .github
             .origin
             .join(repo_path)
             .expect("fixed GitHub repository path");
@@ -1062,10 +1066,10 @@ impl GitHub {
             .expect("GitHub origin is hierarchical")
             .push("commits")
             .push(branch);
-        let mut request = self.request_url(Method::GET, url);
-        if let Some(token) = token {
-            request = request.bearer_auth(token);
-        }
+        let request = self
+            .github
+            .request_url(Method::GET, url)
+            .bearer_auth(&self.token);
         let commit: Commit = read(request, StatusCode::OK, error).await?;
         if valid_sha(&commit.sha) && valid_sha(&commit.commit.tree.sha) {
             Ok(commit)
@@ -1073,9 +1077,7 @@ impl GitHub {
             Err(error.into())
         }
     }
-}
 
-impl ReadSession<'_> {
     pub(super) fn target_read(
         &self,
         repository: &Repository,
@@ -1114,14 +1116,12 @@ impl ReadSession<'_> {
 
     pub async fn initial_commit(&self, repository: &Repository) -> Result<Commit, Failure> {
         // Read by immutable repository ID so replacement of the name cannot substitute a tree.
-        self.github
-            .branch_commit(
-                &format!("repositories/{}", repository.id),
-                &repository.default_branch,
-                Some(&self.token),
-                FailureCode::InitialTreeUnavailable,
-            )
-            .await
+        self.branch_commit(
+            &format!("repositories/{}", repository.id),
+            &repository.default_branch,
+            FailureCode::InitialTreeUnavailable,
+        )
+        .await
     }
 
     pub(super) async fn initial_commit_after_creation(

@@ -94,6 +94,8 @@ pub(crate) struct Mock {
     pub(crate) proof_rule_writes: usize,
     pub(crate) lose_rule_response: bool,
     template_default_branch: Option<&'static str>,
+    template_metadata_error: Option<StatusCode>,
+    template_commit_error: Option<StatusCode>,
     selected_repositories: bool,
     invalid_installation_permissions: bool,
     lose_response: bool,
@@ -300,7 +302,14 @@ pub(crate) async fn mock_github(
                 .into_response()
         }
         ("GET", SOURCE) => {
-            assert!(auth.is_empty());
+            if auth.is_empty() {
+                return (StatusCode::FORBIDDEN, [("x-github-request-id", "AB:41:CD")])
+                    .into_response();
+            }
+            assert_eq!(auth, "Bearer mock-installation-token");
+            if let Some(status) = mock.template_metadata_error {
+                return (status, [("x-github-request-id", "AB:42:01")]).into_response();
+            }
             Json(json!({
                 "id": TEMPLATE_ID, "owner": {"login": "the-omega-institute", "id": 400},
                 "full_name": &SOURCE[7..], "private": false,
@@ -309,8 +318,11 @@ pub(crate) async fn mock_github(
             }))
             .into_response()
         }
-        ("GET", p) if p == format!("{SOURCE}/commits/main") => {
-            assert!(auth.is_empty());
+        ("GET", p) if p == format!("/repositories/{TEMPLATE_ID}/commits/refs%2Fheads%2Fmain") => {
+            assert_eq!(auth, "Bearer mock-installation-token");
+            if let Some(status) = mock.template_commit_error {
+                return (status, [("x-github-request-id", "AB:42:02")]).into_response();
+            }
             Json(commit(TEMPLATE_COMMIT, PINNED_TREE, vec![])).into_response()
         }
         ("GET", p) if p == format!("/repos/lean4human/{name}") => {
@@ -914,8 +926,15 @@ async fn lost_generation_response_is_recovered_after_restart() {
         .unwrap()
         .get_document("template")
         .unwrap();
+    assert_eq!(template.get_str("id").unwrap(), TEMPLATE_ID.to_string());
     assert_eq!(template.get_str("commitSha").unwrap(), TEMPLATE_COMMIT);
-    fixture.mock.lock().await.repository.as_mut().unwrap()["template_repository"] = Value::Null;
+    assert_eq!(template.get_str("treeSha").unwrap(), PINNED_TREE);
+    {
+        let mut mock = fixture.mock.lock().await;
+        mock.repository.as_mut().unwrap()["template_repository"] = Value::Null;
+        mock.template_metadata_error = Some(StatusCode::FORBIDDEN);
+        mock.template_commit_error = Some(StatusCode::FORBIDDEN);
+    }
     fixture.service().resume(fixture.id).await.unwrap();
     fixture.assert_waiting_target().await;
     fixture.service().resume(fixture.id).await.unwrap();
@@ -1019,6 +1038,48 @@ async fn definite_rejection_can_retry_and_other_preflight_failures_create_nothin
     service.resume(fixture.id).await.unwrap();
     fixture.assert_waiting_target().await;
     fixture.finish(2).await;
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn template_read_failures_preserve_the_number_and_preparing_checkpoint() {
+    let fixture = Fixture::new(Mock::default()).await;
+    let service = fixture.service();
+    for (metadata_error, commit_error, request_id) in [
+        (Some(StatusCode::FORBIDDEN), None, "AB:42:01"),
+        (None, Some(StatusCode::NOT_FOUND), "AB:42:02"),
+        (None, Some(StatusCode::TOO_MANY_REQUESTS), "AB:42:02"),
+    ] {
+        {
+            let mut mock = fixture.mock.lock().await;
+            mock.template_metadata_error = metadata_error;
+            mock.template_commit_error = commit_error;
+        }
+        let status = service.resume(fixture.id).await.unwrap();
+        assert_eq!(failure(&status), FailureCode::TemplateUnavailable);
+        let saved = fixture.saved().await;
+        assert_eq!(saved.get_str("problemId").unwrap(), NAME);
+        assert_eq!(saved.get_str("stage").unwrap(), "failed");
+        assert!(!saved.contains_key("repository"));
+        let checkpoint = saved.get_document("provisioning").unwrap();
+        assert_eq!(checkpoint.get_str("step").unwrap(), "preparing");
+        assert!(!checkpoint.contains_key("intent"));
+        let failure = checkpoint.get_document("error").unwrap();
+        let expected = metadata_error.or(commit_error).unwrap();
+        assert_eq!(
+            failure.get_i32("httpStatus").unwrap(),
+            i32::from(expected.as_u16())
+        );
+        assert_eq!(failure.get_str("requestId").unwrap(), request_id);
+    }
+    {
+        let mut mock = fixture.mock.lock().await;
+        assert_eq!(mock.generate_calls, 0);
+        mock.template_commit_error = None;
+    }
+    service.resume(fixture.id).await.unwrap();
+    fixture.assert_waiting_target().await;
+    fixture.finish(1).await;
 }
 
 #[tokio::test]
