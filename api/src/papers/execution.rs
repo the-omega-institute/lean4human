@@ -1,6 +1,7 @@
 //! A verified inventory owns its ordered plan and progress. Each new problem owns
 //! its immutable origin and the unique keys that make delivery safe to repeat.
 use super::milestone;
+use crate::publication_policy::{self, paper_execution as policy};
 use crate::{problems, publishing, store, ApiError, App, Result, StatusCode};
 use futures_util::TryStreamExt;
 use mongodb::{
@@ -38,10 +39,10 @@ fn prepare(round: &Document) -> Result<Vec<Item>> {
         return Err(INVALID);
     }
     let mut items = Vec::with_capacity(points.len());
-    let mut locators = HashSet::new();
+    let mut locators = HashMap::new();
     let mut statements = HashMap::new();
     let mut targets = HashSet::new();
-    let mut dependencies = HashMap::new();
+    let mut dependencies = Vec::with_capacity(points.len());
     for point in points {
         let point = point.as_document().ok_or(INVALID)?;
         let locator = field(point, "locator")?;
@@ -49,7 +50,7 @@ fn prepare(round: &Document) -> Result<Vec<Item>> {
         let decision = point.get_document("disposition").map_err(|_| INVALID)?;
         let kind = field(decision, "kind")?;
         let mut receipt = doc! {"locator":locator, "kind":kind};
-        if !locators.insert(locator) {
+        if locators.insert(locator, items.len()).is_some() {
             return Err(INVALID);
         }
         let statement_key =
@@ -62,6 +63,7 @@ fn prepare(round: &Document) -> Result<Vec<Item>> {
             }
         }
         let mut draft = None;
+        let mut parent = None;
         match kind {
             "create" => {
                 // The full statement includes the assumptions. A textual match
@@ -112,23 +114,25 @@ fn prepare(round: &Document) -> Result<Vec<Item>> {
             }
             "derived" => {
                 let target = field(decision, "target")?;
-                dependencies.insert(locator, target);
+                parent = Some(target);
                 receipt.insert("target", target);
             }
             "uncertain" => return Err(ApiError(StatusCode::CONFLICT, "paper_point_unresolved")),
             _ => return Err(INVALID),
         }
+        dependencies.push(parent);
         items.push(Item { receipt, draft });
     }
-    for origin in dependencies.keys() {
-        let mut current = *origin;
-        let mut path = HashSet::new();
-        while let Some(&next) = dependencies.get(current) {
-            if !path.insert(current) || !locators.contains(next) {
-                return Err(INVALID);
-            }
-            current = next;
-        }
+    let parents = dependencies
+        .into_iter()
+        .map(|target| {
+            target
+                .map(|locator| locators.get(locator).copied().ok_or(INVALID))
+                .transpose()
+        })
+        .collect::<Result<Vec<_>>>()?;
+    if !(0..parents.len()).all(|start| policy::resolves(&parents, start)) {
+        return Err(INVALID);
     }
     Ok(items)
 }
@@ -142,12 +146,12 @@ async fn inspect_draft(c: &Collection<Document>, draft: &Document) -> Result<Opt
         .projection(doc! {"paperOrigin":1,"problemId":1,"stage":1,"frozen":1})
         .await?
     {
-        if own.get("paperOrigin") != draft.get("paperOrigin")
-            || own.get("frozen") != draft.get("frozen")
-        {
-            return Err(DUPLICATE);
-        }
-        return Ok(Some(own));
+        let same = own.get("paperOrigin") == draft.get("paperOrigin")
+            && own.get("frozen") == draft.get("frozen");
+        return match publication_policy::id_collision(Some(own), same) {
+            publication_policy::Collision::Replay(issued) => Ok(Some(issued)),
+            _ => Err(DUPLICATE),
+        };
     }
     let origin = draft.get_document("paperOrigin").map_err(|_| INVALID)?;
     let statement = field(draft, "statement")?;
@@ -199,10 +203,10 @@ async fn handle_item(c: &Collection<Document>, item: &Item, commit: bool) -> Res
     let mut receipt = item.receipt.clone();
     if let Some(draft) = &item.draft {
         let found = inspect_draft(c, draft).await?;
-        let row = match found {
-            Some(existing) => Some(existing),
-            None if commit => Some(insert_numbered(c, draft).await?),
-            None => None,
+        let row = match policy::draft(found, commit) {
+            policy::Draft::Reuse(existing) => Some(existing),
+            policy::Draft::Insert => Some(insert_numbered(c, draft).await?),
+            policy::Draft::Skip => None,
         };
         if let Some(row) = row {
             receipt.insert(
@@ -260,10 +264,19 @@ pub(crate) async fn execute(a: &App, id: ObjectId) -> Result<()> {
     let Some(round) = papers.find_one(selection).await? else {
         return Ok(());
     };
-    if round.contains_key("decisionSlot") && !super::decision::owns(a, &round).await? {
+    let selected = if round.contains_key("decisionSlot") {
+        Some(super::decision::owns(a, &round).await?)
+    } else {
+        None
+    };
+    let status = field(&round, "status")?;
+    if !policy::admitted(
+        round.get_bool("active").ok() == Some(true),
+        matches!(status, "verified" | "materializing"),
+        selected,
+    ) {
         return Err(INVALID);
     }
-    let status = field(&round, "status")?;
     let base = doc! {"_id":id,"active":true,"status":status};
     let items = match prepare(&round) {
         Ok(items) => items,
@@ -317,7 +330,8 @@ pub(crate) async fn execute(a: &App, id: ObjectId) -> Result<()> {
         let active = doc! {"_id":id,"status":"materializing","active":true};
         let Some(state) = papers
             .find_one(active.clone())
-            .projection(doc! {"planCursor":1,"writingPoint":1,"pauseRequested":1})
+            .projection(doc! {"planCursor":1,"writingPoint":1,"pauseRequested":1,
+            "receiptCount":{"$cond":[{"$isArray":"$planResults"},{"$size":"$planResults"},-1]}})
             .await?
         else {
             return Ok(());
@@ -325,47 +339,53 @@ pub(crate) async fn execute(a: &App, id: ObjectId) -> Result<()> {
         let cursor = state.get_i32("planCursor").map_err(|_| INVALID)?;
         let mut progress = active;
         progress.insert("planCursor", cursor);
-        let index = usize::try_from(cursor).map_err(|_| INVALID)?;
-        // Seat the intent before writing to the other collection. After a crash
-        // we recover exactly that already-authorized point, even if a pause arrived.
-        if !state.contains_key("writingPoint") {
+        let count = state.get_i32("receiptCount").map_err(|_| INVALID)?;
+        let intent = match state.get("writingPoint") {
+            Some(value) => match value.as_i32() {
+                Some(index) => Some(index),
+                None => return hold(papers, progress, INVALID, None).await,
+            },
+            None => None,
+        };
+        let paused = state.get_bool("pauseRequested").ok() == Some(true);
+        if intent.is_none() {
             progress.insert("writingPoint", doc! {"$exists":false});
-            if state.get_bool("pauseRequested").ok() == Some(true) {
-                return hold(
-                    papers,
-                    progress,
-                    PAUSED,
-                    items
-                        .get(index)
-                        .and_then(|i| i.receipt.get_str("locator").ok()),
-                )
-                .await;
+        }
+        let step = policy::step(cursor, count, items.len(), intent, paused);
+        // The intention survives a crash between numbering a problem and recording its receipt.
+        let next = match step {
+            policy::Step::Invalid => return hold(papers, progress, INVALID, None).await,
+            policy::Step::Pause => {
+                let locator = items
+                    .get(cursor as usize)
+                    .and_then(|i| i.receipt.get_str("locator").ok());
+                return hold(papers, progress, PAUSED, locator).await;
             }
-            progress.insert("pauseRequested", doc! {"$ne":true});
-            if index == items.len() {
+            policy::Step::Complete => {
+                progress.insert("pauseRequested", doc! {"$ne":true});
                 let completed=papers.update_one(progress, doc! {"$set":{"status":"completed","deliveryPending":items.iter().any(|item|item.draft.is_some())},"$push":{"milestones":milestone("completed")}}).await?;
                 if completed.modified_count == 1 {
                     tracing::info!(event="paper_plan_state", round_id=%id, status="completed");
                 }
                 return Ok(());
             }
-            if index > items.len() {
-                return hold(papers, progress, INVALID, None).await;
+            policy::Step::Reserve(next) => {
+                progress.insert("pauseRequested", doc! {"$ne":true});
+                if papers
+                    .update_one(progress.clone(), doc! {"$set":{"writingPoint":cursor}})
+                    .await?
+                    .matched_count
+                    == 0
+                {
+                    continue;
+                }
+                next
             }
-            if papers
-                .update_one(progress.clone(), doc! {"$set":{"writingPoint":cursor}})
-                .await?
-                .matched_count
-                == 0
-            {
-                continue;
-            }
-        } else if state.get_i32("writingPoint").ok() != Some(cursor) {
-            return hold(papers, progress, INVALID, None).await;
-        }
+            policy::Step::Resume(next) => next,
+        };
         progress.remove("pauseRequested");
         progress.insert("writingPoint", cursor);
-        let item = items.get(index).ok_or(INVALID)?;
+        let item = policy::pending_item(&items, cursor, next).ok_or(INVALID)?;
         let receipt = match handle_item(problems, item, true).await {
             Ok(receipt) => receipt,
             Err(error) => {
@@ -379,10 +399,12 @@ pub(crate) async fn execute(a: &App, id: ObjectId) -> Result<()> {
             }
         };
         let problem = receipt.get_str("problemId").ok().map(str::to_owned);
-        let mut update = doc! {"$push":{"planResults":receipt},"$inc":{"planCursor":1},"$unset":{"writingPoint":""}};
+        let mut saved = doc! {"planCursor":next};
         if item.draft.is_some() {
-            update.insert("$set", doc! {"deliveryPending":true});
+            saved.insert("deliveryPending", true);
         }
+        let update =
+            doc! {"$push":{"planResults":receipt},"$set":saved,"$unset":{"writingPoint":""}};
         if papers.update_one(progress, update).await?.modified_count == 1 && item.draft.is_some() {
             if let Some(name) = problem {
                 tracing::info!(event="paper_problem_recorded", round_id=%id, problem_id=%name);
@@ -444,13 +466,13 @@ pub(crate) async fn deliver_pending(a: &App) -> Result<()> {
             }
             let id = ObjectId::parse_str(field(receipt, "draftId")?).map_err(|_| INVALID)?;
             let name = field(receipt, "problemId")?;
-            let delivery = advance_publication(a, id, name, round).await;
+            let outcome = advance_publication(a, id, name, round).await;
             if crate::provisioning::publisher_retry_at().is_some() {
                 return Ok(());
             }
-            match delivery {
+            match outcome {
                 Ok(stage) => {
-                    finished &= matches!(stage.as_str(), "ready" | "deleted");
+                    finished &= matches!(delivery(&stage), policy::Delivery::Done);
                     if receipt.get_str("publicationStage").ok() != Some(&stage) {
                         let changed = papers.update_one(doc!{"_id":round,"deliveryPending":true,"planResults":{"$elemMatch":{"draftId":id.to_hex(),"publicationStage":receipt.get("publicationStage")}}},
                             doc!{"$set":{"planResults.$.publicationStage":&stage}}).await?;
@@ -477,12 +499,17 @@ pub(crate) async fn deliver_pending(a: &App) -> Result<()> {
     Ok(())
 }
 
+fn delivery(stage: &str) -> policy::Delivery {
+    policy::delivery(stage == "ready", stage == "deleted", stage == "queued")
+}
+
 async fn advance_publication(a: &App, id: ObjectId, name: &str, round: ObjectId) -> Result<String> {
     let collection = a.store.problems().await?;
     let filter = doc! {"_id":id,"problemId":name,"paperOrigin.roundId":round.to_hex()};
     let row = collection.find_one(filter.clone()).await?.ok_or(INVALID)?;
     let stage = field(&row, "stage")?;
-    if matches!(stage, "ready" | "deleted") {
+    let action = delivery(stage);
+    if matches!(action, policy::Delivery::Done) {
         return Ok(stage.to_owned());
     }
     let awaiting = row
@@ -494,7 +521,7 @@ async fn advance_publication(a: &App, id: ObjectId, name: &str, round: ObjectId)
         publishing::paper_review::advance(a, &row).await?;
     }
     use crate::provisioning::ResumeError;
-    let progress = if stage == "queued" {
+    let progress = if matches!(action, policy::Delivery::Start) {
         a.problem_provisioner.start(id).await
     } else {
         a.problem_provisioner.resume(id).await
