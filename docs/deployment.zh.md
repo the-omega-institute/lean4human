@@ -41,7 +41,7 @@ nyxid proxy request chrono-cd "$base/status?${scope}" --output json |
   jq '{phase, services: (.services | keys)}'
 ```
 
-将 `service` 设为 API 服务名。发起一次 GET 请求，记录响应标识，然后在当前各副本中查找这一条日志。健康探针不写访问日志。
+将 `service` 设为 API 服务名。发起一次 GET 请求，记录响应标识，然后在当前各副本中查找这一条日志。网页探针保持静默，成功的 API 探针只在 DEBUG 级别写入。
 
 ```sh
 request_id=$(curl -fsS -D - -o /dev/null "$APP_URL/api/app" |

@@ -41,7 +41,7 @@ nyxid proxy request chrono-cd "$base/status?${scope}" --output json |
   jq '{phase, services: (.services | keys)}'
 ```
 
-Set `service` to the API service name. Send a GET request, record its response ID, then look for that event in the current pods. Health probes are excluded from access logs.
+Set `service` to the API service name. Send a GET request, record its response ID, then look for that event in the current pods. The web health probe stays silent. Successful API probes log at DEBUG.
 
 ```sh
 request_id=$(curl -fsS -D - -o /dev/null "$APP_URL/api/app" |
