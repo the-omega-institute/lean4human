@@ -316,7 +316,32 @@ fn publication_readme(frozen: &Frozen) -> String {
             }
         }
     }
+    revised_source_sections(frozen, &mut readme);
     readme
+}
+
+fn revised_source_sections(frozen: &Frozen, manuscript: &mut String) {
+    let Some(revision) = &frozen.manuscript else {
+        return;
+    };
+    let Some(registration) = &frozen.target_registration else {
+        return;
+    };
+    let credit = &registration.registration;
+    manuscript.push_str(&format!(
+        "\n## Source attribution\n\nAuthors: {}\n\nLocation: {}\n\n{}\n\nPrevious manuscript commit: `{}`\n",
+        credit.authors.join(", "), credit.locator, credit.prior_credit, revision.previous_revision,
+    ));
+    if let Some(statement) = registration
+        .reading
+        .get("zh")
+        .and_then(|reading| reading["statement"].as_str())
+    {
+        manuscript.push_str(&format!("\n## 中文题面\n\n{statement}\n"));
+    }
+    if let Some(assumptions) = &revision.chinese_assumptions {
+        manuscript.push_str(&format!("\n## 中文假设\n\n{assumptions}\n"));
+    }
 }
 
 fn source_sections(frozen: &Frozen) -> [(&'static str, &String); 3] {
@@ -337,6 +362,7 @@ fn publication_manuscript(frozen: &Frozen, template_guide: &[u8]) -> Vec<u8> {
         };
         manuscript.push_str(&format!("\n## {label}\n\n{text}\n"));
     }
+    revised_source_sections(frozen, &mut manuscript);
     manuscript.push_str(
         "\n[Portal preparation and Lean input](lean/preparation/portal-publication/README.md)\n",
     );
@@ -555,6 +581,15 @@ pub(super) async fn register(
     }
     require(workspace.registry.get("primary").is_none(), WORKSPACE)?;
     workspace.registry["targets"][TARGET_ID] = expected;
+    commit_registration(session, repository, workspace, lean).await
+}
+
+async fn commit_registration(
+    session: &Session<'_>,
+    repository: &Repository,
+    mut workspace: Workspace,
+    lean: &str,
+) -> Result<Workspace, Failure> {
     let mut bytes = serde_json::to_vec_pretty(&workspace.registry).map_err(|_| WORKSPACE)?;
     bytes.push(b'\n');
     session
@@ -1298,6 +1333,10 @@ fn rebind_answers(bytes: &[u8], repo: &str) -> Result<Vec<u8>, Failure> {
 fn addition(path: &str, bytes: &[u8]) -> Value {
     json!({"path":path,"contents":STANDARD.encode(bytes)})
 }
+
+#[path = "source_correction.rs"]
+mod source_correction;
+pub(super) use source_correction::{apply_source_correction, check_source_correction};
 
 #[path = "source_review.rs"]
 mod source_review;
