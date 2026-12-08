@@ -264,7 +264,7 @@
 .problem-math .katex-display { overflow: auto hidden; padding-block: .22em; }
 .problem-math--wrap .katex-display > .katex { white-space: normal; text-align: start; }
 .problem-math--wrap .katex-newline { margin-block-start: .38em; }
-.problem-paper pre, .contribution-steps pre, .contribution-prompt {
+.problem-paper pre, .contribution-steps pre {
   overflow: auto;
   padding: 10px 12px;
   background: var(--panel-raised);
@@ -341,9 +341,6 @@
 .contribution-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .contribution-panel + .contribution-panel { padding-inline-start: clamp(16px, 2vw, 30px); border-inline-start: 1px solid var(--line); }
 .contribution-panel p, .contribution-steps { color: var(--muted); line-height: 1.55; }
-.contribution-prompt { display: block; width: 100%; margin-top: 10px; resize: vertical; }
-.contribution-copy { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; margin-top: 10px; }
-.contribution-copy span { color: var(--muted); }
 .contribution-steps { margin: 8px 0 0; padding-inline-start: 20px; overflow-wrap: anywhere; }
 .contribution-steps li::marker { color: var(--text-accent); font-weight: 650; }
 .contribution-steps li + li { margin-top: 12px; }

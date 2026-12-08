@@ -52,11 +52,11 @@
   "stepInscribeText": "The first verified proof or disproof to merge settles the proposition. Your GitHub identity, commit and CI run are recorded on it, and you become its repository maintainer.",
   "examplesIntro": "Settled propositions and the first person to pass the Lean kernel on each.",
   "agentEyebrow": "AI Agent Quickstart",
-  "agentTitle": "Paste one prompt to let a coding agent formalize or solve",
-  "agentSummary": "Works with Codex, Claude Code, Antigravity & Cursor — picks an open vein, verifies in Lean, and opens a PR",
-  "agentCopy": "Copy agent prompt",
+  "agentTitle": "Solve a problem with your coding agent",
+  "agentSummary": "Copy the skill call into your agent. To work on a particular problem, append its ID or link.",
+  "agentCopy": "Copy skill call",
   "agentCopied": "Copied. Paste it into your coding agent to start.",
-  "agentSelected": "Prompt selected. Press ⌘C or Ctrl+C to copy.",
+  "agentSelected": "Text selected. Press ⌘C or Ctrl+C to copy.",
   "agentModeLabel": "Task focus",
   "agentModeAuto": "Auto-pick (Recommended)",
   "agentModeAutoHint": "Covers both source-proof formalizations and open problems; the agent picks the open proposition it is most likely to settle.",
@@ -64,10 +64,8 @@
   "agentModeFormalizeHint": "Only open propositions whose source already gives a written proof; the agent turns that proof into Lean.",
   "agentModeOpen": "Solve open problem",
   "agentModeOpenHint": "Only open questions and conjectures; the agent tries to prove them or construct a counterexample.",
-  "agentPromptLabel": "Full AI agent prompt",
-  "agentExpand": "Show full prompt",
-  "agentCollapse": "Collapse",
   "agentNote": "Link GitHub in {account} to see your verified PRs. The first merged verified solution permanently inscribes your name.",
   "agentNoteAccount": "Account Center",
-  "agentNoteCatalog": "Browse all propositions"
+  "agentNoteCatalog": "Browse all propositions",
+  "agentInstall": "Skill installation"
 }

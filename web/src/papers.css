@@ -21,7 +21,10 @@
 .paper-receipt { padding: .7rem 1rem; background: var(--panel); border-inline-start: 2px solid var(--text-accent); }
 .paper-plan-counts { display: flex; flex-wrap: wrap; gap: .4rem 1.25rem; padding: 0; list-style: none; color: var(--muted); }
 
-.paper-catalog-heading, .paper-catalog-actions { display: flex; align-items: center; flex-wrap: wrap; gap: .75rem 1rem; }
+.paper-catalog-heading { display: flex; align-items: center; flex-wrap: wrap; gap: .75rem 1rem; }
 .paper-catalog-heading { justify-content: space-between; margin-block-end: 1.25rem; }
 .paper-catalog-heading h1 { margin: 0; }
-.paper-catalog-actions a.primary-button { color: var(--on-accent); }
+.paper-catalog-actions { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr)); gap: 1rem; }
+.papers-page .paper-skill-panel { min-width: 0; margin: 0; padding: 1rem; border: 1px solid var(--line); border-radius: .5rem; background: var(--panel); }
+.paper-skill-panel h2 { font: 650 1.125rem/1.4 var(--heading-font); }
+.paper-skill-panel > p { margin-top: .35rem; color: var(--muted); font-size: .875rem; }

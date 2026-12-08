@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
-import { FilePlus2, ListChecks } from 'lucide-react'
+import { SkillInvocation } from './SkillInvocation'
+import { paperReviewPrompt, paperSubmitPrompt } from './agentPrompt'
 import { formatEventTime, pageHref, type Locale } from './locale'
 import { problemHref } from './problems'
 import en from './messages/en/papers.json'
@@ -14,10 +15,6 @@ const catalogs: Record<string, Copy> = { en, zh }
 const paperHref = (locale: Locale, id: string) => pageHref(locale, 'papers') + '?id=' + encodeURIComponent(id)
 function errorMessage(copy: Copy, err: unknown) {
   return (err instanceof Error && copy[err.message]) || copy.unavailable
-}
-
-function promptHref(locale: Locale, task: 'submit' | 'review') {
-  return `/prompts/paper-${task}.${locale === 'zh' ? 'zh' : 'en'}.txt`
 }
 
 function ReportForm({ endpoint, subject, copy, appeal, onSaved }: {
@@ -175,7 +172,10 @@ function Detail({ locale, subject, id, copy }: { locale: Locale; subject: string
             {check.disposition.target && <ResultTarget kind={check.disposition.kind} target={check.disposition.target} locale={locale} points={paper.points} />}
             <p>{check.disposition.searchEvidence}</p></>}
         </div>)}</details>)}
-      {actions?.revise && subject && <p><a href={promptHref(locale, 'submit')}>{copy.revise}</a> · <code>{paper.id}</code></p>}
+      {actions?.revise && subject && <section className="paper-skill-panel">
+        <h2>{copy.revise}</h2>
+        <SkillInvocation locale={locale} label={copy.revise} prompt={paperSubmitPrompt(locale, paper.id)} />
+      </section>}
       {actions?.withdraw && subject && <button className="secondary-button" disabled={withdrawing} onClick={withdraw}>{copy.withdraw}</button>}
       {subject && paper.canReportConcern && <ReportForm endpoint={endpoint + '/concerns'} subject={subject} copy={copy} />}
     </>}
@@ -197,11 +197,18 @@ export default function PapersPage({ locale, subject, query }: { locale: Locale;
       <header className="paper-catalog-heading"><h1>{copy.heading}</h1>
         {subject && <a href={href + '?view=mine'}>{copy.mine}</a>}
       </header>
-      <nav className="paper-catalog-actions" aria-label={copy.agentActions}>
-        <a className="primary-button" href={promptHref(locale, 'submit')}><FilePlus2 size={18} aria-hidden="true" />{copy.submitPrompt}</a>
-        <a className="primary-button" href={promptHref(locale, 'review')}><ListChecks size={18} aria-hidden="true" />{copy.reviewPrompt}</a>
-      </nav>
-      <p>{copy.intro}</p>
+      <div className="paper-catalog-actions">
+        <section className="paper-skill-panel" id="paper-submit" aria-labelledby="paper-submit-title">
+          <h2 id="paper-submit-title">{copy.submitPrompt}</h2>
+          <p>{copy.submitHint}</p>
+          <SkillInvocation locale={locale} label={copy.submitPrompt} prompt={paperSubmitPrompt(locale)} />
+        </section>
+        <section className="paper-skill-panel" id="paper-review" aria-labelledby="paper-review-title">
+          <h2 id="paper-review-title">{copy.reviewPrompt}</h2>
+          <p>{copy.reviewHint}</p>
+          <SkillInvocation locale={locale} label={copy.reviewPrompt} prompt={paperReviewPrompt(locale)} />
+        </section>
+      </div>
     </>}
     <PaperList key={mine ? 'mine' : 'public'} mine={mine} subject={mine ? subject : null} locale={locale} copy={copy} />
   </main>

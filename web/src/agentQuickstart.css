@@ -30,14 +30,6 @@
 :lang(zh) .agent-quickstart-intro h2 { font-weight: 700; }
 .agent-quickstart-summary { margin-top: 6px; color: var(--muted); font-size: .8125rem; line-height: 1.55; }
 
-.agent-quickstart-action { flex: none; display: grid; justify-items: end; gap: 6px; max-width: 18rem; }
-/* Two classes, so the shared .primary-button size rules (loaded later) do not win. */
-.agent-quickstart .agent-quickstart-copy { min-height: 46px; padding: 10px 20px; font-size: .9375rem; font-weight: 620; white-space: nowrap; }
-.agent-quickstart-copy svg { flex: none; }
-.agent-quickstart-copy[data-copied] { filter: brightness(1.1); }
-/* Reserve one line so the confirmation does not shift the card. */
-.agent-quickstart-status { min-height: 1.35em; color: var(--muted); font-size: .75rem; line-height: 1.35; text-align: end; }
-
 .agent-quickstart-modes {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
@@ -68,36 +60,23 @@
 }
 .agent-quickstart-mode-hint { grid-column: 2; color: var(--muted); font-size: .75rem; line-height: 1.5; }
 
-.agent-quickstart-preview { display: grid; justify-items: start; gap: 4px; padding: 14px var(--quickstart-pad) 0; }
-.agent-quickstart-prompt {
-  display: block;
-  width: 100%;
+.skill-invocation { min-width: 0; margin-top: .75rem; }
+.agent-quickstart > .skill-invocation { margin-inline: var(--quickstart-pad); }
+.skill-invocation pre {
+  margin: 0;
   padding: 12px 14px;
   border: 1px solid var(--line);
   border-radius: 4px;
   color: var(--fg);
   background: var(--bg);
-  box-shadow: inset 0 1px 3px rgb(0 0 0 / .45);
-  font: .8125rem/1.6 var(--mono);
-  tab-size: 2;
+  white-space: pre-wrap;
   overflow-wrap: anywhere;
-  resize: none;
+  font: .8125rem/1.6 var(--mono);
 }
-.agent-quickstart-prompt[data-expanded] { overflow-y: hidden; }
-.agent-quickstart-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  min-height: 36px;
-  padding: 4px 0;
-  border: 0;
-  color: var(--text-accent);
-  background: none;
-  font-size: .8125rem;
-  font-weight: 550;
-}
-.agent-quickstart-toggle svg { flex: none; }
-.agent-quickstart-toggle:hover { text-decoration: underline; text-underline-offset: 3px; }
+.skill-invocation code { display: block; font: inherit; }
+.skill-invocation-actions { display: flex; align-items: center; flex-wrap: wrap; gap: .4rem 1rem; margin-top: .65rem; }
+.skill-invocation-actions a { color: var(--text-accent); font-size: .8125rem; }
+.skill-invocation-actions [role="status"] { color: var(--muted); font-size: .75rem; }
 
 .agent-quickstart-note {
   display: flex;
@@ -121,19 +100,14 @@
 
 @media (max-width: 760px) {
   .agent-quickstart-header { flex-direction: column; align-items: stretch; }
-  .agent-quickstart-action { justify-items: start; max-width: none; }
-  .agent-quickstart-status { text-align: start; }
   .agent-quickstart-modes { grid-template-columns: minmax(0, 1fr); }
   .agent-quickstart-mode-hint { grid-column: 1; }
 }
 @media (max-width: 640px) {
-  .agent-quickstart .agent-quickstart-copy { width: 100%; white-space: normal; }
-  .agent-quickstart-action { justify-items: stretch; }
   .agent-quickstart-mode { flex: 1 1 auto; }
-  .agent-quickstart-prompt { padding: 10px 12px; font-size: .75rem; }
 }
 @media (pointer: coarse) {
-  .agent-quickstart-mode, .agent-quickstart-toggle, .agent-quickstart-catalog { min-height: 44px; }
+  .agent-quickstart-mode, .agent-quickstart-catalog { min-height: 44px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .agent-quickstart, .agent-quickstart-catalog svg { transition: none; }

@@ -52,11 +52,11 @@
   "stepInscribeText": "首个通过核验并合入的证明或否证敲定结论。你的 GitHub 身份、提交与 CI 运行记在命题之上，你也成为题仓维护者。",
   "examplesIntro": "已结题的命题，以及每道题首个通过 Lean 内核核验的人。",
   "agentEyebrow": "AI 一键参与",
-  "agentTitle": "复制提示词，让编程 Agent 自动参与形式化与解题",
-  "agentSummary": "兼容 Codex · Claude Code · Antigravity · Cursor — 自动查题、fork、本地 Lean 核验并提 PR",
-  "agentCopy": "一键复制提示词",
+  "agentTitle": "让编程 Agent 参与形式化与解题",
+  "agentSummary": "把技能调用复制给你的 Agent。指定题目时，追加题号或题目链接。",
+  "agentCopy": "复制技能调用",
   "agentCopied": "已复制，粘贴到编程 Agent 即可开始。",
-  "agentSelected": "已全选提示词，请按 ⌘C 或 Ctrl+C 复制。",
+  "agentSelected": "已选中调用内容，请按 ⌘C 或 Ctrl+C 复制。",
   "agentModeLabel": "任务方向",
   "agentModeAuto": "自动选题（推荐）",
   "agentModeAutoHint": "同时覆盖原证形式化与开放问题，由 Agent 挑选最有把握攻克的待证命题。",
@@ -64,10 +64,8 @@
   "agentModeFormalizeHint": "只选原文已给出书面证明的待证命题，把原证写成 Lean。",
   "agentModeOpen": "攻克开放问题",
   "agentModeOpenHint": "只选开放问题与猜想，尝试给出证明或构造反例否证。",
-  "agentPromptLabel": "AI Agent 提示词全文",
-  "agentExpand": "展开完整提示词",
-  "agentCollapse": "收起",
   "agentNote": "在{account}绑定 GitHub 即可查看你通过核验的 PR；首个合入的有效解答会永久铭刻你的名字。",
   "agentNoteAccount": "账户中心",
-  "agentNoteCatalog": "浏览全部命题"
+  "agentNoteCatalog": "浏览全部命题",
+  "agentInstall": "技能安装说明"
 }

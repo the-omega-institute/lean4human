@@ -1,3 +1,4 @@
+import { buildAgentParticipationPrompt } from './agentPrompt.ts'
 import { formulaMatches, claimHeading, showClaimEvidence } from './browserPolicy.ts'
 import { pageHref, type Locale } from './locale.ts'
 
@@ -369,7 +370,7 @@ export function contributionHref(locale: Locale, identifier: string) {
   return problemHref(locale, identifier) + contributionSuffix
 }
 
-export function contributionPrompt(problem: ProblemDetail, copy: Record<string, string>) {
+export function contributionPrompt(problem: ProblemDetail, locale: Locale, copy: Record<string, string>) {
   const { problemId, repository, target } = problem
   const values: Record<string, string> = {
     problemId, repository: repository.url, targetId: target.id, baselineSha: target.baselineSha,
@@ -377,10 +378,9 @@ export function contributionPrompt(problem: ProblemDetail, copy: Record<string, 
   }
   const fields = copy.promptFields.replace(/\{(\w+)\}/g, (placeholder, key: string) => values[key] ?? placeholder)
   const accepted = problem.acceptedSolution
-  const introduction = accepted
-    ? copy.updatePrompt.replace('{author}', '@' + accepted.login).replace('{mergeUrl}', accepted.mergeUrl)
-    : copy.promptIntroduction
-  return [introduction, fields, copy.promptInstructions].join('\n\n')
+  const invocation = buildAgentParticipationPrompt(locale, accepted ? 'update' : 'auto')
+  const update = accepted && copy.updatePrompt.replace('{author}', '@' + accepted.login).replace('{mergeUrl}', accepted.mergeUrl)
+  return [invocation, fields, update].filter(Boolean).join('\n\n')
 }
 
 export class CatalogError extends Error {

@@ -1,9 +1,0 @@
-请用我的个人 NyxID 连接，把我给你的论文链接提交到 Lean4Human 独立核验。你负责读论文、查重、写 Lean 目标和组装请求。通过连接发现 submitPaperInventory，字段按本站 /api/openapi.json 的 Inventory、ProblemPublicationContent 和 ProblemReviewInput 填写。默认站点是 https://www.lean4human.org。
-
-下载指定版本的原文件，对原始字节计算 SHA-256。记录文献身份、该版本的公开 HTTPS 链接和实测摘要。通读正文与附录，按原文顺序清点全部形式化候选，给出章节或页码、编号、逐字引句、量词、假设、结论及原文类别，区分已证结果、猜想和开放问题。
-
-逐项检索本站 Problems、Mathlib 和相关形式化项目，写明检索范围、结果和判断依据。命题等价时关联本站题号（local）或外部定理的固定链接（external）。一步可推出的条目标为 derived，指向同一清单的主条目，并写出推导。证据不足标为 uncertain。只对值得独立形式化且查重后仍缺的条目选 create，并说明建题价值。
-
-为每个 create 提供可发布的 publication 和逐条对应的 proposal。准备双语题面、作者归功、原文 URL 与定位、精确的 Lean 命题，把每条原文摘录对应到具体 Lean 片段。若给你的是上一轮的修订请求，先读取该轮反馈和已分配题号，复用固定原文件，填写 supersedes，并重新提交整篇清单。
-
-通过 NyxID 调用 POST /api/v1/papers 提交整篇清单。向我报告 API 返回的轮次 ID、状态和各类条目数。若无法读取原文件、连接缺少授权或提交失败，说明具体原因。到成功提交清单即完成本次任务，后续独立核验由系统随机派单，建题由系统执行。
