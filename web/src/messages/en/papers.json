@@ -1,6 +1,5 @@
 {
   "heading": "Public paper catalog",
-  "intro": "Give your Agent the submission prompt and the paper link. The review prompt asks your Agent to claim a randomly assigned paper.",
   "mine": "My submissions and appeals",
   "balance": "{credits} paper credits · up to {limit} pending submissions",
   "empty": "No papers to display.",
@@ -52,7 +51,7 @@
   "result-derived": "Handled with main result",
   "result-uncertain": "Still under review",
   "draftId": "Draft ID",
-  "revise": "Revision prompt and round ID for your agent",
+  "revise": "Revise this submission",
   "withdraw": "Withdraw this round",
   "raiseConcern": "Report a specific issue",
   "concernReason": "What went wrong? Identify the affected item or action.",
@@ -89,5 +88,6 @@
   "paper_point_unresolved": "An item requires a decision.",
   "submitPrompt": "Submit a paper",
   "reviewPrompt": "Review a paper",
-  "agentActions": "Paper Agent prompts"
+  "submitHint": "Copy the skill call into your agent and append the paper link.",
+  "reviewHint": "Copy the skill call into your agent to claim a randomly assigned review."
 }

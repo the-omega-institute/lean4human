@@ -3,8 +3,9 @@ import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import {
   ArrowLeft, ArrowRight, ArrowUpRight, BookOpen, Check, ChevronDown,
-  Award, Code2, Copy, GitCommitHorizontal, ListFilter, Search, SlidersHorizontal, X,
+  Award, Code2, GitCommitHorizontal, ListFilter, Search, SlidersHorizontal, X,
 } from 'lucide-react'
+import { SkillInvocation } from './SkillInvocation'
 import { messages } from './messages'
 import { navigateTo, pageHref, type Locale } from './locale'
 import problemFormulas from './problemFormulas.json'
@@ -427,7 +428,7 @@ function SolutionAcceptance({ problem, copy, locale }: { problem: ProblemDetail;
 
 function ProofContribution({ locale, problem }: { locale: Locale; problem: ProblemDetail }) {
   const t = messages(locale, 'problems')
-  const prompt = contributionPrompt(problem, t)
+  const prompt = contributionPrompt(problem, locale, t)
   const cloneCommands = [
     'git clone YOUR_FORK_URL lean4human-proof',
     'cd lean4human-proof',
@@ -436,20 +437,6 @@ function ProofContribution({ locale, problem }: { locale: Locale; problem: Probl
     'git remote set-head upstream --auto',
     'git switch -c feat/lean-proof upstream/HEAD',
   ].join('\n')
-  const promptField = useRef<HTMLTextAreaElement>(null)
-  const [copyStatus, setCopyStatus] = useState('')
-
-  async function copyPrompt() {
-    try {
-      await navigator.clipboard.writeText(prompt)
-      setCopyStatus(t.promptCopied)
-    } catch {
-      promptField.current?.focus()
-      promptField.current?.select()
-      setCopyStatus(t.promptSelected)
-    }
-  }
-
   return <main className="catalog-frame catalog-article">
     <a className="catalog-back" href={problemHref(locale, problem.problemId)}>
       <ArrowLeft size={15} aria-hidden="true" />{t.backToProblem}
@@ -471,13 +458,7 @@ function ProofContribution({ locale, problem }: { locale: Locale; problem: Probl
       <section className="contribution-panel" aria-labelledby="agent-heading">
         <h2 id="agent-heading">{t.agentHeading}</h2>
         <p>{t.agentDescription}</p>
-        <div className="contribution-copy">
-          <button className="primary-button" onClick={() => void copyPrompt()}>
-            <Copy size={16} aria-hidden="true" />{t.copyPrompt}
-          </button>
-          <span role="status">{copyStatus}</span>
-        </div>
-        <textarea ref={promptField} aria-label={t.agentPrompt} className="contribution-prompt" value={prompt} readOnly rows={12} />
+        <SkillInvocation locale={locale} label={t.agentHeading} prompt={prompt} />
       </section>
       <section className="contribution-panel" aria-labelledby="local-heading">
         <h2 id="local-heading">{t.localHeading}</h2>
