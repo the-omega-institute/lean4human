@@ -124,7 +124,19 @@ A vote or verdict immediately updates the replica that handled it. Other replica
 
 Each published problem awards at most one point. The portal verifies the protected main branch's first-parent history, the original PR author and the proof or disproof receipt for the current target. It records the first solution's receipt ID and merge commit on the problem. Problem details expose the author, pull request and merge commit from this record. The anonymous `GET /api/v1/leaderboard` groups these problems by numeric GitHub ID and classifies first solutions by the original statement’s form tags. Each ten-minute snapshot ranks all contributors separately for `formalizations` and `openResolutions`, taking the top 100 positive counts in each category. The page reads both rankings from that snapshot. The v1 response also includes its existing overall ranking in `entries`. Verified updates remain visible in personal contributions and the problem's proof history.
 
-Both the leaderboard page and the home/story catalog ledger bar read immediately on load and refresh at each ten-minute UTC boundary, making one delayed follow-up read if a new snapshot is still publishing while keeping the previous values and timestamp visible. [Scoring criteria](../spec/catalog.json) · [Actor aggregation roadmap #288](https://github.com/the-omega-institute/lean4human/issues/288)
+### Which pages subscribe to WebSockets
+
+| Page and data | Browser delivery | Visibility and consistency |
+| --- | --- | --- |
+| Contributor leaderboard | `/api/v1/leaderboard/live` sends the latest successful snapshot and subsequent publications. | The two public category rankings share one calculation and timestamp. |
+| Home and story proposition ledger | `/api/v1/problems/overview/live` delivers complete totals published in MongoDB. | The lease holder publishes; each replica delivers confirmed results to its connected readers. |
+| Home hot problems | `/api/v1/problems/hot/live` signals a change, then the browser calls `GET /api/v1/problems/hot` for its current locale and account. | The notice carries no ballot data. The HTTP query supplies localized titles, totals and the reader’s own `voted` value. Other replicas catch up on the existing refresh schedule. |
+| Subject and tag filters, catalog pages | Fetch over HTTP when a filter opens or the query changes. | Results depend on the locale, selection and cursor. The next query reads the refreshed data. |
+| Paper rounds and execution, discussions, personal contributions and service grants | Fetch according to the user’s action and identity. | Workers update durable paper state. Detail and private discussions enforce the current reader’s permissions. |
+| Assertion replay, repository provisioning and paper assignment actors | Workers expose outcomes through their business records. | Their messages carry internal leases, identity or work assignments. |
+
+These snapshots support readers that can skip intermediate versions. Reconnection obtains the current result. A failed refresh preserves the last successful values and time, and the HTTP read path remains available if a stream fails. The number of readers does not change the producer’s refresh schedule. [Acceptance criteria](../spec/catalog.json) · [Project roadmap #453](https://github.com/the-omega-institute/lean4human/issues/453)
+
 
 ### Cursor pagination and indexes
 

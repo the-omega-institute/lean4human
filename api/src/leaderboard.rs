@@ -57,7 +57,7 @@ pub(super) struct Leaderboard {
 
 pub(super) type ContributorBoard = PeriodicSnapshot<ContributorSource>;
 
-pub(super) struct ContributorSource(pub(super) Database);
+pub(super) struct ContributorSource(pub(super) Database, pub(super) live::Feed);
 
 impl SnapshotSource for ContributorSource {
     type Snapshot = Leaderboard;
@@ -65,6 +65,17 @@ impl SnapshotSource for ContributorSource {
     const TIMING_OPERATION: &'static str = "snapshot_contributors";
 
     async fn load(&self, at: DateTime) -> Result<Leaderboard> {
+        let result = self.compute(at).await;
+        match &result {
+            Ok(snapshot) => self.1.publish(at.timestamp_millis(), snapshot),
+            Err(_) => self.1.failed(),
+        }
+        result
+    }
+}
+
+impl ContributorSource {
+    async fn compute(&self, at: DateTime) -> Result<Leaderboard> {
         let updated_at = at.try_to_rfc3339_string().map_err(|_| BAD_DATA)?;
         let rankings = tokio::time::timeout(Duration::from_secs(8), ranked_entries(&self.0))
             .await

@@ -1,3 +1,4 @@
+import { subscribeJson, type OpenSocket } from './liveSnapshots.ts'
 import { expectedSubjectHeader } from './account.ts'
 import type { Locale } from './locale.ts'
 import { CatalogError, isProblemTag, validLiterature, validProblemId, type Literature, type ProblemTag } from './problems.ts'
@@ -86,4 +87,68 @@ export async function voteForProblem(problemId: string, subject: string, signal:
     signal,
   })
   if (response.status !== 204) throw await voteError(response)
+}
+
+// Fetch the localized, subject-checked view after a public invalidation. A burst
+// during a read needs just one more read to include the latest change.
+export function watchHotProblems(
+  locale: Locale, subject: string | null,
+  publish: (result: Awaited<ReturnType<typeof readHotProblems>>) => void,
+  failed: () => void, request = fetch, open?: OpenSocket,
+) {
+  const lifetime = new AbortController()
+  let reading: Promise<void> | undefined
+  let again = false
+  let streaming = false
+  let timer: ReturnType<typeof setTimeout>
+
+  function scheduleFallback() {
+    clearTimeout(timer)
+    if (!streaming && !lifetime.signal.aborted) timer = setTimeout(refresh, 10 * 60 * 1000)
+  }
+
+  function refresh() {
+    if (lifetime.signal.aborted) return
+    if (reading) {
+      again = true
+    } else {
+      reading = readChanges()
+    }
+    return reading
+  }
+
+  async function readChanges() {
+    do {
+      again = false
+      try {
+        const result = await readHotProblems(locale, subject, lifetime.signal, request)
+        if (!lifetime.signal.aborted) publish(result)
+      } catch {
+        if (!lifetime.signal.aborted) failed()
+      }
+    } while (again && !lifetime.signal.aborted)
+    reading = undefined
+    scheduleFallback()
+  }
+
+  void refresh()
+  const unsubscribe = subscribeJson(problems + '/hot/live', data => {
+    if (typeof data !== 'object' || data === null || !('type' in data) || data.type !== 'invalidate') {
+      throw new Error('Invalid hot problems notification')
+    }
+    streaming = true
+    clearTimeout(timer)
+    void refresh()
+  }, () => {
+    streaming = false
+    void refresh()
+  }, open)
+  return {
+    refresh,
+    stop() {
+      lifetime.abort()
+      unsubscribe()
+      clearTimeout(timer)
+    },
+  }
 }

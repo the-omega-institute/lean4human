@@ -9,6 +9,7 @@ mod github;
 mod github_binding;
 mod identity;
 mod leaderboard;
+mod live;
 mod logging;
 mod pagination;
 mod paper_dispatch;
@@ -119,6 +120,8 @@ pub struct Application {
     public_problems: Arc<problems::PublicProblems>,
     problem_votes: Arc<votes::ProblemVotes>,
     account_contributions: contributions::AccountContributions,
+    leaderboard_feed: live::Feed,
+    hot_feed: live::Feed,
     leaderboard: ActorRef<leaderboard::ContributorBoard>,
     catalog_overview: problems::overview_view::LedgerView,
     catalog_taxonomy: ActorRef<problems::CatalogTaxonomyBoard>,
@@ -199,6 +202,8 @@ impl Application {
             .map_err(|_| "identity_verifier_config")?;
         let public_problems = Arc::new(problems::PublicProblems::default());
         let problem_votes = Arc::new(votes::ProblemVotes::default());
+        let leaderboard_feed = live::Feed::default();
+        let hot_feed = live::Feed::invalidations();
         Ok(Arc::new(Self {
             config,
             spec,
@@ -220,6 +225,7 @@ impl Application {
             identity,
             leaderboard: leaderboard::ContributorBoard::spawn(leaderboard::ContributorSource(
                 store.db.clone(),
+                leaderboard_feed.clone(),
             )),
             catalog_overview: problems::overview_view::LedgerView::new(
                 store.clone(),
@@ -233,8 +239,11 @@ impl Application {
                 store: store.clone(),
                 catalog: public_problems.clone(),
                 votes: problem_votes.clone(),
+                feed: hot_feed.clone(),
             }),
             store,
+            leaderboard_feed,
+            hot_feed,
             public_problems,
             problem_votes,
             account_contributions: contributions::AccountContributions::default(),
@@ -257,6 +266,9 @@ fn register_routes(portal: &mut summer::app::AppBuilder, app: App) {
         .merge(papers::routes())
         .merge(permissions::routes())
         .route("/api/v1/account/contributions", get(contributions::list))
+        .route("/api/v1/leaderboard/live", get(live::leaderboard))
+        .route("/api/v1/problems/overview/live", get(live::overview))
+        .route("/api/v1/problems/hot/live", get(live::hot))
         .route("/api/v1/leaderboard", get(leaderboard::read))
         .merge(proofs::routes())
         .fallback(|| async { MISSING })

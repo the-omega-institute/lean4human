@@ -20,7 +20,7 @@ pub(super) trait SnapshotSource: Send + Sync + 'static {
 }
 
 pub(super) struct PeriodicSnapshot<S: SnapshotSource> {
-    source: S,
+    pub(super) source: S,
     snapshots: Snapshots<S::Snapshot>,
     wakeup: Option<JoinHandle<()>>,
 }

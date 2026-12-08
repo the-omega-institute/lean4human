@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { CatalogError, readCatalogOverview, readVerifiedExample, type ProofInscription } from './problems.ts'
-import { ProblemVoteError, readHotProblems, readProblemVote, voteForProblem } from './hotProblems.ts'
+import { ProblemVoteError, readHotProblems, readProblemVote, voteForProblem, watchHotProblems } from './hotProblems.ts'
 
 const problemId = 'L4H-20261202-120102-ABCD-TwoIsEven'
 const row = { problemId, title: 'Two is even', tags: [{ category: 'subject', key: 'Arithmetic', en: 'Arithmetic', zh: '算术' }], voteCount: 3, voted: false }
@@ -157,4 +157,42 @@ test('the catalog overview reports an unsuccessful HTTP response as a CatalogErr
   const signal = new AbortController().signal
   await assert.rejects(readCatalogOverview(signal, async () => new Response(null, { status: 503 })),
     (cause: unknown) => cause instanceof CatalogError && cause.status === 503)
+})
+
+test('live invalidations batch authenticated reads and stopping discards a late response', async () => {
+  const pending: ReturnType<typeof Promise.withResolvers<Response>>[] = []
+  const feeds: boolean[] = []
+  const socket = { close() {} } as WebSocket
+  const view = watchHotProblems('zh', subject, feed => feeds.push(feed.problems[0].voted), assert.fail, async (url, init) => {
+    assert.equal(url, '/api/v1/problems/hot?locale=zh')
+    assert.equal(new Headers(init?.headers).get('X-Chrono-Expected-Subject'), encodeURIComponent(subject))
+    const response = Promise.withResolvers<Response>()
+    pending.push(response)
+    return response.promise
+  }, path => {
+    assert.equal(path, '/api/v1/problems/hot/live')
+    return socket
+  })
+  const change = () => socket.onmessage!(new MessageEvent('message', { data: '{"type":"invalidate"}' }))
+  change()
+  change()
+  // A vote finishing during an invalidation waits for the trailing authenticated read.
+  let confirmed = false
+  const confirmation = view.refresh()!.then(() => { confirmed = true })
+  assert.equal(pending.length, 1)
+  const flush = () => new Promise<void>(resolve => setImmediate(resolve))
+  pending[0].resolve(Response.json({ problems: [row] }))
+  await flush()
+  assert.equal(pending.length, 2)
+  assert.equal(confirmed, false)
+  pending[1].resolve(Response.json({ problems: [{ ...row, voted: true }] }))
+  await confirmation
+  assert.equal(confirmed, true)
+  assert.deepEqual(feeds, [false, true])
+  change()
+  view.stop()
+  pending[2].resolve(Response.json({ problems: [row] }))
+  await flush()
+  assert.deepEqual(feeds, [false, true])
+  assert.equal(pending.length, 3)
 })

@@ -20,6 +20,7 @@ pub(crate) struct LedgerView {
     store: Arc<store::Store>,
     problems: Arc<PublicProblems>,
     views: Collection<Document>,
+    pub(crate) feed: crate::live::Feed,
 }
 
 enum Claim {
@@ -38,6 +39,7 @@ impl LedgerView {
             store,
             problems,
             views,
+            feed: Default::default(),
         }
     }
 
@@ -75,11 +77,21 @@ impl LedgerView {
                     "$$ROOT"
                 ]}}],
             )
-            .projection(doc! {"owner": 1, "claimWindow": 1, "publishedWindow": 1})
+            .projection(doc! {"owner": 1, "claimWindow": 1, "publishedWindow": 1, "published": 1})
             .upsert(true)
             .return_document(ReturnDocument::After)
             .await?
             .ok_or(INVALID_RECORD)?;
+        // All replicas already inspect this row while claiming a window. A
+        // follower observes the winner here, including on a standalone MongoDB.
+        if let (Ok(version), Ok(document)) = (
+            row.get_i64("publishedWindow"),
+            row.get_document("published"),
+        ) {
+            let snapshot: CatalogOverview =
+                bson::deserialize_from_document(document.clone()).map_err(|_| INVALID_RECORD)?;
+            self.feed.observe(version, window, &snapshot);
+        }
         if row.get_object_id("owner").ok() == Some(owner) {
             return Ok(Claim::Acquired(owner));
         }
@@ -106,7 +118,12 @@ impl LedgerView {
             doc! {"$set": {"published": published, "publishedWindow": window},
                   "$unset": {"owner": "", "leaseUntil": "", "claimWindow": ""}},
         ).await?;
-        Ok(result.matched_count == 1)
+        if result.matched_count == 1 {
+            self.feed.publish(window, snapshot);
+            Ok(true)
+        } else {
+            Ok(false)
+        }
     }
 
     pub(crate) async fn refresh(&self, at: DateTime) -> Result<Duration> {
@@ -135,6 +152,7 @@ impl LedgerView {
             let delay = match self.refresh(at).await {
                 Ok(delay) => delay,
                 Err(ApiError(_, code)) => {
+                    self.feed.failed();
                     tracing::warn!(event = "catalog_overview_refresh_failed", code);
                     until_boundary(DateTime::now()).min(Duration::from_millis(LEASE_MS as u64))
                 }
