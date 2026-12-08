@@ -1,4 +1,5 @@
 //! Immutable paper inventory rounds and the evidence used to choose each point’s disposition.
+mod activity;
 mod community;
 pub(crate) mod execution;
 use super::*;
@@ -206,6 +207,12 @@ async fn collection(a: &App) -> Result<&Collection<Document>> {
                     .build(),
                 IndexModel::builder().keys(doc! {"credits":1}).build(),
                 IndexModel::builder()
+                    .keys(doc! {"owner":1,"_id":-1})
+                    .build(),
+                IndexModel::builder()
+                    .keys(doc! {"votes.account":1,"_id":-1})
+                    .build(),
+                IndexModel::builder()
                     .keys(doc! {"status":1,"executeAfter":1})
                     .build(),
             ])
@@ -224,6 +231,13 @@ fn id(row: &Document) -> Result<String> {
 }
 fn parse_id(raw: &str) -> Result<ObjectId> {
     ObjectId::parse_str(raw).map_err(|_| MISSING)
+}
+
+fn publicly_readable(status: &str) -> bool {
+    matches!(
+        status,
+        "verified" | "materializing" | "completed" | "blocked"
+    )
 }
 
 fn summary(row: &Document) -> Result<Value> {
@@ -305,17 +319,14 @@ async fn read(State(a): State<App>, h: HeaderMap, Path(raw): Path<String>) -> Re
         .find_one(doc! {"_id":parse_id(&raw)?})
         .await?
         .ok_or(MISSING)?;
-    let public = matches!(
-        row.get_str("status"),
-        Ok("verified" | "materializing" | "completed" | "blocked")
-    );
+    let public = publicly_readable(row.get_str("status").map_err(|_| DATA)?);
     let authenticated = h.contains_key("x-nyxid-identity-token")
         || h.contains_key("cookie")
         || h.contains_key("authorization")
         || h.contains_key("x-chrono-expected-subject");
     let caller = if authenticated {
         match auth::paper_principal(&a, &h, &Method::GET, false).await {
-            Ok((issuer, sub)) => Some(account_key(&issuer, &sub)),
+            Ok((issuer, sub, _)) => Some(account_key(&issuer, &sub)),
             Err(e)
                 if e.0 == StatusCode::UNAUTHORIZED
                     && !h.contains_key("x-chrono-expected-subject") =>
@@ -353,7 +364,7 @@ async fn read(State(a): State<App>, h: HeaderMap, Path(raw): Path<String>) -> Re
 }
 #[utoipa::path(get,path="/api/v1/account/papers",operation_id="readMyPaperContributions",params(("before"=Option<String>, Query)),security(("NyxIDProxy"=[]),("BrowserSession"=[])),responses((status=200,description="Own submissions, earned paper credits and pending slot limit")))]
 async fn mine(State(a): State<App>, h: HeaderMap, Query(q): Query<Page>) -> Result<Json<Value>> {
-    let (issuer, sub) = auth::paper_principal(&a, &h, &Method::GET, false).await?;
+    let (issuer, sub, _) = auth::paper_principal(&a, &h, &Method::GET, false).await?;
     let key = account_key(&issuer, &sub);
     let c = collection(&a).await?;
     let points = c.count_documents(doc! {"credits":&key}).await?;
@@ -370,7 +381,7 @@ async fn submit(
     h: HeaderMap,
     Json(mut input): Json<Inventory>,
 ) -> Result<Json<Value>> {
-    let (issuer, sub) = auth::paper_principal(&a, &h, &Method::POST, false).await?;
+    let (issuer, sub, attribution) = auth::paper_principal(&a, &h, &Method::POST, false).await?;
     let owner = account_key(&issuer, &sub);
     input.paper_identity = source_url(&input.paper_identity)?.to_string();
     input.validate()?;
@@ -385,7 +396,7 @@ async fn submit(
     }
     let mut row = serialize_to_document(&input).map_err(|_| BAD)?;
     row.extend(
-        doc! {"_id":ObjectId::new(),"owner":&owner, "inventoryKey":&key,
+        doc! {"_id":ObjectId::new(),"owner":&owner,"submissionChannel":attribution, "inventoryKey":&key,
         "status":"pending","active":true,"pointCount":input.points.len() as i32,
         "votes":[],"credits":[],"approvals":0,"objections":0},
     );
@@ -537,14 +548,14 @@ async fn withdraw(
     h: HeaderMap,
     Path(raw): Path<String>,
 ) -> Result<Json<Value>> {
-    let (issuer, subject) = auth::paper_principal(&a, &h, &Method::POST, false).await?;
+    let (issuer, subject, _) = auth::paper_principal(&a, &h, &Method::POST, false).await?;
     let saved=collection(&a).await?.find_one_and_update(doc!{"_id":parse_id(&raw)?,"owner":account_key(&issuer,&subject),"status":{"$in":["pending","adjudicating","verified"]}},
         doc!{"$set":{"status":"withdrawn","active":false,"credits":[],"tickets":[]}}).return_document(ReturnDocument::After).await?.ok_or(STALE)?;
     Ok(Json(summary(&saved)?))
 }
 #[derive(OpenApi)]
 #[openapi(
-    paths(list, read, mine, submit, withdraw),
+    paths(list, read, mine, submit, withdraw, activity::read, activity::review),
     components(schemas(
         Inventory,
         PaperPoint,
@@ -564,6 +575,11 @@ pub(crate) fn routes() -> Router<App> {
         .route("/api/v1/papers", get(list).post(submit))
         .route("/api/v1/papers/{id}", get(read))
         .route("/api/v1/account/papers", get(mine))
+        .route("/api/v1/account/agent-activity", get(activity::read))
+        .route(
+            "/api/v1/account/agent-activity/{roundId}/review",
+            get(activity::review),
+        )
         .route("/api/v1/papers/{id}/withdraw", post(withdraw))
         .merge(community::routes())
         .layer(DefaultBodyLimit::max(1024 * 1024))

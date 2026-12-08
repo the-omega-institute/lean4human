@@ -876,6 +876,11 @@ async fn alias_login_moves_to_the_callback_origin_before_setting_the_flow_cookie
     for (query, lang) in [
         ("?lang=zh&next=https%3A%2F%2Fother.example", "zh"),
         ("?lang=unregistered", "en"),
+        ("?lang=zh&returnTo=https%3A%2F%2Fother.example", "zh"),
+        (
+            "?lang=zh&returnTo=agent-activity",
+            "zh&returnTo=agent-activity",
+        ),
         ("", "en"),
     ] {
         let path = format!("/api/auth/nyxid/login{query}");
@@ -893,6 +898,9 @@ async fn alias_login_moves_to_the_callback_origin_before_setting_the_flow_cookie
 async fn session_purpose_authority_expiry_and_write_origin() {
     let a = Application::new(defaults(), &settings()).await.unwrap();
     let b = a.browser.as_ref().unwrap();
+    let original = b.seal("flow-old", ("nonce", "verifier", Some("zh")), now() + 600);
+    let old: LoginFlow = b.open("flow-old", &original).unwrap();
+    assert!(!old.3);
     let sealed = b.seal("flow-example", "value", now() + 20);
     assert!(b.open::<String>("session", &sealed).is_none());
     assert!(b
@@ -1542,7 +1550,7 @@ async fn oidc_login_pkce_org_roles_and_logout() {
     let (_, reply, _) = call(
         &a,
         M::GET,
-        "/api/auth/nyxid/login?lang=zh",
+        "/api/auth/nyxid/login?lang=zh&returnTo=agent-activity",
         login_headers,
         Value::Null,
     )
@@ -1572,7 +1580,7 @@ async fn oidc_login_pkce_org_roles_and_logout() {
     h.insert("cookie", flow.parse().unwrap());
     let path = format!("/api/auth/nyxid/callback?code=fixture&state={}", q["state"]);
     let (_, reply, _) = call(&a, M::GET, &path, h, Value::Null).await;
-    assert_eq!(reply["location"], "/zh/account");
+    assert_eq!(reply["location"], "/zh/account/agent-activity");
     let session = reply
         .get_all(SET_COOKIE)
         .iter()

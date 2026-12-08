@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { ArrowLeft, ArrowUpRight, ArrowRight, Copy, Fingerprint, LogIn, LogOut, Network, RefreshCw, ShieldCheck } from 'lucide-react'
+import { Activity, ArrowLeft, ArrowUpRight, ArrowRight, Copy, Fingerprint, LogIn, LogOut, Network, RefreshCw, ShieldCheck } from 'lucide-react'
 import { authNotice, cliServicePrompt, githubNotice, signInHref } from './account'
 import { GitHubAccount } from './GitHubAccount'
 import type { AppConfig } from './config'
@@ -98,6 +98,11 @@ export function Account({ config, locale, account, serviceChat, changeChat }: {
       {sessionAction}
     </section>
     <div className="account-grid">
+      <a className="account-organization" href={pageHref(locale, 'account/agent-activity')}>
+        <Activity size={22} aria-hidden="true" />
+        <span><strong>{copy.activityTitle}</strong><small>{copy.activityHint}</small></span>
+        <ArrowRight size={17} aria-hidden="true" />
+      </a>
       {account.canManagePermissions && <a className="account-organization" href={pageHref(locale, 'admin')}>
         <ShieldCheck size={22} aria-hidden="true" />
         <span><strong>{messages(locale, 'permissions').title}</strong><small>{copy.permissionsHint}</small></span>

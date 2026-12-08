@@ -53,7 +53,8 @@ export function useBrowserAccount(checkPermissions: boolean) {
         void refresh()
       }
       // OAuth returns to a new document. Other open tabs may hold the previous account.
-      if (resolveRoute(new URL(location.href), null).page === 'account') channel.current.postMessage('refresh')
+      const { page } = resolveRoute(new URL(location.href), null)
+      if (page === 'account' || page === 'account/agent-activity') channel.current.postMessage('refresh')
     }
     const visible = () => { if (document.visibilityState === 'visible') void refresh() }
     const restored = (event: PageTransitionEvent) => { if (event.persisted) void refresh() }
@@ -94,7 +95,7 @@ export function useBrowserAccount(checkPermissions: boolean) {
 
   const canManagePermissions = accessSession !== null && adminSession === accessSession
   const notice = error === 'sessionError' && displayIdentity ? 'lastSessionError' : error
-  return { session, displayIdentity, error: notice, canManagePermissions, refresh, logout, leaving }
+  return { session, displayIdentity, error: notice, checkingSession, canManagePermissions, refresh, logout, leaving }
 }
 
 export type BrowserAccount = ReturnType<typeof useBrowserAccount>

@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from 'react'
-import { BookOpen, CircleUserRound, Fingerprint, LogIn, LogOut, Network, RefreshCw, ShieldCheck } from 'lucide-react'
+import { Activity, BookOpen, CircleUserRound, Fingerprint, LogIn, LogOut, Network, RefreshCw, ShieldCheck } from 'lucide-react'
 import { signInHref } from './account'
 import type { BrowserSession } from './account'
 import { HeaderMenu } from './HeaderMenu'
@@ -8,9 +8,9 @@ import type { Locale } from './locale'
 import { messages, oauthSetupHref } from './messages'
 import type { BrowserAccount } from './useBrowserAccount'
 
-export function AccountMenu({ account, label, locale, atCenter, atService, atAdmin, showService = true, onOpenChange }: {
+export function AccountMenu({ account, label, locale, atCenter, atActivity, atService, atAdmin, showService = true, onOpenChange }: {
   account: BrowserAccount; label: string; locale: Locale
-  atCenter: boolean; atService: boolean; atAdmin: boolean; showService?: boolean
+  atCenter: boolean; atActivity: boolean; atService: boolean; atAdmin: boolean; showService?: boolean
   onOpenChange: (open: boolean) => void
 }) {
   const copy = messages(locale, 'account')
@@ -53,7 +53,7 @@ export function AccountMenu({ account, label, locale, atCenter, atService, atAdm
     </button>
   } else if (session.enabled) {
     if (signedOut === session) status = copy.signedOut
-    action = <a className="account-sign-in" href={signInHref(locale)}><LogIn size={18} aria-hidden="true" />{copy.signIn}</a>
+    action = <a className="account-sign-in" href={signInHref(locale, atActivity ? 'agent-activity' : undefined)}><LogIn size={18} aria-hidden="true" />{copy.signIn}</a>
   } else {
     status = signedOut === session ? copy.signedOut + ' ' + copy.signInDisabled : copy.signInDisabled
     action = <a href={oauthSetupHref(locale)} target="_blank" rel="noreferrer"><BookOpen size={18} aria-hidden="true" />{copy.setup}</a>
@@ -68,6 +68,9 @@ export function AccountMenu({ account, label, locale, atCenter, atService, atAdm
       <Fingerprint size={20} aria-hidden="true" />
       <span><strong>{copy.title}</strong><small>{copy.centerHint}</small></span>
     </a>
+    {user && <a href={pageHref(locale, 'account/agent-activity')} aria-current={atActivity ? 'page' : undefined}>
+      <Activity size={20} aria-hidden="true" /><span>{copy.activityTitle}</span>
+    </a>}
     {showService && <a href={href + '#registration-heading'} aria-current={atService ? 'location' : undefined}>
       <Network size={20} aria-hidden="true" />
       <span><strong>{copy.registration}</strong><small>{copy.serviceHint}</small></span>

@@ -29,6 +29,7 @@ import { messages } from './messages'
 import './styles.css'
 import './navigation.css'
 
+const AgentActivityPage = lazy(() => import('./AgentActivityPage'))
 const PapersPage = lazy(() => import('./PapersPage'))
 
 const languageKey = 'chrono-app:language'
@@ -51,6 +52,7 @@ function Application() {
   const title = page === 'admin' ? messages(locale, 'permissions').title
     : page === 'story' ? messages(locale, 'story').title
     : page === 'permission-guide' ? messages(locale, 'permissionGuide').title
+    : page === 'account/agent-activity' ? messages(locale, 'account').activityTitle
     : page === 'account' ? messages(locale, 'account').title : t[page]
   const [accountMenuOpen, setAccountMenuOpen] = useState(false)
   const account = useBrowserAccount(accountMenuOpen || page === 'account')
@@ -166,12 +168,14 @@ function Application() {
       <div className="portal-tools">
         <LanguageSwitcher locale={locale} label={t.language} onSelect={selectLanguage} />
         <AccountMenu account={account} label={t.account} locale={locale} atCenter={page === 'account' && !atService}
-          atService={atService} atAdmin={page === 'admin'} showService={showService} onOpenChange={setAccountMenuOpen} />
+          atActivity={page === 'account/agent-activity'} atService={atService} atAdmin={page === 'admin'} showService={showService} onOpenChange={setAccountMenuOpen} />
       </div>
     </div></header>
     {page === 'home' ? <HomePage locale={locale} account={account} />
       : page === 'problems' ? <ProblemsPage account={account} locale={locale} url={new URL(location.href)} />
       : page === 'papers' ? <Suspense fallback={<main className="shell" aria-busy="true"><h1>{t.papers}</h1></main>}><PapersPage key={JSON.stringify([subject,locale])} locale={locale} subject={subject} id={new URLSearchParams(location.search).get('id')} /></Suspense>
+      : page === 'account/agent-activity' ? <Suspense fallback={<main className="shell" aria-busy="true"><h1>{title}</h1></main>}>
+        <AgentActivityPage locale={locale} account={account} /></Suspense>
       : page === 'leaderboard' ? <LeaderboardPage locale={locale} />
       : page === 'story' ? <StoryPage locale={locale} />
       : page === 'permission-guide' ? <PermissionGuide locale={locale} />
