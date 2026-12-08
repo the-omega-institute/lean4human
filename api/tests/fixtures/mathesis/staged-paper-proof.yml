@@ -85,7 +85,7 @@ jobs:
                         (.target_digest | type == "string" and test("^[0-9a-f]{64}$")))
                     end)
                  end);
-              initial_publication($current[0]; $previous[0]; $repo[0]; $commit[0]; $event[0]; "e23bd358a985e46c85333ec5d51cdba90b7c58e2")') || exit 0
+              initial_publication($current[0]; $previous[0]; $repo[0]; $commit[0]; $event[0]; "abebdce16014650a62b105edfc9566425543bd7f")') || exit 0
           echo "preparation=$preparation" >> "$GITHUB_OUTPUT"
   admission:
     name: Fork proof admission
@@ -110,7 +110,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           repository: the-omega-institute/mathesis
-          ref: e23bd358a985e46c85333ec5d51cdba90b7c58e2
+          ref: abebdce16014650a62b105edfc9566425543bd7f
           path: checker
           persist-credentials: false
       - name: Read the fork proof result
@@ -175,7 +175,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           repository: the-omega-institute/mathesis
-          ref: e23bd358a985e46c85333ec5d51cdba90b7c58e2
+          ref: abebdce16014650a62b105edfc9566425543bd7f
           path: checker
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@1961bfc0c4a8bf07e0a0c98e1e2459c642ea70a0
@@ -203,7 +203,7 @@ jobs:
             fetch --no-tags --filter=blob:none origin "$HEAD_SHA"
           test "$(git -C contribution rev-parse FETCH_HEAD)" = "$HEAD_SHA"
           checker_revision=$(git -C checker rev-parse HEAD)
-          test "$checker_revision" = e23bd358a985e46c85333ec5d51cdba90b7c58e2
+          test "$checker_revision" = abebdce16014650a62b105edfc9566425543bd7f
           upstream=()
           if [ "${FORK_PROOF_ADMITTED:-}" = true ]; then upstream+=("$FORK_UPSTREAM_BINDING"); fi
           checker/sdk/proof-harness/target/release/mathesis-proof-harness paper-plan \
@@ -224,7 +224,7 @@ jobs:
           checker/sdk/proof-harness/target/release/mathesis-proof-harness paper-foundation \
             contribution "$revision" "$RUNNER_TEMP/proof-image" "${proof_input[@]}"
           key=$(sha256sum "$RUNNER_TEMP/proof-image"/environment/* checker/sdk/proof-harness/templates/Dockerfile \
-            checker/sdk/proof-harness/templates/paper/Dockerfile | sha256sum | cut -d' ' -f1)
+            checker/sdk/proof-harness/templates/paper/{Dockerfile,release_cache.py} | sha256sum | cut -d' ' -f1)
           echo "key=paper-proof-foundation-linux-amd64-$key" >> "$GITHUB_OUTPUT"
       - name: Restore only an exact trusted foundation cache
         id: cache
@@ -238,6 +238,8 @@ jobs:
         run: docker load -i "$RUNNER_TEMP/proof-environment.tar"
       - name: Prepare the pinned offline environment
         if: steps.cache.outputs.cache-hit != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           image="$RUNNER_TEMP/proof-image"
@@ -246,6 +248,7 @@ jobs:
           docker build -f checker/sdk/proof-harness/templates/Dockerfile \
             -t mathesis-proof-environment "$baseline"
           if [ "$baseline" != "$image" ]; then
+            python3 checker/sdk/proof-harness/templates/paper/release_cache.py "$image"
             docker build -f checker/sdk/proof-harness/templates/paper/Dockerfile \
               -t mathesis-proof-environment "$image"
           fi
@@ -386,7 +389,7 @@ jobs:
         if: steps.base.outputs.proof == 'true'
         with:
           repository: the-omega-institute/mathesis
-          ref: e23bd358a985e46c85333ec5d51cdba90b7c58e2
+          ref: abebdce16014650a62b105edfc9566425543bd7f
           path: checker
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@1961bfc0c4a8bf07e0a0c98e1e2459c642ea70a0
@@ -402,7 +405,7 @@ jobs:
           set -euo pipefail
           cargo build --locked --release --manifest-path checker/sdk/proof-harness/Cargo.toml --package mathesis-proof-harness
           harness=checker/sdk/proof-harness/target/release/mathesis-proof-harness
-          "$harness" paper-fork-input contribution "$BASE_SHA" "$GITHUB_SHA" e23bd358a985e46c85333ec5d51cdba90b7c58e2 "$RUNNER_TEMP/input.json"
+          "$harness" paper-fork-input contribution "$BASE_SHA" "$GITHUB_SHA" abebdce16014650a62b105edfc9566425543bd7f "$RUNNER_TEMP/input.json"
           "$harness" paper-foundation contribution "$BASE_SHA" "$RUNNER_TEMP/proof-image" "$RUNNER_TEMP/input.json"
           marker=$(jq -er '
             if .upstream_mode == "disabled" and .upstream == null then "without trureturing"
@@ -412,6 +415,8 @@ jobs:
           echo "upstream_marker=$marker" >> "$GITHUB_OUTPUT"
       - name: Prepare the pinned offline environment
         if: steps.base.outputs.proof == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           image="$RUNNER_TEMP/proof-image"
@@ -419,6 +424,7 @@ jobs:
           if [ -d "$image/mathlib/environment" ]; then baseline="$image/mathlib"; fi
           docker build -f checker/sdk/proof-harness/templates/Dockerfile -t mathesis-proof-environment "$baseline"
           if [ "$baseline" != "$image" ]; then
+            python3 checker/sdk/proof-harness/templates/paper/release_cache.py "$image"
             docker build -f checker/sdk/proof-harness/templates/paper/Dockerfile -t mathesis-proof-environment "$image"
           fi
           bash checker/sdk/proof-harness/templates/configure-sandbox.sh

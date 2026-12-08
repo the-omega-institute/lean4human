@@ -30,7 +30,7 @@ const MANUSCRIPT: &str = "README.md";
 const TEMPLATE_GUIDE: &[u8] = b"# Template guide\n";
 const FILEMAP: &str = ".chrono-harness/FILEMAP.json";
 const AUDIT: &str = "lean/preparation/proposition/audit.json";
-const CHECKER: &str = "e23bd358a985e46c85333ec5d51cdba90b7c58e2";
+const CHECKER: &str = "abebdce16014650a62b105edfc9566425543bd7f";
 const WORKFLOW: &str = ".github/workflows/paper-proof.yml";
 pub(crate) const PUBLISHER: &str = ".github/workflows/paper-publish.yml";
 pub(crate) const STATEMENT: &str = "For every natural number n, n + 0 = n.";
