@@ -22,3 +22,54 @@
 ## 合并后自动部署
 
 首次部署完成后，设置 `CD_PROJECT`、`CD_APP`，组织应用再设置 `CD_ORG`，与已有部署目标保持一致。在 GitHub 的 `production` 环境设置 `CHRONO_CD_API_KEY`。默认分支的发布输入有改动时，Actions 会发布并验证两个镜像。通过 **Deployments → production → View deployment** 打开站点，或在该次运行的 **Summary** 查看已验证的网站 URL、generation 和 revision。[分支规则和部署凭据配置](../infra/chrono-cd/README.zh.md#启用自动部署)
+
+## 在 chrono-cd 中定位一次请求
+
+网关将 `/api` 交给 summer-rs 服务，网页请求交给 Nginx。两个服务都在响应头返回 `x-request-id`，并向标准输出写入一行 JSON 格式的 `http_request` 事件。chrono-cd 可以读取当前容器输出，也可以从 VictoriaLogs 检索历史事件。定位时使用服务名和请求标识。
+
+| 服务 | JSON 解码后的字段 | 路由和耗时 |
+| --- | --- | --- |
+| API | `fields.event`、`fields.request_id`、`fields.method`、`fields.route`、`fields.status`、`fields.duration_ms` | 路由模板，耗时单位为毫秒 |
+| 网页 | `event`、`request_id`、`method`、`route`、`status`、`duration_s` | 路由类别，耗时单位为秒 |
+
+登录 NyxID，按发布时的配置设置 `CD_PROJECT`、`CD_APP`，组织部署还要设置 `CD_ORG`。将 `APP_URL` 设为已验证的网站源地址。从部署状态读取服务名。
+
+```sh
+base="api/v1/projects/$CD_PROJECT/apps/$CD_APP"
+scope=${CD_ORG:+org_id=$CD_ORG}
+nyxid proxy request chrono-cd "$base/status?${scope}" --output json |
+  jq '{phase, services: (.services | keys)}'
+```
+
+将 `service` 设为 API 服务名。发起一次 GET 请求，记录响应标识，然后在当前各副本中查找这一条日志。健康探针不写访问日志。
+
+```sh
+request_id=$(curl -fsS -D - -o /dev/null "$APP_URL/api/app" |
+  awk 'tolower($1) == "x-request-id:" {gsub(/\r/, "", $2); print $2}')
+printf '%s\n' "$request_id"
+nyxid proxy request chrono-cd "$base/logs?service=$service&tail=200&$scope" --output json |
+  jq --arg id "$request_id" '.pods[].logs | split("\n")[] | fromjson? |
+    (.fields // .) | select(.event == "http_request" and .request_id == $id)'
+```
+
+查询历史时，chrono-cd 返回的 `_msg` 保存一行 JSON。下面的查询将它解码，只返回时间与匹配的请求字段。
+
+```sh
+prefix=fields.
+query=$(jq -nr --arg p "$prefix" --arg id "$request_id" '
+  "* | unpack_json | filter \($p)event:=\"http_request\" AND \($p)request_id:=\($id | tojson) | fields _time, \($p)request_id, \($p)method, \($p)route, \($p)status" | @uri')
+nyxid proxy request chrono-cd "$base/telemetry/logs?service=$service&query=$query&limit=10&$scope" --output json |
+  jq '{start,end,count,truncated,lines}'
+```
+
+定位网页请求时，打开页面，从响应头复制 `x-request-id`。将 `request_id` 设为该值，`service` 设为网页服务名，`prefix=''`，再生成查询。核对响应状态和路由类别。页面请求与页面发起的 API 请求各有各的标识。
+
+历史日志保留 90 天。默认查询最近 1 小时，可传 RFC 3339 UTC 时间 `start` 和 `end`，单次跨度最多 31 天，最多返回 10,000 行。`truncated` 为真时缩短窗口。`errors` 和 `warnings` 预设按关键词查找，定位 HTTP 失败可按结构化状态码筛选。
+
+容器重启后，选择 `app_restarts` 大于零的 Pod，将 `pod` 设为它的名称，读取它上一次运行的日志。Pod 已替换时，在历史查询中指定事故时间窗口。
+
+```sh
+nyxid proxy request chrono-cd "$base/status?$scope" --output json |
+  jq --arg s "$service" '.services[$s].pods[] | select(.app_restarts > 0) | .name'
+nyxid proxy request chrono-cd "$base/logs?service=$service&pod=$pod&previous=true&tail=200&$scope" --output json
+```

@@ -22,3 +22,54 @@ Open the `url` from the create or update response. Run the Summary’s status co
 ## Deploy on merge
 
 After the first deployment, configure `CD_PROJECT`, `CD_APP` and, for an organization app, `CD_ORG` to match the existing destination. Set `CHRONO_CD_API_KEY` in the GitHub `production` environment. When release inputs change on the default branch, Actions publishes and verifies both images. Open **Deployments → production → View deployment** or find the verified URL, generation and revision in the run’s **Summary**. [Branch rules and scoped credential setup](../infra/chrono-cd/README.md#enable-continuous-deployment)
+
+## Locate a request in chrono-cd logs
+
+The gateway sends `/api` to the summer-rs service and browser pages to Nginx. Each service returns an `x-request-id` response header and emits a JSON `http_request` event to stdout. chrono-cd reads current container output and serves historical events from VictoriaLogs. Use the service name and request ID together.
+
+| Service | Log fields after JSON decoding | Route and duration |
+| --- | --- | --- |
+| API | `fields.event`, `fields.request_id`, `fields.method`, `fields.route`, `fields.status`, `fields.duration_ms` | Route template and elapsed milliseconds |
+| Web | `event`, `request_id`, `method`, `route`, `status`, `duration_s` | Route category and elapsed seconds |
+
+Sign in with NyxID. Set `CD_PROJECT`, `CD_APP` and, for an organization deployment, `CD_ORG` to the values used for the release. Set `APP_URL` to the verified site origin. Read the service names from the deployment status.
+
+```sh
+base="api/v1/projects/$CD_PROJECT/apps/$CD_APP"
+scope=${CD_ORG:+org_id=$CD_ORG}
+nyxid proxy request chrono-cd "$base/status?${scope}" --output json |
+  jq '{phase, services: (.services | keys)}'
+```
+
+Set `service` to the API service name. Send a GET request, record its response ID, then look for that event in the current pods. Health probes are excluded from access logs.
+
+```sh
+request_id=$(curl -fsS -D - -o /dev/null "$APP_URL/api/app" |
+  awk 'tolower($1) == "x-request-id:" {gsub(/\r/, "", $2); print $2}')
+printf '%s\n' "$request_id"
+nyxid proxy request chrono-cd "$base/logs?service=$service&tail=200&$scope" --output json |
+  jq --arg id "$request_id" '.pods[].logs | split("\n")[] | fromjson? |
+    (.fields // .) | select(.event == "http_request" and .request_id == $id)'
+```
+
+For historical data, chrono-cd stores each JSON line in `_msg`. The query below decodes it and projects only the timestamp and matching request details.
+
+```sh
+prefix=fields.
+query=$(jq -nr --arg p "$prefix" --arg id "$request_id" '
+  "* | unpack_json | filter \($p)event:=\"http_request\" AND \($p)request_id:=\($id | tojson) | fields _time, \($p)request_id, \($p)method, \($p)route, \($p)status" | @uri')
+nyxid proxy request chrono-cd "$base/telemetry/logs?service=$service&query=$query&limit=10&$scope" --output json |
+  jq '{start,end,count,truncated,lines}'
+```
+
+To trace a web request, open a page and copy its `x-request-id` from the response headers. Set `request_id` to that value, `service` to the web service and `prefix=''` before building the query. Confirm the response status and route category. A page and an API call from it each have their own request ID.
+
+History covers 90 days. Each query defaults to the last hour and accepts RFC 3339 UTC `start` and `end` up to 31 days apart. The maximum result is 10,000 rows. If `truncated` is true, narrow the time window. The `errors` and `warnings` presets search by keyword. Use the structured status field to identify an HTTP failure.
+
+For a restarted container, pick a pod whose `app_restarts` is positive, set `pod` to its name and read its previous instance. For a replaced pod, use the historical query with the incident window.
+
+```sh
+nyxid proxy request chrono-cd "$base/status?$scope" --output json |
+  jq --arg s "$service" '.services[$s].pods[] | select(.app_restarts > 0) | .name'
+nyxid proxy request chrono-cd "$base/logs?service=$service&pod=$pod&previous=true&tail=200&$scope" --output json
+```
