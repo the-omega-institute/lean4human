@@ -16,6 +16,8 @@ const HOOK_EVENTS: [&str; 2] = ["workflow_run", "pull_request"];
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(8);
 const ERROR_BODY_LIMIT: usize = 8 * 1024;
 const ERROR_BODY_TIMEOUT: Duration = Duration::from_millis(250);
+// Recursive Git trees have a documented GitHub limit of 7 MB.
+const REST_JSON_LIMIT: usize = 16 * 1024 * 1024;
 
 pub struct GitHub {
     pub(super) origin: Url,
@@ -1157,8 +1159,12 @@ impl ReadSession<'_> {
                 &format!("repositories/{}", repository.id),
                 &repository.default_branch,
             );
-            let Some(next) =
-                retry_initial_commit(request, Duration::from_millis(delay_ms), deadline).await
+            let Some(next) = Box::pin(retry_initial_commit(
+                request,
+                Duration::from_millis(delay_ms),
+                deadline,
+            ))
+            .await
             else {
                 break;
             };
@@ -1547,7 +1553,7 @@ async fn send_logged(request: RequestBuilder, code: FailureCode) -> reqwest::Res
 }
 
 pub(super) async fn send(request: RequestBuilder, code: FailureCode) -> Result<Response, Failure> {
-    send_logged(request, code)
+    Box::pin(send_logged(request, code))
         .await
         .map_err(|cause| Failure::from(code).with_transport_error(cause))
 }
@@ -1556,10 +1562,12 @@ pub(crate) async fn send_proof_request(
     request: RequestBuilder,
     code: FailureCode,
 ) -> Result<Response, Failure> {
-    send_logged(request, code).await.map_err(|cause| Failure {
-        transport_unavailable: cause.is_timeout() || cause.is_connect() || cause.is_request(),
-        ..code.into()
-    })
+    Box::pin(send_logged(request, code))
+        .await
+        .map_err(|cause| Failure {
+            transport_unavailable: cause.is_timeout() || cause.is_connect() || cause.is_request(),
+            ..code.into()
+        })
 }
 
 pub(crate) struct ResponseDiagnostics {
@@ -1688,24 +1696,52 @@ pub(crate) fn github_reason(error: &Value) -> Option<&'static str> {
     }
 }
 
-async fn read_small_body(mut response: Response) -> Result<Value, &'static str> {
+enum JsonReadError {
+    Body(reqwest::Error),
+    Limit,
+    Empty,
+    Invalid,
+}
+
+impl JsonReadError {
+    fn detail(&self) -> &'static str {
+        match self {
+            Self::Body(_) => "body_read_failed",
+            Self::Limit => "body_too_large",
+            Self::Empty => "body_empty",
+            Self::Invalid => "body_not_json",
+        }
+    }
+
+    fn failure(self, failure: Failure) -> Failure {
+        match self {
+            Self::Body(cause) => failure.with_transport_error(cause),
+            _ => failure,
+        }
+    }
+}
+
+async fn read_json<T: DeserializeOwned>(
+    mut response: Response,
+    limit: usize,
+) -> Result<T, JsonReadError> {
     if response
         .content_length()
-        .is_some_and(|size| size > ERROR_BODY_LIMIT as u64)
+        .is_some_and(|size| size > limit as u64)
     {
-        return Err("body_too_large");
+        return Err(JsonReadError::Limit);
     }
     let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|_| "body_read_failed")? {
-        if chunk.len() > ERROR_BODY_LIMIT - bytes.len() {
-            return Err("body_too_large");
+    while let Some(chunk) = response.chunk().await.map_err(JsonReadError::Body)? {
+        if chunk.len() > limit - bytes.len() {
+            return Err(JsonReadError::Limit);
         }
         bytes.extend_from_slice(&chunk);
     }
     if bytes.is_empty() {
-        return Err("body_empty");
+        return Err(JsonReadError::Empty);
     }
-    serde_json::from_slice(&bytes).map_err(|_| "body_not_json")
+    serde_json::from_slice(&bytes).map_err(|_| JsonReadError::Invalid)
 }
 
 pub(crate) async fn expect_status(
@@ -1725,13 +1761,13 @@ pub(crate) async fn expect_status_for(
     if response.status() == status {
         return Ok(response);
     }
-    Err(response_failure(
+    Err(Box::pin(response_failure(
         response,
         status,
         code,
         operation,
         Instant::now() + ERROR_BODY_TIMEOUT,
-    )
+    ))
     .await)
 }
 
@@ -1743,9 +1779,9 @@ async fn response_failure(
     deadline: Instant,
 ) -> Failure {
     let diagnostic = ResponseDiagnostics::new(code, &response);
-    match tokio::time::timeout_at(deadline, read_small_body(response)).await {
+    match tokio::time::timeout_at(deadline, read_json::<Value>(response, ERROR_BODY_LIMIT)).await {
         Ok(Ok(value)) => diagnostic.log(status, operation, "http_error", response_reason(&value)),
-        Ok(Err(kind)) => diagnostic.log(status, operation, kind, None),
+        Ok(Err(error)) => diagnostic.log(status, operation, error.detail(), None),
         Err(_) => diagnostic.log(status, operation, "body_timeout", None),
     }
     diagnostic.failure
@@ -1782,9 +1818,14 @@ async fn retry_initial_commit(
         let failure = response_failure(response, StatusCode::OK, code, None, body_deadline).await;
         return Some(Err(failure));
     }
-    tokio::time::timeout_at(deadline, decode_commit(response, code))
-        .await
-        .ok()
+    let diagnostic = ResponseDiagnostics::new(code, &response);
+    match tokio::time::timeout_at(deadline, decode_commit(response, code)).await {
+        Ok(result) => Some(result),
+        Err(_) => {
+            diagnostic.log(StatusCode::OK, None, "body_timeout", None);
+            None
+        }
+    }
 }
 
 fn response_reason(body: &Value) -> Option<&'static str> {
@@ -1807,10 +1848,12 @@ pub(super) async fn decode<T: DeserializeOwned>(
 ) -> Result<T, Failure> {
     let response = expect_status(response, status, error).await?;
     let diagnostic = ResponseDiagnostics::new(error, &response);
-    response.json::<T>().await.map_err(|cause| {
-        diagnostic.log(status, None, "decode_failed", None);
-        diagnostic.failure.with_transport_error(cause)
-    })
+    Box::pin(read_json::<T>(response, REST_JSON_LIMIT))
+        .await
+        .map_err(|error| {
+            diagnostic.log(status, None, error.detail(), None);
+            error.failure(diagnostic.failure)
+        })
 }
 
 async fn read_graphql(
@@ -1822,7 +1865,7 @@ async fn read_graphql(
     let response =
         expect_status_for(send(request, code).await?, status, code, Some(operation)).await?;
     let diagnostic = ResponseDiagnostics::new(code, &response);
-    match read_small_body(response).await {
+    match Box::pin(read_json::<Value>(response, ERROR_BODY_LIMIT)).await {
         Ok(body) if body.get("errors").is_some() => {
             diagnostic.log(
                 status,
@@ -1833,9 +1876,9 @@ async fn read_graphql(
             Err(diagnostic.failure)
         }
         Ok(body) => Ok(body),
-        Err(details) => {
-            diagnostic.log(status, Some(operation), details, None);
-            Err(diagnostic.failure)
+        Err(error) => {
+            diagnostic.log(status, Some(operation), error.detail(), None);
+            Err(error.failure(diagnostic.failure))
         }
     }
 }
@@ -1921,6 +1964,17 @@ mod proof_merge_rules_tests {
                 }),
             )
             .route(
+                "/repositories/43/commits/main",
+                get(|| async {
+                    let stalled = futures_util::stream::pending::<Result<&'static str, io::Error>>();
+                    (
+                        StatusCode::OK,
+                        [("x-github-request-id", "CDEF:4321")],
+                        Body::from_stream(stalled),
+                    )
+                }),
+            )
+            .route(
                 "/repos/lean4human/missing",
                 get(|| async {
                     (
@@ -1995,6 +2049,11 @@ mod proof_merge_rules_tests {
             assert_eq!(missing.code, FailureCode::CreationUnconfirmed);
             assert_eq!(missing.http_status(), Some(StatusCode::NOT_FOUND));
             assert_eq!(missing.request_id(), Some("ABCD:5678"));
+            assert!(retry_initial_commit(
+                http.get(format!("{origin}/repositories/43/commits/main")),
+                Duration::ZERO,
+                Instant::now() + Duration::from_millis(160),
+            ).await.is_none());
         }
         .with_subscriber(subscriber)
         .await;
@@ -2007,7 +2066,7 @@ mod proof_merge_rules_tests {
             .lines()
             .map(|line| serde_json::from_str(line).unwrap())
             .collect();
-        assert_eq!(events.len(), 5);
+        assert_eq!(events.len(), 6);
         let fields = &events[0]["fields"];
         for (key, expected) in [
             ("event", json!("github_response_failed")),
@@ -2042,6 +2101,9 @@ mod proof_merge_rules_tests {
         assert_eq!(events[3]["fields"]["github_request_id"], "CDEF:1234");
         assert_eq!(events[4]["fields"]["github_request_id"], "ABCD:5678");
         assert_eq!(events[4]["fields"]["http_status"], 404);
+        assert_eq!(events[5]["fields"]["http_status"], 200);
+        assert_eq!(events[5]["fields"]["details"], "body_timeout");
+        assert_eq!(events[5]["fields"]["github_request_id"], "CDEF:4321");
     }
 
     #[test]

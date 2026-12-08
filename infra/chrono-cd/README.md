@@ -78,7 +78,7 @@ chrono-cd uses longest-prefix routing on the app origin. Both containers run as 
 
 In the API service's stored logs, filter by `fields.event:"problem_provisioning_failed"` and the problem ID to find the failed step. Use the same `fields.github_request_id` to find `github_response_failed`. That event records the GitHub operation, HTTP status, available rate-limit and permission fields, and a recognized error reason. The rate-limit reset uses Unix seconds. Network errors use `github_request_failed`.
 
-Unexpected HTTP status bodies are limited to 8 KiB and 250 milliseconds. GraphQL bodies use the request deadline, with an 8 KiB cap for mutations and a 4 MiB cap for proof queries. The logs record recognized reasons and omit raw bodies, credentials, and URL query strings. When GitHub returns GraphQL errors with HTTP 200, the event records the actual HTTP status and the GraphQL operation.
+Unexpected HTTP status bodies are limited to 8 KiB and 250 milliseconds. Topic provisioning REST JSON responses are limited to 16 MiB. GraphQL bodies use the request deadline, with an 8 KiB cap for mutations and a 4 MiB cap for proof queries. The logs record recognized reasons and omit raw bodies, credentials, and URL query strings. When GitHub returns GraphQL errors with HTTP 200, the event records the actual HTTP status and the GraphQL operation.
 
 ### Verified deployment decisions
 

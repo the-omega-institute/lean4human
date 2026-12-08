@@ -912,9 +912,14 @@ impl Attempt<'_> {
                     .verified_repository(&session, &intent, &verified)
                     .await?;
                 if let Some(hook_id) = workflow_hook_id {
-                    return self
-                        .finish_target(&session, &repository, &verified, intent, hook_id)
-                        .await;
+                    return Box::pin(self.finish_target(
+                        &session,
+                        &repository,
+                        &verified,
+                        intent,
+                        hook_id,
+                    ))
+                    .await;
                 }
                 return self
                     .start_workflow_hook(&session, &repository, verified, intent, hook)
@@ -1045,8 +1050,7 @@ impl Attempt<'_> {
             .await?;
         self.filter
             .insert("provisioning.revision", self.status.revision);
-        self.finish_target(session, repository, &verified, intent, hook_id)
-            .await
+        Box::pin(self.finish_target(session, repository, &verified, intent, hook_id)).await
     }
 
     async fn finish_target(
