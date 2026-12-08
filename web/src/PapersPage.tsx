@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
 import { SkillInvocation } from './SkillInvocation'
+import { PaperProgress, PaperStatus } from './PaperProgress'
 import { paperReviewPrompt, paperSubmitPrompt } from './agentPrompt'
 import { formatEventTime, pageHref, type Locale } from './locale'
 import { problemHref } from './problems'
@@ -8,11 +9,11 @@ import en from './messages/en/papers.json'
 import zh from './messages/zh/papers.json'
 import { dispositions, ownerActions, paperRequest } from './papers'
 import type { DispositionKind, Paper, PaperListPage, PlanResult } from './papers'
-import './papers.css'
 
 type Copy = Record<string, string>
 const catalogs: Record<string, Copy> = { en, zh }
-const paperHref = (locale: Locale, id: string) => pageHref(locale, 'papers') + '?id=' + encodeURIComponent(id)
+const paperHref = (locale: Locale, id: string, mine: boolean) =>
+  pageHref(locale, 'papers') + '?id=' + encodeURIComponent(id) + (mine ? '&view=mine' : '')
 function errorMessage(copy: Copy, err: unknown) {
   return (err instanceof Error && copy[err.message]) || copy.unavailable
 }
@@ -76,8 +77,11 @@ function PaperList({ locale, subject, mine, copy }: { locale: Locale; subject: s
       </details>)}
     </>}
     {page?.papers.length === 0 && <p>{copy.empty}</p>}
-    <ul className="paper-list">{page?.papers.map(row => <li key={row.id}><a href={paperHref(locale, row.id)}>{row.title}</a>
-      <small>{copy[row.status]} · {row.pointCount} {row.pointCount === 1 ? copy.point : copy.points}</small></li>)}</ul>
+    <ul className="paper-list">{page?.papers.map(row => <li key={row.id}>
+      <div><a href={paperHref(locale, row.id, mine)}>{row.title}</a>
+        <small>{row.pointCount} {row.pointCount === 1 ? copy.point : copy.points}</small></div>
+      <PaperStatus status={row.status} copy={copy} />
+    </li>)}</ul>
     {busy && <p role="status">{copy.loading}</p>}
     {error ? <p role="alert">{error} <button onClick={() => setRetry(retry + 1)}>{copy.retry}</button></p>
       : page?.nextCursor && <button disabled={busy} className="secondary-button" onClick={() => setCursor(page.nextCursor!)}>{copy.more}</button>}
@@ -103,7 +107,7 @@ function Receipt({ copy, result, paper, locale }: { copy: Copy; result: PlanResu
   </p>
 }
 
-function Detail({ locale, subject, id, copy }: { locale: Locale; subject: string | null; id: string; copy: Copy }) {
+function Detail({ locale, subject, id, mine, copy }: { locale: Locale; subject: string | null; id: string; mine: boolean; copy: Copy }) {
   const [paper, setPaper] = useState<Paper>()
   const [error, setError] = useState('')
   const [refresh, setRefresh] = useState(0)
@@ -129,17 +133,41 @@ function Detail({ locale, subject, id, copy }: { locale: Locale; subject: string
   }
   const actions = paper && ownerActions(paper)
   const results = new Map(paper?.planResults?.map(result => [result.locator, result]))
-  return <><a className="back-link" href={pageHref(locale, 'papers')}>← {copy.back}</a>
+  const blockedIndex = paper?.points.findIndex(point => point.locator === paper.blockedLocator) ?? -1
+  return <><a className="back-link" href={pageHref(locale, 'papers') + (mine ? '?view=mine' : '')}>← {mine ? copy.mine : copy.back}</a>
     {error && <p role="alert">{error}</p>}
     {!paper && !error && <p role="status">{copy.loading}</p>}
-    {paper && <><h1>{paper.title}</h1><p>{copy[paper.status]} · {paper.pointCount} {paper.pointCount === 1 ? copy.point : copy.points}</p>
+    {paper && <><h1>{paper.title}</h1>
+      <p>{paper.pointCount} {paper.pointCount === 1 ? copy.point : copy.points}</p>
+      <PaperProgress status={paper.status} copy={copy}>
+        {paper.status === 'verified' && paper.executeAfter && <p>{copy.executeAfter}{' '}
+          <time dateTime={paper.executeAfter}>{formatEventTime(locale, paper.executeAfter) ?? paper.executeAfter}</time>
+        </p>}
+        {paper.status === 'blocked' && <>
+          {paper.blockedReason && <p><strong>{copy.blockedReason}</strong> · {copy[paper.blockedReason] ?? paper.blockedReason}</p>}
+          {paper.blockedLocator && <p>{copy.affectedItem}{' '}{blockedIndex >= 0
+            ? <a href={'#point-' + (blockedIndex + 1)}>{paper.blockedLocator}</a> : paper.blockedLocator}</p>}
+          {actions?.revise && <p>{copy.blockedRevision}</p>}
+        </>}
+        {paper.moderationReason && <p>{paper.moderationReason}</p>}
+        {paper.isOwner && paper.supersedes && <p><a href={paperHref(locale, paper.supersedes, mine)}>{copy.previousRound}</a></p>}
+        {(results.size > 0 || Boolean(paper.feedback?.length)) && <div className="paper-progress-links">
+          {results.size > 0 && <a href="#paper-plan">{copy.itemResults.replace('{count}', String(results.size)).replace('{total}', String(paper.pointCount))}</a>}
+          {Boolean(paper.feedback?.length) && <a href="#paper-feedback">{copy.viewFeedback}</a>}
+        </div>}
+        {actions?.revise && subject && <details className="paper-revise">
+          <summary>{copy.revise}</summary>
+          <SkillInvocation locale={locale} label={copy.revise} prompt={paperSubmitPrompt(locale, paper.id)} />
+        </details>}
+        <div className="paper-progress-actions">
+          <button className="secondary-button" onClick={() => setRefresh(value => value + 1)}>{copy.refresh}</button>
+          {actions?.withdraw && subject && <button className="secondary-button" disabled={withdrawing} onClick={withdraw}>{copy.withdraw}</button>}
+        </div>
+      </PaperProgress>
       {paper.paperIdentity && <p>{copy.identity} <a href={paper.paperIdentity} target="_blank" rel="noopener noreferrer">{paper.paperIdentity}</a></p>}
       <a href={paper.sourceUrl} target="_blank" rel="noopener noreferrer">{copy.original} ↗</a>
       <p><small>{copy.originalDigest} <code>{paper.sourceSha256}</code></small></p>
-      {paper.executeAfter && paper.status === 'verified' && <p>{copy.executeAfter} {formatEventTime(locale, paper.executeAfter) ?? paper.executeAfter}</p>}
-      {paper.blockedReason && <p role="status">{copy.blockedReason} · {copy[paper.blockedReason] ?? paper.blockedReason} {paper.blockedLocator}</p>}
-      {paper.status === 'blocked' && actions?.revise && <p>{copy.blockedRevision}</p>}
-      <h2>{copy.dispositionPlan}</h2>
+      <h2 id="paper-plan" tabIndex={-1}>{copy.dispositionPlan}</h2>
       <ul className="paper-plan-counts">{dispositions.map(kind => {
         const count = paper.points.filter(point => point.disposition?.kind === kind).length
         return count ? <li key={kind}>{copy['kind-' + kind]} · {count}</li> : null
@@ -164,22 +192,16 @@ function Detail({ locale, subject, id, copy }: { locale: Locale; subject: string
           {result && <Receipt result={result} paper={paper} copy={copy} locale={locale} />}
         </li>
       })}</ol>
-      {paper.moderationReason && <p>{paper.moderationReason}</p>}
-      {paper.feedback?.map((report, i) => <details key={i}><summary>{copy.feedback} {i + 1}</summary>
+      {paper.feedback?.map((report, i) => <details key={i} id={i === 0 ? 'paper-feedback' : undefined}><summary>{copy.feedback} {i + 1}</summary>
         <p>{report.coverage}</p>{report.checks.map(check => <div key={check.locator}>
           <p><strong>{check.locator}</strong> · {check.evidence}</p>
           {check.disposition && <><p>{copy['kind-' + check.disposition.kind]} · {check.disposition.reason}</p>
             {check.disposition.target && <ResultTarget kind={check.disposition.kind} target={check.disposition.target} locale={locale} points={paper.points} />}
             <p>{check.disposition.searchEvidence}</p></>}
         </div>)}</details>)}
-      {actions?.revise && subject && <section className="paper-skill-panel">
-        <h2>{copy.revise}</h2>
-        <SkillInvocation locale={locale} label={copy.revise} prompt={paperSubmitPrompt(locale, paper.id)} />
-      </section>}
-      {actions?.withdraw && subject && <button className="secondary-button" disabled={withdrawing} onClick={withdraw}>{copy.withdraw}</button>}
       {subject && paper.canReportConcern && <ReportForm endpoint={endpoint + '/concerns'} subject={subject} copy={copy} />}
     </>}
-    <button className="secondary-button" onClick={() => setRefresh(refresh + 1)}>{copy.refresh}</button>
+    {!paper && error && <button className="secondary-button" onClick={() => setRefresh(value => value + 1)}>{copy.retry}</button>}
   </>
 }
 
@@ -188,7 +210,7 @@ export default function PapersPage({ locale, subject, query }: { locale: Locale;
   const id = query.get('id')
   const mine = Boolean(subject && query.get('view') === 'mine')
   const href = pageHref(locale, 'papers')
-  if (id) return <main className="shell papers-page"><Detail key={id} locale={locale} subject={subject} id={id} copy={copy} /></main>
+  if (id) return <main className="shell papers-page"><Detail key={id} locale={locale} subject={subject} id={id} mine={mine} copy={copy} /></main>
   return <main className="shell papers-page">
     {mine ? <>
       <a className="back-link" href={href}>← {copy.heading}</a>

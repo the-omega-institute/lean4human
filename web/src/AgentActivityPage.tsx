@@ -6,6 +6,7 @@ import { messages } from './messages'
 import enPapers from './messages/en/papers.json'
 import zhPapers from './messages/zh/papers.json'
 import { paperRequest, type PaperSummary, type PlanResult } from './papers'
+import { PaperStatus } from './PaperProgress'
 import { problemHref } from './problems'
 import type { BrowserAccount } from './useBrowserAccount'
 
@@ -70,7 +71,7 @@ function Round({ row, subject, locale, copy, paperCopy }: { row: ActivityRound; 
     <div className="account-contribution-links">
       <span>{copy.activityRound} <code>{row.id}</code></span>
       <EventTime label={copy.activityCreated} value={row.createdAt} locale={locale} />
-      <span>{paperCopy[row.status] ?? row.status}</span>
+      <PaperStatus status={row.status} copy={paperCopy} />
     </div>
     {row.submission && <p>{copy['activitySubmit-' + row.submission.attribution]}</p>}
     {row.assignment && <p>{copy.activityAssigned} {row.assignment.at && <EventTime label={copy.activityAssignedAt} value={row.assignment.at} locale={locale} />} · <EventTime label={copy.activityExpires} value={row.assignment.expiresAt} locale={locale} /></p>}
