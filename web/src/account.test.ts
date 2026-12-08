@@ -1,12 +1,21 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { authNotice, cliServicePrompt, githubNotice, readContributions, requestGitHubAccount, requestSession, updateBrowserAccount } from './account.ts'
+import { authNotice, cliServicePrompt, githubNotice, readContributions, requestGitHubAccount, requestSession, signInHref, updateBrowserAccount } from './account.ts'
 
 import en from './messages/en/account.json' with { type: 'json' }
 import zh from './messages/zh/account.json' with { type: 'json' }
 
 const signedIn = { enabled: true, user: { subject: 'person-1', name: 'Ada' } }
 const signedOut = { enabled: true, user: null }
+
+test('activity login carries the fixed return destination and the current language', () => {
+  for (const locale of ['zh', 'en']) {
+    const url = new URL(signInHref(locale, 'agent-activity'), 'https://example.test')
+    assert.equal(url.pathname, '/api/auth/nyxid/login')
+    assert.deepEqual([...url.searchParams], [['lang', locale], ['returnTo', 'agent-activity']])
+    assert.equal(signInHref(locale), '/api/auth/nyxid/login?lang=' + locale)
+  }
+})
 
 test('a failed session read retains only the display identity until the next confirmed response', async () => {
   let state = updateBrowserAccount({ session: null }, signedIn)

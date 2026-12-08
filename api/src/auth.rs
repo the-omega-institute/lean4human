@@ -250,6 +250,10 @@ pub(crate) fn valid_state(s: &str) -> bool {
 }
 pub(crate) const AUTHORIZE_PATH: &str = "/api/auth/nyxid/authorize";
 
+// Older, still-live PKCE flows contain the first three tuple members.
+#[derive(Deserialize, Serialize)]
+struct LoginFlow(String, String, Option<String>, #[serde(default)] bool);
+
 pub async fn login(State(a): State<App>, Query(q): Query<HashMap<String, String>>) -> Response {
     let lang = q.get("lang").map(String::as_str);
     let Some(b) = &a.browser else {
@@ -259,7 +263,15 @@ pub async fn login(State(a): State<App>, Query(q): Query<HashMap<String, String>
     let lang = lang
         .and_then(registered_locale)
         .unwrap_or(&LOCALES.default_locale);
-    redirect(&format!("{}{AUTHORIZE_PATH}?lang={lang}", b.origin))
+    let destination = if q.get("returnTo").map(String::as_str) == Some("agent-activity") {
+        "&returnTo=agent-activity"
+    } else {
+        ""
+    };
+    redirect(&format!(
+        "{}{AUTHORIZE_PATH}?lang={lang}{destination}",
+        b.origin
+    ))
 }
 
 pub async fn authorize(
@@ -298,7 +310,12 @@ pub async fn authorize(
     }
     let flow = b.seal(
         &purpose,
-        (nonce, verifier, lang.filter(|l| l.len() < 24)),
+        LoginFlow(
+            nonce,
+            verifier,
+            lang.and_then(registered_locale).map(str::to_owned),
+            q.get("returnTo").map(String::as_str) == Some("agent-activity"),
+        ),
         now() + 600,
     );
     cookie(&mut r, b.cookie(&purpose, &flow, 600));
@@ -414,8 +431,7 @@ pub async fn callback(
         return redirect(&account(None, Some("failed")));
     };
     let purpose = format!("flow-{state}");
-    let Some((nonce, verifier, lang)) = b.read::<(String, String, Option<String>)>(&h, &purpose)
-    else {
+    let Some(LoginFlow(nonce, verifier, lang, activity)) = b.read(&h, &purpose) else {
         return redirect(&account(None, Some("failed")));
     };
     let lang = lang.as_deref();
@@ -432,7 +448,11 @@ pub async fn callback(
             .await
             {
                 Ok(session) => {
-                    let mut r = redirect(&account(lang, None));
+                    let mut destination = account(lang, None);
+                    if activity {
+                        destination.push_str("/agent-activity");
+                    }
+                    let mut r = redirect(&destination);
                     cookie(&mut r, session);
                     r
                 }
@@ -836,7 +856,7 @@ pub(crate) async fn paper_principal(
     headers: &HeaderMap,
     method: &Method,
     agent_only: bool,
-) -> Result<(String, String)> {
+) -> Result<(String, String, &'static str)> {
     if proxy_request(headers) {
         let actor = actor(app, headers, method).await?.ok_or(LOGIN)?;
         let claims = actor.permission_claims.as_ref().ok_or(BAD)?;
@@ -846,6 +866,7 @@ pub(crate) async fn paper_principal(
         return Ok((
             claims["iss"].as_str().ok_or(BAD)?.to_owned(),
             actor.user.subject,
+            "proxy",
         ));
     }
     let (browser, session) = verified_browser_session(app, headers)?;
@@ -855,7 +876,7 @@ pub(crate) async fn paper_principal(
     if method != Method::GET {
         browser.origin(headers)?;
     }
-    Ok((session.issuer, session.subject))
+    Ok((session.issuer, session.subject, "browser"))
 }
 async fn read_org(a: &App, path: &str, token: &str, allow_inaccessible: bool) -> Result<Value> {
     let reply = a

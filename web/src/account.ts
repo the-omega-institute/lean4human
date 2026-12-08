@@ -44,8 +44,10 @@ export function expectedSubjectHeader(subject: string) {
   return { 'X-Chrono-Expected-Subject': encodeURIComponent(subject) }
 }
 
-export function signInHref(locale: string): string {
-  return '/api/auth/nyxid/login?' + new URLSearchParams({ lang: locale })
+export function signInHref(locale: string, returnTo?: 'agent-activity'): string {
+  const params = new URLSearchParams({ lang: locale })
+  if (returnTo) params.set('returnTo', returnTo)
+  return '/api/auth/nyxid/login?' + params
 }
 
 export function authNotice(marker: string | null): string {

@@ -377,3 +377,6 @@ async fn reasoned_refutation_can_release_a_round_and_only_effective_reports_earn
     assert_eq!(mine["governance"]["restriction"], "normal");
     app.store.db.drop().await.unwrap();
 }
+
+#[path = "agent_activity.rs"]
+mod agent_activity;

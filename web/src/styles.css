@@ -262,3 +262,13 @@ button, a { touch-action: manipulation; }
 @media (prefers-reduced-motion: reduce) {
   .primary-button, .secondary-button { transition: none; }
 }
+
+.agent-activity-list { max-width: 62rem; overflow-wrap: anywhere; }
+.agent-activity-list .account-contribution-list > li { padding-block: 0.875rem; }
+.agent-activity-list h2 { margin: 0 0 .4rem; font-size: 1.25rem; }
+.agent-activity-list .account-contribution-links { color: var(--muted); }
+.agent-activity-list details { margin-block: .65rem; }
+.agent-activity-list summary { cursor: pointer; }
+.agent-activity-list p { white-space: pre-line; }
+
+.agent-activity-list pre { white-space: pre-wrap; overflow-wrap: anywhere; }

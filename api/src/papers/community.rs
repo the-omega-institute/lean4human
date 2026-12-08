@@ -6,7 +6,7 @@ use mongodb::bson::{Bson, DateTime};
 mod governance;
 pub(super) use governance::{account_status, submission_limit};
 
-const REVIEWABLE: [&str; 2] = ["pending", "adjudicating"];
+pub(super) const REVIEWABLE: [&str; 2] = ["pending", "adjudicating"];
 const DAY_MS: i64 = 86_400_000;
 const HOUR_MS: i64 = 3_600_000;
 const REVOKED: ApiError = ApiError(StatusCode::FORBIDDEN, "paper_participation_restricted");
@@ -61,7 +61,7 @@ pub(super) async fn indexes(a: &App, rounds: &Collection<Document>) -> Result<()
 }
 
 async fn principal(a: &App, h: &HeaderMap, agent_only: bool) -> Result<String> {
-    let (issuer, sub) = auth::paper_principal(a, h, &Method::POST, agent_only).await?;
+    let (issuer, sub, _) = auth::paper_principal(a, h, &Method::POST, agent_only).await?;
     Ok(account_key(&issuer, &sub))
 }
 
@@ -133,7 +133,7 @@ async fn distribute(a: &App, rounds: &Collection<Document>, now: DateTime) -> Re
     for candidate in candidates {
         let key = text_field(&candidate, "_id")?;
         if governance::restriction(a, key).await? == "normal" {
-            invitations.push(doc!{"account":key,"id":ObjectId::new().to_hex(),"expiresAt":date_after(now,DAY_MS)});
+            invitations.push(doc!{"account":key,"id":ObjectId::new().to_hex(),"issuedAt":now,"expiresAt":date_after(now,DAY_MS)});
         }
     }
     if !invitations.is_empty() {
@@ -264,7 +264,7 @@ async fn review(
             .cloned()
             .collect();
         let mut set = doc! {"approvals":approvals as i32};
-        let vote = doc! {"id":&report.assignment_id,"account":&key,"approved":yes,"report":submitted.clone()};
+        let vote = doc! {"id":&report.assignment_id,"account":&key,"approved":yes,"recordedAt":now,"report":submitted.clone()};
         use publication_policy::PaperDecision;
         match publication_policy::paper_decision(
             yes,
