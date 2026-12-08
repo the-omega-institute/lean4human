@@ -29,6 +29,7 @@ pub(crate) fn duplicate_key(error: &mongodb::error::Error) -> bool {
 pub struct Store {
     pub db: Database,
     pub(crate) papers: OnceCell<Collection<Document>>,
+    pub(crate) paper_draft_index: OnceCell<()>,
     threads: OnceCell<Collection<Document>>,
     grants: OnceCell<Collection<Document>>,
     problems: OnceCell<Collection<Document>>,
@@ -55,6 +56,7 @@ impl Store {
         Ok(Self {
             db,
             papers: OnceCell::new(),
+            paper_draft_index: OnceCell::new(),
             threads: OnceCell::new(),
             grants: OnceCell::new(),
             problems: OnceCell::new(),

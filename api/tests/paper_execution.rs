@@ -1,0 +1,455 @@
+use super::*;
+use crate::papers::execution::{execute, run_due};
+use crate::provisioning::tests as provider;
+use mongodb::bson::{doc, DateTime, Document};
+use provider::target_tests::STATEMENT;
+use tokio::sync::Mutex as AsyncMutex;
+
+const PAPERS: &str = "/api/v1/papers";
+const OLD: &str = "L4H-20261201-235959-CDEF-AddZero";
+const TITLE: &str = "Adding zero";
+
+async fn setup() -> (App, MockServer, Arc<AsyncMutex<provider::Mock>>) {
+    let github = Arc::new(AsyncMutex::new(provider::Mock::default()));
+    let upstream = MockServer::start(
+        Router::new().route("/keys", get(jwks)).fallback_service(
+            Router::new()
+                .fallback(provider::mock_github)
+                .with_state(github.clone()),
+        ),
+    )
+    .await;
+    let mut env = mongo_settings();
+    enable_proxy(&mut env);
+    env.extend(provider::settings());
+    let mut a = Application::new(defaults(), &env).await.unwrap();
+    let state = Arc::get_mut(&mut a).unwrap();
+    state
+        .identity
+        .test_key_url(upstream.url.join("keys").unwrap());
+    state
+        .problem_provisioner
+        .set_test_origin(upstream.url.clone());
+    (a, upstream, github)
+}
+
+fn point(locator: &str, statement: &str, kind: &str, target: Option<&str>) -> Value {
+    let mut d = json!({"kind":kind,"reason":"Checked the result, prior work and its hypotheses.","searchEvidence":"Compared the catalogue and source bibliography."});
+    if let Some(target) = target {
+        d["target"] = json!(target);
+    }
+    json!({"locator":locator,"quote":statement,"statement":statement,"form":"proved-in-source","disposition":d})
+}
+
+fn inventory(statement: &str) -> Value {
+    let id = ObjectId::new();
+    let url = format!("https://paper.example/{id}/v1.pdf");
+    let mut c = fixture(TITLE);
+    c["statement"] = json!(statement);
+    c["translations"]["zh"] =
+        json!({"title":"自然数加零","statement":"给任意自然数加零仍等于原数。"});
+    c["source"] = json!("Right identity of addition.");
+    c["assumptions"] = json!("n is a natural number.");
+    c["statementSlug"] = json!("AddingZeroPreservesN");
+    c["targetRegistration"]["locator"] = json!("Theorem 1");
+    c["targetRegistration"]["priorCredit"] =
+        json!("The source uses the standard right identity for addition.");
+    c["targetRegistration"]["value"] = json!({"en":"Computes the sum with a zero second summand.","zh":"给出第二个加数为零时的和。"});
+    c["references"] =
+        json!([{"citation":"Adding zero, fixed edition","url":url,"locator":"Theorem 1"}]);
+    c["leanInputKind"] = json!("proposition");
+    c["leanStatement"] = json!("∀ n : Nat, n + 0 = n");
+    let mut create = point("Theorem 1", statement, "create", None);
+    create["disposition"]["publication"] = c;
+    create["disposition"]["proposal"] = review_evidence(statement)["proposal"].clone();
+    json!({"title":TITLE, "paperIdentity":format!("https://paper.example/{id}"),"sourceUrl":url,
+        "sourceSha256":mathesis_verifier::digest(&id.to_hex()),"points":[create,
+        point("Corollary 2","The identity holds for n=1.","derived",Some("Theorem 1")),
+        point("Lemma 3","The opposite identity holds.","local",Some(OLD)),
+        point("Lemma 4","The source records a separate theorem.","external",Some("https://example.org/src/commit/123/Lemma"))]})
+}
+
+async fn verified(a: &App, submission: Value) -> ObjectId {
+    let bad_excerpt = "This quotation is absent from the source.";
+    let mut bad = submission.clone();
+    bad["points"][0]["disposition"]["proposal"]["clauses"][0]["excerpt"] = json!(bad_excerpt);
+    expect(a, M::POST, PAPERS, &agent("paper-author", None), bad, 400).await;
+    let paper = expect(
+        a,
+        M::POST,
+        PAPERS,
+        &agent("paper-author", None),
+        submission,
+        200,
+    )
+    .await;
+    let id = ObjectId::parse_str(paper["id"].as_str().unwrap()).unwrap();
+    for (index, who) in ["reviewer-a", "reviewer-b", "reviewer-c"]
+        .iter()
+        .enumerate()
+    {
+        let h = agent(who, None);
+        let task = expect(
+            a,
+            M::POST,
+            "/api/v1/papers/review-task",
+            &h,
+            Value::Null,
+            200,
+        )
+        .await;
+        assert_eq!(task["paper"]["id"], id.to_hex());
+        let checks:Vec<_>=task["paper"]["points"].as_array().unwrap().iter().map(|point|{
+            let mut d=point["disposition"].clone();
+            let object=d.as_object_mut().unwrap();
+            object.remove("publication");
+            object.remove("proposal");
+            let mut check=json!({"locator":point["locator"],"faithful":true,"evidence":"Verified the scope and checked the cited pages.","disposition":d});
+            if d["kind"]=="create"{
+                let material=&point["reviewMaterial"];
+                assert!(material["manuscript"].as_str().unwrap().contains(point["quote"].as_str().unwrap()));
+                check["sourceDigest"]=material["sourceDigest"].clone();
+                check["targetDigest"]=material["targetDigest"].clone();
+                check["audit"]=review_evidence(point["quote"].as_str().unwrap())["audit"].clone();
+            }
+            check
+        }).collect();
+        let report = json!({"paperId":paper["id"],"assignmentId":task["assignmentId"],
+            "sourceSha256":paper["sourceSha256"],"complete":true,"coverage":"All four statements and the final appendix were examined.","checks":checks});
+        if index == 0 {
+            let mut wrong = report.clone();
+            wrong["checks"][0]["targetDigest"] = json!("f".repeat(64));
+            expect(
+                a,
+                M::POST,
+                "/api/v1/papers/reviews",
+                &agent(who, None),
+                wrong,
+                409,
+            )
+            .await;
+        }
+        expect(
+            a,
+            M::POST,
+            "/api/v1/papers/reviews",
+            &agent(who, None),
+            report,
+            200,
+        )
+        .await;
+        if index == 1 {
+            execute(a, id).await.unwrap();
+            assert_eq!(
+                a.store
+                    .db
+                    .collection::<Document>("papers")
+                    .find_one(doc! {"_id":id})
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .get_str("status")
+                    .unwrap(),
+                "pending"
+            );
+        }
+    }
+    let rounds = a.store.db.collection::<Document>("papers");
+    let verified = rounds.find_one(doc! {"_id":id}).await.unwrap().unwrap();
+    assert_eq!(verified.get_str("status").unwrap(), "verified");
+    execute(a, id).await.unwrap();
+    assert_eq!(
+        rounds
+            .find_one(doc! {"_id":id})
+            .await
+            .unwrap()
+            .unwrap()
+            .get_str("status")
+            .unwrap(),
+        "verified"
+    );
+    rounds
+        .update_one(
+            doc! {"_id":id},
+            doc! {"$set":{"executeAfter":DateTime::from_millis(1)}},
+        )
+        .await
+        .unwrap();
+    id
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn paper_execution_preflight_concurrency_recovery_and_target_deduplication() {
+    let (a, _upstream, github) = setup().await;
+    let rounds = a.store.db.collection::<Document>("papers");
+    let problems = a.store.problems().await.unwrap();
+    let missing = verified(&a, inventory(STATEMENT)).await;
+    execute(&a, missing).await.unwrap();
+    let blocked = rounds
+        .find_one(doc! {"_id":missing})
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(blocked.get_str("blockedLocator").unwrap(), "Lemma 3");
+    assert_eq!(problems.count_documents(doc! {}).await.unwrap(), 0);
+    problems.insert_one(doc!{"_id":ObjectId::new(),"problemId":OLD,"stage":"ready","statement":"The opposite identity holds."}).await.unwrap();
+
+    let id = verified(&a, inventory(STATEMENT)).await;
+    let (x, y) = tokio::join!(execute(&a, id), execute(&a, id));
+    x.unwrap();
+    y.unwrap();
+    let done = rounds.find_one(doc! {"_id":id}).await.unwrap().unwrap();
+    assert_eq!(done.get_str("status").unwrap(), "completed");
+    let receipts = done.get_array("planResults").unwrap();
+    assert_eq!(receipts.len(), 4);
+    assert_eq!(
+        receipts[2]
+            .as_document()
+            .unwrap()
+            .get_str("problemId")
+            .unwrap(),
+        OLD
+    );
+    let receipt = receipts[0].as_document().unwrap();
+    let name = receipt.get_str("problemId").unwrap();
+    assert!(crate::problem_ids::valid(name));
+    let draft = problems
+        .find_one(doc! {"problemId":name})
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(draft.get_str("stage").unwrap(), "queued");
+    assert_eq!(
+        draft.get_object_id("_id").unwrap().to_hex(),
+        receipt.get_str("draftId").unwrap()
+    );
+    assert_eq!(
+        draft
+            .get_document("frozen")
+            .unwrap()
+            .get_str("leanStatement")
+            .unwrap(),
+        "∀ n : Nat, n + 0 = n"
+    );
+    assert_eq!(
+        draft
+            .get_document("paperOrigin")
+            .unwrap()
+            .get_str("roundId")
+            .unwrap(),
+        id.to_hex()
+    );
+    assert_eq!(
+        problems
+            .count_documents(crate::problems::ready())
+            .await
+            .unwrap(),
+        1
+    );
+
+    // The insert committed, but the writer lost the reply before adding its receipt.
+    // An editorial title change and a later governance pause must both survive replay.
+    problems
+        .update_one(
+            doc! {"problemId":name},
+            doc! {"$set":{"title":"Edited after creation"}},
+        )
+        .await
+        .unwrap();
+    rounds.update_one(doc!{"_id":id},doc!{"$set":{"status":"materializing","planCursor":0,"writingPoint":0,"planResults":[],"pauseRequested":true}}).await.unwrap();
+    execute(&a, id).await.unwrap();
+    let interrupted = rounds.find_one(doc! {"_id":id}).await.unwrap().unwrap();
+    assert_eq!(
+        interrupted.get_str("blockedReason").unwrap(),
+        "paper_execution_paused"
+    );
+    assert_eq!(
+        interrupted.get_array("planResults").unwrap(),
+        &vec![receipts[0].clone()]
+    );
+    assert_eq!(
+        problems
+            .find_one(doc! {"problemId":name})
+            .await
+            .unwrap()
+            .unwrap()
+            .get_str("title")
+            .unwrap(),
+        "Edited after creation"
+    );
+    assert_eq!(interrupted.get_bool("active").unwrap(), false);
+    assert_eq!(interrupted.get_bool("deliveryPending").unwrap(), true);
+    github
+        .lock()
+        .await
+        .expect_repository(name, provider::REPOSITORY);
+    run_due(&a).await.unwrap();
+    assert_eq!(
+        problems
+            .find_one(doc! {"problemId":name})
+            .await
+            .unwrap()
+            .unwrap()
+            .get_str("stage")
+            .unwrap(),
+        "provisioning"
+    );
+    // A subsequent moderator return also keeps the numbered problem's pending work.
+    rounds
+        .update_one(
+            doc! {"_id":id,"status":"blocked"},
+            doc! {"$set":{"status":"returned"}},
+        )
+        .await
+        .unwrap();
+    run_due(&a).await.unwrap();
+    assert!(problems
+        .find_one(doc! {"problemId":name})
+        .await
+        .unwrap()
+        .unwrap()
+        .contains_key("sourceReview"));
+    let other = verified(
+        &a,
+        inventory("Adding zero on the right preserves every natural number."),
+    )
+    .await;
+    execute(&a, other).await.unwrap();
+    assert_eq!(
+        rounds
+            .find_one(doc! {"_id":other})
+            .await
+            .unwrap()
+            .unwrap()
+            .get_str("blockedReason")
+            .unwrap(),
+        "paper_problem_requires_deduplication"
+    );
+    assert_eq!(problems.count_documents(doc! {}).await.unwrap(), 2);
+    a.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn paper_execution_drives_a_verified_inventory_into_the_public_catalogue() {
+    let (a, _upstream, github) = setup().await;
+    let problems = a.store.problems().await.unwrap();
+    problems.insert_one(doc!{"_id":ObjectId::new(),"problemId":OLD,"stage":"ready","statement":"The opposite identity holds."}).await.unwrap();
+    let round = verified(&a, inventory(STATEMENT)).await;
+    execute(&a, round).await.unwrap();
+    let rounds = a.store.db.collection::<Document>("papers");
+    let plan = rounds.find_one(doc! {"_id":round}).await.unwrap().unwrap();
+    let first = plan.get_array("planResults").unwrap()[0]
+        .as_document()
+        .unwrap();
+    let name = first.get_str("problemId").unwrap();
+    github
+        .lock()
+        .await
+        .expect_repository(name, provider::REPOSITORY);
+    run_due(&a).await.unwrap();
+    let stored = || async {
+        problems
+            .find_one(doc! {"problemId":name})
+            .await
+            .unwrap()
+            .unwrap()
+    };
+    assert_eq!(
+        stored()
+            .await
+            .get_document("provisioning")
+            .unwrap()
+            .get_str("step")
+            .unwrap(),
+        "awaiting_target"
+    );
+    run_due(&a).await.unwrap();
+    let reviewed = stored().await;
+    let review = reviewed.get_document("sourceReview").unwrap_or_else(|_| {
+        panic!(
+            "missing independent review: {:?}",
+            reviewed.get("provisioning")
+        )
+    });
+    let attested = reviewed.get_document("paperPreReview").unwrap();
+    let source_digest = attested.get_str("sourceDigest").unwrap();
+    assert_eq!(
+        review
+            .get_document("proposal")
+            .unwrap()
+            .get_str("source_digest")
+            .unwrap(),
+        source_digest
+    );
+    assert_eq!(
+        review
+            .get_document("audit")
+            .unwrap()
+            .get_str("source_digest")
+            .unwrap(),
+        source_digest
+    );
+    assert_eq!(
+        mathesis_verifier::digest(github.lock().await.target.manuscript()),
+        source_digest
+    );
+    let reviews = attested.get_array("reviews").unwrap();
+    assert_eq!(reviews.len(), 3);
+    let reviewers: std::collections::HashSet<_> = reviews
+        .iter()
+        .map(|r| r.as_document().unwrap().get_str("reviewerKey").unwrap())
+        .collect();
+    assert_eq!(reviewers.len(), 3);
+    let audit: Value =
+        mongodb::bson::deserialize_from_document(review.get_document("audit").unwrap().clone())
+            .unwrap();
+    let branch = format!(
+        "feat/source-review-{}",
+        mathesis_verifier::digest(&mathesis_proof_harness::preparation::packed(&audit).unwrap())
+    );
+    let event = publisher_completed(provider::REPOSITORY);
+    let mut checked = event.clone();
+    checked["workflow_run"]["event"] = json!("pull_request_target");
+    checked["workflow_run"]["path"] = json!(".github/workflows/paper-proof.yml");
+    checked["workflow_run"]["head_branch"] = json!(branch);
+    let env = provider::settings();
+    let secret = &env["GITHUB_REPOSITORY_WEBHOOK_SECRET"];
+    github.lock().await.target.review_check_complete = true;
+    assert_eq!(deliver(&a, &checked, secret).await, 202);
+    a.problem_provisioner
+        .verify_pending_publishers()
+        .await
+        .unwrap();
+    github.lock().await.target.publish_elaboration();
+    assert_eq!(deliver(&a, &event, secret).await, 202);
+    a.problem_provisioner
+        .verify_pending_publishers()
+        .await
+        .unwrap();
+    run_due(&a).await.unwrap();
+    assert_eq!(stored().await.get_str("stage").unwrap(), "ready");
+    let catalog = expect(
+        &a,
+        M::GET,
+        &format!("/api/v1/problems/{name}"),
+        &HeaderMap::new(),
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(catalog["problemId"], name);
+    let plan = expect(
+        &a,
+        M::GET,
+        &format!("{PAPERS}/{round}"),
+        &HeaderMap::new(),
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(plan["planResults"][0]["publicationStage"], "ready");
+    assert_eq!(github.lock().await.generate_calls, 1);
+    a.store.db.drop().await.unwrap();
+}

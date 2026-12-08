@@ -295,6 +295,7 @@ async fn main() -> std::result::Result<(), Box<dyn Error>> {
         result = server => result,
         _ = app.problem_provisioner.run_pending_publishers() => unreachable!(),
         _ = proofs::run_pending(&app) => unreachable!(),
+        _ = papers::execution::run_pending(&app) => unreachable!(),
     };
     let stops = tokio::join!(
         app.leaderboard.stop_gracefully(),

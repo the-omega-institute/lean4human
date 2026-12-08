@@ -12,6 +12,8 @@ use mongodb::{
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 
+pub(crate) mod paper_review;
+
 #[path = "source_correction.rs"]
 mod source_correction;
 
@@ -346,6 +348,9 @@ pub(crate) enum LeanInputKind {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Frozen {
+    /// Verbatim citation included in the pre-reviewed paper manuscript.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paper_citation: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_registration: Option<FrozenRegistration>,
     pub title: String,
@@ -1021,6 +1026,7 @@ impl Content {
             ));
         }
         Ok(Frozen {
+            paper_citation: None,
             target_registration: Some(FrozenRegistration {
                 registration,
                 reading,
@@ -1190,8 +1196,17 @@ fn view(row: Document) -> Result<Json<Value>> {
     localized_view(row, &LOCALES.default_locale)
 }
 
+fn include_paper_origin(value: &mut Value, row: &Document) -> Result<()> {
+    if let Some(origin) = row.get("paperOrigin") {
+        value["paperOrigin"] =
+            serde_json::to_value(origin.as_document().ok_or(BAD_DATA)?).map_err(|_| BAD_DATA)?;
+    }
+    Ok(())
+}
+
 fn localized_view(row: Document, locale: &str) -> Result<Json<Value>> {
     let mut value = summary(&row)?;
+    include_paper_origin(&mut value, &row)?;
     let mut content = content(&row)?;
     let preview = if row.get_str("stage").ok() == Some("draft") {
         content.statement_slug = content.statement_slug();
@@ -1343,6 +1358,40 @@ async fn create(State(a): State<App>, h: HeaderMap, body: Body<Content>) -> Resu
     row.extend(doc! {"_id": ObjectId::new(), "revision": 1_i64, "stage": "draft"});
     a.store.problems().await?.insert_one(&row).await?;
     Ok((StatusCode::CREATED, view(row)?).into_response())
+}
+
+/// Prepare the same validated, frozen publication as the authenticated publishing
+/// endpoint. The paper worker only persists it after an attested plan is due.
+pub(crate) fn paper_publication(
+    input: &Document,
+    round: &Document,
+    point: &Document,
+    id: ObjectId,
+) -> Result<Document> {
+    let content: Content = bson::deserialize_from_document(input.clone())
+        .map_err(|_| invalid("invalid_paper_publication"))?;
+    let mut aliases = Vec::new();
+    let content = content.normalized(&[], &mut aliases, &[])?;
+    let mut row = document(&content)?;
+    write_aliases(&mut row, &aliases)?;
+    let get = |d: &Document, key: &str| d.get_str(key).map(str::to_owned).map_err(|_| BAD_DATA);
+    let citation = format!(
+        "{}\n\n{}\n\nFile SHA-256: {}\n\n{}\n\n{}\n",
+        get(round, "title")?,
+        get(round, "sourceUrl")?,
+        get(round, "sourceSha256")?,
+        get(point, "locator")?,
+        get(point, "quote")?
+    );
+    let (_, mut frozen) = publication(content, 1, &get(round, "owner")?)
+        .map_err(|_| invalid("invalid_paper_publication"))?;
+    frozen
+        .get_document_mut("frozen")
+        .map_err(|_| BAD_DATA)?
+        .insert("paperCitation", citation);
+    row.extend(frozen);
+    row.extend(doc! {"_id":id, "revision":1_i64});
+    Ok(row)
 }
 
 async fn load(a: &App, id: ObjectId) -> Result<Document> {
@@ -1676,7 +1725,7 @@ async fn review_context(
     } else {
         "awaiting_review"
     };
-    Ok(Json(json!({
+    let mut context = json!({
         "revision": row.get_i64("revision").map_err(|_| BAD_DATA)?,
         "sourceRevision": source_revision,
         "manuscriptUrl": manuscript_url,
@@ -1685,7 +1734,9 @@ async fn review_context(
         "reviewerOperation": review_operation(&actor.subject, id, source_revision),
         "repositoryUrl": root.as_str(),
         "state": state,
-    })))
+    });
+    include_paper_origin(&mut context, &row)?;
+    Ok(Json(context))
 }
 
 async fn review_problem(
@@ -1698,26 +1749,12 @@ async fn review_problem(
         auth::publisher(&a, &headers, Method::POST, &permissions::REVIEW_PROBLEMS).await?;
     let id = parse_id(&id)?;
     let input = input(body)?;
-    let mut filter = revision_filter(id, input.revision)?;
     let row = load(&a, id).await?;
     ensure_not_deleted(&row)?;
-    let mut review = SourceReview {
-        reviewer: review_operation(&reviewer.subject, id, &input.source_revision),
-        reviewer_subject: reviewer.subject,
-        submission_digest: auth::sha256(
-            &json!([
-                input.source_revision,
-                input.target_digest,
-                input.proposal,
-                input.audit
-            ])
-            .to_string(),
-        ),
-        source_revision: input.source_revision,
-        target_digest: input.target_digest,
-        proposal: input.proposal,
-        audit: input.audit,
-    };
+    if row.contains_key("paperPreReview") {
+        return Err(ApiError(StatusCode::CONFLICT, "paper_review_already_attested").into());
+    }
+    let review = make_review(reviewer.subject, id, &input);
     if source_correction::pending(&row) {
         return Err(source_correction::CONFLICT.into());
     }
@@ -1743,9 +1780,60 @@ async fn review_problem(
     {
         return Err(ApiError(StatusCode::CONFLICT, "stale_source_review").into());
     }
+    let (saved, review) = validate_and_save(&a, id, input.revision, review, None).await?;
+    match saved {
+        Some(row) => Ok(provision(&a, id, row).await?),
+        None => {
+            let row = load(&a, id).await?;
+            if source_correction::pending(&row) {
+                return Err(source_correction::CONFLICT.into());
+            }
+            resume_same_review(&a, id, row, &review).await
+        }
+    }
+}
+
+fn make_review(subject: String, id: ObjectId, input: &ReviewSubmission) -> SourceReview {
+    SourceReview {
+        reviewer: review_operation(&subject, id, &input.source_revision),
+        reviewer_subject: subject,
+        submission_digest: auth::sha256(
+            &json!([
+                input.source_revision,
+                input.target_digest,
+                input.proposal,
+                input.audit
+            ])
+            .to_string(),
+        ),
+        source_revision: input.source_revision.clone(),
+        target_digest: input.target_digest.clone(),
+        proposal: input.proposal.clone(),
+        audit: input.audit.clone(),
+    }
+}
+
+async fn validate_and_save(
+    a: &App,
+    id: ObjectId,
+    revision: i64,
+    mut review: SourceReview,
+    paper_source: Option<&str>,
+) -> std::result::Result<(Option<Document>, SourceReview), JsonError> {
+    let mut filter = revision_filter(id, revision)?;
     a.problem_provisioner
         .validate_review(id, &mut review)
         .await?;
+    if let Some(digest) = paper_source {
+        let profile = mathesis_proof_harness::paper::source_review::preparation_profile("mathlib")
+            .map_err(|_| BAD_DATA)?;
+        if review.proposal["source_digest"] != digest
+            || review.proposal["environment"] != profile["environment"]
+        {
+            return Err(ApiError(StatusCode::CONFLICT, "paper_review_environment_changed").into());
+        }
+    }
+    filter.insert("paperPreReview", doc! {"$exists":paper_source.is_some()});
     filter.extend(doc! {
         "sourceReview": {"$exists": false}, "provisioning.step":"awaiting_target",
         "repository.publicationCommitSha": &review.source_revision,
@@ -1763,16 +1851,7 @@ async fn review_problem(
         .return_document(ReturnDocument::After)
         .await
         .map_err(ApiError::from)?;
-    match saved {
-        Some(row) => Ok(provision(&a, id, row).await?),
-        None => {
-            let row = load(&a, id).await?;
-            if source_correction::pending(&row) {
-                return Err(source_correction::CONFLICT.into());
-            }
-            resume_same_review(&a, id, row, &review).await
-        }
-    }
+    Ok((saved, review))
 }
 
 async fn resume_same_review(

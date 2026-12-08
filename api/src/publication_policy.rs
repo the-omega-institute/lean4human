@@ -364,26 +364,49 @@ pub(crate) fn elaborated(
     schema && environment && sole_target && closed_proposition
 }
 
-/// Each independent principal can contribute one ballot to an immutable inventory.
+/// Select the transition for a new, evidence-checked ballot on its bound round.
+/// The caller admits at most one ballot per eligible account and supplies the
+/// affirmative total including this ballot. A referee must address the open objection.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-#[derive(Debug, PartialEq)]
 pub(crate) enum PaperDecision {
-    Pending,
-    Accepted,
-    ChangesRequested,
+    Continue,
+    Adjudicate,
+    Resume,
+    ConfirmObjection,
+    Return,
+    Verify,
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
-    (r is Accepted) == (approvals >= 3 && objections < 3),
-    (r is ChangesRequested) == (objections >= 3),
-    (r is Pending) == (approvals < 3 && objections < 3),
+    (r is Verify) == (supports && approvals >= 3 && !unresolved),
+    (r is ConfirmObjection) == (!supports && adjudicating),
+    (r is Adjudicate) ==> !supports && !adjudicating,
+    (r is Resume) ==> supports && adjudicating && approvals < 3,
+    (!supports && !adjudicating && !exhausted) ==> (r is Adjudicate),
+    (supports && unresolved && approvals >= 3) ==> (r is Return),
 ))]
-pub(crate) fn paper_decision(approvals: usize, objections: usize) -> PaperDecision {
-    if objections >= 3 {
-        PaperDecision::ChangesRequested
-    } else if approvals >= 3 {
-        PaperDecision::Accepted
+pub(crate) fn paper_decision(
+    supports: bool,
+    adjudicating: bool,
+    approvals: usize,
+    unresolved: bool,
+    exhausted: bool,
+) -> PaperDecision {
+    if adjudicating && !supports {
+        PaperDecision::ConfirmObjection
+    } else if supports && approvals >= 3 {
+        if unresolved {
+            PaperDecision::Return
+        } else {
+            PaperDecision::Verify
+        }
+    } else if exhausted {
+        PaperDecision::Return
+    } else if !supports {
+        PaperDecision::Adjudicate
+    } else if adjudicating {
+        PaperDecision::Resume
     } else {
-        PaperDecision::Pending
+        PaperDecision::Continue
     }
 }

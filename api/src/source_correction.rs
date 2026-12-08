@@ -217,7 +217,10 @@ pub(super) async fn submit(
             return Err(CONFLICT);
         }
     }
-    if row.contains_key("sourceReview") || row.contains_key("target") {
+    if row.contains_key("paperPreReview")
+        || row.contains_key("sourceReview")
+        || row.contains_key("target")
+    {
         return Err(CONFLICT);
     }
     let old = frozen(&row)?;

@@ -1,5 +1,6 @@
 mod github;
 mod target;
+pub(crate) use target::{complete_review_packets, publication_manuscript};
 
 use crate::{problem_ids, publishing::Frozen};
 use futures_util::TryStreamExt;

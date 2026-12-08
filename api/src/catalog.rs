@@ -146,7 +146,7 @@ pub fn document(config: &AppConfig) -> Value {
         Catalog::openapi()
             .merge_from(problems::ProblemCatalog::openapi())
             .merge_from(votes::VoteCatalog::openapi())
-            .merge_from(papers::PaperCatalog::openapi()),
+            .merge_from(papers::openapi()),
     )
     .unwrap();
     spec["info"] = json!({"title":config.name,"version":"1.0.0"});
