@@ -158,6 +158,11 @@ pub(crate) mod tests {
 
     impl Replica {
         pub(crate) async fn start(app: App) -> Self {
+            // Establish the pre-write baseline only once both initial actor loads completed.
+            tokio::join!(
+                app.leaderboard.wait_for_startup(),
+                app.hot_problems.wait_for_startup()
+            );
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let address = listener.local_addr().unwrap();
             let routes = crate::router(app.clone()).await.unwrap();

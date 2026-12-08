@@ -2459,14 +2459,15 @@ async fn admin_publication(scenario: PublicationPath) {
     let visible = if scenario == PublicationPath::PublisherCallback {
         use crate::live::tests::{frame, Replica};
         let writer = Replica::start(restarted.clone()).await;
-        let reader = Replica::start(connect().await).await;
+        let socket_app = connect().await;
+        let reader = Replica::start(socket_app.clone()).await;
         let mut hot = reader.subscribe("/api/v1/problems/hot/live").await;
         let mut ledger = reader.subscribe("/api/v1/problems/overview/live").await;
         assert_eq!(frame(&mut hot).await, json!({"type":"invalidate"}));
         assert_eq!(frame(&mut ledger).await["totalProblems"], 1);
         let http_replica = connect().await;
         http_replica.hot_problems.wait_for_startup().await;
-        Some((writer, reader, hot, ledger, http_replica))
+        Some((writer, reader, socket_app, hot, ledger, http_replica))
     } else {
         None
     };
@@ -2475,7 +2476,7 @@ async fn admin_publication(scenario: PublicationPath) {
         .verify_pending_publishers()
         .await
         .unwrap();
-    if let Some((writer, reader, mut hot, mut ledger, http_replica)) = visible {
+    if let Some((writer, reader, socket_app, mut hot, mut ledger, http_replica)) = visible {
         use crate::live::tests::{assert_visible, next_value};
         use tokio::time::Instant;
 
@@ -2506,6 +2507,12 @@ async fn admin_publication(scenario: PublicationPath) {
             assert_visible(committed, "publication -> remote hot list", async {
                 loop {
                     assert_eq!(next_value(&mut hot).await, json!({"type":"invalidate"}));
+                    // A queued initial invalidation can arrive before this replica refreshes.
+                    if find(expect(&socket_app, M::GET, path, &guest, Value::Null, 200).await)
+                        .is_none()
+                    {
+                        continue;
+                    }
                     let result = expect(
                         &http_replica,
                         M::GET,
@@ -2532,6 +2539,12 @@ async fn admin_publication(scenario: PublicationPath) {
             async {
                 loop {
                     assert_eq!(next_value(&mut hot).await, json!({"type":"invalidate"}));
+                    let local =
+                        find(expect(&socket_app, M::GET, path, &guest, Value::Null, 200).await)
+                            .unwrap();
+                    if local["voteCount"] != 1 {
+                        continue;
+                    }
                     let anon = expect(
                         &http_replica,
                         M::GET,
