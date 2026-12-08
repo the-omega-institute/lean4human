@@ -53,7 +53,7 @@
 
 每个 PR 都会产生 `check`。它检查本次改动涉及的部分，以及工程工具的首次启动。启用 CD 后，默认分支改动涉及发布输入时，流程会验证两个服务和部署工具，再向 GHCR 发布两个镜像。生产作业从同一次运行下载创建规格，在部署锁内检查是否已有更新的发布提交，用当前 generation 条件更新镜像与固定副本数。GitHub 的 Deployments → production → View deployment 可打开已验收站点，运行 Summary 同时列出 URL 和版本。手动发布保留为首次创建和恢复的入口。
 
-本仓的 `dev` 发布到 Lean4Human 组织的 `apps / lean4human`。[生产站点](https://www.lean4human.org/zh/) · [工作流](../../.github/workflows/publish.yml)
+本仓的 `dev` 发布到 Lean4Human 组织的 `apps / lean4human`。[生产站点](https://lean4human.org/zh/) · [工作流](../../.github/workflows/publish.yml)
 
 ## 更新与恢复
 

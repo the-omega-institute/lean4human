@@ -850,7 +850,7 @@ async fn alias_login_moves_to_the_callback_origin_before_setting_the_flow_cookie
     let mut env = settings();
     env.insert(
         "PUBLIC_BASE_URL".into(),
-        "https://www.lean4human.org".into(),
+        "https://lean4human.org".into(),
     );
     let a = Application::new(defaults(), &env).await.unwrap();
     let provider = Url::parse("https://identity.example/").unwrap();
@@ -887,7 +887,7 @@ async fn alias_login_moves_to_the_callback_origin_before_setting_the_flow_cookie
         assert!(status.is_redirection());
         assert_eq!(
             reply[LOCATION],
-            format!("https://www.lean4human.org/api/auth/nyxid/authorize?lang={lang}")
+            format!("https://lean4human.org/api/auth/nyxid/authorize?lang={lang}")
         );
         assert!(!reply.contains_key(SET_COOKIE));
     }

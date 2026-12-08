@@ -4,7 +4,7 @@
 
 一名读者想知道论文里有哪些猜想，核验者则要查清第一个乘积下界引用了哪段原文。两人从同一篇论文开始，分别需要可浏览的清单和精确的来源。
 
-线上样本是 *Lower bounds on expressions depending on the functions φ(n), ψ(n) and σ(n), III* 的固定 v1。公开轮次 `6b17ecd029676c97f0c62451` 有 22 项，建议新建 4 项、关联本站 9 项、归入主条目 9 项。前 4 项引文是无定界符的纯 TeX，第 5 项起可见夹有定界公式的英文句子。前 4 项各自提交了中文提题标题与陈述，论文题名和原引句沿用提交版本。[公开清单](https://www.lean4human.org/zh/papers?id=6b17ecd029676c97f0c62451) · [固定版论文](https://arxiv.org/pdf/2606.12484v1)
+线上样本是 *Lower bounds on expressions depending on the functions φ(n), ψ(n) and σ(n), III* 的固定 v1。公开轮次 `6b17ecd029676c97f0c62451` 有 22 项，建议新建 4 项、关联本站 9 项、归入主条目 9 项。前 4 项引文是无定界符的纯 TeX，第 5 项起可见夹有定界公式的英文句子。前 4 项各自提交了中文提题标题与陈述，论文题名和原引句沿用提交版本。[公开清单](https://lean4human.org/zh/papers?id=6b17ecd029676c97f0c62451) · [固定版论文](https://arxiv.org/pdf/2606.12484v1)
 
 改动前以 Chrome 打开中文目录，等论文标题与网页字体就绪，在页面顶端读取首篇标题链接的上边缘。进入同一轮详情，等清单可见后读取 `main.offsetHeight`。单位均为 CSS 像素。
 
