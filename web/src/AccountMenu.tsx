@@ -10,7 +10,7 @@ import type { BrowserAccount } from './useBrowserAccount'
 
 export function AccountMenu({ account, label, locale, atCenter, atActivity, atService, atAdmin, showService = true, onOpenChange }: {
   account: BrowserAccount; label: string; locale: Locale
-  atCenter: boolean; atActivity: boolean; atService: boolean; atAdmin: boolean; showService?: boolean
+  atCenter: boolean; atActivity?: boolean; atService: boolean; atAdmin: boolean; showService?: boolean
   onOpenChange: (open: boolean) => void
 }) {
   const copy = messages(locale, 'account')

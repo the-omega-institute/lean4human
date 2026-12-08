@@ -29,7 +29,7 @@ mise trust
 mise run app-dev
 ```
 
-首次启动会安装两个应用的依赖。打开 <http://localhost:5173/zh/> 即可进入题库。页面从同源的 `/api/app` 读取配置，本地开发时 Vite 会把请求转给 3001 端口的 API。该命令还会安装 MongoDB 7.0.34，在本机回环地址的 27018 端口启动数据库。按 Ctrl+C 结束本地进程，数据保存在 `.local/mongodb/`。[使用已有开发数据库](infra/chrono-cd/README.zh.md#mongodb)
+首次启动会安装两个应用的依赖。打开 <http://localhost:5173/zh/> 即可进入题库。页面从同源的 `/api/app` 读取配置，本地开发时 Vite 向 `PORT` 选定的 API 端口转发 HTTP 和 WebSocket 请求，默认端口为 3001。该命令还会安装 MongoDB 7.0.34，在本机回环地址的 27018 端口启动数据库。按 Ctrl+C 结束本地进程，数据保存在 `.local/mongodb/`。[使用已有开发数据库](infra/chrono-cd/README.zh.md#mongodb)
 
 ## 站点配色
 

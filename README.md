@@ -29,7 +29,7 @@ mise trust
 mise run app-dev
 ```
 
-Open <http://localhost:5173>. The first start installs both packages. Vite forwards same-origin API requests to port 3001. The same task installs and runs MongoDB 7.0.34 on loopback port 27018. Data persists under `.local/mongodb/`. Press Ctrl+C to stop the local services. [Use an existing database](infra/chrono-cd/README.md#mongodb)
+Open <http://localhost:5173>. The first start installs both packages. Vite forwards same-origin HTTP and WebSocket API requests to the port selected by `PORT` (default 3001). The same task installs and runs MongoDB 7.0.34 on loopback port 27018. Data persists under `.local/mongodb/`. Press Ctrl+C to stop the local services. [Use an existing database](infra/chrono-cd/README.md#mongodb)
 
 ## Connect identity
 
