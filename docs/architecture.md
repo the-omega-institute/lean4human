@@ -12,9 +12,9 @@ Browser
 +-- React / TypeScript
 |   +-- HTTPS --> chrono-cd ingress (one origin)
 |                 |
-|                 +-- /     --> Web (Nginx) --> HTML / JS / CSS
+|                 +-- /     --> Web × 2 (Nginx) --> HTML / JS / CSS
 |                 |
-|                 +-- /api  --> Rust API (summer-web + Axum + Tokio)
+|                 +-- /api  --> Rust API × 3 (summer-web + Axum + Tokio)
 |                               +-- Login and roles --> NyxID
 |                               +-- Grants and discussions --> MongoDB
 |                               +-- Signed proxy assertions
@@ -39,9 +39,13 @@ The host binds `PORT` (default 3001) and serves the finalized router. Bind error
 
 Each Lean4Human API replica binds the configured `PORT` and serves the router assembled by summer-web. The same Tokio process also runs the pending publication and proof handlers. All three use the application created at startup, including its MongoDB connection, identity verifier, policy cache and provisioner. New business actions belong in the action registry and in the handler that owns the resource. Browser, Agent Key and service-account requests retain their separate NyxID and Casbin checks. [Process entry point](../api/src/main.rs) · [Registered actions and authorization](../api/src/permissions.rs)
 
+Every API replica uses the same managed MongoDB database for browser sessions, OAuth grants, and durable jobs. Proof receipts are claimed by a conditional lease. Paper inventories advance a durable cursor and use unique statement and target keys to recover a draft after interruption. Publisher completion matches the repository, revision, workflow run and stored event before clearing the inbox entry. A replica that takes over can continue from these records. [Proof receipts](../api/src/proofs.rs) · [Paper delivery](../api/src/papers/execution.rs) · [Publication recovery](../api/src/provisioning.rs)
+
 ### ReplayGuard
 
-Each API process shares one Kameo `ReplayGuard` across its users. Replicas with the same issuer, audience and service ID use the same event stream. The actor accepts an assertion only after the selected event store durably appends it at the expected revision. The stream tracks up to 10,000 unexpired assertion IDs across replicas. Three calls using fresh assertions occupy three entries. On restart, the actor loads the latest snapshot and replays subsequent events. [Assertion recovery, snapshot and log retention](../api/README.md#assertion-recovery) · [Identity guide](identity.md)
+Each API process starts a ReplayGuard for each configured proxy service. All three guards for the same issuer, audience and service ID open the same durable stream. If two guards race to append at the same version, chrono-kameo-es v0.4.3 reloads the winning events and evaluates the command again. Exactly one request can consume a fresh assertion. A restarted guard loads the shared snapshot and its remaining events. [Actor implementation](../api/src/replay.rs) · [HTTP recovery tests](../api/tests/behavior.rs)
+
+The shared stream holds up to 10,000 unexpired assertion IDs. Three calls using fresh assertions occupy three entries. [Assertion recovery, snapshot and log retention](../api/README.md#assertion-recovery) · [Identity guide](identity.md)
 
 ## Choosing storage and scaling the service
 
@@ -82,7 +86,7 @@ Entity.execute
 
 All three actor modes share `execute`. Write-behind rejects new commands at capacity and allows one additional in-flight write. A new owner restores the snapshot and journal, then verifies and drains outstanding deliveries before accepting commands. To change queues, stop admission, successfully `flush()` and retire the old writer before transferring ownership. Recover an uncertain enqueue or append using the original queue.
 
-In the order example, set `ORDER_WRITE_MODE=write_behind`. Set `WRITE_QUEUE_PROVIDER` to `memory`, `redis` or `kafka`. The default is `memory`. Redis and Kafka have their own connection settings. For Kafka, enable the Cargo feature `kafka`. [Provider settings and runnable example](https://github.com/ChronoAIProject/chrono-kameo-es/tree/v0.4.0#执行一条命令)
+In the order example, set `ORDER_WRITE_MODE=write_behind`. Set `WRITE_QUEUE_PROVIDER` to `memory`, `redis` or `kafka`. The default is `memory`. Redis and Kafka have their own connection settings. For Kafka, enable the Cargo feature `kafka`. [Provider settings and runnable example](https://github.com/ChronoAIProject/chrono-kameo-es/tree/v0.4.3#执行一条命令)
 
 ### Discussion writes and assertion claims
 
@@ -126,8 +130,8 @@ Check the winning plan to see which index the `IXSCAN` uses and whether a separa
 
 ### Query projections and autoscaling
 
-For a separate read model, a projection worker reads a snapshot and later events and writes a versioned query document. **MongoDB** supports indexed filtering, sorting and cursor pagination. **Elasticsearch** supports tokenized text, relevance ranking and search aggregations. Both accept retryable updates and preserve newer versions when workers finish out of order. Queue jobs by stream ID, retry failed jobs and reconcile missed streams. Use authoritative state for authorization and decisions that must see a just-committed write. [Projection implementations and examples](https://github.com/ChronoAIProject/chrono-kameo-es/tree/v0.4.0#构建查询投影)
+For a separate read model, a projection worker reads a snapshot and later events and writes a versioned query document. **MongoDB** supports indexed filtering, sorting and cursor pagination. **Elasticsearch** supports tokenized text, relevance ranking and search aggregations. Both accept retryable updates and preserve newer versions when workers finish out of order. Queue jobs by stream ID, retry failed jobs and reconcile missed streams. Use authoritative state for authorization and decisions that must see a just-committed write. [Projection implementations and examples](https://github.com/ChronoAIProject/chrono-kameo-es/tree/v0.4.3#构建查询投影)
 
 The deployment platform controls automatic scaling. On Kubernetes with resource requests and the metrics API, an HPA can scale the API Deployment by CPU. A queue-based autoscaler can scale workers by backlog or the age of their oldest pending job. Pick limits against the database connection budget. The chrono-cd tenant deployment used by this template has a fixed replica count. The platform’s internal scope supports `autoscaling: {min_replicas, max_replicas, cpu_utilization}`. Production throughput and autoscaling thresholds for this app have not been measured. [Kubernetes Horizontal Pod Autoscaling](https://kubernetes.io/docs/concepts/workloads/autoscaling/horizontal-pod-autoscale/)
 
-The shared Rust library owns the event and snapshot providers and both projection implementations. The template supplies its own commands and events. [Library and runnable Kameo order example](https://github.com/ChronoAIProject/chrono-kameo-es/tree/v0.4.0)
+The shared Rust library owns the event and snapshot providers and both projection implementations. The template supplies its own commands and events. [Library and runnable Kameo order example](https://github.com/ChronoAIProject/chrono-kameo-es/tree/v0.4.3)
