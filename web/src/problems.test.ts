@@ -161,3 +161,42 @@ test('stop aborts the pending read and clears scheduled refreshes', async t => {
   assert.equal(read.mock.callCount(), 1)
   assert.deepEqual(states, [{ snapshot: null, status: 'loading' }])
 })
+
+test('a cold socket and its reconnect leave HTTP in charge until a snapshot is pushed', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: start })
+  const sockets: WebSocket[] = []
+  const reads: { done: ReturnType<typeof Promise.withResolvers<Response>>; signal: AbortSignal }[] = []
+  const events = observation()
+  const watcher = watchCatalogOverview(events.publish, async (_, options) => {
+    const done = Promise.withResolvers<Response>()
+    reads.push({ done, signal: options!.signal! })
+    return done.promise
+  }, () => {
+    const socket = { close() {} } as WebSocket
+    sockets.push(socket)
+    return socket
+  })
+  t.after(watcher.stop)
+  function push(socket: WebSocket, frame: unknown) {
+    socket.onmessage!(new MessageEvent('message', { data: JSON.stringify(frame) }))
+  }
+  push(sockets[0], { type: 'unavailable' })
+  assert.equal(reads[0].signal.aborted, false)
+  sockets[0].onclose!(new Event('close') as CloseEvent)
+  t.mock.timers.tick(1000)
+  push(sockets[1], { type: 'unavailable' })
+  assert.equal(reads.length, 1)
+  assert.equal(reads[0].signal.aborted, false)
+  const ready = events.take()
+  reads[0].done.resolve(Response.json(first))
+  assert.deepEqual(await ready, { snapshot: first, status: 'ready' })
+  t.mock.timers.tick(1000)
+  assert.equal(reads.length, 2)
+  const pushed = events.take()
+  push(sockets[1], second)
+  assert.deepEqual(await pushed, { snapshot: second, status: 'ready' })
+  assert.equal(reads[1].signal.aborted, true)
+  reads[1].done.resolve(Response.json(first))
+  t.mock.timers.tick(1_200_000)
+  assert.equal(reads.length, 2)
+})
