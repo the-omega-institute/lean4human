@@ -83,6 +83,9 @@ pub struct Failure {
     request_id: Option<String>,
     #[serde(skip)]
     transport_unavailable: bool,
+    // Diagnostics for tracing only. Keep the persisted and public error shape.
+    #[serde(skip)]
+    pub(super) hook_rejection: Option<HookRejection>,
 }
 
 impl From<FailureCode> for Failure {
@@ -92,11 +95,34 @@ impl From<FailureCode> for Failure {
             http_status: None,
             request_id: None,
             transport_unavailable: false,
+            hook_rejection: None,
         }
     }
 }
 
 impl Failure {
+    pub(super) fn hook_rejected(
+        code: FailureCode,
+        check: HookCheck,
+        reason: HookRejectionReason,
+        repository_id: Option<u64>,
+        installation_id: Option<u64>,
+        hook_id: Option<u64>,
+        address: Option<HookAddress>,
+    ) -> Self {
+        Self {
+            hook_rejection: Some(HookRejection {
+                check,
+                reason,
+                repository_id,
+                installation_id,
+                hook_id,
+                address,
+            }),
+            ..code.into()
+        }
+    }
+
     pub(crate) fn http_status(&self) -> Option<StatusCode> {
         self.http_status
             .and_then(|status| StatusCode::from_u16(status).ok())
@@ -131,12 +157,52 @@ impl Failure {
             http_status: Some(response.status().as_u16()),
             request_id,
             transport_unavailable: false,
+            hook_rejection: None,
         }
     }
 
     pub fn definitely_rejected(&self) -> bool {
         self.code == FailureCode::CreationRejected
     }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) struct HookRejection {
+    pub(super) check: HookCheck,
+    pub(super) reason: HookRejectionReason,
+    pub(super) repository_id: Option<u64>,
+    pub(super) installation_id: Option<u64>,
+    pub(super) hook_id: Option<u64>,
+    pub(super) address: Option<HookAddress>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) enum HookCheck {
+    Checkpoint,
+    RegisteredHook,
+    ReadHook,
+    ListHooks,
+    UpgradeEvents,
+    ReapplySecret,
+    CreateHook,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) enum HookRejectionReason {
+    InvalidRepository,
+    HookIdMismatch,
+    CallbackMismatch,
+    InvalidConfiguration,
+    UnexpectedEvents,
+    DuplicateHooks,
+    InvalidCheckpoint,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum HookAddress {
+    Current,
+    Previous,
+    Unrecognized,
 }
 
 #[derive(Deserialize)]
@@ -241,10 +307,14 @@ pub(super) struct WorkflowHookUrls<'a> {
 }
 
 impl WorkflowHookUrls<'_> {
-    pub(super) fn matching(&self, raw: &str) -> Option<&Url> {
-        std::iter::once(&self.current)
-            .chain(self.previous.as_ref())
-            .find(|expected| expected.as_str() == raw)
+    pub(super) fn classify(&self, raw: Option<&str>) -> HookAddress {
+        if raw == Some(self.current.as_str()) {
+            HookAddress::Current
+        } else if raw.is_some() && raw == self.previous.as_ref().map(Url::as_str) {
+            HookAddress::Previous
+        } else {
+            HookAddress::Unrecognized
+        }
     }
 
     fn conflicts(&self, raw: &str) -> bool {
@@ -274,22 +344,45 @@ struct Hook {
 }
 
 impl Hook {
-    fn matches(&self, url: &Url) -> bool {
-        self.managed(url) && self.events.len() == HOOK_EVENTS.len()
+    fn address(&self, urls: &WorkflowHookUrls<'_>) -> HookAddress {
+        urls.classify(self.config.url.as_deref())
     }
 
-    fn managed(&self, url: &Url) -> bool {
-        crate::publication_policy::managed_hook(
+    fn validate(
+        &self,
+        expected_id: Option<u64>,
+        callback_matches: bool,
+        allow_legacy_events: bool,
+    ) -> Result<(), HookRejectionReason> {
+        if self.id == 0 || expected_id.is_some_and(|id| self.id != id) {
+            return Err(HookRejectionReason::HookIdMismatch);
+        }
+        if !callback_matches {
+            return Err(HookRejectionReason::CallbackMismatch);
+        }
+        let web = self.name == "web";
+        let secure_json = self.config.secure_json();
+        if crate::publication_policy::managed_hook(
             self.id,
-            self.name == "web",
+            web,
             self.active,
-            self.config.matches(url),
-            self.events == ["workflow_run"],
-            self.events.len() == HOOK_EVENTS.len()
-                && HOOK_EVENTS
-                    .iter()
-                    .all(|event| self.events.iter().any(|value| value == event)),
-        )
+            secure_json,
+            allow_legacy_events && self.events == ["workflow_run"],
+            self.complete_events(),
+        ) {
+            Ok(())
+        } else if !web || !self.active || !secure_json {
+            Err(HookRejectionReason::InvalidConfiguration)
+        } else {
+            Err(HookRejectionReason::UnexpectedEvents)
+        }
+    }
+
+    fn complete_events(&self) -> bool {
+        self.events.len() == HOOK_EVENTS.len()
+            && HOOK_EVENTS
+                .iter()
+                .all(|event| self.events.iter().any(|value| value == event))
     }
 }
 
@@ -301,9 +394,8 @@ struct HookConfig {
 }
 
 impl HookConfig {
-    fn matches(&self, url: &Url) -> bool {
-        self.url.as_deref() == Some(url.as_str())
-            && self.content_type.as_deref() == Some("json")
+    fn secure_json(&self) -> bool {
+        self.content_type.as_deref() == Some("json")
             && self
                 .insecure_ssl
                 .as_ref()
@@ -785,22 +877,50 @@ impl GitHub {
         hook_id: &str,
         intent: &super::Intent,
     ) -> Result<(), Failure> {
-        let conflict = FailureCode::WorkflowHookConflict;
-        let repository = verified.id.parse::<u64>().map_err(|_| conflict)?;
-        let id = hook_id
-            .parse::<u64>()
-            .ok()
-            .filter(|id| *id > 0)
-            .ok_or(conflict)?;
+        let repository = verified.id.parse::<u64>().ok();
+        let id = hook_id.parse::<u64>().ok().filter(|id| *id > 0);
+        let reject = |check, reason, address| {
+            Failure::hook_rejected(
+                FailureCode::WorkflowHookConflict,
+                check,
+                reason,
+                repository,
+                verified.installation_id.parse().ok(),
+                id,
+                address,
+            )
+        };
+        let repository = repository.ok_or_else(|| {
+            reject(
+                HookCheck::RegisteredHook,
+                HookRejectionReason::InvalidRepository,
+                None,
+            )
+        })?;
+        let id = id.ok_or_else(|| {
+            reject(
+                HookCheck::RegisteredHook,
+                HookRejectionReason::HookIdMismatch,
+                None,
+            )
+        })?;
         let settings = self
             .workflow_hook
             .as_ref()
             .ok_or(FailureCode::WorkflowHookNotConfigured)?;
         let urls = settings.urls(intent)?;
-        let repo_url = crate::problems::repository_url(&verified.url).ok_or(conflict)?;
+        let invalid_repository = || {
+            reject(
+                HookCheck::RegisteredHook,
+                HookRejectionReason::InvalidRepository,
+                None,
+            )
+        };
+        let repo_url =
+            crate::problems::repository_url(&verified.url).ok_or_else(invalid_repository)?;
         let slug = repo_url.path().trim_start_matches('/');
         if slug.split_once('/').map(|(owner, _)| owner) != Some(ORGANIZATION) {
-            return Err(conflict.into());
+            return Err(invalid_repository());
         }
         let path = format!("repos/{slug}/hooks/{id}");
         let token = self
@@ -816,16 +936,10 @@ impl GitHub {
             FailureCode::WorkflowHookUnavailable,
         )
         .await?;
-        let expected_url = hook
-            .config
-            .url
-            .as_deref()
-            .and_then(|url| urls.matching(url))
-            .ok_or(conflict)?;
-        if hook.id != id || !hook.managed(expected_url) {
-            return Err(conflict.into());
-        }
-        if hook.matches(expected_url) {
+        let address = hook.address(&urls);
+        hook.validate(Some(id), address != HookAddress::Unrecognized, true)
+            .map_err(|reason| reject(HookCheck::ReadHook, reason, Some(address)))?;
+        if hook.complete_events() {
             return Ok(());
         }
         let updated: Hook = read(
@@ -836,10 +950,10 @@ impl GitHub {
             FailureCode::WorkflowHookUnconfirmed,
         )
         .await?;
-        if updated.id != id || !updated.matches(expected_url) {
-            return Err(conflict.into());
-        }
-        Ok(())
+        let address = updated.address(&urls);
+        updated
+            .validate(Some(id), address != HookAddress::Unrecognized, false)
+            .map_err(|reason| reject(HookCheck::UpgradeEvents, reason, Some(address)))
     }
 
     pub(super) async fn ensure_proof_ruleset(
@@ -1497,6 +1611,18 @@ impl Session<'_> {
 
         // GitHub's documented hooks route uses the name. The token confines writes to the ID.
         let path = format!("repos/{}/hooks", repository.full_name);
+        let reject = |code, check, reason, id, address| {
+            Failure::hook_rejected(
+                code,
+                check,
+                reason,
+                Some(repository.id),
+                self.installation_id.parse().ok(),
+                Some(id),
+                Some(address),
+            )
+        };
+        let conflict = FailureCode::WorkflowHookConflict;
         let mut existing = None;
         for page in 1.. {
             const PAGE_SIZE: usize = 100;
@@ -1514,13 +1640,17 @@ impl Session<'_> {
                 let Some(observed) = hook.config.url.as_deref() else {
                     continue;
                 };
-                if let Some(expected_url) = urls.matching(observed) {
-                    if existing.is_some() || !hook.managed(expected_url) {
-                        return Err(FailureCode::WorkflowHookConflict.into());
+                let address = hook.address(urls);
+                let reject_list =
+                    |reason| reject(conflict, HookCheck::ListHooks, reason, hook.id, address);
+                if address != HookAddress::Unrecognized {
+                    if existing.is_some() {
+                        return Err(reject_list(HookRejectionReason::DuplicateHooks));
                     }
-                    existing = Some((hook.id, expected_url));
+                    hook.validate(None, true, true).map_err(reject_list)?;
+                    existing = Some(hook.id);
                 } else if urls.conflicts(observed) {
-                    return Err(FailureCode::WorkflowHookConflict.into());
+                    return Err(reject_list(HookRejectionReason::CallbackMismatch));
                 }
             }
             if hooks.len() < PAGE_SIZE {
@@ -1529,7 +1659,7 @@ impl Session<'_> {
         }
 
         let error = FailureCode::WorkflowHookUnconfirmed;
-        if let Some((id, expected_url)) = existing {
+        if let Some(id) = existing {
             // GitHub masks the secret on read. Reapply it only to this publication's hook.
             let hook: Hook = read(
                 self.reader
@@ -1541,11 +1671,12 @@ impl Session<'_> {
                 error,
             )
             .await?;
-            return if hook.id == id && hook.matches(expected_url) {
-                Ok(id)
-            } else {
-                Err(FailureCode::WorkflowHookConflict.into())
-            };
+            let address = hook.address(urls);
+            hook.validate(Some(id), address != HookAddress::Unrecognized, false)
+                .map_err(|reason| {
+                    reject(conflict, HookCheck::ReapplySecret, reason, id, address)
+                })?;
+            return Ok(id);
         }
 
         // A retry uses the URL saved before the first request. GitHub rejects overlapping
@@ -1566,11 +1697,21 @@ impl Session<'_> {
             error,
         )
         .await?;
-        if hook.matches(checkpoint_url) {
-            Ok(hook.id)
-        } else {
-            Err(error.into())
-        }
+        hook.validate(
+            None,
+            hook.config.url.as_deref() == Some(checkpoint_url.as_str()),
+            false,
+        )
+        .map_err(|reason| {
+            reject(
+                error,
+                HookCheck::CreateHook,
+                reason,
+                hook.id,
+                hook.address(urls),
+            )
+        })?;
+        Ok(hook.id)
     }
 }
 

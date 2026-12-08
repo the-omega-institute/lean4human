@@ -119,6 +119,8 @@ pub(crate) struct Mock {
     hook_create_calls: u32,
     hook_patch_calls: u32,
     hook_create_origin: Option<&'static str>,
+    hook_create_response_origin: Option<&'static str>,
+    hook_patch_origin: Option<&'static str>,
     hook: Option<Value>,
     lose_hook_response: bool,
     gate: Option<Arc<Gate>>,
@@ -607,6 +609,11 @@ pub(crate) async fn mock_github(
                 });
                 return (StatusCode::CREATED, Body::from_stream(lost)).into_response();
             }
+            if let Some(response_origin) = mock.hook_create_response_origin {
+                let callback = input["config"]["url"].as_str().unwrap();
+                input["config"]["url"] = json!(callback.replacen(origin, response_origin, 1));
+                input["config"]["secret"] = json!("mock-private-response-secret");
+            }
             (StatusCode::CREATED, Json(input)).into_response()
         }
         ("GET", p) if p == format!("/repos/lean4human/{name}/hooks/{HOOK_ID}") => {
@@ -615,6 +622,15 @@ pub(crate) async fn mock_github(
         }
         ("PATCH", p) if p == format!("/repos/lean4human/{name}/hooks/{HOOK_ID}") => {
             assert!(auth.strip_prefix("Bearer ") == Some(HOOK_TOKEN.as_str()));
+            if let Some(origin) = mock.hook_patch_origin.take() {
+                let url = &mut mock.hook.as_mut().unwrap()["config"]["url"];
+                let mut moved = url::Url::parse(url.as_str().unwrap()).unwrap();
+                assert_eq!(moved.origin().ascii_serialization(), PORTAL);
+                moved
+                    .set_host(url::Url::parse(origin).unwrap().host_str())
+                    .unwrap();
+                *url = json!(moved);
+            }
             let mut input: Value = serde_json::from_slice(&body).unwrap();
             if input == json!({"add_events":["pull_request"]}) {
                 let events = &mut mock.hook.as_mut().unwrap()["events"];
@@ -904,12 +920,22 @@ async fn workflow_hook_origin_transition_recovers_only_the_same_publication() {
         let result = restarted.resume(fixture.id).await.unwrap();
         assert_eq!(failure(&result), FailureCode::WorkflowHookConflict);
     }
-    fixture.mock.lock().await.hook.as_mut().unwrap()["config"]["url"] = json!(original_url);
+    {
+        let mut mock = fixture.mock.lock().await;
+        mock.hook.as_mut().unwrap()["config"]["url"] = json!(original_url);
+        mock.hook_patch_origin = Some(NEW_PORTAL);
+    }
     restarted.resume(fixture.id).await.unwrap();
     fixture.assert_waiting_target().await;
 
     {
         let mut mock = fixture.mock.lock().await;
+        assert!(mock.hook_patch_origin.is_none());
+        assert_eq!(mock.hook_patch_calls, 1);
+        assert_eq!(
+            mock.hook.as_ref().unwrap()["config"]["url"],
+            original_url.replacen(PORTAL, NEW_PORTAL, 1)
+        );
         mock.hook.as_mut().unwrap()["events"] = json!(["workflow_run"]);
         mock.target
             .admit(target_tests::LEAN, target_tests::STATEMENT);
@@ -921,7 +947,11 @@ async fn workflow_hook_origin_transition_recovers_only_the_same_publication() {
         assert_eq!(failure(&result), FailureCode::WorkflowHookConflict);
         assert!(!fixture.saved().await.contains_key("target"));
     }
-    fixture.mock.lock().await.hook.as_mut().unwrap()["config"]["url"] = json!(original_url);
+    {
+        let mut mock = fixture.mock.lock().await;
+        mock.hook.as_mut().unwrap()["config"]["url"] = json!(original_url);
+        mock.hook_patch_origin = Some(NEW_PORTAL);
+    }
     restarted.resume(fixture.id).await.unwrap();
     let saved = fixture.saved().await;
     assert_eq!(saved.get_str("stage").unwrap(), "ready");
@@ -936,7 +966,11 @@ async fn workflow_hook_origin_transition_recovers_only_the_same_publication() {
     let mock = fixture.mock.lock().await;
     assert_eq!(mock.hook_create_calls, 1);
     assert_eq!(mock.hook_patch_calls, 2);
-    assert_eq!(mock.hook.as_ref().unwrap()["config"]["url"], original_url);
+    assert!(mock.hook_patch_origin.is_none());
+    assert_eq!(
+        mock.hook.as_ref().unwrap()["config"]["url"],
+        original_url.replacen(PORTAL, NEW_PORTAL, 1)
+    );
     drop(mock);
     fixture.finish(1).await;
 }
@@ -962,6 +996,82 @@ async fn workflow_hook_origin_transition_creates_new_publications_on_the_current
         .unwrap();
     fixture.assert_waiting_target().await;
     assert_eq!(fixture.mock.lock().await.hook_create_calls, 1);
+    fixture.finish(1).await;
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn workflow_hook_origin_transition_requires_exact_create_response_and_logs_safe_fields() {
+    use std::io::{self, Write};
+
+    #[derive(Clone, Default)]
+    struct Capture(Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl Write for Capture {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0.lock().unwrap().write(bytes)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let fixture = Fixture::new(Mock {
+        hook_create_origin: Some(NEW_PORTAL),
+        hook_create_response_origin: Some(PORTAL),
+        ..Mock::default()
+    })
+    .await;
+    let mut config = settings();
+    config.insert("PUBLIC_BASE_URL".into(), NEW_PORTAL.into());
+    config.insert(
+        "GITHUB_REPOSITORY_WEBHOOK_PREVIOUS_BASE_URL".into(),
+        PORTAL.into(),
+    );
+    let output = Capture::default();
+    let writer = output.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .json()
+        .with_max_level(tracing::Level::WARN)
+        .with_writer(move || writer.clone())
+        .finish();
+    let result = {
+        let _guard = tracing::subscriber::set_default(subscriber);
+        fixture
+            .service_with_settings(&config)
+            .resume(fixture.id)
+            .await
+            .unwrap()
+    };
+    assert_eq!(
+        serde_json::to_value(result.error.unwrap()).unwrap(),
+        json!({"code": "workflow_hook_unconfirmed"})
+    );
+    let logs = String::from_utf8(output.0.lock().unwrap().clone()).unwrap();
+    let records: Vec<Value> = logs
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .collect();
+    let fields = &records
+        .iter()
+        .find(|record| record["fields"]["event"] == "problem_provisioning_failed")
+        .expect("expected a provisioning failure event")["fields"];
+    assert_eq!(fields["checkpoint"], "configuring_workflow_hook");
+    assert_eq!(fields["hook_check"], "CreateHook");
+    assert_eq!(fields["hook_rejection"], "CallbackMismatch");
+    assert_eq!(fields["hook_address"], "Previous");
+    assert_eq!(fields["repository_id"], REPOSITORY);
+    assert_eq!(fields["installation_id"], 20);
+    assert_eq!(fields["hook_id"], HOOK_ID);
+    for secret in [
+        PORTAL,
+        NEW_PORTAL,
+        "publication=",
+        "mock-private-response-secret",
+    ] {
+        assert!(!logs.contains(secret));
+    }
     fixture.finish(1).await;
 }
 

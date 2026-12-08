@@ -6,7 +6,8 @@ pub(crate) use target::{complete_review_packets, publication_manuscript};
 use crate::{problem_ids, publishing::Frozen};
 use futures_util::TryStreamExt;
 use github::{
-    Failure, FailureCode, GitHub, ReadSession, Repository, Session, TemplatePin, WorkflowHook,
+    Failure, FailureCode, GitHub, HookAddress, HookCheck, HookRejectionReason, ReadSession,
+    Repository, Session, TemplatePin, WorkflowHook,
 };
 use kameo::{
     actor::{ActorRef, Spawn},
@@ -326,10 +327,14 @@ impl ProblemProvisioner {
             while let Some(topic) = topics.try_next().await? {
                 let name = topic.get_str("problemId").unwrap_or("unknown");
                 let prepare = async {
+                    let invalid_checkpoint = || Failure::hook_rejected(
+                        FailureCode::WorkflowHookConflict, HookCheck::Checkpoint,
+                        HookRejectionReason::InvalidCheckpoint, None, None, None, None,
+                    );
                     let registration: Publication = mongodb::bson::deserialize_from_document(topic.clone())
-                        .map_err(|_| Failure::from(FailureCode::WorkflowHookConflict))?;
+                        .map_err(|_| invalid_checkpoint())?;
                     let Some(Status { revision, checkpoint: Checkpoint::Ready { intent, workflow_hook_id }, .. }) = registration.provisioning
-                        else { return Err(FailureCode::WorkflowHookConflict.into()); };
+                        else { return Err(invalid_checkpoint()); };
                     let verified = registration.repository.ok_or(FailureCode::RepositoryConflict)?;
                     github.ensure_proof_hook_events(&verified, &workflow_hook_id, &intent).await?;
                     let mut snapshot = pending.clone();
@@ -341,7 +346,17 @@ impl ProblemProvisioner {
                 let snapshot = match prepare {
                     Ok(snapshot) => snapshot,
                     Err(error) => {
-                        tracing::warn!(event = "proof_webhook_migration_pending", code = ?error.code);
+                        let hook = error.hook_rejection;
+                        tracing::warn!(
+                            event = "proof_webhook_migration_pending",
+                            code = ?error.code,
+                            hook_check = hook.map(|hook| tracing::field::debug(hook.check)),
+                            hook_rejection = hook.map(|hook| tracing::field::debug(hook.reason)),
+                            hook_address = hook.and_then(|hook| hook.address).map(tracing::field::debug),
+                            repository_id = hook.and_then(|hook| hook.repository_id),
+                            installation_id = hook.and_then(|hook| hook.installation_id),
+                            hook_id = hook.and_then(|hook| hook.hook_id),
+                        );
                         continue;
                     }
                 };
@@ -941,6 +956,7 @@ struct PublisherAttempt<'a> {
 impl PublisherAttempt<'_> {
     fn log_failure(&self, saved: &PendingPublisher, error: &Failure) {
         let reset = publisher_retry_at();
+        let hook = error.hook_rejection;
         tracing::warn!(
             event = "publisher_completion_verification_failed",
             problem_id = self.attempt.name,
@@ -949,6 +965,12 @@ impl PublisherAttempt<'_> {
             error_code = ?error.code,
             http_status = error.http_status().map(|status| status.as_u16()),
             github_request_id = error.request_id(),
+            hook_check = hook.map(|hook| tracing::field::debug(hook.check)),
+            hook_rejection = hook.map(|hook| tracing::field::debug(hook.reason)),
+            hook_address = hook.and_then(|hook| hook.address).map(tracing::field::debug),
+            repository_id = hook.and_then(|hook| hook.repository_id),
+            installation_id = hook.and_then(|hook| hook.installation_id),
+            hook_id = hook.and_then(|hook| hook.hook_id),
             rate_limit_reset = reset,
         );
     }
@@ -1166,8 +1188,18 @@ impl Attempt<'_> {
                 verified,
                 url,
             } => {
-                if hook.urls(&intent)?.matching(url.as_str()).is_none() {
-                    return Err(FailureCode::WorkflowHookConflict.into());
+                let address = hook.urls(&intent)?.classify(Some(url.as_str()));
+                if address == HookAddress::Unrecognized {
+                    return Err(Failure::hook_rejected(
+                        FailureCode::WorkflowHookConflict,
+                        HookCheck::Checkpoint,
+                        HookRejectionReason::CallbackMismatch,
+                        verified.id.parse().ok(),
+                        verified.installation_id.parse().ok(),
+                        None,
+                        Some(address),
+                    )
+                    .into());
                 }
                 let repository = self
                     .verified_repository(&session, &intent, &verified)
@@ -1538,6 +1570,7 @@ impl Attempt<'_> {
             .map_err(|_| ResumeError::Database)?;
         if result.matched_count == 1 {
             if let Some(error) = &status.error {
+                let hook = error.hook_rejection;
                 tracing::warn!(
                     event = "problem_provisioning_failed",
                     problem_id = self.name,
@@ -1546,6 +1579,12 @@ impl Attempt<'_> {
                     error_code = ?error.code,
                     http_status = error.http_status().map(|value| value.as_u16()),
                     github_request_id = error.request_id(),
+                    hook_check = hook.map(|hook| tracing::field::debug(hook.check)),
+                    hook_rejection = hook.map(|hook| tracing::field::debug(hook.reason)),
+                    hook_address = hook.and_then(|hook| hook.address).map(tracing::field::debug),
+                    repository_id = hook.and_then(|hook| hook.repository_id),
+                    installation_id = hook.and_then(|hook| hook.installation_id),
+                    hook_id = hook.and_then(|hook| hook.hook_id),
                 );
             }
             Ok(status)
