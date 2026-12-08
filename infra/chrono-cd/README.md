@@ -10,7 +10,7 @@ GitHub Actions builds and pushes separate Linux amd64 web and API images from yo
 2. Open the successful run's **Summary**. Use the first command block to sign in to NyxID and download this run's `app.json` and `images.patch.json` with the GitHub CLI. You can also download **Artifacts** from the run and unzip them into the directory named in the Summary. Artifacts expire after seven days. [Install the NyxID CLI](https://github.com/ChronoAIProject/NyxID/blob/main/skills/INSTALL.md) · [GitHub CLI](https://cli.github.com/)
 3. For private GHCR packages run `nyxid connect github --scope read:packages` and connect a GitHub account with read access to both images. Public packages need no pull credential. The connected credential path requires GitHub credential forwarding on the platform. You can also supply `registry_credential` in a private local copy of the creation request.
 4. Run the **create** command in the Summary. It submits the full spec with `PUT` and `If-Match:0`. A `409 stale_generation` means you should check the destination. If upgrading your own existing app, run the **update images** command.
-5. Open the response's `url`. Use the Summary's status command to check `/status` for `phase: ready`, ready replicas for both services and `route.serving: true`. Read `/api/app` at the same origin to check the deployed name, layout and palette.
+5. Open the response's `url`. Use the Summary's status command to check `/status` for `phase: ready`, two ready web replicas and three ready API replicas running the published digests and `route.serving: true`. Read `/api/app` at the same origin to check the deployed name, layout and palette.
 
 Project and app names accept 1–40 lowercase letters, digits and internal hyphens. App names must be unique within a personal or organization scope. The platform reserves some names. Run `nyxid proxy request chrono-cd api/v1/account --output json` to inspect permissions, quota and organization IDs.
 
@@ -53,11 +53,13 @@ Complete the first deployment, then configure these settings in your generated r
 
 Every PR gets a `check` covering the affected components and harness setup. Changes to release inputs on the default branch run the application and deployment checks, then publish both images to GHCR. The production job reads the creation artifact from the same run, checks for newer releases under the deployment lock and updates against the current generation. **Deployments → production → View deployment** opens the verified site. The Summary includes its URL and version.
 
-The template repository deploys its default branch `dev` to the ChronoAI organization's `apps / chrono-app-starter`. Each new repository configures its own target, credentials and rules. [Live example](https://chrono-app-starter-chronoai.apps.nyxid.ai/en/) · [Release workflow](../../.github/workflows/publish.yml)
+This repository deploys `dev` to the Lean4Human organization's `apps / lean4human`. [Production site](https://www.lean4human.org/en/) · [Release workflow](../../.github/workflows/publish.yml)
 
 ## Updates and recovery
 
-For a manual update choose the same project, app and organization in **Publish Nyx app**. Download the new artifacts and run the update command. Its `PATCH` updates both images and, for an organization deployment, sets the API’s `NYXID_ORG_ID` to the selected owner. Other environment, resource and service settings are preserved. To roll back, apply a previous successful run's `images.patch.json` to the same target while its digests are still available in GHCR.
+For a manual update choose the same project, app and organization in **Publish Nyx app**. Before scaling an existing deployment, refresh the existing key's exact scope from the live spec with the candidate's scope script. Its replica rules pin web to 2 and API to 3. Check that the organization has enough pod, CPU and memory quota for the rollout. [Refresh an existing key](credentials.md)
+
+Download the new artifacts and run the update command. Its `PATCH` sets both images, replaces autoscaling with fixed counts of two web and three API replicas and, for an organization deployment, sets the API’s `NYXID_ORG_ID` to the selected owner. Other environment, resource and service settings are preserved. To roll back, apply a previous successful run's `images.patch.json` to the same target while its digests are still available in GHCR. For an older API that requires a single instance, scale the API down to one, confirm its status, then restore the image.
 
 After an automatic apply, the deployment job allows 60 seconds for startup and reads status once. If the app is still `progressing`, retain the run's artifact. Once rollout completes, rerun the deployment job with that artifact. An already-applied release can be verified without another write.
 
@@ -65,10 +67,10 @@ After a timeout or apply error, inspect the app and `/status` using the paths in
 
 ## Services
 
-| Service | Public route | Container port | Probe |
-| --- | --- | --- | --- |
-| web | `/` | 8080 | `/healthz` |
-| api | `/api` | 8080 | `/api/healthz` |
+| Service | Replicas | Public route | Container port | Probe |
+| --- | --- | --- | --- | --- |
+| web | 2 | `/` | 8080 | `/healthz` |
+| api | 3 | `/api` | 8080 | `/api/healthz` |
 
 chrono-cd uses longest-prefix routing on the app origin. Both containers run as numeric non-root users. The build tags record the Git commit. Deployment uses the exact `@sha256:…` references returned by the push. Service names are normally `<app>-web` and `<app>-api`. Long app names and reserved service prefixes produce short derived names. Use the actual keys in the artifact.
 

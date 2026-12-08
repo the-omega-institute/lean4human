@@ -23,10 +23,11 @@ test('a derived repository gets two same-origin services pinned to its own build
     const service = 'team-board-' + kind;
     const image = 'ghcr.io/octocat/blue-print-' + kind + '@' + digests[kind];
     const bindings = kind === 'api' ? { addon_env: { mongodb: { uri: 'MONGODB_URI', database: 'MONGODB_DATABASE' } } } : {};
+    const replicas = kind === 'web' ? 2 : 3;
     assert.deepEqual(create.services[service], {
-      image, port: 8080, routes: [route], health_path: healthPath, ...bindings,
+      image, replicas, port: 8080, routes: [route], health_path: healthPath, ...bindings,
     });
-    assert.deepEqual(update.services[service], { image });
+    assert.deepEqual(update.services[service], { image, replicas, autoscaling: null });
   }
   assert.deepEqual(create.addons, { mongodb: {} });
   assert.deepEqual(Object.keys(update), ['services']);

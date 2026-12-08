@@ -13,11 +13,11 @@
 ## 创建或更新应用
 
 - **首次部署**执行 Summary 中的「首次创建」命令。它用 `PUT` 和 `If-Match:0` 提交完整的 `app.json`。规格会申请托管 MongoDB。chrono-cd 在部署第一个应用时创建项目。
-- **更新已有应用**时，用相同的 `project`、`app` 和 `org_id` 运行 **Publish Nyx app**。在新一次运行的 Summary 执行「更新已部署应用的两个镜像」命令。它用 `PATCH` 提交 `images.patch.json`，替换两个服务镜像。[更新和回退](../infra/chrono-cd/README.zh.md#更新与恢复)
+- **更新已有应用**时，用相同的 `project`、`app` 和 `org_id` 运行 **Publish Nyx app**。在新一次运行的 Summary 执行镜像与副本更新命令。它用 `PATCH` 提交 `images.patch.json`，设置本次镜像、2 个网页副本和 3 个 API 副本。[更新和回退](../infra/chrono-cd/README.zh.md#更新与恢复)
 
 ## 验证线上应用
 
-打开创建或更新响应中的 `url`。执行 Summary 中的状态命令，确认 `phase: ready`、两个服务均有就绪副本，并且 `route.serving: true`。用 `images.patch.json` 核对 `pods[].app_container.image_id` 中的运行镜像摘要。访问同一域名的 `/api/app`，核对发布的 `name`、`layout` 和 `theme`。
+打开创建或更新响应中的 `url`。执行 Summary 中的状态命令，确认 `phase: ready`、网页、API 的就绪副本分别为 2 和 3，并且 `route.serving: true`。用 `images.patch.json` 核对 `pods[].app_container.image_id` 中的运行镜像摘要。访问同一域名的 `/api/app`，核对发布的 `name`、`layout` 和 `theme`。
 
 ## 合并后自动部署
 

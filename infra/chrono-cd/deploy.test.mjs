@@ -17,8 +17,8 @@ const applied = {
 const status = {
   phase: 'ready', route: { serving: true },
   services: Object.fromEntries(Object.entries(manifest.services).map(([name, spec]) => [
-    name, { phase: 'ready', replicas: 1, ready: 1, available: 1, updated: 1,
-      pods: [{ ready: true, app_container: { image_id: spec.image } }] },
+    name, { phase: 'ready', replicas: spec.replicas, ready: spec.replicas, available: spec.replicas, updated: spec.replicas,
+      pods: Array.from({ length: spec.replicas }, () => ({ ready: true, app_container: { image_id: spec.image } })) },
   ])),
 };
 const notFound = [404, { error: 'app_not_found', error_code: 13000 }];
@@ -145,19 +145,29 @@ test('a pending rollout or missing/old active pod is not verified', async () => 
   await assert.rejects(deploy(options, manifest, io));
 });
 
-test('verifies fixed replica counts from the submitted spec and accepts HPA-managed replicas', async () => {
-  const scaled = structuredClone(applied);
-  scaled.spec.services['demo-api'].replicas = 3;
-  const stale = transport([[200, scaled], [200, status], [200, scaled]]);
-  await assert.rejects(deploy(options, manifest, stale), /replicas/);
+test('repairs scale drift with unchanged images and verifies cluster and spec independently', async () => {
+  const before = structuredClone(applied);
+  before.generation--;
+  delete before.spec.services['demo-web'].replicas;
+  before.spec.services['demo-api'].replicas = 1;
 
-  const complete = structuredClone(status);
-  const api = complete.services['demo-api'];
-  Object.assign(api, { replicas: 3, ready: 3, updated: 3, available: 3,
-    pods: Array.from({ length: 3 }, () => structuredClone(api.pods[0])) });
-  await deploy(options, manifest, transport([[200, scaled], [200, complete], [200, scaled]]));
+  const io = transport([[200, before], [200, applied], [200, status], [200, applied]]);
+  await deploy(options, manifest, io);
+  const { services } = JSON.parse(io.calls[1].body);
+  assert.equal(io.calls[1].headers['If-Match'], '2');
+  assert.equal(services['demo-web'].replicas, 2);
+  assert.equal(services['demo-api'].replicas, 3);
 
-  const autoscaled = structuredClone(applied);
-  autoscaled.spec.services['demo-api'].autoscaling = { min_replicas: 1, max_replicas: 3, cpu_utilization: 65 };
-  await deploy(options, manifest, transport([[200, autoscaled], [200, complete], [200, autoscaled]]));
+  const stale = structuredClone(status);
+  const api = stale.services['demo-api'];
+  Object.assign(api, { replicas: 1, ready: 1, updated: 1, available: 1, pods: api.pods.slice(0, 1) });
+  await assert.rejects(deploy(options, manifest, transport([[200, applied], [200, stale]])), /replicas/);
+
+  const missingPod = structuredClone(status);
+  missingPod.services['demo-api'].pods.pop();
+  await assert.rejects(deploy(options, manifest, transport([[200, applied], [200, missingPod]])), /replicas/);
+
+  const lost = structuredClone(applied);
+  lost.spec.services['demo-api'].replicas = 1;
+  await assert.rejects(deploy(options, manifest, transport([[200, applied], [200, status], [200, lost]])), /replicas/);
 });

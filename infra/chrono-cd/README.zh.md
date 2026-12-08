@@ -9,8 +9,8 @@
 1. 在自己的仓库打开 **Actions → Publish Nyx app → Run workflow**，选择要发布的分支。填项目名 `project` 和应用名 `app`。个人应用留空 `org_id`。组织应用填写自己的 NyxID 组织 UUID，使用具有该组织管理员角色的账号。项目会随第一个应用创建。
 2. 打开成功运行的 **Summary**。复制第一段命令，在本机登录 NyxID，并用 GitHub CLI 下载这次运行的 `app.json` 和 `images.patch.json`。已登录的账号可直接下载。浏览器也可从该运行的 **Artifacts** 下载并解压到 Summary 列出的目录。工件保留 7 天。[NyxID CLI 安装](https://github.com/ChronoAIProject/NyxID/blob/main/skills/INSTALL.md) · [GitHub CLI](https://cli.github.com/)
 3. 如果 GHCR 的两个包是私有包，在本机运行 `nyxid connect github --scope read:packages`，连接有包读取权限的 GitHub 账号。公开包可直接部署。该连接取决于平台启用 GitHub 凭据转发。平台也支持在创建请求的本机私有副本里传入 `registry_credential`。
-4. 复制 Summary 的 **首次创建** 命令。它带上本次指定的项目、应用和组织，以 `PUT` 提交完整规格。请求头 `If-Match:0` 保护已有应用。出现 `409 stale_generation` 时核对应用名和归属，如果是要升级自己的现有应用，使用 **更新已部署应用的两个镜像** 命令。
-5. 在响应的 `url` 查看应用。以 Summary 中的 **查看本次部署的集群状态** 命令读取 `/status`，确认 `phase: ready`、两个服务有就绪副本、`route.serving: true`。访问同一域名的 `/api/app` 可核对本次发布的名称、布局和配色。
+4. 复制 Summary 的 **首次创建** 命令。它带上本次指定的项目、应用和组织，以 `PUT` 提交完整规格。请求头 `If-Match:0` 保护已有应用。出现 `409 stale_generation` 时核对应用名和归属，如果是要升级自己的现有应用，执行更新镜像和副本数的命令。
+5. 在响应的 `url` 查看应用。以 Summary 中的 **查看本次部署的集群状态** 命令读取 `/status`，确认 `phase: ready`、网页有 2 个、API 有 3 个本次镜像的就绪副本、`route.serving: true`。访问同一域名的 `/api/app` 可核对本次发布的名称、布局和配色。
 
 项目名和应用名接受 1–40 位小写字母、数字和内部连字符。应用名须在个人或组织范围内唯一，平台另有保留名。`nyxid proxy request chrono-cd api/v1/account --output json` 可查看部署权限、配额及组织 ID。
 
@@ -51,13 +51,15 @@
 | Settings → Environments → production | Deployment branches and tags 只允许自己的默认分支。在此环境添加 `CHRONO_CD_API_KEY`。按[创建、限制和轮换部署凭据](credentials.zh.md)获取自己应用的部署 Key。 |
 | Settings → Secrets and variables → Actions → Variables | 新建仓库变量 `CD_PROJECT` 和 `CD_APP`。组织应用再添加 `CD_ORG`，值为自己的组织 UUID。变量必须和首次部署的目标一致。 |
 
-每个 PR 都会产生 `check`。它检查本次改动涉及的部分，以及工程工具的首次启动。启用 CD 后，默认分支改动涉及发布输入时，流程会验证两个服务和部署工具，再向 GHCR 发布两个镜像。生产作业从同一次运行下载创建规格，在部署锁内检查是否已有更新的发布提交，用当前 generation 条件更新镜像。GitHub 的 Deployments → production → View deployment 可打开已验收站点，运行 Summary 同时列出 URL 和版本。手动发布保留为首次创建和恢复的入口。
+每个 PR 都会产生 `check`。它检查本次改动涉及的部分，以及工程工具的首次启动。启用 CD 后，默认分支改动涉及发布输入时，流程会验证两个服务和部署工具，再向 GHCR 发布两个镜像。生产作业从同一次运行下载创建规格，在部署锁内检查是否已有更新的发布提交，用当前 generation 条件更新镜像与固定副本数。GitHub 的 Deployments → production → View deployment 可打开已验收站点，运行 Summary 同时列出 URL 和版本。手动发布保留为首次创建和恢复的入口。
 
-这个仓库将默认分支 `dev` 部署到 ChronoAI 组织下的 `apps / chrono-app-starter`。模板生成的新仓库需要独立设置自己的变量、凭据和分支规则。[在线示例](https://chrono-app-starter-chronoai.apps.nyxid.ai/zh/) · [工作流](../../.github/workflows/publish.yml)
+本仓的 `dev` 发布到 Lean4Human 组织的 `apps / lean4human`。[生产站点](https://www.lean4human.org/zh/) · [工作流](../../.github/workflows/publish.yml)
 
 ## 更新与恢复
 
-下次发布，在 **Publish Nyx app** 选择相同的项目、应用和组织。下载新运行的规格，再执行 Summary 的更新命令。`PATCH` 更新两个服务的镜像，并为组织应用设置 API 的 `NYXID_ORG_ID`。其余环境变量、服务、资源和密钥声明会保留。需要恢复某次发布时，可向相同目标提交那次成功运行的 `images.patch.json`。旧摘要须仍可从 GHCR 拉取。
+下次发布，在 **Publish Nyx app** 选择相同的项目、应用和组织。首次从单副本扩容前，使用候选分支的部署脚本按线上规格刷新已有 Key 的精确作用域。网页和 API 的 `replicas` 分别限定为 2 和 3。给滚动发布留足组织 Pod、CPU 和内存配额。[刷新已有部署 Key](credentials.zh.md)
+
+下载新运行的规格，再执行 Summary 的更新命令。`PATCH` 更新两个服务的镜像、停用这两个服务的 HPA、固定网页 2 个和 API 3 个副本，并为组织应用设置 API 的 `NYXID_ORG_ID`。其余环境变量、服务、资源和密钥声明会保留。需要恢复某次发布时，可向相同目标提交那次成功运行的 `images.patch.json`。旧摘要须仍可从 GHCR 拉取。若旧 API 只支持单实例，先将 API 缩至 1 个副本并核对状态，再恢复旧镜像。
 
 自动验收会在写入后等待 60 秒并只读取一次状态。chrono-cd 仍显示 `progressing` 时，保留同一份运行工件，等平台完成后再次运行相同的部署命令。命令不会在未知结果时重复写入。
 
@@ -65,10 +67,10 @@
 
 ## 服务
 
-| 服务 | 公网路径 | 容器端口 | 探针 |
-| --- | --- | --- | --- |
-| web | `/` | 8080 | `/healthz` |
-| api | `/api` | 8080 | `/api/healthz` |
+| 服务 | 固定副本 | 公网路径 | 容器端口 | 探针 |
+| --- | --- | --- | --- | --- |
+| web | 2 | `/` | 8080 | `/healthz` |
+| api | 3 | `/api` | 8080 | `/api/healthz` |
 
 网页使用同源 `/api`，chrono-cd 按最长前缀路由。两个容器使用数字非 root 用户。构建标签记录 Git 提交，部署请求引用本次推送返回的 `@sha256:…`。服务名通常是 `<app>-web` 和 `<app>-api`。长应用名及平台保留的服务名前缀使用从应用名派生的短名，具体以工件内的键为准。
 

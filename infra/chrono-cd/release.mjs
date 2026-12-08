@@ -31,7 +31,9 @@ export function deploymentTarget({ repository, project, app, org = '' }) {
 }
 
 export function serviceUpdate(target, kind, image) {
-  return kind === 'api' && target.org ? { image, env: { NYXID_ORG_ID: target.org } } : { image };
+  const service = { image, replicas: kind === 'web' ? 2 : 3 };
+  if (kind === 'api' && target.org) service.env = { NYXID_ORG_ID: target.org };
+  return service;
 }
 
 export function imageSpecs(target, digests) {
@@ -42,8 +44,9 @@ export function imageSpecs(target, digests) {
     if (!/^sha256:[a-f\d]{64}$/.test(digests[kind] ?? '')) throw new Error(kind + ' requires a valid image digest');
     const name = target.prefix + '-' + kind;
     const image = target.imagePrefix + '-' + kind + '@' + digests[kind];
-    update.services[name] = serviceUpdate(target, kind, image);
-    create.services[name] = { ...update.services[name], port: 8080, routes: [route], health_path: health };
+    const service = serviceUpdate(target, kind, image);
+    update.services[name] = { ...service, autoscaling: null };
+    create.services[name] = { ...service, port: 8080, routes: [route], health_path: health };
     if (kind === 'api') {
       create.services[name].addon_env = { mongodb: { uri: 'MONGODB_URI', database: 'MONGODB_DATABASE' } };
     }
@@ -85,7 +88,7 @@ function main(command, env) {
     'gh run download ' + env.GITHUB_RUN_ID + ' --repo ' + env.GITHUB_REPOSITORY + ' --name ' + artifact + ' --dir ' + local,
     '```', '', 'Create the app', '', '```sh',
     request + " --method PUT --header 'If-Match:0' --data @" + local + '/app.json --output json',
-    '```', '', 'Update both images on the deployed app', '', '```sh',
+    '```', '', 'Update both images and fixed replica counts', '', '```sh',
     request + ' --method PATCH --data @' + local + '/images.patch.json --output json',
     '```', '', 'Check the cluster status. The create or update response contains the app address in the `url` field.', '', '```sh',
     "nyxid proxy request chrono-cd '" + target.paths.status + "' --output json", '```', '',

@@ -13,11 +13,11 @@ Open the successful run’s **Summary**. Run its first command block to sign in 
 ## Create or update the deployment
 
 - **First deployment.** Run the Summary’s create command (**首次创建**). It sends the full `app.json` with `PUT` and `If-Match:0`. The manifest requests managed MongoDB. chrono-cd creates the project with its first app.
-- **Existing app.** Run **Publish Nyx app** with the same `project`, `app` and `org_id`. In the new run’s Summary, use the update command (**更新已部署应用的两个镜像**). It sends `images.patch.json` with `PATCH` to replace the two service images. [Updates and rollback](../infra/chrono-cd/README.md#updates-and-recovery)
+- **Existing app.** Run **Publish Nyx app** with the same `project`, `app` and `org_id`. In the new run’s Summary, use the image and replica update command. It sends `images.patch.json` with `PATCH` to set the two service images and request two web replicas and three API replicas. [Updates and rollback](../infra/chrono-cd/README.md#updates-and-recovery)
 
 ## Verify the running app
 
-Open the `url` from the create or update response. Run the Summary’s status command and check for `phase: ready`, ready replicas for both services and `route.serving: true`. Compare the running image digests in `pods[].app_container.image_id` with `images.patch.json`. Open `/api/app` on the same origin and check the published `name`, `layout` and `theme`.
+Open the `url` from the create or update response. Run the Summary’s status command and check for `phase: ready`, two ready web replicas and three ready API replicas and `route.serving: true`. Compare the running image digests in `pods[].app_container.image_id` with `images.patch.json`. Open `/api/app` on the same origin and check the published `name`, `layout` and `theme`.
 
 ## Deploy on merge
 

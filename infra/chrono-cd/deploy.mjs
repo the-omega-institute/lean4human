@@ -37,14 +37,20 @@ function organizationMatches(live, desired) {
   return (live?.env?.NYXID_ORG_ID ?? publisher) === desired.NYXID_ORG_ID;
 }
 
+function fixedReplicasMatch(live, replicas) {
+  return live?.replicas === replicas && !live.autoscaling;
+}
+
 export function updateSpec(current, services) {
   const spec = structuredClone(current.spec);
-  for (const [name, { image, env }] of Object.entries(services)) {
+  for (const [name, { image, env, replicas }] of Object.entries(services)) {
     const live = spec?.services?.[name];
     if (live?.image?.split(/[:@]/)[0] !== image.split(/[:@]/)[0]) {
       throw new Error('Cannot deploy ' + name + ' because its image belongs to a different repository');
     }
     live.image = image;
+    live.replicas = replicas;
+    delete live.autoscaling;
     if (!organizationMatches(live, env)) live.env = { ...live.env, ...env };
   }
   // image_digest is the registry observation on a GET, not part of the writable spec.
@@ -110,9 +116,9 @@ export async function deploy(options, manifest, {
     checkIdentity(current, options);
     spec = updateSpec(current, services);
   }
-  const matches = current ? Object.entries(services).map(([name, { image, env }]) => {
+  const matches = current ? Object.entries(services).map(([name, { image, env, replicas }]) => {
     const live = current.spec.services[name];
-    return live.image === image && organizationMatches(live, env);
+    return live.image === image && fixedReplicasMatch(live, replicas) && organizationMatches(live, env);
   }) : [false, false];
   let applied = current;
   if (policy.apply(Boolean(current), matches[0], matches[1])) {
@@ -131,8 +137,9 @@ export async function deploy(options, manifest, {
   if (!policy.same_rollout(integer(applied.generation), integer(actual.generation), actual.owner === applied.owner)) {
     throw new Error('The target app changed during deployment verification');
   }
-  for (const [name, { image, env }] of Object.entries(services)) {
+  for (const [name, { image, env, replicas }] of Object.entries(services)) {
     const live = actual.spec?.services?.[name];
+    if (!fixedReplicasMatch(live, replicas)) throw new Error(name + ' live replicas differ from the requested count');
     if (!organizationMatches(live, env)) {
       throw new Error(name + ' 的 NYXID_ORG_ID 与部署组织不符');
     }
