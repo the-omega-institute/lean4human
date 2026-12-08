@@ -17,7 +17,14 @@ export type PaperPoint = {
 }
 export type PaperSummary = { id: string; title: string; status: string; pointCount: number }
 export type PlanResult = { locator: string; kind: DispositionKind; draftId?: string; problemId?: string; target?: string; publicationStage?: string }
+export type ReviewCounts = { supports: number; objections: number }
+export type PaperHistoryRecord = {
+  submittedAt: string
+  review: (ReviewCounts & { days: (ReviewCounts & { date: string })[] }) | null
+  milestones: { status: string; at: string }[]
+}
 export type Paper = PaperSummary & {
+  history?: PaperHistoryRecord
   canWithdraw?: boolean; canProposeRevision?: boolean; canComment?: boolean; contributor?: string; approvalThreshold?: number
   isOwner?: boolean; canReportConcern?: boolean; paperIdentity?: string; sourceUrl: string; sourceSha256: string; points: PaperPoint[]
   addressedComments?: string[]
@@ -76,4 +83,39 @@ export async function paperRequest<T>(path: string, subject: string | null, opti
   const data = await response.json().catch(() => ({}))
   if (!response.ok) throw new Error(data.error ?? 'unavailable')
   return data as T
+}
+
+type HistoryDay = {
+  date: string
+  events: { status: string; at: string }[]
+  review?: ReviewCounts
+}
+
+// A daily total has no position among the timestamped events on the same day.
+export function paperHistoryDays(history: PaperHistoryRecord) {
+  const byDate = new Map<string, HistoryDay>()
+  function dayFor(date: string) {
+    let day = byDate.get(date)
+    if (!day) {
+      day = { date, events: [] }
+      byDate.set(date, day)
+    }
+    return day
+  }
+  const events = [{ status: 'submitted', at: history.submittedAt }, ...history.milestones]
+  events.sort((left, right) => Date.parse(left.at) - Date.parse(right.at))
+  for (const event of events) {
+    const instant = Date.parse(event.at)
+    if (Number.isFinite(instant)) dayFor(new Date(instant).toISOString().slice(0, 10)).events.push(event)
+  }
+  let undated = 0
+  if (history.review) {
+    undated = history.review.supports + history.review.objections
+    for (const { date, supports, objections } of history.review.days) {
+      dayFor(date).review = { supports, objections }
+      undated -= supports + objections
+    }
+  }
+  const days = [...byDate.values()].sort((left, right) => left.date.localeCompare(right.date))
+  return { days, undated }
 }

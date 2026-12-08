@@ -123,7 +123,7 @@ pub(super) async fn apply(a: &App, id: ObjectId) -> Result<()> {
             return Err(DATA);
         }
         rounds.update_many(doc!{"decisionSlot":slot,"_id":{"$ne":id},"status":{"$in":community::REVIEWABLE.to_vec()},"decisionWork":{"$ne":"select"}},
-            doc!{"$set":{"status":"superseded","active":false,"tickets":[]},"$unset":{"decisionWork":""},"$inc":{"reviewRevision":1_i64}}).await?;
+            doc!{"$set":{"status":"superseded","active":false,"tickets":[]},"$push":{"milestones":milestone("superseded")},"$unset":{"decisionWork":""},"$inc":{"reviewRevision":1_i64}}).await?;
         rounds
             .update_one(key, doc! {"$unset":{"decisionWork":""}})
             .await?;
@@ -163,6 +163,9 @@ pub(super) async fn apply(a: &App, id: ObjectId) -> Result<()> {
         None if work == "admit" => None,
         _ => return Err(DATA),
     };
+    if let Some(status) = changed_to {
+        update.insert("$push", doc! {"milestones":milestone(status)});
+    }
     if rounds.update_one(key, update).await?.modified_count == 1 {
         if let Some(status) = changed_to {
             summer::tracing::info!(event="paper_review_state",round_id=%id,status,approvals=row.get_i32("approvals").map_err(|_|DATA)?,threshold=community::threshold(&row)?);

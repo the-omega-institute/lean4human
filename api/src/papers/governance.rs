@@ -371,10 +371,14 @@ pub(super) async fn moderate(
             }
             _ => return Err(STALE),
         }
+        let mut update = doc! {"$set":set};
+        if stage != "materializing" {
+            update.insert("$push", doc! {"milestones":milestone("returned")});
+        }
         if let Some(updated) = rounds
             .find_one_and_update(
                 doc! {"_id":oid,"status":stage,"decisionWork":{"$ne":"select"}},
-                doc! {"$set":set},
+                update,
             )
             .return_document(ReturnDocument::After)
             .await?

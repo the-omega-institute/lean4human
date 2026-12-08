@@ -1,5 +1,6 @@
 //! A verified inventory owns its ordered plan and progress. Each new problem owns
 //! its immutable origin and the unique keys that make delivery safe to repeat.
+use super::milestone;
 use crate::{problems, publishing, store, ApiError, App, Result, StatusCode};
 use futures_util::TryStreamExt;
 use mongodb::{
@@ -239,7 +240,7 @@ async fn hold(
     let changed = c.update_one(
         filter,
         doc! {"$set":{"status":"blocked","active":false,"blockedReason":error.1,"blockedLocator":locator},
-        "$unset":{"writingPoint":""}},
+        "$push":{"milestones":milestone("blocked")},"$unset":{"writingPoint":""}},
     )
     .await?;
     if changed.modified_count == 1 {
@@ -304,7 +305,7 @@ pub(crate) async fn execute(a: &App, id: ObjectId) -> Result<()> {
         let changed = papers
             .update_one(
                 base,
-                doc! {"$set":{"status":"materializing","planResults":[],"planCursor":0}},
+                doc! {"$set":{"status":"materializing","planResults":[],"planCursor":0},"$push":{"milestones":milestone("materializing")}},
             )
             .await?;
         if changed.matched_count == 0 {
@@ -342,7 +343,7 @@ pub(crate) async fn execute(a: &App, id: ObjectId) -> Result<()> {
             }
             progress.insert("pauseRequested", doc! {"$ne":true});
             if index == items.len() {
-                let completed=papers.update_one(progress, doc! {"$set":{"status":"completed","deliveryPending":items.iter().any(|item|item.draft.is_some())}}).await?;
+                let completed=papers.update_one(progress, doc! {"$set":{"status":"completed","deliveryPending":items.iter().any(|item|item.draft.is_some())},"$push":{"milestones":milestone("completed")}}).await?;
                 if completed.modified_count == 1 {
                     tracing::info!(event="paper_plan_state", round_id=%id, status="completed");
                 }

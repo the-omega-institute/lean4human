@@ -233,7 +233,7 @@ pub(super) async fn list(
 }
 
 #[utoipa::path(get,path="/api/v1/papers/{id}/versions",operation_id="readPaperVersions",
-    params(("id"=String,Path),("before"=Option<String>,Query)),responses((status=200,description="Public competing versions for the same fixed paper edition.")))]
+    params(("id"=String,Path),("before"=Option<String>,Query)),responses((status=200,description="Public competing versions for the same fixed paper edition, newest first, each with its submittedAt timestamp.")))]
 pub(super) async fn versions(
     State(a): State<App>,
     Path(raw): Path<String>,
@@ -265,6 +265,7 @@ pub(super) async fn versions(
         .iter()
         .map(|row| {
             let mut value = summary(row)?;
+            value["submittedAt"] = json!(submitted_at(row)?);
             value["contributor"] = json!(contributor(row.get_str("owner").map_err(|_| DATA)?));
             if let Ok(prior) = row.get_str("supersedes") {
                 value["supersedes"] = json!(prior);

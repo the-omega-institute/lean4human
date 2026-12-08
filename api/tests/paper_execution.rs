@@ -191,6 +191,9 @@ async fn paper_execution_preflight_concurrency_recovery_and_target_deduplication
         .unwrap()
         .unwrap();
     assert_eq!(blocked.get_str("blockedLocator").unwrap(), "Lemma 3");
+    let history = crate::papers::history(&blocked).unwrap();
+    assert_eq!(history["milestones"].as_array().unwrap().len(), 2);
+    assert_eq!(history["milestones"][1]["status"], "blocked");
     assert_eq!(problems.count_documents(doc! {}).await.unwrap(), 0);
     problems.insert_one(doc!{"_id":ObjectId::new(),"problemId":OLD,"stage":"ready","statement":"The opposite identity holds."}).await.unwrap();
 
@@ -200,6 +203,14 @@ async fn paper_execution_preflight_concurrency_recovery_and_target_deduplication
     y.unwrap();
     let done = rounds.find_one(doc! {"_id":id}).await.unwrap().unwrap();
     assert_eq!(done.get_str("status").unwrap(), "completed");
+    let history = crate::papers::history(&done).unwrap();
+    let states: Vec<_> = history["milestones"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["status"].as_str().unwrap())
+        .collect();
+    assert_eq!(states, ["verified", "materializing", "completed"]);
     expect(
         &a,
         M::POST,
