@@ -90,6 +90,12 @@
 .paper-progress-note p { max-width: 77ch; }
 .paper-progress-note > * + * { margin-block-start: .55rem; }
 .paper-progress-note a, .paper-branches summary { text-decoration: underline; text-underline-offset: .2em; }
+.paper-round-problems { padding-block: .7rem; }
+.paper-round-problems h3 { font: 650 1rem/1.4 var(--heading-font); }
+.paper-round-problems ul { list-style: none; padding: 0; margin: .45rem 0 0; }
+.paper-round-problems li { padding-block: .55rem; border-block-start: 1px solid var(--line); }
+.paper-round-problems li > div { margin-bottom: .15rem; font-size: .875rem; }
+.paper-publication-stage { display: inline-block; margin-inline-start: .5em; color: var(--muted); }
 .papers-page details.paper-revise, .papers-page details.paper-branches { margin-block: .75rem 0; }
 .paper-revise summary, .paper-branches summary { color: var(--text-accent); }
 .paper-branches { border-block-start: 1px solid var(--line); padding-block-start: .7rem; }

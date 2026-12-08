@@ -4,7 +4,7 @@ import { SkillInvocation } from './SkillInvocation'
 import { ArrowDown, ArrowUpRight, BookOpenText, FileText } from 'lucide-react'
 import { PaperProgress, PaperStatus } from './PaperProgress'
 import { ConsensusTally, PaperHistory, PublicAlias } from './PaperHistory'
-import { PaperInventory, ResultTarget } from './PaperInventory'
+import { PaperInventory, ResultTarget, RoundProblems } from './PaperInventory'
 import { paperCommentPrompt, paperReviewPrompt, paperSubmitPrompt } from './agentPrompt'
 import { formatEventTime, pageHref, type Locale } from './locale'
 import en from './messages/en/papers.json'
@@ -239,6 +239,7 @@ function Detail({ locale, subject, id, mine, copy, commentId }: { locale: Locale
         </>}
         {paper.moderationReason && <p>{paper.moderationReason}</p>}
         {(paper.isOwner || paper.canComment) && paper.supersedes && <p><a href={paperHref(locale, paper.supersedes, mine)}>{copy.previousRound}</a></p>}
+        <RoundProblems paper={paper} results={results} locale={locale} copy={copy} />
         {(results.size > 0 || Boolean(paper.feedback?.length)) && <div className="paper-progress-links">
           {results.size > 0 && <a href="#paper-plan">{copy.itemResults.replace('{count}', String(results.size)).replace('{total}', String(paper.pointCount))}</a>}
           {Boolean(paper.feedback?.length) && <a href="#paper-feedback">{copy.viewFeedback}</a>}
@@ -266,7 +267,7 @@ function Detail({ locale, subject, id, mine, copy, commentId }: { locale: Locale
           {finding.objectionResponse && <p>{copy.objectionResponse} · {finding.objectionResponse}</p>}
         </article>)}
       </section>}
-      <PaperInventory paper={paper} locale={locale} copy={copy} />
+      <PaperInventory paper={paper} results={results} locale={locale} copy={copy} />
       {paper.feedback?.map((report, i) => <details key={i} id={i === 0 ? 'paper-feedback' : undefined}><summary>{copy.feedback} {i + 1}</summary>
         <p>{report.coverage}</p>{report.checks.map(check => <div key={check.locator}>
           <p><strong>{check.locator}</strong> · {check.evidence}</p>

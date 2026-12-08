@@ -17,6 +17,19 @@ export type PaperPoint = {
 }
 export type PaperSummary = { id: string; title: string; status: string; pointCount: number }
 export type PlanResult = { locator: string; kind: DispositionKind; draftId?: string; problemId?: string; target?: string; publicationStage?: string }
+
+export function roundProblemItems(points: Pick<PaperPoint, 'locator'>[], results: ReadonlyMap<string, PlanResult>) {
+  return points.flatMap(({ locator }, index) => {
+    const result = results.get(locator)
+    if (result?.kind !== 'create' && result?.kind !== 'local') return []
+    return [{ number: index + 1, result }]
+  })
+}
+
+export function hasPublicProblem(result: PlanResult) {
+  return Boolean(result.problemId) && (result.kind === 'local' || (result.kind === 'create' && result.publicationStage === 'ready'))
+}
+
 export type ReviewCounts = { supports: number; objections: number }
 export type PaperHistoryRecord = {
   submittedAt: string
