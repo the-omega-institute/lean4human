@@ -30,6 +30,32 @@ export type PaperListPage = {
   governance?: { restriction: string; cases: PaperCase[] }
 }
 
+export const paperStages = ['review', 'wait', 'execute', 'complete'] as const
+type PhaseDisplay = {
+  stage: typeof paperStages[number] | null
+  tone: 'active' | 'attention' | 'success' | 'neutral'
+}
+const progressByStatus = {
+  pending: { stage: 'review', tone: 'active' },
+  adjudicating: { stage: 'review', tone: 'attention' },
+  'changes-requested': { stage: 'review', tone: 'attention' },
+  verified: { stage: 'wait', tone: 'active' },
+  materializing: { stage: 'execute', tone: 'active' },
+  blocked: { stage: 'execute', tone: 'attention' },
+  completed: { stage: 'complete', tone: 'success' },
+  returned: { stage: null, tone: 'attention' },
+  withdrawn: { stage: null, tone: 'neutral' },
+  accepted: { stage: null, tone: 'neutral' },
+} as const satisfies Record<string, PhaseDisplay>
+
+export function paperProgress(status: string) {
+  if (!Object.hasOwn(progressByStatus, status)) {
+    return { status: 'unknown', stage: null, tone: 'neutral' } as const
+  }
+  const known = status as keyof typeof progressByStatus
+  return { status: known, ...progressByStatus[known] }
+}
+
 export function ownerActions(paper: Paper) {
   return {
     withdraw: Boolean(paper.isOwner && ['pending', 'adjudicating', 'verified'].includes(paper.status)),
