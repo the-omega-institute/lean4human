@@ -96,14 +96,25 @@ Entity.execute
 
 **需要命令顺序或历史恢复时用 Kameo 事件溯源。** ReplayGuard 记录已经消费的一次性断言。订单系统可以每个订单一条流，不同订单交给不同 worker 并行处理。同一条热点流的写入仍要串行。模板的 ReplayGuard 按签发方、受众和服务共享流，单纯增加 API 副本无法提高这条流的写入上限。
 
+### 发布命题账本
+
+首页和故事页需要向所有访客展示同一份统计，无人访问时也要每十分钟更新。MongoDB 的 `catalogSnapshots` 集合在 `_id: "overview"` 的文档中保存最近一次发布结果。每个 API 副本处理 `GET /api/v1/problems/overview` 时，按主键读取一次 `published` 字段，返回公开命题总数、待证数、已证数、已否证数、去重的已铭刻发现者人数，以及这次成功读取源数据的开始时间。[题库规格](../spec/catalog.zh.md)
+
+1. 各 API 副本在启动和每个 UTC 整十分钟边界尝试认领当前窗口。MongoDB 通过同一文档的条件更新授予一份短租约。只有持有者读取已公开命题和核验回执，分类计数，按 GitHub 数字 ID 去重发现者，并校验三类题数之和等于总数。
+2. 持有者用窗口和认领标识作条件，一次写入五项计数和 `updatedAt`。正常窗口只执行一次源聚合。持有者失败后，另一次尝试可在租约到期时接手同一窗口。中断的计算可能重做，每个窗口最多成功发布一次。已失去认领权的旧任务无法覆盖新结果。
+3. 刷新进行中或失败时，请求仍返回上一份完整结果及原始时间。还没有已发布结果，或 MongoDB 无法提供这次点读时，接口返回 HTTP 503。源数据聚合成功且题库为空时，发布五个零值。
+
+三个 API 副本已有定时调度和数据库访问能力。共同认领一个窗口可避免每个副本独立计算、各自保存备份时的三次全量聚合和读数差异。独立 worker 会增加一个部署服务，需要调整发布凭据并处理滚动更新时新旧 worker 的交接。增量计数还要处理既有回执的变化，以及某位发现者最后一条有效铭刻被更正的情况。每十分钟一次的时效要求允许直接从源数据重算。[部署清单](../infra/chrono-cd/release.mjs) · [发布凭据作用域](../infra/chrono-cd/scope.mjs)
+
+滚动发布期间，旧版副本继续提供各自的内存结果。新版副本启动时尝试发布，共享第一份成功结果。两个版本的公开响应字段相同。发布后用请求标识定位每个就绪 API 副本，在同一窗口核对计数与 `updatedAt`，再核对下一窗口由后台发布的新时间。回滚到旧版镜像会恢复其各副本独立取数的行为。MongoDB 可保留这条派生记录供再次升级使用。[物化视图路线图 #428](https://github.com/the-omega-institute/lean4human/issues/428)
+
 ### 贡献者排行榜与公开聚合快照 Actor
 
-全仓 5 个全局公开聚合读接口全部由常驻 Kameo actor 托管内存快照，避免浏览器高频刷新对 MongoDB 施加全表聚合压力。这些 actor 共用 [`api/src/snapshots.rs`](../api/src/snapshots.rs) 的周期快照调度：每个 API 副本在启动时立即计算首个快照，随后为自己安排下一次 UTC 整十分钟（`:00 / :10 / :20 / :30 / :40 / :50`）的刷新消息；无人访问时也会照常更新，计时等待期间仍可处理读取消息。聚合失败时保留上次成功快照，首次成功前返回 503；服务退出时在 `main.rs` 统一优雅关闭全部 actor。账本另在 MongoDB 的 `catalogSnapshots` 集合保留一条 `overview`。副本没有内存快照且刷新失败时，从该记录恢复统计和原始时间。
+贡献者排行榜、标签与学科目录、热门命题各由常驻 actor 在每个 API 副本维护内存快照。它们在启动和 UTC 整十分钟边界刷新，无人访问时照常更新。刷新失败后保留上一次成功快照。首次成功前，对应接口返回 HTTP 503。[周期快照实现](../api/src/snapshots.rs)
 
-| Kameo Actor | 负责接口 | 读请求是否查询 DB | 更新方式 |
+| Kameo actor | 接口 | HTTP 读取是否查询 MongoDB | 刷新策略 |
 | --- | --- | --- | --- |
 | `ContributorBoard` | `GET /api/v1/leaderboard` | 否（纯内存快照，带 `updatedAt`） | 启动 + UTC 每 10 分钟 |
-| `CatalogOverviewBoard` | `GET /api/v1/problems/overview` | 否（纯内存快照，带 `updatedAt`） | 启动 + UTC 每 10 分钟 |
 | `CatalogTaxonomyBoard` | `GET /api/v1/problems/tags`、`GET /api/v1/problems/subjects` | 否（纯内存完成选中置顶、别名过滤、排序与 100 项截断） | 启动 + UTC 每 10 分钟 |
 | `HotProblemsBoard` | `GET /api/v1/problems/hot` | 匿名请求否；已登录请求对当前入选的 ≤20 道题使用投票复合索引，一次聚合读回最新票数和本人的 `voted` | 启动 + UTC 每 10 分钟；`PUT /vote` 新增票后通过内存 `RecordVote` 即时更新排序，发现已结题时内存移除 |
 
