@@ -11,7 +11,7 @@
     "dev",
     "main"
   ],
-  "branch_creation_base_ref": "refs/heads/dev",
+  "branch_creation_base_ref": ":default",
   "timeout_minutes": 45,
   "bootstrap": [
     "sh",

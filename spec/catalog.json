@@ -35,7 +35,8 @@
       "behavior": "After creating and cloning a repository, its maintainer can install the selected harness tools using mise and the generated host configuration.",
       "acceptance": [
         "Run the registered harness-setup in a fresh checkout without Python and execute the selected released tools from outside the worktree.",
-        "Adopt a published stable Copier release and install stable component releases."
+        "Adopt a published stable Copier release and install stable component releases.",
+        "The first push on a derived host inventories its actual default branch using the original GitHub event, including a custom default branch name."
       ],
       "requires": [
         "main/component-ownership",
