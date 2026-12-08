@@ -36,6 +36,7 @@ const PUBLISHER_LEASE_MS: i64 = 120_000;
 const PUBLISHER_RENEW_INTERVAL: Duration = Duration::from_secs(30);
 const PUBLISHER_LEASE_GUARD: Duration = Duration::from_secs(90);
 const PUBLISHER_RECOVERY_INTERVAL: Duration = Duration::from_secs(60);
+const PUBLISHER_DEFERRAL_RETRY: Duration = Duration::from_secs(5);
 
 pub struct ProblemProvisioner {
     problems: Collection<Publication>,
@@ -45,12 +46,13 @@ pub struct ProblemProvisioner {
     publisher_workers: Collection<Document>,
 }
 
-struct PublisherWorker {
+pub(crate) struct PublisherWorker {
     app: crate::App,
     owner: ObjectId,
+    pending_reset: Option<DateTime>,
 }
 
-struct VerifyPublisherInbox;
+pub(crate) struct VerifyPublisherInbox;
 
 impl Actor for PublisherWorker {
     type Args = crate::App;
@@ -60,6 +62,7 @@ impl Actor for PublisherWorker {
         Ok(Self {
             app,
             owner: ObjectId::new(),
+            pending_reset: None,
         })
     }
 }
@@ -73,13 +76,21 @@ impl Message<VerifyPublisherInbox> for PublisherWorker {
         _: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
         let start = Instant::now();
-        let provisioner = &self.app.problem_provisioner;
-        let (acquired, row) = tokio::time::timeout_at(
+        let app = self.app.clone();
+        let provisioner = &app.problem_provisioner;
+        let claim = tokio::time::timeout_at(
             start + PUBLISHER_LEASE_GUARD,
             provisioner.claim_publisher_worker(self.owner),
         )
         .await
-        .map_err(|_| ResumeError::Database)??;
+        .map_err(|_| ResumeError::Database)
+        .flatten();
+        // A failed write must not let this actor submit another provider request.
+        // Claiming first keeps the lease alive between retries on a healthy MongoDB.
+        if self.pending_reset.is_some() {
+            return Ok(Some(self.persist_reset().await));
+        }
+        let (acquired, row) = claim?;
         if !acquired {
             let delay = row
                 .get_datetime("deferredUntil")
@@ -92,7 +103,7 @@ impl Message<VerifyPublisherInbox> for PublisherWorker {
                 let execution = async {
                     provisioner.process_pending_publishers().await?;
                     if publisher_retry_at().is_none() {
-                        crate::papers::execution::deliver_pending(&self.app)
+                        crate::papers::execution::deliver_pending(&app)
                             .await
                             .map_err(|error| {
                                 tracing::error!(
@@ -114,13 +125,33 @@ impl Message<VerifyPublisherInbox> for PublisherWorker {
                     let until = DateTime::from_millis(reset.saturating_mul(1000));
                     // The provider's deadline belongs to the installation. A response can be
                     // recorded by its observer even if that observer no longer holds the lease.
-                    provisioner.defer_publisher_work(until).await?;
-                    return Ok(Some(until_reset(until)));
+                    self.pending_reset = Some(until);
+                    return Ok(Some(self.persist_reset().await));
                 }
                 result?;
                 Ok(None)
             })
             .await
+    }
+}
+
+impl PublisherWorker {
+    async fn persist_reset(&mut self) -> Duration {
+        let until = self.pending_reset.expect("observed provider reset");
+        for _ in 0..2 {
+            let saved = tokio::time::timeout(
+                PUBLISHER_DEFERRAL_RETRY,
+                self.app.problem_provisioner.defer_publisher_work(until),
+            )
+            .await;
+            if matches!(saved, Ok(Ok(()))) {
+                self.pending_reset = None;
+                return until_reset(until);
+            }
+            tracing::warn!(event = "publisher_completion_deferral_pending",
+                rate_limit_reset = until.timestamp_millis() / 1000, outcome = ?saved);
+        }
+        PUBLISHER_DEFERRAL_RETRY
     }
 }
 

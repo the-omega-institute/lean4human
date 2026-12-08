@@ -1667,6 +1667,18 @@ impl ResponseDiagnostics {
             github_reason = reason,
         );
     }
+
+    fn note_reported_rate_limit(&self, reason: Option<&str>) {
+        if matches!(
+            reason,
+            Some(
+                "primary_rate_limit" | "secondary_rate_limit" | "rate_limited" | "abuse_detection"
+            )
+        ) {
+            let reset = self.reset.filter(|_| self.remaining == Some(0));
+            note_rate_limit(self.retry_after, reset);
+        }
+    }
 }
 
 fn note_rate_limit(retry_after: Option<u64>, reset: Option<u64>) {
@@ -1828,19 +1840,8 @@ async fn response_failure(
     match tokio::time::timeout_at(deadline, read_json::<Value>(response, ERROR_BODY_LIMIT)).await {
         Ok(Ok(value)) => {
             let reason = response_reason(&value);
-            if diagnostic.failure.http_status() == Some(StatusCode::FORBIDDEN)
-                && matches!(
-                    reason,
-                    Some(
-                        "primary_rate_limit"
-                            | "secondary_rate_limit"
-                            | "rate_limited"
-                            | "abuse_detection"
-                    )
-                )
-            {
-                let reset = diagnostic.reset.filter(|_| diagnostic.remaining == Some(0));
-                note_rate_limit(diagnostic.retry_after, reset);
+            if diagnostic.failure.http_status() == Some(StatusCode::FORBIDDEN) {
+                diagnostic.note_reported_rate_limit(reason);
             }
             diagnostic.log(status, operation, "http_error", reason);
         }
@@ -1976,12 +1977,9 @@ async fn read_graphql(
     let diagnostic = ResponseDiagnostics::new(code, &response);
     match Box::pin(read_json::<Value>(response, ERROR_BODY_LIMIT)).await {
         Ok(body) if body.get("errors").is_some() => {
-            diagnostic.log(
-                status,
-                Some(operation),
-                "graphql_error",
-                response_reason(&body),
-            );
+            let reason = response_reason(&body);
+            diagnostic.note_reported_rate_limit(reason);
+            diagnostic.log(status, Some(operation), "graphql_error", reason);
             Err(diagnostic.failure)
         }
         Ok(body) => Ok(body),
@@ -1995,6 +1993,44 @@ async fn read_graphql(
 #[cfg(test)]
 mod proof_merge_rules_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn graphql_rate_limit_preserves_retry_after_on_http_success() {
+        use axum::{routing::post, Json, Router};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}/graphql", listener.local_addr().unwrap());
+        let service = Router::new().route(
+            "/graphql",
+            post(|| async {
+                (
+                    [("retry-after", "300")],
+                    Json(json!({"errors":[{"type":"RATE_LIMITED"}]})),
+                )
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, service).await });
+        let before = mongodb::bson::DateTime::now()
+            .timestamp_millis()
+            .div_euclid(1000);
+        super::super::PUBLISHER_RETRY_AT
+            .scope(std::cell::Cell::new(None), async {
+                let result = read_graphql(
+                    reqwest::Client::new().post(endpoint),
+                    "createCommitOnBranch",
+                    FailureCode::TargetInitializationUnconfirmed,
+                )
+                .await;
+                assert_eq!(result.unwrap_err().http_status(), Some(StatusCode::OK));
+                let now = mongodb::bson::DateTime::now()
+                    .timestamp_millis()
+                    .div_euclid(1000);
+                assert!((before + 300..=now + 300)
+                    .contains(&super::super::publisher_retry_at().unwrap()));
+            })
+            .await;
+        server.abort();
+        assert!(server.await.unwrap_err().is_cancelled());
+    }
 
     #[tokio::test]
     async fn github_failures_emit_upstream_evidence_without_secrets() {
