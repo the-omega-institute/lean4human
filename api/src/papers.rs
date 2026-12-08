@@ -220,9 +220,6 @@ async fn collection(a: &App) -> Result<&Collection<Document>> {
                 IndexModel::builder()
                     .keys(doc! {"votes.account":1,"_id":-1})
                     .build(),
-                IndexModel::builder()
-                    .keys(doc! {"status":1,"executeAfter":1})
-                    .build(),
             ])
             .await?;
             community::indexes(a, &c).await?;
@@ -273,9 +270,6 @@ fn view(row: &Document) -> Result<Value> {
         if let Some(value) = row.get(field) {
             data[field] = serde_json::to_value(value).map_err(|_| DATA)?;
         }
-    }
-    if let Ok(when) = row.get_datetime("executeAfter") {
-        data["executeAfter"] = json!(when.try_to_rfc3339_string().map_err(|_| DATA)?);
     }
     Ok(data)
 }

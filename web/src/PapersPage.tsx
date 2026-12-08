@@ -5,7 +5,7 @@ import { ArrowDown, ArrowUpRight, BookOpenText, FileText } from 'lucide-react'
 import { PaperProgress, PaperStatus } from './PaperProgress'
 import { PaperInventory, ResultTarget } from './PaperInventory'
 import { paperReviewPrompt, paperSubmitPrompt } from './agentPrompt'
-import { formatEventTime, pageHref, type Locale } from './locale'
+import { pageHref, type Locale } from './locale'
 import en from './messages/en/papers.json'
 import zh from './messages/zh/papers.json'
 import { ownerActions, paperRequest } from './papers'
@@ -142,9 +142,6 @@ function Detail({ locale, subject, id, mine, copy }: { locale: Locale; subject: 
       </details>
     </header>
       <PaperProgress status={paper.status} copy={copy}>
-        {paper.status === 'verified' && paper.executeAfter && <p>{copy.executeAfter}{' '}
-          <time dateTime={paper.executeAfter}>{formatEventTime(locale, paper.executeAfter) ?? paper.executeAfter}</time>
-        </p>}
         {paper.status === 'blocked' && <>
           {paper.blockedReason && <p><strong>{copy.blockedReason}</strong> · {copy[paper.blockedReason] ?? paper.blockedReason}</p>}
           {paper.blockedLocator && <p>{copy.affectedItem}{' '}{blockedIndex >= 0

@@ -19,7 +19,7 @@ export type PaperSummary = { id: string; title: string; status: string; pointCou
 export type PlanResult = { locator: string; kind: DispositionKind; draftId?: string; problemId?: string; target?: string; publicationStage?: string }
 export type Paper = PaperSummary & {
   isOwner?: boolean; canReportConcern?: boolean; paperIdentity?: string; sourceUrl: string; sourceSha256: string; points: PaperPoint[]
-  supersedes?: string; planResults?: PlanResult[]; blockedReason?: string; blockedLocator?: string; executeAfter?: string; moderationReason?: string
+  supersedes?: string; planResults?: PlanResult[]; blockedReason?: string; blockedLocator?: string; moderationReason?: string
   feedback?: { coverage: string; checks: { locator: string; faithful: boolean; evidence: string; disposition?: Disposition }[] }[]
 }
 export type PaperCase = {
@@ -30,7 +30,7 @@ export type PaperListPage = {
   governance?: { restriction: string; cases: PaperCase[] }
 }
 
-export const paperStages = ['review', 'wait', 'execute', 'complete'] as const
+export const paperStages = ['review', 'execute', 'complete'] as const
 type PhaseDisplay = {
   stage: typeof paperStages[number] | null
   tone: 'active' | 'attention' | 'success' | 'neutral'
@@ -39,7 +39,7 @@ const progressByStatus = {
   pending: { stage: 'review', tone: 'active' },
   adjudicating: { stage: 'review', tone: 'attention' },
   'changes-requested': { stage: 'review', tone: 'attention' },
-  verified: { stage: 'wait', tone: 'active' },
+  verified: { stage: 'execute', tone: 'active' },
   materializing: { stage: 'execute', tone: 'active' },
   blocked: { stage: 'execute', tone: 'attention' },
   completed: { stage: 'complete', tone: 'success' },

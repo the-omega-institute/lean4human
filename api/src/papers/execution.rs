@@ -3,7 +3,7 @@
 use crate::{problems, publishing, store, ApiError, App, Result, StatusCode};
 use futures_util::TryStreamExt;
 use mongodb::{
-    bson::{doc, oid::ObjectId, DateTime, Document},
+    bson::{doc, oid::ObjectId, Document},
     options::IndexOptions,
     Collection, IndexModel,
 };
@@ -244,13 +244,13 @@ async fn hold(
     Ok(())
 }
 
-fn due(now: DateTime) -> Document {
-    doc! {"active":true, "$or":[{"status":"verified","executeAfter":{"$lte":now}},{"status":"materializing"}]}
+fn executable_rounds() -> Document {
+    doc! {"active":true,"status":{"$in":["verified","materializing"]}}
 }
 
 pub(crate) async fn execute(a: &App, id: ObjectId) -> Result<()> {
     let papers = super::collection(a).await?;
-    let mut selection = due(DateTime::now());
+    let mut selection = executable_rounds();
     selection.insert("_id", id);
     let Some(round) = papers.find_one(selection).await? else {
         return Ok(());
@@ -388,7 +388,7 @@ pub(crate) async fn run_pending(a: &App) {
 pub(crate) async fn run_due(a: &App) -> Result<()> {
     let mut rows = super::collection(a)
         .await?
-        .find(due(DateTime::now()))
+        .find(executable_rounds())
         .projection(doc! {"_id":1})
         .await?;
     while let Some(row) = rows.try_next().await? {
