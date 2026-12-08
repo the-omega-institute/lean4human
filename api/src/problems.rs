@@ -1118,6 +1118,7 @@ struct DetailRow {
     published_at: Option<String>,
     statement: String,
     source: String,
+    paper_quote: Option<String>,
     assumptions: String,
     lean_statement: String,
     #[serde(flatten)]
@@ -1190,6 +1191,9 @@ struct ProblemDetail {
     accepted_solution: Option<AcceptedSolution>,
     statement: String,
     source: String,
+    /// Citation prose when the source ends with a separate copy of the reviewed paper quote.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source_note: Option<String>,
     assumptions: String,
     lean_statement: String,
     #[serde(flatten)]
@@ -1338,6 +1342,19 @@ async fn evidence_page(
     })
 }
 
+fn source_note(source: &str, paper_quote: Option<&str>) -> Option<String> {
+    let quote = paper_quote?.trim_end_matches(['\r', '\n']);
+    if quote.is_empty() {
+        return None;
+    }
+    let prefix = source.trim_end_matches(['\r', '\n']).strip_suffix(quote)?;
+    if prefix.is_empty() || prefix.ends_with('\n') {
+        Some(prefix.trim_end_matches(['\r', '\n']).to_owned())
+    } else {
+        None
+    }
+}
+
 /// Read a published problem, its fixed conclusion and the verified receipts for its pinned target.
 #[utoipa::path(get, path = "/api/v1/problems/{problemId}", operation_id = "getProofProblem",
     params(
@@ -1369,6 +1386,7 @@ async fn detail(
                 "publishedAt": publication_time(),
                 "statement": translated(locale, "statement", doc! {"$ifNull": ["$frozen.statement", "$statement"]}),
                 "source": translated(locale, "source", doc! {"$ifNull": ["$frozen.source", "$source"]}),
+                "paperQuote": "$paperOrigin.quote",
                 "assumptions": translated(locale, "assumptions", doc! {"$ifNull": ["$frozen.assumptions", "$assumptions"]}),
                 "leanStatement": {"$ifNull": ["$frozen.leanStatement", "$leanStatement"]},
                 "subjectKeys": {"$ifNull": ["$subjects", []]}, "subjects": translated_subjects(locale), "tags": {"$ifNull": ["$tags", []]}, "references": 1,
@@ -1476,6 +1494,7 @@ async fn detail(
             .map(|receipt| receipt.public(&base))
             .transpose()?,
         statement: row.statement,
+        source_note: source_note(&row.source, row.paper_quote.as_deref()),
         source: row.source,
         assumptions: row.assumptions,
         lean_statement: row.lean_statement,

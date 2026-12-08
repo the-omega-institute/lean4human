@@ -230,6 +230,7 @@ export type ProblemDetail = Summary & {
   acceptedSolution: AcceptedSolution | null
   statement: string
   source: string
+  sourceNote?: string
   assumptions: string
   leanStatement: string
   references: Reference[]

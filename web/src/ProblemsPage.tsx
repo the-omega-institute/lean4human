@@ -301,7 +301,8 @@ function ProblemArticle({ identifier, locale, contribute, account }: {
   const evidence = contributionEvidence(problem)
   const contributeUrl = contributionHref(locale, problem.problemId)
   const contributeLabel = problem.acceptedSolution ? t.updateSolution : t.contributeProof
-  const hasSources = Boolean(problem.source || problem.references.length > 0)
+  const sourceNote = problem.sourceNote ?? problem.source
+  const hasSources = Boolean(sourceNote || problem.references.length > 0)
   const plaque = !settled ? <UnclaimedVeinBanner locale={locale} />
     : problem.inscription ? <DetailInscriptionPlaque locale={locale} status={problem.status}
         inscription={problem.inscription} sourcesHref={hasSources ? '#sources' : undefined} />
@@ -333,7 +334,7 @@ function ProblemArticle({ identifier, locale, contribute, account }: {
         </section>
         {hasSources && <section>
           <h2 id="sources" tabIndex={-1}>{t.sources}</h2>
-          {problem.source && <MathText text={problem.source} sourceLines />}
+          {sourceNote && <p>{sourceNote}</p>}
           {problem.references.length > 0 && <ol className="problem-references" role="list">
             {problem.references.map((reference, index) => <li key={index} id={'reference-' + (index + 1)} tabIndex={-1}>
               <span>[{index + 1}]</span>

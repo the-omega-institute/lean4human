@@ -2596,6 +2596,29 @@ async fn public_catalog_only_shows_ready_problems_and_matching_proofs() {
     assert_eq!(chinese["statement"], "设 A 为集合。");
     assert_eq!(chinese["assumptions"], "A is a finite set");
     assert_eq!(chinese["source"], "Research note");
+    assert!(chinese.get("sourceNote").is_none());
+    let quote = r"\displaystyle a^{2} \geq 0";
+    for (source, expected) in [
+        (
+            format!("Title $A$ and §2.\n{quote}"),
+            Some("Title $A$ and §2."),
+        ),
+        (quote.to_owned(), Some("")),
+        (format!("In the title {quote}"), None),
+        (format!("§2.\n{quote} + 1"), None),
+    ] {
+        problems
+            .update_one(
+                doc! {"problemId": proved},
+                doc! {"$set": {"frozen.source": &source, "paperOrigin.quote": quote}},
+            )
+            .await
+            .unwrap();
+        let response = expect(&app, M::GET, &path, &headers, Value::Null, 200).await;
+        assert_eq!(response["source"], source);
+        assert_eq!(response.get("sourceNote").and_then(Value::as_str), expected);
+    }
+
     assert_eq!(
         chinese["subjectKeys"],
         json!(["Computing", "Physics", "$legacy.Math"])

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { mathRenderSource, bareDisplayLine } from './mathSource.ts'
+import { mathRenderSource } from './mathSource.ts'
 import {
   readCatalogOverview, watchCatalogOverview, type CatalogOverviewState,
 } from './problems.ts'
@@ -17,16 +17,6 @@ test('paper quotes allow complete bare TeX expressions while preserving surround
   assert.equal(mathRenderSource(mixed, false), mixed)
   for (const plain of ['For every integer n ≥ 2.', '若 n ≥ 2，则成立。', '\\alpha is a parameter.']) {
     assert.equal(mathRenderSource(plain, true), null)
-  }
-})
-
-test('source citations recognize explicitly displayed TeX lines and keep prose verbatim', () => {
-  const line = String.raw`\displaystyle\varphi^{k}(n)\big(\psi(n)+\sigma(n)\big) \displaystyle\geq 2(n+1).`
-  assert.equal(bareDisplayLine(line), true)
-  assert.equal(bareDisplayLine('  ' + line), true)
-  for (const ordinary of ['§2. Theorem 12, inequality (14).', 'See ' + line,
-    String.raw`\displaystyle is a TeX command.`, String.raw`\[x^2\]`, '$20', 'x^2']) {
-    assert.equal(bareDisplayLine(ordinary), false)
   }
 })
 
