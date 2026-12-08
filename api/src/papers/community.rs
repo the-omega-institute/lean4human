@@ -177,23 +177,25 @@ async fn review(
         let has_slot = row.contains_key("decisionSlot");
         let is_owner = text_field(&row, "owner")? == key;
         let reviewable = REVIEWABLE.contains(&state);
-        // Live tickets predating stored contributor lists use the parent chain.
-        let contributed = assigned
-            && has_slot
-            && !is_owner
-            && reviewable
-            && authors(rounds, &row).await?.contains(&key);
-        if !publication_policy::paper_vote_eligible(reviewable, assigned, is_owner, contributed) {
-            return Err(STALE);
-        }
         let adjudicating = state == "adjudicating";
-        if !publication_policy::paper_response_allowed(
+        let response_allowed = publication_policy::paper_response_allowed(
             adjudicating,
             report
                 .objection_response
                 .as_deref()
                 .map(|s| checked_text(s, 2048)),
-        ) {
+        );
+        // Live tickets predating stored contributor lists use the parent chain.
+        let contributed = assigned
+            && has_slot
+            && !is_owner
+            && reviewable
+            && response_allowed
+            && authors(rounds, &row).await?.contains(&key);
+        if !publication_policy::paper_vote_eligible(reviewable, assigned, is_owner, contributed) {
+            return Err(STALE);
+        }
+        if !response_allowed {
             return Err(BAD);
         }
         let required = threshold(&row)?;
