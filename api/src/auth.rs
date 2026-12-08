@@ -27,8 +27,8 @@ use url::Url;
 const DISCOVERY: &str = "https://api.nyxid.ai/.well-known/openid-configuration";
 const ORG_LOGIN: ApiError = ApiError(StatusCode::UNAUTHORIZED, "organization_sign_in_required");
 const ORG_DOWN: ApiError = ApiError(StatusCode::SERVICE_UNAVAILABLE, "organization_unavailable");
-const IDENTITY_HEADER: &str = "x-nyxid-identity-token";
-const DELEGATION_HEADER: &str = "x-nyxid-delegation-token";
+pub(crate) const IDENTITY_HEADER: &str = "x-nyxid-identity-token";
+pub(crate) const DELEGATION_HEADER: &str = "x-nyxid-delegation-token";
 pub struct Browser {
     pub discovery: Url,
     origin: String,
