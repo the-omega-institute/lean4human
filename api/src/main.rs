@@ -11,6 +11,7 @@ mod identity;
 mod leaderboard;
 mod logging;
 mod pagination;
+mod paper_dispatch;
 mod papers;
 mod permissions;
 mod problem_ids;
@@ -134,6 +135,7 @@ pub struct Application {
     github_repository_webhook_key: Option<ring::hmac::Key>,
     proof_wakeup: tokio::sync::Notify,
     paper_decisions: papers::decision::Decisions,
+    paper_dispatch: paper_dispatch::Dispatch,
 }
 impl Application {
     async fn new(config: Value, env: &Settings) -> std::result::Result<App, &'static str> {
@@ -208,6 +210,7 @@ impl Application {
                 .map(|secret| ring::hmac::Key::new(ring::hmac::HMAC_SHA256, secret.as_bytes())),
             proof_wakeup: tokio::sync::Notify::new(),
             paper_decisions: Default::default(),
+            paper_dispatch: Default::default(),
             browser,
             github,
             org_base,
@@ -353,6 +356,7 @@ async fn serve() -> std::result::Result<(), &'static str> {
         _ = proofs::run_pending(&app) => unreachable!(),
         _ = papers::execution::run_pending(&app) => unreachable!(),
     };
+    let dispatch = app.paper_dispatch.shutdown(&app).await;
     let stops = tokio::join!(
         app.leaderboard.stop_gracefully(),
         app.catalog_taxonomy.stop_gracefully(),
@@ -363,6 +367,7 @@ async fn serve() -> std::result::Result<(), &'static str> {
         app.catalog_taxonomy.wait_for_shutdown(),
         app.hot_problems.wait_for_shutdown(),
     );
+    dispatch.map_err(|_| "stop_paper_dispatch")?;
     stops.0.map_err(|_| "stop_leaderboard")?;
     stops.1.map_err(|_| "stop_catalog_taxonomy")?;
     stops.2.map_err(|_| "stop_hot_problems")?;

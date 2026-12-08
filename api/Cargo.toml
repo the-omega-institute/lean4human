@@ -14,7 +14,8 @@ casbin = { version = "2.20.0", default-features = false, features = ["runtime-to
 chrono-kameo-es = { git = "https://github.com/ChronoAIProject/chrono-kameo-es", tag = "v0.4.3" }
 axum = "0.8"
 base64 = "0.23"
-kameo = { version = "0.22", default-features = false, features = ["macros"] }
+kameo = { version = "0.22", default-features = false, features = ["macros", "remote"] }
+libp2p = { version = "0.56", default-features = false, features = ["noise", "pnet", "tcp", "tokio", "yamux"] }
 futures-util = "0.3"
 jsonwebtoken = { version = "12.0", default-features = false, features = ["aws_lc_rs", "use_pem"] }
 mathesis-verifier = { git = "https://github.com/the-omega-institute/mathesis", rev = "2902e03cd84c8b2489a5fbbd1887559faf51ba1d" }
@@ -22,6 +23,7 @@ mathesis-proof-harness = { git = "https://github.com/the-omega-institute/mathesi
 mongodb = { version = "3", default-features = false, features = ["bson-3", "compat-3-3-0", "rustls-tls", "dns-resolver"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 ring = "0.17"
+rmp-serde = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 time = { version = "0.3", features = ["parsing"] }
