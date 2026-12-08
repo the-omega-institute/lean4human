@@ -17,3 +17,8 @@
 .paper-targets { padding-inline-start: 1.7rem; }
 .paper-targets p, .paper-targets blockquote { white-space: pre-wrap; }
 .paper-targets blockquote { margin-inline: 0; padding-inline-start: 1rem; border-inline-start: 2px solid var(--line); }
+
+.papers-page pre, .paper-submit textarea.paper-json { font-family: ui-monospace, monospace; }
+.papers-page pre { white-space: pre-wrap; overflow-wrap: anywhere; margin-inline: 0; }
+.paper-receipt { padding: .7rem 1rem; background: var(--panel); border-inline-start: 2px solid var(--text-accent); }
+.paper-plan-counts { display: flex; flex-wrap: wrap; gap: .4rem 1.25rem; padding: 0; list-style: none; color: var(--muted); }

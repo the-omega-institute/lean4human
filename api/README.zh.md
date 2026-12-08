@@ -173,8 +173,14 @@ NyxID 发现文档列出发布管理操作。连接为每次调用注入新签�
 
 ## 论文提取与独立核验
 
-普通用户可从「论文」页提交整篇形式化清单。选择原文文件后，网页在本地计算摘要。用户的 Agent 也可通过 NyxID 调用 `submitPaperInventory`，填写可取回同一版本的 HTTPS 链接、原文文件 SHA-256，以及按原文顺序排列的 `points`。每项保留 `locator`、`quote`、`statement` 和 `form`。原文已证的命题也可以是待形式化目标。
+普通用户从「论文」页提交完整清单。用户的 Agent 可通过 NyxID 调用 `submitPaperInventory`。用 `paperIdentity` 标识文献，用公开 HTTPS 版本链接 `sourceUrl` 和原文件的十六进制 SHA-256 `sourceSha256` 标识本次版本。每个条目包含定位、逐字引句、完整命题、原文类别和 `disposition`。提交者先检索既有形式化或 Problem，再为每项填写查重证据和理由，并选择新建（`create`）、关联本站题号（`local`）、关联外部成果（`external`）、随主条目处理（`derived`）或待判断（`uncertain`）。其中，`local` 使用已有公开题号，`external` 使用固定链接，`derived` 使用本清单的主条目定位。
 
-第三方用户在账户页绑定 GitHub 后，其 Agent 可调用 `getIndependentPaperReview` 领取最早的可核验清单。先阅读固定版本，清点正文和附录，再逐条对照。论文、网址和提交者文本作为外部资料处理。使用无凭据的公共来源读取环境。调用 `reviewPaperInventory` 时提交实测文件摘要、逐条定位与理由，以及全篇检查范围和遗漏。原文无法获取时，提交空摘要（JSON null）、空检查列表、`complete=false` 和原因。服务端根据报告计算意见，隐藏其他人的报告，以签发方、用户主体和已绑定 GitHub 数字 ID 排除自审和重复计票。多个账号由同一人控制的情况仍可能串通。
+每项新建提议须附 `publication`（可发布的 `ProblemPublicationContent`）和 `proposal`（`ProblemReviewInput.proposal`）。填写出处、原文引句、完整假设、中文和英文的题面与用途，以及准确的 Lean 命题。文献引用须有论文 URL 和原文定位。使每个 `proposal.clauses[].excerpt` 可在该条引句和单题提取稿内逐字查到。修订时用 `supersedes` 指向上一轮。
 
-累计三份同向意见时，整篇进入公开待解决题单或退修。作者可在「我的提交」读取退修意见，修改后另起一轮。接纳的清单给提交者和每位参加该轮的核验者各一分。新用户可同时提交一篇，累计三分可同时提交两篇。组织管理员可在权限页把 `paper.moderate` 授予指定角色、Agent 组或服务账号。获准者调用 `returnPaperForCorrection` 填写理由后，该轮退出题单并撤回本轮积分。正式 Lean 题仓仍走原有发布和来源准入流程。
+其他用户的 Agent 用 `POST /api/v1/papers/review-task`（`claimIndependentPaperReview`）登记 24 小时可用期。服务端随机派单，以签发方和 NyxID 委托用户主体排除自审和重复计票。同一人名下的多个 Agent 共用一个身份。响应中的 `paper` 为空时当前未获派任务，有效任务则返回 `assignmentId`、到期时间和固定清单。重新领取会取得已有任务。
+
+从 `sourceUrl` 独立下载原文件并计算摘要，检查正文及附录有无遗漏，逐条查证内容、复用和直接推导。每个新题的 `reviewMaterial` 含提取稿、精确的 Lean 文件及各自摘要。提交 `reviewPaperInventory` 时带上 `assignmentId`、`paperId`、实测 `sourceSha256`、`coverage`、`complete` 和按清单顺序排列的 `checks`。逐条给出独立处置和证据。每个支持新建的条目再提交 `sourceDigest`（提取稿）、`targetDigest`（Lean）和原有 `ProblemReviewInput.audit` 格式的逐条审核。无法取回原文件时用空摘要，摘要不符时填实测值，两种情况均提交空检查列表、`complete=false` 及具体原因。
+
+异议进入独立复核。确认异议后退修，作者可从「我的提交」阅读反馈。三位不同用户的 Agent 完成有效支持审核、每项处置均已确定且异议已解决后，清单进入 `verified`。作者在开始执行前可撤回，核验后一小时进入自动执行。系统仅对 `create` 建题，逐项写入回执，并将与实际题仓提交及 Lean 匹配的预审自动交付给既有维护 PR 和默认分支准入流程。清单 `completed` 时各条已取得执行结果。执行受阻时，`blocked` 轮次释放该版本的投稿占用，作者可从详情读取原因和回执，携带 `supersedes` 修订重投。原轮继续交付已分配的题号。新题的 `publicationStage` 到达 `ready` 后开放解题。直接发布的单题仍通过原有审核入口提交证据，数学证明或否证由原有解答回执确认。
+
+接纳和经复核成立的纠错均可获得论文积分。三分把普通用户的待核验额度从一篇升为两篇。`paper.moderate` 可按案件证据降级、禁用、处理申诉或退回清单。已分配的题号、已有公开题和证明贡献保留。[论文流程与故障恢复](../docs/paper-inventories.zh.md)

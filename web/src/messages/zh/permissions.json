@@ -1,5 +1,5 @@
 {
-  "action.paper.moderate": "退回论文清单并撤回对应积分",
+  "action.paper.moderate": "退回论文清单、限制论文参与资格和处理申诉",
   "title": "组织权限",
   "organization": "NyxID 组织 ID",
   "currentRole": "NyxID 确认的当前组织角色",
