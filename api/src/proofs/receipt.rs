@@ -1901,12 +1901,22 @@ async fn provider_response(
         Err(error) => Err(error),
     };
     response.map_err(|error| {
-        if error.is_transport_unavailable() || error.http_status().is_some_and(temporary_status) {
+        if error.is_transport_unavailable() {
             "github_temporarily_unavailable"
         } else {
-            reason
+            error
+                .http_status()
+                .map_or(reason, |status| read_status(status, reason))
         }
     })
+}
+
+fn read_status(status: StatusCode, reason: &'static str) -> &'static str {
+    if temporary_status(status) {
+        "github_temporarily_unavailable"
+    } else {
+        reason
+    }
 }
 
 async fn bounded(mut response: reqwest::Response, limit: usize) -> Verification<Vec<u8>> {
