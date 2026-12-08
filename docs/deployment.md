@@ -17,6 +17,8 @@ Open the successful run’s **Summary**. Run its first command block to sign in 
 
 ## Verify the running app
 
+If this checkout has a local resource inventory, find `lean4human/local-resources.md` in the directory returned by `git rev-parse --path-format=absolute --git-common-dir`.
+
 Open the `url` from the create or update response. Run the Summary’s status command and check for `phase: ready`, two ready web replicas and three ready API replicas and `route.serving: true`. Compare the running image digests in `pods[].app_container.image_id` with `images.patch.json`. Open `/api/app` on the same origin and check the published `name`, `layout` and `theme`.
 
 ## Deploy on merge
