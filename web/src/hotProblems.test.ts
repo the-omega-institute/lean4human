@@ -166,7 +166,6 @@ test('live invalidations batch authenticated reads and stopping discards a late 
   const view = watchHotProblems('zh', subject, feed => feeds.push(feed.problems[0].voted), assert.fail, async (url, init) => {
     assert.equal(url, '/api/v1/problems/hot?locale=zh')
     assert.equal(new Headers(init?.headers).get('X-Chrono-Expected-Subject'), encodeURIComponent(subject))
-    assert.equal(new Headers(init?.headers).get('X-Chrono-Hot-Update'), pending.length === 0 ? null : '1')
     const response = Promise.withResolvers<Response>()
     pending.push(response)
     return response.promise

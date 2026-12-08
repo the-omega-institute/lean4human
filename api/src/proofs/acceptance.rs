@@ -45,9 +45,7 @@ impl Registration {
             .await?
             .update_one(target, doc! {"$set": {"acceptedSolution": accepted}})
             .await?;
-        if saved.modified_count == 1 {
-            crate::stats::record(&app.store.db, crate::stats::Change::Inscription).await;
-        } else if saved.matched_count == 0 {
+        if saved.matched_count == 0 {
             return Err(CHANGED);
         }
         Ok(())
