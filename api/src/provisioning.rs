@@ -1,5 +1,5 @@
 use summer::tracing;
-mod github;
+pub(crate) mod github;
 mod target;
 pub(crate) use target::{complete_review_packets, publication_manuscript};
 
@@ -22,9 +22,6 @@ use url::Url;
 pub use github::ConfigError;
 #[cfg(test)]
 pub(crate) use github::PROOF_GATE_CONTEXT;
-pub(crate) use github::{
-    expect_status as github_expect_status, send as github_send, FailureCode as GithubFailureCode,
-};
 pub(crate) use github::{ProofAccess, ORGANIZATION};
 const CREATION_PREFIX: &str = "Lean4Human publication ";
 

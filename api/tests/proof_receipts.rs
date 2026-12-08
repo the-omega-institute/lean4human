@@ -31,6 +31,63 @@ const LATER_ARTIFACT: u64 = 123457;
 const TARGET: &str = "detlefs-a008365";
 const DIGEST: &str = "c40c9b0d14e28bd1e6bbf8c5876b3b0c8f408bed7b4be0438f966a1a72c89c4e";
 
+#[tokio::test]
+async fn proof_graphql_logs_the_provider_failure_without_changing_the_outcome() {
+    use summer::tracing::instrument::WithSubscriber;
+
+    #[derive(Clone, Default)]
+    struct Capture(Arc<Mutex<Vec<u8>>>);
+    impl Write for Capture {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().write(bytes)
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/graphql", listener.local_addr().unwrap());
+    let fixture = axum::Router::new().route(
+        "/graphql",
+        axum::routing::post(|| async {
+            (
+                [("x-github-request-id", "BEAD:1234")],
+                axum::Json(json!({"data": null, "errors": [{
+                    "type": "FORBIDDEN",
+                    "message": "private fixture details"
+                }]})),
+            )
+        }),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, fixture).await });
+    let capture = Capture::default();
+    let writer = capture.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .json()
+        .with_writer(move || writer.clone())
+        .finish();
+    let client = reqwest::Client::new();
+    let failure = graphql::<Graphql<SourceData>>(
+        client.post(url),
+        "workflowSource",
+        |reply| (!reply.errors.is_empty()).then_some(reply.errors.as_slice()),
+        "workflow_source_unavailable",
+    )
+    .with_subscriber(subscriber)
+    .await;
+    server.abort();
+    assert!(server.await.unwrap_err().is_cancelled());
+    assert_eq!(failure.err(), Some("workflow_source_unavailable"));
+    let bytes = capture.0.lock().unwrap();
+    let raw = std::str::from_utf8(&bytes).unwrap();
+    assert!(!raw.contains("private fixture details"));
+    let event: Value = serde_json::from_str(raw.trim()).unwrap();
+    assert_eq!(event["fields"]["operation"], "workflowSource");
+    assert_eq!(event["fields"]["http_status"], 200);
+    assert_eq!(event["fields"]["github_request_id"], "BEAD:1234");
+    assert_eq!(event["fields"]["github_reason"], "forbidden");
+}
+
 fn registration_document() -> Document {
     doc! {
         "problemId": PROBLEM_ID, "stage": "ready",

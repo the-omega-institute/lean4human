@@ -3,10 +3,11 @@ mod book_template;
 
 use super::policy;
 use super::*;
+use crate::provisioning::github::{self, FailureCode, ResponseDiagnostics};
 use crate::provisioning::{
-    github_expect_status, github_send, paper_policy, GithubFailureCode, ProofAccess, FORK_CHECKER,
-    MODULE_CACHE_CHECKER, ORIGINAL_EVENT_CHECKER, PROOF_WORKFLOW, PUBLISH_WORKFLOW,
-    RUN_UPSTREAM_CHECKER, SITE_REVIEW_CHECKER, UPDATE_CHECKER, VERIFIED_FORK_CHECKER,
+    paper_policy, ProofAccess, FORK_CHECKER, MODULE_CACHE_CHECKER, ORIGINAL_EVENT_CHECKER,
+    PROOF_WORKFLOW, PUBLISH_WORKFLOW, RUN_UPSTREAM_CHECKER, SITE_REVIEW_CHECKER, UPDATE_CHECKER,
+    VERIFIED_FORK_CHECKER,
 };
 use reqwest::{Method, RequestBuilder};
 use ring::digest::{digest, SHA256};
@@ -846,20 +847,25 @@ impl Attempt<'_> {
 }
 
 pub(super) async fn send_merge(request: RequestBuilder) -> MergeRequest {
-    let code = GithubFailureCode::ProofRulesetUnavailable;
-    let Ok(response) = github_send(request, code).await else {
+    let code = FailureCode::ProofRulesetUnavailable;
+    let Ok(response) = github::send_proof_request(request, code).await else {
         return MergeRequest::Unknown;
     };
-    match github_expect_status(response, StatusCode::OK, code).await {
+    match github::expect_status(response, StatusCode::OK, code).await {
         Ok(response) => {
-            if let Ok(bytes) = bounded(response, MAX_JSON).await {
-                if let Ok(result) = serde_json::from_slice::<Value>(&bytes) {
-                    if result["merged"] == true {
-                        if let Some(sha) = result["sha"].as_str().filter(|value| sha(value)) {
-                            return MergeRequest::Reported(sha.to_owned());
-                        }
+            let diagnostic = ResponseDiagnostics::new(code, &response);
+            if let Ok(result) = decode_provider_json::<Value>(response, &diagnostic, None).await {
+                if result["merged"] == true {
+                    if let Some(sha) = result["sha"].as_str().filter(|value| sha(value)) {
+                        return MergeRequest::Reported(sha.to_owned());
                     }
                 }
+                diagnostic.log(
+                    StatusCode::OK,
+                    None,
+                    "merge_unconfirmed",
+                    github::github_reason(&result),
+                );
             }
             MergeRequest::Unknown
         }
@@ -1643,10 +1649,15 @@ async fn fetch_source(access: &ProofAccess<'_>, run: &Run) -> Verification<Suite
         "query": SOURCE_QUERY,
         "variables": {"suite": run.check_suite_node_id}
     }));
-    let result: Graphql<SourceData> = json(source).await?;
-    if !result.errors.is_empty() {
-        return Err("workflow_source_unavailable");
-    }
+    let result: Graphql<SourceData> = graphql(
+        source,
+        "workflowSource",
+        |result: &Graphql<SourceData>| {
+            (!result.errors.is_empty()).then_some(result.errors.as_slice())
+        },
+        "workflow_source_unavailable",
+    )
+    .await?;
     result.data.and_then(|data| data.node).ok_or(SOURCE_PENDING)
 }
 
@@ -1885,8 +1896,49 @@ pub(super) fn stamp(value: Option<&str>) -> Option<OffsetDateTime> {
 
 async fn json<T: DeserializeOwned>(request: RequestBuilder) -> Verification<T> {
     let response = provider_response(request, StatusCode::OK, "github_unavailable").await?;
-    let bytes = bounded(response, MAX_JSON).await?;
-    serde_json::from_slice(&bytes).map_err(|_| "invalid_github_response")
+    let diagnostic = ResponseDiagnostics::new(FailureCode::TargetReadUnavailable, &response);
+    decode_provider_json(response, &diagnostic, None).await
+}
+
+async fn graphql<T: DeserializeOwned>(
+    request: RequestBuilder,
+    operation: &'static str,
+    errors: fn(&T) -> Option<&[Value]>,
+    error_reason: &'static str,
+) -> Verification<T> {
+    let response = provider_response_for(
+        request,
+        StatusCode::OK,
+        "github_unavailable",
+        Some(operation),
+    )
+    .await?;
+    let diagnostic = ResponseDiagnostics::new(FailureCode::TargetReadUnavailable, &response);
+    let result = decode_provider_json(response, &diagnostic, Some(operation)).await?;
+    if let Some(errors) = errors(&result) {
+        diagnostic.log(
+            StatusCode::OK,
+            Some(operation),
+            "graphql_error",
+            errors.iter().find_map(github::github_reason),
+        );
+        return Err(error_reason);
+    }
+    Ok(result)
+}
+
+async fn decode_provider_json<T: DeserializeOwned>(
+    response: reqwest::Response,
+    diagnostic: &ResponseDiagnostics,
+    operation: Option<&str>,
+) -> Verification<T> {
+    let bytes = bounded(response, MAX_JSON).await.inspect_err(|failure| {
+        diagnostic.log(StatusCode::OK, operation, failure, None);
+    })?;
+    serde_json::from_slice(&bytes).map_err(|_| {
+        diagnostic.log(StatusCode::OK, operation, "decode_failed", None);
+        "invalid_github_response"
+    })
 }
 
 async fn provider_response(
@@ -1894,10 +1946,19 @@ async fn provider_response(
     expected: StatusCode,
     reason: &'static str,
 ) -> Verification<reqwest::Response> {
-    let code = GithubFailureCode::TargetReadUnavailable;
-    let response = github_send(request, code).await;
+    provider_response_for(request, expected, reason, None).await
+}
+
+async fn provider_response_for(
+    request: RequestBuilder,
+    expected: StatusCode,
+    reason: &'static str,
+    operation: Option<&str>,
+) -> Verification<reqwest::Response> {
+    let code = FailureCode::TargetReadUnavailable;
+    let response = github::send_proof_request(request, code).await;
     let response = match response {
-        Ok(response) => github_expect_status(response, expected, code).await,
+        Ok(response) => github::expect_status_for(response, expected, code, operation).await,
         Err(error) => Err(error),
     };
     response.map_err(|error| {

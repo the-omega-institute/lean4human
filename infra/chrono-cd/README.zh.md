@@ -78,7 +78,7 @@
 
 在 API 服务的留存日志中按 `fields.event:"problem_provisioning_failed"` 和题号找到出错步骤，再用同一 `fields.github_request_id` 查找 `github_response_failed`。后者记录 GitHub 操作、HTTP 状态、响应附带的限流和权限字段，以及可识别的错误原因。限流重置时间使用 Unix 秒。网络错误记录为 `github_request_failed`。
 
-错误正文限读 8 KiB 和 250 毫秒。日志只记录识别出的原因，省略原始正文、凭据和 URL 查询字符串。GitHub 返回 HTTP 200 但包含 GraphQL 错误时，日志保留真实 HTTP 状态和 GraphQL 操作。
+HTTP 状态异常的正文限读 8 KiB 和 250 毫秒。GraphQL 响应沿用请求时限，写操作限读 8 KiB，证明查询限读 4 MiB。日志只记录识别出的原因，省略原始正文、凭据和 URL 查询字符串。GitHub 返回 HTTP 200 且正文包含 GraphQL 错误时，日志保留真实 HTTP 状态和 GraphQL 操作。
 
 ### 部署判定的形式化验证
 

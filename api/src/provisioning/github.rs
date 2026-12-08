@@ -4,6 +4,7 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::time::Duration;
 use summer::tracing;
+use tokio::time::Instant;
 use url::Url;
 
 pub const ORGANIZATION: &str = "lean4human";
@@ -107,7 +108,7 @@ impl Failure {
     }
 
     fn with_transport_error(mut self, error: reqwest::Error) -> Self {
-        self.transport_unavailable = error.is_timeout() || error.is_connect() || error.is_request();
+        self.transport_unavailable = error.is_timeout() || error.is_connect();
         self
     }
 
@@ -393,7 +394,7 @@ impl ProofAccess<'_> {
                 "target_url": url
             }));
         let code = FailureCode::ProofRulesetUnavailable;
-        let response = send(request, code).await?;
+        let response = send_proof_request(request, code).await?;
         expect_status(response, StatusCode::CREATED, code).await
     }
 
@@ -1056,6 +1057,11 @@ impl ReadSession<'_> {
         if branch.is_empty() || matches!(branch, "." | "..") {
             return Err(error.into());
         }
+        let response = send(self.branch_commit_request(repo_path, branch), error).await?;
+        decode_commit(response, error).await
+    }
+
+    fn branch_commit_request(&self, repo_path: &str, branch: &str) -> RequestBuilder {
         let mut url = self
             .github
             .origin
@@ -1065,16 +1071,9 @@ impl ReadSession<'_> {
             .expect("GitHub origin is hierarchical")
             .push("commits")
             .push(branch);
-        let request = self
-            .github
+        self.github
             .request_url(Method::GET, url)
-            .bearer_auth(&self.token);
-        let commit: Commit = read(request, StatusCode::OK, error).await?;
-        if valid_sha(&commit.sha) && valid_sha(&commit.commit.tree.sha) {
-            Ok(commit)
-        } else {
-            Err(error.into())
-        }
+            .bearer_auth(&self.token)
     }
 
     pub(super) fn target_read(
@@ -1126,7 +1125,7 @@ impl ReadSession<'_> {
         repository: &Repository,
     ) -> Result<Commit, Failure> {
         // Share one request's time budget across the first read and any retries.
-        let deadline = tokio::time::Instant::now() + REQUEST_TIMEOUT;
+        let deadline = Instant::now() + REQUEST_TIMEOUT;
         let mut result = self.initial_commit(repository).await;
         // GitHub can briefly return 409 while the new repository's branch becomes readable.
         for delay_ms in [100, 250, 500, 1_000, 2_000, 3_000] {
@@ -1136,16 +1135,16 @@ impl ReadSession<'_> {
             {
                 break;
             }
-            let retry = async {
-                tokio::time::sleep(Duration::from_millis(delay_ms)).await;
-                self.initial_commit(repository).await
+            let request = self.branch_commit_request(
+                &format!("repositories/{}", repository.id),
+                &repository.default_branch,
+            );
+            let Some(next) =
+                retry_initial_commit(request, Duration::from_millis(delay_ms), deadline).await
+            else {
+                break;
             };
-            tokio::select! {
-                biased;
-                // Keep the last completed GitHub error when the retry window closes.
-                _ = tokio::time::sleep_until(deadline) => break,
-                next = retry => result = next,
-            }
+            result = next;
         }
         result
     }
@@ -1508,15 +1507,14 @@ fn github_api_path(path: &str) -> &str {
     }
 }
 
-pub(crate) async fn send(request: RequestBuilder, code: FailureCode) -> Result<Response, Failure> {
+async fn send_logged(request: RequestBuilder, code: FailureCode) -> reqwest::Result<Response> {
     let (client, request) = request.build_split();
-    let request = request.map_err(|cause| {
+    let request = request.inspect_err(|_| {
         tracing::warn!(event = "github_request_failed", error_code = ?code, failure = "build_request");
-        Failure::from(code).with_transport_error(cause)
     })?;
     let method = request.method().clone();
     let path = endpoint(request.url()).to_owned();
-    let mut response = client.execute(request).await.map_err(|cause| {
+    let mut response = client.execute(request).await.inspect_err(|cause| {
         let failure = if cause.is_timeout() {
             "timeout"
         } else if cause.is_connect() {
@@ -1525,13 +1523,28 @@ pub(crate) async fn send(request: RequestBuilder, code: FailureCode) -> Result<R
             "request"
         };
         tracing::warn!(event = "github_request_failed", error_code = ?code, %method, endpoint = path, failure);
-        Failure::from(code).with_transport_error(cause)
     })?;
     response.extensions_mut().insert(method);
     Ok(response)
 }
 
-struct ResponseDiagnostics {
+pub(super) async fn send(request: RequestBuilder, code: FailureCode) -> Result<Response, Failure> {
+    send_logged(request, code)
+        .await
+        .map_err(|cause| Failure::from(code).with_transport_error(cause))
+}
+
+pub(crate) async fn send_proof_request(
+    request: RequestBuilder,
+    code: FailureCode,
+) -> Result<Response, Failure> {
+    send_logged(request, code).await.map_err(|cause| Failure {
+        transport_unavailable: cause.is_timeout() || cause.is_connect() || cause.is_request(),
+        ..code.into()
+    })
+}
+
+pub(crate) struct ResponseDiagnostics {
     failure: Failure,
     method: Option<Method>,
     endpoint: String,
@@ -1545,7 +1558,7 @@ struct ResponseDiagnostics {
 }
 
 impl ResponseDiagnostics {
-    fn new(code: FailureCode, response: &Response) -> Self {
+    pub(crate) fn new(code: FailureCode, response: &Response) -> Self {
         let headers = response.headers();
         let number = |name| header(headers, name).and_then(|value| value.parse::<u64>().ok());
         let resource = header(headers, "x-ratelimit-resource").filter(|value| {
@@ -1579,7 +1592,7 @@ impl ResponseDiagnostics {
         }
     }
 
-    fn log(
+    pub(crate) fn log(
         &self,
         expected: StatusCode,
         operation: Option<&str>,
@@ -1612,7 +1625,7 @@ fn header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     headers.get(name)?.to_str().ok()
 }
 
-fn github_reason(error: &Value) -> Option<&'static str> {
+pub(crate) fn github_reason(error: &Value) -> Option<&'static str> {
     // GitHub can interpolate request data in messages. Keep recognizable causes
     // and GraphQL codes without writing arbitrary provider text to logs.
     if let Some(message) = error["message"].as_str() {
@@ -1657,7 +1670,7 @@ fn github_reason(error: &Value) -> Option<&'static str> {
     }
 }
 
-async fn error_body(mut response: Response) -> Result<Value, &'static str> {
+async fn read_small_body(mut response: Response) -> Result<Value, &'static str> {
     if response
         .content_length()
         .is_some_and(|size| size > ERROR_BODY_LIMIT as u64)
@@ -1682,16 +1695,78 @@ pub(crate) async fn expect_status(
     status: StatusCode,
     code: FailureCode,
 ) -> Result<Response, Failure> {
+    expect_status_for(response, status, code, None).await
+}
+
+pub(crate) async fn expect_status_for(
+    response: Response,
+    status: StatusCode,
+    code: FailureCode,
+    operation: Option<&str>,
+) -> Result<Response, Failure> {
     if response.status() == status {
         return Ok(response);
     }
+    Err(response_failure(
+        response,
+        status,
+        code,
+        operation,
+        Instant::now() + ERROR_BODY_TIMEOUT,
+    )
+    .await)
+}
+
+async fn response_failure(
+    response: Response,
+    status: StatusCode,
+    code: FailureCode,
+    operation: Option<&str>,
+    deadline: Instant,
+) -> Failure {
     let diagnostic = ResponseDiagnostics::new(code, &response);
-    match tokio::time::timeout(ERROR_BODY_TIMEOUT, error_body(response)).await {
-        Ok(Ok(value)) => diagnostic.log(status, None, "http_error", response_reason(&value)),
-        Ok(Err(kind)) => diagnostic.log(status, None, kind, None),
-        Err(_) => diagnostic.log(status, None, "body_timeout", None),
+    match tokio::time::timeout_at(deadline, read_small_body(response)).await {
+        Ok(Ok(value)) => diagnostic.log(status, operation, "http_error", response_reason(&value)),
+        Ok(Err(kind)) => diagnostic.log(status, operation, kind, None),
+        Err(_) => diagnostic.log(status, operation, "body_timeout", None),
     }
-    Err(diagnostic.failure)
+    diagnostic.failure
+}
+
+async fn decode_commit(response: Response, error: FailureCode) -> Result<Commit, Failure> {
+    let commit: Commit = decode(response, StatusCode::OK, error).await?;
+    if valid_sha(&commit.sha) && valid_sha(&commit.commit.tree.sha) {
+        Ok(commit)
+    } else {
+        Err(error.into())
+    }
+}
+
+async fn retry_initial_commit(
+    request: RequestBuilder,
+    delay: Duration,
+    deadline: Instant,
+) -> Option<Result<Commit, Failure>> {
+    let code = FailureCode::InitialTreeUnavailable;
+    let response = tokio::time::timeout_at(deadline, async {
+        tokio::time::sleep(delay).await;
+        send(request, code).await
+    })
+    .await
+    .ok()?;
+    let response = match response {
+        Ok(response) => response,
+        Err(error) => return Some(Err(error)),
+    };
+    if response.status() != StatusCode::OK {
+        // Preserve the received status even if the optional body misses the deadline.
+        let body_deadline = deadline.min(Instant::now() + ERROR_BODY_TIMEOUT);
+        let failure = response_failure(response, StatusCode::OK, code, None, body_deadline).await;
+        return Some(Err(failure));
+    }
+    tokio::time::timeout_at(deadline, decode_commit(response, code))
+        .await
+        .ok()
 }
 
 fn response_reason(body: &Value) -> Option<&'static str> {
@@ -1726,9 +1801,10 @@ async fn read_graphql(
     code: FailureCode,
 ) -> Result<Value, Failure> {
     let status = StatusCode::OK;
-    let response = expect_status(send(request, code).await?, status, code).await?;
+    let response =
+        expect_status_for(send(request, code).await?, status, code, Some(operation)).await?;
     let diagnostic = ResponseDiagnostics::new(code, &response);
-    match response.json::<Value>().await {
+    match read_small_body(response).await {
         Ok(body) if body.get("errors").is_some() => {
             diagnostic.log(
                 status,
@@ -1739,9 +1815,9 @@ async fn read_graphql(
             Err(diagnostic.failure)
         }
         Ok(body) => Ok(body),
-        Err(cause) => {
-            diagnostic.log(status, Some(operation), "decode_failed", None);
-            Err(diagnostic.failure.with_transport_error(cause))
+        Err(details) => {
+            diagnostic.log(status, Some(operation), details, None);
+            Err(diagnostic.failure)
         }
     }
 }
@@ -1753,6 +1829,7 @@ mod proof_merge_rules_tests {
     #[tokio::test]
     async fn github_failures_emit_upstream_evidence_without_secrets() {
         use axum::{
+            body::Body,
             response::IntoResponse,
             routing::{get, post},
             Json, Router,
@@ -1813,6 +1890,17 @@ mod proof_merge_rules_tests {
             .route(
                 "/app/large",
                 get(|| async { (StatusCode::BAD_GATEWAY, "private-large".repeat(1024)) }),
+            )
+            .route(
+                "/repositories/42/commits/main",
+                get(|| async {
+                    let stalled = futures_util::stream::pending::<Result<&'static str, io::Error>>();
+                    (
+                        StatusCode::FORBIDDEN,
+                        [("x-github-request-id", "CDEF:1234")],
+                        Body::from_stream(stalled),
+                    )
+                }),
             );
         let server = tokio::spawn(async move { axum::serve(listener, fixture).await });
         let output = Capture::default();
@@ -1852,6 +1940,16 @@ mod proof_merge_rules_tests {
             .await
             .unwrap_err();
             assert_eq!(large.http_status(), Some(StatusCode::BAD_GATEWAY));
+            let near_deadline = retry_initial_commit(
+                http.get(format!("{origin}/repositories/42/commits/main")),
+                Duration::ZERO,
+                Instant::now() + Duration::from_millis(160),
+            )
+            .await
+            .expect("GitHub sent the failure headers before the retry deadline");
+            let denied = near_deadline.err().unwrap();
+            assert_eq!(denied.http_status(), Some(StatusCode::FORBIDDEN));
+            assert_eq!(denied.request_id(), Some("CDEF:1234"));
         }
         .with_subscriber(subscriber)
         .await;
@@ -1864,7 +1962,7 @@ mod proof_merge_rules_tests {
             .lines()
             .map(|line| serde_json::from_str(line).unwrap())
             .collect();
-        assert_eq!(events.len(), 3);
+        assert_eq!(events.len(), 4);
         let fields = &events[0]["fields"];
         for (key, expected) in [
             ("event", json!("github_response_failed")),
@@ -1895,6 +1993,8 @@ mod proof_merge_rules_tests {
             "integration_permission"
         );
         assert_eq!(events[2]["fields"]["details"], "body_too_large");
+        assert_eq!(events[3]["fields"]["details"], "body_timeout");
+        assert_eq!(events[3]["fields"]["github_request_id"], "CDEF:1234");
     }
 
     #[test]
