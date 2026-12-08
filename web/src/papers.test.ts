@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { ownerActions, paperProgress, paperStages, type Paper } from './papers.ts'
+import { ownerActions, paperHistoryDays, paperProgress, paperStages, type Paper } from './papers.ts'
 
 const paper: Paper = {
   id: 'frozen-round', title: 'An example', status: 'changes-requested', pointCount: 1, isOwner: true,
@@ -48,4 +48,27 @@ test('new or unrecognized state codes cannot supply a phase or enable owner acti
     assert.deepEqual(ownerActions({ ...paper, status }), { withdraw: false, revise: false })
   }
   assert.deepEqual(ownerActions({ ...paper, status: 'accepted' }), { withdraw: false, revise: false })
+})
+
+test('the history groups instants by UTC day and keeps untimed reports out of the chronology', () => {
+  const history = {
+    submittedAt: '2026-12-02T00:30:00+08:00',
+    milestones: [
+      { status: 'completed', at: '2026-12-02T16:00:00Z' },
+      { status: 'verified', at: '2026-12-02T12:00:00Z' },
+    ],
+    review: { supports: 3, objections: 1, days: [
+      { date: '2026-12-02', supports: 2, objections: 0 },
+      { date: '2026-12-01', supports: 0, objections: 1 },
+    ] },
+  }
+  const { days, undated } = paperHistoryDays(history)
+  assert.deepEqual(days.map(day => day.date), ['2026-12-01', '2026-12-02'])
+  assert.deepEqual(days[0].events, [{ status: 'submitted', at: history.submittedAt }])
+  assert.deepEqual(days[1].events.map(event => event.status), ['verified', 'completed'])
+  assert.deepEqual(days.map(day => day.review), [{ supports: 0, objections: 1 }, { supports: 2, objections: 0 }])
+  assert.equal(undated, 1)
+  const early = paperHistoryDays({ submittedAt: history.submittedAt, milestones: [], review: null })
+  assert.equal(early.days.length, 1)
+  assert.equal(early.days[0].review, undefined)
 })

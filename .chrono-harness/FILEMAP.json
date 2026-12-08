@@ -221,6 +221,7 @@
     {"path": "web/src/MathText.tsx", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:web"}, {"kind": "test-execution", "to": "test:web-tests"}]},
     {"path": "web/src/mathSource.ts", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:web"}, {"kind": "test-execution", "to": "test:web-tests"}]},
     {"path": "web/src/mathText.css", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:web"}, {"kind": "test-execution", "to": "test:web-tests"}]},
+    {"path": "web/src/PaperHistory.tsx", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:web"}, {"kind": "test-execution", "to": "test:web-tests"}]},
     {"path": "web/src/PaperInventory.tsx", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:web"}, {"kind": "test-execution", "to": "test:web-tests"}]},
     {"path": "web/src/paperInventory.css", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:web"}, {"kind": "test-execution", "to": "test:web-tests"}]},
     {"path": "web/src/PaperProgress.tsx", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:web"}, {"kind": "test-execution", "to": "test:web-tests"}]},

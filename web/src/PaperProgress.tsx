@@ -14,7 +14,7 @@ export function PaperStatus({ status, copy }: { status: string; copy: Copy }) {
   </span>
 }
 
-export function PaperProgress({ status, copy, children }: { status: string; copy: Copy; children: ReactNode }) {
+export function PaperProgress({ status, copy, tally, children }: { status: string; copy: Copy; tally: ReactNode; children: ReactNode }) {
   const progress = paperProgress(status)
   const current = progress.stage === null ? -1 : paperStages.indexOf(progress.stage)
   return <section className="paper-progress" aria-labelledby="paper-progress-heading">
@@ -22,6 +22,7 @@ export function PaperProgress({ status, copy, children }: { status: string; copy
       <h2 id="paper-progress-heading">{copy.roundProgress}</h2>
       <PaperStatus status={status} copy={copy} />
     </div>
+    {tally}
     <ol className="paper-steps" aria-label={copy.roundStages} role="list">
       {paperStages.map((stage, index) => {
         const selected = stage === progress.stage
