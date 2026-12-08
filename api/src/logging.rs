@@ -8,6 +8,32 @@ use std::time::Instant;
 use summer::tracing::{event, Level};
 use uuid::Uuid;
 
+/// A completed operation. Callers supply stable names so the same query works across replicas.
+pub(crate) fn operation_timing(operation: &'static str, outcome: &'static str, started: Instant) {
+    let duration_ms = started.elapsed().as_secs_f64() * 1000.0;
+    event!(
+        Level::INFO,
+        event = "operation_timing",
+        operation,
+        outcome,
+        duration_ms
+    );
+}
+
+pub(crate) async fn timed_result<T, E>(
+    operation: &'static str,
+    work: impl std::future::IntoFuture<Output = Result<T, E>>,
+) -> Result<T, E> {
+    let started = Instant::now();
+    let result = work.await;
+    operation_timing(
+        operation,
+        if result.is_ok() { "ok" } else { "error" },
+        started,
+    );
+    result
+}
+
 pub(super) async fn request(request: Request, next: Next) -> Response {
     let started = Instant::now();
     let request_id = Uuid::new_v4().to_string();
@@ -64,4 +90,44 @@ pub(super) async fn request(request: Request, next: Next) -> Response {
         completion!(Level::INFO);
     }
     response
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use std::{
+        future::Future,
+        io::{self, Write},
+        sync::{Arc, Mutex},
+    };
+    use summer::tracing::instrument::WithSubscriber;
+
+    #[derive(Clone, Default)]
+    struct Buffer(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for Buffer {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0.lock().unwrap().write(bytes)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    pub(crate) async fn capture<T>(work: impl Future<Output = T>) -> (T, Vec<serde_json::Value>) {
+        let bytes = Buffer::default();
+        let writer = bytes.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_writer(move || writer.clone())
+            .finish();
+        let result = work.with_subscriber(subscriber).await;
+        let bytes = bytes.0.lock().unwrap();
+        let records = std::str::from_utf8(&bytes)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        (result, records)
+    }
 }

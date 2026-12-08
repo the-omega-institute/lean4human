@@ -53,9 +53,26 @@ fn peer_process(database: String) {
             runtime.block_on(app.paper_dispatch.shutdown(&app)).unwrap();
             break;
         }
-        let reply = runtime
-            .block_on(claim(&app, &account))
-            .unwrap_or_else(|e| json!({"status":e.0.as_u16(),"error":e.1}));
+        let (result, events) =
+            runtime.block_on(crate::logging::tests::capture(claim(&app, &account)));
+        let reply = result.unwrap_or_else(|e| json!({"status":e.0.as_u16(),"error":e.1}));
+        let timings: Vec<_> = events
+            .iter()
+            .map(|record| &record["fields"])
+            .filter(|fields| fields["event"] == "operation_timing")
+            .filter(|fields| {
+                fields["operation"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("dispatch.")
+            })
+            .map(|fields| {
+                assert!(fields["duration_ms"].as_f64().unwrap() >= 0.0);
+                assert_eq!(fields.as_object().unwrap().len(), 4, "{fields}");
+                (&fields["operation"], &fields["outcome"])
+            })
+            .collect();
+        println!("TIMINGS {}", json!(timings));
         println!("RESULT {}", reply);
     }
 }
@@ -111,6 +128,9 @@ impl Peer {
     fn result(&mut self) -> Value {
         serde_json::from_str(&self.read("RESULT ")).unwrap()
     }
+    fn timings(&mut self) -> Vec<(String, String)> {
+        serde_json::from_str(&self.read("TIMINGS ")).unwrap()
+    }
     fn stop(&mut self) {
         self.send("stop");
         assert!(self.child.wait().unwrap().success());
@@ -150,6 +170,7 @@ async fn exercise_failover() {
     for peer in &mut peers {
         peer.send("one-reader");
     }
+    let timings: Vec<_> = peers.iter_mut().map(Peer::timings).collect();
     let replies: Vec<_> = peers.iter_mut().map(Peer::result).collect();
     let receipt = replies[0]["assignmentId"]
         .as_str()
@@ -175,12 +196,35 @@ async fn exercise_failover() {
         .unwrap();
     let mut foreign = Peer::start(foreign_db.name());
     foreign.send("one-reader");
+    assert_eq!(
+        foreign.timings(),
+        [
+            ("dispatch.owner_lookup".to_owned(), "ok".to_owned()),
+            ("dispatch.remote".to_owned(), "error".to_owned()),
+            ("dispatch.owner_lookup".to_owned(), "ok".to_owned()),
+        ]
+    );
     assert_eq!(foreign.result()["status"], 503);
     foreign.stop();
     foreign_db.drop().await.unwrap();
     let id = first.get_str("incarnation").unwrap();
     let host = peers.iter().position(|n| n.id == id).unwrap();
     for (i, peer) in peers.iter_mut().enumerate() {
+        let (call, reads) = timings[i].split_last().unwrap();
+        assert_eq!(
+            call.0,
+            if i == host {
+                "dispatch.local"
+            } else {
+                "dispatch.remote"
+            }
+        );
+        assert_eq!(call.1, "ok");
+        // Losing a concurrent first placement adds one read of the winner.
+        assert!((1..=2).contains(&reads.len()));
+        assert!(reads
+            .iter()
+            .all(|(op, outcome)| op == "dispatch.owner_lookup" && outcome == "ok"));
         peer.send("count");
         assert_eq!(peer.result(), if i == host { 3 } else { 0 });
     }

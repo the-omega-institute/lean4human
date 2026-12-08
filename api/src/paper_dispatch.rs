@@ -1,6 +1,6 @@
 //! One paper assignment mailbox shared by the API replicas. MongoDB publishes
 //! the current Kameo reference and fences its ticket writes with server time.
-use crate::{papers, ApiError, App, Application, Result, StatusCode};
+use crate::{logging::timed_result, papers, ApiError, App, Application, Result, StatusCode};
 use futures_util::StreamExt;
 use kameo::prelude::*;
 use libp2p::{
@@ -85,6 +85,14 @@ impl Dispatch {
 
 fn directory(app: &App) -> Collection<Document> {
     app.store.durable_collection("paperDispatch")
+}
+
+async fn find_owner(collection: &Collection<Document>) -> mongodb::error::Result<Option<Document>> {
+    timed_result(
+        "dispatch.owner_lookup",
+        collection.find_one(doc! {"_id": OWNER}),
+    )
+    .await
 }
 
 fn renew() -> Document {
@@ -249,11 +257,17 @@ impl Node {
     async fn send(&self, owner: &Document, account: &str) -> Result<Value> {
         let msg = Assign(account.to_owned());
         if owner.get_str("incarnation").ok() == Some(self.incarnation.as_str()) {
-            return self.actor.ask(msg).await.map_err(|error| match error {
-                kameo::error::SendError::HandlerError(reason) => reason.into(),
-                _ => NO_HOST,
-            });
+            return timed_result("dispatch.local", self.actor.ask(msg))
+                .await
+                .map_err(|error| match error {
+                    kameo::error::SendError::HandlerError(reason) => reason.into(),
+                    _ => NO_HOST,
+                });
         }
+        timed_result("dispatch.remote", self.send_remote(owner, msg)).await
+    }
+
+    async fn send_remote(&self, owner: &Document, msg: Assign) -> Result<Value> {
         let target: RemoteActorRef<AssignmentActor> =
             rmp_serde::from_slice(owner.get_binary_generic("actor").map_err(|_| DOWN)?)
                 .map_err(|_| DOWN)?;
@@ -313,7 +327,7 @@ pub(crate) async fn claim(app: &App, account: &str) -> Result<Value> {
     }
     let node = cell.get().ok_or(DOWN)?;
     let collection = directory(app);
-    let owner = collection.find_one(doc! {"_id":OWNER}).await?;
+    let owner = find_owner(&collection).await?;
     let previous = match owner {
         Some(ref owner) => match node.send(owner, account).await {
             Ok(result) => return Ok(result),
@@ -351,7 +365,7 @@ pub(crate) async fn claim(app: &App, account: &str) -> Result<Value> {
             owner
         }
         None => {
-            let winner = collection.find_one(doc! {"_id":OWNER}).await?.ok_or(DOWN)?;
+            let winner = find_owner(&collection).await?.ok_or(DOWN)?;
             if previous.is_some() && winner.get_str("incarnation").ok() == previous {
                 return Err(DOWN);
             }
