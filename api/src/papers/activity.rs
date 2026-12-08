@@ -38,8 +38,11 @@ fn entry(row: &Document) -> Result<Value> {
             )
         })
         .collect::<Result<Vec<_>>>()?;
-    item["canReadPaper"] =
-        json!(owner || PUBLIC_STATES.contains(&row.get_str("status").map_err(|_| DATA)?));
+    item["canReadPaper"] = json!(
+        owner
+            || PUBLIC_STATES.contains(&row.get_str("status").map_err(|_| DATA)?)
+            || corrections::comments_public(row)
+    );
     item["createdAt"] = json!(timestamp(
         row.get_object_id("_id").map_err(|_| DATA)?.timestamp()
     )?);
@@ -84,8 +87,8 @@ pub(super) async fn read(
     "cond":{"$and":[&own,{"$eq":["$$r.kind","create"]}]}}};
     let mut rows: Vec<Document> = collection(&a).await?.aggregate([
         doc! {"$match":filter}, doc! {"$sort":{"_id":-1}}, doc! {"$limit":PAGE as i64 + 1},
-        doc! {"$project":{"title":1,"status":1,"pointCount":1,"isOwner":own,"submissionChannel":1,"vote":vote,"ticket":ticket,"receipts":receipts}},
-        doc! {"$project":{"title":1,"status":1,"pointCount":1,"isOwner":1,"submissionChannel":1,"ticket.expiresAt":1,"ticket.issuedAt":1,
+        doc! {"$project":{"title":1,"status":1,"decisionSlot":1,"pointCount":1,"isOwner":own,"submissionChannel":1,"vote":vote,"ticket":ticket,"receipts":receipts}},
+        doc! {"$project":{"title":1,"status":1,"decisionSlot":1,"pointCount":1,"isOwner":1,"submissionChannel":1,"ticket.expiresAt":1,"ticket.issuedAt":1,
             "vote.recordedAt":1,"vote.approved":1,"vote.report.coverage":1,"vote.report.objectionResponse":1,
             "receipts.locator":1,"receipts.problemId":1,"receipts.publicationStage":1}}
     ]).await?.try_collect().await?;

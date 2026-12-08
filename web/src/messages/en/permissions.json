@@ -85,5 +85,13 @@
   "action.problem.edit": "Edit drafts and problem metadata",
   "action.problem.publish": "Publish or recover a problem",
   "action.problem.review": "Review a fixed problem statement",
-  "action.proof.review": "Review and merge verified proofs"
+  "action.proof.review": "Review and merge verified proofs",
+  "paperReview": "Paper review settings",
+  "thresholdLabel": "Required approvals for new versions",
+  "thresholdSave": "Save threshold",
+  "thresholdSaved": "The site saved {count} required approvals for new versions.",
+  "thresholdUnavailable": "The site could not confirm the current approval threshold.",
+  "thresholdReload": "Reload review requirement",
+  "thresholdScope": "Each inventory version keeps the approval threshold in effect when it was created.",
+  "loadingThreshold": "Loading the approval threshold…"
 }

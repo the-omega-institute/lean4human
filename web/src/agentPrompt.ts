@@ -13,11 +13,19 @@ export function buildAgentParticipationPrompt(locale: Locale, mode: AgentPromptM
   return skillPrompt(locale, '$lean4human-prove mode=' + mode)
 }
 
-export function paperSubmitPrompt(locale: Locale, previousRound?: string): string {
+export function paperSubmitPrompt(locale: Locale, previousRound?: string, publicRevision = false): string {
   const previous = previousRound ? ' supersedes=' + previousRound : ''
-  return skillPrompt(locale, '$lean4human-paper-submit' + previous)
+  const correctionHint = publicRevision && previousRound ? '\n' + (locale === 'zh'
+    ? '如采用了上一版的公开纠错，在 addressedComments 中列出对应的评论 ID。'
+    : 'If the revision addresses public corrections on the previous version, list their IDs in addressedComments.') : ''
+  return skillPrompt(locale, '$lean4human-paper-submit' + previous + correctionHint)
 }
 
 export function paperReviewPrompt(locale: Locale): string {
   return skillPrompt(locale, '$lean4human-paper-review')
+}
+
+export function paperCommentPrompt(locale: Locale, roundId: string, locator?: string): string {
+  const item = locator ? '\n' + (locale === 'zh' ? '原文定位' : 'Source locator') + ' · ' + JSON.stringify(locator) : ''
+  return skillPrompt(locale, '$lean4human-paper-submit comment=' + roundId + item)
 }

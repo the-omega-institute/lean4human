@@ -1,6 +1,10 @@
 //! Immutable paper inventory rounds and the evidence used to choose each point’s disposition.
 mod activity;
 mod community;
+mod corrections;
+pub(crate) mod decision;
+mod settings;
+pub(crate) use community::threshold as review_threshold;
 pub(crate) mod execution;
 use super::*;
 use axum::{
@@ -56,6 +60,9 @@ struct Inventory {
     /// Immutable earlier round being corrected, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     supersedes: Option<String>,
+    /// Public comments on the parent that this version addresses.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    addressed_comments: Vec<String>,
     title: String,
     /// HTTPS link to the specific edition used for extraction.
     source_url: String,
@@ -222,6 +229,7 @@ async fn collection(a: &App) -> Result<&Collection<Document>> {
                     .build(),
             ])
             .await?;
+            corrections::indexes(a, &c).await?;
             community::indexes(a, &c).await?;
             Ok(c)
         })
@@ -263,6 +271,7 @@ fn view(row: &Document) -> Result<Value> {
     for field in [
         "paperIdentity",
         "supersedes",
+        "addressedComments",
         "planResults",
         "blockedReason",
         "blockedLocator",
@@ -271,6 +280,7 @@ fn view(row: &Document) -> Result<Value> {
             data[field] = serde_json::to_value(value).map_err(|_| DATA)?;
         }
     }
+    data["approvalThreshold"] = json!(community::threshold(row)?);
     Ok(data)
 }
 
@@ -300,15 +310,10 @@ async fn page(c: &Collection<Document>, mut filter: Document, q: Page) -> Result
 #[utoipa::path(get,path="/api/v1/papers",operation_id="listAcceptedPapers",params(("before"=Option<String>, Query)),responses((status=200,description="Public paper inventories, newest round first, including submissions awaiting independent review and rounds under adjudication. Each entry reports its current status.")))]
 async fn list(State(a): State<App>, Query(q): Query<Page>) -> Result<Json<Value>> {
     Ok(Json(
-        page(
-            collection(&a).await?,
-            doc! {"status":{"$in":PUBLIC_STATES.to_vec()}},
-            q,
-        )
-        .await?,
+        page(collection(&a).await?, corrections::public_filter(), q).await?,
     ))
 }
-#[utoipa::path(get,path="/api/v1/papers/{id}",operation_id="readPaperInventory",params(("id"=String,Path)),security((),("NyxIDProxy"=[]),("BrowserSession"=[])),responses((status=200,description="Public inventory with its current status and all points in source order. Withdrawn, revision-requested and returned inventories are readable only by their submitter. Reviewer reports, assignments and private feedback are excluded from public reads.")))]
+#[utoipa::path(get,path="/api/v1/papers/{id}",operation_id="readPaperInventory",params(("id"=String,Path)),security((),("NyxIDProxy"=[]),("BrowserSession"=[])),responses((status=200,description="Public inventory with its current status and all points in source order. Versioned changes requested and superseded inventories remain publicly readable. Withdrawn and moderated inventories are readable only by their submitter. Reviewer reports, assignments and private feedback are excluded from public reads.")))]
 async fn read(State(a): State<App>, h: HeaderMap, Path(raw): Path<String>) -> Result<Json<Value>> {
     let row = collection(&a)
         .await?
@@ -337,11 +342,27 @@ async fn read(State(a): State<App>, h: HeaderMap, Path(raw): Path<String>) -> Re
     let is_owner = caller
         .as_deref()
         .is_some_and(|v| row.get_str("owner").ok() == Some(v));
-    if !public && !is_owner {
+    if !public && !is_owner && !corrections::comments_public(&row) {
         return Err(MISSING);
     }
     let mut data = view(&row)?;
     data["isOwner"] = json!(is_owner);
+    let status = row.get_str("status").map_err(|_| DATA)?;
+    data["canWithdraw"] = json!(
+        is_owner
+            && (community::REVIEWABLE.contains(&status)
+                || (status == "verified" && !row.contains_key("decisionSlot")))
+    );
+    if row.contains_key("decisionSlot") && status == "changes-requested" {
+        data["revisionFindings"] = corrections::revision_findings(&row)?;
+    }
+    data["canProposeRevision"] = json!(corrections::can_revise(&row));
+    data["canComment"] = json!(corrections::comments_public(&row));
+    if row.contains_key("decisionSlot") {
+        data["contributor"] = json!(corrections::contributor(
+            row.get_str("owner").map_err(|_| DATA)?
+        ));
+    }
     data["canReportConcern"] = json!(match caller.as_deref() {
         Some(key) => community::can_report_concern(&a, &row, key).await?,
         None => false,
@@ -375,6 +396,24 @@ async fn mine(State(a): State<App>, h: HeaderMap, Query(q): Query<Page>) -> Resu
     Ok(Json(data))
 }
 
+// A concurrent winner may have been elected between the admission check and insert.
+// Return the saved decision on the first response and on an idempotent replay.
+async fn submission_receipt(a: &App, row: &Document) -> Result<Json<Value>> {
+    if row.contains_key("decisionSlot")
+        && community::REVIEWABLE.contains(&row.get_str("status").map_err(|_| DATA)?)
+    {
+        let id = row.get_object_id("_id").map_err(|_| DATA)?;
+        decision::apply(a, id).await?;
+        let saved = collection(a)
+            .await?
+            .find_one(doc! {"_id":id})
+            .await?
+            .ok_or(STALE)?;
+        return Ok(Json(view(&saved)?));
+    }
+    Ok(Json(view(row)?))
+}
+
 #[utoipa::path(post,path="/api/v1/papers",operation_id="submitPaperInventory",request_body=Inventory,security(("NyxIDProxy"=[]),("BrowserSession"=[])),responses((status=200,description="Frozen inventory and review state"),(status=409,description="Source version already submitted"),(status=429,description="Pending submission limit reached")))]
 async fn submit(
     State(a): State<App>,
@@ -384,24 +423,63 @@ async fn submit(
     let (issuer, sub, attribution) = auth::paper_principal(&a, &h, &Method::POST, false).await?;
     let owner = account_key(&issuer, &sub);
     input.paper_identity = source_url(&input.paper_identity)?.to_string();
+    if let Some(prior) = input.supersedes.as_mut() {
+        *prior = parse_id(prior)?.to_hex();
+    }
     input.validate()?;
     let key = auth::sha256(&serde_json::to_string(&input).map_err(|_| BAD)?);
     let c = collection(&a).await?;
-    if let Some(prior) = input.supersedes.as_ref() {
-        let previous=c.find_one(doc!{"_id":parse_id(prior)?,"owner":&owner,"paperIdentity":&input.paper_identity,
-            "sourceSha256":&input.source_sha256,"status":{"$in":["changes-requested","returned","withdrawn","blocked"]}}).await?.ok_or(STALE)?;
-        if previous.get_bool("active").ok() == Some(true) {
+    if let Some(existing) = c
+        .find_one(doc! {"owner":&owner,"inventoryKey":&key})
+        .await?
+    {
+        return submission_receipt(&a, &existing).await;
+    }
+    let mut decision_slot = input.source_sha256.clone();
+    if let Some(prior) = &input.supersedes {
+        let previous = c.find_one(doc!{"_id":parse_id(prior)?, "paperIdentity":&input.paper_identity, "sourceSha256":&input.source_sha256}).await?.ok_or(STALE)?;
+        let status = previous.get_str("status").map_err(|_| DATA)?;
+        let owner_revision = previous.get_str("owner").ok() == Some(&owner)
+            && matches!(
+                status,
+                "changes-requested" | "returned" | "withdrawn" | "blocked"
+            );
+        if !(owner_revision || corrections::can_revise(&previous)) {
             return Err(STALE);
         }
+        decision_slot = if decision::owns(&a, &previous).await? {
+            if previous.get_bool("active").ok() == Some(true) {
+                return Err(STALE);
+            }
+            auth::sha256(&json!([input.source_sha256, prior]).to_string())
+        } else {
+            previous
+                .get_str("decisionSlot")
+                .unwrap_or(&input.source_sha256)
+                .to_string()
+        };
     }
+    let comment_authors = corrections::addressed_authors(&a, &input).await?;
     let mut row = serialize_to_document(&input).map_err(|_| BAD)?;
     row.extend(
         doc! {"_id":ObjectId::new(),"owner":&owner,"submissionChannel":attribution, "inventoryKey":&key,
-        "status":"pending","active":true,"pointCount":input.points.len() as i32,
+        "status":"pending","active":false,"pointCount":input.points.len() as i32,
         "votes":[],"credits":[],"approvals":0,"objections":0},
     );
+
+    row.insert("decisionSlot", &decision_slot);
+    row.insert("decisionWork", "admit");
+    row.insert("approvalThreshold", settings::approval_threshold(&a).await?);
+    let mut authors = community::authors(c, &row).await?;
+    authors.extend(comment_authors.iter().cloned());
+    authors.sort();
+    authors.dedup();
+    row.insert("reviewAuthors", authors);
+    if !comment_authors.is_empty() {
+        row.insert("commentAuthors", comment_authors);
+    }
     // Validate the exact output a reviewer will receive before committing a round.
-    let submitted_view = view(&row)?;
+    view(&row)?;
     let points = c.count_documents(doc! {"credits":&owner}).await?;
     let limit = community::submission_limit(&a, &owner, points).await?;
     if limit == 0 {
@@ -410,16 +488,29 @@ async fn submit(
             "paper_participation_restricted",
         ));
     }
+    let occupied = doc! {"sourceSha256":&input.source_sha256,"active":true};
+    if decision::winner(&a, &decision_slot).await?.is_some()
+        || c.find_one(occupied)
+            .projection(doc! {"_id":1})
+            .await?
+            .is_some()
+    {
+        return Err(ApiError(StatusCode::CONFLICT, "paper_version_exists"));
+    }
     for slot in 0..limit {
         row.insert("slot", slot);
         match c.insert_one(&row).await {
-            Ok(_) => return Ok(Json(submitted_view)),
+            Ok(_) => {
+                summer::tracing::info!(event = "paper_version_submitted", round_id = %id(&row)?,
+                    approval_threshold = community::threshold(&row)?, points = input.points.len());
+                return submission_receipt(&a, &row).await;
+            }
             Err(e) if store::duplicate_key(&e) => {
                 if let Some(own) = c
                     .find_one(doc! {"owner":&owner,"inventoryKey":&key})
                     .await?
                 {
-                    return Ok(Json(view(&own)?));
+                    return submission_receipt(&a, &own).await;
                 }
                 if c.find_one(doc! {"active":true,"sourceSha256":&input.source_sha256})
                     .projection(doc! {"_id":1})
@@ -549,13 +640,27 @@ async fn withdraw(
     Path(raw): Path<String>,
 ) -> Result<Json<Value>> {
     let (issuer, subject, _) = auth::paper_principal(&a, &h, &Method::POST, false).await?;
-    let saved=collection(&a).await?.find_one_and_update(doc!{"_id":parse_id(&raw)?,"owner":account_key(&issuer,&subject),"status":{"$in":["pending","adjudicating","verified"]}},
+    let saved=collection(&a).await?.find_one_and_update(doc!{"_id":parse_id(&raw)?,"owner":account_key(&issuer,&subject),"decisionWork":{"$ne":"select"},"$or":[{"status":{"$in":community::REVIEWABLE.to_vec()}},{"status":"verified","decisionSlot":{"$exists":false}}]},
         doc!{"$set":{"status":"withdrawn","active":false,"credits":[],"tickets":[]}}).return_document(ReturnDocument::After).await?.ok_or(STALE)?;
     Ok(Json(summary(&saved)?))
 }
 #[derive(OpenApi)]
 #[openapi(
-    paths(list, read, mine, submit, withdraw, activity::read, activity::review),
+    paths(
+        list,
+        read,
+        mine,
+        submit,
+        withdraw,
+        activity::read,
+        activity::review,
+        settings::read,
+        settings::update,
+        corrections::list,
+        corrections::post_comment,
+        corrections::read_comment,
+        corrections::versions
+    ),
     components(schemas(
         Inventory,
         PaperPoint,
@@ -563,7 +668,9 @@ async fn withdraw(
         Disposition,
         DispositionKind,
         PaperReport,
-        PointCheck
+        PointCheck,
+        settings::ReviewSettings,
+        corrections::CommentInput
     ))
 )]
 pub(crate) struct PaperCatalog;
@@ -581,6 +688,19 @@ pub(crate) fn routes() -> Router<App> {
             get(activity::review),
         )
         .route("/api/v1/papers/{id}/withdraw", post(withdraw))
+        .route(
+            "/api/v1/admin/papers/settings",
+            get(settings::read).put(settings::update),
+        )
+        .route(
+            "/api/v1/papers/{id}/comments",
+            get(corrections::list).post(corrections::post_comment),
+        )
+        .route("/api/v1/papers/{id}/versions", get(corrections::versions))
+        .route(
+            "/api/v1/papers/{id}/comments/{commentId}",
+            get(corrections::read_comment),
+        )
         .merge(community::routes())
         .layer(DefaultBodyLimit::max(1024 * 1024))
 }

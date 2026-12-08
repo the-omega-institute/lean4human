@@ -10,6 +10,8 @@ const paper: Paper = {
 test('owner actions follow round state while public visitors only read the plan and outcomes', () => {
   assert.deepEqual(ownerActions({ ...paper, status: 'pending' }), { withdraw: true, revise: false })
   assert.deepEqual(ownerActions({ ...paper, status: 'verified' }), { withdraw: true, revise: false })
+  assert.deepEqual(ownerActions({ ...paper, status: 'verified', canWithdraw: false }), { withdraw: false, revise: false })
+  assert.deepEqual(ownerActions({ ...paper, status: 'verified', canWithdraw: true }), { withdraw: true, revise: false })
   assert.deepEqual(ownerActions(paper), { withdraw: false, revise: true })
   assert.deepEqual(ownerActions({ ...paper, status: 'blocked' }), { withdraw: false, revise: true })
   for (const status of ['materializing', 'completed']) {
@@ -32,6 +34,7 @@ test('paper progress reports the current phase for primary and branching round s
     ['completed', 'complete', 'success'],
     ['returned', null, 'attention'],
     ['withdrawn', null, 'neutral'],
+    ['superseded', null, 'neutral'],
     ['accepted', null, 'neutral'],
   ] as const
   for (const [status, stage, tone] of cases) {

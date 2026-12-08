@@ -149,26 +149,10 @@ async fn assignment_binds_the_round_and_principal_and_requires_three_reports() {
     .await;
     assert_eq!(mine["credits"], 1);
     let round = row.get_object_id("_id").unwrap();
-    expect(
-        &app,
-        M::POST,
-        &format!("{PAPERS}/{round}/withdraw"),
-        &agent("owner"),
-        Value::Null,
-        200,
-    )
-    .await;
+    let withdraw = format!("{PAPERS}/{round}/withdraw");
+    expect(&app, M::POST, &withdraw, &agent("owner"), Value::Null, 409).await;
     crate::papers::execution::run_due(&app).await.unwrap();
-    let withdrawn = app
-        .store
-        .db
-        .collection::<Document>("papers")
-        .find_one(doc! {"_id":round})
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(withdrawn.get_str("status").unwrap(), "withdrawn");
-    assert!(!withdrawn.contains_key("planResults"));
+    public_catalogue(&app, &paper, "completed", true).await;
     app.store.db.drop().await.unwrap();
 }
 async fn public_catalogue(app: &App, paper: &Value, status: &str, public: bool) {
@@ -313,7 +297,7 @@ async fn commitment_expiry_and_confirmed_objection_return_evidence_and_credits()
     answer["objectionResponse"] = json!("Independently confirmed lemma 7 in appendix B");
     answer["complete"] = json!(false);
     expect(&app, M::POST, CAST, &agent("referee"), answer, 200).await;
-    public_catalogue(&app, &paper, "changes-requested", false).await;
+    public_catalogue(&app, &paper, "changes-requested", true).await;
     let row = rounds
         .find_one(doc! {"status":"changes-requested"})
         .await
@@ -347,7 +331,8 @@ async fn commitment_expiry_and_confirmed_objection_return_evidence_and_credits()
         409,
     )
     .await;
-    expect(&app, M::POST, PAPERS, &agent("alice"), amended.clone(), 409).await;
+    let takeover = expect(&app, M::POST, PAPERS, &agent("alice"), amended.clone(), 200).await;
+    assert_eq!(takeover["supersedes"], paper["id"]);
     let mut cycle = amended.clone();
     cycle["points"][1]["disposition"]["target"] = json!("Cor. 2");
     expect(&app, M::POST, PAPERS, &agent("owner"), cycle, 400).await;
@@ -528,3 +513,94 @@ mod agent_activity;
 
 #[path = "personal_papers.rs"]
 mod personal_papers;
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn attributed_corrections_are_bound_to_the_parent_and_awarded_once() {
+    let (app, _server) = fixture().await;
+    let paper = create(&app, "author", 'b').await;
+    let parent = paper["id"].as_str().unwrap();
+    let path = format!("{PAPERS}/{parent}/comments");
+    let comment = json!({"locator":"Prop. 1","message":"The proof also treats zero."});
+    expect(
+        &app,
+        M::POST,
+        &path,
+        &agent("reader"),
+        json!({"locator":"unknown", "message":"x"}),
+        400,
+    )
+    .await;
+    let posted = expect(&app, M::POST, &path, &agent("reader"), comment.clone(), 200).await;
+    assert_eq!(
+        posted,
+        expect(&app, M::POST, &path, &agent("reader"), comment, 200).await
+    );
+    let public = expect(&app, M::GET, &path, &HeaderMap::new(), Value::Null, 200).await;
+    assert_eq!(public["comments"], json!([posted]));
+    assert!(posted.get("author").is_none());
+    let comment_id = posted["id"].as_str().unwrap();
+    let perm = format!("{path}/{comment_id}");
+    assert_eq!(
+        expect(&app, M::GET, &perm, &HeaderMap::new(), Value::Null, 200).await,
+        posted
+    );
+    let mut version = inventory('b');
+    version["supersedes"] = json!(parent);
+    version["addressedComments"] = json!(["c".repeat(64)]);
+    expect(
+        &app,
+        M::POST,
+        PAPERS,
+        &agent("editor"),
+        version.clone(),
+        400,
+    )
+    .await;
+    app.store
+        .durable_collection("settings")
+        .insert_one(doc! {"_id":"paper-review","approvalThreshold":1})
+        .await
+        .unwrap();
+    version["addressedComments"] = json!([posted["id"]]);
+    version["points"][0]["statement"] = json!("For each n including zero…");
+    let revised = expect(&app, M::POST, PAPERS, &agent("editor"), version, 200).await;
+    let versions = expect(
+        &app,
+        M::GET,
+        &format!("{PAPERS}/{parent}/versions"),
+        &HeaderMap::new(),
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(versions["papers"].as_array().unwrap().len(), 2);
+    let rounds = app.store.durable_collection("papers");
+    // The original author withdraws the older candidate, so the random draw has one eligible revision.
+    expect(
+        &app,
+        M::POST,
+        &format!("{PAPERS}/{parent}/withdraw"),
+        &agent("author"),
+        Value::Null,
+        200,
+    )
+    .await;
+    assert!(claim(&app, "reader").await["paper"].is_null());
+    let task = claim(&app, "reviewer").await;
+    assert_eq!(task["paper"]["id"], revised["id"]);
+    let vote = ballot(&task);
+    for _ in 0..2 {
+        expect(&app, M::POST, CAST, &agent("reviewer"), vote.clone(), 200).await;
+    }
+    let detail = expect(&app, M::GET, MINE, &agent("reader"), Value::Null, 200).await;
+    assert_eq!(detail["credits"], 1);
+    assert_eq!(
+        rounds
+            .count_documents(doc! {"status":"verified"})
+            .await
+            .unwrap(),
+        1
+    );
+    app.store.db.drop().await.unwrap();
+}

@@ -649,7 +649,7 @@ pub(super) async fn update_service_account_grant(
     }))
 }
 
-async fn administrator<'a>(
+pub(crate) async fn administrator<'a>(
     a: &'a App,
     h: &HeaderMap,
     method: &Method,

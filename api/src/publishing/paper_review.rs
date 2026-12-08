@@ -161,7 +161,11 @@ pub(crate) fn attestation(round: &Document, point: &Document) -> Result<Document
         }
         let signer = field(vote, "account")?;
         let report = vote.get_document("report").map_err(|_| INVALID)?;
-        if signer == owner
+        if round
+            .get_array("reviewAuthors")
+            .ok()
+            .is_some_and(|authors| authors.iter().any(|a| a.as_str() == Some(signer)))
+            || signer == owner
             || !accounts.insert(signer)
             || field(report, "paperId")? != m.round_id.to_hex()
             || field(report, "sourceSha256")? != field(round, "sourceSha256")?
@@ -198,7 +202,7 @@ pub(crate) fn attestation(round: &Document, point: &Document) -> Result<Document
             doc! {"reviewerKey":signer,"assignmentId":field(vote,"id")?,"audit":audit.clone()},
         );
     }
-    if receipts.len() != 3 {
+    if receipts.len() != crate::papers::review_threshold(round)? {
         return Err(INVALID);
     }
     let first = &receipts[0];

@@ -4,8 +4,8 @@ import { SkillInvocation } from './SkillInvocation'
 import { ArrowDown, ArrowUpRight, BookOpenText, FileText } from 'lucide-react'
 import { PaperProgress, PaperStatus } from './PaperProgress'
 import { PaperInventory, ResultTarget } from './PaperInventory'
-import { paperReviewPrompt, paperSubmitPrompt } from './agentPrompt'
-import { pageHref, type Locale } from './locale'
+import { paperCommentPrompt, paperReviewPrompt, paperSubmitPrompt } from './agentPrompt'
+import { formatEventTime, pageHref, type Locale } from './locale'
 import en from './messages/en/papers.json'
 import zh from './messages/zh/papers.json'
 import { ownerActions, paperRequest } from './papers'
@@ -97,7 +97,79 @@ function PaperList({ locale, subject, mine, copy }: { locale: Locale; subject: s
   </section>
 }
 
-function Detail({ locale, subject, id, mine, copy }: { locale: Locale; subject: string | null; id: string; mine: boolean; copy: Copy }) {
+type PaperComment = { id: string; message: string; locator?: string | null; createdAt: string; contributor: string }
+type PaperVersion = Pick<Paper, 'id' | 'title' | 'status' | 'pointCount' | 'contributor' | 'supersedes'>
+
+function PublicRoundRecords({ kind, paper, copy, locale, commentId }: {
+  kind: 'comments' | 'versions'; paper: Paper; copy: Copy; locale: Locale; commentId?: string | null
+}) {
+  const [comments, setComments] = useState<PaperComment[]>([])
+  const [versions, setVersions] = useState<PaperVersion[]>([])
+  const [next, setNext] = useState<string | null>(null)
+  const [cursor, setCursor] = useState('')
+  const [retry, setRetry] = useState(0)
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState(false)
+  useEffect(() => {
+    const controller = new AbortController()
+    setLoading(true)
+    setError(false)
+    const path = '/api/v1/papers/' + encodeURIComponent(paper.id) + '/' + kind
+      + (commentId ? '/' + encodeURIComponent(commentId) : '')
+      + (cursor ? '?before=' + encodeURIComponent(cursor) : '')
+    type Page = { nextCursor: string | null; comments?: PaperComment[]; papers?: PaperVersion[] }
+    const pageRequest = commentId
+      ? paperRequest<PaperComment>(path, null, { signal: controller.signal }).then(comment => {
+        if (comment.id !== commentId) throw new Error('unavailable')
+        return { comments: [comment], nextCursor: null } as Page
+      })
+      : paperRequest<Page>(path, null, { signal: controller.signal })
+    pageRequest.then(page => {
+      if (controller.signal.aborted) return
+      if (kind === 'comments') {
+        if (!Array.isArray(page.comments)) throw new Error('unavailable')
+        const rows = page.comments
+        setComments(previous => cursor ? [...previous, ...rows] : rows)
+      } else {
+        if (!Array.isArray(page.papers)) throw new Error('unavailable')
+        const rows = page.papers
+        setVersions(previous => cursor ? [...previous, ...rows] : rows)
+      }
+      setNext(page.nextCursor)
+    }).catch(() => { if (!controller.signal.aborted) setError(true) })
+      .finally(() => { if (!controller.signal.aborted) setLoading(false) })
+    return () => controller.abort()
+  }, [paper.id, cursor, kind, retry, commentId])
+  useEffect(() => {
+    if (commentId && comments.some(row => row.id === commentId)) document.getElementById('comment-' + commentId)?.scrollIntoView()
+  }, [comments, commentId])
+  return <section className="paper-records" id={'paper-' + kind}><h2>{copy[kind]}</h2>
+    {kind === 'comments' && <>
+      <ul>{comments.map(comment => {
+        const index = paper.points.findIndex(point => point.locator === comment.locator)
+        return <li key={comment.id} id={'comment-' + comment.id}><p>{comment.message}</p>
+          {comment.locator && (index >= 0 ? <a href={'#point-' + (index + 1)}>{comment.locator}</a> : <span>{comment.locator}</span>)}{' '}
+          <small>{copy.contributor} <code>{comment.contributor}</code> · <a href={paperHref(locale, paper.id, false) + '&comment=' + encodeURIComponent(comment.id) + '#paper-comments'}><time dateTime={comment.createdAt}>{formatEventTime(locale, comment.createdAt) ?? comment.createdAt}</time></a></small>
+        </li>
+      })}</ul>
+      {commentId && <a href={paperHref(locale, paper.id, false) + '#paper-comments'}>{copy.allComments}</a>}
+      {!comments.length && !loading && !error && <p>{copy.noComments}</p>}
+      <details><summary>{copy.commentPrompt}</summary>
+        <SkillInvocation locale={locale} label={copy.commentPrompt} prompt={paperCommentPrompt(locale, paper.id)} />
+      </details>
+    </>}
+    {kind === 'versions' && <ul>{versions.map(version => <li key={version.id}>
+      <a href={paperHref(locale, version.id, false)} aria-current={version.id === paper.id ? 'page' : undefined}>{version.title} · <code>{version.id}</code></a>{' '}
+      <PaperStatus status={version.status} copy={copy} /> {version.contributor && <small>{copy.contributor} <code>{version.contributor}</code></small>}
+      {version.supersedes && <a href={paperHref(locale, version.supersedes, false)}>{copy.previousRound}</a>}
+    </li>)}</ul>}
+    {error && <><p role="alert">{copy.unavailable}</p><button type="button" onClick={() => setRetry(value => value + 1)}>{copy.retry}</button></>}
+    {loading && <p role="status">{copy.loading}</p>}
+    {next && !loading && !error && <button type="button" onClick={() => setCursor(next)}>{copy.moreRecords}</button>}
+  </section>
+}
+
+function Detail({ locale, subject, id, mine, copy, commentId }: { locale: Locale; subject: string | null; id: string; mine: boolean; copy: Copy; commentId: string | null }) {
   const [paper, setPaper] = useState<Paper>()
   const [error, setError] = useState('')
   const [refresh, setRefresh] = useState(0)
@@ -133,15 +205,18 @@ function Detail({ locale, subject, id, mine, copy }: { locale: Locale; subject: 
         <a href="#paper-plan"><BookOpenText size={17} aria-hidden="true" />
           {copy.readInventory.replace('{count}', String(paper.pointCount))}<ArrowDown size={14} aria-hidden="true" />
         </a>
+        {paper.canComment && <><a href="#paper-comments">{copy.comments}</a><a href="#paper-versions">{copy.versions}</a></>}
         <a href={paper.sourceUrl} target="_blank" rel="noopener noreferrer">{copy.original}<ArrowUpRight size={15} aria-hidden="true" /></a>
       </nav>
       <details className="paper-source"><summary>{copy.sourceRecord}</summary>
         <dl>{paper.paperIdentity && <><dt>{copy.identity}</dt><dd><a href={paper.paperIdentity} target="_blank" rel="noopener noreferrer">{paper.paperIdentity}</a></dd></>}
+          <dt>{copy.reviewRevision}</dt><dd><code>{paper.id}</code></dd>
           <dt>{copy.originalDigest}</dt><dd><code>{paper.sourceSha256}</code></dd>
         </dl>
       </details>
     </header>
       <PaperProgress status={paper.status} copy={copy}>
+        {paper.approvalThreshold !== undefined && <p>{copy.versionThreshold.replace('{count}', String(paper.approvalThreshold))}</p>}
         {paper.status === 'blocked' && <>
           {paper.blockedReason && <p><strong>{copy.blockedReason}</strong> · {copy[paper.blockedReason] ?? paper.blockedReason}</p>}
           {paper.blockedLocator && <p>{copy.affectedItem}{' '}{blockedIndex >= 0
@@ -149,20 +224,31 @@ function Detail({ locale, subject, id, mine, copy }: { locale: Locale; subject: 
           {actions?.revise && <p>{copy.blockedRevision}</p>}
         </>}
         {paper.moderationReason && <p>{paper.moderationReason}</p>}
-        {paper.isOwner && paper.supersedes && <p><a href={paperHref(locale, paper.supersedes, mine)}>{copy.previousRound}</a></p>}
+        {(paper.isOwner || paper.canComment) && paper.supersedes && <p><a href={paperHref(locale, paper.supersedes, mine)}>{copy.previousRound}</a></p>}
         {(results.size > 0 || Boolean(paper.feedback?.length)) && <div className="paper-progress-links">
           {results.size > 0 && <a href="#paper-plan">{copy.itemResults.replace('{count}', String(results.size)).replace('{total}', String(paper.pointCount))}</a>}
           {Boolean(paper.feedback?.length) && <a href="#paper-feedback">{copy.viewFeedback}</a>}
         </div>}
-        {actions?.revise && subject && <details className="paper-revise">
-          <summary>{copy.revise}</summary>
-          <SkillInvocation locale={locale} label={copy.revise} prompt={paperSubmitPrompt(locale, paper.id)} />
+        {(paper.canProposeRevision || (actions?.revise && subject)) && <details className="paper-revise">
+          <summary>{paper.canProposeRevision ? copy.proposeRevision : copy.revise}</summary>
+          <SkillInvocation locale={locale} label={paper.canProposeRevision ? copy.proposeRevision : copy.revise} prompt={paperSubmitPrompt(locale, paper.id, paper.canProposeRevision)} />
         </details>}
         <div className="paper-progress-actions">
           <button className="secondary-button" onClick={() => setRefresh(value => value + 1)}>{copy.refresh}</button>
           {actions?.withdraw && subject && <button className="secondary-button" disabled={withdrawing} onClick={withdraw}>{copy.withdraw}</button>}
         </div>
       </PaperProgress>
+      {paper.supersedes && Boolean(paper.addressedComments?.length) && <section className="paper-records">
+        <h2>{copy.addressedCorrections}</h2><ul>{paper.addressedComments?.map(id => <li key={id}>
+          <a href={paperHref(locale, paper.supersedes!, false) + '&comment=' + encodeURIComponent(id) + '#paper-comments'}>{copy.previousCorrection} · <code>{id}</code></a>
+        </li>)}</ul>
+      </section>}
+      {Boolean(paper.revisionFindings?.length) && <section className="paper-records">
+        <h2>{copy.revisionFindings}</h2>{paper.revisionFindings?.map((finding, index) => <article key={index}>
+          <p>{finding.coverage}</p><ul>{finding.checks.map(check => <li key={check.locator}><strong>{check.locator}</strong> · {check.evidence}</li>)}</ul>
+          {finding.objectionResponse && <p>{copy.objectionResponse} · {finding.objectionResponse}</p>}
+        </article>)}
+      </section>}
       <PaperInventory paper={paper} locale={locale} copy={copy} />
       {paper.feedback?.map((report, i) => <details key={i} id={i === 0 ? 'paper-feedback' : undefined}><summary>{copy.feedback} {i + 1}</summary>
         <p>{report.coverage}</p>{report.checks.map(check => <div key={check.locator}>
@@ -171,6 +257,10 @@ function Detail({ locale, subject, id, mine, copy }: { locale: Locale; subject: 
             {check.disposition.target && <ResultTarget kind={check.disposition.kind} target={check.disposition.target} locale={locale} points={paper.points} />}
             <p>{check.disposition.searchEvidence}</p></>}
         </div>)}</details>)}
+      {paper.canComment && <>
+        <PublicRoundRecords key={paper.id + refresh + 'comments' + (commentId ?? '')} kind="comments" commentId={commentId} paper={paper} copy={copy} locale={locale} />
+        <PublicRoundRecords key={paper.id + refresh + 'versions'} kind="versions" paper={paper} copy={copy} locale={locale} />
+      </>}
       {subject && paper.canReportConcern && <ReportForm endpoint={endpoint + '/concerns'} subject={subject} copy={copy} />}
     </>}
     {!paper && error && <button className="secondary-button" onClick={() => setRefresh(value => value + 1)}>{copy.retry}</button>}
@@ -182,7 +272,7 @@ export default function PapersPage({ locale, subject, query }: { locale: Locale;
   const id = query.get('id')
   const mine = Boolean(subject && query.get('view') === 'mine')
   const href = pageHref(locale, 'papers')
-  if (id) return <main className="shell papers-page"><Detail key={id} locale={locale} subject={subject} id={id} mine={mine} copy={copy} /></main>
+  if (id) return <main className="shell papers-page"><Detail key={id} commentId={query.get('comment')} locale={locale} subject={subject} id={id} mine={mine} copy={copy} /></main>
   return <main className="shell papers-page">
     {mine ? <>
       <a className="back-link" href={href}>← {copy.heading}</a>
