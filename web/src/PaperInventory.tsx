@@ -4,7 +4,7 @@ import { useLayoutEffect, useSyncExternalStore } from 'react'
 import { ChevronDown } from 'lucide-react'
 import { MathText } from './MathText'
 import { navigationEvent, type Locale } from './locale'
-import { dispositions, type DispositionKind, type Paper, type PaperPoint, type PlanResult } from './papers'
+import { dispositions, hasPublicProblem, roundProblemItems, type DispositionKind, type Paper, type PaperPoint, type PlanResult } from './papers'
 import { problemHref } from './problems'
 import './paperInventory.css'
 
@@ -19,12 +19,36 @@ export function ResultTarget({ kind, target, locale, points }: {
   return index >= 0 ? <a href={'#point-' + (index + 1)}>{target}</a> : <span>{target}</span>
 }
 
+function ProblemPublication({ result, locale, copy }: { result: PlanResult; locale: Locale; copy: Copy }) {
+  const stage = result.publicationStage
+  const stageLabel = stage ? copy['stage-' + stage] ?? stage : result.kind === 'create' && copy.unknown
+  return <>
+    {result.problemId && (hasPublicProblem(result)
+      ? <a href={problemHref(locale, result.problemId)}>{result.problemId}</a> : <code>{result.problemId}</code>)}
+    {stageLabel && <> <span className="paper-publication-stage">{stageLabel}</span></>}
+  </>
+}
+
+export function RoundProblems({ paper, results, locale, copy }: {
+  paper: Paper; results: ReadonlyMap<string, PlanResult>; locale: Locale; copy: Copy
+}) {
+  const items = roundProblemItems(paper.points, results)
+  if (!items.length) return null
+  return <div className="paper-round-problems">
+    <h3 id="round-problems-heading">{copy.roundProblems}</h3>
+    <ul aria-labelledby="round-problems-heading" role="list">{items.map(({ number, result }) =>
+      <li key={result.locator}>
+        <div><a href={'#point-' + number}>{copy.itemNumber.replace('{n}', String(number))}</a>
+          {' · '}{copy['result-' + result.kind]}</div>
+        <ProblemPublication result={result} locale={locale} copy={copy} />
+      </li>)}</ul>
+  </div>
+}
+
 function Receipt({ copy, result, paper, locale }: { copy: Copy; result: PlanResult; paper: Paper; locale: Locale }) {
   return <p className="paper-receipt"><strong>{copy.result} · {copy['result-' + result.kind]}</strong>{' '}
     {result.draftId && <><span>{copy.draftId} </span><code>{result.draftId}</code>{' '}</>}
-    {result.problemId && (result.kind === 'local' || result.publicationStage === 'ready'
-      ? <a href={problemHref(locale, result.problemId)}>{result.problemId}</a> : <code>{result.problemId}</code>)}
-    {result.publicationStage && <> · {copy['stage-' + result.publicationStage] ?? result.publicationStage}</>}
+    <ProblemPublication result={result} locale={locale} copy={copy} />
     {result.target && result.target !== result.problemId && <ResultTarget kind={result.kind} target={result.target} locale={locale} points={paper.points} />}
   </p>
 }
@@ -90,7 +114,9 @@ function subscribeAddress(listener: () => void) {
 }
 const currentAddress = () => window.location.href
 
-export function PaperInventory({ paper, locale, copy }: { paper: Paper; locale: Locale; copy: Copy }) {
+export function PaperInventory({ paper, results, locale, copy }: {
+  paper: Paper; results: ReadonlyMap<string, PlanResult>; locale: Locale; copy: Copy
+}) {
   const address = useSyncExternalStore(subscribeAddress, currentAddress)
   const url = new URL(address)
   const fragment = /^#point-(heading-)?([1-9]\d*)$/.exec(url.hash)
@@ -103,7 +129,6 @@ export function PaperInventory({ paper, locale, copy }: { paper: Paper; locale: 
   const requestedFilter = dispositions.find(kind => kind === url.searchParams.get('disposition') && counts.has(kind))
   // A source link can lead to a main item outside the current filter.
   const filter = selected && selected.disposition?.kind !== requestedFilter ? undefined : requestedFilter
-  const results = new Map(paper.planResults?.map(result => [result.locator, result]))
 
   function filterHref(kind?: DispositionKind) {
     const next = new URL(address)

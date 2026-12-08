@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { ownerActions, paperHistoryDays, paperProgress, paperStages, type Paper } from './papers.ts'
+import { hasPublicProblem, ownerActions, paperHistoryDays, paperProgress, paperStages, roundProblemItems, type Paper, type PlanResult } from './papers.ts'
 
 const paper: Paper = {
   id: 'frozen-round', title: 'An example', status: 'changes-requested', pointCount: 1, isOwner: true,
@@ -71,4 +71,29 @@ test('the history groups instants by UTC day and keeps untimed reports out of th
   const early = paperHistoryDays({ submittedAt: history.submittedAt, milestones: [], review: null })
   assert.equal(early.days.length, 1)
   assert.equal(early.days[0].review, undefined)
+})
+
+test('only site problem receipts from this round appear in inventory order, including partial execution', () => {
+  const points = ['proposed', 'reuse', 'external', 'new', 'derived', 'uncertain'].map(locator => ({ locator }))
+  const receipts: PlanResult[] = [
+    { locator: 'new', kind: 'create', problemId: 'E6ED', publicationStage: 'queued' },
+    { locator: 'external', kind: 'external', target: 'https://example.org/work' },
+    { locator: 'reuse', kind: 'local', problemId: '48E4' },
+    { locator: 'derived', kind: 'derived', target: 'new' },
+    { locator: 'uncertain', kind: 'uncertain' },
+  ]
+  const results = new Map(receipts.map(receipt => [receipt.locator, receipt]))
+  assert.deepEqual(roundProblemItems(points, results), [
+    { number: 2, result: receipts[2] }, { number: 4, result: receipts[0] },
+  ])
+  assert.deepEqual(roundProblemItems(points, new Map()), [])
+})
+
+test('a new problem ID becomes a public link only with a ready receipt', () => {
+  for (const publicationStage of [undefined, 'queued', 'provisioning', 'failed', 'deleted', 'future']) {
+    assert.equal(hasPublicProblem({ locator: 'item', kind: 'create', problemId: 'E6ED', publicationStage }), false)
+  }
+  assert.equal(hasPublicProblem({ locator: 'item', kind: 'create', problemId: 'E6ED', publicationStage: 'ready' }), true)
+  assert.equal(hasPublicProblem({ locator: 'item', kind: 'local', problemId: '48E4' }), true)
+  assert.equal(hasPublicProblem({ locator: 'item', kind: 'create', publicationStage: 'ready' }), false)
 })

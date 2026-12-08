@@ -54,6 +54,8 @@
   "withdrawn": "Withdrawn",
   "unknown": "Stage unconfirmed",
   "roundProgress": "Consensus for this round",
+  "roundProblems": "Site problems in this round",
+  "itemNumber": "Item {n}",
   "roundStages": "Standard inventory workflow",
   "phase-review": "Independent review",
   "phase-execute": "Create and link",

@@ -55,6 +55,8 @@
   "withdrawn": "已撤回",
   "unknown": "阶段待确认",
   "roundProgress": "本轮共识",
+  "roundProblems": "本轮关联的站内题目",
+  "itemNumber": "第 {n} 项",
   "roundStages": "论文清单的常规流程",
   "phase-review": "独立核验",
   "phase-execute": "建题与关联",
