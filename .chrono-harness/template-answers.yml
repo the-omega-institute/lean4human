@@ -65,6 +65,8 @@ portable_guides: false
 project_guide: |-
     本仓的开发沟通、协作文档、Issue 和 PR 说明默认使用简体中文。Agent 在本仓工作时，进度更新、提问和最终回复默认使用简体中文。
 
+    本仓任务一律将 `ChronoAIProject/NyxID` 仓库视为只读。禁止直接或委派修改该仓库的代码、文档、分支、Issue 和 PR。集成问题在本仓或负责的 Lean4Human 技能仓处理。允许正常登录 NyxID 和调用服务。
+
     本地开发运行 `mise run app-dev`。修改 Rust 业务逻辑时，从生产函数的契约、证明根和测试计划开始，参见 [Rust 业务验证](.chrono-harness/USAGE.zh.md#rust-verus)。
 
     接入应用功能时，React、TypeScript 和 Vite 负责网页，Summer 装配共享组件，Axum 提供 HTTP，Tokio 运行异步服务，MongoDB 保存和查询数据。需要串行处理命令时使用 Kameo actor。无人值守榜单由常驻 actor 自行计时、刷新和保存快照，HTTP 向它读取结果。独立业务调度可按需接入 summer-job。选型、接入位置和定时任务的启动与验收见 [应用框架 skill](.agents/skills/app-frameworks/SKILL.md)。
