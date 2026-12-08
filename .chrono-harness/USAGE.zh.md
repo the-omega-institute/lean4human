@@ -4,6 +4,19 @@
 
 在仓库根目录运行 `mise trust` 和 `mise run harness-setup`。默认的 `pinned` 策略从[已提交的 mise 配方](../.config/mise/conf.d/chrono-harness.toml)读取版本和当前平台的 SHA-256。干净 CI 安装同一组工具。临时试用其他通道后，再执行默认安装即可恢复仓库固定的选版。
 
+### 提交第一张配置 PR
+
+新仓只有一个无父提交时，在检出根目录完成设置，然后以远端默认分支为起点建立第一棵集成工作树。
+
+```sh
+mise exec -- chrono-worktree start --host-root . --config .chrono-harness/worktree.json --kind integration --name first-setup --path ../first-setup
+cd ../first-setup
+mise trust
+mise run harness-setup
+```
+
+将生成的宿主配置提交到这棵工作树，并向默认分支提出 PR。有了后继提交之后，创建工作树会使用登记的工作流目标。
+
 ### 更新上游模板
 
 Lean4Human 从 Chrono App Template 的 dev 分支更新。Copier 根据 `template-answers.yml` 管理工具选择。本仓维护自己的[应用文件登记](FILEMAP.json)。[上游模板](https://github.com/ChronoAIProject/chrono-app-template)
