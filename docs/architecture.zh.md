@@ -86,7 +86,7 @@ Entity.execute
 
 ### 讨论写入与断言判重
 
-**普通读写用 MongoDB。** 讨论、评论和 OAuth 授权只需要当前状态。模板直接按文档检查权限。发布回复时，MongoDB 确认条件更新命中目标话题后，API 才返回 HTTP 201。API 重启后，下一次请求仍从同一 MongoDB 集合读取话题和回复。公开讨论列表用 `visibility` 和 `_id` 的复合索引做游标分页。流量增加时，负载均衡可把请求分给多个 API 副本，同时要核对查询计划、连接数和数据库容量。[讨论空间与存储](../api/README.zh.md#讨论空间)
+**普通读写用 MongoDB。** 讨论、评论和 OAuth 授权只需要当前状态。模板直接按文档检查权限。发布回复时，MongoDB 确认条件更新命中目标话题后，API 才返回 HTTP 201。API 重启后，下一次请求仍从同一 MongoDB 集合读取话题和回复。流量增加时，负载均衡可把请求分给多个 API 副本，同时要核对查询计划、连接数和数据库容量。[讨论空间与存储](../api/README.zh.md#讨论空间)
 
 **需要命令顺序或历史恢复时用 Kameo 事件溯源。** ReplayGuard 记录已经消费的一次性断言。订单系统可以每个订单一条流，不同订单交给不同 worker 并行处理。同一条热点流的写入仍要串行。模板的 ReplayGuard 按签发方、受众和服务共享流，单纯增加 API 副本无法提高这条流的写入上限。
 
@@ -104,6 +104,25 @@ Entity.execute
 每道已发布的题目最多贡献一分。门户核对题仓受保护 main 的第一父提交历史、原 PR 作者和当前目标的证明或否证回执，把首解的回执 ID 与合入提交固定在题目上。题目详情用这份记录展示作者、PR 和合入提交。匿名接口 `GET /api/v1/leaderboard` 按这份记录的 GitHub 数字 ID 汇总题数，并依原文表述标签给首解分类。每份十分钟快照从全部贡献者中分别选出原文已证（`formalizations`）和猜想或开放问题（`openResolutions`）的正分前 100 人。页面读取同一快照中的两份榜单。v1 响应同时保留原有的总榜字段 `entries`。通过验证的后续解答仍可在个人贡献和题目验证历史中查看。[计分规格](../spec/catalog.zh.md#按被接纳的首解题数比较贡献者)
 
 排行榜页与首页/故事页的命题账本概览条均在打开后立即读快照，并在每个十分钟 UTC 边界自动同步；当新快照仍在生成时保留上次成功内容与时间，稍后补读一次。[计分规格](../spec/catalog.zh.md#按被接纳的首解题数比较贡献者) · [公开聚合 Actor 路线图 #288](https://github.com/the-omega-institute/lean4human/issues/288)
+
+### 游标分页与索引
+
+模板用 summer 0.7.2 和 summer-web 0.7.3 装配 Axum API，由 MongoDB Rust 驱动 3.10.2 执行讨论查询并创建索引。使用 MySQL、PostgreSQL 或 SQLite 的 SQL 应用可采用 Summer SeaORM 插件的 `PaginationExt::page`。它接收页码和页长，先统计符合条件的总行数，再用 SQL `LIMIT` 和 `OFFSET` 读取指定页。MongoDB 讨论列表用本页最后一个可见话题的 ID 响应网页的“加载更多”。[模板依赖](../api/Cargo.lock) · [Summer WebPlugin](https://docs.rs/summer-web/0.7.3/summer_web/struct.WebPlugin.html) · [Summer SQL 分页](https://github.com/summer-rs/summer-rs/blob/018aeee8c9b483a0f4851f14e9761c876cb544cc/summer-sea-orm/src/pagination.rs#L254) · [SeaORM 查询](https://github.com/SeaQL/sea-orm/blob/2.0.0-rc.38/src/executor/paginator.rs#L45)
+
+公开话题按 `visibility: "public"` 筛选，以唯一且不可变的 `_id` 降序排列，最多读取 21 条。每页展示 20 条，读到第 21 条时，API 将第 20 条的 ID 作为 `nextCursor` 返回。下一次请求将它作为 `before`，沿用同一空间和筛选条件，增加 `_id < ObjectId(before)`。符合条件的记录不超过 20 条时，游标为 null。如果派生应用按可能有重复值的字段排序，再加一个稳定且唯一的字段区分同值记录，把两者都写入游标、范围条件和索引。[话题查询](../api/src/discussions.rs) · [分页边界](../api/src/pagination.rs) · [MongoDB 范围分页](https://github.com/mongodb/docs/blob/8240438911cf7b2a75f7609fb9a9f21c0034b05d/source/reference/method/cursor.skip.txt#L113)
+
+公开话题的 `public_feed` 索引按 `{visibility: 1, _id: -1}` 排列。个人和组织话题使用 `owner_feed`，键为 `{ownerType: 1, ownerId: 1, _id: -1}`。两种查询都先按前导字段等值筛选，MongoDB 可以定位到游标，再沿索引顺序读取后续记录。[索引定义](../api/src/store.rs) · [MongoDB 复合索引字段顺序](https://github.com/mongodb/docs/blob/8240438911cf7b2a75f7609fb9a9f21c0034b05d/source/tutorial/equality-sort-range-guideline.txt)
+
+从有代表性的一组公开话题中，取靠后某页返回的游标字符串，在 mongosh 中赋给 `before`，运行下列深页查询。测量首页时省略 `_id` 条件。两次使用同一批数据、筛选、投影和条数上限。
+
+```javascript
+db.discussionThreads.find(
+  { visibility: "public", _id: { $lt: ObjectId(before) } },
+  { comments: 0, body: 0 }
+).sort({ _id: -1 }).limit(21).explain("executionStats")
+```
+
+在获选计划中查看 `IXSCAN` 使用的索引是否为 `public_feed`，以及是否出现单独的 `SORT` 阶段。这个索引本身就能提供所需顺序。对仍有后续记录的满页，把 `totalKeysExamined`、`totalDocsExamined` 与查询返回的 21 条记录比较。首页和深页扫描数都接近 21，表明数据库能直接定位到该页。增加筛选条件可能需要检查更多候选记录。如果列表通过聚合判断哪些记录可见，测量完整管道，把条数限制之前的关联查询与筛选也计入。[MongoDB 执行统计](https://github.com/mongodb/docs/blob/8240438911cf7b2a75f7609fb9a9f21c0034b05d/source/reference/explain-results.txt)
 
 ### 查询投影与自动扩容
 

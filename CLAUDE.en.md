@@ -180,3 +180,7 @@ Clean promptly and preserve work. Use the host’s registered lifecycle entry to
 Use Simplified Chinese by default for development discussions, collaboration documents, and issue and pull request descriptions. Agents working in this repository default to Simplified Chinese for progress updates, questions, and final replies.
 
 Run `mise run app-dev` for local development.
+
+Use the production Rust contracts and the registered Verus operation when changing discussion pagination. [Rust business proofs](.chrono-harness/USAGE.md#rust-verus)
+
+Build the web UI with React, TypeScript and Vite. Summer assembles shared services, Axum handles HTTP, Tokio runs asynchronous work and MongoDB stores and queries data. Use a Kameo actor when commands need a single writer. For an unattended leaderboard, let the long-lived actor time its own refreshes and hold the snapshot. HTTP reads the result from that actor. An independent scheduling requirement can use summer-job. Follow the project skill for integration points, scheduler startup and unattended acceptance. [Application frameworks skill](.agents/skills/app-frameworks/SKILL.md)
