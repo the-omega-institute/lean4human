@@ -70,6 +70,9 @@ async fn proof_reads_log_provider_failures_without_changing_outcomes() {
             }),
         );
     let server = tokio::spawn(async move { axum::serve(listener, fixture).await });
+    // Parallel API tests can emit the shared timing callsite on other threads.
+    // Establish the application dispatcher before registering this local capture.
+    summer::log::install_bootstrap_logger();
     let capture = Capture::default();
     let writer = capture.clone();
     let subscriber = tracing_subscriber::fmt()
