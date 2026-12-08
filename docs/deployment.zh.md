@@ -75,3 +75,31 @@ nyxid proxy request chrono-cd "$base/status?$scope" --output json |
   jq --arg s "$service" '.services[$s].pods[] | select(.app_restarts > 0) | .name'
 nyxid proxy request chrono-cd "$base/logs?service=$service&pod=$pod&previous=true&tail=200&$scope" --output json
 ```
+
+## 按时间窗比较耗时
+
+复用上文的 `base` 和 `scope`。把 `start`、`end` 设为 RFC 3339 UTC 时间，例如 `2026-12-08T17:00:00Z` 和 `2026-12-08T19:00:00Z`。将 `web_service`、`api_service` 设为部署状态列出的服务名。三次查询分别在服务器上汇总该服务所有副本在窗口内完成的操作。
+
+```sh
+summary() {
+  service=$1 event_field=$2 event_name=$3 groups=$4 duration=$5
+  query=$(jq -nr --arg e "$event_field" --arg n "$event_name" --arg g "$groups" --arg d "$duration" '
+    "* | unpack_json | filter \($e):=\($n | tojson) | stats by (\($g)) count() as samples, sum(\($d)) as total, avg(\($d)) as mean, quantile(0.95, \($d)) as p95, max(\($d)) as maximum | sort by (total desc)" | @uri')
+  nyxid proxy request chrono-cd "$base/telemetry/logs?service=$service&start=$start&end=$end&query=$query&limit=1000&$scope" --output json |
+    jq -e 'if .lines == null then error(.message // "missing lines") else {start,end,truncated,groups:.count,lines} end'
+}
+summary "$web_service" event http_request 'method,route,status' duration_s
+summary "$api_service" fields.event http_request 'fields.method,fields.route,fields.status' fields.duration_ms
+summary "$api_service" fields.event operation_timing 'fields.operation,fields.outcome' fields.duration_ms
+```
+
+每一行的 `samples` 是该组的完成次数，`total` 是各次耗时之和。结果按累计耗时排序，同时给出均值、P95 和最大值。网页从 Nginx 收到首批请求字节计到请求结束，单位为秒。API 从进入中间件计到处理器返回响应，单位为毫秒。内部操作也用毫秒，并保留小数。网页和 API 分别接收网关分流后的请求。
+
+| 内部操作 | 一个样本的范围 |
+| --- | --- |
+| `dispatch.owner_lookup` | 一次 MongoDB 派单宿主查找，包括竞争后重读 |
+| `dispatch.local`、`dispatch.remote` | 一次本地或远程派单调用，远程调用含建立连接和等待宿主响应 |
+| `github_*_headers` | 一次建仓或核验所用 GitHub 客户端调用，从发送到收到响应头或传输失败，响应正文在此后读取 |
+| `snapshot_contributors`、`snapshot_taxonomy`、`snapshot_hot_problems` | 一次实际启动的快照读取，按成功或失败区分；同一窗口跳过的刷新不产生样本 |
+
+比较优化前后时选等长窗口、相同分组和相近流量，同时查看样本数。低频组的 P95 可能由单次请求决定。派单等待已包含在相应 HTTP 请求内，累计耗时也可能来自并发执行。跨版本滚动期间一个窗口可能包含多个版本。响应里的 `groups` 是返回的分组行数；`truncated` 为真时加上操作或路由过滤再查。窗口里没有完成记录时没有可解释的分位数。

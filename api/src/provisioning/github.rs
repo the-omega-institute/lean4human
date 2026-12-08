@@ -1542,6 +1542,13 @@ async fn send_logged(request: RequestBuilder, code: FailureCode) -> reqwest::Res
     })?;
     let method = request.method().clone();
     let path = endpoint(request.url()).to_owned();
+    let operation = match path.as_str() {
+        "/graphql" => "github_graphql_headers",
+        "download" => "github_download_headers",
+        _ if method == Method::GET || method == Method::HEAD => "github_rest_read_headers",
+        _ => "github_rest_write_headers",
+    };
+    let started = std::time::Instant::now();
     let mut response = client.execute(request).await.inspect_err(|cause| {
         let failure = if cause.is_timeout() {
             "timeout"
@@ -1550,8 +1557,18 @@ async fn send_logged(request: RequestBuilder, code: FailureCode) -> reqwest::Res
         } else {
             "request"
         };
+        crate::logging::operation_timing(operation, failure, started);
         tracing::warn!(event = "github_request_failed", error_code = ?code, %method, endpoint = path, failure);
     })?;
+    let outcome = match response.status().as_u16() / 100 {
+        1 => "http_1xx",
+        2 => "http_2xx",
+        3 => "http_3xx",
+        4 => "http_4xx",
+        5 => "http_5xx",
+        _ => "http_other",
+    };
+    crate::logging::operation_timing(operation, outcome, started);
     response.extensions_mut().insert(method);
     Ok(response)
 }
@@ -1978,6 +1995,7 @@ mod proof_merge_rules_tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
         let fixture = Router::new()
+            .route("/app/stalled", get(std::future::pending::<StatusCode>))
             .route(
                 "/repos/lean4human/example",
                 get(|| async {
@@ -2156,6 +2174,15 @@ mod proof_merge_rules_tests {
                 panic!("retryable conflicts must return from the response headers");
             };
             assert_eq!(conflict.http_status(), Some(StatusCode::CONFLICT));
+
+            let timeout = send_logged(
+                http.get(format!("{origin}/app/stalled"))
+                    .timeout(Duration::from_millis(60)),
+                FailureCode::InstallationUnavailable,
+            )
+            .await
+            .unwrap_err();
+            assert!(timeout.is_timeout());
         }
         .with_subscriber(subscriber)
         .await;
@@ -2167,6 +2194,45 @@ mod proof_merge_rules_tests {
         let events: Vec<Value> = events
             .lines()
             .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let timings: Vec<_> = events
+            .iter()
+            .map(|event| &event["fields"])
+            .filter(|fields| fields["event"] == "operation_timing")
+            .map(|fields| {
+                assert!(fields["duration_ms"].as_f64().unwrap() >= 0.0);
+                assert_eq!(fields.as_object().unwrap().len(), 4);
+                (
+                    fields["operation"].as_str().unwrap(),
+                    fields["outcome"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            timings,
+            [
+                ("github_rest_read_headers", "http_4xx"),
+                ("github_graphql_headers", "http_2xx"),
+                ("github_rest_read_headers", "http_5xx"),
+                ("github_rest_read_headers", "http_4xx"),
+                ("github_rest_read_headers", "http_4xx"),
+                ("github_rest_read_headers", "http_4xx"),
+                ("github_rest_read_headers", "http_2xx"),
+                ("github_rest_read_headers", "http_4xx"),
+                ("github_rest_read_headers", "http_4xx"),
+                ("github_rest_read_headers", "timeout"),
+            ]
+        );
+        let transport_failures: Vec<_> = events
+            .iter()
+            .map(|event| &event["fields"])
+            .filter(|fields| fields["event"] == "github_request_failed")
+            .collect();
+        assert_eq!(transport_failures.len(), 1);
+        assert_eq!(transport_failures[0]["failure"], "timeout");
+        let events: Vec<_> = events
+            .iter()
+            .filter(|event| event["fields"]["event"] == "github_response_failed")
             .collect();
         assert_eq!(events.len(), 8);
         let fields = &events[0]["fields"];

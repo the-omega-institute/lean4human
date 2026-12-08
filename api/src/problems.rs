@@ -992,6 +992,7 @@ pub(super) struct TaxonomySource(pub(super) Arc<store::Store>, pub(super) Arc<Pu
 impl SnapshotSource for TaxonomySource {
     type Snapshot = Arc<Taxonomy>;
     const UNAVAILABLE: ApiError = INVALID_RECORD;
+    const TIMING_OPERATION: &'static str = "snapshot_taxonomy";
 
     async fn load(&self, _: DateTime) -> Result<Self::Snapshot> {
         let collection = self.1.collection(&self.0).await?;

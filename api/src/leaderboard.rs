@@ -62,6 +62,7 @@ pub(super) struct ContributorSource(pub(super) Database);
 impl SnapshotSource for ContributorSource {
     type Snapshot = Leaderboard;
     const UNAVAILABLE: ApiError = BAD_DATA;
+    const TIMING_OPERATION: &'static str = "snapshot_contributors";
 
     async fn load(&self, at: DateTime) -> Result<Leaderboard> {
         let updated_at = at.try_to_rfc3339_string().map_err(|_| BAD_DATA)?;

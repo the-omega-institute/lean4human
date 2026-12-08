@@ -14,6 +14,7 @@ pub(super) const WINDOW_MS: i64 = 600_000;
 pub(super) trait SnapshotSource: Send + Sync + 'static {
     type Snapshot: Send + 'static;
     const UNAVAILABLE: ApiError;
+    const TIMING_OPERATION: &'static str;
 
     fn load(&self, at: DateTime) -> impl Future<Output = Result<Self::Snapshot>> + Send;
 }
@@ -101,7 +102,8 @@ impl<S: SnapshotSource> PeriodicSnapshot<S> {
     }
 
     async fn refresh(&mut self, at: DateTime) -> Result<()> {
-        self.snapshots.update(at, self.source.load(at)).await
+        let load = crate::logging::timed_result(S::TIMING_OPERATION, self.source.load(at));
+        self.snapshots.update(at, load).await
     }
 
     async fn refresh_and_schedule(&mut self, actor: &ActorRef<Self>) {
@@ -201,20 +203,57 @@ mod tests {
         assert_eq!(snapshots.until_next(at(13, 0, 0)), Duration::ZERO);
     }
 
-    struct TestSource;
+    struct TestSource {
+        fail_at: Option<DateTime>,
+    }
 
     impl SnapshotSource for TestSource {
         type Snapshot = DateTime;
         const UNAVAILABLE: ApiError = BAD_DATA;
+        const TIMING_OPERATION: &'static str = "snapshot_test";
 
         async fn load(&self, at: DateTime) -> Result<DateTime> {
+            if Some(at) == self.fail_at {
+                return Err(BAD_DATA);
+            }
             Ok(at)
         }
     }
 
     #[tokio::test]
+    async fn only_actual_snapshot_loads_produce_timing_samples() {
+        let failed_window = at(12, 10, 0);
+        let mut board = PeriodicSnapshot {
+            source: TestSource {
+                fail_at: Some(failed_window),
+            },
+            snapshots: Snapshots::default(),
+            wakeup: None,
+        };
+        let ((), records) = crate::logging::tests::capture(async {
+            board.refresh(at(12, 0, 0)).await.unwrap();
+            board.refresh(at(12, 9, 0)).await.unwrap();
+            assert!(board.refresh(failed_window).await.is_err());
+            board.refresh(at(12, 11, 0)).await.unwrap();
+        })
+        .await;
+        assert_eq!(board.latest(), Some(&at(12, 0, 0)));
+        let outcomes: Vec<_> = records
+            .iter()
+            .map(|record| &record["fields"])
+            .filter(|fields| fields["event"] == "operation_timing")
+            .map(|fields| {
+                assert_eq!(fields["operation"], "snapshot_test");
+                assert!(fields["duration_ms"].as_f64().unwrap() >= 0.0);
+                fields["outcome"].as_str().unwrap()
+            })
+            .collect();
+        assert_eq!(outcomes, ["ok", "error"]);
+    }
+
+    #[tokio::test]
     async fn startup_publishes_and_the_wakeup_does_not_keep_the_actor_alive() {
-        let actor = PeriodicSnapshot::spawn(TestSource);
+        let actor = PeriodicSnapshot::spawn(TestSource { fail_at: None });
         let first = actor.ask(GetSnapshot).await.unwrap();
         let next = DateTime::from_millis(first.timestamp_millis() + WINDOW_MS);
         actor.ask(RefreshAt(next)).await.unwrap();

@@ -106,9 +106,17 @@ async fn proof_reads_log_provider_failures_without_changing_outcomes() {
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
-    let [event, artifact] = events.as_slice() else {
+    let [graphql_timing, event, read_timing, artifact] = events.as_slice() else {
         panic!("{raw}")
     };
+    for (sample, operation) in [
+        (graphql_timing, "github_graphql_headers"),
+        (read_timing, "github_rest_read_headers"),
+    ] {
+        assert_eq!(sample["fields"]["event"], "operation_timing");
+        assert_eq!(sample["fields"]["operation"], operation);
+        assert_eq!(sample["fields"]["outcome"], "http_2xx");
+    }
     assert_eq!(event["fields"]["operation"], "workflowSource");
     assert_eq!(event["fields"]["http_status"], 200);
     assert_eq!(event["fields"]["github_request_id"], "BEAD:1234");

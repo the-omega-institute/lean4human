@@ -75,3 +75,31 @@ nyxid proxy request chrono-cd "$base/status?$scope" --output json |
   jq --arg s "$service" '.services[$s].pods[] | select(.app_restarts > 0) | .name'
 nyxid proxy request chrono-cd "$base/logs?service=$service&pod=$pod&previous=true&tail=200&$scope" --output json
 ```
+
+## Compare durations over a fixed window
+
+Reuse `base` and `scope` above. Set `start` and `end` to RFC 3339 UTC timestamps, for example `2026-12-08T17:00:00Z` and `2026-12-08T19:00:00Z`. Set `web_service` and `api_service` to the service names from deployment status. Each query aggregates operations completed within that window across all replicas of one service.
+
+```sh
+summary() {
+  service=$1 event_field=$2 event_name=$3 groups=$4 duration=$5
+  query=$(jq -nr --arg e "$event_field" --arg n "$event_name" --arg g "$groups" --arg d "$duration" '
+    "* | unpack_json | filter \($e):=\($n | tojson) | stats by (\($g)) count() as samples, sum(\($d)) as total, avg(\($d)) as mean, quantile(0.95, \($d)) as p95, max(\($d)) as maximum | sort by (total desc)" | @uri')
+  nyxid proxy request chrono-cd "$base/telemetry/logs?service=$service&start=$start&end=$end&query=$query&limit=1000&$scope" --output json |
+    jq -e 'if .lines == null then error(.message // "missing lines") else {start,end,truncated,groups:.count,lines} end'
+}
+summary "$web_service" event http_request 'method,route,status' duration_s
+summary "$api_service" fields.event http_request 'fields.method,fields.route,fields.status' fields.duration_ms
+summary "$api_service" fields.event operation_timing 'fields.operation,fields.outcome' fields.duration_ms
+```
+
+Each row gives its completion count (`samples`), cumulative duration (`total`), mean, P95 and maximum. Rows are sorted by cumulative duration. Nginx measures seconds from the first request bytes to request completion. The API measures milliseconds from middleware entry until the handler returns a response. Internal operations also report milliseconds, including fractions. The gateway routes web and API requests separately.
+
+| Internal operation | One sample covers |
+| --- | --- |
+| `dispatch.owner_lookup` | One MongoDB lookup of the dispatch host, including a reread after contention |
+| `dispatch.local`, `dispatch.remote` | One dispatch call through the local or remote actor, including connection setup and the reply for remote calls |
+| `github_*_headers` | A GitHub client call during provisioning or verification, from send until response headers or transport failure. Body reads follow this boundary. |
+| `snapshot_contributors`, `snapshot_taxonomy`, `snapshot_hot_problems` | One attempted snapshot load, grouped by outcome. Skipped refreshes produce no load sample. |
+
+Compare equal windows, the same groups and similar traffic before and after an optimization. Read P95 alongside sample count, especially for low-volume groups where one request can determine the percentile. HTTP duration already includes synchronous dispatch waits. Concurrent operations can overlap, and a window spanning a rollout may include multiple versions. The response's `groups` counts returned rows. If `truncated` is true, add a route or operation filter and repeat the query. A window without completed samples has no meaningful percentile.

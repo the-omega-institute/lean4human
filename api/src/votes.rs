@@ -212,6 +212,7 @@ struct HotDisplay {
 impl SnapshotSource for HotProblemsSource {
     type Snapshot = HotSnapshot;
     const UNAVAILABLE: ApiError = UNAVAILABLE;
+    const TIMING_OPERATION: &'static str = "snapshot_hot_problems";
 
     async fn load(&self, _: DateTime) -> Result<HotSnapshot> {
         self.votes.collection(&self.store.db).await?;
