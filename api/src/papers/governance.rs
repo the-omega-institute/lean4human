@@ -1,5 +1,6 @@
 //! Evidence, scoped restrictions and appeals. Each case and its decision are durable.
 use super::*;
+use crate::publication_policy::assignment as policy;
 
 fn cases(a: &App) -> Collection<Document> {
     a.store.durable_collection("paperCases")
@@ -45,23 +46,28 @@ pub(in crate::papers) async fn credits(rounds: &Collection<Document>, key: &str)
     let missed = doc! {"$add":[{"$ifNull":[format!("${count}"),0_i64]},overdue_count]};
     let mut totals = rounds.aggregate([
         doc! {"$match":{"$or":[{"credits":key},{&count:{"$exists":true}},{"tickets":{"$elemMatch":due}}]}},
-        doc! {"$group":{"_id":null,"balance":{"$sum":{"$subtract":[earned,missed]}}}},
+        doc! {"$group":{"_id":null,"earned":{"$sum":earned},"missed":{"$sum":missed}}},
     ]).await?;
     totals
         .try_next()
         .await?
-        .map(|row| row.get_i64("balance").map_err(|_| DATA))
+        .map(|row| {
+            let earned = row.get_i64("earned").map_err(|_| DATA)?;
+            let missed = row.get_i64("missed").map_err(|_| DATA)?;
+            policy::balance(earned, missed).ok_or(DATA)
+        })
         .transpose()
         .map(|balance| balance.unwrap_or(0))
 }
 
 pub(in crate::papers) async fn submission_limit(a: &App, key: &str, credits: i64) -> Result<i32> {
-    match restriction(a, key).await?.as_str() {
-        "normal" => Ok(if credits >= 3 { 2 } else { 1 }),
-        "downgraded" => Ok(1),
-        "banned" => Ok(0),
-        _ => Err(DATA),
-    }
+    let standing = match restriction(a, key).await?.as_str() {
+        "normal" => policy::Standing::Normal,
+        "downgraded" => policy::Standing::Downgraded,
+        "banned" => policy::Standing::Banned,
+        _ => return Err(DATA),
+    };
+    Ok(policy::submission_limit(standing, credits))
 }
 fn case_view(row: &Document) -> Result<Value> {
     let mut v = json!({"id":id(row)?});

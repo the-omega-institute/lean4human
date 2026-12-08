@@ -1,6 +1,7 @@
 //! Bounded projections for the review scheduler and idempotent, lease-fenced ticket writes.
 use super::community::{authors, check_reviewer, docs, revision, text_field, REVIEWABLE};
 use super::*;
+use crate::publication_policy::assignment as policy;
 use kameo::{
     actor::ActorRef,
     message::{Context, Message},
@@ -9,7 +10,6 @@ use kameo::{
 use mongodb::bson::DateTime;
 use std::{convert::Infallible, sync::Weak};
 
-const ASSIGNMENT_TTL_MS: i64 = 2 * 60 * 60 * 1000;
 const LOST_LEASE: ApiError = ApiError(
     StatusCode::SERVICE_UNAVAILABLE,
     "paper_dispatch_lease_expired",
@@ -85,6 +85,13 @@ async fn own_assignment(
         .find(|t| t.get_str("account").ok() == Some(key))
         .ok_or(DATA)?;
     if ticket.get_bool("claimed").ok() != Some(true) {
+        let claimed = tickets
+            .iter()
+            .filter(|t| t.get_bool("claimed").ok() == Some(true))
+            .count();
+        if available(&row, i32::try_from(claimed).map_err(|_| DATA)?)? <= 0 {
+            return Ok(Some(assignment(&row, ticket)?));
+        }
         // A holder returning from an older release keeps the original ID and expiry.
         // Reserve a current seat if one remains; a live legacy report may still finish either way.
         let mut guard = revision(&row)?;
@@ -93,10 +100,7 @@ async fn own_assignment(
             doc! {"$elemMatch":{"account":key,"id":text_field(ticket,"id")?,
             "expiresAt":{"$gt":now},"claimed":{"$ne":true}}},
         );
-        guard.insert(
-            "$expr",
-            doc! {"$and":[lease_valid,{"$gt":[remaining_seats(),0]}]},
-        );
+        guard.insert("$expr", lease_valid.clone());
         rounds
             .update_one(
                 guard,
@@ -119,13 +123,26 @@ fn assignment(row: &Document, ticket: &Document) -> Result<Value> {
     )
 }
 
+fn claimed_seats() -> Document {
+    doc! {"$size":{"$filter":{"input":{"$ifNull":["$tickets",[]]},
+    "as":"ticket","cond":{"$eq":["$$ticket.claimed",true]}}}}
+}
+
+// Keep the indexed eligibility and random sampling inside MongoDB. Both ticket
+// writes authorize their actual reservation from the sampled revision's inputs.
 fn remaining_seats() -> Document {
-    let required = doc! {"$cond":[{"$eq":["$status","adjudicating"]},1,
+    let required = doc! {"$cond":[{"$eq":["$status","adjudicating"]},policy::REFEREES_REQUIRED,
     {"$subtract":[{"$ifNull":["$approvalThreshold",3]},{"$ifNull":["$approvals",0]}]}]};
-    let reserved = doc! {"$size":{"$filter":{"input":{"$ifNull":["$tickets",[]]},
-    "as":"ticket","cond":{"$eq":["$$ticket.claimed",true]}}}};
-    // One additional reviewer can work while another account holds its seat.
-    doc! {"$subtract":[{"$add":[required, 1_i64]}, reserved]}
+    doc! {"$subtract":[{"$add":[required,i64::from(policy::REDUNDANT_SEATS)]},claimed_seats()]}
+}
+
+fn available(row: &Document, claimed: i32) -> Result<i64> {
+    Ok(policy::remaining(
+        text_field(row, "status")? == "adjudicating",
+        row.get_i32("approvalThreshold").unwrap_or(3),
+        row.get_i32("approvals").unwrap_or(0),
+        claimed,
+    ))
 }
 
 /// Fold expired tickets into counters before reusing the slots. A ticket ID can match
@@ -148,9 +165,19 @@ async fn collect_expired(
         for ticket in docs(&row, "tickets")? {
             let id = text_field(ticket, "id")?;
             let mut increment = doc! {"reviewRevision":1_i64};
-            if ticket.get_i32("timeoutPenalty").ok() == Some(1) {
+            let deadline = ticket
+                .get_datetime("expiresAt")
+                .map_err(|_| DATA)?
+                .timestamp_millis();
+            let marked = ticket.get_i32("timeoutPenalty").ok() == Some(1);
+            let Some(debit) =
+                policy::collect_timeout(Some(deadline), marked, now.timestamp_millis())
+            else {
+                continue;
+            };
+            if debit > 0 {
                 let account = text_field(ticket, "account")?;
-                increment.insert(format!("reviewTimeouts.{account}"), 1_i64);
+                increment.insert(format!("reviewTimeouts.{account}"), debit);
             }
             rounds
                 .update_one(
@@ -189,7 +216,8 @@ pub(crate) async fn inspect(app: &App, query: Inspect) -> Result<Inspection> {
                 doc! {"$match":&eligible},
                 doc! {"$sample":{"size":wanted as i64}},
                 doc! {"$project":{"_id":1,"owner":1,"status":1,"reviewRevision":1,
-                "supersedes":1,"decisionSlot":1,"reviewAuthors":1,"available":remaining_seats(),
+                "supersedes":1,"decisionSlot":1,"reviewAuthors":1,"approvalThreshold":1,"approvals":1,
+                "claimed":claimed_seats(),
                 "leaseValid":&lease_valid}},
             ])
             .await?;
@@ -207,10 +235,13 @@ pub(crate) async fn inspect(app: &App, query: Inspect) -> Result<Inspection> {
             {
                 continue;
             }
+            let seats = available(&row, row.get_i32("claimed").map_err(|_| DATA)?)?;
+            if seats <= 0 {
+                continue;
+            }
             candidates.push(Candidate {
                 round,
-                available: usize::try_from(row.get_i64("available").map_err(|_| DATA)?)
-                    .map_err(|_| DATA)?,
+                available: usize::try_from(seats).map_err(|_| DATA)?,
                 guard: revision(&row)?,
             });
         }
@@ -234,7 +265,7 @@ pub(crate) async fn commit(app: &App, plan: Commit) -> Result<Outcome> {
     check_reviewer(app, &plan.account).await?;
     let id = plan.ticket.to_hex();
     let issued = plan.ticket.timestamp();
-    let expires = DateTime::from_millis(issued.timestamp_millis() + ASSIGNMENT_TTL_MS);
+    let expires = DateTime::from_millis(policy::expires_at(issued.timestamp_millis()).ok_or(DATA)?);
     let lease_valid = doc! {"$lt":["$$NOW",plan.until]};
     let mut guard = plan.candidate.guard.clone();
     guard.insert(

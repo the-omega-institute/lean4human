@@ -64,6 +64,8 @@
 
 在现有应用的 `lean4human-api` 服务查询存储日志。LogsQL 用 `fields.round_id:"轮次ID"` 串起投稿、收票、决定、执行和题号分配；用 `fields.problem_id:"完整题号"` 查看某一题的发布阶段和失败代码。票数与该版门槛分别是 `fields.approvals` 和 `fields.threshold`。HTTP 请求可用响应的 `x-request-id` 对应 `fields.request_id`。日志只记录服务端判定和公开业务标识，权限与业务状态以站内持久回执为准。
 
+每次派单的到期时间、候选版本的实际余席、actor 对在途预留的判断、单票超时结算、账户余额及投稿额度由 `verify.publication` 验证。对任意有效时间戳，等于截止时刻即已过期。证明组合了同票首次结算、删除后再结算和提前撤销后再结算。存储接入依赖 MongoDB 按版本和票号匹配，在同一文档内原子移除该票并增加超时次数。MongoDB 的时间比较、随机采样、聚合和多副本切换由 API 回归用例验收。[派单策略](../api/src/publication_policy/assignment.rs) · [核验回归](../api/tests/paper_community.rs) · [跨副本回归](../api/tests/paper_dispatch.rs)
+
 ## 交付与验收
 
 1. 用多版本、多条目和遗漏附录的案例验证作者处置与复核，检查匹配旧题、外部定理和直接推导的条目。[清单和证据 #369](https://github.com/the-omega-institute/lean4human/issues/369)
