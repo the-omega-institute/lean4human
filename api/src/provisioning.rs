@@ -1,3 +1,4 @@
+use summer::tracing;
 mod github;
 mod target;
 pub(crate) use target::{complete_review_packets, publication_manuscript};
@@ -193,20 +194,23 @@ impl ProblemProvisioner {
                 let snapshot = match prepare {
                     Ok(snapshot) => snapshot,
                     Err(error) => {
-                        eprintln!("Proof webhook migration for {name} remains pending: {error:?}");
+                        tracing::warn!(event = "proof_webhook_migration_pending", code = ?error.code);
                         continue;
                     }
                 };
                 if let Err(error) = crate::proofs::reconcile_open_proof_pulls(app, &topic).await {
-                    eprintln!("Open proof PR reconciliation for {name} remains pending: {error:?}");
+                    tracing::warn!(event = "proof_pull_reconciliation_pending", code = error.1);
                     continue;
                 }
                 documents.update_one(snapshot, doc!{"$set":{"provisioning.pullRequestsReconciled":true}}).await?;
             }
             Ok(())
         }.await;
-        if let Err(error) = result {
-            eprintln!("Could not finish proof webhook migration: {error}");
+        if result.is_err() {
+            tracing::error!(
+                event = "proof_webhook_migration_failed",
+                code = "database_unavailable"
+            );
         }
     }
 
@@ -339,7 +343,7 @@ impl ProblemProvisioner {
         }
         loop {
             if let Err(error) = self.verify_pending_publishers().await {
-                eprintln!("Publisher completion recovery failed: {error:?}");
+                tracing::error!(event = "publisher_completion_recovery_failed", code = ?error);
             }
             // Wake immediately on local intake, and periodically recover work left by
             // another replica or an unavailable database.

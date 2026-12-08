@@ -106,7 +106,11 @@ impl<S: SnapshotSource> PeriodicSnapshot<S> {
 
     async fn refresh_and_schedule(&mut self, actor: &ActorRef<Self>) {
         if let Err(error) = self.refresh(DateTime::now()).await {
-            eprintln!("{} refresh failed: {error:?}", std::any::type_name::<S>());
+            tracing::warn!(
+                event = "snapshot_refresh_failed",
+                source = std::any::type_name::<S>(),
+                code = error.1
+            );
         }
         let delay = self.snapshots.until_next(DateTime::now());
         let actor = actor.downgrade();

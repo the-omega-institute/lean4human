@@ -702,7 +702,7 @@ async fn update_pull_access(
     {
         if !problem.contains_key("acceptedSolution") {
             if let Err(error) = registration.save_first_solution(app, problem, &first).await {
-                eprintln!("First solution recovery for {slug}: {error:?}");
+                tracing::error!(event = "first_solution_save_failed", code = error.1);
             }
         }
         registration
@@ -813,12 +813,12 @@ pub(crate) async fn run_pending(app: &App) {
     }
     let backfill = async {
         if let Err(error) = recover_accepted_solutions(app).await {
-            eprintln!("First solution recovery failed: {error:?}");
+            tracing::error!(event = "first_solution_recovery_failed", code = error.1);
         }
     };
     let pr_dates = async {
         if let Err(error) = recover_pr_creation_times(app, "https://api.github.com").await {
-            eprintln!("PR creation time recovery failed: {error:?}");
+            tracing::error!(event = "pull_creation_time_recovery_failed", code = error.1);
         }
     };
     tokio::join!(backfill, pr_dates, run_receipt_inbox(app));
@@ -830,7 +830,9 @@ async fn run_receipt_inbox(app: &App) {
         match process_pending(app).await {
             Ok(RECEIPT_BATCH_SIZE) => continue,
             Ok(_) => {}
-            Err(error) => eprintln!("Proof completion recovery failed: {error:?}"),
+            Err(error) => {
+                tracing::error!(event = "proof_completion_recovery_failed", code = error.1)
+            }
         }
         tokio::select! {
             _ = app.proof_wakeup.notified() => {},
@@ -892,10 +894,7 @@ pub(crate) async fn process_pending_with_timeout(
         )
         .await
         .unwrap_or_else(|_| {
-            eprintln!(
-                "Proof completion verification timed out for {:?}",
-                saved.get("_id")
-            );
+            tracing::warn!(event = "proof_completion_verification_timeout");
             Ok(ReceiptStatus::pending(VERIFICATION_TIMED_OUT))
         });
         match verification {
@@ -1801,7 +1800,10 @@ async fn recover_pr_creation_times(app: &App, api_origin: &str) -> Result<()> {
         let pull = match checked_pull(&app.http, &endpoint, repository, number).await {
             Ok(pull) => pull,
             Err(error) => {
-                eprintln!("PR creation time for repository {repository}, PR {number}: {error}");
+                tracing::warn!(
+                    event = "pull_creation_time_lookup_failed",
+                    upstream_status = error.status().map(|s| s.as_u16())
+                );
                 if matches!(
                     error.status(),
                     Some(StatusCode::FORBIDDEN | StatusCode::TOO_MANY_REQUESTS)

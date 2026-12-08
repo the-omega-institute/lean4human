@@ -2,6 +2,8 @@
 !api/
 !api/Cargo.toml
 !api/Cargo.lock
+!api/config/
+!api/config/app.toml
 !api/src/
 !api/src/**
 !app.config.json

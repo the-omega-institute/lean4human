@@ -97,9 +97,10 @@ impl Store {
                 )
                 .await
                 {
-                    Ok(Ok(receipt)) => eprintln!("Catalog tag migration: {receipt}"),
-                    _ => eprintln!(
-                        "Catalog tag migration: inventory unavailable (updated {migrated})"
+                    Ok(Ok(receipt)) => tracing::info!(event = "catalog_tag_migration", %receipt),
+                    _ => tracing::warn!(
+                        event = "catalog_tag_inventory_unavailable",
+                        updated = migrated
                     ),
                 }
                 Ok(problems)

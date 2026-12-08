@@ -2,6 +2,7 @@ FROM rust:1.97.0-slim-trixie@sha256:686a437ead83701e8f871e66e838c3ec55f46b5fc235
 WORKDIR /build/api
 COPY locales.json ../
 COPY api/Cargo.toml api/Cargo.lock ./
+COPY api/config/app.toml ./config/
 COPY api/src ./src
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/build/api/target \
@@ -9,7 +10,9 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 
 FROM gcr.io/distroless/cc-debian13:nonroot@sha256:cc66d222f0a7ec996b78a99fe76a969bc80b539a5016ad866c14d1949bc6d0ab
 ENV PORT=8080 APP_CONFIG_PATH=/app/app.config.json
-COPY app.config.json /app/
+WORKDIR /app
+COPY api/config/app.toml ./config/
+COPY app.config.json ./
 COPY --from=build /out-api /usr/local/bin/chrono-app-api
 USER 65532:65532
 EXPOSE 8080

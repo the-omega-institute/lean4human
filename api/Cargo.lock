@@ -498,7 +498,9 @@ dependencies = [
  "time",
  "tokio",
  "tower",
+ "tracing-subscriber",
  "url",
+ "uuid",
  "zip 9.9.0",
 ]
 

@@ -9,6 +9,7 @@ mod github;
 mod github_binding;
 mod identity;
 mod leaderboard;
+mod logging;
 mod pagination;
 mod papers;
 mod permissions;
@@ -35,7 +36,7 @@ use axum::{
 use kameo::actor::{ActorRef, Spawn};
 use serde_json::{json, Value};
 use std::{collections::HashMap, env, error::Error, sync::Arc, time::Duration};
-use summer::plugin::MutableComponentRegistry;
+use summer::{plugin::MutableComponentRegistry, tracing};
 use summer_web::{WebConfigurator, WebPlugin};
 
 #[derive(serde::Deserialize)]
@@ -134,9 +135,10 @@ pub struct Application {
     proof_wakeup: tokio::sync::Notify,
 }
 impl Application {
-    async fn new(config: Value, env: &Settings) -> std::result::Result<App, Box<dyn Error>> {
-        let mut config = catalog::AppConfig::parse(config, env)?;
-        let agent_service = catalog::AgentService::from_settings(env)?;
+    async fn new(config: Value, env: &Settings) -> std::result::Result<App, &'static str> {
+        let mut config = catalog::AppConfig::parse(config, env).map_err(|_| "app_config")?;
+        let agent_service =
+            catalog::AgentService::from_settings(env).map_err(|_| "catalog_service_config")?;
         // The account links and bundled widget use the hosted NyxID console.
         if env
             .get("NYXID_JWT_ISSUER")
@@ -148,34 +150,39 @@ impl Application {
         let http = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(8))
-            .build()?;
-        let browser = auth::Browser::new(env)?;
+            .build()
+            .map_err(|_| "initialize_http_client")?;
+        let browser = auth::Browser::new(env).map_err(|_| "browser_oauth_config")?;
         let base = env.get("NYXID_BASE_URL").cloned().unwrap_or_else(|| {
             browser.as_ref().map_or("https://api.nyxid.ai".into(), |b| {
                 b.discovery.origin().ascii_serialization()
             })
         });
-        let org_base = identity::endpoint(&base, false)?;
+        let org_base = identity::endpoint(&base, false).map_err(|_| "nyxid_origin")?;
         if org_base.path() != "/" {
-            return Err("NYXID_BASE_URL must be an origin".into());
+            return Err("nyxid_origin");
         }
-        let store = Arc::new(store::Store::new(env).await?);
-        let github = github::GitHub::new(env, browser.as_ref(), &store.db)?;
+        let store = Arc::new(
+            store::Store::new(env)
+                .await
+                .map_err(|_| "initialize_database")?,
+        );
+        let github =
+            github::GitHub::new(env, browser.as_ref(), &store.db).map_err(|_| "github_config")?;
         let deployed_org = env.get("NYXID_ORG_ID");
         let publisher_org = env.get("L4H_PUBLISHER_ORG_ID");
         if matches!((deployed_org, publisher_org), (Some(a), Some(b)) if a != b) {
-            return Err(
-                "NYXID_ORG_ID and L4H_PUBLISHER_ORG_ID must identify the same organization".into(),
-            );
+            return Err("organization_scope_mismatch");
         }
         let organization_id = deployed_org.or(publisher_org).cloned();
         if organization_id
             .as_deref()
             .is_some_and(|id| !auth::org_id(id))
         {
-            return Err("invalid NyxID organization ID".into());
+            return Err("organization_id");
         }
-        let problem_provisioner = provisioning::ProblemProvisioner::new(&store.db, env)?;
+        let problem_provisioner = provisioning::ProblemProvisioner::new(&store.db, env)
+            .map_err(|_| "provisioner_config")?;
         let app_secret = env
             .get("GITHUB_WEBHOOK_SECRET")
             .filter(|key| !key.is_empty());
@@ -183,9 +190,10 @@ impl Application {
             .get("GITHUB_REPOSITORY_WEBHOOK_SECRET")
             .filter(|key| !key.is_empty());
         if app_secret.is_some() && app_secret == repository_secret {
-            return Err("GitHub App and repository webhooks require distinct secrets".into());
+            return Err("webhook_secret_collision");
         }
-        let identity = identity::Verifier::new(env, &store.db, agent_service.as_ref())?;
+        let identity = identity::Verifier::new(env, &store.db, agent_service.as_ref())
+            .map_err(|_| "identity_verifier_config")?;
         let public_problems = Arc::new(problems::PublicProblems::default());
         let problem_votes = Arc::new(votes::ProblemVotes::default());
         Ok(Arc::new(Self {
@@ -228,7 +236,7 @@ impl Application {
         }))
     }
 }
-fn portal(app: App) -> summer::app::AppBuilder {
+fn register_routes(portal: &mut summer::app::AppBuilder, app: App) {
     let routes = catalog::routes()
         .route("/api/auth/nyxid/login", get(auth::login))
         .route(auth::AUTHORIZE_PATH, get(auth::authorize))
@@ -260,35 +268,71 @@ fn portal(app: App) -> summer::app::AppBuilder {
                 r
             },
         ))
+        .layer(axum::middleware::from_fn(logging::request))
         .with_state(app.clone());
-    let mut portal = summer::App::new();
     portal
-        .use_config_str("")
         .add_component(app)
         .add_router(routes)
         .add_plugin(WebPlugin);
-    portal
 }
 
 #[cfg(test)]
 async fn router(app: App) -> std::result::Result<Router, Box<dyn Error>> {
-    Ok(summer_web::finalize_router(&portal(app).build().await?, ""))
+    let mut portal = summer::App::new();
+    portal.use_config_str(include_str!("../config/app.toml"));
+    register_routes(&mut portal, app);
+    Ok(summer_web::finalize_router(&portal.build().await?, ""))
 }
 
-#[tokio::main]
-async fn main() -> std::result::Result<(), Box<dyn Error>> {
-    let env = env::vars().collect::<Settings>();
+async fn load_application(env: &Settings) -> std::result::Result<App, &'static str> {
     let config = std::fs::read_to_string(
         env.get("APP_CONFIG_PATH")
             .map(String::as_str)
             .unwrap_or("../app.config.json"),
-    )?;
-    let app = Application::new(serde_json::from_str(&config)?, &env).await?;
-    let runtime = portal(app.clone()).build().await?;
+    )
+    .map_err(|_| "read_config")?;
+    let config = serde_json::from_str(&config).map_err(|_| "parse_config")?;
+    Application::new(config, env).await
+}
+
+#[tokio::main]
+async fn main() -> std::process::ExitCode {
+    match serve().await {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(stage) => {
+            tracing::error!(event = "service_failed", stage);
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+async fn serve() -> std::result::Result<(), &'static str> {
+    let env = env::vars().collect::<Settings>();
+    let mut portal = summer::App::new();
+    portal.use_config_str(include_str!("../config/app.toml"));
+    let app = match load_application(&env).await {
+        Ok(app) => app,
+        Err(stage) => {
+            // Install the configured formatter even when the application cannot start.
+            portal.build().await.map_err(|_| "initialize_runtime")?;
+            return Err(stage);
+        }
+    };
+    register_routes(&mut portal, app.clone());
+    let runtime = portal.build().await.map_err(|_| "initialize_runtime")?;
     let api = summer_web::finalize_router(&runtime, "");
-    let port = env.get("PORT").map_or(Ok(3001), |p| p.parse::<u16>())?;
-    let listener = tokio::net::TcpListener::bind(("0.0.0.0", port)).await?;
-    println!("Chrono API listening on {}", listener.local_addr()?);
+    let port = env
+        .get("PORT")
+        .map_or(Ok(3001), |p| p.parse::<u16>())
+        .map_err(|_| "parse_port")?;
+    let listener = tokio::net::TcpListener::bind(("0.0.0.0", port))
+        .await
+        .map_err(|_| "bind_listener")?;
+    let port = listener
+        .local_addr()
+        .map_err(|_| "read_listener_address")?
+        .port();
+    tracing::info!(event = "service_listening", port);
     let server =
         axum::serve(listener, api).with_graceful_shutdown(summer::signal::shutdown_signal("api"));
     let served = tokio::select! {
@@ -309,10 +353,11 @@ async fn main() -> std::result::Result<(), Box<dyn Error>> {
         app.catalog_taxonomy.wait_for_shutdown(),
         app.hot_problems.wait_for_shutdown(),
     );
-    stops.0?;
-    stops.1?;
-    stops.2?;
-    stops.3?;
-    served?;
+    stops.0.map_err(|_| "stop_leaderboard")?;
+    stops.1.map_err(|_| "stop_catalog_overview")?;
+    stops.2.map_err(|_| "stop_catalog_taxonomy")?;
+    stops.3.map_err(|_| "stop_hot_problems")?;
+    served.map_err(|_| "serve_http")?;
+    tracing::info!(event = "service_stopped");
     Ok(())
 }
