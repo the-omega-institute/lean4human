@@ -37,7 +37,7 @@
   "ledgerTotalOne": "{count} published proposition",
   "ledgerTotalOther": "All {count} published propositions",
   "ledgerAll": "All published propositions",
-  "ledgerSchedule": "Updates as counts change",
+  "ledgerSchedule": "Updated every 10 minutes",
   "ledgerUpdated": "Last updated",
   "ledgerDelayed": "The latest snapshot is still pending. Showing the previous counts.",
   "ledgerStale": "The latest sync failed. Showing the last successful counts.",

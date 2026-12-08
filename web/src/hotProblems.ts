@@ -26,13 +26,9 @@ function isHotProblem(row: Partial<HotProblem> | null): row is HotProblem {
     && validLiterature(row.literature) && isProblemVote(row))
 }
 
-function voteReadOptions(subject: string | null, signal: AbortSignal, afterNotice = false): RequestInit {
+function voteReadOptions(subject: string | null, signal: AbortSignal): RequestInit {
   return {
-    headers: {
-      Accept: 'application/json',
-      ...(subject === null ? {} : expectedSubjectHeader(subject)),
-      ...(afterNotice ? { 'X-Chrono-Hot-Update': '1' } : {}),
-    },
+    headers: { Accept: 'application/json', ...(subject === null ? {} : expectedSubjectHeader(subject)) },
     credentials: subject === null ? 'omit' : 'same-origin',
     cache: 'no-store',
     signal,
@@ -40,10 +36,10 @@ function voteReadOptions(subject: string | null, signal: AbortSignal, afterNotic
 }
 
 export async function readHotProblems(
-  locale: Locale, subject: string | null, signal: AbortSignal, request = fetch, afterNotice = false,
+  locale: Locale, subject: string | null, signal: AbortSignal, request = fetch,
 ): Promise<{ problems: HotProblem[]; requiresSignIn: boolean }> {
   const url = problems + '/hot?' + new URLSearchParams({ locale })
-  const read = (expectedSubject: string | null) => request(url, voteReadOptions(expectedSubject, signal, afterNotice))
+  const read = (expectedSubject: string | null) => request(url, voteReadOptions(expectedSubject, signal))
   let response = await read(subject)
   const requiresSignIn = subject !== null && (response.status === 401 || response.status === 409)
   if (requiresSignIn) response = await read(null)
@@ -125,7 +121,7 @@ export function watchHotProblems(
     do {
       again = false
       try {
-        const result = await readHotProblems(locale, subject, lifetime.signal, request, streaming)
+        const result = await readHotProblems(locale, subject, lifetime.signal, request)
         if (!lifetime.signal.aborted) publish(result)
       } catch {
         if (!lifetime.signal.aborted) failed()

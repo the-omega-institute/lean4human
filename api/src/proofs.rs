@@ -1831,7 +1831,7 @@ async fn refresh_author(
     registration: &Registration,
     proof: &mut ProofRecord,
     now: DateTime,
-) -> Option<ObjectId> {
+) {
     let mut filter = proof.verdict.filter(registered_proofs(
         registration.proof_filter(),
         &registration.problem_id,
@@ -1855,9 +1855,11 @@ async fn refresh_author(
         .await
         .is_ok_and(|update| update.matched_count == 1)
     {
-        return None;
+        return;
     }
-    let number = proof.pull_request_number.as_deref()?;
+    let Some(number) = proof.pull_request_number.as_deref() else {
+        return;
+    };
     if let Some((author, created_at)) =
         checked_pull(http, endpoint, &registration.repository_id, number)
             .await
@@ -1865,32 +1867,24 @@ async fn refresh_author(
             .flatten()
             .and_then(GithubPull::attribution)
     {
-        let mut changed = None;
         if let Ok(author_doc) = serialize_to_document(&author) {
             let mut attribution = doc! {"author": author_doc};
             if let Some(created_at) = created_at {
                 attribution.insert("pullRequestCreatedAt", &created_at);
                 proof.pull_request_created_at = Some(created_at);
             }
-            changed = records
-                .clone_with_type::<Document>()
-                .find_one_and_update(
+            let _ = records
+                .update_one(
                     filter,
                     doc! {
                         "$set": attribution,
                         "$unset": {"authorRetryAt": ""}
                     },
                 )
-                .projection(doc! {"_id": 1})
-                .await
-                .ok()
-                .flatten()
-                .and_then(|row| row.get_object_id("_id").ok());
+                .await;
         }
         proof.author = Some(author);
-        return changed;
     }
-    None
 }
 
 #[derive(Deserialize)]
@@ -2066,15 +2060,7 @@ async fn history(
     }) {
         let number = proof.pull_request_number.as_deref().ok_or(BAD_REGISTRY)?;
         let endpoint = format!("https://api.github.com/repos/{slug}/pulls/{number}");
-        let accepted = problem
-            .get_document("acceptedSolution")
-            .and_then(|row| row.get_object_id("proofId"))
-            .ok();
-        let changed =
-            refresh_author(records, &app.http, &endpoint, &registration, proof, now).await;
-        if changed.is_some() && changed == accepted {
-            crate::stats::record(&app.store.db, crate::stats::Change::Inscription).await;
-        }
+        refresh_author(records, &app.http, &endpoint, &registration, proof, now).await;
     }
 
     Ok(Json(History {
