@@ -1090,6 +1090,7 @@ async fn proxy_contract(redis_url: Option<String>) {
     };
     let a = replica().await;
     let b = replica().await;
+    let c = replica().await;
     let mut claims = json!({"iss":"https://id.example","aud":"portal","sub":"alice","nyx_service_id":"service","iat":now(),"exp":now()+60,"jti":"single"});
     let make = |c: &Value| {
         let mut h = HeaderMap::new();
@@ -1111,23 +1112,39 @@ async fn proxy_contract(redis_url: Option<String>) {
     assert_eq!(response["serviceId"], "admin-service");
     expect(&a, M::GET, "/api/v1/me", &make(&admin), Value::Null, 401).await;
     let h = make(&claims);
-    let (first, second) = tokio::join!(
-        call(&b, M::GET, "/api/v1/me", h.clone(), Value::Null),
-        call(&a, M::GET, "/api/v1/me", h.clone(), Value::Null)
+    let replicas = [&a, &b, &c];
+    let mut responses = futures_util::future::join_all(
+        replicas.map(|app| call(app, M::GET, "/api/v1/me", h.clone(), Value::Null)),
+    )
+    .await;
+    responses.sort_by_key(|(status, _, _)| *status);
+    assert_eq!(responses[0].0, StatusCode::OK);
+    assert_eq!(
+        responses[0].2,
+        json!({"subject":"alice","serviceId":"service"})
     );
-    let (accepted, replayed) = if first.0 == StatusCode::OK {
-        (first, second)
-    } else {
-        (second, first)
-    };
-    assert_eq!(accepted.0, StatusCode::OK);
-    assert_eq!(accepted.2, json!({"subject":"alice","serviceId":"service"}));
-    assert_eq!(replayed.0, StatusCode::UNAUTHORIZED);
-    assert_eq!(replayed.2, json!({"error":"invalid_identity"}));
-    drop(a);
-    drop(b);
+    for (status, _, body) in &responses[1..] {
+        assert_eq!(*status, StatusCode::UNAUTHORIZED);
+        assert_eq!(*body, json!({"error":"invalid_identity"}));
+    }
+
+    let fresh = ["first", "second", "third"].map(|id| {
+        let mut unique = claims.clone();
+        unique["jti"] = json!(id);
+        make(&unique)
+    });
+    futures_util::future::join_all(
+        replicas
+            .into_iter()
+            .zip(&fresh)
+            .map(|(app, headers)| expect(app, M::GET, "/api/v1/me", headers, Value::Null, 200)),
+    )
+    .await;
+    drop((a, b, c));
     let a = replica().await;
-    expect(&a, M::GET, "/api/v1/me", &h, Value::Null, 401).await;
+    for claimed in [&h].into_iter().chain(&fresh) {
+        expect(&a, M::GET, "/api/v1/me", claimed, Value::Null, 401).await;
+    }
     claims["jti"] = json!("fresh");
     for (k, v) in [
         ("exp", json!(now() - 1)),
