@@ -1428,7 +1428,8 @@ async fn delete_problem(
 ) -> Result<Json<Value>> {
     auth::publisher(&a, &h, Method::DELETE, &permissions::PUBLISH_PROBLEMS).await?;
     let id = parse_id(&id)?;
-    let mut filter = revision_filter(id, input(body)?.revision)?;
+    let revision = input(body)?.revision;
+    let mut filter = revision_filter(id, revision)?;
     filter.insert(
         "stage",
         doc! {"$in":["draft","queued","provisioning","ready","failed"]},
@@ -1442,9 +1443,20 @@ async fn delete_problem(
             filter,
             doc! {"$set":{"stage":"deleted"},"$inc":{"revision":1_i64}},
         )
-        .return_document(ReturnDocument::After)
+        .return_document(ReturnDocument::Before)
         .await?;
-    if let Some(row) = updated {
+    if let Some(mut row) = updated {
+        if row.get_str("stage").ok() == Some("ready") {
+            let change = if row.contains_key("acceptedSolution") {
+                crate::stats::Change::Withdrawal
+            } else {
+                crate::stats::Change::Catalog
+            };
+            crate::stats::record(&a.store.db, change).await;
+        }
+        // Return this write's postimage, even if another request races the response.
+        row.insert("stage", "deleted");
+        row.insert("revision", revision + 1);
         return view(row);
     }
     let row = load(&a, id).await?;
@@ -1463,6 +1475,14 @@ async fn edit(a: &App, filter: Document, fields: Document, id: ObjectId) -> Resu
         .return_document(ReturnDocument::After)
         .await?;
     if let Some(row) = updated {
+        if row.get_str("stage").ok() == Some("ready") {
+            let change = if row.contains_key("acceptedSolution") {
+                crate::stats::Change::Metadata
+            } else {
+                crate::stats::Change::Hot
+            };
+            crate::stats::record(&a.store.db, change).await;
+        }
         return view(row);
     }
     load(a, id).await?;

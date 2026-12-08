@@ -162,7 +162,7 @@ async fn ranked_entries(database: &Database) -> Result<Rankings> {
         .ok_or(BAD_DATA)
 }
 
-/// Rank public proof contributors by first accepted solutions, refreshed in ten-minute UTC windows.
+/// Rank public proof contributors by first accepted solutions, refreshed after relevant writes and at UTC ten-minute boundaries.
 #[utoipa::path(get, path = "/api/v1/leaderboard", operation_id = "getContributorLeaderboard",
     responses((status = 200, description = "Independent top 100 contributors per category by positive count, plus the overall top 100. Ties are ordered by ascending numeric GitHub ID.", body = Leaderboard),
         (status = 503, description = "The first successful snapshot is not yet available")))]

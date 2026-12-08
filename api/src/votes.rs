@@ -124,9 +124,15 @@ async fn hot(
 ) -> Result<Json<HotProblems>> {
     let voter = read_voter(&app, &headers)?;
     let locale = query.resolve()?;
+    // A notification and its HTTP reread can land on different replicas.
+    let revision = if headers.get("x-chrono-hot-update").is_some_and(|v| v == "1") {
+        Some(crate::stats::hot_revision(&app.store.db).await?)
+    } else {
+        None
+    };
     let mut problems = app
         .hot_problems
-        .ask(GetHot(locale))
+        .ask(GetHot { locale, revision })
         .await
         .map_err(|_| UNAVAILABLE)?;
     if let Some(voter) = voter.filter(|_| !problems.is_empty()) {
@@ -313,19 +319,25 @@ impl RankedProblem {
     }
 }
 
-struct GetHot(&'static str);
+struct GetHot {
+    locale: &'static str,
+    revision: Option<i64>,
+}
 
 impl Message<GetHot> for HotProblemsBoard {
     type Reply = Result<Vec<HotProblem>>;
 
-    async fn handle(&mut self, locale: GetHot, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
+    async fn handle(&mut self, get: GetHot, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        if let Some(revision) = get.revision {
+            self.refresh_changed(revision, DateTime::now()).await?;
+        }
         self.latest()
             .ok_or(UNAVAILABLE)?
             .problems
             .iter()
             .take(FEED_LIMIT)
             .map(|row| {
-                let mut problem = row.localized.get(locale.0).ok_or(UNAVAILABLE)?.clone();
+                let mut problem = row.localized.get(get.locale).ok_or(UNAVAILABLE)?.clone();
                 problem.vote_count = row.vote_count;
                 Ok(problem)
             })
@@ -479,6 +491,7 @@ async fn cast(
     let revision = *snapshot_revision;
     drop(snapshot_revision);
     if updated.upserted_id.is_some() {
+        crate::stats::record(&app.store.db, crate::stats::Change::Hot).await;
         let _ = app
             .hot_problems
             .ask(RecordVote {

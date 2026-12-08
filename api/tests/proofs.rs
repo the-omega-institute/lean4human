@@ -918,6 +918,104 @@ async fn canonical_history_deduplicates_verified_runs_for_the_pinned_target() {
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
+async fn remote_subscribers_receive_verified_decision_and_first_solution_within_ten_seconds() {
+    use crate::live::tests::{assert_visible, frame, next_value, Replica};
+    use tokio::time::Instant;
+
+    let settings = mongo_settings();
+    let writer = app(&settings).await;
+    let mut problem = ready_problem(CANONICAL_ID);
+    problem.extend(doc! {
+        "_id": ObjectId::new(), "title": "A conjecture",
+        "tags": [{"category": "form", "key": "conjecture", "en": "Conjecture", "zh": "猜想"}],
+    });
+    writer
+        .store
+        .problems()
+        .await
+        .unwrap()
+        .insert_one(&problem)
+        .await
+        .unwrap();
+    let writer_server = Replica::start(writer.clone()).await;
+    let reader_app = app(&settings).await;
+    let reader = Replica::start(reader_app.clone()).await;
+    let mut ledger = reader.subscribe("/api/v1/problems/overview/live").await;
+    let mut board = reader.subscribe("/api/v1/leaderboard/live").await;
+    let mut hot = reader.subscribe("/api/v1/problems/hot/live").await;
+    assert_eq!(frame(&mut ledger).await["unprovedProblems"], 1);
+    assert_eq!(frame(&mut board).await["entries"], json!([]));
+    assert_eq!(frame(&mut hot).await, json!({"type":"invalidate"}));
+    let hot_path = "/api/v1/problems/hot?locale=en";
+    assert_eq!(
+        read(&reader_app, hot_path).await.1["problems"][0]["problemId"],
+        CANONICAL_ID
+    );
+
+    let registration = Registration::read(&problem).unwrap();
+    writer.store.insert_verified_proof(registration.proof_filter(), doc! {
+        "problemId": CANONICAL_ID, "verdict": "proved", "proofSha": PROOF, "runId": RUN_ID,
+        "runAttempt": 1_i64, "pullRequestNumber": "25", "author": {"githubId": AUTHOR, "login": "solver"},
+        "receiptEvidence": verified_receipt_fixture(),
+    }).await.unwrap();
+    let committed = Instant::now();
+    tokio::join!(
+        assert_visible(committed, "decision -> remote overview", async {
+            while next_value(&mut ledger).await["provedProblems"] != 1 {}
+        }),
+        assert_visible(committed, "decision -> remote hot removal", async {
+            loop {
+                assert_eq!(next_value(&mut hot).await, json!({"type":"invalidate"}));
+                if read(&reader_app, hot_path).await.1["problems"] == json!([]) {
+                    break;
+                }
+            }
+        }),
+    );
+
+    registration
+        .save_first_solution(
+            &writer,
+            &problem,
+            &receipt::FirstSolution {
+                owner: AUTHOR.into(),
+                number: 25,
+                head: PROOF.into(),
+                merge: DISPROOF.into(),
+            },
+        )
+        .await
+        .unwrap();
+    let committed = Instant::now();
+    tokio::join!(
+        assert_visible(
+            committed,
+            "first solution -> remote discoverer count",
+            async { while next_value(&mut ledger).await["inscribedDiscoverers"] != 1 {} }
+        ),
+        assert_visible(
+            committed,
+            "first solution -> remote contributor board",
+            async {
+                loop {
+                    let snapshot = next_value(&mut board).await;
+                    if snapshot["openResolutions"][0]["githubId"] == AUTHOR {
+                        assert_eq!(snapshot["openResolutions"][0]["count"], 1);
+                        break;
+                    }
+                }
+            }
+        ),
+    );
+    ledger.close(None).await.unwrap();
+    board.close(None).await.unwrap();
+    hot.close(None).await.unwrap();
+    tokio::join!(writer_server.stop(), reader.stop());
+    writer.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
 async fn first_durable_citation_wins_after_interrupted_decision() {
     for ((first_sha, first_verdict), (second_sha, second_verdict)) in [
         ((PROOF, "proved"), (DISPROOF, "disproved")),
@@ -999,6 +1097,11 @@ async fn check_interrupted_decision(
         .unwrap();
     assert_eq!(problem.get_object_id("proofDecision").unwrap(), first_id);
 
+    let markers = portal.store.durable_collection(crate::stats::COLLECTION);
+    let marker = doc! {"_id": crate::stats::OVERVIEW};
+    let before_replay = markers.find_one(marker.clone()).await.unwrap().unwrap();
+    assert_eq!(before_replay.get_i64(crate::stats::LEDGER).unwrap(), 1);
+
     // Simulate the next crash just after a valid competitor is durably inserted.
     let mut competitor = binding.clone();
     competitor.extend(second.clone());
@@ -1027,6 +1130,8 @@ async fn check_interrupted_decision(
         .unwrap()
         .unwrap();
     assert_eq!(problem.get_object_id("proofDecision").unwrap(), first_id);
+    let after_replay = markers.find_one(marker).await.unwrap().unwrap();
+    assert_eq!(after_replay.get_i64(crate::stats::LEDGER).unwrap(), 1);
     portal.store.db.drop().await.unwrap();
 }
 
@@ -1056,7 +1161,7 @@ async fn attribution_can_arrive_later_without_changing_proof_identity() {
     let (base, mock) = mock_pull().await;
     let now = DateTime::now();
     let endpoint = format!("{base}/pulls/25");
-    refresh_author(
+    let changed = refresh_author(
         records,
         &app.http,
         &format!("{base}/missing"),
@@ -1065,9 +1170,10 @@ async fn attribution_can_arrive_later_without_changing_proof_identity() {
         now,
     )
     .await;
+    assert!(changed.is_none());
     assert!(proof.author.is_none());
 
-    refresh_author(
+    let changed = refresh_author(
         records,
         &app.http,
         &endpoint,
@@ -1076,10 +1182,11 @@ async fn attribution_can_arrive_later_without_changing_proof_identity() {
         now,
     )
     .await;
+    assert!(changed.is_none());
     assert!(proof.author.is_none());
 
     let later = DateTime::from_millis(now.timestamp_millis() + AUTHOR_RETRY_MS);
-    refresh_author(
+    let changed = refresh_author(
         records,
         &app.http,
         &endpoint,
@@ -1088,6 +1195,7 @@ async fn attribution_can_arrive_later_without_changing_proof_identity() {
         later,
     )
     .await;
+    assert!(changed.is_some());
     let persisted = records.find_one(filter).await.unwrap().unwrap();
     assert_eq!(persisted.author.unwrap().github_id, AUTHOR);
     assert_eq!(

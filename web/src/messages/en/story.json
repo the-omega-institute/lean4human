@@ -39,7 +39,7 @@
   "chainInscriptionText": "@login, commit SHA and CI run on the ledger, plus maintainership of the topic repository.",
   "liveEyebrow": "Evidence",
   "liveTitle": "On the ledger now",
-  "liveIntro": "The ledger counts sync every 10 minutes. The plaques below are read straight from the catalog when you open this page.",
+  "liveIntro": "The ledger counts usually update within 10 seconds of a change. The plaques below are read straight from the catalog when you open this page.",
   "liveLoading": "Reading the settled plaques…",
   "liveError": "The settled plaques could not be loaded.",
   "liveEmpty": "No proposition has been settled yet. The first verified proof or disproof will appear here.",

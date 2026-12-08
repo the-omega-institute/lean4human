@@ -13,6 +13,38 @@ pub fn advances_window(previous: Option<i64>, window: i64) -> bool {
     }
 }
 
+pub enum PublicChange {
+    Hot,
+    Catalog,
+    Inscription,
+    Metadata,
+    Withdrawal,
+}
+
+pub struct AffectedStats {
+    pub hot: bool,
+    pub board: bool,
+    pub ledger: bool,
+}
+
+/// Select the statistics whose source data was changed by a committed write.
+#[cfg_attr(verus_keep_ghost, verus_spec(affected =>
+    ensures
+        affected.hot <==> !(change matches PublicChange::Inscription),
+        affected.board <==> (change matches PublicChange::Inscription
+            || change matches PublicChange::Metadata || change matches PublicChange::Withdrawal),
+        affected.ledger <==> (change matches PublicChange::Catalog
+            || change matches PublicChange::Inscription || change matches PublicChange::Withdrawal),
+))]
+pub fn affected_stats(change: &PublicChange) -> AffectedStats {
+    use PublicChange::*;
+    AffectedStats {
+        hot: !matches!(change, Inscription),
+        board: matches!(change, Inscription | Metadata | Withdrawal),
+        ledger: matches!(change, Catalog | Inscription | Withdrawal),
+    }
+}
+
 pub struct FilterState {
     pub valid_key: bool,
     pub legacy_alias_seen: bool,
