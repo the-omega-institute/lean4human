@@ -4,9 +4,9 @@ mod book_template;
 use super::policy;
 use super::*;
 use crate::provisioning::{
-    paper_policy, ProofAccess, FORK_CHECKER, MODULE_CACHE_CHECKER, ORIGINAL_EVENT_CHECKER,
-    PROOF_WORKFLOW, PUBLISH_WORKFLOW, RUN_UPSTREAM_CHECKER, SITE_REVIEW_CHECKER, UPDATE_CHECKER,
-    VERIFIED_FORK_CHECKER,
+    github_expect_status, github_send, paper_policy, GithubFailureCode, ProofAccess, FORK_CHECKER,
+    MODULE_CACHE_CHECKER, ORIGINAL_EVENT_CHECKER, PROOF_WORKFLOW, PUBLISH_WORKFLOW,
+    RUN_UPSTREAM_CHECKER, SITE_REVIEW_CHECKER, UPDATE_CHECKER, VERIFIED_FORK_CHECKER,
 };
 use reqwest::{Method, RequestBuilder};
 use ring::digest::{digest, SHA256};
@@ -657,7 +657,7 @@ impl Attempt<'_> {
             "https://github.com/{}/actions/runs/{}/attempts/{}",
             self.slug, self.run, self.attempt
         );
-        let response = access
+        access
             .proof_status(
                 &self.registration.installation_id,
                 self.repository,
@@ -674,9 +674,6 @@ impl Attempt<'_> {
                     "merge_status_unavailable"
                 }
             })?;
-        if response.status() != StatusCode::CREATED {
-            return Err(read_status(response.status(), "merge_status_unavailable"));
-        }
         Ok(merge.to_owned())
     }
 
@@ -849,11 +846,12 @@ impl Attempt<'_> {
 }
 
 pub(super) async fn send_merge(request: RequestBuilder) -> MergeRequest {
-    let Ok(response) = request.send().await else {
+    let code = GithubFailureCode::ProofRulesetUnavailable;
+    let Ok(response) = github_send(request, code).await else {
         return MergeRequest::Unknown;
     };
-    match response.status() {
-        StatusCode::OK => {
+    match github_expect_status(response, StatusCode::OK, code).await {
+        Ok(response) => {
             if let Ok(bytes) = bounded(response, MAX_JSON).await {
                 if let Ok(result) = serde_json::from_slice::<Value>(&bytes) {
                     if result["merged"] == true {
@@ -865,14 +863,20 @@ pub(super) async fn send_merge(request: RequestBuilder) -> MergeRequest {
             }
             MergeRequest::Unknown
         }
-        StatusCode::METHOD_NOT_ALLOWED => MergeRequest::Rejected("proof_merge_checks_pending"),
-        StatusCode::BAD_REQUEST
-        | StatusCode::UNAUTHORIZED
-        | StatusCode::FORBIDDEN
-        | StatusCode::NOT_FOUND
-        | StatusCode::CONFLICT
-        | StatusCode::UNPROCESSABLE_ENTITY => MergeRequest::Rejected("proof_merge_rejected"),
-        _ => MergeRequest::Unknown,
+        Err(error) => match error.http_status() {
+            Some(StatusCode::METHOD_NOT_ALLOWED) => {
+                MergeRequest::Rejected("proof_merge_checks_pending")
+            }
+            Some(
+                StatusCode::BAD_REQUEST
+                | StatusCode::UNAUTHORIZED
+                | StatusCode::FORBIDDEN
+                | StatusCode::NOT_FOUND
+                | StatusCode::CONFLICT
+                | StatusCode::UNPROCESSABLE_ENTITY,
+            ) => MergeRequest::Rejected("proof_merge_rejected"),
+            _ => MergeRequest::Unknown,
+        },
     }
 }
 
@@ -1493,15 +1497,10 @@ async fn raw_file(
     path: &str,
     revision: &str,
 ) -> Verification<Vec<u8>> {
-    let response = access
+    let request = access
         .raw(&format!("{prefix}/contents/{path}"))
-        .query(&[("ref", revision)])
-        .send()
-        .await
-        .map_err(|error| read_error(error, "topic_workflow_unavailable"))?;
-    if response.status() != StatusCode::OK {
-        return Err(read_status(response.status(), "topic_workflow_unavailable"));
-    }
+        .query(&[("ref", revision)]);
+    let response = provider_response(request, StatusCode::OK, "topic_workflow_unavailable").await?;
     bounded(response, MAX_JSON).await
 }
 
@@ -1885,31 +1884,29 @@ pub(super) fn stamp(value: Option<&str>) -> Option<OffsetDateTime> {
 }
 
 async fn json<T: DeserializeOwned>(request: RequestBuilder) -> Verification<T> {
-    let response = request
-        .send()
-        .await
-        .map_err(|error| read_error(error, "github_unavailable"))?;
-    if response.status() != StatusCode::OK {
-        return Err(read_status(response.status(), "github_unavailable"));
-    }
+    let response = provider_response(request, StatusCode::OK, "github_unavailable").await?;
     let bytes = bounded(response, MAX_JSON).await?;
     serde_json::from_slice(&bytes).map_err(|_| "invalid_github_response")
 }
 
-fn read_error(error: reqwest::Error, reason: &'static str) -> &'static str {
-    if error.is_timeout() || error.is_connect() || error.is_request() {
-        "github_temporarily_unavailable"
-    } else {
-        reason
-    }
-}
-
-fn read_status(status: StatusCode, reason: &'static str) -> &'static str {
-    if temporary_status(status) {
-        "github_temporarily_unavailable"
-    } else {
-        reason
-    }
+async fn provider_response(
+    request: RequestBuilder,
+    expected: StatusCode,
+    reason: &'static str,
+) -> Verification<reqwest::Response> {
+    let code = GithubFailureCode::TargetReadUnavailable;
+    let response = github_send(request, code).await;
+    let response = match response {
+        Ok(response) => github_expect_status(response, expected, code).await,
+        Err(error) => Err(error),
+    };
+    response.map_err(|error| {
+        if error.is_transport_unavailable() || error.http_status().is_some_and(temporary_status) {
+            "github_temporarily_unavailable"
+        } else {
+            reason
+        }
+    })
 }
 
 async fn bounded(mut response: reqwest::Response, limit: usize) -> Verification<Vec<u8>> {
@@ -1936,17 +1933,12 @@ async fn download(
     slug: &str,
     artifact: &Artifact,
 ) -> Verification<Vec<u8>> {
-    let response = access
-        .request(
-            Method::GET,
-            &format!("repos/{slug}/actions/artifacts/{}/zip", artifact.id),
-        )
-        .send()
-        .await
-        .map_err(|error| read_error(error, "artifact_download_failed"))?;
-    if response.status() != StatusCode::FOUND {
-        return Err(read_status(response.status(), "artifact_download_failed"));
-    }
+    let request = access.request(
+        Method::GET,
+        &format!("repos/{slug}/actions/artifacts/{}/zip", artifact.id),
+    );
+    let response =
+        provider_response(request, StatusCode::FOUND, "artifact_download_failed").await?;
     let url = response
         .headers()
         .get(reqwest::header::LOCATION)
@@ -1960,14 +1952,8 @@ async fn download(
         })
         .ok_or("artifact_download_origin_mismatch")?;
     // The artifact redirect is signed by GitHub. The storage request carries no App token.
-    let response = http
-        .get(url)
-        .send()
-        .await
-        .map_err(|error| read_error(error, "artifact_download_failed"))?;
-    if response.status() != StatusCode::OK {
-        return Err(read_status(response.status(), "artifact_download_failed"));
-    }
+    let response =
+        provider_response(http.get(url), StatusCode::OK, "artifact_download_failed").await?;
     let bytes = bounded(response, MAX_ARCHIVE).await?;
     if bytes.len() != artifact.size_in_bytes
         || artifact.digest.as_deref() != Some(&format!("sha256:{}", hash(&bytes)))

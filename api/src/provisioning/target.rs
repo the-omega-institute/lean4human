@@ -1,5 +1,6 @@
 use super::github::{
-    decode, valid_sha, Commit, Failure, FailureCode, ReadSession, Repository, Session, TEMPLATE,
+    decode, read, send, valid_sha, Commit, Failure, FailureCode, ReadSession, Repository, Session,
+    TEMPLATE,
 };
 use super::VerifiedRepository;
 use crate::publishing::{Frozen, LeanInputKind};
@@ -1001,12 +1002,12 @@ async fn git_tree(
     sha: &str,
 ) -> Result<GitTree, Failure> {
     require(valid_sha(sha), WORKSPACE)?;
-    let response = session
-        .target_read(repository, &format!("git/trees/{sha}?recursive=1"))
-        .send()
-        .await
-        .map_err(|_| READ)?;
-    let tree: GitTree = decode(response, StatusCode::OK, READ).await?;
+    let tree: GitTree = read(
+        session.target_read(repository, &format!("git/trees/{sha}?recursive=1")),
+        StatusCode::OK,
+        READ,
+    )
+    .await?;
     require(tree.sha == sha && !tree.truncated, READ)?;
     Ok(tree)
 }
@@ -1534,11 +1535,11 @@ async fn read_elaboration(
         .and_then(paper_policy)
         .ok_or(ADMISSION)?;
     let tag = format!("paper-elaboration-{head}");
-    let response = session
-        .target_read(repo, &format!("releases/tags/{tag}"))
-        .send()
-        .await
-        .map_err(|_| READ)?;
+    let response = send(
+        session.target_read(repo, &format!("releases/tags/{tag}")),
+        READ,
+    )
+    .await?;
     if response.status() == StatusCode::NOT_FOUND {
         return Ok(None);
     }
@@ -1712,15 +1713,13 @@ async fn asset(
         matching.next().is_none() && actions_bot(&asset["uploader"]) && size <= MAX_RECORD as u64,
         ADMISSION,
     )?;
-    let response = session
+    let request = session
         .target_read(repo, &format!("releases/assets/{id}"))
         .headers(reqwest::header::HeaderMap::from_iter([(
             reqwest::header::ACCEPT,
             reqwest::header::HeaderValue::from_static("application/octet-stream"),
-        )]))
-        .send()
-        .await
-        .map_err(|_| READ)?;
+        )]));
+    let response = send(request, READ).await?;
     let response = if response.status() == StatusCode::FOUND {
         let request = response
             .headers()
@@ -1728,7 +1727,7 @@ async fn asset(
             .and_then(|value| value.to_str().ok())
             .and_then(|location| session.release_asset_request(location))
             .ok_or(ADMISSION)?;
-        request.send().await.map_err(|_| READ)?
+        send(request, READ).await?
     } else {
         response
     };
@@ -1753,12 +1752,7 @@ async fn repository_json(
 }
 
 async fn provider_json(request: RequestBuilder) -> Result<Value, Failure> {
-    decode(
-        request.send().await.map_err(|_| READ)?,
-        StatusCode::OK,
-        READ,
-    )
-    .await
+    read(request, StatusCode::OK, READ).await
 }
 
 async fn ancestor(

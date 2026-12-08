@@ -98,7 +98,7 @@ pub(super) async fn verify_site_pull(
 }
 
 async fn optional(request: RequestBuilder) -> Result<Option<Value>, Failure> {
-    let response = request.send().await.map_err(|_| READ)?;
+    let response = send(request, READ).await?;
     if response.status() == StatusCode::NOT_FOUND {
         return Ok(None);
     }
@@ -106,12 +106,8 @@ async fn optional(request: RequestBuilder) -> Result<Option<Value>, Failure> {
 }
 
 async fn create(request: RequestBuilder) -> Result<Value, Failure> {
-    let response = request
-        .send()
-        .await
-        .map_err(|_| FailureCode::TargetInitializationUnconfirmed)?;
-    decode(
-        response,
+    read(
+        request,
         StatusCode::CREATED,
         FailureCode::TargetInitializationUnconfirmed,
     )
@@ -406,11 +402,9 @@ pub(in crate::provisioning) async fn deliver_source_review(
         return Ok(());
     }
     session.protect_review_merge(repo, base).await?;
-    let response = request(Method::PUT, &format!("{path}/merge"))
-        .json(&json!({"sha":head,"merge_method":"merge"}))
-        .send()
-        .await
-        .map_err(|_| FailureCode::TargetInitializationUnconfirmed)?;
+    let request = request(Method::PUT, &format!("{path}/merge"))
+        .json(&json!({"sha":head,"merge_method":"merge"}));
+    let response = send(request, FailureCode::TargetInitializationUnconfirmed).await?;
     let merged: Value = decode(response, StatusCode::OK, ADMISSION).await?;
     require(
         merged["merged"] == true && merged["sha"].as_str().is_some_and(valid_sha),

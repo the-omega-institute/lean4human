@@ -1,8 +1,9 @@
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
-use reqwest::{Method, Response, StatusCode};
+use reqwest::{header::HeaderMap, Method, RequestBuilder, Response, StatusCode};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::time::Duration;
+use summer::tracing;
 use url::Url;
 
 pub const ORGANIZATION: &str = "lean4human";
@@ -12,6 +13,8 @@ const PROOF_RULESET: &str = "Lean4Human proof-only main";
 const PROOF_UPDATE_RULESET: &str = "Lean4Human App-only topic merges";
 const HOOK_EVENTS: [&str; 2] = ["workflow_run", "pull_request"];
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(8);
+const ERROR_BODY_LIMIT: usize = 8 * 1024;
+const ERROR_BODY_TIMEOUT: Duration = Duration::from_millis(250);
 
 pub struct GitHub {
     pub(super) origin: Url,
@@ -99,8 +102,12 @@ impl Failure {
         self.transport_unavailable
     }
 
+    pub(super) fn request_id(&self) -> Option<&str> {
+        self.request_id.as_deref()
+    }
+
     fn with_transport_error(mut self, error: reqwest::Error) -> Self {
-        self.transport_unavailable = error.is_timeout() || error.is_connect();
+        self.transport_unavailable = error.is_timeout() || error.is_connect() || error.is_request();
         self
     }
 
@@ -375,7 +382,8 @@ impl ProofAccess<'_> {
             .github
             .repository_token(installation, repository, json!({"statuses": "write"}))
             .await?;
-        self.github
+        let request = self
+            .github
             .request(Method::POST, path)
             .bearer_auth(token)
             .json(&json!({
@@ -383,15 +391,10 @@ impl ProofAccess<'_> {
                 "context": PROOF_GATE_CONTEXT,
                 "description": "Verified Mathesis receipt for this merge candidate",
                 "target_url": url
-            }))
-            .send()
-            .await
-            .map_err(|error| Failure {
-                transport_unavailable: error.is_timeout()
-                    || error.is_connect()
-                    || error.is_request(),
-                ..FailureCode::ProofRulesetUnavailable.into()
-            })
+            }));
+        let code = FailureCode::ProofRulesetUnavailable;
+        let response = send(request, code).await?;
+        expect_status(response, StatusCode::CREATED, code).await
     }
 
     pub(crate) async fn prepare_guarded_merge(
@@ -424,17 +427,13 @@ impl ProofAccess<'_> {
             .await?;
         let prefix = format!("repos/{slug}");
         let pull_path = format!("{prefix}/pulls/{number}");
-        let status = self
-            .proof_status(
-                installation,
-                repository,
-                &format!("{prefix}/statuses/{head}"),
-                status_url,
-            )
-            .await?;
-        if status.status() != StatusCode::CREATED {
-            return Err(Failure::response(unavailable, &status));
-        }
+        self.proof_status(
+            installation,
+            repository,
+            &format!("{prefix}/statuses/{head}"),
+            status_url,
+        )
+        .await?;
         let token = self
             .github
             .repository_token(installation, repository, json!({"contents": "write"}))
@@ -1101,13 +1100,11 @@ impl ReadSession<'_> {
 
     pub async fn repository(&self, name: &str) -> Result<Option<Repository>, Failure> {
         let error = FailureCode::RepositoryUnavailable;
-        let response = self
+        let request = self
             .github
             .request(Method::GET, &format!("repos/{ORGANIZATION}/{name}"))
-            .bearer_auth(&self.token)
-            .send()
-            .await
-            .map_err(|_| error)?;
+            .bearer_auth(&self.token);
+        let response = send(request, error).await?;
         if response.status() == StatusCode::NOT_FOUND {
             return Ok(None);
         }
@@ -1170,10 +1167,7 @@ impl Session<'_> {
             .await?;
         let path = format!("repos/{}/pages", repository.full_name);
         let request = |method| github.request(method, &path).bearer_auth(&token);
-        let site = request(Method::GET)
-            .send()
-            .await
-            .map_err(|cause| Failure::from(error).with_transport_error(cause))?;
+        let site = send(request(Method::GET), error).await?;
         let missing = site.status() == StatusCode::NOT_FOUND;
         let config = if missing {
             Value::Null
@@ -1197,14 +1191,8 @@ impl Session<'_> {
             }
             Pages::Reuse => config,
             Pages::Update => {
-                let response = request(Method::PUT)
-                    .json(&workflow)
-                    .send()
-                    .await
-                    .map_err(|cause| Failure::from(error).with_transport_error(cause))?;
-                if response.status() != StatusCode::NO_CONTENT {
-                    return Err(Failure::response(error, &response));
-                }
+                let response = send(request(Method::PUT).json(&workflow), error).await?;
+                expect_status(response, StatusCode::NO_CONTENT, error).await?;
                 read(request(Method::GET), StatusCode::OK, error).await?
             }
             Pages::Reject => return Err(error.into()),
@@ -1283,20 +1271,16 @@ impl Session<'_> {
         head: &str,
     ) -> Result<(), Failure> {
         let error = FailureCode::TargetInitializationUnconfirmed;
-        let response: Value = read(
+        let response = read_graphql(
             self.reader.github.request(Method::POST, "graphql").bearer_auth(token).json(&json!({
                 "query": "mutation($id: ID!) { markPullRequestReadyForReview(input: {pullRequestId: $id}) { pullRequest { id isDraft headRefOid } } }",
                 "variables": {"id": node}
             })),
-            StatusCode::OK,
+            "markPullRequestReadyForReview",
             error,
         ).await?;
         let pull = &response["data"]["markPullRequestReadyForReview"]["pullRequest"];
-        if response.get("errors").is_some()
-            || pull["id"] != node
-            || pull["isDraft"] != false
-            || pull["headRefOid"] != head
-        {
+        if pull["id"] != node || pull["isDraft"] != false || pull["headRefOid"] != head {
             return Err(error.into());
         }
         Ok(())
@@ -1345,7 +1329,7 @@ impl Session<'_> {
             return Err(error.into());
         }
         let error = FailureCode::TargetInitializationUnconfirmed;
-        let response: serde_json::Value = read(
+        let response = read_graphql(
             self.reader.github.request(Method::POST, "graphql").bearer_auth(&token.token).json(&serde_json::json!({
                 "query": "mutation($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { oid } } }",
                 "variables": {"input": {
@@ -1355,12 +1339,9 @@ impl Session<'_> {
                     "fileChanges": {"additions": additions}
                 }}
             })),
-            StatusCode::OK,
+            "createCommitOnBranch",
             error,
         ).await?;
-        if response.get("errors").is_some() {
-            return Err(error.into());
-        }
         response["data"]["createCommitOnBranch"]["commit"]["oid"]
             .as_str()
             .filter(|oid| valid_sha(oid))
@@ -1369,7 +1350,7 @@ impl Session<'_> {
     }
 
     pub async fn generate(&self, name: &str, description: &str) -> Result<Repository, Failure> {
-        let response = self
+        let request = self
             .reader
             .github
             .request(Method::POST, &format!("repos/{TEMPLATE}/generate"))
@@ -1380,10 +1361,8 @@ impl Session<'_> {
                 "description": description,
                 "include_all_branches": false,
                 "private": false
-            }))
-            .send()
-            .await
-            .map_err(|_| FailureCode::CreationUnconfirmed)?;
+            }));
+        let response = send(request, FailureCode::CreationUnconfirmed).await?;
         let error = if crate::publication_policy::generation_rejected(response.status().as_u16()) {
             FailureCode::CreationRejected
         } else {
@@ -1502,15 +1481,229 @@ pub(super) fn valid_sha(sha: &str) -> bool {
             .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
 }
 
-async fn read<T: DeserializeOwned>(
-    request: reqwest::RequestBuilder,
+fn endpoint(url: &Url) -> &str {
+    if url.host_str() != Some("api.github.com") {
+        #[cfg(test)]
+        if url.host_str() == Some("127.0.0.1") {
+            return github_api_path(url.path());
+        }
+        return "download";
+    }
+    github_api_path(url.path())
+}
+
+fn github_api_path(path: &str) -> &str {
+    if matches!(path, "/graphql" | "/app")
+        || (["/repos/", "/repositories/", "/orgs/", "/app/"]
+            .iter()
+            .any(|prefix| path.starts_with(prefix))
+            && path.len() <= 240
+            && path.bytes().all(|byte| {
+                byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'-' | b'_' | b'.')
+            }))
+    {
+        path
+    } else {
+        "other"
+    }
+}
+
+pub(crate) async fn send(request: RequestBuilder, code: FailureCode) -> Result<Response, Failure> {
+    let (client, request) = request.build_split();
+    let request = request.map_err(|cause| {
+        tracing::warn!(event = "github_request_failed", error_code = ?code, failure = "build_request");
+        Failure::from(code).with_transport_error(cause)
+    })?;
+    let method = request.method().clone();
+    let path = endpoint(request.url()).to_owned();
+    let mut response = client.execute(request).await.map_err(|cause| {
+        let failure = if cause.is_timeout() {
+            "timeout"
+        } else if cause.is_connect() {
+            "connect"
+        } else {
+            "request"
+        };
+        tracing::warn!(event = "github_request_failed", error_code = ?code, %method, endpoint = path, failure);
+        Failure::from(code).with_transport_error(cause)
+    })?;
+    response.extensions_mut().insert(method);
+    Ok(response)
+}
+
+struct ResponseDiagnostics {
+    failure: Failure,
+    method: Option<Method>,
+    endpoint: String,
+    rate_limit: Option<u64>,
+    remaining: Option<u64>,
+    used: Option<u64>,
+    reset: Option<u64>,
+    retry_after: Option<u64>,
+    resource: Option<String>,
+    accepted_permissions: Option<String>,
+}
+
+impl ResponseDiagnostics {
+    fn new(code: FailureCode, response: &Response) -> Self {
+        let headers = response.headers();
+        let number = |name| header(headers, name).and_then(|value| value.parse::<u64>().ok());
+        let resource = header(headers, "x-ratelimit-resource").filter(|value| {
+            !value.is_empty()
+                && value.len() <= 40
+                && value.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
+        });
+        let accepted_permissions =
+            header(headers, "x-accepted-github-permissions").filter(|value| {
+                !value.is_empty()
+                    && value.len() <= 240
+                    && value.split([';', ',']).all(|entry| {
+                        entry.trim().split_once('=').is_some_and(|(name, access)| {
+                            !name.is_empty()
+                                && name.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
+                                && matches!(access, "read" | "write" | "admin" | "none")
+                        })
+                    })
+            });
+        Self {
+            failure: Failure::response(code, response),
+            method: response.extensions().get::<Method>().cloned(),
+            endpoint: endpoint(response.url()).to_owned(),
+            rate_limit: number("x-ratelimit-limit"),
+            remaining: number("x-ratelimit-remaining"),
+            used: number("x-ratelimit-used"),
+            reset: number("x-ratelimit-reset"),
+            retry_after: number("retry-after"),
+            resource: resource.map(str::to_owned),
+            accepted_permissions: accepted_permissions.map(str::to_owned),
+        }
+    }
+
+    fn log(
+        &self,
+        expected: StatusCode,
+        operation: Option<&str>,
+        result: &str,
+        reason: Option<&str>,
+    ) {
+        tracing::warn!(
+            event = "github_response_failed",
+            error_code = ?self.failure.code,
+            method = self.method.as_ref().map(Method::as_str),
+            endpoint = self.endpoint,
+            operation,
+            http_status = self.failure.http_status,
+            expected_status = expected.as_u16(),
+            github_request_id = self.failure.request_id(),
+            rate_limit = self.rate_limit,
+            rate_limit_remaining = self.remaining,
+            rate_limit_used = self.used,
+            rate_limit_reset = self.reset,
+            retry_after_seconds = self.retry_after,
+            rate_limit_resource = self.resource.as_deref(),
+            accepted_github_permissions = self.accepted_permissions.as_deref(),
+            details = result,
+            github_reason = reason,
+        );
+    }
+}
+
+fn header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    headers.get(name)?.to_str().ok()
+}
+
+fn github_reason(error: &Value) -> Option<&'static str> {
+    // GitHub can interpolate request data in messages. Keep recognizable causes
+    // and GraphQL codes without writing arbitrary provider text to logs.
+    if let Some(message) = error["message"].as_str() {
+        let message = message.to_ascii_lowercase();
+        for (phrase, reason) in [
+            (
+                "you have exceeded a secondary rate limit",
+                "secondary_rate_limit",
+            ),
+            ("secondary rate limit", "secondary_rate_limit"),
+            ("api rate limit exceeded", "primary_rate_limit"),
+            (
+                "resource not accessible by integration",
+                "integration_permission",
+            ),
+            (
+                "resource not accessible by personal access token",
+                "token_permission",
+            ),
+            ("bad credentials", "bad_credentials"),
+            ("installation suspended", "installation_suspended"),
+            ("not found", "not_found"),
+            ("validation failed", "validation_failed"),
+            ("abuse detection", "abuse_detection"),
+        ] {
+            if message.starts_with(phrase) {
+                return Some(reason);
+            }
+        }
+    }
+    match error["type"]
+        .as_str()
+        .or_else(|| error["extensions"]["code"].as_str())?
+    {
+        "RATE_LIMITED" => Some("rate_limited"),
+        "FORBIDDEN" => Some("forbidden"),
+        "UNAUTHORIZED" => Some("unauthorized"),
+        "NOT_FOUND" => Some("not_found"),
+        "STALE_DATA" => Some("stale_data"),
+        "UNPROCESSABLE" => Some("unprocessable"),
+        _ => None,
+    }
+}
+
+async fn error_body(mut response: Response) -> Result<Value, &'static str> {
+    if response
+        .content_length()
+        .is_some_and(|size| size > ERROR_BODY_LIMIT as u64)
+    {
+        return Err("body_too_large");
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| "body_read_failed")? {
+        if chunk.len() > ERROR_BODY_LIMIT - bytes.len() {
+            return Err("body_too_large");
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    if bytes.is_empty() {
+        return Err("body_empty");
+    }
+    serde_json::from_slice(&bytes).map_err(|_| "body_not_json")
+}
+
+pub(crate) async fn expect_status(
+    response: Response,
+    status: StatusCode,
+    code: FailureCode,
+) -> Result<Response, Failure> {
+    if response.status() == status {
+        return Ok(response);
+    }
+    let diagnostic = ResponseDiagnostics::new(code, &response);
+    match tokio::time::timeout(ERROR_BODY_TIMEOUT, error_body(response)).await {
+        Ok(Ok(value)) => diagnostic.log(status, None, "http_error", response_reason(&value)),
+        Ok(Err(kind)) => diagnostic.log(status, None, kind, None),
+        Err(_) => diagnostic.log(status, None, "body_timeout", None),
+    }
+    Err(diagnostic.failure)
+}
+
+fn response_reason(body: &Value) -> Option<&'static str> {
+    github_reason(body).or_else(|| body["errors"].as_array()?.iter().find_map(github_reason))
+}
+
+pub(super) async fn read<T: DeserializeOwned>(
+    request: RequestBuilder,
     status: StatusCode,
     error: FailureCode,
 ) -> Result<T, Failure> {
-    let response = request
-        .send()
-        .await
-        .map_err(|cause| Failure::from(error).with_transport_error(cause))?;
+    let response = send(request, error).await?;
     decode(response, status, error).await
 }
 
@@ -1519,20 +1712,190 @@ pub(super) async fn decode<T: DeserializeOwned>(
     status: StatusCode,
     error: FailureCode,
 ) -> Result<T, Failure> {
-    let failure = Failure::response(error, &response);
-    if response.status() == status {
-        response
-            .json::<T>()
-            .await
-            .map_err(|cause| failure.with_transport_error(cause))
-    } else {
-        Err(failure)
+    let response = expect_status(response, status, error).await?;
+    let diagnostic = ResponseDiagnostics::new(error, &response);
+    response.json::<T>().await.map_err(|cause| {
+        diagnostic.log(status, None, "decode_failed", None);
+        diagnostic.failure.with_transport_error(cause)
+    })
+}
+
+async fn read_graphql(
+    request: RequestBuilder,
+    operation: &'static str,
+    code: FailureCode,
+) -> Result<Value, Failure> {
+    let status = StatusCode::OK;
+    let response = expect_status(send(request, code).await?, status, code).await?;
+    let diagnostic = ResponseDiagnostics::new(code, &response);
+    match response.json::<Value>().await {
+        Ok(body) if body.get("errors").is_some() => {
+            diagnostic.log(
+                status,
+                Some(operation),
+                "graphql_error",
+                response_reason(&body),
+            );
+            Err(diagnostic.failure)
+        }
+        Ok(body) => Ok(body),
+        Err(cause) => {
+            diagnostic.log(status, Some(operation), "decode_failed", None);
+            Err(diagnostic.failure.with_transport_error(cause))
+        }
     }
 }
 
 #[cfg(test)]
 mod proof_merge_rules_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn github_failures_emit_upstream_evidence_without_secrets() {
+        use axum::{
+            response::IntoResponse,
+            routing::{get, post},
+            Json, Router,
+        };
+        use std::{
+            io::{self, Write},
+            sync::{Arc, Mutex},
+        };
+        use tracing::instrument::WithSubscriber;
+
+        #[derive(Clone, Default)]
+        struct Capture(Arc<Mutex<Vec<u8>>>);
+        impl Write for Capture {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                self.0.lock().unwrap().write(bytes)
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let fixture = Router::new()
+            .route(
+                "/repos/lean4human/example",
+                get(|| async {
+                    (
+                        StatusCode::FORBIDDEN,
+                        [
+                            ("x-github-request-id", "ABC0:1234:DEF5"),
+                            ("x-ratelimit-limit", "5000"),
+                            ("x-ratelimit-remaining", "42"),
+                            ("x-ratelimit-used", "4958"),
+                            ("x-ratelimit-reset", "1796749999"),
+                            ("x-ratelimit-resource", "core"),
+                            ("retry-after", "60"),
+                            ("x-accepted-github-permissions", "contents=read; metadata=read"),
+                            ("set-cookie", "private-cookie"),
+                        ],
+                        Json(json!({"message": "You have exceeded a secondary rate limit. private-body"})),
+                    )
+                        .into_response()
+                }),
+            )
+            .route(
+                "/graphql",
+                post(|| async {
+                    (
+                        [("x-github-request-id", "9876:5432")],
+                        Json(json!({"errors": [{
+                            "type": "FORBIDDEN",
+                            "message": "Resource not accessible by integration. private-graphql"
+                        }]})),
+                    )
+                }),
+            )
+            .route(
+                "/app/large",
+                get(|| async { (StatusCode::BAD_GATEWAY, "private-large".repeat(1024)) }),
+            );
+        let server = tokio::spawn(async move { axum::serve(listener, fixture).await });
+        let output = Capture::default();
+        let writer = output.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_writer(move || writer.clone())
+            .finish();
+        let http = reqwest::Client::new();
+        async {
+            let denied = read::<Value>(
+                http.get(format!("{origin}/repos/lean4human/example?token=private-query"))
+                    .bearer_auth("private-token"),
+                StatusCode::OK,
+                FailureCode::RepositoryUnavailable,
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(
+                serde_json::to_value(denied).unwrap(),
+                json!({"code":"repository_unavailable","httpStatus":403,"requestId":"ABC0:1234:DEF5"})
+            );
+            let graphql = read_graphql(
+                http.post(format!("{origin}/graphql")).json(&json!({"secret":"private-request"})),
+                "createCommitOnBranch",
+                FailureCode::TargetInitializationUnconfirmed,
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(graphql.request_id(), Some("9876:5432"));
+            assert_eq!(graphql.http_status(), Some(StatusCode::OK));
+            let large = read::<Value>(
+                http.get(format!("{origin}/app/large")),
+                StatusCode::OK,
+                FailureCode::InstallationUnavailable,
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(large.http_status(), Some(StatusCode::BAD_GATEWAY));
+        }
+        .with_subscriber(subscriber)
+        .await;
+        server.abort();
+        assert!(server.await.unwrap_err().is_cancelled());
+        let bytes = output.0.lock().unwrap();
+        let events = std::str::from_utf8(&bytes).unwrap();
+        assert!(!events.contains("private-"), "{events}");
+        let events: Vec<Value> = events
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(events.len(), 3);
+        let fields = &events[0]["fields"];
+        for (key, expected) in [
+            ("event", json!("github_response_failed")),
+            ("github_request_id", json!("ABC0:1234:DEF5")),
+            ("method", json!("GET")),
+            ("endpoint", json!("/repos/lean4human/example")),
+            ("http_status", json!(403)),
+            ("expected_status", json!(200)),
+            ("rate_limit", json!(5000)),
+            ("rate_limit_remaining", json!(42)),
+            ("rate_limit_used", json!(4958)),
+            ("rate_limit_reset", json!(1796749999)),
+            ("rate_limit_resource", json!("core")),
+            ("retry_after_seconds", json!(60)),
+            (
+                "accepted_github_permissions",
+                json!("contents=read; metadata=read"),
+            ),
+            ("github_reason", json!("secondary_rate_limit")),
+        ] {
+            assert_eq!(fields[key], expected, "field {key}");
+        }
+        assert_eq!(events[1]["fields"]["details"], "graphql_error");
+        assert_eq!(events[1]["fields"]["method"], "POST");
+        assert_eq!(events[1]["fields"]["operation"], "createCommitOnBranch");
+        assert_eq!(
+            events[1]["fields"]["github_reason"],
+            "integration_permission"
+        );
+        assert_eq!(events[2]["fields"]["details"], "body_too_large");
+    }
 
     #[test]
     fn release_redirect_uses_only_the_asset_origin_without_the_repository_token() {

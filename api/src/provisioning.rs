@@ -22,6 +22,9 @@ use url::Url;
 pub use github::ConfigError;
 #[cfg(test)]
 pub(crate) use github::PROOF_GATE_CONTEXT;
+pub(crate) use github::{
+    expect_status as github_expect_status, send as github_send, FailureCode as GithubFailureCode,
+};
 pub(crate) use github::{ProofAccess, ORGANIZATION};
 const CREATION_PREFIX: &str = "Lean4Human publication ";
 
@@ -1239,6 +1242,11 @@ impl Attempt<'_> {
             "stage": stage,
             "provisioning": serialize_to_document(&status).map_err(|_| ResumeError::Database)?,
         };
+        let checkpoint = fields
+            .get_document("provisioning")
+            .and_then(|value| value.get_str("step"))
+            .ok()
+            .map(str::to_owned);
         if let Some(repository) = repository {
             fields.insert(
                 "repository",
@@ -1266,6 +1274,17 @@ impl Attempt<'_> {
             .await
             .map_err(|_| ResumeError::Database)?;
         if result.matched_count == 1 {
+            if let Some(error) = &status.error {
+                tracing::warn!(
+                    event = "problem_provisioning_failed",
+                    problem_id = self.name,
+                    checkpoint = checkpoint.as_deref(),
+                    revision = status.revision,
+                    error_code = ?error.code,
+                    http_status = error.http_status().map(|value| value.as_u16()),
+                    github_request_id = error.request_id(),
+                );
+            }
             Ok(status)
         } else {
             Err(ResumeError::Changed)
