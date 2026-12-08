@@ -56,6 +56,8 @@ description: 从 trureturing 线索或指定论文批量录入 Lean4Human 开放
 
 来源审核发现冻结稿有误且审核尚未受理时，沿用原题号。使用具备 `problem.publish` 的身份向 `POST /api/v1/admin/problems/{id}/source-correction` 提交审核入口返回的 `revision`、`sourceRevision`、`targetDigest` 和校正内容。保存原请求和固定坐标。写入中断时重放相同请求或调用原 ID 的 `/recover`。取得新原稿提交后，由原评审者用当前坐标复核内容和 Lean 摘要，再提交审核。已受理的审核沿现有维护 PR 继续。[校正字段与状态](../../../api/src/publishing-openapi.json)
 
+发布验证器拒绝题面中的 `set_option`。遇到 `invalid_lean_target` 时保留原请求与诊断，确认仍未编号再修改原候选。例如移除 `set_option autoImplicit false` 后，用 `-DautoImplicit=false` 编译修订后的目标和已有解答，核对声明及题面，再沿原录入记录提交。
+
 保存来源审核的原请求与响应。来源维护 PR 由 Lean4Human App 合入。应用在合并前为 `main` 安装 `Lean4Human App-only topic merges` 规则。审核已受理且维护 PR 仍为草稿时，核对原对象状态为 `submitted`，用同一审核身份向原 `POST /api/v1/admin/problems/{id}/review` 重放原请求。读回同一 PR 的草稿状态与 head，按实际触发的工作流验收。
 
 题仓默认分支的 `paper-proof` 成功后，核对该提交对应的 `paper-elaboration-<SHA>` 发布记录及其 `admission.json`、`elaboration.json`。发布记录可能晚于工作流完成。原题仍在等待准入时，取得该发布记录后用原管理 ID 调用 `POST /api/v1/admin/problems/{id}/recover`，再读回公开题页。沿用同一题号和冻结目标。
@@ -71,3 +73,5 @@ description: 从 trureturing 线索或指定论文批量录入 Lean4Human 开放
 对于多宇宙目标，先让 Lean 从冻结目标推断 `wishpool_solution` 或 `wishpool_disproof` 声明的宇宙参数。若 Comparator 报声明不匹配，从本次正式运行的 `plan.json` 和 `receipt.json` 固定原输入，复现并比较生成的挑战声明和解答声明。核对宇宙参数名称、顺序及其在类型里的实参。确认差异后修订原 PR 的解答，由该题评审者复核，再验证新提交的正式检查。 [已有修复](https://github.com/lean4human/L4H-20261208-023634-C9B0-CFVCountableEvolutionEnvelopeFiniteRank/pull/2)
 
 评审者按同一冻结目标检查解答的完整范围、证明或否证方向、固定的上游提交和声明。提交前复核题仓默认分支上 `Target.lean` 的摘要与冻结目标一致，拟提交的解答与评审通过的文件一致。按题仓登记流程核对 PR 提交的实际检查结果并合入。核对默认分支的实际落地 SHA、该 SHA 的成功 `paper-proof` 运行，以及公开 `GET /api/v1/problems/{problemId}/proofs` 回执中的 `verdict`、`proofSha`、`runId` 和 `trureturingRevision`。把结果写回逐题清单，每一待核实项写明具体缺口。以同一批重新查重，核实第二次会复用哪些记录。
+
+正式证明运行完成且公开回执暂缺时，核对该次产物中的 `receipt.json`、原 PR、head 和运行次数。若原回执已经确认当前证明或否证，使用现有的证明复核权限调用 `POST /api/v1/admin/problems/{problemId}/proof-attempts/{run}/{attempt}/replay`。从原 PR 读回合并提交，再验收实际落地检查和公开回执。[回执重放接口](../../../api/src/proof-openapi.json)
