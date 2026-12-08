@@ -4,7 +4,7 @@ mod community;
 mod corrections;
 pub(crate) mod decision;
 mod settings;
-pub(crate) use community::threshold as review_threshold;
+pub(crate) use community::{claim_for, threshold as review_threshold};
 pub(crate) mod execution;
 use super::*;
 use axum::{
@@ -191,7 +191,7 @@ impl Inventory {
     }
 }
 
-async fn collection(a: &App) -> Result<&Collection<Document>> {
+pub(crate) async fn collection(a: &App) -> Result<&Collection<Document>> {
     a.store
         .papers
         .get_or_try_init(|| async {

@@ -1,0 +1,219 @@
+use super::*;
+use mongodb::bson::oid::ObjectId;
+use serde_json::json;
+use std::{
+    io::{BufRead, BufReader, Write},
+    process::{Child, ChildStdin, ChildStdout, Command, Stdio},
+};
+
+pub(super) static HANDLED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Kameo owns one swarm per OS process. Use a child copy of this Rust test
+/// executable for each API instance, with a separate test database for each run.
+fn peer_process(database: String) {
+    tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
+        .with_ansi(false)
+        .with_max_level(tracing_subscriber::filter::LevelFilter::INFO)
+        .try_init()
+        .unwrap();
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let env = crate::Settings::from([
+        ("MONGODB_DATABASE".into(), database),
+        (
+            "MONGODB_URI".into(),
+            std::env::var("TEST_MONGODB_URI").unwrap(),
+        ),
+    ]);
+    let config =
+        json!({"name":"Dispatch","permissionNamespace":"fixture","layout":"focus","theme":"nyx"});
+    let app = runtime.block_on(Application::new(config, &env)).unwrap();
+    let node = runtime
+        .block_on(
+            app.paper_dispatch
+                .node
+                .get_or_try_init(|| Node::start(&app)),
+        )
+        .unwrap();
+    println!("PEER {}", node.incarnation);
+    for line in std::io::stdin().lock().lines() {
+        let account = line.unwrap();
+        if account == "count" {
+            println!(
+                "RESULT {}",
+                HANDLED.load(std::sync::atomic::Ordering::Relaxed)
+            );
+            continue;
+        }
+        if account == "stop" {
+            runtime.block_on(app.paper_dispatch.shutdown(&app)).unwrap();
+            break;
+        }
+        let reply = runtime
+            .block_on(claim(&app, &account))
+            .unwrap_or_else(|e| json!({"status":e.0.as_u16(),"error":e.1}));
+        println!("RESULT {}", reply);
+    }
+}
+
+struct Peer {
+    child: Child,
+    input: ChildStdin,
+    output: BufReader<ChildStdout>,
+    id: String,
+}
+impl Peer {
+    fn start(database: &str) -> Self {
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "paper_dispatch::tests::three_entries_recover_the_same_assignment_after_owner_exit",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env("L4H_DISPATCH_TEST_PEER", database)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut node = Self {
+            input: child.stdin.take().unwrap(),
+            output: BufReader::new(child.stdout.take().unwrap()),
+            child,
+            id: String::new(),
+        };
+        node.id = node.read("PEER ");
+        node
+    }
+
+    fn read(&mut self, marker: &str) -> String {
+        let mut line = String::new();
+        loop {
+            line.clear();
+            assert_ne!(
+                self.output.read_line(&mut line).unwrap(),
+                0,
+                "peer exited before {marker}"
+            );
+            if let Some((_, data)) = line.split_once(marker) {
+                return data.trim().to_owned();
+            }
+        }
+    }
+
+    fn send(&mut self, account: &str) {
+        writeln!(self.input, "{account}").unwrap();
+    }
+    fn result(&mut self) -> Value {
+        serde_json::from_str(&self.read("RESULT ")).unwrap()
+    }
+    fn stop(&mut self) {
+        self.send("stop");
+        assert!(self.child.wait().unwrap().success());
+    }
+}
+impl Drop for Peer {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[test]
+#[ignore = "requires TEST_MONGODB_URI"]
+fn three_entries_recover_the_same_assignment_after_owner_exit() {
+    if let Ok(database) = std::env::var("L4H_DISPATCH_TEST_PEER") {
+        return peer_process(database);
+    }
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(exercise_failover());
+}
+
+async fn exercise_failover() {
+    let uri = std::env::var("TEST_MONGODB_URI").unwrap();
+    let dbname = format!("dispatch_{}", ObjectId::new().to_hex());
+    let client = mongodb::Client::with_uri_str(uri).await.unwrap();
+    let db = client.database(&dbname);
+    let rounds = db.collection::<Document>("papers");
+    rounds.insert_one(doc!{"_id":ObjectId::new(),"title":"Test round","owner":"writer",
+        "pointCount":0,"points":[],"sourceUrl":"https://example.org/paper","sourceSha256":"a".repeat(64),
+        "status":"pending","decisionSlot":"test","approvalThreshold":1,"reviewAuthors":["writer"]}).await.unwrap();
+    let directory = db.collection::<Document>("paperDispatch");
+    let mut peers: Vec<_> = (0..3).map(|_| Peer::start(&dbname)).collect();
+    for peer in &mut peers {
+        peer.send("one-reader");
+    }
+    let replies: Vec<_> = peers.iter_mut().map(Peer::result).collect();
+    let receipt = replies[0]["assignmentId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("missing assignment: {replies:?}"));
+    assert!(
+        replies.iter().all(|r| r["assignmentId"] == receipt),
+        "{replies:?}"
+    );
+    let first = directory
+        .find_one(doc! {"_id":OWNER})
+        .await
+        .unwrap()
+        .unwrap();
+    // Even with the public network address and actor reference, a different
+    // deployment's swarm key must not give that process an assignment.
+    let foreign_db = client.database(&format!("{dbname}_other"));
+    let mut advertised = first.clone();
+    advertised.insert("until", DateTime::from_millis(i64::MAX));
+    foreign_db
+        .collection::<Document>("paperDispatch")
+        .insert_one(advertised)
+        .await
+        .unwrap();
+    let mut foreign = Peer::start(foreign_db.name());
+    foreign.send("one-reader");
+    assert_eq!(foreign.result()["status"], 503);
+    foreign.stop();
+    foreign_db.drop().await.unwrap();
+    let id = first.get_str("incarnation").unwrap();
+    let host = peers.iter().position(|n| n.id == id).unwrap();
+    for (i, peer) in peers.iter_mut().enumerate() {
+        peer.send("count");
+        assert_eq!(peer.result(), if i == host { 3 } else { 0 });
+    }
+    let mut crashed = peers.remove(host);
+    crashed.child.kill().unwrap();
+    assert!(!crashed.child.wait().unwrap().success());
+    peers[0].send("one-reader");
+    assert_eq!(peers[0].result()["status"], 503);
+    let until = first.get_datetime("until").unwrap().timestamp_millis();
+    let remaining = until
+        .saturating_sub(DateTime::now().timestamp_millis())
+        .max(0) as u64;
+    tokio::time::sleep(Duration::from_millis(remaining + 100)).await;
+    for peer in &mut peers {
+        peer.send("one-reader");
+    }
+    for peer in &mut peers {
+        assert_eq!(peer.result()["assignmentId"], receipt);
+    }
+    let successor = directory
+        .find_one(doc! {"_id":OWNER})
+        .await
+        .unwrap()
+        .unwrap();
+    assert_ne!(successor.get_str("incarnation").unwrap(), id);
+    let mut restart = Peer::start(&dbname);
+    restart.send("other-reader");
+    assert_eq!(restart.result(), json!({"paper":null}));
+    let round = rounds.find_one(doc! {}).await.unwrap().unwrap();
+    assert_eq!(round.get_array("tickets").unwrap().len(), 1);
+    restart.stop();
+    for peer in &mut peers {
+        peer.stop();
+    }
+    db.drop().await.unwrap();
+}

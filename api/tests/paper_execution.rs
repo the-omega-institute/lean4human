@@ -536,19 +536,9 @@ async fn site_consensus_threshold_and_concurrent_versions_materialize_one_proble
             expect(&a, M::POST, claim, &agent("author", None), Value::Null, 200).await["paper"]
                 .is_null()
         );
-        let reviewers = a.store.db.collection::<Document>("paperReviewers");
         let mut received = std::collections::HashMap::new();
         let mut decisive = Vec::new();
         for i in 0..(2 * threshold) {
-            // Make just this independent account available. A candidate's remaining
-            // support count still controls the application's normal random invitations.
-            reviewers
-                .update_many(
-                    doc! {},
-                    doc! {"$set":{"availableUntil":DateTime::from_millis(1)}},
-                )
-                .await
-                .unwrap();
             let who = format!("reviewer-{i}");
             let h = agent(&who, None);
             let task = expect(&a, M::POST, claim, &h, Value::Null, 200).await;
@@ -654,6 +644,8 @@ async fn site_consensus_threshold_and_concurrent_versions_materialize_one_proble
         .await;
         assert_eq!(late["id"], idle["id"]);
         assert_eq!(late["status"], "superseded");
+        other.paper_dispatch.shutdown(&other).await.unwrap();
+        a.paper_dispatch.shutdown(&a).await.unwrap();
         drop(other);
         drop(a);
         a = replica().await;
@@ -782,13 +774,6 @@ async fn site_consensus_threshold_and_concurrent_versions_materialize_one_proble
         assert!(after.get_array("votes").unwrap().is_empty());
         let after_id = after.get_object_id("_id").unwrap();
         for index in 0..threshold + 1 {
-            reviewers
-                .update_many(
-                    doc! {},
-                    doc! {"$set":{"availableUntil":DateTime::from_millis(1)}},
-                )
-                .await
-                .unwrap();
             let who = format!("followup-reviewer-{index}");
             let task = expect(&a, M::POST, claim, &agent(&who, None), Value::Null, 200).await;
             assert_eq!(task["paper"]["id"], after_id.to_hex());
