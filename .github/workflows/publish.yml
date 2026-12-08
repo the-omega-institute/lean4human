@@ -10,7 +10,7 @@ on:
         type: string
         required: true
       base:
-        description: Full first-parent SHA of candidate (empty for the root commit)
+        description: Full verification baseline SHA (empty for the root commit)
         type: string
         required: false
       initial:
@@ -52,6 +52,7 @@ jobs:
       - name: Select checks from the event revisions
         id: delta
         env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           MANUAL_CANDIDATE: ${{ inputs.candidate }}
           MANUAL_BASE: ${{ inputs.base }}
           MANUAL_INITIAL: ${{ inputs.initial }}
@@ -68,9 +69,20 @@ jobs:
           publish=false
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
             test "$MANUAL_CANDIDATE" = "$GITHUB_SHA"
-            parent=$(git log -1 --format=%P "$GITHUB_SHA")
-            test "$MANUAL_BASE" = "${parent%% *}"
-            if [[ -z "$parent" ]]; then test "$MANUAL_INITIAL" = true; else test "$MANUAL_INITIAL" = false; fi
+            parents=$(git log -1 --format=%P "$GITHUB_SHA")
+            if [[ -z "$parents" ]]; then
+              test "$MANUAL_INITIAL" = true && test -z "$MANUAL_BASE" || exit 1
+            else
+              test "$MANUAL_INITIAL" = false
+              [[ "$MANUAL_BASE" =~ ^([a-f0-9]{40}|[a-f0-9]{64})$ ]]
+              default_tip=$(git rev-parse "refs/remotes/origin/$DEFAULT_BRANCH")
+              boundary=$(git merge-base "$GITHUB_SHA" "$default_tip")
+              if [[ "$boundary" == "$GITHUB_SHA" ]]; then boundary=${parents%% *}; fi
+              git merge-base --is-ancestor "$MANUAL_BASE" "$boundary" || {
+                echo "Choose $boundary or one of its ancestors as the verification baseline." >&2
+                exit 1
+              }
+            fi
             publish=true
           else
             if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
