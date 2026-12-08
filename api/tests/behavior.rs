@@ -848,10 +848,7 @@ async fn startup_and_public_routes() {
 #[tokio::test]
 async fn alias_login_moves_to_the_callback_origin_before_setting_the_flow_cookie() {
     let mut env = settings();
-    env.insert(
-        "PUBLIC_BASE_URL".into(),
-        "https://lean4human.org".into(),
-    );
+    env.insert("PUBLIC_BASE_URL".into(), "https://lean4human.org".into());
     let a = Application::new(defaults(), &env).await.unwrap();
     let provider = Url::parse("https://identity.example/").unwrap();
     assert!(a
