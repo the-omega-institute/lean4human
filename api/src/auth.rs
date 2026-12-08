@@ -471,7 +471,7 @@ fn expected(a: &App, h: &HeaderMap, subject: Option<&str>, proxy: bool) -> Resul
     let browser = a.browser.as_ref().is_some_and(Browser::hosted);
     expected_subject(h, subject, proxy, browser)
 }
-fn expected_subject(
+pub(crate) fn expected_subject(
     h: &HeaderMap,
     subject: Option<&str>,
     proxy: bool,

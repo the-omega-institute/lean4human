@@ -378,23 +378,24 @@ pub(crate) enum PaperDecision {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
-    (r is Verify) == (supports && approvals >= 3 && !unresolved),
+    (r is Verify) == (supports && approvals >= required && !unresolved),
     (r is ConfirmObjection) == (!supports && adjudicating),
     (r is Adjudicate) ==> !supports && !adjudicating,
-    (r is Resume) ==> supports && adjudicating && approvals < 3,
+    (r is Resume) ==> supports && adjudicating && approvals < required,
     (!supports && !adjudicating && !exhausted) ==> (r is Adjudicate),
-    (supports && unresolved && approvals >= 3) ==> (r is Return),
+    (supports && unresolved && approvals >= required) ==> (r is Return),
 ))]
 pub(crate) fn paper_decision(
     supports: bool,
     adjudicating: bool,
     approvals: usize,
+    required: usize,
     unresolved: bool,
     exhausted: bool,
 ) -> PaperDecision {
     if adjudicating && !supports {
         PaperDecision::ConfirmObjection
-    } else if supports && approvals >= 3 {
+    } else if supports && approvals >= required {
         if unresolved {
             PaperDecision::Return
         } else {
