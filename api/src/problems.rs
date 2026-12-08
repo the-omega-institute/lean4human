@@ -715,7 +715,7 @@ struct OverviewDiscoverer {
     repository_url: String,
 }
 
-#[derive(Clone, Serialize, ToSchema)]
+#[derive(Clone, Deserialize, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct CatalogOverview {
     /// UTC time at which this successful read began.
@@ -746,13 +746,48 @@ pub(super) type CatalogOverviewBoard = PeriodicSnapshot<OverviewSource>;
 
 pub(super) struct OverviewSource(pub(super) Arc<store::Store>, pub(super) Arc<PublicProblems>);
 
+impl OverviewSource {
+    fn checkpoints(&self) -> Collection<Document> {
+        self.0.durable_collection("catalogSnapshots")
+    }
+
+    async fn save(&self, at: DateTime, snapshot: &CatalogOverview) -> Result<()> {
+        let mut saved =
+            mongodb::bson::serialize_to_document(snapshot).map_err(|_| INVALID_RECORD)?;
+        saved.insert("_id", "overview");
+        // The slower of two overlapping reads may have started earlier.
+        self.checkpoints()
+            .update_one(
+                doc! {"_id": "overview"},
+                vec![doc! {"$replaceWith": {"$cond": [
+                    {"$gte": [{"$toDate": "$updatedAt"}, at]}, "$$ROOT", {"$literal": saved}
+                ]}}],
+            )
+            .upsert(true)
+            .await?;
+        Ok(())
+    }
+}
+
 impl SnapshotSource for OverviewSource {
     type Snapshot = CatalogOverview;
     const UNAVAILABLE: ApiError = INVALID_RECORD;
 
     async fn load(&self, at: DateTime) -> Result<CatalogOverview> {
         let updated_at = at.try_to_rfc3339_string().map_err(|_| INVALID_RECORD)?;
-        catalog_overview(self.1.collection(&self.0).await?, updated_at).await
+        let snapshot = catalog_overview(self.1.collection(&self.0).await?, updated_at).await?;
+        if let Err(error) = self.save(at, &snapshot).await {
+            tracing::warn!(event = "catalog_overview_save_failed", code = error.1);
+        }
+        Ok(snapshot)
+    }
+
+    async fn restore(&self) -> Result<Option<CatalogOverview>> {
+        Ok(self
+            .checkpoints()
+            .clone_with_type::<CatalogOverview>()
+            .find_one(doc! {"_id": "overview"})
+            .await?)
     }
 }
 

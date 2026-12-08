@@ -16,6 +16,10 @@ pub(super) trait SnapshotSource: Send + Sync + 'static {
     const UNAVAILABLE: ApiError;
 
     fn load(&self, at: DateTime) -> impl Future<Output = Result<Self::Snapshot>> + Send;
+
+    fn restore(&self) -> impl Future<Output = Result<Option<Self::Snapshot>>> + Send {
+        std::future::ready(Ok(None))
+    }
 }
 
 pub(super) struct PeriodicSnapshot<S: SnapshotSource> {
@@ -111,6 +115,16 @@ impl<S: SnapshotSource> PeriodicSnapshot<S> {
                 source = std::any::type_name::<S>(),
                 code = error.1
             );
+            if self.snapshots.latest.is_none() {
+                match self.source.restore().await {
+                    Ok(saved) => self.snapshots.latest = saved,
+                    Err(error) => tracing::warn!(
+                        event = "snapshot_restore_failed",
+                        source = std::any::type_name::<S>(),
+                        code = error.1
+                    ),
+                }
+            }
         }
         let delay = self.snapshots.until_next(DateTime::now());
         let actor = actor.downgrade();

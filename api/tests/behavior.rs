@@ -1936,6 +1936,60 @@ async fn discussions_persist_and_guard_visibility_and_pagination() {
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
+async fn cold_ledger_replica_serves_the_newest_saved_overview_when_aggregation_fails() {
+    use crate::snapshots::SnapshotSource;
+    use mongodb::bson::{doc, DateTime, Document};
+
+    let (env, db) = mongo_fixture().await;
+    let catalog = db.collection::<Document>("proofProblems");
+    catalog
+        .insert_one(doc! {
+            "problemId": "L4H-20261207-120000-ABCD-Arithmetic", "stage": "ready",
+        })
+        .await
+        .unwrap();
+    let warm = Application::new(defaults(), &env).await.unwrap();
+    let path = "/api/v1/problems/overview";
+    let guest = HeaderMap::new();
+    let saved = expect(&warm, M::GET, path, &guest, Value::Null, 200).await;
+    assert_eq!(saved["totalProblems"], 1);
+
+    // Finish an older read after the current snapshot has already been saved.
+    let source = problems::OverviewSource(warm.store.clone(), warm.public_problems.clone());
+    source.load(DateTime::from_millis(0)).await.unwrap();
+
+    // An incompatible catalog index makes initialization fail on each new replica.
+    catalog
+        .drop_index("public_ready_problem_id_order")
+        .await
+        .unwrap();
+    db.run_command(doc! {"createIndexes": "proofProblems", "indexes": [{
+        "key": {"other": 1}, "name": "public_ready_problem_id_order"
+    }]})
+    .await
+    .unwrap();
+    let cold = Application::new(defaults(), &env).await.unwrap();
+    assert_eq!(
+        expect(&cold, M::GET, path, &guest, Value::Null, 200).await,
+        saved
+    );
+
+    db.collection::<Document>("catalogSnapshots")
+        .delete_one(doc! {"_id": "overview"})
+        .await
+        .unwrap();
+    assert_eq!(
+        expect(&cold, M::GET, path, &guest, Value::Null, 200).await,
+        saved
+    );
+    let empty = Application::new(defaults(), &env).await.unwrap();
+    let error = expect(&empty, M::GET, path, &guest, Value::Null, 503).await;
+    assert_eq!(error["error"], "catalog_data_unavailable");
+    db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
 async fn public_catalog_snapshots_refresh_by_window_and_apply_durable_votes_locally() {
     use mongodb::bson::{doc, DateTime, Document};
 
