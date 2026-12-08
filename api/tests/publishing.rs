@@ -2196,10 +2196,7 @@ async fn admin_publication(scenario: PublicationPath) {
         // Interrupt the consumer after acknowledgement, while its provider read is in flight.
         let interrupted = restarted.clone();
         let consumer = tokio::spawn(async move {
-            interrupted
-                .problem_provisioner
-                .run_pending_publishers()
-                .await;
+            crate::provisioning::ProblemProvisioner::run_pending_publishers(&interrupted).await;
         });
         tokio::time::timeout(Duration::from_secs(5), read_gate.submitted.notified())
             .await
@@ -2216,6 +2213,25 @@ async fn admin_publication(scenario: PublicationPath) {
             1
         );
         assert_eq!(pending().await.get_str("stage").unwrap(), "provisioning");
+
+        let reset = (std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            + Duration::from_secs(120))
+        .as_secs();
+        github_state.lock().await.publisher_artifact_rate_limit = Some(reset);
+        assert_eq!(
+            restarted
+                .problem_provisioner
+                .verify_pending_publishers()
+                .await
+                .unwrap(),
+            Some(reset)
+        );
+        let deferred = pending().await;
+        assert_eq!(deferred.get_array("pendingPublisherRuns").unwrap(), inbox);
+        assert_eq!(deferred.get_str("stage").unwrap(), "provisioning");
+        github_state.lock().await.publisher_artifact_rate_limit = None;
 
         // A restarted server recovers the signed event with no redelivery or admin action.
         // The two provider reads alone take over eight seconds.

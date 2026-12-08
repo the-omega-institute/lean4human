@@ -8,15 +8,22 @@ use futures_util::TryStreamExt;
 use github::{
     Failure, FailureCode, GitHub, ReadSession, Repository, Session, TemplatePin, WorkflowHook,
 };
+use kameo::{
+    actor::{ActorRef, Spawn},
+    error::Infallible,
+    message::{Context, Message},
+    Actor,
+};
 use mongodb::{
-    bson::{doc, oid::ObjectId, serialize_to_document, Document},
-    options::{CollectionOptions, IndexOptions, WriteConcern},
+    bson::{doc, oid::ObjectId, serialize_to_document, DateTime, Document},
+    options::{CollectionOptions, IndexOptions, ReturnDocument, WriteConcern},
     Collection, Database, IndexModel,
 };
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 use tokio::sync::{Notify, OnceCell};
+use tokio::time::Instant;
 use url::Url;
 
 pub use github::ConfigError;
@@ -24,12 +31,94 @@ pub use github::ConfigError;
 pub(crate) use github::PROOF_GATE_CONTEXT;
 pub(crate) use github::{ProofAccess, ORGANIZATION};
 const CREATION_PREFIX: &str = "Lean4Human publication ";
+const PUBLISHER_WORKER: &str = "publication-completion";
+const PUBLISHER_LEASE_MS: i64 = 120_000;
+const PUBLISHER_BATCH_TIMEOUT: Duration = Duration::from_secs(75);
+const PUBLISHER_RECOVERY_INTERVAL: Duration = Duration::from_secs(60);
 
 pub struct ProblemProvisioner {
     problems: Collection<Publication>,
     github: Option<GitHub>,
     publisher_wakeup: Notify,
     pending_publisher_index: OnceCell<()>,
+    publisher_workers: Collection<Document>,
+}
+
+struct PublisherWorker {
+    app: crate::App,
+    owner: ObjectId,
+}
+
+struct VerifyPublisherInbox;
+
+impl Actor for PublisherWorker {
+    type Args = crate::App;
+    type Error = Infallible;
+
+    async fn on_start(app: Self::Args, _: ActorRef<Self>) -> Result<Self, Infallible> {
+        Ok(Self {
+            app,
+            owner: ObjectId::new(),
+        })
+    }
+}
+
+impl Message<VerifyPublisherInbox> for PublisherWorker {
+    type Reply = Result<Option<Duration>, ResumeError>;
+
+    async fn handle(
+        &mut self,
+        _: VerifyPublisherInbox,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let start = Instant::now();
+        let provisioner = &self.app.problem_provisioner;
+        let (acquired, row) = provisioner.claim_publisher_worker(self.owner).await?;
+        if !acquired {
+            let delay = row
+                .get_datetime("deferredUntil")
+                .ok()
+                .map_or(PUBLISHER_RECOVERY_INTERVAL, |until| until_reset(*until));
+            return Ok(Some(delay));
+        }
+        let result = tokio::time::timeout_at(
+            start + PUBLISHER_BATCH_TIMEOUT,
+            provisioner.verify_pending_publishers(),
+        )
+        .await;
+        match result {
+            Ok(Ok(Some(reset))) => {
+                let until = DateTime::from_millis(
+                    i64::try_from(reset)
+                        .map_err(|_| ResumeError::Database)?
+                        .saturating_mul(1000),
+                );
+                provisioner
+                    .publisher_workers
+                    .update_one(
+                        doc! {"_id": PUBLISHER_WORKER, "owner": self.owner,
+                        "$expr": {"$gt": ["$leaseUntil", "$$NOW"]}},
+                        doc! {"$max": {"deferredUntil": until}},
+                    )
+                    .await
+                    .map_err(|_| ResumeError::Database)?;
+                Ok(Some(until_reset(until)))
+            }
+            Ok(Ok(None)) => Ok(None),
+            Ok(Err(error)) => Err(error),
+            Err(_) => {
+                tracing::warn!(event = "publisher_completion_batch_timed_out");
+                Ok(Some(PUBLISHER_RECOVERY_INTERVAL))
+            }
+        }
+    }
+}
+
+fn until_reset(until: DateTime) -> Duration {
+    let millis = until
+        .timestamp_millis()
+        .saturating_sub(DateTime::now().timestamp_millis());
+    Duration::from_millis(millis.clamp(1000, 3_600_000) as u64)
 }
 
 #[derive(Debug)]
@@ -155,10 +244,11 @@ impl ProblemProvisioner {
             )
             .build();
         Ok(Self {
-            problems: db.collection_with_options("proofProblems", options),
+            problems: db.collection_with_options("proofProblems", options.clone()),
             github: GitHub::new(settings)?,
             publisher_wakeup: Notify::new(),
             pending_publisher_index: OnceCell::new(),
+            publisher_workers: db.collection_with_options("problemPublicationWorkers", options),
         })
     }
 
@@ -336,27 +426,75 @@ impl ProblemProvisioner {
         }
     }
 
-    /// A single consumer per server. The durable events also survive a server restart.
-    pub(crate) async fn run_pending_publishers(&self) {
-        if !self.configured() {
-            std::future::pending::<()>().await;
-        }
-        loop {
-            if let Err(error) = self.verify_pending_publishers().await {
-                tracing::error!(event = "publisher_completion_recovery_failed", code = ?error);
-            }
-            // Wake immediately on local intake, and periodically recover work left by
-            // another replica or an unavailable database.
-            tokio::select! {
-                _ = self.publisher_wakeup.notified() => {},
-                _ = tokio::time::sleep(Duration::from_secs(60)) => {},
-            }
-        }
+    async fn claim_publisher_worker(
+        &self,
+        owner: ObjectId,
+    ) -> Result<(bool, Document), ResumeError> {
+        let claim = ObjectId::new();
+        let eligible = doc! {"$and": [
+            {"$lte": [{"$ifNull": ["$deferredUntil", null]}, "$$NOW"]},
+            {"$or": [
+                {"$eq": ["$owner", owner]},
+                {"$lte": [{"$ifNull": ["$leaseUntil", null]}, "$$NOW"]}
+            ]}
+        ]};
+        let lease = doc! {"owner": owner, "claim": claim, "deferredUntil": null,
+        "leaseUntil": {"$add": ["$$NOW", PUBLISHER_LEASE_MS]}};
+        let row = self
+            .publisher_workers
+            .find_one_and_update(
+                doc! {"_id": PUBLISHER_WORKER},
+                vec![doc! {"$replaceWith": {"$cond": [eligible,
+                    {"$mergeObjects": ["$$ROOT", lease]},
+                    "$$ROOT"
+                ]}}],
+            )
+            .upsert(true)
+            .return_document(ReturnDocument::After)
+            .await
+            .map_err(|_| ResumeError::Database)?
+            .ok_or(ResumeError::Database)?;
+        Ok((row.get_object_id("claim").ok() == Some(claim), row))
     }
 
-    pub(crate) async fn verify_pending_publishers(&self) -> Result<(), ResumeError> {
+    /// Run one elected publisher actor across API replicas.
+    pub(crate) async fn run_pending_publishers(app: &crate::App) {
+        let provisioner = &app.problem_provisioner;
+        if !provisioner.configured() {
+            std::future::pending::<()>().await;
+        }
+        let actor = PublisherWorker::prepare();
+        let worker = actor.actor_ref().clone();
+        let drive = async {
+            loop {
+                match worker.ask(VerifyPublisherInbox).await {
+                    Ok(Some(delay)) => {
+                        tokio::time::sleep(delay).await;
+                        continue;
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        tracing::error!(event = "publisher_completion_recovery_failed", code = ?error);
+                    }
+                }
+                tokio::select! {
+                    _ = provisioner.publisher_wakeup.notified() => {},
+                    _ = tokio::time::sleep(PUBLISHER_RECOVERY_INTERVAL) => {},
+                }
+            }
+        };
+        tokio::select! {
+            result = actor.run(app.clone()) => {
+                tracing::error!(event = "publisher_completion_actor_stopped", success = result.is_ok());
+            }
+            _ = drive => unreachable!(),
+        }
+        std::future::pending::<()>().await;
+    }
+
+    pub(crate) async fn verify_pending_publishers(&self) -> Result<Option<u64>, ResumeError> {
         let Some(github) = &self.github else {
-            return Ok(());
+            return Ok(None);
         };
         // Most publications have no pending event. Recover only indexed inbox entries.
         self.pending_publisher_index
@@ -404,7 +542,11 @@ impl ProblemProvisioner {
                     .await?
                     .filter(|publisher| publisher.attempt.name == snapshot.name)
                 {
-                    publisher.verify(github, &snapshot).await?;
+                    if let Some(reset) = publisher.verify(github, &snapshot).await? {
+                        // Keep this signed completion in the inbox until the installation
+                        // can read its evidence. Other entries share the same budget.
+                        return Ok(Some(reset));
+                    }
                 }
                 // Keep the snapshot until the read finishes. Cancellation or a database
                 // failure before this write leaves it available for recovery.
@@ -417,7 +559,7 @@ impl ProblemProvisioner {
                     .map_err(|_| ResumeError::Database)?;
             }
         }
-        Ok(())
+        Ok(None)
     }
 
     pub(crate) async fn validate_review(
@@ -688,7 +830,26 @@ struct PublisherAttempt<'a> {
 }
 
 impl PublisherAttempt<'_> {
-    async fn verify(self, github: &GitHub, saved: &PendingPublisher) -> Result<(), ResumeError> {
+    fn log_failure(&self, saved: &PendingPublisher, error: &Failure) -> Option<u64> {
+        let reset = error.primary_rate_limit_reset();
+        tracing::warn!(
+            event = "publisher_completion_verification_failed",
+            problem_id = self.attempt.name,
+            run_id = saved.run_id,
+            run_attempt = saved.run_attempt,
+            error_code = ?error.code,
+            http_status = error.http_status().map(|status| status.as_u16()),
+            github_request_id = error.request_id(),
+            rate_limit_reset = reset,
+        );
+        reset
+    }
+
+    async fn verify(
+        self,
+        github: &GitHub,
+        saved: &PendingPublisher,
+    ) -> Result<Option<u64>, ResumeError> {
         // A signed review-branch completion only wakes a previously authorized operation.
         // Delivery independently checks the exact PR, head and successful jobs from GitHub.
         if matches!(saved.event.as_str(), "pull_request" | "pull_request_target") {
@@ -698,9 +859,12 @@ impl PublisherAttempt<'_> {
                     .filter
                     .get_object_id("_id")
                     .map_err(|_| ResumeError::Database)?;
-                self.attempt.service.resume(id).await?;
+                let status = self.attempt.service.resume(id).await?;
+                if let Some(error) = status.error.as_ref() {
+                    return Ok(self.log_failure(saved, error));
+                }
             }
-            return Ok(());
+            return Ok(None);
         }
         let repository_id = saved
             .repository_id
@@ -738,8 +902,10 @@ impl PublisherAttempt<'_> {
             .await?;
             Ok::<_, Failure>((repository, target))
         };
-        let Ok((repository, Some(mut target))) = read.await else {
-            return Ok(());
+        let (repository, mut target) = match read.await {
+            Ok((repository, Some(target))) => (repository, target),
+            Ok((_, None)) => return Ok(None),
+            Err(error) => return Ok(self.log_failure(saved, &error)),
         };
         let ruleset = async {
             github
@@ -757,10 +923,11 @@ impl PublisherAttempt<'_> {
         match ruleset {
             Ok(id) => target.proof_ruleset_id = Some(id.to_string()),
             Err(error) => {
+                let reset = self.log_failure(saved, &error);
                 return match self.attempt.record_failure(error).await {
-                    Ok(_) | Err(ResumeError::Changed) => Ok(()),
+                    Ok(_) | Err(ResumeError::Changed) => Ok(reset),
                     Err(error) => Err(error),
-                }
+                };
             }
         }
         match self
@@ -768,7 +935,7 @@ impl PublisherAttempt<'_> {
             .mark_ready(self.intent, self.hook_id, target)
             .await
         {
-            Ok(_) | Err(ResumeError::Changed) => Ok(()),
+            Ok(_) | Err(ResumeError::Changed) => Ok(None),
             Err(error) => Err(error),
         }
     }

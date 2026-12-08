@@ -83,6 +83,8 @@ pub struct Failure {
     request_id: Option<String>,
     #[serde(skip)]
     transport_unavailable: bool,
+    #[serde(skip)]
+    primary_rate_limit_reset: Option<u64>,
 }
 
 impl From<FailureCode> for Failure {
@@ -92,6 +94,7 @@ impl From<FailureCode> for Failure {
             http_status: None,
             request_id: None,
             transport_unavailable: false,
+            primary_rate_limit_reset: None,
         }
     }
 }
@@ -110,12 +113,16 @@ impl Failure {
         self.request_id.as_deref()
     }
 
+    pub(super) fn primary_rate_limit_reset(&self) -> Option<u64> {
+        self.primary_rate_limit_reset
+    }
+
     fn with_transport_error(mut self, error: reqwest::Error) -> Self {
         self.transport_unavailable = error.is_timeout() || error.is_connect();
         self
     }
 
-    fn response(code: FailureCode, response: &Response) -> Self {
+    fn response(code: FailureCode, response: &Response, reset: Option<u64>) -> Self {
         let request_id = response
             .headers()
             .get("x-github-request-id")
@@ -131,6 +138,7 @@ impl Failure {
             http_status: Some(response.status().as_u16()),
             request_id,
             transport_unavailable: false,
+            primary_rate_limit_reset: reset,
         }
     }
 
@@ -1611,8 +1619,20 @@ impl ResponseDiagnostics {
                         })
                     })
             });
+        let remaining = number("x-ratelimit-remaining");
+        let reset = number("x-ratelimit-reset");
+        let primary_rate_limit_reset = if matches!(
+            response.status(),
+            StatusCode::FORBIDDEN | StatusCode::TOO_MANY_REQUESTS
+        ) && resource.as_deref() == Some("core")
+            && remaining == Some(0)
+        {
+            reset.filter(|timestamp| *timestamp > 0)
+        } else {
+            None
+        };
         Self {
-            failure: Failure::response(code, response),
+            failure: Failure::response(code, response, primary_rate_limit_reset),
             method: response.extensions().get::<Method>().cloned(),
             endpoint: response
                 .extensions()
@@ -1620,9 +1640,9 @@ impl ResponseDiagnostics {
                 .map_or_else(|| endpoint(response.url()), |route| route.0)
                 .to_owned(),
             rate_limit: number("x-ratelimit-limit"),
-            remaining: number("x-ratelimit-remaining"),
+            remaining,
             used: number("x-ratelimit-used"),
-            reset: number("x-ratelimit-reset"),
+            reset,
             retry_after: number("retry-after"),
             resource: resource.map(str::to_owned),
             accepted_permissions: accepted_permissions.map(str::to_owned),
