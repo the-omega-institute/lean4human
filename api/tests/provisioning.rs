@@ -87,6 +87,7 @@ pub(crate) struct Mock {
     pub(crate) publisher_gate: Option<Arc<Gate>>,
     pub(crate) correction_gate: Option<Arc<Gate>>,
     pub(crate) publisher_read_delay: Duration,
+    pub(crate) publisher_artifact_rate_limit: Option<u64>,
     pub(crate) target: target_tests::TargetMock,
     repository: Option<Value>,
     template_disabled: bool,
@@ -167,6 +168,21 @@ pub(crate) async fn mock_github(
     let body = to_bytes(request.into_body(), limit).await.unwrap();
     let mut mock = state.lock().await;
     let MockRepository { name, id } = mock.target.repository.clone();
+    if method == "GET" && path == format!("/repos/lean4human/{name}/actions/runs/501/artifacts") {
+        if let Some(reset) = mock.publisher_artifact_rate_limit {
+            return (
+                StatusCode::FORBIDDEN,
+                [
+                    ("x-ratelimit-resource", "core".to_owned()),
+                    ("x-ratelimit-remaining", "0".to_owned()),
+                    ("x-ratelimit-reset", reset.to_string()),
+                    ("x-github-request-id", "A1:B2:C3:D4:E5".to_owned()),
+                ],
+                Json(json!({"message":"API rate limit exceeded for installation ID 20."})),
+            )
+                .into_response();
+        }
+    }
     if path == "/graphql"
         && body
             .windows(b"Correct Lean4Human frozen manuscript".len())
@@ -641,6 +657,52 @@ impl ProblemProvisioner {
     pub(crate) fn set_test_origin(&mut self, origin: url::Url) {
         self.github.as_mut().unwrap().origin = origin;
     }
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn publisher_worker_lease_excludes_other_replicas_and_preserves_reset() {
+    let fixture = Fixture::new(Mock::default()).await;
+    let first = fixture.service();
+    let second = fixture.service();
+    let first_owner = ObjectId::new();
+    let second_owner = ObjectId::new();
+    let (a, b) = tokio::join!(
+        first.claim_publisher_worker(first_owner),
+        second.claim_publisher_worker(second_owner)
+    );
+    let (first_acquired, _) = a.unwrap();
+    let (second_acquired, _) = b.unwrap();
+    assert_ne!(first_acquired, second_acquired);
+    let (owner, candidate) = if first_acquired {
+        (first_owner, second_owner)
+    } else {
+        (second_owner, first_owner)
+    };
+    assert!(first.claim_publisher_worker(owner).await.unwrap().0);
+    let reset = DateTime::from_millis(DateTime::now().timestamp_millis() + 600_000);
+    first
+        .publisher_workers
+        .update_one(
+            doc! {"_id": PUBLISHER_WORKER, "owner": owner},
+            doc! {"$set": {"leaseUntil": DateTime::from_millis(0), "deferredUntil": reset}},
+        )
+        .await
+        .unwrap();
+    let (acquired, observed) = second.claim_publisher_worker(candidate).await.unwrap();
+    assert!(!acquired);
+    assert_eq!(*observed.get_datetime("deferredUntil").unwrap(), reset);
+    first
+        .publisher_workers
+        .update_one(
+            doc! {"_id": PUBLISHER_WORKER},
+            doc! {"$set": {"deferredUntil": DateTime::from_millis(0)}},
+        )
+        .await
+        .unwrap();
+    assert!(second.claim_publisher_worker(candidate).await.unwrap().0);
+    assert!(!first.claim_publisher_worker(owner).await.unwrap().0);
+    fixture.finish(0).await;
 }
 
 struct Fixture {

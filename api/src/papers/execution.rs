@@ -393,14 +393,14 @@ pub(crate) async fn execute(a: &App, id: ObjectId) -> Result<()> {
 
 pub(crate) async fn run_pending(a: &App) {
     loop {
-        if let Err(error) = run_due(a).await {
+        if let Err(error) = run_due_plans(a).await {
             tracing::error!(event = "paper_plan_recovery_failed", code = error.1);
         }
         tokio::time::sleep(Duration::from_secs(60)).await;
     }
 }
 
-pub(crate) async fn run_due(a: &App) -> Result<()> {
+async fn run_due_plans(a: &App) -> Result<()> {
     super::decision::recover(a).await?;
     let mut rows = super::collection(a)
         .await?
@@ -413,6 +413,12 @@ pub(crate) async fn run_due(a: &App) -> Result<()> {
             tracing::error!(event = "paper_plan_execution_failed", round_id=%id, code = error.1);
         }
     }
+    Ok(())
+}
+
+#[cfg(test)]
+pub(crate) async fn run_due(a: &App) -> Result<()> {
+    run_due_plans(a).await?;
     if a.problem_provisioner.configured() {
         deliver_pending(a).await?;
     }
@@ -421,7 +427,7 @@ pub(crate) async fn run_due(a: &App) -> Result<()> {
 
 // Publication delivery is recoverable independently of issue-number allocation.
 // A blocked or returned inventory still owes delivery for every number it issued.
-async fn deliver_pending(a: &App) -> Result<()> {
+pub(crate) async fn deliver_pending(a: &App) -> Result<()> {
     let papers = super::collection(a).await?;
     let mut plans = papers
         .find(doc! {"status":{"$in":["completed","blocked","returned"]},"deliveryPending":true})
@@ -438,7 +444,11 @@ async fn deliver_pending(a: &App) -> Result<()> {
             }
             let id = ObjectId::parse_str(field(receipt, "draftId")?).map_err(|_| INVALID)?;
             let name = field(receipt, "problemId")?;
-            match advance_publication(a, id, name, round).await {
+            let delivery = advance_publication(a, id, name, round).await;
+            if crate::provisioning::publisher_retry_at().is_some() {
+                return Ok(());
+            }
+            match delivery {
                 Ok(stage) => {
                     finished &= matches!(stage.as_str(), "ready" | "deleted");
                     if receipt.get_str("publicationStage").ok() != Some(&stage) {

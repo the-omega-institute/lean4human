@@ -2082,166 +2082,233 @@ async fn admin_publication(scenario: PublicationPath) {
         .await
         .unwrap();
     github_state.lock().await.target.admit(lean_file, STATEMENT);
-    let ready = if interrupt_creation {
-        github_state.lock().await.target.publish_elaboration();
-        expect(&restarted, M::POST, &recover, &h, Value::Null, 200).await
-    } else {
-        let tokens_before_ignored = github_state.lock().await.target_read_tokens;
-        let mut bad_installation = event.clone();
-        bad_installation["installation"] = json!({"id":21});
-        let mut fork = event.clone();
-        fork["workflow_run"]["head_repository"]["id"] = json!(111);
-        let mut unrelated = event.clone();
-        unrelated["workflow_run"]["path"] = json!(".github/workflows/other.yml");
-        let mut source_run = event.clone();
-        source_run["workflow_run"]["path"] = json!(".github/workflows/paper-proof.yml");
-        source_run["workflow_run"]["event"] = json!("push");
-        let mut app_event = event.clone();
-        app_event["installation"] = json!({"id":20});
-        assert_eq!(
-            deliver(&restarted, &app_event, "test-app-webhook-key").await,
-            204
-        );
-        assert_eq!(deliver(&restarted, &event, "wrong-key").await, 401);
-        for ignored in [bad_installation, fork, unrelated, source_run] {
-            assert_eq!(deliver(&restarted, &ignored, secret).await, 204);
-        }
-        assert_eq!(
-            github_state.lock().await.target_read_tokens,
-            tokens_before_ignored
-        );
-
-        let rejected = |input: Value| {
-            let restarted = restarted.clone();
-            let path = path.clone();
-            let h = h.clone();
-            let recovered = recovered.clone();
-            async move {
-                assert_eq!(deliver(&restarted, &input, secret).await, 202);
-                restarted
-                    .problem_provisioner
-                    .verify_pending_publishers()
-                    .await
-                    .unwrap();
-                assert_eq!(
-                    expect(&restarted, M::GET, &path, &h, Value::Null, 200).await,
-                    recovered
-                );
+    let ready =
+        if interrupt_creation {
+            github_state.lock().await.target.publish_elaboration();
+            expect(&restarted, M::POST, &recover, &h, Value::Null, 200).await
+        } else {
+            let tokens_before_ignored = github_state.lock().await.target_read_tokens;
+            let mut bad_installation = event.clone();
+            bad_installation["installation"] = json!({"id":21});
+            let mut fork = event.clone();
+            fork["workflow_run"]["head_repository"]["id"] = json!(111);
+            let mut unrelated = event.clone();
+            unrelated["workflow_run"]["path"] = json!(".github/workflows/other.yml");
+            let mut source_run = event.clone();
+            source_run["workflow_run"]["path"] = json!(".github/workflows/paper-proof.yml");
+            source_run["workflow_run"]["event"] = json!("push");
+            let mut app_event = event.clone();
+            app_event["installation"] = json!({"id":20});
+            assert_eq!(
+                deliver(&restarted, &app_event, "test-app-webhook-key").await,
+                204
+            );
+            assert_eq!(deliver(&restarted, &event, "wrong-key").await, 401);
+            for ignored in [bad_installation, fork, unrelated, source_run] {
+                assert_eq!(deliver(&restarted, &ignored, secret).await, 204);
             }
-        };
-        rejected(event.clone()).await;
-        {
-            let mut provider = github_state.lock().await;
-            provider.target.publish_elaboration();
-            provider.target.invalid_publisher = true;
-        }
-        let mut false_workflow = event.clone();
-        false_workflow["workflow_run"]["workflow_id"] = json!(19);
-        rejected(false_workflow).await;
-        let mut old_head = event.clone();
-        old_head["workflow_run"]["head_sha"] = json!(BOUND);
-        rejected(old_head.clone()).await;
-        rejected(event.clone()).await;
-        {
-            let mut provider = github_state.lock().await;
-            provider.target.invalid_publisher = false;
-            provider.target.invalid_asset = true;
-        }
-        rejected(event.clone()).await;
-        {
-            let mut provider = github_state.lock().await;
-            provider.target.invalid_asset = false;
-            provider.target.unprotected = true;
-        }
-        rejected(event.clone()).await;
-        let read_gate = Arc::new(github::Gate::default());
-        {
-            let mut provider = github_state.lock().await;
-            provider.target.unprotected = false;
-            provider.publisher_gate = Some(read_gate.clone());
-        }
-        let tokens = github_state.lock().await.target_read_tokens;
-        let (first, second) = tokio::time::timeout(Duration::from_secs(5), async {
-            tokio::join!(
-                deliver(&restarted, &event, secret),
-                deliver(&restarted, &event, secret),
-            )
-        })
-        .await
-        .unwrap();
-        assert_eq!([first, second], [202, 202]);
-        let pending = || async {
+            assert_eq!(
+                github_state.lock().await.target_read_tokens,
+                tokens_before_ignored
+            );
+
+            let rejected = |input: Value| {
+                let restarted = restarted.clone();
+                let path = path.clone();
+                let h = h.clone();
+                let recovered = recovered.clone();
+                async move {
+                    assert_eq!(deliver(&restarted, &input, secret).await, 202);
+                    restarted
+                        .problem_provisioner
+                        .verify_pending_publishers()
+                        .await
+                        .unwrap();
+                    assert_eq!(
+                        expect(&restarted, M::GET, &path, &h, Value::Null, 200).await,
+                        recovered
+                    );
+                }
+            };
+            rejected(event.clone()).await;
+            {
+                let mut provider = github_state.lock().await;
+                provider.target.publish_elaboration();
+                provider.target.invalid_publisher = true;
+            }
+            let mut false_workflow = event.clone();
+            false_workflow["workflow_run"]["workflow_id"] = json!(19);
+            rejected(false_workflow).await;
+            let mut old_head = event.clone();
+            old_head["workflow_run"]["head_sha"] = json!(BOUND);
+            rejected(old_head.clone()).await;
+            rejected(event.clone()).await;
+            {
+                let mut provider = github_state.lock().await;
+                provider.target.invalid_publisher = false;
+                provider.target.invalid_asset = true;
+            }
+            rejected(event.clone()).await;
+            {
+                let mut provider = github_state.lock().await;
+                provider.target.invalid_asset = false;
+                provider.target.unprotected = true;
+            }
+            rejected(event.clone()).await;
+            let read_gate = Arc::new(github::Gate::default());
+            {
+                let mut provider = github_state.lock().await;
+                provider.target.unprotected = false;
+                provider.publisher_gate = Some(read_gate.clone());
+            }
+            let tokens = github_state.lock().await.target_read_tokens;
+            let (first, second) = tokio::time::timeout(Duration::from_secs(5), async {
+                tokio::join!(
+                    deliver(&restarted, &event, secret),
+                    deliver(&restarted, &event, secret),
+                )
+            })
+            .await
+            .unwrap();
+            assert_eq!([first, second], [202, 202]);
+            let pending = || async {
+                restarted
+                    .store
+                    .problems()
+                    .await
+                    .unwrap()
+                    .find_one(doc! {"_id": ObjectId::parse_str(id).unwrap()})
+                    .await
+                    .unwrap()
+                    .unwrap()
+            };
+            let acknowledged = pending().await;
+            let inbox = acknowledged.get_array("pendingPublisherRuns").unwrap();
+            assert_eq!(inbox.len(), 1);
+            let snapshot = inbox[0].as_document().unwrap();
+            assert_eq!(snapshot.get_str("name").unwrap(), name);
+            assert_eq!(
+                snapshot.get_str("repositoryId").unwrap(),
+                github::REPOSITORY.to_string()
+            );
+            assert_eq!(github_state.lock().await.target_read_tokens, tokens);
+            assert_eq!(acknowledged.get_str("stage").unwrap(), "provisioning");
+
+            // Interrupt the consumer after acknowledgement, while its provider read is in flight.
+            let interrupted = restarted.clone();
+            let consumer = tokio::spawn(async move {
+                crate::provisioning::ProblemProvisioner::run_pending_publishers(&interrupted).await;
+            });
+            tokio::time::timeout(Duration::from_secs(5), read_gate.submitted.notified())
+                .await
+                .unwrap();
+            consumer.abort();
+            assert!(consumer.await.unwrap_err().is_cancelled());
+            read_gate.release.notify_one();
+            assert_eq!(
+                pending()
+                    .await
+                    .get_array("pendingPublisherRuns")
+                    .unwrap()
+                    .len(),
+                1
+            );
+            assert_eq!(pending().await.get_str("stage").unwrap(), "provisioning");
+
+            let reset = (std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                + Duration::from_secs(120))
+            .as_secs();
+            let workers = restarted
+                .store
+                .db
+                .collection::<mongodb::bson::Document>("problemPublicationWorkers");
+            let lease = doc! {"_id": "publication-completion"};
+            let expired = mongodb::bson::DateTime::from_millis(0);
+            workers
+                .update_one(lease.clone(), doc! {"$set": {"leaseUntil": expired}})
+                .await
+                .unwrap();
+            github_state.lock().await.publisher_artifact_rate_limit = Some(reset);
+            use crate::provisioning::{ProblemProvisioner, PublisherWorker, VerifyPublisherInbox};
+            restarted.store.db.run_command(doc! {
+            "collMod":"problemPublicationWorkers",
+            "validator":{"$jsonSchema":{"properties":{"deferredUntil":{"bsonType":"null"}}}},
+        }).await.unwrap();
+            let actor = PublisherWorker::spawn(restarted.clone());
+            assert!(actor.ask(VerifyPublisherInbox).await.unwrap().is_some());
+            assert_eq!(
+                workers
+                    .find_one(lease.clone())
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .get("deferredUntil"),
+                Some(&mongodb::bson::Bson::Null)
+            );
+            let tokens_after_failure = github_state.lock().await.target_read_tokens;
             restarted
                 .store
-                .problems()
+                .db
+                .run_command(doc! {
+                    "collMod":"problemPublicationWorkers", "validator":{},
+                })
                 .await
-                .unwrap()
-                .find_one(doc! {"_id": ObjectId::parse_str(id).unwrap()})
+                .unwrap();
+            assert!(actor.ask(VerifyPublisherInbox).await.unwrap().is_some());
+            assert_eq!(
+                github_state.lock().await.target_read_tokens,
+                tokens_after_failure
+            );
+            actor.stop_gracefully().await.unwrap();
+            actor.wait_for_shutdown().await;
+            let worker = workers.find_one(lease.clone()).await.unwrap().unwrap();
+            let reset_at =
+                mongodb::bson::DateTime::from_millis(i64::try_from(reset).unwrap() * 1000);
+            assert_eq!(worker.get_datetime("deferredUntil").unwrap(), &reset_at);
+            let deferred = pending().await;
+            assert_eq!(deferred.get_array("pendingPublisherRuns").unwrap(), inbox);
+            assert_eq!(deferred.get_str("stage").unwrap(), "provisioning");
+            let tokens = github_state.lock().await.target_read_tokens;
+            workers
+                .update_one(lease.clone(), doc! {"$set": {"leaseUntil": expired}})
                 .await
-                .unwrap()
-                .unwrap()
-        };
-        let acknowledged = pending().await;
-        let inbox = acknowledged.get_array("pendingPublisherRuns").unwrap();
-        assert_eq!(inbox.len(), 1);
-        let snapshot = inbox[0].as_document().unwrap();
-        assert_eq!(snapshot.get_str("name").unwrap(), name);
-        assert_eq!(
-            snapshot.get_str("repositoryId").unwrap(),
-            github::REPOSITORY.to_string()
-        );
-        assert_eq!(github_state.lock().await.target_read_tokens, tokens);
-        assert_eq!(acknowledged.get_str("stage").unwrap(), "provisioning");
+                .unwrap();
+            let replica = connect().await;
+            assert!(ProblemProvisioner::publisher_actor_cycle(&replica)
+                .await
+                .is_some());
+            assert_eq!(github_state.lock().await.target_read_tokens, tokens);
+            workers
+                .update_one(lease, doc! {"$set": {"deferredUntil": expired}})
+                .await
+                .unwrap();
+            github_state.lock().await.publisher_artifact_rate_limit = None;
 
-        // Interrupt the consumer after acknowledgement, while its provider read is in flight.
-        let interrupted = restarted.clone();
-        let consumer = tokio::spawn(async move {
-            interrupted
+            // A restarted server recovers the signed event with no redelivery or admin action.
+            // The two provider reads alone take over eight seconds.
+            github_state.lock().await.publisher_read_delay = Duration::from_millis(4250);
+            let start = tokio::time::Instant::now();
+            assert_eq!(
+                ProblemProvisioner::publisher_actor_cycle(&replica).await,
+                None
+            );
+            assert!(start.elapsed() >= Duration::from_secs(8));
+            github_state.lock().await.publisher_read_delay = Duration::ZERO;
+            assert!(!pending().await.contains_key("pendingPublisherRuns"));
+            assert_eq!(pending().await.get_str("stage").unwrap(), "ready");
+            let tokens = github_state.lock().await.target_read_tokens;
+            assert_eq!(deliver(&restarted, &event, secret).await, 204);
+            assert_eq!(deliver(&restarted, &old_head, secret).await, 204);
+            restarted
                 .problem_provisioner
-                .run_pending_publishers()
-                .await;
-        });
-        tokio::time::timeout(Duration::from_secs(5), read_gate.submitted.notified())
-            .await
-            .unwrap();
-        consumer.abort();
-        assert!(consumer.await.unwrap_err().is_cancelled());
-        read_gate.release.notify_one();
-        assert_eq!(
-            pending()
+                .verify_pending_publishers()
                 .await
-                .get_array("pendingPublisherRuns")
-                .unwrap()
-                .len(),
-            1
-        );
-        assert_eq!(pending().await.get_str("stage").unwrap(), "provisioning");
-
-        // A restarted server recovers the signed event with no redelivery or admin action.
-        // The two provider reads alone take over eight seconds.
-        let replica = connect().await;
-        github_state.lock().await.publisher_read_delay = Duration::from_millis(4250);
-        let start = tokio::time::Instant::now();
-        replica
-            .problem_provisioner
-            .verify_pending_publishers()
-            .await
-            .unwrap();
-        assert!(start.elapsed() >= Duration::from_secs(8));
-        github_state.lock().await.publisher_read_delay = Duration::ZERO;
-        assert!(!pending().await.contains_key("pendingPublisherRuns"));
-        assert_eq!(pending().await.get_str("stage").unwrap(), "ready");
-        let tokens = github_state.lock().await.target_read_tokens;
-        assert_eq!(deliver(&restarted, &event, secret).await, 204);
-        assert_eq!(deliver(&restarted, &old_head, secret).await, 204);
-        restarted
-            .problem_provisioner
-            .verify_pending_publishers()
-            .await
-            .unwrap();
-        assert_eq!(github_state.lock().await.target_read_tokens, tokens);
-        expect(&restarted, M::GET, &path, &h, Value::Null, 200).await
-    };
+                .unwrap();
+            assert_eq!(github_state.lock().await.target_read_tokens, tokens);
+            expect(&restarted, M::GET, &path, &h, Value::Null, 200).await
+        };
     assert_eq!(ready["stage"], "ready");
     assert_eq!(ready["id"], id);
     assert_eq!(ready["problemId"], name);

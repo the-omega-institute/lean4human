@@ -1611,6 +1611,17 @@ impl ResponseDiagnostics {
                         })
                     })
             });
+        let remaining = number("x-ratelimit-remaining");
+        let reset = number("x-ratelimit-reset");
+        let retry_after = number("retry-after");
+        let status = response.status();
+        let core_exhausted = resource == Some("core") && remaining == Some(0);
+        if status == StatusCode::TOO_MANY_REQUESTS
+            || status == StatusCode::FORBIDDEN && (core_exhausted || retry_after.is_some())
+        {
+            let reset = reset.filter(|_| core_exhausted);
+            note_rate_limit(retry_after, reset);
+        }
         Self {
             failure: Failure::response(code, response),
             method: response.extensions().get::<Method>().cloned(),
@@ -1620,10 +1631,10 @@ impl ResponseDiagnostics {
                 .map_or_else(|| endpoint(response.url()), |route| route.0)
                 .to_owned(),
             rate_limit: number("x-ratelimit-limit"),
-            remaining: number("x-ratelimit-remaining"),
+            remaining,
             used: number("x-ratelimit-used"),
-            reset: number("x-ratelimit-reset"),
-            retry_after: number("retry-after"),
+            reset,
+            retry_after,
             resource: resource.map(str::to_owned),
             accepted_permissions: accepted_permissions.map(str::to_owned),
         }
@@ -1656,6 +1667,36 @@ impl ResponseDiagnostics {
             github_reason = reason,
         );
     }
+
+    fn note_reported_rate_limit(&self, reason: Option<&str>) {
+        if matches!(
+            reason,
+            Some(
+                "primary_rate_limit" | "secondary_rate_limit" | "rate_limited" | "abuse_detection"
+            )
+        ) {
+            let reset = self.reset.filter(|_| self.remaining == Some(0));
+            note_rate_limit(self.retry_after, reset);
+        }
+    }
+}
+
+fn note_rate_limit(retry_after: Option<u64>, reset: Option<u64>) {
+    let now = mongodb::bson::DateTime::now()
+        .timestamp_millis()
+        .div_euclid(1000);
+    let relative = retry_after
+        .and_then(|seconds| i64::try_from(seconds).ok())
+        .map(|seconds| now.saturating_add(seconds.max(1)));
+    let absolute = reset
+        .and_then(|seconds| i64::try_from(seconds).ok())
+        .filter(|until| *until > now);
+    let deadline = absolute
+        .into_iter()
+        .chain(relative)
+        .max()
+        .unwrap_or_else(|| now.saturating_add(60));
+    super::note_publisher_rate_limit(deadline);
 }
 
 fn header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
@@ -1797,7 +1838,13 @@ async fn response_failure(
         completed: false,
     };
     match tokio::time::timeout_at(deadline, read_json::<Value>(response, ERROR_BODY_LIMIT)).await {
-        Ok(Ok(value)) => diagnostic.log(status, operation, "http_error", response_reason(&value)),
+        Ok(Ok(value)) => {
+            let reason = response_reason(&value);
+            if diagnostic.failure.http_status() == Some(StatusCode::FORBIDDEN) {
+                diagnostic.note_reported_rate_limit(reason);
+            }
+            diagnostic.log(status, operation, "http_error", reason);
+        }
         Ok(Err(error)) => diagnostic.log(status, operation, error.detail(), None),
         Err(_) => diagnostic.log(status, operation, "body_timeout", None),
     }
@@ -1930,12 +1977,9 @@ async fn read_graphql(
     let diagnostic = ResponseDiagnostics::new(code, &response);
     match Box::pin(read_json::<Value>(response, ERROR_BODY_LIMIT)).await {
         Ok(body) if body.get("errors").is_some() => {
-            diagnostic.log(
-                status,
-                Some(operation),
-                "graphql_error",
-                response_reason(&body),
-            );
+            let reason = response_reason(&body);
+            diagnostic.note_reported_rate_limit(reason);
+            diagnostic.log(status, Some(operation), "graphql_error", reason);
             Err(diagnostic.failure)
         }
         Ok(body) => Ok(body),
@@ -1949,6 +1993,44 @@ async fn read_graphql(
 #[cfg(test)]
 mod proof_merge_rules_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn graphql_rate_limit_preserves_retry_after_on_http_success() {
+        use axum::{routing::post, Json, Router};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}/graphql", listener.local_addr().unwrap());
+        let service = Router::new().route(
+            "/graphql",
+            post(|| async {
+                (
+                    [("retry-after", "300")],
+                    Json(json!({"errors":[{"type":"RATE_LIMITED"}]})),
+                )
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, service).await });
+        let before = mongodb::bson::DateTime::now()
+            .timestamp_millis()
+            .div_euclid(1000);
+        super::super::PUBLISHER_RETRY_AT
+            .scope(std::cell::Cell::new(None), async {
+                let result = read_graphql(
+                    reqwest::Client::new().post(endpoint),
+                    "createCommitOnBranch",
+                    FailureCode::TargetInitializationUnconfirmed,
+                )
+                .await;
+                assert_eq!(result.unwrap_err().http_status(), Some(StatusCode::OK));
+                let now = mongodb::bson::DateTime::now()
+                    .timestamp_millis()
+                    .div_euclid(1000);
+                assert!((before + 300..=now + 300)
+                    .contains(&super::super::publisher_retry_at().unwrap()));
+            })
+            .await;
+        server.abort();
+        assert!(server.await.unwrap_err().is_cancelled());
+    }
 
     #[tokio::test]
     async fn github_failures_emit_upstream_evidence_without_secrets() {

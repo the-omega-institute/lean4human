@@ -352,7 +352,7 @@ async fn serve() -> std::result::Result<(), &'static str> {
     let served = tokio::select! {
         result = server => result,
         _ = &mut publisher => unreachable!(),
-        _ = app.problem_provisioner.run_pending_publishers() => unreachable!(),
+        _ = provisioning::ProblemProvisioner::run_pending_publishers(&app) => unreachable!(),
         _ = proofs::run_pending(&app) => unreachable!(),
         _ = papers::execution::run_pending(&app) => unreachable!(),
     };
