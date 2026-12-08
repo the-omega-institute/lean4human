@@ -39,16 +39,14 @@ pub(crate) struct Dispatch {
     node: Arc<OnceCell<Node>>,
 }
 
-#[derive(Actor, RemoteActor)]
-struct AssignmentActor {
-    app: Weak<Application>,
-    incarnation: String,
-}
+mod scheduler;
+use scheduler::AssignmentActor;
+pub(crate) use scheduler::PENDING_LIMIT;
 
 #[derive(Serialize, Deserialize)]
 struct Assign(String);
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 enum Failure {
     Restricted,
     Unavailable,
@@ -62,46 +60,6 @@ impl From<Failure> for ApiError {
             }
             Failure::Unavailable => DOWN,
         }
-    }
-}
-
-#[remote_message]
-impl Message<Assign> for AssignmentActor {
-    type Reply = std::result::Result<Value, Failure>;
-    async fn handle(
-        &mut self,
-        Assign(account): Assign,
-        _: &mut Context<Self, Self::Reply>,
-    ) -> Self::Reply {
-        let app = self.app.upgrade().ok_or(Failure::Unavailable)?;
-        let lease = directory(&app)
-            .find_one_and_update(
-                doc! {"_id":OWNER,"incarnation":&self.incarnation},
-                vec![renew()],
-            )
-            .return_document(ReturnDocument::After)
-            .await
-            .map_err(|_| Failure::Unavailable)?
-            .ok_or(Failure::Unavailable)?;
-        summer::tracing::debug!(event="paper_dispatch_processing", holder=%self.incarnation);
-        let until = *lease
-            .get_datetime("until")
-            .map_err(|_| Failure::Unavailable)?;
-        #[cfg(test)]
-        tests::HANDLED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let reply = papers::claim_for(&app, &account, until)
-            .await
-            .map_err(|error| {
-                summer::tracing::warn!(event = "paper_dispatch_claim_failed", code = error.1);
-                if error.0 == StatusCode::FORBIDDEN {
-                    Failure::Restricted
-                } else {
-                    Failure::Unavailable
-                }
-            })?;
-        summer::tracing::info!(event="paper_dispatch_handled", holder=%self.incarnation,
-            assigned=reply.get("assignmentId").is_some());
-        Ok(reply)
     }
 }
 
@@ -197,10 +155,7 @@ fn listen_ip() -> Result<IpAddr> {
 impl Node {
     async fn start(app: &App) -> Result<Self> {
         let incarnation = uuid::Uuid::new_v4().to_string();
-        let args = || AssignmentActor {
-            app: Arc::downgrade(app),
-            incarnation: incarnation.clone(),
-        };
+        let args = || (Arc::downgrade(app), incarnation.clone());
         // The HTTP test harness runs many independent app/database fixtures in the same
         // process. Kameo's wire swarm is process-global. Cluster tests start actual peers.
         #[cfg(test)]
