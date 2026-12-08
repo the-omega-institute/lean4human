@@ -11,6 +11,7 @@ description: 在 Chrono App Template 应用中选择并接入网页、Rust API�
 | --- | --- |
 | 网页交互与展示 | 在 `web/src/` 的 React 页面读取 HTTP API。TypeScript 描述响应与页面状态，Vite 负责开发服务和生产打包。页面刷新计时器随页面卸载清理。 |
 | HTTP 或共享服务 | 在 `api/src/main.rs` 将业务 Axum 路由挂到现有路由树。Summer 通过 `add_component` 登记共享实例，`summer-web` 装配路由。沿用现有身份校验、HTTP 状态和 OpenAPI 登记。 |
+| 页面需要及时收到 actor 的计算结果 | 参考 `api/src/snapshots.rs` 和贡献榜。通过现有 Summer/Axum 路由升级 WebSocket，actor 用 Tokio `watch` 发布最近完整快照。重连先取当前值，离页释放订阅。 |
 | 查询与保存 | 从共享 `Application` 复用 MongoDB 连接。列表和统计在数据库里过滤、聚合和排序。讨论区展示了直接读写文档和有索引的分页。 |
 | 命令需要串行、状态有唯一写者 | 用 Kameo actor 接收业务消息。调用者需要确认计算已完成时等待消息回复。模板中的 `api/src/replay.rs` 展示了 actor 的接入；业务需要持久历史与重放时再用事件存储。 |
 | 自有状态按时刷新 | 常驻 actor 持有快照、时钟和刷新规则，用一次延时自消息预约下一次工作。HTTP 向该 actor 读取快照。 |
