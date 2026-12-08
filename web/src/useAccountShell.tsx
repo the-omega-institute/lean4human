@@ -33,7 +33,7 @@ export function useAccountShell(page: string, locale: Locale, config: AppConfig 
   }, [page, destination, atService, showService, locale])
 
   const menu = <AccountMenu account={account} label={messages(locale, 'shell').account} locale={locale}
-    atActivity={page === 'account/agent-activity'} atCenter={page === 'account' && !atService} atService={atService} atAdmin={page === 'admin'}
+    page={page} atService={atService}
     showService={showService} onOpenChange={setMenuOpen} />
 
   let content = null
