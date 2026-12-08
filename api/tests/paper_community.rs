@@ -77,6 +77,52 @@ async fn create(app: &App, owner: &str, digit: char) -> Value {
     )
     .await
 }
+#[test]
+fn history_only_publishes_round_totals_and_ordered_utc_days() {
+    let oid = ObjectId::parse_str("000000000000000000000001").unwrap();
+    let mut row = doc! {"_id":oid};
+    assert_eq!(
+        crate::papers::history(&row).unwrap(),
+        json!({
+            "submittedAt":"1970-01-01T00:00:00Z","review":null,"milestones":[]
+        })
+    );
+    row.insert("votes", Vec::<Document>::new());
+    assert_eq!(
+        crate::papers::history(&row).unwrap()["review"],
+        json!({"supports":0,"objections":0,"days":[]})
+    );
+    let day = 86_400_000;
+    row.insert("votes", vec![
+        doc!{"approved":true,"recordedAt":DateTime::from_millis(day),"account":"private-account"},
+        doc!{"approved":false,"recordedAt":DateTime::from_millis(day - 1),"id":"private-id"},
+        doc!{"approved":true,"recordedAt":DateTime::from_millis(day + 1),"report":{"coverage":"private"}},
+        doc!{"approved":true},
+    ]);
+    row.insert(
+        "milestones",
+        vec![doc! {"status":"verified","at":DateTime::from_millis(day),"private":"redact"}],
+    );
+    assert_eq!(
+        crate::papers::history(&row).unwrap(),
+        json!({
+            "submittedAt":"1970-01-01T00:00:00Z",
+            "review":{"supports":3,"objections":1,"days":[
+                {"date":"1970-01-01","supports":0,"objections":1},
+                {"date":"1970-01-02","supports":2,"objections":0}]},
+            "milestones":[{"status":"verified","at":"1970-01-02T00:00:00Z"}]
+        })
+    );
+    // The earliest ballots omitted per-report outcomes, but atomically incremented both counters.
+    row.insert("votes", vec![doc! {"report":{"coverage":"private"}}]);
+    assert!(crate::papers::history(&row).unwrap()["review"].is_null());
+    row.extend(doc! {"approvals":0,"objections":1});
+    assert_eq!(
+        crate::papers::history(&row).unwrap()["review"],
+        json!({"supports":0,"objections":1,"days":[]})
+    );
+}
+
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
 async fn assignment_binds_the_round_and_principal_and_requires_three_reports() {
@@ -138,6 +184,14 @@ async fn assignment_binds_the_round_and_principal_and_requires_three_reports() {
     assert_eq!(row.get_array("credits").unwrap().len(), 4);
     assert_eq!(row.get_array("votes").unwrap().len(), 3);
     assert!(!row.contains_key("executeAfter"));
+    let path = format!("{PAPERS}/{}", paper["id"].as_str().unwrap());
+    let detail = expect(&app, M::GET, &path, &HeaderMap::new(), Value::Null, 200).await;
+    let history = &detail["history"];
+    assert_eq!(history["review"]["supports"], 3);
+    assert_eq!(history["review"]["objections"], 0);
+    let verified = &history["milestones"][0];
+    assert_eq!(history["milestones"].as_array().unwrap().len(), 1);
+    assert_eq!(verified["status"], "verified");
     let mine = expect(
         &app,
         M::GET,
@@ -153,6 +207,13 @@ async fn assignment_binds_the_round_and_principal_and_requires_three_reports() {
     expect(&app, M::POST, &withdraw, &agent("owner"), Value::Null, 409).await;
     crate::papers::execution::run_due(&app).await.unwrap();
     public_catalogue(&app, &paper, "completed", true).await;
+    crate::papers::execution::run_due(&app).await.unwrap();
+    let done = expect(&app, M::GET, &path, &HeaderMap::new(), Value::Null, 200).await;
+    let milestones = done["history"]["milestones"].as_array().unwrap();
+    assert_eq!(milestones.len(), 3);
+    assert_eq!(&milestones[0], verified);
+    assert_eq!(milestones[1]["status"], "materializing");
+    assert_eq!(milestones[2]["status"], "completed");
     app.store.db.drop().await.unwrap();
 }
 async fn public_catalogue(app: &App, paper: &Value, status: &str, public: bool) {
@@ -494,6 +555,16 @@ async fn reasoned_refutation_can_release_a_round_and_only_effective_reports_earn
         .unwrap();
     assert_eq!(row.get_array("votes").unwrap().len(), 4);
     assert_eq!(row.get_array("credits").unwrap().len(), 4);
+    let history = crate::papers::history(&row).unwrap();
+    let states: Vec<_> = history["milestones"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["status"].as_str().unwrap())
+        .collect();
+    assert_eq!(states, ["adjudicating", "pending", "verified"]);
+    assert_eq!(history["review"]["supports"], 3);
+    assert_eq!(history["review"]["objections"], 1);
     let mine = expect(
         &app,
         M::GET,
@@ -574,7 +645,15 @@ async fn attributed_corrections_are_bound_to_the_parent_and_awarded_once() {
         200,
     )
     .await;
-    assert_eq!(versions["papers"].as_array().unwrap().len(), 2);
+    let versions = versions["papers"].as_array().unwrap();
+    assert_eq!(versions.len(), 2);
+    for version in versions {
+        let id = ObjectId::parse_str(version["id"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            version["submittedAt"],
+            id.timestamp().try_to_rfc3339_string().unwrap()
+        );
+    }
     let rounds = app.store.durable_collection("papers");
     // The original author withdraws the older candidate, so the random draw has one eligible revision.
     expect(

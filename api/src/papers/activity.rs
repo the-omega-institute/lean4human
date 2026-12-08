@@ -43,9 +43,7 @@ fn entry(row: &Document) -> Result<Value> {
             || PUBLIC_STATES.contains(&row.get_str("status").map_err(|_| DATA)?)
             || corrections::comments_public(row)
     );
-    item["createdAt"] = json!(timestamp(
-        row.get_object_id("_id").map_err(|_| DATA)?.timestamp()
-    )?);
+    item["createdAt"] = json!(submitted_at(row)?);
     item["submission"] = json!(owner.then(
         || json!({"attribution":match row.get_str("submissionChannel") {
             Ok("proxy") => "proxy", Ok("browser") => "browser", _ => "account",

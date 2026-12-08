@@ -18,7 +18,7 @@ use mongodb::{
     Collection, IndexModel,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use utoipa::{OpenApi, ToSchema};
 
 const BAD: ApiError = ApiError(StatusCode::BAD_REQUEST, "invalid_paper_inventory");
@@ -252,6 +252,83 @@ fn summary(row: &Document) -> Result<Value> {
         "status":row.get_str("status").map_err(|_|DATA)?, "pointCount":row.get_i32("pointCount").map_err(|_|DATA)?}),
     )
 }
+// Appended inside the conditional state update. A losing writer or replay cannot add an event.
+fn milestone(status: &str) -> Document {
+    doc! {"status":status, "at":mongodb::bson::DateTime::now()}
+}
+
+fn review_history(row: &Document) -> Result<Value> {
+    let Some(stored) = row.get("votes") else {
+        return Ok(Value::Null);
+    };
+    let votes = stored.as_array().ok_or(DATA)?;
+    let (mut supports, mut objections) = (0_i64, 0_i64);
+    let mut days = BTreeMap::<String, (i64, i64)>::new();
+    for vote in votes {
+        let vote = vote.as_document().ok_or(DATA)?;
+        let Some(approved) = vote.get("approved") else {
+            continue;
+        };
+        let approved = approved.as_bool().ok_or(DATA)?;
+        supports += i64::from(approved);
+        objections += i64::from(!approved);
+        if let Some(recorded) = vote.get("recordedAt") {
+            let at = recorded
+                .as_datetime()
+                .ok_or(DATA)?
+                .try_to_rfc3339_string()
+                .map_err(|_| DATA)?;
+            let (date, _) = at.split_once('T').ok_or(DATA)?;
+            let day = days.entry(date.to_owned()).or_default();
+            day.0 += i64::from(approved);
+            day.1 += i64::from(!approved);
+        }
+    }
+
+    // The first ballot format stored its outcome only in these two atomic round counters.
+    let count = votes.len() as i64;
+    if supports + objections < count {
+        let (Ok(yes), Ok(no)) = (row.get_i32("approvals"), row.get_i32("objections")) else {
+            return Ok(Value::Null);
+        };
+        let (yes, no) = (i64::from(yes), i64::from(no));
+        if yes < supports || no < objections || yes + no != count {
+            return Ok(Value::Null);
+        }
+        (supports, objections) = (yes, no);
+    }
+    let days: Vec<_> = days.into_iter().map(|(date, (supports, objections))|
+        json!({"date":date,"supports":supports,"objections":objections})).collect();
+    Ok(json!({"supports":supports,"objections":objections,"days":days}))
+}
+
+fn submitted_at(row: &Document) -> Result<String> {
+    row.get_object_id("_id")
+        .map_err(|_| DATA)?
+        .timestamp()
+        .try_to_rfc3339_string()
+        .map_err(|_| DATA)
+}
+
+pub(crate) fn history(row: &Document) -> Result<Value> {
+    let mut milestones = Vec::new();
+    if let Some(stored) = row.get("milestones") {
+        for event in stored.as_array().ok_or(DATA)? {
+            let event = event.as_document().ok_or(DATA)?;
+            let status = event.get_str("status").map_err(|_| DATA)?;
+            let at = event
+                .get_datetime("at")
+                .map_err(|_| DATA)?
+                .try_to_rfc3339_string()
+                .map_err(|_| DATA)?;
+            milestones.push(json!({"status":status,"at":at}));
+        }
+    }
+    Ok(
+        json!({"submittedAt":submitted_at(row)?,"review":review_history(row)?,"milestones":milestones}),
+    )
+}
+
 fn view(row: &Document) -> Result<Value> {
     let mut data = summary(row)?;
     for field in ["sourceUrl", "sourceSha256", "points"] {
@@ -313,7 +390,7 @@ async fn list(State(a): State<App>, Query(q): Query<Page>) -> Result<Json<Value>
         page(collection(&a).await?, corrections::public_filter(), q).await?,
     ))
 }
-#[utoipa::path(get,path="/api/v1/papers/{id}",operation_id="readPaperInventory",params(("id"=String,Path)),security((),("NyxIDProxy"=[]),("BrowserSession"=[])),responses((status=200,description="Public inventory with its current status and all points in source order. Versioned changes requested and superseded inventories remain publicly readable. Withdrawn and moderated inventories are readable only by their submitter. Reviewer reports, assignments and private feedback are excluded from public reads.")))]
+#[utoipa::path(get,path="/api/v1/papers/{id}",operation_id="readPaperInventory",params(("id"=String,Path)),security((),("NyxIDProxy"=[]),("BrowserSession"=[])),responses((status=200,description="Public inventory with its current status and all points in source order. Versioned changes requested and superseded inventories remain publicly readable. Withdrawn and moderated inventories are readable only by their submitter. History contains the round creation time (submittedAt), recorded transitions (milestones with status and at), and review totals (supports, objections, and days grouped by UTC date). Missing review evidence is null. Undated receipts contribute only to totals. Reviewer reports, assignments and private feedback are excluded from public reads.")))]
 async fn read(State(a): State<App>, h: HeaderMap, Path(raw): Path<String>) -> Result<Json<Value>> {
     let row = collection(&a)
         .await?
@@ -346,6 +423,7 @@ async fn read(State(a): State<App>, h: HeaderMap, Path(raw): Path<String>) -> Re
         return Err(MISSING);
     }
     let mut data = view(&row)?;
+    data["history"] = history(&row)?;
     data["isOwner"] = json!(is_owner);
     let status = row.get_str("status").map_err(|_| DATA)?;
     data["canWithdraw"] = json!(
@@ -641,7 +719,7 @@ async fn withdraw(
 ) -> Result<Json<Value>> {
     let (issuer, subject, _) = auth::paper_principal(&a, &h, &Method::POST, false).await?;
     let saved=collection(&a).await?.find_one_and_update(doc!{"_id":parse_id(&raw)?,"owner":account_key(&issuer,&subject),"decisionWork":{"$ne":"select"},"$or":[{"status":{"$in":community::REVIEWABLE.to_vec()}},{"status":"verified","decisionSlot":{"$exists":false}}]},
-        doc!{"$set":{"status":"withdrawn","active":false,"credits":[],"tickets":[]}}).return_document(ReturnDocument::After).await?.ok_or(STALE)?;
+        doc!{"$set":{"status":"withdrawn","active":false,"credits":[],"tickets":[]},"$push":{"milestones":milestone("withdrawn")}}).return_document(ReturnDocument::After).await?.ok_or(STALE)?;
     Ok(Json(summary(&saved)?))
 }
 #[derive(OpenApi)]

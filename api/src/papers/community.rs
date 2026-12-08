@@ -381,7 +381,11 @@ async fn review(
         set.insert("tickets", remaining);
         let electing = set.get_str("decisionWork").ok() == Some("select");
         let saved_status = set.get_str("status").unwrap_or(state).to_owned();
-        let mut update = doc! {"$set":set,"$push":{"votes":&vote},"$inc":{"reviewRevision":1_i64}};
+        let mut receipts = doc! {"votes":&vote};
+        if let Ok(status) = set.get_str("status") {
+            receipts.insert("milestones", milestone(status));
+        }
+        let mut update = doc! {"$set":set,"$push":receipts,"$inc":{"reviewRevision":1_i64}};
         if adjudicating {
             update.insert("$unset", doc! {"objection":""});
         }
