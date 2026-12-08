@@ -8,6 +8,24 @@ mod settings;
 pub(crate) use community::threshold as review_threshold;
 pub(crate) mod execution;
 use super::*;
+use publication_policy::revisions::{self, Phase};
+
+impl Phase {
+    fn from_stored(raw: &str) -> Self {
+        match raw {
+            "pending" => Self::Pending,
+            "adjudicating" => Self::Adjudicating,
+            "changes-requested" => Self::ChangesRequested,
+            "blocked" => Self::Blocked,
+            "returned" => Self::Returned,
+            "withdrawn" => Self::Withdrawn,
+            "verified" => Self::Verified,
+            "materializing" => Self::Materializing,
+            "completed" => Self::Completed,
+            _ => Self::Other,
+        }
+    }
+}
 use axum::{
     extract::{DefaultBodyLimit, Path, Query},
     http::Method,
@@ -429,8 +447,11 @@ async fn read(State(a): State<App>, h: HeaderMap, Path(raw): Path<String>) -> Re
     let status = row.get_str("status").map_err(|_| DATA)?;
     data["canWithdraw"] = json!(
         is_owner
-            && (community::REVIEWABLE.contains(&status)
-                || (status == "verified" && !row.contains_key("decisionSlot")))
+            && revisions::withdrawable(
+                Phase::from_stored(status),
+                row.contains_key("decisionSlot"),
+                row.get_str("decisionWork").ok() == Some("select")
+            )
     );
     if row.contains_key("decisionSlot") && status == "changes-requested" {
         data["revisionFindings"] = corrections::revision_findings(&row)?;
@@ -515,42 +536,50 @@ async fn submit(
         return submission_receipt(&a, &existing).await;
     }
     let mut decision_slot = input.source_sha256.clone();
+    let mut inherited_authors = Vec::new();
     if let Some(prior) = &input.supersedes {
         let previous = c.find_one(doc!{"_id":parse_id(prior)?, "paperIdentity":&input.paper_identity, "sourceSha256":&input.source_sha256}).await?.ok_or(STALE)?;
         let status = previous.get_str("status").map_err(|_| DATA)?;
-        let owner_revision = previous.get_str("owner").ok() == Some(&owner)
-            && matches!(
-                status,
-                "changes-requested" | "returned" | "withdrawn" | "blocked"
-            );
-        if !(owner_revision || corrections::can_revise(&previous)) {
+        let owner = previous.get_str("owner").ok() == Some(&owner);
+        if !revisions::may_revise(
+            Phase::from_stored(status),
+            previous.contains_key("decisionSlot"),
+            owner,
+        ) {
             return Err(STALE);
         }
-        decision_slot = if decision::owns(&a, &previous).await? {
-            if previous.get_bool("active").ok() == Some(true) {
-                return Err(STALE);
+        decision_slot = match revisions::revision_slot(
+            decision::owns(&a, &previous).await?,
+            previous.get_bool("active").ok() == Some(true),
+        ) {
+            revisions::RevisionSlot::Closed => return Err(STALE),
+            revisions::RevisionSlot::New => {
+                auth::sha256(&json!([input.source_sha256, prior]).to_string())
             }
-            auth::sha256(&json!([input.source_sha256, prior]).to_string())
-        } else {
-            previous
+            revisions::RevisionSlot::Continue => previous
                 .get_str("decisionSlot")
                 .unwrap_or(&input.source_sha256)
-                .to_string()
+                .to_string(),
         };
+        inherited_authors = community::authors(c, &previous).await?;
     }
     let comment_authors = corrections::addressed_authors(&a, &input).await?;
+    let initial = revisions::new_review(settings::approval_threshold(&a).await?).ok_or(DATA)?;
     let mut row = serialize_to_document(&input).map_err(|_| BAD)?;
     row.extend(
         doc! {"_id":ObjectId::new(),"owner":&owner,"submissionChannel":attribution, "inventoryKey":&key,
         "status":"pending","active":false,"pointCount":input.points.len() as i32,
-        "votes":[],"credits":[],"approvals":0,"objections":0},
+        "votes":[],"credits":[],"approvals":initial.approvals,"objections":initial.objections},
     );
 
     row.insert("decisionSlot", &decision_slot);
     row.insert("decisionWork", "admit");
-    row.insert("approvalThreshold", settings::approval_threshold(&a).await?);
-    let mut authors = community::authors(c, &row).await?;
-    authors.extend(comment_authors.iter().cloned());
+    row.insert("approvalThreshold", initial.threshold);
+    let mut authors = publication_policy::paper_version_authors(
+        inherited_authors,
+        owner.clone(),
+        comment_authors.clone(),
+    );
     authors.sort();
     authors.dedup();
     row.insert("reviewAuthors", authors);
@@ -663,7 +692,7 @@ fn approves(report: &PaperReport, row: &Document, reviewer: &str) -> Result<bool
     if points.len() != report.checks.len() {
         return Err(BAD);
     }
-    let mut agree = true;
+    let mut supports = report.complete;
     for (p, check) in points.iter().zip(&report.checks) {
         check.disposition.validate()?;
         if check.disposition.publication.is_some() || check.disposition.proposal.is_some() {
@@ -674,9 +703,13 @@ fn approves(report: &PaperReport, row: &Document, reviewer: &str) -> Result<bool
             point.get_document("disposition").map_err(|_| DATA)?.clone(),
         )
         .map_err(|_| DATA)?;
-        agree &= saved.kind != DispositionKind::Uncertain
-            && saved.kind == check.disposition.kind
-            && saved.target == check.disposition.target;
+        supports = publication_policy::paper_point_support(
+            supports,
+            check.faithful,
+            saved.kind != DispositionKind::Uncertain,
+            saved.kind == check.disposition.kind,
+            saved.target == check.disposition.target,
+        );
         if check.faithful
             && saved.kind == DispositionKind::Create
             && saved.kind == check.disposition.kind
@@ -695,7 +728,7 @@ fn approves(report: &PaperReport, row: &Document, reviewer: &str) -> Result<bool
             return Err(BAD);
         }
     }
-    Ok(report.complete && agree && report.checks.iter().all(|p| p.faithful))
+    Ok(supports)
 }
 
 fn has_uncertain(row: &Document) -> Result<bool> {
@@ -719,7 +752,14 @@ async fn withdraw(
     Path(raw): Path<String>,
 ) -> Result<Json<Value>> {
     let (issuer, subject, _) = auth::paper_principal(&a, &h, &Method::POST, false).await?;
-    let saved=collection(&a).await?.find_one_and_update(doc!{"_id":parse_id(&raw)?,"owner":account_key(&issuer,&subject),"decisionWork":{"$ne":"select"},"$or":[{"status":{"$in":community::REVIEWABLE.to_vec()}},{"status":"verified","decisionSlot":{"$exists":false}}]},
+    let permitted = |versioned| {
+        PUBLIC_STATES
+            .iter()
+            .copied()
+            .filter(|state| revisions::withdrawable(Phase::from_stored(state), versioned, false))
+            .collect::<Vec<_>>()
+    };
+    let saved=collection(&a).await?.find_one_and_update(doc!{"_id":parse_id(&raw)?,"owner":account_key(&issuer,&subject),"decisionWork":{"$ne":"select"},"$or":[{"status":{"$in":permitted(true)}},{"status":{"$in":permitted(false)},"decisionSlot":{"$exists":false}}]},
         doc!{"$set":{"status":"withdrawn","active":false,"credits":[]},"$pull":{"tickets":community::cancellable_tickets(mongodb::bson::DateTime::now())},"$push":{"milestones":milestone("withdrawn")}}).return_document(ReturnDocument::After).await?.ok_or(STALE)?;
     Ok(Json(summary(&saved)?))
 }

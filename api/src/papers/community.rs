@@ -130,19 +130,6 @@ async fn claim(State(a): State<App>, h: HeaderMap) -> Result<Json<Value>> {
     Ok(Json(crate::paper_dispatch::claim(&a, &account).await?))
 }
 
-fn replay(row: &Document, account: &str, report: &Document) -> Result<Option<Json<Value>>> {
-    if let Some(ballot) = docs(row, "votes")?
-        .into_iter()
-        .find(|v| v.get_str("account").ok() == Some(account))
-    {
-        if ballot.get_document("report").ok() != Some(report) {
-            return Err(STALE);
-        }
-        return Ok(Some(Json(json!({"recorded":true}))));
-    }
-    Ok(None)
-}
-
 #[utoipa::path(post,path="/api/v1/papers/reviews",operation_id="reviewPaperInventory",request_body=PaperReport,security(("NyxIDProxy"=[])),responses((status=200,description="Assigned report recorded. Adjudication requires a response to the anonymous objection."),(status=409,description="Expired, changed or unassigned round")))]
 async fn review(
     State(a): State<App>,
@@ -157,44 +144,62 @@ async fn review(
     // decide whether an outstanding legacy or current report can still count.
     loop {
         let row = rounds.find_one(doc! {"_id":oid}).await?.ok_or(STALE)?;
-        if let Some(receipt) = replay(&row, &key, &submitted)? {
-            if row.get_str("decisionWork").ok() == Some("select") {
-                decision::apply(&a, oid).await?;
+        let prior = docs(&row, "votes")?;
+        let history: Vec<_> = prior
+            .iter()
+            .map(|vote| publication_policy::PriorPaperVote {
+                receipt_matches: (vote.get_str("account").ok() == Some(&key))
+                    .then(|| vote.get_document("report").ok() == Some(&submitted)),
+                supports: vote.get_bool("approved").ok() == Some(true),
+            })
+            .collect();
+        let prior_approvals = match publication_policy::paper_vote_history(&history) {
+            publication_policy::PaperVoteHistory::Recorded => {
+                if row.get_str("decisionWork").ok() == Some("select") {
+                    decision::apply(&a, oid).await?;
+                }
+                return Ok(Json(json!({"recorded":true})));
             }
-            return Ok(receipt);
-        }
+            publication_policy::PaperVoteHistory::Conflict => return Err(STALE),
+            publication_policy::PaperVoteHistory::New(count) => count,
+        };
         check_reviewer(&a, &key).await?;
         let state = text_field(&row, "status")?;
-        if !REVIEWABLE.contains(&state) || text_field(&row, "owner")? == key {
-            return Err(STALE);
-        }
         let now = DateTime::now();
         let tickets = docs(&row, "tickets")?;
-        if !tickets.iter().any(|t| {
+        let assigned = tickets.iter().any(|t| {
             t.get_str("account").ok() == Some(&key)
                 && t.get_str("id").ok() == Some(&report.assignment_id)
                 && t.get_datetime("expiresAt")
                     .ok()
                     .is_some_and(|deadline| *deadline > now)
-        }) {
-            return Err(STALE);
-        }
+        });
+        let has_slot = row.contains_key("decisionSlot");
+        let is_owner = text_field(&row, "owner")? == key;
+        let reviewable = REVIEWABLE.contains(&state);
         let adjudicating = state == "adjudicating";
-        if adjudicating != report.objection_response.is_some()
-            || report
+        let response_allowed = publication_policy::paper_response_allowed(
+            adjudicating,
+            report
                 .objection_response
                 .as_deref()
-                .is_some_and(|s| !checked_text(s, 2048))
-        {
-            return Err(BAD);
-        }
-        let has_slot = row.contains_key("decisionSlot");
-        if has_slot && authors(rounds, &row).await?.contains(&key) {
+                .map(|s| checked_text(s, 2048)),
+        );
+        // Live tickets predating stored contributor lists use the parent chain.
+        let contributed = assigned
+            && has_slot
+            && !is_owner
+            && reviewable
+            && response_allowed
+            && authors(rounds, &row).await?.contains(&key);
+        if !publication_policy::paper_vote_eligible(reviewable, assigned, is_owner, contributed) {
             return Err(STALE);
+        }
+        if !response_allowed {
+            return Err(BAD);
         }
         let required = threshold(&row)?;
         let yes = approves(&report, &row, &key)?;
-        let prior = docs(&row, "votes")?;
         // Reject an oversize stream of disputed reports before the BSON document limit.
         // Nonconverging rounds return their accumulated evidence for a new submission.
         let total_bytes = prior
@@ -204,18 +209,15 @@ async fn review(
                     total + submitted_size(v.get_document("report").map_err(|_| DATA)?)?,
                 )
             })?;
-        let approvals = prior
-            .iter()
-            .filter(|v| v.get_bool("approved").ok() == Some(true))
-            .count()
-            + usize::from(yes);
-        let mut set = doc! {"approvals":approvals as i32};
+        let approvals =
+            publication_policy::paper_total_approvals(prior_approvals, yes).ok_or(DATA)?;
+        let mut set = doc! {"approvals":approvals};
         let vote = doc! {"id":&report.assignment_id,"account":&key,"approved":yes,"recordedAt":now,"report":submitted.clone()};
         use publication_policy::PaperDecision;
         match publication_policy::paper_decision(
             yes,
             adjudicating,
-            approvals,
+            approvals as usize,
             required,
             has_uncertain(&row)?,
             total_bytes > 4 * 1024 * 1024 || prior.len() >= required + 5,

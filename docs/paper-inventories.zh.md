@@ -41,6 +41,8 @@
 
 版本绑定、独立账号的支持和合入条件参考 Gerrit 的版本化评审规则。在本站，论文 API 持有版本及报告，MongoDB 保存决定，原有题库负责分配题号、题仓准入及证明回执。旧轮次按三票继续，沿用已有的可见性和交付记录。[Gerrit 标签与版本](https://gerrit-review.googlesource.com/Documentation/config-labels.html) · [并发对照与站内实测](https://github.com/the-omega-institute/lean4human/issues/415)
 
+版本投稿先取得同一固定原文的父版本，再合并父版本的作者清单、本版提交者和被采纳纠错的作者。Verus 验证合并前后元素对应、同账号在该版本的回执重放、逐张支持票计数、异议复核的六种决策结果，以及一个决定位只首次采纳一个胜出版本。证明以签名账号、MongoDB 读回的同版票据和报告、标准库排序去重保持成员集合为输入前提。MongoDB 的带版本号条件写及事件流的追加由跨副本验收覆盖。数学陈述是否忠实由获派用户核对。[生产策略与契约](../api/src/publication_policy.rs) · [MongoDB 投票验收](../api/tests/paper_community.rs) · [竞争版本验收](../api/tests/paper_execution.rs)
+
 ## 流程和权限
 
 1. 用户把链接交给 Agent，由 Agent 通过 `submitPaperInventory` 提交固定版本。新用户可有一篇待核验清单，累计三分可有两篇。同一委托人的 Agent 共用该额度。
@@ -63,6 +65,8 @@
 ## 用 chrono-cd 查一轮论文的交付
 
 在现有应用的 `lean4human-api` 服务查询存储日志。LogsQL 用 `fields.round_id:"轮次ID"` 串起投稿、收票、决定、执行和题号分配；用 `fields.problem_id:"完整题号"` 查看某一题的发布阶段和失败代码。票数与该版门槛分别是 `fields.approvals` 和 `fields.threshold`。HTTP 请求可用响应的 `x-request-id` 对应 `fields.request_id`。日志只记录服务端判定和公开业务标识，权限与业务状态以站内持久回执为准。
+
+每次派单的到期时间、候选版本的实际余席、actor 对在途预留的判断、单票超时结算、账户余额及投稿额度由 `verify.publication` 验证。对任意有效时间戳，等于截止时刻即已过期。证明组合了同票首次结算、删除后再结算和提前撤销后再结算。存储接入依赖 MongoDB 按版本和票号匹配，在同一文档内原子移除该票并增加超时次数。MongoDB 的时间比较、随机采样、聚合和多副本切换由 API 回归用例验收。[派单策略](../api/src/publication_policy/assignment.rs) · [核验回归](../api/tests/paper_community.rs) · [跨副本回归](../api/tests/paper_dispatch.rs)
 
 ## 交付与验收
 
