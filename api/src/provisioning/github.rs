@@ -1509,9 +1509,6 @@ pub(super) fn valid_sha(sha: &str) -> bool {
 }
 
 fn endpoint(url: &Url) -> &str {
-    if url.host_str() == Some("github.com") && url.path() == "/login/oauth/access_token" {
-        return "/login/oauth/access_token";
-    }
     if url.host_str() != Some("api.github.com") {
         #[cfg(test)]
         if url.host_str() == Some("127.0.0.1") {
@@ -1523,16 +1520,14 @@ fn endpoint(url: &Url) -> &str {
 }
 
 fn github_api_path(path: &str) -> &str {
-    if matches!(
-        path,
-        "/graphql" | "/app" | "/user" | "/login/oauth/access_token"
-    ) || (["/repos/", "/repositories/", "/orgs/", "/app/"]
-        .iter()
-        .any(|prefix| path.starts_with(prefix))
-        && path.len() <= 240
-        && path
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'-' | b'_' | b'.')))
+    if matches!(path, "/graphql" | "/app")
+        || (["/repos/", "/repositories/", "/orgs/", "/app/"]
+            .iter()
+            .any(|prefix| path.starts_with(prefix))
+            && path.len() <= 240
+            && path.bytes().all(|byte| {
+                byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'-' | b'_' | b'.')
+            }))
     {
         path
     } else {
@@ -1545,15 +1540,6 @@ async fn send_logged(request: RequestBuilder, code: FailureCode) -> reqwest::Res
     let request = request.inspect_err(|_| {
         tracing::warn!(event = "github_request_failed", error_code = ?code, failure = "build_request");
     })?;
-    execute_logged(&client, request, code, None).await
-}
-
-pub(crate) async fn execute_logged(
-    client: &reqwest::Client,
-    request: reqwest::Request,
-    code: FailureCode,
-    operation: Option<&str>,
-) -> reqwest::Result<Response> {
     let method = request.method().clone();
     let path = endpoint(request.url()).to_owned();
     let mut response = client.execute(request).await.inspect_err(|cause| {
@@ -1564,11 +1550,14 @@ pub(crate) async fn execute_logged(
         } else {
             "request"
         };
-        tracing::warn!(event = "github_request_failed", error_code = ?code, %method, endpoint = path, operation, failure);
+        tracing::warn!(event = "github_request_failed", error_code = ?code, %method, endpoint = path, failure);
     })?;
     response.extensions_mut().insert(method);
     Ok(response)
 }
+
+#[derive(Clone)]
+pub(crate) struct FixedEndpoint(pub(crate) &'static str);
 
 pub(super) async fn send(request: RequestBuilder, code: FailureCode) -> Result<Response, Failure> {
     Box::pin(send_logged(request, code))
@@ -1625,7 +1614,11 @@ impl ResponseDiagnostics {
         Self {
             failure: Failure::response(code, response),
             method: response.extensions().get::<Method>().cloned(),
-            endpoint: endpoint(response.url()).to_owned(),
+            endpoint: response
+                .extensions()
+                .get::<FixedEndpoint>()
+                .map_or_else(|| endpoint(response.url()), |route| route.0)
+                .to_owned(),
             rate_limit: number("x-ratelimit-limit"),
             remaining: number("x-ratelimit-remaining"),
             used: number("x-ratelimit-used"),
