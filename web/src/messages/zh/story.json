@@ -39,7 +39,7 @@
   "chainInscriptionText": "@账号、提交 SHA 与 CI 运行记入账本，并获得题仓维护权。",
   "liveEyebrow": "实证",
   "liveTitle": "账本上的实证",
-  "liveIntro": "账本统计每 10 分钟同步一次；下方铭牌在你打开本页时直接从题库读取。",
+  "liveIntro": "账本统计有变更时通常在 10 秒内更新。下方铭牌在你打开本页时从题库读取。",
   "liveLoading": "正在读取已结题铭牌…",
   "liveError": "暂时无法读取已结题铭牌。",
   "liveEmpty": "尚无已结题的命题。首个通过验证的证明或否证会显示在这里。",
