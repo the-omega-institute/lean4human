@@ -1,16 +1,18 @@
-use super::{catalog_overview, store, CatalogOverview, PublicProblems, Result, INVALID_RECORD};
-use crate::{
-    snapshots::WINDOW_MS,
-    stats::{COLLECTION, LEDGER, OVERVIEW},
+use super::{
+    catalog_overview, store, ApiError, CatalogOverview, PublicProblems, Result, INVALID_RECORD,
 };
+use crate::snapshots::WINDOW_MS;
 use mongodb::{
     bson::{self, doc, oid::ObjectId, DateTime, Document},
+    options::ReturnDocument,
     Collection,
 };
 use serde::Deserialize;
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 use summer::tracing;
+use tokio::time::Instant;
 
+const OVERVIEW: &str = "overview";
 const LEASE_MS: i64 = 30_000;
 
 #[derive(Clone)]
@@ -21,9 +23,18 @@ pub(crate) struct LedgerView {
     pub(crate) feed: crate::live::Feed,
 }
 
+enum Claim {
+    Acquired(ObjectId),
+    Wait(Duration),
+}
+
+fn until_boundary(at: DateTime) -> Duration {
+    Duration::from_millis((WINDOW_MS - at.timestamp_millis().rem_euclid(WINDOW_MS)) as u64)
+}
+
 impl LedgerView {
     pub(crate) fn new(store: Arc<store::Store>, problems: Arc<PublicProblems>) -> Self {
-        let views = store.durable_collection(COLLECTION);
+        let views = store.durable_collection("catalogSnapshots");
         Self {
             store,
             problems,
@@ -47,96 +58,110 @@ impl LedgerView {
             .ok_or(INVALID_RECORD)
     }
 
-    // Every published pair advances at least one coordinate and never retreats in
-    // either. A rolling upgrade can observe legacy writers advancing just the window.
-    pub(crate) async fn sync(&self, at: DateTime, row: Option<&Document>) -> Result<()> {
-        let window = at.timestamp_millis().div_euclid(WINDOW_MS);
-        let revision = row.and_then(|r| r.get_i64(LEDGER).ok()).unwrap_or(0);
-        if let Some(row) = row {
-            if let Ok(published_window) = row.get_i64("publishedWindow") {
-                let published_revision = row.get_i64("publishedLedgerRevision").unwrap_or(0);
-                let snapshot: CatalogOverview = bson::deserialize_from_document(
-                    row.get_document("published")
-                        .map_err(|_| INVALID_RECORD)?
-                        .clone(),
-                )
-                .map_err(|_| INVALID_RECORD)?;
-                self.feed.observe(
-                    published_window.saturating_add(published_revision),
-                    window.saturating_add(revision),
-                    &snapshot,
-                );
-                if published_window >= window && published_revision >= revision {
-                    return Ok(());
-                }
-            }
-            if row
-                .get_datetime("leaseUntil")
-                .is_ok_and(|lease| *lease > at)
-            {
-                return Ok(());
-            }
-        }
-
-        let Some(owner) = self.claim(window, revision).await? else {
-            return Ok(());
-        };
-        let updated_at = at.try_to_rfc3339_string().map_err(|_| INVALID_RECORD)?;
-        let snapshot =
-            catalog_overview(self.problems.collection(&self.store).await?, updated_at).await?;
-        if self.publish(owner, window, revision, &snapshot).await? {
-            tracing::info!(event = "catalog_overview_published", window, revision,
-                updated_at = %snapshot.updated_at, total_problems = snapshot.total_problems);
-        }
-        Ok(())
-    }
-
-    async fn claim(&self, window: i64, revision: i64) -> Result<Option<ObjectId>> {
+    async fn claim(&self, at: DateTime, window: i64) -> Result<Claim> {
         let owner = ObjectId::new();
-        let published_window = doc! {"$ifNull": ["$publishedWindow", null]};
-        let published_revision = doc! {"$ifNull": ["$publishedLedgerRevision", 0]};
-        // Recheck the observed row under the database clock. A concurrent business
-        // write can advance ledgerRevision at any time. Its next tick stays pending.
+        // Match by the unique _id even when another writer wins the first upsert.
+        // The conditional update preserves the currently published result.
         let eligible = doc! {"$and": [
-            {"$lte": [&published_window, window]},
-            {"$lte": [&published_revision, revision]},
-            {"$or": [{"$lt": [published_window, window]}, {"$lt": [published_revision, revision]}]},
+            {"$lt": [{"$ifNull": ["$publishedWindow", null]}, window]},
             {"$lte": [{"$ifNull": ["$claimWindow", null]}, window]},
             {"$lte": [{"$ifNull": ["$leaseUntil", null]}, "$$NOW"]}
         ]};
         let lease = doc! {"owner": owner, "claimWindow": window, "leaseUntil": {"$add": ["$$NOW", LEASE_MS]}};
-        // Match the row by the unique primary key even when two replicas race its creation.
-        let result = self.views.update_one(doc! {"_id": OVERVIEW}, vec![
-            doc! {"$replaceWith": {"$cond": [eligible, {"$mergeObjects": ["$$ROOT", lease]}, "$$ROOT"]}}
-        ]).upsert(true).await?;
-        Ok((result.upserted_id.is_some() || result.modified_count == 1).then_some(owner))
+        let row = self
+            .views
+            .find_one_and_update(
+                doc! {"_id": OVERVIEW},
+                vec![doc! {"$replaceWith": {"$cond": [eligible,
+                    {"$mergeObjects": ["$$ROOT", lease]},
+                    "$$ROOT"
+                ]}}],
+            )
+            .projection(doc! {"owner": 1, "claimWindow": 1, "publishedWindow": 1, "published": 1})
+            .upsert(true)
+            .return_document(ReturnDocument::After)
+            .await?
+            .ok_or(INVALID_RECORD)?;
+        // All replicas already inspect this row while claiming a window. A
+        // follower observes the winner here, including on a standalone MongoDB.
+        if let (Ok(version), Ok(document)) = (
+            row.get_i64("publishedWindow"),
+            row.get_document("published"),
+        ) {
+            let snapshot: CatalogOverview =
+                bson::deserialize_from_document(document.clone()).map_err(|_| INVALID_RECORD)?;
+            self.feed.observe(version, window, &snapshot);
+        }
+        if row.get_object_id("owner").ok() == Some(owner) {
+            return Ok(Claim::Acquired(owner));
+        }
+        let boundary = until_boundary(at);
+        if row.get_i64("publishedWindow").is_ok_and(|w| w >= window)
+            || row.get_i64("claimWindow").is_ok_and(|w| w > window)
+        {
+            return Ok(Claim::Wait(boundary));
+        }
+        Ok(Claim::Wait(
+            boundary.min(Duration::from_millis(LEASE_MS as u64)),
+        ))
     }
 
     async fn publish(
         &self,
         owner: ObjectId,
         window: i64,
-        revision: i64,
         snapshot: &CatalogOverview,
     ) -> Result<bool> {
         let published = bson::serialize_to_document(snapshot).map_err(|_| INVALID_RECORD)?;
         let result = self.views.update_one(
             doc! {"_id": OVERVIEW, "owner": owner, "claimWindow": window, "$expr": {"$gt": ["$leaseUntil", "$$NOW"]}},
-            doc! {"$set": {"published": published, "publishedWindow": window, "publishedLedgerRevision": revision},
+            doc! {"$set": {"published": published, "publishedWindow": window},
                   "$unset": {"owner": "", "leaseUntil": "", "claimWindow": ""}},
         ).await?;
         if result.matched_count == 1 {
-            self.feed.publish(window.saturating_add(revision), snapshot);
+            self.feed.publish(window, snapshot);
             Ok(true)
         } else {
             Ok(false)
         }
     }
 
-    #[cfg(test)]
-    pub(crate) async fn refresh(&self, at: DateTime) -> Result<()> {
-        let row = self.views.find_one(doc! {"_id": OVERVIEW}).await?;
-        self.sync(at, row.as_ref()).await
+    pub(crate) async fn refresh(&self, at: DateTime) -> Result<Duration> {
+        let start = Instant::now();
+        let window = at.timestamp_millis().div_euclid(WINDOW_MS);
+        let owner = match self.claim(at, window).await? {
+            Claim::Acquired(owner) => owner,
+            Claim::Wait(delay) => return Ok(delay.saturating_sub(start.elapsed())),
+        };
+        let updated_at = at.try_to_rfc3339_string().map_err(|_| INVALID_RECORD)?;
+        let snapshot =
+            catalog_overview(self.problems.collection(&self.store).await?, updated_at).await?;
+        if !self.publish(owner, window, &snapshot).await? {
+            // Another writer took over or our own lease expired during the read.
+            return Ok(Duration::ZERO);
+        }
+        tracing::info!(event = "catalog_overview_published", window,
+            updated_at = %snapshot.updated_at, total_problems = snapshot.total_problems);
+        Ok(until_boundary(at).saturating_sub(start.elapsed()))
+    }
+
+    pub(crate) async fn run(&self, initial: tokio::sync::oneshot::Sender<()>) {
+        let mut initial = Some(initial);
+        loop {
+            let at = DateTime::now();
+            let delay = match self.refresh(at).await {
+                Ok(delay) => delay,
+                Err(ApiError(_, code)) => {
+                    self.feed.failed();
+                    tracing::warn!(event = "catalog_overview_refresh_failed", code);
+                    until_boundary(DateTime::now()).min(Duration::from_millis(LEASE_MS as u64))
+                }
+            };
+            if let Some(signal) = initial.take() {
+                let _ = signal.send(());
+            }
+            tokio::time::sleep(delay).await;
+        }
     }
 }
 
@@ -162,14 +187,16 @@ mod tests {
         let successor = LedgerView::new(store.clone(), Arc::default());
         let at = DateTime::from_millis(WINDOW_MS * 12);
         let expires = DateTime::from_millis(at.timestamp_millis() + LEASE_MS);
-        let Some(first) = writer.claim(12, 0).await.unwrap() else {
+        let Claim::Acquired(first) = writer.claim(at, 12).await.unwrap() else {
             panic!("first writer did not acquire the empty view")
         };
         assert_eq!(
             writer.read().await.err().unwrap().1,
             "catalog_data_unavailable"
         );
-        assert!(successor.claim(12, 0).await.unwrap().is_none());
+        assert!(
+            matches!(successor.claim(at, 12).await.unwrap(), Claim::Wait(d) if d == Duration::from_millis(LEASE_MS as u64))
+        );
 
         let mut counts = CatalogOverview {
             updated_at: at.try_to_rfc3339_string().unwrap(),
@@ -187,50 +214,23 @@ mod tests {
             )
             .await
             .unwrap();
-        assert!(!writer.publish(first, 12, 0, &counts).await.unwrap());
-        let Some(second) = successor.claim(12, 0).await.unwrap() else {
+        assert!(!writer.publish(first, 12, &counts).await.unwrap());
+        let Claim::Acquired(second) = successor.claim(expires, 12).await.unwrap() else {
             panic!("expired lease prevented takeover")
         };
-        assert!(!writer.publish(first, 12, 0, &counts).await.unwrap());
+        assert!(!writer.publish(first, 12, &counts).await.unwrap());
         counts.updated_at = expires.try_to_rfc3339_string().unwrap();
-        assert!(successor.publish(second, 12, 0, &counts).await.unwrap());
-        assert!(!writer.publish(first, 12, 0, &counts).await.unwrap());
-        assert!(writer.claim(12, 0).await.unwrap().is_none());
-
-        // A retained result from a pre-revision writer is current at revision zero.
-        writer
-            .views
-            .update_one(
-                doc! {"_id": OVERVIEW},
-                doc! {"$unset": {"publishedLedgerRevision": ""}},
-            )
-            .await
-            .unwrap();
-        successor.refresh(at).await.unwrap();
-        assert_eq!(
-            successor.read().await.unwrap().updated_at,
-            counts.updated_at
+        assert!(successor.publish(second, 12, &counts).await.unwrap());
+        assert!(!writer.publish(first, 12, &counts).await.unwrap());
+        assert!(
+            matches!(writer.claim(expires, 12).await.unwrap(), Claim::Wait(d) if d == until_boundary(expires))
         );
 
-        // A change committed during aggregation survives the first publication.
-        crate::stats::record(&store.db, crate::stats::Change::Catalog).await;
-        let changed = writer.claim(12, 1).await.unwrap().unwrap();
-        assert!(successor.claim(12, 1).await.unwrap().is_none());
-        crate::stats::record(&store.db, crate::stats::Change::Catalog).await;
-        assert!(writer.publish(changed, 12, 1, &counts).await.unwrap());
-        let row = writer
-            .views
-            .find_one(doc! {"_id": OVERVIEW})
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(row.get_i64(LEDGER).unwrap(), 2);
-        assert_eq!(row.get_i64("publishedLedgerRevision").unwrap(), 1);
-        assert!(successor.claim(12, 1).await.unwrap().is_none());
-        assert!(successor.claim(13, 0).await.unwrap().is_none());
-        let newest = successor.claim(12, 2).await.unwrap().unwrap();
-        assert!(successor.publish(newest, 12, 2, &counts).await.unwrap());
-        assert!(writer.claim(13, 2).await.unwrap().is_some());
+        let next = DateTime::from_millis(WINDOW_MS * 13);
+        assert!(matches!(
+            writer.claim(next, 13).await.unwrap(),
+            Claim::Acquired(_)
+        ));
         let during_refresh = successor.read().await.unwrap();
         assert_eq!(during_refresh.total_problems, 0);
         assert_eq!(during_refresh.updated_at, counts.updated_at);

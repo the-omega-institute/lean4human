@@ -23,7 +23,6 @@ mod publication_policy;
 mod publishing;
 mod replay;
 mod snapshots;
-mod stats;
 mod store;
 mod tag_filter_budget;
 mod tags;
@@ -351,7 +350,7 @@ async fn serve() -> std::result::Result<(), &'static str> {
         .map_err(|_| "read_listener_address")?
         .port();
     let (first_attempt, warmed) = tokio::sync::oneshot::channel();
-    let publisher = stats::run(&app, first_attempt);
+    let publisher = app.catalog_overview.run(first_attempt);
     tokio::pin!(publisher);
     // Give a fresh install one catalog query budget before serving requests.
     // If the query takes longer, the same publisher continues alongside HTTP.

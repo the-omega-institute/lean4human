@@ -51,7 +51,7 @@
 .home-actions .home-story { border-color: var(--gold-border); }
 .home-actions .home-story:hover { border-color: var(--text-accent); }
 
-/* Catalog ledger */
+/* Catalog ledger: counts from the snapshot the catalog actor publishes every 10 minutes. */
 .home-ledger {
   --ledger-pad: clamp(16px, 2vw, 24px);
   overflow: hidden;
