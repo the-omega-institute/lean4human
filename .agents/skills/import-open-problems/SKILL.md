@@ -60,4 +60,6 @@ description: 从 trureturing 线索或指定论文批量录入 Lean4Human 开放
 
 对有完整已解证据的题，查题仓是否已有同一目标、同一方向的引用 PR 或回执。有则复用；缺少时，在获准的管理员账号下从题仓当前默认分支开同仓证明 PR。先读该题仓的投稿契约。在允许的解答文件中导入冻结目标及上游模块，按题仓约定用 `-- trureturing-ref: <完整提交 SHA>` 固定上游，调用实际声明证明目标或其否定。PR 正文指明原论文作者、题号、原文状态和固定声明链接，解释该声明为何能回答完整原题。有书面解答时另附作者和定位。只有文字文献时可以引用，尚缺可验证的证明时把该项记为待办。已有书面答案的题同样等待本站回执。[管理员引用 PR 实例](https://github.com/lean4human/L4H-20261206-202132-4942-DDMOGScaledSiteArcMinima/pull/2)
 
+提交前按题仓的 `PROOF_SUBMISSION.md` 核对解答语法与导入限制。Lean4Human 当前证明验证器拒绝 `namespace`，辅助引理可写成顶层 `private theorem`。本地 Lean 编译记录和题仓 `paper-proof` 回执分别保存。若正式验证拒绝，读该运行上传的 `receipt.json` 中的原因，在原 PR 修订并把新证明摘要交回同题评审者。
+
 评审者按同一冻结目标检查解答的完整范围、证明或否证方向、固定的上游提交和声明。提交前复核题仓默认分支上 `Target.lean` 的摘要与冻结目标一致，拟提交的解答与评审通过的文件一致。按题仓登记流程核对 PR 提交的实际检查结果并合入。核对默认分支的实际落地 SHA、该 SHA 的成功 `paper-proof` 运行，以及公开 `GET /api/v1/problems/{problemId}/proofs` 回执中的 `verdict`、`proofSha`、`runId` 和 `trureturingRevision`。把结果写回逐题清单，每一待核实项写明具体缺口。以同一批重新查重，核实第二次会复用哪些记录。
