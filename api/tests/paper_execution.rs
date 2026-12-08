@@ -366,15 +366,20 @@ async fn paper_execution_blocks_broken_progress_and_derived_cycles_before_number
     assert_eq!(row.get_array("planResults").unwrap().len(), 1);
     assert_eq!(problems.count_documents(doc! {}).await.unwrap(), 0);
 
-    let mut cycle = inventory(STATEMENT);
-    cycle["points"][2] = point(
-        "Lemma 3",
-        "Derived from its corollary.",
-        "derived",
-        Some("Corollary 2"),
-    );
-    cycle["points"][1]["disposition"]["target"] = json!("Lemma 3");
-    let cyclic = verified(&a, cycle).await;
+    // The submission endpoint rejects a cycle. Exercise recovery of persisted
+    // data at the worker boundary, after admission of the original valid plan.
+    let cyclic = verified(&a, inventory(STATEMENT)).await;
+    rounds
+        .update_one(
+            doc! {"_id":cyclic},
+            doc! {"$set":{
+                "points.1.disposition.target":"Lemma 3",
+                "points.2.disposition.kind":"derived",
+                "points.2.disposition.target":"Corollary 2"
+            }},
+        )
+        .await
+        .unwrap();
     execute(&a, cyclic).await.unwrap();
     let row = rounds.find_one(doc! {"_id":cyclic}).await.unwrap().unwrap();
     assert_eq!(row.get_str("blockedReason").unwrap(), "paper_plan_invalid");
