@@ -1,0 +1,5 @@
+.problem-math { min-width: 0; max-width: 100%; overflow-x: auto; }
+.problem-math .katex { overflow-wrap: normal; }
+.problem-math .katex-display { overflow: auto hidden; padding-block: .22em; }
+.problem-math--wrap .katex-display > .katex { white-space: normal; text-align: start; }
+.problem-math--wrap .katex-newline { margin-block-start: .38em; }
