@@ -259,7 +259,7 @@ pub(crate) async fn execute(a: &App, id: ObjectId) -> Result<()> {
     let Some(round) = papers.find_one(selection).await? else {
         return Ok(());
     };
-    if round.contains_key("decisionSlot") && round.get_bool("decisionWinner").ok() != Some(true) {
+    if round.contains_key("decisionSlot") && !super::decision::owns(a, &round).await? {
         return Err(INVALID);
     }
     let status = field(&round, "status")?;
@@ -400,7 +400,7 @@ pub(crate) async fn run_pending(a: &App) {
 }
 
 pub(crate) async fn run_due(a: &App) -> Result<()> {
-    super::community::retire_competitors(super::collection(a).await?).await?;
+    super::decision::recover(a).await?;
     let mut rows = super::collection(a)
         .await?
         .find(executable_rounds())

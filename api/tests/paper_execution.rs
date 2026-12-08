@@ -466,9 +466,25 @@ async fn paper_execution_drives_a_verified_inventory_into_the_public_catalogue()
 #[ignore = "requires TEST_MONGODB_URI"]
 async fn site_consensus_threshold_and_concurrent_versions_materialize_one_problem() {
     for threshold in [2, 4] {
-        let (a, _upstream, _provider) = setup().await;
+        let (mut a, upstream, _provider) = setup().await;
+        let mut second_config = mongo_settings();
+        second_config.insert("MONGODB_DATABASE".into(), a.store.db.name().to_owned());
+        enable_proxy(&mut second_config);
+        second_config.extend(provider::settings());
+        let replica = || async {
+            let mut new = Application::new(defaults(), &second_config).await.unwrap();
+            let state = Arc::get_mut(&mut new).unwrap();
+            state
+                .identity
+                .test_key_url(upstream.url.join("keys").unwrap());
+            state
+                .problem_provisioner
+                .set_test_origin(upstream.url.clone());
+            new
+        };
+        let other = replica().await;
         let papers = a.store.db.collection::<Document>("papers");
-        let problems = a.store.problems().await.unwrap();
+        let problems = a.store.problems().await.unwrap().clone();
         problems.insert_one(doc!{"_id":ObjectId::new(),"problemId":OLD,"stage":"ready","statement":"The opposite identity holds."}).await.unwrap();
         let settings = a.store.db.collection::<Document>("settings");
         settings
@@ -539,14 +555,14 @@ async fn site_consensus_threshold_and_concurrent_versions_materialize_one_proble
         }
         // An idle, in-flight competitor has no final ballot and must also be retired
         // on worker recovery after the winner's claim.
-        let mut idle = submission.clone();
-        idle["title"] = json!("Additional competing proposal");
+        let mut idle_input = submission.clone();
+        idle_input["title"] = json!("Additional competing proposal");
         let idle = expect(
             &a,
             M::POST,
             PAPERS,
             &agent("another-author", None),
-            idle,
+            idle_input.clone(),
             200,
         )
         .await;
@@ -560,17 +576,85 @@ async fn site_consensus_threshold_and_concurrent_versions_materialize_one_proble
         );
         assert_eq!(problems.count_documents(doc! {}).await.unwrap(), 1);
         let (first, second) = (&decisive[0], &decisive[1]);
+        // In one scenario reject only projection writes, after the durable actor append.
+        if threshold == 2 {
+            a.store
+                .db
+                .run_command(doc! {"collMod":"papers","validator":{"status":{"$ne":"verified"}}})
+                .await
+                .unwrap();
+        }
         let (x, y) = tokio::join!(
             call(&a, M::POST, submit, agent(&first.0, None), first.1.clone()),
             call(
-                &a,
+                &other,
                 M::POST,
                 submit,
                 agent(&second.0, None),
                 second.1.clone()
             )
         );
-        assert_eq!((x.0, y.0), (StatusCode::OK, StatusCode::OK));
+        let log = chrono_kameo_es::Journal::mongo(
+            &a.store.db,
+            &format!(
+                "paper-decision/{}",
+                submission["sourceSha256"].as_str().unwrap()
+            ),
+        )
+        .unwrap();
+        assert_eq!(log.0.events.head().await.unwrap(), 1);
+        if threshold == 2 {
+            let mut outcomes = [x.0.as_u16(), y.0.as_u16()];
+            outcomes.sort();
+            assert_eq!(outcomes, [200, 503]);
+            assert_eq!(
+                papers
+                    .count_documents(doc! {"status":"verified"})
+                    .await
+                    .unwrap(),
+                0
+            );
+            assert_eq!(
+                papers
+                    .count_documents(doc! {"decisionWork":"select"})
+                    .await
+                    .unwrap(),
+                1
+            );
+            assert_eq!(problems.count_documents(doc! {}).await.unwrap(), 1);
+            a.store
+                .db
+                .run_command(doc! {"collMod":"papers","validator":{}})
+                .await
+                .unwrap();
+        } else {
+            assert_eq!((x.0, y.0), (StatusCode::OK, StatusCode::OK));
+        }
+        // An already accepted candidate can retry its POST while the winner is
+        // durable but the sibling sweep has not run. Return the actual losing state.
+        let late = expect(
+            &other,
+            M::POST,
+            PAPERS,
+            &agent("another-author", None),
+            idle_input,
+            200,
+        )
+        .await;
+        assert_eq!(late["id"], idle["id"]);
+        assert_eq!(late["status"], "superseded");
+        drop(other);
+        drop(a);
+        a = replica().await;
+        // The restarted worker repairs the projection without another user request.
+        run_due(&a).await.unwrap();
+        assert_eq!(
+            papers
+                .count_documents(doc! {"status":"completed"})
+                .await
+                .unwrap(),
+            1
+        );
         expect(
             &a,
             M::POST,
@@ -605,11 +689,18 @@ async fn site_consensus_threshold_and_concurrent_versions_materialize_one_proble
         assert_eq!(idle_row.get_str("status").unwrap(), "superseded");
         assert!(idle_row.get_array("votes").unwrap().is_empty());
         let winner = papers
-            .find_one(doc! {"decisionWinner":true,"status":"completed"})
+            .find_one(doc! {"status":"completed"})
             .await
             .unwrap()
             .unwrap();
         assert_eq!(problems.count_documents(doc! {}).await.unwrap(), 2);
+        assert_eq!(log.0.events.head().await.unwrap(), 1);
+        let events = log.0.events.read(0, 1).await.unwrap();
+        let payload: Value = serde_json::from_str(&events[0].payload).unwrap();
+        assert_eq!(
+            payload["WinnerSelected"]["version"]["$oid"],
+            winner.get_object_id("_id").unwrap().to_hex()
+        );
         let created = problems
             .find_one(doc! {"paperOrigin.roundId":winner.get_object_id("_id").unwrap().to_hex()})
             .await

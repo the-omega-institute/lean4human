@@ -597,7 +597,7 @@ async fn attributed_corrections_are_bound_to_the_parent_and_awarded_once() {
     assert_eq!(detail["credits"], 1);
     assert_eq!(
         rounds
-            .count_documents(doc! {"decisionWinner":true})
+            .count_documents(doc! {"status":"verified"})
             .await
             .unwrap(),
         1

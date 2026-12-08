@@ -2,6 +2,7 @@
 mod activity;
 mod community;
 mod corrections;
+pub(crate) mod decision;
 mod settings;
 pub(crate) use community::threshold as review_threshold;
 pub(crate) mod execution;
@@ -395,6 +396,24 @@ async fn mine(State(a): State<App>, h: HeaderMap, Query(q): Query<Page>) -> Resu
     Ok(Json(data))
 }
 
+// A concurrent winner may have been elected between the admission check and insert.
+// Return the saved decision on the first response and on an idempotent replay.
+async fn submission_receipt(a: &App, row: &Document) -> Result<Json<Value>> {
+    if row.contains_key("decisionSlot")
+        && community::REVIEWABLE.contains(&row.get_str("status").map_err(|_| DATA)?)
+    {
+        let id = row.get_object_id("_id").map_err(|_| DATA)?;
+        decision::apply(a, id).await?;
+        let saved = collection(a)
+            .await?
+            .find_one(doc! {"_id":id})
+            .await?
+            .ok_or(STALE)?;
+        return Ok(Json(view(&saved)?));
+    }
+    Ok(Json(view(row)?))
+}
+
 #[utoipa::path(post,path="/api/v1/papers",operation_id="submitPaperInventory",request_body=Inventory,security(("NyxIDProxy"=[]),("BrowserSession"=[])),responses((status=200,description="Frozen inventory and review state"),(status=409,description="Source version already submitted"),(status=429,description="Pending submission limit reached")))]
 async fn submit(
     State(a): State<App>,
@@ -414,7 +433,7 @@ async fn submit(
         .find_one(doc! {"owner":&owner,"inventoryKey":&key})
         .await?
     {
-        return Ok(Json(view(&existing)?));
+        return submission_receipt(&a, &existing).await;
     }
     let mut decision_slot = input.source_sha256.clone();
     if let Some(prior) = &input.supersedes {
@@ -428,7 +447,7 @@ async fn submit(
         if !(owner_revision || corrections::can_revise(&previous)) {
             return Err(STALE);
         }
-        decision_slot = if previous.get_bool("decisionWinner").ok() == Some(true) {
+        decision_slot = if decision::owns(&a, &previous).await? {
             if previous.get_bool("active").ok() == Some(true) {
                 return Err(STALE);
             }
@@ -440,14 +459,6 @@ async fn submit(
                 .to_string()
         };
     }
-    let occupied = doc! {"$or":[{"sourceSha256":&input.source_sha256,"active":true},{"decisionSlot":&decision_slot,"decisionWinner":true}]};
-    if c.find_one(occupied)
-        .projection(doc! {"_id":1})
-        .await?
-        .is_some()
-    {
-        return Err(ApiError(StatusCode::CONFLICT, "paper_version_exists"));
-    }
     let comment_authors = corrections::addressed_authors(&a, &input).await?;
     let mut row = serialize_to_document(&input).map_err(|_| BAD)?;
     row.extend(
@@ -457,6 +468,7 @@ async fn submit(
     );
 
     row.insert("decisionSlot", &decision_slot);
+    row.insert("decisionWork", "admit");
     row.insert("approvalThreshold", settings::approval_threshold(&a).await?);
     let mut authors = community::authors(c, &row).await?;
     authors.extend(comment_authors.iter().cloned());
@@ -467,7 +479,7 @@ async fn submit(
         row.insert("commentAuthors", comment_authors);
     }
     // Validate the exact output a reviewer will receive before committing a round.
-    let submitted_view = view(&row)?;
+    view(&row)?;
     let points = c.count_documents(doc! {"credits":&owner}).await?;
     let limit = community::submission_limit(&a, &owner, points).await?;
     if limit == 0 {
@@ -476,20 +488,29 @@ async fn submit(
             "paper_participation_restricted",
         ));
     }
+    let occupied = doc! {"sourceSha256":&input.source_sha256,"active":true};
+    if decision::winner(&a, &decision_slot).await?.is_some()
+        || c.find_one(occupied)
+            .projection(doc! {"_id":1})
+            .await?
+            .is_some()
+    {
+        return Err(ApiError(StatusCode::CONFLICT, "paper_version_exists"));
+    }
     for slot in 0..limit {
         row.insert("slot", slot);
         match c.insert_one(&row).await {
             Ok(_) => {
                 summer::tracing::info!(event = "paper_version_submitted", round_id = %id(&row)?,
                     approval_threshold = community::threshold(&row)?, points = input.points.len());
-                return Ok(Json(submitted_view));
+                return submission_receipt(&a, &row).await;
             }
             Err(e) if store::duplicate_key(&e) => {
                 if let Some(own) = c
                     .find_one(doc! {"owner":&owner,"inventoryKey":&key})
                     .await?
                 {
-                    return Ok(Json(view(&own)?));
+                    return submission_receipt(&a, &own).await;
                 }
                 if c.find_one(doc! {"active":true,"sourceSha256":&input.source_sha256})
                     .projection(doc! {"_id":1})
@@ -619,7 +640,7 @@ async fn withdraw(
     Path(raw): Path<String>,
 ) -> Result<Json<Value>> {
     let (issuer, subject, _) = auth::paper_principal(&a, &h, &Method::POST, false).await?;
-    let saved=collection(&a).await?.find_one_and_update(doc!{"_id":parse_id(&raw)?,"owner":account_key(&issuer,&subject),"$or":[{"status":{"$in":community::REVIEWABLE.to_vec()}},{"status":"verified","decisionSlot":{"$exists":false}}]},
+    let saved=collection(&a).await?.find_one_and_update(doc!{"_id":parse_id(&raw)?,"owner":account_key(&issuer,&subject),"decisionWork":{"$ne":"select"},"$or":[{"status":{"$in":community::REVIEWABLE.to_vec()}},{"status":"verified","decisionSlot":{"$exists":false}}]},
         doc!{"$set":{"status":"withdrawn","active":false,"credits":[],"tickets":[]}}).return_document(ReturnDocument::After).await?.ok_or(STALE)?;
     Ok(Json(summary(&saved)?))
 }

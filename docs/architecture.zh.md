@@ -41,6 +41,8 @@ API 读取 `APP_CONFIG_PATH`（默认 `../app.config.json`）和部署环境，�
 
 三个 API 副本共用托管 MongoDB 中的浏览器会话、OAuth 授权和待处理任务。证明回执用有期限的条件写入领取。论文清单按持久化游标推进，草稿写入中断后按唯一的原文条目和目标签名恢复。题仓发布完成时核对仓库、修订、运行和已存事件，成功后清除对应收件记录。后续请求或任务可以交给其他副本。[证明回执](../api/src/proofs.rs) · [论文交付](../api/src/papers/execution.rs) · [题仓发布恢复](../api/src/provisioning.rs)
 
+论文评审中，同一份原文的竞争清单共享一个建题决定。Kameo actor 按决定处理达额候选；提交共识时使用 chrono-kameo-es 的持久化优先模式。两个副本同时选中不同版本时，只有一个可以在该事件流的预期位置追加胜出记录。另一方重放该记录并返回同一个决定。后台执行器按已确认结果交付，题库用原有幂等键分配题号。[论文评审与题库职责](paper-inventories.zh.md)
+
 ### ReplayGuard
 
 每个 API 进程按已配置的代理服务启动 ReplayGuard。同一签发方、受众和服务 ID 的三个 actor 打开同一条持久事件流。两个 actor 同时以相同版本追加事件时，chrono-kameo-es v0.4.3 会读取胜出的事件，在新状态上重新判断命令。同一份新断言只会有一个请求成功。重启的 actor 从共享快照和后续事件恢复。[actor 实现](../api/src/replay.rs) · [HTTP 与恢复测试](../api/tests/behavior.rs)

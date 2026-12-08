@@ -411,3 +411,17 @@ pub(crate) fn paper_decision(
         PaperDecision::Continue
     }
 }
+
+/// An empty slot can accept one nominated version. Reads and later commands
+/// return the saved winner without emitting another event.
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    r is Ok <==> saved is None && requested is Some,
+    r matches Ok(v) ==> requested == Some(v) && saved is None,
+    r matches Err(previous) ==> previous == saved,
+))]
+pub(crate) fn paper_selection<T>(saved: Option<T>, requested: Option<T>) -> Result<T, Option<T>> {
+    match (saved, requested) {
+        (None, Some(version)) => Ok(version),
+        (winner, _) => Err(winner),
+    }
+}

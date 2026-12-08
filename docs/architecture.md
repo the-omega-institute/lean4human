@@ -41,6 +41,8 @@ Each Lean4Human API replica binds the configured `PORT` and serves the router as
 
 Every API replica uses the same managed MongoDB database for browser sessions, OAuth grants, and durable jobs. Proof receipts are claimed by a conditional lease. Paper inventories advance a durable cursor and use unique statement and target keys to recover a draft after interruption. Publisher completion matches the repository, revision, workflow run and stored event before clearing the inbox entry. A replica that takes over can continue from these records. [Proof receipts](../api/src/proofs.rs) · [Paper delivery](../api/src/papers/execution.rs) · [Publication recovery](../api/src/provisioning.rs)
 
+Competing inventories for one paper share a publication decision. A Kameo actor handles proposals that have met their frozen review threshold. The actor uses chrono-kameo-es to append the selected version to a durable event stream. Two API replicas racing to append at the same revision follow the committed event and recover the same winner. The existing problem publisher uses its stable item key to continue interrupted delivery. [Paper review and delivery](paper-inventories.zh.md)
+
 ### ReplayGuard
 
 Each API process starts a ReplayGuard for each configured proxy service. All three guards for the same issuer, audience and service ID open the same durable stream. If two guards race to append at the same version, chrono-kameo-es v0.4.3 reloads the winning events and evaluates the command again. Exactly one request can consume a fresh assertion. A restarted guard loads the shared snapshot and its remaining events. [Actor implementation](../api/src/replay.rs) · [HTTP recovery tests](../api/tests/behavior.rs)

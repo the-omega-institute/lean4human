@@ -65,28 +65,10 @@ pub(super) async fn authors(rounds: &Collection<Document>, row: &Document) -> Re
     Ok(result)
 }
 
-// A winner remains bound to its decision slot after execution, moderation or
-// a retry. This also closes candidates inserted concurrently with that decision.
-pub(super) async fn retire_competitors(rounds: &Collection<Document>) -> Result<()> {
-    let mut competing = rounds.aggregate([
-        doc!{"$match":{"decisionSlot":{"$type":"string"},"status":{"$in":REVIEWABLE.to_vec()}}},
-        doc!{"$lookup":{"from":"papers","localField":"decisionSlot","foreignField":"decisionSlot",
-            "pipeline":[{"$match":{"decisionWinner":true}},{"$project":{"_id":1}}],"as":"selected"}},
-        doc!{"$match":{"selected.0":{"$exists":true}}},
-        doc!{"$project":{"_id":1,"approvals":1,"approvalThreshold":1}}
-    ]).await?;
-    while let Some(row) = competing.try_next().await? {
-        let oid = row.get_object_id("_id").map_err(|_| DATA)?;
-        if rounds.update_one(doc!{"_id":oid,"status":{"$in":REVIEWABLE.to_vec()}},
-            doc!{"$set":{"status":"superseded","active":false,"tickets":[]},"$inc":{"reviewRevision":1_i64}}).await?.modified_count == 1 {
-            summer::tracing::info!(event="paper_review_state", round_id=%oid, status="superseded", approvals=row.get_i32("approvals").unwrap_or(0), threshold=row.get_i32("approvalThreshold").map_err(|_|DATA)?);
-        }
-    }
-    Ok(())
-}
 fn revision(row: &Document) -> Result<Document> {
     let mut filter =
         doc! {"_id":row.get_object_id("_id").map_err(|_|DATA)?, "status":text_field(row,"status")?};
+    filter.insert("decisionWork", doc! {"$ne":"select"});
     filter.insert(
         "reviewRevision",
         row.get("reviewRevision")
@@ -100,18 +82,15 @@ fn reviewers(a: &App) -> Collection<Document> {
 }
 pub(super) async fn indexes(a: &App, rounds: &Collection<Document>) -> Result<()> {
     rounds
-        .create_index(
+        .create_indexes([
             IndexModel::builder()
-                .keys(doc! {"decisionSlot":1})
-                .options(
-                    IndexOptions::builder()
-                        .name("unique_paper_decision".to_owned())
-                        .unique(true)
-                        .partial_filter_expression(doc! {"decisionWinner":true})
-                        .build(),
-                )
+                .keys(doc! {"decisionSlot":1,"status":1})
                 .build(),
-        )
+            IndexModel::builder()
+                .keys(doc! {"decisionWork":1})
+                .options(IndexOptions::builder().sparse(true).build())
+                .build(),
+        ])
         .await?;
     rounds.create_index(IndexModel::builder().keys(doc!{"tickets.account":1}).options(
         IndexOptions::builder().unique(true).partial_filter_expression(doc!{"tickets.account":{"$exists":true},"status":{"$in":REVIEWABLE.to_vec()}}).build()
@@ -170,7 +149,7 @@ async fn distribute(a: &App, rounds: &Collection<Document>, now: DateTime) -> Re
             doc! {"$pull":{"tickets":{"expiresAt":{"$lte":now}}},"$inc":{"reviewRevision":1_i64}},
         )
         .await?;
-    let candidate = doc! {"$or":[{"status":"pending","$expr":{"$lt":[
+    let candidate = doc! {"decisionWork":{"$ne":"select"},"$or":[{"status":"pending","$expr":{"$lt":[
     {"$add":[{"$size":{"$ifNull":["$tickets",[]]}},{"$ifNull":["$approvals",0]}]},{"$ifNull":["$approvalThreshold",3]}]}},
     {"status":"adjudicating","tickets.0":{"$exists":false}}]};
     let Some(row) = rounds
@@ -291,6 +270,9 @@ async fn review(
     for _ in 0..4 {
         let row = rounds.find_one(doc! {"_id":oid}).await?.ok_or(STALE)?;
         if let Some(receipt) = replay(&row, &key, &submitted)? {
+            if row.get_str("decisionWork").ok() == Some("select") {
+                decision::apply(&a, oid).await?;
+            }
             return Ok(receipt);
         }
         if governance::restriction(&a, &key).await? != "normal" {
@@ -375,9 +357,11 @@ async fn review(
                 }
                 credits.sort_unstable();
                 credits.dedup();
-                set.extend(doc! {"status":"verified","credits":credits});
                 if has_slot {
-                    set.extend(doc! {"decisionWinner":true,"active":true});
+                    set.extend(doc! {"decisionWork":"select","qualifiedCredits":credits});
+                    remaining.clear();
+                } else {
+                    set.extend(doc! {"status":"verified","credits":credits});
                 }
             }
             PaperDecision::Return => {
@@ -395,32 +379,20 @@ async fn review(
             remaining.clear();
         }
         set.insert("tickets", remaining);
-        let electing = set.contains_key("decisionWinner");
-        let mut saved_status = set.get_str("status").unwrap_or(state).to_owned();
+        let electing = set.get_str("decisionWork").ok() == Some("select");
+        let saved_status = set.get_str("status").unwrap_or(state).to_owned();
         let mut update = doc! {"$set":set,"$push":{"votes":&vote},"$inc":{"reviewRevision":1_i64}};
         if adjudicating {
             update.insert("$unset", doc! {"objection":""});
         }
         let mut filter = revision(&row)?;
         filter.insert("tickets",doc!{"$elemMatch":{"id":&report.assignment_id,"account":&key,"expiresAt":{"$gt":DateTime::now()}}});
-        let result = match rounds.update_one(filter.clone(), update.clone()).await {
-            Ok(result) => result,
-            Err(error) if electing && store::duplicate_key(&error) => {
-                let slot = text_field(&row, "decisionSlot")?;
-                let source = text_field(&row, "sourceSha256")?;
-                let other = rounds.find_one(doc!{"_id":{"$ne":oid},"$or":[
-                    {"decisionSlot":slot,"decisionWinner":true},{"sourceSha256":source,"active":true}]}).projection(doc!{"_id":1}).await?;
-                if other.is_none() {
-                    return Err(error.into());
-                }
-                saved_status = "superseded".to_owned();
-                update.insert("$set",doc!{"status":"superseded","active":false,"tickets":[],"approvals":approvals as i32});
-                rounds.update_one(filter, update).await?
+        if rounds.update_one(filter, update).await?.matched_count == 1 {
+            if electing {
+                decision::apply(&a, oid).await?;
+            } else {
+                summer::tracing::info!(event="paper_review_state", round_id=%oid,status=%saved_status,approvals,threshold=required);
             }
-            Err(error) => return Err(error.into()),
-        };
-        if result.matched_count == 1 {
-            summer::tracing::info!(event="paper_review_state", round_id=%oid, status=%saved_status, approvals, threshold=required);
             return Ok(Json(json!({"recorded":true})));
         }
     }
