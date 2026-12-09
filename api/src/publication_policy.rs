@@ -22,6 +22,51 @@ pub(crate) fn quota_pause(installation: i64, resource: i64, now: i64) -> Option<
     }
 }
 
+/// Choose the latest applicable provider deadline. Relative delays saturate and
+/// the 60-second fallback is used only when neither applicable header was supplied.
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures ({
+    let reset = if exhausted { reset } else { None };
+    let deadline: int = match retry_after {
+        Some(seconds) => {
+            let relative = vstd::math::min(i64::MAX as int, now as int + vstd::math::max(seconds as int, 1));
+            match reset {
+                Some(timestamp) => vstd::math::max(relative, timestamp as int),
+                None => relative,
+            }
+        },
+        None => match reset {
+            Some(timestamp) => timestamp as int,
+            None => vstd::math::min(i64::MAX as int, now as int + 60),
+        },
+    };
+    (result is Some <==> deadline > now)
+        && (result matches Some(until) ==> until == deadline)
+}),))]
+pub(crate) fn quota_deadline(
+    now: i64,
+    retry_after: Option<i64>,
+    exhausted: bool,
+    reset: Option<i64>,
+) -> Option<i64> {
+    let reset = if exhausted { reset } else { None };
+    let until = match (retry_after, reset) {
+        (None, Some(timestamp)) => timestamp,
+        (retry_after, reset) => {
+            let seconds = retry_after.unwrap_or(60).max(1);
+            let relative = now.checked_add(seconds).unwrap_or(i64::MAX);
+            match reset {
+                Some(timestamp) => relative.max(timestamp),
+                None => relative,
+            }
+        }
+    };
+    if until > now {
+        Some(until)
+    } else {
+        None
+    }
+}
+
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) enum QuotaScope {
     Available,
