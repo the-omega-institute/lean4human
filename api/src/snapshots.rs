@@ -93,6 +93,10 @@ impl<S: SnapshotSource> Actor for PeriodicSnapshot<S> {
 }
 
 impl<S: SnapshotSource> PeriodicSnapshot<S> {
+    pub(super) fn replace(&mut self, snapshot: S::Snapshot) {
+        self.snapshots.latest = Some(snapshot);
+    }
+
     pub(super) fn latest(&self) -> Option<&S::Snapshot> {
         self.snapshots.latest.as_ref()
     }

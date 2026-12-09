@@ -384,13 +384,6 @@ pub(crate) fn with_proof_decision() -> Document {
     )
 }
 
-fn require_settled_problem() -> [Document; 2] {
-    [
-        with_proof_decision(),
-        doc! {"$match": {"proofConclusion.0": {"$exists": true}}},
-    ]
-}
-
 pub(crate) fn accepted_solution(proof: &str, merge: &str, repository_url: &str) -> Document {
     doc! { "$and": [
         {"$eq": ["$_id", proof]},
@@ -459,16 +452,6 @@ pub(crate) fn settled_catalog_rows() -> Vec<Document> {
     stages
 }
 
-pub(crate) fn contributor_receipts() -> impl Iterator<Item = Document> {
-    require_settled_problem().into_iter().chain(batch_receipts(
-        "acceptedSolution.proofId",
-        "_id",
-        doc! {"proof": "$acceptedSolution.proofId", "merge": "$acceptedSolution.mergeSha",
-        "tags": "$tags", "title": "$title", "translations": "$translations", "repositoryUrl": "$repository.url"},
-        accepted_solution("$catalog.proof", "$catalog.merge", "$catalog.repositoryUrl"),
-    ))
-}
-
 pub(crate) fn author_receipts(github_id: &str) -> Document {
     verified_proofs(doc! {
         "author.githubId": github_id,
@@ -478,11 +461,7 @@ pub(crate) fn author_receipts(github_id: &str) -> Document {
 
 // The receipt-first inverse of the catalog join. An explicit receipt problem ID
 // and all five frozen binding fields must agree even when a repository is reused.
-pub(crate) fn author_problem_lookup(
-    accepted_only: bool,
-    mut projection: Document,
-    extra: impl IntoIterator<Item = Document>,
-) -> Document {
+pub(crate) fn author_problem_lookup(mut projection: Document) -> Document {
     let mut filter = problems::ready();
     let binding = catalog_binding();
     let mut variables = doc! {"citationProblem": "$problemId"};
@@ -495,30 +474,19 @@ pub(crate) fn author_problem_lookup(
         {"$eq": [{"$type": "$$citationProblem"}, "missing"]},
         {"$eq": ["$problemId", "$$citationProblem"]}
     ]});
-    let (local, foreign) = if accepted_only {
-        variables.insert("receiptId", "$_id");
-        matches.push(doc! {"$eq": ["$acceptedSolution.proofId", "$$receiptId"]});
-        ("_id", "acceptedSolution.proofId")
-    } else {
-        ("repositoryId", "repository.id")
-    };
     filter.insert("$expr", doc! {"$and": matches});
-    if !accepted_only {
-        filter.extend(
-            doc! {"title": {"$type": "string", "$ne": ""}, "repository.url": {"$type": "string"}},
-        );
-    }
-    let mut pipeline = vec![doc! {"$match": filter}];
-    if accepted_only {
-        pipeline.extend(require_settled_problem());
-    } else {
-        pipeline.extend([doc! {"$sort": {"problemId": -1}}, doc! {"$limit": 1}]);
-    }
-    pipeline.extend(extra);
+    filter.extend(
+        doc! {"title": {"$type": "string", "$ne": ""}, "repository.url": {"$type": "string"}},
+    );
+    let pipeline = [
+        doc! {"$match": filter},
+        doc! {"$sort": {"problemId": -1}},
+        doc! {"$limit": 1},
+    ];
     projection.insert("_id", 0);
     projection.insert("problemId", 1);
     doc! {"$lookup": {
-        "from": store::PROBLEMS, "localField": local, "foreignField": foreign,
+        "from": store::PROBLEMS, "localField": "repositoryId", "foreignField": "repository.id",
         "let": variables, "pipeline": pipeline.into_iter().chain([doc! {"$project": projection}]).collect::<Vec<_>>(),
         "as": "problem"
     }}
@@ -547,24 +515,16 @@ impl ProofHonorsTotals {
         )
     }
 
-    pub(crate) const FIELDS: [&'static str; 6] = [
-        "acceptedSolutions",
-        "formalizations",
-        "openResolutions",
-        "uncategorized",
-        "proved",
-        "disproved",
-    ];
-
-    pub(crate) fn accumulators() -> Document {
-        let count = |field: &str, value: &str| doc! {"$sum": {"$cond": [{"$eq": [field, value]}, 1_i64, 0_i64]}};
-        doc! {
-            "acceptedSolutions": {"$sum": 1_i64},
-            "formalizations": count("$category", HonorCategory::Formalization.as_str()),
-            "openResolutions": count("$category", HonorCategory::OpenResolution.as_str()),
-            "uncategorized": count("$category", HonorCategory::Uncategorized.as_str()),
-            "proved": count("$verdict", "proved"),
-            "disproved": count("$verdict", "disproved"),
+    pub(crate) fn add(&mut self, category: HonorCategory, verdict: ProofVerdict) {
+        self.accepted_solutions += 1;
+        match category {
+            HonorCategory::Formalization => self.formalizations += 1,
+            HonorCategory::OpenResolution => self.open_resolutions += 1,
+            HonorCategory::Uncategorized => self.uncategorized += 1,
+        }
+        match verdict {
+            ProofVerdict::Proved => self.proved += 1,
+            ProofVerdict::Disproved => self.disproved += 1,
         }
     }
 }
@@ -599,24 +559,6 @@ pub(crate) fn honor_category(tags: &str) -> Document {
                 category(false, true), category(false, false)]}
         ]}
     }}
-}
-
-pub(crate) fn accepted_author_receipts(
-    projection: Document,
-    extra: impl IntoIterator<Item = Document>,
-) -> [Document; 4] {
-    [
-        author_problem_lookup(true, projection, extra),
-        doc! {"$unwind": "$problem"},
-        doc! {"$match": {"$expr": accepted_solution(
-            "$problem.acceptedSolution.proofId", "$problem.acceptedSolution.mergeSha", "$problem.repository.url",
-        )}},
-        doc! {"$set": {"verifiedAt": {"$toDate": "$_id"}, "category": honor_category("$problem.tags")}},
-    ]
-}
-
-pub(crate) fn verification_time(field: &str) -> Document {
-    doc! {"$dateToString": {"date": field, "format": "%Y-%m-%dT%H:%M:%SZ"}}
 }
 
 pub(crate) fn with_contribution_receipt() -> Document {
@@ -1866,7 +1808,7 @@ fn merge_check_error(reason: &'static str) -> ApiError {
     ApiError(status, reason)
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ProofRecord {
     trureturing_revision: Option<String>,
@@ -2319,3 +2261,585 @@ pub(crate) fn routes() -> Router<App> {
 #[cfg(test)]
 #[path = "../tests/proofs.rs"]
 mod tests;
+
+// Flat reads keep verification and joins local to the API. The evidence
+// projection carries the same verification inputs as verified_proofs.
+pub(crate) fn receipt_projection() -> Document {
+    doc! {
+        "_id": 1, "author.githubId": 1, "author.login": 1, "verdict": 1,
+        "proofSha": 1, "pullRequestNumber": 1, "pullRequestCreatedAt": 1,
+        "runId": 1, "runAttempt": 1, "runUrl": 1, "trureturingRevision": 1,
+        "repositoryId": 1, "installationId": 1, "targetId": 1, "targetDigest": 1,
+        "baselineSha": 1, "problemId": 1,
+        "receiptEvidence.workflowKind": 1, "receiptEvidence.workflowRevision": 1,
+        "receiptEvidence.checkerRevision": 1, "receiptEvidence.checkSuiteNodeId": 1,
+        "receiptEvidence.artifactId": 1, "receiptEvidence.artifactDigest": 1,
+        "receiptEvidence.inputDigest": 1, "receiptEvidence.kernelLogSha256": 1,
+    }
+}
+
+pub(crate) async fn flat_find(
+    collection: &Collection<Document>,
+    filter: Document,
+    projection: Document,
+) -> Result<Vec<Document>> {
+    Ok(collection
+        .find(filter)
+        .projection(projection)
+        .read_concern(mongodb::options::ReadConcern::majority())
+        .max_time(problems::MAX_TIME)
+        .await?
+        .try_collect()
+        .await?)
+}
+
+fn str_field(row: &Document, key: &str) -> Option<bool> {
+    row.get_str(key).ok().map(|s| !s.is_empty())
+}
+
+fn valid_evidence(row: &Document) -> bool {
+    let Ok(evidence) = row.get_document("receiptEvidence") else {
+        return false;
+    };
+    let Ok(workflow) = evidence.get_str("workflowRevision") else {
+        return false;
+    };
+    let Ok(checker) = evidence.get_str("checkerRevision") else {
+        return false;
+    };
+    let checker_policy = provisioning::PAPER_POLICIES
+        .iter()
+        .find(|policy| policy.checker == checker);
+    let trusted = match evidence.get("workflowKind") {
+        None => receipt::ACCEPTED_REVISIONS.contains(&workflow) && checker == receipt::CHECKER,
+        Some(Bson::String(kind)) if kind == receipt::TOPIC_SOURCE => {
+            sha(workflow) && checker_policy.is_some()
+        }
+        _ => false,
+    };
+    let upstream = match row.get("trureturingRevision") {
+        None => true,
+        Some(Bson::String(revision)) => {
+            revision.len() == 40
+                && sha(revision)
+                && checker_policy.is_some_and(|policy| policy.resolve_upstream)
+        }
+        _ => false,
+    };
+    let sha256 = |value: &str| value.len() == 64 && sha(value);
+    trusted
+        && upstream
+        && str_field(evidence, "checkSuiteNodeId") == Some(true)
+        && evidence.get_str("artifactId").is_ok_and(receipt_id)
+        && evidence
+            .get_str("artifactDigest")
+            .ok()
+            .and_then(|digest| digest.strip_prefix("sha256:"))
+            .is_some_and(sha256)
+        && ["inputDigest", "kernelLogSha256"]
+            .into_iter()
+            .all(|key| evidence.get_str(key).is_ok_and(sha256))
+}
+
+// Receipt IDs follow the archived schema. Public author IDs additionally
+// need to fit u64, since the public ranking and URL use numeric IDs.
+fn receipt_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 20
+        && !value.starts_with('0')
+        && value.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+fn verified_row(row: &Document) -> Option<AcceptedProofRow> {
+    let id = row.get_object_id("_id").ok()?;
+    let verdict = ProofVerdict::parse(row.get_str("verdict").ok()?)?;
+    let proof_sha = row.get_str("proofSha").ok()?;
+    let run_attempt = match row.get("runAttempt") {
+        Some(Bson::Int32(attempt)) => i64::from(*attempt),
+        Some(Bson::Int64(attempt)) => *attempt,
+        _ => return None,
+    };
+    if run_attempt < 1
+        || !sha(proof_sha)
+        || !row.get_str("baselineSha").is_ok_and(sha)
+        || !row
+            .get_str("targetDigest")
+            .is_ok_and(|v| v.len() == 64 && sha(v))
+        || str_field(row, "targetId") != Some(true)
+        || ![
+            "installationId",
+            "repositoryId",
+            "runId",
+            "pullRequestNumber",
+        ]
+        .into_iter()
+        .all(|key| row.get_str(key).is_ok_and(receipt_id))
+        || !matches!(row.get("runUrl"), None | Some(Bson::String(_) | Bson::Null))
+        || !valid_evidence(row)
+    {
+        return None;
+    }
+    let author = row.get_document("author").ok().and_then(|author| {
+        Some(ProofAuthor {
+            github_id: author.get_str("githubId").ok()?.to_owned(),
+            login: author.get_str("login").ok()?.to_owned(),
+        })
+    });
+    let text = |key| row.get_str(key).ok().map(str::to_owned);
+    let pull_request_created_at = row
+        .get_str("pullRequestCreatedAt")
+        .ok()
+        .and_then(|value| DateTime::parse_rfc3339_str(value).ok())
+        .and_then(|time| time.try_to_rfc3339_string().ok());
+    Some(AcceptedProofRow {
+        id,
+        record: ProofRecord {
+            trureturing_revision: text("trureturingRevision"),
+            verdict,
+            proof_sha: proof_sha.to_owned(),
+            run_id: text("runId"),
+            run_attempt: Some(run_attempt),
+            run_url: text("runUrl"),
+            pull_request_number: text("pullRequestNumber"),
+            pull_request_created_at,
+            author,
+            author_retry_at: None,
+        },
+    })
+}
+
+#[derive(Clone)]
+pub(crate) struct ProjectionReceipt {
+    pub(crate) id: ObjectId,
+    pub(crate) repository_id: String,
+    pub(crate) problem_id: Option<String>,
+    pub(crate) record: ProofRecord,
+    // Presence and BSON type matter for historical settlement.
+    scope: Option<Bson>,
+    installation_id: String,
+    target_id: String,
+    target_digest: String,
+    baseline_sha: String,
+}
+
+impl ProjectionReceipt {
+    pub(crate) fn read(row: &Document) -> Option<Self> {
+        let AcceptedProofRow { id, record } = verified_row(row)?;
+        let text = |key| row.get_str(key).ok().map(str::to_owned);
+        Some(Self {
+            id,
+            record,
+            repository_id: text("repositoryId")?,
+            problem_id: text("problemId"),
+            scope: row.get("problemId").cloned(),
+            installation_id: text("installationId")?,
+            target_id: text("targetId")?,
+            target_digest: text("targetDigest")?,
+            baseline_sha: text("baselineSha")?,
+        })
+    }
+
+    pub(crate) fn author(&self) -> Option<&ProofAuthor> {
+        self.record
+            .author
+            .as_ref()
+            .filter(|author| decimal(&author.github_id) && !author.login.is_empty())
+    }
+
+    pub(crate) fn pull_request_number(&self) -> &str {
+        self.record
+            .pull_request_number
+            .as_deref()
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn inscription(&self, repository: &url::Url) -> ProofInscription {
+        AcceptedProofRow {
+            id: self.id,
+            record: self.record.clone(),
+        }
+        .into_inscription(repository)
+    }
+
+    pub(crate) fn login_order(&self) -> (u128, i64, std::cmp::Reverse<&str>) {
+        (
+            self.record
+                .run_id
+                .as_deref()
+                .and_then(|s| s.parse().ok())
+                .unwrap_or_default(),
+            self.record.run_attempt.unwrap_or_default(),
+            std::cmp::Reverse(self.author().map_or("", |author| &author.login)),
+        )
+    }
+}
+
+pub(crate) fn problem_projection(honors: bool) -> Document {
+    let mut projection = doc! {
+        "_id": 1, "problemId": 1, "repository.id": 1, "repository.installationId": 1,
+        "repository.url": 1, "target.id": 1, "target.digest": 1, "target.baselineSha": 1,
+        "proofDecision": 1, "acceptedSolution.proofId": 1, "acceptedSolution.mergeSha": 1,
+    };
+    if honors {
+        projection.extend(doc! {
+            "title": 1, "translations.en.title": 1, "translations.zh.title": 1,
+            "tags.category": 1, "tags.key": 1,
+        });
+    }
+    projection
+}
+
+pub(crate) fn projected_title<'a>(row: &'a Document, locale: &str) -> Option<&'a str> {
+    row.get_document("translations")
+        .and_then(|translations| translations.get_document(locale))
+        .and_then(|translated| translated.get_str("title"))
+        .ok()
+}
+
+pub(crate) fn projected_category(row: &Document) -> HonorCategory {
+    if let Some(category) = row
+        .get_str("honorCategory")
+        .ok()
+        .and_then(|category| serde_json::from_value(json!(category)).ok())
+    {
+        return category;
+    }
+    let mut proved = false;
+    let mut open = false;
+    if let Ok(tags) = row.get_array("tags") {
+        for tag in tags.iter().filter_map(Bson::as_document) {
+            if tag.get_str("category").ok() == Some("form") {
+                match tag.get_str("key") {
+                    Ok(crate::tags::PROVED_IN_SOURCE) => proved = true,
+                    Ok("conjecture" | "open-question") => open = true,
+                    _ => {}
+                }
+            }
+        }
+    }
+    catalog_policy::honor_category(proved, open)
+}
+
+pub(crate) struct CatalogRow {
+    pub(crate) problem: Document,
+    pub(crate) decision: Option<ProofVerdict>,
+    pub(crate) accepted: Option<Arc<ProjectionReceipt>>,
+}
+
+impl CatalogRow {
+    pub(crate) fn problem_id(&self) -> &str {
+        self.problem.get_str("problemId").unwrap_or_default()
+    }
+
+    pub(crate) fn repository(&self) -> Option<url::Url> {
+        let text = self
+            .problem
+            .get_document("repository")
+            .ok()?
+            .get_str("url")
+            .ok()?;
+        problems::repository_url(text)
+    }
+
+    pub(crate) fn materialized_fields(&self) -> Option<Value> {
+        let receipt = self.accepted.as_ref()?;
+        let author = receipt.author()?;
+        let Value::Object(mut fields) = serde_json::to_value(&receipt.record).ok()? else {
+            return None;
+        };
+        fields.remove("author");
+        fields.remove("authorRetryAt");
+        fields.extend([
+            ("githubId".into(), json!(author.github_id)),
+            ("login".into(), json!(author.login)),
+            ("receiptId".into(), json!(receipt.id.to_hex())),
+            (
+                "verifiedAt".into(),
+                json!(receipt.id.timestamp().timestamp_millis()),
+            ),
+            ("repositoryId".into(), json!(receipt.repository_id)),
+            ("repositoryUrl".into(), json!(self.repository()?.as_str())),
+            ("installationId".into(), json!(receipt.installation_id)),
+            ("targetId".into(), json!(receipt.target_id)),
+            ("targetDigest".into(), json!(receipt.target_digest)),
+            ("baselineSha".into(), json!(receipt.baseline_sha)),
+            ("scoped".into(), json!(receipt.scope.is_some())),
+            ("decision".into(), json!(self.decision?)),
+            (
+                "honorCategory".into(),
+                json!(projected_category(&self.problem)),
+            ),
+            ("title".into(), json!(self.problem.get_str("title").ok())),
+            (
+                "titleEn".into(),
+                json!(projected_title(&self.problem, "en")),
+            ),
+            (
+                "titleZh".into(),
+                json!(projected_title(&self.problem, "zh")),
+            ),
+        ]);
+        Some(Value::Object(fields))
+    }
+
+    pub(crate) fn read_materialized(mut fields: Document) -> Option<Self> {
+        let text = |key| fields.get_str(key).ok().map(str::to_owned);
+        let problem_id = text("_id")?;
+        let scope = fields.get_bool("scoped").ok()?.then(|| problem_id.clone());
+        let receipt = ProjectionReceipt {
+            id: ObjectId::parse_str(text("receiptId")?).ok()?,
+            repository_id: text("repositoryId")?,
+            problem_id: scope.clone(),
+            scope: scope.map(Bson::String),
+            installation_id: text("installationId")?,
+            target_id: text("targetId")?,
+            target_digest: text("targetDigest")?,
+            baseline_sha: text("baselineSha")?,
+            record: {
+                let mut record: ProofRecord =
+                    mongodb::bson::deserialize_from_document(fields.clone()).ok()?;
+                record.author = Some(ProofAuthor {
+                    github_id: text("githubId")?,
+                    login: text("login")?,
+                });
+                record
+            },
+        };
+        let decision = ProofVerdict::parse(fields.get_str("decision").ok()?)?;
+        let mut problem = doc! {
+            "problemId": problem_id, "repository": {"url": text("repositoryUrl")?},
+            "honorCategory": text("honorCategory")?,
+        };
+        if let Some(title) = fields.remove("title") {
+            problem.insert("title", title);
+        }
+        problem.insert(
+            "translations",
+            doc! {
+                "en": {"title": fields.remove("titleEn").unwrap_or(Bson::Null)},
+                "zh": {"title": fields.remove("titleZh").unwrap_or(Bson::Null)},
+            },
+        );
+        Some(Self {
+            problem,
+            decision: Some(decision),
+            accepted: Some(Arc::new(receipt)),
+        })
+    }
+}
+
+fn accepted_id(problem: &Document) -> Option<ObjectId> {
+    problem
+        .get_document("acceptedSolution")
+        .ok()?
+        .get_object_id("proofId")
+        .ok()
+}
+
+pub(crate) fn receipt_matches(problem: &Document, receipt: &ProjectionReceipt) -> bool {
+    let (Ok(repository), Ok(target), Ok(problem_id)) = (
+        problem.get_document("repository"),
+        problem.get_document("target"),
+        problem.get_str("problemId"),
+    ) else {
+        return false;
+    };
+    repository.get_str("id").ok() == Some(receipt.repository_id.as_str())
+        && repository.get_str("installationId").ok() == Some(receipt.installation_id.as_str())
+        && target.get_str("id").ok() == Some(receipt.target_id.as_str())
+        && target.get_str("digest").ok() == Some(receipt.target_digest.as_str())
+        && target.get_str("baselineSha").ok() == Some(receipt.baseline_sha.as_str())
+        && (receipt.scope.is_none() || receipt.problem_id.as_deref() == Some(problem_id))
+}
+
+pub(crate) async fn project_catalog(
+    store: &store::Store,
+    accepted_only: bool,
+) -> Result<Vec<CatalogRow>> {
+    let mut filter = problems::ready();
+    if accepted_only {
+        filter.insert("acceptedSolution.proofId", doc! {"$type": "objectId"});
+    }
+    project_problems(store, filter, accepted_only).await
+}
+
+pub(crate) async fn project_problem(store: &store::Store, id: &str) -> Result<Option<CatalogRow>> {
+    let mut filter = problems::ready();
+    filter.insert("problemId", id);
+    Ok(project_problems(store, filter, true).await?.pop())
+}
+
+async fn project_problems(
+    store: &store::Store,
+    filter: Document,
+    accepted_only: bool,
+) -> Result<Vec<CatalogRow>> {
+    let problems = flat_find(
+        &store.problems_with_decisions(),
+        filter,
+        problem_projection(accepted_only),
+    )
+    .await?;
+    resolve_catalog(store, problems, Vec::new()).await
+}
+
+pub(crate) async fn author_catalog(
+    store: &store::Store,
+    author: &str,
+    stamp: Option<mongodb::bson::Timestamp>,
+) -> Result<(Vec<Arc<ProjectionReceipt>>, Vec<CatalogRow>)> {
+    let records = flat_find(
+        &store.durable_collection(store::PROOF_RECORDS),
+        doc! {"author.githubId": author},
+        receipt_projection(),
+    )
+    .await?;
+    let receipts: Vec<_> = records
+        .iter()
+        .filter_map(|row| {
+            (row.get_document("author").ok()?.get_str("githubId").ok()? == author)
+                .then(|| ProjectionReceipt::read(row))
+                .flatten()
+                .map(Arc::new)
+        })
+        .collect();
+    if let Some(rows) = store
+        .honors_projection
+        .read(store, Some(author), stamp)
+        .await
+    {
+        return Ok((receipts, rows));
+    }
+    if receipts.is_empty() {
+        return Ok((receipts, Vec::new()));
+    }
+    let mut filter = problems::ready();
+    filter.insert(
+        "acceptedSolution.proofId",
+        doc! {"$in": receipts.iter().map(|receipt| receipt.id).collect::<Vec<_>>()},
+    );
+    let problems = flat_find(
+        &store.problems_with_decisions(),
+        filter,
+        problem_projection(true),
+    )
+    .await?;
+    let author_rows = resolve_catalog(store, problems, receipts.clone()).await?;
+    Ok((receipts, author_rows))
+}
+
+/// Resolve the selected decision separately from the accepted solution. When
+/// a decision field is absent the oldest verified unscoped receipt wins.
+async fn resolve_catalog(
+    store: &store::Store,
+    problems: Vec<Document>,
+    known: Vec<Arc<ProjectionReceipt>>,
+) -> Result<Vec<CatalogRow>> {
+    use std::collections::{HashMap, HashSet};
+    let records = store.durable_collection(store::PROOF_RECORDS);
+    let mut receipts: HashMap<_, _> = known.into_iter().map(|row| (row.id, row)).collect();
+    let mut ids = HashSet::new();
+    for problem in &problems {
+        ids.extend(
+            [
+                accepted_id(problem),
+                problem.get_object_id("proofDecision").ok(),
+            ]
+            .into_iter()
+            .flatten()
+            .filter(|id| !receipts.contains_key(id)),
+        );
+    }
+    if !ids.is_empty() {
+        let rows = flat_find(
+            &records,
+            doc! {"_id": {"$in": ids.into_iter().collect::<Vec<_>>()}},
+            receipt_projection(),
+        )
+        .await?;
+        receipts.extend(
+            rows.iter()
+                .filter_map(ProjectionReceipt::read)
+                .map(|row| (row.id, Arc::new(row))),
+        );
+    }
+    let accepted_receipt = |problem: &Document| {
+        receipts
+            .get(&accepted_id(problem)?)
+            .filter(|receipt| receipt_matches(problem, receipt))
+    };
+    let legacy_repos: HashSet<_> = problems
+        .iter()
+        .filter_map(|problem| {
+            if problem.contains_key("proofDecision") {
+                return None;
+            }
+            problem.get_document("repository").ok()?.get_str("id").ok()
+        })
+        .collect();
+    let mut legacy: HashMap<String, Vec<ProjectionReceipt>> = HashMap::new();
+    if !legacy_repos.is_empty() {
+        let rows = flat_find(
+            &records,
+            doc! {"repositoryId": {"$in": legacy_repos.into_iter().collect::<Vec<_>>()},
+            "problemId": {"$exists": false}},
+            receipt_projection(),
+        )
+        .await?;
+        for row in rows.iter().filter_map(ProjectionReceipt::read) {
+            legacy
+                .entry(row.repository_id.clone())
+                .or_default()
+                .push(row);
+        }
+        for receipts in legacy.values_mut() {
+            receipts.sort_unstable_by_key(|receipt| receipt.id);
+        }
+    }
+    Ok(problems
+        .into_iter()
+        .map(|problem| {
+            let candidate = accepted_receipt(&problem);
+            let decision = match problem.get("proofDecision") {
+                Some(Bson::ObjectId(id)) => receipts
+                    .get(id)
+                    .map(Arc::as_ref)
+                    .filter(|receipt| receipt_matches(&problem, receipt)),
+                Some(_) => None,
+                None => {
+                    let legacy = problem
+                        .get_document("repository")
+                        .ok()
+                        .and_then(|repository| repository.get_str("id").ok())
+                        .and_then(|id| legacy.get(id))
+                        .and_then(|rows| {
+                            rows.iter()
+                                .find(|receipt| receipt_matches(&problem, receipt))
+                        });
+                    legacy
+                }
+            }
+            .map(|receipt| receipt.record.verdict);
+            let mut row = CatalogRow {
+                problem,
+                decision,
+                accepted: candidate.cloned(),
+            };
+            let valid = row.decision.is_some()
+                && row.repository().is_some()
+                && row
+                    .accepted
+                    .as_ref()
+                    .is_some_and(|receipt| receipt.author().is_some())
+                && row
+                    .problem
+                    .get_document("acceptedSolution")
+                    .and_then(|ptr| ptr.get_str("mergeSha"))
+                    .is_ok_and(|merge| merge.len() == 40 && sha(merge));
+            if !valid {
+                row.accepted = None;
+            }
+            row
+        })
+        .collect())
+}

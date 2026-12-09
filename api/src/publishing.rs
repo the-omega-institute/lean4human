@@ -1540,6 +1540,10 @@ async fn edit_metadata(
     }
     let subjects = input.subjects.get_or_insert_with(Vec::new);
     let saved = load(&a, id).await?;
+    let saved_problem_id = (saved.get_str("stage").ok() == Some("ready"))
+        .then(|| problem_id(&saved))
+        .flatten()
+        .map(str::to_owned);
     let mut aliases = stored_aliases(&saved)?;
     let mut saved = content(&saved)?;
     normalize_metadata(
@@ -1570,7 +1574,11 @@ async fn edit_metadata(
     input.translations = Some(translations);
     let mut fields = document(&input)?;
     write_aliases(&mut fields, &aliases)?;
-    edit(&a, filter, fields, id).await
+    let edited = edit(&a, filter, fields, id).await?;
+    if let Some(problem_id) = saved_problem_id {
+        honors_projection::changed(&a, &problem_id).await;
+    }
+    Ok(edited)
 }
 
 fn publication_action(row: &Document, revision: i64) -> crate::publication_policy::Publish {

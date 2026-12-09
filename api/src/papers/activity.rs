@@ -168,7 +168,7 @@ pub(crate) async fn honors(
     subject: &str,
 ) -> Result<(PaperHonors, Vec<HonorMilestone>)> {
     let key = account_key(issuer, subject);
-    let rounds = collection(a).await?;
+    let rounds = a.store.durable_collection("papers");
     let projection = activity_projection(&key, DateTime::now());
     let mut rows = rounds.aggregate([
         doc! {"$match": projection.filter},

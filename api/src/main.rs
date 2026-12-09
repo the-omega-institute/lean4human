@@ -9,6 +9,7 @@ mod discussions;
 mod github;
 mod github_binding;
 mod honors;
+mod honors_projection;
 mod identity;
 mod leaderboard;
 mod live;
@@ -127,6 +128,7 @@ pub struct Application {
     leaderboard_feed: live::Feed,
     hot_feed: live::Feed,
     leaderboard: ActorRef<leaderboard::ContributorBoard>,
+    contributor_profiles: ActorRef<contributors::ContributorProfiles>,
     catalog_overview: problems::overview_view::LedgerView,
     catalog_taxonomy: ActorRef<problems::CatalogTaxonomyBoard>,
     hot_problems: ActorRef<votes::HotProblemsBoard>,
@@ -208,6 +210,10 @@ impl Application {
         let problem_votes = Arc::new(votes::ProblemVotes::default());
         let leaderboard_feed = live::Feed::default();
         let hot_feed = live::Feed::invalidations();
+        let leaderboard = leaderboard::ContributorBoard::spawn(leaderboard::ContributorSource(
+            store.clone(),
+            leaderboard_feed.clone(),
+        ));
         Ok(Arc::new(Self {
             config,
             spec,
@@ -227,13 +233,10 @@ impl Application {
             actions: permissions::ACTIONS,
             policy_cache: Default::default(),
             identity,
-            leaderboard: leaderboard::ContributorBoard::spawn(leaderboard::ContributorSource(
-                store.db.clone(),
-                leaderboard_feed.clone(),
-            )),
-            catalog_overview: problems::overview_view::LedgerView::new(
-                store.clone(),
-                public_problems.clone(),
+            catalog_overview: problems::overview_view::LedgerView::new(store.clone()),
+            leaderboard,
+            contributor_profiles: contributors::ContributorProfiles::spawn(
+                contributors::ContributorProfiles::new(store.clone()),
             ),
             catalog_taxonomy: problems::CatalogTaxonomyBoard::spawn(problems::TaxonomySource(
                 store.clone(),
@@ -274,10 +277,7 @@ fn register_routes(portal: &mut summer::app::AppBuilder, app: App) {
         .route("/api/v1/leaderboard/live", get(live::leaderboard))
         .route("/api/v1/problems/overview/live", get(live::overview))
         .route("/api/v1/problems/hot/live", get(live::hot))
-        .route(
-            "/api/v1/leaderboard",
-            get(leaderboard::read).with_state(app.leaderboard.clone()),
-        )
+        .route("/api/v1/leaderboard", get(leaderboard::read))
         .merge(proofs::routes())
         .fallback(|| async { MISSING })
         .method_not_allowed_fallback(|| async { METHOD })
@@ -346,10 +346,6 @@ async fn serve() -> std::result::Result<(), &'static str> {
     register_routes(&mut portal, app.clone());
     let runtime = portal.build().await.map_err(|_| "initialize_runtime")?;
     let api = summer_web::finalize_router(&runtime, "");
-    app.store
-        .initialize_catalog_indexes()
-        .await
-        .map_err(|_| "initialize_catalog_indexes")?;
     let port = env
         .get("PORT")
         .map_or(Ok(3001), |p| p.parse::<u16>())
@@ -361,15 +357,27 @@ async fn serve() -> std::result::Result<(), &'static str> {
         .local_addr()
         .map_err(|_| "read_listener_address")?
         .port();
-    let (first_attempt, warmed) = tokio::sync::oneshot::channel();
-    let publisher = app.catalog_overview.run(first_attempt);
+    let background_app = app.clone();
+    let indexes = tokio::spawn(async move {
+        match background_app.store.initialize_catalog_indexes().await {
+            Ok(()) => tracing::info!(event = "catalog_indexes_initialized"),
+            Err(ApiError(_, code)) => {
+                tracing::warn!(event = "catalog_indexes_initialization_failed", code)
+            }
+        }
+        match honors_projection::initialize_index(&background_app.store).await {
+            Ok(()) => tracing::info!(event = "honors_projection_index_initialized"),
+            Err(ApiError(_, code)) => {
+                tracing::warn!(
+                    event = "honors_projection_index_initialization_failed",
+                    code
+                )
+            }
+        }
+        honors_projection::run(&background_app).await;
+    });
+    let publisher = app.catalog_overview.run();
     tokio::pin!(publisher);
-    // Give a fresh install one catalog query budget before serving requests.
-    // If the query takes longer, the same publisher continues alongside HTTP.
-    tokio::select! {
-        _ = &mut publisher => unreachable!(),
-        _ = tokio::time::timeout(problems::MAX_TIME, warmed) => {},
-    }
     tracing::info!(event = "service_listening", port);
     let server =
         axum::serve(listener, api).with_graceful_shutdown(summer::signal::shutdown_signal("api"));
@@ -380,21 +388,26 @@ async fn serve() -> std::result::Result<(), &'static str> {
         _ = proofs::run_pending(&app) => unreachable!(),
         _ = papers::execution::run_pending(&app) => unreachable!(),
     };
+    indexes.abort();
+    let _ = indexes.await;
     let dispatch = app.paper_dispatch.shutdown(&app).await;
     let stops = tokio::join!(
         app.leaderboard.stop_gracefully(),
         app.catalog_taxonomy.stop_gracefully(),
         app.hot_problems.stop_gracefully(),
+        app.contributor_profiles.stop_gracefully(),
     );
     tokio::join!(
         app.leaderboard.wait_for_shutdown(),
         app.catalog_taxonomy.wait_for_shutdown(),
         app.hot_problems.wait_for_shutdown(),
+        app.contributor_profiles.wait_for_shutdown(),
     );
     dispatch.map_err(|_| "stop_paper_dispatch")?;
     stops.0.map_err(|_| "stop_leaderboard")?;
     stops.1.map_err(|_| "stop_catalog_taxonomy")?;
     stops.2.map_err(|_| "stop_hot_problems")?;
+    stops.3.map_err(|_| "stop_contributor_profiles")?;
     served.map_err(|_| "serve_http")?;
     tracing::info!(event = "service_stopped");
     Ok(())

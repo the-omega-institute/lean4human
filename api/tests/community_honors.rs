@@ -315,6 +315,13 @@ async fn public_honors_share_the_verified_receipts_and_page_stably() {
     assert!(highlights[2].get("titleZh").is_none());
 
     let absent = format!("{PROFILE}/44");
+    // Only the HTTP requests below should contribute commands to the profiler.
+    app.catalog_taxonomy.stop_gracefully().await.unwrap();
+    app.hot_problems.stop_gracefully().await.unwrap();
+    tokio::join!(
+        app.catalog_taxonomy.wait_for_shutdown(),
+        app.hot_problems.wait_for_shutdown(),
+    );
     db.run_command(doc! {"profile":2}).await.unwrap();
     assert_eq!(
         expect(&app, M::GET, &absent, &guest, Value::Null, 404).await,
@@ -342,7 +349,7 @@ async fn public_honors_share_the_verified_receipts_and_page_stably() {
         0
     );
     let command = logged
-        .find_one(doc! {"command.aggregate":"proofRecords"})
+        .find_one(doc! {"command.find":"proofRecords"})
         .await
         .unwrap()
         .unwrap();
@@ -355,6 +362,13 @@ async fn public_honors_share_the_verified_receipts_and_page_stably() {
             .get_str("level")
             .unwrap(),
         "majority"
+    );
+    assert_eq!(
+        logged
+            .count_documents(doc! {"command.aggregate":{"$in":["proofProblems","proofRecords"]}})
+            .await
+            .unwrap(),
+        0
     );
     let private_namespaces = ["papers", "paperCases", "githubBindings", "githubIdentities"]
         .map(|name| format!("{}.{name}", db.name()));
@@ -682,4 +696,267 @@ async fn honors_rejects_binding_changes_while_the_paper_query_is_pending() {
         identities.delete_many(doc! {}).await.unwrap();
     }
     app.store.db.drop().await.unwrap();
+}
+
+const SCALE_AUTHOR: &str = "1593871";
+
+async fn seed_honors_scale(db: &mongodb::Database) {
+    let mut problems = Vec::with_capacity(1000);
+    let mut proofs = Vec::with_capacity(753);
+    for seq in 1..=1000 {
+        let problem_id = format!("L4H-20261209-120000-{seq:04X}-Scale");
+        let author = match seq {
+            751 => "366720565",
+            752 => "123456",
+            753 => "789012",
+            _ => SCALE_AUTHOR,
+        };
+        let tags: &[_] = match seq {
+            1..=250 | 752 => &["proved-in-source"],
+            251..=500 | 753 => &["open-question"],
+            _ => &[],
+        };
+        let verdict = if (501..=750).contains(&seq) {
+            "disproved"
+        } else {
+            "proved"
+        };
+        let (mut problem, proof) = proof_pair(
+            seq,
+            1_765_000_000 + seq as u32,
+            &problem_id,
+            author,
+            tags,
+            verdict,
+        );
+        let text = "Let the vertices of a finite graph carry nonnegative integer weights. ";
+        problem.extend(doc! {
+            "title": format!("Graph theorem {seq}"),
+            "statement": text.repeat(32),
+            "tagKeyAliases": [],
+            "translations": {
+                "en": {"title": format!("Graph theorem {seq}"), "statement": text.repeat(32)},
+                "zh": {"title": format!("图论命题 {seq}"), "statement": "设有限图的顶点带有非负整数权重。".repeat(32)}
+            },
+            "references": [
+                {"citation": "Diestel, Graph Theory", "locator": format!("Theorem 4.{seq}"),
+                    "role": "written-proof", "url": "https://diestel-graph-theory.com/"}
+            ],
+        });
+        if seq <= 753 {
+            proofs.push(proof);
+        } else {
+            problem.remove("acceptedSolution");
+            problem.remove("proofDecision");
+        }
+        problems.push(problem);
+    }
+    db.collection::<Document>("proofProblems")
+        .insert_many(problems)
+        .await
+        .unwrap();
+    db.collection::<Document>("proofRecords")
+        .insert_many(proofs)
+        .await
+        .unwrap();
+}
+
+fn scale_timing(operation: &str, started: std::time::Instant) {
+    let elapsed = started.elapsed();
+    println!(
+        "honors_scale {operation} {:.3} ms",
+        elapsed.as_secs_f64() * 1000.0
+    );
+    assert!(
+        elapsed < Duration::from_millis(500),
+        "{operation}: {elapsed:?}"
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn honors_scale_1000_problems_750_solutions_for_one_author() {
+    use std::time::Instant;
+
+    let (env, db) = mongo_fixture().await;
+    seed_honors_scale(&db).await;
+    let app = Application::new(defaults(), &env).await.unwrap();
+    app.store.initialize_catalog_indexes().await.unwrap();
+    let guest = HeaderMap::new();
+    let account = browser(&app, "ada", None);
+    let mut linked = binding();
+    linked.insert("githubId", SCALE_AUTHOR);
+    db.collection::<Document>("githubIdentities")
+        .insert_one(linked)
+        .await
+        .unwrap();
+
+    app.leaderboard.wait_for_startup().await;
+    let started = Instant::now();
+    app.leaderboard
+        .ask(snapshots::RefreshAt(next_snapshot_window(DateTime::now())))
+        .await
+        .unwrap();
+    let board = expect(
+        &app,
+        M::GET,
+        "/api/v1/leaderboard",
+        &guest,
+        Value::Null,
+        200,
+    )
+    .await;
+    scale_timing("leaderboard", started);
+    let started = Instant::now();
+    assert_eq!(
+        expect(
+            &app,
+            M::GET,
+            "/api/v1/leaderboard",
+            &guest,
+            Value::Null,
+            200
+        )
+        .await,
+        board
+    );
+    scale_timing("leaderboard_get", started);
+    assert_eq!(
+        board["totals"],
+        json!({"discoverers":4, "acceptedSolutions":753,
+        "formalizations":251, "openResolutions":251, "uncategorized":251})
+    );
+    assert_eq!(board["entries"][0]["githubId"], SCALE_AUTHOR);
+    assert_eq!(board["entries"][0]["acceptedSolutions"], 750);
+    assert_eq!(
+        board["entries"][0]["representative"]["titleZh"],
+        "图论命题 750"
+    );
+    assert_eq!(board["recentHighlights"].as_array().unwrap().len(), 3);
+    assert_eq!(board["recentHighlights"][0]["author"]["githubId"], "789012");
+    assert_eq!(board["recentHighlights"][2]["category"], "uncategorized");
+    assert!(board["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|row| row["representative"].is_object()));
+
+    let started = Instant::now();
+    app.catalog_overview.refresh(DateTime::now()).await.unwrap();
+    let ledger = expect(
+        &app,
+        M::GET,
+        "/api/v1/problems/overview",
+        &guest,
+        Value::Null,
+        200,
+    )
+    .await;
+    scale_timing("catalog_overview", started);
+    assert_eq!(ledger["totalProblems"], 1000);
+    assert_eq!(ledger["inscribedDiscoverers"], 4);
+    assert_eq!(ledger["unprovedProblems"], 247);
+    assert_eq!(ledger["provedProblems"], 503);
+    assert_eq!(ledger["disprovedProblems"], 250);
+
+    let profile_path = format!("{PROFILE}/{SCALE_AUTHOR}?locale=zh");
+    let started = Instant::now();
+    let first = expect(&app, M::GET, &profile_path, &guest, Value::Null, 200).await;
+    scale_timing("profile_cold", started);
+    assert_eq!(
+        first["summary"],
+        json!({"acceptedSolutions":750, "formalizations":250,
+        "openResolutions":250, "uncategorized":250, "proved":500, "disproved":250})
+    );
+    assert_eq!(first["works"][0]["title"], "图论命题 750");
+    let started = Instant::now();
+    let warm = expect(&app, M::GET, &profile_path, &guest, Value::Null, 200).await;
+    scale_timing("profile_warm", started);
+    assert_eq!(warm, first);
+    let cursor = warm["nextBefore"].as_str().unwrap();
+    let started = Instant::now();
+    let next = expect(
+        &app,
+        M::GET,
+        &format!("{profile_path}&before={cursor}"),
+        &guest,
+        Value::Null,
+        200,
+    )
+    .await;
+    scale_timing("profile_page_2", started);
+    assert_eq!(next["works"][0]["title"], "图论命题 730");
+    assert_eq!(next["summary"], first["summary"]);
+
+    let started = Instant::now();
+    let (status, headers, honors) = call(&app, M::GET, HONORS, account, Value::Null).await;
+    scale_timing("account_honors", started);
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers["cache-control"], "no-store");
+    assert_eq!(honors["proofs"]["acceptedSolutions"], 750);
+    assert_eq!(honors["proofs"]["githubId"], SCALE_AUTHOR);
+
+    db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn honors_projection_rebuilds_updates_and_rejects_stale_revisions() {
+    use chrono_kameo_es::projection::{MongoProjection, ProjectionStore};
+
+    let (env, db) = mongo_fixture().await;
+    seed_proofs(&db).await;
+    let app = Application::new(defaults(), &env).await.unwrap();
+    app.catalog_taxonomy.wait_for_startup().await;
+    app.hot_problems.wait_for_startup().await;
+    let project = &app.store.honors_projection;
+    let saved = app.store.durable_collection("honorsAcceptedSolutions");
+    let source = app.store.durable_collection("proofProblems");
+    let key = doc! {"_id": FORMAL};
+    honors_projection::initialize_index(&app.store)
+        .await
+        .unwrap();
+    assert_eq!(project.rebuild(&app.store).await.unwrap(), 4);
+    let stamp = honors_projection::stamp(&app.store, "42").await.unwrap();
+    if stamp.is_some() {
+        let rows = project.read(&app.store, Some("42"), stamp).await.unwrap();
+        assert_eq!(rows.len(), 3);
+    }
+    let original = saved.find_one(key.clone()).await.unwrap().unwrap();
+    let revision = original.get_i64("revision").unwrap();
+    assert_eq!(original.get_str("githubId").unwrap(), "42");
+    source
+        .update_one(
+            doc! {"problemId": FORMAL},
+            doc! {"$set":{
+                "translations.zh.title":"新题名", "tags":[{"category":"form","key":"conjecture"}]
+            }},
+        )
+        .await
+        .unwrap();
+    project.update(&app.store, FORMAL).await.unwrap();
+    let writer = MongoProjection(saved.clone());
+    writer
+        .put(FORMAL, revision, json!({"titleZh":"过时题名"}))
+        .await
+        .unwrap();
+    let updated = saved.find_one(key.clone()).await.unwrap().unwrap();
+    assert_eq!(updated.get_str("titleZh").unwrap(), "新题名");
+    assert_eq!(updated.get_str("honorCategory").unwrap(), "open-resolution");
+    source
+        .update_one(
+            doc! {"problemId": FORMAL},
+            doc! {"$unset":{"acceptedSolution":""}},
+        )
+        .await
+        .unwrap();
+    assert_eq!(project.rebuild(&app.store).await.unwrap(), 3);
+    writer
+        .put(FORMAL, revision, json!({"githubId":"42"}))
+        .await
+        .unwrap();
+    let cleared = saved.find_one(key).await.unwrap().unwrap();
+    assert_eq!(cleared.len(), 2);
+    assert!(cleared.get_i64("revision").unwrap() > revision);
+    db.drop().await.unwrap();
 }

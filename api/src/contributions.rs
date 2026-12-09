@@ -127,14 +127,10 @@ fn pipeline(github_id: &str, after: Option<(&str, &str)>, locale: &str) -> Vec<D
     }
     vec![
         doc! { "$match": filter },
-        proofs::author_problem_lookup(
-            false,
-            doc! {
-                "title": problems::translated(locale, "title", "$title"), "repository.url": 1,
-                "acceptedSolution": 1, "tags": 1,
-            },
-            [],
-        ),
+        proofs::author_problem_lookup(doc! {
+            "title": problems::translated(locale, "title", "$title"), "repository.url": 1,
+            "acceptedSolution": 1, "tags": 1,
+        }),
         doc! { "$unwind": "$problem" },
         doc! { "$match": {"problem.title": {"$type": "string", "$ne": ""},
         "$expr": problems::valid_repository_url("$problem.repository.url")} },
