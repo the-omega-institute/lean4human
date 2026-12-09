@@ -38,7 +38,7 @@ pub(crate) const ORIGINAL_EVENT_CHECKER: &str = "66556b0dfdcccd410e160362aab8b2c
 const STAGED_CHECKER: &str = "b8483ecf90939dddd5500b13a3a2fc55d423f7f0";
 pub(crate) const PUBLICATION_CHECKER: &str = "e23bd358a985e46c85333ec5d51cdba90b7c58e2";
 pub(crate) const RELEASE_CACHE_CHECKER: &str = "abebdce16014650a62b105edfc9566425543bd7f";
-const RECEIPT_INDEX_CHECKER: &str = "37a30f9844354f84a03ea53e59afca8da5f730cf";
+pub(crate) const RECEIPT_INDEX_CHECKER: &str = "37a30f9844354f84a03ea53e59afca8da5f730cf";
 pub(crate) const INDEX_COVERAGE_CHECKER: &str = "3c7feca4c5b3db77c2eb837228d8c3240ce17095";
 pub(crate) const DIAGNOSTICS_CHECKER: &str = "ebca77581295188aca5dceb294420bf00c804263";
 pub(crate) const SHARED_IMAGE_CHECKER: &str = "7c4d354f939d2feac97eac7fb0ee0a1ef09fe091";
@@ -173,7 +173,7 @@ pub(crate) const PAPER_POLICIES: [PaperPolicy; 16] = [
     PaperPolicy {
         checker: RECEIPT_INDEX_CHECKER,
         supports_site_review: true,
-        migration: None,
+        migration: Some(Checker::ReceiptIndex),
         receipt_upload_step: 18,
         proof_digest: "d93ba8ad35bd74654b652288d6b0751a5a7ec30b2651bf4ab0e20cc41d6c0c40",
         publish_digest: "4cbbe92f4cbea9849d2f6ee8c9b244ccbcde760f576664d0bed7a082263e6e2c",
