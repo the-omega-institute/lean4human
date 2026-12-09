@@ -37,6 +37,12 @@ struct Attribution {
     authors: Vec<String>,
     locator: String,
     prior_credit: String,
+    #[serde(
+        default,
+        deserialize_with = "present_optional",
+        skip_serializing_if = "Option::is_none"
+    )]
+    kind: Option<Option<String>>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -50,7 +56,7 @@ struct Correction {
 }
 
 impl Changes {
-    // verus-boundary a56cbf19740c2140ff33fe3bd4e13400a338821a512e480a0a570514ef787171 Normalizes submitted text and binds supplied locales and author count to correction_fields.
+    // verus-boundary cfef862508ba8da2558d4309c153ef7fb7b14f9e6fab1707634425143a8cefbb Normalizes submitted text and applies correction_fields and valid_registration_kind to the supplied attribution.
     fn validate(&mut self) -> Result<()> {
         if !crate::repository_policy::correction_fields(
             self.en.is_some(),
@@ -64,6 +70,13 @@ impl Changes {
             check_text(&mut text.assumptions)?;
         }
         if let Some(attribution) = &mut self.attribution {
+            if attribution.kind.as_ref().is_some_and(|kind| {
+                !crate::repository_policy::valid_registration_kind(
+                    kind.as_deref().unwrap_or_default(),
+                )
+            }) {
+                return Err(INVALID);
+            }
             for text in attribution
                 .authors
                 .iter_mut()
@@ -75,7 +88,7 @@ impl Changes {
         Ok(())
     }
 
-    // verus-boundary eee901f13942874ed3a5feeff649da1251b3dacbd80b9cbc776551cf5079ba39 Compares the stored multilingual statements and attribution and invokes correction_differs.
+    // verus-boundary cd59960f07f4591313974f44803533df76386ad95228113c7eb30eea4d9a8372 Compares stored multilingual text and attribution using changed_registration_kind and correction_differs.
     fn changes_source(&self, old: &Frozen) -> Result<bool> {
         let registration = old.target_registration.as_ref().ok_or(CONFLICT)?;
         let old_chinese_assumptions = old
@@ -105,15 +118,24 @@ impl Changes {
                 old.authors != attribution.authors
                     || old.locator != attribution.locator
                     || old.prior_credit != attribution.prior_credit
+                    || crate::repository_policy::changed_registration_kind(
+                        &old.kind,
+                        attribution.kind.as_ref().and_then(Option::as_deref),
+                    )
+                    .is_some()
             }),
         ))
     }
 
-    // verus-boundary 06261643a4256778800f73c56f4917e49afdfb690e9732fc7d632bac731767c4 Builds the corrected Frozen document and MongoDB field updates from the supplied locale and attribution records.
+    // verus-boundary 1eb7534bf40c9294cce51dbe14dab1397523a163b923c941c75fd081e5c2efec Copies corrected text and attribution into the frozen and display BSON using changed_registration_kind for the category.
     fn apply(&self, old: &Frozen, previous_revision: &str) -> Result<(Frozen, Document)> {
         let mut corrected = old.clone();
         let frozen_registration = corrected.target_registration.as_mut().ok_or(CONFLICT)?;
         let mut fields = Document::new();
+        let mut show_registration_kind = old
+            .manuscript
+            .as_ref()
+            .is_some_and(|manuscript| manuscript.show_registration_kind);
         for (locale, text) in [("en", &self.en), ("zh", &self.zh)] {
             if let Some(text) = text {
                 frozen_registration
@@ -135,6 +157,13 @@ impl Changes {
         }
         if let Some(attribution) = &self.attribution {
             let registration = &mut frozen_registration.registration;
+            if let Some(kind) = crate::repository_policy::changed_registration_kind(
+                &registration.kind,
+                attribution.kind.as_ref().and_then(Option::as_deref),
+            ) {
+                registration.kind = kind.to_owned();
+                show_registration_kind = true;
+            }
             registration.authors.clone_from(&attribution.authors);
             registration.locator.clone_from(&attribution.locator);
             registration
@@ -150,6 +179,7 @@ impl Changes {
         corrected.manuscript = Some(RevisedManuscript {
             previous_revision: previous_revision.to_owned(),
             chinese_assumptions,
+            show_registration_kind,
         });
         fields.insert("frozen", document(&corrected)?);
         Ok((corrected, fields))

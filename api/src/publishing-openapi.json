@@ -454,7 +454,7 @@
           }
         ],
         "summary": "Correct a numbered problem’s frozen manuscript before source review",
-        "description": "Requires problem.publish. Submit the current revision, source commit and frozen target digest from the review context. An identical request from the same subject resumes the saved correction. An authorized publisher may also resume it with POST /recover. Read a fresh review context after success.",
+        "description": "Requires problem.publish. Submit the current revision, source commit and frozen target digest from the review context. Attribution can also correct the source registration kind. An identical request from the same subject resumes the saved correction. An authorized publisher may also resume it with POST /recover. Read a fresh review context after success.",
         "operationId": "correctProblemSource",
         "requestBody": {
           "required": true,
@@ -468,7 +468,7 @@
         },
         "responses": {
           "200": {
-            "description": "The same numbered publication with its revised pinned manuscript.",
+            "description": "The same numbered publication with its revised pinned manuscript and source registration.",
             "content": {
               "application/json": {
                 "schema": {
@@ -877,6 +877,11 @@
               "attribution": {
                 "type": "object",
                 "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": ["open-question", "written-result"],
+                    "description": "Source registration kind. Omit to retain the current kind."
+                  },
                   "authors": {
                     "type": "array",
                     "minItems": 1,
