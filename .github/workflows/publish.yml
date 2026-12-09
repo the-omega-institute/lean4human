@@ -2,7 +2,7 @@ name: Publish Nyx app
 on:
   pull_request:
   push:
-    branches: ["**"]
+    branches: [main, dev]
   workflow_dispatch:
     inputs:
       candidate:
@@ -36,13 +36,13 @@ permissions:
 
 jobs:
   select:
-    if: github.event_name != 'push' || github.ref_name == github.event.repository.default_branch
     runs-on: ubuntu-24.04
     outputs:
       web: ${{ steps.delta.outputs.web }}
       api: ${{ steps.delta.outputs.api }}
       spec: ${{ steps.delta.outputs.spec }}
       publish: ${{ steps.delta.outputs.publish }}
+      org: ${{ steps.delta.outputs.org }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -60,7 +60,7 @@ jobs:
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
           CD_PROJECT: ${{ vars.CD_PROJECT }}
           CD_APP: ${{ vars.CD_APP }}
-          CD_ORG: ${{ vars.CD_ORG }}
+          CD_ORG: ${{ vars[github.ref_name == 'dev' && 'STAGING_CD_ORG' || 'CD_ORG'] }}
         shell: bash
         run: |
           web=true
@@ -84,10 +84,6 @@ jobs:
               }
             fi
             publish=true
-          elif [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" != "refs/heads/$DEFAULT_BRANCH" ]]; then
-            web=false
-            api=false
-            spec=false
           else
             if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
               test "$(git rev-parse HEAD^2)" = "$PR_HEAD"
@@ -105,8 +101,8 @@ jobs:
               spec=$(jq -r .spec <<< "$selected")
             fi
             if [[ "$GITHUB_EVENT_NAME" == push && -n "$CD_PROJECT$CD_APP$CD_ORG" ]]; then
-              if [[ -z "$CD_PROJECT" || -z "$CD_APP" ]]; then
-                echo 'Configure both repository variables CD_PROJECT and CD_APP to enable deployment.' >&2
+              if [[ -z "$CD_PROJECT" || -z "$CD_APP" || -z "$CD_ORG" ]]; then
+                echo 'Configure CD_PROJECT, CD_APP and the release branch organization (CD_ORG or STAGING_CD_ORG).' >&2
                 exit 1
               fi
               if [[ "$web" == true || "$api" == true || "$spec" == true ]]; then
@@ -117,9 +113,9 @@ jobs:
               fi
             fi
           fi
+          echo "org=$CD_ORG" >> "$GITHUB_OUTPUT"
           printf 'web=%s\napi=%s\nspec=%s\npublish=%s\n' "$web" "$api" "$spec" "$publish" >> "$GITHUB_OUTPUT"
   files:
-    if: github.event_name != 'push' || github.ref_name == github.event.repository.default_branch
     uses: ./.github/workflows/file-checks.yml
   web:
     needs: select
@@ -139,7 +135,7 @@ jobs:
     uses: ./.github/workflows/deploy-check.yml
   check:
     name: ${{ github.event_name == 'pull_request' && 'check' || 'App checks' }}
-    if: always() && (github.event_name != 'push' || github.ref_name == github.event.repository.default_branch)
+    if: always()
     needs: [select, files, web, api, spec]
     runs-on: ubuntu-24.04
     steps:
@@ -166,7 +162,7 @@ jobs:
     env:
       CD_PROJECT: ${{ inputs.project || vars.CD_PROJECT }}
       CD_APP: ${{ inputs.app || vars.CD_APP }}
-      CD_ORG: ${{ github.event_name == 'push' && vars.CD_ORG || inputs.org_id }}
+      CD_ORG: ${{ github.event_name == 'push' && needs.select.outputs.org || inputs.org_id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -222,15 +218,15 @@ jobs:
           if-no-files-found: error
 
   deploy:
-    needs: publish
-    if: ${{ !cancelled() && needs.publish.result == 'success' && github.event_name == 'push' && github.ref_name == github.event.repository.default_branch }}
+    needs: [select, publish]
+    if: ${{ !cancelled() && needs.publish.result == 'success' && github.event_name == 'push' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     environment:
-      name: production
+      name: ${{ github.ref_name == 'main' && 'production' || 'staging' }}
       url: ${{ steps.rollout.outputs.url }}
     concurrency:
-      group: chrono-cd-production
+      group: chrono-cd-${{ github.ref_name }}
       queue: max
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -252,7 +248,7 @@ jobs:
           git fetch --no-tags origin "refs/heads/$GITHUB_REF_NAME"
           tip=$(git rev-parse FETCH_HEAD)
           if ! git merge-base --is-ancestor "$GITHUB_SHA" "$tip"; then
-            echo 'Deployment skipped. The candidate is outside the current default-branch history.' >> "$GITHUB_STEP_SUMMARY"
+            echo 'Deployment skipped. The candidate is outside the current release branch history.' >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
           if [[ "$tip" != "$GITHUB_SHA" ]]; then
@@ -262,7 +258,7 @@ jobs:
               base=$(git rev-parse "$revision^1")
               selected=$(bash .chrono-harness/ci/app-jobs.sh "$base" "$revision")
               if jq -e 'any(.[]; . == true)' <<< "$selected" >/dev/null; then
-                echo 'Deployment skipped. A later default-branch commit changed release inputs.' >> "$GITHUB_STEP_SUMMARY"
+                echo 'Deployment skipped. A later release branch commit changed release inputs.' >> "$GITHUB_STEP_SUMMARY"
                 exit 0
               fi
             done
@@ -274,6 +270,6 @@ jobs:
         env:
           CD_PROJECT: ${{ vars.CD_PROJECT }}
           CD_APP: ${{ vars.CD_APP }}
-          CD_ORG: ${{ vars.CD_ORG }}
+          CD_ORG: ${{ needs.select.outputs.org }}
           CHRONO_CD_API_KEY: ${{ secrets.CHRONO_CD_API_KEY }}
         run: node infra/chrono-cd/deploy.mjs "$RUNNER_TEMP/chrono-cd/app.json"
