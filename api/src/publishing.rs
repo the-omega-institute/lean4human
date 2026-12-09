@@ -382,6 +382,16 @@ pub(crate) struct Frozen {
     pub lean_input_kind: LeanInputKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub manuscript: Option<RevisedManuscript>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_replacement: Option<TargetReplacement>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct TargetReplacement {
+    pub subject: String,
+    pub source_revision: String,
+    pub target_digest: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1042,7 +1052,7 @@ impl Content {
         Ok(self)
     }
 
-    // verus-boundary 535aae5fed1fbcaae007f95e0406a45275b72643585c09f3d0614eb01feb13b0 Builds the persisted snapshot with field diagnostics and applies valid_registration_kind to the source category.
+    // verus-boundary be55af68ea3ff61eab1b97e0a4b7501cb8e4ac64443f14f2b6ee23f09bbf795f Builds the persisted snapshot with field diagnostics and applies valid_registration_kind to the source category.
     fn frozen(self) -> std::result::Result<Frozen, JsonError> {
         let registration = self.target_registration.unwrap_or_default();
         let mut missing = Vec::new();
@@ -1131,6 +1141,7 @@ impl Content {
             lean_statement: self.lean_statement,
             lean_input_kind: self.lean_input_kind,
             manuscript: None,
+            target_replacement: None,
         })
     }
 }
@@ -1748,7 +1759,7 @@ fn draft_filter(id: ObjectId, revision: i64) -> Result<Document> {
     Ok(filter)
 }
 
-// verus-boundary 35d6db825222452bf51687fb03568e777c9c35f8c609dfe2c0bf3cfcc5a713ab Validates the frozen proposition through Mathesis and constructs the queued BSON publication fields.
+// verus-boundary c8332bc907b9d903a793cb1e06f41a0b1ae182def27423eeda4d2a05273fc103 Validates the frozen proposition through Mathesis and constructs the queued BSON publication fields.
 fn publication(
     content: Content,
     revision: i64,
@@ -1760,20 +1771,24 @@ fn publication(
     if !problem_ids::valid_slug(&slug) {
         return Err(invalid("invalid_statement_slug").into());
     }
-    if let Err(diagnostic) = mathesis_verifier::validate_target(&provisioning::lean_file(&frozen)) {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            Json(
-                json!({"error": "invalid_lean_target", "path": "/leanStatement", "diagnostic": diagnostic}),
-            ),
-        ));
-    }
+    validate_frozen_target(&frozen, "/leanStatement")?;
     let publication = doc! {
         "statementSlug": &slug, "stage": "queued", "publishedRevision": revision,
         "frozen": document(&frozen)?, "publishedAt": DateTime::now(),
         "publishedBy": publisher,
     };
     Ok((slug, publication))
+}
+
+// verus-boundary bff7ef9ac29d2877e0b8b745f063bed52a2575c39726cfbd0cfb7177ff406758 Runs the pinned Mathesis validator on the bytes destined for GitHub and returns its diagnostic at the caller's field.
+fn validate_frozen_target(frozen: &Frozen, path: &str) -> std::result::Result<(), JsonError> {
+    if let Err(diagnostic) = mathesis_verifier::validate_target(&provisioning::lean_file(frozen)) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "invalid_lean_target", "path": path, "diagnostic": diagnostic})),
+        ));
+    }
+    Ok(())
 }
 
 // verus-boundary 0a166ddd081fa95b8fa9c8a488a3a11c3538faa70843d4cd01b73145aae2194b Validates the original source-form metadata before committing a new numbered publication, preserving the frozen-content diagnostics for incomplete drafts.

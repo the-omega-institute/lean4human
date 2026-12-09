@@ -14,7 +14,7 @@ pub(super) struct Submission {
 }
 
 #[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Changes {
     #[serde(skip_serializing_if = "Option::is_none")]
     en: Option<ManuscriptText>,
@@ -22,6 +22,8 @@ struct Changes {
     zh: Option<ManuscriptText>,
     #[serde(skip_serializing_if = "Option::is_none")]
     attribution: Option<Attribution>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    lean_statement: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -56,14 +58,18 @@ struct Correction {
 }
 
 impl Changes {
-    // verus-boundary cfef862508ba8da2558d4309c153ef7fb7b14f9e6fab1707634425143a8cefbb Normalizes submitted text and applies correction_fields and valid_registration_kind to the supplied attribution.
+    // verus-boundary 0454483b3ba93faebf249ae2bb1343f434d60b3efd34db19a8e1452f0ba81255 Normalizes submitted text and applies correction_fields and valid_registration_kind to the supplied attribution.
     fn validate(&mut self) -> Result<()> {
         if !crate::repository_policy::correction_fields(
             self.en.is_some(),
             self.zh.is_some(),
             self.attribution.as_ref().map(|a| a.authors.len()),
+            self.lean_statement.as_ref().map(|lean| lean.trim().len()),
         ) {
             return Err(INVALID);
+        }
+        if let Some(lean) = &self.lean_statement {
+            validate_text(lean, 64 * 1024).map_err(|_| INVALID)?;
         }
         for text in [self.en.as_mut(), self.zh.as_mut()].into_iter().flatten() {
             check_text(&mut text.statement)?;
@@ -88,7 +94,7 @@ impl Changes {
         Ok(())
     }
 
-    // verus-boundary cd59960f07f4591313974f44803533df76386ad95228113c7eb30eea4d9a8372 Compares stored multilingual text and attribution using changed_registration_kind and correction_differs.
+    // verus-boundary b2a97320fd29aea0cfad49f1f3d9596667bef5d99dc66d4d651105d61f794dd9 Compares stored multilingual text and attribution using changed_registration_kind and correction_differs.
     fn changes_source(&self, old: &Frozen) -> Result<bool> {
         let registration = old.target_registration.as_ref().ok_or(CONFLICT)?;
         let old_chinese_assumptions = old
@@ -124,14 +130,21 @@ impl Changes {
                     )
                     .is_some()
             }),
+            self.lean_statement
+                .as_ref()
+                .is_some_and(|lean| lean != &old.lean_statement),
         ))
     }
 
-    // verus-boundary 1eb7534bf40c9294cce51dbe14dab1397523a163b923c941c75fd081e5c2efec Copies corrected text and attribution into the frozen and display BSON using changed_registration_kind for the category.
+    // verus-boundary 422cf250cf658b414e69ddfb668044bea1ec96b5bab678d183c8f27db44376cd Copies corrected text and attribution into the frozen and display BSON using changed_registration_kind for the category.
     fn apply(&self, old: &Frozen, previous_revision: &str) -> Result<(Frozen, Document)> {
         let mut corrected = old.clone();
         let frozen_registration = corrected.target_registration.as_mut().ok_or(CONFLICT)?;
         let mut fields = Document::new();
+        if let Some(lean) = &self.lean_statement {
+            corrected.lean_statement.clone_from(lean);
+            fields.insert("leanStatement", lean);
+        }
         let mut show_registration_kind = old
             .manuscript
             .as_ref()
@@ -181,7 +194,6 @@ impl Changes {
             chinese_assumptions,
             show_registration_kind,
         });
-        fields.insert("frozen", document(&corrected)?);
         Ok((corrected, fields))
     }
 }
@@ -241,7 +253,7 @@ fn source_revision(row: &Document) -> Result<&str> {
         .map_err(|_| CONFLICT)
 }
 
-// verus-boundary 5124795bdb9a13469e34f5d6db5cf1c3ea34be6c91c59fb6d7927167d82722a6 Authenticates a publisher, compares the frozen base with correction_base and conditionally records the request in MongoDB.
+// verus-boundary 6f89521c66980d51fbaffa7621f2cd3dce39ec905004ba4152d2a0337d3ecaa3 Authenticates a publisher, compares the frozen base with correction_base and conditionally records the request in MongoDB.
 pub(super) async fn submit(
     State(a): State<App>,
     headers: HeaderMap,
@@ -285,8 +297,17 @@ pub(super) async fn submit(
     if !request.changes.changes_source(&old)? {
         return Err(INVALID);
     }
-    // Check the already registered preparing target before reserving a write.
     let (corrected, _) = request.changes.apply(&old, &request.source_revision)?;
+    let lean_check = request
+        .changes
+        .lean_statement
+        .as_ref()
+        .map(|_| validate_frozen_target(&corrected, "/changes/leanStatement"))
+        .transpose();
+    if let Err(error) = lean_check {
+        return Ok(error.into_response());
+    }
+    // Check the already registered preparing target before reserving a write.
     filter.extend(provisioning::source_correction_filter());
     filter.extend(idle());
     filter.insert("repository.publicationCommitSha", &request.source_revision);
@@ -298,7 +319,7 @@ pub(super) async fn submit(
     );
     let checked = a
         .problem_provisioner
-        .check_source_correction(filter.clone(), &corrected)
+        .check_source_correction(filter.clone())
         .await;
     let saved = Correction {
         subject: actor.subject,
@@ -356,13 +377,13 @@ fn same_request(row: &Document, saved: &Correction) -> Result<()> {
     }
 }
 
-// verus-boundary 70e1a41a6f32682ae0e84cebf94a916483d017a3b2e71e2bbc4f1e49459cd04f Commits the corrected frozen fields with a MongoDB compare-and-set after the pinned source update is confirmed.
+// verus-boundary 96fcaa3217af789fb6c9682c8c34493d90519aa1bfd635ae6f70f14f89030a27 Commits the corrected frozen fields with a MongoDB compare-and-set after the pinned source update is confirmed.
 async fn resume(a: &App, id: ObjectId, row: Document, saved: Correction) -> Result<Response> {
     let Some(changes) = &saved.changes else {
         return Ok(view(row)?.into_response());
     };
     let old = frozen(&row)?;
-    let (corrected, mut fields) = changes.apply(&old, &saved.previous_revision)?;
+    let (mut corrected, mut fields) = changes.apply(&old, &saved.previous_revision)?;
     let mut filter = provisioning::source_correction_filter();
     filter.extend(doc! {
         "_id": id, PENDING: {"$exists": true},
@@ -375,6 +396,21 @@ async fn resume(a: &App, id: ObjectId, row: Document, saved: Correction) -> Resu
         .apply_source_correction(filter.clone(), &corrected, &saved.digest)
         .await;
     if let Ok(source) = &outcome {
+        let lean = provisioning::lean_file(&corrected);
+        if crate::repository_policy::target_replaced(
+            provisioning::lean_file(&old).as_bytes(),
+            lean.as_bytes(),
+        ) {
+            corrected.target_replacement = Some(TargetReplacement {
+                subject: saved.subject.clone(),
+                source_revision: source.clone(),
+                target_digest: mathesis_verifier::digest(&lean),
+            });
+        } else if let Some(replacement) = &mut corrected.target_replacement {
+            // A manuscript-only correction moves the review coordinates for the same Lean bytes.
+            replacement.source_revision.clone_from(source);
+        }
+        fields.insert("frozen", document(&corrected)?);
         fields.insert("repository.publicationCommitSha", source);
         fields.insert("stage", "provisioning");
         let updated = a

@@ -1455,6 +1455,12 @@ async fn source_correction_recovers_both_commits_and_invalidates_old_review() {
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
+async fn target_correction_recovers_and_requires_new_review_and_admission() {
+    admin_publication(PublicationPath::TargetCorrectionRecovery).await;
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
 async fn source_correction_freezes_chinese_assumptions_already_edited_for_display() {
     admin_publication(PublicationPath::ChineseAssumptionsCorrection).await;
 }
@@ -1465,6 +1471,7 @@ enum PublicationPath {
     PublisherCallback,
     SourceReview,
     CorrectionRecovery,
+    TargetCorrectionRecovery,
     ChineseAssumptionsCorrection,
 }
 
@@ -1474,10 +1481,13 @@ async fn admin_publication(scenario: PublicationPath) {
     use tokio::sync::Mutex as AsyncMutex;
 
     let interrupt_creation = scenario == PublicationPath::InterruptedCreation;
+    let replace_target = scenario == PublicationPath::TargetCorrectionRecovery;
+    let correction_recovery = replace_target || scenario == PublicationPath::CorrectionRecovery;
     let site_review = matches!(
         scenario,
         PublicationPath::SourceReview
             | PublicationPath::CorrectionRecovery
+            | PublicationPath::TargetCorrectionRecovery
             | PublicationPath::ChineseAssumptionsCorrection
     );
     let gate = Arc::new(github::Gate::default());
@@ -1498,7 +1508,14 @@ async fn admin_publication(scenario: PublicationPath) {
             )
             .route(
                 "/oauth/userinfo",
-                get(|| async { Json(json!({"sub": "publisher-user"})) }),
+                get(|h: HeaderMap| async move {
+                    let subject = match h["authorization"].to_str().unwrap() {
+                        "Bearer test-admin" => "publisher-user",
+                        "Bearer test-reviewer" => "reviewer-user",
+                        other => panic!("unexpected userinfo authorization: {other}"),
+                    };
+                    Json(json!({"sub": subject}))
+                }),
             )
             .route(
                 "/api/v1/orgs/publisher/authorization",
@@ -1558,6 +1575,27 @@ async fn admin_publication(scenario: PublicationPath) {
         "x-chrono-expected-subject",
         "publisher-user".parse().unwrap(),
     );
+    let review_headers = if replace_target {
+        app.store
+            .grants()
+            .await
+            .unwrap()
+            .insert_one(doc! {
+                "_id": "review-grant", "subject": "reviewer-user",
+                "ciphertext": b.seal("grant:reviewer-user:review-grant", "test-reviewer", expires),
+                "expiresAt": DateTime::from_millis(expires as i64 * 1000)
+            })
+            .await
+            .unwrap();
+        let mut headers = browser(&app, "reviewer-user", Some("review-grant".into()));
+        headers.insert(
+            "x-chrono-expected-subject",
+            "reviewer-user".parse().unwrap(),
+        );
+        headers
+    } else {
+        h.clone()
+    };
     let mut content = fixture("Adding zero");
     content["tags"] = json!([form_tag("other")]);
     content["statement"] = json!(STATEMENT);
@@ -1577,8 +1615,15 @@ async fn admin_publication(scenario: PublicationPath) {
     if interrupt_creation {
         content["references"] = json!([]);
     }
-    let lean_file =
-        "import Mathlib\n\ndef wishpool_target_prop : Prop := (\n∀ n : Nat, n + 0 = n\n)\n";
+    let lean_file = if replace_target {
+        // File-mode publication must preserve the supplied line endings and final byte.
+        let file = github::target_tests::LEAN;
+        content["leanInputKind"] = json!("file");
+        content["leanStatement"] = json!(file);
+        file
+    } else {
+        "import Mathlib\n\ndef wishpool_target_prop : Prop := (\n∀ n : Nat, n + 0 = n\n)\n"
+    };
     let publish_agent = || agent("agent-publisher", Some("agent-admin"));
     let draft_headers = if interrupt_creation {
         h.clone()
@@ -1587,7 +1632,11 @@ async fn admin_publication(scenario: PublicationPath) {
     };
     let mut initial_content = content.clone();
     if !interrupt_creation {
-        initial_content["leanStatement"] = json!("by sorry");
+        initial_content["leanStatement"] = if replace_target {
+            json!("import Mathlib\n\ndef wishpool_target_prop : Prop := by sorry\n")
+        } else {
+            json!("by sorry")
+        };
     }
     let initial_draft = expect(
         &app,
@@ -1837,7 +1886,7 @@ async fn admin_publication(scenario: PublicationPath) {
             {
                 let mock = github_state.lock().await;
                 let section = format!("## 中文假设\n\n{assumptions}\n");
-                mock.target.assert_corrected(lean_file, &section);
+                mock.target.assert_corrected(lean_file, lean_file, &section);
                 assert!(mock.target.publication().0.contains(&section));
                 assert!(!mock.target.manuscript().contains("Registration kind:"));
             }
@@ -1889,7 +1938,9 @@ async fn admin_publication(scenario: PublicationPath) {
             })
         };
         let mut context = context;
-        if scenario == PublicationPath::CorrectionRecovery {
+        let replacement =
+            "import Mathlib.Data.Nat.Basic\r\n\r\ndef wishpool_target_prop : Prop := ∀ n : Nat, (n + 0 = n)";
+        if correction_recovery {
             let mut invalid = correction_request(&context);
             invalid["changes"]["en"]["statement"] = json!("TODO");
             assert_eq!(
@@ -1897,8 +1948,7 @@ async fn admin_publication(scenario: PublicationPath) {
                 "invalid_source_correction"
             );
             let original_registration = &recovered["content"]["targetRegistration"];
-            assert_eq!(original_registration["kind"], "open-question");
-            let request = json!({
+            let mut request = json!({
                 "revision":context["revision"], "sourceRevision":context["sourceRevision"],
                 "targetDigest":context["targetDigest"],
                 "changes":{"attribution":{
@@ -1906,24 +1956,57 @@ async fn admin_publication(scenario: PublicationPath) {
                     "locator":original_registration["locator"], "priorCredit":original_registration["priorCredit"]
                 }}
             });
-            for kind in [json!("other"), Value::Null] {
+            if replace_target {
+                request["changes"] = json!({"leanStatement":replacement});
                 let mut invalid = request.clone();
-                invalid["changes"]["attribution"]["kind"] = kind;
-                invalid["changes"]["attribution"]["priorCredit"] = json!("Corrected prior credit.");
-                assert_eq!(
-                    expect(&restarted, M::POST, &correction_path, &h, invalid, 400).await["error"],
-                    "invalid_source_correction"
-                );
+                invalid["changes"]["leanStatement"] =
+                    json!("import Mathlib\n\ndef wishpool_target_prop : Prop := by sorry\n");
+                let result = expect(&restarted, M::POST, &correction_path, &h, invalid, 400).await;
+                assert_eq!(result["error"], "invalid_lean_target");
+                assert_eq!(result["path"], "/changes/leanStatement");
+                assert!(!result["diagnostic"].as_str().unwrap().is_empty());
+                for input in [" \r\n\t".to_owned(), "é".repeat(32_769)] {
+                    let mut invalid = request.clone();
+                    invalid["changes"]["leanStatement"] = json!(input);
+                    assert_eq!(
+                        expect(&restarted, M::POST, &correction_path, &h, invalid, 400).await
+                            ["error"],
+                        "invalid_source_correction"
+                    );
+                }
+            } else {
+                assert_eq!(original_registration["kind"], "open-question");
+                for kind in [json!("other"), Value::Null] {
+                    let mut invalid = request.clone();
+                    invalid["changes"]["attribution"]["kind"] = kind;
+                    invalid["changes"]["attribution"]["priorCredit"] =
+                        json!("Corrected prior credit.");
+                    assert_eq!(
+                        expect(&restarted, M::POST, &correction_path, &h, invalid, 400).await
+                            ["error"],
+                        "invalid_source_correction"
+                    );
+                }
             }
             let mut unchanged = request.clone();
-            unchanged["changes"]["attribution"]["kind"] = json!("open-question");
+            if replace_target {
+                unchanged["changes"]["leanStatement"] =
+                    recovered["content"]["leanStatement"].clone();
+            } else {
+                unchanged["changes"]["attribution"]["kind"] = json!("open-question");
+            }
             assert_eq!(
                 expect(&restarted, M::POST, &correction_path, &h, unchanged, 400).await["error"],
                 "invalid_source_correction"
             );
-            let mut changes_lean = request.clone();
-            changes_lean["changes"]["leanStatement"] = json!("False");
-            expect(&restarted, M::POST, &correction_path, &h, changes_lean, 400).await;
+            if replace_target {
+                let mut stale = request.clone();
+                stale["targetDigest"] = json!("a".repeat(64));
+                assert_eq!(
+                    expect(&restarted, M::POST, &correction_path, &h, stale, 409).await["error"],
+                    "source_correction_conflict"
+                );
+            }
             expect(
                 &restarted,
                 M::POST,
@@ -1967,7 +2050,11 @@ async fn admin_publication(scenario: PublicationPath) {
                     "source_correction_conflict"
                 );
                 let mut different = request.clone();
-                different["changes"]["attribution"]["kind"] = json!("open-question");
+                if replace_target {
+                    different["changes"]["leanStatement"] = json!("True");
+                } else {
+                    different["changes"]["attribution"]["kind"] = json!("open-question");
+                }
                 expect(&restarted, M::POST, &correction_path, &h, different, 409).await;
                 gate.release.notify_one();
             };
@@ -1987,7 +2074,15 @@ async fn admin_publication(scenario: PublicationPath) {
             .await;
             assert_eq!(lost_registry["provider"]["httpStatus"], 502);
             assert_eq!(github_state.lock().await.target.mutations, 4);
-            let corrected = expect(&restarted, M::POST, &recover, &h, Value::Null, 200).await;
+            let corrected = expect(
+                &restarted,
+                M::POST,
+                &recover,
+                &review_headers,
+                Value::Null,
+                200,
+            )
+            .await;
             let repeated = expect(&restarted, M::POST, &correction_path, &h, request, 200).await;
             assert_eq!(repeated, corrected);
             assert_eq!(corrected["id"], recovered["id"]);
@@ -2002,12 +2097,23 @@ async fn admin_publication(scenario: PublicationPath) {
                 recovered["publishedRevision"]
             );
             let mut expected_content = recovered["content"].clone();
-            expected_content["targetRegistration"]["kind"] = json!("written-result");
+            let expected_lean = if replace_target {
+                expected_content["leanStatement"] = json!(replacement);
+                replacement
+            } else {
+                expected_content["targetRegistration"]["kind"] = json!("written-result");
+                lean_file
+            };
             assert_eq!(corrected["content"], expected_content);
             {
                 let mock = github_state.lock().await;
-                let section = "Registration kind: `written-result`";
-                mock.target.assert_corrected(lean_file, section);
+                let section = if replace_target {
+                    "Previous manuscript commit:"
+                } else {
+                    "Registration kind: `written-result`"
+                };
+                mock.target
+                    .assert_corrected(lean_file, expected_lean, section);
                 assert!(mock.target.publication().0.contains(section));
             }
             let new_context = expect(&restarted, M::GET, &endpoint, &h, Value::Null, 200).await;
@@ -2016,7 +2122,10 @@ async fn admin_publication(scenario: PublicationPath) {
                 new_context["sourceRevision"],
                 github::target_tests::CORRECTED
             );
-            assert_eq!(new_context["targetDigest"], context["targetDigest"]);
+            assert_eq!(
+                new_context["targetDigest"],
+                mathesis_verifier::digest(expected_lean)
+            );
             assert_ne!(
                 new_context["reviewerOperation"],
                 context["reviewerOperation"]
@@ -2024,20 +2133,84 @@ async fn admin_publication(scenario: PublicationPath) {
             let mut old = submission.clone();
             old["revision"] = new_context["revision"].clone();
             assert_eq!(
-                expect(&restarted, M::POST, &endpoint, &h, old, 409).await["error"],
+                expect(&restarted, M::POST, &endpoint, &review_headers, old, 409).await["error"],
                 "stale_source_review"
             );
             context = new_context;
             submission["revision"] = context["revision"].clone();
             submission["sourceRevision"] = context["sourceRevision"].clone();
+            if replace_target {
+                assert_eq!(
+                    expect(
+                        &restarted,
+                        M::POST,
+                        &endpoint,
+                        &review_headers,
+                        submission.clone(),
+                        409
+                    )
+                    .await["error"],
+                    "stale_source_review"
+                );
+                submission["targetDigest"] = context["targetDigest"].clone();
+                submission["proposal"]["clauses"][0]["lean_fragment"] =
+                    json!("∀ n : Nat, (n + 0 = n)");
+                let tokens_before_review = github_state.lock().await.target.tokens;
+                assert_eq!(
+                    expect(&restarted, M::POST, &endpoint, &h, submission.clone(), 409).await
+                        ["error"],
+                    "target_replacement_review_conflict"
+                );
+                assert_eq!(
+                    expect(&restarted, M::GET, &endpoint, &h, Value::Null, 200).await,
+                    context
+                );
+                {
+                    let mock = github_state.lock().await;
+                    assert_eq!(mock.target.mutations, 4);
+                    assert_eq!(mock.target.tokens, tokens_before_review);
+                }
+                let independent = expect(
+                    &restarted,
+                    M::GET,
+                    &endpoint,
+                    &review_headers,
+                    Value::Null,
+                    200,
+                )
+                .await;
+                assert_eq!(independent["revision"], context["revision"]);
+                assert_eq!(independent["sourceRevision"], context["sourceRevision"]);
+                assert_eq!(independent["targetDigest"], context["targetDigest"]);
+                assert_ne!(
+                    independent["reviewerOperation"],
+                    context["reviewerOperation"]
+                );
+            }
         }
-        let accepted = expect(&restarted, M::POST, &endpoint, &h, submission.clone(), 200).await;
+        let accepted = expect(
+            &restarted,
+            M::POST,
+            &endpoint,
+            &review_headers,
+            submission.clone(),
+            200,
+        )
+        .await;
         assert!(
             accepted["provisioning"]["errorCode"].is_null(),
             "{accepted}"
         );
         assert_eq!(accepted["stage"], "provisioning");
-        let resumed = expect(&restarted, M::POST, &endpoint, &h, submission.clone(), 200).await;
+        let resumed = expect(
+            &restarted,
+            M::POST,
+            &endpoint,
+            &review_headers,
+            submission.clone(),
+            200,
+        )
+        .await;
         assert_eq!(accepted["revision"], resumed["revision"]);
         assert_eq!(
             expect(&restarted, M::GET, &endpoint, &h, Value::Null, 200).await["state"],
@@ -2047,11 +2220,20 @@ async fn admin_publication(scenario: PublicationPath) {
         let mut competing = correction_request(&submitted);
         competing["changes"]["en"]["assumptions"] =
             json!("Another correction to a submitted source.");
+        competing["changes"]["leanStatement"] = json!("True");
         expect(&restarted, M::POST, &correction_path, &h, competing, 409).await;
         submission["audit"]["source_completeness_argument"] = json!(format!(
             "Another audit: {IDENTITY_ARGUMENT} {IDENTITY_ARGUMENT}"
         ));
-        expect(&restarted, M::POST, &endpoint, &h, submission, 409).await;
+        expect(
+            &restarted,
+            M::POST,
+            &endpoint,
+            &review_headers,
+            submission,
+            409,
+        )
+        .await;
         let stored = restarted
             .store
             .problems()
@@ -2061,6 +2243,24 @@ async fn admin_publication(scenario: PublicationPath) {
             .await
             .unwrap()
             .unwrap();
+        if replace_target {
+            let replacement = stored
+                .get_document("frozen")
+                .unwrap()
+                .get_document("targetReplacement")
+                .unwrap();
+            assert_eq!(replacement.get_str("subject").unwrap(), "publisher-user");
+            assert_eq!(
+                replacement.get_str("sourceRevision").unwrap(),
+                context["sourceRevision"].as_str().unwrap()
+            );
+            assert_eq!(
+                replacement.get_str("targetDigest").unwrap(),
+                context["targetDigest"].as_str().unwrap()
+            );
+            let review = stored.get_document("sourceReview").unwrap();
+            assert_eq!(review.get_str("reviewerSubject").unwrap(), "reviewer-user");
+        }
         if scenario == PublicationPath::CorrectionRecovery {
             let review = stored.get_document("sourceReview").unwrap();
             let proposal = review.get_document("proposal").unwrap();
@@ -2107,15 +2307,21 @@ async fn admin_publication(scenario: PublicationPath) {
         let ready = expect(&restarted, M::GET, &path, &h, Value::Null, 200).await;
         assert_eq!(ready["stage"], "ready", "{ready}");
         let ready_context = expect(&restarted, M::GET, &endpoint, &h, Value::Null, 200).await;
-        expect(
+        let rejected = expect(
             &restarted,
             M::POST,
             &correction_path,
             &h,
-            correction_request(&ready_context),
+            json!({
+                "revision": ready_context["revision"],
+                "sourceRevision": ready_context["sourceRevision"],
+                "targetDigest": ready_context["targetDigest"],
+                "changes": {"leanStatement": "True"}
+            }),
             409,
         )
         .await;
+        assert_eq!(rejected["error"], "source_correction_conflict");
         let final_state = restarted
             .store
             .problems()
@@ -2133,7 +2339,11 @@ async fn admin_publication(scenario: PublicationPath) {
         );
         assert_eq!(
             ready["content"]["leanStatement"],
-            draft["content"]["leanStatement"]
+            if replace_target {
+                json!(replacement)
+            } else {
+                draft["content"]["leanStatement"].clone()
+            }
         );
         let delete = json!({"revision":ready["revision"]});
         expect(&restarted, M::DELETE, &path, &h, json!({"revision":0}), 409).await;
