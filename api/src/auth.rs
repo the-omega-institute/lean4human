@@ -802,8 +802,8 @@ async fn service_account_actor(a: &App, token: &str, required_scope: &str) -> Re
     })
 }
 
-// verus-boundary e86bd6e9e76a9d7ba2586662e9ca2f72cf2fe4cd7e1a33abef0d70b111b41c0a Passes the three HTTP credential-header flags to channel to distinguish browser sessions from proxy requests.
-fn proxy_request(h: &HeaderMap) -> bool {
+// verus-boundary 582a1e18f321376fff417c732bd17e6954ef88c92a88b77c7ea798b60bdcfe70 Passes the three HTTP credential-header flags to channel to distinguish browser sessions from proxy requests.
+pub(crate) fn proxy_request(h: &HeaderMap) -> bool {
     !matches!(
         policy::channel(
             false,

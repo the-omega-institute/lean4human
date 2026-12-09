@@ -3,6 +3,7 @@ mod actor_network;
 mod auth;
 mod auth_policy;
 mod catalog;
+mod catalog_backup;
 mod catalog_policy;
 mod config_policy;
 mod contributions;
@@ -286,7 +287,7 @@ impl Application {
         }))
     }
 }
-// verus-boundary dd53df04a4fc5ae290d2cbe7585bdc4aaf8693461467aaa55e6758aed8e5b8ef Wires the portal's Axum routes, response headers, diagnostic middleware and application components into Summer.
+// verus-boundary 2de44fc015d86a1088473b3c94e05a91522660f760e425ab8f978016372157b3 Wires the portal's Axum routes, response headers, diagnostic middleware and application components into Summer.
 fn register_routes(portal: &mut summer::app::AppBuilder, app: App) {
     let routes = catalog::routes()
         .route("/api/auth/nyxid/login", get(auth::login))
@@ -301,6 +302,10 @@ fn register_routes(portal: &mut summer::app::AppBuilder, app: App) {
         .merge(votes::routes())
         .merge(publishing::routes())
         .merge(papers::routes())
+        .route(
+            "/api/v1/admin/backups/catalog",
+            get(catalog_backup::download),
+        )
         .merge(permissions::routes())
         .route("/api/v1/account/contributions", get(contributions::list))
         .route("/api/v1/account/honors", get(honors::read))
