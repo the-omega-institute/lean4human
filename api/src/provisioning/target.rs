@@ -42,6 +42,7 @@ const RECEIPT_INDEX_CHECKER: &str = "37a30f9844354f84a03ea53e59afca8da5f730cf";
 pub(crate) const INDEX_COVERAGE_CHECKER: &str = "3c7feca4c5b3db77c2eb837228d8c3240ce17095";
 pub(crate) const DIAGNOSTICS_CHECKER: &str = "ebca77581295188aca5dceb294420bf00c804263";
 pub(crate) const SHARED_IMAGE_CHECKER: &str = "7c4d354f939d2feac97eac7fb0ee0a1ef09fe091";
+pub(crate) const SIX_HOUR_PROOF_CHECKER: &str = "d1b183641e0034958572fd9d11ea0f424bd7d938";
 pub(crate) const PUBLISH_WORKFLOW: &str = ".github/workflows/paper-publish.yml";
 pub(crate) const PROOF_WORKFLOW: &str = ".github/workflows/paper-proof.yml";
 
@@ -58,7 +59,7 @@ pub(crate) struct PaperPolicy {
 }
 
 // SHA-256 of the proof and publication workflows emitted by paper-init at each pinned checker.
-pub(crate) const PAPER_POLICIES: [PaperPolicy; 15] = [
+pub(crate) const PAPER_POLICIES: [PaperPolicy; 16] = [
     PaperPolicy {
         checker: CHECKER,
         supports_site_review: false,
@@ -206,6 +207,16 @@ pub(crate) const PAPER_POLICIES: [PaperPolicy; 15] = [
         receipt_upload_step: 18,
         proof_digest: "90fb6b04df6ae16ee8554f6d35319c5fb869efab04eca52453c410ec059a2684",
         publish_digest: "f7cbd153bda420ef660e8acc58f0bc4b219ddcc5fbfc58e3f5aee81fee29b10c",
+        allow_solution_updates: true,
+        resolve_upstream: true,
+    },
+    PaperPolicy {
+        checker: SIX_HOUR_PROOF_CHECKER,
+        supports_site_review: true,
+        migration: Some(Checker::SixHourProof),
+        receipt_upload_step: 18,
+        proof_digest: "a54e07e3521a0ae2e914cce901f6c070f4a877ca008bb97f535d10e35015a289",
+        publish_digest: "c09d66cd216d6c8c487ee8720fcc0b4efa6c48208ecb41c7de1c730754ac1eac",
         allow_solution_updates: true,
         resolve_upstream: true,
     },
@@ -2202,6 +2213,7 @@ mod tests {
             (super::INDEX_COVERAGE_CHECKER, true),
             (super::DIAGNOSTICS_CHECKER, true),
             (super::SHARED_IMAGE_CHECKER, true),
+            (super::SIX_HOUR_PROOF_CHECKER, true),
             ("unknown", false),
         ] {
             assert_eq!(
