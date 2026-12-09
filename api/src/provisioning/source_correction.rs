@@ -7,9 +7,11 @@ struct CorrectionWorkspace {
     preparation: Vec<u8>,
     head_manuscript: Vec<u8>,
     head_preparation: Vec<u8>,
+    head_target: Vec<u8>,
+    head_input: Vec<u8>,
 }
 
-// verus-boundary 6b71d3bdd6aa7a6afe36de4f75ae9b2b8cd620d5d3e7d5dfd5f4a04bf6e9d7da Collects the pinned registry, target, original manuscript and branch head from GitHub for the correction check.
+// verus-boundary 62eafbaae8f847a54fe9a46f79e8be5fed40762e35aa4d7cca274d0da362d29d Collects the pinned registry, target, original manuscript and branch head from GitHub for the correction check.
 async fn correction_workspace(
     reader: &ReadSession<'_>,
     repo: &Repository,
@@ -29,7 +31,7 @@ async fn correction_workspace(
     )?;
     let workspace =
         read_initialized(reader, repo, verified, head.sha, source, &base, &answers).await?;
-    let (target, input, head_manuscript, head_preparation) = tokio::try_join!(
+    let (head_target, head_input, head_manuscript, head_preparation) = tokio::try_join!(
         file(reader, repo, TARGET_LEAN, &workspace.head),
         file(reader, repo, PUBLICATION_LEAN, &workspace.head),
         file(reader, repo, MANUSCRIPT, &workspace.head),
@@ -49,10 +51,6 @@ async fn correction_workspace(
         ),
         WORKSPACE,
     )?;
-    require(
-        target == lean.as_bytes() && input == lean.as_bytes(),
-        FailureCode::TargetPropositionMismatch,
-    )?;
     Ok(CorrectionWorkspace {
         workspace,
         old_entry,
@@ -60,40 +58,47 @@ async fn correction_workspace(
         preparation: publication_readme(old).into_bytes(),
         head_manuscript,
         head_preparation,
+        head_target,
+        head_input,
     })
 }
 
 impl CorrectionWorkspace {
-    // verus-boundary 6f7235bd2941af774c77b44c8b8aa66d66f247a0e3703e7cffe836898c8f3a19 Compares serialized registry and manuscript bytes and passes the observations to original_workspace.
+    // verus-boundary 15f1f1846b13fae2240a6c21e63b7c7f346670cfe0930f086a0de01ffec0c137 Compares serialized registry and manuscript bytes and passes the observations to original_workspace.
     fn original(&self, old: &Frozen) -> bool {
         crate::repository_policy::original_workspace(
             self.workspace.registry["targets"][TARGET_ID] == self.old_entry,
-            self.head_manuscript == publication_manuscript(old, &self.manuscript),
-            self.head_preparation == self.preparation,
+            self.matches_files(
+                &publication_manuscript(old, &self.manuscript),
+                &self.preparation,
+                &lean_file(old),
+            ),
+        )
+    }
+
+    // verus-boundary 33ef3026d3d7dea13ae66791285fcdd8163338738b6fb2a96dc4ae2635451530 Passes the pinned GitHub file comparisons to correction_files.
+    fn matches_files(&self, manuscript: &[u8], preparation: &[u8], lean: &str) -> bool {
+        crate::repository_policy::correction_files(
+            self.head_manuscript == manuscript,
+            self.head_preparation == preparation,
+            self.head_target == lean.as_bytes(),
+            self.head_input == lean.as_bytes(),
         )
     }
 }
 
-// verus-boundary 96c974de432f320fda06e3d99716b9c8397ad34e68762ecb9612cc7218937a81 Loads the live workspace and applies correction_admissible before accepting a manuscript-only change.
+// verus-boundary 36b282a49aae0ac29b049be4714ea7b45423890deb0113441fb7b6ebcd769e27 Checks that the preparing registration and files match the pinned publication before a write is reserved.
 pub(in crate::provisioning) async fn check_source_correction(
     reader: &ReadSession<'_>,
     repo: &Repository,
     verified: &VerifiedRepository,
     old: &Frozen,
-    corrected: &Frozen,
 ) -> Result<(), Failure> {
     let current = correction_workspace(reader, repo, verified, old).await?;
-    require(
-        crate::repository_policy::correction_admissible(
-            current.original(old),
-            current.head_manuscript != publication_manuscript(corrected, &current.manuscript),
-            lean_file(old) == lean_file(corrected),
-        ),
-        WORKSPACE,
-    )
+    require(current.original(old), WORKSPACE)
 }
 
-// verus-boundary f949295cde752a7737c02e25912f4c9ac31e9a73748fdb8b844f3c096d22a270 Commits corrected documents and reads GitHub ancestry, signed author, files and registration before persisting their revision.
+// verus-boundary b9a2322e35fafddc8445873153eead3cb138e90c7e07461a526f3775f15d86f6 Commits corrected documents and reads GitHub ancestry, signed author, files and registration before persisting their revision.
 pub(in crate::provisioning) async fn apply_source_correction(
     session: &Session<'_>,
     repo: &Repository,
@@ -103,15 +108,21 @@ pub(in crate::provisioning) async fn apply_source_correction(
     digest: &str,
 ) -> Result<String, Failure> {
     let reader = &session.reader;
-    let lean = lean_file(old);
-    require(
-        lean == lean_file(corrected),
-        FailureCode::TargetPropositionMismatch,
-    )?;
+    let lean = lean_file(corrected);
     let mut current = correction_workspace(reader, repo, verified, old).await?;
     let manuscript = publication_manuscript(corrected, &current.manuscript);
     let preparation = publication_readme(corrected);
     let message = format!("Correct Lean4Human frozen manuscript ({digest})");
+    let mut files = vec![
+        (MANUSCRIPT, manuscript.as_slice()),
+        (PUBLICATION_README, preparation.as_bytes()),
+    ];
+    if crate::repository_policy::target_replaced(lean_file(old).as_bytes(), lean.as_bytes()) {
+        files.extend([
+            (PUBLICATION_LEAN, lean.as_bytes()),
+            (TARGET_LEAN, lean.as_bytes()),
+        ]);
+    }
 
     let created = if current.original(old) {
         let commit = session
@@ -119,10 +130,10 @@ pub(in crate::provisioning) async fn apply_source_correction(
                 repo,
                 &repo.default_branch,
                 &current.workspace.head,
-                vec![
-                    addition(MANUSCRIPT, &manuscript),
-                    addition(PUBLICATION_README, preparation.as_bytes()),
-                ],
+                files
+                    .iter()
+                    .map(|(path, bytes)| addition(path, bytes))
+                    .collect(),
                 &message,
             )
             .await?;
@@ -132,7 +143,7 @@ pub(in crate::provisioning) async fn apply_source_correction(
         None
     };
     require(
-        current.head_manuscript == manuscript && current.head_preparation == preparation.as_bytes(),
+        current.matches_files(&manuscript, preparation.as_bytes(), &lean),
         WORKSPACE,
     )?;
 
@@ -157,12 +168,21 @@ pub(in crate::provisioning) async fn apply_source_correction(
     };
     let original_path = format!("commits/{previous}");
     let revision_path = format!("commits/{source}");
-    let (original, revision, descends, current_contains_source, revised_preparation, expected) = tokio::try_join!(
+    let (
+        original,
+        revision,
+        descends,
+        current_contains_source,
+        revised_preparation,
+        revised_input,
+        expected,
+    ) = tokio::try_join!(
         repository_json(reader, repo, &original_path),
         repository_json(reader, repo, &revision_path),
         ancestor(reader, repo, previous, &source),
         ancestor(reader, repo, &source, &current.workspace.head),
         file(reader, repo, PUBLICATION_README, &source),
+        file(reader, repo, PUBLICATION_LEAN, &source),
         registered_entry(reader, repo, verified, &source, corrected, &lean),
     )?;
     let actor = positive(&original["author"]["id"])?;
@@ -173,6 +193,7 @@ pub(in crate::provisioning) async fn apply_source_correction(
             && descends
             && current_contains_source
             && revised_preparation == preparation.as_bytes()
+            && revised_input == lean.as_bytes()
             && revision["commit"]["message"] == message
             && revision["commit"]["verification"]["verified"] == true
             && revision["author"]["type"] == "Bot"
@@ -180,12 +201,12 @@ pub(in crate::provisioning) async fn apply_source_correction(
             && revision["parents"]
                 .as_array()
                 .is_some_and(|parents| parents.len() == 1)
-            && revision["files"].as_array().is_some_and(|files| {
-                files.len() == 2
-                    && files.iter().all(|file| file["status"] == "modified")
-                    && [MANUSCRIPT, PUBLICATION_README]
+            && revision["files"].as_array().is_some_and(|changes| {
+                changes.len() == files.len()
+                    && changes.iter().all(|file| file["status"] == "modified")
+                    && files
                         .iter()
-                        .all(|path| files.iter().any(|file| file["filename"] == *path))
+                        .all(|(path, _)| changes.iter().any(|file| file["filename"] == *path))
             }),
         WORKSPACE,
     )?;
@@ -193,7 +214,21 @@ pub(in crate::provisioning) async fn apply_source_correction(
     if *entry != expected {
         require(*entry == current.old_entry, WORKSPACE)?;
         *entry = expected;
-        commit_registration(session, repo, current.workspace, &lean).await?;
+        let registered = commit_registration(session, repo, current.workspace, &lean).await?;
+        let (head_manuscript, head_preparation, head_input) = tokio::try_join!(
+            file(reader, repo, MANUSCRIPT, &registered.head),
+            file(reader, repo, PUBLICATION_README, &registered.head),
+            file(reader, repo, PUBLICATION_LEAN, &registered.head),
+        )?;
+        require(
+            crate::repository_policy::correction_files(
+                head_manuscript == manuscript,
+                head_preparation == preparation.as_bytes(),
+                true, // commit_registration checked the canonical target at this head.
+                head_input == lean.as_bytes(),
+            ),
+            WORKSPACE,
+        )?;
     }
     Ok(source)
 }
