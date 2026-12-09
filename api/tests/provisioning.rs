@@ -299,6 +299,13 @@ pub(crate) async fn mock_github(
                 )
                     .into_response();
             }
+            if input == json!({"repository_ids":[id],"permissions":{"pull_requests":"write"}}) {
+                return (
+                    StatusCode::CREATED,
+                    Json(json!({"token":"mock-review-close-token"})),
+                )
+                    .into_response();
+            }
             if input.get("repository_ids").is_some() {
                 assert_eq!(
                     input,

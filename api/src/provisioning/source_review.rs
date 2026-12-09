@@ -1,7 +1,32 @@
 //! Submit the reviewed native paper artifacts from the publisher installation.
 use super::*;
 use crate::publishing::SourceReview;
+use crate::repository_policy::FailedReviewPull;
 use reqwest::Method;
+
+const MAINTENANCE_JOB: &str = "Paper contribution checks";
+const EXTRACT_TARGET: &str = "Extract target statements for maintenance validation";
+const SELECT_TARGET: &str = "Read candidate Git objects and select the target";
+const PRESERVE_INPUTS: &str = "Preserve actual inputs and receipts";
+const PUBLISH_RESULT: &str = "Publish the result for this proof revision";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct FailedReviewEvidence {
+    pub repository: String,
+    repository_id: u64,
+    pub pull_request: u64,
+    pull_id: u64,
+    pub base: String,
+    pub head: String,
+    pub run_id: u64,
+    run_attempt: u64,
+    workflow_id: u64,
+    job_id: u64,
+    harness_revision: String,
+    workflow_digest: String,
+    log_digest: String,
+}
 
 const PROPOSAL: &str = "lean/preparation/proposition/proposal.json";
 const AUDIT: &str = "lean/preparation/proposition/audit.json";
@@ -123,13 +148,13 @@ async fn create(request: RequestBuilder) -> Result<Value, Failure> {
     .await
 }
 
-// verus-boundary 7c8f08aed46dbd48df64409fc15fb62e620ef05043469a104017154063f3a9fe Reads the attempt's workflow jobs and applies successful_job to the required maintenance steps.
-async fn maintenance_checked(
+// verus-boundary 699e6ee702596ae409e637a59cfc8e814093e3bd575fc76c1db686e0e04a9bec Fetches the latest maintenance run for the same branch and immutable head through the scoped reader.
+async fn maintenance_run(
     reader: &ReadSession<'_>,
     repo: &Repository,
     head: &str,
     branch: &str,
-) -> Result<bool, Failure> {
+) -> Result<Option<Value>, Failure> {
     let runs = provider_json(
         reader
             .target_read(repo, "actions/workflows/paper-proof.yml/runs")
@@ -141,39 +166,65 @@ async fn maintenance_checked(
             ]),
     )
     .await?;
-    let Some(run) = runs["workflow_runs"].as_array().ok_or(ADMISSION)?.first() else {
+    Ok(runs["workflow_runs"]
+        .as_array()
+        .ok_or(ADMISSION)?
+        .first()
+        .cloned())
+}
+
+// verus-boundary 79e83338e5f8b6abfdcc3a8d525a5b42a9230fb1649e38a0a643a3aa56d62577 Decodes shared repository, workflow, head and event identity for maintenance admission and failure checks.
+fn maintenance_run_matches(run: &Value, repo: &Repository, head: &str, branch: &str) -> bool {
+    run["repository"]["id"] == repo.id
+        && run["head_repository"]["id"] == repo.id
+        && run["path"] == PROOF_WORKFLOW
+        && run["head_sha"] == head
+        && run["head_branch"] == branch
+        && run["event"] == "pull_request_target"
+}
+
+// verus-boundary eacd53979326aff0f96bb2cfe81c9cd6897506d64b74c0616410eaf874f913cd Reads the attempt jobs for the repository-scoped workflow run used by both admission and failed review recovery.
+async fn maintenance_jobs(
+    reader: &ReadSession<'_>,
+    repo: &Repository,
+    id: u64,
+    attempt: u64,
+) -> Result<Value, Failure> {
+    repository_json(
+        reader,
+        repo,
+        &format!("actions/runs/{id}/attempts/{attempt}/jobs?per_page=100"),
+    )
+    .await
+}
+
+// verus-boundary 1add1b6e9495487c81b5674bb9aeab52975dc8efefee4fa83921ae43e476b980 Reads the attempt's workflow jobs and applies successful_job to the required maintenance steps.
+async fn maintenance_checked(
+    reader: &ReadSession<'_>,
+    repo: &Repository,
+    head: &str,
+    branch: &str,
+) -> Result<bool, Failure> {
+    let Some(run) = maintenance_run(reader, repo, head, branch).await? else {
         return Ok(false);
     };
-    require(
-        run["repository"]["id"] == repo.id
-            && run["head_repository"]["id"] == repo.id
-            && run["path"] == PROOF_WORKFLOW
-            && run["head_sha"] == head
-            && run["head_branch"] == branch
-            && run["event"] == "pull_request_target",
-        ADMISSION,
-    )?;
+    require(maintenance_run_matches(&run, repo, head, branch), ADMISSION)?;
     if run["status"] != "completed" || run["conclusion"] == "skipped" {
         return Ok(false);
     }
     require(run["conclusion"] == "success", ADMISSION)?;
     let id = positive(&run["id"])?;
     let attempt = positive(&run["run_attempt"])?;
-    let jobs = repository_json(
-        reader,
-        repo,
-        &format!("actions/runs/{id}/attempts/{attempt}/jobs?per_page=100"),
-    )
-    .await?;
+    let jobs = maintenance_jobs(reader, repo, id, attempt).await?;
     require(
         successful_job(
             &jobs,
-            "Paper contribution checks",
+            MAINTENANCE_JOB,
             &[
-                "Read candidate Git objects and select the target",
-                "Extract target statements for maintenance validation",
-                "Preserve actual inputs and receipts",
-                "Publish the result for this proof revision",
+                SELECT_TARGET,
+                EXTRACT_TARGET,
+                PRESERVE_INPUTS,
+                PUBLISH_RESULT,
             ],
         ),
         ADMISSION,
@@ -181,7 +232,7 @@ async fn maintenance_checked(
     Ok(true)
 }
 
-// verus-boundary bb19e574db05b54c4e66792233021c89d9dab027d407c33bf636e3d6a9cdaaea Reconciles Git refs, review files, PR head and jobs before posting a guarded site-review merge.
+// verus-boundary 88427d0a647abd6f3e991f5b5d27e4571ddadf0798ce43100602eed74b8c5612 Reconciles Git refs, review files, PR head and jobs before posting a guarded site-review merge.
 pub(in crate::provisioning) async fn deliver_source_review(
     session: &Session<'_>,
     reader: &ReadSession<'_>,
@@ -355,15 +406,7 @@ pub(in crate::provisioning) async fn deliver_source_review(
     } else {
         require(!changed(FILEMAP), ADMISSION)?;
     }
-    let mut ready = workspace.registry.clone();
-    let target = &mut ready["targets"][TARGET_ID];
-    target["state"] = json!("ready");
-    target["review"] = proposal["review_scope"].clone();
-    target["review"]["evidence"] = json!({
-        "owner_pull_request": number,
-        "proposal_sha256": sha256(&proposal_bytes),
-        "audit_sha256": sha256(&audit_bytes),
-    });
+    let ready = ready_registry(workspace, review, number, &proposal_bytes, &audit_bytes);
     let current: Value = serde_json::from_slice(&manifest).map_err(|_| ADMISSION)?;
     let bound_head;
     let updated;
@@ -425,9 +468,414 @@ pub(in crate::provisioning) async fn deliver_source_review(
     Ok(())
 }
 
+// verus-boundary 44a70897d2bd64f9519ea8275e3e08d0225eee89b76ce7d4464e8259a2ad6e9c Renders the same admission registry for delivery and comparison with a failed PR.
+fn ready_registry(
+    workspace: &Workspace,
+    review: &SourceReview,
+    number: u64,
+    proposal: &[u8],
+    audit: &[u8],
+) -> Value {
+    let mut ready = workspace.registry.clone();
+    let target = &mut ready["targets"][TARGET_ID];
+    target["state"] = json!("ready");
+    target["review"] = review.proposal["review_scope"].clone();
+    target["review"]["evidence"] = json!({
+        "owner_pull_request": number,
+        "proposal_sha256": sha256(proposal),
+        "audit_sha256": sha256(audit),
+    });
+    ready
+}
+
+// verus-boundary 366b42653f71e1d0aea2c38196adfe84506d47b84ca4c034e182a27a144ea2a8 Looks up the registered review branch and checks the original maintenance PR and its trusted workflow attempt.
+pub(super) async fn failed_review(
+    reader: &ReadSession<'_>,
+    repo: &Repository,
+    workspace: &Workspace,
+    review: &SourceReview,
+) -> Result<FailedReviewEvidence, Failure> {
+    let branch = source_review_branch(review)?;
+    let pulls = provider_json(reader.target_read(repo, "pulls").query(&[
+        ("state", "all"),
+        ("base", repo.default_branch.as_str()),
+        ("head", &format!("{}:{branch}", repo.owner.login)),
+    ]))
+    .await?;
+    let [candidate] = pulls.as_array().ok_or(ADMISSION)?.as_slice() else {
+        return Err(ADMISSION.into());
+    };
+    let number = positive(&candidate["number"])?;
+    let pull = repository_json(reader, repo, &format!("pulls/{number}")).await?;
+    verify_site_pull(reader, repo, &pull, review).await?;
+    let head = commit_sha(&pull["head"]["sha"])?;
+    let base = &workspace.head;
+    let pull_id = positive(&pull["id"])?;
+    require(
+        candidate["id"] == pull_id
+            && pull["number"] == number
+            && pull["merged"] == false
+            && pull["draft"] == false
+            && matches!(pull["state"].as_str(), Some("open" | "closed"))
+            && pull["base"]["sha"] == *base,
+        ADMISSION,
+    )?;
+    let policy = workspace.registry["harness_revision"]
+        .as_str()
+        .and_then(paper_policy)
+        .ok_or(ADMISSION)?;
+    let (workflow, target, proposal, audit, registry, run) = tokio::try_join!(
+        file(reader, repo, PROOF_WORKFLOW, base),
+        file(reader, repo, TARGET_LEAN, head),
+        file(reader, repo, PROPOSAL, head),
+        file(reader, repo, AUDIT, head),
+        file(reader, repo, REGISTRY, head),
+        maintenance_run(reader, repo, head, &branch),
+    )?;
+    require(
+        sha256(&workflow) == policy.proof_digest
+            && workspace.registry["targets"][TARGET_ID]["source"]["revision"]
+                == review.source_revision
+            && workspace.registry["targets"][TARGET_ID]["target_digest"] == review.target_digest
+            && sha256(&target) == review.target_digest
+            && proposal == bytes(&review.proposal)?
+            && audit == bytes(&review.audit)?
+            && serde_json::from_slice::<Value>(&registry).map_err(|_| ADMISSION)?
+                == ready_registry(workspace, review, number, &proposal, &audit),
+        ADMISSION,
+    )?;
+    let run = run.ok_or(ADMISSION)?;
+    let run_id = positive(&run["id"])?;
+    let attempt = positive(&run["run_attempt"])?;
+    let workflow_id = positive(&run["workflow_id"])?;
+    let path = format!("actions/runs/{run_id}/attempts/{attempt}");
+    let recorded = repository_json(reader, repo, &path).await?;
+    let exact_pull = recorded["pull_requests"].as_array().is_some_and(|rows| {
+        matches!(rows.as_slice(), [pr] if pr["id"] == pull_id && pr["number"] == number
+            && pr["head"]["repo"]["id"] == repo.id && pr["base"]["repo"]["id"] == repo.id
+            && pr["head"]["sha"] == head && pr["head"]["ref"] == branch
+            && pr["base"]["sha"] == *base && pr["base"]["ref"] == repo.default_branch)
+    });
+    let exact_run = maintenance_run_matches(&recorded, repo, head, &branch)
+        && recorded["id"] == run_id
+        && recorded["run_attempt"] == attempt
+        && recorded["workflow_id"] == workflow_id
+        && recorded["status"] == "completed";
+    let failed = recorded["conclusion"] == "failure";
+    require(
+        crate::repository_policy::failed_review_run(exact_run, exact_pull, failed),
+        ADMISSION,
+    )?;
+    let jobs = maintenance_jobs(reader, repo, run_id, attempt).await?;
+    let job_id = failed_maintenance_job(&jobs, run_id, head)?;
+    let log = maintenance_log(reader, repo, job_id).await?;
+    require(elaboration_diagnostic(&log), ADMISSION)?;
+    Ok(FailedReviewEvidence {
+        repository: repo.full_name.clone(),
+        repository_id: repo.id,
+        pull_request: number,
+        pull_id,
+        base: base.clone(),
+        head: head.to_owned(),
+        run_id,
+        run_attempt: attempt,
+        workflow_id,
+        job_id,
+        harness_revision: policy.checker.into(),
+        workflow_digest: policy.proof_digest.into(),
+        log_digest: sha256(&log),
+    })
+}
+
+// verus-boundary 87540facb6d09e5939f0e6e8b949727041bccfd4ba59b4f0c4c2289f0e208b0d Maps attempt job records to the exact maintenance job and required workflow step conclusions.
+fn failed_maintenance_job(jobs: &Value, run: u64, head: &str) -> Result<u64, Failure> {
+    let mut named = jobs["jobs"]
+        .as_array()
+        .ok_or(ADMISSION)?
+        .iter()
+        .filter(|job| job["name"] == MAINTENANCE_JOB);
+    let job = named.next().ok_or(ADMISSION)?;
+    let exact_job = named.next().is_none()
+        && job["run_id"] == run
+        && job["head_sha"] == head
+        && job["status"] == "completed"
+        && job["conclusion"] == "failure";
+    let steps = job["steps"].as_array().ok_or(ADMISSION)?;
+    let exact_steps = [
+        (SELECT_TARGET, "success"),
+        ("Prepare the pinned offline environment", "success"),
+        (EXTRACT_TARGET, "failure"),
+        (PRESERVE_INPUTS, "success"),
+        (PUBLISH_RESULT, "success"),
+    ]
+    .into_iter()
+    .all(|(name, conclusion)| {
+        let mut matching = steps.iter().filter(|step| step["name"] == name);
+        matching
+            .next()
+            .is_some_and(|step| step["status"] == "completed" && step["conclusion"] == conclusion)
+            && matching.next().is_none()
+    });
+    require(
+        crate::repository_policy::failed_review_job(exact_job, exact_steps),
+        ADMISSION,
+    )?;
+    positive(&job["id"])
+}
+
+// verus-boundary f9e506b04e7c96a767dabb3332131e1481ad27014b5b3f9d2c27a4a5db9cca84 Reads the raw GitHub job log through its scoped API and strips credentials from the signed download.
+async fn maintenance_log(
+    reader: &ReadSession<'_>,
+    repo: &Repository,
+    job: u64,
+) -> Result<Vec<u8>, Failure> {
+    let response = send(
+        reader.target_read(repo, &format!("actions/jobs/{job}/logs")),
+        READ,
+    )
+    .await?;
+    let response = if response.status() == StatusCode::FOUND {
+        let request = response
+            .headers()
+            .get("location")
+            .and_then(|value| value.to_str().ok())
+            .and_then(|location| reader.job_log_request(location))
+            .ok_or(READ)?;
+        send(request, READ).await?
+    } else {
+        response
+    };
+    read_bytes(response, 2 * 1024 * 1024).await
+}
+
+// verus-boundary a8da5c026d680a753e4ee62982ab24f4d31654dd39245ae6df855beecb29ee71 Decodes the pinned workflow's maintenance step log and reads the trusted harness diagnostic for the proposition input.
+fn elaboration_diagnostic(log: &[u8]) -> bool {
+    let Ok(log) = std::str::from_utf8(log) else {
+        return false;
+    };
+    let mut elaborating = false;
+    for line in log
+        .lines()
+        .filter_map(|line| line.split_once("Z ").map(|(_, contents)| contents))
+    {
+        if line.starts_with("##[group]") {
+            elaborating = false;
+        }
+        if line.contains("paper-elaborate /input /opt/lean-workspace /scratch/elaboration.json") {
+            elaborating = true;
+        }
+        if crate::repository_policy::failed_review_diagnostic(
+            elaborating,
+            line.strip_prefix(
+                "mathesis-proof-harness: /input/proposition.lean failed elaboration: /scratch/",
+            )
+            .is_some_and(|diagnostic| {
+                diagnostic.contains("/Target.lean:") && diagnostic.contains(": error:")
+            }),
+        ) {
+            return true;
+        }
+    }
+    false
+}
+
+// verus-boundary e50a3d2661c6182050dece64a8cf131cd00e51c5c319abc27edb35213942d10e Reads the original pull by number and feeds its exact repository and PR identity and state into failed_review_pull.
+pub(in crate::provisioning) async fn failed_pull_state(
+    reader: &ReadSession<'_>,
+    repo: &Repository,
+    review: &SourceReview,
+    evidence: &FailedReviewEvidence,
+) -> Result<FailedReviewPull, Failure> {
+    let pull = repository_json(reader, repo, &format!("pulls/{}", evidence.pull_request)).await?;
+    // A concurrent merge by another actor still needs to release the reservation.
+    // The binding to the source author was checked before reserving this operation.
+    let same = repo.id == evidence.repository_id
+        && repo.full_name == evidence.repository
+        && pull["id"] == evidence.pull_id
+        && pull["number"] == evidence.pull_request
+        && pull["head"]["repo"]["id"] == repo.id
+        && pull["base"]["repo"]["id"] == repo.id
+        && pull["head"]["ref"] == source_review_branch(review)?
+        && pull["base"]["ref"] == repo.default_branch;
+    Ok(crate::repository_policy::failed_review_pull(
+        same,
+        pull["merged"].as_bool(),
+        pull["head"]["sha"]
+            .as_str()
+            .filter(|sha| valid_sha(sha))
+            .map(|sha| sha == evidence.head),
+        pull["state"] == "open",
+        pull["state"] == "closed",
+        pull["base"]["sha"]
+            .as_str()
+            .filter(|sha| valid_sha(sha))
+            .map(|sha| sha == evidence.base),
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn original_failed_reviews_have_exact_pr_and_elaboration_evidence() {
+        use crate::provisioning::{file_reads::ReadScope, github::GitHub};
+        use axum::{body::Body, extract::Request, response::IntoResponse, Json, Router};
+        use std::sync::Arc;
+        use tokio::sync::Mutex;
+
+        let samples: Vec<Value> = serde_json::from_str(include_str!(
+            "../../tests/fixtures/failed-source-reviews.json"
+        ))
+        .unwrap();
+        assert_eq!(samples.len(), 2);
+        for (sample, expected_run) in samples.into_iter().zip([48268028143_u64, 48270510843]) {
+            let state = &sample["state"];
+            let id = sample["run"]["repository"]["id"].as_u64().unwrap();
+            let repository: Repository = serde_json::from_value(json!({
+                "id":id, "owner":{"id":42,"login":"lean4human"}, "private":false,
+                "full_name":sample["identity"]["repository"], "default_branch":"main",
+            }))
+            .unwrap();
+            let workspace = Workspace {
+                head: sample["identity"]["base"].as_str().unwrap().into(),
+                publication_commit: state["source"].as_str().unwrap().into(),
+                registry: sample["registryBase"].clone(),
+            };
+            let proposal: Value =
+                serde_json::from_str(sample["proposal"].as_str().unwrap()).unwrap();
+            let audit: Value = serde_json::from_str(sample["audit"].as_str().unwrap()).unwrap();
+            let review = SourceReview {
+                reviewer_subject: "original-reviewer".into(),
+                submission_digest: String::new(),
+                reviewer: proposal["review_scope"]["reviewer"]
+                    .as_str()
+                    .unwrap()
+                    .into(),
+                source_revision: workspace.publication_commit.clone(),
+                target_digest: state["target"].as_str().unwrap().into(),
+                proposal,
+                audit,
+            };
+            let fixture = Arc::new(Mutex::new(sample.clone()));
+            let routes = Router::new().fallback(|axum::extract::State(fixture): axum::extract::State<Arc<Mutex<Value>>>, request: Request| async move {
+                assert_eq!(request.headers()["authorization"], "Bearer fixture");
+                let data = fixture.lock().await;
+                let path = request.uri().path();
+                let prefix = format!("/repos/{}/", data["identity"]["repository"].as_str().unwrap());
+                let resource = path.strip_prefix(&prefix).unwrap();
+                if let Some(file) = resource.strip_prefix("contents/") {
+                    let reference = url::form_urlencoded::parse(request.uri().query().unwrap().as_bytes())
+                        .find(|(name, _)| name == "ref").unwrap().1;
+                    let bytes = match file {
+                        PROOF_WORKFLOW => {
+                            assert_eq!(reference.as_ref(), data["identity"]["base"].as_str().unwrap());
+                            include_bytes!("../../tests/fixtures/mathesis/failed-review-paper-proof.yml").to_vec()
+                        },
+                        _ => {
+                            assert_eq!(reference.as_ref(), data["identity"]["head"].as_str().unwrap());
+                            match file {
+                                PROPOSAL => data["proposal"].as_str().unwrap().as_bytes().to_vec(),
+                                AUDIT => data["audit"].as_str().unwrap().as_bytes().to_vec(),
+                                REGISTRY => serde_json::to_vec(&data["registryHead"]).unwrap(),
+                                TARGET_LEAN => {
+                                    let proposal: Value = serde_json::from_str(data["proposal"].as_str().unwrap()).unwrap();
+                                    proposal["target"]["lean"].as_str().unwrap().as_bytes().to_vec()
+                                }
+                                _ => panic!("unexpected pinned file {file}"),
+                            }
+                        }
+                    };
+                    return Json(json!({"path":file,"type":"file","encoding":"base64","size":bytes.len(),"content":STANDARD.encode(bytes)})).into_response();
+                }
+                let run = data["run"]["id"].as_u64().unwrap();
+                let job = data["job"]["id"].as_u64().unwrap();
+                let record = match resource {
+                    "pulls" => json!([data["pull"]]),
+                    "pulls/1" => data["pull"].clone(),
+                    "actions/workflows/paper-proof.yml/runs" => json!({"workflow_runs":[data["run"]]}),
+                    _ if resource == format!("commits/{}", data["state"]["source"].as_str().unwrap()) => json!({
+                        "sha":data["state"]["source"],"author":data["pull"]["user"],
+                        "commit":{"verification":{"verified":true}},
+                    }),
+                    _ if resource == format!("actions/runs/{run}/attempts/1") => data["run"].clone(),
+                    _ if resource == format!("actions/runs/{run}/attempts/1/jobs") => json!({"jobs":[data["job"]]}),
+                    _ if resource == format!("actions/jobs/{job}/logs") => {
+                        return Body::from(data["log"].as_str().unwrap().to_owned()).into_response();
+                    }
+                    _ => panic!("unexpected resource {resource}"),
+                };
+                Json(record).into_response()
+            }).with_state(fixture.clone());
+            let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let origin = format!("http://{}/", socket.local_addr().unwrap())
+                .parse()
+                .unwrap();
+            let worker = tokio::spawn(async move { axum::serve(socket, routes).await.unwrap() });
+            let mut github = GitHub::new(&crate::provisioning::tests::settings())
+                .unwrap()
+                .unwrap();
+            github.origin = origin;
+            let reader = ReadSession::new(&github, "fixture".into(), ReadScope::Evidence(id));
+            assert_eq!(state["revision"], 2);
+            assert_eq!(state["stage"], "failed");
+            assert_eq!(state["step"]["step"], "awaiting_target");
+            assert_eq!(state["step"]["errorCode"], "target_admission_conflict");
+            assert_eq!(state["reviewState"], "submitted");
+            let proof = failed_review(&reader, &repository, &workspace, &review)
+                .await
+                .unwrap();
+            assert_eq!(proof.run_id, expected_run);
+            assert_eq!(proof.base, sample["identity"]["base"]);
+            assert_eq!(proof.head, sample["identity"]["head"]);
+            assert!(matches!(
+                failed_pull_state(&reader, &repository, &review, &proof)
+                    .await
+                    .unwrap(),
+                FailedReviewPull::Close
+            ));
+
+            fixture.lock().await["pull"]["state"] = json!("closed");
+            assert!(matches!(
+                failed_pull_state(&reader, &repository, &review, &proof)
+                    .await
+                    .unwrap(),
+                FailedReviewPull::Closed
+            ));
+            fixture.lock().await["pull"]["merged"] = json!(true);
+            assert!(matches!(
+                failed_pull_state(&reader, &repository, &review, &proof)
+                    .await
+                    .unwrap(),
+                FailedReviewPull::Changed
+            ));
+            fixture.lock().await["pull"]["merged"] = Value::Null;
+            assert!(matches!(
+                failed_pull_state(&reader, &repository, &review, &proof)
+                    .await
+                    .unwrap(),
+                FailedReviewPull::Unknown
+            ));
+
+            *fixture.lock().await = sample.clone();
+            fixture.lock().await["pull"]["head"]["sha"] = json!("f".repeat(40));
+            assert!(matches!(
+                failed_pull_state(&reader, &repository, &review, &proof)
+                    .await
+                    .unwrap(),
+                FailedReviewPull::Changed
+            ));
+
+            *fixture.lock().await = sample;
+            fixture.lock().await["log"] =
+                json!("2026-12-09T09:17:29.4721546Z docker: no space left on device");
+            assert!(failed_review(&reader, &repository, &workspace, &review)
+                .await
+                .is_err());
+            worker.abort();
+            assert!(worker.await.unwrap_err().is_cancelled());
+        }
+    }
 
     #[test]
     fn exact_review_reservations_avoid_rewriting_the_registry() {

@@ -87,15 +87,22 @@ impl CorrectionWorkspace {
     }
 }
 
-// verus-boundary 36b282a49aae0ac29b049be4714ea7b45423890deb0113441fb7b6ebcd769e27 Checks that the preparing registration and files match the pinned publication before a write is reserved.
+// verus-boundary a3879e46a54da68bc29cdeb6d7b0776910b1a42e078fab4e106f66fa667e9a3c Checks that the preparing registration and files match the pinned publication before a write is reserved.
 pub(in crate::provisioning) async fn check_source_correction(
     reader: &ReadSession<'_>,
     repo: &Repository,
     verified: &VerifiedRepository,
     old: &Frozen,
-) -> Result<(), Failure> {
+    review: Option<&crate::publishing::SourceReview>,
+) -> Result<Option<FailedReviewEvidence>, Failure> {
     let current = correction_workspace(reader, repo, verified, old).await?;
-    require(current.original(old), WORKSPACE)
+    require(current.original(old), WORKSPACE)?;
+    match review {
+        Some(review) => source_review::failed_review(reader, repo, &current.workspace, review)
+            .await
+            .map(Some),
+        None => Ok(None),
+    }
 }
 
 // verus-boundary b9a2322e35fafddc8445873153eead3cb138e90c7e07461a526f3775f15d86f6 Commits corrected documents and reads GitHub ancestry, signed author, files and registration before persisting their revision.

@@ -137,6 +137,71 @@ pub(crate) fn correction_open(reviewed: bool, source_review: bool, target: bool)
     !reviewed && !source_review && !target
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (!paper_review && source_review && !admitted && failed_admission && replaced),
+))]
+pub(crate) fn failed_review_correction(
+    paper_review: bool,
+    source_review: bool,
+    admitted: bool,
+    failed_admission: bool,
+    replaced: bool,
+) -> bool {
+    !paper_review && source_review && !admitted && failed_admission && replaced
+}
+
+pub(crate) enum FailedReviewPull {
+    Close,
+    Closed,
+    Changed,
+    Unknown,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(action => ensures
+    matches!(action, FailedReviewPull::Close)
+        == (same_pull && merged == Some(false) && head_matches == Some(true) && open && base_matches == Some(true)),
+    matches!(action, FailedReviewPull::Closed)
+        == (same_pull && merged == Some(false) && head_matches == Some(true) && !open && closed),
+    matches!(action, FailedReviewPull::Changed)
+        == (same_pull && (merged == Some(true) || (merged == Some(false) &&
+            (head_matches == Some(false) || (head_matches == Some(true) && open && base_matches == Some(false)))))),
+))]
+pub(crate) fn failed_review_pull(
+    same_pull: bool,
+    merged: Option<bool>,
+    head_matches: Option<bool>,
+    open: bool,
+    closed: bool,
+    base_matches: Option<bool>,
+) -> FailedReviewPull {
+    use FailedReviewPull::*;
+    match (same_pull, merged, head_matches) {
+        (true, Some(true), _) | (true, Some(false), Some(false)) => Changed,
+        (true, Some(false), Some(true)) if open => match base_matches {
+            Some(true) => Close,
+            Some(false) => Changed,
+            None => Unknown,
+        },
+        (true, Some(false), Some(true)) if closed => Closed,
+        _ => Unknown,
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (run && exact_pull && failed)))]
+pub(crate) fn failed_review_run(run: bool, exact_pull: bool, failed: bool) -> bool {
+    run && exact_pull && failed
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (exact_job && steps)))]
+pub(crate) fn failed_review_job(exact_job: bool, steps: bool) -> bool {
+    exact_job && steps
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (step_log && diagnostic)))]
+pub(crate) fn failed_review_diagnostic(step_log: bool, diagnostic: bool) -> bool {
+    step_log && diagnostic
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(same => ensures same == (subject && digest)))]
 pub(crate) fn correction_replay(subject: bool, digest: bool) -> bool {
     subject && digest
