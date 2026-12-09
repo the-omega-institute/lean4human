@@ -2153,6 +2153,8 @@ async fn admin_publication(scenario: PublicationPath) {
                     "stale_source_review"
                 );
                 submission["targetDigest"] = context["targetDigest"].clone();
+                submission["proposal"]["clauses"][0]["lean_fragment"] =
+                    json!("∀ n : Nat, (n + 0 = n)");
                 let tokens_before_review = github_state.lock().await.target.tokens;
                 assert_eq!(
                     expect(&restarted, M::POST, &endpoint, &h, submission.clone(), 409).await
