@@ -287,6 +287,19 @@ impl ProblemProvisioner {
             .await
     }
 
+    pub(crate) fn configure_file_routes(&mut self, directory: Collection<Document>, network: crate::actor_network::ActorNetwork) {
+        if let Some(github) = self.github.as_mut() {
+            github.configure_file_routes(directory, network);
+        }
+    }
+
+    pub(crate) async fn stop_file_routes(&self) -> Result<(), ()> {
+        if let Some(routes) = self.github.as_ref().and_then(|github| github.file_routes.as_ref()) {
+            routes.shutdown().await?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn configured(&self) -> bool {
         self.github.is_some()
     }

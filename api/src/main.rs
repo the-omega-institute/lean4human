@@ -1,4 +1,6 @@
 mod access_policy;
+mod actor_network;
+mod file_routing;
 mod auth;
 mod catalog;
 mod catalog_policy;
@@ -143,6 +145,7 @@ pub struct Application {
     proof_wakeup: tokio::sync::Notify,
     paper_decisions: papers::decision::Decisions,
     paper_dispatch: paper_dispatch::Dispatch,
+    actor_network: actor_network::ActorNetwork,
 }
 impl Application {
     async fn new(config: Value, env: &Settings) -> std::result::Result<App, &'static str> {
@@ -191,8 +194,10 @@ impl Application {
         {
             return Err("organization_id");
         }
-        let problem_provisioner = provisioning::ProblemProvisioner::new(&store.db, env)
+        let actor_network = actor_network::ActorNetwork::new(store.durable_collection("paperDispatch"));
+        let mut problem_provisioner = provisioning::ProblemProvisioner::new(&store.db, env)
             .map_err(|_| "provisioner_config")?;
+        problem_provisioner.configure_file_routes(store.durable_collection("githubFileOwners"), actor_network.clone());
         let app_secret = env
             .get("GITHUB_WEBHOOK_SECRET")
             .filter(|key| !key.is_empty());
@@ -220,6 +225,7 @@ impl Application {
             proof_wakeup: tokio::sync::Notify::new(),
             paper_decisions: Default::default(),
             paper_dispatch: Default::default(),
+            actor_network,
             browser,
             github,
             org_base,
@@ -381,6 +387,8 @@ async fn serve() -> std::result::Result<(), &'static str> {
         _ = papers::execution::run_pending(&app) => unreachable!(),
     };
     let dispatch = app.paper_dispatch.shutdown(&app).await;
+    let files = app.problem_provisioner.stop_file_routes().await;
+    app.actor_network.shutdown().await;
     let stops = tokio::join!(
         app.leaderboard.stop_gracefully(),
         app.catalog_taxonomy.stop_gracefully(),
@@ -391,6 +399,7 @@ async fn serve() -> std::result::Result<(), &'static str> {
         app.catalog_taxonomy.wait_for_shutdown(),
         app.hot_problems.wait_for_shutdown(),
     );
+    files.map_err(|_| "stop_github_file_routes")?;
     dispatch.map_err(|_| "stop_paper_dispatch")?;
     stops.0.map_err(|_| "stop_leaderboard")?;
     stops.1.map_err(|_| "stop_catalog_taxonomy")?;

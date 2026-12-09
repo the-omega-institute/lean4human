@@ -30,6 +30,7 @@ pub struct GitHub {
     app_id: String,
     installation_id: String,
     key: EncodingKey,
+    pub(super) file_routes: Option<Arc<crate::file_routing::FileRoutes>>,
     pub(super) workflow_hook: Option<WorkflowHook>,
 }
 
@@ -674,6 +675,7 @@ impl GitHub {
             installation_id: installation_id.clone(),
             key,
             workflow_hook: WorkflowHook::from_settings(settings),
+            file_routes: None,
         }))
     }
 
@@ -687,6 +689,10 @@ impl GitHub {
             .request(method, url)
             .header("accept", "application/vnd.github+json")
             .header("x-github-api-version", "2022-11-28")
+    }
+
+    pub(super) fn configure_file_routes(&mut self, directory: mongodb::Collection<mongodb::bson::Document>, network: crate::actor_network::ActorNetwork) {
+        self.file_routes = Some(crate::file_routing::FileRoutes::new(&self.app_id, &self.installation_id, directory, network));
     }
 
     fn app_jwt(&self) -> Result<String, Failure> {
