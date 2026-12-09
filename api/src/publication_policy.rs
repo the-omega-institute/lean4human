@@ -30,6 +30,18 @@ pub(crate) mod paper_execution;
 #[path = "publication_policy/revisions.rs"]
 pub(crate) mod revisions;
 
+/// A contents-read session may join a shared GET only within its minted repository scope.
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    r == (repository != 0 && (token_repository is None || token_repository == Some(repository))),
+))]
+pub(crate) fn file_read_scope(repository: u64, token_repository: Option<u64>) -> bool {
+    repository != 0
+        && match token_repository {
+            Some(id) => id == repository,
+            None => true,
+        }
+}
+
 /// Release the verified caller identity only when the current action policy grants access.
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
     r is Some <==> allowed,

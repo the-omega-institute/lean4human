@@ -23,10 +23,13 @@ pub(super) enum ReadScope {
 
 impl ReadScope {
     pub(super) fn covers(self, repository: u64) -> bool {
-        match self {
-            Self::Generate => repository != 0,
-            Self::Evidence(id) | Self::Target(id) => repository != 0 && repository == id,
-        }
+        crate::publication_policy::file_read_scope(
+            repository,
+            match self {
+                Self::Generate => None,
+                Self::Evidence(id) | Self::Target(id) => Some(id),
+            },
+        )
     }
 }
 
