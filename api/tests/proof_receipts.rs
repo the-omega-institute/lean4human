@@ -523,6 +523,8 @@ fn fork_precheck_upgrade_preserves_the_admitted_topic() {
     run.path = PROOF_WORKFLOW.into();
     run.event = "pull_request_target".into();
 
+    let publication_checker = "e23bd358a985e46c85333ec5d51cdba90b7c58e2";
+    let cache_checker = "abebdce16014650a62b105edfc9566425543bd7f";
     let upgrades = [
         (UPDATE_CHECKER, FORK_CHECKER),
         (FORK_CHECKER, VERIFIED_FORK_CHECKER),
@@ -532,6 +534,7 @@ fn fork_precheck_upgrade_preserves_the_admitted_topic() {
         (RUN_UPSTREAM_CHECKER, MODULE_CACHE_CHECKER),
         (RUN_UPSTREAM_CHECKER, ORIGINAL_EVENT_CHECKER),
         (MODULE_CACHE_CHECKER, ORIGINAL_EVENT_CHECKER),
+        (publication_checker, cache_checker),
     ];
     for (base, next) in upgrades {
         let mut original = fixture["registry"].clone();
@@ -557,6 +560,8 @@ fn fork_precheck_upgrade_preserves_the_admitted_topic() {
             RUN_UPSTREAM_CHECKER,
             MODULE_CACHE_CHECKER,
             ORIGINAL_EVENT_CHECKER,
+            publication_checker,
+            cache_checker,
         ] {
             if !upgrades.contains(&(base, wrong)) {
                 let mut other = candidate.clone();
@@ -690,6 +695,24 @@ fn fork_precheck_upgrade_follows_the_verified_topic_history() {
             }
         }
     }
+    let publication_checker = "e23bd358a985e46c85333ec5d51cdba90b7c58e2";
+    let cache_checker = "abebdce16014650a62b105edfc9566425543bd7f";
+    let release_cache =
+        doc! {"checkerRevision": publication_checker, "nextCheckerRevision": cache_checker};
+    assert_eq!(next_policy_upgrade(None, &release_cache), Ok(cache_checker));
+    assert_eq!(
+        next_policy_upgrade(Some(publication_checker), &release_cache),
+        Ok(cache_checker)
+    );
+    for other in [ORIGINAL_EVENT_CHECKER, cache_checker] {
+        assert_eq!(
+            next_policy_upgrade(Some(other), &release_cache),
+            Err(OWNER_UNVERIFIED)
+        );
+    }
+    let rollback =
+        doc! {"checkerRevision": cache_checker, "nextCheckerRevision": publication_checker};
+    assert_eq!(next_policy_upgrade(None, &rollback), Err(OWNER_UNVERIFIED));
     let corrupt = doc! {"checkerRevision": CHECKER, "nextCheckerRevision": false};
     assert_eq!(next_policy_upgrade(None, &corrupt), Err(OWNER_UNVERIFIED));
 }
