@@ -49,11 +49,11 @@
         ],
         "report_path": ".chrono-harness/state/deploy-spec/check.json"
       },
-      "rust-proof-policy": {
+      "rust-contract-inventory": {
         "tests": [
-          "test:rust-proof-policy-tests"
+          "test:rust-contract-inventory"
         ],
-        "report_path": ".chrono-harness/state/rust-proof-policy/check.json"
+        "report_path": ".chrono-harness/state/rust-contract-inventory/check.json"
       }
     },
     "shared_operations": {}
