@@ -77,7 +77,7 @@
       "acceptance": [
         "Publish two linux/amd64 GHCR images running as numeric non-root users. Each service is built once. Smoke-test its immutable manifest digest before publishing that same digest to GHCR and to the deployment spec. Service names derive from the app name. Manual publishing verifies the complete branch delta against the default-branch merge base (first parent for a commit already on the default branch) through the registered file checks, or inventories a parentless commit.",
         "Use platform concurrency and partial-update semantics for an existing app. Route / and /api on the same site to the respective healthy services.",
-        "Every PR gets a required check aggregating affected suites. Deploy enabled repositories from the default branch, using a target-scoped credential in their production environment.",
+        "Every PR gets a required check aggregating affected suites. Deploy release changes on main to production and on dev to staging, using each GitHub environment’s target-scoped credential and NyxID organization.",
         "Create and update Lean4Human with two Web replicas and three API replicas. Preserve unrelated live configuration, verify generation, routes, all five ready replicas and their running image digests, and publish the verified URL in GitHub Deployments and the workflow summary.",
         "New apps provision the managed MongoDB add-on and bind its URI and database to the API service. An existing app can enable the add-on and binding while preserving its other services and environment."
       ]

@@ -3,6 +3,35 @@
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
+/// Configured GitHub organization names must fit a single account path component.
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (0 < name.len() <= 39 && name@[0] != 45 && name@[name.len() - 1] != 45 &&
+        forall|i:int| 0 <= i < name.len() ==> ({
+            let b = #[trigger] name@[i];
+            48 <= b <= 57 || 65 <= b <= 90 || 97 <= b <= 122 || b == 45
+        })),
+))]
+pub(crate) fn valid_repository_owner(name: &[u8]) -> bool {
+    if name.is_empty() || name.len() > 39 || name[0] == b'-' || name[name.len() - 1] == b'-' {
+        return false;
+    }
+    let mut i = 0;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant i <= name.len(), forall|j:int| 0 <= j < i ==> ({
+            let b = #[trigger] name@[j];
+            48 <= b <= 57 || 65 <= b <= 90 || 97 <= b <= 122 || b == 45
+        }),
+        decreases name.len() - i,
+    ))]
+    while i < name.len() {
+        if !matches!(name[i], b'0'..=b'9' | b'A'..=b'Z' | b'a'..=b'z' | b'-') {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
 /// A balance entry alone does not grant access to restricted paper metadata.
 /// Preserve context for a participant who already holds their own report or ticket.
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures

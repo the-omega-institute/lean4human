@@ -1190,7 +1190,7 @@ fn problem_id(row: &Document) -> Option<&str> {
 fn publication_repository_url(row: &Document, repo: &Document) -> Option<url::Url> {
     let id = problem_id(row)?;
     let root = problems::repository_url(repo.get_str("url").ok()?)?;
-    (root.path() == format!("/{}/{id}", provisioning::ORGANIZATION)).then_some(root)
+    (root.path() == format!("/{}/{id}", provisioning::repository_owner())).then_some(root)
 }
 
 fn ensure_not_deleted(row: &Document) -> Result<()> {

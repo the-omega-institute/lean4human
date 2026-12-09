@@ -333,6 +333,10 @@ async fn main() -> std::process::ExitCode {
 
 async fn serve() -> std::result::Result<(), &'static str> {
     let env = env::vars().collect::<Settings>();
+    provisioning::github::configure_repository_owner(
+        env.get("L4H_GITHUB_ORGANIZATION").map(String::as_str),
+    )
+    .map_err(|_| "invalid_github_repository_owner")?;
     let mut portal = summer::App::new();
     portal.use_config_str(include_str!("../config/app.toml"));
     let app = match load_application(&env).await {

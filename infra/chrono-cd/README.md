@@ -48,12 +48,12 @@ Complete the first deployment, then configure these settings in your generated r
 | GitHub setting | Value |
 | --- | --- |
 | Settings → Rules → Rulesets | Target the default branch. Require pull requests and the GitHub Actions status check `check`. Run one PR to make the check available in the picker. |
-| Settings → Environments → production | Restrict deployment branches/tags to your default branch. Add `CHRONO_CD_API_KEY` as an environment secret. [Create and scope the key](credentials.md) |
+| Settings → Environments → production | Restrict deployment branches to `main` (use `dev` for staging). Add `CHRONO_CD_API_KEY` as an environment secret. [Create and scope the key](credentials.md) |
 | Settings → Secrets and variables → Actions → Variables | Add repository variables `CD_PROJECT` and `CD_APP`. Add `CD_ORG` for an organization app. Match the first deployment's destination. |
 
-Every PR gets a `check` covering the affected components and harness setup. Changes to release inputs on the default branch run the application and deployment checks, then publish both images to GHCR. The production job reads the creation artifact from the same run, checks for newer releases under the deployment lock and updates against the current generation. **Deployments → production → View deployment** opens the verified site. The Summary includes its URL and version.
+Every PR gets a `check` covering the affected components and harness setup. Changes to release inputs on either release branch run the application and deployment checks, then publish both images to GHCR. The deploy job reads the creation artifact from the same run, checks for newer releases under the deployment lock and updates against the current generation. **Deployments → production → View deployment** opens the verified site. The Summary includes its URL and version.
 
-This repository deploys `dev` to the Lean4Human organization's `apps / lean4human`. [Production site](https://lean4human.org/en/) · [Release workflow](../../.github/workflows/publish.yml)
+Both environments use the project and app `apps/lean4human`. The `main` branch uses `CD_ORG` for production. The `dev` branch uses `STAGING_CD_ORG` for staging. Restrict each GitHub environment to its branch and store its own scoped `CHRONO_CD_API_KEY` there. Each app has two web replicas, three API replicas and its own MongoDB database. [Production](https://lean4human.org) · [Staging](https://just-for-staging.lean4human.org)
 
 ## Updates and recovery
 

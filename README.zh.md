@@ -47,13 +47,13 @@ mise run app-dev
 
 ## 部署到 chrono-cd
 
-Lean4Human 生产环境从 `dev` 发布到 `lean4human/apps/lean4human`。以下步骤适用于单独部署的实例。[生产部署记录](https://github.com/the-omega-institute/lean4human/actions/runs/47367865882/job/145283033424)
+`main` 发布到 [production](https://lean4human.org)，`dev` 发布到 [staging](https://just-for-staging.lean4human.org)。以下步骤适用于单独部署的实例。[生产部署记录](https://github.com/the-omega-institute/lean4human/actions/runs/47367865882/job/145283033424)
 
 1. 在该部署对应的仓库运行 **Actions → Publish Nyx app**，填项目名和应用名。个人应用留空组织字段，组织应用填写自己的 NyxID 组织 UUID。
 2. 打开该次运行的 **Summary**，按其中的命令登录 NyxID、下载规格并创建应用。私有 GHCR 包还需授予镜像拉取权限。
 3. 在响应的 `url` 打开站点，用 Summary 的状态命令确认 `phase` 为 `ready`。以后发布同一个目标时，使用 Summary 中更新两个镜像的命令。[完整部署步骤、私有镜像与回退](infra/chrono-cd/README.zh.md)
 
-已启用连续部署的仓库只需合并 PR。默认分支检查通过后，Actions 会构建并推送两个镜像，使用该仓库的生产部署凭据更新应用，核对线上就绪副本与镜像摘要。模板示例站使用这条流程。[在下游仓库启用 CI/CD](infra/chrono-cd/README.zh.md#启用自动部署)
+已启用连续部署的仓库只需合并 PR。发布分支检查通过后，Actions 会构建并推送两个镜像，使用对应环境的部署凭据更新应用，核对线上就绪副本与镜像摘要。模板示例站使用这条流程。[在下游仓库启用 CI/CD](infra/chrono-cd/README.zh.md#启用自动部署)
 
 ## 登录与服务注册
 
