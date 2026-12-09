@@ -1,4 +1,5 @@
 use super::*;
+use crate::catalog_policy::{self, HonorCategory};
 use axum::{
     body::Bytes,
     extract::{DefaultBodyLimit, Path, Query},
@@ -383,9 +384,17 @@ pub(crate) fn with_proof_decision() -> Document {
     )
 }
 
-pub(crate) fn accepted_solution(proof: &str, merge: &str) -> Document {
+fn require_settled_problem() -> [Document; 2] {
+    [
+        with_proof_decision(),
+        doc! {"$match": {"proofConclusion.0": {"$exists": true}}},
+    ]
+}
+
+pub(crate) fn accepted_solution(proof: &str, merge: &str, repository_url: &str) -> Document {
     doc! { "$and": [
         {"$eq": ["$_id", proof]},
+        problems::valid_repository_url(repository_url),
         {"$eq": [{"$type": "$author.login"}, "string"]},
         {"$ne": ["$author.login", ""]},
         {"$regexMatch": {
@@ -406,8 +415,8 @@ pub(crate) fn accepted_solution(proof: &str, merge: &str) -> Document {
 pub(crate) fn with_accepted_solution() -> Document {
     receipt_lookup(
         "acceptedSolutionReceipt",
-        doc! { "proof": "$acceptedSolution.proofId", "merge": "$acceptedSolution.mergeSha" },
-        accepted_solution("$$proof", "$$merge"),
+        doc! { "proof": "$acceptedSolution.proofId", "merge": "$acceptedSolution.mergeSha", "url": "$repository.url" },
+        accepted_solution("$$proof", "$$merge", "$$url"),
         doc! {"_id": 1, "author": 1, "verdict": 1, "pullRequestNumber": 1, "pullRequestCreatedAt": 1,
         "runId": 1, "runAttempt": 1, "runUrl": 1, "proofSha": 1, "trureturingRevision": 1},
     )
@@ -450,14 +459,164 @@ pub(crate) fn settled_catalog_rows() -> Vec<Document> {
     stages
 }
 
-pub(crate) fn contributor_receipts() -> [Document; 4] {
-    batch_receipts(
+pub(crate) fn contributor_receipts() -> impl Iterator<Item = Document> {
+    require_settled_problem().into_iter().chain(batch_receipts(
         "acceptedSolution.proofId",
         "_id",
         doc! {"proof": "$acceptedSolution.proofId", "merge": "$acceptedSolution.mergeSha",
-        "tags": "$tags"},
-        accepted_solution("$catalog.proof", "$catalog.merge"),
-    )
+        "tags": "$tags", "title": "$title", "translations": "$translations", "repositoryUrl": "$repository.url"},
+        accepted_solution("$catalog.proof", "$catalog.merge", "$catalog.repositoryUrl"),
+    ))
+}
+
+pub(crate) fn author_receipts(github_id: &str) -> Document {
+    verified_proofs(doc! {
+        "author.githubId": github_id,
+        "$expr": {"$eq": ["$author.githubId", github_id]},
+    })
+}
+
+// The receipt-first inverse of the catalog join. An explicit receipt problem ID
+// and all five frozen binding fields must agree even when a repository is reused.
+pub(crate) fn author_problem_lookup(
+    accepted_only: bool,
+    mut projection: Document,
+    extra: impl IntoIterator<Item = Document>,
+) -> Document {
+    let mut filter = problems::ready();
+    let binding = catalog_binding();
+    let mut variables = doc! {"citationProblem": "$problemId"};
+    let mut matches = Vec::new();
+    for (field, path) in binding.iter() {
+        variables.insert(field, format!("${field}"));
+        matches.push(doc! {"$eq": [path, format!("$${field}")]});
+    }
+    matches.push(doc! {"$or": [
+        {"$eq": [{"$type": "$$citationProblem"}, "missing"]},
+        {"$eq": ["$problemId", "$$citationProblem"]}
+    ]});
+    let (local, foreign) = if accepted_only {
+        variables.insert("receiptId", "$_id");
+        matches.push(doc! {"$eq": ["$acceptedSolution.proofId", "$$receiptId"]});
+        ("_id", "acceptedSolution.proofId")
+    } else {
+        ("repositoryId", "repository.id")
+    };
+    filter.insert("$expr", doc! {"$and": matches});
+    if !accepted_only {
+        filter.extend(
+            doc! {"title": {"$type": "string", "$ne": ""}, "repository.url": {"$type": "string"}},
+        );
+    }
+    let mut pipeline = vec![doc! {"$match": filter}];
+    if accepted_only {
+        pipeline.extend(require_settled_problem());
+    } else {
+        pipeline.extend([doc! {"$sort": {"problemId": -1}}, doc! {"$limit": 1}]);
+    }
+    pipeline.extend(extra);
+    projection.insert("_id", 0);
+    projection.insert("problemId", 1);
+    doc! {"$lookup": {
+        "from": store::PROBLEMS, "localField": local, "foreignField": foreign,
+        "let": variables, "pipeline": pipeline.into_iter().chain([doc! {"$project": projection}]).collect::<Vec<_>>(),
+        "as": "problem"
+    }}
+}
+
+#[derive(Clone, Default, Deserialize, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ProofHonorsTotals {
+    pub(crate) accepted_solutions: u64,
+    pub(crate) formalizations: u64,
+    pub(crate) open_resolutions: u64,
+    pub(crate) uncategorized: u64,
+    pub(crate) proved: u64,
+    pub(crate) disproved: u64,
+}
+
+impl ProofHonorsTotals {
+    pub(crate) fn consistent(&self) -> bool {
+        catalog_policy::proof_honors_totals_consistent(
+            self.accepted_solutions,
+            self.formalizations,
+            self.open_resolutions,
+            self.uncategorized,
+            self.proved,
+            self.disproved,
+        )
+    }
+
+    pub(crate) const FIELDS: [&'static str; 6] = [
+        "acceptedSolutions",
+        "formalizations",
+        "openResolutions",
+        "uncategorized",
+        "proved",
+        "disproved",
+    ];
+
+    pub(crate) fn accumulators() -> Document {
+        let count = |field: &str, value: &str| doc! {"$sum": {"$cond": [{"$eq": [field, value]}, 1_i64, 0_i64]}};
+        doc! {
+            "acceptedSolutions": {"$sum": 1_i64},
+            "formalizations": count("$category", HonorCategory::Formalization.as_str()),
+            "openResolutions": count("$category", HonorCategory::OpenResolution.as_str()),
+            "uncategorized": count("$category", HonorCategory::Uncategorized.as_str()),
+            "proved": count("$verdict", "proved"),
+            "disproved": count("$verdict", "disproved"),
+        }
+    }
+}
+
+impl HonorCategory {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Formalization => "formalization",
+            Self::OpenResolution => "open-resolution",
+            Self::Uncategorized => "uncategorized",
+        }
+    }
+}
+
+// Use the verified truth table to build the equivalent MongoDB expression.
+pub(crate) fn honor_category(tags: &str) -> Document {
+    let form_keys = doc! {"$map": {
+        "input": {"$filter": {
+            "input": {"$cond": [{"$isArray": tags}, tags, []]},
+            "as": "tag", "cond": {"$eq": ["$$tag.category", "form"]}
+        }},
+        "as": "tag", "in": "$$tag.key"
+    }};
+    let category = |proved, open| catalog_policy::honor_category(proved, open).as_str();
+    doc! {"$let": {
+        "vars": {"forms": form_keys},
+        "in": {"$cond": [
+            {"$in": [crate::tags::PROVED_IN_SOURCE, "$$forms"]},
+            {"$cond": [{"$or": [{"$in": ["open-question", "$$forms"]}, {"$in": ["conjecture", "$$forms"]}]},
+                category(true, true), category(true, false)]},
+            {"$cond": [{"$or": [{"$in": ["open-question", "$$forms"]}, {"$in": ["conjecture", "$$forms"]}]},
+                category(false, true), category(false, false)]}
+        ]}
+    }}
+}
+
+pub(crate) fn accepted_author_receipts(
+    projection: Document,
+    extra: impl IntoIterator<Item = Document>,
+) -> [Document; 4] {
+    [
+        author_problem_lookup(true, projection, extra),
+        doc! {"$unwind": "$problem"},
+        doc! {"$match": {"$expr": accepted_solution(
+            "$problem.acceptedSolution.proofId", "$problem.acceptedSolution.mergeSha", "$problem.repository.url",
+        )}},
+        doc! {"$set": {"verifiedAt": {"$toDate": "$_id"}, "category": honor_category("$problem.tags")}},
+    ]
+}
+
+pub(crate) fn verification_time(field: &str) -> Document {
+    doc! {"$dateToString": {"date": field, "format": "%Y-%m-%dT%H:%M:%SZ"}}
 }
 
 pub(crate) fn with_contribution_receipt() -> Document {
@@ -1746,7 +1905,7 @@ impl AcceptedProofRow {
     }
 }
 
-fn verified_at(id: ObjectId) -> String {
+pub(crate) fn verified_at(id: ObjectId) -> String {
     let timestamp =
         time::OffsetDateTime::from_unix_timestamp(id.timestamp().timestamp_millis() / 1000)
             .expect("ObjectId's u32 timestamp fits OffsetDateTime");
@@ -1775,14 +1934,16 @@ where
     D: serde::Deserializer<'de>,
 {
     let value: Option<String> = optional_attribution(input)?;
-    Ok(value.filter(|raw| receipt::stamp(Some(raw)).is_some()))
+    Ok(value
+        .and_then(|raw| DateTime::parse_rfc3339_str(raw).ok())
+        .and_then(|time| time.try_to_rfc3339_string().ok()))
 }
 
-#[derive(Deserialize, Serialize, utoipa::ToSchema)]
+#[derive(Clone, Deserialize, Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
-struct ProofAuthor {
-    github_id: String,
-    login: String,
+pub(crate) struct ProofAuthor {
+    pub(crate) github_id: String,
+    pub(crate) login: String,
 }
 
 #[derive(Deserialize)]

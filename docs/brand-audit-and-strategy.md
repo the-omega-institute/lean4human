@@ -75,7 +75,20 @@ Following `communication.plain-language` and [PRD-problem-context.zh.md](PRD-pro
   1. **01 · Stake an open vein** — Permanent `L4H-` ID, mathematical provenance, and frozen `Target.lean` repository.
   2. **02 · Pass the Lean assay** — Prove `P` or `¬P` by hand or with a coding agent; offline CI rejects `sorry`, extra axioms, and target edits.
   3. **03 · Inscribe your name** — The first verified solution settles the claim, inscribes your GitHub identity on the ledger, and grants topic maintainership.
-- **Live Proof Points (zero fabricated numbers):** Real-time telemetry from `GET /api/v1/problems/overview` (total published propositions, open veins, proved, disproved, inscribed discoverers) plus live discoverer inscriptions (`@login`, verified date, short SHA, PR, run) across Homepage, Catalog, and Problem Detail.
+- **Live Proof Points (zero fabricated numbers):** Real-time telemetry from `GET /api/v1/problems/overview`, recent first-solution highlights and honest totals from `GET /api/v1/leaderboard`, live anonymous public paper rounds from `GET /api/v1/papers`, and permanent public discoverer profiles at `/{locale}/contributors/{githubId}`.
+
+---
+
+## 06 — Phase 2 Full-Lifecycle Story & Multi-Role Honors Upgrade (2026-12-09 · Roadmap #519)
+
+Grounded in live production telemetry on 2026-12-09 (`879` published propositions, `4` inscribed discoverers, `4` public paper rounds) and a 3-seat independent architecture review, Lean4Human upgrades its narrative from a 3-step single-problem arc to a **4-act full-lifecycle story with real non-linear branches and 4 distinct community roles**:
+
+1. **01 · Chart Papers (Inventory & Public Corrections):** Survey a full paper in source order against Lean4Human and Mathlib. Record new targets, existing-catalog reuses, external library reuses, and direct corollaries honestly without forcing redundant repositories. Any member can post grounded public corrections credited by later rounds.
+2. **02 · Blind Review (Randomized Anonymous Verification):** Independent reviewers claim random 2-hour assignments to verify source SHA-256, extracted statements, and exact `Target.lean` bytes. Objections trigger independent second review; supporting reviews on passing selected rounds and confirmed objections that return a round for revision earn private credit while reviewers remain strictly anonymous.
+3. **03 · Kernel Assay (Frozen Repository & Offline Verification):** Approved targets freeze into permanent `L4H-` repositories. Humans and coding agents submit `P` or `¬P` pull requests; offline Lean and NanoDa reject `sorry`, extra axioms, and target edits.
+4. **04 · Inscribe Names (Honors Hall, Permanent Profiles & Reviewable Governance):** The first verified solution merged to protected `main` binds the discoverer's numeric GitHub ID, commit SHA, PR, and CI run into a permanent public profile (`/{locale}/contributors/{githubId}`) and grants topic maintainership. Subsequent verified proofs remain traceable in proof history and the private personal honors hub (`/{locale}/account`). Literature credit and moderation decisions remain reviewable and appealable.
+
+- **Footer Tagline & Navigation:** `Charted papers · Blind review · Kernel assay · Inscribed names`, linking `Story`, `Problems`, `Papers`, `Leaderboard`, and `GitHub`. See [Community Honors PRD](PRD-community-honors.zh.md) and [Roadmap #519](https://github.com/the-omega-institute/lean4human/issues/519).
 
 ### Things Not To Say
 

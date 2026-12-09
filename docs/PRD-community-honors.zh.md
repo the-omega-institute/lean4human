@@ -13,7 +13,7 @@
 | 个人证明页按当前绑定的 GitHub 数字 ID、题仓和 PR 展示已验证的贡献，含后续解答。公开双榜按每道题的首个已接纳解答计数。个人论文投稿、派单和核验则按已验证的 NyxID 签发方和主体读取。[个人证明](../api/src/contributions.rs) · [公开榜](../api/src/leaderboard.rs) · [个人论文活动](../api/src/papers/activity.rs) | 一位用户可以有三条已验证 PR，同时只持有一道题的首解。需要在数字旁写单位和取得条件。没有 GitHub 绑定的论文参与者也有完整的个人旅程。 |
 | 同次匿名读取论文公开目录返回 4 个轮次，3 个已完成、1 个需修订，响应无下一页。目录面向可公开版本。现行规则已给被采纳清单、支持核验和成立的异议等结果记论文积分。[公开目录](https://lean4human.org/api/v1/papers) · [轮次与资格规则](https://github.com/the-omega-institute/lean4human/blob/59bed7c73b38840c616b6196118ba8e4d4e04a0a/docs/paper-inventories.zh.md) | 可以先把一条成立的纠错讲清楚。按核验人、日期或薄弱分组公开活跃度，很容易让人从少量轮次倒推出作者。 |
 
-实施前复核时，公开分类榜已返回 200。2026-12-09 07:20 UTC 的一次快照中，总榜有 4 个身份，原文已证榜 1 个，猜想或开放问题榜 3 个。先前的 503 与这份结果分别记在各自观察窗口。首期以当前的批量回执查询为基础。[公开分类榜](https://lean4human.org/api/v1/leaderboard) · [批量核验查询](../api/src/proofs.rs)
+实施前复核时，公开分类榜已返回 200。2026-12-09 07:20 UTC 的一次快照中，总榜有 4 个身份，原文已证榜 1 个，猜想或开放问题榜 3 个。2026-12-09 08:10 UTC 再次核查生产接口：公开账本已达 879 道公开题（242 待证、449 已证、188 已否证），4 位已铭刻发现者，公开论文 4 轮（3 完成、1 需修订）；其中 `@auricautolive-cell` 持有 1 道未分类首解，在双分类榜上完全不可见且无可达入口，代表题也仅露出原始 `L4H-...` 长串而非可读题名与核验时间，个人成果仍分散在账号页、Agent 活动页与「我的投稿」三处。先前的 503 与各次实测结果分别记在各自观察窗口。一、二期均以现有业务回执与批量核验查询为基础，不新增独立真源表。[公开分类榜](https://lean4human.org/api/v1/leaderboard) · [批量核验查询](../api/src/proofs.rs)
 
 **待检验的假设**是贡献者收到可解释的反馈后，更愿意完成第二项有用工作。公开快照能说明当前能展示什么，尚无访谈、历史留存、作恶率或申诉改判率能说明社区成员为什么留下。以下设计把这些问题留给试点测量。
 
@@ -130,6 +130,19 @@ flowchart LR
 
 四个子事项按同一固定候选验收。设计为三条实现路径提供契约，分类榜、个人贡献、治理入口各自进展，涉及归属的变更在集成时共同验证。匿名访问与换账号使用相同公开作品对照。发布后从主站取双语页面、代表题和原始回执，同时核对生产部署对应提交。上线后的 28 天观察另按下节执行。[路线图 #501](https://github.com/the-omega-institute/lean4human/issues/501) · [需求与架构 #502](https://github.com/the-omega-institute/lean4human/issues/502) · [公开榜 #503](https://github.com/the-omega-institute/lean4human/issues/503) · [个人贡献 #504](https://github.com/the-omega-institute/lean4human/issues/504) · [纠错与申诉 #505](https://github.com/the-omega-institute/lean4human/issues/505)
 
+### 第二期升级（路线图 #519）：全链路多角色社区荣耀与公开档案
+
+基于第一期上线后对 2026-12-09 生产站的复核，我们运用 `deanpeters/Product-Manager-Skills`（`problem-framing-canvas` → `jobs-to-be-done` → `opportunity-solution-tree` → `customer-journey-map` → `prd-development` → `roadmap-planning`）将社区荣耀体系与全链路故事体系统一升级，填补四处已实证缺口：
+
+| 升级切片 | 解决的实际缺口 | 核心数据与隐私契约 |
+| --- | --- | --- |
+| **榜单焦点、全站总计与隐身发现者显形** | 首页统计 4 位已铭刻发现者，但双分类榜仅显示 3 位（未分类首解作者无解释、无入口）；代表题缺少可读题名与核验时间 | 复用既有 10 分钟 Kameo `ContributorBoard` 与单次 `$facet`：在 `RepresentativeSolution` 补充可选 `titleEn`/`titleZh`/`verifiedAt`；在总榜 `entries` 补充可选 `representative`；新增全站 `recentHighlights`（通过 `$group` 内 `$topN` 汇聚全站最近 3 条已验证首解，含未分类与同作者多条）与截断前 `totals`（由 Verus `proof_honors_totals_consistent` 守恒证明）。公开论文展区不进 10 分钟快照，由前端匿名直读 `GET /api/v1/papers`（`credentials: 'omit'`）确保受限论文即时撤下。 |
+| **公开发现者永久铭刻档案页** (`/{locale}/contributors/{githubId}`) | 全站 `@login` 均不可点击，访客与同行无法一次查看某位发现者的全部已接纳首解作品与分类构成 | 新增公开只读 `GET /api/v1/contributors/{githubId}`（`operationId: getPublicContributorProfile`，`ReadConcern::majority()`，`max_time(3s)`）：严格校验规范正整数 u64（非法 400、零首解 404）；先查 `proofRecords`（复用共享 `author.githubId` 索引）再 `$lookup proofProblems`，仅返回当前有效首解与稳定游标分页（20 条/页）。**绝不读取** `githubBindings`、`papers`、`paperCases` 或任何 NyxID 字段。仅确认的首解作者生成可点击链接（`browserPolicy::contributor_link_allowed`），后续非首解 PR 不生成 404 链接。 |
+| **私有个人荣耀总览中心** (`GET /api/v1/account/honors`) | 个人证明、论文投稿、独立核验、积分额度与申诉分散在三个割裂页面，缺少一屏总览与显式可见性说明 | 严格限定为 **`BrowserSession`-only**（`verified_browser_session`，不向 `NyxIDProxy` 暴露，响应头 `Cache-Control: no-store`）。证明侧复用 `catalog_policy::contribution_access` 读前读后双重核对绑定（未绑定返回 `linked: false` 不报错；并发换绑/解绑返回 `409 github_binding_changed`）。论文侧复用 `papers::community::round_credits` 与单次 `governance` 读取，并由 Verus `publication_policy::confirmed_objection_credit` 严格限定成立异议须同时满足 `changes-requested` + `earnedCredit` + 反对票；受限轮次严格遵循 `publication_policy::activity_context`，不泄露无权标题。同步在 `GET /api/v1/account/contributions` 补充可选 `verdict` 与 `category`。 |
+| **8 项可核验里程碑与三类可见性契约** | 参与者难以一眼分辨“哪件事我已达成”以及“别人能否看见、以什么身份看见” | 零新真源表，全部由实时回执派生，历史缺时间时 `at` 返回 `null` 而不编造；由 Verus `catalog_policy::milestone_visibility` 静态锁定三类可见性：`PublicNamed`（`first_verified_proof`、`first_accepted_solution`、`first_open_resolution`、`first_formalization`）、`PublicPseudonymous`（`first_accepted_paper`、`first_credited_correction`，仅在论文模块使用按账号哈希派生的固定公开代号，跨论文轮次稳定，不关联 GitHub 或 NyxID 原始主体）、`PrivateOnly`（`first_independent_review`、`first_confirmed_objection` 恒为私有）。 |
+
+第二期全部交付物由总路线图与五个垂直切片子事项及上游模板修复共同追踪：[总路线图 #519](https://github.com/the-omega-institute/lean4human/issues/519) · [文档与规格 #520](https://github.com/the-omega-institute/lean4human/issues/520) · [后端荣耀与 Verus #521](https://github.com/the-omega-institute/lean4human/issues/521) · [四幕故事前端 #522](https://github.com/the-omega-institute/lean4human/issues/522) · [荣耀殿堂与个人中心 #523](https://github.com/the-omega-institute/lean4human/issues/523) · [集成验证与生产验收 #524](https://github.com/the-omega-institute/lean4human/issues/524) · [上游模板链接修复 #104 / PR #105](https://github.com/the-omega-institute/lean4human-prover-template/pull/105)。
+
 ## 8. 如何判断是否值得扩大
 
 **主要指标衡量首次贡献者中有多少人在 28 天内再次完成有效贡献。** 分母是某周首次有可确认贡献、且随后已有完整 28 天观察期的主体数。分子是其中在另一道题或另一论文轮次取得第二项独立确认结果的主体数。证明按 GitHub 数字 ID，论文按已验证的签发方与主体分别算，报分子与分母。历史起点不明者单列为「首次观察到」。同对象重复提交、核验重跑、撤销又恢复均不增加人数。没有资格形成分母时显示「样本不足」。
@@ -158,5 +171,9 @@ flowchart LR
 | 正常账号净积分为 3，一张适用新规则的派单逾期未交 | 余额降到 2，页面读回当前 1 篇额度。系统提前释放、旧规则免扣及迟到重放分别按原记账结果说明。已确认的作品仍可查 |
 | 只收到无充分证据的指控，之后又出现足以改正一条归属的新证据 | 单独举报不改变荣誉。责任方确认更正后，只有依赖该条目的展示调整。申诉恢复时保留其他有效限制并向本人说明 |
 | 首次取榜失败、已有成功快照后刷新失败、合法空榜 | 三种状态分别显示不可用、最近成功时间、零条记录。题目详情与个人入口可独立访问。中英文及窄屏均能打开依据 |
+| 仅有未分类首解的发现者（如 1 道缺原文标签的已接纳首解） | 公开榜顶部总计诚实展示全部已铭刻发现者与未分类首解数；总榜区块列出该发现者并可打开代表题与 `/contributors/{githubId}` 永久档案页；双分类榜不为该题虚增计数 |
+| 访问 `/contributors/{githubId}`（有效、无首解、非法 ID） | 有效 ID 显示分类统计、结论统计与稳定分页的首解铭牌列表，绝不出现论文记录或 NyxID 字段；无首解返回 404；非正整数 ID 返回 400；证明历史中的非首解作者不生成指向该页的死链 |
+| 仅浏览器会话调用 `GET /api/v1/account/honors` 与代理/跨账号切换 | 匿名返回 401，`NyxIDProxy` OpenAPI 不公开此操作；响应带 `Cache-Control: no-store`；未绑定 GitHub 时完整返回论文统计与 8 项里程碑；读取期间解绑或换绑返回 `409 github_binding_changed`；跨标签切换账号或返回页面立即刷新并清除旧人私有数据 |
+| 核验者仅参与受限论文轮次或提出被驳回的异议 | `first_confirmed_objection` 仅在 `status == "changes-requested" && earnedCredit && vote.approved == false` 时达成且可见性恒为 `private_only`；受限轮次严守 `activity_context`，不泄露无权查看的论文标题 |
 
 第一轮访谈可从三个具体问题开始。请解题者指出哪一行文字足以给同行引用自己的贡献，请核验者挑出一条希望别人看见和一条只希望自己看见的信息，请治理者演示怎样纠正一次错归。若核验者能准确说出自己的判断改变了哪一步，再观察他是否愿意领取下一篇。若他看懂反馈却因两小时不足而放弃，应该研究任务时限和论文篇幅，继续增加荣誉文案无法解决这个问题。

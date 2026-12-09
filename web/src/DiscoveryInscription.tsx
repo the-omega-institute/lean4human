@@ -2,33 +2,59 @@ import {
   ArrowUpRight, Award, BadgeCheck, Diamond, GitCommitHorizontal, GitPullRequest, Pickaxe, PlayCircle,
 } from 'lucide-react'
 import type { ReactNode } from 'react'
-import { inscriptionDisplay } from './browserPolicy.ts'
-import type { Locale } from './locale'
+import { contributorLinkAllowed, inscriptionDisplay } from './browserPolicy.ts'
+import type { HonorCategory } from './leaderboard'
+import { contributorHref, validGitHubId, type Locale } from './locale'
 import { messages } from './messages'
 import { OriginByline, ProblemContext, TagIcon } from './ProblemContext'
 import { inscriptionDate, problemHref, shortSha } from './problems'
 import type { ProblemSummary, ProofInscription, ProofStatus } from './problems'
 import './inscription.css'
+import './contributor.css'
 
 // The permanent identifier without its title slug, e.g. L4H-20261202-120102-ABCD.
-function stampOf(problemId: string) {
+export function stampOf(problemId: string) {
   return problemId.split('-').slice(0, 4).join('-')
 }
 
 // Places an element where a message has its {key} placeholder.
-function fill(template: string, key: string, value: ReactNode) {
+export function fillTemplate(template: string, key: string, value: ReactNode) {
   const [before, after = ''] = template.split('{' + key + '}')
   return <>{before}{value}{after}</>
 }
 
 function VerifiedDate({ inscription, template }: { inscription: ProofInscription; template: string }) {
   return <span className="inscription-date">
-    {fill(template, 'date', <time dateTime={inscription.verifiedAt}>{inscriptionDate(inscription)}</time>)}
+    {fillTemplate(template, 'date', <time dateTime={inscription.verifiedAt}>{inscriptionDate(inscription)}</time>)}
   </span>
 }
 
 function Login({ login }: { login: string }) {
   return <bdi translate="no">@{login}</bdi>
+}
+
+// The author of a confirmed first accepted solution. Only such authors have a
+// public contributor profile, so later provers must keep a plain handle.
+export function FirstAuthorLogin({ locale, author }: { locale: Locale; author: { githubId: string; login: string } }) {
+  const name = <Login login={author.login} />
+  return contributorLinkAllowed(validGitHubId(author.githubId), true)
+    ? <a className="contributor-link" href={contributorHref(locale, author.githubId)}>{name}</a>
+    : name
+}
+
+const categoryLabels = {
+  formalization: 'formalizations', 'open-resolution': 'openResolutions', uncategorized: 'uncategorized',
+} as const satisfies Record<HonorCategory, string>
+
+export function HonorCategoryPill({ locale, category }: { locale: Locale; category: HonorCategory }) {
+  return <span className="honor-pill" data-category={category}>{messages(locale, 'leaderboard')[categoryLabels[category]]}</span>
+}
+
+export function VerdictBadge({ locale, verdict }: { locale: Locale; verdict: ProofInscription['verdict'] }) {
+  const copy = messages(locale, 'problems')
+  return <span className="honor-verdict" data-verdict={verdict}>
+    <TagIcon category="status" tagKey={verdict} />{copy[verdict === 'proved' ? 'verdictProved' : 'verdictDisproved']}
+  </span>
 }
 
 export function InlineInscriptionBadge({ locale, status, inscription }: {
@@ -40,12 +66,12 @@ export function InlineInscriptionBadge({ locale, status, inscription }: {
   if (display === 'commit') {
     return <span className="inscription-badge" data-display={display}>
       <BadgeCheck size={14} aria-hidden="true" />
-      <span>{fill(copy.verifiedBadge, 'sha', <code>{shortSha(inscription.proofSha)}</code>)}</span>
+      <span>{fillTemplate(copy.verifiedBadge, 'sha', <code>{shortSha(inscription.proofSha)}</code>)}</span>
     </span>
   }
   return <span className="inscription-badge" data-display={display}>
     <Award size={14} aria-hidden="true" />
-    <span>{fill(copy.inscribedBadge, 'login', <span className="inscription-badge-name"><Login login={inscription.author!.login} /></span>)}</span>
+    <span>{fillTemplate(copy.inscribedBadge, 'login', <span className="inscription-badge-name"><FirstAuthorLogin locale={locale} author={inscription.author!} /></span>)}</span>
     <time className="inscription-badge-date" dateTime={inscription.verifiedAt}>{inscriptionDate(inscription)}</time>
   </span>
 }
@@ -70,7 +96,7 @@ export function InscriptionPlate({ locale, problem: specimen }: { locale: Locale
     <div className="plate-nameplate">
       <span className="plate-role">{copy[verdict === 'proved' ? 'firstProver' : 'firstDisprover']}</span>
       {inscription.author
-        ? <strong className="plate-name"><Login login={inscription.author.login} /></strong>
+        ? <strong className="plate-name"><FirstAuthorLogin locale={locale} author={inscription.author} /></strong>
         : <strong className="plate-name plate-name-pending">{copy.attributionPending}</strong>}
       {!inscription.author && <span className="plate-note">{copy.attributionPendingNote}</span>}
       <VerifiedDate inscription={inscription} template={copy.verifiedOn} />
@@ -101,7 +127,7 @@ export function DetailInscriptionPlaque({ locale, status, inscription, sourcesHr
     <h2 id="inscription-heading" className="plaque-role">
       <Award size={16} aria-hidden="true" />{copy[verdict === 'proved' ? 'firstProver' : 'firstDisprover']}
     </h2>
-    {inscription.author ? <p className="plaque-name"><Login login={inscription.author.login} /></p>
+    {inscription.author ? <p className="plaque-name"><FirstAuthorLogin locale={locale} author={inscription.author} /></p>
       : <p className="plaque-name plaque-name-pending">{copy.attributionPending}</p>}
     <p className="plaque-meta">
       <VerifiedDate inscription={inscription} template={copy.verifiedOn} />

@@ -470,14 +470,14 @@ struct ContributionReceipt {
 
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct LiteratureRow {
+pub(crate) struct LiteratureRow {
     #[serde(default)]
     references: Vec<publishing::Reference>,
     verified_contribution: Option<ContributionReceipt>,
 }
 
 impl LiteratureRow {
-    fn public(&self, locale: &str) -> Literature {
+    pub(crate) fn public(&self, locale: &str) -> Literature {
         let verified = self
             .verified_contribution
             .as_ref()
@@ -486,7 +486,7 @@ impl LiteratureRow {
     }
 }
 
-fn publication_time() -> Document {
+pub(crate) fn publication_time() -> Document {
     doc! {"$cond": [
         {"$eq": [{"$type": "$publishedAt"}, "date"]},
         {"$dateToString": {"date": "$publishedAt"}},
@@ -727,14 +727,7 @@ struct OverviewRow {
     unproved_problems: u64,
     proved_problems: u64,
     disproved_problems: u64,
-    discoverers: Vec<Option<OverviewDiscoverer>>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct OverviewDiscoverer {
-    github_id: String,
-    repository_url: String,
+    discoverers: Vec<Option<String>>,
 }
 
 #[derive(Clone, Deserialize, Serialize, ToSchema)]
@@ -773,14 +766,9 @@ async fn catalog_overview(
                 "_id": 0,
                 "status": {"$ifNull": [decision_verdict(), "unproved"]},
                 "discoverer": {"$cond": [
-                    {"$and": [
-                        {"$gt": [{"$size": "$proofConclusion"}, 0]},
-                        {"$gt": [{"$size": "$acceptedSolutionReceipt"}, 0]},
-                        {"$eq": [{"$type": "$repository.url"}, "string"]}
-                    ]},
-                    {"githubId": {"$arrayElemAt": ["$acceptedSolutionReceipt.author.githubId", 0]},
-                        "repositoryUrl": "$repository.url"},
-                    Bson::Null
+                    {"$gt": [{"$size": "$proofConclusion"}, 0]},
+                    {"$ifNull": [{"$arrayElemAt": ["$acceptedSolutionReceipt.author.githubId", 0]}, Bson::Null]},
+                    Bson::Null,
                 ]}
             }},
             doc! {"$group": {
@@ -807,14 +795,7 @@ async fn catalog_overview(
     ) {
         return Err(INVALID_RECORD);
     }
-    let inscribed_discoverers = row
-        .discoverers
-        .into_iter()
-        .flatten()
-        .filter(|entry| repository_url(&entry.repository_url).is_some())
-        .map(|entry| entry.github_id)
-        .collect::<HashSet<_>>()
-        .len() as u64;
+    let inscribed_discoverers = row.discoverers.into_iter().flatten().count() as u64;
     Ok(CatalogOverview {
         updated_at,
         total_problems: row.total_problems,
@@ -1223,6 +1204,15 @@ fn external_url(text: &str) -> Option<Url> {
         url.password().is_some(),
     )
     .then_some(url)
+}
+
+// Stored GitHub repository links have an HTTPS origin and exactly two
+// GitHub path segments. Apply this before grouping or truncating receipts.
+pub(crate) fn valid_repository_url(field: &str) -> Document {
+    doc! {"$regexMatch": {
+        "input": {"$cond": [{"$eq": [{"$type": field}, "string"]}, field, ""]},
+        "regex": r"\A(?i:https://github[.]com)(?::443)?/(?!\.{1,2}/)[A-Za-z0-9._-]+/(?!\.{1,2}(?:/|\z))[A-Za-z0-9._-]+/*\z"
+    }}
 }
 
 pub(crate) fn repository_url(text: &str) -> Option<Url> {

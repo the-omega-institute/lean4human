@@ -2,11 +2,11 @@ import { accountView } from './browserPolicy.ts'
 import type { AssistantHost, Json, ToolResult, z as schemas } from '@chronoai/nyx-assistant-sdk'
 import type { AppConfig } from './config.ts'
 import { locales, portalPages } from './locale.ts'
-import type { Locale, Page } from './locale.ts'
+import type { Locale, Page, RoutePage } from './locale.ts'
 import type { BrowserSession } from './account.ts'
 
 export type Portal = {
-  page: Page
+  page: RoutePage
   locale: Locale
   base: AppConfig
   navigate: (page: Page) => void

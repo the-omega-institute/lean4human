@@ -12,6 +12,17 @@ pub(crate) fn activity_context(readable: bool, own_report: bool, own_ticket: boo
     readable || own_report || own_ticket
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(credited =>
+    ensures credited <==> changes_requested && earned_credit && voted_against,
+))]
+pub(crate) fn confirmed_objection_credit(
+    changes_requested: bool,
+    earned_credit: bool,
+    voted_against: bool,
+) -> bool {
+    changes_requested && earned_credit && voted_against
+}
+
 #[path = "publication_policy/assignment.rs"]
 pub(crate) mod assignment;
 #[path = "papers/execution_policy.rs"]

@@ -1,6 +1,6 @@
 use super::*;
+use crate::catalog_policy::HonorCategory;
 use crate::snapshots::{GetSnapshot, PeriodicSnapshot, SnapshotSource};
-use crate::tags::PROVED_IN_SOURCE;
 use futures_util::TryStreamExt;
 use mongodb::{
     bson::{doc, DateTime, Document},
@@ -23,6 +23,8 @@ pub(super) struct LeaderboardEntry {
     formalizations: i64,
     /// First accepted solutions to problems tagged as conjectures or open questions.
     open_resolutions: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    representative: Option<RepresentativeSolution>,
 }
 
 #[derive(Clone, Deserialize, Serialize, ToSchema)]
@@ -30,6 +32,62 @@ pub(super) struct LeaderboardEntry {
 pub(super) struct RepresentativeSolution {
     problem_id: String,
     verdict: proofs::ProofVerdict,
+    #[serde(
+        default,
+        deserialize_with = "nonblank_title",
+        skip_serializing_if = "Option::is_none"
+    )]
+    title_en: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "nonblank_title",
+        skip_serializing_if = "Option::is_none"
+    )]
+    title_zh: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(format = DateTime)]
+    verified_at: Option<String>,
+}
+
+#[derive(Clone, Deserialize, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct RecentHighlight {
+    problem_id: String,
+    #[serde(
+        default,
+        deserialize_with = "nonblank_title",
+        skip_serializing_if = "Option::is_none"
+    )]
+    title_en: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "nonblank_title",
+        skip_serializing_if = "Option::is_none"
+    )]
+    title_zh: Option<String>,
+    verdict: proofs::ProofVerdict,
+    category: HonorCategory,
+    #[schema(format = DateTime)]
+    verified_at: String,
+    proof_sha: String,
+    pull_request_number: String,
+    author: proofs::ProofAuthor,
+}
+
+fn nonblank_title<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> std::result::Result<Option<String>, D::Error> {
+    Ok(Option::<String>::deserialize(input)?.filter(|title| !title.trim().is_empty()))
+}
+
+#[derive(Clone, Deserialize, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct LeaderboardTotals {
+    discoverers: u64,
+    accepted_solutions: u64,
+    formalizations: u64,
+    open_resolutions: u64,
+    uncategorized: u64,
 }
 
 #[derive(Clone, Deserialize, Serialize, ToSchema)]
@@ -53,6 +111,10 @@ pub(super) struct Rankings {
     formalizations: Vec<CategoryEntry>,
     /// Top 100 with a positive count of solutions to original conjectures or open questions.
     open_resolutions: Vec<CategoryEntry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    recent_highlights: Option<Vec<RecentHighlight>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    totals: Option<LeaderboardTotals>,
 }
 
 #[derive(Clone, Serialize, ToSchema)]
@@ -97,14 +159,21 @@ impl ContributorSource {
     }
 }
 
-// Each verified receipt already belongs to exactly one ready target. Prefer this
-// category, then use the same verification timestamp as the public inscription.
-// category_ranking only exposes the result for authors with a positive count.
-fn representative(category: &str) -> Document {
-    doc! {"$top": {
-        "sortBy": {category: -1, "verifiedAt": -1, "problemId": 1},
-        "output": {"problemId": "$problemId", "verdict": "$verdict"}
-    }}
+fn example() -> Document {
+    doc! {
+        "problemId": "$problemId", "verdict": "$verdict",
+        "titleEn": "$titleEn", "titleZh": "$titleZh",
+        "verifiedAt": proofs::verification_time("$verifiedAt"),
+    }
+}
+
+fn representative(category: Option<&str>) -> Document {
+    let mut sort = Document::new();
+    if let Some(category) = category {
+        sort.insert(category, -1);
+    }
+    sort.extend(doc! {"verifiedAt": -1, "problemId": 1});
+    doc! {"$top": {"sortBy": sort, "output": example()}}
 }
 
 fn category_ranking(count: &str, representative: &str) -> Vec<Document> {
@@ -119,45 +188,46 @@ fn category_ranking(count: &str, representative: &str) -> Vec<Document> {
 async fn ranked_entries(database: &Database) -> Result<Rankings> {
     let mut published = problems::ready();
     published.insert("acceptedSolution.proofId", doc! {"$type": "objectId"});
-    let form_keys = doc! {"$map": {
-        "input": {"$filter": {
-            "input": {"$cond": [{"$isArray": "$catalog.tags"}, "$catalog.tags", []]},
-            "as": "tag", "cond": {"$eq": ["$$tag.category", "form"]}
-        }},
-        "as": "tag", "in": "$$tag.key"
-    }};
     let mut stages = vec![doc! {"$match": published}];
     stages.extend(proofs::contributor_receipts());
+    let mut highlight = example();
+    // Retain the BSON date for the global sort and format it after the limit.
+    highlight.extend(
+        doc! {"verifiedAt": "$verifiedAt", "category": "$category", "proofSha": "$proofSha",
+        "pullRequestNumber": "$pullRequestNumber",
+        "author": {"githubId": "$author.githubId", "login": "$author.login"}},
+    );
+    let mut group = proofs::ProofHonorsTotals::accumulators();
+    group.extend(doc! {
+        "_id": "$author.githubId",
+        "overallExample": representative(None),
+        "formalizationExample": representative(Some("isFormalization")),
+        "openResolutionExample": representative(Some("isOpenResolution")),
+        "recent": {"$topN": {"n": 3, "sortBy": {"verifiedAt": -1, "problemId": 1}, "output": highlight}},
+        "login": {"$top": {
+            "sortBy": {"numericRun": -1, "runAttempt": -1, "author.login": 1},
+            "output": "$author.login"
+        }},
+    });
+    let mut totals = doc! {"_id": null, "discoverers": {"$sum": 1_i64}};
+    for field in proofs::ProofHonorsTotals::FIELDS {
+        totals.insert(field, doc! {"$sum": format!("${field}")});
+    }
     stages.extend([
         doc! {"$project": {
             "author": 1, "verdict": 1, "problemId": "$catalog.problemId",
             "verifiedAt": {"$toDate": "$_id"},
-            "numericRun": {"$toDecimal": "$runId"},
-            "runAttempt": 1,
-            "formKeys": form_keys
+            "titleEn": {"$ifNull": ["$catalog.translations.en.title", "$catalog.title"]},
+            "titleZh": "$catalog.translations.zh.title",
+            "numericRun": {"$toDecimal": "$runId"}, "runAttempt": 1,
+            "proofSha": 1, "pullRequestNumber": 1,
+            "category": proofs::honor_category("$catalog.tags"),
         }},
         doc! {"$set": {
-            "provedInSource": {"$in": [PROVED_IN_SOURCE, "$formKeys"]},
-            "openInSource": {"$or": [
-                {"$in": ["open-question", "$formKeys"]}, {"$in": ["conjecture", "$formKeys"]}
-            ]}
+            "isFormalization": {"$eq": ["$category", HonorCategory::Formalization.as_str()]},
+            "isOpenResolution": {"$eq": ["$category", HonorCategory::OpenResolution.as_str()]},
         }},
-        doc! {"$set": {
-            "isFormalization": {"$and": ["$provedInSource", {"$not": ["$openInSource"]}]},
-            "isOpenResolution": {"$and": ["$openInSource", {"$not": ["$provedInSource"]}]}
-        }},
-        doc! {"$group": {
-            "_id": "$author.githubId",
-            "acceptedSolutions": {"$sum": 1_i64},
-            "formalizations": {"$sum": {"$cond": ["$isFormalization", 1_i64, 0_i64]}},
-            "openResolutions": {"$sum": {"$cond": ["$isOpenResolution", 1_i64, 0_i64]}},
-            "formalizationExample": representative("isFormalization"),
-            "openResolutionExample": representative("isOpenResolution"),
-            "login": {"$top": {
-                "sortBy": {"numericRun": -1, "runAttempt": -1, "author.login": 1},
-                "output": "$author.login"
-            }}
-        }},
+        doc! {"$group": group},
         doc! {"$set": {"numericId": {"$toDecimal": "$_id"}}},
         doc! {"$facet": {
             "entries": [
@@ -165,23 +235,61 @@ async fn ranked_entries(database: &Database) -> Result<Rankings> {
                 {"$limit": LIMIT},
                 {"$project": {
                     "_id": 0, "githubId": "$_id", "login": 1, "acceptedSolutions": 1,
-                    "formalizations": 1, "openResolutions": 1
+                    "formalizations": 1, "openResolutions": 1, "representative": "$overallExample"
                 }}
             ],
             "formalizations": category_ranking("formalizations", "$formalizationExample"),
-            "openResolutions": category_ranking("openResolutions", "$openResolutionExample")
+            "openResolutions": category_ranking("openResolutions", "$openResolutionExample"),
+            "recentHighlights": [
+                {"$unwind": "$recent"}, {"$replaceWith": "$recent"},
+                {"$sort": {"verifiedAt": -1, "problemId": 1}}, {"$limit": 3},
+                {"$set": {"verifiedAt": proofs::verification_time("$verifiedAt")}},
+            ],
+            "totalsRows": [{"$group": totals}],
+
         }},
     ]);
-    database
+    #[derive(Deserialize)]
+    struct TotalsRow {
+        discoverers: u64,
+        #[serde(flatten)]
+        proof: proofs::ProofHonorsTotals,
+    }
+
+    #[derive(Deserialize)]
+    struct ResultRow {
+        #[serde(flatten)]
+        rankings: Rankings,
+        #[serde(rename = "totalsRows")]
+        totals_rows: Vec<TotalsRow>,
+    }
+
+    let mut row = database
         .collection::<Document>("proofProblems")
         .aggregate(stages)
-        .with_type::<Rankings>()
+        .with_type::<ResultRow>()
         .collation(problems::catalog_collation())
         .max_time(Duration::from_secs(3))
         .await?
         .try_next()
         .await?
-        .ok_or(BAD_DATA)
+        .ok_or(BAD_DATA)?;
+    let (discoverers, proof) = row
+        .totals_rows
+        .pop()
+        .map(|row| (row.discoverers, row.proof))
+        .unwrap_or_default();
+    if !proof.consistent() {
+        return Err(BAD_DATA);
+    }
+    row.rankings.totals = Some(LeaderboardTotals {
+        discoverers,
+        accepted_solutions: proof.accepted_solutions,
+        formalizations: proof.formalizations,
+        open_resolutions: proof.open_resolutions,
+        uncategorized: proof.uncategorized,
+    });
+    Ok(row.rankings)
 }
 
 /// Rank public proof contributors by first accepted solutions, refreshed in ten-minute UTC windows.

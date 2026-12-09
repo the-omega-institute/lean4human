@@ -1,0 +1,146 @@
+/* Personal honors hub: two balanced archival cards over a milestone plaque grid.
+   Also styles the paper standing strip on the activity page and the honor
+   badges on account contribution rows. */
+.honors-hub {
+  display: grid; gap: 16px; max-width: 62rem; margin: 0 0 14px;
+  padding: clamp(14px, 2vw, 24px);
+  border: 1px solid var(--line); border-radius: 6px; background: var(--panel);
+  box-shadow: var(--specular-top), var(--depth-shadow-soft);
+  overflow-wrap: anywhere;
+}
+.honors-hub-heading { display: grid; gap: 4px; }
+.honors-hub-heading h2 {
+  display: flex; align-items: center; gap: 8px;
+  font: 600 var(--section-title)/1.25 var(--heading-font, var(--font)); letter-spacing: var(--heading-tracking);
+}
+.honors-hub-heading h2 svg, .honors-card h3 svg { flex: none; color: var(--text-accent); }
+.honors-hub-heading p, .honors-card-note { color: var(--muted); max-width: 72ch; }
+.honors-state { display: grid; justify-items: start; gap: 8px; }
+.honors-state p[role='alert'] { color: var(--danger); }
+
+.honors-summary { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; align-items: stretch; }
+.honors-card {
+  display: flex; flex-direction: column; gap: 12px; min-width: 0;
+  padding: clamp(14px, 1.6vw, 20px);
+  border: 1px solid var(--gold-border); border-radius: 4px;
+  background: linear-gradient(180deg, color-mix(in srgb, #e7c278 5%, var(--panel-raised)), var(--panel) 70%);
+  box-shadow: var(--specular-gold);
+}
+.honors-card h3 { display: flex; align-items: center; gap: 8px; font: 600 1rem/1.3 var(--heading-font, var(--font)); }
+.honors-counts {
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 1px; margin: 0; border: 1px solid var(--line); border-radius: 4px;
+  background: var(--line); overflow: hidden;
+}
+/* Values sit on a shared baseline even when a label wraps. */
+.honors-counts > div, .honors-balance > div, .honors-strip-counts > div {
+  display: grid; grid-template-rows: 1fr auto; gap: 2px; min-width: 0;
+}
+.honors-counts > div { padding: 9px 11px; background: var(--panel); }
+.honors-counts[data-lead] > div:first-child { grid-column: 1 / -1; }
+.honors-counts dt, .honors-balance dt, .honors-strip-counts dt { color: var(--muted); font-size: .75rem; line-height: 1.35; }
+.honors-counts dd, .honors-balance dd, .honors-strip-counts dd {
+  font: 650 1.25rem/1.2 var(--heading-font, var(--font)); font-variant-numeric: tabular-nums;
+}
+.honors-counts > div:nth-child(2) dd { color: var(--text-accent); }
+.honors-latest {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 2px 12px;
+  color: var(--muted); font-size: .8125rem; font-variant-numeric: tabular-nums;
+}
+.honors-latest a { color: var(--text-accent); text-decoration: underline; text-underline-offset: .2em; }
+.honors-latest code { font: .75rem/1.4 var(--mono); }
+.honors-profile-link { align-self: flex-start; margin-top: auto; }
+
+.honors-standing {
+  display: grid; gap: 2px; padding: 8px 12px;
+  border-inline-start: 3px solid var(--positive); border-radius: 3px;
+  background: color-mix(in srgb, var(--positive) 7%, var(--panel));
+}
+.honors-standing strong { font-weight: 600; }
+.honors-standing p { color: var(--muted); font-size: .8125rem; }
+.honors-standing[data-status='downgraded'] {
+  border-inline-start-color: var(--accent); background: color-mix(in srgb, var(--accent) 9%, var(--panel));
+}
+.honors-standing[data-status='banned'] {
+  border-inline-start-color: var(--danger); background: color-mix(in srgb, var(--danger) 9%, var(--panel));
+}
+.honors-standing[data-status='banned'] strong { color: var(--danger); }
+
+.honors-balance {
+  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px 12px;
+  margin: 0; padding-top: 10px; border-top: 1px solid var(--line);
+}
+.honors-balance dd { font-size: 1.0625rem; }
+.honors-card-links { display: flex; flex-wrap: wrap; gap: 4px 18px; margin-top: auto; }
+.honors-card-links a {
+  display: inline-flex; align-items: center; gap: 5px; min-height: 32px;
+  color: var(--text-accent); font-weight: 600; font-size: .8125rem;
+}
+.honors-card-links a:hover { text-decoration: underline; text-underline-offset: .2em; }
+
+/* Milestones: earned plaques glow gold; pending ones stay calm and muted. */
+.honors-milestones { display: grid; gap: 8px; }
+.honors-milestones h3 { font: 600 1rem/1.3 var(--heading-font, var(--font)); }
+.honors-milestone-grid {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px;
+  margin: 4px 0 0; padding: 0; list-style: none;
+}
+.honors-milestone {
+  display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 10px; align-items: start;
+  padding: 12px 14px; border: 1px solid var(--line); border-radius: 4px;
+  background: var(--panel-raised);
+}
+.honors-milestone[data-earned='true'] {
+  border-color: var(--gold-border);
+  background: linear-gradient(180deg, color-mix(in srgb, #e7c278 8%, var(--panel-raised)), var(--panel) 80%);
+  box-shadow: var(--specular-gold), 0 14px 32px -24px var(--gold-glow);
+}
+.honors-milestone-mark { display: grid; place-items: center; width: 28px; height: 28px; color: var(--subtle); }
+.honors-milestone[data-earned='true'] .honors-milestone-mark { color: var(--positive); }
+.honors-milestone-body { display: grid; gap: 4px; min-width: 0; justify-items: start; }
+.honors-milestone h4 { margin: 0; font: 600 .9375rem/1.35 var(--heading-font, var(--font)); }
+.honors-milestone[data-earned='false'] h4 { color: var(--muted); }
+.honors-milestone-status { color: var(--muted); font-size: .8125rem; font-variant-numeric: tabular-nums; }
+.honors-milestone[data-earned='true'] .honors-milestone-status { color: var(--text-accent); }
+.honors-milestone-hint { color: var(--subtle); font-size: .8125rem; }
+.honors-visibility {
+  display: inline-flex; align-items: center; gap: 5px; max-width: 100%;
+  margin-top: 2px; padding: 1px 8px; border: 1px solid var(--line); border-radius: 999px;
+  font: 600 .6875rem/1.55 var(--font); letter-spacing: .02em;
+}
+.honors-visibility svg { flex: none; }
+.honors-visibility[data-visibility='public_named'] {
+  color: var(--text-accent); border-color: var(--gold-border); background: var(--gold-soft);
+}
+.honors-visibility[data-visibility='public_pseudonymous'] {
+  color: var(--positive);
+  border-color: color-mix(in srgb, var(--positive) 36%, var(--line));
+  background: color-mix(in srgb, var(--positive) 8%, var(--panel));
+}
+.honors-visibility[data-visibility='private_only'] {
+  color: var(--fg); border-style: dashed; border-color: var(--subtle); background: var(--bg);
+}
+
+/* Paper standing strip on the activity page. */
+.honors-strip {
+  display: grid; gap: 10px; max-width: 62rem; margin: 6px 0 14px; padding: 14px 16px;
+  border: 1px solid var(--line); border-inline-start: 3px solid var(--gold-border); border-radius: 6px;
+  background: var(--panel); box-shadow: var(--specular-top);
+}
+.honors-strip h2 { color: var(--text-accent); }
+.honors-strip-counts { display: flex; flex-wrap: wrap; gap: 8px 26px; margin: 0; }
+
+/* Verdict and category on account contribution rows. */
+.account-contribution-tags { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin-top: 4px; }
+.account-contribution-tags p { margin: 0; }
+
+@media (max-width: 48rem) {
+  .honors-summary, .honors-milestone-grid { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 30rem) {
+  .honors-balance { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .honors-counts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (pointer: coarse) {
+  .honors-card-links a, .honors-latest a { display: inline-flex; align-items: center; min-height: 44px; }
+}

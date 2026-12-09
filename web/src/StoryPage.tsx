@@ -1,27 +1,33 @@
 import { useEffect, useState } from 'react'
+import type { ComponentType } from 'react'
 import {
-  ArrowRight, Award, Ban, Fingerprint, FileCode2, GitPullRequest, Link2, Pickaxe, ScanLine, Scale,
+  ArrowRight, Award, Ban, CornerDownRight, EyeOff, FilePlus, FileSearch, Gavel, Library, Link2, ListChecks,
+  Lock, Pickaxe, ScanLine, Scale, Trophy, UserRound,
 } from 'lucide-react'
+import type { LucideIcon } from 'lucide-react'
 import { InscriptionPlate } from './DiscoveryInscription'
 import { LedgerTelemetry } from './HomePage'
 import { MathObservatory3D } from './MathObservatory3D'
 import { pageHref } from './locale'
 import type { Locale } from './locale'
 import { messages } from './messages'
+import { paperHref } from './paperRoutes'
 import { ProblemContext, TagIcon } from './ProblemContext'
 import { allProblems, browseProblems, catalogHref, problemHref } from './problems'
 import type { ProblemSummary } from './problems'
 import './story.css'
 
 const settledFilters = { ...allProblems, tags: [{ category: 'status' as const, key: 'proved' }, { category: 'status' as const, key: 'disproved' }] }
+const unprovedFilters = { ...allProblems, tags: [{ category: 'status' as const, key: 'unproved' }] }
 const shownPlates = 6
+const shownRounds = 3
 
 function newestFirst(left: ProblemSummary, right: ProblemSummary) {
   const time = (problem: ProblemSummary) => problem.inscription ? Date.parse(problem.inscription.verifiedAt) : 0
   return time(right) - time(left)
 }
 
-function LiveLedger({ locale }: { locale: Locale }) {
+function LedgerPlates({ locale }: { locale: Locale }) {
   const copy = messages(locale, 'story')
   const problemCopy = messages(locale, 'problems')
   const [attempt, setAttempt] = useState(0)
@@ -60,13 +66,8 @@ function LiveLedger({ locale }: { locale: Locale }) {
     </>
   }
 
-  return <section className="story-section story-ledger" aria-labelledby="ledger-proof-heading">
-    <header className="story-section-heading">
-      <p className="engraved-label">{copy.liveEyebrow}</p>
-      <h2 id="ledger-proof-heading">{copy.liveTitle}</h2>
-      <p>{copy.liveIntro}</p>
-    </header>
-    <LedgerTelemetry locale={locale} />
+  return <section className="story-ledger-block" aria-labelledby="ledger-plates-heading">
+    <h3 id="ledger-plates-heading" className="story-ledger-subtitle">{copy.livePlatesTitle}</h3>
     {body}
     <a className="catalog-text-link story-ledger-all" href={catalogHref(locale, settledFilters)}>
       {copy.liveAll}<ArrowRight size={15} aria-hidden="true" />
@@ -74,27 +75,216 @@ function LiveLedger({ locale }: { locale: Locale }) {
   </section>
 }
 
+type PaperRound = { id: string; title: string; status: string; pointCount: number }
+type LoadedRounds = {
+  copy: Record<string, string>
+  Status: ComponentType<{ status: string; copy: Record<string, string> }>
+  rounds: PaperRound[]
+}
+
+// Paper copy and the paper modules stay in the lazily loaded papers chunk;
+// this strip fetches them with its data rather than growing the main bundle.
+const paperCopies: Record<string, () => Promise<{ default: Record<string, string> }>> = {
+  en: () => import('./messages/en/papers.json'),
+  zh: () => import('./messages/zh/papers.json'),
+}
+
+function readPaperRounds(locale: Locale, signal: AbortSignal): Promise<LoadedRounds> {
+  return Promise.all([
+    (paperCopies[locale] ?? paperCopies.en)(),
+    import('./PaperProgress'),
+    // Anonymous (credentials: 'omit') and uncached, outside the 10-minute
+    // leaderboard snapshot: a round that leaves the public catalog leaves here too.
+    import('./papers').then(({ paperList, paperRequest }) => paperRequest('/api/v1/papers', null, { signal }).then(paperList.parse)),
+  ]).then(([copy, { PaperStatus }, page]) => ({ copy: copy.default, Status: PaperStatus, rounds: page.papers.slice(0, shownRounds) }))
+}
+
+// A tab that becomes visible again or returns from the back-forward cache reads
+// the rounds anew, so a round withdrawn or restricted meanwhile leaves the strip.
+function LedgerPaperRounds({ locale }: { locale: Locale }) {
+  const copy = messages(locale, 'story')
+  const [attempt, setAttempt] = useState(0)
+  const [loaded, setLoaded] = useState<{ locale: Locale; attempt: number; result: LoadedRounds | 'error' }>()
+  useEffect(() => {
+    const request = new AbortController()
+    void readPaperRounds(locale, request.signal).then(
+      result => { if (!request.signal.aborted) setLoaded({ locale, attempt, result }) },
+      () => { if (!request.signal.aborted) setLoaded({ locale, attempt, result: 'error' }) },
+    )
+    return () => request.abort()
+  }, [locale, attempt])
+  useEffect(() => {
+    const visible = () => { if (document.visibilityState === 'visible') setAttempt(value => value + 1) }
+    const restored = (event: PageTransitionEvent) => { if (event.persisted) setAttempt(value => value + 1) }
+    document.addEventListener('visibilitychange', visible)
+    window.addEventListener('pageshow', restored)
+    return () => {
+      document.removeEventListener('visibilitychange', visible)
+      window.removeEventListener('pageshow', restored)
+    }
+  }, [])
+  const result = loaded?.locale === locale && loaded.attempt === attempt ? loaded.result : undefined
+
+  let body
+  if (result === undefined) body = <p className="story-ledger-message" role="status">{copy.livePapersLoading}</p>
+  else if (result === 'error') body = <p className="story-ledger-message" role="alert">
+    {copy.livePapersError} <button type="button" className="home-retry" onClick={() => setAttempt(value => value + 1)}>{copy.retry}</button>
+  </p>
+  else if (result.rounds.length === 0) body = <p className="story-ledger-message">{copy.livePapersEmpty}</p>
+  else {
+    const { copy: paperCopy, Status, rounds } = result
+    body = <ul className="story-rounds">
+      {rounds.map(round => <li key={round.id}>
+        <a className="story-round" href={paperHref(locale, { id: round.id })}>
+          <span className="story-round-title">{round.title}</span>
+          <span className="story-round-meta">
+            <Status status={round.status} copy={paperCopy} />
+            <span>{round.pointCount} {round.pointCount === 1 ? paperCopy.point : paperCopy.points}</span>
+          </span>
+        </a>
+      </li>)}
+    </ul>
+  }
+
+  return <section className="story-ledger-block" aria-labelledby="ledger-papers-heading">
+    <h3 id="ledger-papers-heading" className="story-ledger-subtitle">{copy.livePapersTitle}</h3>
+    <p className="story-ledger-note">{copy.livePapersNote}</p>
+    {body}
+    <a className="catalog-text-link story-ledger-all" href={pageHref(locale, 'papers')}>
+      {copy.livePapersAll}<ArrowRight size={15} aria-hidden="true" />
+    </a>
+  </section>
+}
+
+function LiveLedger({ locale }: { locale: Locale }) {
+  const copy = messages(locale, 'story')
+  return <section className="story-section story-ledger" aria-labelledby="ledger-proof-heading">
+    <header className="story-section-heading">
+      <p className="engraved-label">{copy.liveEyebrow}</p>
+      <h2 id="ledger-proof-heading">{copy.liveTitle}</h2>
+      <p>{copy.liveIntro}</p>
+    </header>
+    <LedgerTelemetry locale={locale} />
+    <LedgerPlates locale={locale} />
+    <LedgerPaperRounds locale={locale} />
+  </section>
+}
+
+type Fact = { term: string; detail: string }
+
+function FourActs({ locale }: { locale: Locale }) {
+  const copy = messages(locale, 'story')
+  const ordinal = new Intl.NumberFormat(locale, { minimumIntegerDigits: 2 })
+  const branches: { kind: string; icon: LucideIcon; label: string; text: string }[] = [
+    { kind: 'create', icon: FilePlus, label: copy.branchCreate, text: copy.branchCreateText },
+    { kind: 'local', icon: Link2, label: copy.branchLocal, text: copy.branchLocalText },
+    { kind: 'external', icon: Library, label: copy.branchExternal, text: copy.branchExternalText },
+    { kind: 'derived', icon: CornerDownRight, label: copy.branchDerived, text: copy.branchDerivedText },
+  ]
+  const acts: { key: string; icon: LucideIcon; name: string; kicker: string; text: string; facts?: Fact[] }[] = [
+    { key: 'chart', icon: FileSearch, name: copy.actChartName, kicker: copy.actChartKicker, text: copy.actChartText },
+    { key: 'review', icon: EyeOff, name: copy.actReviewName, kicker: copy.actReviewKicker, text: copy.actReviewText, facts: [
+      { term: copy.actReviewObjection, detail: copy.actReviewObjectionText },
+      { term: copy.actReviewCredit, detail: copy.actReviewCreditText },
+    ] },
+    { key: 'assay', icon: ScanLine, name: copy.actAssayName, kicker: copy.actAssayKicker, text: copy.actAssayText, facts: [
+      { term: copy.actAssayFrozen, detail: copy.actAssayFrozenText },
+      { term: copy.actAssayRejected, detail: copy.actAssayRejectedText },
+    ] },
+    { key: 'inscribe', icon: Award, name: copy.actInscribeName, kicker: copy.actInscribeKicker, text: copy.actInscribeText, facts: [
+      { term: copy.actInscribeLater, detail: copy.actInscribeLaterText },
+      { term: copy.actInscribeReview, detail: copy.actInscribeReviewText },
+    ] },
+  ]
+
+  return <section className="story-section" aria-labelledby="acts-heading">
+    <header className="story-section-heading">
+      <p className="engraved-label">{copy.actsEyebrow}</p>
+      <h2 id="acts-heading">{copy.actsTitle}</h2>
+      <p>{copy.actsIntro}</p>
+    </header>
+    <ol className="story-acts">
+      {acts.map(({ key, icon: Icon, name, kicker, text, facts }, index) => <li className="story-act" key={key}>
+        <span className="story-act-node"><Icon size={20} strokeWidth={1.75} aria-hidden="true" /></span>
+        <div className="story-act-heading">
+          <p className="engraved-label">{copy.actLabel.replace('{n}', ordinal.format(index + 1))}</p>
+          <h3 id={'act-' + key}>{name}</h3>
+          <p className="story-act-kicker">{kicker}</p>
+        </div>
+        <div className="story-act-body">
+          <p>{text}</p>
+          {key === 'chart' && <div className="story-branches">
+            <p className="story-branches-title" id="act-chart-branches">{copy.actChartBranches}</p>
+            <ul aria-labelledby="act-chart-branches">
+              {branches.map(({ kind, icon: BranchIcon, label, text }) => <li key={kind} data-kind={kind}>
+                <BranchIcon size={16} strokeWidth={1.75} aria-hidden="true" />
+                <p><strong>{label}</strong><span>{text}</span></p>
+              </li>)}
+            </ul>
+            <p className="story-branches-note">{copy.actChartNote}</p>
+          </div>}
+          {facts && <dl className="story-act-facts">
+            {facts.map(({ term, detail }) => <div key={term}><dt>{term}</dt><dd>{detail}</dd></div>)}
+          </dl>}
+        </div>
+      </li>)}
+    </ol>
+  </section>
+}
+
+function CommunityRoles({ locale }: { locale: Locale }) {
+  const copy = messages(locale, 'story')
+  const roles: { visibility: string; icon: LucideIcon; name: string; badge: string; shown: string; record: string }[] = [
+    { visibility: 'public-named', icon: Award, name: copy.roleProver, badge: copy.roleProverBadge, shown: copy.roleProverPublic, record: copy.roleProverRecord },
+    { visibility: 'public-pseudonymous', icon: FileSearch, name: copy.roleCharter, badge: copy.roleCharterBadge, shown: copy.roleCharterPublic, record: copy.roleCharterRecord },
+    { visibility: 'private-only', icon: EyeOff, name: copy.roleReviewer, badge: copy.roleReviewerBadge, shown: copy.roleReviewerPublic, record: copy.roleReviewerRecord },
+    { visibility: 'role-bound', icon: Gavel, name: copy.roleSteward, badge: copy.roleStewardBadge, shown: copy.roleStewardPublic, record: copy.roleStewardRecord },
+  ]
+  return <section className="story-section" aria-labelledby="roles-heading">
+    <header className="story-section-heading">
+      <p className="engraved-label">{copy.rolesEyebrow}</p>
+      <h2 id="roles-heading">{copy.rolesTitle}</h2>
+      <p>{copy.rolesIntro}</p>
+    </header>
+    <ul className="story-roles">
+      {roles.map(({ visibility, icon: Icon, name, badge, shown, record }) => <li className="story-role" key={visibility} data-visibility={visibility}>
+        <span className="story-role-icon"><Icon size={18} strokeWidth={1.75} aria-hidden="true" /></span>
+        <h3>{name}</h3>
+        <p className="story-role-badge">{badge}</p>
+        <dl>
+          <div><dt>{copy.rolePublicLabel}</dt><dd>{shown}</dd></div>
+          <div><dt>{copy.roleRecordLabel}</dt><dd>{record}</dd></div>
+        </dl>
+      </li>)}
+    </ul>
+  </section>
+}
+
 export function StoryPage({ locale }: { locale: Locale }) {
   const copy = messages(locale, 'story')
   const tenets = [
-    { name: copy.tenetVein, text: copy.tenetVeinText },
+    { name: copy.tenetChart, text: copy.tenetChartText },
     { name: copy.tenetAssay, text: copy.tenetAssayText },
     { name: copy.tenetName, text: copy.tenetNameText },
   ]
   const holds = [
-    { icon: Pickaxe, title: copy.holdsVein, text: copy.holdsVeinText },
+    { icon: FileSearch, title: copy.holdsChart, text: copy.holdsChartText },
+    { icon: EyeOff, title: copy.holdsReview, text: copy.holdsReviewText },
     { icon: ScanLine, title: copy.holdsAssay, text: copy.holdsAssayText },
     { icon: Award, title: copy.holdsName, text: copy.holdsNameText },
   ]
   const stops = [
     { icon: Scale, title: copy.stopsHistory, text: copy.stopsHistoryText },
+    { icon: ListChecks, title: copy.stopsStages, text: copy.stopsStagesText },
+    { icon: Link2, title: copy.stopsDisposition, text: copy.stopsDispositionText },
+    { icon: Lock, title: copy.stopsAnonymity, text: copy.stopsAnonymityText },
     { icon: Ban, title: copy.stopsHype, text: copy.stopsHypeText },
   ]
-  const chain = [
-    { icon: FileCode2, title: copy.chainTarget, text: copy.chainTargetText },
-    { icon: GitPullRequest, title: copy.chainPr, text: copy.chainPrText },
-    { icon: ScanLine, title: copy.chainAssay, text: copy.chainAssayText },
-    { icon: Fingerprint, title: copy.chainInscription, text: copy.chainInscriptionText },
+  const paths = [
+    { icon: Pickaxe, title: copy.pathVeins, text: copy.pathVeinsText, href: catalogHref(locale, unprovedFilters) },
+    { icon: FileSearch, title: copy.pathPapers, text: copy.pathPapersText, href: pageHref(locale, 'papers') },
+    { icon: Trophy, title: copy.pathHonors, text: copy.pathHonorsText, href: pageHref(locale, 'leaderboard') },
+    { icon: UserRound, title: copy.pathAccount, text: copy.pathAccountText, href: pageHref(locale, 'account') },
   ]
   const ordinal = new Intl.NumberFormat(locale, { minimumIntegerDigits: 2 })
 
@@ -119,6 +309,9 @@ export function StoryPage({ locale }: { locale: Locale }) {
       <p className="story-signoff">{copy.manifestoClose}</p>
     </section>
 
+    <FourActs locale={locale} />
+    <CommunityRoles locale={locale} />
+
     <section className="story-section" aria-labelledby="metaphor-heading">
       <header className="story-section-heading">
         <p className="engraved-label">{copy.metaphorEyebrow}</p>
@@ -142,35 +335,25 @@ export function StoryPage({ locale }: { locale: Locale }) {
       </div>
     </section>
 
-    <section className="story-section" aria-labelledby="chain-heading">
-      <header className="story-section-heading">
-        <p className="engraved-label">{copy.chainEyebrow}</p>
-        <h2 id="chain-heading">{copy.chainTitle}</h2>
-        <p>{copy.chainIntro}</p>
-      </header>
-      <ol className="story-chain">
-        {chain.map(({ icon: Icon, title, text }, index) => <li key={index}>
-          <span className="story-chain-node"><Icon size={20} strokeWidth={1.75} aria-hidden="true" /></span>
-          <span className="story-chain-number" aria-hidden="true">{ordinal.format(index + 1)}</span>
-          <h3>{title}</h3>
-          <p>{text}</p>
-        </li>)}
-      </ol>
-    </section>
-
     <LiveLedger locale={locale} />
 
     <section className="story-closing" aria-labelledby="closing-heading">
       <h2 id="closing-heading">{copy.closingTitle}</h2>
       <p>{copy.closingText}</p>
-      <div className="story-closing-actions">
-        <a className="primary-button" href={catalogHref(locale, { ...allProblems, tags: [{ category: 'status', key: 'unproved' }] })}>
-          <Pickaxe size={16} aria-hidden="true" />{copy.closingCatalog}<ArrowRight size={16} aria-hidden="true" />
-        </a>
-        <a className="secondary-button" href={pageHref(locale, 'account')}>
-          <Link2 size={16} aria-hidden="true" />{copy.closingAccount}
-        </a>
-      </div>
+      <nav className="story-paths" aria-label={copy.closingPaths}>
+        <ul>
+          {paths.map(({ icon: Icon, title, text, href }) => <li key={title}>
+            <a className="story-path" href={href}>
+              <span className="story-path-head">
+                <Icon size={18} strokeWidth={1.75} aria-hidden="true" />
+                <span className="story-path-title">{title}</span>
+                <ArrowRight className="story-path-arrow" size={16} aria-hidden="true" />
+              </span>
+              <span className="story-path-text">{text}</span>
+            </a>
+          </li>)}
+        </ul>
+      </nav>
     </section>
   </main>
 }

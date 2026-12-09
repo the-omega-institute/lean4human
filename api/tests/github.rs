@@ -449,7 +449,7 @@ async fn github_binding_preserves_both_unique_owners_and_updates_the_same_id() {
     app.store.db.drop().await.unwrap();
 }
 
-fn problem(id: &str, stage: &str, repository: &str, slug: &str) -> Document {
+pub(super) fn problem(id: &str, stage: &str, repository: &str, slug: &str) -> Document {
     doc! {
         "problemId": id, "stage": stage, "title": "Proof problem",
         "repository": {"id": repository, "installationId": "123", "url": format!("https://github.com/lean4human/{slug}")},
@@ -459,7 +459,14 @@ fn problem(id: &str, stage: &str, repository: &str, slug: &str) -> Document {
 }
 
 // Start with exactly the normalized fields from the proof producer.
-fn proof(repository: &str, pr: &str, author: &str, run: &str, attempt: i64, sha: &str) -> Document {
+pub(super) fn proof(
+    repository: &str,
+    pr: &str,
+    author: &str,
+    run: &str,
+    attempt: i64,
+    sha: &str,
+) -> Document {
     doc! {
         "repositoryId": repository, "installationId": "123", "verdict": "proved", "pullRequestNumber": pr, "author": {"githubId": author, "login": "old-login"},
         "targetId": "statement", "targetDigest": VERIFIED_DIGEST, "baselineSha": "a".repeat(40),
@@ -593,6 +600,7 @@ async fn contributions_follow_binding_changes_and_deduplicate_verified_prs_befor
         rows[18],
         json!({
             "problemId":first_problem_id, "problemTitle":"English title", "repositoryId":"100","firstAccepted":false,
+            "verdict":"proved", "category":"uncategorized",
             "pullRequestNumber":"42", "proofSha": positive, "pullRequestCreatedAt":"2026-11-28T04:05:06Z",
             "pullRequestUrl":"https://github.com/lean4human/first/pull/42",
             "commitUrl":format!("https://github.com/lean4human/first/commit/{positive}"),
@@ -752,7 +760,8 @@ async fn public_leaderboard_serves_the_last_background_snapshot() {
     assert_eq!(updated.offset(), time::UtcOffset::UTC);
     assert_eq!(
         previous,
-        json!({"updatedAt": previous["updatedAt"], "entries":[], "formalizations":[], "openResolutions":[]})
+        json!({"updatedAt": previous["updatedAt"], "entries":[], "formalizations":[], "openResolutions":[],
+            "recentHighlights":[], "totals":{"discoverers":0,"acceptedSolutions":0,"formalizations":0,"openResolutions":0,"uncategorized":0}})
     );
     assert_eq!(
         expect(&app, M::GET, LEADERBOARD, &guest, Value::Null, 200).await,
@@ -767,12 +776,13 @@ async fn public_leaderboard_serves_the_last_background_snapshot() {
     assert_eq!(
         current["entries"],
         json!([{"githubId":"19", "login":"old-login", "acceptedSolutions":1,
-            "formalizations":1, "openResolutions":0}])
+            "formalizations":1, "openResolutions":0, "representative":current["formalizations"][0]["representative"]}])
     );
     assert_eq!(
         current["formalizations"],
         json!([{"githubId":"19","login":"old-login","count":1,
-            "representative":{"problemId":"L4H-20261202-120103-ABCD-FirstStatement","verdict":"proved"}}])
+            "representative":{"problemId":"L4H-20261202-120103-ABCD-FirstStatement","verdict":"proved",
+                "titleEn":"Proof problem", "verifiedAt":proofs::verified_at(first_id)}}])
     );
     assert_eq!(current["openResolutions"], json!([]));
     app.store.db.drop().await.unwrap();
@@ -905,12 +915,26 @@ async fn public_leaderboard_counts_only_the_first_landed_solution_of_each_curren
             "formalizations":0, "openResolutions":i64::from(id == 2 || id == 5)
         })
     }));
-    assert_eq!(result["entries"], Value::Array(expected));
+    let mut core_entries = result["entries"].clone();
+    for entry in core_entries.as_array_mut().unwrap() {
+        assert!(entry
+            .as_object_mut()
+            .unwrap()
+            .remove("representative")
+            .is_some());
+    }
+    assert_eq!(core_entries, Value::Array(expected));
+    assert_eq!(
+        result["totals"],
+        json!({"discoverers":303,"acceptedSolutions":308,
+        "formalizations":104,"openResolutions":106,"uncategorized":98})
+    );
 
     let entry = |id: &str, login: &str, count: i64, sequence: u32, verdict: &str| {
         json!({"githubId":id, "login":login, "count":count, "representative":{
             "problemId":format!("L4H-20261202-120103-{sequence:04X}-Statement"),
-            "verdict":verdict
+            "verdict":verdict,"titleEn":"Proof problem",
+            "verifiedAt":if sequence == 313 {"1970-01-01T00:00:02Z"} else {"1970-01-01T00:00:01Z"}
         }})
     };
     let user = |id: u32, count, sequence| {

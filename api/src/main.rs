@@ -4,9 +4,11 @@ mod catalog;
 mod catalog_policy;
 mod config_policy;
 mod contributions;
+mod contributors;
 mod discussions;
 mod github;
 mod github_binding;
+mod honors;
 mod identity;
 mod leaderboard;
 mod live;
@@ -122,7 +124,6 @@ pub struct Application {
     store: Arc<store::Store>,
     public_problems: Arc<problems::PublicProblems>,
     problem_votes: Arc<votes::ProblemVotes>,
-    account_contributions: contributions::AccountContributions,
     leaderboard_feed: live::Feed,
     hot_feed: live::Feed,
     leaderboard: ActorRef<leaderboard::ContributorBoard>,
@@ -249,7 +250,6 @@ impl Application {
             hot_feed,
             public_problems,
             problem_votes,
-            account_contributions: contributions::AccountContributions::default(),
         }))
     }
 }
@@ -269,6 +269,8 @@ fn register_routes(portal: &mut summer::app::AppBuilder, app: App) {
         .merge(papers::routes())
         .merge(permissions::routes())
         .route("/api/v1/account/contributions", get(contributions::list))
+        .route("/api/v1/account/honors", get(honors::read))
+        .route("/api/v1/contributors/{githubId}", get(contributors::read))
         .route("/api/v1/leaderboard/live", get(live::leaderboard))
         .route("/api/v1/problems/overview/live", get(live::overview))
         .route("/api/v1/problems/hot/live", get(live::hot))
@@ -344,6 +346,10 @@ async fn serve() -> std::result::Result<(), &'static str> {
     register_routes(&mut portal, app.clone());
     let runtime = portal.build().await.map_err(|_| "initialize_runtime")?;
     let api = summer_web::finalize_router(&runtime, "");
+    app.store
+        .initialize_catalog_indexes()
+        .await
+        .map_err(|_| "initialize_catalog_indexes")?;
     let port = env
         .get("PORT")
         .map_or(Ok(3001), |p| p.parse::<u16>())

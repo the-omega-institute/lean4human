@@ -67,10 +67,139 @@
   line-height: 1.7;
 }
 
+/* Four acts: an engraved timeline. Each act is a ledger row — octagonal node,
+   act title, then the mechanics — joined by a gold rail through the nodes. */
+.story-acts {
+  --node: 52px;
+  --act-pad: clamp(22px, 3vw, 34px);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.story-act {
+  position: relative;
+  display: grid;
+  grid-template-columns: var(--node) minmax(0, 15rem) minmax(0, 1fr);
+  align-items: start;
+  gap: 12px clamp(18px, 3vw, 40px);
+  padding-block: var(--act-pad);
+  border-top: 1px solid var(--line);
+}
+.story-act:first-child { border-top-color: var(--gold-border); }
+.story-act:not(:last-child)::after {
+  content: '';
+  position: absolute;
+  top: calc(var(--act-pad) + var(--node) + 8px);
+  bottom: calc(8px - var(--act-pad));
+  inset-inline-start: calc(var(--node) / 2);
+  border-inline-start: 1px solid var(--gold-border);
+}
+/* Octagonal node: the 1px rim brightens toward the top like lit brass, and a
+   gold glow rises inside. clip-path would cut any outer shadow, so both stay inside. */
+.story-act-node {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: var(--node);
+  height: var(--node);
+  background: linear-gradient(180deg, color-mix(in srgb, #e7c278 72%, var(--line)), var(--gold-border) 55%);
+  color: var(--text-accent);
+  clip-path: var(--octagon);
+}
+.story-act-node::before {
+  content: '';
+  position: absolute;
+  inset: 1px;
+  background: radial-gradient(circle at 50% 0%, color-mix(in srgb, #e7c278 16%, var(--bg)), var(--bg) 72%);
+  clip-path: var(--octagon);
+}
+.story-act-node svg { position: relative; }
+.story-act:last-child .story-act-node { background: linear-gradient(180deg, color-mix(in srgb, #f5f2eb 22%, var(--accent)), var(--accent) 60%); color: var(--on-accent); }
+.story-act:last-child .story-act-node::before { display: none; }
+.story-act-heading { display: grid; gap: 6px; min-width: 0; padding-top: 4px; }
+.story-act-heading .engraved-label { color: var(--subtle); font-family: var(--mono); font-weight: 500; }
+.story-act-heading h3 {
+  margin: 0;
+  font: 650 clamp(1.25rem, 1.1rem + .6vw, 1.625rem)/1.2 var(--heading-font);
+  letter-spacing: var(--heading-tracking);
+}
+.story-act-kicker { color: var(--text-accent); font-size: .875rem; line-height: 1.5; }
+.story-act-body { display: grid; gap: 16px; min-width: 0; }
+.story-act-body > p { max-width: 72ch; color: var(--muted); font-size: .9375rem; line-height: 1.7; }
+:lang(zh) .story-act-body > p { line-height: 1.85; }
+
+/* Act 01 branches: four honest dispositions, only one of which creates a repository. */
+.story-branches { display: grid; gap: 10px; }
+.story-branches-title { color: var(--text-accent); font: 650 .6875rem/1.3 var(--font); letter-spacing: var(--label-tracking); text-transform: uppercase; }
+.story-branches ul { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin: 0; padding: 0; list-style: none; }
+.story-branches li {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr);
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--glass-panel);
+  box-shadow: var(--specular-top);
+}
+.story-branches li[data-kind='create'] { border-color: var(--gold-border); background: linear-gradient(180deg, var(--gold-soft), var(--glass-panel) 70%); }
+.story-branches li > svg { margin-top: 2px; color: var(--text-accent); }
+.story-branches li p { display: grid; gap: 3px; color: var(--muted); font-size: .8125rem; line-height: 1.55; }
+.story-branches strong { color: var(--fg); font-size: .875rem; font-weight: 620; }
+.story-branches-note { padding-inline-start: 12px; border-inline-start: 2px solid var(--gold-border); color: var(--muted); font-size: .8125rem; line-height: 1.6; }
+
+/* Acts 02–04: two terse facts under the narrative. */
+.story-act-facts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px clamp(16px, 2.4vw, 28px); margin: 0; }
+.story-act-facts > div { min-width: 0; padding-top: 10px; border-top: 1px solid var(--gold-border); }
+.story-act-facts dt { margin-bottom: 4px; color: var(--fg); font: 620 .875rem/1.4 var(--heading-font); }
+.story-act-facts dd { margin: 0; color: var(--muted); font-size: .8125rem; line-height: 1.6; }
+
+/* Community roles: four archival cards, each carrying its visibility contract. */
+.story-roles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; margin: 0; padding: 0; list-style: none; }
+.story-role {
+  display: grid;
+  grid-template-rows: auto auto auto 1fr;
+  align-content: start;
+  gap: 10px;
+  min-width: 0;
+  padding: 18px clamp(14px, 1.6vw, 20px) 20px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--glass-panel);
+  box-shadow: var(--specular-top), var(--depth-shadow-soft);
+}
+.story-role[data-visibility='public-named'] { border-color: var(--gold-border); box-shadow: var(--specular-gold), var(--depth-shadow-soft); }
+.story-role-icon { display: grid; place-items: center; width: 36px; height: 36px; border: 1px solid var(--gold-border); border-radius: 50%; color: var(--text-accent); }
+.story-role h3 { margin: 0; font: 650 1.0625rem/1.3 var(--heading-font); letter-spacing: var(--heading-tracking); }
+/* The badge states who can see the work: solid gold for a public name, a dashed
+   rim for a pseudonym, muted for private or role-bound records. */
+.story-role-badge {
+  justify-self: start;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 3px 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--muted);
+  font-size: .75rem;
+  font-weight: 600;
+  line-height: 1.45;
+}
+.story-role-badge::before { content: ''; flex: none; width: 5px; height: 5px; border: 1px solid currentColor; transform: rotate(45deg); }
+.story-role[data-visibility='public-named'] .story-role-badge { border-color: var(--gold-border); background: var(--gold-soft); color: var(--text-accent); }
+.story-role[data-visibility='public-named'] .story-role-badge::before { background: currentColor; }
+.story-role[data-visibility='public-pseudonymous'] .story-role-badge { border-style: dashed; border-color: var(--gold-border); color: var(--text-accent); }
+.story-role[data-visibility='private-only'] .story-role-badge { color: var(--fg); background: var(--panel-raised); }
+.story-role dl { display: grid; gap: 10px; margin: 2px 0 0; }
+.story-role dl > div { padding-top: 10px; border-top: 1px solid var(--line); }
+.story-role dt { margin-bottom: 3px; color: var(--subtle); font: 650 .6875rem/1.3 var(--font); letter-spacing: var(--label-tracking); text-transform: uppercase; }
+.story-role dd { margin: 0; color: var(--muted); font-size: .8125rem; line-height: 1.6; }
+
 /* Where the metaphor holds and where it stops. */
 .story-metaphor {
   display: grid;
-  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   border: 1px solid var(--line);
   border-radius: 4px;
   background: var(--glass-panel);
@@ -96,84 +225,61 @@
 .story-ledger-column h4 { margin: 0 0 4px; font: 620 1rem/1.35 var(--heading-font); letter-spacing: var(--heading-tracking); }
 .story-ledger-column p { max-width: 60ch; color: var(--muted); font-size: .875rem; line-height: 1.65; }
 
-/* The chain of trust: four linked octagonal nodes. */
-.story-chain {
-  --chain-gap: clamp(14px, 2.2vw, 28px);
-  --node: 52px;
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 18px var(--chain-gap);
+/* Live evidence: the catalog ledger, newest plaques and public paper rounds. */
+.story-ledger .home-ledger { margin-bottom: 8px; }
+.story-ledger-block { display: grid; justify-items: start; gap: 12px; margin-top: clamp(22px, 3vw, 34px); }
+.story-ledger-block > :is(ul, .story-ledger-message) { justify-self: stretch; }
+.story-ledger-subtitle {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
   margin: 0;
-  padding: 0;
-  list-style: none;
-}
-.story-chain li { position: relative; display: grid; align-content: start; gap: 6px; min-width: 0; }
-.story-chain li:not(:last-child)::after {
-  content: '';
-  position: absolute;
-  top: calc(var(--node) / 2);
-  inset-inline-start: calc(var(--node) + 10px);
-  inset-inline-end: calc(10px - var(--chain-gap));
-  border-top: 1px solid var(--gold-border);
-}
-.story-chain li:not(:last-child)::before {
-  content: '';
-  position: absolute;
-  top: calc(var(--node) / 2 - 3.5px);
-  inset-inline-end: calc(11px - var(--chain-gap));
-  width: 7px;
-  height: 7px;
-  border-top: 1px solid var(--text-accent);
-  border-right: 1px solid var(--text-accent);
-  transform: rotate(45deg);
-}
-/* Octagonal node: the 1px rim brightens toward the top like lit brass, and a
-   gold glow rises inside. clip-path would cut any outer shadow, so both stay inside. */
-.story-chain-node {
-  position: relative;
-  display: grid;
-  place-items: center;
-  width: var(--node);
-  height: var(--node);
-  margin-bottom: 8px;
-  background: linear-gradient(180deg, color-mix(in srgb, #e7c278 72%, var(--line)), var(--gold-border) 55%);
   color: var(--text-accent);
-  clip-path: var(--octagon);
+  font: 650 .6875rem/1.3 var(--font);
+  letter-spacing: var(--label-tracking);
+  text-transform: uppercase;
 }
-.story-chain-node::before {
-  content: '';
-  position: absolute;
-  inset: 1px;
-  background: radial-gradient(circle at 50% 0%, color-mix(in srgb, #e7c278 16%, var(--bg)), var(--bg) 72%);
-  clip-path: var(--octagon);
-}
-.story-chain-node svg { position: relative; }
-.story-chain li:last-child .story-chain-node { background: linear-gradient(180deg, color-mix(in srgb, #f5f2eb 22%, var(--accent)), var(--accent) 60%); color: var(--on-accent); }
-.story-chain li:last-child .story-chain-node::before { display: none; }
-.story-chain-number { color: var(--subtle); font: 500 .75rem/1 var(--mono); letter-spacing: .08em; }
-.story-chain h3 { margin: 2px 0 0; font: 620 1rem/1.35 var(--heading-font); letter-spacing: var(--heading-tracking); }
-.story-chain p { color: var(--muted); font-size: .8125rem; line-height: 1.6; }
-
-/* Live evidence. */
-.story-ledger .home-ledger { margin-bottom: 24px; }
+.story-ledger-subtitle::before { content: ''; flex: none; width: 5px; height: 5px; border: 1px solid var(--accent); transform: rotate(45deg); }
+.story-ledger-note { margin-top: -6px; color: var(--subtle); font-size: .8125rem; line-height: 1.5; }
 .story-plates { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 290px), 1fr)); gap: 18px; margin: 0; padding: 0; list-style: none; }
 .story-plates li { display: flex; min-width: 0; }
 .story-plates .inscription-plate { flex: 1; box-shadow: var(--plate-depth); }
-.story-settled { margin: 18px 0 0; padding: 0; list-style: none; border-top: 1px solid var(--line); }
+.story-settled { margin: 6px 0 0; padding: 0; list-style: none; border-top: 1px solid var(--line); }
 .story-settled li { display: grid; justify-items: start; gap: 3px; padding: 12px 0; border-bottom: 1px solid var(--line); }
 .story-settled a { font-weight: 600; overflow-wrap: anywhere; }
 .story-settled a:hover { color: var(--text-accent); text-decoration: underline; text-underline-offset: 3px; }
 .story-settled-verdict { display: inline-flex; align-items: center; gap: 5px; color: var(--muted); font-size: .75rem; }
 .story-ledger-message { padding: 16px; border: 1px dashed var(--gold-border); border-radius: 4px; color: var(--muted); }
-.story-ledger-all { min-height: 36px; margin-top: 16px; }
+.story-ledger-all { min-height: 36px; }
+.story-rounds { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 290px), 1fr)); gap: 12px; margin: 0; padding: 0; list-style: none; }
+.story-rounds li { display: flex; min-width: 0; }
+.story-round {
+  flex: 1;
+  display: grid;
+  align-content: space-between;
+  gap: 12px;
+  min-height: 44px;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-inline-start: 2px solid var(--gold-border);
+  border-radius: 4px;
+  background: var(--glass-panel);
+  box-shadow: var(--specular-top);
+  transition: border-color .18s ease, box-shadow .18s ease;
+}
+.story-round:hover { border-color: var(--gold-border); border-inline-start-color: var(--text-accent); box-shadow: var(--specular-gold), var(--depth-shadow-soft); }
+.story-round-title { font: 600 .9375rem/1.45 var(--heading-font); overflow-wrap: anywhere; text-wrap: pretty; }
+.story-round:hover .story-round-title { color: var(--text-accent); text-decoration: underline; text-underline-offset: 3px; }
+.story-round-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; color: var(--muted); font-size: .8125rem; font-variant-numeric: tabular-nums; }
+.story-round-meta .paper-status { font-size: .8125rem; }
 
-/* Closing call to action. */
+/* Closing: four paths into the lifecycle. */
 .story-closing {
   display: grid;
   justify-items: center;
   gap: 12px;
   margin-top: clamp(36px, 5vw, 72px);
-  padding: clamp(28px, 5vw, 60px) 20px;
+  padding: clamp(28px, 5vw, 56px) clamp(16px, 3vw, 40px);
   border: 1px solid var(--gold-border);
   border-radius: 4px;
   background: radial-gradient(ellipse at 50% 0%, var(--gold-glow), transparent 70%), var(--glass-panel);
@@ -185,36 +291,58 @@
   letter-spacing: var(--heading-tracking);
   text-wrap: balance;
 }
-.story-closing p { max-width: 60ch; color: var(--muted); line-height: 1.65; }
-.story-closing-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px 12px; margin-top: 8px; }
-.story-closing-actions a { min-height: 42px; padding: 9px 16px; font-size: .9375rem; }
-.story-closing-actions svg { flex: none; }
-
-@media (max-width: 900px) {
-  .story-chain { grid-template-columns: minmax(0, 1fr); row-gap: 22px; }
-  .story-chain li { grid-template-columns: var(--node) minmax(0, 1fr); column-gap: 16px; row-gap: 4px; }
-  .story-chain-node { grid-row: 1 / span 3; margin-bottom: 0; }
-  .story-chain li > :not(.story-chain-node) { grid-column: 2; }
-  .story-chain li:not(:last-child)::after {
-    top: calc(var(--node) + 6px);
-    bottom: -16px;
-    inset-inline: calc(var(--node) / 2) auto;
-    border-top: 0;
-    border-inline-start: 1px solid var(--gold-border);
-  }
-  .story-chain li:not(:last-child)::before { display: none; }
+.story-closing > p { max-width: 60ch; color: var(--muted); line-height: 1.65; }
+.story-paths { justify-self: stretch; margin-top: 10px; }
+.story-paths ul { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin: 0; padding: 0; list-style: none; text-align: start; }
+.story-paths li { display: flex; min-width: 0; }
+.story-path {
+  flex: 1;
+  display: grid;
+  align-content: start;
+  gap: 8px;
+  min-height: 44px;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: linear-gradient(180deg, color-mix(in srgb, #f5f2eb 4%, transparent), transparent 70%) var(--panel);
+  box-shadow: var(--specular-top);
+  transition: border-color .18s ease, box-shadow .18s ease;
 }
-@media (max-width: 640px) {
-  /* Stacked: the text spans the page; the orrery band below it (styles.css)
-     fades out on its own, so the next section follows it directly. */
-  .story-hero { align-items: flex-start; min-height: 0; padding-bottom: 0; }
-  .story-hero-text { width: 100%; }
+.story-paths li:first-child .story-path { border-color: var(--gold-border); background: linear-gradient(180deg, var(--gold-soft), var(--panel) 75%); }
+.story-path:hover { border-color: var(--text-accent); box-shadow: var(--specular-gold), 0 4px 18px -6px color-mix(in srgb, var(--accent) 40%, transparent); }
+.story-path-head { display: grid; grid-template-columns: 18px minmax(0, 1fr) 16px; align-items: center; gap: 9px; }
+.story-path-head svg { color: var(--text-accent); }
+.story-path-title { color: var(--fg); font: 620 1rem/1.3 var(--heading-font); letter-spacing: var(--heading-tracking); }
+.story-path-arrow { transition: transform .15s ease; }
+.story-path:hover .story-path-title { color: var(--text-accent); }
+.story-path:hover .story-path-arrow { transform: translateX(2px); }
+.story-path-text { color: var(--muted); font-size: .8125rem; line-height: 1.55; }
+
+@media (max-width: 1100px) {
+  .story-roles, .story-paths ul { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 900px) {
+  .story-act { grid-template-columns: var(--node) minmax(0, 1fr); column-gap: 16px; }
+  .story-act-node { grid-row: 1 / span 2; }
+  .story-act > :not(.story-act-node) { grid-column: 2; }
 }
 @media (max-width: 760px) {
   .story-manifesto, .story-metaphor { grid-template-columns: minmax(0, 1fr); }
   .story-signoff { grid-column: 1; }
   .story-ledger-column + .story-ledger-column { border-inline-start: 0; border-top: 1px solid var(--line); }
 }
+@media (max-width: 640px) {
+  /* Stacked: the text spans the page; the orrery band below it (styles.css)
+     fades out on its own, so the next section follows it directly. */
+  .story-hero { align-items: flex-start; min-height: 0; padding-bottom: 0; }
+  .story-hero-text { width: 100%; }
+  .story-acts { --node: 40px; }
+  .story-act-node svg { width: 17px; height: 17px; }
+  .story-branches ul, .story-act-facts, .story-roles, .story-paths ul { grid-template-columns: minmax(0, 1fr); }
+}
 @media (pointer: coarse) {
-  .story-closing-actions a, .story-ledger-all { min-height: 44px; }
+  .story-ledger-all { min-height: 44px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .story-round, .story-path, .story-path-arrow { transition: none; }
 }

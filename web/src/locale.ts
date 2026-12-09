@@ -22,16 +22,34 @@ export function formatEventTime(locale: Locale, value?: string | null) {
 
 export const portalPages = ['home', 'problems', 'papers', 'leaderboard', 'story', 'account', 'account/agent-activity', 'admin', 'permission-guide'] as const
 export type Page = typeof portalPages[number]
+export type RoutePage = Page | 'contributor'
 export const agentQuickstartId = 'agent-quickstart'
 
 export function pageHref(locale: Locale, page: Page): string {
   return '/' + locale + '/' + (page === 'home' ? '' : page)
 }
 
-function pageAt(path: string) {
+const contributorPath = /^contributors\/([^/]+)$/
+
+export function validGitHubId(value: string): boolean {
+  return /^[1-9][0-9]{0,19}$/.exec(value)?.[0] === value && BigInt(value) <= 18446744073709551615n
+}
+
+export function contributorHref(locale: Locale, githubId: string): string {
+  return '/' + locale + '/contributors/' + encodeURIComponent(githubId)
+}
+
+export function parseContributorId(path: string): string | undefined {
+  const segment = contributorPath.exec(path)?.[1]
+  if (segment === undefined) return
+  try { return decodeURIComponent(segment) } catch { return segment }
+}
+
+function pageAt(path: string): RoutePage | undefined {
   if (!path) return 'home'
   if (path.startsWith('problems/')) return 'problems'
   if (path.startsWith('papers/')) return 'papers'
+  if (contributorPath.test(path)) return 'contributor'
   return portalPages.find(page => page !== 'home' && page === path)
 }
 
@@ -74,6 +92,7 @@ export function resolveRoute(url: URL, saved: string | null, languages = registr
     return { locale, page, suffix, paper }
   }
   const suffix = '/' + (page ? path : 'problems') + search + (page ? hash : '')
+  if (page === 'contributor') return { locale, page, suffix, contributorId: parseContributorId(path) }
   return { locale, page: page ?? 'problems', suffix }
 }
 

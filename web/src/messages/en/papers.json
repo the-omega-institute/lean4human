@@ -174,5 +174,15 @@
   "event-verified": "Review passed for this version",
   "showAlias": "Show contributor ID {id}",
   "submittedOn": "Submitted",
-  "readCorrection": "Read correction"
+  "readCorrection": "Read correction",
+  "rulesTitle": "Inventory and attribution rules",
+  "rulesReuse": "Reuse is recorded as reuse",
+  "rulesReuseText": "Items already formalized on Lean4Human or in external libraries such as Mathlib are linked, and corollaries go with their main item. Only items marked for creation receive an ID and a repository.",
+  "rulesAlias": "Public pseudonyms",
+  "rulesAliasText": "Inventory submitters and public correctors appear under a fixed pseudonym derived from a one-way hash of the account, the same in every round. No GitHub login or NyxID account is shown, and paper work does not count on the proof leaderboard.",
+  "rulesPrivate": "Anonymous reviewers",
+  "rulesPrivateText": "Reviewers are never named; paper pages show only how many anonymous reports arrived. An approval earns the reviewer paper credit when the round passes review and its version is accepted; an objection confirmed on review earns it when the round is sent back for changes. Only the reviewer sees this credit, on their account page.",
+  "rulesStory": "Read the full story",
+  "rulesLeaderboard": "See the proof leaderboard",
+  "attributionNote": "Attribution: paper pages show only a fixed pseudonym derived from a one-way hash of the account, never a GitHub login or NyxID account. Reviewers are not named; this page counts their anonymous reports only."
 }

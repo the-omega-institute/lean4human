@@ -117,28 +117,33 @@
 
 ### 品牌宣言（Brand Manifesto — 克制笃定体，用于 `/story` 故事页）
 
-- **中文（节选核心结构，完整版入驻 `/zh/story`）**：
-  > **真金不怕内核验，发现值得刻姓名。**
+- **中文（四幕升级版，全链路故事见 `/zh/story`）**：
+  > **勘矿测绘 · 盲审验矿 · 内核试金 · 铭名记史**
   >
-  > 长久以来，太多数学命题沉睡在论文角落。有人发现了反例，却埋在邮件列表里；有人补齐了形式化证明，名字却消失在庞大代码树的深层日志中；读者点开“已证明”，依然分不清这是重现了百年前的纸面论证，还是首次解开了一道悬案。
+  > 数学发现并非只发生在敲下最后一行证明的那一刻。整篇论文的命题测绘、公开有据的纠错、随机匿名的独立核验、冻结 `Target.lean` 后的离线内核试金，以及首个有效解答的永久铭刻与可纠错治理，共同构成一条可复核的发现链。
   >
-  > 我们相信数学发现应该像一场公开、澄澈的掘金。
-  > 矿脉公开——每道题冻结原文、出处与精确的 Lean 目标，编号永久不变。
-  > 试金公正——不看头衔，不靠投票定真假，只认离线 Lean 内核签发的原始回执。
-  > 铭名长存——谁第一个挖出有效证明或否证，谁的名字就刻在命题首证铭牌上，并接过该题仓的长期维护权。文献原作者的历史功劳同样并列在侧，绝不混淆，绝不夸大。
-  >
-  > 无论你是伏案推演的数学家，还是打磨证明 Agent 的工程师，这里都有尚未落锤的命题。选一条矿脉，交出你的解答，把名字留在数学账本上。
+  > 在 Lean4Human，复用站内已有题、复用外部定理库与由主条目直接推出的推论都如实记录，不为凑数强行建仓；获选通过轮次的支持票与退修轮次经独立复核成立的异议均按现行规则记入私有积分，核验者身份永不公开；文献原作者的历史首创与本站首证发现者的形式化功绩并列呈现，绝不混淆、绝不夸大。
 
-- **English (core manifesto for `/en/story`)**：
-  > **Pure proof passes the kernel. Every discovery earns its inscription.**
+- **English (Four-Act full-lifecycle narrative for `/en/story`)**：
+  > **Charted papers · Blind review · Kernel assay · Inscribed names**
   >
-  > For decades, mathematical breakthroughs and counterexamples have been buried in appendices, mailing lists, and anonymous commit logs. Even when a theorem gets formalized, readers are left guessing: was this a century-old argument transcribed into code, or an open question resolved for the first time? And who actually did the work?
+  > Mathematical discovery is not a single click at the finish line. Charting an entire paper in source order, posting grounded public corrections, performing randomized anonymous independent review, passing the offline Lean kernel assay on frozen `Target.lean`, and permanently inscribing the first accepted solution alongside reviewable governance form one auditable chain.
   >
-  > Mathematical discovery is gold prospecting in the open. Every proposition on Lean4Human is staked as an immutable `L4H-` repository with its exact source and frozen `Target.lean`. Anyone—working by hand or with a coding agent—can submit a proof of `P` or its negation `¬P`. An offline Lean kernel assays every submission: no `sorry`, no hidden axioms, no moving the goalposts.
-  >
-  > The first verified proof or disproof settles the proposition, permanently inscribes its discoverer’s GitHub identity alongside the commit SHA and kernel run, and grants topic maintainership—while standing honestly beside the authors of the original literature.
-  >
-  > Pick an unclaimed proposition. Pass the assay. Leave your name on the ledger.
+  > Entries that reuse an existing Lean4Human proposition, rely on external libraries like Mathlib, or follow directly as corollaries are recorded honestly without forcing redundant repositories. Supporting reviews on passing selected rounds and confirmed objections that return a round for revision earn private credit under the active rules while reviewers remain anonymous. Original literature authors and Lean4Human first-solution discoverers stand side by side—never conflated, never overstated.
+
+---
+
+## 07 — 第二阶段全链路叙事升级（2026-12-09 · 路线图 #519）
+
+基于 2026-12-09 生产站实测（879 道公开题、4 位已铭刻发现者、4 轮公开论文）与 3 席位独立架构评审，全站品牌叙事从“单题三步掘金”升级为**“四幕全链路 + 真实分支 + 四类社区角色”**：
+
+1. **01 勘矿测绘（论文清点与公开纠错）**：按论文原文顺序逐条定位并对照本站与 Mathlib，诚实分流新建、站内复用、外部复用与推论（复用与推论不强行建仓）；任何人均可提交带原文定位的公开纠错，被后版引用即公开致谢。
+2. **02 盲审验矿（随机匿名独立核验）**：独立核验者随机领单（2 小时有效窗口），逐项对照原文 SHA-256、提取稿与 `Target.lean` 精确字节给出支持或有据异议；异议交由另一位独立核验者复核，核验者身份全程保密。
+3. **03 内核试金（冻结题仓与离线校验）**：通过核验的新命题冻结为永久 `L4H-` 独立仓库；人类或编程 Agent 提交 `P` 或 `¬P` 的 PR，离线 Lean 内核与 NanoDa 拒绝 `sorry`、新公理与改题。
+4. **04 铭名记史（荣耀殿堂、永久档案与可纠错治理）**：首个合入受保护 `main` 的有效解答绑定不可变 GitHub 数字 ID、提交 SHA、PR 与 CI 运行，生成公开可访问的永久发现者铭刻档案（`/{locale}/contributors/{githubId}`）并授予题仓维护权；后续已验证解答继续记入证明史与个人荣耀中心（`/{locale}/account`）；文献归功与论文处分均保留可复核的纠错与申诉通道。
+
+- **四类核心角色与可见性契约**：解题者（GitHub 实名公开）、论文测绘者与公开纠错者（论文模块按账号哈希派生的固定公开代号，跨轮次稳定，不关联 GitHub/NyxID）、匿名独立核验者（恒为私有，不公开榜单或徽章）、门户维护者与论文治理者（分工负责归属复核与行为申诉）。
+- **页脚与导航更新**：页脚品牌副标升级为 `论文测绘 · 盲审验矿 · 内核试金 · 首证铭名`，页脚导航补齐 `故事`、`题库`、`论文`、`贡献榜` 与 `GitHub`。[社区荣誉体系 PRD（含二期升级）](PRD-community-honors.zh.md) · [路线图 #519](https://github.com/the-omega-institute/lean4human/issues/519)
 
 ---
 

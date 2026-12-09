@@ -159,3 +159,38 @@
 .paper-alias[open] > code { display: block; margin-block: .3rem; }
 .paper-correction-byline { display: flex; align-items: baseline; flex-wrap: wrap; gap: .15rem .55rem; margin-block: .2rem; }
 .paper-correction-byline time { font-size: .82rem; }
+
+/* Inventory and attribution rules: a compact archival strip after the catalog
+   list, so the papers stay first, and a one-line note under a round's participants. */
+.papers-page .paper-rules {
+  margin-block: 1.6rem;
+  padding: clamp(1rem, 2.4vw, 1.35rem) clamp(1rem, 2.6vw, 1.5rem);
+  border: 1px solid var(--line);
+  border-inline-start: 2px solid var(--gold-border);
+  border-radius: .5rem;
+  background: var(--panel);
+  box-shadow: var(--specular-top);
+}
+.paper-rules h2 { color: var(--text-accent); font: 650 .6875rem/1.3 var(--font); letter-spacing: var(--label-tracking); text-transform: uppercase; }
+.paper-rules dl { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .9rem 1.5rem; margin: .8rem 0 0; }
+.paper-rules dl > div { min-width: 0; }
+.paper-rules dt { color: var(--fg); font: 620 .9375rem/1.4 var(--heading-font); }
+.paper-rules dd { margin: .25rem 0 0; color: var(--muted); font-size: .8125rem; line-height: 1.6; }
+.paper-rules-links { display: flex; flex-wrap: wrap; gap: 0 1.25rem; margin-top: .6rem; }
+.paper-rules-links a { display: inline-flex; align-items: center; min-height: 2.4rem; font-size: .875rem; }
+:is(.paper-rules-links, .paper-catalog-intro, .paper-attribution-note) a { text-decoration: underline; text-underline-offset: .2em; }
+.paper-attribution-note {
+  max-width: 77ch;
+  margin-block: -.6rem 1.6rem;
+  padding-inline-start: .75rem;
+  border-inline-start: 2px solid var(--gold-border);
+  color: var(--muted);
+  font-size: .8125rem;
+  line-height: 1.6;
+}
+@media (max-width: 48rem) {
+  .paper-rules dl { grid-template-columns: minmax(0, 1fr); }
+}
+@media (pointer: coarse) {
+  .paper-rules-links a { min-height: 44px; }
+}

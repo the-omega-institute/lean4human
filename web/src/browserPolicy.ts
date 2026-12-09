@@ -70,3 +70,14 @@ export function validService(provided: boolean, id: boolean, slug: boolean) {
 export function formulaMatches(problem: boolean, target: boolean, baseline: boolean, digest: boolean) {
   return problem && target && baseline && digest
 }
+
+export function contributorView(validId: boolean, loading: boolean, error: boolean, notFound: boolean) {
+  if (!validId) return 'invalid'
+  if (loading) return 'loading'
+  if (error) return 'error'
+  return notFound ? 'missing' : 'profile'
+}
+
+export function contributorLinkAllowed(validId: boolean, firstAccepted: boolean) {
+  return validId && firstAccepted
+}

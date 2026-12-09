@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
-import { ArrowRight, Award, BookOpen, Pickaxe, ScanLine, ScrollText, TrendingUp } from 'lucide-react'
+import { ArrowRight, Award, BookOpen, EyeOff, FileSearch, Pickaxe, ScanLine, ScrollText, TrendingUp, Trophy } from 'lucide-react'
 import { pageHref } from './locale'
 import type { Locale } from './locale'
 import { OriginByline, ProblemContext, ProblemTags, TagIcon } from './ProblemContext'
@@ -153,13 +153,23 @@ export function LedgerTelemetry({ locale }: { locale: Locale }) {
   </section>
 }
 
+// Four acts from a charted paper to an inscribed name. Items that reuse a
+// result or follow from a main item stop at a link receipt, as the note says.
 function DiscoveryJourney({ locale }: { locale: Locale }) {
   const copy = messages(locale, 'home')
+  const shellCopy = messages(locale, 'shell')
   const number = new Intl.NumberFormat(locale, { minimumIntegerDigits: 2 })
   const steps = [
-    { icon: Pickaxe, title: copy.stepStake, text: copy.stepStakeText },
+    { icon: FileSearch, title: copy.stepChart, text: copy.stepChartText },
+    { icon: EyeOff, title: copy.stepReview, text: copy.stepReviewText },
     { icon: ScanLine, title: copy.stepAssay, text: copy.stepAssayText },
     { icon: Award, title: copy.stepInscribe, text: copy.stepInscribeText },
+  ]
+  const links = [
+    { icon: FileSearch, label: shellCopy.papers, href: pageHref(locale, 'papers') },
+    { icon: Pickaxe, label: shellCopy.problems, href: catalogHref(locale, allProblems) },
+    { icon: Trophy, label: shellCopy.leaderboard, href: pageHref(locale, 'leaderboard') },
+    { icon: ScrollText, label: copy.storyLink, href: pageHref(locale, 'story') },
   ]
   return <section className="home-journey" aria-labelledby="journey-heading">
     <h2 id="journey-heading" className="engraved-label">{copy.journeyTitle}</h2>
@@ -171,6 +181,14 @@ function DiscoveryJourney({ locale }: { locale: Locale }) {
         <p>{text}</p>
       </li>)}
     </ol>
+    <div className="home-journey-footer">
+      <p className="home-journey-branch">{copy.journeyBranch}</p>
+      <nav className="home-journey-links" aria-label={copy.journeyLinks}>
+        {links.map(({ icon: Icon, label, href }) => <a key={href} href={href}>
+          <Icon size={15} aria-hidden="true" />{label}<ArrowRight size={14} aria-hidden="true" />
+        </a>)}
+      </nav>
+    </div>
   </section>
 }
 

@@ -5,7 +5,12 @@ import { AccountContributions } from './AccountContributions'
 import type { Locale } from './locale'
 import { messages } from './messages'
 
-export function GitHubAccount({ locale, subject }: { locale: Locale; subject: string }) {
+type GitHubIdentity = GitHubAccountStatus['identity']
+
+// onIdentity receives each confirmed binding, so the account page can refresh honors after a link change.
+export function GitHubAccount({ locale, subject, onIdentity }: {
+  locale: Locale; subject: string; onIdentity?: (subject: string, identity: GitHubIdentity) => void
+}) {
   const copy = messages(locale, 'account')
   const [status, setStatus] = useState<GitHubAccountStatus | null>(null)
   const [error, setError] = useState('')
@@ -24,6 +29,10 @@ export function GitHubAccount({ locale, subject }: { locale: Locale; subject: st
     })
     return () => controller.abort()
   }, [attempt, subject])
+
+  useEffect(() => {
+    if (status) onIdentity?.(subject, status.identity)
+  }, [status, subject, onIdentity])
 
   const refresh = useCallback(() => {
     setStatus(null)

@@ -6,8 +6,108 @@
 }
 .leaderboard-heading p { color: var(--muted); max-width: 68ch; }
 .leaderboard-participate { display: flex; flex-wrap: wrap; gap: 6px 18px; margin-top: 12px; }
-.leaderboard-evidence { display: block; width: fit-content; margin-top: 5px; font-size: .8125rem; }
-.leaderboard-evidence span { display: block; font-weight: 400; }
+.leaderboard-heading h1:focus { outline: none; }
+.leaderboard-heading h1:focus-visible { outline: 2px solid var(--text-accent); outline-offset: 4px; }
+.leaderboard-participate a, .honors-cta { color: var(--text-accent); }
+.leaderboard-participate a:hover, .honors-cta:hover { text-decoration: underline; text-underline-offset: .2em; }
+/* A board row's featured work: readable title over a verdict, stamp and time line. */
+.leaderboard-evidence {
+  display: grid; gap: 2px; width: fit-content; max-width: 100%; margin-top: 6px;
+  padding-inline-start: 9px; border-inline-start: 2px solid var(--gold-border);
+  font-size: .8125rem; font-weight: 400;
+}
+.leaderboard-evidence[data-verdict='disproved'] { border-inline-start-color: color-mix(in srgb, var(--danger) 40%, var(--line)); }
+.leaderboard-work-title { color: var(--fg); font-weight: 550; line-height: 1.4; }
+.leaderboard-evidence:hover .leaderboard-work-title { color: var(--text-accent); text-decoration: underline; text-underline-offset: .18em; }
+.leaderboard-work-meta { display: flex; flex-wrap: wrap; gap: 0 10px; color: var(--muted); font-size: .75rem; }
+.leaderboard-work-id { font: .72rem/1.6 var(--mono); }
+.honors-section-note { color: var(--muted); max-width: 72ch; margin-bottom: 12px; }
+.leaderboard section > h2 {
+  display: flex; align-items: center; gap: 8px;
+  margin-block-end: 8px; font: 650 var(--section-title)/1.32 var(--heading-font, var(--font));
+}
+.leaderboard section > h2 svg { flex: none; color: var(--text-accent); }
+
+/* Honest totals: five tabular counts under one hairline frame. */
+.honors-totals { margin-block: 14px 4px; }
+.honors-totals dl {
+  display: grid; grid-template-columns: repeat(5, minmax(0, 1fr));
+  border: 1px solid var(--gold-border); border-radius: 6px;
+  background: linear-gradient(180deg, color-mix(in srgb, #e7c278 5%, var(--panel-raised)), var(--panel));
+  box-shadow: var(--specular-gold), var(--depth-shadow-soft);
+}
+.honors-totals dl > div { display: grid; grid-template-rows: 1fr auto; gap: 2px; min-width: 0; padding: 12px 14px; }
+.honors-totals dl > div + div { border-inline-start: 1px solid var(--line); }
+.honors-totals dt { color: var(--muted); font-size: .75rem; line-height: 1.35; }
+.honors-totals dd {
+  font: 650 clamp(1.25rem, 1.05rem + .7vw, 1.75rem)/1.2 var(--heading-font, var(--font));
+  font-variant-numeric: tabular-nums;
+}
+.honors-totals [data-key='totalDiscoverers'] dd, .honors-totals [data-key='totalAccepted'] dd { color: var(--text-accent); }
+.honors-totals p { margin-top: 8px; color: var(--muted); font-size: .8125rem; max-width: 80ch; }
+
+/* Spotlight: up to three engraved cards for the latest verified first solutions. */
+.honors-spotlight { margin-block-start: 26px; }
+.honors-spotlight-list {
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px;
+  margin: 0; padding: 0; list-style: none;
+}
+.honors-spotlight-list > li { display: flex; min-width: 0; }
+.honors-spotlight-card {
+  display: flex; flex-direction: column; gap: 7px; width: 100%; min-width: 0;
+  padding: 16px; border: 1px solid var(--gold-border); border-radius: 4px;
+  background: linear-gradient(180deg, color-mix(in srgb, #e7c278 6%, var(--panel-raised)), var(--panel) 62%);
+  box-shadow: var(--specular-gold), var(--depth-shadow-soft);
+  overflow-wrap: anywhere;
+}
+.honors-spotlight-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; }
+.honors-spotlight-title { font: 600 1rem/1.4 var(--heading-font, var(--font)); }
+.honors-spotlight-title:hover { color: var(--text-accent); text-decoration: underline; text-underline-offset: .18em; }
+.honors-spotlight-id { color: var(--muted); font: .72rem/1.4 var(--mono); }
+.honors-spotlight-author { margin-top: auto; padding-top: 6px; border-top: 1px solid var(--line); font-weight: 600; }
+.honors-spotlight-meta {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 2px 12px;
+  color: var(--muted); font-size: .75rem; font-variant-numeric: tabular-nums;
+}
+.honors-spotlight-meta code { font: .72rem/1.4 var(--mono); }
+.honors-spotlight-meta a { color: var(--text-accent); text-decoration: underline; text-underline-offset: .2em; }
+
+/* Every inscribed discoverer, so uncategorized-only authors stay visible. */
+.honors-ledger { margin-block-start: 34px; }
+.ledger-breakdown-inline { display: none; margin-top: 3px; color: var(--muted); font-size: .75rem; font-weight: 400; }
+.honors-ledger .ledger-breakdown-col { text-align: end; white-space: nowrap; }
+.honors-ledger td.ledger-breakdown-col { color: var(--muted); font-weight: 500; font-variant-numeric: tabular-nums; }
+.honors-ledger tbody td:last-child { color: var(--fg); }
+.honors-ledger tbody tr:first-child td:last-child { color: var(--text-accent); }
+.honors-ledger tr[data-uncategorized-only] td.ledger-breakdown-col:nth-last-child(2) { color: var(--text-accent); }
+
+/* Public paper rounds: read live, shown anonymously. */
+.honors-papers { margin-block-start: 34px; padding-top: 18px; border-top: 1px solid var(--line); }
+.honors-paper-list {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px;
+  margin: 0 0 12px; padding: 0; list-style: none;
+}
+.honors-paper-list > li { display: flex; min-width: 0; }
+.honors-paper-card {
+  display: grid; gap: 6px; width: 100%; min-height: 44px; padding: 13px 14px;
+  border: 1px solid var(--line); border-radius: 4px; background: var(--panel);
+  box-shadow: var(--specular-top); overflow-wrap: anywhere;
+  transition: border-color .15s ease, background-color .15s ease;
+}
+.honors-paper-card:hover { border-color: var(--gold-border); background: var(--panel-raised); }
+.honors-paper-card:hover .honors-paper-title { color: var(--text-accent); text-decoration: underline; text-underline-offset: .18em; }
+.honors-paper-title { font-weight: 600; line-height: 1.4; }
+.honors-paper-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; color: var(--muted); font-size: .75rem; font-variant-numeric: tabular-nums; }
+.honors-paper-status {
+  padding: 1px 8px; border: 1px solid var(--line); border-radius: 999px;
+  background: var(--panel-raised); color: var(--fg); font-weight: 600;
+}
+.honors-paper-status[data-tone='active'] { color: var(--text-accent); border-color: var(--gold-border); }
+.honors-paper-status[data-tone='success'] { color: var(--positive); border-color: color-mix(in srgb, var(--positive) 36%, var(--line)); }
+.honors-paper-status[data-tone='attention'] { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 36%, var(--line)); }
+.honors-privacy { display: flex; align-items: flex-start; gap: 8px; color: var(--muted); font-size: .8125rem; max-width: 80ch; }
+.honors-privacy svg { flex: none; margin-top: 2px; color: var(--positive); }
+.honors-cta { display: inline-flex; align-items: center; gap: 6px; min-height: 36px; margin-top: 6px; font-weight: 600; }
 .leaderboard-time {
   display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 18px;
   padding-block: 10px; border-top: 1px solid var(--line); color: var(--muted); font-size: .8125rem;
@@ -15,10 +115,7 @@
 .leaderboard time, .leaderboard td { font-variant-numeric: tabular-nums; }
 .leaderboard-rankings {
   display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: clamp(20px, 3vw, 42px); margin-block-start: 18px;
-}
-.leaderboard-rankings h2 {
-  margin-block-end: 12px; font: 650 var(--section-title)/1.32 var(--heading-font, var(--font));
+  gap: clamp(20px, 3vw, 42px); margin-block-start: 30px;
 }
 .leaderboard table { width: 100%; border-collapse: collapse; }
 .leaderboard :is(td, th) { padding: 11px 8px; text-align: start; border-bottom: 1px solid var(--line); }
@@ -36,13 +133,35 @@
   padding: 18px 12px; border-block-start: 1px solid var(--line);
   background: var(--panel); color: var(--muted);
 }
+@media (max-width: 60rem) {
+  .honors-totals dl { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .honors-totals dl > div:nth-child(4) { border-inline-start: 0; }
+  .honors-totals dl > div:nth-child(n + 4) { border-block-start: 1px solid var(--line); }
+  .honors-spotlight-list { grid-template-columns: minmax(0, 1fr); }
+}
 @media (max-width: 48rem) {
   .leaderboard-rankings { grid-template-columns: minmax(0, 1fr); }
+  .honors-paper-list { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 40rem) {
+  /* Discoverers span the first row; the four solution counts form a 2 × 2 grid. */
+  .honors-totals dl { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .honors-totals dl > div:first-child { grid-column: 1 / -1; }
+  .honors-totals dl > div:nth-child(even) { border-inline-start: 0; }
+  .honors-totals dl > div:nth-child(odd):not(:first-child) { border-inline-start: 1px solid var(--line); }
+  .honors-totals dl > div:nth-child(n + 2) { border-block-start: 1px solid var(--line); }
+  .ledger-breakdown-col { display: none; }
+  .ledger-breakdown-inline { display: block; }
+}
+@media (pointer: coarse) {
+  .leaderboard-participate a, .leaderboard-evidence, .honors-cta { min-height: 44px; }
+  .leaderboard-participate a { display: inline-flex; align-items: center; }
+  .honors-spotlight-meta a, .leaderboard tbody th > .contributor-link { display: inline-flex; align-items: center; min-height: 44px; }
 }
 .leaderboard-status {
   display: flex; align-items: center; flex-wrap: wrap; gap: 10px;
   border-top: 1px solid var(--line); padding-block: 16px; color: var(--muted);
 }
 @media (prefers-reduced-motion: reduce) {
-  .leaderboard tbody tr { transition: none; }
+  .leaderboard tbody tr, .honors-paper-card { transition: none; }
 }
