@@ -9,6 +9,7 @@ import zhPapers from './messages/zh/papers.json'
 import { activityList, activityReport, paperRequest, type ActivityPage, type StoredReport } from './papers'
 import { paperHref } from './paperRoutes'
 import { PaperStatus } from './PaperProgress'
+import { FindingResults } from './PaperHistory'
 import { problemHref } from './problems'
 import type { BrowserAccount } from './useBrowserAccount'
 
@@ -57,7 +58,7 @@ function Round({ row, subject, locale, copy, paperCopy }: { row: ActivityRound; 
   const review = row.balanceOnly ? null : row.review
   const credit = <>
     {row.earnedCredit && <p>{copy.activityEarned}{row.creditedCorrection && <> {copy.activityCorrection}</>}
-      {review?.approved === false && !row.balanceOnly && row.status === 'changes-requested' && <> {copy.activityConfirmedObjection}</>}</p>}
+      {review?.approved === false && !review.findings && !row.balanceOnly && row.status === 'changes-requested' && <> {copy.activityConfirmedObjection} {paperCopy.roundLevelReview}</>}</p>}
     {row.missedAssignments !== undefined && row.missedAssignments > 0 && <p>{copy.activityTimeouts.replace('{count}', String(row.missedAssignments))}</p>}
   </>
   if (row.balanceOnly) return <li>
@@ -76,10 +77,11 @@ function Round({ row, subject, locale, copy, paperCopy }: { row: ActivityRound; 
     {credit}
     {row.assignment && <p>{copy.activityAssigned} {row.assignment.at && <EventTime label={copy.activityAssignedAt} value={row.assignment.at} locale={locale} />} · <EventTime label={copy.activityExpires} value={row.assignment.expiresAt} locale={locale} /></p>}
     {review && <div>
-      <p>{review.approved === null ? copy.activityReviewUnknown : review.approved ? copy.activitySupported : copy.activityObjected}
+      <p>{review.materialOnly ? copy.activityMaterialOnly : review.approved === null ? copy.activityReviewUnknown : review.approved ? copy.activitySupported : copy.activityObjected}
         {review.at && <> · <EventTime label={copy.activityReviewedAt} value={review.at} locale={locale} /></>}</p>
       <p>{review.coverage}</p>
       {review.objectionResponse && <p><strong>{copy.activityObjection}</strong> {review.objectionResponse}</p>}
+      {review.findings && review.findings.length > 0 && <FindingResults findings={review.findings} copy={paperCopy} />}
       <ReviewDetails roundId={row.id} subject={subject} copy={copy} paperCopy={paperCopy} />
     </div>}
     {row.receipts.length > 0 && <details><summary>{copy.activityReceipts} ({row.receipts.length})</summary>

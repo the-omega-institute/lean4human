@@ -57,10 +57,23 @@ fn verified_honor_policies_cover_conflicting_forms_and_conservation() {
     for changed in [true, false] {
         for earned in [true, false] {
             for against in [true, false] {
-                assert_eq!(
-                    publication_policy::confirmed_objection_credit(changed, earned, against),
-                    changed && earned && against
-                );
+                for finding in [None, Some(false), Some(true)] {
+                    for material_only in [true, false] {
+                        assert_eq!(
+                            publication_policy::review_honors(
+                                material_only,
+                                changed,
+                                earned,
+                                against,
+                                finding
+                            ),
+                            (
+                                !material_only,
+                                !material_only && changed && earned && finding.unwrap_or(against)
+                            )
+                        );
+                    }
+                }
             }
         }
     }

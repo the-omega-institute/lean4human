@@ -1,4 +1,5 @@
 //! Public, version-bound corrections and competing reviews of one fixed edition.
+use super::community::text_field;
 use super::*;
 use mongodb::bson::DateTime;
 
@@ -44,6 +45,17 @@ pub(super) async fn indexes(a: &App, rounds: &Collection<Document>) -> Result<()
 
 // Only publish the scientific findings of a returned version. Assignment IDs,
 // ballots, reviewer identities, and moderation cases retain their existing access controls.
+// verus-boundary b10309a03619eb214ff4edb9b466901b0e750f0631a9f0e027fd01891a6006a3 Serializes only the scientific fields and recorded outcome from a stored finding.
+pub(super) fn finding_result(finding: &Document) -> Result<Value> {
+    Ok(json!({
+        "locator": text_field(finding, "locator")?,
+        "claim": text_field(finding, "claim")?,
+        "evidence": text_field(finding, "evidence")?,
+        "status": text_field(finding, "status")?,
+        "resolutionEvidence": finding.get_str("resolutionEvidence").ok(),
+    }))
+}
+
 // verus-boundary 757bed4eeb0600f39476b31b6bb75012b32d05af0e2290cb0274a4ce4401d016 Projects stored objection reports into public coverage and locator evidence while omitting identifying fields.
 pub(super) fn revision_findings(row: &Document) -> Result<Value> {
     let mut findings = Vec::new();

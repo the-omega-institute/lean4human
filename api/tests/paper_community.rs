@@ -3,6 +3,9 @@ use crate::papers::assignment_io::{commit, inspect, Commit, Inspect, Inspection,
 use crate::test_http::{call, expect};
 use mongodb::bson::{doc, DateTime, Document};
 
+#[path = "paper_review_pilot.rs"]
+mod paper_review_pilot;
+
 const CLAIM: &str = "/api/v1/papers/review-task";
 const CAST: &str = "/api/v1/papers/reviews";
 const PAPERS: &str = "/api/v1/papers";
@@ -552,18 +555,19 @@ async fn redundant_initial_and_adjudication_tickets_cancel_without_penalizing_th
     assert!(claim(&app, "overflow").await["paper"].is_null());
     let mut objection = ballot(&initial);
     objection["complete"] = json!(false);
+    objection["findings"] = json!([{"locator":"Appendix A","claim":"Lemma 1 missing","evidence":"Appendix A states Lemma 1"}]);
     expect(&app, M::POST, CAST, &agent("objector"), objection, 200).await;
     let (alice, bob) = tokio::join!(claim(&app, "arbiter-a"), claim(&app, "arbiter-b"));
     for task in [&alice, &bob] {
         assert_eq!(task["paper"]["id"], paper["id"]);
-        assert!(task["objection"].is_object());
+        assert_eq!(task["pendingFindings"][0]["claim"], "Lemma 1 missing");
     }
     assert!(claim(&app, "overflow").await["paper"].is_null());
     let decision = |task: &Value| {
         let mut report = ballot(task);
         report["complete"] = json!(false);
-        report["objectionResponse"] =
-            json!("I independently checked that the appendix is missing.");
+        report["responses"] = json!([{"id":task["pendingFindings"][0]["id"],"verdict":"confirmed",
+            "evidence":"I independently checked that the appendix lemma is missing."}]);
         report
     };
     let (left, right) = tokio::join!(
@@ -598,10 +602,204 @@ async fn redundant_initial_and_adjudication_tickets_cancel_without_penalizing_th
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
+async fn finding_report_replay_load_settles_exactly_one_independent_confirmation() {
+    use std::time::{Duration, Instant};
+    const REPLAYS: usize = 16;
+    const BUDGET: Duration = Duration::from_secs(10);
+    let (app, _server) = fixture().await;
+    let paper = create(&app, "author", 'a').await;
+    let round = ObjectId::parse_str(paper["id"].as_str().unwrap()).unwrap();
+    let rounds = app.store.db.collection::<Document>("papers");
+    let mut report = ballot(&claim(&app, "raiser").await);
+    report["complete"] = json!(false);
+    report["findings"] = json!([{"locator":"Appendix A","claim":"Lemma A.1 omitted",
+        "evidence":"The appendix states Lemma A.1 separately from the listed propositions."}]);
+    // Each proxy request has a fresh identity assertion for the same account.
+    let requests: Vec<_> = (0..REPLAYS)
+        .map(|_| call(&app, M::POST, CAST, agent("raiser"), report.clone()))
+        .collect();
+    let started = Instant::now();
+    let receipts = tokio::time::timeout(BUDGET, futures_util::future::join_all(requests))
+        .await
+        .expect("16 concurrent identical reports exceeded 10 seconds");
+    let replay_elapsed = started.elapsed();
+    let accepted = receipts
+        .iter()
+        .filter(|(status, _, body)| *status == StatusCode::OK && body == &json!({"recorded":true}))
+        .count();
+    let stale = receipts
+        .iter()
+        .filter(|(status, _, _)| *status == StatusCode::CONFLICT)
+        .count();
+    println!(
+        "finding_replay_load requests={} recorded={} stale={} elapsed_ms={} budget_ms={}",
+        receipts.len(),
+        accepted,
+        stale,
+        replay_elapsed.as_millis(),
+        BUDGET.as_millis()
+    );
+    assert_eq!(accepted, REPLAYS);
+    assert!(replay_elapsed <= BUDGET);
+    let row = rounds.find_one(doc! {"_id":round}).await.unwrap().unwrap();
+    assert_eq!(row.get_array("votes").unwrap().len(), 1);
+    assert_eq!(row.get_array("findings").unwrap().len(), 1);
+    assert!(row.get_array("credits").unwrap().is_empty());
+
+    let (left, right) = tokio::join!(claim(&app, "left"), claim(&app, "right"));
+    assert_eq!(left["pendingFindings"], right["pendingFindings"]);
+    assert_eq!(left["pendingFindings"].as_array().unwrap().len(), 1);
+    let confirm = |task: &Value| {
+        let mut review = ballot(task);
+        review["complete"] = json!(false);
+        review["responses"] = json!([{"id":task["pendingFindings"][0]["id"],"verdict":"confirmed",
+            "evidence":"Appendix A contains Lemma A.1, which is absent from both inventory entries."}]);
+        review
+    };
+    let contenders = [
+        call(&app, M::POST, CAST, agent("left"), confirm(&left)),
+        call(&app, M::POST, CAST, agent("right"), confirm(&right)),
+    ];
+    let started = Instant::now();
+    let receipts = futures_util::future::join_all(contenders).await;
+    let confirm_elapsed = started.elapsed();
+    let statuses: Vec<_> = receipts.iter().map(|(status, _, _)| *status).collect();
+    let accepted = statuses.iter().filter(|&&s| s == StatusCode::OK).count();
+    let stale = statuses
+        .iter()
+        .filter(|&&s| s == StatusCode::CONFLICT)
+        .count();
+    println!(
+        "finding_confirmation_load requests={} recorded={} stale={} elapsed_ms={}",
+        statuses.len(),
+        accepted,
+        stale,
+        confirm_elapsed.as_millis()
+    );
+    assert_eq!((accepted, stale), (1, 1));
+    let (winner, spare) = if statuses[0] == StatusCode::OK {
+        ("left", "right")
+    } else {
+        ("right", "left")
+    };
+    let row = rounds.find_one(doc! {"_id":round}).await.unwrap().unwrap();
+    assert_eq!(row.get_str("status").unwrap(), "changes-requested");
+    assert_eq!(row.get_array("votes").unwrap().len(), 2);
+    assert_eq!(row.get_array("credits").unwrap().len(), 2);
+    assert_eq!(personal_balance(&app, "raiser").await, (1, 1));
+    assert_eq!(personal_balance(&app, winner).await, (1, 1));
+    assert_eq!(personal_balance(&app, spare).await, (0, 1));
+    app.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn concurrent_finding_referees_can_only_decide_their_assigned_ids() {
+    let (app, _server) = fixture().await;
+    let paper = create(&app, "owner", 'a').await;
+    let mut first = ballot(&claim(&app, "origin").await);
+    first["complete"] = json!(false);
+    first["findings"] = json!([
+        {"locator":"Appendix A","claim":"Lemma omitted","evidence":"Lemma A.1 is in the appendix."},
+        {"locator":"Lemma 4","claim":"Dependency missing","evidence":"Lemma 4 cites Result 3."},
+    ]);
+    expect(&app, M::POST, CAST, &agent("origin"), first, 200).await;
+    let left = claim(&app, "left").await;
+    let right = claim(&app, "right").await;
+    assert_eq!(left["pendingFindings"], right["pendingFindings"]);
+    assert_eq!(left["pendingFindings"].as_array().unwrap().len(), 2);
+    let argument = |id: &Value, verdict: &str| json!({"id":id,"verdict":verdict,"evidence":"Compared the named source and its inventory entry."});
+    let dismissed = argument(&left["pendingFindings"][0]["id"], "dismissed");
+    let unknown = argument(&left["pendingFindings"][1]["id"], "insufficient");
+    let respond = |task: &Value| {
+        let mut report = ballot(task);
+        report["complete"] = json!(false);
+        report["responses"] = json!([dismissed, unknown]);
+        report["findings"] = json!([{"locator":"Theorem 2","claim":"Requires x > 0",
+            "evidence":"The proof uses x = 0 but the theorem assumes strict positivity."}]);
+        report
+    };
+    for invalid in [
+        json!([dismissed]),
+        json!([dismissed, dismissed]),
+        json!([
+            dismissed,
+            argument(&json!("unassigned-finding"), "confirmed")
+        ]),
+    ] {
+        let mut report = respond(&left);
+        report["responses"] = invalid;
+        expect(&app, M::POST, CAST, &agent("left"), report, 400).await;
+    }
+    let (one, two) = tokio::join!(
+        call(&app, M::POST, CAST, agent("left"), respond(&left)),
+        call(&app, M::POST, CAST, agent("right"), respond(&right)),
+    );
+    let (winner, loser, won, lost) = match (one.0, two.0) {
+        (StatusCode::OK, StatusCode::CONFLICT) => ("left", "right", &left, &right),
+        (StatusCode::CONFLICT, StatusCode::OK) => ("right", "left", &right, &left),
+        pair => panic!("unexpected receipts {pair:?}"),
+    };
+    expect(&app, M::POST, CAST, &agent(winner), respond(won), 200).await;
+    expect(&app, M::POST, CAST, &agent(loser), respond(lost), 409).await;
+    let independent = claim(&app, "witness").await;
+    let pending = independent["pendingFindings"].as_array().unwrap();
+    assert_eq!(pending.len(), 2);
+    assert_eq!(pending[0]["claim"], "Dependency missing");
+    assert_eq!(pending[1]["claim"], "Requires x > 0");
+    let mut final_report = ballot(&independent);
+    final_report["complete"] = json!(false);
+    final_report["responses"] = json!([
+        argument(&pending[1]["id"], "confirmed"),
+        argument(&pending[0]["id"], "insufficient"),
+    ]);
+    expect(
+        &app,
+        M::POST,
+        CAST,
+        &agent("witness"),
+        final_report.clone(),
+        200,
+    )
+    .await;
+    expect(&app, M::POST, CAST, &agent("witness"), final_report, 200).await;
+    for (name, expected) in [("origin", 0), (loser, 0), (winner, 1), ("witness", 1)] {
+        assert_eq!(personal_balance(&app, name).await, (expected, 1));
+    }
+    let row = app
+        .store
+        .db
+        .collection::<Document>("papers")
+        .find_one(doc! {"_id":ObjectId::parse_str(paper["id"].as_str().unwrap()).unwrap()})
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.get_str("status").unwrap(), "changes-requested");
+    assert_eq!(row.get_array("votes").unwrap().len(), 3);
+    let states: Vec<_> = row
+        .get_array("findings")
+        .unwrap()
+        .iter()
+        .map(|r| r.as_document().unwrap().get_str("status").unwrap())
+        .collect();
+    assert_eq!(states, ["dismissed", "pending", "confirmed"]);
+    app.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
 async fn commitment_expiry_and_confirmed_objection_return_evidence_and_credits() {
     let (app, _server) = fixture().await;
     let paper = create(&app, "owner", 'a').await;
     let rounds = app.store.db.collection::<Document>("papers");
+    // Simulate a pre-upgrade round, deposited before the protocol was introduced.
+    rounds
+        .update_one(
+            doc! {"_id":ObjectId::parse_str(paper["id"].as_str().unwrap()).unwrap()},
+            doc! {"$unset":{"reviewProtocol":"","findings":""}},
+        )
+        .await
+        .unwrap();
     let first = claim(&app, "alice").await;
     public_catalogue(&app, &paper, "pending", true).await;
     let endpoint = format!("{PAPERS}/{}", paper["id"].as_str().unwrap());
@@ -841,14 +1039,16 @@ async fn reasoned_refutation_can_release_a_round_and_only_effective_reports_earn
     let mut objection = ballot(&claim(&app, "dissenter").await);
     objection["coverage"] = json!("Possible omission of theorem on page 7");
     objection["complete"] = json!(false);
+    objection["findings"] = json!([{"locator":"p. 7","claim":"Unlisted theorem","evidence":"The final theorem on page 7"}]);
     expect(&app, M::POST, CAST, &agent("dissenter"), objection, 200).await;
-    let mut rebuttal = ballot(&claim(&app, "referee").await);
-    rebuttal["objectionResponse"] =
-        json!("Page 7 restates Prop. 1 with n=2 and is present as Cor. 2");
+    let task = claim(&app, "referee").await;
+    let mut rebuttal = ballot(&task);
+    rebuttal["responses"] = json!([{"id":task["pendingFindings"][0]["id"], "verdict":"dismissed",
+        "evidence":"Page 7 restates Prop. 1 with n=2 and is present as Cor. 2"}]);
     expect(&app, M::POST, CAST, &agent("referee"), rebuttal, 200).await;
     for who in ["third", "fourth"] {
         let assigned = claim(&app, who).await;
-        assert!(assigned["objection"].is_null());
+        assert_eq!(assigned["pendingFindings"], json!([]));
         expect(&app, M::POST, CAST, &agent(who), ballot(&assigned), 200).await;
     }
     let row = app

@@ -16,6 +16,7 @@
   "activityExpires": "任务到期",
   "activitySupported": "核验者 · 已提交支持报告",
   "activityObjected": "核验者 · 已提交异议",
+  "activityMaterialOnly": "已交回任务，核验材料不足。本次记 0 分。",
   "activityReviewUnknown": "核验者 · 已交报告，历史记录未保存结论",
   "activityReviewedAt": "提交于",
   "activityReviewEvidence": "查看本人的逐条核验报告",

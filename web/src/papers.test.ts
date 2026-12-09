@@ -150,6 +150,22 @@ test('account activity preserves original reports and rejects malformed nested r
   assert.equal(activityReport.safeParse({ report: { checks: [null] } }).success, false)
 })
 
+test('public findings expose scientific results and the personal activity copy includes the caller’s role', () => {
+  const finding = { locator: 'Thm 2', claim: 'Assumption omitted', evidence: 'Requires x > 0',
+    status: 'confirmed', resolutionEvidence: 'The inventory applies it at x = 0.' }
+  const stored = { ...finding, role: 'raised', raisedBy: 'private', resolvedBy: 'other' }
+  assert.deepEqual(paperDetail.parse({ ...paper, findingResults: [stored] }).findingResults, [finding])
+  const review = { approved: false, coverage: 'Appendix', objectionResponse: null, at: null,
+    findings: [stored], materialOnly: false }
+  const round = { ...paper, createdAt: '2026-12-01T00:00:00Z', canReadPaper: true,
+    submission: null, assignment: null, review, receipts: [] }
+  const [item] = activityList.parse({ papers: [round], nextCursor: null }).papers
+  assert.ok(!item.balanceOnly)
+  assert.deepEqual(item.review?.findings, [{ ...finding, role: 'raised' }])
+  const invalid = { ...finding, status: 'unsupported' }
+  assert.equal(paperDetail.safeParse({ ...paper, findingResults: [invalid] }).success, false)
+})
+
 test('public paper reads omit account credentials while private reads bind the current subject', async t => {
   const requests: RequestInit[] = []
   t.mock.method(globalThis, 'fetch', async (_path: string, options: RequestInit) => {

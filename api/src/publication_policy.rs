@@ -139,15 +139,35 @@ pub(crate) fn activity_context(readable: bool, own_report: bool, own_ticket: boo
     readable || own_report || own_ticket
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(credited =>
-    ensures credited <==> changes_requested && earned_credit && voted_against,
+/// The first component counts a scientific review. Explicit finding receipts
+/// determine confirmed work on new rounds; older rounds recorded only a ballot.
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    r.0 == !material_only,
+    r.1 == (!material_only && changes_requested && earned_credit
+        && (match own_confirmed_finding { Some(confirmed) => confirmed, None => voted_against })),
 ))]
-pub(crate) fn confirmed_objection_credit(
+pub(crate) fn review_honors(
+    material_only: bool,
     changes_requested: bool,
     earned_credit: bool,
     voted_against: bool,
+    own_confirmed_finding: Option<bool>,
+) -> (bool, bool) {
+    let confirmed = own_confirmed_finding.unwrap_or(voted_against);
+    (
+        !material_only,
+        !material_only && changes_requested && earned_credit && confirmed,
+    )
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(show => ensures
+    show == (changes_requested && last_was_material_handback),
+))]
+pub(crate) fn returned_for_materials(
+    changes_requested: bool,
+    last_was_material_handback: bool,
 ) -> bool {
-    changes_requested && earned_credit && voted_against
+    changes_requested && last_was_material_handback
 }
 
 #[path = "publication_policy/assignment.rs"]

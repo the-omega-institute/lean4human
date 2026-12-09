@@ -145,8 +145,132 @@ async fn claim(State(a): State<App>, h: HeaderMap) -> Result<Json<Value>> {
     Ok(Json(crate::paper_dispatch::claim(&a, &account).await?))
 }
 
-#[utoipa::path(post,path="/api/v1/papers/reviews",operation_id="reviewPaperInventory",request_body=PaperReport,security(("NyxIDProxy"=[])),responses((status=200,description="Assigned report recorded. Adjudication requires a response to the anonymous objection."),(status=409,description="Expired, changed or unassigned round")))]
-// verus-boundary c494ea74e40a3545f1c829e0b5e20be05d98ed8afcfd7df62177d93da569aa33 Authenticates a signed review, applies the verified ballot history, eligibility, budget and decision rules and atomically writes the result to MongoDB.
+// verus-boundary 8f30a70229de2efe8a07a96f8ebb9049a68f9f37f54eb59568bd07502cd17b33 Decodes the optional BSON protocol and rejects unknown formats through the verified protocol selection.
+pub(super) fn finding_protocol(row: &Document) -> Result<bool> {
+    workflow::finding_protocol(
+        row.contains_key("reviewProtocol"),
+        row.get_str("reviewProtocol").ok() == Some(FINDINGS_PROTOCOL),
+    )
+    .ok_or(DATA)
+}
+
+struct ReviewedFindings {
+    ballot: workflow::FindingBallot,
+    records: Vec<Document>,
+    credits: Vec<String>,
+}
+
+// verus-boundary 5b424b09505b833a753945be7da67d4b92c75b21c1596d9a180917472b3ab2e2 Matches responses against stored round-scoped IDs, decodes evidence and material ownership, and assembles the BSON records for the verified ballot.
+fn review_findings(
+    row: &Document,
+    report: &PaperReport,
+    reviewer: &str,
+) -> Result<ReviewedFindings> {
+    let material = report.material_unavailable == Some(true);
+    let supports = if material {
+        if !workflow::material_handback(
+            report.complete,
+            report.checks.len(),
+            report.findings.len(),
+            checked_text(&report.coverage, 8192),
+            report.source_sha256.as_deref().is_none_or(sha256),
+        ) {
+            return Err(BAD);
+        }
+        false
+    } else {
+        if report.source_sha256.as_deref() != Some(text_field(row, "sourceSha256")?) {
+            return Err(BAD);
+        }
+        approves(report, row, reviewer)?
+    };
+    let mut replies = BTreeMap::new();
+    for reply in &report.responses {
+        if replies.insert(reply.id.as_str(), reply).is_some() {
+            return Err(BAD);
+        }
+    }
+    let mut records = Vec::new();
+    let mut credits = HashSet::new();
+    let mut pending = false;
+    let mut assigned_count = 0;
+    let mut resolved = false;
+    for stored in docs(row, "findings")? {
+        let mut record = stored.clone();
+        if !matches!(
+            text_field(stored, "status")?,
+            "pending" | "dismissed" | "confirmed"
+        ) {
+            return Err(DATA);
+        }
+        if text_field(stored, "status")? == "pending" {
+            assigned_count += 1;
+            let id = text_field(stored, "id")?;
+            let raised_by = text_field(stored, "raisedBy")?;
+            let reply = replies.remove(id).ok_or(BAD)?;
+            let decision = workflow::finding_response(
+                raised_by,
+                reviewer,
+                raised_by != reviewer,
+                reply.id == id,
+                checked_text(&reply.evidence, 2048),
+                material,
+                reply.verdict,
+            );
+            let status = match decision {
+                workflow::Resolution::Invalid => return Err(BAD),
+                workflow::Resolution::Pending => {
+                    pending = true;
+                    None
+                }
+                workflow::Resolution::Dismissed => Some("dismissed"),
+                workflow::Resolution::Award(origin, witness) => {
+                    credits.insert(origin.to_owned());
+                    credits.insert(witness.to_owned());
+                    Some("confirmed")
+                }
+            };
+            if let Some(status) = status {
+                resolved = true;
+                record.extend(doc! {"status":status,"resolvedBy":reviewer,"resolutionEvidence":&reply.evidence});
+            }
+        }
+        records.push(record);
+    }
+    if (text_field(row, "status")? == "adjudicating") != (assigned_count > 0) {
+        return Err(DATA);
+    }
+    if !replies.is_empty() {
+        return Err(BAD);
+    }
+    let mut claims = HashSet::new();
+    for finding in &report.findings {
+        if !checked_text(&finding.locator, 512)
+            || !checked_text(&finding.claim, 2048)
+            || !checked_text(&finding.evidence, 2048)
+            || !claims.insert((&finding.locator, &finding.claim))
+        {
+            return Err(BAD);
+        }
+        pending = true;
+        records.push(doc! {"id":uuid::Uuid::new_v4().to_string(),"locator":&finding.locator,
+            "claim":&finding.claim,"evidence":&finding.evidence,"raisedBy":reviewer,"status":"pending"});
+    }
+    let material =
+        workflow::material_only(material, assigned_count, resolved, report.findings.len());
+    let ballot =
+        workflow::finding_ballot(material, !credits.is_empty(), pending, supports).ok_or(BAD)?;
+    let mut credits: Vec<_> = credits.into_iter().collect();
+    credits.sort_unstable();
+    Ok(ReviewedFindings {
+        ballot,
+        records,
+        credits,
+    })
+}
+
+#[utoipa::path(post,path="/api/v1/papers/reviews",operation_id="reviewPaperInventory",request_body=PaperReport,security(("NyxIDProxy"=[])),responses((status=200,description="Assigned report recorded. Answer every assigned pending finding by ID on findings-v1 rounds. Earlier rounds use objectionResponse."),(status=409,description="Expired, changed or unassigned round")))]
+// verus-boundary 247ba56af830bb4086b7873e91a5cf6bbb91c88f584f726947a054082064c788 Authenticates a signed review, applies the verified ballot history, eligibility, budget and decision rules and atomically writes the result to MongoDB.
 async fn review(
     State(a): State<App>,
     h: HeaderMap,
@@ -194,13 +318,21 @@ async fn review(
         let is_owner = text_field(&row, "owner")? == key;
         let reviewable = REVIEWABLE.contains(&state);
         let adjudicating = state == "adjudicating";
-        let response_allowed = publication_policy::paper_response_allowed(
-            adjudicating,
-            report
-                .objection_response
-                .as_deref()
-                .map(|s| checked_text(s, 2048)),
-        );
+        let structured = finding_protocol(&row)?;
+        let response_allowed = if structured {
+            report.objection_response.is_none()
+        } else {
+            report.findings.is_empty()
+                && report.responses.is_empty()
+                && report.material_unavailable.is_none()
+                && publication_policy::paper_response_allowed(
+                    adjudicating,
+                    report
+                        .objection_response
+                        .as_deref()
+                        .map(|s| checked_text(s, 2048)),
+                )
+        };
         // Live tickets predating stored contributor lists use the parent chain.
         let contributed = assigned
             && has_slot
@@ -215,7 +347,13 @@ async fn review(
             return Err(BAD);
         }
         let required = threshold(&row)?;
-        let yes = approves(&report, &row, &key)?;
+        let findings = structured
+            .then(|| review_findings(&row, &report, &key))
+            .transpose()?;
+        let yes = match &findings {
+            Some(review) => matches!(review.ballot, workflow::FindingBallot::Support),
+            None => approves(&report, &row, &key)?,
+        };
         // Reject an oversize stream of disputed reports before the BSON document limit.
         // Nonconverging rounds return their accumulated evidence for a new submission.
         let total_bytes = prior
@@ -228,19 +366,54 @@ async fn review(
         let approvals =
             publication_policy::paper_total_approvals(prior_approvals, yes).ok_or(DATA)?;
         let mut set = doc! {"approvals":approvals};
-        let vote = doc! {"id":&report.assignment_id,"account":&key,"approved":yes,"recordedAt":now,"report":submitted.clone()};
+        let mut vote = doc! {"id":&report.assignment_id,"account":&key,"approved":yes,"recordedAt":now,"report":submitted.clone()};
         use publication_policy::PaperDecision;
-        match publication_policy::paper_decision(
-            yes,
-            adjudicating,
-            approvals as usize,
-            required,
-            has_uncertain(&row)?,
-            workflow::review_budget_exceeded(total_bytes, prior.len(), required),
-        ) {
+
+        let uncertain = has_uncertain(&row)?;
+        let mut confirmed_credits = Vec::new();
+        let decision = if let Some(review) = findings {
+            if matches!(review.ballot, workflow::FindingBallot::Handback) {
+                vote.insert("materialOnly", true);
+            }
+            confirmed_credits = review.credits;
+            let findings_bytes = review.records.iter().try_fold(0, |size, record| {
+                Ok::<_, ApiError>(size + submitted_size(record)?)
+            })?;
+            let exhausted = workflow::review_budget_exceeded(
+                total_bytes + findings_bytes,
+                prior.len(),
+                required,
+            );
+            set.insert("findings", review.records);
+            workflow::finding_decision(
+                review.ballot,
+                adjudicating,
+                approvals as usize,
+                required,
+                uncertain,
+                exhausted,
+            )
+        } else {
+            let exhausted = workflow::review_budget_exceeded(total_bytes, prior.len(), required);
+            publication_policy::paper_decision(
+                yes,
+                adjudicating,
+                approvals as usize,
+                required,
+                uncertain,
+                exhausted,
+            )
+        };
+        match decision {
             PaperDecision::ConfirmObjection => {
-                let objector = row.get_document("objection").map_err(|_| DATA)?;
-                set.extend(doc!{"status":"changes-requested","active":false,"credits":[text_field(objector,"account")?,&key]});
+                if !structured {
+                    let objector = row.get_document("objection").map_err(|_| DATA)?;
+                    confirmed_credits =
+                        vec![text_field(objector, "account")?.to_owned(), key.clone()];
+                }
+                set.extend(
+                    doc! {"status":"changes-requested","active":false,"credits":confirmed_credits},
+                );
             }
             PaperDecision::Verify => {
                 let mut credits = vec![text_field(&row, "owner")?, &key];
@@ -266,7 +439,10 @@ async fn review(
                 set.extend(doc! {"status":"changes-requested","active":false});
             }
             PaperDecision::Adjudicate => {
-                set.extend(doc! {"status":"adjudicating","objection":vote.clone()});
+                set.insert("status", "adjudicating");
+                if !structured {
+                    set.insert("objection", vote.clone());
+                }
             }
             PaperDecision::Resume => {
                 set.insert("status", "pending");
@@ -281,11 +457,11 @@ async fn review(
         };
         let saved_status = set.get_str("status").unwrap_or(state).to_owned();
         let mut receipts = doc! {"votes":&vote};
-        if let Ok(status) = set.get_str("status") {
-            receipts.insert("milestones", milestone(status));
+        if saved_status != state {
+            receipts.insert("milestones", milestone(&saved_status));
         }
         let mut update = doc! {"$set":set,"$pull":{"tickets":retired},"$push":receipts,"$inc":{"reviewRevision":1_i64}};
-        if adjudicating {
+        if adjudicating && !structured {
             update.insert("$unset", doc! {"objection":""});
         }
         let mut filter = revision(&row)?;
