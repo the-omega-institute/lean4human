@@ -3,6 +3,7 @@ mod book_template;
 
 use super::policy;
 use super::*;
+use crate::provisioning::github::RequestBuilder;
 use crate::provisioning::github::{self, FailureCode, ResponseDiagnostics};
 use crate::provisioning::{
     paper_policy, ProofAccess, FORK_CHECKER, INDEX_COVERAGE_CHECKER, MODULE_CACHE_CHECKER,
@@ -10,7 +11,7 @@ use crate::provisioning::{
     RELEASE_CACHE_CHECKER, RUN_UPSTREAM_CHECKER, SITE_REVIEW_CHECKER, UPDATE_CHECKER,
     VERIFIED_FORK_CHECKER,
 };
-use reqwest::{Method, RequestBuilder};
+use reqwest::Method;
 use ring::digest::{digest, SHA256};
 use serde::de::DeserializeOwned;
 use std::{
@@ -1914,9 +1915,12 @@ async fn graphql<T: DeserializeOwned>(
         Some(operation),
     )
     .await?;
-    let diagnostic = ResponseDiagnostics::new(FailureCode::TargetReadUnavailable, &response);
+    let mut diagnostic = ResponseDiagnostics::new(FailureCode::TargetReadUnavailable, &response);
     let result = decode_provider_json(response, &diagnostic, Some(operation)).await?;
     if let Some(errors) = errors(&result) {
+        diagnostic
+            .note_reported_rate_limit(errors.iter().find_map(github::github_reason))
+            .await;
         diagnostic.log(
             StatusCode::OK,
             Some(operation),
@@ -2041,8 +2045,12 @@ async fn download(
         return Err("artifact_download_origin_mismatch");
     };
     // The artifact redirect is signed by GitHub. The storage request carries no App token.
-    let response =
-        provider_response(http.get(url), StatusCode::OK, "artifact_download_failed").await?;
+    let response = provider_response(
+        RequestBuilder::external(http.get(url)),
+        StatusCode::OK,
+        "artifact_download_failed",
+    )
+    .await?;
     let bytes = bounded(response, MAX_ARCHIVE).await?;
     if bytes.len() != artifact.size_in_bytes
         || artifact.digest.as_deref() != Some(&format!("sha256:{}", hash(&bytes)))

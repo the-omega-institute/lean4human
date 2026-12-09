@@ -380,11 +380,17 @@
             "$ref": "#/components/responses/AdminProblemUnavailable"
           },
           "400": {
-            "description": "The original gaps or unsupported review evidence must be corrected.",
+            "description": "For invalid review packet fields, path gives the JSON Pointer into the submitted request. Mathesis preparation failures include its original diagnostic.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Error"
+                  "type": "object",
+                  "properties": {
+                    "error": {"type": "string"},
+                    "path": {"type": "string", "description": "RFC 6901 pointer to the rejected packet field or expected object."},
+                    "diagnostic": {"type": "string"}
+                  },
+                  "required": ["error"]
                 }
               }
             }
@@ -1007,9 +1013,10 @@
         "type": "object",
         "properties": {
           "error": {"type": "string", "const": "invalid_lean_target"},
+          "path": {"type": "string", "const": "/leanStatement", "description": "JSON Pointer within the submitted or saved publication content."},
           "diagnostic": {"type": "string", "description": "The original diagnostic from the pinned Mathesis target checker."}
         },
-        "required": ["error", "diagnostic"],
+        "required": ["error", "path", "diagnostic"],
         "additionalProperties": false
       },
       "EditorialTagInput": {

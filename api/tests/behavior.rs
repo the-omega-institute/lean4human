@@ -1997,6 +1997,27 @@ async fn ledger_replicas_read_one_publication_and_do_not_aggregate_on_get() {
     .await
     .unwrap();
     let cold = Application::new(defaults(), &env).await.unwrap();
+    let ((status, headers, body), events) = crate::logging::tests::capture(call(
+        &cold,
+        M::GET,
+        "/api/v1/problems?tag.status=all&limit=15",
+        guest.clone(),
+        Value::Null,
+    ))
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(body, json!({"error": "database_unavailable"}));
+    let id = headers["x-request-id"].to_str().unwrap();
+    let failures: Vec<_> = events
+        .iter()
+        .map(|event| &event["fields"])
+        .filter(|fields| fields["request_id"] == id)
+        .collect();
+    assert_eq!(failures.len(), 1);
+    assert_eq!(failures[0]["event"], "http_request");
+    assert_eq!(failures[0]["catalog_stage"], "catalog_index");
+    assert_eq!(failures[0]["error_kind"], "command");
+    assert_eq!(failures[0]["mongodb_code"], 86);
     assert!(cold
         .catalog_overview
         .refresh(next_snapshot_window(at))

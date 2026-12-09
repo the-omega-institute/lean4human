@@ -1,5 +1,7 @@
 use summer::tracing;
+pub(crate) mod file_reads;
 pub(crate) mod github;
+mod quota;
 mod target;
 pub(crate) use target::{complete_review_packets, publication_manuscript};
 
@@ -163,6 +165,15 @@ pub(crate) fn publisher_retry_at() -> Option<i64> {
     PUBLISHER_RETRY_AT.try_with(Cell::get).ok().flatten()
 }
 
+pub(crate) async fn with_rate_limit<F: std::future::Future>(work: F) -> (F::Output, Option<i64>) {
+    PUBLISHER_RETRY_AT
+        .scope(Cell::new(None), async {
+            let output = work.await;
+            (output, publisher_retry_at())
+        })
+        .await
+}
+
 fn note_publisher_rate_limit(until: i64) {
     let _ = PUBLISHER_RETRY_AT.try_with(|deadline| {
         deadline.set(Some(
@@ -287,6 +298,23 @@ impl ProblemProvisioner {
             .await
     }
 
+    pub(crate) fn configure_file_routes(
+        &mut self,
+        directory: Collection<Document>,
+        network: crate::actor_network::ActorNetwork,
+    ) {
+        if let Some(github) = self.github.as_mut() {
+            github.configure_file_routes(directory, network);
+        }
+    }
+
+    pub(crate) async fn shutdown(&self) -> Result<(), ()> {
+        if let Some(github) = &self.github {
+            github.shutdown().await?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn configured(&self) -> bool {
         self.github.is_some()
     }
@@ -302,7 +330,9 @@ impl ProblemProvisioner {
             .build();
         Ok(Self {
             problems: db.collection_with_options("proofProblems", options.clone()),
-            github: GitHub::new(settings)?,
+            github: GitHub::new(settings)?
+                .map(|github| github.with_quota(db))
+                .transpose()?,
             publisher_wakeup: Notify::new(),
             pending_publisher_index: OnceCell::new(),
             publisher_workers: db.collection_with_options("problemPublicationWorkers", options),
@@ -1095,7 +1125,7 @@ impl Attempt<'_> {
             .as_ref()
             .ok_or(FailureCode::WorkflowHookNotConfigured)?;
         let session = github.installation().await?;
-        let (intent, repository, expected_id, just_created) = match self.status.checkpoint.clone() {
+        let (intent, repository, expected_id) = match self.status.checkpoint.clone() {
             Checkpoint::Preparing => {
                 if session.reader.repository(&self.name).await?.is_some() {
                     return Err(FailureCode::RepositoryConflict.into());
@@ -1136,7 +1166,7 @@ impl Attempt<'_> {
                     }
                     Err(error) => return Err(error.into()),
                 };
-                (intent, repository, None, true)
+                (intent, repository, None)
             }
             Checkpoint::CreatingRepository { intent } => {
                 if session.owner_id != intent.owner_id {
@@ -1146,7 +1176,7 @@ impl Attempt<'_> {
                     .reader
                     .existing_repository(&self.name, FailureCode::CreationUnconfirmed)
                     .await?;
-                (intent, repository, None, false)
+                (intent, repository, None)
             }
             Checkpoint::VerifyingInitialTree {
                 intent,
@@ -1159,7 +1189,7 @@ impl Attempt<'_> {
                     .reader
                     .existing_repository(&self.name, FailureCode::RepositoryUnavailable)
                     .await?;
-                (intent, repository, Some(repository_id), false)
+                (intent, repository, Some(repository_id))
             }
             Checkpoint::ConfiguringWorkflowHook {
                 intent,
@@ -1211,14 +1241,12 @@ impl Attempt<'_> {
             })
             .await?;
         }
-        let commit = if just_created {
-            session
-                .reader
-                .initial_commit_after_creation(&repository)
-                .await?
-        } else {
-            session.reader.initial_commit(&repository).await?
-        };
+        // A restored creation checkpoint may still point at a temporarily empty branch.
+        // Only read the repository whose identity was verified and persisted above.
+        let commit = session
+            .reader
+            .initial_commit_after_creation(&repository)
+            .await?;
         if !crate::publication_policy::initial_commit(
             commit.parents.len(),
             commit.commit.tree.sha == intent.template.tree_sha,

@@ -3,7 +3,9 @@ use mongodb::bson::oid::ObjectId;
 use serde_json::json;
 use std::{
     io::{BufRead, BufReader, Write},
-    process::{Child, ChildStdin, ChildStdout, Command, Stdio},
+    process::{Child, ChildStdin, Command, Stdio},
+    sync::mpsc::{self, Receiver},
+    time::{Duration, Instant},
 };
 
 pub(super) static HANDLED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -77,29 +79,47 @@ fn peer_process(database: String) {
     }
 }
 
-struct Peer {
+pub(crate) struct Peer {
     child: Child,
     input: ChildStdin,
-    output: BufReader<ChildStdout>,
+    output: Receiver<String>,
+    reader: Option<std::thread::JoinHandle<()>>,
+    deadline: Instant,
     id: String,
 }
 impl Peer {
     fn start(database: &str) -> Self {
+        Self::start_with(
+            database,
+            "paper_dispatch::tests::three_entries_recover_the_same_assignment_after_owner_exit",
+            &[],
+        )
+    }
+
+    pub(crate) fn start_with(database: &str, test: &str, environment: &[(&str, &str)]) -> Self {
         let mut child = Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "paper_dispatch::tests::three_entries_recover_the_same_assignment_after_owner_exit",
-                "--ignored",
-                "--nocapture",
-            ])
+            .args(["--exact", test, "--ignored", "--nocapture"])
             .env("L4H_DISPATCH_TEST_PEER", database)
+            .envs(environment.iter().copied())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
             .unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let (out, output) = mpsc::channel();
+        let reader = std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines() {
+                let Ok(line) = line else { break };
+                if out.send(line).is_err() {
+                    break;
+                }
+            }
+        });
         let mut node = Self {
             input: child.stdin.take().unwrap(),
-            output: BufReader::new(child.stdout.take().unwrap()),
+            output,
+            reader: Some(reader),
+            deadline: Instant::now() + Duration::from_secs(150),
             child,
             id: String::new(),
         };
@@ -107,32 +127,50 @@ impl Peer {
         node
     }
 
-    fn read(&mut self, marker: &str) -> String {
-        let mut line = String::new();
+    pub(crate) fn read(&mut self, marker: &str) -> String {
+        let deadline = self.deadline.min(Instant::now() + Duration::from_secs(30));
         loop {
-            line.clear();
-            assert_ne!(
-                self.output.read_line(&mut line).unwrap(),
-                0,
-                "peer exited before {marker}"
-            );
+            let line = self
+                .output
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .unwrap_or_else(|e| panic!("peer stopped responding before {marker}: {e}"));
             if let Some((_, data)) = line.split_once(marker) {
                 return data.trim().to_owned();
             }
+            assert!(
+                !line.starts_with("RESULT "),
+                "peer returned before {marker}: {line}"
+            );
         }
     }
 
-    fn send(&mut self, account: &str) {
+    pub(crate) fn send(&mut self, account: &str) {
         writeln!(self.input, "{account}").unwrap();
     }
-    fn result(&mut self) -> Value {
+    pub(crate) fn result(&mut self) -> Value {
         serde_json::from_str(&self.read("RESULT ")).unwrap()
     }
     fn timings(&mut self) -> Vec<(String, String)> {
         serde_json::from_str(&self.read("TIMINGS ")).unwrap()
     }
-    fn stop(&mut self) {
+    pub(crate) fn crash(&mut self) {
+        self.child.kill().unwrap();
+        assert!(!self.child.wait().unwrap().success());
+    }
+
+    pub(crate) fn stop(&mut self) {
         self.send("stop");
+        loop {
+            let remaining = self.deadline.saturating_duration_since(Instant::now());
+            match self
+                .output
+                .recv_timeout(remaining.min(Duration::from_secs(30)))
+            {
+                Ok(_) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(error) => panic!("peer did not shut down: {error}"),
+            }
+        }
         assert!(self.child.wait().unwrap().success());
     }
 }
@@ -140,6 +178,9 @@ impl Drop for Peer {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+        if let Some(reader) = self.reader.take() {
+            reader.join().unwrap();
+        }
     }
 }
 
@@ -229,8 +270,7 @@ async fn exercise_failover() {
         assert_eq!(peer.result(), if i == host { 3 } else { 0 });
     }
     let mut crashed = peers.remove(host);
-    crashed.child.kill().unwrap();
-    assert!(!crashed.child.wait().unwrap().success());
+    crashed.crash();
     peers[0].send("one-reader");
     assert_eq!(peers[0].result()["status"], 503);
     let until = first.get_datetime("until").unwrap().timestamp_millis();

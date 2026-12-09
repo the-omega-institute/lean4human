@@ -1,0 +1,253 @@
+//! Two API processes use the production private swarm and one MongoDB placement.
+use super::{file, ReadSession, Repository};
+use crate::{
+    paper_dispatch::tests::Peer,
+    provisioning::{file_reads::ReadScope, tests::settings},
+    Application,
+};
+use axum::{
+    extract::{Path, State},
+    http::HeaderMap,
+    routing::get,
+    Json, Router,
+};
+use base64::{engine::general_purpose::STANDARD, Engine};
+use mongodb::bson::{doc, oid::ObjectId, DateTime, Document};
+use serde_json::{json, Value};
+use std::{io::BufRead, sync::Arc, time::Duration};
+use tokio::sync::{mpsc, oneshot};
+use tracing_subscriber::prelude::*;
+
+const TEST: &str = "provisioning::target::cluster_tests::two_replicas_share_one_pinned_get";
+const LEN: usize = 1_125_000;
+
+async fn peer(database: &str, origin: &str) {
+    tracing_subscriber::registry()
+        .with(
+            tracing_subscriber::fmt::layer()
+                .without_time()
+                .with_ansi(false)
+                .with_filter(tracing_subscriber::filter::filter_fn(|m| {
+                    m.target().ends_with("provisioning::file_reads")
+                })),
+        )
+        .init();
+    let mut env = settings();
+    env.insert("MONGODB_DATABASE".into(), database.into());
+    env.insert(
+        "MONGODB_URI".into(),
+        std::env::var("TEST_MONGODB_URI").unwrap(),
+    );
+    let config =
+        json!({"name":"Files","permissionNamespace":"fixture","layout":"focus","theme":"nyx"});
+    let mut app = Application::new(config, &env).await.unwrap();
+    Arc::get_mut(&mut app)
+        .unwrap()
+        .problem_provisioner
+        .set_test_origin(origin.parse().unwrap());
+    let github = app.problem_provisioner.github.as_ref().unwrap();
+    let routes = github.file_routes.as_ref().unwrap();
+    let local = matches!(
+        routes.owner().await.unwrap(),
+        crate::file_routing::FileOwner::Local(_)
+    );
+    println!("PEER {local}");
+    // The two child processes have independent tokens and ReadSessions.
+    let token = format!("private-test-token-{}", std::process::id());
+    for line in std::io::stdin().lock().lines() {
+        let line = line.unwrap();
+        if line == "stop" {
+            break;
+        }
+        let parts: Vec<_> = line.split(' ').collect();
+        let [scope, name, revision] = parts.as_slice() else {
+            panic!("invalid test command")
+        };
+        let scope = match *scope {
+            "evidence" => ReadScope::Evidence(7),
+            "target" => ReadScope::Target(7),
+            _ => panic!("scope"),
+        };
+        let reader = ReadSession::new(github, token.clone(), scope);
+        let repo: Repository = serde_json::from_value(json!({
+            "id":7,"owner":{"id":4,"login":"editor"},"full_name":"editor/paper","private":false,"default_branch":"main"
+        })).unwrap();
+        let result = file(&reader, &repo, name, revision).await;
+        let response = match result {
+            Ok(bytes) => json!({"len":bytes.len(),"valid":bytes.iter().all(|byte| *byte == 255)}),
+            Err(err) => json!({"error":err.code}),
+        };
+        println!("RESULT {response}");
+    }
+    app.problem_provisioner.shutdown().await.unwrap();
+    app.actor_network.shutdown().await;
+    let client = app.store.db.client().clone();
+    drop(app);
+    client.shutdown().immediate(true).await;
+}
+
+struct Request {
+    name: String,
+    release: oneshot::Sender<bool>,
+}
+
+async fn upstream(
+    State(sender): State<mpsc::UnboundedSender<Request>>,
+    Path(name): Path<String>,
+    headers: HeaderMap,
+) -> Json<Value> {
+    assert!(headers["authorization"]
+        .to_str()
+        .unwrap()
+        .starts_with("Bearer private-test-token-"));
+    let (release, wait) = oneshot::channel();
+    sender
+        .send(Request {
+            name: name.clone(),
+            release,
+        })
+        .unwrap();
+    let valid = tokio::time::timeout(Duration::from_secs(6), wait)
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .unwrap_or(false);
+    let bytes = vec![255; if name == "large" { LEN } else { 3 }];
+    Json(
+        json!({"type":"file","path":name,"encoding":"base64","content":STANDARD.encode(&bytes),
+        "size":if valid {bytes.len()} else {0}}),
+    )
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn two_replicas_share_one_pinned_get() {
+    if let Ok(origin) = std::env::var("L4H_FILE_TEST_ORIGIN") {
+        return peer(&std::env::var("L4H_DISPATCH_TEST_PEER").unwrap(), &origin).await;
+    }
+    tokio::time::timeout(Duration::from_secs(150), exercise())
+        .await
+        .expect("two-replica file acceptance deadline");
+}
+
+async fn exercise() {
+    let db_name = format!("file_reads_{}", ObjectId::new().to_hex());
+    let client = mongodb::Client::with_uri_str(std::env::var("TEST_MONGODB_URI").unwrap())
+        .await
+        .unwrap();
+    let (send, mut requests) = mpsc::unbounded_channel();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}/", listener.local_addr().unwrap());
+    let mock = Router::new()
+        .route("/repos/editor/paper/contents/{name}", get(upstream))
+        .with_state(send);
+    let server = tokio::spawn(async move { axum::serve(listener, mock).await });
+    let env = [("L4H_FILE_TEST_ORIGIN", origin.as_str())];
+    let mut host = Peer::start_with(&db_name, TEST, &env);
+    let mut other = Peer::start_with(&db_name, TEST, &env);
+    let sha = "a".repeat(40);
+
+    for (host_fetches, valid) in [(false, true), (true, true), (false, false)] {
+        let command = format!("target large {sha}");
+        if host_fetches {
+            host.send(&command)
+        } else {
+            other.send(&command)
+        }
+        let request = requests.recv().await.unwrap();
+        assert_eq!(request.name, "large");
+        if host_fetches {
+            other.send(&command)
+        } else {
+            host.send(&command)
+        }
+        host.read("github_pinned_file_joined");
+        request.release.send(valid).unwrap();
+        let expected = if valid {
+            json!({"len":LEN,"valid":true})
+        } else {
+            json!({"error":"target_read_unavailable"})
+        };
+        assert_eq!(host.result(), expected);
+        assert_eq!(other.result(), expected);
+        assert!(requests.try_recv().is_err());
+    }
+
+    // Different authority, changed revisions and mutable refs each go upstream.
+    for (left, right) in [
+        (
+            format!("target small {sha}"),
+            format!("evidence small {sha}"),
+        ),
+        (
+            format!("target small {sha}"),
+            format!("target small {}", "b".repeat(40)),
+        ),
+        (
+            format!("target small {sha}"),
+            format!("target different {sha}"),
+        ),
+        (
+            "target small main".to_owned(),
+            "target small main".to_owned(),
+        ),
+    ] {
+        host.send(&left);
+        other.send(&right);
+        let one = requests.recv().await.unwrap();
+        let two = tokio::time::timeout(Duration::from_secs(5), requests.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        one.release.send(true).unwrap();
+        two.release.send(true).unwrap();
+        assert_eq!(host.result(), json!({"len":3,"valid":true}));
+        assert_eq!(other.result(), json!({"len":3,"valid":true}));
+    }
+    // Kill the holder during a GET: messages after its loss must not issue
+    // another GET while the recorded lease is valid. Advancing the fixture's
+    // persisted expiry exercises takeover without a two-minute wall-clock wait.
+    let command = format!("target small {sha}");
+    host.send(&command);
+    let active = requests.recv().await.unwrap();
+    host.crash();
+    let _ = active.release.send(true);
+    other.send(&command);
+    assert_eq!(other.result(), json!({"error":"target_read_unavailable"}));
+    assert!(requests.try_recv().is_err());
+    let directory = client
+        .database(&db_name)
+        .collection::<Document>("githubFileOwners");
+    let original = directory.find_one(doc! {}).await.unwrap().unwrap();
+    let old_holder = original
+        .get_document("placement")
+        .unwrap()
+        .get_str("incarnation")
+        .unwrap();
+    assert!(original.get_datetime("until").unwrap() > &DateTime::now());
+    let expired = directory
+        .update_one(
+            doc! {"_id": original.get("_id").unwrap(),"placement.incarnation":old_holder},
+            doc! {"$set":{"until":DateTime::from_millis(0)}},
+        )
+        .await
+        .unwrap();
+    assert_eq!(expired.modified_count, 1);
+    other.send(&command);
+    requests.recv().await.unwrap().release.send(true).unwrap();
+    assert_eq!(other.result(), json!({"len":3,"valid":true}));
+    let successor = directory.find_one(doc! {}).await.unwrap().unwrap();
+    assert_ne!(
+        successor
+            .get_document("placement")
+            .unwrap()
+            .get_str("incarnation")
+            .unwrap(),
+        old_holder
+    );
+    other.stop();
+    server.abort();
+    assert!(server.await.unwrap_err().is_cancelled());
+    client.database(&db_name).drop().await.unwrap();
+    client.shutdown().await;
+}

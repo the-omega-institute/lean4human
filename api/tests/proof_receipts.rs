@@ -82,7 +82,7 @@ async fn proof_reads_log_provider_failures_without_changing_outcomes() {
     let client = reqwest::Client::new();
     async {
         let failure = graphql::<Graphql<SourceData>>(
-            client.post(format!("{origin}/graphql")),
+            RequestBuilder::external(client.post(format!("{origin}/graphql"))),
             "workflowSource",
             |reply| (!reply.errors.is_empty()).then_some(reply.errors.as_slice()),
             "workflow_source_unavailable",
@@ -90,9 +90,13 @@ async fn proof_reads_log_provider_failures_without_changing_outcomes() {
         .await;
         assert_eq!(failure.err(), Some("workflow_source_unavailable"));
         let request = client.get(format!("{origin}/repos/lean4human/example/artifact"));
-        let response = provider_response(request, StatusCode::OK, "artifact_download_failed")
-            .await
-            .unwrap();
+        let response = provider_response(
+            RequestBuilder::external(request),
+            StatusCode::OK,
+            "artifact_download_failed",
+        )
+        .await
+        .unwrap();
         assert_eq!(
             bounded(response, 4).await.unwrap_err(),
             "github_response_too_large"
@@ -930,6 +934,114 @@ fn selects_the_attempt_artifact_before_checking_its_name() {
 #[ignore = "requires TEST_MONGODB_URI"]
 async fn signed_webhook_recovers_when_artifact_appears_without_redelivery() {
     retry_delivery(ReceiptScenario::TemporaryFailures).await;
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn shared_quota_preserves_signed_proof_work_and_remaining_claims() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}/", listener.local_addr().unwrap());
+    let settings = receipt_settings();
+    let publishing_replica = receipt_app(&settings, &origin).await;
+    let proof_replica = receipt_app(&settings, &origin).await;
+    let reset = DateTime::now().timestamp_millis() / 1000 + 600;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counter = calls.clone();
+    let routes = Router::new().route(
+        "/app/installations/20/access_tokens",
+        post(move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+            async move {
+                (
+                    StatusCode::FORBIDDEN,
+                    [
+                        ("x-ratelimit-resource", "core".to_owned()),
+                        ("x-ratelimit-remaining", "0".to_owned()),
+                        ("x-ratelimit-reset", reset.to_string()),
+                    ],
+                    Json(json!({"message":"API rate limit exceeded"})),
+                )
+            }
+        }),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, routes).await });
+    assert!(publishing_replica
+        .problem_provisioner
+        .proof_access("20", REPOSITORY)
+        .await
+        .is_err());
+    proof_replica
+        .store
+        .db
+        .collection("proofProblems")
+        .insert_one(registration_document())
+        .await
+        .unwrap();
+    let response = router(proof_replica.clone())
+        .await
+        .unwrap()
+        .oneshot(signed_request(&proof_replica, &completed_event(1)))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+    let inbox = proof_replica.store.proof_attempts().await.unwrap();
+    let key = doc! {"_id":attempt(&registration()).key()};
+    inbox
+        .update_one(
+            key.clone(),
+            doc! {"$set":{"receiptClaims":RECEIPT_MAX_RETRIES}},
+        )
+        .await
+        .unwrap();
+    assert_eq!(process_pending(&proof_replica).await.unwrap(), 1);
+    let pending = inbox.find_one(key.clone()).await.unwrap().unwrap();
+    assert_eq!(
+        pending
+            .get_datetime("receiptDueAt")
+            .unwrap()
+            .timestamp_millis(),
+        reset * 1000
+    );
+    assert_eq!(
+        pending.get_i32("receiptClaims").unwrap(),
+        RECEIPT_MAX_RETRIES
+    );
+    assert_eq!(process_pending(&publishing_replica).await.unwrap(), 0);
+    // A verified, archived result is already publishable when its merge hits the same gate.
+    let bytes = b"archived policy upgrade";
+    let archived = doc! {
+        "archive":Binary {subtype:mongodb::bson::spec::BinarySubtype::Generic, bytes:bytes.to_vec()},
+        "citation":{"runId":RUN.to_string(), "runAttempt":1i64, "verdict":POLICY_UPGRADE,
+            "topicProof":{}, "receiptEvidence":{"artifactDigest":format!("sha256:{}",hash(bytes))}}
+    };
+    inbox.update_one(key.clone(), doc! {
+        "$set":{"verifiedReceipt":&archived, "receiptDueAt":DateTime::now(), "mergeClaims":RECEIPT_MAX_RETRIES},
+        "$unset":{"expiresAt":""},
+    }).await.unwrap();
+    assert_eq!(process_pending(&proof_replica).await.unwrap(), 1);
+    let published = inbox.find_one(key).await.unwrap().unwrap();
+    assert!(published.get_bool("receiptPublished").unwrap());
+    assert_eq!(published.get_str("receiptStatus").unwrap(), POLICY_UPGRADE);
+    assert_eq!(
+        published.get_document("verifiedReceipt").unwrap(),
+        &archived
+    );
+    assert_eq!(
+        published.get_i32("mergeClaims").unwrap(),
+        RECEIPT_MAX_RETRIES
+    );
+    assert!(!published.contains_key("mergeStatus"));
+    assert_eq!(
+        published
+            .get_datetime("receiptDueAt")
+            .unwrap()
+            .timestamp_millis(),
+        reset * 1000
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    server.abort();
+    assert!(server.await.unwrap_err().is_cancelled());
+    proof_replica.store.db.drop().await.unwrap();
 }
 
 #[tokio::test]
