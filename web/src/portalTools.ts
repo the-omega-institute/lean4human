@@ -25,12 +25,15 @@ const success = (value: Json): ToolResult => ({ ok: true, value })
 const denied = (): ToolResult => ({ ok: false, code: 'account_mismatch',
   message: 'Open Account and connect a personal NyxID key belonging to the current browser account.' })
 
-export function registerPortalTools(host: AssistantHost, z: typeof schemas, portal: () => Portal, owner: () => string | null) {
+export function registerPortalTools(
+  host: AssistantHost, z: typeof schemas, portal: () => Portal, owner: () => string | null,
+  context: () => Json = () => portalContext(portal()),
+) {
   const empty = z.object({})
   const bindings = [
-    host.registerTool({ name: 'portal_state', description: 'Read the active page, language, published appearance.', parameters: empty,
-      execute: () => success(portalContext(portal())) }),
-    host.registerTool({ name: 'navigate_page', description: 'Show a page in Lean4Human.',
+    host.registerTool({ name: 'portal_state', description: 'Read the active page, language and application context.', parameters: empty,
+      execute: () => success(context()) }),
+    host.registerTool({ name: 'navigate_page', description: 'Show a page in this portal.',
       parameters: z.object({ page: z.enum(portalPages) }),
       execute: ({ page }) => { portal().navigate(page); return success({ page }) } }),
     host.registerTool({ name: 'set_language', description: 'Switch the portal language in the current URL and remember the preference.',
