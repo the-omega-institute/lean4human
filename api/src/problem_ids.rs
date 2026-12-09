@@ -1,3 +1,4 @@
+use crate::repository_policy::{self, IdentifierField};
 use mongodb::bson::{doc, oid::ObjectId, Document};
 use time::{Date, Month, OffsetDateTime, Time};
 
@@ -5,12 +6,16 @@ pub(crate) const MAX_ID_BYTES: usize = 100;
 const MAX_HEX_BYTES: usize = 16;
 const MAX_SLUG_BYTES: usize = MAX_ID_BYTES - "L4H-YYYYMMDD-HHMMSS--".len() - MAX_HEX_BYTES;
 
+// verus-boundary 2c435b9b4124c6fb9a59e8567a88703ccf93f5781826dd39402be011f65babff Encodes MongoDB's BSON predicate for assigned string identifiers.
 pub(crate) fn assigned_filter() -> Document {
     doc! {"problemId": {"$type": "string"}}
 }
 
+// verus-boundary c989d5f0508073e899ce0d0fee59b33389d072b2a20b09d9916bfbde8060aabe Parses the verified decimal field into year, month and day and delegates calendar-date validity to time::Date.
 fn valid_date(day: &str) -> bool {
-    if day.len() != 8 || !day.bytes().all(|byte| byte.is_ascii_digit()) {
+    if day.len() != 8
+        || !repository_policy::identifier_field(day.as_bytes(), IdentifierField::Decimal)
+    {
         return false;
     }
     let year = day[..4].parse().expect("ASCII year");
@@ -19,8 +24,11 @@ fn valid_date(day: &str) -> bool {
     year > 0 && month.is_ok_and(|month| Date::from_calendar_date(year, month, day).is_ok())
 }
 
+// verus-boundary 596adf9558d6616db2180b4c36a66448d1d7c9663e0b404d3164918ce8f3170b Parses the verified decimal field into hour, minute and second and delegates clock validity to time::Time.
 fn valid_time(clock: &str) -> bool {
-    if clock.len() != 6 || !clock.bytes().all(|byte| byte.is_ascii_digit()) {
+    if clock.len() != 6
+        || !repository_policy::identifier_field(clock.as_bytes(), IdentifierField::Decimal)
+    {
         return false;
     }
     let hour = clock[..2].parse().expect("ASCII hour");
@@ -29,31 +37,22 @@ fn valid_time(clock: &str) -> bool {
     Time::from_hms(hour, minute, second).is_ok()
 }
 
-fn phrase(slug: &str) -> bool {
-    slug.bytes().any(|byte| byte.is_ascii_alphabetic())
-        && slug
-            .split('-')
-            .all(|word| !word.is_empty() && word.bytes().all(|byte| byte.is_ascii_alphanumeric()))
-}
-
+// verus-boundary 29bf67010792ddff7ecda6e61166b5e011e5b75225acc1af136ee3d6ff6717e0 Borrows the URL segment bytes for the verified bounded_phrase and identifier_field decisions.
 pub(crate) fn valid_slug(slug: &str) -> bool {
-    slug.len() <= MAX_SLUG_BYTES && phrase(slug)
+    repository_policy::bounded_phrase(
+        slug.len(),
+        MAX_SLUG_BYTES,
+        repository_policy::identifier_field(slug.as_bytes(), IdentifierField::Phrase),
+    )
 }
 
+// verus-boundary 88f656ab394b9f99e9122a8a8662cf4a186a2d9b2b1994755d30dde623a8ce35 Converts the bytes from verified title_slug to a UTF-8 string and applies valid_slug to the resulting public identifier.
 pub(crate) fn default_slug(title: &str) -> Option<String> {
-    if !title.is_ascii() {
-        return None;
-    }
-    let mut slug = String::new();
-    for word in title.split(|c: char| !c.is_ascii_alphanumeric()) {
-        if let Some((first, rest)) = word.split_at_checked(1) {
-            slug.push_str(&first.to_ascii_uppercase());
-            slug.push_str(rest);
-        }
-    }
+    let slug = String::from_utf8(repository_policy::title_slug(title.as_bytes())?).ok()?;
     valid_slug(&slug).then_some(slug)
 }
 
+// verus-boundary b51185e2847bab955a369dee04c84b9f0527140be7221ef95b47369f4aad8ced Splits the public identifier into its five serialized fields, checks the size and prefix, and supplies their decoded validations to assignable_identifier.
 pub(crate) fn valid(value: &str) -> bool {
     if value.len() > MAX_ID_BYTES {
         return false;
@@ -68,16 +67,17 @@ pub(crate) fn valid(value: &str) -> bool {
     ) else {
         return false;
     };
-    valid_date(date)
-        && valid_time(clock)
-        && crate::publication_policy::valid_suffix_width(hex.len())
-        && hex
-            .bytes()
-            .all(|digit| matches!(digit, b'0'..=b'9' | b'A'..=b'F'))
-        && phrase(slug)
+    repository_policy::assignable_identifier(
+        valid_date(date),
+        valid_time(clock),
+        crate::publication_policy::valid_suffix_width(hex.len()),
+        repository_policy::identifier_field(hex.as_bytes(), IdentifierField::UpperHex),
+        repository_policy::identifier_field(slug.as_bytes(), IdentifierField::Phrase),
+    )
 }
 
 // Each candidate reserves its timestamp and suffix across all proposition phrases.
+// verus-boundary ff44d33dfc79b257192cac98ac4bb10d5af88bf6a35522c4dc50f013fd650e36 Formats the MongoDB ObjectId's UTC timestamp and its hexadecimal tail using the verified suffix_width progression.
 pub(crate) fn candidates(id: ObjectId, slug: &str) -> impl Iterator<Item = (String, String)> + '_ {
     let timestamp = OffsetDateTime::from_unix_timestamp(id.timestamp().timestamp_millis() / 1000)
         .expect("ObjectId's u32 timestamp fits OffsetDateTime");

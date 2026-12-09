@@ -18,6 +18,7 @@ const ID_UNAVAILABLE: ApiError =
 const PROBLEM_ID_PREFIX: &str = "problemIdPrefix";
 const PUBLICATION_REQUEST: &str = "publicationRequest";
 
+// verus-boundary d89b448e858773aeda92112d59bda7623a872c412bbb974abd83fda22217d273 Decodes the MongoDB duplicate-key code from the driver's command and write error variants.
 pub(crate) fn duplicate_key(error: &mongodb::error::Error) -> bool {
     match error.kind.as_ref() {
         ErrorKind::Command(error) => error.code == 11000,
@@ -38,6 +39,7 @@ pub struct Store {
     proof_records: OnceCell<Collection<proofs::ProofRecord>>,
 }
 impl Store {
+    // verus-boundary 9f080dd310bfac76bd52a8a8e01a1d49f02e8cc5c4d810a74c4a000f7f83f194 Parses MongoDB settings and applies configured_database to resolve the explicit or URI database before constructing the portal collections.
     pub async fn new(env: &Settings) -> std::result::Result<Self, Box<dyn Error>> {
         let mut opts = ClientOptions::parse(
             env.get("MONGODB_URI")
@@ -49,10 +51,10 @@ impl Store {
         opts.max_pool_size = Some(8);
         opts.max_idle_time = Some(Duration::from_secs(60));
         let client = Client::with_options(opts)?;
-        let db = env
+        let configured = env
             .get("MONGODB_DATABASE")
-            .map(|name| client.database(name))
-            .or_else(|| client.default_database())
+            .map(|name| client.database(name));
+        let db = crate::runtime_policy::configured_database(configured, client.default_database())
             .unwrap_or_else(|| client.database("chrono_app"));
         Ok(Self {
             db,
@@ -66,6 +68,7 @@ impl Store {
             proof_records: OnceCell::new(),
         })
     }
+    // verus-boundary 1a70354ed1843e82e1716a2864acd32a8d90ea0e4a31be254465714298fb615d Creates unique problem ID, prefix and publication request indexes plus the accepted proof index on the durable MongoDB collection.
     pub async fn problems(&self) -> Result<&Collection<Document>> {
         self.problems
             .get_or_try_init(|| async {
@@ -100,6 +103,7 @@ impl Store {
             .await
     }
 
+    // verus-boundary e0fb0dd78c18ba07907a597fbf4bad803b873b531ab4d89bb31e87fb43eae109 Runs tag migration writes and emits the MongoDB inventory with a separate deadline.
     pub(crate) async fn migrate_problem_tags(&self) -> crate::problems::CatalogResult<()> {
         let problems = self.durable_collection(PROBLEMS);
         let migrated = publishing::migrate_tag_keys(&problems).await?;
@@ -119,6 +123,7 @@ impl Store {
         Ok(())
     }
 
+    // verus-boundary 1dddeb96b7c31ef1b424c8492f28dc75dc3278db4dfa02c8af4d907b318afbd9 Collects MongoDB collection names and mutation counts for the diagnostic receipt.
     pub(crate) async fn tag_migration_receipt(
         &self,
         problems: &Collection<Document>,
@@ -137,6 +142,7 @@ impl Store {
         }))
     }
 
+    // verus-boundary cb4b05a3e80d52f5059fe979ded06bd14e51f39afb22cbf180b15b22da2b9f02 Applies the publication update against its MongoDB guard, retrying duplicate-key errors with the next candidate from problem_ids.
     pub async fn freeze_problem(
         &self,
         id: ObjectId,
@@ -162,6 +168,7 @@ impl Store {
         Err(ID_UNAVAILABLE)
     }
 
+    // verus-boundary 96bc97c4a32c2f1a201fed400bada20831dafac04193b51045c7922d97c908a3 Looks up the MongoDB publication by the publisher's scoped request key and digest.
     pub async fn matching_publication(
         &self,
         publisher: &auth::PublicationPublisher<'_>,
@@ -180,6 +187,7 @@ impl Store {
             .await?)
     }
 
+    // verus-boundary c743ceeff9abe9dc49e39313f09fcd3443aa6fae9b9822b8e6c7b6d4d481e9a7 Allocates a MongoDB ObjectId, inserts candidate IDs and maps duplicate writes through the verified id_collision replay decision.
     pub async fn insert_publication(
         &self,
         publisher: &auth::PublicationPublisher<'_>,
@@ -223,6 +231,7 @@ impl Store {
         Err(ID_UNAVAILABLE)
     }
 
+    // verus-boundary 57b4dbe1ad34ccdb033a6538d4eef66e07bfb6e025d486b783f3484ba841d29c Obtains a MongoDB collection using majority read concern and journaled majority write concern.
     pub(crate) fn durable_collection(&self, name: &str) -> Collection<Document> {
         let concern = WriteConcern::builder()
             .w(Acknowledgment::Majority)
@@ -236,10 +245,12 @@ impl Store {
                 .build(),
         )
     }
+    // verus-boundary d44a97787aefa67b708309206b3020d27808eb8d812e07a193ce61018068c8cf Opens the durable problems collection for conditional decision writes.
     pub fn problems_with_decisions(&self) -> Collection<Document> {
         self.durable_collection(PROBLEMS)
     }
 
+    // verus-boundary 150855d4ae9a63b0b484c63ad8481325a1cb12815a6b880cdd119d3eca2dd3d0 Initializes the MongoDB thread collection and its two feed indexes through OnceCell.
     pub async fn threads(&self) -> Result<&Collection<Document>> {
         self.threads
             .get_or_try_init(|| async {
@@ -259,6 +270,7 @@ impl Store {
             })
             .await
     }
+    // verus-boundary ea767519869b8024ca3d0c839e34cc7103ebfa142dd1a30b3db9fdb3231a19ca Initializes the MongoDB grants collection and its expiresAt TTL index through OnceCell.
     pub async fn grants(&self) -> Result<&Collection<Document>> {
         self.grants
             .get_or_try_init(|| async {
@@ -275,6 +287,7 @@ impl Store {
             .await
     }
 
+    // verus-boundary 1637be9f03463a272798db56fc87fe7ac92a475ca3a8baed04b32b3e27753ec5 Opens the attempt collection and creates its expiration and receipt scheduling indexes.
     pub async fn proof_attempts(&self) -> Result<&Collection<Document>> {
         self.proof_attempts
             .get_or_try_init(|| async {
@@ -300,6 +313,7 @@ impl Store {
             .await
     }
 
+    // verus-boundary 444c63cb2578e5f5dcabbc0055ea3a7839333778e0296e93b831b7cec237097a Opens the typed proof collection and creates the citation uniqueness and lookup indexes.
     pub async fn proof_records(&self) -> Result<&Collection<proofs::ProofRecord>> {
         self.proof_records
             .get_or_try_init(|| async {
@@ -321,11 +335,13 @@ impl Store {
             .await
     }
 
+    // verus-boundary 5b08c25419729b59e99b4b6788381dafc8a310dace68405a727072d5d3aa68a2 Initializes the registered portal problem indexes through the store.
     pub(crate) async fn initialize_catalog_indexes(&self) -> Result<()> {
         tokio::try_join!(self.problems(), self.proof_records())?;
         Ok(())
     }
 
+    // verus-boundary 4f4bd3e5ac3fd78f766ef852c2df79674aca78ac2621147350d9db7b09c751c3 Reads the ready problem and prior citation, applies first_citation, inserts immutable evidence and conditionally publishes the selected proof in MongoDB.
     pub async fn insert_verified_proof(&self, binding: Document, evidence: Document) -> Result<()> {
         let problem_id = evidence
             .get_str("problemId")
@@ -368,23 +384,29 @@ impl Store {
             "proofSha": evidence.get_str("proofSha").map_err(|_| CHANGED)?,
         };
         registration.insert("_id", problem.get("_id").ok_or(CHANGED)?);
-        let mut decided = problem.contains_key("proofDecision");
+        let decided = problem.contains_key("proofDecision");
         let eligible =
             proofs::verified_proofs(proofs::registered_proofs(binding.clone(), &problem_id));
-        if !decided {
-            // Publish a recovered citation before a crash can leave an earlier-sorting
-            // competitor alongside it. Legacy citations already set the public verdict.
-            if let Some(prior) = records
+        let prior = if decided {
+            None
+        } else {
+            records
                 .find_one(eligible.clone())
                 .projection(doc! {"_id": 1})
                 .sort(doc! {"problemId": 1, "_id": 1})
                 .collation(collation.clone())
                 .await?
-            {
+        };
+        use crate::runtime_policy::Citation;
+        let publish_candidate = match crate::runtime_policy::first_citation(decided, prior) {
+            Citation::AlreadyPublished => false,
+            Citation::Recover(prior) => {
+                // Reserve the recovered citation before inserting a competing record.
                 Self::publish_proof_decision(&problems, &registration, &prior).await?;
-                decided = true;
+                false
             }
-        }
+            Citation::PublishCandidate => true,
+        };
 
         let mut record = evidence;
         record.extend(binding);
@@ -403,12 +425,13 @@ impl Store {
             .collation(collation)
             .await?
             .ok_or(CHANGED)?;
-        if !decided {
+        if publish_candidate {
             Self::publish_proof_decision(&problems, &registration, &citation).await?;
         }
         Ok(())
     }
 
+    // verus-boundary 75f993d4919c50a34c2e8726f2200dc1a38987a49f3844584fc1fd04925918e1 Applies MongoDB's guarded first-writer decision update and reads back a concurrently published decision on a lost race.
     async fn publish_proof_decision(
         problems: &Collection<Document>,
         registration: &Document,

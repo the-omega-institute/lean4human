@@ -37,6 +37,7 @@ pub struct ProblemVotes {
 }
 
 impl ProblemVotes {
+    // verus-boundary ff72c2e0e5ae5ad8e7d67fcf34a3f0e23802c0df66286eb36eb0e223864eec8c Initialize the MongoDB vote collection and its unique per-voter index.
     async fn collection(&self, db: &Database) -> Result<&Collection<Document>> {
         self.collection
             .get_or_try_init(|| async {
@@ -66,10 +67,12 @@ impl ProblemVotes {
     }
 }
 
+// verus-boundary ef6b802154960453d13a0a454c3b90cd0bfb2bbcacd34830bb5109dad6c6b712 Serialize the signed account identifiers and hash the result for MongoDB.
 fn voter_key(session: &VerifiedBrowserSession) -> String {
     auth::sha256(&json!([session.issuer, session.subject]).to_string())
 }
 
+// verus-boundary 1563e67af72c7e137dfad8b120850acd7a659e52a902a4ae43f261e082602ef0 Verify the browser headers and apply voter_view to decide which identity to pass to MongoDB.
 fn read_voter(app: &App, headers: &HeaderMap) -> Result<Option<String>> {
     let session = verified_browser_session(app, headers);
     match policy::voter_view(
@@ -90,6 +93,7 @@ struct VoteSummary {
     voted: bool,
 }
 
+// verus-boundary 9a8f91552a03ef101058347162fdf4791d3c48368eb115d564d21d8698fa7595 Encode the per-problem vote and viewer summary as a MongoDB aggregation stage.
 fn group_votes(voter: Option<String>) -> Document {
     doc! {"$group": {
         "_id": "$problemId", "voteCount": {"$sum": 1},
@@ -117,6 +121,7 @@ struct HotProblems {
     problems: Vec<HotProblem>,
 }
 
+// verus-boundary 1bac752a761355df3e677ddd08ccd24969a7558e5edb9a8716c639ee5aa03e2b Read the actor snapshot and merge the current voter's MongoDB ballots using hot_order.
 async fn hot(
     State(app): State<App>,
     headers: HeaderMap,
@@ -153,10 +158,12 @@ async fn hot(
             problem.voted = summary.voted;
         }
         problems.sort_unstable_by(|a, b| {
-            b.vote_count
-                .cmp(&a.vote_count)
-                .then_with(|| b.published_at.cmp(&a.published_at))
-                .then_with(|| b.problem_id.cmp(&a.problem_id))
+            crate::catalog_policy::portal::hot_order(
+                a.vote_count,
+                b.vote_count,
+                a.published_at.cmp(&b.published_at),
+                a.problem_id.cmp(&b.problem_id),
+            )
         });
     }
     Ok(Json(HotProblems { problems }))
@@ -215,6 +222,7 @@ impl SnapshotSource for HotProblemsSource {
     const UNAVAILABLE: ApiError = UNAVAILABLE;
     const TIMING_OPERATION: &'static str = "snapshot_hot_problems";
 
+    // verus-boundary 9d8701fd3b259fc86c3df129b2b35aa9bb5c1c948968d394dc570da982ede10c Read the ranked MongoDB snapshot under the revision lock and signal live readers.
     async fn load(&self, _: DateTime) -> Result<HotSnapshot> {
         self.votes.collection(&self.store.db).await?;
         let catalog = self.catalog.tagged_collection(&self.store).await?;
@@ -229,6 +237,7 @@ impl SnapshotSource for HotProblemsSource {
     }
 }
 
+// verus-boundary 677057eef78a030fd9f2e1f6ed3670c63f7009edb6329fed548de1409c4adb86 Execute the ranked public-problem aggregation and decode the returned rows.
 async fn ranked_problems(catalog: &Collection<Document>) -> Result<Vec<RankedProblem>> {
     let localized: Document = LOCALES
         .locales
@@ -284,6 +293,7 @@ async fn ranked_problems(catalog: &Collection<Document>) -> Result<Vec<RankedPro
 }
 
 impl RankedProblem {
+    // verus-boundary 189cf46652edd28e56b3a9e4d9fb0fb5aca6d75226bac173e48bd16f2bffd1ae Translate a MongoDB row into per-locale hot-problem response values.
     fn from_row(row: HotRow) -> Result<Self> {
         let problem_id = public_problem_id(row.problem_id)?;
         let mut localized = HashMap::new();
@@ -322,6 +332,7 @@ struct GetHot(&'static str);
 impl Message<GetHot> for HotProblemsBoard {
     type Reply = Result<Vec<HotProblem>>;
 
+    // verus-boundary 27b0648a09b947b247213757ce11fe6678753936d58650cf8b0545f143244a4d Copy the requested locale from the current actor snapshot to its bounded response.
     async fn handle(&mut self, locale: GetHot, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
         self.latest()
             .ok_or(UNAVAILABLE)?
@@ -345,11 +356,11 @@ struct RecordVote {
 impl Message<RecordVote> for HotProblemsBoard {
     type Reply = ();
 
+    // verus-boundary 37ce6249eb2df1d3f35657fffc46f9e4254a6df5d4c7b5d921c9bb3900902aa8 Apply the verified vote revision check and ordering to a durable insert reported to the Kameo actor.
     async fn handle(&mut self, vote: RecordVote, _: &mut Context<Self, ()>) {
-        let Some(snapshot) = self
-            .latest_mut()
-            .filter(|snapshot| snapshot.revision == vote.revision)
-        else {
+        let Some(snapshot) = self.latest_mut().filter(|snapshot| {
+            crate::catalog_policy::portal::apply_vote_delta(snapshot.revision, vote.revision)
+        }) else {
             // A later successful refresh already counted this durable insert.
             return;
         };
@@ -360,10 +371,12 @@ impl Message<RecordVote> for HotProblemsBoard {
         {
             problem.vote_count += 1;
             snapshot.problems.sort_unstable_by(|a, b| {
-                b.vote_count
-                    .cmp(&a.vote_count)
-                    .then_with(|| b.published_at.cmp(&a.published_at))
-                    .then_with(|| b.problem_id.cmp(&a.problem_id))
+                crate::catalog_policy::portal::hot_order(
+                    a.vote_count,
+                    b.vote_count,
+                    a.published_at.cmp(&b.published_at),
+                    a.problem_id.cmp(&b.problem_id),
+                )
             });
             self.source.feed.invalidate();
         }
@@ -377,6 +390,7 @@ pub(super) struct MarkResolved {
 impl Message<MarkResolved> for HotProblemsBoard {
     type Reply = ();
 
+    // verus-boundary 03546b3b0da94d1c79d0b3ea0f7a9330f13f86eb862b245afa427ee34f1757ba Remove the resolved ID from the held Kameo snapshot and notify its live readers.
     async fn handle(&mut self, resolved: MarkResolved, _: &mut Context<Self, ()>) {
         if let Some(snapshot) = self.latest_mut() {
             let old_len = snapshot.problems.len();
@@ -390,6 +404,7 @@ impl Message<MarkResolved> for HotProblemsBoard {
     }
 }
 
+// verus-boundary 72a2f9e7b8a4760e19c3e4b1ccb73c4e9d7d034e00442456303a574015add378 Query the MongoDB decision, apply the verified vote policy and invalidate resolved problems.
 async fn require_open_problem(app: &App, problem_id: &str) -> Result<()> {
     let mut filter = ready();
     filter.extend(problem_identifier_filter(problem_id).ok_or(MISSING)?);
@@ -429,6 +444,7 @@ async fn require_open_problem(app: &App, problem_id: &str) -> Result<()> {
     ),
     responses((status = 200, description = "Total votes and whether this browser account voted", body = VoteSummary), (status = 401, description = "Expected browser session is missing"), (status = 404, description = "No published problem for this identifier"), (status = 409, description = "Problem resolved or browser account changed"), (status = 503, description = "Catalog unavailable"))
 )]
+// verus-boundary cf32fdf449d02260e8ebc6dbf174601ce7a4ae306c3ae6eeb3c10bec49753356 Read the authenticated viewer's vote summary from MongoDB and return the HTTP response.
 async fn read(
     State(app): State<App>,
     Path(problem_id): Path<String>,
@@ -462,6 +478,7 @@ async fn read(
     ),
     responses((status = 204, description = "Vote recorded or already present"), (status = 401, description = "Sign in required"), (status = 403, description = "Origin does not match"), (status = 404, description = "No published problem for this identifier"), (status = 409, description = "Problem resolved or browser account changed"), (status = 503, description = "Catalog unavailable"))
 )]
+// verus-boundary 54ad2a1c67ed19ef5de18872c4ee2c5b681a799abf6fde5daab07e5a78e06c4b Idempotently upsert the ballot in MongoDB and notify the actor when the driver reports an insert.
 async fn cast(
     State(app): State<App>,
     Path(problem_id): Path<String>,
@@ -501,6 +518,7 @@ async fn cast(
 )]
 pub struct VoteCatalog;
 
+// verus-boundary f9c215d3f449e4036dca6c527b10dd3cc3106bee32440681cf3b4c60b73364e0 Register the Axum problem voting and hot-problem endpoints.
 pub fn routes() -> Router<App> {
     Router::new()
         .route("/api/v1/problems/hot", get(hot))

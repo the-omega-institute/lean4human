@@ -61,8 +61,16 @@ description: 从 trureturing 线索或指定论文批量录入 Lean4Human 开放
 
 1. 比较本批候选、同一任务中已分配的条目以及库内记录。读完 `GET /api/v1/problems?tag.status=all`，将 `nextBefore` 作为下一页的 `before` 并保留筛选参数。用现有授权读完 `GET /api/v1/admin/problems`，将 `nextCursor` 作为下一页的 `before`。检查草稿、建仓中、就绪及撤回记录的详情，必要时打开已有题仓的冻结原稿、`Target.lean`、待合入和已合入 PR。公开列表的默认筛选只含待验证题。
 2. 用 DOI 或带版本 arXiv ID、原题号/页码、作者和标题别名找候选，再比对定义、量词、假设和结论。翻译、改题名或等价改写复用同一题号；同一论文的不同子问、一般题与特例分别比对。已有同题草稿时，打开原 ID 核实缺项，用 `PUT /api/v1/admin/problems/{id}` 提交当前 revision 和补齐的完整 content，用返回的新 revision 发布。已编号的条目沿原记录继续。遇到已撤回的同题，查明原记录及撤回依据，在本批标注跳过。无法判定是否重复时保留两个定位，暂停该条写入。同一命题由一个录入者提交。
-3. 发布前准备原作者、精确定位、已有成果归功、中英文题名／题面／价值、假设、Lean 输入及带定位的参考文献。Lean 定义由读者能对照原文的数学对象构成。解码待提交的 JSON，逐项核对两种语言的题面和假设中的数学表达式，检查公式命令的反斜线，再把 `targetRegistration` 的作者、原题定位和已有成果归功对回文献。用现有授权连接和部署的接口提交 JSON。通过 NyxID CLI 写入时显式传 `--header 'Content-Type: application/json'`。完整新题使用 `POST /api/v1/problems/publications`，每个逻辑发布保存一个小写 UUID `Idempotency-Key` 和原请求。同主体、同键、同内容可重放；已有草稿走 `POST /api/v1/admin/problems/{id}/publish` 加保存的 revision。失败读回原 ObjectId、错误和建仓步骤，已编号时按需要在原记录 `recover`。[发布字段与返回值](../../../api/src/publishing-openapi.json) · [连接与发布身份](../../../docs/identity.zh.md)
-4. 评审者从 `GET /api/v1/admin/problems/{id}/review` 取冻结原稿坐标，逐项对照论文、冻结原稿和实际 `Target.lean`，提交与该版本相符的来源审核。把题号、目标摘要和审核响应记入清单。集中对账时，从原题号的公开题详情核对目标准入 SHA、题面、标签和引文。尚无完整形式化解答的题到此记录其实际状态。
+3. 发布前准备原作者、精确定位、已有成果归功、中英文题名／题面／价值、假设、Lean 输入及带定位的参考文献。Lean 定义由读者能对照原文的数学对象构成。按下文核对待提交 JSON 中的中英文公式，再把 `targetRegistration` 的作者、原题定位和已有成果归功对回文献。用现有授权连接和部署的接口提交 JSON。通过 NyxID CLI 写入时显式传 `--header 'Content-Type: application/json'`。完整新题使用 `POST /api/v1/problems/publications`，每个逻辑发布保存一个小写 UUID `Idempotency-Key` 和原请求。同主体、同键、同内容可重放；已有草稿走 `POST /api/v1/admin/problems/{id}/publish` 加保存的 revision。失败读回原 ObjectId、错误和建仓步骤，已编号时按需要在原记录 `recover`。[发布字段与返回值](../../../api/src/publishing-openapi.json) · [连接与发布身份](../../../docs/identity.zh.md)
+4. 评审者从 `GET /api/v1/admin/problems/{id}/review` 取冻结原稿坐标，逐项对照论文、冻结原稿和实际 `Target.lean`，独立验收双语公式后提交与该版本相符的来源审核。把题号、目标摘要和审核响应记入清单。集中对账时，从原题号的公开题详情核对目标准入 SHA、题面、标签和引文。尚无完整形式化解答的题到此记录其实际状态。
+
+### 双语公式验收
+
+题面、假设和其他显示数学内容的字段采用网站支持的 KaTeX 语法。行内用 `$...$`，独立公式用 `$$...$$`。标点放在定界符外，正文中的 `\Omega`、`\mathbb{R}` 等命令放在定界符内。先构造字符串，再用 JSON 序列化器写请求。JSON 文本中的 `"$\\Omega \\ne 0$"` 解码后应当是 `$\Omega \ne 0$`，其中每条命令各有一个反斜线，`\ne` 前也没有被解码成换行。
+
+实现者回读实际提交文件。评审者独立阅读解码后的两种语言和同一冻结原稿，逐式对照原文与 Lean 中的对象、量词、上下标、括号和关系符。用题目预览或站点同版 KaTeX 核对公式能解析。发现公式遗漏、游离命令、定界符破损、残留源码或数学含义有误时，按语言与字段记录原串和改法，沿原题修订，复核后通过。Quote 等逐字引文保持原样。
+
+集中对账时读原题号的 `?locale=zh` 和 `?locale=en`，检查公开显示值和公式效果。首次审核受理前沿 `source-correction` 校正冻结原稿。已公开题可通过 `/api/v1/admin/problems/{id}/metadata` 更新 `translations` 的中英文 `statement` 与 `assumptions`，保留其他元数据，回读双语公开详情及目标摘要。
 
 审核请求使用同一次 GET 保存的 `review-context.json`，并从独立核读结果 `evidence.json` 取符合 `ProblemReviewInput` 的 `proposal` 与 `audit`。每种语言的 `proposal.reading` 只填写 `motivation`、`credit`、`contribution`。服务会从冻结稿补齐 `title` 和 `statement`。下面的命令生成可直接提交的 JSON。若收到 `/proposal/reading/en/statement`，删除审核证据中该处的额外字段，再沿原题号提交。[审核字段定义](../../../api/src/publishing-openapi.json)
 

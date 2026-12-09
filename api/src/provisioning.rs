@@ -60,6 +60,7 @@ impl Actor for PublisherWorker {
     type Args = crate::App;
     type Error = Infallible;
 
+    // verus-boundary 481e59be042faeab7bbdd4cb6a61e28351d9d04ce0167400a19f92509784c604 Allocates the MongoDB lease owner identifier when Kameo starts this process's publisher worker.
     async fn on_start(app: Self::Args, _: ActorRef<Self>) -> Result<Self, Infallible> {
         Ok(Self {
             app,
@@ -72,6 +73,7 @@ impl Actor for PublisherWorker {
 impl Message<VerifyPublisherInbox> for PublisherWorker {
     type Reply = Result<Option<Duration>, ResumeError>;
 
+    // verus-boundary 1299a795116b9cc3bf82860885a8801e613900a90339f93ba321b283d5dc7afe Runs the elected publisher against MongoDB and races the inbox work with lease renewal in Tokio.
     async fn handle(
         &mut self,
         _: VerifyPublisherInbox,
@@ -100,7 +102,7 @@ impl Message<VerifyPublisherInbox> for PublisherWorker {
                 .map_or(PUBLISHER_RECOVERY_INTERVAL, |until| until_reset(*until));
             return Ok(Some(delay));
         }
-        PUBLISHER_RETRY_AT
+        publisher_retry_key()
             .scope(Cell::new(None), async {
                 let execution = async {
                     provisioner.process_pending_publishers().await?;
@@ -138,6 +140,7 @@ impl Message<VerifyPublisherInbox> for PublisherWorker {
 }
 
 impl PublisherWorker {
+    // verus-boundary 266ca3721bd207ba0cc974f60be6b0e10d16a78eb3fa5d881358a3a06eecd996 Records the pending GitHub deadline in MongoDB and waits using the verified publisher delay.
     async fn persist_reset(&mut self) -> Duration {
         let until = self.pending_reset.expect("observed provider reset");
         for _ in 0..2 {
@@ -157,16 +160,20 @@ impl PublisherWorker {
     }
 }
 
-tokio::task_local! {
-    static PUBLISHER_RETRY_AT: Cell<Option<i64>>;
+// verus-boundary bac903d45f8fb53eb329ca6c450cf0c1e83a2d163a865ab0be1aa9936c88de81 Declares and returns the Tokio task-local key shared by publisher retry observations.
+fn publisher_retry_key() -> &'static tokio::task::LocalKey<Cell<Option<i64>>> {
+    tokio::task_local! { static PUBLISHER_RETRY_AT: Cell<Option<i64>>; }
+    &PUBLISHER_RETRY_AT
 }
 
+// verus-boundary aa1f84d12db670b0d1a56c2be00bfe98c41e3abdf514af9134278c2a2eb73afe Reads the current Tokio task's observed GitHub retry deadline.
 pub(crate) fn publisher_retry_at() -> Option<i64> {
-    PUBLISHER_RETRY_AT.try_with(Cell::get).ok().flatten()
+    publisher_retry_key().try_with(Cell::get).ok().flatten()
 }
 
+// verus-boundary 705e6d2f917d6cd087fc1f86bcdccb6bb4a4534a319a534dcdd622f5c86f411a Scopes the external future and its captured quota observation to the same Tokio task-local cell.
 pub(crate) async fn with_rate_limit<F: std::future::Future>(work: F) -> (F::Output, Option<i64>) {
-    PUBLISHER_RETRY_AT
+    publisher_retry_key()
         .scope(Cell::new(None), async {
             let output = work.await;
             (output, publisher_retry_at())
@@ -174,19 +181,22 @@ pub(crate) async fn with_rate_limit<F: std::future::Future>(work: F) -> (F::Outp
         .await
 }
 
+// verus-boundary 266c7b1b64c7fdc03d7ce92f15a6874bb00cc0992e2264c7db3c220bfffc4d45 Updates the task-local retry cell using the proved monotonic latest_reset.
 fn note_publisher_rate_limit(until: i64) {
-    let _ = PUBLISHER_RETRY_AT.try_with(|deadline| {
-        deadline.set(Some(
-            deadline.get().map_or(until, |current| current.max(until)),
-        ));
+    let _ = publisher_retry_key().try_with(|deadline| {
+        deadline.set(Some(crate::repository_policy::latest_reset(
+            deadline.get(),
+            until,
+        )));
     });
 }
 
+// verus-boundary 94947d87645705e227d8502dc44f27db017a979f7b8a72eac7a8caad0300c965 Converts BSON times to milliseconds and maps publisher_wait_ms to a Tokio duration.
 fn until_reset(until: DateTime) -> Duration {
-    let millis = until
-        .timestamp_millis()
-        .saturating_sub(DateTime::now().timestamp_millis());
-    Duration::from_millis(millis.clamp(1000, 3_600_000) as u64)
+    Duration::from_millis(crate::repository_policy::publisher_wait_ms(
+        until.timestamp_millis(),
+        DateTime::now().timestamp_millis(),
+    ))
 }
 
 #[derive(Debug)]
@@ -209,6 +219,7 @@ struct Publication {
 }
 
 impl Publication {
+    // verus-boundary 2cc450d9e5c92367f4ae500f0f8bb8706f2a8bc9622e84ff65180049efb4bcef Extracts the valid problem identifier and binds its exact value to the MongoDB update predicate.
     fn repository_name(&self, filter: &mut Document) -> Option<String> {
         if !problem_ids::valid(&self.problem_id) {
             return None;
@@ -280,13 +291,18 @@ struct VerifiedRepository {
 
 pub(crate) use target::{
     lean_file, paper_policy, publication_url, review_material_urls, PaperPolicy, PublisherRun,
-    CHECKER, DIAGNOSTICS_CHECKER, FORK_CHECKER, INDEX_COVERAGE_CHECKER, MODULE_CACHE_CHECKER,
-    ORIGINAL_EVENT_CHECKER, PAPER_POLICIES, PROOF_WORKFLOW, PUBLICATION_CHECKER, PUBLISH_WORKFLOW,
-    RELEASE_CACHE_CHECKER, RUN_UPSTREAM_CHECKER, SITE_REVIEW_CHECKER, UPDATE_CHECKER,
-    VERIFIED_FORK_CHECKER,
+    CHECKER, ORIGINAL_EVENT_CHECKER, PAPER_POLICIES, PROOF_WORKFLOW, PUBLISH_WORKFLOW,
+    UPDATE_CHECKER,
+};
+
+#[cfg(test)]
+pub(crate) use target::{
+    DIAGNOSTICS_CHECKER, FORK_CHECKER, INDEX_COVERAGE_CHECKER, MODULE_CACHE_CHECKER,
+    RUN_UPSTREAM_CHECKER, SHARED_IMAGE_CHECKER, SITE_REVIEW_CHECKER, VERIFIED_FORK_CHECKER,
 };
 
 impl ProblemProvisioner {
+    // verus-boundary 58631941c4565bb37b9bd1a1c13664f167bdd17b1a928fd8bb15b4677cf3ddcc Obtains a repository-scoped proof access session from the configured GitHub installation.
     pub(crate) async fn proof_access(
         &self,
         installation: &str,
@@ -299,6 +315,7 @@ impl ProblemProvisioner {
             .await
     }
 
+    // verus-boundary c4eb4d64da5c3558bb740c30d240bd01a8dc02977877979c26442f368826b18a Registers MongoDB discovery and actor networking for pinned GitHub file reads.
     pub(crate) fn configure_file_routes(
         &mut self,
         directory: Collection<Document>,
@@ -309,6 +326,7 @@ impl ProblemProvisioner {
         }
     }
 
+    // verus-boundary b6e4f584d97aae7ae10c7eab0680811d0d216145b8872d1ca70a721dee44f60c Stops the provisioner's GitHub-owned file routing and quota actors.
     pub(crate) async fn shutdown(&self) -> Result<(), ()> {
         if let Some(github) = &self.github {
             github.shutdown().await?;
@@ -316,10 +334,12 @@ impl ProblemProvisioner {
         Ok(())
     }
 
+    // verus-boundary 00cd538549b7f03a456b2c0d9e2082762006de4bd24b92c05ca4548f839e3615 Exposes whether an installation client was built from the deployment settings.
     pub(crate) fn configured(&self) -> bool {
         self.github.is_some()
     }
 
+    // verus-boundary daba370f2061f9563f5ea8c00b895fa930d09fd90db320c2e62790a685c73dd2 Opens the journaled MongoDB publication and worker collections and initializes the GitHub client.
     pub fn new(db: &Database, settings: &crate::Settings) -> Result<Self, ConfigError> {
         let options = CollectionOptions::builder()
             .write_concern(
@@ -342,6 +362,7 @@ impl ProblemProvisioner {
 
     /// Resume old topic subscriptions once on startup. Save completion only after
     /// the hook is live and open PRs from before the subscription were reconciled.
+    // verus-boundary ecedbe606b6ee593bb4bcf3bc9a3b65a93ea3b5ac79fa6fd4fe547504729bd87 Repairs existing webhook subscriptions and saves the reconciled marker against their MongoDB snapshot.
     pub(crate) async fn migrate_proof_hooks(&self, app: &crate::App) {
         let Some(github) = self.github.as_ref() else {
             return;
@@ -394,15 +415,18 @@ impl ProblemProvisioner {
 
     /// Start only while no provider checkpoint has been recorded. A retry of an intake
     /// interrupted before its first step may race the original caller.
+    // verus-boundary 16c4bf2aed527f7cf508f08253489b9b73bbbf4fc518434110615b1339136b82 Starts the MongoDB publication workflow with its only-unstarted condition.
     pub(crate) async fn start(&self, id: ObjectId) -> Result<Status, ResumeError> {
         self.run_publication(id, true).await
     }
 
     /// An explicit retry resumes the persisted step for that same MongoDB object.
+    // verus-boundary 22bf8f245a515a0a5442194fb3c1b406bde3ad41d6d9ad92636cdae30789eca3 Reenters the workflow with the persisted publication checkpoint for the same ObjectId.
     pub async fn resume(&self, id: ObjectId) -> Result<Status, ResumeError> {
         self.run_publication(id, false).await
     }
 
+    // verus-boundary 96a0e2e395be99da0d33b2a24807cd8c254cc6d0c48b417960d77a332df8b5da Loads a filtered MongoDB snapshot, constructs the checkpoint attempt and persists its provider outcome.
     async fn run_publication(
         &self,
         id: ObjectId,
@@ -455,6 +479,7 @@ impl ProblemProvisioner {
     }
 
     /// Persist the authenticated event against the exact publication checkpoint before acknowledging.
+    // verus-boundary 045d81668b4b111c3d2618eb821432744573a49dbaf12cf21ce9aa0fb5519ff3 Persists the authenticated GitHub publisher event against the exact current checkpoint before acknowledging.
     pub(crate) async fn publisher_completed(
         &self,
         repository_id: u64,
@@ -514,6 +539,7 @@ impl ProblemProvisioner {
         }
     }
 
+    // verus-boundary 6d46fa23da1ad459b035d463fa8fbfc33e314604930f334d762a326132cd07eb Uses MongoDB server time and an atomic update to claim an expired worker lease.
     async fn claim_publisher_worker(
         &self,
         owner: ObjectId,
@@ -545,6 +571,7 @@ impl ProblemProvisioner {
         Ok((row.get_object_id("claim").ok() == Some(claim), row))
     }
 
+    // verus-boundary 3a71a2a289fbe040ee412721797ce921c79ad5fdb229556b176ac192097ff3a5 Renews the elected worker's MongoDB lease with a Tokio timeout.
     async fn maintain_publisher_lease(&self, owner: ObjectId, mut renewed: Instant) -> ResumeError {
         loop {
             tokio::time::sleep_until(renewed + PUBLISHER_RENEW_INTERVAL).await;
@@ -563,6 +590,7 @@ impl ProblemProvisioner {
         }
     }
 
+    // verus-boundary e7ab86e9ac48d1c6dee0e82129682cd17d86353029edd489ef447ad2bca26dc8 Extends the installation's durable MongoDB retry deadline using the server's maximum update.
     async fn defer_publisher_work(&self, until: DateTime) -> Result<(), ResumeError> {
         let result = self
             .publisher_workers
@@ -588,6 +616,7 @@ impl ProblemProvisioner {
     }
 
     /// Run one elected publisher actor across API replicas.
+    // verus-boundary d6745c0eb737dad924c52a9fe3bd1982d527aa9eda6483444e72c756185fef7a Drives the Kameo worker through Tokio inbox notifications and quota delays.
     pub(crate) async fn run_pending_publishers(app: &crate::App) {
         let provisioner = &app.problem_provisioner;
         if !provisioner.configured() {
@@ -624,7 +653,7 @@ impl ProblemProvisioner {
 
     #[cfg(test)]
     pub(crate) async fn verify_pending_publishers(&self) -> Result<Option<i64>, ResumeError> {
-        PUBLISHER_RETRY_AT
+        publisher_retry_key()
             .scope(Cell::new(None), async {
                 self.process_pending_publishers().await?;
                 Ok(publisher_retry_at())
@@ -632,6 +661,7 @@ impl ProblemProvisioner {
             .await
     }
 
+    // verus-boundary 81c5f46a406693cb61cb496f6e1b642e7f45433aa33b2a4d80b8ba3bb5618651 Scans the sparse MongoDB inbox index and removes a saved event after GitHub readback finishes.
     async fn process_pending_publishers(&self) -> Result<(), ResumeError> {
         let Some(github) = &self.github else {
             return Ok(());
@@ -702,6 +732,7 @@ impl ProblemProvisioner {
         Ok(())
     }
 
+    // verus-boundary 378c19dd5fdadab50d8786e19b5cd8d186838194389a7f4e71ce3b726b76439d Obtains the scoped GitHub reader and validates the source review against the stored repository identity.
     pub(crate) async fn validate_review(
         &self,
         id: ObjectId,
@@ -749,6 +780,7 @@ impl ProblemProvisioner {
         .await
     }
 
+    // verus-boundary 5e4466341eb623431f7a741acb7b5349d6d2b6db2efe513343dd5a8016d87493 Resolves the exact pending workspace and delegates the correction to the read-only provider check.
     pub(crate) async fn check_source_correction(
         &self,
         filter: Document,
@@ -795,6 +827,7 @@ impl ProblemProvisioner {
         })
     }
 
+    // verus-boundary 598d82be022d0b3f4c20806624f74b57bd1a4503f16e8f175603773085e53c97 Checks installation_scope before writing the correction through the authenticated GitHub session.
     pub(crate) async fn apply_source_correction(
         &self,
         filter: Document,
@@ -811,9 +844,10 @@ impl ProblemProvisioner {
             .as_ref()
             .ok_or(FailureCode::GithubAppNotConfigured)?;
         let session = github.installation().await?;
-        if session.owner_id != pending.intent.owner_id
-            || session.installation_id != pending.verified.installation_id
-        {
+        if !crate::repository_policy::installation_scope(
+            session.owner_id == pending.intent.owner_id,
+            session.installation_id == pending.verified.installation_id,
+        ) {
             return Err(FailureCode::InstallationScope.into());
         }
         let repository = pending
@@ -831,6 +865,7 @@ impl ProblemProvisioner {
         .await
     }
 
+    // verus-boundary c46450be2bdac27f69203123e5cccd99217455fc15fdb24a59aa17e747ed27a8 Reads at most two MongoDB records for the saved event and reconstructs the awaiting-target attempt.
     async fn publisher_attempt(
         &self,
         mut filter: Document,
@@ -911,6 +946,7 @@ impl ProblemProvisioner {
     }
 }
 
+// verus-boundary 0026e0c345bc7ec5ccbedf826eb2f2c3c4d2ee50a99235a02902be9ca687c4e4 Encodes the MongoDB eligibility filter for publications with a pending target.
 fn awaiting_target_filter() -> Document {
     let mut filter = problem_ids::assigned_filter();
     filter.extend(doc! {
@@ -922,12 +958,14 @@ fn awaiting_target_filter() -> Document {
     filter
 }
 
+// verus-boundary 6bf64140ee046e6048c4f4f5edb5f8b1bbcf5123508585839e68efe7c944ee6a Extends the awaiting-target BSON selector with the publisher's active correction constraints.
 fn publisher_filter() -> Document {
     let mut filter = awaiting_target_filter();
     filter.extend(crate::publishing::source_correction_idle());
     filter
 }
 
+// verus-boundary 091a13c441f02df3a64b1d90cd0adf6d5c67fcfacdb774c843e84ef56c8dbc80 Encodes the MongoDB constraints that reserve source corrections before a persisted review.
 pub(crate) fn source_correction_filter() -> Document {
     let mut filter = awaiting_target_filter();
     filter.extend(doc! {
@@ -970,6 +1008,7 @@ struct PublisherAttempt<'a> {
 }
 
 impl PublisherAttempt<'_> {
+    // verus-boundary 886ef4fbc862f7df4e058c0887339589f59a598438ee93211eb48d81c8d0e40e Logs the saved GitHub run and matching publication checkpoint using structured tracing fields.
     fn log_failure(&self, saved: &PendingPublisher, error: &Failure) {
         let reset = publisher_retry_at();
         tracing::warn!(
@@ -984,6 +1023,7 @@ impl PublisherAttempt<'_> {
         );
     }
 
+    // verus-boundary 623d0da1dd8c7465e69228179b1075d40f761b082558c37116ddf92c8febf0f7 Reconciles the saved provider run, proof hooks and ruleset before updating the MongoDB target.
     async fn verify(self, github: &GitHub, saved: &PendingPublisher) -> Result<(), ResumeError> {
         // A signed review-branch completion only wakes a previously authorized operation.
         // Delivery independently checks the exact PR, head and successful jobs from GitHub.
@@ -1094,24 +1134,28 @@ enum AttemptError {
 }
 
 impl From<ResumeError> for AttemptError {
+    // verus-boundary 26b754603bdd935f2894fb5e999bbc34356b3912557bde78312c3ea4f02bf6df Preserves a state-store error in the publication attempt's error representation.
     fn from(error: ResumeError) -> Self {
         Self::State(error)
     }
 }
 
 impl From<Failure> for AttemptError {
+    // verus-boundary 00379cac34fdb238567445e4cdabc8aa4105da093a9befabd4f1c1e8df01ce54 Wraps a GitHub response failure in the publisher attempt's provider error.
     fn from(error: Failure) -> Self {
         Self::GitHub(error)
     }
 }
 
 impl From<FailureCode> for AttemptError {
+    // verus-boundary a2c340ec2a3cdcb2a243c840ea1d954ab0332572d407437615a78fb9a76b3998 Converts a bare provider failure code to the error returned by this publication attempt.
     fn from(error: FailureCode) -> Self {
         Self::GitHub(error.into())
     }
 }
 
 impl Attempt<'_> {
+    // verus-boundary 96a85ac151efed9eaaf7f6b5607f52df91cf7c2b685f752f96a76fa90b71ec90 Executes the persisted checkpoint through GitHub, verifies initial_commit and records progress in MongoDB.
     async fn run(
         &mut self,
         saved_repository: Option<VerifiedRepository>,
@@ -1158,7 +1202,7 @@ impl Attempt<'_> {
                     Err(error) if error.definitely_rejected() => {
                         return self
                             .persist(
-                                self.transition(Checkpoint::Preparing, Some(error)),
+                                self.transition(Checkpoint::Preparing, Some(error))?,
                                 None,
                                 None,
                             )
@@ -1267,6 +1311,7 @@ impl Attempt<'_> {
             .await
     }
 
+    // verus-boundary 69b1bceb7328bc67ea8bb8ac948bc34551036d33e5df9c439a5e8634fbe584ae Extracts the stored creation identifier and appends it to the configured webhook URL.
     fn hook_url(hook: &WorkflowHook, intent: &Intent) -> Result<Url, FailureCode> {
         // The existing random creation identifier keeps each managed hook URL distinct.
         let publication = intent
@@ -1277,15 +1322,17 @@ impl Attempt<'_> {
         Ok(hook.url(publication))
     }
 
+    // verus-boundary 99ea1b2550646cf76121294a725c8aaff8ccf2ac199eb90eef1872f7f17d2fa6 Binds GitHub owner and installation through installation_scope before obtaining the repository.
     async fn verified_repository(
         &self,
         session: &Session<'_>,
         intent: &Intent,
         verified: &VerifiedRepository,
     ) -> Result<Repository, AttemptError> {
-        if session.owner_id != intent.owner_id
-            || session.installation_id != verified.installation_id
-        {
+        if !crate::repository_policy::installation_scope(
+            session.owner_id == intent.owner_id,
+            session.installation_id == verified.installation_id,
+        ) {
             return Err(FailureCode::InstallationScope.into());
         }
         Ok(self
@@ -1293,6 +1340,7 @@ impl Attempt<'_> {
             .await?)
     }
 
+    // verus-boundary ba98881df34b47628ed5eccb804ad85cf7d73d641640c7c9c0ecc446fd445ed1 Rereads the repository by name and applies check_identity to its provider response.
     async fn read_repository(
         &self,
         reader: &ReadSession<'_>,
@@ -1306,6 +1354,7 @@ impl Attempt<'_> {
         Ok(repository)
     }
 
+    // verus-boundary fa3b32b45e6070eb8f52c06e88021afef21bebba8b91a75dd984967f95ed321e Persists the webhook configuration checkpoint before sending GitHub the webhook request.
     async fn start_workflow_hook(
         &mut self,
         session: &Session<'_>,
@@ -1325,6 +1374,7 @@ impl Attempt<'_> {
             .await
     }
 
+    // verus-boundary f77231f70a64419a41bd96fbb84cbeaf8e405121f34197f42982de4a9c040aff Reads back the expected webhook and saves its id and the verified repository against the checkpoint.
     async fn finish_workflow_hook(
         &mut self,
         session: &Session<'_>,
@@ -1346,7 +1396,7 @@ impl Attempt<'_> {
                         workflow_hook_id: Some(hook_id.clone()),
                     },
                     None,
-                ),
+                )?,
                 Some(&verified),
                 None,
             )
@@ -1356,6 +1406,7 @@ impl Attempt<'_> {
         Box::pin(self.finish_target(session, repository, &verified, intent, hook_id)).await
     }
 
+    // verus-boundary 224dbdc89fa66e1133cb9724eb4e5965a283aff5385356fbd026231e6658b545 Reconciles the target workspace and site review through GitHub before committing the ready target.
     async fn finish_target(
         &mut self,
         session: &Session<'_>,
@@ -1384,7 +1435,7 @@ impl Attempt<'_> {
             verified.publication_commit_sha = Some(workspace.publication_commit.clone());
             self.status = self
                 .persist(
-                    self.transition(awaiting.clone(), None),
+                    self.transition(awaiting.clone(), None)?,
                     Some(&verified),
                     None,
                 )
@@ -1445,6 +1496,7 @@ impl Attempt<'_> {
             .map_err(Into::into)
     }
 
+    // verus-boundary 023ac749f0fc4d93be1ba2dec3e338bfd3f06ebffd59472ceddab2af2a57b529 Serializes the target, intent and webhook id into the final MongoDB checkpoint.
     async fn mark_ready(
         &self,
         intent: Intent,
@@ -1458,13 +1510,14 @@ impl Attempt<'_> {
                     workflow_hook_id,
                 },
                 None,
-            ),
+            )?,
             None,
             Some(target),
         )
         .await
     }
 
+    // verus-boundary 6bf28c6271fe24cf0e8687d3f9d9c1e4678ec3d3a6cb37049bee5245a8a9544a Maps GitHub repository metadata and the persisted intent to the verified own_repository decision.
     fn check_identity(
         &self,
         repository: &Repository,
@@ -1495,9 +1548,10 @@ impl Attempt<'_> {
         }
     }
 
+    // verus-boundary ac318fd00d8123c682ce508433bbe4efffe52e5e509eed5d1679064eb06ee8dd Updates the MongoDB record and replaces the optimistic-concurrency filter with its new revision.
     async fn advance(&mut self, checkpoint: Checkpoint) -> Result<(), ResumeError> {
         self.status = self
-            .persist(self.transition(checkpoint, None), None, None)
+            .persist(self.transition(checkpoint, None)?, None, None)
             .await?;
         self.filter.remove("provisioning");
         self.filter
@@ -1505,14 +1559,21 @@ impl Attempt<'_> {
         Ok(())
     }
 
-    fn transition(&self, checkpoint: Checkpoint, error: Option<Failure>) -> Status {
-        Status {
-            revision: self.status.revision + 1,
+    // verus-boundary a79507ac7bd6bef6e679b96d3fae6382913292ad622fd383a8abcab1be000d04 Uses next_revision to construct a serializable checkpoint or report exhausted revisions.
+    fn transition(
+        &self,
+        checkpoint: Checkpoint,
+        error: Option<Failure>,
+    ) -> Result<Status, ResumeError> {
+        Ok(Status {
+            revision: crate::repository_policy::next_revision(self.status.revision)
+                .ok_or(ResumeError::Database)?,
             checkpoint,
             error,
-        }
+        })
     }
 
+    // verus-boundary 1b652972a26699bcfdc5246950ef777dc9f5e508cb5fe6c9b2b2b1aad40284a0 Persists a provider error against the same revision and checkpoint via a conditional MongoDB update.
     async fn record_failure(&self, error: Failure) -> Result<Status, ResumeError> {
         // A failed read on another replica must leave a concurrent successful transition valid.
         self.persist(
@@ -1527,6 +1588,7 @@ impl Attempt<'_> {
         .await
     }
 
+    // verus-boundary 6c69a42ab94d2d93e63b78181e749b93c4df235bb334818b17168ce4841d172f Translates the verified persist decision into BSON fields and performs the conditional MongoDB write.
     async fn persist(
         &self,
         status: Status,

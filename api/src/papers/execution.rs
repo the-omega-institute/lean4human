@@ -1,6 +1,6 @@
 //! A verified inventory owns its ordered plan and progress. Each new problem owns
 //! its immutable origin and the unique keys that make delivery safe to repeat.
-use super::milestone;
+use super::{milestone, workflow};
 use crate::publication_policy::{self, paper_execution as policy};
 use crate::{problems, publishing, store, ApiError, App, Result, StatusCode};
 use futures_util::TryStreamExt;
@@ -20,6 +20,7 @@ const DUPLICATE: ApiError = ApiError(StatusCode::CONFLICT, "paper_problem_requir
 const MISSING_LOCAL: ApiError = ApiError(StatusCode::CONFLICT, "paper_local_problem_unavailable");
 const PAUSED: ApiError = ApiError(StatusCode::CONFLICT, "paper_execution_paused");
 
+// verus-boundary c713177817d5b37f9f0778e5fdf1cfe4a930258b0d6e9e3d0ee6d5373a1e1e43 Extracts a required BSON string from the stored materialization plan.
 fn field<'a>(row: &'a Document, name: &str) -> Result<&'a str> {
     row.get_str(name).map_err(|_| INVALID)
 }
@@ -29,6 +30,7 @@ struct Item {
     draft: Option<Document>,
 }
 
+// verus-boundary 7950345fb07ed270842421016842338a9e248de4420fd658872a7762831216b9 Decodes the frozen BSON points, validates statement uniqueness and dependency resolution, obtains reviewed targets and constructs the stored plan and receipts.
 fn prepare(round: &Document) -> Result<Vec<Item>> {
     let round_id = round.get_object_id("_id").map_err(|_| INVALID)?;
     let identity = field(round, "paperIdentity")?;
@@ -57,7 +59,7 @@ fn prepare(round: &Document) -> Result<Vec<Item>> {
             crate::auth::sha256(&statement.split_whitespace().collect::<Vec<_>>().join(" "));
         if matches!(kind, "local" | "external" | "create") {
             if let Some(previous) = statements.insert(statement_key.clone(), kind) {
-                if previous == "create" || kind == "create" {
+                if !workflow::statement_available(Some(previous == "create"), kind == "create") {
                     return Err(DUPLICATE);
                 }
             }
@@ -139,6 +141,7 @@ fn prepare(round: &Document) -> Result<Vec<Item>> {
 
 // An existing draft may already have been edited or published since the initial
 // insertion. Compare the stored origin and return its real ID without editing it.
+// verus-boundary 632c7c2107041e1dea20f1a62edc75a0ec1f5989747dfafa9bffabfe42f9d71e Reads the numbered MongoDB record for the frozen draft and checks its origin and frozen content before reuse.
 async fn inspect_draft(c: &Collection<Document>, draft: &Document) -> Result<Option<Document>> {
     let request = field(draft, "publicationRequest")?;
     if let Some(own) = c
@@ -176,6 +179,7 @@ async fn inspect_draft(c: &Collection<Document>, draft: &Document) -> Result<Opt
     Ok(None)
 }
 
+// verus-boundary 6de9d5f05138b559dab9770173cb19a05d0778e68a05209bf78e538ebe9ae5e8 Writes a numbered draft using the candidate IDs, reconciles a duplicate-key result against its stored origin and retries supported prefix collisions.
 async fn insert_numbered(c: &Collection<Document>, source: &Document) -> Result<Document> {
     let mut row = source.clone();
     let id = row.get_object_id("_id").map_err(|_| INVALID)?;
@@ -199,6 +203,7 @@ async fn insert_numbered(c: &Collection<Document>, source: &Document) -> Result<
     ))
 }
 
+// verus-boundary 3889247d3dc55856d440bf75618cc4972fa4b2c16d708d7122462b05861736db Applies the verified draft reuse or insertion decision, or checks whether the referenced existing local problem is ready in MongoDB.
 async fn handle_item(c: &Collection<Document>, item: &Item, commit: bool) -> Result<Document> {
     let mut receipt = item.receipt.clone();
     if let Some(draft) = &item.draft {
@@ -230,6 +235,7 @@ async fn handle_item(c: &Collection<Document>, item: &Item, commit: bool) -> Res
     Ok(receipt)
 }
 
+// verus-boundary d5b71e458d9dc7d7b9c6128ebddbe8da95974f3eed8ca72419997f00357e86b9 Stores a blocked state and its diagnostic subject to the current execution revision, then emits the resulting event.
 async fn hold(
     c: &Collection<Document>,
     filter: Document,
@@ -253,10 +259,12 @@ async fn hold(
     Ok(())
 }
 
+// verus-boundary 66f3be52a713cb68fe078873959b39c1b8fa35d0ae464ba698d9aba94f303cc6 Builds the MongoDB predicate for active verified and materializing rounds.
 fn executable_rounds() -> Document {
     doc! {"active":true,"status":{"$in":["verified","materializing"]}}
 }
 
+// verus-boundary 41eee38faa49b9dc66d5e8982a9b930798d5cd01dd64af52a8942eb1e74d5185 Loads the durable round and election, applies admitted, step and pending_item, and persists each materialization receipt with a guarded cursor advance.
 pub(crate) async fn execute(a: &App, id: ObjectId) -> Result<()> {
     let papers = super::collection(a).await?;
     let mut selection = executable_rounds();
@@ -413,6 +421,7 @@ pub(crate) async fn execute(a: &App, id: ObjectId) -> Result<()> {
     }
 }
 
+// verus-boundary 0753b2981a2ebb3cf43bff725bec25747d24af2165e38819255444ee35a95f8a Schedules the periodic worker and reports operational failures through tracing.
 pub(crate) async fn run_pending(a: &App) {
     loop {
         if let Err(error) = run_due_plans(a).await {
@@ -422,6 +431,7 @@ pub(crate) async fn run_pending(a: &App) {
     }
 }
 
+// verus-boundary 36133905a6b27d4d2778fbf7587b7851d4e1e8b96748b9d3807cf2e3aba56fbe Scans due MongoDB execution rounds and runs their guarded plans.
 async fn run_due_plans(a: &App) -> Result<()> {
     super::decision::recover(a).await?;
     let mut rows = super::collection(a)
@@ -449,6 +459,7 @@ pub(crate) async fn run_due(a: &App) -> Result<()> {
 
 // Publication delivery is recoverable independently of issue-number allocation.
 // A blocked or returned inventory still owes delivery for every number it issued.
+// verus-boundary 9a699c5866c9513198e10d969d56aa806222d7b0328e77ce729c633d2b917d07 Scans saved delivery receipts, checks publication progress and conditionally records the delivery stage.
 pub(crate) async fn deliver_pending(a: &App) -> Result<()> {
     let papers = super::collection(a).await?;
     let mut plans = papers
@@ -499,10 +510,12 @@ pub(crate) async fn deliver_pending(a: &App) -> Result<()> {
     Ok(())
 }
 
+// verus-boundary dadd2bd9a9ac2dcbcdf2f17eb72fb9af41c2444c44c48cc8dda73dbf8d5aae04 Decodes the MongoDB publication stage into the verified delivery decision.
 fn delivery(stage: &str) -> policy::Delivery {
     policy::delivery(stage == "ready", stage == "deleted", stage == "queued")
 }
 
+// verus-boundary 5f477502999e6a3721367488b6225d1985f73aa57940daf53ae5da04592fd71b Reads the frozen problem and dispatches the verified delivery step to the publication or provisioning provider.
 async fn advance_publication(a: &App, id: ObjectId, name: &str, round: ObjectId) -> Result<String> {
     let collection = a.store.problems().await?;
     let filter = doc! {"_id":id,"problemId":name,"paperOrigin.roundId":round.to_hex()};

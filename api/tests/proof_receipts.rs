@@ -1,4 +1,8 @@
 use super::*;
+use crate::provisioning::{
+    DIAGNOSTICS_CHECKER, FORK_CHECKER, INDEX_COVERAGE_CHECKER, MODULE_CACHE_CHECKER,
+    RUN_UPSTREAM_CHECKER, SHARED_IMAGE_CHECKER, SITE_REVIEW_CHECKER, VERIFIED_FORK_CHECKER,
+};
 use axum::{
     body::{to_bytes, Body},
     http::Request,
@@ -541,6 +545,7 @@ fn fork_precheck_upgrade_preserves_the_admitted_topic() {
         (publication_checker, cache_checker),
         (cache_checker, INDEX_COVERAGE_CHECKER),
         (INDEX_COVERAGE_CHECKER, DIAGNOSTICS_CHECKER),
+        (DIAGNOSTICS_CHECKER, SHARED_IMAGE_CHECKER),
     ];
     for (base, next) in upgrades {
         let mut original = fixture["registry"].clone();
@@ -617,7 +622,7 @@ fn upgrade_archives_require_a_migratable_checker_in_both_sources() {
     for revision in [
         "b8483ecf90939dddd5500b13a3a2fc55d423f7f0", // Staged publication
         "37a30f9844354f84a03ea53e59afca8da5f730cf", // Receipt index
-        DIAGNOSTICS_CHECKER, // A verified destination with no outgoing migration
+        SHARED_IMAGE_CHECKER, // A verified destination with no outgoing migration
         "0000000000000000000000000000000000000000",
     ] {
         assert_eq!(check(revision, CHECKER), Some(INVALID_UPGRADE));
@@ -1085,7 +1090,7 @@ fn receipt_retry_budget_only_applies_to_temporary_failures_before_expiry() {
     let mut saved = doc! {"expiresAt": DateTime::from_millis(RECEIPT_LEASE_MS + 1)};
     let unavailable = read_status(StatusCode::SERVICE_UNAVAILABLE, "github_unavailable");
     let retry =
-        |saved: &Document, reason| retry_receipt(saved, lease, ReceiptStatus::pending(reason));
+        |saved: &Document, reason| retry_receipt(saved, lease, policy::pending_receipt(reason));
     for reason in [
         unavailable,
         "artifact_unavailable",

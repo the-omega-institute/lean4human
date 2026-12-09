@@ -1,4 +1,5 @@
 //! Immutable paper inventory rounds and the evidence used to choose each point’s disposition.
+use crate::publication_policy::paper_workflow as workflow;
 pub(crate) mod activity;
 pub(crate) mod assignment_io;
 mod community;
@@ -11,6 +12,7 @@ use super::*;
 use publication_policy::revisions::{self, Phase};
 
 impl Phase {
+    // verus-boundary 09b784acd3ce4fbdf99ac9ffd97a5a9796204b5dd8f5903ec3efcdae2489f212 Decodes stored MongoDB phase strings into the enum used by the verified revisions rules.
     fn from_stored(raw: &str) -> Self {
         match raw {
             "pending" => Self::Pending,
@@ -90,18 +92,20 @@ struct Inventory {
     points: Vec<PaperPoint>,
 }
 
+// verus-boundary e95e0653c4b88d616d532402b89e1f098f68e2225ff443c2a6b28310bea47aa0 Extracts Unicode whitespace and control facts from Rust strings for workflow::text.
 fn checked_text(value: &str, limit: usize) -> bool {
-    !value.trim().is_empty()
-        && value.len() <= limit
-        && !value
+    workflow::text(
+        value.len(),
+        limit,
+        !value.trim().is_empty(),
+        value
             .chars()
-            .any(|c| c.is_control() && !matches!(c, '\n' | '\t' | '\r'))
+            .any(|c| c.is_control() && !matches!(c, '\n' | '\t' | '\r')),
+    )
 }
+// verus-boundary b8e5a6918b252a9aa53ec9854246fd0d43486e59be1575c9276c0b446e35514e Converts the submitted digest to its UTF-8 bytes for workflow::sha256.
 fn sha256(value: &str) -> bool {
-    value.len() == 64
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    workflow::sha256(value.as_bytes())
 }
 #[derive(Clone, Copy, Eq, PartialEq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "lowercase")]
@@ -132,31 +136,36 @@ struct Disposition {
     proposal: Option<Value>,
 }
 
+// verus-boundary 57998c09db787e8c56a32e5603cec276c64e9bd9dd568f5fea3f74fa2833f397 Uses the URL parser and applies source_link to its parsed authority, credentials, scheme and text.
 fn source_url(raw: &str) -> Result<url::Url> {
     let u = url::Url::parse(raw).map_err(|_| BAD)?;
-    if !checked_text(raw, 2048)
-        || raw.chars().any(char::is_control)
-        || u.scheme() != "https"
-        || u.host_str().is_none()
-        || !u.username().is_empty()
-        || u.password().is_some()
-    {
+    if !workflow::source_link(
+        checked_text(raw, 2048),
+        raw.chars().any(char::is_control),
+        u.scheme() == "https",
+        u.host_str().is_some(),
+        !u.username().is_empty() || u.password().is_some(),
+    ) {
         return Err(BAD);
     }
     Ok(u)
 }
 impl Disposition {
+    // verus-boundary 01ed07542c6a57ad9136d12cced6eb393cc6f652f0472ceaddb2c650612d3a2a Decodes the chosen disposition, validates its target with the relevant parser and applies the disposition contract.
     fn validate(&self) -> Result<()> {
-        if !checked_text(&self.reason, 4096) || !checked_text(&self.search_evidence, 4096) {
-            return Err(BAD);
-        }
         let target = self.target.as_deref();
-        let valid = match self.kind {
-            DispositionKind::Local => target.is_some_and(problem_ids::valid),
-            DispositionKind::External => target.is_some_and(|t| source_url(t).is_ok()),
-            DispositionKind::Derived => target.is_some_and(|t| checked_text(t, 512)),
-            DispositionKind::Create | DispositionKind::Uncertain => target.is_none(),
+        let (required, valid_target) = match self.kind {
+            DispositionKind::Local => (true, target.map(problem_ids::valid)),
+            DispositionKind::External => (true, target.map(|t| source_url(t).is_ok())),
+            DispositionKind::Derived => (true, target.map(|t| checked_text(t, 512))),
+            DispositionKind::Create | DispositionKind::Uncertain => (false, target.map(|_| false)),
         };
+        let valid = workflow::disposition(
+            checked_text(&self.reason, 4096),
+            checked_text(&self.search_evidence, 4096),
+            required,
+            valid_target,
+        );
         if valid {
             Ok(())
         } else {
@@ -166,50 +175,56 @@ impl Disposition {
 }
 
 impl Inventory {
+    // verus-boundary d99784a63d8499568e7df160c3f69f98e5cb6ecea415ff1dbe7ce77f67bb5e97 Reads inventory JSON fields, normalizes locator strings, applies inventory and creation_material, and checks the indexed dependency graph with paper_execution::resolves.
     fn validate(&self) -> Result<()> {
         source_url(&self.paper_identity)?;
         source_url(&self.source_url)?;
         let mut locators = HashSet::new();
-        if !checked_text(&self.title, 512)
-            || !sha256(&self.source_sha256)
-            || self.points.is_empty()
-            || self.points.len() > 512
-            || !self.points.iter().all(|p| {
-                checked_text(&p.locator, 512)
-                    && checked_text(&p.quote, 8192)
-                    && checked_text(&p.statement, 8192)
-                    && locators.insert(p.locator.trim().to_lowercase())
-            })
-        {
+        if !workflow::inventory(
+            checked_text(&self.title, 512),
+            sha256(&self.source_sha256),
+            self.points.len(),
+        ) || !self.points.iter().all(|p| {
+            checked_text(&p.locator, 512)
+                && checked_text(&p.quote, 8192)
+                && checked_text(&p.statement, 8192)
+                && locators.insert(p.locator.trim().to_lowercase())
+        }) {
             return Err(BAD);
         }
         let by_locator: HashMap<_, _> = self
             .points
             .iter()
-            .map(|p| (p.locator.as_str(), p))
+            .enumerate()
+            .map(|(index, point)| (point.locator.as_str(), index))
             .collect();
+        let mut parents = Vec::new();
         for point in &self.points {
             point.disposition.validate()?;
-            let create = point.disposition.kind == DispositionKind::Create;
-            if create != point.disposition.publication.is_some()
-                || create != point.disposition.proposal.is_some()
-            {
+            if !workflow::creation_material(
+                point.disposition.kind == DispositionKind::Create,
+                point.disposition.publication.is_some(),
+                point.disposition.proposal.is_some(),
+            ) {
                 return Err(BAD);
             }
-            let mut path = HashSet::new();
-            let mut current = point;
-            while current.disposition.kind == DispositionKind::Derived {
-                if !path.insert(current.locator.as_str()) {
-                    return Err(BAD);
-                }
-                let parent = current.disposition.target.as_deref().ok_or(BAD)?;
-                current = by_locator.get(parent).ok_or(BAD)?;
-            }
+            parents.push(if point.disposition.kind == DispositionKind::Derived {
+                let target = point.disposition.target.as_deref().ok_or(BAD)?;
+                Some(*by_locator.get(target).ok_or(BAD)?)
+            } else {
+                None
+            });
+        }
+        if !(0..parents.len())
+            .all(|index| publication_policy::paper_execution::resolves(&parents, index))
+        {
+            return Err(BAD);
         }
         Ok(())
     }
 }
 
+// verus-boundary 7f832987f6802ab930701ddbca06a5b4d4995b97c435bf57175a92083e9bbc00 Opens the durable papers collection and initializes the partial unique and paging indexes with MongoDB.
 pub(crate) async fn collection(a: &App) -> Result<&Collection<Document>> {
     a.store
         .papers
@@ -255,16 +270,20 @@ pub(crate) async fn collection(a: &App) -> Result<&Collection<Document>> {
         .await
 }
 
+// verus-boundary 83eee8de86f80ce15a5564934af7dd2fbe88f936cb10b78127b724eeadb075e1 Hashes the serialized issuer and subject tuple to obtain the paper account key.
 fn account_key(issuer: &str, subject: &str) -> String {
     auth::sha256(&json!([issuer, subject]).to_string())
 }
+// verus-boundary 2aea58a841fefdac00227428f59014cabf5e2226510de65935db5b915b77187e Reads the BSON object ID and formats its public hexadecimal spelling.
 fn id(row: &Document) -> Result<String> {
     Ok(row.get_object_id("_id").map_err(|_| DATA)?.to_hex())
 }
+// verus-boundary 5c6b201b2c5524f1570360cf8df2afef1abd692c96899235b92c4811cf0c700f Decodes a request path into a MongoDB ObjectId and maps invalid input to an HTTP error.
 fn parse_id(raw: &str) -> Result<ObjectId> {
     ObjectId::parse_str(raw).map_err(|_| MISSING)
 }
 
+// verus-boundary e2311eb511eca8ee426b78409c6c66d77026204620b43da9a9e2d1152ae04b75 Encodes the paper ID, title, status and point count from a MongoDB document for JSON output.
 fn summary(row: &Document) -> Result<Value> {
     Ok(
         json!({"id":id(row)?, "title":row.get_str("title").map_err(|_|DATA)?,
@@ -272,10 +291,12 @@ fn summary(row: &Document) -> Result<Value> {
     )
 }
 // Appended inside the conditional state update. A losing writer or replay cannot add an event.
+// verus-boundary 2bbdb8545958a34780ccf6218e4faaced68fb2051302d1194d341a4da695dee1 Builds the BSON state-transition event at the database driver's current time.
 fn milestone(status: &str) -> Document {
     doc! {"status":status, "at":mongodb::bson::DateTime::now()}
 }
 
+// verus-boundary 1b4588aa22d3f46f2e5400a1640e24abcecb37aee03efe7f1e39beb900671396 Decodes ballot outcomes and UTC dates, groups totals by date and applies historical_tally before using legacy counters.
 fn review_history(row: &Document) -> Result<Value> {
     let Some(stored) = row.get("votes") else {
         return Ok(Value::Null);
@@ -310,17 +331,17 @@ fn review_history(row: &Document) -> Result<Value> {
         let (Ok(yes), Ok(no)) = (row.get_i32("approvals"), row.get_i32("objections")) else {
             return Ok(Value::Null);
         };
-        let (yes, no) = (i64::from(yes), i64::from(no));
-        if yes < supports || no < objections || yes + no != count {
+        if !workflow::historical_tally(supports, objections, count, yes, no) {
             return Ok(Value::Null);
         }
-        (supports, objections) = (yes, no);
+        (supports, objections) = (i64::from(yes), i64::from(no));
     }
     let days: Vec<_> = days.into_iter().map(|(date, (supports, objections))|
         json!({"date":date,"supports":supports,"objections":objections})).collect();
     Ok(json!({"supports":supports,"objections":objections,"days":days}))
 }
 
+// verus-boundary a3a30b18012ae7b11c068a0c565e2326ef7328b6d40c0403bdbf72e7ae76b526 Derives the stored submission time from the MongoDB ObjectId and renders RFC 3339.
 fn submitted_at(row: &Document) -> Result<String> {
     row.get_object_id("_id")
         .map_err(|_| DATA)?
@@ -329,6 +350,7 @@ fn submitted_at(row: &Document) -> Result<String> {
         .map_err(|_| DATA)
 }
 
+// verus-boundary 3357b93f1e9b42eb1d01b6fa6d317d44400a044ebb3c4440e3561a8516ee240f Serializes recorded transition timestamps and review_history into the portal history response.
 pub(crate) fn history(row: &Document) -> Result<Value> {
     let mut milestones = Vec::new();
     if let Some(stored) = row.get("milestones") {
@@ -348,6 +370,7 @@ pub(crate) fn history(row: &Document) -> Result<Value> {
     )
 }
 
+// verus-boundary f000bf6398d2f797317e08063a547dd0691f4f3092e5bba4f897a0beb30724c7 Builds the public JSON from the stored inventory, review material, disposition and verified review threshold.
 fn view(row: &Document) -> Result<Value> {
     let mut data = summary(row)?;
     for field in ["sourceUrl", "sourceSha256", "points"] {
@@ -385,6 +408,7 @@ fn view(row: &Document) -> Result<Value> {
 struct Page {
     before: Option<String>,
 }
+// verus-boundary 7c9aeaa609f86a1d9dcd792ba17ae68adf889eef32f9ed1b78566bd2e024db9c Runs the range-filtered MongoDB query, serializes the rows and converts the cursor from retain_page to a response ID.
 async fn page(c: &Collection<Document>, mut filter: Document, q: Page) -> Result<Value> {
     if let Some(before) = q.before {
         filter.insert("_id", doc! {"$lt":parse_id(&before)?});
@@ -404,12 +428,14 @@ async fn page(c: &Collection<Document>, mut filter: Document, q: Page) -> Result
 }
 
 #[utoipa::path(get,path="/api/v1/papers",operation_id="listAcceptedPapers",params(("before"=Option<String>, Query)),responses((status=200,description="Public paper inventories, newest round first, including submissions awaiting independent review and rounds under adjudication. Each entry reports its current status.")))]
+// verus-boundary 910628c798de9302d2b8d48ded220f2d2e0cd5bf3b0d9a8d16d98582cc474ad3 Runs the public MongoDB paper query and serializes its paginated result.
 async fn list(State(a): State<App>, Query(q): Query<Page>) -> Result<Json<Value>> {
     Ok(Json(
         page(collection(&a).await?, corrections::public_filter(), q).await?,
     ))
 }
 #[utoipa::path(get,path="/api/v1/papers/{id}",operation_id="readPaperInventory",params(("id"=String,Path)),security((),("NyxIDProxy"=[]),("BrowserSession"=[])),responses((status=200,description="Public inventory with its current status and all points in source order. Versioned changes requested and superseded inventories remain publicly readable. Withdrawn and moderated inventories are readable only by their submitter. History contains the round creation time (submittedAt), recorded transitions (milestones with status and at), and review totals (supports, objections, and days grouped by UTC date). Missing review evidence is null. Undated receipts contribute only to totals. Reviewer reports, assignments and private feedback are excluded from public reads.")))]
+// verus-boundary 12d288cee72b2305d28b6bcabd36dc17671f6d2000eea557d8a49dbce38f75c9 Resolves the request identity and loads a MongoDB inventory, applies round_readable, private_feedback, public_findings and revisions rules, then serializes the permitted fields.
 async fn read(State(a): State<App>, h: HeaderMap, Path(raw): Path<String>) -> Result<Json<Value>> {
     let row = collection(&a)
         .await?
@@ -438,7 +464,7 @@ async fn read(State(a): State<App>, h: HeaderMap, Path(raw): Path<String>) -> Re
     let is_owner = caller
         .as_deref()
         .is_some_and(|v| row.get_str("owner").ok() == Some(v));
-    if !public && !is_owner && !corrections::comments_public(&row) {
+    if !workflow::round_readable(is_owner, public, corrections::comments_public(&row)) {
         return Err(MISSING);
     }
     let mut data = view(&row)?;
@@ -453,7 +479,10 @@ async fn read(State(a): State<App>, h: HeaderMap, Path(raw): Path<String>) -> Re
                 row.get_str("decisionWork").ok() == Some("select")
             )
     );
-    if row.contains_key("decisionSlot") && status == "changes-requested" {
+    if workflow::public_findings(
+        row.contains_key("decisionSlot"),
+        status == "changes-requested",
+    ) {
         data["revisionFindings"] = corrections::revision_findings(&row)?;
     }
     data["canProposeRevision"] = json!(corrections::can_revise(&row));
@@ -467,12 +496,12 @@ async fn read(State(a): State<App>, h: HeaderMap, Path(raw): Path<String>) -> Re
         Some(key) => community::can_report_concern(&a, &row, key).await?,
         None => false,
     });
-    if is_owner
-        && matches!(
-            row.get_str("status"),
-            Ok("changes-requested" | "returned" | "blocked")
-        )
-    {
+    if workflow::private_feedback(
+        is_owner,
+        status == "changes-requested",
+        status == "returned",
+        status == "blocked",
+    ) {
         data["feedback"] = json!(row
             .get_array("votes")
             .map_err(|_| DATA)?
@@ -484,6 +513,7 @@ async fn read(State(a): State<App>, h: HeaderMap, Path(raw): Path<String>) -> Re
     Ok(Json(data))
 }
 #[utoipa::path(get,path="/api/v1/account/papers",operation_id="readMyPaperContributions",params(("before"=Option<String>, Query)),security(("NyxIDProxy"=[]),("BrowserSession"=[])),responses((status=200,description="Own submissions, earned paper credits and pending slot limit")))]
+// verus-boundary 48d58c334e13d06470b2e4a5a581f3c91f400a988d863f412c5179adbdc6d0c9 Reads the caller's submitted rounds and governance receipts and returns the account page.
 async fn mine(State(a): State<App>, h: HeaderMap, Query(q): Query<Page>) -> Result<Json<Value>> {
     let (issuer, sub, _) = auth::paper_principal(&a, &h, &Method::GET, false).await?;
     let key = account_key(&issuer, &sub);
@@ -498,6 +528,7 @@ async fn mine(State(a): State<App>, h: HeaderMap, Query(q): Query<Page>) -> Resu
 
 // A concurrent winner may have been elected between the admission check and insert.
 // Return the saved decision on the first response and on an idempotent replay.
+// verus-boundary 3b87ddf64249b14f424e97f4b167f43e2437d48b86088fe387f438ba99942e5a Reconciles an outstanding slot decision against its durable entity and returns the stored inventory.
 async fn submission_receipt(a: &App, row: &Document) -> Result<Json<Value>> {
     if row.contains_key("decisionSlot")
         && community::REVIEWABLE.contains(&row.get_str("status").map_err(|_| DATA)?)
@@ -515,6 +546,7 @@ async fn submission_receipt(a: &App, row: &Document) -> Result<Json<Value>> {
 }
 
 #[utoipa::path(post,path="/api/v1/papers",operation_id="submitPaperInventory",request_body=Inventory,security(("NyxIDProxy"=[]),("BrowserSession"=[])),responses((status=200,description="Frozen inventory and review state"),(status=409,description="Source version already submitted"),(status=429,description="Pending submission limit reached")))]
+// verus-boundary ebcd761845dcb1a956befcb1c057c99696ae1faba21e0e801fe6194676679020 Authenticates a submission, validates the inventory and revision, obtains the checked seat limit and writes or recovers the idempotent MongoDB receipt.
 async fn submit(
     State(a): State<App>,
     h: HeaderMap,
@@ -672,6 +704,7 @@ struct PaperReport {
     /// In inventory order. If the actual file digest differs, return an empty list and explain in coverage.
     checks: Vec<PointCheck>,
 }
+// verus-boundary c0359a5c0aea8231e4846839200a1db999368ae3ed7df92f0fed118b6d8a5f0c Decodes a stored inventory and submitted review, checks review_source, disposition and point_support, and validates the attestation against its referenced source.
 fn approves(report: &PaperReport, row: &Document, reviewer: &str) -> Result<bool> {
     if !checked_text(&report.coverage, 8192)
         || report
@@ -681,12 +714,14 @@ fn approves(report: &PaperReport, row: &Document, reviewer: &str) -> Result<bool
     {
         return Err(BAD);
     }
-    if Some(row.get_str("sourceSha256").map_err(|_| DATA)?) != report.source_sha256.as_deref() {
-        return if !report.complete && report.checks.is_empty() {
-            Ok(false)
-        } else {
-            Err(BAD)
-        };
+    match workflow::review_source(
+        Some(row.get_str("sourceSha256").map_err(|_| DATA)?) == report.source_sha256.as_deref(),
+        report.complete,
+        report.checks.len(),
+    ) {
+        Some(true) => (),
+        Some(false) => return Ok(false),
+        None => return Err(BAD),
     }
     let points = row.get_array("points").map_err(|_| DATA)?;
     if points.len() != report.checks.len() {
@@ -731,6 +766,7 @@ fn approves(report: &PaperReport, row: &Document, reviewer: &str) -> Result<bool
     Ok(supports)
 }
 
+// verus-boundary b235c0f3f620266bfbde269784ab5422f7705146935cccb199c41c3590f42ec7 Reads each stored BSON point's disposition kind, propagates malformed evidence, and reports whether it names an uncertain point.
 fn has_uncertain(row: &Document) -> Result<bool> {
     for p in row.get_array("points").map_err(|_| DATA)? {
         let d = p
@@ -746,6 +782,7 @@ fn has_uncertain(row: &Document) -> Result<bool> {
 }
 
 #[utoipa::path(post,path="/api/v1/papers/{id}/withdraw",operation_id="withdrawPaperRound",params(("id"=String,Path)),security(("NyxIDProxy"=[]),("BrowserSession"=[])),responses((status=200,description="Withdraw before irreversible execution")))]
+// verus-boundary d63b91cb6d1aa00012a6208656577ab46a03c5e2cf5d9352cfcf9b4a4427fbfc Builds the guarded MongoDB update from the authenticated owner and the verified withdrawable phases, appending its milestone atomically.
 async fn withdraw(
     State(a): State<App>,
     h: HeaderMap,
@@ -793,9 +830,11 @@ async fn withdraw(
     ))
 )]
 pub(crate) struct PaperCatalog;
+// verus-boundary afbff579d60cb190dfca40b5914cba8caeb56da836893e208b63bd1b836333e0 Generates the paper router's OpenAPI schemas and response definitions.
 pub(crate) fn openapi() -> utoipa::openapi::OpenApi {
     PaperCatalog::openapi().merge_from(community::CommunityCatalog::openapi())
 }
+// verus-boundary 2c3700cce13be09ea23675645d2bb68f4cbded91db5d09786ded751797472edb Registers the paper inventory, community and governance routes in Axum.
 pub(crate) fn routes() -> Router<App> {
     Router::new()
         .route("/api/v1/papers", get(list).post(submit))

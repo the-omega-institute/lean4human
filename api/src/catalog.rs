@@ -27,17 +27,13 @@ pub struct AgentService {
     pub catalog_slug: Option<String>,
 }
 impl AgentService {
+    // verus-boundary 78ba845879e3b58e800c552426278caab34e4ac882bde1b7193526f3342cb01b Reads NyxID environment values, converts strings for valid_identifier and identity::ident, and constructs the service binding selected by config_policy::service.
     pub fn from_settings(env: &Settings) -> std::result::Result<Option<Self>, Box<dyn Error>> {
         let primary = env.get("NYXID_SERVICE_ID");
         let slug = env.get("NYXID_CATALOG_SLUG");
         let catalog_id = env.get("NYXID_CATALOG_SERVICE_ID");
-        let valid_slug = slug.is_some_and(|slug| {
-            (1..=128).contains(&slug.len())
-                && !slug.starts_with('-')
-                && slug
-                    .bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-        });
+        let valid_slug =
+            slug.is_some_and(|slug| config_policy::valid_identifier(slug.as_bytes(), false));
         use config_policy::Service;
         match config_policy::service(
             primary.is_some(),
@@ -81,6 +77,7 @@ pub struct AppConfig {
     pub agent_service: Option<AgentService>,
 }
 impl AppConfig {
+    // verus-boundary c87c65b220976db21048f9e568713a92a0c23aee61bef45c1807e91093e8fcac Deserializes the deployment JSON, counts and trims Unicode scalars, and parses the environment flag before applying verified name, valid_identifier and assistant decisions.
     pub fn parse(value: Value, env: &Settings) -> std::result::Result<Self, Box<dyn Error>> {
         let mut config: Self = serde_json::from_value(value)?;
         if !config_policy::name(
@@ -91,12 +88,7 @@ impl AppConfig {
         }
         config.name = config.name.trim().into();
         let namespace = config.permission_namespace.as_bytes();
-        if !matches!(namespace.first(), Some(b'a'..=b'z'))
-            || namespace.len() > 64
-            || !namespace
-                .iter()
-                .all(|byte| matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'-'))
-        {
+        if !config_policy::valid_identifier(namespace, true) {
             return Err("invalid app.config.json permissionNamespace".into());
         }
         let enabled = env
@@ -118,16 +110,19 @@ struct Identity {
     service_id: String,
 }
 #[utoipa::path(get,path="/api/healthz",responses((status=200,description="Service is ready",body=Health)))]
+// verus-boundary 8257207202d623f08ff1cd9edc04ee6f7703da56d00b7bdb63444445ab4b13c9 Encodes the HTTP readiness response.
 async fn health() -> Json<Health> {
     Json(Health { status: "ok" })
 }
 /// Read the app name and default appearance
 #[utoipa::path(get,path="/api/app",operation_id="getAppConfig",responses((status=200,description="Published application defaults",body=AppConfig)))]
+// verus-boundary cb729878c48ad689c255b59d3abb713403ee110c74b5871bdc80f2f03c48ef08 Obtains the Summer App component and serializes its configured settings as an Axum JSON response.
 async fn app_config(Component(a): Component<App>) -> Json<AppConfig> {
     Json(a.config.clone())
 }
 /// Read the caller's verified NyxID identity
 #[utoipa::path(get,path="/api/v1/me",operation_id="getMyIdentity",security(("NyxIDProxy"=[])),responses((status=200,description="Verified caller",body=Identity),(status=401,description="Invalid assertion"),(status=503,description="Identity service unavailable")))]
+// verus-boundary 99d7c3c52eced405108a0153fe14ac4d0e24f0067d0f57d6501ded6ade3a4f99 Obtains verified identity claims through the HTTP identity client and serializes the subject and service ID.
 async fn me(State(a): State<App>, h: HeaderMap) -> Result<Json<Identity>> {
     let c = auth::account_assertion(&a, &h).await?;
     Ok(Json(Identity {
@@ -147,6 +142,7 @@ async fn me(State(a): State<App>, h: HeaderMap) -> Result<Json<Identity>> {
         permissions::OrganizationPermissions, permissions::ActionPermissions, permissions::Edit, permissions::ClaimOptions, permissions::ServiceAccountGrant, permissions::ServiceAccountGrantUpdate)),
     servers((url = "/")))]
 struct Catalog;
+// verus-boundary 47fa707c65621d7514d38041c06bc222bdb4b2b02610e45d8ad3e8a8132c2093 Merges the generated portal APIs with embedded discussion, publishing and proof schemas, and declares their HTTP authentication headers.
 pub fn document(config: &AppConfig) -> Value {
     let mut spec = serde_json::to_value(
         Catalog::openapi()
@@ -198,24 +194,25 @@ pub fn document(config: &AppConfig) -> Value {
 }
 
 // OpenAPI security alternatives are OR-ed. Schemes within an alternative are AND-ed.
+// verus-boundary 32b79cfaddc53e59a325858b932997add7c04f1436611da5e75f69ffb3e5d643 Reads the number of OpenAPI security schemes and their empty-scope arrays for the verified NyxID proxy and delegation decision.
 fn nyxid_security(requirement: &Value) -> bool {
-    let Some(schemes) = requirement.as_object() else {
-        return false;
-    };
-    let has = |key| {
-        schemes
-            .get(key)
-            .and_then(Value::as_array)
-            .is_some_and(Vec::is_empty)
-    };
-    match schemes.len() {
-        0 => true,
-        1 => has("NyxIDProxy"),
-        2 => has("NyxIDProxy") && (has("NyxIDDelegation") || has("NyxIDForwardedBearer")),
-        _ => false,
-    }
+    requirement.as_object().is_some_and(|schemes| {
+        let has_empty_scopes = |key| {
+            schemes
+                .get(key)
+                .and_then(Value::as_array)
+                .is_some_and(Vec::is_empty)
+        };
+        config_policy::nyxid_security_alternative(
+            schemes.len(),
+            has_empty_scopes("NyxIDProxy"),
+            has_empty_scopes("NyxIDDelegation"),
+            has_empty_scopes("NyxIDForwardedBearer"),
+        )
+    })
 }
 
+// verus-boundary 62fa7f4b16bc765f16f85850c26ab4729d9c395498094d008b6c6bd2ea8a9377 Reads inherited and operation-level security from OpenAPI JSON, filters alternatives via nyxid_security and discoverable_operation, then writes the selected operations back into the document.
 fn nyxid_document(mut spec: Value) -> Value {
     let default_security = spec.get("security").cloned();
     // Each published operation below carries its effective security, including inherited rules.
@@ -238,7 +235,7 @@ fn nyxid_document(mut spec: Value) -> Value {
                     .filter(|rule| nyxid_security(rule))
                     .cloned()
                     .collect();
-                if !alternatives.is_empty() && allowed.is_empty() {
+                if !config_policy::discoverable_operation(alternatives.len(), allowed.len()) {
                     return false;
                 }
                 operation["security"] = Value::Array(allowed);
@@ -251,6 +248,7 @@ fn nyxid_document(mut spec: Value) -> Value {
     spec
 }
 
+// verus-boundary c0695d109c80640c5fd103c375ba2aad5b93528adade0743680a03aaf07d4cb2 Registers the public and NyxID OpenAPI document and API handlers on the Axum router.
 pub fn routes() -> Router<App> {
     Router::new()
         .route("/api/healthz", get(health))

@@ -28,6 +28,7 @@ pub(crate) struct ActorNetwork {
 }
 
 impl ActorNetwork {
+    // verus-boundary 4b432be2fcc4d01bb7494abaa28f55d39123e53e38ebea36030e3502b914e185 Bind the MongoDB directory and Tokio's once-initialized peer handle.
     pub(crate) fn new(directory: Collection<Document>) -> Self {
         Self {
             directory,
@@ -35,12 +36,14 @@ impl ActorNetwork {
         }
     }
 
+    // verus-boundary df050a7df9a74b9336959609799abef0cce04b68e171784ce8a87abf6c43e5e5 Initialize the Kameo network through the shared Tokio cell.
     pub(crate) async fn peer(&self) -> Result<&Peer, ()> {
         self.peer
             .get_or_try_init(|| Peer::start(&self.directory))
             .await
     }
 
+    // verus-boundary f3131c6789ad4402a91108c6d24fd3ffb84959ac79ae0d8e5596c5e94cdeb939 Abort and join the live libp2p swarm task.
     pub(crate) async fn shutdown(&self) {
         if let Some(peer) = self.peer.get() {
             let task = peer.network.lock().unwrap().take();
@@ -59,6 +62,7 @@ pub(crate) struct Peer {
 }
 
 impl Drop for Peer {
+    // verus-boundary 4578037fde36b42cb451c3e86620e97ab3c998462ac064fd2eee0bfdf181c48f Release the peer's Tokio task from the Rust destructor.
     fn drop(&mut self) {
         if let Some(network) = self.network.get_mut().unwrap().take() {
             network.abort();
@@ -66,6 +70,7 @@ impl Drop for Peer {
     }
 }
 
+// verus-boundary ba630acf89a4770e58fd16e68cc34aa60632c588d4a298030876e065d9384dc1 Generate randomness and atomically read or insert the swarm key in MongoDB.
 async fn network_key(collection: &Collection<Document>) -> Result<pnet::PreSharedKey, ()> {
     let mut bytes = [0u8; 32];
     SystemRandom::new().fill(&mut bytes).map_err(|_| ())?;
@@ -92,6 +97,7 @@ async fn network_key(collection: &Collection<Document>) -> Result<pnet::PreShare
     Ok(pnet::PreSharedKey::new(bytes))
 }
 
+// verus-boundary 56d32f2ff4fa01023e77dd724a11e03b455f04d9affb6e2bde810d01181c77ab Resolve the pod bind address using the environment and the OS routing table.
 fn listen_ip() -> Result<IpAddr, ()> {
     let Ok(host) = std::env::var("KUBERNETES_SERVICE_HOST") else {
         return Ok(Ipv4Addr::LOCALHOST.into());
@@ -109,6 +115,7 @@ fn listen_ip() -> Result<IpAddr, ()> {
 }
 
 impl Peer {
+    // verus-boundary bc5e5a2149e470594c74d9a5151bb8233b1bdbdeaa0ff3d09558966a3cf2f73b Start the private libp2p swarm and deliver dial completions to Kameo callers.
     async fn start(directory: &Collection<Document>) -> Result<Self, ()> {
         #[cfg(test)]
         if std::env::var_os("L4H_DISPATCH_TEST_PEER").is_none() {
@@ -194,6 +201,7 @@ impl Peer {
         })
     }
 
+    // verus-boundary a2533a8487a855444d45160c0614056913f69827be5a4cccaf18ff9cb29b2bd8 Serialize a live Kameo remote reference and its transport address into BSON.
     pub(crate) async fn endpoint<A: Actor + RemoteActor>(
         &self,
         actor: &ActorRef<A>,
@@ -208,6 +216,7 @@ impl Peer {
         )
     }
 
+    // verus-boundary 669ffe06c79039de5c450109de93d137b8bbf4fbee93a7de5a84224dc0346675 Send a request to the swarm and wait on its deadline-bound reply channel.
     pub(crate) async fn connect(&self, peer: PeerId, address: Multiaddr) -> Result<(), ()> {
         let (tx, rx) = oneshot::channel();
         let dial = async {
