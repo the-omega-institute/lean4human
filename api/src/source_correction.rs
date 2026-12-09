@@ -87,7 +87,7 @@ struct Correction {
 }
 
 impl Changes {
-    // verus-boundary 42f4c9a5f7540d17ebbfb636b26154987a22e4d2de36807d180ea0f84d4a34be Normalizes submitted text and applies correction_fields and valid_registration_kind to the supplied attribution.
+    // verus-boundary 94b45327301097415b50c295f1d1ea993ade9a2dc04c703556edcfdd086d5036 Normalizes submitted text and applies correction_fields and valid_registration_kind to the supplied attribution.
     fn validate(&mut self) -> Result<()> {
         if !crate::repository_policy::correction_fields(
             self.en.is_some(),
@@ -112,6 +112,9 @@ impl Changes {
             }
             for field in supplied.into_iter().flatten() {
                 check_text(field)?;
+            }
+            if let Some(source) = &text.source {
+                validate_text(source, 8192).map_err(|_| INVALID)?;
             }
         }
         if let Some(attribution) = &mut self.attribution {
@@ -628,6 +631,9 @@ mod tests {
         let mut placeholder: Changes =
             serde_json::from_value(json!({"zh": {"value": "todo"}})).unwrap();
         assert!(placeholder.validate().is_err());
+        let mut oversized: Changes =
+            serde_json::from_value(json!({"en": {"source": "a".repeat(8193)}})).unwrap();
+        assert!(oversized.validate().is_err());
         assert!(serde_json::from_value::<Changes>(json!({"en": {"source": null}})).is_err());
     }
 }

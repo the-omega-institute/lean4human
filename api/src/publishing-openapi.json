@@ -947,7 +947,8 @@
           "source": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 30000
+            "maxLength": 8192,
+            "description": "Maximum 8192 UTF-8 bytes."
           },
           "value": {
             "type": "string",
