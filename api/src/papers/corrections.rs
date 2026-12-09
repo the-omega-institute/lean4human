@@ -4,6 +4,7 @@ use mongodb::bson::DateTime;
 
 const OPEN_REVISION_STATES: [&str; 2] = ["changes-requested", "superseded"];
 
+// verus-boundary cd81cf7d75b2a70a0405012862c39f95c18a7b6b913420547da07cd509c51f48 Builds the MongoDB query for public rounds and versioned open revisions.
 pub(super) fn public_filter() -> Document {
     doc! {"$or": [
         {"status": {"$in": PUBLIC_STATES.to_vec()}},
@@ -11,13 +12,17 @@ pub(super) fn public_filter() -> Document {
     ]}
 }
 
+// verus-boundary 4ce5ed897da6191fe653b8f638d4ecd5c4eb182d0d3b3f84944e5fd36aacfbbc Decodes the decision slot and stored phase into the versioned comments_public decision.
 pub(super) fn comments_public(row: &Document) -> bool {
-    row.contains_key("decisionSlot")
-        && row.get_str("status").is_ok_and(|state| {
-            PUBLIC_STATES.contains(&state) || OPEN_REVISION_STATES.contains(&state)
-        })
+    let state = row.get_str("status").ok();
+    workflow::comments_public(
+        row.contains_key("decisionSlot"),
+        state.is_some_and(|s| PUBLIC_STATES.contains(&s)),
+        state.is_some_and(|s| OPEN_REVISION_STATES.contains(&s)),
+    )
 }
 
+// verus-boundary 3524ea2a801e21c20a9002beb066f034df89e993755fd5151c7c48e81f7f2c66 Initializes MongoDB lookup indexes for revision history and comments.
 pub(super) async fn indexes(a: &App, rounds: &Collection<Document>) -> Result<()> {
     rounds
         .create_index(
@@ -39,6 +44,7 @@ pub(super) async fn indexes(a: &App, rounds: &Collection<Document>) -> Result<()
 
 // Only publish the scientific findings of a returned version. Assignment IDs,
 // ballots, reviewer identities, and moderation cases retain their existing access controls.
+// verus-boundary 757bed4eeb0600f39476b31b6bb75012b32d05af0e2290cb0274a4ce4401d016 Projects stored objection reports into public coverage and locator evidence while omitting identifying fields.
 pub(super) fn revision_findings(row: &Document) -> Result<Value> {
     let mut findings = Vec::new();
     for vote in row.get_array("votes").map_err(|_| DATA)? {
@@ -61,15 +67,17 @@ pub(super) fn revision_findings(row: &Document) -> Result<Value> {
     Ok(json!(findings))
 }
 
+// verus-boundary f1b6bdc36b87ff2ae50a192970e035eca38bdb1f638f1d5da286858ebd03eefe Checks distinct comment IDs through addressable_comments and fetches their matching parent-version authors from MongoDB.
 pub(super) async fn addressed_authors(a: &App, input: &Inventory) -> Result<Vec<String>> {
     let ids = &input.addressed_comments;
     if ids.is_empty() {
         return Ok(Vec::new());
     }
-    let parent = parse_id(input.supersedes.as_deref().ok_or(BAD)?)?;
-    if ids.iter().collect::<HashSet<_>>().len() != ids.len() {
+    let unique = ids.iter().collect::<HashSet<_>>().len();
+    if !workflow::addressable_comments(ids.len(), unique, input.supersedes.is_some()) {
         return Err(BAD);
     }
+    let parent = parse_id(input.supersedes.as_deref().ok_or(BAD)?)?;
     let rows: Vec<Document> = a
         .store
         .durable_collection("paper_comments")
@@ -86,6 +94,7 @@ pub(super) async fn addressed_authors(a: &App, input: &Inventory) -> Result<Vec<
         .collect()
 }
 
+// verus-boundary 12881459bcff05775965bcba02e95f23b46b1e639700ce509655946809e11f60 Normalizes the stored phase and version marker into the verified may_revise decision.
 pub(super) fn can_revise(row: &Document) -> bool {
     row.get_str("status").is_ok_and(|raw| {
         revisions::may_revise(
@@ -96,6 +105,7 @@ pub(super) fn can_revise(row: &Document) -> bool {
     })
 }
 
+// verus-boundary 2ce04528bdfcd0c75c479ee1b8af05a0ce1a8b05447bfac291fd0b8faad5cfe5 Retrieves the MongoDB round and applies comments_public before returning the commentable version.
 async fn public_round(a: &App, raw: &str) -> Result<Document> {
     let r = collection(a)
         .await?
@@ -110,6 +120,7 @@ async fn public_round(a: &App, raw: &str) -> Result<Document> {
 }
 
 // Public attribution is local to the paper workflow. Never publish the raw NyxID subject.
+// verus-boundary 92d99a9e4fbb8e94d228adab69db12266aea6bf73613202a1dfb15151f2f4220 Creates the paper workflow's pseudonymous attribution using a domain-specific SHA-256 input.
 pub(super) fn contributor(account: &str) -> String {
     auth::sha256(&format!("paper-public-contributor/{account}"))
 }
@@ -121,6 +132,7 @@ pub(super) struct CommentInput {
     message: String,
 }
 
+// verus-boundary 2b487277ee4e427d06c5aaa04d43eb6ab79b72cb819d360593ddab6a59a7ec92 Serializes one stored comment with public contributor attribution and timestamp.
 fn public_comment(row: &Document) -> Result<Value> {
     Ok(json!({
         "id":row.get_str("_id").map_err(|_|DATA)?,
@@ -134,6 +146,7 @@ fn public_comment(row: &Document) -> Result<Value> {
 #[utoipa::path(post,path="/api/v1/papers/{id}/comments",operation_id="commentOnPaperRevision",
     request_body=CommentInput,params(("id"=String,Path)),security(("BrowserSession"=[]),("NyxIDProxy"=[])),
     responses((status=200,description="A public correction on the exact paper revision, optionally referencing a locator.")))]
+// verus-boundary 888f9d9e8768615e28573984a8b186cd298105468fd2f4971fb1b20903a432d8 Authenticates the caller, verifies the target round, writes its comment and resolves duplicate MongoDB writes by the request key.
 pub(super) async fn post_comment(
     State(a): State<App>,
     h: HeaderMap,
@@ -184,6 +197,7 @@ pub(super) async fn post_comment(
 
 #[utoipa::path(get,path="/api/v1/papers/{id}/comments/{commentId}",operation_id="readPaperCorrection",
     params(("id"=String,Path),("commentId"=String,Path)),responses((status=200,description="One public correction on its original revision.")))]
+// verus-boundary e30b1c42ee3564c1b91c24a8c3b0ac4beacdd8d66e1aebf4b9e88b0c9eff41e6 Fetches the public round and its associated comment by their stored identifiers.
 pub(super) async fn read_comment(
     State(a): State<App>,
     Path((raw, comment_id)): Path<(String, String)>,
@@ -202,6 +216,7 @@ pub(super) async fn read_comment(
 
 #[utoipa::path(get,path="/api/v1/papers/{id}/comments",operation_id="readPaperCorrections",
     params(("id"=String,Path),("before"=Option<String>,Query)),responses((status=200,description="Public comments on one exact revision, newest first.")))]
+// verus-boundary 0097f0858aa38ec6b700e9481ff03f82e152e94be22ccedbf82fca92a0cdb8b3 Queries a version's public comments using the sequence cursor and serializes the result.
 pub(super) async fn list(
     State(a): State<App>,
     Path(raw): Path<String>,
@@ -236,6 +251,7 @@ pub(super) async fn list(
 
 #[utoipa::path(get,path="/api/v1/papers/{id}/versions",operation_id="readPaperVersions",
     params(("id"=String,Path),("before"=Option<String>,Query)),responses((status=200,description="Public competing versions for the same fixed paper edition, newest first, each with its submittedAt timestamp.")))]
+// verus-boundary 454d05af22d98e7eb338f28f7f96bd882623bc3c549544c868ce4a2a650f8be8 Queries the public versions by paper identity and encodes their summaries and cursors.
 pub(super) async fn versions(
     State(a): State<App>,
     Path(raw): Path<String>,

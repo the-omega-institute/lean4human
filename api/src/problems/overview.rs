@@ -25,11 +25,15 @@ enum Claim {
     Wait(Duration),
 }
 
+// verus-boundary de2200b050130b1cf7568bf15144a4b48d7645a361d26c41058c9b477731b4a6 Convert the BSON clock through the verified window_delay into a Tokio scheduling duration.
 fn until_boundary(at: DateTime) -> Duration {
-    Duration::from_millis((WINDOW_MS - at.timestamp_millis().rem_euclid(WINDOW_MS)) as u64)
+    Duration::from_millis(crate::catalog_policy::portal::window_delay(
+        at.timestamp_millis(),
+    ))
 }
 
 impl LedgerView {
+    // verus-boundary d8fe8de3622114bd9edc8c9ba7aacce055827ab400b0a7d34218edf15a2d933c Bind the catalog snapshot MongoDB collection and its live publication sender.
     pub(crate) fn new(store: Arc<store::Store>) -> Self {
         let views = store.durable_collection("catalogSnapshots");
         Self {
@@ -39,6 +43,7 @@ impl LedgerView {
         }
     }
 
+    // verus-boundary a0e1a02db1c48df212f1e0a3a071f70a50841a314d362ac583f8e07d93456596 Decode the currently published overview from its MongoDB document.
     pub(crate) async fn read(&self) -> Result<CatalogOverview> {
         #[derive(Deserialize)]
         struct Published {
@@ -54,6 +59,7 @@ impl LedgerView {
             .ok_or(INVALID_RECORD)
     }
 
+    // verus-boundary bcf75c0f14718dbc54f96da3774befffe674b485121a4651aba90ab783b40c31 Execute the atomic MongoDB lease update, observe its snapshot and apply ledger_waits_for_boundary to the returned terms.
     async fn claim(&self, at: DateTime, window: i64) -> Result<Claim> {
         let owner = ObjectId::new();
         // Match by the unique _id even when another writer wins the first upsert.
@@ -92,9 +98,11 @@ impl LedgerView {
             return Ok(Claim::Acquired(owner));
         }
         let boundary = until_boundary(at);
-        if row.get_i64("publishedWindow").is_ok_and(|w| w >= window)
-            || row.get_i64("claimWindow").is_ok_and(|w| w > window)
-        {
+        if crate::catalog_policy::portal::ledger_waits_for_boundary(
+            row.get_i64("publishedWindow").ok(),
+            row.get_i64("claimWindow").ok(),
+            window,
+        ) {
             return Ok(Claim::Wait(boundary));
         }
         Ok(Claim::Wait(
@@ -102,6 +110,7 @@ impl LedgerView {
         ))
     }
 
+    // verus-boundary bbc418add75b6291444a6ebb209fd75f598e020d6851550011792db054806dca Publish BSON under the owner and lease filter and notify live readers on a matched write.
     async fn publish(
         &self,
         owner: ObjectId,
@@ -122,6 +131,7 @@ impl LedgerView {
         }
     }
 
+    // verus-boundary aee4c4a04f6d049797722247824ecde4bdf7709169b10114896f1cbfb5d786bc Acquire the MongoDB lease, run the catalog read with a timeout and publish the resulting snapshot.
     pub(crate) async fn refresh(&self, at: DateTime) -> Result<Duration> {
         let start = Instant::now();
         let window = at.timestamp_millis().div_euclid(WINDOW_MS);
@@ -145,6 +155,7 @@ impl LedgerView {
         Ok(until_boundary(at).saturating_sub(start.elapsed()))
     }
 
+    // verus-boundary 8332d9de1f5c4ccead9fc639509f82c4edd5f3814c05f531269d4c96b4d3541f Schedule refreshes using the wall clock and propagate failures to the live feed.
     pub(crate) async fn run(&self) {
         loop {
             let at = DateTime::now();

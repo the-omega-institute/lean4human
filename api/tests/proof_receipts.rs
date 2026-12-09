@@ -1,4 +1,8 @@
 use super::*;
+use crate::provisioning::{
+    DIAGNOSTICS_CHECKER, FORK_CHECKER, INDEX_COVERAGE_CHECKER, MODULE_CACHE_CHECKER,
+    RUN_UPSTREAM_CHECKER, SITE_REVIEW_CHECKER, VERIFIED_FORK_CHECKER,
+};
 use axum::{
     body::{to_bytes, Body},
     http::Request,
@@ -1085,7 +1089,7 @@ fn receipt_retry_budget_only_applies_to_temporary_failures_before_expiry() {
     let mut saved = doc! {"expiresAt": DateTime::from_millis(RECEIPT_LEASE_MS + 1)};
     let unavailable = read_status(StatusCode::SERVICE_UNAVAILABLE, "github_unavailable");
     let retry =
-        |saved: &Document, reason| retry_receipt(saved, lease, ReceiptStatus::pending(reason));
+        |saved: &Document, reason| retry_receipt(saved, lease, policy::pending_receipt(reason));
     for reason in [
         unavailable,
         "artifact_unavailable",

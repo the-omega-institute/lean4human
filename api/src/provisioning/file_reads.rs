@@ -25,6 +25,7 @@ pub(super) enum ReadScope {
 }
 
 impl ReadScope {
+    // verus-boundary db8b3f919d5f4ac42526e9f8baf0271447561b3ae30bcfa2ca7e052a16614177 Converts scoped installation token variants to the repository identity consumed by file_read_scope.
     pub(super) fn covers(self, repository: u64) -> bool {
         crate::publication_policy::file_read_scope(
             repository,
@@ -87,10 +88,12 @@ impl Actor for FileActor {
     type Args = ();
     type Error = std::convert::Infallible;
 
+    // verus-boundary 14fb13f7a50bac4db34aec15005c51ed8a4f001188b2c9c395c04080b2f92ac3 Constructs the empty Kameo pending-read table and Tokio timer set.
     async fn on_start(_: (), _: ActorRef<Self>) -> Result<Self, Self::Error> {
         Ok(Self::default())
     }
 
+    // verus-boundary b9b9094c63b461bebb2963626bdbec30087c75d3d5b5bc866f459b3dc16d7da1 Cancels Tokio timers and sends failure replies to outstanding Kameo callers.
     async fn on_stop(
         &mut self,
         _: WeakActorRef<Self>,
@@ -110,6 +113,7 @@ impl Actor for FileActor {
 impl Message<Begin> for FileActor {
     type Reply = DelegatedReply<Reply>;
 
+    // verus-boundary 54aed48ee241516f1d1e1a146b1ae220b372a748c04a5d399d0c6164690b54a9 Creates bounded actor tickets and Tokio expiry timers or registers a reply sender on an in-flight read.
     async fn handle(
         &mut self,
         Begin(key): Begin,
@@ -152,6 +156,7 @@ impl Message<Begin> for FileActor {
 }
 
 impl FileActor {
+    // verus-boundary 28c0ca6976f6f92150392feffee8c248fc95e8d30b6baacf322a23f5090d7209 Removes the matching UUID ticket, cancels its timer and delivers the result through Kameo reply channels.
     fn finish(&mut self, key: &FileKey, ticket: Uuid, result: Option<Contents>) {
         let Some(active) = self.pending.get(key) else {
             return;
@@ -178,16 +183,15 @@ impl FileActor {
 impl Message<OfferFile> for FileActor {
     type Reply = bool;
 
+    // verus-boundary 4067cff539cd62cd369a29ee15666fa5e7b0f550a7be3a636ff68f91a6f25df6 Uses share_file_read to decide whether the owner needs the fetched bytes for waiting callers.
     async fn handle(
         &mut self,
         OfferFile(key, ticket): OfferFile,
         _: &mut Context<Self, bool>,
     ) -> bool {
-        if self
-            .pending
-            .get(&key)
-            .is_some_and(|active| active.ticket == ticket && !active.waiters.is_empty())
-        {
+        if self.pending.get(&key).is_some_and(|active| {
+            crate::repository_policy::share_file_read(active.ticket == ticket, active.waiters.len())
+        }) {
             return true;
         }
         self.finish(&key, ticket, None);
@@ -199,6 +203,7 @@ impl Message<OfferFile> for FileActor {
 impl Message<Complete> for FileActor {
     type Reply = ();
 
+    // verus-boundary 0ef241726781698b709a9fa006482db9ee4e90ffcc5f18c7ee72949683a8e222 Forwards a Kameo completion and its ticket to the pending-read owner.
     async fn handle(&mut self, message: Complete, _: &mut Context<Self, ()>) {
         self.finish(&message.key, message.ticket, Some(message.result));
     }
@@ -207,11 +212,13 @@ impl Message<Complete> for FileActor {
 impl Message<Expire> for FileActor {
     type Reply = ();
 
+    // verus-boundary f7446e1f625490fa978adbeda9b2d380f1e293ea3bbae354d2c798f3501bd2c8 Delivers a Tokio expiry message to the matching actor ticket.
     async fn handle(&mut self, Expire(key, ticket): Expire, _: &mut Context<Self, ()>) {
         self.finish(&key, ticket, None);
     }
 }
 
+// verus-boundary 40d37ee5271d825e1492e418ed559f2ce6359038d69773d0f660c30296d6207a Races an HTTP fetch against a Tokio deadline and retains the observed provider retry time.
 async fn fetch_before(deadline: Instant, fetch: impl Future<Output = Contents>) -> Contents {
     let expired = || {
         let mut failure = Failure::from(FailureCode::TargetReadUnavailable);
@@ -228,6 +235,7 @@ async fn fetch_before(deadline: Instant, fetch: impl Future<Output = Contents>) 
     }
 }
 
+// verus-boundary ec84a7001efd5f53a460135cdec8293e3feaf9222d9cd4eb80d7f1c851249a80 Exchanges Begin, OfferFile and Complete messages with a local or remote Kameo actor around the pinned fetch.
 pub(super) async fn read<F: Future<Output = Contents>>(
     owner: FileOwner,
     key: FileKey,

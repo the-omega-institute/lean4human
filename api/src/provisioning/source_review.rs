@@ -8,6 +8,7 @@ const AUDIT: &str = "lean/preparation/proposition/audit.json";
 
 // The first proof arrives after admission. Its two supported paths must be
 // registered in the base tree before the contributor creates any Lean files.
+// verus-boundary 71f2871b4b8f116a98aa9f2aebe9f7b96e960741c778fde949ab2ecc31782dbf Edits the template's raw JSON without reserializing unrelated entries and registers the two reserved proof paths.
 fn review_filemap(original: &[u8]) -> Result<Option<String>, Failure> {
     let file_rows = register_paths(original, &[PROPOSAL, AUDIT])?;
     let text = match file_rows.as_deref() {
@@ -57,12 +58,14 @@ fn review_filemap(original: &[u8]) -> Result<Option<String>, Failure> {
     Ok(Some(updated))
 }
 
+// verus-boundary dad199bfe897a7baa1a9f5e064b897e22973a189e9a16c6382891b209caabde1 Serializes pretty JSON plus its trailing line ending for the immutable review digest.
 fn bytes(value: &Value) -> Result<Vec<u8>, Failure> {
     let mut bytes = serde_json::to_vec_pretty(value).map_err(|_| ADMISSION)?;
     bytes.push(b'\n');
     Ok(bytes)
 }
 
+// verus-boundary 6eb9534505df9cc5efbcb179363ac49755ac72bb90450402ecf81d1fcd78189f Constructs the Git branch name from the digest of serialized review audit bytes.
 pub(in crate::provisioning) fn source_review_branch(
     review: &SourceReview,
 ) -> Result<String, Failure> {
@@ -72,6 +75,7 @@ pub(in crate::provisioning) fn source_review_branch(
     ))
 }
 
+// verus-boundary 60e9b4f50076a2322a91ee404d9cae469184bb2daf879b542d76e822299269e9 Reads the signed source commit and submits GitHub identity and branch observations to site_review_pull.
 pub(super) async fn verify_site_pull(
     reader: &ReadSession<'_>,
     repo: &Repository,
@@ -82,21 +86,25 @@ pub(super) async fn verify_site_pull(
         repository_json(reader, repo, &format!("commits/{}", review.source_revision)).await?;
     let actor = positive(&source["author"]["id"])?;
     require(
-        source["sha"] == review.source_revision
-            && source["author"]["type"] == "Bot"
-            && source["commit"]["verification"]["verified"] == true
-            && pull["head"]["repo"]["id"] == repo.id
-            && pull["head"]["ref"] == source_review_branch(review)?
-            && pull["base"]["repo"]["id"] == repo.id
-            && pull["base"]["ref"] == repo.default_branch
-            && pull["user"]["type"] == "Bot"
-            && pull["user"]["id"] == actor
-            && (pull["merged"] != true
-                || (pull["merged_by"]["type"] == "Bot" && pull["merged_by"]["id"] == actor)),
+        crate::repository_policy::site_review_pull(crate::repository_policy::SiteReviewPull {
+            commit: source["sha"] == review.source_revision,
+            signed_bot: source["author"]["type"] == "Bot",
+            verified: source["commit"]["verification"]["verified"] == true,
+            head_repository: pull["head"]["repo"]["id"] == repo.id,
+            head_ref: pull["head"]["ref"] == source_review_branch(review)?,
+            base_repository: pull["base"]["repo"]["id"] == repo.id,
+            base_ref: pull["base"]["ref"] == repo.default_branch,
+            pull_bot: pull["user"]["type"] == "Bot",
+            same_author: pull["user"]["id"] == actor,
+            merged: pull["merged"] == true,
+            merge_bot: pull["merged_by"]["type"] == "Bot",
+            same_merger: pull["merged_by"]["id"] == actor,
+        }),
         ADMISSION,
     )
 }
 
+// verus-boundary b64ec7e3a03a7be4bf47292e05be7dbee1b726ab825b4b625e01e51ca958b39b Decodes the GitHub lookup response, projecting HTTP 404 to a missing object.
 async fn optional(request: RequestBuilder) -> Result<Option<Value>, Failure> {
     let response = send(request, READ).await?;
     if response.status() == StatusCode::NOT_FOUND {
@@ -105,6 +113,7 @@ async fn optional(request: RequestBuilder) -> Result<Option<Value>, Failure> {
     decode(response, StatusCode::OK, READ).await.map(Some)
 }
 
+// verus-boundary bcefc26150b96e6f51cb8d0c141a7f028c2efbaa135de0608d4027932f40949e Decodes a GitHub creation response using the target-initialization failure code.
 async fn create(request: RequestBuilder) -> Result<Value, Failure> {
     read(
         request,
@@ -114,6 +123,7 @@ async fn create(request: RequestBuilder) -> Result<Value, Failure> {
     .await
 }
 
+// verus-boundary 7c8f08aed46dbd48df64409fc15fb62e620ef05043469a104017154063f3a9fe Reads the attempt's workflow jobs and applies successful_job to the required maintenance steps.
 async fn maintenance_checked(
     reader: &ReadSession<'_>,
     repo: &Repository,
@@ -171,6 +181,7 @@ async fn maintenance_checked(
     Ok(true)
 }
 
+// verus-boundary bb19e574db05b54c4e66792233021c89d9dab027d407c33bf636e3d6a9cdaaea Reconciles Git refs, review files, PR head and jobs before posting a guarded site-review merge.
 pub(in crate::provisioning) async fn deliver_source_review(
     session: &Session<'_>,
     reader: &ReadSession<'_>,

@@ -1,4 +1,5 @@
 //! Admit the managed engineering update from the official prover template.
+use super::policy;
 use super::{
     graphql, json, sha, ProofAccess, Verification, ORIGINAL_EVENT_CHECKER, PROOF_WORKFLOW,
     PUBLISH_WORKFLOW,
@@ -28,6 +29,7 @@ pub(super) const MANAGED: &[&str] = &[
 // The topic's installed manifests name the input and output even for two
 // releases that share a version number. Follow only actual default-branch
 // snapshots. Each page continues from an immutable first parent.
+// verus-boundary f169b0f613a8553e5d437cf98f08c45032027ea4cccf0067258274742ad9f386 Follows GitHub GraphQL first-parent pages and compares the installed manifest blob IDs to official release trees.
 pub(super) async fn revisions(
     access: &ProofAccess<'_>,
     base: &Value,
@@ -89,6 +91,7 @@ pub(super) async fn revisions(
     }
 }
 
+// verus-boundary 599dcf603fa51aee22f781be06fbd94b1597d5c376a5b4d9b5f5ed5256cf4930 Parses both managed JSON manifests and passes each normalized file change to manifest_entry.
 pub(super) fn manifest_delta(original: &[u8], candidate: &[u8]) -> Verification<(String, String)> {
     let fields = |bytes: &[u8]| -> Verification<Value> {
         let document: Value = serde_json::from_slice(bytes).map_err(|_| INVALID)?;
@@ -104,11 +107,12 @@ pub(super) fn manifest_delta(original: &[u8], candidate: &[u8]) -> Verification<
     let after = fields(candidate)?;
     let old = before["files"].as_object().ok_or(INVALID)?;
     let new = after["files"].as_object().ok_or(INVALID)?;
-    if old
-        .keys()
-        .chain(new.keys())
-        .any(|path| old.get(path) != new.get(path) && !MANAGED.contains(&path.as_str()))
-    {
+    if old.keys().chain(new.keys()).any(|path| {
+        !policy::manifest_entry(
+            old.get(path) == new.get(path),
+            MANAGED.contains(&path.as_str()),
+        )
+    }) {
         return Err(INVALID);
     }
     let version = |v: &Value| {
@@ -121,6 +125,7 @@ pub(super) fn manifest_delta(original: &[u8], candidate: &[u8]) -> Verification<
     Ok((version(&before)?, version(&after)?))
 }
 
+// verus-boundary 7e72466faba3bac9136e41fc7d1c63a91f2ca6aa2ad9d6d1feb5e3347f000b88 Splits the actual template.toml section into preserved byte spans and applies version_line to each version assignment.
 pub(super) fn version_edit(
     original: &[u8],
     candidate: &[u8],
@@ -148,15 +153,14 @@ pub(super) fn version_edit(
         if content.starts_with('[') {
             section = false;
         }
-        if section && content == old {
-            if changed {
-                return Err(INVALID);
+        match policy::version_line(section, content == old, changed) {
+            policy::VersionLine::Duplicate => return Err(INVALID),
+            policy::VersionLine::Replace => {
+                changed = true;
+                expected.push_str(&new);
+                expected.push_str(&line[content.len()..]);
             }
-            changed = true;
-            expected.push_str(&new);
-            expected.push_str(&line[content.len()..]);
-        } else {
-            expected.push_str(line);
+            policy::VersionLine::Preserve => expected.push_str(line),
         }
     }
     if changed && expected.as_bytes() == candidate {
@@ -175,6 +179,7 @@ struct Entry<'a> {
 
 type Entries<'a> = BTreeMap<&'a str, Entry<'a>>;
 
+// verus-boundary cfe1e55b8aaff36f2cccba7fe7b9d77e7876a0e3d41403d400c9dfdd0646b090 Decodes GitHub tree JSON into a BTreeMap, validating blob OIDs and rejecting duplicate paths or truncated trees.
 fn entries(tree: &Value) -> Verification<Entries<'_>> {
     if tree["truncated"] != false {
         return Err(INVALID);
@@ -192,6 +197,7 @@ fn entries(tree: &Value) -> Verification<Entries<'_>> {
     Ok(result)
 }
 
+// verus-boundary 999ac1a04eebbef07e8f12d2c0a00117990fe7d9223f534fd793c9f04efbd79e Reads the four GitHub trees and evaluates managed_file and managed_release against their blob, mode, workflow and release facts.
 pub(super) fn verify(
     checker: &str,
     topic_base: &Value,
@@ -235,24 +241,26 @@ pub(super) fn verify(
         } else {
             MANAGED.contains(path) && before.get(path) == Some(original)
         };
-        if !source_matches
-            || original.kind != "blob"
-            || updated.kind != "blob"
-            || original.mode != updated.mode
-            || !matches!(updated.mode, "100644" | "100755")
-            || release.get(path) != Some(updated)
-        {
+        if !policy::managed_file(
+            source_matches,
+            original.kind == "blob",
+            updated.kind == "blob",
+            original.mode == updated.mode,
+            matches!(updated.mode, "100644" | "100755"),
+            release.get(path) == Some(updated),
+        ) {
             return Err(INVALID);
         }
         changed = true;
     }
     // A partially applied template release would register CI files the topic does not run.
-    if !changed
-        || !MANAGED.iter().all(|path| {
+    if !policy::managed_release(
+        changed,
+        MANAGED.iter().all(|path| {
             before.get(path) == release.get(path)
                 || (release.contains_key(path) && head.get(path) == release.get(path))
-        })
-    {
+        }),
+    ) {
         return Err(INVALID);
     }
     Ok(())

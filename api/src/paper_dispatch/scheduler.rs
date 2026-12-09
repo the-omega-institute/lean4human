@@ -2,6 +2,7 @@
 //! with observations or confirmed writes. All scheduler transitions are synchronous.
 use super::*;
 use crate::papers::assignment_io::{Candidate, Commit, Inspect, Inspection, Outcome, Worker};
+use crate::publication_policy::paper_workflow as workflow;
 use mongodb::bson::oid::ObjectId;
 use std::{
     collections::{HashMap, VecDeque},
@@ -24,6 +25,7 @@ struct Lease {
 impl Actor for Lease {
     type Args = Self;
     type Error = Infallible;
+    // verus-boundary b3614d2da84f9baedb1255f274f468df9ff68f99eedadba105a599f3e5f531b5 Stores the lease state used by the fencing actor.
     async fn on_start(args: Self, _: ActorRef<Self>) -> std::result::Result<Self, Infallible> {
         Ok(args)
     }
@@ -32,6 +34,7 @@ impl Actor for Lease {
 struct Fence;
 impl Message<Fence> for Lease {
     type Reply = Result<DateTime>;
+    // verus-boundary e5cc4c9124b0574d1d295f36dfe786615400c6d1d91ede3d5b7fb7a519c41a19 Reads the monotonic cache deadline and renews the exact MongoDB lease incarnation before returning its server-time expiration.
     async fn handle(&mut self, _: Fence, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
         let now = Instant::now();
         if let Some((refresh_at, until)) = self.cached {
@@ -107,6 +110,7 @@ impl Actor for AssignmentActor {
     type Args = (Weak<Application>, String);
     type Error = Infallible;
 
+    // verus-boundary 112453e8773cfb1f4687d44486d56eb0b4b31ab2472a41b23ce51e98458c969e Initializes Kameo worker handles and the in-memory request bookkeeping.
     async fn on_start(
         (app, incarnation): Self::Args,
         _: ActorRef<Self>,
@@ -134,6 +138,7 @@ impl Actor for AssignmentActor {
             gate: None,
         })
     }
+    // verus-boundary 36f450d0651cb7c093731ffb35fd937edfaf417ed923f1db4f8b3f06b69495cf Stops and joins worker actors and releases remaining awaiting Kameo request replies.
     async fn on_stop(
         &mut self,
         _: WeakActorRef<Self>,
@@ -155,6 +160,7 @@ impl Actor for AssignmentActor {
     }
 }
 
+// verus-boundary a4bac83a87a4c1309640008fadd12962b6ce911846c537934a9c356300f73232 Broadcasts the actor's completed result to the waiting Kameo reply channels.
 fn send(replies: Vec<ReplySender<Answer>>, value: Answer) {
     for reply in replies {
         reply.send(value.clone());
@@ -164,6 +170,7 @@ fn send(replies: Vec<ReplySender<Answer>>, value: Answer) {
 #[remote_message]
 impl Message<Assign> for AssignmentActor {
     type Reply = DelegatedReply<Answer>;
+    // verus-boundary 34b1c49988270d79ec9182e735a9030b6fd7d6fbf43cc779a26e0e445cd4e611 Applies queue_action to the current waiter and reservation facts, then queues, joins or rejects the Kameo request.
     async fn handle(
         &mut self,
         Assign(account): Assign,
@@ -173,31 +180,42 @@ impl Message<Assign> for AssignmentActor {
         let Some(reply) = reply else { return delegated };
         #[cfg(test)]
         super::tests::HANDLED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        if let Some(p) = self.pending.get_mut(&account) {
-            if p.replies.len() >= PENDING_LIMIT {
+        use crate::publication_policy::paper_workflow::{queue_action, QueueAction};
+        let accounts = self.pending.len();
+        let pending = self.pending.get_mut(&account);
+        let action = queue_action(
+            pending.as_ref().map(|p| p.replies.len()),
+            pending.as_ref().is_some_and(|p| p.uncertain),
+            accounts,
+            PENDING_LIMIT,
+        );
+        match action {
+            QueueAction::Full => {
                 reply.send(Err(Failure::Unavailable));
                 return delegated;
             }
-            p.replies.push(reply);
-            if !p.uncertain || p.replies.len() > 1 {
-                return delegated;
+            QueueAction::Join | QueueAction::Reconcile => {
+                pending
+                    .expect("registered pending request")
+                    .replies
+                    .push(reply);
+                if matches!(action, QueueAction::Join) {
+                    return delegated;
+                }
+                if let Some((_, timer)) = self.expiry.remove(&account) {
+                    timer.abort();
+                }
             }
-            if let Some((_, timer)) = self.expiry.remove(&account) {
-                timer.abort();
+            QueueAction::Start => {
+                self.pending.insert(
+                    account.clone(),
+                    Pending {
+                        replies: vec![reply],
+                        reservation: None,
+                        uncertain: false,
+                    },
+                );
             }
-        } else {
-            if self.pending.len() >= PENDING_LIMIT {
-                reply.send(Err(Failure::Unavailable));
-                return delegated;
-            }
-            self.pending.insert(
-                account.clone(),
-                Pending {
-                    replies: vec![reply],
-                    reservation: None,
-                    uncertain: false,
-                },
-            );
         }
         self.queue.push_back(account);
         self.dispatch(ctx.actor_ref());
@@ -206,6 +224,7 @@ impl Message<Assign> for AssignmentActor {
 }
 
 impl AssignmentActor {
+    // verus-boundary e7c19750d2c93c4b09a91f5226492c4ab109c775fe56d5ab68508c5706e48ba0 Dispatches to the lease and storage actors and applies preserve_uncertain to failures while reconciling a prior write.
     fn dispatch(&mut self, this: &ActorRef<Self>) {
         while self.active.try_join_next().is_some() {}
         while self.timers.try_join_next().is_some() {}
@@ -227,7 +246,9 @@ impl AssignmentActor {
                     }
                 }
                 let result = match lease.ask(Fence).await {
-                    Err(_) if reconciling => Observation::Committed(Outcome::Unknown),
+                    Err(_) if workflow::preserve_uncertain(reconciling, false) => {
+                        Observation::Committed(Outcome::Unknown)
+                    }
                     Err(_) => Observation::Failed(Failure::Unavailable),
                     Ok(until) => match reservation {
                         Some(r) => match worker
@@ -247,7 +268,10 @@ impl AssignmentActor {
                             }
                             Ok(result) => Observation::Committed(result),
                             Err(SendError::HandlerError(error))
-                                if reconciling && error.0 != StatusCode::FORBIDDEN =>
+                                if workflow::preserve_uncertain(
+                                    reconciling,
+                                    error.0 == StatusCode::FORBIDDEN,
+                                ) =>
                             {
                                 Observation::Committed(Outcome::Unknown)
                             }
@@ -283,9 +307,11 @@ impl AssignmentActor {
         }
     }
 
+    // verus-boundary a7eb934e1103cb7368d49530d9775287c592d72e9fc0228e95b6a9928277ae12 Requeues actor requests waiting for a slot released by another reservation.
     fn wake_blocked(&mut self) {
         self.queue.extend(self.blocked.drain(..));
     }
+    // verus-boundary 120dc3bded2af7e62908fbf727b3f4be9fdf78d128b47af4d779171fc6809104 Removes the completed pending reservation and timeout, wakes blocked candidates and delivers the Kameo replies.
     fn finish(&mut self, account: &str, value: Answer) {
         let p = self.pending.remove(account).unwrap();
         if let Some((_, timer)) = self.expiry.remove(account) {
@@ -300,6 +326,7 @@ impl AssignmentActor {
         send(p.replies, value);
     }
 
+    // verus-boundary e7d2faef2211420d7d91ddbde31d27b0dd45c151872755caa6dda66a4a77d1c2 Decodes the storage inspection, uses proven can_reserve against the actor's outstanding reservations, and queues the next MongoDB attempt.
     fn inspected(&mut self, account: String, inspection: Inspection) {
         let candidates = match inspection {
             Inspection::Existing(value) => return self.finish(&account, Ok(value)),
@@ -333,6 +360,7 @@ impl AssignmentActor {
     }
 }
 
+// verus-boundary cf5185efc4efcddb5f3e652ce92fecf005be628692d9dad45483a65adbcb12d2 Maps an HTTP denial from the worker to its typed dispatch error reply.
 fn failure(error: ApiError) -> Failure {
     if error.0 == StatusCode::FORBIDDEN {
         Failure::Restricted
@@ -343,6 +371,7 @@ fn failure(error: ApiError) -> Failure {
 
 impl Message<Completed> for AssignmentActor {
     type Reply = ();
+    // verus-boundary 7254a4786c3b7671a0cf515afef847872139d5e5f7a59b936bfd180ccc10c8ff Consumes a Kameo completion, reconciles confirmed, conflicting or uncertain MongoDB receipts and schedules the appropriate timeout.
     async fn handle(&mut self, done: Completed, ctx: &mut Context<Self, ()>) {
         let Completed {
             worker,
@@ -394,15 +423,16 @@ impl Message<Completed> for AssignmentActor {
 
 impl Message<ForgetUncertain> for AssignmentActor {
     type Reply = ();
+    // verus-boundary 5f38083df60a1258f4760998f135ebbd6453f0290d20b89fe31d9343c00e5755 Uses forget_uncertain to check attempt, ticket and state before releasing a timed-out Kameo reservation.
     async fn handle(&mut self, msg: ForgetUncertain, ctx: &mut Context<Self, ()>) {
-        if self.expiry.get(&msg.account).map(|(attempt, _)| *attempt) == Some(msg.attempt)
-            && self.pending.get(&msg.account).is_some_and(|p| {
-                p.uncertain
-                    && p.reservation
-                        .as_ref()
-                        .is_some_and(|r| r.ticket == msg.ticket)
-            })
-        {
+        let pending = self.pending.get(&msg.account);
+        if crate::publication_policy::paper_workflow::forget_uncertain(
+            pending.is_some_and(|p| p.uncertain),
+            self.expiry.get(&msg.account).map(|(attempt, _)| *attempt) == Some(msg.attempt),
+            pending
+                .and_then(|p| p.reservation.as_ref())
+                .is_some_and(|r| r.ticket == msg.ticket),
+        ) {
             self.finish(&msg.account, Err(Failure::Unavailable));
             self.dispatch(ctx.actor_ref());
         }

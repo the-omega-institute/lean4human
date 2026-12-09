@@ -14,6 +14,7 @@ use mongodb::{
 type Params = HashMap<String, String>;
 const PAGE_SIZE: usize = 20;
 const BAD_DATA: ApiError = ApiError(StatusCode::INTERNAL_SERVER_ERROR, "internal_error");
+// verus-boundary 23d980b8e079f754b3c993fc2f257a04ea60fab0c58ecf3af644ca2044784598 Registers discussion handlers and HTTP body limits on the Axum router.
 pub fn routes() -> Router<App> {
     Router::new()
         .route("/api/v1/discussions/context", get(context))
@@ -32,15 +33,18 @@ pub fn routes() -> Router<App> {
         )
         .layer(axum::extract::DefaultBodyLimit::max(128 * 1024))
 }
+// verus-boundary 863c34f09f436b50a6e6a3aa161289223ff3c56469faae5209709c8b3f53a176 Applies canonical_discussion_id to the input bytes and calls the MongoDB ObjectId decoder.
 fn id(value: &str) -> Result<ObjectId> {
-    if value.bytes().any(|b| b.is_ascii_uppercase()) {
+    if !access_policy::canonical_discussion_id(value.as_bytes()) {
         return Err(MISSING);
     }
     ObjectId::parse_str(value).map_err(|_| MISSING)
 }
+// verus-boundary 258751c71d4010661ae95d26006f6aab2d8dc529cc39aee6896a80063e347c6e Decodes the optional HTTP pagination cursor through the canonical discussion ObjectId adapter.
 fn before(q: &Params) -> Result<Option<ObjectId>> {
     q.get("before").map(|s| id(s)).transpose()
 }
+// verus-boundary 85bbefdc6839097bdde9936a1bf6788be08fd138c8e8942f1f8240ca5d3fb15c Checks the HTTP JSON media type, decodes serde_json bytes and enforces the endpoint's declared request object field names at the transport boundary.
 fn input(h: &HeaderMap, data: &Bytes, allowed: &[&str]) -> Result<Value> {
     if !h
         .get("content-type")
@@ -62,43 +66,59 @@ fn input(h: &HeaderMap, data: &Bytes, allowed: &[&str]) -> Result<Value> {
     }
     Ok(data)
 }
+// verus-boundary 250a5b4ddcadb073a5b963d30729bb991d3e6b207bdf2967e5118bb6ed9d4571 Reads a JSON string, normalizes its Unicode whitespace and length, and passes bytes and derived facts to verified discussion_text.
 fn text(v: &Value, max: usize) -> Result<&str> {
     v.as_str()
         .filter(|s| {
-            !s.trim().is_empty()
-                && s.chars().count() <= max
-                && !s
-                    .chars()
-                    .any(|c| c.is_ascii_control() && !matches!(c, '\n' | '\r' | '\t'))
+            access_policy::discussion_text(
+                s.as_bytes(),
+                s.chars().count(),
+                !s.trim().is_empty(),
+                max,
+            )
         })
         .map(str::trim)
         .ok_or(invalid("invalid_input"))
 }
+// verus-boundary c5e1386a4fea02c872d7c8493ce419c0698f96ab580462eb5150e44c972834c8 Maps HTTP visibility and owner strings to the inputs of the verified valid_thread_visibility decision.
 fn visibility<'a>(owner: &str, value: &'a str) -> Result<&'a str> {
-    if value == "public"
-        || (owner == "personal" && value == "private")
-        || (owner == "organization" && value == "internal")
-    {
+    use access_policy::ThreadVisibility;
+    let visibility = match value {
+        "public" => ThreadVisibility::Public,
+        "private" => ThreadVisibility::Private,
+        "internal" => ThreadVisibility::Internal,
+        _ => ThreadVisibility::Unknown,
+    };
+    if access_policy::valid_thread_visibility(
+        owner == "personal",
+        owner == "organization",
+        visibility,
+    ) {
         Ok(value)
     } else {
         Err(invalid("invalid_visibility"))
     }
 }
+// verus-boundary a1692388447e5eda37f5d0b904299891b1742ade71a6fe1446df3343e5084592 Serializes a provider actor subject and display name into the embedded MongoDB author document.
 fn author(who: &Actor) -> Document {
     doc! {"subject":&who.user.subject,"name":who.user.name.as_deref()}
 }
+// verus-boundary 7753c51dca6967029473d29abe22ffa81f9606631f9e41e7da330caed663b635 Reads the subject from the embedded BSON author document.
 fn author_subject(row: &Document) -> Option<&str> {
     row.get_document("author").ok()?.get_str("subject").ok()
 }
+// verus-boundary 3d9fa53560a055a916200bc30178794ad1f5bedb788567e4d67d205a3025ec85 Reads a required BSON string or returns the stored-data decoding error.
 fn field<'a>(row: &'a Document, k: &str) -> Result<&'a str> {
     row.get_str(k).map_err(|_| BAD_DATA)
 }
+// verus-boundary fcadb3b809790f273fa541bb984268ecbc6a340f8867680a673f2eae5b43f97a Forwards the optional actor to the external organization-role lookup.
 async fn role(a: &App, who: Option<&Actor>, org: &str) -> Result<Option<String>> {
     match who {
         Some(w) => w.role(a, org).await,
         None => Ok(None),
     }
 }
+// verus-boundary 00690a88d60e70e90bbe87f2e059625a052a0b3243785d0d63aea8fac2a02716 Translates optional NyxID role strings into ThreadRole values consumed by the verified access-policy functions.
 fn thread_role(role: Option<&str>) -> access_policy::ThreadRole {
     use access_policy::ThreadRole;
     match role {
@@ -116,17 +136,16 @@ struct Access {
     org_role: Option<String>,
     comment: bool,
 }
+// verus-boundary c862be78e0be646074207bf5d17be086edb054a45544269676ad5135b120f00d Reads BSON ownership and author fields, retrieves organization roles according to thread_role_lookup, and maps verified thread_rights to HTTP permissions.
 async fn access(a: &App, who: Option<&Actor>, row: &Document) -> Result<Access> {
     let personal = field(row, "ownerType")? == "personal";
     let owner = field(row, "ownerId")?;
     let public = field(row, "visibility")? == "public";
-    let role = if !personal {
-        match role(a, who, owner).await {
-            Err(_) if public => None,
-            other => other?,
-        }
-    } else {
-        None
+    use access_policy::RoleLookup;
+    let role = match access_policy::thread_role_lookup(personal, public) {
+        RoleLookup::Personal => None,
+        RoleLookup::PublicOrganization => role(a, who, owner).await.unwrap_or(None),
+        RoleLookup::RestrictedOrganization => role(a, who, owner).await?,
     };
     let own = personal && who.is_some_and(|w| w.user.subject == owner);
     let rights = access_policy::thread_rights(
@@ -148,6 +167,7 @@ async fn access(a: &App, who: Option<&Actor>, row: &Document) -> Result<Access> 
         comment: rights.comment,
     })
 }
+// verus-boundary 2e0ce9c62b40418d8f2ff4fec532eecbd9836e3dab012d081f52853df348f3b8 Translates MongoDB object IDs, datetimes and BSON documents into the HTTP JSON representation.
 fn view(mut row: Document) -> Result<Value> {
     if let Ok(id) = row.get_object_id("_id") {
         row.remove("_id");
@@ -160,35 +180,37 @@ fn view(mut row: Document) -> Result<Value> {
     }
     serde_json::to_value(row).map_err(|_| BAD_DATA)
 }
+// verus-boundary af9a10668fd535e78f277c0e6f2838ed240ef176008329e6a032ab070bbcad93 Converts a MongoDB thread to JSON and serializes its verified edit, deletion, visibility and comment permissions.
 fn thread_view(mut row: Document, p: &Access) -> Result<Value> {
     row.remove("comments");
     let mut value = view(row)?;
-    value["permissions"] = json!({"edit":p.edit,"delete":p.browser && p.edit,"changeVisibility":p.manage,"comment":p.comment});
+    value["permissions"] = json!({"edit":p.edit,"delete":access_policy::can_delete_thread(p.browser, p.edit),"changeVisibility":p.manage,"comment":p.comment});
     Ok(value)
 }
+// verus-boundary a034050d7999990a1bc16925d39cd7cf9146f687ae14e6fc4586744b2722a3f7 Loads thread ownership from BSON and executes the grant lookup selected by the verified moderation route.
 async fn can_moderate_comments(a: &App, thread: &Document, p: &Access) -> Result<bool> {
-    if !p.browser {
-        return Ok(false);
+    let deployment_org = if p.browser {
+        let owner = field(thread, "ownerId")?;
+        field(thread, "ownerType")? == "organization" && a.organization_id.as_deref() == Some(owner)
+    } else {
+        false
+    };
+    match access_policy::moderation(p.browser, deployment_org, p.org_role.is_some(), p.manage) {
+        access_policy::Moderation::Deny => Ok(false),
+        access_policy::Moderation::Allow => Ok(true),
+        access_policy::Moderation::CheckGrant => {
+            permissions::allowed(
+                a,
+                field(thread, "ownerId")?,
+                permissions::Principal::OrganizationRole(p.org_role.as_deref().ok_or(BAD_DATA)?),
+                &permissions::MODERATE_COMMENTS,
+                None,
+            )
+            .await
+        }
     }
-    let owner = field(thread, "ownerId")?;
-    if field(thread, "ownerType")? == "organization" && a.organization_id.as_deref() == Some(owner)
-    {
-        return match p.org_role.as_deref() {
-            Some(role) => {
-                permissions::allowed(
-                    a,
-                    owner,
-                    permissions::Principal::OrganizationRole(role),
-                    &permissions::MODERATE_COMMENTS,
-                    None,
-                )
-                .await
-            }
-            None => Ok(false),
-        };
-    }
-    Ok(p.manage)
 }
+// verus-boundary f9a668a0e2091301e7481f3e81c394ae14805c1b64c476e8d8a58fde552fd288 Reads the embedded BSON author subject, compares it to the actor identity, and calls the verified access_policy::reply_rights.
 fn reply_rights(row: &Document, who: Option<&Actor>, p: &Access, moderate: bool) -> (bool, bool) {
     access_policy::reply_rights(
         p.comment,
@@ -197,16 +219,19 @@ fn reply_rights(row: &Document, who: Option<&Actor>, p: &Access, moderate: bool)
         moderate,
     )
 }
+// verus-boundary 7888b15fb621959e9ea33d6c9a2fd12bb70f917057a0c7c2f6af985685dc81f2 Converts a stored comment to JSON and attaches its verified reply rights.
 fn reply_view(row: Document, who: Option<&Actor>, p: &Access, moderate: bool) -> Result<Value> {
     let (edit, delete) = reply_rights(&row, who, p, moderate);
     let mut value = view(row)?;
     value["permissions"] = json!({"edit":edit,"delete":delete});
     Ok(value)
 }
+// verus-boundary 139ca99e1403efdaee82ec17eaf74697d100acf3ed94a6e97cbe4f585a030140 Serializes the rows and cursor selected by the verified retain_page function as JSON.
 fn page(key: &str, mut rows: Vec<Value>) -> Json<Value> {
     let cursor = pagination::retain_page(&mut rows, PAGE_SIZE).map(|last| rows[last]["id"].clone());
     Json(json!({(key):rows,"nextCursor":cursor}))
 }
+// verus-boundary 52892d878e2ec933773018957dbc9024540774cd5adb08ad045b4fa6e0c8bf6d Reads the actor and organizations from the identity provider and maps either its result or its error to the context JSON.
 async fn context(State(a): State<App>, h: HeaderMap) -> Result<Json<Value>> {
     let who = auth::actor(&a, &h, &Method::GET).await?;
     let orgs = match &who {
@@ -218,21 +243,31 @@ async fn context(State(a): State<App>, h: HeaderMap) -> Result<Json<Value>> {
         json!({"actor":who,"organizations":orgs.unwrap_or_default(),"organizationsUnavailable":err.is_some(),"organizationsError":err}),
     ))
 }
+// verus-boundary 20a366e7ed024798afe6aee1410b61e9efd1889ad33ef5c749d370ef27e89ca8 Decodes the requested space with verified query_space, retrieves the caller's organization role when required, then runs the scoped MongoDB query.
 async fn list(State(a): State<App>, h: HeaderMap, Query(q): Query<Params>) -> Result<Json<Value>> {
     let who = auth::actor(&a, &h, &Method::GET).await?;
-    let mut filter = match q.get("space").map(String::as_str).unwrap_or("public") {
-        "public" => doc! {"visibility":"public"},
-        space => {
-            let w = who.as_ref().ok_or(LOGIN)?;
-            match space {
-                "personal" => doc! {"ownerType":"personal","ownerId":&w.user.subject},
-                "organization" => {
-                    let id = q.get("orgId").ok_or(MISSING)?;
-                    w.role(&a, id).await?.ok_or(MISSING)?;
-                    doc! {"ownerType":"organization","ownerId":id}
-                }
-                _ => return Err(invalid("invalid_space")),
-            }
+    let space = q.get("space").map(String::as_str).unwrap_or("public");
+    use access_policy::QuerySpace;
+    let mut filter = match access_policy::query_space(
+        space == "public",
+        space == "personal",
+        space == "organization",
+        who.is_some(),
+    ) {
+        QuerySpace::Public => doc! {"visibility":"public"},
+        QuerySpace::Login => return Err(LOGIN),
+        QuerySpace::Unknown => return Err(invalid("invalid_space")),
+        QuerySpace::Personal => {
+            doc! {"ownerType":"personal","ownerId":&who.as_ref().ok_or(LOGIN)?.user.subject}
+        }
+        QuerySpace::Organization => {
+            let org_id = q.get("orgId").ok_or(MISSING)?;
+            who.as_ref()
+                .ok_or(LOGIN)?
+                .role(&a, org_id)
+                .await?
+                .ok_or(MISSING)?;
+            doc! {"ownerType":"organization","ownerId":org_id}
         }
     };
     if let Some(cursor) = before(&q)? {
@@ -254,6 +289,7 @@ async fn list(State(a): State<App>, h: HeaderMap, Query(q): Query<Params>) -> Re
         rows.into_iter().map(view).collect::<Result<_>>()?,
     ))
 }
+// verus-boundary f70f9b1103e56dd7a1949e3ffd9428d0914815c11ba6a3629bbf57ef03e39f22 Parses the HTTP owner and visibility, obtains the selected organization grant and calls the verified creation and creator_rights functions before inserting the BSON thread and reporting its permissions.
 async fn create(State(a): State<App>, h: HeaderMap, body: Bytes) -> Result<Response> {
     let who = auth::action_actor(&a, &h, &Method::POST, Some(&permissions::CREATE_THREAD))
         .await?
@@ -264,15 +300,15 @@ async fn create(State(a): State<App>, h: HeaderMap, body: Bytes) -> Result<Respo
         &["ownerType", "orgId", "visibility", "title", "body"],
     )?;
     let owner = data["ownerType"].as_str().ok_or(invalid("invalid_owner"))?;
-    let org = match owner {
-        "personal" if data.get("orgId").is_none() => false,
-        "organization" => true,
-        _ => return Err(invalid("invalid_owner")),
-    };
+    let org = access_policy::organization_owner(
+        owner == "personal",
+        owner == "organization",
+        data.get("orgId").is_some(),
+    )
+    .ok_or(invalid("invalid_owner"))?;
     let v = match data.get("visibility") {
         Some(v) => visibility(owner, v.as_str().ok_or(invalid("invalid_visibility"))?)?,
-        None if org => "internal",
-        None => "private",
+        None => access_policy::default_thread_visibility(org),
     };
     let owner_id = if org {
         text(&data["orgId"], 128)?
@@ -280,9 +316,9 @@ async fn create(State(a): State<App>, h: HeaderMap, body: Bytes) -> Result<Respo
         &who.user.subject
     };
     let service_account = who.kind == "service_account";
-    let (manager, edit) = if service_account {
-        if !org
-            || v != "internal"
+    use access_policy::ThreadCreator;
+    let creator = if service_account {
+        if !access_policy::service_thread_scope(org, v == "internal")
             || !permissions::service_account_allowed(
                 &a,
                 &who,
@@ -293,7 +329,7 @@ async fn create(State(a): State<App>, h: HeaderMap, body: Bytes) -> Result<Respo
         {
             return Err(DENIED);
         }
-        (false, false)
+        ThreadCreator::ServiceAccount
     } else if org {
         let role = who.role(&a, owner_id).await?.ok_or(DENIED)?;
         let role_kind = thread_role(Some(&role));
@@ -311,10 +347,14 @@ async fn create(State(a): State<App>, h: HeaderMap, body: Bytes) -> Result<Respo
         } else {
             access_policy::create_org_thread(role_kind, v == "public").ok_or(DENIED)?
         };
-        (manager, manager || role == "member")
+        ThreadCreator::Organization {
+            manager,
+            role: role_kind,
+        }
     } else {
-        (true, true)
+        ThreadCreator::Personal
     };
+    let (manager, edit) = access_policy::creator_rights(creator);
     let now = DateTime::now();
     let row = doc! {"_id":ObjectId::new(),"ownerType":owner,"ownerId":owner_id,"visibility":v,"author":author(&who),"title":text(&data["title"],160)?,"body":text(&data["body"],16000)?,"commentCount":0,"comments":[],"createdAt":now,"updatedAt":now};
     a.store.threads().await?.insert_one(&row).await?;
@@ -324,6 +364,7 @@ async fn create(State(a): State<App>, h: HeaderMap, body: Bytes) -> Result<Respo
     )
         .into_response())
 }
+// verus-boundary 06125a323bfcb28bc7fef05d3f454ee3b8e28306ff06c7a7faf83dbaf376cb12 Composes the MongoDB load_row call with the access adapter for the retrieved thread.
 async fn load(
     a: &App,
     who: Option<&Actor>,
@@ -335,6 +376,7 @@ async fn load(
     Ok((row, p, guard))
 }
 
+// verus-boundary 2f4827cf7b659b7a488e942384a72a73879cefb350efbe6ea666fd9345ca2e3c Reads the MongoDB document using its ID and optional organization selector and prepares a conditional-write filter from its observed visibility.
 async fn load_row(
     a: &App,
     key: &str,
@@ -358,12 +400,17 @@ async fn load_row(
     Ok((row, guard))
 }
 
+// verus-boundary b521833ab4a28b2766697589df41cb89ec68b05f5c6ad032c5f28006dce41c74 Reads the BSON visibility field and converts an unsuccessful verified current_visibility comparison into the HTTP conflict error.
 fn check_visibility(row: &Document, expected: Option<&str>) -> Result<()> {
-    if expected != Some(field(row, "visibility")?) {
+    if !access_policy::current_visibility(
+        expected.map(str::as_bytes),
+        field(row, "visibility")?.as_bytes(),
+    ) {
         return Err(CHANGED);
     }
     Ok(())
 }
+// verus-boundary 9c2ee9dcb8431e2ce40175f1600c961ef5a5ab03665e92d4a05f5b34d8ffcbf0 Translates the HTTP read, edit or delete action to MongoDB operations and applies thread rights, current_visibility, has_thread_edit and visibility_change before conditional writes.
 async fn thread(
     State(a): State<App>,
     Path(key): Path<String>,
@@ -396,7 +443,10 @@ async fn thread(
         &["title", "body", "expectedVisibility", "visibility"],
     )?;
     check_visibility(&row, data["expectedVisibility"].as_str())?;
-    if data.as_object().unwrap().len() < 2 {
+    if !access_policy::has_thread_edit(
+        data.get("expectedVisibility").is_some(),
+        data.as_object().unwrap().len(),
+    ) {
         return Err(invalid("invalid_input"));
     }
     let mut set = doc! {"updatedAt":DateTime::now()};
@@ -410,13 +460,20 @@ async fn thread(
             field(&row, "ownerType")?,
             v.as_str().ok_or(invalid("invalid_visibility"))?,
         )?;
-        if field(&row, "visibility")? != v {
-            if !p.manage {
-                return Err(DENIED);
-            }
-            set.insert("visibility", v);
-            if v == "public" {
+        use access_policy::VisibilityChange;
+        match access_policy::visibility_change(
+            field(&row, "visibility")? == v,
+            p.manage,
+            v == "public",
+        ) {
+            VisibilityChange::Keep => (),
+            VisibilityChange::Deny => return Err(DENIED),
+            VisibilityChange::Publish => {
+                set.insert("visibility", v);
                 guard.insert("commentCount", 0);
+            }
+            VisibilityChange::Restrict => {
+                set.insert("visibility", v);
             }
         }
     }
@@ -428,9 +485,11 @@ async fn thread(
         .ok_or(CHANGED)?;
     Ok(Json(json!({"thread":thread_view(new,&p)?})).into_response())
 }
+// verus-boundary 3797a589d4bfd369ae7a3f667b0ccd00781c5eda0fb37d5b190be3b5acafe840 Constructs the BSON field projection for a thread and its caller-supplied comment expression.
 fn projection(comments: Bson) -> Document {
     doc! {"ownerType":1,"ownerId":1,"visibility":1,"author":1,"commentCount":1,"comments":comments}
 }
+// verus-boundary c3480ccbeddfa72bf027d6b75a16cbdc1b01dcf4e7b851ab96c818ae8b8352b8 Fetches and renders a MongoDB comment page, or appends with the verified capacity limit and interprets the write through append_comment.
 async fn comments(
     State(a): State<App>,
     Path(key): Path<String>,
@@ -471,8 +530,9 @@ async fn comments(
     check_visibility(&row, data["expectedVisibility"].as_str())?;
     let now = DateTime::now();
     let item = doc! {"id":ObjectId::new().to_hex(),"author":author(w),"body":text(&data["body"],2000)?,"createdAt":now,"updatedAt":now};
-    guard.insert("commentCount", doc! {"$lt":1000});
-    if a.store
+    guard.insert("commentCount", doc! {"$lt":access_policy::comment_limit()});
+    let matched = a
+        .store
         .threads()
         .await?
         .update_one(
@@ -480,13 +540,13 @@ async fn comments(
             doc! {"$push":{"comments":&item},"$inc":{"commentCount":1}},
         )
         .await?
-        .matched_count
-        == 0
-    {
-        if row.get_i32("commentCount").unwrap_or(0) >= 1000 {
-            return Err(ApiError(StatusCode::CONFLICT, "thread_full"));
+        .matched_count;
+    match access_policy::append_comment(matched, row.get_i32("commentCount").unwrap_or(0)) {
+        access_policy::AppendComment::Written => (),
+        access_policy::AppendComment::Full => {
+            return Err(ApiError(StatusCode::CONFLICT, "thread_full"))
         }
-        return Err(CHANGED);
+        access_policy::AppendComment::Changed => return Err(CHANGED),
     }
     Ok((
         StatusCode::CREATED,
@@ -494,6 +554,7 @@ async fn comments(
     )
         .into_response())
 }
+// verus-boundary f5a3e1a425545ba49b76ac6a91a195830a7aacc929e26bf09041f106d2a36f0b Maps the HTTP verb and credentials through comment_actor, obtains external grants, passes its authorization to verified comment_mutation_rights and checks current_visibility before the guarded MongoDB write.
 async fn comment(
     State(a): State<App>,
     Path((key, cid)): Path<(String, String)>,
@@ -506,13 +567,18 @@ async fn comment(
     let who = auth::action_actor(&a, &h, &method, action).await?;
     id(&cid)?;
     let selected = projection(doc! {"$elemMatch":{"id":&cid}}.into());
-    let (row, access, mut guard) = if let Some(actor) = who
-        .as_ref()
-        .filter(|actor| action.is_some() && actor.kind != "browser")
-    {
+    use access_policy::CommentActor;
+    let path = access_policy::comment_actor(
+        method == Method::DELETE,
+        who.is_some(),
+        who.as_ref().is_some_and(|w| w.kind == "browser"),
+        who.as_ref().is_some_and(|w| w.kind == "service_account"),
+    );
+    let (row, access, mut guard) = if !matches!(path, CommentActor::ThreadParticipant) {
+        let actor = who.as_ref().ok_or(LOGIN)?;
         let org = a.organization_id.as_deref().ok_or(DENIED)?;
         let action = &permissions::MODERATE_COMMENTS;
-        let allowed = if actor.kind == "service_account" {
+        let allowed = if matches!(path, CommentActor::ServiceModerator) {
             permissions::service_account_allowed(&a, actor, org, action).await?
         } else {
             let role = actor.role(&a, org).await?.ok_or(DENIED)?;
@@ -541,13 +607,19 @@ async fn comment(
         .and_then(Bson::as_document)
         .ok_or(MISSING)?
         .clone();
-    let (edit, delete, moderate) = if let Some(access) = &access {
+    use access_policy::ReplyAuthorization;
+    let authorization = if let Some(access) = &access {
         let moderate = can_moderate_comments(&a, &row, access).await?;
         let (edit, delete) = reply_rights(&item, who.as_ref(), access, moderate);
-        (edit, delete, moderate)
+        ReplyAuthorization::Participant {
+            edit,
+            delete,
+            moderate,
+        }
     } else {
-        (false, true, true)
+        ReplyAuthorization::GrantedModerator
     };
+    let (edit, delete, moderate) = access_policy::comment_mutation_rights(authorization);
     guard.insert("comments.id", &cid);
     let coll = a.store.threads().await?;
     if method == Method::DELETE {

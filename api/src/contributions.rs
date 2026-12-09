@@ -22,6 +22,7 @@ pub(crate) struct ContributionQuery {
     locale: Option<String>,
 }
 
+// verus-boundary 4077e6d90bcb278896a5f6ecb664c08bb84bd9dd6b8b46338ccc7040960c7e7d Decode two text fields from the HTTP cursor and apply cursor_id to each.
 fn cursor_pair(cursor: &str) -> Result<(&str, &str)> {
     let pair = cursor.split_once(':').ok_or(BAD_CURSOR)?;
     if [pair.0, pair.1].into_iter().all(|id| {
@@ -79,6 +80,7 @@ pub(crate) struct Contribution {
 impl TryFrom<Row> for Contribution {
     type Error = ApiError;
 
+    // verus-boundary 5e58c4fa10b23beaa72e82b3a75bbca8595ea327e67e41fb81012ba8a58d0f52 Convert a MongoDB projection to response fields and validated GitHub URLs.
     fn try_from(row: Row) -> Result<Self> {
         let root = problems::repository_url(&row.repository_url).ok_or(BAD_RECORD)?;
         let problem_id = problems::public_problem_id(row.problem_id).map_err(|_| BAD_RECORD)?;
@@ -117,6 +119,7 @@ pub(crate) struct ContributionPage {
     next_cursor: Option<String>,
 }
 
+// verus-boundary 84969390f475ba2fac5e68bdf92e396717dffb19fe6ae56e8e48de9af9a025e7 Encode the author receipt join, grouping and ordered page as a MongoDB pipeline.
 fn pipeline(github_id: &str, after: Option<(&str, &str)>, locale: &str) -> Vec<Document> {
     let mut filter = proofs::author_receipts(github_id);
     if let Some((repository_id, pull_request_number)) = after {
@@ -166,6 +169,7 @@ fn pipeline(github_id: &str, after: Option<(&str, &str)>, locale: &str) -> Vec<D
         (status = 401, description = "NyxID sign-in required"),
         (status = 409, description = "Account or binding changed"),
         (status = 503, description = "Contribution data unavailable")))]
+// verus-boundary 7f44002fb7fbd61950afb669b4616a3629469ea59ec9c0fc76d0fd87e9e54729 Read the verified browser's GitHub binding around the MongoDB query and apply contribution_access.
 pub(crate) async fn list(
     State(app): State<App>,
     headers: HeaderMap,

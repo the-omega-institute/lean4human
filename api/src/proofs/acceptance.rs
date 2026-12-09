@@ -2,6 +2,7 @@ use super::*;
 use axum::http::Method;
 
 impl Registration {
+    // verus-boundary db506f336b15ba27850f1cc10735fbb901a9f949c990b37cc7a4a489d1262da1 Queries MongoDB for the exact frozen proof registration, pull, head and owner and projects its ID.
     pub(super) async fn solution_record(
         &self,
         records: &Collection<Document>,
@@ -18,6 +19,7 @@ impl Registration {
             .await?)
     }
 
+    // verus-boundary 4088ef38e2340e503b69afeb82934743f5d696c7245c6b7901deab2781bfa821 Delegates the first observed solution to store_first_solution with no prior reviewed pointer.
     pub(super) async fn save_first_solution(
         &self,
         app: &App,
@@ -29,6 +31,7 @@ impl Registration {
 
     // A review may replace only the exact prior pointer it read for this frozen target.
     // Ordinary writes only fill a missing pointer or confirm the same solution.
+    // verus-boundary 3eee90d8a039b7d75072e8a66848a8251ef55cfef0c5ad09ef4430765b4988b7 Uses a conditional MongoDB update to bind an unchanged ready target and emits an honors projection change on write.
     async fn store_first_solution(
         &self,
         app: &App,
@@ -74,6 +77,7 @@ impl Registration {
 
 // Historic topics can have an archived receipt long before this field exists. Resolve only
 // published targets with verified evidence and a missing first solution; GET never calls GitHub.
+// verus-boundary 3126e483ad241832885df2a6dd83f5d1c1990f4e3e28ec686757f788fb122500 Streams ready targets missing acceptance and runs per-target recovery under a Tokio timeout.
 pub(crate) async fn recover_accepted_solutions(app: &App) -> Result<()> {
     if !app.problem_provisioner.configured() {
         return Ok(());
@@ -105,6 +109,7 @@ pub(crate) async fn recover_accepted_solutions(app: &App) -> Result<()> {
     Ok(())
 }
 
+// verus-boundary 9d656ca5f345ca2d044fc82a19c7a58e114fb1fabda5cc575cc7f4de0ac321d4 Reads the stored registration and persists the canonical first solution returned by the provider.
 async fn recover_problem(app: &App, problem: &Document) -> Result<()> {
     let registration = Registration::read(problem)?;
     if let Some(first) = canonical_first_solution(app, problem, &registration).await? {
@@ -115,6 +120,7 @@ async fn recover_problem(app: &App, problem: &Document) -> Result<()> {
     Ok(())
 }
 
+// verus-boundary bce8a28798bcf521ba6e2a860c4ba494cf0da4a8dbe8ce84d0bc15326e65f3fe Gets installation access and the protected main revision, then consults GitHub history and the receipt collections.
 async fn canonical_first_solution(
     app: &App,
     problem: &Document,
@@ -143,6 +149,7 @@ async fn canonical_first_solution(
 }
 
 // The reviewer can request a fresh comparison but cannot choose an author, receipt or merge.
+// verus-boundary 7e5eb16070eab9645064b749d8ef1ac60c36d23fd8a1d5a532c027e3c6bdce6c Authorizes the reviewer HTTP request and reads the named ready problem with identifier collation.
 pub(super) async fn reconcile(
     State(app): State<App>,
     headers: HeaderMap,
@@ -165,6 +172,7 @@ pub(super) async fn reconcile(
     reconcile_observed(&app, &problem).await.map(Json)
 }
 
+// verus-boundary 6c49a650056264d608677c1f990fb1821989e072ba11bcaac8eb91a984a9ceeb Reruns protected-history lookup under a deadline and replaces the exact observed pointer before requesting a projection rebuild.
 pub(super) async fn reconcile_observed(app: &App, problem: &Document) -> Result<Value> {
     let registration = Registration::read(problem)?;
     let first = tokio::time::timeout(
@@ -201,6 +209,7 @@ pub(super) async fn reconcile_observed(app: &App, problem: &Document) -> Result<
 }
 
 impl receipt::Attempt<'_> {
+    // verus-boundary abb8c90d9005c392281f170890b80e697fef550dd648007df45b536979299d0e Reads the citation verdict for record_first, resolves prior protected history and persists the winning receipt after a confirmed GitHub merge.
     pub(super) async fn record_landing(
         &self,
         app: &App,
@@ -210,9 +219,13 @@ impl receipt::Attempt<'_> {
         citation: &Document,
         merge: String,
     ) -> Result<LandedProof> {
-        if !problem.contains_key("acceptedSolution")
-            && ProofVerdict::parse(citation.get_str("verdict").map_err(|_| CHANGED)?).is_some()
-        {
+        let accepted = problem.contains_key("acceptedSolution");
+        let verdict = if accepted {
+            None
+        } else {
+            policy::parse_verdict(citation.get_str("verdict").map_err(|_| CHANGED)?)
+        };
+        if policy::record_first(accepted, verdict.is_some()) {
             let record = async {
                 let previous = if evidence.base == self.registration.baseline_sha {
                     None

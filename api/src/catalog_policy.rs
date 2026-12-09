@@ -1,4 +1,7 @@
 //! Decisions for public catalog queries, contributor history and voting.
+#[path = "catalog_policy/portal.rs"]
+pub(crate) mod portal;
+
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 

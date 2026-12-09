@@ -50,8 +50,13 @@ struct Correction {
 }
 
 impl Changes {
+    // verus-boundary a56cbf19740c2140ff33fe3bd4e13400a338821a512e480a0a570514ef787171 Normalizes submitted text and binds supplied locales and author count to correction_fields.
     fn validate(&mut self) -> Result<()> {
-        if self.en.is_none() && self.zh.is_none() && self.attribution.is_none() {
+        if !crate::repository_policy::correction_fields(
+            self.en.is_some(),
+            self.zh.is_some(),
+            self.attribution.as_ref().map(|a| a.authors.len()),
+        ) {
             return Err(INVALID);
         }
         for text in [self.en.as_mut(), self.zh.as_mut()].into_iter().flatten() {
@@ -59,9 +64,6 @@ impl Changes {
             check_text(&mut text.assumptions)?;
         }
         if let Some(attribution) = &mut self.attribution {
-            if attribution.authors.is_empty() || attribution.authors.len() > 128 {
-                return Err(INVALID);
-            }
             for text in attribution
                 .authors
                 .iter_mut()
@@ -73,35 +75,41 @@ impl Changes {
         Ok(())
     }
 
+    // verus-boundary eee901f13942874ed3a5feeff649da1251b3dacbd80b9cbc776551cf5079ba39 Compares the stored multilingual statements and attribution and invokes correction_differs.
     fn changes_source(&self, old: &Frozen) -> Result<bool> {
         let registration = old.target_registration.as_ref().ok_or(CONFLICT)?;
         let old_chinese_assumptions = old
             .manuscript
             .as_ref()
             .and_then(|source| source.chinese_assumptions.as_deref());
-        Ok(self.en.as_ref().is_some_and(|text| {
-            old.statement != text.statement
-                || old.assumptions != text.assumptions
-                || registration
+        Ok(crate::repository_policy::correction_differs(
+            self.en.as_ref().is_some_and(|text| {
+                old.statement != text.statement
+                    || old.assumptions != text.assumptions
+                    || registration
+                        .reading
+                        .get("en")
+                        .and_then(|reading| reading["statement"].as_str())
+                        != Some(text.statement.as_str())
+            }),
+            self.zh.as_ref().is_some_and(|text| {
+                registration
                     .reading
-                    .get("en")
+                    .get("zh")
                     .and_then(|reading| reading["statement"].as_str())
                     != Some(text.statement.as_str())
-        }) || self.zh.as_ref().is_some_and(|text| {
-            registration
-                .reading
-                .get("zh")
-                .and_then(|reading| reading["statement"].as_str())
-                != Some(text.statement.as_str())
-                || old_chinese_assumptions != Some(text.assumptions.as_str())
-        }) || self.attribution.as_ref().is_some_and(|attribution| {
-            let old = &registration.registration;
-            old.authors != attribution.authors
-                || old.locator != attribution.locator
-                || old.prior_credit != attribution.prior_credit
-        }))
+                    || old_chinese_assumptions != Some(text.assumptions.as_str())
+            }),
+            self.attribution.as_ref().is_some_and(|attribution| {
+                let old = &registration.registration;
+                old.authors != attribution.authors
+                    || old.locator != attribution.locator
+                    || old.prior_credit != attribution.prior_credit
+            }),
+        ))
     }
 
+    // verus-boundary 06261643a4256778800f73c56f4917e49afdfb690e9732fc7d632bac731767c4 Builds the corrected Frozen document and MongoDB field updates from the supplied locale and attribution records.
     fn apply(&self, old: &Frozen, previous_revision: &str) -> Result<(Frozen, Document)> {
         let mut corrected = old.clone();
         let frozen_registration = corrected.target_registration.as_mut().ok_or(CONFLICT)?;
@@ -148,6 +156,7 @@ impl Changes {
     }
 }
 
+// verus-boundary 1933bf006b6d1a1afdaaa71578e07a9c064d123ae60b2a4e049861427fbe1106 Maps the publication text validator and complete_text result to the correction endpoint's error.
 fn check_text(text: &mut String) -> Result<()> {
     normalize_translation(text, 30_000).map_err(|_| INVALID)?;
     if !complete_text(text) {
@@ -156,15 +165,18 @@ fn check_text(text: &mut String) -> Result<()> {
     Ok(())
 }
 
+// verus-boundary ffc16b44895f2f54203fee77416994e10649210eb7f28a9b0df4e0c66860e166 Reads the presence of the nested changes field in a MongoDB correction record.
 pub(super) fn pending(row: &Document) -> bool {
     row.get_document("sourceCorrection")
         .is_ok_and(|record| record.contains_key("changes"))
 }
 
+// verus-boundary af3ef7f939ef7a923a55e27481655da5a366fbc7dab0cf5e51c6c0583c220a47 Constructs the MongoDB field-absence predicate used in concurrent publication writes.
 pub(crate) fn idle() -> Document {
     doc! {PENDING: {"$exists": false}}
 }
 
+// verus-boundary 394723a9dab419c85c48ea00dd1bc4761131b0697c1394f46ec95c9dee199486 Deserializes the persisted sourceCorrection BSON record for replay.
 fn recorded(row: &Document) -> Result<Option<Correction>> {
     row.get_document("sourceCorrection")
         .ok()
@@ -172,6 +184,7 @@ fn recorded(row: &Document) -> Result<Option<Correction>> {
         .transpose()
 }
 
+// verus-boundary 6fe1673817a4357ec1faca6f8668580f9252ea149bb8aab0f3c7a846b5cece96 Reads a publication by MongoDB id under the admin filter and checks the deleted marker.
 async fn read(a: &App, id: ObjectId) -> Result<Document> {
     let mut filter = admin_filter();
     filter.insert("_id", id);
@@ -185,17 +198,20 @@ async fn read(a: &App, id: ObjectId) -> Result<Document> {
     Ok(row)
 }
 
+// verus-boundary 859e4ebcd8be79f1a11f9a7d99f525edd2d051ed6fe415000daca1e704e08ff8 Decodes a publication's frozen BSON payload into the revision used by the correction.
 fn frozen(row: &Document) -> Result<Frozen> {
     let doc = row.get_document("frozen").map_err(|_| CONFLICT)?;
     bson::deserialize_from_document(doc.clone()).map_err(|_| BAD_DATA)
 }
 
+// verus-boundary a07d19bc85dccccdac91fdf3b75bd0c68cf1c222f7c21bfbf0004735cbe6788e Retrieves the publication commit SHA from the nested repository BSON record.
 fn source_revision(row: &Document) -> Result<&str> {
     row.get_document("repository")
         .and_then(|repository| repository.get_str("publicationCommitSha"))
         .map_err(|_| CONFLICT)
 }
 
+// verus-boundary 5124795bdb9a13469e34f5d6db5cf1c3ea34be6c91c59fb6d7927167d82722a6 Authenticates a publisher, compares the frozen base with correction_base and conditionally records the request in MongoDB.
 pub(super) async fn submit(
     State(a): State<App>,
     headers: HeaderMap,
@@ -210,24 +226,29 @@ pub(super) async fn submit(
     let digest = auth::sha256(&serde_json::to_string(&request).map_err(|_| BAD_DATA)?);
     let row = read(&a, id).await?;
     if let Some(saved) = recorded(&row)? {
-        if saved.subject == actor.subject && saved.digest == digest {
+        if crate::repository_policy::correction_replay(
+            saved.subject == actor.subject,
+            saved.digest == digest,
+        ) {
             return resume(&a, id, row, saved).await;
         }
         if saved.changes.is_some() {
             return Err(CONFLICT);
         }
     }
-    if row.contains_key("paperPreReview")
-        || row.contains_key("sourceReview")
-        || row.contains_key("target")
-    {
+    if !crate::repository_policy::correction_open(
+        row.contains_key("paperPreReview"),
+        row.contains_key("sourceReview"),
+        row.contains_key("target"),
+    ) {
         return Err(CONFLICT);
     }
     let old = frozen(&row)?;
-    if row.get_i64("revision").ok() != Some(request.revision)
-        || source_revision(&row)? != request.source_revision
-        || mathesis_verifier::digest(&provisioning::lean_file(&old)) != request.target_digest
-    {
+    if !crate::repository_policy::correction_base(
+        row.get_i64("revision").ok() == Some(request.revision),
+        source_revision(&row)? == request.source_revision,
+        mathesis_verifier::digest(&provisioning::lean_file(&old)) == request.target_digest,
+    ) {
         return Err(CONFLICT);
     }
 
@@ -284,22 +305,28 @@ pub(super) async fn submit(
     resume(&a, id, row, saved).await
 }
 
+// verus-boundary 728498c3863e15fb1cd31085812f4305f4c12065de6f9f65ca3d165a32b95ceb Reads the durable correction request and resumes the GitHub and MongoDB steps.
 pub(super) async fn recover(a: &App, id: ObjectId) -> Result<Response> {
     let row = read(a, id).await?;
     let saved = recorded(&row)?.ok_or(CONFLICT)?;
     resume(a, id, row, saved).await
 }
 
+// verus-boundary 2ffda9b1c1e878e7ae08e5a7011ea45ff8c8a89775ad91cf0ff95d18685e7b1f Decodes the stored request and uses correction_replay to match its subject and content digest.
 fn same_request(row: &Document, saved: &Correction) -> Result<()> {
-    if recorded(row)?
-        .is_some_and(|other| other.subject == saved.subject && other.digest == saved.digest)
-    {
+    if recorded(row)?.is_some_and(|other| {
+        crate::repository_policy::correction_replay(
+            other.subject == saved.subject,
+            other.digest == saved.digest,
+        )
+    }) {
         Ok(())
     } else {
         Err(CONFLICT)
     }
 }
 
+// verus-boundary 70e1a41a6f32682ae0e84cebf94a916483d017a3b2e71e2bbc4f1e49459cd04f Commits the corrected frozen fields with a MongoDB compare-and-set after the pinned source update is confirmed.
 async fn resume(a: &App, id: ObjectId, row: Document, saved: Correction) -> Result<Response> {
     let Some(changes) = &saved.changes else {
         return Ok(view(row)?.into_response());

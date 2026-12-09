@@ -47,6 +47,7 @@ pub(crate) struct CatalogFailure {
 pub(crate) type CatalogResult<T> = std::result::Result<T, CatalogFailure>;
 
 impl CatalogFailure {
+    // verus-boundary 2532e093f63e6dd5284c6e0fa12f9d1164383c086f3090d74151667d57158ba7 Attach the query stage and public API error code to the HTTP completion diagnostic.
     pub(crate) fn data(stage: &'static str, error: ApiError) -> Self {
         Self {
             stage,
@@ -56,6 +57,7 @@ impl CatalogFailure {
         }
     }
 
+    // verus-boundary 06ce3ade6f02a504ab855bad5a8a987d62cd71f86947e3405e5ac23b54cb7219 Map MongoDB driver error variants and codes to the catalog completion diagnostic.
     pub(crate) fn mongo(stage: &'static str, error: mongodb::error::Error) -> Self {
         use mongodb::error::{ErrorKind, WriteFailure};
         let (kind, code) = match error.kind.as_ref() {
@@ -80,12 +82,14 @@ impl CatalogFailure {
 }
 
 impl From<CatalogFailure> for ApiError {
+    // verus-boundary 5c3dfbfaea7517cd19b64fef736acd4a0f594d33eaf38d8575caf614d2dfc68e Extract the HTTP error from the richer internal diagnostic.
     fn from(failure: CatalogFailure) -> Self {
         failure.error
     }
 }
 
 impl IntoResponse for CatalogFailure {
+    // verus-boundary 48d79fb4a546c61a49e064b3a74f959a5c0a1522b55b991125be4c9f3207b1c5 Attach the server-error diagnostic to the Axum response extensions.
     fn into_response(self) -> Response {
         let mut response = self.error.into_response();
         if response.status().is_server_error() {
@@ -102,6 +106,7 @@ pub struct PublicProblems {
 }
 
 impl PublicProblems {
+    // verus-boundary e2679603001dc4371b355e5f8a0a2658b5cc41e46c32591c2e28cfcd14b340df Open the majority-read MongoDB collection and initialize its public catalog index.
     pub(crate) async fn collection(
         &self,
         store: &store::Store,
@@ -132,6 +137,7 @@ impl PublicProblems {
             })
             .await
     }
+    // verus-boundary e1b6095760d7da185556ad9672fcf24dcc054ab1c2e7d37d1936bee8e6dbd13d Wait for the MongoDB tag migration before exposing the indexed catalog handle.
     pub(crate) async fn tagged_collection(
         &self,
         store: &store::Store,
@@ -154,6 +160,7 @@ pub enum ProofStatus {
 }
 
 impl From<Option<ProofVerdict>> for ProofStatus {
+    // verus-boundary 41638809e8281431944dbd9d541e317fdc41ef024f2536296f4f40e04c8ec489 Encode an optional proof verdict using the public catalog's three wire statuses.
     fn from(verdict: Option<ProofVerdict>) -> Self {
         match verdict {
             None => Self::Unproved,
@@ -173,22 +180,30 @@ struct Browse {
     limit: usize,
 }
 
+// verus-boundary 7171d705c0dea02fc741fa90a50a2e60faf64048f26507530a1a26f9099d20ed Encode a validated proposition ID into a BSON filter for the catalog collection.
 pub(crate) fn problem_identifier_filter(value: &str) -> Option<Document> {
     crate::problem_ids::valid(value).then(|| doc! {"problemId": value})
 }
 
+// verus-boundary 491b20b15350e53c4862da9000a93546d5d87f550f7b27a64c5800fddae6fbd0 Construct the MongoDB driver's simple collation options.
 pub(crate) fn catalog_collation() -> Collation {
     Collation::builder().locale("simple").build()
 }
 
+// verus-boundary ad5eda55bb107089b9d7e7f0577a416540fa98b9a39f53ae56ab9f0a1d70522f Trim URL parameter text and apply query_text to its Unicode counts and control characters.
 fn bounded(value: &str, max: usize) -> Result<&str> {
     let value = value.trim();
-    if value.chars().count() > max || value.chars().any(char::is_control) {
+    if !policy::portal::query_text(
+        value.chars().count(),
+        max,
+        value.chars().any(char::is_control),
+    ) {
         return Err(INVALID_QUERY);
     }
     Ok(value)
 }
 
+// verus-boundary ea272f4b708e2a1103c6bdb26da8551863c4ee0e6bdf8f701cffc86d4e9024a0 Decode a bounded HTTP form query using the URL library.
 fn params(raw: Option<&str>, max_bytes: usize) -> Result<url::form_urlencoded::Parse<'_>> {
     let raw = raw.unwrap_or_default();
     if raw.len() > max_bytes {
@@ -206,6 +221,7 @@ struct TagFilters {
     aliases: std::collections::BTreeSet<TagCategory>,
 }
 
+// verus-boundary 8d7ddcce2e40774853bd1347704b1a81875a03e015ae922a79211fccd2c5e7ab Encode the categories accepted by is_editorial as names for MongoDB predicates.
 fn editorial_category_names() -> Vec<&'static str> {
     TagCategory::ALL
         .into_iter()
@@ -215,6 +231,7 @@ fn editorial_category_names() -> Vec<&'static str> {
 }
 
 impl TagFilters {
+    // verus-boundary e4ef93a209e4c89f07201276dfcbdb482110ffd3598ae880a179adf4b8c496d8 Decode category parameters into filter groups using system_filter and editorial_key.
     fn push(&mut self, param: &str, value: &str) -> Result<()> {
         let category = if param == "subject" {
             None
@@ -274,6 +291,7 @@ impl TagFilters {
         Ok(())
     }
 
+    // verus-boundary 11da981c33b553dd758ff985561eeb931f54119762d28a6f5fa5b8b94743724c Encode selected tag groups and persisted aliases as a MongoDB element-match expression.
     fn catalog_match(&self) -> Document {
         let clauses: Vec<_> = self
             .groups
@@ -298,16 +316,20 @@ impl TagFilters {
         doc! {"$and": clauses}
     }
 
+    // verus-boundary 8fd168e7138d4af45fdf94344aa5c1c70453e3e3e29250c6fa8e4943626eddaa Read the selected wire groups and apply prioritized_option to each tag and alias match.
     fn option_priority(&self, option: &TagOption) -> bool {
         self.groups.iter().any(|(category, keys)| {
-            category.is_none_or(|category| category == option.tag.category.as_str())
-                && (keys.contains(&option.tag.key)
-                    || option.aliases.iter().any(|alias| keys.contains(alias)))
+            policy::portal::prioritized_option(
+                category.is_none_or(|category| category == option.tag.category.as_str()),
+                keys.contains(&option.tag.key),
+                option.aliases.iter().any(|alias| keys.contains(alias)),
+            )
         })
     }
 }
 
 impl Browse {
+    // verus-boundary 332c4f6f50df3b5b0e0c3214700baed2f666c92170465c50773b8553bdac1edb Decode the catalog query and apply page_limit, direction and default_unproved before executing it.
     fn parse(raw: Option<&str>) -> Result<Self> {
         let mut browse = Self {
             locale: &LOCALES.default_locale,
@@ -344,7 +366,7 @@ impl Browse {
                     browse.limit = value
                         .parse::<usize>()
                         .ok()
-                        .filter(|n| (1..=50).contains(n))
+                        .filter(|n| policy::portal::page_limit(*n))
                         .ok_or(INVALID_QUERY)?;
                 }
                 _ => return Err(INVALID_QUERY),
@@ -367,6 +389,7 @@ impl Browse {
         Ok(browse)
     }
 
+    // verus-boundary f900da67f1821c5e37deb028d157633e5153599837649b9373c158f480d51c0e Translate selected languages, tags and literal search text into BSON filters.
     fn filter(&self) -> Document {
         let mut filter = ready();
         if !self.tags.groups.is_empty() {
@@ -400,6 +423,7 @@ impl Browse {
     }
 }
 
+// verus-boundary 909ecdebff367bc0093f4936bbb14d6e3549aee39d312d1754231eb6d2e157b0 Encode the registered language fallback chain as a BSON field expression.
 pub(crate) fn translated(locale: &str, field: &str, original: impl Into<Bson>) -> Bson {
     let paths: Vec<Bson> = display_locales(locale)
         .map(|code| {
@@ -412,6 +436,7 @@ pub(crate) fn translated(locale: &str, field: &str, original: impl Into<Bson>) -
 }
 
 // A subject is an exact string value. Even keys containing dots or dollar signs are data.
+// verus-boundary 3dca72ac0126bc116ec99f3af7c4066708d0d0449556e02ecd2006583c2d44e6 Build the per-language subject label projection used by the MongoDB aggregation.
 fn subject_translation(locale: &str, key: &str) -> Document {
     let entries = format!("$translations.{locale}.subjects");
     doc! {"$let": {
@@ -422,6 +447,7 @@ fn subject_translation(locale: &str, key: &str) -> Document {
     }}
 }
 
+// verus-boundary 107f8706d4993589ec5dbeae17713f3f025742230613acec92c88971c18647f0 Encode a MongoDB map over stored keys with localized and original labels.
 pub(crate) fn translated_subjects(locale: &str) -> Document {
     let labels: Vec<Bson> = display_locales(locale)
         .map(|code| Bson::Document(subject_translation(code, "$$key")))
@@ -432,6 +458,7 @@ pub(crate) fn translated_subjects(locale: &str) -> Document {
     }}
 }
 
+// verus-boundary 89494dfdaabaa64e0a1e948a50f7320c30b6027f71cec2b0615dae2e4a471e7a Escape literal user text for the MongoDB regex syntax used by the title query.
 fn literal_regex(value: &str) -> String {
     let mut escaped = String::new();
     for c in value.chars() {
@@ -444,6 +471,7 @@ fn literal_regex(value: &str) -> String {
 }
 
 // Keep publication and proof facts visible while an operator repairs historical metadata.
+// verus-boundary 54ef4a7260a7f1bc44da294c7765d75a30d7ffd3874f0c095013153e3ec4e917 Project displayable tags and subjects using the persisted migration status in BSON.
 pub(crate) fn display_tag_fields() -> Document {
     doc! {"$set": {
         "tags": {"$cond": ["$tagMigrationError", [], "$tags"]},
@@ -451,6 +479,7 @@ pub(crate) fn display_tag_fields() -> Document {
     }}
 }
 
+// verus-boundary 42b6ab0c6ae214b6d4196333901e6b3fec215bb2719870c192940396f4e010ef Construct the MongoDB ready-stage and public proposition-ID schema filter.
 pub(crate) fn ready() -> Document {
     doc! {"stage": "ready", "$jsonSchema": {
         "required": ["problemId"],
@@ -473,6 +502,7 @@ pub(crate) struct Literature {
 }
 
 impl Literature {
+    // verus-boundary e22d95898cfc4e0a288c4f8f40f87ea8827dd53e095b3f07b02f5abaed3e5069 Attach public tag DTOs according to the verified show_system_tag decision.
     pub(crate) fn append_tags(&self, tags: &mut Vec<Tag>, status: ProofStatus) {
         let status_key = match status {
             ProofStatus::Proved => "proved",
@@ -541,6 +571,7 @@ pub(crate) struct LiteratureRow {
 }
 
 impl LiteratureRow {
+    // verus-boundary c0913f6578761d2453a2c253805c1484b419946903e0f946ec4681af0e0025b5 Pass deserialized source references and the verified receipt SHA to the publication adapter.
     pub(crate) fn public(&self, locale: &str) -> Literature {
         let verified = self
             .verified_contribution
@@ -550,6 +581,7 @@ impl LiteratureRow {
     }
 }
 
+// verus-boundary 7257d75bf869981968c2e1dc937163ed56f7528fde2fc79eda06cd693499351a Decode BSON references and pass them to the localized literature projection.
 pub(crate) fn projected_literature(
     row: &Document,
     locale: &str,
@@ -564,6 +596,7 @@ pub(crate) fn projected_literature(
     ))
 }
 
+// verus-boundary 4791449f56aa1717666db3e5d952ad15e3acf2217f214d61322dc22eda4a0af9 Encode the publication timestamp conversion as a MongoDB aggregation expression.
 pub(crate) fn publication_time() -> Document {
     doc! {"$cond": [
         {"$eq": [{"$type": "$publishedAt"}, "date"]},
@@ -607,6 +640,7 @@ struct ProblemSummary {
     inscription: Option<ProofInscription>,
 }
 
+// verus-boundary 68e0b4ccc2505394f6bcaf46d7473d43ba5cc33d5544acbe57271c98f7659cd4 Transform accepted proof fields into a GitHub-linked response after inscription_visible.
 fn inscription(
     status: ProofStatus,
     accepted_proof: Option<AcceptedProofRow>,
@@ -625,6 +659,7 @@ fn inscription(
 }
 
 impl ProblemSummary {
+    // verus-boundary 793b262daab2770422b6f065655ce80c451e19090763953a63798acb9b70495c Decode the publication row, its status, localized fields and repository link for the catalog response.
     fn from_row(mut row: SummaryRow, locale: &str) -> Result<Self> {
         let literature = row.literature.public(locale);
         literature.append_tags(&mut row.tags, row.status);
@@ -648,6 +683,7 @@ impl ProblemSummary {
     }
 }
 
+// verus-boundary 7151358a860c774375f653f8c71ef3d50cec2f1f5ee94152d05cbc28dd907850 Map the canonical problem ID grammar result to the published HTTP value or invalid-record error.
 pub(crate) fn public_problem_id(problem_id: String) -> Result<String> {
     crate::problem_ids::valid(&problem_id)
         .then_some(problem_id)
@@ -683,6 +719,7 @@ struct ProblemPage {
     ),
     responses((status = 200, description = "Page of published problems matching the requested filters", body = ProblemPage), (status = 400, description = "Invalid catalog query"), (status = 503, description = "Catalog unavailable"))
 )]
+// verus-boundary 0b2a2ab183799163ff146b15c5709123a67a2d583632edd78aa94d2d56f4a728 Execute the MongoDB catalog pipeline and use the verified page and evidence rules for the HTTP page.
 async fn list(State(app): State<App>, RawQuery(raw): RawQuery) -> CatalogResult<Json<ProblemPage>> {
     let browse = Browse::parse(raw.as_deref()).map_err(|e| CatalogFailure::data("query", e))?;
     let collection = app.public_problems.tagged_collection(&app.store).await?;
@@ -814,6 +851,7 @@ pub(super) struct CatalogOverview {
     inscribed_discoverers: u64,
 }
 
+// verus-boundary 8d49ab639f07f39399d21cfc599c7e1b5cc2f7248386320a144a9508d56f73b7 Read the durably published overview through the catalog ledger adapter.
 async fn overview(
     State(app): State<App>,
     RawQuery(raw): RawQuery,
@@ -824,6 +862,7 @@ async fn overview(
     app.catalog_overview.read().await.map(Json)
 }
 
+// verus-boundary 19762840419eec14945a1205e5850652c1f86d81f8e07d3fd582babf0dc57561 Aggregate the catalog in MongoDB and validate the response with overview_totals_consistent.
 pub(super) async fn catalog_overview(
     store: &store::Store,
     updated_at: String,
@@ -881,6 +920,7 @@ struct SubjectRow {
 }
 
 impl SubjectRow {
+    // verus-boundary 4e3ffbbe6f13b7e7cdf460314116847566d8437d764a93794b44292e70f1c64a Read localized labels from the MongoDB projection using display_locales fallback order.
     fn label(&self, locale: &str) -> &str {
         display_locales(locale)
             .find_map(|code| self.labels.get(code).and_then(Option::as_deref))
@@ -888,6 +928,7 @@ impl SubjectRow {
     }
 }
 
+// verus-boundary 72aa421b50f3fd1b509c7d778672161b6eb5cb6b3ca6ac4f9ae375bc818c1105 Obtain the taxonomy actor snapshot and encode the selected subject options for the HTTP query.
 async fn subjects(State(app): State<App>, RawQuery(raw): RawQuery) -> Result<Json<Subjects>> {
     let mut locale = None;
     let mut filters = TagFilters::default();
@@ -921,6 +962,7 @@ async fn subjects(State(app): State<App>, RawQuery(raw): RawQuery) -> Result<Jso
     }))
 }
 
+// verus-boundary e268d3c86eb5fe35f62ad36a8e0f2876c12c735ff3bcde744458d80cee83ff39 Execute the MongoDB aggregation for localized subject keys and labels.
 async fn subject_rows(collection: &Collection<Document>) -> Result<Vec<SubjectRow>> {
     // Any ready problem can supply a label. Choose one deterministic label per locale.
     let mut group = doc! {"_id": "$subjects"};
@@ -965,6 +1007,7 @@ struct TagOptions {
     tags: Vec<TagOption>,
 }
 
+// verus-boundary c8b83566b24f13805f185539636ce054a6c501b7c8b400b0b656b7d22db5631b Decode filters and project the taxonomy snapshot using verified editorial priorities and option capacity.
 async fn tags(State(app): State<App>, RawQuery(raw): RawQuery) -> Result<Json<TagOptions>> {
     let mut locale = None;
     let mut filters = TagFilters::default();
@@ -1053,6 +1096,7 @@ impl SnapshotSource for TaxonomySource {
     const UNAVAILABLE: ApiError = INVALID_RECORD;
     const TIMING_OPERATION: &'static str = "snapshot_taxonomy";
 
+    // verus-boundary 417b072aabcac75fc101530d9f812dc7aa27bc04f6028948c9f15e72eb1f95b0 Read both taxonomy projections from MongoDB for the periodic snapshot actor.
     async fn load(&self, _: DateTime) -> Result<Self::Snapshot> {
         let collection = self.1.tagged_collection(&self.0).await?;
         let (tags, subjects) =
@@ -1061,6 +1105,7 @@ impl SnapshotSource for TaxonomySource {
     }
 }
 
+// verus-boundary 057cbb3098b9b0568036666e83fe6ff6500d7b5a704f0245b3fc70a808b9daf7 Decode the aggregation results for registered editorial tag options and their aliases.
 async fn editorial_tag_rows(collection: &Collection<Document>) -> Result<Vec<EditorialTagRow>> {
     let mut pipeline = vec![
         doc! {"$match": ready()},
@@ -1204,6 +1249,7 @@ struct AcceptedSolution {
 }
 
 impl AcceptedSolutionReceipt {
+    // verus-boundary a88de1fc2db9697974cdc415d6474d61bc9862da118fb02d2be58800cb1787ff Serialize the receipt's pull request and merge commit as validated GitHub URLs.
     fn public(self, repository: &Url) -> Result<AcceptedSolution> {
         Ok(AcceptedSolution {
             pull_request_url: github_link(repository, ["pull", &self.pull_request_number])?,
@@ -1253,6 +1299,7 @@ struct ProblemDetail {
     inscription: Option<ProofInscription>,
 }
 
+// verus-boundary ea206c16fb6490cf0c2f029223181ce03728f196db44338c387b1824dc2079ba Decode URL components and apply external_url policy before exposing the parsed link.
 fn external_url(text: &str) -> Option<Url> {
     let url = Url::parse(text).ok()?;
     policy::external_url(
@@ -1266,6 +1313,7 @@ fn external_url(text: &str) -> Option<Url> {
 
 // Stored GitHub repository links have an HTTPS origin and exactly two
 // GitHub path segments. Apply this before grouping or truncating receipts.
+// verus-boundary 1e85003c2ae556ab3beb454fb3eedc215ba06a54eb5d5314c1862980ccdbd87e Encode the accepted GitHub origin and path grammar in a MongoDB regular-expression predicate.
 pub(crate) fn valid_repository_url(field: &str) -> Document {
     doc! {"$regexMatch": {
         "input": {"$cond": [{"$eq": [{"$type": field}, "string"]}, field, ""]},
@@ -1273,6 +1321,7 @@ pub(crate) fn valid_repository_url(field: &str) -> Document {
     }}
 }
 
+// verus-boundary 3094027e7e7fe9e022d1d1bbaedf271b01d85839d6b262695b7cb27fd1abc694 Normalize parsed URL components after the verified GitHub origin and repository_path checks.
 pub(crate) fn repository_url(text: &str) -> Option<Url> {
     let mut base = external_url(text)?;
     if !policy::github_origin(
@@ -1284,13 +1333,16 @@ pub(crate) fn repository_url(text: &str) -> Option<Url> {
     }
     let path = base.path().trim_end_matches('/');
     let mut parts = path.strip_prefix('/')?.split('/');
-    if !parts.by_ref().take(2).all(|s| {
+    let components = parts.by_ref().take(2).all(|s| {
         !s.is_empty()
             && s.bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
-    }) || path.matches('/').count() != 2
-        || parts.next().is_some()
-    {
+    });
+    if !policy::portal::repository_path(
+        path.matches('/').count(),
+        components,
+        parts.next().is_some(),
+    ) {
         return None;
     }
     let path = path.to_owned();
@@ -1298,6 +1350,7 @@ pub(crate) fn repository_url(text: &str) -> Option<Url> {
     Some(base)
 }
 
+// verus-boundary 2fc570bc829b7c1a9230c1260e021cc4a09dffbce96739ff083b4a97b54ef4a7 Append validated path segments with the URL library and serialize the resulting link.
 pub(crate) fn github_link(
     root: &Url,
     parts: impl IntoIterator<Item = impl AsRef<str>>,
@@ -1327,6 +1380,7 @@ struct DetailQuery {
     disproof: Option<String>,
 }
 
+// verus-boundary 37424dbf5ca21c78cce0987b22f9e1a2136d56ba1e7076a20e3a948f006900b1 Decode language and evidence cursors from the HTTP detail query.
 fn detail_query(raw: Option<&str>) -> Result<DetailQuery> {
     let mut query = DetailQuery::default();
     for (key, value) in params(raw, 4096)? {
@@ -1353,6 +1407,7 @@ struct EvidencePage {
     next_before: Option<String>,
 }
 
+// verus-boundary f80c1cbcbfb6b3da4adcdc1960ed9d5e642d4cdeedb1a0c4afc16fee928b8375 Obtain and decode the next ordered MongoDB receipt page.
 async fn evidence_page(
     collection: &Collection<ProofRecord>,
     mut filter: Document,
@@ -1403,6 +1458,7 @@ async fn evidence_page(
     ),
     responses((status = 200, description = "Published problem details for the requested identifier", body = ProblemDetail), (status = 400, description = "Invalid detail query"), (status = 404, description = "No published problem for that identifier"), (status = 503, description = "Catalog unavailable"))
 )]
+// verus-boundary f99a6d9a119eeed71a2a156d43111cb840b8e622cbc9ae59ce0bec560766c570 Read a single ready problem and its evidence, then construct the localized HTTP response.
 async fn detail(
     State(app): State<App>,
     Path(value): Path<String>,
@@ -1578,6 +1634,7 @@ async fn detail(
 )]
 pub struct ProblemCatalog;
 
+// verus-boundary cbfa84529674f6ef129cfc3689f3034a885d4e86050f5b8cffb472d357aeafe1 Register the public problem catalog, taxonomy, overview and detail routes with Axum.
 pub fn routes() -> Router<App> {
     Router::new()
         .route("/api/v1/problems", get(list))

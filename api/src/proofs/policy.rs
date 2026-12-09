@@ -1,8 +1,9 @@
 //! Decisions shared by HTTP intake, receipt publication and merge reconciliation.
 //! Adapters provide observations from the exact registered repository and attempt.
 
+#![cfg_attr(verus_keep_ghost, feature(proc_macro_hygiene))]
 #[cfg(verus_keep_ghost)]
-use vstd::prelude::*;
+use vstd::{prelude::*, string::StringSliceAdditionalSpecFns};
 
 pub enum Workflow {
     Independent,
@@ -472,11 +473,11 @@ verus! {
         let topic = possible_workflow(Some(Workflow::Topic), Some(Event::PullTarget));
         assert(!push && topic);
 
-        let proof = publication(true, false, true, true, false);
+        let proved = publication(true, false, true, true, false);
         let disproof = publication(true, false, true, false, true);
         let upgrade = publication(true, true, true, false, false);
         let unknown = publication(true, false, true, false, false);
-        assert(proof matches Publication::Proof);
+        assert(proved matches Publication::Proof);
         assert(disproof matches Publication::Disproof);
         assert(upgrade matches Publication::Maintenance);
         assert(unknown matches Publication::Reject);
@@ -508,5 +509,501 @@ verus! {
         assert(blocked matches MergeRecovery::Unknown);
         assert(confirmed matches MergeRecovery::Confirm);
         assert(eligible matches MergeRecovery::Prepare);
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum EvidenceId {
+    Git,
+    Digest,
+    Archived,
+    Public(bool),
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn format_width(form: EvidenceId, n: nat) -> bool {
+        match form {
+            EvidenceId::Git => n == 40 || n == 64,
+            EvidenceId::Digest => n == 64,
+            EvidenceId::Archived => 1 <= n <= 20,
+            EvidenceId::Public(fits) => fits && 1 <= n <= 20,
+        }
+    }
+    pub open spec fn format_byte(form: EvidenceId, pos: int, b: u8) -> bool {
+        match form {
+            EvidenceId::Git | EvidenceId::Digest => 48 <= b <= 57 || 97 <= b <= 102,
+            _ => 48 <= b <= 57 && (pos != 0 || b != 48),
+        }
+    }
+
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == format_byte(form, i as int, b)))]
+fn evidence_byte(form: EvidenceId, i: usize, b: u8) -> bool {
+    match form {
+        EvidenceId::Git | EvidenceId::Digest => matches!(b,48..=57 | 97..=102),
+        _ => (48..=57).contains(&b) && (i != 0 || b != 48),
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (format_width(form, s.spec_bytes().len())
+        && (forall|i:int| 0 <= i < s.spec_bytes().len() ==> format_byte(form, i, #[trigger] s.spec_bytes()[i]))
+    ),
+))]
+pub fn evidence_id(form: EvidenceId, s: &str) -> bool {
+    let bytes = s.as_bytes();
+    let len = bytes.len();
+    let width = match form {
+        EvidenceId::Git => len == 40 || len == 64,
+        EvidenceId::Digest => len == 64,
+        EvidenceId::Archived => (1..=20).contains(&len),
+        EvidenceId::Public(fits) => fits && (1..=20).contains(&len),
+    };
+    if !width {
+        return false;
+    }
+    let mut i = 0;
+    #[cfg_attr(verus_keep_ghost, verus_spec(invariant
+        i <= len, len == bytes@.len(), bytes@ == s.spec_bytes(),
+        format_width(form, len as nat),
+        forall|k:int| 0 <= k < i ==> format_byte(form, k, #[trigger] bytes@[k]),
+        decreases len-i,
+    ))]
+    while i < len {
+        if !evidence_byte(form, i, bytes[i]) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (status == 408 || status == 429 || status == 500
+        || status == 502 || status == 503 || status == 504)))]
+pub fn temporary_provider_status(status: u16) -> bool {
+    matches!(status, 408 | 429 | 500 | 502 | 503 | 504)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (https && port == Some(443u16) && !credentials && !fragment && storage_domain)))]
+pub fn artifact_host(
+    https: bool,
+    port: Option<u16>,
+    credentials: bool,
+    fragment: bool,
+    storage_domain: bool,
+) -> bool {
+    https && port == Some(443u16) && !credentials && !fragment && storage_domain
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (so_far as int + chunk <= limit)))]
+pub fn chunk_fits(so_far: usize, chunk: usize, limit: usize) -> bool {
+    so_far <= limit && chunk <= limit - so_far
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (id > 0 && !expired && 1 <= size <= limit
+    && digest != Some(false) && run != Some(false))))]
+pub fn artifact_compatible(
+    id: u64,
+    expired: bool,
+    size: usize,
+    limit: usize,
+    digest: Option<bool>,
+    run: Option<bool>,
+) -> bool {
+    id != 0
+        && !expired
+        && (1..=limit).contains(&size)
+        && digest.unwrap_or(true)
+        && run.unwrap_or(true)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (source && upstream && suite && artifact && digest && inputs)))]
+pub fn receipt_evidence(
+    source: bool,
+    upstream: bool,
+    suite: bool,
+    artifact: bool,
+    digest: bool,
+    inputs: bool,
+) -> bool {
+    source && upstream && suite && artifact && digest && inputs
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (repo && installation && target && digest && baseline && citation != Some(false))))]
+pub fn catalog_receipt(
+    repo: bool,
+    installation: bool,
+    target: bool,
+    digest: bool,
+    baseline: bool,
+    citation: Option<bool>,
+) -> bool {
+    repo && installation && target && digest && baseline && citation.unwrap_or(true)
+}
+
+/// Compare the complete UTF-8 representation of fixed protocol identifiers.
+#[cfg_attr(verus_keep_ghost, verus_spec(matches => ensures matches == (left.spec_bytes() == right.spec_bytes())))]
+fn same_text(left: &str, right: &str) -> bool {
+    let a = left.as_bytes();
+    let b = right.as_bytes();
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i = 0;
+    #[cfg_attr(verus_keep_ghost, verus_spec(invariant
+        a@.len() == b@.len(), i <= a@.len(), a@ == left.spec_bytes(), b@ == right.spec_bytes(),
+        forall|k:int| 0 <= k < i ==> #[trigger] a@[k] == b@[k], decreases a@.len()-i,
+    ))]
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! { assert(a@ == b@); }
+    true
+}
+
+#[cfg_attr(
+    not(verus_keep_ghost),
+    derive(serde::Deserialize, serde::Serialize, utoipa::ToSchema)
+)]
+#[cfg_attr(not(verus_keep_ghost), serde(rename_all = "lowercase"))]
+#[derive(Clone, Copy)]
+#[cfg_attr(not(verus_keep_ghost), derive(PartialEq, Eq))]
+pub(crate) enum ProofVerdict {
+    Proved,
+    Disproved,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(v => ensures
+        (v matches Some(ProofVerdict::Proved)) == (value.spec_bytes() == "proved".spec_bytes()),
+        (v matches Some(ProofVerdict::Disproved)) == (value.spec_bytes() == "disproved".spec_bytes() && value.spec_bytes() != "proved".spec_bytes()),
+    ))]
+pub(crate) fn parse_verdict(value: &str) -> Option<ProofVerdict> {
+    if same_text(value, "proved") {
+        Some(ProofVerdict::Proved)
+    } else if same_text(value, "disproved") {
+        Some(ProofVerdict::Disproved)
+    } else {
+        None
+    }
+}
+
+impl ProofVerdict {
+    #[cfg_attr(verus_keep_ghost, verus_spec(s => ensures
+        s == if self is Proved { "proved" } else { "disproved" },
+    ))]
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Proved => "proved",
+            Self::Disproved => "disproved",
+        }
+    }
+}
+
+#[cfg_attr(
+    not(verus_keep_ghost),
+    derive(Clone, Default, serde::Deserialize, serde::Serialize, utoipa::ToSchema)
+)]
+#[cfg_attr(not(verus_keep_ghost), serde(rename_all = "camelCase"))]
+pub(crate) struct ProofHonorsTotals {
+    pub(crate) accepted_solutions: u64,
+    pub(crate) formalizations: u64,
+    pub(crate) open_resolutions: u64,
+    pub(crate) uncategorized: u64,
+    pub(crate) proved: u64,
+    pub(crate) disproved: u64,
+}
+
+impl ProofHonorsTotals {
+    /// Return all six updated counters together when each increment fits.
+    #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+        result.is_some() == (self.accepted_solutions < u64::MAX &&
+            (!formal || self.formalizations < u64::MAX) &&
+            (formal || !open || self.open_resolutions < u64::MAX) &&
+            (formal || open || self.uncategorized < u64::MAX) &&
+            ((verdict is Disproved) || self.proved < u64::MAX) &&
+            ((verdict is Proved) || self.disproved < u64::MAX)),
+        result matches Some(next) ==> (
+            next.accepted_solutions as int == self.accepted_solutions as int + 1 &&
+            next.formalizations as int == self.formalizations as int + if formal { 1int } else { 0int } &&
+            next.open_resolutions as int == self.open_resolutions as int + if !formal && open { 1int } else { 0int } &&
+            next.uncategorized as int == self.uncategorized as int + if !formal && !open { 1int } else { 0int } &&
+            next.proved as int == self.proved as int + if verdict is Proved { 1int } else { 0int } &&
+            next.disproved as int == self.disproved as int + if verdict is Disproved { 1int } else { 0int }),
+        result matches Some(next) ==> (
+            (self.formalizations as int + self.open_resolutions + self.uncategorized == self.accepted_solutions
+                ==> next.formalizations as int + next.open_resolutions + next.uncategorized == next.accepted_solutions) &&
+            (self.proved as int + self.disproved == self.accepted_solutions
+                ==> next.proved as int + next.disproved == next.accepted_solutions)),
+    ))]
+    pub(crate) fn checked_add(
+        &self,
+        formal: bool,
+        open: bool,
+        verdict: ProofVerdict,
+    ) -> Option<Self> {
+        Some(Self {
+            accepted_solutions: self.accepted_solutions.checked_add(1)?,
+            formalizations: self.formalizations.checked_add(formal as u64)?,
+            open_resolutions: self
+                .open_resolutions
+                .checked_add((!formal && open) as u64)?,
+            uncategorized: self.uncategorized.checked_add((!formal && !open) as u64)?,
+            proved: self
+                .proved
+                .checked_add(matches!(verdict, ProofVerdict::Proved) as u64)?,
+            disproved: self
+                .disproved
+                .checked_add(matches!(verdict, ProofVerdict::Disproved) as u64)?,
+        })
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (reason.spec_bytes() == "installation_read_temporarily_unavailable".spec_bytes()
+    || reason.spec_bytes() == "github_temporarily_unavailable".spec_bytes()
+    || reason.spec_bytes() == "workflow_source_pending".spec_bytes()
+    || reason.spec_bytes() == "artifact_upload_pending".spec_bytes()
+    || reason.spec_bytes() == "artifact_unavailable".spec_bytes()
+    || reason.spec_bytes() == "main_activity_pending".spec_bytes()
+    || reason.spec_bytes() == "merge_candidate_pending".spec_bytes()
+    || reason.spec_bytes() == "proof_merge_in_progress".spec_bytes()
+    || reason.spec_bytes() == "proof_merge_outcome_unknown".spec_bytes()
+    || reason.spec_bytes() == "proof_merge_checks_pending".spec_bytes()),))]
+pub(crate) fn retryable(reason: &str) -> bool {
+    same_text(reason, "installation_read_temporarily_unavailable")
+        || same_text(reason, "github_temporarily_unavailable")
+        || same_text(reason, "workflow_source_pending")
+        || same_text(reason, "artifact_upload_pending")
+        || same_text(reason, "artifact_unavailable")
+        || same_text(reason, "main_activity_pending")
+        || same_text(reason, "merge_candidate_pending")
+        || same_text(reason, "proof_merge_in_progress")
+        || same_text(reason, "proof_merge_outcome_unknown")
+        || same_text(reason, "proof_merge_checks_pending")
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (independent && pull)))]
+pub fn capture_source(independent: bool, pull: bool) -> bool {
+    independent && pull
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (topic && target)))]
+pub fn topic_workflow(topic: bool, target: bool) -> bool {
+    topic && target
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (base_matches && merge_base_matches && complete)))]
+pub fn upgrade_trees(base_matches: bool, merge_base_matches: bool, complete: bool) -> bool {
+    base_matches && merge_base_matches && complete
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (count == expected && entries_match)))]
+pub fn upgrade_paths(count: usize, expected: usize, entries_match: bool) -> bool {
+    count == expected && entries_match
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (source && old_blob && new_blob && same_mode && regular && installed)))]
+pub fn managed_file(
+    source: bool,
+    old_blob: bool,
+    new_blob: bool,
+    same_mode: bool,
+    regular: bool,
+    installed: bool,
+) -> bool {
+    source && old_blob && new_blob && same_mode && regular && installed
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (changed && complete)))]
+pub fn managed_release(changed: bool, complete: bool) -> bool {
+    changed && complete
+}
+
+pub enum VersionLine {
+    Preserve,
+    Replace,
+    Duplicate,
+}
+#[cfg_attr(verus_keep_ghost, verus_spec(line => ensures
+    (line is Preserve) == (!template || !assignment), (line is Replace) == (template && assignment && !changed),
+    (line is Duplicate) == (template && assignment && changed),
+))]
+pub fn version_line(template: bool, assignment: bool, changed: bool) -> VersionLine {
+    if !template || !assignment {
+        VersionLine::Preserve
+    } else if changed {
+        VersionLine::Duplicate
+    } else {
+        VersionLine::Replace
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (unchanged || managed)))]
+pub fn manifest_entry(unchanged: bool, managed: bool) -> bool {
+    unchanged || managed
+}
+
+/// A webhook byte is interpreted as JSON structure only outside a quoted string.
+#[derive(Clone, Copy)]
+pub struct Nesting {
+    pub depth: usize,
+    pub quoted: bool,
+    pub escaped: bool,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(next => ensures
+    next.is_none() == (!state.quoted && (((b == 123 || b == 91) && state.depth >= limit)
+        || ((b == 125 || b == 93) && state.depth == 0))),
+    next matches Some(n) ==> n.depth as int == state.depth as int +
+        if !state.quoted && (b == 123 || b == 91) { 1 } else if !state.quoted && (b == 125 || b == 93) { -1 } else { 0 },
+    next matches Some(n) ==> n.quoted == (if state.quoted { state.escaped || b != 34 } else { b == 34 }),
+    next matches Some(n) ==> n.escaped == (state.quoted && !state.escaped && b == 92),
+))]
+pub fn nesting(state: Nesting, b: u8, limit: usize) -> Option<Nesting> {
+    let mut depth = state.depth;
+    if !state.quoted {
+        if b == 123 || b == 91 {
+            if depth >= limit {
+                return None;
+            }
+            depth += 1;
+        } else if b == 125 || b == 93 {
+            if depth == 0 {
+                return None;
+            }
+            depth -= 1;
+        }
+    }
+    Some(Nesting {
+        depth,
+        quoted: if state.quoted {
+            state.escaped || b != 34
+        } else {
+            b == 34
+        },
+        escaped: state.quoted && !state.escaped && b == 92,
+    })
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (path && repo &&
+    (url_absent || pinned || (allow_unpinned && has_reference)))))]
+pub fn source_file(
+    path: bool,
+    repo: bool,
+    url_absent: bool,
+    pinned: bool,
+    allow_unpinned: bool,
+    has_reference: bool,
+) -> bool {
+    path && repo && (url_absent || pinned || (allow_unpinned && has_reference))
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == ((legacy && known_release && original_checker)
+    || (topic && workflow_sha && registered_checker))))]
+pub fn trusted_workflow(
+    legacy: bool,
+    topic: bool,
+    known_release: bool,
+    original_checker: bool,
+    workflow_sha: bool,
+    registered_checker: bool,
+) -> bool {
+    (legacy && known_release && original_checker) || (topic && workflow_sha && registered_checker)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (missing || (valid_sha && resolves))))]
+pub fn receipt_upstream(missing: bool, valid_sha: bool, resolves: bool) -> bool {
+    missing || (valid_sha && resolves)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (!already_accepted && verified_verdict)))]
+pub fn record_first(already_accepted: bool, verified_verdict: bool) -> bool {
+    !already_accepted && verified_verdict
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (actual == expected)))]
+pub fn upload_position(actual: u64, expected: u64) -> bool {
+    actual == expected
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (count == 1)))]
+pub fn unique_artifact(count: usize) -> bool {
+    count == 1
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (name_matches && unique)))]
+pub fn artifact_name(name_matches: bool, unique: bool) -> bool {
+    name_matches && unique
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (reason.spec_bytes() == "github_temporarily_unavailable".spec_bytes()
+    || reason.spec_bytes() == "repository_permission_unverified".spec_bytes() || reason.spec_bytes() == "proof_merge_provider_unavailable".spec_bytes())))]
+pub fn merge_unavailable(reason: &str) -> bool {
+    same_text(reason, "github_temporarily_unavailable")
+        || same_text(reason, "repository_permission_unverified")
+        || same_text(reason, "proof_merge_provider_unavailable")
+}
+
+pub enum RegistryChange {
+    Advance,
+    EnableUpdates,
+    Reject,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(updated => ensures
+    (updated is EnableUpdates) == (base == Checker::Updates && (flag_absent || flag_disabled)),
+    (updated is Advance) == ((base == Checker::Original && flag_absent)
+        || (base != Checker::Original && !(base == Checker::Updates && (flag_absent || flag_disabled))
+            && flag_enabled && admitted_next)),
+))]
+pub fn registry_change(
+    base: Checker,
+    flag_absent: bool,
+    flag_disabled: bool,
+    flag_enabled: bool,
+    admitted_next: bool,
+) -> RegistryChange {
+    if matches!(base, Checker::Updates) && (flag_absent || flag_disabled) {
+        RegistryChange::EnableUpdates
+    } else if (matches!(base, Checker::Original) && flag_absent)
+        || (!matches!(base, Checker::Original) && flag_enabled && admitted_next)
+    {
+        RegistryChange::Advance
+    } else {
+        RegistryChange::Reject
+    }
+}
+
+#[derive(Clone, Copy)]
+#[cfg_attr(not(verus_keep_ghost), derive(serde::Serialize))]
+pub(crate) struct ReceiptStatus {
+    pub(crate) status: &'static str,
+    #[cfg_attr(not(verus_keep_ghost), serde(skip_serializing_if = "Option::is_none"))]
+    pub(crate) reason: Option<&'static str>,
+    #[cfg_attr(not(verus_keep_ghost), serde(skip))]
+    pub(crate) merge_pending: bool,
+}
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+        result.status == (if verdict is Proved { "proved" } else { "disproved" }),
+        result.reason.is_none(), !result.merge_pending))]
+pub(crate) fn verified_receipt(verdict: ProofVerdict) -> ReceiptStatus {
+    ReceiptStatus {
+        status: verdict.as_str(),
+        reason: None,
+        merge_pending: false,
+    }
+}
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+        result.status == "unverified", result.reason == Some(reason), !result.merge_pending))]
+pub(crate) fn pending_receipt(reason: &'static str) -> ReceiptStatus {
+    ReceiptStatus {
+        status: "unverified",
+        reason: Some(reason),
+        merge_pending: false,
     }
 }
