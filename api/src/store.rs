@@ -18,6 +18,42 @@ const ID_UNAVAILABLE: ApiError =
 const PROBLEM_ID_PREFIX: &str = "problemIdPrefix";
 const PUBLICATION_REQUEST: &str = "publicationRequest";
 
+#[derive(Debug)]
+pub(crate) struct CatalogReadError {
+    response: ApiError,
+    pub(crate) mongo_error_code: Option<i32>,
+}
+
+impl From<mongodb::error::Error> for CatalogReadError {
+    fn from(error: mongodb::error::Error) -> Self {
+        let mongo_error_code = match error.kind.as_ref() {
+            ErrorKind::Command(error) => Some(error.code),
+            ErrorKind::Write(WriteFailure::WriteConcernError(error)) => Some(error.code),
+            ErrorKind::Write(WriteFailure::WriteError(error)) => Some(error.code),
+            _ => None,
+        };
+        Self {
+            response: error.into(),
+            mongo_error_code,
+        }
+    }
+}
+
+impl From<ApiError> for CatalogReadError {
+    fn from(response: ApiError) -> Self {
+        Self {
+            response,
+            mongo_error_code: None,
+        }
+    }
+}
+
+impl From<CatalogReadError> for ApiError {
+    fn from(error: CatalogReadError) -> Self {
+        error.response
+    }
+}
+
 pub(crate) fn duplicate_key(error: &mongodb::error::Error) -> bool {
     match error.kind.as_ref() {
         ErrorKind::Command(error) => error.code == 11000,
@@ -98,7 +134,7 @@ impl Store {
             .await
     }
 
-    pub(crate) async fn migrate_problem_tags(&self) -> Result<()> {
+    pub(crate) async fn migrate_problem_tags(&self) -> std::result::Result<(), CatalogReadError> {
         let problems = self.durable_collection(PROBLEMS);
         let migrated = publishing::migrate_tag_keys(&problems).await?;
         // Inventory is diagnostic. Its deadline is independent of the migration writes.

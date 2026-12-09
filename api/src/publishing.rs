@@ -1122,7 +1122,9 @@ fn migrated_tags(row: &Document) -> Result<Document> {
 
 // The original subject keys, translations and proof documents are inputs only.
 // Match the entire observed tag state so concurrent publishers or replicas cannot be overwritten.
-pub(crate) async fn migrate_tag_keys(collection: &mongodb::Collection<Document>) -> Result<u64> {
+pub(crate) async fn migrate_tag_keys(
+    collection: &mongodb::Collection<Document>,
+) -> std::result::Result<u64, store::CatalogReadError> {
     let pending = pending_tag_migration();
     let fields = [
         "tags",

@@ -7,6 +7,7 @@ use crate::proofs::{
 };
 use crate::publishing::MAX_SUBJECT_BYTES;
 use crate::snapshots::{GetSnapshot, PeriodicSnapshot, SnapshotSource};
+use crate::store::CatalogReadError;
 use crate::tags::{system_key, system_tags, Tag, TagCategory};
 use axum::extract::{Path, RawQuery};
 use futures_util::TryStreamExt;
@@ -42,7 +43,10 @@ pub struct PublicProblems {
 }
 
 impl PublicProblems {
-    pub(crate) async fn collection(&self, store: &store::Store) -> Result<&Collection<Document>> {
+    pub(crate) async fn collection(
+        &self,
+        store: &store::Store,
+    ) -> mongodb::error::Result<&Collection<Document>> {
         self.collection
             .get_or_try_init(|| async {
                 let collection = store.db.collection_with_options(
@@ -71,7 +75,7 @@ impl PublicProblems {
     pub(crate) async fn tagged_collection(
         &self,
         store: &store::Store,
-    ) -> Result<&Collection<Document>> {
+    ) -> std::result::Result<&Collection<Document>, CatalogReadError> {
         let collection = self.collection(store).await?;
         self.tags_prepared
             .get_or_try_init(|| store.migrate_problem_tags())
@@ -584,6 +588,25 @@ struct ProblemPage {
     previous_after: Option<String>,
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct CatalogPageFailure {
+    pub(super) stage: &'static str,
+    pub(super) mongo_error_code: Option<i32>,
+}
+
+impl CatalogPageFailure {
+    fn response(stage: &'static str, error: impl Into<CatalogReadError>) -> Response {
+        let error = error.into();
+        let failure = Self {
+            stage,
+            mongo_error_code: error.mongo_error_code,
+        };
+        let mut response = ApiError::from(error).into_response();
+        response.extensions_mut().insert(failure);
+        response
+    }
+}
+
 /// Browse published problems. The default view shows unproved problems.
 #[utoipa::path(get, path = "/api/v1/problems", operation_id = "listProofProblems",
     params(
@@ -605,9 +628,16 @@ struct ProblemPage {
     ),
     responses((status = 200, description = "Page of published problems matching the requested filters", body = ProblemPage), (status = 400, description = "Invalid catalog query"), (status = 503, description = "Catalog unavailable"))
 )]
-async fn list(State(app): State<App>, RawQuery(raw): RawQuery) -> Result<Json<ProblemPage>> {
-    let browse = Browse::parse(raw.as_deref())?;
-    let collection = app.public_problems.tagged_collection(&app.store).await?;
+async fn list(
+    State(app): State<App>,
+    RawQuery(raw): RawQuery,
+) -> std::result::Result<Json<ProblemPage>, Response> {
+    let browse = Browse::parse(raw.as_deref()).map_err(IntoResponse::into_response)?;
+    let collection = app
+        .public_problems
+        .tagged_collection(&app.store)
+        .await
+        .map_err(|error| CatalogPageFailure::response("collection_init", error))?;
     let sort = if matches!(browse.direction, policy::Direction::Newer) {
         1
     } else {
@@ -688,14 +718,25 @@ async fn list(State(app): State<App>, RawQuery(raw): RawQuery) -> Result<Json<Pr
             "repository.url": 1, "acceptedProof": {"$arrayElemAt": ["$acceptedSolutionReceipt", 0]}
         }},
     ]);
-    let mut rows: Vec<SummaryRow> = collection
+    let mut cursor = collection
         .aggregate(pipeline)
-        .with_type()
+        .with_type::<SummaryRow>()
         .collation(catalog_collation())
         .max_time(MAX_TIME)
-        .await?
-        .try_collect()
-        .await?;
+        .await
+        .map_err(|error| CatalogPageFailure::response("aggregate", error))?;
+    let mut rows = Vec::new();
+    while cursor
+        .advance()
+        .await
+        .map_err(|error| CatalogPageFailure::response("cursor_read", error))?
+    {
+        rows.push(
+            cursor
+                .deserialize_current()
+                .map_err(|error| CatalogPageFailure::response("record_decode", error))?,
+        );
+    }
     let more = crate::pagination::retain_page(&mut rows, browse.limit).is_some();
     if matches!(browse.direction, policy::Direction::Newer) {
         rows.reverse();
@@ -703,7 +744,8 @@ async fn list(State(app): State<App>, RawQuery(raw): RawQuery) -> Result<Json<Pr
     let problems = rows
         .into_iter()
         .map(|row| ProblemSummary::from_row(row, browse.locale))
-        .collect::<Result<Vec<_>>>()?;
+        .collect::<Result<Vec<_>>>()
+        .map_err(|error| CatalogPageFailure::response("record_decode", error))?;
     let cursors = policy::page_cursors(&browse.direction, !problems.is_empty(), more);
     let next_before = problems
         .last()

@@ -1,4 +1,5 @@
 use crate::auth::{DELEGATION_HEADER, IDENTITY_HEADER};
+use crate::problems::CatalogPageFailure;
 use axum::{
     extract::{MatchedPath, Request},
     middleware::Next,
@@ -68,8 +69,8 @@ pub(super) async fn request(request: Request, next: Next) -> Response {
     let status = response.status();
     let duration_ms = started.elapsed().as_millis() as u64;
     macro_rules! completion {
-        ($level:expr $(, $field:ident)*) => {
-            event!($level, event = "http_request", %request_id, method, route, status = status.as_u16(), duration_ms $(, $field)*)
+        ($level:expr $(, $($fields:tt)+)?) => {
+            event!($level, event = "http_request", %request_id, method, route, status = status.as_u16(), duration_ms $(, $($fields)+)?)
         };
     }
     if let (401 | 403, Some((identity_header_present, delegation_header_present))) =
@@ -81,7 +82,15 @@ pub(super) async fn request(request: Request, next: Next) -> Response {
             delegation_header_present
         );
     } else if status.is_server_error() {
-        completion!(Level::ERROR);
+        if let Some(failure) = response.extensions_mut().remove::<CatalogPageFailure>() {
+            completion!(
+                Level::ERROR,
+                catalog_stage = failure.stage,
+                mongo_error_code = failure.mongo_error_code
+            );
+        } else {
+            completion!(Level::ERROR);
+        }
     } else if status.is_client_error() {
         completion!(Level::WARN);
     } else if status.is_success() && route == "/api/healthz" {

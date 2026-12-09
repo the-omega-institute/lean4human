@@ -4337,6 +4337,98 @@ async fn organization_proxy_admin_changes_only_one_verified_service_account_gran
 mod paper_community;
 
 #[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn catalog_failure_logs_the_stage_and_safe_code_on_the_http_request() {
+    use mongodb::{bson::doc, options::IndexOptions, IndexModel};
+
+    let (env, db) = mongo_fixture().await;
+    let records = db.collection::<mongodb::bson::Document>("proofProblems");
+    let index = "public_ready_problem_id_order";
+    records
+        .create_index(
+            IndexModel::builder()
+                .keys(doc! {"title": 1})
+                .options(IndexOptions::builder().name(index.to_owned()).build())
+                .build(),
+        )
+        .await
+        .unwrap();
+    let app = Application::new(defaults(), &env).await.unwrap();
+    let service = router(app).await.unwrap();
+    let request_page = || async {
+        let request = Request::builder()
+            .uri("/api/v1/problems?status=all")
+            .header("x-request-id", "private-forged-id")
+            .body(Body::empty())
+            .unwrap();
+        let (response, events) =
+            crate::logging::tests::capture(service.clone().oneshot(request)).await;
+        let response = response.unwrap();
+        let id = response.headers()["x-request-id"].to_str().unwrap();
+        let mut events = events.iter().filter(|event| {
+            event["fields"]["event"] == "http_request" && event["fields"]["request_id"] == id
+        });
+        let fields = &events.next().unwrap()["fields"];
+        assert!(events.next().is_none());
+        assert_eq!(fields["route"], "/api/v1/problems");
+        assert_eq!(fields["status"], response.status().as_u16());
+        assert!(!fields.to_string().contains("private"));
+        assert!(!fields.to_string().contains(index));
+        let status = response.status();
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        (
+            status,
+            serde_json::from_slice::<Value>(&body).unwrap(),
+            fields.clone(),
+        )
+    };
+
+    let (status, body, fields) = request_page().await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(body, json!({"error": "database_unavailable"}));
+    assert_eq!(fields["catalog_stage"], "collection_init");
+    assert_eq!(fields["mongo_error_code"], 86);
+
+    records.drop_index(index).await.unwrap();
+    let (status, body, fields) = request_page().await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        body,
+        json!({"problems": [], "nextBefore": null, "previousAfter": null})
+    );
+    assert!(fields.get("catalog_stage").is_none());
+    assert!(fields.get("mongo_error_code").is_none());
+
+    let problem = records
+        .insert_one(doc! {
+            "problemId": "L4H-20261202-120100-ABCD-Failure",
+            "stage": "ready",
+            "title": ["private-title"],
+            "subjects": "private-subject",
+        })
+        .await
+        .unwrap()
+        .inserted_id;
+    let (status, body, fields) = request_page().await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(body, json!({"error": "database_unavailable"}));
+    assert_eq!(fields["catalog_stage"], "aggregate");
+    assert_eq!(fields["mongo_error_code"], 16883);
+
+    records
+        .update_one(doc! {"_id": problem}, doc! {"$set": {"subjects": []}})
+        .await
+        .unwrap();
+    let (status, body, fields) = request_page().await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(body, json!({"error": "database_unavailable"}));
+    assert_eq!(fields["catalog_stage"], "record_decode");
+    assert!(fields.get("mongo_error_code").is_none());
+
+    db.drop().await.unwrap();
+}
+
+#[tokio::test]
 async fn request_logs_correlate_each_response_using_only_safe_fields() {
     use std::io::{self, Write};
     use summer::tracing::instrument::WithSubscriber;
