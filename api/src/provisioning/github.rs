@@ -1,6 +1,8 @@
 use super::file_reads::{FileKey, ReadScope};
+use super::quota::{Bucket, Gate, Pause, Quota};
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
-use reqwest::{header::HeaderMap, Method, RequestBuilder, Response, StatusCode};
+use kameo::actor::ActorRef;
+use reqwest::{header::HeaderMap, Method, Response, StatusCode};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -26,6 +28,7 @@ const ERROR_BODY_TIMEOUT: Duration = Duration::from_millis(250);
 const REST_JSON_LIMIT: usize = 16 * 1024 * 1024;
 
 pub struct GitHub {
+    quota: Option<ActorRef<Quota>>,
     pub(super) origin: Url,
     http: reqwest::Client,
     app_id: String,
@@ -88,6 +91,8 @@ pub struct Failure {
     http_status: Option<u16>,
     #[serde(skip_serializing_if = "Option::is_none")]
     request_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) retry_at: Option<i64>,
     #[serde(skip)]
     transport_unavailable: bool,
 }
@@ -98,6 +103,7 @@ impl From<FailureCode> for Failure {
             code,
             http_status: None,
             request_id: None,
+            retry_at: None,
             transport_unavailable: false,
         }
     }
@@ -137,6 +143,10 @@ impl Failure {
             code,
             http_status: Some(response.status().as_u16()),
             request_id,
+            retry_at: response
+                .extensions()
+                .get::<Pause>()
+                .map(|pause| pause.until),
             transport_unavailable: false,
         }
     }
@@ -339,21 +349,18 @@ pub(crate) struct ProofAccess<'a> {
 }
 
 impl ProofAccess<'_> {
-    pub(crate) fn request(&self, method: Method, path: &str) -> reqwest::RequestBuilder {
+    pub(crate) fn request(&self, method: Method, path: &str) -> RequestBuilder {
         self.github.request(method, path).bearer_auth(&self.token)
     }
 
-    pub(crate) fn raw(&self, path: &str) -> reqwest::RequestBuilder {
+    pub(crate) fn raw(&self, path: &str) -> RequestBuilder {
+        let url = self
+            .github
+            .origin
+            .join(path)
+            .expect("fixed GitHub API path");
         self.github
-            .http
-            .get(
-                self.github
-                    .origin
-                    .join(path)
-                    .expect("fixed GitHub API path"),
-            )
-            .header("accept", "application/vnd.github.raw+json")
-            .header("x-github-api-version", "2022-11-28")
+            .request_url(Method::GET, url, "application/vnd.github.raw+json")
             .bearer_auth(&self.token)
     }
 
@@ -421,7 +428,7 @@ impl ProofAccess<'_> {
         number: u64,
         revisions: (&str, &str),
         status_url: &str,
-    ) -> Result<reqwest::RequestBuilder, Failure> {
+    ) -> Result<RequestBuilder, Failure> {
         let (base, head) = revisions;
         let conflict = FailureCode::ProofRulesetConflict;
         let unavailable = FailureCode::ProofRulesetUnavailable;
@@ -649,6 +656,52 @@ fn same_rule(actual: &Value, expected: &Value) -> bool {
         })
 }
 
+/// GitHub requests carry their installation gate through builder transformations.
+/// Signed download redirects and OAuth requests do not use installation credentials.
+pub(crate) struct RequestBuilder {
+    http: reqwest::RequestBuilder,
+    gate: Option<Gate>,
+}
+
+impl RequestBuilder {
+    pub(crate) fn external(http: reqwest::RequestBuilder) -> Self {
+        Self { http, gate: None }
+    }
+
+    fn bearer_auth(self, token: impl std::fmt::Display) -> Self {
+        Self {
+            http: self.http.bearer_auth(token),
+            ..self
+        }
+    }
+
+    pub(crate) fn json(self, value: &(impl Serialize + ?Sized)) -> Self {
+        Self {
+            http: self.http.json(value),
+            ..self
+        }
+    }
+
+    pub(crate) fn query(self, value: &(impl Serialize + ?Sized)) -> Self {
+        Self {
+            http: self.http.query(value),
+            ..self
+        }
+    }
+
+    pub(crate) fn headers(self, headers: HeaderMap) -> Self {
+        Self {
+            http: self.http.headers(headers),
+            ..self
+        }
+    }
+
+    #[cfg(test)]
+    fn build(self) -> reqwest::Result<reqwest::Request> {
+        self.http.build()
+    }
+}
+
 impl GitHub {
     pub fn new(settings: &crate::Settings) -> Result<Option<Self>, ConfigError> {
         let app = settings.get("GITHUB_APP_ID");
@@ -671,6 +724,7 @@ impl GitHub {
             .build()
             .map_err(|_| ConfigError)?;
         Ok(Some(Self {
+            quota: None,
             http,
             origin: Url::parse("https://api.github.com/").expect("constant GitHub origin"),
             app_id: app_id.clone(),
@@ -681,16 +735,37 @@ impl GitHub {
         }))
     }
 
-    fn request(&self, method: Method, path: &str) -> reqwest::RequestBuilder {
-        let url = self.origin.join(path).expect("fixed GitHub API path");
-        self.request_url(method, url)
+    pub(super) fn with_quota(mut self, db: &mongodb::Database) -> Result<Self, ConfigError> {
+        self.quota = Some(Quota::start(db, &self.installation_id).map_err(|_| ConfigError)?);
+        Ok(self)
     }
 
-    fn request_url(&self, method: Method, url: Url) -> reqwest::RequestBuilder {
-        self.http
+    fn request(&self, method: Method, path: &str) -> RequestBuilder {
+        let url = self.origin.join(path).expect("fixed GitHub API path");
+        self.request_url(method, url, "application/vnd.github+json")
+    }
+
+    fn request_url(&self, method: Method, url: Url, accept: &'static str) -> RequestBuilder {
+        let gate = self
+            .quota
+            .as_ref()
+            .filter(|_| url.origin() == self.origin.origin())
+            .map(|actor| {
+                Gate::new(
+                    actor,
+                    if url.path() == "/graphql" {
+                        Bucket::Graphql
+                    } else {
+                        Bucket::Core
+                    },
+                )
+            });
+        let http = self
+            .http
             .request(method, url)
-            .header("accept", "application/vnd.github+json")
-            .header("x-github-api-version", "2022-11-28")
+            .header("accept", accept)
+            .header("x-github-api-version", "2022-11-28");
+        RequestBuilder { http, gate }
     }
 
     pub(super) fn configure_file_routes(
@@ -1137,15 +1212,11 @@ impl<'a> ReadSession<'a> {
             .push("commits")
             .push(branch);
         self.github
-            .request_url(Method::GET, url)
+            .request_url(Method::GET, url, "application/vnd.github+json")
             .bearer_auth(&self.token)
     }
 
-    pub(super) fn target_read(
-        &self,
-        repository: &Repository,
-        path: &str,
-    ) -> reqwest::RequestBuilder {
+    pub(super) fn target_read(&self, repository: &Repository, path: &str) -> RequestBuilder {
         self.github
             .request(
                 Method::GET,
@@ -1154,12 +1225,15 @@ impl<'a> ReadSession<'a> {
             .bearer_auth(&self.token)
     }
 
-    pub(super) fn release_asset_request(&self, location: &str) -> Option<reqwest::RequestBuilder> {
+    pub(super) fn release_asset_request(&self, location: &str) -> Option<RequestBuilder> {
         let url = Url::parse(location).ok()?;
         (url.origin().ascii_serialization() == "https://release-assets.githubusercontent.com"
             && url.username().is_empty()
             && url.password().is_none())
-        .then(|| self.github.request_url(Method::GET, url))
+        .then(|| {
+            self.github
+                .request_url(Method::GET, url, "application/vnd.github+json")
+        })
     }
 
     pub async fn repository(&self, name: &str) -> Result<Option<Repository>, Failure> {
@@ -1347,7 +1421,7 @@ impl Session<'_> {
         token: &str,
         method: Method,
         path: &str,
-    ) -> reqwest::RequestBuilder {
+    ) -> RequestBuilder {
         self.reader
             .github
             .request(method, &format!("repos/{}/{path}", repository.full_name))
@@ -1597,11 +1671,45 @@ fn github_api_path(path: &str) -> &str {
     }
 }
 
-async fn send_logged(request: RequestBuilder, code: FailureCode) -> reqwest::Result<Response> {
-    let (client, request) = request.build_split();
+async fn send_logged(
+    request: RequestBuilder,
+    code: FailureCode,
+    proof: bool,
+) -> Result<Response, Failure> {
+    let RequestBuilder { http, gate } = request;
+    let (client, request) = http.build_split();
+    let transport = |cause: reqwest::Error| {
+        if proof {
+            Failure {
+                transport_unavailable: cause.is_timeout()
+                    || cause.is_connect()
+                    || cause.is_request(),
+                ..code.into()
+            }
+        } else {
+            Failure::from(code).with_transport_error(cause)
+        }
+    };
     let request = request.inspect_err(|_| {
         tracing::warn!(event = "github_request_failed", error_code = ?code, failure = "build_request");
-    })?;
+    }).map_err(transport)?;
+    if let Some(gate) = &gate {
+        // A creation denied before network IO has no ambiguous remote side effect.
+        let blocked = |retry_at| Failure {
+            code: if code == FailureCode::CreationUnconfirmed {
+                FailureCode::CreationRejected
+            } else {
+                code
+            },
+            transport_unavailable: true,
+            retry_at,
+            ..code.into()
+        };
+        if let Some(until) = gate.deadline().await.map_err(|_| blocked(None))? {
+            super::note_publisher_rate_limit(until);
+            return Err(blocked(Some(until)));
+        }
+    }
     let method = request.method().clone();
     let path = endpoint(request.url()).to_owned();
     let operation = match path.as_str() {
@@ -1621,7 +1729,7 @@ async fn send_logged(request: RequestBuilder, code: FailureCode) -> reqwest::Res
         };
         crate::logging::operation_timing(operation, failure, started);
         tracing::warn!(event = "github_request_failed", error_code = ?code, %method, endpoint = path, failure);
-    })?;
+    }).map_err(transport)?;
     let outcome = match response.status().as_u16() / 100 {
         1 => "http_1xx",
         2 => "http_2xx",
@@ -1632,6 +1740,14 @@ async fn send_logged(request: RequestBuilder, code: FailureCode) -> reqwest::Res
     };
     crate::logging::operation_timing(operation, outcome, started);
     response.extensions_mut().insert(method);
+    if let Some(gate) = gate {
+        response.extensions_mut().insert(gate.clone());
+        let diagnostic = ResponseDiagnostics::new(code, &response);
+        if let Some(pause) = diagnostic.pause(None) {
+            diagnostic.report(pause).await?;
+            response.extensions_mut().insert(pause);
+        }
+    }
     Ok(response)
 }
 
@@ -1639,24 +1755,18 @@ async fn send_logged(request: RequestBuilder, code: FailureCode) -> reqwest::Res
 pub(crate) struct FixedEndpoint(pub(crate) &'static str);
 
 pub(super) async fn send(request: RequestBuilder, code: FailureCode) -> Result<Response, Failure> {
-    Box::pin(send_logged(request, code))
-        .await
-        .map_err(|cause| Failure::from(code).with_transport_error(cause))
+    Box::pin(send_logged(request, code, false)).await
 }
 
 pub(crate) async fn send_proof_request(
     request: RequestBuilder,
     code: FailureCode,
 ) -> Result<Response, Failure> {
-    Box::pin(send_logged(request, code))
-        .await
-        .map_err(|cause| Failure {
-            transport_unavailable: cause.is_timeout() || cause.is_connect() || cause.is_request(),
-            ..code.into()
-        })
+    Box::pin(send_logged(request, code, true)).await
 }
 
 pub(crate) struct ResponseDiagnostics {
+    gate: Option<Gate>,
     failure: Failure,
     method: Option<Method>,
     endpoint: String,
@@ -1693,15 +1803,8 @@ impl ResponseDiagnostics {
         let remaining = number("x-ratelimit-remaining");
         let reset = number("x-ratelimit-reset");
         let retry_after = number("retry-after");
-        let status = response.status();
-        let core_exhausted = resource == Some("core") && remaining == Some(0);
-        if status == StatusCode::TOO_MANY_REQUESTS
-            || status == StatusCode::FORBIDDEN && (core_exhausted || retry_after.is_some())
-        {
-            let reset = reset.filter(|_| core_exhausted);
-            note_rate_limit(retry_after, reset);
-        }
         Self {
+            gate: response.extensions().get::<Gate>().cloned(),
             failure: Failure::response(code, response),
             method: response.extensions().get::<Method>().cloned(),
             endpoint: response
@@ -1747,35 +1850,88 @@ impl ResponseDiagnostics {
         );
     }
 
-    fn note_reported_rate_limit(&self, reason: Option<&str>) {
-        if matches!(
+    fn pause(&self, reason: Option<&str>) -> Option<Pause> {
+        let status = self.failure.http_status()?;
+        let exhausted = self.remaining == Some(0);
+        let reported = matches!(
             reason,
             Some(
-                "primary_rate_limit" | "secondary_rate_limit" | "rate_limited" | "abuse_detection"
+                "primary_rate_limit" | "rate_limited" | "secondary_rate_limit" | "abuse_detection"
             )
-        ) {
-            let reset = self.reset.filter(|_| self.remaining == Some(0));
-            note_rate_limit(self.retry_after, reset);
+        );
+        let rejected = status == StatusCode::TOO_MANY_REQUESTS
+            || status == StatusCode::FORBIDDEN && self.retry_after.is_some();
+        if !exhausted && !reported && !rejected {
+            return None;
+        }
+        let now = now_seconds();
+        let bucket = if self.retry_after.is_some()
+            || matches!(reason, Some("secondary_rate_limit" | "abuse_detection"))
+        {
+            Bucket::Installation
+        } else if exhausted || reported {
+            match self.resource.as_deref() {
+                Some("graphql") => Bucket::Graphql,
+                Some("core") => Bucket::Core,
+                _ => self
+                    .gate
+                    .as_ref()
+                    .map_or(Bucket::Installation, Gate::bucket),
+            }
+        } else {
+            Bucket::Installation
+        };
+        let relative = self
+            .retry_after
+            .and_then(|v| i64::try_from(v).ok())
+            .map(|v| now.saturating_add(v.max(1)));
+        let reset = self
+            .reset
+            .filter(|_| exhausted)
+            .and_then(|v| i64::try_from(v).ok());
+        let until = relative
+            .into_iter()
+            .chain(reset)
+            .max()
+            .unwrap_or_else(|| now.saturating_add(60));
+        (until > now).then_some(Pause { bucket, until })
+    }
+
+    async fn report(&self, pause: Pause) -> Result<(), Failure> {
+        if self
+            .failure
+            .http_status()
+            .is_some_and(|status| !status.is_success())
+        {
+            super::note_publisher_rate_limit(pause.until);
+        }
+        if let Some(gate) = &self.gate {
+            gate.pause(pause).await.map_err(|_| Failure {
+                transport_unavailable: true,
+                retry_at: Some(pause.until),
+                ..self.failure.clone()
+            })?;
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn note_reported_rate_limit(&mut self, reason: Option<&str>) {
+        if let Some(pause) = self.pause(reason) {
+            super::note_publisher_rate_limit(pause.until);
+            if self.gate.is_some() {
+                self.failure.retry_at = Some(pause.until);
+            }
+            if let Err(error) = self.report(pause).await {
+                self.failure = error;
+            }
         }
     }
 }
 
-fn note_rate_limit(retry_after: Option<u64>, reset: Option<u64>) {
-    let now = mongodb::bson::DateTime::now()
+pub(super) fn now_seconds() -> i64 {
+    mongodb::bson::DateTime::now()
         .timestamp_millis()
-        .div_euclid(1000);
-    let relative = retry_after
-        .and_then(|seconds| i64::try_from(seconds).ok())
-        .map(|seconds| now.saturating_add(seconds.max(1)));
-    let absolute = reset
-        .and_then(|seconds| i64::try_from(seconds).ok())
-        .filter(|until| *until > now);
-    let deadline = absolute
-        .into_iter()
-        .chain(relative)
-        .max()
-        .unwrap_or_else(|| now.saturating_add(60));
-    super::note_publisher_rate_limit(deadline);
+        .div_euclid(1000)
 }
 
 fn header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
@@ -1909,18 +2065,19 @@ async fn response_failure(
     operation: Option<&str>,
     deadline: Instant,
 ) -> Failure {
-    let diagnostic = ResponseDiagnostics::new(code, &response);
+    let mut diagnostic = ResponseDiagnostics::new(code, &response);
     let mut pending = PendingFailure {
         diagnostic: &diagnostic,
         expected: status,
         operation,
         completed: false,
     };
+    let mut limit_reason = None;
     match tokio::time::timeout_at(deadline, read_json::<Value>(response, ERROR_BODY_LIMIT)).await {
         Ok(Ok(value)) => {
             let reason = response_reason(&value);
             if diagnostic.failure.http_status() == Some(StatusCode::FORBIDDEN) {
-                diagnostic.note_reported_rate_limit(reason);
+                limit_reason = reason;
             }
             diagnostic.log(status, operation, "http_error", reason);
         }
@@ -1929,6 +2086,9 @@ async fn response_failure(
     }
     pending.completed = true;
     drop(pending);
+    if limit_reason.is_some() {
+        diagnostic.note_reported_rate_limit(limit_reason).await;
+    }
     diagnostic.failure
 }
 
@@ -2053,11 +2213,11 @@ async fn read_graphql(
     let status = StatusCode::OK;
     let response =
         expect_status_for(send(request, code).await?, status, code, Some(operation)).await?;
-    let diagnostic = ResponseDiagnostics::new(code, &response);
+    let mut diagnostic = ResponseDiagnostics::new(code, &response);
     match Box::pin(read_json::<Value>(response, ERROR_BODY_LIMIT)).await {
         Ok(body) if body.get("errors").is_some() => {
             let reason = response_reason(&body);
-            diagnostic.note_reported_rate_limit(reason);
+            diagnostic.note_reported_rate_limit(reason).await;
             diagnostic.log(status, Some(operation), "graphql_error", reason);
             Err(diagnostic.failure)
         }
@@ -2094,7 +2254,7 @@ mod proof_merge_rules_tests {
         super::super::PUBLISHER_RETRY_AT
             .scope(std::cell::Cell::new(None), async {
                 let result = read_graphql(
-                    reqwest::Client::new().post(endpoint),
+                    RequestBuilder::external(reqwest::Client::new().post(endpoint)),
                     "createCommitOnBranch",
                     FailureCode::TargetInitializationUnconfirmed,
                 )
@@ -2235,8 +2395,7 @@ mod proof_merge_rules_tests {
         let reader = ReadSession::new(&github, "private-token".into(), ReadScope::Generate);
         async {
             let denied = read::<Value>(
-                http.get(format!("{origin}/repos/lean4human/example?token=private-query"))
-                    .bearer_auth("private-token"),
+                RequestBuilder::external(http.get(format!("{origin}/repos/lean4human/example?token=private-query")).bearer_auth("private-token")),
                 StatusCode::OK,
                 FailureCode::RepositoryUnavailable,
             )
@@ -2247,7 +2406,7 @@ mod proof_merge_rules_tests {
                 json!({"code":"repository_unavailable","httpStatus":403,"requestId":"ABC0:1234:DEF5"})
             );
             let graphql = read_graphql(
-                http.post(format!("{origin}/graphql")).json(&json!({"secret":"private-request"})),
+                RequestBuilder::external(http.post(format!("{origin}/graphql")).json(&json!({"secret":"private-request"}))),
                 "createCommitOnBranch",
                 FailureCode::TargetInitializationUnconfirmed,
             )
@@ -2256,7 +2415,7 @@ mod proof_merge_rules_tests {
             assert_eq!(graphql.request_id(), Some("9876:5432"));
             assert_eq!(graphql.http_status(), Some(StatusCode::OK));
             let large = read::<Value>(
-                http.get(format!("{origin}/app/large")),
+                RequestBuilder::external(http.get(format!("{origin}/app/large"))),
                 StatusCode::OK,
                 FailureCode::InstallationUnavailable,
             )
@@ -2264,7 +2423,7 @@ mod proof_merge_rules_tests {
             .unwrap_err();
             assert_eq!(large.http_status(), Some(StatusCode::BAD_GATEWAY));
             let near_deadline = retry_initial_commit(
-                http.get(format!("{origin}/repositories/42/commits/main")),
+                RequestBuilder::external(http.get(format!("{origin}/repositories/42/commits/main"))),
                 Duration::ZERO,
                 Instant::now() + Duration::from_millis(160),
             )
@@ -2283,12 +2442,12 @@ mod proof_merge_rules_tests {
             assert_eq!(missing.http_status(), Some(StatusCode::NOT_FOUND));
             assert_eq!(missing.request_id(), Some("ABCD:5678"));
             assert!(retry_initial_commit(
-                http.get(format!("{origin}/repositories/43/commits/main")),
+                RequestBuilder::external(http.get(format!("{origin}/repositories/43/commits/main"))),
                 Duration::ZERO,
                 Instant::now() + Duration::from_millis(160),
             ).await.is_none());
             let stalled = send(
-                http.get(format!("{origin}/repositories/42/commits/main")),
+                RequestBuilder::external(http.get(format!("{origin}/repositories/42/commits/main"))),
                 FailureCode::InitialTreeUnavailable,
             )
             .await
@@ -2302,7 +2461,7 @@ mod proof_merge_rules_tests {
             drop(pending);
 
             let conflict = send(
-                http.get(format!("{origin}/repositories/44/commits/main")),
+                RequestBuilder::external(http.get(format!("{origin}/repositories/44/commits/main"))),
                 FailureCode::InitialTreeUnavailable,
             )
             .await
@@ -2316,14 +2475,13 @@ mod proof_merge_rules_tests {
             };
             assert_eq!(conflict.http_status(), Some(StatusCode::CONFLICT));
 
-            let timeout = send_logged(
-                http.get(format!("{origin}/app/stalled"))
-                    .timeout(Duration::from_millis(60)),
+            let timeout = send(
+                RequestBuilder::external(http.get(format!("{origin}/app/stalled")).timeout(Duration::from_millis(60))),
                 FailureCode::InstallationUnavailable,
             )
             .await
             .unwrap_err();
-            assert!(timeout.is_timeout());
+            assert!(timeout.is_transport_unavailable());
         }
         .with_subscriber(subscriber)
         .await;

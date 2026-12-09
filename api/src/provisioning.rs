@@ -1,6 +1,7 @@
 use summer::tracing;
 pub(crate) mod file_reads;
 pub(crate) mod github;
+mod quota;
 mod target;
 pub(crate) use target::{complete_review_packets, publication_manuscript};
 
@@ -324,7 +325,9 @@ impl ProblemProvisioner {
             .build();
         Ok(Self {
             problems: db.collection_with_options("proofProblems", options.clone()),
-            github: GitHub::new(settings)?,
+            github: GitHub::new(settings)?
+                .map(|github| github.with_quota(db))
+                .transpose()?,
             publisher_wakeup: Notify::new(),
             pending_publisher_index: OnceCell::new(),
             publisher_workers: db.collection_with_options("problemPublicationWorkers", options),

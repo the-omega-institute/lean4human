@@ -3,6 +3,21 @@
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
+/// A confirmed pause blocks new requests until both the installation and resource are eligible.
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    r is Some <==> installation > now || resource > now,
+    r matches Some(deadline) ==> deadline >= installation && deadline >= resource
+        && (deadline == installation || deadline == resource),
+))]
+pub(crate) fn quota_pause(installation: i64, resource: i64, now: i64) -> Option<i64> {
+    let until = if installation > resource {
+        installation
+    } else {
+        resource
+    };
+    (until > now).then_some(until)
+}
+
 /// A balance entry alone does not grant access to restricted paper metadata.
 /// Preserve context for a participant who already holds their own report or ticket.
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures

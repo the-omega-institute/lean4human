@@ -1,3 +1,4 @@
+use super::github::RequestBuilder;
 use super::github::{
     decode, read, send, valid_sha, Commit, Failure, FailureCode, ReadSession, Repository,
     ResponseDiagnostics, Session, TEMPLATE,
@@ -7,7 +8,7 @@ use crate::proofs::Checker;
 use crate::publishing::{Frozen, LeanInputKind};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use futures_util::future::try_join_all;
-use reqwest::{RequestBuilder, StatusCode};
+use reqwest::StatusCode;
 use ring::digest::{digest, SHA256};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, value::RawValue, Value};

@@ -82,7 +82,7 @@ async fn proof_reads_log_provider_failures_without_changing_outcomes() {
     let client = reqwest::Client::new();
     async {
         let failure = graphql::<Graphql<SourceData>>(
-            client.post(format!("{origin}/graphql")),
+            RequestBuilder::external(client.post(format!("{origin}/graphql"))),
             "workflowSource",
             |reply| (!reply.errors.is_empty()).then_some(reply.errors.as_slice()),
             "workflow_source_unavailable",
@@ -90,9 +90,13 @@ async fn proof_reads_log_provider_failures_without_changing_outcomes() {
         .await;
         assert_eq!(failure.err(), Some("workflow_source_unavailable"));
         let request = client.get(format!("{origin}/repos/lean4human/example/artifact"));
-        let response = provider_response(request, StatusCode::OK, "artifact_download_failed")
-            .await
-            .unwrap();
+        let response = provider_response(
+            RequestBuilder::external(request),
+            StatusCode::OK,
+            "artifact_download_failed",
+        )
+        .await
+        .unwrap();
         assert_eq!(
             bounded(response, 4).await.unwrap_err(),
             "github_response_too_large"
