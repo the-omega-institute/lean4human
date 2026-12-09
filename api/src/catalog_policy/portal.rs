@@ -289,3 +289,51 @@ pub(crate) fn claim_snapshot_window(attempted: &mut Option<i64>, window: i64) ->
         false
     }
 }
+
+/// The more recent receipt is the representative. Public IDs break time ties in ascending order.
+#[cfg_attr(verus_keep_ghost, verus_spec(order => ensures
+    dates == Ordering::Less ==> order == Ordering::Greater,
+    dates == Ordering::Greater ==> order == Ordering::Less,
+    dates == Ordering::Equal ==> order == ids,
+))]
+pub(crate) fn highlight_order(dates: Ordering, ids: Ordering) -> Ordering {
+    match dates {
+        Ordering::Equal => ids,
+        _ => reverse_order(dates),
+    }
+}
+
+pub(crate) struct Representatives {
+    pub overall: bool,
+    pub formalization: bool,
+    pub open_resolution: bool,
+}
+
+/// In newest-first order, each author keeps the first entry in each applicable category.
+#[cfg_attr(verus_keep_ghost, verus_spec(select => ensures
+    select.overall == !has_overall,
+    select.formalization == (!has_formalization && category is Formalization),
+    select.open_resolution == (!has_resolution && category is OpenResolution),
+))]
+pub(crate) fn representatives(
+    category: super::HonorCategory,
+    has_overall: bool,
+    has_formalization: bool,
+    has_resolution: bool,
+) -> Representatives {
+    Representatives {
+        overall: !has_overall,
+        formalization: !has_formalization
+            && matches!(category, super::HonorCategory::Formalization),
+        open_resolution: !has_resolution
+            && matches!(category, super::HonorCategory::OpenResolution),
+    }
+}
+
+/// Each of the three leaderboard views publishes the first hundred rows of its own ordering.
+#[cfg_attr(verus_keep_ghost, verus_spec(ensures
+    rows@ == old(rows)@.take(if old(rows)@.len() <= 100 { old(rows)@.len() as int } else { 100 }),
+))]
+pub(crate) fn top_contributors<T>(rows: &mut Vec<T>) {
+    rows.truncate(100);
+}

@@ -189,14 +189,16 @@ impl Reference {
     }
 }
 
-// verus-boundary cc2485ba924edeb3b8471924834f1897c68250ae494c02f7fd18313fce3f73ea Builds the localized API literature response from saved reference annotations and the current verified commit.
+// verus-boundary 1ee2e87a44cb5dbcc5b30e1cf898039b554b767d302d5db5ae8b149944c556db Projects stored references into API records using first_literature_role, replace_open_date, visible_claim and the catalog label selector.
 pub(crate) fn literature(
     references: &[Reference],
     locale: &str,
     verified_sha: Option<&str>,
 ) -> problems::Literature {
+    use crate::repository_policy::{first_literature_role, replace_open_date, visible_claim};
+
     let mut roles = Vec::new();
-    let mut open_as_of = None;
+    let mut open_as_of: Option<&str> = None;
     let mut contribution = None;
     let mut origin = None;
     for (reference_index, reference) in references.iter().enumerate() {
@@ -211,22 +213,27 @@ pub(crate) fn literature(
         let Some(role) = reference.role() else {
             continue;
         };
-        if !roles.iter().any(|existing| existing == role) {
+        if first_literature_role(&roles, role.as_bytes()) {
             roles.push(role.to_owned());
         }
-        if role == "open-as-of" {
-            open_as_of = open_as_of.max(reference.as_of.clone());
+        let candidate = reference.as_of.as_deref();
+        if replace_open_date(
+            role.as_bytes(),
+            open_as_of.map(str::as_bytes),
+            candidate.map(str::as_bytes),
+        ) {
+            open_as_of = candidate;
         }
         if let Some(claim) = &reference.contribution {
-            if verified_sha == Some(claim.proof_sha.as_str()) {
-                let explanation = if locale == "zh" {
-                    &claim.explanation.zh
-                } else {
-                    &claim.explanation.en
-                };
+            if visible_claim(verified_sha.map(str::as_bytes), claim.proof_sha.as_bytes()) {
+                let explanation = crate::catalog_policy::portal::label(
+                    locale == "zh",
+                    &claim.explanation.en,
+                    &claim.explanation.zh,
+                );
                 contribution = Some(problems::LiteratureContribution {
                     kind: claim.kind.clone(),
-                    explanation: explanation.clone(),
+                    explanation: explanation.to_owned(),
                     proof_sha: claim.proof_sha.clone(),
                     reference_index,
                 });
@@ -235,7 +242,7 @@ pub(crate) fn literature(
     }
     problems::Literature {
         roles,
-        open_as_of,
+        open_as_of: open_as_of.map(str::to_owned),
         contribution,
         origin,
     }

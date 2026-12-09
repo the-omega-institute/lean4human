@@ -478,16 +478,7 @@ pub(crate) fn author_problem_lookup(mut projection: Document) -> Document {
     }}
 }
 
-#[derive(Clone, Default, Deserialize, Serialize, utoipa::ToSchema)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct ProofHonorsTotals {
-    pub(crate) accepted_solutions: u64,
-    pub(crate) formalizations: u64,
-    pub(crate) open_resolutions: u64,
-    pub(crate) uncategorized: u64,
-    pub(crate) proved: u64,
-    pub(crate) disproved: u64,
-}
+pub(crate) use policy::ProofHonorsTotals;
 
 impl ProofHonorsTotals {
     // verus-boundary a168044011781075e34836a7e3a67d0ec0344a9b8c541528e76fb16b3b790d0f Passes the six serialized honors counters to the verified proof_honors_totals_consistent function.
@@ -502,19 +493,17 @@ impl ProofHonorsTotals {
         )
     }
 
-    // verus-boundary 73f1a9482dea64cb3679d24728491ad4f4e0e4d13c96f8240accba9d4452b233 Applies the category and verdict increments selected by honor_increments to the in-memory aggregate.
-    pub(crate) fn add(&mut self, category: HonorCategory, verdict: ProofVerdict) {
-        self.accepted_solutions += 1;
-        let (formal, open, other, proved, disproved) = policy::honor_increments(
+    // verus-boundary 82cd946ec2056f9497e489f735ffa61ee5053392dd984ee749771d1bcb272814 Converts the catalog category into formalization/open-resolution flags for the verified six-counter checked_add transition.
+    pub(crate) fn with_receipt(
+        &self,
+        category: HonorCategory,
+        verdict: ProofVerdict,
+    ) -> Option<Self> {
+        self.checked_add(
             matches!(category, HonorCategory::Formalization),
             matches!(category, HonorCategory::OpenResolution),
             verdict,
-        );
-        self.formalizations += formal;
-        self.open_resolutions += open;
-        self.uncategorized += other;
-        self.proved += proved;
-        self.disproved += disproved;
+        )
     }
 }
 

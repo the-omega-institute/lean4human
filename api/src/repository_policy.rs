@@ -520,3 +520,91 @@ pub(crate) fn correction_target(
 pub(crate) fn ready_pull(node: bool, draft: bool, head: bool) -> bool {
     node && !draft && head
 }
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    spec fn lex_less(left: Seq<u8>, right: Seq<u8>) -> bool {
+        (exists|i:int| 0 <= i < left.len() && i < right.len() &&
+            #[trigger] left[i] < #[trigger] right[i] &&
+            forall|j:int| 0 <= j < i ==> left[j] == right[j]) ||
+        (left.len() < right.len() &&
+            forall|j:int| 0 <= j < left.len() ==> left[j] == right[j])
+    }
+}
+
+/// Compare the UTF-8 bytes used by Git object names, role labels and stored ISO dates.
+#[cfg_attr(verus_keep_ghost, verus_spec(order => ensures
+    (order is Less) == lex_less(left@,right@),
+    (order is Equal) == ext_equal(left@,right@),
+))]
+fn compare_text(left: &[u8], right: &[u8]) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    let mut index = 0;
+    #[cfg_attr(verus_keep_ghost, verus_spec(invariant
+        index <= left.len(), index <= right.len(),
+        forall|j:int| 0 <= j < index ==> left@[j] == right@[j],
+        decreases left.len() - index,
+    ))]
+    while index < left.len() && index < right.len() {
+        match left[index].cmp(&right[index]) {
+            Ordering::Equal => index += 1,
+            different => return different,
+        }
+    }
+    left.len().cmp(&right.len())
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(visible => ensures
+    visible == (verified matches Some(revision) && revision@ == claim@),
+))]
+pub(crate) fn visible_claim(verified: Option<&[u8]>, claim: &[u8]) -> bool {
+    match verified {
+        Some(revision) => matches!(compare_text(revision, claim), std::cmp::Ordering::Equal),
+        None => false,
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(first => ensures
+    first == !(exists|i:int| 0 <= i < seen.len() &&
+        vstd::utf8::encode_utf8(#[trigger] seen@[i]@) == role@),
+))]
+pub(crate) fn first_literature_role(seen: &[String], role: &[u8]) -> bool {
+    let mut index = 0;
+    #[cfg_attr(verus_keep_ghost, verus_spec(invariant
+        index <= seen.len(), forall|i:int| 0 <= i < index ==>
+            vstd::utf8::encode_utf8(#[trigger] seen@[i]@) != role@,
+        decreases seen.len() - index,
+    ))]
+    while index < seen.len() {
+        if matches!(
+            compare_text(seen[index].as_str().as_bytes(), role),
+            std::cmp::Ordering::Equal
+        ) {
+            return false;
+        }
+        index += 1;
+    }
+    true
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(replace => ensures
+    replace == (role@ == vstd::string::StringSliceAdditionalSpecFns::spec_bytes("open-as-of") && (candidate matches Some(new) &&
+        (current.is_none() || (current matches Some(old) && lex_less(old@,new@))))),
+))]
+pub(crate) fn replace_open_date(
+    role: &[u8],
+    current: Option<&[u8]>,
+    candidate: Option<&[u8]>,
+) -> bool {
+    if !matches!(
+        compare_text(role, "open-as-of".as_bytes()),
+        std::cmp::Ordering::Equal
+    ) {
+        return false;
+    }
+    match (current, candidate) {
+        (Some(old), Some(new)) => matches!(compare_text(old, new), std::cmp::Ordering::Less),
+        (None, Some(_)) => true,
+        _ => false,
+    }
+}

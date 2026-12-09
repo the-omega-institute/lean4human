@@ -705,26 +705,63 @@ impl ProofVerdict {
     }
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(increments => ensures
-    increments.0 == if formal { 1u64 } else { 0u64 },
-    increments.1 == if !formal && open { 1u64 } else { 0u64 },
-    increments.2 == if !formal && !open { 1u64 } else { 0u64 },
-    increments.3 == if verdict is Proved { 1u64 } else { 0u64 },
-    increments.4 == if verdict is Disproved { 1u64 } else { 0u64 },
-    increments.0 as int + increments.1 + increments.2 == 1, increments.3 as int + increments.4 == 1,
-))]
-pub(crate) fn honor_increments(
-    formal: bool,
-    open: bool,
-    verdict: ProofVerdict,
-) -> (u64, u64, u64, u64, u64) {
-    (
-        formal as u64,
-        (!formal && open) as u64,
-        (!formal && !open) as u64,
-        matches!(verdict, ProofVerdict::Proved) as u64,
-        matches!(verdict, ProofVerdict::Disproved) as u64,
-    )
+#[cfg_attr(
+    not(verus_keep_ghost),
+    derive(Clone, Default, serde::Deserialize, serde::Serialize, utoipa::ToSchema)
+)]
+#[cfg_attr(not(verus_keep_ghost), serde(rename_all = "camelCase"))]
+pub(crate) struct ProofHonorsTotals {
+    pub(crate) accepted_solutions: u64,
+    pub(crate) formalizations: u64,
+    pub(crate) open_resolutions: u64,
+    pub(crate) uncategorized: u64,
+    pub(crate) proved: u64,
+    pub(crate) disproved: u64,
+}
+
+impl ProofHonorsTotals {
+    /// Return all six updated counters together when each increment fits.
+    #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+        result.is_some() == (self.accepted_solutions < u64::MAX &&
+            (!formal || self.formalizations < u64::MAX) &&
+            (formal || !open || self.open_resolutions < u64::MAX) &&
+            (formal || open || self.uncategorized < u64::MAX) &&
+            ((verdict is Disproved) || self.proved < u64::MAX) &&
+            ((verdict is Proved) || self.disproved < u64::MAX)),
+        result matches Some(next) ==> (
+            next.accepted_solutions as int == self.accepted_solutions as int + 1 &&
+            next.formalizations as int == self.formalizations as int + if formal { 1int } else { 0int } &&
+            next.open_resolutions as int == self.open_resolutions as int + if !formal && open { 1int } else { 0int } &&
+            next.uncategorized as int == self.uncategorized as int + if !formal && !open { 1int } else { 0int } &&
+            next.proved as int == self.proved as int + if verdict is Proved { 1int } else { 0int } &&
+            next.disproved as int == self.disproved as int + if verdict is Disproved { 1int } else { 0int }),
+        result matches Some(next) ==> (
+            (self.formalizations as int + self.open_resolutions + self.uncategorized == self.accepted_solutions
+                ==> next.formalizations as int + next.open_resolutions + next.uncategorized == next.accepted_solutions) &&
+            (self.proved as int + self.disproved == self.accepted_solutions
+                ==> next.proved as int + next.disproved == next.accepted_solutions)),
+    ))]
+    pub(crate) fn checked_add(
+        &self,
+        formal: bool,
+        open: bool,
+        verdict: ProofVerdict,
+    ) -> Option<Self> {
+        Some(Self {
+            accepted_solutions: self.accepted_solutions.checked_add(1)?,
+            formalizations: self.formalizations.checked_add(formal as u64)?,
+            open_resolutions: self
+                .open_resolutions
+                .checked_add((!formal && open) as u64)?,
+            uncategorized: self.uncategorized.checked_add((!formal && !open) as u64)?,
+            proved: self
+                .proved
+                .checked_add(matches!(verdict, ProofVerdict::Proved) as u64)?,
+            disproved: self
+                .disproved
+                .checked_add(matches!(verdict, ProofVerdict::Disproved) as u64)?,
+        })
+    }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (reason.spec_bytes() == "installation_read_temporarily_unavailable".spec_bytes()

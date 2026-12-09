@@ -4,10 +4,9 @@ use crate::snapshots::{PeriodicSnapshot, SnapshotSource};
 use kameo::message::{Context, Message};
 use mongodb::bson::DateTime;
 use serde::{Deserialize, Serialize};
-use std::{cmp::Reverse, collections::HashMap};
+use std::collections::HashMap;
 use utoipa::ToSchema;
 
-const LIMIT: usize = 100;
 const BAD_DATA: ApiError = ApiError(StatusCode::SERVICE_UNAVAILABLE, "leaderboard_unavailable");
 
 #[derive(Clone, Deserialize, Serialize, ToSchema)]
@@ -228,16 +227,16 @@ struct AuthorRanking {
     open_resolution: Option<RepresentativeSolution>,
 }
 
-// verus-boundary 9d02d9e43f01a65e842404777c20406ad939cd8e5fa9a68636d1565435f9fd5f Project BSON-backed receipts into public rankings using verified totals, category, highlight limit and contributor ordering.
+// verus-boundary f28dc83c209cfa8120a2a71d5638782488430f698aa346fed13c9d130edee543 Projects BSON receipts into rankings using verified ordering, representative selection and checked author and global totals, returning the leaderboard data error on overflow.
 fn rank(mut rows: Vec<proofs::CatalogRow>) -> Result<Rankings> {
     rows.retain(|row| row.accepted.is_some());
     rows.sort_unstable_by(|a, b| {
-        let order = |row: &proofs::CatalogRow| {
-            Reverse(row.accepted.as_ref().map(|receipt| receipt.id.timestamp()))
-        };
-        order(a)
-            .cmp(&order(b))
-            .then_with(|| a.problem_id().cmp(b.problem_id()))
+        let date =
+            |row: &proofs::CatalogRow| row.accepted.as_ref().map(|receipt| receipt.id.timestamp());
+        crate::catalog_policy::portal::highlight_order(
+            date(a).cmp(&date(b)),
+            a.problem_id().cmp(b.problem_id()),
+        )
     });
 
     let mut authors: HashMap<u64, AuthorRanking> = HashMap::new();
@@ -248,8 +247,15 @@ fn rank(mut rows: Vec<proofs::CatalogRow>) -> Result<Rankings> {
         let highlight = RecentHighlight::from_row(&row, receipt)?;
         let id = highlight.author.github_id.parse().map_err(|_| BAD_DATA)?;
         let author = authors.entry(id).or_default();
-        author.totals.add(highlight.category, highlight.verdict);
-        total.add(highlight.category, highlight.verdict);
+        (author.totals, total) = (
+            author
+                .totals
+                .with_receipt(highlight.category, highlight.verdict)
+                .ok_or(BAD_DATA)?,
+            total
+                .with_receipt(highlight.category, highlight.verdict)
+                .ok_or(BAD_DATA)?,
+        );
         if author
             .login_receipt
             .as_ref()
@@ -257,21 +263,20 @@ fn rank(mut rows: Vec<proofs::CatalogRow>) -> Result<Rankings> {
         {
             author.login_receipt = Some(receipt.clone());
         }
-        author
-            .overall
-            .get_or_insert_with(|| highlight.representative());
-        match highlight.category {
-            HonorCategory::Formalization => {
-                author
-                    .formalization
-                    .get_or_insert_with(|| highlight.representative());
-            }
-            HonorCategory::OpenResolution => {
-                author
-                    .open_resolution
-                    .get_or_insert_with(|| highlight.representative());
-            }
-            HonorCategory::Uncategorized => {}
+        let selected = crate::catalog_policy::portal::representatives(
+            highlight.category,
+            author.overall.is_some(),
+            author.formalization.is_some(),
+            author.open_resolution.is_some(),
+        );
+        if selected.overall {
+            author.overall = Some(highlight.representative());
+        }
+        if selected.formalization {
+            author.formalization = Some(highlight.representative());
+        }
+        if selected.open_resolution {
+            author.open_resolution = Some(highlight.representative());
         }
         if crate::catalog_policy::portal::include_highlight(recent.len()) {
             recent.push(highlight);
@@ -344,10 +349,10 @@ fn rank(mut rows: Vec<proofs::CatalogRow>) -> Result<Rankings> {
             &b.github_id,
         )
     });
-    rankings.entries.truncate(LIMIT);
+    crate::catalog_policy::portal::top_contributors(&mut rankings.entries);
     for entries in [&mut rankings.formalizations, &mut rankings.open_resolutions] {
         entries.sort_unstable_by(|a, b| compare(a.count, &a.github_id, b.count, &b.github_id));
-        entries.truncate(LIMIT);
+        crate::catalog_policy::portal::top_contributors(entries);
     }
     Ok(rankings)
 }

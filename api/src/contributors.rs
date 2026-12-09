@@ -92,7 +92,7 @@ pub(crate) struct ContributorIndex {
 }
 
 impl ContributorIndex {
-    // verus-boundary 38fdbf1f5185854416cb60cf26151f4af22b9e87752b9b89ea66b93ad9bf4c86 Read the author's receipt projection, assemble ordered works and check the verified honors totals.
+    // verus-boundary 501caec829e81ef545aaf463b3fef9a9a1b7afae916736cc24f321e3b40a7a98 Reads the author's receipt projection and builds ordered works and verified six-counter totals, returning the profile data error on overflow.
     async fn load(store: &store::Store, github_id: &str, stamp: Option<Timestamp>) -> Result<Self> {
         let (receipts, rows) = proofs::author_catalog(store, github_id, stamp).await?;
         let mut works = Vec::new();
@@ -104,7 +104,9 @@ impl ContributorIndex {
                 continue;
             };
             let category = proofs::projected_category(&row.problem);
-            summary.add(category, receipt.record.verdict);
+            summary = summary
+                .with_receipt(category, receipt.record.verdict)
+                .ok_or(BAD_DATA)?;
             works.push(IndexedWork {
                 problem_id: row.problem_id().to_owned(),
                 receipt: receipt.clone(),
