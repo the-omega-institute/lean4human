@@ -368,11 +368,24 @@ async fn organization_service_account_grant_and_revocation() {
             "targetRegistration.value.zh"
         ])
     );
-    let mut invalid_target = direct_content.clone();
-    invalid_target["leanStatement"] =
-        json!("import Mathlib\n\ndef wishpool_target_prop : Prop := by sorry\n");
-    let target_error = expect(&app, M::POST, PUBLICATIONS, &direct, invalid_target, 400).await;
-    assert_eq!(target_error["error"], "invalid_lean_target");
+    for command in [
+        "namespace",
+        "section",
+        "attribute",
+        "end",
+        "set_option",
+        "sorry",
+    ] {
+        let mut invalid_target = direct_content.clone();
+        invalid_target["leanStatement"] = json!(format!(
+            "import Mathlib\n{command}\ndef wishpool_target_prop : Prop := True\n"
+        ));
+        let error = expect(&app, M::POST, PUBLICATIONS, &direct, invalid_target, 400).await;
+        assert_eq!(
+            error,
+            json!({"error":"invalid_lean_target","path":"/leanStatement","diagnostic":format!("forbidden construct: {command}")})
+        );
+    }
     expect(
         &app,
         M::POST,
