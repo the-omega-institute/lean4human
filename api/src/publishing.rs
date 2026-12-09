@@ -1607,7 +1607,9 @@ fn publication(
     if let Err(diagnostic) = mathesis_verifier::validate_target(&provisioning::lean_file(&frozen)) {
         return Err((
             StatusCode::BAD_REQUEST,
-            Json(json!({"error": "invalid_lean_target", "diagnostic": diagnostic})),
+            Json(
+                json!({"error": "invalid_lean_target", "path": "/leanStatement", "diagnostic": diagnostic}),
+            ),
         ));
     }
     let publication = doc! {

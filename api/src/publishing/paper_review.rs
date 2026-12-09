@@ -116,7 +116,8 @@ impl Materials {
             &profile["environment"],
             &repository,
             &self.lean,
-        )?;
+        )
+        .map_err(|error| error.code)?;
         source_review::prepare_independent(
             &repository,
             &profile,

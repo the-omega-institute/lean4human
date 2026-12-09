@@ -58,9 +58,18 @@ description: 从 trureturing 线索或指定论文批量录入 Lean4Human 开放
 3. 发布前准备原作者、精确定位、已有成果归功、中英文题名／题面／价值、假设、Lean 输入及带定位的参考文献。Lean 定义由读者能对照原文的数学对象构成。解码待提交的 JSON，逐项核对两种语言的题面和假设中的数学表达式，检查公式命令的反斜线，再把 `targetRegistration` 的作者、原题定位和已有成果归功对回文献。用现有授权连接和部署的接口提交 JSON。通过 NyxID CLI 写入时显式传 `--header 'Content-Type: application/json'`。完整新题使用 `POST /api/v1/problems/publications`，每个逻辑发布保存一个小写 UUID `Idempotency-Key` 和原请求。同主体、同键、同内容可重放；已有草稿走 `POST /api/v1/admin/problems/{id}/publish` 加保存的 revision。失败读回原 ObjectId、错误和建仓步骤，已编号时按需要在原记录 `recover`。[发布字段与返回值](../../../api/src/publishing-openapi.json) · [连接与发布身份](../../../docs/identity.zh.md)
 4. 评审者从 `GET /api/v1/admin/problems/{id}/review` 取冻结原稿坐标，逐项对照论文、冻结原稿和实际 `Target.lean`，提交与该版本相符的来源审核。把题号、目标摘要和审核响应记入清单。集中对账时，从原题号的公开题详情核对目标准入 SHA、题面、标签和引文。尚无完整形式化解答的题到此记录其实际状态。
 
+审核请求使用同一次 GET 保存的 `review-context.json`，并从独立核读结果 `evidence.json` 取符合 `ProblemReviewInput` 的 `proposal` 与 `audit`。每种语言的 `proposal.reading` 只填写 `motivation`、`credit`、`contribution`。服务会从冻结稿补齐 `title` 和 `statement`。下面的命令生成可直接提交的 JSON。若收到 `/proposal/reading/en/statement`，删除审核证据中该处的额外字段，再沿原题号提交。[审核字段定义](../../../api/src/publishing-openapi.json)
+
+```sh
+jq -en --slurpfile context review-context.json --slurpfile evidence evidence.json '
+  ($context[0] | {revision, sourceRevision, targetDigest}) +
+  ($evidence[0] | {proposal, audit})
+'
+```
+
 来源审核发现冻结稿有误且审核尚未受理时，沿用原题号。使用具备 `problem.publish` 的身份向 `POST /api/v1/admin/problems/{id}/source-correction` 提交审核入口返回的 `revision`、`sourceRevision`、`targetDigest` 和校正内容。保存原请求和固定坐标。写入中断时重放相同请求或调用原 ID 的 `/recover`。取得新原稿提交后，由原评审者用当前坐标复核内容和 Lean 摘要，再提交审核。已受理的审核沿现有维护 PR 继续。[校正字段与状态](../../../api/src/publishing-openapi.json)
 
-发布验证器拒绝题面中的 `set_option`。遇到 `invalid_lean_target` 时保留原请求与诊断，确认仍未编号再修改原候选。例如移除 `set_option autoImplicit false` 后，用 `-DautoImplicit=false` 编译修订后的目标和已有解答，核对声明及题面，再沿原录入记录提交。
+发布验证器会在 `/leanStatement` 报告固定 Mathesis 校验器的诊断，例如 `forbidden construct: namespace`。文件目标中的 `namespace`、`section`、`end`、`attribute`、`set_option` 都会被拒绝。遇到 `invalid_lean_target` 时保留原请求与诊断，确认仍未编号再修改原候选。例如移除 `set_option autoImplicit false` 后，用 `-DautoImplicit=false` 编译修订后的目标和已有解答，核对声明及题面，再沿原录入记录提交。
 
 来源维护 PR 由 Lean4Human App 合入。应用在合并前为 `main` 安装 `Lean4Human App-only topic merges` 规则。排查未同步条目时，若原审核已受理且维护 PR 仍为草稿，核对原对象状态为 `submitted`，用同一审核身份向原 `POST /api/v1/admin/problems/{id}/review` 重放原请求。读回同一 PR 的草稿状态与 head。
 
