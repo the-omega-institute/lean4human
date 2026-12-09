@@ -2,8 +2,13 @@ use jsonwebtoken::{Algorithm, EncodingKey, Header};
 use reqwest::{header::HeaderMap, Method, RequestBuilder, Response, StatusCode};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::time::Duration;
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 use summer::tracing;
+use tokio::sync::OnceCell;
 use tokio::time::Instant;
 use url::Url;
 
@@ -316,9 +321,13 @@ pub struct Session<'a> {
     pub installation_id: String,
 }
 
+// Shared only by reads within one authorized operation. Dropped with its token.
+type FileRead = Arc<OnceCell<Vec<u8>>>;
+
 pub(super) struct ReadSession<'a> {
     github: &'a GitHub,
     token: String,
+    files: Mutex<HashMap<(u64, String, String), FileRead>>,
 }
 
 pub(crate) struct ProofAccess<'a> {
@@ -904,10 +913,7 @@ impl GitHub {
                 serde_json::json!({"actions": "read", "contents": "read", "pull_requests": "read"}),
             )
             .await?;
-        Ok(ReadSession {
-            github: self,
-            token,
-        })
+        Ok(ReadSession::new(self, token))
     }
 
     pub(super) async fn target_access(
@@ -922,10 +928,7 @@ impl GitHub {
                 serde_json::json!({"contents": "read"}),
             )
             .await?;
-        Ok(ReadSession {
-            github: self,
-            token,
-        })
+        Ok(ReadSession::new(self, token))
     }
 
     async fn repository_token(
@@ -1004,10 +1007,7 @@ impl GitHub {
             return Err(FailureCode::InstallationTokenUnavailable.into());
         }
         Ok(Session {
-            reader: ReadSession {
-                github: self,
-                token: token.token,
-            },
+            reader: ReadSession::new(self, token.token),
             jwt,
             owner_id: installation.account.owner.id.to_string(),
             installation_id: installation.id.to_string(),
@@ -1015,7 +1015,23 @@ impl GitHub {
     }
 }
 
-impl ReadSession<'_> {
+impl<'a> ReadSession<'a> {
+    pub(super) fn new(github: &'a GitHub, token: String) -> Self {
+        Self {
+            github,
+            token,
+            files: Default::default(),
+        }
+    }
+
+    pub(super) fn pinned_file(&self, repo: u64, revision: &str, path: &str) -> Option<FileRead> {
+        if !valid_sha(revision) {
+            return None;
+        }
+        let key = (repo, revision.to_owned(), path.to_owned());
+        Some(self.files.lock().unwrap().entry(key).or_default().clone())
+    }
+
     pub(super) async fn template_pin(&self) -> Result<TemplatePin, Failure> {
         let repo: Repository = read(
             self.github
@@ -2170,10 +2186,7 @@ mod proof_merge_rules_tests {
             .unwrap()
             .unwrap();
         github.origin = Url::parse(&origin).unwrap();
-        let reader = ReadSession {
-            github: &github,
-            token: "private-token".into(),
-        };
+        let reader = ReadSession::new(&github, "private-token".into());
         async {
             let denied = read::<Value>(
                 http.get(format!("{origin}/repos/lean4human/example?token=private-query"))
@@ -2365,10 +2378,7 @@ mod proof_merge_rules_tests {
         let github = GitHub::new(&crate::provisioning::tests::settings())
             .unwrap()
             .unwrap();
-        let reader = ReadSession {
-            github: &github,
-            token: "fixture-installation".into(),
-        };
+        let reader = ReadSession::new(&github, "fixture-installation".into());
         let location = "https://release-assets.githubusercontent.com/download?sig=fixture";
         let download = reader
             .release_asset_request(location)

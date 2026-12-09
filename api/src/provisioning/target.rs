@@ -1823,13 +1823,19 @@ async fn file(
     path: &str,
     revision: &str,
 ) -> Result<Vec<u8>, Failure> {
-    let record = provider_json(
-        session
-            .target_read(repo, &format!("contents/{path}"))
-            .query(&[("ref", revision)]),
-    )
-    .await?;
-    file_bytes(&record, path)
+    let fetch = || async {
+        let record = provider_json(
+            session
+                .target_read(repo, &format!("contents/{path}"))
+                .query(&[("ref", revision)]),
+        )
+        .await?;
+        file_bytes(&record, path)
+    };
+    match session.pinned_file(repo.id, revision, path) {
+        Some(entry) => entry.get_or_try_init(fetch).await.cloned(),
+        None => fetch().await,
+    }
 }
 
 fn file_bytes(record: &Value, path: &str) -> Result<Vec<u8>, Failure> {
@@ -1916,6 +1922,71 @@ fn require(valid: bool, failure: FailureCode) -> Result<(), Failure> {
 mod tests {
     use super::{publication_row, ready_target, register_publication, ADMISSION, PUBLICATION_LEAN};
     use serde_json::{json, Value};
+
+    #[tokio::test]
+    async fn pinned_file_reads_share_only_valid_bytes_within_one_session() {
+        use super::{file, ReadSession, Repository};
+        use crate::provisioning::{github::GitHub, tests::settings};
+        use axum::{extract::Path, routing::get, Json, Router};
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        };
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let count = calls.clone();
+        let mock = Router::new().route("/repos/{owner}/{repo}/contents/{path}", get(
+            move |Path((_, _, path)): Path<(String, String, String)>| {
+                let n = count.fetch_add(1, Ordering::SeqCst) + 1;
+                async move {
+                    let bytes = n.to_string();
+                    Json(json!({"type":"file","path":path,"encoding":"base64",
+                        "size": if n == 1 {0} else {bytes.len()}, "content":STANDARD.encode(bytes)}))
+                }
+            }
+        ));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut github = GitHub::new(&settings()).unwrap().unwrap();
+        github.origin = format!("http://{}/", listener.local_addr().unwrap())
+            .parse()
+            .unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, mock).await });
+        let reader = ReadSession::new(&github, "fixture".into());
+        let mut repo: Repository = serde_json::from_value(json!({
+            "id":1,"owner":{"id":5,"login":"owner"},"full_name":"owner/example",
+            "default_branch":"main","private":false
+        }))
+        .unwrap();
+        let sha = "a".repeat(40);
+        assert!(file(&reader, &repo, "README.md", &sha).await.is_err());
+        let read = || file(&reader, &repo, "README.md", &sha);
+        let (first, second) = tokio::try_join!(read(), read()).unwrap();
+        assert_eq!(first, b"2");
+        assert_eq!(second, first);
+        assert_eq!(read().await.unwrap(), first);
+
+        assert_eq!(file(&reader, &repo, "other", &sha).await.unwrap(), b"3");
+        assert_eq!(
+            file(&reader, &repo, "README.md", &"b".repeat(40))
+                .await
+                .unwrap(),
+            b"4"
+        );
+        for expected in ["5", "6"] {
+            assert_eq!(
+                file(&reader, &repo, "README.md", "main").await.unwrap(),
+                expected.as_bytes()
+            );
+        }
+        repo.id = 2;
+        assert_eq!(file(&reader, &repo, "README.md", &sha).await.unwrap(), b"7");
+        let fresh = ReadSession::new(&github, "other-token".into());
+        assert_eq!(file(&fresh, &repo, "README.md", &sha).await.unwrap(), b"8");
+        assert_eq!(calls.load(Ordering::SeqCst), 8);
+        server.abort();
+        assert!(server.await.unwrap_err().is_cancelled());
+    }
 
     #[test]
     fn source_review_requires_a_registered_review_capable_checker() {
