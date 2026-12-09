@@ -1108,21 +1108,43 @@ pub(crate) async fn process_pending_with_timeout(
             return Ok(count);
         };
         let claim = doc! {"_id": saved.get("_id"), "receiptDueAt": lease};
-        let verification = tokio::time::timeout(
+        let (verification, reset) = provisioning::with_rate_limit(tokio::time::timeout(
             verification_timeout,
-            process_saved(app, &saved, inbox, &claim),
-        )
-        .await
-        .unwrap_or_else(|_| {
+            // The timer and task-local quota scope both retain this future. Keep
+            // the receipt's full verification state off the worker's stack.
+            Box::pin(process_saved(app, &saved, inbox, &claim)),
+        ))
+        .await;
+        let verification = verification.unwrap_or_else(|_| {
             tracing::warn!(event = "proof_completion_verification_timeout");
             Ok(ReceiptStatus::pending(VERIFICATION_TIMED_OUT))
         });
-        match verification {
-            Ok(outcome) => {
+        match (verification, reset) {
+            (Ok(outcome), Some(reset)) if outcome.reason.is_some() || outcome.merge_pending => {
+                // Keep the signed work and restore the budgets from immediately before
+                // this lease. A concurrent replay keeps ownership of its completed result.
+                let mut filter = claim.clone();
+                filter.insert("mergeStatus", doc! {"$exists":false});
+                let mut fields =
+                    doc! {"receiptDueAt": DateTime::from_millis(reset.saturating_mul(1000))};
+                for counter in ["receiptClaims", "mergeClaims"] {
+                    fields.insert(counter, saved.get_i32(counter).unwrap_or_default());
+                }
+                let mut changes = Document::new();
+                if outcome.reason.is_none() {
+                    // Verification succeeded. Only the follow-up merge is waiting for GitHub.
+                    fields.insert("receiptStatus", outcome.status);
+                    fields.insert("receiptPublished", true);
+                    changes.insert("$unset", doc! {"receiptReason":""});
+                }
+                changes.insert("$set", fields);
+                receipt_storage(inbox.update_one(filter, changes)).await??;
+            }
+            (Ok(outcome), _) => {
                 let release = !retry_receipt(&saved, lease, outcome);
                 receipt_storage(save_receipt_status(inbox, claim, outcome, release)).await??;
             }
-            Err(error) if error.0 == CHANGED.0 => {
+            (Err(error), _) if error.0 == CHANGED.0 => {
                 let mut unverified = claim;
                 unverified.insert("verifiedReceipt", doc! {"$exists": false});
                 receipt_storage(
@@ -1130,7 +1152,7 @@ pub(crate) async fn process_pending_with_timeout(
                 )
                 .await??;
             }
-            Err(error) => return Err(error),
+            (Err(error), _) => return Err(error),
         }
     }
     Ok(RECEIPT_BATCH_SIZE)
@@ -1351,7 +1373,7 @@ async fn process(
     if !check_snapshot(&saved, Some(run.workflow_id)) {
         return Err(CHANGED);
     }
-    let result = attempt.verify(app, &access, &run, &saved).await?;
+    let result = Box::pin(attempt.verify(app, &access, &run, &saved)).await?;
     let outcome = match result {
         Ok((citation, archive)) => {
             let mut snapshot = key.clone();
@@ -1519,6 +1541,9 @@ async fn reconcile_merge_status(
     } else {
         Err("merge_status_retry_exhausted")
     };
+    if provisioning::publisher_retry_at().is_some() && outcome.is_err() {
+        return Ok(true);
+    }
     let update = match outcome {
         Ok(merge) => doc! {"mergeStatus": "success", "mergeCommitSha": merge},
         Err(reason) if receipt::retryable(reason) && attempts < RECEIPT_MAX_RETRIES => {

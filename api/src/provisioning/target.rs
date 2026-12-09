@@ -1,3 +1,4 @@
+use super::github::RequestBuilder;
 use super::github::{
     decode, read, send, valid_sha, Commit, Failure, FailureCode, ReadSession, Repository,
     ResponseDiagnostics, Session, TEMPLATE,
@@ -7,7 +8,7 @@ use crate::proofs::Checker;
 use crate::publishing::{Frozen, LeanInputKind};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use futures_util::future::try_join_all;
-use reqwest::{RequestBuilder, StatusCode};
+use reqwest::StatusCode;
 use ring::digest::{digest, SHA256};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, value::RawValue, Value};
@@ -1892,7 +1893,22 @@ async fn file(
         file_bytes(&record, path)
     };
     match session.pinned_file(repo.id, revision, path) {
-        Some(entry) => entry.get_or_try_init(fetch).await.cloned(),
+        Some(entry) => entry
+            // Keep network discovery and the remote mailbox future off the caller's
+            // stack. A source correction nests this read inside several audit steps.
+            .get_or_try_init(|| {
+                Box::pin(async {
+                    match session.shared_file(repo.id, revision, path)? {
+                        Some((routes, key)) => {
+                            let owner = Box::pin(routes.owner()).await.map_err(|_| READ)?;
+                            super::file_reads::read(owner, key, Box::pin(fetch())).await
+                        }
+                        None => fetch().await,
+                    }
+                })
+            })
+            .await
+            .cloned(),
         None => fetch().await,
     }
 }
@@ -1978,6 +1994,10 @@ fn require(valid: bool, failure: FailureCode) -> Result<(), Failure> {
 }
 
 #[cfg(test)]
+#[path = "../../tests/file_reads.rs"]
+mod cluster_tests;
+
+#[cfg(test)]
 mod tests {
     use super::{publication_row, ready_target, register_publication, ADMISSION, PUBLICATION_LEAN};
     use serde_json::{json, Value};
@@ -1985,7 +2005,7 @@ mod tests {
     #[tokio::test]
     async fn pinned_file_reads_share_only_valid_bytes_within_one_session() {
         use super::{file, ReadSession, Repository};
-        use crate::provisioning::{github::GitHub, tests::settings};
+        use crate::provisioning::{file_reads::ReadScope, github::GitHub, tests::settings};
         use axum::{extract::Path, routing::get, Json, Router};
         use base64::{engine::general_purpose::STANDARD, Engine};
         use std::sync::{
@@ -2011,7 +2031,7 @@ mod tests {
             .parse()
             .unwrap();
         let server = tokio::spawn(async move { axum::serve(listener, mock).await });
-        let reader = ReadSession::new(&github, "fixture".into());
+        let reader = ReadSession::new(&github, "fixture".into(), ReadScope::Generate);
         let mut repo: Repository = serde_json::from_value(json!({
             "id":1,"owner":{"id":5,"login":"owner"},"full_name":"owner/example",
             "default_branch":"main","private":false
@@ -2040,7 +2060,7 @@ mod tests {
         }
         repo.id = 2;
         assert_eq!(file(&reader, &repo, "README.md", &sha).await.unwrap(), b"7");
-        let fresh = ReadSession::new(&github, "other-token".into());
+        let fresh = ReadSession::new(&github, "other-token".into(), ReadScope::Generate);
         assert_eq!(file(&fresh, &repo, "README.md", &sha).await.unwrap(), b"8");
         assert_eq!(calls.load(Ordering::SeqCst), 8);
         server.abort();

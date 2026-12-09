@@ -2274,7 +2274,7 @@ async fn admin_publication(scenario: PublicationPath) {
             let reset = (std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
-                + Duration::from_secs(120))
+                + Duration::from_secs(12))
             .as_secs();
             let workers = restarted
                 .store
@@ -2336,10 +2336,10 @@ async fn admin_publication(scenario: PublicationPath) {
                 .await
                 .is_some());
             assert_eq!(github_state.lock().await.target_read_tokens, tokens);
-            workers
-                .update_one(lease, doc! {"$set": {"deferredUntil": expired}})
-                .await
-                .unwrap();
+            // Both the inbox lease and the installation journal use the provider's real deadline.
+            let remaining =
+                reset_at.timestamp_millis() - mongodb::bson::DateTime::now().timestamp_millis();
+            tokio::time::sleep(Duration::from_millis(remaining.max(0) as u64)).await;
             github_state.lock().await.publisher_artifact_rate_limit = None;
 
             // A restarted server recovers the signed event with no redelivery or admin action.

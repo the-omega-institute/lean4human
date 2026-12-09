@@ -3,6 +3,59 @@
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
+/// A confirmed pause blocks new requests until both the installation and resource are eligible.
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    r is Some <==> installation > now || resource > now,
+    r matches Some(deadline) ==> deadline >= installation && deadline >= resource
+        && (deadline == installation || deadline == resource),
+))]
+pub(crate) fn quota_pause(installation: i64, resource: i64, now: i64) -> Option<i64> {
+    let until = if installation > resource {
+        installation
+    } else {
+        resource
+    };
+    if until > now {
+        Some(until)
+    } else {
+        None
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) enum QuotaScope {
+    Available,
+    Resource,
+    Installation,
+}
+
+/// Retry-After on a throttled request and secondary limits apply across resources.
+/// A primary limit or an exhausted header without a secondary signal affects only its bucket.
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    (r is Available) == !(exhausted || primary || secondary || throttled || (forbidden && retry_after)),
+    (r is Resource) == ((exhausted || primary) && !secondary && !retry_after),
+    (r is Installation) == (secondary || ((exhausted || primary || throttled || forbidden) && retry_after)
+        || (throttled && !exhausted && !primary)),
+))]
+pub(crate) fn quota_scope(
+    exhausted: bool,
+    primary: bool,
+    secondary: bool,
+    retry_after: bool,
+    throttled: bool,
+    forbidden: bool,
+) -> QuotaScope {
+    if secondary || retry_after && (exhausted || primary || throttled || forbidden) {
+        QuotaScope::Installation
+    } else if exhausted || primary {
+        QuotaScope::Resource
+    } else if throttled {
+        QuotaScope::Installation
+    } else {
+        QuotaScope::Available
+    }
+}
+
 /// A balance entry alone does not grant access to restricted paper metadata.
 /// Preserve context for a participant who already holds their own report or ticket.
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
@@ -29,6 +82,18 @@ pub(crate) mod assignment;
 pub(crate) mod paper_execution;
 #[path = "publication_policy/revisions.rs"]
 pub(crate) mod revisions;
+
+/// A contents-read session may join a shared GET only within its minted repository scope.
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    r == (repository != 0 && (token_repository is None || token_repository == Some(repository))),
+))]
+pub(crate) fn file_read_scope(repository: u64, token_repository: Option<u64>) -> bool {
+    repository != 0
+        && match token_repository {
+            Some(id) => id == repository,
+            None => true,
+        }
+}
 
 /// Release the verified caller identity only when the current action policy grants access.
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
