@@ -1,3 +1,4 @@
+import { outsideBoardCounts } from './leaderboard.ts'
 import type { ProofHonors } from './account.ts'
 import { canonicalSiteOrigin, canonicalSiteUrl } from './agentPrompt.ts'
 import { contributorLinkAllowed } from './browserPolicy.ts'
@@ -29,6 +30,7 @@ export interface ContributorTrophySubject {
     acceptedSolutions: number
     formalizations: number
     openResolutions: number
+    otherSourceForms?: number
     uncategorized: number
     proved: number
     disproved: number
@@ -72,7 +74,7 @@ export function buildAccountContributorSubject(
   proofs: ProofHonors, githubIdentity: { githubId: string; login: string } | null | undefined,
   locale: Locale, origin = canonicalSiteOrigin,
 ): ContributorTrophySubject | null {
-  const { githubId, acceptedSolutions, formalizations, openResolutions, uncategorized, proved, disproved } = proofs
+  const { githubId, acceptedSolutions, formalizations, openResolutions, uncategorized, otherSourceForms, proved, disproved } = proofs
   if (proofs.linked !== true || githubId === undefined
       || !contributorLinkAllowed(validGitHubId(githubId), acceptedSolutions > 0)
       || githubIdentity?.githubId !== githubId) return null
@@ -81,7 +83,7 @@ export function buildAccountContributorSubject(
 
   return {
     kind: 'contributor', locale, githubId, login,
-    summary: { acceptedSolutions, formalizations, openResolutions, uncategorized, proved, disproved },
+    summary: { acceptedSolutions, formalizations, openResolutions, uncategorized, ...(otherSourceForms === undefined ? {} : { otherSourceForms }), proved, disproved },
     canonicalUrl: canonicalSiteUrl(contributorHref(locale, githubId), origin),
   }
 }
@@ -91,7 +93,7 @@ const copy = {
     proved: 'Proved', disproved: 'Disproved', attribution: 'Lean4Human first accepted solution',
     pending: 'Attribution pending', literature: 'Original literature', verified: 'Verified (UTC)',
     accepted: 'Accepted first solutions', open: 'Open resolutions', formalizations: 'Formalizations',
-    uncategorized: 'Uncategorized', distribution: 'Proved / disproved', featured: 'Featured solution',
+    otherSourceForms: 'Other forms', outsideBoards: 'Outside the two boards', uncategorized: 'Unclassified', distribution: 'Proved / disproved', featured: 'Featured solution',
     problemNote: 'Lean4Human records first acceptance here. Cite the original literature for prior work.',
     contributorNote: 'Counts cover Lean4Human first acceptances. Cite the original literature for prior work.',
   },
@@ -99,7 +101,7 @@ const copy = {
     proved: '已证明', disproved: '已否证', attribution: 'Lean4Human 本站首证归属',
     pending: '归属待确认', literature: '原文献出处', verified: '核验日期（UTC）',
     accepted: '采纳首解', open: '开放问题解决', formalizations: '原文形式化',
-    uncategorized: '未分类', distribution: '已证 / 已否证', featured: '代表作',
+    otherSourceForms: '其他形式', outsideBoards: '双榜以外', uncategorized: '待归类', distribution: '已证 / 已否证', featured: '代表作',
     problemNote: 'Lean4Human 记录本站首次合入。已有学术成果请引用原文献。',
     contributorNote: '统计范围为 Lean4Human 采纳的首解。已有学术成果请引用原文献。',
   },
@@ -169,7 +171,7 @@ export function buildTrophyCardModel(subject: TrophySubject): TrophyCardModel {
     }
   }
 
-  const { acceptedSolutions, formalizations, openResolutions, uncategorized, proved, disproved } = subject.summary
+  const { acceptedSolutions, formalizations, openResolutions, proved, disproved } = subject.summary
   const featured = subject.featured
   return {
     ...shared, title: '@' + subject.login, titleMaxLines: 1, note: labels.contributorNote,
@@ -177,7 +179,7 @@ export function buildTrophyCardModel(subject: TrophySubject): TrophyCardModel {
     content: {
       kind: 'contributor', identity: { label: githubIdLabel, value: subject.githubId },
       metrics: [
-        { label: labels.accepted, value: String(acceptedSolutions), note: labels.uncategorized + ' ' + uncategorized },
+        { label: labels.accepted, value: String(acceptedSolutions), note: outsideBoardCounts(subject.summary).map(([label, count]) => labels[label] + ' ' + count).join(' · ') },
         { label: labels.open, value: String(openResolutions) },
         { label: labels.formalizations, value: String(formalizations) },
         { label: labels.distribution, value: proved + ' / ' + disproved },

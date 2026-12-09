@@ -401,7 +401,7 @@ fn publication_readme(frozen: &Frozen) -> String {
     readme
 }
 
-// verus-boundary 4eb3025da898a1837349cad7e147fd5c7e2e835b8fe737c5824544f08a7d7f4a Appends the revised attribution and Chinese source fields to the manuscript from the frozen record.
+// verus-boundary 15a75bc6228087555b95522caff28c07ab2d92cf9e19a6e9b724780a938f9097 Renders attribution, the recorded category display and Chinese text for the pinned manuscript.
 fn revised_source_sections(frozen: &Frozen, manuscript: &mut String) {
     let Some(revision) = &frozen.manuscript else {
         return;
@@ -411,8 +411,16 @@ fn revised_source_sections(frozen: &Frozen, manuscript: &mut String) {
     };
     let credit = &registration.registration;
     manuscript.push_str(&format!(
-        "\n## Source attribution\n\nAuthors: {}\n\nLocation: {}\n\n{}\n\nPrevious manuscript commit: `{}`\n",
-        credit.authors.join(", "), credit.locator, credit.prior_credit, revision.previous_revision,
+        "\n## Source attribution\n\nAuthors: {}\n\nLocation: {}\n\n",
+        credit.authors.join(", "),
+        credit.locator,
+    ));
+    if revision.show_registration_kind {
+        manuscript.push_str(&format!("Registration kind: `{}`\n\n", credit.kind));
+    }
+    manuscript.push_str(&format!(
+        "{}\n\nPrevious manuscript commit: `{}`\n",
+        credit.prior_credit, revision.previous_revision,
     ));
     if let Some(statement) = registration
         .reading

@@ -14,6 +14,20 @@ pub(crate) struct Tag {
 
 pub(crate) const PROVED_IN_SOURCE: &str = "proved-in-source";
 
+// verus-boundary 6b090870380e512cbcc04f2eb8b440b9d8b9f750a46688376f274ae2a5201a8b Deserializes the published schema's five source-form wire values with Serde.
+pub(crate) fn source_form_from_key(key: &str) -> Option<crate::catalog_policy::portal::SourceForm> {
+    use serde::de::value::{Error, StrDeserializer};
+    crate::catalog_policy::portal::SourceForm::deserialize(StrDeserializer::<Error>::new(key)).ok()
+}
+
+// verus-boundary df986a5be3b7c5817c2afc277deef5929cd3ead53f7cc077d0e207516bc21eb9 Decodes form keys supplied by the catalog or a publisher and delegates uniqueness to the verified selector.
+pub(crate) fn source_forms<'a>(
+    keys: impl Iterator<Item = &'a str>,
+) -> crate::catalog_policy::portal::SourceFormSelection {
+    use crate::catalog_policy::portal::select_source_form;
+    select_source_form(&keys.filter_map(source_form_from_key).collect::<Vec<_>>())
+}
+
 const SYSTEM_TAGS: &[(TagCategory, &str, &str, &str)] = &[
     (
         TagCategory::Status,

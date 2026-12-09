@@ -8,19 +8,52 @@ const ISSUER: &str = "https://issuer.test";
 const FORMAL: &str = "L4H-20261209-120000-ABCD-Formal";
 const OPEN: &str = "L4H-20261209-120000-ABCE-Open";
 const CONFLICT: &str = "L4H-20261209-120000-ABCF-Conflict";
-const MISSING_FORM: &str = "L4H-20261209-120000-ABDA-Missing";
+const OTHER_FORM: &str = "L4H-20261209-120000-ABDA-Other";
 
 #[test]
 fn verified_honor_policies_cover_conflicting_forms_and_conservation() {
+    use crate::catalog_policy::portal::{SourceForm, SourceFormSelection};
     use HonorCategory::*;
-    assert_eq!(honor_category(true, false), Formalization);
-    assert_eq!(honor_category(false, true), OpenResolution);
-    assert_eq!(honor_category(true, true), Uncategorized);
-    assert_eq!(honor_category(false, false), Uncategorized);
-    assert!(proof_honors_totals_consistent(3, 1, 1, 1, 2, 1));
-    assert!(!proof_honors_totals_consistent(3, 1, 1, 1, 1, 1));
-    assert!(!proof_honors_totals_consistent(3, 1, 1, 0, 2, 1));
-    assert!(!proof_honors_totals_consistent(0, u64::MAX, 1, 0, 0, 0));
+    for (selection, expected, other) in [
+        (
+            SourceFormSelection::One(SourceForm::ProvedInSource),
+            Formalization,
+            false,
+        ),
+        (
+            SourceFormSelection::One(SourceForm::OpenQuestion),
+            OpenResolution,
+            false,
+        ),
+        (
+            SourceFormSelection::One(SourceForm::Conjecture),
+            OpenResolution,
+            false,
+        ),
+        (
+            SourceFormSelection::One(SourceForm::Definition),
+            Uncategorized,
+            true,
+        ),
+        (
+            SourceFormSelection::One(SourceForm::Other),
+            Uncategorized,
+            true,
+        ),
+        (SourceFormSelection::Conflict, Uncategorized, false),
+        (SourceFormSelection::Missing, Uncategorized, false),
+    ] {
+        let classification = honor_category(selection);
+        assert_eq!(
+            (classification.category, classification.other_source_form),
+            (expected, other)
+        );
+    }
+    assert!(proof_honors_totals_consistent(3, 1, 1, 1, 1, 2, 1));
+    assert!(!proof_honors_totals_consistent(3, 1, 1, 1, 2, 2, 1));
+    assert!(!proof_honors_totals_consistent(3, 1, 1, 1, 0, 1, 1));
+    assert!(!proof_honors_totals_consistent(3, 1, 1, 0, 0, 2, 1));
+    assert!(!proof_honors_totals_consistent(0, u64::MAX, 1, 0, 0, 0, 0));
     for changed in [true, false] {
         for earned in [true, false] {
             for against in [true, false] {
@@ -184,14 +217,7 @@ fn proof_pair(
 async fn seed_proofs(db: &mongodb::Database) {
     let mut pairs = vec![
         proof_pair(1, 4, FORMAL, "42", &["proved-in-source"], "proved"),
-        proof_pair(
-            2,
-            4,
-            OPEN,
-            "42",
-            &["conjecture", "open-question"],
-            "disproved",
-        ),
+        proof_pair(2, 4, OPEN, "42", &["conjecture", "extremal"], "disproved"),
         proof_pair(
             3,
             4,
@@ -200,7 +226,7 @@ async fn seed_proofs(db: &mongodb::Database) {
             &["conjecture", "proved-in-source"],
             "proved",
         ),
-        proof_pair(4, 3, MISSING_FORM, "43", &[], "proved"),
+        proof_pair(4, 3, OTHER_FORM, "43", &["definition"], "proved"),
     ];
     pairs[0].0.insert(
         "references",
@@ -289,11 +315,11 @@ async fn public_honors_share_the_verified_receipts_and_page_stably() {
     assert_eq!(
         board["totals"],
         json!({"discoverers":2, "acceptedSolutions":4,
-        "formalizations":1,"openResolutions":1,"uncategorized":2})
+        "formalizations":1,"openResolutions":1,"uncategorized":2,"otherSourceForms":1})
     );
     assert_eq!(
         board["entries"][1]["representative"],
-        json!({"problemId":MISSING_FORM,
+        json!({"problemId":OTHER_FORM,
         "titleEn":"English title","titleZh":"中文题名","verifiedAt":"1970-01-01T00:00:03Z","verdict":"proved"})
     );
     let highlights = board["recentHighlights"].as_array().unwrap();
@@ -305,6 +331,20 @@ async fn public_honors_share_the_verified_receipts_and_page_stably() {
         [FORMAL, OPEN, CONFLICT]
     );
     assert_eq!(highlights[2]["category"], "uncategorized");
+    assert_eq!(highlights[2]["otherSourceForm"], false);
+    assert_eq!(board["entries"][1]["otherSourceForms"], 1);
+    let third = expect(
+        &app,
+        M::GET,
+        &format!("{PROFILE}/43"),
+        &guest,
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(third["works"][0]["category"], "uncategorized");
+    assert_eq!(third["works"][0]["otherSourceForm"], true);
+    assert_eq!(third["summary"]["otherSourceForms"], 1);
     assert_eq!(
         highlights[2]["author"],
         json!({"githubId":"42","login":"user-42"})
@@ -384,7 +424,7 @@ async fn public_honors_share_the_verified_receipts_and_page_stably() {
     assert_eq!(
         first["summary"],
         json!({"acceptedSolutions":3,"formalizations":1,"openResolutions":1,
-        "uncategorized":1,"proved":2,"disproved":1})
+        "uncategorized":1,"otherSourceForms":0,"proved":2,"disproved":1})
     );
     assert_eq!(first["works"][0]["problemId"], FORMAL);
     assert_eq!(first["works"][0]["title"], "English title");
@@ -534,7 +574,7 @@ async fn private_honors_preserve_paper_balance_and_dated_receipt_privacy() {
     assert_eq!(
         unbound["proofs"],
         json!({"linked":false,"verifiedPullRequests":0,
-        "acceptedSolutions":0,"formalizations":0,"openResolutions":0,"uncategorized":0,"proved":0,"disproved":0})
+        "acceptedSolutions":0,"formalizations":0,"openResolutions":0,"uncategorized":0,"otherSourceForms":0,"proved":0,"disproved":0})
     );
     assert_eq!(
         unbound["papers"],
@@ -824,7 +864,7 @@ async fn honors_scale_1000_problems_750_solutions_for_one_author() {
     assert_eq!(
         board["totals"],
         json!({"discoverers":4, "acceptedSolutions":753,
-        "formalizations":251, "openResolutions":251, "uncategorized":251})
+        "formalizations":251, "openResolutions":251, "uncategorized":251,"otherSourceForms":0})
     );
     assert_eq!(board["entries"][0]["githubId"], SCALE_AUTHOR);
     assert_eq!(board["entries"][0]["acceptedSolutions"], 750);
@@ -866,7 +906,7 @@ async fn honors_scale_1000_problems_750_solutions_for_one_author() {
     assert_eq!(
         first["summary"],
         json!({"acceptedSolutions":750, "formalizations":250,
-        "openResolutions":250, "uncategorized":250, "proved":500, "disproved":250})
+        "openResolutions":250, "uncategorized":250, "otherSourceForms":0, "proved":500, "disproved":250})
     );
     assert_eq!(first["works"][0]["title"], "图论命题 750");
     let started = Instant::now();
@@ -923,6 +963,9 @@ async fn honors_projection_rebuilds_updates_and_rejects_stale_revisions() {
         assert_eq!(rows.len(), 3);
     }
     let original = saved.find_one(key.clone()).await.unwrap().unwrap();
+    let mut old_row = original.clone();
+    old_row.remove("otherSourceForm");
+    assert!(proofs::CatalogRow::read_materialized(old_row).is_none());
     let revision = original.get_i64("revision").unwrap();
     assert_eq!(original.get_str("githubId").unwrap(), "42");
     source

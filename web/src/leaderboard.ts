@@ -20,11 +20,22 @@ const categoryCounts = {
   formalizations: count,
   openResolutions: count,
   uncategorized: count,
+  otherSourceForms: count.optional(),
 }
-function consistentCategories({ acceptedSolutions, formalizations, openResolutions, uncategorized }: {
-  acceptedSolutions: number; formalizations: number; openResolutions: number; uncategorized: number
+function consistentCategories({ acceptedSolutions, formalizations, openResolutions, uncategorized, otherSourceForms }: {
+  acceptedSolutions: number; formalizations: number; openResolutions: number; uncategorized: number; otherSourceForms?: number
 }) {
-  return formalizations + openResolutions + uncategorized === acceptedSolutions
+  return (otherSourceForms === undefined || otherSourceForms <= uncategorized) && formalizations + openResolutions + uncategorized === acceptedSolutions
+}
+
+export function outsideBoardCounts({ uncategorized, otherSourceForms }: { uncategorized: number; otherSourceForms?: number }) {
+  return otherSourceForms === undefined
+    ? [['outsideBoards', uncategorized]] as const
+    : [['otherSourceForms', otherSourceForms], ['uncategorized', uncategorized - otherSourceForms]] as const
+}
+
+export function validFormFlag(row: { category?: HonorCategory; otherSourceForm?: boolean }) {
+  return row.otherSourceForm !== true || row.category === 'uncategorized'
 }
 
 export const proofTotals = z.object({ ...categoryCounts, proved: count, disproved: count })
@@ -41,8 +52,9 @@ const leaderboardEntry = publicProofAuthor.extend({
   acceptedSolutions: count.positive(),
   formalizations: count,
   openResolutions: count,
+  otherSourceForms: count.optional(),
   representative: representative.optional(),
-}).refine(row => row.formalizations + row.openResolutions <= row.acceptedSolutions)
+}).refine(row => row.formalizations + row.openResolutions + (row.otherSourceForms ?? 0) <= row.acceptedSolutions)
 
 const categoryEntry = publicProofAuthor.extend({
   count: count.positive(),
@@ -54,11 +66,12 @@ const categoryEntry = publicProofAuthor.extend({
 }))
 const recentHighlight = representative.extend({
   category: honorCategory,
+  otherSourceForm: z.boolean().optional(),
   verifiedAt: receiptTime,
   proofSha,
   pullRequestNumber: decimalId,
   author: publicProofAuthor,
-})
+}).refine(validFormFlag)
 const leaderboardTotals = z.object({ discoverers: count, ...categoryCounts }).refine(consistentCategories)
 const leaderboard = z.object({
   updatedAt: receiptTime,

@@ -1,5 +1,5 @@
 use super::*;
-use crate::catalog_policy::{self, HonorCategory};
+use crate::catalog_policy::{self, HonorCategory, HonorClassification};
 use axum::{
     body::Bytes,
     extract::{DefaultBodyLimit, Path, Query},
@@ -481,64 +481,32 @@ pub(crate) fn author_problem_lookup(mut projection: Document) -> Document {
 pub(crate) use policy::ProofHonorsTotals;
 
 impl ProofHonorsTotals {
-    // verus-boundary a168044011781075e34836a7e3a67d0ec0344a9b8c541528e76fb16b3b790d0f Passes the six serialized honors counters to the verified proof_honors_totals_consistent function.
+    // verus-boundary 50c36187a61f972f22f4a092d7875f22b260b3be4b1ebe104e40eb319253eacb Passes the serialized honors counters to the verified proof_honors_totals_consistent function.
     pub(crate) fn consistent(&self) -> bool {
         catalog_policy::proof_honors_totals_consistent(
             self.accepted_solutions,
             self.formalizations,
             self.open_resolutions,
             self.uncategorized,
+            self.other_source_forms,
             self.proved,
             self.disproved,
         )
     }
 
-    // verus-boundary 82cd946ec2056f9497e489f735ffa61ee5053392dd984ee749771d1bcb272814 Converts the catalog category into formalization/open-resolution flags for the verified six-counter checked_add transition.
+    // verus-boundary 6127880e72645ae280ba8c271dd402c31a4b4913c2278c0458c484737dade9eb Passes the v1 category and explicit-other subset to the verified checked_add transition.
     pub(crate) fn with_receipt(
         &self,
-        category: HonorCategory,
+        classification: HonorClassification,
         verdict: ProofVerdict,
     ) -> Option<Self> {
         self.checked_add(
-            matches!(category, HonorCategory::Formalization),
-            matches!(category, HonorCategory::OpenResolution),
+            matches!(classification.category, HonorCategory::Formalization),
+            matches!(classification.category, HonorCategory::OpenResolution),
+            classification.other_source_form,
             verdict,
         )
     }
-}
-
-impl HonorCategory {
-    // verus-boundary 4a232fc2b1ec1de89655ae2a06fd80ace9b1de1c9421235b4618700b5108de56 Encodes the public honors category in its wire-format spelling.
-    pub(crate) fn as_str(self) -> &'static str {
-        match self {
-            Self::Formalization => "formalization",
-            Self::OpenResolution => "open-resolution",
-            Self::Uncategorized => "uncategorized",
-        }
-    }
-}
-
-// Use the verified truth table to build the equivalent MongoDB expression.
-// verus-boundary 1bdf0a5c73557c24b399e8556ed1a93177c9db124189a302b25e8bcce62c5676 Builds the BSON expression interpreting form tags for MongoDB's honors aggregation.
-pub(crate) fn honor_category(tags: &str) -> Document {
-    let form_keys = doc! {"$map": {
-        "input": {"$filter": {
-            "input": {"$cond": [{"$isArray": tags}, tags, []]},
-            "as": "tag", "cond": {"$eq": ["$$tag.category", "form"]}
-        }},
-        "as": "tag", "in": "$$tag.key"
-    }};
-    let category = |proved, open| catalog_policy::honor_category(proved, open).as_str();
-    doc! {"$let": {
-        "vars": {"forms": form_keys},
-        "in": {"$cond": [
-            {"$in": [crate::tags::PROVED_IN_SOURCE, "$$forms"]},
-            {"$cond": [{"$or": [{"$in": ["open-question", "$$forms"]}, {"$in": ["conjecture", "$$forms"]}]},
-                category(true, true), category(true, false)]},
-            {"$cond": [{"$or": [{"$in": ["open-question", "$$forms"]}, {"$in": ["conjecture", "$$forms"]}]},
-                category(false, true), category(false, false)]}
-        ]}
-    }}
 }
 
 // verus-boundary a96aa6f77983469ad7c91f06a45dd4ed5ec00f3443460a194a35f30b00386191 Emits the MongoDB lookup matching one annotated contribution reference to the registered proof.
@@ -2530,29 +2498,30 @@ pub(crate) fn projected_title<'a>(row: &'a Document, locale: &str) -> Option<&'a
         .ok()
 }
 
-// verus-boundary eb419951dd29bd35d7432d4ca3280a73fbc39f39cb2dce0ae6106fb1a1cf69fe Decodes a stored honors category or normalizes BSON form tags for the verified honor_category rule.
-pub(crate) fn projected_category(row: &Document) -> HonorCategory {
-    if let Some(category) = row
-        .get_str("honorCategory")
-        .ok()
-        .and_then(|category| serde_json::from_value(json!(category)).ok())
-    {
-        return category;
-    }
-    let mut proved = false;
-    let mut open = false;
-    if let Ok(tags) = row.get_array("tags") {
-        for tag in tags.iter().filter_map(Bson::as_document) {
-            if tag.get_str("category").ok() == Some("form") {
-                match tag.get_str("key") {
-                    Ok(crate::tags::PROVED_IN_SOURCE) => proved = true,
-                    Ok("conjecture" | "open-question") => open = true,
-                    _ => {}
-                }
-            }
+// verus-boundary 1326f978fd950541f7ae4734f978d2e1913ce4c48ea03cb5538ab6d54b8e6408 Decodes a stored honors category or normalizes BSON form tags for the verified honor_category rule.
+pub(crate) fn projected_category(row: &Document) -> HonorClassification {
+    if let (Ok(category), Ok(other_source_form)) = (
+        row.get_str("honorCategory"),
+        row.get_bool("otherSourceForm"),
+    ) {
+        if let Ok(category) = serde_json::from_value(json!(category)) {
+            return HonorClassification {
+                category,
+                other_source_form,
+            };
         }
     }
-    catalog_policy::honor_category(proved, open)
+    let keys = row
+        .get_array("tags")
+        .into_iter()
+        .flatten()
+        .filter_map(|tag| {
+            let tag = tag.as_document()?;
+            (tag.get_str("category").ok()? == "form")
+                .then(|| tag.get_str("key").ok())
+                .flatten()
+        });
+    catalog_policy::honor_category(crate::tags::source_forms(keys))
 }
 
 pub(crate) struct CatalogRow {
@@ -2578,13 +2547,14 @@ impl CatalogRow {
         problems::repository_url(text)
     }
 
-    // verus-boundary dfb2ecb32539e52b5f557320445fb0b206735b26fd11aa05ec0fc30602cbe82b Serializes the problem projection, receipt and accepted author into the durable honors row.
+    // verus-boundary d5a7da03377dd96723d50a4b2ef7369040399891d10e5ebbe40795f21966af64 Serializes the problem projection, receipt and accepted author into the durable honors row.
     pub(crate) fn materialized_fields(&self) -> Option<Value> {
         let receipt = self.accepted.as_ref()?;
         let author = receipt.author()?;
         let Value::Object(mut fields) = serde_json::to_value(&receipt.record).ok()? else {
             return None;
         };
+        let classification = projected_category(&self.problem);
         fields.remove("author");
         fields.remove("authorRetryAt");
         fields.extend([
@@ -2603,9 +2573,10 @@ impl CatalogRow {
             ("baselineSha".into(), json!(receipt.baseline_sha)),
             ("scoped".into(), json!(receipt.scope.is_some())),
             ("decision".into(), json!(self.decision?)),
+            ("honorCategory".into(), json!(classification.category)),
             (
-                "honorCategory".into(),
-                json!(projected_category(&self.problem)),
+                "otherSourceForm".into(),
+                json!(classification.other_source_form),
             ),
             ("title".into(), json!(self.problem.get_str("title").ok())),
             (
@@ -2620,7 +2591,7 @@ impl CatalogRow {
         Some(Value::Object(fields))
     }
 
-    // verus-boundary 75ee5c7f2f2fe112d1158f6db5da1d082d0e273811f90279f12e09315ce4929d Deserializes a materialized MongoDB honors row and reconstructs its problem and receipt bindings.
+    // verus-boundary e6c7451a25bb4f1d42c1ad8a5727d97f847367e4d4abfbfe43555ec745a8ed13 Deserializes a materialized MongoDB honors row and reconstructs its problem and receipt bindings.
     pub(crate) fn read_materialized(mut fields: Document) -> Option<Self> {
         let text = |key| fields.get_str(key).ok().map(str::to_owned);
         let problem_id = text("_id")?;
@@ -2648,6 +2619,7 @@ impl CatalogRow {
         let mut problem = doc! {
             "problemId": problem_id, "repository": {"url": text("repositoryUrl")?},
             "honorCategory": text("honorCategory")?,
+            "otherSourceForm": fields.get_bool("otherSourceForm").ok()?,
         };
         if let Some(title) = fields.remove("title") {
             problem.insert("title", title);

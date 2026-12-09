@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { decimalId, honorCategory, proofProblemId, proofTotals, proofVerdict, publicProofAuthor, receiptTime } from './leaderboard.ts'
+import { decimalId, honorCategory, validFormFlag, proofProblemId, proofTotals, proofVerdict, publicProofAuthor, receiptTime } from './leaderboard.ts'
 import type { Locale } from './locale.ts'
 import { validInscription, validLiterature, type Literature, type ProofInscription } from './problems.ts'
 
@@ -33,10 +33,11 @@ const contributorWork = z.object({
   title: z.string(),
   status: proofVerdict,
   category: honorCategory,
+  otherSourceForm: z.boolean().optional(),
   publishedAt: receiptTime.optional(),
   literature: literature.optional(),
   inscription,
-}).refine(work => work.status === work.inscription.verdict)
+}).refine(validFormFlag).refine(work => work.status === work.inscription.verdict)
 const contributorProfile = publicProofAuthor.extend({
   summary: proofTotals,
   works: z.array(contributorWork),

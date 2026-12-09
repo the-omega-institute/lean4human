@@ -249,6 +249,7 @@ async fn organization_service_account_grant_and_revocation() {
     });
     let machine = bearer(&claims);
     let mut content = fixture("Displacement");
+    content["tags"] = json!([form_tag("other")]);
     content["statementSlug"] = json!("Displacement");
     let mut direct = machine.clone();
     direct.insert(
@@ -256,6 +257,7 @@ async fn organization_service_account_grant_and_revocation() {
         "50be32c1-16c4-4844-8a6b-9ccba40db367".parse().unwrap(),
     );
     let mut direct_content = fixture("Constant velocity from two observations");
+    direct_content["tags"] = json!([form_tag("other")]);
     direct_content["statementSlug"] = json!("VelocityFromTwoObservations");
     direct_content["translations"] =
         json!({"zh":{"title":"两次观测的恒定速度","statement":"给定两次观测求恒定速度。"}});
@@ -352,6 +354,21 @@ async fn organization_service_account_grant_and_revocation() {
         403,
     )
     .await;
+    for (tags, expected) in [
+        (
+            json!([form_tag("necessary-and-sufficient-condition")]),
+            "source_form_required",
+        ),
+        (
+            json!([form_tag("proved-in-source"), form_tag("conjecture")]),
+            "source_form_conflict",
+        ),
+    ] {
+        let mut invalid = direct_content.clone();
+        invalid["tags"] = tags;
+        let rejection = expect(&app, M::POST, PUBLICATIONS, &direct, invalid, 400).await;
+        assert_eq!(rejection["error"], expected);
+    }
     let mut invalid = direct_content.clone();
     invalid["statement"] = json!("");
     expect(&app, M::POST, PUBLICATIONS, &direct, invalid, 400).await;

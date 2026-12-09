@@ -61,7 +61,7 @@ export function AccountContributions({ locale, subject, githubId, bindingChanged
               <div className="account-contribution-tags">
                 <p>{row.firstAccepted ? copy.firstAccepted : copy.verifiedContribution}</p>
                 {row.verdict && <VerdictBadge locale={locale} verdict={row.verdict} />}
-                {row.category && <HonorCategoryPill locale={locale} category={row.category} />}
+                {row.category && <HonorCategoryPill locale={locale} category={row.category} otherSourceForm={row.otherSourceForm} />}
               </div>
               <div className="account-contribution-links">
                 <a href={row.pullRequestUrl}>{copy.contributionPr.replace('{number}', row.pullRequestNumber)}</a>

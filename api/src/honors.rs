@@ -68,7 +68,7 @@ pub(crate) struct AccountHonors {
     milestones: Vec<HonorMilestone>,
 }
 
-// verus-boundary ac6b861069bb81b66f61b4952e5f4ae8e1691ed68e20e6fdbd27acea645e6549 Read the contributor actor index and project receipts, dated milestones and totals into the account response.
+// verus-boundary 478fa26b79238f939de51f4e8b4f28e61ec92f373f86a0ff88211e0da5599f26 Read the contributor actor index and project receipts, dated milestones and totals into the account response.
 pub(super) async fn proof_honors(
     app: &App,
     github_id: &str,
@@ -101,7 +101,7 @@ pub(super) async fn proof_honors(
             .works
             .iter()
             .rev()
-            .find(|work| Some(work.category) == category)
+            .find(|work| Some(work.classification.category) == category)
             .map(|work| work.receipt.id.timestamp())
     };
     let mut milestones = Vec::new();

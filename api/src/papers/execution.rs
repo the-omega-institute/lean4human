@@ -30,7 +30,7 @@ struct Item {
     draft: Option<Document>,
 }
 
-// verus-boundary 7950345fb07ed270842421016842338a9e248de4420fd658872a7762831216b9 Decodes the frozen BSON points, validates statement uniqueness and dependency resolution, obtains reviewed targets and constructs the stored plan and receipts.
+// verus-boundary 5d045a74e62bcdd5acac3155ddea3f6809c1a1adaa3f6154e2291cc56f970e74 Decodes the frozen BSON points, validates statement uniqueness and dependency resolution, obtains reviewed targets and constructs the stored plan and receipts.
 fn prepare(round: &Document) -> Result<Vec<Item>> {
     let round_id = round.get_object_id("_id").map_err(|_| INVALID)?;
     let identity = field(round, "paperIdentity")?;
@@ -71,8 +71,13 @@ fn prepare(round: &Document) -> Result<Vec<Item>> {
                 // The full statement includes the assumptions. A textual match
                 // can stop a creation, but cannot establish semantic equivalence.
                 let payload = decision.get_document("publication").map_err(|_| INVALID)?;
-                let mut row =
-                    publishing::paper_publication(payload, round, point, ObjectId::new())?;
+                let mut row = publishing::paper_publication(
+                    payload,
+                    round,
+                    point,
+                    ObjectId::new(),
+                    Some(crate::tags::source_form_from_key(field(point, "form")?).ok_or(INVALID)?),
+                )?;
                 if row.get_str("statement").ok() != Some(statement) {
                     return Err(INVALID);
                 }

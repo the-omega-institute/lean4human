@@ -136,7 +136,7 @@ async fn me(State(a): State<App>, h: HeaderMap) -> Result<Json<Identity>> {
         contributions::ContributionPage, contributions::Contribution, leaderboard::Leaderboard, leaderboard::Rankings, leaderboard::LeaderboardEntry, leaderboard::CategoryEntry,
         leaderboard::RepresentativeSolution, leaderboard::RecentHighlight, leaderboard::LeaderboardTotals,
         contributors::PublicContributorProfile, contributors::ContributorWork, proofs::ProofHonorsTotals,
-        catalog_policy::HonorCategory, catalog_policy::MilestoneKind, catalog_policy::MilestoneVisibility,
+        catalog_policy::HonorCategory, catalog_policy::HonorClassification, catalog_policy::MilestoneKind, catalog_policy::MilestoneVisibility,
         honors::AccountHonors, honors::ProofHonors, honors::LatestEvidence, honors::HonorMilestone,
         papers::activity::PaperHonors, papers::HonorRestriction,
         permissions::OrganizationPermissions, permissions::ActionPermissions, permissions::Edit, permissions::ClaimOptions, permissions::ServiceAccountGrant, permissions::ServiceAccountGrantUpdate)),
