@@ -1,0 +1,24 @@
+name: Build one-time staging catalog restore worker
+on:
+  push:
+    branches: [integration/staging-catalog-restore]
+    paths: [ops/catalog-restore/**, .github/workflows/staging-catalog-restore.yml]
+permissions:
+  contents: read
+  packages: write
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Publish migration worker under an isolated image tag
+        env:
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          echo "$REGISTRY_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          image="ghcr.io/the-omega-institute/lean4human-api:catalog-restore-$GITHUB_SHA"
+          docker build --pull --tag "$image" ops/catalog-restore
+          docker push "$image"
