@@ -6,7 +6,10 @@ use crate::file_routing::FileOwner;
 use kameo::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, future::Future, time::Duration};
-use tokio::task::{AbortHandle, JoinSet};
+use tokio::{
+    task::{AbortHandle, JoinSet},
+    time::Instant,
+};
 use uuid::Uuid;
 
 const MAX_FILES: usize = 128;
@@ -209,11 +212,30 @@ impl Message<Expire> for FileActor {
     }
 }
 
+async fn fetch_before(deadline: Instant, fetch: impl Future<Output = Contents>) -> Contents {
+    let expired = || {
+        let mut failure = Failure::from(FailureCode::TargetReadUnavailable);
+        failure.retry_at = super::publisher_retry_at();
+        failure
+    };
+    if Instant::now() >= deadline {
+        return Err(expired());
+    }
+    tokio::select! {
+        biased;
+        _ = tokio::time::sleep_until(deadline) => Err(expired()),
+        result = fetch => result,
+    }
+}
+
 pub(super) async fn read<F: Future<Output = Contents>>(
     owner: FileOwner,
     key: FileKey,
     fetch: F,
 ) -> Contents {
+    // The owner's lifetime starts when it handles Begin. Starting this clock
+    // before sending Begin makes the caller's deadline conservative across hosts.
+    let deadline = Instant::now() + TICKET_LIFETIME;
     let begin = Begin(key.clone());
     let reply = match &owner {
         FileOwner::Local(actor) => actor
@@ -233,7 +255,7 @@ pub(super) async fn read<F: Future<Output = Contents>>(
             result
         }
         ReadReply::Fetch(ticket) => {
-            let result = fetch.await;
+            let result = fetch_before(deadline, fetch).await;
             // A lost completion acknowledgement cannot invalidate our verified GET.
             // The waiters either received these bytes or expire with the old ticket.
             if let (Ok(_), FileOwner::Remote(actor)) = (&result, &owner) {
@@ -256,5 +278,31 @@ pub(super) async fn read<F: Future<Output = Contents>>(
             }
             result
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn expired_ticket_cannot_start_or_resume_a_github_read() {
+        let already_late = async { panic!("expired permit started a GET") };
+        assert!(fetch_before(Instant::now(), already_late).await.is_err());
+
+        let (permit, admitted) = tokio::sync::oneshot::channel::<()>();
+        let waiting = async {
+            admitted.await.unwrap();
+            panic!("expired permit resumed a GET");
+        };
+        let result = fetch_before(Instant::now() + Duration::from_millis(5), waiting).await;
+        assert!(matches!(
+            result,
+            Err(Failure {
+                code: FailureCode::TargetReadUnavailable,
+                ..
+            })
+        ));
+        assert!(permit.send(()).is_err());
     }
 }
