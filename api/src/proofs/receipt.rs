@@ -2171,6 +2171,12 @@ fn sha256(value: &str) -> bool {
     value.len() == 64 && sha(value)
 }
 
+fn migration_checker(revision: &str) -> policy::Checker {
+    paper_policy(revision)
+        .and_then(|policy| policy.migration)
+        .unwrap_or(policy::Checker::Unknown)
+}
+
 fn check_upgrade_archive(
     attempt: &Attempt<'_>,
     run: &Run,
@@ -2200,19 +2206,7 @@ fn check_upgrade_archive(
         || identity.repository != attempt.slug
         || identity.head != run.head_sha
         || !sha(&identity.base)
-        || !matches!(
-            identity.harness_revision.as_str(),
-            CHECKER
-                | UPDATE_CHECKER
-                | FORK_CHECKER
-                | VERIFIED_FORK_CHECKER
-                | SITE_REVIEW_CHECKER
-                | RUN_UPSTREAM_CHECKER
-                | MODULE_CACHE_CHECKER
-                | ORIGINAL_EVENT_CHECKER
-                | PUBLICATION_CHECKER
-                | RELEASE_CACHE_CHECKER
-        )
+        || !policy::upgrade_base(migration_checker(&identity.harness_revision))
         || identity.base == attempt.registration.baseline_sha
             && identity.harness_revision != registry.harness_revision
         || identity.contributor_id == 0
@@ -2224,19 +2218,7 @@ fn check_upgrade_archive(
         || registry.schema != "mathesis.paper-targets.v1"
         || registry.repository != attempt.slug
         || registry.branch != "main"
-        || !matches!(
-            registry.harness_revision.as_str(),
-            CHECKER
-                | UPDATE_CHECKER
-                | FORK_CHECKER
-                | VERIFIED_FORK_CHECKER
-                | SITE_REVIEW_CHECKER
-                | RUN_UPSTREAM_CHECKER
-                | MODULE_CACHE_CHECKER
-                | ORIGINAL_EVENT_CHECKER
-                | PUBLICATION_CHECKER
-                | RELEASE_CACHE_CHECKER
-        )
+        || !policy::upgrade_base(migration_checker(&registry.harness_revision))
         || registry.targets.len() != 1
         || !registry
             .targets
@@ -2303,33 +2285,17 @@ fn next_policy_upgrade(prior: Option<&str>, evidence: &Document) -> Verification
         .then_some(ORIGINAL_EVENT_CHECKER)
         .ok_or(OWNER_UNVERIFIED);
     }
-    let revision = |pin: &str| match pin {
-        CHECKER => policy::Checker::Original,
-        UPDATE_CHECKER => policy::Checker::Updates,
-        FORK_CHECKER => policy::Checker::Fork,
-        VERIFIED_FORK_CHECKER => policy::Checker::VerifiedFork,
-        SITE_REVIEW_CHECKER => policy::Checker::SiteReview,
-        RUN_UPSTREAM_CHECKER => policy::Checker::RunUpstream,
-        MODULE_CACHE_CHECKER => policy::Checker::ModuleCache,
-        ORIGINAL_EVENT_CHECKER => policy::Checker::OriginalEvent,
-        PUBLICATION_CHECKER => policy::Checker::Publication,
-        RELEASE_CACHE_CHECKER => policy::Checker::ReleaseCache,
-        INDEX_COVERAGE_CHECKER => policy::Checker::IndexCoverage,
-        _ => policy::Checker::Unknown,
-    };
-    match policy::migration(prior.map(revision), revision(checker), next.map(revision)) {
-        Some(policy::Checker::Original) => Ok(CHECKER),
-        Some(policy::Checker::Updates) => Ok(UPDATE_CHECKER),
-        Some(policy::Checker::Fork) => Ok(FORK_CHECKER),
-        Some(policy::Checker::VerifiedFork) => Ok(VERIFIED_FORK_CHECKER),
-        Some(policy::Checker::SiteReview) => Ok(SITE_REVIEW_CHECKER),
-        Some(policy::Checker::RunUpstream) => Ok(RUN_UPSTREAM_CHECKER),
-        Some(policy::Checker::ModuleCache) => Ok(MODULE_CACHE_CHECKER),
-        Some(policy::Checker::OriginalEvent) => Ok(ORIGINAL_EVENT_CHECKER),
-        Some(policy::Checker::ReleaseCache) => Ok(RELEASE_CACHE_CHECKER),
-        Some(policy::Checker::IndexCoverage) => Ok(INDEX_COVERAGE_CHECKER),
-        _ => Err(OWNER_UNVERIFIED),
-    }
+    let accepted = policy::migration(
+        prior.map(migration_checker),
+        migration_checker(checker),
+        next.map(migration_checker),
+    )
+    .ok_or(OWNER_UNVERIFIED)?;
+    crate::provisioning::PAPER_POLICIES
+        .iter()
+        .find(|policy| policy.migration == Some(accepted))
+        .map(|policy| policy.checker)
+        .ok_or(OWNER_UNVERIFIED)
 }
 
 fn check_upgrade_registry(

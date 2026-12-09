@@ -3,6 +3,7 @@ use super::github::{
     ResponseDiagnostics, Session, TEMPLATE,
 };
 use super::VerifiedRepository;
+use crate::proofs::Checker;
 use crate::publishing::{Frozen, LeanInputKind};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use futures_util::future::try_join_all;
@@ -43,6 +44,9 @@ pub(crate) const PROOF_WORKFLOW: &str = ".github/workflows/paper-proof.yml";
 
 pub(crate) struct PaperPolicy {
     pub checker: &'static str,
+    supports_site_review: bool,
+    // A revision can admit proofs without participating in the maintenance history.
+    pub(crate) migration: Option<Checker>,
     pub proof_digest: &'static str,
     pub(crate) receipt_upload_step: u64,
     pub(crate) publish_digest: &'static str,
@@ -54,6 +58,8 @@ pub(crate) struct PaperPolicy {
 pub(crate) const PAPER_POLICIES: [PaperPolicy; 13] = [
     PaperPolicy {
         checker: CHECKER,
+        supports_site_review: false,
+        migration: Some(Checker::Original),
         receipt_upload_step: 19,
         proof_digest: "3958fd9a7af43777e5c6fa695711e1e29dcf97432972f24bbc572bcd4cbc2030",
         publish_digest: "c28799dfd672623b064c363ea618b3338f00349d25e130a10fb42b19945fd3a2",
@@ -62,6 +68,8 @@ pub(crate) const PAPER_POLICIES: [PaperPolicy; 13] = [
     },
     PaperPolicy {
         checker: UPDATE_CHECKER,
+        supports_site_review: false,
+        migration: Some(Checker::Updates),
         receipt_upload_step: 19,
         proof_digest: "c5d07c4eca5d42ad603c52052bde0f30d1725b1ff83635765711521557ba23dd",
         publish_digest: "5f54dfb8846915bb1f10053317c512e22d1e2629e9d3baf7f311fbf57f218e31",
@@ -70,6 +78,8 @@ pub(crate) const PAPER_POLICIES: [PaperPolicy; 13] = [
     },
     PaperPolicy {
         checker: FORK_CHECKER,
+        supports_site_review: false,
+        migration: Some(Checker::Fork),
         receipt_upload_step: 19,
         proof_digest: "61b95fe1b80513cf1c858e42c3e78efa81815ec13d6f6fb72a0432a2416a1bb5",
         publish_digest: "e694df6c148cf7aad6ebf28fdfd5da7792b03b47f0f1188b5b486b2d60ec3bcf",
@@ -78,6 +88,8 @@ pub(crate) const PAPER_POLICIES: [PaperPolicy; 13] = [
     },
     PaperPolicy {
         checker: VERIFIED_FORK_CHECKER,
+        supports_site_review: false,
+        migration: Some(Checker::VerifiedFork),
         receipt_upload_step: 19,
         proof_digest: "ce8ee4ad4df421f14c20a7c1fd5ad4eda28cb134cba1dbc1a41e67bd2fd44b5d",
         publish_digest: "259ecb5f8fad49db51fb598722a63c4955e24c871110a2bc1a3a182f99f337fa",
@@ -86,6 +98,8 @@ pub(crate) const PAPER_POLICIES: [PaperPolicy; 13] = [
     },
     PaperPolicy {
         checker: RUN_UPSTREAM_CHECKER,
+        supports_site_review: true,
+        migration: Some(Checker::RunUpstream),
         receipt_upload_step: 19,
         proof_digest: "06f6078414389029d038ce94bbd0244cc9ebddf74c51fa5b44d83cff9e11065f",
         publish_digest: "cdfd7f29b1960ba5a31fb3d8f3bcbd5186cea36b6f728f0217387a5df7df82ec",
@@ -94,6 +108,8 @@ pub(crate) const PAPER_POLICIES: [PaperPolicy; 13] = [
     },
     PaperPolicy {
         checker: SITE_REVIEW_CHECKER,
+        supports_site_review: true,
+        migration: Some(Checker::SiteReview),
         receipt_upload_step: 19,
         proof_digest: "13acd7400efdb7c93772e899a9fcfb1fff3b0c40feb948f335cc2f12a2c32c60",
         publish_digest: "7443cc3c739649ba146267ae72545498e20d0d7cfd1c0895fbfdd813f1487a69",
@@ -102,6 +118,8 @@ pub(crate) const PAPER_POLICIES: [PaperPolicy; 13] = [
     },
     PaperPolicy {
         checker: MODULE_CACHE_CHECKER,
+        supports_site_review: true,
+        migration: Some(Checker::ModuleCache),
         receipt_upload_step: 19,
         proof_digest: "572ec22fbd1581054d9348f34d002ab7c9cdad2b5fa573775474be1031b659d2",
         publish_digest: "de90c5f2ffaaa1d78a7d9d084970224e377a6db3cdfa45c967deed18586f52e5",
@@ -110,6 +128,8 @@ pub(crate) const PAPER_POLICIES: [PaperPolicy; 13] = [
     },
     PaperPolicy {
         checker: ORIGINAL_EVENT_CHECKER,
+        supports_site_review: true,
+        migration: Some(Checker::OriginalEvent),
         receipt_upload_step: 19,
         proof_digest: "c17ad12e3e1f9ce2754f39754625792726ee05b5f132e003a2cdda696404175d",
         publish_digest: "72eee4bb7722c446ec74eedaf81226b96b1620a3a74f3be63473e9002407252e",
@@ -118,6 +138,8 @@ pub(crate) const PAPER_POLICIES: [PaperPolicy; 13] = [
     },
     PaperPolicy {
         checker: STAGED_CHECKER,
+        supports_site_review: true,
+        migration: None,
         receipt_upload_step: 19,
         proof_digest: "320cb46ddf504ef2db0eb4084a6b582c03b3cc5d3f3fbdfc41688332f63156f4",
         publish_digest: "b6494c797fd1a973f1435a324de89f9f587c372a444771197306d07c468ff8ca",
@@ -126,6 +148,8 @@ pub(crate) const PAPER_POLICIES: [PaperPolicy; 13] = [
     },
     PaperPolicy {
         checker: PUBLICATION_CHECKER,
+        supports_site_review: true,
+        migration: Some(Checker::Publication),
         receipt_upload_step: 18,
         proof_digest: "2fe01dd2a8121e6a29a0da337c7159418f51b1f01f9cc825c00f0040239541e4",
         publish_digest: "3c2433ea9bb921688d3b24d85e098107b62a838083d8e5b2b7ca545fecdee5e7",
@@ -134,6 +158,8 @@ pub(crate) const PAPER_POLICIES: [PaperPolicy; 13] = [
     },
     PaperPolicy {
         checker: RELEASE_CACHE_CHECKER,
+        supports_site_review: true,
+        migration: Some(Checker::ReleaseCache),
         receipt_upload_step: 18,
         proof_digest: "24e049273cd277029a6e0681a90ff69906f37f6b9bfae7402b0ab8a258a06777",
         publish_digest: "2dee35e8d22bc402a299300d5bc7d9c48c555674e56a7408f49e31c2dd4c5022",
@@ -142,6 +168,8 @@ pub(crate) const PAPER_POLICIES: [PaperPolicy; 13] = [
     },
     PaperPolicy {
         checker: RECEIPT_INDEX_CHECKER,
+        supports_site_review: true,
+        migration: None,
         receipt_upload_step: 18,
         proof_digest: "d93ba8ad35bd74654b652288d6b0751a5a7ec30b2651bf4ab0e20cc41d6c0c40",
         publish_digest: "4cbbe92f4cbea9849d2f6ee8c9b244ccbcde760f576664d0bed7a082263e6e2c",
@@ -150,6 +178,8 @@ pub(crate) const PAPER_POLICIES: [PaperPolicy; 13] = [
     },
     PaperPolicy {
         checker: INDEX_COVERAGE_CHECKER,
+        supports_site_review: true,
+        migration: Some(Checker::IndexCoverage),
         receipt_upload_step: 18,
         proof_digest: "b14459da9c624ced2050ad14952691796278f0a12eb041455c8d86a3e4e7af2f",
         publish_digest: "8f6edf1d8c8807d46695f07cac1efc8b8508f7429d21365d2965d297eceeec67",
@@ -159,20 +189,10 @@ pub(crate) const PAPER_POLICIES: [PaperPolicy; 13] = [
 ];
 
 fn supports_site_review(registry: &Value) -> bool {
-    matches!(
-        registry["harness_revision"].as_str(),
-        Some(
-            SITE_REVIEW_CHECKER
-                | RUN_UPSTREAM_CHECKER
-                | MODULE_CACHE_CHECKER
-                | ORIGINAL_EVENT_CHECKER
-                | STAGED_CHECKER
-                | PUBLICATION_CHECKER
-                | RELEASE_CACHE_CHECKER
-                | RECEIPT_INDEX_CHECKER
-                | INDEX_COVERAGE_CHECKER
-        )
-    )
+    registry["harness_revision"]
+        .as_str()
+        .and_then(paper_policy)
+        .is_some_and(|policy| policy.supports_site_review)
 }
 
 pub(crate) fn paper_policy(checker: &str) -> Option<&'static PaperPolicy> {
@@ -1896,6 +1916,33 @@ fn require(valid: bool, failure: FailureCode) -> Result<(), Failure> {
 mod tests {
     use super::{publication_row, ready_target, register_publication, ADMISSION, PUBLICATION_LEAN};
     use serde_json::{json, Value};
+
+    #[test]
+    fn source_review_requires_a_registered_review_capable_checker() {
+        for (revision, supported) in [
+            (super::CHECKER, false),
+            (super::UPDATE_CHECKER, false),
+            (super::FORK_CHECKER, false),
+            (super::VERIFIED_FORK_CHECKER, false),
+            (super::SITE_REVIEW_CHECKER, true),
+            (super::RUN_UPSTREAM_CHECKER, true),
+            (super::MODULE_CACHE_CHECKER, true),
+            (super::ORIGINAL_EVENT_CHECKER, true),
+            (super::STAGED_CHECKER, true),
+            (super::PUBLICATION_CHECKER, true),
+            (super::RELEASE_CACHE_CHECKER, true),
+            (super::RECEIPT_INDEX_CHECKER, true),
+            (super::INDEX_COVERAGE_CHECKER, true),
+            ("unknown", false),
+        ] {
+            assert_eq!(
+                super::supports_site_review(&json!({"harness_revision": revision})),
+                supported,
+                "{revision}",
+            );
+        }
+        assert!(!super::supports_site_review(&json!({})));
+    }
 
     #[test]
     fn a_single_target_can_be_ready_for_either_kind() {

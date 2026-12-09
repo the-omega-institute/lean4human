@@ -362,6 +362,30 @@ pub enum Checker {
     Unknown,
 }
 
+/// Revisions admitted as the source of a maintenance archive.
+#[cfg_attr(verus_keep_ghost, verus_spec(allowed =>
+    ensures allowed <==> ((checker matches Checker::Original) || (checker matches Checker::Updates)
+        || (checker matches Checker::Fork) || (checker matches Checker::VerifiedFork)
+        || (checker matches Checker::SiteReview) || (checker matches Checker::RunUpstream)
+        || (checker matches Checker::ModuleCache) || (checker matches Checker::OriginalEvent)
+        || (checker matches Checker::Publication) || (checker matches Checker::ReleaseCache)),
+))]
+pub fn upgrade_base(checker: Checker) -> bool {
+    matches!(
+        checker,
+        Checker::Original
+            | Checker::Updates
+            | Checker::Fork
+            | Checker::VerifiedFork
+            | Checker::SiteReview
+            | Checker::RunUpstream
+            | Checker::ModuleCache
+            | Checker::OriginalEvent
+            | Checker::Publication
+            | Checker::ReleaseCache
+    )
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(result =>
     ensures
         (result matches Some(Checker::Original)) <==> prior.is_none() && (base matches Checker::Original) && (next.is_none() || next matches Some(Checker::Updates)),
