@@ -1162,4 +1162,4 @@ fn role(row: &Value) -> Result<&str> {
 
 #[cfg(test)]
 #[path = "../tests/behavior.rs"]
-mod tests;
+pub(crate) mod tests;

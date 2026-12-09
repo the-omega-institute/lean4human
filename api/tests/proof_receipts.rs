@@ -932,6 +932,12 @@ fn selects_the_attempt_artifact_before_checking_its_name() {
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
+async fn proof_reviewer_replays_a_missing_attempt_and_publishes_one_receipt() {
+    retry_delivery(ReceiptScenario::MissingWebhook).await;
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
 async fn signed_webhook_recovers_when_artifact_appears_without_redelivery() {
     retry_delivery(ReceiptScenario::TemporaryFailures).await;
 }
@@ -1171,6 +1177,7 @@ enum ProviderState {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ReceiptScenario {
+    MissingWebhook,
     TemporaryFailures,
     DeadlineBudget,
     DeadlineExpiry,
@@ -1227,15 +1234,20 @@ async fn retry_delivery(scenario: ReceiptScenario) {
     current["name"] = json!("mathesis-proof-decision-4-2");
     current["created_at"] = json!("2026-12-01T23:49:12Z");
 
-    let settings = receipt_settings();
+    let mut settings = receipt_settings();
+    if scenario == ReceiptScenario::MissingWebhook {
+        settings.extend(crate::auth::tests::settings());
+        settings.insert("L4H_PUBLISHER_ORG_ID".into(), "publisher".into());
+    }
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}/", listener.local_addr().unwrap());
-    let app = receipt_app(&settings, &origin).await;
+    let mut app = receipt_app(&settings, &origin).await;
+    Arc::get_mut(&mut app).unwrap().org_base = origin.parse().unwrap();
 
     let provider = Arc::new(Mutex::new(match scenario {
         ReceiptScenario::TemporaryFailures => InstallationUnavailable,
         ReceiptScenario::DeadlineBudget | ReceiptScenario::DeadlineExpiry => GraphqlGated,
-        ReceiptScenario::ArchivedRecovery => ExactFile,
+        ReceiptScenario::MissingWebhook | ReceiptScenario::ArchivedRecovery => ExactFile,
     }));
     let graphql_gate = Arc::new(Semaphore::new(0));
     let installation_calls = Arc::new(AtomicUsize::new(0));
@@ -1243,6 +1255,20 @@ async fn retry_delivery(scenario: ReceiptScenario) {
     let archive_requests = Arc::new(AtomicUsize::new(0));
     let set_provider = |state| *provider.lock().unwrap() = state;
     let routes = Router::new()
+        .route(
+            "/oauth/userinfo",
+            get(|headers: HeaderMap| async move {
+                assert_eq!(headers["authorization"], "Bearer test-reviewer-token");
+                Json(json!({"sub":"receipt-reviewer"}))
+            }),
+        )
+        .route(
+            "/api/v1/orgs/publisher/authorization",
+            get(|headers: HeaderMap| async move {
+                assert_eq!(headers["authorization"], "Bearer test-reviewer-token");
+                Json(json!({"id":"publisher", "your_role":"admin"}))
+            }),
+        )
         .route(
             "/app/installations/20/access_tokens",
             post({
@@ -1313,6 +1339,9 @@ async fn retry_delivery(scenario: ReceiptScenario) {
                 let provider = provider.clone();
                 move || async move {
                     let artifacts = match *provider.lock().unwrap() {
+                        ExactFile if scenario == ReceiptScenario::MissingWebhook => {
+                            vec![earlier, current]
+                        }
                         EarlierArtifact => vec![earlier],
                         CurrentArtifact | LaterSourceWithArtifact => vec![earlier, current],
                         _ => vec![],
@@ -1416,6 +1445,43 @@ async fn retry_delivery(scenario: ReceiptScenario) {
         assert_eq!(advanced.modified_count, 1);
     };
 
+    if scenario == ReceiptScenario::MissingWebhook {
+        let reviewer = crate::auth::tests::proof_reviewer(&app).await;
+        let detail = format!("/api/v1/problems/{PROBLEM_ID}");
+        let path = format!("{detail}/proofs");
+        let replay = format!("/api/v1/admin/problems/{PROBLEM_ID}/proof-attempts/{RUN}/2/replay");
+        assert_eq!(inbox.count_documents(doc! {}).await.unwrap(), 0);
+        assert_eq!(proofs.count_documents(doc! {}).await.unwrap(), 0);
+        assert_eq!(receipt_json(&app, &path).await["proofs"], json!([]));
+        for _ in 0..2 {
+            let status = crate::test_http::expect(
+                &app,
+                axum::http::Method::POST,
+                &replay,
+                &reviewer,
+                Value::Null,
+                200,
+            )
+            .await;
+            assert_eq!(status["status"], "proved", "{status}");
+            assert_eq!(receipt_json(&app, &detail).await["problemId"], PROBLEM_ID);
+            let history = receipt_json(&app, &path).await;
+            assert_eq!(history["status"], "proved");
+            let proof = history["proofs"].as_array().unwrap();
+            assert_eq!(proof.len(), 1);
+            assert_eq!(proof[0]["runId"], RUN.to_string());
+            assert_eq!(proof[0]["runAttempt"], 2);
+            assert_eq!(proof[0]["verdict"], "proved");
+            assert_eq!(proof[0]["proofSha"], HEAD);
+            assert_eq!(inbox.count_documents(doc! {}).await.unwrap(), 1);
+            assert_eq!(proofs.count_documents(doc! {}).await.unwrap(), 1);
+            assert_eq!(archive_requests.load(Ordering::Relaxed), 1);
+        }
+        stop.send(()).unwrap();
+        server.await.unwrap();
+        app.store.db.drop().await.unwrap();
+        return;
+    }
     let completed = completed_event(2);
     assert_eq!(deliver(&completed).await, StatusCode::ACCEPTED);
     assert_eq!(graphql_calls.load(Ordering::Relaxed), 0);

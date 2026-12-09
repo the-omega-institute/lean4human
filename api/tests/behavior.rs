@@ -60,7 +60,7 @@ fn signed(claims: &Value) -> String {
     header.kid = Some("test".into());
     jsonwebtoken::encode(&header, claims, &SIGNER).unwrap()
 }
-fn settings() -> Settings {
+pub(crate) fn settings() -> Settings {
     [
         ("PUBLIC_BASE_URL", ORIGIN),
         ("NYXID_OAUTH_CLIENT_ID", "client"),
@@ -99,6 +99,28 @@ fn browser(a: &App, sub: &str, grant: Option<String>) -> HeaderMap {
     );
     h
 }
+pub(crate) async fn proof_reviewer(app: &App) -> HeaderMap {
+    let subject = "receipt-reviewer";
+    let grant = "reviewer-grant";
+    let expires = now() + 600;
+    let ciphertext = app.browser.as_ref().unwrap().seal(
+        &format!("grant:{subject}:{grant}"),
+        "test-reviewer-token",
+        expires,
+    );
+    app.store
+        .grants()
+        .await
+        .unwrap()
+        .insert_one(doc! {
+            "_id": grant, "subject":subject, "ciphertext":ciphertext,
+            "expiresAt":DateTime::from_millis(expires as i64 * 1000)
+        })
+        .await
+        .unwrap();
+    browser(app, subject, Some(grant.into()))
+}
+
 fn mongo_settings() -> Settings {
     let uri =
         std::env::var("TEST_MONGODB_URI").expect("set TEST_MONGODB_URI for database acceptance");
