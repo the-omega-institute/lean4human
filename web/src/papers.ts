@@ -87,7 +87,7 @@ export function ownerActions(paper: Paper) {
 
 export async function paperRequest<T>(path: string, subject: string | null, options: RequestInit = {}): Promise<T> {
   const response = await fetch(path, {
-    ...options, cache: 'no-store', credentials: 'same-origin',
+    ...options, cache: 'no-store', credentials: subject ? 'same-origin' : 'omit',
     headers: { Accept: 'application/json', ...(subject ? expectedSubjectHeader(subject) : {}),
       ...(options.body ? { 'Content-Type': 'application/json' } : {}) },
   })

@@ -104,6 +104,28 @@
       }
     }
   },
+  "/api/v1/admin/problems/{problemId}/accepted-solution/reconcile": {
+    "post": {
+      "operationId": "reconcileAcceptedSolution",
+      "summary": "Recompute a published problem’s first accepted solution from protected history and verified receipts",
+      "security": [{ "NyxIDProxy": [], "NyxIDDelegation": [] }, { "NyxIDProxy": [], "NyxIDForwardedBearer": [] }, { "BrowserSession": [] }, { "NyxIDServiceAccount": [] }],
+      "parameters": [
+        { "in": "path", "name": "problemId", "required": true, "schema": { "type": "string" } }
+      ],
+      "responses": {
+        "200": { "description": "Confirmed the attribution of the original pull request for this fixed target.", "content": { "application/json": { "schema": {
+          "type": "object", "required": ["problemId", "pullRequestNumber", "githubId", "mergeSha"],
+          "properties": { "problemId": { "type": "string" }, "pullRequestNumber": { "type": "string" }, "githubId": { "type": "string" }, "mergeSha": { "type": "string" } }
+        } } } },
+        "400": { "description": "Invalid problem identifier or non-empty body." },
+        "401": { "description": "Authentication is required." },
+        "403": { "description": "The caller needs proof.review for this organization." },
+        "404": { "description": "No published problem with this identifier." },
+        "409": { "description": "No attributable first solution, conflicting evidence or a concurrent change." },
+        "503": { "description": "Verification or storage unavailable." }
+      }
+    }
+  },
   "/api/v1/admin/problems/{problemId}/proof-attempts/{run}/{attempt}/replay": {
     "post": {
       "operationId": "replayProofAttempt",

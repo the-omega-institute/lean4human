@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { watchLeaderboard, type LeaderboardState } from './leaderboard'
-import type { Locale } from './locale'
+import { pageHref, type Locale } from './locale'
+import { problemHref } from './problems'
 import { messages } from './messages'
 import './leaderboard.css'
 
@@ -25,6 +26,10 @@ export function LeaderboardPage({ locale }: { locale: Locale }) {
     <header className="leaderboard-heading">
       <h1 id="leaderboard-heading" tabIndex={-1}>{copy.title}</h1>
       <p>{copy.scoring}</p>
+      <nav className="leaderboard-participate" aria-label={copy.participate}>
+        <a href={pageHref(locale, 'problems')}>{copy.solve}</a>
+        <a href={pageHref(locale, 'papers')}>{copy.review}</a>
+      </nav>
     </header>
     <div className="leaderboard-time">
       <span>{copy.schedule}</span>
@@ -49,7 +54,14 @@ export function LeaderboardPage({ locale }: { locale: Locale }) {
             </tr></thead>
             <tbody>{rows.map((entry, index) => <tr key={entry.githubId}>
               <td>{number.format(index + 1)}</td>
-              <th scope="row">@{entry.login}</th>
+              <th scope="row">
+                @{entry.login}
+                {entry.representative && <a className="leaderboard-evidence"
+                  href={problemHref(locale, entry.representative.problemId)}>
+                  {entry.representative.verdict === 'proved' ? copy.acceptedProof : copy.acceptedDisproof}
+                  <span>{entry.representative.problemId}</span>
+                </a>}
+              </th>
               <td>{number.format(entry.count)}</td>
             </tr>)}</tbody>
           </table>}

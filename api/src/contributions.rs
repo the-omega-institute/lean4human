@@ -53,6 +53,7 @@ struct Row {
     repository_url: String,
     problem_id: String,
     problem_title: String,
+    first_accepted: bool,
     pull_request_number: String,
     #[serde(default, deserialize_with = "proofs::optional_pr_time")]
     pull_request_created_at: Option<String>,
@@ -67,6 +68,7 @@ pub(crate) struct Contribution {
     repository_id: String,
     problem_id: String,
     problem_title: String,
+    first_accepted: bool,
     pull_request_number: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(format = DateTime)]
@@ -99,6 +101,7 @@ impl TryFrom<Row> for Contribution {
             repository_id: row.repository_id,
             problem_id,
             problem_title: row.problem_title,
+            first_accepted: row.first_accepted,
             pull_request_number: row.pull_request_number,
             pull_request_created_at: row.pull_request_created_at,
             proof_sha: row.proof_sha,
@@ -158,7 +161,7 @@ fn pipeline(github_id: &str, after: Option<(&str, &str)>, locale: &str) -> Vec<D
                 ]}} },
                 { "$sort": { "problemId": -1 } },
                 { "$limit": 1 },
-                { "$project": { "_id": 0, "problemId": 1, "title": problems::translated(locale, "title", "$title"), "repository.url": 1 } },
+                { "$project": { "_id": 0, "problemId": 1, "title": problems::translated(locale, "title", "$title"), "repository.url": 1, "acceptedSolution": 1 } },
             ],
             "as": "problem",
         } },
@@ -169,12 +172,13 @@ fn pipeline(github_id: &str, after: Option<(&str, &str)>, locale: &str) -> Vec<D
             "problemId": "$problem.problemId", "problemTitle": "$problem.title",
             "repositoryUrl": "$problem.repository.url",
             "numericRun": { "$toDecimal": "$runId" },
+            "firstAccepted": proofs::accepted_solution("$problem.acceptedSolution.proofId", "$problem.acceptedSolution.mergeSha"),
         } },
-        // Keep one verified result for each repository and PR, using the greatest run and attempt.
+        // Keep the accepted receipt of a first-solution PR. Other PRs use the latest verified run.
         doc! { "$group": {
             "_id": { "repositoryId": "$repositoryId", "pullRequestNumber": "$pullRequestNumber" },
             "proof": { "$top": {
-                "sortBy": { "numericRun": -1, "runAttempt": -1, "proofSha": 1, "problemId": 1 },
+                "sortBy": { "firstAccepted": -1, "numericRun": -1, "runAttempt": -1, "proofSha": 1, "problemId": 1 },
                 "output": "$$ROOT",
             } },
         } },

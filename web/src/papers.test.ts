@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { hasPublicProblem, ownerActions, paperHistoryDays, paperProgress, paperStages, roundProblemItems, type Paper, type PlanResult } from './papers.ts'
+import { paperRequest, hasPublicProblem, ownerActions, paperHistoryDays, paperProgress, paperStages, roundProblemItems, type Paper, type PlanResult } from './papers.ts'
 
 const paper: Paper = {
   id: 'frozen-round', title: 'An example', status: 'changes-requested', pointCount: 1, isOwner: true,
@@ -96,4 +96,17 @@ test('a new problem ID becomes a public link only with a ready receipt', () => {
   assert.equal(hasPublicProblem({ locator: 'item', kind: 'create', problemId: 'E6ED', publicationStage: 'ready' }), true)
   assert.equal(hasPublicProblem({ locator: 'item', kind: 'local', problemId: '48E4' }), true)
   assert.equal(hasPublicProblem({ locator: 'item', kind: 'create', publicationStage: 'ready' }), false)
+})
+
+test('public paper reads omit account credentials while private reads bind the current subject', async t => {
+  const requests: RequestInit[] = []
+  t.mock.method(globalThis, 'fetch', async (_path: string, options: RequestInit) => {
+    requests.push(options)
+    return Response.json({})
+  })
+  await paperRequest('/api/v1/papers', null)
+  await paperRequest('/api/v1/account/papers', 'member')
+  assert.deepEqual(requests.map(request => request.credentials), ['omit', 'same-origin'])
+  assert.equal(new Headers(requests[0].headers).has('x-chrono-expected-subject'), false)
+  assert.equal(new Headers(requests[1].headers).get('x-chrono-expected-subject'), 'member')
 })

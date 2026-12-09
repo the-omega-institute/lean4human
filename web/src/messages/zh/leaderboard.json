@@ -13,5 +13,10 @@
   "stale": "本次更新失败，当前显示上次成功更新的排名。",
   "retry": "重试",
   "formalizations": "原文已证",
-  "openResolutions": "猜想或开放问题"
+  "openResolutions": "猜想或开放问题",
+  "participate": "参与社区贡献",
+  "solve": "选择一道题参与解答",
+  "review": "整理论文或参与核验",
+  "acceptedProof": "代表题 · 已接纳证明",
+  "acceptedDisproof": "代表题 · 已接纳否证"
 }

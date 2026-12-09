@@ -33,21 +33,42 @@ pub(super) async fn restriction(a: &App, key: &str) -> Result<String> {
         .map(|v| text_field(v, "restriction").map(str::to_owned))
         .unwrap_or(Ok("normal".into()))
 }
-/// Read settled and not-yet-collected timeouts together. Moving an expired ticket
-/// into its per-account count is atomic on the same round, including after closure.
-pub(in crate::papers) async fn credits(rounds: &Collection<Document>, key: &str) -> Result<i64> {
-    let now = DateTime::now();
+/// The caller's recorded awards and timeouts on a single round, using the
+/// same account, clock, eligibility and units as the balance calculation.
+pub(in crate::papers) struct RoundCredits {
+    pub matches: Vec<Document>,
+    pub earned: Document,
+    pub missed: Document,
+}
+pub(in crate::papers) fn round_credits(key: &str, now: DateTime) -> RoundCredits {
     let count = format!("reviewTimeouts.{key}");
     let due = doc! {"account":key,"timeoutPenalty":1,"expiresAt":{"$lte":now}};
     let overdue_count = doc! {"$size":{"$filter":{"input":{"$ifNull":["$tickets",[]]},"as":"t",
     "cond":{"$and":[{"$eq":["$$t.account",key]},{"$eq":["$$t.timeoutPenalty",1]},
         {"$lte":["$$t.expiresAt",now]}]}}}};
-    let earned = doc! {"$cond":[{"$in":[key,{"$ifNull":["$credits",[]]}]},1_i64,0_i64]};
+    let earned = doc! {"$in":[key,{"$ifNull":["$credits",[]]}]};
     let missed = doc! {"$add":[{"$ifNull":[format!("${count}"),0_i64]},overdue_count]};
-    let mut totals = rounds.aggregate([
-        doc! {"$match":{"$or":[{"credits":key},{&count:{"$exists":true}},{"tickets":{"$elemMatch":due}}]}},
-        doc! {"$group":{"_id":null,"earned":{"$sum":earned},"missed":{"$sum":missed}}},
-    ]).await?;
+    RoundCredits {
+        matches: vec![
+            doc! {"credits":key},
+            doc! {&count:{"$exists":true}},
+            doc! {"tickets":{"$elemMatch":due}},
+        ],
+        earned,
+        missed,
+    }
+}
+
+/// Moving an expired ticket into its per-account count is atomic on the round.
+pub(in crate::papers) async fn credits(rounds: &Collection<Document>, key: &str) -> Result<i64> {
+    let facts = round_credits(key, DateTime::now());
+    let earned = doc! {"$cond":[facts.earned,1_i64,0_i64]};
+    let mut totals = rounds
+        .aggregate([
+            doc! {"$match":{"$or":facts.matches}},
+            doc! {"$group":{"_id":null,"earned":{"$sum":earned},"missed":{"$sum":facts.missed}}},
+        ])
+        .await?;
     totals
         .try_next()
         .await?

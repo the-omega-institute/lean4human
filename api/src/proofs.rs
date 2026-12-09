@@ -382,7 +382,7 @@ pub(crate) fn with_proof_decision() -> Document {
     )
 }
 
-fn accepted_solution(proof: &str, merge: &str) -> Document {
+pub(crate) fn accepted_solution(proof: &str, merge: &str) -> Document {
     doc! { "$and": [
         {"$eq": ["$_id", proof]},
         {"$eq": [{"$type": "$author.login"}, "string"]},
@@ -2140,6 +2140,10 @@ pub(crate) fn routes() -> Router<App> {
             post(webhook).layer(DefaultBodyLimit::max(MAX_WORKFLOW_BODY)),
         )
         .route("/api/v1/problems/{problemId}/proofs", get(history))
+        .route(
+            "/api/v1/admin/problems/{problemId}/accepted-solution/reconcile",
+            post(acceptance::reconcile),
+        )
         .route(
             "/api/v1/admin/problems/{problemId}/proof-attempts/{run}/{attempt}/replay",
             post(replay_attempt),

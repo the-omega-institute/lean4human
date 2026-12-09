@@ -591,7 +591,7 @@ async fn contributions_follow_binding_changes_and_deduplicate_verified_prs_befor
     assert_eq!(
         rows[18],
         json!({
-            "problemId":first_problem_id, "problemTitle":"English title", "repositoryId":"100",
+            "problemId":first_problem_id, "problemTitle":"English title", "repositoryId":"100","firstAccepted":false,
             "pullRequestNumber":"42", "proofSha": positive, "pullRequestCreatedAt":"2026-11-28T04:05:06Z",
             "pullRequestUrl":"https://github.com/lean4human/first/pull/42",
             "commitUrl":format!("https://github.com/lean4human/first/commit/{positive}"),
@@ -619,6 +619,33 @@ async fn contributions_follow_binding_changes_and_deduplicate_verified_prs_befor
         }
     }
     assert_eq!(localized, expected);
+
+    // A retry of an accepted PR may have a newer run; cite the accepted receipt itself.
+    let accepted = records
+        .find_one(doc! {"repositoryId":"100","runId":"9"})
+        .await
+        .unwrap()
+        .unwrap()
+        .get_object_id("_id")
+        .unwrap();
+    let problems = app.store.db.collection::<Document>("proofProblems");
+    for (merge, marked, run) in [
+        ("invalid".to_owned(), false, "10/attempts/2"),
+        ("a".repeat(40), true, "9/attempts/3"),
+    ] {
+        problems
+            .update_one(
+                doc! {"problemId":first_problem_id},
+                doc! {"$set":{"acceptedSolution":{"proofId":accepted,"mergeSha":merge}}},
+            )
+            .await
+            .unwrap();
+        let updated = expect(&app, M::GET, CONTRIBUTIONS, &ada, Value::Null, 200).await;
+        let first_pr = &updated["contributions"][18];
+        assert_eq!(first_pr["firstAccepted"], marked);
+        assert!(first_pr["runUrl"].as_str().unwrap().ends_with(run));
+        assert_eq!(updated["contributions"][0]["firstAccepted"], false);
+    }
 
     records
         .update_one(
@@ -743,7 +770,8 @@ async fn public_leaderboard_serves_the_last_background_snapshot() {
     );
     assert_eq!(
         current["formalizations"],
-        json!([{"githubId":"19","login":"old-login","count":1}])
+        json!([{"githubId":"19","login":"old-login","count":1,
+            "representative":{"problemId":"L4H-20261202-120103-ABCD-FirstStatement","verdict":"proved"}}])
     );
     assert_eq!(current["openResolutions"], json!([]));
     app.store.db.drop().await.unwrap();
@@ -792,7 +820,10 @@ async fn public_leaderboard_counts_only_the_first_landed_solution_of_each_curren
             312 => "210".to_string(),
             _ => repo.clone(),
         };
-        let id = ObjectId::new();
+        // The verification second, then the problem ID select a representative.
+        // A later ObjectId within the same second has no priority.
+        let verified_second = if sequence == 313 { 2 } else { 1 };
+        let id = ObjectId::parse_str(format!("{verified_second:08x}{sequence:016x}")).unwrap();
         let mut winner = proof(&repo, "42", &author, &repo, 1, &"b".repeat(40));
         winner.insert("_id", id);
         winner.insert(
@@ -875,13 +906,34 @@ async fn public_leaderboard_counts_only_the_first_landed_solution_of_each_curren
     }));
     assert_eq!(result["entries"], Value::Array(expected));
 
-    let entry = |id: u64, count: i64| json!({"githubId":id.to_string(), "login":format!("user-{id}"), "count":count});
-    let on_both = json!({"githubId":leader, "login":"renamed", "count":2});
-    let mut formalizations = vec![entry(109, 2), on_both.clone()];
-    formalizations.extend((110..=207).map(|id| entry(id, 1)));
+    let entry = |id: &str, login: &str, count: i64, sequence: u32, verdict: &str| {
+        json!({"githubId":id, "login":login, "count":count, "representative":{
+            "problemId":format!("L4H-20261202-120103-{sequence:04X}-Statement"),
+            "verdict":verdict
+        }})
+    };
+    let user = |id: u32, count, sequence| {
+        entry(
+            &id.to_string(),
+            &format!("user-{id}"),
+            count,
+            sequence,
+            "proved",
+        )
+    };
+    let mut formalizations = vec![
+        user(109, 2, 109),
+        entry(leader, "renamed", 2, 313, "disproved"),
+    ];
+    formalizations.extend((110..=207).map(|id| user(id, 1, id)));
     assert_eq!(result["formalizations"], Value::Array(formalizations));
-    let mut open_resolutions = vec![entry(210, 2), on_both, entry(2, 1), entry(5, 1)];
-    open_resolutions.extend((211..=306).map(|id| entry(id, 1)));
+    let mut open_resolutions = vec![
+        user(210, 2, 210),
+        entry(leader, "renamed", 2, 2, "disproved"),
+        user(2, 1, 3),
+        user(5, 1, 6),
+    ];
+    open_resolutions.extend((211..=306).map(|id| user(id, 1, id)));
     assert_eq!(result["openResolutions"], Value::Array(open_resolutions));
     app.store.db.drop().await.unwrap();
 }
