@@ -1095,7 +1095,7 @@ impl Attempt<'_> {
             .as_ref()
             .ok_or(FailureCode::WorkflowHookNotConfigured)?;
         let session = github.installation().await?;
-        let (intent, repository, expected_id, just_created) = match self.status.checkpoint.clone() {
+        let (intent, repository, expected_id) = match self.status.checkpoint.clone() {
             Checkpoint::Preparing => {
                 if session.reader.repository(&self.name).await?.is_some() {
                     return Err(FailureCode::RepositoryConflict.into());
@@ -1136,7 +1136,7 @@ impl Attempt<'_> {
                     }
                     Err(error) => return Err(error.into()),
                 };
-                (intent, repository, None, true)
+                (intent, repository, None)
             }
             Checkpoint::CreatingRepository { intent } => {
                 if session.owner_id != intent.owner_id {
@@ -1146,7 +1146,7 @@ impl Attempt<'_> {
                     .reader
                     .existing_repository(&self.name, FailureCode::CreationUnconfirmed)
                     .await?;
-                (intent, repository, None, false)
+                (intent, repository, None)
             }
             Checkpoint::VerifyingInitialTree {
                 intent,
@@ -1159,7 +1159,7 @@ impl Attempt<'_> {
                     .reader
                     .existing_repository(&self.name, FailureCode::RepositoryUnavailable)
                     .await?;
-                (intent, repository, Some(repository_id), false)
+                (intent, repository, Some(repository_id))
             }
             Checkpoint::ConfiguringWorkflowHook {
                 intent,
@@ -1211,14 +1211,12 @@ impl Attempt<'_> {
             })
             .await?;
         }
-        let commit = if just_created {
-            session
-                .reader
-                .initial_commit_after_creation(&repository)
-                .await?
-        } else {
-            session.reader.initial_commit(&repository).await?
-        };
+        // A restored creation checkpoint may still point at a temporarily empty branch.
+        // Only read the repository whose identity was verified and persisted above.
+        let commit = session
+            .reader
+            .initial_commit_after_creation(&repository)
+            .await?;
         if !crate::publication_policy::initial_commit(
             commit.parents.len(),
             commit.commit.tree.sha == intent.template.tree_sha,
