@@ -2256,6 +2256,8 @@ async fn admin_publication(scenario: PublicationPath) {
         );
         assert_eq!(accepted["stage"], "provisioning");
         if scenario == PublicationPath::SourceReview {
+            use crate::provisioning::{PublisherWorker, VerifyPublisherInbox};
+
             let (branch, head) = {
                 let mut mock = github_state.lock().await;
                 let (branch, head, draft) = mock.target.review_pr();
@@ -2306,19 +2308,53 @@ async fn admin_publication(scenario: PublicationPath) {
                     "{field}"
                 );
             }
-            assert_eq!(deliver(&restarted, &skipped, secret).await, 202);
+            let records = restarted.store.problems().await.unwrap();
+            let pending = || async {
+                let row = records
+                    .find_one(doc! {"_id": ObjectId::parse_str(id).unwrap()})
+                    .await
+                    .unwrap()
+                    .unwrap();
+                row.get_array("pendingPublisherRuns").unwrap().clone()
+            };
+
+            // Deliver a signed completion for the earlier packet commit on the same branch.
+            let mut old_head = skipped.clone();
+            old_head["workflow_run"]["id"] = json!(505);
+            old_head["workflow_run"]["head_sha"] = json!(github::target_tests::REVIEW_PACKET);
+            assert_eq!(deliver(&restarted, &old_head, secret).await, 202);
+            let actor = PublisherWorker::spawn(restarted.clone());
+            assert_eq!(actor.ask(VerifyPublisherInbox).await.unwrap(), None);
+            assert!(pending().await.is_empty());
             {
-                let mock = github_state.lock().await;
+                let mut mock = github_state.lock().await;
                 assert_eq!(
                     mock.target.review_pr(),
                     (branch.as_str(), head.as_str(), true)
                 );
+                mock.target.stale_bound_pull = true;
             }
-            restarted
-                .problem_provisioner
-                .verify_pending_publishers()
-                .await
-                .unwrap();
+
+            assert_eq!(deliver(&restarted, &skipped, secret).await, 202);
+            let inbox = pending().await;
+            assert_eq!(inbox.len(), 1);
+            assert_eq!(
+                inbox[0].as_document().unwrap().get_str("head").unwrap(),
+                head
+            );
+            assert_eq!(actor.ask(VerifyPublisherInbox).await.unwrap(), None);
+            assert_eq!(pending().await, inbox);
+            {
+                let mut mock = github_state.lock().await;
+                assert_eq!(
+                    mock.target.review_pr(),
+                    (branch.as_str(), head.as_str(), true)
+                );
+                mock.target.stale_bound_pull = false;
+            }
+            // Consume the same persisted run once GitHub's PR read catches up.
+            assert_eq!(actor.ask(VerifyPublisherInbox).await.unwrap(), None);
+            assert!(pending().await.is_empty());
             {
                 let mock = github_state.lock().await;
                 assert_eq!(
@@ -2331,11 +2367,9 @@ async fn admin_publication(scenario: PublicationPath) {
             let mut reported_success = skipped;
             reported_success["workflow_run"]["conclusion"] = json!("success");
             assert_eq!(deliver(&restarted, &reported_success, secret).await, 202);
-            restarted
-                .problem_provisioner
-                .verify_pending_publishers()
-                .await
-                .unwrap();
+            assert_eq!(actor.ask(VerifyPublisherInbox).await.unwrap(), None);
+            actor.stop_gracefully().await.unwrap();
+            actor.wait_for_shutdown().await;
             {
                 let mut mock = github_state.lock().await;
                 assert_eq!(

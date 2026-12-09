@@ -45,6 +45,26 @@ pub fn skipped_source_review_wakeup(
     completed && skipped && exact_workflow && pull_target
 }
 
+pub enum SourceReviewHead {
+    Obsolete,
+    AwaitingPull,
+    Current,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(outcome =>
+    ensures
+        (outcome matches SourceReviewHead::Obsolete) <==> !event_matches_ref,
+        (outcome matches SourceReviewHead::AwaitingPull) <==> event_matches_ref && !pull_matches_ref,
+        (outcome matches SourceReviewHead::Current) <==> event_matches_ref && pull_matches_ref,
+))]
+pub fn source_review_head(event_matches_ref: bool, pull_matches_ref: bool) -> SourceReviewHead {
+    match (event_matches_ref, pull_matches_ref) {
+        (false, _) => SourceReviewHead::Obsolete,
+        (true, false) => SourceReviewHead::AwaitingPull,
+        (true, true) => SourceReviewHead::Current,
+    }
+}
+
 pub enum SourceEvidence {
     Conflict,
     Exact,
