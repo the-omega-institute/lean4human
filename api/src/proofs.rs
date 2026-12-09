@@ -1110,7 +1110,9 @@ pub(crate) async fn process_pending_with_timeout(
         let claim = doc! {"_id": saved.get("_id"), "receiptDueAt": lease};
         let (verification, reset) = provisioning::with_rate_limit(tokio::time::timeout(
             verification_timeout,
-            process_saved(app, &saved, inbox, &claim),
+            // The timer and task-local quota scope both retain this future. Keep
+            // the receipt's full verification state off the worker's stack.
+            Box::pin(process_saved(app, &saved, inbox, &claim)),
         ))
         .await;
         let verification = verification.unwrap_or_else(|_| {
@@ -1371,7 +1373,7 @@ async fn process(
     if !check_snapshot(&saved, Some(run.workflow_id)) {
         return Err(CHANGED);
     }
-    let result = attempt.verify(app, &access, &run, &saved).await?;
+    let result = Box::pin(attempt.verify(app, &access, &run, &saved)).await?;
     let outcome = match result {
         Ok((citation, archive)) => {
             let mut snapshot = key.clone();
