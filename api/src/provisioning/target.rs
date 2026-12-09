@@ -1833,7 +1833,18 @@ async fn file(
         file_bytes(&record, path)
     };
     match session.pinned_file(repo.id, revision, path) {
-        Some(entry) => entry.get_or_try_init(fetch).await.cloned(),
+        Some(entry) => entry
+            .get_or_try_init(|| async {
+                match session.shared_file(repo.id, revision, path)? {
+                    Some((routes, key)) => {
+                        let owner = routes.owner().await.map_err(|_| READ)?;
+                        super::file_reads::read(owner, key, fetch()).await
+                    }
+                    None => fetch().await,
+                }
+            })
+            .await
+            .cloned(),
         None => fetch().await,
     }
 }
@@ -1926,7 +1937,7 @@ mod tests {
     #[tokio::test]
     async fn pinned_file_reads_share_only_valid_bytes_within_one_session() {
         use super::{file, ReadSession, Repository};
-        use crate::provisioning::{github::GitHub, tests::settings};
+        use crate::provisioning::{file_reads::ReadScope, github::GitHub, tests::settings};
         use axum::{extract::Path, routing::get, Json, Router};
         use base64::{engine::general_purpose::STANDARD, Engine};
         use std::sync::{
@@ -1952,7 +1963,7 @@ mod tests {
             .parse()
             .unwrap();
         let server = tokio::spawn(async move { axum::serve(listener, mock).await });
-        let reader = ReadSession::new(&github, "fixture".into());
+        let reader = ReadSession::new(&github, "fixture".into(), ReadScope::Generate);
         let mut repo: Repository = serde_json::from_value(json!({
             "id":1,"owner":{"id":5,"login":"owner"},"full_name":"owner/example",
             "default_branch":"main","private":false
@@ -1981,7 +1992,7 @@ mod tests {
         }
         repo.id = 2;
         assert_eq!(file(&reader, &repo, "README.md", &sha).await.unwrap(), b"7");
-        let fresh = ReadSession::new(&github, "other-token".into());
+        let fresh = ReadSession::new(&github, "other-token".into(), ReadScope::Generate);
         assert_eq!(file(&fresh, &repo, "README.md", &sha).await.unwrap(), b"8");
         assert_eq!(calls.load(Ordering::SeqCst), 8);
         server.abort();

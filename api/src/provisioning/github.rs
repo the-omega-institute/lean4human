@@ -1,3 +1,4 @@
+use super::file_reads::{FileKey, ReadScope};
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
 use reqwest::{header::HeaderMap, Method, RequestBuilder, Response, StatusCode};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
@@ -328,6 +329,7 @@ type FileRead = Arc<OnceCell<Vec<u8>>>;
 pub(super) struct ReadSession<'a> {
     github: &'a GitHub,
     token: String,
+    scope: ReadScope,
     files: Mutex<HashMap<(u64, String, String), FileRead>>,
 }
 
@@ -919,7 +921,11 @@ impl GitHub {
                 serde_json::json!({"actions": "read", "contents": "read", "pull_requests": "read"}),
             )
             .await?;
-        Ok(ReadSession::new(self, token))
+        Ok(ReadSession::new(
+            self,
+            token,
+            ReadScope::Evidence(repository),
+        ))
     }
 
     pub(super) async fn target_access(
@@ -934,7 +940,7 @@ impl GitHub {
                 serde_json::json!({"contents": "read"}),
             )
             .await?;
-        Ok(ReadSession::new(self, token))
+        Ok(ReadSession::new(self, token, ReadScope::Target(repository)))
     }
 
     async fn repository_token(
@@ -1013,7 +1019,7 @@ impl GitHub {
             return Err(FailureCode::InstallationTokenUnavailable.into());
         }
         Ok(Session {
-            reader: ReadSession::new(self, token.token),
+            reader: ReadSession::new(self, token.token, ReadScope::Generate),
             jwt,
             owner_id: installation.account.owner.id.to_string(),
             installation_id: installation.id.to_string(),
@@ -1022,12 +1028,37 @@ impl GitHub {
 }
 
 impl<'a> ReadSession<'a> {
-    pub(super) fn new(github: &'a GitHub, token: String) -> Self {
+    pub(super) fn new(github: &'a GitHub, token: String, scope: ReadScope) -> Self {
         Self {
             github,
             token,
+            scope,
             files: Default::default(),
         }
+    }
+
+    pub(super) fn shared_file(
+        &self,
+        repository: u64,
+        revision: &str,
+        path: &str,
+    ) -> Result<Option<(&crate::file_routing::FileRoutes, FileKey)>, Failure> {
+        if !self.scope.covers(repository) {
+            return Err(FailureCode::InstallationScope.into());
+        }
+        Ok(self.github.file_routes.as_ref().map(|routes| {
+            (
+                routes,
+                FileKey {
+                    app: self.github.app_id.clone(),
+                    installation: self.github.installation_id.clone(),
+                    scope: self.scope,
+                    repository,
+                    revision: revision.into(),
+                    path: path.into(),
+                },
+            )
+        }))
     }
 
     pub(super) fn pinned_file(&self, repo: u64, revision: &str, path: &str) -> Option<FileRead> {
@@ -2192,7 +2223,7 @@ mod proof_merge_rules_tests {
             .unwrap()
             .unwrap();
         github.origin = Url::parse(&origin).unwrap();
-        let reader = ReadSession::new(&github, "private-token".into());
+        let reader = ReadSession::new(&github, "private-token".into(), ReadScope::Generate);
         async {
             let denied = read::<Value>(
                 http.get(format!("{origin}/repos/lean4human/example?token=private-query"))
@@ -2384,7 +2415,7 @@ mod proof_merge_rules_tests {
         let github = GitHub::new(&crate::provisioning::tests::settings())
             .unwrap()
             .unwrap();
-        let reader = ReadSession::new(&github, "fixture-installation".into());
+        let reader = ReadSession::new(&github, "fixture-installation".into(), ReadScope::Generate);
         let location = "https://release-assets.githubusercontent.com/download?sig=fixture";
         let download = reader
             .release_asset_request(location)
