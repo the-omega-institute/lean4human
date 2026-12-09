@@ -69,6 +69,8 @@ To expire the last successful full check report too, add `-d 'expire_local_check
 
 ## Rust business proofs
 
+The registered check runs `validate.api-rust-contracts` and `validate.deploy-spec-rust-contracts` for the selected production units. Changes to the file map, project registry or check configuration select `validate.rust-contract-inventory` to check all registered Rust production sources and test edges. Run these operations through `mise exec -- chrono-harness check`.
+
 For every Rust business decision, identify the outcomes its caller can observe on success, rejection and boundary inputs. State those outcomes as `ensures` clauses on the production function that makes the decision. For example, the pagination contract requires an empty page and no cursor when the page size is zero. Pass facts obtained from HTTP, the database or external services into the verified decision. Use behavior tests to check how the caller obtains those facts and uses the result.
 
 Bind the production source to its proof root and test plan in `.chrono-harness/FILEMAP.json`. Register the Verus operation with `--no-cheating` and `--no-external-by-default` in `.chrono-harness/projects.json` and schedule it in the production project or script’s test plan. Reuse an existing operation when its proof root covers the function. Run `mise exec -- chrono-harness check` on the committed candidate. Report each changed production function, the business outcome it guarantees, its verification operation and the observed passing result.

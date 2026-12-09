@@ -8,9 +8,7 @@
     "api",
     "api-tests",
     "deploy-spec",
-    "deploy-spec-tests",
-    "rust-proof-policy",
-    "rust-proof-policy-tests"
+    "deploy-spec-tests"
   ],
   "projects": [
     {
@@ -360,6 +358,15 @@
             "version": "0.2026.04.24.f8e1704",
             "commit": "f8e17045c4ac17a02e566b8997070f2eecc255be"
           }
+        },
+        "rust_contracts": {
+          "operation": "validate.api-rust-contracts",
+          "tool": "chrono-judge-registration",
+          "argv": [
+            "rust-contracts",
+            ".chrono-harness/config.json",
+            "api"
+          ]
         }
       },
       "manifest": "api/Cargo.toml",
@@ -386,7 +393,19 @@
             "--target-dir",
             ".chrono-harness/state/api/cargo"
           ]
+        },
+        "rust_contract_inventory": {
+          "operation": "validate.rust-contract-inventory",
+          "tool": "chrono-judge-registration",
+          "argv": [
+            "rust-contracts",
+            ".chrono-harness/config.json"
+          ]
         }
+      },
+      "test_groups": {
+        "api-tests": "execute",
+        "rust-contract-inventory": "rust_contract_inventory"
       }
     },
     {
@@ -425,6 +444,15 @@
             "version": "0.2026.04.24.f8e1704",
             "commit": "f8e17045c4ac17a02e566b8997070f2eecc255be"
           }
+        },
+        "rust_contracts": {
+          "operation": "validate.deploy-spec-rust-contracts",
+          "tool": "chrono-judge-registration",
+          "argv": [
+            "rust-contracts",
+            ".chrono-harness/config.json",
+            "deploy-spec"
+          ]
         }
       }
     },
@@ -456,61 +484,5 @@
       }
     }
   ],
-  "scripts": [
-    {
-      "id": "rust-proof-policy",
-      "language": "python",
-      "path": ".chrono-harness/verification/rust_projects.py",
-      "test_script": "rust-proof-policy-tests",
-      "actions": {
-        "validate": {
-          "operation": "validate.rust-proofs",
-          "tool": "mise",
-          "argv": [
-            "exec",
-            "github:astral-sh/uv@0.10.12",
-            "--",
-            "uv",
-            "run",
-            "--no-project",
-            "--with-requirements",
-            ".chrono-harness/verification/requirements.txt",
-            "python3",
-            "-B",
-            ".chrono-harness/verification/rust_projects.py"
-          ]
-        }
-      }
-    },
-    {
-      "id": "rust-proof-policy-tests",
-      "language": "python",
-      "path": ".chrono-harness/verification/test_rust_projects.py",
-      "tests_for": "rust-proof-policy",
-      "actions": {
-        "execute": {
-          "operation": "test.rust-proof-policy",
-          "tool": "mise",
-          "argv": [
-            "exec",
-            "github:astral-sh/uv@0.10.12",
-            "--",
-            "uv",
-            "run",
-            "--no-project",
-            "--directory",
-            ".chrono-harness/verification",
-            "--with-requirements",
-            "requirements.txt",
-            "python3",
-            "-B",
-            "-m",
-            "unittest",
-            "test_rust_projects",
-            "test_rust_source"
-          ]
-        }
-      }
-    }
-  ]
+  "scripts": []
 }
