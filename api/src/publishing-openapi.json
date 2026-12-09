@@ -931,6 +931,8 @@
       },
       "CorrectedManuscriptText": {
         "type": "object",
+        "minProperties": 1,
+        "description": "Replace supplied fields in this language. Omitted fields retain the current content.",
         "properties": {
           "statement": {
             "type": "string",
@@ -941,12 +943,18 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 30000
+          },
+          "source": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 30000
+          },
+          "value": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 30000
           }
         },
-        "required": [
-          "statement",
-          "assumptions"
-        ],
         "additionalProperties": false
       },
       "PaperPlanOrigin": {

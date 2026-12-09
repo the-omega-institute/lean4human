@@ -401,7 +401,7 @@ fn publication_readme(frozen: &Frozen) -> String {
     readme
 }
 
-// verus-boundary 15a75bc6228087555b95522caff28c07ab2d92cf9e19a6e9b724780a938f9097 Renders attribution, the recorded category display and Chinese text for the pinned manuscript.
+// verus-boundary 5283829ed957e6660d8d4bf5ae2f1f18b74bdb716504c253bf865e14fe05befd Renders attribution, the recorded category display and Chinese text for the pinned manuscript.
 fn revised_source_sections(frozen: &Frozen, manuscript: &mut String) {
     let Some(revision) = &frozen.manuscript else {
         return;
@@ -431,6 +431,16 @@ fn revised_source_sections(frozen: &Frozen, manuscript: &mut String) {
     }
     if let Some(assumptions) = &revision.chinese_assumptions {
         manuscript.push_str(&format!("\n## 中文假设\n\n{assumptions}\n"));
+    }
+    if let Some(source) = &revision.chinese_source {
+        manuscript.push_str(&format!("\n## 中文来源说明\n\n{source}\n"));
+    }
+    if revision.show_values {
+        for (locale, heading) in [("en", "Mathematical value"), ("zh", "中文价值说明")] {
+            if let Some(value) = credit.value.get(locale) {
+                manuscript.push_str(&format!("\n## {heading}\n\n{value}\n"));
+            }
+        }
     }
 }
 
