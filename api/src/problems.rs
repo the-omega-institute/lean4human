@@ -35,6 +35,66 @@ const MAX_BROWSE_QUERY_BYTES: usize = 10 * 1024;
 // MongoDB prefilter for stored identifiers. Rust uses problem_ids::valid at the boundary.
 const PROBLEM_ID_PATTERN: &str = r"^L4H-[0-9]{8}-[0-9]{6}-[0-9A-F]{4}(?:[0-9A-F]{2}){0,6}-(?=[A-Za-z0-9-]*[A-Za-z])[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*\z";
 
+/// Internal diagnostic attached to a failed catalog page's HTTP completion event.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct CatalogFailure {
+    pub stage: &'static str,
+    pub kind: &'static str,
+    pub code: Option<i32>,
+    error: ApiError,
+}
+
+pub(crate) type CatalogResult<T> = std::result::Result<T, CatalogFailure>;
+
+impl CatalogFailure {
+    pub(crate) fn data(stage: &'static str, error: ApiError) -> Self {
+        Self {
+            stage,
+            kind: error.1,
+            code: None,
+            error,
+        }
+    }
+
+    pub(crate) fn mongo(stage: &'static str, error: mongodb::error::Error) -> Self {
+        use mongodb::error::{ErrorKind, WriteFailure};
+        let (kind, code) = match error.kind.as_ref() {
+            ErrorKind::Command(c) => ("command", Some(c.code)),
+            ErrorKind::Write(WriteFailure::WriteError(w)) => ("write", Some(w.code)),
+            ErrorKind::Write(WriteFailure::WriteConcernError(w)) => ("write_concern", Some(w.code)),
+            ErrorKind::ServerSelection { .. } => ("server_selection", None),
+            ErrorKind::ConnectionPoolCleared { .. } => ("pool_cleared", None),
+            ErrorKind::Io(_) => ("io", None),
+            ErrorKind::Authentication { .. } => ("authentication", None),
+            ErrorKind::InvalidResponse { .. } => ("invalid_response", None),
+            ErrorKind::Bson(_) => ("bson", None),
+            _ => ("driver", None),
+        };
+        Self {
+            stage,
+            kind,
+            code,
+            error: error.into(),
+        }
+    }
+}
+
+impl From<CatalogFailure> for ApiError {
+    fn from(failure: CatalogFailure) -> Self {
+        failure.error
+    }
+}
+
+impl IntoResponse for CatalogFailure {
+    fn into_response(self) -> Response {
+        let mut response = self.error.into_response();
+        if response.status().is_server_error() {
+            response.extensions_mut().insert(self);
+        }
+        response
+    }
+}
+
 #[derive(Default)]
 pub struct PublicProblems {
     tags_prepared: OnceCell<()>,
@@ -42,7 +102,10 @@ pub struct PublicProblems {
 }
 
 impl PublicProblems {
-    pub(crate) async fn collection(&self, store: &store::Store) -> Result<&Collection<Document>> {
+    pub(crate) async fn collection(
+        &self,
+        store: &store::Store,
+    ) -> CatalogResult<&Collection<Document>> {
         self.collection
             .get_or_try_init(|| async {
                 let collection = store.db.collection_with_options(
@@ -63,7 +126,8 @@ impl PublicProblems {
                             )
                             .build(),
                     )
-                    .await?;
+                    .await
+                    .map_err(|e| CatalogFailure::mongo("catalog_index", e))?;
                 Ok(collection)
             })
             .await
@@ -71,7 +135,7 @@ impl PublicProblems {
     pub(crate) async fn tagged_collection(
         &self,
         store: &store::Store,
-    ) -> Result<&Collection<Document>> {
+    ) -> CatalogResult<&Collection<Document>> {
         let collection = self.collection(store).await?;
         self.tags_prepared
             .get_or_try_init(|| store.migrate_problem_tags())
@@ -605,8 +669,8 @@ struct ProblemPage {
     ),
     responses((status = 200, description = "Page of published problems matching the requested filters", body = ProblemPage), (status = 400, description = "Invalid catalog query"), (status = 503, description = "Catalog unavailable"))
 )]
-async fn list(State(app): State<App>, RawQuery(raw): RawQuery) -> Result<Json<ProblemPage>> {
-    let browse = Browse::parse(raw.as_deref())?;
+async fn list(State(app): State<App>, RawQuery(raw): RawQuery) -> CatalogResult<Json<ProblemPage>> {
+    let browse = Browse::parse(raw.as_deref()).map_err(|e| CatalogFailure::data("query", e))?;
     let collection = app.public_problems.tagged_collection(&app.store).await?;
     let sort = if matches!(browse.direction, policy::Direction::Newer) {
         1
@@ -693,9 +757,11 @@ async fn list(State(app): State<App>, RawQuery(raw): RawQuery) -> Result<Json<Pr
         .with_type()
         .collation(catalog_collation())
         .max_time(MAX_TIME)
-        .await?
+        .await
+        .map_err(|e| CatalogFailure::mongo("aggregate", e))?
         .try_collect()
-        .await?;
+        .await
+        .map_err(|e| CatalogFailure::mongo("read_cursor", e))?;
     let more = crate::pagination::retain_page(&mut rows, browse.limit).is_some();
     if matches!(browse.direction, policy::Direction::Newer) {
         rows.reverse();
@@ -703,7 +769,8 @@ async fn list(State(app): State<App>, RawQuery(raw): RawQuery) -> Result<Json<Pr
     let problems = rows
         .into_iter()
         .map(|row| ProblemSummary::from_row(row, browse.locale))
-        .collect::<Result<Vec<_>>>()?;
+        .collect::<Result<Vec<_>>>()
+        .map_err(|e| CatalogFailure::data("summary", e))?;
     let cursors = policy::page_cursors(&browse.direction, !problems.is_empty(), more);
     let next_before = problems
         .last()

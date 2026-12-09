@@ -80,6 +80,14 @@ pub(super) async fn request(request: Request, next: Next) -> Response {
             identity_header_present,
             delegation_header_present
         );
+    } else if let Some(failure) = response
+        .extensions()
+        .get::<crate::problems::CatalogFailure>()
+    {
+        let catalog_stage = failure.stage;
+        let error_kind = failure.kind;
+        let mongodb_code = failure.code;
+        completion!(Level::ERROR, catalog_stage, error_kind, mongodb_code);
     } else if status.is_server_error() {
         completion!(Level::ERROR);
     } else if status.is_client_error() {
