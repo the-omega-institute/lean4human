@@ -44,14 +44,26 @@ export function Account({ config, locale, account, serviceChat, changeChat }: {
     : session?.user ? copy.addDescription : copy.signInForService
   const [notice, setNotice] = useState(() => authNotice(new URLSearchParams(location.search).get('auth')))
   const [githubOutcome, setGitHubOutcome] = useState(() => githubNotice(new URLSearchParams(location.search).get('github')))
-  // The last confirmed GitHub binding per subject. A different binding bumps the
-  // revision, which makes the honors hub drop its summary and read it again. The
-  // hub takes the GitHub ID for its profile link from its own honors read.
-  const [github, setGitHub] = useState<{ subject: string; githubId?: string; revision: number } | null>(null)
-  const githubChanged = useCallback((subject: string, identity: GitHubAccountStatus['identity']) => {
-    const githubId = identity?.githubId
-    setGitHub(previous => previous?.subject !== subject ? { subject, githubId, revision: 0 }
-      : previous.githubId === githubId ? previous : { subject, githubId, revision: previous.revision + 1 })
+  // The GitHub binding per subject. githubId is the last confirmed GitHub ID (null
+  // when confirmed unlinked, undefined before the first confirmation); a different
+  // confirmed ID bumps the revision, which makes the honors hub drop its summary and
+  // read it again. identity is null while the GitHub card rechecks the binding, so a
+  // cached login never pairs with freshly read honors. The hub takes the GitHub ID
+  // for its profile link from its own honors read, and shares an honor only when
+  // that ID matches this confirmed identity.
+  const [github, setGitHub] = useState<{
+    subject: string; githubId?: string | null; identity: GitHubAccountStatus['identity']; revision: number
+  } | null>(null)
+  const githubChanged = useCallback((subject: string, next: GitHubAccountStatus['identity'] | undefined) => {
+    setGitHub(previous => {
+      const current = previous?.subject === subject ? previous : { subject, identity: null, revision: 0 }
+      // Rechecking: hide sharing at once, but keep the confirmed ID and revision so honors are not read again.
+      if (next === undefined) return current.identity ? { ...current, identity: null } : current
+      const githubId = next?.githubId ?? null
+      if (current.githubId === githubId && current.identity?.login === next?.login) return current
+      const revision = current.githubId !== undefined && current.githubId !== githubId ? current.revision + 1 : current.revision
+      return { subject, githubId, identity: next, revision }
+    })
   }, [])
   const binding = session?.user && github?.subject === session.user.subject ? github : null
 
@@ -111,7 +123,8 @@ export function Account({ config, locale, account, serviceChat, changeChat }: {
     </section>
     {/* Like the GitHub card, private honors stay hidden while the session is rechecked. */}
     {session?.user && !error && !account.checkingSession && !leaving && <AccountHonors key={session.user.subject} locale={locale}
-      subject={session.user.subject} bindingRevision={binding?.revision ?? 0} verifySession={account.refresh} />}
+      subject={session.user.subject} bindingRevision={binding?.revision ?? 0} githubIdentity={binding?.identity ?? null}
+      verifySession={account.refresh} />}
     <div className="account-grid">
       <a className="account-organization" href={pageHref(locale, 'account/agent-activity')}>
         <Activity size={22} aria-hidden="true" />

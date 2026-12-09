@@ -50,6 +50,10 @@
 .honors-latest a { color: var(--text-accent); text-decoration: underline; text-underline-offset: .2em; }
 .honors-latest code { font: .75rem/1.4 var(--mono); }
 .honors-profile-link { align-self: flex-start; margin-top: auto; }
+/* Share the public, named proof honor under the profile link. */
+.honors-share { display: grid; gap: 6px; min-width: 0; }
+.honors-share-privacy { display: flex; align-items: flex-start; gap: 6px; color: var(--subtle); font-size: .75rem; line-height: 1.5; }
+.honors-share-privacy svg { flex: none; margin-top: 2px; color: var(--positive); }
 
 .honors-standing {
   display: grid; gap: 2px; padding: 8px 12px;

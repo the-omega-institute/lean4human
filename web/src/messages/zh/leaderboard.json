@@ -71,5 +71,20 @@
   "contributorBackHall": "返回荣耀殿堂",
   "contributorProblems": "浏览题库",
   "contributorDisclosureTitle": "本档案展示的内容",
-  "contributorDisclosure": "本公开档案只列出当前归于这个 GitHub 数字 ID、在 Lean4Human 获接纳的首解。后续已验证的 PR 记录在各题的验证记录中。论文核验与 NyxID 账户相互隔离，不会在此展示。"
+  "contributorDisclosure": "本公开档案只列出当前归于这个 GitHub 数字 ID、在 Lean4Human 获接纳的首解。后续已验证的 PR 记录在各题的验证记录中。论文核验与 NyxID 账户相互隔离，不会在此展示。",
+  "shareTitle": "分享这份荣誉",
+  "shareNote": "战报卡、引用和 README 片段只含本页公开的首解记录。分享到 X 完全自愿。",
+  "shareDownload": "下载黑金战报卡 (PNG)",
+  "shareDownloading": "正在生成战报卡…",
+  "shareDownloaded": "已下载 1200×630 黑金战报卡 PNG。",
+  "shareDownloadFailed": "战报卡生成失败。请重试，或改用复制学术引用。",
+  "shareCitation": "复制学术引用",
+  "shareCitationCopied": "已复制学术引用。",
+  "shareReadme": "复制 GitHub README",
+  "shareReadmeCopied": "已复制 GitHub README 片段。",
+  "shareManualCopy": "无法直接写入剪贴板，请手动复制下方已选中内容（桌面可用 ⌘C / Ctrl+C）。",
+  "shareX": "分享到 X",
+  "shareNewTab": "（在新标签页打开）",
+  "shareCitationText": "学术引用文本",
+  "shareReadmeText": "GitHub README 片段"
 }

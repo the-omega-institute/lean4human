@@ -7,11 +7,12 @@ import { OriginByline, ProblemContext, ProblemTags, TagIcon } from './ProblemCon
 import { messages } from './messages'
 import { VoteButton, VoteCount } from './ProblemVote'
 import { allProblems, catalogHref, problemHref, proofStatuses, readVerifiedExample, watchCatalogOverview } from './problems'
-import type { CatalogOverviewState, ProblemSummary, ProofStatus } from './problems'
+import type { CatalogOverviewState, ProblemSummary } from './problems'
 import { ProblemVoteError, watchHotProblems, voteForProblem } from './hotProblems'
 import type { HotProblem } from './hotProblems'
 import { InlineInscriptionBadge } from './DiscoveryInscription'
 import { AgentQuickstart } from './AgentQuickstart'
+import { FrontierMosaic, statusHref } from './FrontierMosaic'
 import { MathObservatory3D } from './MathObservatory3D'
 import type { BrowserAccount } from './useBrowserAccount'
 import './home.css'
@@ -20,10 +21,6 @@ type FeedRequest = { locale: Locale; subject: string | null }
 type Settled = 'proved' | 'disproved'
 // undefined while loading, null when the catalog has no example with this result.
 type Example = ProblemSummary | null | undefined | 'error'
-
-function statusHref(locale: Locale, ...statuses: ProofStatus[]) {
-  return catalogHref(locale, { ...allProblems, tags: statuses.map(key => ({ category: 'status' as const, key })) })
-}
 
 function useVerifiedExample(locale: Locale, status: Settled) {
   const [attempt, setAttempt] = useState(0)
@@ -126,11 +123,8 @@ export function LedgerTelemetry({ locale }: { locale: Locale }) {
         {!snapshot && status === 'loading' && <span role="status">{copy.ledgerLoading}</span>}
       </p>
     </header>
-    {/* Segments reuse the status icon tones, so the bar matches the icons below. */}
-    <div className="home-ledger-bar" aria-hidden="true">
-      {snapshot && snapshot.totalProblems > 0 && stats.map(stat => snapshot[stat.key] > 0
-        && <span key={stat.key} className="catalog-symbol" data-tone={stat.status} style={{ flexGrow: snapshot[stat.key] }} />)}
-    </div>
+    {/* Reuses this ledger's snapshot; an unavailable ledger shows its own notice instead. */}
+    {(snapshot || status !== 'error') && <FrontierMosaic locale={locale} overview={snapshot} variant="inline" />}
     {snapshot && status === 'delayed' && <p className="home-ledger-notice" role="status">{copy.ledgerDelayed}</p>}
     {snapshot && status === 'error' && <p className="home-ledger-notice"><span role="status">{copy.ledgerStale}</span> {retry}</p>}
     {!snapshot && status === 'error'

@@ -6,6 +6,7 @@ import {
 } from './leaderboard'
 import { defaultLocale, formatEventTime, pageHref, type Locale } from './locale'
 import { FirstAuthorLogin, HonorCategoryPill, VerdictBadge, fillTemplate, stampOf } from './DiscoveryInscription'
+import { FrontierMosaic } from './FrontierMosaic'
 import type { paperList, paperProgress } from './papers'
 import { paperHref } from './paperRoutes'
 import { problemHref, shortSha } from './problems'
@@ -259,6 +260,7 @@ export function LeaderboardPage({ locale }: { locale: Locale }) {
       <p role="status">{snapshot ? copy.stale : copy.unavailable}</p>
       <button className="secondary-button" onClick={() => void board.current?.refresh()}>{copy.retry}</button>
     </div>}
+    <FrontierMosaic locale={locale} variant="hall" recentHighlights={highlights} />
     {snapshot?.totals && <TotalsStrip totals={snapshot.totals} locale={locale} copy={copy} />}
     {highlights.length > 0 && <Spotlight highlights={highlights} locale={locale} copy={copy} />}
     {snapshot && <CategoryBoards snapshot={snapshot} locale={locale} copy={copy} />}

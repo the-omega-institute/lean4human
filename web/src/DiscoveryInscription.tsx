@@ -8,7 +8,9 @@ import { contributorHref, validGitHubId, type Locale } from './locale'
 import { messages } from './messages'
 import { OriginByline, ProblemContext, TagIcon } from './ProblemContext'
 import { inscriptionDate, problemHref, shortSha } from './problems'
-import type { ProblemSummary, ProofInscription, ProofStatus } from './problems'
+import type { Literature, ProblemSummary, ProofInscription, ProofStatus } from './problems'
+import { ShareHonorBar } from './ShareHonorBar'
+import { canonicalSiteUrl, resolveFirstSolutionCategoryLabel, resolveProblemLiteratureOrigin } from './trophyCard'
 import './inscription.css'
 import './contributor.css'
 
@@ -114,8 +116,14 @@ export function InscriptionPlate({ locale, problem: specimen }: { locale: Locale
 }
 
 // The first verified solution of a settled proposition, shown in the detail header.
-export function DetailInscriptionPlaque({ locale, status, inscription, sourcesHref }: {
+// With the problem context it also offers the trophy card, citation and voluntary share.
+// The source and references let the card fall back when the literature has no origin.
+export function DetailInscriptionPlaque({ locale, status, inscription, sourcesHref, problem }: {
   locale: Locale; status: ProofStatus; inscription?: ProofInscription; sourcesHref?: string
+  problem?: {
+    problemId: string; title: string; literature?: Literature
+    source?: string | null; references?: readonly { citation: string; locator?: string | null }[]
+  }
 }) {
   const display = inscriptionDisplay(status !== 'unproved', Boolean(inscription), Boolean(inscription?.author))
   if (display === 'hidden' || !inscription) return null
@@ -149,6 +157,16 @@ export function DetailInscriptionPlaque({ locale, status, inscription, sourcesHr
     <p className="plaque-note">
       {copy.inscriptionHonesty}{sourcesHref && <> <a href={sourcesHref}>{copy.inscriptionSources}</a></>}
     </p>
+    {problem && <ShareHonorBar variant="compact" subject={{
+      kind: 'problem', locale, problemId: problem.problemId, title: problem.title, status: verdict, inscription,
+      categoryLabel: resolveFirstSolutionCategoryLabel({
+        literature: problem.literature, status: verdict, inscriptionProofSha: inscription.proofSha, copy,
+      }),
+      literatureOriginText: resolveProblemLiteratureOrigin({
+        locale, literature: problem.literature, source: problem.source, references: problem.references, copy,
+      }),
+      canonicalUrl: canonicalSiteUrl(problemHref(locale, problem.problemId)),
+    }} />}
   </section>
 }
 

@@ -143,6 +143,18 @@ flowchart LR
 
 第二期全部交付物由总路线图与五个垂直切片子事项及上游模板修复共同追踪：[总路线图 #519](https://github.com/the-omega-institute/lean4human/issues/519) · [文档与规格 #520](https://github.com/the-omega-institute/lean4human/issues/520) · [后端荣耀与 Verus #521](https://github.com/the-omega-institute/lean4human/issues/521) · [四幕故事前端 #522](https://github.com/the-omega-institute/lean4human/issues/522) · [荣耀殿堂与个人中心 #523](https://github.com/the-omega-institute/lean4human/issues/523) · [集成验证与生产验收 #524](https://github.com/the-omega-institute/lean4human/issues/524) · [上游模板链接修复 #104 / PR #105](https://github.com/the-omega-institute/lean4human-prover-template/pull/105)。
 
+### 荣耀传播体系 Wave 1（路线图 #572）与 Phase 3 规划（#576）
+
+在 `#519` 补齐公开发现者永久档案、私有个人荣耀总览以及 `chrono-kameo-es` `MongoProjection` + Kameo Actor 内存聚合读取后，Wave 1 在**零新增后端真源表、零新增 Verus 二进制**的约束下交付「荣耀传播三件套」，让参与者既能一行派 Agent 参与，又能自愿、体面且诚实地展示可核验成果：
+
+| 交付切片 | 核心能力与传播路径 | 诚实、隐私与防爆边界 |
+| --- | --- | --- |
+| **`/skill.md` 一行派兵协议（[#573](https://github.com/the-omega-institute/lean4human/issues/573)）** | 站点静态提供 `https://lean4human.org/skill.md`（Nginx 保留 `www` 到 apex 重定向，返回 `text/markdown; charset=utf-8` 与 `Cache-Control: public, max-age=300`），并在首页 `AgentQuickstart` 顶部提供一键复制与协议预览入口。 | 覆盖三条真实技能路径与三种现有筛选车道，不虚构水题或接口；明文要求先在本地通过 `Target.lean` 字节核对、零 `sorry`、零新增公理与 `lake build`，并通过个人 fork 预检工作流后再向上游主题仓提交 PR。 |
+| **黑金铭刻战报卡与一键分享（[#574](https://github.com/the-omega-institute/lean4human/issues/574)）** | 纯前端 Canvas 2D 生成 1200×630 黑曜石与锻金碑刻 PNG（内嵌官方 `BrandMark` 八角试金印章），配套一键复制纯文本学术引用、一键复制 GitHub Profile README Markdown 片段与自愿分享到 X（`x.com/intent/tweet`），接入已结题单题铭刻牌、公开贡献者档案页与个人荣耀中心证明卡。 | 零强制发推门控；单题卡与引用明确区分本站首证与文献原作者出处，作者待确认时诚实标注归属待确认；个人荣耀中心仅在已绑定 GitHub、GitHub ID 与当前已验证身份原子一致且 `acceptedSolutions > 0` 时开放 `public_named` 公开证明分享，严禁混入 `private_only` 核验或 `public_pseudonymous` 论文代号。 |
+| **实时「未知数学疆域刻度图」（[#575](https://github.com/the-omega-institute/lean4human/issues/575)）** | 在首页账本概览条与荣耀殿堂顶部呈现 60 格等比碑刻刻度矩阵（翡翠绿实心=已证明、星蓝斜纹=已否证、暗金线框黑曜石格=待证矿脉，与全站题库 Lean 状态色严格一致），非空题库下保证任一非零状态至少可见 1 格，并附带可访问数字百分比与直达筛选入口。 | 零新增后端 API 接口：首页直接复用既有 `GET /api/v1/problems/overview` 快照，荣耀殿堂复用既有 `/api/v1/problems/overview`、`/api/v1/problems/overview/live` 与 `/api/v1/leaderboard`（由 Kameo Actor 内存与已发布投影提供）；零题空态与故障态诚实降级。 |
+
+面向更大规模外部流量（Hacker News、Lean Zulip、`r/LocalLLaMA`、Linux.do / V2EX 与 OpenClaw / MCP 生态）的后续能力——服务端动态 OG 分享图（`#577`）、自愿 First-Blood 官方贺电 Bot（`#578`）、双轨制工具链披露与受控可复现评测赛季（`#579`）、无状态本地/容器 Lean 预检网关 `lean4human-assay`（`#580`）以及分波次冷启动手册（`#581`）——统一归档于 [Phase 3 路线图 #576](https://github.com/the-omega-institute/lean4human/issues/576)。
+
 ## 8. 如何判断是否值得扩大
 
 **主要指标衡量首次贡献者中有多少人在 28 天内再次完成有效贡献。** 分母是某周首次有可确认贡献、且随后已有完整 28 天观察期的主体数。分子是其中在另一道题或另一论文轮次取得第二项独立确认结果的主体数。证明按 GitHub 数字 ID，论文按已验证的签发方与主体分别算，报分子与分母。历史起点不明者单列为「首次观察到」。同对象重复提交、核验重跑、撤销又恢复均不增加人数。没有资格形成分母时显示「样本不足」。
@@ -175,5 +187,8 @@ flowchart LR
 | 访问 `/contributors/{githubId}`（有效、无首解、非法 ID） | 有效 ID 显示分类统计、结论统计与稳定分页的首解铭牌列表，绝不出现论文记录或 NyxID 字段；无首解返回 404；非正整数 ID 返回 400；证明历史中的非首解作者不生成指向该页的死链 |
 | 仅浏览器会话调用 `GET /api/v1/account/honors` 与代理/跨账号切换 | 匿名返回 401，`NyxIDProxy` OpenAPI 不公开此操作；响应带 `Cache-Control: no-store`；未绑定 GitHub 时完整返回论文统计与 8 项里程碑；读取期间解绑或换绑返回 `409 github_binding_changed`；跨标签切换账号或返回页面立即刷新并清除旧人私有数据 |
 | 核验者仅参与受限论文轮次或提出被驳回的异议 | `first_confirmed_objection` 仅在 `status == "changes-requested" && earnedCredit && vote.approved == false` 时达成且可见性恒为 `private_only`；受限轮次严守 `activity_context`，不泄露无权查看的论文标题 |
+| 访客或 Agent 读取 `GET /skill.md` 并在首页复制一行派兵指令 | `/skill.md` 返回 `200` 与 `text/markdown; charset=utf-8`（`www` 域名 302 跳转至 apex），明文列出三条真实贡献路径与本地编译 + fork 预检防爆守则；首页复制条一键复制标准提示词并可直接预览原文 |
+| 贡献者导出黑金战报卡、学术引用、GitHub README 或点击自愿分享到 X | 单题卡导出 1200×630 非空白 PNG，完整保留原文献出处（`literature.origin` 关联书目或 `source`/`references`）且仅在 `contribution.proofSha` 与首解提交一致时标注贡献分类；未确认作者或合入的题页按规格省略铭刻与分享栏（分享构造器对无作者入参亦防御性标注归属待确认、不伪造链接）；个人荣耀中心仅在绑定一致且存在 `public_named` 公开首解时开放分享，绝不泄漏 `private_only` 核验或 `public_pseudonymous` 论文代号；分享到 X 完全自愿且不把 GitHub 用户名转为 X `@` 提及 |
+| 访客在首页和荣耀殿堂查看「未知数学疆域刻度图」 | 刻度矩阵严格由现有 `/api/v1/problems/overview` 计算：非空题库下总格数恒为 60 且任一非零状态至少占 1 格，合法零题时展示空态提示；375px 与 1280px 下均无横向溢出，读屏可读完整数字比例并可直达对应状态题库 |
 
 第一轮访谈可从三个具体问题开始。请解题者指出哪一行文字足以给同行引用自己的贡献，请核验者挑出一条希望别人看见和一条只希望自己看见的信息，请治理者演示怎样纠正一次错归。若核验者能准确说出自己的判断改变了哪一步，再观察他是否愿意领取下一篇。若他看懂反馈却因两小时不足而放弃，应该研究任务时限和论文篇幅，继续增加荣誉文案无法解决这个问题。

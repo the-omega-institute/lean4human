@@ -304,7 +304,9 @@ function ProblemArticle({ identifier, locale, contribute, account }: {
   const hasSources = Boolean(problem.source || problem.references.length > 0)
   const plaque = !settled ? <UnclaimedVeinBanner locale={locale} />
     : problem.inscription ? <DetailInscriptionPlaque locale={locale} status={problem.status}
-        inscription={problem.inscription} sourcesHref={hasSources ? '#sources' : undefined} />
+        inscription={problem.inscription} sourcesHref={hasSources ? '#sources' : undefined}
+        problem={{ problemId: problem.problemId, title: problem.title, literature: problem.literature,
+          source: problem.source, references: problem.references }} />
     : null
   return <main className="catalog-frame catalog-article">
     {back}
