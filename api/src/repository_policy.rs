@@ -148,34 +148,61 @@ pub(crate) fn correction_base(revision: bool, source: bool, lean: bool) -> bool 
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
-    ok == ((en || zh || attribution.is_some()) &&
-        (attribution matches Some(n) ==> 1 <= n <= 128)),
+    ok == ((en || zh || attribution.is_some() || lean.is_some())
+        && (attribution matches Some(n) ==> 1 <= n <= 128)
+        && (lean matches Some(n) ==> 0 < n)),
 ))]
-pub(crate) fn correction_fields(en: bool, zh: bool, attribution: Option<usize>) -> bool {
-    (en || zh || attribution.is_some())
+pub(crate) fn correction_fields(
+    en: bool,
+    zh: bool,
+    attribution: Option<usize>,
+    lean: Option<usize>,
+) -> bool {
+    (en || zh || attribution.is_some() || lean.is_some())
         && match attribution {
             Some(n) => n > 0 && n <= 128,
             None => true,
         }
+        && match lean {
+            Some(n) => n > 0,
+            None => true,
+        }
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (en || zh || attribution)))]
-pub(crate) fn correction_differs(en: bool, zh: bool, attribution: bool) -> bool {
-    en || zh || attribution
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (en || zh || attribution || lean)))]
+pub(crate) fn correction_differs(en: bool, zh: bool, attribution: bool, lean: bool) -> bool {
+    en || zh || attribution || lean
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(same => ensures same == (entry && manuscript && preparation)))]
-pub(crate) fn original_workspace(entry: bool, manuscript: bool, preparation: bool) -> bool {
-    entry && manuscript && preparation
+#[cfg_attr(verus_keep_ghost, verus_spec(replaced => ensures replaced == !ext_equal(old@, new@)))]
+pub(crate) fn target_replaced(old: &[u8], new: &[u8]) -> bool {
+    !matches!(compare_text(old, new), std::cmp::Ordering::Equal)
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (unmodified && changed_manuscript && same_lean)))]
-pub(crate) fn correction_admissible(
-    unmodified: bool,
-    changed_manuscript: bool,
-    same_lean: bool,
+#[cfg_attr(verus_keep_ghost, verus_spec(allowed => ensures
+    allowed == (source_matches && digest_matches && !same_subject),
+))]
+pub(crate) fn replacement_review_allowed(
+    source_matches: bool,
+    digest_matches: bool,
+    same_subject: bool,
 ) -> bool {
-    unmodified && changed_manuscript && same_lean
+    source_matches && digest_matches && !same_subject
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(same => ensures same == (manuscript && preparation && target && input)))]
+pub(crate) fn correction_files(
+    manuscript: bool,
+    preparation: bool,
+    target: bool,
+    input: bool,
+) -> bool {
+    manuscript && preparation && target && input
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (entry && files)))]
+pub(crate) fn original_workspace(entry: bool, files: bool) -> bool {
+    entry && files
 }
 
 pub(crate) struct SiteReviewPull {

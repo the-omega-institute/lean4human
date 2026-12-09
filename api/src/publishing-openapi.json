@@ -281,7 +281,7 @@
             }
           },
           "409": {
-            "description": "Another review won the revision or the frozen repository no longer matches this request.",
+            "description": "Another review won the revision, the frozen repository no longer matches this request, or the authenticated reviewer also replaced these Lean bytes (target_replacement_review_conflict).",
             "content": {
               "application/json": {
                 "schema": {
@@ -453,8 +453,8 @@
             "NyxIDServiceAccount": []
           }
         ],
-        "summary": "Correct a numbered problem’s frozen manuscript before source review",
-        "description": "Requires problem.publish. Submit the current revision, source commit and frozen target digest from the review context. Attribution can also correct the source registration kind. An identical request from the same subject resumes the saved correction. An authorized publisher may also resume it with POST /recover. Read a fresh review context after success.",
+        "summary": "Correct a numbered problem’s frozen source or Lean target before source review",
+        "description": "Requires problem.publish. Submit the current revision, source commit and target digest from the review context, which requires problem.review. An identical request from the same subject resumes the saved correction. An authorized publisher may also resume it with POST /recover. On success the problem keeps its ID and repository. Read a fresh review context. If the Lean bytes changed, an authenticated subject distinct from the target corrector must submit the review. Admission still requires the topic repository CI.",
         "operationId": "correctProblemSource",
         "requestBody": {
           "required": true,
@@ -468,7 +468,7 @@
         },
         "responses": {
           "200": {
-            "description": "The same numbered publication with its revised pinned manuscript and source registration.",
+            "description": "The same numbered publication with its revised pinned source and preparing target registration.",
             "content": {
               "application/json": {
                 "schema": {
@@ -478,7 +478,7 @@
             }
           },
           "400": {
-            "description": "Invalid or incomplete manuscript fields or unsupported input.",
+            "description": "Invalid, incomplete or unchanged correction fields. A Mathesis input rejection returns invalid_lean_target, path /changes/leanStatement and the original diagnostic.",
             "content": {
               "application/json": {
                 "schema": {
@@ -518,7 +518,7 @@
             }
           },
           "409": {
-            "description": "The supplied coordinates changed, another correction is pending, or the target can no longer be corrected.",
+            "description": "The supplied coordinates changed, another correction is pending, a source review was already accepted, or the target is no longer preparing.",
             "content": {
               "application/json": {
                 "schema": {
@@ -873,6 +873,12 @@
               },
               "zh": {
                 "$ref": "#/components/schemas/CorrectedManuscriptText"
+              },
+              "leanStatement": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 65536,
+                "description": "Replacement Lean input in the existing leanInputKind. File bytes are preserved verbatim. The UTF-8 byte limit is 65536. Changed target bytes receive a new digest."
               },
               "attribution": {
                 "type": "object",

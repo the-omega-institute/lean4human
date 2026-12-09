@@ -34,7 +34,7 @@ const CHECKER: &str = "37a30f9844354f84a03ea53e59afca8da5f730cf";
 const WORKFLOW: &str = ".github/workflows/paper-proof.yml";
 pub(crate) const PUBLISHER: &str = ".github/workflows/paper-publish.yml";
 pub(crate) const STATEMENT: &str = "For every natural number n, n + 0 = n.";
-pub(super) const LEAN: &str =
+pub(crate) const LEAN: &str =
     "import Mathlib.Data.Nat.Basic\r\n\r\ndef wishpool_target_prop : Prop := ∀ n : Nat, n + 0 = n";
 
 const INITIAL_FILEMAP: &str = r#"{
@@ -60,6 +60,7 @@ pub(crate) struct TargetMock {
     pub(crate) lose_registration_response: bool,
     pub(crate) lose_correction_response: bool,
     correction_message: Option<String>,
+    correction_paths: Vec<String>,
     corrected_source: BTreeMap<String, Vec<u8>>,
     corrected_registry: bool,
     original: BTreeMap<String, Vec<u8>>,
@@ -151,10 +152,18 @@ impl TargetMock {
         std::str::from_utf8(&self.rebound[MANUSCRIPT]).unwrap()
     }
 
-    pub(crate) fn assert_corrected(&self, lean: &str, excerpt: &str) {
+    pub(crate) fn assert_corrected(&self, previous_lean: &str, lean: &str, excerpt: &str) {
         assert_eq!(self.rebound[TARGET], lean.as_bytes());
         assert_eq!(self.rebound[INPUT_LEAN], lean.as_bytes());
-        assert_eq!(self.original[TARGET], self.rebound[TARGET]);
+        assert_eq!(self.original[TARGET], previous_lean.as_bytes());
+        assert_eq!(self.original[INPUT_LEAN], previous_lean.as_bytes());
+        assert_eq!(self.corrected_source[TARGET], lean.as_bytes());
+        assert_eq!(self.corrected_source[INPUT_LEAN], lean.as_bytes());
+        let mut modified = vec![MANUSCRIPT, INPUT_README];
+        if previous_lean != lean {
+            modified.extend([INPUT_LEAN, TARGET]);
+        }
+        assert_eq!(self.correction_paths, modified);
         assert!(self.manuscript().contains(excerpt));
         assert!(!std::str::from_utf8(&self.original[MANUSCRIPT])
             .unwrap()
@@ -416,7 +425,10 @@ impl TargetMock {
             if correction || rebind {
                 if correction {
                     assert_eq!(self.head(), BACKFILLED);
-                    assert_eq!(paths, [MANUSCRIPT, INPUT_README]);
+                    assert!(
+                        paths == [MANUSCRIPT, INPUT_README]
+                            || paths == [MANUSCRIPT, INPUT_README, INPUT_LEAN, TARGET]
+                    );
                     self.correction_message = Some(message.to_owned());
                 } else {
                     self.corrected_registry = true;
@@ -427,7 +439,10 @@ impl TargetMock {
                     let data = STANDARD
                         .decode(entry["contents"].as_str().unwrap())
                         .unwrap();
-                    assert!(self.rebound.insert(path.into(), data).is_some());
+                    let previous = self.rebound.insert(path.into(), data).unwrap();
+                    if correction && previous != self.rebound[path] {
+                        self.correction_paths.push(path.to_owned());
+                    }
                 }
                 if correction {
                     self.corrected_source = self.rebound.clone();
@@ -564,7 +579,7 @@ impl TargetMock {
                 "sha":CORRECTED, "author":{"type":"Bot","id":85},
                 "parents":[{"sha":BACKFILLED}],
                 "commit":{"message":self.correction_message,"verification":{"verified":true}},
-                "files":([MANUSCRIPT, INPUT_README].map(|filename| json!({"filename":filename,"status":"modified"}))),
+                "files":(self.correction_paths.iter().map(|filename| json!({"filename":filename,"status":"modified"})).collect::<Vec<_>>()),
             })).into_response();
         }
         if let Some(tree) = path.strip_prefix("git/trees/") {

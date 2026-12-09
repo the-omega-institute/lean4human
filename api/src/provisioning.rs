@@ -732,7 +732,7 @@ impl ProblemProvisioner {
         Ok(())
     }
 
-    // verus-boundary 378c19dd5fdadab50d8786e19b5cd8d186838194389a7f4e71ce3b726b76439d Obtains the scoped GitHub reader and validates the source review against the stored repository identity.
+    // verus-boundary 66c6c47031a4d7a32cd21b1ee2647e50667677d6ed70d907b658dfdda5cfccba Checks replacement_review_allowed on the frozen record before validating the review through the scoped GitHub reader.
     pub(crate) async fn validate_review(
         &self,
         id: ObjectId,
@@ -748,6 +748,24 @@ impl ProblemProvisioner {
                 reqwest::StatusCode::CONFLICT,
                 "problem_not_awaiting_review",
             ))?;
+        if pending
+            .frozen
+            .target_replacement
+            .as_ref()
+            .is_some_and(|replacement| {
+                !crate::repository_policy::replacement_review_allowed(
+                    replacement.source_revision == review.source_revision,
+                    replacement.target_digest == review.target_digest,
+                    replacement.subject == review.reviewer_subject,
+                )
+            })
+        {
+            return Err(crate::ApiError(
+                reqwest::StatusCode::CONFLICT,
+                "target_replacement_review_conflict",
+            )
+            .into());
+        }
         let github = self.github.as_ref().ok_or(crate::ApiError(
             reqwest::StatusCode::SERVICE_UNAVAILABLE,
             "github_app_not_configured",
@@ -780,12 +798,8 @@ impl ProblemProvisioner {
         .await
     }
 
-    // verus-boundary 5e4466341eb623431f7a741acb7b5349d6d2b6db2efe513343dd5a8016d87493 Resolves the exact pending workspace and delegates the correction to the read-only provider check.
-    pub(crate) async fn check_source_correction(
-        &self,
-        filter: Document,
-        corrected: &Frozen,
-    ) -> crate::Result<()> {
+    // verus-boundary 7d898778855b2c45858aa4af8230c01ae13d8f224dbef934a25564ad7de9c655 Resolves the exact pending workspace and delegates the correction to the read-only provider check.
+    pub(crate) async fn check_source_correction(&self, filter: Document) -> crate::Result<()> {
         let pending = self
             .publisher_attempt(filter)
             .await
@@ -813,18 +827,12 @@ impl ProblemProvisioner {
             .read_repository(&reader, &pending.intent, &pending.verified)
             .await
             .map_err(|_| unavailable)?;
-        target::check_source_correction(
-            &reader,
-            &repository,
-            &pending.verified,
-            &pending.frozen,
-            corrected,
-        )
-        .await
-        .map_err(|failure| match failure.code {
-            FailureCode::TargetReadUnavailable => unavailable,
-            _ => crate::publishing::SOURCE_CORRECTION_CONFLICT,
-        })
+        target::check_source_correction(&reader, &repository, &pending.verified, &pending.frozen)
+            .await
+            .map_err(|failure| match failure.code {
+                FailureCode::TargetReadUnavailable => unavailable,
+                _ => crate::publishing::SOURCE_CORRECTION_CONFLICT,
+            })
     }
 
     // verus-boundary 598d82be022d0b3f4c20806624f74b57bd1a4503f16e8f175603773085e53c97 Checks installation_scope before writing the correction through the authenticated GitHub session.
@@ -965,10 +973,11 @@ fn publisher_filter() -> Document {
     filter
 }
 
-// verus-boundary 091a13c441f02df3a64b1d90cd0adf6d5c67fcfacdb774c843e84ef56c8dbc80 Encodes the MongoDB constraints that reserve source corrections before a persisted review.
+// verus-boundary 8a1fb00018d0dea5bec8322cc29c8c769561bda01cf8738c0dbd580ffbf2b592 Encodes the MongoDB constraints that reserve source corrections before a persisted review.
 pub(crate) fn source_correction_filter() -> Document {
     let mut filter = awaiting_target_filter();
     filter.extend(doc! {
+        "paperPreReview": {"$exists": false},
         "sourceReview": {"$exists": false},
         "target": {"$exists": false},
     });
