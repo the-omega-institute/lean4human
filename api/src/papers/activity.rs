@@ -3,10 +3,12 @@ use super::{community::text_field, *};
 use crate::{catalog_policy::MilestoneKind, honors::HonorMilestone};
 use mongodb::bson::DateTime;
 
+// verus-boundary 85b1b5340e1ae305c3729cf72f02114fb070c7258e628442633e605b888b94dc Converts a stored BSON datetime to the timestamp representation of the activity API.
 fn timestamp(value: DateTime) -> Result<String> {
     value.try_to_rfc3339_string().map_err(|_| DATA)
 }
 
+// verus-boundary 9d69d5ca00d7df54b897db9989c9149507866565aa88cc3ecd61acce0463c4f1 Builds account JSON from scoped MongoDB rows and applies activity_context before rendering private review and assignment fields.
 fn entry(row: &Document) -> Result<Value> {
     let owner = row.get_bool("isOwner").map_err(|_| DATA)?;
     let readable = round_readable(row, owner)?;
@@ -65,12 +67,17 @@ fn entry(row: &Document) -> Result<Value> {
     Ok(item)
 }
 
+// verus-boundary 326ee642116eed477de90051c5eb11331c3d9a57798b2e92065cf1ef0b276cc8 Decodes the round's stored phase and comment visibility for the verified round_readable decision.
 fn round_readable(row: &Document, owner: bool) -> Result<bool> {
-    Ok(owner
-        || PUBLIC_STATES.contains(&text_field(row, "status")?)
-        || corrections::comments_public(row))
+    let public = !owner && PUBLIC_STATES.contains(&text_field(row, "status")?);
+    Ok(workflow::round_readable(
+        owner,
+        public,
+        corrections::comments_public(row),
+    ))
 }
 
+// verus-boundary adc223bd58f50d2f821f9d7cacdf2a32f7c36b0d5169165264ba7b517f988cd8 Passes decoded MongoDB ticket and vote facts to the verified activity_context rule.
 fn has_activity_context(row: &Document, readable: bool) -> bool {
     publication_policy::activity_context(
         readable,
@@ -89,6 +96,7 @@ struct ActivityProjection {
     missed: Document,
 }
 
+// verus-boundary 84faaba0825dbb6f67d93f6af378a29563e2e21fdae5a4c94137d46ac46863f2 Builds MongoDB query and projection expressions scoped to the current account and timestamp.
 fn activity_projection(key: &str, now: DateTime) -> ActivityProjection {
     let facts = community::round_credits(key, now);
     let mut matches = facts.matches;
@@ -142,16 +150,19 @@ struct FirstReceipt {
 }
 
 impl FirstReceipt {
+    // verus-boundary 230ac81da27d50db67501c1ad9972ba1190e7f5397d63e2aaf6537f2911003e7 Converts MongoDB datetimes to milliseconds for earliest_receipt, stores the selected time and increments the count from the current query.
     fn observe(&mut self, at: Option<DateTime>) {
-        self.at = if self.count == 0 {
-            at
-        } else {
-            self.at.zip(at).map(|(old, new)| old.min(new))
-        };
+        self.at = workflow::earliest_receipt(
+            self.count == 0,
+            self.at.map(|v| v.timestamp_millis()),
+            at.map(|v| v.timestamp_millis()),
+        )
+        .map(DateTime::from_millis);
         self.count += 1;
     }
 }
 
+// verus-boundary af3a2d97498a9490fb3bd24f5d1270552706c95a3a9671094e124ff7e8ecb118 Reads recorded event statuses and dates from the BSON history and obtains the minimum timestamp for the specified statuses.
 fn first_transition(row: &Document, states: &[&str]) -> Option<DateTime> {
     row.get_array("milestones")
         .ok()?
@@ -162,6 +173,7 @@ fn first_transition(row: &Document, states: &[&str]) -> Option<DateTime> {
         .min()
 }
 
+// verus-boundary 7cb7c2bc1627a7991436e0061d572e509d3dc29ca02e5300224b26616a48e35a Reads account-scoped MongoDB projections, applies activity_context, confirmed_objection_credit and earliest_receipt, then encodes the honors and governance response.
 pub(crate) async fn honors(
     a: &App,
     issuer: &str,
@@ -270,6 +282,7 @@ pub(crate) async fn honors(
     security(("BrowserSession"=[]),("NyxIDProxy"=[])),
     responses((status=200,description="Own paper submissions, unexpired assignments, personal review outcomes, and submission delivery receipts, newest round first"),
         (status=400,description="Invalid cursor"),(status=401,description="Login required")))]
+// verus-boundary de77aeae8f89ae8c0edbb35684038a35e4b9c39369ceeb1cf44f6492aa6ce69f Authenticates the account, executes MongoDB cursor pagination with its activity projection and serializes its entries.
 pub(super) async fn read(
     State(a): State<App>,
     h: HeaderMap,
@@ -316,6 +329,7 @@ pub(super) async fn read(
     security(("BrowserSession"=[]),("NyxIDProxy"=[])),responses(
         (status=200,description="Exact stored report submitted by the current account"),
         (status=401,description="Login required"),(status=404,description="No report for this account and round")))]
+// verus-boundary b82bc775eb549f43a46aa33c94c2e405dd56306f5fa8f2d95607ecb8c6874317 Retrieves the authenticated reviewer's scoped stored report and encodes its receipt.
 pub(super) async fn review(
     State(a): State<App>,
     headers: HeaderMap,

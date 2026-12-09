@@ -88,22 +88,26 @@ pub(crate) fn submission_limit(standing: Standing, credits: i64) -> i32 {
 // therefore contains None for that id. Check composition at arbitrary timestamps.
 #[cfg(verus_keep_ghost)]
 verus! {
-    fn atomic_timeout_and_replay(deadline: i64, first: i64, retry: i64, marked: bool)
+    fn atomic_timeout_and_replay(deadline: i64, first: i64, retry: i64, marked: bool) -> (result: (Option<i64>, Option<i64>))
         requires deadline <= first,
+        ensures result.0 == Some(if marked { 1i64 } else { 0i64 }), result.1.is_none(),
     {
         let change = collect_timeout(Some(deadline), marked, first);
         assert(change == Some(if marked { 1i64 } else { 0i64 }));
         let replay = collect_timeout(None, marked, retry);
         assert(replay is None);
+        (change, replay)
     }
 
-    fn early_cancellation_and_replay(deadline: i64, close: i64, later: i64, marked: bool)
+    fn early_cancellation_and_replay(deadline: i64, close: i64, later: i64, marked: bool) -> (result: (Option<i64>, Option<i64>))
         requires close < deadline,
+        ensures result.0.is_none(), result.1.is_none(),
     {
         let due_at_close = collect_timeout(Some(deadline), marked, close);
         assert(due_at_close is None);
         // The cancellation predicate removes this live ticket.
         let replay = collect_timeout(None, marked, later);
         assert(replay is None);
+        (due_at_close, replay)
     }
 }

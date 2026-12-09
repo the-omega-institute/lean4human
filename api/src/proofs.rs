@@ -87,16 +87,19 @@ struct WorkflowRun {
 struct Object<T>(T);
 
 impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
+    // verus-boundary 65ab63540ebd08e706dafc78688afea0daa226c6ea4b3b54932c46429fd77c3a Uses Serde's map visitor to decode the webhook's named JSON objects.
     fn deserialize<D: serde::Deserializer<'de>>(input: D) -> std::result::Result<Self, D::Error> {
         struct ObjectVisitor<T>(std::marker::PhantomData<T>);
 
         impl<'de, T: Deserialize<'de>> Visitor<'de> for ObjectVisitor<T> {
             type Value = Object<T>;
 
+            // verus-boundary 027cdc7bc1e995ddc92597b062cb4092c9ac477811c496b6b16b939d98223a29 Writes the expected JSON object type into Serde's error formatter.
             fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
                 formatter.write_str("a JSON object")
             }
 
+            // verus-boundary 8ed85b4bbc25b80d9ef4398add731b2865864e9daff216c44e250edcfd34879b Passes the Serde MapAccess handle to the requested object's Deserialize implementation.
             fn visit_map<M: MapAccess<'de>>(
                 self,
                 map: M,
@@ -109,12 +112,14 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
     }
 }
 
+// verus-boundary 18ebf3e3525e7ffab1cb2b4be7867533aedf6777a8f850ea92480fe08020688d Deserializes a present optional webhook field with the object-only Serde visitor.
 fn present_object<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
     input: D,
 ) -> std::result::Result<Option<Object<T>>, D::Error> {
     Object::deserialize(input).map(Some)
 }
 
+// verus-boundary 170438d1b4eb6738b6234ed10754bb83ce50c8336648d604b7984bb8d17d1f83 Reads HTTP payload bytes, applies nesting to every UTF-8 byte, and invokes Serde to reject malformed or trailing JSON.
 fn parse_event<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T> {
     if body.len() > MAX_WORKFLOW_BODY {
         return Err(ApiError(StatusCode::PAYLOAD_TOO_LARGE, "payload_too_large"));
@@ -123,30 +128,13 @@ fn parse_event<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T> {
     let body = std::str::from_utf8(body).map_err(|_| malformed)?;
     // GitHub adds fields independently of this consumer. Bound their nesting
     // as well, then let serde validate JSON syntax and the fields we consume.
-    let mut depth = 0_usize;
-    let mut quoted = false;
-    let mut escaped = false;
+    let mut state = policy::Nesting {
+        depth: 0,
+        quoted: false,
+        escaped: false,
+    };
     for byte in body.bytes() {
-        if quoted {
-            match byte {
-                _ if escaped => escaped = false,
-                b'\\' => escaped = true,
-                b'"' => quoted = false,
-                _ => {}
-            }
-        } else {
-            match byte {
-                b'"' => quoted = true,
-                b'{' | b'[' => {
-                    depth += 1;
-                    if depth > MAX_WORKFLOW_DEPTH {
-                        return Err(malformed);
-                    }
-                }
-                b'}' | b']' => depth = depth.checked_sub(1).ok_or(malformed)?,
-                _ => {}
-            }
-        }
+        state = policy::nesting(state, byte, MAX_WORKFLOW_DEPTH).ok_or(malformed)?;
     }
     let mut input = serde_json::Deserializer::from_str(body);
     let Object(event) = Object::deserialize(&mut input).map_err(|_| malformed)?;
@@ -164,6 +152,7 @@ struct Registration {
 }
 
 impl Registration {
+    // verus-boundary 97e3c27b849ea3550d3b20eb336f32a2b0a2e0f46595b80d4a994e653949f9e8 Decodes target and repository fields from MongoDB and validates the registered problem ID and baseline commit.
     fn read(problem: &Document) -> Result<Self> {
         let repository = problem
             .get_document("repository")
@@ -188,6 +177,7 @@ impl Registration {
         })
     }
 
+    // verus-boundary 5066b67b5f219b2e4b03d85784a62f3bd503558e136aac5f36b89c05a4c5dabe Forwards this stored registration's five frozen identifiers to the BSON proof_binding builder.
     fn proof_filter(&self) -> Document {
         proof_binding(
             &self.installation_id,
@@ -199,6 +189,7 @@ impl Registration {
     }
 }
 
+// verus-boundary 0726f8531751b2b1661b438528dcba15f79103da3fb8929e1b30371fc8d4c0e2 Builds the MongoDB equality filter for installation, repository, target, digest and baseline.
 pub(crate) fn proof_binding(
     installation_id: &str,
     repository_id: &str,
@@ -215,35 +206,18 @@ pub(crate) fn proof_binding(
     }
 }
 
-#[derive(Clone, Copy, Deserialize, PartialEq, Eq, Serialize, utoipa::ToSchema)]
-#[serde(rename_all = "lowercase")]
-pub(crate) enum ProofVerdict {
-    Proved,
-    Disproved,
-}
+pub(crate) use policy::ProofVerdict;
+use policy::ReceiptStatus;
 
 impl ProofVerdict {
-    fn parse(value: &str) -> Option<Self> {
-        match value {
-            "proved" => Some(Self::Proved),
-            "disproved" => Some(Self::Disproved),
-            _ => None,
-        }
-    }
-
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Proved => "proved",
-            Self::Disproved => "disproved",
-        }
-    }
-
+    // verus-boundary ae38154fd46cdc1c519e3fca6cd5819ff2bc592bb26d63493e03224411cad510 Adds the verified verdict string and the receipt schema to the MongoDB query.
     pub(crate) fn filter(self, mut filter: Document) -> Document {
         filter.insert("verdict", self.as_str());
         verified_proofs(filter)
     }
 }
 
+// verus-boundary d710ab61888965c65c7eb9b8c9fc7f465b88bd02e21c15ac4590ae9005864172 Constructs the MongoDB JSON schema and expressions that select receipts with typed identifiers and evidence digests.
 pub(crate) fn verified_proofs(mut filter: Document) -> Document {
     let ids = doc! {"bsonType": "string", "pattern": GITHUB_ID_PATTERN};
     let sha256 = doc! {"bsonType": "string", "pattern": SHA256_PATTERN};
@@ -309,6 +283,7 @@ pub(crate) fn verified_proofs(mut filter: Document) -> Document {
     filter
 }
 
+// verus-boundary 7c01ba7f08b54cd90508362b7964754ce1221464d715a0cfe4bf7f2585d1bf6c Adds scoped or historical problem identity selection to a MongoDB receipt binding.
 pub(crate) fn registered_proofs(mut binding: Document, problem_id: &str) -> Document {
     binding.insert(
         "$or",
@@ -320,6 +295,7 @@ pub(crate) fn registered_proofs(mut binding: Document, problem_id: &str) -> Docu
     binding
 }
 
+// verus-boundary ad205d52e9eb50a7178b31e560db44c0a4bf36fe5747c2b09dd491b54995c18f Builds MongoDB field references for the catalog's frozen repository and target binding.
 fn catalog_binding() -> Document {
     proof_binding(
         "$repository.installationId",
@@ -330,6 +306,7 @@ fn catalog_binding() -> Document {
     )
 }
 
+// verus-boundary bb61a999c30471611b624fb4fd885426561e26fc21f7eadebb9dee1c30407ca1 Builds MongoDB aggregation equality expressions for each indexed receipt-binding field.
 fn receipt_equalities(binding_prefix: &str) -> Vec<Document> {
     catalog_binding()
         .keys()
@@ -339,6 +316,7 @@ fn receipt_equalities(binding_prefix: &str) -> Vec<Document> {
 
 // Both the public conclusion and an annotated solution must belong to this
 // exact published target and satisfy the same receipt verification criteria.
+// verus-boundary 5f24ed7c56808f4aa228bc4d9b922af5ee8ef33813a6b0ef046cf1e0f0a065fa Assembles a MongoDB lookup pipeline for the verified receipt and requested projection.
 fn receipt_lookup(
     as_field: &str,
     variables: Document,
@@ -367,6 +345,7 @@ fn receipt_lookup(
     }
 }
 
+// verus-boundary c632518b32311b12328a7793edf34c27b1beb1e83a6df20c3398694094d867a4 Emits the MongoDB condition for a selected proof decision or a historical unscoped receipt.
 fn selected_decision(decision: &str) -> Document {
     doc! {"$cond": [
         {"$eq": [{"$type": decision}, "missing"]},
@@ -375,6 +354,7 @@ fn selected_decision(decision: &str) -> Document {
     ]}
 }
 
+// verus-boundary d6cf87f4b707c44dec4457d13aaf87afa1843352e48ca16de922026323d318d9 Constructs the MongoDB receipt lookup for the catalog proof decision.
 pub(crate) fn with_proof_decision() -> Document {
     receipt_lookup(
         "proofConclusion",
@@ -384,6 +364,7 @@ pub(crate) fn with_proof_decision() -> Document {
     )
 }
 
+// verus-boundary 919a512b722915c9cfec089b1894f4e35ae62ae64d084236dcc45d8b43c7259e Emits MongoDB expressions matching the accepted proof, repository URL, author ID and merge commit.
 pub(crate) fn accepted_solution(proof: &str, merge: &str, repository_url: &str) -> Document {
     doc! { "$and": [
         {"$eq": ["$_id", proof]},
@@ -405,6 +386,7 @@ pub(crate) fn accepted_solution(proof: &str, merge: &str, repository_url: &str) 
     ]}
 }
 
+// verus-boundary 0929567f42f765227cbd692525cb3e4dd1719f056e4b2806e9a0458769cc9a94 Builds the MongoDB join for accepted receipt identity, citation and author fields.
 pub(crate) fn with_accepted_solution() -> Document {
     receipt_lookup(
         "acceptedSolutionReceipt",
@@ -418,6 +400,7 @@ pub(crate) fn with_accepted_solution() -> Document {
 // A full board joins by an indexed equality, then validates the unwound
 // receipts together. The target, problem ID and evidence checks are the same
 // ones used by a single-problem lookup.
+// verus-boundary acb6833352f6ac6f71c3095929456fab572cb47b10791746c88dccf70c118b03 Builds the indexed lookup, unwind and matching stages used for a batch of catalog receipts.
 fn batch_receipts(
     local_field: &str,
     foreign_field: &str,
@@ -440,6 +423,7 @@ fn batch_receipts(
 
 // Produce a marker for each proven or disproven catalog row. Any valid
 // legacy decision is sufficient to exclude that row from the open board.
+// verus-boundary 2beb3a12a3865cac0d28a65ef6c3b8d3d1b5b7a4f420c753c8d150367a2eb93b Constructs the MongoDB aggregation for ready catalog rows with an accepted proof decision.
 pub(crate) fn settled_catalog_rows() -> Vec<Document> {
     let mut stages = vec![doc! {"$match": problems::ready()}];
     stages.extend(batch_receipts(
@@ -452,6 +436,7 @@ pub(crate) fn settled_catalog_rows() -> Vec<Document> {
     stages
 }
 
+// verus-boundary d2587cef13723f8d93a726c2dc024b90bb1841f7a98ebe633571f6c6b36d2c17 Builds a verified-receipt MongoDB query matching the author's stable GitHub ID.
 pub(crate) fn author_receipts(github_id: &str) -> Document {
     verified_proofs(doc! {
         "author.githubId": github_id,
@@ -461,6 +446,7 @@ pub(crate) fn author_receipts(github_id: &str) -> Document {
 
 // The receipt-first inverse of the catalog join. An explicit receipt problem ID
 // and all five frozen binding fields must agree even when a repository is reused.
+// verus-boundary a273e160d3332708d177cf8b8481f2ecf704a9dc098c323ccff59d65791513d8 Projects receipt bindings and emits the inverse MongoDB lookup for matching catalog problems.
 pub(crate) fn author_problem_lookup(mut projection: Document) -> Document {
     let mut filter = problems::ready();
     let binding = catalog_binding();
@@ -504,6 +490,7 @@ pub(crate) struct ProofHonorsTotals {
 }
 
 impl ProofHonorsTotals {
+    // verus-boundary a168044011781075e34836a7e3a67d0ec0344a9b8c541528e76fb16b3b790d0f Passes the six serialized honors counters to the verified proof_honors_totals_consistent function.
     pub(crate) fn consistent(&self) -> bool {
         catalog_policy::proof_honors_totals_consistent(
             self.accepted_solutions,
@@ -515,21 +502,24 @@ impl ProofHonorsTotals {
         )
     }
 
+    // verus-boundary 73f1a9482dea64cb3679d24728491ad4f4e0e4d13c96f8240accba9d4452b233 Applies the category and verdict increments selected by honor_increments to the in-memory aggregate.
     pub(crate) fn add(&mut self, category: HonorCategory, verdict: ProofVerdict) {
         self.accepted_solutions += 1;
-        match category {
-            HonorCategory::Formalization => self.formalizations += 1,
-            HonorCategory::OpenResolution => self.open_resolutions += 1,
-            HonorCategory::Uncategorized => self.uncategorized += 1,
-        }
-        match verdict {
-            ProofVerdict::Proved => self.proved += 1,
-            ProofVerdict::Disproved => self.disproved += 1,
-        }
+        let (formal, open, other, proved, disproved) = policy::honor_increments(
+            matches!(category, HonorCategory::Formalization),
+            matches!(category, HonorCategory::OpenResolution),
+            verdict,
+        );
+        self.formalizations += formal;
+        self.open_resolutions += open;
+        self.uncategorized += other;
+        self.proved += proved;
+        self.disproved += disproved;
     }
 }
 
 impl HonorCategory {
+    // verus-boundary 4a232fc2b1ec1de89655ae2a06fd80ace9b1de1c9421235b4618700b5108de56 Encodes the public honors category in its wire-format spelling.
     pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::Formalization => "formalization",
@@ -540,6 +530,7 @@ impl HonorCategory {
 }
 
 // Use the verified truth table to build the equivalent MongoDB expression.
+// verus-boundary 1bdf0a5c73557c24b399e8556ed1a93177c9db124189a302b25e8bcce62c5676 Builds the BSON expression interpreting form tags for MongoDB's honors aggregation.
 pub(crate) fn honor_category(tags: &str) -> Document {
     let form_keys = doc! {"$map": {
         "input": {"$filter": {
@@ -561,6 +552,7 @@ pub(crate) fn honor_category(tags: &str) -> Document {
     }}
 }
 
+// verus-boundary a96aa6f77983469ad7c91f06a45dd4ed5ec00f3443460a194a35f30b00386191 Emits the MongoDB lookup matching one annotated contribution reference to the registered proof.
 pub(crate) fn with_contribution_receipt() -> Document {
     // Publishing permits one annotated contribution. Select its reference as a
     // unit so its kind and SHA always describe the same source.
@@ -592,10 +584,12 @@ pub(crate) fn with_contribution_receipt() -> Document {
     )
 }
 
+// verus-boundary 1d0f41c002bdbd78111423f2ea3d2c06e460351b78a594306765447910a4e6fc Emits the MongoDB expression reading the first joined proof conclusion's verdict.
 pub(crate) fn decision_verdict() -> Document {
     doc! {"$arrayElemAt": ["$proofConclusion.verdict", 0]}
 }
 
+// verus-boundary de953b4e2923948e3ba3af24c6db8f47621429dec5145d511fe1d58a9e0e396a Reads a required nonempty string from the MongoDB registration or returns its registry error.
 fn registered_str<'a>(doc: &'a Document, field: &str) -> Result<&'a str> {
     doc.get_str(field)
         .ok()
@@ -603,12 +597,15 @@ fn registered_str<'a>(doc: &'a Document, field: &str) -> Result<&'a str> {
         .ok_or(BAD_REGISTRY)
 }
 
+// verus-boundary bce123560a83e7a3352b38db81f9e54ea7f8c54bff46b602cea75c2d2e4bf5bf Supplies the standard library's u64 parse result and original bytes to the public ID verifier.
 pub(crate) fn decimal(value: &str) -> bool {
-    !value.starts_with('0')
-        && value.parse::<u64>().is_ok()
-        && value.bytes().all(|b| b.is_ascii_digit())
+    policy::evidence_id(
+        policy::EvidenceId::Public(value.parse::<u64>().is_ok()),
+        value,
+    )
 }
 
+// verus-boundary 8fa36b6b9f1c654a2108a769535b0e64c2eb6ff40b9e37458dc734921daae891 Reads the named BSON ID and validates it using the public decimal parser.
 fn stored_id(doc: &Document, field: &str) -> Result<String> {
     let id = registered_str(doc, field)?;
     if decimal(id) {
@@ -618,13 +615,12 @@ fn stored_id(doc: &Document, field: &str) -> Result<String> {
     }
 }
 
+// verus-boundary 56a555379ce7051fa02db2a960da2994ee4d78c0c91a29464ee5958b66fe0163 Forwards a Git object ID to the evidence_id verifier for its supported Git digest widths.
 pub(crate) fn sha(value: &str) -> bool {
-    matches!(value.len(), 40 | 64)
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    policy::evidence_id(policy::EvidenceId::Git, value)
 }
 
+// verus-boundary 1a38b4c5ff5b3c3020480e2a003523c5932721a344617b3147595fca66d64524 Decodes the HTTP hook's single SHA-256 signature and verifies the body with ring HMAC.
 fn verify_signature(key: &hmac::Key, headers: &HeaderMap, body: &[u8]) -> Result<()> {
     let mut signatures = headers.get_all("x-hub-signature-256").iter();
     let value = signatures
@@ -644,6 +640,7 @@ fn verify_signature(key: &hmac::Key, headers: &HeaderMap, body: &[u8]) -> Result
     hmac::verify(key, body, &signature).map_err(|_| BAD_SIGNATURE)
 }
 
+// verus-boundary 1b8aea6918b63323efe7be34fecdb9f0021f8257736b9a675b5de0f0e8cd400d Verifies the incoming GitHub HMAC, deserializes the event and dispatches the signed workflow or pull to its registered repository.
 async fn webhook(State(app): State<App>, headers: HeaderMap, body: Bytes) -> Result<StatusCode> {
     if body.len() > MAX_WORKFLOW_BODY {
         return Err(ApiError(StatusCode::PAYLOAD_TOO_LARGE, "payload_too_large"));
@@ -794,6 +791,7 @@ struct PullEventDetails {
     merged: bool,
 }
 
+// verus-boundary cce5e28e27d41bfbeb726d1d639c02d56b28f6a7f5a0adb4b7d6b987b73110d9 Decodes the GitHub pull notification and resolves the registered topic before updating contributor access.
 async fn enforce_pull_event(
     app: &App,
     body: &[u8],
@@ -831,11 +829,13 @@ async fn enforce_pull_event(
     Ok(StatusCode::NO_CONTENT)
 }
 
+// verus-boundary 9dfa96960e52ca772d0ea4029773d7564d17be52107c8e37a23ab3f68c29f454 Reads the stored target registration and requests access reconciliation for its open GitHub pulls.
 pub(crate) async fn reconcile_open_proof_pulls(app: &App, problem: &Document) -> Result<()> {
     let registration = Registration::read(problem)?;
     update_pull_access(app, problem, &registration, None).await
 }
 
+// verus-boundary 856ec34d694172d32cafe14fefcf466fa62526cf3e0af1444dac5d57adaa1597 Obtains installation access for the registered repository and reconciles the contributor's pull permissions.
 async fn update_pull_access(
     app: &App,
     problem: &Document,
@@ -875,6 +875,7 @@ async fn update_pull_access(
     Ok(())
 }
 
+// verus-boundary 00a5fade0bca1df868f3be257269cd59bdd11b9f7c16fe1016897f99f6794925 Queries MongoDB for a ready topic matching the GitHub repository ID.
 async fn ready_repository(app: &App, repository: u64) -> Result<Option<Document>> {
     let problems = app.store.db.collection::<Document>("proofProblems");
     let mut query = problems::ready();
@@ -887,6 +888,7 @@ async fn ready_repository(app: &App, repository: u64) -> Result<Option<Document>
     Ok(first)
 }
 
+// verus-boundary 109b8d9733450b2b1e4501b41123c8a6555abbd0d80bfd5405d957b1446e4136 Reads the registered URL from BSON and validates it using the shared repository URL parser.
 fn registered_repository_url(problem: &Document) -> Result<url::Url> {
     let repository = problem
         .get_document("repository")
@@ -894,6 +896,7 @@ fn registered_repository_url(problem: &Document) -> Result<url::Url> {
     problems::repository_url(registered_str(repository, "url")?).ok_or(BAD_REGISTRY)
 }
 
+// verus-boundary 615941030dc7e0c96b8dde51a99afa8f32b877da634f33ccfaf43de55e531ee4 Persists the signed GitHub workflow identity, receipt deadline and claim state in the MongoDB inbox.
 async fn store_attempt(
     app: &App,
     attempt: &receipt::Attempt<'_>,
@@ -969,6 +972,7 @@ async fn store_attempt(
     Ok(())
 }
 
+// verus-boundary ba43d6975aafc983ae6e7f4a47e0f207f6c2a9bfaa6806430379bd102ea472ef Starts accepted-solution recovery, GitHub pull-date recovery and the receipt inbox with Tokio.
 pub(crate) async fn run_pending(app: &App) {
     if !app.problem_provisioner.configured() {
         std::future::pending::<()>().await;
@@ -986,6 +990,7 @@ pub(crate) async fn run_pending(app: &App) {
     tokio::join!(backfill, pr_dates, run_receipt_inbox(app));
 }
 
+// verus-boundary 7961570f414f14a0f20f2f72a05d36f42f172d2fa250075b9c4bb22c12cec6c4 Drains MongoDB receipt batches and waits on the scheduler wakeup or deadline between batches.
 async fn run_receipt_inbox(app: &App) {
     app.problem_provisioner.migrate_proof_hooks(app).await;
     loop {
@@ -1004,10 +1009,12 @@ async fn run_receipt_inbox(app: &App) {
 }
 
 /// Process one bounded batch of due, signed completions.
+// verus-boundary 428b9afe02dd9a3d036a6e377ba215dd493b2304c21416e578eb69148224ed62 Calls the inbox processor using the registered receipt-verification timeout.
 pub(crate) async fn process_pending(app: &App) -> Result<usize> {
     process_pending_with_timeout(app, RECEIPT_TIMEOUT).await
 }
 
+// verus-boundary 57a49917ed6d174630368c3626070377445e0c09ed5e8ebf601ca8c16c4b8877 Claims due MongoDB receipts with a lease and bounds each attempt with a Tokio verification deadline.
 pub(crate) async fn process_pending_with_timeout(
     app: &App,
     verification_timeout: Duration,
@@ -1059,7 +1066,7 @@ pub(crate) async fn process_pending_with_timeout(
         .await;
         let verification = verification.unwrap_or_else(|_| {
             tracing::warn!(event = "proof_completion_verification_timeout");
-            Ok(ReceiptStatus::pending(VERIFICATION_TIMED_OUT))
+            Ok(policy::pending_receipt(VERIFICATION_TIMED_OUT))
         });
         match (verification, reset) {
             (Ok(outcome), Some(reset)) if outcome.reason.is_some() || outcome.merge_pending => {
@@ -1100,12 +1107,14 @@ pub(crate) async fn process_pending_with_timeout(
     Ok(RECEIPT_BATCH_SIZE)
 }
 
+// verus-boundary bc2a15dcdef9411bfabd75ef960562124ef5cad4cbcebd3529fdc04a3b90fe55 Wraps an external storage future in the registered Tokio timeout and translates deadline expiration.
 async fn receipt_storage<F: std::future::IntoFuture>(operation: F) -> Result<F::Output> {
     tokio::time::timeout(RECEIPT_STORAGE_TIMEOUT, operation)
         .await
         .map_err(|_| RECEIPT_STORAGE_TIMED_OUT)
 }
 
+// verus-boundary f32285b27915c541ebd1a4c4c5497b7c9e7a91976311784b5c6c8c4820b7ceff Constructs the BSON claim filter for archived receipts or eligible live attempts.
 fn claimable_receipt() -> Document {
     doc! {"$or": [
         {"verifiedReceipt": {"$exists": true}},
@@ -1116,6 +1125,7 @@ fn claimable_receipt() -> Document {
     ]}
 }
 
+// verus-boundary 4fd556e9ec73e13173ebf1ad2010444894ca9b4aa5589103521e0d01b74f66fa Decodes claim count and expiry from BSON and submits the observations to the verified retry policy.
 fn retry_receipt(saved: &Document, lease: DateTime, outcome: ReceiptStatus) -> bool {
     // The claim returned the counter before incrementing it.
     policy::retry_receipt(
@@ -1133,7 +1143,7 @@ fn retry_receipt(saved: &Document, lease: DateTime, outcome: ReceiptStatus) -> b
 #[test]
 fn receipt_deadline_respects_retry_budget_and_expiry() {
     let lease = DateTime::from_millis(RECEIPT_LEASE_MS);
-    let outcome = ReceiptStatus::pending(VERIFICATION_TIMED_OUT);
+    let outcome = policy::pending_receipt(VERIFICATION_TIMED_OUT);
     let mut saved = doc! {
         "expiresAt": DateTime::from_millis(RECEIPT_LEASE_MS + 1),
         "receiptClaims": RECEIPT_MAX_RETRIES - 1,
@@ -1148,6 +1158,7 @@ fn receipt_deadline_respects_retry_budget_and_expiry() {
     assert!(!retry_receipt(&saved, lease, outcome));
 }
 
+// verus-boundary 6ccfe08c4c81802db70315ab3a4a4a4b390e60096cebd2c6d9b91e71fb332115 Reads a leased MongoDB attempt and its target registration, then processes the bound run.
 async fn process_saved(
     app: &App,
     saved: &Document,
@@ -1191,33 +1202,7 @@ async fn process_saved(
     Ok(outcome)
 }
 
-#[derive(Clone, Copy, Serialize)]
-struct ReceiptStatus {
-    status: &'static str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    reason: Option<&'static str>,
-    #[serde(skip)]
-    merge_pending: bool,
-}
-
-impl ReceiptStatus {
-    fn verified(verdict: ProofVerdict) -> Self {
-        Self {
-            status: verdict.as_str(),
-            reason: None,
-            merge_pending: false,
-        }
-    }
-
-    fn pending(reason: &'static str) -> Self {
-        Self {
-            status: "unverified",
-            reason: Some(reason),
-            merge_pending: false,
-        }
-    }
-}
-
+// verus-boundary 7260eb5acb218e5cea4e2f20a7254ac0dc9ff106e91239bcccf7ed6856c51e4a Loads the exact MongoDB inbox snapshot and GitHub run, verifies the original receipt and hands it to publication.
 async fn process(
     app: &App,
     attempt: &receipt::Attempt<'_>,
@@ -1252,9 +1237,9 @@ async fn process(
             let verdict = saved
                 .get_str("receiptStatus")
                 .ok()
-                .and_then(ProofVerdict::parse)
+                .and_then(policy::parse_verdict)
                 .ok_or(CHANGED)?;
-            return Ok(ReceiptStatus::verified(verdict));
+            return Ok(policy::verified_receipt(verdict));
         }
         if saved.get_str("receiptStatus").ok() == Some("proved") {
             // A proved status from before the publication marker needs its own citation.
@@ -1272,7 +1257,7 @@ async fn process(
                 .collation(identifier_collation())
                 .await?
             {
-                return Ok(ReceiptStatus::verified(record.verdict));
+                return Ok(policy::verified_receipt(record.verdict));
             }
         }
     }
@@ -1290,15 +1275,15 @@ async fn process(
             } else {
                 "installation_read_unavailable"
             };
-            return Ok(ReceiptStatus::pending(reason));
+            return Ok(policy::pending_receipt(reason));
         }
     };
     let run = match attempt.fetch_run(&access).await {
         Ok(run) => run,
-        Err(reason) => return Ok(ReceiptStatus::pending(reason)),
+        Err(reason) => return Ok(policy::pending_receipt(reason)),
     };
     if signed_workflow.is_some_and(|workflow| workflow != run.workflow_id) {
-        return Ok(ReceiptStatus::pending("workflow_id_mismatch"));
+        return Ok(policy::pending_receipt("workflow_id_mismatch"));
     }
     // Publisher replay can recover a missed delivery. Persist only after the
     // installation API supplies the exact successful attempt's identity.
@@ -1310,7 +1295,7 @@ async fn process(
         .projection(doc! {"verifiedReceipt": 0})
         .await?
     else {
-        return Ok(ReceiptStatus::pending("inbox_attempt_unavailable"));
+        return Ok(policy::pending_receipt("inbox_attempt_unavailable"));
     };
     if !check_snapshot(&saved, Some(run.workflow_id)) {
         return Err(CHANGED);
@@ -1354,7 +1339,7 @@ async fn process(
             }
             publish_receipt(app, attempt, citation).await?
         }
-        Err(reason) => ReceiptStatus::pending(reason),
+        Err(reason) => policy::pending_receipt(reason),
     };
     if signed_workflow.is_none() {
         let mut update = key;
@@ -1365,6 +1350,7 @@ async fn process(
     Ok(outcome)
 }
 
+// verus-boundary 8db911802489acd30b5de4312d6bcc06aa5483f20d0be8880d5e688b31419037 Writes the verified decision and citation to the registered catalog target and stores its merge status.
 async fn publish_receipt(
     app: &App,
     attempt: &receipt::Attempt<'_>,
@@ -1404,10 +1390,11 @@ async fn publish_receipt(
         .await;
     Ok(ReceiptStatus {
         merge_pending,
-        ..ReceiptStatus::verified(verdict)
+        ..policy::verified_receipt(verdict)
     })
 }
 
+// verus-boundary b37219aa65b48bd7c5f9781fa6984e3b93d269921b20a3357bb46e369481d99b Reads the verifiedReceipt citation subdocument from the archived MongoDB attempt.
 fn archived_citation(record: &Document) -> Result<&Document> {
     let citation = record.get_document("citation").map_err(|_| CHANGED)?;
     let archive = record.get_binary_generic("archive").map_err(|_| CHANGED)?;
@@ -1422,6 +1409,7 @@ fn archived_citation(record: &Document) -> Result<&Document> {
     Ok(citation)
 }
 
+// verus-boundary ff028a554c8c8eff476ab5a0deb4c0b02b28efa80be8166dbc0bfd5201308101 Resolves the observed GitHub merge state against the archived receipt before publishing status.
 async fn reconcile_merge_status(
     app: &App,
     attempt: &receipt::Attempt<'_>,
@@ -1497,6 +1485,7 @@ async fn reconcile_merge_status(
     Ok(false)
 }
 
+// verus-boundary 1d31e2617e9d493308c6cfc4a2bb86fda5076d650b665827a55c305930cc3fda Writes the processing outcome and lease-bound status to the MongoDB attempt.
 async fn save_receipt_status(
     inbox: &Collection<Document>,
     mut update: Document,
@@ -1526,6 +1515,7 @@ async fn save_receipt_status(
     Ok(())
 }
 
+// verus-boundary 45e45b7d82121ade8a2a5bf526d315e36fb91940d5592f320b59bed5caa9be28 Schedules replay by updating the archived MongoDB attempt's due time.
 async fn queue_archived_merge_replay(app: &App, attempt: &receipt::Attempt<'_>) -> Result<()> {
     let mut filter = attempt.inbox_binding();
     filter.extend(doc! {
@@ -1548,6 +1538,7 @@ async fn queue_archived_merge_replay(app: &App, attempt: &receipt::Attempt<'_>) 
     Ok(())
 }
 
+// verus-boundary 7c9eda77629530a5df2aeb7ad53c64f1aadc807334b94ab7b3a90e5793a3b996 Authorizes the request, locates the ready MongoDB target and replays the exact archived run under a deadline.
 async fn replay_attempt(
     State(app): State<App>,
     headers: HeaderMap,
@@ -1575,13 +1566,14 @@ async fn replay_attempt(
     };
     let status = tokio::time::timeout(Duration::from_secs(35), process(&app, &attempt, None))
         .await
-        .unwrap_or_else(|_| Ok(ReceiptStatus::pending(VERIFICATION_TIMED_OUT)))?;
+        .unwrap_or_else(|_| Ok(policy::pending_receipt(VERIFICATION_TIMED_OUT)))?;
     if status.merge_pending {
         queue_archived_merge_replay(&app, &attempt).await?;
     }
     Ok(Json(status))
 }
 
+// verus-boundary 93a41428d29bce7dc2d32c24e8114b9da2402fa2ec0dd37e0a92579eabff1124 Reads the requested ready MongoDB problem after validating the supplied run and attempt.
 async fn ready_attempt_problem(
     app: &App,
     identifier: &str,
@@ -1608,6 +1600,7 @@ struct LandedProof {
     merge_commit_sha: String,
 }
 
+// verus-boundary 17cd09aa7bad7515100d2698b9aebdaed73d790fcbdbedcc66a293c309a5584a Authorizes the reviewer request and resolves the archived citation and installation before merging.
 async fn merge_attempt(
     State(app): State<App>,
     headers: HeaderMap,
@@ -1672,6 +1665,7 @@ async fn merge_attempt(
     ))
 }
 
+// verus-boundary 6f94026b13b4d276eedf848f4cfb2a4efeca87908d133a9906ea26b27ab4e9d7 Acquires a MongoDB merge lock, checks protected GitHub state, sends the guarded merge and records its observed landing.
 async fn land_verified_attempt(
     app: &App,
     attempt: &receipt::Attempt<'_>,
@@ -1682,7 +1676,7 @@ async fn land_verified_attempt(
     let registration = attempt.registration;
     let key = attempt.key();
     let verdict = citation.get_str("verdict").map_err(|_| CHANGED)?;
-    if (verdict != receipt::POLICY_UPGRADE && ProofVerdict::parse(verdict).is_none())
+    if (verdict != receipt::POLICY_UPGRADE && policy::parse_verdict(verdict).is_none())
         || citation.get_str("runId").ok() != Some(&attempt.run.to_string())
         || citation.get_i64("runAttempt").ok() != Some(attempt.attempt)
     {
@@ -1811,6 +1805,7 @@ async fn land_verified_attempt(
         .await
 }
 
+// verus-boundary a127f9df25bb24b4eb90135e7bb3fc2f00defbda23fb42e06d53fd2b5311b4ab Unsets the MongoDB merge lock using both the original snapshot binding and lock object ID.
 async fn release_proof_merge(
     problems: &Collection<Document>,
     mut snapshot: Document,
@@ -1821,11 +1816,9 @@ async fn release_proof_merge(
     Ok(())
 }
 
+// verus-boundary 96a681b20da5b1f747a9dd14dc0bc723c25420427f54092c5957b8cab3112d90 Maps merge_unavailable to the HTTP status while retaining the original provider reason.
 fn merge_check_error(reason: &'static str) -> ApiError {
-    let status = if reason == "github_temporarily_unavailable"
-        || reason == "repository_permission_unverified"
-        || reason == "proof_merge_provider_unavailable"
-    {
+    let status = if policy::merge_unavailable(reason) {
         StatusCode::SERVICE_UNAVAILABLE
     } else {
         StatusCode::CONFLICT
@@ -1860,6 +1853,7 @@ pub(crate) struct AcceptedProofRow {
 }
 
 impl AcceptedProofRow {
+    // verus-boundary a5798f8e32e5e93f51b86714419cb717d2002b80bd6aecc007e0b2a5841aaff2 Serializes the accepted proof into its public citation, repository links and verification timestamp.
     pub(crate) fn into_inscription(self, repository: &url::Url) -> ProofInscription {
         let proof = self.record.public(repository.as_str());
         ProofInscription {
@@ -1872,6 +1866,7 @@ impl AcceptedProofRow {
     }
 }
 
+// verus-boundary 3215da1623b99a7c1c13b684deeb22ce46e8f057d6429c7c4e742fd88dbc2d78 Converts the MongoDB ObjectId timestamp into its public UTC representation.
 pub(crate) fn verified_at(id: ObjectId) -> String {
     let timestamp =
         time::OffsetDateTime::from_unix_timestamp(id.timestamp().timestamp_millis() / 1000)
@@ -1886,6 +1881,7 @@ pub(crate) fn verified_at(id: ObjectId) -> String {
 }
 
 // Attribution is enriched independently of the receipt and may be absent.
+// verus-boundary 3aef28dafeb9beb6fc41f5584aa82be0d64fa3a7a287e6432e8ee8d377947e75 Deserializes optional historical BSON attribution using MongoDB's typed decoder.
 fn optional_attribution<'de, D, T>(input: D) -> std::result::Result<Option<T>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -1896,6 +1892,7 @@ where
 }
 
 // PR creation time is optional display metadata in both provider responses and old records.
+// verus-boundary 1a8576a6d1dd04291dfa010b443a2a46f90dd020358a9877f4f8f843ec7eb9ac Decodes an optional provider timestamp and normalizes RFC3339 with BSON DateTime.
 pub(crate) fn optional_pr_time<'de, D>(input: D) -> std::result::Result<Option<String>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -1933,6 +1930,7 @@ struct GithubUser {
     login: String,
 }
 
+// verus-boundary 97b79ec4848c6739e79f21745db1e7ffca147dd10aee656347a730ba9856f648 Retrieves and deserializes a GitHub pull, checking its repository ID and requested pull number.
 async fn checked_pull(
     http: &reqwest::Client,
     endpoint: &str,
@@ -1955,6 +1953,7 @@ async fn checked_pull(
 }
 
 impl GithubPull {
+    // verus-boundary f74888d85f2c912637ad68f1c1333dda6003836ccc0d0c5cd8e2ed9d695d06b6 Extracts a positive public GitHub user ID, login and creation timestamp from the decoded pull.
     fn attribution(self) -> Option<(ProofAuthor, Option<String>)> {
         let user = self.user?;
         (user.id > 0 && !user.login.is_empty()).then(|| {
@@ -1969,6 +1968,7 @@ impl GithubPull {
     }
 }
 
+// verus-boundary 8819cb247cc1e7f3c1cd983926f4faeca521815af9617b47c8d8a050478111c9 Reads missing timestamps from MongoDB and asks GitHub for each bound pull's creation time.
 async fn recover_pr_creation_times(app: &App, api_origin: &str) -> Result<()> {
     let records = app.store.proof_records().await?;
     let missing = verified_proofs(doc! {"pullRequestCreatedAt": null});
@@ -2013,6 +2013,7 @@ async fn recover_pr_creation_times(app: &App, api_origin: &str) -> Result<()> {
     Ok(())
 }
 
+// verus-boundary 38df9d373d11fe620bcdf4260a5aa39cf9593552fee35d9bc61976d07e006c6f Fetches canonical GitHub pull metadata and conditionally writes attribution and retry timing to MongoDB.
 async fn refresh_author(
     records: &Collection<ProofRecord>,
     http: &reqwest::Client,
@@ -2130,6 +2131,7 @@ pub(crate) struct ProofCitation {
 }
 
 impl ProofRecord {
+    // verus-boundary da3984e8ff1bc26021ae413b04a48e64190d6ad62b8b0d17523979c95b090b1d Formats the public GitHub run URL and validates stored legacy URL components with the verified decimal parser.
     pub(crate) fn run_url(&self, repository_url: &str) -> Option<String> {
         let prefix = format!("{repository_url}/actions/runs/");
         match (self.run_id.as_deref(), self.run_attempt) {
@@ -2148,6 +2150,7 @@ impl ProofRecord {
         valid.then(|| url.to_owned())
     }
 
+    // verus-boundary 0ae501d3ab9ac1e822085571ce7fb2b4f4aa0185120047419db4d01ed7ed7883 Encodes the canonical commit, pull and run URLs and supported optional metadata into the public proof response.
     pub(crate) fn public(self, repository_url: &str) -> PublicProof {
         let run_url = self.run_url(repository_url);
         PublicProof {
@@ -2174,16 +2177,19 @@ impl ProofRecord {
     }
 }
 
+// verus-boundary 6ef8ffe8d4af455977fbba2907237475ea96436df74f31faaac3ae158872a907 Builds a MongoDB filter from the registered problem identifier and ready state.
 fn ready_problem_filter(identifier: &str) -> Option<Document> {
     let mut filter = problems::ready();
     filter.extend(problems::problem_identifier_filter(identifier)?);
     Some(filter)
 }
 
+// verus-boundary c02a95700716d5199406a9af3b38b30c047ce8ea90b34dac3040355a8edf976c Supplies the registered MongoDB collation for problem identifier lookups.
 fn identifier_collation() -> Collation {
     Collation::builder().locale("simple").build()
 }
 
+// verus-boundary f69adf0ce40532eff3f6ad3b5fba1d9f22694da3a41f15491e23fb939521403f Queries and projects a problem's verified MongoDB receipts for its paginated proof history.
 async fn history(
     State(app): State<App>,
     Path(identifier): Path<String>,
@@ -2210,7 +2216,7 @@ async fn history(
     let verdict = problem
         .get_str("selectedVerdict")
         .ok()
-        .and_then(ProofVerdict::parse);
+        .and_then(policy::parse_verdict);
     let status = problems::ProofStatus::from(verdict);
     if verdict.is_none() {
         return Ok(Json(History {
@@ -2262,6 +2268,7 @@ async fn history(
     }))
 }
 
+// verus-boundary b7d317b98a95e2ad7d4aec95777b1c967a31845f1e6a67ca86d0389f7efd3de6 Registers the GitHub webhook and public proof, replay, merge and reconciliation endpoints in Axum.
 pub(crate) fn routes() -> Router<App> {
     Router::new()
         .route(
@@ -2289,6 +2296,7 @@ mod tests;
 
 // Flat reads keep verification and joins local to the API. The evidence
 // projection carries the same verification inputs as verified_proofs.
+// verus-boundary 90159c1db383829e9c1abdffe84d134633060b679e55b56c0d614abe1a5f5fbd Declares the MongoDB projection of identity, author, run and receipt evidence fields.
 pub(crate) fn receipt_projection() -> Document {
     doc! {
         "_id": 1, "author.githubId": 1, "author.login": 1, "verdict": 1,
@@ -2303,6 +2311,7 @@ pub(crate) fn receipt_projection() -> Document {
     }
 }
 
+// verus-boundary ce3abe33d28ef3581f0ed3ae6fc9a7f6a416e18c95799cb4d8b3da414372d533 Reads the projected MongoDB rows with majority read concern and the catalog operation timeout.
 pub(crate) async fn flat_find(
     collection: &Collection<Document>,
     filter: Document,
@@ -2318,10 +2327,12 @@ pub(crate) async fn flat_find(
         .await?)
 }
 
+// verus-boundary 376863932a02bd88726ca6da0b95f1a60e26d1dca97d7f8bddde50b4e298f856 Reports the presence and nonemptiness of a named BSON string field.
 fn str_field(row: &Document, key: &str) -> Option<bool> {
     row.get_str(key).ok().map(|s| !s.is_empty())
 }
 
+// verus-boundary f88f8981b43d7b5320cc7303b387b0f76f76f45c145090030f02a48a1ac152ca Decodes the stored workflow kind, checker, optional upstream and digest fields for trusted_workflow, receipt_upstream and receipt_evidence.
 fn valid_evidence(row: &Document) -> bool {
     let Ok(evidence) = row.get_document("receiptEvidence") else {
         return false;
@@ -2335,49 +2346,51 @@ fn valid_evidence(row: &Document) -> bool {
     let checker_policy = provisioning::PAPER_POLICIES
         .iter()
         .find(|policy| policy.checker == checker);
-    let trusted = match evidence.get("workflowKind") {
-        None => receipt::ACCEPTED_REVISIONS.contains(&workflow) && checker == receipt::CHECKER,
-        Some(Bson::String(kind)) if kind == receipt::TOPIC_SOURCE => {
-            sha(workflow) && checker_policy.is_some()
-        }
-        _ => false,
-    };
-    let upstream = match row.get("trureturingRevision") {
-        None => true,
-        Some(Bson::String(revision)) => {
-            revision.len() == 40
-                && sha(revision)
-                && checker_policy.is_some_and(|policy| policy.resolve_upstream)
-        }
-        _ => false,
-    };
+    let kind = evidence.get("workflowKind");
+    let trusted = policy::trusted_workflow(
+        kind.is_none(),
+        kind.and_then(Bson::as_str) == Some(receipt::TOPIC_SOURCE),
+        receipt::ACCEPTED_REVISIONS.contains(&workflow),
+        checker == receipt::CHECKER,
+        sha(workflow),
+        checker_policy.is_some(),
+    );
+    let revision = row.get("trureturingRevision");
+    let upstream = policy::receipt_upstream(
+        revision.is_none(),
+        revision
+            .and_then(Bson::as_str)
+            .is_some_and(|s| s.len() == 40 && sha(s)),
+        checker_policy.is_some_and(|policy| policy.resolve_upstream),
+    );
     let sha256 = |value: &str| value.len() == 64 && sha(value);
-    trusted
-        && upstream
-        && str_field(evidence, "checkSuiteNodeId") == Some(true)
-        && evidence.get_str("artifactId").is_ok_and(receipt_id)
-        && evidence
+    policy::receipt_evidence(
+        trusted,
+        upstream,
+        str_field(evidence, "checkSuiteNodeId") == Some(true),
+        evidence.get_str("artifactId").is_ok_and(receipt_id),
+        evidence
             .get_str("artifactDigest")
             .ok()
             .and_then(|digest| digest.strip_prefix("sha256:"))
-            .is_some_and(sha256)
-        && ["inputDigest", "kernelLogSha256"]
+            .is_some_and(sha256),
+        ["inputDigest", "kernelLogSha256"]
             .into_iter()
-            .all(|key| evidence.get_str(key).is_ok_and(sha256))
+            .all(|key| evidence.get_str(key).is_ok_and(sha256)),
+    )
 }
 
 // Receipt IDs follow the archived schema. Public author IDs additionally
 // need to fit u64, since the public ranking and URL use numeric IDs.
+// verus-boundary 3eb77ab5f44924233a2a6250e51463630524b5a4bef9cf07562280304b4668a1 Forwards the archive's string ID to the verified archived evidence identifier parser.
 fn receipt_id(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 20
-        && !value.starts_with('0')
-        && value.bytes().all(|byte| byte.is_ascii_digit())
+    policy::evidence_id(policy::EvidenceId::Archived, value)
 }
 
+// verus-boundary 4d89152576b6571ac25936fce0dbb7f1a9e5e1db8319b025cf3af2adc9efd058 Decodes mixed historical BSON integer types, citation and evidence, using the verified verdict and ID parsers.
 fn verified_row(row: &Document) -> Option<AcceptedProofRow> {
     let id = row.get_object_id("_id").ok()?;
-    let verdict = ProofVerdict::parse(row.get_str("verdict").ok()?)?;
+    let verdict = policy::parse_verdict(row.get_str("verdict").ok()?)?;
     let proof_sha = row.get_str("proofSha").ok()?;
     let run_attempt = match row.get("runAttempt") {
         Some(Bson::Int32(attempt)) => i64::from(*attempt),
@@ -2448,6 +2461,7 @@ pub(crate) struct ProjectionReceipt {
 }
 
 impl ProjectionReceipt {
+    // verus-boundary 8f6744170e8248ac3b310e33132b5740c55d2028d26d3408f21c0aa4e839e8dc Extracts the MongoDB receipt's scope, target and repository binding alongside its verified proof record.
     pub(crate) fn read(row: &Document) -> Option<Self> {
         let AcceptedProofRow { id, record } = verified_row(row)?;
         let text = |key| row.get_str(key).ok().map(str::to_owned);
@@ -2464,6 +2478,7 @@ impl ProjectionReceipt {
         })
     }
 
+    // verus-boundary c3e7e8f22d1e54aaa708818ac4359c2e9528a6ed96d101ab3e45a11897a73f55 Exposes the projected MongoDB author when its public decimal ID and login are usable.
     pub(crate) fn author(&self) -> Option<&ProofAuthor> {
         self.record
             .author
@@ -2471,6 +2486,7 @@ impl ProjectionReceipt {
             .filter(|author| decimal(&author.github_id) && !author.login.is_empty())
     }
 
+    // verus-boundary 4075c4d8de319b41217e77fbd7204089692f8763ff03f35d03b7213ff5be25aa Exposes the projected receipt's optional pull request number for citation formatting.
     pub(crate) fn pull_request_number(&self) -> &str {
         self.record
             .pull_request_number
@@ -2478,6 +2494,7 @@ impl ProjectionReceipt {
             .unwrap_or_default()
     }
 
+    // verus-boundary baf69f4e6cd3c77ad47d14eaeceb9acb4dd4eeb80797906e3d43a30986579f5f Forwards the projected BSON object ID and proof record to the public inscription encoder.
     pub(crate) fn inscription(&self, repository: &url::Url) -> ProofInscription {
         AcceptedProofRow {
             id: self.id,
@@ -2486,6 +2503,7 @@ impl ProjectionReceipt {
         .into_inscription(repository)
     }
 
+    // verus-boundary 9aa50fb9e72b48aaa7126d88558e22c8de02d85b25b03edcb34f449ada13a6af Builds the projection sort key from the MongoDB run ID, attempt and reverse lexical login.
     pub(crate) fn login_order(&self) -> (u128, i64, std::cmp::Reverse<&str>) {
         (
             self.record
@@ -2499,6 +2517,7 @@ impl ProjectionReceipt {
     }
 }
 
+// verus-boundary 761c40828555e25ed2302b526424179f6a05ef9afc88abdc944100bac39959f0 Constructs the catalog MongoDB projection with optional honors title and tag fields.
 pub(crate) fn problem_projection(honors: bool) -> Document {
     let mut projection = doc! {
         "_id": 1, "problemId": 1, "repository.id": 1, "repository.installationId": 1,
@@ -2514,6 +2533,7 @@ pub(crate) fn problem_projection(honors: bool) -> Document {
     projection
 }
 
+// verus-boundary f981684a7af7b0771102f2fd138bf4e16d074e2b0c117c7848f12ab644ad03f6 Reads the requested localized title from the BSON translation object.
 pub(crate) fn projected_title<'a>(row: &'a Document, locale: &str) -> Option<&'a str> {
     row.get_document("translations")
         .and_then(|translations| translations.get_document(locale))
@@ -2521,6 +2541,7 @@ pub(crate) fn projected_title<'a>(row: &'a Document, locale: &str) -> Option<&'a
         .ok()
 }
 
+// verus-boundary eb419951dd29bd35d7432d4ca3280a73fbc39f39cb2dce0ae6106fb1a1cf69fe Decodes a stored honors category or normalizes BSON form tags for the verified honor_category rule.
 pub(crate) fn projected_category(row: &Document) -> HonorCategory {
     if let Some(category) = row
         .get_str("honorCategory")
@@ -2552,10 +2573,12 @@ pub(crate) struct CatalogRow {
 }
 
 impl CatalogRow {
+    // verus-boundary b5a7da0dd8ae5d5daf09c724fc32129dc496ce89a27299bb0e89431ac67edbb3 Reads the problemId string from the catalog's projected BSON.
     pub(crate) fn problem_id(&self) -> &str {
         self.problem.get_str("problemId").unwrap_or_default()
     }
 
+    // verus-boundary 7d683271d4dbbf8f81e86abc75f97fdef5dfac93a95c36c6672c929bb437b94a Reads the MongoDB repository URL and uses the shared GitHub repository URL parser.
     pub(crate) fn repository(&self) -> Option<url::Url> {
         let text = self
             .problem
@@ -2566,6 +2589,7 @@ impl CatalogRow {
         problems::repository_url(text)
     }
 
+    // verus-boundary dfb2ecb32539e52b5f557320445fb0b206735b26fd11aa05ec0fc30602cbe82b Serializes the problem projection, receipt and accepted author into the durable honors row.
     pub(crate) fn materialized_fields(&self) -> Option<Value> {
         let receipt = self.accepted.as_ref()?;
         let author = receipt.author()?;
@@ -2607,6 +2631,7 @@ impl CatalogRow {
         Some(Value::Object(fields))
     }
 
+    // verus-boundary 75ee5c7f2f2fe112d1158f6db5da1d082d0e273811f90279f12e09315ce4929d Deserializes a materialized MongoDB honors row and reconstructs its problem and receipt bindings.
     pub(crate) fn read_materialized(mut fields: Document) -> Option<Self> {
         let text = |key| fields.get_str(key).ok().map(str::to_owned);
         let problem_id = text("_id")?;
@@ -2630,7 +2655,7 @@ impl CatalogRow {
                 record
             },
         };
-        let decision = ProofVerdict::parse(fields.get_str("decision").ok()?)?;
+        let decision = policy::parse_verdict(fields.get_str("decision").ok()?)?;
         let mut problem = doc! {
             "problemId": problem_id, "repository": {"url": text("repositoryUrl")?},
             "honorCategory": text("honorCategory")?,
@@ -2653,6 +2678,7 @@ impl CatalogRow {
     }
 }
 
+// verus-boundary 53603ff179a218e2953569d573dd2c147f29fe8a3c76bd585b164ef5c744cb93 Reads the accepted proof ObjectId from a projected MongoDB problem.
 fn accepted_id(problem: &Document) -> Option<ObjectId> {
     problem
         .get_document("acceptedSolution")
@@ -2661,6 +2687,7 @@ fn accepted_id(problem: &Document) -> Option<ObjectId> {
         .ok()
 }
 
+// verus-boundary 26b569a8bfa3d6798343ac6f3c7cccd4be7950fd1f066511383ee7429e7fef99 Decodes catalog repository, target and problem fields from BSON for the verified catalog_receipt predicate.
 pub(crate) fn receipt_matches(problem: &Document, receipt: &ProjectionReceipt) -> bool {
     let (Ok(repository), Ok(target), Ok(problem_id)) = (
         problem.get_document("repository"),
@@ -2669,14 +2696,20 @@ pub(crate) fn receipt_matches(problem: &Document, receipt: &ProjectionReceipt) -
     ) else {
         return false;
     };
-    repository.get_str("id").ok() == Some(receipt.repository_id.as_str())
-        && repository.get_str("installationId").ok() == Some(receipt.installation_id.as_str())
-        && target.get_str("id").ok() == Some(receipt.target_id.as_str())
-        && target.get_str("digest").ok() == Some(receipt.target_digest.as_str())
-        && target.get_str("baselineSha").ok() == Some(receipt.baseline_sha.as_str())
-        && (receipt.scope.is_none() || receipt.problem_id.as_deref() == Some(problem_id))
+    policy::catalog_receipt(
+        repository.get_str("id").ok() == Some(receipt.repository_id.as_str()),
+        repository.get_str("installationId").ok() == Some(receipt.installation_id.as_str()),
+        target.get_str("id").ok() == Some(receipt.target_id.as_str()),
+        target.get_str("digest").ok() == Some(receipt.target_digest.as_str()),
+        target.get_str("baselineSha").ok() == Some(receipt.baseline_sha.as_str()),
+        receipt
+            .scope
+            .as_ref()
+            .map(|_| receipt.problem_id.as_deref() == Some(problem_id)),
+    )
 }
 
+// verus-boundary b728e5ab69c48b1251a2e4562a20d2696471acc2e0569ae6623ddf37746737b0 Queries ready MongoDB problems with the requested acceptance filter before resolving their receipts.
 pub(crate) async fn project_catalog(
     store: &store::Store,
     accepted_only: bool,
@@ -2688,12 +2721,14 @@ pub(crate) async fn project_catalog(
     project_problems(store, filter, accepted_only).await
 }
 
+// verus-boundary f878dd544c56c95a8d5cc29aa6b4f3d8492a04d71ab1a2309168deed10793857 Looks up one registered problem and resolves its associated MongoDB receipts.
 pub(crate) async fn project_problem(store: &store::Store, id: &str) -> Result<Option<CatalogRow>> {
     let mut filter = problems::ready();
     filter.insert("problemId", id);
     Ok(project_problems(store, filter, true).await?.pop())
 }
 
+// verus-boundary 84a5d0a74914600779001d16aab936291502c726e6e4e75499516f42ea4898f7 Loads the catalog problem projection from MongoDB then calls the shared receipt resolver.
 async fn project_problems(
     store: &store::Store,
     filter: Document,
@@ -2708,6 +2743,7 @@ async fn project_problems(
     resolve_catalog(store, problems, Vec::new()).await
 }
 
+// verus-boundary 589a40dadc151dbd17485d183ec5c64cb59cc6063f1b5ca71affbc0787e7577e Reads the author's receipts and relevant MongoDB problems and resolves their frozen catalog bindings.
 pub(crate) async fn author_catalog(
     store: &store::Store,
     author: &str,
@@ -2755,6 +2791,7 @@ pub(crate) async fn author_catalog(
 
 /// Resolve the selected decision separately from the accepted solution. When
 /// a decision field is absent the oldest verified unscoped receipt wins.
+// verus-boundary ff8bfceed15d6ab0ae623a851c1793d5260bfb8e98cef5f179e47feb1f7563b9 Batch-loads missing receipts from MongoDB and assembles catalog rows using validated receipt identities.
 async fn resolve_catalog(
     store: &store::Store,
     problems: Vec<Document>,

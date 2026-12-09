@@ -582,3 +582,68 @@ pub fn literal_subject_byte(c: u8) -> bool {
         || (97..=122).contains(&c)
         || matches!(c, 45 | 95 | 46 | 33 | 126 | 42 | 39 | 40 | 41)
 }
+
+/// Normalized fields from NyxID's live personal-connection record.
+pub struct PersonalConnection {
+    pub identity: bool,
+    pub slug: bool,
+    pub personal: bool,
+    pub active: bool,
+    pub custom: bool,
+    pub catalog_id: bool,
+    pub catalog_slug: bool,
+    pub node_id: bool,
+    pub node_binding: bool,
+    pub endpoint: bool,
+    pub jwt: bool,
+    pub audience: bool,
+    pub delegates: bool,
+    pub scope: bool,
+    pub forward_disabled: bool,
+    pub no_auth: bool,
+    pub no_credential: bool,
+    pub no_api_key: bool,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (
+    c.identity && c.slug && c.personal && c.active && c.custom && !c.catalog_id && !c.catalog_slug
+    && !c.node_id && !c.node_binding && c.endpoint && c.jwt && c.audience && c.delegates && c.scope
+    && c.forward_disabled && c.no_auth && c.no_credential && c.no_api_key),
+))]
+pub fn personal_connection(c: PersonalConnection) -> bool {
+    c.identity
+        && c.slug
+        && c.personal
+        && c.active
+        && c.custom
+        && !c.catalog_id
+        && !c.catalog_slug
+        && !c.node_id
+        && !c.node_binding
+        && c.endpoint
+        && c.jwt
+        && c.audience
+        && c.delegates
+        && c.scope
+        && c.forward_disabled
+        && c.no_auth
+        && c.no_credential
+        && c.no_api_key
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (issued as int <= now as int + 5
+    && now < expires && issued < expires && expires as int <= issued as int + 300),
+))]
+pub fn personal_token_time(issued: u64, expires: u64, now: u64) -> bool {
+    issued <= now.saturating_add(5) && expires > now && issued < expires && expires - issued <= 300
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (audience && !service_account && live_delegation && timely)))]
+pub fn personal_token(
+    audience: bool,
+    service_account: bool,
+    live_delegation: bool,
+    timely: bool,
+) -> bool {
+    audience && !service_account && live_delegation && timely
+}

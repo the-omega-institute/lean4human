@@ -14,9 +14,11 @@ pub(crate) use governance::HonorRestriction;
 pub(super) const REVIEWABLE: [&str; 2] = ["pending", "adjudicating"];
 const REVOKED: ApiError = ApiError(StatusCode::FORBIDDEN, "paper_participation_restricted");
 
+// verus-boundary 060da240beba02ef884fdceabc8804277ed1904662409f8e96bf59ecce2051c8 Returns a borrowed BSON text field or reports an invalid stored paper record.
 pub(super) fn text_field<'a>(row: &'a Document, key: &str) -> Result<&'a str> {
     row.get_str(key).map_err(|_| DATA)
 }
+// verus-boundary 0c84765ab71abf1f081c34846e5cee93af655406efb25d8ac1f20a08d7a9ce93 Decodes the optional array of BSON documents for stored review and governance fields.
 pub(super) fn docs<'a>(row: &'a Document, field: &str) -> Result<Vec<&'a Document>> {
     match row.get(field) {
         None => Ok(Vec::new()),
@@ -24,17 +26,17 @@ pub(super) fn docs<'a>(row: &'a Document, field: &str) -> Result<Vec<&'a Documen
         _ => Err(DATA),
     }
 }
+// verus-boundary 07059aea5eda15221390b69f9872c0314532960bd2de315b42d2def4e4f7fe53 Decodes the version marker and stored approval count and calls workflow::threshold.
 pub(crate) fn threshold(row: &Document) -> Result<usize> {
-    if !row.contains_key("decisionSlot") {
-        return Ok(3);
-    }
-    row.get_i32("approvalThreshold")
-        .ok()
-        .filter(|n| *n >= 1)
-        .map(|n| n as usize)
-        .ok_or(DATA)
+    workflow::threshold(
+        row.contains_key("decisionSlot"),
+        row.get_i32("approvalThreshold").ok(),
+    )
+    .map(|n| n as usize)
+    .ok_or(DATA)
 }
 
+// verus-boundary ea69d39f7d4801e5bc342a6748863679dcb11962ab7f214eb53da2f4610bce61 Follows stored parent version references, reads the persisted author lists and detects cycles in those MongoDB references.
 pub(super) async fn authors(rounds: &Collection<Document>, row: &Document) -> Result<Vec<String>> {
     let mut authors = HashSet::from([text_field(row, "owner")?.to_owned()]);
     let mut seen = HashSet::new();
@@ -66,6 +68,7 @@ pub(super) async fn authors(rounds: &Collection<Document>, row: &Document) -> Re
     Ok(result)
 }
 
+// verus-boundary e71bcf40a3b8da228160e4397d7b8a32f77911d48aa8d341f52a2358c8ac9cae Builds a MongoDB comparison filter from the stored revision and version fields.
 pub(super) fn revision(row: &Document) -> Result<Document> {
     let mut filter =
         doc! {"_id":row.get_object_id("_id").map_err(|_|DATA)?, "status":text_field(row,"status")?};
@@ -80,10 +83,12 @@ pub(super) fn revision(row: &Document) -> Result<Document> {
 }
 /// Cancellation releases live tickets. A marked ticket already due is retained until
 /// dispatch transfers its debit to the round's per-account count in one atomic write.
+// verus-boundary c6ac9820feb7751b5ef12df0b4928aef43d172b9747a7f054aae860830156042 Builds the MongoDB filter for removing future-expiring tickets when closing a round.
 pub(super) fn cancellable_tickets(now: DateTime) -> Document {
     doc! {"$or":[{"timeoutPenalty":{"$ne":1}},{"expiresAt":{"$gt":now}}]}
 }
 
+// verus-boundary 387dc69df514240ba22a390562f7baff4adc7f357adb107fc0173b72e6dc0356 Creates the community's MongoDB indexes and initializes the corrections and governance collections.
 pub(super) async fn indexes(a: &App, rounds: &Collection<Document>) -> Result<()> {
     rounds
         .create_indexes([
@@ -116,13 +121,17 @@ pub(super) async fn indexes(a: &App, rounds: &Collection<Document>) -> Result<()
     governance::indexes(a).await
 }
 
+// verus-boundary 91db10fe42faecd5c08f77f85564875b8aec9769ed8146e1d8c9dba6b864170b Authenticates the HTTP request and maps its issuer and subject to the scoped paper account key.
 async fn principal(a: &App, h: &HeaderMap, agent_only: bool) -> Result<String> {
     let (issuer, sub, _) = auth::paper_principal(a, h, &Method::POST, agent_only).await?;
     Ok(account_key(&issuer, &sub))
 }
 
+// verus-boundary c6ca82b415fe9c94434c35bdbb903754e89585b2232d88a320f95c8530066958 Resolves the current MongoDB governance standing, then applies may_review to authorize the dispatch request.
 pub(super) async fn check_reviewer(a: &App, account: &str) -> Result<()> {
-    if governance::restriction(a, account).await? == "normal" {
+    if workflow::may_review(governance::stored_standing(
+        &governance::restriction(a, account).await?,
+    )) {
         Ok(())
     } else {
         Err(REVOKED)
@@ -130,12 +139,14 @@ pub(super) async fn check_reviewer(a: &App, account: &str) -> Result<()> {
 }
 
 #[utoipa::path(post,path="/api/v1/papers/review-task",operation_id="claimIndependentPaperReview",security(("NyxIDProxy"=[])),responses((status=200,description="Return the caller's active assignment or assign this caller a random eligible round for two hours. A null paper means no eligible round was available.")))]
+// verus-boundary 502aaa21dd48c0a33009c461e4b9e0f553988617d535add9928ee23a8d719e59 Authenticates the reviewer and forwards the assignment request to the dispatch actor.
 async fn claim(State(a): State<App>, h: HeaderMap) -> Result<Json<Value>> {
     let account = principal(&a, &h, true).await?;
     Ok(Json(crate::paper_dispatch::claim(&a, &account).await?))
 }
 
 #[utoipa::path(post,path="/api/v1/papers/reviews",operation_id="reviewPaperInventory",request_body=PaperReport,security(("NyxIDProxy"=[])),responses((status=200,description="Assigned report recorded. Adjudication requires a response to the anonymous objection."),(status=409,description="Expired, changed or unassigned round")))]
+// verus-boundary c494ea74e40a3545f1c829e0b5e20be05d98ed8afcfd7df62177d93da569aa33 Authenticates a signed review, applies the verified ballot history, eligibility, budget and decision rules and atomically writes the result to MongoDB.
 async fn review(
     State(a): State<App>,
     h: HeaderMap,
@@ -225,7 +236,7 @@ async fn review(
             approvals as usize,
             required,
             has_uncertain(&row)?,
-            total_bytes > 4 * 1024 * 1024 || prior.len() >= required + 5,
+            workflow::review_budget_exceeded(total_bytes, prior.len(), required),
         ) {
             PaperDecision::ConfirmObjection => {
                 let objector = row.get_document("objection").map_err(|_| DATA)?;
@@ -289,6 +300,7 @@ async fn review(
         }
     }
 }
+// verus-boundary ae5a495dff4fbfcefc14da0fae32010400661337d89f45b1b22229a131b754fe Serializes the BSON review to obtain the storage size consumed by the review budget.
 fn submitted_size(report: &Document) -> Result<usize> {
     mongodb::bson::serialize_to_vec(report)
         .map(|v| v.len())
@@ -317,6 +329,7 @@ fn submitted_size(report: &Document) -> Result<usize> {
     ))
 )]
 pub(crate) struct CommunityCatalog;
+// verus-boundary 1cb2f61e17d6a26bd6cc90ffd09175784541235d2adfb272d8bbcf169a3e2386 Wires the paper review, dispatch and governance handlers into the Axum router.
 pub(super) fn routes() -> Router<App> {
     Router::new()
         .route("/api/v1/papers/review-task", post(claim))

@@ -18,6 +18,7 @@ use url::Url;
 // A deployment has one topic repository owner, including readers that have no App credentials.
 static REPOSITORY_OWNER: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
+// verus-boundary 6ad0e9d791ee0fee46ee87ccbc26930aa3c8ef7777797c7aa8ab30dee2c822ff Validates the deployment owner via valid_repository_owner and initializes its process-wide configuration.
 pub(crate) fn configure_repository_owner(owner: Option<&str>) -> Result<(), ConfigError> {
     if let Some(owner) = owner {
         if !crate::publication_policy::valid_repository_owner(owner.as_bytes()) {
@@ -30,6 +31,7 @@ pub(crate) fn configure_repository_owner(owner: Option<&str>) -> Result<(), Conf
     Ok(())
 }
 
+// verus-boundary 04c0882505a73241c19c5bdc16277744c3ca76b6d169cf7f1b01f7c34946dd70 Reads the configured GitHub owner from OnceLock or the application's default.
 pub(crate) fn repository_owner() -> &'static str {
     REPOSITORY_OWNER.get().map_or("lean4human", String::as_str)
 }
@@ -60,6 +62,7 @@ pub struct GitHub {
 pub struct ConfigError;
 
 impl std::fmt::Display for ConfigError {
+    // verus-boundary cb6ea43b348b97a490be89a5a5e86f9f28fc9d4e76ad86572a7b716b48bc1d90 Writes the stable GitHub provisioning configuration error to the Rust formatter.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("invalid GitHub App settings for problem provisioning")
     }
@@ -116,6 +119,7 @@ pub struct Failure {
 }
 
 impl From<FailureCode> for Failure {
+    // verus-boundary f0184d99faef1178117db885a077cf6a01e2d5e1dac4408af6f0584d96ba7ca0 Constructs a serializable provider failure before an HTTP response exists.
     fn from(code: FailureCode) -> Self {
         Self {
             code,
@@ -128,24 +132,29 @@ impl From<FailureCode> for Failure {
 }
 
 impl Failure {
+    // verus-boundary 3c4633a4150c97180c94e35dcc0414eddc2ea3e70914f9459090f7a29f3f9f33 Converts the stored numeric response status to reqwest's HTTP status type.
     pub(crate) fn http_status(&self) -> Option<StatusCode> {
         self.http_status
             .and_then(|status| StatusCode::from_u16(status).ok())
     }
 
+    // verus-boundary bbe7fbf238876a1597644644129bbe40723b0344967ede57c274cffab15b936c Projects the transport diagnostic recorded by the provider client.
     pub(crate) fn is_transport_unavailable(&self) -> bool {
         self.transport_unavailable
     }
 
+    // verus-boundary 723ea4cb6df37594efab0a8b3152d51e8d61677cd9295084408cb59c07a64e63 Borrows the sanitized GitHub request identifier for structured logging.
     pub(super) fn request_id(&self) -> Option<&str> {
         self.request_id.as_deref()
     }
 
+    // verus-boundary 754004cca102ee3bb2dc882f48b02c0b904eda880d44cdd08c26a7c8de221da5 Classifies a reqwest transport failure using its connectivity and timeout observations.
     fn with_transport_error(mut self, error: reqwest::Error) -> Self {
         self.transport_unavailable = error.is_timeout() || error.is_connect();
         self
     }
 
+    // verus-boundary b1cd06f16f96798941528f167dec4fe5ecb47e252b3ccd0204689ad5d4a8c6dc Captures the HTTP status, sanitized request identifier and quota extension from a reqwest response.
     fn response(code: FailureCode, response: &Response) -> Self {
         let request_id = response
             .headers()
@@ -169,6 +178,7 @@ impl Failure {
         }
     }
 
+    // verus-boundary 05f039910e79420ff0b7cf8cbe241e8fe09109dc61e09e15c9bd49db582ba76e Projects the provider's definite creation-rejection code for checkpoint recovery.
     pub fn definitely_rejected(&self) -> bool {
         self.code == FailureCode::CreationRejected
     }
@@ -211,6 +221,7 @@ pub(super) struct WorkflowHook {
 }
 
 impl WorkflowHook {
+    // verus-boundary 34e80b69b865e7ccb59f8e61d4d3a4298620352cdc21b227df29480d6ddf8f72 Parses the deployment URL and webhook secret into a configured callback endpoint.
     fn from_settings(settings: &crate::Settings) -> Option<Self> {
         let mut endpoint =
             crate::identity::endpoint(settings.get("PUBLIC_BASE_URL")?, false).ok()?;
@@ -225,6 +236,7 @@ impl WorkflowHook {
         })
     }
 
+    // verus-boundary 36a0b8d25374a3ba8e3831aca8967b8ba131e45cb27891cb2c5ee8da6519c3d8 Adds the publication creation identity to the configured webhook URL.
     pub(super) fn url(&self, publication: &str) -> Url {
         let mut url = self.endpoint.clone();
         url.query_pairs_mut()
@@ -243,10 +255,16 @@ struct Hook {
 }
 
 impl Hook {
+    // verus-boundary d72de9520dabe7bf133d23ddb4c3a8a7ce443381a6cd764d7942def78a3209aa Supplies the managed-hook decision and event counts to complete_webhook.
     fn matches(&self, url: &Url) -> bool {
-        self.managed(url) && self.events.len() == HOOK_EVENTS.len()
+        crate::repository_policy::complete_webhook(
+            self.managed(url),
+            self.events.len(),
+            HOOK_EVENTS.len(),
+        )
     }
 
+    // verus-boundary 194025a647843985a83d80ae2c54f37ae56c67d01d1ace096061cb077dd878bc Maps the GitHub webhook document and expected event set to managed_hook.
     fn managed(&self, url: &Url) -> bool {
         crate::publication_policy::managed_hook(
             self.id,
@@ -270,13 +288,15 @@ struct HookConfig {
 }
 
 impl HookConfig {
+    // verus-boundary 955c8980622f40aa03c81c1fa9a9fb3e3d06cb695f064e902f776e99428468c6 Maps GitHub's JSON URL, content type and TLS settings to webhook_config.
     fn matches(&self, url: &Url) -> bool {
-        self.url.as_deref() == Some(url.as_str())
-            && self.content_type.as_deref() == Some("json")
-            && self
-                .insecure_ssl
+        crate::repository_policy::webhook_config(
+            self.url.as_deref() == Some(url.as_str()),
+            self.content_type.as_deref() == Some("json"),
+            self.insecure_ssl
                 .as_ref()
-                .is_none_or(|value| value.as_str() == Some("0") || value.as_u64() == Some(0))
+                .is_none_or(|value| value.as_str() == Some("0") || value.as_u64() == Some(0)),
+        )
     }
 }
 
@@ -367,10 +387,12 @@ pub(crate) struct ProofAccess<'a> {
 }
 
 impl ProofAccess<'_> {
+    // verus-boundary 4f9da43115cc312886f0031d462f9b16a8616db8d0520d049f2252ce80d2753d Builds a GitHub REST request with the scoped proof access token.
     pub(crate) fn request(&self, method: Method, path: &str) -> RequestBuilder {
         self.github.request(method, path).bearer_auth(&self.token)
     }
 
+    // verus-boundary 3013a94b0cc69e0e3a7724e320a25860161553cf8ba452a1be5e6218b436dd98 Builds the authenticated raw-media GET used to read pinned proof bytes.
     pub(crate) fn raw(&self, path: &str) -> RequestBuilder {
         let url = self
             .github
@@ -382,6 +404,7 @@ impl ProofAccess<'_> {
             .bearer_auth(&self.token)
     }
 
+    // verus-boundary 3f0a2f7e4c7a8f220d2648a8c53243865303336d0a330d1f08dfb1e46ef7dd8f Obtains the scoped write token, closes the GitHub pull request and checks the returned resource.
     pub(crate) async fn close_pull(
         &self,
         installation: &str,
@@ -412,6 +435,7 @@ impl ProofAccess<'_> {
         Ok(())
     }
 
+    // verus-boundary 51c64d30df8c636f730fe2c428add20872331d06de40b9efd0e3dcd0f5dc264f Posts the proof status to the checked commit and requires the created response.
     pub(crate) async fn proof_status(
         &self,
         installation: &str,
@@ -438,6 +462,7 @@ impl ProofAccess<'_> {
         expect_status(response, StatusCode::CREATED, code).await
     }
 
+    // verus-boundary 17ab57c4c13eb209642aeebb67e84e9a184a4c276259ed353d0f763c882d6c34 Rechecks the live rulesets before constructing the merge request pinned to its expected proof head.
     pub(crate) async fn prepare_guarded_merge(
         &self,
         installation: &str,
@@ -502,6 +527,7 @@ impl ProofAccess<'_> {
             .json(&json!({"sha": head, "merge_method": "merge"})))
     }
 
+    // verus-boundary 13163f93c8ac84f5252206a24ea7a5c4f32d0df530472547c8e69ebd346606e4 Fetches configured and effective main rulesets and compares them with matches_proof_ruleset and ruleset_effective.
     async fn check_merge_rules(
         &self,
         installation: &str,
@@ -592,6 +618,7 @@ impl ProofAccess<'_> {
     }
 }
 
+// verus-boundary a6cbcf5790585ac7ce514bdaccb1f2fa9a9788b3df2bbb3a4fe0635c6ec9d7fd Serializes the GitHub branch ruleset for the proof gate bound to the configured App id.
 fn proof_ruleset(app_id: u64) -> Value {
     json!({
         "name": PROOF_RULESET,
@@ -619,6 +646,7 @@ fn proof_ruleset(app_id: u64) -> Value {
     })
 }
 
+// verus-boundary b211b289a560f7a6bff8fc0c65f20ee1b8f0a0d6dd77e6e5588000ead2ad69b7 Serializes the GitHub main-update restriction and its pull-request-only App bypass.
 fn proof_update_ruleset(app_id: u64) -> Value {
     json!({
         "name": PROOF_UPDATE_RULESET,
@@ -630,6 +658,7 @@ fn proof_update_ruleset(app_id: u64) -> Value {
     })
 }
 
+// verus-boundary 8ea262875405875dc5c9be3ec2acfd1cac8acdee8837d1cdb4898a832830e8e1 Resolves each required GitHub rule against its ruleset id and the checked same_rule parameter comparison.
 fn ruleset_effective(rules: &[Value], id: u64, expected: &Value) -> bool {
     expected["rules"].as_array().is_some_and(|expected| {
         expected.iter().all(|rule| {
@@ -640,37 +669,45 @@ fn ruleset_effective(rules: &[Value], id: u64, expected: &Value) -> bool {
     })
 }
 
+// verus-boundary aee743fa6c2185cc8f505ee241e4ad03e145299abf08169e4e0067dc613deb40 Decodes GitHub rules and applies proof_ruleset to their header, lengths and individual rule matches.
 fn matches_proof_ruleset(actual: &Value, expected: &Value) -> bool {
     let (Some(actual_rules), Some(expected_rules)) =
         (actual["rules"].as_array(), expected["rules"].as_array())
     else {
         return false;
     };
-    [
-        "name",
-        "target",
-        "enforcement",
-        "bypass_actors",
-        "conditions",
-    ]
-    .iter()
-    .all(|key| actual[*key] == expected[*key])
-        && actual_rules.len() == expected_rules.len()
-        && expected_rules
+    crate::repository_policy::proof_ruleset(
+        [
+            "name",
+            "target",
+            "enforcement",
+            "bypass_actors",
+            "conditions",
+        ]
+        .iter()
+        .all(|key| actual[*key] == expected[*key]),
+        actual_rules.len(),
+        expected_rules.len(),
+        expected_rules
             .iter()
-            .all(|rule| actual_rules.iter().any(|actual| same_rule(actual, rule)))
+            .all(|rule| actual_rules.iter().any(|actual| same_rule(actual, rule))),
+    )
 }
 
+// verus-boundary bd0bc1f73a4549b2f179a4cc4a47e8e4bdcc91a087592b017d2bfcd022d28110 Compares JSON rule kinds and supplies explicit versus omitted provider parameters to rule_parameter.
 fn same_rule(actual: &Value, expected: &Value) -> bool {
     actual["type"] == expected["type"]
         && expected["parameters"].as_object().is_none_or(|params| {
             params.iter().all(|(key, value)| {
-                &actual["parameters"][key] == value
-                    || matches!(
+                crate::repository_policy::rule_parameter(
+                    &actual["parameters"][key] == value,
+                    matches!(
                         key.as_str(),
                         "do_not_enforce_on_create" | "update_allows_fetch_and_merge"
-                    ) && value == false
-                        && actual["parameters"].get(key).is_none()
+                    ),
+                    value == false,
+                    actual["parameters"].get(key).is_none(),
+                )
             })
         })
 }
@@ -683,10 +720,12 @@ pub(crate) struct RequestBuilder {
 }
 
 impl RequestBuilder {
+    // verus-boundary be53c4c7475a7b413b96cce0ea785aaf3422418c2e88223c6c4eb101168dccad Wraps an external reqwest request without an installation quota gate.
     pub(crate) fn external(http: reqwest::RequestBuilder) -> Self {
         Self { http, gate: None }
     }
 
+    // verus-boundary 9626fc573db8ae82f1699e15498a2892533ace58deb92ea1a7d3fea9ee03457e Attaches the scoped bearer credential to the reqwest request builder.
     fn bearer_auth(self, token: impl std::fmt::Display) -> Self {
         Self {
             http: self.http.bearer_auth(token),
@@ -694,6 +733,7 @@ impl RequestBuilder {
         }
     }
 
+    // verus-boundary 8db4c969b6d129bdab7146b1e5e09b92f014eb084fe17a581e3ee76dcec20c98 Serializes the supplied request body using reqwest JSON handling.
     pub(crate) fn json(self, value: &(impl Serialize + ?Sized)) -> Self {
         Self {
             http: self.http.json(value),
@@ -701,6 +741,7 @@ impl RequestBuilder {
         }
     }
 
+    // verus-boundary 2d8164b32895a17e362ea3ee99ab5bd72fc3999beb0c4948534a078e90783c6b Serializes HTTP query parameters using the underlying reqwest builder.
     pub(crate) fn query(self, value: &(impl Serialize + ?Sized)) -> Self {
         Self {
             http: self.http.query(value),
@@ -708,6 +749,7 @@ impl RequestBuilder {
         }
     }
 
+    // verus-boundary 4c236891472498acfacfb35ae9c602f5700304c652372c7d8401da95eef05690 Attaches the supplied reqwest header map to a provider request.
     pub(crate) fn headers(self, headers: HeaderMap) -> Self {
         Self {
             http: self.http.headers(headers),
@@ -722,6 +764,7 @@ impl RequestBuilder {
 }
 
 impl GitHub {
+    // verus-boundary ea6f2db73c04388ab2e7cab7e5c04741ea0e7df2cdfbc81241183a6958c28f72 Parses the deployment App id and RSA key and builds the non-redirecting, non-retrying HTTP client.
     pub fn new(settings: &crate::Settings) -> Result<Option<Self>, ConfigError> {
         let app = settings.get("GITHUB_APP_ID");
         let installation = settings.get("GITHUB_APP_INSTALLATION_ID");
@@ -754,16 +797,19 @@ impl GitHub {
         }))
     }
 
+    // verus-boundary 04ffcfb64c83253bc74d04e32f52ca4fae95af47351224c8373062f94a878afe Attaches the installation-specific MongoDB quota actor to the GitHub client.
     pub(super) fn with_quota(mut self, db: &mongodb::Database) -> Result<Self, ConfigError> {
         self.quota = Some(Quota::start(db, &self.installation_id).map_err(|_| ConfigError)?);
         Ok(self)
     }
 
+    // verus-boundary 2d0e983e20b4122d64d6bce62b6e391a7cf331b52e1182435ae655308a70ca60 Resolves a GitHub API-relative resource against the configured origin.
     fn request(&self, method: Method, path: &str) -> RequestBuilder {
         let url = self.origin.join(path).expect("fixed GitHub API path");
         self.request_url(method, url, "application/vnd.github+json")
     }
 
+    // verus-boundary 118263d311aa1e8aad5529d1eef0d487e847beee81fe5bc9144cf2a2c951e067 Builds the HTTP request and attaches the installation gate for the requested API resource.
     fn request_url(&self, method: Method, url: Url, accept: &'static str) -> RequestBuilder {
         let gate = self
             .quota
@@ -787,6 +833,7 @@ impl GitHub {
         RequestBuilder { http, gate }
     }
 
+    // verus-boundary 5cb0b07442943d469fbb5ff757672f62ff93bf8a75f3b419256e4c6b8d0dd475 Installs actor discovery for reads scoped to this GitHub App and installation.
     pub(super) fn configure_file_routes(
         &mut self,
         directory: mongodb::Collection<mongodb::bson::Document>,
@@ -800,6 +847,7 @@ impl GitHub {
         ));
     }
 
+    // verus-boundary 564b0dee3ec95efd16a20779bbc0a3261dc269e30b2f422d199a735fa6cec481 Shuts down the file router and quota actor owned by this client.
     pub(super) async fn shutdown(&self) -> Result<(), ()> {
         let files = async {
             if let Some(routes) = &self.file_routes {
@@ -819,6 +867,7 @@ impl GitHub {
         files.and(quota)
     }
 
+    // verus-boundary ed81240ef2b84a4a56cdd949ddad2355af8657761bbefb92630afaf9758fb28d Signs a time-bound RS256 App JWT with the configured installation key.
     fn app_jwt(&self) -> Result<String, Failure> {
         let now = jsonwebtoken::get_current_timestamp();
         jsonwebtoken::encode(
@@ -833,6 +882,7 @@ impl GitHub {
         .map_err(|_| FailureCode::InstallationUnavailable.into())
     }
 
+    // verus-boundary bcf03c78219dd6636aa72f7e0463f71b4230efd53878eaa5f71d01277b758e6f Requests the repository-scoped token needed to read proof, pull request and workflow data.
     pub(crate) async fn proof_access(
         &self,
         installation: &str,
@@ -852,6 +902,7 @@ impl GitHub {
     }
 
     /// Upgrade only the registered portal hook on the repository covered by this token.
+    // verus-boundary 9848ac5ed0b8082c3797e634ac50078a91ae96e290d06f6ef72c6c29e38a0ab7 Reads the bound webhook, updates the managed subscription when required and checks the returned event set.
     pub(super) async fn ensure_proof_hook_events(
         &self,
         verified: &super::VerifiedRepository,
@@ -909,6 +960,7 @@ impl GitHub {
         Ok(())
     }
 
+    // verus-boundary 8ee475836f3c347dcf462d47841344d49ff15bbf1d141d202f17da374f7f60be Applies main-branch protection with the proof gate enabled and returns the confirmed ruleset id.
     pub(super) async fn ensure_proof_ruleset(
         &self,
         installation: &str,
@@ -919,6 +971,7 @@ impl GitHub {
             .await
     }
 
+    // verus-boundary 9fb9ccb6c6bcc3a362049f701a09e52b6a2d16b1872305779f9560577a40dcc0 Creates or reuses the exact GitHub rulesets and reads the effective rules against the expected main revision.
     async fn ensure_main_rules(
         &self,
         installation: &str,
@@ -1031,6 +1084,7 @@ impl GitHub {
         Ok(proof_id.unwrap_or(updates_id))
     }
 
+    // verus-boundary 599de7570588b02ad54731cb2f3f25e7efea50862d8d21ccece6b1b26dd49857 Requests a read session with the permissions needed to fetch immutable GitHub workflow evidence.
     pub(super) async fn evidence_access(
         &self,
         installation: &str,
@@ -1050,6 +1104,7 @@ impl GitHub {
         ))
     }
 
+    // verus-boundary 4c72edaf3b077a86b236e5a534cc1019dfe0a71816513947e2173eee76a2231b Obtains a repository-scoped session for reading the target and its audit files.
     pub(super) async fn target_access(
         &self,
         installation: &str,
@@ -1065,6 +1120,7 @@ impl GitHub {
         Ok(ReadSession::new(self, token, ReadScope::Target(repository)))
     }
 
+    // verus-boundary 067ea95ee294b757beec644add8fa7de6d6750b07c89da6073daca1b74873fac Posts the requested repository id and permissions to the installation token endpoint.
     async fn repository_token(
         &self,
         installation: &str,
@@ -1094,6 +1150,7 @@ impl GitHub {
         Ok(token.token)
     }
 
+    // verus-boundary a36e99f2209c35e781eb1ca5b3b94058b992794dcc8a71b3217669bcc5d7cc5a Reads the App installation, applies can_generate to its scope and permissions, and obtains the generation token.
     pub async fn installation(&self) -> Result<Session<'_>, Failure> {
         let jwt = self.app_jwt()?;
         let path = format!("app/installations/{}", self.installation_id);
@@ -1150,6 +1207,7 @@ impl GitHub {
 }
 
 impl<'a> ReadSession<'a> {
+    // verus-boundary 8b3c8b0ca0ba49a514b2d74c0e36ed7e313d570e6dc09bf248fc2717f876ca88 Stores the scoped GitHub token and allocates the session's pinned-file cache.
     pub(super) fn new(github: &'a GitHub, token: String, scope: ReadScope) -> Self {
         Self {
             github,
@@ -1159,6 +1217,7 @@ impl<'a> ReadSession<'a> {
         }
     }
 
+    // verus-boundary 89de137bc796d0cd2a2ba6e2f92d11791ff19760ee2118641cb4e3119fd299ca Checks the session scope and constructs a shared actor-routing key for a pinned GitHub file.
     pub(super) fn shared_file(
         &self,
         repository: u64,
@@ -1183,6 +1242,7 @@ impl<'a> ReadSession<'a> {
         }))
     }
 
+    // verus-boundary 3dc252fc6d5980bf10e43ba79ccdfe15a196e1db45d0c9f9785c3c6a88059317 Looks up the in-session OnceCell cache by repository, immutable revision and path.
     pub(super) fn pinned_file(&self, repo: u64, revision: &str, path: &str) -> Option<FileRead> {
         if !valid_sha(revision) {
             return None;
@@ -1191,6 +1251,7 @@ impl<'a> ReadSession<'a> {
         Some(self.files.lock().unwrap().entry(key).or_default().clone())
     }
 
+    // verus-boundary 1abc51900d25fa7185556f8f1c72868409f1cb436a84d8722319af032e348a05 Reads the template repository and branch commit to bind its repository id, commit and tree.
     pub(super) async fn template_pin(&self) -> Result<TemplatePin, Failure> {
         let repo: Repository = read(
             self.github
@@ -1226,6 +1287,7 @@ impl<'a> ReadSession<'a> {
         })
     }
 
+    // verus-boundary 0ffebe23e0a6070acc68cfbcb91f82eab64d9a716e342ad5ef16d15cd294f82d Sends the scoped branch lookup and decodes the provider's commit response.
     async fn branch_commit(
         &self,
         repo_path: &str,
@@ -1239,6 +1301,7 @@ impl<'a> ReadSession<'a> {
         decode_commit(response, error).await
     }
 
+    // verus-boundary 736d1927013c5d75c196218756233114a012adbb4e0f48104922fa24d09d1e37 Builds the authenticated branch lookup using URL path segments to escape the revision.
     fn branch_commit_request(&self, repo_path: &str, branch: &str) -> RequestBuilder {
         let mut url = self
             .github
@@ -1254,6 +1317,7 @@ impl<'a> ReadSession<'a> {
             .bearer_auth(&self.token)
     }
 
+    // verus-boundary f045253473fadf5eaad1c4e20ede109959a762f621b890de49e2c108b50a2b86 Builds a token-authenticated GET against the exact repository-relative target resource.
     pub(super) fn target_read(&self, repository: &Repository, path: &str) -> RequestBuilder {
         self.github
             .request(
@@ -1263,17 +1327,21 @@ impl<'a> ReadSession<'a> {
             .bearer_auth(&self.token)
     }
 
+    // verus-boundary 4cec70fe0cc9128285056d537dfd7304b21cd032608bfb293ab7410d934cbfa5 Parses GitHub's release redirect and validates its origin and credentials before constructing the download.
     pub(super) fn release_asset_request(&self, location: &str) -> Option<RequestBuilder> {
         let url = Url::parse(location).ok()?;
-        (url.origin().ascii_serialization() == "https://release-assets.githubusercontent.com"
-            && url.username().is_empty()
-            && url.password().is_none())
+        crate::repository_policy::asset_redirect(
+            url.origin().ascii_serialization() == "https://release-assets.githubusercontent.com",
+            !url.username().is_empty(),
+            url.password().is_some(),
+        )
         .then(|| {
             self.github
                 .request_url(Method::GET, url, "application/vnd.github+json")
         })
     }
 
+    // verus-boundary f8ac847dbc49aa23ba7df55fb7c918d77c13c0cd9b5f1eddb965d0e169f2cb30 Reads the named repository, preserving HTTP 404 as an absent value.
     pub async fn repository(&self, name: &str) -> Result<Option<Repository>, Failure> {
         let error = FailureCode::RepositoryUnavailable;
         let response = self.repository_response(name).await?;
@@ -1283,6 +1351,7 @@ impl<'a> ReadSession<'a> {
         decode(response, StatusCode::OK, error).await.map(Some)
     }
 
+    // verus-boundary ce009bdc8a86d651070200d3b422d2555dd971136f3e44407ba5e67c5b5968ea Fetches a required repository and maps a missing response to the operation-specific failure.
     pub(super) async fn existing_repository(
         &self,
         name: &str,
@@ -1297,6 +1366,7 @@ impl<'a> ReadSession<'a> {
         decode(response, StatusCode::OK, code).await
     }
 
+    // verus-boundary 3f97eca98d85ef1ea0e81e57c35f999e27d8be1c8a3c60fc0ca9ece455c53206 Sends the authenticated lookup under the deployment's configured repository owner.
     async fn repository_response(&self, name: &str) -> Result<Response, Failure> {
         let request = self
             .github
@@ -1305,6 +1375,7 @@ impl<'a> ReadSession<'a> {
         send(request, FailureCode::RepositoryUnavailable).await
     }
 
+    // verus-boundary 579dbd8f0cc85c6c945dd379dc07e362ca1d7a4cbbb810a46f7915aebb05c608 Reads the repository's declared default branch through the scoped GitHub session.
     pub async fn initial_commit(&self, repository: &Repository) -> Result<Commit, Failure> {
         // Read by immutable repository ID so replacement of the name cannot substitute a tree.
         self.branch_commit(
@@ -1315,6 +1386,7 @@ impl<'a> ReadSession<'a> {
         .await
     }
 
+    // verus-boundary 0074afe57a7e58c3cc509f3b35dbdf3d7170696d046135602697002203a34813 Retries the newly generated branch's temporary HTTP 409 within the original Tokio deadline.
     pub(super) async fn initial_commit_after_creation(
         &self,
         repository: &Repository,
@@ -1353,6 +1425,7 @@ impl<'a> ReadSession<'a> {
 }
 
 impl Session<'_> {
+    // verus-boundary 8d447d7d821ac2024768666e9cc8ccb6a14227ee3562ae0ac11fc464dadb37aa Applies the verified pages decision to GitHub Pages reads, creation and update responses.
     pub(super) async fn ensure_workflow_pages(
         &self,
         repository: &Repository,
@@ -1427,6 +1500,7 @@ impl Session<'_> {
         Ok(())
     }
 
+    // verus-boundary 2ccbf5eb9d61b2e9b58088374f6538c9769dd00f60f6db67cb122aa54d25503e Applies and reads back the main update restriction for a review before its proof gate exists.
     pub(super) async fn protect_review_merge(
         &self,
         repository: &Repository,
@@ -1439,6 +1513,7 @@ impl Session<'_> {
             .map(|_| ())
     }
 
+    // verus-boundary 49b2ddb91e4ecda1be0929083a763ca97b9aded1ef1eb7a71d510c88f61096d9 Obtains repository-scoped contents and pull-request write permissions for the review transaction.
     pub(super) async fn source_review_token(
         &self,
         repository: &Repository,
@@ -1453,6 +1528,7 @@ impl Session<'_> {
             .await
     }
 
+    // verus-boundary 4d5e37a47af7be7ed63aed68c1c28dee5dbdb184e711cde5f38f5041f536bbdf Constructs an authenticated repository-relative request for the review token.
     pub(super) fn review_request(
         &self,
         repository: &Repository,
@@ -1465,6 +1541,7 @@ impl Session<'_> {
             .request(method, &format!("repos/{}/{path}", repository.full_name))
             .bearer_auth(token)
     }
+    // verus-boundary 9096c5f2823c543c86ab66a60ed344dddf6ca81dd7a103aeeafb7e728fe3800f Marks a draft pull ready through GitHub GraphQL and checks the returned node and head.
     pub(super) async fn ready_source_review(
         &self,
         token: &str,
@@ -1481,12 +1558,17 @@ impl Session<'_> {
             error,
         ).await?;
         let pull = &response["data"]["markPullRequestReadyForReview"]["pullRequest"];
-        if pull["id"] != node || pull["isDraft"] != false || pull["headRefOid"] != head {
+        if !crate::repository_policy::ready_pull(
+            pull["id"] == node,
+            pull["isDraft"] != false,
+            pull["headRefOid"] == head,
+        ) {
             return Err(error.into());
         }
         Ok(())
     }
 
+    // verus-boundary 8ed557a39acdafeda17357910efead6eb1a2ca28142244a97d8a9cd65e982169 Forwards the target preparation additions to the expected-head GitHub commit writer.
     pub(super) async fn commit_target_preparation(
         &self,
         repository: &Repository,
@@ -1503,6 +1585,7 @@ impl Session<'_> {
         .await
     }
 
+    // verus-boundary a40c89b9a469a9c28dacdedff4780e0302bdb4376c76ae7c21198889a86fdb86 Commits the supplied additions through GraphQL with an expected head and validates the resulting revision.
     pub(super) async fn commit_review_files(
         &self,
         repository: &Repository,
@@ -1550,6 +1633,7 @@ impl Session<'_> {
             .ok_or_else(|| error.into())
     }
 
+    // verus-boundary 817fd450a177e4f4ce78b9bc742dd098e13cb7e0da62944a439e72306bb1f657 Sends the GitHub template-generation request and maps rejection or uncertain creation to the durable attempt.
     pub async fn generate(&self, name: &str, description: &str) -> Result<Repository, Failure> {
         let request = self
             .reader
@@ -1572,6 +1656,7 @@ impl Session<'_> {
         decode(response, StatusCode::CREATED, error).await
     }
 
+    // verus-boundary 3023e3b5afc1be4546d708d9229242adced4c4fe00ecd9f9e9465ff2d19a1b32 Reads and reconciles the managed GitHub webhook with the expected identity, configuration and event set.
     pub(super) async fn ensure_workflow_hook(
         &self,
         repository: &Repository,
@@ -1670,18 +1755,22 @@ impl Session<'_> {
     }
 }
 
+// verus-boundary 7a223ffba7c6d13eead6026b43538695243fcb0d0aaa1622cbc0917a68fdc44f Parses the provider id as u64 and supplies its decimal round trip to github_id.
 fn valid_id(id: &str) -> bool {
     id.parse::<u64>()
-        .is_ok_and(|value| value != 0 && value.to_string() == id)
+        .is_ok_and(|value| crate::repository_policy::github_id(value, value.to_string() == id))
 }
 
+// verus-boundary 01739102871801148dabf0aeb4485a099ad04a617575687a17d73b1df13172a8 Checks the requested Git object width and supplies its bytes to identifier_field for lowercase hexadecimal.
 pub(super) fn valid_sha(sha: &str) -> bool {
     sha.len() == 40
-        && sha
-            .bytes()
-            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        && crate::repository_policy::identifier_field(
+            sha.as_bytes(),
+            crate::repository_policy::IdentifierField::LowerHex,
+        )
 }
 
+// verus-boundary d9fb58f5c509cc309db85b03d54906de1cb821551ac82fc6181167ec592c5da1 Classifies a reqwest URL for tracing and delegates recognized GitHub resources to github_api_path.
 fn endpoint(url: &Url) -> &str {
     if url.host_str() != Some("api.github.com") {
         #[cfg(test)]
@@ -1693,6 +1782,7 @@ fn endpoint(url: &Url) -> &str {
     github_api_path(url.path())
 }
 
+// verus-boundary 1cb553344fc97dd00d0a1635dd9b63f8648402b856ca0b8a8d47d83223563bc0 Selects bounded provider path categories for logging and hides unrecognized request data.
 fn github_api_path(path: &str) -> &str {
     if matches!(path, "/graphql" | "/app")
         || (["/repos/", "/repositories/", "/orgs/", "/app/"]
@@ -1709,6 +1799,7 @@ fn github_api_path(path: &str) -> &str {
     }
 }
 
+// verus-boundary 9afd95b23e61d84374d6a7510920f8c27d086c473b8cb1b9af374b87b4a2641f Applies the installation quota gate, sends the reqwest request and records provider rate-limit observations.
 async fn send_logged(
     request: RequestBuilder,
     code: FailureCode,
@@ -1794,10 +1885,12 @@ async fn send_logged(
 #[derive(Clone)]
 pub(crate) struct FixedEndpoint(pub(crate) &'static str);
 
+// verus-boundary f2ca5d7c5082373d5a9e36b58cb167793d8bafbfd9eeb00cc892463ed75b583f Sends a request through the GitHub diagnostic and quota path with the supplied failure code.
 pub(super) async fn send(request: RequestBuilder, code: FailureCode) -> Result<Response, Failure> {
     Box::pin(send_logged(request, code, false)).await
 }
 
+// verus-boundary 19041134cdaba46a1bbaffbc74fab0833c6a2083510d31e68a975feb5a3f9dc8 Sends a proof operation and maps its transport or provider admission failures.
 pub(crate) async fn send_proof_request(
     request: RequestBuilder,
     code: FailureCode,
@@ -1820,6 +1913,7 @@ pub(crate) struct ResponseDiagnostics {
 }
 
 impl ResponseDiagnostics {
+    // verus-boundary c355987a5a63180343e3ab0d3ac2b3eeee7cde74430aa82997a4c946424f111c Collects reqwest response metadata and parses recognized GitHub quota and permissions headers.
     pub(crate) fn new(code: FailureCode, response: &Response) -> Self {
         let headers = response.headers();
         let number = |name| header(headers, name).and_then(|value| value.parse::<u64>().ok());
@@ -1862,6 +1956,7 @@ impl ResponseDiagnostics {
         }
     }
 
+    // verus-boundary c0a16665d9ab55e1f5e796aa2f8754c4bd0e4178f4d56467166119ad3a9f5dea Emits bounded tracing fields for the failed GitHub operation and its retained request identifier.
     pub(crate) fn log(
         &self,
         expected: StatusCode,
@@ -1890,6 +1985,7 @@ impl ResponseDiagnostics {
         );
     }
 
+    // verus-boundary f6783c94c1b06135d0d382db9578b2fe0a9b5e5bdae444b98271347b6261aafb Converts HTTP reasons and headers to verified quota_scope and quota_deadline decisions.
     fn pause(&self, reason: Option<&str>) -> Option<Pause> {
         let status = self.failure.http_status()?;
         let exhausted = self.remaining == Some(0);
@@ -1923,6 +2019,7 @@ impl ResponseDiagnostics {
         Some(Pause { bucket, until })
     }
 
+    // verus-boundary 739284c816c86975d7302283f3707c26c446c99c9ec9af1c1f97b88274b66e0c Reports the observed deadline to the task and its durable quota actor before another GitHub request.
     async fn report(&self, pause: Pause) -> Result<(), Failure> {
         if self
             .failure
@@ -1944,6 +2041,7 @@ impl ResponseDiagnostics {
         Ok(())
     }
 
+    // verus-boundary a2c9b4155f139a1698bbd6d5db837c6552fe3a94ff5af69c9d4340b7af06bdbf Records a recognized GitHub limit in the response diagnostic and persists the pause using the gate.
     pub(crate) async fn note_reported_rate_limit(&mut self, reason: Option<&str>) {
         if let Some(pause) = self.pause(reason) {
             super::note_publisher_rate_limit(pause.until);
@@ -1957,16 +2055,19 @@ impl ResponseDiagnostics {
     }
 }
 
+// verus-boundary 8505fb104daff08363dc22d403fe2444e639a30c201994e05d7071d082f99e62 Converts the MongoDB UTC clock from milliseconds to Unix seconds for quota calculations.
 pub(super) fn now_seconds() -> i64 {
     mongodb::bson::DateTime::now()
         .timestamp_millis()
         .div_euclid(1000)
 }
 
+// verus-boundary 4a7928fd1f108da74e59bc8a9e9587e454ae80a94e4aebab41cbb66745cf422a Extracts a UTF-8 HTTP header by name from the reqwest response.
 fn header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     headers.get(name)?.to_str().ok()
 }
 
+// verus-boundary 790fe3ab1429ebfe1159594e45d36cf27ddf0bb49c6cce3db1e350d2836e6c07 Translates GitHub's recognized REST messages and GraphQL error codes into bounded diagnostic strings.
 pub(crate) fn github_reason(error: &Value) -> Option<&'static str> {
     // GitHub can interpolate request data in messages. Keep recognizable causes
     // and GraphQL codes without writing arbitrary provider text to logs.
@@ -2020,6 +2121,7 @@ enum JsonReadError {
 }
 
 impl JsonReadError {
+    // verus-boundary 90e7baf37975ea96b4ac90896d1c0c3b02d2fb02b83677aea212002856c9dcb8 Renders a JSON stream failure as its stable tracing event detail.
     fn detail(&self) -> &'static str {
         match self {
             Self::Body(_) => "body_read_failed",
@@ -2029,6 +2131,7 @@ impl JsonReadError {
         }
     }
 
+    // verus-boundary 07f1149c6430e7eb5f8d55fc829faca22e5b01cad337cfa8f44a809354be13f3 Preserves a reqwest body transport error when mapping to the provider failure record.
     fn failure(self, failure: Failure) -> Failure {
         match self {
             Self::Body(cause) => failure.with_transport_error(cause),
@@ -2037,6 +2140,7 @@ impl JsonReadError {
     }
 }
 
+// verus-boundary a24f4eb040f1173653ac7f4c0a23d557a451b5847a27a8624cc8743a3b0953b7 Decodes a bounded reqwest byte stream through serde and maps empty, oversized or invalid responses.
 async fn read_json<T: DeserializeOwned>(
     mut response: Response,
     limit: usize,
@@ -2049,7 +2153,7 @@ async fn read_json<T: DeserializeOwned>(
     }
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(JsonReadError::Body)? {
-        if chunk.len() > limit - bytes.len() {
+        if !crate::repository_policy::body_fits(bytes.len(), chunk.len(), limit) {
             return Err(JsonReadError::Limit);
         }
         bytes.extend_from_slice(&chunk);
@@ -2060,6 +2164,7 @@ async fn read_json<T: DeserializeOwned>(
     serde_json::from_slice(&bytes).map_err(|_| JsonReadError::Invalid)
 }
 
+// verus-boundary 5d0cfa829526da6e4ebe3b028e450b340611d1ad1835a612b61b41eae703c92b Delegates the expected HTTP status check to the provider diagnostic reader.
 pub(crate) async fn expect_status(
     response: Response,
     status: StatusCode,
@@ -2068,6 +2173,7 @@ pub(crate) async fn expect_status(
     expect_status_for(response, status, code, None).await
 }
 
+// verus-boundary 693aeceb0fbc57b4cbf18bfb49ea45b5e71598d4eb3deac10667a822fa6d62a2 Checks the reqwest response code and invokes bounded error-body decoding on a difference.
 pub(crate) async fn expect_status_for(
     response: Response,
     status: StatusCode,
@@ -2087,6 +2193,7 @@ pub(crate) async fn expect_status_for(
     .await)
 }
 
+// verus-boundary 0a15453806af41e5d8fcc68c9a1e45d05673383231554d9c39b7769056545a8c Captures the failing GitHub response under the original deadline and persists observed rate limits.
 async fn response_failure(
     response: Response,
     status: StatusCode,
@@ -2129,6 +2236,7 @@ struct PendingFailure<'a> {
 }
 
 impl Drop for PendingFailure<'_> {
+    // verus-boundary c273f64dd7d1d73c1dfb04ef5542677dcee03775f0e60cda9d4764659c0dfeed Logs a cancelled reqwest error-body read when its guard leaves scope before completion.
     fn drop(&mut self) {
         if !self.completed {
             self.diagnostic
@@ -2137,6 +2245,7 @@ impl Drop for PendingFailure<'_> {
     }
 }
 
+// verus-boundary 78136257eccc1776ac622fc371a38daf8371863702a68b8f03149fcadc964190 Deserializes GitHub's commit and checks the canonical commit and tree SHA strings through valid_sha.
 async fn decode_commit(response: Response, error: FailureCode) -> Result<Commit, Failure> {
     let commit: Commit = decode(response, StatusCode::OK, error).await?;
     if valid_sha(&commit.sha) && valid_sha(&commit.commit.tree.sha) {
@@ -2146,6 +2255,7 @@ async fn decode_commit(response: Response, error: FailureCode) -> Result<Commit,
     }
 }
 
+// verus-boundary 695d11b34f8b052852e83a0f429b55c0cbd5a1d064c1cdbcf605b45d53188a6d Races the delayed GitHub commit read and its body against the original Tokio deadline.
 async fn retry_initial_commit(
     request: RequestBuilder,
     delay: Duration,
@@ -2179,6 +2289,7 @@ async fn retry_initial_commit(
     }
 }
 
+// verus-boundary f31cfc16a4b10cdea82ee07a322c89432f5b7eb6b480ba4ed457f7c5b7199317 Handles a newly generated branch's transient response and preserves diagnostics until the next scheduled read.
 async fn decode_initial_commit(response: Response, deadline: Instant) -> Result<Commit, Failure> {
     let code = FailureCode::InitialTreeUnavailable;
     match response.status() {
@@ -2197,10 +2308,12 @@ async fn decode_initial_commit(response: Response, deadline: Instant) -> Result<
     }
 }
 
+// verus-boundary 9519f401a94ac4d08797f50954a279d713418653ed34cefd13949b31c0d56626 Extracts the bounded diagnostic category from the decoded GitHub error body.
 fn response_reason(body: &Value) -> Option<&'static str> {
     github_reason(body).or_else(|| body["errors"].as_array()?.iter().find_map(github_reason))
 }
 
+// verus-boundary 73f7261db8402cb3b47e9b58b4e36a66079628993460483164c684c656f1e021 Sends a scoped GitHub request and decodes its body against the expected status.
 pub(super) async fn read<T: DeserializeOwned>(
     request: RequestBuilder,
     status: StatusCode,
@@ -2210,6 +2323,7 @@ pub(super) async fn read<T: DeserializeOwned>(
     decode(response, status, error).await
 }
 
+// verus-boundary 1aa8cf67ab01629f3bb1552b176bcbdbebaf0f2f9486582dd4aebe03494d9a09 Forwards the reqwest response to the operation-aware bounded JSON decoder.
 pub(super) async fn decode<T: DeserializeOwned>(
     response: Response,
     status: StatusCode,
@@ -2218,6 +2332,7 @@ pub(super) async fn decode<T: DeserializeOwned>(
     decode_for(response, status, error, None).await
 }
 
+// verus-boundary 576954a342337bffd9cc12637f7a4159531b8c0101e488167b2ee6a7da473d86 Handles status, diagnostic logging and JSON deserialization for the specified GitHub operation.
 pub(crate) async fn decode_for<T: DeserializeOwned>(
     response: Response,
     status: StatusCode,
@@ -2234,6 +2349,7 @@ pub(crate) async fn decode_for<T: DeserializeOwned>(
         })
 }
 
+// verus-boundary 9106333ad47a49b9c2df390ad50e50c1c4b2f61671806e604df71cafb20311ba Checks HTTP and GraphQL-level errors and retains the operation-specific GitHub diagnostic.
 async fn read_graphql(
     request: RequestBuilder,
     operation: &'static str,
@@ -2432,7 +2548,7 @@ mod proof_merge_rules_tests {
         let before = mongodb::bson::DateTime::now()
             .timestamp_millis()
             .div_euclid(1000);
-        super::super::PUBLISHER_RETRY_AT
+        super::super::publisher_retry_key()
             .scope(std::cell::Cell::new(None), async {
                 let result = read_graphql(
                     RequestBuilder::external(reqwest::Client::new().post(endpoint)),

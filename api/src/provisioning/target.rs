@@ -200,6 +200,7 @@ pub(crate) const PAPER_POLICIES: [PaperPolicy; 14] = [
     },
 ];
 
+// verus-boundary b610a954e05608e280d6929210a7abab63e83f117aa9921a055749d26b00f7be Reads the harness revision from the JSON registry and looks up its registered site-review capability.
 fn supports_site_review(registry: &Value) -> bool {
     registry["harness_revision"]
         .as_str()
@@ -207,6 +208,7 @@ fn supports_site_review(registry: &Value) -> bool {
         .is_some_and(|policy| policy.supports_site_review)
 }
 
+// verus-boundary 53560b1fb13cfab30d09dcb5606a4d497c92e4d312ceee7c0299d86f10f21bd0 Resolves the pinned checker revision against the table of supported Mathesis releases.
 pub(crate) fn paper_policy(checker: &str) -> Option<&'static PaperPolicy> {
     PAPER_POLICIES
         .iter()
@@ -225,6 +227,7 @@ pub(crate) struct PublisherRun<'a> {
     pub event: &'a str,
 }
 
+// verus-boundary aa8ad1eb92a96dd365c3eda4503e12ea032a67e8e695776930eb4ffafe2463e1 Rereads the provider run, applies matches_run and validates the preserved source and target before returning admission.
 pub(super) async fn read_after_publisher(
     reader: &ReadSession<'_>,
     repository: &Repository,
@@ -325,6 +328,7 @@ pub(super) struct Target {
     elaboration_run_attempt: u64,
 }
 
+// verus-boundary 964acb0c3b3100dba51ea5e871eef9582e232ed3a03ba6c8e7f8ca2eae0ac6eb Constructs commit-pinned GitHub manuscript and Lean links after validating the revision bytes.
 pub(crate) fn review_material_urls(root: &Url, sha: &str) -> Option<(String, String)> {
     if !valid_sha(sha) {
         return None;
@@ -335,6 +339,7 @@ pub(crate) fn review_material_urls(root: &Url, sha: &str) -> Option<(String, Str
     Some((blob(MANUSCRIPT)?, blob(TARGET_LEAN)?))
 }
 
+// verus-boundary d9d8c488abb3c193cc40aa4c4f8f9164dfb10afe10b8ae789e82976f4b70cb39 Constructs the GitHub tree link to the publication directory using the validated commit SHA.
 pub(crate) fn publication_url(root: &Url, sha: &str) -> Option<String> {
     if !valid_sha(sha) {
         return None;
@@ -346,6 +351,7 @@ pub(crate) fn publication_url(root: &Url, sha: &str) -> Option<String> {
     .ok()
 }
 
+// verus-boundary db6e3f6126822b4711cefae719703ae1af2656e61015d50e86e5ff86e9f8dbaf Serializes either the supplied Lean file or the Mathlib proposition wrapper for the Mathesis verifier.
 pub(crate) fn lean_file(frozen: &Frozen) -> Cow<'_, str> {
     match frozen.lean_input_kind {
         LeanInputKind::File => Cow::Borrowed(&frozen.lean_statement),
@@ -356,6 +362,7 @@ pub(crate) fn lean_file(frozen: &Frozen) -> Cow<'_, str> {
     }
 }
 
+// verus-boundary abbea90674d4e43f328ca8f8aac046647b8fa5bf4ad1cd559963a55855890be3 Renders the frozen publication's preparation guide as Markdown for the topic repository.
 fn publication_readme(frozen: &Frozen) -> String {
     let mut readme = String::from("# Lean4Human publication\n\n**Status: preparing**\n\n");
     readme.push_str(if frozen.target_registration.is_some() {
@@ -383,6 +390,7 @@ fn publication_readme(frozen: &Frozen) -> String {
     readme
 }
 
+// verus-boundary 4eb3025da898a1837349cad7e147fd5c7e2e835b8fe737c5824544f08a7d7f4a Appends the revised attribution and Chinese source fields to the manuscript from the frozen record.
 fn revised_source_sections(frozen: &Frozen, manuscript: &mut String) {
     let Some(revision) = &frozen.manuscript else {
         return;
@@ -407,6 +415,7 @@ fn revised_source_sections(frozen: &Frozen, manuscript: &mut String) {
     }
 }
 
+// verus-boundary 88b89c294bd213447929d01dc16b9a0a9be841fca1e857d6e6e05b5a6b644038 Maps the three canonical manuscript section headings to their frozen text values.
 fn source_sections(frozen: &Frozen) -> [(&'static str, &String); 3] {
     [
         ("Original statement", &frozen.statement),
@@ -415,6 +424,7 @@ fn source_sections(frozen: &Frozen) -> [(&'static str, &String); 3] {
     ]
 }
 
+// verus-boundary a650395aba6904dfc3c2eb9f7815754706540778d7878c6b61271df66ab4a6aa Serializes frozen source sections, optional revisions and template guide as the committed manuscript bytes.
 pub(crate) fn publication_manuscript(frozen: &Frozen, template_guide: &[u8]) -> Vec<u8> {
     let mut manuscript = format!("# {}\n", frozen.title);
     for (label, value) in source_sections(frozen) {
@@ -446,6 +456,7 @@ pub(super) struct Workspace {
     pub publication_commit: String,
 }
 
+// verus-boundary a7c7e3b67bebf73858b38f1f72919a24e4935d9b523ad4c586ec9084b138489b Reconciles the template registry, publication files and immutable GitHub revisions before submitting an initialization commit.
 pub(super) async fn initialize(
     session: &Session<'_>,
     repository: &Repository,
@@ -622,6 +633,7 @@ pub(super) async fn initialize(
 
 // A native registry row names an existing source commit. Persist the source commit
 // before this CAS so recovery can never substitute the registration commit for it.
+// verus-boundary 9d9399888cc00ab3a67ef29fe1f12fd16f4a5a8dfc1eb8bbd31f3a2a2cd26a44 Rechecks the preparation tree and registers the frozen Mathesis target through GitHub.
 pub(super) async fn register(
     session: &Session<'_>,
     repository: &Repository,
@@ -652,6 +664,7 @@ pub(super) async fn register(
     commit_registration(session, repository, workspace, lean).await
 }
 
+// verus-boundary 2d6e299865284aa40a8538f27ed918c1178afa19be19021f0bb3c73472f50810 Serializes the changed registry and Lean file and commits them against the expected branch head.
 async fn commit_registration(
     session: &Session<'_>,
     repository: &Repository,
@@ -689,6 +702,7 @@ async fn commit_registration(
     Ok(workspace)
 }
 
+// verus-boundary 8df3300971a607dec9ac8f87d86062fbf06bfc3c9ae31ec579d5a186780eea03 Reads the pinned manuscript and constructs the Mathesis target entry for this frozen registration.
 async fn registered_entry(
     reader: &ReadSession<'_>,
     repository: &Repository,
@@ -720,6 +734,7 @@ async fn registered_entry(
     }))
 }
 
+// verus-boundary b1f84509a15cab7ffd0a9a9ba0b1204bde8221364d72064dc511591380242344 Retrieves the frozen registry and manuscript and asks Mathesis to validate the submitted review packet.
 pub(super) async fn validate_review(
     reader: &ReadSession<'_>,
     repository: &Repository,
@@ -803,6 +818,7 @@ pub(crate) struct ReviewInputError {
 }
 
 impl ReviewInputError {
+    // verus-boundary 22ca76a4879c16757a48ced03dcf96f67b5b8ad42084367856099e59e81644fe Pairs an API diagnostic code with its JSON Pointer into the submitted review packet.
     fn new(code: &'static str, path: &str) -> Self {
         Self {
             code: crate::invalid(code),
@@ -812,6 +828,7 @@ impl ReviewInputError {
 }
 
 impl From<ReviewInputError> for crate::JsonError {
+    // verus-boundary ea2ff2d01ddb2260fbd22bc66f87ca7dfb9ba74cf85810e6f56002b17bbd9add Serializes the review diagnostic and its JSON Pointer into the Axum error response.
     fn from(error: ReviewInputError) -> Self {
         (
             error.code.0,
@@ -821,6 +838,7 @@ impl From<ReviewInputError> for crate::JsonError {
 }
 
 // Report the first rejected key using an RFC 6901 pointer into the submitted packet.
+// verus-boundary d6c0a78d00689c3112116f7631eecdd366b635325846084cce4c53c14706b16a Checks the Mathesis packet's JSON object fields and encodes the first unknown field as an RFC 6901 path.
 fn review_fields(
     object: &Value,
     allowed: &[&str],
@@ -837,6 +855,7 @@ fn review_fields(
     Ok(())
 }
 
+// verus-boundary 64331e21a1994adfbb2dbcd5146c1b7459b2c67c799befe326a71cb6606ad7a1 Fills submission JSON from the pinned source and target, then binds the canonical Mathesis proposal digest into its audit.
 pub(crate) fn complete_review_packets(
     review: &mut crate::publishing::SourceReview,
     expected: &Value,
@@ -966,14 +985,17 @@ pub(crate) fn complete_review_packets(
     Ok(())
 }
 
+// verus-boundary 3c99c18d8bd85fc5c4e87ae1058ed5fdf1de1c12ec00db94e3619325f8ea327d Compares the serialized target registry against the expected frozen target before the GitHub transition.
 fn validate_registration(registry: &Value, expected: &Value) -> Result<(), Failure> {
     let rows = registry["targets"].as_object().ok_or(WORKSPACE)?;
     let entry = rows.get(TARGET_ID).ok_or(WORKSPACE)?;
     require(
-        rows.len() == 1
-            && ["kind", "source", "target_digest", "reading"]
+        crate::repository_policy::frozen_registration(
+            rows.len(),
+            ["kind", "source", "target_digest", "reading"]
                 .into_iter()
                 .all(|key| entry[key] == expected[key]),
+        ),
         WORKSPACE,
     )?;
     require(
@@ -982,6 +1004,7 @@ fn validate_registration(registry: &Value, expected: &Value) -> Result<(), Failu
     )
 }
 
+// verus-boundary 09a2aa93f500b3c5436a0e54617897628a9ec3d50b95e013b8787069bfe78758 Retrieves the pinned template answers and constructs the rebound repository registry for this publication.
 async fn workspace_base(
     session: &ReadSession<'_>,
     repository: &Repository,
@@ -1012,6 +1035,7 @@ async fn workspace_base(
     Ok((rebound, answers))
 }
 
+// verus-boundary c1468f279a5b3ce4f027a7d237a2989c19be03441fc2bc1fdc64ac4f134a072f Confirms the publication commit ancestry and retrieves the initialized registry and answer files from GitHub.
 async fn read_initialized(
     session: &ReadSession<'_>,
     repository: &Repository,
@@ -1041,6 +1065,7 @@ async fn read_initialized(
     })
 }
 
+// verus-boundary 0cb28a461b0753ba8c7a660cc331f673163ec29bcc96d2e67fd1134ee84709ce Reads the target registry and rebound answer files at a fixed revision and verifies their ancestry.
 async fn rebound_registry(
     session: &ReadSession<'_>,
     repository: &Repository,
@@ -1087,12 +1112,17 @@ struct TreeEntry {
 }
 
 impl GitTree {
+    // verus-boundary d505fae7403bce080fccac5f5a9f9cc8f290c0b5f4dab94d64d305176a0894d9 Interprets Git tree modes, blob paths and intermediate directory entries from GitHub's recursive tree response.
     fn regular_file(&self, path: &str) -> Result<bool, Failure> {
         let mut found = false;
         for entry in &self.tree {
             if entry.path == path {
                 require(
-                    !found && entry.kind == "blob" && entry.mode == "100644",
+                    crate::repository_policy::regular_blob(
+                        found,
+                        entry.kind == "blob",
+                        entry.mode == "100644",
+                    ),
                     WORKSPACE,
                 )?;
                 found = true;
@@ -1100,13 +1130,20 @@ impl GitTree {
                 .strip_prefix(&entry.path)
                 .is_some_and(|tail| tail.starts_with('/'))
             {
-                require(entry.kind == "tree" && entry.mode == "040000", WORKSPACE)?;
+                require(
+                    crate::repository_policy::directory_tree(
+                        entry.kind == "tree",
+                        entry.mode == "040000",
+                    ),
+                    WORKSPACE,
+                )?;
             }
         }
         Ok(found)
     }
 }
 
+// verus-boundary 89ed117834718f78363b0cf1e747c36c90dd54eecb7e7f1a0ab8ca5ae1f3fc93 Retrieves a recursive GitHub tree for the checked revision and rejects truncated provider results.
 async fn git_tree(
     session: &ReadSession<'_>,
     repository: &Repository,
@@ -1123,6 +1160,7 @@ async fn git_tree(
     Ok(tree)
 }
 
+// verus-boundary 59ae786581c1b90462ca79fd7f72162e63affd3736c48518e4475eef0ae27353 Computes GitHub file additions against the current and initial trees, preserving existing registered files.
 async fn publication_additions(
     session: &ReadSession<'_>,
     repository: &Repository,
@@ -1184,12 +1222,14 @@ struct FileMapPath {
 
 const DATA_CLASSIFICATION: &str = r#", "verification": {"role": "data", "roots": []}"#;
 
+// verus-boundary e60f7afeac4d716c1b100c517ba068c128b9efca8c5a6bb9b7d86e7dcbd0f1d7 Encodes one generated publication path as a Mathesis FILEMAP JSON row.
 fn publication_row(path: &str) -> String {
     format!(
         r#"{{"path": "{path}", "owner": "verification", "surface": "product", "cost": "unmeasured", "edges": [{{"kind": "runtime-input", "to": "file:{PROOF_WORKFLOW}"}}, {{"kind": "test-execution", "to": "test:tbook"}}]{DATA_CLASSIFICATION}}}"#,
     )
 }
 
+// verus-boundary e62a7732154b7181d669bb60b10ba304c57f2364375160aae252d588029ed8cb Augments the serialized FILEMAP with the generated publication files and optional source additions.
 fn register_publication(
     contents: &[u8],
     canonical_target: bool,
@@ -1201,6 +1241,7 @@ fn register_publication(
     register_paths(contents, &generated)
 }
 
+// verus-boundary 0379a146321a1b071b291138c28c0b9f0a2c64181dc9dc0184664327f9d35e7e Edits the raw JSON offsets for generated FILEMAP paths while retaining unrelated existing bytes.
 fn register_paths(contents: &[u8], generated: &[&str]) -> Result<Option<String>, Failure> {
     let text = std::str::from_utf8(contents).map_err(|_| WORKSPACE)?;
     let filemap: FileMap<'_> = serde_json::from_str(text).map_err(|_| WORKSPACE)?;
@@ -1306,6 +1347,7 @@ fn register_paths(contents: &[u8], generated: &[&str]) -> Result<Option<String>,
     Ok(Some(result))
 }
 
+// verus-boundary cd550530d3714e12b417830abb74eeb8693e16098a3f32ff743203c49687f1ed Builds the public target from the verified registry, owner admission, elaboration evidence and GitHub paths.
 pub(super) async fn read_ready(
     session: &ReadSession<'_>,
     repository: &Repository,
@@ -1364,6 +1406,7 @@ pub(super) async fn read_ready(
     }))
 }
 
+// verus-boundary 338f7fea5af685d9b4d62ec73d06cf2ddca04effb04356febae026d9c0d0232a Decodes the target registry and applies the verified target selection decision to its primary, state and kind.
 fn ready_target(registry: &Value) -> Result<Option<(&str, &Value)>, Failure> {
     let rows = registry["targets"].as_object().ok_or(WORKSPACE)?;
     use crate::publication_policy::{target, Target as Admission};
@@ -1392,6 +1435,7 @@ fn ready_target(registry: &Value) -> Result<Option<(&str, &Value)>, Failure> {
     }
 }
 
+// verus-boundary 02c20191c849939c5cdb10179b0a10ade624143230c48d15199899ba4cfab24f Decodes the pinned JSON registry against the release-specific repository, branch and environment schema.
 fn workspace_registry(bytes: &[u8], repository: &str, branch: &str) -> Result<Value, Failure> {
     let registry: Value = serde_json::from_slice(bytes).map_err(|_| WORKSPACE)?;
     let keys = registry.as_object().ok_or(WORKSPACE)?.keys();
@@ -1428,6 +1472,7 @@ fn workspace_registry(bytes: &[u8], repository: &str, branch: &str) -> Result<Va
     Ok(registry)
 }
 
+// verus-boundary 86018f93634aace68d18f486dd0ac8b72703bddaedbefbf654c3d6566a1358f5 Rewrites the single template repository entry in the answer file while preserving quoting and line endings.
 fn rebind_answers(bytes: &[u8], repo: &str) -> Result<Vec<u8>, Failure> {
     let text = std::str::from_utf8(bytes).map_err(|_| WORKSPACE)?;
     let mut result = String::with_capacity(text.len());
@@ -1457,6 +1502,7 @@ fn rebind_answers(bytes: &[u8], repo: &str) -> Result<Vec<u8>, Failure> {
     Ok(result.into_bytes())
 }
 
+// verus-boundary 5bfc8f3968a7287cf0c22e5b1bed4bbc24a57efa9a1ded0cd05610e62a015038 Encodes a GitHub GraphQL file addition with its repository path and base64 contents.
 fn addition(path: &str, bytes: &[u8]) -> Value {
     json!({"path":path,"contents":STANDARD.encode(bytes)})
 }
@@ -1469,6 +1515,7 @@ pub(super) use source_correction::{apply_source_correction, check_source_correct
 mod source_review;
 pub(in crate::provisioning) use source_review::{deliver_source_review, source_review_branch};
 
+// verus-boundary 22780d59aea5ba1b4b4e318a31b0bf7d8f855a580e126944fbbb5c22874abf79 Fetches the PR, actor authority, audit and source files and applies owner_admission and supports_source.
 async fn read_owner_admission(
     session: &ReadSession<'_>,
     repo: &Repository,
@@ -1633,6 +1680,7 @@ async fn read_owner_admission(
     Ok(number)
 }
 
+// verus-boundary 505f5af77ead27b87a014f3e66480b2bb55a1122708b6f5e281d55d02bca5bfc Cross-checks preserved release bytes, workflow fingerprints and GitHub attempts with matches_run, elaborated and artifact_binding.
 async fn read_elaboration(
     session: &ReadSession<'_>,
     repo: &Repository,
@@ -1757,17 +1805,20 @@ async fn read_elaboration(
     let mut matching = artifacts.iter().filter(|row| row["name"] == artifact_name);
     if let Some(artifact) = matching.next() {
         require(
-            matching.next().is_none()
-                && artifact["digest"] == execution["artifact_digest"]
-                && artifact["workflow_run"]["id"] == run_id
-                && artifact["workflow_run"]["head_sha"] == head
-                && artifact["workflow_run"]["repository_id"] == repo.id,
+            crate::repository_policy::artifact_binding(
+                artifact["workflow_run"]["head_sha"] == head,
+                artifact["workflow_run"]["id"] == run_id,
+                artifact["workflow_run"]["repository_id"] == repo.id,
+                matching.next().is_none(),
+                artifact["digest"] == execution["artifact_digest"],
+            ),
             ADMISSION,
         )?;
     }
     Ok(Some((run_id, attempt)))
 }
 
+// verus-boundary 32cb586a6993cea2798260a3356e4f7ec653bc8ee157b56b1515653adc8f4f2c Decodes GitHub workflow-run JSON into the typed facts consumed by matches_run.
 fn run_evidence(
     run: &Value,
     head: bool,
@@ -1793,22 +1844,26 @@ fn run_evidence(
     }
 }
 
+// verus-boundary 78cdc245f0fe83917652ad8577575c67db597fbab6c4533be56fb286e0e00e14 Matches GitHub job names and step conclusions and requires them jointly through required_job.
 fn successful_job(jobs: &Value, name: &str, required_steps: &[&str]) -> bool {
     jobs["jobs"].as_array().is_some_and(|rows| {
         rows.iter().any(|job| {
-            job["name"] == name
-                && job["conclusion"] == "success"
-                && job["steps"].as_array().is_some_and(|steps| {
+            crate::repository_policy::required_job(
+                job["name"] == name,
+                job["conclusion"] == "success",
+                job["steps"].as_array().is_some_and(|steps| {
                     required_steps.iter().all(|name| {
                         steps
                             .iter()
                             .any(|step| step["name"] == *name && step["conclusion"] == "success")
                     })
-                })
+                }),
+            )
         })
     })
 }
 
+// verus-boundary ca4a2d49503e3a149425d89d67961b64f34c6e9e849a531055cd6901d7b8897f Finds the unique release asset, applies release_asset, fetches its bytes and checks asset_integrity.
 async fn asset(
     session: &ReadSession<'_>,
     repo: &Repository,
@@ -1821,7 +1876,12 @@ async fn asset(
     let id = positive(&asset["id"])?;
     let size = positive(&asset["size"])?;
     require(
-        matching.next().is_none() && actions_bot(&asset["uploader"]) && size <= MAX_RECORD as u64,
+        crate::repository_policy::release_asset(
+            matching.next().is_none(),
+            actions_bot(&asset["uploader"]),
+            size,
+            MAX_RECORD as u64,
+        ),
         ADMISSION,
     )?;
     let request = session
@@ -1852,16 +1912,26 @@ async fn asset(
     };
     let bytes = read_bytes(response, size as usize).await?;
     require(
-        bytes.len() == size as usize && asset["digest"] == format!("sha256:{}", sha256(&bytes)),
+        crate::repository_policy::asset_integrity(
+            bytes.len(),
+            size as usize,
+            asset["digest"] == format!("sha256:{}", sha256(&bytes)),
+        ),
         ADMISSION,
     )?;
     Ok(bytes)
 }
 
+// verus-boundary ce28520d8e352471936cfdaff477d341b3bdead818b7086452be0e174e53e090 Maps GitHub user JSON into the fixed login, type and numeric ID used by actions_uploader.
 fn actions_bot(value: &Value) -> bool {
-    value["id"] == 41898282 && value["login"] == "github-actions[bot]" && value["type"] == "Bot"
+    crate::repository_policy::actions_uploader(
+        value["id"].as_u64().unwrap_or_default(),
+        value["login"] == "github-actions[bot]",
+        value["type"] == "Bot",
+    )
 }
 
+// verus-boundary 63de4e91afd583681a6934b58ff884aed2dca2283a22c27898f08df02919fb79 Fetches a repository-relative JSON document using the authenticated read session.
 async fn repository_json(
     session: &ReadSession<'_>,
     repo: &Repository,
@@ -1870,10 +1940,12 @@ async fn repository_json(
     provider_json(session.target_read(repo, path)).await
 }
 
+// verus-boundary 4e582850f023b62513ea0fe79e8ea29fa2007d00637abbad879bf7ba57ca7bcb Decodes an HTTP 200 provider JSON response with the target reader's failure code.
 async fn provider_json(request: RequestBuilder) -> Result<Value, Failure> {
     read(request, StatusCode::OK, READ).await
 }
 
+// verus-boundary 0185808646aa519dbe905d4f70cc8d938e1b1cab6b422474ed81f4edb1ec0a4f Asks GitHub for the merge base of two revisions to establish ancestry of the fixed commit.
 async fn ancestor(
     session: &ReadSession<'_>,
     repo: &Repository,
@@ -1888,6 +1960,7 @@ async fn ancestor(
     Ok(comparison["merge_base_commit"]["sha"] == from)
 }
 
+// verus-boundary 3d5c101c90f3a58b261a663cf9ab796ccea950ae3319f0db54b573841111edf3 Uses a pinned GitHub contents request and optional shared Kameo ticket to retrieve the file bytes.
 async fn file(
     session: &ReadSession<'_>,
     repo: &Repository,
@@ -1924,9 +1997,14 @@ async fn file(
     }
 }
 
+// verus-boundary 221d10fb4e03cfe5c7acc26a9697e269637fe420e3f021b3f17d509117aa0fd2 Applies pinned_file to GitHub Contents metadata and decodes and size-checks its base64 bytes.
 fn file_bytes(record: &Value, path: &str) -> Result<Vec<u8>, Failure> {
     require(
-        record["type"] == "file" && record["path"] == path && record["encoding"] == "base64",
+        crate::repository_policy::pinned_file(
+            record["path"] == path,
+            record["type"] == "file",
+            record["encoding"] == "base64",
+        ),
         READ,
     )?;
     let content = record["content"]
@@ -1940,6 +2018,7 @@ fn file_bytes(record: &Value, path: &str) -> Result<Vec<u8>, Failure> {
     Ok(bytes)
 }
 
+// verus-boundary 020ffd030563d4c33d0d49c2107b7a9097c87933e5fe069552210f236bceb8eb Reads the reqwest stream under body_fits and propagates response diagnostics on a failed or oversized body.
 async fn read_bytes(mut response: reqwest::Response, limit: usize) -> Result<Vec<u8>, Failure> {
     if response.status() != StatusCode::OK {
         return decode(response, StatusCode::OK, READ).await;
@@ -1950,7 +2029,7 @@ async fn read_bytes(mut response: reqwest::Response, limit: usize) -> Result<Vec
         diagnostic.log(StatusCode::OK, None, "body_read_failed", None);
         READ
     })? {
-        if chunk.len() > limit - bytes.len() {
+        if !crate::repository_policy::body_fits(bytes.len(), chunk.len(), limit) {
             diagnostic.log(StatusCode::OK, None, "body_too_large", None);
             return Err(ADMISSION.into());
         }
@@ -1959,6 +2038,7 @@ async fn read_bytes(mut response: reqwest::Response, limit: usize) -> Result<Vec
     Ok(bytes)
 }
 
+// verus-boundary d42ad808a7fcd60e08aec6623a8e6260a05d58865568fa521769dd0eaede451d Hashes the original bytes with ring and renders the SHA-256 digest as lowercase hexadecimal.
 fn sha256(bytes: &[u8]) -> String {
     digest(&SHA256, bytes)
         .as_ref()
@@ -1967,21 +2047,26 @@ fn sha256(bytes: &[u8]) -> String {
         .collect()
 }
 
+// verus-boundary 4da4e013d41322c65de83d83a212fbeb61efd30df9ebbdce80b062b16084f86f Decodes the SHA-256 field width and applies identifier_field to its lowercase hexadecimal bytes.
 fn sha256_string(input: &str) -> bool {
     input.len() == 64
-        && input
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        && crate::repository_policy::identifier_field(
+            input.as_bytes(),
+            crate::repository_policy::IdentifierField::LowerHex,
+        )
 }
 
+// verus-boundary b6b18b4eda00cd143ffc75b6ed1488845429d44a078a3520814188df9347459a Excludes empty or dot path segments and checks the remaining bytes through identifier_field.
 fn component(input: &str) -> bool {
     !input.is_empty()
         && !matches!(input, "." | "..")
-        && input
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+        && crate::repository_policy::identifier_field(
+            input.as_bytes(),
+            crate::repository_policy::IdentifierField::Component,
+        )
 }
 
+// verus-boundary f5f0df2c80f406e9f1155224faf749d58f7f9924bd6c6271c1d3f036da164c82 Decodes a positive unsigned integer from GitHub JSON or reports the admission error.
 fn positive(field: &Value) -> Result<u64, Failure> {
     field
         .as_u64()
@@ -1989,6 +2074,7 @@ fn positive(field: &Value) -> Result<u64, Failure> {
         .ok_or_else(|| ADMISSION.into())
 }
 
+// verus-boundary e78eb9ae9007bd4fc9a6dcf404e8e6f26eeb9c92d85e1dc3be7cd02d8ff7aa7d Extracts the JSON SHA string and validates its canonical byte representation through valid_sha.
 fn commit_sha(field: &Value) -> Result<&str, Failure> {
     field
         .as_str()
@@ -1996,6 +2082,7 @@ fn commit_sha(field: &Value) -> Result<&str, Failure> {
         .ok_or_else(|| ADMISSION.into())
 }
 
+// verus-boundary f68615498d1428c32b172de233470b9bb464408c490094f2f03462d8656b3b74 Maps a failed workspace or admission check into the provider failure returned by its calling operation.
 fn require(valid: bool, failure: FailureCode) -> Result<(), Failure> {
     if valid {
         Ok(())

@@ -292,7 +292,7 @@ pub async fn login(State(a): State<App>, Query(q): Query<HashMap<String, String>
     ))
 }
 
-// verus-boundary 9a1953785dbb88920e17ba2b2b183475a24d041b38f6f6ca08d536c1dbe720ba Queries OIDC discovery, draws state, nonce and PKCE verifier, and seals the registered language and activity destination using flows_to_clear and flow_language.
+// verus-boundary a1cf19b6f0e2b5065d6f4d48c6c4bdba37cb5529811fa4f6133d3ab19d69c9a1 Reads OIDC discovery and the registered locale, then draws and seals the login state, nonce, activity destination and PKCE verifier.
 pub async fn authorize(
     State(a): State<App>,
     h: HeaderMap,
@@ -332,7 +332,7 @@ pub async fn authorize(
         LoginFlow(
             nonce,
             verifier,
-            policy::flow_language(lang.and_then(registered_locale)).map(str::to_owned),
+            lang.and_then(registered_locale).map(str::to_owned),
             q.get("returnTo").map(String::as_str) == Some("agent-activity"),
         ),
         now() + 600,

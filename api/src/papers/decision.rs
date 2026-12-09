@@ -23,6 +23,7 @@ enum Event {
 
 impl Aggregate for Selection {
     type Event = Event;
+    // verus-boundary 738058ffbe65934633c88b5539b71818e9f7d5bbf2e040284a428c399c6e8117 Applies the winner produced by verified paper_selection to the journal aggregate or reports the rejected replay.
     fn apply(&mut self, event: Event) -> StoreResult<()> {
         let Event::WinnerSelected { version } = event;
         let selected = publication_policy::paper_selection(self.winner, Some(version))
@@ -40,6 +41,7 @@ struct Decision {
 struct Choose(Option<ObjectId>);
 impl Message<Choose> for Decision {
     type Reply = Result<Option<ObjectId>>;
+    // verus-boundary d45929347b5ed534512ef7938f6192eefb940cb95f6595653b3a8aa6ccf68ba3 Runs paper_selection in the durable entity and maps journal and transport status to the actor reply.
     async fn handle(&mut self, cmd: Choose, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
         match self
             .state
@@ -59,6 +61,7 @@ impl Message<Choose> for Decision {
 #[derive(Default)]
 pub(crate) struct Decisions(Mutex<HashMap<String, WeakActorRef<Decision>>>);
 impl Decisions {
+    // verus-boundary 4951b09c1c42611dc5230a379439d3653c9bbf35a604c14b258cff1866aacbda Resolves or opens the MongoDB-backed per-slot Kameo entity and sends it the election request.
     async fn choose(
         &self,
         db: &mongodb::Database,
@@ -84,10 +87,12 @@ impl Decisions {
     }
 }
 
+// verus-boundary 43daac37fe16c1800789f94289f718e6e7bb5560a03dbf858b9b92819d85b2d4 Reads the durable slot decision by forwarding an empty candidate to the per-slot entity.
 pub(super) async fn winner(a: &App, slot: &str) -> Result<Option<ObjectId>> {
     a.paper_decisions.choose(&a.store.db, slot, None).await
 }
 
+// verus-boundary 16638d2b00360bcfc08161f6f53822829f763f6d8dd03456616735c5b7d3386a Reads the optional decision slot and compares its durable winner with the MongoDB round ID.
 pub(super) async fn owns(a: &App, row: &Document) -> Result<bool> {
     let Ok(slot) = row.get_str("decisionSlot") else {
         return Ok(false);
@@ -95,6 +100,7 @@ pub(super) async fn owns(a: &App, row: &Document) -> Result<bool> {
     Ok(winner(a, slot).await? == Some(row.get_object_id("_id").map_err(|_| DATA)?))
 }
 
+// verus-boundary 9c491804dd5331898ce7f77d6d89003e2d07c9359e5189ea112cd9064098d876 Applies the verified election and round_update to its guarded MongoDB round transition and durable journal.
 pub(super) async fn apply(a: &App, id: ObjectId) -> Result<()> {
     let rounds = collection(a).await?;
     let Some(row) = rounds
@@ -138,9 +144,10 @@ pub(super) async fn apply(a: &App, id: ObjectId) -> Result<()> {
     let selected = match work {
         "admit" => winner(a, slot).await?,
         "select" => {
-            if usize::try_from(row.get_i32("approvals").map_err(|_| DATA)?).ok()
-                != Some(community::threshold(&row)?)
-            {
+            if !workflow::elect(
+                usize::try_from(row.get_i32("approvals").map_err(|_| DATA)?).ok(),
+                community::threshold(&row)?,
+            ) {
                 return Err(DATA);
             }
             a.paper_decisions
@@ -150,18 +157,22 @@ pub(super) async fn apply(a: &App, id: ObjectId) -> Result<()> {
         _ => return Err(DATA),
     };
     let mut update = doc! {"$unset":{"decisionWork":""}};
-    let changed_to = match selected {
-        Some(chosen) if chosen == id && work == "select" => {
+    let changed_to = match workflow::round_update(
+        selected.map(|chosen| chosen == id),
+        work == "select",
+        recorded_work.is_some(),
+    ) {
+        workflow::RoundUpdate::Verify => {
             update = doc! {"$set":{"status":"verified","active":true,"credits":row.get_array("qualifiedCredits").map_err(|_|DATA)?,"decisionWork":"sweep"},"$unset":{"qualifiedCredits":""},"$inc":{"reviewRevision":1_i64}};
             Some("verified")
         }
-        Some(chosen) if chosen != id => {
+        workflow::RoundUpdate::Supersede => {
             update = doc! {"$set":{"status":"superseded","active":false},"$pull":{"tickets":community::cancellable_tickets(mongodb::bson::DateTime::now())},"$unset":{"qualifiedCredits":"","decisionWork":""},"$inc":{"reviewRevision":1_i64}};
             Some("superseded")
         }
-        None if recorded_work.is_none() => return Ok(()),
-        None if work == "admit" => None,
-        _ => return Err(DATA),
+        workflow::RoundUpdate::Unchanged => return Ok(()),
+        workflow::RoundUpdate::ClearWork => None,
+        workflow::RoundUpdate::Invalid => return Err(DATA),
     };
     if let Some(status) = changed_to {
         update.insert("$push", doc! {"milestones":milestone(status)});
@@ -174,6 +185,7 @@ pub(super) async fn apply(a: &App, id: ObjectId) -> Result<()> {
     Ok(())
 }
 
+// verus-boundary 409a6fa1d45287759712c21a945be5915be029ee6910d3e4da565a6a13cf2d57 Scans durable pending decision work and invokes apply for the recorded rounds.
 pub(super) async fn recover(a: &App) -> Result<()> {
     let mut work = collection(a)
         .await?

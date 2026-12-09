@@ -47,6 +47,7 @@ enum Failure {
 }
 
 impl From<Failure> for ApiError {
+    // verus-boundary 2715cbc35df6316749d3e58e106a1fcd98ce8889efcb529596d13f3f47694a2d Maps typed dispatch actor errors into HTTP status and diagnostic responses.
     fn from(error: Failure) -> Self {
         match error {
             Failure::Restricted => {
@@ -58,6 +59,7 @@ impl From<Failure> for ApiError {
 }
 
 impl Dispatch {
+    // verus-boundary a8eaca298eb81e0d1ccfbafd3c707f8eccfc0541125e083a6c833dda8be362aa Stops and joins the Kameo worker and lease actors for this app instance.
     pub(crate) async fn shutdown(&self, app: &App) -> Result<()> {
         let Some(node) = self.node.get() else {
             return Ok(());
@@ -72,10 +74,12 @@ impl Dispatch {
     }
 }
 
+// verus-boundary 4d2ab76b81199c712997baa4266530b801167cec51b5da166eff50ce8f308b5a Opens the durable MongoDB collection used to locate the dispatch owner.
 fn directory(app: &App) -> Collection<Document> {
     app.store.durable_collection("paperDispatch")
 }
 
+// verus-boundary 7b1f0684f0084879cb48f1e29bfe936ae869a15d60d973484b254bd48115bc2a Queries the current owner reference and incarnation from the MongoDB directory.
 async fn find_owner(collection: &Collection<Document>) -> mongodb::error::Result<Option<Document>> {
     timed_result(
         "dispatch.owner_lookup",
@@ -84,6 +88,7 @@ async fn find_owner(collection: &Collection<Document>) -> mongodb::error::Result
     .await
 }
 
+// verus-boundary 93111ac9e750a0462fa7479c4150ece08af9a6c630e5a5f6fb65b0685c66dfde Builds the MongoDB update pipeline using the server's clock to extend the lease.
 fn renew() -> Document {
     doc! {"$set":{"until":{"$add":["$$NOW",LEASE_MS]}}}
 }
@@ -96,6 +101,7 @@ struct Node {
 }
 
 impl Node {
+    // verus-boundary c4ebc1b70207b7798fec1df95173b69be791a8d3881e14070be9d99afe93cff7 Joins the actor network and registers the lease and assignment workers for the new incarnation.
     async fn start(app: &App) -> Result<Self> {
         let incarnation = uuid::Uuid::new_v4().to_string();
         let network = app.actor_network.clone();
@@ -110,6 +116,7 @@ impl Node {
         })
     }
 
+    // verus-boundary 0cd3a0188f09d737c25b7f81decefdafdea81ca7769e4e5bdb63dbd7a29612d3 Addresses the matching local Kameo incarnation or forwards the request to its remote actor reference.
     async fn send(&self, owner: &Document, account: &str) -> Result<Value> {
         let msg = Assign(account.to_owned());
         if owner.get_str("incarnation").ok() == Some(self.incarnation.as_str()) {
@@ -123,6 +130,7 @@ impl Node {
         timed_result("dispatch.remote", self.send_remote(owner, msg)).await
     }
 
+    // verus-boundary 161a3ea07787fe9f55c81128e034e2a0f3324f6caa7dacafc406f642fe823b1a Deserializes the stored remote actor address, connects to the peer and maps the Kameo reply or error.
     async fn send_remote(&self, owner: &Document, msg: Assign) -> Result<Value> {
         let target: RemoteActorRef<AssignmentActor> =
             rmp_serde::from_slice(owner.get_binary_generic("actor").map_err(|_| DOWN)?)
@@ -150,6 +158,7 @@ impl Node {
         })
     }
 
+    // verus-boundary d4e3e71154c3ab5994d1ad1ec33f95d3fcb715eafec9b186dc2215f12689e888 Serializes the actor endpoint, incarnation and lease renewal as a MongoDB update pipeline.
     fn placement(&self) -> Vec<Document> {
         let mut endpoint = self.endpoint.clone();
         endpoint.insert("incarnation", &self.incarnation);
@@ -157,6 +166,7 @@ impl Node {
     }
 }
 
+// verus-boundary c796219fb9e8312a35a129e114cf4eb65adac96c1cdb7d74d9c79861f67b1ffc Reads or starts the dispatch node, conditionally takes ownership of an expired MongoDB lease and applies takeover_owner before forwarding a losing writer's request.
 pub(crate) async fn claim(app: &App, account: &str) -> Result<Value> {
     // Complete the existing index initialization before publishing or calling a host.
     // Index building on a fresh deployment must not consume message or lease time.
@@ -212,7 +222,10 @@ pub(crate) async fn claim(app: &App, account: &str) -> Result<Value> {
         }
         None => {
             let winner = find_owner(&collection).await?.ok_or(DOWN)?;
-            if previous.is_some() && winner.get_str("incarnation").ok() == previous {
+            if !crate::publication_policy::paper_workflow::takeover_owner(
+                previous.is_some(),
+                winner.get_str("incarnation").ok() == previous,
+            ) {
                 return Err(DOWN);
             }
             winner

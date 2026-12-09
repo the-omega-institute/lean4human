@@ -1,50 +1,7 @@
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-#[derive(
-    Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, ToSchema,
-)]
-#[serde(rename_all = "lowercase")]
-pub(crate) enum TagCategory {
-    Subject,
-    Source,
-    Form,
-    Collection,
-    Status,
-    Background,
-    Contribution,
-}
-
-impl TagCategory {
-    pub(crate) const ALL: [Self; 7] = [
-        Self::Subject,
-        Self::Source,
-        Self::Form,
-        Self::Collection,
-        Self::Status,
-        Self::Background,
-        Self::Contribution,
-    ];
-
-    pub(crate) fn is_editorial(self) -> bool {
-        matches!(
-            self,
-            Self::Subject | Self::Source | Self::Form | Self::Collection
-        )
-    }
-
-    pub(crate) fn as_str(self) -> &'static str {
-        match self {
-            Self::Subject => "subject",
-            Self::Source => "source",
-            Self::Form => "form",
-            Self::Collection => "collection",
-            Self::Status => "status",
-            Self::Background => "background",
-            Self::Contribution => "contribution",
-        }
-    }
-}
+pub(crate) use crate::catalog_policy::portal::TagCategory;
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]
@@ -132,6 +89,7 @@ const SYSTEM_TAGS: &[(TagCategory, &str, &str, &str)] = &[
     ),
 ];
 
+// verus-boundary e9735aefce1c276c3d88b4bb0baa4a7203c839be5567972565372f80b4e4f398 Project the canonical multilingual registry into owned public tag DTOs.
 pub(crate) fn system_tags() -> impl Iterator<Item = Tag> {
     SYSTEM_TAGS.iter().map(|&(category, key, en, zh)| Tag {
         category,
@@ -141,10 +99,11 @@ pub(crate) fn system_tags() -> impl Iterator<Item = Tag> {
     })
 }
 
+// verus-boundary d784e8901e3ccdd33bfa4b8524377a7f55da36d526f9376ae0ff35e8c0d0b0aa Scan protocol registry entries using the verified registered_tag membership predicate.
 pub(crate) fn system_key(category: TagCategory, key: &str) -> bool {
-    SYSTEM_TAGS
-        .iter()
-        .any(|entry| entry.0 == category && entry.1 == key)
+    SYSTEM_TAGS.iter().any(|entry| {
+        crate::catalog_policy::portal::registered_tag(entry.0 == category, entry.1 == key)
+    })
 }
 
 // Bilingual fallbacks for the subjects already used in the public catalog.
@@ -160,31 +119,35 @@ pub(crate) const LEGACY_LABELS: &[(&str, &str, TagCategory)] = &[
 ];
 
 impl Tag {
+    // verus-boundary 52cd09859e47152034e1123bd120e97bdd6270adb657fbabf0b8a540e83281b1 Populate a wire tag using subject_label for the English and Chinese fallbacks.
     pub(crate) fn from_subject(key: &str, english: Option<&str>, chinese: Option<&str>) -> Self {
         let known = known_label(key);
-        let en = english.or(known.map(|entry| entry.0)).unwrap_or(key);
+        let en =
+            crate::catalog_policy::portal::subject_label(english, known.map(|entry| entry.0), key);
         Self {
             key: key.to_owned(),
             category: known.map_or(TagCategory::Subject, |entry| entry.2),
             en: en.to_owned(),
-            zh: chinese
-                .or(known.map(|entry| entry.1))
-                .unwrap_or(en)
-                .to_owned(),
+            zh: crate::catalog_policy::portal::subject_label(
+                chinese,
+                known.map(|entry| entry.1),
+                en,
+            )
+            .to_owned(),
         }
     }
 
+    // verus-boundary bb710549c87b7eec9d0b2c472e4373d8c5acd79927b887e048154412fd51907d Project the verified locale choice onto the two localized strings in the tag DTO.
     pub(crate) fn label(&self, locale: &str) -> &str {
-        if locale == "zh" {
-            &self.zh
-        } else {
-            &self.en
-        }
+        crate::catalog_policy::portal::label(locale == "zh", &self.en, &self.zh)
     }
 
+    // verus-boundary 86cc021f8eebaff39360aef6551f567bcfa22899b63975ce3c6bad5306d619a7 Translate a persisted historical category using the verified subject_category rule.
     pub(crate) fn legacy_subject(&self) -> bool {
-        self.category == TagCategory::Subject
-            || known_label(&self.key).is_some_and(|(_, _, category)| self.category == *category)
+        crate::catalog_policy::portal::subject_category(
+            self.category == TagCategory::Subject,
+            known_label(&self.key).is_some_and(|(_, _, category)| self.category == *category),
+        )
     }
 }
 
@@ -195,12 +158,18 @@ pub(crate) struct TagKeyAlias {
     pub alias: String,
 }
 
+// verus-boundary be74f68209bb4de435993a371bf2538a03535eb02d8933afb45d105bc577137f Normalize the lookup spelling and match localized registry entries using matches_label.
 pub(crate) fn known_label(key: &str) -> Option<&'static (&'static str, &'static str, TagCategory)> {
     LEGACY_LABELS.iter().find(|(en, zh, _)| {
-        *en == key || *zh == key || en.to_ascii_lowercase().replace(' ', "-") == key
+        crate::catalog_policy::portal::matches_label(
+            *en == key,
+            *zh == key,
+            en.to_ascii_lowercase().replace(' ', "-") == key,
+        )
     })
 }
 
+// verus-boundary 8d7def4f776332896b2c0c4bf5708ac6157962c5bd361335e87ad4c3f51ce291 Normalize known wire labels and apply the verified english_key rule to user-supplied spellings.
 pub(crate) fn english_key(key: &str) -> Option<String> {
     if let Some((en, _, _)) = known_label(key) {
         return Some(en.to_ascii_lowercase().replace(' ', "-"));
@@ -219,6 +188,7 @@ pub(crate) fn english_key(key: &str) -> Option<String> {
     valid.then(|| key.to_owned())
 }
 
+// verus-boundary 538652e1bcadd7d8ebcba4e7c0b371d0820e4c5380374e524e649038b008b0d3 Encode ring's SHA-256 of the stored tag spelling as hexadecimal.
 fn legacy_digest(key: &str) -> String {
     use ring::digest::{digest, SHA256};
     digest(&SHA256, key.as_bytes())
@@ -228,10 +198,12 @@ fn legacy_digest(key: &str) -> String {
         .collect()
 }
 
+// verus-boundary 454d1e2b7aa066fbfb589df8834d8919341f87a57b816e0b597454bd53ce4bf0 Convert a stored subject to its canonical key or its digest-qualified representation.
 pub(crate) fn legacy_key(key: &str) -> String {
     english_key(key).unwrap_or_else(|| disambiguated_key(key))
 }
 
+// verus-boundary 375a53dc74ea07c21f8298658053edc560bb21275b2d5a7ddc8e3003f01e4be5 Encode the stored subject as a bounded ASCII stem and SHA-256 for its persistent key.
 pub(crate) fn disambiguated_key(key: &str) -> String {
     // Different translations of one historical key must still resolve to the same filter.
     let english = key
@@ -245,13 +217,15 @@ pub(crate) fn disambiguated_key(key: &str) -> String {
         .first()
         .is_some_and(u8::is_ascii_lowercase)
     {
-        english[..english.len().min(96)].trim_end_matches('-')
+        english[..crate::catalog_policy::portal::subject_stem_length(english.len())]
+            .trim_end_matches('-')
     } else {
         "legacy"
     };
     format!("{stem}-{}", legacy_digest(key))
 }
 
+// verus-boundary d172cca13d73ec7319b7c4b5985821797ad52b3162da690981567df0b4610da3 Decode the first alias in the persisted tag-key mapping with the raw key as fallback.
 pub(crate) fn saved_key<'a>(raw: &'a str, aliases: &'a [TagKeyAlias]) -> &'a str {
     aliases
         .iter()

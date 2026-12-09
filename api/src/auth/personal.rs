@@ -1,32 +1,36 @@
 use super::*;
 
+// verus-boundary b854da713cac3ad62de1cf2e7572afa22e28399ab7d9d9319bef554c83571da1 Normalizes the NyxID key JSON and parsed endpoint origin into the eighteen facts consumed by personal_connection.
 fn personal_connection(row: &Value, id: &str, slug: &str, origin: &str) -> bool {
-    row["id"] == id
-        && row["slug"] == slug
-        && row["credential_source"]["type"] == "personal"
-        && row["is_active"] == true
-        && row["source"] == "custom"
-        && row["catalog_service_id"].is_null()
-        && row["catalog_service_slug"].is_null()
-        && row["node_id"].is_null()
-        && row["has_node_binding"] == false
-        && row["endpoint_url"]
+    policy::personal_connection(policy::PersonalConnection {
+        identity: row["id"] == id,
+        slug: row["slug"] == slug,
+        personal: row["credential_source"]["type"] == "personal",
+        active: row["is_active"] == true,
+        custom: row["source"] == "custom",
+        catalog_id: !row["catalog_service_id"].is_null(),
+        catalog_slug: !row["catalog_service_slug"].is_null(),
+        node_id: !row["node_id"].is_null(),
+        node_binding: row["has_node_binding"] != false,
+        endpoint: row["endpoint_url"]
             .as_str()
             .and_then(|s| endpoint(s, false).ok())
-            .is_some_and(|u| u.path() == "/" && u.origin().ascii_serialization() == origin)
-        && matches!(
+            .is_some_and(|u| u.path() == "/" && u.origin().ascii_serialization() == origin),
+        jwt: matches!(
             row["identity_propagation_mode"].as_str(),
             Some("jwt" | "both")
-        )
-        && row["identity_jwt_audience"] == origin
-        && row["inject_delegation_token"] == true
-        && row["delegation_token_scope"] == "account:read"
-        && row["forward_access_token"] == false
-        && row["auth_method"] == "none"
-        && row["credential_type"] == "none"
-        && row["api_key_id"].is_null()
+        ),
+        audience: row["identity_jwt_audience"] == origin,
+        delegates: row["inject_delegation_token"] == true,
+        scope: row["delegation_token_scope"] == "account:read",
+        forward_disabled: row["forward_access_token"] == false,
+        no_auth: row["auth_method"] == "none",
+        no_credential: row["credential_type"] == "none",
+        no_api_key: row["api_key_id"].is_null(),
+    })
 }
 
+// verus-boundary a617c491ddcb362a66c7f7d5ffba612569cc0bf52450d0cb4368543ef5fe8e14 Verifies JWKS and delegation headers, reads the NyxID key and profile endpoints, and checks the returned claims using personal_token, personal_connection and delegated_profile.
 pub(crate) async fn account_assertion(a: &App, h: &HeaderMap) -> Result<Value> {
     let browser = a.browser.as_ref();
     let (assertion, personal) = a
@@ -42,9 +46,10 @@ pub(crate) async fn account_assertion(a: &App, h: &HeaderMap) -> Result<Value> {
     let delegation = valid_token(one(h, DELEGATION_HEADER)?.ok_or(BAD)?)?;
     let browser = browser.ok_or(BAD)?;
     let provider = browser.provider(&a.http).await?;
-    if provider.issuer != assertion["iss"]
-        || a.org_base.origin() != provider.token_endpoint.origin()
-    {
+    if !policy::grant_provider(
+        a.org_base.origin() == provider.token_endpoint.origin(),
+        provider.issuer == assertion["iss"],
+    ) {
         return Err(ORG_DOWN);
     }
     let token = browser
@@ -61,18 +66,21 @@ pub(crate) async fn account_assertion(a: &App, h: &HeaderMap) -> Result<Value> {
     let issued = token["iat"].as_u64().ok_or(BAD)?;
     let expires = token["exp"].as_u64().ok_or(BAD)?;
     let time = now();
-    if token["aud"] != provider.issuer
-        || token["sub"] != assertion["sub"]
-        || token["sa"] == true
-        || token["token_type"] != "access"
-        || token["delegation_origin"] != "service"
-        || token["delegated"] != true
-        || token["scope"] != "account:read"
-        || issued > time.saturating_add(5)
-        || expires <= time
-        || issued >= expires
-        || expires - issued > 300
-    {
+    let delegation_matches = policy::delegation(
+        token["sub"] == assertion["sub"],
+        token["token_type"] == "access",
+        token["delegated"] == true,
+        token["scope"] == "account:read",
+        token["delegation_origin"] == "service",
+        Some(expires),
+        time,
+    );
+    if !policy::personal_token(
+        token["aud"] == provider.issuer,
+        token["sa"] == true,
+        delegation_matches,
+        policy::personal_token_time(issued, expires, time),
+    ) {
         return Err(BAD);
     }
     let slug = token["act"]["sub"]
@@ -85,14 +93,17 @@ pub(crate) async fn account_assertion(a: &App, h: &HeaderMap) -> Result<Value> {
         return Err(DENIED);
     }
     let profile = read_org(a, "/api/v1/users/me", delegation, true).await?;
-    if profile["id"] != assertion["sub"]
-        || profile["user_type"] != "person"
-        || profile["is_active"] != true
+    if !policy::delegated_profile(
+        profile["id"] == assertion["sub"],
+        profile["is_active"] == true,
+    ) || profile["user_type"] != "person"
     {
         return Err(DENIED);
     }
     let checked_at = now();
-    if assertion["exp"].as_u64().ok_or(BAD)? <= checked_at || expires <= checked_at {
+    if !policy::unexpired(assertion["exp"].as_u64().ok_or(BAD)?, checked_at)
+        || !policy::unexpired(expires, checked_at)
+    {
         return Err(BAD);
     }
     Ok(assertion)

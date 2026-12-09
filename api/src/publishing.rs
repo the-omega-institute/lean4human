@@ -28,6 +28,7 @@ const REVISION_CONFLICT: ApiError = ApiError(StatusCode::CONFLICT, "problem_revi
 const NOT_PUBLISHED: ApiError = ApiError(StatusCode::CONFLICT, "problem_not_published");
 pub(crate) const MAX_SUBJECT_BYTES: usize = 192;
 
+// verus-boundary ff00dcf474da9db9549cfe60f26927b483b03f094913347e081b9d68d44ff57e Registers the Axum publication, review and metadata endpoints and their body-size limit.
 pub fn routes() -> Router<App> {
     Router::new()
         .route("/api/v1/problems/publications", post(publish_content))
@@ -54,6 +55,7 @@ pub fn routes() -> Router<App> {
 }
 
 type Body<T> = std::result::Result<Json<T>, JsonRejection>;
+// verus-boundary 392fbf7dd7d48af33bd1ee366656b3913d52c004c16134bb3273f03ac225230f Maps Axum JSON rejection statuses to publication API errors.
 fn input<T>(body: Body<T>) -> Result<T> {
     body.map(|Json(value)| value)
         .map_err(|error| match error.status() {
@@ -91,6 +93,7 @@ pub(crate) struct Reference {
     contribution: Option<Contribution>,
 }
 
+// verus-boundary cd334f735fccf5dde41f7f52da3ec803a6933327654fdcf28f39dfcc744408e4 Decodes supplied JSON null and values while preserving missing-field semantics for serde.
 fn present_optional<'de, D, T>(deserializer: D) -> std::result::Result<Option<Option<T>>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -111,19 +114,22 @@ struct Origin {
 }
 
 impl Origin {
+    // verus-boundary 0ef68c9c37b6fff471e8d6ca9dca351daf2dddc384ede31a3bd5b40759dad203 Trims source names and applies reference_origin and subject_name to author counts, years and names.
     fn normalize(&mut self) -> Result<()> {
-        if self.proposers.len() > 128
-            || (self.proposers.is_empty() && self.year.is_none() && self.source_year.is_none())
-            || [self.year, self.source_year]
-                .into_iter()
-                .flatten()
-                .any(|year| !(1..=9999).contains(&year))
-        {
+        if !crate::repository_policy::reference_origin(
+            self.proposers.len(),
+            self.year,
+            self.source_year,
+        ) {
             return Err(invalid("invalid_reference_origin"));
         }
         for name in &mut self.proposers {
             *name = name.trim().to_owned();
-            if name.is_empty() || name.len() > 320 || name.chars().any(char::is_control) {
+            if !crate::repository_policy::subject_name(
+                name.len(),
+                320,
+                name.chars().any(char::is_control),
+            ) {
                 return Err(invalid("invalid_reference_origin"));
             }
         }
@@ -156,10 +162,12 @@ struct ReferenceTranslation {
 }
 
 impl Reference {
+    // verus-boundary 38bb0fd9589970946e61ddc6e5a0a9533da734109d036766a351a049ae5c5769 Projects the inner value from the optional serde role field for evidence rendering.
     fn role(&self) -> Option<&str> {
         self.role.as_ref().and_then(Option::as_deref)
     }
 
+    // verus-boundary b80101892b2d1cc2a26161eb89f9a1ea2264a205db7f5a45793b6bd54bc73a69 Projects citation and locator translations into the public reference response for the requested locale.
     pub(crate) fn localized(&self, locale: &str) -> problems::Reference {
         let translations =
             || display_locales(locale).filter_map(|code| self.translations.get(code));
@@ -181,6 +189,7 @@ impl Reference {
     }
 }
 
+// verus-boundary cc2485ba924edeb3b8471924834f1897c68250ae494c02f7fd18313fce3f73ea Builds the localized API literature response from saved reference annotations and the current verified commit.
 pub(crate) fn literature(
     references: &[Reference],
     locale: &str,
@@ -295,11 +304,13 @@ pub(crate) struct FrozenRegistration {
 }
 
 // Mathesis checks each source and reading field with reviewed_text when it loads a preparing row.
+// verus-boundary f8fee6318443bee04008bab495cb1aa4bdd53606fbf07959906fc87bd37a9079 Supplies Unicode-trimmed lengths, NUL and Mathesis placeholder observations to reviewed_text.
 fn complete_text(value: &str) -> bool {
-    !value.trim().is_empty()
-        && value.len() <= 30_000
-        && !value.contains('\0')
-        && !matches!(
+    crate::repository_policy::reviewed_text(
+        value.trim().len(),
+        value.len(),
+        value.contains('\0'),
+        matches!(
             value.trim().to_ascii_lowercase().as_str(),
             "todo"
                 | "tbd"
@@ -314,7 +325,8 @@ fn complete_text(value: &str) -> bool {
                 | "see paper"
                 | "see source"
                 | "same as source"
-        )
+        ),
+    )
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -393,6 +405,7 @@ struct MetadataEdit {
     references: Vec<Reference>,
 }
 
+// verus-boundary 46cf28b31be1423f7d4a21f6b8d4e1bc46e3dfbd3588212412a5f2dba9f1ce38 Decodes a present JSON array with serde so omitted fields can retain previous values.
 fn present_array<'de, D, T>(deserializer: D) -> std::result::Result<Option<Vec<T>>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -407,32 +420,41 @@ struct Publish {
     revision: i64,
 }
 
+// verus-boundary 27abf9021bca78e18f94e47de295fcd6e8a7484f3dd5f1b7924908a3769ba68f Supplies the Unicode control-character observation and UTF-8 length to publishable_text.
 fn validate_text(text: &str, max: usize) -> Result<()> {
-    if text.len() > max
-        || text
-            .chars()
-            .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
-    {
+    if !crate::repository_policy::publishable_text(
+        text.len(),
+        max,
+        text.chars()
+            .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t')),
+    ) {
         return Err(invalid("invalid_problem_input"));
     }
     Ok(())
 }
 
+// verus-boundary b80515b3425f93f0abec4bb8fab82e2105447043a49453efbb6a1fae75ebecc7 Trims the incoming translation after validate_text checks its byte limit.
 fn normalize_translation(text: &mut String, limit: usize) -> Result<()> {
     validate_text(text, limit)?;
     *text = text.trim().to_owned();
     Ok(())
 }
 
+// verus-boundary d0b98d080370af568d2cba24551715bc4132dc075a2d089532ca162909b7eb13 Trims UTF-8 text and applies subject_name to the proposed label and control characters.
 fn normalize_subject(subject: &mut String) -> Result<()> {
     *subject = subject.trim().to_owned();
     validate_text(subject, MAX_SUBJECT_BYTES)?;
-    if subject.is_empty() || subject.chars().any(char::is_control) {
+    if !crate::repository_policy::subject_name(
+        subject.len(),
+        MAX_SUBJECT_BYTES,
+        subject.chars().any(char::is_control),
+    ) {
         return Err(invalid("invalid_subject"));
     }
     Ok(())
 }
 
+// verus-boundary cc2340889f6b02aff4d7d87ea1f340eead699c21472ff8c2b1c34f4116068d58 Maps localized title, statement, source and subject values through the text and subject validators.
 fn normalize_translations(translations: &mut Translations, subjects: &[String]) -> Result<()> {
     for (locale, text) in translations.iter_mut() {
         if registered_locale(locale).is_none() {
@@ -465,6 +487,7 @@ fn normalize_translations(translations: &mut Translations, subjects: &[String]) 
     Ok(())
 }
 
+// verus-boundary fcd7e08989bff5c49e38e7954eca38359138c46230dcddd08422ca06359aa0be Projects legacy subject identifiers and localized labels into publication Tag records.
 fn tags_from_subjects(
     subjects: &[String],
     translations: &Translations,
@@ -500,6 +523,7 @@ fn tags_from_subjects(
         .collect()
 }
 
+// verus-boundary bd310e4ff05caaf846b4a621b29bd2dc07f09e4aa139c267a28401204e6ccb90 Derives canonical and legacy tag strings and applies disambiguate_tag and record_alias when updating aliases.
 fn assign_keys(
     tags: &mut Vec<Tag>,
     aliases: &mut Vec<TagKeyAlias>,
@@ -524,7 +548,12 @@ fn assign_keys(
                 .filter(|key| key == original)
                 .ok_or_else(|| invalid("invalid_tag_key"))?,
         };
-        if key != original && (reserved.contains(&key) || assigned.contains(&key)) && historical {
+        if crate::repository_policy::disambiguate_tag(
+            key != original,
+            historical,
+            reserved.contains(&key),
+            assigned.contains(&key),
+        ) {
             let base = crate::tags::disambiguated_key(original);
             key = base.clone();
             let mut suffix = 2;
@@ -536,11 +565,12 @@ fn assign_keys(
         if !assigned.insert(key.clone()) || (key != original && !reserved.insert(key.clone())) {
             return Err(invalid("duplicate_tag_key"));
         }
-        if original != key
-            && !aliases
+        if crate::repository_policy::record_alias(
+            original != key,
+            aliases
                 .iter()
-                .any(|item| item.alias == original && item.key == key)
-        {
+                .any(|item| item.alias == original && item.key == key),
+        ) {
             aliases.push(TagKeyAlias {
                 alias: original.to_owned(),
                 key: key.clone(),
@@ -559,6 +589,7 @@ fn assign_keys(
     Ok(())
 }
 
+// verus-boundary 1ac0531beb9b8b819626864fd03662efcd0d8f335ca5ba767416ab131976890b Adds missing localized JSON subject labels from already registered tag translations.
 fn complete_subject_labels(
     subjects: &[String],
     translations: &mut Translations,
@@ -592,6 +623,7 @@ fn complete_subject_labels(
 
 // A new write has a publisher who can supply names. Historical backfill separately
 // preserves original text and identifiers when translations have never existed.
+// verus-boundary 3964a0c5657bc535305a2adb7dba1142566eca9799e84d2c8da08968f4950c29 Builds English-derived identifiers from bilingual labels and checks collisions through new_subject_key.
 fn register_new_subjects(
     subjects: &[String],
     translations: &Translations,
@@ -625,15 +657,16 @@ fn register_new_subjects(
         if english_key(&key).as_deref() != Some(&key) {
             return Err(invalid("explicit_tag_key_required"));
         }
-        if !keys.insert(key.clone())
-            || saved_tags.iter().any(|tag| tag.key == key)
-            || (subject != &key && subjects.contains(&key))
-            || subjects.iter().any(|other| {
+        if !crate::repository_policy::new_subject_key(
+            keys.insert(key.clone()),
+            saved_tags.iter().any(|tag| tag.key == key),
+            subject != &key && subjects.contains(&key),
+            subjects.iter().any(|other| {
                 other != subject
                     && crate::tags::known_label(other).is_some()
                     && english_key(other).as_ref() == Some(&key)
-            })
-        {
+            }),
+        ) {
             return Err(invalid("duplicate_tag_key"));
         }
         if subject != &key {
@@ -647,6 +680,7 @@ fn register_new_subjects(
     Ok(())
 }
 
+// verus-boundary 0b74a21fc7e12e0964885891b5691c60fae25911fa316e8965bda9c6ff647225 Converts either supplied tags or legacy localized subjects into the stored canonical records through assign_keys.
 fn normalize_tags(
     tags: Option<Vec<Tag>>,
     subjects: &mut Vec<String>,
@@ -704,6 +738,7 @@ fn normalize_tags(
     Ok(tags)
 }
 
+// verus-boundary b8dab8b03642ce4d5e3161503fc9622053dc16271dc107c0d2221828cd520eec Copies stored annotations for matching citation, locator and URL values from the previous publication document.
 fn restore_reference_annotations(reference: &mut Reference, saved: &[Reference]) -> Result<()> {
     let missing_role =
         reference.role.is_none() && reference.as_of.is_none() && reference.contribution.is_none();
@@ -742,6 +777,7 @@ fn restore_reference_annotations(reference: &mut Reference, saved: &[Reference])
     Ok(())
 }
 
+// verus-boundary 7c86c96c27b1ee96d3caf011a8c1b07db50ff7466db452979238adc60e789310 Decodes contribution kinds and passes role, date and proof-digest observations to applicable_contribution.
 fn normalize_evidence(references: &mut [Reference], saved: &[Reference]) -> Result<()> {
     let mut contribution_kind = None;
     let mut prior_solution = false;
@@ -789,15 +825,19 @@ fn normalize_evidence(references: &mut [Reference], saved: &[Reference]) -> Resu
         let Some(claim) = &mut reference.contribution else {
             continue;
         };
-        let applicable = match claim.kind.as_str() {
-            "formalized-proof" | "independent-proof" => {
-                matches!(role.as_str(), "written-proof" | "prior-solution")
-            }
-            "open-resolution" => role == "open-as-of",
-            "special-case" => true,
-            _ => false,
+        use crate::repository_policy::Contribution as EvidenceKind;
+        let kind = match claim.kind.as_str() {
+            "formalized-proof" | "independent-proof" => EvidenceKind::Proof,
+            "open-resolution" => EvidenceKind::Resolution,
+            "special-case" => EvidenceKind::SpecialCase,
+            _ => EvidenceKind::Unknown,
         };
-        if !applicable || !proofs::sha(&claim.proof_sha) {
+        if !crate::repository_policy::applicable_contribution(
+            kind,
+            matches!(role.as_str(), "written-proof" | "prior-solution"),
+            role == "open-as-of",
+            proofs::sha(&claim.proof_sha),
+        ) {
             return Err(invalid("invalid_contribution"));
         }
         for text in [&mut claim.explanation.en, &mut claim.explanation.zh] {
@@ -816,6 +856,7 @@ fn normalize_evidence(references: &mut [Reference], saved: &[Reference]) -> Resu
     Ok(())
 }
 
+// verus-boundary c1525d4bd8ac2c6a14100780bb9559866f4549e68f2a75be3487cd7a5e711857 Normalizes localized fields and applies metadata_size and reference_url to the submitted records.
 fn normalize_metadata(
     title: &mut String,
     subjects: &mut Vec<String>,
@@ -824,7 +865,7 @@ fn normalize_metadata(
 ) -> Result<()> {
     validate_text(title, 320)?;
     *title = title.trim().to_owned();
-    if subjects.len() > 32 || references.len() > 32 {
+    if !crate::repository_policy::metadata_size(subjects.len(), references.len()) {
         return Err(invalid("too_many_subjects_or_references"));
     }
     let mut seen = HashSet::new();
@@ -858,12 +899,13 @@ fn normalize_metadata(
             validate_text(link, 2048)?;
             if !link.is_empty() {
                 let url = url::Url::parse(link).map_err(|_| invalid("invalid_reference_url"))?;
-                if !matches!(url.scheme(), "http" | "https")
-                    || url.host_str().is_none()
-                    || !url.username().is_empty()
-                    || url.password().is_some()
-                    || link.chars().any(char::is_whitespace)
-                {
+                if !crate::repository_policy::reference_url(
+                    matches!(url.scheme(), "http" | "https"),
+                    url.host_str().is_some(),
+                    !url.username().is_empty(),
+                    url.password().is_some(),
+                    link.chars().any(char::is_whitespace),
+                ) {
                     return Err(invalid("invalid_reference_url"));
                 }
             }
@@ -874,6 +916,7 @@ fn normalize_metadata(
 }
 
 impl Content {
+    // verus-boundary 4c71c90195b6bd558a5547ccf36523df2e89c44aae0f40503bc8e4a91bfc5689 Selects the provided identifier or derives it through the checked problem_ids title conversion.
     fn statement_slug(&self) -> Option<String> {
         self.statement_slug.clone().or_else(|| {
             self.translations
@@ -883,6 +926,7 @@ impl Content {
         })
     }
 
+    // verus-boundary 24dbbd4ff3d347b13abbbbdce3202a9350922ff2b06111d4e78f5d5bcbd137f3 Decodes legacy subject-based tags when needed and passes them through the canonical key assignment.
     fn take_saved_tags(&mut self, aliases: &mut Vec<TagKeyAlias>) -> Result<Vec<Tag>> {
         let mut tags = self
             .tags
@@ -892,6 +936,7 @@ impl Content {
         Ok(tags)
     }
 
+    // verus-boundary 44c830083bf96fe93c7f678f0d417835daac4582b1a71563f2018d3b35fa380f Hydrates the incoming publication fields and delegates text, metadata and tag validation to the normalization functions.
     fn normalized(
         mut self,
         saved_tags: &[Tag],
@@ -947,6 +992,7 @@ impl Content {
         Ok(self)
     }
 
+    // verus-boundary d891896ee04e697fc086e887916c7eb887737e58bb4d75603dac57998e613163 Builds the persisted snapshot, collecting field diagnostics from freezable and reviewed_text.
     fn frozen(self) -> std::result::Result<Frozen, JsonError> {
         let registration = self.target_registration.unwrap_or_default();
         let mut missing = Vec::new();
@@ -1042,10 +1088,12 @@ impl Content {
     }
 }
 
+// verus-boundary 05aeb555a4f7d5960e6a30cf0395c4befe5b3d241b69c8a5c5ab61b4b6e8fbf2 Serializes a typed publication value into MongoDB BSON.
 fn document<T: Serialize>(value: &T) -> Result<Document> {
     bson::serialize_to_document(value).map_err(|_| BAD_DATA)
 }
 
+// verus-boundary a91b53231cffa4c663661b906d962d1ef9c88caa359fd4f578f7180449af761a Selects and deserializes named BSON fields into a publication projection.
 fn from_fields<T: DeserializeOwned>(row: &Document, fields: &[&str]) -> Result<T> {
     let data: Document = fields
         .iter()
@@ -1054,6 +1102,7 @@ fn from_fields<T: DeserializeOwned>(row: &Document, fields: &[&str]) -> Result<T
     bson::deserialize_from_document(data).map_err(|_| BAD_DATA)
 }
 
+// verus-boundary c163aa1c3dc358f8b263cf189a19e672368350c8c50a45b8dd1b753596da54c3 Declares the persisted content fields read from each MongoDB publication document.
 fn content(row: &Document) -> Result<Content> {
     from_fields(
         row,
@@ -1074,6 +1123,7 @@ fn content(row: &Document) -> Result<Content> {
     )
 }
 
+// verus-boundary 867ee7a4905556502b96216066da8311e9c8df9d478272591548e3e57a92ce85 Decodes the stored tagKeyAliases BSON field, with an empty list for earlier records.
 fn stored_aliases(row: &Document) -> Result<Vec<TagKeyAlias>> {
     match row.get("tagKeyAliases") {
         Some(value) => bson::deserialize_from_bson(value.clone()).map_err(|_| BAD_DATA),
@@ -1081,6 +1131,7 @@ fn stored_aliases(row: &Document) -> Result<Vec<TagKeyAlias>> {
     }
 }
 
+// verus-boundary ed549f69b503d28d3019ada3692b371c65af303b84392125d1aa9aec614ef9b4 Serializes canonical tag aliases into the MongoDB publication row.
 fn write_aliases(row: &mut Document, aliases: &[TagKeyAlias]) -> Result<()> {
     row.insert(
         "tagKeyAliases",
@@ -1089,6 +1140,7 @@ fn write_aliases(row: &mut Document, aliases: &[TagKeyAlias]) -> Result<()> {
     Ok(())
 }
 
+// verus-boundary bb0778915e1ad1b8826cf7ba56863a7823fab74762f721ea6e0e74a64859de4c Constructs the BSON selector for invalid historical tag shapes or missing canonical tags and aliases.
 pub(crate) fn pending_tag_migration() -> Document {
     doc! {"$or":[
         {"tagMigrationError":{"$exists":true}},
@@ -1100,6 +1152,7 @@ pub(crate) fn pending_tag_migration() -> Document {
     ]}
 }
 
+// verus-boundary 50071c9aefb52e493f95fddfd365e62aa4c237fa2649d151995df9f4f09a8d36 Computes BSON updates for derived tags, aliases and localized label arrays using the registered key assignment.
 fn migrated_tags(row: &Document) -> Result<Document> {
     let mut state: Content = from_fields(row, &["tags", "subjects", "translations"])?;
     let mut aliases = stored_aliases(row)?;
@@ -1122,6 +1175,7 @@ fn migrated_tags(row: &Document) -> Result<Document> {
 
 // The original subject keys, translations and proof documents are inputs only.
 // Match the entire observed tag state so concurrent publishers or replicas cannot be overwritten.
+// verus-boundary 729f76486a28f989ebdb7e661a386d5f88f64d23391945d29a36131e50229414 Performs MongoDB conditional writes against the observed fields and rereads concurrent updates before retrying.
 pub(crate) async fn migrate_tag_keys(
     collection: &mongodb::Collection<Document>,
 ) -> problems::CatalogResult<u64> {
@@ -1198,18 +1252,21 @@ pub(crate) async fn migrate_tag_keys(
     Ok(migrated)
 }
 
+// verus-boundary d2f556a466958c435dd76ec2b65076afe1fe6fb702e414dd3560fa0ed8ecc83d Borrows the BSON problem identifier only after checking it through problem_ids::valid.
 fn problem_id(row: &Document) -> Option<&str> {
     row.get_str("problemId")
         .ok()
         .filter(|id| problem_ids::valid(id))
 }
 
+// verus-boundary d00eab0a0bd52824452553f693c72f7af84882766ab6530fb59484050210f68e Decodes the stored repository URL and checks it against the assigned problem identity.
 fn publication_repository_url(row: &Document, repo: &Document) -> Option<url::Url> {
     let id = problem_id(row)?;
     let root = problems::repository_url(repo.get_str("url").ok()?)?;
     (root.path() == format!("/{}/{id}", provisioning::repository_owner())).then_some(root)
 }
 
+// verus-boundary 70334477dd815985305e83364fc3e5ab4dddb9d4b2aba58094e33d94102b7e23 Maps the persisted deleted-stage marker to the publication API conflict response.
 fn ensure_not_deleted(row: &Document) -> Result<()> {
     if row.get_str("stage").ok() == Some("deleted") {
         return Err(ApiError(StatusCode::CONFLICT, "problem_deleted"));
@@ -1217,6 +1274,7 @@ fn ensure_not_deleted(row: &Document) -> Result<()> {
     Ok(())
 }
 
+// verus-boundary 54b33f2c5c9af1369272ede06551284725614f121971df8ec58b1c8c3923b56a Projects a stored publication's summary fields into the admin API JSON response.
 fn summary(row: &Document) -> Result<Value> {
     Ok(json!({
         "id": row.get_object_id("_id").map_err(|_| BAD_DATA)?.to_hex(),
@@ -1227,10 +1285,12 @@ fn summary(row: &Document) -> Result<Value> {
     }))
 }
 
+// verus-boundary 549fd56fd741e07bf7eaaa3a71fbcf0748944d5e2a24977a6530de69ff8f6b22 Passes the stored publication to the default localized JSON renderer.
 fn view(row: Document) -> Result<Json<Value>> {
     localized_view(row, &LOCALES.default_locale)
 }
 
+// verus-boundary 55560913885cbae58a5722eb0c45a307b98bc6df1fbb859efdd8968d34fa2e24 Adds the persisted BSON paper-origin record to the public JSON view.
 fn include_paper_origin(value: &mut Value, row: &Document) -> Result<()> {
     if let Some(origin) = row.get("paperOrigin") {
         value["paperOrigin"] =
@@ -1239,6 +1299,7 @@ fn include_paper_origin(value: &mut Value, row: &Document) -> Result<()> {
     Ok(())
 }
 
+// verus-boundary 2575b8bd9bcb7a0b26bcc2e8877e27f6571aba66111884ee58294a7288da1a08 Renders localized MongoDB fields, canonical tags, preview names and revision-bound repository links.
 fn localized_view(row: Document, locale: &str) -> Result<Json<Value>> {
     let mut value = summary(&row)?;
     include_paper_origin(&mut value, &row)?;
@@ -1332,10 +1393,12 @@ fn localized_view(row: Document, locale: &str) -> Result<Json<Value>> {
     Ok(Json(value))
 }
 
+// verus-boundary 2d7dc040332b4a08cdd7f1a832669104fbdad72ea8c06416f448529c36d07dc3 Converts the URL path segment to a BSON ObjectId with an input diagnostic.
 fn parse_id(id: &str) -> Result<ObjectId> {
     ObjectId::parse_str(id).map_err(|_| MISSING)
 }
 
+// verus-boundary ba580494fd8961e85a58ca6f8d5dc78220454555c5b1af41ceeb820b7283c860 Builds the optimistic MongoDB update selector after writable_revision accepts the input.
 fn revision_filter(id: ObjectId, revision: i64) -> Result<Document> {
     if !crate::publication_policy::writable_revision(revision) {
         return Err(invalid("invalid_problem_revision"));
@@ -1361,6 +1424,7 @@ struct Page {
     locale: Option<String>,
 }
 
+// verus-boundary b02d380884c5cfd61d18744a33370561072be6777131a868a805f9ae2d3425d1 Authorizes and pages the MongoDB publication query and serializes the next cursor.
 async fn list(State(a): State<App>, h: HeaderMap, Query(q): Query<Page>) -> Result<Json<Value>> {
     auth::publisher(&a, &h, Method::GET, &permissions::READ_PROBLEMS).await?;
     let locale = LocaleQuery { locale: q.locale }.resolve()?;
@@ -1387,6 +1451,7 @@ async fn list(State(a): State<App>, h: HeaderMap, Query(q): Query<Page>) -> Resu
     Ok(Json(json!({"problems": results, "nextCursor": next})))
 }
 
+// verus-boundary 213977ce40ca2c9ae1ea9161850ab8d8faa95ae2a0d7ee7651bcbbcdb0c4833f Authorizes draft creation and stores the normalized content and tag aliases.
 async fn create(State(a): State<App>, h: HeaderMap, body: Body<Content>) -> Result<Response> {
     auth::publisher(&a, &h, Method::POST, &permissions::EDIT_PROBLEMS).await?;
     let mut aliases = Vec::new();
@@ -1399,6 +1464,7 @@ async fn create(State(a): State<App>, h: HeaderMap, body: Body<Content>) -> Resu
 
 /// Prepare the same validated, frozen publication as the authenticated publishing
 /// endpoint. The paper worker only persists it after an attested plan is due.
+// verus-boundary f62f42af7980e0315b5537cd137daa6b6962e5e29f133e991c26582cb4660289 Decodes a paper round's BSON and builds the same validated frozen publication and citation used at intake.
 pub(crate) fn paper_publication(
     input: &Document,
     round: &Document,
@@ -1431,6 +1497,7 @@ pub(crate) fn paper_publication(
     Ok(row)
 }
 
+// verus-boundary 3ec43fa8aae9f1b677989dac2e9f6ddeb2b504a0ce2c4b8b528178923efe647d Reads a selected MongoDB publication by BSON id and returns the missing-record diagnostic.
 async fn load(a: &App, id: ObjectId) -> Result<Document> {
     let mut filter = admin_filter();
     filter.insert("_id", id);
@@ -1442,10 +1509,12 @@ async fn load(a: &App, id: ObjectId) -> Result<Document> {
         .ok_or(MISSING)
 }
 
+// verus-boundary 5dd24b0c2aca64113a975e582f13460178160b806200c3939240be5fb6f630d0 Encodes the MongoDB visibility predicate for draft, deleted and assigned publication rows.
 fn admin_filter() -> Document {
     doc! {"$or": [doc! {"stage": {"$in":["draft","deleted"]}}, problem_ids::assigned_filter()]}
 }
 
+// verus-boundary 7318c4790d7a6dbb1926317dcdfbbd9130f9cad004495c434cf9465464335030 Authorizes the admin GET and renders the MongoDB record in the requested locale.
 async fn read(
     State(a): State<App>,
     h: HeaderMap,
@@ -1457,6 +1526,7 @@ async fn read(
     localized_view(load(&a, parse_id(&id)?).await?, locale)
 }
 
+// verus-boundary c70527693f93c4f2edd64bdbcd6c5659d4df8c37a37da9f5ebbbdfb5573c1689 Authorizes deletion and applies a conditional MongoDB update to the selected publication revision.
 async fn delete_problem(
     State(a): State<App>,
     h: HeaderMap,
@@ -1491,6 +1561,7 @@ async fn delete_problem(
     Err(REVISION_CONFLICT)
 }
 
+// verus-boundary 01e9023b982345f7a2b71eca6685105de4d8d54bced69adcb7afa751150cbf74 Submits an optimistic MongoDB edit and serializes the updated publication or conflict.
 async fn edit(a: &App, filter: Document, fields: Document, id: ObjectId) -> Result<Json<Value>> {
     let updated = a
         .store
@@ -1506,6 +1577,7 @@ async fn edit(a: &App, filter: Document, fields: Document, id: ObjectId) -> Resu
     Err(REVISION_CONFLICT)
 }
 
+// verus-boundary 5ceea580dd68044d56ecf9f066f9fcf9d19f599a7967ab957a911ebb97b7f2f1 Authorizes the draft update, normalizes incoming and stored values and saves the canonical BSON fields.
 async fn save(
     State(a): State<App>,
     h: HeaderMap,
@@ -1536,6 +1608,7 @@ async fn save(
     edit(&a, filter, fields, id).await
 }
 
+// verus-boundary 762b0a1892b18afce4725dcd6bd479bea5b7dfd7ad2186ca35e3412fc661aba2 Merges saved translations, references and aliases before conditionally writing edited metadata.
 async fn edit_metadata(
     State(a): State<App>,
     h: HeaderMap,
@@ -1598,6 +1671,7 @@ async fn edit_metadata(
     Ok(edited)
 }
 
+// verus-boundary 134261fc629688bf4c0647ba38b0f5742a8bdcf5a72edbb97e43bd38d49aaea3 Maps the request revision and BSON publication state to the verified publish decision.
 fn publication_action(row: &Document, revision: i64) -> crate::publication_policy::Publish {
     crate::publication_policy::publish(
         revision,
@@ -1609,6 +1683,7 @@ fn publication_action(row: &Document, revision: i64) -> crate::publication_polic
     )
 }
 
+// verus-boundary de7fc55343e17822edcd76538de61bbddba19eadae764462861665735b6d3854 Adds the draft-stage and unassigned-id constraints to the checked MongoDB revision filter.
 fn draft_filter(id: ObjectId, revision: i64) -> Result<Document> {
     let mut filter = revision_filter(id, revision)?;
     filter.extend(doc! {
@@ -1618,6 +1693,7 @@ fn draft_filter(id: ObjectId, revision: i64) -> Result<Document> {
     Ok(filter)
 }
 
+// verus-boundary 35d6db825222452bf51687fb03568e777c9c35f8c609dfe2c0bf3cfcc5a713ab Validates the frozen proposition through Mathesis and constructs the queued BSON publication fields.
 fn publication(
     content: Content,
     revision: i64,
@@ -1645,6 +1721,7 @@ fn publication(
     Ok((slug, publication))
 }
 
+// verus-boundary 9b29b024e126a101aef268a7548b3edb102a18566e93b5bf1a92b04cfd52e654 Resolves publisher identity and its idempotency key and atomically saves the normalized publication through the store.
 async fn publish_content(
     State(a): State<App>,
     h: HeaderMap,
@@ -1691,6 +1768,7 @@ async fn publish_content(
     Ok(view(row)?.into_response())
 }
 
+// verus-boundary 75bdc9fd69a0c83db020bcc2cf1fce9d9f3ce3f22c6a68766f579f30ecfd9b4b Interprets the verified publish outcome and starts or resumes provisioning after the conditional MongoDB write.
 async fn publish(
     State(a): State<App>,
     h: HeaderMap,
@@ -1725,6 +1803,7 @@ async fn publish(
     }
 }
 
+// verus-boundary b2b7786974856f68982e4028a1097240cf2c648cf4cefc111a74267b41d2fc08 Computes a SHA-256 identifier from the reviewer subject, BSON publication id and source revision.
 fn review_operation(subject: &str, id: ObjectId, source_revision: &str) -> String {
     let digest = auth::sha256(
         &json!([
@@ -1738,6 +1817,7 @@ fn review_operation(subject: &str, id: ObjectId, source_revision: &str) -> Strin
     format!("site-review-{digest}")
 }
 
+// verus-boundary 0d1c453c86d8c926efd0b65cb85135fd11129d9d9d664aec02b629db472b0b5a Authorizes access and renders the frozen review inputs and commit-bound GitHub material URLs.
 async fn review_context(
     State(a): State<App>,
     headers: HeaderMap,
@@ -1786,6 +1866,7 @@ async fn review_context(
     Ok(Json(context))
 }
 
+// verus-boundary eb2ecfffa875e0b990333fb4b00c7f5cd92b29df6c7eedebe81b3713055f3de9 Authenticates the reviewer, loads the frozen source and submits or resumes its review operation.
 async fn review_problem(
     State(a): State<App>,
     headers: HeaderMap,
@@ -1840,6 +1921,7 @@ async fn review_problem(
     }
 }
 
+// verus-boundary 50e75fd62603aa871a239d4b0ceae702cb049ee7fb4e81b76af2df1870df168f Encodes the submitted proposal, audit and source digests as the idempotent review record.
 fn make_review(subject: String, id: ObjectId, input: &ReviewSubmission) -> SourceReview {
     SourceReview {
         reviewer: review_operation(&subject, id, &input.source_revision),
@@ -1860,6 +1942,7 @@ fn make_review(subject: String, id: ObjectId, input: &ReviewSubmission) -> Sourc
     }
 }
 
+// verus-boundary 28c89f71a2023d510c1b200e8a54c6dd07a5041b39b874fe12acf4e5488878f9 Sends the review for repository validation and uses MongoDB compare-and-set to persist the confirmed result.
 async fn validate_and_save(
     a: &App,
     id: ObjectId,
@@ -1901,6 +1984,7 @@ async fn validate_and_save(
     Ok((saved, review))
 }
 
+// verus-boundary 66fc0a6180941da61576319a32dbef3be2245a3a4cb26f07ee5d5f4914726823 Checks the stored review identity with correction_replay and resumes its provisioning if needed.
 async fn resume_same_review(
     a: &App,
     id: ObjectId,
@@ -1912,8 +1996,10 @@ async fn resume_same_review(
         .ok()
         .and_then(|doc| bson::deserialize_from_document::<SourceReview>(doc.clone()).ok());
     if !saved.as_ref().is_some_and(|saved| {
-        saved.reviewer_subject == review.reviewer_subject
-            && saved.submission_digest == review.submission_digest
+        crate::repository_policy::correction_replay(
+            saved.reviewer_subject == review.reviewer_subject,
+            saved.submission_digest == review.submission_digest,
+        )
     }) {
         return Err(ApiError(StatusCode::CONFLICT, "source_review_conflict").into());
     }
@@ -1923,6 +2009,7 @@ async fn resume_same_review(
     Ok(provision(a, id, row).await?)
 }
 
+// verus-boundary 4b60b1c4884d512fbf5508593b0e906fe3f06078bf4af5a51ac65d568f6dcbab Authorizes recovery and routes the persisted stage through the verified recovery decision.
 async fn recover(State(a): State<App>, h: HeaderMap, Path(id): Path<String>) -> Result<Response> {
     auth::publisher(&a, &h, Method::POST, &permissions::PUBLISH_PROBLEMS).await?;
     let id = parse_id(&id)?;
@@ -1951,6 +2038,7 @@ async fn recover(State(a): State<App>, h: HeaderMap, Path(id): Path<String>) -> 
     }
 }
 
+// verus-boundary f0b6ddd1c4d0712df41a79b4917f0991b43fc21c1073806ca3b7d3f49eeda8e8 Resumes the GitHub provisioner and renders the resulting MongoDB publication or provider error.
 async fn provision(a: &App, id: ObjectId, last_saved: Document) -> Result<Response> {
     use provisioning::ResumeError;
 

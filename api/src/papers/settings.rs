@@ -1,6 +1,5 @@
 use super::*;
 
-pub(super) const DEFAULT_THRESHOLD: i32 = 3;
 const SETTINGS_ID: &str = "paper-review";
 
 #[derive(Serialize, Deserialize, ToSchema)]
@@ -9,22 +8,23 @@ pub(super) struct ReviewSettings {
     approval_threshold: i32,
 }
 
+// verus-boundary e24f843a294afa4daf25d785c612c16acebca15f8b1473efb5566214b458cd65 Reads the optional saved settings from MongoDB and applies the verified threshold selection.
 pub(super) async fn approval_threshold(a: &App) -> Result<i32> {
     let saved = a
         .store
         .durable_collection("settings")
         .find_one(doc! {"_id": SETTINGS_ID})
         .await?;
-    match saved {
-        None => Ok(DEFAULT_THRESHOLD),
-        Some(row) => row
-            .get_i32("approvalThreshold")
-            .ok()
-            .filter(|&n| n > 0)
-            .ok_or(DATA),
-    }
+    workflow::threshold(
+        saved.is_some(),
+        saved
+            .as_ref()
+            .and_then(|r| r.get_i32("approvalThreshold").ok()),
+    )
+    .ok_or(DATA)
 }
 
+// verus-boundary def01caefb4642cb434f00342b016fa8310c58426865094b2e42a24e8639ba33 Requires the current organizational administrator and checks the browser's pinned subject at the HTTP boundary.
 async fn administrator(a: &App, h: &HeaderMap, method: &Method) -> Result<String> {
     let (_, actor) = permissions::administrator(a, h, method).await?;
     auth::expected_subject(h, Some(&actor.user.subject), false, true)?;
@@ -33,6 +33,7 @@ async fn administrator(a: &App, h: &HeaderMap, method: &Method) -> Result<String
 
 #[utoipa::path(get,path="/api/v1/admin/papers/settings",operation_id="readPaperReviewSettings",
     security(("BrowserSession"=[])),responses((status=200,body=ReviewSettings,description="Approval threshold for newly submitted paper versions.")))]
+// verus-boundary 11ef332e9802af2a6fa9b1a28b94b52d1894282355545d14e050f9c7280a536a Authenticates the administrator and renders the saved review settings.
 pub(super) async fn read(State(a): State<App>, h: HeaderMap) -> Result<Json<ReviewSettings>> {
     administrator(&a, &h, &Method::GET).await?;
     Ok(Json(ReviewSettings {
@@ -42,13 +43,14 @@ pub(super) async fn read(State(a): State<App>, h: HeaderMap) -> Result<Json<Revi
 
 #[utoipa::path(put,path="/api/v1/admin/papers/settings",operation_id="updatePaperReviewSettings",
     request_body=ReviewSettings,security(("BrowserSession"=[])),responses((status=200,body=ReviewSettings,description="The saved default for new versions. Existing versions retain their threshold.")))]
+// verus-boundary 4954fe97d0c432d8e96b63d97a12d897b361fa444e5e70915262a1db70ea21ec Authenticates the administrator, validates the threshold through workflow::threshold and persists the setting for new rounds.
 pub(super) async fn update(
     State(a): State<App>,
     h: HeaderMap,
     Json(settings): Json<ReviewSettings>,
 ) -> Result<Json<ReviewSettings>> {
     let actor = administrator(&a, &h, &Method::PUT).await?;
-    if settings.approval_threshold < 1 {
+    if workflow::threshold(true, Some(settings.approval_threshold)).is_none() {
         return Err(ApiError(
             StatusCode::BAD_REQUEST,
             "invalid_paper_review_threshold",

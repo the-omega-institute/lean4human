@@ -186,3 +186,32 @@ pub fn request_log<C, F>(
         RequestLog::Info
     }
 }
+
+pub enum SocketEvent {
+    Pong,
+    Ping,
+    Other,
+    Tick,
+}
+pub enum SocketStep {
+    Wait(bool),
+    SendPing,
+    Close,
+}
+
+/// A heartbeat requires a pong before the next tick. Client pings do not acknowledge it.
+#[cfg_attr(verus_keep_ghost, verus_spec(step => ensures
+    (step is Close) == ((event is Other) || ((event is Tick) && awaiting_pong)),
+    (step is SendPing) == ((event is Tick) && !awaiting_pong),
+    (step == SocketStep::Wait(true)) == ((event is Ping) && awaiting_pong),
+    (step == SocketStep::Wait(false)) == ((event is Pong) || ((event is Ping) && !awaiting_pong)),
+))]
+pub fn socket_step(awaiting_pong: bool, event: SocketEvent) -> SocketStep {
+    match event {
+        SocketEvent::Pong => SocketStep::Wait(false),
+        SocketEvent::Ping => SocketStep::Wait(awaiting_pong),
+        SocketEvent::Other => SocketStep::Close,
+        SocketEvent::Tick if awaiting_pong => SocketStep::Close,
+        SocketEvent::Tick => SocketStep::SendPing,
+    }
+}

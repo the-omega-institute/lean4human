@@ -28,6 +28,7 @@ mod provisioning;
 mod publication_policy;
 mod publishing;
 mod replay;
+mod repository_policy;
 mod runtime_policy;
 mod snapshots;
 mod store;

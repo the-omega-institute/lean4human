@@ -1,0 +1,307 @@
+//! Decisions over normalized inventory, review, moderation and assignment facts.
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (nonblank && length <= limit && !disallowed_control)))]
+pub(crate) fn text(length: usize, limit: usize, nonblank: bool, disallowed_control: bool) -> bool {
+    nonblank && length <= limit && !disallowed_control
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (bytes.len() == 64 &&
+    forall|i:int| 0 <= i < bytes.len() ==> (48 <= #[trigger] bytes@[i] <= 57 || 97 <= bytes@[i] <= 102))))]
+pub(crate) fn sha256(bytes: &[u8]) -> bool {
+    if bytes.len() != 64 {
+        return false;
+    }
+    let mut i = 0;
+    #[cfg_attr(verus_keep_ghost, verus_spec(invariant
+        bytes.len() == 64, i <= 64, forall|j:int| 0 <= j < i ==> (48 <= #[trigger] bytes@[j] <= 57 || 97 <= bytes@[j] <= 102),
+        decreases 64 - i,
+    ))]
+    while i < 64 {
+        if !((48..=57).contains(&bytes[i]) || (97..=102).contains(&bytes[i])) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (text && !control && https && host && !credentials)))]
+pub(crate) fn source_link(
+    text: bool,
+    control: bool,
+    https: bool,
+    host: bool,
+    credentials: bool,
+) -> bool {
+    text && !control && https && host && !credentials
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (title && hash && 1 <= points <= 512)))]
+pub(crate) fn inventory(title: bool, hash: bool, points: usize) -> bool {
+    title && hash && (1..=512).contains(&points)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (create == publication && create == proposal)))]
+pub(crate) fn creation_material(create: bool, publication: bool, proposal: bool) -> bool {
+    create == publication && create == proposal
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (versioned && (public || open_revision))))]
+pub(crate) fn comments_public(versioned: bool, public: bool, open_revision: bool) -> bool {
+    versioned && (public || open_revision)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (owner || public || comments)))]
+pub(crate) fn round_readable(owner: bool, public: bool, comments: bool) -> bool {
+    owner || public || comments
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (owner && (changes || returned || blocked))))]
+pub(crate) fn private_feedback(owner: bool, changes: bool, returned: bool, blocked: bool) -> bool {
+    owner && (changes || returned || blocked)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (versioned && changes)))]
+pub(crate) fn public_findings(versioned: bool, changes: bool) -> bool {
+    versioned && changes
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(value => ensures
+    !uses_setting ==> value == Some(3i32),
+    uses_setting ==> (value.is_some() == (stored matches Some(t) && t >= 1)),
+    uses_setting && value.is_some() ==> value == stored,
+))]
+pub(crate) fn threshold(uses_setting: bool, stored: Option<i32>) -> Option<i32> {
+    if !uses_setting {
+        return Some(3);
+    }
+    match stored {
+        Some(n) if n > 0 => Some(n),
+        _ => None,
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+    (result == Some(true)) == digest_matches,
+    (result == Some(false)) == (!digest_matches && !complete && checks == 0),
+    result.is_none() == (!digest_matches && (complete || checks > 0)),
+))]
+pub(crate) fn review_source(digest_matches: bool, complete: bool, checks: usize) -> Option<bool> {
+    if digest_matches {
+        Some(true)
+    } else if !complete && checks == 0 {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(limit => ensures limit == (bytes > 4 * 1024 * 1024 || submitted as int >= required as int + 5)))]
+pub(crate) fn review_budget_exceeded(bytes: usize, submitted: usize, required: usize) -> bool {
+    bytes > 4 * 1024 * 1024 || submitted.saturating_sub(required) >= 5
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+    first ==> result == next,
+    !first ==> (result.is_some() == (old.is_some() && next.is_some())),
+    !first ==> (result matches Some(v) ==> (old == Some(v) || next == Some(v)) &&
+        (old matches Some(x) ==> v <= x) && (next matches Some(y) ==> v <= y)),
+))]
+pub(crate) fn earliest_receipt(first: bool, old: Option<i64>, next: Option<i64>) -> Option<i64> {
+    if first {
+        next
+    } else {
+        match (old, next) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            _ => None,
+        }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(accepted => ensures
+    accepted == (yes >= supports && no >= objections && yes as int + no as int == count),
+))]
+pub(crate) fn historical_tally(
+    supports: i64,
+    objections: i64,
+    count: i64,
+    yes: i32,
+    no: i32,
+) -> bool {
+    i64::from(yes) >= supports
+        && i64::from(no) >= objections
+        && i64::from(yes) + i64::from(no) == count
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (pending && same_attempt && same_ticket)))]
+pub(crate) fn forget_uncertain(pending: bool, same_attempt: bool, same_ticket: bool) -> bool {
+    pending && same_attempt && same_ticket
+}
+
+/// An existing uncertain reservation without waiters is reconciled on its next request.
+pub(crate) enum QueueAction {
+    Full,
+    Join,
+    Reconcile,
+    Start,
+}
+#[cfg_attr(verus_keep_ghost, verus_spec(action => ensures
+    (action is Full) == (match replies { Some(n) => n >= limit, None => accounts >= limit }),
+    (action is Start) == (replies.is_none() && accounts < limit),
+    (action is Reconcile) == (replies == Some(0usize) && uncertain && limit > 0),
+    (action is Join) == (replies matches Some(n) && n < limit && (!uncertain || n > 0)),
+))]
+pub(crate) fn queue_action(
+    replies: Option<usize>,
+    uncertain: bool,
+    accounts: usize,
+    limit: usize,
+) -> QueueAction {
+    match replies {
+        Some(n) if n >= limit => QueueAction::Full,
+        Some(0) if uncertain => QueueAction::Reconcile,
+        Some(_) => QueueAction::Join,
+        None if accounts >= limit => QueueAction::Full,
+        None => QueueAction::Start,
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (!(previous && same_owner))))]
+pub(crate) fn takeover_owner(previous: bool, same_owner: bool) -> bool {
+    !previous || !same_owner
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (readable_final || owner || voter || (reviewable && ticket))))]
+pub(crate) fn concern_participant(
+    readable_final: bool,
+    owner: bool,
+    voter: bool,
+    reviewable: bool,
+    ticket: bool,
+) -> bool {
+    readable_final || owner || voter || (reviewable && ticket)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (participant && !banned)))]
+pub(crate) fn report_concern(participant: bool, banned: bool) -> bool {
+    participant && !banned
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (threshold >= 1 && votes == Some(threshold))))]
+pub(crate) fn elect(votes: Option<usize>, threshold: usize) -> bool {
+    threshold >= 1 && votes == Some(threshold)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (previous.is_none() || (previous == Some(false) && !create))))]
+pub(crate) fn statement_available(previous: Option<bool>, create: bool) -> bool {
+    match previous {
+        None => true,
+        Some(prior_creation) => !prior_creation && !create,
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+    result == (reason && evidence && if target_required { valid_target == Some(true) } else { valid_target.is_none() }),
+))]
+pub(crate) fn disposition(
+    reason: bool,
+    evidence: bool,
+    target_required: bool,
+    valid_target: Option<bool>,
+) -> bool {
+    reason
+        && evidence
+        && if target_required {
+            valid_target == Some(true)
+        } else {
+            valid_target.is_none()
+        }
+}
+
+pub(crate) enum RoundUpdate {
+    Verify,
+    Supersede,
+    ClearWork,
+    Unchanged,
+    Invalid,
+}
+
+/// A round can be verified only by its own successful election. An elected rival
+/// supersedes this round, even if the worker was only reconciling admission.
+#[cfg_attr(verus_keep_ghost, verus_spec(update => ensures
+    (update is Verify) == (winner_is_self == Some(true) && selecting),
+    (update is Supersede) == (winner_is_self == Some(false)),
+    (update is ClearWork) == (winner_is_self.is_none() && recorded && !selecting),
+    (update is Unchanged) == (winner_is_self.is_none() && !recorded),
+    (update is Invalid) == ((winner_is_self == Some(true) && !selecting)
+        || (winner_is_self.is_none() && recorded && selecting)),
+))]
+pub(crate) fn round_update(
+    winner_is_self: Option<bool>,
+    selecting: bool,
+    recorded: bool,
+) -> RoundUpdate {
+    match winner_is_self {
+        Some(true) if selecting => RoundUpdate::Verify,
+        Some(false) => RoundUpdate::Supersede,
+        None if !recorded => RoundUpdate::Unchanged,
+        None if !selecting => RoundUpdate::ClearWork,
+        _ => RoundUpdate::Invalid,
+    }
+}
+
+#[cfg_attr(not(verus_keep_ghost), derive(Debug))]
+pub(crate) enum CommitReceipt<T> {
+    Confirmed(T),
+    Conflict,
+    Unknown,
+}
+
+/// A negative read can release a reservation only after a definite write conflict.
+#[cfg_attr(verus_keep_ghost, verus_spec(outcome => ensures
+    receipt matches Ok(Some(task)) ==> outcome == CommitReceipt::Confirmed(task),
+    (outcome is Conflict) == (definite_conflict && (receipt matches Ok(None))),
+    (outcome is Unknown) == (receipt.is_err() || (!definite_conflict && (receipt matches Ok(None)))),
+))]
+pub(crate) fn reconcile<T, E>(
+    receipt: Result<Option<T>, E>,
+    definite_conflict: bool,
+) -> CommitReceipt<T> {
+    match receipt {
+        Ok(Some(task)) => CommitReceipt::Confirmed(task),
+        Ok(None) if definite_conflict => CommitReceipt::Conflict,
+        _ => CommitReceipt::Unknown,
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(authorized => ensures authorized == (standing matches Some(super::assignment::Standing::Normal))))]
+pub(crate) fn may_review(standing: Option<super::assignment::Standing>) -> bool {
+    matches!(standing, Some(super::assignment::Standing::Normal))
+}
+
+/// Resolve credits only for a parent revision with distinct addressed comments.
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (requested > 0 && requested == unique && has_parent),
+))]
+pub(crate) fn addressable_comments(requested: usize, unique: usize, has_parent: bool) -> bool {
+    requested > 0 && requested == unique && has_parent
+}
+
+/// The previous appeal can be returned only when its original reason matches exactly.
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (saved matches Some(reason) && reason@ == submitted@),
+))]
+pub(crate) fn repeat_appeal(saved: Option<&String>, submitted: String) -> bool {
+    match saved {
+        Some(reason) => reason.eq(&submitted),
+        None => false,
+    }
+}
+
+/// A reconciliation transport failure preserves a possible prior assignment.
+#[cfg_attr(verus_keep_ghost, verus_spec(hold => ensures hold == (reconciling && !forbidden)))]
+pub(crate) fn preserve_uncertain(reconciling: bool, forbidden: bool) -> bool {
+    reconciling && !forbidden
+}

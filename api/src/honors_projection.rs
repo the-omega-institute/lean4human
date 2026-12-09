@@ -22,10 +22,12 @@ pub(crate) struct HonorsProjection {
     reconcile: Notify,
 }
 
+// verus-boundary 87266a1cd8708140aaf90c4280c8378eee18df3612ca7a7940ab9fb7b937867a Obtain the dedicated durable MongoDB honors collection from the store.
 fn collection(store: &store::Store) -> Collection<Document> {
     store.durable_collection(COLLECTION)
 }
 
+// verus-boundary 8723d81171177408e16670638b53e36cac9f69a8c82994485188c98bef9c16f7 Install the author and verification-time index in MongoDB.
 pub(crate) async fn initialize_index(store: &store::Store) -> Result<()> {
     collection(store)
         .create_index(
@@ -37,6 +39,7 @@ pub(crate) async fn initialize_index(store: &store::Store) -> Result<()> {
     Ok(())
 }
 
+// verus-boundary 05f28a2f93ae85bcd73023bf622d12c3e84006627036e59fb44060610887cef8 Return the MongoDB majority-read session's observed operation time.
 pub(crate) async fn stamp(store: &store::Store, github_id: &str) -> Result<Option<Timestamp>> {
     // A covered majority read observes primary writes, including direct edits
     // to existing proofs and problems that leave their IDs unchanged.
@@ -51,6 +54,7 @@ pub(crate) async fn stamp(store: &store::Store, github_id: &str) -> Result<Optio
     Ok(session.operation_time())
 }
 
+// verus-boundary 0593018f0a44421f67169981483e32831e4758571534605640a6987651de8069 Atomically increment and decode the MongoDB projection revision.
 async fn next_revision(store: &store::Store) -> Result<i64> {
     collection(store)
         .find_one_and_update(doc! {"_id": REVISION}, doc! {"$inc": {"value": 1_i64}})
@@ -61,6 +65,7 @@ async fn next_revision(store: &store::Store) -> Result<i64> {
         .ok_or(UNAVAILABLE)
 }
 
+// verus-boundary 411eee94542202084e4927968c7cad5de282114b59e5ccc420a8ca356b2a4f2c Write a versioned MongoProjection record and map its driver error.
 async fn put(projection: &MongoProjection, id: &str, revision: i64, fields: Value) -> Result<()> {
     projection.put(id, revision, fields).await.map_err(|error| {
         tracing::warn!(event = "honors_projection_write_failed", %error, problem_id = id);
@@ -68,6 +73,7 @@ async fn put(projection: &MongoProjection, id: &str, revision: i64, fields: Valu
     })
 }
 
+// verus-boundary 0d0c377a0bb7cb4c2d7af366b8a3e47c3a24a8eac173d9de29ba6732e6dc7033 Read and collect the optional author projection with the MongoDB driver.
 async fn materialized(store: &store::Store, github_id: Option<&str>) -> Result<Vec<Document>> {
     let filter = github_id.map_or_else(
         || doc! {"githubId": {"$gt": ""}},
@@ -81,6 +87,7 @@ async fn materialized(store: &store::Store, github_id: Option<&str>) -> Result<V
         .await?)
 }
 
+// verus-boundary 82378a5c3d6032615f49066fa59f4cf10f3c7fe52f3eb7018807c2f29a4c3e81 Convert materializable catalog rows into the ID-to-JSON map required by MongoProjection.
 fn by_problem(rows: &[proofs::CatalogRow]) -> HashMap<&str, Value> {
     rows.iter()
         .filter_map(|row| Some((row.problem_id(), row.materialized_fields()?)))
@@ -88,6 +95,7 @@ fn by_problem(rows: &[proofs::CatalogRow]) -> HashMap<&str, Value> {
 }
 
 impl HonorsProjection {
+    // verus-boundary 61d664738dbac438bd5212ba08c3a9f82dbebce2279028cabad31a8bbda8f118 Read the materialized collection between source timestamp observations.
     pub(crate) async fn read(
         &self,
         store: &store::Store,
@@ -107,6 +115,7 @@ impl HonorsProjection {
             .collect()
     }
 
+    // verus-boundary 0ee8961a83a2205ab1d9f15abf1560c50f66c0aca2f93608decb1fbc44c24a78 Reconcile stored projection rows and update the verified stamp only after comparing both database views.
     pub(crate) async fn rebuild(&self, store: &store::Store) -> Result<usize> {
         let revision = next_revision(store).await?;
         let projection = MongoProjection(collection(store));
@@ -153,6 +162,7 @@ impl HonorsProjection {
         Ok(count)
     }
 
+    // verus-boundary 05f757f3bd161ccce0ce849135434591c34c5c3c64536048820b01d4a8518c5d Read one canonical problem projection and persist its fields at a newly allocated revision.
     pub(crate) async fn update(&self, store: &store::Store, problem_id: &str) -> Result<()> {
         let revision = next_revision(store).await?;
         let row = proofs::project_problem(store, problem_id).await?;
@@ -164,6 +174,7 @@ impl HonorsProjection {
     }
 }
 
+// verus-boundary b50dc2e7e4ad25f379ba9e57ddb3f79b05cf06fdf64d96f8dc02d5b862ead48d Notify the affected Kameo consumers after the MongoDB projection changes.
 pub(crate) async fn changed(app: &App, problem_id: &str) {
     let update = app.store.honors_projection.update(&app.store, problem_id);
     match tokio::time::timeout(problems::MAX_TIME, update).await {
@@ -182,10 +193,12 @@ pub(crate) async fn changed(app: &App, problem_id: &str) {
     let _ = app.leaderboard.tell(leaderboard::HonorsChanged).await;
 }
 
+// verus-boundary 8a5deae0929079c2d933ae2c84bb6e6f8faadfdb4b603f9f0a2f96afe82a7f89 Wake the reconciliation task through its Tokio notification handle.
 pub(crate) fn request_rebuild(app: &App) {
     app.store.honors_projection.reconcile.notify_one();
 }
 
+// verus-boundary d0c624be9c502a955949eb6bda5bdf0fa43e4005b840a82529bd43df7992ec69 Drive MongoDB rebuilds and wake leaderboard readers through Kameo.
 pub(crate) async fn run(app: &App) {
     loop {
         match app.store.honors_projection.rebuild(&app.store).await {

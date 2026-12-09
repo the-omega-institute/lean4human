@@ -20,6 +20,7 @@ pub(crate) struct Worker(Weak<Application>);
 impl Actor for Worker {
     type Args = Weak<Application>;
     type Error = Infallible;
+    // verus-boundary 9508d91ea19965651d240408d4216f72dc5ecab8781d229cf341de2086c290bc Stores the application handle used for MongoDB assignment operations.
     async fn on_start(app: Self::Args, _: ActorRef<Self>) -> std::result::Result<Self, Infallible> {
         Ok(Self(app))
     }
@@ -51,15 +52,11 @@ pub(crate) struct Commit {
     pub until: DateTime,
 }
 
-#[derive(Debug)]
-pub(crate) enum Outcome {
-    Confirmed(Value),
-    Conflict,
-    Unknown,
-}
+pub(crate) type Outcome = workflow::CommitReceipt<Value>;
 
 impl Message<Inspect> for Worker {
     type Reply = Result<Inspection>;
+    // verus-boundary 8698513bdf5afef3e90be7095011094a189485e97ff8e2ecda9a75c570c01c5f Forwards the Kameo inspection request to the application's MongoDB assignment reader.
     async fn handle(&mut self, query: Inspect, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
         inspect(&self.0.upgrade().ok_or(LOST_LEASE)?, query).await
     }
@@ -67,11 +64,13 @@ impl Message<Inspect> for Worker {
 
 impl Message<Commit> for Worker {
     type Reply = Result<Outcome>;
+    // verus-boundary d62d0d06f1fbce3e05a58ae3c28822178465adc190f6f98e065bb9701d96f4b2 Forwards the Kameo reservation request to the MongoDB commit operation.
     async fn handle(&mut self, plan: Commit, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
         commit(&self.0.upgrade().ok_or(LOST_LEASE)?, plan).await
     }
 }
 
+// verus-boundary 5a5c9e4761753fd8d68b9eb6ab405f22423491a9175e125dab5cecd890a8773a Reads the caller's existing MongoDB ticket and conditionally reserves a seat according to the verified remaining capacity.
 async fn own_assignment(
     rounds: &Collection<Document>,
     key: &str,
@@ -111,6 +110,7 @@ async fn own_assignment(
     Ok(Some(assignment(&row, ticket)?))
 }
 
+// verus-boundary d4b1998bdf5c865cbc86dc47b38cede7bca6bd92179b28a4350e386fd9aadae4 Decodes the stored round and issued ticket into the review task JSON.
 fn assignment(row: &Document, ticket: &Document) -> Result<Value> {
     let objection = row
         .get_document("objection")
@@ -123,6 +123,7 @@ fn assignment(row: &Document, ticket: &Document) -> Result<Value> {
     )
 }
 
+// verus-boundary e4084906b6ff8eac938b22af96659876fd667767389380cb68c3598fc8019ecb Builds a MongoDB expression that counts claimed tickets for the seat guard on the same atomic write.
 fn claimed_seats() -> Document {
     doc! {"$size":{"$filter":{"input":{"$ifNull":["$tickets",[]]},
     "as":"ticket","cond":{"$eq":["$$ticket.claimed",true]}}}}
@@ -130,12 +131,14 @@ fn claimed_seats() -> Document {
 
 // Keep the indexed eligibility and random sampling inside MongoDB. Both ticket
 // writes authorize their actual reservation from the sampled revision's inputs.
+// verus-boundary 944d44f2368b015fdaed7bd0fa3496e03038776854c66474703ba13070e40363 Builds the MongoDB capacity predicate using the verified assignment policy's referee and redundant-seat constants.
 fn remaining_seats() -> Document {
     let required = doc! {"$cond":[{"$eq":["$status","adjudicating"]},policy::REFEREES_REQUIRED,
     {"$subtract":[{"$ifNull":["$approvalThreshold",3]},{"$ifNull":["$approvals",0]}]}]};
     doc! {"$subtract":[{"$add":[required,i64::from(policy::REDUNDANT_SEATS)]},claimed_seats()]}
 }
 
+// verus-boundary d414ebfa69a90660e5382935d1bb74a3c278d8301056aa754f22d04d5bb86097 Reads stored review phase and counters for the verified remaining-seat calculation.
 fn available(row: &Document, claimed: i32) -> Result<i64> {
     Ok(policy::remaining(
         text_field(row, "status")? == "adjudicating",
@@ -148,6 +151,7 @@ fn available(row: &Document, claimed: i32) -> Result<i64> {
 /// Fold expired tickets into counters before reusing the slots. A ticket ID can match
 /// this atomic removal only once. Closing a round and a concurrent sweep may both
 /// see the same ticket without producing a second debit.
+// verus-boundary 52d0c2bb02b6ba4888f9d1e67f4dee0033c070a27fa2f54d82ddac6f2532712d Applies the verified timeout decision by atomically removing the observed ticket and updating its owner's penalty.
 async fn collect_expired(
     rounds: &Collection<Document>,
     now: DateTime,
@@ -191,6 +195,7 @@ async fn collect_expired(
     Ok(())
 }
 
+// verus-boundary ce2a668e74b719975ac4dc3cb930d456197872fa8e869f204fdacb97d1318576 Reads the current assignment, checks reviewer eligibility and lease evidence, samples MongoDB rounds and computes their verified remaining capacity.
 pub(crate) async fn inspect(app: &App, query: Inspect) -> Result<Inspection> {
     check_reviewer(app, &query.account).await?;
     let rounds = collection(app).await?;
@@ -260,6 +265,7 @@ pub(crate) async fn inspect(app: &App, query: Inspect) -> Result<Inspection> {
     Ok(Inspection::Candidates(candidates))
 }
 
+// verus-boundary 109bbd2339edada6841df890f358b01c11b9d570e523d002a206645b5c08f863 Attempts a lease- and revision-guarded MongoDB ticket write and calls reconcile with the result of the majority receipt lookup.
 pub(crate) async fn commit(app: &App, plan: Commit) -> Result<Outcome> {
     let rounds = collection(app).await?;
     check_reviewer(app, &plan.account).await?;
@@ -292,9 +298,6 @@ pub(crate) async fn commit(app: &App, plan: Commit) -> Result<Outcome> {
     };
     // Returning a fresh choice after an ambiguous network failure could
     // race the original write. Reconcile the caller's majority receipt first.
-    match own_assignment(rounds, &plan.account, DateTime::now(), &lease_valid).await {
-        Ok(Some(task)) => Ok(Outcome::Confirmed(task)),
-        Ok(None) if definite_conflict => Ok(Outcome::Conflict),
-        _ => Ok(Outcome::Unknown),
-    }
+    let receipt = own_assignment(rounds, &plan.account, DateTime::now(), &lease_valid).await;
+    Ok(workflow::reconcile(receipt, definite_conflict))
 }

@@ -72,6 +72,7 @@ pub(super) struct RecentHighlight {
     author: proofs::ProofAuthor,
 }
 
+// verus-boundary d810ad92d01c36de945d929866e984dcb756f39ff4b8eea5b736c048fe9b1151 Decode optional title text through serde's custom deserializer.
 fn nonblank_title<'de, D: serde::Deserializer<'de>>(
     input: D,
 ) -> std::result::Result<Option<String>, D::Error> {
@@ -134,6 +135,7 @@ impl SnapshotSource for ContributorSource {
     const UNAVAILABLE: ApiError = BAD_DATA;
     const TIMING_OPERATION: &'static str = "snapshot_contributors";
 
+    // verus-boundary b2b0a874942d4da4c0a8c229fb61a009a58e65f419290279e6562ef90df8bbb9 Load the MongoDB contributor snapshot and publish it to the live feed.
     async fn load(&self, at: DateTime) -> Result<Self::Snapshot> {
         let result = self.compute(at).await;
         match &result {
@@ -145,6 +147,7 @@ impl SnapshotSource for ContributorSource {
 }
 
 impl ContributorSource {
+    // verus-boundary d32c6b3680149bc64e43c0b3ad3f8ede64f48e7ba0ea3023bfcec3979adf8db0 Read the catalog from MongoDB under a deadline and construct the dated leaderboard snapshot.
     async fn compute(&self, at: DateTime) -> Result<Arc<Leaderboard>> {
         let updated_at = at.try_to_rfc3339_string().map_err(|_| BAD_DATA)?;
         let rows = tokio::time::timeout(Duration::from_secs(8), async {
@@ -168,6 +171,7 @@ pub(crate) struct HonorsChanged;
 impl Message<HonorsChanged> for ContributorBoard {
     type Reply = ();
 
+    // verus-boundary 12e261099c708ba2d1416a83f12b7d5b1a074e38f29854e2959d25418b4da1af Refresh the Kameo snapshot after an honors notification and report source errors.
     async fn handle(&mut self, _: HonorsChanged, _: &mut Context<Self, ()>) {
         let at = DateTime::now();
         match self.source.load(at).await {
@@ -178,6 +182,7 @@ impl Message<HonorsChanged> for ContributorBoard {
 }
 
 impl RecentHighlight {
+    // verus-boundary b0f9d26590badefb461c14f0b734ec2786f794672721c066312561884110a6f1 Decode the receipt, title, account and date fields needed by the public highlight.
     fn from_row(row: &proofs::CatalogRow, receipt: &proofs::ProjectionReceipt) -> Result<Self> {
         let title = |locale| {
             proofs::projected_title(&row.problem, locale)
@@ -202,6 +207,7 @@ impl RecentHighlight {
         })
     }
 
+    // verus-boundary b7972cd307c03d2f7b635a5e037ed0f5e52b113cf17eb8acf149523e4e51a7e7 Copy the public problem fields from a highlight into the representative solution wire shape.
     fn representative(&self) -> RepresentativeSolution {
         RepresentativeSolution {
             problem_id: self.problem_id.clone(),
@@ -222,6 +228,7 @@ struct AuthorRanking {
     open_resolution: Option<RepresentativeSolution>,
 }
 
+// verus-boundary 9d02d9e43f01a65e842404777c20406ad939cd8e5fa9a68636d1565435f9fd5f Project BSON-backed receipts into public rankings using verified totals, category, highlight limit and contributor ordering.
 fn rank(mut rows: Vec<proofs::CatalogRow>) -> Result<Rankings> {
     rows.retain(|row| row.accepted.is_some());
     rows.sort_unstable_by(|a, b| {
@@ -266,7 +273,7 @@ fn rank(mut rows: Vec<proofs::CatalogRow>) -> Result<Rankings> {
             }
             HonorCategory::Uncategorized => {}
         }
-        if recent.len() < 3 {
+        if crate::catalog_policy::portal::include_highlight(recent.len()) {
             recent.push(highlight);
         }
     }
@@ -320,16 +327,26 @@ fn rank(mut rows: Vec<proofs::CatalogRow>) -> Result<Rankings> {
             representative: author.overall,
         });
     }
-    fn key(count: i64, id: &str) -> (Reverse<i64>, usize, &str) {
-        (Reverse(count), id.len(), id)
-    }
+    let compare = |a: i64, a_id: &str, b: i64, b_id: &str| {
+        crate::catalog_policy::portal::contributor_order(
+            a,
+            b,
+            a_id.len(),
+            b_id.len(),
+            a_id.cmp(b_id),
+        )
+    };
     rankings.entries.sort_unstable_by(|a, b| {
-        key(a.accepted_solutions, &a.github_id).cmp(&key(b.accepted_solutions, &b.github_id))
+        compare(
+            a.accepted_solutions,
+            &a.github_id,
+            b.accepted_solutions,
+            &b.github_id,
+        )
     });
     rankings.entries.truncate(LIMIT);
     for entries in [&mut rankings.formalizations, &mut rankings.open_resolutions] {
-        entries
-            .sort_unstable_by(|a, b| key(a.count, &a.github_id).cmp(&key(b.count, &b.github_id)));
+        entries.sort_unstable_by(|a, b| compare(a.count, &a.github_id, b.count, &b.github_id));
         entries.truncate(LIMIT);
     }
     Ok(rankings)
@@ -339,6 +356,7 @@ fn rank(mut rows: Vec<proofs::CatalogRow>) -> Result<Rankings> {
 #[utoipa::path(get, path = "/api/v1/leaderboard", operation_id = "getContributorLeaderboard",
     responses((status = 200, description = "Independent top 100 contributors per category by positive count, plus the overall top 100. Ties are ordered by ascending numeric GitHub ID.", body = Leaderboard),
         (status = 503, description = "The first successful snapshot is not yet available")))]
+// verus-boundary da8df7aa9bc2bbbd1546792a68e3de9f3dd8579fcf12ed5f951b7d7b8bffef74 Serve the latest serialized leaderboard with its JSON content type.
 pub(super) async fn read(State(app): State<App>) -> Result<impl IntoResponse> {
     let snapshot = app.leaderboard_feed.snapshot().ok_or(BAD_DATA)?;
     Ok((

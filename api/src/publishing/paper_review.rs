@@ -7,6 +7,7 @@ use ring::digest::{Context, SHA1_FOR_LEGACY_USE_ONLY};
 const INVALID: ApiError = ApiError(StatusCode::BAD_REQUEST, "invalid_paper_source_review");
 const CHANGED: ApiError = ApiError(StatusCode::CONFLICT, "stale_paper_source_review");
 
+// verus-boundary 22e121c4a596731c0df37d25c5943e90f7b33236e70f6614f3d0f1ecdbcf1400 Extracts a borrowed string from the MongoDB review document and maps its type error.
 fn field<'a>(doc: &'a Document, key: &str) -> Result<&'a str> {
     doc.get_str(key).map_err(|_| INVALID)
 }
@@ -21,6 +22,7 @@ struct Materials {
 }
 
 impl Materials {
+    // verus-boundary 34ef27890b3cf7d9a341d89e7146a8d8ee2d4e1e44fa6e74d3c53bf9656050f3 Reconstructs and hashes the frozen publication, source quote and Lean bytes from the round and point BSON.
     fn new(round: &Document, point: &Document) -> Result<Self> {
         let decision = point.get_document("disposition").map_err(|_| INVALID)?;
         let publication = decision.get_document("publication").map_err(|_| INVALID)?;
@@ -86,6 +88,7 @@ impl Materials {
         })
     }
 
+    // verus-boundary 89df7d76d9527e9fab03d67561266ee328bb3488451db883502ab49ae0eef137 Checks same_review_digests then invokes the Mathesis harness on the hydrated proposal and independent audit.
     fn check(
         &self,
         reviewer: &str,
@@ -93,9 +96,10 @@ impl Materials {
         target: Option<&str>,
         audit: Option<&Value>,
     ) -> Result<()> {
-        if source != self.expected["source"]["sha256"].as_str()
-            || target != self.expected["target_digest"].as_str()
-        {
+        if !crate::repository_policy::same_review_digests(
+            source == self.expected["source"]["sha256"].as_str(),
+            target == self.expected["target_digest"].as_str(),
+        ) {
             return Err(CHANGED);
         }
         let target_digest = target.ok_or(INVALID)?.to_owned();
@@ -135,6 +139,7 @@ impl Materials {
     }
 }
 
+// verus-boundary 0c83b3d8319e7bcbdab61b36a1827604f606c0ce797280d44d6f675ba8a9cce1 Serializes the frozen manuscript, Lean text and their expected digests for a reviewer.
 pub(crate) fn material(round: &Document, point: &Document) -> Result<Value> {
     let m = Materials::new(round, point)?;
     Ok(
@@ -142,6 +147,7 @@ pub(crate) fn material(round: &Document, point: &Document) -> Result<Value> {
     )
 }
 
+// verus-boundary 8856b8ba4d351cc0f93a915045bb20d13e73a2191838cd2b8d9413d2c07bb2fe Reconstructs the round and point materials and invokes their digest and Mathesis check.
 pub(crate) fn check(
     round: &Document,
     point: &Document,
@@ -153,6 +159,7 @@ pub(crate) fn check(
     Materials::new(round, point)?.check(reviewer, source, target, audit)
 }
 
+// verus-boundary b8db42dd68a8341688a59d4a1f91421772ba99f5d32bd3ff78b523908aaad615 Reads votes and assignments from BSON and applies independent_receipt, accepted_paper_check and complete_receipts before returning evidence.
 pub(crate) fn attestation(round: &Document, point: &Document) -> Result<Document> {
     let m = Materials::new(round, point)?;
     let owner = field(round, "owner")?;
@@ -166,17 +173,18 @@ pub(crate) fn attestation(round: &Document, point: &Document) -> Result<Document
         }
         let signer = field(vote, "account")?;
         let report = vote.get_document("report").map_err(|_| INVALID)?;
-        if round
-            .get_array("reviewAuthors")
-            .ok()
-            .is_some_and(|authors| authors.iter().any(|a| a.as_str() == Some(signer)))
-            || signer == owner
-            || !accounts.insert(signer)
-            || field(report, "paperId")? != m.round_id.to_hex()
-            || field(report, "sourceSha256")? != field(round, "sourceSha256")?
-            || report.get_bool("complete").ok() != Some(true)
-            || field(vote, "id")? != field(report, "assignmentId")?
-        {
+        if !crate::repository_policy::independent_receipt(
+            round
+                .get_array("reviewAuthors")
+                .ok()
+                .is_some_and(|authors| authors.iter().any(|a| a.as_str() == Some(signer))),
+            signer == owner,
+            accounts.insert(signer),
+            field(report, "paperId")? == m.round_id.to_hex(),
+            field(report, "sourceSha256")? == field(round, "sourceSha256")?,
+            report.get_bool("complete").ok() == Some(true),
+            field(vote, "id")? == field(report, "assignmentId")?,
+        ) {
             return Err(INVALID);
         }
         let mut checks = report
@@ -186,13 +194,14 @@ pub(crate) fn attestation(round: &Document, point: &Document) -> Result<Document
             .filter_map(|c| c.as_document())
             .filter(|c| c.get_str("locator").ok() == Some(locator));
         let check = checks.next().ok_or(INVALID)?;
-        if checks.next().is_some()
-            || check.get_bool("faithful").ok() != Some(true)
-            || field(
+        if !crate::repository_policy::accepted_paper_check(
+            checks.next().is_none(),
+            check.get_bool("faithful").ok() == Some(true),
+            field(
                 check.get_document("disposition").map_err(|_| INVALID)?,
                 "kind",
-            )? != "create"
-        {
+            )? == "create",
+        ) {
             return Err(INVALID);
         }
         let audit = check.get_document("audit").map_err(|_| INVALID)?;
@@ -207,7 +216,10 @@ pub(crate) fn attestation(round: &Document, point: &Document) -> Result<Document
             doc! {"reviewerKey":signer,"assignmentId":field(vote,"id")?,"audit":audit.clone()},
         );
     }
-    if receipts.len() != crate::papers::review_threshold(round)? {
+    if !crate::repository_policy::complete_receipts(
+        receipts.len(),
+        crate::papers::review_threshold(round)?,
+    ) {
         return Err(INVALID);
     }
     let first = &receipts[0];
@@ -217,6 +229,7 @@ pub(crate) fn attestation(round: &Document, point: &Document) -> Result<Document
     )
 }
 
+// verus-boundary a5287d2897bdd28586c0dd5f0d748c966044fa0674f7c8a23cb73961f62aec39 Rereads a paper round and frozen evidence, rechecks the attestation and records the source review through the publication endpoint.
 pub(crate) async fn advance(a: &App, row: &Document) -> Result<()> {
     if row.contains_key("sourceReview") {
         return Ok(());

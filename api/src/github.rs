@@ -44,6 +44,7 @@ struct Provider {
     mock_provider: Option<(reqwest::Client, Url)>,
 }
 
+// verus-boundary fb6142dca85ce8db1a90450b6979c5c5d7acc323d1f9d0bdb133ee7635552984 Configures reqwest redirect handling and an eight-second network timeout for GitHub.
 fn provider_client() -> reqwest::ClientBuilder {
     reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
@@ -56,6 +57,7 @@ enum AuthorizationOperation {
 }
 
 impl Provider {
+    // verus-boundary 0925ab1bfa5e37ec473d11f36372d132e833ccf27220fc01c8414295aea01316 Executes the GitHub token or user request, records its endpoint in response extensions and decodes the provider response.
     async fn json<T: DeserializeOwned>(
         &self,
         request: reqwest::RequestBuilder,
@@ -161,6 +163,7 @@ pub(crate) struct GitHub {
 }
 
 impl GitHub {
+    // verus-boundary 74c9375de8af309a30d317b68ba4f5e7ab93904467220118d65cc2cf00fe28a5 Reads the two OAuth settings, applies credentials to their presence and constructs the HTTPS provider with the browser callback.
     pub(crate) fn new(
         env: &Settings,
         browser: Option<&Browser>,
@@ -168,19 +171,20 @@ impl GitHub {
     ) -> std::result::Result<Self, Box<dyn Error>> {
         let client = env.get("GITHUB_APP_CLIENT_ID");
         let secret = env.get("GITHUB_APP_CLIENT_SECRET");
-        let oauth = match (client, secret) {
-            (None, None) => None,
-            (Some(client), Some(secret))
-                if !client.trim().is_empty() && !secret.trim().is_empty() =>
-            {
+        let oauth = match github_binding::credentials(
+            client.map(|v| !v.trim().is_empty()),
+            secret.map(|v| !v.trim().is_empty()),
+        ) {
+            github_binding::Credentials::Disabled => None,
+            github_binding::Credentials::Enabled => {
                 let browser = browser.ok_or("GitHub binding requires NyxID browser sign-in")?;
                 Some(OAuth {
-                    client: client.clone(),
-                    secret: secret.clone(),
+                    client: client.cloned().ok_or("missing GitHub client ID")?,
+                    secret: secret.cloned().ok_or("missing GitHub client secret")?,
                     callback: format!("{}{CALLBACK}", browser.public_origin()),
                 })
             }
-            _ => {
+            github_binding::Credentials::Invalid => {
                 return Err(
                     "configure both GITHUB_APP_CLIENT_ID and GITHUB_APP_CLIENT_SECRET".into(),
                 )
@@ -204,6 +208,7 @@ impl GitHub {
         })
     }
 
+    // verus-boundary 0d4647dc5c453a2d2c536e901a3fc99d0ff6bbb13921c4c85fa706f63c6a57d5 Lazily creates MongoDB's unique issuer/subject and GitHub account indexes.
     async fn identities(&self) -> Result<&Collection<Identity>> {
         self.identities
             .get_or_try_init(|| async {
@@ -235,6 +240,7 @@ impl GitHub {
             .await
     }
 
+    // verus-boundary f89cb47c5ef5f5e4a78b70faf7a0dca0ffd87fe09f4cf14bc1337e690e3b0b93 Lazily creates the MongoDB TTL index over GitHub OAuth state expiration.
     async fn flows(&self) -> Result<&Collection<Flow>> {
         self.flows
             .get_or_try_init(|| async {
@@ -252,6 +258,7 @@ impl GitHub {
             .await
     }
 
+    // verus-boundary 6f79f3c5ead8eae33c137107d819eb5da06faeefae70e5a4f4363cb2791c6996 Reads the current issuer/subject pair from the indexed MongoDB identities collection.
     pub(crate) async fn identity(
         &self,
         session: &VerifiedBrowserSession,
@@ -263,6 +270,7 @@ impl GitHub {
             .await?)
     }
 
+    // verus-boundary 78d35258e61cf69d9f1265bca1f7015aaa5100fb91d24802e269ce26204661a7 Projects the MongoDB object ID and GitHub account for this verified browser principal.
     pub(crate) async fn binding(
         &self,
         session: &VerifiedBrowserSession,
@@ -282,6 +290,7 @@ impl GitHub {
         provider.mock_provider = Some((http, base.clone()));
     }
 
+    // verus-boundary cfd3410e665afbec02f36dfe01c3deec1ed06d72bc08bd9df428f38c52cded44 Upserts the exact principal/account pair and resolves a MongoDB duplicate-key race by updating the same pair.
     async fn bind(&self, session: &VerifiedBrowserSession, identity: Identity) -> Result<()> {
         let collection = self.identities().await?;
         let mut exact = principal(session);
@@ -309,10 +318,12 @@ impl GitHub {
     }
 }
 
+// verus-boundary 5a9152ff7eee789cfb7c2017ba6c0e38e1a7e9dacd91cb8ab5f9ff9d106063c5 Encodes the browser session issuer and subject as a BSON filter.
 fn principal(session: &VerifiedBrowserSession) -> mongodb::bson::Document {
     doc! {"issuer": &session.issuer, "subject": &session.subject}
 }
 
+// verus-boundary e3a0738430c433813475835c5a0fcf21dc14dc324adff9dca90022c70e63bda8 Registers the status, unlink, authorization start and callback methods in Axum.
 pub fn routes() -> Router<App> {
     Router::new()
         .route("/api/auth/github/identity", get(status).delete(unlink))
@@ -325,6 +336,7 @@ pub fn routes() -> Router<App> {
     responses((status = 200, description = "GitHub linking status and the current linked account", body = Status), (status = 401, description = "NyxID sign-in required"),
         (status = 409, description = "Current subject does not match the expected subject"),
         (status = 503, description = "Database unavailable")))]
+// verus-boundary a7b9bce3f1381886abd7c3f194da7bf7a54e1541d473d2b35cdd0ed4f7d85e0f Reads the verified browser session and its stored identity for the JSON status response.
 pub(crate) async fn status(State(app): State<App>, headers: HeaderMap) -> Result<Json<Status>> {
     let (_, session) = verified_browser_session(&app, &headers)?;
     Ok(Json(Status {
@@ -340,6 +352,7 @@ pub(crate) async fn status(State(app): State<App>, headers: HeaderMap) -> Result
         (status = 403, description = "Origin does not match PUBLIC_BASE_URL"),
         (status = 409, description = "Current subject does not match the expected subject"),
         (status = 503, description = "Database unavailable")))]
+// verus-boundary f2b641b4db2fbf7005cc8c5bbb82854c64583f9df54b704d07d8c31e0e62b4cf Checks the request Origin and deletes this session principal's MongoDB link.
 pub(crate) async fn unlink(State(app): State<App>, headers: HeaderMap) -> Result<StatusCode> {
     let (browser, session) = verified_browser_session(&app, &headers)?;
     browser.origin(&headers)?;
@@ -364,6 +377,7 @@ pub(crate) struct StartQuery {
         (status = 403, description = "Origin does not match PUBLIC_BASE_URL"),
         (status = 409, description = "Current subject does not match the expected subject"),
         (status = 503, description = "GitHub authorization or database unavailable")))]
+// verus-boundary a22e0a0ac7da6d6d7cddec56c336c684a52cdec8e1c51eb41ff005a2a6e0fcef Builds GitHub's PKCE URL and inserts its verifier, state hash, session and flow_language into MongoDB.
 pub(crate) async fn start(
     State(app): State<App>,
     headers: HeaderMap,
@@ -389,7 +403,7 @@ pub(crate) async fn start(
             state_hash: sha256(&state),
             session: session.fingerprint,
             verifier,
-            lang: query.lang.filter(|lang| lang.len() < 24),
+            lang: crate::auth_policy::flow_language(query.lang.as_deref()).map(str::to_owned),
             expires_at: DateTime::from_millis((now() + FLOW_LIFETIME) as i64 * 1000),
         })
         .await?;
@@ -409,6 +423,7 @@ pub(crate) struct CallbackQuery {
 #[utoipa::path(get, path = "/api/auth/github/callback", security(("BrowserSession" = [])),
     params(("state" = String, Query), ("code" = Option<String>, Query), ("error" = Option<String>, Query)),
     responses((status = 302, description = "Redirect to the account page with the authorization outcome")))]
+// verus-boundary fb579aa316bc2b985bf80d910da5476a3a7277972484ecaef07c3aada993eb97 Atomically consumes the browser's unexpired state, exchanges the code and redirects using callback and binding_result.
 pub(crate) async fn callback(
     State(app): State<App>,
     headers: HeaderMap,
@@ -463,12 +478,7 @@ pub(crate) async fn callback(
         app.github.bind(&session, identity).await
     }
     .await;
-    let marker = match result {
-        Ok(()) => "linked",
-        Err(ApiError(StatusCode::CONFLICT, _)) => "conflict",
-        Err(ApiError(StatusCode::SERVICE_UNAVAILABLE, _)) => "unavailable",
-        Err(_) => "failed",
-    };
+    let marker = github_binding::binding_result(result.err().map(|error| error.0.as_u16()));
     account(lang, marker)
 }
 
@@ -484,6 +494,7 @@ struct GitHubUser {
     login: String,
 }
 
+// verus-boundary 4ff24335e8ada82ff99b30ee603e1c61010ad32896fa657a349e4e7717e85db8 Exchanges the code over HTTPS, validates bearer bytes with oauth_token and checks the GitHub user with verified_identity.
 async fn fetch_identity(
     oauth: &OAuth,
     provider: &Provider,
@@ -504,10 +515,10 @@ async fn fetch_identity(
     let token: Token = provider
         .json(exchange, AuthorizationOperation::ExchangeToken)
         .await?;
-    if !token.token_type.eq_ignore_ascii_case("bearer")
-        || token.access_token.is_empty()
-        || !token.access_token.bytes().all(|c| c.is_ascii_graphic())
-    {
+    if !github_binding::oauth_token(
+        token.token_type.eq_ignore_ascii_case("bearer"),
+        token.access_token.as_bytes(),
+    ) {
         return Err(AUTHORIZATION_FAILED);
     }
     let user = provider
