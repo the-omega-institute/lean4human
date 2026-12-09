@@ -31,8 +31,37 @@ struct Changes {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ManuscriptText {
-    statement: String,
-    assumptions: String,
+    #[serde(
+        default,
+        deserialize_with = "present_text",
+        skip_serializing_if = "Option::is_none"
+    )]
+    statement: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "present_text",
+        skip_serializing_if = "Option::is_none"
+    )]
+    assumptions: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "present_text",
+        skip_serializing_if = "Option::is_none"
+    )]
+    source: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "present_text",
+        skip_serializing_if = "Option::is_none"
+    )]
+    value: Option<String>,
+}
+
+// verus-boundary c1f5b9316e15a5e866767fb893e535100c9935e8dea03641f3955ecddfb8e05d Decodes a supplied correction field as text and rejects a null value.
+fn present_text<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Option<String>, D::Error> {
+    String::deserialize(deserializer).map(Some)
 }
 
 #[derive(Serialize, Deserialize)]
@@ -66,7 +95,7 @@ struct Correction {
 }
 
 impl Changes {
-    // verus-boundary 0454483b3ba93faebf249ae2bb1343f434d60b3efd34db19a8e1452f0ba81255 Normalizes submitted text and applies correction_fields and valid_registration_kind to the supplied attribution.
+    // verus-boundary 94b45327301097415b50c295f1d1ea993ade9a2dc04c703556edcfdd086d5036 Normalizes submitted text and applies correction_fields and valid_registration_kind to the supplied attribution.
     fn validate(&mut self) -> Result<()> {
         if !crate::repository_policy::correction_fields(
             self.en.is_some(),
@@ -80,8 +109,21 @@ impl Changes {
             validate_text(lean, 64 * 1024).map_err(|_| INVALID)?;
         }
         for text in [self.en.as_mut(), self.zh.as_mut()].into_iter().flatten() {
-            check_text(&mut text.statement)?;
-            check_text(&mut text.assumptions)?;
+            let supplied = [
+                text.statement.as_mut(),
+                text.assumptions.as_mut(),
+                text.source.as_mut(),
+                text.value.as_mut(),
+            ];
+            if supplied.iter().all(Option::is_none) {
+                return Err(INVALID);
+            }
+            for field in supplied.into_iter().flatten() {
+                check_text(field)?;
+            }
+            if let Some(source) = &text.source {
+                validate_text(source, 8192).map_err(|_| INVALID)?;
+            }
         }
         if let Some(attribution) = &mut self.attribution {
             if attribution.kind.as_ref().is_some_and(|kind| {
@@ -102,30 +144,56 @@ impl Changes {
         Ok(())
     }
 
-    // verus-boundary b2a97320fd29aea0cfad49f1f3d9596667bef5d99dc66d4d651105d61f794dd9 Compares stored multilingual text and attribution using changed_registration_kind and correction_differs.
+    // verus-boundary 93715e9f7eab22df1f7670ad526dffae667b32abf517834e665c84d5e6a02dfd Compares stored multilingual text and attribution using changed_registration_kind and correction_differs.
     fn changes_source(&self, old: &Frozen) -> Result<bool> {
         let registration = old.target_registration.as_ref().ok_or(CONFLICT)?;
         let old_chinese_assumptions = old
             .manuscript
             .as_ref()
             .and_then(|source| source.chinese_assumptions.as_deref());
+        let old_chinese_source = old
+            .manuscript
+            .as_ref()
+            .and_then(|source| source.chinese_source.as_deref());
         Ok(crate::repository_policy::correction_differs(
             self.en.as_ref().is_some_and(|text| {
-                old.statement != text.statement
-                    || old.assumptions != text.assumptions
-                    || registration
-                        .reading
-                        .get("en")
-                        .and_then(|reading| reading["statement"].as_str())
-                        != Some(text.statement.as_str())
+                text.statement.as_deref().is_some_and(|statement| {
+                    old.statement != statement
+                        || registration
+                            .reading
+                            .get("en")
+                            .and_then(|reading| reading["statement"].as_str())
+                            != Some(statement)
+                }) || text
+                    .assumptions
+                    .as_ref()
+                    .is_some_and(|field| field != &old.assumptions)
+                    || text
+                        .source
+                        .as_ref()
+                        .is_some_and(|field| field != &old.source)
+                    || text.value.as_ref().is_some_and(|field| {
+                        registration.registration.value.get("en") != Some(field)
+                    })
             }),
             self.zh.as_ref().is_some_and(|text| {
-                registration
-                    .reading
-                    .get("zh")
-                    .and_then(|reading| reading["statement"].as_str())
-                    != Some(text.statement.as_str())
-                    || old_chinese_assumptions != Some(text.assumptions.as_str())
+                text.statement.as_deref().is_some_and(|statement| {
+                    registration
+                        .reading
+                        .get("zh")
+                        .and_then(|reading| reading["statement"].as_str())
+                        != Some(statement)
+                }) || text
+                    .assumptions
+                    .as_deref()
+                    .is_some_and(|field| old_chinese_assumptions != Some(field))
+                    || text
+                        .source
+                        .as_deref()
+                        .is_some_and(|field| old_chinese_source != Some(field))
+                    || text.value.as_ref().is_some_and(|field| {
+                        registration.registration.value.get("zh") != Some(field)
+                    })
             }),
             self.attribution.as_ref().is_some_and(|attribution| {
                 let old = &registration.registration;
@@ -144,7 +212,7 @@ impl Changes {
         ))
     }
 
-    // verus-boundary 422cf250cf658b414e69ddfb668044bea1ec96b5bab678d183c8f27db44376cd Copies corrected text and attribution into the frozen and display BSON using changed_registration_kind for the category.
+    // verus-boundary 627b06e6987b3e258933a503aecdade484b2f44732dab2b59cb0b7dbb1cf4596 Copies corrected text and attribution into the frozen and display BSON using changed_registration_kind for the category.
     fn apply(&self, old: &Frozen, previous_revision: &str) -> Result<(Frozen, Document)> {
         let mut corrected = old.clone();
         let frozen_registration = corrected.target_registration.as_mut().ok_or(CONFLICT)?;
@@ -157,24 +225,51 @@ impl Changes {
             .manuscript
             .as_ref()
             .is_some_and(|manuscript| manuscript.show_registration_kind);
+        let mut show_values = old
+            .manuscript
+            .as_ref()
+            .is_some_and(|manuscript| manuscript.show_values);
+        let mut registration_changed = false;
         for (locale, text) in [("en", &self.en), ("zh", &self.zh)] {
             if let Some(text) = text {
-                frozen_registration
+                let reading = frozen_registration
                     .reading
                     .get_mut(locale)
-                    .ok_or(BAD_DATA)?["statement"] = json!(text.statement);
-                fields.insert(format!("translations.{locale}.statement"), &text.statement);
-                fields.insert(
-                    format!("translations.{locale}.assumptions"),
-                    &text.assumptions,
-                );
+                    .ok_or(BAD_DATA)?;
+                if let Some(statement) = &text.statement {
+                    reading["statement"] = json!(statement);
+                }
+                if let Some(value) = &text.value {
+                    reading["value"] = json!(value);
+                    frozen_registration
+                        .registration
+                        .value
+                        .insert(locale.to_owned(), value.clone());
+                    registration_changed = true;
+                    show_values = true;
+                }
+                for (field, value) in [
+                    ("statement", &text.statement),
+                    ("assumptions", &text.assumptions),
+                    ("source", &text.source),
+                ] {
+                    if let Some(value) = value {
+                        fields.insert(format!("translations.{locale}.{field}"), value);
+                    }
+                }
             }
         }
         if let Some(text) = &self.en {
-            corrected.statement.clone_from(&text.statement);
-            corrected.assumptions.clone_from(&text.assumptions);
-            fields.insert("statement", &text.statement);
-            fields.insert("assumptions", &text.assumptions);
+            for (field, frozen, value) in [
+                ("statement", &mut corrected.statement, &text.statement),
+                ("assumptions", &mut corrected.assumptions, &text.assumptions),
+                ("source", &mut corrected.source, &text.source),
+            ] {
+                if let Some(value) = value {
+                    frozen.clone_from(value);
+                    fields.insert(field, value);
+                }
+            }
         }
         if let Some(attribution) = &self.attribution {
             let registration = &mut frozen_registration.registration;
@@ -190,17 +285,30 @@ impl Changes {
             registration
                 .prior_credit
                 .clone_from(&attribution.prior_credit);
-            fields.insert("targetRegistration", document(registration)?);
+            registration_changed = true;
+        }
+        if registration_changed {
+            fields.insert(
+                "targetRegistration",
+                document(&frozen_registration.registration)?,
+            );
         }
         let chinese_assumptions = self
             .zh
             .as_ref()
-            .map(|text| text.assumptions.clone())
+            .and_then(|text| text.assumptions.clone())
             .or_else(|| old.manuscript.as_ref()?.chinese_assumptions.clone());
+        let chinese_source = self
+            .zh
+            .as_ref()
+            .and_then(|text| text.source.clone())
+            .or_else(|| old.manuscript.as_ref()?.chinese_source.clone());
         corrected.manuscript = Some(RevisedManuscript {
             previous_revision: previous_revision.to_owned(),
             chinese_assumptions,
+            chinese_source,
             show_registration_kind,
+            show_values,
         });
         Ok((corrected, fields))
     }
@@ -550,5 +658,87 @@ async fn resume(a: &App, id: ObjectId, row: Document, saved: Correction) -> Resu
         )
             .into_response()),
         Ok(_) => Err(CONFLICT),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn partial_reading_correction_updates_the_manuscript_and_registry() {
+        let original: Frozen = serde_json::from_value(json!({
+            "title": "Open problem",
+            "statement": "Original target statement",
+            "source": "Original English source",
+            "assumptions": "Original assumptions",
+            "leanStatement": "def wishpool_target_prop : Prop := True",
+            "targetRegistration": {
+                "registration": {"value": {"en": "Old value", "zh": "旧价值"}},
+                "reading": {
+                    "en": {"statement": "Original target statement", "value": "Old value"},
+                    "zh": {"statement": "原题面", "value": "旧价值"}
+                }
+            }
+        }))
+        .unwrap();
+        let mut correction: Changes = serde_json::from_value(json!({
+            "en": {"source": "A condition on $P_j$.", "value": "The bound applies to integers."},
+            "zh": {"source": "关于 $P_j$ 的条件。", "value": "该界适用于整数。"}
+        }))
+        .unwrap();
+        assert!(correction.validate().is_ok());
+        assert!(correction.changes_source(&original).unwrap());
+        let (edited, fields) = correction.apply(&original, "previous").unwrap();
+        assert_eq!(
+            provisioning::lean_file(&edited),
+            provisioning::lean_file(&original)
+        );
+        assert_eq!(edited.statement, original.statement);
+        assert_eq!(edited.assumptions, original.assumptions);
+        assert!(!correction.changes_source(&edited).unwrap());
+        assert_eq!(fields.get_str("source").unwrap(), "A condition on $P_j$.");
+        assert_eq!(
+            fields.get_str("translations.zh.source").unwrap(),
+            "关于 $P_j$ 的条件。"
+        );
+        assert!(!fields.contains_key("translations.zh.statement"));
+        let registration = edited.target_registration.as_ref().unwrap();
+        assert_eq!(
+            registration.reading["en"]["value"],
+            "The bound applies to integers."
+        );
+        assert_eq!(registration.reading["zh"]["value"], "该界适用于整数。");
+        let display = fields
+            .get_document("targetRegistration")
+            .unwrap()
+            .get_document("value")
+            .unwrap();
+        assert_eq!(display.get_str("zh").unwrap(), "该界适用于整数。");
+
+        let original_readme =
+            String::from_utf8(provisioning::publication_manuscript(&original, b"")).unwrap();
+        let corrected_readme =
+            String::from_utf8(provisioning::publication_manuscript(&edited, b"")).unwrap();
+        assert!(!original_readme.contains("## Mathematical value"));
+        assert!(corrected_readme.contains("## Source or original work\n\nA condition on $P_j$."));
+        assert!(corrected_readme.contains("## 中文来源说明\n\n关于 $P_j$ 的条件。"));
+        assert!(
+            corrected_readme.contains("## Mathematical value\n\nThe bound applies to integers.")
+        );
+        assert!(corrected_readme.contains("## 中文价值说明\n\n该界适用于整数。"));
+    }
+
+    #[test]
+    fn partial_reading_correction_requires_supplied_text() {
+        let mut empty: Changes = serde_json::from_value(json!({"en": {}})).unwrap();
+        assert!(empty.validate().is_err());
+        let mut placeholder: Changes =
+            serde_json::from_value(json!({"zh": {"value": "todo"}})).unwrap();
+        assert!(placeholder.validate().is_err());
+        let mut oversized: Changes =
+            serde_json::from_value(json!({"en": {"source": "a".repeat(8193)}})).unwrap();
+        assert!(oversized.validate().is_err());
+        assert!(serde_json::from_value::<Changes>(json!({"en": {"source": null}})).is_err());
     }
 }

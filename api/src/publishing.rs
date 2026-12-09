@@ -399,9 +399,13 @@ pub(crate) struct TargetReplacement {
 pub(crate) struct RevisedManuscript {
     pub previous_revision: String,
     pub chinese_assumptions: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chinese_source: Option<String>,
     // Earlier revisions must still render the exact bytes pinned in GitHub.
     #[serde(default)]
     pub show_registration_kind: bool,
+    #[serde(default)]
+    pub show_values: bool,
 }
 
 #[derive(Deserialize)]
