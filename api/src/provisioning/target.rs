@@ -1835,14 +1835,18 @@ async fn file(
     };
     match session.pinned_file(repo.id, revision, path) {
         Some(entry) => entry
-            .get_or_try_init(|| async {
-                match session.shared_file(repo.id, revision, path)? {
-                    Some((routes, key)) => {
-                        let owner = routes.owner().await.map_err(|_| READ)?;
-                        super::file_reads::read(owner, key, fetch()).await
+            // Keep network discovery and the remote mailbox future off the caller's
+            // stack. A source correction nests this read inside several audit steps.
+            .get_or_try_init(|| {
+                Box::pin(async {
+                    match session.shared_file(repo.id, revision, path)? {
+                        Some((routes, key)) => {
+                            let owner = Box::pin(routes.owner()).await.map_err(|_| READ)?;
+                            super::file_reads::read(owner, key, Box::pin(fetch())).await
+                        }
+                        None => fetch().await,
                     }
-                    None => fetch().await,
-                }
+                })
             })
             .await
             .cloned(),
