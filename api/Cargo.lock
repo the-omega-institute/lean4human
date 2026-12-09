@@ -718,6 +718,7 @@ dependencies = [
  "meteroid-utoipa",
  "mongodb",
  "pkcs8 0.11.0",
+ "redis",
  "reqwest",
  "ring",
  "rmp-serde",

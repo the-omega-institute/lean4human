@@ -341,8 +341,12 @@ impl Store {
         Ok(())
     }
 
-    // verus-boundary 4f4bd3e5ac3fd78f766ef852c2df79674aca78ac2621147350d9db7b09c751c3 Reads the ready problem and prior citation, applies first_citation, inserts immutable evidence and conditionally publishes the selected proof in MongoDB.
-    pub async fn insert_verified_proof(&self, binding: Document, evidence: Document) -> Result<()> {
+    // verus-boundary a3a71784e29f8e8f65c01507408e8702900c2f0df9419bcd45165016079cd3c3 Persists immutable evidence and returns whether MongoDB installed the first proof decision for the indexed registration.
+    pub async fn insert_verified_proof(
+        &self,
+        binding: Document,
+        evidence: Document,
+    ) -> Result<bool> {
         let problem_id = evidence
             .get_str("problemId")
             .ok()
@@ -398,11 +402,12 @@ impl Store {
                 .await?
         };
         use crate::runtime_policy::Citation;
+        let mut recovered = false;
         let publish_candidate = match crate::runtime_policy::first_citation(decided, prior) {
             Citation::AlreadyPublished => false,
             Citation::Recover(prior) => {
                 // Reserve the recovered citation before inserting a competing record.
-                Self::publish_proof_decision(&problems, &registration, &prior).await?;
+                recovered = Self::publish_proof_decision(&problems, &registration, &prior).await?;
                 false
             }
             Citation::PublishCandidate => true,
@@ -426,17 +431,17 @@ impl Store {
             .await?
             .ok_or(CHANGED)?;
         if publish_candidate {
-            Self::publish_proof_decision(&problems, &registration, &citation).await?;
+            return Self::publish_proof_decision(&problems, &registration, &citation).await;
         }
-        Ok(())
+        Ok(recovered)
     }
 
-    // verus-boundary 75f993d4919c50a34c2e8726f2200dc1a38987a49f3844584fc1fd04925918e1 Applies MongoDB's guarded first-writer decision update and reads back a concurrently published decision on a lost race.
+    // verus-boundary ac26b312b1d4a255ff63dccd2ee2c98526ed27b680a41914e030f5c9c8be42c6 Conditionally publishes the first MongoDB decision and confirms an existing concurrent winner from the same ready registration.
     async fn publish_proof_decision(
         problems: &Collection<Document>,
         registration: &Document,
         citation: &Document,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let collation = problems::catalog_collation();
         // Overlapping publishers can propose different citations. The first durable
         // decision wins, scoped to the original ready registration.
@@ -463,7 +468,8 @@ impl Store {
             {
                 return Err(CHANGED);
             }
+            return Ok(false);
         }
-        Ok(())
+        Ok(true)
     }
 }

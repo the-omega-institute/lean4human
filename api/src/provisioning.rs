@@ -45,6 +45,7 @@ const PUBLISHER_RECOVERY_INTERVAL: Duration = Duration::from_secs(60);
 const PUBLISHER_DEFERRAL_RETRY: Duration = Duration::from_secs(5);
 
 pub struct ProblemProvisioner {
+    pub(crate) public_stats: crate::stats::PublicStats,
     problems: Collection<Publication>,
     github: Option<GitHub>,
     publisher_wakeup: Notify,
@@ -302,7 +303,8 @@ pub(crate) use target::{
 #[cfg(test)]
 pub(crate) use target::{
     DIAGNOSTICS_CHECKER, FORK_CHECKER, INDEX_COVERAGE_CHECKER, MODULE_CACHE_CHECKER,
-    RUN_UPSTREAM_CHECKER, SHARED_IMAGE_CHECKER, SITE_REVIEW_CHECKER, VERIFIED_FORK_CHECKER,
+    RUN_UPSTREAM_CHECKER, SHARED_IMAGE_CHECKER, SITE_REVIEW_CHECKER, SIX_HOUR_PROOF_CHECKER,
+    VERIFIED_FORK_CHECKER,
 };
 
 impl ProblemProvisioner {
@@ -343,7 +345,7 @@ impl ProblemProvisioner {
         self.github.is_some()
     }
 
-    // verus-boundary daba370f2061f9563f5ea8c00b895fa930d09fd90db320c2e62790a685c73dd2 Opens the journaled MongoDB publication and worker collections and initializes the GitHub client.
+    // verus-boundary 5bb4c13b27b2419befc2df8a81f759052331518baacd48d385ab658afd320176 Opens the journaled MongoDB publication and worker collections and initializes the GitHub client.
     pub fn new(db: &Database, settings: &crate::Settings) -> Result<Self, ConfigError> {
         let options = CollectionOptions::builder()
             .write_concern(
@@ -354,6 +356,7 @@ impl ProblemProvisioner {
             )
             .build();
         Ok(Self {
+            public_stats: Default::default(),
             problems: db.collection_with_options("proofProblems", options.clone()),
             github: GitHub::new(settings)?
                 .map(|github| github.with_quota(db))
@@ -1697,7 +1700,7 @@ impl Attempt<'_> {
         .await
     }
 
-    // verus-boundary 6c69a42ab94d2d93e63b78181e749b93c4df235bb334818b17168ce4841d172f Translates the verified persist decision into BSON fields and performs the conditional MongoDB write.
+    // verus-boundary 75ecc30f6b2fd8cd3491ad961364a595711b428b6a8b20f0090526fef26c7345 Translates the verified persist decision into BSON fields and performs the conditional MongoDB write.
     async fn persist(
         &self,
         status: Status,
@@ -1746,6 +1749,9 @@ impl Attempt<'_> {
             .await
             .map_err(|_| ResumeError::Database)?;
         if result.matched_count == 1 {
+            if stage == "ready" && result.modified_count == 1 {
+                self.service.public_stats.catalog_changed().await;
+            }
             if let Some(error) = &status.error {
                 tracing::warn!(
                     event = "problem_provisioning_failed",

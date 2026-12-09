@@ -1307,7 +1307,7 @@ async fn process(
     Ok(outcome)
 }
 
-// verus-boundary 8db911802489acd30b5de4312d6bcc06aa5483f20d0be8880d5e688b31419037 Writes the verified decision and citation to the registered catalog target and stores its merge status.
+// verus-boundary f6c62a00589cdda4b6fb507b02dd4668f3b94a4f43b2a75ff4eb43375d51a260 Persists verified MongoDB evidence, notifies public statistics after a first durable decision, and delivers the resolved ID to Kameo.
 async fn publish_receipt(
     app: &App,
     attempt: &receipt::Attempt<'_>,
@@ -1336,9 +1336,13 @@ async fn publish_receipt(
     };
     let merge_pending = citation.remove("topicProof").is_some();
     citation.insert("problemId", &attempt.registration.problem_id);
-    app.store
+    let settled = app
+        .store
         .insert_verified_proof(attempt.registration.proof_filter(), citation)
         .await?;
+    if settled {
+        app.public_stats.settled().await;
+    }
     let _ = app
         .hot_problems
         .tell(votes::MarkResolved {
@@ -1970,7 +1974,7 @@ async fn recover_pr_creation_times(app: &App, api_origin: &str) -> Result<()> {
     Ok(())
 }
 
-// verus-boundary 38df9d373d11fe620bcdf4260a5aa39cf9593552fee35d9bc61976d07e006c6f Fetches canonical GitHub pull metadata and conditionally writes attribution and retry timing to MongoDB.
+// verus-boundary 15dea08551fd43bec26f1f0878c5900b456d99caac75855a6029b2e81d491961 Claims the MongoDB author retry, fetches GitHub attribution, and returns the ID actually updated by the database.
 async fn refresh_author(
     records: &Collection<ProofRecord>,
     http: &reqwest::Client,
@@ -1978,7 +1982,7 @@ async fn refresh_author(
     registration: &Registration,
     proof: &mut ProofRecord,
     now: DateTime,
-) {
+) -> Option<ObjectId> {
     let mut filter = proof.verdict.filter(registered_proofs(
         registration.proof_filter(),
         &registration.problem_id,
@@ -2002,11 +2006,9 @@ async fn refresh_author(
         .await
         .is_ok_and(|update| update.matched_count == 1)
     {
-        return;
+        return None;
     }
-    let Some(number) = proof.pull_request_number.as_deref() else {
-        return;
-    };
+    let number = proof.pull_request_number.as_deref()?;
     if let Some((author, created_at)) =
         checked_pull(http, endpoint, &registration.repository_id, number)
             .await
@@ -2014,24 +2016,32 @@ async fn refresh_author(
             .flatten()
             .and_then(GithubPull::attribution)
     {
+        let mut changed = None;
         if let Ok(author_doc) = serialize_to_document(&author) {
             let mut attribution = doc! {"author": author_doc};
             if let Some(created_at) = created_at {
                 attribution.insert("pullRequestCreatedAt", &created_at);
                 proof.pull_request_created_at = Some(created_at);
             }
-            let _ = records
-                .update_one(
+            changed = records
+                .clone_with_type::<Document>()
+                .find_one_and_update(
                     filter,
                     doc! {
                         "$set": attribution,
                         "$unset": {"authorRetryAt": ""}
                     },
                 )
-                .await;
+                .projection(doc! {"_id": 1})
+                .await
+                .ok()
+                .flatten()
+                .and_then(|row| row.get_object_id("_id").ok());
         }
         proof.author = Some(author);
+        return changed;
     }
+    None
 }
 
 #[derive(Deserialize)]
@@ -2146,7 +2156,7 @@ fn identifier_collation() -> Collation {
     Collation::builder().locale("simple").build()
 }
 
-// verus-boundary f69adf0ce40532eff3f6ad3b5fba1d9f22694da3a41f15491e23fb939521403f Queries and projects a problem's verified MongoDB receipts for its paginated proof history.
+// verus-boundary 8c36f30cb5a5ab2d87438fcd7b559656a8abbaff49bb3ff9b865ff791c862ccc Queries a page of verified MongoDB receipts and notifies public views when GitHub attribution was persisted for the accepted receipt.
 async fn history(
     State(app): State<App>,
     Path(identifier): Path<String>,
@@ -2212,7 +2222,19 @@ async fn history(
     }) {
         let number = proof.pull_request_number.as_deref().ok_or(BAD_REGISTRY)?;
         let endpoint = format!("https://api.github.com/repos/{slug}/pulls/{number}");
-        refresh_author(records, &app.http, &endpoint, &registration, proof, now).await;
+        let accepted = problem
+            .get_document("acceptedSolution")
+            .ok()
+            .and_then(|row| row.get_object_id("proofId").ok());
+        let changed =
+            refresh_author(records, &app.http, &endpoint, &registration, proof, now).await;
+        if changed.is_some_and(|id| Some(id) == accepted) {
+            tokio::join!(
+                honors_projection::changed(&app, &registration.problem_id),
+                app.public_stats
+                    .changed(crate::stats_redis::FeedKind::Ledger)
+            );
+        }
     }
 
     Ok(Json(History {

@@ -69,6 +69,8 @@ uvx --from copier==9.19.1 copier update --defaults --vcs-ref :current: --answers
 
 ## Rust 业务验证
 
+正式检查中的 `validate.api-rust-contracts` 和 `validate.deploy-spec-rust-contracts` 使用发布的登记判官检查所选生产单元。修改 FILEMAP、项目登记或检查配置时，`validate.rust-contract-inventory` 核对全部 Rust 生产源码及其测试边。两种检查都通过 `mise exec -- chrono-harness check` 调度。
+
 每项 Rust 业务判断，先写明调用方在成功、拒绝及边界输入下可以观察到的结果，再在实际执行判断的生产函数上用 `ensures` 表达这些结果。例如分页契约约定页长为零时返回空页和空游标。需要 HTTP、数据库或外部服务时，把它们提供的事实传给已验证的判断函数，并用行为测试核对事实的取得和结果的使用。
 
 在 `.chrono-harness/FILEMAP.json` 将生产源码绑定到证明根及其测试计划，在 `.chrono-harness/projects.json` 登记带 `--no-cheating` 和 `--no-external-by-default` 的 Verus 操作，并在该生产项目或脚本的测试计划中调度它。已有证明根覆盖该函数时可复用同一操作。对已提交的候选运行 `mise exec -- chrono-harness check`。交付时给出变更的生产函数、它保证的业务结果、对应的操作及实际通过的验证结果。

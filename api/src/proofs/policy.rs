@@ -362,6 +362,7 @@ pub enum Checker {
     IndexCoverage,
     Diagnostics,
     SharedImage,
+    SixHourProof,
     Unknown,
 }
 
@@ -372,7 +373,8 @@ pub enum Checker {
         || (checker matches Checker::SiteReview) || (checker matches Checker::RunUpstream)
         || (checker matches Checker::ModuleCache) || (checker matches Checker::OriginalEvent)
         || (checker matches Checker::Publication) || (checker matches Checker::ReleaseCache)
-        || (checker matches Checker::IndexCoverage) || (checker matches Checker::Diagnostics)),
+        || (checker matches Checker::IndexCoverage) || (checker matches Checker::Diagnostics)
+        || (checker matches Checker::SharedImage)),
 ))]
 pub fn upgrade_base(checker: Checker) -> bool {
     matches!(
@@ -389,6 +391,7 @@ pub fn upgrade_base(checker: Checker) -> bool {
             | Checker::ReleaseCache
             | Checker::IndexCoverage
             | Checker::Diagnostics
+            | Checker::SharedImage
     )
 }
 
@@ -406,13 +409,14 @@ pub fn upgrade_base(checker: Checker) -> bool {
         (result matches Some(Checker::IndexCoverage)) <==> (prior.is_none() || prior matches Some(Checker::ReleaseCache)) && (base matches Checker::ReleaseCache) && (next matches Some(Checker::IndexCoverage)),
         (result matches Some(Checker::Diagnostics)) <==> (prior.is_none() || prior matches Some(Checker::IndexCoverage)) && (base matches Checker::IndexCoverage) && (next matches Some(Checker::Diagnostics)),
         (result matches Some(Checker::SharedImage)) <==> (prior.is_none() || prior matches Some(Checker::Diagnostics)) && (base matches Checker::Diagnostics) && (next matches Some(Checker::SharedImage)),
+        (result matches Some(Checker::SixHourProof)) <==> (prior.is_none() || prior matches Some(Checker::SharedImage)) && (base matches Checker::SharedImage) && (next matches Some(Checker::SixHourProof)),
         !(result matches Some(Checker::Publication)),
         !(result matches Some(Checker::Unknown)),
 ))]
 pub fn migration(prior: Option<Checker>, base: Checker, next: Option<Checker>) -> Option<Checker> {
     use Checker::{
         Diagnostics, Fork, IndexCoverage, ModuleCache, Original, OriginalEvent, Publication,
-        ReleaseCache, RunUpstream, SharedImage, SiteReview, Updates, VerifiedFork,
+        ReleaseCache, RunUpstream, SharedImage, SiteReview, SixHourProof, Updates, VerifiedFork,
     };
     match (prior, base, next) {
         (None, Original, None | Some(Updates)) => Some(Original),
@@ -429,6 +433,7 @@ pub fn migration(prior: Option<Checker>, base: Checker, next: Option<Checker>) -
         (None | Some(ReleaseCache), ReleaseCache, Some(IndexCoverage)) => Some(IndexCoverage),
         (None | Some(IndexCoverage), IndexCoverage, Some(Diagnostics)) => Some(Diagnostics),
         (None | Some(Diagnostics), Diagnostics, Some(SharedImage)) => Some(SharedImage),
+        (None | Some(SharedImage), SharedImage, Some(SixHourProof)) => Some(SixHourProof),
         _ => None,
     }
 }

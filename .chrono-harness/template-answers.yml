@@ -77,4 +77,5 @@ required_check: check
 roadmap_actions_lock: false
 strict_host_adapters: {}
 tool_install_channels: pinned
-tool_versions: {}
+tool_versions:
+    chrono-judge-registration: v0.1.43

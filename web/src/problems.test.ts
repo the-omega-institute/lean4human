@@ -86,27 +86,22 @@ test('uses ten-minute UTC windows and reads legacy snapshots as ready during rol
   assert.deepEqual(await next, { snapshot: legacy, status: 'ready' })
 })
 
-test('uses server Date for a single delayed follow-up and keeps timestamps monotonic', { timeout: 3_000 }, async t => {
+test('a confirmed quiet ledger stays current and older replies cannot replace its next publication', { timeout: 3_000 }, async t => {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: start })
   const events = observation()
   const response = (data: unknown, time: string) =>
     Response.json(data, { headers: { Date: 'Mon, 07 Dec 2026 ' + time + ' GMT' } })
   const responses = [
-    response(first, '08:10:00'), response(first, '08:10:15'),
+    response(first, '08:10:00'),
     response(second, '08:20:01'), response(first, '08:20:02'), response(legacy, '08:20:03'),
   ]
   const read = t.mock.fn(async () => responses.shift()!)
   const initial = events.take()
   const watcher = watchCatalogOverview(events.publish, read)
   t.after(watcher.stop)
-  assert.deepEqual(await initial, { snapshot: first, status: 'delayed' })
-  t.mock.timers.tick(14_999)
+  assert.deepEqual(await initial, { snapshot: first, status: 'ready' })
+  t.mock.timers.tick(599_999)
   assert.equal(read.mock.callCount(), 1)
-  const followup = events.take()
-  t.mock.timers.tick(1)
-  assert.deepEqual(await followup, { snapshot: first, status: 'delayed' })
-  t.mock.timers.tick(584_999)
-  assert.equal(read.mock.callCount(), 2)
   const recovered = events.take()
   t.mock.timers.tick(1)
   assert.deepEqual(await recovered, { snapshot: second, status: 'ready' })
@@ -135,10 +130,10 @@ test('retains the last good snapshot after HTTP, network, or validation errors',
   const ready = events.take()
   await watcher.refresh()
   assert.deepEqual(await ready, { snapshot: first, status: 'ready' })
-  for (let i = 0; i < 4; i++) {
+  for (const status of ['delayed', 'error', 'error', 'error']) {
     const failed = events.take()
     await watcher.refresh()
-    assert.deepEqual(await failed, { snapshot: first, status: 'error' })
+    assert.deepEqual(await failed, { snapshot: first, status })
   }
 })
 

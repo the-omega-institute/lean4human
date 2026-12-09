@@ -1,7 +1,8 @@
 use super::*;
 use crate::provisioning::{
     DIAGNOSTICS_CHECKER, FORK_CHECKER, INDEX_COVERAGE_CHECKER, MODULE_CACHE_CHECKER,
-    RUN_UPSTREAM_CHECKER, SHARED_IMAGE_CHECKER, SITE_REVIEW_CHECKER, VERIFIED_FORK_CHECKER,
+    RUN_UPSTREAM_CHECKER, SHARED_IMAGE_CHECKER, SITE_REVIEW_CHECKER, SIX_HOUR_PROOF_CHECKER,
+    VERIFIED_FORK_CHECKER,
 };
 use axum::{
     body::{to_bytes, Body},
@@ -546,6 +547,7 @@ fn fork_precheck_upgrade_preserves_the_admitted_topic() {
         (cache_checker, INDEX_COVERAGE_CHECKER),
         (INDEX_COVERAGE_CHECKER, DIAGNOSTICS_CHECKER),
         (DIAGNOSTICS_CHECKER, SHARED_IMAGE_CHECKER),
+        (SHARED_IMAGE_CHECKER, SIX_HOUR_PROOF_CHECKER),
     ];
     for (base, next) in upgrades {
         let mut original = fixture["registry"].clone();
@@ -573,6 +575,7 @@ fn fork_precheck_upgrade_preserves_the_admitted_topic() {
             ORIGINAL_EVENT_CHECKER,
             publication_checker,
             cache_checker,
+            SIX_HOUR_PROOF_CHECKER,
         ] {
             if !upgrades.contains(&(base, wrong)) {
                 let mut other = candidate.clone();
@@ -622,7 +625,7 @@ fn upgrade_archives_require_a_migratable_checker_in_both_sources() {
     for revision in [
         "b8483ecf90939dddd5500b13a3a2fc55d423f7f0", // Staged publication
         "37a30f9844354f84a03ea53e59afca8da5f730cf", // Receipt index
-        SHARED_IMAGE_CHECKER, // A verified destination with no outgoing migration
+        SIX_HOUR_PROOF_CHECKER, // A verified destination with no outgoing migration
         "0000000000000000000000000000000000000000",
     ] {
         assert_eq!(check(revision, CHECKER), Some(INVALID_UPGRADE));

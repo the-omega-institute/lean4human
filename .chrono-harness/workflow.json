@@ -21,7 +21,7 @@
       "api-tests",
       "web-tests",
       "deploy-spec-tests",
-      "rust-proof-policy-tests"
+      "rust-contract-inventory"
     ],
     "bind": [
       "base",
@@ -48,6 +48,24 @@
       "id": "setup",
       "replacement": null,
       "reason": "The upstream template owns the proof source. Developers install tools with the registered mise task."
+    },
+    {
+      "kind": "script",
+      "id": "rust-proof-policy",
+      "replacement": null,
+      "reason": "chrono-judge-registration owns parser and plan tests. The host runs the released checker on its registered production inputs."
+    },
+    {
+      "kind": "script",
+      "id": "rust-proof-policy-tests",
+      "replacement": null,
+      "reason": "chrono-judge-registration owns parser and plan tests. The host runs the released checker on its registered production inputs."
+    },
+    {
+      "kind": "test",
+      "id": "rust-proof-policy-tests",
+      "replacement": "rust-contract-inventory",
+      "reason": "chrono-judge-registration owns parser and plan tests. The host runs the released checker on its registered production inputs."
     }
   ],
   "migrations": [],
