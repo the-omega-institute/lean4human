@@ -1,0 +1,77 @@
+/* Share bar for a public honor: a hairline gold frame around four quiet actions.
+   featured sits under the contributor ledger; compact fits the detail plaque and
+   the account proof card. Buttons wrap into as many columns as the width allows. */
+.share-honor {
+  --share-columns: minmax(min(100%, 12.5rem), 1fr);
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.share-honor[data-variant='featured'] {
+  margin-top: 14px;
+  padding: clamp(14px, 2vw, 18px) clamp(14px, 2vw, 20px);
+  border: 1px solid var(--gold-border);
+  border-radius: 6px;
+  background: linear-gradient(180deg, color-mix(in srgb, #e7c278 5%, var(--panel-raised)), var(--panel) 72%);
+  box-shadow: var(--specular-gold), inset 0 0 0 3px var(--panel), inset 0 0 0 4px color-mix(in srgb, #e7c278 10%, transparent);
+}
+.share-honor[data-variant='compact'] {
+  --share-columns: minmax(min(100%, 10.5rem), 1fr);
+  margin-top: 4px;
+  padding-top: 10px;
+  border-top: 1px solid var(--gold-border);
+}
+
+.share-honor-heading { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 18px; }
+/* Two classes: .problem-sidebar p would otherwise mute the engraved label. */
+.share-honor .share-honor-title { display: inline-flex; align-items: center; gap: 7px; color: var(--text-accent); }
+.share-honor-title svg { flex: none; }
+.share-honor-note { max-width: 62ch; color: var(--muted); font-size: .8125rem; line-height: 1.5; }
+
+.share-honor-actions {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, var(--share-columns));
+  gap: 8px;
+  margin-top: 10px;
+}
+/* Two classes so these win over .secondary-button, which styles.css loads later. */
+.share-honor .secondary-button {
+  justify-content: flex-start;
+  min-width: 0;
+  min-height: 40px;
+  padding: 8px 12px;
+  border-radius: 4px;
+  font-size: .8125rem;
+  text-align: start;
+}
+.share-honor .secondary-button svg { flex: none; color: var(--text-accent); }
+.share-honor .share-honor-download { border-color: var(--gold-border); color: var(--text-accent); }
+.share-honor .share-honor-download:hover { border-color: var(--text-accent); }
+.share-honor .secondary-button[aria-disabled='true'] { cursor: progress; opacity: .75; }
+.share-honor-spinner { animation: share-honor-spin 1s linear infinite; }
+@keyframes share-honor-spin { to { transform: rotate(360deg); } }
+
+/* The live region stays mounted so screen readers hear each new result. */
+.share-honor-status { display: flex; align-items: flex-start; gap: 6px; color: var(--muted); font-size: .75rem; line-height: 1.5; }
+.share-honor-status:not(:empty) { margin-top: 8px; }
+.share-honor-status svg { flex: none; margin-top: 2px; color: var(--text-accent); }
+.share-honor-status[data-tone='error'] { color: var(--danger); }
+.share-honor-manual {
+  width: 100%;
+  margin-top: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--gold-border);
+  border-radius: 4px;
+  color: var(--fg);
+  background: var(--bg);
+  font: .75rem/1.55 var(--mono);
+  resize: vertical;
+}
+
+@media (pointer: coarse) {
+  .share-honor .secondary-button { min-height: 44px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .share-honor-spinner { animation: none; }
+}

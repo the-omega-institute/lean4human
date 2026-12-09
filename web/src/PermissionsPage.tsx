@@ -420,6 +420,7 @@ function PolicyEditor({ subject, locale, refreshAccount }: { subject: string; lo
       <div><dt>{copy.organization}</dt><dd><code>{policy.organizationId}</code></dd></div>
       <div><dt>{copy.currentRole}</dt><dd>{label(copy, 'role', policy.currentRole)}</dd></div>
     </dl>
+    {policy.currentRole === 'admin' && <a className="secondary-button" href="/api/v1/admin/backups/catalog" download>{copy.downloadCatalog}</a>}
     {policy.currentRole === 'admin' && <PaperThresholdEditor key={subject} subject={subject} copy={copy} />}
     <section aria-labelledby="action-heading" className="permission-panel">
       <header><h2 id="action-heading">{copy.actions}</h2>

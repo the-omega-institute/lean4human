@@ -3,10 +3,12 @@ import { ArrowLeft, ArrowUpRight, BookOpen, GitCommitHorizontal, GitPullRequest,
 import { contributorView } from './browserPolicy.ts'
 import { readContributorProfile, type ContributorWork, type PublicContributorProfile } from './contributors'
 import { HonorCategoryPill, VerdictBadge, fillTemplate, stampOf } from './DiscoveryInscription'
-import { formatEventTime, pageHref, validGitHubId, type Locale } from './locale'
+import { contributorHref, formatEventTime, pageHref, validGitHubId, type Locale } from './locale'
 import { messages } from './messages'
 import { OriginByline, ProblemContext } from './ProblemContext'
 import { problemHref, shortSha } from './problems'
+import { ShareHonorBar } from './ShareHonorBar'
+import { canonicalSiteUrl } from './trophyCard'
 import './contributor.css'
 
 type Copy = Record<string, string>
@@ -82,6 +84,11 @@ function Profile({ feed, locale, copy, more }: {
     <dl className="contributor-ledger" aria-label={copy.contributorSummary}>
       {summary.map(([key, value]) => <div key={key}><dt>{copy[key]}</dt><dd>{number.format(value)}</dd></div>)}
     </dl>
+    <ShareHonorBar variant="featured" subject={{
+      kind: 'contributor', locale, githubId: profile.githubId, login: profile.login, summary: profile.summary,
+      featured: works[0] ? { problemId: works[0].problemId, title: works[0].title, verdict: works[0].status } : undefined,
+      canonicalUrl: canonicalSiteUrl(contributorHref(locale, profile.githubId)),
+    }} />
     <h2 className="contributor-works-heading" id="contributor-works-heading" tabIndex={-1}>{copy.contributorWorks}</h2>
     <ol className="contributor-works" aria-labelledby="contributor-works-heading">
       {works.map(work => <li key={work.problemId}><WorkPlaque work={work} locale={locale} copy={copy} /></li>)}

@@ -111,6 +111,7 @@
 - 英文和中文分类榜的贡献者行可打开本分类的一道代表题，显示可读的本地化题名、已验证的证明或否证以及核验时间。从该作者在本类的题中按回执时间降序、题号升序挑选。旧快照缺少代表题时仍显示上榜人数与题数，访客在当前题页核对原 PR 和运行。[代表作 #503](https://github.com/the-omega-institute/lean4human/issues/503)
 - 同一份 10 分钟公开榜快照与 `/api/v1/leaderboard/live` 推送向后兼容地补充全站最近 3 条已验证首解焦点（`recentHighlights`）、截断前全站诚实总计（`totals`，含总铭刻发现者、已接纳首解、原文已证、开放问题及未分类首解，由 Verus 守恒证明），以及总榜每行的可选代表作（`entries[].representative`），使仅有未分类首解的发现者也可在荣耀殿堂被诚实呈现并直达作品。榜单页另通过匿名直读 `GET /api/v1/papers` 展示近期公开论文轮次，不纳入 10 分钟快照缓存。[荣耀与故事路线图 #519](https://github.com/the-omega-institute/lean4human/issues/519) · [后端荣耀与 Verus #521](https://github.com/the-omega-institute/lean4human/issues/521)
 - 访客可通过公开只读接口 `GET /api/v1/contributors/{githubId}`（使用 `majority` 读）与可分享页面 `/{locale}/contributors/{githubId}` 查看任一位已铭刻发现者的永久公开档案，包含分类与结论统计及按验证时间降序、同时间按题号升序稳定分页（默认每页 20 条）的首解铭牌列表。非规范正整数 ID 返回 400，零首解返回 404；该接口仅查询 `proofRecords` 与已就绪 `proofProblems`，绝不读取 `githubBindings`、`papers`、`paperCases` 或 NyxID 身份。全站仅对已确认的首解作者生成指向该档案页的可点击链接，证明历史中的非首解作者不生成无效链接。[荣耀殿堂与个人中心 #523](https://github.com/the-omega-institute/lean4human/issues/523)
+- 首页命题账本与荣耀殿堂复用现有 `GET /api/v1/problems/overview` 与 `GET /api/v1/leaderboard` 展示 60 格等比「未知数学疆域刻度图」，呈现已证明、已否证与待证矿脉的实时占比（任一非零状态保底占 1 格）及直达筛选入口。已结题单题铭刻牌、公开贡献者档案页以及个人荣耀中心（仅当 `public_named` 已接纳首解存在且当前 GitHub 绑定与身份一致时，绝不混入 `private_only` 或 `public_pseudonymous` 论文信息）提供纯前端 1200×630 黑金铭刻 PNG 战报卡导出、纯文本学术引用、GitHub Profile README Markdown 片段与自愿分享到 X，明确区分文献原作者与本站首证。[荣耀传播 Wave 1 #572](https://github.com/the-omega-institute/lean4human/issues/572) · [战报卡与分享 #574](https://github.com/the-omega-institute/lean4human/issues/574) · [疆域刻度图 #575](https://github.com/the-omega-institute/lean4human/issues/575)
 
 ## 在公开、个人及组织空间讨论
 
@@ -166,6 +167,8 @@
 
 `lean4human/problem-publishing`
 
+当前部署组织的管理员可在组织权限页下载公开题库备份。备份保留原组织、冻结题面、题仓和目标身份以及与之匹配的证明、否证回执，采用 MongoDB Canonical Extended JSON 保存原始 BSON 类型。
+
 部署者在 API 设置 `L4H_PUBLISHER_ORG_ID`。当前发布组织的 NyxID 管理员可通过发布 API 保存和重开草稿、发布及恢复建仓。浏览器和代理每次读写都重新查询当前组织角色并执行该操作的授权策略。代码默认仅向管理员授权。浏览器写请求校验同源，带有预期主体的请求还要核对当前浏览器账号。
 
 - Agent Key 通过 NyxID OpenAPI 发现列表、草稿读取和保存、发布、恢复、元数据修正及证明重放。每次代理调用都校验新签名断言，使用短期 `account:read` 委托令牌核对同一主体的活跃账号及其当前组织角色。无委托头时，可使用 NyxID 转发的 bearer 和匹配的用户信息核对当前角色。代理请求以签名主体授权，忽略浏览器 Cookie。
@@ -214,7 +217,7 @@
 - 访客可分享带语言和题号的永久链接。详情显示题面、假设、冻结的 Lean 陈述和来源，以及当前分类标签、引文和原文定位，并链接仓库及固定提交中的目标文件。
 - 发布者可在题面和假设的原文及译文中用 `$...$` 或 `\(...\)` 写行内公式，用 `$$...$$` 或 `\[...\]` 写独立公式。题目详情用 KaTeX 排版，普通文本和无法渲染的公式仍显示原文。
 - Detlefs 等已生成公式的题目，在题号、目标 ID、基线提交和源文件摘要都与已发布目标匹配时，中英文详情显示同一公式，按逻辑子句分行，窄屏时可在子句内按运算符折行。详情提供固定的 Lean 源码。[公式展示 #93](https://github.com/the-omega-institute/lean4human/issues/93)
-- 从题目详情进入同语言的贡献页。访客可以复制包含实际题仓、固定目标和解答文件的 `lean4human-prove` 技能调用，也可以打开题仓，按步骤 fork、clone、在本地验证解答并提交 PR。中英文首页在命题账本概览条正下方提供显著的「AI 一键参与」技能调用面板，支持「自动选题（推荐）」「原证形式化」「攻克开放问题 / 猜想」三种预设，一键复制即可让编程 Agent 在 GitHub 的 lean4human 组织检索题仓登记表，或从指定题号、链接直接定位题仓。Agent 按准入目标、默认分支的解答路径历史及开放证明 PR 筛选候选，随后 fork/clone、在本地核验并提交 PR。选题全程无需访问本站。解题时使用上游 the-omega-institute/trureturing 固定提交中的技能。原证形式化使用 codex-formalize，开放问题先用 formal-thinking-and-answer 推理，再形式化并向所选题仓提交。[AI 一键参与提示词 #296](https://github.com/the-omega-institute/lean4human/issues/296) · 题仓要求 fork 预检时，贡献者可找到推送提交的证明任务，等预检通过后再开 PR。若已提前开了 PR，可在预检通过后关闭它，从同一分支新开 PR，或重新打开原 PR 以保留讨论。
+- 从题目详情进入同语言的贡献页。访客可以复制包含实际题仓、固定目标和解答文件的 `lean4human-prove` 技能调用，也可以打开题仓，按步骤 fork、clone、在本地验证解答并提交 PR。中英文首页在命题账本概览条正下方提供显著的「AI 一键参与」技能调用面板，顶部提供 `/skill.md` 一行派兵提示词与协议直链（Nginx 以 `text/markdown; charset=utf-8`、`Cache-Control: public, max-age=300` 静态返回并保留 apex 重定向，协议明确要求先通过本地 Lean 编译与 `Target.lean` 校验，且在题仓配置 fork 预检工作流时先通过个人 fork 预检再向上游主题仓提交 PR），同时支持「自动选题（推荐）」「原证形式化」「攻克开放问题 / 猜想」三种预设，一键复制即可让编程 Agent 在 GitHub 的 lean4human 组织检索题仓登记表，或从指定题号、链接直接定位题仓。Agent 按准入目标、默认分支的解答路径历史及开放证明 PR 筛选候选，随后 fork/clone、在本地核验并提交 PR。选题全程无需访问本站。解题时使用上游 the-omega-institute/trureturing 固定提交中的技能。原证形式化使用 codex-formalize，开放问题先用 formal-thinking-and-answer 推理，再形式化并向所选题仓提交。[AI 一键参与提示词 #296](https://github.com/the-omega-institute/lean4human/issues/296) · [一行派兵协议 #573](https://github.com/the-omega-institute/lean4human/issues/573) · 题仓要求 fork 预检时，贡献者可找到推送提交的证明任务，等预检通过后再开 PR。若已提前开了 PR，可在预检通过后关闭它，从同一分支新开 PR，或重新打开原 PR 以保留讨论。
 - 待证明题从题头进入贡献指南。已证明或已否证的题从题头定位同一命题的相应证据，可查看首解作者、原 PR 和合入提交。首解被接纳后，首证作者或题仓写者可以继续更新；只有验证记录时页面注明首解归属待确认。每条记录展示已验证提交、可用的 PR 及其提交者和原始运行尝试。[结论与证据 #106](https://github.com/the-omega-institute/lean4human/issues/106)
 - 证明和否证均须匹配登记的安装、仓库及固定目标 ID、摘要与基线 SHA。详情提供已验证的提交及可用的运行链接。真实题目及固定提交的验收依赖建仓和初始化。[题库 #7](https://github.com/the-omega-institute/lean4human/issues/7) · [学科 #14](https://github.com/the-omega-institute/lean4human/issues/14) · [文献 #15](https://github.com/the-omega-institute/lean4human/issues/15)
 - 文献背景与 Lean 结果独立展示。可定位、可翻译的引文可以注明书面证明、截至日期的开放问题、原文猜想或先前解答。证据支持的背景、状态和贡献均可点选为标签，既有书签沿用原义。贡献说明只有在种类、说明、固定题面和已验证回执 SHA 一致时显示；没有标注的旧引文继续显示为背景待考。

@@ -71,5 +71,20 @@
   "contributorBackHall": "Back to the honors hall",
   "contributorProblems": "Browse problems",
   "contributorDisclosureTitle": "What this profile shows",
-  "contributorDisclosure": "This public profile lists only the currently accepted Lean4Human first solutions attributed to this numeric GitHub ID. Later verified pull requests appear in each problem’s proof history. Paper reviews and NyxID accounts are kept separate and never shown here."
+  "contributorDisclosure": "This public profile lists only the currently accepted Lean4Human first solutions attributed to this numeric GitHub ID. Later verified pull requests appear in each problem’s proof history. Paper reviews and NyxID accounts are kept separate and never shown here.",
+  "shareTitle": "Share this honor",
+  "shareNote": "The card, citation and README snippet contain only the public first solutions shown here. Sharing on X is optional.",
+  "shareDownload": "Download trophy card (PNG)",
+  "shareDownloading": "Rendering trophy card…",
+  "shareDownloaded": "Downloaded the 1200×630 trophy card PNG.",
+  "shareDownloadFailed": "Could not create the trophy card. Try again or copy the citation instead.",
+  "shareCitation": "Copy citation",
+  "shareCitationCopied": "Citation copied.",
+  "shareReadme": "Copy GitHub README",
+  "shareReadmeCopied": "GitHub README snippet copied.",
+  "shareManualCopy": "Could not access the clipboard. Copy the selected text below (⌘C / Ctrl+C on desktop).",
+  "shareX": "Share on X",
+  "shareNewTab": "(opens in a new tab)",
+  "shareCitationText": "Citation text",
+  "shareReadmeText": "GitHub README snippet"
 }

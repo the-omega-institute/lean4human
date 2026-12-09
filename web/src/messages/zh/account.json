@@ -173,5 +173,6 @@
   "milestoneHint-first_accepted_paper": "提交一份通过独立核验的论文清单。",
   "milestoneHint-first_credited_correction": "提出被论文清单后续版本采纳的纠错。",
   "milestoneHint-first_independent_review": "领取核验任务，并在到期前提交报告。",
-  "milestoneHint-first_confirmed_objection": "提出有据异议，并经另一位独立核验者确认成立。"
+  "milestoneHint-first_confirmed_objection": "提出有据异议，并经另一位独立核验者确认成立。",
+  "proofShareNote": "只分享公开署名的已接纳首解，不含匿名论文核验、论文代号或个人积分。"
 }
