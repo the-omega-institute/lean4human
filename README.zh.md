@@ -47,7 +47,7 @@ mise run app-dev
 
 ## 部署到 chrono-cd
 
-`main` 发布到 [production](https://lean4human.org)，`dev` 发布到 [staging](https://just-for-staging.lean4human.org)。以下步骤适用于单独部署的实例。[生产部署记录](https://github.com/the-omega-institute/lean4human/actions/runs/47367865882/job/145283033424)
+Lean4Human 的复杂变更先在本地完成压力、故障和性能验收。`dev` 将镜像部署到 staging，`main` 使用 staging 已验证的同一对镜像发布主站。以下步骤适用于单独部署的实例。[主站上线与恢复](docs/deployment.zh.md#合并后自动部署)
 
 1. 在该部署对应的仓库运行 **Actions → Publish Nyx app**，填项目名和应用名。个人应用留空组织字段，组织应用填写自己的 NyxID 组织 UUID。
 2. 打开该次运行的 **Summary**，按其中的命令登录 NyxID、下载规格并创建应用。私有 GHCR 包还需授予镜像拉取权限。
