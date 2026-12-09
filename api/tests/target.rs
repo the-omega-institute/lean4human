@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 pub(crate) const BOUND: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
 pub(crate) const CORRECTED: &str = "5555000055550000555500005555000055550000";
+const CORRECTION_FENCE: &str = "7777000077770000777700007777000077770000";
 const CORRECTED_REGISTRY: &str = "6666000066660000666600006666000066660000";
 const ADVANCED: &str = "abababababababababababababababababababab";
 const REVIEW_PACKET: &str = "3131313131313131313131313131313131313131";
@@ -94,7 +95,10 @@ pub(crate) struct TargetMock {
     pub(crate) failed_log: String,
     pub(crate) close_calls: usize,
     pub(crate) review_closed: bool,
-    pub(crate) lose_close_response: bool,
+    pub(crate) reject_correction_before_write: bool,
+    pub(crate) correction_history_unavailable: bool,
+    pub(crate) correction_fenced: bool,
+    pub(crate) lose_fence_response: bool,
     pub(crate) change_head_after_evidence: bool,
     pub(crate) merge_after_evidence: bool,
     evidence_read: bool,
@@ -107,8 +111,16 @@ impl TargetMock {
         self.evidence_read = false;
     }
 
+    pub(crate) fn original_review_is_open(&self) -> bool {
+        self.review_pull && !self.review_closed && self.head() != ADMITTED
+    }
+
+    pub(crate) fn correction_written(&self) -> bool {
+        self.correction_message.is_some()
+    }
+
     pub(crate) fn allow_another_review(&mut self) {
-        assert!(self.review_closed);
+        assert!(!self.review_closed);
         self.review_closed = false;
         self.review_branch.clear();
         self.review_files.clear();
@@ -134,6 +146,8 @@ impl TargetMock {
             CORRECTED_REGISTRY
         } else if self.correction_message.is_some() {
             CORRECTED
+        } else if self.correction_fenced {
+            CORRECTION_FENCE
         } else if self.review_main_advanced {
             REVIEW_ADVANCED
         } else if self.backfilled {
@@ -331,9 +345,6 @@ impl TargetMock {
             assert!(!self.review_closed);
             self.review_closed = true;
             self.close_calls += 1;
-            if self.lose_close_response {
-                return StatusCode::BAD_GATEWAY.into_response();
-            }
             return self.review_pull_response(review_path, *id, &repo);
         }
         if auth == "Bearer mock-source-review-token" {
@@ -455,16 +466,31 @@ impl TargetMock {
             if input["expectedHeadOid"] != self.head() {
                 return Json(json!({"errors":[{"message":"head changed"}]})).into_response();
             }
+            let message = input["message"]["headline"].as_str().unwrap();
+            if message.starts_with("Cancel Lean4Human source correction (") {
+                assert_eq!(input["fileChanges"], json!({}));
+                assert_eq!(self.head(), BACKFILLED);
+                self.correction_fenced = true;
+                if self.lose_fence_response {
+                    return StatusCode::BAD_GATEWAY.into_response();
+                }
+                return Json(
+                    json!({"data":{"createCommitOnBranch":{"commit":{"oid":CORRECTION_FENCE}}}}),
+                )
+                .into_response();
+            }
             let additions = input["fileChanges"]["additions"].as_array().unwrap();
             let paths: Vec<_> = additions
                 .iter()
                 .map(|entry| entry["path"].as_str().unwrap())
                 .collect();
-            let message = input["message"]["headline"].as_str().unwrap();
             let correction = message.starts_with("Correct Lean4Human frozen manuscript (");
             let rebind = self.head() == CORRECTED && paths == [REGISTRY];
             if correction || rebind {
                 if correction {
+                    if self.reject_correction_before_write {
+                        return StatusCode::BAD_GATEWAY.into_response();
+                    }
                     assert_eq!(self.head(), BACKFILLED);
                     assert!(
                         paths == [MANUSCRIPT, INPUT_README]
@@ -655,7 +681,17 @@ impl TargetMock {
         if path == format!("commits/{BOUND}") {
             return Json(json!({"sha":BOUND,"author":{"type":"Bot","id":85},"commit":{"verification":{"verified":true}}})).into_response();
         }
+        if path == format!("commits/{CORRECTION_FENCE}") {
+            return Json(json!({
+                "sha":CORRECTION_FENCE, "commit":{"message":"Cancellation fence"},
+                "parents":[{"sha":BACKFILLED}]
+            }))
+            .into_response();
+        }
         if path == format!("commits/{CORRECTED}") {
+            if self.correction_history_unavailable {
+                return StatusCode::GATEWAY_TIMEOUT.into_response();
+            }
             return Json(json!({
                 "sha":CORRECTED, "author":{"type":"Bot","id":85},
                 "parents":[{"sha":BACKFILLED}],

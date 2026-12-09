@@ -34,6 +34,9 @@ pub use github::ConfigError;
 pub(crate) use github::PROOF_GATE_CONTEXT;
 pub(crate) use github::{repository_owner, ProofAccess};
 const CREATION_PREFIX: &str = "Lean4Human publication ";
+const SOURCE_REVIEW_MERGE_AUTHORIZED: &str = "sourceReviewMergeAuthorized";
+pub(crate) const SOURCE_CORRECTION_WRITING: &str = "sourceCorrection.writing";
+
 const PUBLISHER_WORKER: &str = "publication-completion";
 const PUBLISHER_LEASE_MS: i64 = 120_000;
 const PUBLISHER_RENEW_INTERVAL: Duration = Duration::from_secs(30);
@@ -852,67 +855,17 @@ impl ProblemProvisioner {
         })
     }
 
-    // verus-boundary 026535e0be4775fdb7e51590bce7a06df1ab9e131872755ea5f854c282e48029 Closes the exact reserved PR and reads it back through the scoped reader even when the write response is lost.
-    pub(crate) async fn close_failed_source_review(
-        &self,
-        filter: Document,
-        evidence: &FailedReviewEvidence,
-    ) -> Result<crate::repository_policy::FailedReviewPull, Failure> {
-        use crate::repository_policy::FailedReviewPull::Close;
-        let pending = self
-            .publisher_attempt(filter)
-            .await
-            .map_err(|_| FailureCode::TargetReadUnavailable)?
-            .ok_or(FailureCode::TargetWorkspaceConflict)?;
-        let github = self
-            .github
-            .as_ref()
-            .ok_or(FailureCode::GithubAppNotConfigured)?;
-        let review = pending
-            .attempt
-            .source_review
-            .as_ref()
-            .ok_or(FailureCode::TargetWorkspaceConflict)?;
-        let installation = &pending.verified.installation_id;
-        let repo_id = pending
-            .verified
-            .id
-            .parse()
-            .map_err(|_| FailureCode::RepositoryConflict)?;
-        let reader = github.evidence_access(installation, repo_id).await?;
-        let repository = pending
-            .attempt
-            .read_repository(&reader, &pending.intent, &pending.verified)
-            .await?;
-        let state = target::failed_pull_state(&reader, &repository, review, evidence).await?;
-        if !matches!(state, Close) {
-            return Ok(state);
-        }
-        let write = github
-            .close_pull(
-                installation,
-                repo_id,
-                &repository.full_name,
-                evidence.pull_request,
-            )
-            .await;
-        let confirmed = target::failed_pull_state(&reader, &repository, review, evidence).await?;
-        if matches!(confirmed, Close) {
-            write?;
-        }
-        Ok(confirmed)
-    }
-
-    // verus-boundary df3099cb47b990480dc7701f531f6c54abe4a71a83a0ecfcefe1b50a67ea1c29 Checks installation_scope before writing the correction through the authenticated GitHub session.
+    // verus-boundary 721b15b562fb6030c029115e84b9d78b525bf9dbf3559e9b443f882b5db960ee Checks installation_scope before writing the correction through the authenticated GitHub session.
     pub(crate) async fn apply_source_correction(
         &self,
         filter: Document,
         corrected: &Frozen,
         digest: &str,
         evidence: Option<&FailedReviewEvidence>,
-    ) -> Result<String, Failure> {
+        armed: bool,
+    ) -> Result<Option<String>, Failure> {
         let pending = self
-            .publisher_attempt(filter)
+            .publisher_attempt(filter.clone())
             .await
             .map_err(|_| FailureCode::TargetReadUnavailable)?
             .ok_or(FailureCode::TargetWorkspaceConflict)?;
@@ -940,11 +893,28 @@ impl ProblemProvisioner {
             let reader = github
                 .evidence_access(&pending.verified.installation_id, repository.id)
                 .await?;
-            if !matches!(
-                target::failed_pull_state(&reader, &repository, review, evidence).await?,
-                crate::repository_policy::FailedReviewPull::Closed
-            ) {
-                return Err(FailureCode::TargetAdmissionConflict.into());
+            if !target::settle_failed_correction(
+                &session,
+                &reader,
+                &repository,
+                review,
+                evidence,
+                digest,
+                armed,
+            )
+            .await?
+            {
+                return Ok(None);
+            }
+            // A cancellation that observed an unarmed request competes with this
+            // write on the same MongoDB document, before any GitHub mutation.
+            let result = self
+                .problems
+                .update_one(filter, doc! {"$set": {SOURCE_CORRECTION_WRITING: true}})
+                .await
+                .map_err(|_| FailureCode::TargetReadUnavailable)?;
+            if result.matched_count != 1 {
+                return Err(FailureCode::TargetWorkspaceConflict.into());
             }
         }
         target::apply_source_correction(
@@ -954,8 +924,10 @@ impl ProblemProvisioner {
             &pending.frozen,
             corrected,
             digest,
+            evidence.map(|e| e.base.as_str()),
         )
         .await
+        .map(Some)
     }
 
     // verus-boundary c46450be2bdac27f69203123e5cccd99217455fc15fdb24a59aa17e747ed27a8 Reads at most two MongoDB records for the saved event and reconstructs the awaiting-target attempt.
@@ -1058,7 +1030,7 @@ fn publisher_filter() -> Document {
     filter
 }
 
-// verus-boundary dd7edd0207162d4405f8906ad115a2090dc607e38bf163f8140ac6b75fcc8368 Encodes the MongoDB constraints that reserve source corrections before a persisted review.
+// verus-boundary c18eb43396b6917e4f4e1ce257e506c9945fd9be9b4c59cdce45ffa0e6084de8 Encodes the MongoDB constraints that reserve source corrections before a persisted review.
 pub(crate) fn source_correction_filter(after_review: bool) -> Document {
     let mut filter = awaiting_target_filter();
     filter.extend(doc! {
@@ -1070,6 +1042,7 @@ pub(crate) fn source_correction_filter(after_review: bool) -> Document {
         filter.extend(doc! {
             "stage": "failed",
             "provisioning.error.code": "target_admission_conflict",
+            SOURCE_REVIEW_MERGE_AUTHORIZED: {"$exists": false},
         });
     }
     filter
@@ -1506,7 +1479,7 @@ impl Attempt<'_> {
         Box::pin(self.finish_target(session, repository, &verified, intent, hook_id)).await
     }
 
-    // verus-boundary 224dbdc89fa66e1133cb9724eb4e5965a283aff5385356fbd026231e6658b545 Reconciles the target workspace and site review through GitHub before committing the ready target.
+    // verus-boundary 7d6720162313f0d27ea4c2809e49ee38df61c585552133c59c7c9ffae0112b1b Reconciles the target workspace and site review through GitHub before committing the ready target.
     async fn finish_target(
         &mut self,
         session: &Session<'_>,
@@ -1555,7 +1528,15 @@ impl Attempt<'_> {
             .evidence_access(&verified.installation_id, repository.id)
             .await?;
         if let Some(review) = self.source_review.as_ref() {
-            target::deliver_source_review(session, &reader, repository, &workspace, review).await?;
+            target::deliver_source_review(
+                session,
+                &reader,
+                repository,
+                &workspace,
+                review,
+                self.authorize_source_review_merge(review),
+            )
+            .await?;
         }
         let Some(mut target) = target::read_ready(
             &reader,
@@ -1594,6 +1575,34 @@ impl Attempt<'_> {
         self.mark_ready(intent, workflow_hook_id, target)
             .await
             .map_err(Into::into)
+    }
+
+    // verus-boundary edc17b952e6059a8eed70af4fffb00567d555dd35b938619e29c8ad171a1a428 Atomically records the checked review's merge authorization against the same provisioning revision and idle correction predicate.
+    async fn authorize_source_review_merge(
+        &self,
+        review: &crate::publishing::SourceReview,
+    ) -> Result<(), Failure> {
+        let mut filter = self.filter.clone();
+        filter.extend(crate::publishing::source_correction_idle());
+        filter.extend(doc! {
+            "sourceReview.submissionDigest": &review.submission_digest,
+            "repository.publicationCommitSha": &review.source_revision,
+            "target": {"$exists": false},
+        });
+        let result = self
+            .service
+            .problems
+            .update_one(
+                filter,
+                doc! {"$set": {SOURCE_REVIEW_MERGE_AUTHORIZED: true}},
+            )
+            .await
+            .map_err(|_| FailureCode::TargetReadUnavailable)?;
+        if result.matched_count == 1 {
+            Ok(())
+        } else {
+            Err(FailureCode::TargetAdmissionConflict.into())
+        }
     }
 
     // verus-boundary 023ac749f0fc4d93be1ba2dec3e338bfd3f06ebffd59472ceddab2af2a57b529 Serializes the target, intent and webhook id into the final MongoDB checkpoint.

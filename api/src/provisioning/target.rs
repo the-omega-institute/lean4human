@@ -1528,11 +1528,12 @@ fn addition(path: &str, bytes: &[u8]) -> Value {
 
 #[path = "source_correction.rs"]
 mod source_correction;
-pub(super) use source_correction::{apply_source_correction, check_source_correction};
+pub(super) use source_correction::{
+    apply_source_correction, check_source_correction, settle_failed_correction,
+};
 
 #[path = "source_review.rs"]
 mod source_review;
-pub(in crate::provisioning) use source_review::failed_pull_state;
 pub(crate) use source_review::FailedReviewEvidence;
 pub(in crate::provisioning) use source_review::{deliver_source_review, source_review_branch};
 

@@ -3,6 +3,7 @@ use super::*;
 use crate::publishing::SourceReview;
 use crate::repository_policy::FailedReviewPull;
 use reqwest::Method;
+use std::future::Future;
 
 const MAINTENANCE_JOB: &str = "Paper contribution checks";
 const EXTRACT_TARGET: &str = "Extract target statements for maintenance validation";
@@ -232,13 +233,14 @@ async fn maintenance_checked(
     Ok(true)
 }
 
-// verus-boundary 88427d0a647abd6f3e991f5b5d27e4571ddadf0798ce43100602eed74b8c5612 Reconciles Git refs, review files, PR head and jobs before posting a guarded site-review merge.
+// verus-boundary aa5de6a78fc490d06833ded88bd2cc6e5c54f3f2c1b9029f6de2434eaccfdcf9 Reconciles Git refs, review files, PR head and jobs before posting a guarded site-review merge.
 pub(in crate::provisioning) async fn deliver_source_review(
     session: &Session<'_>,
     reader: &ReadSession<'_>,
     repo: &Repository,
     workspace: &Workspace,
     review: &SourceReview,
+    authorize_merge: impl Future<Output = Result<(), Failure>>,
 ) -> Result<(), Failure> {
     require(supports_site_review(&workspace.registry), ADMISSION)?;
     let row = &workspace.registry["targets"][TARGET_ID];
@@ -455,6 +457,7 @@ pub(in crate::provisioning) async fn deliver_source_review(
     if !maintenance_checked(reader, repo, head, &branch).await? {
         return Ok(());
     }
+    authorize_merge.await?;
     session.protect_review_merge(repo, base).await?;
     let request = request(Method::PUT, &format!("{path}/merge"))
         .json(&json!({"sha":head,"merge_method":"merge"}));
@@ -488,7 +491,7 @@ fn ready_registry(
     ready
 }
 
-// verus-boundary 366b42653f71e1d0aea2c38196adfe84506d47b84ca4c034e182a27a144ea2a8 Looks up the registered review branch and checks the original maintenance PR and its trusted workflow attempt.
+// verus-boundary 523f1f94c1d0ea0dd6d32731a3ee43dfcf22855ede0c8da028f94b5340e9c9cc Looks up the registered review branch and checks the original maintenance PR and its trusted workflow attempt.
 pub(super) async fn failed_review(
     reader: &ReadSession<'_>,
     repo: &Repository,
@@ -524,13 +527,12 @@ pub(super) async fn failed_review(
         .as_str()
         .and_then(paper_policy)
         .ok_or(ADMISSION)?;
-    let (workflow, target, proposal, audit, registry, run) = tokio::try_join!(
+    let (workflow, target, proposal, audit, registry) = tokio::try_join!(
         file(reader, repo, PROOF_WORKFLOW, base),
         file(reader, repo, TARGET_LEAN, head),
         file(reader, repo, PROPOSAL, head),
         file(reader, repo, AUDIT, head),
         file(reader, repo, REGISTRY, head),
-        maintenance_run(reader, repo, head, &branch),
     )?;
     require(
         sha256(&workflow) == policy.proof_digest
@@ -544,46 +546,152 @@ pub(super) async fn failed_review(
                 == ready_registry(workspace, review, number, &proposal, &audit),
         ADMISSION,
     )?;
-    let run = run.ok_or(ADMISSION)?;
-    let run_id = positive(&run["id"])?;
-    let attempt = positive(&run["run_attempt"])?;
-    let workflow_id = positive(&run["workflow_id"])?;
-    let path = format!("actions/runs/{run_id}/attempts/{attempt}");
-    let recorded = repository_json(reader, repo, &path).await?;
-    let exact_pull = recorded["pull_requests"].as_array().is_some_and(|rows| {
-        matches!(rows.as_slice(), [pr] if pr["id"] == pull_id && pr["number"] == number
-            && pr["head"]["repo"]["id"] == repo.id && pr["base"]["repo"]["id"] == repo.id
-            && pr["head"]["sha"] == head && pr["head"]["ref"] == branch
-            && pr["base"]["sha"] == *base && pr["base"]["ref"] == repo.default_branch)
-    });
-    let exact_run = maintenance_run_matches(&recorded, repo, head, &branch)
-        && recorded["id"] == run_id
-        && recorded["run_attempt"] == attempt
-        && recorded["workflow_id"] == workflow_id
-        && recorded["status"] == "completed";
-    let failed = recorded["conclusion"] == "failure";
-    require(
-        crate::repository_policy::failed_review_run(exact_run, exact_pull, failed),
-        ADMISSION,
-    )?;
-    let jobs = maintenance_jobs(reader, repo, run_id, attempt).await?;
-    let job_id = failed_maintenance_job(&jobs, run_id, head)?;
-    let log = maintenance_log(reader, repo, job_id).await?;
-    require(elaboration_diagnostic(&log), ADMISSION)?;
-    Ok(FailedReviewEvidence {
+    let mut evidence = FailedReviewEvidence {
         repository: repo.full_name.clone(),
         repository_id: repo.id,
         pull_request: number,
         pull_id,
         base: base.clone(),
         head: head.to_owned(),
-        run_id,
-        run_attempt: attempt,
-        workflow_id,
-        job_id,
+        run_id: 0,
+        run_attempt: 0,
+        workflow_id: 0,
+        job_id: 0,
         harness_revision: policy.checker.into(),
         workflow_digest: policy.proof_digest.into(),
-        log_digest: sha256(&log),
+        log_digest: String::new(),
+    };
+    let (run_id, attempt, workflow_id, job_id) =
+        failed_maintenance(reader, repo, &branch, &evidence)
+            .await?
+            .ok_or(ADMISSION)?;
+    let log = maintenance_log(reader, repo, job_id).await?;
+    require(elaboration_diagnostic(&log), ADMISSION)?;
+    evidence.run_id = run_id;
+    evidence.run_attempt = attempt;
+    evidence.workflow_id = workflow_id;
+    evidence.job_id = job_id;
+    evidence.log_digest = sha256(&log);
+    Ok(evidence)
+}
+
+// verus-boundary adda91ea828e07eeffb6f1b80de8682cb29bfd0dbcba5872aa4326e821197b9f Selects the newest attempt that processed the exact source PR, skipping only a verified skipped maintenance job.
+async fn failed_maintenance(
+    reader: &ReadSession<'_>,
+    repo: &Repository,
+    branch: &str,
+    evidence: &FailedReviewEvidence,
+) -> Result<Option<(u64, u64, u64, u64)>, Failure> {
+    let head = &evidence.head;
+    for page in 1..=10 {
+        let response = send(
+            reader
+                .target_read(repo, "actions/workflows/paper-proof.yml/runs")
+                .query(&[
+                    ("head_sha", head.as_str()),
+                    ("branch", branch),
+                    ("event", "pull_request_target"),
+                    ("per_page", "100"),
+                    ("page", &page.to_string()),
+                ]),
+            READ,
+        )
+        .await?;
+        let next = response
+            .headers()
+            .get(reqwest::header::LINK)
+            .and_then(|link| link.to_str().ok())
+            .is_some_and(|link| link.contains("rel=\"next\""));
+        let runs: Value = decode(response, StatusCode::OK, READ).await?;
+        for run in runs["workflow_runs"].as_array().ok_or(READ)? {
+            require(maintenance_run_matches(run, repo, head, branch), ADMISSION)?;
+            match run["status"].as_str() {
+                Some("completed") => {}
+                Some("queued" | "requested" | "waiting" | "pending" | "in_progress") => {
+                    return Ok(None);
+                }
+                _ => return Err(READ.into()),
+            }
+            let id = positive(&run["id"])?;
+            let attempt = positive(&run["run_attempt"])?;
+            let workflow = positive(&run["workflow_id"])?;
+            let recorded = repository_json(
+                reader,
+                repo,
+                &format!("actions/runs/{id}/attempts/{attempt}"),
+            )
+            .await?;
+            let exact_pull = recorded["pull_requests"].as_array().is_some_and(|rows| {
+                matches!(rows.as_slice(), [pr] if pr["id"] == evidence.pull_id && pr["number"] == evidence.pull_request
+                    && pr["head"]["repo"]["id"] == repo.id && pr["base"]["repo"]["id"] == repo.id
+                    && pr["head"]["sha"] == *head && pr["head"]["ref"] == branch
+                    && pr["base"]["sha"] == evidence.base && pr["base"]["ref"] == repo.default_branch)
+            });
+            let exact_run = maintenance_run_matches(&recorded, repo, head, branch)
+                && recorded["id"] == id
+                && recorded["run_attempt"] == attempt
+                && recorded["workflow_id"] == workflow
+                && recorded["status"] == "completed";
+            require(exact_run && exact_pull, ADMISSION)?;
+            let jobs = maintenance_jobs(reader, repo, id, attempt).await?;
+            let mut named = jobs["jobs"]
+                .as_array()
+                .ok_or(ADMISSION)?
+                .iter()
+                .filter(|job| job["name"] == MAINTENANCE_JOB);
+            let noop = named.next().is_some_and(|job| {
+                crate::repository_policy::maintenance_noop(
+                    named.next().is_none()
+                        && job["run_id"] == id
+                        && job["head_sha"] == *head
+                        && job["status"] == "completed",
+                    job["conclusion"] == "skipped",
+                    job["steps"].as_array().is_some_and(Vec::is_empty),
+                )
+            });
+            if noop {
+                continue;
+            }
+            if !crate::repository_policy::failed_review_run(
+                exact_run,
+                exact_pull,
+                recorded["conclusion"] == "failure",
+            ) {
+                return Ok(None);
+            }
+            let job = failed_maintenance_job(&jobs, id, head)?;
+            return Ok(Some((id, attempt, workflow, job)));
+        }
+        if !next {
+            return Err(ADMISSION.into());
+        }
+    }
+    Err(READ.into())
+}
+
+// verus-boundary bc916f31a26e1f03b82ed23fc26d463cc335c570b627662496bdd65f56b4c664 Checks the current PR identity and rechecks the maintenance attempt before writing the reserved revision.
+pub(super) async fn failed_review_current(
+    reader: &ReadSession<'_>,
+    repo: &Repository,
+    review: &SourceReview,
+    evidence: &FailedReviewEvidence,
+) -> Result<FailedReviewPull, Failure> {
+    let branch = source_review_branch(review)?;
+    let found = failed_maintenance(reader, repo, &branch, evidence).await;
+    let state = failed_pull_state(reader, repo, review, evidence).await?;
+    if !matches!(state, FailedReviewPull::Eligible) {
+        return Ok(state);
+    }
+    let expected = (
+        evidence.run_id,
+        evidence.run_attempt,
+        evidence.workflow_id,
+        evidence.job_id,
+    );
+    Ok(if found? == Some(expected) {
+        state
+    } else {
+        FailedReviewPull::Changed
     })
 }
 
@@ -788,6 +896,40 @@ mod tests {
                     };
                     return Json(json!({"path":file,"type":"file","encoding":"base64","size":bytes.len(),"content":STANDARD.encode(bytes)})).into_response();
                 }
+                let newer_id = 9001;
+                let mut newer = data["run"].clone();
+                newer["id"] = json!(newer_id);
+                let newer_kind = data["newer"].as_str().unwrap_or_default();
+                newer["status"] = json!(if newer_kind == "running" { "in_progress" } else { "completed" });
+                newer["conclusion"] = json!("success");
+                if !newer_kind.is_empty() && resource == "actions/workflows/paper-proof.yml/runs" {
+                    let params: std::collections::BTreeMap<_, _> = url::form_urlencoded::parse(
+                        request.uri().query().unwrap().as_bytes()
+                    ).collect();
+                    assert_eq!(params["head_sha"], data["identity"]["head"].as_str().unwrap());
+                    assert_eq!(params["per_page"], "100");
+                    return match params["page"].as_ref() {
+                        "1" if newer_kind == "only_skipped" => Json(json!({"workflow_runs":[newer]})).into_response(),
+                        "1" => ([("link", "<https://api.github.com/unused?page=2>; rel=\"next\"")],
+                            Json(json!({"workflow_runs":[newer]}))).into_response(),
+                        "2" => Json(json!({"workflow_runs":[data["run"]]})).into_response(),
+                        page => panic!("unexpected workflow page {page}"),
+                    };
+                }
+                let attempt = positive(&newer["run_attempt"]).unwrap();
+                if resource == format!("actions/runs/{newer_id}/attempts/{attempt}") {
+                    assert_ne!(newer_kind, "running");
+                    return Json(newer).into_response();
+                }
+                if resource == format!("actions/runs/{newer_id}/attempts/{attempt}/jobs") {
+                    let skipped = matches!(newer_kind, "skip" | "only_skipped");
+                    return Json(json!({"jobs":[{
+                        "id":9002, "run_id":newer_id, "head_sha":newer["head_sha"],
+                        "name":MAINTENANCE_JOB, "status":"completed",
+                        "conclusion":if skipped {"skipped"} else {"success"},
+                        "steps":if skipped {vec![]} else {vec![json!({"name":EXTRACT_TARGET,"conclusion":"success"})]},
+                    }]})).into_response();
+                }
                 let run = data["run"]["id"].as_u64().unwrap();
                 let job = data["job"]["id"].as_u64().unwrap();
                 let record = match resource {
@@ -822,6 +964,7 @@ mod tests {
             assert_eq!(state["step"]["step"], "awaiting_target");
             assert_eq!(state["step"]["errorCode"], "target_admission_conflict");
             assert_eq!(state["reviewState"], "submitted");
+            fixture.lock().await["newer"] = json!("skip");
             let proof = failed_review(&reader, &repository, &workspace, &review)
                 .await
                 .unwrap();
@@ -832,15 +975,27 @@ mod tests {
                 failed_pull_state(&reader, &repository, &review, &proof)
                     .await
                     .unwrap(),
-                FailedReviewPull::Close
+                FailedReviewPull::Eligible
             ));
+
+            assert_eq!(proof.job_id, sample["job"]["id"].as_u64().unwrap());
+            for protected in ["success", "running", "only_skipped"] {
+                fixture.lock().await["newer"] = json!(protected);
+                assert!(
+                    failed_review(&reader, &repository, &workspace, &review)
+                        .await
+                        .is_err(),
+                    "{protected}"
+                );
+            }
+            fixture.lock().await["newer"] = Value::Null;
 
             fixture.lock().await["pull"]["state"] = json!("closed");
             assert!(matches!(
                 failed_pull_state(&reader, &repository, &review, &proof)
                     .await
                     .unwrap(),
-                FailedReviewPull::Closed
+                FailedReviewPull::Eligible
             ));
             fixture.lock().await["pull"]["merged"] = json!(true);
             assert!(matches!(

@@ -1613,7 +1613,7 @@ impl Session<'_> {
         .await
     }
 
-    // verus-boundary a40c89b9a469a9c28dacdedff4780e0302bdb4376c76ae7c21198889a86fdb86 Commits the supplied additions through GraphQL with an expected head and validates the resulting revision.
+    // verus-boundary c3a6664460e0c5d58d181194681a63e8c86ee8e524c90ee97f23e2b9570f317c Commits the supplied additions through GraphQL with an expected head and validates the resulting revision.
     pub(super) async fn commit_review_files(
         &self,
         repository: &Repository,
@@ -1641,15 +1641,22 @@ impl Session<'_> {
             return Err(error.into());
         }
         let error = FailureCode::TargetInitializationUnconfirmed;
+        // GitHub FileChanges defines an empty object as a commit with no file changes.
+        let changes = if additions.is_empty() {
+            json!({})
+        } else {
+            json!({"additions": additions})
+        };
+        let input = json!({
+            "branch": {"repositoryNameWithOwner": repository.full_name, "branchName": branch},
+            "expectedHeadOid": expected_head,
+            "message": {"headline": message},
+            "fileChanges": changes,
+        });
         let response = read_graphql(
-            self.reader.github.request(Method::POST, "graphql").bearer_auth(&token.token).json(&serde_json::json!({
+            self.reader.github.request(Method::POST, "graphql").bearer_auth(&token.token).json(&json!({
                 "query": "mutation($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { oid } } }",
-                "variables": {"input": {
-                    "branch": {"repositoryNameWithOwner": repository.full_name, "branchName": branch},
-                    "expectedHeadOid": expected_head,
-                    "message": {"headline": message},
-                    "fileChanges": {"additions": additions}
-                }}
+                "variables": {"input": input}
             })),
             "createCommitOnBranch",
             error,

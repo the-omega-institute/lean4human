@@ -1,9 +1,8 @@
 use super::*;
 
 const PENDING: &str = "sourceCorrection.changes";
-const REVIEW_CLOSED: &str = "sourceCorrection.reviewClosed";
 use crate::provisioning::FailedReviewEvidence;
-use crate::repository_policy::FailedReviewPull;
+use crate::provisioning::SOURCE_CORRECTION_WRITING;
 pub(crate) const CONFLICT: ApiError = ApiError(StatusCode::CONFLICT, "source_correction_conflict");
 const INVALID: ApiError = ApiError(StatusCode::BAD_REQUEST, "invalid_source_correction");
 
@@ -62,6 +61,8 @@ struct Correction {
     failed_review: Option<FailedReviewEvidence>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     review_closed: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    writing: Option<bool>,
 }
 
 impl Changes {
@@ -260,7 +261,7 @@ fn source_revision(row: &Document) -> Result<&str> {
         .map_err(|_| CONFLICT)
 }
 
-// verus-boundary 9bd830913cbb192ce7fbf20370fff4081765ff5ea6bef6b3c564214f9669c60c Authenticates a publisher, compares the frozen base with correction_base and conditionally records the request in MongoDB.
+// verus-boundary 48f239f418fb618e1b68417410cc4641baac68369de68c2e6522eabdf55e950e Authenticates a publisher, compares the frozen base with correction_base and conditionally records the request in MongoDB.
 pub(super) async fn submit(
     State(a): State<App>,
     headers: HeaderMap,
@@ -344,6 +345,7 @@ pub(super) async fn submit(
         changes: Some(request.changes),
         failed_review: None,
         review_closed: None,
+        writing: None,
     };
     match a
         .problem_provisioner
@@ -428,51 +430,7 @@ fn bind_snapshot(filter: &mut Document, row: &Document, after_review: bool) -> R
     Ok(())
 }
 
-// verus-boundary f41a8e812d85f2b16d616d870650e2b1b38df3edfcc2fa36780b61fb7d115586 Persists confirmed PR closure or releases an unused reservation with MongoDB compare-and-set.
-async fn settle_failed_review(
-    a: &App,
-    mut filter: Document,
-    evidence: &FailedReviewEvidence,
-) -> Result<()> {
-    filter.insert(REVIEW_CLOSED, doc! {"$exists": false});
-    let state = a
-        .problem_provisioner
-        .close_failed_source_review(filter.clone(), evidence)
-        .await;
-    let records = a.store.problems_with_decisions();
-    match state {
-        Ok(FailedReviewPull::Closed) => {
-            if records
-                .update_one(filter, doc! {"$set": {REVIEW_CLOSED: true}})
-                .await?
-                .matched_count
-                == 1
-            {
-                return Ok(());
-            }
-            Err(CONFLICT)
-        }
-        Ok(FailedReviewPull::Changed) => {
-            records
-                .update_one(filter, doc! {"$unset": {"sourceCorrection": ""}})
-                .await?;
-            Err(CONFLICT)
-        }
-        Ok(FailedReviewPull::Unknown | FailedReviewPull::Close) => Err(ApiError(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "source_correction_unavailable",
-        )),
-        Err(error) => {
-            tracing::warn!(event = "failed_source_review_closure_unconfirmed", code = ?error.code);
-            Err(ApiError(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "source_correction_unavailable",
-            ))
-        }
-    }
-}
-
-// verus-boundary 15ccd7660a429639ba9cb8907d15d3ef72d75b6c72b25256bef62135d4017419 Commits the corrected frozen fields with a MongoDB compare-and-set after the pinned source update is confirmed.
+// verus-boundary ea3844a0e5fed677d2343a5ae0f0d725217ea1df97c43b1d7958c98a187c311b Commits the corrected frozen fields with a MongoDB compare-and-set after the pinned source update is confirmed.
 async fn resume(a: &App, id: ObjectId, row: Document, saved: Correction) -> Result<Response> {
     let Some(changes) = &saved.changes else {
         return Ok(view(row)?.into_response());
@@ -487,26 +445,7 @@ async fn resume(a: &App, id: ObjectId, row: Document, saved: Correction) -> Resu
         "sourceCorrection.subject": &saved.subject,
         "repository.publicationCommitSha": &saved.previous_revision,
     });
-    if let Some(evidence) = &saved.failed_review {
-        if saved.review_closed != Some(true) {
-            if let Err(error) = settle_failed_review(a, filter.clone(), evidence).await {
-                let current = read(a, id).await?;
-                if !recorded(&current)?.is_some_and(|record| {
-                    record.review_closed == Some(true)
-                        && crate::repository_policy::correction_replay(
-                            record.subject == saved.subject,
-                            record.digest == saved.digest,
-                        )
-                }) {
-                    return Err(error);
-                }
-                if !pending(&current) {
-                    return Ok(view(current)?.into_response());
-                }
-            }
-        }
-        filter.insert(REVIEW_CLOSED, true);
-    }
+    let armed = saved.writing == Some(true) || saved.review_closed == Some(true);
     let outcome = a
         .problem_provisioner
         .apply_source_correction(
@@ -514,9 +453,42 @@ async fn resume(a: &App, id: ObjectId, row: Document, saved: Correction) -> Resu
             &corrected,
             &saved.digest,
             saved.failed_review.as_ref(),
+            armed,
         )
         .await;
-    if let Ok(source) = &outcome {
+    if let Ok(None) = outcome {
+        if !armed {
+            filter.insert(SOURCE_CORRECTION_WRITING, doc! {"$exists": false});
+        }
+        let mut update = doc! {"$unset": {"sourceCorrection": ""}};
+        if saved.review_closed == Some(true) {
+            update.insert(
+                "$push",
+                doc! {"cancelledSourceCorrections": {
+                    "previousRevision": &saved.previous_revision,
+                    "digest": &saved.digest,
+                    "failure": document(saved.failed_review.as_ref().ok_or(BAD_DATA)?)?,
+                    "reviewClosed": true,
+                }},
+            );
+        }
+        if a.store
+            .problems_with_decisions()
+            .update_one(filter, update)
+            .await?
+            .matched_count
+            == 1
+        {
+            return Err(CONFLICT);
+        }
+        let current = read(a, id).await?;
+        same_request(&current, &saved)?;
+        if !pending(&current) {
+            return Ok(view(current)?.into_response());
+        }
+        return Err(CONFLICT);
+    }
+    if let Ok(Some(source)) = &outcome {
         let lean = provisioning::lean_file(&corrected);
         if crate::repository_policy::target_replaced(
             provisioning::lean_file(&old).as_bytes(),

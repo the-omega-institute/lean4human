@@ -86,6 +86,7 @@ pub(crate) struct Mock {
     pub(crate) target_read_tokens: u32,
     pub(crate) publisher_gate: Option<Arc<Gate>>,
     pub(crate) correction_gate: Option<Arc<Gate>>,
+    pub(crate) review_merge_gate: Option<Arc<Gate>>,
     pub(crate) publisher_read_delay: Duration,
     pub(crate) publisher_artifact_rate_limit: Option<u64>,
     pub(crate) target: target_tests::TargetMock,
@@ -193,6 +194,18 @@ pub(crate) async fn mock_github(
             gate.submitted.notify_one();
             gate.release.notified().await;
             mock = state.lock().await;
+        }
+    }
+
+    if method == "GET" && path.ends_with("/actions/runs/503/attempts/1/jobs") {
+        if let Some(gate) = mock.review_merge_gate.take() {
+            let response =
+                mock.target
+                    .respond(&method, &path, request_query.as_deref(), &auth, &body);
+            drop(mock);
+            gate.submitted.notify_one();
+            gate.release.notified().await;
+            return response;
         }
     }
 

@@ -151,20 +151,20 @@ pub(crate) fn failed_review_correction(
 }
 
 pub(crate) enum FailedReviewPull {
-    Close,
-    Closed,
+    Eligible,
     Changed,
     Unknown,
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(action => ensures
-    matches!(action, FailedReviewPull::Close)
-        == (same_pull && merged == Some(false) && head_matches == Some(true) && open && base_matches == Some(true)),
-    matches!(action, FailedReviewPull::Closed)
-        == (same_pull && merged == Some(false) && head_matches == Some(true) && !open && closed),
+    matches!(action, FailedReviewPull::Eligible)
+        == (same_pull && merged == Some(false) && head_matches == Some(true)
+            && ((!open && closed) || (open && base_matches == Some(true)))),
     matches!(action, FailedReviewPull::Changed)
         == (same_pull && (merged == Some(true) || (merged == Some(false) &&
             (head_matches == Some(false) || (head_matches == Some(true) && open && base_matches == Some(false)))))),
+    matches!(action, FailedReviewPull::Unknown)
+        == (!matches!(action, FailedReviewPull::Eligible) && !matches!(action, FailedReviewPull::Changed)),
 ))]
 pub(crate) fn failed_review_pull(
     same_pull: bool,
@@ -178,12 +178,38 @@ pub(crate) fn failed_review_pull(
     match (same_pull, merged, head_matches) {
         (true, Some(true), _) | (true, Some(false), Some(false)) => Changed,
         (true, Some(false), Some(true)) if open => match base_matches {
-            Some(true) => Close,
+            Some(true) => Eligible,
             Some(false) => Changed,
             None => Unknown,
         },
-        (true, Some(false), Some(true)) if closed => Closed,
+        (true, Some(false), Some(true)) if closed => Eligible,
         _ => Unknown,
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(skip => ensures skip == (exact_job && skipped && no_steps)))]
+pub(crate) fn maintenance_noop(exact_job: bool, skipped: bool, no_steps: bool) -> bool {
+    exact_job && skipped && no_steps
+}
+
+pub(crate) enum CorrectionHistory {
+    Continue,
+    Written,
+    Unwritten,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(action => ensures
+    matches!(action, CorrectionHistory::Unwritten) == at_base,
+    matches!(action, CorrectionHistory::Written) == (!at_base && correction_commit),
+    matches!(action, CorrectionHistory::Continue) == (!at_base && !correction_commit),
+))]
+pub(crate) fn correction_history(at_base: bool, correction_commit: bool) -> CorrectionHistory {
+    if at_base {
+        CorrectionHistory::Unwritten
+    } else if correction_commit {
+        CorrectionHistory::Written
+    } else {
+        CorrectionHistory::Continue
     }
 }
 
