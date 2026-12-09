@@ -576,8 +576,9 @@ pub(crate) fn first_literature_role(seen: &[String], role: &[u8]) -> bool {
         decreases seen.len() - index,
     ))]
     while index < seen.len() {
+        let previous_role = seen[index].as_str();
         if matches!(
-            compare_text(seen[index].as_str().as_bytes(), role),
+            compare_text(previous_role.as_bytes(), role),
             std::cmp::Ordering::Equal
         ) {
             return false;
