@@ -2743,7 +2743,10 @@ mod proof_merge_rules_tests {
                 fields["outcome"].as_str().unwrap()
             })
             .collect();
-        assert_eq!(timings, ["http_4xx", "quota_paused", "quota_unconfirmed"]);
+        assert_eq!(
+            timings,
+            ["http_2xx", "http_4xx", "quota_paused", "quota_unconfirmed"]
+        );
     }
 
     #[tokio::test]
@@ -2996,11 +2999,21 @@ mod proof_merge_rules_tests {
             .filter(|fields| fields["event"] == "operation_timing")
             .map(|fields| {
                 assert!(fields["duration_ms"].as_f64().unwrap() >= 0.0);
-                assert_eq!(fields.as_object().unwrap().len(), 4);
-                (
-                    fields["operation"].as_str().unwrap(),
-                    fields["outcome"].as_str().unwrap(),
-                )
+                let outcome = fields["outcome"].as_str().unwrap();
+                let method = fields["method"].as_str().unwrap();
+                let endpoint = fields["endpoint"].as_str().unwrap();
+                assert!(matches!(method, "GET" | "POST"));
+                assert!(endpoint.starts_with('/'));
+                if outcome == "timeout" {
+                    assert_eq!(method, "GET");
+                    assert_eq!(endpoint, "/app/stalled");
+                    assert!(fields.get("http_status").is_none());
+                    assert!(fields.get("github_request_id").is_none());
+                    assert!(fields.get("rate_limit_remaining").is_none());
+                } else {
+                    assert!(fields["http_status"].is_number());
+                }
+                (fields["operation"].as_str().unwrap(), outcome)
             })
             .collect();
         assert_eq!(
