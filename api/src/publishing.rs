@@ -399,9 +399,13 @@ pub(crate) struct TargetReplacement {
 pub(crate) struct RevisedManuscript {
     pub previous_revision: String,
     pub chinese_assumptions: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chinese_source: Option<String>,
     // Earlier revisions must still render the exact bytes pinned in GitHub.
     #[serde(default)]
     pub show_registration_kind: bool,
+    #[serde(default)]
+    pub show_values: bool,
 }
 
 #[derive(Deserialize)]
@@ -1905,7 +1909,7 @@ fn review_operation(subject: &str, id: ObjectId, source_revision: &str) -> Strin
     format!("site-review-{digest}")
 }
 
-// verus-boundary 0d1c453c86d8c926efd0b65cb85135fd11129d9d9d664aec02b629db472b0b5a Authorizes access and renders the frozen review inputs and commit-bound GitHub material URLs.
+// verus-boundary b0d3137e72f19f148d1453d28593b15c53362af45338f5de5247d68075eb5df8 Authorizes access and renders the frozen review inputs and commit-bound GitHub material URLs.
 async fn review_context(
     State(a): State<App>,
     headers: HeaderMap,
@@ -1933,10 +1937,10 @@ async fn review_context(
         provisioning::review_material_urls(&root, source_revision).ok_or(BAD_DATA)?;
     let state = if row.get_str("stage").ok() == Some("ready") {
         "ready"
-    } else if row.contains_key("sourceReview") {
-        "submitted"
     } else if source_correction::pending(&row) {
         "correction_pending"
+    } else if row.contains_key("sourceReview") {
+        "submitted"
     } else {
         "awaiting_review"
     };

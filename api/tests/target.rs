@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 pub(crate) const BOUND: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
 pub(crate) const CORRECTED: &str = "5555000055550000555500005555000055550000";
+const CORRECTION_FENCE: &str = "7777000077770000777700007777000077770000";
 const CORRECTED_REGISTRY: &str = "6666000066660000666600006666000066660000";
 const ADVANCED: &str = "abababababababababababababababababababab";
 const REVIEW_PACKET: &str = "3131313131313131313131313131313131313131";
@@ -89,12 +90,47 @@ pub(crate) struct TargetMock {
     stale_bound_pull: bool,
     lose_ready_response: bool,
     pub(crate) review_check_complete: bool,
-    review_check_failed: bool,
+    pub(crate) review_check_failed: bool,
+    pub(crate) failed_run: u64,
+    pub(crate) failed_log: String,
+    pub(crate) close_calls: usize,
+    pub(crate) review_closed: bool,
+    pub(crate) reject_correction_before_write: bool,
+    pub(crate) correction_history_unavailable: bool,
+    pub(crate) correction_fenced: bool,
+    pub(crate) lose_fence_response: bool,
+    pub(crate) change_head_after_evidence: bool,
+    pub(crate) merge_after_evidence: bool,
+    evidence_read: bool,
     review_files: BTreeMap<String, Vec<u8>>,
     admitted: BTreeMap<String, Vec<u8>>,
 }
 
 impl TargetMock {
+    pub(crate) fn reset_failed_evidence_read(&mut self) {
+        self.evidence_read = false;
+    }
+
+    pub(crate) fn original_review_is_open(&self) -> bool {
+        self.review_pull && !self.review_closed && self.head() != ADMITTED
+    }
+
+    pub(crate) fn correction_written(&self) -> bool {
+        self.correction_message.is_some()
+    }
+
+    pub(crate) fn allow_another_review(&mut self) {
+        assert!(!self.review_closed);
+        self.review_closed = false;
+        self.review_branch.clear();
+        self.review_files.clear();
+        self.review_head.clear();
+        self.review_pull = false;
+        self.review_check_complete = false;
+        self.review_check_failed = false;
+        self.failed_run = 0;
+    }
+
     pub(super) fn tree(&self) -> &'static str {
         match self.head() {
             INITIAL_COMMIT => PINNED_TREE,
@@ -110,6 +146,8 @@ impl TargetMock {
             CORRECTED_REGISTRY
         } else if self.correction_message.is_some() {
             CORRECTED
+        } else if self.correction_fenced {
+            CORRECTION_FENCE
         } else if self.review_main_advanced {
             REVIEW_ADVANCED
         } else if self.backfilled {
@@ -269,12 +307,15 @@ impl TargetMock {
         let bot = json!({"login":"publisher[bot]","id":if self.changed_review_actor {86} else {85},"type":"Bot"});
         let merged = self.head() == ADMITTED;
         if path == "pulls/3" {
-            let visible_head = if self.stale_bound_pull && self.review_head == REVIEW_CANDIDATE {
+            let visible_head = if (self.evidence_read && self.change_head_after_evidence)
+                || (self.stale_bound_pull && self.review_head == REVIEW_CANDIDATE)
+            {
                 REVIEW_PACKET
             } else {
                 &self.review_head
             };
-            Json(json!({"number":3,"node_id":"PR_test_review","draft":self.review_draft,"merged":merged,"state":if merged{"closed"}else{"open"},
+            let merged = merged || (self.evidence_read && self.merge_after_evidence);
+            Json(json!({"id":83,"number":3,"node_id":"PR_test_review","draft":self.review_draft,"merged":merged,"state":if merged || self.review_closed {"closed"}else{"open"},
             "changed_files":self.review_files.len(),"merge_commit_sha":if merged{Some(ADMITTED)}else{None},
             "user":bot,"merged_by":if merged{bot.clone()}else{Value::Null},
             "head":{"sha":visible_head,"ref":self.review_branch,"repo":{"id":id,"full_name":repo}},
@@ -295,6 +336,17 @@ impl TargetMock {
         let MockRepository { name, id } = &self.repository;
         let repo = format!("lean4human/{name}");
         let review_path = path.strip_prefix(&format!("/repos/{repo}/")).unwrap_or("");
+        if auth == "Bearer mock-review-close-token" {
+            assert_eq!((method, review_path), ("PATCH", "pulls/3"));
+            assert_eq!(
+                serde_json::from_slice::<Value>(body).unwrap(),
+                json!({"state":"closed"})
+            );
+            assert!(!self.review_closed);
+            self.review_closed = true;
+            self.close_calls += 1;
+            return self.review_pull_response(review_path, *id, &repo);
+        }
         if auth == "Bearer mock-source-review-token" {
             if method == "POST" && path == "/graphql" {
                 let request: Value = serde_json::from_slice(body).unwrap();
@@ -414,16 +466,31 @@ impl TargetMock {
             if input["expectedHeadOid"] != self.head() {
                 return Json(json!({"errors":[{"message":"head changed"}]})).into_response();
             }
+            let message = input["message"]["headline"].as_str().unwrap();
+            if message.starts_with("Cancel Lean4Human source correction (") {
+                assert_eq!(input["fileChanges"], json!({}));
+                assert_eq!(self.head(), BACKFILLED);
+                self.correction_fenced = true;
+                if self.lose_fence_response {
+                    return StatusCode::BAD_GATEWAY.into_response();
+                }
+                return Json(
+                    json!({"data":{"createCommitOnBranch":{"commit":{"oid":CORRECTION_FENCE}}}}),
+                )
+                .into_response();
+            }
             let additions = input["fileChanges"]["additions"].as_array().unwrap();
             let paths: Vec<_> = additions
                 .iter()
                 .map(|entry| entry["path"].as_str().unwrap())
                 .collect();
-            let message = input["message"]["headline"].as_str().unwrap();
             let correction = message.starts_with("Correct Lean4Human frozen manuscript (");
             let rebind = self.head() == CORRECTED && paths == [REGISTRY];
             if correction || rebind {
                 if correction {
+                    if self.reject_correction_before_write {
+                        return StatusCode::BAD_GATEWAY.into_response();
+                    }
                     assert_eq!(self.head(), BACKFILLED);
                     assert!(
                         paths == [MANUSCRIPT, INPUT_README]
@@ -535,6 +602,7 @@ impl TargetMock {
         let path = path.strip_prefix(&format!("/repos/{repo}/")).unwrap();
         // Admission must still work when GitHub refuses anonymous API reads.
         if path.starts_with("actions/")
+            || path == "pulls"
             || path.starts_with("pulls/")
             || path.starts_with("releases/")
         {
@@ -543,6 +611,45 @@ impl TargetMock {
         if !self.review_branch.is_empty() {
             if matches!(path, "pulls/3" | "pulls/3/files") {
                 return self.review_pull_response(path, *id, &repo);
+            }
+            if path == "pulls" {
+                return Json(json!([{"id":83,"number":3}])).into_response();
+            }
+            if self.failed_run > 0 {
+                let run = self.failed_run;
+                let attempt_path = format!("actions/runs/{run}/attempts/1");
+                let attempt = json!({
+                    "id":run,"run_attempt":1,"workflow_id":72,
+                    "repository":{"id":id},"head_repository":{"id":id},"path":WORKFLOW,
+                    "head_sha":REVIEW_CANDIDATE,"head_branch":self.review_branch,"event":"pull_request_target",
+                    "status":"completed","conclusion":"failure",
+                    "pull_requests":[{"id":83,"number":3,
+                        "head":{"repo":{"id":id},"sha":REVIEW_CANDIDATE,"ref":self.review_branch},
+                        "base":{"repo":{"id":id},"sha":BACKFILLED,"ref":"main"}}],
+                });
+                if path == "actions/workflows/paper-proof.yml/runs" {
+                    return Json(json!({"workflow_runs":[attempt]})).into_response();
+                }
+                if path == attempt_path {
+                    return Json(attempt).into_response();
+                }
+                if path == format!("{attempt_path}/jobs") {
+                    return Json(json!({"jobs":[{
+                        "id":73,"run_id":run,"head_sha":REVIEW_CANDIDATE,
+                        "name":"Paper contribution checks","status":"completed","conclusion":"failure",
+                        "steps":([
+                            ("Read candidate Git objects and select the target", "success"),
+                            ("Prepare the pinned offline environment", "success"),
+                            ("Extract target statements for maintenance validation", "failure"),
+                            ("Preserve actual inputs and receipts", "success"),
+                            ("Publish the result for this proof revision", "success"),
+                        ].map(|(name, conclusion)| json!({"name":name,"status":"completed","conclusion":conclusion})))
+                    }]})).into_response();
+                }
+                if path == "actions/jobs/73/logs" {
+                    self.evidence_read = true;
+                    return self.failed_log.clone().into_response();
+                }
             }
             if path == format!("commits/{BACKFILLED}") {
                 return Json(json!({"sha":BACKFILLED, "commit":{"tree":{"sha":BACKFILLED_TREE}}}))
@@ -574,7 +681,17 @@ impl TargetMock {
         if path == format!("commits/{BOUND}") {
             return Json(json!({"sha":BOUND,"author":{"type":"Bot","id":85},"commit":{"verification":{"verified":true}}})).into_response();
         }
+        if path == format!("commits/{CORRECTION_FENCE}") {
+            return Json(json!({
+                "sha":CORRECTION_FENCE, "commit":{"message":"Cancellation fence"},
+                "parents":[{"sha":BACKFILLED}]
+            }))
+            .into_response();
+        }
         if path == format!("commits/{CORRECTED}") {
+            if self.correction_history_unavailable {
+                return StatusCode::GATEWAY_TIMEOUT.into_response();
+            }
             return Json(json!({
                 "sha":CORRECTED, "author":{"type":"Bot","id":85},
                 "parents":[{"sha":BACKFILLED}],
