@@ -175,7 +175,7 @@ impl Disposition {
 }
 
 impl Inventory {
-    // verus-boundary 34ea47f0fb313b70b60869da71b852e093a13f6d65574e7e652862e69c60443c Reads inventory JSON fields, normalizes locator strings, applies inventory and creation_material, and checks the indexed dependency graph with paper_execution::resolves.
+    // verus-boundary d99784a63d8499568e7df160c3f69f98e5cb6ecea415ff1dbe7ce77f67bb5e97 Reads inventory JSON fields, normalizes locator strings, applies inventory and creation_material, and checks the indexed dependency graph with paper_execution::resolves.
     fn validate(&self) -> Result<()> {
         source_url(&self.paper_identity)?;
         source_url(&self.source_url)?;
@@ -198,7 +198,7 @@ impl Inventory {
             .enumerate()
             .map(|(index, point)| (point.locator.as_str(), index))
             .collect();
-        let mut parents = Vec::with_capacity(self.points.len());
+        let mut parents = Vec::new();
         for point in &self.points {
             point.disposition.validate()?;
             if !workflow::creation_material(
