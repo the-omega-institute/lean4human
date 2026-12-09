@@ -11,9 +11,9 @@ pub(crate) enum QuotaRejection {
 
 /// Interpret the quota actor's reply before any HTTP I/O.
 #[cfg_attr(verus_keep_ghost, verus_spec(rejection => ensures
-    (rejection is None) == (deadline == Ok(None)),
+    (rejection is None) == (deadline matches Ok(None)),
     (rejection matches Some(QuotaRejection::Unconfirmed)) == (deadline is Err),
-    rejection matches Some(QuotaRejection::Paused(until)) ==> deadline == Ok(Some(until)),
+    deadline matches Ok(Some(until)) ==> rejection matches Some(QuotaRejection::Paused(at)) && at == until,
 ))]
 pub(crate) fn quota_rejection(deadline: Result<Option<i64>, ()>) -> Option<QuotaRejection> {
     match deadline {
