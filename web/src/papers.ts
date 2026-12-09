@@ -1,20 +1,88 @@
+import { z } from 'zod'
 import { expectedSubjectHeader } from './account.ts'
-import type { DispositionKind } from './paperRoutes.ts'
-type JSONObject = Record<string, unknown>
-export type Disposition = {
-  kind: DispositionKind; reason: string; searchEvidence: string; target?: string
-  publication?: JSONObject; proposal?: JSONObject
-}
-export type PaperPoint = {
-  locator: string
-  quote: string
-  statement: string
-  form: 'proved-in-source' | 'conjecture' | 'open-question' | 'definition' | 'other'
-  disposition?: Disposition
-  reviewMaterial?: { manuscript: string; sourceDigest: string; lean: string; targetDigest: string }
-}
-export type PaperSummary = { id: string; title: string; status: string; pointCount: number }
-export type PlanResult = { locator: string; kind: DispositionKind; draftId?: string; problemId?: string; target?: string; publicationStage?: string }
+import { dispositions } from './paperRoutes.ts'
+
+const text = z.string()
+const count = z.number().int().nonnegative()
+const optionalText = text.optional()
+const jsonObject = z.record(text, z.unknown())
+const disposition = z.object({
+  kind: z.enum(dispositions), reason: text, searchEvidence: text, target: optionalText,
+  publication: jsonObject.optional(), proposal: jsonObject.optional(),
+})
+const point = z.object({
+  locator: text, quote: text, statement: text,
+  form: z.enum(['proved-in-source', 'conjecture', 'open-question', 'definition', 'other']),
+  disposition: disposition.optional(),
+  reviewMaterial: z.object({ manuscript: text, sourceDigest: text, lean: text, targetDigest: text }).optional(),
+})
+const summary = z.object({ id: text, title: text, status: text, pointCount: count })
+const planResult = z.object({
+  locator: text, kind: z.enum(dispositions), draftId: optionalText, problemId: optionalText,
+  target: optionalText, publicationStage: optionalText,
+})
+const reviewCounts = z.object({ supports: count, objections: count })
+const history = z.object({
+  submittedAt: text,
+  review: reviewCounts.extend({
+    days: z.array(reviewCounts.extend({ date: z.iso.date() })),
+  }).nullable(),
+  milestones: z.array(z.object({ status: text, at: text })),
+})
+const finding = z.object({ locator: text, evidence: text })
+const feedbackCheck = finding.extend({ faithful: z.boolean(), disposition: disposition.optional() })
+export const paperDetail = summary.extend({
+  sourceSha256: text, sourceUrl: text, points: z.array(point), history: history.optional(),
+  canWithdraw: z.boolean().optional(), canProposeRevision: z.boolean().optional(), canComment: z.boolean().optional(),
+  isOwner: z.boolean().optional(), canReportConcern: z.boolean().optional(), approvalThreshold: count.optional(),
+  contributor: optionalText, paperIdentity: optionalText, supersedes: optionalText,
+  blockedReason: optionalText, blockedLocator: text.nullish(), moderationReason: text.nullish(),
+  planResults: z.array(planResult).optional(), addressedComments: z.array(text).optional(),
+  revisionFindings: z.array(z.object({
+    coverage: text, checks: z.array(finding), objectionResponse: text.nullish(),
+  })).optional(),
+  feedback: z.array(z.object({ coverage: text, checks: z.array(feedbackCheck) })).optional(),
+})
+export const paperList = z.object({ papers: z.array(summary), nextCursor: text.nullable() })
+export const personalPaperList = paperList.extend({
+  credits: z.number().int(), pendingLimit: count,
+  governance: z.object({
+    restriction: text,
+    cases: z.array(z.object({
+      id: text, reason: text, evidence: text, restriction: text, appealStatus: text, decisionReason: optionalText,
+    })),
+  }),
+})
+const version = summary.extend({ contributor: optionalText, submittedAt: optionalText, supersedes: optionalText })
+export const versionList = paperList.extend({ papers: z.array(version) })
+export const paperComment = z.object({ id: text, message: text, locator: text.nullish(), createdAt: text, contributor: text })
+export const commentList = z.object({ comments: z.array(paperComment), nextCursor: text.nullable() })
+
+const activity = summary.extend({
+  createdAt: text, canReadPaper: z.boolean(),
+  submission: z.object({ attribution: z.enum(['proxy', 'browser', 'account']) }).nullable(),
+  assignment: z.object({ at: text.nullable(), expiresAt: text }).nullable(),
+  review: z.object({ approved: z.boolean().nullable(), coverage: text, objectionResponse: text.nullable(), at: text.nullable() }).nullable(),
+  receipts: z.array(planResult),
+})
+export const activityList = paperList.extend({ papers: z.array(activity) })
+// The activity viewer also displays the original report, including fields outside its formatted excerpt.
+const report = z.looseObject({ checks: z.array(z.looseObject({
+  locator: optionalText, evidence: optionalText, faithful: z.boolean().optional(),
+  disposition: z.looseObject({ kind: optionalText, reason: optionalText }).optional(),
+})).optional() })
+export const activityReport = z.object({ report })
+
+export type Paper = z.infer<typeof paperDetail>
+export type PaperPoint = z.infer<typeof point>
+export type PlanResult = z.infer<typeof planResult>
+export type PaperListPage = z.infer<typeof paperList> & Partial<z.infer<typeof personalPaperList>>
+export type PaperComment = z.infer<typeof paperComment>
+export type PaperVersion = z.infer<typeof version>
+export type ActivityPage = z.infer<typeof activityList>
+export type StoredReport = z.infer<typeof report>
+type ReviewCounts = z.infer<typeof reviewCounts>
+type PaperHistoryRecord = z.infer<typeof history>
 
 export function roundProblemItems(points: Pick<PaperPoint, 'locator'>[], results: ReadonlyMap<string, PlanResult>) {
   return points.flatMap(({ locator }, index) => {
@@ -26,29 +94,6 @@ export function roundProblemItems(points: Pick<PaperPoint, 'locator'>[], results
 
 export function hasPublicProblem(result: PlanResult) {
   return Boolean(result.problemId) && (result.kind === 'local' || (result.kind === 'create' && result.publicationStage === 'ready'))
-}
-
-export type ReviewCounts = { supports: number; objections: number }
-export type PaperHistoryRecord = {
-  submittedAt: string
-  review: (ReviewCounts & { days: (ReviewCounts & { date: string })[] }) | null
-  milestones: { status: string; at: string }[]
-}
-export type Paper = PaperSummary & {
-  history?: PaperHistoryRecord
-  canWithdraw?: boolean; canProposeRevision?: boolean; canComment?: boolean; contributor?: string; approvalThreshold?: number
-  isOwner?: boolean; canReportConcern?: boolean; paperIdentity?: string; sourceUrl: string; sourceSha256: string; points: PaperPoint[]
-  addressedComments?: string[]
-  revisionFindings?: { coverage: string; checks: { locator: string; evidence: string }[]; objectionResponse?: string }[]
-  supersedes?: string; planResults?: PlanResult[]; blockedReason?: string; blockedLocator?: string; moderationReason?: string
-  feedback?: { coverage: string; checks: { locator: string; faithful: boolean; evidence: string; disposition?: Disposition }[] }[]
-}
-export type PaperCase = {
-  id: string; paperId: string; reason: string; evidence: string; restriction: string; appealStatus: string; decisionReason?: string
-}
-export type PaperListPage = {
-  papers: PaperSummary[]; nextCursor: string | null; credits?: number; pendingLimit?: number
-  governance?: { restriction: string; cases: PaperCase[] }
 }
 
 export const paperStages = ['review', 'execute', 'complete'] as const
@@ -85,15 +130,19 @@ export function ownerActions(paper: Paper) {
   }
 }
 
-export async function paperRequest<T>(path: string, subject: string | null, options: RequestInit = {}): Promise<T> {
+export async function paperRequest(path: string, subject: string | null, options: RequestInit = {}): Promise<unknown> {
   const response = await fetch(path, {
     ...options, cache: 'no-store', credentials: 'same-origin',
     headers: { Accept: 'application/json', ...(subject ? expectedSubjectHeader(subject) : {}),
       ...(options.body ? { 'Content-Type': 'application/json' } : {}) },
   })
-  const data = await response.json().catch(() => ({}))
-  if (!response.ok) throw new Error(data.error ?? 'unavailable')
-  return data as T
+  if (!response.ok) {
+    const error = await response.json().catch(() => null)
+    throw new Error(typeof error?.error === 'string' ? error.error : 'unavailable')
+  }
+  // A successful command is acknowledged by its HTTP status. Its callers use no response body.
+  if (options.method === 'POST') return
+  return response.json()
 }
 
 type HistoryDay = {

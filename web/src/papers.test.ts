@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { hasPublicProblem, ownerActions, paperHistoryDays, paperProgress, paperStages, roundProblemItems, type Paper, type PlanResult } from './papers.ts'
+import { activityList, activityReport, commentList, paperComment, paperDetail, paperList, paperRequest, personalPaperList, versionList, hasPublicProblem, ownerActions, paperHistoryDays, paperProgress, paperStages, roundProblemItems, type Paper, type PlanResult } from './papers.ts'
 
 const paper: Paper = {
   id: 'frozen-round', title: 'An example', status: 'changes-requested', pointCount: 1, isOwner: true,
@@ -96,4 +96,54 @@ test('a new problem ID becomes a public link only with a ready receipt', () => {
   assert.equal(hasPublicProblem({ locator: 'item', kind: 'create', problemId: 'E6ED', publicationStage: 'ready' }), true)
   assert.equal(hasPublicProblem({ locator: 'item', kind: 'local', problemId: '48E4' }), true)
   assert.equal(hasPublicProblem({ locator: 'item', kind: 'create', publicationStage: 'ready' }), false)
+})
+
+test('a failed paper read rejects before state is replaced and the same read can recover', async t => {
+  const path = '/api/v1/papers'
+  const fetch = t.mock.method(globalThis, 'fetch')
+  const read = () => paperRequest(path, null).then(paperList.parse)
+  for (const body of ['<html>unavailable</html>', '{}', '{"papers":[null],"nextCursor":null}']) {
+    fetch.mock.mockImplementationOnce(async () => new Response(body))
+    await assert.rejects(read())
+  }
+  fetch.mock.mockImplementationOnce(async () => Response.json({ error: 'sign_in_required' }, { status: 401 }))
+  await assert.rejects(read(), { message: 'sign_in_required' })
+  fetch.mock.mockImplementationOnce(async () => Response.json({ papers: [], nextCursor: null }))
+  assert.deepEqual(await read(), { papers: [], nextCursor: null })
+  fetch.mock.mockImplementationOnce(async () => new Response(null, { status: 204 }))
+  await paperRequest(path + '/withdraw', 'subject', { method: 'POST', body: '{}' })
+})
+
+test('summary, detail, versions and comments decode the fields read by their respective pages', () => {
+  const summary = { id: 'current', title: 'A', status: 'new-status', pointCount: 1 }
+  const page = { papers: [summary], nextCursor: 'next-page' }
+  assert.deepEqual(paperList.parse(page), page)
+  const personal = { ...page, credits: -1, pendingLimit: 2, governance: { restriction: 'normal', cases: [] } }
+  assert.deepEqual(personalPaperList.parse(personal), personal)
+  assert.equal(personalPaperList.safeParse({ ...personal, governance: { cases: [null] } }).success, false)
+
+  const detail = { ...paper, blockedLocator: null, moderationReason: null,
+    points: [{ locator: '§2', statement: 'x', quote: 'y', form: 'definition' }],
+    history: { milestones: [], submittedAt: '2026-12-01T00:00:00Z', review: null } }
+  assert.deepEqual(paperDetail.parse(detail), detail)
+  for (const invalid of [
+    { points: null }, { points: [{}] }, { feedback: [{ coverage: 'A', checks: [null] }] },
+    { history: { ...detail.history, review: { supports: 1, objections: 0, days: [{ date: 'bad', supports: 1, objections: 0 }] } } },
+  ]) assert.equal(paperDetail.safeParse({ ...detail, ...invalid }).success, false)
+  assert.equal(versionList.safeParse({ ...page, papers: [{ ...summary, contributor: {} }] }).success, false)
+  assert.deepEqual(versionList.parse(page), page)
+  const comment = { id: 'c', contributor: 'alias', message: 'text', createdAt: '2026-12-01T00:00:00Z', locator: null }
+  assert.deepEqual(paperComment.parse(comment), comment)
+  assert.deepEqual(commentList.parse({ comments: [comment], nextCursor: null }).comments, [comment])
+  assert.equal(commentList.safeParse({ comments: [{ ...comment, message: {} }], nextCursor: null }).success, false)
+})
+
+test('account activity preserves original reports and rejects malformed nested records', () => {
+  const round = { ...paper, createdAt: '2026-12-01T00:00:00Z', canReadPaper: true,
+    submission: null, assignment: null, review: null, receipts: [] }
+  assert.equal(activityList.parse({ papers: [round], nextCursor: null }).papers[0].id, round.id)
+  assert.equal(activityList.safeParse({ papers: [{ ...round, receipts: [null] }], nextCursor: null }).success, false)
+  const original = { report: { extra: 'raw', checks: [{ extra: 3, disposition: { kind: 'local', target: 'L4H' } }] } }
+  assert.deepEqual(activityReport.parse(original), original)
+  assert.equal(activityReport.safeParse({ report: { checks: [null] } }).success, false)
 })

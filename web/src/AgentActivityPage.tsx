@@ -5,31 +5,19 @@ import { formatEventTime, pageHref, type Locale } from './locale'
 import { messages } from './messages'
 import enPapers from './messages/en/papers.json'
 import zhPapers from './messages/zh/papers.json'
-import { paperRequest, type PaperSummary, type PlanResult } from './papers'
+import { activityList, activityReport, paperRequest, type ActivityPage, type StoredReport } from './papers'
 import { paperHref } from './paperRoutes'
 import { PaperStatus } from './PaperProgress'
 import { problemHref } from './problems'
 import type { BrowserAccount } from './useBrowserAccount'
 
-type ActivityRound = PaperSummary & {
-  createdAt: string
-  canReadPaper: boolean
-  submission: { attribution: 'proxy' | 'browser' | 'account' } | null
-  assignment: { at: string | null; expiresAt: string } | null
-  review: { approved: boolean | null; coverage: string; objectionResponse: string | null; at: string | null } | null
-  receipts: PlanResult[]
-}
-type ActivityPage = { papers: ActivityRound[]; nextCursor: string | null }
+type ActivityRound = ActivityPage['papers'][number]
 type Copy = Record<string, string>
 
 function EventTime({ label, value, locale }: { label: string; value: string | null; locale: Locale }) {
   const formatted = formatEventTime(locale, value)
   return formatted ? <span>{label} <time dateTime={value!}>{formatted}</time></span> : null
 }
-
-type StoredReport = {
-  checks?: { locator?: string; evidence?: string; faithful?: boolean; disposition?: { kind?: string; reason?: string } }[]
-} & Record<string, unknown>
 
 function ReviewDetails({ roundId, subject, copy, paperCopy }: { roundId: string; subject: string; copy: Copy; paperCopy: Copy }) {
   const [open, setOpen] = useState(false)
@@ -41,8 +29,7 @@ function ReviewDetails({ roundId, subject, copy, paperCopy }: { roundId: string;
     if (!open || report) return
     const request = new AbortController()
     const path = '/api/v1/account/agent-activity/' + encodeURIComponent(roundId) + '/review'
-    void paperRequest<{ report: StoredReport }>(path, subject, { signal: request.signal }).then(result => {
-      if (!result.report || typeof result.report !== 'object') throw new Error('invalid_report')
+    void paperRequest(path, subject, { signal: request.signal }).then(activityReport.parse).then(result => {
       if (!request.signal.aborted) setReport(result.report)
     }).catch(() => { if (!request.signal.aborted) setFailed(true) })
     return () => request.abort()
@@ -104,7 +91,7 @@ function ActivityList({ subject, locale, copy }: { subject: string; locale: Loca
   useEffect(() => {
     const request = new AbortController()
     const query = cursor ? '?' + new URLSearchParams({ before: cursor }) : ''
-    void paperRequest<ActivityPage>('/api/v1/account/agent-activity' + query, subject, { signal: request.signal }).then(result => {
+    void paperRequest('/api/v1/account/agent-activity' + query, subject, { signal: request.signal }).then(activityList.parse).then(result => {
       if (!request.signal.aborted) setPage(result)
     }).catch(() => { if (!request.signal.aborted) setFailed(true) })
     return () => request.abort()
