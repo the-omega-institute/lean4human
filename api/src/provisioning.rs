@@ -1553,14 +1553,14 @@ impl Attempt<'_> {
                 serialize_to_document(repository).map_err(|_| ResumeError::Database)?,
             );
         }
-        if let Some(target) = target {
+        if let Some(target) = &target {
             fields
                 .get_document_mut("provisioning")
                 .map_err(|_| ResumeError::Database)?
                 .insert("pullRequestsReconciled", true);
             fields.insert(
                 "target",
-                serialize_to_document(&target).map_err(|_| ResumeError::Database)?,
+                serialize_to_document(target).map_err(|_| ResumeError::Database)?,
             );
         }
         let mut update = doc! {"$set": fields};
@@ -1583,6 +1583,13 @@ impl Attempt<'_> {
                     error_code = ?error.code,
                     http_status = error.http_status().map(|value| value.as_u16()),
                     github_request_id = error.request_id(),
+                );
+            } else if let Some(target) = target {
+                tracing::info!(
+                    event = "problem_provisioning_ready",
+                    problem_id = self.name,
+                    revision = status.revision,
+                    baseline_sha = target.baseline_sha,
                 );
             }
             Ok(status)
