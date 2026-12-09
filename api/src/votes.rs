@@ -249,6 +249,7 @@ async fn ranked_problems(catalog: &Collection<Document>) -> Result<Vec<RankedPro
     let rows: Vec<HotRow> = catalog
         .aggregate([
             doc! {"$match": ready()},
+            problems::display_tag_fields(),
             doc! {"$project": {
                 "problemId": 1, "title": 1, "translations": 1, "subjects": 1,
                 "tags": 1, "references": 1, "publishedAt": 1

@@ -2532,6 +2532,10 @@ async fn public_catalog_only_shows_ready_problems_and_matching_proofs() {
             "internal": "never public"
         }
     };
+    let broken_id = "L4H-20261202-120100-ABCD-LegacyTags";
+    let mut broken = make_problem(broken_id, "ready", "Legacy tags", "legacy");
+    broken.insert("subjects", false);
+    broken.insert("tags", "unreadable");
     let mut first = make_problem(proved, "ready", "Preservation [v2]", VERIFIED_DIGEST);
     first.insert(
         "translations",
@@ -2636,6 +2640,34 @@ async fn public_catalog_only_shows_ready_problems_and_matching_proofs() {
         .unwrap();
 
     let app = Application::new(defaults(), &env).await.unwrap();
+    // A ready row with a malformed historical tag payload shares a page with valid problems.
+    problems.insert_one(broken).await.unwrap();
+    let replica = Application::new(defaults(), &env).await.unwrap();
+    let page = expect(&replica, M::GET, list, &headers, Value::Null, 200).await;
+    let rows = page["problems"].as_array().unwrap();
+    assert!(rows.iter().any(|row| row["problemId"] == open_id));
+    let broken_view = rows
+        .iter()
+        .find(|row| row["problemId"] == broken_id)
+        .unwrap();
+    assert_eq!(broken_view["subjects"], json!([]));
+    assert_eq!(broken_view["status"], "unproved");
+    for id in [open_id, broken_id] {
+        let detail = expect(
+            &replica,
+            M::GET,
+            &format!("{list}/{id}"),
+            &headers,
+            Value::Null,
+            200,
+        )
+        .await;
+        assert_eq!(detail["problemId"], id);
+    }
+    problems
+        .delete_one(doc! {"problemId":broken_id})
+        .await
+        .unwrap();
     let empty = expect(
         &app,
         M::GET,

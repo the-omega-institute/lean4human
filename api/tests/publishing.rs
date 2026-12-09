@@ -168,14 +168,16 @@ async fn existing_tag_keys_are_persisted_once_with_their_aliases_and_frozen_inpu
         .unwrap();
     assert_eq!(receipt["updatedProblems"], 0);
     assert_eq!(receipt["pendingProblems"], 1);
+    let mut recorded = records
+        .find_one(doc! {"_id":"malformed"})
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(
-        records
-            .find_one(doc! {"_id":"malformed"})
-            .await
-            .unwrap()
-            .unwrap(),
-        malformed
+        recorded.remove("tagMigrationError"),
+        Some("invalid_problem_data".into())
     );
+    assert_eq!(recorded, malformed);
     records
         .update_one(
             doc! {"_id":"malformed"},
@@ -191,6 +193,7 @@ async fn existing_tag_keys_are_persisted_once_with_their_aliases_and_frozen_inpu
         .unwrap()
         .unwrap();
     assert_eq!(tags(&repaired)[0].key, "algorithms");
+    assert!(!repaired.contains_key("tagMigrationError"));
     assert_eq!(migrate_tag_keys(&records).await.unwrap(), 0);
     assert_eq!(
         app.store.tag_migration_receipt(&records, 0).await.unwrap()["pendingProblems"],

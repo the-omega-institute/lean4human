@@ -1091,6 +1091,9 @@ fn write_aliases(row: &mut Document, aliases: &[TagKeyAlias]) -> Result<()> {
 
 pub(crate) fn pending_tag_migration() -> Document {
     doc! {"$or":[
+        {"tagMigrationError":{"$exists":true}},
+        {"subjects":{"$exists":true, "$not":{"$type":"array"}}},
+        {"tags":{"$exists":true, "$not":{"$type":"array"}}},
         {"tagKeyAliases":{"$exists":false}},
         {"tags":{"$exists":false}},
         {"tags":{"$elemMatch":{"key":{"$not":{"$regex": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$"}}}}}
@@ -1121,7 +1124,13 @@ fn migrated_tags(row: &Document) -> Result<Document> {
 // Match the entire observed tag state so concurrent publishers or replicas cannot be overwritten.
 pub(crate) async fn migrate_tag_keys(collection: &mongodb::Collection<Document>) -> Result<u64> {
     let pending = pending_tag_migration();
-    let fields = ["tags", "tagKeyAliases", "subjects", "translations"];
+    let fields = [
+        "tags",
+        "tagKeyAliases",
+        "subjects",
+        "translations",
+        "tagMigrationError",
+    ];
     let projection: Document = fields
         .iter()
         .map(|key| ((*key).to_owned(), 1.into()))
@@ -1134,11 +1143,14 @@ pub(crate) async fn migrate_tag_keys(collection: &mongodb::Collection<Document>)
     while let Some(mut row) = cursor.try_next().await? {
         loop {
             let id = row.get("_id").ok_or(BAD_DATA)?;
-            let update = match migrated_tags(&row) {
-                Ok(update) => update,
+            let (update, repaired) = match migrated_tags(&row) {
+                Ok(tags) => (doc! {"$set": tags, "$unset":{"tagMigrationError":""}}, true),
                 Err(error) => {
                     tracing::warn!(event = "catalog_tag_record_invalid", record_id = %id, reason = error.1);
-                    break;
+                    if row.get_str("tagMigrationError").ok() == Some(error.1) {
+                        break;
+                    }
+                    (doc! {"$set":{"tagMigrationError":error.1}}, false)
                 }
             };
             let mut observed = doc! {"_id":id};
@@ -1150,13 +1162,8 @@ pub(crate) async fn migrate_tag_keys(collection: &mongodb::Collection<Document>)
                         .map_or_else(|| doc! {"$exists":false}, |value| doc! {"$eq":value}),
                 );
             }
-            if collection
-                .update_one(observed, doc! {"$set":update})
-                .await?
-                .matched_count
-                == 1
-            {
-                migrated += 1;
+            if collection.update_one(observed, update).await?.matched_count == 1 {
+                migrated += u64::from(repaired);
                 break;
             }
             let mut stale = pending.clone();

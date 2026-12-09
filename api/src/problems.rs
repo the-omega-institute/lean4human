@@ -307,6 +307,7 @@ impl Browse {
         let mut filter = ready();
         if !self.tags.groups.is_empty() {
             filter.extend(self.tags.catalog_match());
+            filter.insert("tagMigrationError", doc! {"$exists":false});
         }
         if let Some(keys) = self.tags.system.get(&TagCategory::Background) {
             let mut matches = vec![doc! {"references.role": {"$in":keys}}];
@@ -376,6 +377,14 @@ fn literal_regex(value: &str) -> String {
         escaped.push(c);
     }
     escaped
+}
+
+// Keep publication and proof facts visible while an operator repairs historical metadata.
+pub(crate) fn display_tag_fields() -> Document {
+    doc! {"$set": {
+        "tags": {"$cond": ["$tagMigrationError", [], "$tags"]},
+        "subjects": {"$cond": ["$tagMigrationError", [], "$subjects"]}
+    }}
 }
 
 pub(crate) fn ready() -> Document {
@@ -670,6 +679,7 @@ async fn list(State(app): State<App>, RawQuery(raw): RawQuery) -> Result<Json<Pr
     }
     pipeline.extend([
         with_accepted_solution(),
+        display_tag_fields(),
         doc! {"$project": {
             "_id": 0, "problemId": 1, "title": translated(browse.locale, "title", "$title"),
             "publishedAt": publication_time(),
@@ -884,6 +894,7 @@ async fn subject_rows(collection: &Collection<Document>) -> Result<Vec<SubjectRo
     }
     let pipeline = [
         doc! {"$match": ready()},
+        doc! {"$match":{"tagMigrationError":{"$exists":false}}},
         doc! {"$unwind": "$subjects"},
         doc! {"$match": {"subjects": {"$type": "string", "$ne": ""}}},
         doc! {"$group": group},
@@ -1014,6 +1025,7 @@ impl SnapshotSource for TaxonomySource {
 async fn editorial_tag_rows(collection: &Collection<Document>) -> Result<Vec<EditorialTagRow>> {
     let mut pipeline = vec![
         doc! {"$match": ready()},
+        doc! {"$match":{"tagMigrationError":{"$exists":false}}},
         doc! {"$project": {"tags": 1, "tagKeyAliases": 1}},
         doc! {"$unwind": "$tags"},
         doc! {"$match":{"tags.category":{"$in":editorial_category_names()}}},
@@ -1359,6 +1371,7 @@ async fn detail(
             with_proof_decision(),
             with_contribution_receipt(),
             with_accepted_solution(),
+            display_tag_fields(),
             doc! {"$project": {
                 "_id": 0, "problemId": 1, "title": translated(locale, "title", "$title"),
                 "publishedAt": publication_time(),
