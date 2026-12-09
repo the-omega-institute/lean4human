@@ -87,7 +87,7 @@ jq -en --slurpfile context review-context.json --slurpfile evidence evidence.jso
 
 编号前对比原文提问、同版定理或反例和后续解答的适用范围。例如第 10 题问所有正整数 h 时，原文对 h=2、3 的定理属于部分解答。另行核实后续引文的版本、常数和假设，在对应引文注明它实际证明的范围。检查原文反例是否已经否证完整的全称提问。[两种实际登记](https://github.com/the-omega-institute/lean4human/issues/549)
 
-永久题号冻结 `targetRegistration.kind`。确认类别错误时，先读回原题号、修订号、冻结提交和审核状态，检查全状态目录与原仓已有替代稿。沿同一清单保留原编号及原材料，准备未编号的正确草稿并独立复核。采用替代发布时，按原修订调用 `DELETE /api/v1/admin/problems/{id}` 封存旧记录，接口保留历史，当前没有恢复为有效题目的入口。读回旧记录为 `deleted` 后，按正确草稿的原 ID 和修订发布。遇到超时保留同一草稿和发布请求，读回实际状态。取得新题号后，把新旧两边的固定链接互相登记，沿新题冻结材料完成来源审核，再核对仅有一个同题的有效永久题号。[管理与发布接口](../../../api/src/publishing-openapi.json)
+首次来源审核尚未受理时，沿原题号更正登记类别。在 `source-correction` 的 `changes.attribution` 一起提交 `kind`、`authors`、`locator` 和 `priorCredit`。用 `open-question` 或 `written-result` 标明原论文是否已完整回答这项命题，写清后续解答的出处。按返回的新冻结提交核对登记、原题号和 Lean 摘要，再由独立评审者核对新稿。涉及展示引文时，使用现有元数据接口更新并回读引文。结案时核对公开题号的唯一性。[原号校正接口](../../../api/src/publishing-openapi.json) · [8292 原稿修订](https://github.com/lean4human/L4H-20261209-110754-8292-NathansonFourIntegerSumsetRangeCardinality/commit/d58c1f1dc00f1934ae6512036103816bb255d65e)
 
 发布验证器会在 `/leanStatement` 报告固定 Mathesis 校验器的诊断，例如 `forbidden construct: namespace`。文件目标中的 `namespace`、`section`、`end`、`attribute`、`set_option` 都会被拒绝。遇到 `invalid_lean_target` 时保留原请求与诊断，确认仍未编号再修改原候选。按服务端诊断修订原请求并沿原录入记录提交。下一次请求回执记录该修订是否通过。
 
