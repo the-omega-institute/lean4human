@@ -223,4 +223,4 @@ pub(crate) async fn claim(app: &App, account: &str) -> Result<Value> {
 
 #[cfg(test)]
 #[path = "../tests/paper_dispatch.rs"]
-mod tests;
+pub(crate) mod tests;

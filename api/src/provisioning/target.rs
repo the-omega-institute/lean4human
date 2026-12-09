@@ -1930,6 +1930,10 @@ fn require(valid: bool, failure: FailureCode) -> Result<(), Failure> {
 }
 
 #[cfg(test)]
+#[path = "../../tests/file_reads.rs"]
+mod cluster_tests;
+
+#[cfg(test)]
 mod tests {
     use super::{publication_row, ready_target, register_publication, ADMISSION, PUBLICATION_LEAN};
     use serde_json::{json, Value};

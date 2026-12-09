@@ -112,6 +112,7 @@ impl Message<Begin> for FileActor {
         if let Some(active) = self.pending.get_mut(&key) {
             if active.waiters.len() < MAX_WAITERS {
                 active.waiters.push(reply);
+                summer::tracing::debug!(event = "github_pinned_file_joined");
             } else {
                 reply.send(Err(()));
             }

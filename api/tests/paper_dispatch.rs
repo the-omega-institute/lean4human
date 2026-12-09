@@ -77,7 +77,7 @@ fn peer_process(database: String) {
     }
 }
 
-struct Peer {
+pub(crate) struct Peer {
     child: Child,
     input: ChildStdin,
     output: BufReader<ChildStdout>,
@@ -85,14 +85,18 @@ struct Peer {
 }
 impl Peer {
     fn start(database: &str) -> Self {
+        Self::start_with(
+            database,
+            "paper_dispatch::tests::three_entries_recover_the_same_assignment_after_owner_exit",
+            &[],
+        )
+    }
+
+    pub(crate) fn start_with(database: &str, test: &str, environment: &[(&str, &str)]) -> Self {
         let mut child = Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "paper_dispatch::tests::three_entries_recover_the_same_assignment_after_owner_exit",
-                "--ignored",
-                "--nocapture",
-            ])
+            .args(["--exact", test, "--ignored", "--nocapture"])
             .env("L4H_DISPATCH_TEST_PEER", database)
+            .envs(environment.iter().copied())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -107,7 +111,7 @@ impl Peer {
         node
     }
 
-    fn read(&mut self, marker: &str) -> String {
+    pub(crate) fn read(&mut self, marker: &str) -> String {
         let mut line = String::new();
         loop {
             line.clear();
@@ -119,19 +123,23 @@ impl Peer {
             if let Some((_, data)) = line.split_once(marker) {
                 return data.trim().to_owned();
             }
+            assert!(
+                !line.starts_with("RESULT "),
+                "peer returned before {marker}: {line}"
+            );
         }
     }
 
-    fn send(&mut self, account: &str) {
+    pub(crate) fn send(&mut self, account: &str) {
         writeln!(self.input, "{account}").unwrap();
     }
-    fn result(&mut self) -> Value {
+    pub(crate) fn result(&mut self) -> Value {
         serde_json::from_str(&self.read("RESULT ")).unwrap()
     }
     fn timings(&mut self) -> Vec<(String, String)> {
         serde_json::from_str(&self.read("TIMINGS ")).unwrap()
     }
-    fn stop(&mut self) {
+    pub(crate) fn stop(&mut self) {
         self.send("stop");
         assert!(self.child.wait().unwrap().success());
     }
