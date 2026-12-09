@@ -1117,25 +1117,32 @@ pub(crate) async fn process_pending_with_timeout(
             tracing::warn!(event = "proof_completion_verification_timeout");
             Ok(ReceiptStatus::pending(VERIFICATION_TIMED_OUT))
         });
-        if let Some(reset) = reset {
-            // Keep the signed work and restore the budgets from immediately before
-            // this lease. A concurrent replay keeps ownership of its completed result.
-            let mut filter = claim.clone();
-            filter.insert("mergeStatus", doc! {"$exists":false});
-            let mut fields =
-                doc! {"receiptDueAt": DateTime::from_millis(reset.saturating_mul(1000))};
-            for counter in ["receiptClaims", "mergeClaims"] {
-                fields.insert(counter, saved.get_i32(counter).unwrap_or_default());
+        match (verification, reset) {
+            (Ok(outcome), Some(reset)) if outcome.reason.is_some() || outcome.merge_pending => {
+                // Keep the signed work and restore the budgets from immediately before
+                // this lease. A concurrent replay keeps ownership of its completed result.
+                let mut filter = claim.clone();
+                filter.insert("mergeStatus", doc! {"$exists":false});
+                let mut fields =
+                    doc! {"receiptDueAt": DateTime::from_millis(reset.saturating_mul(1000))};
+                for counter in ["receiptClaims", "mergeClaims"] {
+                    fields.insert(counter, saved.get_i32(counter).unwrap_or_default());
+                }
+                let mut changes = Document::new();
+                if outcome.reason.is_none() {
+                    // Verification succeeded. Only the follow-up merge is waiting for GitHub.
+                    fields.insert("receiptStatus", outcome.status);
+                    fields.insert("receiptPublished", true);
+                    changes.insert("$unset", doc! {"receiptReason":""});
+                }
+                changes.insert("$set", fields);
+                receipt_storage(inbox.update_one(filter, changes)).await??;
             }
-            receipt_storage(inbox.update_one(filter, doc! {"$set":fields})).await??;
-            continue;
-        }
-        match verification {
-            Ok(outcome) => {
+            (Ok(outcome), _) => {
                 let release = !retry_receipt(&saved, lease, outcome);
                 receipt_storage(save_receipt_status(inbox, claim, outcome, release)).await??;
             }
-            Err(error) if error.0 == CHANGED.0 => {
+            (Err(error), _) if error.0 == CHANGED.0 => {
                 let mut unverified = claim;
                 unverified.insert("verifiedReceipt", doc! {"$exists": false});
                 receipt_storage(
@@ -1143,7 +1150,7 @@ pub(crate) async fn process_pending_with_timeout(
                 )
                 .await??;
             }
-            Err(error) => return Err(error),
+            (Err(error), _) => return Err(error),
         }
     }
     Ok(RECEIPT_BATCH_SIZE)

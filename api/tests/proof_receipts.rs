@@ -994,7 +994,7 @@ async fn shared_quota_preserves_signed_proof_work_and_remaining_claims() {
         .await
         .unwrap();
     assert_eq!(process_pending(&proof_replica).await.unwrap(), 1);
-    let pending = inbox.find_one(key).await.unwrap().unwrap();
+    let pending = inbox.find_one(key.clone()).await.unwrap().unwrap();
     assert_eq!(
         pending
             .get_datetime("receiptDueAt")
@@ -1007,6 +1007,37 @@ async fn shared_quota_preserves_signed_proof_work_and_remaining_claims() {
         RECEIPT_MAX_RETRIES
     );
     assert_eq!(process_pending(&publishing_replica).await.unwrap(), 0);
+    // A verified, archived result is already publishable when its merge hits the same gate.
+    let bytes = b"archived policy upgrade";
+    let archived = doc! {
+        "archive":Binary {subtype:mongodb::bson::spec::BinarySubtype::Generic, bytes:bytes.to_vec()},
+        "citation":{"runId":RUN.to_string(), "runAttempt":1i64, "verdict":POLICY_UPGRADE,
+            "topicProof":{}, "receiptEvidence":{"artifactDigest":format!("sha256:{}",hash(bytes))}}
+    };
+    inbox.update_one(key.clone(), doc! {
+        "$set":{"verifiedReceipt":&archived, "receiptDueAt":DateTime::now(), "mergeClaims":RECEIPT_MAX_RETRIES},
+        "$unset":{"expiresAt":""},
+    }).await.unwrap();
+    assert_eq!(process_pending(&proof_replica).await.unwrap(), 1);
+    let published = inbox.find_one(key).await.unwrap().unwrap();
+    assert!(published.get_bool("receiptPublished").unwrap());
+    assert_eq!(published.get_str("receiptStatus").unwrap(), POLICY_UPGRADE);
+    assert_eq!(
+        published.get_document("verifiedReceipt").unwrap(),
+        &archived
+    );
+    assert_eq!(
+        published.get_i32("mergeClaims").unwrap(),
+        RECEIPT_MAX_RETRIES
+    );
+    assert!(!published.contains_key("mergeStatus"));
+    assert_eq!(
+        published
+            .get_datetime("receiptDueAt")
+            .unwrap()
+            .timestamp_millis(),
+        reset * 1000
+    );
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     server.abort();
     assert!(server.await.unwrap_err().is_cancelled());
