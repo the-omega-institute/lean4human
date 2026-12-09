@@ -539,7 +539,8 @@ fn fork_precheck_upgrade_preserves_the_admitted_topic() {
         (RUN_UPSTREAM_CHECKER, ORIGINAL_EVENT_CHECKER),
         (MODULE_CACHE_CHECKER, ORIGINAL_EVENT_CHECKER),
         (publication_checker, cache_checker),
-        (cache_checker, "3c7feca4c5b3db77c2eb837228d8c3240ce17095"),
+        (cache_checker, INDEX_COVERAGE_CHECKER),
+        (INDEX_COVERAGE_CHECKER, DIAGNOSTICS_CHECKER),
     ];
     for (base, next) in upgrades {
         let mut original = fixture["registry"].clone();
@@ -616,7 +617,7 @@ fn upgrade_archives_require_a_migratable_checker_in_both_sources() {
     for revision in [
         "b8483ecf90939dddd5500b13a3a2fc55d423f7f0", // Staged publication
         "37a30f9844354f84a03ea53e59afca8da5f730cf", // Receipt index
-        INDEX_COVERAGE_CHECKER, // A verified destination with no outgoing migration
+        DIAGNOSTICS_CHECKER, // A verified destination with no outgoing migration
         "0000000000000000000000000000000000000000",
     ] {
         assert_eq!(check(revision, CHECKER), Some(INVALID_UPGRADE));
@@ -758,6 +759,16 @@ fn fork_precheck_upgrade_follows_the_verified_topic_history() {
     );
     assert_eq!(
         next_policy_upgrade(Some(publication_checker), &coverage),
+        Err(OWNER_UNVERIFIED)
+    );
+    let diagnostics =
+        doc! {"checkerRevision": index_checker, "nextCheckerRevision": DIAGNOSTICS_CHECKER};
+    assert_eq!(
+        next_policy_upgrade(Some(index_checker), &diagnostics),
+        Ok(DIAGNOSTICS_CHECKER)
+    );
+    assert_eq!(
+        next_policy_upgrade(Some(cache_checker), &diagnostics),
         Err(OWNER_UNVERIFIED)
     );
     let corrupt = doc! {"checkerRevision": CHECKER, "nextCheckerRevision": false};
