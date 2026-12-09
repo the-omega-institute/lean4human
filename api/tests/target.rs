@@ -87,10 +87,11 @@ pub(crate) struct TargetMock {
     review_head: String,
     review_pull: bool,
     review_draft: bool,
-    stale_bound_pull: bool,
+    pub(crate) stale_bound_pull: bool,
     lose_ready_response: bool,
     pub(crate) review_check_complete: bool,
     pub(crate) review_check_failed: bool,
+    pub(crate) review_check_skipped: bool,
     pub(crate) failed_run: u64,
     pub(crate) failed_log: String,
     pub(crate) close_calls: usize,
@@ -113,6 +114,11 @@ impl TargetMock {
 
     pub(crate) fn original_review_is_open(&self) -> bool {
         self.review_pull && !self.review_closed && self.head() != ADMITTED
+    }
+
+    pub(crate) fn review_pr(&self) -> (&str, &str, bool) {
+        assert!(self.original_review_is_open());
+        (&self.review_branch, &self.review_head, self.review_draft)
     }
 
     pub(crate) fn correction_written(&self) -> bool {
@@ -667,14 +673,23 @@ impl TargetMock {
                 assert_eq!(params["head_sha"], REVIEW_CANDIDATE);
                 assert_eq!(params["branch"], self.review_branch);
                 assert_eq!(params["event"], "pull_request_target");
-                let runs = if self.review_check_complete {
-                    json!([{"id":503,"run_attempt":1,"repository":{"id":id},"head_repository":{"id":id},"path":WORKFLOW,"head_sha":REVIEW_CANDIDATE,"head_branch":self.review_branch,"event":"pull_request_target","status":"completed","conclusion":if self.review_check_failed {"failure"} else {"success"}}])
+                let conclusion = if self.review_check_skipped {
+                    "skipped"
+                } else if self.review_check_failed {
+                    "failure"
+                } else {
+                    "success"
+                };
+                let runs = if self.review_check_complete || self.review_check_skipped {
+                    let run = if self.review_check_skipped { 504 } else { 503 };
+                    json!([{"id":run,"run_attempt":1,"repository":{"id":id},"head_repository":{"id":id},"path":WORKFLOW,"head_sha":REVIEW_CANDIDATE,"head_branch":self.review_branch,"event":"pull_request_target","status":"completed","conclusion":conclusion}])
                 } else {
                     json!([])
                 };
                 return Json(json!({"workflow_runs":runs})).into_response();
             }
             if path == "actions/runs/503/attempts/1/jobs" {
+                assert!(!self.review_check_skipped);
                 return Json(json!({"jobs":[{"name":"Paper contribution checks","conclusion":"success","steps":(["Read candidate Git objects and select the target","Extract target statements for maintenance validation","Preserve actual inputs and receipts","Publish the result for this proof revision"].map(|name|json!({"name":name,"conclusion":"success"})))}]})).into_response();
             }
         }
