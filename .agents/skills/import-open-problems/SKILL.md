@@ -95,4 +95,6 @@ jq -en --slurpfile context review-context.json --slurpfile evidence evidence.jso
 
 评审者按同一冻结目标检查解答的完整范围、证明或否证方向、固定的上游提交和声明。提交前复核题仓默认分支上 `Target.lean` 的摘要与冻结目标一致，拟提交的解答与评审通过的文件一致。提交 PR 并记下 head 后继续下一批。集中对账时，从公开题详情的 `acceptedSolution` 读取 `pullRequestUrl` 和 `mergeSha`，再与公开 `GET /api/v1/problems/{problemId}/proofs` 中同一 PR 的 `verdict`、`proofSha`、`runId` 和 `trureturingRevision` 对照。把合并 SHA 和证明回执写回逐题清单，尚未出现的证据留到下一批。
 
+对每个管理员证明 PR，在清单中保留三种可核对的状态。题仓正式回执已确认当前 head 且原 PR 仍开放时，记「CI 已确认，等待合并」。原 PR 已合并、官网尚缺同一 head 的证明历史或同一合并提交的首解指针时，记「已合并，等待网站同步」，沿原 attempt 核对。对于批次中的首解，题号、证明方向、证明文件摘要、目标摘要、上游固定提交、原 PR 和两端合并 SHA 均相符后，记「站内已落地」。若 main 随后已有新提交，核对原合并提交仍在 main 的历史中。记录有分歧的字段和两边的实际值，留给负责该题的人续接。
+
 排查证明回执未同步时，若已有确认当前证明或否证的 `receipt.json`，核对原 PR、head 和运行次数。使用现有的证明复核权限调用 `POST /api/v1/admin/problems/{problemId}/proof-attempts/{run}/{attempt}/replay`，再从网站读回原题号的回执。[回执重放接口](../../../api/src/proof-openapi.json)
