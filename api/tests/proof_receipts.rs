@@ -590,6 +590,37 @@ fn fork_precheck_upgrade_preserves_the_admitted_topic() {
 }
 
 #[test]
+fn upgrade_archives_require_a_migratable_checker_in_both_sources() {
+    let fixture: Value = serde_json::from_str(MOCK).unwrap();
+    let registration = registration();
+    let attempt = attempt(&registration);
+    let mut run: Run = serde_json::from_value(fixture["attempt"].clone()).unwrap();
+    run.path = PROOF_WORKFLOW.into();
+    run.event = "pull_request_target".into();
+
+    let check = |plan_revision: &str, registered_revision: &str| {
+        let mut identity = original_identity();
+        // A later maintenance base can legitimately differ from the admitted baseline.
+        identity["base"] = json!("1111111111111111111111111111111111111111");
+        identity["harness_revision"] = json!(plan_revision);
+        let archive = upgrade_archive(&fixture, identity);
+        let mut registry: Registry = serde_json::from_value(fixture["registry"].clone()).unwrap();
+        registry.harness_revision = registered_revision.to_owned();
+        check_upgrade_archive(&attempt, &run, None, &registry, &archive).err()
+    };
+    assert_eq!(check(CHECKER, ORIGINAL_EVENT_CHECKER), None);
+    for revision in [
+        "b8483ecf90939dddd5500b13a3a2fc55d423f7f0", // Staged publication
+        "37a30f9844354f84a03ea53e59afca8da5f730cf", // Receipt index
+        INDEX_COVERAGE_CHECKER, // A verified destination with no outgoing migration
+        "0000000000000000000000000000000000000000",
+    ] {
+        assert_eq!(check(revision, CHECKER), Some(INVALID_UPGRADE));
+        assert_eq!(check(CHECKER, revision), Some(INVALID_UPGRADE));
+    }
+}
+
+#[test]
 fn fork_precheck_upgrade_follows_the_verified_topic_history() {
     let first = doc! {"checkerRevision": CHECKER};
     let activate = doc! {"checkerRevision": UPDATE_CHECKER};

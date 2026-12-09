@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 mod acceptance;
 mod policy;
 pub(crate) use acceptance::recover_accepted_solutions;
+pub(crate) use policy::Checker;
 mod receipt;
 
 const MAX_WORKFLOW_BODY: usize = 25 * 1024 * 1024;
