@@ -87,18 +87,117 @@ impl CorrectionWorkspace {
     }
 }
 
-// verus-boundary 36b282a49aae0ac29b049be4714ea7b45423890deb0113441fb7b6ebcd769e27 Checks that the preparing registration and files match the pinned publication before a write is reserved.
+// verus-boundary a3879e46a54da68bc29cdeb6d7b0776910b1a42e078fab4e106f66fa667e9a3c Checks that the preparing registration and files match the pinned publication before a write is reserved.
 pub(in crate::provisioning) async fn check_source_correction(
     reader: &ReadSession<'_>,
     repo: &Repository,
     verified: &VerifiedRepository,
     old: &Frozen,
-) -> Result<(), Failure> {
+    review: Option<&crate::publishing::SourceReview>,
+) -> Result<Option<FailedReviewEvidence>, Failure> {
     let current = correction_workspace(reader, repo, verified, old).await?;
-    require(current.original(old), WORKSPACE)
+    require(current.original(old), WORKSPACE)?;
+    match review {
+        Some(review) => source_review::failed_review(reader, repo, &current.workspace, review)
+            .await
+            .map(Some),
+        None => Ok(None),
+    }
 }
 
-// verus-boundary b9a2322e35fafddc8445873153eead3cb138e90c7e07461a526f3775f15d86f6 Commits corrected documents and reads GitHub ancestry, signed author, files and registration before persisting their revision.
+// verus-boundary 53f7f4c11b65ca37b683abca976cc83aae6072ec91e52c436ee40023f2c07621 Looks up the last manuscript change reachable from a fixed default-branch commit.
+async fn manuscript_commit(
+    reader: &ReadSession<'_>,
+    repo: &Repository,
+    head: &str,
+) -> Result<String, Failure> {
+    let history = provider_json(reader.target_read(repo, "commits").query(&[
+        ("sha", head),
+        ("path", MANUSCRIPT),
+        ("per_page", "1"),
+    ]))
+    .await?;
+    let latest = history
+        .as_array()
+        .and_then(|rows| rows.first())
+        .ok_or(WORKSPACE)?;
+    Ok(commit_sha(&latest["sha"])?.to_owned())
+}
+
+// verus-boundary 4e60e490f41efedd6529d28ce766526a017025a6cb0b0cc64cd25e3e200eddfc Reads the remote PR and default ref, fences an armed conflicting write at its expected head and checks the original manuscript before releasing.
+pub(in crate::provisioning) async fn settle_failed_correction(
+    session: &Session<'_>,
+    reader: &ReadSession<'_>,
+    repo: &Repository,
+    review: &crate::publishing::SourceReview,
+    evidence: &FailedReviewEvidence,
+    digest: &str,
+    armed: bool,
+) -> Result<bool, Failure> {
+    use crate::repository_policy::{correction_history, CorrectionHistory, FailedReviewPull};
+    let mut head = reader.initial_commit(repo).await?.sha;
+    if head == evidence.base {
+        match source_review::failed_review_current(reader, repo, review, evidence).await? {
+            FailedReviewPull::Eligible => return Ok(true),
+            FailedReviewPull::Unknown => return Err(READ.into()),
+            FailedReviewPull::Changed if !armed => return Ok(false),
+            FailedReviewPull::Changed => {}
+        }
+        // A delayed manuscript write and this cancellation both expect the same
+        // parent. Appending a commit with the same tree makes exactly one win.
+        let fenced = session
+            .commit_review_files(
+                repo,
+                &repo.default_branch,
+                &evidence.base,
+                Vec::new(),
+                &format!("Cancel Lean4Human source correction ({digest})"),
+            )
+            .await;
+        head = reader.initial_commit(repo).await?.sha;
+        if head == evidence.base {
+            fenced?;
+            return Err(READ.into());
+        }
+    }
+
+    // Walk the first-parent chain. A filename-filtered history can hide a
+    // write after a merge, including a later merge that restores old bytes.
+    let message = correction_message(digest);
+    for _ in 0..100 {
+        let at_base = head == evidence.base;
+        if matches!(
+            correction_history(at_base, false),
+            CorrectionHistory::Unwritten
+        ) {
+            return Ok(false);
+        }
+        let commit = repository_json(reader, repo, &format!("commits/{head}")).await?;
+        require(
+            commit["sha"] == head && commit["commit"]["message"].is_string(),
+            READ,
+        )?;
+        if matches!(
+            correction_history(at_base, commit["commit"]["message"] == message),
+            CorrectionHistory::Written
+        ) {
+            return Ok(true);
+        }
+        let parent = commit["parents"]
+            .as_array()
+            .and_then(|parents| parents.first())
+            .ok_or(READ)?;
+        head = commit_sha(&parent["sha"])?.to_owned();
+    }
+    Err(READ.into())
+}
+
+// verus-boundary 2b97905a390ca024c1a90859e9058c111aa831b946a188f42c52866eaf5d618e Formats the signed commit headline used for first-parent reconciliation.
+fn correction_message(digest: &str) -> String {
+    format!("Correct Lean4Human frozen manuscript ({digest})")
+}
+
+// verus-boundary 96c0810615c9a8274f4c09fdcaab04108d7187ca7cb4f7e4313fe3067f76a277 Commits corrected documents and reads GitHub ancestry, signed author, files and registration before persisting their revision.
 pub(in crate::provisioning) async fn apply_source_correction(
     session: &Session<'_>,
     repo: &Repository,
@@ -106,13 +205,14 @@ pub(in crate::provisioning) async fn apply_source_correction(
     old: &Frozen,
     corrected: &Frozen,
     digest: &str,
+    expected_base: Option<&str>,
 ) -> Result<String, Failure> {
     let reader = &session.reader;
     let lean = lean_file(corrected);
     let mut current = correction_workspace(reader, repo, verified, old).await?;
     let manuscript = publication_manuscript(corrected, &current.manuscript);
     let preparation = publication_readme(corrected);
-    let message = format!("Correct Lean4Human frozen manuscript ({digest})");
+    let message = correction_message(digest);
     let mut files = vec![
         (MANUSCRIPT, manuscript.as_slice()),
         (PUBLICATION_README, preparation.as_bytes()),
@@ -125,6 +225,10 @@ pub(in crate::provisioning) async fn apply_source_correction(
     }
 
     let created = if current.original(old) {
+        require(
+            expected_base.is_none_or(|base| current.workspace.head == base),
+            WORKSPACE,
+        )?;
         let commit = session
             .commit_review_files(
                 repo,
@@ -152,19 +256,7 @@ pub(in crate::provisioning) async fn apply_source_correction(
     let previous = &current.workspace.publication_commit;
     let source = match created {
         Some(sha) => sha,
-        None => {
-            let history = provider_json(reader.target_read(repo, "commits").query(&[
-                ("sha", current.workspace.head.as_str()),
-                ("path", MANUSCRIPT),
-                ("per_page", "1"),
-            ]))
-            .await?;
-            let latest = history
-                .as_array()
-                .and_then(|rows| rows.first())
-                .ok_or(WORKSPACE)?;
-            commit_sha(&latest["sha"])?.to_owned()
-        }
+        None => manuscript_commit(reader, repo, &current.workspace.head).await?,
     };
     let original_path = format!("commits/{previous}");
     let revision_path = format!("commits/{source}");

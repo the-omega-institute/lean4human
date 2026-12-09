@@ -1528,10 +1528,13 @@ fn addition(path: &str, bytes: &[u8]) -> Value {
 
 #[path = "source_correction.rs"]
 mod source_correction;
-pub(super) use source_correction::{apply_source_correction, check_source_correction};
+pub(super) use source_correction::{
+    apply_source_correction, check_source_correction, settle_failed_correction,
+};
 
 #[path = "source_review.rs"]
 mod source_review;
+pub(crate) use source_review::FailedReviewEvidence;
 pub(in crate::provisioning) use source_review::{deliver_source_review, source_review_branch};
 
 // verus-boundary 22780d59aea5ba1b4b4e318a31b0bf7d8f855a580e126944fbbb5c22874abf79 Fetches the PR, actor authority, audit and source files and applies owner_admission and supports_source.
