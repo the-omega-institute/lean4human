@@ -151,6 +151,8 @@ NyxID 发现文档列出发布管理操作。连接为每次调用注入新签�
 
 草稿和元数据修订用 `tags` 数组登记标签。每项含小写英文稳定键（单词间可用短横线）、类别以及英中文名称，例如 `{"key":"research-paper","category":"source","en":"Research paper","zh":"研究论文"}`。类别包括学科与主题（`subject`）、题目出处（`source`）、原文表述（`form`）和专题（`collection`）。优先复用目录里的稳定键。研究论文、猜想、原文提问和经典名题分别采用 `research-paper`、`conjecture`、`open-question` 和 `classic-problems`。原文已经给出本题证明时，选择 `form` 下的 `proved-in-source`（原文已证）。出处与表述描述本题采用的原文条目，参考文献还可以记载背景或后来的证明。本站证明状态来自经验证的回执。
 
+读取旧标签的列表、详情和榜单会在每个 API 副本首次使用时准备英文键与历史别名。概览直接读取命题和证明状态。遇到格式错误的历史记录时，日志事件 `catalog_tag_record_invalid` 给出 MongoDB 的 `record_id` 和错误原因，其余记录继续迁移。管理员可按该标识修正原文档，然后重启一个 API 副本。下一次标签初始化只更新仍需迁移的记录，在 `catalog_tag_migration` 回执中核对 `updatedProblems` 和 `pendingProblems`。
+
 旧客户端仍可提交 `subjects`。新词要在 `translations.en.subjects` 和 `translations.zh.subjects` 各填写一个同键的 `{key, label}` 条目。英文名 Category theory 会生成键 `category-theory`。英文名无法生成唯一键时，使用 `tags` 显式填写英文键。题目已保存的词和「数学」等已有双语词可以直接复用。
 
 题库、详情和热门榜单均返回双语 `tags`。通过 `GET /api/v1/problems/tags` 获取公开题的标签。默认显示英文，切换中文后显示中文名。比如 `?tag.status=all&tag.source=research-paper&tag.form=open-question&tag.form=conjecture` 查找论文中的提问或猜想。同一类别的多个键取并集，各类别之间取交集。原有链接里的多个 `subject` 继续按并集匹配，包括「集成试点」。账户贡献接口也接受 `locale` 来选择题名语言。

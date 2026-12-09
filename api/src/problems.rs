@@ -37,6 +37,7 @@ const PROBLEM_ID_PATTERN: &str = r"^L4H-[0-9]{8}-[0-9]{6}-[0-9A-F]{4}(?:[0-9A-F]
 
 #[derive(Default)]
 pub struct PublicProblems {
+    tags_prepared: OnceCell<()>,
     collection: OnceCell<Collection<Document>>,
 }
 
@@ -44,8 +45,6 @@ impl PublicProblems {
     pub(crate) async fn collection(&self, store: &store::Store) -> Result<&Collection<Document>> {
         self.collection
             .get_or_try_init(|| async {
-                // The publishing store migrates historical tag keys before public reads.
-                store.problems().await?;
                 let collection = store.db.collection_with_options(
                     "proofProblems",
                     mongodb::options::CollectionOptions::builder()
@@ -68,6 +67,16 @@ impl PublicProblems {
                 Ok(collection)
             })
             .await
+    }
+    pub(crate) async fn tagged_collection(
+        &self,
+        store: &store::Store,
+    ) -> Result<&Collection<Document>> {
+        let collection = self.collection(store).await?;
+        self.tags_prepared
+            .get_or_try_init(|| store.migrate_problem_tags())
+            .await?;
+        Ok(collection)
     }
 }
 
@@ -589,7 +598,7 @@ struct ProblemPage {
 )]
 async fn list(State(app): State<App>, RawQuery(raw): RawQuery) -> Result<Json<ProblemPage>> {
     let browse = Browse::parse(raw.as_deref())?;
-    let collection = app.public_problems.collection(&app.store).await?;
+    let collection = app.public_problems.tagged_collection(&app.store).await?;
     let sort = if matches!(browse.direction, policy::Direction::Newer) {
         1
     } else {
@@ -995,7 +1004,7 @@ impl SnapshotSource for TaxonomySource {
     const TIMING_OPERATION: &'static str = "snapshot_taxonomy";
 
     async fn load(&self, _: DateTime) -> Result<Self::Snapshot> {
-        let collection = self.1.collection(&self.0).await?;
+        let collection = self.1.tagged_collection(&self.0).await?;
         let (tags, subjects) =
             tokio::try_join!(editorial_tag_rows(collection), subject_rows(collection))?;
         Ok(Arc::new(Taxonomy { tags, subjects }))
@@ -1343,7 +1352,7 @@ async fn detail(
     filter.extend(problem_identifier_filter(&value).ok_or(MISSING)?);
     let query = detail_query(raw.as_deref())?;
     let locale = query.locale.unwrap_or(&LOCALES.default_locale);
-    let collection = app.public_problems.collection(&app.store).await?;
+    let collection = app.public_problems.tagged_collection(&app.store).await?;
     let mut row: DetailRow = collection
         .aggregate([
             doc! {"$match": filter},

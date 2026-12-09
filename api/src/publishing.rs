@@ -1097,6 +1097,26 @@ pub(crate) fn pending_tag_migration() -> Document {
     ]}
 }
 
+fn migrated_tags(row: &Document) -> Result<Document> {
+    let mut state: Content = from_fields(row, &["tags", "subjects", "translations"])?;
+    let mut aliases = stored_aliases(row)?;
+    let tags = state.take_saved_tags(&mut aliases)?;
+    let mut update = doc! {"tags": bson::serialize_to_bson(&tags).map_err(|_| BAD_DATA)?};
+    if complete_subject_labels(&state.subjects, &mut state.translations, &tags, &aliases) {
+        // Only write the derived per-locale arrays; keep all unrelated BSON fields verbatim.
+        for locale in ["en", "zh"] {
+            if let Some(translation) = state.translations.get(locale) {
+                update.insert(
+                    format!("translations.{locale}.subjects"),
+                    bson::serialize_to_bson(&translation.subjects).map_err(|_| BAD_DATA)?,
+                );
+            }
+        }
+    }
+    write_aliases(&mut update, &aliases)?;
+    Ok(update)
+}
+
 // The original subject keys, translations and proof documents are inputs only.
 // Match the entire observed tag state so concurrent publishers or replicas cannot be overwritten.
 pub(crate) async fn migrate_tag_keys(collection: &mongodb::Collection<Document>) -> Result<u64> {
@@ -1113,23 +1133,14 @@ pub(crate) async fn migrate_tag_keys(collection: &mongodb::Collection<Document>)
     let mut migrated = 0;
     while let Some(mut row) = cursor.try_next().await? {
         loop {
-            let mut state: Content = from_fields(&row, &["tags", "subjects", "translations"])?;
-            let mut aliases = stored_aliases(&row)?;
-            let tags = state.take_saved_tags(&mut aliases)?;
-            let mut update = doc! {"tags": bson::serialize_to_bson(&tags).map_err(|_| BAD_DATA)?};
-            if complete_subject_labels(&state.subjects, &mut state.translations, &tags, &aliases) {
-                // Only write the derived per-locale arrays; keep all unrelated BSON fields verbatim.
-                for locale in ["en", "zh"] {
-                    if let Some(translation) = state.translations.get(locale) {
-                        update.insert(
-                            format!("translations.{locale}.subjects"),
-                            bson::serialize_to_bson(&translation.subjects).map_err(|_| BAD_DATA)?,
-                        );
-                    }
-                }
-            }
-            write_aliases(&mut update, &aliases)?;
             let id = row.get("_id").ok_or(BAD_DATA)?;
+            let update = match migrated_tags(&row) {
+                Ok(update) => update,
+                Err(error) => {
+                    tracing::warn!(event = "catalog_tag_record_invalid", record_id = %id, reason = error.1);
+                    break;
+                }
+            };
             let mut observed = doc! {"_id":id};
             for field in fields {
                 // Use $eq explicitly; old literal keys and translations may contain dollar signs.

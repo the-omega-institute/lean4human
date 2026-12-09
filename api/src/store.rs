@@ -88,24 +88,28 @@ impl Store {
                         .build()
                 });
                 problems.create_indexes(indexes).await?;
-                let migrated = publishing::migrate_tag_keys(&problems).await?;
-                // The operator receipt covers existing deployments on which there is
-                // nothing left to migrate. It runs once on catalog initialization.
-                match tokio::time::timeout(
-                    crate::problems::MAX_TIME,
-                    self.tag_migration_receipt(&problems, migrated),
-                )
-                .await
-                {
-                    Ok(Ok(receipt)) => tracing::info!(event = "catalog_tag_migration", %receipt),
-                    _ => tracing::warn!(
-                        event = "catalog_tag_inventory_unavailable",
-                        updated = migrated
-                    ),
-                }
                 Ok(problems)
             })
             .await
+    }
+
+    pub(crate) async fn migrate_problem_tags(&self) -> Result<()> {
+        let problems = self.durable_collection(PROBLEMS);
+        let migrated = publishing::migrate_tag_keys(&problems).await?;
+        // Inventory is diagnostic. Its deadline is independent of the migration writes.
+        match tokio::time::timeout(
+            crate::problems::MAX_TIME,
+            self.tag_migration_receipt(&problems, migrated),
+        )
+        .await
+        {
+            Ok(Ok(receipt)) => tracing::info!(event = "catalog_tag_migration", %receipt),
+            _ => tracing::warn!(
+                event = "catalog_tag_inventory_unavailable",
+                updated = migrated
+            ),
+        }
+        Ok(())
     }
 
     pub(crate) async fn tag_migration_receipt(

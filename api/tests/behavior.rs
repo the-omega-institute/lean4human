@@ -3053,6 +3053,7 @@ async fn catalog_filters_native_and_legacy_tags_across_categories() {
     let conjecture = doc! {"key": "$conj.1", "category": "form", "en": "Conjecture", "zh": "猜想"};
     // A key in the wrong category and a stale subjects array both catch accidental matches.
     problems.insert_many([
+        doc! {"_id":"unreadable-draft", "stage":"draft", "subjects":false},
         doc! {"stage": "ready", "problemId": native, "title": "Conjecture in a paper",
               "tags": [&paper, &conjecture], "subjects": ["Integration pilot"]},
         doc! {"stage": "ready", "problemId": legacy, "title": "Legacy pilot",
@@ -3063,9 +3064,27 @@ async fn catalog_filters_native_and_legacy_tags_across_categories() {
               "tags": [{"key":"private", "category":"collection","en":"Private","zh":"私有"}]},
     ]).await.unwrap();
 
+    // Overview counts depend on publication and proof state; they must not process legacy tags.
+    let store = Arc::new(store::Store::new(&env).await.unwrap());
+    let overview = problems::overview_view::LedgerView::new(store, Arc::default());
+    overview
+        .refresh(mongodb::bson::DateTime::now())
+        .await
+        .unwrap();
+    let snapshot = serde_json::to_value(overview.read().await.unwrap()).unwrap();
+    assert_eq!(snapshot["totalProblems"], 3);
+    assert!(!problems
+        .find_one(doc! {"problemId":legacy})
+        .await
+        .unwrap()
+        .unwrap()
+        .contains_key("tagKeyAliases"));
     let app = Application::new(defaults(), &env).await.unwrap();
     // A program writing stale projections after initialization cannot alter public facts.
-    app.store.problems().await.unwrap();
+    app.public_problems
+        .tagged_collection(&app.store)
+        .await
+        .unwrap();
     problems
         .update_one(
             doc! {"problemId":other},

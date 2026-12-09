@@ -217,7 +217,7 @@ impl SnapshotSource for HotProblemsSource {
 
     async fn load(&self, _: DateTime) -> Result<HotSnapshot> {
         self.votes.collection(&self.store.db).await?;
-        let catalog = self.catalog.collection(&self.store).await?;
+        let catalog = self.catalog.tagged_collection(&self.store).await?;
         let mut revision = self.votes.snapshot_revision.write().await;
         let problems = ranked_problems(catalog).await?;
         *revision += 1;
