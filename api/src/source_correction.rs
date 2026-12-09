@@ -303,85 +303,6 @@ impl Changes {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn partial_reading_correction_updates_the_manuscript_and_registry() {
-        let original: Frozen = serde_json::from_value(json!({
-            "title": "Open problem",
-            "statement": "Original target statement",
-            "source": "Original English source",
-            "assumptions": "Original assumptions",
-            "leanStatement": "def wishpool_target_prop : Prop := True",
-            "targetRegistration": {
-                "registration": {"value": {"en": "Old value", "zh": "旧价值"}},
-                "reading": {
-                    "en": {"statement": "Original target statement", "value": "Old value"},
-                    "zh": {"statement": "原题面", "value": "旧价值"}
-                }
-            }
-        }))
-        .unwrap();
-        let mut correction: Changes = serde_json::from_value(json!({
-            "en": {"source": "A condition on $P_j$.", "value": "The bound applies to integers."},
-            "zh": {"source": "关于 $P_j$ 的条件。", "value": "该界适用于整数。"}
-        }))
-        .unwrap();
-        assert!(correction.validate().is_ok());
-        assert!(correction.changes_source(&original).unwrap());
-        let (edited, fields) = correction.apply(&original, "previous").unwrap();
-        assert_eq!(
-            provisioning::lean_file(&edited),
-            provisioning::lean_file(&original)
-        );
-        assert_eq!(edited.statement, original.statement);
-        assert_eq!(edited.assumptions, original.assumptions);
-        assert!(!correction.changes_source(&edited).unwrap());
-        assert_eq!(fields.get_str("source").unwrap(), "A condition on $P_j$.");
-        assert_eq!(
-            fields.get_str("translations.zh.source").unwrap(),
-            "关于 $P_j$ 的条件。"
-        );
-        assert!(!fields.contains_key("translations.zh.statement"));
-        let registration = edited.target_registration.as_ref().unwrap();
-        assert_eq!(
-            registration.reading["en"]["value"],
-            "The bound applies to integers."
-        );
-        assert_eq!(registration.reading["zh"]["value"], "该界适用于整数。");
-        let display = fields
-            .get_document("targetRegistration")
-            .unwrap()
-            .get_document("value")
-            .unwrap();
-        assert_eq!(display.get_str("zh").unwrap(), "该界适用于整数。");
-
-        let original_readme =
-            String::from_utf8(provisioning::publication_manuscript(&original, b"")).unwrap();
-        let corrected_readme =
-            String::from_utf8(provisioning::publication_manuscript(&edited, b"")).unwrap();
-        assert!(!original_readme.contains("## Mathematical value"));
-        assert!(corrected_readme.contains("## Source or original work\n\nA condition on $P_j$."));
-        assert!(corrected_readme.contains("## 中文来源说明\n\n关于 $P_j$ 的条件。"));
-        assert!(
-            corrected_readme.contains("## Mathematical value\n\nThe bound applies to integers.")
-        );
-        assert!(corrected_readme.contains("## 中文价值说明\n\n该界适用于整数。"));
-    }
-
-    #[test]
-    fn partial_reading_correction_requires_supplied_text() {
-        let mut empty: Changes = serde_json::from_value(json!({"en": {}})).unwrap();
-        assert!(empty.validate().is_err());
-        let mut placeholder: Changes =
-            serde_json::from_value(json!({"zh": {"value": "todo"}})).unwrap();
-        assert!(placeholder.validate().is_err());
-        assert!(serde_json::from_value::<Changes>(json!({"en": {"source": null}})).is_err());
-    }
-}
-
 // verus-boundary 1933bf006b6d1a1afdaaa71578e07a9c064d123ae60b2a4e049861427fbe1106 Maps the publication text validator and complete_text result to the correction endpoint's error.
 fn check_text(text: &mut String) -> Result<()> {
     normalize_translation(text, 30_000).map_err(|_| INVALID)?;
@@ -629,5 +550,84 @@ async fn resume(a: &App, id: ObjectId, row: Document, saved: Correction) -> Resu
         )
             .into_response()),
         Ok(_) => Err(CONFLICT),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn partial_reading_correction_updates_the_manuscript_and_registry() {
+        let original: Frozen = serde_json::from_value(json!({
+            "title": "Open problem",
+            "statement": "Original target statement",
+            "source": "Original English source",
+            "assumptions": "Original assumptions",
+            "leanStatement": "def wishpool_target_prop : Prop := True",
+            "targetRegistration": {
+                "registration": {"value": {"en": "Old value", "zh": "旧价值"}},
+                "reading": {
+                    "en": {"statement": "Original target statement", "value": "Old value"},
+                    "zh": {"statement": "原题面", "value": "旧价值"}
+                }
+            }
+        }))
+        .unwrap();
+        let mut correction: Changes = serde_json::from_value(json!({
+            "en": {"source": "A condition on $P_j$.", "value": "The bound applies to integers."},
+            "zh": {"source": "关于 $P_j$ 的条件。", "value": "该界适用于整数。"}
+        }))
+        .unwrap();
+        assert!(correction.validate().is_ok());
+        assert!(correction.changes_source(&original).unwrap());
+        let (edited, fields) = correction.apply(&original, "previous").unwrap();
+        assert_eq!(
+            provisioning::lean_file(&edited),
+            provisioning::lean_file(&original)
+        );
+        assert_eq!(edited.statement, original.statement);
+        assert_eq!(edited.assumptions, original.assumptions);
+        assert!(!correction.changes_source(&edited).unwrap());
+        assert_eq!(fields.get_str("source").unwrap(), "A condition on $P_j$.");
+        assert_eq!(
+            fields.get_str("translations.zh.source").unwrap(),
+            "关于 $P_j$ 的条件。"
+        );
+        assert!(!fields.contains_key("translations.zh.statement"));
+        let registration = edited.target_registration.as_ref().unwrap();
+        assert_eq!(
+            registration.reading["en"]["value"],
+            "The bound applies to integers."
+        );
+        assert_eq!(registration.reading["zh"]["value"], "该界适用于整数。");
+        let display = fields
+            .get_document("targetRegistration")
+            .unwrap()
+            .get_document("value")
+            .unwrap();
+        assert_eq!(display.get_str("zh").unwrap(), "该界适用于整数。");
+
+        let original_readme =
+            String::from_utf8(provisioning::publication_manuscript(&original, b"")).unwrap();
+        let corrected_readme =
+            String::from_utf8(provisioning::publication_manuscript(&edited, b"")).unwrap();
+        assert!(!original_readme.contains("## Mathematical value"));
+        assert!(corrected_readme.contains("## Source or original work\n\nA condition on $P_j$."));
+        assert!(corrected_readme.contains("## 中文来源说明\n\n关于 $P_j$ 的条件。"));
+        assert!(
+            corrected_readme.contains("## Mathematical value\n\nThe bound applies to integers.")
+        );
+        assert!(corrected_readme.contains("## 中文价值说明\n\n该界适用于整数。"));
+    }
+
+    #[test]
+    fn partial_reading_correction_requires_supplied_text() {
+        let mut empty: Changes = serde_json::from_value(json!({"en": {}})).unwrap();
+        assert!(empty.validate().is_err());
+        let mut placeholder: Changes =
+            serde_json::from_value(json!({"zh": {"value": "todo"}})).unwrap();
+        assert!(placeholder.validate().is_err());
+        assert!(serde_json::from_value::<Changes>(json!({"en": {"source": null}})).is_err());
     }
 }
