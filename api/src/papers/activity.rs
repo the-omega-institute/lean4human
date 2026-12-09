@@ -8,7 +8,7 @@ fn timestamp(value: DateTime) -> Result<String> {
     value.try_to_rfc3339_string().map_err(|_| DATA)
 }
 
-// verus-boundary b013198ef804a4744b91094a4715993ab810a2063db700c8758cdb12910a7ed4 Builds account JSON from scoped MongoDB rows and applies activity_context before rendering private review and assignment fields.
+// verus-boundary b51322858dc3e116db6e1a322f69f32c51a3d556e079a406af10b862e1451582 Builds account JSON from scoped MongoDB rows and applies activity_context before rendering private review and assignment fields.
 fn entry(row: &Document, account: &str) -> Result<Value> {
     let owner = row.get_bool("isOwner").map_err(|_| DATA)?;
     let readable = round_readable(row, owner)?;
@@ -47,6 +47,17 @@ fn entry(row: &Document, account: &str) -> Result<Value> {
                     findings.push(item);
                 }
                 review["findings"] = json!(findings);
+            } else {
+                let (_, confirmed) = publication_policy::review_honors(
+                    false,
+                    corrections::revision_requested(row),
+                    earned,
+                    v.get_bool("approved").ok() == Some(false),
+                    None,
+                );
+                if confirmed {
+                    review["confirmedObjection"] = json!(true);
+                }
             }
             Ok::<_, ApiError>(review)
         })
@@ -192,7 +203,7 @@ fn first_transition(row: &Document, states: &[&str]) -> Option<DateTime> {
         .min()
 }
 
-// verus-boundary 06e984f6621b9660540bb7d3784217b4f308c33d7b5644114a19d45de9547910 Reads account-scoped MongoDB projections, applies activity_context, review_honors and earliest_receipt, then encodes the honors and governance response.
+// verus-boundary 4eca05893dd2c051daacdf6ffc7f0cd5bbf735eb35bd520eab56b97d7aa38d74 Reads account-scoped MongoDB projections, applies activity_context, review_honors and earliest_receipt, then encodes the honors and governance response.
 pub(crate) async fn honors(
     a: &App,
     issuer: &str,
@@ -211,7 +222,7 @@ pub(crate) async fn honors(
             "missedAssignments": projection.missed,
         }},
         doc! {"$project": {
-            "status": 1, "decisionSlot": 1, "milestones.status": 1, "milestones.at": 1,
+            "status": 1, "decisionSlot": 1, "milestones.status": 1, "milestones.at": 1, "milestones.from": 1,
             "isOwner": 1, "vote.approved": 1, "vote.recordedAt": 1, "ticket.expiresAt": 1,
             "reviewProtocol":1, "myFindings.status":1, "vote.materialOnly":1,
             "earnedCredit": 1, "creditedCorrection": 1, "missedAssignments": 1,
@@ -265,7 +276,7 @@ pub(crate) async fn honors(
             };
             let (scientific, confirmed) = publication_policy::review_honors(
                 vote.get_bool("materialOnly").unwrap_or(false),
-                status == "changes-requested",
+                corrections::revision_requested(&row),
                 has_credit,
                 vote.get_bool("approved").ok() == Some(false),
                 own_confirmed,
@@ -321,7 +332,7 @@ pub(crate) async fn honors(
     security(("BrowserSession"=[]),("NyxIDProxy"=[])),
     responses((status=200,description="Own paper submissions, unexpired assignments, personal review outcomes, and submission delivery receipts, newest round first"),
         (status=400,description="Invalid cursor"),(status=401,description="Login required")))]
-// verus-boundary 27dab41a2e1dc9073e5a1de683163936e2c953be4c6eddda8eea066e2f2ab918 Authenticates the account, executes MongoDB cursor pagination with its activity projection and serializes its entries.
+// verus-boundary 55448bfcf8b841bea2e4d3195a9b65a8a5c0b3fe6c5dafe839b3af5a5703d96c Authenticates the account, executes MongoDB cursor pagination with its activity projection and serializes its entries.
 pub(super) async fn read(
     State(a): State<App>,
     h: HeaderMap,
@@ -351,11 +362,11 @@ pub(super) async fn read(
         doc! {"$match":filter}, doc! {"$sort":{"_id":-1}}, doc! {"$limit":PAGE as i64 + 1},
         doc! {"$project":{"title":1,"status":1,"decisionSlot":1,"pointCount":1,"isOwner":own,"submissionChannel":1,"vote":vote,"ticket":ticket,"receipts":receipts,
             "earnedCredit":earned,"creditedCorrection":credited_correction,"missedAssignments":missed,
-            "reviewProtocol":1,"myFindings":my_findings}},
+            "milestones.status":1,"milestones.from":1,"reviewProtocol":1,"myFindings":my_findings}},
         doc! {"$project":{"title":1,"status":1,"decisionSlot":1,"pointCount":1,"isOwner":1,"submissionChannel":1,
             "earnedCredit":1,"creditedCorrection":1,"missedAssignments":1,"ticket.expiresAt":1,"ticket.issuedAt":1,
             "vote.recordedAt":1,"vote.approved":1,"vote.report.coverage":1,"vote.report.objectionResponse":1,
-            "vote.materialOnly":1,"reviewProtocol":1,"myFindings":1,
+            "milestones.status":1,"milestones.from":1,"vote.materialOnly":1,"reviewProtocol":1,"myFindings":1,
             "receipts.locator":1,"receipts.problemId":1,"receipts.publicationStage":1}}
     ]).await?.try_collect().await?;
     let next = pagination::retain_page(&mut rows, PAGE)

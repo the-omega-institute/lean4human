@@ -130,6 +130,143 @@ fn history_only_publishes_round_totals_and_ordered_utc_days() {
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
+async fn archive_recovery_under_load_keeps_one_event_and_two_catalog_pages() {
+    use crate::papers::execution::run_due;
+    use futures_util::future::join_all;
+    use std::time::{Duration, Instant};
+
+    const RIVALS: u64 = 48;
+    const READERS: usize = 8;
+    const BUDGET: Duration = Duration::from_secs(10);
+    let (app, _server) = fixture().await;
+    let db = &app.store.db;
+    db.collection::<Document>("settings")
+        .insert_one(doc! {"_id":"paper-review","approvalThreshold":1})
+        .await
+        .unwrap();
+    let winner = create(&app, "author", 'a').await;
+    let task = claim(&app, "reviewer").await;
+    let winner_id = ObjectId::parse_str(winner["id"].as_str().unwrap()).unwrap();
+    let slot = "a".repeat(64);
+    let mut expected = vec![winner_id.to_hex()];
+    let mut rows = Vec::new();
+    for index in 0..RIVALS {
+        rows.push(doc! {
+            "_id":ObjectId::new(),"decisionSlot":&slot,"sourceSha256":&slot,"status":"changes-requested",
+            "active":false,"title":"Example","owner":format!("rival-{index}"),"pointCount":2,
+            "votes":[{"approved":false}],"milestones":[{"status":"changes-requested","at":DateTime::now()}],
+        });
+        if index < 21 {
+            let id = ObjectId::new();
+            let other_slot = format!("{index:064x}");
+            rows.push(doc! {
+                "_id":id,"decisionSlot":&other_slot,"sourceSha256":&other_slot,"status":"changes-requested",
+                "active":false,"title":"Example","owner":"independent","pointCount":2,
+            });
+            expected.push(id.to_hex());
+        }
+    }
+    let papers = db.collection::<Document>("papers");
+    papers.insert_many(rows).await.unwrap();
+    expect(&app, M::POST, CAST, &agent("reviewer"), ballot(&task), 200).await;
+    db.run_command(doc! {"collMod":"papers","validator":{"status":{"$ne":"superseded"}}})
+        .await
+        .unwrap();
+    let (attempt, logs) = crate::logging::tests::capture(run_due(&app)).await;
+    assert!(
+        attempt.is_err()
+            || logs
+                .iter()
+                .any(|entry| entry["fields"]["event"] == "paper_decision_recovery_failed"),
+        "the injected archive write failure must be observable"
+    );
+    assert_eq!(
+        papers
+            .count_documents(doc! {"decisionSlot":&slot,"status":"changes-requested"})
+            .await
+            .unwrap(),
+        RIVALS
+    );
+    db.run_command(doc! {"collMod":"papers","validator":{}})
+        .await
+        .unwrap();
+
+    let headers = HeaderMap::new();
+    let read = |url: String| {
+        let (app, headers) = (&app, &headers);
+        async move { expect(app, M::GET, &url, headers, Value::Null, 200).await }
+    };
+    let started = Instant::now();
+    let (workers, pages) = tokio::time::timeout(BUDGET, async {
+        tokio::join!(
+            join_all((0..8).map(|_| run_due(&app))),
+            join_all((0..READERS).map(|_| read(PAPERS.into())))
+        )
+    })
+    .await
+    .expect("eight workers and eight readers exceeded ten seconds");
+    let recovery_ms = started.elapsed().as_millis();
+    for result in workers {
+        result.unwrap();
+    }
+    for page in pages {
+        assert_eq!(page["papers"].as_array().unwrap().len(), 20);
+    }
+    assert_eq!(
+        papers
+            .count_documents(doc! {
+                "decisionSlot":&slot,"status":"superseded","active":false,
+                "milestones":{"$size":2},"milestones.0.status":"changes-requested",
+                "milestones.1.status":"superseded","votes":[{"approved":false}],
+            })
+            .await
+            .unwrap(),
+        RIVALS
+    );
+    assert_eq!(
+        papers
+            .count_documents(doc! {"_id":winner_id,"status":"completed"})
+            .await
+            .unwrap(),
+        1
+    );
+
+    expected.sort_unstable_by(|left, right| right.cmp(left));
+    let start = Instant::now();
+    let readers = (0..READERS).map(|_| async {
+        let start = Instant::now();
+        let first = read(PAPERS.into()).await;
+        let cursor = first["nextCursor"].as_str().unwrap();
+        let second = read(format!("{PAPERS}?before={cursor}")).await;
+        let first_rows = first["papers"].as_array().unwrap();
+        let second_rows = second["papers"].as_array().unwrap();
+        assert_eq!((first_rows.len(), second_rows.len()), (20, 2));
+        assert!(second["nextCursor"].is_null());
+        let ids: Vec<_> = first_rows
+            .iter()
+            .chain(second_rows)
+            .map(|row| row["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, expected);
+        start.elapsed()
+    });
+    let mut durations = tokio::time::timeout(BUDGET, join_all(readers))
+        .await
+        .expect("eight two-page readers exceeded ten seconds");
+    let pages_ms = start.elapsed().as_millis();
+    durations.sort_unstable();
+    let p95 = durations[(READERS * 95).div_ceil(100) - 1];
+    println!(
+        "paper_archive_load rivals={RIVALS} workers=8 readers={READERS} recovery_ms={recovery_ms} pages_ms={pages_ms} reader_two_pages_p95_ms={} budget_ms={}",
+        p95.as_millis(),
+        BUDGET.as_millis()
+    );
+    app.paper_dispatch.shutdown(&app).await.unwrap();
+    db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
 async fn active_claim_does_not_assign_absent_accounts_or_consume_their_former_registration() {
     let (app, _server) = fixture().await;
     // A previous deployment could leave an available account even after returning no paper.
@@ -1262,5 +1399,86 @@ async fn concurrent_pause_requests_keep_the_first_reason_and_execution_receipts(
         stored.get_array("planResults").unwrap()[0].as_document(),
         Some(&receipts[0])
     );
+    app.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn public_history_retains_only_previously_released_scientific_evidence() {
+    let (app, _server) = fixture().await;
+    let rounds = crate::papers::collection(&app).await.unwrap();
+    let digest = "b".repeat(64);
+    let winner = ObjectId::new();
+    let old = ObjectId::new();
+    let other_loser = ObjectId::new();
+    let base = doc! {
+        "title":"Shared title", "sourceSha256":&digest, "sourceUrl":"https://paper.example/v1.pdf",
+        "decisionSlot":&digest, "owner":"submitter", "approvalThreshold":3, "pointCount":1,
+        "points":[{"disposition":{"kind":"external"}}], "votes":[],
+    };
+    let mut rows = Vec::new();
+    let add = |mut row: Document, fields: Document| {
+        row.extend(fields);
+        row
+    };
+    rows.push(add(
+        base.clone(),
+        doc! {"_id":winner,"status":"completed","supersedes":old.to_hex()},
+    ));
+    let report = doc! {"coverage":"There is a missing lemma.", "checks":[{"locator":"Lemma 2","evidence":"See p. 4."}],
+    "assignmentId":"private-assignment"};
+    let ballot = doc! {"approved":false,"report":report,"account":"private-reviewer"};
+    for (id, previous) in [(old, "changes-requested"), (other_loser, "adjudicating")] {
+        rows.push(add(
+            base.clone(),
+            doc! {
+                "_id":id, "status":"superseded", "votes":[&ballot],
+                "milestones":[{"status":"superseded","from":previous,"at":DateTime::now()}],
+            },
+        ));
+    }
+    rounds.insert_many(rows).await.unwrap();
+    let anon = HeaderMap::new();
+    let versions = expect(
+        &app,
+        M::GET,
+        &format!("{PAPERS}/{winner}/versions"),
+        &anon,
+        Value::Null,
+        200,
+    )
+    .await;
+    let ids: Vec<_> = versions["papers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, [other_loser.to_hex(), old.to_hex(), winner.to_hex()]);
+    assert_eq!(versions["papers"][2]["supersedes"], old.to_hex());
+    for id in [old, other_loser] {
+        let detail = expect(
+            &app,
+            M::GET,
+            &format!("{PAPERS}/{id}"),
+            &anon,
+            Value::Null,
+            200,
+        )
+        .await;
+        assert_eq!(detail["canProposeRevision"], false);
+        assert_eq!(detail["history"]["review"]["objections"], 1);
+        assert!(detail.get("feedback").is_none());
+        assert!(!detail.to_string().contains("private-reviewer"));
+        assert!(!detail.to_string().contains("private-assignment"));
+        if id == old {
+            assert_eq!(
+                detail["revisionFindings"][0]["coverage"],
+                "There is a missing lemma."
+            );
+        } else {
+            assert!(detail.get("revisionFindings").is_none());
+        }
+    }
     app.store.db.drop().await.unwrap();
 }

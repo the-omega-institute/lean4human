@@ -58,7 +58,7 @@ function Round({ row, subject, locale, copy, paperCopy }: { row: ActivityRound; 
   const review = row.balanceOnly ? null : row.review
   const credit = <>
     {row.earnedCredit && <p>{copy.activityEarned}{row.creditedCorrection && <> {copy.activityCorrection}</>}
-      {review?.approved === false && !review.findings && !row.balanceOnly && row.status === 'changes-requested' && <> {copy.activityConfirmedObjection} {paperCopy.roundLevelReview}</>}</p>}
+      {review?.confirmedObjection && <> {copy.activityConfirmedObjection} {paperCopy.roundLevelReview}</>}</p>}
     {row.missedAssignments !== undefined && row.missedAssignments > 0 && <p>{copy.activityTimeouts.replace('{count}', String(row.missedAssignments))}</p>}
   </>
   if (row.balanceOnly) return <li>

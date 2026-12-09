@@ -440,15 +440,20 @@ async fn page(c: &Collection<Document>, mut filter: Document, q: Page) -> Result
     Ok(json!({"papers":rows.iter().map(summary).collect::<Result<Vec<_>>>()?, "nextCursor":next}))
 }
 
-#[utoipa::path(get,path="/api/v1/papers",operation_id="listAcceptedPapers",params(("before"=Option<String>, Query)),responses((status=200,description="Public paper inventories, newest round first, including submissions awaiting independent review and rounds under adjudication. Each entry reports its current status.")))]
-// verus-boundary 910628c798de9302d2b8d48ded220f2d2e0cd5bf3b0d9a8d16d98582cc474ad3 Runs the public MongoDB paper query and serializes its paginated result.
+#[utoipa::path(get,path="/api/v1/papers",operation_id="listAcceptedPapers",params(("before"=Option<String>, Query)),responses((status=200,description="Public paper inventories, newest round first, including submissions awaiting independent review and rounds under adjudication. Superseded rounds remain available through version history and direct links.")))]
+// verus-boundary 2560c9faa616d0f4474f017b3fb03986a6e397b0ef8be1192b9bcc87257bb6a7 Runs the public MongoDB paper query and serializes its paginated result.
 async fn list(State(a): State<App>, Query(q): Query<Page>) -> Result<Json<Value>> {
     Ok(Json(
-        page(collection(&a).await?, corrections::public_filter(), q).await?,
+        page(
+            collection(&a).await?,
+            corrections::public_filter(&["changes-requested"]),
+            q,
+        )
+        .await?,
     ))
 }
 #[utoipa::path(get,path="/api/v1/papers/{id}",operation_id="readPaperInventory",params(("id"=String,Path)),security((),("NyxIDProxy"=[]),("BrowserSession"=[])),responses((status=200,description="Public inventory with its current status and all points in source order. Versioned changes requested and superseded inventories remain publicly readable. Withdrawn and moderated inventories are readable only by their submitter. History contains the round creation time (submittedAt), recorded transitions (milestones with status and at), and review totals (supports, objections, and days grouped by UTC date). Missing review evidence is null. Undated receipts contribute only to totals. Reviewer reports, assignments and private feedback are excluded from public reads.")))]
-// verus-boundary ac13cb900a94f276d0110689227f5fceaf5ab4ebc29746e2b3603810bb63cc52 Resolves the request identity and loads a MongoDB inventory, applies round_readable, private_feedback, public_findings and revisions rules, then serializes the permitted fields.
+// verus-boundary ec3d4fcc12d103f2418c84d474165f15e8a71a36a27c4257ae85e69acae2749d Resolves the request identity and loads a MongoDB inventory, applies round_readable, private_feedback, public_findings and revisions rules, then serializes the permitted fields.
 async fn read(State(a): State<App>, h: HeaderMap, Path(raw): Path<String>) -> Result<Json<Value>> {
     let row = collection(&a)
         .await?
@@ -492,10 +497,9 @@ async fn read(State(a): State<App>, h: HeaderMap, Path(raw): Path<String>) -> Re
                 row.get_str("decisionWork").ok() == Some("select")
             )
     );
-    let public_findings = workflow::public_findings(
-        row.contains_key("decisionSlot"),
-        status == "changes-requested",
-    );
+    let revision_requested = corrections::revision_requested(&row);
+    let public_findings =
+        workflow::public_findings(row.contains_key("decisionSlot"), revision_requested);
     data["canProposeRevision"] = json!(corrections::can_revise(&row));
     data["canComment"] = json!(corrections::comments_public(&row));
     if row.contains_key("decisionSlot") {
@@ -509,7 +513,7 @@ async fn read(State(a): State<App>, h: HeaderMap, Path(raw): Path<String>) -> Re
     });
     let private_feedback = workflow::private_feedback(
         is_owner,
-        status == "changes-requested",
+        revision_requested,
         status == "returned",
         status == "blocked",
     );
@@ -527,7 +531,7 @@ async fn read(State(a): State<App>, h: HeaderMap, Path(raw): Path<String>) -> Re
                 .last()
                 .and_then(|v| v.as_document());
             data["returnedForMaterials"] = json!(publication_policy::returned_for_materials(
-                status == "changes-requested",
+                revision_requested,
                 last_vote
                     .and_then(|v| v.get_bool("materialOnly").ok())
                     .unwrap_or(false),

@@ -100,7 +100,57 @@ pub(super) async fn owns(a: &App, row: &Document) -> Result<bool> {
     Ok(winner(a, slot).await? == Some(row.get_object_id("_id").map_err(|_| DATA)?))
 }
 
-// verus-boundary 9c491804dd5331898ce7f77d6d89003e2d07c9359e5189ea112cd9064098d876 Applies the verified election and round_update to its guarded MongoDB round transition and durable journal.
+// verus-boundary 619738de197c50d645666b05cf2a2f9fd3127af125e6940ecd8bb6b6f00759a8 Encodes the indexed MongoDB recovery set for possible winners written before the wider sweep was acknowledged.
+pub(super) fn incomplete_archive() -> Document {
+    doc! {"decisionSlot":{"$type":"string"},"archiveSweepComplete":mongodb::bson::Bson::Null,
+    "status":{"$in":["verified","materializing","completed","blocked","returned"]}}
+}
+
+// verus-boundary 79054fa28aab7345f833b221e5faf40fd5f752b22cbccd3d10bd761884344aa6 Builds the conditional retirement update, keeping votes and credits and preserving the origin of a public revision finding.
+fn supersede_update(from: Option<&str>) -> Document {
+    let mut event = milestone("superseded");
+    if let Some(from) = from {
+        event.insert("from", from);
+    }
+    doc! {
+        "$set":{"status":"superseded","active":false},
+        "$pull":{"tickets":community::cancellable_tickets(mongodb::bson::DateTime::now())},
+        "$push":{"milestones":event}, "$unset":{"qualifiedCredits":"","decisionWork":""},
+        "$inc":{"reviewRevision":1_i64}
+    }
+}
+
+// verus-boundary ff621de7fcfa5445eeda2a96f1e457c2a3b6863d12849e3acb438bf3d331a880 Reads the durable election, applies archive_competitors, and acknowledges the winner sweep only after its guarded MongoDB writes.
+async fn archive(
+    a: &App,
+    rounds: &Collection<Document>,
+    slot: &str,
+    id: ObjectId,
+    key: Document,
+    explicit_sweep: bool,
+) -> Result<()> {
+    let chosen = winner(a, slot).await?;
+    if workflow::archive_competitors(chosen == Some(id), explicit_sweep).ok_or(DATA)? {
+        let mut rivals = doc! {"decisionSlot":slot,"_id":{"$ne":id},"decisionWork":{"$ne":"select"},
+        "status":{"$in":community::REVIEWABLE.to_vec()}};
+        rounds
+            .update_many(rivals.clone(), supersede_update(None))
+            .await?;
+        rivals.insert("status", "changes-requested");
+        rounds
+            .update_many(rivals, supersede_update(Some("changes-requested")))
+            .await?;
+    }
+    rounds
+        .update_one(
+            key,
+            doc! {"$set":{"archiveSweepComplete":true},"$unset":{"decisionWork":""}},
+        )
+        .await?;
+    Ok(())
+}
+
+// verus-boundary b7bce009c30f2aeb7d4aa72de3c45e09f3d9cfc41be2aef2f94d327273f1ae7f Applies the verified election and round_update to its guarded MongoDB round transition and durable journal.
 pub(super) async fn apply(a: &App, id: ObjectId) -> Result<()> {
     let rounds = collection(a).await?;
     let Some(row) = rounds
@@ -118,27 +168,17 @@ pub(super) async fn apply(a: &App, id: ObjectId) -> Result<()> {
     if let Some(recorded) = recorded_work {
         key.insert("decisionWork", recorded);
     } else {
-        if !community::REVIEWABLE.contains(&state) {
-            return Ok(());
-        }
         key.insert("decisionWork", doc! {"$exists":false});
     }
     if work == "sweep" {
-        // A late admission has its own durable check. Each update touches only this decision slot.
-        if winner(a, slot).await? != Some(id) {
-            return Err(DATA);
-        }
-        rounds.update_many(doc!{"decisionSlot":slot,"_id":{"$ne":id},"status":{"$in":community::REVIEWABLE.to_vec()},"decisionWork":{"$ne":"select"}},
-            doc!{"$set":{"status":"superseded","active":false},"$pull":{"tickets":community::cancellable_tickets(mongodb::bson::DateTime::now())},"$push":{"milestones":milestone("superseded")},"$unset":{"decisionWork":""},"$inc":{"reviewRevision":1_i64}}).await?;
-        rounds
-            .update_one(key, doc! {"$unset":{"decisionWork":""}})
-            .await?;
-        return Ok(());
+        return archive(a, rounds, slot, id, key, true).await;
     }
-    if !community::REVIEWABLE.contains(&state) {
-        rounds
-            .update_one(key, doc! {"$unset":{"decisionWork":""}})
-            .await?;
+    if !revisions::archive_candidate(Phase::from_stored(state)) {
+        if recorded_work.is_some() {
+            rounds
+                .update_one(key, doc! {"$unset":{"decisionWork":""}})
+                .await?;
+        }
         return Ok(());
     }
     let selected = match work {
@@ -164,19 +204,17 @@ pub(super) async fn apply(a: &App, id: ObjectId) -> Result<()> {
     ) {
         workflow::RoundUpdate::Verify => {
             update = doc! {"$set":{"status":"verified","active":true,"credits":row.get_array("qualifiedCredits").map_err(|_|DATA)?,"decisionWork":"sweep"},"$unset":{"qualifiedCredits":""},"$inc":{"reviewRevision":1_i64}};
+            update.insert("$push", doc! {"milestones":milestone("verified")});
             Some("verified")
         }
         workflow::RoundUpdate::Supersede => {
-            update = doc! {"$set":{"status":"superseded","active":false},"$pull":{"tickets":community::cancellable_tickets(mongodb::bson::DateTime::now())},"$unset":{"qualifiedCredits":"","decisionWork":""},"$inc":{"reviewRevision":1_i64}};
+            update = supersede_update(Some(state));
             Some("superseded")
         }
         workflow::RoundUpdate::Unchanged => return Ok(()),
         workflow::RoundUpdate::ClearWork => None,
         workflow::RoundUpdate::Invalid => return Err(DATA),
     };
-    if let Some(status) = changed_to {
-        update.insert("$push", doc! {"milestones":milestone(status)});
-    }
     if rounds.update_one(key, update).await?.modified_count == 1 {
         if let Some(status) = changed_to {
             summer::tracing::info!(event="paper_review_state",round_id=%id,status,approvals=row.get_i32("approvals").map_err(|_|DATA)?,threshold=community::threshold(&row)?);
@@ -185,16 +223,25 @@ pub(super) async fn apply(a: &App, id: ObjectId) -> Result<()> {
     Ok(())
 }
 
-// verus-boundary 409a6fa1d45287759712c21a945be5915be029ee6910d3e4da565a6a13cf2d57 Scans durable pending decision work and invokes apply for the recorded rounds.
+// verus-boundary cad39ec844fdf54a39df28e518f32e155d71a91c86213fafad07eaba1bfd2591 Scans durable pending decision work and invokes apply for the recorded rounds.
 pub(super) async fn recover(a: &App) -> Result<()> {
-    let mut work = collection(a)
-        .await?
-        .find(doc! {"decisionWork":{"$in":["admit","select","sweep"]}})
-        .projection(doc! {"_id":1})
+    let rounds = collection(a).await?;
+    let mut work = rounds
+        .find(
+            doc! {"$or":[{"decisionWork":{"$in":["admit","select","sweep"]}},incomplete_archive()]},
+        )
+        .projection(doc! {"_id":1,"decisionWork":1,"decisionSlot":1})
         .await?;
     while let Some(row) = work.try_next().await? {
         let id = row.get_object_id("_id").map_err(|_| DATA)?;
-        if let Err(error) = apply(a, id).await {
+        let result = if row.contains_key("decisionWork") {
+            apply(a, id).await
+        } else {
+            let slot = row.get_str("decisionSlot").map_err(|_| DATA)?;
+            let key = doc! {"_id":id,"decisionWork":{"$exists":false},"archiveSweepComplete":mongodb::bson::Bson::Null};
+            archive(a, rounds, slot, id, key, false).await
+        };
+        if let Err(error) = result {
             summer::tracing::warn!(event="paper_decision_recovery_failed",round_id=%id,code=error.1);
         }
     }
