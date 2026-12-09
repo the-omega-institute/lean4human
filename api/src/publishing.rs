@@ -1244,6 +1244,8 @@ fn localized_view(row: Document, locale: &str) -> Result<Json<Value>> {
         tags_from_subjects(&content.subjects, &content.translations, &[], &[])
     });
     assign_keys(tags, &mut aliases, true)?;
+    // The editable view can race the first replica migrating this legacy row.
+    complete_subject_labels(&content.subjects, &mut content.translations, tags, &aliases);
     let subjects: Vec<_> = content
         .subjects
         .iter()

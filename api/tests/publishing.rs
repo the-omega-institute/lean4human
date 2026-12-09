@@ -911,6 +911,10 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
     assert_eq!(published["problemId"], duplicate["problemId"]);
     let first_name = published["problemId"].as_str().unwrap();
     let second_name = different["problemId"].as_str().unwrap();
+    assert_eq!(
+        different["content"]["translations"]["en"]["subjects"],
+        json!([{"key":"数学","label":"Mathematics"}])
+    );
     assert!(
         (first_name == "L4H-20261201-235959-CDEF-DisplacementAtConstantVelocity"
             && second_name == "L4H-20261201-235959-B2CDEF-SortingPreservesLength")
