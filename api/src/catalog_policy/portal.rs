@@ -131,6 +131,116 @@ pub(crate) enum TagCategory {
     Contribution,
 }
 
+/// The primary description of the exact published proposition in its chosen source edition.
+#[derive(Clone, Copy)]
+#[cfg_attr(not(verus_keep_ghost), derive(PartialEq, Eq, Debug))]
+#[cfg_attr(
+    not(verus_keep_ghost),
+    derive(serde::Serialize, serde::Deserialize, utoipa::ToSchema)
+)]
+#[cfg_attr(not(verus_keep_ghost), serde(rename_all = "kebab-case"))]
+pub(crate) enum SourceForm {
+    ProvedInSource,
+    Conjecture,
+    OpenQuestion,
+    Definition,
+    Other,
+}
+
+impl SourceForm {
+    #[cfg_attr(verus_keep_ghost, verus_spec(equal => ensures equal == (self == other)))]
+    fn same(self, other: Self) -> bool {
+        matches!(
+            (self, other),
+            (Self::ProvedInSource, Self::ProvedInSource)
+                | (Self::Conjecture, Self::Conjecture)
+                | (Self::OpenQuestion, Self::OpenQuestion)
+                | (Self::Definition, Self::Definition)
+                | (Self::Other, Self::Other)
+        )
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(key => ensures
+        (self is ProvedInSource) ==> key == "proved-in-source",
+        (self is Conjecture) ==> key == "conjecture",
+        (self is OpenQuestion) ==> key == "open-question",
+        (self is Definition) ==> key == "definition",
+        (self is Other) ==> key == "other",
+    ))]
+    pub(crate) fn key(self) -> &'static str {
+        match self {
+            Self::ProvedInSource => "proved-in-source",
+            Self::Conjecture => "conjecture",
+            Self::OpenQuestion => "open-question",
+            Self::Definition => "definition",
+            Self::Other => "other",
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+#[cfg_attr(not(verus_keep_ghost), derive(PartialEq, Eq, Debug))]
+pub(crate) enum SourceFormSelection {
+    Missing,
+    One(SourceForm),
+    Conflict,
+}
+
+#[derive(Clone, Copy)]
+#[cfg_attr(not(verus_keep_ghost), derive(PartialEq, Eq, Debug))]
+pub(crate) enum SourceFormWrite {
+    Keep,
+    Inherit(SourceForm),
+    Missing,
+    Conflict,
+}
+
+impl SourceFormSelection {
+    #[cfg_attr(verus_keep_ghost, verus_spec(action => ensures
+        (action is Keep) == (self matches Self::One(actual) && (paper.is_none() || paper == Some(actual))),
+        (action is Missing) == (self is Missing && paper.is_none()),
+        forall|form: SourceForm| (action == SourceFormWrite::Inherit(form)) == (self is Missing && paper == Some(form)),
+        (action is Conflict) == (self is Conflict || (self matches Self::One(actual) && paper.is_some() && paper != Some(actual))),
+    ))]
+    pub(crate) fn for_write(self, paper: Option<SourceForm>) -> SourceFormWrite {
+        match (self, paper) {
+            (Self::Missing, Some(form)) => SourceFormWrite::Inherit(form),
+            (Self::Missing, None) => SourceFormWrite::Missing,
+            (Self::One(actual), Some(expected)) if !actual.same(expected) => {
+                SourceFormWrite::Conflict
+            }
+            (Self::One(_), _) => SourceFormWrite::Keep,
+            (Self::Conflict, _) => SourceFormWrite::Conflict,
+        }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(selection => ensures
+    (selection is Missing) == (forms.len() == 0),
+    forall|form: SourceForm| (selection == SourceFormSelection::One(form)) ==
+        (forms.len() > 0 && forall|i:int| 0 <= i < forms.len() ==> #[trigger] forms@[i] == form),
+    (selection is Conflict) == (exists|i:int| 0 <= i < forms.len() && #[trigger] forms@[i] != forms@[0]),
+))]
+pub(crate) fn select_source_form(forms: &[SourceForm]) -> SourceFormSelection {
+    if forms.is_empty() {
+        return SourceFormSelection::Missing;
+    }
+    let first = forms[0];
+    let mut i = 1;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant 1 <= i <= forms.len(), first == forms@[0],
+            forall|j:int| 0 <= j < i ==> #[trigger] forms@[j] == first,
+        decreases forms.len() - i,
+    ))]
+    while i < forms.len() {
+        if !forms[i].same(first) {
+            return SourceFormSelection::Conflict;
+        }
+        i += 1;
+    }
+    SourceFormSelection::One(first)
+}
+
 impl TagCategory {
     pub(crate) const ALL: [Self; 7] = [
         Self::Subject,

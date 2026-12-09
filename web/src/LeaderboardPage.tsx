@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { ArrowRight, ScrollText, ShieldCheck, Sparkles } from 'lucide-react'
 import {
-  representativeTitle, watchLeaderboard,
+  outsideBoardCounts, representativeTitle, watchLeaderboard,
   type Leaderboard, type LeaderboardState, type LeaderboardTotals, type RecentHighlight, type RepresentativeSolution,
 } from './leaderboard'
 import { defaultLocale, formatEventTime, pageHref, type Locale } from './locale'
@@ -57,7 +57,7 @@ function TotalsStrip({ totals, locale, copy }: { totals: LeaderboardTotals; loca
     ['totalAccepted', totals.acceptedSolutions],
     ['formalizations', totals.formalizations],
     ['openResolutions', totals.openResolutions],
-    ['uncategorized', totals.uncategorized],
+    ...outsideBoardCounts(totals),
   ] as const
   return <section className="honors-totals" aria-labelledby="honors-totals-heading">
     <h2 id="honors-totals-heading" className="visually-hidden">{copy.totalsTitle}</h2>
@@ -76,7 +76,7 @@ function Spotlight({ highlights, locale, copy }: { highlights: RecentHighlight[]
         return <li key={item.problemId + ':' + item.proofSha}>
           <article className="honors-spotlight-card" data-verdict={item.verdict}>
             <div className="honors-spotlight-bar">
-              <HonorCategoryPill locale={locale} category={item.category} />
+              <HonorCategoryPill locale={locale} category={item.category} otherSourceForm={item.otherSourceForm} />
               <VerdictBadge locale={locale} verdict={item.verdict} />
             </div>
             <a className="honors-spotlight-title" href={problemHref(locale, item.problemId)}>{representativeTitle(item, locale)}</a>
@@ -129,6 +129,7 @@ function DiscovererLedger({ snapshot, locale, copy }: { snapshot: Leaderboard; l
   const entries = snapshot.entries ?? []
   const number = new Intl.NumberFormat(locale)
   const total = snapshot.totals?.discoverers
+  const split = entries.every(entry => entry.otherSourceForms !== undefined)
   return <section className="honors-ledger" aria-labelledby="honors-ledger-heading">
     <h2 id="honors-ledger-heading"><ScrollText size={17} aria-hidden="true" />{copy.ledgerTitle}</h2>
     <p className="honors-section-note">{copy.ledgerNote}</p>
@@ -141,24 +142,27 @@ function DiscovererLedger({ snapshot, locale, copy }: { snapshot: Leaderboard; l
         <th scope="col">{copy.contributor}</th>
         <th scope="col" className="ledger-breakdown-col">{copy.ledgerFormalizations}</th>
         <th scope="col" className="ledger-breakdown-col">{copy.ledgerOpen}</th>
-        <th scope="col" className="ledger-breakdown-col">{copy.ledgerUncategorized}</th>
+        {split && <th scope="col" className="ledger-breakdown-col">{copy.otherSourceForms}</th>}
+        <th scope="col" className="ledger-breakdown-col">{split ? copy.ledgerUncategorized : copy.outsideBoards}</th>
         <th scope="col">{copy.ledgerTotal}</th>
       </tr></thead>
       <tbody>{entries.map((entry, index) => {
-        const uncategorized = entry.acceptedSolutions - entry.formalizations - entry.openResolutions
-        return <tr key={entry.githubId} data-uncategorized-only={entry.formalizations + entry.openResolutions === 0 || undefined}>
+        const remainder = entry.acceptedSolutions - entry.formalizations - entry.openResolutions
+        const outside = outsideBoardCounts({ uncategorized: remainder, otherSourceForms: split ? entry.otherSourceForms : undefined })
+        return <tr key={entry.githubId}>
           <td>{number.format(index + 1)}</td>
           <th scope="row">
             <FirstAuthorLogin locale={locale} author={entry} />
-            <span className="ledger-breakdown-inline">{copy.ledgerBreakdown
-              .replace('{formalizations}', number.format(entry.formalizations))
-              .replace('{open}', number.format(entry.openResolutions))
-              .replace('{uncategorized}', number.format(uncategorized))}</span>
+            <span className="ledger-breakdown-inline">{[
+              copy.ledgerFormalizations + ' ' + number.format(entry.formalizations),
+              copy.ledgerOpen + ' ' + number.format(entry.openResolutions),
+              ...outside.map(([label, value]) => copy[label] + ' ' + number.format(value)),
+            ].join(' · ')}</span>
             {entry.representative && <RepresentativeWork locale={locale} work={entry.representative} copy={copy} />}
           </th>
           <td className="ledger-breakdown-col">{number.format(entry.formalizations)}</td>
           <td className="ledger-breakdown-col">{number.format(entry.openResolutions)}</td>
-          <td className="ledger-breakdown-col">{number.format(uncategorized)}</td>
+          {outside.map(([label, value]) => <td key={label} className="ledger-breakdown-col" data-outside-board={value > 0 || undefined}>{number.format(value)}</td>)}
           <td>{number.format(entry.acceptedSolutions)}</td>
         </tr>
       })}</tbody>

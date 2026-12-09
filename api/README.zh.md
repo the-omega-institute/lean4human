@@ -149,7 +149,7 @@ NyxID 发现文档列出发布管理操作。连接为每次调用注入新签�
 
 新命题采用非英文原文时，请在 `translations.en` 中填写已录入的题名、陈述、来源及假设的英文版本。引用的书目信息和原文位置需要翻译时，在该条引用中补充英文。发布前查看默认预览，可编辑内容保留作者原文。草稿省略 `statementSlug` 时，预览和首次发布优先从英文题名生成仓名短句，然后尝试使用符合仓名规则的原题名。
 
-草稿和元数据修订用 `tags` 数组登记标签。每项含小写英文稳定键（单词间可用短横线）、类别以及英中文名称，例如 `{"key":"research-paper","category":"source","en":"Research paper","zh":"研究论文"}`。类别包括学科与主题（`subject`）、题目出处（`source`）、原文表述（`form`）和专题（`collection`）。优先复用目录里的稳定键。研究论文、猜想、原文提问和经典名题分别采用 `research-paper`、`conjecture`、`open-question` 和 `classic-problems`。原文已经给出本题证明时，选择 `form` 下的 `proved-in-source`（原文已证）。出处与表述描述本题采用的原文条目，参考文献还可以记载背景或后来的证明。本站证明状态来自经验证的回执。
+草稿和元数据修订用 `tags` 数组登记标签。每项含小写英文稳定键（单词间可用短横线）、类别以及英中文名称，例如 `{"key":"research-paper","category":"source","en":"Research paper","zh":"研究论文"}`。类别包括学科与主题（`subject`）、题目出处（`source`）、原文表述（`form`）和专题（`collection`）。优先复用目录里的稳定键。研究论文、猜想、原文提问和经典名题分别采用 `research-paper`、`conjecture`、`open-question` 和 `classic-problems`。原文已经给出本题证明时，选择 `form` 下的 `proved-in-source`（原文已证）。出处与表述描述本题采用的原文条目，参考文献还可以记载背景或后来的证明。本站证明状态来自经验证的回执。首次发布及修订已编号题的元数据时，从 `proved-in-source`、`conjecture`、`open-question`、`definition`、`other` 中选一项，可另带描述性标签。未完成的草稿可以暂缺。论文清单新建题目时使用已审条目的形式，内层发布材料显式提供的规范形式须与条目一致。
 
 读取旧标签的列表、详情和榜单会在每个 API 副本首次使用时准备英文键与历史别名。概览直接读取命题和证明状态。遇到格式错误的历史记录时，日志事件 `catalog_tag_record_invalid` 给出 MongoDB 的 `record_id` 和错误原因，其余记录继续迁移。已发布题目的原始标签和学科数据保留在原文档，修复前公开题目仍显示题名和证明状态，暂时省略这些无法转换的分类。管理员可按该标识修正原文档，然后重启一个 API 副本。下一次标签初始化只更新仍需迁移的记录，在 `catalog_tag_migration` 回执中核对 `updatedProblems` 和 `pendingProblems`。
 

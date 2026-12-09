@@ -1,5 +1,5 @@
 use super::*;
-use crate::catalog_policy::HonorCategory;
+use crate::catalog_policy::HonorClassification;
 use crate::snapshots::{PeriodicSnapshot, SnapshotSource};
 use kameo::message::{Context, Message};
 use mongodb::bson::DateTime;
@@ -20,6 +20,7 @@ pub(super) struct LeaderboardEntry {
     formalizations: i64,
     /// First accepted solutions to problems tagged as conjectures or open questions.
     open_resolutions: i64,
+    other_source_forms: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     representative: Option<RepresentativeSolution>,
 }
@@ -63,7 +64,8 @@ pub(super) struct RecentHighlight {
     )]
     title_zh: Option<String>,
     verdict: proofs::ProofVerdict,
-    category: HonorCategory,
+    #[serde(flatten)]
+    classification: HonorClassification,
     #[schema(format = DateTime)]
     verified_at: String,
     proof_sha: String,
@@ -86,6 +88,7 @@ pub(super) struct LeaderboardTotals {
     formalizations: u64,
     open_resolutions: u64,
     uncategorized: u64,
+    other_source_forms: u64,
 }
 
 #[derive(Clone, Deserialize, Serialize, ToSchema)]
@@ -181,7 +184,7 @@ impl Message<HonorsChanged> for ContributorBoard {
 }
 
 impl RecentHighlight {
-    // verus-boundary b0f9d26590badefb461c14f0b734ec2786f794672721c066312561884110a6f1 Decode the receipt, title, account and date fields needed by the public highlight.
+    // verus-boundary 82c63b934ea80c861b027739c9c70767bcba8f7edbe407371efd2ecf226694db Decode the receipt, title, account and date fields needed by the public highlight.
     fn from_row(row: &proofs::CatalogRow, receipt: &proofs::ProjectionReceipt) -> Result<Self> {
         let title = |locale| {
             proofs::projected_title(&row.problem, locale)
@@ -198,7 +201,7 @@ impl RecentHighlight {
             title_en: title("en"),
             title_zh: title("zh"),
             verdict: receipt.record.verdict,
-            category: proofs::projected_category(&row.problem),
+            classification: proofs::projected_category(&row.problem),
             verified_at: proofs::verified_at(receipt.id),
             proof_sha: receipt.record.proof_sha.clone(),
             pull_request_number: receipt.pull_request_number().to_owned(),
@@ -227,7 +230,7 @@ struct AuthorRanking {
     open_resolution: Option<RepresentativeSolution>,
 }
 
-// verus-boundary f28dc83c209cfa8120a2a71d5638782488430f698aa346fed13c9d130edee543 Projects BSON receipts into rankings using verified ordering, representative selection and checked author and global totals, returning the leaderboard data error on overflow.
+// verus-boundary 8f3088d490c0cfbf18e21d2be70e483b5f03a8a211d94a5fc85ddc0c0260db11 Projects BSON receipts into rankings using verified ordering, representative selection and checked author and global totals, returning the leaderboard data error on overflow.
 fn rank(mut rows: Vec<proofs::CatalogRow>) -> Result<Rankings> {
     rows.retain(|row| row.accepted.is_some());
     rows.sort_unstable_by(|a, b| {
@@ -250,10 +253,10 @@ fn rank(mut rows: Vec<proofs::CatalogRow>) -> Result<Rankings> {
         (author.totals, total) = (
             author
                 .totals
-                .with_receipt(highlight.category, highlight.verdict)
+                .with_receipt(highlight.classification, highlight.verdict)
                 .ok_or(BAD_DATA)?,
             total
-                .with_receipt(highlight.category, highlight.verdict)
+                .with_receipt(highlight.classification, highlight.verdict)
                 .ok_or(BAD_DATA)?,
         );
         if author
@@ -264,7 +267,7 @@ fn rank(mut rows: Vec<proofs::CatalogRow>) -> Result<Rankings> {
             author.login_receipt = Some(receipt.clone());
         }
         let selected = crate::catalog_policy::portal::representatives(
-            highlight.category,
+            highlight.classification.category,
             author.overall.is_some(),
             author.formalization.is_some(),
             author.open_resolution.is_some(),
@@ -292,6 +295,7 @@ fn rank(mut rows: Vec<proofs::CatalogRow>) -> Result<Rankings> {
             formalizations: total.formalizations,
             open_resolutions: total.open_resolutions,
             uncategorized: total.uncategorized,
+            other_source_forms: total.other_source_forms,
         }),
         recent_highlights: Some(recent),
         ..Default::default()
@@ -329,6 +333,7 @@ fn rank(mut rows: Vec<proofs::CatalogRow>) -> Result<Rankings> {
             accepted_solutions: author.totals.accepted_solutions as i64,
             formalizations,
             open_resolutions,
+            other_source_forms: author.totals.other_source_forms,
             representative: author.overall,
         });
     }

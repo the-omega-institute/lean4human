@@ -1,5 +1,5 @@
 use super::*;
-use crate::catalog_policy::{self as policy, HonorCategory};
+use crate::catalog_policy::{self as policy, HonorClassification};
 use axum::extract::{rejection::QueryRejection, Query};
 use futures_util::TryStreamExt;
 use mongodb::bson::{deserialize_from_document, doc, Document};
@@ -47,7 +47,7 @@ struct Row {
     problem_title: String,
     first_accepted: bool,
     verdict: Option<proofs::ProofVerdict>,
-    category: Option<HonorCategory>,
+    tags: Option<mongodb::bson::Bson>,
     pull_request_number: String,
     #[serde(default, deserialize_with = "proofs::optional_pr_time")]
     pull_request_created_at: Option<String>,
@@ -65,8 +65,8 @@ pub(crate) struct Contribution {
     first_accepted: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     verdict: Option<proofs::ProofVerdict>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    category: Option<HonorCategory>,
+    #[serde(flatten)]
+    classification: HonorClassification,
     pull_request_number: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(format = DateTime)]
@@ -80,7 +80,7 @@ pub(crate) struct Contribution {
 impl TryFrom<Row> for Contribution {
     type Error = ApiError;
 
-    // verus-boundary 5e58c4fa10b23beaa72e82b3a75bbca8595ea327e67e41fb81012ba8a58d0f52 Convert a MongoDB projection to response fields and validated GitHub URLs.
+    // verus-boundary baf7b10221ccb5830bbba0757a07995529148f17dbbabea362168c33d17f7030 Convert a MongoDB projection to response fields and validated GitHub URLs.
     fn try_from(row: Row) -> Result<Self> {
         let root = problems::repository_url(&row.repository_url).ok_or(BAD_RECORD)?;
         let problem_id = problems::public_problem_id(row.problem_id).map_err(|_| BAD_RECORD)?;
@@ -102,7 +102,7 @@ impl TryFrom<Row> for Contribution {
             problem_title: row.problem_title,
             first_accepted: row.first_accepted,
             verdict: row.verdict,
-            category: row.category,
+            classification: proofs::projected_category(&doc! {"tags": row.tags}),
             pull_request_number: row.pull_request_number,
             pull_request_created_at: row.pull_request_created_at,
             proof_sha: row.proof_sha,
@@ -119,7 +119,7 @@ pub(crate) struct ContributionPage {
     next_cursor: Option<String>,
 }
 
-// verus-boundary 84969390f475ba2fac5e68bdf92e396717dffb19fe6ae56e8e48de9af9a025e7 Encode the author receipt join, grouping and ordered page as a MongoDB pipeline.
+// verus-boundary c0c8df9a18b0e51b880b9c3e0fe2815ff18e4d07dfa04940e628f1e8291ec7e9 Encode the author receipt join, grouping and ordered page as a MongoDB pipeline.
 fn pipeline(github_id: &str, after: Option<(&str, &str)>, locale: &str) -> Vec<Document> {
     let mut filter = proofs::author_receipts(github_id);
     if let Some((repository_id, pull_request_number)) = after {
@@ -144,7 +144,7 @@ fn pipeline(github_id: &str, after: Option<(&str, &str)>, locale: &str) -> Vec<D
             "repositoryUrl": "$problem.repository.url",
             "numericRun": { "$toDecimal": "$runId" },
             "firstAccepted": proofs::accepted_solution("$problem.acceptedSolution.proofId", "$problem.acceptedSolution.mergeSha", "$problem.repository.url"),
-            "verdict": 1, "category": proofs::honor_category("$problem.tags"),
+            "verdict": 1, "tags": "$problem.tags",
         } },
         // Keep the accepted receipt of a first-solution PR. Other PRs use the latest verified run.
         doc! { "$group": {

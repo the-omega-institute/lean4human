@@ -6,6 +6,10 @@ mod publisher_auth;
 
 const PROBLEMS: &str = "/api/v1/admin/problems";
 
+fn form_tag(key: &str) -> Value {
+    json!({"category":"form","key":key,"en":key,"zh":"原文表述"})
+}
+
 fn fixture(title: &str) -> Value {
     json!({
         "title": title,
@@ -592,6 +596,23 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
     assert_eq!(still_draft["stage"], "draft");
     assert!(still_draft["problemId"].is_null());
 
+    let editable = expect(
+        &app,
+        M::POST,
+        PROBLEMS,
+        &headers,
+        fixture("Missing form"),
+        201,
+    )
+    .await;
+    let editable_path = format!("{PROBLEMS}/{}", editable["id"].as_str().unwrap());
+    let missing_form =
+        publish_revision(&app, &headers, &format!("{editable_path}/publish"), 1, 400).await;
+    assert_eq!(missing_form["error"], "source_form_required");
+    let saved = expect(&app, M::GET, &editable_path, &headers, Value::Null, 200).await;
+    assert!(saved["problemId"].is_null());
+    assert_eq!(saved["revision"], 1);
+
     for slug in ["Ends--WithDash".to_owned(), "x".repeat(64)] {
         let mut content = fixture("Invalid phrase");
         content["statementSlug"] = json!(slug);
@@ -821,7 +842,12 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
         (midnight_id, "Displacement", Some("displacement"), None),
     ] {
         let mut draft = mongodb::bson::serialize_to_document(&fixture(title)).unwrap();
-        draft.extend(doc! {"_id": id, "revision": 1_i64, "stage": "draft"});
+        draft.extend(doc! {"_id": id, "revision": 1_i64, "stage": "draft",
+        "tags":[{"key":"physics","category":"subject","en":"Physics","zh":"物理学"},
+                {"key":"mathematics","category":"subject","en":"Mathematics","zh":"数学"},
+                {"key":"other","category":"form","en":"Other","zh":"其他"}],
+        "tagKeyAliases":[{"category":"subject","key":"physics","alias":"Physics"},
+                         {"category":"subject","key":"mathematics","alias":"数学"}]});
         if let Some(slug) = slug {
             draft.insert("statementSlug", slug);
         }
@@ -1309,13 +1335,25 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
     assert_eq!(original["literature"]["roles"], json!([]));
     assert!(original["literature"].get("origin").is_none());
     assert_eq!(original["assumptions"], revised["content"]["assumptions"]);
+    let invalid_tags = json!({"revision":cleared["revision"],"title":cleared["title"],"references":[],
+                              "tags":[form_tag("conjecture"),form_tag("open-question")]});
+    let err = expect(
+        &restarted,
+        M::PATCH,
+        &meta_path,
+        &headers,
+        invalid_tags,
+        400,
+    )
+    .await;
+    assert_eq!(err["error"], "source_form_conflict");
     let native = expect(&restarted, M::PATCH, &meta_path, &headers, json!({
         "revision":cleared["revision"], "title":cleared["title"], "references":[],
-        "tags":[paper, {"key":"number-theory","category":"subject","en":" Number theory ","zh":"数论"}]
+        "tags":[paper, form_tag("other"), {"key":"number-theory","category":"subject","en":" Number theory ","zh":"数论"}]
     }), 200).await;
     assert_eq!(
         native["preview"]["tags"],
-        json!(["Research paper", "Number theory"])
+        json!(["Research paper", "other", "Number theory"])
     );
     assert_eq!(native["content"]["subjects"], json!(["number-theory"]));
     let legacy = expect(
@@ -1329,7 +1367,7 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
         200,
     )
     .await;
-    assert_eq!(legacy["content"]["tags"], json!([paper]));
+    assert_eq!(legacy["content"]["tags"], json!([paper, form_tag("other")]));
     let stored = restarted
         .store
         .problems()
@@ -1521,6 +1559,7 @@ async fn admin_publication(scenario: PublicationPath) {
         "publisher-user".parse().unwrap(),
     );
     let mut content = fixture("Adding zero");
+    content["tags"] = json!([form_tag("other")]);
     content["statement"] = json!(STATEMENT);
     content["translations"]["zh"] =
         json!({"title":"自然数加零","statement":"任意自然数加零后数值不变。"});
@@ -2506,7 +2545,7 @@ async fn admin_publication(scenario: PublicationPath) {
         "targetRegistration": {"kind":"open-question","authors":["Test lecturer"],"locator":"Page 7","priorCredit":"Lecture notes exercise.","value":{"en":"Checks the exercise on page 7.","zh":"核对第七页的练习。"}},
         "leanInputKind": "file",
         "leanStatement": original_lean,
-        "subjects": ["Mathematics"],
+        "tags": [form_tag("other"), {"category":"subject","key":"mathematics","en":"Mathematics","zh":"数学"}],
         "references": [],
     });
     if !interrupt_creation {

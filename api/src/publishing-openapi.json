@@ -1029,7 +1029,7 @@
           {"$ref": "#/components/schemas/Tag"},
           {"type": "object", "properties": {"category": {"type": "string", "enum": ["subject", "source", "form", "collection"]}}}
         ],
-        "description": "Publisher-defined tags. Status, background and contribution tags are derived by public queries."
+        "description": "Publisher-defined tags. A published problem has exactly one primary form key: proved-in-source, conjecture, open-question, definition or other. Supplemental form descriptors may coexist. Status, background and contribution tags are derived by public queries."
       },
       "ProblemOriginInput": {
         "type": "object",
@@ -1143,7 +1143,7 @@
           "assumptions": {"type": "string", "maxLength": 32768},
           "leanStatement": {"type": "string", "maxLength": 65536, "description": "Complete UTF-8 Target.lean text preserved verbatim in file mode, or a closed Lean Prop expression in proposition mode."},
           "leanInputKind": {"type": "string", "enum": ["file", "proposition"], "default": "file"},
-          "tags": {"type": "array", "maxItems": 32, "description": "Categorized bilingual tags. Each new stable key starts with a lowercase ASCII letter and contains lowercase ASCII letters or digits in hyphen-separated words. Keys are unique on the problem. Previously assigned aliases remain valid on edits. Supply both en and zh. Keys and names are trimmed and limited to 192 UTF-8 bytes. When present, tags is the complete replacement, including an empty array.", "items": {"$ref": "#/components/schemas/EditorialTagInput"}},
+          "tags": {"type": "array", "maxItems": 32, "description": "Categorized bilingual tags. Each new stable key starts with a lowercase ASCII letter and contains lowercase ASCII letters or digits in hyphen-separated words. Keys are unique on the problem. Previously assigned aliases remain valid on edits. Supply both en and zh. Keys and names are trimmed and limited to 192 UTF-8 bytes. When present, tags is the complete replacement. Drafts can be incomplete. Publication and published metadata edits require exactly one primary form after normalization. Missing and conflicting primary forms return HTTP 400 with source_form_required and source_form_conflict respectively.", "items": {"$ref": "#/components/schemas/EditorialTagInput"}},
           "subjects": {"type": "array", "maxItems": 32, "description": "Legacy subject input. New unknown subjects require matching en and zh labels in translations. The English label supplies the stable slug. For an ambiguous or unsuitable slug, submit tags with an explicit key.", "items": {"type": "string", "minLength": 1, "maxLength": 192}},
           "references": {"type": "array", "maxItems": 32, "items": {"$ref": "#/components/schemas/ProblemReferenceInput"}}
         },
@@ -1155,8 +1155,9 @@
           {"$ref": "#/components/schemas/ProblemDraftContent"},
           {
             "type": "object",
-            "required": ["title", "statement", "source", "assumptions", "leanStatement", "translations", "targetRegistration"],
+            "required": ["title", "statement", "source", "assumptions", "leanStatement", "translations", "targetRegistration", "tags"],
             "properties": {
+              "tags": {"type":"array","contains":{"type":"object","properties":{"category":{"const":"form"},"key":{"$ref":"#/components/schemas/SourceForm"}},"required":["category","key"]},"minContains":1,"maxContains":1},
               "translations": {"type":"object","required":["zh"],"properties":{"zh":{"type":"object","required":["title","statement"]}}},
               "targetRegistration": {
                 "type": "object",
@@ -1180,7 +1181,7 @@
           "revision": {"type": "integer", "minimum": 0, "maximum": 9007199254740990},
           "translations": {"$ref": "#/components/schemas/ProblemTranslations", "description": "Supply the complete replacement set, or {} to clear translations. Omission preserves saved text and labels for subjects still assigned."},
           "title": {"type": "string", "maxLength": 320},
-          "tags": {"type": "array", "maxItems": 32, "description": "Categorized bilingual tags. Each new stable key starts with a lowercase ASCII letter and contains lowercase ASCII letters or digits in hyphen-separated words. Keys are unique on the problem. Previously assigned aliases remain valid on edits. Supply both en and zh. Keys and names are trimmed and limited to 192 UTF-8 bytes. When present, tags is the complete replacement, including an empty array.", "items": {"$ref": "#/components/schemas/EditorialTagInput"}},
+          "tags": {"type": "array", "maxItems": 32, "description": "Categorized bilingual tags. Each new stable key starts with a lowercase ASCII letter and contains lowercase ASCII letters or digits in hyphen-separated words. Keys are unique on the problem. Previously assigned aliases remain valid on edits. Supply both en and zh. Keys and names are trimmed and limited to 192 UTF-8 bytes. When present, tags is the complete replacement. Drafts can be incomplete. Publication and published metadata edits require exactly one primary form after normalization. Missing and conflicting primary forms return HTTP 400 with source_form_required and source_form_conflict respectively.", "items": {"$ref": "#/components/schemas/EditorialTagInput"}},
           "subjects": {"type": "array", "maxItems": 32, "description": "Legacy subject input. New unknown subjects require matching en and zh labels in translations. The English label supplies the stable slug. For an ambiguous or unsuitable slug, submit tags with an explicit key.", "items": {"type": "string", "minLength": 1, "maxLength": 192}},
           "references": {"type": "array", "maxItems": 32, "items": {"$ref": "#/components/schemas/ProblemReferenceInput"}}
         },

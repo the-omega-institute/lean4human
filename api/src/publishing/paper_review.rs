@@ -22,12 +22,12 @@ struct Materials {
 }
 
 impl Materials {
-    // verus-boundary 34ef27890b3cf7d9a341d89e7146a8d8ee2d4e1e44fa6e74d3c53bf9656050f3 Reconstructs and hashes the frozen publication, source quote and Lean bytes from the round and point BSON.
-    fn new(round: &Document, point: &Document) -> Result<Self> {
+    // verus-boundary 6f5e99e917f91aa3b660f5a124e626fc08df3c037f69447dec78a63ed51de71f Reconstructs and hashes the frozen publication, source quote and Lean bytes from the round and point BSON.
+    fn new(round: &Document, point: &Document, reviewed_form: Option<SourceForm>) -> Result<Self> {
         let decision = point.get_document("disposition").map_err(|_| INVALID)?;
         let publication = decision.get_document("publication").map_err(|_| INVALID)?;
         let round_id = round.get_object_id("_id").map_err(|_| INVALID)?;
-        let row = paper_publication(publication, round, point, round_id)?;
+        let row = paper_publication(publication, round, point, round_id, reviewed_form)?;
         let frozen: Frozen = bson::deserialize_from_document(
             row.get_document("frozen").map_err(|_| INVALID)?.clone(),
         )
@@ -139,15 +139,19 @@ impl Materials {
     }
 }
 
-// verus-boundary 0c83b3d8319e7bcbdab61b36a1827604f606c0ce797280d44d6f675ba8a9cce1 Serializes the frozen manuscript, Lean text and their expected digests for a reviewer.
-pub(crate) fn material(round: &Document, point: &Document) -> Result<Value> {
-    let m = Materials::new(round, point)?;
+// verus-boundary 3015b2552b80a6c1656dfcdfc49dafe7184f16f7bba497e514062356eb2543a5 Serializes the frozen manuscript, Lean text and their expected digests for a reviewer.
+pub(crate) fn material(
+    round: &Document,
+    point: &Document,
+    reviewed_form: Option<SourceForm>,
+) -> Result<Value> {
+    let m = Materials::new(round, point, reviewed_form)?;
     Ok(
         json!({"sourceDigest":m.expected["source"]["sha256"],"targetDigest":m.expected["target_digest"],"manuscript":m.manuscript,"lean":m.lean}),
     )
 }
 
-// verus-boundary 8856b8ba4d351cc0f93a915045bb20d13e73a2191838cd2b8d9413d2c07bb2fe Reconstructs the round and point materials and invokes their digest and Mathesis check.
+// verus-boundary ca53641b20778497ecfa676e094309019691615448904bd37120a2eb04de3dcb Reconstructs the round and point materials and invokes their digest and Mathesis check.
 pub(crate) fn check(
     round: &Document,
     point: &Document,
@@ -156,12 +160,12 @@ pub(crate) fn check(
     target: Option<&str>,
     audit: Option<&Value>,
 ) -> Result<()> {
-    Materials::new(round, point)?.check(reviewer, source, target, audit)
+    Materials::new(round, point, None)?.check(reviewer, source, target, audit)
 }
 
-// verus-boundary b8db42dd68a8341688a59d4a1f91421772ba99f5d32bd3ff78b523908aaad615 Reads votes and assignments from BSON and applies independent_receipt, accepted_paper_check and complete_receipts before returning evidence.
+// verus-boundary e9b93f80e08cb604fe4b5e4ef5bdf6b6c7645ac4d12988ceb1a683be93d21a57 Reads votes and assignments from BSON and applies independent_receipt, accepted_paper_check and complete_receipts before returning evidence.
 pub(crate) fn attestation(round: &Document, point: &Document) -> Result<Document> {
-    let m = Materials::new(round, point)?;
+    let m = Materials::new(round, point, None)?;
     let owner = field(round, "owner")?;
     let locator = field(point, "locator")?;
     let mut accounts = HashSet::new();

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { representativeTitle, watchLeaderboard, type Leaderboard, type LeaderboardState } from './leaderboard.ts'
+import { outsideBoardCounts, proofTotals, representativeTitle, watchLeaderboard, type Leaderboard, type LeaderboardState } from './leaderboard.ts'
 
 const start = Date.parse('2026-12-07T08:09:58.000Z')
 const first = {
@@ -293,4 +293,14 @@ test('a valid push supersedes HTTP, an unavailable publication preserves data, a
   t.mock.timers.tick(1_200_000)
   assert.equal(states.length, before)
   assert.equal(requests.length, 2)
+})
+
+test('explicit other forms refine the v1 remainder and old snapshots keep the unsplit total', () => {
+  assert.deepEqual(outsideBoardCounts({ uncategorized: 4, otherSourceForms: 3 }), [
+    ['otherSourceForms', 3], ['uncategorized', 1],
+  ])
+  assert.deepEqual(outsideBoardCounts({ uncategorized: 4 }), [['outsideBoards', 4]])
+  const summary = { acceptedSolutions: 4, formalizations: 0, openResolutions: 0, proved: 4, disproved: 0, uncategorized: 4 }
+  assert.equal(proofTotals.safeParse({ ...summary, otherSourceForms: 5 }).success, false)
+  assert.equal(proofTotals.safeParse({ ...summary, otherSourceForms: 4 }).success, true)
 })

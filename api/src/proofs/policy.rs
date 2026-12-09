@@ -719,17 +719,19 @@ pub(crate) struct ProofHonorsTotals {
     pub(crate) formalizations: u64,
     pub(crate) open_resolutions: u64,
     pub(crate) uncategorized: u64,
+    pub(crate) other_source_forms: u64,
     pub(crate) proved: u64,
     pub(crate) disproved: u64,
 }
 
 impl ProofHonorsTotals {
-    /// Return all six updated counters together when each increment fits.
+    /// Increment a single board bucket, its explicit-other subset and its verdict together.
     #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
         result.is_some() == (self.accepted_solutions < u64::MAX &&
             (!formal || self.formalizations < u64::MAX) &&
             (formal || !open || self.open_resolutions < u64::MAX) &&
             (formal || open || self.uncategorized < u64::MAX) &&
+            (formal || open || !other || self.other_source_forms < u64::MAX) &&
             ((verdict is Disproved) || self.proved < u64::MAX) &&
             ((verdict is Proved) || self.disproved < u64::MAX)),
         result matches Some(next) ==> (
@@ -737,11 +739,13 @@ impl ProofHonorsTotals {
             next.formalizations as int == self.formalizations as int + if formal { 1int } else { 0int } &&
             next.open_resolutions as int == self.open_resolutions as int + if !formal && open { 1int } else { 0int } &&
             next.uncategorized as int == self.uncategorized as int + if !formal && !open { 1int } else { 0int } &&
+            next.other_source_forms as int == self.other_source_forms as int + if !formal && !open && other { 1int } else { 0int } &&
             next.proved as int == self.proved as int + if verdict is Proved { 1int } else { 0int } &&
             next.disproved as int == self.disproved as int + if verdict is Disproved { 1int } else { 0int }),
         result matches Some(next) ==> (
             (self.formalizations as int + self.open_resolutions + self.uncategorized == self.accepted_solutions
                 ==> next.formalizations as int + next.open_resolutions + next.uncategorized == next.accepted_solutions) &&
+            (self.other_source_forms <= self.uncategorized ==> next.other_source_forms <= next.uncategorized) &&
             (self.proved as int + self.disproved == self.accepted_solutions
                 ==> next.proved as int + next.disproved == next.accepted_solutions)),
     ))]
@@ -749,6 +753,7 @@ impl ProofHonorsTotals {
         &self,
         formal: bool,
         open: bool,
+        other: bool,
         verdict: ProofVerdict,
     ) -> Option<Self> {
         Some(Self {
@@ -758,6 +763,9 @@ impl ProofHonorsTotals {
                 .open_resolutions
                 .checked_add((!formal && open) as u64)?,
             uncategorized: self.uncategorized.checked_add((!formal && !open) as u64)?,
+            other_source_forms: self
+                .other_source_forms
+                .checked_add((!formal && !open && other) as u64)?,
             proved: self
                 .proved
                 .checked_add(matches!(verdict, ProofVerdict::Proved) as u64)?,

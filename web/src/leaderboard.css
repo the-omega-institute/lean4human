@@ -31,7 +31,7 @@
 /* Honest totals: five tabular counts under one hairline frame. */
 .honors-totals { margin-block: 14px 4px; }
 .honors-totals dl {
-  display: grid; grid-template-columns: repeat(5, minmax(0, 1fr));
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr));
   border: 1px solid var(--gold-border); border-radius: 6px;
   background: linear-gradient(180deg, color-mix(in srgb, #e7c278 5%, var(--panel-raised)), var(--panel));
   box-shadow: var(--specular-gold), var(--depth-shadow-soft);
@@ -79,7 +79,7 @@
 .honors-ledger td.ledger-breakdown-col { color: var(--muted); font-weight: 500; font-variant-numeric: tabular-nums; }
 .honors-ledger tbody td:last-child { color: var(--fg); }
 .honors-ledger tbody tr:first-child td:last-child { color: var(--text-accent); }
-.honors-ledger tr[data-uncategorized-only] td.ledger-breakdown-col:nth-last-child(2) { color: var(--text-accent); }
+.honors-ledger td[data-outside-board] { color: var(--text-accent); }
 
 /* Public paper rounds: read live, shown anonymously. */
 .honors-papers { margin-block-start: 34px; padding-top: 18px; border-top: 1px solid var(--line); }
@@ -144,7 +144,7 @@
   .honors-paper-list { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 40rem) {
-  /* Discoverers span the first row; the four solution counts form a 2 × 2 grid. */
+  /* Discoverers span the first row on narrow screens. */
   .honors-totals dl { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .honors-totals dl > div:first-child { grid-column: 1 / -1; }
   .honors-totals dl > div:nth-child(even) { border-inline-start: 0; }
