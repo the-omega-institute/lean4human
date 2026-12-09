@@ -7,9 +7,11 @@ import { messages } from './messages'
 
 type GitHubIdentity = GitHubAccountStatus['identity']
 
-// onIdentity receives each confirmed binding, so the account page can refresh honors after a link change.
+// onIdentity reports the binding so the account page can refresh honors after a link change:
+// undefined while the binding is (re)checked or failed to load, null when the server
+// confirmed no link, and the identity when the server confirmed one.
 export function GitHubAccount({ locale, subject, onIdentity }: {
-  locale: Locale; subject: string; onIdentity?: (subject: string, identity: GitHubIdentity) => void
+  locale: Locale; subject: string; onIdentity?: (subject: string, identity: GitHubIdentity | undefined) => void
 }) {
   const copy = messages(locale, 'account')
   const [status, setStatus] = useState<GitHubAccountStatus | null>(null)
@@ -31,7 +33,7 @@ export function GitHubAccount({ locale, subject, onIdentity }: {
   }, [attempt, subject])
 
   useEffect(() => {
-    if (status) onIdentity?.(subject, status.identity)
+    onIdentity?.(subject, status ? status.identity : undefined)
   }, [status, subject, onIdentity])
 
   const refresh = useCallback(() => {

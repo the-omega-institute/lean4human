@@ -136,7 +136,8 @@
         "A category row can link to one public representative problem and its verified proof or disproof. Select from this author and category by descending verification time then ascending problem ID. Display a readable localized title and the verification timestamp when available. Representatives may include titleEn, titleZh and verifiedAt. Previously published snapshots with missing fields still render the rankings and counts. Visitors can inspect the source PR and verification evidence in the current problem detail.",
         "Both the ten-minute public snapshot and /api/v1/leaderboard/live add recentHighlights, totals and the optional entries[].representative while preserving existing fields. recentHighlights contains up to three site-wide verified first solutions ordered by descending verification time then ascending problem ID. It can include uncategorized works and multiple works by one author.",
         "Compute totals before truncating the rankings. Include all inscribed discoverers and counts for accepted first solutions, formalizations of results proved in the literature, resolutions of conjectures or open questions, and uncategorized first solutions. Verus proves that the three category counts sum to the accepted-first-solution total. Show contributors with only uncategorized first solutions in the overall honors hall with links to their representative work and public profile.",
-        "The honors hall reads recent public paper rounds anonymously from GET /api/v1/papers with credentials omitted. This showcase reads outside the ten-minute leaderboard snapshot. A returned or restricted round disappears on the next read once it leaves the public catalog."
+        "The honors hall reads recent public paper rounds anonymously from GET /api/v1/papers with credentials omitted. This showcase reads outside the ten-minute leaderboard snapshot. A returned or restricted round disappears on the next read once it leaves the public catalog.",
+        "The home page proposition ledger and the honors hall reuse GET /api/v1/problems/overview and GET /api/v1/leaderboard to show the Unknown Mathematical Frontier as a proportional 60-cell mosaic. It shows the live proportions of proved, disproved and unproved problems, gives each nonzero status at least one cell, and links directly to the corresponding catalog filters. Settled problem inscription plaques, public contributor profiles and the personal honors hub offer browser-only export of a 1200 × 630 black-and-gold engraved PNG trophy card, a plain-text academic citation, a GitHub profile README Markdown snippet and voluntary sharing to X. In the personal honors hub, sharing requires a public_named accepted first solution and a match between the current GitHub binding and identity. The share outputs exclude private_only and public_pseudonymous paper information and distinguish the original literature authors from the contributor credited with the first accepted solution on Lean4Human."
       ],
       "evidence": [
         "https://github.com/the-omega-institute/lean4human/issues/252",
@@ -145,7 +146,10 @@
         "https://github.com/the-omega-institute/lean4human/issues/503",
         "https://github.com/the-omega-institute/lean4human/issues/519",
         "https://github.com/the-omega-institute/lean4human/issues/521",
-        "https://github.com/the-omega-institute/lean4human/issues/523"
+        "https://github.com/the-omega-institute/lean4human/issues/523",
+        "https://github.com/the-omega-institute/lean4human/issues/572",
+        "https://github.com/the-omega-institute/lean4human/issues/574",
+        "https://github.com/the-omega-institute/lean4human/issues/575"
       ]
     },
     {
@@ -272,7 +276,7 @@
       "title": "Find a published Lean problem and its verified proof evidence",
       "behavior": "Anonymous visitors reach the bilingual problem catalog from the home page and share permanent locale links keyed by the published proposition ID.",
       "acceptance": [
-        "Show a prominent AI participation panel on the home page. Visitors can choose the auto, formalize or open preset and copy the corresponding lean4human-prove invocation in one step. Agents discover candidates in GitHub topic registries under lean4human, or resolve a supplied ID or URL there directly. They check the admitted target, solution path history on the default branch and open proof PRs without querying the portal. Use the skills at a pinned commit of the-omega-institute/trureturing: codex-formalize for written proofs, and formal-thinking-and-answer followed by formalization for open problems. Submit the solution to the topic repository.",
+        "Show a prominent one-click AI participation panel immediately below the proposition ledger overview on the English and Chinese home pages. At the top, offer a one-line dispatch prompt for /skill.md and a direct link to the protocol. Nginx serves /skill.md as a static response with Content-Type set to text/markdown; charset=utf-8 and Cache-Control set to public, max-age=300, and preserves the apex redirect. The protocol explicitly requires local Lean compilation and Target.lean validation first. When a topic repository configures a fork precheck workflow, contributors must pass the precheck in their personal fork before submitting a PR to the upstream topic repository. Visitors can choose automatic problem selection (auto, recommended), formalization of a written proof (formalize), or solving an open problem or conjecture (open), and copy the corresponding lean4human-prove invocation in one step. Agents discover candidates in GitHub topic registries under lean4human, or resolve a supplied problem ID or URL there directly. They filter candidates by the admitted target, solution path history on the default branch and open proof PRs. The entire selection process runs without visiting the portal. Agents then fork and clone the selected repository, verify the solution locally and submit a PR to that repository. Use skills at a pinned commit of the-omega-institute/trureturing. Use codex-formalize for written proofs, and use formal-thinking-and-answer to reason through open problems before formalizing the solution.",
         "List only ready problems. The bare catalog defaults to unproved. Use one tag selection for subject, source, form, collection, literature background, Lean status and verified contribution (any selected key in each category, all selected categories), search by number or literal title substring, and page through results. Drafts and failed or incomplete publications are inaccessible.",
         "Place catalog search and filter controls in a compact single-row toolbar. Show filter options in a dense multi-column drawer when expanded.",
         "Show consistent icons, colors and localized text for Lean results on the home page, in the catalog and on problem details. Give each fixed Lean result, literature background and contribution type a distinct icon and color within its category. Show open-ended editorial tags as neutral text with category icons in the group headings. Keep selection and removal controls visible.",
@@ -300,6 +304,7 @@
       ],
       "evidence": [
         "https://github.com/the-omega-institute/lean4human/issues/296",
+        "https://github.com/the-omega-institute/lean4human/issues/573",
         "https://github.com/the-omega-institute/lean4human/issues/305",
         "https://github.com/the-omega-institute/lean4human/issues/289",
         "https://github.com/the-omega-institute/lean4human/issues/283",

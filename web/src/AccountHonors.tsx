@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import {
-  ArrowRight, Award, BookCheck, CircleCheck, CircleDashed, Globe, Lock, RefreshCw, ScrollText, VenetianMask,
+  ArrowRight, Award, BookCheck, CircleCheck, CircleDashed, Globe, Lock, RefreshCw, ScrollText, ShieldCheck, VenetianMask,
 } from 'lucide-react'
 import {
   ALL_MILESTONE_KINDS, accountChannelName, readAccountHonors, signInHref,
@@ -12,9 +12,12 @@ import { contributorHref, formatEventTime, pageHref, validGitHubId, type Locale 
 import { messages } from './messages'
 import { paperHref } from './paperRoutes'
 import { problemHref, shortSha } from './problems'
+import { ShareHonorBar } from './ShareHonorBar'
+import { buildAccountContributorSubject } from './trophyCard'
 import './honors.css'
 
 type Copy = Record<string, string>
+type GitHubIdentity = { githubId: string; login: string } | null
 const visibilityIcons = { public_named: Globe, public_pseudonymous: VenetianMask, private_only: Lock } as const satisfies Record<MilestoneVisibility, unknown>
 
 // Reads the signed-in account's honors. A result shows only for the read that
@@ -87,7 +90,9 @@ function PaperStanding({ restriction, locale, copy }: { restriction: HonorRestri
   </div>
 }
 
-function ProofCard({ proofs, locale, copy }: { proofs: ProofHonors; locale: Locale; copy: Copy }) {
+function ProofCard({ proofs, githubIdentity, locale, copy }: {
+  proofs: ProofHonors; githubIdentity: GitHubIdentity; locale: Locale; copy: Copy
+}) {
   const board = messages(locale, 'leaderboard')
   const latest = proofs.latestEvidence
   const latestTime = formatEventTime(locale, latest?.verifiedAt)
@@ -96,6 +101,9 @@ function ProofCard({ proofs, locale, copy }: { proofs: ProofHonors; locale: Loca
   const { githubId } = proofs
   const profile = proofs.linked && githubId !== undefined
     && contributorLinkAllowed(validGitHubId(githubId), proofs.acceptedSolutions > 0)
+  // Only public, named first solutions are shared, and only when the confirmed
+  // binding matches the GitHub ID of this honors read.
+  const shareSubject = buildAccountContributorSubject(proofs, githubIdentity, locale)
   return <article className="honors-card" aria-labelledby="proof-honors-heading">
     <h3 id="proof-honors-heading"><BookCheck size={17} aria-hidden="true" />{copy.proofHonorsTitle}</h3>
     {!proofs.linked ? <p className="honors-card-note">{copy.proofNotLinked}</p> : <>
@@ -119,6 +127,10 @@ function ProofCard({ proofs, locale, copy }: { proofs: ProofHonors; locale: Loca
       {profile ? <a className="primary-button honors-profile-link" href={contributorHref(locale, githubId)}>
         <Award size={15} aria-hidden="true" />{copy.proofProfileLink}<ArrowRight size={15} aria-hidden="true" />
       </a> : proofs.acceptedSolutions === 0 && <p className="honors-card-note">{copy.proofProfilePending}</p>}
+      {shareSubject && <div className="honors-share">
+        <ShareHonorBar variant="compact" subject={shareSubject} />
+        <p className="honors-share-privacy"><ShieldCheck size={13} aria-hidden="true" />{copy.proofShareNote}</p>
+      </div>}
     </>}
   </article>
 }
@@ -187,8 +199,9 @@ function Milestones({ honors, locale, copy }: { honors: Honors; locale: Locale; 
 }
 
 // The signed-in account's proof and paper honors. Mount it with key={subject}.
-export function AccountHonors({ locale, subject, bindingRevision, verifySession }: {
-  locale: Locale; subject: string; bindingRevision: number; verifySession?: () => void
+// githubIdentity is the confirmed binding; sharing needs it to match the honors read.
+export function AccountHonors({ locale, subject, bindingRevision, githubIdentity = null, verifySession }: {
+  locale: Locale; subject: string; bindingRevision: number; githubIdentity?: GitHubIdentity; verifySession?: () => void
 }) {
   const copy = messages(locale, 'account')
   const { result, retry } = useAccountHonors(subject, bindingRevision)
@@ -206,7 +219,7 @@ export function AccountHonors({ locale, subject, bindingRevision, verifySession 
       : result.status !== 'ok' ? <HonorsProblem result={result} copy={copy} locale={locale} retry={retry} />
       : <>
         <div className="honors-summary">
-          <ProofCard proofs={result.honors.proofs} locale={locale} copy={copy} />
+          <ProofCard proofs={result.honors.proofs} githubIdentity={githubIdentity} locale={locale} copy={copy} />
           <PaperCard papers={result.honors.papers} locale={locale} copy={copy} />
         </div>
         <Milestones honors={result.honors} locale={locale} copy={copy} />

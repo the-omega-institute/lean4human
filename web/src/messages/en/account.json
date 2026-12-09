@@ -173,5 +173,6 @@
   "milestoneHint-first_accepted_paper": "Submit a paper inventory that passes independent review.",
   "milestoneHint-first_credited_correction": "Propose a correction that a later version of a paper inventory adopts.",
   "milestoneHint-first_independent_review": "Take a review assignment and submit your report before it expires.",
-  "milestoneHint-first_confirmed_objection": "Raise an evidence-based objection that a second independent reviewer confirms."
+  "milestoneHint-first_confirmed_objection": "Raise an evidence-based objection that a second independent reviewer confirms.",
+  "proofShareNote": "Shares only your public, named first solutions. Anonymous paper reviews, paper pseudonyms and personal credits are never included."
 }
