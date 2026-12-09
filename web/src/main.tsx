@@ -9,6 +9,7 @@ import '@fontsource-variable/inter-tight/wght.css'
 import { ProblemsPage } from './ProblemsPage'
 import { catalogHref, problemRoute } from './problems'
 import { LeaderboardPage } from './LeaderboardPage'
+import { ContributorPage } from './ContributorPage'
 import { HomePage } from './HomePage'
 import { StoryPage } from './StoryPage'
 import { BrandMark } from './BrandMark'
@@ -43,15 +44,18 @@ function readRoute() {
 
 function Application() {
   const [route, setRoute] = useState(readRoute)
-  const { page, locale } = route
+  const { page, locale, contributorId } = route
   const [base, setBase] = useState<AppConfig | null>(null)
   const t = messages(locale, 'shell')
   const showService = Boolean(base && (base.agentService || location.protocol === 'https:'))
   const shell = useAccountShell(page, locale, base, showService)
   const { account, serviceChat, subject } = shell
   const title = shell.title ?? (page === 'story' ? messages(locale, 'story').title
+    : page === 'contributor' ? messages(locale, 'leaderboard').contributorTitle
     : page === 'account/agent-activity' ? messages(locale, 'account').activityTitle : t[page])
-  const previousPage = useRef(page)
+  // Each contributor profile is its own destination for heading focus.
+  const destination = page === 'contributor' ? page + ':' + (contributorId ?? '') : page
+  const previousDestination = useRef(destination)
 
   useEffect(() => {
     let previousPath = location.pathname
@@ -77,11 +81,11 @@ function Application() {
   }, [title, base?.name])
 
   useEffect(() => {
-    if (previousPage.current !== page && (page === 'leaderboard' || page === 'story') && !location.hash) {
+    if (previousDestination.current !== destination && (page === 'leaderboard' || page === 'story' || page === 'contributor') && !location.hash) {
       document.getElementById(page + '-heading')?.focus({ preventScroll: true })
     }
-    previousPage.current = page
-  }, [page])
+    previousDestination.current = destination
+  }, [page, destination])
 
   useEffect(() => {
     const request = new AbortController()
@@ -155,6 +159,7 @@ function Application() {
       : page === 'account/agent-activity' ? <Suspense fallback={<main className="shell" aria-busy="true"><h1>{title}</h1></main>}>
         <AgentActivityPage locale={locale} account={account} /></Suspense>
       : page === 'leaderboard' ? <LeaderboardPage locale={locale} />
+      : page === 'contributor' ? <ContributorPage key={JSON.stringify([contributorId, locale])} locale={locale} contributorId={contributorId} />
       : page === 'story' ? <StoryPage locale={locale} />
       : shell.content}
     <footer className="footer">
@@ -164,6 +169,8 @@ function Application() {
       <nav className="footer-links" aria-label={t.footerNav}>
         <a href={pageHref(locale, 'story')}>{t.story}</a>
         <a href={pageHref(locale, 'problems')}>{t.problems}</a>
+        <a href={pageHref(locale, 'papers')}>{t.papers}</a>
+        <a href={pageHref(locale, 'leaderboard')}>{t.leaderboard}</a>
         <a href={import.meta.env.VITE_SOURCE_URL} target="_blank" rel="noreferrer">GitHub <ArrowUpRight size={12} aria-hidden="true" /></a>
       </nav>
     </footer>

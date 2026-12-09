@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { watchLeaderboard, type LeaderboardState } from './leaderboard.ts'
+import { representativeTitle, watchLeaderboard, type Leaderboard, type LeaderboardState } from './leaderboard.ts'
 
 const start = Date.parse('2026-12-07T08:09:58.000Z')
 const first = {
@@ -9,6 +9,20 @@ const first = {
   openResolutions: [],
 }
 const second = { updatedAt: '2026-12-07T08:20:01Z', formalizations: [], openResolutions: [] }
+const representative = {
+  problemId: 'L4H-20261207-133000-2ABC-First-Solution', verdict: 'disproved',
+  titleEn: 'A first solution', titleZh: '首个解答', verifiedAt: '2026-12-07T07:32:00Z',
+} as const
+const full: Leaderboard = {
+  ...second,
+  entries: [{ githubId: '17', login: 'ash', acceptedSolutions: 2, formalizations: 0, openResolutions: 1, representative }],
+  openResolutions: [{ githubId: '17', login: 'ash', count: 1, representative }],
+  recentHighlights: [{
+    ...representative, category: 'open-resolution', proofSha: 'a'.repeat(40), pullRequestNumber: '42',
+    author: { githubId: '17', login: 'ash' },
+  }],
+  totals: { discoverers: 1, acceptedSolutions: 2, formalizations: 0, openResolutions: 1, uncategorized: 1 },
+}
 
 function observation() {
   let next = Promise.withResolvers<LeaderboardState>()
@@ -57,6 +71,57 @@ test('keeps only public representative evidence and still ranks rows with no usa
   assert.deepEqual(await initial, { status: 'ready', snapshot: {
     ...first, formalizations: [{ ...row, representative }], openResolutions: [row],
   } })
+})
+
+test('reads overall ranks, localized representatives, recent highlights and totals from HTTP', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: start })
+  const events = observation()
+  const initial = events.take()
+  const board = watchLeaderboard(events.publish, async () => Response.json(full))
+  t.after(board.stop)
+  assert.deepEqual(await initial, { status: 'ready', snapshot: full })
+  assert.equal(representativeTitle(representative, 'zh'), '首个解答')
+  assert.equal(representativeTitle(representative, 'en'), 'A first solution')
+  assert.equal(representativeTitle({ ...representative, titleZh: undefined }, 'zh'), 'A first solution')
+  assert.equal(representativeTitle({ ...representative, titleEn: undefined }, 'en'), '首个解答')
+  assert.equal(representativeTitle({ problemId: representative.problemId, verdict: 'disproved' }, 'zh'), representative.problemId)
+})
+
+test('representative titles trim text and skip blank translations in either locale', () => {
+  assert.equal(representativeTitle({ ...representative, titleZh: ' \t', titleEn: ' A first solution ' }, 'zh'), 'A first solution')
+  assert.equal(representativeTitle({ ...representative, titleEn: '', titleZh: ' 首个解答 ' }, 'en'), '首个解答')
+  assert.equal(representativeTitle({ ...representative, titleEn: '', titleZh: ' \n' }, 'en'), representative.problemId)
+})
+
+test('rejects malformed honors fields and retains the last valid snapshot', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: start })
+  const row = full.entries![0]
+  const highlight = full.recentHighlights![0]
+  const invalid = [
+    { ...full, entries: null },
+    { ...full, entries: [{ ...row, acceptedSolutions: '2' }] },
+    { ...full, entries: [{ ...row, representative: { ...representative, titleZh: 1 } }] },
+    { ...full, openResolutions: [{ ...full.openResolutions[0], representative: { ...representative, verifiedAt: 'yesterday' } }] },
+    { ...full, entries: [{ ...row, representative: null }] },
+    { ...full, recentHighlights: {} },
+    { ...full, recentHighlights: [{ ...highlight, category: 'open_resolution' }] },
+    { ...full, recentHighlights: [{ ...highlight, proofSha: '123' }] },
+    { ...full, recentHighlights: [{ ...highlight, pullRequestNumber: 42 }] },
+    { ...full, recentHighlights: [{ ...highlight, author: { ...highlight.author, githubId: '18446744073709551616' } }] },
+    { ...full, totals: { ...full.totals, uncategorized: -1 } },
+    { ...full, totals: { ...full.totals, acceptedSolutions: 3 } },
+  ]
+  const responses = [full, ...invalid]
+  const events = observation()
+  const initial = events.take()
+  const board = watchLeaderboard(events.publish, async () => Response.json(responses.shift()))
+  t.after(board.stop)
+  assert.deepEqual(await initial, { snapshot: full, status: 'ready' })
+  for (const snapshot of invalid) {
+    const updated = events.take()
+    await board.refresh()
+    assert.deepEqual(await updated, { snapshot: full, status: 'error' }, JSON.stringify(snapshot))
+  }
 })
 
 test('a missing category or invalid count in either ranking preserves the previous pair', async t => {
@@ -201,16 +266,16 @@ test('a valid push supersedes HTTP, an unavailable publication preserves data, a
   })
   const push = (socket: WebSocket, data: unknown) => socket.onmessage!(new MessageEvent('message', { data: JSON.stringify(data) }))
   const flush = () => new Promise<void>(resolve => setImmediate(resolve))
-  push(sockets[0], second)
+  push(sockets[0], full)
   assert.equal(requests[0].signal.aborted, true)
   requests[0].done.resolve(Response.json(first))
   await flush()
   push(sockets[0], first)
-  assert.deepEqual(states.at(-1), { snapshot: second, status: 'ready' })
+  assert.deepEqual(states.at(-1), { snapshot: full, status: 'ready' })
   t.mock.timers.tick(1_200_000)
   assert.equal(requests.length, 1)
   push(sockets[0], { type: 'unavailable' })
-  assert.deepEqual(states.at(-1), { snapshot: second, status: 'error' })
+  assert.deepEqual(states.at(-1), { snapshot: full, status: 'error' })
   sockets[0].onclose!(new Event('close') as CloseEvent)
   t.mock.timers.tick(1000)
   assert.equal(sockets.length, 2)
@@ -219,7 +284,7 @@ test('a valid push supersedes HTTP, an unavailable publication preserves data, a
   assert.equal(requests.length, 2)
   requests[1].done.resolve(Response.json(first))
   await flush()
-  assert.deepEqual(states.at(-1)?.snapshot, second)
+  assert.deepEqual(states.at(-1)?.snapshot, full)
   push(sockets[1], { ...second, updatedAt: '2026-12-07T08:30:00Z' })
   assert.equal(states.at(-1)?.snapshot?.updatedAt, '2026-12-07T08:30:00Z')
   view.stop()

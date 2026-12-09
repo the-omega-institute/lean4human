@@ -57,6 +57,17 @@ test('Assistant navigation opens the story and keeps it open when switching lang
   release()
 })
 
+test('Assistant sees the active contributor route while navigation uses the static page list', async () => {
+  const { invoke, portal, capture, release } = setup()
+  portal.page = 'contributor'
+  assert.deepEqual(await invoke('portal_state'), { ok: true, value: portalContext(portal) })
+  const schema = capture.tools.find(tool => tool.name === 'navigate_page')?.inputSchema
+  assert.deepEqual(schema?.properties, { page: { type: 'string', enum: portalPages } })
+  assert.equal((await invoke('navigate_page', { page: 'contributor' })).ok, false)
+  assert.equal(portal.page, 'contributor')
+  release()
+})
+
 test('account details and logout depend on the verified owner at the time of the call', async () => {
   const { invoke, calls, portal, owner } = setup()
   assert.deepEqual(await invoke('account_status'), { ok: true, value: { ...alice, signedIn: true } })

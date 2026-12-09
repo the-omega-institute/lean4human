@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { ArrowLeft } from 'lucide-react'
 import { authNotice, signInHref } from './account'
+import { PaperStandingStrip } from './AccountHonors'
 import { formatEventTime, pageHref, type Locale } from './locale'
 import { messages } from './messages'
 import enPapers from './messages/en/papers.json'
@@ -142,7 +143,7 @@ export default function AgentActivityPage({ locale, account }: { locale: Locale;
         : <p>{copy.disabled}</p>)
       : <><p>{copy.accountId} <bdi><code>{session.user.subject}</code></bdi></p>
         <p>{copy.activityPrivacy}</p>
-        <p><a href={paperHref(locale, { mine: true })}>{copy.activityBalanceLink}</a></p>
+        <PaperStandingStrip key={session.user.subject} locale={locale} subject={session.user.subject} />
         <p>{copy.activityBalanceRules}</p>
         <ActivityList key={session.user.subject} subject={session.user.subject} locale={locale} copy={copy} /></>}
   </main>

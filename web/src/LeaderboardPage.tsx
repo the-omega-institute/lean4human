@@ -1,9 +1,228 @@
 import { useEffect, useRef, useState } from 'react'
-import { watchLeaderboard, type LeaderboardState } from './leaderboard'
-import { pageHref, type Locale } from './locale'
-import { problemHref } from './problems'
+import { ArrowRight, ScrollText, ShieldCheck, Sparkles } from 'lucide-react'
+import {
+  representativeTitle, watchLeaderboard,
+  type Leaderboard, type LeaderboardState, type LeaderboardTotals, type RecentHighlight, type RepresentativeSolution,
+} from './leaderboard'
+import { defaultLocale, formatEventTime, pageHref, type Locale } from './locale'
+import { FirstAuthorLogin, HonorCategoryPill, VerdictBadge, fillTemplate, stampOf } from './DiscoveryInscription'
+import type { paperList, paperProgress } from './papers'
+import { paperHref } from './paperRoutes'
+import { problemHref, shortSha } from './problems'
 import { messages } from './messages'
 import './leaderboard.css'
+
+type Copy = Record<string, string>
+type PaperRound = ReturnType<typeof paperList.parse>['papers'][number] & { progress: ReturnType<typeof paperProgress> }
+
+// The paper module and its copy stay out of the eager bundle; load them with the public rounds.
+const paperCopies = import.meta.glob<Copy>('./messages/*/papers.json', { import: 'default' })
+function loadPublicRounds(locale: Locale, signal: AbortSignal) {
+  const copy = paperCopies['./messages/' + locale + '/papers.json'] ?? paperCopies['./messages/' + defaultLocale + '/papers.json']
+  return Promise.all([
+    // A null subject sends the request with credentials: 'omit'.
+    import('./papers').then(({ paperList, paperProgress, paperRequest }) => paperRequest('/api/v1/papers', null, { signal })
+      .then(data => paperList.parse(data).papers.slice(0, 4).map(round => ({ ...round, progress: paperProgress(round.status) })))),
+    copy(),
+  ])
+}
+
+function historyHref(locale: Locale, problemId: string, verdict: RepresentativeSolution['verdict']) {
+  return problemHref(locale, problemId) + (verdict === 'proved' ? '#proofs' : '#disproofs')
+}
+
+function EventTime({ locale, value }: { locale: Locale; value?: string }) {
+  const formatted = formatEventTime(locale, value)
+  return formatted && value ? <time dateTime={value}>{formatted}</time> : null
+}
+
+// A board row's featured work: its readable title, verdict, stamp and verification time.
+function RepresentativeWork({ locale, work, copy }: { locale: Locale; work: RepresentativeSolution; copy: Copy }) {
+  const title = representativeTitle(work, locale)
+  return <a className="leaderboard-evidence" href={problemHref(locale, work.problemId)} data-verdict={work.verdict}>
+    <span className="leaderboard-work-title">{title}</span>
+    <span className="leaderboard-work-meta">
+      <span className="leaderboard-work-verdict">{work.verdict === 'proved' ? copy.acceptedProof : copy.acceptedDisproof}</span>
+      {title !== work.problemId && <span className="leaderboard-work-id" title={work.problemId} translate="no">{stampOf(work.problemId)}</span>}
+      <EventTime locale={locale} value={work.verifiedAt} />
+    </span>
+  </a>
+}
+
+function TotalsStrip({ totals, locale, copy }: { totals: LeaderboardTotals; locale: Locale; copy: Copy }) {
+  const number = new Intl.NumberFormat(locale)
+  const items = [
+    ['totalDiscoverers', totals.discoverers],
+    ['totalAccepted', totals.acceptedSolutions],
+    ['formalizations', totals.formalizations],
+    ['openResolutions', totals.openResolutions],
+    ['uncategorized', totals.uncategorized],
+  ] as const
+  return <section className="honors-totals" aria-labelledby="honors-totals-heading">
+    <h2 id="honors-totals-heading" className="visually-hidden">{copy.totalsTitle}</h2>
+    <dl>{items.map(([key, value]) => <div key={key} data-key={key}><dt>{copy[key]}</dt><dd>{number.format(value)}</dd></div>)}</dl>
+    <p>{copy.totalsNote}</p>
+  </section>
+}
+
+function Spotlight({ highlights, locale, copy }: { highlights: RecentHighlight[]; locale: Locale; copy: Copy }) {
+  return <section className="honors-spotlight" aria-labelledby="honors-spotlight-heading">
+    <h2 id="honors-spotlight-heading"><Sparkles size={17} aria-hidden="true" />{copy.spotlightTitle}</h2>
+    <p className="honors-section-note">{copy.spotlightIntro}</p>
+    <ol className="honors-spotlight-list">
+      {highlights.slice(0, 3).map(item => {
+        const pr = copy.spotlightPr.replace('{number}', item.pullRequestNumber)
+        return <li key={item.problemId + ':' + item.proofSha}>
+          <article className="honors-spotlight-card" data-verdict={item.verdict}>
+            <div className="honors-spotlight-bar">
+              <HonorCategoryPill locale={locale} category={item.category} />
+              <VerdictBadge locale={locale} verdict={item.verdict} />
+            </div>
+            <a className="honors-spotlight-title" href={problemHref(locale, item.problemId)}>{representativeTitle(item, locale)}</a>
+            <span className="honors-spotlight-id" title={item.problemId} translate="no">{stampOf(item.problemId)}</span>
+            <p className="honors-spotlight-author">
+              {fillTemplate(copy.spotlightBy, 'author', <FirstAuthorLogin locale={locale} author={item.author} />)}
+            </p>
+            <p className="honors-spotlight-meta">
+              <EventTime locale={locale} value={item.verifiedAt} />
+              <code title={item.proofSha}>{shortSha(item.proofSha)}</code>
+              <a href={historyHref(locale, item.problemId, item.verdict)} aria-label={copy.spotlightPrLabel.replace('{number}', item.pullRequestNumber)}>{pr}</a>
+            </p>
+          </article>
+        </li>
+      })}
+    </ol>
+  </section>
+}
+
+function CategoryBoards({ snapshot, locale, copy }: { snapshot: Leaderboard; locale: Locale; copy: Copy }) {
+  const number = new Intl.NumberFormat(locale)
+  return <div className="leaderboard-rankings">
+    {(['formalizations', 'openResolutions'] as const).map(category => {
+      const rows = snapshot[category]
+      const heading = 'ranking-' + category
+      return <section key={category} aria-labelledby={heading}>
+        <h2 id={heading}>{copy[category]}</h2>
+        {rows.length === 0 ? <p className="leaderboard-empty">{copy.empty}</p> : <table aria-labelledby={heading}>
+          <thead><tr>
+            <th scope="col">{copy.rank}</th>
+            <th scope="col">{copy.contributor}</th>
+            <th scope="col">{copy.count}</th>
+          </tr></thead>
+          <tbody>{rows.map((entry, index) => <tr key={entry.githubId}>
+            <td>{number.format(index + 1)}</td>
+            <th scope="row">
+              <FirstAuthorLogin locale={locale} author={entry} />
+              {entry.representative && <RepresentativeWork locale={locale} work={entry.representative} copy={copy} />}
+            </th>
+            <td>{number.format(entry.count)}</td>
+          </tr>)}</tbody>
+        </table>}
+      </section>
+    })}
+  </div>
+}
+
+// Every discoverer, including those whose only first solutions have no source-form category.
+function DiscovererLedger({ snapshot, locale, copy }: { snapshot: Leaderboard; locale: Locale; copy: Copy }) {
+  const entries = snapshot.entries ?? []
+  const number = new Intl.NumberFormat(locale)
+  const total = snapshot.totals?.discoverers
+  return <section className="honors-ledger" aria-labelledby="honors-ledger-heading">
+    <h2 id="honors-ledger-heading"><ScrollText size={17} aria-hidden="true" />{copy.ledgerTitle}</h2>
+    <p className="honors-section-note">{copy.ledgerNote}</p>
+    {total !== undefined && total > entries.length && <p className="honors-section-note">
+      {copy.ledgerTruncated.replace('{shown}', number.format(entries.length)).replace('{total}', number.format(total))}
+    </p>}
+    {entries.length === 0 ? <p className="leaderboard-empty">{copy.ledgerEmpty}</p> : <table aria-labelledby="honors-ledger-heading">
+      <thead><tr>
+        <th scope="col">{copy.rank}</th>
+        <th scope="col">{copy.contributor}</th>
+        <th scope="col" className="ledger-breakdown-col">{copy.ledgerFormalizations}</th>
+        <th scope="col" className="ledger-breakdown-col">{copy.ledgerOpen}</th>
+        <th scope="col" className="ledger-breakdown-col">{copy.ledgerUncategorized}</th>
+        <th scope="col">{copy.ledgerTotal}</th>
+      </tr></thead>
+      <tbody>{entries.map((entry, index) => {
+        const uncategorized = entry.acceptedSolutions - entry.formalizations - entry.openResolutions
+        return <tr key={entry.githubId} data-uncategorized-only={entry.formalizations + entry.openResolutions === 0 || undefined}>
+          <td>{number.format(index + 1)}</td>
+          <th scope="row">
+            <FirstAuthorLogin locale={locale} author={entry} />
+            <span className="ledger-breakdown-inline">{copy.ledgerBreakdown
+              .replace('{formalizations}', number.format(entry.formalizations))
+              .replace('{open}', number.format(entry.openResolutions))
+              .replace('{uncategorized}', number.format(uncategorized))}</span>
+            {entry.representative && <RepresentativeWork locale={locale} work={entry.representative} copy={copy} />}
+          </th>
+          <td className="ledger-breakdown-col">{number.format(entry.formalizations)}</td>
+          <td className="ledger-breakdown-col">{number.format(entry.openResolutions)}</td>
+          <td className="ledger-breakdown-col">{number.format(uncategorized)}</td>
+          <td>{number.format(entry.acceptedSolutions)}</td>
+        </tr>
+      })}</tbody>
+    </table>}
+  </section>
+}
+
+type RoundsState = { status: 'loading' } | { status: 'error' } | { status: 'ready'; rounds: PaperRound[]; statusCopy: Copy }
+
+// Public paper rounds are read live and anonymously, never from the leaderboard
+// snapshot, so a returned or restricted round leaves this page at once. A tab that
+// becomes visible again or returns from the back-forward cache reads them anew.
+function PublicPaperRounds({ locale, copy }: { locale: Locale; copy: Copy }) {
+  const [attempt, setAttempt] = useState(0)
+  const [loaded, setLoaded] = useState<{ locale: Locale; attempt: number; state: RoundsState } | null>(null)
+  useEffect(() => {
+    const request = new AbortController()
+    void loadPublicRounds(locale, request.signal).then(
+      ([rounds, statusCopy]) => {
+        if (!request.signal.aborted) setLoaded({ locale, attempt, state: { status: 'ready', rounds, statusCopy } })
+      },
+      () => { if (!request.signal.aborted) setLoaded({ locale, attempt, state: { status: 'error' } }) },
+    )
+    return () => request.abort()
+  }, [locale, attempt])
+  useEffect(() => {
+    const visible = () => { if (document.visibilityState === 'visible') setAttempt(value => value + 1) }
+    const restored = (event: PageTransitionEvent) => { if (event.persisted) setAttempt(value => value + 1) }
+    document.addEventListener('visibilitychange', visible)
+    window.addEventListener('pageshow', restored)
+    return () => {
+      document.removeEventListener('visibilitychange', visible)
+      window.removeEventListener('pageshow', restored)
+    }
+  }, [])
+  const state: RoundsState = loaded?.locale === locale && loaded.attempt === attempt ? loaded.state : { status: 'loading' }
+  const number = new Intl.NumberFormat(locale)
+  const plural = new Intl.PluralRules(locale)
+
+  return <section className="honors-papers" aria-labelledby="honors-papers-heading" aria-busy={state.status === 'loading'}>
+    <h2 id="honors-papers-heading"><ScrollText size={17} aria-hidden="true" />{copy.papersTitle}</h2>
+    <p className="honors-section-note">{copy.papersIntro}</p>
+    {state.status === 'loading' ? <p className="leaderboard-status" role="status">{copy.papersLoading}</p>
+      : state.status === 'error' ? <div className="leaderboard-status">
+        <p role="alert">{copy.papersError}</p>
+        <button type="button" className="secondary-button" onClick={() => setAttempt(value => value + 1)}>{copy.retry}</button>
+      </div>
+      : state.rounds.length === 0 ? <p className="leaderboard-empty">{copy.papersEmpty}</p>
+      : <ul className="honors-paper-list">{state.rounds.map(round => {
+        const { progress } = round
+        const points = plural.select(round.pointCount) === 'one' ? copy.papersPointsOne : copy.papersPointsOther
+        return <li key={round.id}>
+          <a className="honors-paper-card" href={paperHref(locale, { id: round.id })}>
+            <span className="honors-paper-title">{round.title}</span>
+            <span className="honors-paper-meta">
+              <span className="honors-paper-status" data-tone={progress.tone}>{state.statusCopy[progress.status] ?? progress.status}</span>
+              <span>{points.replace('{count}', number.format(round.pointCount))}</span>
+            </span>
+          </a>
+        </li>
+      })}</ul>}
+    <p className="honors-privacy"><ShieldCheck size={15} aria-hidden="true" />{copy.papersPrivacy}</p>
+    <a className="honors-cta" href={pageHref(locale, 'papers')}>{copy.papersAll}<ArrowRight size={15} aria-hidden="true" /></a>
+  </section>
+}
 
 export function LeaderboardPage({ locale }: { locale: Locale }) {
   const copy = messages(locale, 'leaderboard')
@@ -18,10 +237,10 @@ export function LeaderboardPage({ locale }: { locale: Locale }) {
     }
   }, [])
 
-  const number = new Intl.NumberFormat(locale)
   const date = new Intl.DateTimeFormat(locale, {
     year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short',
   })
+  const highlights = snapshot?.recentHighlights ?? []
   return <main className="shell leaderboard" aria-labelledby="leaderboard-heading">
     <header className="leaderboard-heading">
       <h1 id="leaderboard-heading" tabIndex={-1}>{copy.title}</h1>
@@ -40,34 +259,11 @@ export function LeaderboardPage({ locale }: { locale: Locale }) {
       <p role="status">{snapshot ? copy.stale : copy.unavailable}</p>
       <button className="secondary-button" onClick={() => void board.current?.refresh()}>{copy.retry}</button>
     </div>}
-    {snapshot && <div className="leaderboard-rankings">
-      {(['formalizations', 'openResolutions'] as const).map(category => {
-        const rows = snapshot[category]
-        const heading = 'ranking-' + category
-        return <section key={category} aria-labelledby={heading}>
-          <h2 id={heading}>{copy[category]}</h2>
-          {rows.length === 0 ? <p className="leaderboard-empty">{copy.empty}</p> : <table aria-labelledby={heading}>
-            <thead><tr>
-              <th scope="col">{copy.rank}</th>
-              <th scope="col">{copy.contributor}</th>
-              <th scope="col">{copy.count}</th>
-            </tr></thead>
-            <tbody>{rows.map((entry, index) => <tr key={entry.githubId}>
-              <td>{number.format(index + 1)}</td>
-              <th scope="row">
-                @{entry.login}
-                {entry.representative && <a className="leaderboard-evidence"
-                  href={problemHref(locale, entry.representative.problemId)}>
-                  {entry.representative.verdict === 'proved' ? copy.acceptedProof : copy.acceptedDisproof}
-                  <span>{entry.representative.problemId}</span>
-                </a>}
-              </th>
-              <td>{number.format(entry.count)}</td>
-            </tr>)}</tbody>
-          </table>}
-        </section>
-      })}
-    </div>}
+    {snapshot?.totals && <TotalsStrip totals={snapshot.totals} locale={locale} copy={copy} />}
+    {highlights.length > 0 && <Spotlight highlights={highlights} locale={locale} copy={copy} />}
+    {snapshot && <CategoryBoards snapshot={snapshot} locale={locale} copy={copy} />}
+    {snapshot?.entries && <DiscovererLedger snapshot={snapshot} locale={locale} copy={copy} />}
     {!snapshot && status === 'loading' && <p className="leaderboard-status" role="status">{copy.loading}</p>}
+    <PublicPaperRounds locale={locale} copy={copy} />
   </main>
 }

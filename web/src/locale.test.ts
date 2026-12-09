@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { formatEventTime, languageLocation, isPortalPath, pageHref, portalPages, resolveRoute } from './locale.ts'
+import { contributorHref, formatEventTime, languageLocation, isPortalPath, pageHref, parseContributorId, portalPages, resolveRoute, validGitHubId } from './locale.ts'
 import { addTagFilter, allProblems, browseProblems, removeTagFilter, selectedTag, catalogCollections, catalogHref, contributionEvidence, contributionHeading, contributionHref, contributionPrompt, inscriptionDate, maxTagKeyBytes, originByline, problemFormula, problemHref, problemRoute, readProblem, readTags, shortSha, tagName, tagOptions, validInscription, validLiterature } from './problems.ts'
 import enProblems from './messages/en/problems.json' with { type: 'json' }
 import zhProblems from './messages/zh/problems.json' with { type: 'json' }
@@ -88,6 +88,41 @@ test('direct story links resolve and switch between English and Chinese', () => 
     assert.equal(isPortalPath(url.pathname), true)
     assert.deepEqual(resolveRoute(url, other), { locale, page: 'story', suffix: '/story' })
     assert.equal(languageLocation(url, other), `/${other}/story`)
+  }
+})
+
+test('contributor routes preserve the original segment and leave the assistant page list intact', () => {
+  const profile = new URL('https://app.test/zh/contributors/1593871')
+  assert.deepEqual(resolveRoute(profile, 'en'), {
+    locale: 'zh', page: 'contributor', contributorId: '1593871', suffix: '/contributors/1593871',
+  })
+  const translated = new URL(languageLocation(profile, 'en'), profile)
+  assert.equal(translated.pathname, '/en/contributors/1593871')
+  assert.equal(languageLocation(translated, 'zh'), profile.pathname)
+  assert.equal(isPortalPath(profile.pathname), true)
+
+  const invalid = new URL('https://app.test/en/contributors/bad-id')
+  assert.deepEqual(resolveRoute(invalid, 'zh'), {
+    locale: 'en', page: 'contributor', contributorId: 'bad-id', suffix: '/contributors/bad-id',
+  })
+  const extra = new URL('https://app.test/zh/contributors/1593871/extra')
+  assert.deepEqual(resolveRoute(extra, null), { locale: 'zh', page: 'problems', suffix: '/problems' })
+  assert.equal(isPortalPath(extra.pathname), false)
+  assert.equal(parseContributorId('contributors/'), undefined)
+  assert.equal(parseContributorId('contributors/%FF'), '%FF')
+  assert.equal(parseContributorId('contributors/bad%2Fid'), 'bad/id')
+  assert.equal(contributorHref('zh', 'bad/id'), '/zh/contributors/bad%2Fid')
+  const escaped = new URL('https://app.test/en/contributors/bad%2fid?before=a%3Ab#works')
+  assert.equal(languageLocation(escaped, 'zh'), '/zh/contributors/bad%2fid?before=a%3Ab#works')
+  assert.deepEqual(portalPages, [
+    'home', 'problems', 'papers', 'leaderboard', 'story', 'account', 'account/agent-activity', 'admin', 'permission-guide',
+  ])
+})
+
+test('GitHub contributor IDs are canonical positive u64 strings', () => {
+  for (const id of ['1', '1593871', '9007199254740993', '18446744073709551615']) assert.equal(validGitHubId(id), true, id)
+  for (const id of ['', '0', '01', '-1', '+1', ' 1', '1\n', '１２', '18446744073709551616', '100000000000000000000']) {
+    assert.equal(validGitHubId(id), false, id)
   }
 })
 

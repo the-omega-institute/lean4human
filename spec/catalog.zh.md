@@ -96,7 +96,8 @@
 - 显示已发布目标的已验证证明与否证，同一仓库和 PR 只显示一条。题名跟随账户页语言。每条链接到已就绪的题目、PR、通过验证的提交和原验证运行的具体尝试。
 - 重复记录不会跨页重复显示，后续失败不会移除先前已通过的证据。解绑保留公开证明的署名。[需求 #10](https://github.com/the-omega-institute/lean4human/issues/10)
 
-- 登录用户能分辨当前绑定账号的哪一条已验证 PR 含有首解。根据题库登记的已接纳回执选择证据。同一人即使没有绑定 GitHub，也能从账号进入本人论文贡献、额度与申诉。[个人贡献 #504](https://github.com/the-omega-institute/lean4human/issues/504)
+- 登录用户能分辨当前绑定账号的哪一条已验证 PR 含有首解，并读取可选的结论（`verdict`）与原文分类（`category`）。根据题库登记的已接纳回执选择证据。同一人即使没有绑定 GitHub，也能从账号进入本人论文贡献、额度与申诉。[个人贡献 #504](https://github.com/the-omega-institute/lean4human/issues/504)
+- 账号页通过仅限浏览器会话的 `GET /api/v1/account/honors`（`Cache-Control: no-store`，不纳入 `/api/nyxid/openapi.json`）一屏展示本人的证明总览、论文总览、积分余额、待核验额度、有效派单、治理处分与申诉状态，以及完全由真实回执派生的 8 项可核验里程碑。证明侧读前读后核对 GitHub 绑定（未绑定返回 `linked: false` 不报错，并发变更返回 `409 github_binding_changed`），论文侧按 `activity_context` 保护受限轮次不泄露标题，成立异议里程碑严格以 `changes-requested` + `earnedCredit` + 反对票为据，历史缺时间不编造；三类可见性（`public_named`、`public_pseudonymous`、`private_only`）由 Verus 静态证明，其中独立核验与成立异议恒为 `private_only`。账号切换、登出或换绑立即清除旧人私有数据。[荣耀与故事路线图 #519](https://github.com/the-omega-institute/lean4human/issues/519) · [后端荣耀与 Verus #521](https://github.com/the-omega-institute/lean4human/issues/521) · [荣耀殿堂与个人中心 #523](https://github.com/the-omega-institute/lean4human/issues/523)
 
 ## 按被接纳的首解题数比较贡献者
 
@@ -107,7 +108,9 @@
 - 榜单按已发布题目的“原文表述”拆分首解。“原文已证”（`proved-in-source`）归入原文已证榜，“猜想”（`conjecture`）和“开放问题”（`open-question`）归入猜想或开放问题榜。每题最多计入一榜一次。缺少对应标注或同时标了两类时只计首解总数。各榜分别从全部贡献者中取前 100 人。公开 v1 接口同时提供两个分类榜和原有总榜数据。下一次快照使用最新表述。[原文分类 #272](https://github.com/the-omega-institute/lean4human/issues/272)
 - 网站在服务启动时和 UTC 每小时的第 0、10、20、30、40、50 分生成快照，无人访问时也会更新。页面打开后立即取榜，此后通过 `/api/v1/leaderboard/live` 接收成功发布的新快照，重连时取得当前值。显示最近成功快照的时间。刷新失败时保留上次榜单和时间，提示读者可以重试。成功读取零条记录时显示空榜。[路线图 #252](https://github.com/the-omega-institute/lean4human/issues/252)
 
-- 英文和中文分类榜的贡献者行可打开本分类的一道代表题，显示已验证的证明或否证。从该作者在本类的题中按回执时间降序、题号升序挑选。旧快照缺少代表题时仍显示上榜人数与题数，访客在当前题页核对原 PR 和运行。[代表作 #503](https://github.com/the-omega-institute/lean4human/issues/503)
+- 英文和中文分类榜的贡献者行可打开本分类的一道代表题，显示可读的本地化题名、已验证的证明或否证以及核验时间。从该作者在本类的题中按回执时间降序、题号升序挑选。旧快照缺少代表题时仍显示上榜人数与题数，访客在当前题页核对原 PR 和运行。[代表作 #503](https://github.com/the-omega-institute/lean4human/issues/503)
+- 同一份 10 分钟公开榜快照与 `/api/v1/leaderboard/live` 推送向后兼容地补充全站最近 3 条已验证首解焦点（`recentHighlights`）、截断前全站诚实总计（`totals`，含总铭刻发现者、已接纳首解、原文已证、开放问题及未分类首解，由 Verus 守恒证明），以及总榜每行的可选代表作（`entries[].representative`），使仅有未分类首解的发现者也可在荣耀殿堂被诚实呈现并直达作品。榜单页另通过匿名直读 `GET /api/v1/papers` 展示近期公开论文轮次，不纳入 10 分钟快照缓存。[荣耀与故事路线图 #519](https://github.com/the-omega-institute/lean4human/issues/519) · [后端荣耀与 Verus #521](https://github.com/the-omega-institute/lean4human/issues/521)
+- 访客可通过公开只读接口 `GET /api/v1/contributors/{githubId}`（使用 `majority` 读）与可分享页面 `/{locale}/contributors/{githubId}` 查看任一位已铭刻发现者的永久公开档案，包含分类与结论统计及按验证时间降序、同时间按题号升序稳定分页（默认每页 20 条）的首解铭牌列表。非规范正整数 ID 返回 400，零首解返回 404；该接口仅查询 `proofRecords` 与已就绪 `proofProblems`，绝不读取 `githubBindings`、`papers`、`paperCases` 或 NyxID 身份。全站仅对已确认的首解作者生成指向该档案页的可点击链接，证明历史中的非首解作者不生成无效链接。[荣耀殿堂与个人中心 #523](https://github.com/the-omega-institute/lean4human/issues/523)
 
 ## 在公开、个人及组织空间讨论
 
@@ -156,7 +159,7 @@
 首次访问默认英文，可选择简体中文；URL 指定语言，浏览器记住选择。
 
 - 题库、故事页、账号页及 OAuth 返回保留所选语言。语言切换保留当前页面及已打开的助手。
-- 题库、题目详情、故事页及账号页使用带语言前缀的可分享路径。故事页的路径为 `/{locale}/story`。直达、刷新及前进后退保留目的页。已有的题库与账号片段式书签会转到相应的新路径。已移除页面跳转到同语言题库。
+- 题库、题目详情、故事页、公开贡献者档案页（`/{locale}/contributors/{githubId}`）及账号页使用带语言前缀的可分享路径。故事页的路径为 `/{locale}/story`。直达、刷新及前进后退保留目的页。已有的题库与账号片段式书签会转到相应的新路径。已移除页面跳转到同语言题库。
 - 开发协作和仓库 Agent 回复默认使用简体中文。安装后，AGENTS.md 和 CLAUDE.md 均打开简体中文指南，指南链接到英文版。增加语言只需登记代码及翻译资源，无需增加业务分支。
 
 ## 发布已保存的 Lean 命题
@@ -219,6 +222,7 @@
 - 首页与故事页 Hero 的全幅黑曜石背景将单个数学结构悬于暖金星盘中央。每次访问随机排列源自 `trureturing-books` 的四种结构：Clifford–Hopf 纤维丛（`hopf`）、极小圆弧测地体（`arc-cell`）、8 字克莱因—莫比乌斯浸入曲面（`klein`）和黄金谐波球与 `Cl(3,0)` 格雷立方（`golden-breath`）。每轮各展示一次，下一轮的首个结构与上一轮末尾不同。每件主体稳定展示约 14 秒，再用约 1.6 秒依次淡出、让金色星盘短暂亮起、淡入下一件。每帧至多绘制一个结构，交接的短暂停顿中主体完全消隐。WebGL2 与 Canvas2D 后备渲染共用顺序和时序，支持桌面被动指针视差，并在 Hero 离屏或标签页隐藏时暂停。启用 `prefers-reduced-motion: reduce` 时只渲染随机选定的静态首帧。背景无边框、HUD、介绍文本或手动控件。首页 Hero 省略单题首证铭牌，让实时命题账本与「AI 一键参与」更早进入首屏。 [全幅 3D 背景与首屏重塑 #335](https://github.com/the-omega-institute/lean4human/issues/335) · [单主体随机轮换 #339](https://github.com/the-omega-institute/lean4human/issues/339)
 
 - 访客从公开题页携带题号、来源或首解证据报告归属问题。具备证明复核权限的调用者可按受保护分支历史和固定目标的核验回执重建首解归属。证据不足或原归属并发变化时保全现有记录。论文行为投诉与个人申诉分别在论文详情和本人账号办理。[归属与申诉 #505](https://github.com/the-omega-institute/lean4human/issues/505)
+- 首页、故事页（`/{locale}/story`）、论文页与页脚共同呈现四幕全链路数学发现叙事（勘矿测绘 → 盲审验矿 → 内核试金 → 铭名记史）、复用与推论的真实非线性分支、四类社区角色边界，以及公开论文与首证铭刻的双活账本；页脚导航覆盖故事、题库、论文、贡献榜与 GitHub。[四幕故事前端 #522](https://github.com/the-omega-institute/lean4human/issues/522)
 
 ## 组织权限
 

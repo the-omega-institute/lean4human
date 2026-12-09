@@ -1,11 +1,11 @@
 //! Immutable paper inventory rounds and the evidence used to choose each point’s disposition.
-mod activity;
+pub(crate) mod activity;
 pub(crate) mod assignment_io;
 mod community;
 mod corrections;
 pub(crate) mod decision;
 mod settings;
-pub(crate) use community::threshold as review_threshold;
+pub(crate) use community::{threshold as review_threshold, HonorRestriction};
 pub(crate) mod execution;
 use super::*;
 use publication_policy::revisions::{self, Phase};

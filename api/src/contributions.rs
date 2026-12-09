@@ -1,13 +1,9 @@
 use super::*;
-use crate::catalog_policy as policy;
+use crate::catalog_policy::{self as policy, HonorCategory};
 use axum::extract::{rejection::QueryRejection, Query};
 use futures_util::TryStreamExt;
-use mongodb::{
-    bson::{deserialize_from_document, doc, Document},
-    Collection, IndexModel,
-};
+use mongodb::bson::{deserialize_from_document, doc, Document};
 use serde::{Deserialize, Serialize};
-use tokio::sync::OnceCell;
 use utoipa::ToSchema;
 
 const PAGE_SIZE: usize = 20;
@@ -16,13 +12,8 @@ const BAD_RECORD: ApiError = ApiError(
     StatusCode::SERVICE_UNAVAILABLE,
     "contribution_data_unavailable",
 );
-const BINDING_CHANGED: ApiError = ApiError(StatusCode::CONFLICT, "github_binding_changed");
-const DECIMAL: &str = r"^[1-9][0-9]{0,19}\z";
-
-#[derive(Default)]
-pub(crate) struct AccountContributions {
-    records: OnceCell<Collection<Document>>,
-}
+pub(crate) const BINDING_CHANGED: ApiError =
+    ApiError(StatusCode::CONFLICT, "github_binding_changed");
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -54,6 +45,8 @@ struct Row {
     problem_id: String,
     problem_title: String,
     first_accepted: bool,
+    verdict: Option<proofs::ProofVerdict>,
+    category: Option<HonorCategory>,
     pull_request_number: String,
     #[serde(default, deserialize_with = "proofs::optional_pr_time")]
     pull_request_created_at: Option<String>,
@@ -69,6 +62,10 @@ pub(crate) struct Contribution {
     problem_id: String,
     problem_title: String,
     first_accepted: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    verdict: Option<proofs::ProofVerdict>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    category: Option<HonorCategory>,
     pull_request_number: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(format = DateTime)]
@@ -102,6 +99,8 @@ impl TryFrom<Row> for Contribution {
             problem_id,
             problem_title: row.problem_title,
             first_accepted: row.first_accepted,
+            verdict: row.verdict,
+            category: row.category,
             pull_request_number: row.pull_request_number,
             pull_request_created_at: row.pull_request_created_at,
             proof_sha: row.proof_sha,
@@ -119,60 +118,34 @@ pub(crate) struct ContributionPage {
 }
 
 fn pipeline(github_id: &str, after: Option<(&str, &str)>, locale: &str) -> Vec<Document> {
-    let mut filter = doc! {
-        "author.githubId": github_id,
-        "$expr": { "$eq": ["$author.githubId", github_id] },
-        "pullRequestNumber": { "$regex": DECIMAL },
-        "runId": { "$regex": DECIMAL },
-        "runAttempt": { "$type": ["int", "long"], "$gt": 0 },
-    };
+    let mut filter = proofs::author_receipts(github_id);
     if let Some((repository_id, pull_request_number)) = after {
         filter.insert("$or", [
             doc! { "repositoryId": { "$gt": repository_id } },
             doc! { "repositoryId": repository_id, "pullRequestNumber": { "$gt": pull_request_number } },
         ]);
     }
-    let mut published = problems::ready();
-    published.extend(doc! {
-        "title": {"$type": "string", "$ne": ""},
-        "repository.url": {"$type": "string"},
-        "target.id": {"$type": "string", "$ne": ""},
-        "target.digest": {"$type": "string", "$ne": ""},
-        "$expr": {"$and": [
-            {"$eq": ["$repository.id", "$$repo"]},
-            {"$eq": ["$repository.installationId", "$$installation"]},
-            {"$eq": ["$target.id", "$$targetId"]},
-            {"$eq": ["$target.digest", "$$digest"]},
-            {"$eq": ["$target.baselineSha", "$$baseline"]},
-        ]},
-    });
     vec![
-        doc! { "$match": proofs::verified_proofs(filter) },
-        doc! { "$lookup": {
-            "from": "proofProblems",
-            "localField": "repositoryId",
-            "foreignField": "repository.id",
-            "let": { "repo": "$repositoryId", "installation": "$installationId", "targetId": "$targetId", "digest": "$targetDigest", "baseline": "$baselineSha", "citationProblem": "$problemId" },
-            "pipeline": [
-                { "$match": published },
-                { "$match": {"$expr": {"$or": [
-                    {"$eq": [{"$type": "$$citationProblem"}, "missing"]},
-                    {"$eq": ["$problemId", "$$citationProblem"]}
-                ]}} },
-                { "$sort": { "problemId": -1 } },
-                { "$limit": 1 },
-                { "$project": { "_id": 0, "problemId": 1, "title": problems::translated(locale, "title", "$title"), "repository.url": 1, "acceptedSolution": 1 } },
-            ],
-            "as": "problem",
-        } },
+        doc! { "$match": filter },
+        proofs::author_problem_lookup(
+            false,
+            doc! {
+                "title": problems::translated(locale, "title", "$title"), "repository.url": 1,
+                "acceptedSolution": 1, "tags": 1,
+            },
+            [],
+        ),
         doc! { "$unwind": "$problem" },
+        doc! { "$match": {"problem.title": {"$type": "string", "$ne": ""},
+        "$expr": problems::valid_repository_url("$problem.repository.url")} },
         doc! { "$project": {
             "_id": 0,
             "repositoryId": 1, "pullRequestNumber": 1, "pullRequestCreatedAt": 1, "proofSha": 1, "runId": 1, "runAttempt": 1,
             "problemId": "$problem.problemId", "problemTitle": "$problem.title",
             "repositoryUrl": "$problem.repository.url",
             "numericRun": { "$toDecimal": "$runId" },
-            "firstAccepted": proofs::accepted_solution("$problem.acceptedSolution.proofId", "$problem.acceptedSolution.mergeSha"),
+            "firstAccepted": proofs::accepted_solution("$problem.acceptedSolution.proofId", "$problem.acceptedSolution.mergeSha", "$problem.repository.url"),
+            "verdict": 1, "category": proofs::honor_category("$problem.tags"),
         } },
         // Keep the accepted receipt of a first-solution PR. Other PRs use the latest verified run.
         doc! { "$group": {
@@ -217,23 +190,7 @@ pub(crate) async fn list(
         return Ok(Json(ContributionPage::default()));
     }
     let binding = linked.ok_or(BINDING_CHANGED)?;
-    let records = app
-        .account_contributions
-        .records
-        .get_or_try_init(|| async {
-            let collection = app.store.db.collection(store::PROOF_RECORDS);
-            collection
-                .create_index(
-                    IndexModel::builder()
-                        .keys(
-                            doc! {"author.githubId": 1, "repositoryId": 1, "pullRequestNumber": 1},
-                        )
-                        .build(),
-                )
-                .await?;
-            Ok::<_, ApiError>(collection)
-        })
-        .await?;
+    let records = app.store.durable_collection(store::PROOF_RECORDS);
     let mut rows: Vec<Document> = records
         .aggregate(pipeline(&binding.github_id, after, locale))
         .collation(problems::catalog_collation())

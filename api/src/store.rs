@@ -10,7 +10,7 @@ use mongodb::{
 };
 use tokio::sync::OnceCell;
 
-const PROBLEMS: &str = "proofProblems";
+pub(crate) const PROBLEMS: &str = "proofProblems";
 pub(crate) const PROOF_RECORDS: &str = "proofRecords";
 pub(crate) const PROOF_DUE_INDEX: &str = "proof_receipt_due";
 const ID_UNAVAILABLE: ApiError =
@@ -87,7 +87,12 @@ impl Store {
                         )
                         .build()
                 });
-                problems.create_indexes(indexes).await?;
+                let accepted = IndexModel::builder()
+                    .keys(doc! {"acceptedSolution.proofId": 1})
+                    .build();
+                problems
+                    .create_indexes(indexes.into_iter().chain([accepted]))
+                    .await?;
                 Ok(problems)
             })
             .await
@@ -297,16 +302,26 @@ impl Store {
         self.proof_records
             .get_or_try_init(|| async {
                 let coll = self.durable_collection(PROOF_RECORDS).clone_with_type();
-                coll.create_index(
+                coll.create_indexes([
                     IndexModel::builder()
                         .keys(doc! {"repositoryId": 1, "targetDigest": 1, "proofSha": 1})
                         .options(IndexOptions::builder().unique(true).build())
                         .build(),
-                )
+                    IndexModel::builder()
+                        .keys(
+                            doc! {"author.githubId": 1, "repositoryId": 1, "pullRequestNumber": 1},
+                        )
+                        .build(),
+                ])
                 .await?;
                 Ok(coll)
             })
             .await
+    }
+
+    pub(crate) async fn initialize_catalog_indexes(&self) -> Result<()> {
+        tokio::try_join!(self.problems(), self.proof_records())?;
+        Ok(())
     }
 
     pub async fn insert_verified_proof(&self, binding: Document, evidence: Document) -> Result<()> {

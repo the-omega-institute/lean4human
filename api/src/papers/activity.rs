@@ -1,5 +1,6 @@
 //! Account-scoped projection of paper rounds, current assignments and durable receipts.
-use super::*;
+use super::{community::text_field, *};
+use crate::{catalog_policy::MilestoneKind, honors::HonorMilestone};
 use mongodb::bson::DateTime;
 
 fn timestamp(value: DateTime) -> Result<String> {
@@ -8,17 +9,11 @@ fn timestamp(value: DateTime) -> Result<String> {
 
 fn entry(row: &Document) -> Result<Value> {
     let owner = row.get_bool("isOwner").map_err(|_| DATA)?;
-    let readable = owner
-        || PUBLIC_STATES.contains(&row.get_str("status").map_err(|_| DATA)?)
-        || corrections::comments_public(row);
+    let readable = round_readable(row, owner)?;
     let earned = row.get_bool("earnedCredit").map_err(|_| DATA)?;
     let correction = row.get_bool("creditedCorrection").map_err(|_| DATA)?;
     let missed = row.get_i64("missedAssignments").map_err(|_| DATA)?;
-    if !publication_policy::activity_context(
-        readable,
-        row.get_document("vote").is_ok(),
-        row.get_document("ticket").is_ok(),
-    ) {
+    if !has_activity_context(row, readable) {
         return Ok(json!({
             "id":id(row)?, "balanceOnly":true, "receipts":[],
             "earnedCredit":earned, "creditedCorrection":correction, "missedAssignments":missed,
@@ -70,6 +65,206 @@ fn entry(row: &Document) -> Result<Value> {
     Ok(item)
 }
 
+fn round_readable(row: &Document, owner: bool) -> Result<bool> {
+    Ok(owner
+        || PUBLIC_STATES.contains(&text_field(row, "status")?)
+        || corrections::comments_public(row))
+}
+
+fn has_activity_context(row: &Document, readable: bool) -> bool {
+    publication_policy::activity_context(
+        readable,
+        row.get_document("vote").is_ok(),
+        row.get_document("ticket").is_ok(),
+    )
+}
+
+struct ActivityProjection {
+    filter: Document,
+    owner: Document,
+    vote: Document,
+    ticket: Document,
+    earned: Document,
+    credited_correction: Document,
+    missed: Document,
+}
+
+fn activity_projection(key: &str, now: DateTime) -> ActivityProjection {
+    let facts = community::round_credits(key, now);
+    let mut matches = facts.matches;
+    matches.extend([
+        doc! {"owner":key},
+        doc! {"votes.account":key},
+        doc! {"status":{"$in":community::REVIEWABLE.to_vec()},"tickets":{"$elemMatch":{"account":key,"expiresAt":{"$gt":now}}}},
+    ]);
+    let owner = doc! {"$eq":["$owner",key]};
+    let vote =
+        doc! {"$first":{"$filter":{"input":"$votes","as":"v","cond":{"$eq":["$$v.account",key]}}}};
+    let ticket = doc! {"$first":{"$filter":{"input":"$tickets","as":"t","cond":{"$and":[
+        {"$in":["$status",community::REVIEWABLE.to_vec()]},{"$eq":["$$t.account",key]},{"$gt":["$$t.expiresAt",now]}
+    ]}}}};
+    let credited_correction =
+        doc! {"$and":[&facts.earned, {"$in":[key,{"$ifNull":["$commentAuthors",[]]}]}]};
+    ActivityProjection {
+        filter: doc! {"$or":matches},
+        owner,
+        vote,
+        ticket,
+        earned: facts.earned,
+        credited_correction,
+        missed: facts.missed,
+    }
+}
+
+#[derive(Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PaperHonors {
+    submitted_rounds: u64,
+    accepted_rounds: u64,
+    credited_corrections: u64,
+    independent_reviews: u64,
+    confirmed_objections: u64,
+    active_assignments: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(format = DateTime)]
+    next_assignment_expires_at: Option<String>,
+    credits: i64,
+    pending_limit: i32,
+    restriction: HonorRestriction,
+    active_cases: u64,
+    open_appeals: u64,
+}
+
+#[derive(Default)]
+struct FirstReceipt {
+    count: u64,
+    at: Option<DateTime>,
+}
+
+impl FirstReceipt {
+    fn observe(&mut self, at: Option<DateTime>) {
+        self.at = if self.count == 0 {
+            at
+        } else {
+            self.at.zip(at).map(|(old, new)| old.min(new))
+        };
+        self.count += 1;
+    }
+}
+
+fn first_transition(row: &Document, states: &[&str]) -> Option<DateTime> {
+    row.get_array("milestones")
+        .ok()?
+        .iter()
+        .filter_map(|event| event.as_document())
+        .filter(|event| text_field(event, "status").is_ok_and(|value| states.contains(&value)))
+        .filter_map(|event| event.get_datetime("at").ok().copied())
+        .min()
+}
+
+pub(crate) async fn honors(
+    a: &App,
+    issuer: &str,
+    subject: &str,
+) -> Result<(PaperHonors, Vec<HonorMilestone>)> {
+    let key = account_key(issuer, subject);
+    let rounds = collection(a).await?;
+    let projection = activity_projection(&key, DateTime::now());
+    let mut rows = rounds.aggregate([
+        doc! {"$match": projection.filter},
+        doc! {"$project": {
+            "_id": 0, "status": 1, "decisionSlot": 1, "milestones": 1,
+            "isOwner": projection.owner, "vote": projection.vote, "ticket": projection.ticket,
+            "earnedCredit": projection.earned, "creditedCorrection": projection.credited_correction,
+            "missedAssignments": projection.missed,
+        }},
+        doc! {"$project": {
+            "status": 1, "decisionSlot": 1, "milestones.status": 1, "milestones.at": 1,
+            "isOwner": 1, "vote.approved": 1, "vote.recordedAt": 1, "ticket.expiresAt": 1,
+            "earnedCredit": 1, "creditedCorrection": 1, "missedAssignments": 1,
+        }},
+    ]).max_time(std::time::Duration::from_secs(3)).await?;
+    let (mut submitted, mut active_assignments) = (0, 0);
+    let (mut earned, mut missed) = (0_i64, 0_i64);
+    let mut next_expires: Option<DateTime> = None;
+    let [mut accepted, mut corrected, mut reviewed, mut objected] =
+        std::array::from_fn(|_| FirstReceipt::default());
+    while let Some(row) = rows.try_next().await? {
+        let owner = row.get_bool("isOwner").map_err(|_| DATA)?;
+        let has_credit = row.get_bool("earnedCredit").map_err(|_| DATA)?;
+        earned = earned.checked_add(i64::from(has_credit)).ok_or(DATA)?;
+        missed = missed
+            .checked_add(row.get_i64("missedAssignments").map_err(|_| DATA)?)
+            .ok_or(DATA)?;
+        let context = has_activity_context(&row, round_readable(&row, owner)?);
+        let accepted_at = context
+            .then(|| first_transition(&row, &["verified", "accepted"]))
+            .flatten();
+        if row.get_bool("creditedCorrection").map_err(|_| DATA)? {
+            corrected.observe(accepted_at);
+        }
+        if !context {
+            continue;
+        }
+        let status = text_field(&row, "status")?;
+        if owner {
+            submitted += 1;
+            if matches!(
+                status,
+                "accepted" | "verified" | "materializing" | "completed" | "blocked"
+            ) {
+                accepted.observe(accepted_at);
+            }
+        }
+        if let Ok(vote) = row.get_document("vote") {
+            reviewed.observe(vote.get_datetime("recordedAt").ok().copied());
+            if publication_policy::confirmed_objection_credit(
+                status == "changes-requested",
+                has_credit,
+                vote.get_bool("approved").ok() == Some(false),
+            ) {
+                objected.observe(first_transition(&row, &["changes-requested"]));
+            }
+        }
+        if let Ok(ticket) = row.get_document("ticket") {
+            active_assignments += 1;
+            let expires = *ticket.get_datetime("expiresAt").map_err(|_| DATA)?;
+            next_expires = Some(next_expires.map_or(expires, |old| old.min(expires)));
+        }
+    }
+    let credits = publication_policy::assignment::balance(earned, missed).ok_or(DATA)?;
+    let standing = community::honor_standing(a, &key).await?;
+    let pending_limit = community::limit_for(&standing.restriction.status, credits)?;
+    let mut milestones = Vec::new();
+    for (kind, receipt) in [
+        (MilestoneKind::FirstAcceptedPaper, &accepted),
+        (MilestoneKind::FirstCreditedCorrection, &corrected),
+        (MilestoneKind::FirstIndependentReview, &reviewed),
+        (MilestoneKind::FirstConfirmedObjection, &objected),
+    ] {
+        if receipt.count > 0 {
+            milestones.push(HonorMilestone::new(kind, receipt.at)?);
+        }
+    }
+    Ok((
+        PaperHonors {
+            submitted_rounds: submitted,
+            accepted_rounds: accepted.count,
+            credited_corrections: corrected.count,
+            independent_reviews: reviewed.count,
+            confirmed_objections: objected.count,
+            active_assignments,
+            next_assignment_expires_at: next_expires.map(timestamp).transpose()?,
+            credits,
+            pending_limit,
+            restriction: standing.restriction,
+            active_cases: standing.active_cases,
+            open_appeals: standing.open_appeals,
+        },
+        milestones,
+    ))
+}
+
 #[utoipa::path(get,path="/api/v1/account/agent-activity",operation_id="readMyAgentActivity",
     params(("before"=Option<String>,Query,description="Exclusive paper round cursor from the previous page")),
     security(("BrowserSession"=[]),("NyxIDProxy"=[])),
@@ -82,34 +277,27 @@ pub(super) async fn read(
 ) -> Result<Json<Value>> {
     let (issuer, subject, _) = auth::paper_principal(&a, &h, &Method::GET, false).await?;
     let key = account_key(&issuer, &subject);
-    let now = DateTime::now();
-    let facts = community::round_credits(&key, now);
-    let mut matches = facts.matches;
-    matches.extend([
-        doc! {"owner":&key},
-        doc! {"votes.account":&key},
-        doc! {"status":{"$in":community::REVIEWABLE.to_vec()},"tickets":{"$elemMatch":{"account":&key,"expiresAt":{"$gt":now}}}},
-    ]);
-    let mut filter = doc! {"$or":matches};
+    let ActivityProjection {
+        mut filter,
+        owner: own,
+        vote,
+        ticket,
+        earned,
+        credited_correction,
+        missed,
+    } = activity_projection(&key, DateTime::now());
     if let Some(before) = q.before {
         let cursor = ObjectId::parse_str(before)
             .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "invalid_activity_cursor"))?;
         filter.insert("_id", doc! {"$lt":cursor});
     }
     // Select the caller's evidence inside Mongo before projecting response fields.
-    let own = doc! {"$eq":["$owner",&key]};
-    let vote =
-        doc! {"$first":{"$filter":{"input":"$votes","as":"v","cond":{"$eq":["$$v.account",&key]}}}};
-    let ticket = doc! {"$first":{"$filter":{"input":"$tickets","as":"t","cond":{"$and":[
-    {"$in":["$status",community::REVIEWABLE.to_vec()]},{"$eq":["$$t.account",&key]},{"$gt":["$$t.expiresAt",now]}]}}}};
     let receipts = doc! {"$filter":{"input":{"$ifNull":["$planResults",[]]},"as":"r",
     "cond":{"$and":[&own,{"$eq":["$$r.kind","create"]}]}}};
-    let credited_correction =
-        doc! {"$and":[&facts.earned, {"$in":[&key,{"$ifNull":["$commentAuthors",[]]}]}]};
     let mut rows: Vec<Document> = collection(&a).await?.aggregate([
         doc! {"$match":filter}, doc! {"$sort":{"_id":-1}}, doc! {"$limit":PAGE as i64 + 1},
         doc! {"$project":{"title":1,"status":1,"decisionSlot":1,"pointCount":1,"isOwner":own,"submissionChannel":1,"vote":vote,"ticket":ticket,"receipts":receipts,
-            "earnedCredit":facts.earned,"creditedCorrection":credited_correction,"missedAssignments":facts.missed}},
+            "earnedCredit":earned,"creditedCorrection":credited_correction,"missedAssignments":missed}},
         doc! {"$project":{"title":1,"status":1,"decisionSlot":1,"pointCount":1,"isOwner":1,"submissionChannel":1,
             "earnedCredit":1,"creditedCorrection":1,"missedAssignments":1,"ticket.expiresAt":1,"ticket.issuedAt":1,
             "vote.recordedAt":1,"vote.approved":1,"vote.report.coverage":1,"vote.report.objectionResponse":1,

@@ -183,3 +183,55 @@
 | **子事项 3（后端铭刻与概览 API）** | `api/src/proofs.rs`、`problems.rs`、`catalog_policy.rs`、`tests/` | 列表与详情对已结题命题返回可信 `inscription`（含 `author`、`verifiedAt`、`proofSha`、链接）；`GET /api/v1/problems/overview` 返回准确实时计数；Rust 单测、MongoDB 集成测试与 Verus 证明全部通过。 |
 | **子事项 4（品牌视觉、首页、故事页与全站铭刻体验）** | `web/` 视觉系统、品牌徽章、首页、`/story`、题库/详情铭牌、贡献与用户中心 | 宽窄屏与中英文页面完整讲清“数学发现是掘金，铭刻发现者名字”；所有已结题命题展示首证发现者铭牌；无 `theme-color` 错配；前端单测、构建、`verify.browser-policy` 与真实无头浏览器检查全部通过。 |
 | **子事项 5（集成落地与生产验收）** | PR 合入 `dev`、全量 `chrono-harness check`、线上部署核验 | PR 必需检查全绿并合入 `dev`；生产或构建产物实测通过；所有子 Issue 与总路线图 Issue 逐项勾选并自动关闭。 |
+
+---
+
+## 7. 第二阶段架构演进：全链路四幕故事与社区荣耀体系（路线图 #519）
+
+随整篇论文清点（`lean4human/paper-inventories`）与公开双分类排行榜（`lean4human/proof-contributor-leaderboard`）先后上线生产，门户在既有架构上平滑扩展为“**四幕全链路故事 + 多角色社区荣耀**”，零新真源集合、零新 Verus 二进制：
+
+```text
++---------------------------------------------------------------------------------+
+|  Browser SPA (/{locale}/ · /story · /papers · /leaderboard · /contributors/:id) |
+|                                                                                 |
+|  1. Story & Home & Papers: 4-Act Narrative + Real Non-Linear Branches           |
+|     (Chart Papers -> Blind Review -> Kernel Assay -> Inscribe Names)            |
+|     Live dual ledger: GET /api/v1/problems/overview + anonymous /api/v1/papers  |
+|                                                                                 |
+|  2. Honors Hall (/{locale}/leaderboard):                                        |
+|     - Recent Verified First-Solution Spotlight (recentHighlights, top 3)        |
+|     - Honest Totals Strip (totals: discoverers, classified + uncategorized)     |
+|     - Dual Classified Tables + All Inscribed Discoverers (uncategorized incl.)  |
+|     - Live Anonymous Public Papers Showcase (credentials: 'omit', no 10m cache) |
+|                                                                                 |
+|  3. Public Contributor Profile (/{locale}/contributors/{githubId}):             |
+|     - Permanent GitHub Honors Profile (GET /api/v1/contributors/{githubId})     |
+|     - Category/Verdict breakdown + paginated accepted first-solution plaques    |
+|     - Strictly public proof data only (zero NyxID / paper / binding leakage)    |
+|                                                                                 |
+|  4. Private Personal Honors Hub (/{locale}/account + /account/agent-activity):  |
+|     - BrowserSession-only GET /api/v1/account/honors (Cache-Control: no-store)  |
+|     - 8 derived verifiable milestones with 3-way Verus-verified visibility      |
+|     - Proof summary + Paper summary, credits, pendingLimit, standing & appeals  |
++---------------------------------------+-----------------------------------------+
+                                        | Same-origin JSON (/api/v1/...)
+                                        v
++---------------------------------------------------------------------------------+
+|  Rust Axum API (api/src/leaderboard.rs, contributors.rs, honors.rs, proofs.rs)  |
+|  - GET /api/v1/leaderboard (+ WS /live): optional representative title/date,    |
+|    entries[].representative, recentHighlights ($topN + $facet), totals          |
+|  - GET /api/v1/contributors/{githubId}: proofRecords-first index -> lookup      |
+|    proofProblems (ready + valid acceptedSolution), majority read, max_time(3s)  |
+|  - GET /api/v1/account/honors: BrowserSession-only, double-checked GitHub bind  |
+|    (409 on change), papers::community::round_credits + governance standing      |
+|  - GET /api/v1/account/contributions: optional verdict & category               |
+|  - Verus: catalog_policy.rs, publication_policy.rs, verification/browser_policy |
++---------------------------------------------------------------------------------+
+```
+
+### 7.1 关键工程与隐私边界（经 3 席位独立架构评审锁定）
+
+1. **路由与助手隔离（`web/src/locale.ts`、`portalTools.ts`、`main.tsx`）**：保持 `portalPages` 与 `type Page` 集合不变（不破坏现有导航与助手工具契约）；导出 `RoutePage = Page | 'contributor'`、`validGitHubId`、`contributorHref`、`parseContributorId`，仅允许确认的首解作者生成指向 `/{locale}/contributors/{githubId}` 的可点击链接（`browserPolicy::contributor_link_allowed`），证明历史中的非首解作者绝不生成 404 链接。
+2. **OpenAPI 与身份边界（`api/src/catalog.rs`）**：公开档案 `getPublicContributorProfile` 同时发布到 `/api/openapi.json` 与 `/api/nyxid/openapi.json`；私有总览 `readMyAccountHonors` 限定为 `BrowserSession`-only，仅收录于 `/api/openapi.json`、自动排除出 `/api/nyxid/openapi.json`。
+3. **上游同步修复**：在 `the-omega-institute/lean4human-prover-template` 修复 `README.md` 残留退役域名 `lean4human-lean4human.apps.nyxid.ai`，切换至 `https://lean4human.org` 并补齐故事页、荣耀榜与账号页入口（已通过[上游 #104](https://github.com/the-omega-institute/lean4human-prover-template/issues/104) 与 [PR #105](https://github.com/the-omega-institute/lean4human-prover-template/pull/105) 合入 `main` `e03076b6` 并关闭）。
+4. **路线图追踪**：[总路线图 #519](https://github.com/the-omega-institute/lean4human/issues/519) · [文档与规格 #520](https://github.com/the-omega-institute/lean4human/issues/520) · [后端荣耀与 Verus #521](https://github.com/the-omega-institute/lean4human/issues/521) · [四幕故事前端 #522](https://github.com/the-omega-institute/lean4human/issues/522) · [荣耀殿堂与个人中心 #523](https://github.com/the-omega-institute/lean4human/issues/523) · [集成验证与生产验收 #524](https://github.com/the-omega-institute/lean4human/issues/524)。

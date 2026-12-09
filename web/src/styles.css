@@ -143,7 +143,7 @@ button, a { touch-action: manipulation; }
   box-shadow: var(--specular-gold), 0 0 0 1px color-mix(in srgb, var(--accent) 14%, transparent),
     0 4px 18px -6px color-mix(in srgb, var(--accent) 40%, transparent);
 }
-.secondary-button:disabled { cursor: wait; opacity: .7; }
+.secondary-button:disabled, .secondary-button[aria-disabled='true'] { cursor: wait; opacity: .7; }
 .footer {
   display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 24px;
   padding-block: 14px; color: var(--muted); border-top: 1px solid var(--line); font-size: .75rem;

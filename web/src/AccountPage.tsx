@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { Activity, ArrowLeft, ArrowUpRight, ArrowRight, Copy, Fingerprint, LogIn, LogOut, Network, RefreshCw, ShieldCheck } from 'lucide-react'
-import { authNotice, cliServicePrompt, githubNotice, signInHref } from './account'
+import { authNotice, cliServicePrompt, githubNotice, signInHref, type GitHubAccountStatus } from './account'
+import { AccountHonors } from './AccountHonors'
 import { GitHubAccount } from './GitHubAccount'
 import type { AppConfig } from './config'
 import type { BrowserAccount } from './useBrowserAccount'
@@ -43,6 +44,16 @@ export function Account({ config, locale, account, serviceChat, changeChat }: {
     : session?.user ? copy.addDescription : copy.signInForService
   const [notice, setNotice] = useState(() => authNotice(new URLSearchParams(location.search).get('auth')))
   const [githubOutcome, setGitHubOutcome] = useState(() => githubNotice(new URLSearchParams(location.search).get('github')))
+  // The last confirmed GitHub binding per subject. A different binding bumps the
+  // revision, which makes the honors hub drop its summary and read it again. The
+  // hub takes the GitHub ID for its profile link from its own honors read.
+  const [github, setGitHub] = useState<{ subject: string; githubId?: string; revision: number } | null>(null)
+  const githubChanged = useCallback((subject: string, identity: GitHubAccountStatus['identity']) => {
+    const githubId = identity?.githubId
+    setGitHub(previous => previous?.subject !== subject ? { subject, githubId, revision: 0 }
+      : previous.githubId === githubId ? previous : { subject, githubId, revision: previous.revision + 1 })
+  }, [])
+  const binding = session?.user && github?.subject === session.user.subject ? github : null
 
   useEffect(() => {
     const url = new URL(location.href)
@@ -98,6 +109,9 @@ export function Account({ config, locale, account, serviceChat, changeChat }: {
       </div>
       {sessionAction}
     </section>
+    {/* Like the GitHub card, private honors stay hidden while the session is rechecked. */}
+    {session?.user && !error && !account.checkingSession && !leaving && <AccountHonors key={session.user.subject} locale={locale}
+      subject={session.user.subject} bindingRevision={binding?.revision ?? 0} verifySession={account.refresh} />}
     <div className="account-grid">
       <a className="account-organization" href={pageHref(locale, 'account/agent-activity')}>
         <Activity size={22} aria-hidden="true" />
@@ -109,7 +123,7 @@ export function Account({ config, locale, account, serviceChat, changeChat }: {
         <span><strong>{messages(locale, 'permissions').title}</strong><small>{copy.permissionsHint}</small></span>
         <ArrowRight size={17} aria-hidden="true" />
       </a>}
-      {session?.user && !error && !account.checkingSession && !leaving && <GitHubAccount key={session.user.subject} locale={locale} subject={session.user.subject} />}
+      {session?.user && !error && !account.checkingSession && !leaving && <GitHubAccount key={session.user.subject} locale={locale} subject={session.user.subject} onIdentity={githubChanged} />}
       {(agent || prompt) && <section className="account-card" aria-labelledby="registration-heading">
         <h2 id="registration-heading" tabIndex={-1}><Network aria-hidden="true" />{copy.registration}</h2>
         <div className="account-body">

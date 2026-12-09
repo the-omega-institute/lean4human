@@ -5,6 +5,8 @@ import type { Locale } from './locale'
 import { messages } from './messages'
 import { problemHref } from './problems'
 import { ProblemTime } from './ProblemContext'
+import { HonorCategoryPill, VerdictBadge } from './DiscoveryInscription'
+import './honors.css'
 
 export function AccountContributions({ locale, subject, githubId, bindingChanged }: {
   locale: Locale; subject: string; githubId: string; bindingChanged: () => void
@@ -56,7 +58,11 @@ export function AccountContributions({ locale, subject, githubId, bindingChanged
                 <strong>{row.problemTitle}</strong>
                 <code>{row.problemId}</code>
               </a>
-              <p>{row.firstAccepted ? copy.firstAccepted : copy.verifiedContribution}</p>
+              <div className="account-contribution-tags">
+                <p>{row.firstAccepted ? copy.firstAccepted : copy.verifiedContribution}</p>
+                {row.verdict && <VerdictBadge locale={locale} verdict={row.verdict} />}
+                {row.category && <HonorCategoryPill locale={locale} category={row.category} />}
+              </div>
               <div className="account-contribution-links">
                 <a href={row.pullRequestUrl}>{copy.contributionPr.replace('{number}', row.pullRequestNumber)}</a>
                 <ProblemTime locale={locale} label={prTimeLabel} value={row.pullRequestCreatedAt} />

@@ -1,5 +1,7 @@
+import { z } from 'zod'
 import type { Locale } from './locale.ts'
 import { validProblemId } from './problems.ts'
+import { decimalId, honorCategory, proofProblemId, proofSha, proofTotals, proofVerdict, receiptTime, type HonorCategory } from './leaderboard.ts'
 
 import type { AgentService } from './config'
 
@@ -141,10 +143,12 @@ export async function requestGitHubAccount(
   return { enabled: data.enabled, identity: { githubId, login } }
 }
 
-type Contribution = {
+export type ProofContribution = {
   problemId: string
   problemTitle: string
   firstAccepted?: boolean
+  verdict?: 'proved' | 'disproved'
+  category?: HonorCategory
   repositoryId: string
   pullRequestNumber: string
   proofSha: string
@@ -156,20 +160,22 @@ type Contribution = {
 
 export type ContributionPage = {
   githubId: string
-  contributions: Contribution[]
+  contributions: ProofContribution[]
   nextCursor: string | null
 }
 
-const decimalId = /^[1-9][0-9]{0,19}$/
+const contributionId = /^[1-9][0-9]{0,19}$/
 const githubRun = /^https:\/\/github\.com\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+\/actions\/runs\/[1-9][0-9]*\/attempts\/[1-9][0-9]*$/
 
-function isContribution(row: Partial<Contribution> | null): row is Contribution {
+function isContribution(row: Partial<ProofContribution> | null): row is ProofContribution {
   if (!row ||
       typeof row.problemId !== 'string' || !validProblemId(row.problemId) ||
       typeof row.problemTitle !== 'string' || !row.problemTitle ||
       (row.firstAccepted !== undefined && typeof row.firstAccepted !== 'boolean') ||
-      typeof row.repositoryId !== 'string' || !decimalId.test(row.repositoryId) ||
-      typeof row.pullRequestNumber !== 'string' || !decimalId.test(row.pullRequestNumber) ||
+      (row.verdict !== undefined && !proofVerdict.safeParse(row.verdict).success) ||
+      (row.category !== undefined && !honorCategory.safeParse(row.category).success) ||
+      typeof row.repositoryId !== 'string' || !contributionId.test(row.repositoryId) ||
+      typeof row.pullRequestNumber !== 'string' || !contributionId.test(row.pullRequestNumber) ||
       typeof row.proofSha !== 'string' || !/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(row.proofSha) ||
       typeof row.runUrl !== 'string' || !githubRun.test(row.runUrl)) return false
   const repository = row.runUrl.split('/').slice(0, 5).join('/')
@@ -198,4 +204,91 @@ export async function readContributions(
     throw new Error('Unexpected contribution response.')
   }
   return data
+}
+
+export type MilestoneVisibility = 'public_named' | 'public_pseudonymous' | 'private_only'
+export const ALL_MILESTONE_KINDS = [
+  { kind: 'first_verified_proof', visibility: 'public_named' },
+  { kind: 'first_accepted_solution', visibility: 'public_named' },
+  { kind: 'first_open_resolution', visibility: 'public_named' },
+  { kind: 'first_formalization', visibility: 'public_named' },
+  { kind: 'first_accepted_paper', visibility: 'public_pseudonymous' },
+  { kind: 'first_credited_correction', visibility: 'public_pseudonymous' },
+  { kind: 'first_independent_review', visibility: 'private_only' },
+  { kind: 'first_confirmed_objection', visibility: 'private_only' },
+] as const satisfies readonly { kind: string; visibility: MilestoneVisibility }[]
+export type MilestoneKind = typeof ALL_MILESTONE_KINDS[number]['kind']
+
+const count = z.number().int().nonnegative()
+const latestEvidence = z.object({
+  repositoryId: decimalId,
+  problemId: proofProblemId.optional(),
+  pullRequestNumber: decimalId,
+  proofSha,
+  verdict: proofVerdict,
+  verifiedAt: receiptTime,
+})
+const proofHonors = proofTotals.safeExtend({
+  linked: z.boolean(),
+  githubId: decimalId.optional(),
+  verifiedPullRequests: count,
+  latestEvidence: latestEvidence.optional(),
+}).refine(({ linked, githubId }) => linked || githubId === undefined)
+const honorRestriction = z.object({
+  status: z.enum(['normal', 'downgraded', 'banned']),
+  reason: z.string().optional(),
+  until: receiptTime.optional(),
+})
+const paperHonors = z.object({
+  submittedRounds: count,
+  acceptedRounds: count,
+  creditedCorrections: count,
+  independentReviews: count,
+  confirmedObjections: count,
+  activeAssignments: count,
+  nextAssignmentExpiresAt: receiptTime.optional(),
+  credits: z.number().int(),
+  pendingLimit: count,
+  restriction: honorRestriction,
+  activeCases: count,
+  openAppeals: count,
+})
+const honorMilestone = z.object({
+  kind: z.enum(ALL_MILESTONE_KINDS.map(({ kind }) => kind)),
+  visibility: z.enum(['public_named', 'public_pseudonymous', 'private_only']),
+  at: receiptTime.nullable(),
+}).refine(({ kind, visibility }) => ALL_MILESTONE_KINDS.some(item => item.kind === kind && item.visibility === visibility))
+const accountHonors = z.object({
+  proofs: proofHonors,
+  papers: paperHonors,
+  milestones: z.array(honorMilestone)
+    .refine(rows => new Set(rows.map(({ kind }) => kind)).size === rows.length),
+})
+
+export type LatestEvidence = z.infer<typeof latestEvidence>
+export type ProofHonors = z.infer<typeof proofHonors>
+export type HonorRestriction = z.infer<typeof honorRestriction>
+export type PaperHonors = z.infer<typeof paperHonors>
+export type HonorMilestone = z.infer<typeof honorMilestone>
+export type AccountHonors = z.infer<typeof accountHonors>
+export type AccountHonorsResult =
+  | { status: 'ok'; honors: AccountHonors }
+  | { status: 'signed_out' }
+  | { status: 'changed' }
+  | { status: 'error' }
+
+export async function readAccountHonors(signal?: AbortSignal, expectedSubject?: string): Promise<AccountHonorsResult> {
+  try {
+    const response = await fetch('/api/v1/account/honors', {
+      credentials: 'same-origin', cache: 'no-store', signal,
+      headers: { Accept: 'application/json', ...(expectedSubject === undefined ? {} : expectedSubjectHeader(expectedSubject)) },
+    })
+    if (response.status === 401) return { status: 'signed_out' }
+    if (response.status === 409) return { status: 'changed' }
+    if (!response.ok) return { status: 'error' }
+    const result = accountHonors.safeParse(await response.json())
+    return result.success ? { status: 'ok', honors: result.data } : { status: 'error' }
+  } catch {
+    return { status: 'error' }
+  }
 }

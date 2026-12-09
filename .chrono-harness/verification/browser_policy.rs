@@ -160,6 +160,28 @@ fn formula_matches(problem: bool, target: bool, baseline: bool, digest: bool) ->
     problem && target && baseline && digest
 }
 
+#[derive(Debug)]
+enum ContributorView { Invalid, Loading, Error, Missing, Profile }
+
+fn contributor_view(valid_id: bool, loading: bool, error: bool, not_found: bool) -> (result: ContributorView)
+    ensures
+        (result is Invalid) == (!valid_id),
+        (result is Loading) == (valid_id && loading),
+        (result is Error) == (valid_id && !loading && error),
+        (result is Missing) == (valid_id && !loading && !error && not_found),
+        (result is Profile) == (valid_id && !loading && !error && !not_found),
+{
+    use ContributorView::*;
+    if !valid_id { Invalid } else if loading { Loading } else if error { Error }
+    else if not_found { Missing } else { Profile }
+}
+
+fn contributor_link_allowed(valid_id: bool, first_accepted: bool) -> (result: bool)
+    ensures result == (valid_id && first_accepted),
+{
+    valid_id && first_accepted
+}
+
 }
 
 #[verifier::external]
@@ -233,5 +255,13 @@ fn main() {
     for mask in 0..(1 << 4) {
         let result = formula_matches(bit(mask, 0), bit(mask, 1), bit(mask, 2), bit(mask, 3));
         println!("formulaMatches {mask} {result:?}");
+    }
+    for mask in 0..(1 << 4) {
+        let result = contributor_view(bit(mask, 0), bit(mask, 1), bit(mask, 2), bit(mask, 3));
+        println!("contributorView {mask} {result:?}");
+    }
+    for mask in 0..(1 << 2) {
+        let result = contributor_link_allowed(bit(mask, 0), bit(mask, 1));
+        println!("contributorLinkAllowed {mask} {result:?}");
     }
 }

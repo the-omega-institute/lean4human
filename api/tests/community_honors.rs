@@ -1,0 +1,685 @@
+use super::*;
+use crate::catalog_policy::{honor_category, proof_honors_totals_consistent, HonorCategory};
+use mongodb::bson::{doc, DateTime, Document};
+
+const HONORS: &str = "/api/v1/account/honors";
+const PROFILE: &str = "/api/v1/contributors";
+const ISSUER: &str = "https://issuer.test";
+const FORMAL: &str = "L4H-20261209-120000-ABCD-Formal";
+const OPEN: &str = "L4H-20261209-120000-ABCE-Open";
+const CONFLICT: &str = "L4H-20261209-120000-ABCF-Conflict";
+const MISSING_FORM: &str = "L4H-20261209-120000-ABDA-Missing";
+
+#[test]
+fn verified_honor_policies_cover_conflicting_forms_and_conservation() {
+    use HonorCategory::*;
+    assert_eq!(honor_category(true, false), Formalization);
+    assert_eq!(honor_category(false, true), OpenResolution);
+    assert_eq!(honor_category(true, true), Uncategorized);
+    assert_eq!(honor_category(false, false), Uncategorized);
+    assert!(proof_honors_totals_consistent(3, 1, 1, 1, 2, 1));
+    assert!(!proof_honors_totals_consistent(3, 1, 1, 1, 1, 1));
+    assert!(!proof_honors_totals_consistent(3, 1, 1, 0, 2, 1));
+    assert!(!proof_honors_totals_consistent(0, u64::MAX, 1, 0, 0, 0));
+    for changed in [true, false] {
+        for earned in [true, false] {
+            for against in [true, false] {
+                assert_eq!(
+                    publication_policy::confirmed_objection_credit(changed, earned, against),
+                    changed && earned && against
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn honors_http_boundaries_and_discovery() {
+    let app = Application::new(defaults(), &settings()).await.unwrap();
+    let guest = HeaderMap::new();
+    for id in [
+        "0",
+        "01",
+        "-1",
+        "%2B1",
+        "x",
+        "18446744073709551616",
+        "%20",
+        "%FF",
+    ] {
+        let path = format!("{PROFILE}/{id}");
+        assert_eq!(
+            expect(&app, M::GET, &path, &guest, Value::Null, 400).await,
+            json!({"error":"invalid_contributor_id"})
+        );
+    }
+    for query in [
+        "limit=0",
+        "limit=51",
+        "limit=01",
+        "limit=1&limit=2",
+        "limit=%2b1",
+        "locale=xx",
+        "before=garbage",
+        "before=-1:L4H-20261209-120000-ABCD-Formal",
+        "before=01:L4H-20261209-120000-ABCD-Formal",
+        "before=1:not-a-problem",
+    ] {
+        let path = format!("{PROFILE}/1?{query}");
+        assert_eq!(
+            expect(&app, M::GET, &path, &guest, Value::Null, 400).await,
+            json!({"error":"invalid_contributor_query"})
+        );
+    }
+    let (status, headers, _) = call(&app, M::GET, HONORS, guest.clone(), Value::Null).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(headers["cache-control"], "no-store");
+    let full = expect(&app, M::GET, "/api/openapi.json", &guest, Value::Null, 200).await;
+    let nyx = expect(
+        &app,
+        M::GET,
+        "/api/nyxid/openapi.json",
+        &guest,
+        Value::Null,
+        200,
+    )
+    .await;
+    for document in [&full, &nyx] {
+        assert_eq!(
+            document["paths"]["/api/v1/contributors/{githubId}"]["get"]["operationId"],
+            "getPublicContributorProfile"
+        );
+    }
+    let operation = &full["paths"][HONORS]["get"];
+    assert_eq!(operation["operationId"], "readMyAccountHonors");
+    assert_eq!(operation["security"], json!([{"BrowserSession":[]}]));
+    assert!(nyx["paths"].get(HONORS).is_none());
+    for schema in [
+        "PublicContributorProfile",
+        "ContributorWork",
+        "AccountHonors",
+        "ProofHonors",
+        "PaperHonors",
+        "HonorRestriction",
+        "HonorCategory",
+        "MilestoneKind",
+        "MilestoneVisibility",
+        "RepresentativeSolution",
+        "RecentHighlight",
+        "LeaderboardTotals",
+    ] {
+        assert!(
+            full["components"]["schemas"][schema].is_object(),
+            "{schema}"
+        );
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn honors_rejects_an_authenticated_nyxid_proxy() {
+    let (mut env, db) = mongo_fixture().await;
+    env.extend([
+        ("NYXID_SERVICE_ID".into(), "service".into()),
+        ("NYXID_JWT_ISSUER".into(), ISSUER.into()),
+        ("NYXID_JWKS_URL".into(), format!("{ISSUER}/keys")),
+        ("NYXID_JWT_AUDIENCE".into(), "portal".into()),
+    ]);
+    let mut keys = MockServer::start(Router::new().route("/keys", get(jwks))).await;
+    let mut app = Application::new(defaults(), &env).await.unwrap();
+    Arc::get_mut(&mut app)
+        .unwrap()
+        .identity
+        .test_key_url(keys.url.join("keys").unwrap());
+
+    let claims = json!({"iss":ISSUER, "aud":"portal", "sub":"ada", "nyx_service_id":"service",
+        "iat":now(), "exp":now()+60, "jti":ObjectId::new().to_hex()});
+    let token: axum::http::HeaderValue = signed(&claims).parse().unwrap();
+    let mut proxy = HeaderMap::new();
+    proxy.insert("x-nyxid-identity-token", token.clone());
+    expect(&app, M::GET, HONORS, &proxy, Value::Null, 401).await;
+    let mut mixed = browser(&app, "ada", None);
+    mixed.insert("x-nyxid-identity-token", token);
+    expect(&app, M::GET, HONORS, &mixed, Value::Null, 401).await;
+    assert_eq!(
+        expect(&app, M::GET, "/api/v1/me", &proxy, Value::Null, 200).await,
+        json!({"subject":"ada", "serviceId":"service"})
+    );
+    keys.task.abort();
+    assert!((&mut keys.task).await.unwrap_err().is_cancelled());
+    db.drop().await.unwrap();
+}
+
+fn proof_pair(
+    seq: u64,
+    second: u32,
+    problem_id: &str,
+    author: &str,
+    tags: &[&str],
+    verdict: &str,
+) -> (Document, Document) {
+    let repository_id = seq.to_string();
+    let mut problem =
+        super::github_tests::problem(problem_id, "ready", &repository_id, &format!("proof-{seq}"));
+    let id = ObjectId::parse_str(format!("{second:08x}{seq:016x}")).unwrap();
+    let mut proof = super::github_tests::proof(
+        &repository_id,
+        "42",
+        author,
+        &repository_id,
+        1,
+        &"b".repeat(40),
+    );
+    proof.extend(doc! {"_id":id, "problemId":problem_id, "verdict":verdict,
+        "author":{"githubId":author, "login":format!("user-{author}"), "subject":"private-proof-marker"}});
+    problem.extend(doc! {
+        "proofDecision":id, "acceptedSolution":{"proofId":id,"mergeSha":"c".repeat(40)},
+        "tags":tags.iter().map(|key| doc! {"category":"form", "key":*key}).collect::<Vec<_>>(),
+        "translations":{"en":{"title":"English title"},"zh":{"title":"中文题名"}},
+        "publishedAt":DateTime::from_millis(1000),
+    });
+    (problem, proof)
+}
+
+async fn seed_proofs(db: &mongodb::Database) {
+    let mut pairs = vec![
+        proof_pair(1, 4, FORMAL, "42", &["proved-in-source"], "proved"),
+        proof_pair(
+            2,
+            4,
+            OPEN,
+            "42",
+            &["conjecture", "open-question"],
+            "disproved",
+        ),
+        proof_pair(
+            3,
+            4,
+            CONFLICT,
+            "42",
+            &["conjecture", "proved-in-source"],
+            "proved",
+        ),
+        proof_pair(4, 3, MISSING_FORM, "43", &[], "proved"),
+    ];
+    pairs[0].0.insert(
+        "references",
+        [doc! {
+            "citation": "Source", "locator": "Theorem 1", "role": "written-proof",
+            "contribution": {"kind": "formalized-proof", "proofSha": "b".repeat(40),
+                "explanation": {"en": "Formalized the proof", "zh": "形式化了原证明"}},
+        }],
+    );
+    pairs[0]
+        .1
+        .insert("pullRequestCreatedAt", "2026-12-09T04:00:00z");
+    pairs[2].0.insert(
+        "translations",
+        doc! {"en":{"title":""},"zh":{"title":" \t"}},
+    );
+    for (offset, bad_field) in [
+        "url",
+        "baseline",
+        "merge",
+        "pointer",
+        "draft",
+        "missing-decision",
+        "invalid-decision",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let problem_id = format!("L4H-20261209-120000-{:04X}-Excluded", offset + 32);
+        let (mut problem, mut proof) =
+            proof_pair(10 + offset as u64, 10, &problem_id, "44", &[], "proved");
+        match bad_field {
+            "url" => problem
+                .get_document_mut("repository")
+                .unwrap()
+                .insert("url", "https://github.com.attacker.invalid/lean4human/repo"),
+            "baseline" => proof.insert("baselineSha", "d".repeat(40)),
+            "merge" => problem
+                .get_document_mut("acceptedSolution")
+                .unwrap()
+                .insert("mergeSha", "invalid"),
+            "pointer" => problem.remove("acceptedSolution"),
+            "draft" => problem.insert("stage", "draft"),
+            "missing-decision" => problem.remove("proofDecision"),
+            "invalid-decision" => problem.insert("proofDecision", ObjectId::new()),
+            _ => unreachable!(),
+        };
+        pairs.push((problem, proof));
+    }
+    let (problems, mut proofs): (Vec<_>, Vec<_>) = pairs.into_iter().unzip();
+    let mut duplicate = proofs[0].clone();
+    duplicate.insert(
+        "_id",
+        ObjectId::parse_str("000000050000000000000001").unwrap(),
+    );
+    duplicate.insert("runId", "90");
+    duplicate.insert("proofSha", "d".repeat(40));
+    proofs.push(duplicate);
+    db.collection::<Document>("proofProblems")
+        .insert_many(problems)
+        .await
+        .unwrap();
+    db.collection::<Document>("proofRecords")
+        .insert_many(proofs)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn public_honors_share_the_verified_receipts_and_page_stably() {
+    let (env, db) = mongo_fixture().await;
+    seed_proofs(&db).await;
+    let app = Application::new(defaults(), &env).await.unwrap();
+    app.leaderboard.wait_for_startup().await;
+    let guest = HeaderMap::new();
+    let board = expect(
+        &app,
+        M::GET,
+        "/api/v1/leaderboard",
+        &guest,
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(
+        board["totals"],
+        json!({"discoverers":2, "acceptedSolutions":4,
+        "formalizations":1,"openResolutions":1,"uncategorized":2})
+    );
+    assert_eq!(
+        board["entries"][1]["representative"],
+        json!({"problemId":MISSING_FORM,
+        "titleEn":"English title","titleZh":"中文题名","verifiedAt":"1970-01-01T00:00:03Z","verdict":"proved"})
+    );
+    let highlights = board["recentHighlights"].as_array().unwrap();
+    assert_eq!(
+        highlights
+            .iter()
+            .map(|row| row["problemId"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        [FORMAL, OPEN, CONFLICT]
+    );
+    assert_eq!(highlights[2]["category"], "uncategorized");
+    assert_eq!(
+        highlights[2]["author"],
+        json!({"githubId":"42","login":"user-42"})
+    );
+    assert_eq!(highlights[0]["proofSha"], "b".repeat(40));
+    assert_eq!(highlights[0]["pullRequestNumber"], "42");
+    assert!(highlights[2].get("titleEn").is_none());
+    assert!(highlights[2].get("titleZh").is_none());
+
+    let absent = format!("{PROFILE}/44");
+    db.run_command(doc! {"profile":2}).await.unwrap();
+    assert_eq!(
+        expect(&app, M::GET, &absent, &guest, Value::Null, 404).await,
+        json!({"error":"contributor_not_found"})
+    );
+    let profile = format!("{PROFILE}/42");
+    let first = expect(
+        &app,
+        M::GET,
+        &format!("{profile}?limit=2"),
+        &guest,
+        Value::Null,
+        200,
+    )
+    .await;
+    db.run_command(doc! {"profile":0}).await.unwrap();
+    let logged = db.collection::<Document>("system.profile");
+    assert_eq!(
+        logged
+            .count_documents(
+                doc! {"command.createIndexes":{"$in":["proofProblems", "proofRecords"]}}
+            )
+            .await
+            .unwrap(),
+        0
+    );
+    let command = logged
+        .find_one(doc! {"command.aggregate":"proofRecords"})
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        command
+            .get_document("command")
+            .unwrap()
+            .get_document("readConcern")
+            .unwrap()
+            .get_str("level")
+            .unwrap(),
+        "majority"
+    );
+    let private_namespaces = ["papers", "paperCases", "githubBindings", "githubIdentities"]
+        .map(|name| format!("{}.{name}", db.name()));
+    assert_eq!(
+        logged
+            .count_documents(doc! {"ns":{"$in":private_namespaces}})
+            .await
+            .unwrap(),
+        0,
+    );
+    assert_eq!(first["githubId"], "42");
+    assert_eq!(first["login"], "user-42");
+    assert_eq!(
+        first["summary"],
+        json!({"acceptedSolutions":3,"formalizations":1,"openResolutions":1,
+        "uncategorized":1,"proved":2,"disproved":1})
+    );
+    assert_eq!(first["works"][0]["problemId"], FORMAL);
+    assert_eq!(first["works"][0]["title"], "English title");
+    assert_eq!(
+        first["works"][0]["literature"]["contribution"]["explanation"],
+        "Formalized the proof"
+    );
+    let localized = expect(
+        &app,
+        M::GET,
+        &format!("{profile}?locale=zh&limit=1"),
+        &guest,
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(localized["works"][0]["problemId"], FORMAL);
+    assert_eq!(localized["works"][0]["title"], "中文题名");
+    assert_eq!(
+        localized["works"][0]["literature"]["contribution"]["explanation"],
+        "形式化了原证明"
+    );
+    assert_eq!(first["works"][0]["category"], "formalization");
+    assert_eq!(first["works"][0]["inscription"]["proofSha"], "b".repeat(40));
+    assert_eq!(
+        first["works"][0]["inscription"]["pullRequestCreatedAt"],
+        "2026-12-09T04:00:00Z"
+    );
+    assert_eq!(first["works"][1]["problemId"], OPEN);
+    assert_eq!(first["works"][1]["status"], "disproved");
+    assert_eq!(first["works"][1]["category"], "open-resolution");
+    assert!(!first.to_string().contains("private-proof-marker"));
+    let next = format!(
+        "{profile}?limit=2&before={}",
+        first["nextBefore"].as_str().unwrap()
+    );
+    let tail = expect(&app, M::GET, &next, &guest, Value::Null, 200).await;
+    assert_eq!(tail["summary"], first["summary"]);
+    assert_eq!(tail["works"].as_array().unwrap().len(), 1);
+    assert_eq!(tail["works"][0]["problemId"], CONFLICT);
+    assert_eq!(tail["works"][0]["category"], "uncategorized");
+    assert!(tail.get("nextBefore").is_none());
+    app.store.initialize_catalog_indexes().await.unwrap();
+    for (collection, index) in [
+        ("proofProblems", "acceptedSolution.proofId_1"),
+        (
+            "proofRecords",
+            "author.githubId_1_repositoryId_1_pullRequestNumber_1",
+        ),
+    ] {
+        let indexes = db
+            .collection::<Document>(collection)
+            .list_index_names()
+            .await
+            .unwrap();
+        assert!(indexes.iter().any(|name| name == index), "{indexes:?}");
+    }
+    app.catalog_overview.refresh(DateTime::now()).await.unwrap();
+    let overview = expect(
+        &app,
+        M::GET,
+        "/api/v1/problems/overview",
+        &guest,
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(overview["unprovedProblems"], 3);
+    assert_eq!(overview["inscribedDiscoverers"], 2);
+    db.drop().await.unwrap();
+}
+
+fn binding() -> Document {
+    doc! {"issuer":ISSUER,"subject":"ada","githubId":"42","login":"bound-ada"}
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn private_honors_preserve_paper_balance_and_dated_receipt_privacy() {
+    let (env, db) = mongo_fixture().await;
+    seed_proofs(&db).await;
+    let app = Application::new(defaults(), &env).await.unwrap();
+    let browser = browser(&app, "ada", None);
+    let key = auth::sha256(&json!([ISSUER, "ada"]).to_string());
+    let other = auth::sha256(&json!([ISSUER, "someone-else"]).to_string());
+    let base = |owner: &str, status: &str, title: &str| {
+        doc! {
+            "_id":ObjectId::new(), "title":title, "pointCount":0, "status":status, "owner":owner,
+            "votes":[], "tickets":[], "credits":[],
+        }
+    };
+    let merged = DateTime::from_millis(15_000);
+    let mut accepted = base(&key, "completed", "My completed paper");
+    accepted.extend(doc! {"credits":[&key], "milestones":[{"status":"verified","at":merged}]});
+    let mut correction = base(&other, "returned", "Restricted correction title");
+    correction.extend(doc! {"credits":[&key], "commentAuthors":[&key],
+    "milestones":[{"status":"verified","at":DateTime::from_millis(1000)}]});
+    let correction_oid = correction.get_object_id("_id").unwrap().to_hex();
+    let mut round_rows = vec![accepted, correction];
+    for (status, credit, approved) in [
+        ("changes-requested", true, Some(false)),
+        ("changes-requested", false, Some(false)),
+        ("changes-requested", true, Some(true)),
+        ("completed", true, Some(false)),
+        ("changes-requested", true, None),
+    ] {
+        let mut review = base(&other, status, "Confidential review title");
+        let mut vote = doc! {"account": &key, "report":{"coverage":"Private review content"}};
+        if let Some(value) = approved {
+            vote.insert("approved", value);
+        }
+        if !credit {
+            vote.insert("recordedAt", DateTime::from_millis(3000));
+        }
+        review.insert("votes", [vote]);
+        if credit {
+            review.insert("credits", [&key]);
+        }
+        if status == "changes-requested" && credit && approved == Some(false) {
+            review.insert(
+                "milestones",
+                [doc! {"status":"changes-requested", "at":merged}],
+            );
+        }
+        round_rows.push(review);
+    }
+    let expires = DateTime::from_millis(DateTime::now().timestamp_millis() + 3_600_000);
+    let mut assignment = base(&other, "pending", "Assigned round");
+    assignment.extend(doc! {
+        "tickets":[{"account":&key,"expiresAt":expires,"timeoutPenalty":1},
+            {"account":&key,"expiresAt":DateTime::from_millis(2000),"timeoutPenalty":1}],
+    });
+    round_rows.push(assignment);
+    db.collection::<Document>("papers")
+        .insert_many(round_rows)
+        .await
+        .unwrap();
+    db.collection::<Document>("paperCases").insert_many([
+        doc! {"eventKey":"ada-sanction","account":&key,"kind":"sanction","active":true,"restriction":"downgraded",
+            "severity":1,"appealStatus":"pending","reason":"Review quality","until":expires},
+        doc! {"eventKey":"other-sanction","account":&other,"kind":"sanction","active":true,"restriction":"banned","severity":2},
+    ]).await.unwrap();
+
+    let (status, headers, unbound) = call(&app, M::GET, HONORS, browser.clone(), Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{unbound}");
+    assert_eq!(headers["cache-control"], "no-store");
+    assert_eq!(
+        unbound["proofs"],
+        json!({"linked":false,"verifiedPullRequests":0,
+        "acceptedSolutions":0,"formalizations":0,"openResolutions":0,"uncategorized":0,"proved":0,"disproved":0})
+    );
+    assert_eq!(
+        unbound["papers"],
+        json!({"submittedRounds":1,"acceptedRounds":1,"creditedCorrections":1,
+        "independentReviews":5,"confirmedObjections":1,"activeAssignments":1,
+        "nextAssignmentExpiresAt":expires.try_to_rfc3339_string().unwrap(),
+        "credits":5,"pendingLimit":1,"restriction":{"status":"downgraded","reason":"Review quality",
+            "until":expires.try_to_rfc3339_string().unwrap()},"activeCases":1,"openAppeals":1})
+    );
+    let activity = expect(
+        &app,
+        M::GET,
+        "/api/v1/account/agent-activity",
+        &browser,
+        Value::Null,
+        200,
+    )
+    .await;
+    let balance_only = activity["papers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|round| round["id"] == correction_oid)
+        .unwrap();
+    assert_eq!(balance_only["balanceOnly"], true);
+    assert!(balance_only.get("title").is_none());
+    assert!(!unbound.to_string().contains("Confidential review title"));
+    assert!(!unbound.to_string().contains("Restricted correction title"));
+    assert!(!unbound.to_string().contains("Private review content"));
+
+    db.collection::<Document>("githubIdentities")
+        .insert_one(binding())
+        .await
+        .unwrap();
+    let linked = expect(&app, M::GET, HONORS, &browser, Value::Null, 200).await;
+    assert_eq!(linked["papers"], unbound["papers"]);
+    assert_eq!(linked["proofs"]["linked"], true);
+    assert_eq!(linked["proofs"]["githubId"], "42");
+    assert_eq!(linked["proofs"]["verifiedPullRequests"], 3);
+    assert_eq!(linked["proofs"]["acceptedSolutions"], 3);
+    assert_eq!(
+        linked["proofs"]["latestEvidence"]["proofSha"],
+        "d".repeat(40)
+    );
+    let milestones = linked["milestones"].as_array().unwrap();
+    assert_eq!(milestones.len(), 8);
+    for (kind, visibility, at) in [
+        (
+            "first_verified_proof",
+            "public_named",
+            Some("1970-01-01T00:00:04Z"),
+        ),
+        (
+            "first_accepted_solution",
+            "public_named",
+            Some("1970-01-01T00:00:04Z"),
+        ),
+        (
+            "first_open_resolution",
+            "public_named",
+            Some("1970-01-01T00:00:04Z"),
+        ),
+        (
+            "first_formalization",
+            "public_named",
+            Some("1970-01-01T00:00:04Z"),
+        ),
+        (
+            "first_accepted_paper",
+            "public_pseudonymous",
+            Some("1970-01-01T00:00:15Z"),
+        ),
+        ("first_credited_correction", "public_pseudonymous", None),
+        ("first_independent_review", "private_only", None),
+        (
+            "first_confirmed_objection",
+            "private_only",
+            Some("1970-01-01T00:00:15Z"),
+        ),
+    ] {
+        assert!(
+            milestones.contains(&json!({"kind":kind,"visibility":visibility,"at":at})),
+            "{kind}: {milestones:?}"
+        );
+    }
+    let contributions = expect(
+        &app,
+        M::GET,
+        "/api/v1/account/contributions",
+        &browser,
+        Value::Null,
+        200,
+    )
+    .await;
+    let contributions = contributions["contributions"].as_array().unwrap();
+    assert_eq!(contributions.len(), 3);
+    assert_eq!(contributions[0]["proofSha"], "b".repeat(40));
+    assert_eq!(contributions[0]["category"], "formalization");
+    assert_eq!(contributions[1]["verdict"], "disproved");
+    assert_eq!(contributions[1]["category"], "open-resolution");
+    assert_eq!(contributions[2]["category"], "uncategorized");
+    db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn honors_rejects_binding_changes_while_the_paper_query_is_pending() {
+    let app = mongo_app().await;
+    let headers = browser(&app, "ada", None);
+    let (_, session) = auth::verified_browser_session(&app, &headers).unwrap();
+    let identities = app.store.db.collection::<Document>("githubIdentities");
+    for (initially_bound, replacement) in [
+        (true, None),
+        (true, Some("43")),
+        (true, Some("42")),
+        (false, Some("42")),
+    ] {
+        if initially_bound {
+            identities.insert_one(binding()).await.unwrap();
+        }
+        let (proof_finished, wait_for_proof) = tokio::sync::oneshot::channel();
+        let read_papers = async {
+            if initially_bound {
+                wait_for_proof.await.unwrap();
+                identities.delete_one(doc! {"githubId":"42"}).await.unwrap();
+            }
+            if let Some(replacement) = replacement {
+                let mut row = binding();
+                row.insert("githubId", replacement);
+                identities.insert_one(row).await.unwrap();
+            }
+            papers::activity::honors(&app, &session.issuer, &session.subject).await
+        };
+        let response = honors::collect_honors(
+            &app,
+            &session,
+            |id| {
+                let app = &app;
+                async move {
+                    assert!(initially_bound);
+                    assert_eq!(id, "42");
+                    let proof = honors::proof_honors(app, &id).await.unwrap();
+                    proof_finished.send(()).unwrap();
+                    Ok(proof)
+                }
+            },
+            read_papers,
+        )
+        .await
+        .into_response();
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        let body = axum::body::to_bytes(response.into_body(), 1024)
+            .await
+            .unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&body).unwrap(),
+            json!({"error":"github_binding_changed"})
+        );
+        identities.delete_many(doc! {}).await.unwrap();
+    }
+    app.store.db.drop().await.unwrap();
+}

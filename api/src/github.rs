@@ -12,7 +12,7 @@ use axum::{
     http::{header::USER_AGENT, Method},
 };
 use mongodb::{
-    bson::{doc, DateTime},
+    bson::{doc, oid::ObjectId, DateTime},
     error::{ErrorKind, WriteFailure},
     options::IndexOptions,
     Collection, Database, IndexModel,
@@ -117,6 +117,14 @@ pub(crate) struct Identity {
     /// GitHub's positive numeric user ID, preserved as a decimal string.
     pub github_id: String,
     pub login: String,
+}
+
+#[derive(Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Binding {
+    #[serde(rename = "_id")]
+    id: ObjectId,
+    pub(crate) github_id: String,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -252,6 +260,19 @@ impl GitHub {
             .identities()
             .await?
             .find_one(principal(session))
+            .await?)
+    }
+
+    pub(crate) async fn binding(
+        &self,
+        session: &VerifiedBrowserSession,
+    ) -> Result<Option<Binding>> {
+        Ok(self
+            .identities()
+            .await?
+            .clone_with_type::<Binding>()
+            .find_one(principal(session))
+            .projection(doc! {"_id": 1, "githubId": 1})
             .await?)
     }
 

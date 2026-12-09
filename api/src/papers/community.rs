@@ -5,8 +5,11 @@ use mongodb::bson::{Bson, DateTime};
 #[path = "governance.rs"]
 mod governance;
 pub(super) use governance::{
-    account_status, can_report_concern, credits, round_credits, submission_limit,
+    account_status, can_report_concern, credits, honor_standing, limit_for, round_credits,
+    submission_limit,
 };
+
+pub(crate) use governance::HonorRestriction;
 
 pub(super) const REVIEWABLE: [&str; 2] = ["pending", "adjudicating"];
 const REVOKED: ApiError = ApiError(StatusCode::FORBIDDEN, "paper_participation_restricted");

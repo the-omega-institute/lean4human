@@ -82,7 +82,11 @@ pub(in crate::papers) async fn credits(rounds: &Collection<Document>, key: &str)
 }
 
 pub(in crate::papers) async fn submission_limit(a: &App, key: &str, credits: i64) -> Result<i32> {
-    let standing = match restriction(a, key).await?.as_str() {
+    limit_for(&restriction(a, key).await?, credits)
+}
+
+pub(in crate::papers) fn limit_for(restriction: &str, credits: i64) -> Result<i32> {
+    let standing = match restriction {
         "normal" => policy::Standing::Normal,
         "downgraded" => policy::Standing::Downgraded,
         "banned" => policy::Standing::Banned,
@@ -90,6 +94,66 @@ pub(in crate::papers) async fn submission_limit(a: &App, key: &str, credits: i64
     };
     Ok(policy::submission_limit(standing, credits))
 }
+
+#[derive(Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct HonorRestriction {
+    pub(in crate::papers) status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(format = DateTime)]
+    until: Option<String>,
+}
+
+pub(in crate::papers) struct HonorStanding {
+    pub restriction: HonorRestriction,
+    pub active_cases: u64,
+    pub open_appeals: u64,
+}
+
+pub(in crate::papers) async fn honor_standing(a: &App, key: &str) -> Result<HonorStanding> {
+    let mut rows = cases(a)
+        .find(doc! {"kind": "sanction", "account": key,
+            "$or": [{"active": true}, {"appealStatus": "pending"}]})
+        .sort(doc! {"active": -1, "severity": -1, "_id": -1})
+        .projection(doc! {"_id": 0, "active": 1, "appealStatus": 1, "restriction": 1, "reason": 1, "until": 1})
+        .max_time(std::time::Duration::from_secs(3))
+        .await?;
+    let mut restriction = None;
+    let mut active_cases = 0;
+    let mut open_appeals = 0;
+    while let Some(row) = rows.try_next().await? {
+        if row.get_str("appealStatus").ok() == Some("pending") {
+            open_appeals += 1;
+        }
+        if row.get_bool("active").ok() == Some(true) {
+            active_cases += 1;
+            if restriction.is_none() {
+                restriction = Some(HonorRestriction {
+                    status: text_field(&row, "restriction")?.into(),
+                    reason: row.get_str("reason").ok().map(str::to_owned),
+                    until: row
+                        .get_datetime("until")
+                        .ok()
+                        .map(|at| at.try_to_rfc3339_string())
+                        .transpose()
+                        .map_err(|_| DATA)?,
+                });
+            }
+        }
+    }
+    Ok(HonorStanding {
+        restriction: restriction.unwrap_or(HonorRestriction {
+            status: "normal".into(),
+            reason: None,
+            until: None,
+        }),
+        active_cases,
+        open_appeals,
+    })
+}
+
 fn case_view(row: &Document) -> Result<Value> {
     let mut v = json!({"id":id(row)?});
     for field in [

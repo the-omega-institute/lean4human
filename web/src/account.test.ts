@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { authNotice, cliServicePrompt, githubNotice, readContributions, requestGitHubAccount, requestSession, signInHref, updateBrowserAccount } from './account.ts'
+import { ALL_MILESTONE_KINDS, authNotice, cliServicePrompt, githubNotice, readAccountHonors, readContributions, requestGitHubAccount, requestSession, signInHref, updateBrowserAccount, type AccountHonors } from './account.ts'
 
 import en from './messages/en/account.json' with { type: 'json' }
 import zh from './messages/zh/account.json' with { type: 'json' }
@@ -169,6 +169,116 @@ test('a stale binding or malformed positive proof cannot reach the account UI', 
   await assert.rejects(readContributions('ada', githubId, {
     locale: 'en', request: async () => Response.json({ error: 'sign_in_required' }, { status: 401 }),
   }), /401/)
+})
+
+test('proof contributions preserve optional verdicts and honors categories', async () => {
+  const read = (contributions: unknown[]) => readContributions('ada', githubId, {
+    locale: 'en', request: async () => Response.json({ githubId, contributions, nextCursor: null }),
+  })
+  const contributions = [
+    proof,
+    { ...proof, firstAccepted: true, verdict: 'proved', category: 'formalization' },
+    { ...proof, firstAccepted: false, verdict: 'disproved', category: 'uncategorized' },
+  ]
+  assert.deepEqual((await read(contributions)).contributions, contributions)
+  for (const fields of [{ verdict: 'unproved' }, { verdict: null }, { category: 'open_resolution' }, { category: null }]) {
+    await assert.rejects(read([{ ...proof, ...fields }]), /Unexpected contribution/)
+  }
+})
+
+const verifiedAt = '2026-12-09T05:00:00Z'
+const unlinkedHonors: AccountHonors = {
+  proofs: {
+    linked: false, verifiedPullRequests: 0, acceptedSolutions: 0, formalizations: 0,
+    openResolutions: 0, uncategorized: 0, proved: 0, disproved: 0,
+  },
+  papers: {
+    submittedRounds: 0, acceptedRounds: 0, creditedCorrections: 0, independentReviews: 0,
+    confirmedObjections: 0, activeAssignments: 0, credits: 0, pendingLimit: 5,
+    restriction: { status: 'normal' }, activeCases: 0, openAppeals: 0,
+  },
+  milestones: [],
+}
+const linkedHonors: AccountHonors = {
+  proofs: {
+    ...unlinkedHonors.proofs, linked: true, githubId, verifiedPullRequests: 2, acceptedSolutions: 1, openResolutions: 1, disproved: 1,
+    latestEvidence: {
+      repositoryId: proof.repositoryId, problemId: proof.problemId, pullRequestNumber: '42', proofSha: sha,
+      verdict: 'disproved', verifiedAt,
+    },
+  },
+  papers: {
+    ...unlinkedHonors.papers, submittedRounds: 1, acceptedRounds: 1, creditedCorrections: 1, independentReviews: 1,
+    confirmedObjections: 1, activeAssignments: 1, nextAssignmentExpiresAt: '2026-12-10T05:00:00Z',
+    credits: -1, pendingLimit: 1, restriction: { status: 'downgraded', reason: 'Duplicate submission', until: '2026-12-11T05:00:00Z' },
+    activeCases: 1, openAppeals: 1,
+  },
+  milestones: [
+    { kind: 'first_verified_proof', visibility: 'public_named', at: verifiedAt },
+    { kind: 'first_accepted_solution', visibility: 'public_named', at: verifiedAt },
+    { kind: 'first_open_resolution', visibility: 'public_named', at: verifiedAt },
+    { kind: 'first_accepted_paper', visibility: 'public_pseudonymous', at: null },
+    { kind: 'first_credited_correction', visibility: 'public_pseudonymous', at: null },
+    { kind: 'first_independent_review', visibility: 'private_only', at: verifiedAt },
+    { kind: 'first_confirmed_objection', visibility: 'private_only', at: null },
+  ],
+}
+
+test('private account honors use the expected subject and read linked, restricted and unlinked accounts', async t => {
+  const signal = new AbortController().signal
+  const linkedWithoutId = { ...linkedHonors, proofs: { ...linkedHonors.proofs, githubId: undefined } }
+  const responses = [linkedHonors, unlinkedHonors, linkedWithoutId]
+  const fetch = t.mock.method(globalThis, 'fetch', async (_input: RequestInfo | URL, _init?: RequestInit) => {
+    return Response.json(responses.shift())
+  })
+  assert.deepEqual(await readAccountHonors(signal, 'Ada/甲'), { status: 'ok', honors: linkedHonors })
+  assert.deepEqual(await readAccountHonors(), { status: 'ok', honors: unlinkedHonors })
+  const olderLinked = await readAccountHonors()
+  assert.equal(olderLinked.status, 'ok')
+  assert.equal(olderLinked.honors.proofs.githubId, undefined)
+  const [url, init] = fetch.mock.calls[0].arguments
+  assert.equal(url, '/api/v1/account/honors')
+  assert.equal(init?.credentials, 'same-origin')
+  assert.equal(init?.cache, 'no-store')
+  assert.equal(init?.signal, signal)
+  assert.equal(new Headers(init?.headers).get('X-Chrono-Expected-Subject'), 'Ada%2F%E7%94%B2')
+  assert.equal(new Headers(fetch.mock.calls[1].arguments[1]?.headers).has('X-Chrono-Expected-Subject'), false)
+  assert.deepEqual(ALL_MILESTONE_KINDS.map(({ kind, visibility }) => [kind, visibility]), [
+    ['first_verified_proof', 'public_named'],
+    ['first_accepted_solution', 'public_named'],
+    ['first_open_resolution', 'public_named'],
+    ['first_formalization', 'public_named'],
+    ['first_accepted_paper', 'public_pseudonymous'],
+    ['first_credited_correction', 'public_pseudonymous'],
+    ['first_independent_review', 'private_only'],
+    ['first_confirmed_objection', 'private_only'],
+  ])
+})
+
+test('account honors distinguish an expired session and rebind from unavailable data', async t => {
+  const invalid = [
+    { ...linkedHonors, proofs: { ...linkedHonors.proofs, linked: 'true' } },
+    { ...unlinkedHonors, proofs: { ...unlinkedHonors.proofs, githubId } },
+    { ...linkedHonors, proofs: { ...linkedHonors.proofs, githubId: '0' } },
+    { ...linkedHonors, proofs: { ...linkedHonors.proofs, latestEvidence: { ...linkedHonors.proofs.latestEvidence, proofSha: 'bad' } } },
+    { ...linkedHonors, papers: { ...linkedHonors.papers, restriction: { status: 'downgraded', until: 10 } } },
+    { ...linkedHonors, milestones: [{ kind: 'first_independent_review', visibility: 'public_named', at: null }] },
+    { ...linkedHonors, milestones: [{ kind: 'first_verified_proof', visibility: 'public_named' }] },
+  ]
+  const responses = [
+    new Response(null, { status: 401 }), new Response(null, { status: 409 }), new Response(null, { status: 503 }),
+    new Response('{'), ...invalid.map(value => Response.json(value)),
+  ]
+  t.mock.method(globalThis, 'fetch', async () => {
+    const response = responses.shift()
+    if (!response) throw new TypeError('offline')
+    return response
+  })
+  assert.deepEqual(await readAccountHonors(), { status: 'signed_out' })
+  assert.deepEqual(await readAccountHonors(), { status: 'changed' })
+  for (const status of ['HTTP 503', 'malformed JSON', ...invalid, 'network error']) {
+    assert.deepEqual(await readAccountHonors(), { status: 'error' }, JSON.stringify(status))
+  }
 })
 
 test('CLI prompts use the current deployment and choose its supported connection flow in both languages', () => {

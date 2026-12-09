@@ -1,6 +1,8 @@
 use super::*;
 use crate::test_http::{call, expect};
 
+#[path = "community_honors.rs"]
+mod community_honors_tests;
 #[path = "github.rs"]
 mod github_tests;
 use aws_lc_rs::{
@@ -1979,6 +1981,11 @@ async fn ledger_replicas_read_one_publication_and_do_not_aggregate_on_get() {
             >= 3
     );
 
+    // Let existing actors finish initializing their catalog indexes before inducing a conflict.
+    for replica in [&a, &b, &c] {
+        replica.catalog_taxonomy.wait_for_startup().await;
+        replica.hot_problems.wait_for_startup().await;
+    }
     // A new replica must serve the published result even if it cannot initialize the source.
     catalog
         .drop_index("public_ready_problem_id_order")

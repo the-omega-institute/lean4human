@@ -174,5 +174,15 @@
   "event-verified": "本版通过核验",
   "showAlias": "查看贡献者完整代号 {id}",
   "submittedOn": "提交于",
-  "readCorrection": "查看纠错内容"
+  "readCorrection": "查看纠错内容",
+  "rulesTitle": "清点与署名规则",
+  "rulesReuse": "复用如实记录",
+  "rulesReuseText": "已在本站或 Mathlib 等外部库形式化的条目直接关联，可由主条目推出的推论随主条目处理。只有标为新建的条目才分配题号、建立题仓。",
+  "rulesAlias": "公开代号",
+  "rulesAliasText": "清单投稿者和公开纠错作者显示由账号单向哈希得到的固定代号，同一账号在各轮次相同；不显示 GitHub 登录名或 NyxID 账号，也不计入证明贡献榜。",
+  "rulesPrivate": "核验者匿名",
+  "rulesPrivateText": "核验者身份不公开，论文页只显示匿名报告的份数。支持票在本轮通过核验并获采纳时计入核验者本人的论文积分；经复核确认的异议在本轮转为需要修订时计入。这项积分只有本人可在账户页查看。",
+  "rulesStory": "阅读全链路故事",
+  "rulesLeaderboard": "查看证明贡献榜",
+  "attributionNote": "署名说明：论文页只显示由账号单向哈希得到的固定代号，不显示 GitHub 登录名或 NyxID 账号；核验者不公开，这里只统计匿名报告的份数。"
 }

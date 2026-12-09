@@ -6,7 +6,7 @@ import { PaperProgress, PaperStatus } from './PaperProgress'
 import { ConsensusTally, PaperHistory, PublicAlias } from './PaperHistory'
 import { PaperInventory, ResultTarget, RoundProblems } from './PaperInventory'
 import { paperCommentPrompt, paperReviewPrompt, paperSubmitPrompt } from './agentPrompt'
-import { formatEventTime, type Locale } from './locale'
+import { formatEventTime, pageHref, type Locale } from './locale'
 import en from './messages/en/papers.json'
 import zh from './messages/zh/papers.json'
 import { commentList, ownerActions, paperComment, paperDetail, paperList, paperRequest, personalPaperList, versionList } from './papers'
@@ -97,6 +97,25 @@ function PaperList({ locale, subject, mine, copy }: { locale: Locale; subject: s
     {error ? <p role="alert">{error} <button onClick={() => setRetry(retry + 1)}>{copy.retry}</button></p>
       : page?.nextCursor && <button disabled={busy} className="secondary-button" onClick={() => setCursor(page.nextCursor!)}>{copy.more}</button>}
   </section>
+}
+
+// How the catalog records reuse and who is named where: charters and correctors
+// under a hashed pseudonym, reviewers not at all. Placed after the list, so the
+// papers stay first on every screen width.
+function PaperRules({ locale, copy }: { locale: Locale; copy: Copy }) {
+  const rules = [
+    { title: copy.rulesReuse, text: copy.rulesReuseText },
+    { title: copy.rulesAlias, text: copy.rulesAliasText },
+    { title: copy.rulesPrivate, text: copy.rulesPrivateText },
+  ]
+  return <aside className="paper-rules" id="paper-rules" aria-labelledby="paper-rules-title">
+    <h2 id="paper-rules-title">{copy.rulesTitle}</h2>
+    <dl>{rules.map(rule => <div key={rule.title}><dt>{rule.title}</dt><dd>{rule.text}</dd></div>)}</dl>
+    <p className="paper-rules-links">
+      <a href={pageHref(locale, 'story')}>{copy.rulesStory}</a>
+      <a href={pageHref(locale, 'leaderboard')}>{copy.rulesLeaderboard}</a>
+    </p>
+  </aside>
 }
 
 function PublicRoundRecords({ kind, paper, copy, locale, commentId }: {
@@ -260,6 +279,9 @@ function Detail({ locale, subject, id, route, copy, hash }: {
       <PaperHistory paper={paper} locale={locale} copy={copy} corrections={paper.canComment &&
         <PublicRoundRecords key={paper.id + refresh + 'comments' + (commentId ?? '')} kind="comments" commentId={commentId} paper={paper} copy={copy} locale={locale} />
       } />
+      <p className="paper-attribution-note">{copy.attributionNote}{' '}
+        <a href={pageHref(locale, 'story')}>{copy.rulesStory}</a>{' · '}<a href={pageHref(locale, 'leaderboard')}>{copy.rulesLeaderboard}</a>
+      </p>
       {paper.supersedes && Boolean(paper.addressedComments?.length) && <section className="paper-records">
         <h2>{copy.addressedCorrections}</h2><ul>{paper.addressedComments?.map(id => <li key={id}>
           <a href={paperHref(locale, { id: paper.supersedes!, commentId: id }) + '#paper-comments'}>{copy.previousCorrection} · <code>{id}</code></a>
@@ -308,9 +330,10 @@ export default function PapersPage({ locale, subject, route, hash }: {
       <header className="paper-catalog-heading"><h1>{copy.heading}</h1>
         {subject && <a href={paperHref(locale, { mine: true })}>{copy.mine}</a>}
       </header>
-      <p className="paper-catalog-intro">{copy.catalogIntro}</p>
+      <p className="paper-catalog-intro">{copy.catalogIntro} <a href="#paper-rules">{copy.rulesTitle}</a></p>
     </>}
     <PaperList key={mine ? 'mine' : 'public'} mine={mine} subject={mine ? subject : null} locale={locale} copy={copy} />
+    {!mine && <PaperRules locale={locale} copy={copy} />}
     {!mine && <div className="paper-catalog-actions">
       <section className="paper-skill-panel" id="paper-submit" aria-labelledby="paper-submit-title">
         <h2 id="paper-submit-title">{copy.submitPrompt}</h2>

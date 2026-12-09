@@ -233,20 +233,18 @@ pub enum ContributionAccess {
 }
 #[cfg_attr(verus_keep_ghost, verus_spec(outcome =>
     ensures
-        (outcome matches ContributionAccess::Empty) <==> !initial_binding,
+        (outcome matches ContributionAccess::Empty) <==> !initial_binding && (observation matches BindingObservation::BeforeRead),
         (outcome matches ContributionAccess::Query) <==> initial_binding && (observation matches BindingObservation::BeforeRead),
-        (outcome matches ContributionAccess::Publish) <==> initial_binding && (observation matches BindingObservation::AfterRead { same_account: true }),
-        (outcome matches ContributionAccess::Changed) <==> initial_binding && (observation matches BindingObservation::AfterRead { same_account: false }),
+        (outcome matches ContributionAccess::Publish) <==> (observation matches BindingObservation::AfterRead { same_account: true }),
+        (outcome matches ContributionAccess::Changed) <==> (observation matches BindingObservation::AfterRead { same_account: false }),
 ))]
 pub fn contribution_access(
     initial_binding: bool,
     observation: BindingObservation,
 ) -> ContributionAccess {
-    if !initial_binding {
-        return ContributionAccess::Empty;
-    }
     match observation {
-        BindingObservation::BeforeRead => ContributionAccess::Query,
+        BindingObservation::BeforeRead if initial_binding => ContributionAccess::Query,
+        BindingObservation::BeforeRead => ContributionAccess::Empty,
         BindingObservation::AfterRead { same_account: true } => ContributionAccess::Publish,
         BindingObservation::AfterRead {
             same_account: false,
@@ -313,6 +311,110 @@ pub fn overview_totals_consistent(total: u64, unproved: u64, proved: u64, dispro
     total as u128 == unproved as u128 + proved as u128 + disproved as u128
 }
 
+#[derive(Clone, Copy)]
+#[cfg_attr(
+    not(verus_keep_ghost),
+    derive(
+        PartialEq,
+        Eq,
+        Debug,
+        serde::Serialize,
+        serde::Deserialize,
+        utoipa::ToSchema
+    )
+)]
+#[cfg_attr(not(verus_keep_ghost), serde(rename_all = "kebab-case"))]
+pub enum HonorCategory {
+    Formalization,
+    OpenResolution,
+    Uncategorized,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(category =>
+    ensures
+        (category matches HonorCategory::Formalization) <==> proved_in_source && !open_in_source,
+        (category matches HonorCategory::OpenResolution) <==> open_in_source && !proved_in_source,
+        (category matches HonorCategory::Uncategorized) <==> proved_in_source == open_in_source,
+))]
+pub fn honor_category(proved_in_source: bool, open_in_source: bool) -> HonorCategory {
+    match (proved_in_source, open_in_source) {
+        (true, false) => HonorCategory::Formalization,
+        (false, true) => HonorCategory::OpenResolution,
+        _ => HonorCategory::Uncategorized,
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(consistent =>
+    ensures consistent <==>
+        formalizations as int + open_resolutions as int + uncategorized as int == accepted as int
+        && proved as int + disproved as int == accepted as int,
+))]
+pub fn proof_honors_totals_consistent(
+    accepted: u64,
+    formalizations: u64,
+    open_resolutions: u64,
+    uncategorized: u64,
+    proved: u64,
+    disproved: u64,
+) -> bool {
+    let accepted = accepted as u128;
+    formalizations as u128 + open_resolutions as u128 + uncategorized as u128 == accepted
+        && proved as u128 + disproved as u128 == accepted
+}
+
+#[derive(Clone, Copy)]
+#[cfg_attr(
+    not(verus_keep_ghost),
+    derive(PartialEq, Eq, Debug, serde::Serialize, utoipa::ToSchema)
+)]
+#[cfg_attr(not(verus_keep_ghost), serde(rename_all = "snake_case"))]
+// Each variant names the first qualifying receipt in the API contract.
+#[allow(clippy::enum_variant_names)]
+pub enum MilestoneKind {
+    FirstVerifiedProof,
+    FirstAcceptedSolution,
+    FirstOpenResolution,
+    FirstFormalization,
+    FirstAcceptedPaper,
+    FirstCreditedCorrection,
+    FirstIndependentReview,
+    FirstConfirmedObjection,
+}
+
+#[derive(Clone, Copy)]
+#[cfg_attr(
+    not(verus_keep_ghost),
+    derive(PartialEq, Eq, Debug, serde::Serialize, utoipa::ToSchema)
+)]
+#[cfg_attr(not(verus_keep_ghost), serde(rename_all = "snake_case"))]
+pub enum MilestoneVisibility {
+    PublicNamed,
+    PublicPseudonymous,
+    PrivateOnly,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(visibility =>
+    ensures
+        (visibility matches MilestoneVisibility::PrivateOnly) <==>
+            (kind matches MilestoneKind::FirstIndependentReview || kind matches MilestoneKind::FirstConfirmedObjection),
+        (visibility matches MilestoneVisibility::PublicPseudonymous) <==>
+            (kind matches MilestoneKind::FirstAcceptedPaper || kind matches MilestoneKind::FirstCreditedCorrection),
+        (visibility matches MilestoneVisibility::PublicNamed) <==>
+            (kind matches MilestoneKind::FirstVerifiedProof || kind matches MilestoneKind::FirstAcceptedSolution
+            || kind matches MilestoneKind::FirstOpenResolution || kind matches MilestoneKind::FirstFormalization),
+))]
+pub fn milestone_visibility(kind: MilestoneKind) -> MilestoneVisibility {
+    match kind {
+        MilestoneKind::FirstIndependentReview | MilestoneKind::FirstConfirmedObjection => {
+            MilestoneVisibility::PrivateOnly
+        }
+        MilestoneKind::FirstAcceptedPaper | MilestoneKind::FirstCreditedCorrection => {
+            MilestoneVisibility::PublicPseudonymous
+        }
+        _ => MilestoneVisibility::PublicNamed,
+    }
+}
+
 #[cfg(verus_keep_ghost)]
 verus! {
     fn catalog_witnesses() {
@@ -327,8 +429,12 @@ verus! {
         assert(settled matches Vote::Resolved);
         let ready = contribution_access(true, BindingObservation::AfterRead { same_account: true });
         let changed = contribution_access(true, BindingObservation::AfterRead { same_account: false });
+        let still_unlinked = contribution_access(false, BindingObservation::AfterRead { same_account: true });
+        let newly_linked = contribution_access(false, BindingObservation::AfterRead { same_account: false });
         assert(ready matches ContributionAccess::Publish);
         assert(changed matches ContributionAccess::Changed);
+        assert(still_unlinked matches ContributionAccess::Publish);
+        assert(newly_linked matches ContributionAccess::Changed);
         let visible = inscription_visible(true, true, true);
         let pending_merge = inscription_visible(true, false, true);
         let unproved = inscription_visible(false, true, true);

@@ -17,7 +17,7 @@ import {
 import type { ProblemDetail, ProblemFilters, ProblemPage, Proof, TagCategory } from './problems'
 import { CategoryIcon, OriginByline, ProblemContext, ProblemTags, ProblemTime, TagIcon } from './ProblemContext'
 import { DetailVote } from './ProblemVote'
-import { DetailInscriptionPlaque, InlineInscriptionBadge, UnclaimedVeinBanner } from './DiscoveryInscription'
+import { DetailInscriptionPlaque, FirstAuthorLogin, InlineInscriptionBadge, UnclaimedVeinBanner, fillTemplate } from './DiscoveryInscription'
 import type { BrowserAccount } from './useBrowserAccount'
 import './problems.css'
 
@@ -383,7 +383,7 @@ function SolutionAcceptance({ problem, copy, locale }: { problem: ProblemDetail;
   if (!accepted) return problem.status === 'unproved' ? null : <p className="solution-acceptance">{copy.unconfirmedMerge}</p>
   return <div className="solution-acceptance">
     <div className="solution-evidence">
-      <strong>{copy.firstAcceptedBy.replace('{author}', '@' + accepted.login)}</strong>
+      <strong>{fillTemplate(copy.firstAcceptedBy, 'author', <FirstAuthorLogin locale={locale} author={accepted} />)}</strong>
       <a className="catalog-text-link" href={accepted.pullRequestUrl}>{copy.pullRequest} #{accepted.pullRequestNumber}</a>
       <ProblemTime locale={locale} label={copy.pullRequestCreatedAt} value={accepted.pullRequestCreatedAt} />
       <a className="catalog-text-link" href={accepted.mergeUrl} title={accepted.mergeSha}>
@@ -485,7 +485,8 @@ function ProofHistory({ locale, problem, disproof = false }: { locale: Locale; p
           <a className="catalog-text-link" href={proof.pullRequestUrl}>
             {t.pullRequest}{proof.pullRequestNumber && ' #' + proof.pullRequestNumber}<ArrowUpRight size={14} aria-hidden="true" />
           </a>
-          {proof.author && <span>{t.prBy} @{proof.author.login}</span>}
+          {/* Later provers may have no accepted first solution, so no profile link. */}
+          {proof.author && <span>{t.prBy} <bdi translate="no">@{proof.author.login}</bdi></span>}
           <ProblemTime locale={locale} label={t.pullRequestCreatedAt} value={proof.pullRequestCreatedAt} />
         </div>}
         <a className="catalog-text-link" href={proof.commitUrl} title={proof.proofSha} aria-label={t.commit + ' ' + proof.proofSha}>
