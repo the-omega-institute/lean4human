@@ -11,7 +11,7 @@ unexpected_cfgs = { level = "warn", check-cfg = ["cfg(verus_keep_ghost)"] }
 
 [dependencies]
 casbin = { version = "2.20.0", default-features = false, features = ["runtime-tokio"] }
-chrono-kameo-es = { git = "https://github.com/ChronoAIProject/chrono-kameo-es", tag = "v0.4.3" }
+chrono-kameo-es = { git = "https://github.com/ChronoAIProject/chrono-kameo-es", tag = "v0.5.1" }
 axum = "0.8"
 base64 = "0.23"
 kameo = { version = "0.22", default-features = false, features = ["macros", "remote"] }
