@@ -53,6 +53,12 @@ Each API process starts a ReplayGuard for each configured proxy service. All thr
 
 The shared stream holds up to 10,000 unexpired assertion IDs. Three calls using fresh assertions occupy three entries. [Assertion recovery, snapshot and log retention](../api/README.md#assertion-recovery) · [Identity guide](identity.md)
 
+### GitHub App installation limits and file reads
+
+Publication, source review, manual recovery and proof verification share the installation's GitHub API budget. Before sending an installation request, each replica checks the committed pause for that installation and resource. The quota actor uses persist-first commands to record GitHub's deadline. Requests already in flight can still receive a rate-limit response. Publication recovers uncertain writes from its existing checkpoints and GitHub evidence. [Order example](https://github.com/ChronoAIProject/chrono-kameo-es/tree/v0.5.1/examples/order_cluster) · [Implementation and acceptance](https://github.com/the-omega-institute/lean4human/issues/529)
+
+A private Kameo mailbox coalesces concurrent reads of a file pinned to a commit. MongoDB records the mailbox address and lease for the installation. File reads and paper assignments share one listener per process. The mailbox issues a ticket for the app, installation, permission scope, repository, commit and path. The ticket holder uses its own token to fetch the file and checks the returned path, encoding and size before reporting the result to waiters. Branch references are fetched live. The requesting session retains successful bytes, and the mailbox holds in-flight requests. After host loss, a new host can accept the GET again when the lease expires. [File reads](../api/src/provisioning/file_reads.rs) · [Host takeover](../api/src/file_routing.rs)
+
 ## Choosing storage and scaling the service
 
 Choose the point at which a command may return success, then select event storage and a query index.

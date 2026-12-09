@@ -53,6 +53,12 @@ API 读取 `APP_CONFIG_PATH`（默认 `../app.config.json`）和部署环境，�
 
 各副本合计最多记录 10,000 个未过期的断言编号，一个用户用三份新断言发起请求会占三条。进程重启时先读最近的快照，再重放后续事件。[断言恢复、快照与日志清理](../api/README.zh.md#断言状态恢复) · [身份指南](identity.zh.md)
 
+### GitHub App 安装的额度与文件读取
+
+题目发布、来源审核、手动恢复和证明核验都可能消耗同一安装的额度。每个 API 副本在发送安装请求前查询该安装与资源已确认的暂停时间。限流 actor 使用持久化优先的命令处理，先记录 GitHub 返回的截止时间，再让后续调用据此恢复。已在途的请求仍可能收到限流响应。写入结果未知时，发布流程沿用原有检查点核对 GitHub 上的实际状态。[订单示例](https://github.com/ChronoAIProject/chrono-kameo-es/tree/v0.5.1/examples/order_cluster) · [实现与验收](https://github.com/the-omega-institute/lean4human/issues/529)
+
+固定提交的文件通过私网 Kameo 邮箱合并并发读取。MongoDB 按安装登记邮箱地址和租约，派单和文件邮箱共享同一进程监听器。邮箱按 App、安装、权限、题仓、提交和路径发放读取资格。取得资格的调用者用本地令牌请求 GitHub，检查返回路径、编码和大小后唤醒等待者。分支引用每次取当前值。成功字节保存在发起方的读取会话，邮箱只持有在途请求。宿主失联时，待确认的 GET 可以在租约过期后由新宿主重新受理。[文件读取](../api/src/provisioning/file_reads.rs) · [宿主接管](../api/src/file_routing.rs)
+
 ## 业务选型与自动扩容
 
 先选**哪一步完成后可以向调用方返回成功**，再选事件存放位置和读侧索引。每行是一套可直接采用的组合。
