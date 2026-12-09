@@ -46,3 +46,6 @@ pub(crate) async fn expect(
     assert_eq!(s.as_u16(), status, "{path} {value}");
     value
 }
+
+#[path = "public_stats.rs"]
+pub(crate) mod public_stats;

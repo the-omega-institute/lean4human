@@ -174,7 +174,7 @@ impl HonorsProjection {
     }
 }
 
-// verus-boundary b50dc2e7e4ad25f379ba9e57ddb3f79b05cf06fdf64d96f8dc02d5b862ead48d Notify the affected Kameo consumers after the MongoDB projection changes.
+// verus-boundary 2697e71594dbe8b046b13f3b37d6b6525b6ab370c714b9d511f9c701acc1d1fc Notify the affected Kameo consumers after the MongoDB projection changes.
 pub(crate) async fn changed(app: &App, problem_id: &str) {
     let update = app.store.honors_projection.update(&app.store, problem_id);
     match tokio::time::timeout(problems::MAX_TIME, update).await {
@@ -190,7 +190,18 @@ pub(crate) async fn changed(app: &App, problem_id: &str) {
         .contributor_profiles
         .tell(contributors::InvalidateProfiles)
         .await;
-    let _ = app.leaderboard.tell(leaderboard::HonorsChanged).await;
+    notify_board(app).await;
+}
+
+// verus-boundary 8e7b18590855a70d4a55079cfc82d89c4d2e900230e6231b949fb866e381c260 Wake the configured shared or process-local publisher after a change to the MongoDB honors projection.
+async fn notify_board(app: &App) {
+    if app.public_stats.enabled() {
+        app.public_stats
+            .changed(crate::stats_redis::FeedKind::Honors)
+            .await;
+    } else {
+        let _ = app.leaderboard.tell(leaderboard::HonorsChanged).await;
+    }
 }
 
 // verus-boundary 8a5deae0929079c2d933ae2c84bb6e6f8faadfdb4b603f9f0a2f96afe82a7f89 Wake the reconciliation task through its Tokio notification handle.
@@ -198,7 +209,7 @@ pub(crate) fn request_rebuild(app: &App) {
     app.store.honors_projection.reconcile.notify_one();
 }
 
-// verus-boundary d0c624be9c502a955949eb6bda5bdf0fa43e4005b840a82529bd43df7992ec69 Drive MongoDB rebuilds and wake leaderboard readers through Kameo.
+// verus-boundary 3d05b153215cc40a783de757296c6af090649d5f2cee7640ab6974cefaf6b012 Drive MongoDB rebuilds and wake leaderboard readers through Kameo.
 pub(crate) async fn run(app: &App) {
     loop {
         match app.store.honors_projection.rebuild(&app.store).await {
@@ -207,7 +218,7 @@ pub(crate) async fn run(app: &App) {
                 tracing::warn!(event = "honors_projection_rebuild_failed", code = error.1)
             }
         }
-        let _ = app.leaderboard.tell(leaderboard::HonorsChanged).await;
+        notify_board(app).await;
         app.store.honors_projection.reconcile.notified().await;
     }
 }

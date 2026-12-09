@@ -26,9 +26,10 @@ function isHotProblem(row: Partial<HotProblem> | null): row is HotProblem {
     && validLiterature(row.literature) && isProblemVote(row))
 }
 
-function voteReadOptions(subject: string | null, signal: AbortSignal): RequestInit {
+function voteReadOptions(subject: string | null, signal: AbortSignal, afterNotification = false): RequestInit {
   return {
-    headers: { Accept: 'application/json', ...(subject === null ? {} : expectedSubjectHeader(subject)) },
+    headers: { Accept: 'application/json', ...(subject === null ? {} : expectedSubjectHeader(subject)),
+      ...(afterNotification ? { 'x-chrono-hot-update': '1' } : {}) },
     credentials: subject === null ? 'omit' : 'same-origin',
     cache: 'no-store',
     signal,
@@ -36,10 +37,10 @@ function voteReadOptions(subject: string | null, signal: AbortSignal): RequestIn
 }
 
 export async function readHotProblems(
-  locale: Locale, subject: string | null, signal: AbortSignal, request = fetch,
+  locale: Locale, subject: string | null, signal: AbortSignal, request = fetch, afterNotification = false,
 ): Promise<{ problems: HotProblem[]; requiresSignIn: boolean }> {
   const url = problems + '/hot?' + new URLSearchParams({ locale })
-  const read = (expectedSubject: string | null) => request(url, voteReadOptions(expectedSubject, signal))
+  const read = (expectedSubject: string | null) => request(url, voteReadOptions(expectedSubject, signal, afterNotification))
   let response = await read(subject)
   const requiresSignIn = subject !== null && (response.status === 401 || response.status === 409)
   if (requiresSignIn) response = await read(null)
@@ -121,7 +122,7 @@ export function watchHotProblems(
     do {
       again = false
       try {
-        const result = await readHotProblems(locale, subject, lifetime.signal, request)
+        const result = await readHotProblems(locale, subject, lifetime.signal, request, streaming)
         if (!lifetime.signal.aborted) publish(result)
       } catch {
         if (!lifetime.signal.aborted) failed()

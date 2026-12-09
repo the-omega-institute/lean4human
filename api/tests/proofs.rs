@@ -876,19 +876,19 @@ async fn canonical_history_deduplicates_verified_runs_for_the_pinned_target() {
         );
     }
 
-    portal
+    assert!(portal
         .store
         .insert_verified_proof(binding.clone(), evidence.clone())
         .await
-        .unwrap();
+        .unwrap());
     let mut retry = evidence.clone();
     retry.insert("runAttempt", 2_i64);
     retry.insert("trureturingRevision", DISPROOF);
-    portal
+    assert!(!portal
         .store
         .insert_verified_proof(binding.clone(), retry)
         .await
-        .unwrap();
+        .unwrap());
     let mut opposite = evidence;
     opposite.insert("verdict", "proved");
     let _ = portal.store.insert_verified_proof(binding, opposite).await;
@@ -1167,4 +1167,124 @@ async fn recovery_fills_only_missing_dates_once_per_verified_pr() {
     mock.abort();
     assert!(mock.await.unwrap_err().is_cancelled());
     app.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI and TEST_REDIS_URL"]
+async fn shared_stats_decision_and_first_solution_reach_remote_readers() {
+    use crate::test_http::public_stats::{enable_redis, hot_read, snapshot, visible, Replica};
+    use tokio::time::Instant;
+    let mut settings = mongo_settings();
+    enable_redis(&mut settings);
+    let writer = app(&settings).await;
+    let mut problem = ready_problem(CANONICAL_ID);
+    problem.extend(doc! {
+        "_id": ObjectId::new(), "title": "A conjecture",
+        "tags": [{"category":"form","key":"conjecture","en":"Conjecture","zh":"猜想"}]
+    });
+    writer
+        .store
+        .problems()
+        .await
+        .unwrap()
+        .insert_one(&problem)
+        .await
+        .unwrap();
+    let (a, b, c) = tokio::join!(
+        Replica::start(writer.clone()),
+        async { Replica::start(app(&settings).await).await },
+        async { Replica::start(app(&settings).await).await }
+    );
+    let mut ledger = b.subscribe("/api/v1/problems/overview/live").await;
+    let mut board = c.subscribe("/api/v1/leaderboard/live").await;
+    let mut hot = c.subscribe("/api/v1/problems/hot/live").await;
+    visible(Instant::now(), "initial proof views", async {
+        tokio::join!(
+            snapshot(&mut ledger, |v| v["unprovedProblems"] == 1),
+            snapshot(&mut board, |v| v["entries"] == json!([])),
+            hot_read(&mut hot, &c, "en", |rows| rows
+                .iter()
+                .any(|p| p["problemId"] == CANONICAL_ID))
+        );
+    })
+    .await;
+    let registration = Registration::read(&problem).unwrap();
+    let run = receipt::Attempt {
+        registration: &registration,
+        slug: CANONICAL_ID,
+        repository: REPOSITORY.parse().unwrap(),
+        run: RUN_ID.parse().unwrap(),
+        attempt: 1,
+    };
+    let citation = doc! {
+        "verdict":"proved","proofSha":PROOF,"runId":RUN_ID,"runAttempt":1_i64,
+        "pullRequestNumber":"25","author":{"githubId":AUTHOR,"login":"solver"},
+        "receiptEvidence": verified_receipt_fixture(),
+    };
+    publish_receipt(&writer, &run, citation.clone())
+        .await
+        .unwrap();
+    let committed = Instant::now();
+    tokio::join!(
+        visible(
+            committed,
+            "proof -> ledger B",
+            snapshot(&mut ledger, |v| v["provedProblems"] == 1
+                && v["unprovedProblems"] == 0)
+        ),
+        visible(
+            committed,
+            "proof -> hot C",
+            hot_read(&mut hot, &c, "en", |r| r.is_empty())
+        )
+    );
+    let accepted = receipt::FirstSolution {
+        owner: AUTHOR.into(),
+        number: 25,
+        head: PROOF.into(),
+        merge: DISPROOF.into(),
+    };
+    registration
+        .save_first_solution(&writer, &problem, &accepted)
+        .await
+        .unwrap();
+    let committed = Instant::now();
+    tokio::join!(
+        visible(
+            committed,
+            "inscription -> ledger B",
+            snapshot(&mut ledger, |v| v["inscribedDiscoverers"] == 1)
+        ),
+        visible(
+            committed,
+            "inscription -> board C",
+            snapshot(&mut board, |v| v["openResolutions"][0]["githubId"]
+                == AUTHOR
+                && v["openResolutions"][0]["count"] == 1
+                && v["recentHighlights"][0]["problemId"] == CANONICAL_ID)
+        )
+    );
+    publish_receipt(&writer, &run, citation).await.unwrap();
+    registration
+        .save_first_solution(&writer, &problem, &accepted)
+        .await
+        .unwrap();
+    board.close(None).await.unwrap();
+    let mut reconnected = b.subscribe("/api/v1/leaderboard/live").await;
+    visible(
+        Instant::now(),
+        "reconnect B after duplicate receipt",
+        snapshot(&mut reconnected, |v| {
+            v["totals"]["acceptedSolutions"] == 1
+                && v["recentHighlights"]
+                    .as_array()
+                    .is_some_and(|a| a.len() == 1)
+        }),
+    )
+    .await;
+    hot.close(None).await.unwrap();
+    ledger.close(None).await.unwrap();
+    reconnected.close(None).await.unwrap();
+    tokio::join!(a.stop(), b.stop(), c.stop());
+    writer.store.db.drop().await.unwrap();
 }

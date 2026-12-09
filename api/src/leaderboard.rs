@@ -118,7 +118,7 @@ pub(super) struct Rankings {
     totals: Option<LeaderboardTotals>,
 }
 
-#[derive(Clone, Serialize, ToSchema)]
+#[derive(Clone, Deserialize, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Leaderboard {
     /// UTC time at which this successful read began.
@@ -130,16 +130,25 @@ pub(super) struct Leaderboard {
 
 pub(super) type ContributorBoard = PeriodicSnapshot<ContributorSource>;
 
-pub(super) struct ContributorSource(pub(super) Arc<store::Store>, pub(super) live::Feed);
+pub(super) struct ContributorSource(
+    pub(super) Arc<store::Store>,
+    pub(super) live::Feed,
+    pub(super) bool,
+);
 
 impl SnapshotSource for ContributorSource {
     type Snapshot = Arc<Leaderboard>;
     const UNAVAILABLE: ApiError = BAD_DATA;
     const TIMING_OPERATION: &'static str = "snapshot_contributors";
 
-    // verus-boundary b2b0a874942d4da4c0a8c229fb61a009a58e65f419290279e6562ef90df8bbb9 Load the MongoDB contributor snapshot and publish it to the live feed.
+    // verus-boundary 16a2ee8424b8aaabf5205acb895e03dbaef0bedae7b5d55aa314ae263d6461e5 Expose the configured snapshot scheduler mode to the Kameo startup adapter.
+    fn shared(&self) -> bool {
+        self.2
+    }
+
+    // verus-boundary ded01196440aaa7e741ca61aa6dc764252801a8f6af6ada019f659b1a6b4efce Load the MongoDB contributor snapshot and publish it to the live feed.
     async fn load(&self, at: DateTime) -> Result<Self::Snapshot> {
-        let result = self.compute(at).await;
+        let result = Self::compute(&self.0, at).await;
         match &result {
             Ok(snapshot) => self.1.publish(at.timestamp_millis(), snapshot.as_ref()),
             Err(_) => self.1.failed(),
@@ -149,14 +158,14 @@ impl SnapshotSource for ContributorSource {
 }
 
 impl ContributorSource {
-    // verus-boundary d32c6b3680149bc64e43c0b3ad3f8ede64f48e7ba0ea3023bfcec3979adf8db0 Read the catalog from MongoDB under a deadline and construct the dated leaderboard snapshot.
-    async fn compute(&self, at: DateTime) -> Result<Arc<Leaderboard>> {
+    // verus-boundary b87c80d3cf65d3c6d293084aff068958f93f70eee4d3901e3788af2f12adfa79 Read the catalog from MongoDB under a deadline and construct the dated leaderboard snapshot.
+    async fn compute(store: &store::Store, at: DateTime) -> Result<Arc<Leaderboard>> {
         let updated_at = at.try_to_rfc3339_string().map_err(|_| BAD_DATA)?;
         let rows = tokio::time::timeout(Duration::from_secs(8), async {
-            let stamp = honors_projection::stamp(&self.0, "0").await.ok().flatten();
-            match self.0.honors_projection.read(&self.0, None, stamp).await {
+            let stamp = honors_projection::stamp(store, "0").await.ok().flatten();
+            match store.honors_projection.read(store, None, stamp).await {
                 Some(rows) => Ok(rows),
-                None => proofs::project_catalog(&self.0, true).await,
+                None => proofs::project_catalog(store, true).await,
             }
         })
         .await
@@ -166,6 +175,33 @@ impl ContributorSource {
             rankings: rank(rows)?,
         }))
     }
+}
+
+// verus-boundary 4c0006a87d16ddfdb5dd840e294f337a8ee24ff7bb00a0d56748ed78cfe19560 Load contributor ranks from the existing verified MongoDB projection and serialize the bounded public board.
+pub(super) async fn build_shared(app: &App) -> Result<Vec<u8>> {
+    let result = ContributorSource::compute(&app.store, DateTime::now()).await?;
+    serde_json::to_vec(result.as_ref()).map_err(|_| BAD_DATA)
+}
+
+struct ApplyShared(Arc<Leaderboard>);
+
+impl Message<ApplyShared> for ContributorBoard {
+    type Reply = ();
+
+    // verus-boundary 11f0551457209a55350c1165fe31e73ddc4cfff08a86248567284a27aec1dd0c Install the fenced board in the actor and publish it to the WebSocket feed.
+    async fn handle(&mut self, shared: ApplyShared, _: &mut Context<Self, ()>) {
+        self.source.1.replace_shared(shared.0.as_ref());
+        self.replace(shared.0);
+    }
+}
+
+// verus-boundary d22b30fa1b61e6203698034a5f745f81b189aa591f0cf607ff654d4b23ad22f6 Decode the shared contributor board and await the local Kameo consumer.
+pub(super) async fn apply_shared(app: &App, bytes: &[u8]) -> Result<()> {
+    let board = serde_json::from_slice(bytes).map_err(|_| BAD_DATA)?;
+    app.leaderboard
+        .ask(ApplyShared(Arc::new(board)))
+        .await
+        .map_err(|_| BAD_DATA)
 }
 
 pub(crate) struct HonorsChanged;
