@@ -9,7 +9,7 @@ use kameo::{
 use mongodb::Database;
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub(super) enum Bucket {
     Core,
     Graphql,
@@ -56,6 +56,7 @@ impl Aggregate for Deadlines {
 #[derive(Actor)]
 pub(super) struct Quota {
     entity: Entity<Deadlines>,
+    pending: Vec<Pause>,
 }
 
 #[derive(Clone, Copy)]
@@ -66,7 +67,27 @@ impl Quota {
         let journal = Journal::mongo(database, &format!("github-quota/{installation}"))?;
         Ok(Self::spawn(Self {
             entity: Entity::open(journal, true),
+            pending: Vec::new(),
         }))
+    }
+    async fn persist(&mut self) -> Result<(), ()> {
+        while let Some(pause) = self.pending.last().copied() {
+            match self
+                .entity
+                .execute(|state| {
+                    (pause.until > state.deadline(pause.bucket))
+                        .then_some(pause)
+                        .ok_or(())
+                })
+                .await
+            {
+                Ok(_) | Err(CommandError::Rejected(())) => {
+                    self.pending.pop();
+                }
+                Err(CommandError::Unavailable(_)) => return Err(()),
+            }
+        }
+        Ok(())
     }
 }
 
@@ -78,6 +99,7 @@ impl Message<Admit> for Quota {
         Admit(bucket): Admit,
         _: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
+        self.persist().await?;
         // Durable execute confirms a no-event decision against the journal head and
         // re-decides after a competing append. Ordinary permits leave no journal row.
         match self
@@ -101,18 +123,16 @@ impl Message<Pause> for Quota {
     type Reply = Result<(), ()>;
 
     async fn handle(&mut self, pause: Pause, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
-        match self
-            .entity
-            .execute(|state| {
-                (pause.until > state.deadline(pause.bucket))
-                    .then_some(pause)
-                    .ok_or(())
-            })
-            .await
+        if let Some(previous) = self
+            .pending
+            .iter_mut()
+            .find(|item| item.bucket == pause.bucket)
         {
-            Ok(_) | Err(CommandError::Rejected(())) => Ok(()),
-            Err(CommandError::Unavailable(_)) => Err(()),
+            previous.until = previous.until.max(pause.until);
+        } else {
+            self.pending.push(pause);
         }
+        self.persist().await
     }
 }
 

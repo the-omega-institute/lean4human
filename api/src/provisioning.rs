@@ -165,6 +165,15 @@ pub(crate) fn publisher_retry_at() -> Option<i64> {
     PUBLISHER_RETRY_AT.try_with(Cell::get).ok().flatten()
 }
 
+pub(crate) async fn with_rate_limit<F: std::future::Future>(work: F) -> (F::Output, Option<i64>) {
+    PUBLISHER_RETRY_AT
+        .scope(Cell::new(None), async {
+            let output = work.await;
+            (output, publisher_retry_at())
+        })
+        .await
+}
+
 fn note_publisher_rate_limit(until: i64) {
     let _ = PUBLISHER_RETRY_AT.try_with(|deadline| {
         deadline.set(Some(

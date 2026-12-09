@@ -1744,7 +1744,9 @@ async fn send_logged(
         response.extensions_mut().insert(gate.clone());
         let diagnostic = ResponseDiagnostics::new(code, &response);
         if let Some(pause) = diagnostic.pause(None) {
-            diagnostic.report(pause).await?;
+            // A completed write carries its own confirmation. Retain the pause for
+            // the next admission even if its journal write temporarily fails.
+            let _ = diagnostic.report(pause).await;
             response.extensions_mut().insert(pause);
         }
     }
@@ -1906,10 +1908,13 @@ impl ResponseDiagnostics {
             super::note_publisher_rate_limit(pause.until);
         }
         if let Some(gate) = &self.gate {
-            gate.pause(pause).await.map_err(|_| Failure {
+            gate.pause(pause).await.map_err(|_| {
+                tracing::warn!(event = "github_quota_pause_unconfirmed", bucket = ?pause.bucket, until = pause.until);
+                Failure {
                 transport_unavailable: true,
                 retry_at: Some(pause.until),
                 ..self.failure.clone()
+                }
             })?;
         }
         Ok(())
@@ -2232,6 +2237,133 @@ async fn read_graphql(
 #[cfg(test)]
 mod proof_merge_rules_tests {
     use super::*;
+
+    #[tokio::test]
+    #[ignore = "requires TEST_MONGODB_URI"]
+    async fn shared_quota_fences_rest_and_graphql_across_instances_and_restarts() {
+        use axum::{extract::State, http::Uri, response::IntoResponse, Json, Router};
+        use mongodb::{bson::oid::ObjectId, Client};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let db = Client::with_uri_str(std::env::var("TEST_MONGODB_URI").unwrap())
+            .await
+            .unwrap()
+            .database(&format!("test_installation_quota_{}", ObjectId::new()));
+        let total = Arc::new(AtomicUsize::new(0));
+        let reset = now_seconds() + 90;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin: Url = format!("http://{}/", listener.local_addr().unwrap())
+            .parse()
+            .unwrap();
+        let router = Router::new()
+            .fallback(
+                move |State(total): State<Arc<AtomicUsize>>, uri: Uri| async move {
+                    total.fetch_add(1, Ordering::SeqCst);
+                    match uri.path() {
+                        "/last" => (
+                            [
+                                ("x-ratelimit-resource", "core".to_owned()),
+                                ("x-ratelimit-remaining", "0".to_owned()),
+                                ("x-ratelimit-reset", reset.to_string()),
+                            ],
+                            Json(json!({"last":true})),
+                        )
+                            .into_response(),
+                        "/graphql" => {
+                            Json(json!({"errors":[{"type":"RATE_LIMITED"}]})).into_response()
+                        }
+                        "/retry" => (
+                            StatusCode::TOO_MANY_REQUESTS,
+                            [("retry-after", "45")],
+                            Json(json!({"message":"secondary rate limit"})),
+                        )
+                            .into_response(),
+                        _ => Json(json!({})).into_response(),
+                    }
+                },
+            )
+            .with_state(total.clone());
+        let server = tokio::spawn(async move { axum::serve(listener, router).await });
+        let replica = |installation: &str| {
+            let mut settings = crate::provisioning::tests::settings();
+            settings.insert("GITHUB_APP_INSTALLATION_ID".into(), installation.into());
+            let mut github = GitHub::new(&settings)
+                .unwrap()
+                .unwrap()
+                .with_quota(&db)
+                .unwrap();
+            github.origin = origin.clone();
+            github
+        };
+        let first = replica("20");
+        let second = replica("20");
+        let independent = replica("21");
+        let code = FailureCode::RepositoryUnavailable;
+        let request = |client: &GitHub, path| client.request(Method::GET, path);
+        assert!(send(request(&second, "warm"), code)
+            .await
+            .unwrap()
+            .status()
+            .is_success());
+        assert!(send(request(&first, "last"), code)
+            .await
+            .unwrap()
+            .status()
+            .is_success());
+        let blocked = send(request(&second, "next"), code).await.unwrap_err();
+        assert_eq!(blocked.retry_at, Some(reset));
+        assert!(blocked.http_status().is_none());
+        assert!(blocked.is_transport_unavailable());
+        assert_eq!(total.load(Ordering::SeqCst), 2);
+        // A new actor restores the confirmed pause; a pre-existing GraphQL permit remains independent.
+        let restarted = replica("20");
+        assert_eq!(
+            send(request(&restarted, "next"), code)
+                .await
+                .unwrap_err()
+                .retry_at,
+            Some(reset)
+        );
+        let graphql = read_graphql(
+            second.request(Method::POST, "graphql"),
+            "workflowSource",
+            code,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(graphql.http_status(), Some(StatusCode::OK));
+        assert!(graphql.retry_at.is_some());
+        assert!(send(restarted.request(Method::POST, "graphql"), code)
+            .await
+            .is_err());
+        assert_eq!(total.load(Ordering::SeqCst), 3);
+        // Rate-limited writes denied before submission retain an unambiguous creation checkpoint.
+        let create = send(
+            first.request(Method::POST, "repos/template/generate"),
+            FailureCode::CreationUnconfirmed,
+        )
+        .await
+        .unwrap_err();
+        assert!(create.definitely_rejected());
+        assert_eq!(total.load(Ordering::SeqCst), 3);
+        assert!(send(request(&independent, "ordinary"), code).await.is_ok());
+        let retry = read::<Value>(request(&independent, "retry"), StatusCode::OK, code)
+            .await
+            .unwrap_err();
+        assert_eq!(retry.http_status(), Some(StatusCode::TOO_MANY_REQUESTS));
+        assert!(send(independent.request(Method::POST, "graphql"), code)
+            .await
+            .is_err());
+        assert_eq!(total.load(Ordering::SeqCst), 5);
+        for client in [first, second, restarted, independent] {
+            let actor = client.quota.unwrap();
+            actor.stop_gracefully().await.unwrap();
+            actor.wait_for_shutdown().await;
+        }
+        server.abort();
+        assert!(server.await.unwrap_err().is_cancelled());
+        db.drop().await.unwrap();
+    }
 
     #[tokio::test]
     async fn graphql_rate_limit_preserves_retry_after_on_http_success() {

@@ -938,6 +938,83 @@ async fn signed_webhook_recovers_when_artifact_appears_without_redelivery() {
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
+async fn shared_quota_preserves_signed_proof_work_and_remaining_claims() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}/", listener.local_addr().unwrap());
+    let settings = receipt_settings();
+    let publishing_replica = receipt_app(&settings, &origin).await;
+    let proof_replica = receipt_app(&settings, &origin).await;
+    let reset = DateTime::now().timestamp_millis() / 1000 + 600;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counter = calls.clone();
+    let routes = Router::new().route(
+        "/app/installations/20/access_tokens",
+        post(move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+            async move {
+                (
+                    StatusCode::FORBIDDEN,
+                    [
+                        ("x-ratelimit-resource", "core".to_owned()),
+                        ("x-ratelimit-remaining", "0".to_owned()),
+                        ("x-ratelimit-reset", reset.to_string()),
+                    ],
+                    Json(json!({"message":"API rate limit exceeded"})),
+                )
+            }
+        }),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, routes).await });
+    assert!(publishing_replica
+        .problem_provisioner
+        .proof_access("20", REPOSITORY)
+        .await
+        .is_err());
+    proof_replica
+        .store
+        .db
+        .collection("proofProblems")
+        .insert_one(registration_document())
+        .await
+        .unwrap();
+    let response = router(proof_replica.clone())
+        .await
+        .unwrap()
+        .oneshot(signed_request(&proof_replica, &completed_event(1)))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+    let inbox = proof_replica.store.proof_attempts().await.unwrap();
+    let key = doc! {"_id":attempt(&registration()).key()};
+    inbox
+        .update_one(
+            key.clone(),
+            doc! {"$set":{"receiptClaims":RECEIPT_MAX_RETRIES}},
+        )
+        .await
+        .unwrap();
+    assert_eq!(process_pending(&proof_replica).await.unwrap(), 1);
+    let pending = inbox.find_one(key).await.unwrap().unwrap();
+    assert_eq!(
+        pending
+            .get_datetime("receiptDueAt")
+            .unwrap()
+            .timestamp_millis(),
+        reset * 1000
+    );
+    assert_eq!(
+        pending.get_i32("receiptClaims").unwrap(),
+        RECEIPT_MAX_RETRIES
+    );
+    assert_eq!(process_pending(&publishing_replica).await.unwrap(), 0);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    server.abort();
+    assert!(server.await.unwrap_err().is_cancelled());
+    proof_replica.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
 async fn signed_completion_stops_after_five_followups() {
     retry_delivery(ReceiptScenario::DeadlineBudget).await;
 }

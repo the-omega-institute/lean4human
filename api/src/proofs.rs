@@ -1108,15 +1108,28 @@ pub(crate) async fn process_pending_with_timeout(
             return Ok(count);
         };
         let claim = doc! {"_id": saved.get("_id"), "receiptDueAt": lease};
-        let verification = tokio::time::timeout(
+        let (verification, reset) = provisioning::with_rate_limit(tokio::time::timeout(
             verification_timeout,
             process_saved(app, &saved, inbox, &claim),
-        )
-        .await
-        .unwrap_or_else(|_| {
+        ))
+        .await;
+        let verification = verification.unwrap_or_else(|_| {
             tracing::warn!(event = "proof_completion_verification_timeout");
             Ok(ReceiptStatus::pending(VERIFICATION_TIMED_OUT))
         });
+        if let Some(reset) = reset {
+            // Keep the signed work and restore the budgets from immediately before
+            // this lease. A concurrent replay keeps ownership of its completed result.
+            let mut filter = claim.clone();
+            filter.insert("mergeStatus", doc! {"$exists":false});
+            let mut fields =
+                doc! {"receiptDueAt": DateTime::from_millis(reset.saturating_mul(1000))};
+            for counter in ["receiptClaims", "mergeClaims"] {
+                fields.insert(counter, saved.get_i32(counter).unwrap_or_default());
+            }
+            receipt_storage(inbox.update_one(filter, doc! {"$set":fields})).await??;
+            continue;
+        }
         match verification {
             Ok(outcome) => {
                 let release = !retry_receipt(&saved, lease, outcome);
@@ -1519,6 +1532,9 @@ async fn reconcile_merge_status(
     } else {
         Err("merge_status_retry_exhausted")
     };
+    if provisioning::publisher_retry_at().is_some() && outcome.is_err() {
+        return Ok(true);
+    }
     let update = match outcome {
         Ok(merge) => doc! {"mergeStatus": "success", "mergeCommitSha": merge},
         Err(reason) if receipt::retryable(reason) && attempts < RECEIPT_MAX_RETRIES => {
