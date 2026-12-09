@@ -49,15 +49,15 @@
 | --- | --- |
 | Settings → Rules → Rulesets | 目标选默认分支，要求通过 PR 合入，必需状态检查选 GitHub Actions 的 `check`。先运行一次 PR 即可从列表选择这个检查。 |
 | Settings → Environments → production | Deployment branches and tags 只允许 `main`（staging 只允许 `dev`）。在此环境添加 `CHRONO_CD_API_KEY`。按[创建、限制和轮换部署凭据](credentials.zh.md)获取自己应用的部署 Key。 |
-| Settings → Secrets and variables → Actions → Variables | 新建仓库变量 `CD_PROJECT` 和 `CD_APP`。组织应用再添加 `CD_ORG`，值为自己的组织 UUID。变量必须和首次部署的目标一致。 |
+| Settings → Secrets and variables → Actions → Variables | 新建仓库变量 `CD_PROJECT` 和 `CD_APP`。`STAGING_CD_ORG` 和 `CD_ORG` 分别填 staging 和 production 的组织 UUID。 |
 
-每个 PR 都会产生 `check`。它检查本次改动涉及的部分，以及工程工具的首次启动。启用 CD 后，发布分支改动涉及发布输入时，流程会验证两个服务和部署工具，再向 GHCR 发布两个镜像。部署作业从同一次运行下载创建规格，在部署锁内检查是否已有更新的发布提交，用当前 generation 条件更新镜像与固定副本数。GitHub 的 Deployments → production → View deployment 可打开已验收站点，运行 Summary 同时列出 URL 和版本。手动发布保留为首次创建和恢复的入口。
+每个 PR 都会产生 `check`。它检查本次改动涉及的部分，以及工程工具的首次启动。启用双环境 CD 后，dev 构建并向 GHCR 发布两个镜像，在 staging 验收。main 按对应 staging 运行的摘要生成生产规格。部署作业在部署锁内检查更新的发布提交，用当前 generation 条件更新。GitHub 的 Deployments → production → View deployment 可打开已验收站点。[晋级条件和故障恢复](../../docs/deployment.zh.md#合并后自动部署)
 
-本仓的两个环境使用同一项目名和应用名（`apps/lean4human`）。`main` 使用 `CD_ORG` 发布到 production，`dev` 使用 `STAGING_CD_ORG` 发布到 staging。每个 GitHub Environment 只允许对应分支，分别保存自己的 `CHRONO_CD_API_KEY`。两套应用各有 2 个 Web 副本、3 个 API 副本和独立 MongoDB。[生产站点](https://lean4human.org) · [预发布站点](https://just-for-staging.lean4human.org)
+本仓的两个环境使用同一项目名和应用名（`apps/lean4human`）。`main` 使用 `CD_ORG` 发布到 production，`dev` 使用 `STAGING_CD_ORG` 发布到 staging。每个 GitHub Environment 只允许对应分支，分别保存自己的 `CHRONO_CD_API_KEY`。两套应用各有 2 个 Web 副本、3 个 API 副本和独立 MongoDB。[生产站点](https://lean4human.org) · [预发布站点](https://lean4human-lean4human-staging.apps.nyxid.ai)
 
 ## 更新与恢复
 
-下次发布，在 **Publish Nyx app** 选择相同的项目、应用和组织。首次从单副本扩容前，使用候选分支的部署脚本按线上规格刷新已有 Key 的精确作用域。网页和 API 的 `replicas` 分别限定为 2 和 3。给滚动发布留足组织 Pod、CPU 和内存配额。[刷新已有部署 Key](credentials.zh.md)
+对单独部署的实例，在 **Publish Nyx app** 选择相同的项目、应用和组织。首次从单副本扩容前，使用候选分支的部署脚本按线上规格刷新已有 Key 的精确作用域。网页和 API 的 `replicas` 分别限定为 2 和 3。给滚动发布留足组织 Pod、CPU 和内存配额。[刷新已有部署 Key](credentials.zh.md)
 
 下载新运行的规格，再执行 Summary 的更新命令。`PATCH` 更新两个服务的镜像、停用这两个服务的 HPA、固定网页 2 个和 API 3 个副本，并为组织应用设置 API 的 `NYXID_ORG_ID`。其余环境变量、服务、资源和密钥声明会保留。需要恢复某次发布时，可向相同目标提交那次成功运行的 `images.patch.json`。旧摘要须仍可从 GHCR 拉取。若旧 API 只支持单实例，先将 API 缩至 1 个副本并核对状态，再恢复旧镜像。
 

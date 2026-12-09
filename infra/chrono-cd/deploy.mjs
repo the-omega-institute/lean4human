@@ -1,25 +1,13 @@
 import { appendFileSync, readFileSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
-import { isDeepStrictEqual } from 'node:util';
-import { deploymentTarget, imageSpecs } from './release.mjs';
+import { deploymentTarget, imageSpecs, manifestDigests } from './release.mjs';
 import { appIdentity, integer, policy } from './policy.mjs';
 
 const proxy = 'https://api.nyxid.ai/api/v1/proxy/s/chrono-cd/';
 // Give the cluster one propagation window before the single status read. A slow rollout
 // remains pending and can be verified by rerunning this same release artifact.
 const rolloutDelay = 60_000;
-
-function expectedServices(target, manifest) {
-  const digests = {};
-  for (const kind of ['web', 'api']) {
-    const image = manifest?.services?.[target.prefix + '-' + kind]?.image;
-    digests[kind] = image?.split('@')[1];
-  }
-  const release = imageSpecs(target, digests);
-  if (!isDeepStrictEqual(manifest, release.create)) throw new Error('The build manifest does not match the target repository, app or organization');
-  return release.update.services;
-}
 
 function checkIdentity(view, options) {
   if (!appIdentity(view, options)) {
@@ -88,7 +76,7 @@ export async function deploy(options, manifest, {
   request = fetch, pause = delay, report = () => {},
 } = {}) {
   const target = deploymentTarget(options);
-  const services = expectedServices(target, manifest);
+  const services = imageSpecs(target, manifestDigests(target, manifest)).update.services;
   if (!options.key) throw new Error('Missing CHRONO_CD_API_KEY');
 
   async function call(path, { method = 'GET', body, generation, allowMissing = false } = {}) {
@@ -161,7 +149,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       org: env.CD_ORG, key: env.CHRONO_CD_API_KEY,
     }, JSON.parse(readFileSync(process.argv[2], 'utf8')), { report: console.log });
     console.log(JSON.stringify(result));
-    if (env.GITHUB_OUTPUT) appendFileSync(env.GITHUB_OUTPUT, 'url=' + result.url + '\n');
+    if (env.GITHUB_OUTPUT) appendFileSync(env.GITHUB_OUTPUT, 'url=' + result.url + '\ngeneration=' + result.generation + '\n');
     if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY,
       '\n## Deployment complete\n\n[' + result.app + '](' + result.url + ') · generation ' +
         result.generation + ' · revision ' + result.revision + '\n');
