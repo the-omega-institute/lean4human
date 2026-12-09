@@ -15,7 +15,45 @@ pub(crate) fn quota_pause(installation: i64, resource: i64, now: i64) -> Option<
     } else {
         resource
     };
-    (until > now).then_some(until)
+    if until > now {
+        Some(until)
+    } else {
+        None
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) enum QuotaScope {
+    Available,
+    Resource,
+    Installation,
+}
+
+/// Retry-After on a throttled request and secondary limits apply across resources.
+/// A primary limit or an exhausted header without a secondary signal affects only its bucket.
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    (r is Available) == !(exhausted || primary || secondary || throttled || (forbidden && retry_after)),
+    (r is Resource) == ((exhausted || primary) && !secondary && !retry_after),
+    (r is Installation) == (secondary || ((exhausted || primary || throttled || forbidden) && retry_after)
+        || (throttled && !exhausted && !primary)),
+))]
+pub(crate) fn quota_scope(
+    exhausted: bool,
+    primary: bool,
+    secondary: bool,
+    retry_after: bool,
+    throttled: bool,
+    forbidden: bool,
+) -> QuotaScope {
+    if secondary || retry_after && (exhausted || primary || throttled || forbidden) {
+        QuotaScope::Installation
+    } else if exhausted || primary {
+        QuotaScope::Resource
+    } else if throttled {
+        QuotaScope::Installation
+    } else {
+        QuotaScope::Available
+    }
 }
 
 /// A balance entry alone does not grant access to restricted paper metadata.

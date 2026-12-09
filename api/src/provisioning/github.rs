@@ -1874,34 +1874,28 @@ impl ResponseDiagnostics {
     fn pause(&self, reason: Option<&str>) -> Option<Pause> {
         let status = self.failure.http_status()?;
         let exhausted = self.remaining == Some(0);
-        let reported = matches!(
-            reason,
-            Some(
-                "primary_rate_limit" | "rate_limited" | "secondary_rate_limit" | "abuse_detection"
-            )
+        use crate::publication_policy::{quota_scope, QuotaScope};
+        let scope = quota_scope(
+            exhausted,
+            matches!(reason, Some("primary_rate_limit" | "rate_limited")),
+            matches!(reason, Some("secondary_rate_limit" | "abuse_detection")),
+            self.retry_after.is_some(),
+            status == StatusCode::TOO_MANY_REQUESTS,
+            status == StatusCode::FORBIDDEN,
         );
-        let rejected = status == StatusCode::TOO_MANY_REQUESTS
-            || status == StatusCode::FORBIDDEN && self.retry_after.is_some();
-        if !exhausted && !reported && !rejected {
-            return None;
-        }
-        let now = now_seconds();
-        let bucket = if self.retry_after.is_some()
-            || matches!(reason, Some("secondary_rate_limit" | "abuse_detection"))
-        {
-            Bucket::Installation
-        } else if exhausted || reported {
-            match self.resource.as_deref() {
+        let bucket = match scope {
+            QuotaScope::Available => return None,
+            QuotaScope::Installation => Bucket::Installation,
+            QuotaScope::Resource => match self.resource.as_deref() {
                 Some("graphql") => Bucket::Graphql,
                 Some("core") => Bucket::Core,
                 _ => self
                     .gate
                     .as_ref()
                     .map_or(Bucket::Installation, Gate::bucket),
-            }
-        } else {
-            Bucket::Installation
+            },
         };
+        let now = now_seconds();
         let relative = self
             .retry_after
             .and_then(|v| i64::try_from(v).ok())
@@ -2374,7 +2368,32 @@ mod proof_merge_rules_tests {
             .await
             .is_err());
         assert_eq!(total.load(Ordering::SeqCst), 5);
-        for client in [first, second, restarted, independent] {
+        // A successful write can consume the last point while the pause journal
+        // is unavailable. Preserve its response and fence the next operation.
+        let writer = replica("22");
+        db.run_command(
+            mongodb::bson::doc! {"collMod":"eventStreams","validator":{"_id":{"$exists":false}}},
+        )
+        .await
+        .unwrap();
+        let response = send(writer.request(Method::POST, "last"), code)
+            .await
+            .unwrap();
+        assert_eq!(response.json::<Value>().await.unwrap()["last"], true);
+        assert!(send(request(&writer, "ordinary"), code).await.is_err());
+        assert_eq!(total.load(Ordering::SeqCst), 6);
+        db.run_command(mongodb::bson::doc! {"collMod":"eventStreams","validator":{}})
+            .await
+            .unwrap();
+        assert_eq!(
+            send(request(&writer, "ordinary"), code)
+                .await
+                .unwrap_err()
+                .retry_at,
+            Some(reset)
+        );
+        assert_eq!(total.load(Ordering::SeqCst), 6);
+        for client in [first, second, restarted, independent, writer] {
             let actor = client.quota.unwrap();
             actor.stop_gracefully().await.unwrap();
             actor.wait_for_shutdown().await;
