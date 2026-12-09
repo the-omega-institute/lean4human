@@ -351,7 +351,13 @@ pub(crate) async fn mock_github(
         ("GET", p) if p == format!("/repositories/{TEMPLATE_ID}/commits/refs%2Fheads%2Fmain") => {
             assert_eq!(auth, "Bearer mock-installation-token");
             if let Some(status) = mock.template_commit_error {
-                return (status, [("x-github-request-id", "AB:42:02")]).into_response();
+                let mut response = (status, [("x-github-request-id", "AB:42:02")]).into_response();
+                if status == StatusCode::TOO_MANY_REQUESTS {
+                    response
+                        .headers_mut()
+                        .insert("retry-after", "1".parse().unwrap());
+                }
+                return response;
             }
             Json(commit(TEMPLATE_COMMIT, PINNED_TREE, vec![])).into_response()
         }
@@ -1008,6 +1014,7 @@ async fn lost_generation_response_is_recovered_after_restart() {
     {
         let mut mock = fixture.mock.lock().await;
         mock.repository.as_mut().unwrap()["template_repository"] = Value::Null;
+        mock.initial_commit_errors.push_back(StatusCode::CONFLICT);
         mock.template_metadata_error = Some(StatusCode::FORBIDDEN);
         mock.template_commit_error = Some(StatusCode::FORBIDDEN);
     }
@@ -1153,6 +1160,8 @@ async fn template_read_failures_preserve_the_number_and_preparing_checkpoint() {
         assert_eq!(mock.generate_calls, 0);
         mock.template_commit_error = None;
     }
+    // Resume after the mock installation's one-second Retry-After has elapsed.
+    tokio::time::sleep(Duration::from_secs(1)).await;
     service.resume(fixture.id).await.unwrap();
     fixture.assert_waiting_target().await;
     fixture.finish(1).await;
@@ -1179,7 +1188,7 @@ async fn first_creation_waits_past_three_initial_commit_conflicts() {
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
-async fn first_creation_retains_last_conflict_for_manual_recovery() {
+async fn resumed_initial_tree_read_waits_for_the_same_repository() {
     let fixture = Fixture::new(Mock {
         initial_commit_errors: [StatusCode::CONFLICT; 8].into(),
         ..Mock::default()
@@ -1207,11 +1216,15 @@ async fn first_creation_retains_last_conflict_for_manual_recovery() {
         &doc! {"code": "initial_tree_unavailable", "httpStatus": 409, "requestId": "AB:42:7"}
     );
 
-    let result = fixture.service().resume(fixture.id).await.unwrap();
-    assert_eq!(failure(&result), FailureCode::InitialTreeUnavailable);
-    assert_eq!(fixture.mock.lock().await.initial_commit_reads, 8);
+    // The branch still returns one 409 during recovery of this precise ID.
+    // The same resume call must reach the frozen target without another generate.
     fixture.service().resume(fixture.id).await.unwrap();
     fixture.assert_waiting_target().await;
+    fixture.service().resume(fixture.id).await.unwrap();
+    let mock = fixture.mock.lock().await;
+    assert_eq!(mock.hook_create_calls, 1);
+    assert_eq!(mock.target.mutations, 1);
+    drop(mock);
     fixture.finish(1).await;
 }
 

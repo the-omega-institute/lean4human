@@ -57,7 +57,7 @@ New pages inherit the active palette, text color and font. Use the same CSS vari
 
 ## Deploy through chrono-cd
 
-Lean4Human production deploys from `dev` to `lean4human/apps/lean4human`. Use the steps below for a separate deployment. [Production deployment](https://github.com/the-omega-institute/lean4human/actions/runs/47367865882/job/145283033424)
+Lean4Human deploys `main` to [production](https://lean4human.org) and `dev` to [staging](https://just-for-staging.lean4human.org). Use the steps below for a separate deployment. [Production deployment](https://github.com/the-omega-institute/lean4human/actions/runs/47367865882/job/145283033424)
 
 1. Open **Actions → Publish Nyx app** in the repository for that deployment. Enter a project and app name. Leave the organization empty for a personal app, or enter your organization's NyxID UUID.
 2. In the successful run's **Summary**, follow the commands to sign in, download the manifests and create the app. Private GHCR packages require pull access.

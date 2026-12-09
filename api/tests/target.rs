@@ -1304,7 +1304,16 @@ async fn readback_requires_matching_target_and_authenticated_admission() {
         mock.proof_ruleset = None;
         mock.lose_rule_response = true;
     }
-    fixture.service().resume(fixture.id).await.unwrap();
+    let (result, logs) = crate::logging::tests::capture(fixture.service().resume(fixture.id)).await;
+    let status = result.unwrap();
+    let ready: Vec<_> = logs
+        .iter()
+        .filter(|record| record["fields"]["event"] == "problem_provisioning_ready")
+        .collect();
+    assert_eq!(ready.len(), 1);
+    assert_eq!(ready[0]["fields"]["problem_id"], NAME);
+    assert_eq!(ready[0]["fields"]["baseline_sha"], ADMITTED);
+    assert_eq!(ready[0]["fields"]["revision"], status.revision);
     let saved = fixture.saved().await;
     assert_eq!(saved.get_str("stage").unwrap(), "ready");
     let target = saved.get_document("target").unwrap();

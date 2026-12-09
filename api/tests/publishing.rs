@@ -1571,7 +1571,7 @@ async fn admin_publication(scenario: PublicationPath) {
     } else {
         assert_eq!(
             publish_revision(&app, &publish_agent(), &publish, 1, 400).await,
-            json!({"error": "invalid_lean_target", "diagnostic": "forbidden construct: sorry"})
+            json!({"error": "invalid_lean_target", "path": "/leanStatement", "diagnostic": "forbidden construct: sorry"})
         );
         let saved = expect(
             &app,
@@ -1761,6 +1761,23 @@ async fn admin_publication(scenario: PublicationPath) {
         let mut stale = submission.clone();
         stale["targetDigest"] = json!("a".repeat(64));
         expect(&restarted, M::POST, &endpoint, &h, stale, 409).await;
+        for (pointer, key, rejected) in [
+            (
+                "/proposal/reading/en",
+                "statement",
+                "/proposal/reading/en/statement",
+            ),
+            (
+                "/proposal/clauses/0",
+                "extra/key~",
+                "/proposal/clauses/0/extra~1key~0",
+            ),
+        ] {
+            let mut extra = submission.clone();
+            extra.pointer_mut(pointer).unwrap()[key] = json!("server-owned field");
+            let error = expect(&restarted, M::POST, &endpoint, &h, extra, 400).await;
+            assert_eq!(error["path"], rejected);
+        }
         let mut unanchored = submission.clone();
         unanchored["proposal"]["clauses"][0]["excerpt"] = json!("a different statement");
         expect(&restarted, M::POST, &endpoint, &h, unanchored, 400).await;
@@ -2257,7 +2274,7 @@ async fn admin_publication(scenario: PublicationPath) {
             let reset = (std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
-                + Duration::from_secs(120))
+                + Duration::from_secs(12))
             .as_secs();
             let workers = restarted
                 .store
@@ -2319,10 +2336,10 @@ async fn admin_publication(scenario: PublicationPath) {
                 .await
                 .is_some());
             assert_eq!(github_state.lock().await.target_read_tokens, tokens);
-            workers
-                .update_one(lease, doc! {"$set": {"deferredUntil": expired}})
-                .await
-                .unwrap();
+            // Both the inbox lease and the installation journal use the provider's real deadline.
+            let remaining =
+                reset_at.timestamp_millis() - mongodb::bson::DateTime::now().timestamp_millis();
+            tokio::time::sleep(Duration::from_millis(remaining.max(0) as u64)).await;
             github_state.lock().await.publisher_artifact_rate_limit = None;
 
             // A restarted server recovers the signed event with no redelivery or admin action.
@@ -2451,6 +2468,7 @@ async fn admin_publication(scenario: PublicationPath) {
         publish_revision(&restarted, &h, &second_publish, 2, 400).await,
         json!({
             "error": "invalid_lean_target",
+            "path": "/leanStatement",
             "diagnostic": "import must resolve to Mathlib, Target or a submitted module"
         })
     );

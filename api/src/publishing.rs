@@ -1122,7 +1122,10 @@ fn migrated_tags(row: &Document) -> Result<Document> {
 
 // The original subject keys, translations and proof documents are inputs only.
 // Match the entire observed tag state so concurrent publishers or replicas cannot be overwritten.
-pub(crate) async fn migrate_tag_keys(collection: &mongodb::Collection<Document>) -> Result<u64> {
+pub(crate) async fn migrate_tag_keys(
+    collection: &mongodb::Collection<Document>,
+) -> problems::CatalogResult<u64> {
+    use problems::CatalogFailure;
     let pending = pending_tag_migration();
     let fields = [
         "tags",
@@ -1138,11 +1141,18 @@ pub(crate) async fn migrate_tag_keys(collection: &mongodb::Collection<Document>)
     let mut cursor = collection
         .find(pending.clone())
         .projection(projection.clone())
-        .await?;
+        .await
+        .map_err(|e| CatalogFailure::mongo("migrate_tags", e))?;
     let mut migrated = 0;
-    while let Some(mut row) = cursor.try_next().await? {
+    while let Some(mut row) = cursor
+        .try_next()
+        .await
+        .map_err(|e| CatalogFailure::mongo("migrate_tags", e))?
+    {
         loop {
-            let id = row.get("_id").ok_or(BAD_DATA)?;
+            let id = row
+                .get("_id")
+                .ok_or_else(|| CatalogFailure::data("migrate_tags", BAD_DATA))?;
             let (update, repaired) = match migrated_tags(&row) {
                 Ok(tags) => (doc! {"$set": tags, "$unset":{"tagMigrationError":""}}, true),
                 Err(error) => {
@@ -1162,7 +1172,13 @@ pub(crate) async fn migrate_tag_keys(collection: &mongodb::Collection<Document>)
                         .map_or_else(|| doc! {"$exists":false}, |value| doc! {"$eq":value}),
                 );
             }
-            if collection.update_one(observed, update).await?.matched_count == 1 {
+            if collection
+                .update_one(observed, update)
+                .await
+                .map_err(|e| CatalogFailure::mongo("migrate_tags", e))?
+                .matched_count
+                == 1
+            {
                 migrated += u64::from(repaired);
                 break;
             }
@@ -1171,7 +1187,8 @@ pub(crate) async fn migrate_tag_keys(collection: &mongodb::Collection<Document>)
             let Some(current) = collection
                 .find_one(stale)
                 .projection(projection.clone())
-                .await?
+                .await
+                .map_err(|e| CatalogFailure::mongo("migrate_tags", e))?
             else {
                 break;
             };
@@ -1190,7 +1207,7 @@ fn problem_id(row: &Document) -> Option<&str> {
 fn publication_repository_url(row: &Document, repo: &Document) -> Option<url::Url> {
     let id = problem_id(row)?;
     let root = problems::repository_url(repo.get_str("url").ok()?)?;
-    (root.path() == format!("/{}/{id}", provisioning::ORGANIZATION)).then_some(root)
+    (root.path() == format!("/{}/{id}", provisioning::repository_owner())).then_some(root)
 }
 
 fn ensure_not_deleted(row: &Document) -> Result<()> {
@@ -1607,7 +1624,9 @@ fn publication(
     if let Err(diagnostic) = mathesis_verifier::validate_target(&provisioning::lean_file(&frozen)) {
         return Err((
             StatusCode::BAD_REQUEST,
-            Json(json!({"error": "invalid_lean_target", "diagnostic": diagnostic})),
+            Json(
+                json!({"error": "invalid_lean_target", "path": "/leanStatement", "diagnostic": diagnostic}),
+            ),
         ));
     }
     let publication = doc! {

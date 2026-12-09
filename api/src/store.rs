@@ -98,7 +98,7 @@ impl Store {
             .await
     }
 
-    pub(crate) async fn migrate_problem_tags(&self) -> Result<()> {
+    pub(crate) async fn migrate_problem_tags(&self) -> crate::problems::CatalogResult<()> {
         let problems = self.durable_collection(PROBLEMS);
         let migrated = publishing::migrate_tag_keys(&problems).await?;
         // Inventory is diagnostic. Its deadline is independent of the migration writes.

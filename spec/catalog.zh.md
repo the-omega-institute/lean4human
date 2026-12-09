@@ -58,7 +58,7 @@
 
 - 工作流发布 linux/amd64、数字非 root 用户的两个 GHCR 镜像。两个服务分别构建一次，按清单摘要通过容器冒烟后，以相同摘要发布到 GHCR 并写入部署规格。服务名取自开发者输入的应用。手动发布对候选与默认分支的共同祖先执行整段差异的登记检查，候选已在默认分支历史时采用第一父提交或更早基线，根提交按首次盘点处理。
 - 首次创建与已有应用更新使用平台提供的并发保护和部分更新语义。平台为同一站点的 / 和 /api 路由到相应的健康服务。
-- 每个 PR 都产生统一的 check，受影响的检查通过后才可合入。启用 CD 的下游仓在默认分支发布，只使用本仓 GitHub production 环境和限定应用的部署凭据。
+- 每个 PR 都产生统一的 check，受影响的检查通过后才可合入。main 的发布改动部署到 production，dev 部署到 staging。各自使用对应 GitHub 环境的部署凭据，只能更新指定 NyxID 组织的应用。
 - 新建和更新 Lean4Human 时运行两个 Web 副本、三个 API 副本。自动部署使用本次构建的工件，保留其他已有配置，核对目标 generation、路由、五个副本的就绪状态与运行镜像摘要。从 GitHub production 部署记录与 Summary 可打开本次验收的站点。
 - 新应用创建托管 MongoDB 并将连接地址和数据库名绑定到 API 服务。已有应用可以添加数据库及绑定，并保留原有服务及其环境配置。
 
@@ -129,7 +129,7 @@
 
 `app/numbered-repository-provisioning`
 
-门户使用发布组织的 GitHub App，从登记的公开证明模板在 `lean4human` 组织下建仓，公开仓名与发布时分配的正式题号 `problemId` 完全相同。重试沿用同一题号和持久化的创建证据。
+门户使用发布组织的 GitHub App，从登记的公开证明模板在部署指定的 GitHub 组织下建仓（production 为 `lean4human`，staging 为 `lean4human-staging`），公开仓名与发布时分配的正式题号 `problemId` 完全相同。重试沿用同一题号和持久化的创建证据。
 
 - 建仓前核对安装覆盖新仓并授予 Repository creation 写入及 Contents 读取，令牌限定为这两项及 Metadata 读取。核对源仓是公开模板，保存模板默认分支的提交和树及本次创建标识。
 - 建仓响应不明时，核对公开仓身份与本次创建标识。GitHub 返回模板 ID 时也核对其值。归属不明的同名仓保持原样，管理员能看到冲突。
@@ -188,6 +188,7 @@
 - 独立审核接口提供同一冻结提交的原稿与命题文件直达链接，接受真实的逐项题意核对并记录已认证审核者，将审核绑定到原稿提交和冻结 Lean 文件。成功交付原生审核证据并核验默认分支演绎后才开放证明投稿。门户以草稿创建准入 PR，登记实际 PR 编号后才标为待审并验证该提交。重试从已有 PR 的状态继续。审核文件已按相同路径、归属及依赖预留时复用原登记，声明冲突时停止准入。相同审核可以幂等恢复，矛盾的审核或不同的命题不能替换既有记录。[审核 #213](https://github.com/the-omega-institute/lean4human/issues/213)
 - 发布 API 返回建仓步骤、已验证的仓库及固定提交的冻结输入链接和失败信息。仓库验证后处于 `awaiting_target`，读回已准入且与候选 Lean 文件匹配的目标及原始演绎证据后才设置 `stage: ready` 并进入公开题库。[发布 #5](https://github.com/the-omega-institute/lean4human/issues/5) · [建仓 #6](https://github.com/the-omega-institute/lean4human/issues/6) · [学科 #14](https://github.com/the-omega-institute/lean4human/issues/14) · [文献 #15](https://github.com/the-omega-institute/lean4human/issues/15)
 - 仓库签名的固定 `paper-publish` 工作流在默认分支完成后，门户按已登记的仓库和安装读回已初始化的目标。门户持久保存签名完成事件后确认收件。所有 API 副本由一个持租约的 actor 核验证据，无需等待原回调。租约到期后其他副本可以接管。GitHub App 核心额度用尽时保留原事件，记录请求 ID 和重置时间。接管的 actor 也在同一重置时间后继续核验。证据通过后才登记就绪。管理员仍可主动恢复。
+- 发布、来源审核和证明处理使用同一 GitHub App 安装时，每个副本都先遵守已记录的限流截止时间。主限流按资源区分，安装级退避覆盖该安装。两个副本同时核对同一授权范围、题仓、提交和路径的文件时，共用一次经过内容校验的 GET。读取失败可重试，文件邮箱可在宿主退出后接管。[设计与验收 #527](https://github.com/the-omega-institute/lean4human/issues/527)
 
 ## 浏览热点问题并投票
 

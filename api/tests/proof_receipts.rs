@@ -82,7 +82,7 @@ async fn proof_reads_log_provider_failures_without_changing_outcomes() {
     let client = reqwest::Client::new();
     async {
         let failure = graphql::<Graphql<SourceData>>(
-            client.post(format!("{origin}/graphql")),
+            RequestBuilder::external(client.post(format!("{origin}/graphql"))),
             "workflowSource",
             |reply| (!reply.errors.is_empty()).then_some(reply.errors.as_slice()),
             "workflow_source_unavailable",
@@ -90,9 +90,13 @@ async fn proof_reads_log_provider_failures_without_changing_outcomes() {
         .await;
         assert_eq!(failure.err(), Some("workflow_source_unavailable"));
         let request = client.get(format!("{origin}/repos/lean4human/example/artifact"));
-        let response = provider_response(request, StatusCode::OK, "artifact_download_failed")
-            .await
-            .unwrap();
+        let response = provider_response(
+            RequestBuilder::external(request),
+            StatusCode::OK,
+            "artifact_download_failed",
+        )
+        .await
+        .unwrap();
         assert_eq!(
             bounded(response, 4).await.unwrap_err(),
             "github_response_too_large"
@@ -928,8 +932,122 @@ fn selects_the_attempt_artifact_before_checking_its_name() {
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
+async fn proof_reviewer_replays_a_missing_attempt_and_publishes_one_receipt() {
+    retry_delivery(ReceiptScenario::MissingWebhook).await;
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
 async fn signed_webhook_recovers_when_artifact_appears_without_redelivery() {
     retry_delivery(ReceiptScenario::TemporaryFailures).await;
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn shared_quota_preserves_signed_proof_work_and_remaining_claims() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}/", listener.local_addr().unwrap());
+    let settings = receipt_settings();
+    let publishing_replica = receipt_app(&settings, &origin).await;
+    let proof_replica = receipt_app(&settings, &origin).await;
+    let reset = DateTime::now().timestamp_millis() / 1000 + 600;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counter = calls.clone();
+    let routes = Router::new().route(
+        "/app/installations/20/access_tokens",
+        post(move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+            async move {
+                (
+                    StatusCode::FORBIDDEN,
+                    [
+                        ("x-ratelimit-resource", "core".to_owned()),
+                        ("x-ratelimit-remaining", "0".to_owned()),
+                        ("x-ratelimit-reset", reset.to_string()),
+                    ],
+                    Json(json!({"message":"API rate limit exceeded"})),
+                )
+            }
+        }),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, routes).await });
+    assert!(publishing_replica
+        .problem_provisioner
+        .proof_access("20", REPOSITORY)
+        .await
+        .is_err());
+    proof_replica
+        .store
+        .db
+        .collection("proofProblems")
+        .insert_one(registration_document())
+        .await
+        .unwrap();
+    let response = router(proof_replica.clone())
+        .await
+        .unwrap()
+        .oneshot(signed_request(&proof_replica, &completed_event(1)))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+    let inbox = proof_replica.store.proof_attempts().await.unwrap();
+    let key = doc! {"_id":attempt(&registration()).key()};
+    inbox
+        .update_one(
+            key.clone(),
+            doc! {"$set":{"receiptClaims":RECEIPT_MAX_RETRIES}},
+        )
+        .await
+        .unwrap();
+    assert_eq!(process_pending(&proof_replica).await.unwrap(), 1);
+    let pending = inbox.find_one(key.clone()).await.unwrap().unwrap();
+    assert_eq!(
+        pending
+            .get_datetime("receiptDueAt")
+            .unwrap()
+            .timestamp_millis(),
+        reset * 1000
+    );
+    assert_eq!(
+        pending.get_i32("receiptClaims").unwrap(),
+        RECEIPT_MAX_RETRIES
+    );
+    assert_eq!(process_pending(&publishing_replica).await.unwrap(), 0);
+    // A verified, archived result is already publishable when its merge hits the same gate.
+    let bytes = b"archived policy upgrade";
+    let archived = doc! {
+        "archive":Binary {subtype:mongodb::bson::spec::BinarySubtype::Generic, bytes:bytes.to_vec()},
+        "citation":{"runId":RUN.to_string(), "runAttempt":1i64, "verdict":POLICY_UPGRADE,
+            "topicProof":{}, "receiptEvidence":{"artifactDigest":format!("sha256:{}",hash(bytes))}}
+    };
+    inbox.update_one(key.clone(), doc! {
+        "$set":{"verifiedReceipt":&archived, "receiptDueAt":DateTime::now(), "mergeClaims":RECEIPT_MAX_RETRIES},
+        "$unset":{"expiresAt":""},
+    }).await.unwrap();
+    assert_eq!(process_pending(&proof_replica).await.unwrap(), 1);
+    let published = inbox.find_one(key).await.unwrap().unwrap();
+    assert!(published.get_bool("receiptPublished").unwrap());
+    assert_eq!(published.get_str("receiptStatus").unwrap(), POLICY_UPGRADE);
+    assert_eq!(
+        published.get_document("verifiedReceipt").unwrap(),
+        &archived
+    );
+    assert_eq!(
+        published.get_i32("mergeClaims").unwrap(),
+        RECEIPT_MAX_RETRIES
+    );
+    assert!(!published.contains_key("mergeStatus"));
+    assert_eq!(
+        published
+            .get_datetime("receiptDueAt")
+            .unwrap()
+            .timestamp_millis(),
+        reset * 1000
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    server.abort();
+    assert!(server.await.unwrap_err().is_cancelled());
+    proof_replica.store.db.drop().await.unwrap();
 }
 
 #[tokio::test]
@@ -1059,6 +1177,7 @@ enum ProviderState {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ReceiptScenario {
+    MissingWebhook,
     TemporaryFailures,
     DeadlineBudget,
     DeadlineExpiry,
@@ -1115,15 +1234,20 @@ async fn retry_delivery(scenario: ReceiptScenario) {
     current["name"] = json!("mathesis-proof-decision-4-2");
     current["created_at"] = json!("2026-12-01T23:49:12Z");
 
-    let settings = receipt_settings();
+    let mut settings = receipt_settings();
+    if scenario == ReceiptScenario::MissingWebhook {
+        settings.extend(crate::auth::tests::settings());
+        settings.insert("L4H_PUBLISHER_ORG_ID".into(), "publisher".into());
+    }
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}/", listener.local_addr().unwrap());
-    let app = receipt_app(&settings, &origin).await;
+    let mut app = receipt_app(&settings, &origin).await;
+    Arc::get_mut(&mut app).unwrap().org_base = origin.parse().unwrap();
 
     let provider = Arc::new(Mutex::new(match scenario {
         ReceiptScenario::TemporaryFailures => InstallationUnavailable,
         ReceiptScenario::DeadlineBudget | ReceiptScenario::DeadlineExpiry => GraphqlGated,
-        ReceiptScenario::ArchivedRecovery => ExactFile,
+        ReceiptScenario::MissingWebhook | ReceiptScenario::ArchivedRecovery => ExactFile,
     }));
     let graphql_gate = Arc::new(Semaphore::new(0));
     let installation_calls = Arc::new(AtomicUsize::new(0));
@@ -1131,6 +1255,20 @@ async fn retry_delivery(scenario: ReceiptScenario) {
     let archive_requests = Arc::new(AtomicUsize::new(0));
     let set_provider = |state| *provider.lock().unwrap() = state;
     let routes = Router::new()
+        .route(
+            "/oauth/userinfo",
+            get(|headers: HeaderMap| async move {
+                assert_eq!(headers["authorization"], "Bearer test-reviewer-token");
+                Json(json!({"sub":"receipt-reviewer"}))
+            }),
+        )
+        .route(
+            "/api/v1/orgs/publisher/authorization",
+            get(|headers: HeaderMap| async move {
+                assert_eq!(headers["authorization"], "Bearer test-reviewer-token");
+                Json(json!({"id":"publisher", "your_role":"admin"}))
+            }),
+        )
         .route(
             "/app/installations/20/access_tokens",
             post({
@@ -1201,6 +1339,9 @@ async fn retry_delivery(scenario: ReceiptScenario) {
                 let provider = provider.clone();
                 move || async move {
                     let artifacts = match *provider.lock().unwrap() {
+                        ExactFile if scenario == ReceiptScenario::MissingWebhook => {
+                            vec![earlier, current]
+                        }
                         EarlierArtifact => vec![earlier],
                         CurrentArtifact | LaterSourceWithArtifact => vec![earlier, current],
                         _ => vec![],
@@ -1304,6 +1445,43 @@ async fn retry_delivery(scenario: ReceiptScenario) {
         assert_eq!(advanced.modified_count, 1);
     };
 
+    if scenario == ReceiptScenario::MissingWebhook {
+        let reviewer = crate::auth::tests::proof_reviewer(&app).await;
+        let detail = format!("/api/v1/problems/{PROBLEM_ID}");
+        let path = format!("{detail}/proofs");
+        let replay = format!("/api/v1/admin/problems/{PROBLEM_ID}/proof-attempts/{RUN}/2/replay");
+        assert_eq!(inbox.count_documents(doc! {}).await.unwrap(), 0);
+        assert_eq!(proofs.count_documents(doc! {}).await.unwrap(), 0);
+        assert_eq!(receipt_json(&app, &path).await["proofs"], json!([]));
+        for _ in 0..2 {
+            let status = crate::test_http::expect(
+                &app,
+                axum::http::Method::POST,
+                &replay,
+                &reviewer,
+                Value::Null,
+                200,
+            )
+            .await;
+            assert_eq!(status["status"], "proved", "{status}");
+            assert_eq!(receipt_json(&app, &detail).await["problemId"], PROBLEM_ID);
+            let history = receipt_json(&app, &path).await;
+            assert_eq!(history["status"], "proved");
+            let proof = history["proofs"].as_array().unwrap();
+            assert_eq!(proof.len(), 1);
+            assert_eq!(proof[0]["runId"], RUN.to_string());
+            assert_eq!(proof[0]["runAttempt"], 2);
+            assert_eq!(proof[0]["verdict"], "proved");
+            assert_eq!(proof[0]["proofSha"], HEAD);
+            assert_eq!(inbox.count_documents(doc! {}).await.unwrap(), 1);
+            assert_eq!(proofs.count_documents(doc! {}).await.unwrap(), 1);
+            assert_eq!(archive_requests.load(Ordering::Relaxed), 1);
+        }
+        stop.send(()).unwrap();
+        server.await.unwrap();
+        app.store.db.drop().await.unwrap();
+        return;
+    }
     let completed = completed_event(2);
     assert_eq!(deliver(&completed).await, StatusCode::ACCEPTED);
     assert_eq!(graphql_calls.load(Ordering::Relaxed), 0);

@@ -1,3 +1,4 @@
+use super::github::RequestBuilder;
 use super::github::{
     decode, read, send, valid_sha, Commit, Failure, FailureCode, ReadSession, Repository,
     ResponseDiagnostics, Session, TEMPLATE,
@@ -7,7 +8,7 @@ use crate::proofs::Checker;
 use crate::publishing::{Frozen, LeanInputKind};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use futures_util::future::try_join_all;
-use reqwest::{RequestBuilder, StatusCode};
+use reqwest::StatusCode;
 use ring::digest::{digest, SHA256};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, value::RawValue, Value};
@@ -785,38 +786,82 @@ pub(super) async fn validate_review(
     Ok(())
 }
 
+pub(crate) struct ReviewInputError {
+    pub(crate) code: crate::ApiError,
+    path: String,
+}
+
+impl ReviewInputError {
+    fn new(code: &'static str, path: &str) -> Self {
+        Self {
+            code: crate::invalid(code),
+            path: path.to_owned(),
+        }
+    }
+}
+
+impl From<ReviewInputError> for crate::JsonError {
+    fn from(error: ReviewInputError) -> Self {
+        (
+            error.code.0,
+            axum::Json(json!({"error": error.code.1, "path": error.path})),
+        )
+    }
+}
+
+// Report the first rejected key using an RFC 6901 pointer into the submitted packet.
+fn review_fields(
+    object: &Value,
+    allowed: &[&str],
+    code: &'static str,
+    path: &str,
+) -> Result<(), ReviewInputError> {
+    let fields = object
+        .as_object()
+        .ok_or_else(|| ReviewInputError::new(code, path))?;
+    if let Some(key) = fields.keys().find(|key| !allowed.contains(&key.as_str())) {
+        let key = key.replace('~', "~0").replace('/', "~1");
+        return Err(ReviewInputError::new(code, &format!("{path}/{key}")));
+    }
+    Ok(())
+}
+
 pub(crate) fn complete_review_packets(
     review: &mut crate::publishing::SourceReview,
     expected: &Value,
     environment: &Value,
     repository: &str,
     lean: &str,
-) -> crate::Result<()> {
-    let invalid = crate::invalid("invalid_source_review");
+) -> Result<(), ReviewInputError> {
     let proposal = &mut review.proposal;
     let audit = &mut review.audit;
-    let fields = |object: &Value, allowed: &[&str]| {
-        object
-            .as_object()
-            .is_some_and(|m| m.keys().all(|key| allowed.contains(&key.as_str())))
-    };
-    if expected["target_digest"] != review.target_digest
-        || !fields(proposal, &["reading", "clauses", "review_scope"])
-        || !fields(
-            audit,
-            &[
-                "disposition",
-                "source_completeness_argument",
-                "clauses",
-                "omitted_source_clauses",
-            ],
-        )
-        || audit["disposition"] != "supported"
-    {
-        return Err(crate::invalid("invalid_source_review_header"));
+    let header_error = "invalid_source_review_header";
+    if expected["target_digest"] != review.target_digest {
+        return Err(ReviewInputError::new(header_error, "/targetDigest"));
+    }
+    review_fields(
+        proposal,
+        &["reading", "clauses", "review_scope"],
+        header_error,
+        "/proposal",
+    )?;
+    review_fields(
+        audit,
+        &[
+            "disposition",
+            "source_completeness_argument",
+            "clauses",
+            "omitted_source_clauses",
+        ],
+        header_error,
+        "/audit",
+    )?;
+    if audit["disposition"] != "supported" {
+        return Err(ReviewInputError::new(header_error, "/audit/disposition"));
     }
     let scope = &mut proposal["review_scope"];
-    if !fields(
+    let scope_error = "invalid_source_review_scope";
+    review_fields(
         scope,
         &[
             "correspondence",
@@ -825,7 +870,10 @@ pub(crate) fn complete_review_packets(
             "dependencies",
             "boundary_cases",
         ],
-    ) || !fields(
+        scope_error,
+        "/proposal/review_scope",
+    )?;
+    review_fields(
         &scope["correspondence"],
         &[
             "source_statement",
@@ -835,9 +883,9 @@ pub(crate) fn complete_review_packets(
             "correspondence",
             "scope",
         ],
-    ) {
-        return Err(crate::invalid("invalid_source_review_scope"));
-    }
+        scope_error,
+        "/proposal/review_scope/correspondence",
+    )?;
     let source = &expected["source"];
     let producer = format!("site-publication-{}", review.source_revision);
     scope["source_sha256"] = source["sha256"].clone();
@@ -845,21 +893,33 @@ pub(crate) fn complete_review_packets(
     scope["preparer"] = json!(producer);
     scope["reviewer"] = json!(review.reviewer);
     scope["correspondence"]["reviewer"] = json!(review.reviewer);
-    if !fields(&proposal["reading"], &["en", "zh"]) {
-        return Err(crate::invalid("invalid_source_review_readings"));
-    }
+    review_fields(
+        &proposal["reading"],
+        &["en", "zh"],
+        "invalid_source_review_readings",
+        "/proposal/reading",
+    )?;
     for locale in ["en", "zh"] {
         let row = &mut proposal["reading"][locale];
-        if !fields(row, &["motivation", "credit", "contribution"]) {
-            return Err(crate::invalid("invalid_source_review_reading"));
-        }
+        review_fields(
+            row,
+            &["motivation", "credit", "contribution"],
+            "invalid_source_review_reading",
+            &format!("/proposal/reading/{locale}"),
+        )?;
         row["title"] = expected["reading"][locale]["title"].clone();
         row["statement"] = expected["reading"][locale]["statement"].clone();
     }
-    for clause in proposal["clauses"].as_array_mut().ok_or(invalid)? {
-        if !fields(clause, &["id", "excerpt", "lean_fragment"]) {
-            return Err(crate::invalid("invalid_source_review_clause"));
-        }
+    let clauses = proposal["clauses"]
+        .as_array_mut()
+        .ok_or_else(|| ReviewInputError::new("invalid_source_review", "/proposal/clauses"))?;
+    for (index, clause) in clauses.iter_mut().enumerate() {
+        review_fields(
+            clause,
+            &["id", "excerpt", "lean_fragment"],
+            "invalid_source_review_clause",
+            &format!("/proposal/clauses/{index}"),
+        )?;
         clause["source"] = json!(MANUSCRIPT);
     }
     for (name, value) in [
@@ -889,7 +949,7 @@ pub(crate) fn complete_review_packets(
     audit["reviewer_operation"] = json!(review.reviewer);
     audit["proposal_digest"] = json!(sha256(
         mathesis_proof_harness::preparation::packed(proposal)
-            .map_err(|_| invalid)?
+            .map_err(|_| ReviewInputError::new("invalid_source_review", "/proposal"))?
             .as_bytes()
     ));
     Ok(())
@@ -1833,7 +1893,22 @@ async fn file(
         file_bytes(&record, path)
     };
     match session.pinned_file(repo.id, revision, path) {
-        Some(entry) => entry.get_or_try_init(fetch).await.cloned(),
+        Some(entry) => entry
+            // Keep network discovery and the remote mailbox future off the caller's
+            // stack. A source correction nests this read inside several audit steps.
+            .get_or_try_init(|| {
+                Box::pin(async {
+                    match session.shared_file(repo.id, revision, path)? {
+                        Some((routes, key)) => {
+                            let owner = Box::pin(routes.owner()).await.map_err(|_| READ)?;
+                            super::file_reads::read(owner, key, Box::pin(fetch())).await
+                        }
+                        None => fetch().await,
+                    }
+                })
+            })
+            .await
+            .cloned(),
         None => fetch().await,
     }
 }
@@ -1919,6 +1994,10 @@ fn require(valid: bool, failure: FailureCode) -> Result<(), Failure> {
 }
 
 #[cfg(test)]
+#[path = "../../tests/file_reads.rs"]
+mod cluster_tests;
+
+#[cfg(test)]
 mod tests {
     use super::{publication_row, ready_target, register_publication, ADMISSION, PUBLICATION_LEAN};
     use serde_json::{json, Value};
@@ -1926,7 +2005,7 @@ mod tests {
     #[tokio::test]
     async fn pinned_file_reads_share_only_valid_bytes_within_one_session() {
         use super::{file, ReadSession, Repository};
-        use crate::provisioning::{github::GitHub, tests::settings};
+        use crate::provisioning::{file_reads::ReadScope, github::GitHub, tests::settings};
         use axum::{extract::Path, routing::get, Json, Router};
         use base64::{engine::general_purpose::STANDARD, Engine};
         use std::sync::{
@@ -1952,7 +2031,7 @@ mod tests {
             .parse()
             .unwrap();
         let server = tokio::spawn(async move { axum::serve(listener, mock).await });
-        let reader = ReadSession::new(&github, "fixture".into());
+        let reader = ReadSession::new(&github, "fixture".into(), ReadScope::Generate);
         let mut repo: Repository = serde_json::from_value(json!({
             "id":1,"owner":{"id":5,"login":"owner"},"full_name":"owner/example",
             "default_branch":"main","private":false
@@ -1981,7 +2060,7 @@ mod tests {
         }
         repo.id = 2;
         assert_eq!(file(&reader, &repo, "README.md", &sha).await.unwrap(), b"7");
-        let fresh = ReadSession::new(&github, "other-token".into());
+        let fresh = ReadSession::new(&github, "other-token".into(), ReadScope::Generate);
         assert_eq!(file(&fresh, &repo, "README.md", &sha).await.unwrap(), b"8");
         assert_eq!(calls.load(Ordering::SeqCst), 8);
         server.abort();

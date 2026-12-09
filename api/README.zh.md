@@ -129,7 +129,7 @@ API 在 MongoDB 的 `discussionThreads` 集合保存话题，每个话题及其�
 
 ## 为编号命题创建证明仓库
 
-API 通过 `GITHUB_APP_ID`、`GITHUB_APP_INSTALLATION_ID` 和多行 PEM 密钥 `GITHUB_APP_PRIVATE_KEY` 创建 GitHub App 客户端。安装必须属于 `lean4human` 并覆盖包括新仓在内的全部仓库。建仓令牌只申请 Repository creation 写入、Contents 读取和 Metadata 读取权限。源仓必须启用公开 GitHub 模板。[GitHub 模板生成接口](https://docs.github.com/en/rest/repos/repos#create-a-repository-using-a-template)
+API 通过 `GITHUB_APP_ID`、`GITHUB_APP_INSTALLATION_ID` 和多行 PEM 密钥 `GITHUB_APP_PRIVATE_KEY` 创建 GitHub App 客户端。安装必须属于 `L4H_GITHUB_ORGANIZATION` 指定的组织（默认 `lean4human`，staging 使用 `lean4human-staging`） 并覆盖包括新仓在内的全部仓库。建仓令牌只申请 Repository creation 写入、Contents 读取和 Metadata 读取权限。源仓必须启用公开 GitHub 模板。[GitHub 模板生成接口](https://docs.github.com/en/rest/repos/repos#create-a-repository-using-a-template)
 
 将 `L4H_PUBLISHER_ORG_ID` 设置为可发布命题的 NyxID 组织 ID。GitHub App ID 和安装 ID 对应 App 及其在 GitHub 组织 `lean4human` 的安装。账户绑定使用 `GITHUB_APP_CLIENT_ID` 和 `GITHUB_APP_CLIENT_SECRET` 完成用户授权。[绑定 GitHub 账户](oauth.zh.md#绑定-github-账户)
 
