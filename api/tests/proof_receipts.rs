@@ -1,8 +1,8 @@
 use super::*;
 use crate::provisioning::{
     DIAGNOSTICS_CHECKER, FORK_CHECKER, INDEX_COVERAGE_CHECKER, MODULE_CACHE_CHECKER,
-    RUN_UPSTREAM_CHECKER, SHARED_IMAGE_CHECKER, SITE_REVIEW_CHECKER, SIX_HOUR_PROOF_CHECKER,
-    VERIFIED_FORK_CHECKER,
+    RECEIPT_INDEX_CHECKER, RUN_UPSTREAM_CHECKER, SHARED_IMAGE_CHECKER, SITE_REVIEW_CHECKER,
+    SIX_HOUR_PROOF_CHECKER, VERIFIED_FORK_CHECKER,
 };
 use axum::{
     body::{to_bytes, Body},
@@ -548,6 +548,7 @@ fn fork_precheck_upgrade_preserves_the_admitted_topic() {
         (INDEX_COVERAGE_CHECKER, DIAGNOSTICS_CHECKER),
         (DIAGNOSTICS_CHECKER, SHARED_IMAGE_CHECKER),
         (SHARED_IMAGE_CHECKER, SIX_HOUR_PROOF_CHECKER),
+        (RECEIPT_INDEX_CHECKER, SIX_HOUR_PROOF_CHECKER),
     ];
     for (base, next) in upgrades {
         let mut original = fixture["registry"].clone();
@@ -575,6 +576,10 @@ fn fork_precheck_upgrade_preserves_the_admitted_topic() {
             ORIGINAL_EVENT_CHECKER,
             publication_checker,
             cache_checker,
+            RECEIPT_INDEX_CHECKER,
+            INDEX_COVERAGE_CHECKER,
+            DIAGNOSTICS_CHECKER,
+            SHARED_IMAGE_CHECKER,
             SIX_HOUR_PROOF_CHECKER,
         ] {
             if !upgrades.contains(&(base, wrong)) {
@@ -624,7 +629,6 @@ fn upgrade_archives_require_a_migratable_checker_in_both_sources() {
     assert_eq!(check(CHECKER, ORIGINAL_EVENT_CHECKER), None);
     for revision in [
         "b8483ecf90939dddd5500b13a3a2fc55d423f7f0", // Staged publication
-        "37a30f9844354f84a03ea53e59afca8da5f730cf", // Receipt index
         SIX_HOUR_PROOF_CHECKER, // A verified destination with no outgoing migration
         "0000000000000000000000000000000000000000",
     ] {
@@ -635,6 +639,15 @@ fn upgrade_archives_require_a_migratable_checker_in_both_sources() {
 
 #[test]
 fn fork_precheck_upgrade_follows_the_verified_topic_history() {
+    let receipt_index = doc! {"checkerRevision": RECEIPT_INDEX_CHECKER, "nextCheckerRevision": SIX_HOUR_PROOF_CHECKER};
+    assert_eq!(
+        next_policy_upgrade(None, &receipt_index),
+        Ok(SIX_HOUR_PROOF_CHECKER)
+    );
+    assert_eq!(
+        next_policy_upgrade(Some(SHARED_IMAGE_CHECKER), &receipt_index),
+        Err(OWNER_UNVERIFIED)
+    );
     let first = doc! {"checkerRevision": CHECKER};
     let activate = doc! {"checkerRevision": UPDATE_CHECKER};
     let fork = doc! {"checkerRevision": UPDATE_CHECKER, "nextCheckerRevision": FORK_CHECKER};
