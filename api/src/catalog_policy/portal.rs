@@ -37,6 +37,25 @@ pub(crate) fn ledger_waits_for_boundary(
     matches!(published, Some(p) if p >= current) || matches!(claimed, Some(c) if c > current)
 }
 
+/// Each modern publication increments its sequence; an older API can advance
+/// the window while preserving the sequence during a rolling deployment.
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+    result.is_some() == (sequence >= 0 && window as int + sequence as int <= i64::MAX),
+    result matches Some(v) ==> v as int == window as int + sequence as int,
+))]
+pub(crate) fn ledger_version(window: i64, sequence: i64) -> Option<i64> {
+    if sequence < 0 {
+        None
+    } else {
+        window.checked_add(sequence)
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (distinct_authors <= problems)))]
+pub(crate) fn ledger_discoverers(distinct_authors: u64, problems: u64) -> bool {
+    distinct_authors <= problems
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
     ok == (0 <= millis <= 4294967295000int && (zero || positive_decimal) && valid_problem),
 ))]
@@ -438,6 +457,31 @@ pub(crate) fn representatives(
         open_resolution: !has_resolution
             && matches!(category, super::HonorCategory::OpenResolution),
     }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(limit => ensures limit == 20))]
+pub(crate) fn hot_limit() -> usize {
+    20
+}
+
+/// Only recorded votes can use a partial ranking. A former finalist disappearing or
+/// losing votes could promote a different, untouched row outside the previous top.
+#[cfg_attr(verus_keep_ghost, verus_spec(safe => ensures safe == (
+    old_count.is_none() || (current_count.is_some() && current_count.unwrap() >= old_count.unwrap())
+)))]
+pub(crate) fn vote_refresh_complete(old_count: Option<u64>, current_count: Option<u64>) -> bool {
+    match (old_count, current_count) {
+        (Some(previous), Some(current)) => current >= previous,
+        (Some(_), None) => false,
+        (None, _) => true,
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ensures
+    rows@ == old(rows)@.take(if old(rows)@.len() <= 20 { old(rows)@.len() as int } else { 20 }),
+))]
+pub(crate) fn top_hot<T>(rows: &mut Vec<T>) {
+    rows.truncate(hot_limit());
 }
 
 /// Each of the three leaderboard views publishes the first hundred rows of its own ordering.

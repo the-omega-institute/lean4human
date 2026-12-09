@@ -36,10 +36,11 @@ test('an expired or changed browser account can still read public votes', async 
     const credentials: Array<RequestCredentials | undefined> = []
     const result = await readHotProblems('zh', subject, signal, async (url, init) => {
       assert.equal(url, '/api/v1/problems/hot?locale=zh')
+      assert.equal(new Headers(init?.headers).get('x-chrono-hot-update'), '1')
       credentials.push(init?.credentials)
       if (init?.credentials === 'same-origin') return new Response(null, { status })
       return Response.json({ problems: [row] })
-    })
+    }, true)
     assert.deepEqual(credentials, ['same-origin', 'omit'])
     assert.deepEqual(result, { problems: [row], requiresSignIn: true })
   }
@@ -165,7 +166,9 @@ test('live invalidations batch authenticated reads and stopping discards a late 
   const socket = { close() {} } as WebSocket
   const view = watchHotProblems('zh', subject, feed => feeds.push(feed.problems[0].voted), assert.fail, async (url, init) => {
     assert.equal(url, '/api/v1/problems/hot?locale=zh')
-    assert.equal(new Headers(init?.headers).get('X-Chrono-Expected-Subject'), encodeURIComponent(subject))
+    const headers = new Headers(init?.headers)
+    assert.equal(headers.get('X-Chrono-Expected-Subject'), encodeURIComponent(subject))
+    assert.equal(headers.get('x-chrono-hot-update'), pending.length === 0 ? null : '1')
     const response = Promise.withResolvers<Response>()
     pending.push(response)
     return response.promise

@@ -2483,13 +2483,134 @@ async fn hot_problems_rank_durable_votes_from_verified_accounts() {
         .unwrap()
         .iter()
         .all(|row| row["problemId"] != off_rank));
+    let baseline = votes::build_shared(&app, None).await.unwrap();
     let path = ballot(off_rank);
     expect(&app, M::PUT, &path, &alice, Value::Null, 204).await;
     assert_eq!(
         expect(&app, M::GET, &path, &alice, Value::Null, 200).await,
         json!({"voteCount": 1, "voted": true})
     );
+    // A single confirmed ballot can promote a problem that was outside the cached
+    // top 20. Both languages and the HTTP personal overlay use the same new rank.
+    let changed = vec![off_rank.to_owned()];
+    let update = votes::build_shared(&app, Some((&baseline, &changed)))
+        .await
+        .unwrap();
+    let complete = votes::build_shared(&app, None).await.unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&update).unwrap(),
+        serde_json::from_slice::<Value>(&complete).unwrap()
+    );
+    votes::apply_shared(&reader, &update).await.unwrap();
+    for language in ["en", "zh"] {
+        let localized = format!("/api/v1/problems/hot?locale={language}");
+        let anonymous = expect(&reader, M::GET, &localized, &guest, Value::Null, 200).await;
+        let rows = anonymous["problems"].as_array().unwrap();
+        assert_eq!(rows.len(), 20);
+        let promoted = rows.iter().find(|r| r["problemId"] == off_rank).unwrap();
+        assert_eq!(promoted["voteCount"], 1);
+        assert_eq!(promoted["voted"], false);
+        let personal = expect(&reader, M::GET, &localized, &alice, Value::Null, 200).await;
+        assert!(personal["problems"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["problemId"] == off_rank && r["voted"] == true));
+    }
+
+    // A removed finalist requires rediscovering the previously excluded runner-up.
+    problems
+        .update_one(
+            doc! {"problemId": off_rank},
+            doc! {"$set": {"stage": "deleted"}},
+        )
+        .await
+        .unwrap();
+    let recovered = votes::build_shared(&reader, Some((&update, &changed)))
+        .await
+        .unwrap();
+    let complete = votes::build_shared(&reader, None).await.unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&recovered).unwrap(),
+        serde_json::from_slice::<Value>(&complete).unwrap()
+    );
+    let recovered: Vec<Value> = serde_json::from_slice(&recovered).unwrap();
+    assert_eq!(recovered.len(), 20);
+    assert!(recovered.iter().all(|p| p["problem_id"] != off_rank));
     app.store.db.drop().await.unwrap();
+}
+
+/// Compare point updates with the full Mongo ranking on the same committed ballots.
+/// HOT_GROWTH_ROWS and HOT_GROWTH_SAMPLES enlarge the ordinary database regression for a load run.
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn hot_snapshot_growth_matches_full_rebuild() {
+    use mongodb::bson::{doc, DateTime, Document};
+    use std::time::Instant;
+
+    let rows: usize = std::env::var("HOT_GROWTH_ROWS").map_or(40, |v| v.parse().unwrap());
+    let samples: usize = std::env::var("HOT_GROWTH_SAMPLES").map_or(3, |v| v.parse().unwrap());
+    assert!(rows >= 40 && samples > 0);
+    let (env, db) = mongo_fixture().await;
+    let app = Application::new(defaults(), &env).await.unwrap();
+    app.hot_problems.wait_for_startup().await;
+    app.catalog_taxonomy.wait_for_startup().await;
+    app.leaderboard.wait_for_startup().await;
+    app.store.proof_records().await.unwrap();
+    let catalog = db.collection::<Document>("proofProblems");
+    let ballots = db.collection::<Document>("proofProblemVotes");
+    let key = |i: usize| format!("L4H-20261202-120105-ABCD-Load{i:08}");
+    for begin in (0..rows).step_by(1000) {
+        let batch = (begin..rows.min(begin + 1000)).map(|i| {
+            doc! {
+                "problemId": key(i), "stage": "ready", "title": "A published test proposition",
+                "subjects": ["Geometry"], "tags": [], "references": [],
+                "publishedAt": DateTime::from_millis(i as i64),
+                "repository": {"id": i.to_string(), "installationId": "77"},
+                "target": {"id":"target", "digest":VERIFIED_DIGEST, "baselineSha": "a".repeat(40)}
+            }
+        });
+        catalog.insert_many(batch).await.unwrap();
+    }
+    let mut previous = votes::build_shared(&app, None).await.unwrap();
+    let initial_bytes = previous.len();
+    let mut full_times = Vec::with_capacity(samples);
+    let mut point_times = Vec::with_capacity(samples);
+    for i in 0..samples {
+        // Every new vote targets one of forty candidates, including leaders and outsiders.
+        let id = key((i * 13) % 40);
+        ballots
+            .insert_one(doc! {"problemId": &id, "voter": format!("voter-{i}")})
+            .await
+            .unwrap();
+        let ids = vec![id];
+        let start = Instant::now();
+        let point = votes::build_shared(&app, Some((&previous, &ids)))
+            .await
+            .unwrap();
+        point_times.push(start.elapsed().as_micros());
+        let start = Instant::now();
+        let full = votes::build_shared(&app, None).await.unwrap();
+        full_times.push(start.elapsed().as_micros());
+        let decoded: Vec<Value> = serde_json::from_slice(&point).unwrap();
+        assert_eq!(decoded.len(), 20);
+        assert_eq!(
+            decoded,
+            serde_json::from_slice::<Vec<Value>>(&full).unwrap()
+        );
+        previous = point;
+    }
+    db.drop().await.unwrap();
+    let quantiles = |times: &mut [u128]| {
+        times.sort_unstable();
+        [50, 95, 99].map(|percentile| times[(times.len() * percentile).div_ceil(100) - 1])
+    };
+    println!(
+        "{}",
+        json!({"rows":rows,"samples":samples,"concurrent":1,"unit":"microseconds",
+        "quantiles":["p50","p95","p99"],"full":quantiles(&mut full_times),"sparse":quantiles(&mut point_times),
+        "initialBytes":initial_bytes,"finalBytes":previous.len()})
+    );
 }
 
 #[tokio::test]
@@ -4642,4 +4763,281 @@ async fn startup_failures_report_only_the_failed_operation() {
         load_application(&settings).await.err(),
         Some("initialize_database")
     );
+}
+
+/// Three independent routers accept new votes and idempotent replays while
+/// anonymous readers stay on each replica and WS clients confirm the final counts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires TEST_MONGODB_URI and TEST_REDIS_URL"]
+async fn concurrent_votes_and_reads_converge_on_every_replica() {
+    use crate::test_http::public_stats::{enable_redis, snapshot, visible, Replica};
+    use futures_util::future::join_all;
+    use mongodb::bson::{doc, Document};
+    use tokio::time::{self, Duration, Instant};
+
+    const WRITERS: usize = 12;
+    const READERS: usize = 24;
+    const HOT: &str = "/api/v1/problems/hot?locale=en";
+    let rounds: usize = std::env::var("HOT_MIXED_ROUNDS").map_or(12, |s| s.parse().unwrap());
+    assert!(rounds >= 12);
+    let (mut env, db) = mongo_fixture().await;
+    enable_redis(&mut env);
+    let ids: Vec<_> = (0..WRITERS)
+        .map(|i| format!("L4H-20261202-120105-ABCD-Load{i:04}"))
+        .collect();
+    db.collection::<Document>("proofProblems")
+        .insert_many(ids.iter().map(|id| {
+            doc! {
+                "problemId": id, "stage": "ready", "title": "Published problem",
+                "tags": [], "subjects": [], "references": []
+            }
+        }))
+        .await
+        .unwrap();
+    let app = Application::new(defaults(), &env).await.unwrap();
+    let replicas = join_all((0..3).map(|_| async {
+        Replica::start(Application::new(defaults(), &env).await.unwrap()).await
+    }))
+    .await;
+    let guest = &HeaderMap::new();
+    let mut sockets = Vec::new();
+    for replica in &replicas {
+        let hot = replica.request(M::GET, HOT, guest, Value::Null, 200).await;
+        let rows = hot["problems"].as_array().unwrap();
+        assert_eq!(rows.len(), WRITERS);
+        assert!(rows.iter().all(|r| r["voteCount"] == 0));
+        sockets.push(replica.subscribe("/api/v1/problems/hot/live").await);
+    }
+
+    let begin = Instant::now();
+    let pace = || {
+        let mut ticks = time::interval_at(begin, Duration::from_millis(125));
+        ticks.set_missed_tick_behavior(time::MissedTickBehavior::Delay);
+        ticks
+    };
+    let writers = join_all((0..WRITERS).map(|lane| {
+        let ids = &ids;
+        let replicas = &replicas;
+        let app = &app;
+        async move {
+            let mut times = Vec::new();
+            let mut ticks = pace();
+            for round in 0..rounds {
+                ticks.tick().await;
+                let id = &ids[(lane + round) % ids.len()];
+                let path = format!("/api/v1/problems/{id}/vote");
+                let user = browser(app, &format!("mixed-{round}-{lane}"), None);
+                let attempts = if round % 10 == 0 { 2 } else { 1 };
+                for attempt in 0..attempts {
+                    // A replay can reach a different writer from the first PUT.
+                    let replica = &replicas[(lane + round + attempt) % replicas.len()];
+                    let start = Instant::now();
+                    replica
+                        .request(M::PUT, &path, &user, Value::Null, 204)
+                        .await;
+                    times.push(start.elapsed().as_micros());
+                }
+            }
+            times
+        }
+    }));
+    let readers = join_all((0..READERS).map(|lane| {
+        let replica = &replicas[lane % replicas.len()];
+        async move {
+            let mut ticks = pace();
+            let mut previous = 0;
+            let mut changed = 0;
+            let mut times = Vec::new();
+            for _ in 0..rounds {
+                ticks.tick().await;
+                let start = Instant::now();
+                let reply = replica.request(M::GET, HOT, guest, Value::Null, 200).await;
+                times.push(start.elapsed().as_micros());
+                let rows = reply["problems"].as_array().unwrap();
+                assert_eq!(rows.len(), WRITERS);
+                assert!(rows.iter().all(|row| row["voted"] == false));
+                let counts: Vec<_> = rows
+                    .iter()
+                    .map(|r| r["voteCount"].as_u64().unwrap())
+                    .collect();
+                assert!(counts.windows(2).all(|pair| pair[0] >= pair[1]));
+                let total = counts.iter().sum::<u64>();
+                assert!(total >= previous);
+                changed += usize::from(total > previous);
+                previous = total;
+            }
+            assert!(
+                changed > 0,
+                "replica did not refresh during sustained writes"
+            );
+            times
+        }
+    }));
+    let (written, read) = tokio::join!(async { (writers.await, Instant::now()) }, readers);
+    let (write_times, committed) = written;
+    let elapsed = begin.elapsed();
+    let catchup = join_all(
+        replicas
+            .iter()
+            .zip(sockets.iter_mut())
+            .map(|(replica, socket)| {
+                let ids = &ids;
+                async move {
+                    loop {
+                        snapshot(socket, |v| *v == json!({"type":"invalidate"})).await;
+                        let reply = replica.request(M::GET, HOT, guest, Value::Null, 200).await;
+                        let rows = reply["problems"].as_array().unwrap();
+                        if ids.iter().all(|id| {
+                            rows.iter()
+                                .any(|r| r["problemId"] == *id && r["voteCount"] == rounds)
+                        }) {
+                            return;
+                        }
+                    }
+                }
+            }),
+    );
+    visible(committed, "final vote -> three local actors", catchup).await;
+    let ballots = db.collection::<Document>("proofProblemVotes");
+    for id in &ids {
+        assert_eq!(
+            ballots
+                .count_documents(doc! {"problemId": id})
+                .await
+                .unwrap(),
+            rounds as u64
+        );
+    }
+    let report = |groups: Vec<Vec<u128>>| {
+        let mut times: Vec<_> = groups.into_iter().flatten().collect();
+        times.sort_unstable();
+        let quantiles = [50, 95, 99].map(|p| times[(times.len() * p).div_ceil(100) - 1]);
+        json!({"requests":times.len(),"rps":times.len() as f64 / elapsed.as_secs_f64(),"p50_p95_p99_us":quantiles})
+    };
+    eprintln!(
+        "public_stats_mixed {}",
+        json!({
+            "rounds":rounds,"writerClients":WRITERS,"readerClients":READERS,"seconds":elapsed.as_secs_f64(),
+            "voters":rounds * WRITERS,"replicas":replicas.len(),"writes":report(write_times),"reads":report(read)
+        })
+    );
+    for socket in &mut sockets {
+        socket.close(None).await.unwrap();
+    }
+    join_all(replicas.into_iter().map(Replica::stop)).await;
+    db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI and TEST_REDIS_URL"]
+async fn shared_snapshot_failure_reaches_remote_and_reconnecting_readers_then_recovers() {
+    use crate::live::tests::{frame, Client};
+    use crate::stats_redis::FeedKind;
+    use crate::test_http::public_stats::{enable_redis, snapshot, Replica};
+    use mongodb::bson::{doc, Document};
+    use tokio::time::{timeout, Duration};
+
+    async fn failed(socket: &mut Client, mut retained: Value) -> Value {
+        loop {
+            let next = frame(socket).await;
+            if next == json!({"type":"unavailable"}) {
+                return retained;
+            }
+            assert!(next["updatedAt"].is_string());
+            retained = next;
+        }
+    }
+
+    let (mut env, db) = mongo_fixture().await;
+    enable_redis(&mut env);
+    let catalog = db.collection::<Document>("proofProblems");
+    let problem = |id: &str| doc! {"problemId":id, "stage":"ready","title":"Test", "tags":[]};
+    let first = "L4H-20261207-120000-ABCD-Arithmetic";
+    catalog.insert_one(problem(first)).await.unwrap();
+    let writer = Application::new(defaults(), &env).await.unwrap();
+    let (a, b) = tokio::join!(Replica::start(writer.clone()), async {
+        Replica::start(Application::new(defaults(), &env).await.unwrap()).await
+    });
+    let ledger = "/api/v1/problems/overview/live";
+    let honors = "/api/v1/leaderboard/live";
+    let (mut al, mut ah, mut bl, mut bh) = tokio::join!(
+        a.subscribe(ledger),
+        a.subscribe(honors),
+        b.subscribe(ledger),
+        b.subscribe(honors)
+    );
+    let published = |v: &Value| v["updatedAt"].is_string();
+    let (l1, h1, l2, h2) = timeout(Duration::from_secs(10), async {
+        tokio::join!(
+            snapshot(&mut al, published),
+            snapshot(&mut ah, published),
+            snapshot(&mut bl, published),
+            snapshot(&mut bh, published)
+        )
+    })
+    .await
+    .unwrap();
+
+    // Only the random fixture database changes. All production catalog reads through
+    // this MongoDB view fail; the previously published materialized result remains.
+    catalog.drop().await.unwrap();
+    db.collection::<Document>("badSource")
+        .insert_one(doc! {"broken":123})
+        .await
+        .unwrap();
+    db.run_command(doc! {"create":"proofProblems", "viewOn":"badSource",
+    "pipeline":[{"$replaceWith":"$broken"}]})
+        .await
+        .unwrap();
+    tokio::join!(
+        writer.public_stats.changed(FeedKind::Honors),
+        writer.public_stats.changed(FeedKind::Ledger)
+    );
+    let (l1, h1, l2, h2) = tokio::join!(
+        failed(&mut al, l1),
+        failed(&mut ah, h1),
+        failed(&mut bl, l2),
+        failed(&mut bh, h2)
+    );
+    assert_eq!(l1, l2);
+    assert_eq!(h1, h2);
+    assert_eq!(l1["totalProblems"], 1);
+
+    let c = Replica::start(Application::new(defaults(), &env).await.unwrap()).await;
+    let (mut cl, mut ch) = tokio::join!(c.subscribe(ledger), c.subscribe(honors));
+    let (previous_ledger, previous_board) =
+        tokio::join!(snapshot(&mut cl, published), snapshot(&mut ch, published));
+    assert_eq!(previous_ledger, l2);
+    assert_eq!(previous_board, h2);
+    let (retained_l, retained_h) = tokio::join!(
+        failed(&mut cl, previous_ledger),
+        failed(&mut ch, previous_board)
+    );
+    assert_eq!(retained_l, l2);
+    assert_eq!(retained_h, h2);
+
+    catalog.drop().await.unwrap();
+    catalog
+        .insert_many([problem(first), problem("L4H-20261207-120001-ABCD-Geometry")])
+        .await
+        .unwrap();
+    let recovered_ledger = |v: &Value| v["totalProblems"] == 2;
+    let recovered_board = |v: &Value| published(v) && v["updatedAt"] != h1["updatedAt"];
+    timeout(Duration::from_secs(50), async {
+        tokio::join!(
+            snapshot(&mut al, recovered_ledger),
+            snapshot(&mut bl, recovered_ledger),
+            snapshot(&mut cl, recovered_ledger),
+            snapshot(&mut ah, recovered_board),
+            snapshot(&mut bh, recovered_board),
+            snapshot(&mut ch, recovered_board)
+        );
+    })
+    .await
+    .expect("the production retry should replace the failed state on every replica");
+    for mut socket in [al, ah, bl, bh, cl, ch] {
+        socket.close(None).await.unwrap();
+    }
+    tokio::join!(a.stop(), b.stop(), c.stop());
+    db.drop().await.unwrap();
 }

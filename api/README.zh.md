@@ -104,6 +104,8 @@ nyxid proxy request "$SERVICE_SLUG" "api/v1/threads/$THREAD_ID/comments" --via-s
 
 默认配置为 `EVENT_STORE_PROVIDER=mongo` 和 `STATE_STORE_PROVIDER=mongo`。项目已有的 MongoDB 分别在两个集合中存储事件与快照。MongoDB 通过条件更新按预期版本追加事件，并等待多数派写入日志确认。每 256 个版本封存一页，支持单节点 MongoDB 和副本集。
 
+公开统计的跨副本更新通过所有 API 副本上的 `REDIS_URL` 启用。使用私有 CA 的 `rediss://` 地址时，将 `REDIS_CA_FILE` 指向已挂载的 PEM 证书。同一站点的副本使用相同的 MongoDB 数据库和 Redis 逻辑库。MongoDB 保存业务事实，统计发布者在 Redis 重启或通知漏发后重新同步快照。两种事件存储配置均可启用公开统计。
+
 要在 Redis 中创建事件流，设置 `EVENT_STORE_PROVIDER=redis`。本地开发启用代理身份且选择此实现时，会在 26379 端口启动 Redis。生产环境通过服务密钥 `REDIS_URL` 指向 Redis 7.2 或以上的持久化主节点，开启 AOF 和 `noeviction`。每次追加在同一连接执行带版本检查的 `XADD` 和 `WAITAOF`。`REDIS_AOF_REPLICAS` 指定额外需要确认刷盘的副本数，默认 0。故障切换时需要提升含有已确认写入的副本。
 
 所有 API 副本使用同一组存储。首次使用时，MongoDB 记录该事件流绑定的事件存储实现。副本配置冲突、追加结果无法确认或快照之后存在事件缺口时，代理请求返回 503。空闲 5 秒后，后台将状态和版本保存为快照。默认保留事件。启用 `NYXID_REPLAY_PRUNE_LOGS=true` 时，每轮空闲最多清理 256 条已经被持久快照覆盖的事件。清理开启后，应一起备份快照及后续事件。
@@ -173,7 +175,13 @@ NyxID 发现文档列出发布管理操作。连接为每次调用注入新签�
 
 `changes` 至少提供一项。 `en` 和 `zh` 各自包含 `statement` 和 `assumptions`。 `attribution` 包含 `authors`、`locator` 和 `priorCredit`，并可指定 `kind` 为 `open-question` 或 `written-result`。 `leanStatement` 按原输入格式提交，写入前使用首次发布的 Mathesis 检查校验实际 Lean 文件字节。
 
-临时故障时，用最初提交校正的主体重放原请求，或由有发布权限的调用者用 `POST /api/v1/admin/problems/{id}/recover` 继续。审核入口在校正期间返回 `correction_pending`。校正完成后，审核者重新读取三项坐标并核对新提交。Lean 字节改变时，提交审核的已认证主体须与替换目标的已认证主体不同。旧稿与旧 Lean 文件可沿原 SHA 查阅。已受理来源审核或已准入的题提交新校正会收到 409。[校正 API 契约](src/publishing-openapi.json)
+临时故障时，用最初提交校正的主体重放原请求，或由有发布权限的调用者用 `POST /api/v1/admin/problems/{id}/recover` 继续。审核入口在校正期间返回 `correction_pending`。校正完成后，审核者重新读取三项坐标并核对新提交。Lean 字节改变时，提交审核的已认证主体须与替换目标的已认证主体不同。旧稿与旧 Lean 文件可沿原 SHA 查阅。[校正 API 契约](src/publishing-openapi.json)
+
+来源审核已受理后，同一入口还可用新的 `changes.leanStatement` 修订未准入目标。门户核对题仓、PR、base、head 和固定维护工作流，确认目标展开步骤报出 Lean 错误。只有维护作业明确为 `skipped` 且未执行步骤时才跳过较新的运行。较新成功或在途运行会阻止修订。
+
+修订预留与门户对旧审核的合并授权在同一条 MongoDB 记录上互斥。GitHub 按 PR 编号关闭整条 PR，接口没有预期 head 参数。门户保留原 PR 状态和分支，按预期默认分支 SHA 提交修订稿。完成时保存旧审核、原稿 SHA、目标摘要、PR 和失败运行，并等待独立审核。
+
+恢复先查默认分支历史。已发修订可能迟到时，恢复用相同预期 SHA 提交一个不改变文件的提交，两者只有一个能用同一父提交落地。已落地的签名修订继续登记，确认未写入则释放预留并返回冲突，证据未知时保留预留。该协议依赖默认分支历史持续向前和门户合并入口的授权检查。GitHub 的 PR head 与默认分支可独立更新，有绕过权限的仓库管理员受 GitHub 自身权限约束。
 
 有审核权限的调用者通过 `GET /api/v1/admin/problems/{id}/review` 取得 `manuscriptUrl` 和 `targetUrl`，分别打开同一发布提交的原稿和 Lean 命题。核对后向同一路径 `POST`，提交读取到的版本、原稿提交和命题摘要，以及每条原文与 Lean 的对应关系、双语说明和独立审核意见。站点绑定实际登录的审核者，生成原生审核记录并通过题仓维护 PR 交付。重复提交相同审核可继续中断的交付。固定目标或已提交的审核发生冲突时会返回错误。维护 PR 合入且默认分支演绎通过后，站点将题目标为就绪。解答者可提交 `lean/proofs/proposition/Solution.lean`。[审核 API 契约](src/publishing-openapi.json)
 

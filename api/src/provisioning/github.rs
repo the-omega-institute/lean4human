@@ -404,7 +404,7 @@ impl ProofAccess<'_> {
             .bearer_auth(&self.token)
     }
 
-    // verus-boundary 3f0a2f7e4c7a8f220d2648a8c53243865303336d0a330d1f08dfb1e46ef7dd8f Obtains the scoped write token, closes the GitHub pull request and checks the returned resource.
+    // verus-boundary cae9d052e1119a618da085d21c19fc77f2534ef7099ef4be90581d175a4583c6 Obtains the scoped write token, closes the GitHub pull request and checks the returned resource.
     pub(crate) async fn close_pull(
         &self,
         installation: &str,
@@ -412,27 +412,9 @@ impl ProofAccess<'_> {
         slug: &str,
         number: u64,
     ) -> Result<(), Failure> {
-        let error = FailureCode::RepositoryUnavailable;
-        let token = self
-            .github
-            .repository_token(installation, repository, json!({"pull_requests":"write"}))
-            .await?;
-        let pull: Value = read(
-            self.github
-                .request(Method::PATCH, &format!("repos/{slug}/pulls/{number}"))
-                .bearer_auth(token)
-                .json(&json!({"state":"closed"})),
-            StatusCode::OK,
-            error,
-        )
-        .await?;
-        if pull["number"] != number
-            || pull["base"]["repo"]["id"] != repository
-            || pull["state"] != "closed"
-        {
-            return Err(error.into());
-        }
-        Ok(())
+        self.github
+            .close_pull(installation, repository, slug, number)
+            .await
     }
 
     // verus-boundary 51c64d30df8c636f730fe2c428add20872331d06de40b9efd0e3dcd0f5dc264f Posts the proof status to the checked commit and requires the created response.
@@ -881,6 +863,35 @@ impl GitHub {
             &self.key,
         )
         .map_err(|_| FailureCode::InstallationUnavailable.into())
+    }
+
+    // verus-boundary 12a1f6a57962d45ca371d4369c616fed0d1f8288cc12de2ba2319c36cdf8cb4d Obtains the scoped write token, closes the GitHub pull request and checks the returned resource.
+    pub(crate) async fn close_pull(
+        &self,
+        installation: &str,
+        repository: u64,
+        slug: &str,
+        number: u64,
+    ) -> Result<(), Failure> {
+        let error = FailureCode::RepositoryUnavailable;
+        let token = self
+            .repository_token(installation, repository, json!({"pull_requests":"write"}))
+            .await?;
+        let pull: Value = read(
+            self.request(Method::PATCH, &format!("repos/{slug}/pulls/{number}"))
+                .bearer_auth(token)
+                .json(&json!({"state":"closed"})),
+            StatusCode::OK,
+            error,
+        )
+        .await?;
+        if pull["number"] != number
+            || pull["base"]["repo"]["id"] != repository
+            || pull["state"] != "closed"
+        {
+            return Err(error.into());
+        }
+        Ok(())
     }
 
     // verus-boundary bcf03c78219dd6636aa72f7e0463f71b4230efd53878eaa5f71d01277b758e6f Requests the repository-scoped token needed to read proof, pull request and workflow data.
@@ -1342,6 +1353,22 @@ impl<'a> ReadSession<'a> {
         })
     }
 
+    // verus-boundary 5e499a673477202eecfc350d38f96b0734d52cb393b913a725f31e1cdf16c8fa Restricts signed Actions log downloads to GitHub's results storage without forwarding credentials.
+    pub(super) fn job_log_request(&self, location: &str) -> Option<RequestBuilder> {
+        let url = Url::parse(location).ok()?;
+        let storage = url
+            .host_str()
+            .and_then(|host| host.strip_prefix("productionresultssa"))
+            .and_then(|host| host.strip_suffix(".blob.core.windows.net"))
+            .is_some_and(|number| !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()));
+        crate::repository_policy::asset_redirect(
+            url.scheme() == "https" && url.port().is_none() && storage,
+            !url.username().is_empty(),
+            url.password().is_some(),
+        )
+        .then(|| self.github.request_url(Method::GET, url, "text/plain"))
+    }
+
     // verus-boundary f8ac847dbc49aa23ba7df55fb7c918d77c13c0cd9b5f1eddb965d0e169f2cb30 Reads the named repository, preserving HTTP 404 as an absent value.
     pub async fn repository(&self, name: &str) -> Result<Option<Repository>, Failure> {
         let error = FailureCode::RepositoryUnavailable;
@@ -1586,7 +1613,7 @@ impl Session<'_> {
         .await
     }
 
-    // verus-boundary a40c89b9a469a9c28dacdedff4780e0302bdb4376c76ae7c21198889a86fdb86 Commits the supplied additions through GraphQL with an expected head and validates the resulting revision.
+    // verus-boundary c3a6664460e0c5d58d181194681a63e8c86ee8e524c90ee97f23e2b9570f317c Commits the supplied additions through GraphQL with an expected head and validates the resulting revision.
     pub(super) async fn commit_review_files(
         &self,
         repository: &Repository,
@@ -1614,15 +1641,22 @@ impl Session<'_> {
             return Err(error.into());
         }
         let error = FailureCode::TargetInitializationUnconfirmed;
+        // GitHub FileChanges defines an empty object as a commit with no file changes.
+        let changes = if additions.is_empty() {
+            json!({})
+        } else {
+            json!({"additions": additions})
+        };
+        let input = json!({
+            "branch": {"repositoryNameWithOwner": repository.full_name, "branchName": branch},
+            "expectedHeadOid": expected_head,
+            "message": {"headline": message},
+            "fileChanges": changes,
+        });
         let response = read_graphql(
-            self.reader.github.request(Method::POST, "graphql").bearer_auth(&token.token).json(&serde_json::json!({
+            self.reader.github.request(Method::POST, "graphql").bearer_auth(&token.token).json(&json!({
                 "query": "mutation($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { oid } } }",
-                "variables": {"input": {
-                    "branch": {"repositoryNameWithOwner": repository.full_name, "branchName": branch},
-                    "expectedHeadOid": expected_head,
-                    "message": {"headline": message},
-                    "fileChanges": {"additions": additions}
-                }}
+                "variables": {"input": input}
             })),
             "createCommitOnBranch",
             error,

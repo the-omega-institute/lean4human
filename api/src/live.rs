@@ -97,6 +97,19 @@ impl Feed {
         });
     }
 
+    /// The Redis coordinator has already fenced this complete publication by generation.
+    /// Its producer can be on another host, with a different wall clock.
+    // verus-boundary 9a0a02541551919e75dcb60252cf160790d83e029401b01d4c625cfececd6748 Deliver the JSON representation of an already fenced shared snapshot to the local Tokio watch channel.
+    pub(crate) fn replace_shared(&self, snapshot: &impl Serialize) {
+        match serde_json::to_string(snapshot) {
+            Ok(json) => self.0.send_modify(|state| {
+                state.snapshot = Some(json.into());
+                state.unavailable = false;
+            }),
+            Err(_) => self.failed(),
+        }
+    }
+
     // verus-boundary 853cbb7d2180d087cca64ae3f329276968efc5df36bd4ffd9936ec94513f4fa1 Register the Axum WebSocket upgrade with bounded frames and a watch receiver.
     pub(crate) fn upgrade(&self, upgrade: WebSocketUpgrade) -> Response {
         let mut updates = self.0.subscribe();

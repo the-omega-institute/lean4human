@@ -31,7 +31,7 @@ impl Registration {
 
     // A review may replace only the exact prior pointer it read for this frozen target.
     // Ordinary writes only fill a missing pointer or confirm the same solution.
-    // verus-boundary 3eee90d8a039b7d75072e8a66848a8251ef55cfef0c5ad09ef4430765b4988b7 Uses a conditional MongoDB update to bind an unchanged ready target and emits an honors projection change on write.
+    // verus-boundary 1b9d000f6d4c7a5afd1a89d84af1be693566f7058bbf8a06ea407f6a1986f0ae Conditionally binds the accepted MongoDB proof and invalidates honors and ledger views when the write changes its pointer.
     async fn store_first_solution(
         &self,
         app: &App,
@@ -70,6 +70,9 @@ impl Registration {
         }
         if saved.modified_count != 0 {
             honors_projection::changed(app, &self.problem_id).await;
+            app.public_stats
+                .changed(crate::stats_redis::FeedKind::Ledger)
+                .await;
         }
         Ok(())
     }

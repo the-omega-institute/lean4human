@@ -72,7 +72,7 @@ export function watchPublicSnapshot<T extends { updatedAt?: string }>(
   let pending: AbortController | undefined
   let timer: ReturnType<typeof setTimeout>
   let stopped = false
-  let streaming = false
+  let streaming: false | 'ready' | 'delayed' = false
   let clockOffset = 0
 
   function schedule(delay: number, followup = true) {
@@ -80,16 +80,19 @@ export function watchPublicSnapshot<T extends { updatedAt?: string }>(
     if (!streaming) timer = setTimeout(() => void refresh(followup), delay)
   }
 
-  function display(result: T | null, followup = true) {
+  function display(result: T | null, followup = true, fromStream = false) {
     const now = Date.now() + clockOffset
     const windowStart = now - now % tenMinutes
     const untilBoundary = windowStart + tenMinutes - now
-    if (result && (!snapshot?.updatedAt || (result.updatedAt && Date.parse(result.updatedAt) >= Date.parse(snapshot.updatedAt)))) {
+    // One subscription delivers the producer's committed order. Different
+    // producers can have different clocks following a lease handoff.
+    if (result && (fromStream || !snapshot?.updatedAt || (result.updatedAt && Date.parse(result.updatedAt) >= Date.parse(snapshot.updatedAt)))) {
       snapshot = result
     }
-    const fresh = !snapshot?.updatedAt || Date.parse(snapshot.updatedAt) >= windowStart
-    const status = !result ? 'error' : fresh ? 'ready' : 'delayed'
-    if (status !== 'ready' && followup && publicationGrace < untilBoundary) schedule(publicationGrace, false)
+    // An unchanged result can span many windows. Only an explicit failure
+    // from its producer makes a previously accepted snapshot delayed.
+    const status = result ? (streaming || 'ready') : snapshot ? 'delayed' : 'error'
+    if (!result && followup && publicationGrace < untilBoundary) schedule(publicationGrace, false)
     else schedule(untilBoundary)
     publish({ snapshot, status })
   }
@@ -121,15 +124,15 @@ export function watchPublicSnapshot<T extends { updatedAt?: string }>(
     if (typeof data === 'object' && data !== null && 'type' in data && data.type === 'unavailable') {
       // A cold replica can report this while HTTP is reading a published snapshot.
       if (streaming) {
-        streaming = false
+        streaming = 'delayed'
         display(null)
       }
       return
     }
     const result = decode(data)
-    streaming = true
+    streaming = 'ready'
     pending?.abort()
-    display(result)
+    display(result, true, true)
   }, () => {
     if (!streaming) return
     streaming = false

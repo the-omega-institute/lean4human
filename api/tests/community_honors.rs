@@ -1044,3 +1044,132 @@ async fn honors_projection_rebuilds_updates_and_rejects_stale_revisions() {
     assert!(cleared.get_i64("revision").unwrap() > revision);
     db.drop().await.unwrap();
 }
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI and TEST_REDIS_URL"]
+async fn shared_honors_and_ledger_growth_with_distinct_authors() {
+    use crate::stats_redis::{Claim, FeedKind, StatsRedis};
+    use std::time::Instant;
+
+    let (mut env, db) = mongo_fixture().await;
+    let redis_url = std::env::var("TEST_REDIS_URL").unwrap();
+    let ca = std::env::var("TEST_REDIS_CA_FILE").ok();
+    env.insert("REDIS_URL".into(), redis_url.clone());
+    if let Some(ca) = &ca {
+        env.insert("REDIS_CA_FILE".into(), ca.clone());
+    }
+    let transport = StatsRedis::new(&redis_url, db.name(), ca.as_deref()).unwrap();
+    let app = Application::new(defaults(), &env).await.unwrap();
+    app.store.initialize_catalog_indexes().await.unwrap();
+    honors_projection::initialize_index(&app.store)
+        .await
+        .unwrap();
+    let mut seeded = 0;
+    for authors in [128_u64, 1024] {
+        let mut problems = Vec::new();
+        let mut receipts = Vec::new();
+        for author in seeded + 1..=authors {
+            for (index, tag, verdict) in [
+                (0, "proved-in-source", "proved"),
+                (1, "conjecture", "disproved"),
+            ] {
+                let seq = 2 * author + index;
+                let id = format!("L4H-20261209-120000-{seq:04X}-Growth");
+                let github_id = (1_000_000 + author).to_string();
+                let (problem, proof) = proof_pair(
+                    seq,
+                    1_765_000_000 + seq as u32,
+                    &id,
+                    &github_id,
+                    &[tag],
+                    verdict,
+                );
+                problems.push(problem);
+                receipts.push(proof);
+            }
+        }
+        db.collection::<Document>("proofProblems")
+            .insert_many(problems)
+            .await
+            .unwrap();
+        db.collection::<Document>("proofRecords")
+            .insert_many(receipts)
+            .await
+            .unwrap();
+        seeded = authors;
+        let started = Instant::now();
+        assert_eq!(
+            app.store
+                .honors_projection
+                .rebuild(&app.store)
+                .await
+                .unwrap(),
+            2 * authors as usize
+        );
+        let backfill = started.elapsed();
+
+        for kind in [FeedKind::Honors, FeedKind::Ledger] {
+            transport.invalidate(kind).await.unwrap();
+            let Claim::Build(ticket) = transport.claim(kind).await.unwrap() else {
+                panic!("expected sole owner")
+            };
+            let started = Instant::now();
+            let bytes = match kind {
+                FeedKind::Honors => leaderboard::build_shared(&app).await.unwrap(),
+                FeedKind::Ledger => app.catalog_overview.build_shared().await.unwrap(),
+                _ => unreachable!(),
+            };
+            let build = started.elapsed();
+            assert!(transport.publish(&ticket, &bytes).await.unwrap());
+            let observed = transport.latest(kind).await.unwrap().unwrap();
+            assert_eq!(observed.bytes, bytes);
+            let body: Value = serde_json::from_slice(&observed.bytes).unwrap();
+            if kind == FeedKind::Honors {
+                assert_eq!(
+                    body["totals"],
+                    json!({"discoverers": authors, "acceptedSolutions": authors*2, "formalizations":authors,"openResolutions": authors,"uncategorized":0,"otherSourceForms":0})
+                );
+                let expected: Vec<_> = (1..=100).map(|n| (1_000_000 + n).to_string()).collect();
+                for ranking in ["entries", "formalizations", "openResolutions"] {
+                    let rows = body[ranking].as_array().unwrap();
+                    assert_eq!(
+                        rows.iter()
+                            .map(|r| r["githubId"].as_str().unwrap())
+                            .collect::<Vec<_>>(),
+                        expected
+                    );
+                    assert!(rows.iter().all(|r| if ranking == "entries" {
+                        r["acceptedSolutions"] == 2
+                    } else {
+                        r["count"] == 1
+                    }));
+                }
+                let highlights = body["recentHighlights"].as_array().unwrap();
+                let newest = 2 * authors + 1;
+                let latest: Vec<_> = (newest - 2..=newest)
+                    .rev()
+                    .map(|id| format!("L4H-20261209-120000-{id:04X}-Growth"))
+                    .collect();
+                assert_eq!(
+                    highlights
+                        .iter()
+                        .map(|r| r["problemId"].as_str().unwrap())
+                        .collect::<Vec<_>>(),
+                    latest
+                );
+            } else {
+                let counts = &body["published"];
+                assert_eq!(counts["totalProblems"], authors * 2);
+                assert_eq!(counts["unprovedProblems"], 0);
+                assert_eq!(counts["provedProblems"], authors);
+                assert_eq!(counts["disprovedProblems"], authors);
+                assert_eq!(counts["inscribedDiscoverers"], authors);
+            }
+            println!("stats_author_growth kind={kind:?} authors={authors} receipts={} backfill_ms={} build_ms={} json_bytes={} redis_bytes={}", authors*2, backfill.as_millis(), build.as_millis(), bytes.len(), transport.fixture_bytes(kind).await);
+        }
+    }
+    for kind in [FeedKind::Honors, FeedKind::Ledger] {
+        transport.clear_fixture(kind).await;
+    }
+    db.drop().await.unwrap();
+}

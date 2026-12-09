@@ -1,0 +1,388 @@
+//! Coordinate rebuildable public views. The subscriber never runs a database query:
+//! each feed keeps a single pending notification while its own worker is busy.
+use crate::catalog_policy::{self, PublicCatalogChange};
+use crate::{
+    leaderboard, problems,
+    stats_redis::{Claim, FeedKind, Notice, SharedSnapshot, StatsRedis},
+    votes, App, Result, Settings,
+};
+use mongodb::bson::DateTime;
+use std::{
+    sync::atomic::{AtomicBool, Ordering},
+    time::Duration,
+};
+use summer::tracing;
+use tokio::{
+    sync::Notify,
+    time::{sleep, Instant},
+};
+
+#[derive(Clone, Default)]
+pub(crate) struct PublicStats(Option<StatsRedis>);
+
+impl PublicStats {
+    // verus-boundary 1803cb402232a693a5f7dbaca57f64fcc3bb6997346818fd6d831d3e8573d7b0 Read optional Redis connection settings and construct the TLS-aware shared transport.
+    pub(crate) fn new(
+        env: &Settings,
+        database: &str,
+        organization: Option<&str>,
+    ) -> std::result::Result<Self, &'static str> {
+        let redis = env
+            .get("REDIS_URL")
+            .map(|url| {
+                // MongoDB database names cannot contain NUL. This keeps a personal
+                // deployment distinct from every organization sharing this Redis.
+                let scoped = organization.map(|org| format!("{org}\0{database}"));
+                StatsRedis::new(
+                    url,
+                    scoped.as_deref().unwrap_or(database),
+                    env.get("REDIS_CA_FILE").map(String::as_str),
+                )
+            })
+            .transpose()
+            .map_err(|_| "public_stats_redis_config")?;
+        Ok(Self(redis))
+    }
+
+    // verus-boundary 043127c3ca70b80fac5b34fef65f20aa3035f4bc331336aee276df8961d499e4 Expose whether this deployment configured a shared transport.
+    pub(crate) fn enabled(&self) -> bool {
+        self.0.is_some()
+    }
+
+    // verus-boundary a818b0c64d3f63c11427c9eea8b2a886adc710c4040e0510907ef01f3bbc5b46 Notify Redis of a durable source change and log a failed delivery.
+    pub(crate) async fn changed(&self, kind: FeedKind) {
+        if let Some(redis) = &self.0 {
+            if redis.invalidate(kind).await.is_err() {
+                tracing::warn!(event = "public_stats_notify_failed", ?kind);
+            }
+        }
+    }
+
+    // verus-boundary 48b22eb86266c18b09aeb8dc2e9c49bc8e5128f438849260dc30cb97cd4e6fd5 Read the published hot snapshot directly for a notification-triggered HTTP read on any replica.
+    pub(crate) async fn latest_hot(&self) -> Option<Vec<u8>> {
+        self.0
+            .as_ref()?
+            .latest(FeedKind::Hot)
+            .await
+            .ok()?
+            .map(|snapshot| snapshot.bytes)
+    }
+
+    // verus-boundary f234bc822c9b83b4125932318bfe6f21935e511e42e322fe1fb23f1f99a26629 Send the committed vote identifier to the shared feed and log delivery failures.
+    pub(crate) async fn voted(&self, problem_id: &str) {
+        if let Some(redis) = &self.0 {
+            if redis.invalidate_vote(problem_id).await.is_err() {
+                tracing::warn!(event = "public_stats_vote_notify_failed");
+            }
+        }
+    }
+
+    // verus-boundary 1f4017cebe69e79397a6b4c59a7db40166604aa409a016f4fe14186d3bca3107 Dispatch public change notifications selected by the verified catalog_change_affects.
+    async fn catalog_update(&self, change: PublicCatalogChange) {
+        let affected = [FeedKind::Hot, FeedKind::Ledger, FeedKind::Taxonomy]
+            .into_iter()
+            .filter(|kind| catalog_policy::catalog_change_affects(change, *kind));
+        futures_util::future::join_all(affected.map(|kind| self.changed(kind))).await;
+    }
+
+    // verus-boundary f9dc40f9d68af4c3479ada0a41b9a91eeda78d7379f212732272a9a041de4130 Forward a durable membership transition to the catalog change publisher.
+    pub(crate) async fn catalog_changed(&self) {
+        self.catalog_update(PublicCatalogChange::Membership).await;
+    }
+
+    // verus-boundary 7527b2495b3a8fabeef350176bb107dd3bbe2e348fd9b132fe90e258948371d9 Forward a durable metadata transition to the catalog change publisher.
+    pub(crate) async fn metadata_changed(&self) {
+        self.catalog_update(PublicCatalogChange::Metadata).await;
+    }
+
+    // verus-boundary 71d9e8913bf25e32db2f0f1f274e7ec77b8e28a7f048aede517de740b75242d5 Forward a confirmed verdict to the catalog change publisher.
+    pub(crate) async fn settled(&self) {
+        self.catalog_update(PublicCatalogChange::Verdict).await;
+    }
+}
+
+#[derive(Default)]
+struct Wake {
+    event: Notify,
+    reconnect: AtomicBool,
+}
+
+impl Wake {
+    // verus-boundary 8122744713b54abd16caf1f43e56c6b18e4fdb2f9bb08c5f9805ab5d618dc279 Coalesce a subscriber connection signal using an atomic marker and Tokio Notify.
+    fn connected(&self) {
+        self.reconnect.store(true, Ordering::Release);
+        self.event.notify_one();
+    }
+}
+
+// verus-boundary 4eb28034f0962225b90b0dfaf748b09db84fcaf850aee253e018534c9cd5b3f0 Read the MongoDB-backed source corresponding to the requested shared feed.
+async fn build(app: &App, kind: FeedKind, votes: Option<(&[u8], &[String])>) -> Result<Vec<u8>> {
+    match kind {
+        FeedKind::Hot => votes::build_shared(app, votes).await,
+        FeedKind::Honors => leaderboard::build_shared(app).await,
+        FeedKind::Ledger => app.catalog_overview.build_shared().await,
+        FeedKind::Taxonomy => unreachable!("taxonomy is local"),
+    }
+}
+
+// verus-boundary 6daeb3c459f92269a6739a215974a26549ad2edffc763f02b59779eab63189ce Apply the Redis payload to its Kameo actor or the ledger WebSocket feed.
+async fn install(app: &App, kind: FeedKind, bytes: &[u8]) -> Result<()> {
+    match kind {
+        FeedKind::Hot => votes::apply_shared(app, bytes).await,
+        FeedKind::Honors => leaderboard::apply_shared(app, bytes).await,
+        FeedKind::Ledger => app.catalog_overview.apply_shared(bytes),
+        FeedKind::Taxonomy => unreachable!("taxonomy is local"),
+    }
+}
+
+#[derive(Default)]
+struct Replica {
+    installed: Option<(String, u64)>,
+    fallback_window: Option<i64>,
+}
+
+impl Replica {
+    // verus-boundary ebc8863526326233f0e7728a768decbba7f7c9668b59067c770e61cfe7bab1b1 Propagate a failed source read through the watch channel used by this snapshot's websocket clients.
+    fn failed(app: &App, kind: FeedKind) {
+        match kind {
+            FeedKind::Ledger => app.catalog_overview.feed.failed(),
+            FeedKind::Honors => app.leaderboard_feed.failed(),
+            FeedKind::Hot | FeedKind::Taxonomy => (),
+        }
+    }
+
+    // verus-boundary dfdf3af7d4497b24b5c7a2e076c2aab6d4787ccb75b9fee927e4610092782d07 Apply an immutable Redis result when the verified public_snapshot_fresh admits its version.
+    async fn receive(
+        &mut self,
+        app: &App,
+        kind: FeedKind,
+        snapshot: &SharedSnapshot,
+    ) -> Result<()> {
+        let current = self.installed.as_ref();
+        let failed =
+            catalog_policy::public_snapshot_failed(snapshot.failed_revision, snapshot.revision);
+        let same_version = current.is_some_and(|(epoch, revision)| {
+            epoch == &snapshot.epoch && *revision == snapshot.revision
+        });
+        if crate::catalog_policy::public_snapshot_fresh(
+            current.is_some_and(|(epoch, _)| epoch == &snapshot.epoch),
+            current.map_or(0, |(_, revision)| *revision),
+            snapshot.revision,
+        ) {
+            install(app, kind, &snapshot.bytes).await?;
+            self.installed = Some((snapshot.epoch.clone(), snapshot.revision));
+        } else if !same_version {
+            return Ok(());
+        }
+        if failed {
+            Self::failed(app, kind);
+        }
+        Ok(())
+    }
+
+    // verus-boundary aed613520049feda5acc84eb2b691f3f32d6f9d16acd3ebbb01bf8d88d39a177 Refresh local data on Redis failure under the verified advances_window rule.
+    async fn disconnected(&mut self, app: &App, kind: FeedKind) -> Result<()> {
+        let window = DateTime::now()
+            .timestamp_millis()
+            .div_euclid(crate::snapshots::WINDOW_MS);
+        if !catalog_policy::advances_window(self.fallback_window, window) {
+            return Ok(());
+        }
+        // The Mongo ledger already elects one writer and exposes its latest publication.
+        if kind == FeedKind::Ledger {
+            app.catalog_overview.refresh(DateTime::now()).await?;
+        } else {
+            let bytes = build(app, kind, None).await?;
+            install(app, kind, &bytes).await?;
+        }
+        self.fallback_window = Some(window);
+        self.installed = None;
+        Ok(())
+    }
+
+    // verus-boundary 3fec7b417a43e710bd0e9dbb8929b870dbdfa8bf838d8a2e88f9b176df9a8ebf Claim or observe a Redis snapshot, run its authoritative source read under lease renewal, and install the committed publication.
+    async fn sync(
+        &mut self,
+        app: &App,
+        redis: &StatsRedis,
+        kind: FeedKind,
+    ) -> Result<Option<Duration>> {
+        match redis.claim(kind).await {
+            Ok(Claim::Current(snapshot)) => {
+                if let Err(error) = self.receive(app, kind, &snapshot).await {
+                    // A decoded Redis hash can still contain an incompatible payload.
+                    let _ = redis.invalidate(kind).await;
+                    return Err(error);
+                }
+                Ok(None)
+            }
+            Ok(Claim::Busy(remaining, failed)) => {
+                if self.installed.is_none() || failed {
+                    match redis.latest(kind).await {
+                        Ok(Some(snapshot)) => self.receive(app, kind, &snapshot).await?,
+                        Ok(None) if failed => Self::failed(app, kind),
+                        _ => (),
+                    }
+                }
+                Ok(Some(remaining.max(Duration::from_millis(100))))
+            }
+            Ok(Claim::Build(ticket)) => {
+                if let Some(previous) = &ticket.previous {
+                    // A bad previous payload must let the owner rebuild current facts.
+                    let _ = self.receive(app, kind, previous).await;
+                }
+                let changes = ticket
+                    .previous
+                    .as_ref()
+                    .zip(ticket.vote_ids.as_deref())
+                    .map(|(previous, ids)| (previous.bytes.as_slice(), ids));
+                let started = std::time::Instant::now();
+                let result = tokio::select! {
+                    result = build(app, kind, changes) => result,
+                    () = redis.until_lease_lost(&ticket) => return Ok(Some(Duration::ZERO)),
+                };
+                tracing::info!(
+                    event = "public_stats_build",
+                    ?kind,
+                    incremental = changes.is_some(),
+                    success = result.is_ok(),
+                    duration_ms = started.elapsed().as_millis() as u64
+                );
+                let bytes = match result {
+                    Ok(bytes) => bytes,
+                    Err(error) => {
+                        // All replicas observe the same cooldown after a failed query.
+                        if matches!(redis.failed(&ticket).await, Ok(true)) {
+                            Self::failed(app, kind);
+                        }
+                        return Err(error);
+                    }
+                };
+                if redis.publish(&ticket, &bytes).await.is_err() {
+                    tracing::warn!(event = "public_stats_publish_failed", ?kind);
+                }
+                // Read what actually won, including when another writer took over.
+                Ok(Some(Duration::from_millis(100)))
+            }
+            Err(_) => {
+                if let Err(error) = self.disconnected(app, kind).await {
+                    Self::failed(app, kind);
+                    return Err(error);
+                }
+                Ok(None)
+            }
+        }
+    }
+}
+
+// verus-boundary 129ad7c4a169b4b3c34c8a0642f78c4621210c6b0acece084191aec2e3c1f599 Merge Tokio notifications and schedule lease or error recovery for this replica and feed.
+async fn worker(app: &App, redis: &StatsRedis, kind: FeedKind, wake: &Wake) {
+    let mut state = Replica::default();
+    let mut retry = None;
+    loop {
+        if let Some(delay) = retry.take() {
+            tokio::select! { _ = sleep(delay) => {}, _ = wake.event.notified() => {} }
+        } else {
+            wake.event.notified().await;
+        }
+        // Coalesce the whole incoming burst; a queued later write remains visible
+        // in Redis even if its single wake permit is consumed here.
+        sleep(Duration::from_millis(120)).await;
+        if wake.reconnect.swap(false, Ordering::AcqRel)
+            && catalog_policy::shared_stats_payload(kind)
+        {
+            // A restarted service can reconnect to a Redis instance whose last
+            // snapshot predates durable writes made while every subscriber was down.
+            let _ = redis.invalidate(kind).await;
+        }
+        let result = if !catalog_policy::shared_stats_payload(kind) {
+            problems::refresh_taxonomy(app).await.map(|_| None)
+        } else {
+            state.sync(app, redis, kind).await
+        };
+        match result {
+            Ok(delay) => retry = delay,
+            Err(error) => {
+                tracing::warn!(event = "public_stats_refresh_failed", ?kind, code = error.1);
+                // Protect MongoDB while retaining the dirty generation and the last
+                // successful result. Further writes cannot shorten this backoff.
+                sleep(Duration::from_secs(15)).await;
+                retry = Some(Duration::ZERO);
+            }
+        }
+    }
+}
+
+// verus-boundary 147fb4da3d58623363d3bea21b492ec99fb291a0f56dbd19ea6c45c6410684e0 Submit one calibration for each feed at the UTC boundary from verified window_delay.
+async fn calibrate(redis: &StatsRedis, feeds: &[(FeedKind, Wake); 4]) {
+    loop {
+        let now = DateTime::now().timestamp_millis();
+        let next = Instant::now()
+            + Duration::from_millis(crate::catalog_policy::portal::window_delay(now));
+        let window = now.div_euclid(crate::snapshots::WINDOW_MS);
+        for (kind, wake) in feeds {
+            if redis.calibrate(*kind, window).await.is_err() {
+                wake.event.notify_one();
+            }
+        }
+        tokio::time::sleep_until(next).await;
+    }
+}
+
+// verus-boundary 5da3cded26fe704289522d367be3027e32ffe078393d111e8a36adc811cffc33 Run the transport listener, coalescing workers and periodic calibration under the application shutdown future.
+pub(crate) async fn run(app: &App) {
+    let Some(redis) = app.public_stats.0.as_ref() else {
+        return app.catalog_overview.run().await;
+    };
+    use FeedKind::*;
+    let feeds = [Hot, Honors, Ledger, Taxonomy].map(|kind| (kind, Wake::default()));
+    for (_, entry) in &feeds {
+        entry.event.notify_one();
+    }
+    let listen = redis.listen(|notice| match notice {
+        Notice::Connected => feeds.iter().for_each(|(_, wake)| wake.connected()),
+        Notice::Invalidated(kind) | Notice::Published(kind) => {
+            if let Some((_, wake)) = feeds.iter().find(|(k, _)| *k == kind) {
+                wake.event.notify_one();
+            }
+        }
+    });
+    tokio::join!(
+        listen,
+        calibrate(redis, &feeds),
+        worker(app, redis, Hot, &feeds[0].1),
+        worker(app, redis, Honors, &feeds[1].1),
+        worker(app, redis, Ledger, &feeds[2].1),
+        worker(app, redis, Taxonomy, &feeds[3].1),
+    );
+}
+
+#[cfg(test)]
+mod namespace_tests {
+    use super::*;
+    use uuid::Uuid;
+
+    #[tokio::test]
+    #[ignore = "requires TEST_REDIS_URL"]
+    async fn organizations_with_same_database_cannot_read_each_others_snapshots() {
+        let mut env = Settings::default();
+        env.insert("REDIS_URL".into(), std::env::var("TEST_REDIS_URL").unwrap());
+        let db = Uuid::new_v4().to_string();
+        let owner = PublicStats::new(&env, &db, Some("organization-a")).unwrap();
+        let peer = PublicStats::new(&env, &db, Some("organization-a")).unwrap();
+        let other = PublicStats::new(&env, &db, Some("organization-b")).unwrap();
+        let personal = PublicStats::new(&env, &db, None).unwrap();
+        let redis = owner.0.as_ref().unwrap();
+        let Claim::Build(ticket) = redis.claim(FeedKind::Hot).await.unwrap() else {
+            panic!("cold feed should grant the build lease")
+        };
+        assert!(redis.publish(&ticket, b"public-in-a").await.unwrap());
+        assert_eq!(
+            peer.latest_hot().await.as_deref(),
+            Some(b"public-in-a".as_slice())
+        );
+        assert!(other.latest_hot().await.is_none());
+        assert!(personal.latest_hot().await.is_none());
+        redis.clear_fixture(FeedKind::Hot).await;
+    }
+}

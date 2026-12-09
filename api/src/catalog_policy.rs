@@ -6,6 +6,58 @@ pub(crate) mod portal;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
+/// Four public feeds share notifications. Three also publish a shared snapshot.
+#[cfg_attr(
+    not(verus_keep_ghost),
+    derive(
+        Clone,
+        Copy,
+        Debug,
+        serde::Deserialize,
+        Eq,
+        Hash,
+        PartialEq,
+        serde::Serialize
+    )
+)]
+pub(crate) enum FeedKind {
+    Hot,
+    Honors,
+    Ledger,
+    Taxonomy,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(shared => ensures
+    shared == (kind is Hot || kind is Honors || kind is Ledger),
+    !shared == (kind is Taxonomy),
+))]
+pub(crate) fn shared_stats_payload(kind: FeedKind) -> bool {
+    !matches!(kind, FeedKind::Taxonomy)
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum PublicCatalogChange {
+    Membership,
+    Metadata,
+    Verdict,
+}
+
+/// Membership changes affect all catalog views. Metadata affects presentation and
+/// classification. A verdict changes open membership and the ledger's counts.
+#[cfg_attr(verus_keep_ghost, verus_spec(affected => ensures
+    affected == ((kind is Hot)
+        || ((kind is Ledger) && !(change is Metadata))
+        || ((kind is Taxonomy) && !(change is Verdict))),
+))]
+pub(crate) fn catalog_change_affects(change: PublicCatalogChange, kind: FeedKind) -> bool {
+    match kind {
+        FeedKind::Hot => true,
+        FeedKind::Ledger => !matches!(change, PublicCatalogChange::Metadata),
+        FeedKind::Taxonomy => !matches!(change, PublicCatalogChange::Verdict),
+        FeedKind::Honors => false,
+    }
+}
+
 /// A live reader advances only when a producer observes a newer committed window.
 #[cfg_attr(verus_keep_ghost, verus_spec(advance =>
     ensures advance <==> previous.is_none() || (previous matches Some(old) && old < window),
@@ -485,4 +537,16 @@ verus! {
         let overflow = overview_totals_consistent(0, u64::MAX, 1, 0);
         assert(empty && mixed && !inconsistent && !overflow);
     }
+}
+
+/// A new Redis epoch begins a rebuilt view. Within one epoch only a newer publication can replace it.
+#[cfg_attr(verus_keep_ghost, verus_spec(apply => ensures apply == (!same_epoch || revision > installed)))]
+pub(crate) fn public_snapshot_fresh(same_epoch: bool, installed: u64, revision: u64) -> bool {
+    !same_epoch || revision > installed
+}
+
+/// A failure belongs to the exact successful publication the source was refreshing.
+#[cfg_attr(verus_keep_ghost, verus_spec(failed => ensures failed == (failed_revision == Some(revision))))]
+pub(crate) fn public_snapshot_failed(failed_revision: Option<u64>, revision: u64) -> bool {
+    failed_revision == Some(revision)
 }
