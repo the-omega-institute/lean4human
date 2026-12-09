@@ -1525,7 +1525,7 @@ async fn reconcile_merge_status(
             && attempt
                 .slug
                 .split_once('/')
-                .is_some_and(|(owner, _)| owner == provisioning::ORGANIZATION)
+                .is_some_and(|(owner, _)| owner == provisioning::repository_owner())
         {
             let landed = land_verified_attempt(app, attempt, problem, &access, citation)
                 .await

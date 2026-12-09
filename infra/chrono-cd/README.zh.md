@@ -48,12 +48,12 @@
 | GitHub 设置 | 填写内容 |
 | --- | --- |
 | Settings → Rules → Rulesets | 目标选默认分支，要求通过 PR 合入，必需状态检查选 GitHub Actions 的 `check`。先运行一次 PR 即可从列表选择这个检查。 |
-| Settings → Environments → production | Deployment branches and tags 只允许自己的默认分支。在此环境添加 `CHRONO_CD_API_KEY`。按[创建、限制和轮换部署凭据](credentials.zh.md)获取自己应用的部署 Key。 |
+| Settings → Environments → production | Deployment branches and tags 只允许 `main`（staging 只允许 `dev`）。在此环境添加 `CHRONO_CD_API_KEY`。按[创建、限制和轮换部署凭据](credentials.zh.md)获取自己应用的部署 Key。 |
 | Settings → Secrets and variables → Actions → Variables | 新建仓库变量 `CD_PROJECT` 和 `CD_APP`。组织应用再添加 `CD_ORG`，值为自己的组织 UUID。变量必须和首次部署的目标一致。 |
 
-每个 PR 都会产生 `check`。它检查本次改动涉及的部分，以及工程工具的首次启动。启用 CD 后，默认分支改动涉及发布输入时，流程会验证两个服务和部署工具，再向 GHCR 发布两个镜像。生产作业从同一次运行下载创建规格，在部署锁内检查是否已有更新的发布提交，用当前 generation 条件更新镜像与固定副本数。GitHub 的 Deployments → production → View deployment 可打开已验收站点，运行 Summary 同时列出 URL 和版本。手动发布保留为首次创建和恢复的入口。
+每个 PR 都会产生 `check`。它检查本次改动涉及的部分，以及工程工具的首次启动。启用 CD 后，发布分支改动涉及发布输入时，流程会验证两个服务和部署工具，再向 GHCR 发布两个镜像。部署作业从同一次运行下载创建规格，在部署锁内检查是否已有更新的发布提交，用当前 generation 条件更新镜像与固定副本数。GitHub 的 Deployments → production → View deployment 可打开已验收站点，运行 Summary 同时列出 URL 和版本。手动发布保留为首次创建和恢复的入口。
 
-本仓的 `dev` 发布到 Lean4Human 组织的 `apps / lean4human`。[生产站点](https://lean4human.org/zh/) · [工作流](../../.github/workflows/publish.yml)
+本仓的两个环境使用同一项目名和应用名（`apps/lean4human`）。`main` 使用 `CD_ORG` 发布到 production，`dev` 使用 `STAGING_CD_ORG` 发布到 staging。每个 GitHub Environment 只允许对应分支，分别保存自己的 `CHRONO_CD_API_KEY`。两套应用各有 2 个 Web 副本、3 个 API 副本和独立 MongoDB。[生产站点](https://lean4human.org) · [预发布站点](https://just-for-staging.lean4human.org)
 
 ## 更新与恢复
 

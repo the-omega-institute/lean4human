@@ -15,7 +15,25 @@ use tokio::sync::OnceCell;
 use tokio::time::Instant;
 use url::Url;
 
-pub const ORGANIZATION: &str = "lean4human";
+// A deployment has one topic repository owner, including readers that have no App credentials.
+static REPOSITORY_OWNER: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+pub(crate) fn configure_repository_owner(owner: Option<&str>) -> Result<(), ConfigError> {
+    if let Some(owner) = owner {
+        if !crate::publication_policy::valid_repository_owner(owner.as_bytes()) {
+            return Err(ConfigError);
+        }
+        REPOSITORY_OWNER
+            .set(owner.to_owned())
+            .map_err(|_| ConfigError)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn repository_owner() -> &'static str {
+    REPOSITORY_OWNER.get().map_or("lean4human", String::as_str)
+}
+
 pub(super) const TEMPLATE: &str = "the-omega-institute/lean4human-prover-template";
 pub(crate) const PROOF_GATE_CONTEXT: &str = "Lean4Human proof-only merge";
 const PROOF_RULESET: &str = "Lean4Human proof-only main";
@@ -435,8 +453,9 @@ impl ProofAccess<'_> {
         if number == 0
             || !valid_sha(base)
             || !valid_sha(head)
-            || !slug.strip_prefix("lean4human/").is_some_and(|name| {
-                !name.is_empty()
+            || !slug.split_once('/').is_some_and(|(owner, name)| {
+                owner == repository_owner()
+                    && !name.is_empty()
                     && name.bytes().all(|byte| {
                         byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.')
                     })
@@ -853,7 +872,7 @@ impl GitHub {
         let expected_url = super::Attempt::hook_url(settings, intent)?;
         let repo_url = crate::problems::repository_url(&verified.url).ok_or(conflict)?;
         let slug = repo_url.path().trim_start_matches('/');
-        if slug.split_once('/').map(|(owner, _)| owner) != Some(ORGANIZATION) {
+        if slug.split_once('/').map(|(owner, _)| owner) != Some(repository_owner()) {
             return Err(conflict.into());
         }
         let path = format!("repos/{slug}/hooks/{id}");
@@ -1085,7 +1104,7 @@ impl GitHub {
         )
         .await?;
         if !crate::publication_policy::can_generate(crate::publication_policy::Installation {
-            owner: installation.account.owner.login == ORGANIZATION,
+            owner: installation.account.owner.login == repository_owner(),
             owner_id: installation.account.owner.id,
             organization: installation.account.kind == "Organization",
             app: installation.app_id.to_string() == self.app_id,
@@ -1281,7 +1300,7 @@ impl<'a> ReadSession<'a> {
     async fn repository_response(&self, name: &str) -> Result<Response, Failure> {
         let request = self
             .github
-            .request(Method::GET, &format!("repos/{ORGANIZATION}/{name}"))
+            .request(Method::GET, &format!("repos/{}/{name}", repository_owner()))
             .bearer_auth(&self.token);
         send(request, FailureCode::RepositoryUnavailable).await
     }
@@ -1538,7 +1557,7 @@ impl Session<'_> {
             .request(Method::POST, &format!("repos/{TEMPLATE}/generate"))
             .bearer_auth(&self.reader.token)
             .json(&serde_json::json!({
-                "owner": ORGANIZATION,
+                "owner": repository_owner(),
                 "name": name,
                 "description": description,
                 "include_all_branches": false,

@@ -100,7 +100,11 @@ impl Materials {
         }
         let target_digest = target.ok_or(INVALID)?.to_owned();
         let profile = source_review::preparation_profile("mathlib").map_err(|_| BAD_DATA)?;
-        let repository = format!("lean4human/paper-{}", self.round_id);
+        let repository = format!(
+            "{}/paper-{}",
+            provisioning::repository_owner(),
+            self.round_id
+        );
         let mut review = SourceReview {
             reviewer_subject: reviewer.to_owned(),
             submission_digest: String::new(),

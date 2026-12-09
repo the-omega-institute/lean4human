@@ -23,7 +23,7 @@ Open the `url` from the create or update response. Run the Summary’s status co
 
 ## Deploy on merge
 
-After the first deployment, configure `CD_PROJECT`, `CD_APP` and, for an organization app, `CD_ORG` to match the existing destination. Set `CHRONO_CD_API_KEY` in the GitHub `production` environment. When release inputs change on the default branch, Actions publishes and verifies both images. Open **Deployments → production → View deployment** or find the verified URL, generation and revision in the run’s **Summary**. [Branch rules and scoped credential setup](../infra/chrono-cd/README.md#enable-continuous-deployment)
+Both environments use the project and app `apps/lean4human`. The `main` branch uses `CD_ORG` for production. The `dev` branch uses `STAGING_CD_ORG` for staging. Restrict each GitHub environment to its branch and store its own scoped `CHRONO_CD_API_KEY` there. Each app has two web replicas, three API replicas and its own MongoDB database. [Production](https://lean4human.org) · [Staging](https://just-for-staging.lean4human.org)
 
 ## Locate a request in chrono-cd logs
 

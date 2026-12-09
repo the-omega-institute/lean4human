@@ -31,7 +31,7 @@ use url::Url;
 pub use github::ConfigError;
 #[cfg(test)]
 pub(crate) use github::PROOF_GATE_CONTEXT;
-pub(crate) use github::{ProofAccess, ORGANIZATION};
+pub(crate) use github::{repository_owner, ProofAccess};
 const CREATION_PREFIX: &str = "Lean4Human publication ";
 const PUBLISHER_WORKER: &str = "publication-completion";
 const PUBLISHER_LEASE_MS: i64 = 120_000;
@@ -1256,7 +1256,7 @@ impl Attempt<'_> {
         let verified = VerifiedRepository {
             id: repository_id,
             installation_id: session.installation_id.clone(),
-            url: format!("https://github.com/{ORGANIZATION}/{}", self.name),
+            url: format!("https://github.com/{}/{}", repository_owner(), self.name),
             default_branch: repository.default_branch.clone(),
             initial_commit_sha: commit.sha,
             initial_tree_sha: intent.template.tree_sha.clone(),
@@ -1473,8 +1473,8 @@ impl Attempt<'_> {
         let observed = crate::publication_policy::Repository {
             id: repository.id,
             owner: repository.owner.id.to_string() == intent.owner_id
-                && repository.owner.login == ORGANIZATION,
-            name: repository.full_name == format!("{ORGANIZATION}/{}", self.name),
+                && repository.owner.login == repository_owner(),
+            name: repository.full_name == format!("{}/{}", repository_owner(), self.name),
             public: !repository.private
                 && repository
                     .visibility
