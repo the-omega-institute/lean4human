@@ -315,6 +315,13 @@ async fn public_honors_share_the_verified_receipts_and_page_stably() {
     assert!(highlights[2].get("titleZh").is_none());
 
     let absent = format!("{PROFILE}/44");
+    // Only the HTTP requests below should contribute commands to the profiler.
+    app.catalog_taxonomy.stop_gracefully().await.unwrap();
+    app.hot_problems.stop_gracefully().await.unwrap();
+    tokio::join!(
+        app.catalog_taxonomy.wait_for_shutdown(),
+        app.hot_problems.wait_for_shutdown(),
+    );
     db.run_command(doc! {"profile":2}).await.unwrap();
     assert_eq!(
         expect(&app, M::GET, &absent, &guest, Value::Null, 404).await,
