@@ -104,6 +104,8 @@ nyxid proxy request "$SERVICE_SLUG" "api/v1/threads/$THREAD_ID/comments" --via-s
 
 默认配置为 `EVENT_STORE_PROVIDER=mongo` 和 `STATE_STORE_PROVIDER=mongo`。项目已有的 MongoDB 分别在两个集合中存储事件与快照。MongoDB 通过条件更新按预期版本追加事件，并等待多数派写入日志确认。每 256 个版本封存一页，支持单节点 MongoDB 和副本集。
 
+公开统计的跨副本更新通过所有 API 副本上的 `REDIS_URL` 启用。使用私有 CA 的 `rediss://` 地址时，将 `REDIS_CA_FILE` 指向已挂载的 PEM 证书。同一站点的副本使用相同的 MongoDB 数据库和 Redis 逻辑库。MongoDB 保存业务事实，统计发布者在 Redis 重启或通知漏发后重新同步快照。两种事件存储配置均可启用公开统计。
+
 要在 Redis 中创建事件流，设置 `EVENT_STORE_PROVIDER=redis`。本地开发启用代理身份且选择此实现时，会在 26379 端口启动 Redis。生产环境通过服务密钥 `REDIS_URL` 指向 Redis 7.2 或以上的持久化主节点，开启 AOF 和 `noeviction`。每次追加在同一连接执行带版本检查的 `XADD` 和 `WAITAOF`。`REDIS_AOF_REPLICAS` 指定额外需要确认刷盘的副本数，默认 0。故障切换时需要提升含有已确认写入的副本。
 
 所有 API 副本使用同一组存储。首次使用时，MongoDB 记录该事件流绑定的事件存储实现。副本配置冲突、追加结果无法确认或快照之后存在事件缺口时，代理请求返回 503。空闲 5 秒后，后台将状态和版本保存为快照。默认保留事件。启用 `NYXID_REPLAY_PRUNE_LOGS=true` 时，每轮空闲最多清理 256 条已经被持久快照覆盖的事件。清理开启后，应一起备份快照及后续事件。

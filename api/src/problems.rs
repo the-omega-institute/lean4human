@@ -489,7 +489,7 @@ pub(crate) fn ready() -> Document {
     }}
 }
 
-#[derive(Clone, Default, Serialize, ToSchema)]
+#[derive(Clone, Default, Deserialize, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Literature {
     pub(crate) roles: Vec<String>,
@@ -531,7 +531,7 @@ impl Literature {
     }
 }
 
-#[derive(Clone, Serialize, ToSchema)]
+#[derive(Clone, Deserialize, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct LiteratureOrigin {
     /// Proposers identified by the cited source, in credit order.
@@ -546,7 +546,7 @@ pub(crate) struct LiteratureOrigin {
     pub(crate) reference_index: usize,
 }
 
-#[derive(Clone, Serialize, ToSchema)]
+#[derive(Clone, Deserialize, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct LiteratureContribution {
     pub(crate) kind: String,
@@ -1089,12 +1089,21 @@ pub(super) struct Taxonomy {
 
 pub(super) type CatalogTaxonomyBoard = PeriodicSnapshot<TaxonomySource>;
 
-pub(super) struct TaxonomySource(pub(super) Arc<store::Store>, pub(super) Arc<PublicProblems>);
+pub(super) struct TaxonomySource(
+    pub(super) Arc<store::Store>,
+    pub(super) Arc<PublicProblems>,
+    pub(super) bool,
+);
 
 impl SnapshotSource for TaxonomySource {
     type Snapshot = Arc<Taxonomy>;
     const UNAVAILABLE: ApiError = INVALID_RECORD;
     const TIMING_OPERATION: &'static str = "snapshot_taxonomy";
+
+    // verus-boundary 16a2ee8424b8aaabf5205acb895e03dbaef0bedae7b5d55aa314ae263d6461e5 Expose the configured snapshot scheduler mode to the Kameo startup adapter.
+    fn shared(&self) -> bool {
+        self.2
+    }
 
     // verus-boundary 417b072aabcac75fc101530d9f812dc7aa27bc04f6028948c9f15e72eb1f95b0 Read both taxonomy projections from MongoDB for the periodic snapshot actor.
     async fn load(&self, _: DateTime) -> Result<Self::Snapshot> {
@@ -1103,6 +1112,31 @@ impl SnapshotSource for TaxonomySource {
             tokio::try_join!(editorial_tag_rows(collection), subject_rows(collection))?;
         Ok(Arc::new(Taxonomy { tags, subjects }))
     }
+}
+
+struct RefreshTaxonomy;
+
+impl kameo::message::Message<RefreshTaxonomy> for CatalogTaxonomyBoard {
+    type Reply = Result<()>;
+
+    // verus-boundary 6156699835d227cf8b9b1626917ae9de8b794c7cec588ca00282e7dcbf29958c Read the catalog taxonomy from MongoDB and atomically replace the actor snapshot after a successful load.
+    async fn handle(
+        &mut self,
+        _: RefreshTaxonomy,
+        _: &mut kameo::message::Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let fresh = self.source.load(DateTime::now()).await?;
+        self.replace(fresh);
+        Ok(())
+    }
+}
+
+// verus-boundary 71c965911e46a77c591134cfa9af957c50e57696823388ed337614f5adaa668d Deliver the taxonomy refresh to Kameo and translate its delivery or handler error.
+pub(super) async fn refresh_taxonomy(app: &App) -> Result<()> {
+    app.catalog_taxonomy
+        .ask(RefreshTaxonomy)
+        .await
+        .map_err(|_| INVALID_RECORD)
 }
 
 // verus-boundary 057cbb3098b9b0568036666e83fe6ff6500d7b5a704f0245b3fc70a808b9daf7 Decode the aggregation results for registered editorial tag options and their aliases.

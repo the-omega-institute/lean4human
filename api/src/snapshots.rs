@@ -16,6 +16,8 @@ pub(super) trait SnapshotSource: Send + Sync + 'static {
     const UNAVAILABLE: ApiError;
     const TIMING_OPERATION: &'static str;
 
+    fn shared(&self) -> bool;
+
     fn load(&self, at: DateTime) -> impl Future<Output = Result<Self::Snapshot>> + Send;
 }
 
@@ -72,14 +74,16 @@ impl<S: SnapshotSource> Actor for PeriodicSnapshot<S> {
     type Args = S;
     type Error = Infallible;
 
-    // verus-boundary 2accd1eaa5245ae2f9ee1a319c292ea195681219fcbed942a438897925dc1a0b Initialize the Kameo actor and schedule its first snapshot read.
+    // verus-boundary 434614918c975c3caece7f98409cd3fc7b63e550d036cc6c0c5c0a75846c9c2e Initialize the Kameo actor and schedule its first snapshot read.
     async fn on_start(source: S, actor: ActorRef<Self>) -> std::result::Result<Self, Infallible> {
         let mut board = Self {
             source,
             snapshots: Snapshots::default(),
             wakeup: None,
         };
-        board.refresh_and_schedule(&actor).await;
+        if !board.source.shared() {
+            board.refresh_and_schedule(&actor).await;
+        }
         Ok(board)
     }
 
@@ -227,6 +231,10 @@ mod tests {
         type Snapshot = DateTime;
         const UNAVAILABLE: ApiError = BAD_DATA;
         const TIMING_OPERATION: &'static str = "snapshot_test";
+
+        fn shared(&self) -> bool {
+            false
+        }
 
         async fn load(&self, at: DateTime) -> Result<DateTime> {
             if Some(at) == self.fail_at {

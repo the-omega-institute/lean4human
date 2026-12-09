@@ -32,6 +32,8 @@ mod replay;
 mod repository_policy;
 mod runtime_policy;
 mod snapshots;
+mod stats;
+mod stats_redis;
 mod store;
 mod tag_filter_budget;
 mod tags;
@@ -140,6 +142,7 @@ pub struct Application {
     spec: Value,
     pub problem_provisioner: provisioning::ProblemProvisioner,
     store: Arc<store::Store>,
+    public_stats: stats::PublicStats,
     public_problems: Arc<problems::PublicProblems>,
     problem_votes: Arc<votes::ProblemVotes>,
     leaderboard_feed: live::Feed,
@@ -165,7 +168,7 @@ pub struct Application {
     actor_network: actor_network::ActorNetwork,
 }
 impl Application {
-    // verus-boundary db90162a07618c3a987dc74bd332b6fa182cb6fab14a96ee854ccace85104752 Builds providers, MongoDB stores and actors from environment settings, applying public_service, organization_config and separate_webhook_secrets and preserving startup-stage diagnostics.
+    // verus-boundary f919825b35c08c48e702b6803dc7356221dc797a652476429332a5dee278a7ab Builds providers, MongoDB stores and actors from environment settings, applying public_service, organization_config and separate_webhook_secrets and preserving startup-stage diagnostics.
     async fn new(config: Value, env: &Settings) -> std::result::Result<App, &'static str> {
         let mut config = catalog::AppConfig::parse(config, env).map_err(|_| "app_config")?;
         let agent_service =
@@ -216,8 +219,11 @@ impl Application {
         }
         let actor_network =
             actor_network::ActorNetwork::new(store.durable_collection("paperDispatch"));
+        let public_stats = stats::PublicStats::new(env, store.db.name())?;
+        let shared = public_stats.enabled();
         let mut problem_provisioner = provisioning::ProblemProvisioner::new(&store.db, env)
             .map_err(|_| "provisioner_config")?;
+        problem_provisioner.public_stats = public_stats.clone();
         problem_provisioner.configure_file_routes(
             store.durable_collection("githubFileOwners"),
             actor_network.clone(),
@@ -243,6 +249,7 @@ impl Application {
         let leaderboard = leaderboard::ContributorBoard::spawn(leaderboard::ContributorSource(
             store.clone(),
             leaderboard_feed.clone(),
+            shared,
         ));
         Ok(Arc::new(Self {
             config,
@@ -272,14 +279,17 @@ impl Application {
             catalog_taxonomy: problems::CatalogTaxonomyBoard::spawn(problems::TaxonomySource(
                 store.clone(),
                 public_problems.clone(),
+                shared,
             )),
             hot_problems: votes::HotProblemsBoard::spawn(votes::HotProblemsSource {
                 store: store.clone(),
                 catalog: public_problems.clone(),
                 votes: problem_votes.clone(),
                 feed: hot_feed.clone(),
+                shared,
             }),
             store,
+            public_stats,
             leaderboard_feed,
             hot_feed,
             public_problems,
@@ -369,7 +379,7 @@ async fn main() -> std::process::ExitCode {
     }
 }
 
-// verus-boundary 432e0c9d1193d05f3b53a45a732bea1dc9845cebc589f6130f7358912e1b436c Starts the Summer runtime, binds the configured TCP socket, starts the portal background services and serves the router with shutdown handling.
+// verus-boundary 7621a50099f61d0efec62df202b1e009745dd43fba74cae3de3cf074307ab3a3 Starts the Summer runtime, binds the configured TCP socket, starts the portal background services and serves the router with shutdown handling.
 async fn serve() -> std::result::Result<(), &'static str> {
     let env = env::vars().collect::<Settings>();
     provisioning::github::configure_repository_owner(
@@ -419,7 +429,7 @@ async fn serve() -> std::result::Result<(), &'static str> {
         }
         honors_projection::run(&background_app).await;
     });
-    let publisher = app.catalog_overview.run();
+    let publisher = stats::run(&app);
     tokio::pin!(publisher);
     tracing::info!(event = "service_listening", port);
     let server =

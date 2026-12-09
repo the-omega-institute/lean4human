@@ -1591,7 +1591,7 @@ async fn read(
     localized_view(load(&a, parse_id(&id)?).await?, locale)
 }
 
-// verus-boundary c70527693f93c4f2edd64bdbcd6c5659d4df8c37a37da9f5ebbbdfb5573c1689 Authorizes deletion and applies a conditional MongoDB update to the selected publication revision.
+// verus-boundary c30ec281a39d966a9ca4025f8989f6116939e3ad6d0acd1b7728fedaeb91894e Authorizes withdrawal, atomically captures the previous stage, and invalidates the public views that contained this publication.
 async fn delete_problem(
     State(a): State<App>,
     h: HeaderMap,
@@ -1600,7 +1600,8 @@ async fn delete_problem(
 ) -> Result<Json<Value>> {
     auth::publisher(&a, &h, Method::DELETE, &permissions::PUBLISH_PROBLEMS).await?;
     let id = parse_id(&id)?;
-    let mut filter = revision_filter(id, input(body)?.revision)?;
+    let revision = input(body)?.revision;
+    let mut filter = revision_filter(id, revision)?;
     filter.insert(
         "stage",
         doc! {"$in":["draft","queued","provisioning","ready","failed"]},
@@ -1614,9 +1615,22 @@ async fn delete_problem(
             filter,
             doc! {"$set":{"stage":"deleted"},"$inc":{"revision":1_i64}},
         )
-        .return_document(ReturnDocument::After)
+        .return_document(ReturnDocument::Before)
         .await?;
-    if let Some(row) = updated {
+    if let Some(mut row) = updated {
+        if row.get_str("stage").ok() == Some("ready") {
+            a.public_stats.catalog_changed().await;
+            if row.contains_key("acceptedSolution") {
+                if let Some(id) = problem_id(&row) {
+                    honors_projection::changed(&a, id).await;
+                }
+            }
+        }
+        row.insert(
+            "revision",
+            revision.checked_add(1).ok_or(REVISION_CONFLICT)?,
+        );
+        row.insert("stage", "deleted");
         return view(row);
     }
     let row = load(&a, id).await?;
@@ -1673,7 +1687,7 @@ async fn save(
     edit(&a, filter, fields, id).await
 }
 
-// verus-boundary 3fb259cc7814120a76f1303e7c88f680a1f86423c2f4653a2fbbd33a1c2f7b7f Merges saved translations, references and aliases before conditionally writing edited metadata.
+// verus-boundary 6801f7e46d619f28565765875fc1d0e6606d877cab971275a2f9f3fcf307b0f2 Commits the revision-bound edit and invalidates the published taxonomy, honors and hot views.
 async fn edit_metadata(
     State(a): State<App>,
     h: HeaderMap,
@@ -1732,6 +1746,7 @@ async fn edit_metadata(
     write_aliases(&mut fields, &aliases)?;
     let edited = edit(&a, filter, fields, id).await?;
     if let Some(problem_id) = saved_problem_id {
+        a.public_stats.metadata_changed().await;
         honors_projection::changed(&a, &problem_id).await;
     }
     Ok(edited)

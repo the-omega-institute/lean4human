@@ -1465,8 +1465,15 @@ async fn source_correction_freezes_chinese_assumptions_already_edited_for_displa
     admin_publication(PublicationPath::ChineseAssumptionsCorrection).await;
 }
 
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI and TEST_REDIS_URL"]
+async fn shared_stats_follow_publication_vote_metadata_and_withdrawal() {
+    admin_publication(PublicationPath::Realtime).await;
+}
+
 #[derive(PartialEq)]
 enum PublicationPath {
+    Realtime,
     InterruptedCreation,
     PublisherCallback,
     SourceReview,
@@ -1529,6 +1536,9 @@ async fn admin_publication(scenario: PublicationPath) {
     )
     .await;
     let mut env = settings();
+    if scenario == PublicationPath::Realtime {
+        crate::test_http::public_stats::enable_redis(&mut env);
+    }
     enable_proxy(&mut env);
     env.extend(github::settings());
     env.insert(
@@ -2846,6 +2856,19 @@ async fn admin_publication(scenario: PublicationPath) {
     }
     let second_event = publisher_completed(SECOND_REPOSITORY);
     assert_eq!(deliver(&restarted, &second_event, secret).await, 202);
+    if scenario == PublicationPath::Realtime {
+        exercise_public_stats(
+            &restarted,
+            connect().await,
+            connect().await,
+            &h,
+            &second_path,
+            &second_name,
+        )
+        .await;
+        restarted.store.db.drop().await.unwrap();
+        return;
+    }
     restarted
         .problem_provisioner
         .verify_pending_publishers()
@@ -2918,6 +2941,146 @@ async fn admin_publication(scenario: PublicationPath) {
         assert_eq!(corrected["repository"], ready["repository"]);
     }
     restarted.store.db.drop().await.unwrap();
+}
+
+async fn exercise_public_stats(
+    app: &App,
+    subscriber: App,
+    alternate: App,
+    h: &HeaderMap,
+    admin_path: &str,
+    id: &str,
+) {
+    use crate::test_http::public_stats::{hot_read, snapshot, visible, Replica};
+    use tokio::time::Instant;
+    // Model a replica whose subscription is paused while it holds an older ranking.
+    crate::votes::apply_shared(&alternate, b"[]").await.unwrap();
+    let (a, b, c) = tokio::join!(
+        Replica::start(app.clone()),
+        Replica::start(subscriber),
+        Replica::without_subscriber(alternate)
+    );
+    let mut ledger = b.subscribe("/api/v1/problems/overview/live").await;
+    let mut hot = b.subscribe("/api/v1/problems/hot/live").await;
+    let mut notified = h.clone();
+    notified.insert("x-chrono-hot-update", "1".parse().unwrap());
+    let lookup = |rows: &[Value]| rows.iter().find(|p| p["problemId"] == id).cloned();
+    visible(Instant::now(), "initial publication views", async {
+        tokio::join!(
+            snapshot(&mut ledger, |v| v["totalProblems"] == 1),
+            hot_read(&mut hot, &c, "zh", |rows| rows.len() == 1
+                && lookup(rows).is_none())
+        );
+    })
+    .await;
+
+    // C still serves its older actor value to an ordinary, unnotified read.
+    let cached = c
+        .request(
+            M::GET,
+            "/api/v1/problems/hot?locale=zh",
+            &HeaderMap::new(),
+            Value::Null,
+            200,
+        )
+        .await;
+    assert_eq!(cached["problems"], json!([]));
+    app.problem_provisioner
+        .verify_pending_publishers()
+        .await
+        .unwrap();
+    let committed = Instant::now();
+    tokio::join!(
+        visible(
+            committed,
+            "publish -> ledger B",
+            snapshot(&mut ledger, |v| v["totalProblems"] == 2
+                && v["unprovedProblems"] == 2)
+        ),
+        visible(
+            committed,
+            "publish -> Chinese hot C",
+            hot_read(&mut hot, &c, "zh", |rows| lookup(rows)
+                .is_some_and(
+                    |p| p["title"] == "两段路程与位移" && p["voteCount"] == 0
+                ))
+        )
+    );
+    let vote_path = format!("/api/v1/problems/{id}/vote");
+    a.request(M::PUT, &vote_path, h, Value::Null, 204).await;
+    let committed = Instant::now();
+    visible(committed, "vote -> anonymous C + personal B", async {
+        hot_read(&mut hot, &c, "zh", |rows| {
+            lookup(rows).is_some_and(|p| p["voteCount"] == 1 && p["voted"] == false)
+        })
+        .await;
+        let response = b
+            .request(
+                M::GET,
+                "/api/v1/problems/hot?locale=en",
+                &notified,
+                Value::Null,
+                200,
+            )
+            .await;
+        let voted = lookup(response["problems"].as_array().unwrap()).unwrap();
+        assert_eq!(voted["voteCount"], 1);
+        assert_eq!(voted["voted"], true);
+    })
+    .await;
+
+    let current = a.request(M::GET, admin_path, h, Value::Null, 200).await;
+    let mut tags = current["content"]["tags"].as_array().unwrap().clone();
+    tags.push(json!({"category": "subject", "key": "dynamics", "en": "Dynamics", "zh": "动力学"}));
+    let updated = a
+        .request(
+            M::PATCH,
+            &format!("{admin_path}/metadata"),
+            h,
+            json!({
+                "revision": current["revision"],
+                "title": "New public title",
+                "tags": tags,
+                "references": current["content"]["references"]
+            }),
+            200,
+        )
+        .await;
+    let committed = Instant::now();
+    visible(
+        committed,
+        "metadata -> English hot C",
+        hot_read(&mut hot, &c, "en", |rows| {
+            lookup(rows).is_some_and(|p| p["title"] == "New public title" && p["voteCount"] == 1)
+        }),
+    )
+    .await;
+    let removed = a
+        .request(
+            M::DELETE,
+            admin_path,
+            h,
+            json!({"revision":updated["revision"]}),
+            200,
+        )
+        .await;
+    assert_eq!(removed["stage"], "deleted");
+    let committed = Instant::now();
+    tokio::join!(
+        visible(
+            committed,
+            "withdrawal -> ledger B",
+            snapshot(&mut ledger, |v| v["totalProblems"] == 1)
+        ),
+        visible(
+            committed,
+            "withdrawal -> hot C",
+            hot_read(&mut hot, &c, "en", |rows| lookup(rows).is_none())
+        )
+    );
+    ledger.close(None).await.unwrap();
+    hot.close(None).await.unwrap();
+    tokio::join!(a.stop(), b.stop(), c.stop());
 }
 
 fn publisher_completed(repository: u64) -> Value {
