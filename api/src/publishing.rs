@@ -1091,17 +1091,46 @@ fn write_aliases(row: &mut Document, aliases: &[TagKeyAlias]) -> Result<()> {
 
 pub(crate) fn pending_tag_migration() -> Document {
     doc! {"$or":[
+        {"tagMigrationError":{"$exists":true}},
+        {"subjects":{"$exists":true, "$not":{"$type":"array"}}},
+        {"tags":{"$exists":true, "$not":{"$type":"array"}}},
         {"tagKeyAliases":{"$exists":false}},
         {"tags":{"$exists":false}},
         {"tags":{"$elemMatch":{"key":{"$not":{"$regex": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$"}}}}}
     ]}
 }
 
+fn migrated_tags(row: &Document) -> Result<Document> {
+    let mut state: Content = from_fields(row, &["tags", "subjects", "translations"])?;
+    let mut aliases = stored_aliases(row)?;
+    let tags = state.take_saved_tags(&mut aliases)?;
+    let mut update = doc! {"tags": bson::serialize_to_bson(&tags).map_err(|_| BAD_DATA)?};
+    if complete_subject_labels(&state.subjects, &mut state.translations, &tags, &aliases) {
+        // Only write the derived per-locale arrays; keep all unrelated BSON fields verbatim.
+        for locale in ["en", "zh"] {
+            if let Some(translation) = state.translations.get(locale) {
+                update.insert(
+                    format!("translations.{locale}.subjects"),
+                    bson::serialize_to_bson(&translation.subjects).map_err(|_| BAD_DATA)?,
+                );
+            }
+        }
+    }
+    write_aliases(&mut update, &aliases)?;
+    Ok(update)
+}
+
 // The original subject keys, translations and proof documents are inputs only.
 // Match the entire observed tag state so concurrent publishers or replicas cannot be overwritten.
 pub(crate) async fn migrate_tag_keys(collection: &mongodb::Collection<Document>) -> Result<u64> {
     let pending = pending_tag_migration();
-    let fields = ["tags", "tagKeyAliases", "subjects", "translations"];
+    let fields = [
+        "tags",
+        "tagKeyAliases",
+        "subjects",
+        "translations",
+        "tagMigrationError",
+    ];
     let projection: Document = fields
         .iter()
         .map(|key| ((*key).to_owned(), 1.into()))
@@ -1113,23 +1142,17 @@ pub(crate) async fn migrate_tag_keys(collection: &mongodb::Collection<Document>)
     let mut migrated = 0;
     while let Some(mut row) = cursor.try_next().await? {
         loop {
-            let mut state: Content = from_fields(&row, &["tags", "subjects", "translations"])?;
-            let mut aliases = stored_aliases(&row)?;
-            let tags = state.take_saved_tags(&mut aliases)?;
-            let mut update = doc! {"tags": bson::serialize_to_bson(&tags).map_err(|_| BAD_DATA)?};
-            if complete_subject_labels(&state.subjects, &mut state.translations, &tags, &aliases) {
-                // Only write the derived per-locale arrays; keep all unrelated BSON fields verbatim.
-                for locale in ["en", "zh"] {
-                    if let Some(translation) = state.translations.get(locale) {
-                        update.insert(
-                            format!("translations.{locale}.subjects"),
-                            bson::serialize_to_bson(&translation.subjects).map_err(|_| BAD_DATA)?,
-                        );
-                    }
-                }
-            }
-            write_aliases(&mut update, &aliases)?;
             let id = row.get("_id").ok_or(BAD_DATA)?;
+            let (update, repaired) = match migrated_tags(&row) {
+                Ok(tags) => (doc! {"$set": tags, "$unset":{"tagMigrationError":""}}, true),
+                Err(error) => {
+                    tracing::warn!(event = "catalog_tag_record_invalid", record_id = %id, reason = error.1);
+                    if row.get_str("tagMigrationError").ok() == Some(error.1) {
+                        break;
+                    }
+                    (doc! {"$set":{"tagMigrationError":error.1}}, false)
+                }
+            };
             let mut observed = doc! {"_id":id};
             for field in fields {
                 // Use $eq explicitly; old literal keys and translations may contain dollar signs.
@@ -1139,13 +1162,8 @@ pub(crate) async fn migrate_tag_keys(collection: &mongodb::Collection<Document>)
                         .map_or_else(|| doc! {"$exists":false}, |value| doc! {"$eq":value}),
                 );
             }
-            if collection
-                .update_one(observed, doc! {"$set":update})
-                .await?
-                .matched_count
-                == 1
-            {
-                migrated += 1;
+            if collection.update_one(observed, update).await?.matched_count == 1 {
+                migrated += u64::from(repaired);
                 break;
             }
             let mut stale = pending.clone();
@@ -1226,6 +1244,8 @@ fn localized_view(row: Document, locale: &str) -> Result<Json<Value>> {
         tags_from_subjects(&content.subjects, &content.translations, &[], &[])
     });
     assign_keys(tags, &mut aliases, true)?;
+    // The editable view can race the first replica migrating this legacy row.
+    complete_subject_labels(&content.subjects, &mut content.translations, tags, &aliases);
     let subjects: Vec<_> = content
         .subjects
         .iter()

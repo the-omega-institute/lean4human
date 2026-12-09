@@ -217,7 +217,7 @@ impl SnapshotSource for HotProblemsSource {
 
     async fn load(&self, _: DateTime) -> Result<HotSnapshot> {
         self.votes.collection(&self.store.db).await?;
-        let catalog = self.catalog.collection(&self.store).await?;
+        let catalog = self.catalog.tagged_collection(&self.store).await?;
         let mut revision = self.votes.snapshot_revision.write().await;
         let problems = ranked_problems(catalog).await?;
         *revision += 1;
@@ -249,6 +249,7 @@ async fn ranked_problems(catalog: &Collection<Document>) -> Result<Vec<RankedPro
     let rows: Vec<HotRow> = catalog
         .aggregate([
             doc! {"$match": ready()},
+            problems::display_tag_fields(),
             doc! {"$project": {
                 "problemId": 1, "title": 1, "translations": 1, "subjects": 1,
                 "tags": 1, "references": 1, "publishedAt": 1

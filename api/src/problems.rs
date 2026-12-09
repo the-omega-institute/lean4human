@@ -37,6 +37,7 @@ const PROBLEM_ID_PATTERN: &str = r"^L4H-[0-9]{8}-[0-9]{6}-[0-9A-F]{4}(?:[0-9A-F]
 
 #[derive(Default)]
 pub struct PublicProblems {
+    tags_prepared: OnceCell<()>,
     collection: OnceCell<Collection<Document>>,
 }
 
@@ -44,8 +45,6 @@ impl PublicProblems {
     pub(crate) async fn collection(&self, store: &store::Store) -> Result<&Collection<Document>> {
         self.collection
             .get_or_try_init(|| async {
-                // The publishing store migrates historical tag keys before public reads.
-                store.problems().await?;
                 let collection = store.db.collection_with_options(
                     "proofProblems",
                     mongodb::options::CollectionOptions::builder()
@@ -68,6 +67,16 @@ impl PublicProblems {
                 Ok(collection)
             })
             .await
+    }
+    pub(crate) async fn tagged_collection(
+        &self,
+        store: &store::Store,
+    ) -> Result<&Collection<Document>> {
+        let collection = self.collection(store).await?;
+        self.tags_prepared
+            .get_or_try_init(|| store.migrate_problem_tags())
+            .await?;
+        Ok(collection)
     }
 }
 
@@ -298,6 +307,7 @@ impl Browse {
         let mut filter = ready();
         if !self.tags.groups.is_empty() {
             filter.extend(self.tags.catalog_match());
+            filter.insert("tagMigrationError", doc! {"$exists":false});
         }
         if let Some(keys) = self.tags.system.get(&TagCategory::Background) {
             let mut matches = vec![doc! {"references.role": {"$in":keys}}];
@@ -367,6 +377,14 @@ fn literal_regex(value: &str) -> String {
         escaped.push(c);
     }
     escaped
+}
+
+// Keep publication and proof facts visible while an operator repairs historical metadata.
+pub(crate) fn display_tag_fields() -> Document {
+    doc! {"$set": {
+        "tags": {"$cond": ["$tagMigrationError", [], "$tags"]},
+        "subjects": {"$cond": ["$tagMigrationError", [], "$subjects"]}
+    }}
 }
 
 pub(crate) fn ready() -> Document {
@@ -589,7 +607,7 @@ struct ProblemPage {
 )]
 async fn list(State(app): State<App>, RawQuery(raw): RawQuery) -> Result<Json<ProblemPage>> {
     let browse = Browse::parse(raw.as_deref())?;
-    let collection = app.public_problems.collection(&app.store).await?;
+    let collection = app.public_problems.tagged_collection(&app.store).await?;
     let sort = if matches!(browse.direction, policy::Direction::Newer) {
         1
     } else {
@@ -661,6 +679,7 @@ async fn list(State(app): State<App>, RawQuery(raw): RawQuery) -> Result<Json<Pr
     }
     pipeline.extend([
         with_accepted_solution(),
+        display_tag_fields(),
         doc! {"$project": {
             "_id": 0, "problemId": 1, "title": translated(browse.locale, "title", "$title"),
             "publishedAt": publication_time(),
@@ -875,6 +894,7 @@ async fn subject_rows(collection: &Collection<Document>) -> Result<Vec<SubjectRo
     }
     let pipeline = [
         doc! {"$match": ready()},
+        doc! {"$match":{"tagMigrationError":{"$exists":false}}},
         doc! {"$unwind": "$subjects"},
         doc! {"$match": {"subjects": {"$type": "string", "$ne": ""}}},
         doc! {"$group": group},
@@ -995,7 +1015,7 @@ impl SnapshotSource for TaxonomySource {
     const TIMING_OPERATION: &'static str = "snapshot_taxonomy";
 
     async fn load(&self, _: DateTime) -> Result<Self::Snapshot> {
-        let collection = self.1.collection(&self.0).await?;
+        let collection = self.1.tagged_collection(&self.0).await?;
         let (tags, subjects) =
             tokio::try_join!(editorial_tag_rows(collection), subject_rows(collection))?;
         Ok(Arc::new(Taxonomy { tags, subjects }))
@@ -1005,6 +1025,7 @@ impl SnapshotSource for TaxonomySource {
 async fn editorial_tag_rows(collection: &Collection<Document>) -> Result<Vec<EditorialTagRow>> {
     let mut pipeline = vec![
         doc! {"$match": ready()},
+        doc! {"$match":{"tagMigrationError":{"$exists":false}}},
         doc! {"$project": {"tags": 1, "tagKeyAliases": 1}},
         doc! {"$unwind": "$tags"},
         doc! {"$match":{"tags.category":{"$in":editorial_category_names()}}},
@@ -1343,13 +1364,14 @@ async fn detail(
     filter.extend(problem_identifier_filter(&value).ok_or(MISSING)?);
     let query = detail_query(raw.as_deref())?;
     let locale = query.locale.unwrap_or(&LOCALES.default_locale);
-    let collection = app.public_problems.collection(&app.store).await?;
+    let collection = app.public_problems.tagged_collection(&app.store).await?;
     let mut row: DetailRow = collection
         .aggregate([
             doc! {"$match": filter},
             with_proof_decision(),
             with_contribution_receipt(),
             with_accepted_solution(),
+            display_tag_fields(),
             doc! {"$project": {
                 "_id": 0, "problemId": 1, "title": translated(locale, "title", "$title"),
                 "publishedAt": publication_time(),

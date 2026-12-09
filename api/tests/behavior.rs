@@ -2493,6 +2493,10 @@ async fn public_catalog_only_shows_ready_problems_and_matching_proofs() {
             "internal": "never public"
         }
     };
+    let broken_id = "L4H-20261202-120100-ABCD-LegacyTags";
+    let mut broken = make_problem(broken_id, "ready", "Legacy tags", "legacy");
+    broken.insert("subjects", false);
+    broken.insert("tags", "unreadable");
     let mut first = make_problem(proved, "ready", "Preservation [v2]", VERIFIED_DIGEST);
     first.insert(
         "translations",
@@ -2597,6 +2601,34 @@ async fn public_catalog_only_shows_ready_problems_and_matching_proofs() {
         .unwrap();
 
     let app = Application::new(defaults(), &env).await.unwrap();
+    // A ready row with a malformed historical tag payload shares a page with valid problems.
+    problems.insert_one(broken).await.unwrap();
+    let replica = Application::new(defaults(), &env).await.unwrap();
+    let page = expect(&replica, M::GET, list, &headers, Value::Null, 200).await;
+    let rows = page["problems"].as_array().unwrap();
+    assert!(rows.iter().any(|row| row["problemId"] == open_id));
+    let broken_view = rows
+        .iter()
+        .find(|row| row["problemId"] == broken_id)
+        .unwrap();
+    assert_eq!(broken_view["subjects"], json!([]));
+    assert_eq!(broken_view["status"], "unproved");
+    for id in [open_id, broken_id] {
+        let detail = expect(
+            &replica,
+            M::GET,
+            &format!("{list}/{id}"),
+            &headers,
+            Value::Null,
+            200,
+        )
+        .await;
+        assert_eq!(detail["problemId"], id);
+    }
+    problems
+        .delete_one(doc! {"problemId":broken_id})
+        .await
+        .unwrap();
     let empty = expect(
         &app,
         M::GET,
@@ -3014,6 +3046,7 @@ async fn catalog_filters_native_and_legacy_tags_across_categories() {
     let conjecture = doc! {"key": "$conj.1", "category": "form", "en": "Conjecture", "zh": "猜想"};
     // A key in the wrong category and a stale subjects array both catch accidental matches.
     problems.insert_many([
+        doc! {"_id":"unreadable-draft", "stage":"draft", "subjects":false},
         doc! {"stage": "ready", "problemId": native, "title": "Conjecture in a paper",
               "tags": [&paper, &conjecture], "subjects": ["Integration pilot"]},
         doc! {"stage": "ready", "problemId": legacy, "title": "Legacy pilot",
@@ -3024,9 +3057,27 @@ async fn catalog_filters_native_and_legacy_tags_across_categories() {
               "tags": [{"key":"private", "category":"collection","en":"Private","zh":"私有"}]},
     ]).await.unwrap();
 
+    // Overview counts depend on publication and proof state; they must not process legacy tags.
+    let store = Arc::new(store::Store::new(&env).await.unwrap());
+    let overview = problems::overview_view::LedgerView::new(store, Arc::default());
+    overview
+        .refresh(mongodb::bson::DateTime::now())
+        .await
+        .unwrap();
+    let snapshot = serde_json::to_value(overview.read().await.unwrap()).unwrap();
+    assert_eq!(snapshot["totalProblems"], 3);
+    assert!(!problems
+        .find_one(doc! {"problemId":legacy})
+        .await
+        .unwrap()
+        .unwrap()
+        .contains_key("tagKeyAliases"));
     let app = Application::new(defaults(), &env).await.unwrap();
     // A program writing stale projections after initialization cannot alter public facts.
-    app.store.problems().await.unwrap();
+    app.public_problems
+        .tagged_collection(&app.store)
+        .await
+        .unwrap();
     problems
         .update_one(
             doc! {"problemId":other},

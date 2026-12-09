@@ -88,11 +88,8 @@ fn agent_with_claims(subject: &str, delegation: Option<&str>, extra: Value) -> H
 #[ignore = "requires TEST_MONGODB_URI"]
 async fn existing_tag_keys_are_persisted_once_with_their_aliases_and_frozen_inputs() {
     use crate::publishing::migrate_tag_keys;
-    let app = mongo_app().await;
-    let records = app
-        .store
-        .db
-        .collection::<mongodb::bson::Document>("proofProblems");
+    let (env, db) = mongo_fixture().await;
+    let records = db.collection::<mongodb::bson::Document>("proofProblems");
     let frozen = doc! {"statement":"原式", "leanStatement":"def p : Prop := True"};
     let raw = doc! {"_id":"raw", "revision":4_i64, "stage":"draft", "subjects":["算法","物理学","陌生主题"],
     "translations":{"zh":{"title":"科学"}}, "frozen": &frozen};
@@ -104,8 +101,10 @@ async fn existing_tag_keys_are_persisted_once_with_their_aliases_and_frozen_inpu
     {"key":"proved","category":"status","en":"Forged","zh":"伪造"}]};
     let alternative_translation = doc! {"_id":"translated", "subjects":["陌生主题"],
     "translations":{"en":{"subjects":[{"key":"陌生主题","label":"Another English name"}]}}};
+    let malformed = doc! {"_id":"malformed", "stage":"draft", "subjects":false};
     records
         .insert_many([
+            malformed.clone(),
             raw,
             native,
             alternative_translation,
@@ -113,8 +112,12 @@ async fn existing_tag_keys_are_persisted_once_with_their_aliases_and_frozen_inpu
         ])
         .await
         .unwrap();
+    let app = Application::new(defaults(), &env).await.unwrap();
     // Two application replicas can initialize the same collection together.
-    let (a, b) = tokio::join!(app.store.problems(), migrate_tag_keys(&records));
+    let (a, b) = tokio::join!(
+        app.public_problems.tagged_collection(&app.store),
+        migrate_tag_keys(&records)
+    );
     a.unwrap();
     b.unwrap();
     let raw = records.find_one(doc! {"_id":"raw"}).await.unwrap().unwrap();
@@ -165,7 +168,38 @@ async fn existing_tag_keys_are_persisted_once_with_their_aliases_and_frozen_inpu
         .await
         .unwrap();
     assert_eq!(receipt["updatedProblems"], 0);
-    assert_eq!(receipt["pendingProblems"], 0);
+    assert_eq!(receipt["pendingProblems"], 1);
+    let mut recorded = records
+        .find_one(doc! {"_id":"malformed"})
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        recorded.remove("tagMigrationError"),
+        Some("invalid_problem_data".into())
+    );
+    assert_eq!(recorded, malformed);
+    records
+        .update_one(
+            doc! {"_id":"malformed"},
+            doc! {"$set":{"subjects":["算法"]}},
+        )
+        .await
+        .unwrap();
+    let next_replica = problems::PublicProblems::default();
+    next_replica.tagged_collection(&app.store).await.unwrap();
+    let repaired = records
+        .find_one(doc! {"_id":"malformed"})
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(tags(&repaired)[0].key, "algorithms");
+    assert!(!repaired.contains_key("tagMigrationError"));
+    assert_eq!(migrate_tag_keys(&records).await.unwrap(), 0);
+    assert_eq!(
+        app.store.tag_migration_receipt(&records, 0).await.unwrap()["pendingProblems"],
+        0
+    );
     assert!(receipt["collections"]
         .as_array()
         .unwrap()
@@ -878,6 +912,10 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
     assert_eq!(published["problemId"], duplicate["problemId"]);
     let first_name = published["problemId"].as_str().unwrap();
     let second_name = different["problemId"].as_str().unwrap();
+    assert_eq!(
+        different["content"]["translations"]["en"]["subjects"],
+        json!([{"key":"数学","label":"Mathematics"}])
+    );
     assert!(
         (first_name == "L4H-20261201-235959-CDEF-DisplacementAtConstantVelocity"
             && second_name == "L4H-20261201-235959-B2CDEF-SortingPreservesLength")
