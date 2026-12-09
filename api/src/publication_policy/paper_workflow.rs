@@ -58,6 +58,11 @@ pub(crate) fn round_readable(owner: bool, public: bool, comments: bool) -> bool 
     owner || public || comments
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(retained => ensures retained == (changes || (superseded && from_changes))))]
+pub(crate) fn retains_change_request(changes: bool, superseded: bool, from_changes: bool) -> bool {
+    changes || (superseded && from_changes)
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (owner && (changes || returned || blocked))))]
 pub(crate) fn private_feedback(owner: bool, changes: bool, returned: bool, blocked: bool) -> bool {
     owner && (changes || returned || blocked)
@@ -218,6 +223,23 @@ pub(crate) fn disposition(
         } else {
             valid_target.is_none()
         }
+}
+
+/// Only the recorded winner may retire other versions. A pending sweep is
+/// durable evidence of a winner projection and must agree with the journal.
+#[cfg_attr(verus_keep_ghost, verus_spec(action => ensures
+    (action == Some(true)) == winner_is_self,
+    (action == Some(false)) == (!winner_is_self && !explicit_sweep),
+    action.is_none() == (!winner_is_self && explicit_sweep),
+))]
+pub(crate) fn archive_competitors(winner_is_self: bool, explicit_sweep: bool) -> Option<bool> {
+    if winner_is_self {
+        Some(true)
+    } else if explicit_sweep {
+        None
+    } else {
+        Some(false)
+    }
 }
 
 pub(crate) enum RoundUpdate {

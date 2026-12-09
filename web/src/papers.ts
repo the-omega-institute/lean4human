@@ -74,7 +74,7 @@ const activity = summary.extend({
   assignment: z.object({ at: text.nullable(), expiresAt: text }).nullable(),
   review: z.object({
     approved: z.boolean().nullable(), coverage: text, objectionResponse: text.nullable(), at: text.nullable(),
-    materialOnly: z.boolean().optional(), findings: z.array(personalFinding).optional(),
+    confirmedObjection: z.boolean().optional(), materialOnly: z.boolean().optional(), findings: z.array(personalFinding).optional(),
   }).nullable(),
   receipts: z.array(planResult),
 })

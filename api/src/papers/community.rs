@@ -88,10 +88,18 @@ pub(super) fn cancellable_tickets(now: DateTime) -> Document {
     doc! {"$or":[{"timeoutPenalty":{"$ne":1}},{"expiresAt":{"$gt":now}}]}
 }
 
-// verus-boundary 387dc69df514240ba22a390562f7baff4adc7f357adb107fc0173b72e6dc0356 Creates the community's MongoDB indexes and initializes the corrections and governance collections.
+// verus-boundary c3a65024447f3745d33d98eca5a559598e3ee72a74fcdf191a90e44c06802fc0 Creates the community's MongoDB indexes and initializes the corrections and governance collections.
 pub(super) async fn indexes(a: &App, rounds: &Collection<Document>) -> Result<()> {
     rounds
         .create_indexes([
+            IndexModel::builder()
+                .keys(doc! {"archiveSweepComplete":1,"status":1})
+                .options(
+                    IndexOptions::builder()
+                        .partial_filter_expression(decision::incomplete_archive())
+                        .build(),
+                )
+                .build(),
             IndexModel::builder()
                 .keys(doc! {"decisionSlot":1,"status":1})
                 .build(),

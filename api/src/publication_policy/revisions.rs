@@ -18,6 +18,17 @@ pub(crate) enum Phase {
     Other,
 }
 
+/// These are the live candidates that can be retired by a rival's decision.
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (phase is Pending || phase is Adjudicating || phase is ChangesRequested)
+))]
+pub(crate) fn archive_candidate(phase: Phase) -> bool {
+    matches!(
+        phase,
+        Phase::Pending | Phase::Adjudicating | Phase::ChangesRequested
+    )
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
     r == ((versioned && (phase is Pending || phase is Adjudicating ||
                          phase is ChangesRequested || phase is Blocked)) ||

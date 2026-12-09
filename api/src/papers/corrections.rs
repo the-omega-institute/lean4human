@@ -5,12 +5,31 @@ use mongodb::bson::DateTime;
 
 const OPEN_REVISION_STATES: [&str; 2] = ["changes-requested", "superseded"];
 
-// verus-boundary cd81cf7d75b2a70a0405012862c39f95c18a7b6b913420547da07cd509c51f48 Builds the MongoDB query for public rounds and versioned open revisions.
-pub(super) fn public_filter() -> Document {
+// verus-boundary 7ed73690cb1badf933691b4a1cbe417f674c88627ee99280c360f0200a3ad473 Builds the MongoDB query for public rounds and versioned open revisions.
+pub(super) fn public_filter(revision_states: &[&str]) -> Document {
     doc! {"$or": [
         {"status": {"$in": PUBLIC_STATES.to_vec()}},
-        {"decisionSlot": {"$type": "string"}, "status": {"$in": OPEN_REVISION_STATES.to_vec()}}
+        {"decisionSlot": {"$type": "string"}, "status": {"$in": revision_states.to_vec()}}
     ]}
+}
+
+// verus-boundary 3ca3b215d7a322ddba0ef1db551684eb275964a90183455fadcef3c0741c9037 Reads the current phase and source of the superseded milestone for the verified change-request history rule.
+pub(super) fn revision_requested(row: &Document) -> bool {
+    let status = row.get_str("status").ok();
+    let superseded_from_changes = row
+        .get_array("milestones")
+        .ok()
+        .and_then(|events| events.last())
+        .and_then(|event| event.as_document())
+        .is_some_and(|event| {
+            event.get_str("status").ok() == Some("superseded")
+                && event.get_str("from").ok() == Some("changes-requested")
+        });
+    workflow::retains_change_request(
+        status == Some("changes-requested"),
+        status == Some("superseded"),
+        superseded_from_changes,
+    )
 }
 
 // verus-boundary 4ce5ed897da6191fe653b8f638d4ecd5c4eb182d0d3b3f84944e5fd36aacfbbc Decodes the decision slot and stored phase into the versioned comments_public decision.
@@ -263,14 +282,14 @@ pub(super) async fn list(
 
 #[utoipa::path(get,path="/api/v1/papers/{id}/versions",operation_id="readPaperVersions",
     params(("id"=String,Path),("before"=Option<String>,Query)),responses((status=200,description="Public competing versions for the same fixed paper edition, newest first, each with its submittedAt timestamp.")))]
-// verus-boundary 454d05af22d98e7eb338f28f7f96bd882623bc3c549544c868ce4a2a650f8be8 Queries the public versions by paper identity and encodes their summaries and cursors.
+// verus-boundary 1ef3be74e88cfb4739f4bb37c5dc9b63a8aad641b836bee35b864a50c8887b55 Queries the public versions by paper identity and encodes their summaries and cursors.
 pub(super) async fn versions(
     State(a): State<App>,
     Path(raw): Path<String>,
     Query(q): Query<Page>,
 ) -> Result<Json<Value>> {
     let paper = public_round(&a, &raw).await?;
-    let mut filter = public_filter();
+    let mut filter = public_filter(&OPEN_REVISION_STATES);
     filter.insert(
         "sourceSha256",
         paper.get_str("sourceSha256").map_err(|_| DATA)?,
