@@ -9,14 +9,14 @@ import { paperCommentPrompt, paperReviewPrompt, paperSubmitPrompt } from './agen
 import { formatEventTime, type Locale } from './locale'
 import en from './messages/en/papers.json'
 import zh from './messages/zh/papers.json'
-import { ownerActions, paperRequest } from './papers'
-import type { Paper, PaperListPage } from './papers'
+import { commentList, ownerActions, paperComment, paperDetail, paperList, paperRequest, personalPaperList, versionList } from './papers'
+import type { Paper, PaperComment, PaperListPage, PaperVersion } from './papers'
 import { paperHref, type PaperRoute } from './paperRoutes'
 
 type Copy = typeof en & Record<string, string>
 const catalogs: Record<string, Copy> = { en, zh }
 function errorMessage(copy: Copy, err: unknown) {
-  return (err instanceof Error && copy[err.message]) || copy.unavailable
+  return err instanceof Error && Object.hasOwn(copy, err.message) ? copy[err.message] : copy.unavailable
 }
 
 function ReportForm({ endpoint, subject, copy, appeal, onSaved }: {
@@ -58,7 +58,8 @@ function PaperList({ locale, subject, mine, copy }: { locale: Locale; subject: s
     setBusy(true)
     setError('')
     const path = mine ? '/api/v1/account/papers' : '/api/v1/papers'
-    paperRequest<PaperListPage>(path + (cursor ? '?before=' + encodeURIComponent(cursor) : ''), mine ? subject : null, { signal: controller.signal })
+    paperRequest(path + (cursor ? '?before=' + encodeURIComponent(cursor) : ''), mine ? subject : null, { signal: controller.signal })
+      .then(data => mine ? personalPaperList.parse(data) : paperList.parse(data))
       .then(data => { if (!controller.signal.aborted) setPage(old => ({ ...data, papers: cursor ? [...(old?.papers ?? []), ...data.papers] : data.papers })) })
       .catch(() => { if (!controller.signal.aborted) setError(copy.unavailable) })
       .finally(() => { if (!controller.signal.aborted) setBusy(false) })
@@ -98,9 +99,6 @@ function PaperList({ locale, subject, mine, copy }: { locale: Locale; subject: s
   </section>
 }
 
-type PaperComment = { id: string; message: string; locator?: string | null; createdAt: string; contributor: string }
-type PaperVersion = Pick<Paper, 'id' | 'title' | 'status' | 'pointCount' | 'contributor' | 'supersedes'> & { submittedAt?: string }
-
 function PublicRoundRecords({ kind, paper, copy, locale, commentId }: {
   kind: 'comments' | 'versions'; paper: Paper; copy: Copy; locale: Locale; commentId?: string | null
 }) {
@@ -118,25 +116,20 @@ function PublicRoundRecords({ kind, paper, copy, locale, commentId }: {
     const path = '/api/v1/papers/' + encodeURIComponent(paper.id) + '/' + kind
       + (commentId ? '/' + encodeURIComponent(commentId) : '')
       + (cursor ? '?before=' + encodeURIComponent(cursor) : '')
-    type Page = { nextCursor: string | null; comments?: PaperComment[]; papers?: PaperVersion[] }
-    const pageRequest = commentId
-      ? paperRequest<PaperComment>(path, null, { signal: controller.signal }).then(comment => {
-        if (comment.id !== commentId) throw new Error('unavailable')
-        return { comments: [comment], nextCursor: null } as Page
-      })
-      : paperRequest<Page>(path, null, { signal: controller.signal })
-    pageRequest.then(page => {
+    paperRequest(path, null, { signal: controller.signal }).then(data => {
       if (controller.signal.aborted) return
       if (kind === 'comments') {
-        if (!Array.isArray(page.comments)) throw new Error('unavailable')
+        const page = commentId ? { comments: [paperComment.parse(data)], nextCursor: null } : commentList.parse(data)
+        if (commentId && page.comments[0].id !== commentId) throw new Error('unavailable')
         const rows = page.comments
+        setNext(page.nextCursor)
         setComments(previous => cursor ? [...previous, ...rows] : rows)
       } else {
-        if (!Array.isArray(page.papers)) throw new Error('unavailable')
+        const page = versionList.parse(data)
         const rows = page.papers
+        setNext(page.nextCursor)
         setVersions(previous => cursor ? [...previous, ...rows] : rows)
       }
-      setNext(page.nextCursor)
     }).catch(() => { if (!controller.signal.aborted) setError(true) })
       .finally(() => { if (!controller.signal.aborted) setLoading(false) })
     return () => controller.abort()
@@ -195,7 +188,7 @@ function Detail({ locale, subject, id, route, copy, hash }: {
   useEffect(() => {
     const controller = new AbortController()
     setError('')
-    paperRequest<Paper>(endpoint, subject, { signal: controller.signal })
+    paperRequest(endpoint, subject, { signal: controller.signal }).then(paperDetail.parse)
       .then(result => { if (!controller.signal.aborted) setPaper(result) })
       .catch(err => { if (!controller.signal.aborted) { setPaper(undefined); setError(errorMessage(copy, err)) } })
     return () => controller.abort()
