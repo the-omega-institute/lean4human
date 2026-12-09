@@ -602,6 +602,98 @@ async fn redundant_initial_and_adjudication_tickets_cancel_without_penalizing_th
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
+async fn finding_report_replay_load_settles_exactly_one_independent_confirmation() {
+    use std::time::{Duration, Instant};
+    const REPLAYS: usize = 16;
+    const BUDGET: Duration = Duration::from_secs(10);
+    let (app, _server) = fixture().await;
+    let paper = create(&app, "author", 'a').await;
+    let round = ObjectId::parse_str(paper["id"].as_str().unwrap()).unwrap();
+    let rounds = app.store.db.collection::<Document>("papers");
+    let mut report = ballot(&claim(&app, "raiser").await);
+    report["complete"] = json!(false);
+    report["findings"] = json!([{"locator":"Appendix A","claim":"Lemma A.1 omitted",
+        "evidence":"The appendix states Lemma A.1 separately from the listed propositions."}]);
+    // Each proxy request has a fresh identity assertion for the same account.
+    let requests: Vec<_> = (0..REPLAYS)
+        .map(|_| call(&app, M::POST, CAST, agent("raiser"), report.clone()))
+        .collect();
+    let started = Instant::now();
+    let receipts = tokio::time::timeout(BUDGET, futures_util::future::join_all(requests))
+        .await
+        .expect("16 concurrent identical reports exceeded 10 seconds");
+    let replay_elapsed = started.elapsed();
+    let accepted = receipts
+        .iter()
+        .filter(|(status, _, body)| *status == StatusCode::OK && body == &json!({"recorded":true}))
+        .count();
+    let stale = receipts
+        .iter()
+        .filter(|(status, _, _)| *status == StatusCode::CONFLICT)
+        .count();
+    println!(
+        "finding_replay_load requests={} recorded={} stale={} elapsed_ms={} budget_ms={}",
+        receipts.len(),
+        accepted,
+        stale,
+        replay_elapsed.as_millis(),
+        BUDGET.as_millis()
+    );
+    assert_eq!(accepted, REPLAYS);
+    assert!(replay_elapsed <= BUDGET);
+    let row = rounds.find_one(doc! {"_id":round}).await.unwrap().unwrap();
+    assert_eq!(row.get_array("votes").unwrap().len(), 1);
+    assert_eq!(row.get_array("findings").unwrap().len(), 1);
+    assert!(row.get_array("credits").unwrap().is_empty());
+
+    let (left, right) = tokio::join!(claim(&app, "left"), claim(&app, "right"));
+    assert_eq!(left["pendingFindings"], right["pendingFindings"]);
+    assert_eq!(left["pendingFindings"].as_array().unwrap().len(), 1);
+    let confirm = |task: &Value| {
+        let mut review = ballot(task);
+        review["complete"] = json!(false);
+        review["responses"] = json!([{"id":task["pendingFindings"][0]["id"],"verdict":"confirmed",
+            "evidence":"Appendix A contains Lemma A.1, which is absent from both inventory entries."}]);
+        review
+    };
+    let contenders = [
+        call(&app, M::POST, CAST, agent("left"), confirm(&left)),
+        call(&app, M::POST, CAST, agent("right"), confirm(&right)),
+    ];
+    let started = Instant::now();
+    let receipts = futures_util::future::join_all(contenders).await;
+    let confirm_elapsed = started.elapsed();
+    let statuses: Vec<_> = receipts.iter().map(|(status, _, _)| *status).collect();
+    let accepted = statuses.iter().filter(|&&s| s == StatusCode::OK).count();
+    let stale = statuses
+        .iter()
+        .filter(|&&s| s == StatusCode::CONFLICT)
+        .count();
+    println!(
+        "finding_confirmation_load requests={} recorded={} stale={} elapsed_ms={}",
+        statuses.len(),
+        accepted,
+        stale,
+        confirm_elapsed.as_millis()
+    );
+    assert_eq!((accepted, stale), (1, 1));
+    let (winner, spare) = if statuses[0] == StatusCode::OK {
+        ("left", "right")
+    } else {
+        ("right", "left")
+    };
+    let row = rounds.find_one(doc! {"_id":round}).await.unwrap().unwrap();
+    assert_eq!(row.get_str("status").unwrap(), "changes-requested");
+    assert_eq!(row.get_array("votes").unwrap().len(), 2);
+    assert_eq!(row.get_array("credits").unwrap().len(), 2);
+    assert_eq!(personal_balance(&app, "raiser").await, (1, 1));
+    assert_eq!(personal_balance(&app, winner).await, (1, 1));
+    assert_eq!(personal_balance(&app, spare).await, (0, 1));
+    app.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
 async fn concurrent_finding_referees_can_only_decide_their_assigned_ids() {
     let (app, _server) = fixture().await;
     let paper = create(&app, "owner", 'a').await;
