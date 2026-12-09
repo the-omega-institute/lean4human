@@ -535,6 +535,7 @@ fn fork_precheck_upgrade_preserves_the_admitted_topic() {
         (RUN_UPSTREAM_CHECKER, ORIGINAL_EVENT_CHECKER),
         (MODULE_CACHE_CHECKER, ORIGINAL_EVENT_CHECKER),
         (publication_checker, cache_checker),
+        (cache_checker, "3c7feca4c5b3db77c2eb837228d8c3240ce17095"),
     ];
     for (base, next) in upgrades {
         let mut original = fixture["registry"].clone();
@@ -713,6 +714,17 @@ fn fork_precheck_upgrade_follows_the_verified_topic_history() {
     let rollback =
         doc! {"checkerRevision": cache_checker, "nextCheckerRevision": publication_checker};
     assert_eq!(next_policy_upgrade(None, &rollback), Err(OWNER_UNVERIFIED));
+    let index_checker = "3c7feca4c5b3db77c2eb837228d8c3240ce17095";
+    let coverage = doc! {"checkerRevision": cache_checker, "nextCheckerRevision": index_checker};
+    assert_eq!(next_policy_upgrade(None, &coverage), Ok(index_checker));
+    assert_eq!(
+        next_policy_upgrade(Some(cache_checker), &coverage),
+        Ok(index_checker)
+    );
+    assert_eq!(
+        next_policy_upgrade(Some(publication_checker), &coverage),
+        Err(OWNER_UNVERIFIED)
+    );
     let corrupt = doc! {"checkerRevision": CHECKER, "nextCheckerRevision": false};
     assert_eq!(next_policy_upgrade(None, &corrupt), Err(OWNER_UNVERIFIED));
 }
