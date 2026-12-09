@@ -144,6 +144,7 @@ export async function requestGitHubAccount(
 type Contribution = {
   problemId: string
   problemTitle: string
+  firstAccepted?: boolean
   repositoryId: string
   pullRequestNumber: string
   proofSha: string
@@ -166,6 +167,7 @@ function isContribution(row: Partial<Contribution> | null): row is Contribution 
   if (!row ||
       typeof row.problemId !== 'string' || !validProblemId(row.problemId) ||
       typeof row.problemTitle !== 'string' || !row.problemTitle ||
+      (row.firstAccepted !== undefined && typeof row.firstAccepted !== 'boolean') ||
       typeof row.repositoryId !== 'string' || !decimalId.test(row.repositoryId) ||
       typeof row.pullRequestNumber !== 'string' || !decimalId.test(row.pullRequestNumber) ||
       typeof row.proofSha !== 'string' || !/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(row.proofSha) ||

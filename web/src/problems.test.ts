@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { mathRenderSource } from './mathSource.ts'
 import {
-  readCatalogOverview, watchCatalogOverview, type CatalogOverviewState,
+  attributionCorrectionHref, readCatalogOverview, watchCatalogOverview, type CatalogOverviewState,
 } from './problems.ts'
 
 test('paper quotes allow complete bare TeX expressions while preserving surrounding prose', () => {
@@ -199,4 +199,27 @@ test('a cold socket and its reconnect leave HTTP in charge until a snapshot is p
   reads[1].done.resolve(Response.json(first))
   t.mock.timers.tick(1_200_000)
   assert.equal(reads.length, 2)
+})
+
+test('an attribution report opens the hosted bug form with just the public record and evidence', () => {
+  const repo = 'https://github.com/org/portal'
+  const source = 'https://github.com/topics/proof/blob/main/Topic.lean'
+  const problem = {
+    problemId: 'L4H-example', repository: { id: '42', url: 'https://github.com/topics/proof',
+      sourceUrl: source, proofUrl: 'https://github.com/topics/proof/blob/main/Solution.lean' },
+  }
+  const draft = (input: Parameters<typeof attributionCorrectionHref>[0]) =>
+    new URL(attributionCorrectionHref(input, repo, 'Correct {id}', 'Supply a public reference.'))
+  const issue = draft(problem)
+  assert.equal(issue.origin + issue.pathname, repo + '/issues/new')
+  assert.equal(issue.searchParams.get('template'), 'bug.yml')
+  assert.equal(issue.searchParams.get('title'), 'Correct L4H-example')
+  assert.equal(issue.searchParams.get('observed'), 'L4H-example\n' + source + '\n\nSupply a public reference.')
+  const inscription = { verdict: 'proved' as const, author: null, verifiedAt: '2026-12-08T00:00:00Z',
+    proofSha: 'a'.repeat(40), commitUrl: repo + '/commit/' + 'a'.repeat(40), runId: '2', runAttempt: 1,
+    runUrl: repo + '/actions/runs/2/attempts/1', pullRequestNumber: '3', pullRequestUrl: repo + '/pull/3' }
+  const report = draft({ ...problem, inscription }).searchParams.get('observed')
+  for (const link of [source, inscription.commitUrl, inscription.pullRequestUrl, inscription.runUrl]) {
+    assert.ok(report?.split('\n').includes(link))
+  }
 })

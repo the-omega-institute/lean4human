@@ -11,7 +11,7 @@ import { messages } from './messages'
 import { navigateTo, pageHref, type Locale } from './locale'
 import problemFormulas from './problemFormulas.json'
 import {
-  addTagFilter, allProblems, editorialCategories, browseProblems, CatalogError, catalogCollections, catalogHref, contributionEvidence, contributionHref, contributionPrompt, literatureRoleLabel, maxTagKeyBytes,
+  addTagFilter, allProblems, editorialCategories, browseProblems, CatalogError, catalogCollections, catalogHref, attributionCorrectionHref, contributionEvidence, contributionHref, contributionPrompt, literatureRoleLabel, maxTagKeyBytes,
   problemFormula, problemHref, problemRoute, readProblem, readTags, removeTagFilter, selectedTag, sameTag, tagCategories, tagName, tagOptions,
 } from './problems'
 import type { ProblemDetail, ProblemFilters, ProblemPage, Proof, TagCategory } from './problems'
@@ -356,6 +356,9 @@ function ProblemArticle({ identifier, locale, contribute, account }: {
               aria-label={t.claimSource.replace('{number}', String(evidence.referenceNumber))}>[{evidence.referenceNumber}]</a>} />
           {evidence && <a className="catalog-text-link" href={evidence.commitHref}>{t.verifiedContribution}<ArrowUpRight size={14} aria-hidden="true" /></a>}
           <SolutionAcceptance problem={problem} copy={t} locale={locale} />
+          <a className="catalog-text-link" rel="noreferrer" href={attributionCorrectionHref(
+            problem, import.meta.env.VITE_SOURCE_URL, t.attributionReportTitle, t.attributionReportPrompt,
+          )}>{t.reportAttribution}<ArrowUpRight size={14} aria-hidden="true" /></a>
           <div className="problem-metadata">
             <ProblemTime locale={locale} label={t.publishedAt} value={problem.publishedAt} />
             <span className="catalog-identifier">{problem.problemId}</span>
@@ -412,6 +415,9 @@ function ProofContribution({ locale, problem }: { locale: Locale; problem: Probl
       <OriginByline locale={locale} origin={problem.literature?.origin} articleHref={problemHref(locale, problem.problemId)} />
       <span className="catalog-identifier">{problem.problemId}</span>
       <SolutionAcceptance problem={problem} copy={t} locale={locale} />
+          <a className="catalog-text-link" rel="noreferrer" href={attributionCorrectionHref(
+            problem, import.meta.env.VITE_SOURCE_URL, t.attributionReportTitle, t.attributionReportPrompt,
+          )}>{t.reportAttribution}<ArrowUpRight size={14} aria-hidden="true" /></a>
     </header>
     <section className="contribution-stakes" aria-labelledby="stakes-heading">
       <h2 id="stakes-heading"><Award size={16} aria-hidden="true" />{t.stakesTitle}</h2>

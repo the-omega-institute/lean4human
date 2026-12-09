@@ -3,6 +3,15 @@
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
+/// A balance entry alone does not grant access to restricted paper metadata.
+/// Preserve context for a participant who already holds their own report or ticket.
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    r <==> readable || own_report || own_ticket,
+))]
+pub(crate) fn activity_context(readable: bool, own_report: bool, own_ticket: bool) -> bool {
+    readable || own_report || own_ticket
+}
+
 #[path = "publication_policy/assignment.rs"]
 pub(crate) mod assignment;
 #[path = "papers/execution_policy.rs"]

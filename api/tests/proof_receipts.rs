@@ -2799,6 +2799,50 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
             let saved = problems.find_one(target.clone()).await.unwrap().unwrap();
             assert_eq!(saved.get_document("acceptedSolution").unwrap(), &expected);
 
+            // A report cannot supply a replacement author. Only the protected history
+            // and an independent matching receipt can replace the observed pointer.
+            let wrong = doc! {"proofId": ObjectId::new(), "mergeSha": MERGE};
+            let observed = problems
+                .find_one_and_update(target.clone(), doc! {"$set":{"acceptedSolution": &wrong}})
+                .return_document(ReturnDocument::After)
+                .await
+                .unwrap()
+                .unwrap();
+            let result = acceptance::reconcile_observed(&app, &observed)
+                .await
+                .unwrap();
+            assert_eq!(result["githubId"], "234");
+            assert_eq!(result["mergeSha"], FIRST_MERGE);
+            assert_eq!(result["pullRequestNumber"], "3");
+            let fixed = problems.find_one(target.clone()).await.unwrap().unwrap();
+            assert_eq!(fixed.get_document("acceptedSolution").unwrap(), &expected);
+            let public = problems
+                .aggregate([
+                    doc! {"$match": target.clone()},
+                    crate::proofs::with_accepted_solution(),
+                    doc! {"$unwind": "$acceptedSolutionReceipt"},
+                    doc! {"$project": {"author": "$acceptedSolutionReceipt.author.githubId"}},
+                ])
+                .await
+                .unwrap()
+                .try_next()
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(public.get_str("author").unwrap(), "234");
+            // A request already in flight may only compare against the old pointer.
+            assert_eq!(
+                acceptance::reconcile_observed(&app, &observed)
+                    .await
+                    .unwrap_err()
+                    .0,
+                StatusCode::CONFLICT
+            );
+            assert_eq!(
+                acceptance::reconcile_observed(&app, &fixed).await.unwrap(),
+                result
+            );
+
             problems
                 .update_one(target.clone(), doc! {"$unset":{"acceptedSolution":""}})
                 .await
@@ -2825,6 +2869,21 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
                 .unwrap()
                 .unwrap();
             assert!(!row.contains_key("acceptedSolution"));
+            // An unmerged PR provides no basis for replacing a disputed attribution.
+            let prior = doc! {"proofId": ObjectId::new(), "mergeSha": FIRST_MERGE};
+            let collection = app.store.db.collection::<Document>("proofProblems");
+            let key = doc! {"problemId": PROBLEM_ID};
+            let observed = collection
+                .find_one_and_update(key.clone(), doc! {"$set": {"acceptedSolution": &prior}})
+                .return_document(ReturnDocument::After)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(acceptance::reconcile_observed(&app, &observed)
+                .await
+                .is_err());
+            let unchanged = collection.find_one(key).await.unwrap().unwrap();
+            assert_eq!(unchanged.get_document("acceptedSolution").unwrap(), &prior);
         }
         stop.send(()).unwrap();
         server.await.unwrap();

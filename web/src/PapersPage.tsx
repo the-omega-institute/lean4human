@@ -38,7 +38,7 @@ function ReportForm({ endpoint, subject, copy, appeal, onSaved }: {
     finally { setBusy(false) }
   }
   return <details className="paper-submit"><summary>{appeal ? copy.appeal : copy.raiseConcern}</summary>
-    {saved ? <p role="status">{copy.reportSent}</p> : <form onSubmit={send}><fieldset disabled={busy}>
+    {saved ? <p role="status">{appeal ? copy.appealSent : copy.concernSent}</p> : <form onSubmit={send}><fieldset disabled={busy}>
       <label>{appeal ? copy.appealReason : copy.concernReason}<textarea name="reason" required /></label>
       {!appeal && <label>{copy.concernEvidence}<textarea name="evidence" required /></label>}
       <button className="secondary-button" type="submit">{copy.send}</button>
@@ -72,6 +72,7 @@ function PaperList({ locale, subject, mine, copy }: { locale: Locale; subject: s
       <p>{copy.creditRules}</p>
       {page.governance.restriction !== 'normal' && <p role="status">{copy[page.governance.restriction]}</p>}
       {page.governance.cases.map(item => <details key={item.id}><summary>{copy.caseTitle} · {copy[item.restriction]}</summary>
+        <p>{copy.caseRound} <code>{item.paperId}</code></p>
         <p>{item.reason}</p><blockquote>{item.evidence}</blockquote>
         <p>{copy['appeal-' + item.appealStatus]}</p>{item.decisionReason && <p>{item.decisionReason}</p>}
         {item.appealStatus === 'available' && <ReportForm endpoint={'/api/v1/account/papers/appeals/' + encodeURIComponent(item.id)}
@@ -221,7 +222,9 @@ function Detail({ locale, subject, id, route, copy, hash }: {
         </a>
         <a href="#paper-timeline">{copy.timeline}</a>
         <a href="#paper-participants">{copy.participants}</a>
-        {paper.canComment && <a href="#paper-versions">{copy.versions}</a>}
+        {paper.canComment && <><a href="#paper-comments">{copy.comments}</a><a href="#paper-versions">{copy.versions}</a></>}
+        {subject && paper.canReportConcern && <a href="#paper-concern">{copy.raiseConcern}</a>}
+        {subject && <a href={paperHref(locale, { mine: true })}>{copy.mine}</a>}
         <a href={paper.sourceUrl} target="_blank" rel="noopener noreferrer">{copy.original}<ArrowUpRight size={15} aria-hidden="true" /></a>
       </nav>
       <details className="paper-source"><summary>{copy.sourceRecord}</summary>
@@ -277,7 +280,9 @@ function Detail({ locale, subject, id, route, copy, hash }: {
             <p>{check.disposition.searchEvidence}</p></>}
         </div>)}</details>)}
       {paper.canComment && <PublicRoundRecords key={paper.id + refresh + 'versions'} kind="versions" paper={paper} copy={copy} locale={locale} />}
-      {subject && paper.canReportConcern && <ReportForm endpoint={endpoint + '/concerns'} subject={subject} copy={copy} />}
+      {subject && paper.canReportConcern && <section id="paper-concern" aria-label={copy.raiseConcern}>
+        <ReportForm endpoint={endpoint + '/concerns'} subject={subject} copy={copy} />
+      </section>}
     </>}
     {!paper && error && <button className="secondary-button" onClick={() => setRefresh(value => value + 1)}>{copy.retry}</button>}
   </>

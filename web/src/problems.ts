@@ -27,6 +27,20 @@ export type Literature = {
   }
 }
 
+// Open the portal maintainers' public issue form with references from the published work.
+export function attributionCorrectionHref(
+  problem: Pick<ProblemDetail, 'problemId' | 'repository' | 'inscription'>,
+  portalRepository: string, title: string, prompt: string,
+) {
+  const issue = new URL(portalRepository + '/issues/new')
+  issue.searchParams.set('template', 'bug.yml')
+  issue.searchParams.set('title', title.replace('{id}', problem.problemId))
+  const sources = [problem.repository.sourceUrl, problem.inscription?.pullRequestUrl,
+    problem.inscription?.commitUrl, problem.inscription?.runUrl].filter(Boolean)
+  issue.searchParams.set('observed', [problem.problemId, ...sources, '', prompt].join('\n'))
+  return issue.href
+}
+
 export function originByline(origin: ProblemOrigin, locale: Locale, copy: Record<string, string>) {
   const names = locale === 'zh' ? origin.proposers.join('、') : new Intl.ListFormat(locale).format(origin.proposers)
   let template = copy.proposedBy

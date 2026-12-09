@@ -5,6 +5,9 @@
   letter-spacing: -.035em;
 }
 .leaderboard-heading p { color: var(--muted); max-width: 68ch; }
+.leaderboard-participate { display: flex; flex-wrap: wrap; gap: 6px 18px; margin-top: 12px; }
+.leaderboard-evidence { display: block; width: fit-content; margin-top: 5px; font-size: .8125rem; }
+.leaderboard-evidence span { display: block; font-weight: 400; }
 .leaderboard-time {
   display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 18px;
   padding-block: 10px; border-top: 1px solid var(--line); color: var(--muted); font-size: .8125rem;

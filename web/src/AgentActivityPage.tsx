@@ -53,7 +53,17 @@ function ReviewDetails({ roundId, subject, copy, paperCopy }: { roundId: string;
 }
 
 function Round({ row, subject, locale, copy, paperCopy }: { row: ActivityRound; subject: string; locale: Locale; copy: Copy; paperCopy: Copy }) {
-  const review = row.review
+  const review = row.balanceOnly ? null : row.review
+  const credit = <>
+    {row.earnedCredit && <p>{copy.activityEarned}{row.creditedCorrection && <> {copy.activityCorrection}</>}
+      {review?.approved === false && !row.balanceOnly && row.status === 'changes-requested' && <> {copy.activityConfirmedObjection}</>}</p>}
+    {row.missedAssignments !== undefined && row.missedAssignments > 0 && <p>{copy.activityTimeouts.replace('{count}', String(row.missedAssignments))}</p>}
+  </>
+  if (row.balanceOnly) return <li>
+    <h2>{copy.activityRestrictedRound}</h2>
+    <span>{copy.activityRound} <code>{row.id}</code></span>
+    {credit}
+  </li>
   return <li>
     <h2>{row.canReadPaper ? <a href={paperHref(locale, { id: row.id })}>{row.title}</a> : row.title}</h2>
     <div className="account-contribution-links">
@@ -62,6 +72,7 @@ function Round({ row, subject, locale, copy, paperCopy }: { row: ActivityRound; 
       <PaperStatus status={row.status} copy={paperCopy} />
     </div>
     {row.submission && <p>{copy['activitySubmit-' + row.submission.attribution]}</p>}
+    {credit}
     {row.assignment && <p>{copy.activityAssigned} {row.assignment.at && <EventTime label={copy.activityAssignedAt} value={row.assignment.at} locale={locale} />} · <EventTime label={copy.activityExpires} value={row.assignment.expiresAt} locale={locale} /></p>}
     {review && <div>
       <p>{review.approved === null ? copy.activityReviewUnknown : review.approved ? copy.activitySupported : copy.activityObjected}
@@ -130,6 +141,9 @@ export default function AgentActivityPage({ locale, account }: { locale: Locale;
         ? <a className="primary-button" href={signInHref(locale, 'agent-activity')}>{copy.signIn}</a>
         : <p>{copy.disabled}</p>)
       : <><p>{copy.accountId} <bdi><code>{session.user.subject}</code></bdi></p>
+        <p>{copy.activityPrivacy}</p>
+        <p><a href={paperHref(locale, { mine: true })}>{copy.activityBalanceLink}</a></p>
+        <p>{copy.activityBalanceRules}</p>
         <ActivityList key={session.user.subject} subject={session.user.subject} locale={locale} copy={copy} /></>}
   </main>
 }

@@ -70,15 +70,15 @@ description: 从 trureturing 线索或指定论文批量录入 Lean4Human 开放
 
 ## 第二阶段 通过管理员题仓 PR 合入已有解答
 
-对有完整已解证据的题，查题仓是否已有同一目标、同一方向的引用 PR 或回执。有则复用；缺少时，在获准的管理员账号下从题仓当前默认分支开同仓证明 PR。先读该题仓的投稿契约。在允许的解答文件中导入冻结目标及上游模块，按题仓约定用 `-- trureturing-ref: <完整提交 SHA>` 固定上游，调用实际声明证明目标或其否定。PR 正文指明原论文作者、题号、原文状态和固定声明链接，解释该声明为何能回答完整原题。有书面解答时另附作者和定位。只有文字文献时可以引用，尚缺可验证的证明时把该项记为待办。已有书面答案的题同样等待本站回执。[管理员引用 PR 实例](https://github.com/lean4human/L4H-20261206-202132-4942-DDMOGScaledSiteArcMinima/pull/2)
+对有完整已解证据的题，查题仓是否已有同一目标、同一方向的引用 PR 或回执。有则复用；缺少时，在获准的管理员账号下从题仓当前默认分支开同仓证明 PR。先读该题仓的投稿契约。引用 TrureTuring 时，将 `-- trureturing-ref: <完整提交 SHA>` 写在 `Solution.lean` 第一行，再导入冻结目标及上游模块，调用实际声明证明目标或其否定。PR 正文指明原论文作者、题号、原文状态和固定声明链接，解释该声明为何能回答完整原题。有书面解答时另附作者和定位。只有文字文献时可以引用，尚缺可提交 CI 验证的证明时把该项记为待办。已有书面答案的题同样等待本站回执。[管理员引用 PR 实例](https://github.com/lean4human/L4H-20261206-202132-4942-DDMOGScaledSiteArcMinima/pull/2)
 
 开管理员证明 PR 前，按题仓目标分支的 `CONTRIBUTING.md` 核对将要提交的完整标题和源分支名。证明用 `feat(proof): prove Archer–Laudone Conjecture 5.6 for the third iterate` 这样的标题，否证用 `feat(proof): disprove the triangle-network penalty inequality`。标题使用半角冒号加一个空格，整行最多 100 个字符。摘要写清数学对象并按需缩短。源分支用 `feat/admin-cite-trureturing` 这样的 `type/lowercase-topic` 格式。目标分支的 `tools/ci/pr_conventions.py` 是 `PR conventions` 实际调用的检查程序，遇到规则差异以该版本为准。
 
 集中对账发现 `PR conventions` 失败时，先读原运行注释，分别核对标题和源分支。原 PR 仍开放且仅标题有误时，用 `gh pr edit <编号> --repo <题仓> --title '<修正后的完整标题>'` 更新原 PR。标题编辑会触发题仓的命名检查，随后继续处理其他条目，在下一批对账读回结果。[缺少标题前缀的失败样本](https://github.com/lean4human/L4H-20261209-052226-3B22-ArcherLaudoneThetaCube231312/actions/runs/48243620332)
 
-提交前按题仓的 `PROOF_SUBMISSION.md` 核对解答语法与导入限制。Lean4Human 当前证明验证器拒绝 `namespace`，辅助引理可写成顶层 `private theorem`。本地 Lean 编译记录和题仓 `paper-proof` 回执分别保存。若正式验证拒绝，读该运行上传的 `receipt.json` 中的原因，在原 PR 修订并把新证明摘要交回同题评审者。
+提交前按题仓的 `PROOF_SUBMISSION.md` 核对解答语法与导入限制。Lean4Human 当前证明验证器拒绝 `namespace`，辅助引理可写成顶层 `private theorem`。题仓 `paper-proof` CI 负责编译及验证证明 PR。评审确认原文、冻结目标和固定上游声明相符后即可开 PR，随即继续下一批。集中对账时保存 CI 回执。若 CI 拒绝，读取该运行上传的 `receipt.json`，按诊断修订原 PR，并把新证明摘要交回同题评审者。
 
-对于多宇宙目标，先让 Lean 从冻结目标推断 `wishpool_solution` 或 `wishpool_disproof` 声明的宇宙参数。若 Comparator 报声明不匹配，从本次正式运行的 `plan.json` 和 `receipt.json` 固定原输入，复现并比较生成的挑战声明和解答声明。核对宇宙参数名称、顺序及其在类型里的实参。确认差异后修订原 PR 的解答，由该题评审者复核，再验证新提交的正式检查。 [已有修复](https://github.com/lean4human/L4H-20261208-023634-C9B0-CFVCountableEvolutionEnvelopeFiniteRank/pull/2)
+对于多宇宙目标，先让 Lean 从冻结目标推断 `wishpool_solution` 或 `wishpool_disproof` 声明的宇宙参数。若 Comparator 报声明不匹配，从本次正式运行的 `plan.json` 和 `receipt.json` 核对原输入，比较挑战声明和解答声明的宇宙参数名称、顺序及其在类型里的实参。确认差异后修订原 PR 的解答，由该题评审者复核，并在下一批对账时读取新提交的正式检查结果。[已有修复](https://github.com/lean4human/L4H-20261208-023634-C9B0-CFVCountableEvolutionEnvelopeFiniteRank/pull/2)
 
 评审者按同一冻结目标检查解答的完整范围、证明或否证方向、固定的上游提交和声明。提交前复核题仓默认分支上 `Target.lean` 的摘要与冻结目标一致，拟提交的解答与评审通过的文件一致。提交 PR 并记下 head 后继续下一批。集中对账时，从公开题详情的 `acceptedSolution` 读取 `pullRequestUrl` 和 `mergeSha`，再与公开 `GET /api/v1/problems/{problemId}/proofs` 中同一 PR 的 `verdict`、`proofSha`、`runId` 和 `trureturingRevision` 对照。把合并 SHA 和证明回执写回逐题清单，尚未出现的证据留到下一批。
 

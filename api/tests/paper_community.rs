@@ -717,15 +717,28 @@ async fn sanctions_require_specific_evidence_and_are_appealable_from_a_banned_ac
     let id = paper["id"].as_str().unwrap();
     let owner = browser(&app, "owner", None);
     let complaint = json!({"reason":"Identified a fabricated quotation","evidence":"Section 2, p. 4 has a different theorem."});
-    expect(
+    let concerns = format!("/api/v1/papers/{id}/concerns");
+    let first = expect(&app, M::POST, &concerns, &owner, complaint.clone(), 200).await;
+    let replay = expect(&app, M::POST, &concerns, &owner, complaint, 200).await;
+    assert_eq!(first["id"], replay["id"]);
+    let mine = expect(&app, M::GET, MINE, &owner, Value::Null, 200).await;
+    assert_eq!(
+        mine["governance"],
+        json!({"restriction":"normal","cases":[]})
+    );
+    assert_eq!(mine["credits"], 0);
+    let public = expect(
         &app,
-        M::POST,
-        &format!("/api/v1/papers/{id}/concerns"),
-        &owner,
-        complaint,
+        M::GET,
+        &format!("{PAPERS}/{id}"),
+        &HeaderMap::new(),
+        Value::Null,
         200,
     )
     .await;
+    for field in ["cases", "governance", "reporter", "votes", "tickets"] {
+        assert!(public.get(field).is_none(), "public field {field}");
+    }
     let path = format!("/api/v1/admin/papers/{id}/sanctions");
     let mut input = json!({"target":"author","category":"fabrication","restriction":"banned","reason":"Quotation was falsified in this round","evidence":"Compare fixed source p.4 and Prop. 1."});
     expect(&app, M::POST, &path, &moderator(), input.clone(), 403).await;

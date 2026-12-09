@@ -27,11 +27,21 @@ pub(super) struct LeaderboardEntry {
 
 #[derive(Clone, Deserialize, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
+pub(super) struct RepresentativeSolution {
+    problem_id: String,
+    verdict: proofs::ProofVerdict,
+}
+
+#[derive(Clone, Deserialize, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
 pub(super) struct CategoryEntry {
     github_id: String,
     login: String,
     /// Number of first accepted solutions in this category.
     count: i64,
+    /// The most recently verified first solution in this category (ties use ascending problem ID).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    representative: Option<RepresentativeSolution>,
 }
 
 #[derive(Clone, Default, Deserialize, Serialize, ToSchema)]
@@ -87,12 +97,22 @@ impl ContributorSource {
     }
 }
 
-fn category_ranking(count: &str) -> Vec<Document> {
+// Each verified receipt already belongs to exactly one ready target. Prefer this
+// category, then use the same verification timestamp as the public inscription.
+// category_ranking only exposes the result for authors with a positive count.
+fn representative(category: &str) -> Document {
+    doc! {"$top": {
+        "sortBy": {category: -1, "verifiedAt": -1, "problemId": 1},
+        "output": {"problemId": "$problemId", "verdict": "$verdict"}
+    }}
+}
+
+fn category_ranking(count: &str, representative: &str) -> Vec<Document> {
     vec![
         doc! {"$match": {count: {"$gt": 0}}},
         doc! {"$sort": {count: -1, "numericId": 1}},
         doc! {"$limit": LIMIT},
-        doc! {"$project": {"_id": 0, "githubId": "$_id", "login": 1, "count": format!("${count}")}},
+        doc! {"$project": {"_id": 0, "githubId": "$_id", "login": 1, "count": format!("${count}"), "representative": representative}},
     ]
 }
 
@@ -110,7 +130,8 @@ async fn ranked_entries(database: &Database) -> Result<Rankings> {
     stages.extend(proofs::contributor_receipts());
     stages.extend([
         doc! {"$project": {
-            "author": 1,
+            "author": 1, "verdict": 1, "problemId": "$catalog.problemId",
+            "verifiedAt": {"$toDate": "$_id"},
             "numericRun": {"$toDecimal": "$runId"},
             "runAttempt": 1,
             "formKeys": form_keys
@@ -121,15 +142,17 @@ async fn ranked_entries(database: &Database) -> Result<Rankings> {
                 {"$in": ["open-question", "$formKeys"]}, {"$in": ["conjecture", "$formKeys"]}
             ]}
         }},
+        doc! {"$set": {
+            "isFormalization": {"$and": ["$provedInSource", {"$not": ["$openInSource"]}]},
+            "isOpenResolution": {"$and": ["$openInSource", {"$not": ["$provedInSource"]}]}
+        }},
         doc! {"$group": {
             "_id": "$author.githubId",
             "acceptedSolutions": {"$sum": 1_i64},
-            "formalizations": {"$sum": {"$cond": [
-                {"$and": ["$provedInSource", {"$not": ["$openInSource"]}]}, 1_i64, 0_i64
-            ]}},
-            "openResolutions": {"$sum": {"$cond": [
-                {"$and": ["$openInSource", {"$not": ["$provedInSource"]}]}, 1_i64, 0_i64
-            ]}},
+            "formalizations": {"$sum": {"$cond": ["$isFormalization", 1_i64, 0_i64]}},
+            "openResolutions": {"$sum": {"$cond": ["$isOpenResolution", 1_i64, 0_i64]}},
+            "formalizationExample": representative("isFormalization"),
+            "openResolutionExample": representative("isOpenResolution"),
             "login": {"$top": {
                 "sortBy": {"numericRun": -1, "runAttempt": -1, "author.login": 1},
                 "output": "$author.login"
@@ -145,8 +168,8 @@ async fn ranked_entries(database: &Database) -> Result<Rankings> {
                     "formalizations": 1, "openResolutions": 1
                 }}
             ],
-            "formalizations": category_ranking("formalizations"),
-            "openResolutions": category_ranking("openResolutions")
+            "formalizations": category_ranking("formalizations", "$formalizationExample"),
+            "openResolutions": category_ranking("openResolutions", "$openResolutionExample")
         }},
     ]);
     database

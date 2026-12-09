@@ -143,7 +143,22 @@ test('account activity preserves original reports and rejects malformed nested r
     submission: null, assignment: null, review: null, receipts: [] }
   assert.equal(activityList.parse({ papers: [round], nextCursor: null }).papers[0].id, round.id)
   assert.equal(activityList.safeParse({ papers: [{ ...round, receipts: [null] }], nextCursor: null }).success, false)
+  const redacted = { id: 'private-round', balanceOnly: true, earnedCredit: true, creditedCorrection: true, missedAssignments: 0 }
+  assert.deepEqual(activityList.parse({ papers: [redacted], nextCursor: null }).papers, [redacted])
   const original = { report: { extra: 'raw', checks: [{ extra: 3, disposition: { kind: 'local', target: 'L4H' } }] } }
   assert.deepEqual(activityReport.parse(original), original)
   assert.equal(activityReport.safeParse({ report: { checks: [null] } }).success, false)
+})
+
+test('public paper reads omit account credentials while private reads bind the current subject', async t => {
+  const requests: RequestInit[] = []
+  t.mock.method(globalThis, 'fetch', async (_path: string, options: RequestInit) => {
+    requests.push(options)
+    return Response.json({})
+  })
+  await paperRequest('/api/v1/papers', null)
+  await paperRequest('/api/v1/account/papers', 'member')
+  assert.deepEqual(requests.map(request => request.credentials), ['omit', 'same-origin'])
+  assert.equal(new Headers(requests[0].headers).has('x-chrono-expected-subject'), false)
+  assert.equal(new Headers(requests[1].headers).get('x-chrono-expected-subject'), 'member')
 })

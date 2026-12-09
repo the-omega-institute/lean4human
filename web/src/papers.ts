@@ -49,7 +49,7 @@ export const personalPaperList = paperList.extend({
   governance: z.object({
     restriction: text,
     cases: z.array(z.object({
-      id: text, reason: text, evidence: text, restriction: text, appealStatus: text, decisionReason: optionalText,
+      id: text, paperId: text, reason: text, evidence: text, restriction: text, appealStatus: text, decisionReason: optionalText,
     })),
   }),
 })
@@ -58,14 +58,19 @@ export const versionList = paperList.extend({ papers: z.array(version) })
 export const paperComment = z.object({ id: text, message: text, locator: text.nullish(), createdAt: text, contributor: text })
 export const commentList = z.object({ comments: z.array(paperComment), nextCursor: text.nullable() })
 
+const credit = z.object({
+  id: text, earnedCredit: z.boolean().optional(), creditedCorrection: z.boolean().optional(), missedAssignments: count.optional(),
+})
 const activity = summary.extend({
+  ...credit.shape, balanceOnly: z.literal(false).optional(),
   createdAt: text, canReadPaper: z.boolean(),
   submission: z.object({ attribution: z.enum(['proxy', 'browser', 'account']) }).nullable(),
   assignment: z.object({ at: text.nullable(), expiresAt: text }).nullable(),
   review: z.object({ approved: z.boolean().nullable(), coverage: text, objectionResponse: text.nullable(), at: text.nullable() }).nullable(),
   receipts: z.array(planResult),
 })
-export const activityList = paperList.extend({ papers: z.array(activity) })
+const balanceOnly = credit.extend({ balanceOnly: z.literal(true) })
+export const activityList = paperList.extend({ papers: z.array(z.union([balanceOnly, activity])) })
 // The activity viewer also displays the original report, including fields outside its formatted excerpt.
 const report = z.looseObject({ checks: z.array(z.looseObject({
   locator: optionalText, evidence: optionalText, faithful: z.boolean().optional(),
@@ -132,7 +137,7 @@ export function ownerActions(paper: Paper) {
 
 export async function paperRequest(path: string, subject: string | null, options: RequestInit = {}): Promise<unknown> {
   const response = await fetch(path, {
-    ...options, cache: 'no-store', credentials: 'same-origin',
+    ...options, cache: 'no-store', credentials: subject ? 'same-origin' : 'omit',
     headers: { Accept: 'application/json', ...(subject ? expectedSubjectHeader(subject) : {}),
       ...(options.body ? { 'Content-Type': 'application/json' } : {}) },
   })
