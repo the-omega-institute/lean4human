@@ -356,6 +356,8 @@ pub enum Checker {
     RunUpstream,
     ModuleCache,
     OriginalEvent,
+    Publication,
+    ReleaseCache,
     Unknown,
 }
 
@@ -369,11 +371,14 @@ pub enum Checker {
         (result matches Some(Checker::RunUpstream)) <==> (((prior.is_none() || prior matches Some(Checker::VerifiedFork)) && (base matches Checker::VerifiedFork)) || ((prior.is_none() || prior matches Some(Checker::SiteReview)) && (base matches Checker::SiteReview))) && (next matches Some(Checker::RunUpstream)),
         (result matches Some(Checker::ModuleCache)) <==> (prior.is_none() || prior matches Some(Checker::RunUpstream)) && (base matches Checker::RunUpstream) && (next matches Some(Checker::ModuleCache)),
         (result matches Some(Checker::OriginalEvent)) <==> (((prior.is_none() || prior matches Some(Checker::RunUpstream)) && (base matches Checker::RunUpstream)) || ((prior.is_none() || prior matches Some(Checker::ModuleCache)) && (base matches Checker::ModuleCache))) && (next matches Some(Checker::OriginalEvent)),
+        (result matches Some(Checker::ReleaseCache)) <==> (prior.is_none() || prior matches Some(Checker::Publication)) && (base matches Checker::Publication) && (next matches Some(Checker::ReleaseCache)),
+        !(result matches Some(Checker::Publication)),
         !(result matches Some(Checker::Unknown)),
 ))]
 pub fn migration(prior: Option<Checker>, base: Checker, next: Option<Checker>) -> Option<Checker> {
     use Checker::{
-        Fork, ModuleCache, Original, OriginalEvent, RunUpstream, SiteReview, Updates, VerifiedFork,
+        Fork, ModuleCache, Original, OriginalEvent, Publication, ReleaseCache, RunUpstream,
+        SiteReview, Updates, VerifiedFork,
     };
     match (prior, base, next) {
         (None, Original, None | Some(Updates)) => Some(Original),
@@ -386,6 +391,7 @@ pub fn migration(prior: Option<Checker>, base: Checker, next: Option<Checker>) -
         (None | Some(RunUpstream), RunUpstream, Some(ModuleCache)) => Some(ModuleCache),
         (None | Some(RunUpstream), RunUpstream, Some(OriginalEvent))
         | (None | Some(ModuleCache), ModuleCache, Some(OriginalEvent)) => Some(OriginalEvent),
+        (None | Some(Publication), Publication, Some(ReleaseCache)) => Some(ReleaseCache),
         _ => None,
     }
 }
@@ -455,6 +461,13 @@ verus! {
         let rolling = migration(Some(Checker::VerifiedFork), Checker::VerifiedFork, Some(Checker::RunUpstream));
         let rollback = migration(Some(Checker::RunUpstream), Checker::RunUpstream, Some(Checker::VerifiedFork));
         assert(rolling matches Some(Checker::RunUpstream));
+        assert(rollback.is_none());
+
+        let cache = migration(None, Checker::Publication, Some(Checker::ReleaseCache));
+        let replay = migration(Some(Checker::ReleaseCache), Checker::Publication, Some(Checker::ReleaseCache));
+        let rollback = migration(None, Checker::ReleaseCache, Some(Checker::Publication));
+        assert(cache matches Some(Checker::ReleaseCache));
+        assert(replay.is_none());
         assert(rollback.is_none());
 
         let blocked = recover_merge(false, true, true);

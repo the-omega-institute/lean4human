@@ -6,8 +6,8 @@ use super::*;
 use crate::provisioning::github::{self, FailureCode, ResponseDiagnostics};
 use crate::provisioning::{
     paper_policy, ProofAccess, FORK_CHECKER, MODULE_CACHE_CHECKER, ORIGINAL_EVENT_CHECKER,
-    PROOF_WORKFLOW, PUBLISH_WORKFLOW, RUN_UPSTREAM_CHECKER, SITE_REVIEW_CHECKER, UPDATE_CHECKER,
-    VERIFIED_FORK_CHECKER,
+    PROOF_WORKFLOW, PUBLICATION_CHECKER, PUBLISH_WORKFLOW, RELEASE_CACHE_CHECKER,
+    RUN_UPSTREAM_CHECKER, SITE_REVIEW_CHECKER, UPDATE_CHECKER, VERIFIED_FORK_CHECKER,
 };
 use reqwest::{Method, RequestBuilder};
 use ring::digest::{digest, SHA256};
@@ -2209,6 +2209,7 @@ fn check_upgrade_archive(
                 | RUN_UPSTREAM_CHECKER
                 | MODULE_CACHE_CHECKER
                 | ORIGINAL_EVENT_CHECKER
+                | PUBLICATION_CHECKER
         )
         || identity.base == attempt.registration.baseline_sha
             && identity.harness_revision != registry.harness_revision
@@ -2231,6 +2232,7 @@ fn check_upgrade_archive(
                 | RUN_UPSTREAM_CHECKER
                 | MODULE_CACHE_CHECKER
                 | ORIGINAL_EVENT_CHECKER
+                | PUBLICATION_CHECKER
         )
         || registry.targets.len() != 1
         || !registry
@@ -2307,6 +2309,8 @@ fn next_policy_upgrade(prior: Option<&str>, evidence: &Document) -> Verification
         RUN_UPSTREAM_CHECKER => policy::Checker::RunUpstream,
         MODULE_CACHE_CHECKER => policy::Checker::ModuleCache,
         ORIGINAL_EVENT_CHECKER => policy::Checker::OriginalEvent,
+        PUBLICATION_CHECKER => policy::Checker::Publication,
+        RELEASE_CACHE_CHECKER => policy::Checker::ReleaseCache,
         _ => policy::Checker::Unknown,
     };
     match policy::migration(prior.map(revision), revision(checker), next.map(revision)) {
@@ -2318,6 +2322,7 @@ fn next_policy_upgrade(prior: Option<&str>, evidence: &Document) -> Verification
         Some(policy::Checker::RunUpstream) => Ok(RUN_UPSTREAM_CHECKER),
         Some(policy::Checker::ModuleCache) => Ok(MODULE_CACHE_CHECKER),
         Some(policy::Checker::OriginalEvent) => Ok(ORIGINAL_EVENT_CHECKER),
+        Some(policy::Checker::ReleaseCache) => Ok(RELEASE_CACHE_CHECKER),
         _ => Err(OWNER_UNVERIFIED),
     }
 }
@@ -2362,6 +2367,7 @@ fn check_upgrade_registry(
                     MODULE_CACHE_CHECKER
                 }
                 RUN_UPSTREAM_CHECKER | MODULE_CACHE_CHECKER => ORIGINAL_EVENT_CHECKER,
+                PUBLICATION_CHECKER => RELEASE_CACHE_CHECKER,
                 _ => return Err(INVALID_UPGRADE),
             };
             expected_registry.insert("harness_revision".into(), json!(next));
