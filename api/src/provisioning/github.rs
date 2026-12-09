@@ -1914,21 +1914,13 @@ impl ResponseDiagnostics {
                     .map_or(Bucket::Installation, Gate::bucket),
             },
         };
-        let now = now_seconds();
-        let relative = self
-            .retry_after
-            .and_then(|v| i64::try_from(v).ok())
-            .map(|v| now.saturating_add(v.max(1)));
-        let reset = self
-            .reset
-            .filter(|_| exhausted)
-            .and_then(|v| i64::try_from(v).ok());
-        let until = relative
-            .into_iter()
-            .chain(reset)
-            .max()
-            .unwrap_or_else(|| now.saturating_add(60));
-        (until > now).then_some(Pause { bucket, until })
+        let until = crate::publication_policy::quota_deadline(
+            now_seconds(),
+            self.retry_after.and_then(|value| i64::try_from(value).ok()),
+            exhausted,
+            self.reset.and_then(|value| i64::try_from(value).ok()),
+        )?;
+        Some(Pause { bucket, until })
     }
 
     async fn report(&self, pause: Pause) -> Result<(), Failure> {

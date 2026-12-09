@@ -268,9 +268,8 @@ impl GitHub {
         session: &VerifiedBrowserSession,
     ) -> Result<Option<Binding>> {
         Ok(self
-            .identities()
-            .await?
-            .clone_with_type::<Binding>()
+            .db
+            .collection::<Binding>("githubIdentities")
             .find_one(principal(session))
             .projection(doc! {"_id": 1, "githubId": 1})
             .await?)

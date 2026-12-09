@@ -31,6 +31,10 @@ impl Default for Feed {
 }
 
 impl Feed {
+    pub(crate) fn snapshot(&self) -> Option<axum::body::Bytes> {
+        self.0.borrow().snapshot.clone().map(Into::into)
+    }
+
     pub(crate) fn invalidations() -> Self {
         Self(watch::Sender::new(Publication {
             snapshot: Some(INVALIDATE.into()),

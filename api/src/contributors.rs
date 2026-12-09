@@ -4,12 +4,13 @@ use axum::extract::{
     rejection::{PathRejection, QueryRejection},
     Path, Query,
 };
-use futures_util::TryStreamExt;
-use mongodb::{
-    bson::{doc, DateTime},
-    options::ReadConcern,
+use kameo::{
+    message::{Context, Message},
+    Actor,
 };
+use mongodb::bson::{doc, Bson, DateTime, Document, Timestamp};
 use serde::{Deserialize, Serialize};
+use std::{cmp::Reverse, collections::HashMap};
 use utoipa::ToSchema;
 
 const BAD_QUERY: ApiError = ApiError(StatusCode::BAD_REQUEST, "invalid_contributor_query");
@@ -65,51 +66,253 @@ pub(crate) struct PublicContributorProfile {
     next_before: Option<String>,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct WorkRow {
-    problem_id: String,
-    title: String,
-    repository_url: String,
-    published_at: Option<String>,
-    verified_at: DateTime,
-    verdict: proofs::ProofVerdict,
-    category: HonorCategory,
-    #[serde(flatten)]
-    literature: problems::LiteratureRow,
-    proof: proofs::AcceptedProofRow,
+pub(crate) struct IndexedWork {
+    pub(crate) problem_id: String,
+    pub(crate) receipt: Arc<proofs::ProjectionReceipt>,
+    pub(crate) category: HonorCategory,
+    decision: proofs::ProofVerdict,
+    repository: url::Url,
 }
 
-impl WorkRow {
-    fn public(self, locale: &str) -> Result<ContributorWork> {
-        let repository = problems::repository_url(&self.repository_url).ok_or(BAD_DATA)?;
-        let literature = self.literature.public(locale);
-        let has_literature = !literature.roles.is_empty()
-            || literature.origin.is_some()
-            || literature.contribution.is_some();
-        Ok(ContributorWork {
-            problem_id: problems::public_problem_id(self.problem_id)?,
-            title: self.title,
-            status: self.verdict,
-            category: self.category,
-            published_at: self.published_at,
-            literature: has_literature.then_some(literature),
-            inscription: self.proof.into_inscription(&repository),
+impl IndexedWork {
+    fn cursor(&self) -> (Reverse<DateTime>, &str) {
+        (Reverse(self.receipt.id.timestamp()), &self.problem_id)
+    }
+}
+
+pub(crate) struct ContributorIndex {
+    login: Option<String>,
+    pub(crate) summary: ProofHonorsTotals,
+    pub(crate) works: Vec<IndexedWork>,
+    pub(crate) receipts: Vec<Arc<proofs::ProjectionReceipt>>,
+}
+
+impl ContributorIndex {
+    async fn load(store: &store::Store, github_id: &str, stamp: Option<Timestamp>) -> Result<Self> {
+        let (receipts, rows) = proofs::author_catalog(store, github_id, stamp).await?;
+        let mut works = Vec::new();
+        let mut summary = ProofHonorsTotals::default();
+        for row in rows {
+            let (Some(decision), Some(receipt), Some(repository)) =
+                (row.decision, row.accepted.as_ref(), row.repository())
+            else {
+                continue;
+            };
+            let category = proofs::projected_category(&row.problem);
+            summary.add(category, receipt.record.verdict);
+            works.push(IndexedWork {
+                problem_id: row.problem_id().to_owned(),
+                receipt: receipt.clone(),
+                category,
+                decision,
+                repository,
+            });
+        }
+        if !summary.consistent() {
+            return Err(BAD_DATA);
+        }
+        works.sort_unstable_by(|a, b| a.cursor().cmp(&b.cursor()));
+        let login = works
+            .iter()
+            .max_by(|a, b| a.receipt.login_order().cmp(&b.receipt.login_order()))
+            .and_then(|work| work.receipt.author())
+            .map(|author| author.login.clone());
+        Ok(Self {
+            login,
+            summary,
+            works,
+            receipts,
         })
     }
 }
 
-#[derive(Deserialize)]
-struct SummaryRow {
-    login: String,
-    #[serde(flatten)]
-    totals: ProofHonorsTotals,
+pub(crate) struct ReadAuthor(pub(crate) String);
+pub(crate) struct InvalidateProfiles;
+
+#[derive(Actor)]
+pub(crate) struct ContributorProfiles {
+    store: Arc<store::Store>,
+    stamp: Option<Timestamp>,
+    profiles: HashMap<String, Arc<ContributorIndex>>,
 }
 
-#[derive(Deserialize)]
-struct ProfileRow {
-    summary: Vec<SummaryRow>,
-    works: Vec<WorkRow>,
+impl ContributorProfiles {
+    pub(crate) fn new(store: Arc<store::Store>) -> Self {
+        Self {
+            store,
+            stamp: None,
+            profiles: HashMap::new(),
+        }
+    }
+
+    async fn read(&mut self, github_id: String) -> Result<Arc<ContributorIndex>> {
+        let stamp = honors_projection::stamp(&self.store, &github_id).await?;
+        if stamp.is_some() && stamp == self.stamp {
+            if let Some(index) = self.profiles.get(&github_id) {
+                return Ok(index.clone());
+            }
+        } else {
+            // Standalone MongoDB has no replica operation time. Read its
+            // projections directly so external writes still take effect.
+            self.profiles.clear();
+            self.stamp = stamp;
+        }
+        let index = Arc::new(ContributorIndex::load(&self.store, &github_id, stamp).await?);
+        if stamp.is_some() {
+            if self.profiles.len() == 1024 {
+                self.profiles.clear();
+            }
+            self.profiles.insert(github_id, index.clone());
+        }
+        Ok(index)
+    }
+}
+
+impl Message<ReadAuthor> for ContributorProfiles {
+    type Reply = Result<Arc<ContributorIndex>>;
+
+    async fn handle(
+        &mut self,
+        author: ReadAuthor,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        tokio::time::timeout(Duration::from_secs(8), self.read(author.0))
+            .await
+            .map_err(|_| BAD_DATA)?
+    }
+}
+
+impl Message<InvalidateProfiles> for ContributorProfiles {
+    type Reply = ();
+
+    async fn handle(&mut self, _: InvalidateProfiles, _: &mut Context<Self, ()>) {
+        self.profiles.clear();
+    }
+}
+
+fn contribution_reference(problem: &Document) -> Option<(&str, &str)> {
+    let reference = problem
+        .get_array("references")
+        .ok()?
+        .iter()
+        .filter_map(Bson::as_document)
+        .find(|reference| {
+            reference.get_str("role").is_ok() && reference.get_document("contribution").is_ok()
+        })?
+        .get_document("contribution")
+        .ok()?;
+    Some((
+        reference.get_str("proofSha").ok()?,
+        reference.get_str("kind").ok()?,
+    ))
+}
+
+async fn page_works(
+    store: &store::Store,
+    locale: &str,
+    works: &[IndexedWork],
+) -> Result<Vec<ContributorWork>> {
+    if works.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut filter = problems::ready();
+    filter.insert(
+        "problemId",
+        doc! {"$in": works.iter().map(|work| &work.problem_id).collect::<Vec<_>>(), "$type": "string"},
+    );
+    let mut projection = proofs::problem_projection(false);
+    projection.extend(doc! {
+        "title": 1, "translations.en.title": 1, "translations.zh.title": 1,
+        "publishedAt": 1, "references": 1,
+    });
+    let rows = proofs::flat_find(&store.problems_with_decisions(), filter, projection).await?;
+    let problems: HashMap<_, _> = rows
+        .iter()
+        .filter_map(|row| Some((row.get_str("problemId").ok()?, row)))
+        .collect();
+
+    // Literature annotations identify a closing receipt by proof SHA, which
+    // may differ from the first accepted receipt.
+    let mut additional = Vec::new();
+    let mut claims = HashMap::new();
+    for work in works {
+        let problem = problems.get(work.problem_id.as_str()).ok_or(BAD_DATA)?;
+        let Some((sha, kind)) = contribution_reference(problem) else {
+            continue;
+        };
+        if !matches!(kind, "open-resolution" | "special-case")
+            && !(work.decision == proofs::ProofVerdict::Proved
+                && matches!(kind, "formalized-proof" | "independent-proof"))
+        {
+            continue;
+        }
+        claims.insert(work.problem_id.as_str(), sha);
+        if work.receipt.record.proof_sha != sha || work.receipt.record.verdict != work.decision {
+            additional.push(doc! {"repositoryId": &work.receipt.repository_id, "proofSha": sha});
+        }
+    }
+    let other_receipts = if additional.is_empty() {
+        Vec::new()
+    } else {
+        proofs::flat_find(
+            &store.durable_collection(store::PROOF_RECORDS),
+            doc! {"$or": additional},
+            proofs::receipt_projection(),
+        )
+        .await?
+        .iter()
+        .filter_map(proofs::ProjectionReceipt::read)
+        .collect()
+    };
+
+    works
+        .iter()
+        .map(|work| {
+            let problem = problems[work.problem_id.as_str()];
+            let verified = claims.get(work.problem_id.as_str()).copied().filter(|sha| {
+                let matches = |receipt: &proofs::ProjectionReceipt| {
+                    receipt.record.proof_sha == *sha
+                        && receipt.record.verdict == work.decision
+                        && proofs::receipt_matches(problem, receipt)
+                };
+                matches(&work.receipt) || other_receipts.iter().any(matches)
+            });
+            let title = display_locales(locale)
+                .filter_map(|code| proofs::projected_title(problem, code))
+                .find(|title| !title.is_empty())
+                .or_else(|| problem.get_str("title").ok())
+                .unwrap_or(&work.problem_id)
+                .to_owned();
+            let literature = problems::projected_literature(problem, locale, verified)?;
+            let has_literature = !literature.roles.is_empty()
+                || literature.origin.is_some()
+                || literature.contribution.is_some();
+            Ok(ContributorWork {
+                problem_id: work.problem_id.clone(),
+                title,
+                status: work.receipt.record.verdict,
+                category: work.category,
+                published_at: problem.get_datetime("publishedAt").ok().and_then(|date| {
+                    time::OffsetDateTime::from_unix_timestamp_nanos(
+                        i128::from(date.timestamp_millis()) * 1_000_000,
+                    )
+                    .ok()
+                    .map(|at| {
+                        format!(
+                            "{}T{:02}:{:02}:{:02}.{:03}Z",
+                            at.date(),
+                            at.hour(),
+                            at.minute(),
+                            at.second(),
+                            at.millisecond()
+                        )
+                    })
+                }),
+                literature: has_literature.then_some(literature),
+                inscription: work.receipt.inscription(&work.repository),
+            })
+        })
+        .collect()
 }
 
 #[utoipa::path(get, path = "/api/v1/contributors/{githubId}", operation_id = "getPublicContributorProfile",
@@ -149,79 +352,32 @@ pub(crate) async fn read(
         return Err(BAD_QUERY);
     }
     let before = query.before.as_deref().map(parse_before).transpose()?;
-    let mut works = Vec::new();
-    if let Some((at, problem_id)) = before {
-        works.push(doc! {"$match": {"$or": [
-            {"verifiedAt": {"$lt": at}},
-            {"verifiedAt": at, "problem.problemId": {"$gt": problem_id}},
-        ]}});
-    }
-    works.extend([
-        doc! {"$sort": {"verifiedAt": -1, "problem.problemId": 1}},
-        doc! {"$limit": (limit + 1) as i64},
-        doc! {"$project": {
-            "_id": 0, "problemId": "$problem.problemId", "title": "$problem.title",
-            "repositoryUrl": "$problem.repository.url", "publishedAt": "$problem.publishedAt",
-            "references": "$problem.references", "verifiedContribution": "$problem.verifiedContribution",
-            "verifiedAt": 1, "category": 1, "verdict": 1,
-            "proof": {"_id": "$_id", "verdict": "$verdict", "proofSha": "$proofSha",
-                "author": {"githubId": "$author.githubId", "login": "$author.login"},
-                "pullRequestNumber": "$pullRequestNumber", "pullRequestCreatedAt": "$pullRequestCreatedAt",
-                "runId": "$runId", "runAttempt": "$runAttempt", "trureturingRevision": "$trureturingRevision"},
-        }},
-    ]);
-    let mut stages = vec![doc! {"$match": proofs::author_receipts(&github_id)}];
-    stages.extend(proofs::accepted_author_receipts(
-        doc! {
-            "title": {"$ifNull":[problems::translated(locale, "title", "$title"), "$problemId"]},
-            "repository.url": 1, "acceptedSolution": 1, "tags": 1,
-            "publishedAt": problems::publication_time(), "references": 1,
-            "verifiedContribution": {"$arrayElemAt": ["$contributionReceipt", 0]},
-        },
-        [proofs::with_contribution_receipt()],
-    ));
-    let mut totals = ProofHonorsTotals::accumulators();
-    totals.extend(doc! {"_id": null, "login": {"$top": {
-        "sortBy": {"numericRun": -1, "runAttempt": -1, "author.login": 1},
-        "output": "$author.login",
-    }}});
-    stages.extend([
-        doc! {"$set": {"numericRun": {"$toDecimal": "$runId"}}},
-        doc! {"$facet": {"summary": [{"$group": totals}], "works": works}},
-    ]);
-
-    let records = app.store.durable_collection(store::PROOF_RECORDS);
-    let mut row = records
-        .aggregate(stages)
-        .with_type::<ProfileRow>()
-        .collation(problems::catalog_collation())
-        .read_concern(ReadConcern::majority())
-        .max_time(Duration::from_secs(3))
-        .await?
-        .try_next()
-        .await?
-        .ok_or(BAD_DATA)?;
-    let summary = row.summary.pop().ok_or(NOT_FOUND)?;
-    if !summary.totals.consistent() {
-        return Err(BAD_DATA);
-    }
-    let next_before = crate::pagination::retain_page(&mut row.works, limit).map(|index| {
-        let last = &row.works[index];
+    let index = app
+        .contributor_profiles
+        .ask(ReadAuthor(github_id.clone()))
+        .await
+        .map_err(|_| BAD_DATA)?;
+    let login = index.login.clone().ok_or(NOT_FOUND)?;
+    let start = before.map_or(0, |(at, id)| {
+        index
+            .works
+            .partition_point(|work| work.cursor() <= (Reverse(at), id))
+    });
+    let end = (start + limit).min(index.works.len());
+    let next_before = (end < index.works.len()).then(|| {
+        let last = &index.works[end - 1];
         format!(
             "{}:{}",
-            last.verified_at.timestamp_millis(),
+            last.receipt.id.timestamp().timestamp_millis(),
             last.problem_id
         )
     });
+    let works = page_works(&app.store, locale, &index.works[start..end]).await?;
     Ok(Json(PublicContributorProfile {
         github_id,
-        login: summary.login,
-        summary: summary.totals,
-        works: row
-            .works
-            .into_iter()
-            .map(|work| work.public(locale))
-            .collect::<Result<_>>()?,
+        login,
+        summary: index.summary.clone(),
+        works,
         next_before,
     }))
 }

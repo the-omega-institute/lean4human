@@ -550,6 +550,20 @@ impl LiteratureRow {
     }
 }
 
+pub(crate) fn projected_literature(
+    row: &Document,
+    locale: &str,
+    verified_sha: Option<&str>,
+) -> Result<Literature> {
+    let references: LiteratureRow =
+        mongodb::bson::deserialize_from_document(row.clone()).map_err(|_| INVALID_RECORD)?;
+    Ok(publishing::literature(
+        &references.references,
+        locale,
+        verified_sha,
+    ))
+}
+
 pub(crate) fn publication_time() -> Document {
     doc! {"$cond": [
         {"$eq": [{"$type": "$publishedAt"}, "date"]},
@@ -787,16 +801,6 @@ async fn list(State(app): State<App>, RawQuery(raw): RawQuery) -> CatalogResult<
     }))
 }
 
-#[derive(Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct OverviewRow {
-    total_problems: u64,
-    unproved_problems: u64,
-    proved_problems: u64,
-    disproved_problems: u64,
-    discoverers: Vec<Option<String>>,
-}
-
 #[derive(Clone, Deserialize, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct CatalogOverview {
@@ -820,57 +824,44 @@ async fn overview(
     app.catalog_overview.read().await.map(Json)
 }
 
-async fn catalog_overview(
-    collection: &Collection<Document>,
+pub(super) async fn catalog_overview(
+    store: &store::Store,
     updated_at: String,
 ) -> Result<CatalogOverview> {
-    let row = collection
-        .aggregate([
-            doc! {"$match": ready()},
-            with_proof_decision(),
-            with_accepted_solution(),
-            doc! {"$project": {
-                "_id": 0,
-                "status": {"$ifNull": [decision_verdict(), "unproved"]},
-                "discoverer": {"$cond": [
-                    {"$gt": [{"$size": "$proofConclusion"}, 0]},
-                    {"$ifNull": [{"$arrayElemAt": ["$acceptedSolutionReceipt.author.githubId", 0]}, Bson::Null]},
-                    Bson::Null,
-                ]}
-            }},
-            doc! {"$group": {
-                "_id": Bson::Null,
-                "totalProblems": {"$sum": 1},
-                "unprovedProblems": {"$sum": {"$cond": [{"$eq": ["$status", "unproved"]}, 1, 0]}},
-                "provedProblems": {"$sum": {"$cond": [{"$eq": ["$status", "proved"]}, 1, 0]}},
-                "disprovedProblems": {"$sum": {"$cond": [{"$eq": ["$status", "disproved"]}, 1, 0]}},
-                "discoverers": {"$addToSet": "$discoverer"}
-            }},
-        ])
-        .with_type::<OverviewRow>()
-        .collation(catalog_collation())
-        .max_time(MAX_TIME)
-        .await?
-        .try_next()
-        .await?
-        .unwrap_or_default();
+    let rows = crate::proofs::project_catalog(store, false).await?;
+    let mut snapshot = CatalogOverview {
+        updated_at,
+        total_problems: rows.len() as u64,
+        unproved_problems: 0,
+        proved_problems: 0,
+        disproved_problems: 0,
+        inscribed_discoverers: 0,
+    };
+    let mut discoverers = HashSet::new();
+    for row in rows {
+        match row.decision {
+            None => snapshot.unproved_problems += 1,
+            Some(ProofVerdict::Proved) => snapshot.proved_problems += 1,
+            Some(ProofVerdict::Disproved) => snapshot.disproved_problems += 1,
+        }
+        if let Some(id) = row
+            .accepted
+            .as_deref()
+            .and_then(crate::proofs::ProjectionReceipt::author)
+        {
+            discoverers.insert(id.github_id.clone());
+        }
+    }
     if !policy::overview_totals_consistent(
-        row.total_problems,
-        row.unproved_problems,
-        row.proved_problems,
-        row.disproved_problems,
+        snapshot.total_problems,
+        snapshot.unproved_problems,
+        snapshot.proved_problems,
+        snapshot.disproved_problems,
     ) {
         return Err(INVALID_RECORD);
     }
-    let inscribed_discoverers = row.discoverers.into_iter().flatten().count() as u64;
-    Ok(CatalogOverview {
-        updated_at,
-        total_problems: row.total_problems,
-        unproved_problems: row.unproved_problems,
-        proved_problems: row.proved_problems,
-        disproved_problems: row.disproved_problems,
-        inscribed_discoverers,
-    })
+    snapshot.inscribed_discoverers = discoverers.len() as u64;
+    Ok(snapshot)
 }
 
 #[derive(Clone, Deserialize, Serialize, ToSchema)]

@@ -6,10 +6,10 @@ use super::*;
 use crate::provisioning::github::RequestBuilder;
 use crate::provisioning::github::{self, FailureCode, ResponseDiagnostics};
 use crate::provisioning::{
-    paper_policy, ProofAccess, FORK_CHECKER, INDEX_COVERAGE_CHECKER, MODULE_CACHE_CHECKER,
-    ORIGINAL_EVENT_CHECKER, PROOF_WORKFLOW, PUBLICATION_CHECKER, PUBLISH_WORKFLOW,
-    RELEASE_CACHE_CHECKER, RUN_UPSTREAM_CHECKER, SITE_REVIEW_CHECKER, UPDATE_CHECKER,
-    VERIFIED_FORK_CHECKER,
+    paper_policy, ProofAccess, DIAGNOSTICS_CHECKER, FORK_CHECKER, INDEX_COVERAGE_CHECKER,
+    MODULE_CACHE_CHECKER, ORIGINAL_EVENT_CHECKER, PROOF_WORKFLOW, PUBLICATION_CHECKER,
+    PUBLISH_WORKFLOW, RELEASE_CACHE_CHECKER, RUN_UPSTREAM_CHECKER, SITE_REVIEW_CHECKER,
+    UPDATE_CHECKER, VERIFIED_FORK_CHECKER,
 };
 use reqwest::Method;
 use ring::digest::{digest, SHA256};
@@ -2348,6 +2348,7 @@ fn check_upgrade_registry(
                 RUN_UPSTREAM_CHECKER | MODULE_CACHE_CHECKER => ORIGINAL_EVENT_CHECKER,
                 PUBLICATION_CHECKER => RELEASE_CACHE_CHECKER,
                 RELEASE_CACHE_CHECKER => INDEX_COVERAGE_CHECKER,
+                INDEX_COVERAGE_CHECKER => DIAGNOSTICS_CHECKER,
                 _ => return Err(INVALID_UPGRADE),
             };
             expected_registry.insert("harness_revision".into(), json!(next));
