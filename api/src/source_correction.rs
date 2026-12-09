@@ -1,6 +1,8 @@
 use super::*;
 
 const PENDING: &str = "sourceCorrection.changes";
+use crate::provisioning::FailedReviewEvidence;
+use crate::provisioning::SOURCE_CORRECTION_WRITING;
 pub(crate) const CONFLICT: ApiError = ApiError(StatusCode::CONFLICT, "source_correction_conflict");
 const INVALID: ApiError = ApiError(StatusCode::BAD_REQUEST, "invalid_source_correction");
 
@@ -84,6 +86,12 @@ struct Correction {
     previous_revision: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     changes: Option<Changes>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    failed_review: Option<FailedReviewEvidence>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    review_closed: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    writing: Option<bool>,
 }
 
 impl Changes {
@@ -361,7 +369,7 @@ fn source_revision(row: &Document) -> Result<&str> {
         .map_err(|_| CONFLICT)
 }
 
-// verus-boundary 6f89521c66980d51fbaffa7621f2cd3dce39ec905004ba4152d2a0337d3ecaa3 Authenticates a publisher, compares the frozen base with correction_base and conditionally records the request in MongoDB.
+// verus-boundary 48f239f418fb618e1b68417410cc4641baac68369de68c2e6522eabdf55e950e Authenticates a publisher, compares the frozen base with correction_base and conditionally records the request in MongoDB.
 pub(super) async fn submit(
     State(a): State<App>,
     headers: HeaderMap,
@@ -386,14 +394,32 @@ pub(super) async fn submit(
             return Err(CONFLICT);
         }
     }
-    if !crate::repository_policy::correction_open(
-        row.contains_key("paperPreReview"),
-        row.contains_key("sourceReview"),
-        row.contains_key("target"),
-    ) {
+    let old = frozen(&row)?;
+    let after_review = row.contains_key("sourceReview");
+    let paper_review = row.contains_key("paperPreReview");
+    let admitted = row.contains_key("target");
+    let status = row.get_document("provisioning").map_err(|_| CONFLICT)?;
+    let failed_admission = row.get_str("stage").ok() == Some("failed")
+        && status.get_str("step").ok() == Some("awaiting_target")
+        && status
+            .get_document("error")
+            .and_then(|error| error.get_str("code"))
+            .ok()
+            == Some("target_admission_conflict");
+    let replacing_lean = request.changes.lean_statement.as_ref().is_some_and(|lean| {
+        crate::repository_policy::target_replaced(old.lean_statement.as_bytes(), lean.as_bytes())
+    });
+    if !crate::repository_policy::correction_open(paper_review, after_review, admitted)
+        && !crate::repository_policy::failed_review_correction(
+            paper_review,
+            after_review,
+            admitted,
+            failed_admission,
+            replacing_lean,
+        )
+    {
         return Err(CONFLICT);
     }
-    let old = frozen(&row)?;
     if !crate::repository_policy::correction_base(
         row.get_i64("revision").ok() == Some(request.revision),
         source_revision(&row)? == request.source_revision,
@@ -416,32 +442,34 @@ pub(super) async fn submit(
         return Ok(error.into_response());
     }
     // Check the already registered preparing target before reserving a write.
-    filter.extend(provisioning::source_correction_filter());
+    filter.extend(provisioning::source_correction_filter(after_review));
     filter.extend(idle());
     filter.insert("repository.publicationCommitSha", &request.source_revision);
-    filter.insert(
-        "provisioning.revision",
-        row.get_document("provisioning")
-            .and_then(|status| status.get_i64("revision"))
-            .map_err(|_| CONFLICT)?,
-    );
-    let checked = a
-        .problem_provisioner
-        .check_source_correction(filter.clone())
-        .await;
-    let saved = Correction {
+    bind_snapshot(&mut filter, &row, after_review)?;
+    let mut saved = Correction {
         subject: actor.subject,
         digest,
         previous_revision: request.source_revision,
         changes: Some(request.changes),
+        failed_review: None,
+        review_closed: None,
+        writing: None,
     };
-    if let Err(error) = checked {
-        let row = read(&a, id).await?;
-        if same_request(&row, &saved).is_ok() {
-            let saved = recorded(&row)?.ok_or(CONFLICT)?;
-            return resume(&a, id, row, saved).await;
+    match a
+        .problem_provisioner
+        .check_source_correction(filter.clone())
+        .await
+    {
+        Ok(evidence) if evidence.is_some() == after_review => saved.failed_review = evidence,
+        Ok(_) => return Err(CONFLICT),
+        Err(error) => {
+            let row = read(&a, id).await?;
+            if same_request(&row, &saved).is_ok() {
+                let saved = recorded(&row)?.ok_or(CONFLICT)?;
+                return resume(&a, id, row, saved).await;
+            }
+            return Err(error);
         }
-        return Err(error);
     }
     let updated = a
         .store
@@ -485,25 +513,90 @@ fn same_request(row: &Document, saved: &Correction) -> Result<()> {
     }
 }
 
-// verus-boundary 96fcaa3217af789fb6c9682c8c34493d90519aa1bfd635ae6f70f14f89030a27 Commits the corrected frozen fields with a MongoDB compare-and-set after the pinned source update is confirmed.
+// verus-boundary 3a2ffa167b9419e7712f4d7252ae25dc1a30ac44b9bbe65d705996fe61387723 Binds the MongoDB selector to the exact provisioning revision, repository and accepted review.
+fn bind_snapshot(filter: &mut Document, row: &Document, after_review: bool) -> Result<()> {
+    let status = row.get_document("provisioning").map_err(|_| CONFLICT)?;
+    let repository = row.get_document("repository").map_err(|_| CONFLICT)?;
+    filter.insert(
+        "provisioning.revision",
+        status.get_i64("revision").map_err(|_| CONFLICT)?,
+    );
+    for field in ["id", "installationId"] {
+        filter.insert(
+            format!("repository.{field}"),
+            repository.get_str(field).map_err(|_| CONFLICT)?,
+        );
+    }
+    if after_review {
+        filter.insert(
+            "sourceReview",
+            row.get_document("sourceReview")
+                .map_err(|_| CONFLICT)?
+                .clone(),
+        );
+    }
+    Ok(())
+}
+
+// verus-boundary ea3844a0e5fed677d2343a5ae0f0d725217ea1df97c43b1d7958c98a187c311b Commits the corrected frozen fields with a MongoDB compare-and-set after the pinned source update is confirmed.
 async fn resume(a: &App, id: ObjectId, row: Document, saved: Correction) -> Result<Response> {
     let Some(changes) = &saved.changes else {
         return Ok(view(row)?.into_response());
     };
     let old = frozen(&row)?;
     let (mut corrected, mut fields) = changes.apply(&old, &saved.previous_revision)?;
-    let mut filter = provisioning::source_correction_filter();
+    let mut filter = provisioning::source_correction_filter(saved.failed_review.is_some());
+    bind_snapshot(&mut filter, &row, saved.failed_review.is_some())?;
     filter.extend(doc! {
         "_id": id, PENDING: {"$exists": true},
         "sourceCorrection.digest": &saved.digest,
         "sourceCorrection.subject": &saved.subject,
         "repository.publicationCommitSha": &saved.previous_revision,
     });
+    let armed = saved.writing == Some(true) || saved.review_closed == Some(true);
     let outcome = a
         .problem_provisioner
-        .apply_source_correction(filter.clone(), &corrected, &saved.digest)
+        .apply_source_correction(
+            filter.clone(),
+            &corrected,
+            &saved.digest,
+            saved.failed_review.as_ref(),
+            armed,
+        )
         .await;
-    if let Ok(source) = &outcome {
+    if let Ok(None) = outcome {
+        if !armed {
+            filter.insert(SOURCE_CORRECTION_WRITING, doc! {"$exists": false});
+        }
+        let mut update = doc! {"$unset": {"sourceCorrection": ""}};
+        if saved.review_closed == Some(true) {
+            update.insert(
+                "$push",
+                doc! {"cancelledSourceCorrections": {
+                    "previousRevision": &saved.previous_revision,
+                    "digest": &saved.digest,
+                    "failure": document(saved.failed_review.as_ref().ok_or(BAD_DATA)?)?,
+                    "reviewClosed": true,
+                }},
+            );
+        }
+        if a.store
+            .problems_with_decisions()
+            .update_one(filter, update)
+            .await?
+            .matched_count
+            == 1
+        {
+            return Err(CONFLICT);
+        }
+        let current = read(a, id).await?;
+        same_request(&current, &saved)?;
+        if !pending(&current) {
+            return Ok(view(current)?.into_response());
+        }
+        return Err(CONFLICT);
+    }
+    if let Ok(Some(source)) = &outcome {
         let lean = provisioning::lean_file(&corrected);
         if crate::repository_policy::target_replaced(
             provisioning::lean_file(&old).as_bytes(),
@@ -521,17 +614,29 @@ async fn resume(a: &App, id: ObjectId, row: Document, saved: Correction) -> Resu
         fields.insert("frozen", document(&corrected)?);
         fields.insert("repository.publicationCommitSha", source);
         fields.insert("stage", "provisioning");
+        let mut update = doc! {
+            "$set": fields,
+            "$unset": {PENDING: "", "provisioning.error": ""},
+            "$inc": {"revision": 1_i64},
+        };
+        if let Some(evidence) = &saved.failed_review {
+            update
+                .get_document_mut("$unset")
+                .map_err(|_| BAD_DATA)?
+                .insert("sourceReview", "");
+            update.insert(
+                "$push",
+                doc! {"supersededSourceReviews": {
+                    "review": row.get_document("sourceReview").map_err(|_| CONFLICT)?.clone(),
+                    "failure": document(evidence)?,
+                    "replacementSourceRevision": source,
+                }},
+            );
+        }
         let updated = a
             .store
             .problems_with_decisions()
-            .find_one_and_update(
-                filter,
-                doc! {
-                    "$set": fields,
-                    "$unset": {PENDING: "", "provisioning.error": ""},
-                    "$inc": {"revision": 1_i64},
-                },
-            )
+            .find_one_and_update(filter, update)
             .return_document(ReturnDocument::After)
             .await?;
         if let Some(row) = updated {

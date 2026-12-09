@@ -1465,11 +1465,46 @@ async fn source_correction_freezes_chinese_assumptions_already_edited_for_displa
     admin_publication(PublicationPath::ChineseAssumptionsCorrection).await;
 }
 
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn failed_source_review_correction_recovers_on_both_hosted_failure_states() {
+    for row in [0, 1] {
+        admin_publication(PublicationPath::FailedReviewCorrection(
+            row,
+            FailedCorrectionPath::RecoverWrite,
+        ))
+        .await;
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn changed_source_review_cancels_pending_correction_before_any_manuscript_write() {
+    admin_publication(PublicationPath::FailedReviewCorrection(
+        0,
+        FailedCorrectionPath::LegacyRestart,
+    ))
+    .await;
+    admin_publication(PublicationPath::FailedReviewCorrection(
+        1,
+        FailedCorrectionPath::InFlight,
+    ))
+    .await;
+}
+
+#[derive(PartialEq)]
+enum FailedCorrectionPath {
+    RecoverWrite,
+    LegacyRestart,
+    InFlight,
+}
+
 #[derive(PartialEq)]
 enum PublicationPath {
     InterruptedCreation,
     PublisherCallback,
     SourceReview,
+    FailedReviewCorrection(usize, FailedCorrectionPath),
     CorrectionRecovery,
     TargetCorrectionRecovery,
     ChineseAssumptionsCorrection,
@@ -1482,10 +1517,12 @@ async fn admin_publication(scenario: PublicationPath) {
 
     let interrupt_creation = scenario == PublicationPath::InterruptedCreation;
     let replace_target = scenario == PublicationPath::TargetCorrectionRecovery;
+    let failed_review = matches!(scenario, PublicationPath::FailedReviewCorrection(..));
     let correction_recovery = replace_target || scenario == PublicationPath::CorrectionRecovery;
     let site_review = matches!(
         scenario,
         PublicationPath::SourceReview
+            | PublicationPath::FailedReviewCorrection(..)
             | PublicationPath::CorrectionRecovery
             | PublicationPath::TargetCorrectionRecovery
             | PublicationPath::ChineseAssumptionsCorrection
@@ -1575,7 +1612,7 @@ async fn admin_publication(scenario: PublicationPath) {
         "x-chrono-expected-subject",
         "publisher-user".parse().unwrap(),
     );
-    let review_headers = if replace_target {
+    let review_headers = if replace_target || failed_review {
         app.store
             .grants()
             .await
@@ -2188,6 +2225,9 @@ async fn admin_publication(scenario: PublicationPath) {
                 );
             }
         }
+        if replace_target {
+            submission["proposal"]["clauses"][0]["lean_fragment"] = json!("∀ n : Nat, (n + 0 = n)");
+        }
         let accepted = expect(
             &restarted,
             M::POST,
@@ -2216,6 +2256,312 @@ async fn admin_publication(scenario: PublicationPath) {
             expect(&restarted, M::GET, &endpoint, &h, Value::Null, 200).await["state"],
             "submitted"
         );
+        if let PublicationPath::FailedReviewCorrection(index, correction_case) = scenario {
+            let examples: Vec<Value> =
+                serde_json::from_str(include_str!("fixtures/failed-source-reviews.json")).unwrap();
+            let example = &examples[index];
+            let records = restarted.store.problems().await.unwrap();
+            let id = ObjectId::parse_str(id).unwrap();
+            let stored_id = doc! {"_id":id};
+            let original = records.find_one(stored_id.clone()).await.unwrap().unwrap();
+            let old_review = original.get_document("sourceReview").unwrap();
+            let audit: Value = mongodb::bson::deserialize_from_document(
+                old_review.get_document("audit").unwrap().clone(),
+            )
+            .unwrap();
+            let branch = format!(
+                "feat/source-review-{}",
+                mathesis_verifier::digest(
+                    &mathesis_proof_harness::preparation::packed(&audit).unwrap()
+                )
+            );
+            let mut completed = event.clone();
+            completed["workflow_run"]["event"] = json!("pull_request_target");
+            completed["workflow_run"]["path"] = json!(".github/workflows/paper-proof.yml");
+            completed["workflow_run"]["head_branch"] = json!(branch);
+            {
+                let mut mock = github_state.lock().await;
+                mock.target.review_check_complete = true;
+                mock.target.review_check_failed = true;
+                mock.target.failed_run = example["run"]["id"].as_u64().unwrap();
+                mock.target.failed_log = "infrastructure failure".into();
+            }
+            assert_eq!(deliver(&restarted, &completed, secret).await, 202);
+            restarted
+                .problem_provisioner
+                .verify_pending_publishers()
+                .await
+                .unwrap();
+            let state = &example["state"];
+            records
+                .update_one(
+                    stored_id.clone(),
+                    doc! {"$set":{"revision":state["revision"].as_i64().unwrap()}},
+                )
+                .await
+                .unwrap();
+            let failed = expect(&restarted, M::GET, &path, &h, Value::Null, 200).await;
+            assert_eq!(failed["stage"], state["stage"]);
+            assert_eq!(failed["provisioning"], state["step"]);
+            let mut failed_context =
+                expect(&restarted, M::GET, &endpoint, &h, Value::Null, 200).await;
+            assert_eq!(failed_context["state"], state["reviewState"]);
+
+            let replacement = "∀ n : Nat, (n + 0 = n)";
+            let request_for = |context: &Value| {
+                json!({
+                    "revision":context["revision"],"sourceRevision":context["sourceRevision"],
+                    "targetDigest":context["targetDigest"],"changes":{"leanStatement":replacement},
+                })
+            };
+            expect(
+                &restarted,
+                M::POST,
+                &correction_path,
+                &h,
+                request_for(&failed_context),
+                409,
+            )
+            .await;
+            assert_eq!(github_state.lock().await.target.close_calls, 0);
+
+            {
+                let mut mock = github_state.lock().await;
+                mock.target.failed_log = example["log"].as_str().unwrap().into();
+                if index == 0 {
+                    mock.target.merge_after_evidence = true;
+                } else {
+                    mock.target.change_head_after_evidence = true;
+                }
+                mock.target.reset_failed_evidence_read();
+            }
+            expect(
+                &restarted,
+                M::POST,
+                &correction_path,
+                &h,
+                request_for(&failed_context),
+                409,
+            )
+            .await;
+            {
+                let snapshot = records.find_one(stored_id.clone()).await.unwrap().unwrap();
+                assert_eq!(snapshot.get_document("sourceReview").unwrap(), old_review);
+                assert!(!snapshot.contains_key("sourceCorrection"));
+                let mut mock = github_state.lock().await;
+                assert_eq!(mock.target.close_calls, 0);
+                mock.target.merge_after_evidence = false;
+                mock.target.change_head_after_evidence = false;
+                mock.target.lose_correction_response = true;
+            }
+            failed_context = expect(&restarted, M::GET, &endpoint, &h, Value::Null, 200).await;
+            let request = request_for(&failed_context);
+            if correction_case != FailedCorrectionPath::RecoverWrite {
+                let replica = connect().await;
+                if correction_case == FailedCorrectionPath::LegacyRestart {
+                    {
+                        let mut mock = github_state.lock().await;
+                        mock.target.review_closed = true;
+                        mock.target.reject_correction_before_write = true;
+                    }
+                    expect(&restarted, M::POST, &correction_path, &h, request, 503).await;
+                    records
+                        .update_one(
+                            stored_id.clone(),
+                            doc! {
+                                "$set": {"sourceCorrection.reviewClosed": true},
+                                "$unset": {"sourceCorrection.writing": ""},
+                            },
+                        )
+                        .await
+                        .unwrap();
+                    {
+                        let mut mock = github_state.lock().await;
+                        // The legacy operation observed closure before the PR moved.
+                        mock.target.change_head_after_evidence = true;
+                        mock.target.lose_fence_response = true;
+                    }
+                    expect(&replica, M::POST, &recover, &h, Value::Null, 409).await;
+                } else {
+                    let gate = Arc::new(github::Gate::default());
+                    github_state.lock().await.correction_gate = Some(gate.clone());
+                    let first = expect(&restarted, M::POST, &correction_path, &h, request, 409);
+                    let competing = async {
+                        // The first writer is already at GitHub, after its PR GET.
+                        gate.submitted.notified().await;
+                        github_state.lock().await.target.change_head_after_evidence = true;
+                        expect(&replica, M::POST, &recover, &h, Value::Null, 409).await;
+                        gate.release.notify_one();
+                    };
+                    tokio::join!(first, competing);
+                }
+                let snapshot = records.find_one(stored_id).await.unwrap().unwrap();
+                assert_eq!(snapshot.get_document("sourceReview").unwrap(), old_review);
+                assert!(!snapshot.contains_key("sourceCorrection"));
+                assert_eq!(
+                    expect(&replica, M::GET, &endpoint, &h, Value::Null, 200).await["state"],
+                    "submitted"
+                );
+                {
+                    let mock = github_state.lock().await;
+                    assert!(mock.target.correction_fenced);
+                    assert!(!mock.target.correction_written());
+                    assert_eq!(mock.target.close_calls, 0);
+                    if correction_case == FailedCorrectionPath::InFlight {
+                        assert!(mock.target.original_review_is_open());
+                    } else {
+                        assert_eq!(
+                            snapshot
+                                .get_array("cancelledSourceCorrections")
+                                .unwrap()
+                                .len(),
+                            1
+                        );
+                    }
+                }
+                restarted.store.db.drop().await.unwrap();
+                return;
+            }
+            let submit = expect(
+                &restarted,
+                M::POST,
+                &correction_path,
+                &h,
+                request.clone(),
+                503,
+            );
+            let lost = if index == 0 {
+                let merge = Arc::new(github::Gate::default());
+                {
+                    let mut mock = github_state.lock().await;
+                    mock.review_merge_gate = Some(merge.clone());
+                    mock.target.failed_run = 0;
+                    mock.target.review_check_failed = false;
+                }
+                let stale = restarted.problem_provisioner.resume(id);
+                let correct = async {
+                    // An already-running admission has fetched successful job evidence.
+                    // A newer failed attempt is now the current evidence for correction.
+                    merge.submitted.notified().await;
+                    {
+                        let mut mock = github_state.lock().await;
+                        mock.target.failed_run = example["run"]["id"].as_u64().unwrap();
+                        mock.target.review_check_failed = true;
+                    }
+                    let response = submit.await;
+                    merge.release.notify_one();
+                    response
+                };
+                let (old_admission, response) = tokio::join!(stale, correct);
+                assert!(matches!(
+                    old_admission,
+                    Err(crate::provisioning::ResumeError::Changed)
+                ));
+                assert!(github_state.lock().await.target.original_review_is_open());
+                response
+            } else {
+                submit.await
+            };
+            assert_eq!(lost["provider"]["httpStatus"], 502);
+            {
+                let mut mock = github_state.lock().await;
+                assert_eq!(mock.target.close_calls, 0);
+                assert!(mock.target.original_review_is_open());
+                mock.target.change_head_after_evidence = true;
+                mock.target.correction_history_unavailable = true;
+            }
+            let restarted = connect().await;
+            let unknown = expect(&restarted, M::POST, &recover, &h, Value::Null, 503).await;
+            assert_eq!(unknown["provider"]["httpStatus"], 504);
+            assert_eq!(
+                expect(&restarted, M::GET, &endpoint, &h, Value::Null, 200).await["state"],
+                "correction_pending"
+            );
+            github_state
+                .lock()
+                .await
+                .target
+                .correction_history_unavailable = false;
+            assert_eq!(deliver(&restarted, &completed, secret).await, 204);
+
+            let corrected = expect(&restarted, M::POST, &recover, &h, Value::Null, 200).await;
+            assert_eq!(corrected["id"], failed["id"]);
+            assert_eq!(corrected["problemId"], failed["problemId"]);
+            assert_eq!(
+                expect(&restarted, M::POST, &correction_path, &h, request, 200).await,
+                corrected
+            );
+            let new = expect(&restarted, M::GET, &endpoint, &h, Value::Null, 200).await;
+            assert_eq!(new["state"], "awaiting_review");
+            assert_ne!(new["sourceRevision"], failed_context["sourceRevision"]);
+            assert_ne!(new["targetDigest"], failed_context["targetDigest"]);
+            let row = records.find_one(stored_id.clone()).await.unwrap().unwrap();
+            assert!(!row.contains_key("sourceReview"));
+            let archive = row.get_array("supersededSourceReviews").unwrap();
+            assert_eq!(archive.len(), 1);
+            let archive = archive[0].as_document().unwrap();
+            assert_eq!(archive.get_document("review").unwrap(), old_review);
+            assert_eq!(
+                archive
+                    .get_document("failure")
+                    .unwrap()
+                    .get_i64("runId")
+                    .unwrap(),
+                example["run"]["id"].as_i64().unwrap()
+            );
+            assert_eq!(
+                archive.get_str("replacementSourceRevision").unwrap(),
+                new["sourceRevision"].as_str().unwrap()
+            );
+            assert_eq!(github_state.lock().await.target.close_calls, 0);
+
+            submission["revision"] = new["revision"].clone();
+            expect(
+                &restarted,
+                M::POST,
+                &endpoint,
+                &review_headers,
+                submission.clone(),
+                409,
+            )
+            .await;
+            submission["sourceRevision"] = new["sourceRevision"].clone();
+            expect(
+                &restarted,
+                M::POST,
+                &endpoint,
+                &review_headers,
+                submission.clone(),
+                409,
+            )
+            .await;
+            submission["targetDigest"] = new["targetDigest"].clone();
+            assert_eq!(
+                expect(&restarted, M::POST, &endpoint, &h, submission.clone(), 409).await["error"],
+                "target_replacement_review_conflict"
+            );
+            submission["proposal"]["clauses"][0]["lean_fragment"] = json!(replacement);
+            github_state.lock().await.target.allow_another_review();
+            let fresh = expect(
+                &restarted,
+                M::POST,
+                &endpoint,
+                &review_headers,
+                submission,
+                200,
+            )
+            .await;
+            assert_eq!(fresh["stage"], "provisioning");
+            let row = records.find_one(stored_id).await.unwrap().unwrap();
+            let review = row.get_document("sourceReview").unwrap();
+            assert_eq!(review.get_str("reviewerSubject").unwrap(), "reviewer-user");
+            assert_eq!(
+                review.get_str("targetDigest").unwrap(),
+                new["targetDigest"].as_str().unwrap()
+            );
+            restarted.store.db.drop().await.unwrap();
+            return;
+        }
         let submitted = expect(&restarted, M::GET, &endpoint, &h, Value::Null, 200).await;
         let mut competing = correction_request(&submitted);
         competing["changes"]["en"]["assumptions"] =

@@ -173,7 +173,13 @@ NyxID 发现文档列出发布管理操作。连接为每次调用注入新签�
 
 `changes` 至少提供一项。 `en` 和 `zh` 各自包含 `statement` 和 `assumptions`。 `attribution` 包含 `authors`、`locator` 和 `priorCredit`，并可指定 `kind` 为 `open-question` 或 `written-result`。 `leanStatement` 按原输入格式提交，写入前使用首次发布的 Mathesis 检查校验实际 Lean 文件字节。
 
-临时故障时，用最初提交校正的主体重放原请求，或由有发布权限的调用者用 `POST /api/v1/admin/problems/{id}/recover` 继续。审核入口在校正期间返回 `correction_pending`。校正完成后，审核者重新读取三项坐标并核对新提交。Lean 字节改变时，提交审核的已认证主体须与替换目标的已认证主体不同。旧稿与旧 Lean 文件可沿原 SHA 查阅。已受理来源审核或已准入的题提交新校正会收到 409。[校正 API 契约](src/publishing-openapi.json)
+临时故障时，用最初提交校正的主体重放原请求，或由有发布权限的调用者用 `POST /api/v1/admin/problems/{id}/recover` 继续。审核入口在校正期间返回 `correction_pending`。校正完成后，审核者重新读取三项坐标并核对新提交。Lean 字节改变时，提交审核的已认证主体须与替换目标的已认证主体不同。旧稿与旧 Lean 文件可沿原 SHA 查阅。[校正 API 契约](src/publishing-openapi.json)
+
+来源审核已受理后，同一入口还可用新的 `changes.leanStatement` 修订未准入目标。门户核对题仓、PR、base、head 和固定维护工作流，确认目标展开步骤报出 Lean 错误。只有维护作业明确为 `skipped` 且未执行步骤时才跳过较新的运行。较新成功或在途运行会阻止修订。
+
+修订预留与门户对旧审核的合并授权在同一条 MongoDB 记录上互斥。GitHub 按 PR 编号关闭整条 PR，接口没有预期 head 参数。门户保留原 PR 状态和分支，按预期默认分支 SHA 提交修订稿。完成时保存旧审核、原稿 SHA、目标摘要、PR 和失败运行，并等待独立审核。
+
+恢复先查默认分支历史。已发修订可能迟到时，恢复用相同预期 SHA 提交一个不改变文件的提交，两者只有一个能用同一父提交落地。已落地的签名修订继续登记，确认未写入则释放预留并返回冲突，证据未知时保留预留。该协议依赖默认分支历史持续向前和门户合并入口的授权检查。GitHub 的 PR head 与默认分支可独立更新，有绕过权限的仓库管理员受 GitHub 自身权限约束。
 
 有审核权限的调用者通过 `GET /api/v1/admin/problems/{id}/review` 取得 `manuscriptUrl` 和 `targetUrl`，分别打开同一发布提交的原稿和 Lean 命题。核对后向同一路径 `POST`，提交读取到的版本、原稿提交和命题摘要，以及每条原文与 Lean 的对应关系、双语说明和独立审核意见。站点绑定实际登录的审核者，生成原生审核记录并通过题仓维护 PR 交付。重复提交相同审核可继续中断的交付。固定目标或已提交的审核发生冲突时会返回错误。维护 PR 合入且默认分支演绎通过后，站点将题目标为就绪。解答者可提交 `lean/proofs/proposition/Solution.lean`。[审核 API 契约](src/publishing-openapi.json)
 
