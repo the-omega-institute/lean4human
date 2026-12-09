@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_http::expect;
 
 const PROOF_REPLAY: &str =
     "/api/v1/admin/problems/L4H-20261201-235959-CDEF-AddZero/proof-attempts/2/1/replay";
