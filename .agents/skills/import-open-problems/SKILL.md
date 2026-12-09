@@ -75,6 +75,10 @@ jq -en --slurpfile context review-context.json --slurpfile evidence evidence.jso
 
 来源审核发现冻结稿有误且审核尚未受理时，沿用原题号。使用具备 `problem.publish` 的身份向 `POST /api/v1/admin/problems/{id}/source-correction` 提交审核入口返回的 `revision`、`sourceRevision`、`targetDigest` 和校正内容。保存原请求和固定坐标。写入中断时重放相同请求或调用原 ID 的 `/recover`。取得新原稿提交后，由原评审者用当前坐标复核内容和 Lean 摘要，再提交审核。已受理的审核沿现有维护 PR 继续。[校正字段与状态](../../../api/src/publishing-openapi.json)
 
+编号前对比原文提问、同版定理或反例和后续解答的适用范围。例如第 10 题问所有正整数 h 时，原文对 h=2、3 的定理属于部分解答。另行核实后续引文的版本、常数和假设，在对应引文注明它实际证明的范围。检查原文反例是否已经否证完整的全称提问。[两种实际登记](https://github.com/the-omega-institute/lean4human/issues/549)
+
+永久题号冻结 `targetRegistration.kind`。确认类别错误时，先读回原题号、修订号、冻结提交和审核状态，检查全状态目录与原仓已有替代稿。沿同一清单保留原编号及原材料，准备未编号的正确草稿并独立复核。采用替代发布时，按原修订调用 `DELETE /api/v1/admin/problems/{id}` 封存旧记录，接口保留历史，当前没有恢复为有效题目的入口。读回旧记录为 `deleted` 后，按正确草稿的原 ID 和修订发布。遇到超时保留同一草稿和发布请求，读回实际状态。取得新题号后，把新旧两边的固定链接互相登记，沿新题冻结材料完成来源审核，再核对仅有一个同题的有效永久题号。[管理与发布接口](../../../api/src/publishing-openapi.json)
+
 发布验证器会在 `/leanStatement` 报告固定 Mathesis 校验器的诊断，例如 `forbidden construct: namespace`。文件目标中的 `namespace`、`section`、`end`、`attribute`、`set_option` 都会被拒绝。遇到 `invalid_lean_target` 时保留原请求与诊断，确认仍未编号再修改原候选。按服务端诊断修订原请求并沿原录入记录提交。下一次请求回执记录该修订是否通过。
 
 来源维护 PR 由 Lean4Human App 合入。应用在合并前为 `main` 安装 `Lean4Human App-only topic merges` 规则。排查未同步条目时，若原审核已受理且维护 PR 仍为草稿，核对原对象状态为 `submitted`，用同一审核身份向原 `POST /api/v1/admin/problems/{id}/review` 重放原请求。读回同一 PR 的草稿状态与 head。
