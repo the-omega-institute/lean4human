@@ -48,6 +48,7 @@ pub(crate) struct HonorMilestone {
 }
 
 impl HonorMilestone {
+    // verus-boundary 905a4e91cb1a4136db785ba22213ab3f3568f802960189a52057995ce9d61a7d Encode the BSON timestamp in RFC 3339 and attach the visibility returned by milestone_visibility.
     pub(crate) fn new(kind: MilestoneKind, at: Option<DateTime>) -> Result<Self> {
         Ok(Self {
             kind,
@@ -67,6 +68,7 @@ pub(crate) struct AccountHonors {
     milestones: Vec<HonorMilestone>,
 }
 
+// verus-boundary ac6b861069bb81b66f61b4952e5f4ae8e1691ed68e20e6fdbd27acea645e6549 Read the contributor actor index and project receipts, dated milestones and totals into the account response.
 pub(super) async fn proof_honors(
     app: &App,
     github_id: &str,
@@ -138,6 +140,7 @@ pub(super) async fn proof_honors(
 }
 
 /// Publish both summaries only while the binding observed before either read still matches.
+// verus-boundary 6234688731925da7eaba51cae6effbde7d524c09eb6cff04cf72f8bee8153701 Read both projections and recheck the current GitHub binding with contribution_access before returning JSON.
 pub(super) async fn collect_honors<ProofRead>(
     app: &App,
     session: &VerifiedBrowserSession,
@@ -181,6 +184,7 @@ where
     }))
 }
 
+// verus-boundary 2ae86baaec22633d3f14e92f2aa59a30c886c1ead44ab72e1ee5da91e172bfe5 Authenticate the HTTP request and dispatch the account's proof and paper reads.
 async fn account_honors(app: &App, headers: &HeaderMap) -> Result<Json<AccountHonors>> {
     let (_, session) = auth::verified_browser_session(app, headers)?;
     collect_honors(
@@ -201,6 +205,7 @@ async fn account_honors(app: &App, headers: &HeaderMap) -> Result<Json<AccountHo
         (status = 409, description = "Account or GitHub binding changed"),
         (status = 503, description = "Honors data unavailable")
     ))]
+// verus-boundary e8874e740d386f608a23bb3b3604f1ed1cbfa0abe6959b30e0b5a17d77bf4e41 Attach the HTTP no-store response header to the account honors reply.
 pub(crate) async fn read(State(app): State<App>, headers: HeaderMap) -> impl IntoResponse {
     (
         [(axum::http::header::CACHE_CONTROL, "no-store")],

@@ -28,13 +28,16 @@ pub(crate) struct ContributorQuery {
     locale: Option<String>,
 }
 
+// verus-boundary 4ccadf4e722c23228739ccb323e36db4ceb502685d864fba8e49d83f70fcd086 Parse a URL cursor, validate its components with contributor_cursor and create a BSON date.
 fn parse_before(cursor: &str) -> Result<(DateTime, &str)> {
     let (at, problem_id) = cursor.split_once(':').ok_or(BAD_QUERY)?;
     let millis = at.parse::<i64>().map_err(|_| BAD_QUERY)?;
-    if (at != "0" && !proofs::decimal(at))
-        || millis > i64::from(u32::MAX) * 1000
-        || !crate::problem_ids::valid(problem_id)
-    {
+    if !crate::catalog_policy::portal::contributor_cursor(
+        millis,
+        at == "0",
+        proofs::decimal(at),
+        crate::problem_ids::valid(problem_id),
+    ) {
         return Err(BAD_QUERY);
     }
     Ok((DateTime::from_millis(millis), problem_id))
@@ -75,6 +78,7 @@ pub(crate) struct IndexedWork {
 }
 
 impl IndexedWork {
+    // verus-boundary 5f29b65285afda32902014d64a2f97e5886bb5a8e8844e0f50c3ba04fa54d09b Project an ObjectId timestamp and the public problem ID to the index ordering tuple.
     fn cursor(&self) -> (Reverse<DateTime>, &str) {
         (Reverse(self.receipt.id.timestamp()), &self.problem_id)
     }
@@ -88,6 +92,7 @@ pub(crate) struct ContributorIndex {
 }
 
 impl ContributorIndex {
+    // verus-boundary 501caec829e81ef545aaf463b3fef9a9a1b7afae916736cc24f321e3b40a7a98 Reads the author's receipt projection and builds ordered works and verified six-counter totals, returning the profile data error on overflow.
     async fn load(store: &store::Store, github_id: &str, stamp: Option<Timestamp>) -> Result<Self> {
         let (receipts, rows) = proofs::author_catalog(store, github_id, stamp).await?;
         let mut works = Vec::new();
@@ -99,7 +104,9 @@ impl ContributorIndex {
                 continue;
             };
             let category = proofs::projected_category(&row.problem);
-            summary.add(category, receipt.record.verdict);
+            summary = summary
+                .with_receipt(category, receipt.record.verdict)
+                .ok_or(BAD_DATA)?;
             works.push(IndexedWork {
                 problem_id: row.problem_id().to_owned(),
                 receipt: receipt.clone(),
@@ -137,6 +144,7 @@ pub(crate) struct ContributorProfiles {
 }
 
 impl ContributorProfiles {
+    // verus-boundary 9f78d6ea4bcc9d653441d3f38ebe9da7230eed025a4336b48c63bdddd36c56c1 Initialize the actor's MongoDB handle and its empty profile cache.
     pub(crate) fn new(store: Arc<store::Store>) -> Self {
         Self {
             store,
@@ -145,9 +153,10 @@ impl ContributorProfiles {
         }
     }
 
+    // verus-boundary 07afed4bd64f2c0018fef12c2f4b757c9ecf8a97b9863c8f3b13a3d3740452c1 Observe the MongoDB stamp, apply profile_cache_hit and refresh the actor's cached index.
     async fn read(&mut self, github_id: String) -> Result<Arc<ContributorIndex>> {
         let stamp = honors_projection::stamp(&self.store, &github_id).await?;
-        if stamp.is_some() && stamp == self.stamp {
+        if crate::catalog_policy::portal::profile_cache_hit(stamp.is_some(), stamp == self.stamp) {
             if let Some(index) = self.profiles.get(&github_id) {
                 return Ok(index.clone());
             }
@@ -171,6 +180,7 @@ impl ContributorProfiles {
 impl Message<ReadAuthor> for ContributorProfiles {
     type Reply = Result<Arc<ContributorIndex>>;
 
+    // verus-boundary 6ccfd2eb540188ab593719118b3a33c0b7e0256b5aa8d0221f3cc76b26410c8a Forward a Kameo author query to the profile reader and return its reply.
     async fn handle(
         &mut self,
         author: ReadAuthor,
@@ -185,11 +195,13 @@ impl Message<ReadAuthor> for ContributorProfiles {
 impl Message<InvalidateProfiles> for ContributorProfiles {
     type Reply = ();
 
+    // verus-boundary 1805da43eada2a4141bf5e7dc407d5b902d131be9961a045c54a9b09f061adc1 Drop cached profile handles when the projection actor sends an invalidation.
     async fn handle(&mut self, _: InvalidateProfiles, _: &mut Context<Self, ()>) {
         self.profiles.clear();
     }
 }
 
+// verus-boundary 08bcd4c46d8991b7744cc56751bda040395d675d9aeed4a83225ee1dc514f01a Extract the contribution SHA and kind from a stored BSON literature reference.
 fn contribution_reference(problem: &Document) -> Option<(&str, &str)> {
     let reference = problem
         .get_array("references")
@@ -207,6 +219,7 @@ fn contribution_reference(problem: &Document) -> Option<(&str, &str)> {
     ))
 }
 
+// verus-boundary ed1b4eb26bd1e571b4c20dc2190b984de37f93fbc56bc293cab367ba3f45ff23 Join MongoDB records and use credited_contribution and public_literature to project the public page.
 async fn page_works(
     store: &store::Store,
     locale: &str,
@@ -271,9 +284,11 @@ async fn page_works(
             let problem = problems[work.problem_id.as_str()];
             let verified = claims.get(work.problem_id.as_str()).copied().filter(|sha| {
                 let matches = |receipt: &proofs::ProjectionReceipt| {
-                    receipt.record.proof_sha == *sha
-                        && receipt.record.verdict == work.decision
-                        && proofs::receipt_matches(problem, receipt)
+                    crate::catalog_policy::portal::credited_contribution(
+                        receipt.record.proof_sha == *sha,
+                        receipt.record.verdict == work.decision,
+                        proofs::receipt_matches(problem, receipt),
+                    )
                 };
                 matches(&work.receipt) || other_receipts.iter().any(matches)
             });
@@ -284,9 +299,11 @@ async fn page_works(
                 .unwrap_or(&work.problem_id)
                 .to_owned();
             let literature = problems::projected_literature(problem, locale, verified)?;
-            let has_literature = !literature.roles.is_empty()
-                || literature.origin.is_some()
-                || literature.contribution.is_some();
+            let has_literature = crate::catalog_policy::portal::public_literature(
+                !literature.roles.is_empty(),
+                literature.origin.is_some(),
+                literature.contribution.is_some(),
+            );
             Ok(ContributorWork {
                 problem_id: work.problem_id.clone(),
                 title,
@@ -328,6 +345,7 @@ async fn page_works(
         (status = 404, description = "No current first accepted solutions"),
         (status = 503, description = "Contributor data unavailable")
     ))]
+// verus-boundary 998fd9a95f59a644762a19e3ae2b1bc2a0b53b9bbac7015c54183ee41477a5a7 Decode the HTTP query and apply page_limit and page_end to the indexed actor reply.
 pub(crate) async fn read(
     State(app): State<App>,
     path: std::result::Result<Path<String>, PathRejection>,
@@ -348,7 +366,7 @@ pub(crate) async fn read(
         Some(value) if proofs::decimal(value) => value.parse::<usize>().map_err(|_| BAD_QUERY)?,
         _ => return Err(BAD_QUERY),
     };
-    if !(1..=50).contains(&limit) {
+    if !crate::catalog_policy::portal::page_limit(limit) {
         return Err(BAD_QUERY);
     }
     let before = query.before.as_deref().map(parse_before).transpose()?;
@@ -363,7 +381,7 @@ pub(crate) async fn read(
             .works
             .partition_point(|work| work.cursor() <= (Reverse(at), id))
     });
-    let end = (start + limit).min(index.works.len());
+    let end = crate::catalog_policy::portal::page_end(start, limit, index.works.len());
     let next_before = (end < index.works.len()).then(|| {
         let last = &index.works[end - 1];
         format!(

@@ -29,6 +29,7 @@ pub(crate) struct FileRoutes {
 const LEASE_MS: i64 = 120_000;
 
 impl FileRoutes {
+    // verus-boundary 8fd11550ec5e5ec384b203f893ce933d4b563ddef53b91dcca61b7362c8f95b0 Bind MongoDB and actor handles to a new UUID for this installation.
     pub(crate) fn new(
         app_id: &str,
         installation: &str,
@@ -44,6 +45,7 @@ impl FileRoutes {
         })
     }
 
+    // verus-boundary 847e3273cba58287c9e825a255b1d919fae6928d0c8df166dda50337178292f6 Acquire or renew the placement lease in MongoDB and resolve the named Kameo peer.
     pub(crate) async fn owner(&self) -> Result<FileOwner, ()> {
         let peer = self.network.peer().await?;
         let (actor, endpoint) = self
@@ -117,6 +119,7 @@ impl FileRoutes {
         }
     }
 
+    // verus-boundary 6b6cbd40f240c72f3fd20a6dbd06353e5e48696be088ca5e497494eb3d670014 Stop the registered actor and delete this incarnation's placement in MongoDB.
     pub(crate) async fn shutdown(&self) -> Result<(), ()> {
         if let Some((actor, _)) = self.host.get() {
             let stopped = actor.stop_gracefully().await;

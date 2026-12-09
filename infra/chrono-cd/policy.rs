@@ -6,6 +6,7 @@ use vstd::prelude::*;
 
 #[cfg(target_arch = "wasm32")]
 #[panic_handler]
+// verus-boundary 342ff23c8b81f8e593e0829fa065d32bc3c449397fbece59e96ac58e0762023b The wasm32 panic handler invokes the architecture trap required by the no_std artifact.
 fn panic(_: &core::panic::PanicInfo) -> ! {
     core::arch::wasm32::unreachable()
 }

@@ -9,6 +9,7 @@ struct CorrectionWorkspace {
     head_preparation: Vec<u8>,
 }
 
+// verus-boundary 6b71d3bdd6aa7a6afe36de4f75ae9b2b8cd620d5d3e7d5dfd5f4a04bf6e9d7da Collects the pinned registry, target, original manuscript and branch head from GitHub for the correction check.
 async fn correction_workspace(
     reader: &ReadSession<'_>,
     repo: &Repository,
@@ -35,15 +36,17 @@ async fn correction_workspace(
         file(reader, repo, PUBLICATION_README, &workspace.head),
     )?;
     require(
-        supports_site_review(&workspace.registry)
-            && workspace.registry["targets"]
+        crate::repository_policy::correction_target(
+            workspace.registry["targets"]
                 .as_object()
-                .is_some_and(|rows| rows.len() == 1)
-            && workspace.registry["targets"][TARGET_ID]["state"] == "preparing"
-            && workspace
+                .map_or(0, |rows| rows.len()),
+            workspace.registry["targets"][TARGET_ID]["state"] == "preparing",
+            workspace
                 .registry
                 .get("primary")
                 .is_none_or(|primary| primary == TARGET_ID),
+            supports_site_review(&workspace.registry),
+        ),
         WORKSPACE,
     )?;
     require(
@@ -61,13 +64,17 @@ async fn correction_workspace(
 }
 
 impl CorrectionWorkspace {
+    // verus-boundary 6f7235bd2941af774c77b44c8b8aa66d66f247a0e3703e7cffe836898c8f3a19 Compares serialized registry and manuscript bytes and passes the observations to original_workspace.
     fn original(&self, old: &Frozen) -> bool {
-        self.workspace.registry["targets"][TARGET_ID] == self.old_entry
-            && self.head_manuscript == publication_manuscript(old, &self.manuscript)
-            && self.head_preparation == self.preparation
+        crate::repository_policy::original_workspace(
+            self.workspace.registry["targets"][TARGET_ID] == self.old_entry,
+            self.head_manuscript == publication_manuscript(old, &self.manuscript),
+            self.head_preparation == self.preparation,
+        )
     }
 }
 
+// verus-boundary 96c974de432f320fda06e3d99716b9c8397ad34e68762ecb9612cc7218937a81 Loads the live workspace and applies correction_admissible before accepting a manuscript-only change.
 pub(in crate::provisioning) async fn check_source_correction(
     reader: &ReadSession<'_>,
     repo: &Repository,
@@ -77,13 +84,16 @@ pub(in crate::provisioning) async fn check_source_correction(
 ) -> Result<(), Failure> {
     let current = correction_workspace(reader, repo, verified, old).await?;
     require(
-        current.original(old)
-            && current.head_manuscript != publication_manuscript(corrected, &current.manuscript)
-            && lean_file(old) == lean_file(corrected),
+        crate::repository_policy::correction_admissible(
+            current.original(old),
+            current.head_manuscript != publication_manuscript(corrected, &current.manuscript),
+            lean_file(old) == lean_file(corrected),
+        ),
         WORKSPACE,
     )
 }
 
+// verus-boundary f949295cde752a7737c02e25912f4c9ac31e9a73748fdb8b844f3c096d22a270 Commits corrected documents and reads GitHub ancestry, signed author, files and registration before persisting their revision.
 pub(in crate::provisioning) async fn apply_source_correction(
     session: &Session<'_>,
     repo: &Repository,

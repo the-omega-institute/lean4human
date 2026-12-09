@@ -9,6 +9,7 @@ use summer::tracing::{event, Level};
 use uuid::Uuid;
 
 /// A completed operation. Callers supply stable names so the same query works across replicas.
+// verus-boundary da8243c96429388d08c20148fb667729f0e2f4fdac7a205f3a4bc5ac408fc37e Emits the measured monotonic duration and the caller's operation and outcome to tracing.
 pub(crate) fn operation_timing(operation: &'static str, outcome: &'static str, started: Instant) {
     let duration_ms = started.elapsed().as_secs_f64() * 1000.0;
     event!(
@@ -20,6 +21,7 @@ pub(crate) fn operation_timing(operation: &'static str, outcome: &'static str, s
     );
 }
 
+// verus-boundary f65cefd57c23bfed302bea27c1fd1ad6d7a67e167da1f1f46cc30d96df6e172f Awaits the supplied operation, records its latency and result label, and returns the original result.
 pub(crate) async fn timed_result<T, E>(
     operation: &'static str,
     work: impl std::future::IntoFuture<Output = Result<T, E>>,
@@ -34,6 +36,7 @@ pub(crate) async fn timed_result<T, E>(
     result
 }
 
+// verus-boundary a0f2b7c54fee3d37b76f87329bf802cb1dcbf676635250068f231888ec7b1cf5 Reads matched Axum routes and credential-header presence, assigns a request ID and emits the level and diagnostic payload selected by request_log.
 pub(super) async fn request(request: Request, next: Next) -> Response {
     let started = Instant::now();
     let request_id = Uuid::new_v4().to_string();
@@ -72,30 +75,32 @@ pub(super) async fn request(request: Request, next: Next) -> Response {
             event!($level, event = "http_request", %request_id, method, route, status = status.as_u16(), duration_ms $(, $field)*)
         };
     }
-    if let (401 | 403, Some((identity_header_present, delegation_header_present))) =
-        (status.as_u16(), credential_headers)
-    {
-        completion!(
-            Level::WARN,
-            identity_header_present,
-            delegation_header_present
-        );
-    } else if let Some(failure) = response
-        .extensions()
-        .get::<crate::problems::CatalogFailure>()
-    {
-        let catalog_stage = failure.stage;
-        let error_kind = failure.kind;
-        let mongodb_code = failure.code;
-        completion!(Level::ERROR, catalog_stage, error_kind, mongodb_code);
-    } else if status.is_server_error() {
-        completion!(Level::ERROR);
-    } else if status.is_client_error() {
-        completion!(Level::WARN);
-    } else if status.is_success() && route == "/api/healthz" {
-        completion!(Level::DEBUG);
-    } else {
-        completion!(Level::INFO);
+    use crate::runtime_policy::RequestLog;
+    match crate::runtime_policy::request_log(
+        status.as_u16(),
+        credential_headers,
+        response
+            .extensions()
+            .get::<crate::problems::CatalogFailure>(),
+        route == "/api/healthz",
+    ) {
+        RequestLog::Credentials((identity_header_present, delegation_header_present)) => {
+            completion!(
+                Level::WARN,
+                identity_header_present,
+                delegation_header_present
+            );
+        }
+        RequestLog::Catalog(failure) => {
+            let catalog_stage = failure.stage;
+            let error_kind = failure.kind;
+            let mongodb_code = failure.code;
+            completion!(Level::ERROR, catalog_stage, error_kind, mongodb_code);
+        }
+        RequestLog::Error => completion!(Level::ERROR),
+        RequestLog::Warning => completion!(Level::WARN),
+        RequestLog::Debug => completion!(Level::DEBUG),
+        RequestLog::Info => completion!(Level::INFO),
     }
     response
 }

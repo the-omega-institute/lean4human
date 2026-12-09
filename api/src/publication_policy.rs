@@ -154,6 +154,8 @@ pub(crate) fn confirmed_objection_credit(
 pub(crate) mod assignment;
 #[path = "papers/execution_policy.rs"]
 pub(crate) mod paper_execution;
+#[path = "publication_policy/paper_workflow.rs"]
+pub(crate) mod paper_workflow;
 #[path = "publication_policy/revisions.rs"]
 pub(crate) mod revisions;
 

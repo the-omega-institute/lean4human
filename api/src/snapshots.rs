@@ -31,6 +31,7 @@ struct Snapshots<T> {
 }
 
 impl<T> Default for Snapshots<T> {
+    // verus-boundary cd1bcdaf1fde88002c48072caa17fa681b92efa68bfd1e9ed138607b6065f939 Initialize empty storage for the Kameo snapshot and its last attempted clock window.
     fn default() -> Self {
         Self {
             latest: None,
@@ -40,25 +41,27 @@ impl<T> Default for Snapshots<T> {
 }
 
 impl<T> Snapshots<T> {
+    // verus-boundary e61b4358aec89f7606832e51d2ca91e5388366cd0e829df351336a43e439df3c Claim the window with claim_snapshot_window and install the value returned by the async source.
     async fn update(&mut self, at: DateTime, load: impl Future<Output = Result<T>>) -> Result<()> {
         let window = at.timestamp_millis().div_euclid(WINDOW_MS);
-        if self.attempted_window.is_some_and(|last| last >= window) {
+        if !crate::catalog_policy::portal::claim_snapshot_window(&mut self.attempted_window, window)
+        {
             return Ok(());
         }
-        self.attempted_window = Some(window);
         self.latest = Some(load.await?);
         Ok(())
     }
 
+    // verus-boundary a71bb5a56851e7ff9d98ced50112726aa7bee1804ad8f26c0aab1fdb1f4a8118 Convert the BSON timestamp using advances_window and window_delay for the Tokio timer.
     fn until_next(&self, now: DateTime) -> Duration {
         let millis = now.timestamp_millis();
-        if self
-            .attempted_window
-            .is_none_or(|last| last < millis.div_euclid(WINDOW_MS))
-        {
+        if crate::catalog_policy::advances_window(
+            self.attempted_window,
+            millis.div_euclid(WINDOW_MS),
+        ) {
             return Duration::ZERO;
         }
-        Duration::from_millis((WINDOW_MS - millis.rem_euclid(WINDOW_MS)) as u64)
+        Duration::from_millis(crate::catalog_policy::portal::window_delay(millis))
     }
 }
 
@@ -69,6 +72,7 @@ impl<S: SnapshotSource> Actor for PeriodicSnapshot<S> {
     type Args = S;
     type Error = Infallible;
 
+    // verus-boundary 2accd1eaa5245ae2f9ee1a319c292ea195681219fcbed942a438897925dc1a0b Initialize the Kameo actor and schedule its first snapshot read.
     async fn on_start(source: S, actor: ActorRef<Self>) -> std::result::Result<Self, Infallible> {
         let mut board = Self {
             source,
@@ -79,6 +83,7 @@ impl<S: SnapshotSource> Actor for PeriodicSnapshot<S> {
         Ok(board)
     }
 
+    // verus-boundary 18d936de6afa86c4832b820b00ef4ed2accf38ac62e48b1c2743f4bd083ee25a Abort and join the outstanding Tokio wakeup during Kameo shutdown.
     async fn on_stop(
         &mut self,
         _: WeakActorRef<Self>,
@@ -93,23 +98,28 @@ impl<S: SnapshotSource> Actor for PeriodicSnapshot<S> {
 }
 
 impl<S: SnapshotSource> PeriodicSnapshot<S> {
+    // verus-boundary 55a7b7264c983bf733d95801a830bc7aa5eeed38e3af499225e8b75d67411d09 Store a completed source snapshot in the Kameo actor mailbox state.
     pub(super) fn replace(&mut self, snapshot: S::Snapshot) {
         self.snapshots.latest = Some(snapshot);
     }
 
+    // verus-boundary e45b801f96df6250df73ad6aade757c2b1c32fcffd64d5c4edffb0c47a5ef6fd Borrow the actor's most recently published snapshot for a read message.
     pub(super) fn latest(&self) -> Option<&S::Snapshot> {
         self.snapshots.latest.as_ref()
     }
 
+    // verus-boundary cd6251e274bcb9fafad438130b8eef405bf06523a36fad81ae07744e0d025f51 Lend the stored snapshot to the Kameo vote-update handler.
     pub(super) fn latest_mut(&mut self) -> Option<&mut S::Snapshot> {
         self.snapshots.latest.as_mut()
     }
 
+    // verus-boundary 3025c8a706249f2c874e5e3f8e108936744c120f676d0bc2e6e1a33cd9d22e02 Time the async source read and forward it to the snapshot cache.
     async fn refresh(&mut self, at: DateTime) -> Result<()> {
         let load = crate::logging::timed_result(S::TIMING_OPERATION, self.source.load(at));
         self.snapshots.update(at, load).await
     }
 
+    // verus-boundary daa55b61d87544b6da19a5a5ae09ac0dc1523ed8f0b2f18a0a66851f50d2c618 Attempt a timed refresh and schedule a wakeup using a weak Kameo reference.
     async fn refresh_and_schedule(&mut self, actor: &ActorRef<Self>) {
         if let Err(error) = self.refresh(DateTime::now()).await {
             tracing::warn!(
@@ -133,6 +143,7 @@ impl<S: SnapshotSource> PeriodicSnapshot<S> {
 impl<S: SnapshotSource> Message<Refresh> for PeriodicSnapshot<S> {
     type Reply = ();
 
+    // verus-boundary 35502ecd6b3329b4c6c1ebeb65a58bb74f4d6375100e0e2e3c6b4253164e91fe Forward a timer message to the actor refresh and scheduling adapter.
     async fn handle(&mut self, _: Refresh, context: &mut Context<Self, ()>) {
         self.refresh_and_schedule(context.actor_ref()).await;
     }
@@ -144,6 +155,7 @@ where
 {
     type Reply = Result<S::Snapshot>;
 
+    // verus-boundary 3d0b449f062a1bdf51d24ab39e575e49bdfd52f40fac37332839607d6f2da7ec Clone the last value or return the wire error for an unavailable Kameo source.
     async fn handle(&mut self, _: GetSnapshot, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
         self.latest().cloned().ok_or(S::UNAVAILABLE)
     }
