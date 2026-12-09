@@ -96,6 +96,8 @@
 - 显示已发布目标的已验证证明与否证，同一仓库和 PR 只显示一条。题名跟随账户页语言。每条链接到已就绪的题目、PR、通过验证的提交和原验证运行的具体尝试。
 - 重复记录不会跨页重复显示，后续失败不会移除先前已通过的证据。解绑保留公开证明的署名。[需求 #10](https://github.com/the-omega-institute/lean4human/issues/10)
 
+- 登录用户能分辨当前绑定账号的哪一条已验证 PR 含有首解。根据题库登记的已接纳回执选择证据。同一人即使没有绑定 GitHub，也能从账号进入本人论文贡献、额度与申诉。[个人贡献 #504](https://github.com/the-omega-institute/lean4human/issues/504)
+
 ## 按被接纳的首解题数比较贡献者
 
 `lean4human/proof-contributor-leaderboard`
@@ -104,6 +106,8 @@
 - 桌面并排展示两个榜，窄屏上下排列。每榜独立展示本类首解题数大于零的前 100 位贡献者，同一人可以同时入围。名次从 1 开始，按本类题数降序、GitHub 数字 ID 升序排列，显示用户名和本类题数。两个榜共用更新时间，各自显示空榜提示。题目详情链接首解的原 PR 和合入提交。[双榜路线图 #297](https://github.com/the-omega-institute/lean4human/issues/297)
 - 榜单按已发布题目的“原文表述”拆分首解。“原文已证”（`proved-in-source`）归入原文已证榜，“猜想”（`conjecture`）和“开放问题”（`open-question`）归入猜想或开放问题榜。每题最多计入一榜一次。缺少对应标注或同时标了两类时只计首解总数。各榜分别从全部贡献者中取前 100 人。公开 v1 接口同时提供两个分类榜和原有总榜数据。下一次快照使用最新表述。[原文分类 #272](https://github.com/the-omega-institute/lean4human/issues/272)
 - 网站在服务启动时和 UTC 每小时的第 0、10、20、30、40、50 分生成快照，无人访问时也会更新。页面打开后立即取榜，此后通过 `/api/v1/leaderboard/live` 接收成功发布的新快照，重连时取得当前值。显示最近成功快照的时间。刷新失败时保留上次榜单和时间，提示读者可以重试。成功读取零条记录时显示空榜。[路线图 #252](https://github.com/the-omega-institute/lean4human/issues/252)
+
+- 英文和中文分类榜的贡献者行可打开本分类的一道代表题，显示已验证的证明或否证。从该作者在本类的题中按回执时间降序、题号升序挑选。旧快照缺少代表题时仍显示上榜人数与题数，访客在当前题页核对原 PR 和运行。[代表作 #503](https://github.com/the-omega-institute/lean4human/issues/503)
 
 ## 在公开、个人及组织空间讨论
 
@@ -214,6 +218,8 @@
 - 命题账本 `GET /api/v1/problems/overview` 在所有 API 副本上按同一主键读取 MongoDB 中已发布的物化视图。后台在启动及 UTC 整十分钟边界尝试发布，每个窗口至多成功一次。每次一起发布公开命题总数、待证数、已证数、已否证数、按 GitHub 数字 ID 去重的已铭刻发现者人数，以及本次成功读取源数据的 UTC 开始时间 `updatedAt`（RFC 3339）。刷新失败时沿用上一次发布的计数与时间。还没有已发布结果或点读失败时返回 503。首页与独立中英文故事页（`/{locale}/story`）的命题账本概览条通过 `/api/v1/problems/overview/live` 同步已发布统计并展示原始快照时间，将总题数链向全部题库、已铭刻发现者链向贡献榜（`/{locale}/leaderboard`），与题库、详情、贡献页及用户中心共同围绕“数学发现是掘金，首证永久铭刻发现者名字”呈现完整叙事与首证铭牌，并保持文献原作者与本站首证发现者的诚实区分。[品牌故事与铭刻路线图 #260](https://github.com/the-omega-institute/lean4human/issues/260) · [首证铭刻 API #263](https://github.com/the-omega-institute/lean4human/issues/263) · [品牌视觉与故事页 #264](https://github.com/the-omega-institute/lean4human/issues/264) · [公开聚合 Actor 与账本概览路线图 #288](https://github.com/the-omega-institute/lean4human/issues/288) · [聚合 Actor #289](https://github.com/the-omega-institute/lean4human/issues/289) · [账本概览条重构 #290](https://github.com/the-omega-institute/lean4human/issues/290) · [3D 数学观测台与视觉升级路线图 #323](https://github.com/the-omega-institute/lean4human/issues/323) · [几何内核 #324](https://github.com/the-omega-institute/lean4human/issues/324) · [3D 观测台引擎 #325](https://github.com/the-omega-institute/lean4human/issues/325) · [空间视觉升级 #326](https://github.com/the-omega-institute/lean4human/issues/326)
 - 首页与故事页 Hero 的全幅黑曜石背景将单个数学结构悬于暖金星盘中央。每次访问随机排列源自 `trureturing-books` 的四种结构：Clifford–Hopf 纤维丛（`hopf`）、极小圆弧测地体（`arc-cell`）、8 字克莱因—莫比乌斯浸入曲面（`klein`）和黄金谐波球与 `Cl(3,0)` 格雷立方（`golden-breath`）。每轮各展示一次，下一轮的首个结构与上一轮末尾不同。每件主体稳定展示约 14 秒，再用约 1.6 秒依次淡出、让金色星盘短暂亮起、淡入下一件。每帧至多绘制一个结构，交接的短暂停顿中主体完全消隐。WebGL2 与 Canvas2D 后备渲染共用顺序和时序，支持桌面被动指针视差，并在 Hero 离屏或标签页隐藏时暂停。启用 `prefers-reduced-motion: reduce` 时只渲染随机选定的静态首帧。背景无边框、HUD、介绍文本或手动控件。首页 Hero 省略单题首证铭牌，让实时命题账本与「AI 一键参与」更早进入首屏。 [全幅 3D 背景与首屏重塑 #335](https://github.com/the-omega-institute/lean4human/issues/335) · [单主体随机轮换 #339](https://github.com/the-omega-institute/lean4human/issues/339)
 
+- 访客从公开题页携带题号、来源或首解证据报告归属问题。具备证明复核权限的调用者可按受保护分支历史和固定目标的核验回执重建首解归属。证据不足或原归属并发变化时保全现有记录。论文行为投诉与个人申诉分别在论文详情和本人账号办理。[归属与申诉 #505](https://github.com/the-omega-institute/lean4human/issues/505)
+
 ## 组织权限
 
 六个已登记的动作可单独设置网页角色、Agent Key 角色和服务账号授权。新动作的三类授权初始均为空。服务账号默认没有授权，每个动作显示 `<permissionNamespace>:<动作 ID>` 的令牌 scope。现有角色覆盖保留升级前对应渠道的权限，原发布授权及 scope 继续生效。当前组织管理员可以为每个动作授予或撤销经过核验的本组织活跃账号。下一次机器请求必须满足令牌范围、当前授权、附加的自动化声明条件和资源约束。
@@ -245,3 +251,5 @@
 - 账号中的 Agent 活动页按已核验的签发方和主体显示本人论文投稿、有效派单、已交核验和已分配题号。旧记录按可核实字段展示。
 - 版本与评论保存在站内。普通用户可公开定位纠错、引用直接前版的评论、接手修订。管理员配置正整数支持票数，默认三票，每版采用提交时的值。同一执行决定最多选出一个版本，新版重新接受独立核验。胜出版本引用的纠错按账号记分。
 - 接纳及经复核成立的纠错可获论文积分。新规则下每张超时未交的单扣一分，重放只计一次，余额可以为负。系统提前撤销的有效派单免扣。余额至少三分可有两篇待核验清单。具备 `paper.moderate` 的治理者可记录证据、降级或禁用论文参与，下达处分后本人可申诉。[需求 #360](https://github.com/the-omega-institute/lean4human/issues/360) · [设计与交付路线图](../docs/paper-inventories.zh.md)
+
+- 登录用户可以在本人论文活动中看到实际记分的轮次、已采纳的纠错角色及适用的超时记录。论文的独立核验身份按本人权限读取。公开履历保留原有代号及汇总结果。[个人贡献 #504](https://github.com/the-omega-institute/lean4human/issues/504)

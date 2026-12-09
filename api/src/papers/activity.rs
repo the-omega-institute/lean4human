@@ -7,8 +7,24 @@ fn timestamp(value: DateTime) -> Result<String> {
 }
 
 fn entry(row: &Document) -> Result<Value> {
-    let mut item = summary(row)?;
     let owner = row.get_bool("isOwner").map_err(|_| DATA)?;
+    let readable = owner
+        || PUBLIC_STATES.contains(&row.get_str("status").map_err(|_| DATA)?)
+        || corrections::comments_public(row);
+    let earned = row.get_bool("earnedCredit").map_err(|_| DATA)?;
+    let correction = row.get_bool("creditedCorrection").map_err(|_| DATA)?;
+    let missed = row.get_i64("missedAssignments").map_err(|_| DATA)?;
+    if !publication_policy::activity_context(
+        readable,
+        row.get_document("vote").is_ok(),
+        row.get_document("ticket").is_ok(),
+    ) {
+        return Ok(json!({
+            "id":id(row)?, "balanceOnly":true, "receipts":[],
+            "earnedCredit":earned, "creditedCorrection":correction, "missedAssignments":missed,
+        }));
+    }
+    let mut item = summary(row)?;
     let review = row
         .get_document("vote")
         .ok()
@@ -38,11 +54,10 @@ fn entry(row: &Document) -> Result<Value> {
             )
         })
         .collect::<Result<Vec<_>>>()?;
-    item["canReadPaper"] = json!(
-        owner
-            || PUBLIC_STATES.contains(&row.get_str("status").map_err(|_| DATA)?)
-            || corrections::comments_public(row)
-    );
+    item["canReadPaper"] = json!(readable);
+    item["earnedCredit"] = json!(earned);
+    item["creditedCorrection"] = json!(correction);
+    item["missedAssignments"] = json!(missed);
     item["createdAt"] = json!(submitted_at(row)?);
     item["submission"] = json!(owner.then(
         || json!({"attribution":match row.get_str("submissionChannel") {
@@ -68,8 +83,14 @@ pub(super) async fn read(
     let (issuer, subject, _) = auth::paper_principal(&a, &h, &Method::GET, false).await?;
     let key = account_key(&issuer, &subject);
     let now = DateTime::now();
-    let mut filter = doc! {"$or":[{"owner":&key},{"votes.account":&key},
-    {"status":{"$in":community::REVIEWABLE.to_vec()},"tickets":{"$elemMatch":{"account":&key,"expiresAt":{"$gt":now}}}}]};
+    let facts = community::round_credits(&key, now);
+    let mut matches = facts.matches;
+    matches.extend([
+        doc! {"owner":&key},
+        doc! {"votes.account":&key},
+        doc! {"status":{"$in":community::REVIEWABLE.to_vec()},"tickets":{"$elemMatch":{"account":&key,"expiresAt":{"$gt":now}}}},
+    ]);
+    let mut filter = doc! {"$or":matches};
     if let Some(before) = q.before {
         let cursor = ObjectId::parse_str(before)
             .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "invalid_activity_cursor"))?;
@@ -83,10 +104,14 @@ pub(super) async fn read(
     {"$in":["$status",community::REVIEWABLE.to_vec()]},{"$eq":["$$t.account",&key]},{"$gt":["$$t.expiresAt",now]}]}}}};
     let receipts = doc! {"$filter":{"input":{"$ifNull":["$planResults",[]]},"as":"r",
     "cond":{"$and":[&own,{"$eq":["$$r.kind","create"]}]}}};
+    let credited_correction =
+        doc! {"$and":[&facts.earned, {"$in":[&key,{"$ifNull":["$commentAuthors",[]]}]}]};
     let mut rows: Vec<Document> = collection(&a).await?.aggregate([
         doc! {"$match":filter}, doc! {"$sort":{"_id":-1}}, doc! {"$limit":PAGE as i64 + 1},
-        doc! {"$project":{"title":1,"status":1,"decisionSlot":1,"pointCount":1,"isOwner":own,"submissionChannel":1,"vote":vote,"ticket":ticket,"receipts":receipts}},
-        doc! {"$project":{"title":1,"status":1,"decisionSlot":1,"pointCount":1,"isOwner":1,"submissionChannel":1,"ticket.expiresAt":1,"ticket.issuedAt":1,
+        doc! {"$project":{"title":1,"status":1,"decisionSlot":1,"pointCount":1,"isOwner":own,"submissionChannel":1,"vote":vote,"ticket":ticket,"receipts":receipts,
+            "earnedCredit":facts.earned,"creditedCorrection":credited_correction,"missedAssignments":facts.missed}},
+        doc! {"$project":{"title":1,"status":1,"decisionSlot":1,"pointCount":1,"isOwner":1,"submissionChannel":1,
+            "earnedCredit":1,"creditedCorrection":1,"missedAssignments":1,"ticket.expiresAt":1,"ticket.issuedAt":1,
             "vote.recordedAt":1,"vote.approved":1,"vote.report.coverage":1,"vote.report.objectionResponse":1,
             "receipts.locator":1,"receipts.problemId":1,"receipts.publicationStage":1}}
     ]).await?.try_collect().await?;

@@ -41,6 +41,24 @@ test('keeps the independent order of both rankings and displays either category 
   }
 })
 
+test('keeps only public representative evidence and still ranks rows with no usable representative', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: start })
+  const row = first.formalizations[0]
+  const representative = { problemId: 'L4H-20261207-133000-2ABC-First-Solution', verdict: 'disproved' }
+  const supplied = {
+    ...first,
+    formalizations: [{ ...row, representative: { ...representative, internalNote: 'discard' } }],
+    openResolutions: [{ ...row, representative: { ...representative, problemId: '../private' } }],
+  }
+  const events = observation()
+  const initial = events.take()
+  const board = watchLeaderboard(events.publish, async () => Response.json(supplied))
+  t.after(board.stop)
+  assert.deepEqual(await initial, { status: 'ready', snapshot: {
+    ...first, formalizations: [{ ...row, representative }], openResolutions: [row],
+  } })
+})
+
 test('a missing category or invalid count in either ranking preserves the previous pair', async t => {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: start })
   const entry = first.formalizations[0]

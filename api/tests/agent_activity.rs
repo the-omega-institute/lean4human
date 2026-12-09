@@ -42,6 +42,10 @@ async fn activity_reads_only_current_assignments_own_votes_and_author_receipts()
     carol["coverage"] = json!("Only Carol's private coverage");
     expect(&app, M::POST, CAST, &agent("carol"), carol, 200).await;
 
+    assert_eq!(
+        activity(&app, &bob).await["papers"][0]["earnedCredit"],
+        false
+    );
     let receipt = format!("{ACTIVITY}/{}/review", paper["id"].as_str().unwrap());
     let mine = expect(&app, M::GET, &receipt, &bob, Value::Null, 200).await;
     assert_eq!(mine, json!({"report":report}));
@@ -102,6 +106,68 @@ async fn activity_reads_only_current_assignments_own_votes_and_author_receipts()
     let public = activity(&app, &bob).await;
     assert_eq!(public["papers"][0]["canReadPaper"], true);
     assert_eq!(public["papers"][0]["receipts"], json!([]));
+    let account = |who: &str| sha256(&json!(["https://issuer.test", who]).to_string());
+    let corrector = account("corrector");
+    let expired = account("expired");
+    let correction_user = browser(&app, "corrector", None);
+    let late_user = browser(&app, "expired", None);
+    let round = ObjectId::parse_str(paper["id"].as_str().unwrap()).unwrap();
+    // Only a durable award makes the corrector's result visible. A pending
+    // candidate can already carry commentAuthors and qualifiedCredits.
+    rounds
+        .update_one(
+            doc! {"_id":round},
+            doc! {"$set":{
+                "commentAuthors":[&corrector],"qualifiedCredits":[&corrector]
+            }},
+        )
+        .await
+        .unwrap();
+    assert_eq!(activity(&app, &correction_user).await["papers"], json!([]));
+    rounds.update_one(doc! {"_id":round}, doc! {"$set":{
+        "credits":[&corrector,&corrector],
+        "tickets":[{"account":&expired,"timeoutPenalty":1,"expiresAt":DateTime::from_millis(1)}],
+        format!("reviewTimeouts.{expired}"):1_i64
+    }}).await.unwrap();
+    let corrected = activity(&app, &correction_user).await;
+    let my_row = &corrected["papers"][0];
+    assert_eq!(my_row["earnedCredit"], true);
+    assert_eq!(my_row["creditedCorrection"], true);
+    assert_eq!(my_row["missedAssignments"], 0);
+    assert_eq!(my_row["review"], Value::Null);
+    let missed = activity(&app, &late_user).await;
+    assert_eq!(missed["papers"][0]["missedAssignments"], 2);
+    assert_eq!(missed["papers"][0]["earnedCredit"], false);
+    assert_eq!(missed["papers"][0]["creditedCorrection"], false);
+    for private_key in [&corrector, &expired] {
+        assert!(!corrected.to_string().contains(private_key));
+        assert!(!missed.to_string().contains(private_key));
+    }
+    let anonymous = expect(
+        &app,
+        M::GET,
+        &format!("{PAPERS}/{round}"),
+        &HeaderMap::new(),
+        Value::Null,
+        200,
+    )
+    .await;
+    for field in ["earnedCredit", "creditedCorrection", "missedAssignments"] {
+        assert!(anonymous.get(field).is_none());
+    }
+
+    rounds
+        .update_one(
+            doc! {"_id":round},
+            doc! {"$set":{"status":"returned","title":"Restricted title"}},
+        )
+        .await
+        .unwrap();
+    let restricted = activity(&app, &correction_user).await;
+    assert_eq!(restricted["papers"][0]["balanceOnly"], true);
+    assert_eq!(restricted["papers"][0]["earnedCredit"], true);
+    assert!(restricted["papers"][0].get("status").is_none());
+    assert!(!restricted.to_string().contains("Restricted title"));
     expect(&app, M::GET, ACTIVITY, &HeaderMap::new(), Value::Null, 401).await;
     let mut switched = alice.clone();
     switched.insert("x-chrono-expected-subject", "bob".parse().unwrap());

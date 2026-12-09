@@ -1,4 +1,5 @@
 use super::*;
+use axum::http::Method;
 
 impl Registration {
     pub(super) async fn solution_record(
@@ -23,6 +24,18 @@ impl Registration {
         problem: &Document,
         first: &receipt::FirstSolution,
     ) -> Result<()> {
+        self.store_first_solution(app, problem, first, None).await
+    }
+
+    // A review may replace only the exact prior pointer it read for this frozen target.
+    // Ordinary writes only fill a missing pointer or confirm the same solution.
+    async fn store_first_solution(
+        &self,
+        app: &App,
+        problem: &Document,
+        first: &receipt::FirstSolution,
+        reviewed: Option<&Document>,
+    ) -> Result<()> {
         let records = app.store.db.collection(store::PROOF_RECORDS);
         let record = self
             .solution_record(&records, first)
@@ -39,6 +52,10 @@ impl Registration {
             "target.baselineSha": &self.baseline_sha,
             "$or": [{"acceptedSolution": {"$exists": false}}, {"acceptedSolution": &accepted}],
         });
+        if let Some(previous) = reviewed {
+            target.remove("$or");
+            target.insert("acceptedSolution", previous.clone());
+        }
         let saved = app
             .store
             .problems()
@@ -87,6 +104,19 @@ pub(crate) async fn recover_accepted_solutions(app: &App) -> Result<()> {
 
 async fn recover_problem(app: &App, problem: &Document) -> Result<()> {
     let registration = Registration::read(problem)?;
+    if let Some(first) = canonical_first_solution(app, problem, &registration).await? {
+        registration
+            .save_first_solution(app, problem, &first)
+            .await?;
+    }
+    Ok(())
+}
+
+async fn canonical_first_solution(
+    app: &App,
+    problem: &Document,
+    registration: &Registration,
+) -> Result<Option<receipt::FirstSolution>> {
     let repository = registration
         .repository_id
         .parse()
@@ -103,16 +133,55 @@ async fn recover_problem(app: &App, problem: &Document) -> Result<()> {
         .map_err(merge_check_error)?;
     let inbox = app.store.proof_attempts().await?;
     let records = app.store.db.collection(store::PROOF_RECORDS);
-    if let Some(first) = registration
+    registration
         .first_solution(&access, slug, inbox, &base, true, Some(&records))
         .await
-        .map_err(merge_check_error)?
-    {
-        registration
-            .save_first_solution(app, problem, &first)
-            .await?;
+        .map_err(merge_check_error)
+}
+
+// The reviewer can request a fresh comparison but cannot choose an author, receipt or merge.
+pub(super) async fn reconcile(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Path(identifier): Path<String>,
+    body: Bytes,
+) -> Result<Json<Value>> {
+    auth::publisher(&app, &headers, Method::POST, &permissions::REVIEW_PROOFS).await?;
+    if !body.is_empty() {
+        return Err(invalid("unexpected_reconciliation_body"));
     }
-    Ok(())
+    let filter = ready_problem_filter(&identifier).ok_or_else(|| invalid("invalid_problem_id"))?;
+    let problem = app
+        .store
+        .problems()
+        .await?
+        .find_one(filter)
+        .collation(identifier_collation())
+        .await?
+        .ok_or(MISSING)?;
+    reconcile_observed(&app, &problem).await.map(Json)
+}
+
+pub(super) async fn reconcile_observed(app: &App, problem: &Document) -> Result<Value> {
+    let registration = Registration::read(problem)?;
+    let first = tokio::time::timeout(
+        RECEIPT_TIMEOUT,
+        canonical_first_solution(app, problem, &registration),
+    )
+    .await
+    .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, VERIFICATION_TIMED_OUT))??
+    .ok_or(CHANGED)?;
+    let previous = problem
+        .get("acceptedSolution")
+        .map(|value| value.as_document().ok_or(CHANGED))
+        .transpose()?;
+    registration
+        .store_first_solution(app, problem, &first, previous)
+        .await?;
+    Ok(json!({
+        "problemId": registration.problem_id, "pullRequestNumber": first.number.to_string(),
+        "githubId": first.owner, "mergeSha": first.merge
+    }))
 }
 
 impl receipt::Attempt<'_> {

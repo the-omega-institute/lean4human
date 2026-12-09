@@ -109,7 +109,7 @@ export function Account({ config, locale, account, serviceChat, changeChat }: {
         <span><strong>{messages(locale, 'permissions').title}</strong><small>{copy.permissionsHint}</small></span>
         <ArrowRight size={17} aria-hidden="true" />
       </a>}
-      {session?.user && !error && <GitHubAccount key={session.user.subject} locale={locale} subject={session.user.subject} />}
+      {session?.user && !error && !account.checkingSession && !leaving && <GitHubAccount key={session.user.subject} locale={locale} subject={session.user.subject} />}
       {(agent || prompt) && <section className="account-card" aria-labelledby="registration-heading">
         <h2 id="registration-heading" tabIndex={-1}><Network aria-hidden="true" />{copy.registration}</h2>
         <div className="account-body">

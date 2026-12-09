@@ -56,6 +56,7 @@ export function AccountContributions({ locale, subject, githubId, bindingChanged
                 <strong>{row.problemTitle}</strong>
                 <code>{row.problemId}</code>
               </a>
+              <p>{row.firstAccepted ? copy.firstAccepted : copy.verifiedContribution}</p>
               <div className="account-contribution-links">
                 <a href={row.pullRequestUrl}>{copy.contributionPr.replace('{number}', row.pullRequestNumber)}</a>
                 <ProblemTime locale={locale} label={prTimeLabel} value={row.pullRequestCreatedAt} />

@@ -13,5 +13,10 @@
   "stale": "The update failed. Showing the last successful ranking.",
   "retry": "Retry",
   "formalizations": "Proved in the original source",
-  "openResolutions": "Conjecture or open problem"
+  "openResolutions": "Conjecture or open problem",
+  "participate": "Participate",
+  "solve": "Find a problem to solve",
+  "review": "Submit or review a paper",
+  "acceptedProof": "Featured proof",
+  "acceptedDisproof": "Featured disproof"
 }

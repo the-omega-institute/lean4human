@@ -2,6 +2,8 @@ use super::*;
 
 const PROOF_REPLAY: &str =
     "/api/v1/admin/problems/L4H-20261201-235959-CDEF-AddZero/proof-attempts/2/1/replay";
+const PROOF_RECONCILE: &str =
+    "/api/v1/admin/problems/L4H-20261201-235959-CDEF-AddZero/accepted-solution/reconcile";
 const PROOF_MERGE: &str =
     "/api/v1/admin/problems/L4H-20261201-235959-CDEF-AddZero/proof-attempts/2/1/merge";
 const SERVICE_SUBJECT: &str = "2e8fd33f-d76d-46ef-86bb-fe79b7b598c5";
@@ -30,10 +32,15 @@ fn service_token(action: &str) -> HeaderMap {
     }))
 }
 const PUBLICATIONS: &str = "/api/v1/problems/publications";
-const PUBLISHER_OPERATIONS: [(&str, &str, &str); 11] = [
+const PUBLISHER_OPERATIONS: [(&str, &str, &str); 12] = [
     (PUBLICATIONS, "post", "publishProblemContent"),
     ("/api/v1/admin/problems/{id}", "delete", "deleteProblem"),
     (PROBLEMS, "get", "listAdminProblems"),
+    (
+        "/api/v1/admin/problems/{problemId}/accepted-solution/reconcile",
+        "post",
+        "reconcileAcceptedSolution",
+    ),
     (PROBLEMS, "post", "createProblemDraft"),
     ("/api/v1/admin/problems/{id}", "get", "readAdminProblem"),
     ("/api/v1/admin/problems/{id}", "put", "saveProblemDraft"),
@@ -84,6 +91,7 @@ async fn publishing_discovery_requires_authorization() {
         ),
         (M::POST, PROOF_REPLAY),
         (M::POST, PROOF_MERGE),
+        (M::POST, PROOF_RECONCILE),
     ] {
         expect(&app, method, path, &HeaderMap::new(), json!({}), 401).await;
     }
