@@ -50,15 +50,15 @@ pub(crate) fn quota_deadline(
 ) -> Option<i64> {
     let reset = if exhausted { reset } else { None };
     let until = match (retry_after, reset) {
-        (Some(seconds), reset) => {
-            let relative = now.checked_add(seconds.max(1)).unwrap_or(i64::MAX);
+        (None, Some(timestamp)) => timestamp,
+        (retry_after, reset) => {
+            let seconds = retry_after.unwrap_or(60).max(1);
+            let relative = now.checked_add(seconds).unwrap_or(i64::MAX);
             match reset {
                 Some(timestamp) => relative.max(timestamp),
                 None => relative,
             }
         }
-        (None, Some(timestamp)) => timestamp,
-        (None, None) => now.checked_add(60).unwrap_or(i64::MAX),
     };
     if until > now {
         Some(until)
