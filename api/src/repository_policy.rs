@@ -1,6 +1,8 @@
 #![cfg_attr(verus_keep_ghost, feature(proc_macro_hygiene))]
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
+#[cfg(verus_keep_ghost)]
+use vstd::string::StringSliceAdditionalSpecFns;
 
 #[derive(Clone, Copy)]
 pub(crate) enum IdentifierField {
@@ -552,6 +554,42 @@ fn compare_text(left: &[u8], right: &[u8]) -> std::cmp::Ordering {
         }
     }
     left.len().cmp(&right.len())
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(valid => ensures
+    valid == (kind.spec_bytes() == "open-question".spec_bytes()
+        || kind.spec_bytes() == "written-result".spec_bytes()),
+))]
+pub(crate) fn valid_registration_kind(kind: &str) -> bool {
+    let bytes = kind.as_bytes();
+    matches!(
+        compare_text(bytes, "open-question".as_bytes()),
+        std::cmp::Ordering::Equal
+    ) || matches!(
+        compare_text(bytes, "written-result".as_bytes()),
+        std::cmp::Ordering::Equal
+    )
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(changed => ensures
+    changed.is_some() == (requested matches Some(kind) && kind.spec_bytes() != current.spec_bytes()),
+    changed.is_some() ==> changed == requested,
+))]
+pub(crate) fn changed_registration_kind<'a>(
+    current: &str,
+    requested: Option<&'a str>,
+) -> Option<&'a str> {
+    match requested {
+        Some(kind)
+            if !matches!(
+                compare_text(current.as_bytes(), kind.as_bytes()),
+                std::cmp::Ordering::Equal
+            ) =>
+        {
+            Some(kind)
+        }
+        _ => None,
+    }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(visible => ensures

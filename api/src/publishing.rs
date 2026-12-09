@@ -389,6 +389,9 @@ pub(crate) struct Frozen {
 pub(crate) struct RevisedManuscript {
     pub previous_revision: String,
     pub chinese_assumptions: Option<String>,
+    // Earlier revisions must still render the exact bytes pinned in GitHub.
+    #[serde(default)]
+    pub show_registration_kind: bool,
 }
 
 #[derive(Deserialize)]
@@ -1039,7 +1042,7 @@ impl Content {
         Ok(self)
     }
 
-    // verus-boundary d891896ee04e697fc086e887916c7eb887737e58bb4d75603dac57998e613163 Builds the persisted snapshot, collecting field diagnostics from freezable and reviewed_text.
+    // verus-boundary 535aae5fed1fbcaae007f95e0406a45275b72643585c09f3d0614eb01feb13b0 Builds the persisted snapshot with field diagnostics and applies valid_registration_kind to the source category.
     fn frozen(self) -> std::result::Result<Frozen, JsonError> {
         let registration = self.target_registration.unwrap_or_default();
         let mut missing = Vec::new();
@@ -1062,10 +1065,7 @@ impl Content {
             ("assumptions", !self.assumptions.trim().is_empty()),
             (
                 "targetRegistration.kind",
-                matches!(
-                    registration.kind.as_str(),
-                    "open-question" | "written-result"
-                ),
+                crate::repository_policy::valid_registration_kind(&registration.kind),
             ),
             (
                 "targetRegistration.authors",
