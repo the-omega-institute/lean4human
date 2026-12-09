@@ -9,6 +9,8 @@ description: 从 trureturing 线索或指定论文批量录入 Lean4Human 开放
 
 ## 并行派发
 
+批量导入时，实现者、评审者和协调者在本机处理固定原文、Lean 源码、题号、文件摘要及提交请求。Lean 编译、命题 elaboration、Comparator 和 Mathlib 缓存准备由服务端及题仓 CI 处理。SSHX 简报明确写明本机工具范围，已有的本机 Lean、Lake 或校验器子进程结束后可沿原题继续。
+
 使用 SSHX Codex runner 按题并行。先按论文固定版本、原题号或段落、独立子问确定每题的范围和归属，再为每题各派一名实现者和一名独立评审者。通过已安装 SSHX 技能的 `scripts/run-codex-worker.sh` 派发 `implementation` 和 `review`，每题使用独立工作目录。实现者负责查重、准备题面和 Lean，并在有完整解答时准备题仓 PR。评审者直接读论文和固定提交中的文件，独立核对题面及解答。不同题并行推进，同一题先取得冻结题面再审核，先取得目标准入再提交解答。等待 runner 退出或收到完成通知后读取一次实际结果。
 
 每题沿同一题号交接。交接材料包含原题位置、已核对的数学范围、发布请求及幂等键、草稿 ID 或永久题号。已有解答时附固定上游提交、声明位置及拟提交的 Lean 文件。评审结果指明本次核对的提交、结论和发现的问题，修订后由该题评审者复核受影响的范围。
@@ -18,6 +20,8 @@ description: 从 trureturing 线索或指定论文批量录入 Lean4Human 开放
 ## 从索引回到原文
 
 在 `~/trureturing` 固定 `the-omega-institute/trureturing` 的 `dev` 完整提交 SHA。读该版本的 `skills/autonomous-research/SKILL.md` 中关于外部问题和 `Problems/` 的约定，从问题档案追到所引论文、原题位置、研究记录及 Lean 声明。批量枚举可用 Git 的子树清单。使用 GitHub API 时取 `Problems` 子树，检查分页和 `truncated`。记录扫描版本、范围、档案数与本批实际核读数。一份档案可能涉及多个问题或子问。只扫描目录时，只报告目录覆盖范围。
+
+团队已有完整答复时，直接复用逐题清单、`Problems/` 档案或 Blueprint 登记的固定提交与声明。把精确文件路径、命题范围、原文位置和已知题号交给实现者与评审者。评审核对冻结目标是否与已登记声明对应。只有档案缺少具体原文、独立子问或声明的定位时，才按缺项补查。
 
 全量导入时保存一份可续接的逐题清单。将每份档案关联到固定版本的论文及原题，再把全文发现的独立子问和相关提问加入同一清单。查阅固定树中 Blueprint 的正式解答登记及其 Lean 声明。登记缺失时回查档案的 Triage、Evidence 和研究记录。多份登记结论或范围冲突时，保留各自的定位并逐项核实。
 
@@ -71,7 +75,7 @@ jq -en --slurpfile context review-context.json --slurpfile evidence evidence.jso
 
 来源审核发现冻结稿有误且审核尚未受理时，沿用原题号。使用具备 `problem.publish` 的身份向 `POST /api/v1/admin/problems/{id}/source-correction` 提交审核入口返回的 `revision`、`sourceRevision`、`targetDigest` 和校正内容。保存原请求和固定坐标。写入中断时重放相同请求或调用原 ID 的 `/recover`。取得新原稿提交后，由原评审者用当前坐标复核内容和 Lean 摘要，再提交审核。已受理的审核沿现有维护 PR 继续。[校正字段与状态](../../../api/src/publishing-openapi.json)
 
-发布验证器会在 `/leanStatement` 报告固定 Mathesis 校验器的诊断，例如 `forbidden construct: namespace`。文件目标中的 `namespace`、`section`、`end`、`attribute`、`set_option` 都会被拒绝。遇到 `invalid_lean_target` 时保留原请求与诊断，确认仍未编号再修改原候选。例如移除 `set_option autoImplicit false` 后，用 `-DautoImplicit=false` 编译修订后的目标和已有解答，核对声明及题面，再沿原录入记录提交。
+发布验证器会在 `/leanStatement` 报告固定 Mathesis 校验器的诊断，例如 `forbidden construct: namespace`。文件目标中的 `namespace`、`section`、`end`、`attribute`、`set_option` 都会被拒绝。遇到 `invalid_lean_target` 时保留原请求与诊断，确认仍未编号再修改原候选。按服务端诊断修订原请求并沿原录入记录提交。下一次请求回执记录该修订是否通过。
 
 来源维护 PR 由 Lean4Human App 合入。应用在合并前为 `main` 安装 `Lean4Human App-only topic merges` 规则。排查未同步条目时，若原审核已受理且维护 PR 仍为草稿，核对原对象状态为 `submitted`，用同一审核身份向原 `POST /api/v1/admin/problems/{id}/review` 重放原请求。读回同一 PR 的草稿状态与 head。
 
