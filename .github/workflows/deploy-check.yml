@@ -13,4 +13,4 @@ jobs:
         with:
           node-version: 24
           package-manager-cache: false
-      - run: node --test infra/chrono-cd/release.test.mjs infra/chrono-cd/deploy.test.mjs infra/chrono-cd/scope.test.mjs
+      - run: node --test infra/chrono-cd/release.test.mjs infra/chrono-cd/deploy.test.mjs infra/chrono-cd/scope.test.mjs infra/chrono-cd/promotion.test.mjs infra/chrono-cd/promotion-load.test.mjs

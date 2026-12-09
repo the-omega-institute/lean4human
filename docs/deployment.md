@@ -2,7 +2,7 @@
 
 **English** · [简体中文](deployment.zh.md)
 
-Use the repository you created from the template. Commit your defaults to the branch you intend to publish. [Quickstart](quickstart.md)
+The manual steps below apply to a separately managed instance. For Lean4Human production, follow [Deploy on merge](#deploy-on-merge). [Quickstart](quickstart.md)
 
 ## Publish the web and API images
 
@@ -23,7 +23,19 @@ Open the `url` from the create or update response. Run the Summary’s status co
 
 ## Deploy on merge
 
-Both environments use the project and app `apps/lean4human`. The `main` branch uses `CD_ORG` for production. The `dev` branch uses `STAGING_CD_ORG` for staging. Restrict each GitHub environment to its branch and store its own scoped `CHRONO_CD_API_KEY` there. Each app has two web replicas, three API replicas and its own MongoDB database. [Production](https://lean4human.org) · [Staging](https://just-for-staging.lean4human.org)
+Both environments use the project and app `apps/lean4human`. The `main` branch uses `CD_ORG` for production. The `dev` branch uses `STAGING_CD_ORG` for staging. Restrict each GitHub environment to its branch and store its own scoped `CHRONO_CD_API_KEY` there. Each app has two web replicas, three API replicas and its own MongoDB database. [Production](https://lean4human.org) · [Staging](https://lean4human-lean4human-staging.apps.nyxid.ai)
+
+### From requirements to staging
+
+1. Open an issue in the responsible repository with the affected user, current behavior, requirement and observable acceptance criteria. Use a parent roadmap and GitHub sub-issues for work spanning components or dependent deliveries. Record component ownership, state and interfaces, recovery and delivery order in the roadmap. Fix a confirmed upstream defect in the owning repository and track adoption here.
+2. Treat changes to concurrency, persistent state, external failure recovery, the cost of a critical operation or deployment gates as complex. Before merging into dev, run local stress, fault-recovery and performance tests against the affected production entry point. Set the data size, concurrency, failure point, recovery assertion, measurement window and threshold in advance. Register reproducible scenarios in the relevant required check. Record the candidate revision, commands, measurements and exit status in the PR. CI repeats the checks in its own environment.
+3. For example, a promotion change can exercise the real selector against controlled GitHub responses, checking concurrent selections, the outcome of a failed page read and P95 selection latency. For a database change, run the affected query against a local database populated with representative records. Document the metric and its threshold in the issue.
+
+### Promote from staging to production
+
+1. Open the **Publish Nyx app** run for the merged dev revision. The deploy job verifies the serving route, two web replicas, three API replicas and their image digests. It then opens the HTTPS origin returned by the rollout and reads the home page, `/api/app` and the public thread list. A job that completes these checks uploads `staging-verified`.
+2. Merge the verified dev revision into main by PR. The production workflow reads the verification artifact from a successful staging deployment on dev in this repository and checks the source commit, tree, run and attempt. Identical trees qualify. A staged ancestor also qualifies if the registered FILEMAP comparison of the two revisions reports no changes to web, API or deployment inputs. Production deploys the same two GHCR digests using its own organization and the current generation, then verifies the running production replicas and images. Close each sub-issue and the roadmap when its acceptance criteria have been verified.
+3. For an incomplete rollout, check the original run, generation and digests in the deployment logs. Rerun that job once the platform reports completion. The promotion artifact expires after seven days. Within GitHub’s rerun window, rerun all jobs on the corresponding dev push to renew verification, then rerun the main promotion. If the old run is beyond that window, use **Publish Nyx app → Run workflow** on dev with the configured staging project, app and organization, candidate and base. Once verified, select main and the configured production destination to run the same promotion check. For a production rollback, stage and verify the desired version before promoting it.
 
 ## Locate a request in chrono-cd logs
 

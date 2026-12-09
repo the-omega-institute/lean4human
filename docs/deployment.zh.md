@@ -2,7 +2,7 @@
 
 [English](deployment.md) · **简体中文**
 
-在用模板创建的仓库里，将默认配置提交到准备发布的分支。[快速开始](quickstart.zh.md)
+以下手动步骤用于单独部署的实例。维护 Lean4Human 主站请使用[合并后自动部署](#合并后自动部署)。[快速开始](quickstart.zh.md)
 
 ## 发布网页和 API 镜像
 
@@ -23,7 +23,19 @@
 
 ## 合并后自动部署
 
-本仓的两个环境使用同一项目名和应用名（`apps/lean4human`）。`main` 使用 `CD_ORG` 发布到 production，`dev` 使用 `STAGING_CD_ORG` 发布到 staging。每个 GitHub Environment 只允许对应分支，分别保存自己的 `CHRONO_CD_API_KEY`。两套应用各有 2 个 Web 副本、3 个 API 副本和独立 MongoDB。[生产站点](https://lean4human.org) · [预发布站点](https://just-for-staging.lean4human.org)
+本仓的两个环境使用同一项目名和应用名（`apps/lean4human`）。`main` 使用 `CD_ORG` 发布到 production，`dev` 使用 `STAGING_CD_ORG` 发布到 staging。每个 GitHub Environment 只允许对应分支，分别保存自己的 `CHRONO_CD_API_KEY`。两套应用各有 2 个 Web 副本、3 个 API 副本和独立 MongoDB。[生产站点](https://lean4human.org) · [预发布站点](https://lean4human-lean4human-staging.apps.nyxid.ai)
+
+### 从需求到预发布
+
+1. 在负责仓的 Issue 写明谁遇到了什么问题、当前行为、目标和逐项可观察的验收结果。跨组件或有顺序依赖的工作用父路线图和 GitHub 子 Issue 关联。设计写入路线图，说明组件职责、状态和接口、失败后如何恢复，以及按什么顺序交付。已确认的上游缺陷在负责仓修复，本仓跟踪采用结果。
+2. 触及并发、持久状态、外部依赖的失败恢复、关键读写开销或发布门控，按复杂变更处理。合入 dev 前，在本地对受影响的生产入口分别做压力、故障和性能测试。预先固定样本、并发量、故障点、恢复后的业务断言、计时窗口及阈值。将可重复的场景接入对应的必需检查。PR 写明候选版本、执行命令、观察值和退出状态。CI 在自己的环境复验。
+3. 例如改动镜像晋级时，用受控的 GitHub 响应驱动真实选择逻辑，比较并发选择的返回值、分页失败后能否取得生产候选，以及每次选择的 P95。改动数据库查询时，则用本地数据库和代表性的记录量测受影响的查询。阈值和测量对象记入当前 Issue。
+
+### 从 staging 晋级主站
+
+1. 合入 dev 后打开对应的 **Publish Nyx app** 运行。部署作业按摘要核对路由、2 个 Web 副本和 3 个 API 副本，再访问本次 rollout 返回的 HTTPS 地址，读取首页、`/api/app` 和公开讨论列表。只有实际通过验收的作业会上传 `staging-verified`。
+2. 将验证过的 dev 版本通过 PR 合入 main。生产作业从本仓 dev 分支成功的 staging 部署运行中取回验收工件，核对提交、源码树、运行及尝试次数。源码树一致可直接晋级。若 staging 提交是生产候选的祖先，且按 FILEMAP 对两端比较确认 Web、API 和部署规格均无发布输入变化，也可晋级。生产使用原来的两个 GHCR 镜像摘要，按 production 的组织和当前 generation 更新，并回读生产副本及镜像。发布负责人核对实际结果后逐项关闭子 Issue 和路线图。
+3. 如果 staging 的 rollout 尚在进行，按失败日志核对原运行、generation 和摘要。收到完成信号后重跑原部署作业。晋级工件保留 7 天。工件过期可在 GitHub 的重跑窗口内重跑对应 dev push 的所有作业，重新完成 staging 验收，再重跑 main 晋级。原运行超出重跑窗口时，在 **Publish Nyx app → Run workflow** 选择 dev、staging 的项目、应用和组织，并按上文填写 candidate 和 base。成功后在 main 选择 production 的目标，走同一晋级检查。生产回退也要将目标版本通过 staging 验证后晋级。
 
 ## 在 chrono-cd 中定位一次请求
 

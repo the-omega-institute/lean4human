@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 
 const label = /^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$/;
 const reservedApps = new Set(['admin', 'api', 'www', 'chrono-cd', 'nyx', 'nyx-api', 'gateway']);
@@ -54,6 +55,17 @@ export function imageSpecs(target, digests) {
   return { create, update };
 }
 
+export function manifestDigests(target, manifest) {
+  const digests = {};
+  for (const kind of ['web', 'api']) {
+    digests[kind] = manifest?.services?.[target.prefix + '-' + kind]?.image?.split('@')[1];
+  }
+  if (!isDeepStrictEqual(manifest, imageSpecs(target, digests).create)) {
+    throw new Error('The build manifest does not match the target repository, app or organization');
+  }
+  return digests;
+}
+
 function main(command, env) {
   const target = deploymentTarget({
     repository: env.GITHUB_REPOSITORY, project: env.CD_PROJECT, app: env.CD_APP, org: env.CD_ORG,
@@ -71,7 +83,7 @@ function main(command, env) {
     writeFileSync(join(directory, name), JSON.stringify(body, null, 2) + '\n');
   }
 
-  if (env.GITHUB_EVENT_NAME === 'push') {
+  if (env.DEPLOY_ENVIRONMENT) {
     appendFileSync(env.GITHUB_STEP_SUMMARY, '\nGenerated the image manifests for ' + env.CD_PROJECT + ' / ' + env.CD_APP +
       '. See the deploy job in this run for the result.\n');
     return;

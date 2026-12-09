@@ -375,7 +375,9 @@
             "--test",
             "infra/chrono-cd/release.test.mjs",
             "infra/chrono-cd/deploy.test.mjs",
-            "infra/chrono-cd/scope.test.mjs"
+            "infra/chrono-cd/scope.test.mjs",
+            "infra/chrono-cd/promotion.test.mjs",
+            "infra/chrono-cd/promotion-load.test.mjs"
           ]
         },
         "verify_wasm": {

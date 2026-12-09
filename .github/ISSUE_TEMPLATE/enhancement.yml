@@ -10,6 +10,11 @@ body:
     validations:
       required: true
   - type: textarea
+    id: design
+    attributes:
+      label: 复杂变更的设计与交付顺序
+      description: 列出组件职责、接口和数据变化、依赖、故障恢复及路线图子 Issue。约定合入 dev 前的本地压力、故障和性能验收条件。
+  - type: textarea
     id: outcome
     attributes:
       label: 验收项
