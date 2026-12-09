@@ -358,6 +358,7 @@ pub enum Checker {
     OriginalEvent,
     Publication,
     ReleaseCache,
+    IndexCoverage,
     Unknown,
 }
 
@@ -372,13 +373,14 @@ pub enum Checker {
         (result matches Some(Checker::ModuleCache)) <==> (prior.is_none() || prior matches Some(Checker::RunUpstream)) && (base matches Checker::RunUpstream) && (next matches Some(Checker::ModuleCache)),
         (result matches Some(Checker::OriginalEvent)) <==> (((prior.is_none() || prior matches Some(Checker::RunUpstream)) && (base matches Checker::RunUpstream)) || ((prior.is_none() || prior matches Some(Checker::ModuleCache)) && (base matches Checker::ModuleCache))) && (next matches Some(Checker::OriginalEvent)),
         (result matches Some(Checker::ReleaseCache)) <==> (prior.is_none() || prior matches Some(Checker::Publication)) && (base matches Checker::Publication) && (next matches Some(Checker::ReleaseCache)),
+        (result matches Some(Checker::IndexCoverage)) <==> (prior.is_none() || prior matches Some(Checker::ReleaseCache)) && (base matches Checker::ReleaseCache) && (next matches Some(Checker::IndexCoverage)),
         !(result matches Some(Checker::Publication)),
         !(result matches Some(Checker::Unknown)),
 ))]
 pub fn migration(prior: Option<Checker>, base: Checker, next: Option<Checker>) -> Option<Checker> {
     use Checker::{
-        Fork, ModuleCache, Original, OriginalEvent, Publication, ReleaseCache, RunUpstream,
-        SiteReview, Updates, VerifiedFork,
+        Fork, IndexCoverage, ModuleCache, Original, OriginalEvent, Publication, ReleaseCache,
+        RunUpstream, SiteReview, Updates, VerifiedFork,
     };
     match (prior, base, next) {
         (None, Original, None | Some(Updates)) => Some(Original),
@@ -392,6 +394,7 @@ pub fn migration(prior: Option<Checker>, base: Checker, next: Option<Checker>) -
         (None | Some(RunUpstream), RunUpstream, Some(OriginalEvent))
         | (None | Some(ModuleCache), ModuleCache, Some(OriginalEvent)) => Some(OriginalEvent),
         (None | Some(Publication), Publication, Some(ReleaseCache)) => Some(ReleaseCache),
+        (None | Some(ReleaseCache), ReleaseCache, Some(IndexCoverage)) => Some(IndexCoverage),
         _ => None,
     }
 }
