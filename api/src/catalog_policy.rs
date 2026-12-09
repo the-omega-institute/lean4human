@@ -544,3 +544,9 @@ verus! {
 pub(crate) fn public_snapshot_fresh(same_epoch: bool, installed: u64, revision: u64) -> bool {
     !same_epoch || revision > installed
 }
+
+/// A failure belongs to the exact successful publication the source was refreshing.
+#[cfg_attr(verus_keep_ghost, verus_spec(failed => ensures failed == (failed_revision == Some(revision))))]
+pub(crate) fn public_snapshot_failed(failed_revision: Option<u64>, revision: u64) -> bool {
+    failed_revision == Some(revision)
+}

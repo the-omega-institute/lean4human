@@ -4927,3 +4927,117 @@ async fn concurrent_votes_and_reads_converge_on_every_replica() {
     join_all(replicas.into_iter().map(Replica::stop)).await;
     db.drop().await.unwrap();
 }
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI and TEST_REDIS_URL"]
+async fn shared_snapshot_failure_reaches_remote_and_reconnecting_readers_then_recovers() {
+    use crate::live::tests::{frame, Client};
+    use crate::stats_redis::FeedKind;
+    use crate::test_http::public_stats::{enable_redis, snapshot, Replica};
+    use mongodb::bson::{doc, Document};
+    use tokio::time::{timeout, Duration};
+
+    async fn failed(socket: &mut Client, mut retained: Value) -> Value {
+        loop {
+            let next = frame(socket).await;
+            if next == json!({"type":"unavailable"}) {
+                return retained;
+            }
+            assert!(next["updatedAt"].is_string());
+            retained = next;
+        }
+    }
+
+    let (mut env, db) = mongo_fixture().await;
+    enable_redis(&mut env);
+    let catalog = db.collection::<Document>("proofProblems");
+    let problem = |id: &str| doc! {"problemId":id, "stage":"ready","title":"Test", "tags":[]};
+    let first = "L4H-20261207-120000-ABCD-Arithmetic";
+    catalog.insert_one(problem(first)).await.unwrap();
+    let writer = Application::new(defaults(), &env).await.unwrap();
+    let (a, b) = tokio::join!(Replica::start(writer.clone()), async {
+        Replica::start(Application::new(defaults(), &env).await.unwrap()).await
+    });
+    let ledger = "/api/v1/problems/overview/live";
+    let honors = "/api/v1/leaderboard/live";
+    let (mut al, mut ah, mut bl, mut bh) = tokio::join!(
+        a.subscribe(ledger),
+        a.subscribe(honors),
+        b.subscribe(ledger),
+        b.subscribe(honors)
+    );
+    let published = |v: &Value| v["updatedAt"].is_string();
+    let (l1, h1, l2, h2) = timeout(Duration::from_secs(10), async {
+        tokio::join!(
+            snapshot(&mut al, published),
+            snapshot(&mut ah, published),
+            snapshot(&mut bl, published),
+            snapshot(&mut bh, published)
+        )
+    })
+    .await
+    .unwrap();
+
+    // Only the random fixture database changes. All production catalog reads through
+    // this MongoDB view fail; the previously published materialized result remains.
+    catalog.drop().await.unwrap();
+    db.collection::<Document>("badSource")
+        .insert_one(doc! {"broken":123})
+        .await
+        .unwrap();
+    db.run_command(doc! {"create":"proofProblems", "viewOn":"badSource",
+    "pipeline":[{"$replaceWith":"$broken"}]})
+        .await
+        .unwrap();
+    tokio::join!(
+        writer.public_stats.changed(FeedKind::Honors),
+        writer.public_stats.changed(FeedKind::Ledger)
+    );
+    let (l1, h1, l2, h2) = tokio::join!(
+        failed(&mut al, l1),
+        failed(&mut ah, h1),
+        failed(&mut bl, l2),
+        failed(&mut bh, h2)
+    );
+    assert_eq!(l1, l2);
+    assert_eq!(h1, h2);
+    assert_eq!(l1["totalProblems"], 1);
+
+    let c = Replica::start(Application::new(defaults(), &env).await.unwrap()).await;
+    let (mut cl, mut ch) = tokio::join!(c.subscribe(ledger), c.subscribe(honors));
+    let (previous_ledger, previous_board) =
+        tokio::join!(snapshot(&mut cl, published), snapshot(&mut ch, published));
+    assert_eq!(previous_ledger, l2);
+    assert_eq!(previous_board, h2);
+    let (retained_l, retained_h) = tokio::join!(
+        failed(&mut cl, previous_ledger),
+        failed(&mut ch, previous_board)
+    );
+    assert_eq!(retained_l, l2);
+    assert_eq!(retained_h, h2);
+
+    catalog.drop().await.unwrap();
+    catalog
+        .insert_many([problem(first), problem("L4H-20261207-120001-ABCD-Geometry")])
+        .await
+        .unwrap();
+    let recovered_ledger = |v: &Value| v["totalProblems"] == 2;
+    let recovered_board = |v: &Value| published(v) && v["updatedAt"] != h1["updatedAt"];
+    timeout(Duration::from_secs(50), async {
+        tokio::join!(
+            snapshot(&mut al, recovered_ledger),
+            snapshot(&mut bl, recovered_ledger),
+            snapshot(&mut cl, recovered_ledger),
+            snapshot(&mut ah, recovered_board),
+            snapshot(&mut bh, recovered_board),
+            snapshot(&mut ch, recovered_board)
+        );
+    })
+    .await
+    .expect("the production retry should replace the failed state on every replica");
+    for mut socket in [al, ah, bl, bh, cl, ch] {
+        socket.close(None).await.unwrap();
+    }
+    tokio::join!(a.stop(), b.stop(), c.stop());
+    db.drop().await.unwrap();
+}

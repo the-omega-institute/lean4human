@@ -108,7 +108,7 @@ Entity.execute
 
 ### 公开统计的写入与发布
 
-三个 API 副本各自承接投票、发布和核验。MongoDB 确认选票、题目状态和首解回执后，写入方通过 Redis 通知受影响的统计。同一实例的多个部署使用独立数据库命名空间。热门榜、贡献榜和账本各保存最近一份成功结果。Redis 中的租约把同一项计算交给一个副本，写入结果时再次检查租约身份。计算期间收到的新变化留给下一次刷新。各副本订阅发布通知，将完整快照送到本地读者。
+三个 API 副本各自承接投票、发布和核验。MongoDB 确认选票、题目状态和首解回执后，写入方通过 Redis 通知受影响的统计。Redis 键和通知通道由部署组织、Redis 逻辑库与 MongoDB 数据库名共同隔离。热门榜、贡献榜和账本各保存最近一份成功结果。Redis 中的租约把同一项计算交给一个副本，写入结果时再次检查租约身份。计算期间收到的新变化留给下一次刷新。各副本订阅发布通知，将完整快照送到本地读者。
 
 chrono-kameo-es 的三节点示例通过 Redis Pub/Sub 发送在线通知，并把可重建的榜单投影保存在 MongoDB。本站额外保存带版本的最新结果，让错过通知的副本能够恢复。[三节点演示](https://github.com/ChronoAIProject/chrono-kameo-es/blob/354ff75797d43e889347b019d1fbfba66ec1b813/examples/order_cluster/live_demo.rs) · [广播](https://github.com/ChronoAIProject/chrono-kameo-es/blob/354ff75797d43e889347b019d1fbfba66ec1b813/examples/order_cluster/broadcast.rs) · [榜单投影](https://github.com/ChronoAIProject/chrono-kameo-es/blob/354ff75797d43e889347b019d1fbfba66ec1b813/examples/order_cluster/leaderboard.rs)
 

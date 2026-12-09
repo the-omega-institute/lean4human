@@ -35,6 +35,7 @@ impl Notice {
 pub(crate) struct SharedSnapshot {
     pub epoch: String,
     pub revision: u64,
+    pub failed_revision: Option<u64>,
     pub bytes: Vec<u8>,
 }
 
@@ -51,7 +52,7 @@ pub(crate) struct Ticket {
 pub(crate) enum Claim {
     Current(SharedSnapshot),
     Build(Ticket),
-    Busy(Duration),
+    Busy(Duration, bool),
 }
 
 #[derive(Clone)]
@@ -96,11 +97,12 @@ return 1
 // a full rebuild because the old owner's captured vote IDs are no longer pending.
 const CLAIM: &str = r#"
 local ttl = redis.call('PTTL', KEYS[2])
-if ttl >= 0 then return {'busy', math.max(ttl,1), '', 0, false, {}} end
+local failed = redis.call('HGET', KEYS[1], 'failedRevision')
+if ttl >= 0 then return {'busy', math.max(ttl,1), '', 0, false, {}, failed or false} end
 local values = redis.call('HMGET', KEYS[1], 'epoch', 'revision', 'body', 'pending', 'building')
 local epoch, revision, body, pending, building = unpack(values)
 if body and epoch and revision and not pending and not building then
-    return {'current', 0, epoch, revision, body, {}}
+    return {'current', 0, epoch, revision, body, {}, failed or false}
 end
 if not epoch then
     epoch = ARGV[1]
@@ -110,9 +112,9 @@ redis.call('SET', KEYS[2], ARGV[1], 'PX', ARGV[2])
 redis.call('HSET', KEYS[1], 'building', ARGV[1])
 redis.call('HDEL', KEYS[1], 'pending')
 if body and revision and pending and pending ~= '*' and not building then
-    return {'build', 0, epoch, revision, body, cjson.decode(pending)}
+    return {'build', 0, epoch, revision, body, cjson.decode(pending), failed or false}
 end
-return {'build', 0, epoch, revision or 0, body or false, {}}
+return {'build', 0, epoch, revision or 0, body or false, {}, failed or false}
 "#;
 
 // Only a live build can extend its own lease. Keep this independent of pending
@@ -130,9 +132,17 @@ const PUBLISH: &str = r#"
 if redis.call('GET', KEYS[2]) ~= ARGV[1] or
    redis.call('HGET', KEYS[1], 'building') ~= ARGV[1] or
    redis.call('HGET', KEYS[1], 'epoch') ~= ARGV[2] then return 0 end
+if ARGV[6] ~= '0' then
+    local revision = redis.call('HGET', KEYS[1], 'revision') or '0'
+    local old = redis.call('HGET', KEYS[1], 'failedRevision')
+    redis.call('HSET', KEYS[1], 'failedRevision', revision)
+    redis.call('PEXPIRE', KEYS[2], ARGV[6])
+    if old ~= revision then redis.call('PUBLISH', ARGV[4], ARGV[5]) end
+    return 1
+end
 redis.call('HINCRBY', KEYS[1], 'revision', 1)
 redis.call('HSET', KEYS[1], 'body', ARGV[3])
-redis.call('HDEL', KEYS[1], 'building')
+redis.call('HDEL', KEYS[1], 'building', 'failedRevision')
 redis.call('DEL', KEYS[2])
 redis.call('PUBLISH', ARGV[4], ARGV[5])
 return 1
@@ -237,17 +247,18 @@ impl StatsRedis {
         .await
     }
 
-    // verus-boundary 6d7f0a418aabf5c6536f3b614336eee9c6e32cb9e6f996c000cc69a29b4f8c42 Claim the Redis lease and decode its complete snapshot, pending work, or remaining lease duration.
+    // verus-boundary b503e9ae77ed20a3300538d61f397d54df8c4f1f92ebca9889fcaadb23f0c05c Claim the Redis lease and decode its complete snapshot, pending work, or remaining lease duration.
     pub(crate) async fn claim(&self, kind: FeedKind) -> RedisResult<Claim> {
         let key = self.key(kind);
         let owner = Uuid::new_v4().to_string();
-        let (status, wait, epoch, revision, bytes, ids): (
+        let (status, wait, epoch, revision, bytes, ids, failed_revision): (
             String,
             u64,
             String,
             u64,
             Option<Vec<u8>>,
             Vec<String>,
+            Option<u64>,
         ) = self
             .execute(
                 redis::cmd("EVAL")
@@ -262,10 +273,14 @@ impl StatsRedis {
         let previous = bytes.map(|bytes| SharedSnapshot {
             epoch: epoch.clone(),
             revision,
+            failed_revision,
             bytes,
         });
         match status.as_str() {
-            "busy" => Ok(Claim::Busy(Duration::from_millis(wait))),
+            "busy" => Ok(Claim::Busy(
+                Duration::from_millis(wait),
+                failed_revision.is_some(),
+            )),
             "current" => previous.map(Claim::Current).ok_or_else(invalid_reply),
             "build" => Ok(Claim::Build(Ticket {
                 kind,
@@ -304,8 +319,18 @@ impl StatsRedis {
         }
     }
 
-    // verus-boundary 7d83a9d7b72e09aadc39739c4b00c57b7ccce4b87482b32de7877a67a6da394f Atomically compare the Redis token and epoch before replacing the result, releasing the lease and notifying subscribers.
+    // verus-boundary 442af3992f7ea139863ee93ea2832d58169047b8f7a8bd630e1ea7f1cb633e63 Atomically compare the Redis token and epoch before replacing the result, releasing the lease and notifying subscribers.
     pub(crate) async fn publish(&self, ticket: &Ticket, bytes: &[u8]) -> RedisResult<bool> {
+        self.finish(ticket, bytes, 0).await
+    }
+
+    // verus-boundary 8045d29212c6d1cbbdae17c48d43e150f81109e0d72cba7477ddb6aea0ddfd73 Record a failed MongoDB read for the current owner and retain the lease through the shared retry interval.
+    pub(crate) async fn failed(&self, ticket: &Ticket) -> RedisResult<bool> {
+        self.finish(ticket, &[], LEASE.as_millis() as u64).await
+    }
+
+    // verus-boundary 45dd8a59d7bfdba46a15ad0df420c2341a0ecfd98f70f61349480145c0d5d576 Commit a success or failure through the same token and epoch comparison and Redis publication channel.
+    async fn finish(&self, ticket: &Ticket, bytes: &[u8], cooldown_ms: u64) -> RedisResult<bool> {
         let key = self.key(ticket.kind);
         self.execute(
             redis::cmd("EVAL")
@@ -317,24 +342,32 @@ impl StatsRedis {
                 .arg(&ticket.epoch)
                 .arg(bytes)
                 .arg(&self.channel)
-                .arg(Notice::Published(ticket.kind).encode()?),
+                .arg(Notice::Published(ticket.kind).encode()?)
+                .arg(cooldown_ms),
         )
         .await
     }
 
-    // verus-boundary 767b69ee2d65df37f12ce5943b58a8fae874b39d3e11aeeaf747b7d086b06eab Read the Redis hash fields in one command and validate the snapshot wire shape.
+    // verus-boundary 5fa2249fc4d0416fdc209cfd1343e4fc6a7b6494e2bb924f0d11b06a9e0517ec Read the Redis hash fields in one command and validate the snapshot wire shape.
     pub(crate) async fn latest(&self, kind: FeedKind) -> RedisResult<Option<SharedSnapshot>> {
-        let (epoch, revision, body): (Option<String>, Option<u64>, Option<Vec<u8>>) = self
-            .execute(
-                redis::cmd("HMGET")
-                    .arg(self.key(kind))
-                    .arg(&["epoch", "revision", "body"]),
-            )
+        let (epoch, revision, body, failed_revision): (
+            Option<String>,
+            Option<u64>,
+            Option<Vec<u8>>,
+            Option<u64>,
+        ) = self
+            .execute(redis::cmd("HMGET").arg(self.key(kind)).arg(&[
+                "epoch",
+                "revision",
+                "body",
+                "failedRevision",
+            ]))
             .await?;
         match (epoch, revision, body) {
             (Some(epoch), Some(revision), Some(bytes)) => Ok(Some(SharedSnapshot {
                 epoch,
                 revision,
+                failed_revision,
                 bytes,
             })),
             (_, None, None) => Ok(None),
@@ -377,6 +410,22 @@ fn invalid_reply() -> RedisError {
 }
 
 #[cfg(test)]
+impl StatsRedis {
+    pub(crate) async fn fixture_bytes(&self, kind: FeedKind) -> usize {
+        self.execute(redis::cmd("MEMORY").arg("USAGE").arg(self.key(kind)))
+            .await
+            .unwrap()
+    }
+
+    pub(crate) async fn clear_fixture(&self, kind: FeedKind) {
+        let key = self.key(kind);
+        self.execute::<()>(redis::cmd("DEL").arg(&key).arg(format!("{key}:lease")))
+            .await
+            .unwrap();
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use futures_util::stream;
@@ -400,14 +449,6 @@ mod tests {
         ticket
     }
 
-    async fn clear_feed(redis: &StatsRedis, kind: FeedKind) {
-        let key = redis.key(kind);
-        redis
-            .execute::<()>(redis::cmd("DEL").arg(&key).arg(format!("{key}:lease")))
-            .await
-            .unwrap();
-    }
-
     #[tokio::test]
     async fn redis_statistics_tls_rejects_insecure_url_and_missing_trust_file() {
         assert!(StatsRedis::new("rediss://localhost:6379/#insecure", "test", None).is_err());
@@ -428,7 +469,7 @@ mod tests {
         let first = ticket(&a, kind).await;
         assert!(first.previous.is_none());
         assert!(
-            matches!(b.claim(kind).await.unwrap(), Claim::Busy(d) if !d.is_zero() && d <= LEASE)
+            matches!(b.claim(kind).await.unwrap(), Claim::Busy(d, false) if !d.is_zero() && d <= LEASE)
         );
         assert!(b.latest(kind).await.unwrap().is_none());
         a.invalidate_vote("x").await.unwrap();
@@ -453,6 +494,7 @@ mod tests {
             .await
             .unwrap();
         let successor = ticket(&b, kind).await;
+        assert!(!a.failed(&abandoned).await.unwrap());
         assert!(!a.renew(&abandoned).await.unwrap());
         assert!(b.renew(&successor).await.unwrap());
         assert!(successor.vote_ids.is_none());
@@ -461,13 +503,19 @@ mod tests {
 
         a.invalidate(kind).await.unwrap();
         let lost = ticket(&a, kind).await;
-        clear_feed(&a, kind).await;
+        a.clear_fixture(kind).await;
         let fresh = ticket(&b, kind).await;
         assert_ne!(lost.epoch, fresh.epoch);
+        assert!(!a.failed(&lost).await.unwrap());
+        assert!(b.failed(&fresh).await.unwrap());
+        assert!(matches!(a.claim(kind).await.unwrap(), Claim::Busy(_, true)));
         assert!(!a.publish(&lost, b"from-old-incarnation").await.unwrap());
         assert!(b.publish(&fresh, b"original-facts").await.unwrap());
-        assert_eq!(a.latest(kind).await.unwrap().unwrap().revision, 1);
-        clear_feed(&a, kind).await;
+        let current = a.latest(kind).await.unwrap().unwrap();
+        assert_eq!(current.revision, 1);
+        assert_eq!(current.failed_revision, None);
+        assert!(!b.failed(&fresh).await.unwrap());
+        a.clear_fixture(kind).await;
     }
 
     #[tokio::test]
@@ -481,13 +529,13 @@ mod tests {
             () = a.until_lease_lost(&long_read) => panic!("live owner lost its lease"),
             () = tokio::time::sleep(LEASE + Duration::from_millis(200)) => (),
         }
-        assert!(matches!(b.claim(kind).await.unwrap(), Claim::Busy(_)));
+        assert!(matches!(b.claim(kind).await.unwrap(), Claim::Busy(_, _)));
         assert!(a.publish(&long_read, b"complete").await.unwrap());
         let followup = ticket(&b, kind).await;
         assert_eq!(followup.previous.as_ref().unwrap().bytes, b"complete");
         assert!(!a.renew(&long_read).await.unwrap());
         assert!(b.publish(&followup, b"newer").await.unwrap());
-        clear_feed(&a, kind).await;
+        a.clear_fixture(kind).await;
     }
 
     #[tokio::test]
@@ -544,8 +592,8 @@ mod tests {
         assert_eq!(new_notice, Notice::Invalidated(FeedKind::Taxonomy));
         second.abort();
         assert!(second.await.unwrap_err().is_cancelled());
-        clear_feed(&producer, kind).await;
-        clear_feed(&other, FeedKind::Honors).await;
+        producer.clear_fixture(kind).await;
+        other.clear_fixture(FeedKind::Honors).await;
     }
 
     #[tokio::test]
@@ -667,6 +715,6 @@ mod tests {
             assert!(full.vote_ids.is_none());
             assert!(b.publish(&full, b"bounded").await.unwrap());
         }
-        clear_feed(&a, kind).await;
+        a.clear_fixture(kind).await;
     }
 }

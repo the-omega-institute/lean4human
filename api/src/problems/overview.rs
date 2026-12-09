@@ -96,7 +96,7 @@ impl LedgerView {
             .ok_or(INVALID_RECORD)
     }
 
-    // verus-boundary 010f85f53a58a63bc9b8feca7cebd24bba6620175917498c0242f4d54a7a53e4 Execute the atomic MongoDB lease update, observe its snapshot and apply ledger_waits_for_boundary to the returned terms.
+    // verus-boundary e3d32010ee7fc5be426ddd733579185c9524c91d2a16c422cbd9671c76fb1cb7 Execute the atomic MongoDB lease update, observe its snapshot and apply ledger_waits_for_boundary to the returned terms.
     async fn claim(&self, at: DateTime, window: i64, changed: bool) -> Result<Claim> {
         let owner = ObjectId::new();
         // Match by the unique _id even when another writer wins the first upsert.
@@ -124,7 +124,7 @@ impl LedgerView {
             .ok_or(INVALID_RECORD)?;
         // All replicas already inspect this row while claiming a window. A
         // follower observes the winner here, including on a standalone MongoDB.
-        if row.contains_key("published") {
+        if !changed && row.contains_key("published") {
             let snapshot: Publication =
                 bson::deserialize_from_document(row.clone()).map_err(|_| INVALID_RECORD)?;
             snapshot.observe(&self.feed, window)?;

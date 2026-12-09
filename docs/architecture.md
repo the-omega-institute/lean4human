@@ -108,7 +108,7 @@ Use an event-sourced Kameo actor when commands for the same business entity must
 
 ### Publishing public statistics
 
-Votes, public problems and verified first solutions are committed in MongoDB. Writers notify the affected feed through Redis. Each database has its own namespace. One leased builder per feed computes a snapshot and checks its ownership at publication. Writes during a build are retained for the next refresh. API replicas subscribe and serve the latest complete result from their existing HTTP and WebSocket endpoints.
+Votes, public problems and verified first solutions are committed in MongoDB. Writers notify the affected feed through Redis. Redis keys and channels are scoped to the deployment organization, Redis logical database and MongoDB database name. One leased builder per feed computes a snapshot and checks its ownership at publication. Writes during a build are retained for the next refresh. API replicas subscribe and serve the latest complete result from their existing HTTP and WebSocket endpoints.
 
 The upstream three-node demo uses Redis Pub/Sub for live notifications and a rebuildable MongoDB leaderboard projection. Lean4Human stores a versioned latest result so replicas can recover missed publications. [Three-node demo](https://github.com/ChronoAIProject/chrono-kameo-es/blob/354ff75797d43e889347b019d1fbfba66ec1b813/examples/order_cluster/live_demo.rs) · [Broadcasts](https://github.com/ChronoAIProject/chrono-kameo-es/blob/354ff75797d43e889347b019d1fbfba66ec1b813/examples/order_cluster/broadcast.rs) · [Leaderboard projection](https://github.com/ChronoAIProject/chrono-kameo-es/blob/354ff75797d43e889347b019d1fbfba66ec1b813/examples/order_cluster/leaderboard.rs)
 

@@ -72,7 +72,7 @@ export function watchPublicSnapshot<T extends { updatedAt?: string }>(
   let pending: AbortController | undefined
   let timer: ReturnType<typeof setTimeout>
   let stopped = false
-  let streaming = false
+  let streaming: false | 'ready' | 'delayed' = false
   let clockOffset = 0
 
   function schedule(delay: number, followup = true) {
@@ -91,7 +91,7 @@ export function watchPublicSnapshot<T extends { updatedAt?: string }>(
     }
     // An unchanged result can span many windows. Only an explicit failure
     // from its producer makes a previously accepted snapshot delayed.
-    const status = result ? 'ready' : snapshot ? 'delayed' : 'error'
+    const status = result ? (streaming || 'ready') : snapshot ? 'delayed' : 'error'
     if (!result && followup && publicationGrace < untilBoundary) schedule(publicationGrace, false)
     else schedule(untilBoundary)
     publish({ snapshot, status })
@@ -124,13 +124,13 @@ export function watchPublicSnapshot<T extends { updatedAt?: string }>(
     if (typeof data === 'object' && data !== null && 'type' in data && data.type === 'unavailable') {
       // A cold replica can report this while HTTP is reading a published snapshot.
       if (streaming) {
-        streaming = false
+        streaming = 'delayed'
         display(null)
       }
       return
     }
     const result = decode(data)
-    streaming = true
+    streaming = 'ready'
     pending?.abort()
     display(result, true, true)
   }, () => {

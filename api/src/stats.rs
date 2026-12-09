@@ -21,11 +21,24 @@ use tokio::{
 pub(crate) struct PublicStats(Option<StatsRedis>);
 
 impl PublicStats {
-    // verus-boundary c84e8b60309752aa73f7934405e2d8ef44136795608e256474a19159c9f0b9cb Read optional Redis connection settings and construct the TLS-aware shared transport.
-    pub(crate) fn new(env: &Settings, database: &str) -> std::result::Result<Self, &'static str> {
+    // verus-boundary 1803cb402232a693a5f7dbaca57f64fcc3bb6997346818fd6d831d3e8573d7b0 Read optional Redis connection settings and construct the TLS-aware shared transport.
+    pub(crate) fn new(
+        env: &Settings,
+        database: &str,
+        organization: Option<&str>,
+    ) -> std::result::Result<Self, &'static str> {
         let redis = env
             .get("REDIS_URL")
-            .map(|url| StatsRedis::new(url, database, env.get("REDIS_CA_FILE").map(String::as_str)))
+            .map(|url| {
+                // MongoDB database names cannot contain NUL. This keeps a personal
+                // deployment distinct from every organization sharing this Redis.
+                let scoped = organization.map(|org| format!("{org}\0{database}"));
+                StatsRedis::new(
+                    url,
+                    scoped.as_deref().unwrap_or(database),
+                    env.get("REDIS_CA_FILE").map(String::as_str),
+                )
+            })
             .transpose()
             .map_err(|_| "public_stats_redis_config")?;
         Ok(Self(redis))
@@ -129,16 +142,40 @@ struct Replica {
 }
 
 impl Replica {
-    // verus-boundary ac801b6baebf82a7055ac11334a6ce2bbfeae41cea34cd16ed8df66026d7119f Apply an immutable Redis result when the verified public_snapshot_fresh admits its version.
-    async fn receive(&mut self, app: &App, kind: FeedKind, snapshot: SharedSnapshot) -> Result<()> {
+    // verus-boundary ebc8863526326233f0e7728a768decbba7f7c9668b59067c770e61cfe7bab1b1 Propagate a failed source read through the watch channel used by this snapshot's websocket clients.
+    fn failed(app: &App, kind: FeedKind) {
+        match kind {
+            FeedKind::Ledger => app.catalog_overview.feed.failed(),
+            FeedKind::Honors => app.leaderboard_feed.failed(),
+            FeedKind::Hot | FeedKind::Taxonomy => (),
+        }
+    }
+
+    // verus-boundary dfdf3af7d4497b24b5c7a2e076c2aab6d4787ccb75b9fee927e4610092782d07 Apply an immutable Redis result when the verified public_snapshot_fresh admits its version.
+    async fn receive(
+        &mut self,
+        app: &App,
+        kind: FeedKind,
+        snapshot: &SharedSnapshot,
+    ) -> Result<()> {
         let current = self.installed.as_ref();
+        let failed =
+            catalog_policy::public_snapshot_failed(snapshot.failed_revision, snapshot.revision);
+        let same_version = current.is_some_and(|(epoch, revision)| {
+            epoch == &snapshot.epoch && *revision == snapshot.revision
+        });
         if crate::catalog_policy::public_snapshot_fresh(
             current.is_some_and(|(epoch, _)| epoch == &snapshot.epoch),
             current.map_or(0, |(_, revision)| *revision),
             snapshot.revision,
         ) {
             install(app, kind, &snapshot.bytes).await?;
-            self.installed = Some((snapshot.epoch, snapshot.revision));
+            self.installed = Some((snapshot.epoch.clone(), snapshot.revision));
+        } else if !same_version {
+            return Ok(());
+        }
+        if failed {
+            Self::failed(app, kind);
         }
         Ok(())
     }
@@ -163,7 +200,7 @@ impl Replica {
         Ok(())
     }
 
-    // verus-boundary 1f586562ef5a74302b27dff4fccc0fc28538bc722d06747c109b8afe45cbbca9 Claim or observe a Redis snapshot, run its authoritative source read under lease renewal, and install the committed publication.
+    // verus-boundary 3fec7b417a43e710bd0e9dbb8929b870dbdfa8bf838d8a2e88f9b176df9a8ebf Claim or observe a Redis snapshot, run its authoritative source read under lease renewal, and install the committed publication.
     async fn sync(
         &mut self,
         app: &App,
@@ -172,27 +209,27 @@ impl Replica {
     ) -> Result<Option<Duration>> {
         match redis.claim(kind).await {
             Ok(Claim::Current(snapshot)) => {
-                if let Err(error) = self.receive(app, kind, snapshot).await {
+                if let Err(error) = self.receive(app, kind, &snapshot).await {
                     // A decoded Redis hash can still contain an incompatible payload.
                     let _ = redis.invalidate(kind).await;
                     return Err(error);
                 }
                 Ok(None)
             }
-            Ok(Claim::Busy(remaining)) => {
-                if self.installed.is_none() {
-                    if let Ok(Some(snapshot)) = redis.latest(kind).await {
-                        self.receive(app, kind, snapshot).await?;
+            Ok(Claim::Busy(remaining, failed)) => {
+                if self.installed.is_none() || failed {
+                    match redis.latest(kind).await {
+                        Ok(Some(snapshot)) => self.receive(app, kind, &snapshot).await?,
+                        Ok(None) if failed => Self::failed(app, kind),
+                        _ => (),
                     }
                 }
                 Ok(Some(remaining.max(Duration::from_millis(100))))
             }
             Ok(Claim::Build(ticket)) => {
-                if self.installed.is_none() {
-                    if let Some(previous) = ticket.previous.clone() {
-                        // A bad previous payload must let the owner rebuild current facts.
-                        let _ = self.receive(app, kind, previous).await;
-                    }
+                if let Some(previous) = &ticket.previous {
+                    // A bad previous payload must let the owner rebuild current facts.
+                    let _ = self.receive(app, kind, previous).await;
                 }
                 let changes = ticket
                     .previous
@@ -215,7 +252,9 @@ impl Replica {
                     Ok(bytes) => bytes,
                     Err(error) => {
                         // All replicas observe the same cooldown after a failed query.
-                        let _ = redis.renew(&ticket).await;
+                        if matches!(redis.failed(&ticket).await, Ok(true)) {
+                            Self::failed(app, kind);
+                        }
                         return Err(error);
                     }
                 };
@@ -226,7 +265,10 @@ impl Replica {
                 Ok(Some(Duration::from_millis(100)))
             }
             Err(_) => {
-                self.disconnected(app, kind).await?;
+                if let Err(error) = self.disconnected(app, kind).await {
+                    Self::failed(app, kind);
+                    return Err(error);
+                }
                 Ok(None)
             }
         }
@@ -313,4 +355,34 @@ pub(crate) async fn run(app: &App) {
         worker(app, redis, Ledger, &feeds[2].1),
         worker(app, redis, Taxonomy, &feeds[3].1),
     );
+}
+
+#[cfg(test)]
+mod namespace_tests {
+    use super::*;
+    use uuid::Uuid;
+
+    #[tokio::test]
+    #[ignore = "requires TEST_REDIS_URL"]
+    async fn organizations_with_same_database_cannot_read_each_others_snapshots() {
+        let mut env = Settings::default();
+        env.insert("REDIS_URL".into(), std::env::var("TEST_REDIS_URL").unwrap());
+        let db = Uuid::new_v4().to_string();
+        let owner = PublicStats::new(&env, &db, Some("organization-a")).unwrap();
+        let peer = PublicStats::new(&env, &db, Some("organization-a")).unwrap();
+        let other = PublicStats::new(&env, &db, Some("organization-b")).unwrap();
+        let personal = PublicStats::new(&env, &db, None).unwrap();
+        let redis = owner.0.as_ref().unwrap();
+        let Claim::Build(ticket) = redis.claim(FeedKind::Hot).await.unwrap() else {
+            panic!("cold feed should grant the build lease")
+        };
+        assert!(redis.publish(&ticket, b"public-in-a").await.unwrap());
+        assert_eq!(
+            peer.latest_hot().await.as_deref(),
+            Some(b"public-in-a".as_slice())
+        );
+        assert!(other.latest_hot().await.is_none());
+        assert!(personal.latest_hot().await.is_none());
+        redis.clear_fixture(FeedKind::Hot).await;
+    }
 }

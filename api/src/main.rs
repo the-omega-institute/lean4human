@@ -168,7 +168,7 @@ pub struct Application {
     actor_network: actor_network::ActorNetwork,
 }
 impl Application {
-    // verus-boundary f919825b35c08c48e702b6803dc7356221dc797a652476429332a5dee278a7ab Builds providers, MongoDB stores and actors from environment settings, applying public_service, organization_config and separate_webhook_secrets and preserving startup-stage diagnostics.
+    // verus-boundary 8b8d8617dc56cd84a533bc95e1255a7bf0d45c6d07b6c162b325d1c4460fcc03 Builds providers, MongoDB stores and actors from environment settings, applying public_service, organization_config and separate_webhook_secrets and preserving startup-stage diagnostics.
     async fn new(config: Value, env: &Settings) -> std::result::Result<App, &'static str> {
         let mut config = catalog::AppConfig::parse(config, env).map_err(|_| "app_config")?;
         let agent_service =
@@ -219,7 +219,8 @@ impl Application {
         }
         let actor_network =
             actor_network::ActorNetwork::new(store.durable_collection("paperDispatch"));
-        let public_stats = stats::PublicStats::new(env, store.db.name())?;
+        let public_stats =
+            stats::PublicStats::new(env, store.db.name(), organization_id.as_deref())?;
         let shared = public_stats.enabled();
         let mut problem_provisioner = provisioning::ProblemProvisioner::new(&store.db, env)
             .map_err(|_| "provisioner_config")?;
