@@ -453,8 +453,8 @@
             "NyxIDServiceAccount": []
           }
         ],
-        "summary": "Correct a numbered problem’s frozen source or Lean target before source review",
-        "description": "Requires problem.publish. Submit the current revision, source commit and target digest from the review context, which requires problem.review. An identical request from the same subject resumes the saved correction. An authorized publisher may also resume it with POST /recover. On success the problem keeps its ID and repository. Read a fresh review context. If the Lean bytes changed, an authenticated subject distinct from the target corrector must submit the review. Admission still requires the topic repository CI.",
+        "summary": "Correct a numbered problem’s frozen source or replace a Lean target after verified elaboration failure",
+        "description": "Requires problem.publish. Submit the current revision, source commit and target digest from the review context, which requires problem.review. After a review has been accepted, changes.leanStatement must replace the frozen Lean bytes. The problem must still await target admission and the original maintenance PR must have a verified target elaboration failure at its exact head. The portal reserves correction against its own merge authorization and preserves the original GitHub PR and branch. It writes against the expected default branch commit and retains the original review and CI coordinates. Known conflicts release unwritten reservations. Unknown writes are recoverable. An identical request from the same subject resumes the saved correction. An authorized publisher may also resume it with POST /recover. On success the problem keeps its ID and repository. Read a fresh review context. If the Lean bytes changed, an authenticated subject distinct from the target corrector must submit the review. Admission still requires the topic repository CI.",
         "operationId": "correctProblemSource",
         "requestBody": {
           "required": true,
@@ -518,7 +518,7 @@
             }
           },
           "409": {
-            "description": "The supplied coordinates changed, another correction is pending, a source review was already accepted, or the target is no longer preparing.",
+            "description": "The supplied coordinates changed, another correction is pending, the target is no longer preparing, or the accepted review has no matching unmerged PR with a verified Lean elaboration failure.",
             "content": {
               "application/json": {
                 "schema": {
