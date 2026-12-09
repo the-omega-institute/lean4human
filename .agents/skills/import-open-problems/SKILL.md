@@ -74,6 +74,8 @@ description: 从 trureturing 线索或指定论文批量录入 Lean4Human 开放
 
 开管理员证明 PR 前，按题仓目标分支的 `CONTRIBUTING.md` 核对将要提交的完整标题和源分支名。证明用 `feat(proof): prove Archer–Laudone Conjecture 5.6 for the third iterate` 这样的标题，否证用 `feat(proof): disprove the triangle-network penalty inequality`。标题使用半角冒号加一个空格，整行最多 100 个字符。摘要写清数学对象并按需缩短。源分支用 `feat/admin-cite-trureturing` 这样的 `type/lowercase-topic` 格式。目标分支的 `tools/ci/pr_conventions.py` 是 `PR conventions` 实际调用的检查程序，遇到规则差异以该版本为准。
 
+创建证明 PR 前，保存题仓、目标分支、同仓源分支、提交 head、证明文件路径及已评审文件的 SHA-256。创建请求超时后，按原仓和原分支查所有状态的 PR，包含已合并和已关闭的记录。核对源仓、源分支、目标分支和 head，再读取该 head 上证明文件的原始字节并比对摘要。匹配时记录原 PR 编号及状态，沿该 PR 继续验收。head 已变动时，核对后续提交和评审记录。若有多个候选、内容不符或尚未查到对象，保留原请求及未确认状态，等原请求的结果。
+
 集中对账发现 `PR conventions` 失败时，先读原运行注释，分别核对标题和源分支。原 PR 仍开放且仅标题有误时，用 `gh pr edit <编号> --repo <题仓> --title '<修正后的完整标题>'` 更新原 PR。标题编辑会触发题仓的命名检查，随后继续处理其他条目，在下一批对账读回结果。[缺少标题前缀的失败样本](https://github.com/lean4human/L4H-20261209-052226-3B22-ArcherLaudoneThetaCube231312/actions/runs/48243620332)
 
 提交前按题仓的 `PROOF_SUBMISSION.md` 核对解答语法与导入限制。Lean4Human 当前证明验证器拒绝 `namespace`，辅助引理可写成顶层 `private theorem`。题仓 `paper-proof` CI 负责编译及验证证明 PR。评审确认原文、冻结目标和固定上游声明相符后即可开 PR，随即继续下一批。集中对账时保存 CI 回执。若 CI 拒绝，读取该运行上传的 `receipt.json`，按诊断修订原 PR，并把新证明摘要交回同题评审者。
