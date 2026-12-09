@@ -541,6 +541,7 @@ fn fork_precheck_upgrade_preserves_the_admitted_topic() {
         (publication_checker, cache_checker),
         (cache_checker, INDEX_COVERAGE_CHECKER),
         (INDEX_COVERAGE_CHECKER, DIAGNOSTICS_CHECKER),
+        (DIAGNOSTICS_CHECKER, SHARED_IMAGE_CHECKER),
     ];
     for (base, next) in upgrades {
         let mut original = fixture["registry"].clone();
@@ -617,7 +618,7 @@ fn upgrade_archives_require_a_migratable_checker_in_both_sources() {
     for revision in [
         "b8483ecf90939dddd5500b13a3a2fc55d423f7f0", // Staged publication
         "37a30f9844354f84a03ea53e59afca8da5f730cf", // Receipt index
-        DIAGNOSTICS_CHECKER, // A verified destination with no outgoing migration
+        SHARED_IMAGE_CHECKER, // A verified destination with no outgoing migration
         "0000000000000000000000000000000000000000",
     ] {
         assert_eq!(check(revision, CHECKER), Some(INVALID_UPGRADE));
