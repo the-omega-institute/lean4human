@@ -95,6 +95,16 @@ return 1
 
 // 'building' survives an expired lease. Taking over abandoned work always performs
 // a full rebuild because the old owner's captured vote IDs are no longer pending.
+type ClaimReply = (
+    String,
+    u64,
+    String,
+    u64,
+    Option<Vec<u8>>,
+    Vec<String>,
+    Option<u64>,
+);
+
 const CLAIM: &str = r#"
 local ttl = redis.call('PTTL', KEYS[2])
 local failed = redis.call('HGET', KEYS[1], 'failedRevision')
@@ -247,19 +257,11 @@ impl StatsRedis {
         .await
     }
 
-    // verus-boundary b503e9ae77ed20a3300538d61f397d54df8c4f1f92ebca9889fcaadb23f0c05c Claim the Redis lease and decode its complete snapshot, pending work, or remaining lease duration.
+    // verus-boundary d7c1fe3ba41f0dcc25aca898e7c1b07929404b4069d37bf0f1778bb01ea48828 Claim the Redis lease and decode its complete snapshot, pending work, or remaining lease duration.
     pub(crate) async fn claim(&self, kind: FeedKind) -> RedisResult<Claim> {
         let key = self.key(kind);
         let owner = Uuid::new_v4().to_string();
-        let (status, wait, epoch, revision, bytes, ids, failed_revision): (
-            String,
-            u64,
-            String,
-            u64,
-            Option<Vec<u8>>,
-            Vec<String>,
-            Option<u64>,
-        ) = self
+        let (status, wait, epoch, revision, bytes, ids, failed_revision): ClaimReply = self
             .execute(
                 redis::cmd("EVAL")
                     .arg(CLAIM)
