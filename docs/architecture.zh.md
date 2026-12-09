@@ -124,13 +124,17 @@ Entity.execute
 
 | Kameo actor | 接口 | HTTP 读取是否查询 MongoDB | 刷新策略 |
 | --- | --- | --- | --- |
-| `ContributorBoard` | `GET /api/v1/leaderboard` | 否（纯内存快照，带 `updatedAt`） | 启动 + UTC 每 10 分钟 |
+| `ContributorBoard` | `GET /api/v1/leaderboard` | 否（纯内存快照，带 `updatedAt`） | 启动、首解或元数据更新、UTC 每 10 分钟 |
 | `CatalogTaxonomyBoard` | `GET /api/v1/problems/tags`、`GET /api/v1/problems/subjects` | 否（纯内存完成选中置顶、别名过滤、排序与 100 项截断） | 启动 + UTC 每 10 分钟 |
 | `HotProblemsBoard` | `GET /api/v1/problems/hot` | 匿名请求否；已登录请求对当前入选的 ≤20 道题使用投票复合索引，一次聚合读回最新票数和本人的 `voted` | 启动 + UTC 每 10 分钟；`PUT /vote` 新增票后通过内存 `RecordVote` 即时更新排序，发现已结题时内存移除 |
 
 投票或结题先更新处理请求的副本。其他副本在下一个成功的 UTC 整十分钟快照中更新匿名榜和入榜题目。登录用户读取当前入榜题目时，即使请求落在其他副本，也会得到 MongoDB 中的票数；题目详情同样读取持久化投票。
 
 每道已发布的题目最多贡献一分。门户核对题仓受保护 main 的第一父提交历史、原 PR 作者和当前目标的证明或否证回执，把首解的回执 ID 与合入提交固定在题目上。题目详情用这份记录展示作者、PR 和合入提交。匿名接口 `GET /api/v1/leaderboard` 按这份记录的 GitHub 数字 ID 汇总题数，并依原文表述标签给首解分类。每份十分钟快照从全部贡献者中分别选出原文已证（`formalizations`）和猜想或开放问题（`openResolutions`）的正分前 100 人。页面读取同一快照中的两份榜单。v1 响应同时保留原有的总榜字段 `entries`。通过验证的后续解答仍可在个人贡献和题目验证历史中查看。[计分规格](../spec/catalog.zh.md#按被接纳的首解题数比较贡献者)
+
+`proofProblems` 与 `proofRecords` 保存首解事实。应用用 chrono-kameo-es v0.5.1 的 `MongoProjection` 按题号写入可重建的平面集合 `honorsAcceptedSolutions`。启动后在后台创建索引并回填，核对首解或编辑已就绪命题时更新一题。失效条目移除首解字段并保留修订号，避免迟到写入恢复旧首解。Actor 优先读取经过多数读时间戳确认的投影，时间戳变化或不可取得时用两张源表的平面查询重新核验。
+
+榜单的 HTTP 与 WebSocket 共用 Actor 已序列化的内存结果。贡献者档案用覆盖索引检查时间戳，只为当页读取文献详情。个人荣耀在证明和论文查询结束后再核对 GitHub 绑定。命题账本保留 `catalogSnapshots` 单发布者租约，在 Rust 里对平面结果计数。HTTP 监听及健康检查与索引和回填独立运行。
 
 ### 哪些页面订阅 WebSocket
 

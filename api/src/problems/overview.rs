@@ -1,6 +1,4 @@
-use super::{
-    catalog_overview, store, ApiError, CatalogOverview, PublicProblems, Result, INVALID_RECORD,
-};
+use super::{store, ApiError, CatalogOverview, Result, INVALID_RECORD};
 use crate::snapshots::WINDOW_MS;
 use mongodb::{
     bson::{self, doc, oid::ObjectId, DateTime, Document},
@@ -18,7 +16,6 @@ const LEASE_MS: i64 = 30_000;
 #[derive(Clone)]
 pub(crate) struct LedgerView {
     store: Arc<store::Store>,
-    problems: Arc<PublicProblems>,
     views: Collection<Document>,
     pub(crate) feed: crate::live::Feed,
 }
@@ -33,11 +30,10 @@ fn until_boundary(at: DateTime) -> Duration {
 }
 
 impl LedgerView {
-    pub(crate) fn new(store: Arc<store::Store>, problems: Arc<PublicProblems>) -> Self {
+    pub(crate) fn new(store: Arc<store::Store>) -> Self {
         let views = store.durable_collection("catalogSnapshots");
         Self {
             store,
-            problems,
             views,
             feed: Default::default(),
         }
@@ -134,8 +130,12 @@ impl LedgerView {
             Claim::Wait(delay) => return Ok(delay.saturating_sub(start.elapsed())),
         };
         let updated_at = at.try_to_rfc3339_string().map_err(|_| INVALID_RECORD)?;
-        let snapshot =
-            catalog_overview(self.problems.collection(&self.store).await?, updated_at).await?;
+        let snapshot = tokio::time::timeout(
+            super::MAX_TIME,
+            super::catalog_overview(&self.store, updated_at),
+        )
+        .await
+        .map_err(|_| INVALID_RECORD)??;
         if !self.publish(owner, window, &snapshot).await? {
             // Another writer took over or our own lease expired during the read.
             return Ok(Duration::ZERO);
@@ -145,8 +145,7 @@ impl LedgerView {
         Ok(until_boundary(at).saturating_sub(start.elapsed()))
     }
 
-    pub(crate) async fn run(&self, initial: tokio::sync::oneshot::Sender<()>) {
-        let mut initial = Some(initial);
+    pub(crate) async fn run(&self) {
         loop {
             let at = DateTime::now();
             let delay = match self.refresh(at).await {
@@ -157,9 +156,6 @@ impl LedgerView {
                     until_boundary(DateTime::now()).min(Duration::from_millis(LEASE_MS as u64))
                 }
             };
-            if let Some(signal) = initial.take() {
-                let _ = signal.send(());
-            }
             tokio::time::sleep(delay).await;
         }
     }
@@ -182,9 +178,10 @@ mod tests {
                 format!("rust_api_test_{}", ObjectId::new()),
             ),
         ]);
+        use std::sync::Arc;
         let store = Arc::new(store::Store::new(&env).await.unwrap());
-        let writer = LedgerView::new(store.clone(), Arc::default());
-        let successor = LedgerView::new(store.clone(), Arc::default());
+        let writer = LedgerView::new(store.clone());
+        let successor = LedgerView::new(store.clone());
         let at = DateTime::from_millis(WINDOW_MS * 12);
         let expires = DateTime::from_millis(at.timestamp_millis() + LEASE_MS);
         let Claim::Acquired(first) = writer.claim(at, 12).await.unwrap() else {

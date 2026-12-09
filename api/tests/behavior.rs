@@ -1927,7 +1927,6 @@ async fn discussions_persist_and_guard_visibility_and_pagination() {
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
 async fn ledger_replicas_read_one_publication_and_do_not_aggregate_on_get() {
-    use futures_util::TryStreamExt;
     use mongodb::bson::{doc, DateTime, Document};
 
     let (env, db) = mongo_fixture().await;
@@ -1947,7 +1946,8 @@ async fn ledger_replicas_read_one_publication_and_do_not_aggregate_on_get() {
     assert_eq!(first["error"], "catalog_data_unavailable");
 
     db.run_command(doc! {"profile": 2, "filter": {"$or": [
-        {"command.aggregate": "proofProblems"}, {"command.find": "catalogSnapshots"}
+        {"command.find": "proofProblems"}, {"command.aggregate": "proofProblems"},
+        {"command.find": "catalogSnapshots"}
     ]}})
     .await
     .unwrap();
@@ -1969,30 +1969,11 @@ async fn ledger_replicas_read_one_publication_and_do_not_aggregate_on_get() {
         );
     }
     let profile = db.collection::<Document>("system.profile");
-    let aggregates: Vec<Document> = profile
-        .find(doc! {"command.aggregate": "proofProblems"})
-        .await
-        .unwrap()
-        .try_collect()
+    let ledger_computations = profile
+        .count_documents(doc! {"command.find": "proofProblems",
+        "command.projection.proofDecision": 1, "command.filter": problems::ready()})
         .await
         .unwrap();
-    let ledger_computations = aggregates
-        .iter()
-        .filter(|entry| {
-            entry
-                .get_document("command")
-                .unwrap()
-                .get_array("pipeline")
-                .unwrap()
-                .iter()
-                .any(|stage| {
-                    stage
-                        .as_document()
-                        .and_then(|stage| stage.get_document("$group").ok())
-                        .is_some_and(|group| group.contains_key("totalProblems"))
-                })
-        })
-        .count();
     assert_eq!(ledger_computations, 1);
     assert!(
         profile
@@ -2040,15 +2021,13 @@ async fn ledger_replicas_read_one_publication_and_do_not_aggregate_on_get() {
     assert_eq!(failures[0]["catalog_stage"], "catalog_index");
     assert_eq!(failures[0]["error_kind"], "command");
     assert_eq!(failures[0]["mongodb_code"], 86);
-    assert!(cold
-        .catalog_overview
+    cold.catalog_overview
         .refresh(next_snapshot_window(at))
         .await
-        .is_err());
-    assert_eq!(
-        expect(&cold, M::GET, path, &guest, Value::Null, 200).await,
-        saved
-    );
+        .unwrap();
+    let next = expect(&cold, M::GET, path, &guest, Value::Null, 200).await;
+    assert_eq!(next["totalProblems"], saved["totalProblems"]);
+    assert_ne!(next["updatedAt"], saved["updatedAt"]);
     db.run_command(doc! {"profile": 0}).await.unwrap();
     db.drop().await.unwrap();
 }
@@ -3109,7 +3088,7 @@ async fn catalog_filters_native_and_legacy_tags_across_categories() {
 
     // Overview counts depend on publication and proof state; they must not process legacy tags.
     let store = Arc::new(store::Store::new(&env).await.unwrap());
-    let overview = problems::overview_view::LedgerView::new(store, Arc::default());
+    let overview = problems::overview_view::LedgerView::new(store);
     overview
         .refresh(mongodb::bson::DateTime::now())
         .await

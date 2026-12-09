@@ -124,13 +124,17 @@ The leaderboard, taxonomy and hot-problem actors each maintain an in-memory snap
 
 | Kameo actor | Endpoints | MongoDB query on HTTP read | Refresh strategy |
 | --- | --- | --- | --- |
-| `ContributorBoard` | `GET /api/v1/leaderboard` | None (in-memory snapshot with `updatedAt`) | Startup + UTC 10-minute clock |
+| `ContributorBoard` | `GET /api/v1/leaderboard` | None (in-memory snapshot with `updatedAt`) | Startup, accepted-solution or metadata updates, and UTC 10-minute clock |
 | `CatalogTaxonomyBoard` | `GET /api/v1/problems/tags`, `GET /api/v1/problems/subjects` | None (selection priority, bookmark aliases, locale sort, and 100-item slice run in memory) | Startup + UTC 10-minute clock |
 | `HotProblemsBoard` | `GET /api/v1/problems/hot` | None for guests; signed-in callers use one aggregation over the ballot index for the ≤20 selected IDs to read current totals and their own `voted` flag | Startup + UTC 10-minute clock + in-memory `RecordVote` on new `PUT /vote` upsert and `MarkResolved` on verdict |
 
 A vote or verdict immediately updates the replica that handled it. Other replicas refresh anonymous rankings and membership at their next successful UTC ten-minute snapshot. Signed-in readers see durable totals for the selected candidates even when their request reaches another replica. Problem detail reads also use durable ballots.
 
 Each published problem awards at most one point. The portal verifies the protected main branch's first-parent history, the original PR author and the proof or disproof receipt for the current target. It records the first solution's receipt ID and merge commit on the problem. Problem details expose the author, pull request and merge commit from this record. The anonymous `GET /api/v1/leaderboard` groups these problems by numeric GitHub ID and classifies first solutions by the original statement’s form tags. Each ten-minute snapshot ranks all contributors separately for `formalizations` and `openResolutions`, taking the top 100 positive counts in each category. The page reads both rankings from that snapshot. The v1 response also includes its existing overall ranking in `entries`. Verified updates remain visible in personal contributions and the problem's proof history.
+
+The source of record is `proofProblems` and `proofRecords`. The API uses chrono-kameo-es v0.5.1 `MongoProjection` to write one flat, rebuildable `honorsAcceptedSolutions` row per problem. An invalidated row retains its revision so a late writer cannot restore the old solution. Startup builds the index and backfills in the background. Acceptance, reconciliation and edits to ready metadata update individual rows. Readers use the projection while a majority read confirms its source timestamp and fall back to flat reads of the source collections when the timestamp changes or is unavailable.
+
+HTTP and WebSocket leaderboard readers share the actor's serialized snapshot. Contributor profiles verify their cache with a covered read and load literature only for the requested page. Account honors rechecks the GitHub binding after the proof and paper reads. The catalog overview retains its single-writer `catalogSnapshots` lease and counts flat rows in Rust. The HTTP listener and health check run independently of index creation and backfill.
 
 ### Which pages subscribe to WebSockets
 

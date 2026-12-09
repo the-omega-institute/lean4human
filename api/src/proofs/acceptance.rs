@@ -65,6 +65,9 @@ impl Registration {
         if saved.matched_count == 0 {
             return Err(CHANGED);
         }
+        if saved.modified_count != 0 {
+            honors_projection::changed(app, &self.problem_id).await;
+        }
         Ok(())
     }
 }
@@ -168,9 +171,21 @@ pub(super) async fn reconcile_observed(app: &App, problem: &Document) -> Result<
         RECEIPT_TIMEOUT,
         canonical_first_solution(app, problem, &registration),
     )
-    .await
-    .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, VERIFICATION_TIMED_OUT))??
-    .ok_or(CHANGED)?;
+    .await;
+    let first = match first {
+        Ok(Ok(Some(first))) => first,
+        Ok(Ok(None)) => {
+            honors_projection::request_rebuild(app);
+            return Err(CHANGED);
+        }
+        Ok(Err(error)) => return Err(error),
+        Err(_) => {
+            return Err(ApiError(
+                StatusCode::SERVICE_UNAVAILABLE,
+                VERIFICATION_TIMED_OUT,
+            ))
+        }
+    };
     let previous = problem
         .get("acceptedSolution")
         .map(|value| value.as_document().ok_or(CHANGED))
@@ -178,6 +193,7 @@ pub(super) async fn reconcile_observed(app: &App, problem: &Document) -> Result<
     registration
         .store_first_solution(app, problem, &first, previous)
         .await?;
+    honors_projection::request_rebuild(app);
     Ok(json!({
         "problemId": registration.problem_id, "pullRequestNumber": first.number.to_string(),
         "githubId": first.owner, "mergeSha": first.merge

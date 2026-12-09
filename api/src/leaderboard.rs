@@ -1,15 +1,13 @@
 use super::*;
 use crate::catalog_policy::HonorCategory;
-use crate::snapshots::{GetSnapshot, PeriodicSnapshot, SnapshotSource};
-use futures_util::TryStreamExt;
-use mongodb::{
-    bson::{doc, DateTime, Document},
-    Database,
-};
+use crate::snapshots::{PeriodicSnapshot, SnapshotSource};
+use kameo::message::{Context, Message};
+use mongodb::bson::DateTime;
 use serde::{Deserialize, Serialize};
+use std::{cmp::Reverse, collections::HashMap};
 use utoipa::ToSchema;
 
-const LIMIT: i64 = 100;
+const LIMIT: usize = 100;
 const BAD_DATA: ApiError = ApiError(StatusCode::SERVICE_UNAVAILABLE, "leaderboard_unavailable");
 
 #[derive(Clone, Deserialize, Serialize, ToSchema)]
@@ -129,17 +127,17 @@ pub(super) struct Leaderboard {
 
 pub(super) type ContributorBoard = PeriodicSnapshot<ContributorSource>;
 
-pub(super) struct ContributorSource(pub(super) Database, pub(super) live::Feed);
+pub(super) struct ContributorSource(pub(super) Arc<store::Store>, pub(super) live::Feed);
 
 impl SnapshotSource for ContributorSource {
-    type Snapshot = Leaderboard;
+    type Snapshot = Arc<Leaderboard>;
     const UNAVAILABLE: ApiError = BAD_DATA;
     const TIMING_OPERATION: &'static str = "snapshot_contributors";
 
-    async fn load(&self, at: DateTime) -> Result<Leaderboard> {
+    async fn load(&self, at: DateTime) -> Result<Self::Snapshot> {
         let result = self.compute(at).await;
         match &result {
-            Ok(snapshot) => self.1.publish(at.timestamp_millis(), snapshot),
+            Ok(snapshot) => self.1.publish(at.timestamp_millis(), snapshot.as_ref()),
             Err(_) => self.1.failed(),
         }
         result
@@ -147,157 +145,204 @@ impl SnapshotSource for ContributorSource {
 }
 
 impl ContributorSource {
-    async fn compute(&self, at: DateTime) -> Result<Leaderboard> {
+    async fn compute(&self, at: DateTime) -> Result<Arc<Leaderboard>> {
         let updated_at = at.try_to_rfc3339_string().map_err(|_| BAD_DATA)?;
-        let rankings = tokio::time::timeout(Duration::from_secs(8), ranked_entries(&self.0))
-            .await
-            .map_err(|_| BAD_DATA)??;
-        Ok(Leaderboard {
+        let rows = tokio::time::timeout(Duration::from_secs(8), async {
+            let stamp = honors_projection::stamp(&self.0, "0").await.ok().flatten();
+            match self.0.honors_projection.read(&self.0, None, stamp).await {
+                Some(rows) => Ok(rows),
+                None => proofs::project_catalog(&self.0, true).await,
+            }
+        })
+        .await
+        .map_err(|_| BAD_DATA)??;
+        Ok(Arc::new(Leaderboard {
             updated_at,
-            rankings,
+            rankings: rank(rows)?,
+        }))
+    }
+}
+
+pub(crate) struct HonorsChanged;
+
+impl Message<HonorsChanged> for ContributorBoard {
+    type Reply = ();
+
+    async fn handle(&mut self, _: HonorsChanged, _: &mut Context<Self, ()>) {
+        let at = DateTime::now();
+        match self.source.load(at).await {
+            Ok(snapshot) => self.replace(snapshot),
+            Err(error) => tracing::warn!(event = "honors_snapshot_refresh_failed", code = error.1),
+        }
+    }
+}
+
+impl RecentHighlight {
+    fn from_row(row: &proofs::CatalogRow, receipt: &proofs::ProjectionReceipt) -> Result<Self> {
+        let title = |locale| {
+            proofs::projected_title(&row.problem, locale)
+                .or_else(|| {
+                    (locale == "en")
+                        .then(|| row.problem.get_str("title").ok())
+                        .flatten()
+                })
+                .filter(|title| !title.trim().is_empty())
+                .map(str::to_owned)
+        };
+        Ok(Self {
+            problem_id: row.problem_id().to_owned(),
+            title_en: title("en"),
+            title_zh: title("zh"),
+            verdict: receipt.record.verdict,
+            category: proofs::projected_category(&row.problem),
+            verified_at: proofs::verified_at(receipt.id),
+            proof_sha: receipt.record.proof_sha.clone(),
+            pull_request_number: receipt.pull_request_number().to_owned(),
+            author: receipt.author().ok_or(BAD_DATA)?.clone(),
         })
     }
-}
 
-fn example() -> Document {
-    doc! {
-        "problemId": "$problemId", "verdict": "$verdict",
-        "titleEn": "$titleEn", "titleZh": "$titleZh",
-        "verifiedAt": proofs::verification_time("$verifiedAt"),
+    fn representative(&self) -> RepresentativeSolution {
+        RepresentativeSolution {
+            problem_id: self.problem_id.clone(),
+            verdict: self.verdict,
+            title_en: self.title_en.clone(),
+            title_zh: self.title_zh.clone(),
+            verified_at: Some(self.verified_at.clone()),
+        }
     }
 }
 
-fn representative(category: Option<&str>) -> Document {
-    let mut sort = Document::new();
-    if let Some(category) = category {
-        sort.insert(category, -1);
-    }
-    sort.extend(doc! {"verifiedAt": -1, "problemId": 1});
-    doc! {"$top": {"sortBy": sort, "output": example()}}
+#[derive(Default)]
+struct AuthorRanking {
+    totals: proofs::ProofHonorsTotals,
+    login_receipt: Option<Arc<proofs::ProjectionReceipt>>,
+    overall: Option<RepresentativeSolution>,
+    formalization: Option<RepresentativeSolution>,
+    open_resolution: Option<RepresentativeSolution>,
 }
 
-fn category_ranking(count: &str, representative: &str) -> Vec<Document> {
-    vec![
-        doc! {"$match": {count: {"$gt": 0}}},
-        doc! {"$sort": {count: -1, "numericId": 1}},
-        doc! {"$limit": LIMIT},
-        doc! {"$project": {"_id": 0, "githubId": "$_id", "login": 1, "count": format!("${count}"), "representative": representative}},
-    ]
-}
-
-async fn ranked_entries(database: &Database) -> Result<Rankings> {
-    let mut published = problems::ready();
-    published.insert("acceptedSolution.proofId", doc! {"$type": "objectId"});
-    let mut stages = vec![doc! {"$match": published}];
-    stages.extend(proofs::contributor_receipts());
-    let mut highlight = example();
-    // Retain the BSON date for the global sort and format it after the limit.
-    highlight.extend(
-        doc! {"verifiedAt": "$verifiedAt", "category": "$category", "proofSha": "$proofSha",
-        "pullRequestNumber": "$pullRequestNumber",
-        "author": {"githubId": "$author.githubId", "login": "$author.login"}},
-    );
-    let mut group = proofs::ProofHonorsTotals::accumulators();
-    group.extend(doc! {
-        "_id": "$author.githubId",
-        "overallExample": representative(None),
-        "formalizationExample": representative(Some("isFormalization")),
-        "openResolutionExample": representative(Some("isOpenResolution")),
-        "recent": {"$topN": {"n": 3, "sortBy": {"verifiedAt": -1, "problemId": 1}, "output": highlight}},
-        "login": {"$top": {
-            "sortBy": {"numericRun": -1, "runAttempt": -1, "author.login": 1},
-            "output": "$author.login"
-        }},
+fn rank(mut rows: Vec<proofs::CatalogRow>) -> Result<Rankings> {
+    rows.retain(|row| row.accepted.is_some());
+    rows.sort_unstable_by(|a, b| {
+        let order = |row: &proofs::CatalogRow| {
+            Reverse(row.accepted.as_ref().map(|receipt| receipt.id.timestamp()))
+        };
+        order(a)
+            .cmp(&order(b))
+            .then_with(|| a.problem_id().cmp(b.problem_id()))
     });
-    let mut totals = doc! {"_id": null, "discoverers": {"$sum": 1_i64}};
-    for field in proofs::ProofHonorsTotals::FIELDS {
-        totals.insert(field, doc! {"$sum": format!("${field}")});
-    }
-    stages.extend([
-        doc! {"$project": {
-            "author": 1, "verdict": 1, "problemId": "$catalog.problemId",
-            "verifiedAt": {"$toDate": "$_id"},
-            "titleEn": {"$ifNull": ["$catalog.translations.en.title", "$catalog.title"]},
-            "titleZh": "$catalog.translations.zh.title",
-            "numericRun": {"$toDecimal": "$runId"}, "runAttempt": 1,
-            "proofSha": 1, "pullRequestNumber": 1,
-            "category": proofs::honor_category("$catalog.tags"),
-        }},
-        doc! {"$set": {
-            "isFormalization": {"$eq": ["$category", HonorCategory::Formalization.as_str()]},
-            "isOpenResolution": {"$eq": ["$category", HonorCategory::OpenResolution.as_str()]},
-        }},
-        doc! {"$group": group},
-        doc! {"$set": {"numericId": {"$toDecimal": "$_id"}}},
-        doc! {"$facet": {
-            "entries": [
-                {"$sort": {"acceptedSolutions": -1, "numericId": 1}},
-                {"$limit": LIMIT},
-                {"$project": {
-                    "_id": 0, "githubId": "$_id", "login": 1, "acceptedSolutions": 1,
-                    "formalizations": 1, "openResolutions": 1, "representative": "$overallExample"
-                }}
-            ],
-            "formalizations": category_ranking("formalizations", "$formalizationExample"),
-            "openResolutions": category_ranking("openResolutions", "$openResolutionExample"),
-            "recentHighlights": [
-                {"$unwind": "$recent"}, {"$replaceWith": "$recent"},
-                {"$sort": {"verifiedAt": -1, "problemId": 1}}, {"$limit": 3},
-                {"$set": {"verifiedAt": proofs::verification_time("$verifiedAt")}},
-            ],
-            "totalsRows": [{"$group": totals}],
 
-        }},
-    ]);
-    #[derive(Deserialize)]
-    struct TotalsRow {
-        discoverers: u64,
-        #[serde(flatten)]
-        proof: proofs::ProofHonorsTotals,
+    let mut authors: HashMap<u64, AuthorRanking> = HashMap::new();
+    let mut recent = Vec::with_capacity(3);
+    let mut total = proofs::ProofHonorsTotals::default();
+    for row in rows {
+        let receipt = row.accepted.as_ref().ok_or(BAD_DATA)?;
+        let highlight = RecentHighlight::from_row(&row, receipt)?;
+        let id = highlight.author.github_id.parse().map_err(|_| BAD_DATA)?;
+        let author = authors.entry(id).or_default();
+        author.totals.add(highlight.category, highlight.verdict);
+        total.add(highlight.category, highlight.verdict);
+        if author
+            .login_receipt
+            .as_ref()
+            .is_none_or(|last| last.login_order() < receipt.login_order())
+        {
+            author.login_receipt = Some(receipt.clone());
+        }
+        author
+            .overall
+            .get_or_insert_with(|| highlight.representative());
+        match highlight.category {
+            HonorCategory::Formalization => {
+                author
+                    .formalization
+                    .get_or_insert_with(|| highlight.representative());
+            }
+            HonorCategory::OpenResolution => {
+                author
+                    .open_resolution
+                    .get_or_insert_with(|| highlight.representative());
+            }
+            HonorCategory::Uncategorized => {}
+        }
+        if recent.len() < 3 {
+            recent.push(highlight);
+        }
     }
-
-    #[derive(Deserialize)]
-    struct ResultRow {
-        #[serde(flatten)]
-        rankings: Rankings,
-        #[serde(rename = "totalsRows")]
-        totals_rows: Vec<TotalsRow>,
-    }
-
-    let mut row = database
-        .collection::<Document>("proofProblems")
-        .aggregate(stages)
-        .with_type::<ResultRow>()
-        .collation(problems::catalog_collation())
-        .max_time(Duration::from_secs(3))
-        .await?
-        .try_next()
-        .await?
-        .ok_or(BAD_DATA)?;
-    let (discoverers, proof) = row
-        .totals_rows
-        .pop()
-        .map(|row| (row.discoverers, row.proof))
-        .unwrap_or_default();
-    if !proof.consistent() {
+    if !total.consistent() {
         return Err(BAD_DATA);
     }
-    row.rankings.totals = Some(LeaderboardTotals {
-        discoverers,
-        accepted_solutions: proof.accepted_solutions,
-        formalizations: proof.formalizations,
-        open_resolutions: proof.open_resolutions,
-        uncategorized: proof.uncategorized,
+    let mut rankings = Rankings {
+        totals: Some(LeaderboardTotals {
+            discoverers: authors.len() as u64,
+            accepted_solutions: total.accepted_solutions,
+            formalizations: total.formalizations,
+            open_resolutions: total.open_resolutions,
+            uncategorized: total.uncategorized,
+        }),
+        recent_highlights: Some(recent),
+        ..Default::default()
+    };
+    for (id, author) in authors {
+        let github_id = id.to_string();
+        let login = author
+            .login_receipt
+            .as_deref()
+            .and_then(proofs::ProjectionReceipt::author)
+            .ok_or(BAD_DATA)?
+            .login
+            .clone();
+        let formalizations = author.totals.formalizations as i64;
+        let open_resolutions = author.totals.open_resolutions as i64;
+        if let Some(representative) = author.formalization {
+            rankings.formalizations.push(CategoryEntry {
+                github_id: github_id.clone(),
+                login: login.clone(),
+                count: formalizations,
+                representative: Some(representative),
+            });
+        }
+        if let Some(representative) = author.open_resolution {
+            rankings.open_resolutions.push(CategoryEntry {
+                github_id: github_id.clone(),
+                login: login.clone(),
+                count: open_resolutions,
+                representative: Some(representative),
+            });
+        }
+        rankings.entries.push(LeaderboardEntry {
+            github_id,
+            login,
+            accepted_solutions: author.totals.accepted_solutions as i64,
+            formalizations,
+            open_resolutions,
+            representative: author.overall,
+        });
+    }
+    fn key(count: i64, id: &str) -> (Reverse<i64>, usize, &str) {
+        (Reverse(count), id.len(), id)
+    }
+    rankings.entries.sort_unstable_by(|a, b| {
+        key(a.accepted_solutions, &a.github_id).cmp(&key(b.accepted_solutions, &b.github_id))
     });
-    Ok(row.rankings)
+    rankings.entries.truncate(LIMIT);
+    for entries in [&mut rankings.formalizations, &mut rankings.open_resolutions] {
+        entries
+            .sort_unstable_by(|a, b| key(a.count, &a.github_id).cmp(&key(b.count, &b.github_id)));
+        entries.truncate(LIMIT);
+    }
+    Ok(rankings)
 }
 
 /// Rank public proof contributors by first accepted solutions, refreshed in ten-minute UTC windows.
 #[utoipa::path(get, path = "/api/v1/leaderboard", operation_id = "getContributorLeaderboard",
     responses((status = 200, description = "Independent top 100 contributors per category by positive count, plus the overall top 100. Ties are ordered by ascending numeric GitHub ID.", body = Leaderboard),
         (status = 503, description = "The first successful snapshot is not yet available")))]
-pub(super) async fn read(
-    State(board): State<ActorRef<ContributorBoard>>,
-) -> Result<Json<Leaderboard>> {
-    board.ask(GetSnapshot).await.map(Json).map_err(|_| BAD_DATA)
+pub(super) async fn read(State(app): State<App>) -> Result<impl IntoResponse> {
+    let snapshot = app.leaderboard_feed.snapshot().ok_or(BAD_DATA)?;
+    Ok((
+        [(axum::http::header::CONTENT_TYPE, "application/json")],
+        snapshot,
+    ))
 }

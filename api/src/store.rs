@@ -28,6 +28,7 @@ pub(crate) fn duplicate_key(error: &mongodb::error::Error) -> bool {
 
 pub struct Store {
     pub db: Database,
+    pub(crate) honors_projection: honors_projection::HonorsProjection,
     pub(crate) papers: OnceCell<Collection<Document>>,
     pub(crate) paper_draft_index: OnceCell<()>,
     threads: OnceCell<Collection<Document>>,
@@ -55,6 +56,7 @@ impl Store {
             .unwrap_or_else(|| client.database("chrono_app"));
         Ok(Self {
             db,
+            honors_projection: Default::default(),
             papers: OnceCell::new(),
             paper_draft_index: OnceCell::new(),
             threads: OnceCell::new(),
