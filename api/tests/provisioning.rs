@@ -351,7 +351,13 @@ pub(crate) async fn mock_github(
         ("GET", p) if p == format!("/repositories/{TEMPLATE_ID}/commits/refs%2Fheads%2Fmain") => {
             assert_eq!(auth, "Bearer mock-installation-token");
             if let Some(status) = mock.template_commit_error {
-                return (status, [("x-github-request-id", "AB:42:02")]).into_response();
+                let mut response = (status, [("x-github-request-id", "AB:42:02")]).into_response();
+                if status == StatusCode::TOO_MANY_REQUESTS {
+                    response
+                        .headers_mut()
+                        .insert("retry-after", "1".parse().unwrap());
+                }
+                return response;
             }
             Json(commit(TEMPLATE_COMMIT, PINNED_TREE, vec![])).into_response()
         }
@@ -1153,6 +1159,8 @@ async fn template_read_failures_preserve_the_number_and_preparing_checkpoint() {
         assert_eq!(mock.generate_calls, 0);
         mock.template_commit_error = None;
     }
+    // Resume after the mock installation's one-second Retry-After has elapsed.
+    tokio::time::sleep(Duration::from_secs(1)).await;
     service.resume(fixture.id).await.unwrap();
     fixture.assert_waiting_target().await;
     fixture.finish(1).await;
