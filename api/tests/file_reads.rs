@@ -79,7 +79,7 @@ async fn peer(database: &str, origin: &str) {
         };
         println!("RESULT {response}");
     }
-    app.problem_provisioner.stop_file_routes().await.unwrap();
+    app.problem_provisioner.shutdown().await.unwrap();
     app.actor_network.shutdown().await;
 }
 

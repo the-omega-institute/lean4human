@@ -781,6 +781,25 @@ impl GitHub {
         ));
     }
 
+    pub(super) async fn shutdown(&self) -> Result<(), ()> {
+        let files = async {
+            if let Some(routes) = &self.file_routes {
+                routes.shutdown().await?;
+            }
+            Ok(())
+        };
+        let quota = async {
+            if let Some(actor) = &self.quota {
+                let stopped = actor.stop_gracefully().await;
+                actor.wait_for_shutdown().await;
+                stopped.map_err(|_| ())?;
+            }
+            Ok(())
+        };
+        let (files, quota) = tokio::join!(files, quota);
+        files.and(quota)
+    }
+
     fn app_jwt(&self) -> Result<String, Failure> {
         let now = jsonwebtoken::get_current_timestamp();
         jsonwebtoken::encode(

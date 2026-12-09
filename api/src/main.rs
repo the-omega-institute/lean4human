@@ -391,7 +391,7 @@ async fn serve() -> std::result::Result<(), &'static str> {
         _ = papers::execution::run_pending(&app) => unreachable!(),
     };
     let dispatch = app.paper_dispatch.shutdown(&app).await;
-    let files = app.problem_provisioner.stop_file_routes().await;
+    let provisioner = app.problem_provisioner.shutdown().await;
     app.actor_network.shutdown().await;
     let stops = tokio::join!(
         app.leaderboard.stop_gracefully(),
@@ -403,7 +403,7 @@ async fn serve() -> std::result::Result<(), &'static str> {
         app.catalog_taxonomy.wait_for_shutdown(),
         app.hot_problems.wait_for_shutdown(),
     );
-    files.map_err(|_| "stop_github_file_routes")?;
+    provisioner.map_err(|_| "stop_github_actors")?;
     dispatch.map_err(|_| "stop_paper_dispatch")?;
     stops.0.map_err(|_| "stop_leaderboard")?;
     stops.1.map_err(|_| "stop_catalog_taxonomy")?;

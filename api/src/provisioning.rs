@@ -308,13 +308,9 @@ impl ProblemProvisioner {
         }
     }
 
-    pub(crate) async fn stop_file_routes(&self) -> Result<(), ()> {
-        if let Some(routes) = self
-            .github
-            .as_ref()
-            .and_then(|github| github.file_routes.as_ref())
-        {
-            routes.shutdown().await?;
+    pub(crate) async fn shutdown(&self) -> Result<(), ()> {
+        if let Some(github) = &self.github {
+            github.shutdown().await?;
         }
         Ok(())
     }
