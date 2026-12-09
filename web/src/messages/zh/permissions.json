@@ -1,4 +1,5 @@
 {
+  "downloadCatalog": "下载公开题库和证明回执备份",
   "action.paper.moderate": "退回论文清单、限制论文参与资格和处理申诉",
   "title": "组织权限",
   "organization": "NyxID 组织 ID",

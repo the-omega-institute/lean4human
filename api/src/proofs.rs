@@ -295,8 +295,8 @@ pub(crate) fn registered_proofs(mut binding: Document, problem_id: &str) -> Docu
     binding
 }
 
-// verus-boundary ad205d52e9eb50a7178b31e560db44c0a4bf36fe5747c2b09dd491b54995c18f Builds MongoDB field references for the catalog's frozen repository and target binding.
-fn catalog_binding() -> Document {
+// verus-boundary 59a353b0063172effbb56236adad77ae184ba29e7eea97ea18e5ad7ee80a12f0 Builds MongoDB field references for the catalog's frozen repository and target binding.
+pub(crate) fn catalog_binding() -> Document {
     proof_binding(
         "$repository.installationId",
         "$repository.id",
@@ -306,8 +306,8 @@ fn catalog_binding() -> Document {
     )
 }
 
-// verus-boundary bb61a999c30471611b624fb4fd885426561e26fc21f7eadebb9dee1c30407ca1 Builds MongoDB aggregation equality expressions for each indexed receipt-binding field.
-fn receipt_equalities(binding_prefix: &str) -> Vec<Document> {
+// verus-boundary f9b641e9506a32f782dcafefbd2809052156969b1e45d1886be78a417c13a647 Builds MongoDB aggregation equality expressions for each indexed receipt-binding field.
+pub(crate) fn receipt_equalities(binding_prefix: &str) -> Vec<Document> {
     catalog_binding()
         .keys()
         .map(|field| doc! {"$eq": [format!("${field}"), format!("{binding_prefix}{field}")]})

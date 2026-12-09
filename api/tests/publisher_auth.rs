@@ -80,6 +80,7 @@ async fn publishing_discovery_requires_authorization() {
     for (method, path) in [
         (M::POST, PUBLICATIONS),
         (M::GET, PROBLEMS),
+        (M::GET, "/api/v1/admin/backups/catalog"),
         (M::DELETE, "/api/v1/admin/problems/000000000000000000000001"),
         (M::POST, PROBLEMS),
         (

@@ -4251,6 +4251,47 @@ async fn organization_proxy_admin_changes_only_one_verified_service_account_gran
     }
     *membership.lock().unwrap() = ("admin", Value::Null);
 
+    let backup_path = "/api/v1/admin/backups/catalog";
+    let public_id = "L4H-20261209-120525-28C7-Backup";
+    let problems = app.store.durable_collection(crate::store::PROBLEMS);
+    let repo = doc! {"id":"123","installationId":"456","url":"https://github.com/example/topic"};
+    let base = "a".repeat(40);
+    let target = doc! {"id":"proposition","baselineSha":&base,"digest":VERIFIED_DIGEST};
+    let oid = ObjectId::new();
+    problems
+        .insert_many([
+            doc! {"_id":oid,"stage":"ready","problemId":public_id,"title":"Backup example",
+            "repository":repo,"target":target,"publishedAt":DateTime::from_millis(0),
+            "provisioning":{"privateField":"omit"}},
+            doc! {"stage":"draft","title":"Private draft"},
+        ])
+        .await
+        .unwrap();
+    let mut receipt = doc! {"problemId":public_id,"repositoryId":"123","installationId":"456",
+    "targetId":"proposition","targetDigest":VERIFIED_DIGEST,"baselineSha":&base,
+    "runId":"1234","runAttempt":1_i64,"pullRequestNumber":"2","verdict":"proved",
+    "proofSha":&base,"receiptEvidence":verified_receipt_fixture(),"privateField":"omit"};
+    let records = app.store.durable_collection(crate::store::PROOF_RECORDS);
+    records.insert_one(&receipt).await.unwrap();
+    receipt.insert("repositoryId", "999");
+    records.insert_one(&receipt).await.unwrap();
+
+    *membership.lock().unwrap() = ("viewer", Value::Null);
+    expect(&app, M::GET, backup_path, &proxy(), Value::Null, 403).await;
+    *membership.lock().unwrap() = ("admin", Value::Null);
+    let (status, headers, backup) = call(&app, M::GET, backup_path, proxy(), Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers["cache-control"], "no-store");
+    assert_eq!(backup["organizationId"], ORG);
+    let items = backup["records"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["problem"]["_id"]["$oid"], oid.to_hex());
+    assert!(items[0]["problem"].get("provisioning").is_none());
+    let evidence = items[0]["proofRecords"].as_array().unwrap();
+    assert_eq!(evidence.len(), 1);
+    assert_eq!(evidence[0]["runAttempt"]["$numberLong"], "1");
+    assert!(evidence[0].get("privateField").is_none());
+
     let reusable = proxy();
     assert_eq!(
         expect(&app, M::GET, &path, &reusable, Value::Null, 200).await,
