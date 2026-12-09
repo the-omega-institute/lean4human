@@ -150,14 +150,16 @@ impl Message<Pause> for Quota {
 pub(super) struct Gate {
     actor: ActorRef<Quota>,
     bucket: Bucket,
+    pub installation_id: String,
 }
 
 impl Gate {
-    // verus-boundary 5009a2e859231c320d14cb37d6cd9eec3f0d0daae80e382ff45bfc373582e01a Binds a cloned Kameo actor reference to a quota bucket for request admission.
-    pub fn new(actor: &ActorRef<Quota>, bucket: Bucket) -> Self {
+    // verus-boundary 1f802cd5f9324767efe079a200412515f64cf794581e21b1332f313cb22044dc Binds a cloned Kameo actor reference to its installation and quota bucket for request admission.
+    pub fn new(actor: &ActorRef<Quota>, bucket: Bucket, installation_id: &str) -> Self {
         Self {
             actor: actor.clone(),
             bucket,
+            installation_id: installation_id.to_owned(),
         }
     }
 

@@ -809,7 +809,7 @@ impl GitHub {
         self.request_url(method, url, "application/vnd.github+json")
     }
 
-    // verus-boundary 118263d311aa1e8aad5529d1eef0d487e847beee81fe5bc9144cf2a2c951e067 Builds the HTTP request and attaches the installation gate for the requested API resource.
+    // verus-boundary 58d8e5a70b4f71f01eb8256e273dac0ff3fae110b6821713e7a709cf89ff48c6 Builds the HTTP request and attaches the installation gate for the requested API resource.
     fn request_url(&self, method: Method, url: Url, accept: &'static str) -> RequestBuilder {
         let gate = self
             .quota
@@ -823,6 +823,7 @@ impl GitHub {
                     } else {
                         Bucket::Core
                     },
+                    &self.installation_id,
                 )
             });
         let http = self
@@ -1799,7 +1800,7 @@ fn github_api_path(path: &str) -> &str {
     }
 }
 
-// verus-boundary 9afd95b23e61d84374d6a7510920f8c27d086c473b8cb1b9af374b87b4a2641f Applies the installation quota gate, sends the reqwest request and records provider rate-limit observations.
+// verus-boundary 2fd57fbc8efb3868c2ee304d7dd0b3a5959761b1055bdaaef56642e6c5cec9dc Logs quota_rejection outcomes before external I/O and records the reqwest request and response outcomes.
 async fn send_logged(
     request: RequestBuilder,
     code: FailureCode,
@@ -1822,23 +1823,6 @@ async fn send_logged(
     let request = request.inspect_err(|_| {
         tracing::warn!(event = "github_request_failed", error_code = ?code, failure = "build_request");
     }).map_err(transport)?;
-    if let Some(gate) = &gate {
-        // A creation denied before network IO has no ambiguous remote side effect.
-        let blocked = |retry_at| Failure {
-            code: if code == FailureCode::CreationUnconfirmed {
-                FailureCode::CreationRejected
-            } else {
-                code
-            },
-            transport_unavailable: true,
-            retry_at,
-            ..code.into()
-        };
-        if let Some(until) = gate.deadline().await.map_err(|_| blocked(None))? {
-            super::note_publisher_rate_limit(until);
-            return Err(blocked(Some(until)));
-        }
-    }
     let method = request.method().clone();
     let path = endpoint(request.url()).to_owned();
     let operation = match path.as_str() {
@@ -1847,6 +1831,42 @@ async fn send_logged(
         _ if method == Method::GET || method == Method::HEAD => "github_rest_read_headers",
         _ => "github_rest_write_headers",
     };
+    if let Some(gate) = &gate {
+        use crate::publication_policy::{quota_rejection, QuotaRejection};
+        let admission_started = std::time::Instant::now();
+        if let Some(rejection) = quota_rejection(gate.deadline().await) {
+            let (failure, retry_at) = match rejection {
+                QuotaRejection::Paused(until) => {
+                    super::note_publisher_rate_limit(until);
+                    ("quota_paused", Some(until))
+                }
+                QuotaRejection::Unconfirmed => ("quota_unconfirmed", None),
+            };
+            // A creation denied before network IO has no ambiguous remote side effect.
+            let blocked = Failure {
+                code: if code == FailureCode::CreationUnconfirmed {
+                    FailureCode::CreationRejected
+                } else {
+                    code
+                },
+                transport_unavailable: true,
+                retry_at,
+                ..code.into()
+            };
+            crate::logging::operation_timing(operation, failure, admission_started);
+            tracing::warn!(
+                event = "github_request_failed",
+                error_code = ?blocked.code,
+                %method,
+                endpoint = path,
+                failure,
+                installation_id = gate.installation_id.as_str(),
+                bucket = ?gate.bucket(),
+                retry_at,
+            );
+            return Err(blocked);
+        }
+    }
     let started = std::time::Instant::now();
     let mut response = client.execute(request).await.inspect_err(|cause| {
         let failure = if cause.is_timeout() {
@@ -1856,10 +1876,20 @@ async fn send_logged(
         } else {
             "request"
         };
-        crate::logging::operation_timing(operation, failure, started);
+        tracing::info!(
+            event = "operation_timing",
+            operation,
+            outcome = failure,
+            duration_ms = started.elapsed().as_secs_f64() * 1000.0,
+            %method,
+            endpoint = path,
+            installation_id = gate.as_ref().map(|gate| gate.installation_id.as_str()),
+            bucket = gate.as_ref().map(|gate| tracing::field::debug(gate.bucket())),
+        );
         tracing::warn!(event = "github_request_failed", error_code = ?code, %method, endpoint = path, failure);
     }).map_err(transport)?;
-    let outcome = match response.status().as_u16() / 100 {
+    let status = response.status().as_u16();
+    let outcome = match status / 100 {
         1 => "http_1xx",
         2 => "http_2xx",
         3 => "http_3xx",
@@ -1867,11 +1897,30 @@ async fn send_logged(
         5 => "http_5xx",
         _ => "http_other",
     };
-    crate::logging::operation_timing(operation, outcome, started);
-    response.extensions_mut().insert(method);
+    response.extensions_mut().insert(method.clone());
     if let Some(gate) = gate {
-        response.extensions_mut().insert(gate.clone());
-        let diagnostic = ResponseDiagnostics::new(code, &response);
+        response.extensions_mut().insert(gate);
+    }
+    let diagnostic = ResponseDiagnostics::new(code, &response);
+    tracing::info!(
+        event = "operation_timing",
+        operation,
+        outcome,
+        duration_ms = started.elapsed().as_secs_f64() * 1000.0,
+        %method,
+        endpoint = path,
+        installation_id = diagnostic.gate.as_ref().map(|gate| gate.installation_id.as_str()),
+        bucket = diagnostic.gate.as_ref().map(|gate| tracing::field::debug(gate.bucket())),
+        http_status = status,
+        github_request_id = diagnostic.failure.request_id(),
+        rate_limit = diagnostic.rate_limit,
+        rate_limit_remaining = diagnostic.remaining,
+        rate_limit_used = diagnostic.used,
+        rate_limit_reset = diagnostic.reset,
+        rate_limit_resource = diagnostic.resource.as_deref(),
+        retry_after_seconds = diagnostic.retry_after,
+    );
+    if diagnostic.gate.is_some() {
         if let Some(pause) = diagnostic.pause(None) {
             // A completed write carries its own confirmation. Retain the pause for
             // the next admission even if its journal write temporarily fails.
@@ -1956,7 +2005,7 @@ impl ResponseDiagnostics {
         }
     }
 
-    // verus-boundary c0a16665d9ab55e1f5e796aa2f8754c4bd0e4178f4d56467166119ad3a9f5dea Emits bounded tracing fields for the failed GitHub operation and its retained request identifier.
+    // verus-boundary 0fe5fd5c6e2cde3d903dc9f1109cdef75e3a84ccdd9b097024de01c96e01455e Emits bounded tracing fields for the failed GitHub operation, including the installation and retained request identifier.
     pub(crate) fn log(
         &self,
         expected: StatusCode,
@@ -1970,6 +2019,7 @@ impl ResponseDiagnostics {
             method = self.method.as_ref().map(Method::as_str),
             endpoint = self.endpoint,
             operation,
+            installation_id = self.gate.as_ref().map(|gate| gate.installation_id.as_str()),
             http_status = self.failure.http_status,
             expected_status = expected.as_u16(),
             github_request_id = self.failure.request_id(),
@@ -1978,6 +2028,7 @@ impl ResponseDiagnostics {
             rate_limit_used = self.used,
             rate_limit_reset = self.reset,
             retry_after_seconds = self.retry_after,
+            retry_at = self.failure.retry_at,
             rate_limit_resource = self.resource.as_deref(),
             accepted_github_permissions = self.accepted_permissions.as_deref(),
             details = result,
@@ -2377,6 +2428,19 @@ async fn read_graphql(
 #[cfg(test)]
 mod proof_merge_rules_tests {
     use super::*;
+    use std::io::{self, Write};
+    use tracing::instrument::WithSubscriber;
+
+    #[derive(Clone, Default)]
+    struct Capture(Arc<Mutex<Vec<u8>>>);
+    impl Write for Capture {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0.lock().unwrap().write(bytes)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
 
     #[tokio::test]
     #[ignore = "requires TEST_MONGODB_URI"]
@@ -2400,6 +2464,29 @@ mod proof_merge_rules_tests {
                 move |State(total): State<Arc<AtomicUsize>>, uri: Uri| async move {
                     total.fetch_add(1, Ordering::SeqCst);
                     match uri.path() {
+                        "/repos/lean4human/warm" => (
+                            [
+                                ("x-github-request-id", "1234:ABCD".to_owned()),
+                                ("x-ratelimit-limit", "15000".to_owned()),
+                                ("x-ratelimit-resource", "core".to_owned()),
+                                ("x-ratelimit-remaining", "14999".to_owned()),
+                                ("x-ratelimit-used", "1".to_owned()),
+                                ("x-ratelimit-reset", reset.to_string()),
+                            ],
+                            Json(json!({"marker": "private-response-body"})),
+                        )
+                            .into_response(),
+                        "/repos/lean4human/limited" => (
+                            StatusCode::FORBIDDEN,
+                            [
+                                ("x-github-request-id", "ABCD:1234".to_owned()),
+                                ("x-ratelimit-resource", "core".to_owned()),
+                                ("x-ratelimit-remaining", "0".to_owned()),
+                                ("x-ratelimit-reset", reset.to_string()),
+                            ],
+                            Json(json!({})),
+                        )
+                            .into_response(),
                         "/last" => (
                             [
                                 ("x-ratelimit-resource", "core".to_owned()),
@@ -2439,20 +2526,49 @@ mod proof_merge_rules_tests {
         let second = replica("20");
         let independent = replica("21");
         let code = FailureCode::RepositoryUnavailable;
+        let install_error = FailureCode::InstallationUnavailable;
         let request = |client: &GitHub, path| client.request(Method::GET, path);
-        assert!(send(request(&second, "warm"), code)
-            .await
-            .unwrap()
-            .status()
-            .is_success());
-        assert!(send(request(&first, "last"), code)
-            .await
-            .unwrap()
-            .status()
-            .is_success());
-        let blocked = send(request(&second, "next"), code).await.unwrap_err();
+        let output = Capture::default();
+        let writer = output.clone();
+        let subscriber = tracing::Dispatch::new(
+            tracing_subscriber::fmt()
+                .json()
+                .with_writer(move || writer.clone())
+                .finish(),
+        );
+        assert!(send(
+            request(&second, "repos/lean4human/warm?sig=private-success-query")
+                .bearer_auth("private-success-token"),
+            code,
+        )
+        .with_subscriber(subscriber.clone())
+        .await
+        .unwrap()
+        .status()
+        .is_success());
+        let upstream = read::<Value>(
+            request(&first, "repos/lean4human/limited"),
+            StatusCode::OK,
+            install_error,
+        )
+        .with_subscriber(subscriber.clone())
+        .await
+        .unwrap_err();
+        assert_eq!(upstream.http_status(), Some(StatusCode::FORBIDDEN));
+        assert_eq!(upstream.request_id(), Some("ABCD:1234"));
+        let blocked = send(
+            request(&second, "repos/lean4human/next?sig=private-signature")
+                .bearer_auth("private-token")
+                .json(&json!({"secret":"private-request"})),
+            install_error,
+        )
+        .with_subscriber(subscriber.clone())
+        .await
+        .unwrap_err();
+        assert_eq!(blocked.code, install_error);
         assert_eq!(blocked.retry_at, Some(reset));
         assert!(blocked.http_status().is_none());
+        assert!(blocked.request_id().is_none());
         assert!(blocked.is_transport_unavailable());
         assert_eq!(total.load(Ordering::SeqCst), 2);
         // A new actor restores the confirmed pause; a pre-existing GraphQL permit remains independent.
@@ -2507,7 +2623,15 @@ mod proof_merge_rules_tests {
             .await
             .unwrap();
         assert_eq!(response.json::<Value>().await.unwrap()["last"], true);
-        assert!(send(request(&writer, "ordinary"), code).await.is_err());
+        let unconfirmed = send(request(&writer, "repos/lean4human/ordinary"), install_error)
+            .with_subscriber(subscriber)
+            .await
+            .unwrap_err();
+        assert_eq!(unconfirmed.code, install_error);
+        assert!(unconfirmed.retry_at.is_none());
+        assert!(unconfirmed.http_status().is_none());
+        assert!(unconfirmed.request_id().is_none());
+        assert!(unconfirmed.is_transport_unavailable());
         assert_eq!(total.load(Ordering::SeqCst), 6);
         db.run_command(mongodb::bson::doc! {"collMod":"eventStreams","validator":{}})
             .await
@@ -2528,6 +2652,98 @@ mod proof_merge_rules_tests {
         server.abort();
         assert!(server.await.unwrap_err().is_cancelled());
         db.drop().await.unwrap();
+
+        let bytes = output.0.lock().unwrap();
+        let events = std::str::from_utf8(&bytes).unwrap();
+        assert!(!events.contains("private-"), "{events}");
+        let fields: Vec<Value> = events
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap()["fields"].clone())
+            .collect();
+        let attempts: Vec<_> = fields
+            .iter()
+            .filter(|fields| {
+                fields["event"] == "operation_timing" && fields["http_status"].is_number()
+            })
+            .collect();
+        assert_eq!(attempts.len(), 2);
+        let success = attempts
+            .iter()
+            .find(|event| event["http_status"] == 200)
+            .unwrap();
+        assert_eq!(success["operation"], "github_rest_read_headers");
+        assert_eq!(success["outcome"], "http_2xx");
+        assert_eq!(success["method"], "GET");
+        assert_eq!(success["endpoint"], "/repos/lean4human/warm");
+        assert_eq!(success["installation_id"], "20");
+        assert_eq!(success["bucket"], "Core");
+        assert_eq!(success["github_request_id"], "1234:ABCD");
+        assert_eq!(success["rate_limit"], 15000);
+        assert_eq!(success["rate_limit_used"], 1);
+        assert_eq!(success["rate_limit_remaining"], 14999);
+        assert_eq!(success["rate_limit_reset"], reset);
+        assert_eq!(success["rate_limit_resource"], "core");
+        assert!(success["duration_ms"].is_number());
+        let failed = attempts
+            .iter()
+            .find(|event| event["http_status"] == 403)
+            .unwrap();
+        assert_eq!(failed["github_request_id"], "ABCD:1234");
+        assert_eq!(failed["rate_limit_remaining"], 0);
+        let upstream = fields
+            .iter()
+            .find(|fields| fields["event"] == "github_response_failed")
+            .unwrap();
+        assert_eq!(upstream["installation_id"], "20");
+        assert_eq!(upstream["github_request_id"], "ABCD:1234");
+        assert_eq!(upstream["rate_limit_remaining"], 0);
+        assert_eq!(upstream["rate_limit_reset"], reset);
+        assert_eq!(upstream["retry_at"], reset);
+        assert_eq!(upstream["rate_limit_resource"], "core");
+        let rejected: Vec<_> = fields
+            .iter()
+            .filter(|fields| fields["event"] == "github_request_failed")
+            .collect();
+        assert_eq!(rejected.len(), 2);
+        for (fields, installation, path, outcome, retry_at) in [
+            (
+                rejected[0],
+                "20",
+                "/repos/lean4human/next",
+                "quota_paused",
+                Some(reset),
+            ),
+            (
+                rejected[1],
+                "22",
+                "/repos/lean4human/ordinary",
+                "quota_unconfirmed",
+                None,
+            ),
+        ] {
+            assert_eq!(fields["installation_id"], installation);
+            assert_eq!(fields["bucket"], "Core");
+            assert_eq!(fields["error_code"], "InstallationUnavailable");
+            assert_eq!(fields["method"], "GET");
+            assert_eq!(fields["endpoint"], path);
+            assert_eq!(fields["failure"], outcome);
+            assert_eq!(
+                fields.get("retry_at"),
+                retry_at.map(|until| json!(until)).as_ref()
+            );
+            assert!(fields.get("github_request_id").is_none());
+            assert!(fields.get("http_status").is_none());
+        }
+        let timings: Vec<_> = fields
+            .iter()
+            .filter(|fields| fields["event"] == "operation_timing")
+            .map(|fields| {
+                assert_eq!(fields["operation"], "github_rest_read_headers");
+                assert!(fields["duration_ms"].as_f64().unwrap() >= 0.0);
+                fields["outcome"].as_str().unwrap()
+            })
+            .collect();
+        assert_eq!(timings, ["http_4xx", "quota_paused", "quota_unconfirmed"]);
     }
 
     #[tokio::test]
@@ -2576,23 +2792,6 @@ mod proof_merge_rules_tests {
             routing::{get, post},
             Json, Router,
         };
-        use std::{
-            io::{self, Write},
-            sync::{Arc, Mutex},
-        };
-        use tracing::instrument::WithSubscriber;
-
-        #[derive(Clone, Default)]
-        struct Capture(Arc<Mutex<Vec<u8>>>);
-        impl Write for Capture {
-            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-                self.0.lock().unwrap().write(bytes)
-            }
-            fn flush(&mut self) -> io::Result<()> {
-                Ok(())
-            }
-        }
-
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
         let fixture = Router::new()

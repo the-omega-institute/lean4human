@@ -3,6 +3,26 @@
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) enum QuotaRejection {
+    Paused(i64),
+    Unconfirmed,
+}
+
+/// Interpret the quota actor's reply before any HTTP I/O.
+#[cfg_attr(verus_keep_ghost, verus_spec(rejection => ensures
+    (rejection is None) == (deadline == Ok(None)),
+    (rejection matches Some(QuotaRejection::Unconfirmed)) == (deadline is Err),
+    rejection matches Some(QuotaRejection::Paused(until)) ==> deadline == Ok(Some(until)),
+))]
+pub(crate) fn quota_rejection(deadline: Result<Option<i64>, ()>) -> Option<QuotaRejection> {
+    match deadline {
+        Ok(None) => None,
+        Ok(Some(until)) => Some(QuotaRejection::Paused(until)),
+        Err(()) => Some(QuotaRejection::Unconfirmed),
+    }
+}
+
 /// A confirmed pause blocks new requests until both the installation and resource are eligible.
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
     r is Some <==> installation > now || resource > now,
