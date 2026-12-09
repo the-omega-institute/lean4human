@@ -20,7 +20,7 @@ fn entry(row: &Document) -> Result<Value> {
         row.get_document("ticket").is_ok(),
     ) {
         return Ok(json!({
-            "id":id(row)?, "balanceOnly":true,
+            "id":id(row)?, "balanceOnly":true, "receipts":[],
             "earnedCredit":earned, "creditedCorrection":correction, "missedAssignments":missed,
         }));
     }
