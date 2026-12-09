@@ -1,0 +1,188 @@
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
+
+/// Use the event clock if the system clock has moved backwards.
+#[cfg_attr(verus_keep_ghost, verus_spec(at => ensures
+    at >= now, at >= previous, at == now || at == previous,
+))]
+pub fn claim_clock(now: u64, previous: u64) -> u64 {
+    if now > previous {
+        now
+    } else {
+        previous
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec)]
+pub const CLAIM_LIMIT: usize = 10_000;
+
+#[cfg_attr(verus_keep_ghost, verus_spec(room => ensures
+    room == (live as int + 1 <= 10_000),
+))]
+pub fn room_for_claim(live: usize) -> bool {
+    live < CLAIM_LIMIT
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(live => ensures
+    live == (expires > clock),
+))]
+pub fn live_at(expires: u64, clock: u64) -> bool {
+    expires > clock
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(emit => ensures
+    emit == (!health || status < 200 || status >= 300),
+))]
+pub fn record_latency(health: bool, status: u16) -> bool {
+    !health || !(200..300).contains(&status)
+}
+
+/// An explicit configuration overrides the default embedded in the MongoDB URI.
+#[cfg_attr(verus_keep_ghost, verus_spec(selected => ensures
+    explicit.is_some() ==> selected == explicit,
+    explicit.is_none() ==> selected == uri,
+))]
+pub fn configured_database<T>(explicit: Option<T>, uri: Option<T>) -> Option<T> {
+    match explicit {
+        Some(value) => Some(value),
+        None => uri,
+    }
+}
+
+pub enum OrganizationConfig {
+    Ready,
+    InvalidOrigin,
+    ScopeMismatch,
+    InvalidOrganization,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+    (result is InvalidOrigin) == !origin_path,
+    (result is ScopeMismatch) == (origin_path && conflicting_scopes),
+    (result is InvalidOrganization) == (origin_path && !conflicting_scopes && valid == Some(false)),
+    (result is Ready) == (origin_path && !conflicting_scopes && valid != Some(false)),
+))]
+pub fn organization_config(
+    origin_path: bool,
+    valid: Option<bool>,
+    conflicting_scopes: bool,
+) -> OrganizationConfig {
+    if !origin_path {
+        OrganizationConfig::InvalidOrigin
+    } else if conflicting_scopes {
+        OrganizationConfig::ScopeMismatch
+    } else if valid == Some(false) {
+        OrganizationConfig::InvalidOrganization
+    } else {
+        OrganizationConfig::Ready
+    }
+}
+
+/// The published app configuration may disclose the service only for the hosted issuer.
+#[cfg_attr(verus_keep_ghost, verus_spec(exposed => ensures
+    hosted == Some(true) ==> exposed == service,
+    hosted != Some(true) ==> exposed.is_none(),
+))]
+pub fn public_service<T>(hosted: Option<bool>, service: Option<T>) -> Option<T> {
+    if hosted == Some(true) {
+        service
+    } else {
+        None
+    }
+}
+
+/// A supplied locale must be registered. Absence selects the site's default.
+#[cfg_attr(verus_keep_ghost, verus_spec(selected => ensures
+    provided ==> selected == registered,
+    !provided ==> selected == Some(default),
+))]
+pub fn requested_locale<T>(provided: bool, registered: Option<T>, default: T) -> Option<T> {
+    if provided {
+        registered
+    } else {
+        Some(default)
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(second => ensures
+    same ==> second.is_none(), !same ==> second == Some(default),
+))]
+pub fn fallback_locale<T>(same: bool, default: T) -> Option<T> {
+    if same {
+        None
+    } else {
+        Some(default)
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (!app_secret || !same_secret)))]
+pub fn separate_webhook_secrets(app_secret: bool, same_secret: bool) -> bool {
+    !app_secret || !same_secret
+}
+
+pub enum Citation<T> {
+    AlreadyPublished,
+    Recover(T),
+    PublishCandidate,
+}
+
+/// Reserve an eligible prior citation before accepting a new candidate.
+#[cfg_attr(verus_keep_ghost, verus_spec(choice => ensures
+    (choice is AlreadyPublished) == decided,
+    (choice is PublishCandidate) == (!decided && prior.is_none()),
+    (choice is Recover) == (!decided && prior.is_some()),
+    !decided ==> (prior matches Some(p) ==> choice == Citation::Recover(p)),
+))]
+pub fn first_citation<T>(decided: bool, prior: Option<T>) -> Citation<T> {
+    if decided {
+        Citation::AlreadyPublished
+    } else if let Some(record) = prior {
+        Citation::Recover(record)
+    } else {
+        Citation::PublishCandidate
+    }
+}
+
+pub enum RequestLog<C, F> {
+    Credentials(C),
+    Catalog(F),
+    Error,
+    Warning,
+    Debug,
+    Info,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+    (result is Credentials) == ((status == 401 || status == 403) && headers.is_some()),
+    (!(result is Credentials) && failure.is_some()) == (result is Catalog),
+    !(result is Credentials) && !(result is Catalog) ==> (
+        ((result is Error) == (500 <= status < 600))
+        && ((result is Warning) == (400 <= status < 500))
+        && ((result is Debug) == (health && 200 <= status < 300))
+        && ((result is Info) == (!(400 <= status < 600) && !(health && 200 <= status < 300)))),
+    result matches RequestLog::Credentials(v) ==> headers == Some(v),
+    result matches RequestLog::Catalog(v) ==> failure == Some(v),
+))]
+pub fn request_log<C, F>(
+    status: u16,
+    headers: Option<C>,
+    failure: Option<F>,
+    health: bool,
+) -> RequestLog<C, F> {
+    if matches!(status, 401 | 403) {
+        if let Some(flags) = headers {
+            return RequestLog::Credentials(flags);
+        }
+    }
+    if let Some(catalog) = failure {
+        RequestLog::Catalog(catalog)
+    } else if (500..600).contains(&status) {
+        RequestLog::Error
+    } else if (400..500).contains(&status) {
+        RequestLog::Warning
+    } else if !record_latency(health, status) {
+        RequestLog::Debug
+    } else {
+        RequestLog::Info
+    }
+}

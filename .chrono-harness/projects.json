@@ -294,6 +294,50 @@
             "version": "0.2026.04.24.f8e1704",
             "commit": "f8e17045c4ac17a02e566b8997070f2eecc255be"
           }
+        },
+        "verify_runtime": {
+          "operation": "verify.runtime-policy",
+          "tool": "verus",
+          "argv": [
+            "--crate-type=lib",
+            "--no-cheating",
+            "--no-external-by-default",
+            "--num-threads",
+            "2",
+            "--output-json",
+            "--compile",
+            "--emit=link=.chrono-harness/state/api/verify.runtime-policy.rlib,dep-info=.chrono-harness/state/api/verify.runtime-policy.rlib.d",
+            "api/src/runtime_policy.rs",
+            "-o",
+            ".chrono-harness/state/api/verify.runtime-policy.rlib",
+            "-Zchecksum-hash-algorithm=sha256"
+          ],
+          "output_contract": {
+            "version": "0.2026.04.24.f8e1704",
+            "commit": "f8e17045c4ac17a02e566b8997070f2eecc255be"
+          }
+        },
+        "verify_auth": {
+          "operation": "verify.authentication",
+          "tool": "verus",
+          "argv": [
+            "--crate-type=lib",
+            "--no-cheating",
+            "--no-external-by-default",
+            "--num-threads",
+            "2",
+            "--output-json",
+            "--compile",
+            "--emit=link=.chrono-harness/state/api/verify.authentication.rlib,dep-info=.chrono-harness/state/api/verify.authentication.rlib.d",
+            "api/src/auth_policy.rs",
+            "-o",
+            ".chrono-harness/state/api/verify.authentication.rlib",
+            "-Zchecksum-hash-algorithm=sha256"
+          ],
+          "output_contract": {
+            "version": "0.2026.04.24.f8e1704",
+            "commit": "f8e17045c4ac17a02e566b8997070f2eecc255be"
+          }
         }
       },
       "manifest": "api/Cargo.toml",
@@ -399,8 +443,17 @@
       "actions": {
         "validate": {
           "operation": "validate.rust-proofs",
-          "tool": "python3",
+          "tool": "mise",
           "argv": [
+            "exec",
+            "github:astral-sh/uv@0.10.12",
+            "--",
+            "uv",
+            "run",
+            "--no-project",
+            "--with-requirements",
+            ".chrono-harness/verification/requirements.txt",
+            "python3",
             "-B",
             ".chrono-harness/verification/rust_projects.py"
           ]
@@ -415,10 +468,24 @@
       "actions": {
         "execute": {
           "operation": "test.rust-proof-policy",
-          "tool": "python3",
+          "tool": "mise",
           "argv": [
+            "exec",
+            "github:astral-sh/uv@0.10.12",
+            "--",
+            "uv",
+            "run",
+            "--no-project",
+            "--directory",
+            ".chrono-harness/verification",
+            "--with-requirements",
+            "requirements.txt",
+            "python3",
             "-B",
-            ".chrono-harness/verification/test_rust_projects.py"
+            "-m",
+            "unittest",
+            "test_rust_projects",
+            "test_rust_source"
           ]
         }
       }

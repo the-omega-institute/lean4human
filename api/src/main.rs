@@ -1,6 +1,7 @@
 mod access_policy;
 mod actor_network;
 mod auth;
+mod auth_policy;
 mod catalog;
 mod catalog_policy;
 mod config_policy;
@@ -27,6 +28,7 @@ mod provisioning;
 mod publication_policy;
 mod publishing;
 mod replay;
+mod runtime_policy;
 mod snapshots;
 mod store;
 mod tag_filter_budget;
@@ -63,6 +65,7 @@ static LOCALES: std::sync::LazyLock<LocaleRegistry> = std::sync::LazyLock::new(|
     serde_json::from_str(include_str!("../../locales.json")).expect("locale registry")
 });
 
+// verus-boundary 98f992b4a65eb84a8201ba854974cbe5f9ddfbb725b088c5a8ff9eea01958768 Looks up a code in the compiled JSON locale registry and returns its borrowed canonical spelling.
 fn registered_locale(code: &str) -> Option<&'static str> {
     LOCALES
         .locales
@@ -78,17 +81,23 @@ struct LocaleQuery {
 }
 
 impl LocaleQuery {
+    // verus-boundary 77fd96cbd0b9a61e7317cbd81cc4ef46c5f4560439e4a86fec2b0c17d6a7f499 Decodes the optional locale, passes its registry match to requested_locale and maps a rejected code to the API error.
     fn resolve(&self) -> Result<&'static str> {
-        match self.locale.as_deref() {
-            Some(code) => registered_locale(code).ok_or_else(|| invalid("invalid_problem_locale")),
-            None => Ok(&LOCALES.default_locale),
-        }
+        runtime_policy::requested_locale(
+            self.locale.is_some(),
+            self.locale.as_deref().and_then(registered_locale),
+            LOCALES.default_locale.as_str(),
+        )
+        .ok_or_else(|| invalid("invalid_problem_locale"))
     }
 }
 
+// verus-boundary 71a39444068cd24c3c06551adf91faf4a002b3a087b57a4669bb1f6a1de30ebd Creates an iterator over the requested locale and the fallback selected by fallback_locale.
 fn display_locales(locale: &str) -> impl Iterator<Item = &str> {
-    std::iter::once(locale)
-        .chain((locale != LOCALES.default_locale).then_some(LOCALES.default_locale.as_str()))
+    std::iter::once(locale).chain(runtime_policy::fallback_locale(
+        locale == LOCALES.default_locale,
+        LOCALES.default_locale.as_str(),
+    ))
 }
 
 type Settings = HashMap<String, String>;
@@ -98,20 +107,24 @@ type Result<T> = std::result::Result<T, ApiError>;
 struct ApiError(StatusCode, &'static str);
 type JsonError = (StatusCode, Json<Value>);
 impl From<ApiError> for JsonError {
+    // verus-boundary 4bcd102fb3485109b4a92231f84f8d3b455df667a876e09ad0ff642e58e8f5ea Serializes the internal API error code for the Axum JSON error response.
     fn from(error: ApiError) -> Self {
         (error.0, Json(json!({"error": error.1})))
     }
 }
 impl IntoResponse for ApiError {
+    // verus-boundary 685c69efd9d1c25d8988e8e145f3ef5d635066aba823efbf1703b73781d19a74 Hands the serialized JsonError to Axum's IntoResponse implementation.
     fn into_response(self) -> Response {
         JsonError::from(self).into_response()
     }
 }
 impl From<mongodb::error::Error> for ApiError {
+    // verus-boundary 76e2c66456d598eca836e0700d702d10b3470494ce8310e0271806a6ff96a413 Maps a MongoDB driver error to the public database_unavailable HTTP response.
     fn from(_: mongodb::error::Error) -> Self {
         Self(StatusCode::SERVICE_UNAVAILABLE, "database_unavailable")
     }
 }
+// verus-boundary 8f48ea9d61661d07f50de2a73363ac566f3d7c5cf42e5dcc017d91b474252e6c Encodes the supplied validation diagnostic as an Axum HTTP 400 response.
 fn invalid(code: &'static str) -> ApiError {
     ApiError(StatusCode::BAD_REQUEST, code)
 }
@@ -150,17 +163,18 @@ pub struct Application {
     actor_network: actor_network::ActorNetwork,
 }
 impl Application {
+    // verus-boundary db90162a07618c3a987dc74bd332b6fa182cb6fab14a96ee854ccace85104752 Builds providers, MongoDB stores and actors from environment settings, applying public_service, organization_config and separate_webhook_secrets and preserving startup-stage diagnostics.
     async fn new(config: Value, env: &Settings) -> std::result::Result<App, &'static str> {
         let mut config = catalog::AppConfig::parse(config, env).map_err(|_| "app_config")?;
         let agent_service =
             catalog::AgentService::from_settings(env).map_err(|_| "catalog_service_config")?;
         // The account links and bundled widget use the hosted NyxID console.
-        if env
-            .get("NYXID_JWT_ISSUER")
-            .is_some_and(|issuer| issuer == "https://nyx-api.chrono-ai.fun")
-        {
-            config.agent_service = agent_service.clone();
-        }
+        config.agent_service = runtime_policy::public_service(
+            env.get("NYXID_JWT_ISSUER")
+                .map(|issuer| issuer == "https://nyx-api.chrono-ai.fun"),
+            agent_service.as_ref(),
+        )
+        .cloned();
         let spec = catalog::document(&config);
         let http = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
@@ -174,7 +188,16 @@ impl Application {
             })
         });
         let org_base = identity::endpoint(&base, false).map_err(|_| "nyxid_origin")?;
-        if org_base.path() != "/" {
+        let deployed_org = env.get("NYXID_ORG_ID");
+        let publisher_org = env.get("L4H_PUBLISHER_ORG_ID");
+        let organization_id = deployed_org.or(publisher_org).cloned();
+        use runtime_policy::OrganizationConfig;
+        let organization_config = runtime_policy::organization_config(
+            org_base.path() == "/",
+            organization_id.as_deref().map(auth::org_id),
+            matches!((deployed_org, publisher_org), (Some(a), Some(b)) if a != b),
+        );
+        if matches!(organization_config, OrganizationConfig::InvalidOrigin) {
             return Err("nyxid_origin");
         }
         let store = Arc::new(
@@ -184,17 +207,10 @@ impl Application {
         );
         let github =
             github::GitHub::new(env, browser.as_ref(), &store.db).map_err(|_| "github_config")?;
-        let deployed_org = env.get("NYXID_ORG_ID");
-        let publisher_org = env.get("L4H_PUBLISHER_ORG_ID");
-        if matches!((deployed_org, publisher_org), (Some(a), Some(b)) if a != b) {
-            return Err("organization_scope_mismatch");
-        }
-        let organization_id = deployed_org.or(publisher_org).cloned();
-        if organization_id
-            .as_deref()
-            .is_some_and(|id| !auth::org_id(id))
-        {
-            return Err("organization_id");
+        match organization_config {
+            OrganizationConfig::ScopeMismatch => return Err("organization_scope_mismatch"),
+            OrganizationConfig::InvalidOrganization => return Err("organization_id"),
+            _ => {}
         }
         let actor_network =
             actor_network::ActorNetwork::new(store.durable_collection("paperDispatch"));
@@ -210,7 +226,10 @@ impl Application {
         let repository_secret = env
             .get("GITHUB_REPOSITORY_WEBHOOK_SECRET")
             .filter(|key| !key.is_empty());
-        if app_secret.is_some() && app_secret == repository_secret {
+        if !runtime_policy::separate_webhook_secrets(
+            app_secret.is_some(),
+            app_secret == repository_secret,
+        ) {
             return Err("webhook_secret_collision");
         }
         let identity = identity::Verifier::new(env, &store.db, agent_service.as_ref())
@@ -266,6 +285,7 @@ impl Application {
         }))
     }
 }
+// verus-boundary dd53df04a4fc5ae290d2cbe7585bdc4aaf8693461467aaa55e6758aed8e5b8ef Wires the portal's Axum routes, response headers, diagnostic middleware and application components into Summer.
 fn register_routes(portal: &mut summer::app::AppBuilder, app: App) {
     let routes = catalog::routes()
         .route("/api/auth/nyxid/login", get(auth::login))
@@ -319,6 +339,7 @@ async fn router(app: App) -> std::result::Result<Router, Box<dyn Error>> {
     Ok(summer_web::finalize_router(&portal.build().await?, ""))
 }
 
+// verus-boundary ffa072a134b537dcbb8d224db3a55d0ca259b1b7a8c022270ff1520def9e13da Reads and deserializes app.config.json before building the application and reporting the failed startup stage.
 async fn load_application(env: &Settings) -> std::result::Result<App, &'static str> {
     let config = std::fs::read_to_string(
         env.get("APP_CONFIG_PATH")
@@ -331,6 +352,7 @@ async fn load_application(env: &Settings) -> std::result::Result<App, &'static s
 }
 
 #[tokio::main]
+// verus-boundary 13c6c7ef6a9967f2ac13ba6442fb5911d9bd4f1e3a9ab21b603563e1a67e2e64 Maps serve's result to the process exit status and reports failures to tracing.
 async fn main() -> std::process::ExitCode {
     match serve().await {
         Ok(()) => std::process::ExitCode::SUCCESS,
@@ -341,6 +363,7 @@ async fn main() -> std::process::ExitCode {
     }
 }
 
+// verus-boundary 432e0c9d1193d05f3b53a45a732bea1dc9845cebc589f6130f7358912e1b436c Starts the Summer runtime, binds the configured TCP socket, starts the portal background services and serves the router with shutdown handling.
 async fn serve() -> std::result::Result<(), &'static str> {
     let env = env::vars().collect::<Settings>();
     provisioning::github::configure_repository_owner(

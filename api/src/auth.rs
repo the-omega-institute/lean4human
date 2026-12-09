@@ -3,6 +3,8 @@ pub mod service_setup;
 pub(crate) use personal::account_assertion;
 
 use super::*;
+use crate::auth_policy as policy;
+pub(crate) use crate::auth_policy::{org_id, valid_state};
 use crate::identity::{endpoint, now, one, Keys, BAD};
 use axum::{
     extract::Query,
@@ -32,6 +34,7 @@ pub(crate) const DELEGATION_HEADER: &str = "x-nyxid-delegation-token";
 pub struct Browser {
     pub discovery: Url,
     origin: String,
+    cookie_flags: policy::CookieFlags,
     client: String,
     secret: String,
     key: aead::LessSafeKey,
@@ -58,6 +61,7 @@ struct Session {
     #[serde(default)]
     issuer: Option<String>,
 }
+// verus-boundary b3183c24f3050a4dc93b2f6b104b2a754d7fd431bf780fd6a6b0b2ec28150d92 Fills the requested array with operating-system randomness through ring::SystemRandom.
 fn random<const N: usize>() -> [u8; N] {
     let mut data = [0; N];
     SystemRandom::new()
@@ -65,19 +69,26 @@ fn random<const N: usize>() -> [u8; N] {
         .expect("system randomness");
     data
 }
+// verus-boundary af2eb0df8aba28837b58871a3050732151f936e424fb28c13cabb93381413be8 Encodes 32 system-random bytes using the base64 URL-safe encoder.
 pub(crate) fn secret() -> String {
     B64.encode(random::<32>())
 }
+// verus-boundary 1e27ebcc436d471121bda63094263846a8e456a21144fea1936d989b0b30abb6 Encodes the ring SHA-256 digest as unpadded URL-safe Base64 for browser session IDs and PKCE.
 pub(crate) fn sha256(value: &str) -> String {
     B64.encode(digest::digest(&digest::SHA256, value.as_bytes()))
 }
+// verus-boundary 0885f84d191ffa6598e5d5a56125fe4cbc019fcd15d4f7b12f696674b4887109 Formats the localized browser return path and optional authentication status.
 fn account(lang: Option<&str>, status: Option<&str>) -> String {
     account_return(lang, "auth", status)
 }
+// verus-boundary 99448cfdb607ac01f70f74cc8316d3ddcfa2152c9903bc288eecf74c12a4871d Looks up the configured locale, applies account_language, and serializes the status in the route’s query parameter.
 pub(crate) fn account_return(lang: Option<&str>, parameter: &str, status: Option<&str>) -> String {
-    let lang = lang
-        .and_then(registered_locale)
-        .unwrap_or(&LOCALES.default_locale);
+    let registered = lang.and_then(registered_locale);
+    let lang = policy::account_language(
+        registered,
+        registered.is_some(),
+        LOCALES.default_locale.as_str(),
+    );
     format!(
         "/{lang}/account{}",
         status
@@ -85,14 +96,17 @@ pub(crate) fn account_return(lang: Option<&str>, parameter: &str, status: Option
             .unwrap_or_default()
     )
 }
+// verus-boundary ed4e5f9e5c639b5de4d51afda9e1e628bcc421271fc08ff61a9ce8b010cd787c Constructs an Axum 302 response and its Location header.
 pub(crate) fn redirect(url: &str) -> Response {
     (StatusCode::FOUND, [(LOCATION, url)], "").into_response()
 }
+// verus-boundary 03684e0f814f5058f038ae0d3e146ba61271a9b7ab2e7b6ca95dea3edd59e343 Parses the serialized cookie as an HTTP header and appends it to Axum's response.
 fn cookie(r: &mut Response, value: String) {
     r.headers_mut()
         .append(SET_COOKIE, value.parse().expect("ASCII cookie"));
 }
 impl Browser {
+    // verus-boundary 28b6b53f631d36e732e822662e9eb017c3fda938faf08c413b9bb27d5576f995 Reads environment settings, parses endpoints through trusted_endpoint, selects cookie_flags for the parsed origin, and constructs the ring AES key from base64.
     pub fn new(env: &Settings) -> std::result::Result<Option<Self>, Box<dyn Error>> {
         if !env.keys().any(|k| k.starts_with("NYXID_OAUTH_")) {
             return Ok(None);
@@ -116,6 +130,7 @@ impl Browser {
         let key = aead::UnboundKey::new(&aead::AES_256_GCM, &key)
             .map_err(|_| "invalid encryption key length")?;
         Ok(Some(Self {
+            cookie_flags: policy::cookie_flags(origin.scheme() == "https"),
             origin: origin.origin().ascii_serialization(),
             client: field("NYXID_OAUTH_CLIENT_ID")?,
             secret: field("NYXID_OAUTH_CLIENT_SECRET")?,
@@ -125,6 +140,7 @@ impl Browser {
             keys: Keys::new(),
         }))
     }
+    // verus-boundary b5bd349c3cf26c6f8f32ab9c2c8337cc61d176fc88e831d35212d8b757effce4 Fetches the discovery JSON in a Tokio OnceCell and validates the issuer, authorization endpoint, token endpoint and JWKS URL individually through endpoint/trusted_endpoint; any invalid URL aborts initialization.
     async fn provider(&self, http: &reqwest::Client) -> Result<&Provider> {
         self.provider
             .get_or_try_init(|| async {
@@ -150,14 +166,17 @@ impl Browser {
             })
             .await
     }
+    // verus-boundary f77bc7cdab4e41844396b4f3f5b24a38a808d1eb2c227d1cdf9c188e9913cb6a Compares the serialized discovery URL from the url crate with the hosted NyxID discovery endpoint.
     fn hosted(&self) -> bool {
         self.discovery.as_str() == DISCOVERY
     }
+    // verus-boundary a50898d118b706b5d2ef6a9e8e72c41ea965cd63400bc40ae2eacba3b9b2cfa7 Serializes the origin, client, discovery URL and cookie purpose into ring's authenticated associated data.
     fn aad(&self, purpose: &str) -> aead::Aad<Vec<u8>> {
         aead::Aad::from(
             serde_json::to_vec(&(&self.origin, &self.client, &self.discovery, purpose)).unwrap(),
         )
     }
+    // verus-boundary 8b11ea3f66bd24d3837448d15e78899f4fd23e1a5c00e56b7a418656403b08fe Serializes expiry and payload, draws a nonce from the OS, and calls ring's authenticated encryption before base64 encoding.
     fn seal<T: Serialize>(&self, purpose: &str, data: T, expires: u64) -> String {
         let nonce = random::<12>();
         let mut bytes = serde_json::to_vec(&(expires, data)).unwrap();
@@ -170,9 +189,10 @@ impl Browser {
             .unwrap();
         B64.encode([nonce.as_slice(), &bytes].concat())
     }
+    // verus-boundary f18f51148f4f5a3005107349915ebc8c4ba6a651517c1c33eb47a6061612c8e3 Passes decoded length to sealed_cookie, opens authenticated ciphertext with ring and admits deserialized data using unexpired and the live clock.
     fn open<T: serde::de::DeserializeOwned>(&self, purpose: &str, value: &str) -> Option<T> {
         let mut bytes = B64.decode(value).ok()?;
-        if bytes.len() < 28 {
+        if !policy::sealed_cookie(bytes.len()) {
             return None;
         }
         let (nonce, body) = bytes.split_at_mut(12);
@@ -185,26 +205,17 @@ impl Browser {
             )
             .ok()?;
         let (exp, data): (u64, T) = serde_json::from_slice(plain).ok()?;
-        (exp > now()).then_some(data)
+        policy::unexpired(exp, now()).then_some(data)
     }
-    fn prefix(&self) -> &str {
-        if self.origin.starts_with("https://") {
-            "__Host-chrono-"
-        } else {
-            "chrono-"
-        }
-    }
+    // verus-boundary 9ca20225db719e57f1a4fceea2e3240b418830f7ea56f81b485bdfbc594495ba Renders the prefix and Secure attribute from cookie_flags along with the path, age, and value in a Set-Cookie header.
     fn cookie(&self, purpose: &str, value: &str, age: u64) -> String {
-        let secure = if self.origin.starts_with("https://") {
-            "; Secure"
-        } else {
-            ""
-        };
+        let secure = self.cookie_flags.secure;
         format!(
             "{}{purpose}={value}; Path=/; HttpOnly; SameSite=Lax; Max-Age={age}{secure}",
-            self.prefix()
+            self.cookie_flags.prefix
         )
     }
+    // verus-boundary c01ee42db8b9add1e77aebce8354a4e8c10bec4ee6fcce50ad1781e46b0ffeaf Decodes Axum Cookie header values and splits their serialized name/value pairs.
     fn cookies<'a>(&self, h: &'a HeaderMap) -> impl Iterator<Item = (&'a str, &'a str)> {
         h.get_all("cookie")
             .iter()
@@ -212,32 +223,38 @@ impl Browser {
             .flat_map(|s| s.split(';'))
             .filter_map(|p| p.trim().split_once('='))
     }
+    // verus-boundary de3b545afdf139f6fe32387ce06ee1f3a867f8edddbc241c70d942fd3ff3ddb9 Reads the named HTTP cookie and applies readable_cookie to its multiplicity and byte length.
     fn cookie_value<'a>(&self, h: &'a HeaderMap, purpose: &str) -> Option<&'a str> {
-        let key = format!("{}{purpose}", self.prefix());
+        let key = format!("{}{purpose}", self.cookie_flags.prefix);
         let mut matches = self.cookies(h).filter(|(k, _)| *k == key);
         let (_, value) = matches.next()?;
-        if matches.next().is_some() || value.len() > 4096 {
+        if !policy::readable_cookie(matches.next().is_some(), value.len()) {
             return None;
         }
         Some(value)
     }
+    // verus-boundary 22d3e9cef190b726a7e9290237bfd601fcd6fffc029a2864d56f0a8397862cfe Opens the validated cookie_value under the specified AEAD purpose.
     fn read<T: serde::de::DeserializeOwned>(&self, h: &HeaderMap, purpose: &str) -> Option<T> {
         self.open(purpose, self.cookie_value(h, purpose)?)
     }
+    // verus-boundary f01464acf694039747b762f68b0e84cc420d245dc5da7c5cfb066d7cd5acdd73 Reads the singleton Origin header through optional_header and compares its text to the configured public URL.
     pub(crate) fn origin(&self, h: &HeaderMap) -> Result<()> {
         if one(h, "origin")? != Some(&self.origin) {
             return Err(ApiError(StatusCode::FORBIDDEN, "invalid_origin"));
         }
         Ok(())
     }
+    // verus-boundary afb88aa7fb24882f2406c85dca1b1b36b60e2eeb01cfa8e053da491f048b8b8d Borrows the origin serialized from the validated public URL for external account redirect and connection checks.
     pub(crate) fn public_origin(&self) -> &str {
         &self.origin
     }
+    // verus-boundary 6ac2ee7420f457f028a3128ae42e60469cde1fd86c8614d699c146a7938d8860 Formats the OAuth callback URL against the configured public origin.
     fn callback(&self) -> String {
         format!("{}/api/auth/nyxid/callback", self.origin)
     }
+    // verus-boundary 755c52d29690cd6898904a6a3d19e9cf29dc00ec2943700ab1995da0715a041f Enumerates matching serialized flow cookies and filters their state suffixes using verified valid_state.
     fn flows(&self, h: &HeaderMap) -> Vec<String> {
-        let prefix = format!("{}flow-", self.prefix());
+        let prefix = format!("{}flow-", self.cookie_flags.prefix);
         self.cookies(h)
             .filter_map(|(k, _)| k.strip_prefix(&prefix))
             .filter(|s| valid_state(s))
@@ -245,26 +262,25 @@ impl Browser {
             .collect()
     }
 }
-pub(crate) fn valid_state(s: &str) -> bool {
-    s.len() == 43
-        && s.bytes()
-            .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
-}
 pub(crate) const AUTHORIZE_PATH: &str = "/api/auth/nyxid/authorize";
 
 // Older, still-live PKCE flows contain the first three tuple members.
 #[derive(Deserialize, Serialize)]
 struct LoginFlow(String, String, Option<String>, #[serde(default)] bool);
 
+// verus-boundary 5cb54de81cdd7a79e703aae68d69efe7ac75b1ae49db88e3fa147ed655e84a64 Selects the registered locale and preserves the allowed agent-activity return route when redirecting to OAuth.
 pub async fn login(State(a): State<App>, Query(q): Query<HashMap<String, String>>) -> Response {
     let lang = q.get("lang").map(String::as_str);
     let Some(b) = &a.browser else {
         return redirect(&account(lang, Some("unavailable")));
     };
     // Establish the callback origin before issuing its host-only flow cookie.
-    let lang = lang
-        .and_then(registered_locale)
-        .unwrap_or(&LOCALES.default_locale);
+    let registered = lang.and_then(registered_locale);
+    let lang = policy::account_language(
+        registered,
+        registered.is_some(),
+        LOCALES.default_locale.as_str(),
+    );
     let destination = if q.get("returnTo").map(String::as_str) == Some("agent-activity") {
         "&returnTo=agent-activity"
     } else {
@@ -276,6 +292,7 @@ pub async fn login(State(a): State<App>, Query(q): Query<HashMap<String, String>
     ))
 }
 
+// verus-boundary 9a1953785dbb88920e17ba2b2b183475a24d041b38f6f6ca08d536c1dbe720ba Queries OIDC discovery, draws state, nonce and PKCE verifier, and seals the registered language and activity destination using flows_to_clear and flow_language.
 pub async fn authorize(
     State(a): State<App>,
     h: HeaderMap,
@@ -307,7 +324,7 @@ pub async fn authorize(
     let mut r = redirect(url.as_str());
     let purpose = format!("flow-{state}");
     let flows = b.flows(&h);
-    for f in flows.iter().take(flows.len().saturating_sub(3)) {
+    for f in flows.iter().take(policy::flows_to_clear(flows.len())) {
         cookie(&mut r, b.cookie(f, "", 0));
     }
     let flow = b.seal(
@@ -315,7 +332,7 @@ pub async fn authorize(
         LoginFlow(
             nonce,
             verifier,
-            lang.and_then(registered_locale).map(str::to_owned),
+            policy::flow_language(lang.and_then(registered_locale)).map(str::to_owned),
             q.get("returnTo").map(String::as_str) == Some("agent-activity"),
         ),
         now() + 600,
@@ -330,6 +347,7 @@ struct Tokens {
     expires_in: Option<u64>,
     token_type: String,
 }
+// verus-boundary df9bf9669e0e23d6e58a5c4db1cd47a57cbe8342605c73a1ff569612cf8f7afa Posts to the OAuth provider, reads cryptographically signed claims, checks OIDC values, stores the encrypted MongoDB grant, and issues the session using exchange_token, login_subject, login_claims, session_end and grant_expiry. display_chars selects at most the first 120 Unicode scalar values of the signed name.
 async fn exchange(
     a: &App,
     b: &Browser,
@@ -361,7 +379,10 @@ async fn exchange(
         .json()
         .await
         .map_err(|_| BAD)?;
-    if !tok.token_type.eq_ignore_ascii_case("bearer") || tok.access_token.is_empty() {
+    if !policy::exchange_token(
+        tok.token_type.eq_ignore_ascii_case("bearer"),
+        tok.access_token.len(),
+    ) {
         return Err(BAD);
     }
     let c = b
@@ -377,7 +398,7 @@ async fn exchange(
         .await?;
     let sub = c["sub"]
         .as_str()
-        .filter(|s| !s.is_empty() && s.len() <= 255)
+        .filter(|s| policy::login_subject(s.len()))
         .ok_or(BAD)?;
     if !access_policy::login_claims(
         c["nonce"] == nonce,
@@ -396,15 +417,17 @@ async fn exchange(
     }
     let now = now();
     let until = access_policy::session_end(c["exp"].as_u64().ok_or(BAD)?, now);
-    if until <= now {
+    if !policy::unexpired(until, now) {
         return Err(BAD);
     }
     let user = User {
         subject: sub.into(),
-        name: c["name"].as_str().map(|s| s.chars().take(120).collect()),
+        name: c["name"]
+            .as_str()
+            .map(|s| policy::display_chars(s).into_iter().collect()),
     };
     let id = secret();
-    let exp = until.min(now.saturating_add(tok.expires_in.unwrap_or(3600)));
+    let exp = policy::grant_expiry(until, now, tok.expires_in);
     let cipher = b.seal(&format!("grant:{sub}:{id}"), tok.access_token, exp);
     let grant=async{a.store.grants().await?.insert_one(doc!{"_id":&id,"subject":sub,"ciphertext":cipher,"expiresAt":DateTime::from_millis(exp as i64 *1000)}).await?;Ok::<_,ApiError>(id)}.await.ok();
     Ok(b.cookie(
@@ -421,6 +444,7 @@ async fn exchange(
         until - now,
     ))
 }
+// verus-boundary 907b7d8843571cf758fd4cf8dd3fc259450b7916eddca88f4dede8df1412ddd0 Reads the backwards-compatible four-field LoginFlow and maps login_reply, its destination flag and the OAuth exchange to redirects.
 pub async fn callback(
     State(a): State<App>,
     h: HeaderMap,
@@ -437,8 +461,9 @@ pub async fn callback(
         return redirect(&account(None, Some("failed")));
     };
     let lang = lang.as_deref();
-    let mut r = match (q.get("error"), q.get("code")) {
-        (None, Some(code)) => {
+    let code = q.get("code");
+    let mut r = match policy::login_reply(q.get("error").map(|e| e == "access_denied"), code) {
+        policy::LoginReply::Exchange(code) => {
             match exchange(
                 &a,
                 b,
@@ -461,16 +486,18 @@ pub async fn callback(
                 Err(_) => redirect(&account(lang, Some("failed"))),
             }
         }
-        (Some(e), _) if e == "access_denied" => redirect(&account(lang, Some("cancelled"))),
-        _ => redirect(&account(lang, Some("failed"))),
+        policy::LoginReply::Cancelled => redirect(&account(lang, Some("cancelled"))),
+        policy::LoginReply::Failed => redirect(&account(lang, Some("failed"))),
     };
     cookie(&mut r, b.cookie(&purpose, "", 0));
     r
 }
+// verus-boundary b4d50e63d953a19fcefc321116f727632eac30e6865264523ddcca0b87226469 Resolves whether the configured browser is hosted and forwards the request to expected_subject.
 fn expected(a: &App, h: &HeaderMap, subject: Option<&str>, proxy: bool) -> Result<()> {
     let browser = a.browser.as_ref().is_some_and(Browser::hosted);
     expected_subject(h, subject, proxy, browser)
 }
+// verus-boundary 2022a077c42c7abd6e65aa3b3eae3bac7fbbc6638f151956468625b30b55d5b6 Decodes the singleton subject header and supplies the signed-in subject and channel observations to expected_account.
 pub(crate) fn expected_subject(
     h: &HeaderMap,
     subject: Option<&str>,
@@ -493,11 +520,12 @@ pub(crate) fn expected_subject(
         Err(ApiError(StatusCode::CONFLICT, "account_changed"))
     }
 }
+// verus-boundary 7f11bc69285653f42ebe74e38db942d0fb03199b8dd869962a04ccc55407497e Percent-encodes UTF-8 subject bytes for the expected-subject HTTP header according to literal_subject_byte.
 fn encoded_subject(subject: &str) -> String {
     subject
         .bytes()
         .map(|c| {
-            if c.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&c) {
+            if policy::literal_subject_byte(c) {
                 (c as char).to_string()
             } else {
                 format!("%{c:02X}")
@@ -512,11 +540,15 @@ pub(crate) struct VerifiedBrowserSession {
     pub fingerprint: String,
 }
 
+// verus-boundary 8bf288db40389a90d8b43d46f00144e9390e2069094f1d073f58d599151a1bd7 Applies cookie_session_allowed, opens the issuer-bound session and compares the expected-subject header before hashing the source cookie.
 pub(crate) fn verified_browser_session<'a>(
     app: &'a App,
     headers: &HeaderMap,
 ) -> Result<(&'a Browser, VerifiedBrowserSession)> {
-    if headers.contains_key("authorization") || headers.contains_key("x-nyxid-identity-token") {
+    if !policy::cookie_session_allowed(
+        headers.contains_key("authorization"),
+        headers.contains_key(IDENTITY_HEADER),
+    ) {
         return Err(LOGIN);
     }
     let browser = app.browser.as_ref().ok_or(LOGIN)?;
@@ -541,6 +573,7 @@ pub(crate) fn verified_browser_session<'a>(
         },
     ))
 }
+// verus-boundary 82c13aaf52827dcbca3e8abaeabecfe2241a6c4ad22adbf7115a201d7895ec89 Reads the sealed cookie, applies expected-account validation, and serializes the session summary to JSON.
 pub async fn session(State(a): State<App>, h: HeaderMap) -> Result<Json<Value>> {
     let s = a
         .browser
@@ -551,6 +584,7 @@ pub async fn session(State(a): State<App>, h: HeaderMap) -> Result<Json<Value>> 
         json!({"enabled":a.browser.is_some(),"hostedNyxID":a.browser.as_ref().is_some_and(Browser::hosted),"user":s.map(|s|s.user)}),
     ))
 }
+// verus-boundary f48c89586d57337974cff11083162b06f2ffa55b18f69c37dd00d3ae07438843 Checks the HTTP origin and expected account, revokes the exact session grant in MongoDB and expires browser cookies.
 pub async fn logout(State(a): State<App>, h: HeaderMap) -> Result<Response> {
     let mut r = Json(json!({"enabled":a.browser.is_some(),"user":null})).into_response();
     let session = a
@@ -593,6 +627,14 @@ enum ProxyCredential {
     Delegated(String),
 }
 
+// verus-boundary daaa178197647ebb94b48c6431a06c85d78166761ec1ed92a20402efc6ccd65f Converts the complete Bearer byte grammar checked by valid_text into the HTTP identity error or a borrowed header value.
+fn valid_token(value: &str) -> Result<&str> {
+    if !policy::valid_text(policy::Text::Bearer, value.as_bytes()) {
+        return Err(BAD);
+    }
+    Ok(value)
+}
+
 #[derive(Serialize)]
 pub struct Actor {
     #[serde(flatten)]
@@ -605,6 +647,7 @@ pub struct Actor {
     #[serde(skip)]
     grant: Option<String>,
 }
+// verus-boundary 34186f7a128fbfa2e53abc48cb1b5d4ecd2c90a70e63e2632725a02bc8868a80 Reads the browser session cookie, applies the required Origin check on writes, and converts the session into an Actor.
 fn browser_actor(a: &App, h: &HeaderMap, write: bool) -> Result<Option<Actor>> {
     let Some((browser, session)) = a
         .browser
@@ -632,15 +675,18 @@ pub(crate) struct PublicationPublisher<'a> {
 }
 
 impl PublicationPublisher<'_> {
+    // verus-boundary f3d0407aadd0d38c2fa3fad74bf255b587636e7f31e67787448977c6a14ef939 Borrows the authenticated publisher identity for catalog writes.
     pub(crate) fn subject(&self) -> &str {
         &self.subject
     }
 
+    // verus-boundary eaeab901ecdeb6f2d9741c96978467f25a57d97362323897e473fff254f2af6f Serializes the organization, publisher subject and caller key as the MongoDB idempotency key.
     pub(crate) fn request_key(&self, key: &str) -> serde_json::Result<String> {
         serde_json::to_string(&(self.organization, &self.subject, key))
     }
 }
 
+// verus-boundary 76657e3d32ad540d341ded7a8b10132e6f95511ecf5e9430fbd0117ad06cc105 Binds the authorized publisher returned for PUBLISH_PROBLEMS to the deployment's organization.
 pub(crate) async fn publication_publisher<'a>(
     a: &'a App,
     headers: &HeaderMap,
@@ -652,6 +698,7 @@ pub(crate) async fn publication_publisher<'a>(
     })
 }
 
+// verus-boundary bc244a2b0d281edb305fcdf8a52a8d905dbafa69be983bbbea545646cf0afe5f Reads the verified actor and live permission or organizational membership, then returns the identity selected by admitted_publisher.
 pub async fn publisher(
     a: &App,
     h: &HeaderMap,
@@ -694,12 +741,20 @@ pub async fn publisher(
     crate::publication_policy::admitted_publisher(allowed, actor.user).ok_or(DENIED)
 }
 
+// verus-boundary 4821d2237007b5b8f560ea45a9621f89ce04a015449a9a584b59607699716e29 Passes the request's three credential-header flags to channel and selects the direct service account route.
 fn direct_bearer_request(h: &HeaderMap) -> bool {
-    h.contains_key("authorization")
-        && !h.contains_key(IDENTITY_HEADER)
-        && !h.contains_key(DELEGATION_HEADER)
+    matches!(
+        policy::channel(
+            true,
+            h.contains_key("authorization"),
+            h.contains_key(IDENTITY_HEADER),
+            h.contains_key(DELEGATION_HEADER)
+        ),
+        policy::Channel::Service
+    )
 }
 
+// verus-boundary 0bac198e8cf84f70ad5338a16305f7c488f89297be1e7f4f8ea18cb219ec3e4a Validates the signed service token, reads its subject via service_account_id and its textual scope, then confirms identity against provider userinfo.
 async fn service_account_actor(a: &App, token: &str, required_scope: &str) -> Result<Actor> {
     let browser = a.browser.as_ref().ok_or(BAD)?;
     let provider = browser.provider(&a.http).await?;
@@ -747,12 +802,20 @@ async fn service_account_actor(a: &App, token: &str, required_scope: &str) -> Re
     })
 }
 
+// verus-boundary e86bd6e9e76a9d7ba2586662e9ca2f72cf2fe4cd7e1a33abef0d70b111b41c0a Passes the three HTTP credential-header flags to channel to distinguish browser sessions from proxy requests.
 fn proxy_request(h: &HeaderMap) -> bool {
-    h.contains_key(IDENTITY_HEADER)
-        || h.contains_key("authorization")
-        || h.contains_key(DELEGATION_HEADER)
+    !matches!(
+        policy::channel(
+            false,
+            h.contains_key("authorization"),
+            h.contains_key(IDENTITY_HEADER),
+            h.contains_key(DELEGATION_HEADER)
+        ),
+        policy::Channel::Browser
+    )
 }
 
+// verus-boundary 92a3121cf3fb5ae325a16135c5555b29c8e70188d3c63108705999fd53d5a29d Verifies the signed proxy assertion and serializes its subject and verified display_chars name.
 async fn proxy_user(a: &App, h: &HeaderMap) -> Result<(User, Value)> {
     if !h.contains_key(IDENTITY_HEADER) {
         return Err(BAD);
@@ -760,22 +823,14 @@ async fn proxy_user(a: &App, h: &HeaderMap) -> Result<(User, Value)> {
     let c = a.identity.verify(&a.http, h).await?;
     let user = User {
         subject: c["sub"].as_str().unwrap().into(),
-        name: c["name"].as_str().map(|s| s.chars().take(120).collect()),
+        name: c["name"]
+            .as_str()
+            .map(|s| policy::display_chars(s).into_iter().collect()),
     };
     Ok((user, c))
 }
 
-fn valid_token(token: &str) -> Result<&str> {
-    if !token.is_empty()
-        && token.len() <= 16384
-        && token.bytes().all(|c| c.is_ascii_graphic() && c != b',')
-    {
-        Ok(token)
-    } else {
-        Err(BAD)
-    }
-}
-
+// verus-boundary 05893f1772b537fe0a73dd95c2a5cdc9279070067ec01ea587053123694eb72b Parses the singleton Authorization header's case-insensitive Bearer scheme and passes the value to valid_token.
 fn forwarded_bearer(h: &HeaderMap) -> Result<Option<&str>> {
     one(h, "authorization")?
         .map(|value| {
@@ -788,6 +843,7 @@ fn forwarded_bearer(h: &HeaderMap) -> Result<Option<&str>> {
         .transpose()
 }
 
+// verus-boundary 7bb8b4d13e1dc8780a92c752a339b665be8587d9b77db49c7628b00076b7e3bc Reads the singleton delegation header or the forwarded Authorization header and applies valid_token to their text.
 fn proxy_credential(h: &HeaderMap) -> Result<Option<ProxyCredential>> {
     match one(h, DELEGATION_HEADER)? {
         Some(value) => Ok(Some(ProxyCredential::Delegated(
@@ -797,6 +853,7 @@ fn proxy_credential(h: &HeaderMap) -> Result<Option<ProxyCredential>> {
     }
 }
 
+// verus-boundary c7b278416e6d2e6d55788797555c6bb7583381d37f6d9dba0c2f393921830761 Loads signed proxy claims or the sealed browser session and maps proxy_delete outcomes to the route's HTTP errors.
 async fn request_actor(
     a: &App,
     h: &HeaderMap,
@@ -806,11 +863,16 @@ async fn request_actor(
     let write = method != Method::GET;
     let actor = if proxy_request(h) {
         let (user, claims) = proxy_user(a, h).await?;
-        if method == Method::DELETE && !registered_action {
+        let scope = policy::proxy_delete(
+            method == Method::DELETE,
+            registered_action,
+            h.contains_key(DELEGATION_HEADER) || h.contains_key("authorization"),
+        );
+        if matches!(scope, policy::DeleteScope::BrowserOnly) {
             return Err(ApiError(StatusCode::FORBIDDEN, "browser_write_required"));
         }
         let token = proxy_credential(h)?;
-        if method == Method::DELETE && token.is_none() {
+        if matches!(scope, policy::DeleteScope::MissingCredential) {
             return Err(DENIED);
         }
         Some(Actor {
@@ -826,10 +888,13 @@ async fn request_actor(
     Ok(actor)
 }
 
+// verus-boundary 1d8daa5bab96bea3b98efa29653c03a06bc3cb7e2c8be4f1a6c0242ce3b8913e Forwards the HTTP request to action_actor without a registered service action.
 pub async fn actor(a: &App, h: &HeaderMap, method: &Method) -> Result<Option<Actor>> {
     action_actor(a, h, method, None).await
 }
 
+/// Direct service credentials are accepted only by routes that pass their registered action.
+// verus-boundary 2bf1d7acb56b932c7f55aefdd7a2a438b86d7e1612aab296ee90e0b9cf0138cc Dispatches registered service credentials or request_actor, enforces the expected account and maps needs_login to the HTTP response.
 pub async fn action_actor(
     a: &App,
     h: &HeaderMap,
@@ -853,12 +918,13 @@ pub async fn action_actor(
         actor.as_ref().map(|u| u.user.subject.as_str()),
         actor.as_ref().is_some_and(|u| u.kind == "proxy"),
     )?;
-    if method != Method::GET && actor.is_none() {
+    if policy::needs_login(method != Method::GET, actor.is_some()) {
         return Err(LOGIN);
     }
     Ok(actor)
 }
 /// The same issuer and subject name an account in its browser and delegated Agent sessions.
+// verus-boundary b8ed6b1ca34b3361e91ac76eaa4773687bcbb77e88f91e15ab21235230b213bb Verifies proxy credentials or opens the issuer-bound browser session, applies paper_account, and checks browser write origins.
 pub(crate) async fn paper_principal(
     app: &App,
     headers: &HeaderMap,
@@ -870,7 +936,7 @@ pub(crate) async fn paper_principal(
         proxy_credential(headers)?;
         let subject = claims["sub"].as_str().ok_or(BAD)?;
         expected(app, headers, Some(subject), true)?;
-        if claims["sa"] == true {
+        if !policy::paper_account(true, claims["sa"] == true, agent_only) {
             return Err(DENIED);
         }
         return Ok((
@@ -880,7 +946,7 @@ pub(crate) async fn paper_principal(
         ));
     }
     let (browser, session) = verified_browser_session(app, headers)?;
-    if agent_only {
+    if !policy::paper_account(false, false, agent_only) {
         return Err(DENIED);
     }
     if method != Method::GET {
@@ -888,7 +954,8 @@ pub(crate) async fn paper_principal(
     }
     Ok((session.issuer, session.subject, "browser"))
 }
-async fn read_org(a: &App, path: &str, token: &str, allow_inaccessible: bool) -> Result<Value> {
+// verus-boundary b7ad7ba45d68f413430e014fbd3d23204882eef18624b4fbfb80afdf290d7800 Makes the bearer-authenticated HTTP request and translates the response with org_reply before decoding its JSON.
+async fn read_org(a: &App, path: &str, token: &str, membership: bool) -> Result<Value> {
     let reply = a
         .http
         .get(a.org_base.join(path).map_err(|_| ORG_DOWN)?)
@@ -896,14 +963,14 @@ async fn read_org(a: &App, path: &str, token: &str, allow_inaccessible: bool) ->
         .send()
         .await
         .map_err(|_| ORG_DOWN)?;
-    match reply.status().as_u16() {
-        401 => Err(ORG_LOGIN),
-        403 | 404 if allow_inaccessible => Ok(Value::Null),
-        200 => reply.json().await.map_err(|_| ORG_DOWN),
-        _ => Err(ORG_DOWN),
+    match policy::org_reply(reply.status().as_u16(), membership) {
+        policy::OrgReply::SignIn => Err(ORG_LOGIN),
+        policy::OrgReply::NoMembership => Ok(Value::Null),
+        policy::OrgReply::Read => reply.json().await.map_err(|_| ORG_DOWN),
+        policy::OrgReply::Unavailable => Err(ORG_DOWN),
     }
 }
-
+// verus-boundary 2fb7f25e13b87b9d4847918948fd94ddec205f926ec7bc688733f96ec7ca0e40 Fetches the provider's userinfo JSON and requires its subject to match the current user.
 async fn verify_userinfo(a: &App, user: &User, token: &str) -> Result<Value> {
     let profile = read_org(a, "/oauth/userinfo", token, false).await?;
     if profile["sub"] != user.subject {
@@ -912,6 +979,7 @@ async fn verify_userinfo(a: &App, user: &User, token: &str) -> Result<Value> {
     Ok(profile)
 }
 
+// verus-boundary 4f9fa4b68a2b2da9eb614157fe4dc801c09459e6f16f8913bade918f9034488b Fetches the matching organization's live membership from the provider and decodes its role with known_role.
 async fn org_role(a: &App, id: &str, token: &str) -> Result<Option<String>> {
     let row = read_org(a, &format!("/api/v1/orgs/{id}/authorization"), token, true).await?;
     if row.is_null() {
@@ -923,6 +991,7 @@ async fn org_role(a: &App, id: &str, token: &str) -> Result<Option<String>> {
     Ok(Some(role(&row)?.into()))
 }
 
+// verus-boundary 50b601e001a354091f94f63cff59a12e3e34362ca1249ba7bcd190fd41a76856 Parses the provider introspection URL with trusted_endpoint and posts the OAuth client secret only to the token endpoint's origin.
 async fn introspect(a: &App, browser: &Browser, provider: &Provider, token: &str) -> Result<Value> {
     // Send credentials only to the origin that receives this OAuth client's secret.
     let remote = provider
@@ -950,6 +1019,7 @@ async fn introspect(a: &App, browser: &Browser, provider: &Provider, token: &str
         .map_err(|_| ORG_DOWN)
 }
 
+// verus-boundary eca1d0c29595396be2413538ea7adbed54ff698c4e027c7826b7dbaa7496c9d2 Checks the headers, signed assertion, provider and delegation using grant_provider and delegation, then supplies fresh HTTP profile and membership facts to grant_administrator.
 pub(crate) async fn grant_administrator<'a>(
     a: &'a App,
     h: &HeaderMap,
@@ -967,9 +1037,10 @@ pub(crate) async fn grant_administrator<'a>(
         .filter(|id| permissions::service_account_id(id))
         .ok_or(DENIED)?;
     let provider = browser.provider(&a.http).await?;
-    if a.org_base.origin() != provider.token_endpoint.origin()
-        || assertion["iss"] != provider.issuer
-    {
+    if !policy::grant_provider(
+        a.org_base.origin() == provider.token_endpoint.origin(),
+        assertion["iss"] == provider.issuer,
+    ) {
         return Err(ORG_DOWN);
     }
     let claims = browser
@@ -983,12 +1054,15 @@ pub(crate) async fn grant_administrator<'a>(
             false,
         )
         .await?;
-    let trusted_delegation = claims["sub"] == subject
-        && claims["token_type"] == "access"
-        && claims["delegated"] == true
-        && claims["scope"] == "account:read"
-        && claims["delegation_origin"] == "service"
-        && claims["exp"].as_u64().is_some_and(|exp| exp > now());
+    let trusted_delegation = policy::delegation(
+        claims["sub"] == subject,
+        claims["token_type"] == "access",
+        claims["delegated"] == true,
+        claims["scope"] == "account:read",
+        claims["delegation_origin"] == "service",
+        claims["exp"].as_u64(),
+        now(),
+    );
     if !trusted_delegation {
         return Err(DENIED);
     }
@@ -1018,14 +1092,18 @@ pub(crate) async fn grant_administrator<'a>(
 }
 
 impl Actor {
+    // verus-boundary d1c9da6c44af1a60066a8bd1cf0842b72fc4567ff1a09bcd3925b8bd0ed131c8 Maps the verified principal classification to the permissions API's concrete borrowed role or account identifier.
     pub fn organization_principal<'a>(&'a self, role: &'a str) -> permissions::Principal<'a> {
-        match self.kind {
-            "browser" => permissions::Principal::OrganizationRole(role),
-            "proxy" => permissions::Principal::AgentRole(role),
-            _ => permissions::Principal::ServiceAccount(&self.user.subject),
+        match policy::principal(self.kind == "browser", self.kind == "proxy") {
+            policy::Principal::Organization => permissions::Principal::OrganizationRole(role),
+            policy::Principal::Agent => permissions::Principal::AgentRole(role),
+            policy::Principal::Service => {
+                permissions::Principal::ServiceAccount(&self.user.subject)
+            }
         }
     }
 
+    // verus-boundary 33c34333dc5349958f30b985596f4038cf29930d5f3580b040c81987c5295e7b Fetches the named account over authenticated HTTP and passes the returned identity, owner, purpose and status into service_owner.
     pub(crate) async fn verify_service_account_owner(
         &self,
         a: &App,
@@ -1040,12 +1118,15 @@ impl Actor {
             true,
         )
         .await?;
-        Ok(account["id"] == subject
-            && account["owner_id"] == org
-            && account["purpose"] == "general"
-            && account["is_active"] == true)
+        Ok(policy::service_owner(
+            account["id"] == subject,
+            account["owner_id"] == org,
+            account["purpose"] == "general",
+            account["is_active"] == true,
+        ))
     }
 
+    // verus-boundary df79288855b0314e38cff47d0f6686fd7083f00412913769d5ceb3b931379acd Loads OIDC discovery and passes its issuer and the organization/token URL origin comparison to registration_issuer.
     pub(crate) async fn verified_account_registration_issuer(a: &App) -> Result<&str> {
         let provider = a
             .browser
@@ -1053,12 +1134,14 @@ impl Actor {
             .ok_or(ORG_DOWN)?
             .provider(&a.http)
             .await?;
-        if a.org_base.origin() != provider.token_endpoint.origin() {
-            return Err(ORG_DOWN);
-        }
-        Ok(&provider.issuer)
+        policy::registration_issuer(
+            &provider.issuer,
+            a.org_base.origin() == provider.token_endpoint.origin(),
+        )
+        .ok_or(ORG_DOWN)
     }
 
+    // verus-boundary 096aacc3d1bf36c0098c9d4cf48f217c3e5095a37faf8dfb87e7f74dfcd261cd Queries MongoDB by grant, subject and database expiry, then opens the ciphertext bound to that subject and grant.
     async fn browser_grant(&self, a: &App) -> Result<String> {
         let id = self.grant.as_ref().ok_or(ORG_LOGIN)?;
         let sub = &self.user.subject;
@@ -1082,26 +1165,33 @@ impl Actor {
             .ok_or(ORG_LOGIN)
     }
 
+    // verus-boundary c669c4a20b3d5467a9cfcd435d665a2aec65537b3e800875531f032d3ab82e5f Opens the current browser grant and passes live token-introspection fields and current time to introspected.
     pub(crate) async fn introspect_browser_identity(&self, a: &App) -> Result<Value> {
         let browser = a.browser.as_ref().ok_or(LOGIN)?;
         let provider = browser.provider(&a.http).await?;
         let token = self.browser_grant(a).await?;
         let data = introspect(a, browser, provider, &token).await?;
-        if data["active"] != true
-            || data["sub"] != self.user.subject
-            || data["iss"] != provider.issuer
-            || data["token_type"] != "access"
-            || data["exp"].as_u64().is_none_or(|exp| exp <= now())
-        {
+        if !policy::introspected(
+            data["active"] == true,
+            data["sub"] == self.user.subject,
+            data["iss"] == provider.issuer,
+            data["token_type"] == "access",
+            data["exp"].as_u64(),
+            now(),
+        ) {
             return Err(ORG_DOWN);
         }
         Ok(data)
     }
 
+    // verus-boundary 5228ce878a952567ef5c3f9a41cf430823d756f84800de15680a037ff31d1d59 Checks delegated accounts with delegated_profile, loads browser grants when needed, and verifies other token subjects through provider userinfo.
     async fn verified_token(&self, a: &App) -> Result<String> {
         if let Some(ProxyCredential::Delegated(token)) = &self.token {
             let account = read_org(a, "/api/v1/users/me/authorization", token, true).await?;
-            if account["id"] != self.user.subject || account["is_active"] != true {
+            if !policy::delegated_profile(
+                account["id"] == self.user.subject,
+                account["is_active"] == true,
+            ) {
                 return Err(BAD);
             }
             return Ok(token.clone());
@@ -1114,6 +1204,7 @@ impl Actor {
         verify_userinfo(a, &self.user, &token).await?;
         Ok(token)
     }
+    // verus-boundary ad8af210925785b3c3d77da73b97dfba1dff204fd63c5574ee716c1772477aec Parses the organizations API response, validates each identifier and role and serializes the public rows.
     pub async fn organizations(&self, a: &App) -> Result<Vec<Value>> {
         let data = read_org(a, "/api/v1/orgs", &self.verified_token(a).await?, false).await?;
         data["orgs"]
@@ -1134,11 +1225,16 @@ impl Actor {
             })
             .collect()
     }
+    // verus-boundary b5b313ad904afe0cb70ca3dd6eefd9ed9a0360820399efb65067cf81a5675eb7 Validates org_id, evaluates signed_viewer and otherwise reads the current organizational role from the provider.
     pub async fn role(&self, a: &App, id: &str) -> Result<Option<String>> {
         if !org_id(id) {
             return Ok(None);
         }
-        if self.kind == "proxy" && self.token.is_none() && self.user.subject == id {
+        if policy::signed_viewer(
+            self.kind == "proxy",
+            self.token.is_some(),
+            self.user.subject == id,
+        ) {
             // A matching signed subject proves access to its organization’s reads.
             // Grant organizational write roles only from a live membership response.
             return Ok(Some("viewer".into()));
@@ -1146,17 +1242,11 @@ impl Actor {
         org_role(a, id, &self.verified_token(a).await?).await
     }
 }
-pub(crate) fn org_id(id: &str) -> bool {
-    id.len() <= 128
-        && id.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
-        && id
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || b"-_".contains(&c))
-}
+// verus-boundary 8206219cc9ca8308a8ba673e47b425ea1fe49a0488b6c35b0ce73d80f30fde2a Reads the provider's your_role JSON string and applies known_role to its three supported spellings.
 fn role(row: &Value) -> Result<&str> {
     row["your_role"]
         .as_str()
-        .filter(|r| matches!(*r, "admin" | "member" | "viewer"))
+        .filter(|r| policy::known_role(*r == "admin", *r == "member", *r == "viewer"))
         .ok_or(ORG_DOWN)
 }
 
