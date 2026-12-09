@@ -16,6 +16,7 @@
   "activityExpires": "Expires",
   "activitySupported": "Reviewer · Supporting report submitted",
   "activityObjected": "Reviewer · Objection submitted",
+  "activityMaterialOnly": "Returned because the source materials were insufficient. This receipt awards zero points.",
   "activityReviewUnknown": "Reviewer · Report submitted, historical decision unknown",
   "activityReviewedAt": "Submitted",
   "activityReviewEvidence": "View my point-by-point review",

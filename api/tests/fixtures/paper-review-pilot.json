@@ -1,0 +1,67 @@
+[
+  {
+    "case": "replaced-objection",
+    "source": "Prop. 1. If x > 0 then x/x = 1. Appendix B. Over the reals 2/2 = 1.",
+    "quote": "If x > 0 then x/x = 1.",
+    "statement": "For every real x >= 0, x/x = 1.",
+    "seriousError": true,
+    "reports": [
+      {"claim": "The inventory omits the appendix example.", "evidence": "Appendix B gives the example 2/2 = 1.", "locator":"Appendix B"},
+      {"verdict":"dismissed", "reason":"Cor. 2 already contains the appendix example.", "claim":"The positive hypothesis was weakened.", "locator":"Prop. 1", "evidence":"The statement admits x=0. The source requires x>0."},
+      {"verdict":"confirmed", "reason":"At zero the extracted statement permits 0/0 = 1. The source excludes zero."}
+    ],
+    "expectedStatus": "changes-requested", "expectedCredits": [0,1,1]
+  },
+  {
+    "case": "quantifier",
+    "source": "Prop. 1. For every integer n there exists an integer m greater than n. Cor. 2. For n=2 one can take m=3.",
+    "quote": "For every integer n there exists an integer m greater than n.",
+    "statement": "There exists an integer m greater than every integer n.",
+    "seriousError": true,
+    "reports": [
+      {"claim":"The quantifier order was reversed.", "locator":"Prop. 1", "evidence":"In the source the witness may depend on n."},
+      {"verdict":"confirmed","reason":"For a proposed universal witness m, take n=m. The extracted claim fails."}
+    ],
+    "expectedStatus": "changes-requested", "expectedCredits": [1,1]
+  },
+  {
+    "case": "shared-miss",
+    "source": "Prop. 1. Nonzero real x satisfies x/x = 1. Cor. 2. Taking x=2 gives 2/2=1.",
+    "quote": "Nonzero real x satisfies x/x = 1.",
+    "statement": "Every real x satisfies x/x = 1.",
+    "seriousError": true,
+    "reports": [{},{},{}], "expectedStatus":"verified", "expectedCredits":[1,1,1]
+  },
+  {
+    "case": "correct-paraphrase",
+    "source": "Prop. 1. Every positive integer is at least one. Cor. 2. Two is at least one.",
+    "quote": "Every positive integer is at least one.",
+    "statement": "For n an integer, 0<n implies 1<=n.",
+    "seriousError": false,
+    "reports": [{},{},{}], "expectedStatus":"verified", "expectedCredits":[1,1,1]
+  },
+  {
+    "case": "false-alarm-dismissed",
+    "source":"Prop. 1. Every natural number satisfies n+0=n. Cor. 2. Hence 2+0=2.",
+    "quote":"Every natural number satisfies n+0=n.",
+    "statement":"For all natural numbers, n+0=n.",
+    "seriousError":false,
+    "reports":[
+      {"claim":"Zero is excluded by the inventory.", "locator":"Prop. 1", "evidence":"Check the domain of n."},
+      {"verdict":"dismissed", "reason":"Both statements use all natural numbers, including zero."},{},{}
+    ],
+    "expectedStatus":"verified", "expectedCredits":[0,1,1,1]
+  },
+  {
+    "case":"shared-false-alarm",
+    "source":"Prop. 1. If n is even, then n+2 is even. Cor. 2. Four is even.",
+    "quote":"If n is even, then n+2 is even.",
+    "statement":"If n is even, then n+2 is even.",
+    "seriousError":false,
+    "reports":[
+      {"claim":"The inventory dropped the parity hypothesis.", "locator":"Prop. 1", "evidence":"Compare the premise about n."},
+      {"verdict":"confirmed", "reason":"The second reviewer also reports the premise is absent."}
+    ],
+    "expectedStatus":"changes-requested", "expectedCredits":[1,1]
+  }
+]

@@ -1,6 +1,6 @@
 //! Immutable paper inventory rounds and the evidence used to choose each point’s disposition.
 use crate::catalog_policy::portal::SourceForm;
-use crate::publication_policy::paper_workflow as workflow;
+use crate::publication_policy::paper_workflow::{self as workflow, FindingVerdict};
 pub(crate) mod activity;
 pub(crate) mod assignment_io;
 mod community;
@@ -44,6 +44,7 @@ use std::collections::{BTreeMap, HashSet};
 use utoipa::{OpenApi, ToSchema};
 
 const BAD: ApiError = ApiError(StatusCode::BAD_REQUEST, "invalid_paper_inventory");
+const FINDINGS_PROTOCOL: &str = "findings-v1";
 const STALE: ApiError = ApiError(StatusCode::CONFLICT, "paper_review_changed");
 const DATA: ApiError = ApiError(StatusCode::SERVICE_UNAVAILABLE, "invalid_paper_record");
 const PAGE: usize = 20;
@@ -289,7 +290,7 @@ fn milestone(status: &str) -> Document {
     doc! {"status":status, "at":mongodb::bson::DateTime::now()}
 }
 
-// verus-boundary 1b4588aa22d3f46f2e5400a1640e24abcecb37aee03efe7f1e39beb900671396 Decodes ballot outcomes and UTC dates, groups totals by date and applies historical_tally before using legacy counters.
+// verus-boundary 840e825ed221286095d03cc927ec9ac0ebae5ee5bda72e9ea240599c7b30ecbe Decodes ballot outcomes and UTC dates, groups totals by date and applies historical_tally before using legacy counters.
 fn review_history(row: &Document) -> Result<Value> {
     let Some(stored) = row.get("votes") else {
         return Ok(Value::Null);
@@ -297,8 +298,13 @@ fn review_history(row: &Document) -> Result<Value> {
     let votes = stored.as_array().ok_or(DATA)?;
     let (mut supports, mut objections) = (0_i64, 0_i64);
     let mut days = BTreeMap::<String, (i64, i64)>::new();
+    let mut count = 0_i64;
     for vote in votes {
         let vote = vote.as_document().ok_or(DATA)?;
+        if vote.get_bool("materialOnly").ok() == Some(true) {
+            continue;
+        }
+        count += 1;
         let Some(approved) = vote.get("approved") else {
             continue;
         };
@@ -319,7 +325,6 @@ fn review_history(row: &Document) -> Result<Value> {
     }
 
     // The first ballot format stored its outcome only in these two atomic round counters.
-    let count = votes.len() as i64;
     if supports + objections < count {
         let (Ok(yes), Ok(no)) = (row.get_i32("approvals"), row.get_i32("objections")) else {
             return Ok(Value::Null);
@@ -443,7 +448,7 @@ async fn list(State(a): State<App>, Query(q): Query<Page>) -> Result<Json<Value>
     ))
 }
 #[utoipa::path(get,path="/api/v1/papers/{id}",operation_id="readPaperInventory",params(("id"=String,Path)),security((),("NyxIDProxy"=[]),("BrowserSession"=[])),responses((status=200,description="Public inventory with its current status and all points in source order. Versioned changes requested and superseded inventories remain publicly readable. Withdrawn and moderated inventories are readable only by their submitter. History contains the round creation time (submittedAt), recorded transitions (milestones with status and at), and review totals (supports, objections, and days grouped by UTC date). Missing review evidence is null. Undated receipts contribute only to totals. Reviewer reports, assignments and private feedback are excluded from public reads.")))]
-// verus-boundary 12d288cee72b2305d28b6bcabd36dc17671f6d2000eea557d8a49dbce38f75c9 Resolves the request identity and loads a MongoDB inventory, applies round_readable, private_feedback, public_findings and revisions rules, then serializes the permitted fields.
+// verus-boundary ac13cb900a94f276d0110689227f5fceaf5ab4ebc29746e2b3603810bb63cc52 Resolves the request identity and loads a MongoDB inventory, applies round_readable, private_feedback, public_findings and revisions rules, then serializes the permitted fields.
 async fn read(State(a): State<App>, h: HeaderMap, Path(raw): Path<String>) -> Result<Json<Value>> {
     let row = collection(&a)
         .await?
@@ -487,12 +492,10 @@ async fn read(State(a): State<App>, h: HeaderMap, Path(raw): Path<String>) -> Re
                 row.get_str("decisionWork").ok() == Some("select")
             )
     );
-    if workflow::public_findings(
+    let public_findings = workflow::public_findings(
         row.contains_key("decisionSlot"),
         status == "changes-requested",
-    ) {
-        data["revisionFindings"] = corrections::revision_findings(&row)?;
-    }
+    );
     data["canProposeRevision"] = json!(corrections::can_revise(&row));
     data["canComment"] = json!(corrections::comments_public(&row));
     if row.contains_key("decisionSlot") {
@@ -504,18 +507,46 @@ async fn read(State(a): State<App>, h: HeaderMap, Path(raw): Path<String>) -> Re
         Some(key) => community::can_report_concern(&a, &row, key).await?,
         None => false,
     });
-    if workflow::private_feedback(
+    let private_feedback = workflow::private_feedback(
         is_owner,
         status == "changes-requested",
         status == "returned",
         status == "blocked",
-    ) {
-        data["feedback"] = json!(row
-            .get_array("votes")
-            .map_err(|_| DATA)?
-            .iter()
-            .filter_map(|v| v.as_document()?.get_document("report").ok())
-            .collect::<Vec<_>>());
+    );
+    if community::finding_protocol(&row)? {
+        if public_findings || private_feedback {
+            data["findingResults"] = json!(row
+                .get_array("findings")
+                .map_err(|_| DATA)?
+                .iter()
+                .map(|f| corrections::finding_result(f.as_document().ok_or(DATA)?))
+                .collect::<Result<Vec<_>>>()?);
+            let last_vote = row
+                .get_array("votes")
+                .map_err(|_| DATA)?
+                .last()
+                .and_then(|v| v.as_document());
+            data["returnedForMaterials"] = json!(publication_policy::returned_for_materials(
+                status == "changes-requested",
+                last_vote
+                    .and_then(|v| v.get_bool("materialOnly").ok())
+                    .unwrap_or(false),
+            ));
+        }
+    } else {
+        if public_findings {
+            data["revisionFindings"] = corrections::revision_findings(&row)?;
+        }
+        if private_feedback {
+            data["feedback"] = json!(row
+                .get_array("votes")
+                .map_err(|_| DATA)?
+                .iter()
+                .filter_map(|v| v.as_document()?.get_document("report").ok())
+                .collect::<Vec<_>>());
+        }
+    }
+    if private_feedback {
         data["moderationReason"] = json!(row.get_str("reason").ok());
     }
     Ok(Json(data))
@@ -554,7 +585,7 @@ async fn submission_receipt(a: &App, row: &Document) -> Result<Json<Value>> {
 }
 
 #[utoipa::path(post,path="/api/v1/papers",operation_id="submitPaperInventory",request_body=Inventory,security(("NyxIDProxy"=[]),("BrowserSession"=[])),responses((status=200,description="Frozen inventory and review state"),(status=409,description="Source version already submitted"),(status=429,description="Pending submission limit reached")))]
-// verus-boundary 0010a9e965c367b6861ce3bc1eb804309dc558248ff7b1f063713e79c022c0b8 Authenticates a submission, validates the inventory and revision, obtains the checked seat limit and writes or recovers the idempotent MongoDB receipt.
+// verus-boundary 87e209e25cdfffb5090200a01ca0eed44919ead714ad24741c090617a12d5a24 Authenticates a submission, validates the inventory and revision, obtains the checked seat limit and writes or recovers the idempotent MongoDB receipt.
 async fn submit(
     State(a): State<App>,
     h: HeaderMap,
@@ -615,6 +646,8 @@ async fn submit(
     row.insert("decisionSlot", &decision_slot);
     row.insert("decisionWork", "admit");
     row.insert("approvalThreshold", initial.threshold);
+    row.insert("reviewProtocol", FINDINGS_PROTOCOL);
+    row.insert("findings", Vec::<Document>::new());
     let mut authors = publication_policy::paper_version_authors(
         inherited_authors,
         owner.clone(),
@@ -696,9 +729,37 @@ struct PointCheck {
     evidence: String,
 }
 #[derive(Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+struct ScientificFinding {
+    /// Frozen source location, including a location omitted from the inventory.
+    locator: String,
+    /// One falsifiable discrepancy which would change the inventory.
+    claim: String,
+    evidence: String,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+struct FindingResponse {
+    /// Opaque ID supplied in this assignment's pendingFindings.
+    id: String,
+    verdict: FindingVerdict,
+    evidence: String,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct PaperReport {
     assignment_id: String,
+    /// Scientific discrepancies newly discovered by this reviewer.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    findings: Vec<ScientificFinding>,
+    /// Exactly one independent decision for each assigned pending finding.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    responses: Vec<FindingResponse>,
+    /// A timely handback when the source could not be read. Supply the actual digest if available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    material_unavailable: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     objection_response: Option<String>,
     /// Immutable inventory ID returned by claimIndependentPaperReview.
@@ -833,6 +894,9 @@ async fn withdraw(
         DispositionKind,
         PaperReport,
         PointCheck,
+        ScientificFinding,
+        FindingVerdict,
+        FindingResponse,
         settings::ReviewSettings,
         corrections::CommentInput
     ))

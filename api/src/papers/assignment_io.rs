@@ -110,17 +110,29 @@ async fn own_assignment(
     Ok(Some(assignment(&row, ticket)?))
 }
 
-// verus-boundary d4b1998bdf5c865cbc86dc47b38cede7bca6bd92179b28a4350e386fd9aadae4 Decodes the stored round and issued ticket into the review task JSON.
+// verus-boundary 8395221ec0ed805c8f9841d8f8dd9bbd101ef28499a806b8660748d50ad2299d Decodes the stored round and issued ticket into the review task JSON.
 fn assignment(row: &Document, ticket: &Document) -> Result<Value> {
-    let objection = row
-        .get_document("objection")
-        .ok()
-        .and_then(|v| v.get_document("report").ok());
-    Ok(
-        json!({"paper":view(row)?,"assignmentId":text_field(ticket,"id")?,
-        "expiresAt":ticket.get_datetime("expiresAt").map_err(|_|DATA)?.try_to_rfc3339_string().map_err(|_|DATA)?,
-        "objection":objection}),
-    )
+    let mut task = json!({"paper":view(row)?,"assignmentId":text_field(ticket,"id")?,
+        "expiresAt":ticket.get_datetime("expiresAt").map_err(|_|DATA)?.try_to_rfc3339_string().map_err(|_|DATA)?});
+    if community::finding_protocol(row)? {
+        let mut pending = Vec::new();
+        for finding in docs(row, "findings")? {
+            if text_field(finding, "status")? == "pending" {
+                pending.push(json!({
+                    "id":text_field(finding,"id")?, "locator":text_field(finding,"locator")?,
+                    "claim":text_field(finding,"claim")?, "evidence":text_field(finding,"evidence")?,
+                }));
+            }
+        }
+        task["reviewProtocol"] = json!(FINDINGS_PROTOCOL);
+        task["pendingFindings"] = json!(pending);
+    } else {
+        task["objection"] = json!(row
+            .get_document("objection")
+            .ok()
+            .and_then(|v| v.get_document("report").ok()));
+    }
+    Ok(task)
 }
 
 // verus-boundary e4084906b6ff8eac938b22af96659876fd667767389380cb68c3598fc8019ecb Builds a MongoDB expression that counts claimed tickets for the seat guard on the same atomic write.
@@ -195,7 +207,7 @@ async fn collect_expired(
     Ok(())
 }
 
-// verus-boundary ce2a668e74b719975ac4dc3cb930d456197872fa8e869f204fdacb97d1318576 Reads the current assignment, checks reviewer eligibility and lease evidence, samples MongoDB rounds and computes their verified remaining capacity.
+// verus-boundary 9749cdb557a49b2bef081e59ef5ac1f53f6c12c1662a13a677ea0bf0d0353c8a Reads the current assignment, checks reviewer eligibility and lease evidence, samples MongoDB rounds and computes their verified remaining capacity.
 pub(crate) async fn inspect(app: &App, query: Inspect) -> Result<Inspection> {
     check_reviewer(app, &query.account).await?;
     let rounds = collection(app).await?;
@@ -206,6 +218,7 @@ pub(crate) async fn inspect(app: &App, query: Inspect) -> Result<Inspection> {
     }
     collect_expired(rounds, now, &lease_valid).await?;
     let mut eligible = doc! {"status":{"$in":REVIEWABLE.to_vec()},"decisionWork":{"$ne":"select"},
+    "$or":[{"reviewProtocol":{"$exists":false}},{"reviewProtocol":FINDINGS_PROTOCOL}],
     "owner":{"$ne":&query.account},"reviewAuthors":{"$ne":&query.account},
     "tickets.account":{"$ne":&query.account},"votes.account":{"$ne":&query.account},
     "$expr":{"$gt":[remaining_seats(),0]}};

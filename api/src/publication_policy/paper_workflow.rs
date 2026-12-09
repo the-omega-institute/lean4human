@@ -305,3 +305,173 @@ pub(crate) fn repeat_appeal(saved: Option<&String>, submitted: String) -> bool {
 pub(crate) fn preserve_uncertain(reconciling: bool, forbidden: bool) -> bool {
     reconciling && !forbidden
 }
+
+/// Wire protocols are fixed when the paper version is submitted.
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+    result == (if !present { Some(false) } else if current { Some(true) } else { None }),
+))]
+pub(crate) fn finding_protocol(present: bool, current: bool) -> Option<bool> {
+    if !present {
+        Some(false)
+    } else if current {
+        Some(true)
+    } else {
+        None
+    }
+}
+
+#[derive(Clone, Copy)]
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(
+    not(verus_keep_ghost),
+    derive(serde::Serialize, serde::Deserialize, utoipa::ToSchema),
+    serde(rename_all = "camelCase")
+)]
+pub(crate) enum FindingVerdict {
+    Confirmed,
+    Dismissed,
+    Insufficient,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) enum Resolution<T> {
+    Invalid,
+    Pending,
+    Dismissed,
+    Award(T, T),
+}
+
+/// Bind both award recipients to the independent response to this particular finding.
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+    (result is Invalid) == (!independent || !matching_id || !evidence || (handback && !(verdict is Insufficient))),
+    (result is Pending) == (independent && matching_id && evidence && verdict is Insufficient),
+    (result is Dismissed) == (independent && matching_id && evidence && !handback && verdict is Dismissed),
+    (result is Award) == (independent && matching_id && evidence && !handback && verdict is Confirmed),
+    result matches Resolution::Award(origin, witness) ==> origin == raiser && witness == reviewer,
+))]
+pub(crate) fn finding_response<T>(
+    raiser: T,
+    reviewer: T,
+    independent: bool,
+    matching_id: bool,
+    evidence: bool,
+    handback: bool,
+    verdict: FindingVerdict,
+) -> Resolution<T> {
+    if !independent
+        || !matching_id
+        || !evidence
+        || (handback && !matches!(verdict, FindingVerdict::Insufficient))
+    {
+        return Resolution::Invalid;
+    }
+    match verdict {
+        FindingVerdict::Insufficient => Resolution::Pending,
+        FindingVerdict::Dismissed => Resolution::Dismissed,
+        FindingVerdict::Confirmed => Resolution::Award(raiser, reviewer),
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(valid => ensures
+    valid == (!complete && checks == 0 && raised == 0 && coverage && valid_digest),
+))]
+pub(crate) fn material_handback(
+    complete: bool,
+    checks: usize,
+    raised: usize,
+    coverage: bool,
+    valid_digest: bool,
+) -> bool {
+    !complete && checks == 0 && raised == 0 && coverage && valid_digest
+}
+
+/// A reviewer can read the source but still lack the material needed to assess all assigned claims.
+#[cfg_attr(verus_keep_ghost, verus_spec(value => ensures
+    value == (explicit || (assigned > 0 && !resolved && raised == 0)),
+))]
+pub(crate) fn material_only(
+    explicit: bool,
+    assigned: usize,
+    resolved: bool,
+    raised: usize,
+) -> bool {
+    explicit || (assigned > 0 && !resolved && raised == 0)
+}
+
+#[derive(Clone, Copy)]
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) enum FindingBallot {
+    Support,
+    Confirm,
+    Object,
+    Handback,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+    (result matches Some(FindingBallot::Confirm)) == (!material && confirmed),
+    (result matches Some(FindingBallot::Object)) == (!material && !confirmed && pending),
+    (result matches Some(FindingBallot::Support)) == (!material && !confirmed && !pending && supports),
+    (result matches Some(FindingBallot::Handback)) == (material && !confirmed),
+    result.is_none() == ((material && confirmed) || (!material && !confirmed && !pending && !supports)),
+))]
+pub(crate) fn finding_ballot(
+    material: bool,
+    confirmed: bool,
+    pending: bool,
+    supports: bool,
+) -> Option<FindingBallot> {
+    use FindingBallot::*;
+    if material {
+        if confirmed {
+            None
+        } else {
+            Some(Handback)
+        }
+    } else if confirmed {
+        Some(Confirm)
+    } else if pending {
+        Some(Object)
+    } else if supports {
+        Some(Support)
+    } else {
+        None
+    }
+}
+
+/// A second negative ballot can retire the version only when it confirms a particular
+/// open finding. Exhausting the existing review budget returns it without awards.
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+    (result is ConfirmObjection) == (ballot is Confirm),
+    (result is Verify) == (ballot is Support && approvals >= required && !uncertain),
+    (result is Adjudicate) == (ballot is Object && !exhausted),
+    (result is Return) == ((!(ballot is Confirm) && !(ballot is Support) && exhausted)
+        || (ballot is Support && ((approvals >= required && uncertain) || (approvals < required && exhausted)))),
+    (result is Resume) == (ballot is Support && approvals < required && !exhausted && adjudicating),
+    (result is Continue) == ((ballot is Handback && !exhausted)
+        || (ballot is Support && approvals < required && !exhausted && !adjudicating)),
+))]
+pub(crate) fn finding_decision(
+    ballot: FindingBallot,
+    adjudicating: bool,
+    approvals: usize,
+    required: usize,
+    uncertain: bool,
+    exhausted: bool,
+) -> super::PaperDecision {
+    use super::PaperDecision;
+    match ballot {
+        FindingBallot::Confirm => PaperDecision::ConfirmObjection,
+        FindingBallot::Support => super::paper_decision(
+            true,
+            adjudicating,
+            approvals,
+            required,
+            uncertain,
+            exhausted,
+        ),
+        FindingBallot::Object if exhausted => PaperDecision::Return,
+        FindingBallot::Handback if exhausted => PaperDecision::Return,
+        FindingBallot::Object => PaperDecision::Adjudicate,
+        FindingBallot::Handback => PaperDecision::Continue,
+    }
+}
