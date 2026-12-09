@@ -63,6 +63,9 @@ struct Complete {
     result: Contents,
 }
 
+#[derive(Serialize, Deserialize)]
+struct OfferFile(FileKey, Uuid);
+
 struct Expire(FileKey, Uuid);
 
 struct Pending {
@@ -166,6 +169,29 @@ impl FileActor {
     }
 }
 
+// Most GETs have no follower. Close an uncontended ticket before the reader
+// sends any file bytes across the network. Both decisions run in the same mailbox.
+#[remote_message]
+impl Message<OfferFile> for FileActor {
+    type Reply = bool;
+
+    async fn handle(
+        &mut self,
+        OfferFile(key, ticket): OfferFile,
+        _: &mut Context<Self, bool>,
+    ) -> bool {
+        if self
+            .pending
+            .get(&key)
+            .is_some_and(|active| active.ticket == ticket && !active.waiters.is_empty())
+        {
+            return true;
+        }
+        self.finish(&key, ticket, None);
+        false
+    }
+}
+
 #[remote_message]
 impl Message<Complete> for FileActor {
     type Reply = ();
@@ -210,6 +236,11 @@ pub(super) async fn read<F: Future<Output = Contents>>(
             let result = fetch.await;
             // A lost completion acknowledgement cannot invalidate our verified GET.
             // The waiters either received these bytes or expire with the old ticket.
+            if let (Ok(_), FileOwner::Remote(actor)) = (&result, &owner) {
+                if !matches!(actor.ask(&OfferFile(key.clone(), ticket)).await, Ok(true)) {
+                    return result;
+                }
+            }
             let done = Complete {
                 key,
                 ticket,

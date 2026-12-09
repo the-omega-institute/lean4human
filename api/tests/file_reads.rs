@@ -12,7 +12,7 @@ use axum::{
     Json, Router,
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
-use mongodb::bson::oid::ObjectId;
+use mongodb::bson::{doc, oid::ObjectId, DateTime, Document};
 use serde_json::{json, Value};
 use std::{io::BufRead, sync::Arc, time::Duration};
 use tokio::sync::{mpsc, oneshot};
@@ -81,6 +81,9 @@ async fn peer(database: &str, origin: &str) {
     }
     app.problem_provisioner.shutdown().await.unwrap();
     app.actor_network.shutdown().await;
+    let client = app.store.db.client().clone();
+    drop(app);
+    client.shutdown().immediate(true).await;
 }
 
 struct Request {
@@ -122,6 +125,12 @@ async fn two_replicas_share_one_pinned_get() {
     if let Ok(origin) = std::env::var("L4H_FILE_TEST_ORIGIN") {
         return peer(&std::env::var("L4H_DISPATCH_TEST_PEER").unwrap(), &origin).await;
     }
+    tokio::time::timeout(Duration::from_secs(150), exercise())
+        .await
+        .expect("two-replica file acceptance deadline");
+}
+
+async fn exercise() {
     let db_name = format!("file_reads_{}", ObjectId::new().to_hex());
     let client = mongodb::Client::with_uri_str(std::env::var("TEST_MONGODB_URI").unwrap())
         .await
@@ -195,13 +204,50 @@ async fn two_replicas_share_one_pinned_get() {
         assert_eq!(host.result(), json!({"len":3,"valid":true}));
         assert_eq!(other.result(), json!({"len":3,"valid":true}));
     }
-    host.stop();
-    // The remaining node takes the released placement and completes a fresh GET.
-    other.send(&format!("target small {sha}"));
+    // Kill the holder during a GET: messages after its loss must not issue
+    // another GET while the recorded lease is valid. Advancing the fixture's
+    // persisted expiry exercises takeover without a two-minute wall-clock wait.
+    let command = format!("target small {sha}");
+    host.send(&command);
+    let active = requests.recv().await.unwrap();
+    host.crash();
+    let _ = active.release.send(true);
+    other.send(&command);
+    assert_eq!(other.result(), json!({"error":"target_read_unavailable"}));
+    assert!(requests.try_recv().is_err());
+    let directory = client
+        .database(&db_name)
+        .collection::<Document>("githubFileOwners");
+    let original = directory.find_one(doc! {}).await.unwrap().unwrap();
+    let old_holder = original
+        .get_document("placement")
+        .unwrap()
+        .get_str("incarnation")
+        .unwrap();
+    assert!(original.get_datetime("until").unwrap() > &DateTime::now());
+    let expired = directory
+        .update_one(
+            doc! {"_id": original.get("_id").unwrap(),"placement.incarnation":old_holder},
+            doc! {"$set":{"until":DateTime::from_millis(0)}},
+        )
+        .await
+        .unwrap();
+    assert_eq!(expired.modified_count, 1);
+    other.send(&command);
     requests.recv().await.unwrap().release.send(true).unwrap();
     assert_eq!(other.result(), json!({"len":3,"valid":true}));
+    let successor = directory.find_one(doc! {}).await.unwrap().unwrap();
+    assert_ne!(
+        successor
+            .get_document("placement")
+            .unwrap()
+            .get_str("incarnation")
+            .unwrap(),
+        old_holder
+    );
     other.stop();
     server.abort();
     assert!(server.await.unwrap_err().is_cancelled());
     client.database(&db_name).drop().await.unwrap();
+    client.shutdown().await;
 }
