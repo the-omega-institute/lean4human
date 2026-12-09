@@ -49,7 +49,7 @@ Competing inventories for one paper share a publication decision. A Kameo actor 
 
 ### ReplayGuard
 
-Each API process starts a ReplayGuard for each configured proxy service. All three guards for the same issuer, audience and service ID open the same durable stream. If two guards race to append at the same version, chrono-kameo-es v0.4.3 reloads the winning events and evaluates the command again. Exactly one request can consume a fresh assertion. A restarted guard loads the shared snapshot and its remaining events. [Actor implementation](../api/src/replay.rs) · [HTTP recovery tests](../api/tests/behavior.rs)
+Each API process starts a ReplayGuard for each configured proxy service. All three guards for the same issuer, audience and service ID open the same durable stream. If two guards race to append at the same version, chrono-kameo-es v0.5.1 reloads the winning events and evaluates the command again. Exactly one request can consume a fresh assertion. A restarted guard loads the shared snapshot and its remaining events. [Actor implementation](../api/src/replay.rs) · [HTTP recovery tests](../api/tests/behavior.rs) · [Durable order example](https://github.com/ChronoAIProject/chrono-kameo-es/blob/v0.5.1/examples/order.rs)
 
 The shared stream holds up to 10,000 unexpired assertion IDs. Three calls using fresh assertions occupy three entries. [Assertion recovery, snapshot and log retention](../api/README.md#assertion-recovery) · [Identity guide](identity.md)
 
@@ -98,7 +98,7 @@ Entity.execute
 
 All three actor modes share `execute`. Write-behind rejects new commands at capacity and allows one additional in-flight write. A new owner restores the snapshot and journal, then verifies and drains outstanding deliveries before accepting commands. To change queues, stop admission, successfully `flush()` and retire the old writer before transferring ownership. Recover an uncertain enqueue or append using the original queue.
 
-In the order example, set `ORDER_WRITE_MODE=write_behind`. Set `WRITE_QUEUE_PROVIDER` to `memory`, `redis` or `kafka`. The default is `memory`. Redis and Kafka have their own connection settings. For Kafka, enable the Cargo feature `kafka`. [Provider settings and runnable example](https://github.com/ChronoAIProject/chrono-kameo-es/tree/v0.4.3#执行一条命令)
+In the order example, set `ORDER_WRITE_MODE=write_behind`. Set `WRITE_QUEUE_PROVIDER` to `memory`, `redis` or `kafka`. The default is `memory`. Redis and Kafka have their own connection settings. For Kafka, enable the Cargo feature `kafka`. [Provider settings and runnable example](https://github.com/ChronoAIProject/chrono-kameo-es/tree/v0.5.1#执行一条命令)
 
 ### Discussion writes and assertion claims
 
@@ -167,8 +167,8 @@ Check the winning plan to see which index the `IXSCAN` uses and whether a separa
 
 ### Query projections and autoscaling
 
-For a separate read model, a projection worker reads a snapshot and later events and writes a versioned query document. **MongoDB** supports indexed filtering, sorting and cursor pagination. **Elasticsearch** supports tokenized text, relevance ranking and search aggregations. Both accept retryable updates and preserve newer versions when workers finish out of order. Queue jobs by stream ID, retry failed jobs and reconcile missed streams. Use authoritative state for authorization and decisions that must see a just-committed write. [Projection implementations and examples](https://github.com/ChronoAIProject/chrono-kameo-es/tree/v0.4.3#构建查询投影)
+For a separate read model, a projection worker reads a snapshot and later events and writes a versioned query document. **MongoDB** supports indexed filtering, sorting and cursor pagination. **Elasticsearch** supports tokenized text, relevance ranking and search aggregations. Both accept retryable updates and preserve newer versions when workers finish out of order. Queue jobs by stream ID, retry failed jobs and reconcile missed streams. Use authoritative state for authorization and decisions that must see a just-committed write. [Projection implementations and examples](https://github.com/ChronoAIProject/chrono-kameo-es/tree/v0.5.1#构建查询投影)
 
 The deployment platform controls automatic scaling. On Kubernetes with resource requests and the metrics API, an HPA can scale the API Deployment by CPU. A queue-based autoscaler can scale workers by backlog or the age of their oldest pending job. Pick limits against the database connection budget. The chrono-cd tenant deployment used by this template has a fixed replica count. The platform’s internal scope supports `autoscaling: {min_replicas, max_replicas, cpu_utilization}`. Production throughput and autoscaling thresholds for this app have not been measured. [Kubernetes Horizontal Pod Autoscaling](https://kubernetes.io/docs/concepts/workloads/autoscaling/horizontal-pod-autoscale/)
 
-The shared Rust library owns the event and snapshot providers and both projection implementations. The template supplies its own commands and events. [Library and runnable Kameo order example](https://github.com/ChronoAIProject/chrono-kameo-es/tree/v0.4.3)
+The shared Rust library owns the event and snapshot providers and both projection implementations. The template supplies its own commands and events. [Library and runnable Kameo order example](https://github.com/ChronoAIProject/chrono-kameo-es/tree/v0.5.1)
