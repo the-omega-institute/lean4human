@@ -26,6 +26,9 @@ mod snapshots;
 mod store;
 mod tag_filter_budget;
 mod tags;
+#[cfg(test)]
+#[path = "../tests/http.rs"]
+mod test_http;
 mod votes;
 
 use axum::{
@@ -269,7 +272,10 @@ fn register_routes(portal: &mut summer::app::AppBuilder, app: App) {
         .route("/api/v1/leaderboard/live", get(live::leaderboard))
         .route("/api/v1/problems/overview/live", get(live::overview))
         .route("/api/v1/problems/hot/live", get(live::hot))
-        .route("/api/v1/leaderboard", get(leaderboard::read))
+        .route(
+            "/api/v1/leaderboard",
+            get(leaderboard::read).with_state(app.leaderboard.clone()),
+        )
         .merge(proofs::routes())
         .fallback(|| async { MISSING })
         .method_not_allowed_fallback(|| async { METHOD })

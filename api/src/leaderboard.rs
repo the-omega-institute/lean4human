@@ -188,10 +188,8 @@ async fn ranked_entries(database: &Database) -> Result<Rankings> {
 #[utoipa::path(get, path = "/api/v1/leaderboard", operation_id = "getContributorLeaderboard",
     responses((status = 200, description = "Independent top 100 contributors per category by positive count, plus the overall top 100. Ties are ordered by ascending numeric GitHub ID.", body = Leaderboard),
         (status = 503, description = "The first successful snapshot is not yet available")))]
-pub(super) async fn read(State(app): State<App>) -> Result<Json<Leaderboard>> {
-    app.leaderboard
-        .ask(GetSnapshot)
-        .await
-        .map(Json)
-        .map_err(|_| BAD_DATA)
+pub(super) async fn read(
+    State(board): State<ActorRef<ContributorBoard>>,
+) -> Result<Json<Leaderboard>> {
+    board.ask(GetSnapshot).await.map(Json).map_err(|_| BAD_DATA)
 }
