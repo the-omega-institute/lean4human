@@ -1,3 +1,4 @@
+import { outsideBoardCounts } from './leaderboard'
 import { useEffect, useRef, useState } from 'react'
 import { ArrowLeft, ArrowUpRight, BookOpen, GitCommitHorizontal, GitPullRequest, PlayCircle, ShieldCheck } from 'lucide-react'
 import { contributorView } from './browserPolicy.ts'
@@ -30,7 +31,7 @@ function WorkPlaque({ work, locale, copy }: { work: ContributorWork; locale: Loc
   return <article className="contributor-plaque" data-verdict={work.status} aria-labelledby={'work-' + work.problemId}>
     <div className="contributor-plaque-bar">
       <VerdictBadge locale={locale} verdict={work.status} />
-      <HonorCategoryPill locale={locale} category={work.category} />
+      <HonorCategoryPill locale={locale} category={work.category} otherSourceForm={work.otherSourceForm} />
       <span className="contributor-plaque-id" title={work.problemId} translate="no">{stampOf(work.problemId)}</span>
     </div>
     <a className="contributor-plaque-title" id={'work-' + work.problemId} href={href}>{work.title}</a>
@@ -76,7 +77,7 @@ function Profile({ feed, locale, copy, more }: {
     ['summaryAccepted', profile.summary.acceptedSolutions],
     ['formalizations', profile.summary.formalizations],
     ['openResolutions', profile.summary.openResolutions],
-    ['uncategorized', profile.summary.uncategorized],
+    ...outsideBoardCounts(profile.summary),
     ['summaryProved', profile.summary.proved],
     ['summaryDisproved', profile.summary.disproved],
   ] as const

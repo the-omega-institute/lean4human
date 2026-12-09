@@ -157,7 +157,7 @@ test('contributor card has four metrics, uncategorized solutions and optional ve
   assert.deepEqual(model.content, {
     kind: 'contributor', identity: { label: 'GitHub ID', value: identity.githubId },
     metrics: [
-      { label: 'Accepted first solutions', value: '5', note: 'Uncategorized 2' },
+      { label: 'Accepted first solutions', value: '5', note: 'Outside the two boards 2' },
       { label: 'Open resolutions', value: '2' },
       { label: 'Formalizations', value: '1' },
       { label: 'Proved / disproved', value: '3 / 2' },
@@ -169,7 +169,12 @@ test('contributor card has four metrics, uncategorized solutions and optional ve
   assert.equal(content.kind, 'contributor')
   assert.equal(content.featured, undefined)
   assert.doesNotMatch(buildCitationText(withoutFeatured), /代表作/)
-  assert.match(buildCitationText(withoutFeatured), /采纳首解 5 \(未分类 2\).*开放问题解决 2.*原文形式化 1.*已证 \/ 已否证 3 \/ 2/)
+  assert.match(buildCitationText(withoutFeatured), /采纳首解 5 \(双榜以外 2\).*开放问题解决 2.*原文形式化 1.*已证 \/ 已否证 3 \/ 2/)
+})
+
+test('the contributor card separates explicitly classified other works from missing source forms', () => {
+  const classified = { ...contributor, summary: { ...contributor.summary, otherSourceForms: 1 } }
+  assert.match(buildCitationText(classified), /Other forms 1 · Unclassified 1/)
 })
 
 test('account trophy requires a current exact GitHub binding with public first solutions', () => {
@@ -210,7 +215,7 @@ test('citations include their permanent URLs and distinguish verification from s
   ]) assert.ok(citation.includes(fact), fact)
   const profile = buildCitationText(contributor)
   assert.match(profile, /@kernel-checker \(GitHub ID: 1593871\)/)
-  assert.match(profile, /Accepted first solutions 5 \(Uncategorized 2\).*Open resolutions 2.*Formalizations 1.*Proved \/ disproved 3 \/ 2/)
+  assert.match(profile, /Accepted first solutions 5 \(Outside the two boards 2\).*Open resolutions 2.*Formalizations 1.*Proved \/ disproved 3 \/ 2/)
   assert.ok(profile.includes(contributor.canonicalUrl))
 })
 

@@ -1,4 +1,5 @@
 //! Decisions for public catalog queries, contributor history and voting.
+#![cfg_attr(verus_keep_ghost, feature(proc_macro_hygiene))]
 #[path = "catalog_policy/portal.rs"]
 pub(crate) mod portal;
 
@@ -333,35 +334,70 @@ pub enum HonorCategory {
     Uncategorized,
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(category =>
+/// The v1 category groups all first solutions outside the two boards together.
+/// The subset flag identifies an explicit definition or other source form.
+#[derive(Clone, Copy)]
+#[cfg_attr(
+    not(verus_keep_ghost),
+    derive(
+        Debug,
+        PartialEq,
+        Eq,
+        serde::Serialize,
+        serde::Deserialize,
+        utoipa::ToSchema
+    )
+)]
+#[cfg_attr(not(verus_keep_ghost), serde(rename_all = "camelCase"))]
+pub struct HonorClassification {
+    pub category: HonorCategory,
+    pub other_source_form: bool,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(result =>
     ensures
-        (category matches HonorCategory::Formalization) <==> proved_in_source && !open_in_source,
-        (category matches HonorCategory::OpenResolution) <==> open_in_source && !proved_in_source,
-        (category matches HonorCategory::Uncategorized) <==> proved_in_source == open_in_source,
+        (result.category matches HonorCategory::Formalization) <==>
+            (selection == portal::SourceFormSelection::One(portal::SourceForm::ProvedInSource)),
+        (result.category matches HonorCategory::OpenResolution) <==>
+            (selection == portal::SourceFormSelection::One(portal::SourceForm::Conjecture)
+            || selection == portal::SourceFormSelection::One(portal::SourceForm::OpenQuestion)),
+        result.other_source_form <==>
+            (selection == portal::SourceFormSelection::One(portal::SourceForm::Definition)
+            || selection == portal::SourceFormSelection::One(portal::SourceForm::Other)),
+        (result.category matches HonorCategory::Uncategorized) <==>
+            (result.other_source_form || selection == portal::SourceFormSelection::Missing
+            || selection == portal::SourceFormSelection::Conflict),
 ))]
-pub fn honor_category(proved_in_source: bool, open_in_source: bool) -> HonorCategory {
-    match (proved_in_source, open_in_source) {
-        (true, false) => HonorCategory::Formalization,
-        (false, true) => HonorCategory::OpenResolution,
+pub(crate) fn honor_category(selection: portal::SourceFormSelection) -> HonorClassification {
+    use portal::{SourceForm::*, SourceFormSelection::One};
+    let category = match selection {
+        One(ProvedInSource) => HonorCategory::Formalization,
+        One(Conjecture | OpenQuestion) => HonorCategory::OpenResolution,
         _ => HonorCategory::Uncategorized,
+    };
+    HonorClassification {
+        category,
+        other_source_form: matches!(selection, One(Other | Definition)),
     }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(consistent =>
     ensures consistent <==>
         formalizations as int + open_resolutions as int + uncategorized as int == accepted as int
-        && proved as int + disproved as int == accepted as int,
+        && other_source_forms <= uncategorized && proved as int + disproved as int == accepted as int,
 ))]
 pub fn proof_honors_totals_consistent(
     accepted: u64,
     formalizations: u64,
     open_resolutions: u64,
     uncategorized: u64,
+    other_source_forms: u64,
     proved: u64,
     disproved: u64,
 ) -> bool {
     let accepted = accepted as u128;
     formalizations as u128 + open_resolutions as u128 + uncategorized as u128 == accepted
+        && other_source_forms <= uncategorized
         && proved as u128 + disproved as u128 == accepted
 }
 

@@ -94,6 +94,7 @@ nyxid proxy request "$SERVICE" "$grant_path" --via-service "$CONNECTION_ID" \
   "statement": "For every natural number n, n + 0 = n.",
   "source": "Original example for the Lean4Human publishing guide.",
   "assumptions": "The variable n is a natural number, and + is natural-number addition.",
+  "tags": [{"category":"form","key":"other","en":"Other","zh":"其他"}],
   "targetRegistration": {
     "kind": "written-result",
     "authors": ["Lean4Human publishing guide contributors"],

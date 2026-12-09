@@ -48,8 +48,11 @@ const categoryLabels = {
   formalization: 'formalizations', 'open-resolution': 'openResolutions', uncategorized: 'uncategorized',
 } as const satisfies Record<HonorCategory, string>
 
-export function HonorCategoryPill({ locale, category }: { locale: Locale; category: HonorCategory }) {
-  return <span className="honor-pill" data-category={category}>{messages(locale, 'leaderboard')[categoryLabels[category]]}</span>
+export function HonorCategoryPill({ locale, category, otherSourceForm }: { locale: Locale; category: HonorCategory; otherSourceForm?: boolean }) {
+  const label = category === 'uncategorized'
+    ? (otherSourceForm === undefined ? 'outsideBoards' : otherSourceForm ? 'otherSourceForms' : 'uncategorized')
+    : categoryLabels[category]
+  return <span className="honor-pill" data-category={category}>{messages(locale, 'leaderboard')[label]}</span>
 }
 
 export function VerdictBadge({ locale, verdict }: { locale: Locale; verdict: ProofInscription['verdict'] }) {

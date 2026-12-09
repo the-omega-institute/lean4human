@@ -1,3 +1,4 @@
+import { outsideBoardCounts } from './leaderboard'
 import { useCallback, useEffect, useState } from 'react'
 import {
   ArrowRight, Award, BookCheck, CircleCheck, CircleDashed, Globe, Lock, RefreshCw, ScrollText, ShieldCheck, VenetianMask,
@@ -112,7 +113,7 @@ function ProofCard({ proofs, githubIdentity, locale, copy }: {
         [board.totalAccepted, proofs.acceptedSolutions],
         [board.formalizations, proofs.formalizations],
         [board.openResolutions, proofs.openResolutions],
-        [board.uncategorized, proofs.uncategorized],
+        ...outsideBoardCounts(proofs).map(([label, value]) => [board[label], value] as const),
         [board.summaryProved, proofs.proved],
         [board.summaryDisproved, proofs.disproved],
       ]} />

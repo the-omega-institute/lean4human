@@ -1,5 +1,5 @@
 use super::*;
-use crate::{catalog_policy::HonorCategory, proofs::ProofHonorsTotals};
+use crate::{catalog_policy::HonorClassification, proofs::ProofHonorsTotals};
 use axum::extract::{
     rejection::{PathRejection, QueryRejection},
     Path, Query,
@@ -49,7 +49,8 @@ pub(crate) struct ContributorWork {
     problem_id: String,
     title: String,
     status: proofs::ProofVerdict,
-    category: HonorCategory,
+    #[serde(flatten)]
+    classification: HonorClassification,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(format = DateTime)]
     published_at: Option<String>,
@@ -72,7 +73,7 @@ pub(crate) struct PublicContributorProfile {
 pub(crate) struct IndexedWork {
     pub(crate) problem_id: String,
     pub(crate) receipt: Arc<proofs::ProjectionReceipt>,
-    pub(crate) category: HonorCategory,
+    pub(crate) classification: HonorClassification,
     decision: proofs::ProofVerdict,
     repository: url::Url,
 }
@@ -92,7 +93,7 @@ pub(crate) struct ContributorIndex {
 }
 
 impl ContributorIndex {
-    // verus-boundary 501caec829e81ef545aaf463b3fef9a9a1b7afae916736cc24f321e3b40a7a98 Reads the author's receipt projection and builds ordered works and verified six-counter totals, returning the profile data error on overflow.
+    // verus-boundary 7fd33354053bc7693c225316114d2a48243b6aa975596cf59ca3f97b86803ee2 Reads the author's receipt projection and builds ordered works and verified honors totals, returning the profile data error on overflow.
     async fn load(store: &store::Store, github_id: &str, stamp: Option<Timestamp>) -> Result<Self> {
         let (receipts, rows) = proofs::author_catalog(store, github_id, stamp).await?;
         let mut works = Vec::new();
@@ -103,14 +104,14 @@ impl ContributorIndex {
             else {
                 continue;
             };
-            let category = proofs::projected_category(&row.problem);
+            let classification = proofs::projected_category(&row.problem);
             summary = summary
-                .with_receipt(category, receipt.record.verdict)
+                .with_receipt(classification, receipt.record.verdict)
                 .ok_or(BAD_DATA)?;
             works.push(IndexedWork {
                 problem_id: row.problem_id().to_owned(),
                 receipt: receipt.clone(),
-                category,
+                classification,
                 decision,
                 repository,
             });
@@ -219,7 +220,7 @@ fn contribution_reference(problem: &Document) -> Option<(&str, &str)> {
     ))
 }
 
-// verus-boundary ed1b4eb26bd1e571b4c20dc2190b984de37f93fbc56bc293cab367ba3f45ff23 Join MongoDB records and use credited_contribution and public_literature to project the public page.
+// verus-boundary 304a7ae8e10e2326536559c7e17994d1ceb9199e45d638235e20781ae2078776 Join MongoDB records and use credited_contribution and public_literature to project the public page.
 async fn page_works(
     store: &store::Store,
     locale: &str,
@@ -308,7 +309,7 @@ async fn page_works(
                 problem_id: work.problem_id.clone(),
                 title,
                 status: work.receipt.record.verdict,
-                category: work.category,
+                classification: work.classification,
                 published_at: problem.get_datetime("publishedAt").ok().and_then(|date| {
                     time::OffsetDateTime::from_unix_timestamp_nanos(
                         i128::from(date.timestamp_millis()) * 1_000_000,

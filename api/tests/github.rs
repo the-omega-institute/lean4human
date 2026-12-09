@@ -600,7 +600,7 @@ async fn contributions_follow_binding_changes_and_deduplicate_verified_prs_befor
         rows[18],
         json!({
             "problemId":first_problem_id, "problemTitle":"English title", "repositoryId":"100","firstAccepted":false,
-            "verdict":"proved", "category":"uncategorized",
+            "verdict":"proved", "category":"uncategorized","otherSourceForm":false,
             "pullRequestNumber":"42", "proofSha": positive, "pullRequestCreatedAt":"2026-11-28T04:05:06Z",
             "pullRequestUrl":"https://github.com/lean4human/first/pull/42",
             "commitUrl":format!("https://github.com/lean4human/first/commit/{positive}"),
@@ -761,7 +761,7 @@ async fn public_leaderboard_serves_the_last_background_snapshot() {
     assert_eq!(
         previous,
         json!({"updatedAt": previous["updatedAt"], "entries":[], "formalizations":[], "openResolutions":[],
-            "recentHighlights":[], "totals":{"discoverers":0,"acceptedSolutions":0,"formalizations":0,"openResolutions":0,"uncategorized":0}})
+            "recentHighlights":[], "totals":{"discoverers":0,"acceptedSolutions":0,"formalizations":0,"openResolutions":0,"uncategorized":0,"otherSourceForms":0}})
     );
     assert_eq!(
         expect(&app, M::GET, LEADERBOARD, &guest, Value::Null, 200).await,
@@ -776,7 +776,7 @@ async fn public_leaderboard_serves_the_last_background_snapshot() {
     assert_eq!(
         current["entries"],
         json!([{"githubId":"19", "login":"old-login", "acceptedSolutions":1,
-            "formalizations":1, "openResolutions":0, "representative":current["formalizations"][0]["representative"]}])
+            "formalizations":1, "openResolutions":0,"otherSourceForms":0, "representative":current["formalizations"][0]["representative"]}])
     );
     assert_eq!(
         current["formalizations"],
@@ -903,16 +903,16 @@ async fn public_leaderboard_counts_only_the_first_landed_solution_of_each_curren
     .await;
     let mut expected = vec![
         json!({"githubId":leader, "login":"renamed", "acceptedSolutions":4,
-            "formalizations":2, "openResolutions":2}),
+            "formalizations":2, "openResolutions":2,"otherSourceForms":0}),
         json!({"githubId":"109", "login":"user-109", "acceptedSolutions":2,
-            "formalizations":2, "openResolutions":0}),
+            "formalizations":2, "openResolutions":0,"otherSourceForms":0}),
         json!({"githubId":"210", "login":"user-210", "acceptedSolutions":2,
-            "formalizations":0, "openResolutions":2}),
+            "formalizations":0, "openResolutions":2,"otherSourceForms":0}),
     ];
     expected.extend((2..=98).map(|id| {
         json!({
             "githubId":id.to_string(), "login":format!("user-{id}"), "acceptedSolutions":1,
-            "formalizations":0, "openResolutions":i64::from(id == 2 || id == 5)
+            "formalizations":0, "openResolutions":i64::from(id == 2), "otherSourceForms":i64::from(id == 4)
         })
     }));
     let mut core_entries = result["entries"].clone();
@@ -927,7 +927,7 @@ async fn public_leaderboard_counts_only_the_first_landed_solution_of_each_curren
     assert_eq!(
         result["totals"],
         json!({"discoverers":303,"acceptedSolutions":308,
-        "formalizations":104,"openResolutions":106,"uncategorized":98})
+        "formalizations":104,"openResolutions":105,"uncategorized":99,"otherSourceForms":1})
     );
 
     let entry = |id: &str, login: &str, count: i64, sequence: u32, verdict: &str| {
@@ -956,9 +956,8 @@ async fn public_leaderboard_counts_only_the_first_landed_solution_of_each_curren
         user(210, 2, 210),
         entry(leader, "renamed", 2, 2, "disproved"),
         user(2, 1, 3),
-        user(5, 1, 6),
     ];
-    open_resolutions.extend((211..=306).map(|id| user(id, 1, id)));
+    open_resolutions.extend((211..=307).map(|id| user(id, 1, id)));
     assert_eq!(result["openResolutions"], Value::Array(open_resolutions));
     app.store.db.drop().await.unwrap();
 }

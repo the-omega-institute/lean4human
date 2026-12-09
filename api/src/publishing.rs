@@ -1,4 +1,5 @@
 use super::*;
+use crate::catalog_policy::portal::{SourceForm, SourceFormSelection, SourceFormWrite};
 use crate::tags::{english_key, legacy_key, saved_key, Tag, TagCategory, TagKeyAlias};
 use axum::{
     extract::{rejection::JsonRejection, DefaultBodyLimit, Path, Query},
@@ -745,6 +746,45 @@ fn normalize_tags(
     Ok(tags)
 }
 
+// verus-boundary 637a5b5164273cea76d5fe329c400f82f32acdfaad37e458f7020212b59813d8 Reads the canonical keys from typed form tags for the verified source form selector.
+fn primary_form(tags: &[Tag]) -> SourceFormSelection {
+    crate::tags::source_forms(
+        tags.iter()
+            .filter(|t| t.category == TagCategory::Form)
+            .map(|t| t.key.as_str()),
+    )
+}
+
+// verus-boundary e2bc111e32c5d20adb598042f37b55cd2b40e56ce5a89d50ebcb8d53c3916f92 Maps the verified direct-publication and paper inheritance decision onto wire diagnostics and bilingual editorial tags.
+fn resolve_form(tags: &[Tag], paper: Option<SourceForm>) -> Result<Option<Tag>> {
+    match primary_form(tags).for_write(paper) {
+        SourceFormWrite::Keep => Ok(None),
+        SourceFormWrite::Missing => Err(invalid("source_form_required")),
+        SourceFormWrite::Conflict => Err(invalid("source_form_conflict")),
+        SourceFormWrite::Inherit(form) => {
+            if tags.len() >= 32 {
+                return Err(invalid("too_many_tags"));
+            }
+            if tags.iter().any(|tag| tag.key == form.key()) {
+                return Err(invalid("duplicate_tag_key"));
+            }
+            let (en, zh) = match form {
+                SourceForm::ProvedInSource => ("Proved in the source", "原文已证"),
+                SourceForm::Conjecture => ("Conjecture", "猜想"),
+                SourceForm::OpenQuestion => ("Open question", "开放问题"),
+                SourceForm::Definition => ("Definition", "定义"),
+                SourceForm::Other => ("Other source form", "其他原文形式"),
+            };
+            Ok(Some(Tag {
+                key: form.key().into(),
+                category: TagCategory::Form,
+                en: en.into(),
+                zh: zh.into(),
+            }))
+        }
+    }
+}
+
 // verus-boundary b8dab8b03642ce4d5e3161503fc9622053dc16271dc107c0d2221828cd520eec Copies stored annotations for matching citation, locator and URL values from the previous publication document.
 fn restore_reference_annotations(reference: &mut Reference, saved: &[Reference]) -> Result<()> {
     let missing_role =
@@ -1471,17 +1511,24 @@ async fn create(State(a): State<App>, h: HeaderMap, body: Body<Content>) -> Resu
 
 /// Prepare the same validated, frozen publication as the authenticated publishing
 /// endpoint. The paper worker only persists it after an attested plan is due.
-// verus-boundary f62f42af7980e0315b5537cd137daa6b6962e5e29f133e991c26582cb4660289 Decodes a paper round's BSON and builds the same validated frozen publication and citation used at intake.
+// verus-boundary 396eed704e6d15e2d18299b2bbdb4a1f4f87bdeb8bed3eadda240f7656b25090 Decodes a paper round's BSON and builds the same validated frozen publication and citation used at intake.
 pub(crate) fn paper_publication(
     input: &Document,
     round: &Document,
     point: &Document,
     id: ObjectId,
+    reviewed_form: Option<SourceForm>,
 ) -> Result<Document> {
     let content: Content = bson::deserialize_from_document(input.clone())
         .map_err(|_| invalid("invalid_paper_publication"))?;
     let mut aliases = Vec::new();
-    let content = content.normalized(&[], &mut aliases, &[])?;
+    let mut content = content.normalized(&[], &mut aliases, &[])?;
+    if let Some(form) = reviewed_form {
+        let tags = content.tags.as_mut().ok_or(BAD_DATA)?;
+        if let Some(inherited) = resolve_form(tags, Some(form))? {
+            tags.push(inherited);
+        }
+    }
     let mut row = document(&content)?;
     write_aliases(&mut row, &aliases)?;
     let get = |d: &Document, key: &str| d.get_str(key).map(str::to_owned).map_err(|_| BAD_DATA);
@@ -1615,7 +1662,7 @@ async fn save(
     edit(&a, filter, fields, id).await
 }
 
-// verus-boundary 762b0a1892b18afce4725dcd6bd479bea5b7dfd7ad2186ca35e3412fc661aba2 Merges saved translations, references and aliases before conditionally writing edited metadata.
+// verus-boundary 3fb259cc7814120a76f1303e7c88f680a1f86423c2f4653a2fbbd33a1c2f7b7f Merges saved translations, references and aliases before conditionally writing edited metadata.
 async fn edit_metadata(
     State(a): State<App>,
     h: HeaderMap,
@@ -1668,6 +1715,7 @@ async fn edit_metadata(
         &saved_tags,
         &mut aliases,
     )?);
+    resolve_form(input.tags.as_deref().unwrap_or_default(), None)?;
     input.translations = Some(translations);
     let mut fields = document(&input)?;
     write_aliases(&mut fields, &aliases)?;
@@ -1728,7 +1776,19 @@ fn publication(
     Ok((slug, publication))
 }
 
-// verus-boundary 9b29b024e126a101aef268a7548b3edb102a18566e93b5bf1a92b04cfd52e654 Resolves publisher identity and its idempotency key and atomically saves the normalized publication through the store.
+// verus-boundary 0a166ddd081fa95b8fa9c8a488a3a11c3538faa70843d4cd01b73145aae2194b Validates the original source-form metadata before committing a new numbered publication, preserving the frozen-content diagnostics for incomplete drafts.
+fn checked_publication(
+    content: Content,
+    revision: i64,
+    publisher: &str,
+) -> std::result::Result<(String, Document), JsonError> {
+    let form = resolve_form(content.tags.as_deref().unwrap_or_default(), None);
+    let result = publication(content, revision, publisher)?;
+    form?;
+    Ok(result)
+}
+
+// verus-boundary 5a0e3d1c050de8420de0c4547866a0155935ffe9ba9985a4654428e9b6380974 Resolves publisher identity and its idempotency key and atomically saves the normalized publication through the store.
 async fn publish_content(
     State(a): State<App>,
     h: HeaderMap,
@@ -1746,7 +1806,7 @@ async fn publish_content(
     let mut row = document(&content)?;
     write_aliases(&mut row, &aliases)?;
     let missing_registration = content.target_registration.is_none();
-    let row = match publication(content, 1, publisher.subject()) {
+    let row = match checked_publication(content, 1, publisher.subject()) {
         Ok((slug, fields)) => {
             row.extend(fields);
             row.insert("revision", 1_i64);
@@ -1754,8 +1814,14 @@ async fn publish_content(
                 .insert_publication(&publisher, key, &slug, &digest, row)
                 .await?
         }
-        // Older callers may replay an already frozen request that predates registration fields.
-        Err(error) if missing_registration => {
+        // A frozen publication predating either admission contract remains replayable by exact input.
+        Err(error)
+            if missing_registration
+                || matches!(
+                    error.1 .0["error"].as_str(),
+                    Some("source_form_required" | "source_form_conflict")
+                ) =>
+        {
             match a
                 .store
                 .matching_publication(&publisher, key, &digest)
@@ -1775,7 +1841,7 @@ async fn publish_content(
     Ok(view(row)?.into_response())
 }
 
-// verus-boundary 75bdc9fd69a0c83db020bcc2cf1fce9d9f3ce3f22c6a68766f579f30ecfd9b4b Interprets the verified publish outcome and starts or resumes provisioning after the conditional MongoDB write.
+// verus-boundary 2b1550af72a2b0943a420a4685d17cd6d59b5143c1061abe39f5cd586c694f4f Interprets the verified publish outcome and starts or resumes provisioning after the conditional MongoDB write.
 async fn publish(
     State(a): State<App>,
     h: HeaderMap,
@@ -1794,7 +1860,7 @@ async fn publish(
         Publish::Conflict => return Err(REVISION_CONFLICT.into()),
         Publish::Freeze => {}
     }
-    let (slug, publication) = publication(content(&row)?, revision, &publisher.subject)?;
+    let (slug, publication) = checked_publication(content(&row)?, revision, &publisher.subject)?;
     let updated = a
         .store
         .freeze_problem(id, &slug, filter, publication)
@@ -2073,6 +2139,50 @@ async fn provision(a: &App, id: ObjectId, last_saved: Document) -> Result<Respon
 mod evidence_tests {
     use super::*;
     const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
+    #[test]
+    fn every_primary_form_set_is_checked_for_direct_and_reviewed_publications() {
+        let keys = [
+            "proved-in-source",
+            "conjecture",
+            "open-question",
+            "definition",
+            "other",
+        ];
+        for mask in 0u32..32 {
+            let mut tags = vec![Tag {
+                key: "descriptor".into(),
+                category: TagCategory::Form,
+                en: "Descriptor".into(),
+                zh: "补充说明".into(),
+            }];
+            for (index, key) in keys.iter().enumerate() {
+                if mask & (1 << index) != 0 {
+                    tags.push(Tag {
+                        key: (*key).into(),
+                        category: TagCategory::Form,
+                        en: (*key).into(),
+                        zh: "表述".into(),
+                    });
+                }
+            }
+            let direct = resolve_form(&tags, None);
+            assert_eq!(direct.is_ok(), mask.count_ones() == 1, "{mask}");
+            for (index, key) in keys.iter().enumerate() {
+                let form = crate::tags::source_form_from_key(key).unwrap();
+                let recorded = resolve_form(&tags, Some(form));
+                if mask == 0 {
+                    let inherited = recorded.unwrap().unwrap();
+                    assert_eq!(inherited.category, TagCategory::Form);
+                    assert_eq!(&inherited.key, key);
+                } else if mask == 1 << index {
+                    assert!(recorded.unwrap().is_none());
+                } else {
+                    assert_eq!(recorded.unwrap_err().1, "source_form_conflict");
+                }
+            }
+        }
+    }
+
     fn checked(input: Value, saved: &[Reference]) -> Result<Vec<Reference>> {
         let mut refs: Vec<Reference> = serde_json::from_value(input).unwrap();
         normalize_metadata(&mut String::new(), &mut vec![], &mut refs, saved)?;

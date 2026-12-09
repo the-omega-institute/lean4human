@@ -1,4 +1,5 @@
 //! Immutable paper inventory rounds and the evidence used to choose each point’s disposition.
+use crate::catalog_policy::portal::SourceForm;
 use crate::publication_policy::paper_workflow as workflow;
 pub(crate) mod activity;
 pub(crate) mod assignment_io;
@@ -55,15 +56,6 @@ const PUBLIC_STATES: [&str; 6] = [
     "blocked",
 ];
 
-#[derive(Serialize, Deserialize, ToSchema)]
-#[serde(rename_all = "kebab-case")]
-enum SourceForm {
-    ProvedInSource,
-    Conjecture,
-    OpenQuestion,
-    Definition,
-    Other,
-}
 #[derive(Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 struct PaperPoint {
@@ -128,7 +120,8 @@ struct Disposition {
     /// A public problem ID, fixed external URL, or parent locator as chosen by kind.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     target: Option<String>,
-    /// The ProblemPublicationContent to be frozen for this new target.
+    /// Publication material for this new target. The reviewed point form is inherited
+    /// when absent from tags. A different primary form is rejected at submission.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     publication: Option<Value>,
     /// Clause correspondence in the existing ProblemReviewInput proposal format.
@@ -370,8 +363,13 @@ pub(crate) fn history(row: &Document) -> Result<Value> {
     )
 }
 
-// verus-boundary f000bf6398d2f797317e08063a547dd0691f4f3092e5bba4f897a0beb30724c7 Builds the public JSON from the stored inventory, review material, disposition and verified review threshold.
+// verus-boundary ff4d57b3b134e359575f7593420646bd1896079521b61eb22d99729e32dc773b Builds the public JSON from the stored inventory, review material, disposition and verified review threshold.
 fn view(row: &Document) -> Result<Value> {
+    inventory_view(row, false)
+}
+
+// verus-boundary b901d71325e73994aa0cf1aa0486526c0fc8fb615698efaebe0fb7390678f6dc Projects frozen inventory rows and asks the reviewer material builder to validate the publication form on new intake.
+fn inventory_view(row: &Document, submitting: bool) -> Result<Value> {
     let mut data = summary(row)?;
     for field in ["sourceUrl", "sourceSha256", "points"] {
         data[field] = serde_json::to_value(row.get(field).ok_or(DATA)?).map_err(|_| DATA)?;
@@ -382,8 +380,18 @@ fn view(row: &Document) -> Result<Value> {
             .zip(row.get_array("points").map_err(|_| DATA)?)
         {
             if point["disposition"]["kind"] == "create" {
-                point["reviewMaterial"] =
-                    publishing::paper_review::material(row, record.as_document().ok_or(DATA)?)?;
+                point["reviewMaterial"] = publishing::paper_review::material(
+                    row,
+                    record.as_document().ok_or(DATA)?,
+                    if submitting {
+                        Some(
+                            crate::tags::source_form_from_key(point["form"].as_str().ok_or(DATA)?)
+                                .ok_or(DATA)?,
+                        )
+                    } else {
+                        None
+                    },
+                )?;
             }
         }
     }
@@ -546,7 +554,7 @@ async fn submission_receipt(a: &App, row: &Document) -> Result<Json<Value>> {
 }
 
 #[utoipa::path(post,path="/api/v1/papers",operation_id="submitPaperInventory",request_body=Inventory,security(("NyxIDProxy"=[]),("BrowserSession"=[])),responses((status=200,description="Frozen inventory and review state"),(status=409,description="Source version already submitted"),(status=429,description="Pending submission limit reached")))]
-// verus-boundary ebcd761845dcb1a956befcb1c057c99696ae1faba21e0e801fe6194676679020 Authenticates a submission, validates the inventory and revision, obtains the checked seat limit and writes or recovers the idempotent MongoDB receipt.
+// verus-boundary 0010a9e965c367b6861ce3bc1eb804309dc558248ff7b1f063713e79c022c0b8 Authenticates a submission, validates the inventory and revision, obtains the checked seat limit and writes or recovers the idempotent MongoDB receipt.
 async fn submit(
     State(a): State<App>,
     h: HeaderMap,
@@ -619,7 +627,7 @@ async fn submit(
         row.insert("commentAuthors", comment_authors);
     }
     // Validate the exact output a reviewer will receive before committing a round.
-    view(&row)?;
+    inventory_view(&row, true)?;
     let points = community::credits(c, &owner).await?;
     let limit = community::submission_limit(&a, &owner, points).await?;
     if limit == 0 {

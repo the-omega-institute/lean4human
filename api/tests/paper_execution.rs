@@ -95,6 +95,19 @@ async fn verified(a: &App, submission: Value) -> ObjectId {
     let mut bad = submission.clone();
     bad["points"][0]["disposition"]["proposal"]["clauses"][0]["excerpt"] = json!(bad_excerpt);
     expect(a, M::POST, PAPERS, &agent("paper-author", None), bad, 400).await;
+    let mut contradictory = submission.clone();
+    contradictory["points"][0]["disposition"]["publication"]["tags"] =
+        json!([form_tag("conjecture")]);
+    let error = expect(
+        a,
+        M::POST,
+        PAPERS,
+        &agent("paper-author", None),
+        contradictory,
+        400,
+    )
+    .await;
+    assert_eq!(error["error"], "source_form_conflict");
     let paper = expect(
         a,
         M::POST,
@@ -499,6 +512,13 @@ async fn paper_execution_drives_a_verified_inventory_into_the_public_catalogue()
     )
     .await;
     assert_eq!(catalog["problemId"], name);
+    let tags = catalog["tags"].as_array().unwrap();
+    assert!(tags
+        .iter()
+        .any(|t| t["category"] == "form" && t["key"] == "proved-in-source"));
+    assert!(tags
+        .iter()
+        .any(|t| t["category"] == "subject" && t["key"] == "physics"));
     let plan = expect(
         &a,
         M::GET,

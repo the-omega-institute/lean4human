@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import type { Locale } from './locale.ts'
 import { validProblemId } from './problems.ts'
-import { decimalId, honorCategory, proofProblemId, proofSha, proofTotals, proofVerdict, receiptTime, type HonorCategory } from './leaderboard.ts'
+import { decimalId, honorCategory, validFormFlag, proofProblemId, proofSha, proofTotals, proofVerdict, receiptTime, type HonorCategory } from './leaderboard.ts'
 
 import type { AgentService } from './config'
 
@@ -149,6 +149,7 @@ export type ProofContribution = {
   firstAccepted?: boolean
   verdict?: 'proved' | 'disproved'
   category?: HonorCategory
+  otherSourceForm?: boolean
   repositoryId: string
   pullRequestNumber: string
   proofSha: string
@@ -174,6 +175,7 @@ function isContribution(row: Partial<ProofContribution> | null): row is ProofCon
       (row.firstAccepted !== undefined && typeof row.firstAccepted !== 'boolean') ||
       (row.verdict !== undefined && !proofVerdict.safeParse(row.verdict).success) ||
       (row.category !== undefined && !honorCategory.safeParse(row.category).success) ||
+      (row.otherSourceForm !== undefined && typeof row.otherSourceForm !== 'boolean') || !validFormFlag(row) ||
       typeof row.repositoryId !== 'string' || !contributionId.test(row.repositoryId) ||
       typeof row.pullRequestNumber !== 'string' || !contributionId.test(row.pullRequestNumber) ||
       typeof row.proofSha !== 'string' || !/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(row.proofSha) ||
