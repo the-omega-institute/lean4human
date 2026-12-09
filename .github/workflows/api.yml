@@ -51,7 +51,10 @@ jobs:
           cargo fmt --check
           cargo clippy --all-targets --locked -- -D warnings
           cargo test --locked
-          cargo test --locked -- --ignored
+          # Measure the 500 ms budget on this runner before other database fixtures compete for it.
+          scale=auth::tests::community_honors_tests::honors_scale_1000_problems_750_solutions_for_one_author
+          cargo test --locked "$scale" -- --ignored --exact --show-output
+          cargo test --locked -- --ignored --skip "$scale"
   check-image:
     outputs:
       artifact: ${{ steps.archive.outputs.artifact-id }}
