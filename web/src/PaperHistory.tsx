@@ -1,9 +1,24 @@
 import type { ReactNode } from 'react'
-import { paperHistoryDays, paperProgress, type Paper } from './papers'
+import { paperHistoryDays, paperProgress, type Paper, type FindingResult } from './papers'
 import type { Locale } from './locale'
 import type en from './messages/en/papers.json'
 
 type Copy = typeof en
+
+export function FindingResults({ findings, copy, points }: {
+  findings: FindingResult[]; copy: Record<string, string>; points?: Paper['points']
+}) {
+  return <ul>{findings.map((finding, index) => {
+    const pointIndex = points?.findIndex(point => point.locator === finding.locator) ?? -1
+    return <li key={index}>
+      <strong>{pointIndex < 0 ? finding.locator : <a href={'#point-' + (pointIndex + 1)}>{finding.locator}</a>}</strong>
+      {' · '}{finding.role && <>{copy['findingRole-' + finding.role]} · </>}{copy['findingStatus-' + finding.status]}
+      <p>{finding.claim}</p>
+      <p>{copy.findingEvidence} · {finding.evidence}</p>
+      {finding.resolutionEvidence && <p>{copy.findingResolutionEvidence} · {finding.resolutionEvidence}</p>}
+    </li>
+  })}</ul>
+}
 
 export function PublicAlias({ id, copy }: { id: string; copy: Copy }) {
   if (id.length <= 17) return <code>{id}</code>

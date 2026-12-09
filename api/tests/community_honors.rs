@@ -57,10 +57,23 @@ fn verified_honor_policies_cover_conflicting_forms_and_conservation() {
     for changed in [true, false] {
         for earned in [true, false] {
             for against in [true, false] {
-                assert_eq!(
-                    publication_policy::confirmed_objection_credit(changed, earned, against),
-                    changed && earned && against
-                );
+                for finding in [None, Some(false), Some(true)] {
+                    for material_only in [true, false] {
+                        assert_eq!(
+                            publication_policy::review_honors(
+                                material_only,
+                                changed,
+                                earned,
+                                against,
+                                finding
+                            ),
+                            (
+                                !material_only,
+                                !material_only && changed && earned && finding.unwrap_or(against)
+                            )
+                        );
+                    }
+                }
             }
         }
     }
@@ -593,6 +606,34 @@ async fn private_honors_preserve_paper_balance_and_dated_receipt_privacy() {
         200,
     )
     .await;
+    let confirmed = activity["papers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["review"]["confirmedObjection"] == true)
+        .unwrap();
+    let confirmed_id = ObjectId::parse_str(confirmed["id"].as_str().unwrap()).unwrap();
+    db.collection::<Document>("papers").update_one(doc! {"_id":confirmed_id},
+        doc! {"$set":{"status":"superseded","decisionSlot":"test-archived-objection"},
+            "$push":{"milestones":{"status":"superseded","from":"changes-requested","at":DateTime::now()}}})
+        .await.unwrap();
+    let archived = expect(
+        &app,
+        M::GET,
+        "/api/v1/account/agent-activity",
+        &browser,
+        Value::Null,
+        200,
+    )
+    .await;
+    let archived_review = archived["papers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == confirmed["id"])
+        .unwrap();
+    assert_eq!(archived_review["status"], "superseded");
+    assert_eq!(archived_review["review"]["confirmedObjection"], true);
     let balance_only = activity["papers"]
         .as_array()
         .unwrap()

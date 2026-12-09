@@ -30,6 +30,10 @@ const history = z.object({
   milestones: z.array(z.object({ status: text, at: text })),
 })
 const finding = z.object({ locator: text, evidence: text })
+const findingResult = finding.extend({
+  claim: text, status: z.enum(['pending', 'confirmed', 'dismissed']), resolutionEvidence: text.nullish(),
+})
+const personalFinding = findingResult.extend({ role: z.enum(['raised', 'reviewed']) })
 const feedbackCheck = finding.extend({ faithful: z.boolean(), disposition: disposition.optional() })
 export const paperDetail = summary.extend({
   sourceSha256: text, sourceUrl: text, points: z.array(point), history: history.optional(),
@@ -38,6 +42,8 @@ export const paperDetail = summary.extend({
   contributor: optionalText, paperIdentity: optionalText, supersedes: optionalText,
   blockedReason: optionalText, blockedLocator: text.nullish(), moderationReason: text.nullish(),
   planResults: z.array(planResult).optional(), addressedComments: z.array(text).optional(),
+  findingResults: z.array(findingResult).optional(),
+  returnedForMaterials: z.boolean().optional(),
   revisionFindings: z.array(z.object({
     coverage: text, checks: z.array(finding), objectionResponse: text.nullish(),
   })).optional(),
@@ -66,7 +72,10 @@ const activity = summary.extend({
   createdAt: text, canReadPaper: z.boolean(),
   submission: z.object({ attribution: z.enum(['proxy', 'browser', 'account']) }).nullable(),
   assignment: z.object({ at: text.nullable(), expiresAt: text }).nullable(),
-  review: z.object({ approved: z.boolean().nullable(), coverage: text, objectionResponse: text.nullable(), at: text.nullable() }).nullable(),
+  review: z.object({
+    approved: z.boolean().nullable(), coverage: text, objectionResponse: text.nullable(), at: text.nullable(),
+    confirmedObjection: z.boolean().optional(), materialOnly: z.boolean().optional(), findings: z.array(personalFinding).optional(),
+  }).nullable(),
   receipts: z.array(planResult),
 })
 const balanceOnly = credit.extend({ balanceOnly: z.literal(true) })
@@ -80,6 +89,7 @@ export const activityReport = z.object({ report })
 
 export type Paper = z.infer<typeof paperDetail>
 export type PaperPoint = z.infer<typeof point>
+export type FindingResult = z.infer<typeof findingResult> & { role?: z.infer<typeof personalFinding>['role'] }
 export type PlanResult = z.infer<typeof planResult>
 export type PaperListPage = z.infer<typeof paperList> & Partial<z.infer<typeof personalPaperList>>
 export type PaperComment = z.infer<typeof paperComment>

@@ -788,16 +788,61 @@ async fn site_consensus_threshold_and_concurrent_versions_materialize_one_proble
         assert!(crate::problem_ids::valid(
             created.get_str("problemId").unwrap()
         ));
+        // A previous worker already consumed its sweep before the upgrade. A new
+        // replica must repair that decision even when the old winner is released.
+        let legacy_id = ObjectId::new();
+        let slot = winner.get_str("decisionSlot").unwrap();
+        let votes = vec![doc! {"approved":false}, doc! {"approved":false}];
+        papers
+            .insert_one(
+                doc! {"_id":legacy_id,"decisionSlot":slot,"status":"changes-requested",
+                "votes":&votes,"credits":["reviewer"],"reviewRevision":7_i64},
+            )
+            .await
+            .unwrap();
+        let foreign_id = ObjectId::new();
+        papers
+            .insert_one(doc! {"_id":foreign_id,"decisionSlot":"another-decision",
+            "status":"changes-requested","votes":&votes})
+            .await
+            .unwrap();
         // A released winner keeps the original slot forever. Only a correction
         // explicitly based on the released winner starts a new decision.
         let selected_id = winner.get_object_id("_id").unwrap();
         papers
             .update_one(
                 doc! {"_id":selected_id},
-                doc! {"$set":{"status":"blocked","active":false}},
+                doc! {"$set":{"status":"blocked","active":false},"$unset":{"archiveSweepComplete":""}},
             )
             .await
             .unwrap();
+        run_due(&a).await.unwrap();
+        run_due(&a).await.unwrap();
+        let archived = papers
+            .find_one(doc! {"_id":legacy_id})
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(archived.get_str("status").unwrap(), "superseded");
+        assert_eq!(archived.get_i64("reviewRevision").unwrap(), 8);
+        assert_eq!(archived.get_array("votes").unwrap().len(), 2);
+        assert_eq!(
+            archived.get_array("credits").unwrap()[0].as_str(),
+            Some("reviewer")
+        );
+        let events = archived.get_array("milestones").unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(
+            events[0].as_document().unwrap().get_str("from").unwrap(),
+            "changes-requested"
+        );
+        assert_eq!(
+            papers
+                .count_documents(doc! {"_id":foreign_id,"status":"changes-requested"})
+                .await
+                .unwrap(),
+            1
+        );
         let mut followup = submission;
         followup["title"] = json!("Corrected issue description");
         expect(

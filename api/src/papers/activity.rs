@@ -8,8 +8,8 @@ fn timestamp(value: DateTime) -> Result<String> {
     value.try_to_rfc3339_string().map_err(|_| DATA)
 }
 
-// verus-boundary 9d69d5ca00d7df54b897db9989c9149507866565aa88cc3ecd61acce0463c4f1 Builds account JSON from scoped MongoDB rows and applies activity_context before rendering private review and assignment fields.
-fn entry(row: &Document) -> Result<Value> {
+// verus-boundary b51322858dc3e116db6e1a322f69f32c51a3d556e079a406af10b862e1451582 Builds account JSON from scoped MongoDB rows and applies activity_context before rendering private review and assignment fields.
+fn entry(row: &Document, account: &str) -> Result<Value> {
     let owner = row.get_bool("isOwner").map_err(|_| DATA)?;
     let readable = round_readable(row, owner)?;
     let earned = row.get_bool("earnedCredit").map_err(|_| DATA)?;
@@ -27,12 +27,39 @@ fn entry(row: &Document) -> Result<Value> {
         .ok()
         .map(|v| {
             let report = v.get_document("report").map_err(|_| DATA)?;
-            Ok::<_, ApiError>(json!({
+            let mut review = json!({
                 "approved":v.get_bool("approved").ok(),
                 "at":v.get_datetime("recordedAt").ok().copied().map(timestamp).transpose()?,
                 "coverage":report.get_str("coverage").map_err(|_| DATA)?,
                 "objectionResponse":report.get_str("objectionResponse").ok()
-            }))
+            });
+            if community::finding_protocol(row)? {
+                review["materialOnly"] = json!(v.get_bool("materialOnly").unwrap_or(false));
+                let mut findings = Vec::new();
+                for finding in row.get_array("myFindings").map_err(|_| DATA)? {
+                    let finding = finding.as_document().ok_or(DATA)?;
+                    let mut item = corrections::finding_result(finding)?;
+                    item["role"] = json!(if text_field(finding, "raisedBy")? == account {
+                        "raised"
+                    } else {
+                        "reviewed"
+                    });
+                    findings.push(item);
+                }
+                review["findings"] = json!(findings);
+            } else {
+                let (_, confirmed) = publication_policy::review_honors(
+                    false,
+                    corrections::revision_requested(row),
+                    earned,
+                    v.get_bool("approved").ok() == Some(false),
+                    None,
+                );
+                if confirmed {
+                    review["confirmedObjection"] = json!(true);
+                }
+            }
+            Ok::<_, ApiError>(review)
         })
         .transpose()?;
     let assignment = row.get_document("ticket").ok().map(|t| {
@@ -94,9 +121,10 @@ struct ActivityProjection {
     earned: Document,
     credited_correction: Document,
     missed: Document,
+    my_findings: Document,
 }
 
-// verus-boundary 84faaba0825dbb6f67d93f6af378a29563e2e21fdae5a4c94137d46ac46863f2 Builds MongoDB query and projection expressions scoped to the current account and timestamp.
+// verus-boundary 6ee4d2a9a05699cffa9b6ba0108dccdd8859c5aa7a4c4e2821e283aa35f4dc80 Builds MongoDB query and projection expressions scoped to the current account and timestamp.
 fn activity_projection(key: &str, now: DateTime) -> ActivityProjection {
     let facts = community::round_credits(key, now);
     let mut matches = facts.matches;
@@ -121,6 +149,8 @@ fn activity_projection(key: &str, now: DateTime) -> ActivityProjection {
         earned: facts.earned,
         credited_correction,
         missed: facts.missed,
+        my_findings: doc! {"$filter":{"input":{"$ifNull":["$findings",[]]},"as":"f",
+        "cond":{"$or":[{"$eq":["$$f.raisedBy",key]},{"$eq":["$$f.resolvedBy",key]}]}}},
     }
 }
 
@@ -173,7 +203,7 @@ fn first_transition(row: &Document, states: &[&str]) -> Option<DateTime> {
         .min()
 }
 
-// verus-boundary 7cb7c2bc1627a7991436e0061d572e509d3dc29ca02e5300224b26616a48e35a Reads account-scoped MongoDB projections, applies activity_context, confirmed_objection_credit and earliest_receipt, then encodes the honors and governance response.
+// verus-boundary 4eca05893dd2c051daacdf6ffc7f0cd5bbf735eb35bd520eab56b97d7aa38d74 Reads account-scoped MongoDB projections, applies activity_context, review_honors and earliest_receipt, then encodes the honors and governance response.
 pub(crate) async fn honors(
     a: &App,
     issuer: &str,
@@ -186,13 +216,15 @@ pub(crate) async fn honors(
         doc! {"$match": projection.filter},
         doc! {"$project": {
             "_id": 0, "status": 1, "decisionSlot": 1, "milestones": 1,
+            "reviewProtocol":1, "myFindings":projection.my_findings,
             "isOwner": projection.owner, "vote": projection.vote, "ticket": projection.ticket,
             "earnedCredit": projection.earned, "creditedCorrection": projection.credited_correction,
             "missedAssignments": projection.missed,
         }},
         doc! {"$project": {
-            "status": 1, "decisionSlot": 1, "milestones.status": 1, "milestones.at": 1,
+            "status": 1, "decisionSlot": 1, "milestones.status": 1, "milestones.at": 1, "milestones.from": 1,
             "isOwner": 1, "vote.approved": 1, "vote.recordedAt": 1, "ticket.expiresAt": 1,
+            "reviewProtocol":1, "myFindings.status":1, "vote.materialOnly":1,
             "earnedCredit": 1, "creditedCorrection": 1, "missedAssignments": 1,
         }},
     ]).max_time(std::time::Duration::from_secs(3)).await?;
@@ -229,12 +261,30 @@ pub(crate) async fn honors(
             }
         }
         if let Ok(vote) = row.get_document("vote") {
-            reviewed.observe(vote.get_datetime("recordedAt").ok().copied());
-            if publication_policy::confirmed_objection_credit(
-                status == "changes-requested",
+            let own_confirmed = if community::finding_protocol(&row)? {
+                Some(
+                    row.get_array("myFindings")
+                        .map_err(|_| DATA)?
+                        .iter()
+                        .any(|finding| {
+                            finding.as_document().and_then(|f| f.get_str("status").ok())
+                                == Some("confirmed")
+                        }),
+                )
+            } else {
+                None
+            };
+            let (scientific, confirmed) = publication_policy::review_honors(
+                vote.get_bool("materialOnly").unwrap_or(false),
+                corrections::revision_requested(&row),
                 has_credit,
                 vote.get_bool("approved").ok() == Some(false),
-            ) {
+                own_confirmed,
+            );
+            if scientific {
+                reviewed.observe(vote.get_datetime("recordedAt").ok().copied());
+            }
+            if confirmed {
                 objected.observe(first_transition(&row, &["changes-requested"]));
             }
         }
@@ -282,7 +332,7 @@ pub(crate) async fn honors(
     security(("BrowserSession"=[]),("NyxIDProxy"=[])),
     responses((status=200,description="Own paper submissions, unexpired assignments, personal review outcomes, and submission delivery receipts, newest round first"),
         (status=400,description="Invalid cursor"),(status=401,description="Login required")))]
-// verus-boundary de77aeae8f89ae8c0edbb35684038a35e4b9c39369ceeb1cf44f6492aa6ce69f Authenticates the account, executes MongoDB cursor pagination with its activity projection and serializes its entries.
+// verus-boundary 55448bfcf8b841bea2e4d3195a9b65a8a5c0b3fe6c5dafe839b3af5a5703d96c Authenticates the account, executes MongoDB cursor pagination with its activity projection and serializes its entries.
 pub(super) async fn read(
     State(a): State<App>,
     h: HeaderMap,
@@ -298,6 +348,7 @@ pub(super) async fn read(
         earned,
         credited_correction,
         missed,
+        my_findings,
     } = activity_projection(&key, DateTime::now());
     if let Some(before) = q.before {
         let cursor = ObjectId::parse_str(before)
@@ -310,17 +361,19 @@ pub(super) async fn read(
     let mut rows: Vec<Document> = collection(&a).await?.aggregate([
         doc! {"$match":filter}, doc! {"$sort":{"_id":-1}}, doc! {"$limit":PAGE as i64 + 1},
         doc! {"$project":{"title":1,"status":1,"decisionSlot":1,"pointCount":1,"isOwner":own,"submissionChannel":1,"vote":vote,"ticket":ticket,"receipts":receipts,
-            "earnedCredit":earned,"creditedCorrection":credited_correction,"missedAssignments":missed}},
+            "earnedCredit":earned,"creditedCorrection":credited_correction,"missedAssignments":missed,
+            "milestones.status":1,"milestones.from":1,"reviewProtocol":1,"myFindings":my_findings}},
         doc! {"$project":{"title":1,"status":1,"decisionSlot":1,"pointCount":1,"isOwner":1,"submissionChannel":1,
             "earnedCredit":1,"creditedCorrection":1,"missedAssignments":1,"ticket.expiresAt":1,"ticket.issuedAt":1,
             "vote.recordedAt":1,"vote.approved":1,"vote.report.coverage":1,"vote.report.objectionResponse":1,
+            "milestones.status":1,"milestones.from":1,"vote.materialOnly":1,"reviewProtocol":1,"myFindings":1,
             "receipts.locator":1,"receipts.problemId":1,"receipts.publicationStage":1}}
     ]).await?.try_collect().await?;
     let next = pagination::retain_page(&mut rows, PAGE)
         .map(|i| id(&rows[i]))
         .transpose()?;
     Ok(Json(
-        json!({"papers":rows.iter().map(entry).collect::<Result<Vec<_>>>()?,"nextCursor":next}),
+        json!({"papers":rows.iter().map(|row| entry(row, &key)).collect::<Result<Vec<_>>>()?,"nextCursor":next}),
     ))
 }
 

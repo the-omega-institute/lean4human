@@ -3,7 +3,7 @@ import type { FormEvent } from 'react'
 import { SkillInvocation } from './SkillInvocation'
 import { ArrowDown, ArrowUpRight, BookOpenText, FileText } from 'lucide-react'
 import { PaperProgress, PaperStatus } from './PaperProgress'
-import { ConsensusTally, PaperHistory, PublicAlias } from './PaperHistory'
+import { ConsensusTally, FindingResults, PaperHistory, PublicAlias } from './PaperHistory'
 import { PaperInventory, ResultTarget, RoundProblems } from './PaperInventory'
 import { paperCommentPrompt, paperReviewPrompt, paperSubmitPrompt } from './agentPrompt'
 import { formatEventTime, pageHref, type Locale } from './locale'
@@ -287,11 +287,17 @@ function Detail({ locale, subject, id, route, copy, hash }: {
           <a href={paperHref(locale, { id: paper.supersedes!, commentId: id }) + '#paper-comments'}>{copy.previousCorrection} · <code>{id}</code></a>
         </li>)}</ul>
       </section>}
+      {paper.findingResults && <section className="paper-records">
+        <h2>{copy.revisionFindings}</h2>
+        {paper.returnedForMaterials && <p>{copy.returnedForMaterials}</p>}
+        {paper.findingResults.length ? <FindingResults findings={paper.findingResults} copy={copy} points={paper.points} />
+          : !paper.returnedForMaterials && <p>{copy.noFindingResults}</p>}
+      </section>}
       {Boolean(paper.revisionFindings?.length) && <section className="paper-records">
         <h2>{copy.revisionFindings}</h2>{paper.revisionFindings?.map((finding, index) => <article key={index}>
           <p>{finding.coverage}</p><ul>{finding.checks.map(check => <li key={check.locator}><strong>{check.locator}</strong> · {check.evidence}</li>)}</ul>
           {finding.objectionResponse && <p>{copy.objectionResponse} · {finding.objectionResponse}</p>}
-        </article>)}
+        </article>)}<p>{copy.roundLevelReview}</p>
       </section>}
       <PaperInventory paper={paper} results={results} locale={locale} copy={copy} route={route} hash={hash} />
       {paper.feedback?.map((report, i) => <details key={i} id={i === 0 ? 'paper-feedback' : undefined}><summary>{copy.feedback} {i + 1}</summary>
