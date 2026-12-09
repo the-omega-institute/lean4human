@@ -65,7 +65,7 @@ pub(crate) fn quota_scope(
         })),
 ))]
 pub(crate) fn valid_repository_owner(name: &[u8]) -> bool {
-    if name.is_empty() || name.len() > 39 || name[0] == b'-' || name[name.len() - 1] == b'-' {
+    if name.is_empty() || name.len() > 39 || name[0] == 45 || name[name.len() - 1] == 45 {
         return false;
     }
     let mut i = 0;
@@ -77,7 +77,7 @@ pub(crate) fn valid_repository_owner(name: &[u8]) -> bool {
         decreases name.len() - i,
     ))]
     while i < name.len() {
-        if !matches!(name[i], b'0'..=b'9' | b'A'..=b'Z' | b'a'..=b'z' | b'-') {
+        if !matches!(name[i], 48..=57 | 65..=90 | 97..=122 | 45) {
             return false;
         }
         i += 1;
