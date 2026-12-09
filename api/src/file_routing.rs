@@ -29,18 +29,31 @@ pub(crate) struct FileRoutes {
 const LEASE_MS: i64 = 120_000;
 
 impl FileRoutes {
-    pub(crate) fn new(app_id: &str, installation: &str, directory: Collection<Document>, network: ActorNetwork) -> Arc<Self> {
-        Arc::new(Self {installation: format!("{app_id}:{installation}"), directory, network,
-            incarnation: uuid::Uuid::new_v4().to_string(), host: OnceCell::new()})
+    pub(crate) fn new(
+        app_id: &str,
+        installation: &str,
+        directory: Collection<Document>,
+        network: ActorNetwork,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            installation: format!("{app_id}:{installation}"),
+            directory,
+            network,
+            incarnation: uuid::Uuid::new_v4().to_string(),
+            host: OnceCell::new(),
+        })
     }
 
     pub(crate) async fn owner(&self) -> Result<FileOwner, ()> {
         let peer = self.network.peer().await?;
-        let (actor, endpoint) = self.host.get_or_try_init(|| async {
-            let actor = FileActor::spawn(());
-            let endpoint = peer.endpoint(&actor).await?;
-            Ok::<_, ()>((actor, endpoint))
-        }).await?;
+        let (actor, endpoint) = self
+            .host
+            .get_or_try_init(|| async {
+                let actor = FileActor::spawn(());
+                let endpoint = peer.endpoint(&actor).await?;
+                Ok::<_, ()>((actor, endpoint))
+            })
+            .await?;
         #[cfg(test)]
         if endpoint.is_empty() {
             return Ok(FileOwner::Local(actor.clone()));
@@ -48,36 +61,60 @@ impl FileRoutes {
 
         let mut candidate = endpoint.clone();
         candidate.insert("incarnation", &self.incarnation);
-        let take_or_renew = vec![doc! {"$set": {"placement": {"$cond":[
-            {"$lte":[{"$ifNull":["$until",null]},"$$NOW"]},
-            {"$literal":candidate}, "$placement"
-        ]}}}, doc! {"$set":{"until": {"$cond":[
-            {"$eq":["$placement.incarnation",&self.incarnation]},
-            {"$add":["$$NOW",LEASE_MS]}, "$until"
-        ]}}}];
+        let take_or_renew = vec![
+            doc! {"$set": {"placement": {"$cond":[
+                {"$lte":[{"$ifNull":["$until",null]},"$$NOW"]},
+                {"$literal":candidate}, "$placement"
+            ]}}},
+            doc! {"$set":{"until": {"$cond":[
+                {"$eq":["$placement.incarnation",&self.incarnation]},
+                {"$add":["$$NOW",LEASE_MS]}, "$until"
+            ]}}},
+        ];
         let id = doc! {"_id": &self.installation};
-        let update = |insert| self.directory.find_one_and_update(id.clone(), take_or_renew.clone())
-            .upsert(insert).return_document(ReturnDocument::After);
+        let update = |insert| {
+            self.directory
+                .find_one_and_update(id.clone(), take_or_renew.clone())
+                .upsert(insert)
+                .return_document(ReturnDocument::After)
+        };
         let row = match update(true).await {
             Err(e) if crate::store::duplicate_key(&e) => update(false).await,
             result => result,
-        }.map_err(|_| ())?.ok_or(())?;
+        }
+        .map_err(|_| ())?
+        .ok_or(())?;
         let placement = row.get_document("placement").map_err(|_| ())?;
         let holder = placement.get_str("incarnation").map_err(|_| ())?;
         if holder == self.incarnation {
             return Ok(FileOwner::Local(actor.clone()));
         }
-        let remote: RemoteActorRef<FileActor> = rmp_serde::from_slice(
-            placement.get_binary_generic("actor").map_err(|_| ())?
-        ).map_err(|_| ())?;
-        peer.connect(*remote.id().peer_id().ok_or(())?,
-            placement.get_str("address").map_err(|_| ())?.parse().map_err(|_| ())?).await?;
-        let renewed = self.directory.update_one(
-            doc! {"_id":&self.installation,"placement.incarnation":holder,
+        let remote: RemoteActorRef<FileActor> =
+            rmp_serde::from_slice(placement.get_binary_generic("actor").map_err(|_| ())?)
+                .map_err(|_| ())?;
+        peer.connect(
+            *remote.id().peer_id().ok_or(())?,
+            placement
+                .get_str("address")
+                .map_err(|_| ())?
+                .parse()
+                .map_err(|_| ())?,
+        )
+        .await?;
+        let renewed = self
+            .directory
+            .update_one(
+                doc! {"_id":&self.installation,"placement.incarnation":holder,
                 "$expr":{"$gt":["$until","$$NOW"]}},
-            vec![doc! {"$set":{"until":{"$add":["$$NOW",LEASE_MS]}}}]
-        ).await.map_err(|_| ())?;
-        if renewed.matched_count == 1 {Ok(FileOwner::Remote(remote))} else {Err(())}
+                vec![doc! {"$set":{"until":{"$add":["$$NOW",LEASE_MS]}}}],
+            )
+            .await
+            .map_err(|_| ())?;
+        if renewed.matched_count == 1 {
+            Ok(FileOwner::Remote(remote))
+        } else {
+            Err(())
+        }
     }
 
     pub(crate) async fn shutdown(&self) -> Result<(), ()> {
@@ -85,8 +122,12 @@ impl FileRoutes {
             let stopped = actor.stop_gracefully().await;
             actor.wait_for_shutdown().await;
             stopped.map_err(|_| ())?;
-            self.directory.delete_one(doc! {"_id":&self.installation, "placement.incarnation":&self.incarnation})
-                .await.map_err(|_| ())?;
+            self.directory
+                .delete_one(
+                    doc! {"_id":&self.installation, "placement.incarnation":&self.incarnation},
+                )
+                .await
+                .map_err(|_| ())?;
         }
         Ok(())
     }

@@ -693,8 +693,17 @@ impl GitHub {
             .header("x-github-api-version", "2022-11-28")
     }
 
-    pub(super) fn configure_file_routes(&mut self, directory: mongodb::Collection<mongodb::bson::Document>, network: crate::actor_network::ActorNetwork) {
-        self.file_routes = Some(crate::file_routing::FileRoutes::new(&self.app_id, &self.installation_id, directory, network));
+    pub(super) fn configure_file_routes(
+        &mut self,
+        directory: mongodb::Collection<mongodb::bson::Document>,
+        network: crate::actor_network::ActorNetwork,
+    ) {
+        self.file_routes = Some(crate::file_routing::FileRoutes::new(
+            &self.app_id,
+            &self.installation_id,
+            directory,
+            network,
+        ));
     }
 
     fn app_jwt(&self) -> Result<String, Failure> {
@@ -1046,7 +1055,7 @@ impl<'a> ReadSession<'a> {
         if !self.scope.covers(repository) {
             return Err(FailureCode::InstallationScope.into());
         }
-        Ok(self.github.file_routes.as_ref().map(|routes| {
+        Ok(self.github.file_routes.as_deref().map(|routes| {
             (
                 routes,
                 FileKey {

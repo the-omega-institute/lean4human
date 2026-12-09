@@ -1,11 +1,21 @@
 //! One private Kameo swarm serves the application's remote actor mailboxes.
 use futures_util::StreamExt;
 use kameo::{prelude::*, remote::RemoteActor};
-use libp2p::{core::upgrade, identity, noise, pnet, swarm::SwarmEvent, tcp, yamux,
-    Multiaddr, PeerId, Swarm, Transport};
-use mongodb::{bson::{doc, Binary, Document}, options::ReturnDocument, Collection};
+use libp2p::{
+    core::upgrade, identity, noise, pnet, swarm::SwarmEvent, tcp, yamux, Multiaddr, PeerId, Swarm,
+    Transport,
+};
+use mongodb::{
+    bson::{doc, Binary, Document},
+    options::ReturnDocument,
+    Collection,
+};
 use ring::rand::{SecureRandom, SystemRandom};
-use std::{net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket}, sync::Arc, time::Duration};
+use std::{
+    net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket},
+    sync::Arc,
+    time::Duration,
+};
 use tokio::sync::{mpsc, oneshot, OnceCell};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -19,11 +29,16 @@ pub(crate) struct ActorNetwork {
 
 impl ActorNetwork {
     pub(crate) fn new(directory: Collection<Document>) -> Self {
-        Self {directory, peer: Default::default()}
+        Self {
+            directory,
+            peer: Default::default(),
+        }
     }
 
     pub(crate) async fn peer(&self) -> Result<&Peer, ()> {
-        self.peer.get_or_try_init(|| Peer::start(&self.directory)).await
+        self.peer
+            .get_or_try_init(|| Peer::start(&self.directory))
+            .await
     }
 
     pub(crate) async fn shutdown(&self) {
@@ -65,7 +80,8 @@ async fn network_key(collection: &Collection<Document>) -> Result<pnet::PreShare
         )
         .upsert(true)
         .return_document(ReturnDocument::After)
-        .await.map_err(|_| ())?
+        .await
+        .map_err(|_| ())?
         .ok_or(())?;
     let bytes = key
         .get_binary_generic("key")
@@ -88,9 +104,7 @@ fn listen_ip() -> Result<IpAddr, ()> {
         "[::]:0"
     })
     .map_err(|_| ())?;
-    socket
-        .connect(SocketAddr::new(host, 443))
-        .map_err(|_| ())?;
+    socket.connect(SocketAddr::new(host, 443)).map_err(|_| ())?;
     Ok(socket.local_addr().map_err(|_| ())?.ip())
 }
 
@@ -98,7 +112,11 @@ impl Peer {
     async fn start(directory: &Collection<Document>) -> Result<Self, ()> {
         #[cfg(test)]
         if std::env::var_os("L4H_DISPATCH_TEST_PEER").is_none() {
-            return Ok(Self {address: None, addresses: None, network: Default::default()});
+            return Ok(Self {
+                address: None,
+                addresses: None,
+                network: Default::default(),
+            });
         }
         let membership = pnet::PnetConfig::new(network_key(directory).await?);
         let identity = identity::Keypair::generate_ed25519();
@@ -111,9 +129,12 @@ impl Peer {
             .boxed();
         let mut swarm = Swarm::new(
             transport,
-            kameo::remote::Behaviour::new(peer, kameo::remote::messaging::Config::default()
-                .with_request_timeout(Duration::from_secs(30))
-                .with_request_size_maximum(6 * 1024 * 1024)),
+            kameo::remote::Behaviour::new(
+                peer,
+                kameo::remote::messaging::Config::default()
+                    .with_request_timeout(Duration::from_secs(30))
+                    .with_request_size_maximum(6 * 1024 * 1024),
+            ),
             peer,
             libp2p::swarm::Config::with_tokio_executor(),
         );
@@ -166,22 +187,44 @@ impl Peer {
                 }
             }
         });
-        Ok(Self {address: Some(address), addresses: Some(addresses), network: std::sync::Mutex::new(Some(network))})
+        Ok(Self {
+            address: Some(address),
+            addresses: Some(addresses),
+            network: std::sync::Mutex::new(Some(network)),
+        })
     }
 
-    pub(crate) async fn endpoint<A: Actor + RemoteActor>(&self, actor: &ActorRef<A>) -> Result<Document, ()> {
-        let Some(address) = &self.address else { return Ok(Document::new()); };
+    pub(crate) async fn endpoint<A: Actor + RemoteActor>(
+        &self,
+        actor: &ActorRef<A>,
+    ) -> Result<Document, ()> {
+        let Some(address) = &self.address else {
+            return Ok(Document::new());
+        };
         let reference = actor.into_remote_ref().await;
-        Ok(doc! {"actor":Binary { subtype: mongodb::bson::spec::BinarySubtype::Generic,
-            bytes:rmp_serde::to_vec(&reference).map_err(|_| ())? }, "address":address.to_string()})
+        Ok(
+            doc! {"actor":Binary { subtype: mongodb::bson::spec::BinarySubtype::Generic,
+            bytes:rmp_serde::to_vec(&reference).map_err(|_| ())? }, "address":address.to_string()},
+        )
     }
 
     pub(crate) async fn connect(&self, peer: PeerId, address: Multiaddr) -> Result<(), ()> {
         let (tx, rx) = oneshot::channel();
         let dial = async {
-            self.addresses.as_ref().ok_or(())?.send((peer, address, tx)).await.map_err(|_| ())?;
-            if rx.await == Ok(true) { Ok(()) } else { Err(()) }
+            self.addresses
+                .as_ref()
+                .ok_or(())?
+                .send((peer, address, tx))
+                .await
+                .map_err(|_| ())?;
+            if rx.await == Ok(true) {
+                Ok(())
+            } else {
+                Err(())
+            }
         };
-        tokio::time::timeout(CONNECT_TIMEOUT, dial).await.map_err(|_| ())?
+        tokio::time::timeout(CONNECT_TIMEOUT, dial)
+            .await
+            .map_err(|_| ())?
     }
 }

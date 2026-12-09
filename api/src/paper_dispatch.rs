@@ -1,7 +1,7 @@
 //! One paper assignment mailbox shared by the API replicas. MongoDB publishes
 //! the current Kameo reference and fences its ticket writes with server time.
-use crate::{logging::timed_result, papers, ApiError, App, Application, Result, StatusCode};
 use crate::actor_network::ActorNetwork;
+use crate::{logging::timed_result, papers, ApiError, App, Application, Result, StatusCode};
 use kameo::prelude::*;
 use libp2p::Multiaddr;
 use mongodb::{
@@ -102,7 +102,12 @@ impl Node {
         let peer = network.peer().await.map_err(|_| DOWN)?;
         let actor = AssignmentActor::spawn((Arc::downgrade(app), incarnation.clone()));
         let endpoint = peer.endpoint(&actor).await.map_err(|_| DOWN)?;
-        Ok(Self { incarnation, actor, endpoint, network })
+        Ok(Self {
+            incarnation,
+            actor,
+            endpoint,
+            network,
+        })
     }
 
     async fn send(&self, owner: &Document, account: &str) -> Result<Value> {
@@ -128,7 +133,13 @@ impl Node {
             .map_err(|_| DOWN)?
             .parse::<Multiaddr>()
             .map_err(|_| DOWN)?;
-        self.network.peer().await.map_err(|_| DOWN)?.connect(peer, address).await.map_err(|_| NO_HOST)?;
+        self.network
+            .peer()
+            .await
+            .map_err(|_| DOWN)?
+            .connect(peer, address)
+            .await
+            .map_err(|_| NO_HOST)?;
         summer::tracing::info!(event="paper_dispatch_forwarded", entry=%self.incarnation,
             holder=owner.get_str("incarnation").map_err(|_| DOWN)?);
         target.ask(&msg).await.map_err(|error| match error {

@@ -1,6 +1,5 @@
 mod access_policy;
 mod actor_network;
-mod file_routing;
 mod auth;
 mod catalog;
 mod catalog_policy;
@@ -8,6 +7,7 @@ mod config_policy;
 mod contributions;
 mod contributors;
 mod discussions;
+mod file_routing;
 mod github;
 mod github_binding;
 mod honors;
@@ -194,10 +194,14 @@ impl Application {
         {
             return Err("organization_id");
         }
-        let actor_network = actor_network::ActorNetwork::new(store.durable_collection("paperDispatch"));
+        let actor_network =
+            actor_network::ActorNetwork::new(store.durable_collection("paperDispatch"));
         let mut problem_provisioner = provisioning::ProblemProvisioner::new(&store.db, env)
             .map_err(|_| "provisioner_config")?;
-        problem_provisioner.configure_file_routes(store.durable_collection("githubFileOwners"), actor_network.clone());
+        problem_provisioner.configure_file_routes(
+            store.durable_collection("githubFileOwners"),
+            actor_network.clone(),
+        );
         let app_secret = env
             .get("GITHUB_WEBHOOK_SECRET")
             .filter(|key| !key.is_empty());
