@@ -3,10 +3,39 @@ use axum::{
     body::{to_bytes, Body},
     http::{HeaderMap, Method, Request, StatusCode},
 };
-use serde_json::Value;
+use serde_json::{json, Value};
 use tower::ServiceExt;
 
 pub(crate) async fn call(
+    app: &App,
+    method: Method,
+    path: &str,
+    headers: HeaderMap,
+    body: Value,
+) -> (StatusCode, HeaderMap, Value) {
+    // Simulate current agent clients when a test exercises an existing domain operation.
+    // Tests that check missing or malformed declarations call raw_call directly.
+    let mut body = body;
+    if path.starts_with("/api/v1/")
+        && !path.starts_with("/api/v1/account/agent-disclosures/")
+        && matches!(
+            method,
+            Method::POST | Method::PUT | Method::PATCH | Method::DELETE
+        )
+        && crate::auth::proxy_request(&headers)
+        && body.get("agentDisclosure").is_none()
+    {
+        if body.is_null() {
+            body = json!({});
+        }
+        if let Some(object) = body.as_object_mut() {
+            object.insert("agentDisclosure".into(), json!({"agents":[{"tool":"test-client","model":"fixture-v1","role":"exercise the original route"}]}));
+        }
+    }
+    raw_call(app, method, path, headers, body).await
+}
+
+pub(crate) async fn raw_call(
     app: &App,
     method: Method,
     path: &str,

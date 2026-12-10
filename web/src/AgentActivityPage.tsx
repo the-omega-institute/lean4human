@@ -140,7 +140,7 @@ export default function AgentActivityPage({ locale, account }: { locale: Locale;
     </header>
     {notice && <p role="status">{copy[notice]}</p>}
     {session?.user && !error && !leaving && <Fragment key={session.user.subject}>
-      {!checkingSession && <><p>{copy.accountId} <bdi><code>{session.user.subject}</code></bdi></p><p>{copy.activityPrivacy}</p></>}
+      {!checkingSession && <><p>{copy.accountId} <bdi><code>{session.user.subject}</code></bdi></p><p>{copy.activityPrivacy}</p><p>{copy.disclosurePolicy}</p></>}
       <AgentDisclosures subject={session.user.subject} checking={checkingSession} copy={copy} />
     </Fragment>}
     {error ? <><p role="alert">{copy[error]}</p><button className="secondary-button" onClick={account.refresh}>{copy.check}</button></>

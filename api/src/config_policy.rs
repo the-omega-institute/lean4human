@@ -17,6 +17,12 @@ pub fn assistant(configured: Option<bool>) -> bool {
     configured.unwrap_or(true)
 }
 
+/// Only writes to community resources can carry an inline contribution.
+#[cfg_attr(verus_keep_ghost, verus_spec(applies => ensures applies == (community && write)))]
+pub fn agent_submission_operation(community: bool, write: bool) -> bool {
+    community && write
+}
+
 pub enum Service {
     Direct,
     Catalog,

@@ -768,9 +768,10 @@ fn direct_bearer_request(h: &HeaderMap) -> bool {
     )
 }
 
-// verus-boundary a6fd8813eafa6f8ca2a658624cf05f9f6c02522f8189c08213a21d8d99830d9c Checks the signed service token and requested scope predicate, confirms the subject through provider userinfo and returns the verified issuer.
+// verus-boundary 3e3443fe7d124156b862c3025608fdb9ff2d6694fc6e7d8af6a1990ed8f9ba0c Checks the signed service token and requested scope predicate, confirms the subject through provider userinfo and returns the verified issuer.
 async fn service_account_actor(
     a: &App,
+    headers: &HeaderMap,
     token: &str,
     accepts_scope: impl Fn(&str) -> bool,
 ) -> Result<(Actor, String)> {
@@ -810,6 +811,7 @@ async fn service_account_actor(
         name: None,
     };
     let profile = verify_userinfo(a, &user, token).await?;
+    agent_disclosures::authenticated(a, headers, &provider.issuer, &user.subject).await?;
     Ok((
         Actor {
             user,
@@ -835,7 +837,7 @@ pub(crate) fn proxy_request(h: &HeaderMap) -> bool {
     )
 }
 
-// verus-boundary 92a3121cf3fb5ae325a16135c5555b29c8e70188d3c63108705999fd53d5a29d Verifies the signed proxy assertion and serializes its subject and verified display_chars name.
+// verus-boundary 577970a37f3e8a1967e30676db0083f38f0a66ce9a3adb246781e0b53cf1b806 Verifies the signed proxy assertion and serializes its subject and verified display_chars name.
 async fn proxy_user(a: &App, h: &HeaderMap) -> Result<(User, Value)> {
     if !h.contains_key(IDENTITY_HEADER) {
         return Err(BAD);
@@ -847,6 +849,7 @@ async fn proxy_user(a: &App, h: &HeaderMap) -> Result<(User, Value)> {
             .as_str()
             .map(|s| policy::display_chars(s).into_iter().collect()),
     };
+    agent_disclosures::authenticated(a, h, c["iss"].as_str().ok_or(BAD)?, &user.subject).await?;
     Ok((user, c))
 }
 
@@ -914,7 +917,7 @@ pub async fn actor(a: &App, h: &HeaderMap, method: &Method) -> Result<Option<Act
 }
 
 /// Direct service credentials are accepted only by routes that pass their registered action.
-// verus-boundary 1c0a960aaf12fb91c9d0ace129d0955a597b0a2764dddd9e4fe7c0ced13e2b77 Dispatches registered service credentials or request_actor, enforces the expected account and maps needs_login to the HTTP response.
+// verus-boundary 9bf5289483a7abe172010be9c7690105309f605dfe2f383dc33eb496499bd760 Dispatches registered service credentials or request_actor, enforces the expected account and maps needs_login to the HTTP response.
 pub async fn action_actor(
     a: &App,
     h: &HeaderMap,
@@ -927,7 +930,7 @@ pub async fn action_actor(
             expected(a, h, None, true)?;
             let token = forwarded_bearer(h)?.ok_or(BAD)?;
             let required_scope = action.scope(a);
-            return service_account_actor(a, token, |scope| scope == required_scope)
+            return service_account_actor(a, h, token, |scope| scope == required_scope)
                 .await
                 .map(|(actor, _)| Some(actor));
         }
@@ -945,7 +948,7 @@ pub async fn action_actor(
     Ok(actor)
 }
 /// Return the verified issuer and subject for a private author declaration.
-// verus-boundary a383a5748a4bc87abcfa952ab463ef86cf61eb3cbbe2ef984945ff51f7463aff Opens the sealed same-origin session, validates a signed proxy assertion, or resolves a signed site-scoped service token with live provider userinfo.
+// verus-boundary 152829d13bd734beac8467722184aaed27f71891f1c88f74c32667d67500c01f Opens the sealed same-origin session, validates a signed proxy assertion, or resolves a signed site-scoped service token with live provider userinfo.
 pub(crate) async fn disclosure_principal(
     app: &App,
     headers: &HeaderMap,
@@ -954,7 +957,7 @@ pub(crate) async fn disclosure_principal(
     if direct_bearer_request(headers) {
         expected(app, headers, None, true)?;
         let token = forwarded_bearer(headers)?.ok_or(BAD)?;
-        let (actor, issuer) = service_account_actor(app, token, |scope| {
+        let (actor, issuer) = service_account_actor(app, headers, token, |scope| {
             app.actions.iter().any(|action| action.scope(app) == scope)
         })
         .await?;
@@ -978,7 +981,7 @@ pub(crate) async fn disclosure_principal(
 }
 
 /// The same issuer and subject name an account in its browser and delegated Agent sessions.
-// verus-boundary b8ed6b1ca34b3361e91ac76eaa4773687bcbb77e88f91e15ab21235230b213bb Verifies proxy credentials or opens the issuer-bound browser session, applies paper_account, and checks browser write origins.
+// verus-boundary 4d359f4892b0a8e2a9f89fd2d0377b2c9b88635adb1aef56cda429f19b77b627 Verifies proxy credentials or opens the issuer-bound browser session, applies paper_account, and checks browser write origins.
 pub(crate) async fn paper_principal(
     app: &App,
     headers: &HeaderMap,
@@ -993,6 +996,8 @@ pub(crate) async fn paper_principal(
         if !policy::paper_account(true, claims["sa"] == true, agent_only) {
             return Err(DENIED);
         }
+        agent_disclosures::authenticated(app, headers, claims["iss"].as_str().ok_or(BAD)?, subject)
+            .await?;
         return Ok((
             claims["iss"].as_str().ok_or(BAD)?.to_owned(),
             subject.to_owned(),
@@ -1073,7 +1078,7 @@ async fn introspect(a: &App, browser: &Browser, provider: &Provider, token: &str
         .map_err(|_| ORG_DOWN)
 }
 
-// verus-boundary eca1d0c29595396be2413538ea7adbed54ff698c4e027c7826b7dbaa7496c9d2 Checks the headers, signed assertion, provider and delegation using grant_provider and delegation, then supplies fresh HTTP profile and membership facts to grant_administrator.
+// verus-boundary 08b1a275495e2a8be2e01ab4890f0685fc09d1460312bf1592d268d16264a180 Checks the headers, signed assertion, provider and delegation using grant_provider and delegation, then supplies fresh HTTP profile and membership facts to grant_administrator.
 pub(crate) async fn grant_administrator<'a>(
     a: &'a App,
     h: &HeaderMap,
@@ -1139,6 +1144,7 @@ pub(crate) async fn grant_administrator<'a>(
         membership["role"] == "admin",
         membership.get("revoked_at") == Some(&Value::Null),
     ) {
+        agent_disclosures::authenticated(a, h, &provider.issuer, subject).await?;
         Ok(&provider.issuer)
     } else {
         Err(DENIED)

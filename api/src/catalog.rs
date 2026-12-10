@@ -142,7 +142,7 @@ async fn me(State(a): State<App>, h: HeaderMap) -> Result<Json<Identity>> {
         permissions::OrganizationPermissions, permissions::ActionPermissions, permissions::Edit, permissions::ClaimOptions, permissions::ServiceAccountGrant, permissions::ServiceAccountGrantUpdate)),
     servers((url = "/")))]
 struct Catalog;
-// verus-boundary c20d5fa47f576cb02294e2b65aa6f19792f4ae2293ad6e3db0a279a131607f97 Merges the generated portal APIs with embedded discussion, publishing and proof schemas, and declares their HTTP authentication headers.
+// verus-boundary f1c3c99cc7a095ade8e817b171d1ebeeb0e67a8e5592132c5fe72f8d224179d8 Combines deployed routes, component schemas and the registered community write policy in the service discovery document.
 pub fn document(config: &AppConfig) -> Value {
     let mut spec = serde_json::to_value(
         Catalog::openapi()
@@ -153,7 +153,7 @@ pub fn document(config: &AppConfig) -> Value {
     )
     .unwrap();
     spec["info"] = json!({"title":config.name,"version":"1.0.0",
-        "description":"Agents can privately report the tools, models and roles used on any contribution using saveAgentDisclosure. Read the saved author declaration with readAgentDisclosure."});
+        "description":"Agents include agentDisclosure in each community write. Each participating agent supplies its tool, confirmed runtime model and short role."});
     let discussions: Value =
         serde_json::from_str(include_str!("discussion-openapi.json")).expect("discussion catalog");
     for k in ["securitySchemes", "responses"] {
@@ -192,7 +192,97 @@ pub fn document(config: &AppConfig) -> Value {
         "type": "apiKey", "in": "header", "name": "X-NyxID-Delegation-Token",
         "description": "A short-lived account:read token injected by the designated NyxID service connection."
     });
+    describe_agent_submissions(&mut spec);
     spec
+}
+
+// Request schemas are also reused in nested business objects. Extend a request-only
+// variant and its top-level alternatives, preserving all nested payload contracts.
+// verus-boundary 4b66108f2ee77581b5a00b95e334f35ce4cf97c223d33fafad9194edd6069c2d Copies referenced JSON object and composition schemas for original write requests while preserving nested resource schemas.
+fn extend_submission_schema(schema: &mut Value, schemas: &mut serde_json::Map<String, Value>) {
+    if let Some(name) = schema["$ref"]
+        .as_str()
+        .and_then(|r| r.strip_prefix("#/components/schemas/"))
+    {
+        let variant = format!("AgentInput{name}");
+        if !schemas.contains_key(&variant) {
+            let mut definition = schemas
+                .get(name)
+                .expect("registered request schema")
+                .clone();
+            extend_submission_schema(&mut definition, schemas);
+            schemas.insert(variant.clone(), definition);
+        }
+        schema["$ref"] = json!(format!("#/components/schemas/{variant}"));
+        return;
+    }
+    schema["properties"]["agentDisclosure"] =
+        json!({"$ref": "#/components/schemas/InlineAgentDisclosure"});
+    for keyword in ["oneOf", "anyOf", "allOf"] {
+        if let Some(alternatives) = schema.get_mut(keyword).and_then(Value::as_array_mut) {
+            for alternative in alternatives {
+                extend_submission_schema(alternative, schemas);
+            }
+        }
+    }
+}
+
+// verus-boundary 091f47bb542dcfedede5fc65ab855a17965f9d2495efbb548ebca42f6edd6fdf Reads registered HTTP paths, methods and security options and describes the fields and response header on each applicable OpenAPI operation.
+fn describe_agent_submissions(spec: &mut Value) {
+    let mut schemas = spec["components"]["schemas"].take();
+    let definitions = schemas.as_object_mut().expect("OpenAPI component schemas");
+    for (path, item) in spec["paths"].as_object_mut().expect("OpenAPI paths") {
+        let community =
+            path.starts_with("/api/v1/") && !path.starts_with("/api/v1/account/agent-disclosures/");
+        for (method, operation) in item.as_object_mut().expect("OpenAPI path item") {
+            let write = matches!(method.as_str(), "put" | "patch" | "post" | "delete");
+            if !config_policy::agent_submission_operation(community, write) {
+                continue;
+            }
+            let browser = operation["security"].as_array().is_some_and(|options| {
+                options
+                    .iter()
+                    .any(|option| option.get("BrowserSession").is_some())
+            });
+            let body = &mut operation["requestBody"];
+            let schema = &mut body["content"]["application/json"]["schema"];
+            if schema.is_null() {
+                *schema = json!({"type":"object","additionalProperties":false});
+            }
+            extend_submission_schema(schema, definitions);
+            body["description"] = json!("Agents must send agentDisclosure.agents in this request, including on commands without other fields. One row per participant: tool (1–32 characters), confirmed model (1–64), role (1–80). If any model is unavailable, stop before submitting.");
+            if !browser {
+                require_agent_attachment(body);
+            }
+            if let Some(responses) = operation["responses"].as_object_mut() {
+                for (status, response) in responses {
+                    if status.starts_with('2') {
+                        response["headers"]["X-Agent-Disclosure-Id"] = json!({
+                            "description":"Owner-only receipt for the attached agent information, when supplied.",
+                            "schema":{"type":"string","format":"uuid"}
+                        });
+                    }
+                }
+            }
+        }
+    }
+    spec["components"]["schemas"] = schemas;
+}
+
+// verus-boundary c91a9df3808ae2d5711deb546c048ea56ab563c33733fdded362b52c9e02736e Marks the JSON request body and its agentDisclosure property as required in an Agent operation schema.
+fn require_agent_attachment(body: &mut Value) {
+    // A sibling required keyword also applies to a referenced schema in OpenAPI 3.1.
+    let schema = &mut body["content"]["application/json"]["schema"];
+    if schema.get("required").is_none() {
+        schema["required"] = json!([]);
+    }
+    let required = schema["required"]
+        .as_array_mut()
+        .expect("required field names");
+    if !required.iter().any(|field| field == "agentDisclosure") {
+        required.push(json!("agentDisclosure"));
+    }
+    body["required"] = json!(true);
 }
 
 // OpenAPI security alternatives are OR-ed. Schemes within an alternative are AND-ed.
@@ -214,12 +304,12 @@ fn nyxid_security(requirement: &Value) -> bool {
     })
 }
 
-// verus-boundary 62fa7f4b16bc765f16f85850c26ab4729d9c395498094d008b6c6bd2ea8a9377 Reads inherited and operation-level security from OpenAPI JSON, filters alternatives via nyxid_security and discoverable_operation, then writes the selected operations back into the document.
+// verus-boundary 2ad3ee2e8cd8b455a963ec1e6af1ac3451efbc16224e9a69a71adf5cb43dcdc6 Filters the operations offered to signed NyxID agents and projects required inline metadata on their community writes.
 fn nyxid_document(mut spec: Value) -> Value {
     let default_security = spec.get("security").cloned();
     // Each published operation below carries its effective security, including inherited rules.
     spec.as_object_mut().unwrap().remove("security");
-    spec["paths"].as_object_mut().unwrap().retain(|_, item| {
+    spec["paths"].as_object_mut().unwrap().retain(|path, item| {
         let mut has_operation = false;
         item.as_object_mut().unwrap().retain(|method, operation| {
             if !matches!(
@@ -241,6 +331,14 @@ fn nyxid_document(mut spec: Value) -> Value {
                     return false;
                 }
                 operation["security"] = Value::Array(allowed);
+            }
+            let community = path.starts_with("/api/v1/")
+                && !path.starts_with("/api/v1/account/agent-disclosures/");
+            let write = matches!(method.as_str(), "post" | "put" | "patch" | "delete");
+            if config_policy::agent_submission_operation(community, write) {
+                if let Some(body) = operation.get_mut("requestBody") {
+                    require_agent_attachment(body);
+                }
             }
             has_operation = true;
             true
@@ -269,6 +367,64 @@ pub fn routes() -> Router<App> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn write_schemas_show_inline_participants_at_the_root_only() {
+        let config: AppConfig =
+            serde_json::from_str(include_str!("../../app.config.json")).unwrap();
+        let public = document(&config);
+        let proxy = nyxid_document(public.clone());
+        for (path, item) in proxy["paths"].as_object().unwrap() {
+            if !path.starts_with("/api/v1/") {
+                continue;
+            }
+            for method in ["post", "put", "patch", "delete"] {
+                let Some(operation) = item.get(method) else {
+                    continue;
+                };
+                let body = &operation["requestBody"];
+                assert_eq!(body["required"], true, "{method} {path}");
+                let schema = &body["content"]["application/json"]["schema"];
+                assert!(
+                    schema["required"]
+                        .as_array()
+                        .unwrap()
+                        .contains(&json!("agentDisclosure")),
+                    "{method} {path}"
+                );
+            }
+        }
+        let content = "/requestBody/content/application~1json/schema";
+        let thread = "/api/v1/threads";
+        let reference = proxy["paths"][thread]["post"].pointer(content).unwrap()["$ref"]
+            .as_str()
+            .unwrap();
+        let choices = proxy.pointer(reference.trim_start_matches('#')).unwrap()["oneOf"]
+            .as_array()
+            .unwrap();
+        for choice in choices {
+            assert_eq!(choice["additionalProperties"], false);
+            assert_eq!(
+                choice["properties"]["agentDisclosure"]["$ref"],
+                "#/components/schemas/InlineAgentDisclosure"
+            );
+        }
+        assert!(
+            public["components"]["schemas"]["CreateDiscussionThread"]["oneOf"][0]["properties"]
+                .get("agentDisclosure")
+                .is_none()
+        );
+        assert!(public["paths"][thread]["post"].pointer(content).unwrap()["required"].is_null());
+        let claim = &proxy["paths"]["/api/v1/papers/review-task"]["post"];
+        assert_eq!(
+            claim.pointer(content).unwrap()["properties"]["agentDisclosure"]["$ref"],
+            "#/components/schemas/InlineAgentDisclosure"
+        );
+        assert!(public["paths"]["/api/github/webhook"]["post"]
+            .get("requestBody")
+            .and_then(|b| b.get("description"))
+            .is_none_or(|v| !v.as_str().unwrap_or("").contains("agentDisclosure")));
+    }
 
     #[test]
     fn discovery_respects_inherited_security_and_operation_overrides() {

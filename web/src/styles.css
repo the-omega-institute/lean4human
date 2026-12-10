@@ -274,12 +274,9 @@ button, a { touch-action: manipulation; }
 .agent-activity-list pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 
 .agent-disclosures { max-width: 62rem; margin-block: 1.5rem; padding: clamp(14px, 2vw, 24px); border: 1px solid var(--line); background: var(--panel); overflow-wrap: anywhere; }
-.agent-disclosures h2 { font-size: var(--section-title); }
+.agent-disclosures summary { cursor: pointer; font-weight: 600; }
 .agent-disclosures p { margin-block: .6rem; max-width: 70ch; }
 .agent-disclosures p[role='alert'] { color: var(--danger); }
 .agent-disclosures form { display: flex; align-items: end; flex-wrap: wrap; gap: .75rem; margin-block: 1rem; }
 .agent-disclosures label { display: grid; gap: .3rem; min-width: 0; font-weight: 600; }
-.agent-disclosures input, .agent-disclosures select { width: 100%; min-width: 0; padding: .55rem; color: var(--fg); background: var(--panel); border: 1px solid var(--line); border-radius: 4px; }
-.agent-disclosures fieldset { min-width: 0; display: grid; gap: .6rem; width: 100%; padding: .75rem; border: 1px solid var(--line); }
-.agent-disclosures legend { padding-inline: .35rem; font-weight: 600; }
-.agent-disclosures fieldset fieldset { grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr)); align-items: end; }
+.agent-disclosures input { width: 100%; min-width: 0; padding: .55rem; color: var(--fg); background: var(--panel); border: 1px solid var(--line); border-radius: 4px; }

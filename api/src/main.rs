@@ -139,6 +139,7 @@ const CHANGED: ApiError = ApiError(StatusCode::CONFLICT, "visibility_conflict");
 const LOGIN: ApiError = ApiError(StatusCode::UNAUTHORIZED, "sign_in_required");
 const METHOD: ApiError = ApiError(StatusCode::METHOD_NOT_ALLOWED, "method_not_allowed");
 pub struct Application {
+    disclosure_requests: agent_disclosures::Requests,
     config: catalog::AppConfig,
     spec: Value,
     pub problem_provisioner: provisioning::ProblemProvisioner,
@@ -170,7 +171,7 @@ pub struct Application {
     actor_network: actor_network::ActorNetwork,
 }
 impl Application {
-    // verus-boundary 00a683ec6dfc9a7d64f37e757683e72863b8f9deab8614bc8363645ec952859e Builds providers, MongoDB stores and actors from environment settings, applying public_service, organization_config and separate_webhook_secrets and preserving startup-stage diagnostics.
+    // verus-boundary d6edded832d8f220701797135450dece9a68b137c73e84c84c5a51181fe080bd Builds providers, MongoDB stores and actors from environment settings, applying public_service, organization_config and separate_webhook_secrets and preserving startup-stage diagnostics.
     async fn new(config: Value, env: &Settings) -> std::result::Result<App, &'static str> {
         let mut config = catalog::AppConfig::parse(config, env).map_err(|_| "app_config")?;
         let agent_service =
@@ -265,6 +266,7 @@ impl Application {
                 .map(|secret| ring::hmac::Key::new(ring::hmac::HMAC_SHA256, secret.as_bytes())),
             proof_wakeup: tokio::sync::Notify::new(),
             pull_wakeup: tokio::sync::Notify::new(),
+            disclosure_requests: agent_disclosures::Requests::default(),
             paper_decisions: Default::default(),
             paper_dispatch: Default::default(),
             actor_network,
@@ -301,7 +303,7 @@ impl Application {
         }))
     }
 }
-// verus-boundary bef60bbaf9b894114c5c2495676189a11178f4cc7728fc456d03c09ac0f69c4a Wires the portal's Axum routes, response headers, diagnostic middleware and application components into Summer.
+// verus-boundary 08316834fc6ca61426d5854791e361701f56175c4258a090d9db15b2db53f685 Wires the portal's Axum routes, response headers, diagnostic middleware and application components into Summer.
 fn register_routes(portal: &mut summer::app::AppBuilder, app: App) {
     let routes = catalog::routes()
         .route("/api/auth/nyxid/login", get(auth::login))
@@ -343,6 +345,10 @@ fn register_routes(portal: &mut summer::app::AppBuilder, app: App) {
                 }
                 r
             },
+        ))
+        .layer(axum::middleware::from_fn_with_state(
+            app.clone(),
+            agent_disclosures::submission,
         ))
         .layer(axum::middleware::from_fn(logging::request))
         .with_state(app.clone());
