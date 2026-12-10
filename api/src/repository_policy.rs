@@ -109,18 +109,107 @@ pub(crate) fn publisher_wait_ms(deadline: i64, now: i64) -> u64 {
     }
 }
 
-/// Retry only a newly generated repository's pending first commit, within its eight-second window.
-#[cfg_attr(verus_keep_ghost, verus_spec(offset => ensures
-    (offset == Some(3_500u64)) == (status == Some(409u16) && retry == 0),
-    (offset == Some(5_250u64)) == (status == Some(409u16) && retry == 1),
-    (offset == Some(6_800u64)) == (status == Some(409u16) && retry == 2),
-    offset.is_none() == (status != Some(409u16) || retry >= 3),
+/// Reuse an installation grant only while more than five minutes remain until GitHub's absolute deadline.
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (expiry matches Some(at) && at as int - now as int > 300),
 ))]
-pub(crate) fn initial_commit_retry_offset_ms(status: Option<u16>, retry: u8) -> Option<u64> {
-    branch_visibility_retry_offset_ms(matches!(status, Some(409)), retry)
+pub(crate) fn reusable_installation_token(expiry: Option<i64>, now: i64) -> bool {
+    match expiry {
+        Some(at) => at as i128 - now as i128 > 300,
+        None => false,
+    }
 }
 
-/// Both branch-visibility delays share the same eight-second read budget.
+#[cfg_attr(verus_keep_ghost, verus_spec(evict => ensures
+    evict == (status == 401 || ((status == 403 || status == 200) && permission_denied)),
+))]
+pub(crate) fn reject_installation_token(status: u16, permission_denied: bool) -> bool {
+    status == 401 || ((status == 403 || status == 200) && permission_denied)
+}
+
+/// Only the elected worker or an explicit request may claim a due root probe.
+/// A failed root checkpoint with a scheduling record needs explicit operator recovery.
+#[cfg_attr(verus_keep_ghost, verus_spec(wait => ensures
+    wait == (scheduled && ((failed && automatic) || (!failed && due > now))),
+))]
+pub(crate) fn hold_initial_probe(
+    scheduled: bool,
+    failed: bool,
+    automatic: bool,
+    due: i64,
+    now: i64,
+) -> bool {
+    scheduled && ((failed && automatic) || (!failed && due > now))
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (repository && head_repository && workflow && head && branch && pull_target),
+))]
+pub(crate) fn maintenance_run_matches(
+    repository: bool,
+    head_repository: bool,
+    workflow: bool,
+    head: bool,
+    branch: bool,
+    pull_target: bool,
+) -> bool {
+    repository && head_repository && workflow && head && branch && pull_target
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(same => ensures same == (review && repository)))]
+pub(crate) fn review_wait_registration(review: bool, repository: bool) -> bool {
+    review && repository
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(same => ensures
+    same == (registered && saved_pull == pull && base && head),
+))]
+pub(crate) fn review_wait_candidate(
+    registered: bool,
+    saved_pull: i64,
+    pull: i64,
+    base: bool,
+    head: bool,
+) -> bool {
+    registered && saved_pull == pull && base && head
+}
+
+/// The elected Mongo worker owns every deadline for a bound review. Unscheduled papers proceed.
+#[cfg_attr(verus_keep_ghost, verus_spec(hold => ensures
+    hold == (paper_delivery && same_review),
+))]
+pub(crate) fn hold_review_wait(paper_delivery: bool, same_review: bool) -> bool {
+    paper_delivery && same_review
+}
+
+/// Only an event for a bound review can be discarded from the durable inbox using local state.
+#[cfg_attr(verus_keep_ghost, verus_spec(skip => ensures
+    skip == (review_event && bound && (!same_head || processed)),
+))]
+pub(crate) fn skip_review_event(
+    review_event: bool,
+    bound: bool,
+    same_head: bool,
+    processed: bool,
+) -> bool {
+    review_event && bound && (!same_head || processed)
+}
+
+/// A confirmed root-read conflict gets three further scheduled probes. Other failures end the attempt.
+#[cfg_attr(verus_keep_ghost, verus_spec(next => ensures
+    (next == Some(1u8)) == (status == Some(409u16) && previous == 0),
+    (next == Some(2u8)) == (status == Some(409u16) && previous == 1),
+    (next == Some(3u8)) == (status == Some(409u16) && previous == 2),
+    next.is_none() == (status != Some(409u16) || previous >= 3),
+))]
+pub(crate) fn next_initial_probe(status: Option<u16>, previous: u8) -> Option<u8> {
+    match (status, previous) {
+        (Some(409), 0..=2) => Some(previous + 1),
+        _ => None,
+    }
+}
+
+/// Readback after an expected-head write stays within its eight-second budget.
 #[cfg_attr(verus_keep_ghost, verus_spec(offset => ensures
     (offset == Some(3_500u64)) == (pending && retry == 0),
     (offset == Some(5_250u64)) == (pending && retry == 1),
@@ -745,6 +834,14 @@ pub(crate) fn asset_integrity(length: usize, expected: usize, digest: bool) -> b
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (capacity >= used as int + chunk)))]
 pub(crate) fn body_fits(used: usize, chunk: usize, capacity: usize) -> bool {
     used <= capacity && chunk <= capacity - used
+}
+
+/// A stored GitHub file must fit the shared cache and match its scoped checksum.
+#[cfg_attr(verus_keep_ghost, verus_spec(valid => ensures
+    valid == (bytes <= capacity && checksum_matches),
+))]
+pub(crate) fn cached_file_valid(bytes: usize, capacity: usize, checksum_matches: bool) -> bool {
+    body_fits(0, bytes, capacity) && checksum_matches
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (path && regular && base64)))]

@@ -198,7 +198,7 @@ impl PullAuthor {
 }
 
 #[derive(Deserialize)]
-struct CanonicalPull {
+pub(super) struct CanonicalPull {
     #[serde(flatten)]
     pull: RunPull,
     user: PullAuthor,
@@ -273,8 +273,71 @@ impl Attempt<'_> {
         Ok(run)
     }
 
-    // verus-boundary 87abd8ffc4f0ac43413203756ce2168d7e09d87f1d6dc037213a02b3ee115fbf Retrieves the signed workflow and GraphQL check suite before persisting its source snapshot.
-    pub async fn capture_source(&self, app: &App, signed_workflow: u64) -> Result<StatusCode> {
+    // verus-boundary 5c07f50872460a226b98381ba6671dd602c81c5279d0bc1f408d4c044df2fb23 Serializes the frozen binding, repository name, signed workflow ID and verified suite in a stable order for SHA-256.
+    fn source_confirmation(&self, workflow: u64, source: &Document) -> Result<String> {
+        let bytes = mongodb::bson::serialize_to_vec(&doc! {
+            "registration": self.inbox_binding(),
+            "repository": self.slug,
+            "workflowId": workflow.to_string(),
+            "source": source,
+        })
+        .map_err(|_| BAD_REGISTRY)?;
+        Ok(hash(&bytes))
+    }
+
+    // verus-boundary 5560f9807c1bfa29d4a9ee1c68876b09597d2904bfb49770a231b241a107d44b Reads a small projection of an unexpired or archived attempt and compares its stored source to the confirmation written after verification.
+    async fn confirmed_source(&self, app: &App, workflow: u64, head: Option<&str>) -> Result<bool> {
+        let mut filter = self.inbox_binding();
+        filter.extend(doc! {
+            "_id": self.key(),
+            "workflowId": workflow.to_string(),
+            "workflowSourceConfirmation": {"$type": "string"},
+            "workflowSource.workflowRun.event": "pull_request",
+            "$or": [
+                {"expiresAt": {"$gt": DateTime::now()}},
+                {
+                    "expiresAt": {"$exists": false},
+                    "verifiedReceipt.citation.runId": self.run.to_string(),
+                    "verifiedReceipt.citation.runAttempt": self.attempt,
+                    "verifiedReceipt.archive": {"$type": "binData"}
+                }
+            ]
+        });
+        if let Some(head) = head {
+            filter.insert("workflowSource.commit.oid", head);
+        }
+        let Some(saved) = app
+            .store
+            .proof_attempts()
+            .await?
+            .find_one(filter)
+            .projection(doc! {"_id": 0, "workflowSource": 1, "workflowSourceConfirmation": 1})
+            .await?
+        else {
+            return Ok(false);
+        };
+        let Ok(source) = saved.get_document("workflowSource") else {
+            return Ok(false);
+        };
+        let Some(Bson::String(confirmation)) = saved.get("workflowSourceConfirmation") else {
+            return Ok(false);
+        };
+        Ok(policy::confirmed_source(
+            confirmation,
+            &self.source_confirmation(workflow, source)?,
+        ))
+    }
+
+    // verus-boundary 1c808ef6b1ab12cbf63d9db5e324061f09f7d725a90cc01cd9b35b448a9e534d Retrieves the signed workflow and GraphQL check suite before persisting its source snapshot.
+    pub async fn capture_source(
+        &self,
+        app: &App,
+        signed_workflow: u64,
+        head: Option<&str>,
+    ) -> Result<StatusCode> {
+        if self.confirmed_source(app, signed_workflow, head).await? {
+            return Ok(StatusCode::ACCEPTED);
+        }
         let Ok(access) = app
             .problem_provisioner
             .proof_access(&self.registration.installation_id, self.repository)
@@ -308,7 +371,7 @@ impl Attempt<'_> {
         })
     }
 
-    // verus-boundary a409e6ccb4706d6a70ae52ba1efb0e9de8e2beb648251b4fd94be586a46d03f5 Writes an exact source binding to the MongoDB attempt document after validating the returned suite.
+    // verus-boundary 32acb7fe1e0e2ae39607d9709beaa0399daa99f4ef83f67a0e9d99daecc52f0d Writes an exact source binding to the MongoDB attempt document after validating the returned suite.
     async fn persist_source(&self, app: &App, run: &Run, suite: &Suite) -> Result<bool> {
         let source = serialize_to_document(suite).map_err(|_| BAD_REGISTRY)?;
         let mut filter = self.inbox_binding();
@@ -321,11 +384,19 @@ impl Attempt<'_> {
                 {"workflowSource": &source},
             ],
         });
+        let mut update = Document::new();
+        if can_capture_source(Some(&run.path), Some(&run.event)) {
+            update.insert(
+                "workflowSourceConfirmation",
+                self.source_confirmation(run.workflow_id, &source)?,
+            );
+        }
+        update.insert("workflowSource", source);
         let saved = app
             .store
             .proof_attempts()
             .await?
-            .update_one(filter, doc! { "$set": {"workflowSource": source} })
+            .update_one(filter, doc! { "$set": update })
             .await?;
         Ok(saved.matched_count == 1)
     }
@@ -355,7 +426,39 @@ impl Attempt<'_> {
         Ok(self.verify_receipt(app, access, run).await)
     }
 
-    // verus-boundary 1ed70a244bc190809c7d727075b647b331402e1548c3e588f71fa4c6a8f71722 Downloads the named artifact and reads its archive, then assembles BSON citations for the verified target.
+    // verus-boundary dfb62856366fb284c9fd48b6da25b036f4e3ad851d89469109dfd45e73393e44 Fetches the frozen registry by numeric repository ID and full Git SHA, validating bounded raw JSON before sharing the bytes.
+    async fn frozen_registry(&self, access: &ProofAccess<'_>) -> Verification<Registry> {
+        let revision = &self.registration.baseline_sha;
+        let mut decoded = None;
+        let fetch = async {
+            let request = access
+                .raw(&format!(
+                    "repositories/{}/contents/{TARGET_REGISTRY}",
+                    self.repository
+                ))
+                .query(&[("ref", revision)]);
+            let response = provider_response(request, StatusCode::OK, "github_unavailable").await?;
+            let diagnostic =
+                ResponseDiagnostics::new(FailureCode::TargetReadUnavailable, &response);
+            let (registry, bytes) = decode_provider_json(response, &diagnostic, None).await?;
+            decoded = Some(registry);
+            Ok(bytes)
+        };
+        let shared = access
+            .pinned_file(self.repository, revision, TARGET_REGISTRY, async {
+                fetch.await.map_err(github::Failure::proof_read)
+            })
+            .await
+            .map_err(|error| {
+                policy::registry_read_reason(error.proof_read_reason().unwrap_or(""))
+            })?;
+        match decoded {
+            Some(registry) => Ok(registry),
+            None => serde_json::from_slice(&shared).map_err(|_| "invalid_github_response"),
+        }
+    }
+
+    // verus-boundary 248da8233e9a4e06e31d2d9697bde843ffd60bc42ad53baee5cfee4edabbdd38 Downloads the named artifact and reads its archive, then assembles BSON citations for the verified target.
     async fn verify_receipt(
         &self,
         app: &App,
@@ -366,16 +469,13 @@ impl Attempt<'_> {
         let (upload, artifacts, registry) = tokio::try_join!(
             self.upload_step(access, run),
             self.artifacts(access),
-            json::<Registry>(
-                access
-                    .raw(&format!("repos/{}/contents/{TARGET_REGISTRY}", self.slug))
-                    .query(&[("ref", self.registration.baseline_sha.as_str())])
-            )
+            Box::pin(self.frozen_registry(access))
         )?;
         let artifact = artifacts.original(self, run, &upload)?;
         let bytes = download(access, &app.http, self.slug, artifact).await?;
         if upload.policy_upgrade {
-            let identity = check_upgrade_archive(self, run, pull, &registry, &bytes)?;
+            let (bytes, parsed) = decode_artifact(bytes, read_upgrade_entries).await?;
+            let identity = check_upgrade_archive(self, run, pull, &registry, parsed)?;
             artifacts.check_name(artifact, identity.pull_request, self.attempt, true)?;
             let (topic, _) = self
                 .check_topic(access, run, pull, &identity, &upload)
@@ -406,7 +506,8 @@ impl Attempt<'_> {
             }
             return Ok((citation, bytes));
         }
-        let (evidence, verdict) = check_archive(self, run, pull, registry, &bytes)?;
+        let (bytes, parsed) = decode_artifact(bytes, read_proof_entries).await?;
+        let (evidence, verdict) = check_archive(self, run, pull, registry, parsed)?;
         let number = evidence.identity.pull_request;
         artifacts.check_name(artifact, number, self.attempt, run.topic_workflow())?;
         let (topic, created_at) = if run.topic_workflow() {
@@ -611,8 +712,8 @@ impl Attempt<'_> {
         Ok((next, None))
     }
 
-    // verus-boundary db25a73a9dc293203684e7f6141310f91526094237428e55478458258587efae Retrieves the numbered GitHub pull and decodes its canonical metadata.
-    async fn fetch_pull(
+    // verus-boundary bac7ed65571ac6bb5e9ca7c38f8dae2502e68a25d267ed630c0c5970e3a4b902 Retrieves the numbered GitHub pull and decodes its canonical metadata.
+    pub(super) async fn fetch_pull(
         &self,
         access: &ProofAccess<'_>,
         number: u64,
@@ -654,7 +755,7 @@ impl Attempt<'_> {
         Ok(())
     }
 
-    // verus-boundary 4849e0fa41b6bc1288d20dcd22ce290f4fdfa5e0e3f7d9e838dca19dae12dcea Writes the merge-evidence status to GitHub for this exact run and commit.
+    // verus-boundary c8c10b2f46d01a06218e94902cc4c6b39152f7c3608222c00dae64edf3c6fea5 Writes the merge-evidence status to GitHub for this exact run and commit.
     pub async fn publish_merge_status(
         &self,
         app: &App,
@@ -663,11 +764,13 @@ impl Attempt<'_> {
         previously_approved: Option<&str>,
     ) -> Verification<String> {
         let evidence = self.merge_evidence(citation)?;
+        let pull = self.fetch_pull(access, evidence.number).await?;
         let merge = self
             .current_merge_candidate(
                 app,
                 access,
                 &evidence,
+                &pull,
                 citation.get_str("verdict").ok() == Some(POLICY_UPGRADE),
             )
             .await?;
@@ -735,12 +838,13 @@ impl Attempt<'_> {
         })
     }
 
-    // verus-boundary cf1560cce11a5b33307689ac3e44e1069154275355a8af72d810cecd02aa9812 Reads the current pull, main ref and candidate commit from GitHub and validates their checked tree.
+    // verus-boundary 20fe59a6f245a3d0fa4994409ebb808c8f051abdb0e136541fd918c985648670 Reads the current pull, main ref and candidate commit from GitHub and validates their checked tree.
     pub(super) async fn current_merge_candidate(
         &self,
         app: &App,
         access: &ProofAccess<'_>,
         evidence: &MergeEvidence,
+        pull: &CanonicalPull,
         policy_upgrade: bool,
     ) -> Verification<String> {
         let MergeEvidence {
@@ -750,8 +854,7 @@ impl Attempt<'_> {
             base,
         } = evidence;
         let (number, head, base) = (*number, head.as_str(), base.as_str());
-        let pull = self.fetch_pull(access, number).await?;
-        topic.check(&pull, self, number, base, head)?;
+        topic.check(pull, self, number, base, head)?;
         let merge = pull.test_merge_sha()?;
         if merge == head || merge == base {
             return Err("merge_candidate_mismatch");
@@ -789,19 +892,19 @@ impl Attempt<'_> {
         Ok(merge.to_owned())
     }
 
-    // verus-boundary bc3ad9790897224646e86983fc2d78447bfdcd2fd5b021342f75017968ca3056 Retrieves GitHub merge and ancestry records and checks the candidate against the captured base and head.
+    // verus-boundary c1bd5a7af2cc54b58c416276c41064cab466e112c8070b48026014da15d62376 Retrieves GitHub merge and ancestry records and checks the candidate against the captured base and head.
     pub(super) async fn landed_merge(
         &self,
         access: &ProofAccess<'_>,
         evidence: &MergeEvidence,
+        canonical: &CanonicalPull,
     ) -> Verification<Option<String>> {
-        let canonical = self.fetch_pull(access, evidence.number).await?;
         if canonical.merged != Some(true) {
             return Ok(None);
         }
         evidence
             .topic
-            .check_identity(&canonical, self, evidence.number, &evidence.head)?;
+            .check_identity(canonical, self, evidence.number, &evidence.head)?;
         let landed = canonical
             .merge_commit_sha
             .as_deref()
@@ -871,7 +974,7 @@ impl Attempt<'_> {
     }
 }
 
-// verus-boundary 20050a8f6a9107e290f34fc87d7cb122f6d13282d6a5fb325c7e41a5ba5f9ae1 Sends the prepared GitHub merge request and decodes its HTTP status, merge flag and reported commit.
+// verus-boundary 5ff6ca8a28eef94f9f4e37b6dfd5a05f6f17cf6f8cfd19c0e7af0577878476d3 Sends the prepared GitHub merge request and decodes its HTTP status, merge flag and reported commit.
 pub(super) async fn send_merge(request: RequestBuilder) -> MergeRequest {
     let code = FailureCode::ProofRulesetUnavailable;
     let Ok(response) = github::send_proof_request(request, code).await else {
@@ -880,7 +983,9 @@ pub(super) async fn send_merge(request: RequestBuilder) -> MergeRequest {
     match github::expect_status(response, StatusCode::OK, code).await {
         Ok(response) => {
             let diagnostic = ResponseDiagnostics::new(code, &response);
-            if let Ok(result) = decode_provider_json::<Value>(response, &diagnostic, None).await {
+            if let Ok((result, _)) =
+                decode_provider_json::<Value>(response, &diagnostic, None).await
+            {
                 if result["merged"] == true {
                     if let Some(sha) = result["sha"].as_str().filter(|value| sha(value)) {
                         return MergeRequest::Reported(sha.to_owned());
@@ -940,19 +1045,19 @@ pub(super) async fn protected_main(
 }
 
 impl Registration {
-    // verus-boundary 212d168de42af37739bf7750742a5a1c1e82df909c422ed27b68d9122d13553d Collects GitHub pull numbers before making conditional closure requests to avoid pagination shifts.
+    // verus-boundary 5cfdca216e81ec2ee77b1401423167c3ce52e51d5cb6fddbbe34733d6176a968 Collects GitHub pull numbers before making conditional closure requests to avoid pagination shifts.
     pub(super) async fn close_ineligible_pulls(
         &self,
         access: &ProofAccess<'_>,
         slug: &str,
         repository: u64,
         owner: &str,
-        number: Option<u64>,
+        selected: Option<&[u64]>,
     ) -> Verification<()> {
         let path = format!("repos/{slug}/pulls");
         let mut numbers = Vec::new();
-        if let Some(number) = number {
-            numbers.push(number);
+        if let Some(selected) = selected {
+            numbers.extend_from_slice(selected);
         } else {
             // Finish pagination before closing anything so our writes cannot shift a page.
             for page in 1_u64.. {
@@ -1949,14 +2054,15 @@ pub(super) fn stamp(value: Option<&str>) -> Option<OffsetDateTime> {
     OffsetDateTime::parse(value?, &Rfc3339).ok()
 }
 
-// verus-boundary 414895aab7c8c32761b847f78205591e82c269916833e2f3c97a21eec5b680c6 Fetches an HTTP 200 response and deserializes the requested GitHub response type.
+// verus-boundary 9381cd4bf33a7fcaab123d71a64c387e8d0b38bb92f8d822eff32b067b9986da Fetches an HTTP 200 response and deserializes the requested GitHub response type.
 async fn json<T: DeserializeOwned>(request: RequestBuilder) -> Verification<T> {
     let response = provider_response(request, StatusCode::OK, "github_unavailable").await?;
     let diagnostic = ResponseDiagnostics::new(FailureCode::TargetReadUnavailable, &response);
-    decode_provider_json(response, &diagnostic, None).await
+    let (value, _) = decode_provider_json(response, &diagnostic, None).await?;
+    Ok(value)
 }
 
-// verus-boundary 18b2890b47d93d519d48d2cf6f853bac95c0b3209e732333e88a5fa27afafa9e Reads a GraphQL response and its operation-specific error envelope before returning typed data.
+// verus-boundary 3e80038d3cf5c3591036c47e2e09cdc1479e8c64c3555268073e50d515fa149e Reads a GraphQL response and its operation-specific error envelope before returning typed data.
 async fn graphql<T: DeserializeOwned>(
     request: RequestBuilder,
     operation: &'static str,
@@ -1971,7 +2077,7 @@ async fn graphql<T: DeserializeOwned>(
     )
     .await?;
     let mut diagnostic = ResponseDiagnostics::new(FailureCode::TargetReadUnavailable, &response);
-    let result = decode_provider_json(response, &diagnostic, Some(operation)).await?;
+    let (result, _) = decode_provider_json(response, &diagnostic, Some(operation)).await?;
     if let Some(errors) = errors(&result) {
         diagnostic
             .note_reported_rate_limit(errors.iter().find_map(github::github_reason))
@@ -1987,21 +2093,22 @@ async fn graphql<T: DeserializeOwned>(
     Ok(result)
 }
 
-// verus-boundary 5083d43e84370eeee81bf6bf5b1c4bb94fbf9dd3b0d3aa5d3a005b4528f7ce85 Reads bounded response bytes, invokes Serde and records GitHub response diagnostics on failure.
+// verus-boundary bdb59ada88d4367ca29dac95c16d7b0ee25b48ccc56fbe891c4f7f0dc551ef16 Reads bounded response bytes, invokes Serde and records GitHub response diagnostics on failure.
 async fn decode_provider_json<T: DeserializeOwned>(
     response: reqwest::Response,
     diagnostic: &ResponseDiagnostics,
     operation: Option<&str>,
-) -> Verification<T> {
+) -> Verification<(T, Vec<u8>)> {
     let bytes = read_bounded(response, MAX_JSON)
         .await
         .inspect_err(|failure| {
             diagnostic.log(StatusCode::OK, operation, failure, None);
         })?;
-    serde_json::from_slice(&bytes).map_err(|_| {
+    let value = serde_json::from_slice(&bytes).map_err(|_| {
         diagnostic.log(StatusCode::OK, operation, "decode_failed", None);
         "invalid_github_response"
-    })
+    })?;
+    Ok((value, bytes))
 }
 
 // verus-boundary 2b090e4db20cfde8fe1332518b9b8202b8e8764b0b017acd98a1e148d3cbf0e9 Forwards a GitHub request with the expected status to provider_response_for.
@@ -2252,16 +2359,25 @@ fn migration_checker(revision: &str) -> policy::Checker {
         .unwrap_or(policy::Checker::Unknown)
 }
 
-// verus-boundary ae42ab90a05a4e6a67a364a70408d0fd7ce8ef96db6c344e74dc477de6b3f72d Opens the maintenance ZIP, decodes plan and elaboration JSON and compares evidence with the installed checker and registration.
-fn check_upgrade_archive(
-    attempt: &Attempt<'_>,
-    run: &Run,
-    pull: Option<&RunPull>,
-    registry: &Registry,
-    bytes: &[u8],
-) -> Verification<Identity> {
+// verus-boundary e175aec655ad60afa1f30b03e99c5ade21f22165dc3d34065ef389d3165ae0ce Runs bounded ZIP decompression and JSON decoding on Tokio's blocking pool and returns the same owned archive for receipt persistence.
+async fn decode_artifact<T: Send + 'static>(
+    bytes: Vec<u8>,
+    decode: impl FnOnce(&[u8]) -> Verification<T> + Send + 'static,
+) -> Verification<(Vec<u8>, T)> {
+    tokio::task::spawn_blocking(move || {
+        let parsed = decode(&bytes)?;
+        Ok((bytes, parsed))
+    })
+    .await
+    .map_err(|_| "artifact_unavailable")?
+}
+
+// verus-boundary 98ed645b05fb7ef6cc2ae025709495d55a68e0ac1e8b16fb5bad3283e62eadc5 Reads bounded maintenance ZIP entries and decodes the plan and elaboration JSON.
+fn read_upgrade_entries(bytes: &[u8]) -> Verification<(Plan, Value)> {
     let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|_| INVALID_UPGRADE)?;
-    if zip.len() != 2 || zip.has_overlapping_files().map_err(|_| INVALID_UPGRADE)? {
+    if !policy::receipt_archive_members(true, zip.len())
+        || zip.has_overlapping_files().map_err(|_| INVALID_UPGRADE)?
+    {
         return Err(INVALID_UPGRADE);
     }
     let plan: Plan = serde_json::from_slice(&entry(&mut zip, "plan.json", MAX_JSON)?)
@@ -2269,6 +2385,18 @@ fn check_upgrade_archive(
     let elaboration: Value =
         serde_json::from_slice(&entry(&mut zip, "proof-output/elaboration.json", MAX_JSON)?)
             .map_err(|_| INVALID_UPGRADE)?;
+    Ok((plan, elaboration))
+}
+
+// verus-boundary c043d3bdf95951c7bf287fbe90caab26504cb7e08c69f62bf0f91ed7205ced85 Binds the decoded maintenance plan and elaboration to the installed checker and registration.
+fn check_upgrade_archive(
+    attempt: &Attempt<'_>,
+    run: &Run,
+    pull: Option<&RunPull>,
+    registry: &Registry,
+    entries: (Plan, Value),
+) -> Verification<Identity> {
+    let (plan, elaboration) = entries;
     let identity = plan.identity;
     let id = &attempt.registration.target_id;
     let target_digest = &attempt.registration.target_digest;
@@ -2537,17 +2665,13 @@ fn compiled_library_matches(
         })
 }
 
-// verus-boundary e57a4906f03326e7da058521040c91c645223cac164f0834b10333f7224a128d Reads the original ZIP and mathesis outputs, compares plan, kernel and comparison evidence with the registered target and applies kernel_evidence.
-fn check_archive(
-    attempt: &Attempt<'_>,
-    run: &Run,
-    pull: Option<&RunPull>,
-    registry: Registry,
-    bytes: &[u8],
-) -> Verification<(Receipt, ProofVerdict)> {
+// verus-boundary 2e857be60ddd8a80d8b7a45c897db5552f55ddf8b16dc681e2453b0a4c85b528 Reads bounded proof ZIP entries, decodes the plan and receipt, and hashes the decompressed kernel log.
+fn read_proof_entries(bytes: &[u8]) -> Verification<(Plan, Receipt, String)> {
     let invalid = "invalid_original_artifact";
     let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|_| invalid)?;
-    if zip.len() != 3 || zip.has_overlapping_files().map_err(|_| invalid)? {
+    if !policy::receipt_archive_members(false, zip.len())
+        || zip.has_overlapping_files().map_err(|_| invalid)?
+    {
         return Err(invalid);
     }
     let plan: Plan =
@@ -2556,6 +2680,18 @@ fn check_archive(
         serde_json::from_slice(&entry(&mut zip, "proof-output/receipt.json", MAX_JSON)?)
             .map_err(|_| invalid)?;
     let log = entry(&mut zip, "proof-output/kernel.log", MAX_LOG)?;
+    Ok((plan, receipt, hash(&log)))
+}
+
+// verus-boundary 4365bf8550eaa3a64ddb9b2c40913988c42eed12e46b94daf4a9248704c787e9 Binds the decoded plan, hashed kernel log and comparison evidence to the registered target and applies kernel_evidence.
+fn check_archive(
+    attempt: &Attempt<'_>,
+    run: &Run,
+    pull: Option<&RunPull>,
+    registry: Registry,
+    entries: (Plan, Receipt, String),
+) -> Verification<(Receipt, ProofVerdict)> {
+    let (plan, receipt, log_digest) = entries;
     let [shard] = plan.shards.as_slice() else {
         return Err("target_binding_mismatch");
     };
@@ -2636,7 +2772,7 @@ fn check_archive(
             sandboxed: comparison.sandboxed,
             lean_kernel: comparison.lean_kernel,
             nanoda: comparison.nanoda,
-            log_bound: comparison.report_digest == hash(&log),
+            log_bound: comparison.report_digest == log_digest,
         })
     {
         return Err("receipt_evidence_mismatch");
@@ -2647,7 +2783,7 @@ fn check_archive(
     Ok((receipt, verdict))
 }
 
-// verus-boundary 97ce8e20734e76c86f41e7f6b880e7b2044ee7af5cc0cd306597a025e4b2c4cc Reads the named ZIP entry with its declared size and enforces the byte-read cap.
+// verus-boundary e5bae5f05e073841187da1eada9566a3cb7d6290944d5991f09d8534a94fe98e Reads the named ZIP entry with its declared size and enforces the byte-read cap.
 fn entry(
     zip: &mut zip::ZipArchive<Cursor<&[u8]>>,
     name: &str,
@@ -2655,7 +2791,8 @@ fn entry(
 ) -> Verification<Vec<u8>> {
     let invalid = "invalid_original_artifact";
     let file = zip.by_name(name).map_err(|_| invalid)?;
-    if !file.is_file() || file.is_symlink() || file.size() == 0 || file.size() > limit as u64 {
+    if !policy::receipt_entry_allowed(file.is_file(), file.is_symlink(), file.size(), limit as u64)
+    {
         return Err(invalid);
     }
     let size = file.size() as usize;
@@ -3082,7 +3219,13 @@ mod kind_tests {
             zip.write_all(&contents).unwrap();
         }
         let bytes = zip.finish().unwrap().into_inner();
-        check_archive(&attempt, &run, Some(pull), registry, &bytes)
-            .map(|(_, verdict)| verdict.as_str().to_owned())
+        check_archive(
+            &attempt,
+            &run,
+            Some(pull),
+            registry,
+            read_proof_entries(&bytes)?,
+        )
+        .map(|(_, verdict)| verdict.as_str().to_owned())
     }
 }

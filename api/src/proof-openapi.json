@@ -84,7 +84,7 @@
   "/api/github/webhook": {
     "post": {
       "operationId": "githubProofWebhook",
-      "summary": "Receive signed GitHub workflow events",
+      "summary": "Receive signed GitHub workflow and pull request events",
       "description": "GitHub App and repository hooks use distinct HMAC secrets. The portal records the pinned proof workflow source on in_progress and verifies the original receipt on successful completion. A repository-signed paper-publish completion can trigger verification of a pending target.",
       "security": [{ "GitHubWebhookHmac": [] }],
       "parameters": [
@@ -95,7 +95,7 @@
         "content": { "application/json": { "schema": { "type": "object" } } }
       },
       "responses": {
-        "202": { "description": "The publisher completion, proof attempt or verified proof source was durably recorded. Publisher target verification continues after acknowledgement." },
+        "202": { "description": "The portal durably recorded the publisher completion, proof attempt, verified proof source or pending pull request check. PR eligibility and publisher target verification run after acknowledgement." },
         "204": { "description": "The signed delivery did not match an eligible event or required no change." },
         "400": { "description": "The signed workflow event was malformed or internally inconsistent." },
         "401": { "description": "The request signature was missing or invalid." },

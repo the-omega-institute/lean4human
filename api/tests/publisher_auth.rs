@@ -1233,8 +1233,10 @@ async fn proof_merge_reconciles_the_original_request_without_sending_it_twice() 
 
     let landed = Arc::new(AtomicBool::new(false));
     let writes = Arc::new(AtomicUsize::new(0));
+    let pull_reads = Arc::new(AtomicUsize::new(0));
     let provider = MockServer::start(Router::new().route("/keys", get(jwks)).fallback({
         let (landed, writes) = (landed.clone(), writes.clone());
+        let pull_reads = pull_reads.clone();
         move |request: axum::extract::Request| async move {
             let path = request.uri().path();
             let method = request.method().clone();
@@ -1297,6 +1299,7 @@ async fn proof_merge_reconciles_the_original_request_without_sending_it_twice() 
                 request.headers()["authorization"],
                 if relative.starts_with("/rulesets") { "Bearer admin" } else { "Bearer read" }
             );
+            if relative == "/pulls/4" { pull_reads.fetch_add(1, Ordering::Relaxed); }
             let done = landed.load(Ordering::Relaxed);
             let proof_rules = [
                 json!({"type":"deletion"}),
@@ -1471,6 +1474,8 @@ async fn proof_merge_reconciles_the_original_request_without_sending_it_twice() 
     }}).await.unwrap();
     assert_eq!(crate::proofs::process_pending(&app).await.unwrap(), 1);
     assert_eq!(writes.load(Ordering::Relaxed), 1);
+    // Initial state, candidate recheck, guarded write precondition, then uncertain-write readback.
+    assert_eq!(pull_reads.load(Ordering::Relaxed), 4);
     assert_eq!(send(3, Body::empty()).await.0, StatusCode::CONFLICT);
     assert_eq!(
         send(2, Body::empty()).await.0,

@@ -51,8 +51,34 @@ fn review_evidence(excerpt: &str) -> Value {
     })
 }
 
+// Run the router in its own task, as a server would. The publication scenario
+// can then wait without adding its full stack frame to the handler's call stack.
+async fn admin_request(
+    app: &App,
+    method: M,
+    path: &str,
+    headers: &HeaderMap,
+    body: Value,
+    status: u16,
+) -> Value {
+    let app = app.clone();
+    let path = path.to_owned();
+    let headers = headers.clone();
+    tokio::spawn(async move { expect(&app, method, &path, &headers, body, status).await })
+        .await
+        .unwrap()
+}
+
+async fn verify_pending_publishers(app: &App) {
+    let app = app.clone();
+    tokio::spawn(async move { app.problem_provisioner.verify_pending_publishers().await })
+        .await
+        .unwrap()
+        .unwrap();
+}
+
 async fn publish_revision(a: &App, h: &HeaderMap, path: &str, revision: i64, status: u16) -> Value {
-    expect(a, M::POST, path, h, json!({"revision": revision}), status).await
+    admin_request(a, M::POST, path, h, json!({"revision": revision}), status).await
 }
 
 fn enable_proxy(env: &mut Settings) {
@@ -1571,6 +1597,7 @@ enum PublicationPath {
 }
 
 async fn admin_publication(scenario: PublicationPath) {
+    use self::admin_request as expect;
     use crate::provisioning::tests as github;
     use github::target_tests::{BOUND, STATEMENT};
     use tokio::sync::Mutex as AsyncMutex;
@@ -2413,7 +2440,7 @@ async fn admin_publication(scenario: PublicationPath) {
                 ("head_sha", json!("invalid-head")),
                 ("head_repository", json!({"id":42})),
                 ("status", json!("in_progress")),
-                ("conclusion", json!("failure")),
+                ("conclusion", json!("cancelled")),
             ] {
                 let mut unrelated = skipped.clone();
                 unrelated["workflow_run"][field] = value;
@@ -2510,6 +2537,36 @@ async fn admin_publication(scenario: PublicationPath) {
                 );
             }
 
+            let object = ObjectId::parse_str(id).unwrap();
+            let same_topic = doc! {"_id":object};
+            let saved = records.find_one(same_topic.clone()).await.unwrap().unwrap();
+            let wait = saved
+                .get_document("provisioning")
+                .unwrap()
+                .get_document("reviewWait")
+                .unwrap();
+            assert_eq!(wait.get_str("head").unwrap(), head);
+            assert_eq!(wait.get_i64("pull").unwrap(), 3);
+            let requests = github_state.lock().await.provider_requests;
+            let replica = connect().await;
+            tokio::spawn(async move { replica.problem_provisioner.resume_paper(object).await })
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(github_state.lock().await.provider_requests, requests);
+            // An acknowledged redelivery and a delayed event for a superseded head need no GitHub read.
+            for duplicate in [&skipped, &old_head] {
+                assert_eq!(deliver(&restarted, duplicate, secret).await, 202);
+                assert_eq!(actor.ask(VerifyPublisherInbox).await.unwrap(), None);
+            }
+            assert_eq!(github_state.lock().await.provider_requests, requests);
+            // Simulate one lost maintenance delivery. Only an expired wait starts a recovery read.
+            records.update_one(same_topic, doc! {"$set":{"provisioning.reviewWait.dueAt":mongodb::bson::DateTime::from_millis(0)}}).await.unwrap();
+            assert_eq!(actor.ask(VerifyPublisherInbox).await.unwrap(), None);
+            let after_due = github_state.lock().await.provider_requests;
+            assert!(after_due > requests);
+            assert_eq!(actor.ask(VerifyPublisherInbox).await.unwrap(), None);
+            assert_eq!(github_state.lock().await.provider_requests, after_due);
             // The scoped GitHub read still reports the maintenance run as skipped.
             let mut reported_success = skipped;
             reported_success["workflow_run"]["conclusion"] = json!("success");
@@ -2574,19 +2631,26 @@ async fn admin_publication(scenario: PublicationPath) {
             completed["workflow_run"]["event"] = json!("pull_request_target");
             completed["workflow_run"]["path"] = json!(".github/workflows/paper-proof.yml");
             completed["workflow_run"]["head_branch"] = json!(branch);
-            {
+            completed["workflow_run"]["id"] = example["run"]["id"].clone();
+            completed["workflow_run"]["run_attempt"] = example["run"]["run_attempt"].clone();
+            completed["workflow_run"]["workflow_id"] = json!(72);
+            completed["workflow_run"]["conclusion"] = example["run"]["conclusion"].clone();
+            let requests = {
                 let mut mock = github_state.lock().await;
+                completed["workflow_run"]["head_sha"] = json!(mock.target.review_pr().1);
                 mock.target.review_check_complete = true;
                 mock.target.review_check_failed = true;
                 mock.target.failed_run = example["run"]["id"].as_u64().unwrap();
                 mock.target.failed_log = "infrastructure failure".into();
-            }
+                mock.provider_requests
+            };
+            let mut stale = completed.clone();
+            stale["workflow_run"]["head_sha"] = json!(github::target_tests::REVIEW_PACKET);
+            assert_eq!(deliver(&restarted, &stale, secret).await, 202);
+            verify_pending_publishers(&restarted).await;
+            assert_eq!(github_state.lock().await.provider_requests, requests);
             assert_eq!(deliver(&restarted, &completed, secret).await, 202);
-            restarted
-                .problem_provisioner
-                .verify_pending_publishers()
-                .await
-                .unwrap();
+            verify_pending_publishers(&restarted).await;
             let state = &example["state"];
             records
                 .update_one(
@@ -2733,7 +2797,9 @@ async fn admin_publication(scenario: PublicationPath) {
                     mock.target.failed_run = 0;
                     mock.target.review_check_failed = false;
                 }
-                let stale = restarted.problem_provisioner.resume(id);
+                let stale_app = restarted.clone();
+                let stale =
+                    tokio::spawn(async move { stale_app.problem_provisioner.resume(id).await });
                 let correct = async {
                     // An already-running admission has fetched successful job evidence.
                     // A newer failed attempt is now the current evidence for correction.
@@ -2749,7 +2815,7 @@ async fn admin_publication(scenario: PublicationPath) {
                 };
                 let (old_admission, response) = tokio::join!(stale, correct);
                 assert!(matches!(
-                    old_admission,
+                    old_admission.unwrap(),
                     Err(crate::provisioning::ResumeError::Changed)
                 ));
                 assert!(github_state.lock().await.target.original_review_is_open());
@@ -2954,40 +3020,31 @@ async fn admin_publication(scenario: PublicationPath) {
             mock.target.reject_review_merge = scenario == PublicationPath::SourceReview;
         }
         assert_eq!(deliver(&restarted, &completed, secret).await, 202);
-        restarted
-            .problem_provisioner
-            .verify_pending_publishers()
-            .await
-            .unwrap();
+        verify_pending_publishers(&restarted).await;
         if scenario == PublicationPath::SourceReview {
             let rejected = expect(&restarted, M::GET, &path, &h, Value::Null, 200).await;
             assert_eq!(rejected["stage"], "failed");
             assert_eq!(rejected["provisioning"]["httpStatus"], 405);
-            {
+            let reads_before_retry = {
                 let mut mock = github_state.lock().await;
                 assert!(mock.target.original_review_is_open());
                 mock.target.reject_review_merge = false;
                 mock.target.concurrent_review_merge = true;
-            }
+                mock.target.source_commit_reads
+            };
             assert_eq!(deliver(&restarted, &completed, secret).await, 202);
-            restarted
-                .problem_provisioner
-                .verify_pending_publishers()
-                .await
-                .unwrap();
+            verify_pending_publishers(&restarted).await;
             let landed = expect(&restarted, M::GET, &path, &h, Value::Null, 200).await;
             assert_eq!(landed["stage"], "provisioning");
             assert_eq!(landed["provisioning"]["step"], "awaiting_target");
             assert!(landed["provisioning"]["errorCode"].is_null());
-            assert!(!github_state.lock().await.target.original_review_is_open());
+            let mock = github_state.lock().await;
+            assert!(!mock.target.original_review_is_open());
+            assert_eq!(mock.target.source_commit_reads - reads_before_retry, 1);
         }
         github_state.lock().await.target.publish_elaboration();
         assert_eq!(deliver(&restarted, &event, secret).await, 202);
-        restarted
-            .problem_provisioner
-            .verify_pending_publishers()
-            .await
-            .unwrap();
+        verify_pending_publishers(&restarted).await;
         let ready = expect(&restarted, M::GET, &path, &h, Value::Null, 200).await;
         assert_eq!(ready["stage"], "ready", "{ready}");
         if scenario == PublicationPath::SourceReview {
@@ -3198,11 +3255,7 @@ async fn admin_publication(scenario: PublicationPath) {
                 let recovered = recovered.clone();
                 async move {
                     assert_eq!(deliver(&restarted, &input, secret).await, 202);
-                    restarted
-                        .problem_provisioner
-                        .verify_pending_publishers()
-                        .await
-                        .unwrap();
+                    verify_pending_publishers(&restarted).await;
                     assert_eq!(
                         expect(&restarted, M::GET, &path, &h, Value::Null, 200).await,
                         recovered
@@ -3213,15 +3266,17 @@ async fn admin_publication(scenario: PublicationPath) {
             {
                 let mut provider = github_state.lock().await;
                 provider.target.publish_elaboration();
-                provider.target.invalid_publisher = true;
             }
             let mut false_workflow = event.clone();
             false_workflow["workflow_run"]["workflow_id"] = json!(19);
             rejected(false_workflow).await;
+            github_state.lock().await.target.invalid_publisher = true;
             let mut old_head = event.clone();
             old_head["workflow_run"]["head_sha"] = json!(BOUND);
             rejected(old_head.clone()).await;
+            let attempts = github_state.lock().await.publisher_attempt_reads;
             rejected(event.clone()).await;
+            assert_eq!(github_state.lock().await.publisher_attempt_reads, attempts);
             {
                 let mut provider = github_state.lock().await;
                 provider.target.invalid_publisher = false;
@@ -3380,11 +3435,7 @@ async fn admin_publication(scenario: PublicationPath) {
             let tokens = github_state.lock().await.target_read_tokens;
             assert_eq!(deliver(&restarted, &event, secret).await, 204);
             assert_eq!(deliver(&restarted, &old_head, secret).await, 204);
-            restarted
-                .problem_provisioner
-                .verify_pending_publishers()
-                .await
-                .unwrap();
+            verify_pending_publishers(&restarted).await;
             assert_eq!(github_state.lock().await.target_read_tokens, tokens);
             expect(&restarted, M::GET, &path, &h, Value::Null, 200).await
         };
@@ -3549,11 +3600,7 @@ async fn admin_publication(scenario: PublicationPath) {
         restarted.store.db.drop().await.unwrap();
         return;
     }
-    restarted
-        .problem_provisioner
-        .verify_pending_publishers()
-        .await
-        .unwrap();
+    verify_pending_publishers(&restarted).await;
     let second_ready = expect(&restarted, M::GET, &second_path, &h, Value::Null, 200).await;
     assert_eq!(second_ready["stage"], "ready");
     assert_eq!(second_ready["problemId"], second_name);
@@ -3665,10 +3712,7 @@ async fn exercise_public_stats(
         )
         .await;
     assert_eq!(cached["problems"], json!([]));
-    app.problem_provisioner
-        .verify_pending_publishers()
-        .await
-        .unwrap();
+    verify_pending_publishers(app).await;
     let committed = Instant::now();
     tokio::join!(
         visible(
@@ -3790,8 +3834,14 @@ async fn deliver(app: &App, event: &Value, secret: &str) -> u16 {
         format!("sha256={digest}").parse().unwrap(),
     );
     headers.insert("x-github-event", "workflow_run".parse().unwrap());
-    call(app, M::POST, "/api/github/webhook", headers, event.clone())
-        .await
-        .0
-        .as_u16()
+    let app = app.clone();
+    let event = event.clone();
+    tokio::spawn(async move {
+        call(&app, M::POST, "/api/github/webhook", headers, event)
+            .await
+            .0
+            .as_u16()
+    })
+    .await
+    .unwrap()
 }

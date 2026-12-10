@@ -56,10 +56,11 @@ pub(crate) enum Claim {
 }
 
 #[derive(Clone)]
-pub(crate) struct StatsRedis {
+pub(crate) struct SiteRedis {
     client: Client,
     commands: ConnectionManager,
     channel: String,
+    pub(crate) file_prefix: String,
 }
 
 // '*' invalidates the complete view. A bounded JSON array of distinct problem IDs
@@ -158,8 +159,8 @@ redis.call('PUBLISH', ARGV[4], ARGV[5])
 return 1
 "#;
 
-impl StatsRedis {
-    // verus-boundary 308f78d01a14500a443cbef141dd74cb2f25ccff15cacb2c8fa8f34a83e97a27 Construct the namespaced Redis client and connection manager with bounded network deadlines.
+impl SiteRedis {
+    // verus-boundary 8ac887d0fb097b80a31e6ce459aedfb1191f657ae541f1a7e9b818e9a0765cb7 Construct the namespaced Redis client and connection manager with bounded network deadlines.
     pub(crate) fn new(url: &str, database: &str, ca_file: Option<&str>) -> RedisResult<Self> {
         let client = match ca_file {
             Some(path) => Client::build_with_tls(
@@ -195,6 +196,7 @@ impl StatsRedis {
             client,
             commands,
             channel,
+            file_prefix: format!("lean4human:github:files:v1:{index}:{name}"),
         })
     }
 
@@ -203,8 +205,11 @@ impl StatsRedis {
         format!("{}:{kind:?}", self.channel)
     }
 
-    // verus-boundary 0aedc330c2be05c6f047f38398f5b692d9dc30e845238d4c2c50ede4c8805aa2 Run a Redis driver command through the shared connection manager under an outer deadline.
-    async fn execute<T: redis::FromRedisValue>(&self, cmd: &mut redis::Cmd) -> RedisResult<T> {
+    // verus-boundary 607a58dbf8f86b6d862aa354c85308791059435470e0a0d25f3c4fe51386aeef Run a Redis driver command through the shared connection manager under an outer deadline.
+    pub(crate) async fn execute<T: redis::FromRedisValue>(
+        &self,
+        cmd: &mut redis::Cmd,
+    ) -> RedisResult<T> {
         tokio::time::timeout(COMMAND_TIMEOUT, cmd.query_async(&mut self.commands.clone()))
             .await
             .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))?
@@ -412,7 +417,7 @@ fn invalid_reply() -> RedisError {
 }
 
 #[cfg(test)]
-impl StatsRedis {
+impl SiteRedis {
     pub(crate) async fn fixture_bytes(&self, kind: FeedKind) -> usize {
         self.execute(redis::cmd("MEMORY").arg("USAGE").arg(self.key(kind)))
             .await
@@ -434,17 +439,17 @@ mod tests {
     use std::time::Instant;
     use tokio::sync::mpsc;
 
-    fn replicas() -> (StatsRedis, StatsRedis) {
+    fn replicas() -> (SiteRedis, SiteRedis) {
         let url = std::env::var("TEST_REDIS_URL").expect("isolated Redis");
         let name = Uuid::new_v4().to_string();
         let ca = std::env::var("TEST_REDIS_CA_FILE").ok();
         (
-            StatsRedis::new(&url, &name, ca.as_deref()).unwrap(),
-            StatsRedis::new(&url, &name, ca.as_deref()).unwrap(),
+            SiteRedis::new(&url, &name, ca.as_deref()).unwrap(),
+            SiteRedis::new(&url, &name, ca.as_deref()).unwrap(),
         )
     }
 
-    async fn ticket(redis: &StatsRedis, kind: FeedKind) -> Ticket {
+    async fn ticket(redis: &SiteRedis, kind: FeedKind) -> Ticket {
         let Claim::Build(ticket) = redis.claim(kind).await.unwrap() else {
             panic!("expected sole producer");
         };
@@ -453,8 +458,8 @@ mod tests {
 
     #[tokio::test]
     async fn redis_statistics_tls_rejects_insecure_url_and_missing_trust_file() {
-        assert!(StatsRedis::new("rediss://localhost:6379/#insecure", "test", None).is_err());
-        assert!(StatsRedis::new(
+        assert!(SiteRedis::new("rediss://localhost:6379/#insecure", "test", None).is_err());
+        assert!(SiteRedis::new(
             "rediss://localhost:6379/",
             "test",
             Some("/nonexistent-mount/ca.pem")
@@ -546,7 +551,7 @@ mod tests {
         let (producer, subscriber) = replicas();
         let (other, _) = replicas();
         let kind = FeedKind::Ledger;
-        let listen = |r: StatsRedis| {
+        let listen = |r: SiteRedis| {
             let (tx, rx) = mpsc::unbounded_channel();
             (
                 tokio::spawn(async move {
@@ -611,12 +616,12 @@ mod tests {
         let port = url.port().unwrap_or(6379);
         let ca = std::env::var("TEST_REDIS_CA_FILE").ok();
         let namespace = Uuid::new_v4().to_string();
-        let sender = StatsRedis::new(url.as_str(), &namespace, ca.as_deref()).unwrap();
+        let sender = SiteRedis::new(url.as_str(), &namespace, ca.as_deref()).unwrap();
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let (cut, trigger) = oneshot::channel();
         url.set_port(Some(listener.local_addr().unwrap().port()))
             .unwrap();
-        let reader = StatsRedis::new(url.as_str(), &namespace, ca.as_deref()).unwrap();
+        let reader = SiteRedis::new(url.as_str(), &namespace, ca.as_deref()).unwrap();
         // Only this test subscriber is behind the proxy. Drop its first TCP
         // stream and keep the same listener for the replacement subscription.
         let forward = tokio::spawn(async move {

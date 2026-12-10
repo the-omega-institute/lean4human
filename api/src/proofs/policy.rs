@@ -34,16 +34,40 @@ pub fn possible_workflow(path: Option<Workflow>, event: Option<Event>) -> bool {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(wake =>
-    ensures wake <==> completed && (succeeded || skipped) && exact_workflow && pull_target,
+    ensures wake <==> completed && (succeeded || skipped || failed) && exact_workflow && pull_target,
 ))]
 pub fn source_review_wakeup(
     completed: bool,
     succeeded: bool,
     skipped: bool,
+    failed: bool,
     exact_workflow: bool,
     pull_target: bool,
 ) -> bool {
-    completed && (succeeded || skipped) && exact_workflow && pull_target
+    completed && (succeeded || skipped || failed) && exact_workflow && pull_target
+}
+
+/// An outer None ignores the event. An inner None reconciles every open PR.
+#[cfg_attr(verus_keep_ghost, verus_spec(scope =>
+    ensures
+        (scope == Some(None::<u64>)) <==> merged,
+        (scope == Some(Some(number))) <==> !merged && (opened || (edited && !text_only)),
+        scope.is_none() <==> !merged && !opened && (!edited || text_only),
+))]
+pub fn pull_work_scope(
+    merged: bool,
+    opened: bool,
+    edited: bool,
+    text_only: bool,
+    number: u64,
+) -> Option<Option<u64>> {
+    if merged {
+        Some(None)
+    } else if opened || (edited && !text_only) {
+        Some(Some(number))
+    } else {
+        None
+    }
 }
 
 pub enum SourceReviewHead {
@@ -64,6 +88,36 @@ pub fn source_review_head(event_matches_ref: bool, pull_matches_ref: bool) -> So
         (true, false) => SourceReviewHead::AwaitingPull,
         (true, true) => SourceReviewHead::Current,
     }
+}
+
+/// Only an identical digest of the previously verified frozen binding and suite can suppress a provider read.
+#[cfg_attr(verus_keep_ghost, verus_spec(confirmed =>
+    ensures confirmed <==> stored@ == computed@,
+))]
+pub fn confirmed_source(stored: &String, computed: &String) -> bool {
+    String::eq(stored, computed)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(valid => ensures
+    valid == (repository == Some(actual_repository) && number == Some(actual_number) && actual_repository > 0 && actual_number > 0),
+))]
+pub fn attribution_source(
+    repository: Option<u64>,
+    number: Option<u64>,
+    actual_repository: u64,
+    actual_number: u64,
+) -> bool {
+    repository == Some(actual_repository)
+        && number == Some(actual_number)
+        && actual_repository > 0
+        && actual_number > 0
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(at => requires delay >= 0, ensures
+    at as int == if now as int + delay as int <= i64::MAX { now as int + delay as int } else { i64::MAX as int },
+))]
+pub fn attribution_retry_at(now: i64, delay: i64) -> i64 {
+    now.checked_add(delay).unwrap_or(i64::MAX)
 }
 
 pub enum SourceEvidence {
@@ -324,6 +378,22 @@ pub fn kernel_evidence(facts: KernelReceipt) -> bool {
     let checker_agreement = facts.comparator_bound && facts.lean_kernel && facts.nanoda;
     let input_agreement = facts.target_bound && facts.solution_bound && facts.toolchain_bound;
     input_agreement && checker_agreement && facts.sandboxed && facts.log_bound
+}
+
+/// A policy-upgrade archive contains its maintenance plan and elaboration. A proof also supplies the kernel log.
+#[cfg_attr(verus_keep_ghost, verus_spec(allowed => ensures
+    allowed == ((maintenance && members == 2) || (!maintenance && members == 3)),
+))]
+pub(crate) fn receipt_archive_members(maintenance: bool, members: usize) -> bool {
+    members == if maintenance { 2 } else { 3 }
+}
+
+/// A named artifact entry must be a bounded, non-empty file before the verifier inflates it.
+#[cfg_attr(verus_keep_ghost, verus_spec(allowed => ensures
+    allowed == (regular && !symlink && size > 0 && size <= limit),
+))]
+pub(crate) fn receipt_entry_allowed(regular: bool, symlink: bool, size: u64, limit: u64) -> bool {
+    regular && !symlink && size > 0 && size <= limit
 }
 
 pub struct RunIdentity {
@@ -688,6 +758,40 @@ pub fn catalog_receipt(
     citation: Option<bool>,
 ) -> bool {
     repo && installation && target && digest && baseline && citation.unwrap_or(true)
+}
+
+/// Authorize sharing only immutable bytes for the repository bound to the proof token.
+#[cfg_attr(verus_keep_ghost, verus_spec(allowed => ensures
+    allowed == (repository != 0 && token_repository == repository &&
+        format_width(EvidenceId::Git, revision.spec_bytes().len()) &&
+        (forall|i:int| 0 <= i < revision.spec_bytes().len() ==>
+            format_byte(EvidenceId::Git, i, #[trigger] revision.spec_bytes()[i]))),
+))]
+pub(crate) fn pinned_registry(token_repository: u64, repository: u64, revision: &str) -> bool {
+    repository != 0 && token_repository == repository && evidence_id(EvidenceId::Git, revision)
+}
+
+/// Keep the original provider error across an actor hop. Unavailable mailboxes
+/// leave a retryable receipt, including during a rolling deployment.
+#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures
+    out.spec_bytes() == (if reason.spec_bytes() == "github_unavailable".spec_bytes()
+        || reason.spec_bytes() == "github_response_too_large".spec_bytes()
+        || reason.spec_bytes() == "invalid_github_response".spec_bytes() {
+        reason.spec_bytes()
+    } else {
+        "github_temporarily_unavailable".spec_bytes()
+    }),
+))]
+pub fn registry_read_reason(reason: &str) -> &'static str {
+    if same_text(reason, "github_unavailable") {
+        "github_unavailable"
+    } else if same_text(reason, "github_response_too_large") {
+        "github_response_too_large"
+    } else if same_text(reason, "invalid_github_response") {
+        "invalid_github_response"
+    } else {
+        "github_temporarily_unavailable"
+    }
 }
 
 /// Compare the complete UTF-8 representation of fixed protocol identifiers.

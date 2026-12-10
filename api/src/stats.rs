@@ -3,7 +3,7 @@
 use crate::catalog_policy::{self, PublicCatalogChange};
 use crate::{
     leaderboard, problems,
-    stats_redis::{Claim, FeedKind, Notice, SharedSnapshot, StatsRedis},
+    stats_redis::{Claim, FeedKind, Notice, SharedSnapshot, SiteRedis},
     votes, App, Result, Settings,
 };
 use mongodb::bson::DateTime;
@@ -18,10 +18,10 @@ use tokio::{
 };
 
 #[derive(Clone, Default)]
-pub(crate) struct PublicStats(Option<StatsRedis>);
+pub(crate) struct PublicStats(Option<SiteRedis>);
 
 impl PublicStats {
-    // verus-boundary 1803cb402232a693a5f7dbaca57f64fcc3bb6997346818fd6d831d3e8573d7b0 Read optional Redis connection settings and construct the TLS-aware shared transport.
+    // verus-boundary a95ef29f222be282c047bc7c3fcbb5d8ec4be03da127ac72d1219eefac9d24c2 Read optional Redis connection settings and construct the TLS-aware shared transport.
     pub(crate) fn new(
         env: &Settings,
         database: &str,
@@ -33,7 +33,7 @@ impl PublicStats {
                 // MongoDB database names cannot contain NUL. This keeps a personal
                 // deployment distinct from every organization sharing this Redis.
                 let scoped = organization.map(|org| format!("{org}\0{database}"));
-                StatsRedis::new(
+                SiteRedis::new(
                     url,
                     scoped.as_deref().unwrap_or(database),
                     env.get("REDIS_CA_FILE").map(String::as_str),
@@ -42,6 +42,11 @@ impl PublicStats {
             .transpose()
             .map_err(|_| "public_stats_redis_config")?;
         Ok(Self(redis))
+    }
+
+    // verus-boundary 184d917636970b7fb679c41541355df7be098f7c06e2ea9464ce7701988903ca Shares the optional deployment-scoped Redis manager with the GitHub file router.
+    pub(crate) fn redis(&self) -> Option<SiteRedis> {
+        self.0.clone()
     }
 
     // verus-boundary 043127c3ca70b80fac5b34fef65f20aa3035f4bc331336aee276df8961d499e4 Expose whether this deployment configured a shared transport.
@@ -200,11 +205,11 @@ impl Replica {
         Ok(())
     }
 
-    // verus-boundary 3fec7b417a43e710bd0e9dbb8929b870dbdfa8bf838d8a2e88f9b176df9a8ebf Claim or observe a Redis snapshot, run its authoritative source read under lease renewal, and install the committed publication.
+    // verus-boundary d89bec5c5fd05c9ac8641fb1d4513d094cd706df57e9934742487e2ad981cd93 Claim or observe a Redis snapshot, run its authoritative source read under lease renewal, and install the committed publication.
     async fn sync(
         &mut self,
         app: &App,
-        redis: &StatsRedis,
+        redis: &SiteRedis,
         kind: FeedKind,
     ) -> Result<Option<Duration>> {
         match redis.claim(kind).await {
@@ -275,8 +280,8 @@ impl Replica {
     }
 }
 
-// verus-boundary 129ad7c4a169b4b3c34c8a0642f78c4621210c6b0acece084191aec2e3c1f599 Merge Tokio notifications and schedule lease or error recovery for this replica and feed.
-async fn worker(app: &App, redis: &StatsRedis, kind: FeedKind, wake: &Wake) {
+// verus-boundary 5d0d7b785e3ab56c75e245451a9e2ece5ffb4be52b36e4a3791ffd26fdf956b8 Merge Tokio notifications and schedule lease or error recovery for this replica and feed.
+async fn worker(app: &App, redis: &SiteRedis, kind: FeedKind, wake: &Wake) {
     let mut state = Replica::default();
     let mut retry = None;
     loop {
@@ -313,8 +318,8 @@ async fn worker(app: &App, redis: &StatsRedis, kind: FeedKind, wake: &Wake) {
     }
 }
 
-// verus-boundary 147fb4da3d58623363d3bea21b492ec99fb291a0f56dbd19ea6c45c6410684e0 Submit one calibration for each feed at the UTC boundary from verified window_delay.
-async fn calibrate(redis: &StatsRedis, feeds: &[(FeedKind, Wake); 4]) {
+// verus-boundary 04fecf9ca03a5815ef3691b98afdfdbb9df16d92f6c84f7ee55012b0817bf622 Submit one calibration for each feed at the UTC boundary from verified window_delay.
+async fn calibrate(redis: &SiteRedis, feeds: &[(FeedKind, Wake); 4]) {
     loop {
         let now = DateTime::now().timestamp_millis();
         let next = Instant::now()

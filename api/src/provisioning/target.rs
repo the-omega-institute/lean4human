@@ -250,7 +250,7 @@ pub(crate) struct PublisherRun<'a> {
     pub event: &'a str,
 }
 
-// verus-boundary aa8ad1eb92a96dd365c3eda4503e12ea032a67e8e695776930eb4ffafe2463e1 Rereads the provider run, applies matches_run and validates the preserved source and target before returning admission.
+// verus-boundary 3968bacdbf6f29e8bb9d351a945b494c6c851b0f3559aba2d9374668a590547f Rereads the provider run, applies matches_run and validates the preserved source and target before returning admission.
 pub(super) async fn read_after_publisher(
     reader: &ReadSession<'_>,
     repository: &Repository,
@@ -274,7 +274,20 @@ pub(super) async fn read_after_publisher(
         "actions/runs/{}/attempts/{}",
         publisher.id, publisher.attempt
     );
-    let run = repository_json(reader, repository, &run_path).await?;
+    let jobs =
+        repository_json(reader, repository, &format!("{run_path}/jobs?per_page=100")).await?;
+    require(
+        successful_job(
+            &jobs,
+            "preserve",
+            &["Preserve the original receipt with exact execution provenance"],
+        ),
+        ADMISSION,
+    )?;
+    let (run, (rebound, answers)) = tokio::try_join!(
+        repository_json(reader, repository, &run_path),
+        workspace_base(reader, repository, verified),
+    )?;
     require(
         crate::publication_policy::matches_run(
             crate::publication_policy::Run {
@@ -290,20 +303,6 @@ pub(super) async fn read_after_publisher(
                 PUBLISH_WORKFLOW,
                 run["event"] == publisher.event,
             ),
-        ),
-        ADMISSION,
-    )?;
-    let (jobs, (rebound, answers)) = tokio::try_join!(
-        async {
-            repository_json(reader, repository, &format!("{run_path}/jobs?per_page=100")).await
-        },
-        workspace_base(reader, repository, verified),
-    )?;
-    require(
-        successful_job(
-            &jobs,
-            "preserve",
-            &["Preserve the original receipt with exact execution provenance"],
         ),
         ADMISSION,
     )?;
@@ -1599,7 +1598,9 @@ pub(super) use source_correction::{
 #[path = "source_review.rs"]
 mod source_review;
 pub(crate) use source_review::FailedReviewEvidence;
-pub(in crate::provisioning) use source_review::{deliver_source_review, source_review_branch};
+pub(in crate::provisioning) use source_review::{
+    deliver_source_review, source_review_branch, ReviewDelivery,
+};
 
 // verus-boundary 22780d59aea5ba1b4b4e318a31b0bf7d8f855a580e126944fbbb5c22874abf79 Fetches the PR, actor authority, audit and source files and applies owner_admission and supports_source.
 async fn read_owner_admission(
@@ -2055,7 +2056,7 @@ type BatchResponse = OnceCell<Result<Option<Value>, Failure>>;
 
 // A batch only runs inside the existing per-file cache miss. Other readers of the
 // same pinned path keep using the same cache entry, regardless of read protocol.
-// verus-boundary 8892f608d7c07cfbca7c1a7afce906194aba99724e8f981eee7d9201417f9e25 Obtains authorized pinned bytes through the session and shared file caches, fetching REST Contents or lazily resolving one workspace query.
+// verus-boundary 88ed8cccd36474a2d4ac008c00b979bbe4bc1d8c5fa1e563e4d9916f01ff0afb Obtains authorized pinned bytes through the session and shared file caches, fetching REST Contents or lazily resolving one workspace query.
 async fn file_with_batch(
     session: &ReadSession<'_>,
     repo: &Repository,
@@ -2102,10 +2103,7 @@ async fn file_with_batch(
             .get_or_try_init(|| {
                 Box::pin(async {
                     match session.shared_file(repo.id, revision, path)? {
-                        Some((routes, key)) => {
-                            let owner = Box::pin(routes.owner()).await.map_err(|_| READ)?;
-                            super::file_reads::read(owner, key, Box::pin(fetch())).await
-                        }
+                        Some((routes, key)) => Box::pin(routes.read(key, fetch())).await,
                         None => fetch().await,
                     }
                 })
