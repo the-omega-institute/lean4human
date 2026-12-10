@@ -1021,7 +1021,11 @@ mod tests {
                 let data = fixture.lock().await;
                 let path = request.uri().path();
                 let prefix = format!("/repos/{}/", data["identity"]["repository"].as_str().unwrap());
-                let resource = path.strip_prefix(&prefix).unwrap();
+                if path == "/graphql" {
+                    return StatusCode::SERVICE_UNAVAILABLE.into_response();
+                }
+                let by_id = format!("/repositories/{}/", data["run"]["repository"]["id"]);
+                let resource = path.strip_prefix(&prefix).or_else(|| path.strip_prefix(&by_id)).unwrap();
                 if let Some(file) = resource.strip_prefix("contents/") {
                     let reference = url::form_urlencoded::parse(request.uri().query().unwrap().as_bytes())
                         .find(|(name, _)| name == "ref").unwrap().1;
