@@ -5262,7 +5262,7 @@ fn og_public_projections_and_real_pngs() {
     hilbert["references"][1] = json!({"citation":"Hilbert","locator":"Problem 10"});
     assert!(og::problem_svg(&hilbert, "en")
         .unwrap()
-        .contains("Hilbert Problem 10"));
+        .contains("Hilbert — Problem 10"));
     problem["literature"]["origin"] = Value::Null;
     problem["literature"]["contribution"]["proofSha"] = json!("c".repeat(40));
     let legacy = og::problem_svg(&problem, "en").unwrap();

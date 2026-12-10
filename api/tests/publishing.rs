@@ -3754,6 +3754,8 @@ async fn exercise_public_stats(
     .await;
 
     let current = a.request(M::GET, admin_path, h, Value::Null, 200).await;
+    let image_path = format!("/api/v1/og/problems/{id}.png?lang=en");
+    let previous_image = og_http_png(app, &image_path).await;
     let mut tags = current["content"]["tags"].as_array().unwrap().clone();
     tags.push(json!({"category": "subject", "key": "dynamics", "en": "Dynamics", "zh": "动力学"}));
     let updated = a
@@ -3779,6 +3781,8 @@ async fn exercise_public_stats(
         }),
     )
     .await;
+    let updated_image = og_http_png(app, &image_path).await;
+    assert_ne!(updated_image, previous_image);
     let removed = a
         .request(
             M::DELETE,
@@ -3802,6 +3806,10 @@ async fn exercise_public_stats(
             hot_read(&mut hot, &c, "en", |rows| lookup(rows).is_none())
         )
     );
+    let mut old_image = HeaderMap::new();
+    old_image.insert("if-none-match", updated_image);
+    a.request(M::GET, &image_path, &old_image, Value::Null, 404)
+        .await;
     ledger.close(None).await.unwrap();
     hot.close(None).await.unwrap();
     tokio::join!(a.stop(), b.stop(), c.stop());
