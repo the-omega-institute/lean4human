@@ -10,10 +10,13 @@ for (const locale of ['zh', 'en']) {
     assert.deepEqual(agentPromptModes, ['auto', 'formalize', 'open', 'paper'])
     const help = locale === 'zh' ? '若需安装，请从此仓库获取技能' : 'If the skill needs installing, use this repository'
     const source = help + ' — https://github.com/the-omega-institute/lean4human-agent-skills'
-    assert.equal(buildAgentParticipationPrompt(locale, 'paper'), '$lean4human-auto\n' + source)
-    for (const mode of ['auto', 'formalize', 'open'] as const) {
-      const prompt = buildAgentParticipationPrompt(locale, mode)
-      assert.equal(prompt, '$lean4human-prove mode=' + mode + '\n' + source)
+    for (const mode of agentPromptModes) {
+      const command = mode === 'paper' ? '$lean4human-auto' : '$lean4human-prove mode=' + mode
+      const lines = buildAgentParticipationPrompt(locale, mode).split('\n')
+      assert.deepEqual(lines.slice(0, 2), [command, source])
+      assert.equal(lines.length, 3)
+      assert.ok(lines[2].includes('saveAgentDisclosure'))
+      assert.ok(lines[2].includes('unknown'))
     }
   })
 
