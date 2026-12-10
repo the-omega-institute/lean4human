@@ -4,6 +4,12 @@ use vstd::prelude::*;
 #[cfg(verus_keep_ghost)]
 use vstd::string::StringSliceAdditionalSpecFns;
 
+#[cfg_attr(verus_keep_ghost, verus_spec)]
+pub const MAX_ID_BYTES: usize = 100;
+// The prefix L4H-YYYYMMDD-HHMMSS-- uses 21 bytes. The longest collision suffix uses 16.
+#[cfg_attr(verus_keep_ghost, verus_spec)]
+pub const MAX_SLUG_BYTES: usize = MAX_ID_BYTES - 21 - 16;
+
 #[derive(Clone, Copy)]
 pub(crate) enum IdentifierField {
     Decimal,
@@ -12,6 +18,7 @@ pub(crate) enum IdentifierField {
     Component,
     DiagnosticName,
     Phrase,
+    NewPhrase,
 }
 
 #[cfg(verus_keep_ghost)]
@@ -26,6 +33,7 @@ verus! {
             IdentifierField::Component => letter(c) || 48 <= c <= 57 || c == 46 || c == 95 || c == 45,
             IdentifierField::DiagnosticName => letter(c) || 48 <= c <= 57 || c == 95 ||
                 (c == 46 && i > 0 && i + 1 < bytes.len() && bytes[i-1] != 46),
+            IdentifierField::NewPhrase => 65 <= c <= 90 || (i > 0 && (letter(c) || 48 <= c <= 57)),
             IdentifierField::Phrase => 48 <= c <= 57 || letter(c) ||
                 (c == 45 && i > 0 && i + 1 < bytes.len() && bytes[i-1] != 45)
         }
@@ -62,6 +70,7 @@ pub(crate) fn identifier_field(bytes: &[u8], field: IdentifierField) -> bool {
                     || c == 95
                     || (c == 46 && i > 0 && i + 1 < bytes.len() && bytes[i - 1] != 46)
             }
+            IdentifierField::NewPhrase => upper || (i > 0 && (alpha || digit)),
             IdentifierField::Phrase => {
                 digit || alpha || (c == 45 && i > 0 && i + 1 < bytes.len() && bytes[i - 1] != 45)
             }
@@ -75,6 +84,19 @@ pub(crate) fn identifier_field(bytes: &[u8], field: IdentifierField) -> bool {
         i += 1;
     }
     !matches!(field, IdentifierField::Phrase) || has_letter
+}
+
+/// The English phrase of a newly allocated repository starts with an ASCII capital.
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (1 <= slug.spec_bytes().len() <= MAX_SLUG_BYTES
+        && forall|i:int| 0 <= i < slug.spec_bytes().len()
+            ==> permitted_byte(slug.spec_bytes(), IdentifierField::NewPhrase, i)),
+))]
+pub(crate) fn valid_new_slug(slug: &str) -> bool {
+    let bytes = slug.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= MAX_SLUG_BYTES
+        && identifier_field(bytes, IdentifierField::NewPhrase)
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(valid => ensures

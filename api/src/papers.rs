@@ -589,7 +589,7 @@ async fn submission_receipt(a: &App, row: &Document) -> Result<Json<Value>> {
 }
 
 #[utoipa::path(post,path="/api/v1/papers",operation_id="submitPaperInventory",request_body=Inventory,security(("NyxIDProxy"=[]),("BrowserSession"=[])),responses((status=200,description="Frozen inventory and review state"),(status=409,description="Source version already submitted"),(status=429,description="Pending submission limit reached")))]
-// verus-boundary eb16ea43b75f4bfc1610983abfa3a894d1f18b0c61f0139deb30d991c6621692 Authenticates a submission, validates the inventory and revision, obtains the checked seat limit and writes or recovers the idempotent MongoDB receipt.
+// verus-boundary 5cb342ee2d4c176c0d6fc73d43128d71a1b30fd6fb2d3694cbd5fee9ef306f87 Authenticates a submission, validates the inventory and revision, obtains the checked seat limit and writes or recovers the idempotent MongoDB receipt.
 async fn submit(
     State(a): State<App>,
     h: HeaderMap,
@@ -621,6 +621,7 @@ async fn submit(
             {
                 return Ok(error.into_response());
             }
+            publication.statement_slug(crate::problem_ids::valid_new_slug)?;
         }
     }
     let mut decision_slot = input.source_sha256.clone();

@@ -208,11 +208,14 @@ async fn insert_numbered(c: &Collection<Document>, source: &Document) -> Result<
     ))
 }
 
-// verus-boundary 3889247d3dc55856d440bf75618cc4972fa4b2c16d708d7122462b05861736db Applies the verified draft reuse or insertion decision, or checks whether the referenced existing local problem is ready in MongoDB.
+// verus-boundary f77760c6e6f973a68aa18f05a68c3d1ec2d3bf86c52b9bde270bf42c5cbc3352 Looks up an existing numbered publication before applying valid_new_slug and the verified draft insertion decision to its MongoDB write.
 async fn handle_item(c: &Collection<Document>, item: &Item, commit: bool) -> Result<Document> {
     let mut receipt = item.receipt.clone();
     if let Some(draft) = &item.draft {
         let found = inspect_draft(c, draft).await?;
+        if found.is_none() && !crate::problem_ids::valid_new_slug(field(draft, "statementSlug")?) {
+            return Err(crate::invalid("invalid_statement_slug"));
+        }
         let row = match policy::draft(found, commit) {
             policy::Draft::Reuse(existing) => Some(existing),
             policy::Draft::Insert => Some(insert_numbered(c, draft).await?),

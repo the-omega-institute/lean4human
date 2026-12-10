@@ -32,7 +32,7 @@
           "413": {"description": "The request exceeds 256 KiB.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
           "415": {"description": "Send JSON with Content-Type application/json.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}}
         },
-        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ProblemDraftContent"}}}}
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ProblemDraftInput"}}}}
       }
     },
     "/api/v1/admin/problems/{id}": {
@@ -1147,7 +1147,7 @@
           "targetRegistration": {"$ref": "#/components/schemas/TargetRegistration"},
           "title": {"type": "string", "maxLength": 320, "description": "Plain-language display title. Put formulas in the statement. Explicit formula markup returns formula_in_problem_title with a JSON pointer."},
           "translations": {"$ref": "#/components/schemas/ProblemTranslations", "description": "A draft save replaces the set of translations. Omission or an empty object clears them."},
-          "statementSlug": {"type": ["string", "null"], "maxLength": 63, "pattern": "^(?=[A-Za-z0-9-]*[A-Za-z])[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*$", "description": "Short English phrase describing the proposition. Draft reads suggest a phrase from the English title when available, falling back to a suitable original title. Send null or omit to derive it on publication. The limit reserves room for the longest collision suffix."},
+          "statementSlug": {"type": ["string", "null"], "maxLength": 63, "pattern": "^(?=[A-Za-z0-9-]*[A-Za-z])[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*$", "description": "Stored proposition phrase. Older records can contain lowercase initials and hyphens. New draft writes use ProblemDraftInput. Send null or omit to derive the phrase from a suitable title. The limit reserves room for the longest collision suffix."},
           "statement": {"type": "string", "maxLength": 32768},
           "source": {"type": "string", "maxLength": 8192, "description": "Reader-facing citation or original work note. Required at publication. Put Mathesis byte offsets and verification digests in the evidence records. Machine receipt lines return machine_provenance_in_reference with a JSON pointer."},
           "assumptions": {"type": "string", "maxLength": 32768},
@@ -1160,9 +1160,17 @@
         "additionalProperties": false,
         "description": "Omitted strings and arrays default to empty in draft writes. Text limits also apply to UTF-8 bytes. Publication requires source and assumptions, a title and statement in English and Chinese, a Lean statement, all targetRegistration fields and an explicit or title-derived statementSlug. English uses translations.en when present and falls back to title and statement. Chinese uses translations.zh. The server uses the draft ObjectId timestamp in UTC and extends its hex suffix if the same timestamp and suffix are already assigned."
       },
-      "ProblemPublicationContent": {
+      "ProblemDraftInput": {
         "allOf": [
           {"$ref": "#/components/schemas/ProblemDraftContent"},
+          {"type": "object", "properties": {
+            "statementSlug": {"type": ["string", "null"], "maxLength": 63, "pattern": "^[A-Z][A-Za-z0-9]{0,62}$", "examples": ["AddingZeroPreservesEveryNat"], "description": "Use whole English words in PascalCase to describe the proposition. If the title cannot produce a suitable name, supply a shorter phrase using complete words. The portal never truncates a title to fit."}
+          }}
+        ]
+      },
+      "ProblemPublicationContent": {
+        "allOf": [
+          {"$ref": "#/components/schemas/ProblemDraftInput"},
           {
             "type": "object",
             "required": ["title", "statement", "source", "assumptions", "leanStatement", "translations", "targetRegistration", "tags"],
@@ -1180,7 +1188,7 @@
       },
       "ProblemDraftEdit": {
         "type": "object",
-        "properties": {"revision": {"type": "integer", "minimum": 0, "maximum": 9007199254740990}, "content": {"$ref": "#/components/schemas/ProblemDraftContent"}},
+        "properties": {"revision": {"type": "integer", "minimum": 0, "maximum": 9007199254740990}, "content": {"$ref": "#/components/schemas/ProblemDraftInput"}},
         "required": ["revision", "content"],
         "additionalProperties": false
       },

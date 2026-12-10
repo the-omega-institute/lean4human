@@ -639,7 +639,12 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
     assert!(saved["problemId"].is_null());
     assert_eq!(saved["revision"], 1);
 
-    for slug in ["Ends--WithDash".to_owned(), "x".repeat(64)] {
+    for slug in [
+        "Ends--WithDash".to_owned(),
+        "Ends-With-Dash".to_owned(),
+        "lowercase".to_owned(),
+        "X".repeat(64),
+    ] {
         let mut content = fixture("Invalid phrase");
         content["statementSlug"] = json!(slug);
         let bad = expect(&app, M::POST, PROBLEMS, &headers, content, 400).await;
@@ -940,7 +945,38 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
         translated["content"]["statementSlug"],
         "SortingPreservesLength"
     );
-    let midnight_publish = format!("{PROBLEMS}/{midnight_id}/publish");
+    let midnight_path = format!("{PROBLEMS}/{midnight_id}");
+    let midnight_publish = format!("{midnight_path}/publish");
+    let old_draft = expect(&app, M::GET, &midnight_path, &headers, Value::Null, 200).await;
+    assert_eq!(old_draft["content"]["statementSlug"], "displacement");
+    assert!(old_draft["problemIdPreview"].is_null());
+    let rejected = publish_revision(&app, &headers, &midnight_publish, 1, 400).await;
+    assert_eq!(rejected["error"], "invalid_statement_slug");
+    let mut corrected = old_draft["content"].clone();
+    let rejected = expect(
+        &app,
+        M::PUT,
+        &midnight_path,
+        &headers,
+        json!({"revision":1,"content":corrected}),
+        400,
+    )
+    .await;
+    assert_eq!(rejected["error"], "invalid_statement_slug");
+    corrected["statementSlug"] = json!("Displacement");
+    let revised_midnight = expect(
+        &app,
+        M::PUT,
+        &midnight_path,
+        &headers,
+        json!({"revision":1,"content":corrected}),
+        200,
+    )
+    .await;
+    assert_eq!(
+        revised_midnight["problemIdPreview"],
+        "L4H-20261202-000000-CDEF-Displacement"
+    );
     let first = expect(&app, M::GET, &first_path, &headers, Value::Null, 200).await;
     assert_eq!(first["stage"], "draft");
     assert!(first.get("number").is_none());
@@ -994,7 +1030,7 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
         publish_revision(&app, &headers, &first_publish, 2, 200),
         publish_revision(&replica, &headers, &first_publish, 2, 200),
         publish_revision(&replica, &headers, &second_publish, 1, 200),
-        publish_revision(&replica, &headers, &midnight_publish, 1, 200),
+        publish_revision(&replica, &headers, &midnight_publish, 2, 200),
     );
     assert_eq!(published["problemId"], duplicate["problemId"]);
     let first_name = published["problemId"].as_str().unwrap();
@@ -1011,7 +1047,7 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
     );
     assert_eq!(
         midnight["problemId"],
-        "L4H-20261202-000000-CDEF-displacement"
+        "L4H-20261202-000000-CDEF-Displacement"
     );
     for row in [&published, &different, &midnight] {
         assert!(row["problemIdPreview"].is_null());

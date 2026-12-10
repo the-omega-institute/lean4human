@@ -521,6 +521,50 @@ async fn organization_service_account_grant_and_revocation() {
     assert_eq!(replayed["id"], legacy_id.to_hex());
     problems.delete_one(doc! {"_id":legacy_id}).await.unwrap();
 
+    // Reconstruct the normalized bytes of a publication issued before the stricter
+    // naming rule. An exact replay may read its frozen ID, while a new key cannot issue it.
+    let historical_slug = "velocity-from-two-observations";
+    let historical_name = "L4H-20250101-000000-0001-velocity-from-two-observations";
+    let normalized: crate::publishing::Content =
+        serde_json::from_value(one["content"].clone()).unwrap();
+    let bytes = serde_json::to_string(&normalized).unwrap();
+    assert_eq!(
+        crate::auth::sha256(&bytes),
+        submitted.get_str("publicationDigest").unwrap()
+    );
+    let old_bytes = bytes.replace("VelocityFromTwoObservations", historical_slug);
+    let mut historical_input = direct_content.clone();
+    historical_input["statementSlug"] = json!(historical_slug);
+    let rejected = expect(
+        &app,
+        M::POST,
+        PUBLICATIONS,
+        &legacy_headers,
+        historical_input.clone(),
+        400,
+    )
+    .await;
+    assert_eq!(rejected["error"], "invalid_statement_slug");
+    let mut historical = submitted.clone();
+    historical.extend(doc! {
+        "_id":legacy_id, "problemId":historical_name, "problemIdPrefix":"legacy-test-prefix",
+        "statementSlug":historical_slug, "publicationRequest":namespace.to_string(),
+        "publicationDigest":crate::auth::sha256(&old_bytes)
+    });
+    problems.insert_one(historical).await.unwrap();
+    let replayed = expect(
+        &app,
+        M::POST,
+        PUBLICATIONS,
+        &legacy_headers,
+        historical_input,
+        200,
+    )
+    .await;
+    assert_eq!(replayed["problemId"], historical_name);
+    assert_eq!(replayed["content"]["statementSlug"], historical_slug);
+    problems.delete_one(doc! {"_id":legacy_id}).await.unwrap();
+
     let retry = expect(
         &app,
         M::POST,
