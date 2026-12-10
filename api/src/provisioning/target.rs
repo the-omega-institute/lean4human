@@ -9,10 +9,11 @@ use crate::publishing::{Frozen, LeanInputKind};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use futures_util::future::try_join_all;
 use reqwest::StatusCode;
-use ring::digest::{digest, SHA256};
+use ring::digest::{digest, Context as DigestContext, SHA1_FOR_LEGACY_USE_ONLY, SHA256};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, value::RawValue, Value};
 use std::{borrow::Cow, collections::HashSet};
+use tokio::sync::OnceCell;
 use url::Url;
 
 const TARGET_ID: &str = "proposition";
@@ -1064,7 +1065,7 @@ fn validate_registration(registry: &Value, expected: &Value) -> Result<(), Failu
     )
 }
 
-// verus-boundary 09a2aa93f500b3c5436a0e54617897628a9ec3d50b95e013b8787069bfe78758 Retrieves the pinned template answers and constructs the rebound repository registry for this publication.
+// verus-boundary 5bbbe3801c870321cf69c6d9e4ce3a1697c9b2d836527bfdfd9ffa610c452b30 Reads the initial registry and template answers through the authorized per-file cache and binds them to the target repository.
 async fn workspace_base(
     session: &ReadSession<'_>,
     repository: &Repository,
@@ -1077,7 +1078,10 @@ async fn workspace_base(
         return Err(WORKSPACE.into());
     }
     let initial = &verified.initial_commit_sha;
-    let initial_bytes = file(session, repository, REGISTRY, initial).await?;
+    let batch = OnceCell::new();
+    let input =
+        |path, alias| file_with_batch(session, repository, path, initial, Some((&batch, alias)));
+    let initial_bytes = input(REGISTRY, "registry").await?;
     let mut rebound = workspace_registry(&initial_bytes, TEMPLATE, &repository.default_branch)?;
     let empty = rebound["targets"]
         .as_object()
@@ -1087,10 +1091,12 @@ async fn workspace_base(
         WORKSPACE,
     )?;
     rebound["repository"] = json!(repository.full_name);
-    let answers = try_join_all(ANSWERS.map(|path| async move {
-        let original = file(session, repository, path, initial).await?;
-        rebind_answers(&original, &repository.full_name).map(|bytes| (path, bytes))
-    }))
+    let answers = try_join_all(ANSWERS.into_iter().zip(["root", "engineering"]).map(
+        |(path, alias)| async move {
+            let original = input(path, alias).await?;
+            rebind_answers(&original, &repository.full_name).map(|bytes| (path, bytes))
+        },
+    ))
     .await?;
     Ok((rebound, answers))
 }
@@ -2023,14 +2029,45 @@ async fn ancestor(
     Ok(comparison["merge_base_commit"]["sha"] == from)
 }
 
-// verus-boundary 3d5c101c90f3a58b261a663cf9ab796ccea950ae3319f0db54b573841111edf3 Uses a pinned GitHub contents request and optional shared Kameo ticket to retrieve the file bytes.
+// verus-boundary 5f866fe8b4ac2c1d157543ebfbaa57f8dccc103a4dfc4e8b056a671e3c3d47d5 Uses the authorized pinned file reader for an individual GitHub Contents request.
 async fn file(
     session: &ReadSession<'_>,
     repo: &Repository,
     path: &str,
     revision: &str,
 ) -> Result<Vec<u8>, Failure> {
+    Box::pin(file_with_batch(session, repo, path, revision, None)).await
+}
+
+type BatchResponse = OnceCell<Result<Value, Failure>>;
+
+// A batch only runs inside the existing per-file cache miss. Other readers of the
+// same pinned path keep using the same cache entry, regardless of read protocol.
+// verus-boundary 87d9b396e9f6e21547f461b5531e1660db98cd6ad8ddde5ec497fd7b741dec77 Obtains authorized pinned bytes through the session and shared file caches, fetching REST Contents or lazily resolving one workspace query.
+async fn file_with_batch(
+    session: &ReadSession<'_>,
+    repo: &Repository,
+    path: &str,
+    revision: &str,
+    batch: Option<(&BatchResponse, &str)>,
+) -> Result<Vec<u8>, Failure> {
     let fetch = || async {
+        if let Some((batch, alias)) = batch {
+            let commit = batch
+                .get_or_init(|| {
+                    Box::pin(session.workspace_files(
+                        repo,
+                        revision,
+                        [REGISTRY, ANSWERS[0], ANSWERS[1]],
+                    ))
+                })
+                .await
+                .as_ref()
+                .map_err(Clone::clone)?;
+            if let Some(bytes) = workspace_blob(&commit[alias], path) {
+                return Ok(bytes.to_vec());
+            }
+        }
         let record = provider_json(
             session
                 .target_read(repo, &format!("contents/{path}"))
@@ -2058,6 +2095,32 @@ async fn file(
             .cloned(),
         None => fetch().await,
     }
+}
+
+// GitHub returns text for complete UTF-8 blobs. Check the Git object identity
+// before exposing those bytes through the same cache used by Contents.
+// verus-boundary d7b12ae0a0aa797ea7289a6be1f43d465fa3b221420fe5a45e85e2979b2735c5 Hashes GitHub Blob text with its Git object header and calls workspace_blob_usable on the tree entry and digest evidence.
+fn workspace_blob<'a>(entry: &'a Value, path: &str) -> Option<&'a [u8]> {
+    let blob = &entry["object"];
+    let bytes = blob["text"].as_str()?.as_bytes();
+    let mut digest = DigestContext::new(&SHA1_FOR_LEGACY_USE_ONLY);
+    digest.update(format!("blob {}\0", bytes.len()).as_bytes());
+    digest.update(bytes);
+    let oid: String = digest
+        .finish()
+        .as_ref()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    crate::repository_policy::workspace_blob_usable(
+        entry["path"] == path,
+        entry["mode"].as_u64()?,
+        blob["isBinary"] == false && blob["isTruncated"] == false,
+        bytes.len(),
+        blob["byteSize"] == bytes.len(),
+        blob["oid"] == oid,
+    )
+    .then_some(bytes)
 }
 
 // verus-boundary 221d10fb4e03cfe5c7acc26a9697e269637fe420e3f021b3f17d509117aa0fd2 Applies pinned_file to GitHub Contents metadata and decodes and size-checks its base64 bytes.

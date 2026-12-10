@@ -1263,6 +1263,51 @@ impl<'a> ReadSession<'a> {
         Some(self.files.lock().unwrap().entry(key).or_default().clone())
     }
 
+    // verus-boundary ab1718da7c22e77e197ea3e16e2e250085e7f808ce59c084e779d087e322bcb1 Sends the scoped GitHub GraphQL query and applies workspace_commit_matches to its immutable repository and commit evidence.
+    pub(super) async fn workspace_files(
+        &self,
+        repo: &Repository,
+        revision: &str,
+        paths: [&str; 3],
+    ) -> Result<Value, Failure> {
+        let code = FailureCode::TargetReadUnavailable;
+        let (owner, name) = repo.full_name.split_once('/').ok_or(code)?;
+        let query = "query WorkspaceFiles($owner:String!, $name:String!, $revision:GitObjectID!,
+                       $registry:String!, $root:String!, $engineering:String!) {
+          rateLimit { cost }
+          repository(owner:$owner, name:$name) { fullDatabaseId object(oid:$revision) {
+            ... on Commit { oid registry:file(path:$registry) { ...WorkspaceEntry }
+              root:file(path:$root) { ...WorkspaceEntry } engineering:file(path:$engineering) { ...WorkspaceEntry } }
+          } }
+        } fragment WorkspaceEntry on TreeEntry { path mode object {
+          ... on Blob { oid byteSize isBinary isTruncated text } } }";
+        let request = self
+            .github
+            .request(Method::POST, "graphql")
+            .bearer_auth(&self.token)
+            .json(&json!({"query":query,"variables":{
+                "owner":owner,"name":name,"revision":revision,
+                "registry":paths[0],"root":paths[1],"engineering":paths[2]
+            }}));
+        let mut body =
+            read_graphql_bounded(request, "WorkspaceFiles", code, REST_JSON_LIMIT).await?;
+        let repository = body.pointer_mut("/data/repository").ok_or(code)?;
+        if !crate::repository_policy::workspace_commit_matches(
+            repository["fullDatabaseId"] == repo.id.to_string(),
+            repository["object"]["oid"] == revision,
+        ) {
+            return Err(code.into());
+        }
+        let commit = repository["object"].take();
+        tracing::info!(
+            event = "github_workspace_files",
+            repository_id = repo.id,
+            revision,
+            graphql_cost = body["data"]["rateLimit"]["cost"].as_u64()
+        );
+        Ok(commit)
+    }
+
     // verus-boundary 1abc51900d25fa7185556f8f1c72868409f1cb436a84d8722319af032e348a05 Reads the template repository and branch commit to bind its repository id, commit and tree.
     pub(super) async fn template_pin(&self) -> Result<TemplatePin, Failure> {
         let repo: Repository = read(
@@ -2434,17 +2479,27 @@ pub(crate) async fn decode_for<T: DeserializeOwned>(
         })
 }
 
-// verus-boundary 9106333ad47a49b9c2df390ad50e50c1c4b2f61671806e604df71cafb20311ba Checks HTTP and GraphQL-level errors and retains the operation-specific GitHub diagnostic.
+// verus-boundary 9888e2b762dca5307ec1ff541380e8bcb841e010fbc111b809255f712e76d53b Passes GitHub mutations to the bounded decoder with the mutation reply limit.
 async fn read_graphql(
     request: RequestBuilder,
     operation: &'static str,
     code: FailureCode,
 ) -> Result<Value, Failure> {
+    read_graphql_bounded(request, operation, code, ERROR_BODY_LIMIT).await
+}
+
+// verus-boundary 769cb311cd9a357b60113832bd716be624ddc73bc48148136a1be587a50ca91f Checks HTTP and GraphQL provider errors and records quota observations from the bounded JSON body.
+async fn read_graphql_bounded(
+    request: RequestBuilder,
+    operation: &'static str,
+    code: FailureCode,
+    limit: usize,
+) -> Result<Value, Failure> {
     let status = StatusCode::OK;
     let response =
         expect_status_for(send(request, code).await?, status, code, Some(operation)).await?;
     let mut diagnostic = ResponseDiagnostics::new(code, &response);
-    match Box::pin(read_json::<Value>(response, ERROR_BODY_LIMIT)).await {
+    match Box::pin(read_json::<Value>(response, limit)).await {
         Ok(body) if body.get("errors").is_some() => {
             let reason = response_reason(&body);
             diagnostic.note_reported_rate_limit(reason).await;
