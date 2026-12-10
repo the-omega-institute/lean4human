@@ -90,7 +90,7 @@ pub(super) fn cancellable_tickets(now: DateTime) -> Document {
     doc! {"$or":[{"timeoutPenalty":{"$ne":1}},{"expiresAt":{"$gt":now}}]}
 }
 
-// verus-boundary 1236f4351fd8fe5da77ddb6c08c1c53b49b84a8eb0d7e703fbde6e06a7e2e24e Creates the community's MongoDB indexes and initializes the corrections and governance collections.
+// verus-boundary 00150ec621257c96a4554cc28c5c005110c7a146586ec8a9ec79bdbb868be5af Creates the community's MongoDB indexes and initializes the corrections and governance collections.
 pub(super) async fn indexes(a: &App, rounds: &Collection<Document>) -> Result<()> {
     rounds
         .create_indexes([
@@ -289,7 +289,7 @@ fn review_findings(
 }
 
 #[utoipa::path(post,path="/api/v1/papers/reviews",operation_id="reviewPaperInventory",request_body=PaperReport,security(("NyxIDProxy"=[])),responses((status=200,description="Assigned report recorded. Answer every assigned pending finding by ID on findings-v1 rounds. Earlier rounds use objectionResponse."),(status=409,description="Expired, changed or unassigned round")))]
-// verus-boundary 4226df1229330f0c7e582c4a6c2ba0fb25280556ee07fdcc7aaf981437c086c9 Authenticates a signed review, applies the verified ballot history, eligibility, budget and decision rules and atomically writes the result to MongoDB.
+// verus-boundary b7d128b4dd1fdfc2fbe42b5c2dc3ef3e78b62452bd600fc3c602fa045189cd1f Authenticates a signed review, applies the verified ballot history, eligibility, budget and decision rules and atomically writes the result to MongoDB.
 async fn review(
     State(a): State<App>,
     h: HeaderMap,
