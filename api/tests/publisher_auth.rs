@@ -248,26 +248,16 @@ async fn organization_service_account_grant_and_revocation() {
         "permissions": ["release.approve"],
     });
     let machine = bearer(&claims);
-    // The same service subject can report its own role using the site's existing token.
-    let disclosure = "/api/v1/account/agent-disclosures/2ea2e179-b07e-41da-8cca-811ac93873fd";
-    let declaration = json!({"expectedRevision":0,"area":"publication","reference":"request one",
-        "agents":[{"tool":"integration","model":"unknown","role":"prepare the draft"}]});
-    let saved = expect(&app, M::PUT, disclosure, &machine, declaration, 200).await;
-    assert_eq!(saved["revision"], 1);
-    assert_eq!(
-        expect(&app, M::GET, disclosure, &machine, Value::Null, 200).await,
-        saved
-    );
-    expect(
+    let (status, _, error) = crate::test_http::raw_call(
         &app,
-        M::GET,
-        disclosure,
-        &service_token("unrelated"),
-        Value::Null,
-        403,
+        M::POST,
+        PROBLEMS,
+        service_token("problem.edit"),
+        fixture("Draft"),
     )
     .await;
-    expect(&app, M::GET, disclosure, &admin, Value::Null, 404).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(error["error"], "agent_disclosure_required");
     let mut content = fixture("Displacement");
     content["tags"] = json!([form_tag("other")]);
     content["statementSlug"] = json!("Displacement");
@@ -1442,7 +1432,12 @@ async fn proof_merge_reconciles_the_original_request_without_sending_it_twice() 
         403,
     )
     .await;
-    let send = |run: u32, body: Body| {
+    let send = |run: u32, extra: Option<(&str, Value)>| {
+        let mut data = json!({"agentDisclosure":{"agents":[{"tool":"test","model":"fixture-v1","role":"reconcile the verified merge"}]}});
+        if let Some((key, value)) = extra {
+            data[key] = value;
+        }
+        let body = Body::from(data.to_string());
         let app = app.clone();
         let headers = reviewer.clone();
         async move {
@@ -1458,7 +1453,10 @@ async fn proof_merge_reconciles_the_original_request_without_sending_it_twice() 
             (parts.status, data)
         }
     };
-    assert_eq!(send(2, Body::from("{}")).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        send(2, Some(("unexpected", json!(true)))).await.0,
+        StatusCode::BAD_REQUEST
+    );
     // Deliver an archived CI success to the ordinary worker. GitHub loses
     // the merge response. An administrator can reconcile it without a second PUT.
     let winner = doc! {"_id":"20:7:2:1"};
@@ -1476,11 +1474,8 @@ async fn proof_merge_reconciles_the_original_request_without_sending_it_twice() 
     assert_eq!(writes.load(Ordering::Relaxed), 1);
     // Initial state, candidate recheck, guarded write precondition, then uncertain-write readback.
     assert_eq!(pull_reads.load(Ordering::Relaxed), 4);
-    assert_eq!(send(3, Body::empty()).await.0, StatusCode::CONFLICT);
-    assert_eq!(
-        send(2, Body::empty()).await.0,
-        StatusCode::SERVICE_UNAVAILABLE
-    );
+    assert_eq!(send(3, None).await.0, StatusCode::CONFLICT);
+    assert_eq!(send(2, None).await.0, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(writes.load(Ordering::Relaxed), 1);
 
     landed.store(true, Ordering::Relaxed);
@@ -1497,7 +1492,7 @@ async fn proof_merge_reconciles_the_original_request_without_sending_it_twice() 
     assert_eq!(recovered.get_str("mergeStatus").unwrap(), "success");
     for _ in 0..2 {
         assert_eq!(
-            send(2, Body::empty()).await,
+            send(2, None).await,
             (StatusCode::OK, json!({"mergeCommitSha":LANDED}))
         );
     }
@@ -1520,6 +1515,6 @@ async fn proof_merge_reconciles_the_original_request_without_sending_it_twice() 
     )
     .await;
     expect(&app, M::POST, PROOF_REPLAY, &reviewer, Value::Null, 403).await;
-    assert_eq!(send(2, Body::empty()).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(send(2, None).await.0, StatusCode::FORBIDDEN);
     app.store.db.drop().await.unwrap();
 }

@@ -138,23 +138,6 @@ async fn personal_connection_reads_identity_and_uses_account_bound_paper_routes(
         expect(&app, M::GET, ME, &once, Value::Null, 200).await,
         json!({"subject":PERSON,"serviceId":CONNECTION})
     );
-    let disclosure = "/api/v1/account/agent-disclosures/3227cf14-6a85-4baa-aee2-e341bb71b705";
-    let report = json!({"expectedRevision":0,"area":"github","reference":"project/pull/1",
-        "agents":[{"tool":"terminal","model":"unknown","role":"review the change"}]});
-    let saved = expect(&app, M::PUT, disclosure, &personal(PERSON), report, 200).await;
-    assert_eq!(saved["revision"], 1);
-    assert_eq!(
-        expect(
-            &app,
-            M::GET,
-            disclosure,
-            &personal(PERSON),
-            Value::Null,
-            200
-        )
-        .await,
-        saved
-    );
     let second_instance = upstream.app().await;
     expect(&second_instance, M::GET, ACTIVITY, &once, Value::Null, 401).await;
     let concurrent = personal(PERSON);
@@ -184,15 +167,45 @@ async fn personal_connection_reads_identity_and_uses_account_bound_paper_routes(
     expect(&app, M::GET, ME, &trusted, Value::Null, 401).await;
 
     upstream.profile.lock().unwrap()["id"] = json!(AUTHOR);
-    let paper = expect(
+    let input = inventory('a');
+    for (declared, error) in [
+        (None, "agent_disclosure_required"),
+        (
+            Some(
+                json!({"agents":[{"tool":"test","model":"fixture-v2","role":"author"},{"tool":"test","model":" UnKnOw ","role":"review"}]}),
+            ),
+            "agent_disclosure_real_model_required",
+        ),
+    ] {
+        let mut content = input.clone();
+        if let Some(value) = declared {
+            content["agentDisclosure"] = value;
+        }
+        let (status, headers, body) =
+            crate::test_http::raw_call(&app, M::POST, PAPERS, personal(AUTHOR), content).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body["error"], error);
+        assert!(!headers.contains_key("x-agent-disclosure-id"));
+    }
+    let (status, headers, paper) = call(&app, M::POST, PAPERS, personal(AUTHOR), input).await;
+    assert_eq!(status, StatusCode::OK);
+    let receipt_path = format!(
+        "/api/v1/account/agent-disclosures/{}",
+        headers["x-agent-disclosure-id"].to_str().unwrap()
+    );
+    let receipt = expect(
         &app,
-        M::POST,
-        PAPERS,
+        M::GET,
+        &receipt_path,
         &personal(AUTHOR),
-        inventory('a'),
+        Value::Null,
         200,
     )
     .await;
+    assert_eq!(receipt["objectId"], paper["id"]);
+    assert_eq!(receipt["outcome"], "accepted");
+    assert_eq!(receipt["reference"], PAPERS);
+
     assert_eq!(
         expect(
             &app,
