@@ -379,6 +379,22 @@ pub fn kernel_evidence(facts: KernelReceipt) -> bool {
     input_agreement && checker_agreement && facts.sandboxed && facts.log_bound
 }
 
+/// A policy-upgrade archive contains its maintenance plan and elaboration. A proof also supplies the kernel log.
+#[cfg_attr(verus_keep_ghost, verus_spec(allowed => ensures
+    allowed == ((maintenance && members == 2) || (!maintenance && members == 3)),
+))]
+pub(crate) fn receipt_archive_members(maintenance: bool, members: usize) -> bool {
+    members == if maintenance { 2 } else { 3 }
+}
+
+/// A named artifact entry must be a bounded, non-empty file before the verifier inflates it.
+#[cfg_attr(verus_keep_ghost, verus_spec(allowed => ensures
+    allowed == (regular && !symlink && size > 0 && size <= limit),
+))]
+pub(crate) fn receipt_entry_allowed(regular: bool, symlink: bool, size: u64, limit: u64) -> bool {
+    regular && !symlink && size > 0 && size <= limit
+}
+
 pub struct RunIdentity {
     pub repository: u64,
     pub run: u64,

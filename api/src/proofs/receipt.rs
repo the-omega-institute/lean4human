@@ -2372,10 +2372,12 @@ async fn decode_artifact<T: Send + 'static>(
     .map_err(|_| "artifact_unavailable")?
 }
 
-// verus-boundary 3df6190fb362c50f733dd14a022fdcb73230e540a4e63b02d6379f7ed4a3a61c Reads bounded maintenance ZIP entries and decodes the plan and elaboration JSON.
+// verus-boundary 98ed645b05fb7ef6cc2ae025709495d55a68e0ac1e8b16fb5bad3283e62eadc5 Reads bounded maintenance ZIP entries and decodes the plan and elaboration JSON.
 fn read_upgrade_entries(bytes: &[u8]) -> Verification<(Plan, Value)> {
     let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|_| INVALID_UPGRADE)?;
-    if zip.len() != 2 || zip.has_overlapping_files().map_err(|_| INVALID_UPGRADE)? {
+    if !policy::receipt_archive_members(true, zip.len())
+        || zip.has_overlapping_files().map_err(|_| INVALID_UPGRADE)?
+    {
         return Err(INVALID_UPGRADE);
     }
     let plan: Plan = serde_json::from_slice(&entry(&mut zip, "plan.json", MAX_JSON)?)
@@ -2663,11 +2665,13 @@ fn compiled_library_matches(
         })
 }
 
-// verus-boundary e43eb982770028a33f9cd860d2d07262e6fa7446b245a6605b53e5ae8e15c478 Reads bounded proof ZIP entries, decodes the plan and receipt, and hashes the decompressed kernel log.
+// verus-boundary 2e857be60ddd8a80d8b7a45c897db5552f55ddf8b16dc681e2453b0a4c85b528 Reads bounded proof ZIP entries, decodes the plan and receipt, and hashes the decompressed kernel log.
 fn read_proof_entries(bytes: &[u8]) -> Verification<(Plan, Receipt, String)> {
     let invalid = "invalid_original_artifact";
     let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|_| invalid)?;
-    if zip.len() != 3 || zip.has_overlapping_files().map_err(|_| invalid)? {
+    if !policy::receipt_archive_members(false, zip.len())
+        || zip.has_overlapping_files().map_err(|_| invalid)?
+    {
         return Err(invalid);
     }
     let plan: Plan =
@@ -2779,7 +2783,7 @@ fn check_archive(
     Ok((receipt, verdict))
 }
 
-// verus-boundary 97ce8e20734e76c86f41e7f6b880e7b2044ee7af5cc0cd306597a025e4b2c4cc Reads the named ZIP entry with its declared size and enforces the byte-read cap.
+// verus-boundary e5bae5f05e073841187da1eada9566a3cb7d6290944d5991f09d8534a94fe98e Reads the named ZIP entry with its declared size and enforces the byte-read cap.
 fn entry(
     zip: &mut zip::ZipArchive<Cursor<&[u8]>>,
     name: &str,
@@ -2787,7 +2791,8 @@ fn entry(
 ) -> Verification<Vec<u8>> {
     let invalid = "invalid_original_artifact";
     let file = zip.by_name(name).map_err(|_| invalid)?;
-    if !file.is_file() || file.is_symlink() || file.size() == 0 || file.size() > limit as u64 {
+    if !policy::receipt_entry_allowed(file.is_file(), file.is_symlink(), file.size(), limit as u64)
+    {
         return Err(invalid);
     }
     let size = file.size() as usize;
