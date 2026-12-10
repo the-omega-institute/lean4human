@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 mod acceptance;
 mod policy;
 pub(crate) use acceptance::recover_accepted_solutions;
-pub(crate) use policy::Checker;
+pub(crate) use policy::{pinned_registry, Checker};
 pub(crate) use policy::{source_review_head, SourceReviewHead};
 mod receipt;
 

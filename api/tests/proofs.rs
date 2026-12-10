@@ -373,7 +373,7 @@ async fn signed_proof_completion_is_acknowledged_before_verification_and_drained
             json!({"total_count": 0, "artifacts": []}),
         ),
         (
-            format!("/repos/{slug}/contents/lean/targets.json"),
+            format!("/repositories/{repository_id}/contents/lean/targets.json"),
             provider["registry"].clone(),
         ),
     ] {

@@ -1284,6 +1284,7 @@ async fn retry_delivery(scenario: ReceiptScenario) {
     let graphql_gate = Arc::new(Semaphore::new(0));
     let installation_calls = Arc::new(AtomicUsize::new(0));
     let graphql_calls = Arc::new(AtomicUsize::new(0));
+    let registry_requests = Arc::new(AtomicUsize::new(0));
     let archive_requests = Arc::new(AtomicUsize::new(0));
     let set_provider = |state| *provider.lock().unwrap() = state;
     let routes = Router::new()
@@ -1383,11 +1384,14 @@ async fn retry_delivery(scenario: ReceiptScenario) {
             }),
         )
         .route(
-            &format!("/repos/{SLUG}/contents/lean/targets.json"),
+            &format!("/repositories/{REPOSITORY}/contents/lean/targets.json"),
             get({
+                let registry_requests = registry_requests.clone();
                 let registry = fixture["registry"].clone();
-                move |Query(query): Query<BTreeMap<String, String>>| async move {
+                move |headers: HeaderMap, Query(query): Query<BTreeMap<String, String>>| async move {
+                    assert_eq!(headers["accept"], "application/vnd.github.raw+json");
                     assert_eq!(query["ref"], BASE);
+                    registry_requests.fetch_add(1, Ordering::Relaxed);
                     Json(registry)
                 }
             }),
@@ -1637,6 +1641,9 @@ async fn retry_delivery(scenario: ReceiptScenario) {
         assert_eq!(receipt_json(&app, &history_path).await, unproved);
         assert_eq!(work().await.unwrap(), 0);
         publication_validation("off").await;
+
+        // Both inbox claims used fresh authorized sessions, but the frozen registry was fetched once.
+        assert_eq!(registry_requests.load(Ordering::Relaxed), 1);
 
         // Advance the persisted lease as if it elapsed while the service was down.
         assert_eq!(
@@ -1927,7 +1934,7 @@ async fn receipt_delivery(verdict: &str) {
         .route(&format!("/repos/{SLUG}/actions/runs/{LATER_RUN}/artifacts"), get(move || async move {
             Json(later_metadata)
         }))
-        .route(&format!("/repos/{SLUG}/contents/lean/targets.json"), get({
+        .route(&format!("/repositories/{REPOSITORY}/contents/lean/targets.json"), get({
             let response = fixture["registry"].clone();
             move |headers: HeaderMap, Query(query): Query<BTreeMap<String, String>>| async move {
                 assert_eq!(headers["accept"], "application/vnd.github.raw+json");
@@ -2477,7 +2484,9 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
                 }
                 assert_eq!(request.method(), "GET");
                 let prefix = format!("/repos/{SLUG}");
-                let relative = path.strip_prefix(&prefix).unwrap();
+                let relative = path.strip_prefix(&prefix)
+                    .or_else(|| path.strip_prefix(&format!("/repositories/{REPOSITORY}")))
+                    .unwrap();
                 let json = match relative {
                     "" => json!({"id":REPOSITORY,"full_name":SLUG,"default_branch":"main","private":false}),
                     "/branches/main" => json!({"name":"main","protected":true,
@@ -3779,7 +3788,9 @@ async fn official_books_snapshots_issue_a_publication_receipt_and_preserve_proof
                     }].clone().into_response();
                 }
                 let prefix = format!("/repos/{SLUG}");
-                let relative = path.strip_prefix(&prefix).unwrap();
+                let relative = path.strip_prefix(&prefix)
+                    .or_else(|| path.strip_prefix(&format!("/repositories/{REPOSITORY}")))
+                    .unwrap();
                 let mut pull = fixture["fork"]["pull"].clone();
                 pull["number"] = json!(number);
                 if !proof {

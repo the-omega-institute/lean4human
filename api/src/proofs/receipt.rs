@@ -355,7 +355,39 @@ impl Attempt<'_> {
         Ok(self.verify_receipt(app, access, run).await)
     }
 
-    // verus-boundary 1ed70a244bc190809c7d727075b647b331402e1548c3e588f71fa4c6a8f71722 Downloads the named artifact and reads its archive, then assembles BSON citations for the verified target.
+    // verus-boundary dfb62856366fb284c9fd48b6da25b036f4e3ad851d89469109dfd45e73393e44 Fetches the frozen registry by numeric repository ID and full Git SHA, validating bounded raw JSON before sharing the bytes.
+    async fn frozen_registry(&self, access: &ProofAccess<'_>) -> Verification<Registry> {
+        let revision = &self.registration.baseline_sha;
+        let mut decoded = None;
+        let fetch = async {
+            let request = access
+                .raw(&format!(
+                    "repositories/{}/contents/{TARGET_REGISTRY}",
+                    self.repository
+                ))
+                .query(&[("ref", revision)]);
+            let response = provider_response(request, StatusCode::OK, "github_unavailable").await?;
+            let diagnostic =
+                ResponseDiagnostics::new(FailureCode::TargetReadUnavailable, &response);
+            let (registry, bytes) = decode_provider_json(response, &diagnostic, None).await?;
+            decoded = Some(registry);
+            Ok(bytes)
+        };
+        let shared = access
+            .pinned_file(self.repository, revision, TARGET_REGISTRY, async {
+                fetch.await.map_err(github::Failure::proof_read)
+            })
+            .await
+            .map_err(|error| {
+                policy::registry_read_reason(error.proof_read_reason().unwrap_or(""))
+            })?;
+        match decoded {
+            Some(registry) => Ok(registry),
+            None => serde_json::from_slice(&shared).map_err(|_| "invalid_github_response"),
+        }
+    }
+
+    // verus-boundary dbb25509ba04dc7e3cac9b55d654b975cddb36bfd55eea1720a8863cb637d14e Downloads the named artifact and reads its archive, then assembles BSON citations for the verified target.
     async fn verify_receipt(
         &self,
         app: &App,
@@ -366,11 +398,7 @@ impl Attempt<'_> {
         let (upload, artifacts, registry) = tokio::try_join!(
             self.upload_step(access, run),
             self.artifacts(access),
-            json::<Registry>(
-                access
-                    .raw(&format!("repos/{}/contents/{TARGET_REGISTRY}", self.slug))
-                    .query(&[("ref", self.registration.baseline_sha.as_str())])
-            )
+            Box::pin(self.frozen_registry(access))
         )?;
         let artifact = artifacts.original(self, run, &upload)?;
         let bytes = download(access, &app.http, self.slug, artifact).await?;
@@ -1949,14 +1977,15 @@ pub(super) fn stamp(value: Option<&str>) -> Option<OffsetDateTime> {
     OffsetDateTime::parse(value?, &Rfc3339).ok()
 }
 
-// verus-boundary 414895aab7c8c32761b847f78205591e82c269916833e2f3c97a21eec5b680c6 Fetches an HTTP 200 response and deserializes the requested GitHub response type.
+// verus-boundary 9381cd4bf33a7fcaab123d71a64c387e8d0b38bb92f8d822eff32b067b9986da Fetches an HTTP 200 response and deserializes the requested GitHub response type.
 async fn json<T: DeserializeOwned>(request: RequestBuilder) -> Verification<T> {
     let response = provider_response(request, StatusCode::OK, "github_unavailable").await?;
     let diagnostic = ResponseDiagnostics::new(FailureCode::TargetReadUnavailable, &response);
-    decode_provider_json(response, &diagnostic, None).await
+    let (value, _) = decode_provider_json(response, &diagnostic, None).await?;
+    Ok(value)
 }
 
-// verus-boundary 18b2890b47d93d519d48d2cf6f853bac95c0b3209e732333e88a5fa27afafa9e Reads a GraphQL response and its operation-specific error envelope before returning typed data.
+// verus-boundary 3e80038d3cf5c3591036c47e2e09cdc1479e8c64c3555268073e50d515fa149e Reads a GraphQL response and its operation-specific error envelope before returning typed data.
 async fn graphql<T: DeserializeOwned>(
     request: RequestBuilder,
     operation: &'static str,
@@ -1971,7 +2000,7 @@ async fn graphql<T: DeserializeOwned>(
     )
     .await?;
     let mut diagnostic = ResponseDiagnostics::new(FailureCode::TargetReadUnavailable, &response);
-    let result = decode_provider_json(response, &diagnostic, Some(operation)).await?;
+    let (result, _) = decode_provider_json(response, &diagnostic, Some(operation)).await?;
     if let Some(errors) = errors(&result) {
         diagnostic
             .note_reported_rate_limit(errors.iter().find_map(github::github_reason))
@@ -1987,21 +2016,22 @@ async fn graphql<T: DeserializeOwned>(
     Ok(result)
 }
 
-// verus-boundary 5083d43e84370eeee81bf6bf5b1c4bb94fbf9dd3b0d3aa5d3a005b4528f7ce85 Reads bounded response bytes, invokes Serde and records GitHub response diagnostics on failure.
+// verus-boundary bdb59ada88d4367ca29dac95c16d7b0ee25b48ccc56fbe891c4f7f0dc551ef16 Reads bounded response bytes, invokes Serde and records GitHub response diagnostics on failure.
 async fn decode_provider_json<T: DeserializeOwned>(
     response: reqwest::Response,
     diagnostic: &ResponseDiagnostics,
     operation: Option<&str>,
-) -> Verification<T> {
+) -> Verification<(T, Vec<u8>)> {
     let bytes = read_bounded(response, MAX_JSON)
         .await
         .inspect_err(|failure| {
             diagnostic.log(StatusCode::OK, operation, failure, None);
         })?;
-    serde_json::from_slice(&bytes).map_err(|_| {
+    let value = serde_json::from_slice(&bytes).map_err(|_| {
         diagnostic.log(StatusCode::OK, operation, "decode_failed", None);
         "invalid_github_response"
-    })
+    })?;
+    Ok((value, bytes))
 }
 
 // verus-boundary 2b090e4db20cfde8fe1332518b9b8202b8e8764b0b017acd98a1e148d3cbf0e9 Forwards a GitHub request with the expected status to provider_response_for.

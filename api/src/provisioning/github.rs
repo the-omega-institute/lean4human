@@ -130,10 +130,12 @@ pub struct Failure {
     pub(super) retry_at: Option<i64>,
     #[serde(skip)]
     transport_unavailable: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    proof_read_reason: Option<String>,
 }
 
 impl From<FailureCode> for Failure {
-    // verus-boundary f0184d99faef1178117db885a077cf6a01e2d5e1dac4408af6f0584d96ba7ca0 Constructs a serializable provider failure before an HTTP response exists.
+    // verus-boundary cc7e4785123ff9bc290e4a2906545935f0002380876d122642acc309c908916a Constructs a serializable provider failure before an HTTP response exists.
     fn from(code: FailureCode) -> Self {
         Self {
             code,
@@ -141,11 +143,26 @@ impl From<FailureCode> for Failure {
             request_id: None,
             retry_at: None,
             transport_unavailable: false,
+            proof_read_reason: None,
         }
     }
 }
 
 impl Failure {
+    // verus-boundary 3256563cf8ded972136518b0c9d0de4ac93faa1f2c97e015a8e4a556136eb206 Carries the proof provider's bounded diagnostic and task-local quota deadline in the file mailbox reply.
+    pub(crate) fn proof_read(reason: &'static str) -> Self {
+        Self {
+            proof_read_reason: Some(reason.to_owned()),
+            retry_at: super::publisher_retry_at(),
+            ..FailureCode::TargetReadUnavailable.into()
+        }
+    }
+
+    // verus-boundary a5de922357ced44da37075d82e99159cebab606c7fb381aed96c05c189700954 Borrows the provider's original receipt diagnostic when the failed file arrived through a remote mailbox.
+    pub(crate) fn proof_read_reason(&self) -> Option<&str> {
+        self.proof_read_reason.as_deref()
+    }
+
     // verus-boundary 3c4633a4150c97180c94e35dcc0414eddc2ea3e70914f9459090f7a29f3f9f33 Converts the stored numeric response status to reqwest's HTTP status type.
     pub(crate) fn http_status(&self) -> Option<StatusCode> {
         self.http_status
@@ -168,7 +185,7 @@ impl Failure {
         self
     }
 
-    // verus-boundary b1cd06f16f96798941528f167dec4fe5ecb47e252b3ccd0204689ad5d4a8c6dc Captures the HTTP status, sanitized request identifier and quota extension from a reqwest response.
+    // verus-boundary ab8032bdde0d7915448e770952657b124497bb100c0b4cf69e50f843356aef6e Captures the HTTP status, sanitized request identifier and quota extension from a reqwest response.
     fn response(code: FailureCode, response: &Response) -> Self {
         let request_id = response
             .headers()
@@ -189,6 +206,7 @@ impl Failure {
                 .get::<Pause>()
                 .map(|pause| pause.until),
             transport_unavailable: false,
+            proof_read_reason: None,
         }
     }
 
@@ -396,11 +414,37 @@ pub(super) struct ReadSession<'a> {
 }
 
 pub(crate) struct ProofAccess<'a> {
+    repository: u64,
     github: &'a GitHub,
     token: String,
 }
 
 impl ProofAccess<'_> {
+    // verus-boundary 7534895187cf1ab7bd131905b4a4277592efc3f9774c7afb26d5aed26d4e32d4 Routes the authorized fixed raw GET through the file mailbox after checking its repository binding and Git object ID.
+    pub(crate) async fn pinned_file(
+        &self,
+        repository: u64,
+        revision: &str,
+        path: &str,
+        fetch: impl std::future::Future<Output = Result<Vec<u8>, Failure>>,
+    ) -> Result<Vec<u8>, Failure> {
+        if !crate::proofs::pinned_registry(self.repository, repository, revision) {
+            return Err(Failure::proof_read("github_unavailable"));
+        }
+        let Some(routes) = &self.github.file_routes else {
+            return fetch.await;
+        };
+        let key = FileKey {
+            app: self.github.app_id.clone(),
+            installation: self.github.installation_id.clone(),
+            scope: ReadScope::Proof(self.repository),
+            repository,
+            revision: revision.into(),
+            path: path.into(),
+        };
+        Box::pin(routes.read(key, fetch)).await
+    }
+
     // verus-boundary 4f9da43115cc312886f0031d462f9b16a8616db8d0520d049f2252ce80d2753d Builds a GitHub REST request with the scoped proof access token.
     pub(crate) fn request(&self, method: Method, path: &str) -> RequestBuilder {
         self.github.request(method, path).bearer_auth(&self.token)
@@ -911,7 +955,7 @@ impl GitHub {
         Ok(())
     }
 
-    // verus-boundary bcf03c78219dd6636aa72f7e0463f71b4230efd53878eaa5f71d01277b758e6f Requests the repository-scoped token needed to read proof, pull request and workflow data.
+    // verus-boundary 77375dc24d0bbc3aa031f663851ea434be91dd7de1567d82e0755a16bb6fbcfa Requests the repository-scoped token needed to read proof, pull request and workflow data.
     pub(crate) async fn proof_access(
         &self,
         installation: &str,
@@ -925,6 +969,7 @@ impl GitHub {
             )
             .await?;
         Ok(ProofAccess {
+            repository,
             github: self,
             token,
         })

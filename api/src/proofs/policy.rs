@@ -690,6 +690,40 @@ pub fn catalog_receipt(
     repo && installation && target && digest && baseline && citation.unwrap_or(true)
 }
 
+/// Authorize sharing only immutable bytes for the repository bound to the proof token.
+#[cfg_attr(verus_keep_ghost, verus_spec(allowed => ensures
+    allowed == (repository != 0 && token_repository == repository &&
+        format_width(EvidenceId::Git, revision.spec_bytes().len()) &&
+        (forall|i:int| 0 <= i < revision.spec_bytes().len() ==>
+            format_byte(EvidenceId::Git, i, #[trigger] revision.spec_bytes()[i]))),
+))]
+pub(crate) fn pinned_registry(token_repository: u64, repository: u64, revision: &str) -> bool {
+    repository != 0 && token_repository == repository && evidence_id(EvidenceId::Git, revision)
+}
+
+/// Keep the original provider error across an actor hop. Unavailable mailboxes
+/// leave a retryable receipt, including during a rolling deployment.
+#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures
+    out.spec_bytes() == (if reason.spec_bytes() == "github_unavailable".spec_bytes()
+        || reason.spec_bytes() == "github_response_too_large".spec_bytes()
+        || reason.spec_bytes() == "invalid_github_response".spec_bytes() {
+        reason.spec_bytes()
+    } else {
+        "github_temporarily_unavailable".spec_bytes()
+    }),
+))]
+pub fn registry_read_reason(reason: &str) -> &'static str {
+    if same_text(reason, "github_unavailable") {
+        "github_unavailable"
+    } else if same_text(reason, "github_response_too_large") {
+        "github_response_too_large"
+    } else if same_text(reason, "invalid_github_response") {
+        "invalid_github_response"
+    } else {
+        "github_temporarily_unavailable"
+    }
+}
+
 /// Compare the complete UTF-8 representation of fixed protocol identifiers.
 #[cfg_attr(verus_keep_ghost, verus_spec(matches => ensures matches == (left.spec_bytes() == right.spec_bytes())))]
 fn same_text(left: &str, right: &str) -> bool {
