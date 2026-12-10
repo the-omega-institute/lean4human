@@ -528,35 +528,44 @@ async fn moderator(a: &App, h: &HeaderMap, method: Method) -> Result<String> {
         .await?
         .subject)
 }
-// verus-boundary 3a1ad99b66601385d24e069c614c1625196ab93a68896d11825ae178e4658463 Writes the governance receipt under its hashed event key and reads the prior event on a MongoDB duplicate.
-async fn insert_case(a: &App, mut row: Document, uniqueness: &Value) -> Result<Json<Value>> {
+// verus-boundary 63a2ed5a18a4f69c1e340e2e8c8f79e03677b8dc71dc8b0f72d2262b6a984482 Writes the governance receipt under its hashed event key and reads the prior event on a MongoDB duplicate.
+async fn insert_case(
+    a: &App,
+    mut row: Document,
+    uniqueness: &Value,
+    display: std::result::Result<(), JsonError>,
+) -> Result<Response> {
     let key = auth::sha256(&uniqueness.to_string());
     row.insert("_id", ObjectId::new());
     row.insert("eventKey", &key);
     let collection = cases(a);
-    match collection.insert_one(&row).await {
-        Ok(_) => Ok(Json(case_view(&row)?)),
-        Err(err) if store::duplicate_key(&err) => {
-            let existing = collection
-                .find_one(doc! {"eventKey":key})
+    let existing = match display {
+        Ok(()) => match collection.insert_one(&row).await {
+            Ok(_) => return Ok(Json(case_view(&row)?).into_response()),
+            Err(err) if store::duplicate_key(&err) => collection
+                .find_one(doc! {"eventKey":&key})
                 .await?
-                .ok_or(STALE)?;
-            for field in [
-                "target",
-                "category",
-                "restriction",
-                "reason",
-                "evidence",
-                "relatedReports",
-            ] {
-                if existing.get(field) != row.get(field) {
-                    return Err(STALE);
-                }
-            }
-            Ok(Json(case_view(&existing)?))
+                .ok_or(STALE)?,
+            Err(err) => return Err(err.into()),
+        },
+        Err(error) => match collection.find_one(doc! {"eventKey":&key}).await? {
+            Some(existing) => existing,
+            None => return Ok(error.into_response()),
+        },
+    };
+    for field in [
+        "target",
+        "category",
+        "restriction",
+        "reason",
+        "evidence",
+        "relatedReports",
+    ] {
+        if existing.get(field) != row.get(field) {
+            return Err(STALE);
         }
-        Err(err) => Err(err.into()),
     }
+    Ok(Json(case_view(&existing)?).into_response())
 }
 
 // verus-boundary 0609d2aa91346968bf897b08956e98202ea5cc224c9b7ac0e6d68e372f2b9011 Decodes the round phase, owner, votes and tickets to decide concern eligibility through workflow::concern_participant.
@@ -596,13 +605,13 @@ pub(in crate::papers) async fn can_report_concern(
 }
 
 #[utoipa::path(post,path="/api/v1/papers/{id}/concerns",operation_id="reportPaperConcern",params(("id"=String,Path)),request_body=Finding,security(("BrowserSession"=[]),("NyxIDProxy"=[])),responses((status=200,description="Evidence reported to paper moderators. A complaint alone does not sanction an account.")))]
-// verus-boundary 25221434a2b729444e7fdd74e984632e6d4b2ce4e18d054698d8803935b667da Authenticates the reporter, validates signed ownership or participant facts and stores a governance event.
+// verus-boundary 18e21a9c999ca9810c42caf79570bbf3d7c02130dc06c66fbe56d0f3de79a7ba Authenticates the reporter, validates signed ownership or participant facts and stores a governance event.
 pub(super) async fn concern(
     State(a): State<App>,
     h: HeaderMap,
     Path(raw): Path<String>,
     Json(input): Json<Finding>,
-) -> Result<Json<Value>> {
+) -> Result<Response> {
     let key = principal(&a, &h, false).await?;
     finding(&input.reason, &input.evidence)?;
     if restriction(&a, &key).await? == "banned" {
@@ -617,7 +626,8 @@ pub(super) async fn concern(
         return Err(MISSING);
     }
     insert_case(&a,doc!{"kind":"concern","paperId":&raw,"reporter":&key,"reason":&input.reason,"evidence":&input.evidence},
-        &json!(["concern",key,raw])).await
+        &json!(["concern",key,raw]),
+        publishing::display_plain(&input.reason, "/reason").and_then(|_| publishing::display_plain(&input.evidence, "/evidence"))).await
 }
 
 #[derive(Deserialize)]
@@ -841,13 +851,13 @@ async fn frozen_quality_reports(
 }
 
 #[utoipa::path(post,path="/api/v1/admin/papers/{id}/sanctions",operation_id="sanctionPaperParticipant",params(("id"=String,Path)),request_body=Sanction,security(("BrowserSession"=[]),("NyxIDProxy"=[],"NyxIDDelegation"=[]),("NyxIDProxy"=[],"NyxIDForwardedBearer"=[]),("NyxIDServiceAccount"=[])),responses((status=200,description="Issue an evidence-based paper-only restriction. A ban requires an identified abuse category.")))]
-// verus-boundary e4a174862b8ebea90b352243a6ce811a777de016aaacd2b12ef6077d3d8f2bbe Authenticates moderation, applies the verified sanction matrix, resolves the target identity in MongoDB and persists the resulting restriction.
+// verus-boundary 0bee618da95c4981eed5fee0df991d5359cf685fa576df5e59e9a5d348910398 Authenticates moderation, applies the verified sanction matrix, resolves the target identity in MongoDB and persists the resulting restriction.
 pub(super) async fn sanction(
     State(a): State<App>,
     h: HeaderMap,
     Path(raw): Path<String>,
     Json(input): Json<Sanction>,
-) -> Result<Json<Value>> {
+) -> Result<Response> {
     let actor = moderator(&a, &h, Method::POST).await?;
     finding(&input.reason, &input.evidence)?;
     let cause = match input.category.as_str() {
@@ -897,6 +907,16 @@ pub(super) async fn sanction(
             frozen_quality_reports(rounds, target_round, &input.target, key, references).await?,
         );
     }
+    let display = (|| {
+        publishing::display_plain(&input.reason, "/reason")?;
+        publishing::display_plain(&input.evidence, "/evidence")?;
+        for (index, report) in input.related_reports.iter().flatten().enumerate() {
+            let path = format!("/relatedReports/{index}");
+            publishing::display_plain(&report.locator, &format!("{path}/locator"))?;
+            publishing::display_plain(&report.finding, &format!("{path}/finding"))?;
+        }
+        Ok(())
+    })();
     let receipt = insert_case(
         &a,
         case,
@@ -908,8 +928,12 @@ pub(super) async fn sanction(
             input.restriction,
             input.evidence
         ]),
+        display,
     )
     .await?;
+    if !receipt.status().is_success() {
+        return Ok(receipt);
+    }
     // Replays of a restored case must not cancel later legitimate assignments.
     if restriction(&a, key).await? != "normal" {
         let mut remove = cancellable_tickets(DateTime::now());
@@ -925,13 +949,13 @@ pub(super) async fn sanction(
 }
 
 #[utoipa::path(post,path="/api/v1/account/papers/appeals/{id}",operation_id="appealPaperRestriction",params(("id"=String,Path)),request_body=Reason,security(("BrowserSession"=[]),("NyxIDProxy"=[])),responses((status=200,description="File an appeal under the restricted account, including during a ban.")))]
-// verus-boundary b06697de1c9d65d0a9ed4f43216f49d72a2ac2ec8d3b54c027442db462ebee2d Opens an account appeal with a guarded MongoDB update and reconciles the stored reason with repeat_appeal.
+// verus-boundary 7dcce6d373454fcd0eba72c6980fb4e7db52aa8b68948846712c546f2c4027bb Opens an account appeal with a guarded MongoDB update and reconciles the stored reason with repeat_appeal.
 pub(super) async fn appeal(
     State(a): State<App>,
     h: HeaderMap,
     Path(raw): Path<String>,
     Json(input): Json<Reason>,
-) -> Result<Json<Value>> {
+) -> Result<Response> {
     let key = principal(&a, &h, false).await?;
     if !checked_text(&input.reason, 2048) {
         return Err(BAD);
@@ -939,6 +963,14 @@ pub(super) async fn appeal(
     collection(&a).await?;
     let c = cases(&a);
     let filter = doc! {"_id":parse_id(&raw)?,"kind":"sanction","account":key};
+    if let Err(error) = publishing::display_plain(&input.reason, "/reason") {
+        if let Some(row) = c.find_one(filter).await? {
+            if row.get_str("appealReason").ok() == Some(input.reason.as_str()) {
+                return Ok(Json(case_view(&row)?).into_response());
+            }
+        }
+        return Ok(error.into_response());
+    }
     let mut open = filter.clone();
     open.insert("appealStatus", "available");
     let saved = c
@@ -962,17 +994,17 @@ pub(super) async fn appeal(
             row
         }
     };
-    Ok(Json(case_view(&row)?))
+    Ok(Json(case_view(&row)?).into_response())
 }
 
 #[utoipa::path(post,path="/api/v1/admin/papers/appeals/{id}",operation_id="resolvePaperAppeal",params(("id"=String,Path)),request_body=Resolution,security(("BrowserSession"=[]),("NyxIDProxy"=[],"NyxIDDelegation"=[]),("NyxIDProxy"=[],"NyxIDForwardedBearer"=[]),("NyxIDServiceAccount"=[])),responses((status=200,description="Decide a pending appeal. Restoring this case preserves other active restrictions.")))]
-// verus-boundary 984793184bdea4149e6dc44f5ab44bb82c151b95757ed00353bc76445062fbf1 Applies the verified appeal-resolution outcome to the moderator's conditional MongoDB update, then reconciles a repeated request.
+// verus-boundary 86ebc5d4e29720b2b5c1fbb02aa0122fb2a47e9b9cf7a4eeb162ac4a5d129dda Applies the verified appeal-resolution outcome to the moderator's conditional MongoDB update, then reconciles a repeated request.
 pub(super) async fn resolve(
     State(a): State<App>,
     h: HeaderMap,
     Path(raw): Path<String>,
     Json(input): Json<Resolution>,
-) -> Result<Json<Value>> {
+) -> Result<Response> {
     let actor = moderator(&a, &h, Method::POST).await?;
     if !checked_text(&input.reason, 2048) {
         return Err(BAD);
@@ -985,6 +1017,12 @@ pub(super) async fn resolve(
         revisions::Appeal::Restored => "restored",
         revisions::Appeal::Upheld => "upheld",
     };
+    if let Err(error) = publishing::display_plain(&input.reason, "/reason") {
+        if let Some(row) = c.find_one(doc! {"_id":oid,"kind":"sanction","appealStatus":status,"decisionReason":&input.reason}).await? {
+            return Ok(Json(case_view(&row)?).into_response());
+        }
+        return Ok(error.into_response());
+    }
     let mut update = doc! {"$set":{"appealStatus":status,"active":active,"decisionReason":&input.reason,"decidedBy":actor}};
     if input.restore {
         update.insert("$currentDate", doc! {"restoredAt":true});
@@ -997,23 +1035,23 @@ pub(super) async fn resolve(
         .return_document(ReturnDocument::After)
         .await?;
     if let Some(row) = row {
-        return Ok(Json(case_view(&row)?));
+        return Ok(Json(case_view(&row)?).into_response());
     }
     let prior = c
         .find_one(doc! {"_id":oid,"appealStatus":status,"decisionReason":&input.reason})
         .await?
         .ok_or(STALE)?;
-    Ok(Json(case_view(&prior)?))
+    Ok(Json(case_view(&prior)?).into_response())
 }
 
 #[utoipa::path(post,path="/api/v1/admin/papers/{id}/return",operation_id="returnPaperForCorrection",params(("id"=String,Path)),request_body=Reason,security(("BrowserSession"=[]),("NyxIDProxy"=[],"NyxIDDelegation"=[]),("NyxIDProxy"=[],"NyxIDForwardedBearer"=[]),("NyxIDServiceAccount"=[])),responses((status=200,description="Return a paper or pause a running plan. Created problems and associated receipts are retained.")))]
-// verus-boundary 968b3b86f3b21b30cb477a1e1868aa13ae4724c38d5865df42fb5a001fa01998 Applies the verified moderation transition and writes the selected pause or return with its revision guard and milestone.
+// verus-boundary c475a84b162768a6c49c76f6a62735abe9650f080699d77c17e5802ea9a4da27 Applies the verified moderation transition and writes the selected pause or return with its revision guard and milestone.
 pub(super) async fn moderate(
     State(a): State<App>,
     h: HeaderMap,
     Path(raw): Path<String>,
     Json(input): Json<Reason>,
-) -> Result<Json<Value>> {
+) -> Result<Response> {
     let actor = moderator(&a, &h, Method::POST).await?;
     if !checked_text(&input.reason, 2048) {
         return Err(BAD);
@@ -1031,7 +1069,7 @@ pub(super) async fn moderate(
         );
         let mut set = doc! {"reason":&input.reason,"moderatedBy":&actor};
         match action {
-            Moderation::Replay => return Ok(Json(summary(&row)?)),
+            Moderation::Replay => return Ok(Json(summary(&row)?).into_response()),
             Moderation::Reject => return Err(STALE),
             Moderation::Return => {
                 set.extend(doc! {"status":"returned","active":false,"credits":[]})
@@ -1039,6 +1077,9 @@ pub(super) async fn moderate(
             Moderation::Pause => {
                 set.insert("pauseRequested", true);
             }
+        }
+        if let Err(error) = publishing::display_plain(&input.reason, "/reason") {
+            return Ok(error.into_response());
         }
         let mut update = doc! {"$set":set};
         if matches!(action, Moderation::Return) {
@@ -1057,7 +1098,7 @@ pub(super) async fn moderate(
             .return_document(ReturnDocument::After)
             .await?
         {
-            return Ok(Json(summary(&updated)?));
+            return Ok(Json(summary(&updated)?).into_response());
         }
     }
     Err(STALE)
