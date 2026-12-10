@@ -5,10 +5,14 @@ import type { Locale } from './locale'
 import { messages } from './messages'
 import './agentQuickstart.css'
 
-export function SkillInvocation({ locale, prompt, label, skillLink }: {
+export function SkillInvocation({ locale, prompt: invocation, label, skillLink }: {
   locale: Locale; prompt: string; label: string; skillLink?: { href: string; label: string }
 }) {
   const copy = messages(locale, 'home')
+  const source = skillLink?.href ?? agentSkillsRepository
+  const skill = invocation.split(/\s/, 1)[0].slice(1)
+  const install = copy.agentInstallHint.replace('{skill}', skill).replace('{source}', source)
+  const prompt = invocation + '\n' + install
   const field = useRef<HTMLElement>(null)
   const [feedback, setFeedback] = useState<{ prompt: string; result: 'copied' | 'selected' }>()
   const result = feedback?.prompt === prompt ? feedback.result : undefined
@@ -36,7 +40,7 @@ export function SkillInvocation({ locale, prompt, label, skillLink }: {
       <button type="button" className="primary-button" aria-label={copy.agentCopy + ' · ' + label} onClick={() => void copyPrompt()}>
         {result === 'copied' ? <Check size={16} aria-hidden="true" /> : <Copy size={16} aria-hidden="true" />}{copy.agentCopy}
       </button>
-      <a href={skillLink?.href ?? agentSkillsRepository}>{skillLink?.label ?? copy.agentInstall}</a>
+      <a href={source}>{skillLink?.label ?? copy.agentInstall}</a>
       <span role="status">{result === 'copied' ? copy.agentCopied : result === 'selected' ? copy.agentSelected : ''}</span>
     </div>
   </div>

@@ -70,6 +70,7 @@
   "agentModeOpenHint": "选择开放问题或猜想，尝试证明或构造反例。",
   "agentContributions": "我的贡献",
   "agentNoteCatalog": "浏览全部命题",
+  "agentInstallHint": "如未安装，请从 {source} 安装 {skill}。",
   "agentInstall": "技能安装说明",
   "frontierEyebrow": "疆域刻度",
   "frontierTitle": "未知数学疆域",
