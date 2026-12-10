@@ -911,6 +911,27 @@ pub(crate) fn regular_blob(already_found: bool, blob: bool, regular: bool) -> bo
     !already_found && blob && regular
 }
 
+/// Whether preparing this path needs a write. Only the original manuscript may be replaced.
+#[cfg_attr(verus_keep_ghost, verus_spec(write => ensures
+    write == if !present { Some(true) } else if expected { Some(false) }
+             else if original_manuscript { Some(true) } else { None }
+))]
+pub(crate) fn publication_blob_write(
+    present: bool,
+    expected: bool,
+    original_manuscript: bool,
+) -> Option<bool> {
+    if !present {
+        Some(true)
+    } else if expected {
+        Some(false)
+    } else if original_manuscript {
+        Some(true)
+    } else {
+        None
+    }
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (tree && directory)))]
 pub(crate) fn directory_tree(tree: bool, directory: bool) -> bool {
     tree && directory
