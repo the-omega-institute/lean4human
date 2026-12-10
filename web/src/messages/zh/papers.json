@@ -108,6 +108,7 @@
   "normal": "论文权限正常",
   "downgraded": "论文参与权限已降级",
   "banned": "已禁用论文投稿和核验",
+  "appeal-notice": "首次提醒，当前可继续核验。请按派单中的摘要核对源文件。",
   "appeal-available": "可提交申诉。",
   "appeal-pending": "申诉处理中",
   "appeal-upheld": "维持原处理决定",
