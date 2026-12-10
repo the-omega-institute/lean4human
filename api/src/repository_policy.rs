@@ -341,14 +341,28 @@ pub(crate) fn target_replaced(old: &[u8], new: &[u8]) -> bool {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(allowed => ensures
-    allowed == (source_matches && digest_matches && !same_subject),
+    replacement.is_none() ==> allowed == !attested,
+    replacement matches Some((source_matches, digest_matches, same_subject))
+        ==> allowed == (source_matches && digest_matches &&
+            ((!same_subject && !attested) || (same_subject && administrator && attested))),
 ))]
 pub(crate) fn replacement_review_allowed(
-    source_matches: bool,
-    digest_matches: bool,
-    same_subject: bool,
+    replacement: Option<(bool, bool, bool)>,
+    administrator: bool,
+    attested: bool,
 ) -> bool {
-    source_matches && digest_matches && !same_subject
+    match replacement {
+        None => !attested,
+        Some((source_matches, digest_matches, same_subject)) => {
+            source_matches
+                && digest_matches
+                && match (same_subject, attested) {
+                    (true, true) => administrator,
+                    (false, false) => true,
+                    _ => false,
+                }
+        }
+    }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(same => ensures same == (manuscript && preparation && target && input)))]

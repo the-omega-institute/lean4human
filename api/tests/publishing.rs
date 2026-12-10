@@ -1540,6 +1540,7 @@ async fn admin_publication(scenario: PublicationPath) {
     } else {
         github::Mock::default()
     }));
+    let reviewer_role = Arc::new(Mutex::new("admin"));
     let upstream = MockServer::start(
         Router::new()
             .route("/keys", get(jwks))
@@ -1563,7 +1564,13 @@ async fn admin_publication(scenario: PublicationPath) {
             )
             .route(
                 "/api/v1/orgs/publisher/authorization",
-                get(|| async { Json(json!({"id": "publisher", "your_role": "admin"})) }),
+                get({
+                    let role = reviewer_role.clone();
+                    move || {
+                        let role = *role.lock().unwrap();
+                        async move { Json(json!({"id": "publisher", "your_role": role})) }
+                    }
+                }),
             )
             .fallback_service(
                 Router::new()
@@ -1622,7 +1629,7 @@ async fn admin_publication(scenario: PublicationPath) {
         "x-chrono-expected-subject",
         "publisher-user".parse().unwrap(),
     );
-    let review_headers = if replace_target || failed_review {
+    let mut review_headers = if replace_target || failed_review {
         app.store
             .grants()
             .await
@@ -1944,6 +1951,15 @@ async fn admin_publication(scenario: PublicationPath) {
         submission["revision"] = context["revision"].clone();
         submission["sourceRevision"] = context["sourceRevision"].clone();
         submission["targetDigest"] = context["targetDigest"].clone();
+        let attestation = "verified-independent-content-review";
+        if scenario == PublicationPath::SourceReview {
+            let mut unwarranted = submission.clone();
+            unwarranted["replacementAttestation"] = json!(attestation);
+            assert_eq!(
+                expect(&restarted, M::POST, &endpoint, &h, unwarranted, 409).await["error"],
+                "target_replacement_review_conflict"
+            );
+        }
         let mut stale = submission.clone();
         stale["targetDigest"] = json!("a".repeat(64));
         expect(&restarted, M::POST, &endpoint, &h, stale, 409).await;
@@ -2236,7 +2252,47 @@ async fn admin_publication(scenario: PublicationPath) {
             }
         }
         if replace_target {
-            submission["proposal"]["clauses"][0]["lean_fragment"] = json!("∀ n : Nat, (n + 0 = n)");
+            submission["replacementAttestation"] = json!(attestation);
+            assert_eq!(
+                expect(
+                    &restarted,
+                    M::POST,
+                    &endpoint,
+                    &review_headers,
+                    submission.clone(),
+                    409
+                )
+                .await["error"],
+                "target_replacement_review_conflict"
+            );
+            let mut wrong_target = submission.clone();
+            wrong_target["targetDigest"] = json!("a".repeat(64));
+            assert_eq!(
+                expect(&restarted, M::POST, &endpoint, &h, wrong_target, 409).await["error"],
+                "stale_source_review"
+            );
+            let mut unanchored = submission.clone();
+            unanchored["proposal"]["clauses"][0]["excerpt"] = json!("not in this manuscript");
+            expect(&restarted, M::POST, &endpoint, &h, unanchored, 400).await;
+
+            // Exercise role and action permission separately, including a member allowed to review.
+            let policy_path = "/api/v1/admin/permissions";
+            let mut policy = json!({
+                "organizationId":"publisher", "subject":"publisher-user", "revision":0,
+                "action":"problem.review", "roles":["member"]
+            });
+            let changed = expect(&restarted, M::PUT, policy_path, &h, policy.clone(), 200).await;
+            expect(&restarted, M::POST, &endpoint, &h, submission.clone(), 403).await;
+            *reviewer_role.lock().unwrap() = "member";
+            assert_eq!(
+                expect(&restarted, M::POST, &endpoint, &h, submission.clone(), 409).await["error"],
+                "target_replacement_review_conflict"
+            );
+            *reviewer_role.lock().unwrap() = "admin";
+            policy["revision"] = changed["revision"].clone();
+            policy["roles"] = Value::Null;
+            expect(&restarted, M::PUT, policy_path, &h, policy, 200).await;
+            review_headers = h.clone();
         }
         if scenario == PublicationPath::SourceReview {
             github_state.lock().await.target.stale_bound_pull = true;
@@ -2421,6 +2477,17 @@ async fn admin_publication(scenario: PublicationPath) {
         )
         .await;
         assert_eq!(accepted["revision"], resumed["revision"]);
+        if replace_target {
+            let mut missing_attestation = submission.clone();
+            missing_attestation
+                .as_object_mut()
+                .unwrap()
+                .remove("replacementAttestation");
+            assert_eq!(
+                expect(&restarted, M::POST, &endpoint, &h, missing_attestation, 409).await["error"],
+                "source_review_conflict"
+            );
+        }
         assert_eq!(
             expect(&restarted, M::GET, &endpoint, &h, Value::Null, 200).await["state"],
             "submitted"
@@ -2774,7 +2841,19 @@ async fn admin_publication(scenario: PublicationPath) {
                 context["targetDigest"].as_str().unwrap()
             );
             let review = stored.get_document("sourceReview").unwrap();
-            assert_eq!(review.get_str("reviewerSubject").unwrap(), "reviewer-user");
+            assert_eq!(review.get_str("reviewerSubject").unwrap(), "publisher-user");
+            assert_eq!(
+                review.get_str("replacementAttestation").unwrap(),
+                attestation
+            );
+            assert_eq!(
+                review.get_str("sourceRevision").unwrap(),
+                replacement.get_str("sourceRevision").unwrap()
+            );
+            assert_eq!(
+                review.get_str("targetDigest").unwrap(),
+                replacement.get_str("targetDigest").unwrap()
+            );
         }
         if scenario == PublicationPath::CorrectionRecovery {
             let review = stored.get_document("sourceReview").unwrap();

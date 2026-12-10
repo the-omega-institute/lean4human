@@ -698,13 +698,23 @@ pub(crate) async fn publication_publisher<'a>(
     })
 }
 
-// verus-boundary bc244a2b0d281edb305fcdf8a52a8d905dbafa69be983bbbea545646cf0afe5f Reads the verified actor and live permission or organizational membership, then returns the identity selected by admitted_publisher.
+// verus-boundary b6434a9ba346543857ff0e138b49250eb5fedcc7a24f66a18c7fdbf055cefed9 Returns the identity authorized for the requested publication action.
 pub async fn publisher(
     a: &App,
     h: &HeaderMap,
     method: Method,
     action: &permissions::Action,
 ) -> Result<User> {
+    Ok(publisher_with_role(a, h, method, action).await?.0)
+}
+
+// verus-boundary fe3215049ffd817390a07c49808843de79531df0ef52b501dda1d304259aaf49 Reads live organization membership or the service account grant and returns the admitted identity with its membership role.
+pub(crate) async fn publisher_with_role(
+    a: &App,
+    h: &HeaderMap,
+    method: Method,
+    action: &permissions::Action,
+) -> Result<(User, Option<String>)> {
     let org = a.organization_id.as_deref().ok_or(ApiError(
         StatusCode::SERVICE_UNAVAILABLE,
         "publishing_unconfigured",
@@ -724,21 +734,25 @@ pub async fn publisher(
         )?;
         actor
     };
-    let allowed = if actor.kind == "service_account" {
-        permissions::service_account_allowed(a, &actor, org, action).await?
+    let (allowed, role) = if actor.kind == "service_account" {
+        (
+            permissions::service_account_allowed(a, &actor, org, action).await?,
+            None,
+        )
     } else {
         let token = actor.verified_token(a).await?;
         let role = org_role(a, org, &token).await?.ok_or(DENIED)?;
-        permissions::allowed(
+        let allowed = permissions::allowed(
             a,
             org,
             actor.organization_principal(&role),
             action,
             actor.permission_claims.as_ref(),
         )
-        .await?
+        .await?;
+        (allowed, Some(role))
     };
-    crate::publication_policy::admitted_publisher(allowed, actor.user).ok_or(DENIED)
+    crate::publication_policy::admitted_publisher(allowed, (actor.user, role)).ok_or(DENIED)
 }
 
 // verus-boundary 4821d2237007b5b8f560ea45a9621f89ce04a015449a9a584b59607699716e29 Passes the request's three credential-header flags to channel and selects the direct service account route.
