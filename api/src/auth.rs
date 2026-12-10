@@ -768,8 +768,12 @@ fn direct_bearer_request(h: &HeaderMap) -> bool {
     )
 }
 
-// verus-boundary 0bac198e8cf84f70ad5338a16305f7c488f89297be1e7f4f8ea18cb219ec3e4a Validates the signed service token, reads its subject via service_account_id and its textual scope, then confirms identity against provider userinfo.
-async fn service_account_actor(a: &App, token: &str, required_scope: &str) -> Result<Actor> {
+// verus-boundary a6fd8813eafa6f8ca2a658624cf05f9f6c02522f8189c08213a21d8d99830d9c Checks the signed service token and requested scope predicate, confirms the subject through provider userinfo and returns the verified issuer.
+async fn service_account_actor(
+    a: &App,
+    token: &str,
+    accepts_scope: impl Fn(&str) -> bool,
+) -> Result<(Actor, String)> {
     let browser = a.browser.as_ref().ok_or(BAD)?;
     let provider = browser.provider(&a.http).await?;
     let claims = browser
@@ -795,11 +799,10 @@ async fn service_account_actor(a: &App, token: &str, required_scope: &str) -> Re
         .as_str()
         .filter(|subject| permissions::service_account_id(subject))
         .ok_or(BAD)?;
-    if !claims["scope"].as_str().is_some_and(|scope| {
-        scope
-            .split_ascii_whitespace()
-            .any(|name| name == required_scope)
-    }) {
+    if !claims["scope"]
+        .as_str()
+        .is_some_and(|scope| scope.split_ascii_whitespace().any(accepts_scope))
+    {
         return Err(DENIED);
     }
     let user = User {
@@ -807,13 +810,16 @@ async fn service_account_actor(a: &App, token: &str, required_scope: &str) -> Re
         name: None,
     };
     let profile = verify_userinfo(a, &user, token).await?;
-    Ok(Actor {
-        user,
-        kind: "service_account",
-        permission_claims: Some(profile),
-        token: None,
-        grant: None,
-    })
+    Ok((
+        Actor {
+            user,
+            kind: "service_account",
+            permission_claims: Some(profile),
+            token: None,
+            grant: None,
+        },
+        provider.issuer.clone(),
+    ))
 }
 
 // verus-boundary 582a1e18f321376fff417c732bd17e6954ef88c92a88b77c7ea798b60bdcfe70 Passes the three HTTP credential-header flags to channel to distinguish browser sessions from proxy requests.
@@ -908,7 +914,7 @@ pub async fn actor(a: &App, h: &HeaderMap, method: &Method) -> Result<Option<Act
 }
 
 /// Direct service credentials are accepted only by routes that pass their registered action.
-// verus-boundary 2bf1d7acb56b932c7f55aefdd7a2a438b86d7e1612aab296ee90e0b9cf0138cc Dispatches registered service credentials or request_actor, enforces the expected account and maps needs_login to the HTTP response.
+// verus-boundary 1c0a960aaf12fb91c9d0ace129d0955a597b0a2764dddd9e4fe7c0ced13e2b77 Dispatches registered service credentials or request_actor, enforces the expected account and maps needs_login to the HTTP response.
 pub async fn action_actor(
     a: &App,
     h: &HeaderMap,
@@ -920,9 +926,10 @@ pub async fn action_actor(
         if direct_bearer_request(h) {
             expected(a, h, None, true)?;
             let token = forwarded_bearer(h)?.ok_or(BAD)?;
-            return service_account_actor(a, token, &action.scope(a))
+            let required_scope = action.scope(a);
+            return service_account_actor(a, token, |scope| scope == required_scope)
                 .await
-                .map(Some);
+                .map(|(actor, _)| Some(actor));
         }
     }
     let actor = request_actor(a, h, method, registered.is_some()).await?;
@@ -937,6 +944,39 @@ pub async fn action_actor(
     }
     Ok(actor)
 }
+/// Return the verified issuer and subject for a private author declaration.
+// verus-boundary a383a5748a4bc87abcfa952ab463ef86cf61eb3cbbe2ef984945ff51f7463aff Opens the sealed same-origin session, validates a signed proxy assertion, or resolves a signed site-scoped service token with live provider userinfo.
+pub(crate) async fn disclosure_principal(
+    app: &App,
+    headers: &HeaderMap,
+    method: &Method,
+) -> Result<(String, String)> {
+    if direct_bearer_request(headers) {
+        expected(app, headers, None, true)?;
+        let token = forwarded_bearer(headers)?.ok_or(BAD)?;
+        let (actor, issuer) = service_account_actor(app, token, |scope| {
+            app.actions.iter().any(|action| action.scope(app) == scope)
+        })
+        .await?;
+        return Ok((issuer, actor.user.subject));
+    }
+    if proxy_request(headers) {
+        let claims = account_assertion(app, headers).await?;
+        proxy_credential(headers)?;
+        let subject = claims["sub"].as_str().ok_or(BAD)?;
+        expected(app, headers, Some(subject), true)?;
+        return Ok((
+            claims["iss"].as_str().ok_or(BAD)?.to_owned(),
+            subject.to_owned(),
+        ));
+    }
+    let (browser, session) = verified_browser_session(app, headers)?;
+    if method != Method::GET {
+        browser.origin(headers)?;
+    }
+    Ok((session.issuer, session.subject))
+}
+
 /// The same issuer and subject name an account in its browser and delegated Agent sessions.
 // verus-boundary b8ed6b1ca34b3361e91ac76eaa4773687bcbb77e88f91e15ab21235230b213bb Verifies proxy credentials or opens the issuer-bound browser session, applies paper_account, and checks browser write origins.
 pub(crate) async fn paper_principal(

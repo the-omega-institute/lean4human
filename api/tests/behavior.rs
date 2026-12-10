@@ -1,6 +1,8 @@
 use super::*;
 use crate::test_http::{call, expect};
 
+#[path = "agent_disclosures.rs"]
+mod agent_disclosure_tests;
 #[path = "community_honors.rs"]
 mod community_honors_tests;
 #[path = "github.rs"]

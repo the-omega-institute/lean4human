@@ -138,6 +138,23 @@ async fn personal_connection_reads_identity_and_uses_account_bound_paper_routes(
         expect(&app, M::GET, ME, &once, Value::Null, 200).await,
         json!({"subject":PERSON,"serviceId":CONNECTION})
     );
+    let disclosure = "/api/v1/account/agent-disclosures/3227cf14-6a85-4baa-aee2-e341bb71b705";
+    let report = json!({"expectedRevision":0,"area":"github","reference":"project/pull/1",
+        "agents":[{"tool":"terminal","model":"unknown","role":"review the change"}]});
+    let saved = expect(&app, M::PUT, disclosure, &personal(PERSON), report, 200).await;
+    assert_eq!(saved["revision"], 1);
+    assert_eq!(
+        expect(
+            &app,
+            M::GET,
+            disclosure,
+            &personal(PERSON),
+            Value::Null,
+            200
+        )
+        .await,
+        saved
+    );
     let second_instance = upstream.app().await;
     expect(&second_instance, M::GET, ACTIVITY, &once, Value::Null, 401).await;
     let concurrent = personal(PERSON);

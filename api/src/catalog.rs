@@ -142,16 +142,18 @@ async fn me(State(a): State<App>, h: HeaderMap) -> Result<Json<Identity>> {
         permissions::OrganizationPermissions, permissions::ActionPermissions, permissions::Edit, permissions::ClaimOptions, permissions::ServiceAccountGrant, permissions::ServiceAccountGrantUpdate)),
     servers((url = "/")))]
 struct Catalog;
-// verus-boundary 47fa707c65621d7514d38041c06bc222bdb4b2b02610e45d8ad3e8a8132c2093 Merges the generated portal APIs with embedded discussion, publishing and proof schemas, and declares their HTTP authentication headers.
+// verus-boundary c20d5fa47f576cb02294e2b65aa6f19792f4ae2293ad6e3db0a279a131607f97 Merges the generated portal APIs with embedded discussion, publishing and proof schemas, and declares their HTTP authentication headers.
 pub fn document(config: &AppConfig) -> Value {
     let mut spec = serde_json::to_value(
         Catalog::openapi()
             .merge_from(problems::ProblemCatalog::openapi())
             .merge_from(votes::VoteCatalog::openapi())
+            .merge_from(agent_disclosures::DisclosureCatalog::openapi())
             .merge_from(papers::openapi()),
     )
     .unwrap();
-    spec["info"] = json!({"title":config.name,"version":"1.0.0"});
+    spec["info"] = json!({"title":config.name,"version":"1.0.0",
+        "description":"Agents can privately report the tools, models and roles used on any contribution using saveAgentDisclosure. Read the saved author declaration with readAgentDisclosure."});
     let discussions: Value =
         serde_json::from_str(include_str!("discussion-openapi.json")).expect("discussion catalog");
     for k in ["securitySchemes", "responses"] {

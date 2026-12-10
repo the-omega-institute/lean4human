@@ -1,5 +1,6 @@
 mod access_policy;
 mod actor_network;
+mod agent_disclosures;
 mod auth;
 mod auth_policy;
 mod catalog;
@@ -298,7 +299,7 @@ impl Application {
         }))
     }
 }
-// verus-boundary 2de44fc015d86a1088473b3c94e05a91522660f760e425ab8f978016372157b3 Wires the portal's Axum routes, response headers, diagnostic middleware and application components into Summer.
+// verus-boundary bef60bbaf9b894114c5c2495676189a11178f4cc7728fc456d03c09ac0f69c4a Wires the portal's Axum routes, response headers, diagnostic middleware and application components into Summer.
 fn register_routes(portal: &mut summer::app::AppBuilder, app: App) {
     let routes = catalog::routes()
         .route("/api/auth/nyxid/login", get(auth::login))
@@ -309,6 +310,7 @@ fn register_routes(portal: &mut summer::app::AppBuilder, app: App) {
         .route("/api/auth/nyxid/service", post(auth::service_setup::start))
         .merge(github::routes())
         .merge(discussions::routes())
+        .merge(agent_disclosures::routes())
         .merge(problems::routes())
         .merge(votes::routes())
         .merge(publishing::routes())
