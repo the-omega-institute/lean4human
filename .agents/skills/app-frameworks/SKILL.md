@@ -9,7 +9,7 @@ description: 在 Chrono App Template 应用中选择并接入网页、Rust API�
 
 | 产品需要 | 接入位置与职责 |
 | --- | --- |
-| 网页交互与展示 | 现有 `web/src/` 使用 React、TypeScript 和 Vite。新增或修改的交互逻辑用 Rust 编写，数据仍从 HTTP API 读取。页面卸载时释放计时器和订阅。 |
+| 网页交互与展示 | 在 `web/src/` 的 React 页面读取 HTTP API。TypeScript 描述响应与页面状态，Vite 负责开发服务和生产打包。页面刷新计时器随页面卸载清理。 |
 | HTTP 或共享服务 | 在 `api/src/main.rs` 将业务 Axum 路由挂到现有路由树。Summer 通过 `add_component` 登记共享实例，`summer-web` 装配路由。沿用现有身份校验、HTTP 状态和 OpenAPI 登记。 |
 | 页面需要及时收到 actor 的计算结果 | 参考 `api/src/snapshots.rs` 和贡献榜。通过现有 Summer/Axum 路由升级 WebSocket，actor 用 Tokio `watch` 发布最近完整快照。重连先取当前值，离页释放订阅。 |
 | 查询与保存 | 从共享 `Application` 复用 MongoDB 连接。列表和统计在数据库里过滤、聚合和排序。讨论区展示了直接读写文档和有索引的分页。 |

@@ -49,7 +49,7 @@ Initial setup uses Git, mise and system commands. It reads the GitHub repository
 
 ## Work in this repository
 
-The host excludes `test.same-language` in `.chrono-harness/rules.json`. The Rust and Verus policy in the root guide governs implementation and tests. The repository uses Simplified Chinese as its default working language. [Default working instructions](../CLAUDE.md) · [English edition](../CLAUDE.en.md) · [Application registry](FILEMAP.json)
+The checkout adopts all upstream rules by default. Use `.chrono-harness/rules.json` to select rule IDs. The repository uses Simplified Chinese as its default working language. [Default working instructions](../CLAUDE.md) · [English edition](../CLAUDE.en.md) · [Application registry](FILEMAP.json)
 
 Run `mise exec -- chrono-pr pr-reminders` to view local reminders. Use `mise exec -- chrono-pr pr-status --pr NUMBER --head-sha SHA` to query GitHub for a specific candidate. The origin supplies the repository. The platform event or remote HEAD determines the target branch. Configure required checks and timeouts in `.chrono-harness/pr-policy.json`.
 
