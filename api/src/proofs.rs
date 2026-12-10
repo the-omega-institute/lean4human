@@ -2786,11 +2786,11 @@ async fn project_problems(
     resolve_catalog(store, problems, Vec::new()).await
 }
 
-// verus-boundary 589a40dadc151dbd17485d183ec5c64cb59cc6063f1b5ca71affbc0787e7577e Reads the author's receipts and relevant MongoDB problems and resolves their frozen catalog bindings.
+// verus-boundary 42bce3a716c279fb867b648914d44fbabf413bb3b8833dcfdcd28806f4971317 Reads the author's receipts and relevant MongoDB problems and resolves their frozen catalog bindings.
 pub(crate) async fn author_catalog(
     store: &store::Store,
     author: &str,
-    stamp: Option<mongodb::bson::Timestamp>,
+    stamp: Option<honors_projection::ProjectionStamp>,
 ) -> Result<(Vec<Arc<ProjectionReceipt>>, Vec<CatalogRow>)> {
     let records = flat_find(
         &store.durable_collection(store::PROOF_RECORDS),

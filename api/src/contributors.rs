@@ -4,13 +4,12 @@ use axum::extract::{
     rejection::{PathRejection, QueryRejection},
     Path, Query,
 };
-use kameo::{
-    message::{Context, Message},
-    Actor,
-};
-use mongodb::bson::{doc, Bson, DateTime, Document, Timestamp};
+use hashlink::LruCache;
+use honors_projection::ProjectionStamp;
+use mongodb::bson::{doc, Bson, DateTime, Document};
 use serde::{Deserialize, Serialize};
-use std::{cmp::Reverse, collections::HashMap};
+use std::{cmp::Reverse, collections::HashMap, time::Instant};
+use tokio::sync::Mutex;
 use utoipa::ToSchema;
 
 const BAD_QUERY: ApiError = ApiError(StatusCode::BAD_REQUEST, "invalid_contributor_query");
@@ -93,8 +92,12 @@ pub(crate) struct ContributorIndex {
 }
 
 impl ContributorIndex {
-    // verus-boundary 7fd33354053bc7693c225316114d2a48243b6aa975596cf59ca3f97b86803ee2 Reads the author's receipt projection and builds ordered works and verified honors totals, returning the profile data error on overflow.
-    async fn load(store: &store::Store, github_id: &str, stamp: Option<Timestamp>) -> Result<Self> {
+    // verus-boundary 1a8d6b600e4d26a3e84da16696bf4040a2a15c28e316150d5e87cdf9196a43b5 Reads the author's receipt projection and builds ordered works and verified honors totals, returning the profile data error on overflow.
+    async fn load(
+        store: &store::Store,
+        github_id: &str,
+        stamp: Option<ProjectionStamp>,
+    ) -> Result<Self> {
         let (receipts, rows) = proofs::author_catalog(store, github_id, stamp).await?;
         let mut works = Vec::new();
         let mut summary = ProofHonorsTotals::default();
@@ -134,71 +137,86 @@ impl ContributorIndex {
     }
 }
 
-pub(crate) struct ReadAuthor(pub(crate) String);
-pub(crate) struct InvalidateProfiles;
+const PROFILE_TTL: Duration = Duration::from_secs(30);
 
-#[derive(Actor)]
+struct CachedProfile {
+    stamp: ProjectionStamp,
+    started: Instant,
+    index: Arc<ContributorIndex>,
+}
+
 pub(crate) struct ContributorProfiles {
     store: Arc<store::Store>,
-    stamp: Option<Timestamp>,
-    profiles: HashMap<String, Arc<ContributorIndex>>,
+    profiles: Mutex<LruCache<String, CachedProfile>>,
 }
 
 impl ContributorProfiles {
-    // verus-boundary 9f78d6ea4bcc9d653441d3f38ebe9da7230eed025a4336b48c63bdddd36c56c1 Initialize the actor's MongoDB handle and its empty profile cache.
-    pub(crate) fn new(store: Arc<store::Store>) -> Self {
+    // verus-boundary 597e43011b0b778392ce9287cdac20b46b9d931c20cc77c59afa6bf31474e272 Configure the in-process LRU and share the application's MongoDB connection.
+    pub(crate) fn new(store: Arc<store::Store>, capacity: usize) -> Self {
         Self {
             store,
-            stamp: None,
-            profiles: HashMap::new(),
+            profiles: Mutex::new(LruCache::new(capacity)),
         }
     }
 
-    // verus-boundary 07afed4bd64f2c0018fef12c2f4b757c9ecf8a97b9863c8f3b13a3d3740452c1 Observe the MongoDB stamp, apply profile_cache_hit and refresh the actor's cached index.
-    async fn read(&mut self, github_id: String) -> Result<Arc<ContributorIndex>> {
-        let stamp = honors_projection::stamp(&self.store, &github_id).await?;
-        if crate::catalog_policy::portal::profile_cache_hit(stamp.is_some(), stamp == self.stamp) {
-            if let Some(index) = self.profiles.get(&github_id) {
-                return Ok(index.clone());
+    // verus-boundary 825865db187270df5542cd97be0a851d8254ca0864a63a8c6c560cf1c0235fef Read a published MongoDB revision and apply profile_cache_hit and profile_cache_admit around an independent author query.
+    async fn lookup(
+        &self,
+        github_id: &str,
+        started: Instant,
+    ) -> Result<(Arc<ContributorIndex>, bool)> {
+        let stamp = honors_projection::stamp(&self.store).await.ok().flatten();
+        {
+            let mut profiles = self.profiles.lock().await;
+            if let Some(entry) = profiles.get(github_id) {
+                if crate::catalog_policy::portal::profile_cache_hit(
+                    stamp == Some(entry.stamp),
+                    entry.started.elapsed() < PROFILE_TTL,
+                ) {
+                    return Ok((entry.index.clone(), true));
+                }
+                if entry.started <= started {
+                    profiles.remove(github_id);
+                }
             }
-        } else {
-            // Standalone MongoDB has no replica operation time. Read its
-            // projections directly so external writes still take effect.
-            self.profiles.clear();
-            self.stamp = stamp;
         }
-        let index = Arc::new(ContributorIndex::load(&self.store, &github_id, stamp).await?);
-        if stamp.is_some() {
-            if self.profiles.len() == 1024 {
-                self.profiles.clear();
+
+        let index = Arc::new(ContributorIndex::load(&self.store, github_id, stamp).await?);
+        if let Some(version) = stamp.filter(|_| index.login.is_some()) {
+            let observed = honors_projection::stamp(&self.store).await.ok().flatten();
+            let mut profiles = self.profiles.lock().await;
+            let existing = profiles.peek(github_id);
+            if crate::catalog_policy::portal::profile_cache_admit(
+                observed == Some(version),
+                existing.is_none_or(|entry| entry.started <= started),
+                started.elapsed() < PROFILE_TTL,
+            ) {
+                profiles.insert(
+                    github_id.to_owned(),
+                    CachedProfile {
+                        stamp: version,
+                        started,
+                        index: index.clone(),
+                    },
+                );
             }
-            self.profiles.insert(github_id, index.clone());
         }
-        Ok(index)
+        Ok((index, false))
     }
-}
 
-impl Message<ReadAuthor> for ContributorProfiles {
-    type Reply = Result<Arc<ContributorIndex>>;
-
-    // verus-boundary 6ccfd2eb540188ab593719118b3a33c0b7e0256b5aa8d0221f3cc76b26410c8a Forward a Kameo author query to the profile reader and return its reply.
-    async fn handle(
-        &mut self,
-        author: ReadAuthor,
-        _: &mut Context<Self, Self::Reply>,
-    ) -> Self::Reply {
-        tokio::time::timeout(Duration::from_secs(8), self.read(author.0))
+    // verus-boundary 90213badf28e9df2047d564d13d7d412a41d418a7657d66d9a134c8a5a45c855 Bound one profile request's database work and report the cache outcome to the existing timing log.
+    pub(crate) async fn read(&self, github_id: &str) -> Result<Arc<ContributorIndex>> {
+        let started = Instant::now();
+        let result = tokio::time::timeout(Duration::from_secs(8), self.lookup(github_id, started))
             .await
-            .map_err(|_| BAD_DATA)?
-    }
-}
-
-impl Message<InvalidateProfiles> for ContributorProfiles {
-    type Reply = ();
-
-    // verus-boundary 1805da43eada2a4141bf5e7dc407d5b902d131be9961a045c54a9b09f061adc1 Drop cached profile handles when the projection actor sends an invalidation.
-    async fn handle(&mut self, _: InvalidateProfiles, _: &mut Context<Self, ()>) {
-        self.profiles.clear();
+            .unwrap_or(Err(BAD_DATA));
+        let outcome = match &result {
+            Ok((_, true)) => "hit",
+            Ok((_, false)) => "miss",
+            Err(_) => "error",
+        };
+        logging::operation_timing("contributor_profile_cache", outcome, started);
+        result.map(|(index, _)| index)
     }
 }
 
@@ -220,7 +238,7 @@ fn contribution_reference(problem: &Document) -> Option<(&str, &str)> {
     ))
 }
 
-// verus-boundary 304a7ae8e10e2326536559c7e17994d1ceb9199e45d638235e20781ae2078776 Join MongoDB records and use credited_contribution and public_literature to project the public page.
+// verus-boundary 5280cce7869de6277145db3cebde774021580c31c46002591c0f80e06d7713c2 Join MongoDB records and use credited_contribution and public_literature to project the public page.
 async fn page_works(
     store: &store::Store,
     locale: &str,
@@ -251,6 +269,18 @@ async fn page_works(
     let mut claims = HashMap::new();
     for work in works {
         let problem = problems.get(work.problem_id.as_str()).ok_or(BAD_DATA)?;
+        let pointer = problem
+            .get_document("acceptedSolution")
+            .map_err(|_| BAD_DATA)?;
+        if !crate::catalog_policy::portal::profile_work_current(
+            pointer.get_object_id("proofId").ok() == Some(work.receipt.id),
+            pointer
+                .get_str("mergeSha")
+                .is_ok_and(|sha| sha.len() == 40 && proofs::sha(sha)),
+            proofs::receipt_matches(problem, &work.receipt),
+        ) {
+            return Err(BAD_DATA);
+        }
         let Some((sha, kind)) = contribution_reference(problem) else {
             continue;
         };
@@ -295,8 +325,13 @@ async fn page_works(
             });
             let title = display_locales(locale)
                 .filter_map(|code| proofs::projected_title(problem, code))
-                .find(|title| !title.is_empty())
-                .or_else(|| problem.get_str("title").ok())
+                .find_map(crate::publishing::readable_plain)
+                .or_else(|| {
+                    problem
+                        .get_str("title")
+                        .ok()
+                        .and_then(crate::publishing::readable_plain)
+                })
                 .unwrap_or(&work.problem_id)
                 .to_owned();
             let literature = problems::projected_literature(problem, locale, verified)?;
@@ -346,7 +381,7 @@ async fn page_works(
         (status = 404, description = "No current first accepted solutions"),
         (status = 503, description = "Contributor data unavailable")
     ))]
-// verus-boundary 998fd9a95f59a644762a19e3ae2b1bc2a0b53b9bbac7015c54183ee41477a5a7 Decode the HTTP query and apply page_limit and page_end to the indexed actor reply.
+// verus-boundary c76851af3ab1183a379d35cf52e67f1e6c5d4cf59d34c86b1beeef1e048333c4 Decode the HTTP query and apply page_limit and page_end to the shared author index.
 pub(crate) async fn read(
     State(app): State<App>,
     path: std::result::Result<Path<String>, PathRejection>,
@@ -373,7 +408,7 @@ pub(crate) async fn read(
     let before = query.before.as_deref().map(parse_before).transpose()?;
     let index = app
         .contributor_profiles
-        .ask(ReadAuthor(github_id.clone()))
+        .read(&github_id)
         .await
         .map_err(|_| BAD_DATA)?;
     let login = index.login.clone().ok_or(NOT_FOUND)?;

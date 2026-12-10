@@ -73,11 +73,12 @@ pub(super) struct RecentHighlight {
     author: proofs::ProofAuthor,
 }
 
-// verus-boundary d810ad92d01c36de945d929866e984dcb756f39ff4b8eea5b736c048fe9b1151 Decode optional title text through serde's custom deserializer.
+// verus-boundary 648a5221f97b3ba706adbc04f25f5a76883d471515c60ac4f57bfb1c2ab3f219 Decode optional title text through serde's custom deserializer.
 fn nonblank_title<'de, D: serde::Deserializer<'de>>(
     input: D,
 ) -> std::result::Result<Option<String>, D::Error> {
-    Ok(Option::<String>::deserialize(input)?.filter(|title| !title.trim().is_empty()))
+    Ok(Option::<String>::deserialize(input)?
+        .filter(|title| crate::publishing::readable_plain(title).is_some()))
 }
 
 #[derive(Clone, Deserialize, Serialize, ToSchema)]
@@ -158,11 +159,11 @@ impl SnapshotSource for ContributorSource {
 }
 
 impl ContributorSource {
-    // verus-boundary b87c80d3cf65d3c6d293084aff068958f93f70eee4d3901e3788af2f12adfa79 Read the catalog from MongoDB under a deadline and construct the dated leaderboard snapshot.
+    // verus-boundary 406f9d2c46b1ee8122b1462986002727e52962617c89e4d212c117369a6ca28a Read the catalog from MongoDB under a deadline and construct the dated leaderboard snapshot.
     async fn compute(store: &store::Store, at: DateTime) -> Result<Arc<Leaderboard>> {
         let updated_at = at.try_to_rfc3339_string().map_err(|_| BAD_DATA)?;
         let rows = tokio::time::timeout(Duration::from_secs(8), async {
-            let stamp = honors_projection::stamp(store, "0").await.ok().flatten();
+            let stamp = honors_projection::stamp(store).await.ok().flatten();
             match store.honors_projection.read(store, None, stamp).await {
                 Some(rows) => Ok(rows),
                 None => proofs::project_catalog(store, true).await,
@@ -220,7 +221,7 @@ impl Message<HonorsChanged> for ContributorBoard {
 }
 
 impl RecentHighlight {
-    // verus-boundary 82c63b934ea80c861b027739c9c70767bcba8f7edbe407371efd2ecf226694db Decode the receipt, title, account and date fields needed by the public highlight.
+    // verus-boundary 3e1bef4888d78053dc25f76d6588696003af4ea2f9b496db2ad97dc72537384e Decode the receipt, title, account and date fields needed by the public highlight.
     fn from_row(row: &proofs::CatalogRow, receipt: &proofs::ProjectionReceipt) -> Result<Self> {
         let title = |locale| {
             proofs::projected_title(&row.problem, locale)
@@ -229,7 +230,7 @@ impl RecentHighlight {
                         .then(|| row.problem.get_str("title").ok())
                         .flatten()
                 })
-                .filter(|title| !title.trim().is_empty())
+                .and_then(crate::publishing::readable_plain)
                 .map(str::to_owned)
         };
         Ok(Self {

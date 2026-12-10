@@ -10,6 +10,44 @@ pub const MAX_ID_BYTES: usize = 100;
 #[cfg_attr(verus_keep_ghost, verus_spec)]
 pub const MAX_SLUG_BYTES: usize = MAX_ID_BYTES - 21 - 16;
 
+/// Only the public statement, assumptions, Lean source and typed reference URL
+/// have non-prose grammars. Other fields, including new metadata, default to prose.
+#[derive(Clone, Copy)]
+pub(crate) enum PublicationTextLocation {
+    Document,
+    Correction,
+    Translation,
+    Reference,
+    Other,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum PublicationTextKey {
+    Statement,
+    Assumptions,
+    LeanStatement,
+    Url,
+    Other,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(exempt => ensures exempt == (
+    ((location is Document || location is Translation) && (key is Statement || key is Assumptions))
+    || ((location is Document || location is Correction) && key is LeanStatement) || (location is Reference && key is Url)
+)))]
+pub(crate) fn non_prose_publication_field(
+    location: PublicationTextLocation,
+    key: PublicationTextKey,
+) -> bool {
+    use PublicationTextKey::*;
+    use PublicationTextLocation::*;
+    matches!(
+        (location, key),
+        (Document | Translation, Statement | Assumptions)
+            | (Document | Correction, LeanStatement)
+            | (Reference, Url)
+    )
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum IdentifierField {
     Decimal,
@@ -764,37 +802,340 @@ pub(crate) fn record_alias(different: bool, existing_alias: bool) -> bool {
     different && !existing_alias
 }
 
-/// A dollar prefix on an amount is prose. TeX and explicit mathematical
-/// operators belong in the statement, where the portal can render them.
-#[cfg_attr(verus_keep_ghost, verus_spec(marker => ensures
-    marker == ((c == '$' && !(48 <= next as int <= 57))
-        || (c == '\\' && (65 <= next as int <= 90 || 97 <= next as int <= 122 ||
-            next == '(' || next == ')' || next == '[' || next == ']'))
-        || ((c == '_' || c == '^') && (65 <= next as int <= 90 || 97 <= next as int <= 122 ||
-            48 <= next as int <= 57 || next == '{'))
-        || c == '₊' || c == '₋' || c == '₌' || c == '<' || c == '>' || c == '×' || c == '÷' || c == '=' || c == '∫' || c == '∑' || c == '∏' || c == '√' || c == '∞' ||
-        c == '≤' || c == '≥' || c == '≠' || c == '≈' || c == '≡' || c == '∀' || c == '∃' || (power && !named_power) || arithmetic_argument),
-))]
-pub(crate) fn title_formula_marker(
+#[cfg(verus_keep_ghost)]
+verus! {
+    // Missing neighbours delimit the text in the same way as punctuation.
+    spec fn scalar(text: Seq<char>, i: int) -> char {
+        if 0 <= i < text.len() { text[i] } else { '\0' }
+    }
+
+    spec fn blank(c: char) -> bool {
+        matches!(c, ' ' | '\t' | '\n' | '\r' | '\u{00a0}' | '\u{2009}' | '\u{202f}' | '\u{3000}')
+    }
+
+    spec fn left_boundary(text: Seq<char>, end: int) -> int
+        decreases end
+    {
+        if end <= 0 || !blank(scalar(text, end - 1)) { end }
+        else { left_boundary(text, end - 1) }
+    }
+
+    spec fn right_boundary(text: Seq<char>, start: int) -> int
+        decreases text.len() - start
+    {
+        if start >= text.len() || !blank(scalar(text, start)) { start }
+        else { right_boundary(text, start + 1) }
+    }
+
+    spec fn math_at(text: Seq<char>, i: int) -> bool {
+        let c = scalar(text, i);
+        let next = scalar(text, i + 1);
+        let left = left_boundary(text, i);
+        let right = right_boundary(text, i + 1);
+        explicit_marker(c, next, scalar(text,i-1),scalar(text,i-2))
+            || (superscript(c) && !superscript(scalar(text, i-1))
+                && !named_power_base(scalar(text,i-4),scalar(text,i-3),scalar(text,i-2),scalar(text,i-1)))
+            || (arithmetic_sign(c) && arithmetic_operands(c, left < i || right > i + 1,
+                scalar(text,left-2),scalar(text,left-1),scalar(text,right),scalar(text,right+1)))
+            || (c == '(' && variable(scalar(text,i-1)) && !variable(scalar(text,i-2))
+                && (variable(next) || decimal(next)) && scalar(text,i+2) == ')')
+    }
+}
+
+// The return expressions specify character classes and local grammar used by
+// the quantified scan below. Their inputs are Unicode scalar values.
+#[cfg_attr(verus_keep_ghost, verus_verify(dual_spec))]
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == decimal(c)))]
+fn decimal(c: char) -> bool {
+    matches!(c as u32, 48..=57)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify(dual_spec))]
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == variable(c)))]
+fn variable(c: char) -> bool {
+    matches!(c, 'a'..='z' | 'A'..='Z' | 'Α'..='Ω' | 'α'..='ω' | 'µ')
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify(dual_spec))]
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == superscript(c)))]
+fn superscript(c: char) -> bool {
+    matches!(c, '¹' | '²' | '³' | '⁰' | 'ⁱ' | '⁴'..='⁹' | 'ⁿ')
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify(dual_spec))]
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == named_power_base(a,b,c,d)))]
+fn named_power_base(a: char, b: char, c: char, d: char) -> bool {
+    (!variable(c) && matches!(d, 'L' | 'C' | 'H' | 'W' | 'm' | 's' | 'g'))
+        || (!variable(b)
+            && matches!(
+                (c, d),
+                ('c' | 'm' | 'k' | 'd' | 'n' | 'µ', 'm') | ('m', 's') | ('k', 'g')
+            ))
+        || (!variable(a) && matches!((b, c, d), ('m', 'o', 'l')))
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify(dual_spec))]
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == explicit_marker(c,next,previous,before)))]
+fn explicit_marker(c: char, next: char, previous: char, before: char) -> bool {
+    matches!(c, '\\' | '<' | '>' | '±' | '×' | '÷' | '¼' | '½' | '¾' | '⅐'..='⅟' | 'ℂ' | 'ℕ' | 'ℍ' | 'ℙ'..='ℝ' | 'ℤ' | 'ℵ'..='ℸ' | '⁺'..='⁾' | '₊'..='₎'
+        | '⁄' | '⁡'..='⁤' | '←'..='⇿' | '∀'..='⋿' | '⟀'..='⟿' | '⤀'..='⫿'
+        | '𝐀'..='𝟿' | '＝' | '＜' | '＞' | '＋' | '＾')
+        || (c == '$'
+            && !decimal(next)
+            && !(previous == '\0'
+                && matches!(next, '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}')))
+        || ((c == '^'
+            || (c == '_'
+                && (next == '{' || (!variable(before) && variable(previous)) || previous == '}')))
+            && (variable(next) || decimal(next) || next == '{'))
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify(dual_spec))]
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == arithmetic_sign(c)))]
+fn arithmetic_sign(c: char) -> bool {
+    matches!(c, '+' | '*' | '/' | '-' | '·' | '=')
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify(dual_spec))]
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == arithmetic_operands(c,spaced,before,left,right,after)))]
+fn arithmetic_operands(
     c: char,
-    next: char,
-    power: bool,
-    named_power: bool,
-    arithmetic_argument: bool,
+    spaced: bool,
+    before: char,
+    left: char,
+    right: char,
+    after: char,
 ) -> bool {
-    if (power && !named_power) || arithmetic_argument {
+    let left_var =
+        variable(left) && !matches!(before, 'A'..='Z' | 'a'..='z' | 'À'..='ʯ' | 'Α'..='ω');
+    let right_var =
+        variable(right) && !matches!(after, 'A'..='Z' | 'a'..='z' | 'À'..='ʯ' | 'Α'..='ω');
+    let left_operand = left_var
+        || matches!(left, '₀'..='₉' | 'ₐ'..='ₜ')
+        || superscript(left)
+        || decimal(left)
+        || left == ')';
+    let right_operand = right_var || decimal(right) || right == '(';
+    // Book and page ranges, numeric dates and DOI segments use '-' and '/'.
+    if c == '=' {
+        // A printed reserved-character list, e.g. "& = #", has no operands.
+        left == '\0'
+            || right == '\0'
+            || variable(left)
+            || variable(right)
+            || decimal(left)
+            || decimal(right)
+            || (left as u32) >= 128
+            || (right as u32) >= 128
+            || matches!(left, ')' | ']' | '}')
+            || matches!(right, '(' | '[' | '{')
+    } else {
+        left_operand
+            && right_operand
+            && !(c == '/'
+                && !spaced
+                && matches!(left as u32, 65..=90)
+                && matches!(right as u32, 65..=90))
+            && (matches!(c, '+' | '*' | '·')
+                || (c == '/' && spaced)
+                || (left_var && !decimal(before))
+                || (right_var && !decimal(after))
+                || left == ')'
+                || right == '(')
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(c => ensures c == scalar(text@, i as int - offset as int)))]
+fn before(text: &[char], i: usize, offset: usize) -> char {
+    if i >= offset && i - offset < text.len() {
+        text[i - offset]
+    } else {
+        '\0'
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(c => ensures c == scalar(text@, i as int + offset as int)))]
+fn after(text: &[char], i: usize, offset: usize) -> char {
+    if i < text.len() && offset < text.len() - i {
+        text[i + offset]
+    } else {
+        '\0'
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == blank(c)))]
+fn formula_space(c: char) -> bool {
+    matches!(
+        c,
+        ' ' | '\t' | '\n' | '\r' | '\u{00a0}' | '\u{2009}' | '\u{202f}' | '\u{3000}'
+    )
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => requires i < text.len(),
+    ensures ok == math_at(text@, i as int),
+))]
+fn formula_at(text: &[char], i: usize) -> bool {
+    let c = text[i];
+    let next = after(text, i, 1);
+    if explicit_marker(c, next, before(text, i, 1), before(text, i, 2)) {
         return true;
     }
-    let letter = matches!(next as u32, 65..=90 | 97..=122);
-    let digit = matches!(next as u32, 48..=57);
-    match c {
-        '$' => !digit,
-        '\\' => letter || matches!(next, '(' | ')' | '[' | ']'),
-        '_' | '^' => letter || digit || next == '{',
-        '₊' | '₋' | '₌' | '<' | '>' | '×' | '÷' | '=' | '∫' | '∑' | '∏' | '√' | '∞' | '≤' | '≥'
-        | '≠' | '≈' | '≡' | '∀' | '∃' => true,
-        _ => false,
+    let previous = before(text, i, 1);
+    if superscript(c) {
+        return !superscript(previous)
+            && !named_power_base(
+                before(text, i, 4),
+                before(text, i, 3),
+                before(text, i, 2),
+                previous,
+            );
     }
+    if !arithmetic_sign(c) {
+        return c == '('
+            && variable(previous)
+            && !variable(before(text, i, 2))
+            && (variable(next) || decimal(next))
+            && after(text, i, 2) == ')';
+    }
+    let mut left = i;
+    #[cfg_attr(verus_keep_ghost, verus_spec(invariant left <= i, i < text.len(),
+        left_boundary(text@,left as int) == left_boundary(text@,i as int), decreases left))]
+    while left > 0 && formula_space(text[left - 1]) {
+        left -= 1;
+    }
+    let mut right = i + 1;
+    #[cfg_attr(verus_keep_ghost, verus_spec(invariant i < right <= text.len(),
+        right_boundary(text@,right as int) == right_boundary(text@,i as int + 1),
+        decreases text.len() - right))]
+    while right < text.len() && formula_space(text[right]) {
+        right += 1;
+    }
+    arithmetic_operands(
+        c,
+        left < i || right > i + 1,
+        before(text, left, 2),
+        before(text, left, 1),
+        after(text, right, 0),
+        after(text, right, 1),
+    )
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    spec fn doi_stem(text: Seq<char>, i: int, count: int) -> bool {
+        4 <= count <= 9
+            && scalar(text, i-count-3) == '1' && scalar(text, i-count-2) == '0'
+            && scalar(text, i-count-1) == '.'
+            && forall|j:int| i-count <= j < i ==> decimal(#[trigger] scalar(text,j))
+    }
+
+    spec fn citation_slash(text: Seq<char>, i: int) -> bool {
+        let next = scalar(text, i + 1);
+        scalar(text,i) == '/' && matches!(next, 'a'..='z' | 'A'..='Z' | '0'..='9') && (
+            web_scheme_end(scalar(text,i-7),scalar(text,i-6),scalar(text,i-5),scalar(text,i-4),
+                scalar(text,i-3),scalar(text,i-2),scalar(text,i-1))
+            || exists|count:int| doi_stem(text, i, count))
+    }
+
+    // A citation token ends at the first character outside the URI grammar.
+    // This leaves adjacent TeX delimiters and Unicode mathematical signs visible.
+    spec fn in_citation(text: Seq<char>, i: int) -> bool
+        decreases i + 1
+    {
+        i >= 0 && citation_char(scalar(text,i))
+            && (citation_slash(text,i) || in_citation(text, i-1))
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify(dual_spec))]
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == citation_char(c)))]
+fn citation_char(c: char) -> bool {
+    matches!(c, 'a'..='z' | 'A'..='Z' | '0'..='9' | ':' | '/' | '?' | '#' | '.' | '~'
+        | '-' | '_' | '%' | '=' | '&' | '+' | '@' | '(' | ')')
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify(dual_spec))]
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == web_scheme_end(a,b,c,d,e,colon,slash)))]
+fn web_scheme_end(a: char, b: char, c: char, d: char, e: char, colon: char, slash: char) -> bool {
+    colon == ':'
+        && slash == '/'
+        && (matches!((b, c, d, e), ('h', 't', 't', 'p'))
+            || matches!((a, b, c, d, e), ('h', 't', 't', 'p', 's')))
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => requires i < text.len(),
+    ensures ok == citation_slash(text@,i as int),
+))]
+fn starts_citation_suffix(text: &[char], i: usize) -> bool {
+    if text[i] != '/' || !matches!(after(text,i,1), 'a'..='z' | 'A'..='Z' | '0'..='9') {
+        return false;
+    }
+    if web_scheme_end(
+        before(text, i, 7),
+        before(text, i, 6),
+        before(text, i, 5),
+        before(text, i, 4),
+        before(text, i, 3),
+        before(text, i, 2),
+        before(text, i, 1),
+    ) {
+        return true;
+    }
+    // DOI registrants consist of 4 to 9 digits, e.g. 10.1007/...
+    let mut count = 0;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant count <= 9, count <= i, i < text.len(),
+            forall|j:int| i as int - count <= j < i ==> decimal(#[trigger] scalar(text@,j)),
+        decreases 9-count,
+    ))]
+    while count < 9 && count < i && decimal(text[i - count - 1]) {
+        count += 1;
+    }
+    let stem = count >= 4
+        && before(text, i - count, 3) == '1'
+        && before(text, i - count, 2) == '0'
+        && before(text, i - count, 1) == '.';
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(stem == doi_stem(text@, i as int, count as int));
+        assert forall|n:int| doi_stem(text@, i as int, n) implies n == count by {
+            if n < count { assert(decimal(scalar(text@,i as int-n-1))); }
+            if n > count { assert(decimal(scalar(text@,i as int-count-1))); }
+        }
+    }
+    stem
+}
+
+/// Plain display prose forbids any position matching the documented formula
+/// grammar. Unquoted natural-language mathematical statements are ordinary prose.
+#[cfg_attr(verus_keep_ghost, verus_spec(found => ensures
+    found == (exists|i:int| 0 <= i < text.len() && math_at(text@, i) && !in_citation(text@, i)),
+))]
+pub(crate) fn contains_display_formula(text: &[char]) -> bool {
+    let mut i = 0;
+    let mut citation = false;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant i <= text.len(), citation == in_citation(text@, i as int - 1),
+            forall|j:int| 0 <= j < i ==> (!math_at(text@, j) || in_citation(text@, j)),
+        decreases text.len() - i,
+    ))]
+    while i < text.len() {
+        citation = citation_char(text[i]) && (citation || starts_citation_suffix(text, i));
+        if !citation && formula_at(text, i) {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+/// A public fallback may use a complete stored string only when it is both
+/// nonblank and free of formula markers at every character position.
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (nonblank && !(exists|i:int| 0 <= i < text.len() && math_at(text@, i) && !in_citation(text@, i))),
+))]
+pub(crate) fn readable_public_prose(text: &[char], nonblank: bool) -> bool {
+    nonblank && !contains_display_formula(text)
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(reject => ensures

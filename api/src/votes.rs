@@ -4,7 +4,7 @@ use crate::snapshots::{PeriodicSnapshot, SnapshotSource};
 use crate::{
     auth::{verified_browser_session, VerifiedBrowserSession},
     problems::{
-        catalog_collation, problem_identifier_filter, public_problem_id, ready, translated,
+        catalog_collation, problem_identifier_filter, public_problem_id, ready,
         translated_subjects, Literature, Subjects,
     },
 };
@@ -255,7 +255,7 @@ struct HotRow {
 
 #[derive(Deserialize)]
 struct HotDisplay {
-    title: String,
+    title: Vec<Option<String>>,
     #[serde(flatten)]
     subjects: Subjects,
 }
@@ -285,7 +285,7 @@ impl SnapshotSource for HotProblemsSource {
     }
 }
 
-// verus-boundary 46974d2a2993bc49b63345b11946dad98bf0665affe3fa29364580425f38a892 Execute the ranked public-problem aggregation and decode the returned rows.
+// verus-boundary b9c4744ad5f496d6d39268e607a7bf182678e3d237d1a615e5fdd9c448fc4db4 Execute the ranked public-problem aggregation and decode the returned rows.
 async fn ranked_problems(
     catalog: &Collection<Document>,
     touched: Option<&[String]>,
@@ -299,7 +299,7 @@ async fn ranked_problems(
             (
                 code.clone(),
                 doc! {
-                    "title": translated(code, "title", "$title"),
+                    "title": problems::plain_candidates(code, "title", "$title"),
                     "subjectKeys": {"$ifNull": ["$subjects", []]},
                     "subjects": translated_subjects(code)
                 }
@@ -352,7 +352,7 @@ async fn ranked_problems(
 }
 
 impl RankedProblem {
-    // verus-boundary b69e3c55ee3c25ae749c9154a9a53a9a1a4f362bc121c7abe6248b372e701733 Translate a MongoDB row into per-locale hot-problem response values.
+    // verus-boundary cd9a491af3add772f95c67fcb6b6984a0a97b8491d150d0b037e22c574199f21 Translate a MongoDB row into per-locale hot-problem response values.
     fn from_row(row: HotRow) -> Result<Self> {
         let problem_id = public_problem_id(row.problem_id)?;
         let mut localized = HashMap::new();
@@ -368,7 +368,7 @@ impl RankedProblem {
                 HotProblem {
                     problem_id: problem_id.clone(),
                     published_at: row.published_at,
-                    title: display.title,
+                    title: problems::plain_label(&display.title, &problem_id),
                     subjects: display.subjects,
                     tags,
                     vote_count: row.vote_count,
@@ -463,12 +463,23 @@ impl Message<GetHot> for HotProblemsBoard {
     }
 }
 
-// verus-boundary 2df3e8b90bd9c26b8b9d3ec7353151f8b8a0dc36547a0fbd672363a9d7429192 Copy the verified hot_limit prefix into the requested locale, preserving MongoDB ordering fields for the account overlay.
+// verus-boundary f9f55c81bbef77b38c10d74b448ee284a0df244d53f3c5a222c3b9db88b31f93 Copy the verified hot_limit prefix into the requested locale, preserving MongoDB ordering fields for the account overlay.
 fn localized_hot(rows: &[RankedProblem], locale: &str) -> Result<Vec<HotProblem>> {
     rows.iter()
         .take(hot_limit())
         .map(|row| {
             let mut problem = row.localized.get(locale).ok_or(UNAVAILABLE)?.clone();
+            // Shared snapshots may predate display-field validation.
+            if crate::publishing::readable_plain(&problem.title).is_none() {
+                problem.title = display_locales(locale)
+                    .filter_map(|code| row.localized.get(code))
+                    .find_map(|entry| crate::publishing::readable_plain(&entry.title))
+                    .unwrap_or(&row.problem_id)
+                    .to_owned();
+            }
+            problem.subjects = problem.subjects.public();
+            problem.tags.retain_mut(problems::public_tag);
+            problem.literature.public_text();
             problem.vote_count = row.vote_count;
             problem.published_at = row.published_at;
             Ok(problem)

@@ -23,8 +23,9 @@ export function Assistant({ portal, subject, service }: { portal: Portal; subjec
       if (!customElements.get('nyx-assistant')) customElements.define('nyx-assistant', NyxAssistantElement)
       const widget = document.createElement('nyx-assistant') as InstanceType<typeof NyxAssistantElement>
       const mode = serviceSetup(Boolean(service), Boolean(subject), Boolean(service?.catalogSlug))
+      if (subject) widget.dataset.ownerId = subject
+      else widget.dataset.storageScope = 'guest'
       if (mode !== 'none') {
-        widget.dataset.ownerId = subject!
         widget.voiceEnabled = false
         if (mode === 'catalog') {
           const catalog = service!.catalogSlug!

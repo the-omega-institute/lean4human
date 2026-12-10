@@ -68,7 +68,7 @@ pub(crate) struct AccountHonors {
     milestones: Vec<HonorMilestone>,
 }
 
-// verus-boundary 478fa26b79238f939de51f4e8b4f28e61ec92f373f86a0ff88211e0da5599f26 Read the contributor actor index and project receipts, dated milestones and totals into the account response.
+// verus-boundary d6301eacce30102b92ba93a4f25b25723b2fc0c06422e9dc147232e76a201cdc Read the shared contributor index and project receipts, dated milestones and totals into the account response.
 pub(super) async fn proof_honors(
     app: &App,
     github_id: &str,
@@ -76,7 +76,7 @@ pub(super) async fn proof_honors(
     use MilestoneKind::*;
     let index = app
         .contributor_profiles
-        .ask(crate::contributors::ReadAuthor(github_id.to_owned()))
+        .read(github_id)
         .await
         .map_err(|_| BAD_DATA)?;
     let pull_requests: HashSet<_> = index
