@@ -235,7 +235,7 @@ async fn maintenance_checked(
 }
 
 /// Returns whether the saved wakeup needs another pass after the PR view catches up.
-// verus-boundary 41a639e0737e4cd5ceffb989a4769ed02346e6d48fac1e268f955b40af9276c5 Reconciles Git refs, review files, PR head and jobs before posting a guarded site-review merge.
+// verus-boundary 188a56c5ce9d35ad4ee662e4dce05aba840da2bea583d52e7b3785b64d1b9579 Reconciles Git refs, review files and jobs for a guarded merge, and supplies GitHub PR readback to source_review_merge_readback on 405.
 pub(in crate::provisioning) async fn deliver_source_review(
     session: &Session<'_>,
     reader: &ReadSession<'_>,
@@ -504,7 +504,32 @@ pub(in crate::provisioning) async fn deliver_source_review(
         .json(&json!({"sha":head,"merge_method":"merge"}));
     let response = send(request, FailureCode::TargetInitializationUnconfirmed).await?;
     let diagnostic = ResponseDiagnostics::new(ADMISSION, &response);
-    let merged: Value = decode(response, StatusCode::OK, ADMISSION).await?;
+    let merged: Value = match decode(response, StatusCode::OK, ADMISSION).await {
+        Err(error) if error.http_status() == Some(StatusCode::METHOD_NOT_ALLOWED) => {
+            // Another caller may have merged the same PR while the checked write was in flight.
+            // A readback can confirm that outcome without submitting another merge.
+            let confirmation = async {
+                let landed =
+                    provider_json(session.review_request(repo, &token, Method::GET, &path)).await?;
+                require(
+                    crate::repository_policy::source_review_merge_readback(
+                        landed["number"] == number
+                            && landed["id"]
+                                .as_u64()
+                                .is_some_and(|id| id > 0 && pull["id"] == id),
+                        landed["head"]["sha"] == head,
+                        landed["state"] == "closed" && landed["merged"] == true,
+                        landed["merge_commit_sha"].as_str().is_some_and(valid_sha),
+                    ),
+                    ADMISSION,
+                )?;
+                verify_site_pull(reader, repo, &landed, review).await
+            };
+            confirmation.await.map_err(|_| error)?;
+            return Ok(false);
+        }
+        result => result?,
+    };
     if merged["merged"] != true || !merged["sha"].as_str().is_some_and(valid_sha) {
         diagnostic.log(StatusCode::OK, None, "merge_unconfirmed", None);
         return Err(ADMISSION.into());

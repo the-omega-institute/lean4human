@@ -3156,11 +3156,11 @@ fn book_template_updates_require_the_complete_official_delta_and_preserve_host_f
     .is_err());
     let old_manifest = manifest(json!({".github/workflows/ci.yml":"old"}));
     let official = manifest(json!({".github/workflows/ci.yml":"new"}));
-    assert!(book_template::manifest_delta(&old_manifest, &official).is_ok());
+    assert!(book_template::manifest_delta(&old_manifest, &official, false).is_ok());
     let mixed = manifest(
         json!({".github/workflows/ci.yml":"new","lean/targets/proposition/Target.lean":"unexpected"}),
     );
-    assert!(book_template::manifest_delta(&old_manifest, &mixed).is_err());
+    assert!(book_template::manifest_delta(&old_manifest, &mixed, false).is_err());
 
     let before = "a".repeat(40);
     let after = "b".repeat(40);
@@ -3189,7 +3189,14 @@ fn book_template_updates_require_the_complete_official_delta_and_preserve_host_f
         .unwrap()
         .push(leaf("lean/targets/proposition/Target.lean", &host));
     let verify = |original: &Value, proposed: &Value| {
-        book_template::verify(ORIGINAL_EVENT_CHECKER, original, proposed, &base, &release)
+        book_template::verify(
+            policy::Checker::OriginalEvent,
+            original,
+            proposed,
+            &base,
+            &release,
+            false,
+        )
     };
     assert!(verify(&topic, &candidate).is_ok());
     assert!(verify(&topic, &topic).is_err());
@@ -3257,7 +3264,14 @@ fn installed_verifier_recovery_uses_the_release_for_the_actual_workflows() {
     };
     let release = tree(&current, &current, &old);
     let verify = |base: Value, head: Value| {
-        book_template::verify(ORIGINAL_EVENT_CHECKER, &base, &head, &release, &release)
+        book_template::verify(
+            policy::Checker::OriginalEvent,
+            &base,
+            &head,
+            &release,
+            &release,
+            false,
+        )
     };
     let base = tree(&old, &current, &wrong);
     assert!(verify(base.clone(), tree(&current, &current, &wrong)).is_ok());
@@ -3265,4 +3279,853 @@ fn installed_verifier_recovery_uses_the_release_for_the_actual_workflows() {
     assert!(verify(base.clone(), tree(&current, &current, &old)).is_err());
     assert!(verify(tree(&old, &old, &old), tree(&current, &old, &old)).is_err());
     assert!(verify(base.clone(), base).is_err());
+}
+
+#[test]
+fn publication_books_update_preserves_the_checker_in_maintenance_history() {
+    use crate::provisioning::PUBLICATION_CHECKER;
+
+    let evidence = doc! {
+        "checkerRevision": PUBLICATION_CHECKER,
+        "nextCheckerRevision": PUBLICATION_CHECKER,
+        "bookTemplateRevision": HEAD,
+    };
+    assert_eq!(
+        next_policy_upgrade(None, &evidence),
+        Ok(PUBLICATION_CHECKER)
+    );
+    assert_eq!(
+        next_policy_upgrade(Some(PUBLICATION_CHECKER), &evidence),
+        Ok(PUBLICATION_CHECKER)
+    );
+    assert_eq!(
+        next_policy_upgrade(Some(ORIGINAL_EVENT_CHECKER), &evidence),
+        Err(OWNER_UNVERIFIED)
+    );
+    for (field, value) in [
+        ("nextCheckerRevision", ORIGINAL_EVENT_CHECKER),
+        ("checkerRevision", SITE_REVIEW_CHECKER),
+        ("bookTemplateRevision", "v2.0.8"),
+    ] {
+        let mut wrong = evidence.clone();
+        wrong.insert(field, value);
+        assert_eq!(next_policy_upgrade(None, &wrong), Err(OWNER_UNVERIFIED));
+    }
+}
+
+#[test]
+fn publication_books_update_requires_official_blobs_and_preserves_topic_files() {
+    use super::book_template::{self, FILEMAP};
+
+    let manifest = "template-manifest.json";
+    let test = "tools/tests/test_template.py";
+    let added = "tools/tests/viz_server_hub.mjs";
+    let target = crate::provisioning::TARGET_LEAN;
+    let solution = "lean/proofs/proposition/Solution.lean";
+    let verifier = "lean/engineering/paper_workflows.py";
+    let tree = |files: &[(&str, &str)]| {
+        json!({ "truncated": false, "tree": files.iter().map(|(path, oid)| {
+            json!({"path": path, "type": "blob", "mode": "100644", "sha": oid})
+        }).collect::<Vec<_>>() })
+    };
+    let official_base = tree(&[(manifest, BASE), (test, BASE), (FILEMAP, BASE)]);
+    let official_release = tree(&[
+        (manifest, HEAD),
+        (test, HEAD),
+        (FILEMAP, HEAD),
+        (added, HEAD),
+    ]);
+    let manifest_bytes = |version, files| {
+        serde_json::to_vec(&json!({
+            "schema": "trureturing-books.template-manifest.v1",
+            "template": "trureturing-books-template", "version": version, "files": files
+        }))
+        .unwrap()
+    };
+    let old_manifest = manifest_bytes("2.0.0", json!({test: BASE}));
+    let new_manifest = manifest_bytes("2.0.8", json!({test: HEAD, added: HEAD}));
+    assert!(book_template::manifest_delta(&old_manifest, &new_manifest, true).is_ok());
+    assert!(book_template::manifest_delta(&old_manifest, &new_manifest, false).is_err());
+    let mixed_manifest = manifest_bytes("2.0.8", json!({test: HEAD, added: HEAD, target: HEAD}));
+    assert!(book_template::manifest_delta(&old_manifest, &mixed_manifest, true).is_err());
+    let frozen = [
+        (TARGET_REGISTRY, BASE),
+        (target, BASE),
+        (solution, BASE),
+        (verifier, BASE),
+        (PROOF_WORKFLOW, BASE),
+        (PUBLISH_WORKFLOW, BASE),
+    ];
+    let mut before = vec![(manifest, BASE), (test, BASE), (FILEMAP, LATER_HEAD)];
+    before.extend(frozen);
+    let mut after = vec![
+        (manifest, HEAD),
+        (test, HEAD),
+        (FILEMAP, BASE),
+        (added, HEAD),
+    ];
+    after.extend(frozen);
+    let verify = |checker, before: &[(&str, &str)], after: &[(&str, &str)], filemaps| {
+        book_template::verify(
+            checker,
+            &tree(before),
+            &tree(after),
+            &official_base,
+            &official_release,
+            filemaps,
+        )
+    };
+    let publication = policy::Checker::Publication;
+    assert!(verify(publication, &before, &after, true).is_ok());
+    assert!(verify(publication, &before, &after, false).is_err());
+    assert!(verify(policy::Checker::OriginalEvent, &before, &after, true).is_err());
+    assert!(verify(policy::Checker::ReleaseCache, &before, &after, true).is_err());
+
+    for (i, &(path, oid)) in after.iter().enumerate().filter(|(_, (p, _))| *p != FILEMAP) {
+        let mut tampered = after.clone();
+        tampered[i] = (path, if oid == HEAD { BASE } else { HEAD });
+        assert!(
+            verify(publication, &before, &tampered, true).is_err(),
+            "{path}"
+        );
+        tampered.remove(i);
+        assert!(
+            verify(publication, &before, &tampered, true).is_err(),
+            "{path}"
+        );
+    }
+    let mut unrelated = after.clone();
+    unrelated.push(("tools/tests/unregistered.mjs", HEAD));
+    assert!(verify(publication, &before, &unrelated, true).is_err());
+    let mut unsigned = official_release.clone();
+    unsigned["tree"].as_array_mut().unwrap().pop();
+    assert!(book_template::verify(
+        publication,
+        &tree(&before),
+        &tree(&after),
+        &official_base,
+        &unsigned,
+        true
+    )
+    .is_err());
+
+    let mut wrong_mode = tree(&after);
+    wrong_mode["tree"][3]["mode"] = json!("100755");
+    assert!(book_template::verify(
+        publication,
+        &tree(&before),
+        &wrong_mode,
+        &official_base,
+        &official_release,
+        true
+    )
+    .is_err());
+}
+
+#[test]
+fn publication_filemap_only_reproduces_the_generated_topic_bindings() {
+    let official = br#"{
+  "schema_version": 2,
+  "status": "active",
+  "files": [
+    {"path":"tools/tests/test_template.py","owner":"official"}
+  ]
+}"#;
+    let expected = r#"{
+  "schema_version": 2,
+  "status": "active",
+  "files": [
+    {"path": "lean/preparation/portal-publication/README.md", "owner": "verification", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "file:.github/workflows/paper-proof.yml"}, {"kind": "test-execution", "to": "test:tbook"}], "verification": {"role": "data", "roots": []}},
+    {"path": "lean/preparation/portal-publication/Target.lean", "owner": "verification", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "file:.github/workflows/paper-proof.yml"}, {"kind": "test-execution", "to": "test:tbook"}], "verification": {"role": "data", "roots": []}},
+    {"path": "lean/targets/proposition/Target.lean", "owner": "verification", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "file:.github/workflows/paper-proof.yml"}, {"kind": "test-execution", "to": "test:tbook"}], "verification": {"role": "data", "roots": []}},
+    {"path":"tools/tests/test_template.py","owner":"official"}
+  ]
+}"#;
+    assert!(book_template::publication_filemap(
+        official,
+        expected.as_bytes()
+    ));
+    assert!(!book_template::publication_filemap(official, official));
+    for (before, after) in [
+        ("\"owner\":\"official\"", "\"owner\":\"topic-override\""),
+        (
+            crate::provisioning::TARGET_LEAN,
+            "lean/targets/unregistered/Target.lean",
+        ),
+        ("test:tbook", "test:unregistered"),
+    ] {
+        let altered = expected.replace(before, after);
+        assert_ne!(altered, expected);
+        assert!(!book_template::publication_filemap(
+            official,
+            altered.as_bytes()
+        ));
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn official_books_snapshots_issue_a_publication_receipt_and_preserve_proof_history() {
+    use super::book_template::FILEMAP;
+    use crate::provisioning::{PAPER_POLICIES, PUBLICATION_CHECKER, TARGET_LEAN};
+
+    const MAINTAINER: u64 = 345;
+    const OLD: &str = "e03076b6f45a84ff450898a27cf72d248ec920d0";
+    const NEWER: &str = "6207b30837c04b8cf1555313618c19a2f1a37f23";
+    const MIDDLE: &str = "66f95f16555b4a8e601fdc4d3c88c963874f4efe";
+    const OVERLAY: &str = "c88363c2561bb759588bdab91cd9ac820066d037";
+    const RELEASE: &str = "2fd781f518476bd1f5fe889368fb2ffba5e28f78";
+    const OLD_TREE: &str = "aaa010296b1de3b0b3ad505ee0bd73842842383b";
+    const NEWER_TREE: &str = "4493d7ef84687dbc9c69874e01e8ddc3ab900245";
+    const OVERLAY_TREE: &str = "238ac15145eed2b8c9db8cc7a783182915f50658";
+    const RELEASE_TREE: &str = "6e96af2fc309b2854d54fd322d466dff0cd2e047";
+    const OLD_MAP: &str = "e35d33fec77e47e515168d0b8f866c776684f0db";
+    const NEWER_MAP: &str = "b6481d17edeec31be411b0dd8ea96610b5f8532d";
+    const RELEASE_MAP: &str = "a233ebdb85e8e7d2836ee9f74855283a11dbb39d";
+    const OLD_MANIFEST: &str = "7133094b6e22faddf08d5f03c9f5beb9a644023b";
+    const NEW_MANIFEST: &str = "d9ecaab792750e757628af663f85aa8fe3d13696";
+    const LOCAL_OVERRIDE: &str = "tools/ci/plan.py";
+    const VERIFIER: &str = "lean/engineering/paper_workflows.py";
+    const BOUNDARY: &str = ".chrono-harness/verification/publication_boundary.rs";
+    const ADDED: &str = "tools/tests/viz_server_hub.mjs";
+    const OLD_BOUNDARY: &str = "6a28d5707d88d7849f023713d2b6cb5ad7b79abb";
+    const NEWER_BOUNDARY: &str = "cbab86b8a949b7fa33a6b91aa40ace48cf3773fd";
+    const RELEASE_BOUNDARY: &str = "4c32b44fb0b6061115184e5ed262ac093c53a339";
+    const MAINTENANCE_MERGE: &str = "3333333333333333333333333333333333333333";
+    const PROOF_MERGE: &str = "4444444444444444444444444444444444444444";
+    let release_cache = PAPER_POLICIES
+        .iter()
+        .find(|paper| paper.migration == Some(policy::Checker::ReleaseCache))
+        .unwrap()
+        .checker;
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Case {
+        Publication,
+        RequestLimit,
+        ForkArtifact,
+        Spliced,
+        Detached,
+        Reversed,
+        WrongContinuation,
+        UnknownRef,
+        WrongTree,
+        WrongMode,
+        ChangedPin,
+        ReleaseCache,
+        SiteReview,
+        OriginalEvent,
+        OriginalEventRepair,
+        OriginalEventWrongWorkflow,
+        ProofAfterMaintenance,
+    }
+    use Case::*;
+
+    let fixture = fork_fixture();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}/", listener.local_addr().unwrap());
+    let app = receipt_app(&receipt_settings(), &origin).await;
+    let stage = Arc::new(Mutex::new(Publication));
+    let official_reads = Arc::new(Mutex::new(Vec::new()));
+    let mut registry = fixture["registry"].clone();
+    registry["harness_revision"] = json!(PUBLICATION_CHECKER);
+    let mut proof_identity = original_identity();
+    proof_identity["base"] = json!(MAINTENANCE_MERGE);
+    proof_identity["head"] = json!(LATER_HEAD);
+    proof_identity["harness_revision"] = json!(PUBLICATION_CHECKER);
+    let (mut plan, receipt) = proof_documents(&fixture, "proved", proof_identity);
+    plan["shards"][0]["upstream_mode"] = json!("disabled");
+    let proof_bytes = proof_zip(&plan, &receipt, b"original kernel result");
+    let mut maintenance_identity = original_identity();
+    maintenance_identity["harness_revision"] = json!(PUBLICATION_CHECKER);
+    maintenance_identity["pull_request"] = json!(3);
+    maintenance_identity["contributor_id"] = json!(MAINTAINER);
+    let maintenance_bytes = upgrade_archive(&fixture, maintenance_identity.clone());
+
+    // Reduced trees and FILEMAP bytes capture the Dencil manifest and boundary
+    // differences. MIDDLE shares a tree with NEWER to exercise the tree cache.
+    // RELEASE is the local Books v2.0.8 asset candidate.
+    let tree = |id, manifest, boundary, filemap, added| {
+        let mut files = vec![
+            ("template-manifest.json", manifest),
+            ("template.toml", if added { HEAD } else { BASE }),
+            (BOUNDARY, boundary),
+            (FILEMAP, filemap),
+        ];
+        if added {
+            files.push((ADDED, "4ea37522be130003093d1d1e609c0be1d1e02247"));
+        }
+        json!({"sha":id, "truncated":false, "tree":files.into_iter().map(|(path, sha)| {
+            json!({"path":path,"type":"blob","mode":"100644","sha":sha})
+        }).collect::<Vec<_>>()})
+    };
+    let mut old_tree = tree(OLD_TREE, OLD_MANIFEST, OLD_BOUNDARY, OLD_MAP, false);
+    old_tree["tree"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"path":LOCAL_OVERRIDE,"type":"blob","mode":"100644","sha":OLD}));
+    let mut newer_tree = tree(NEWER_TREE, OLD_MANIFEST, NEWER_BOUNDARY, NEWER_MAP, false);
+    newer_tree["tree"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"path":LOCAL_OVERRIDE,"type":"blob","mode":"100644","sha":OLD}));
+    let mut overlay_tree = newer_tree.clone();
+    overlay_tree["tree"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"path":"other-official-file","type":"blob","mode":"100644","sha":OVERLAY}));
+    let mut release_tree = tree(
+        RELEASE_TREE,
+        NEW_MANIFEST,
+        RELEASE_BOUNDARY,
+        RELEASE_MAP,
+        true,
+    );
+    release_tree["tree"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"path":LOCAL_OVERRIDE,"type":"blob","mode":"100644","sha":OLD}));
+    let topic_tree = |official: &Value, filemap| {
+        let mut installed = official.clone();
+        installed["tree"][3]["sha"] = json!(filemap);
+        installed["tree"].as_array_mut().unwrap().extend(
+            [
+                TARGET_LEAN,
+                TARGET_REGISTRY,
+                PROOF_WORKFLOW,
+                PUBLISH_WORKFLOW,
+                VERIFIER,
+            ]
+            .map(|path| json!({"path":path,"type":"blob","mode":"100644","sha":BASE})),
+        );
+        installed
+    };
+    let installed_base = topic_tree(&old_tree, BASE);
+    let installed_head = topic_tree(&release_tree, HEAD);
+    let map = |test: &str| {
+        format!(
+            r#"{{"schema_version":2,"status":"active","files": [
+    {{"path": "lean/targets.json", "edges": ["{test}"]}}
+  ]}}"#
+        )
+    };
+    let maps = [
+        map("test:tbook"),
+        map("test:paper-policy-tests"),
+        map("test:harness-projections"),
+    ];
+    let project = |raw: &str| {
+        provisioning::register_publication(raw.as_bytes(), true)
+            .unwrap()
+            .unwrap()
+    };
+    let installed_maps = [project(&maps[0]), project(&maps[1]), project(&maps[2])];
+    let old_page = json!({"oid":OLD,"tree":{"oid":OLD_TREE},"file":{"object":{"__typename":"Blob","oid":OLD_MANIFEST}},"parents":{"nodes":[]}});
+    let commit = |oid: &str, tree: &str, manifest: &str, parent: Value| {
+        json!({
+            "oid":oid, "tree":{"oid":tree}, "file":{"object":{"__typename":"Blob","oid":manifest}},
+            "parents":{"nodes":[parent]}
+        })
+    };
+    let history_page = |boundary, release_first: bool| {
+        let page = if release_first {
+            let prior = commit(OVERLAY, OVERLAY_TREE, OLD_MANIFEST, boundary);
+            let prior = commit(MIDDLE, NEWER_TREE, OLD_MANIFEST, prior);
+            commit(
+                RELEASE,
+                RELEASE_TREE,
+                NEW_MANIFEST,
+                commit(NEWER, NEWER_TREE, OLD_MANIFEST, prior),
+            )
+        } else {
+            commit(
+                NEWER,
+                NEWER_TREE,
+                OLD_MANIFEST,
+                commit(
+                    OLD,
+                    OLD_TREE,
+                    OLD_MANIFEST,
+                    commit(RELEASE, RELEASE_TREE, NEW_MANIFEST, boundary),
+                ),
+            )
+        };
+        (0..if release_first { 4 } else { 5 }).fold(
+            page,
+            |tail, n| json!({"oid":format!("{n:040x}"),"file":null,"parents":{"nodes":[tail]}}),
+        )
+    };
+    let main_page = history_page(json!({"oid":OLD}), true);
+    let detached_page = history_page(json!({"oid":BASE}), true);
+    let reversed_page = history_page(json!({"oid":BASE}), false);
+    let limit_main = history_page(json!({"oid":format!("{:040x}", 1000)}), true);
+    let repair_page = commit(RELEASE, RELEASE_TREE, OLD_MANIFEST, json!({"oid":OLD}));
+    let limit_page = move |rev: &str| {
+        let first = u64::from_str_radix(rev, 16).unwrap();
+        (first..first + 8)
+            .rev()
+            .fold(json!({"oid":format!("{:040x}", first + 8)}), |parent, n| {
+                commit(&format!("{n:040x}"), NEWER_TREE, OLD_MANIFEST, parent)
+            })
+    };
+
+    let provider = Router::new().fallback({
+        let (stage, official_reads, origin) = (stage.clone(), official_reads.clone(), origin.clone());
+        move |request: axum::extract::Request| {
+            let (stage, official_reads, origin) = (*stage.lock().unwrap(), official_reads.clone(), origin.clone());
+            let (fixture, registry, old_tree, newer_tree, overlay_tree, release_tree, installed_base, installed_head) = (
+                fixture.clone(), registry.clone(), old_tree.clone(), newer_tree.clone(), overlay_tree.clone(), release_tree.clone(),
+                installed_base.clone(), installed_head.clone(),
+            );
+            let (old_page, main_page, detached_page, reversed_page, limit_main, repair_page, maps, installed_maps) = (
+                old_page.clone(), main_page.clone(), detached_page.clone(), reversed_page.clone(), limit_main.clone(), repair_page.clone(), maps.clone(), installed_maps.clone(),
+            );
+            let (maintenance_bytes, proof_bytes) = (maintenance_bytes.clone(), proof_bytes.clone());
+            async move {
+                let path = request.uri().path();
+                let revision = request.uri().query().and_then(|q| q.strip_prefix("ref="));
+                if path == "/app/installations/20/access_tokens" {
+                    return (StatusCode::CREATED, Json(json!({"token":"read-token"}))).into_response();
+                }
+                let proof = stage == ProofAfterMaintenance;
+                let repair = matches!(stage, OriginalEventRepair | OriginalEventWrongWorkflow);
+                let original = stage == OriginalEvent || repair;
+                let record = |read: String| {
+                    let mut reads = official_reads.lock().unwrap();
+                    reads.push(read);
+                    assert!(stage != RequestLimit || reads.len() <= 24, "unexpected request after budget exhaustion");
+                };
+                let (run_id, number, base, head, bytes) = if proof {
+                    (LATER_RUN, 4, MAINTENANCE_MERGE, LATER_HEAD, proof_bytes)
+                } else {
+                    (RUN, 3, BASE, HEAD, maintenance_bytes)
+                };
+                if path == "/blob" {
+                    assert!(request.headers().get("authorization").is_none());
+                    return bytes.into_response();
+                }
+                assert_eq!(request.headers()["authorization"], "Bearer read-token");
+                if path == "/graphql" {
+                    assert_eq!(request.method(), "POST");
+                    let input: Value = serde_json::from_slice(&to_bytes(request.into_body(), 8192).await.unwrap()).unwrap();
+                    if let Some(suite) = input["variables"]["suite"].as_str() {
+                        let mut source = fixture["source"].clone();
+                        let node = &mut source["data"]["node"];
+                        if proof {
+                            node["id"] = json!(LATER_SUITE);
+                            node["workflowRun"]["id"] = json!(LATER_NODE);
+                        }
+                        assert_eq!(node["id"], suite);
+                        node["commit"]["oid"] = json!(head);
+                        node["workflowRun"]["databaseId"] = json!(run_id);
+                        node["workflowRun"]["event"] = json!("pull_request_target");
+                        node["workflowRun"]["workflow"]["resourcePath"] =
+                            json!(format!("/{SLUG}/actions/workflows/paper-proof.yml"));
+                        node["workflowRun"]["file"] = json!({
+                            "path":PROOF_WORKFLOW, "repositoryName":SLUG.split_once('/').unwrap().1,
+                            "repositoryFileUrl":format!("https://github.com/{SLUG}/blob/{base}/{PROOF_WORKFLOW}")
+                        });
+                        return Json(source).into_response();
+                    }
+                    let query = input["query"].as_str().unwrap();
+                    assert_eq!(query.matches("parents(first:1)").count(), 8);
+                    assert!(query.contains(r#"repository(owner:"the-omega-institute",name:"lean4human-prover-template")"#));
+                    let rev = input["variables"]["rev"].as_str().unwrap();
+                    record(format!("graphql:{rev}"));
+                    let object = match (stage, rev) {
+                        (Reversed, MAIN_REF) => reversed_page,
+                        (Detached, MAIN_REF) => detached_page,
+                        (UnknownRef, MAIN_REF) => Value::Null,
+                        (RequestLimit, MAIN_REF) => limit_main,
+                        (RequestLimit, rev) => limit_page(rev),
+                        (OriginalEventRepair | OriginalEventWrongWorkflow, MAIN_REF) => repair_page,
+                        (_, MAIN_REF) => main_page,
+                        (WrongContinuation, OLD) => json!({"oid":NEWER}),
+                        (_, OLD) => old_page,
+                        (Detached | Reversed, BASE) => json!({"oid":BASE,"file":null,"parents":{"nodes":[]}}),
+                        _ => panic!("unexpected official revision {rev}"),
+                    };
+                    return Json(json!({"data":{"repository":{"object":object}}})).into_response();
+                }
+                assert_eq!(request.method(), "GET");
+                if let Some(relative) = path.strip_prefix(&format!("/repos/{SOURCE}/")) {
+                    record(relative.to_owned());
+                    if let Some(id) = relative.strip_prefix("git/trees/") {
+                        assert_eq!(request.uri().query(), Some("recursive=1"));
+                        let mut value = match id {
+                            OLD_TREE => old_tree,
+                            NEWER_TREE => newer_tree,
+                            OVERLAY_TREE => overlay_tree,
+                            RELEASE_TREE if repair => {
+                                let mut snapshot = installed_base;
+                                snapshot["tree"].as_array_mut().unwrap().iter_mut().for_each(|entry| {
+                                    if entry["path"] == VERIFIER || (stage == OriginalEventWrongWorkflow && entry["path"] == PUBLISH_WORKFLOW) {
+                                        entry["sha"] = json!(RELEASE);
+                                    }
+                                });
+                                snapshot
+                            }
+                            RELEASE_TREE => release_tree,
+                            _ => panic!("unexpected tree {id}"),
+                        };
+                        value["sha"] = json!(if stage == WrongTree && id == RELEASE_TREE { OLD_TREE } else { id });
+                        return Json(value).into_response();
+                    }
+                    let blob = relative.strip_prefix("git/blobs/").expect("official FILEMAP must be read by blob OID");
+                    assert_eq!(request.uri().query(), None);
+                    assert_eq!(request.headers()["accept"], "application/vnd.github.raw+json");
+                    return maps[match blob {
+                        OLD_MAP => 0, NEWER_MAP => 1, RELEASE_MAP => 2,
+                        _ => panic!("unexpected official FILEMAP blob {blob}"),
+                    }].clone().into_response();
+                }
+                let prefix = format!("/repos/{SLUG}");
+                let relative = path.strip_prefix(&prefix).unwrap();
+                let mut pull = fixture["fork"]["pull"].clone();
+                pull["number"] = json!(number);
+                if !proof {
+                    pull["id"] = json!(pull["id"].as_u64().unwrap() - 1);
+                    pull["user"]["id"] = json!(MAINTAINER);
+                }
+                pull["base"]["sha"] = json!(base);
+                pull["head"]["sha"] = json!(head);
+                pull["head"]["repo"]["id"] = json!(REPOSITORY);
+                let value = match relative {
+                    "" => json!({"id":REPOSITORY,"full_name":SLUG,"default_branch":"main","private":false}),
+                    "/branches/main" => json!({"name":"main","protected":true,"commit":{"sha":base}}),
+                    "/activity" => json!([{"ref":MAIN_REF,"before":OLD,"after":base,"timestamp":"2026-12-01T23:39:00Z"}]),
+                    rel if rel == format!("/pulls/{number}") => pull,
+                    rel if rel == format!("/actions/runs/{run_id}/attempts/1") => {
+                        let mut run = fixture["attempt"].clone();
+                        run["id"] = json!(run_id);
+                        if proof {
+                            run["node_id"] = json!(LATER_NODE);
+                            run["check_suite_node_id"] = json!(LATER_SUITE);
+                        }
+                        run["head_sha"] = json!(head);
+                        run["head_repository"]["id"] = json!(REPOSITORY);
+                        run["path"] = json!(PROOF_WORKFLOW);
+                        run["event"] = json!("pull_request_target");
+                        run["created_at"] = json!("2026-12-01T23:40:00Z");
+                        run
+                    }
+                    rel if rel == format!("/actions/runs/{run_id}/attempts/1/jobs") => {
+                        let mut job = fixture["jobs"]["jobs"][0].clone();
+                        job["run_id"] = json!(run_id);
+                        job["head_sha"] = json!(head);
+                        job["name"] = json!("Paper contribution checks");
+                        job["steps"][0]["name"] = json!("Preserve actual inputs and receipts");
+                        job["steps"][0]["number"] = json!(18);
+                        job["steps"].as_array_mut().unwrap().extend([
+                            json!({"number":16,"name":"Check the exact proof in the offline sandbox","conclusion":if proof {"success"} else {"skipped"}}),
+                            json!({"number":17,"name":"Extract target statements for maintenance validation","conclusion":"success"}),
+                        ]);
+                        json!({"total_count":1,"jobs":[job]})
+                    }
+                    rel if rel == format!("/actions/runs/{run_id}/artifacts") => {
+                        let mut artifact = artifact_metadata(fixture["artifact"].clone(), &bytes);
+                        artifact["name"] = json!(format!("paper-proof-{number}-1"));
+                        artifact["workflow_run"]["id"] = json!(run_id);
+                        artifact["workflow_run"]["head_sha"] = json!(head);
+                        if stage != ForkArtifact {
+                            artifact["workflow_run"]["head_repository_id"] = json!(REPOSITORY);
+                        }
+                        json!({"total_count":1,"artifacts":[artifact]})
+                    }
+                    rel if rel == format!("/actions/artifacts/{ARTIFACT}/zip") =>
+                        return (StatusCode::FOUND, [("location", format!("{origin}blob"))]).into_response(),
+                    rel if rel == format!("/compare/{BASE}...{HEAD}") =>
+                        json!({"base_commit":{"sha":BASE},"merge_base_commit":{"sha":BASE},"files":[]}),
+                    rel if rel == format!("/compare/{BASE}...{PROOF_MERGE}") =>
+                        json!({"merge_base_commit":{"sha":BASE},"total_commits":4,"commits":[
+                            {"sha":HEAD,"parents":[{"sha":BASE}]},
+                            {"sha":MAINTENANCE_MERGE,"parents":[{"sha":BASE},{"sha":HEAD}]},
+                            {"sha":LATER_HEAD,"parents":[{"sha":MAINTENANCE_MERGE}]},
+                            {"sha":PROOF_MERGE,"parents":[{"sha":MAINTENANCE_MERGE},{"sha":LATER_HEAD}]}
+                        ]}),
+                    rel if rel == format!("/commits/{MAINTENANCE_MERGE}/pulls") || rel == format!("/commits/{PROOF_MERGE}/pulls") => {
+                        let maintenance = rel.contains(MAINTENANCE_MERGE);
+                        pull["number"] = json!(if maintenance {3} else {4});
+                        if maintenance {
+                            pull["id"] = json!(pull["id"].as_u64().unwrap() - 1);
+                            pull["user"]["id"] = json!(MAINTAINER);
+                        }
+                        pull["base"]["sha"] = json!(if maintenance {BASE} else {MAINTENANCE_MERGE});
+                        pull["head"]["sha"] = json!(if maintenance {HEAD} else {LATER_HEAD});
+                        pull["state"] = json!("closed");
+                        pull["merged_at"] = json!("2026-12-01T23:38:00Z");
+                        pull["merge_commit_sha"] = json!(if maintenance {MAINTENANCE_MERGE} else {PROOF_MERGE});
+                        json!([pull])
+                    }
+                    rel if rel == format!("/git/trees/{HEAD}") || rel == format!("/git/trees/{BASE}") => {
+                        let head_tree = rel.ends_with(HEAD);
+                        let mut installed = if head_tree && !repair { installed_head } else { installed_base };
+                        if original {
+                            let leaves = installed["tree"].as_array_mut().unwrap();
+                            leaves.retain(|entry| ![BOUNDARY, FILEMAP, ADDED].iter().any(|path| entry["path"] == *path));
+                            for entry in leaves {
+                                if entry["path"] == LOCAL_OVERRIDE {
+                                    entry["sha"] = json!(BASE);
+                                }
+                                if repair && head_tree && entry["path"] == VERIFIER {
+                                    entry["sha"] = json!(RELEASE);
+                                }
+                            }
+                        }
+                        if stage == WrongMode && rel.ends_with(HEAD) {
+                            installed["tree"][2]["mode"] = json!("100755");
+                        }
+                        installed
+                    },
+                    rel if rel == format!("/contents/{PROOF_WORKFLOW}") => {
+                        assert_eq!(revision, Some(base));
+                        return include_str!("fixtures/mathesis/publication-paper-proof.yml").into_response();
+                    }
+                    rel if rel == format!("/contents/{PUBLISH_WORKFLOW}") => {
+                        assert_eq!(revision, Some(BASE));
+                        return include_str!("fixtures/mathesis/publication-paper-publish.yml").into_response();
+                    }
+                    rel if rel == format!("/contents/{TARGET_REGISTRY}") => {
+                        let mut value = registry;
+                        let checker = match stage {
+                            ChangedPin if revision == Some(HEAD) => release_cache,
+                            ReleaseCache => release_cache,
+                            SiteReview => SITE_REVIEW_CHECKER,
+                            OriginalEvent | OriginalEventRepair | OriginalEventWrongWorkflow => ORIGINAL_EVENT_CHECKER,
+                            _ => PUBLICATION_CHECKER,
+                        };
+                        value["harness_revision"] = json!(checker);
+                        value
+                    }
+                    rel if rel == format!("/contents/{FILEMAP}") =>
+                        return installed_maps[match revision {
+                            Some(BASE) => usize::from(stage == Spliced), Some(HEAD) => 2,
+                            _ => panic!("topic FILEMAP requires an immutable commit"),
+                        }].clone().into_response(),
+                    "/contents/template.toml" => return format!("[template]\nversion = \"{}\"\n",
+                        if repair || revision == Some(BASE) {"2.0.0"} else {"2.0.8"}
+                    ).into_response(),
+                    "/contents/template-manifest.json" => json!({
+                        "schema":"trureturing-books.template-manifest.v1","template":"trureturing-books-template",
+                        "version":if repair || revision == Some(BASE) {"2.0.0"} else {"2.0.8"},
+                        "files":{}
+                    }),
+                    _ => panic!("unexpected provider path {path}"),
+                };
+                Json(value).into_response()
+            }
+        }
+    });
+    let (stop, shutdown) = tokio::sync::oneshot::channel();
+    let server = tokio::spawn(async move {
+        axum::serve(listener, provider)
+            .with_graceful_shutdown(async { shutdown.await.unwrap() })
+            .await
+            .unwrap();
+    });
+
+    let access = app
+        .problem_provisioner
+        .proof_access("20", REPOSITORY)
+        .await
+        .unwrap();
+    app.store
+        .db
+        .collection("proofProblems")
+        .insert_one(registration_document())
+        .await
+        .unwrap();
+    let binding = registration();
+    let maintenance = attempt(&binding);
+    let run = maintenance.fetch_run(&access).await.unwrap();
+    let inbox = app.store.proof_attempts().await.unwrap();
+    *stage.lock().unwrap() = ForkArtifact;
+    assert_eq!(
+        maintenance.verify_receipt(&app, &access, &run).await.err(),
+        Some("artifact_binding_mismatch")
+    );
+    assert!(official_reads.lock().unwrap().is_empty());
+
+    *stage.lock().unwrap() = RequestLimit;
+    let exhausted = process(&app, &maintenance, None).await.unwrap();
+    assert_eq!(
+        (exhausted.status, exhausted.reason),
+        (
+            "unverified",
+            Some("managed_template_source_request_limit_exceeded")
+        )
+    );
+    let reads = std::mem::take(&mut *official_reads.lock().unwrap());
+    assert_eq!(reads.len(), 24);
+    assert_eq!(
+        reads
+            .iter()
+            .filter(|read| read.starts_with("graphql:"))
+            .count(),
+        19
+    );
+    assert_eq!(
+        reads
+            .iter()
+            .filter(|read| read.starts_with("git/trees/"))
+            .count(),
+        3
+    );
+    assert_eq!(
+        reads
+            .iter()
+            .filter(|read| read.starts_with("git/blobs/"))
+            .count(),
+        2
+    );
+    let saved = inbox
+        .find_one(doc! {"_id": maintenance.key()})
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!saved.contains_key("verifiedReceipt"));
+    let reason = saved.get_str("receiptReason").unwrap();
+    assert_eq!(Some(reason), exhausted.reason);
+    assert!(!retryable(reason));
+
+    *stage.lock().unwrap() = Publication;
+    let outcome = process(&app, &maintenance, None).await.unwrap();
+    assert_eq!((outcome.status, outcome.reason), (POLICY_UPGRADE, None));
+    let archived = inbox
+        .find_one(doc! {"_id": maintenance.key()})
+        .await
+        .unwrap()
+        .unwrap();
+    let citation = archived
+        .get_document("verifiedReceipt")
+        .unwrap()
+        .get_document("citation")
+        .unwrap();
+    assert_eq!(citation.get_str("verdict").unwrap(), POLICY_UPGRADE);
+    let evidence = citation.get_document("receiptEvidence").unwrap();
+    assert_eq!(
+        evidence.get_str("checkerRevision").unwrap(),
+        PUBLICATION_CHECKER
+    );
+    assert_eq!(
+        evidence.get_str("nextCheckerRevision").unwrap(),
+        PUBLICATION_CHECKER
+    );
+    assert_eq!(evidence.get_str("bookTemplateRevision").unwrap(), RELEASE);
+    assert_eq!(
+        std::mem::take(&mut *official_reads.lock().unwrap()),
+        [
+            format!("graphql:{MAIN_REF}"),
+            format!("git/trees/{RELEASE_TREE}"),
+            format!("git/blobs/{RELEASE_MAP}"),
+            format!("git/trees/{NEWER_TREE}"),
+            format!("git/blobs/{NEWER_MAP}"),
+            format!("git/trees/{OVERLAY_TREE}"),
+            format!("graphql:{OLD}"),
+            format!("git/trees/{OLD_TREE}"),
+            format!("git/blobs/{OLD_MAP}"),
+        ]
+    );
+    for negative in [
+        Spliced,
+        Detached,
+        Reversed,
+        WrongContinuation,
+        UnknownRef,
+        WrongTree,
+        WrongMode,
+    ] {
+        *stage.lock().unwrap() = negative;
+        assert_eq!(
+            maintenance.verify_receipt(&app, &access, &run).await.err(),
+            Some("invalid_managed_template_update"),
+            "{negative:?}"
+        );
+    }
+    for (negative, checker) in [
+        (ChangedPin, PUBLICATION_CHECKER),
+        (ReleaseCache, release_cache),
+        (SiteReview, SITE_REVIEW_CHECKER),
+    ] {
+        *stage.lock().unwrap() = negative;
+        let mut identity = maintenance_identity.clone();
+        identity["harness_revision"] = json!(checker);
+        let identity: Identity = serde_json::from_value(identity).unwrap();
+        assert_eq!(
+            maintenance.check_policy_change(&access, &identity).await,
+            Err(INVALID_UPGRADE)
+        );
+    }
+
+    let mut identity = maintenance_identity;
+    identity["harness_revision"] = json!(ORIGINAL_EVENT_CHECKER);
+    let identity = serde_json::from_value(identity).unwrap();
+    for original in [OriginalEvent, OriginalEventRepair] {
+        *stage.lock().unwrap() = original;
+        assert_eq!(
+            maintenance.check_policy_change(&access, &identity).await,
+            Ok((ORIGINAL_EVENT_CHECKER, Some(RELEASE.to_owned()))),
+            "{original:?}"
+        );
+    }
+    *stage.lock().unwrap() = OriginalEventWrongWorkflow;
+    assert_eq!(
+        maintenance.check_policy_change(&access, &identity).await,
+        Err("invalid_managed_template_update")
+    );
+
+    *stage.lock().unwrap() = ProofAfterMaintenance;
+    let proof = Attempt {
+        run: LATER_RUN,
+        ..attempt(&binding)
+    };
+    let outcome = process(&app, &proof, None).await.unwrap();
+    assert_eq!((outcome.status, outcome.reason), ("proved", None));
+    let archived = inbox
+        .find_one(doc! {"_id": proof.key()})
+        .await
+        .unwrap()
+        .unwrap();
+    let solved = archived
+        .get_document("verifiedReceipt")
+        .unwrap()
+        .get_document("citation")
+        .unwrap();
+    assert_eq!(solved.get_str("verdict").unwrap(), "proved");
+    assert_eq!(solved.get_str("pullRequestNumber").unwrap(), "4");
+    assert_eq!(
+        solved
+            .get_document("receiptEvidence")
+            .unwrap()
+            .get_str("workflowRevision")
+            .unwrap(),
+        MAINTENANCE_MERGE
+    );
+    let first = binding
+        .first_solution(&access, SLUG, inbox, PROOF_MERGE, false, None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(first.owner, "234");
+    assert_eq!(first.number, 4);
+    assert_eq!(first.head, LATER_HEAD);
+    assert_eq!(first.merge, PROOF_MERGE);
+    let key = doc! {"_id": maintenance.key()};
+    let field = "verifiedReceipt.citation.receiptEvidence.bookTemplateRevision";
+    for edit in [
+        doc! {"$set":{"verifiedReceipt.citation.receiptEvidence.nextCheckerRevision":ORIGINAL_EVENT_CHECKER}},
+        doc! {"$set":{"verifiedReceipt.citation.receiptEvidence.nextCheckerRevision":PUBLICATION_CHECKER, field:"v2.0.8"}},
+        doc! {"$unset":{field:""}},
+    ] {
+        inbox.update_one(key.clone(), edit).await.unwrap();
+        assert_eq!(
+            binding
+                .first_solution(&access, SLUG, inbox, PROOF_MERGE, false, None)
+                .await
+                .err(),
+            Some(OWNER_UNVERIFIED)
+        );
+    }
+    stop.send(()).unwrap();
+    server.await.unwrap();
+    app.store.db.drop().await.unwrap();
 }
