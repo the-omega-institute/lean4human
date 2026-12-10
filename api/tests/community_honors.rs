@@ -1048,7 +1048,7 @@ async fn honors_projection_rebuilds_updates_and_rejects_stale_revisions() {
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI and TEST_REDIS_URL"]
 async fn shared_honors_and_ledger_growth_with_distinct_authors() {
-    use crate::stats_redis::{Claim, FeedKind, StatsRedis};
+    use crate::stats_redis::{Claim, FeedKind, SiteRedis};
     use std::time::Instant;
 
     let (mut env, db) = mongo_fixture().await;
@@ -1058,7 +1058,7 @@ async fn shared_honors_and_ledger_growth_with_distinct_authors() {
     if let Some(ca) = &ca {
         env.insert("REDIS_CA_FILE".into(), ca.clone());
     }
-    let transport = StatsRedis::new(&redis_url, db.name(), ca.as_deref()).unwrap();
+    let transport = SiteRedis::new(&redis_url, db.name(), ca.as_deref()).unwrap();
     let app = Application::new(defaults(), &env).await.unwrap();
     app.store.initialize_catalog_indexes().await.unwrap();
     honors_projection::initialize_index(&app.store)

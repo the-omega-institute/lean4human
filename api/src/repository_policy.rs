@@ -747,6 +747,14 @@ pub(crate) fn body_fits(used: usize, chunk: usize, capacity: usize) -> bool {
     used <= capacity && chunk <= capacity - used
 }
 
+/// A stored GitHub file must fit the shared cache and match its scoped checksum.
+#[cfg_attr(verus_keep_ghost, verus_spec(valid => ensures
+    valid == (bytes <= capacity && checksum_matches),
+))]
+pub(crate) fn cached_file_valid(bytes: usize, capacity: usize, checksum_matches: bool) -> bool {
+    body_fits(0, bytes, capacity) && checksum_matches
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (path && regular && base64)))]
 pub(crate) fn pinned_file(path: bool, regular: bool, base64: bool) -> bool {
     path && regular && base64

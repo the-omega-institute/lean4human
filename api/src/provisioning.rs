@@ -321,14 +321,14 @@ impl ProblemProvisioner {
             .await
     }
 
-    // verus-boundary c4eb4d64da5c3558bb740c30d240bd01a8dc02977877979c26442f368826b18a Registers MongoDB discovery and actor networking for pinned GitHub file reads.
+    // verus-boundary 0e9e14d50f6134d371def2ea164ac2a14a2865fda8136e1d61fd84dae266f998 Registers MongoDB discovery and actor networking for pinned GitHub file reads.
     pub(crate) fn configure_file_routes(
         &mut self,
         directory: Collection<Document>,
         network: crate::actor_network::ActorNetwork,
     ) {
         if let Some(github) = self.github.as_mut() {
-            github.configure_file_routes(directory, network);
+            github.configure_file_routes(directory, network, self.public_stats.redis());
         }
     }
 

@@ -2,10 +2,12 @@
 //! small files. The caller holding a ticket uses its own installation token.
 use super::github::{Failure, FailureCode};
 use crate::{
-    file_routing::FileOwner,
+    file_routing::{FileOwner, FileRoutes},
     repository_policy::{body_fits, reusable_pinned_file},
 };
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use kameo::prelude::*;
+use ring::digest::{self, SHA256};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, VecDeque},
@@ -32,16 +34,17 @@ pub(super) enum ReadScope {
     Generate,
     Evidence(u64),
     Target(u64),
+    Proof(u64),
 }
 
 impl ReadScope {
-    // verus-boundary db8b3f919d5f4ac42526e9f8baf0271447561b3ae30bcfa2ca7e052a16614177 Converts scoped installation token variants to the repository identity consumed by file_read_scope.
+    // verus-boundary 8a1d9f2f1f5d269afc274ec1242267208f224890e32c8eadf91e23ba7738907b Converts scoped installation token variants to the repository identity consumed by file_read_scope.
     pub(super) fn covers(self, repository: u64) -> bool {
         crate::publication_policy::file_read_scope(
             repository,
             match self {
                 Self::Generate => None,
-                Self::Evidence(id) | Self::Target(id) => Some(id),
+                Self::Evidence(id) | Self::Target(id) | Self::Proof(id) => Some(id),
             },
         )
     }
@@ -55,6 +58,111 @@ pub(super) struct FileKey {
     pub repository: u64,
     pub revision: String,
     pub path: String,
+}
+
+const REDIS_LIFETIME_SECONDS: u64 = 3600;
+const CHECKSUM_BYTES: usize = 32;
+
+struct RedisFile<'a> {
+    redis: &'a crate::stats_redis::SiteRedis,
+    key: String,
+}
+
+impl<'a> RedisFile<'a> {
+    // verus-boundary 3975fd694a430e911a07eaf10b844f6d81aac3f37921bcdaeb4cdd667cb8cdec Serialize the complete scoped key and hash its versioned, deployment-local Redis identity.
+    fn new(redis: &'a crate::stats_redis::SiteRedis, file: &FileKey) -> Self {
+        let serialized = serde_json::to_vec(file).expect("serializable scoped GitHub file key");
+        let id = URL_SAFE_NO_PAD.encode(digest::digest(&SHA256, &serialized));
+        Self {
+            redis,
+            key: format!("{}:{id}", redis.file_prefix),
+        }
+    }
+
+    // verus-boundary 06c4ea7991696aa79a5cf4d2b566bb0c0124fd2e1f3523e9a275db03637a99bf Bind the stored bytes to their complete scoped key with a SHA-256 checksum.
+    fn checksum(&self, bytes: &[u8]) -> digest::Digest {
+        let mut hash = digest::Context::new(&SHA256);
+        hash.update(self.key.as_bytes());
+        hash.update(bytes);
+        hash.finish()
+    }
+
+    // verus-boundary 817702c9268861163bd4de2d43dfd597f3a55b44a18a898df2c439aa7ab46b17 Read at most one byte past the envelope bound without modifying its Redis expiry and verify the key-bound digest.
+    async fn load(&self) -> redis::RedisResult<Option<Vec<u8>>> {
+        let bytes: Vec<u8> = self
+            .redis
+            .execute(
+                redis::cmd("GETRANGE")
+                    .arg(&self.key)
+                    .arg(0)
+                    .arg(MAX_COMPLETED_FILE + CHECKSUM_BYTES),
+            )
+            .await?;
+        let Some((checksum, body)) = bytes.split_at_checked(CHECKSUM_BYTES) else {
+            return Ok(None);
+        };
+        Ok(crate::repository_policy::cached_file_valid(
+            body.len(),
+            MAX_COMPLETED_FILE,
+            self.checksum(body).as_ref() == checksum,
+        )
+        .then(|| body.to_vec()))
+    }
+
+    // verus-boundary 420997bac23524cbf61a20d5d234b2eb00e11cee1af752e73b5c9d298265e7ec Store only bounded validated bytes with a fixed Redis TTL and a conditional first writer.
+    async fn fill(&self, body: &[u8]) {
+        if body_fits(0, body.len(), MAX_COMPLETED_FILE) {
+            let checksum = self.checksum(body);
+            let value = [checksum.as_ref(), body].concat();
+            let _: redis::RedisResult<Option<String>> = self
+                .redis
+                .execute(
+                    redis::cmd("SET")
+                        .arg(&self.key)
+                        .arg(value)
+                        .arg("NX")
+                        .arg("EX")
+                        .arg(REDIS_LIFETIME_SECONDS),
+                )
+                .await;
+        }
+    }
+}
+
+impl FileRoutes {
+    // verus-boundary e3bddd78db083172b5034445f3336c6209a0865b81b77c63763f71d96356d332 Reuse a scoped Redis hit before obtaining the MongoDB placement lease and fill only after this caller actually fetched successful GitHub bytes.
+    pub(super) async fn read<F: Future<Output = Contents>>(
+        &self,
+        key: FileKey,
+        fetch: F,
+    ) -> Contents {
+        let mut cache = self.cache.as_ref().map(|redis| RedisFile::new(redis, &key));
+        if let Some(entry) = &cache {
+            match entry.load().await {
+                Ok(Some(bytes)) => {
+                    summer::tracing::info!(event="github_pinned_file_read", source="redis", scope=?key.scope, repository_id=key.repository);
+                    return Ok(bytes);
+                }
+                Err(_) => cache = None,
+                Ok(None) => {}
+            }
+        }
+        let mut fetched = false;
+        let origin = async {
+            fetched = true;
+            summer::tracing::info!(event="github_pinned_file_read", source="origin", scope=?key.scope, repository_id=key.repository);
+            fetch.await
+        };
+        let result = match self.owner().await {
+            Ok(owner) => read(owner, key.clone(), origin).await,
+            Err(()) if matches!(key.scope, ReadScope::Proof(_)) => origin.await,
+            Err(()) => Err(FailureCode::TargetReadUnavailable.into()),
+        };
+        if let (true, Some(entry), Ok(bytes)) = (fetched, cache, &result) {
+            entry.fill(bytes).await;
+        }
+        result
+    }
 }
 
 type Contents = Result<Vec<u8>, Failure>;
@@ -307,7 +415,7 @@ async fn fetch_before(deadline: Instant, fetch: impl Future<Output = Contents>) 
     }
 }
 
-// verus-boundary 9c62fd6f76529951eb2b03b09a8166f163e50d4b1a38a312c5857575cd841928 Exchanges Begin, OfferFile and Complete messages with a local or remote Kameo actor around the pinned fetch.
+// verus-boundary bc24c2aa03b5f5a96959420f8884ebd8290dc2733c971239ea67306f2ac17fb3 Exchanges Begin, OfferFile and Complete messages with a local or remote Kameo actor around the pinned fetch.
 pub(super) async fn read<F: Future<Output = Contents>>(
     owner: FileOwner,
     key: FileKey,
@@ -321,11 +429,18 @@ pub(super) async fn read<F: Future<Output = Contents>>(
         FileOwner::Local(actor) => actor
             .ask(begin)
             .await
-            .map_err(|_| FailureCode::TargetReadUnavailable)?,
+            .map_err(|error| !matches!(error, kameo::error::SendError::HandlerError(_))),
         FileOwner::Remote(actor) => actor
             .ask(&begin)
             .await
-            .map_err(|_| FailureCode::TargetReadUnavailable)?,
+            .map_err(|error| !matches!(error, kameo::error::RemoteSendError::HandlerError(_))),
+    };
+    let reply = match reply {
+        Ok(reply) => reply,
+        Err(true) if matches!(key.scope, ReadScope::Proof(_)) => {
+            return fetch_before(deadline, fetch).await
+        }
+        Err(_) => return Err(FailureCode::TargetReadUnavailable.into()),
     };
     match reply {
         ReadReply::Finished(result) => {
@@ -376,6 +491,171 @@ mod tests {
             revision: "a".repeat(40),
             path,
         }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_REDIS_URL and TEST_MONGODB_URI"]
+    async fn scoped_files_recover_from_redis_and_keep_the_first_expiry() {
+        use crate::{actor_network::ActorNetwork, stats_redis::SiteRedis};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let db_name = format!("test_scoped_files_{}", mongodb::bson::oid::ObjectId::new());
+        let db = mongodb::Client::with_uri_str(std::env::var("TEST_MONGODB_URI").unwrap())
+            .await
+            .unwrap()
+            .database(&db_name);
+        let redis_url = std::env::var("TEST_REDIS_URL").unwrap();
+        let ca = std::env::var("TEST_REDIS_CA_FILE").ok();
+        let redis = SiteRedis::new(&redis_url, &db_name, ca.as_deref()).unwrap();
+        let routes = |redis| {
+            FileRoutes::new(
+                "app",
+                "install",
+                db.collection("owners"),
+                ActorNetwork::new(db.collection("swarm")),
+                Some(redis),
+            )
+        };
+        let first = routes(redis.clone());
+        let next = routes(SiteRedis::new(&redis_url, &db_name, ca.as_deref()).unwrap());
+        let key = file_key("Target.lean".into());
+        let stored = RedisFile::new(&redis, &key);
+        let calls = AtomicUsize::new(0);
+        let origin = || async {
+            calls.fetch_add(1, Ordering::SeqCst);
+            Ok(b"verified".to_vec())
+        };
+        assert_eq!(
+            first.read(key.clone(), origin()).await.unwrap(),
+            b"verified"
+        );
+        first.shutdown().await.unwrap();
+        let ttl: i64 = redis
+            .execute(redis::cmd("PTTL").arg(&stored.key))
+            .await
+            .unwrap();
+        assert!((1..=3_600_000).contains(&ttl));
+        let _: bool = redis
+            .execute(redis::cmd("PEXPIRE").arg(&stored.key).arg(30_000))
+            .await
+            .unwrap();
+        let expiry = || async {
+            redis
+                .execute::<i64>(redis::cmd("PEXPIRETIME").arg(&stored.key))
+                .await
+                .unwrap()
+        };
+        let before = expiry().await;
+        assert_eq!(next.read(key.clone(), origin()).await.unwrap(), b"verified");
+        stored.fill(b"later competing result").await;
+        assert_eq!(before, expiry().await);
+        assert_eq!(stored.load().await.unwrap().unwrap(), b"verified");
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        for other in [
+            FileKey {
+                scope: ReadScope::Proof(7),
+                ..key.clone()
+            },
+            FileKey {
+                revision: "b".repeat(40),
+                ..key.clone()
+            },
+            FileKey {
+                installation: "other".into(),
+                ..key.clone()
+            },
+            FileKey {
+                repository: 8,
+                ..key.clone()
+            },
+            FileKey {
+                app: "other".into(),
+                ..key.clone()
+            },
+            file_key("other".into()),
+        ] {
+            assert!(RedisFile::new(&redis, &other)
+                .load()
+                .await
+                .unwrap()
+                .is_none());
+        }
+        // Expiring the Redis entry forces the previously warm second replica to refetch.
+        let _: bool = redis
+            .execute(redis::cmd("PEXPIRE").arg(&stored.key).arg(0))
+            .await
+            .unwrap();
+        assert_eq!(next.read(key.clone(), origin()).await.unwrap(), b"verified");
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        assert_eq!(stored.load().await.unwrap().unwrap(), b"verified");
+
+        let large = vec![7u8; MAX_COMPLETED_FILE + 1];
+        let large_key = file_key("large".into());
+        assert_eq!(
+            next.read(large_key.clone(), async { Ok(large.clone()) })
+                .await
+                .unwrap(),
+            large
+        );
+        assert!(RedisFile::new(&redis, &large_key)
+            .load()
+            .await
+            .unwrap()
+            .is_none());
+        let error_key = file_key("failed".into());
+        assert!(next
+            .read(error_key.clone(), async {
+                Err(FailureCode::TargetReadUnavailable.into())
+            })
+            .await
+            .is_err());
+        assert!(RedisFile::new(&redis, &error_key)
+            .load()
+            .await
+            .unwrap()
+            .is_none());
+        // Malformed or copied payloads must never supply bytes for another key.
+        let copied: Vec<u8> = redis
+            .execute(redis::cmd("GET").arg(&stored.key))
+            .await
+            .unwrap();
+        let other = RedisFile::new(&redis, &file_key("alien".into()));
+        for invalid in [copied, vec![1u8; MAX_COMPLETED_FILE + CHECKSUM_BYTES + 1]] {
+            redis
+                .execute::<()>(
+                    redis::cmd("SET")
+                        .arg(&other.key)
+                        .arg(invalid)
+                        .arg("EX")
+                        .arg(30),
+                )
+                .await
+                .unwrap();
+            assert!(other.load().await.unwrap().is_none());
+        }
+        // A Redis wrong-type response follows the same optional transport-error fallback.
+        redis
+            .execute::<()>(redis::cmd("DEL").arg(&stored.key))
+            .await
+            .unwrap();
+        redis
+            .execute::<usize>(redis::cmd("LPUSH").arg(&stored.key).arg("wrong type"))
+            .await
+            .unwrap();
+        redis
+            .execute::<bool>(redis::cmd("EXPIRE").arg(&stored.key).arg(30))
+            .await
+            .unwrap();
+        let restarted = routes(redis.clone());
+        assert_eq!(
+            restarted.read(key.clone(), origin()).await.unwrap(),
+            b"verified"
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+        restarted.shutdown().await.unwrap();
+        next.shutdown().await.unwrap();
+        db.drop().await.unwrap();
     }
 
     #[test]

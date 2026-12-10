@@ -831,17 +831,19 @@ impl GitHub {
         RequestBuilder { http, gate }
     }
 
-    // verus-boundary 5cb0b07442943d469fbb5ff757672f62ff93bf8a75f3b419256e4c6b8d0dd475 Installs actor discovery for reads scoped to this GitHub App and installation.
+    // verus-boundary e9a22c642a80a82a8c87cdb993f6067e7952ed97ec0e35ae3a98ab8408bbf167 Installs actor discovery for reads scoped to this GitHub App and installation.
     pub(super) fn configure_file_routes(
         &mut self,
         directory: mongodb::Collection<mongodb::bson::Document>,
         network: crate::actor_network::ActorNetwork,
+        cache: Option<crate::stats_redis::SiteRedis>,
     ) {
         self.file_routes = Some(crate::file_routing::FileRoutes::new(
             &self.app_id,
             &self.installation_id,
             directory,
             network,
+            cache,
         ));
     }
 

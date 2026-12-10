@@ -2055,7 +2055,7 @@ type BatchResponse = OnceCell<Result<Option<Value>, Failure>>;
 
 // A batch only runs inside the existing per-file cache miss. Other readers of the
 // same pinned path keep using the same cache entry, regardless of read protocol.
-// verus-boundary 8892f608d7c07cfbca7c1a7afce906194aba99724e8f981eee7d9201417f9e25 Obtains authorized pinned bytes through the session and shared file caches, fetching REST Contents or lazily resolving one workspace query.
+// verus-boundary 88ed8cccd36474a2d4ac008c00b979bbe4bc1d8c5fa1e563e4d9916f01ff0afb Obtains authorized pinned bytes through the session and shared file caches, fetching REST Contents or lazily resolving one workspace query.
 async fn file_with_batch(
     session: &ReadSession<'_>,
     repo: &Repository,
@@ -2102,10 +2102,7 @@ async fn file_with_batch(
             .get_or_try_init(|| {
                 Box::pin(async {
                     match session.shared_file(repo.id, revision, path)? {
-                        Some((routes, key)) => {
-                            let owner = Box::pin(routes.owner()).await.map_err(|_| READ)?;
-                            super::file_reads::read(owner, key, Box::pin(fetch())).await
-                        }
+                        Some((routes, key)) => Box::pin(routes.read(key, fetch())).await,
                         None => fetch().await,
                     }
                 })
