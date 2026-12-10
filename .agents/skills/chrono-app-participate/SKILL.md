@@ -36,6 +36,8 @@ Run `nyxid whoami --output json` and retain the requesting account's subject for
 
 ## Choose or create the user's connection
 
+For a Lean4Human account-page setup request, finish after verifying the requested access. For catalog setup, compare the advertised slug, service ID and origin with `nyxid catalog show <slug> --output json`. Reuse an active matching connection. Resolve disabled or ambiguous matches with the owner. For shared or public access, try the advertised shared connection if available, then use a personal public connection if the shared connection is inaccessible. For personal paper access on a hosted deployment, verify the available signed route or set up the signed personal connection below with the site origin as its JWT audience and `account:read` delegation. Public-only setup ends after verifying the public API and discovering its operations.
+
 Use `nyxid service list --output json`. For a published catalog service, verify its slug and canonical service ID against the site's configuration. Reuse an accessible connection or use `nyxid connect <catalog-slug>`. A site can also advertise an existing trusted connection directly. Use the intended personal connection ID for routing, and the advertised canonical catalog ID for identifying a catalog service's signed response.
 
 For a personal custom connection, match a live personal record (`credential_source.type=personal`) by exact HTTPS endpoint and the site's OpenAPI URL, with `auth_method=none` and token forwarding disabled. Resolve ambiguity using the user's intended connection. When it is missing, choose a free personal slug, set `SERVICE_SLUG`, and run the following once.

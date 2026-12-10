@@ -269,7 +269,7 @@ function Detail({ locale, subject, id, route, copy, hash }: {
         </div>}
         {(paper.canProposeRevision || (actions?.revise && subject)) && <details className="paper-revise">
           <summary>{paper.canProposeRevision ? copy.proposeRevision : copy.revise}</summary>
-          <SkillInvocation locale={locale} label={paper.canProposeRevision ? copy.proposeRevision : copy.revise} prompt={paperSubmitPrompt(locale, paper.id, paper.canProposeRevision)} />
+          <SkillInvocation locale={locale} label={paper.canProposeRevision ? copy.proposeRevision : copy.revise} prompt={paperSubmitPrompt(paper.id)} />
         </details>}
         <div className="paper-progress-actions">
           <button className="secondary-button" onClick={() => setRefresh(value => value + 1)}>{copy.refresh}</button>
@@ -344,12 +344,12 @@ export default function PapersPage({ locale, subject, route, hash }: {
       <section className="paper-skill-panel" id="paper-submit" aria-labelledby="paper-submit-title">
         <h2 id="paper-submit-title">{copy.submitPrompt}</h2>
         <p>{copy.submitHint}</p>
-        <SkillInvocation locale={locale} label={copy.submitPrompt} prompt={paperSubmitPrompt(locale)} />
+        <SkillInvocation locale={locale} label={copy.submitPrompt} prompt={paperSubmitPrompt()} />
       </section>
       <section className="paper-skill-panel" id="paper-review" aria-labelledby="paper-review-title">
         <h2 id="paper-review-title">{copy.reviewPrompt}</h2>
         <p>{copy.reviewHint}</p>
-        <SkillInvocation locale={locale} label={copy.reviewPrompt} prompt={paperReviewPrompt(locale)} />
+        <SkillInvocation locale={locale} label={copy.reviewPrompt} prompt={paperReviewPrompt} />
       </section>
     </div>}
   </main>
