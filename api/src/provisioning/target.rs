@@ -2039,11 +2039,11 @@ async fn file(
     Box::pin(file_with_batch(session, repo, path, revision, None)).await
 }
 
-type BatchResponse = OnceCell<Result<Value, Failure>>;
+type BatchResponse = OnceCell<Result<Option<Value>, Failure>>;
 
 // A batch only runs inside the existing per-file cache miss. Other readers of the
 // same pinned path keep using the same cache entry, regardless of read protocol.
-// verus-boundary 87d9b396e9f6e21547f461b5531e1660db98cd6ad8ddde5ec497fd7b741dec77 Obtains authorized pinned bytes through the session and shared file caches, fetching REST Contents or lazily resolving one workspace query.
+// verus-boundary 8892f608d7c07cfbca7c1a7afce906194aba99724e8f981eee7d9201417f9e25 Obtains authorized pinned bytes through the session and shared file caches, fetching REST Contents or lazily resolving one workspace query.
 async fn file_with_batch(
     session: &ReadSession<'_>,
     repo: &Repository,
@@ -2052,7 +2052,7 @@ async fn file_with_batch(
     batch: Option<(&BatchResponse, &str)>,
 ) -> Result<Vec<u8>, Failure> {
     let fetch = || async {
-        if let Some((batch, alias)) = batch {
+        let request = if let Some((batch, alias)) = batch {
             let commit = batch
                 .get_or_init(|| {
                     Box::pin(session.workspace_files(
@@ -2064,16 +2064,23 @@ async fn file_with_batch(
                 .await
                 .as_ref()
                 .map_err(Clone::clone)?;
-            if let Some(bytes) = workspace_blob(&commit[alias], path) {
+            if let Some(bytes) = commit
+                .as_ref()
+                .and_then(|commit| workspace_blob(&commit[alias], path))
+            {
+                summer::tracing::info!(
+                    event = "github_workspace_file_read",
+                    repository_id = repo.id,
+                    revision,
+                    path
+                );
                 return Ok(bytes.to_vec());
             }
-        }
-        let record = provider_json(
-            session
-                .target_read(repo, &format!("contents/{path}"))
-                .query(&[("ref", revision)]),
-        )
-        .await?;
+            session.workspace_contents(repo, path)
+        } else {
+            session.target_read(repo, &format!("contents/{path}"))
+        };
+        let record = provider_json(request.query(&[("ref", revision)])).await?;
         file_bytes(&record, path)
     };
     match session.pinned_file(repo.id, revision, path) {

@@ -287,6 +287,12 @@ async fn workspace_inputs_share_one_query_and_retry_only_validated_bytes() {
     }
     let counts = Arc::new(Counts::default());
     let answers = format!("repository: {}\r\n", super::TEMPLATE);
+    fn registry() -> String {
+        json!({"schema":"mathesis.paper-targets.v1","repository":super::TEMPLATE,
+            "branch":"main","auto_merge":false,"allow_solution_updates":false,
+            "harness_revision":super::CHECKER,"environment":{},"targets":{}})
+        .to_string()
+    }
     let mock = Router::new()
         .route("/graphql", post({
             let counts = counts.clone();
@@ -308,9 +314,7 @@ async fn workspace_inputs_share_one_query_and_retry_only_validated_bytes() {
                     if mode == 4 {
                         return Json(json!({"errors":[{"type":"FORBIDDEN"}]}));
                     }
-                    let registry = json!({"schema":"mathesis.paper-targets.v1","repository":super::TEMPLATE,
-                        "branch":"main","auto_merge":false,"allow_solution_updates":true,
-                        "harness_revision":super::CHECKER,"environment":{},"targets":{}}).to_string();
+                    let registry = registry();
                     let mut commit = json!({"oid":if mode == 3 { json!("wrong") } else { vars["revision"].clone() }});
                     for (key,text) in [("registry",&registry),("root",&answers),("engineering",&answers)] {
                         let oid = digest(&SHA1_FOR_LEGACY_USE_ONLY,format!("blob {}\0{text}",text.len()).as_bytes());
@@ -324,17 +328,23 @@ async fn workspace_inputs_share_one_query_and_retry_only_validated_bytes() {
                 }
             }
         }))
-        .route("/repos/editor/paper/contents/{*path}", get({
+        .route("/repositories/7/contents/{*path}", get({
             let counts = counts.clone();
             move |Path(path):Path<String>, Query(query):Query<HashMap<String,String>>, headers:HeaderMap| {
                 let counts = counts.clone();
                 let answers = answers.clone();
                 async move {
-                    assert_eq!(query["ref"], "b".repeat(40));
-                    assert_eq!(path, super::ANSWERS[1]);
+                    if counts.mode.load(SeqCst) == 1 {
+                        assert_eq!(query["ref"], "b".repeat(40));
+                        assert_eq!(path, super::ANSWERS[1]);
+                    } else {
+                        assert_eq!(counts.mode.load(SeqCst), 4);
+                        assert_eq!(query["ref"], "c".repeat(40));
+                    }
+                    let text = if path == super::REGISTRY { registry() } else { answers };
                     assert_eq!(headers["authorization"],"Bearer scoped");
                     counts.contents.fetch_add(1,SeqCst);
-                    Json(json!({"path":path,"type":"file","encoding":"base64","content":STANDARD.encode(&answers),"size":answers.len()}))
+                    Json(json!({"path":path,"type":"file","encoding":"base64","content":STANDARD.encode(&text),"size":text.len()}))
                 }
             }
         }));
@@ -387,13 +397,13 @@ async fn workspace_inputs_share_one_query_and_retry_only_validated_bytes() {
         .await
         .is_err());
     verified.initial_commit_sha = "c".repeat(40);
-    for mode in [2, 3, 4] {
+    for mode in [2, 3] {
         counts.mode.store(mode, SeqCst);
         assert!(super::workspace_base(&reader, &repo, &verified)
             .await
             .is_err());
     }
-    counts.mode.store(0, SeqCst);
+    counts.mode.store(4, SeqCst);
     assert_eq!(
         super::workspace_base(&reader, &repo, &verified)
             .await
@@ -402,7 +412,7 @@ async fn workspace_inputs_share_one_query_and_retry_only_validated_bytes() {
     );
     assert_eq!(
         (counts.queries.load(SeqCst), counts.contents.load(SeqCst)),
-        (6, 1)
+        (5, 4)
     );
     server.abort();
     assert!(server.await.unwrap_err().is_cancelled());

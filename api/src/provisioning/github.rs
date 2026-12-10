@@ -1263,13 +1263,13 @@ impl<'a> ReadSession<'a> {
         Some(self.files.lock().unwrap().entry(key).or_default().clone())
     }
 
-    // verus-boundary ab1718da7c22e77e197ea3e16e2e250085e7f808ce59c084e779d087e322bcb1 Sends the scoped GitHub GraphQL query and applies workspace_commit_matches to its immutable repository and commit evidence.
+    // verus-boundary 112bb8e364061b92c342dc359d013a668d78c18b2cf37eb9bb75b9323823fd18 Sends the scoped GitHub GraphQL query and applies workspace_commit_matches to its immutable repository and commit evidence.
     pub(super) async fn workspace_files(
         &self,
         repo: &Repository,
         revision: &str,
         paths: [&str; 3],
-    ) -> Result<Value, Failure> {
+    ) -> Result<Option<Value>, Failure> {
         let code = FailureCode::TargetReadUnavailable;
         let (owner, name) = repo.full_name.split_once('/').ok_or(code)?;
         let query = "query WorkspaceFiles($owner:String!, $name:String!, $revision:GitObjectID!,
@@ -1289,8 +1289,18 @@ impl<'a> ReadSession<'a> {
                 "owner":owner,"name":name,"revision":revision,
                 "registry":paths[0],"root":paths[1],"engineering":paths[2]
             }}));
-        let mut body =
-            read_graphql_bounded(request, "WorkspaceFiles", code, REST_JSON_LIMIT).await?;
+        // A GraphQL-only failure can recover through Contents. The fresh core
+        // admission below observes any installation-wide deadline before I/O.
+        let (result, _) = super::with_rate_limit(Box::pin(read_graphql_bounded(
+            request,
+            "WorkspaceFiles",
+            code,
+            REST_JSON_LIMIT,
+        )))
+        .await;
+        let Ok(mut body) = result else {
+            return Ok(None);
+        };
         let repository = body.pointer_mut("/data/repository").ok_or(code)?;
         if !crate::repository_policy::workspace_commit_matches(
             repository["fullDatabaseId"] == repo.id.to_string(),
@@ -1305,7 +1315,7 @@ impl<'a> ReadSession<'a> {
             revision,
             graphql_cost = body["data"]["rateLimit"]["cost"].as_u64()
         );
-        Ok(commit)
+        Ok(Some(commit))
     }
 
     // verus-boundary 1abc51900d25fa7185556f8f1c72868409f1cb436a84d8722319af032e348a05 Reads the template repository and branch commit to bind its repository id, commit and tree.
@@ -1380,6 +1390,16 @@ impl<'a> ReadSession<'a> {
             .request(
                 Method::GET,
                 &format!("repos/{}/{path}", repository.full_name),
+            )
+            .bearer_auth(&self.token)
+    }
+
+    // verus-boundary 331aad2b9dd0277bcc195cd5ae4411dca5d6389d1cb24ed6f06324e963f87dba Constructs a scoped Contents GET by immutable repository ID for a workspace file.
+    pub(super) fn workspace_contents(&self, repo: &Repository, path: &str) -> RequestBuilder {
+        self.github
+            .request(
+                Method::GET,
+                &format!("repositories/{}/contents/{path}", repo.id),
             )
             .bearer_auth(&self.token)
     }
