@@ -108,6 +108,7 @@
   "normal": "Normal paper access",
   "downgraded": "Paper participation downgraded",
   "banned": "Paper submission and review suspended",
+  "appeal-notice": "First warning. You may continue reviewing. Check the source against the digest on your assignment.",
   "appeal-available": "You may submit an appeal.",
   "appeal-pending": "Appeal under review",
   "appeal-upheld": "Original decision upheld",

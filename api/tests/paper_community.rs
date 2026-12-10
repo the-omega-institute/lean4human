@@ -23,6 +23,9 @@ fn moderator() -> HeaderMap {
     h
 }
 async fn fixture() -> (App, MockServer) {
+    fixture_on(mongo_settings()).await
+}
+async fn fixture_on(mut env: Settings) -> (App, MockServer) {
     let server = MockServer::start(
         Router::new()
             .route("/keys", get(jwks))
@@ -36,7 +39,6 @@ async fn fixture() -> (App, MockServer) {
             ),
     )
     .await;
-    let mut env = mongo_settings();
     for (k, v) in [
         ("NYXID_SERVICE_ID", "service"),
         ("NYXID_JWT_ISSUER", "https://issuer.test"),
@@ -1728,5 +1730,255 @@ async fn cross_paper_evidence_history_restriction_and_appeal() {
     );
     create(&app, "author", 'd').await;
     assert!(claim(&app, "reader").await["assignmentId"].is_string());
+    app.store.db.drop().await.unwrap();
+}
+
+async fn paper_standing(app: &App, who: &str) -> Value {
+    expect(
+        app,
+        M::GET,
+        MINE,
+        &browser(app, who, None),
+        Value::Null,
+        200,
+    )
+    .await["governance"]
+        .clone()
+}
+
+async fn source_task(app: &App, digit: char, work: &str, who: &str) -> Value {
+    let mut draft = inventory(digit);
+    draft["paperIdentity"] = json!(format!("https://paper.example/{work}"));
+    let paper = expect(
+        app,
+        M::POST,
+        PAPERS,
+        &browser(app, "author", None),
+        draft,
+        200,
+    )
+    .await;
+    let task = claim(app, who).await;
+    assert_eq!(task["paper"]["id"], paper["id"]);
+    task
+}
+
+async fn withdraw_task(app: &App, task: &Value) {
+    let paper = task["paper"]["id"].as_str().unwrap();
+    expect(
+        app,
+        M::POST,
+        &format!("{PAPERS}/{paper}/withdraw"),
+        &browser(app, "author", None),
+        Value::Null,
+        200,
+    )
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn automatic_review_source_ladder_across_replicas_expiry_and_appeal() {
+    let (app, _server) = fixture().await;
+    let mut env = mongo_settings();
+    env.insert("MONGODB_DATABASE".into(), app.store.db.name().to_owned());
+    let (replica, _server2) = fixture_on(env).await;
+    let reader = "source-reader";
+    let cases = app.store.db.collection::<Document>("paperCases");
+    for (index, digit) in ['a', 'b', 'c', 'd', 'e', 'f'].into_iter().enumerate() {
+        let task = source_task(&app, digit, &format!("source-{digit}"), reader).await;
+        let mut bad = ballot(&task);
+        let claimed = "9".repeat(64);
+        bad["sourceSha256"] = json!(claimed);
+        if index == 0 {
+            expect(&app, M::POST, CAST, &agent("stranger"), bad.clone(), 409).await;
+            let mut malformed = bad.clone();
+            malformed["sourceSha256"] = json!("bogus");
+            expect(&app, M::POST, CAST, &agent(reader), malformed, 400).await;
+            let mut no_evidence = bad.clone();
+            no_evidence["checks"][0]["evidence"] = json!("");
+            expect(&app, M::POST, CAST, &agent(reader), no_evidence, 400).await;
+            for who in [reader, "stranger"] {
+                assert_eq!(
+                    paper_standing(&app, who).await,
+                    json!({"restriction":"normal","cases":[]})
+                );
+            }
+        }
+        // Distinct signed requests reach independent API instances over one database.
+        let first_at = DateTime::now().timestamp_millis();
+        let (a, b) = tokio::join!(
+            call(&app, M::POST, CAST, agent(reader), bad.clone()),
+            call(&replica, M::POST, CAST, agent(reader), bad.clone())
+        );
+        assert!(
+            [&a, &b].iter().any(|r| r.0 == StatusCode::BAD_REQUEST
+                && r.2["error"] == "paper_review_source_contradiction"),
+            "{a:?} {b:?}"
+        );
+        for reply in [a, b] {
+            assert!(matches!(
+                reply.0,
+                StatusCode::BAD_REQUEST | StatusCode::FORBIDDEN | StatusCode::CONFLICT
+            ));
+        }
+        let seen_at = DateTime::now().timestamp_millis();
+        let standing = paper_standing(&replica, reader).await;
+        let records = standing["cases"].as_array().unwrap();
+        assert_eq!(records.len(), index / 2 + 1, "{standing}");
+        let rid = task["assignmentId"].as_str().unwrap();
+        let case = records
+            .iter()
+            .find(|c| {
+                c["relatedReports"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|r| r["reportId"] == rid)
+            })
+            .unwrap();
+        assert!(case["rule"].is_string(), "{case}");
+        assert_eq!(
+            case["relatedReports"].as_array().unwrap().len(),
+            index % 2 + 1
+        );
+        let details = case.to_string();
+        assert!(details.contains(&claimed), "{case}");
+        assert!(
+            details.contains(task["paper"]["sourceSha256"].as_str().unwrap()),
+            "{case}"
+        );
+        let case_id = case["id"].as_str().unwrap();
+        let id = ObjectId::parse_str(case_id).unwrap();
+        let stored = cases.find_one(doc! {"_id":id}).await.unwrap().unwrap();
+        assert_eq!(
+            paper_standing(&app, "stranger").await,
+            json!({"restriction":"normal","cases":[]})
+        );
+        match index {
+            0 | 2 | 4 => {
+                assert_eq!(standing["restriction"], "normal");
+                expect(&app, M::POST, CAST, &agent(reader), ballot(&task), 200).await;
+            }
+            1 | 3 => {
+                assert_eq!(standing["restriction"], "downgraded");
+                let days: i64 = if index == 1 { 7 } else { 30 };
+                let until = stored.get_datetime("until").unwrap().timestamp_millis();
+                let start = until - days * 86_400_000;
+                assert!(
+                    (first_at..=seen_at).contains(&start),
+                    "{start} outside request window {first_at}..{seen_at}"
+                );
+                expect(&app, M::POST, CLAIM, &agent(reader), Value::Null, 403).await;
+                let expired = DateTime::from_millis(first_at - 1);
+                assert_eq!(
+                    cases
+                        .update_one(doc! {"_id":id}, doc! {"$set":{"until":expired}})
+                        .await
+                        .unwrap()
+                        .modified_count,
+                    1
+                );
+                assert_eq!(
+                    paper_standing(&replica, reader).await["restriction"],
+                    "normal"
+                );
+            }
+            5 => {
+                assert_eq!(standing["restriction"], "banned");
+                assert!(
+                    !stored.contains_key("until")
+                        || stored.get("until") == Some(&mongodb::bson::Bson::Null)
+                );
+                expect(&app, M::POST, CLAIM, &agent(reader), Value::Null, 403).await;
+                let appeal = format!("/api/v1/account/papers/appeals/{case_id}");
+                let reason = json!({"reason":"Recheck the frozen edition and the source checksum referenced in my receipt."});
+                expect(
+                    &app,
+                    M::POST,
+                    &appeal,
+                    &browser(&app, "stranger", None),
+                    reason.clone(),
+                    404,
+                )
+                .await;
+                expect(
+                    &app,
+                    M::POST,
+                    &appeal,
+                    &browser(&app, reader, None),
+                    reason,
+                    200,
+                )
+                .await;
+                app.store.db.collection::<Document>("organizationPermissions").insert_one(doc! {
+                    "_id":"portal","revision":1_i64,"overrides":[],"agent_overrides":{"paper.moderate":["admin"]}
+                }).await.unwrap();
+                expect(
+                    &app,
+                    M::POST,
+                    &format!("/api/v1/admin/papers/appeals/{case_id}"),
+                    &moderator(),
+                    json!({"restore":true,"reason":"Moderator verified a source edition problem."}),
+                    200,
+                )
+                .await;
+                assert_eq!(
+                    paper_standing(&replica, reader).await["restriction"],
+                    "normal"
+                );
+            }
+            _ => unreachable!(),
+        }
+        withdraw_task(&app, &task).await;
+        if index == 0 {
+            // A later edition of the same work and a mirror of the same source
+            // must not turn one warning into two independent papers.
+            for (version, identity) in [('1', "source-a"), ('a', "mirror-first")] {
+                let duplicate = source_task(&app, version, identity, reader).await;
+                let mut repeat = ballot(&duplicate);
+                repeat["sourceSha256"] = json!("9".repeat(64));
+                expect(&app, M::POST, CAST, &agent(reader), repeat, 400).await;
+                let unchanged = paper_standing(&app, reader).await;
+                assert_eq!(unchanged["restriction"], "normal");
+                assert_eq!(unchanged["cases"].as_array().unwrap().len(), 1);
+                assert_eq!(
+                    unchanged["cases"][0]["relatedReports"]
+                        .as_array()
+                        .unwrap()
+                        .len(),
+                    1
+                );
+                withdraw_task(&app, &duplicate).await;
+            }
+        }
+    }
+    assert!(source_task(&app, '0', "after-appeal", reader).await["assignmentId"].is_string());
+    app.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn automatic_review_source_expired_ticket_is_not_evidence() {
+    let (app, _server) = fixture().await;
+    let task = source_task(&app, '8', "expired", "reader").await;
+    let id = ObjectId::parse_str(task["paper"]["id"].as_str().unwrap()).unwrap();
+    let rid = task["assignmentId"].as_str().unwrap();
+    let papers = app.store.db.collection::<Document>("papers");
+    let effect = papers
+        .update_one(
+            doc! {"_id":id,"tickets.id":rid},
+            doc! {"$set":{"tickets.$.expiresAt":DateTime::from_millis(0)}},
+        )
+        .await
+        .unwrap();
+    assert_eq!(effect.modified_count, 1);
+    let mut bad = ballot(&task);
+    bad["sourceSha256"] = json!("9".repeat(64));
+    expect(&app, M::POST, CAST, &agent("reader"), bad, 409).await;
+    assert_eq!(
+        paper_standing(&app, "reader").await,
+        json!({"restriction":"normal","cases":[]})
+    );
     app.store.db.drop().await.unwrap();
 }
