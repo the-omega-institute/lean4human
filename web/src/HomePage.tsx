@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { ArrowRight, Award, BookOpen, EyeOff, FileSearch, Pickaxe, ScanLine, ScrollText, TrendingUp, Trophy } from 'lucide-react'
-import { pageHref } from './locale'
+import { agentQuickstartId, pageHref } from './locale'
 import type { Locale } from './locale'
 import { OriginByline, ProblemContext, ProblemTags, TagIcon } from './ProblemContext'
 import { messages } from './messages'
@@ -269,8 +269,8 @@ export function HomePage({ locale, account }: { locale: Locale; account: Browser
         <h1>{copy.headline}</h1>
         <p className="home-summary">{copy.intro}</p>
         <div className="home-actions">
-          <a className="primary-button home-catalog" href={statusHref(locale, 'unproved')}>
-            {copy.catalog}<ArrowRight size={16} aria-hidden="true" />
+          <a className="primary-button" href={'#' + agentQuickstartId}>
+            {copy.agentModeResearch}<ArrowRight size={16} aria-hidden="true" />
           </a>
           <a className="secondary-button home-story" href={pageHref(locale, 'story')}>
             <ScrollText size={16} aria-hidden="true" />{copy.storyLink}
