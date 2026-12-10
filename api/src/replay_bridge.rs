@@ -130,9 +130,9 @@ pub struct ReplayScope {
 }
 
 impl ReplayScope {
-    // verus-boundary b29c30d24dd7d8c8b8749413e9ae516ac016c055a6be6aa6c051a43d53393513 Constructs the original namespace and provider when the deployer enables the bridge and retains the keyed scope for every mode.
+    // verus-boundary fc116491f1e68f07a9016a565b24b8a4d5d2bcc9e50b781fd80ecfaa6bdee4a2 Constructs the original namespace and provider when the deployer enables the bridge and retains the keyed scope for every mode.
     pub fn new(
-        store: &store::Store,
+        db: &mongodb::Database,
         env: &Settings,
         key: Document,
         namespace: &[&str],
@@ -141,9 +141,8 @@ impl ReplayScope {
             .get("NYXID_REPLAY_BRIDGE")
             .map_or(Ok(false), |value| value.parse())?;
         let legacy = if bridge {
-            let stores =
-                chrono_kameo_es::providers(&store.db, &serde_json::to_string(namespace)?, env)
-                    .map_err(|e| e as Box<dyn Error>)?;
+            let stores = chrono_kameo_es::providers(db, &serde_json::to_string(namespace)?, env)
+                .map_err(|e| e as Box<dyn Error>)?;
             let prune = env
                 .get("NYXID_REPLAY_PRUNE_LOGS")
                 .map_or(Ok(false), |value| value.parse())?;
@@ -202,7 +201,7 @@ mod tests {
             env.insert("REDIS_URL".into(), std::env::var("TEST_REDIS_URL").unwrap());
         }
         let store = store::Store::new(&env).await.unwrap();
-        let keyed_guard = ReplayGuard::new(&store, &env).unwrap();
+        let keyed_guard = ReplayGuard::new(&store.db, &env).unwrap();
         let issuer = format!("https://{database}.test");
         let mut keyed_env = env.clone();
         keyed_env.remove("NYXID_REPLAY_BRIDGE");
@@ -220,8 +219,8 @@ mod tests {
             )
             .unwrap();
             let legacy = LegacyGuard::start(stores, false);
-            let bridge = ReplayScope::new(&store, &env, key.clone(), &namespace).unwrap();
-            let keyed = ReplayScope::new(&store, &keyed_env, key, &namespace).unwrap();
+            let bridge = ReplayScope::new(&store.db, &env, key.clone(), &namespace).unwrap();
+            let keyed = ReplayScope::new(&store.db, &keyed_env, key, &namespace).unwrap();
             assert!(keyed.legacy.is_none());
             let exp = now() + 60;
 

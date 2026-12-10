@@ -12,16 +12,18 @@ use axum::extract::{Path, Query};
 use futures_util::TryStreamExt;
 use kameo::message::{Context, Message};
 use mongodb::{
-    bson::{doc, oid::ObjectId, DateTime, Document},
+    bson::{doc, Bson, DateTime, Document},
     options::{CollectionOptions, Hint, IndexOptions, WriteConcern},
     Collection, Database, IndexModel,
 };
 use serde::{Deserialize, Serialize};
-use tokio::sync::{watch, OnceCell, RwLock};
+use tokio::sync::{watch, OnceCell};
 use utoipa::ToSchema;
 
 const COLLECTION: &str = "proofProblemVotes";
 const VOTER_INDEX: &str = "one_vote_per_problem_and_account";
+const COUNT_INDEX: &str = "one_count_per_problem";
+const LEGACY_INDEX: &str = "unnumbered_ballots";
 const MAX_CACHED_OPEN: i64 = 5_000;
 const UNAVAILABLE: ApiError = ApiError(StatusCode::SERVICE_UNAVAILABLE, "catalog_data_unavailable");
 const RESOLVED: ApiError = ApiError(StatusCode::CONFLICT, "problem_resolved");
@@ -29,18 +31,14 @@ const RESOLVED: ApiError = ApiError(StatusCode::CONFLICT, "problem_resolved");
 pub struct ProblemVotes {
     first_shared: watch::Sender<bool>,
     collection: OnceCell<Collection<Document>>,
-    // Orders durable inserts against successful snapshot reads. Never hold this
-    // lock while asking the actor, since a refresh can be waiting for it.
-    snapshot_revision: RwLock<u64>,
 }
 
 impl Default for ProblemVotes {
-    // verus-boundary 593b2ed68f33580047886f736ad2a65ca2a101ab3cad05027cb2f69fb461b5c8 Create the Tokio startup watch, vote collection OnceCell, and local revision lock.
+    // verus-boundary c73523fcaab6765761779966e8db3c5555332996847ccc79235cec64661055f9 Create the Tokio startup watch and the MongoDB vote collection OnceCell.
     fn default() -> Self {
         Self {
             first_shared: watch::channel(false).0,
             collection: OnceCell::new(),
-            snapshot_revision: RwLock::new(0),
         }
     }
 }
@@ -62,7 +60,7 @@ impl ProblemVotes {
         delivered.map(|_| ()).map_err(|_| UNAVAILABLE)
     }
 
-    // verus-boundary ff72c2e0e5ae5ad8e7d67fcf34a3f0e23802c0df66286eb36eb0e223864eec8c Initialize the MongoDB vote collection and its unique per-voter index.
+    // verus-boundary 021d52bb96daa19be875a410b8ea94924c52483c03f91b56f0f4ea73d1817f86 Initialize the MongoDB ballot account, count and legacy migration indexes.
     async fn collection(&self, db: &Database) -> Result<&Collection<Document>> {
         self.collection
             .get_or_try_init(|| async {
@@ -73,7 +71,7 @@ impl ProblemVotes {
                         .build(),
                 );
                 votes
-                    .create_index(
+                    .create_indexes([
                         IndexModel::builder()
                             .keys(doc! {"problemId": 1, "voter": 1})
                             .options(
@@ -84,7 +82,28 @@ impl ProblemVotes {
                                     .build(),
                             )
                             .build(),
-                    )
+                        IndexModel::builder()
+                            .keys(doc! {"problemId": 1, "voteCount": -1})
+                            .options(
+                                IndexOptions::builder()
+                                    .name(COUNT_INDEX.to_owned())
+                                    .unique(true)
+                                    .partial_filter_expression(doc! {"voteCount": {"$gte": 1_i64}})
+                                    .collation(catalog_collation())
+                                    .build(),
+                            )
+                            .build(),
+                        IndexModel::builder()
+                            .keys(doc! {"problemId": 1})
+                            .options(
+                                IndexOptions::builder()
+                                    .name(LEGACY_INDEX.to_owned())
+                                    .partial_filter_expression(doc! {"voteCount": Bson::Null})
+                                    .collation(catalog_collation())
+                                    .build(),
+                            )
+                            .build(),
+                    ])
                     .await?;
                 Ok(votes)
             })
@@ -118,12 +137,143 @@ struct VoteSummary {
     voted: bool,
 }
 
-// verus-boundary 9a8f91552a03ef101058347162fdf4791d3c48368eb115d564d21d8698fa7595 Encode the per-problem vote and viewer summary as a MongoDB aggregation stage.
-fn group_votes(voter: Option<String>) -> Document {
-    doc! {"$group": {
-        "_id": "$problemId", "voteCount": {"$sum": 1},
-        "voted": {"$max": {"$eq": ["$voter", voter]}}
+// verus-boundary 16f1f49fb71564d50bf2f35779b435a4b037bac47f3ded064dd76200e8f48806 Read the last immutable ballot number through the per-problem count index.
+async fn last_count(votes: &Collection<Document>, problem_id: &str) -> Result<i64> {
+    let row = votes
+        .find_one(doc! {"problemId": problem_id, "voteCount": {"$gte": 1_i64}})
+        .sort(doc! {"voteCount": -1})
+        .projection(doc! {"_id": 0, "voteCount": 1})
+        .hint(Hint::Name(COUNT_INDEX.to_owned()))
+        .collation(catalog_collation())
+        .max_time(crate::problems::MAX_TIME)
+        .await?;
+    row.map(|row| row.get_i64("voteCount").map_err(|_| UNAVAILABLE))
+        .transpose()
+        .map(Option::unwrap_or_default)
+}
+
+/// The unique account and count indexes commit the next gapless count and its voter
+/// in a single document on standalone MongoDB. The guarded update can also number
+/// an unnumbered ballot left by a pre-upgrade writer.
+// verus-boundary af63385a719e265b684803b37ac37562ff936f9bb96cd542882a5ec18cae77a5 Read the indexed head and conditionally append or backfill a MongoDB ballot, retrying a competing unique-index insert.
+async fn number_ballot(
+    votes: &Collection<Document>,
+    problem_id: &str,
+    voter: &str,
+    insert: bool,
+) -> Result<Option<u64>> {
+    let key = doc! {"problemId": problem_id, "voter": voter};
+    let mut unnumbered = key.clone();
+    unnumbered.insert("voteCount", Bson::Null);
+    let attempt = async {
+        loop {
+            let next = policy::portal::next_ballot_count(last_count(votes, problem_id).await?)
+                .ok_or(UNAVAILABLE)?;
+            let updated = votes
+                .update_one(unnumbered.clone(), doc! {"$set": {"voteCount": next}})
+                .upsert(insert)
+                .collation(catalog_collation())
+                .await;
+            match updated {
+                Ok(update) => {
+                    return Ok((update.modified_count != 0 || update.upserted_id.is_some())
+                        .then_some(next as u64))
+                }
+                Err(e) if store::duplicate_key(&e) => {
+                    // A replay collides with its own account key. A different writer
+                    // taking our count leaves this account absent (or still unnumbered).
+                    let existing = votes
+                        .find_one(key.clone())
+                        .projection(doc! {"_id":0, "voteCount":1})
+                        .collation(catalog_collation())
+                        .await?;
+                    if existing.is_some_and(|r| r.get_i64("voteCount").is_ok()) {
+                        return Ok(None);
+                    }
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
+    };
+    tokio::time::timeout(crate::problems::MAX_TIME, attempt)
+        .await
+        .map_err(|_| UNAVAILABLE)?
+}
+
+/// Only outstanding historical rows occupy this index. Scoping each read to its
+/// candidate IDs also picks up late writes during a rolling upgrade.
+// verus-boundary 4f73d0574502602da1078fb578403c65432861607d17227254d049289fd8a589 Search the legacy partial index for the requested problems and feed outstanding MongoDB ballots through number_ballot.
+async fn number_legacy(votes: &Collection<Document>, ids: Option<&[String]>) -> Result<()> {
+    let mut filter = doc! {"voteCount": Bson::Null};
+    if let Some(ids) = ids {
+        filter.insert("problemId", doc! {"$in": ids});
+    }
+    let mut legacy = votes
+        .find(filter)
+        .projection(doc! {"_id":0, "problemId":1, "voter":1})
+        .hint(Hint::Name(LEGACY_INDEX.to_owned()))
+        .collation(catalog_collation())
+        .max_time(crate::problems::MAX_TIME)
+        .await?;
+    while let Some(row) = legacy.try_next().await? {
+        number_ballot(
+            votes,
+            row.get_str("problemId").map_err(|_| UNAVAILABLE)?,
+            row.get_str("voter").map_err(|_| UNAVAILABLE)?,
+            false,
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+// verus-boundary 10185a0f654ba4674d4071e4b674b6a3a37ae638f98b16a10df1020599f719d8 Encode an indexed single-result lookup of each problem's committed ballot count.
+fn count_lookup() -> Document {
+    doc! {"$lookup": {
+        "from": COLLECTION, "localField": "problemId", "foreignField": "problemId",
+        "pipeline": [{"$match": {"voteCount": {"$gte": 1_i64}}}, {"$sort": {"voteCount": -1}},
+                     {"$limit": 1}, {"$project": {"_id": 0, "voteCount": 1}}],
+        "as": "votes"
     }}
+}
+
+// verus-boundary bee3a2d42896630528a82e1a25644bd041699d947e65213930c5a1839e3d0af7 Read the committed count and the authenticated account ballot for bounded MongoDB problem IDs.
+async fn ballot_summaries(
+    app: &App,
+    ids: &[String],
+    voter: Option<String>,
+) -> Result<HashMap<String, VoteSummary>> {
+    let votes = app.problem_votes.collection(&app.store.db).await?;
+    number_legacy(votes, Some(ids)).await?;
+    let documents: Vec<_> = ids.iter().map(|id| doc! {"problemId": id}).collect();
+    let mut pipeline = vec![doc! {"$documents": documents}];
+    let voted = if let Some(voter) = voter {
+        pipeline.push(doc! {"$lookup": {
+            "from": COLLECTION, "localField": "problemId", "foreignField": "problemId",
+            // An old writer can insert after number_legacy scanned. A new read
+            // will adopt that ballot. This response counts only numbered voters.
+            "pipeline": [{"$match": {"voter": voter, "voteCount": {"$gte": 1_i64}}},
+                         {"$limit": 1}, {"$project": {"_id":0,"voter":1}}],
+            "as": "own"
+        }});
+        Bson::Document(doc! {"$gt":[{"$size":"$own"},0]})
+    } else {
+        Bson::Document(doc! {"$literal": false})
+    };
+    pipeline.push(count_lookup());
+    pipeline.push(doc! {"$project": {"_id":"$problemId", "voted":voted,
+    "voteCount":{"$ifNull":[{"$arrayElemAt":["$votes.voteCount",0]},0]}}});
+    app.store
+        .db
+        .aggregate(pipeline)
+        .with_type::<ProblemBallot>()
+        .collation(catalog_collation())
+        .max_time(crate::problems::MAX_TIME)
+        .await?
+        .map_ok(|row| (row.problem_id, row.summary))
+        .try_collect()
+        .await
+        .map_err(Into::into)
 }
 
 #[derive(Clone, Deserialize, Serialize, ToSchema)]
@@ -146,7 +296,7 @@ struct HotProblems {
     problems: Vec<HotProblem>,
 }
 
-// verus-boundary 495b980fd65b9d196ff136a56d6b4b7e6c9782cf9cde2fb1f12de8c9c65b1d58 Read the actor snapshot and merge the current voter's MongoDB ballots using hot_order.
+// verus-boundary 8f081f2f38935b008f523710147ebcbdbf92638720ddd3d83c17d4767143c737 Read the actor snapshot and merge the current voter's MongoDB ballots using hot_order.
 async fn hot(
     State(app): State<App>,
     headers: HeaderMap,
@@ -154,47 +304,22 @@ async fn hot(
 ) -> Result<Json<HotProblems>> {
     let voter = read_voter(&app, &headers)?;
     let locale = query.resolve()?;
-    // The HTTP request following a WebSocket notification may reach a different replica.
-    let published = if headers.get("x-chrono-hot-update").is_some_and(|v| v == "1") {
-        app.public_stats.latest_hot().await.and_then(|bytes| {
-            let rows: Vec<RankedProblem> = serde_json::from_slice(&bytes).ok()?;
-            localized_hot(&rows, locale).ok()
-        })
-    } else {
-        None
-    };
-    let mut problems = match published {
-        Some(rows) => rows,
-        None => {
-            if app.public_stats.enabled() {
-                app.problem_votes.wait_first_shared().await?;
-            }
-            app.hot_problems
-                .ask(GetHot(locale))
-                .await
-                .map_err(|_| UNAVAILABLE)?
-        }
-    };
+    if app.public_stats.enabled() {
+        app.problem_votes.wait_first_shared().await?;
+    }
+    let mut problems = app
+        .hot_problems
+        .ask(GetHot(locale))
+        .await
+        .map_err(|_| UNAVAILABLE)?;
     if let Some(voter) = voter.filter(|_| !problems.is_empty()) {
-        let ids: Vec<_> = problems.iter().map(|problem| &problem.problem_id).collect();
-        let mut votes: HashMap<_, _> = app
-            .problem_votes
-            .collection(&app.store.db)
-            .await?
-            .aggregate([
-                doc! {"$match": {"problemId": {"$in": ids}}},
-                group_votes(Some(voter)),
-            ])
-            .with_type::<ProblemBallot>()
-            .hint(Hint::Name(VOTER_INDEX.to_owned()))
-            .collation(catalog_collation())
-            .max_time(crate::problems::MAX_TIME)
-            .await?
-            .map_ok(|row| (row.problem_id, row.summary))
-            .try_collect()
-            .await?;
+        let ids: Vec<_> = problems
+            .iter()
+            .map(|problem| problem.problem_id.clone())
+            .collect();
+        let mut votes = ballot_summaries(&app, &ids, Some(voter)).await?;
         for problem in &mut problems {
-            let summary = votes.remove(&problem.problem_id).unwrap_or_default();
+            let summary = votes.remove(&problem.problem_id).ok_or(UNAVAILABLE)?;
             problem.vote_count = summary.vote_count;
             problem.voted = summary.voted;
         }
@@ -220,16 +345,48 @@ struct ProblemBallot {
 
 pub(super) type HotProblemsBoard = PeriodicSnapshot<HotProblemsSource>;
 
+#[derive(Clone)]
+pub(super) struct HotFeed(Arc<HashMap<String, live::Feed>>);
+
+impl Default for HotFeed {
+    // verus-boundary d53838eab0569ae9d1e6ef7a14dd4c4d5a56ca8af5a66008b481b342f14e736e Create a Tokio watch channel for each registered locale.
+    fn default() -> Self {
+        Self(Arc::new(
+            LOCALES
+                .locales
+                .iter()
+                .map(|locale| (locale.code.clone(), live::Feed::default()))
+                .collect(),
+        ))
+    }
+}
+
+impl HotFeed {
+    // verus-boundary 6f743bdc4b0b4ea25c6edbf89678dab5ab8560e140af031e548ec8419ddb01b6 Resolve a registered locale to its shared watch channel.
+    pub(super) fn locale(&self, code: &str) -> Result<&live::Feed> {
+        self.0.get(code).ok_or(UNAVAILABLE)
+    }
+
+    // verus-boundary 100313fa0b1444f6fc229c0cd2d69b215eef1d81b5e49ab9dc9f09b2edb2a572 Serialize the bounded public projection into each locale's watch channel.
+    fn publish(&self, rows: &[RankedProblem]) {
+        for (code, feed) in self.0.iter() {
+            match localized_hot(rows, code) {
+                Ok(problems) => feed.publish_distinct(&HotProblems { problems }),
+                Err(_) => feed.failed(),
+            }
+        }
+    }
+}
+
 pub(super) struct HotProblemsSource {
     pub(super) shared: bool,
-    pub(super) feed: live::Feed,
+    pub(super) feed: HotFeed,
     pub(super) store: Arc<store::Store>,
     pub(super) catalog: Arc<problems::PublicProblems>,
     pub(super) votes: Arc<ProblemVotes>,
 }
 
 pub(super) struct HotSnapshot {
-    revision: u64,
     problems: Vec<RankedProblem>,
 }
 
@@ -262,6 +419,7 @@ struct HotDisplay {
 
 impl SnapshotSource for HotProblemsSource {
     type Snapshot = HotSnapshot;
+    type Changes = HashMap<String, Option<u64>>;
     const UNAVAILABLE: ApiError = UNAVAILABLE;
     const TIMING_OPERATION: &'static str = "snapshot_hot_problems";
 
@@ -270,22 +428,37 @@ impl SnapshotSource for HotProblemsSource {
         self.shared
     }
 
-    // verus-boundary d2e39b75783fa90d97026b400b32e7b7847ffa3a7919147bc90cc99bcb25d593 Read the ranked MongoDB snapshot under the revision lock and signal live readers.
+    // verus-boundary 60e6e531f1905b3c4678c8565b87b736d24410ca064aa2fdb451fddf3e73ffdf Prepare ballot and catalog indexes and load ranked MongoDB rows for atomic installation.
     async fn load(&self, _: DateTime) -> Result<HotSnapshot> {
-        self.votes.collection(&self.store.db).await?;
+        let votes = self.votes.collection(&self.store.db).await?;
+        number_legacy(votes, None).await?;
         let catalog = self.catalog.tagged_collection(&self.store).await?;
-        let mut revision = self.votes.snapshot_revision.write().await;
         let problems = ranked_problems(catalog, None, MAX_CACHED_OPEN).await?;
-        *revision += 1;
-        self.feed.invalidate();
-        Ok(HotSnapshot {
-            revision: *revision,
-            problems,
-        })
+        Ok(HotSnapshot { problems })
+    }
+
+    // verus-boundary 1da7d9a58964bc248811c4705bd270af766da3d4d0f657ad08e602cc690b30e9 Reconcile actor updates with MongoDB rows using hot_count_after_refresh and publish the committed view.
+    fn installed(&self, next: &mut HotSnapshot, changes: Self::Changes) {
+        if !changes.is_empty() {
+            next.problems.retain_mut(|row| {
+                match policy::portal::hot_count_after_refresh(
+                    row.vote_count,
+                    changes.get(&row.problem_id).copied(),
+                ) {
+                    Some(count) => {
+                        row.vote_count = count;
+                        true
+                    }
+                    None => false,
+                }
+            });
+            next.problems.sort_unstable_by(RankedProblem::compare);
+        }
+        self.feed.publish(&next.problems);
     }
 }
 
-// verus-boundary b9c4744ad5f496d6d39268e607a7bf182678e3d237d1a615e5fdd9c448fc4db4 Execute the ranked public-problem aggregation and decode the returned rows.
+// verus-boundary 14e2b344fb58f7dd71355abf130e4c4d8fc7fdfed8eb0b573446b7074543f3f2 Execute the ranked public-problem aggregation and decode the returned rows.
 async fn ranked_problems(
     catalog: &Collection<Document>,
     touched: Option<&[String]>,
@@ -327,11 +500,7 @@ async fn ranked_problems(
             "settled": {"$max": "$settled"}}},
             doc! {"$match": {"settled": {"$ne": true}}},
             doc! {"$replaceWith": "$candidate"},
-            doc! {"$lookup": {
-                "from": COLLECTION, "localField": "problemId", "foreignField": "problemId",
-                "pipeline": [{"$count": "voteCount"}],
-                "as": "votes"
-            }},
+            count_lookup(),
             doc! {"$set": {
                 "voteCount": {"$ifNull": [{"$arrayElemAt": ["$votes.voteCount", 0]}, 0]}
             }},
@@ -352,6 +521,16 @@ async fn ranked_problems(
 }
 
 impl RankedProblem {
+    // verus-boundary d19c5bdfbe8e7dbdb006ccc80d38298fcfbc4691178434a234f1aaca08f66337 Forward MongoDB sort keys to the verified hot_order comparator.
+    fn compare(&self, other: &Self) -> std::cmp::Ordering {
+        policy::portal::hot_order(
+            self.vote_count,
+            other.vote_count,
+            self.published_at.cmp(&other.published_at),
+            self.problem_id.cmp(&other.problem_id),
+        )
+    }
+
     // verus-boundary cd9a491af3add772f95c67fcb6b6984a0a97b8491d150d0b037e22c574199f21 Translate a MongoDB row into per-locale hot-problem response values.
     fn from_row(row: HotRow) -> Result<Self> {
         let problem_id = public_problem_id(row.problem_id)?;
@@ -388,12 +567,13 @@ impl RankedProblem {
 
 /// The baseline covers every unchanged candidate that could still be in the top 20.
 /// Changed ballots are absolute per-problem counts from MongoDB, including off-board IDs.
-// verus-boundary eccb872eb5bb0068f833f04814e618cfd4cf4834f46eec71a6e149fd3c6ed821 Read the full or selected MongoDB rows, check vote_refresh_complete, and encode the ordered top_hot prefix for the shared snapshot.
+// verus-boundary 1a68327974c9da3ce40f3c25c8188608e76de4c38634681409cf2d9c8ec34be1 Read the full or selected MongoDB rows, check vote_refresh_complete, and encode the ordered top_hot prefix for the shared snapshot.
 pub(super) async fn build_shared(app: &App, change: Option<(&[u8], &[String])>) -> Result<Vec<u8>> {
-    app.problem_votes.collection(&app.store.db).await?;
+    let votes = app.problem_votes.collection(&app.store.db).await?;
     let catalog = app.public_problems.tagged_collection(&app.store).await?;
     if let Some((bytes, ids)) = change {
         if let Ok(mut rows) = serde_json::from_slice::<Vec<RankedProblem>>(bytes) {
+            number_legacy(votes, Some(ids)).await?;
             let changed = ranked_problems(catalog, Some(ids), ids.len().max(1) as i64).await?;
             let complete = ids.iter().all(|id| {
                 let count = |row: &RankedProblem| &row.problem_id == id;
@@ -418,8 +598,18 @@ pub(super) async fn build_shared(app: &App, change: Option<(&[u8], &[String])>) 
             }
         }
     }
+    number_legacy(votes, None).await?;
     let rows = ranked_problems(catalog, None, hot_limit() as i64).await?;
     serde_json::to_vec(&rows).map_err(|_| UNAVAILABLE)
+}
+
+impl HotProblemsBoard {
+    // verus-boundary e1ce733f507f8d0445108d0eab583ebfa6109c4765e6c9d3fb4ea739c151a8a7 Borrow the actor's installed rows to update the localized public watch channels.
+    fn publish_hot(&self) {
+        if let Some(snapshot) = self.latest() {
+            self.source.feed.publish(&snapshot.problems);
+        }
+    }
 }
 
 struct ApplyShared(Vec<RankedProblem>);
@@ -427,18 +617,15 @@ struct ApplyShared(Vec<RankedProblem>);
 impl Message<ApplyShared> for HotProblemsBoard {
     type Reply = ();
 
-    // verus-boundary ab2be3c6a9c19c646db42edd20fc2b38e85cea1403e21091d5d222337b21a75b Replace the actor snapshot from the fenced shared publication and wake local WebSocket readers.
+    // verus-boundary 5f88be295cdad0864fdb8c86a694c74c4ac5d3cd60f59dd59e7fcb5af08c35b5 Replace the actor snapshot from the fenced shared publication and wake local WebSocket readers.
     async fn handle(&mut self, shared: ApplyShared, _: &mut Context<Self, ()>) {
-        self.replace(HotSnapshot {
-            revision: 0,
-            problems: shared.0,
-        });
+        self.replace(HotSnapshot { problems: shared.0 });
         self.source.votes.first_shared.send_if_modified(|ready| {
             let first = !*ready;
             *ready = true;
             first
         });
-        self.source.feed.invalidate();
+        self.publish_hot();
     }
 }
 
@@ -489,35 +676,41 @@ fn localized_hot(rows: &[RankedProblem], locale: &str) -> Result<Vec<HotProblem>
 
 struct RecordVote {
     problem_id: String,
-    revision: u64,
+    vote_count: u64,
 }
 
 impl Message<RecordVote> for HotProblemsBoard {
     type Reply = ();
 
-    // verus-boundary 37ce6249eb2df1d3f35657fffc46f9e4254a6df5d4c7b5d921c9bb3900902aa8 Apply the verified vote revision check and ordering to a durable insert reported to the Kameo actor.
+    // verus-boundary 29f500ffae633b50354d7819c533631ec49f14eb925b7fe39478dc80024403ad Merge the absolute committed ballot number and reorder the affected MongoDB row by hot_order.
     async fn handle(&mut self, vote: RecordVote, _: &mut Context<Self, ()>) {
-        let Some(snapshot) = self.latest_mut().filter(|snapshot| {
-            crate::catalog_policy::portal::apply_vote_delta(snapshot.revision, vote.revision)
-        }) else {
-            // A later successful refresh already counted this durable insert.
+        if let Some(changes) = &mut self.during_refresh {
+            let pending = changes
+                .entry(vote.problem_id.clone())
+                .or_insert(Some(vote.vote_count));
+            *pending = policy::portal::hot_count_after_refresh(vote.vote_count, Some(*pending));
+        }
+        let Some(snapshot) = self.latest_mut() else {
             return;
         };
-        if let Some(problem) = snapshot
+        let Some(index) = snapshot
             .problems
-            .iter_mut()
-            .find(|row| row.problem_id == vote.problem_id)
-        {
-            problem.vote_count += 1;
-            snapshot.problems.sort_unstable_by(|a, b| {
-                crate::catalog_policy::portal::hot_order(
-                    a.vote_count,
-                    b.vote_count,
-                    a.published_at.cmp(&b.published_at),
-                    a.problem_id.cmp(&b.problem_id),
-                )
-            });
-            self.source.feed.invalidate();
+            .iter()
+            .position(|row| row.problem_id == vote.problem_id)
+        else {
+            return;
+        };
+        if !policy::portal::new_hot_count(snapshot.problems[index].vote_count, vote.vote_count) {
+            return;
+        }
+        let mut row = snapshot.problems.remove(index);
+        row.vote_count = vote.vote_count;
+        let slot = snapshot
+            .problems
+            .partition_point(|other| other.compare(&row).is_lt());
+        snapshot.problems.insert(slot, row);
+        if policy::portal::visible_hot_slot(slot) {
+            self.publish_hot();
         }
     }
 }
@@ -529,15 +722,22 @@ pub(super) struct MarkResolved {
 impl Message<MarkResolved> for HotProblemsBoard {
     type Reply = ();
 
-    // verus-boundary 03546b3b0da94d1c79d0b3ea0f7a9330f13f86eb862b245afa427ee34f1757ba Remove the resolved ID from the held Kameo snapshot and notify its live readers.
+    // verus-boundary f45d77da7751c57c6b6c653f99531d68a519f4848c2932437170727da88495ba Remove the resolved ID from the held Kameo snapshot and notify its live readers.
     async fn handle(&mut self, resolved: MarkResolved, _: &mut Context<Self, ()>) {
-        if let Some(snapshot) = self.latest_mut() {
-            let old_len = snapshot.problems.len();
-            snapshot
-                .problems
-                .retain(|row| row.problem_id != resolved.problem_id);
-            if snapshot.problems.len() != old_len {
-                self.source.feed.invalidate();
+        if let Some(changes) = &mut self.during_refresh {
+            changes.insert(resolved.problem_id.clone(), None);
+        }
+        let Some(snapshot) = self.latest_mut() else {
+            return;
+        };
+        if let Some(slot) = snapshot
+            .problems
+            .iter()
+            .position(|row| row.problem_id == resolved.problem_id)
+        {
+            snapshot.problems.remove(slot);
+            if policy::portal::visible_hot_slot(slot) {
+                self.publish_hot();
             }
         }
     }
@@ -581,7 +781,7 @@ async fn require_open_problem(app: &App, problem_id: &str) -> Result<()> {
     ),
     responses((status = 200, description = "Total votes and whether this browser account voted", body = VoteSummary), (status = 401, description = "Expected browser session is missing"), (status = 404, description = "No published problem for this identifier"), (status = 409, description = "Problem resolved or browser account changed"), (status = 503, description = "Catalog unavailable"))
 )]
-// verus-boundary cf32fdf449d02260e8ebc6dbf174601ce7a4ae306c3ae6eeb3c10bec49753356 Read the authenticated viewer's vote summary from MongoDB and return the HTTP response.
+// verus-boundary 1576794c5b18a76b37d5c2e3c9b867e3fff30581d1e485e31531272ced6557db Read the authenticated viewer's vote summary from MongoDB and return the HTTP response.
 async fn read(
     State(app): State<App>,
     Path(problem_id): Path<String>,
@@ -589,19 +789,8 @@ async fn read(
 ) -> Result<Json<VoteSummary>> {
     let voter = read_voter(&app, &headers)?;
     require_open_problem(&app, &problem_id).await?;
-    let votes = app.problem_votes.collection(&app.store.db).await?;
-    let summary = votes
-        .aggregate([
-            doc! {"$match": {"problemId": problem_id}},
-            group_votes(voter),
-        ])
-        .with_type::<VoteSummary>()
-        .collation(catalog_collation())
-        .max_time(crate::problems::MAX_TIME)
-        .await?
-        .try_next()
-        .await?
-        .unwrap_or_default();
+    let mut summaries = ballot_summaries(&app, std::slice::from_ref(&problem_id), voter).await?;
+    let summary = summaries.remove(&problem_id).ok_or(UNAVAILABLE)?;
     Ok(Json(summary))
 }
 
@@ -615,7 +804,7 @@ async fn read(
     ),
     responses((status = 204, description = "Vote recorded or already present"), (status = 401, description = "Sign in required"), (status = 403, description = "Origin does not match"), (status = 404, description = "No published problem for this identifier"), (status = 409, description = "Problem resolved or browser account changed"), (status = 503, description = "Catalog unavailable"))
 )]
-// verus-boundary efbc872e5db15c6dc915b7dc863feb76c95d8ccde42b4b2e16a42fc95c9e8911 Idempotently upsert the ballot in MongoDB and notify the actor when the driver reports an insert.
+// verus-boundary 889258ecb21835937be6036cb767363eb6ea0f12e0a3a16a1b04e543affd3897 Authenticate the browser, number any legacy ballots and notify the board of the committed MongoDB count.
 async fn cast(
     State(app): State<App>,
     Path(problem_id): Path<String>,
@@ -625,27 +814,19 @@ async fn cast(
     browser.origin(&headers)?;
     require_open_problem(&app, &problem_id).await?;
     let votes = app.problem_votes.collection(&app.store.db).await?;
-    let snapshot_revision = app.problem_votes.snapshot_revision.read().await;
-    let updated = votes
-        .update_one(
-            doc! {"problemId": &problem_id, "voter": voter_key(&session)},
-            doc! {"$setOnInsert": {"_id": ObjectId::new()}},
-        )
-        .upsert(true)
-        .collation(catalog_collation())
-        .await?;
-    let revision = *snapshot_revision;
-    drop(snapshot_revision);
-    if updated.upserted_id.is_some() && app.public_stats.enabled() {
-        app.public_stats.voted(&problem_id).await;
-    } else if updated.upserted_id.is_some() {
-        let _ = app
-            .hot_problems
-            .ask(RecordVote {
-                problem_id,
-                revision,
-            })
-            .await;
+    number_legacy(votes, Some(std::slice::from_ref(&problem_id))).await?;
+    if let Some(vote_count) = number_ballot(votes, &problem_id, &voter_key(&session), true).await? {
+        if app.public_stats.enabled() {
+            app.public_stats.voted(&problem_id).await;
+        } else {
+            let _ = app
+                .hot_problems
+                .ask(RecordVote {
+                    problem_id,
+                    vote_count,
+                })
+                .await;
+        }
     }
     Ok(StatusCode::NO_CONTENT)
 }

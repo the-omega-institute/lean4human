@@ -139,6 +139,7 @@ pub(super) struct ContributorSource(
 
 impl SnapshotSource for ContributorSource {
     type Snapshot = Arc<Leaderboard>;
+    type Changes = ();
     const UNAVAILABLE: ApiError = BAD_DATA;
     const TIMING_OPERATION: &'static str = "snapshot_contributors";
 

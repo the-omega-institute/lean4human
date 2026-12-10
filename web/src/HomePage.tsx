@@ -241,6 +241,7 @@ export function HomePage({ locale, account }: { locale: Locale; account: Browser
     try {
       await voteForProblem(problem.problemId, subject, request.signal)
       if (request.signal.aborted) return
+      feedWatcher.current?.confirmVote(problem.problemId)
       setNotice({ subject, message: 'voteSaved' })
       await reload()
     } catch (error) {

@@ -172,10 +172,10 @@ impl Verifier {
         self.proxy.is_some()
     }
 
-    // verus-boundary 7fde27b4f22b50210baa9994b88adbe3f4017244a7202378c493cc8db6be50b0 Loads environment settings, validates trusted endpoints and identifiers, and builds distinct replay scopes and opens their shared MongoDB collection.
+    // verus-boundary aed4874f6514a518e8ce1246b09a01dd9bfad70d9856e0c421bf8d3ee02170a1 Loads environment settings, validates trusted endpoints and identifiers, and builds distinct replay scopes and opens their shared MongoDB collection.
     pub fn new(
         env: &Settings,
-        store: &store::Store,
+        db: &mongodb::Database,
         agent_service: Option<&catalog::AgentService>,
     ) -> std::result::Result<Self, Box<dyn Error>> {
         let names = [
@@ -208,7 +208,7 @@ impl Verifier {
                     services.insert(
                         id.to_owned(),
                         ReplayScope::new(
-                            store,
+                            db,
                             env,
                             doc! { "issuer": issuer, "audience": aud, "service": id },
                             &["nyxReplay", issuer, aud, id],
@@ -222,12 +222,12 @@ impl Verifier {
                 audience: aud.into(),
                 services,
                 personal: ReplayScope::new(
-                    store,
+                    db,
                     env,
                     doc! { "issuer": issuer },
                     &["nyxPersonalReplay", issuer],
                 )?,
-                replay: ReplayGuard::new(store, env)?,
+                replay: ReplayGuard::new(db, env)?,
             })
         } else {
             None

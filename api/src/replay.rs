@@ -13,10 +13,10 @@ struct MongoClaims {
 }
 
 impl MongoClaims {
-    // verus-boundary 85268c81bdf07de9716839782f437520ee0b92b1b76bd353c71113188ab06322 Opens the shared claim collection with the store's journaled majority write concern.
-    pub fn new(store: &store::Store) -> Self {
+    // verus-boundary 4677c3c0476241c7c36ad55633b2a423a176c2690349d7a66d2f3114041e92fe Opens the shared claim collection with the store's journaled majority write concern.
+    pub fn new(db: &mongodb::Database) -> Self {
         Self {
-            claims: store.durable_collection("nyxAssertionClaims"),
+            claims: store::durable_collection(db, "nyxAssertionClaims"),
             index: OnceCell::new(),
         }
     }
@@ -105,10 +105,13 @@ pub struct ReplayGuard {
 }
 
 impl ReplayGuard {
-    // verus-boundary 5be3310a4360c587f1aff347c9d321c0d5011862eb4a1ac70665e6f8bcc09df7 Parses the provider and replica acknowledgements, opens the selected MongoDB or Redis client and its journaled provider binding.
-    pub fn new(store: &store::Store, env: &Settings) -> std::result::Result<Self, Box<dyn Error>> {
+    // verus-boundary fc94daf8cf74e80e9cedca52728770326ecb5c84e26670b1476ae95186b49184 Parses the provider and replica acknowledgements, opens the selected MongoDB or Redis client and its journaled provider binding.
+    pub fn new(
+        db: &mongodb::Database,
+        env: &Settings,
+    ) -> std::result::Result<Self, Box<dyn Error>> {
         let backend = match env.get("EVENT_STORE_PROVIDER").map(String::as_str) {
-            None | Some("mongo") => Backend::Mongo(MongoClaims::new(store)),
+            None | Some("mongo") => Backend::Mongo(MongoClaims::new(db)),
             Some("redis") => {
                 let url = env.get("REDIS_URL");
                 let (_, connection) = crate::stats_redis::redis_connection(
@@ -119,7 +122,7 @@ impl ReplayGuard {
                 )?;
                 Backend::Redis(RedisClaims {
                     connection,
-                    database: store.db.name().to_owned(),
+                    database: db.name().to_owned(),
                     replicas: env.get("REDIS_AOF_REPLICAS").map_or(Ok(0), |n| n.parse())?,
                 })
             }
@@ -127,7 +130,7 @@ impl ReplayGuard {
         };
         Ok(Self {
             backend,
-            bindings: store.durable_collection("nyxReplayBindings"),
+            bindings: store::durable_collection(db, "nyxReplayBindings"),
             ready: OnceCell::new(),
         })
     }
@@ -249,7 +252,7 @@ mod tests {
         let a = store::Store::new(&settings).await.unwrap();
         let b = store::Store::new(&settings).await.unwrap();
         let c = store::Store::new(&settings).await.unwrap();
-        let guards = [&a, &b, &c].map(|s| ReplayGuard::new(s, &settings).unwrap());
+        let guards = [&a, &b, &c].map(|s| ReplayGuard::new(&s.db, &settings).unwrap());
         let scope = doc! { "issuer": "test" };
         let started = Instant::now();
         let expires = now() + 60;
@@ -280,7 +283,7 @@ mod tests {
             started.elapsed()
         );
 
-        let restarted = ReplayGuard::new(&a, &settings).unwrap();
+        let restarted = ReplayGuard::new(&a.db, &settings).unwrap();
         assert_eq!(
             restarted.claim(&scope, "0", expires).await.unwrap_err().0,
             StatusCode::UNAUTHORIZED
@@ -301,7 +304,7 @@ mod tests {
             // though the request cannot receive its required replica acknowledgement.
             let mut replicated = settings.clone();
             replicated.insert("REDIS_AOF_REPLICAS".into(), "1".into());
-            let replicated = ReplayGuard::new(&a, &replicated).unwrap();
+            let replicated = ReplayGuard::new(&a.db, &replicated).unwrap();
             let expiry = now() + 60;
             assert_eq!(
                 replicated
@@ -321,7 +324,7 @@ mod tests {
             );
             let mut conflicting = settings.clone();
             conflicting.insert("EVENT_STORE_PROVIDER".into(), "mongo".into());
-            let conflicting = ReplayGuard::new(&a, &conflicting).unwrap();
+            let conflicting = ReplayGuard::new(&a.db, &conflicting).unwrap();
             assert_eq!(
                 conflicting
                     .claim(&scope, "conflict", expires)

@@ -149,7 +149,8 @@ pub struct Application {
     public_problems: Arc<problems::PublicProblems>,
     problem_votes: Arc<votes::ProblemVotes>,
     leaderboard_feed: live::Feed,
-    hot_feed: live::Feed,
+    hot_feed: votes::HotFeed,
+    live_slots: Arc<tokio::sync::Semaphore>,
     leaderboard: ActorRef<leaderboard::ContributorBoard>,
     contributor_profiles: contributors::ContributorProfiles,
     catalog_overview: problems::overview_view::LedgerView,
@@ -172,7 +173,7 @@ pub struct Application {
     actor_network: actor_network::ActorNetwork,
 }
 impl Application {
-    // verus-boundary a7874f32bd783ae5dd488b8e1df523e6031ed890979a70c1a1b6700b75220110 Builds providers, MongoDB stores and actors from environment settings, applying public_service, organization_config and separate_webhook_secrets and preserving startup-stage diagnostics.
+    // verus-boundary fcf33b6f241f2bb8150faa265a412ff82f2124ea6b9d2e8f741ae94921be29bd Builds providers, MongoDB stores and actors from environment settings, applying public_service, organization_config and separate_webhook_secrets and preserving startup-stage diagnostics.
     async fn new(config: Value, env: &Settings) -> std::result::Result<App, &'static str> {
         let mut config = catalog::AppConfig::parse(config, env).map_err(|_| "app_config")?;
         let agent_service =
@@ -245,12 +246,12 @@ impl Application {
         ) {
             return Err("webhook_secret_collision");
         }
-        let identity = identity::Verifier::new(env, &store, agent_service.as_ref())
+        let identity = identity::Verifier::new(env, &store.db, agent_service.as_ref())
             .map_err(|_| "identity_verifier_config")?;
         let public_problems = Arc::new(problems::PublicProblems::default());
         let problem_votes = Arc::new(votes::ProblemVotes::default());
         let leaderboard_feed = live::Feed::default();
-        let hot_feed = live::Feed::invalidations();
+        let hot_feed = votes::HotFeed::default();
         let leaderboard = leaderboard::ContributorBoard::spawn(leaderboard::ContributorSource(
             store.clone(),
             leaderboard_feed.clone(),
@@ -297,6 +298,7 @@ impl Application {
             public_stats,
             leaderboard_feed,
             hot_feed,
+            live_slots: Arc::new(tokio::sync::Semaphore::new(live::MAX_CONNECTIONS)),
             public_problems,
             problem_votes,
         }))

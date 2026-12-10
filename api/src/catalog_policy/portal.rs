@@ -80,6 +80,19 @@ pub(crate) fn page_end(start: usize, limit: usize, total: usize) -> usize {
     start.saturating_add(limit).min(total)
 }
 
+/// A successfully inserted ballot owns exactly the successor of the previous total.
+#[cfg_attr(verus_keep_ghost, verus_spec(next => ensures
+    next.is_some() == (0 <= last < i64::MAX),
+    next matches Some(n) ==> n as int == last as int + 1,
+))]
+pub(crate) fn next_ballot_count(last: i64) -> Option<i64> {
+    if last < 0 {
+        None
+    } else {
+        last.checked_add(1)
+    }
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (same_stamp && unexpired)))]
 pub(crate) fn profile_cache_hit(same_stamp: bool, unexpired: bool) -> bool {
     same_stamp && unexpired
@@ -100,9 +113,30 @@ pub(crate) fn include_highlight(count: usize) -> bool {
     count < 3
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (current == voted)))]
-pub(crate) fn apply_vote_delta(current: u64, voted: u64) -> bool {
-    current == voted
+/// Ignore delayed or repeated ballot deliveries already present in the local ranking.
+#[cfg_attr(verus_keep_ghost, verus_spec(update => ensures update == (committed > installed)))]
+pub(crate) fn new_hot_count(installed: u64, committed: u64) -> bool {
+    committed > installed
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(visible => ensures visible == (index < 20)))]
+pub(crate) fn visible_hot_slot(index: usize) -> bool {
+    index < hot_limit()
+}
+
+/// Replay durable actor updates over a completed MongoDB read. A settlement removes
+/// the row even if an earlier ballot's delivery arrives after the settlement.
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+    change.is_none() ==> result == Some(scanned),
+    change == Some(None::<u64>) ==> result.is_none(),
+    forall |n: u64| change == Some(Some(n)) ==> result == Some(if n > scanned { n } else { scanned }),
+))]
+pub(crate) fn hot_count_after_refresh(scanned: u64, change: Option<Option<u64>>) -> Option<u64> {
+    match change {
+        None => Some(scanned),
+        Some(Some(n)) => Some(scanned.max(n)),
+        Some(None) => None,
+    }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (count <= max && !control)))]

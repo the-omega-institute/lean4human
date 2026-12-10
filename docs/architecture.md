@@ -4,6 +4,19 @@
 
 Follow requests through the web app and API, then choose how your own app acknowledges writes, recovers state and serves queries.
 
+<a id="business-design"></a>
+
+## Redis in Lean4Human production
+
+**Lean4Human production uses managed Redis.** The API connects through `REDIS_URL`. Statistics are scoped by deployment organization, Redis logical database and MongoDB database. The inherited first-create spec provisions MongoDB alone. Production observations recorded 258 Redis hits for files at fixed commits across two deployed revisions. [Creation spec](../infra/chrono-cd/release.mjs) · [Statistics connection](../api/src/stats.rs) · [Production evidence](https://github.com/the-omega-institute/lean4human/issues/722#issuecomment-7590841760)
+
+| Operation | Acknowledgement and Redis role | Recovery and acceptance |
+| --- | --- | --- |
+| Vote on replica A and read the hot list on replica B | MongoDB confirms the ballot. Redis coalesces changes, coordinates refresh leases, retains the versioned ranking and notifies replicas. Personal votes are read for the current account. | UTC ten-minute reconciliation covers missed notifications. Workers can refresh from MongoDB during a Redis outage. With three healthy replicas the updated ranking should be visible on another replica within ten seconds. [Coordinator](../api/src/stats.rs) · [Three-replica acceptance](https://github.com/the-omega-institute/lean4human/issues/633) |
+| Read the same small GitHub file on another replica | Cached, verified content is scoped to the deployment, App, installation, permission scope, repository ID, commit and path. The first successful fill sets a one-hour expiry. Reads and competing fills preserve that deadline. | A warm hit saves a GitHub GET. On expiry, eviction or connection failure the mailbox coalesces authorized origin reads. Check cross-replica hits, the original expiry and permission changes. [Reader and failure cases](../api/src/provisioning/file_reads.rs) |
+
+Select storage per operation. Recoverable commands have their own event-store acknowledgement policy. Redis Streams requires an explicit provider choice. [Business design workflow and demos](../.agents/skills/app-frameworks/SKILL.md)
+
 ## Runtime architecture
 
 ```text
@@ -118,10 +131,10 @@ The upstream three-node demo uses Redis Pub/Sub for live notifications and a reb
 
 | Readers | Data and refresh |
 | --- | --- |
-| Home hot problems | The unique ballot index records each account's vote once. Up to 64 changed IDs can be merged into the top 20 using absolute committed counts, including entrants from outside the ranking. Membership changes, larger batches and a missing baseline trigger a rebuild. An HTTP read following a WebSocket notification reads the latest Redis publication from any replica. The reader adds the current account's ballot separately. |
+| Home hot problems | The unique ballot index records each account's vote once. Up to 64 changed IDs can be merged into the top 20 using absolute committed counts, including entrants from outside the ranking. Membership changes, larger batches and a missing baseline trigger a rebuild. Each ballot stores a unique per-problem sequence in the same atomic write. The highest indexed sequence supplies the total. A partial index identifies historical rows to number. A replica can install the last publication while a later build holds the lease. |
 | Contributor rankings and highlights | Verified first solutions and source classifications determine the top 100 per category, the overall board, totals and three highlights. HTTP and WebSocket readers share the serialized publication. |
 | Home and story ledger | The MongoDB lease holder commits all five counts, source read time and publication sequence together in `catalogSnapshots`. Multiple changes can publish within one ten-minute window. HTTP uses the existing indexed read. |
-| Taxonomy filters | Publication, withdrawal and metadata changes wake the taxonomy actor on each replica. It handles selection, locale and aliases in memory. |
+| Taxonomy filters | Publication, withdrawal and metadata changes wake the taxonomy actor on each replica. It handles selection, locale and aliases using the previous complete snapshot during background computation. |
 
 A reconnect resynchronizes the replica. Ten-minute UTC reconciliation covers a crash between a business commit and its notification. Readers retain the last successful value during a failure. Cold views return 503 until available. An empty Redis can be rebuilt from MongoDB. Deployments without Redis use the scheduled actor paths. [Coordinator](../api/src/stats.rs) · [Redis transport](../api/src/stats_redis.rs) · [Delivery and acceptance](https://github.com/the-omega-institute/lean4human/issues/633)
 
@@ -139,7 +152,7 @@ HTTP and WebSocket leaderboard readers share the published snapshot. Public cont
 | --- | --- | --- |
 | Contributor leaderboard | `/api/v1/leaderboard/live` sends the latest successful snapshot and subsequent publications. | The two public category rankings share one calculation and timestamp. |
 | Home and story proposition ledger | `/api/v1/problems/overview/live` delivers complete totals published in MongoDB. | The lease holder publishes; each replica delivers confirmed results to its connected readers. |
-| Home hot problems | `/api/v1/problems/hot/live` signals a change, then the browser calls `GET /api/v1/problems/hot` for its current locale and account. | The notice carries no ballot data. The HTTP query supplies localized titles, totals and the reader’s own `voted` value. Each replica notifies readers after installing a publication. |
+| Home hot problems | `/api/v1/problems/hot/live` delivers the localized anonymous top 20 directly. Each connection coalesces changes within five seconds. | HTTP reads and vote receipts supply the current account’s vote state. Clients jitter reconnects and fallback reads. All three public streams share 4096 connections per replica, releasing each slot on disconnect. |
 | Subject and tag filters, catalog pages | Fetch over HTTP when a filter opens or the query changes. | Results depend on the locale, selection and cursor. The next query reads the refreshed data. |
 | Paper rounds and execution, discussions, personal contributions and service grants | Fetch according to the user’s action and identity. | Workers update durable paper state. Detail and private discussions enforce the current reader’s permissions. |
 | Repository provisioning and paper assignment actors | Workers expose outcomes through their business records. | Their messages carry internal leases, identity or work assignments. |

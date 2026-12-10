@@ -100,7 +100,7 @@ nyxid proxy request "$SERVICE_SLUG" "api/v1/threads/$THREAD_ID/comments" --via-s
 
 同一站点的 API 副本对每个已验签的断言编号执行一次原子领取。已登记服务按签发方、受众和服务 ID 区分范围；个人连接共用签发方范围。重复或到期返回 401，存储写入无法确认返回 503。到期后可领取复用同一编号的新断言。
 
-使用持久 Redis 的部署设置 `EVENT_STORE_PROVIDER=redis` 和 `REDIS_URL`。每个断言使用独立键，原子操作仅在键不存在且断言有效时写入，以签名的到期时间设置过期。在同一连接取得 `WAITAOF` 确认后才放行。使用 Redis 7.2 或以上版本、AOF 和 `noeviction`。所有副本采用相同的逻辑库和 `REDIS_AOF_REPLICAS`。故障切换须提升含已确认写入的副本。默认的 MongoDB 部署对 `nyxAssertionClaims` 的唯一键执行条件写入，以多数派日志确认成功。TTL 索引回收过期文档。MongoDB 也保存本部署的存储选择，配置冲突时请求返回 503。
+使用持久 Redis 的部署设置 `EVENT_STORE_PROVIDER=redis` 和 `REDIS_URL`。每个断言使用独立键，原子操作仅在键不存在且断言有效时写入，以签名的到期时间设置过期。在同一连接取得 `WAITAOF` 确认后才放行。使用 Redis 7.2 或以上版本、AOF 和 `noeviction`。首次领取会执行 `CONFIG GET appendonly maxmemory-policy` 检查这两个配置。所有副本采用相同的逻辑库和 `REDIS_AOF_REPLICAS`。故障切换须提升含已确认写入的副本。默认的 MongoDB 部署对 `nyxAssertionClaims` 的唯一键执行条件写入，以多数派日志确认成功。TTL 索引回收过期文档。MongoDB 也保存本部署的存储选择，配置冲突时请求返回 503。
 
 从旧版本滚动升级时，先让新副本使用 `NYXID_REPLAY_BRIDGE=true`。桥接副本同时领取旧事件流和新键。确认旧副本全部退出后等待 66 秒，再将桥接设为 `false`。该窗口覆盖最长 60 秒有效期和允许提前签发的 5 秒，要求各机器时钟同步。托管发布器执行这两个阶段。回退到旧二进制时先把所有副本切回桥接，确认按键模式的副本全部退出，等待相同窗口，再部署旧版。部署旧二进制时移除桥接标记，以便下次升级再次执行双领取。两个阶段都使用同一存储配置。
 
