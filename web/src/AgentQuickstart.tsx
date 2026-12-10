@@ -12,6 +12,7 @@ const modeCopy: Record<AgentPromptMode, readonly [string, string]> = {
   auto: ['agentModeAuto', 'agentModeAutoHint'],
   formalize: ['agentModeFormalize', 'agentModeFormalizeHint'],
   open: ['agentModeOpen', 'agentModeOpenHint'],
+  paper: ['agentModePaper', 'agentModePaperHint'],
 }
 
 export function AgentQuickstart({ locale }: { locale: Locale }) {
