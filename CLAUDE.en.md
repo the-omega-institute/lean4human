@@ -114,10 +114,6 @@ Test behavior. For critical parsing, judgment or state logic, predefine independ
 
 All tests involving concrete external executables must use mocks. Mock external programs at the command execution boundary and verify arguments, stdin, stdout/stderr, exit status and applicable failure/timeout behavior. Tests must not invoke real external dependencies such as Git, Cargo, curl, gh, compilers or installers, including under integration-test or real-consumer-test labels. Actual builds, generation, checks and delivery still use their registered production entrypoints; passing mocks establish only the tested invocation logic, not the external program’s actual behavior.
 
-## test.same-language
-
-Test in the implementation language. Each independent unit uses its implementation language for tests, assertions, drivers and test subprocesses; sh/bash may use Python tests. Do not hide foreign-language test logic in embedded scripts, interpreter arguments or thin wrappers. Keep genuine external-interface fixtures in separately registered files. Register pairs per unit in mixed-language hosts; do not infer languages, directories or dependencies.
-
 ## evidence.program-state
 
 Programs produce their state. Active producers generate program success, failure and domain state; never hand-fill success. Unrun checks give no assurance. Shallow checks, wrapper exits or workflow steps prove no unvalidated results.
@@ -185,6 +181,8 @@ Treat the `ChronoAIProject/NyxID` repository as read-only for every task in this
 
 Run `mise run app-dev` for local development.
 
-Run `mise run app-dev` for local development. Every Rust business decision must have a Verus contract on the production function the application calls. Use postconditions to state the outcomes and boundary behavior required by the feature. Include the function in a registered proof root and run strict Verus verification in the project or script’s test plan. Report the function name, verification operation and passing result. Cover external I/O with behavior tests. [Rust business proofs](.chrono-harness/USAGE.md#rust-verus)
+Write all new or modified program logic in Rust, including web interactions, APIs, experiments, build and deployment tools, CI scripts, tests, assertions and test subprocesses. When changing existing logic in another language, migrate the affected logic to Rust. Workflows and configuration may invoke registered tools. The same language requirement applies to inline scripts and interpreter arguments. Store and register external-interface test data separately.
 
-Build the web UI with React, TypeScript and Vite. Summer assembles shared services, Axum handles HTTP, Tokio runs asynchronous work and MongoDB stores and queries data. Use a Kameo actor when commands need a single writer. For an unattended leaderboard, let the long-lived actor time its own refreshes and hold the snapshot. HTTP reads the result from that actor. An independent scheduling requirement can use summer-job. Follow the project skill for integration points, scheduler startup and unattended acceptance. [Application frameworks skill](.agents/skills/app-frameworks/SKILL.md)
+Put Verus `ensures` clauses on the Rust functions that make decisions. Specify their outcomes for success, failure and boundary inputs. Include those functions in a registered proof root and run strict Verus verification in the owning project or script’s test plan. Exercise external I/O with Rust behavior tests. Report the function names, verification operations and actual results. [Rust business proofs](.chrono-harness/USAGE.md#rust-verus)
+
+Summer assembles shared services, Axum handles HTTP, Tokio runs asynchronous work and MongoDB stores and queries data. Use a Kameo actor when commands need a single writer. For an unattended leaderboard, let the long-lived actor time its own refreshes and hold the snapshot. HTTP reads the result from that actor. An independent scheduling requirement can use summer-job. Follow the project skill for integration points, scheduler startup and unattended acceptance. [Application frameworks skill](.agents/skills/app-frameworks/SKILL.md)
