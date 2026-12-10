@@ -15,6 +15,15 @@ for (const locale of ['zh', 'en']) {
     }
   })
 
+  test(`agent instructions offer private reporting after each contribution in ${locale}`, () => {
+    const prompts = [buildAgentParticipationPrompt(locale, 'auto'), buildAgentParticipationPrompt(locale, 'update'),
+      paperSubmitPrompt(locale), paperReviewPrompt(locale), paperCommentPrompt(locale, 'round-1')]
+    for (const prompt of prompts) {
+      assert.ok(prompt.includes('saveAgentDisclosure'))
+      assert.ok(prompt.includes('unknown'))
+    }
+  })
+
   test(`paper calls distinguish submission, revision and random review in ${locale}`, () => {
     assert.equal(paperSubmitPrompt(locale).split('\n')[0], '$lean4human-paper-submit')
     assert.equal(paperSubmitPrompt(locale, 'round-B92').split('\n')[0], '$lean4human-paper-submit supersedes=round-B92')
