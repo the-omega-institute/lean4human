@@ -21,7 +21,8 @@
       "api-tests",
       "web-tests",
       "deploy-spec-tests",
-      "rust-contract-inventory"
+      "rust-contract-inventory",
+      "paper-review-score-tests"
     ],
     "bind": [
       "base",

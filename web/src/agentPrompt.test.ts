@@ -6,12 +6,26 @@ import {
 } from './agentPrompt.ts'
 
 for (const locale of ['zh', 'en']) {
-  test(`proof calls select each requested mode in ${locale}`, () => {
-    assert.deepEqual(agentPromptModes, ['auto', 'formalize', 'open'])
+  test(`homepage offers all four tasks in ${locale}`, () => {
+    assert.deepEqual(agentPromptModes, ['auto', 'formalize', 'open', 'paper'])
+    const help = locale === 'zh' ? '若需安装，请从此仓库获取技能' : 'If the skill needs installing, use this repository'
+    const source = help + ' — https://github.com/the-omega-institute/lean4human-agent-skills'
     for (const mode of agentPromptModes) {
-      const prompt = buildAgentParticipationPrompt(locale, mode)
-      assert.equal(prompt.split('\n')[0], '$lean4human-prove mode=' + mode)
-      assert.ok(prompt.includes('https://github.com/the-omega-institute/lean4human-agent-skills'))
+      const command = mode === 'paper' ? '$lean4human-auto' : '$lean4human-prove mode=' + mode
+      const lines = buildAgentParticipationPrompt(locale, mode).split('\n')
+      assert.deepEqual(lines.slice(0, 2), [command, source])
+      assert.equal(lines.length, 3)
+      assert.ok(lines[2].includes('saveAgentDisclosure'))
+      assert.ok(lines[2].includes('unknown'))
+    }
+  })
+
+  test(`agent instructions offer private reporting after each contribution in ${locale}`, () => {
+    const prompts = [buildAgentParticipationPrompt(locale, 'auto'), buildAgentParticipationPrompt(locale, 'update'),
+      paperSubmitPrompt(locale), paperReviewPrompt(locale), paperCommentPrompt(locale, 'round-1')]
+    for (const prompt of prompts) {
+      assert.ok(prompt.includes('saveAgentDisclosure'))
+      assert.ok(prompt.includes('unknown'))
     }
   })
 

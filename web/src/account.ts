@@ -16,6 +16,7 @@ export function cliServicePrompt(copy: Record<string, string>, origin: string, s
       copy.cliPublicVerify)
     if (personalPapers && service) steps.push(copy.cliPaperIdentity, copy.cliPaperVerify)
   }
+  if (service) steps.push(copy.cliDisclosure)
   return steps.join('\n\n').replace(/\{(origin|id|slug)\}/g, (_, name: string) => values[name])
 }
 
@@ -293,4 +294,30 @@ export async function readAccountHonors(signal?: AbortSignal, expectedSubject?: 
   } catch {
     return { status: 'error' }
   }
+}
+
+const disclosureReceipt = z.object({
+  id: z.uuidv4(),
+  revision: z.number().int().positive(),
+  area: z.string().min(1),
+  reference: z.string().min(1),
+  agents: z.array(z.object({ tool: z.string(), model: z.string(), role: z.string() })).min(1),
+})
+
+export type DisclosureReceipt = z.infer<typeof disclosureReceipt>
+export type DisclosureInput = Omit<DisclosureReceipt, 'id' | 'revision'> & { expectedRevision: number }
+
+export async function requestDisclosure(
+  id: string, subject: string, input?: DisclosureInput, signal?: AbortSignal, request: typeof fetch = fetch,
+): Promise<DisclosureReceipt> {
+  const response = await request('/api/v1/account/agent-disclosures/' + z.uuidv4().parse(id), {
+    method: input ? 'PUT' : 'GET',
+    headers: { Accept: 'application/json', ...expectedSubjectHeader(subject), ...(input && { 'Content-Type': 'application/json' }) },
+    credentials: 'same-origin', cache: 'no-store', signal,
+    body: input && JSON.stringify(input),
+  })
+  if (!response.ok) throw new Error((await response.json().catch(() => null))?.error ?? String(response.status))
+  const receipt = disclosureReceipt.parse(await response.json())
+  if (receipt.id !== id) throw new Error('unexpected_receipt')
+  return receipt
 }

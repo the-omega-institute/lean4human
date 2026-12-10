@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { ALL_MILESTONE_KINDS, authNotice, cliServicePrompt, githubNotice, readAccountHonors, readContributions, requestGitHubAccount, requestSession, signInHref, updateBrowserAccount, type AccountHonors } from './account.ts'
+import { ALL_MILESTONE_KINDS, authNotice, cliServicePrompt, githubNotice, readAccountHonors, readContributions, requestGitHubAccount, requestDisclosure, requestSession, signInHref, updateBrowserAccount, type AccountHonors } from './account.ts'
 
 import en from './messages/en/account.json' with { type: 'json' }
 import zh from './messages/zh/account.json' with { type: 'json' }
@@ -330,4 +330,30 @@ test('hosted personal paper access verifies the signed account and its own conne
     assert.ok(active.includes('nyxid proxy request <slug> api/v1/me --via-service <connection-id>'))
     assert.ok(!cliServicePrompt(copy, origin, { id: 'shared-7' })?.includes('account:read'))
   }
+})
+
+test('agent disclosure creation, private readback and correction bind the expected account and receipt', async () => {
+  const id = 'ea29ede8-9f1e-4874-aeef-42f4db52745f'
+  const subject = 'member/one'
+  const agents = [{ tool: 'Codex', model: 'unknown', role: 'translated the lemma' }]
+  const input = { area: 'proof', reference: 'PR 23', agents }
+  for (const expected of [0, undefined, 1]) {
+    const body = expected === undefined ? undefined : { ...input, expectedRevision: expected }
+    const revision = (expected ?? 0) + 1
+    const recorded = { ...input, id, revision }
+    const result = await requestDisclosure(id, subject, body, undefined, async (url, options) => {
+      assert.equal(url, '/api/v1/account/agent-disclosures/' + id)
+      assert.equal(options?.method, body ? 'PUT' : 'GET')
+      assert.equal(options?.credentials, 'same-origin')
+      assert.equal(options?.cache, 'no-store')
+      assert.equal(new Headers(options?.headers).get('X-Chrono-Expected-Subject'), 'member%2Fone')
+      assert.equal(options?.body, body && JSON.stringify(body))
+      return Response.json(recorded)
+    })
+    assert.deepEqual(result, recorded)
+  }
+  const stale = async () => Response.json({ error: 'agent_disclosure_changed' }, { status: 409 })
+  await assert.rejects(requestDisclosure(id, subject, { ...input, expectedRevision: 1 }, undefined, stale), /agent_disclosure_changed/)
+  const anotherReceipt = async () => Response.json({ ...input, id: '16273b09-d95c-4258-9093-9f178d5596c2', revision: 1 })
+  await assert.rejects(requestDisclosure(id, subject, undefined, undefined, anotherReceipt), /unexpected_receipt/)
 })

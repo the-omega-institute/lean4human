@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react'
 import { Check, Copy } from 'lucide-react'
 import { agentSkillsRepository } from './agentPrompt'
-import type { Locale } from './locale'
+import { pageHref, type Locale } from './locale'
 import { messages } from './messages'
 import './agentQuickstart.css'
 
@@ -37,6 +37,7 @@ export function SkillInvocation({ locale, prompt, label }: {
         {result === 'copied' ? <Check size={16} aria-hidden="true" /> : <Copy size={16} aria-hidden="true" />}{copy.agentCopy}
       </button>
       <a href={agentSkillsRepository}>{copy.agentInstall}</a>
+      <a href={pageHref(locale, 'account/agent-activity') + '#agent-disclosures'}>{messages(locale, 'account').disclosureTitle}</a>
       <span role="status">{result === 'copied' ? copy.agentCopied : result === 'selected' ? copy.agentSelected : ''}</span>
     </div>
   </div>

@@ -149,7 +149,7 @@ flowchart LR
 
 | 交付切片 | 核心能力与传播路径 | 诚实、隐私与防爆边界 |
 | --- | --- | --- |
-| **首页技能调用** | 访客选择任务方向，复制 `lean4human-prove` 调用。安装与使用说明由[技能仓](https://github.com/the-omega-institute/lean4human-agent-skills)维护。 | 证明、论文提交和独立核验各自遵循对应技能的要求。 |
+| **首页技能调用** | 访客选择单题或整篇论文，分别复制 `lean4human-prove` 或 `lean4human-auto` 调用。安装与使用说明由[技能仓](https://github.com/the-omega-institute/lean4human-agent-skills)维护。 | 证明、论文提交和独立核验各自遵循对应技能的要求。 |
 | **黑金铭刻战报卡与一键分享（[#574](https://github.com/the-omega-institute/lean4human/issues/574)）** | 纯前端 Canvas 2D 生成 1200×630 黑曜石与锻金碑刻 PNG（内嵌官方 `BrandMark` 八角试金印章），配套一键复制纯文本学术引用、一键复制 GitHub Profile README Markdown 片段与自愿分享到 X（`x.com/intent/tweet`），接入已结题单题铭刻牌、公开贡献者档案页与个人荣耀中心证明卡。 | 零强制发推门控；单题卡与引用明确区分本站首证与文献原作者出处，作者待确认时诚实标注归属待确认；个人荣耀中心仅在已绑定 GitHub、GitHub ID 与当前已验证身份原子一致且 `acceptedSolutions > 0` 时开放 `public_named` 公开证明分享，严禁混入 `private_only` 核验或 `public_pseudonymous` 论文代号。 |
 | **实时「未知数学疆域刻度图」（[#575](https://github.com/the-omega-institute/lean4human/issues/575)）** | 在首页账本概览条与荣耀殿堂顶部呈现 60 格等比碑刻刻度矩阵（翡翠绿实心=已证明、星蓝斜纹=已否证、暗金线框黑曜石格=待证矿脉，与全站题库 Lean 状态色严格一致），非空题库下保证任一非零状态至少可见 1 格，并附带可访问数字百分比与直达筛选入口。 | 零新增后端 API 接口：首页直接复用既有 `GET /api/v1/problems/overview` 快照，荣耀殿堂复用既有 `/api/v1/problems/overview`、`/api/v1/problems/overview/live` 与 `/api/v1/leaderboard`（由 Kameo Actor 内存与已发布投影提供）；零题空态与故障态诚实降级。 |
 
@@ -215,6 +215,10 @@ flowchart LR
 
 复现时在仓库的 Rust 1.97.0 环境提供独立 MongoDB 的 `TEST_MONGODB_URI`，在 `api` 目录运行 `cargo test --locked paper_review_pilot -- --ignored --nocapture`。每次使用独立测试数据库。输出的 `pilot case=` 行含服务读回的结论与余额，断言失败会给出不符的用例。首轮模拟的 3 项测试通过，测试运行用时 4.35 秒，未计依赖构建时间。[本地试点 #619](https://github.com/the-omega-institute/lean4human/issues/619)
 
+#### 真实模型对同一批材料的复核
+
+另一次本地盲评给两个模型各提供四篇固定版本论文的局部转述、八条候选记录和可选理由。模型看不到答案表。Sonnet 与 Haiku 各自定位 4/4 处错误，接受 4/4 条正确记录，16 份逐题依据可回放。两者均能解释为什么批次大小为 4 时要把平均批次方差 9 校正为 12。这轮考查有提示的局部核对。全文检索、发现缺项、共同漏判概率、正式派单的误挡成本仍缺数据。正常账号继续按证据逐案复核；积分跟随实际论文轮次中确认的贡献，作者自报和赛季得分均不产生积分。[题目、原始作答、复算与局限](../experiments/paper-review/README.zh.md)
+
 ## 8. 如何判断是否值得扩大
 
 **主要指标衡量首次贡献者中有多少人在 28 天内再次完成有效贡献。** 分母是某周首次有可确认贡献、且随后已有完整 28 天观察期的主体数。分子是其中在另一道题或另一论文轮次取得第二项独立确认结果的主体数。证明按 GitHub 数字 ID，论文按已验证的签发方与主体分别算，报分子与分母。历史起点不明者单列为「首次观察到」。同对象重复提交、核验重跑、撤销又恢复均不增加人数。没有资格形成分母时显示「样本不足」。
@@ -247,7 +251,7 @@ flowchart LR
 | 访问 `/contributors/{githubId}`（有效、无首解、非法 ID） | 有效 ID 显示分类统计、结论统计与稳定分页的首解铭牌列表，绝不出现论文记录或 NyxID 字段；无首解返回 404；非正整数 ID 返回 400；证明历史中的非首解作者不生成指向该页的死链 |
 | 仅浏览器会话调用 `GET /api/v1/account/honors` 与代理/跨账号切换 | 匿名返回 401，`NyxIDProxy` OpenAPI 不公开此操作；响应带 `Cache-Control: no-store`；未绑定 GitHub 时完整返回论文统计与 8 项里程碑；读取期间解绑或换绑返回 `409 github_binding_changed`；跨标签切换账号或返回页面立即刷新并清除旧人私有数据 |
 | 核验者仅参与受限论文轮次或提出被驳回的异议 | `first_confirmed_objection` 仅在 `status == "changes-requested" && earnedCredit && vote.approved == false` 时达成且可见性恒为 `private_only`；受限轮次严守 `activity_context`，不泄露无权查看的论文标题 |
-| 访客从首页选择任务并复制技能调用 | 三种选项分别复制 `mode=auto`、`mode=formalize` 或 `mode=open` 的证明技能调用，安装链接打开技能仓。 |
+| 访客从首页选择任务并复制技能调用 | 三个单题选项分别复制 `mode=auto`、`mode=formalize` 或 `mode=open` 的证明技能调用；选择「整篇论文」复制 `$lean4human-auto`，安装链接打开技能仓。 |
 | 贡献者导出黑金战报卡、学术引用、GitHub README 或点击自愿分享到 X | 单题卡导出 1200×630 非空白 PNG，完整保留原文献出处（`literature.origin` 关联书目或 `source`/`references`）且仅在 `contribution.proofSha` 与首解提交一致时标注贡献分类；未确认作者或合入的题页按规格省略铭刻与分享栏（分享构造器对无作者入参亦防御性标注归属待确认、不伪造链接）；个人荣耀中心仅在绑定一致且存在 `public_named` 公开首解时开放分享，绝不泄漏 `private_only` 核验或 `public_pseudonymous` 论文代号；分享到 X 完全自愿且不把 GitHub 用户名转为 X `@` 提及 |
 | 访客在首页和荣耀殿堂查看「未知数学疆域刻度图」 | 刻度矩阵严格由现有 `/api/v1/problems/overview` 计算：非空题库下总格数恒为 60 且任一非零状态至少占 1 格，合法零题时展示空态提示；375px 与 1280px 下均无横向溢出，读屏可读完整数字比例并可直达对应状态题库 |
 

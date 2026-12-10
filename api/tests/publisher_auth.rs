@@ -248,6 +248,26 @@ async fn organization_service_account_grant_and_revocation() {
         "permissions": ["release.approve"],
     });
     let machine = bearer(&claims);
+    // The same service subject can report its own role using the site's existing token.
+    let disclosure = "/api/v1/account/agent-disclosures/2ea2e179-b07e-41da-8cca-811ac93873fd";
+    let declaration = json!({"expectedRevision":0,"area":"publication","reference":"request one",
+        "agents":[{"tool":"integration","model":"unknown","role":"prepare the draft"}]});
+    let saved = expect(&app, M::PUT, disclosure, &machine, declaration, 200).await;
+    assert_eq!(saved["revision"], 1);
+    assert_eq!(
+        expect(&app, M::GET, disclosure, &machine, Value::Null, 200).await,
+        saved
+    );
+    expect(
+        &app,
+        M::GET,
+        disclosure,
+        &service_token("unrelated"),
+        Value::Null,
+        403,
+    )
+    .await;
+    expect(&app, M::GET, disclosure, &admin, Value::Null, 404).await;
     let mut content = fixture("Displacement");
     content["tags"] = json!([form_tag("other")]);
     content["statementSlug"] = json!("Displacement");
@@ -426,6 +446,14 @@ async fn organization_service_account_grant_and_revocation() {
     .await;
     assert_eq!(problems.count_documents(doc! {}).await.unwrap(), baseline);
 
+    let mut machine_source = direct_content.clone();
+    machine_source["source"] = json!(format!(
+        "Ma and Zhang (2026).\nPublic package SHA-256: {}",
+        "0".repeat(64)
+    ));
+    let rejected = expect(&app, M::POST, PUBLICATIONS, &direct, machine_source, 400).await;
+    assert_eq!(rejected["path"], "/source");
+    assert_eq!(rejected["error"], "machine_provenance_in_reference");
     let (one, two) = tokio::join!(
         expect(
             &app,
@@ -472,7 +500,7 @@ async fn organization_service_account_grant_and_revocation() {
     assert_eq!(one["publishedBy"], SERVICE_SUBJECT);
     assert_eq!(submitted.get_i64("publishedRevision").unwrap(), 1);
     // This is the exact normalized JSON serialized by the pre-registration publisher.
-    let old_bytes = r#"{"translations":{},"title":"Historical claim","statement":"Two is even.","source":"Exercise two.","assumptions":"","leanStatement":"Even (2 : Nat)","leanInputKind":"proposition","tags":[],"subjects":[],"references":[]}"#;
+    let old_bytes = r#"{"translations":{},"title":"Historical $x$ claim","statement":"Two is even.","source":"Exercise two.","assumptions":"","leanStatement":"Even (2 : Nat)","leanInputKind":"proposition","tags":[],"subjects":[],"references":[]}"#;
     let old_content: Value = serde_json::from_str(old_bytes).unwrap();
     let legacy_key = "33333333-5555-4444-9999-123456789abc";
     let legacy_id = ObjectId::new();
