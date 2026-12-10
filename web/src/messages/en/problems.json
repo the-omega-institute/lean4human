@@ -28,6 +28,8 @@
   "source": "Source type",
   "form": "Form in the source",
   "collection": "Collection",
+  "unansweredOriginals": "Conjectures and open questions without a recorded solution",
+  "noLiteratureSolution": "No literature solution recorded",
   "classicProblems": "Classic problems",
   "paperQuestions": "Questions posed in papers",
   "add": "Add",

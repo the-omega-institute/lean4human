@@ -3389,6 +3389,89 @@ async fn catalog_filters_native_and_legacy_tags_across_categories() {
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
+async fn unanswered_originals_filter_applies_before_pagination() {
+    use mongodb::bson::{doc, Document};
+
+    let (env, db) = mongo_fixture().await;
+    let problems = db.collection::<Document>("proofProblems");
+    let roles = |keys: &[&str]| {
+        keys.iter()
+            .map(|key| {
+                doc! {"citation":"Source", "locator":"p. 1", "role":*key}
+            })
+            .collect::<Vec<_>>()
+    };
+    let first = "L4H-20261202-120103-ABCD-Question";
+    let second = "L4H-20261202-120101-ABCD-Conjecture";
+    for (id, form, references) in [
+        (
+            "L4H-20261202-120106-ABCD-Solved",
+            "conjecture",
+            roles(&["original-conjecture", "prior-solution"]),
+        ),
+        (
+            "L4H-20261202-120105-ABCD-Written",
+            "open-question",
+            roles(&["written-proof"]),
+        ),
+        (
+            "L4H-20261202-120104-ABCD-Theorem",
+            "proved-in-source",
+            roles(&[]),
+        ),
+        (first, "open-question", roles(&[])),
+        (second, "conjecture", roles(&["original-conjecture"])),
+    ] {
+        problems
+            .insert_one(doc! {
+                "stage":"ready", "problemId":id, "title":"Graph problem", "references":references,
+                "tags":[{"category":"form", "key":form, "en":form, "zh":form}]
+            })
+            .await
+            .unwrap();
+    }
+    let app = Application::new(defaults(), &env).await.unwrap();
+    let headers = HeaderMap::new();
+    let list = "/api/v1/problems?q=graph&tag.form=open-question&tag.form=conjecture&tag.status=unproved&literatureSolution=unrecorded&limit=1";
+    let page = expect(&app, M::GET, list, &headers, Value::Null, 200).await;
+    assert_eq!(page["problems"][0]["problemId"], first);
+    assert_eq!(page["nextBefore"], first);
+    let older = expect(
+        &app,
+        M::GET,
+        &format!("{list}&before={first}"),
+        &headers,
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(older["problems"][0]["problemId"], second);
+    assert_eq!(older["previousAfter"], second);
+    assert!(older["nextBefore"].is_null());
+    let newer = expect(
+        &app,
+        M::GET,
+        &format!("{list}&after={second}"),
+        &headers,
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(newer["problems"][0]["problemId"], first);
+    expect(
+        &app,
+        M::GET,
+        &format!("{list}&literatureSolution=unrecorded"),
+        &headers,
+        Value::Null,
+        400,
+    )
+    .await;
+    app.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
 async fn catalog_pages_only_by_canonical_ids_with_verified_evidence() {
     use mongodb::bson::doc;
 

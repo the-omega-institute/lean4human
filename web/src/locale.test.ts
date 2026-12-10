@@ -446,11 +446,35 @@ test('catalog shortcuts use known published categories and retain both question 
   const conjecture = { key: 'conjecture', category: 'form', en: 'Conjecture', zh: '猜想' } as const
   const question = { key: 'open-question', category: 'form', en: 'Question', zh: '原文提问' } as const
   const classic = { key: 'classic-problems', category: 'collection', en: 'Classic problems', zh: '经典名题' } as const
-  assert.deepEqual(catalogCollections([paper]), [])
-  assert.deepEqual(catalogCollections([{ ...classic, category: 'subject' }]), [])
+  const [unanswered] = catalogCollections([])
+  assert.equal(unanswered.name, 'unansweredOriginals')
+  assert.deepEqual(catalogCollections([paper]), [unanswered])
+  assert.deepEqual(catalogCollections([{ ...classic, category: 'subject' }]), [unanswered])
   assert.deepEqual(catalogCollections([paper, conjecture, question, classic]), [
-    { name: 'classicProblems', tags: [classic] }, { name: 'paperQuestions', tags: [paper, conjecture, question] },
+    unanswered, { name: 'classicProblems', tags: [classic] }, { name: 'paperQuestions', tags: [paper, conjecture, question] },
   ])
+})
+
+test('unanswered originals link keeps both source forms and excludes recorded solutions on every page', async () => {
+  const shortcut = catalogCollections([]).find(item => item.name === 'unansweredOriginals')
+  assert.ok(shortcut)
+  const before = 'L4H-20261202-120102-ABCD-Example'
+  for (const locale of ['en', 'zh'] as const) {
+    const href = catalogHref(locale, { ...shortcut, q: 'graph', before })
+    const route = catalogRoute(href)
+    assert.equal(route.invalidTags, false)
+    const request: typeof fetch = async input => {
+      const params = new URL(String(input), 'https://app.test').searchParams
+      assert.deepEqual(params.getAll('tag.form').sort(), ['conjecture', 'open-question'])
+      assert.deepEqual(params.getAll('tag.status'), ['unproved'])
+      assert.equal(params.get('literatureSolution'), 'unrecorded')
+      assert.equal(params.get('q'), 'graph')
+      assert.equal(params.get('before'), before)
+      return Response.json({ problems: [], nextBefore: null, previousAfter: null })
+    }
+    await browseProblems(locale, route.filters, new AbortController().signal, request)
+    assert.equal(catalogRoute(href + '&literatureSolution=any').invalidTags, true)
+  }
 })
 
 const proofSha = '0123456789abcdef0123456789abcdef01234567'
