@@ -779,6 +779,83 @@ async fn honors_rejects_binding_changes_while_the_paper_query_is_pending() {
     app.store.db.drop().await.unwrap();
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn contributor_cache_evicts_one_author_and_preserves_private_receipts() {
+    use mongodb::{
+        event::{command::CommandEvent, EventHandler},
+        options::ClientOptions,
+    };
+
+    let (env, db) = mongo_fixture().await;
+    seed_proofs(&db).await;
+    let (problem, receipt) = proof_pair(
+        50,
+        10,
+        "L4H-20261209-120000-ABEF-Another",
+        "45",
+        &[],
+        "proved",
+    );
+    db.collection::<Document>("proofRecords")
+        .insert_one(receipt)
+        .await
+        .unwrap();
+    db.collection::<Document>("proofProblems")
+        .insert_one(problem)
+        .await
+        .unwrap();
+    let app = Application::new(defaults(), &env).await.unwrap();
+    app.store
+        .honors_projection
+        .rebuild(&app.store)
+        .await
+        .unwrap();
+    // Pause the first cold read inside the driver's command-started callback.
+    // Author 43 must load and return while author 42 still owns a connection.
+    let (reached, waiting) = tokio::sync::oneshot::channel();
+    let (release, resume) = std::sync::mpsc::channel();
+    let gate = std::sync::Mutex::new(Some((reached, resume)));
+    let mut options = ClientOptions::parse(&env["MONGODB_URI"]).await.unwrap();
+    options.command_event_handler = Some(EventHandler::callback(move |event| {
+        if let CommandEvent::Started(event) = event {
+            if event.command.get_str("find").ok() == Some("proofRecords")
+                && event.command.get_document("filter").ok() == Some(&doc! {"author.githubId":"42"})
+            {
+                if let Some((reached, resume)) = gate.lock().unwrap().take() {
+                    reached.send(()).unwrap();
+                    tokio::task::block_in_place(|| resume.recv_timeout(Duration::from_secs(8)))
+                        .unwrap();
+                }
+            }
+        }
+    }));
+    let mut store = store::Store::new(&env).await.unwrap();
+    store.db = mongodb::Client::with_options(options)
+        .unwrap()
+        .database(db.name());
+    let profiles = Arc::new(contributors::ContributorProfiles::new(Arc::new(store), 2));
+    let first_reader = profiles.clone();
+    let first = tokio::spawn(async move { first_reader.read("42").await });
+    tokio::time::timeout(Duration::from_secs(8), waiting)
+        .await
+        .unwrap()
+        .unwrap();
+    let second = profiles.read("43").await.unwrap();
+    release.send(()).unwrap();
+    let first = first.await.unwrap().unwrap();
+    assert!(profiles.read("9999").await.unwrap().receipts.is_empty());
+    let unranked = profiles.read("44").await.unwrap();
+    assert!(unranked.works.is_empty());
+    assert!(!unranked.receipts.is_empty());
+    assert!(Arc::ptr_eq(&second, &profiles.read("43").await.unwrap()));
+    assert!(Arc::ptr_eq(&first, &profiles.read("42").await.unwrap()));
+    assert_eq!(profiles.read("45").await.unwrap().works.len(), 1);
+    assert!(Arc::ptr_eq(&first, &profiles.read("42").await.unwrap()));
+    assert!(!Arc::ptr_eq(&second, &profiles.read("43").await.unwrap()));
+    db.drop().await.unwrap();
+}
+
 const SCALE_AUTHOR: &str = "1593871";
 
 async fn seed_honors_scale(db: &mongodb::Database) {
@@ -997,12 +1074,29 @@ async fn honors_projection_rebuilds_updates_and_rejects_stale_revisions() {
     honors_projection::initialize_index(&app.store)
         .await
         .unwrap();
+    // The old release leaves just its allocation counter. A peer cannot
+    // read that state until one complete backfill has published it.
+    let marker = doc! {"_id":"revision"};
+    saved
+        .insert_one(doc! {"_id":"revision","value":7_i64})
+        .await
+        .unwrap();
+    let peer = store::Store::new(&env).await.unwrap();
+    assert!(honors_projection::stamp(&peer).await.unwrap().is_none());
     assert_eq!(project.rebuild(&app.store).await.unwrap(), 4);
-    let stamp = honors_projection::stamp(&app.store, "42").await.unwrap();
-    if stamp.is_some() {
-        let rows = project.read(&app.store, Some("42"), stamp).await.unwrap();
-        assert_eq!(rows.len(), 3);
-    }
+    let stamp = honors_projection::stamp(&peer).await.unwrap();
+    assert!(stamp.is_some());
+    db.collection::<Document>("proofProblemVotes")
+        .insert_one(doc! {"_id":"unrelated"})
+        .await
+        .unwrap();
+    assert_eq!(honors_projection::stamp(&peer).await.unwrap(), stamp);
+    let rows = peer
+        .honors_projection
+        .read(&peer, Some("42"), stamp)
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 3);
     let original = saved.find_one(key.clone()).await.unwrap().unwrap();
     let mut old_row = original.clone();
     old_row.remove("otherSourceForm");
@@ -1018,7 +1112,41 @@ async fn honors_projection_rebuilds_updates_and_rejects_stale_revisions() {
         )
         .await
         .unwrap();
-    project.update(&app.store, FORMAL).await.unwrap();
+    honors_projection::changed(&app, FORMAL).await;
+    let updated_stamp = honors_projection::stamp(&peer).await.unwrap();
+    assert_ne!(updated_stamp, stamp);
+    assert!(peer
+        .honors_projection
+        .read(&peer, None, stamp)
+        .await
+        .is_none());
+    let rows = peer
+        .honors_projection
+        .read(&peer, None, updated_stamp)
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 4);
+    assert_eq!(
+        rows.iter()
+            .find(|r| r.problem_id() == FORMAL)
+            .unwrap()
+            .materialized_fields()
+            .unwrap()["titleZh"],
+        "新题名"
+    );
+    // Two independent writers may finish in either order. The final
+    // publication covers both tickets on every API replica.
+    tokio::try_join!(
+        project.update(&app.store, FORMAL),
+        peer.honors_projection.update(&peer, OPEN)
+    )
+    .unwrap();
+    let both = honors_projection::stamp(&app.store).await.unwrap();
+    assert!(peer
+        .honors_projection
+        .read(&peer, None, both)
+        .await
+        .is_some());
     let writer = MongoProjection(saved.clone());
     writer
         .put(FORMAL, revision, json!({"titleZh":"过时题名"}))
@@ -1034,6 +1162,17 @@ async fn honors_projection_rebuilds_updates_and_rejects_stale_revisions() {
         )
         .await
         .unwrap();
+    // An abandoned write keeps the partial projection unreadable even if
+    // another writer finishes. A complete reconciliation retires the ticket.
+    saved
+        .update_one(
+            marker.clone(),
+            doc! {"$inc":{"value":1_i64, "managed":1_i64, "pending":1_i64}},
+        )
+        .await
+        .unwrap();
+    project.update(&app.store, OPEN).await.unwrap();
+    assert!(honors_projection::stamp(&peer).await.unwrap().is_none());
     assert_eq!(project.rebuild(&app.store).await.unwrap(), 3);
     writer
         .put(FORMAL, revision, json!({"githubId":"42"}))
@@ -1042,6 +1181,53 @@ async fn honors_projection_rebuilds_updates_and_rejects_stale_revisions() {
     let cleared = saved.find_one(key).await.unwrap().unwrap();
     assert_eq!(cleared.len(), 2);
     assert!(cleared.get_i64("revision").unwrap() > revision);
+    let recovered = honors_projection::stamp(&peer).await.unwrap();
+    let rows = peer
+        .honors_projection
+        .read(&peer, None, recovered)
+        .await
+        .unwrap();
+    assert!(rows.iter().all(|row| row.problem_id() != FORMAL));
+    // A delayed older worker can insert a formerly absent row after the
+    // full scan. The new generation's lower bound excludes that phantom.
+    writer
+        .put("late-old-row", revision, json!({"githubId":"42"}))
+        .await
+        .unwrap();
+    assert_eq!(
+        peer.honors_projection
+            .read(&peer, None, recovered)
+            .await
+            .unwrap()
+            .len(),
+        3
+    );
+    saved
+        .update_one(marker.clone(), doc! {"$inc":{"value":1_i64}})
+        .await
+        .unwrap();
+    assert!(honors_projection::stamp(&peer).await.unwrap().is_none());
+    assert_eq!(project.rebuild(&app.store).await.unwrap(), 3);
+    saved
+        .update_one(marker, doc! {"$inc":{"window":-1_i64}})
+        .await
+        .unwrap();
+    assert!(honors_projection::stamp(&peer).await.unwrap().is_none());
+    let (local, remote) = tokio::try_join!(
+        project.reconcile_window(&app.store),
+        peer.honors_projection.reconcile_window(&peer),
+    )
+    .unwrap();
+    assert!(matches!((local, remote), (Some(3), None) | (None, Some(3))));
+    let current = honors_projection::stamp(&peer).await.unwrap();
+    assert_eq!(
+        peer.honors_projection
+            .read(&peer, None, current)
+            .await
+            .unwrap()
+            .len(),
+        3
+    );
     db.drop().await.unwrap();
 }
 
@@ -1413,4 +1599,128 @@ async fn catalog_scale_10000_problems_indexed_pages() {
     for (name, p95) in p95s {
         assert!(p95 < Duration::from_millis(100), "{name}: p95={p95:?}");
     }
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn honors_mixed_readers_keep_warm_indexes_during_unrelated_writes() {
+    use crate::test_http::public_stats::Replica;
+    use futures_util::future::join_all;
+    use std::time::Instant;
+
+    const READERS: u64 = 24;
+    const ROUNDS: u64 = 8;
+    let (env, db) = mongo_fixture().await;
+    seed_proofs(&db).await;
+    let app = Application::new(defaults(), &env).await.unwrap();
+    app.leaderboard.wait_for_startup().await;
+    app.store.initialize_catalog_indexes().await.unwrap();
+    honors_projection::initialize_index(&app.store)
+        .await
+        .unwrap();
+    // A scheduled reconciliation legitimately expires the previous publication.
+    // Start after the boundary if the 30-second cache window would cross it.
+    let now = DateTime::now().timestamp_millis();
+    let remaining = snapshots::WINDOW_MS - now.rem_euclid(snapshots::WINDOW_MS);
+    if remaining < 30_000 {
+        tokio::time::sleep(Duration::from_millis(remaining as u64 + 1)).await;
+    }
+    assert_eq!(
+        app.store
+            .honors_projection
+            .rebuild(&app.store)
+            .await
+            .unwrap(),
+        4
+    );
+    let replica = Replica::without_subscriber(app.clone()).await;
+    let authors = [("42", 3), ("43", 1)];
+    let read_profile = |(author, accepted)| {
+        let replica = &replica;
+        async move {
+            let profile = replica
+                .request(
+                    M::GET,
+                    &format!("{PROFILE}/{author}"),
+                    &HeaderMap::new(),
+                    Value::Null,
+                    200,
+                )
+                .await;
+            assert_eq!(profile["githubId"], author);
+            assert_eq!(profile["summary"]["acceptedSolutions"], accepted);
+        }
+    };
+
+    // Limit the profiler to the expensive operations counted below. Per-page
+    // metadata reads and cheap revision lookups would fill its capped buffer.
+    let mut full_catalog = problems::ready();
+    full_catalog.insert("acceptedSolution.proofId", doc! {"$type": "objectId"});
+    let catalog_scan = doc! {"command.find":"proofProblems", "command.filter":{"$eq":full_catalog}};
+    let board_rows = doc! {"command.find":"honorsAcceptedSolutions", "command.filter.githubId":{"$type":"object"}};
+    let receipt_load = doc! {"command.find":"proofRecords", "command.projection.pullRequestNumber":1,
+    "command.filter":{"$in":[{"author.githubId":"42"},{"author.githubId":"43"}]}};
+    db.run_command(
+        doc! {"profile":2, "filter":{"$or":[&receipt_load, &board_rows, &catalog_scan]}},
+    )
+    .await
+    .unwrap();
+    let profile = db.collection::<Document>("system.profile");
+
+    // Calibrate the two source-query counters and warm both positive entries.
+    proofs::project_catalog(&app.store, true).await.unwrap();
+    for author in authors {
+        read_profile(author).await;
+    }
+    assert_eq!(
+        profile.count_documents(receipt_load.clone()).await.unwrap(),
+        2
+    );
+    assert_eq!(
+        profile.count_documents(catalog_scan.clone()).await.unwrap(),
+        1
+    );
+    let initial_boards = profile.count_documents(board_rows.clone()).await.unwrap();
+
+    let votes = db.collection::<Document>("proofProblemVotes");
+    let started = Instant::now();
+    for round in 0..ROUNDS {
+        votes
+            .insert_one(doc! {"problemId": FORMAL, "voter": format!("before-{round}")})
+            .await
+            .unwrap();
+        let profiles = join_all((0..READERS).map(|i| read_profile(authors[i as usize % 2])));
+        let ((), saved, _) = tokio::join!(
+            async {
+                let bytes = leaderboard::build_shared(&app).await.unwrap();
+                let board: Value = serde_json::from_slice(&bytes).unwrap();
+                assert_eq!(board["totals"]["acceptedSolutions"], 4);
+            },
+            votes.insert_one(doc! {"problemId": FORMAL, "voter": format!("during-{round}")}),
+            profiles,
+        );
+        saved.unwrap();
+    }
+    let elapsed = started.elapsed();
+    db.run_command(doc! {"profile":0}).await.unwrap();
+    let profile_misses = profile.count_documents(receipt_load).await.unwrap() - 2;
+    let materialized = profile.count_documents(board_rows).await.unwrap() - initial_boards;
+    let source_scans = profile.count_documents(catalog_scan).await.unwrap() - 1;
+    let requests = ROUNDS * READERS;
+    println!(
+        "honors_mixed readers={READERS} profiles={requests} profile_loads={profile_misses} \
+         board_refreshes={ROUNDS} board_projection_reads={materialized} board_source_scans={source_scans} \
+         vote_writes={} elapsed_ms={:.3}", ROUNDS * 2, elapsed.as_secs_f64() * 1000.0
+    );
+    replica.stop().await;
+    db.drop().await.unwrap();
+    assert_eq!(profile_misses, 0, "warmed author indexes were reloaded");
+    assert_eq!(
+        materialized, ROUNDS,
+        "each refresh must read the accepted-solution view"
+    );
+    assert_eq!(
+        source_scans, 0,
+        "a refresh fell back to the full source catalog"
+    );
 }
