@@ -1082,7 +1082,7 @@ impl GitHub {
             .await
     }
 
-    // verus-boundary 9fb9ccb6c6bcc3a362049f701a09e52b6a2d16b1872305779f9560577a40dcc0 Creates or reuses the exact GitHub rulesets and reads the effective rules against the expected main revision.
+    // verus-boundary a61882db84191b837f8c50e9de2d634411bd82349916e3e1d8192a80c9d93a55 Reuses listed rule IDs in this reconciliation, reads live rule details, and verifies effective rules and the main revision.
     async fn ensure_main_rules(
         &self,
         installation: &str,
@@ -1103,7 +1103,7 @@ impl GitHub {
         let app_id = self.app_id.parse::<u64>().map_err(|_| conflict)?;
         let proof = proof_ruleset(app_id);
         let updates = proof_update_ruleset(app_id);
-        let read_ruleset = async |expected: &Value| -> Result<Option<u64>, Failure> {
+        let list_rulesets = async || -> Result<Vec<Value>, Failure> {
             let list: Vec<Value> = read(
                 self.request(Method::GET, &path)
                     .bearer_auth(&token)
@@ -1116,47 +1116,59 @@ impl GitHub {
             if list.len() >= 100 {
                 return Err(unavailable.into());
             }
-            let mut ids = Vec::new();
-            for row in list.iter().filter(|row| row["name"] == expected["name"]) {
-                let id = row["id"].as_u64().filter(|id| *id > 0).ok_or(conflict)?;
-                let rule: Value = read(
-                    self.request(Method::GET, &format!("{path}/{id}"))
-                        .bearer_auth(&token),
-                    StatusCode::OK,
+            Ok(list)
+        };
+        let read_ruleset =
+            async |expected: &Value, list: &[Value]| -> Result<Option<u64>, Failure> {
+                let mut ids = Vec::new();
+                for row in list.iter().filter(|row| row["name"] == expected["name"]) {
+                    let id = row["id"].as_u64().filter(|id| *id > 0).ok_or(conflict)?;
+                    let rule: Value = read(
+                        self.request(Method::GET, &format!("{path}/{id}"))
+                            .bearer_auth(&token),
+                        StatusCode::OK,
+                        unavailable,
+                    )
+                    .await?;
+                    if rule["id"] != id || !matches_proof_ruleset(&rule, expected) {
+                        return Err(conflict.into());
+                    }
+                    ids.push(id);
+                }
+                Ok(ids.into_iter().min())
+            };
+        let ensure_ruleset =
+            async |expected: &Value, list: &mut Vec<Value>| -> Result<u64, Failure> {
+                // A listed name can locate the next rule. Refresh a missing name
+                // before creating anything and always verify the live details.
+                if !list.iter().any(|row| row["name"] == expected["name"]) {
+                    *list = list_rulesets().await?;
+                }
+                if let Some(id) = read_ruleset(expected, list).await? {
+                    return Ok(id);
+                }
+                let created: Result<Value, Failure> = read(
+                    self.request(Method::POST, &path)
+                        .bearer_auth(&token)
+                        .json(expected),
+                    StatusCode::CREATED,
                     unavailable,
                 )
-                .await?;
-                if rule["id"] != id || !matches_proof_ruleset(&rule, expected) {
-                    return Err(conflict.into());
-                }
-                ids.push(id);
-            }
-            Ok(ids.into_iter().min())
-        };
-        let ensure_ruleset = async |expected: &Value| -> Result<u64, Failure> {
-            if let Some(id) = read_ruleset(expected).await? {
-                return Ok(id);
-            }
-            let created: Result<Value, Failure> = read(
-                self.request(Method::POST, &path)
-                    .bearer_auth(&token)
-                    .json(expected),
-                StatusCode::CREATED,
-                unavailable,
-            )
-            .await;
-            // Reconcile an ambiguous write by reading the actual rule. Preserve the
-            // original failure if GitHub cannot yet confirm the desired state.
-            read_ruleset(expected)
-                .await?
-                .ok_or_else(|| created.err().unwrap_or_else(|| unavailable.into()))
-        };
+                .await;
+                // Reconcile an ambiguous write by reading the actual rule. Preserve the
+                // original failure if GitHub cannot yet confirm the desired state.
+                *list = list_rulesets().await?;
+                read_ruleset(expected, list)
+                    .await?
+                    .ok_or_else(|| created.err().unwrap_or_else(|| unavailable.into()))
+            };
+        let mut list = Vec::new();
         let proof_id = if proof_gate {
-            Some(ensure_ruleset(&proof).await?)
+            Some(ensure_ruleset(&proof, &mut list).await?)
         } else {
             None
         };
-        let updates_id = ensure_ruleset(&updates).await?;
+        let updates_id = ensure_ruleset(&updates, &mut list).await?;
         let prefix = format!("repos/{}", repository.full_name);
         let (current, branch, rules): (Repository, Value, Vec<Value>) = tokio::try_join!(
             read(

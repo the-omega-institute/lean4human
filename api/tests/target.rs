@@ -1252,8 +1252,33 @@ async fn reviewed_publication_recovers_branch_and_merge_and_verifies_the_candida
     assert_eq!(fixture.mock.lock().await.target.head(), ADMITTED);
     fixture.service().resume(fixture.id).await.unwrap();
     fixture.assert_waiting_target().await;
-    fixture.mock.lock().await.target.publish_elaboration();
-    fixture.service().resume(fixture.id).await.unwrap();
+    {
+        let mut mock = fixture.mock.lock().await;
+        mock.target.publish_elaboration();
+        mock.lose_rule_response = true;
+    }
+    let (result, logs) = crate::logging::tests::capture(fixture.service().resume(fixture.id)).await;
+    result.unwrap();
+    let ruleset_path = format!("/repos/lean4human/{NAME}/rulesets");
+    let ruleset_calls: Vec<_> = logs
+        .iter()
+        .map(|record| &record["fields"])
+        .filter(|fields| fields["event"] == "operation_timing")
+        .filter_map(|fields| {
+            let suffix = fields["endpoint"].as_str()?.strip_prefix(&ruleset_path)?;
+            Some((fields["method"].as_str()?, suffix))
+        })
+        .collect();
+    // The mock stored the proof rule but lost its creation response. Reconcile
+    // both managed rules from one fresh listing and read each rule's details.
+    let creation = ruleset_calls
+        .iter()
+        .rposition(|call| *call == ("POST", ""))
+        .unwrap();
+    assert_eq!(
+        &ruleset_calls[creation + 1..],
+        &[("GET", ""), ("GET", "/24"), ("GET", "/25")]
+    );
     assert_eq!(fixture.saved().await.get_str("stage").unwrap(), "ready");
     fixture.finish(1).await;
 }
