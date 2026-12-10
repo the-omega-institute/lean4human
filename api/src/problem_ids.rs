@@ -1,10 +1,7 @@
-use crate::repository_policy::{self, IdentifierField};
+use crate::repository_policy::{self, IdentifierField, MAX_SLUG_BYTES};
+pub(crate) use crate::repository_policy::{valid_new_slug, MAX_ID_BYTES};
 use mongodb::bson::{doc, oid::ObjectId, Document};
 use time::{Date, Month, OffsetDateTime, Time};
-
-pub(crate) const MAX_ID_BYTES: usize = 100;
-const MAX_HEX_BYTES: usize = 16;
-const MAX_SLUG_BYTES: usize = MAX_ID_BYTES - "L4H-YYYYMMDD-HHMMSS--".len() - MAX_HEX_BYTES;
 
 // verus-boundary 2c435b9b4124c6fb9a59e8567a88703ccf93f5781826dd39402be011f65babff Encodes MongoDB's BSON predicate for assigned string identifiers.
 pub(crate) fn assigned_filter() -> Document {
@@ -149,9 +146,32 @@ mod tests {
     }
 
     #[test]
+    fn new_slugs_require_an_uppercase_initial_and_ascii_alphanumerics() {
+        for slug in ["A", "AddingZeroPreservesEveryNat", "OEISA380056Mod4"] {
+            assert!(valid_new_slug(slug), "{slug}");
+        }
+        for slug in [
+            "",
+            "123",
+            "2AdicNorm",
+            "lowercase",
+            "P-Implies-Q",
+            "A_B",
+            "A B",
+            "É",
+            "A中",
+        ] {
+            assert!(!valid_new_slug(slug), "{slug}");
+        }
+        assert!(valid_new_slug(&"A".repeat(63)));
+        assert!(!valid_new_slug(&"A".repeat(64)));
+    }
+
+    #[test]
     fn extends_the_same_draft_tail_and_preserves_utc_time() {
         let id = ObjectId::parse_str("6b0f5f7f0123456789abcdef").unwrap();
-        let slug = "x".repeat(MAX_SLUG_BYTES);
+        let slug = "X".repeat(MAX_SLUG_BYTES);
+        assert!(valid_new_slug(&slug));
         assert!(valid_slug(&slug));
         assert!(!valid_slug(&"x".repeat(MAX_SLUG_BYTES + 1)));
         let ids: Vec<_> = candidates(id, &slug).collect();
