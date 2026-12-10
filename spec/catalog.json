@@ -38,10 +38,12 @@
         "Delivery verifies the reviewed manuscript and Lean bytes at the actual problem repository revision. The existing maintenance PR and default-branch admission checks establish readiness. Direct submissions retain independent problem review. Proof or disproof requires a verified solution receipt.",
         "From their account users can read their own paper submissions, active assignments, review outcomes and issued problem IDs. A signed NyxID subject scopes the results. Submission channel and report timestamps are shown when recorded.",
         "Accepted contributions and confirmed corrections earn paper credit once. Each expired assignment issued under the two-hour policy deducts one credit exactly once. The balance can be negative. A phase change releases still-valid assignments without a deduction. A balance of at least three credits unlocks a second pending slot. A moderator with paper.moderate can return a round, downgrade or ban paper participation on evidence, and decide an appeal. Existing problem IDs and proof records are preserved.",
-        "Only the authenticated participant can inspect their credited rounds, adopted correction roles and applicable missed assignments. The private view explains the balance, pending submission limit and appeals. The public paper history continues to identify independent reviewers only in aggregate."
+        "Only the authenticated participant can inspect their credited rounds, adopted correction roles and applicable missed assignments. The private view explains the balance, pending submission limit and appeals. The public paper history continues to identify independent reviewers only in aggregate.",
+        "A caller with paper.moderate can follow a report in the frozen round evidence to a paginated list of that same account’s reports across papers. Include source identity, original SHA-256, round and report references without exposing the account key or other reviewers’ reports. For a cross-paper recurrent-quality downgrade the caller cites the target report and at least one independently checked report on a different paper from the same account. The service binds each citation to its stored source, rejects repeated papers and mismatched authors, and returns the citations with the personal case and its appeal."
       ],
       "evidence": [
         "https://github.com/the-omega-institute/lean4human/issues/616",
+        "https://github.com/the-omega-institute/lean4human/issues/787",
         "https://github.com/the-omega-institute/lean4human/issues/360",
         "https://github.com/the-omega-institute/lean4human/issues/383",
         "https://github.com/the-omega-institute/lean4human/issues/389",
