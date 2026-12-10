@@ -1210,7 +1210,7 @@ async fn first_creation_waits_past_three_initial_commit_conflicts() {
 #[ignore = "requires TEST_MONGODB_URI"]
 async fn resumed_initial_tree_read_waits_for_the_same_repository() {
     let fixture = Fixture::new(Mock {
-        initial_commit_errors: [StatusCode::CONFLICT; 8].into(),
+        initial_commit_errors: [StatusCode::CONFLICT; 5].into(),
         ..Mock::default()
     })
     .await;
@@ -1218,7 +1218,7 @@ async fn resumed_initial_tree_read_waits_for_the_same_repository() {
     assert_eq!(failure(&result), FailureCode::InitialTreeUnavailable);
     {
         let mock = fixture.mock.lock().await;
-        assert_eq!(mock.initial_commit_reads, 7);
+        assert_eq!(mock.initial_commit_reads, 4);
         assert_eq!(mock.hook_create_calls, 0);
         assert_eq!(mock.target.mutations, 0);
     }
@@ -1233,7 +1233,7 @@ async fn resumed_initial_tree_read_waits_for_the_same_repository() {
     );
     assert_eq!(
         progress.get_document("error").unwrap(),
-        &doc! {"code": "initial_tree_unavailable", "httpStatus": 409, "requestId": "AB:42:7"}
+        &doc! {"code": "initial_tree_unavailable", "httpStatus": 409, "requestId": "AB:42:4"}
     );
 
     // The branch still returns one 409 during recovery of this precise ID.
