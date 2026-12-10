@@ -2440,7 +2440,7 @@ async fn admin_publication(scenario: PublicationPath) {
                 ("head_sha", json!("invalid-head")),
                 ("head_repository", json!({"id":42})),
                 ("status", json!("in_progress")),
-                ("conclusion", json!("failure")),
+                ("conclusion", json!("cancelled")),
             ] {
                 let mut unrelated = skipped.clone();
                 unrelated["workflow_run"][field] = value;
@@ -2631,13 +2631,24 @@ async fn admin_publication(scenario: PublicationPath) {
             completed["workflow_run"]["event"] = json!("pull_request_target");
             completed["workflow_run"]["path"] = json!(".github/workflows/paper-proof.yml");
             completed["workflow_run"]["head_branch"] = json!(branch);
-            {
+            completed["workflow_run"]["id"] = example["run"]["id"].clone();
+            completed["workflow_run"]["run_attempt"] = example["run"]["run_attempt"].clone();
+            completed["workflow_run"]["workflow_id"] = json!(72);
+            completed["workflow_run"]["conclusion"] = example["run"]["conclusion"].clone();
+            let requests = {
                 let mut mock = github_state.lock().await;
+                completed["workflow_run"]["head_sha"] = json!(mock.target.review_pr().1);
                 mock.target.review_check_complete = true;
                 mock.target.review_check_failed = true;
                 mock.target.failed_run = example["run"]["id"].as_u64().unwrap();
                 mock.target.failed_log = "infrastructure failure".into();
-            }
+                mock.provider_requests
+            };
+            let mut stale = completed.clone();
+            stale["workflow_run"]["head_sha"] = json!(github::target_tests::REVIEW_PACKET);
+            assert_eq!(deliver(&restarted, &stale, secret).await, 202);
+            verify_pending_publishers(&restarted).await;
+            assert_eq!(github_state.lock().await.provider_requests, requests);
             assert_eq!(deliver(&restarted, &completed, secret).await, 202);
             verify_pending_publishers(&restarted).await;
             let state = &example["state"];

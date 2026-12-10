@@ -34,16 +34,17 @@ pub fn possible_workflow(path: Option<Workflow>, event: Option<Event>) -> bool {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(wake =>
-    ensures wake <==> completed && (succeeded || skipped) && exact_workflow && pull_target,
+    ensures wake <==> completed && (succeeded || skipped || failed) && exact_workflow && pull_target,
 ))]
 pub fn source_review_wakeup(
     completed: bool,
     succeeded: bool,
     skipped: bool,
+    failed: bool,
     exact_workflow: bool,
     pull_target: bool,
 ) -> bool {
-    completed && (succeeded || skipped) && exact_workflow && pull_target
+    completed && (succeeded || skipped || failed) && exact_workflow && pull_target
 }
 
 /// An outer None ignores the event. An inner None reconciles every open PR.

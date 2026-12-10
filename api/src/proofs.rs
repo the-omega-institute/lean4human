@@ -599,7 +599,7 @@ fn verify_signature(key: &hmac::Key, headers: &HeaderMap, body: &[u8]) -> Result
     hmac::verify(key, body, &signature).map_err(|_| BAD_SIGNATURE)
 }
 
-// verus-boundary 93b489eb9ebb989516e06c225a0694bcf20df78b77a174a1077c153ad60fb1ac Verifies the GitHub HMAC, supplies decoded workflow fields to source_review_wakeup and dispatches to the repository's existing inbox.
+// verus-boundary 2f32851914f0bfe62d6769c537464a84eb40fcd70a8ebea2d3c550b7b50c8a28 Verifies the GitHub HMAC, supplies decoded workflow fields to source_review_wakeup and dispatches to the repository's existing inbox.
 async fn webhook(State(app): State<App>, headers: HeaderMap, body: Bytes) -> Result<StatusCode> {
     let received = std::time::Instant::now();
     if body.len() > MAX_WORKFLOW_BODY {
@@ -651,6 +651,7 @@ async fn webhook(State(app): State<App>, headers: HeaderMap, body: Bytes) -> Res
         completed,
         successful,
         skipped,
+        run.conclusion.as_deref() == Some("failure"),
         run.path.as_deref() == Some(provisioning::PROOF_WORKFLOW),
         run.event.as_deref() == Some("pull_request_target"),
     );
