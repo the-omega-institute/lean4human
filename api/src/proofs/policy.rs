@@ -97,6 +97,28 @@ pub fn confirmed_source(stored: &String, computed: &String) -> bool {
     String::eq(stored, computed)
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(valid => ensures
+    valid == (repository == Some(actual_repository) && number == Some(actual_number) && actual_repository > 0 && actual_number > 0),
+))]
+pub fn attribution_source(
+    repository: Option<u64>,
+    number: Option<u64>,
+    actual_repository: u64,
+    actual_number: u64,
+) -> bool {
+    repository == Some(actual_repository)
+        && number == Some(actual_number)
+        && actual_repository > 0
+        && actual_number > 0
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(at => requires delay >= 0, ensures
+    at as int == if now as int + delay as int <= i64::MAX { now as int + delay as int } else { i64::MAX as int },
+))]
+pub fn attribution_retry_at(now: i64, delay: i64) -> i64 {
+    now.checked_add(delay).unwrap_or(i64::MAX)
+}
+
 pub enum SourceEvidence {
     Conflict,
     Exact,

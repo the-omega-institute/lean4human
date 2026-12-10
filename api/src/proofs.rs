@@ -953,7 +953,7 @@ async fn store_attempt(
     Ok(())
 }
 
-// verus-boundary 7890668876855e1d9a9b8c5dbcbe0dc8bfc7cd1ce643e5054f7fb6cef48f0c3f Starts accepted-solution recovery, GitHub pull-date recovery and the receipt inbox with Tokio.
+// verus-boundary 1d74c4661372a3d99ff9e773216814eb3a855cf67d0e9f3e77e81582cc2636ae Starts accepted-solution recovery, GitHub pull-date recovery and the receipt inbox with Tokio.
 pub(crate) async fn run_pending(app: &App) {
     if !app.problem_provisioner.configured() {
         std::future::pending::<()>().await;
@@ -964,8 +964,13 @@ pub(crate) async fn run_pending(app: &App) {
         }
     };
     let pr_dates = async {
-        if let Err(error) = recover_pr_creation_times(app, "https://api.github.com").await {
-            tracing::error!(event = "pull_creation_time_recovery_failed", code = error.1);
+        loop {
+            if let Err(error) =
+                recover_pr_attributions(app, "https://api.github.com", DateTime::now()).await
+            {
+                tracing::error!(event = "pull_attribution_recovery_failed", code = error.1);
+            }
+            tokio::time::sleep(Duration::from_millis(AUTHOR_RETRY_MS as u64)).await;
         }
     };
     tokio::join!(
@@ -1845,8 +1850,6 @@ pub(crate) struct ProofRecord {
     pull_request_created_at: Option<String>,
     #[serde(default, deserialize_with = "optional_attribution")]
     author: Option<ProofAuthor>,
-    #[serde(default, deserialize_with = "optional_attribution")]
-    author_retry_at: Option<DateTime>,
 }
 
 #[derive(Deserialize)]
@@ -1935,53 +1938,97 @@ struct GithubUser {
     login: String,
 }
 
-// verus-boundary 97b79ec4848c6739e79f21745db1e7ffca147dd10aee656347a730ba9856f648 Retrieves and deserializes a GitHub pull, checking its repository ID and requested pull number.
+// verus-boundary ff50bd669e594893a1ad1d81dbfcf5b802b1251b7c8d984798f484385eb90732 Retrieves and deserializes a GitHub pull, checking its repository ID and requested pull number.
 async fn checked_pull(
     http: &reqwest::Client,
     endpoint: &str,
     repository_id: &str,
     pull_request_number: &str,
-) -> std::result::Result<Option<GithubPull>, reqwest::Error> {
-    let pull: GithubPull = http
+) -> std::result::Result<Option<GithubPull>, (reqwest::Error, Option<i64>)> {
+    let response = http
         .get(endpoint)
         .header("User-Agent", "lean4human")
         .header("Accept", "application/vnd.github+json")
         .timeout(Duration::from_secs(2))
         .send()
-        .await?
-        .error_for_status()?
+        .await
+        .map_err(|e| (e, None))?;
+    let seconds = |header: &str| {
+        response
+            .headers()
+            .get(header)?
+            .to_str()
+            .ok()?
+            .parse::<i64>()
+            .ok()
+    };
+    let now = DateTime::now().timestamp_millis().div_euclid(1000);
+    let retry_at = crate::publication_policy::quota_deadline(
+        now,
+        seconds("retry-after"),
+        seconds("x-ratelimit-remaining") == Some(0),
+        seconds("x-ratelimit-reset"),
+    );
+    let pull: GithubPull = response
+        .error_for_status()
+        .map_err(|e| (e, retry_at))?
         .json()
-        .await?;
-    Ok((pull.base.repo.id.to_string() == repository_id
-        && pull.number.to_string() == pull_request_number)
-        .then_some(pull))
+        .await
+        .map_err(|e| (e, None))?;
+    Ok(policy::attribution_source(
+        repository_id.parse().ok(),
+        pull_request_number.parse().ok(),
+        pull.base.repo.id,
+        pull.number,
+    )
+    .then_some(pull))
 }
 
 impl GithubPull {
-    // verus-boundary f74888d85f2c912637ad68f1c1333dda6003836ccc0d0c5cd8e2ed9d695d06b6 Extracts a positive public GitHub user ID, login and creation timestamp from the decoded pull.
-    fn attribution(self) -> Option<(ProofAuthor, Option<String>)> {
-        let user = self.user?;
-        (user.id > 0 && !user.login.is_empty()).then(|| {
-            (
-                ProofAuthor {
-                    github_id: user.id.to_string(),
-                    login: user.login,
-                },
-                self.created_at,
-            )
+    // verus-boundary 252b0c65b5fd659ee9270bf70ba5d5346bff8c2e73626cf1a4a36e4153cd4a34 Extracts a positive public GitHub user ID, login and creation timestamp from the decoded pull.
+    fn attribution(&self) -> Option<ProofAuthor> {
+        let user = self.user.as_ref()?;
+        (user.id > 0 && !user.login.is_empty()).then(|| ProofAuthor {
+            github_id: user.id.to_string(),
+            login: user.login.clone(),
         })
     }
 }
 
-// verus-boundary 1f2bc98f1bf4ab26f5688603cd68e04e85ce0dd31a09eb393e4010b35ba5e92b Reads missing timestamps from MongoDB and asks GitHub for each bound pull's creation time.
-async fn recover_pr_creation_times(app: &App, api_origin: &str) -> Result<()> {
+// verus-boundary 57c6584c54cec403170a1fb31587f153b8e09421a0c1b22ce91d0dfc6ea518c0 Claims the one shared public-IP request window in MongoDB and selects a bounded group of verified PR identities with missing fields.
+async fn recover_pr_attributions(app: &App, api_origin: &str, now: DateTime) -> Result<()> {
     let records = app.store.proof_records().await?;
-    let missing = verified_proofs(doc! {"pullRequestCreatedAt": null});
+    let window = app.store.durable_collection("proofAttributionRecovery");
+    let retry_at = DateTime::from_millis(policy::attribution_retry_at(
+        now.timestamp_millis(),
+        AUTHOR_RETRY_MS,
+    ));
+    let claim = window
+        .update_one(
+            doc! {"_id":"public-pulls", "$or":[{"retryAt":null},{"retryAt":{"$lte":now}}]},
+            doc! {"$set":{"retryAt":retry_at}},
+        )
+        .upsert(true)
+        .await;
+    match claim {
+        Err(e) if store::duplicate_key(&e) => return Ok(()),
+        other => {
+            other?;
+        }
+    }
+    let missing = verified_proofs(doc! {"$or":[{"author":null},{"pullRequestCreatedAt":null}]});
     let mut pairs = records.aggregate([
-        doc! {"$match": &missing},
-        doc! {"$group": {"_id": {"repositoryId": "$repositoryId", "pullRequestNumber": "$pullRequestNumber"}}},
+        doc! {"$match":&missing},
+        doc! {"$group":{"_id":{"repositoryId":"$repositoryId","pullRequestNumber":"$pullRequestNumber"},
+            "retryAt":{"$max":"$authorRetryAt"}}},
+        doc! {"$match":{"$or":[{"retryAt":null},{"retryAt":{"$lte":now}}]}},
+        doc! {"$sort":{"retryAt":1,"_id":1}}, doc! {"$limit":8},
     ]).await?;
     while let Some(row) = pairs.try_next().await? {
+        // A paused process can wake after its original public-IP window has expired.
+        if DateTime::now() >= retry_at {
+            break;
+        }
         let pair = row.get_document("_id").map_err(|_| BAD_REGISTRY)?;
         let repository = pair.get_str("repositoryId").map_err(|_| BAD_REGISTRY)?;
         let number = pair
@@ -1990,113 +2037,99 @@ async fn recover_pr_creation_times(app: &App, api_origin: &str) -> Result<()> {
         if !decimal(repository) || !decimal(number) {
             continue;
         }
+        let mut filter = missing.clone();
+        filter.extend(pair.clone());
+        if records
+            .update_many(filter.clone(), doc! {"$max":{"authorRetryAt":retry_at}})
+            .await?
+            .matched_count
+            == 0
+        {
+            continue;
+        }
         let endpoint = format!("{api_origin}/repositories/{repository}/pulls/{number}");
-        let pull = match checked_pull(&app.http, &endpoint, repository, number).await {
-            Ok(pull) => pull,
-            Err(error) => {
+        match checked_pull(&app.http, &endpoint, repository, number).await {
+            Ok(Some(pull)) => save_pr_attribution(app, filter, pull).await?,
+            Ok(None) => {}
+            Err((e, deadline)) => {
                 tracing::warn!(
-                    event = "pull_creation_time_lookup_failed",
-                    upstream_status = error.status().map(|s| s.as_u16())
+                    event = "pull_attribution_lookup_failed",
+                    upstream_status = e.status().map(|s| s.as_u16())
                 );
                 if matches!(
-                    error.status(),
+                    e.status(),
                     Some(StatusCode::FORBIDDEN | StatusCode::TOO_MANY_REQUESTS)
                 ) {
+                    let until = deadline
+                        .map(|s| s.saturating_mul(1000))
+                        .unwrap_or_else(|| now.timestamp_millis().saturating_add(3_600_000));
+                    window
+                        .update_one(
+                            doc! {"_id":"public-pulls"},
+                            doc! {"$max":{"retryAt":DateTime::from_millis(until)}},
+                        )
+                        .await?;
                     break;
                 }
-                continue;
             }
-        };
-        if let Some(created_at) = pull.and_then(|pull| pull.created_at) {
-            let mut filter = missing.clone();
-            filter.extend(pair.clone());
-            let marker = ObjectId::new();
-            records
-                .update_many(
-                    filter,
-                    doc! {"$set": {"pullRequestCreatedAt": created_at,
-                    "catalogAttributionPending":marker}},
-                )
-                .await?;
-            problems::public_evidence::repair_attributions(
-                &app.store,
-                doc! {"catalogAttributionPending": marker},
-            )
-            .await?;
         }
     }
     Ok(())
 }
 
-// verus-boundary 6a80b2e74cf8978da9b675730cfffb8376b26cc56b9d34a8ed514498ef712527 Claims the MongoDB author retry, fetches GitHub attribution, and returns the ID actually updated by the database.
-async fn refresh_author(
-    records: &Collection<ProofRecord>,
-    http: &reqwest::Client,
-    endpoint: &str,
-    registration: &Registration,
-    proof: &mut ProofRecord,
-    now: DateTime,
-) -> Option<ObjectId> {
-    let mut filter = proof.verdict.filter(registered_proofs(
-        registration.proof_filter(),
-        &registration.problem_id,
-    ));
-    filter.extend(doc! {
-        "proofSha": &proof.proof_sha,
-        "pullRequestNumber": &proof.pull_request_number,
-        "author": null
-    });
-    let mut claim = filter.clone();
-    claim.insert(
-        "$or",
-        [
-            doc! {"authorRetryAt": null},
-            doc! {"authorRetryAt": {"$lte": now}},
-        ],
-    );
-    let retry_at = DateTime::from_millis(now.timestamp_millis() + AUTHOR_RETRY_MS);
-    if !records
-        .update_one(claim, doc! {"$set": {"authorRetryAt": retry_at}})
-        .await
-        .is_ok_and(|update| update.matched_count == 1)
-    {
-        return None;
+// verus-boundary a322913f2dcedabc8889fdb3c71143673b06cd9e68e54d8ce7ba8fe1a5dc49a4 Fills only missing fields of the exact verified receipts, repairs the public catalog, and signals affected accepted-solution consumers.
+async fn save_pr_attribution(app: &App, mut filter: Document, pull: GithubPull) -> Result<()> {
+    let mut fields = Document::new();
+    if let Some(author) = pull.attribution() {
+        fields.insert(
+            "author",
+            serialize_to_document(&author).map_err(|_| BAD_REGISTRY)?,
+        );
     }
-    let number = proof.pull_request_number.as_deref()?;
-    if let Some((author, created_at)) =
-        checked_pull(http, endpoint, &registration.repository_id, number)
-            .await
-            .ok()
-            .flatten()
-            .and_then(GithubPull::attribution)
-    {
-        let mut changed = None;
-        if let Ok(author_doc) = serialize_to_document(&author) {
-            let mut attribution =
-                doc! {"author": author_doc, "catalogAttributionPending":ObjectId::new()};
-            if let Some(created_at) = created_at {
-                attribution.insert("pullRequestCreatedAt", &created_at);
-                proof.pull_request_created_at = Some(created_at);
-            }
-            changed = records
-                .clone_with_type::<Document>()
-                .find_one_and_update(
-                    filter,
-                    doc! {
-                        "$set": attribution,
-                        "$unset": {"authorRetryAt": ""}
-                    },
-                )
-                .projection(doc! {"_id": 1})
-                .await
-                .ok()
-                .flatten()
-                .and_then(|row| row.get_object_id("_id").ok());
-        }
-        proof.author = Some(author);
-        return changed;
+    if let Some(date) = pull.created_at {
+        fields.insert("pullRequestCreatedAt", date);
     }
-    None
+    if fields.is_empty() {
+        return Ok(());
+    }
+    let marker = ObjectId::new();
+    let mut set = doc! {"catalogAttributionPending":marker};
+    let mut absent = Vec::new();
+    for (name, value) in &fields {
+        absent.push(doc! {name:null});
+        set.insert(
+            name,
+            doc! {"$ifNull":[format!("${name}"),{"$literal":value}]},
+        );
+    }
+    filter.insert("$or", absent);
+    let records = app.store.proof_records().await?;
+    records.update_many(filter, vec![doc! {"$set":set},
+        doc! {"$set":{"authorRetryAt":{"$cond":[{"$and":[{"$ne":[{"$ifNull":["$author",null]},null]},
+            {"$ne":[{"$ifNull":["$pullRequestCreatedAt",null]},null]}]},"$$REMOVE","$authorRetryAt"]}}}
+    ]).await?;
+    let selected = doc! {"catalogAttributionPending":marker};
+    let ids = records.distinct("_id", selected.clone()).await?;
+    problems::public_evidence::repair_attributions(&app.store, selected).await?;
+    let mut accepted = app
+        .store
+        .problems()
+        .await?
+        .find(doc! {"acceptedSolution.proofId":{"$in":ids}})
+        .projection(doc! {"problemId":1})
+        .await?;
+    let mut changed = false;
+    while let Some(problem) = accepted.try_next().await? {
+        honors_projection::changed(app, problem.get_str("problemId").map_err(|_| BAD_REGISTRY)?)
+            .await;
+        changed = true;
+    }
+    if changed {
+        app.public_stats
+            .changed(crate::stats_redis::FeedKind::Ledger)
+            .await;
+    }
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -2211,7 +2244,7 @@ fn identifier_collation() -> Collation {
     Collation::builder().locale("simple").build()
 }
 
-// verus-boundary 0be32167455ad839f9c19dacd78d19aa1affe12a5fa83f4a5ccc85228c1f19e8 Queries a page of verified MongoDB receipts and notifies public views when GitHub attribution was persisted for the accepted receipt.
+// verus-boundary 02aa49130d5a1ae07c59c652356ef31ad8ecb18b1ccc4aec25eea07bcb92d734 Queries a page of verified MongoDB receipts with the locally persisted author and PR time.
 async fn history(
     State(app): State<App>,
     Path(identifier): Path<String>,
@@ -2264,33 +2297,6 @@ async fn history(
         .await?;
     let next_cursor = crate::pagination::retain_page(&mut proofs, PAGE_SIZE)
         .map(|last| proofs[last].proof_sha.clone());
-
-    let now = DateTime::now();
-    let slug = repository_url.path().trim_start_matches('/');
-    if let Some(proof) = proofs.iter_mut().find(|proof| {
-        proof.author.is_none()
-            && proof.pull_request_number.as_deref().is_some_and(decimal)
-            && proof.author_retry_at.is_none_or(|retry_at| retry_at <= now)
-    }) {
-        let number = proof.pull_request_number.as_deref().ok_or(BAD_REGISTRY)?;
-        let endpoint = format!("https://api.github.com/repos/{slug}/pulls/{number}");
-        let accepted = problem
-            .get_document("acceptedSolution")
-            .ok()
-            .and_then(|row| row.get_object_id("proofId").ok());
-        let changed =
-            refresh_author(records, &app.http, &endpoint, &registration, proof, now).await;
-        if let Some(id) = changed {
-            problems::public_evidence::repair_attributions(&app.store, doc! {"_id":id}).await?;
-        }
-        if changed.is_some_and(|id| Some(id) == accepted) {
-            tokio::join!(
-                honors_projection::changed(&app, &registration.problem_id),
-                app.public_stats
-                    .changed(crate::stats_redis::FeedKind::Ledger)
-            );
-        }
-    }
 
     Ok(Json(History {
         status,
@@ -2421,7 +2427,7 @@ fn receipt_id(value: &str) -> bool {
     policy::evidence_id(policy::EvidenceId::Archived, value)
 }
 
-// verus-boundary 4d89152576b6571ac25936fce0dbb7f1a9e5e1db8319b025cf3af2adc9efd058 Decodes mixed historical BSON integer types, citation and evidence, using the verified verdict and ID parsers.
+// verus-boundary 03d250dd0a3742aa371e269815b0a0e867557e977c88c022a006b9d054cf862c Decodes mixed historical BSON integer types, citation and evidence, using the verified verdict and ID parsers.
 fn verified_row(row: &Document) -> Option<AcceptedProofRow> {
     let id = row.get_object_id("_id").ok()?;
     let verdict = policy::parse_verdict(row.get_str("verdict").ok()?)?;
@@ -2475,7 +2481,6 @@ fn verified_row(row: &Document) -> Option<AcceptedProofRow> {
             pull_request_number: text("pullRequestNumber"),
             pull_request_created_at,
             author,
-            author_retry_at: None,
         },
     })
 }
@@ -2624,7 +2629,7 @@ impl CatalogRow {
         problems::repository_url(text)
     }
 
-    // verus-boundary d5a7da03377dd96723d50a4b2ef7369040399891d10e5ebbe40795f21966af64 Serializes the problem projection, receipt and accepted author into the durable honors row.
+    // verus-boundary 70842930a3d51d13a6380aadfbdecbb6bf564abdb47c8f46f7e0f4f8d8619bb4 Serializes the problem projection, receipt and accepted author into the durable honors row.
     pub(crate) fn materialized_fields(&self) -> Option<Value> {
         let receipt = self.accepted.as_ref()?;
         let author = receipt.author()?;
@@ -2633,7 +2638,6 @@ impl CatalogRow {
         };
         let classification = projected_category(&self.problem);
         fields.remove("author");
-        fields.remove("authorRetryAt");
         fields.extend([
             ("githubId".into(), json!(author.github_id)),
             ("login".into(), json!(author.login)),

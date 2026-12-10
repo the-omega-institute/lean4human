@@ -173,12 +173,12 @@ async fn github_pull_author_comes_from_the_base_repository_and_survives_closed_p
     let (base, mock) = mock_pull().await;
     let http = reqwest::Client::new();
     let endpoint = format!("{base}/pulls/25");
-    let (author, created_at) = checked_pull(&http, &endpoint, REPOSITORY, "25")
+    let pull = checked_pull(&http, &endpoint, REPOSITORY, "25")
         .await
         .unwrap()
-        .unwrap()
-        .attribution()
         .unwrap();
+    let author = pull.attribution().unwrap();
+    let created_at = pull.created_at;
     assert_eq!(
         (author.github_id.as_str(), author.login.as_str()),
         (AUTHOR, "fork-author")
@@ -197,6 +197,7 @@ async fn github_pull_author_comes_from_the_base_repository_and_survives_closed_p
             .await
             .err()
             .unwrap()
+            .0
             .status(),
         Some(StatusCode::NOT_FOUND),
     );
@@ -210,10 +211,15 @@ async fn mock_pull() -> (String, tokio::task::JoinHandle<()>) {
     let mock = tokio::spawn(async move {
         axum::serve(
             listener,
-            Router::new().route(
-                "/pulls/25",
-                get(|| async { Json(serde_json::from_str::<Value>(PULL).unwrap()) }),
-            ),
+            Router::new()
+                .route(
+                    "/pulls/25",
+                    get(|| async { Json(serde_json::from_str::<Value>(PULL).unwrap()) }),
+                )
+                .route(
+                    &format!("/repositories/{REPOSITORY}/pulls/25"),
+                    get(|| async { Json(serde_json::from_str::<Value>(PULL).unwrap()) }),
+                ),
         )
         .await
         .unwrap();
@@ -1033,73 +1039,97 @@ async fn check_interrupted_decision(
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
 async fn attribution_can_arrive_later_without_changing_proof_identity() {
-    let app = app(&mongo_settings()).await;
-    let registration = Registration::read(&ready_problem(CANONICAL_ID)).unwrap();
-    let records = app.store.proof_records().await.unwrap();
-    let mut verified = registration.proof_filter();
-    verified.extend(doc! {
-        "verdict": "proved",
-        "proofSha": PROOF,
-        "runId": RUN_ID,
-        "runAttempt": 1_i64,
-        "pullRequestNumber": "25",
-        "receiptEvidence": verified_receipt_fixture(),
-    });
-    app.store
-        .db
-        .collection::<Document>("proofRecords")
-        .insert_one(verified)
+    let portal = app(&mongo_settings()).await;
+    let mut problem = ready_problem(CANONICAL_ID);
+    problem.insert("_id", ObjectId::new());
+    portal
+        .store
+        .problems()
+        .await
+        .unwrap()
+        .insert_one(&problem)
         .await
         .unwrap();
-    let filter = registration.proof_filter();
-    let mut proof = records.find_one(filter.clone()).await.unwrap().unwrap();
+    let registration = Registration::read(&problem).unwrap();
+    let mut binding = registration.proof_filter();
+    binding.insert("problemId", CANONICAL_ID);
+    portal
+        .store
+        .insert_verified_proof(
+            binding.clone(),
+            doc! {
+                "problemId":CANONICAL_ID,"verdict":"proved","proofSha":PROOF,"runId":RUN_ID,"runAttempt":1_i64,
+                "pullRequestNumber":"25","receiptEvidence":verified_receipt_fixture()
+            },
+        )
+        .await
+        .unwrap();
+    let id = portal
+        .store
+        .db
+        .collection::<Document>("proofRecords")
+        .find_one(binding.clone())
+        .await
+        .unwrap()
+        .unwrap()
+        .get_object_id("_id")
+        .unwrap();
+    problems::public_evidence::publish(
+        portal.store.problems().await.unwrap(),
+        doc! {"problemId":CANONICAL_ID},
+        doc! {"$set":{"acceptedSolution":{"proofId":id,"mergeSha":DISPROOF}}},
+        ReturnDocument::After,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let path = format!("/api/v1/problems/{CANONICAL_ID}/proofs");
+    let before = futures_util::future::join_all((0..8).map(|_| read(&portal, &path))).await;
+    assert!(before
+        .iter()
+        .all(|(status, body)| *status == StatusCode::OK && body["proofs"][0]["author"].is_null()));
     let (base, mock) = mock_pull().await;
     let now = DateTime::now();
-    let endpoint = format!("{base}/pulls/25");
-    refresh_author(
-        records,
-        &app.http,
-        &format!("{base}/missing"),
-        &registration,
-        &mut proof,
-        now,
-    )
-    .await;
-    assert!(proof.author.is_none());
-
-    refresh_author(
-        records,
-        &app.http,
-        &endpoint,
-        &registration,
-        &mut proof,
-        now,
-    )
-    .await;
-    assert!(proof.author.is_none());
-
+    recover_pr_attributions(&portal, &format!("{base}/missing"), now)
+        .await
+        .unwrap();
+    recover_pr_attributions(&portal, &base, now).await.unwrap();
+    assert!(read(&portal, &path).await.1["proofs"][0]["author"].is_null());
     let later = DateTime::from_millis(now.timestamp_millis() + AUTHOR_RETRY_MS);
-    refresh_author(
-        records,
-        &app.http,
-        &endpoint,
-        &registration,
-        &mut proof,
-        later,
-    )
-    .await;
-    let persisted = records.find_one(filter).await.unwrap().unwrap();
-    assert_eq!(persisted.author.unwrap().github_id, AUTHOR);
+    recover_pr_attributions(&portal, &base, later)
+        .await
+        .unwrap();
+    let history = read(&portal, &path).await.1;
+    assert_eq!(history["proofs"][0]["proofSha"], PROOF);
+    assert_eq!(history["proofs"][0]["author"]["githubId"], AUTHOR);
     assert_eq!(
-        persisted.pull_request_created_at.as_deref(),
-        Some("2026-11-28T04:05:06Z")
+        history["proofs"][0]["pullRequestCreatedAt"],
+        "2026-11-28T04:05:06Z"
     );
-    assert_eq!(persisted.proof_sha, PROOF);
-    assert_eq!(persisted.run_attempt, Some(1));
-    assert!(persisted.author_retry_at.is_none());
+    let refreshed = portal
+        .store
+        .problems()
+        .await
+        .unwrap()
+        .find_one(doc! {"problemId":CANONICAL_ID})
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        refreshed
+            .get_document("publicEvidence")
+            .unwrap()
+            .get_document("acceptedProof")
+            .unwrap()
+            .get_document("author")
+            .unwrap()
+            .get_str("githubId")
+            .unwrap(),
+        AUTHOR
+    );
     mock.abort();
     assert!(mock.await.unwrap_err().is_cancelled());
-    app.store.db.drop().await.unwrap();
+    portal.store.db.drop().await.unwrap();
 }
 
 #[tokio::test]
@@ -1124,7 +1154,8 @@ async fn recovery_fills_only_missing_dates_once_per_verified_pr() {
         });
         row
     };
-    let proof = row(1, "25");
+    let mut proof = row(1, "25");
+    proof.remove("author");
     let mut disproof = row(2, "25");
     disproof.insert("verdict", "disproved");
     let mut dated = row(3, "25");
@@ -1149,11 +1180,26 @@ async fn recovery_fills_only_missing_dates_once_per_verified_pr() {
         }),
     );
     let mock = tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
-    recover_pr_creation_times(&app, &origin).await.unwrap();
+    let now = DateTime::now();
+    let (a, b) = tokio::join!(
+        recover_pr_attributions(&app, &origin, now),
+        recover_pr_attributions(&app, &origin, now)
+    );
+    a.unwrap();
+    b.unwrap();
     assert_eq!(calls.load(Ordering::Relaxed), 2);
     for (i, mut expected) in original.into_iter().enumerate() {
         if i < 2 {
             expected.insert("pullRequestCreatedAt", "2026-11-28T04:05:06Z");
+        }
+        if i == 0 {
+            expected.insert("author", doc! {"githubId":AUTHOR,"login":"fork-author"});
+        }
+        if i == 4 {
+            expected.insert(
+                "authorRetryAt",
+                DateTime::from_millis(now.timestamp_millis() + AUTHOR_RETRY_MS),
+            );
         }
         let actual = records
             .find_one(doc! {"_id": expected.get("_id").unwrap()})
@@ -1162,7 +1208,15 @@ async fn recovery_fills_only_missing_dates_once_per_verified_pr() {
             .unwrap();
         assert_eq!(actual, expected);
     }
-    recover_pr_creation_times(&app, &origin).await.unwrap();
+    recover_pr_attributions(&app, &origin, now).await.unwrap();
+    assert_eq!(calls.load(Ordering::Relaxed), 2);
+    recover_pr_attributions(
+        &app,
+        &origin,
+        DateTime::from_millis(now.timestamp_millis() + AUTHOR_RETRY_MS),
+    )
+    .await
+    .unwrap();
     assert_eq!(calls.load(Ordering::Relaxed), 3); // only the previously mismatched PR is still missing
     mock.abort();
     assert!(mock.await.unwrap_err().is_cancelled());
