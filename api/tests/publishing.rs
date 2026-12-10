@@ -51,8 +51,34 @@ fn review_evidence(excerpt: &str) -> Value {
     })
 }
 
+// Run the router in its own task, as a server would. The publication scenario
+// can then wait without adding its full stack frame to the handler's call stack.
+async fn admin_request(
+    app: &App,
+    method: M,
+    path: &str,
+    headers: &HeaderMap,
+    body: Value,
+    status: u16,
+) -> Value {
+    let app = app.clone();
+    let path = path.to_owned();
+    let headers = headers.clone();
+    tokio::spawn(async move { expect(&app, method, &path, &headers, body, status).await })
+        .await
+        .unwrap()
+}
+
+async fn verify_pending_publishers(app: &App) {
+    let app = app.clone();
+    tokio::spawn(async move { app.problem_provisioner.verify_pending_publishers().await })
+        .await
+        .unwrap()
+        .unwrap();
+}
+
 async fn publish_revision(a: &App, h: &HeaderMap, path: &str, revision: i64, status: u16) -> Value {
-    expect(a, M::POST, path, h, json!({"revision": revision}), status).await
+    admin_request(a, M::POST, path, h, json!({"revision": revision}), status).await
 }
 
 fn enable_proxy(env: &mut Settings) {
@@ -1571,6 +1597,7 @@ enum PublicationPath {
 }
 
 async fn admin_publication(scenario: PublicationPath) {
+    use self::admin_request as expect;
     use crate::provisioning::tests as github;
     use github::target_tests::{BOUND, STATEMENT};
     use tokio::sync::Mutex as AsyncMutex;
@@ -2522,8 +2549,9 @@ async fn admin_publication(scenario: PublicationPath) {
             assert_eq!(wait.get_i64("pull").unwrap(), 3);
             let requests = github_state.lock().await.provider_requests;
             let replica = connect().await;
-            Box::pin(replica.problem_provisioner.resume_paper(object))
+            tokio::spawn(async move { replica.problem_provisioner.resume_paper(object).await })
                 .await
+                .unwrap()
                 .unwrap();
             assert_eq!(github_state.lock().await.provider_requests, requests);
             // An acknowledged redelivery and a delayed event for a superseded head need no GitHub read.
@@ -2611,11 +2639,7 @@ async fn admin_publication(scenario: PublicationPath) {
                 mock.target.failed_log = "infrastructure failure".into();
             }
             assert_eq!(deliver(&restarted, &completed, secret).await, 202);
-            restarted
-                .problem_provisioner
-                .verify_pending_publishers()
-                .await
-                .unwrap();
+            verify_pending_publishers(&restarted).await;
             let state = &example["state"];
             records
                 .update_one(
@@ -2762,7 +2786,9 @@ async fn admin_publication(scenario: PublicationPath) {
                     mock.target.failed_run = 0;
                     mock.target.review_check_failed = false;
                 }
-                let stale = restarted.problem_provisioner.resume(id);
+                let stale_app = restarted.clone();
+                let stale =
+                    tokio::spawn(async move { stale_app.problem_provisioner.resume(id).await });
                 let correct = async {
                     // An already-running admission has fetched successful job evidence.
                     // A newer failed attempt is now the current evidence for correction.
@@ -2778,7 +2804,7 @@ async fn admin_publication(scenario: PublicationPath) {
                 };
                 let (old_admission, response) = tokio::join!(stale, correct);
                 assert!(matches!(
-                    old_admission,
+                    old_admission.unwrap(),
                     Err(crate::provisioning::ResumeError::Changed)
                 ));
                 assert!(github_state.lock().await.target.original_review_is_open());
@@ -2983,11 +3009,7 @@ async fn admin_publication(scenario: PublicationPath) {
             mock.target.reject_review_merge = scenario == PublicationPath::SourceReview;
         }
         assert_eq!(deliver(&restarted, &completed, secret).await, 202);
-        restarted
-            .problem_provisioner
-            .verify_pending_publishers()
-            .await
-            .unwrap();
+        verify_pending_publishers(&restarted).await;
         if scenario == PublicationPath::SourceReview {
             let rejected = expect(&restarted, M::GET, &path, &h, Value::Null, 200).await;
             assert_eq!(rejected["stage"], "failed");
@@ -3000,11 +3022,7 @@ async fn admin_publication(scenario: PublicationPath) {
                 mock.target.source_commit_reads
             };
             assert_eq!(deliver(&restarted, &completed, secret).await, 202);
-            restarted
-                .problem_provisioner
-                .verify_pending_publishers()
-                .await
-                .unwrap();
+            verify_pending_publishers(&restarted).await;
             let landed = expect(&restarted, M::GET, &path, &h, Value::Null, 200).await;
             assert_eq!(landed["stage"], "provisioning");
             assert_eq!(landed["provisioning"]["step"], "awaiting_target");
@@ -3015,11 +3033,7 @@ async fn admin_publication(scenario: PublicationPath) {
         }
         github_state.lock().await.target.publish_elaboration();
         assert_eq!(deliver(&restarted, &event, secret).await, 202);
-        restarted
-            .problem_provisioner
-            .verify_pending_publishers()
-            .await
-            .unwrap();
+        verify_pending_publishers(&restarted).await;
         let ready = expect(&restarted, M::GET, &path, &h, Value::Null, 200).await;
         assert_eq!(ready["stage"], "ready", "{ready}");
         if scenario == PublicationPath::SourceReview {
@@ -3230,11 +3244,7 @@ async fn admin_publication(scenario: PublicationPath) {
                 let recovered = recovered.clone();
                 async move {
                     assert_eq!(deliver(&restarted, &input, secret).await, 202);
-                    restarted
-                        .problem_provisioner
-                        .verify_pending_publishers()
-                        .await
-                        .unwrap();
+                    verify_pending_publishers(&restarted).await;
                     assert_eq!(
                         expect(&restarted, M::GET, &path, &h, Value::Null, 200).await,
                         recovered
@@ -3414,11 +3424,7 @@ async fn admin_publication(scenario: PublicationPath) {
             let tokens = github_state.lock().await.target_read_tokens;
             assert_eq!(deliver(&restarted, &event, secret).await, 204);
             assert_eq!(deliver(&restarted, &old_head, secret).await, 204);
-            restarted
-                .problem_provisioner
-                .verify_pending_publishers()
-                .await
-                .unwrap();
+            verify_pending_publishers(&restarted).await;
             assert_eq!(github_state.lock().await.target_read_tokens, tokens);
             expect(&restarted, M::GET, &path, &h, Value::Null, 200).await
         };
@@ -3583,11 +3589,7 @@ async fn admin_publication(scenario: PublicationPath) {
         restarted.store.db.drop().await.unwrap();
         return;
     }
-    restarted
-        .problem_provisioner
-        .verify_pending_publishers()
-        .await
-        .unwrap();
+    verify_pending_publishers(&restarted).await;
     let second_ready = expect(&restarted, M::GET, &second_path, &h, Value::Null, 200).await;
     assert_eq!(second_ready["stage"], "ready");
     assert_eq!(second_ready["problemId"], second_name);
@@ -3699,10 +3701,7 @@ async fn exercise_public_stats(
         )
         .await;
     assert_eq!(cached["problems"], json!([]));
-    app.problem_provisioner
-        .verify_pending_publishers()
-        .await
-        .unwrap();
+    verify_pending_publishers(app).await;
     let committed = Instant::now();
     tokio::join!(
         visible(
@@ -3824,8 +3823,14 @@ async fn deliver(app: &App, event: &Value, secret: &str) -> u16 {
         format!("sha256={digest}").parse().unwrap(),
     );
     headers.insert("x-github-event", "workflow_run".parse().unwrap());
-    call(app, M::POST, "/api/github/webhook", headers, event.clone())
-        .await
-        .0
-        .as_u16()
+    let app = app.clone();
+    let event = event.clone();
+    tokio::spawn(async move {
+        call(&app, M::POST, "/api/github/webhook", headers, event)
+            .await
+            .0
+            .as_u16()
+    })
+    .await
+    .unwrap()
 }
