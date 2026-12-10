@@ -10,6 +10,7 @@ const CLAIM: &str = "/api/v1/papers/review-task";
 const CAST: &str = "/api/v1/papers/reviews";
 const PAPERS: &str = "/api/v1/papers";
 const MINE: &str = "/api/v1/account/papers";
+const POLICY_ADMIN: &str = "c22978dc-3e07-4261-9f09-37de3752d92a";
 fn agent(name: &str) -> HeaderMap {
     let claims = json!({"iss":"https://issuer.test","aud":"portal","sub":name,"nyx_service_id":"service",
         "iat":now(),"exp":now()+60,"jti":ObjectId::new().to_hex()});
@@ -30,8 +31,20 @@ async fn fixture_on(mut env: Settings) -> (App, MockServer) {
         Router::new()
             .route("/keys", get(jwks))
             .route(
+                "/api/v1/users/me",
+                get(|| async { Json(json!({"id":POLICY_ADMIN,"user_type":"person","is_active":true})) }),
+            )
+            .route(
+                "/api/v1/orgs/portal/members/{subject}/authorization",
+                get(|| async { Json(json!({"user_id":POLICY_ADMIN,"role":"admin","revoked_at":null})) }),
+            )
+            .route(
                 "/api/v1/users/me/authorization",
-                get(|| async { Json(json!({"id":"moderator","is_active":true})) }),
+                get(|headers: HeaderMap| async move {
+                    let personal = headers.get("authorization").and_then(|h| h.to_str().ok())
+                        .is_some_and(|token| token.starts_with("Bearer ey"));
+                    Json(json!({"id":if personal { POLICY_ADMIN } else { "moderator" },"is_active":true}))
+                }),
             )
             .route(
                 "/api/v1/orgs/portal/authorization",
@@ -1980,5 +1993,182 @@ async fn automatic_review_source_expired_ticket_is_not_evidence() {
         paper_standing(&app, "reader").await,
         json!({"restriction":"normal","cases":[]})
     );
+    app.store.db.drop().await.unwrap();
+}
+
+fn policy_admin() -> HeaderMap {
+    let mut headers = agent(POLICY_ADMIN);
+    let delegation = signed(&json!({
+        "iss":"https://issuer.test","aud":"https://issuer.test","sub":POLICY_ADMIN,
+        "exp":now()+60,"iat":now(),"token_type":"access","delegated":true,
+        "delegation_origin":"service","scope":"account:read"
+    }));
+    headers.insert("x-nyxid-delegation-token", delegation.parse().unwrap());
+    headers
+}
+
+async fn submit_source_incident(app: &App, reader: &str, digit: char) {
+    let task = source_task(app, digit, &format!("policy-{digit}"), reader).await;
+    let mut report = ballot(&task);
+    report["sourceSha256"] = json!("9".repeat(64));
+    let reply = expect(app, M::POST, CAST, &agent(reader), report, 400).await;
+    assert_eq!(reply["error"], "paper_review_source_contradiction");
+    withdraw_task(app, &task).await;
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn governance_policy_audits_concurrent_edits_and_freezes_each_case() {
+    const POLICY: &str = "/api/v1/admin/papers/governance-policy";
+    let (app, upstream) = fixture().await;
+    let mut env = mongo_settings();
+    env.insert("MONGODB_DATABASE".into(), app.store.db.name().to_owned());
+    let (replica, upstream2) = fixture_on(env).await;
+    for (service, identity) in [(&app, &upstream), (&replica, &upstream2)] {
+        assert!(service
+            .browser
+            .as_ref()
+            .unwrap()
+            .provider
+            .set(Provider {
+                issuer: "https://issuer.test".into(),
+                authorization_endpoint: identity.url.join("authorize").unwrap(),
+                token_endpoint: identity.url.join("token").unwrap(),
+                jwks_uri: identity.url.join("keys").unwrap(),
+                introspection_endpoint: None,
+            })
+            .is_ok());
+    }
+    expect(&app, M::GET, POLICY, &HeaderMap::new(), Value::Null, 401).await;
+    expect(&app, M::GET, POLICY, &moderator(), Value::Null, 403).await;
+    let catalog = expect(
+        &app,
+        M::GET,
+        "/api/nyxid/openapi.json",
+        &HeaderMap::new(),
+        Value::Null,
+        200,
+    )
+    .await;
+    for (suffix, method, operation) in [
+        ("", "get", "readPaperGovernancePolicy"),
+        ("", "put", "updatePaperGovernancePolicy"),
+        ("/history", "get", "listPaperGovernancePolicyHistory"),
+        ("/preview", "get", "previewPaperGovernancePolicy"),
+    ] {
+        assert_eq!(
+            catalog["paths"][format!("{POLICY}{suffix}")][method]["operationId"],
+            operation
+        );
+    }
+    let admin_read = expect(&app, M::GET, POLICY, &policy_admin(), Value::Null, 200).await;
+    assert_eq!(admin_read["revision"], 0);
+    app.store.db.collection::<Document>("organizationPermissions").insert_one(doc!{
+        "_id":"portal","revision":1_i64,"overrides":[],"agent_overrides":{"paper.moderate":["admin"]}
+    }).await.unwrap();
+    let initial = expect(&app, M::GET, POLICY, &moderator(), Value::Null, 200).await;
+    assert_eq!(initial["revision"], 0);
+    assert_eq!(initial["shortDays"], 7);
+    assert_eq!(initial["longDays"], 30);
+    let edits = [
+        json!({"expectedRevision":0,"shortDays":3,"longDays":40,"reason":"Test three days before the next review."}),
+        json!({"expectedRevision":0,"shortDays":4,"longDays":45,"reason":"Test four days before the next review."}),
+    ];
+    let preview = format!("{POLICY}/preview?shortDays=3&longDays=40&stage=short&atMs=1000");
+    let sample = expect(&app, M::GET, &preview, &moderator(), Value::Null, 200).await;
+    assert_eq!(sample["currentUntilMs"], 1000_i64 + 7 * 86_400_000);
+    assert_eq!(sample["proposedUntilMs"], 1000_i64 + 3 * 86_400_000);
+    assert_eq!(sample["appliesTo"], "new-warnings");
+    assert_eq!(
+        expect(&app, M::GET, POLICY, &moderator(), Value::Null, 200).await,
+        initial
+    );
+    expect(&app, M::PUT, POLICY, &moderator(), edits[0].clone(), 403).await;
+    for (short, long) in [(0, 30), (20, 20), (8, 7), (7, 366)] {
+        let edit = json!({"expectedRevision":0,"shortDays":short,"longDays":long,"reason":"Out of verified bounds."});
+        expect(&app, M::PUT, POLICY, &policy_admin(), edit, 400).await;
+    }
+    // Exercise a warning written by the version that predates policy snapshots.
+    submit_source_incident(&app, "legacy-reader", 'a').await;
+    let cases = app.store.durable_collection("paperCases");
+    let legacy = cases
+        .find_one(doc! {"rule":"source-contradiction-warning"})
+        .await
+        .unwrap()
+        .unwrap();
+    cases
+        .update_one(
+            doc! {"_id":legacy.get_object_id("_id").unwrap()},
+            doc! {"$unset":{"policyRevision":"","shortDays":"","longDays":""}},
+        )
+        .await
+        .unwrap();
+
+    let (a, b) = tokio::join!(
+        call(&app, M::PUT, POLICY, policy_admin(), edits[0].clone()),
+        call(&replica, M::PUT, POLICY, policy_admin(), edits[1].clone())
+    );
+    let ((saved, winning), loser) = match (a.0, b.0) {
+        (StatusCode::OK, StatusCode::CONFLICT) => ((a.2, &edits[0]), &edits[1]),
+        (StatusCode::CONFLICT, StatusCode::OK) => ((b.2, &edits[1]), &edits[0]),
+        outcome => panic!("unexpected write results {outcome:?}: {a:?}, {b:?}"),
+    };
+    assert_eq!(saved["revision"], 1);
+    assert_eq!(saved["shortDays"], winning["shortDays"]);
+    assert_eq!(saved["reason"], winning["reason"]);
+    assert!(saved["changedAt"].is_string());
+    assert!(!saved["changedBy"].is_null());
+    expect(&app, M::PUT, POLICY, &policy_admin(), loser.clone(), 409).await;
+
+    submit_source_incident(&app, "new-reader", 'b').await;
+    let second_edit = json!({"expectedRevision":1,"shortDays":8,"longDays":35,"reason":"Another review period for future cases."});
+    let second = expect(&replica, M::PUT, POLICY, &policy_admin(), second_edit, 200).await;
+    assert_eq!(second["revision"], 2);
+    assert_eq!(
+        expect(
+            &replica,
+            M::PUT,
+            POLICY,
+            &policy_admin(),
+            winning.clone(),
+            200
+        )
+        .await,
+        saved
+    );
+    assert_eq!(
+        expect(&app, M::GET, POLICY, &moderator(), Value::Null, 200).await,
+        second
+    );
+    let history = expect(
+        &replica,
+        M::GET,
+        &format!("{POLICY}/history?before=2"),
+        &moderator(),
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(history["revisions"], json!([saved, initial]));
+    for (name, digit, revision, days) in [
+        ("legacy-reader", 'c', 0, 7_i64),
+        ("new-reader", 'd', 1, winning["shortDays"].as_i64().unwrap()),
+    ] {
+        submit_source_incident(&app, name, digit).await;
+        let standing = paper_standing(&replica, name).await;
+        assert_eq!(standing["restriction"], "downgraded");
+        let case = &standing["cases"][0];
+        assert_eq!(case["policyRevision"], revision);
+        assert_eq!(case["shortDays"], days);
+        let oid = ObjectId::parse_str(case["id"].as_str().unwrap()).unwrap();
+        let row = cases.find_one(doc! {"_id":oid}).await.unwrap().unwrap();
+        let diff = row.get_datetime("until").unwrap().timestamp_millis()
+            - row.get_datetime("imposedAt").unwrap().timestamp_millis();
+        assert_eq!(
+            case["imposedAtMs"],
+            row.get_datetime("imposedAt").unwrap().timestamp_millis()
+        );
+        assert_eq!(diff, days * 86_400_000);
+    }
     app.store.db.drop().await.unwrap();
 }
