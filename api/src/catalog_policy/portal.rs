@@ -491,3 +491,21 @@ pub(crate) fn top_hot<T>(rows: &mut Vec<T>) {
 pub(crate) fn top_contributors<T>(rows: &mut Vec<T>) {
     rows.truncate(100);
 }
+
+/// Initialization installs revision one. Equal content keeps its revision, including
+/// at the integer ceiling. A real change must be able to advance the version.
+#[cfg_attr(verus_keep_ghost, verus_spec(next => ensures
+    next.is_none() <==> previous < 0 || (previous == i64::MAX && changed),
+    previous == 0 ==> next == Some(1_i64),
+    previous > 0 && !changed ==> next == Some(previous),
+    0 < previous < i64::MAX && changed ==> next == Some((previous + 1) as i64),
+))]
+pub(crate) fn public_evidence_revision(previous: i64, changed: bool) -> Option<i64> {
+    if previous < 0 {
+        None
+    } else if previous == 0 || changed {
+        previous.checked_add(1)
+    } else {
+        Some(previous)
+    }
+}

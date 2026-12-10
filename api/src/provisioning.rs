@@ -1753,7 +1753,7 @@ impl Attempt<'_> {
         .await
     }
 
-    // verus-boundary 75ecc30f6b2fd8cd3491ad961364a595711b428b6a8b20f0090526fef26c7345 Translates the verified persist decision into BSON fields and performs the conditional MongoDB write.
+    // verus-boundary 72632a30adcbd78c1065ff5493c4fb3d4389e79e013383a675edcb98700c4a6e Translates the verified persist decision into BSON fields and performs the conditional MongoDB write.
     async fn persist(
         &self,
         status: Status,
@@ -1795,16 +1795,33 @@ impl Attempt<'_> {
         if stage == "ready" {
             update.insert("$unset", doc! {"pendingPublisherRuns": ""});
         }
-        let result = self
-            .service
-            .problems
-            .update_one(self.filter.clone(), update)
+        let matched = if stage == "ready" {
+            let collection = self.service.problems.clone_with_type::<Document>();
+            let before = crate::problems::public_evidence::publish(
+                &collection,
+                self.filter.clone(),
+                update,
+                mongodb::options::ReturnDocument::Before,
+            )
             .await
             .map_err(|_| ResumeError::Database)?;
-        if result.matched_count == 1 {
-            if stage == "ready" && result.modified_count == 1 {
+            if before
+                .as_ref()
+                .is_some_and(|row| row.get_str("stage").ok() != Some("ready"))
+            {
                 self.service.public_stats.catalog_changed().await;
             }
+            before.is_some()
+        } else {
+            self.service
+                .problems
+                .update_one(self.filter.clone(), update)
+                .await
+                .map_err(|_| ResumeError::Database)?
+                .matched_count
+                == 1
+        };
+        if matched {
             if let Some(error) = &status.error {
                 tracing::warn!(
                     event = "problem_provisioning_failed",
