@@ -1767,7 +1767,7 @@ async fn read_owner_admission(
     Ok(number)
 }
 
-// verus-boundary 505f5af77ead27b87a014f3e66480b2bb55a1122708b6f5e281d55d02bca5bfc Cross-checks preserved release bytes, workflow fingerprints and GitHub attempts with matches_run, elaborated and artifact_binding.
+// verus-boundary b219120ece51265224345b59cc9c0ace4b6db53db0eef5af526aa070f8bd827f Verifies preserved release bytes, workflow fingerprints, batched commit-pinned environment files and GitHub attempts with matches_run, elaborated and artifact_binding.
 async fn read_elaboration(
     session: &ReadSession<'_>,
     repo: &Repository,
@@ -1839,11 +1839,13 @@ async fn read_elaboration(
             ADMISSION,
         )?;
     }
-    for environment_file in ["lake-manifest.json", "lakefile.toml", "lean-toolchain"] {
-        let path = format!("lean/environment/{environment_file}");
+    let names = ["lake-manifest.json", "lakefile.toml", "lean-toolchain"];
+    let paths = names.map(|name| format!("lean/environment/{name}"));
+    let batch = FileBatch::new(paths.each_ref().map(String::as_str));
+    for (name, path) in names.into_iter().zip(batch.paths) {
+        let contents = file_with_batch(session, repo, path, head, Some(&batch)).await?;
         require(
-            detail["environment_files"][environment_file]
-                == sha256(&file(session, repo, &path, head).await?),
+            detail["environment_files"][name] == sha256(&contents),
             ADMISSION,
         )?;
     }
