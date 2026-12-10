@@ -258,7 +258,7 @@ pub(in crate::provisioning) enum ReviewDelivery {
 }
 
 /// A wait is created only after the source PR contains the bound registry at the checked head.
-// verus-boundary efc4b70a2bc78e412b0d0c2a70d2559e9af471bec9f9cceb1d69ced3fb8708b3 Reconciles Git refs, review files and jobs for a guarded merge, and supplies GitHub PR readback to source_review_merge_readback on 405.
+// verus-boundary 1df4e62508f35e66b41871604fd30da121a625d2abe58cd47a0f5d4573faa69f Reconciles Git refs, review files and jobs for a guarded merge, and supplies GitHub PR readback to source_review_merge_readback on 405.
 pub(in crate::provisioning) async fn deliver_source_review(
     session: &Session<'_>,
     reader: &ReadSession<'_>,
@@ -342,14 +342,14 @@ pub(in crate::provisioning) async fn deliver_source_review(
         require(commit["sha"] == head, WORKSPACE)?;
         let tree = git_tree(reader, repo, commit_sha(&commit["commit"]["tree"]["sha"])?).await?;
         require(
-            !tree.regular_file(PROPOSAL)? && !tree.regular_file(AUDIT)?,
+            tree.regular_blob_oid(PROPOSAL)?.is_none() && tree.regular_blob_oid(AUDIT)?.is_none(),
             ADMISSION,
         )?;
         let mut changes = vec![
             addition(PROPOSAL, &proposal_bytes),
             addition(AUDIT, &audit_bytes),
         ];
-        if tree.regular_file(FILEMAP)? {
+        if tree.regular_blob_oid(FILEMAP)?.is_some() {
             let original = file(reader, repo, FILEMAP, &head).await?;
             if let Some(updated) = review_filemap(&original)? {
                 changes.push(addition(FILEMAP, updated.as_bytes()));

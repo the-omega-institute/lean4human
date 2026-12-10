@@ -1186,26 +1186,28 @@ struct GitTree {
 #[derive(Deserialize)]
 struct TreeEntry {
     path: String,
+    sha: String,
     mode: String,
     #[serde(rename = "type")]
     kind: String,
 }
 
 impl GitTree {
-    // verus-boundary d505fae7403bce080fccac5f5a9f9cc8f290c0b5f4dab94d64d305176a0894d9 Interprets Git tree modes, blob paths and intermediate directory entries from GitHub's recursive tree response.
-    fn regular_file(&self, path: &str) -> Result<bool, Failure> {
-        let mut found = false;
+    // verus-boundary c1b6d3af00d71784ae608ba9cb01afa3ee61be911b0262a2b908a02b2aa901c8 Interprets Git tree modes, blob paths and intermediate directory entries from GitHub's recursive tree response.
+    fn regular_blob_oid(&self, path: &str) -> Result<Option<&str>, Failure> {
+        let mut found = None;
         for entry in &self.tree {
             if entry.path == path {
                 require(
                     crate::repository_policy::regular_blob(
-                        found,
+                        found.is_some(),
                         entry.kind == "blob",
                         entry.mode == "100644",
                     ),
                     WORKSPACE,
                 )?;
-                found = true;
+                require(valid_sha(&entry.sha), WORKSPACE)?;
+                found = Some(entry.sha.as_str());
             } else if path
                 .strip_prefix(&entry.path)
                 .is_some_and(|tail| tail.starts_with('/'))
@@ -1240,7 +1242,7 @@ async fn git_tree(
     Ok(tree)
 }
 
-// verus-boundary 59ae786581c1b90462ca79fd7f72162e63affd3736c48518e4475eef0ae27353 Computes GitHub file additions against the current and initial trees, preserving existing registered files.
+// verus-boundary 78e323fe6188e5d8b558ea47cf1c962cc710ada960b2e38e48871de78a63500e Computes GitHub file additions against the current and initial trees, preserving existing registered files.
 async fn publication_additions(
     session: &ReadSession<'_>,
     repository: &Repository,
@@ -1260,17 +1262,18 @@ async fn publication_additions(
     }
     let mut additions = Vec::new();
     for (path, expected) in inputs {
-        if tree.regular_file(path)? {
-            let current = file(session, repository, path, &head.sha).await?;
-            if current != *expected {
-                require(*path == MANUSCRIPT && current == original_guide, WORKSPACE)?;
-                additions.push(addition(path, expected));
-            }
-        } else {
+        let oid = tree.regular_blob_oid(path)?;
+        let write = crate::repository_policy::publication_blob_write(
+            oid.is_some(),
+            oid.is_some_and(|oid| oid == git_blob_oid(expected)),
+            *path == MANUSCRIPT && oid.is_some_and(|oid| oid == git_blob_oid(original_guide)),
+        )
+        .ok_or(WORKSPACE)?;
+        if write {
             additions.push(addition(path, expected));
         }
     }
-    if tree.regular_file(FILEMAP)? {
+    if tree.regular_blob_oid(FILEMAP)?.is_some() {
         let current = file(session, repository, FILEMAP, &head.sha).await?;
         if let Some(updated) = register_publication(
             &current,
@@ -1280,7 +1283,7 @@ async fn publication_additions(
         }
     } else if tree.sha != verified.initial_tree_sha {
         let initial = git_tree(session, repository, &verified.initial_tree_sha).await?;
-        require(!initial.regular_file(FILEMAP)?, WORKSPACE)?;
+        require(initial.regular_blob_oid(FILEMAP)?.is_none(), WORKSPACE)?;
     }
     Ok(additions)
 }
@@ -2125,28 +2128,32 @@ async fn file_with_batch(
     }
 }
 
-// GitHub returns text for complete UTF-8 blobs. Check the Git object identity
-// before exposing those bytes through the same cache used by Contents.
-// verus-boundary d7b12ae0a0aa797ea7289a6be1f43d465fa3b221420fe5a45e85e2979b2735c5 Hashes GitHub Blob text with its Git object header and calls workspace_blob_usable on the tree entry and digest evidence.
-fn workspace_blob<'a>(entry: &'a Value, path: &str) -> Option<&'a [u8]> {
-    let blob = &entry["object"];
-    let bytes = blob["text"].as_str()?.as_bytes();
+// verus-boundary 7c06ed08b02959101381e4704be3cd8505d2f1754104078e80bea5620f991ecc Hashes the Git blob header and raw bytes with the provider object format.
+fn git_blob_oid(bytes: &[u8]) -> String {
     let mut digest = DigestContext::new(&SHA1_FOR_LEGACY_USE_ONLY);
     digest.update(format!("blob {}\0", bytes.len()).as_bytes());
     digest.update(bytes);
-    let oid: String = digest
+    digest
         .finish()
         .as_ref()
         .iter()
         .map(|b| format!("{b:02x}"))
-        .collect();
+        .collect()
+}
+
+// GitHub returns text for complete UTF-8 blobs. Check the Git object identity
+// before exposing those bytes through the same cache used by Contents.
+// verus-boundary 3ffa2fb9492212c33284395c0e60521f4e5373703e058ca07f1ec3fbb520e7c8 Hashes GitHub Blob text with its Git object header and calls workspace_blob_usable on the tree entry and digest evidence.
+fn workspace_blob<'a>(entry: &'a Value, path: &str) -> Option<&'a [u8]> {
+    let blob = &entry["object"];
+    let bytes = blob["text"].as_str()?.as_bytes();
     crate::repository_policy::workspace_blob_usable(
         entry["path"] == path,
         entry["mode"].as_u64()?,
         blob["isBinary"] == false && blob["isTruncated"] == false,
         bytes.len(),
         blob["byteSize"] == bytes.len(),
-        blob["oid"] == oid,
+        blob["oid"] == git_blob_oid(bytes),
     )
     .then_some(bytes)
 }
