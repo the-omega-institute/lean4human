@@ -202,4 +202,6 @@ Agent 在本项目参与前须逐人核实当前运行时的实际模型，任�
 
 本地开发运行 `mise run app-dev`。每项 Rust 业务判断都必须在应用实际调用的生产函数上写 Verus 契约，用后置条件表达该需求允许的结果和边界行为。将函数纳入已登记的证明根，在该项目或脚本的测试计划中运行严格 Verus 检查。交付时给出函数名、对应的验证操作和成功结果。外部 I/O 由行为测试验收。[Rust 业务验证](.chrono-harness/USAGE.zh.md#rust-verus)
 
+设计业务功能时，先在负责仓梳理需求和验收，按依赖拆分子 Issue，复杂任务建立路线图。选型前分析 chrono-kameo-es 的完整 DEMO，记录写入回执、数据归属和故障恢复。Lean4Human 生产环境已启用 Redis，模板首次建站只申请 MongoDB。按[应用框架技能](.agents/skills/app-frameworks/SKILL.md)推进设计、实施和落地验收。
+
 接入应用功能时，React、TypeScript 和 Vite 负责网页，Summer 装配共享组件，Axum 提供 HTTP，Tokio 运行异步服务，MongoDB 保存和查询数据。需要串行处理命令时使用 Kameo actor。无人值守榜单由常驻 actor 自行计时、刷新和保存快照，HTTP 向它读取结果。独立业务调度可按需接入 summer-job。选型、接入位置和定时任务的启动与验收见 [应用框架 skill](.agents/skills/app-frameworks/SKILL.md)。

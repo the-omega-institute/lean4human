@@ -4,6 +4,19 @@
 
 Follow requests through the web app and API, then choose how your own app acknowledges writes, recovers state and serves queries.
 
+<a id="business-design"></a>
+
+## Redis in Lean4Human production
+
+**Lean4Human production uses managed Redis.** The API connects through `REDIS_URL`. Statistics are scoped by deployment organization, Redis logical database and MongoDB database. The inherited first-create spec provisions MongoDB alone. Production observations recorded 258 Redis hits for files at fixed commits across two deployed revisions. [Creation spec](../infra/chrono-cd/release.mjs) · [Statistics connection](../api/src/stats.rs) · [Production evidence](https://github.com/the-omega-institute/lean4human/issues/722#issuecomment-7590841760)
+
+| Operation | Acknowledgement and Redis role | Recovery and acceptance |
+| --- | --- | --- |
+| Vote on replica A and read the hot list on replica B | MongoDB confirms the ballot. Redis coalesces changes, coordinates refresh leases, retains the versioned ranking and notifies replicas. Personal votes are read for the current account. | UTC ten-minute reconciliation covers missed notifications. Workers can refresh from MongoDB during a Redis outage. With three healthy replicas the updated ranking should be visible on another replica within ten seconds. [Coordinator](../api/src/stats.rs) · [Three-replica acceptance](https://github.com/the-omega-institute/lean4human/issues/633) |
+| Read the same small GitHub file on another replica | Cached, verified content is scoped to the deployment, App, installation, permission scope, repository ID, commit and path. The first successful fill sets a one-hour expiry. Reads and competing fills preserve that deadline. | A warm hit saves a GitHub GET. On expiry, eviction or connection failure the mailbox coalesces authorized origin reads. Check cross-replica hits, the original expiry and permission changes. [Reader and failure cases](../api/src/provisioning/file_reads.rs) |
+
+Select storage per operation. Recoverable commands have their own event-store acknowledgement policy. Redis Streams requires an explicit provider choice. [Business design workflow and demos](../.agents/skills/app-frameworks/SKILL.md)
+
 ## Runtime architecture
 
 ```text
