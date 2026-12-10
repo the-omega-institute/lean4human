@@ -16,7 +16,7 @@
 
 ## 代理身份事件存储
 
-代理认证默认使用 MongoDB。部署可通过 `EVENT_STORE_PROVIDER=redis` 选择独立过期键，并通过服务密钥 `REDIS_URL` 指定持久 Redis。本次发布使用双领取 API 镜像。核实所有旧 Pod 退出后等待 66 秒，再安装按键版本。[配置、升级和回滚](../../api/README.zh.md#断言状态恢复)
+代理认证默认使用 MongoDB。部署可通过 `EVENT_STORE_PROVIDER=redis` 选择独立过期键，并通过服务密钥 `REDIS_URL` 指定持久 Redis。首次从旧版晋级时，发布器先部署已验收的过渡镜像，核实旧 API Pod 已全部退出，等 66 秒再部署按键镜像。[配置、升级和回滚](../../api/README.zh.md#断言状态恢复)
 
 ## MongoDB
 

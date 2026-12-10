@@ -7,49 +7,6 @@ pub fn publish_live_frame(same_payload: bool, unavailable: bool) -> bool {
     !same_payload || unavailable
 }
 
-/// Use the event clock if the system clock has moved backwards.
-#[cfg_attr(verus_keep_ghost, verus_spec(at => ensures
-    at >= now, at >= previous, at == now || at == previous,
-))]
-pub fn claim_clock(now: u64, previous: u64) -> u64 {
-    if now > previous {
-        now
-    } else {
-        previous
-    }
-}
-
-/// Only anonymous successful reads of explicitly shared routes may enter an HTTP cache.
-#[cfg_attr(verus_keep_ghost, verus_spec(share => ensures
-    share == (public_route && read && !identified && status == 200 && !reserved_response),
-))]
-pub fn share_public_response(
-    public_route: bool,
-    read: bool,
-    identified: bool,
-    status: u16,
-    reserved_response: bool,
-) -> bool {
-    public_route && read && !identified && status == 200 && !reserved_response
-}
-
-#[cfg_attr(verus_keep_ghost, verus_spec)]
-pub const CLAIM_LIMIT: usize = 10_000;
-
-#[cfg_attr(verus_keep_ghost, verus_spec(room => ensures
-    room == (live as int + 1 <= 10_000),
-))]
-pub fn room_for_claim(live: usize) -> bool {
-    live < CLAIM_LIMIT
-}
-
-#[cfg_attr(verus_keep_ghost, verus_spec(live => ensures
-    live == (expires > clock),
-))]
-pub fn live_at(expires: u64, clock: u64) -> bool {
-    expires > clock
-}
-
 #[cfg_attr(verus_keep_ghost, verus_spec(emit => ensures
     emit == (!health || status < 200 || status >= 300),
 ))]
@@ -305,4 +262,18 @@ pub(crate) fn origin_lane(health: bool, catalog: bool, vote: bool, auth: bool) -
     } else {
         OriginLane::Other
     }
+}
+
+/// Only anonymous successful reads of explicitly shared routes may enter an HTTP cache.
+#[cfg_attr(verus_keep_ghost, verus_spec(share => ensures
+    share == (public_route && read && !identified && status == 200 && !reserved_response),
+))]
+pub fn share_public_response(
+    public_route: bool,
+    read: bool,
+    identified: bool,
+    status: u16,
+    reserved_response: bool,
+) -> bool {
+    public_route && read && !identified && status == 200 && !reserved_response
 }

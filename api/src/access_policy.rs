@@ -30,24 +30,6 @@ pub fn assertion_time(issued: u64, expires: u64, now: u64) -> bool {
     issued.saturating_sub(now) <= 5 && expires > now && expires > issued && expires - issued <= 60
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
-    ok == (expires > at && !(previous matches Some(t) && t > at)),
-))]
-pub fn fresh_claim(expires: u64, at: u64, previous: Option<u64>) -> bool {
-    expires > at
-        && match previous {
-            Some(t) => t <= at,
-            None => true,
-        }
-}
-
-#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
-    ok == (at >= clock && expires > at),
-))]
-pub fn replayable_event(clock: u64, at: u64, expires: u64) -> bool {
-    at >= clock && expires > at
-}
-
 #[cfg_attr(verus_keep_ghost, verus_spec(safe => ensures safe == (aof && no_eviction)))]
 pub fn persistent_redis(aof: bool, no_eviction: bool) -> bool {
     aof && no_eviction

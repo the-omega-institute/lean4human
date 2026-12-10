@@ -16,7 +16,7 @@ Project and app names accept 1–40 lowercase letters, digits and internal hyphe
 
 ## Proxy identity event storage
 
-Proxy authentication defaults to MongoDB. Set `EVENT_STORE_PROVIDER=redis` and supply the `REDIS_URL` service secret to use per-assertion keys on a durable Redis server. This release installs a dual-claim API image. After verifying that every legacy API pod has exited, allow 66 seconds before installing the keyed release. [Configuration, upgrade and rollback](../../api/README.md#assertion-recovery)
+Proxy authentication defaults to MongoDB. Set `EVENT_STORE_PROVIDER=redis` and supply the `REDIS_URL` service secret to use per-assertion keys on a durable Redis server. The first upgrade from a managed legacy image deploys a verified dual-claim image. The publisher verifies that every legacy API pod has exited and allows 66 seconds before installing the keyed release. [Configuration, upgrade and rollback](../../api/README.md#assertion-recovery)
 
 ## MongoDB
 
