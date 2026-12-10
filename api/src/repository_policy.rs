@@ -174,7 +174,7 @@ pub(crate) fn review_wait_candidate(
     registered && saved_pull == pull && base && head
 }
 
-/// The elected Mongo worker owns every deadline for a bound review. Unscheduled papers proceed.
+/// Ordinary paper delivery waits for a bound review. Callbacks and explicit recovery may proceed.
 #[cfg_attr(verus_keep_ghost, verus_spec(hold => ensures
     hold == (paper_delivery && same_review),
 ))]
