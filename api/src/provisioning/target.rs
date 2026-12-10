@@ -496,6 +496,26 @@ pub(super) struct Workspace {
     pub publication_commit: String,
 }
 
+// verus-boundary e2374542688771d950c0540222263c57d8fa6ce405c34aaeb88e906acba9d79f Reads the initialized workspace for a saved review event without preparing or registering another target.
+pub(super) async fn read_review_workspace(
+    reader: &ReadSession<'_>,
+    repository: &Repository,
+    verified: &VerifiedRepository,
+) -> Result<Workspace, Failure> {
+    let source = verified
+        .publication_commit_sha
+        .as_deref()
+        .ok_or(WORKSPACE)?;
+    let ((rebound, answers), head) = tokio::try_join!(
+        workspace_base(reader, repository, verified),
+        reader.initial_commit(repository),
+    )?;
+    read_initialized(
+        reader, repository, verified, head.sha, source, &rebound, &answers,
+    )
+    .await
+}
+
 // verus-boundary a7c7e3b67bebf73858b38f1f72919a24e4935d9b523ad4c586ec9084b138489b Reconciles the template registry, publication files and immutable GitHub revisions before submitting an initialization commit.
 pub(super) async fn initialize(
     session: &Session<'_>,
