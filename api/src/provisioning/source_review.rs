@@ -258,7 +258,7 @@ pub(in crate::provisioning) enum ReviewDelivery {
 }
 
 /// A wait is created only after the source PR contains the bound registry at the checked head.
-// verus-boundary 18017a5b1872993e040ef15458c0f2bb8fd92bb0648f526807ee1df50f1bbf29 Reconciles Git refs, review files and jobs for a guarded merge, and supplies GitHub PR readback to source_review_merge_readback on 405.
+// verus-boundary efc4b70a2bc78e412b0d0c2a70d2559e9af471bec9f9cceb1d69ced3fb8708b3 Reconciles Git refs, review files and jobs for a guarded merge, and supplies GitHub PR readback to source_review_merge_readback on 405.
 pub(in crate::provisioning) async fn deliver_source_review(
     session: &Session<'_>,
     reader: &ReadSession<'_>,
@@ -413,10 +413,12 @@ pub(in crate::provisioning) async fn deliver_source_review(
             },
         );
     }
+    let batch = FileBatch::new([PROPOSAL, AUDIT, TARGET_LEAN]);
+    let pull_file = |path| file_with_batch(reader, repo, path, head, Some(&batch));
     let (stored_proposal, stored_audit, stored_target, manifest, files) = tokio::try_join!(
-        file(reader, repo, PROPOSAL, head),
-        file(reader, repo, AUDIT, head),
-        file(reader, repo, TARGET_LEAN, head),
+        pull_file(PROPOSAL),
+        pull_file(AUDIT),
+        pull_file(TARGET_LEAN),
         file(reader, repo, REGISTRY, head),
         provider_json(request(Method::GET, &format!("{path}/files?per_page=100")))
     )?;
@@ -587,7 +589,7 @@ fn ready_registry(
     ready
 }
 
-// verus-boundary 523f1f94c1d0ea0dd6d32731a3ee43dfcf22855ede0c8da028f94b5340e9c9cc Looks up the registered review branch and checks the original maintenance PR and its trusted workflow attempt.
+// verus-boundary 9e57b61d4310464fc0988451ed6d5690a8ecec4e1cd9ce54e19b74011af2f18c Looks up the registered review branch and checks the original maintenance PR and its trusted workflow attempt.
 pub(super) async fn failed_review(
     reader: &ReadSession<'_>,
     repo: &Repository,
@@ -623,11 +625,13 @@ pub(super) async fn failed_review(
         .as_str()
         .and_then(paper_policy)
         .ok_or(ADMISSION)?;
+    let batch = FileBatch::new([PROPOSAL, AUDIT, TARGET_LEAN]);
+    let pull_file = |path| file_with_batch(reader, repo, path, head, Some(&batch));
     let (workflow, target, proposal, audit, registry) = tokio::try_join!(
         file(reader, repo, PROOF_WORKFLOW, base),
-        file(reader, repo, TARGET_LEAN, head),
-        file(reader, repo, PROPOSAL, head),
-        file(reader, repo, AUDIT, head),
+        pull_file(TARGET_LEAN),
+        pull_file(PROPOSAL),
+        pull_file(AUDIT),
         file(reader, repo, REGISTRY, head),
     )?;
     require(
