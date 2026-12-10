@@ -229,7 +229,12 @@ test('default, legacy and shared scopes select the same tags in both languages',
     const origin = new URL('https://app.test/' + locale + '/problems')
     const browse = (query: string) => problemRoute(new URL(query, origin)).filters
     const pending = [{ category: 'status', key: 'unproved' }]
-    assert.deepEqual(browse(origin.href).tags, pending)
+    const initial = browse(origin.href)
+    assert.deepEqual(initial.tags, [{ category: 'form', key: 'conjecture' }, { category: 'form', key: 'open-question' }, ...pending])
+    assert.equal(initial.literatureSolution, 'unrecorded')
+    assert.deepEqual(browse('?q=graph'), { ...initial, q: 'graph' })
+    assert.equal(browse('?tag.status=all').literatureSolution, undefined)
+    assert.deepEqual(browse('?tag.status=all').tags, [])
     assert.deepEqual(browse('?tag.source=paper').tags, [{ category: 'source', key: 'paper' }, ...pending])
     assert.deepEqual(browse('?background=unknown').tags, [...pending, { category: 'background', key: 'unknown' }])
     assert.deepEqual(browse('?tag.background=unknown').tags, [{ category: 'background', key: 'unknown' }])

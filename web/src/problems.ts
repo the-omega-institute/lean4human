@@ -270,6 +270,16 @@ export function problemFormula({ problemId, target }: Pick<ProblemDetail, 'probl
     formula.targetId === target.id, formula.baselineSha === target.baselineSha, formula.digest === target.digest))?.latex
 }
 
+const unansweredOriginals = {
+  q: '',
+  tags: [
+    { category: 'form', key: 'conjecture' },
+    { category: 'form', key: 'open-question' },
+    { category: 'status', key: 'unproved' },
+  ],
+  literatureSolution: 'unrecorded',
+} satisfies ProblemFilters
+
 const endpoint = '/api/v1/problems'
 const contributionSuffix = '/contribute'
 export const maxTagFilters = 8
@@ -292,7 +302,13 @@ function canonicalId(value: string | null | undefined): string | undefined {
 }
 
 export function problemRoute(url: URL) {
-  const params = url.searchParams
+  const params = new URLSearchParams(url.search)
+  const explicitScope = [...params.keys()].some(key =>
+    key.startsWith('tag.') || ['status', 'background', 'subject', 'literatureSolution'].includes(key))
+  if (!explicitScope) {
+    appendTagParams(params, unansweredOriginals.tags)
+    params.set('literatureSolution', unansweredOriginals.literatureSolution)
+  }
   // Keep each legacy subject in its original cross-category OR group.
   const tags: TagFilter[] = []
   const solutionValues = params.getAll('literatureSolution')
@@ -377,8 +393,8 @@ export function catalogCollections(available: ProblemTag[]) {
   const questions = available.filter(tag => tag.category === 'form' && ['open-question', 'conjecture'].includes(tag.key))
   const collections: ({ name: string } & Pick<ProblemFilters, 'tags' | 'literatureSolution'>)[] = [{
     name: 'unansweredOriginals',
-    tags: [{ category: 'form', key: 'conjecture' }, { category: 'form', key: 'open-question' }, { category: 'status', key: 'unproved' }],
-    literatureSolution: 'unrecorded',
+    tags: unansweredOriginals.tags,
+    literatureSolution: unansweredOriginals.literatureSolution,
   }]
   if (classic) collections.push({ name: 'classicProblems', tags: [classic] })
   if (paper && questions.length) collections.push({ name: 'paperQuestions', tags: [paper, ...questions] })

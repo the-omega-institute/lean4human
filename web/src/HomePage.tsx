@@ -161,7 +161,7 @@ function DiscoveryJourney({ locale }: { locale: Locale }) {
   ]
   const links = [
     { icon: FileSearch, label: shellCopy.papers, href: pageHref(locale, 'papers') },
-    { icon: Pickaxe, label: shellCopy.problems, href: catalogHref(locale, allProblems) },
+    { icon: Pickaxe, label: shellCopy.problems, href: pageHref(locale, 'problems') },
     { icon: Trophy, label: shellCopy.leaderboard, href: pageHref(locale, 'leaderboard') },
     { icon: ScrollText, label: copy.storyLink, href: pageHref(locale, 'story') },
   ]
