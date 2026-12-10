@@ -991,6 +991,7 @@ async fn pages_recovers_an_ambiguous_create_before_writing_the_target() {
     assert_eq!(fixture.mock.lock().await.target.mutations, 0);
     fixture.service().resume(fixture.id).await.unwrap();
     fixture.assert_waiting_target().await;
+    assert_eq!(fixture.mock.lock().await.target_read_tokens, 0);
     assert_eq!(fixture.mock.lock().await.pages_writes, ["POST"]);
     fixture.finish(1).await;
 }

@@ -314,7 +314,12 @@ async fn workspace_inputs_share_one_query_and_retry_only_validated_bytes() {
                     if mode == 4 {
                         return Json(json!({"errors":[{"type":"FORBIDDEN"}]}));
                     }
-                    let registry = registry();
+                    let mut registry = registry();
+                    let mut answers = answers;
+                    if mode == 5 {
+                        registry = registry.replace(super::TEMPLATE, "editor/paper");
+                        answers = "repository: editor/paper\r\n".to_owned();
+                    }
                     let mut commit = json!({"oid":if mode == 3 { json!("wrong") } else { vars["revision"].clone() }});
                     for (key,text) in [("registry",&registry),("root",&answers),("engineering",&answers)] {
                         let oid = digest(&SHA1_FOR_LEGACY_USE_ONLY,format!("blob {}\0{text}",text.len()).as_bytes());
@@ -413,6 +418,16 @@ async fn workspace_inputs_share_one_query_and_retry_only_validated_bytes() {
     assert_eq!(
         (counts.queries.load(SeqCst), counts.contents.load(SeqCst)),
         (5, 4)
+    );
+    counts.mode.store(5, SeqCst);
+    let head = "d".repeat(40);
+    // Equal endpoints isolate the fixture from the separate ancestry API.
+    let reread = || super::rebound_registry(&reader, &repo, &head, &head, &first.0, &first.1);
+    assert_eq!(reread().await.unwrap(), first.0);
+    assert_eq!(reread().await.unwrap(), first.0);
+    assert_eq!(
+        (counts.queries.load(SeqCst), counts.contents.load(SeqCst)),
+        (6, 4)
     );
     server.abort();
     assert!(server.await.unwrap_err().is_cancelled());

@@ -1866,7 +1866,7 @@ impl Attempt<'_> {
         Box::pin(self.finish_target(session, repository, &verified, intent, hook_id)).await
     }
 
-    // verus-boundary 5230a38a0fa1e311a93b38fabfafbd60d39001731e197c4d91fe7c0ce05d2248 Reconciles the target workspace and site review through GitHub before committing the ready target.
+    // verus-boundary e73b1a9c9fc036f66ecb0b6580a64db64e40a33040633e47d9d16c3b705ca3a1 Reconciles the target workspace and site review through GitHub before committing the ready target.
     async fn finish_target(
         &mut self,
         session: &Session<'_>,
@@ -1911,6 +1911,9 @@ impl Attempt<'_> {
             .github
             .as_ref()
             .ok_or(FailureCode::GithubAppNotConfigured)?;
+        if self.source_review.is_none() && target::ready_target(&workspace.registry)?.is_none() {
+            return self.waiting_target_status().await;
+        }
         let reader = github
             .evidence_access(&verified.installation_id, repository.id)
             .await?;
@@ -1937,20 +1940,7 @@ impl Attempt<'_> {
         )
         .await?
         else {
-            if self.status.error.is_none() {
-                return Ok(self.status.clone());
-            }
-            return self
-                .persist(
-                    Status {
-                        error: None,
-                        ..self.status.clone()
-                    },
-                    None,
-                    None,
-                )
-                .await
-                .map_err(Into::into);
+            return self.waiting_target_status().await;
         };
         github
             .ensure_proof_hook_events(verified, &workflow_hook_id, &intent)
@@ -1964,6 +1954,23 @@ impl Attempt<'_> {
         self.mark_ready(intent, workflow_hook_id, target)
             .await
             .map_err(Into::into)
+    }
+
+    // verus-boundary 17cc32aa89b8060fccc5a8f41c1ebcd23dfa1fb7113af4f7d321f727f0802797 Clears a previous provisioning error in MongoDB when the verified workspace still awaits a target.
+    async fn waiting_target_status(&self) -> Result<Status, AttemptError> {
+        if self.status.error.is_none() {
+            return Ok(self.status.clone());
+        }
+        self.persist(
+            Status {
+                error: None,
+                ..self.status.clone()
+            },
+            None,
+            None,
+        )
+        .await
+        .map_err(Into::into)
     }
 
     // verus-boundary a73719c59629b1cbf5c68ac9af2761f91fd694f49b75cee1f618cbff1cb872ee Stores the checked PR and deadlines against the exact repository, submitted review and active provisioning revision.

@@ -492,7 +492,7 @@ pub(crate) fn publication_manuscript(frozen: &Frozen, template_guide: &[u8]) -> 
 
 pub(super) struct Workspace {
     head: String,
-    registry: Value,
+    pub(super) registry: Value,
     pub publication_commit: String,
 }
 
@@ -1147,7 +1147,7 @@ async fn read_initialized(
     })
 }
 
-// verus-boundary 0cb28a461b0753ba8c7a660cc331f673163ec29bcc96d2e67fd1134ee84709ce Reads the target registry and rebound answer files at a fixed revision and verifies their ancestry.
+// verus-boundary 4c99eaea383d055e0ec7829b29a138e031b45e97052e195273145a65ef7a1488 Reads the target registry and rebound answer files at a fixed revision and verifies their ancestry.
 async fn rebound_registry(
     session: &ReadSession<'_>,
     repository: &Repository,
@@ -1156,18 +1156,23 @@ async fn rebound_registry(
     rebound: &Value,
     answers: &[(&str, Vec<u8>)],
 ) -> Result<Value, Failure> {
+    let batch = OnceCell::new();
+    let input =
+        |path, alias| file_with_batch(session, repository, path, head, Some((&batch, alias)));
     let registry = workspace_registry(
-        &file(session, repository, REGISTRY, head).await?,
+        &input(REGISTRY, "registry").await?,
         &repository.full_name,
         &repository.default_branch,
     )?;
     let (descended, _) = tokio::try_join!(
         ancestor(session, repository, initial, head),
-        try_join_all(answers.iter().map(|(path, bytes)| async move {
-            require(
-                file(session, repository, path, head).await? == *bytes,
-                WORKSPACE,
-            )
+        try_join_all(answers.iter().map(|(path, bytes)| async {
+            let alias = if *path == ANSWERS[0] {
+                "root"
+            } else {
+                "engineering"
+            };
+            require(input(path, alias).await? == *bytes, WORKSPACE)
         })),
     )?;
     require(descended, WORKSPACE)?;
@@ -1488,8 +1493,8 @@ pub(super) async fn read_ready(
     }))
 }
 
-// verus-boundary 338f7fea5af685d9b4d62ec73d06cf2ddca04effb04356febae026d9c0d0232a Decodes the target registry and applies the verified target selection decision to its primary, state and kind.
-fn ready_target(registry: &Value) -> Result<Option<(&str, &Value)>, Failure> {
+// verus-boundary 8d3c1f10651356f4191c2fce4e5fe6e70c286d5450d4a3e0047d1fefc90e763a Decodes the target registry and applies the verified target selection decision to its primary, state and kind.
+pub(super) fn ready_target(registry: &Value) -> Result<Option<(&str, &Value)>, Failure> {
     let rows = registry["targets"].as_object().ok_or(WORKSPACE)?;
     use crate::publication_policy::{target, Target as Admission};
     let first = rows.iter().next();
