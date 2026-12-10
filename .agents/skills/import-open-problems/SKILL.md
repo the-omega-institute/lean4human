@@ -25,6 +25,10 @@ description: 从 Trureturing 线索或指定论文批量录入 Lean4Human 开放
 
 在 `~/trureturing` 固定 `the-omega-institute/trureturing` 的 `dev` 完整提交 SHA。读该版本的 `skills/autonomous-research/SKILL.md` 中关于外部问题和 `Problems/` 的约定，从问题档案追到所引论文、原题位置、研究记录及 Lean 声明。批量枚举可用 Git 的子树清单。使用 GitHub API 时取 `Problems` 子树，检查分页和 `truncated`。记录扫描版本、范围、档案数与本批实际核读数。一份档案可能涉及多个问题或子问。只扫描目录时，只报告目录覆盖范围。
 
+团队发表的解答论文（包括 Haobo Ma、Wenlin Zhang 署名的论文）是追溯原题的线索。沿论文引言、原题引述和参考文献回到提出者的论文、OEIS 条目或 MathOverflow 问题，固定准确版本、原句、题号及提出者。原题按该出处的完整命题录入，原有题号优先复用。`references` 先登记原始问题及 `origin`，再登记团队论文的实际解答 `role=written-proof` 或 `prior-solution`，附完整证明的准确位置。`targetRegistration` 作者、定位和分类依据原提问；团队贡献写入 `priorCredit` 和解答引文。原始问题缺证则登记具体缺项，待核后发布。
+
+从这些解答论文发现的附加定理、引理、推论和证明步骤，先核对是否对应另一项具有独立原始提问证据的开放问题。若仅为当前原题的证明材料，附在同一问题的证明证据中。本任务以外部原题与独立开放子问的覆盖为验收范围。若团队论文确实首次提出尚未解决的独立问题，按原始提问登记团队作者。
+
 团队已有完整答复时，直接复用逐题清单、`Problems/` 档案或 Blueprint 登记的固定提交与声明。把精确文件路径、命题范围、原文位置和已知题号交给实现者与评审者。评审核对冻结目标是否与已登记声明对应。只有档案缺少具体原文、独立子问或声明的定位时，才按缺项补查。
 
 全量导入时保存一份可续接的逐题清单。将每份档案关联到固定版本的论文及原题，再把全文发现的独立子问和相关提问加入同一清单。查阅固定树中 Blueprint 的正式解答登记及其 Lean 声明。登记缺失时回查档案的 Triage、Evidence 和研究记录。多份登记结论或范围冲突时，保留各自的定位并逐项核实。
@@ -72,7 +76,7 @@ description: 从 Trureturing 线索或指定论文批量录入 Lean4Human 开放
 3. 为新仓拟英文命题短句，用完整单词概括数学对象、条件或结论，例如 `AddingZeroPreservesEveryNat`。在 `statementSlug` 中使用 PascalCase，以大写英文字母开头，仅含 ASCII 字母和数字，最长 63 个字符。题名过长时重新概括，保留完整单词。作者、年份和论文位置填在归功与出处字段。已有题号按原拼写引用。
 
    发布前准备原作者、精确定位、已有成果归功、中英文题名／题面／价值、假设、Lean 输入及带定位的参考文献。Lean 定义由读者能对照原文的数学对象构成。按下文核对待提交 JSON 中的中英文公式，再把 `targetRegistration` 的作者、原题定位和已有成果归功对回文献。用现有授权连接和部署的接口提交 JSON。通过 NyxID CLI 写入时显式传 `--header 'Content-Type: application/json'`。完整新题使用 `POST /api/v1/problems/publications`，每个逻辑发布保存一个小写 UUID `Idempotency-Key` 和原请求。同主体、同键、同内容可重放；已有草稿走 `POST /api/v1/admin/problems/{id}/publish` 加保存的 revision。失败读回原 ObjectId、错误和建仓步骤，已编号时按需要在原记录 `recover`。[发布字段与返回值](../../../api/src/publishing-openapi.json) · [连接与发布身份](../../../docs/identity.zh.md)
-4. 评审者从 `GET /api/v1/admin/problems/{id}/review` 取冻结原稿坐标，逐项对照论文、冻结原稿和实际 `Target.lean`。同时核对同一 revision 的管理详情 `GET /api/v1/admin/problems/{id}` 中的 `content.references`。仅有审核权限时，由录入者交接本次管理回读的 revision 和完整引文。按下文核对解答引文角色，记录对应的引文、声明、覆盖范围和方向。审核稿提到完整证明或否证时，同样核对该证据在已保存引文中的角色。
+4. 评审者从 `GET /api/v1/admin/problems/{id}/review` 取冻结原稿坐标，逐项对照论文、冻结原稿和实际 `Target.lean`。对解答论文来源，独立出示原始提问的版本、原句、提出者和原题坐标，并逐项核对它与冻结目标、解答论文的关系。若仅录入团队论文中的辅助命题，退回至原题对账，检查同题既有永久编号。同时核对同一 revision 的管理详情 `GET /api/v1/admin/problems/{id}` 中的 `content.references`。仅有审核权限时，由录入者交接本次管理回读的 revision 和完整引文。按下文核对解答引文角色，记录对应的引文、声明、覆盖范围和方向。审核稿提到完整证明或否证时，同样核对该证据在已保存引文中的角色。
 5. 发现漏标或误标时，指出具体引文及依据，由录入者沿原草稿更新，已编号题则从最新管理详情用 `PATCH /api/v1/admin/problems/{id}/metadata` 更正并保留其余字段。遇版本冲突重新取回并核对。取得同版管理详情和审核坐标、独立验收双语公式后再提交审核。把题号、目标摘要和审核响应记入清单。
 6. 集中对账时，复用本批目录页与公开题详情，核对目标准入 SHA、题面和标签。按下文验收已有文献解答。尚无完整形式化解答的题到此记录其实际状态。
 
