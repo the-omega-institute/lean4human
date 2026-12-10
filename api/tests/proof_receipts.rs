@@ -1884,15 +1884,28 @@ async fn receipt_delivery(verdict: &str) {
     let canonical_author_available = Arc::new(AtomicBool::new(false));
     let wrong_archive = Arc::new(AtomicBool::new(false));
     let current_attempt = Arc::new(AtomicI64::new(1));
+    // Counters follow the provider sequence: installation token, current run REST, check suite GraphQL.
+    let capture_requests = Arc::new([
+        AtomicUsize::new(0),
+        AtomicUsize::new(0),
+        AtomicUsize::new(0),
+    ]);
+    let take_capture_requests = || {
+        capture_requests
+            .each_ref()
+            .map(|counter| counter.swap(0, Ordering::AcqRel))
+    };
     let delay_token = Arc::new(AtomicBool::new(false));
     let token_requested = Arc::new(tokio::sync::Notify::new());
     let release_token = Arc::new(tokio::sync::Notify::new());
     let routes = Router::new()
         .route("/app/installations/20/access_tokens", post({
+            let calls = capture_requests.clone();
             let delay = delay_token.clone();
             let requested = token_requested.clone();
             let release = release_token.clone();
             move |Json(body): Json<Value>| {
+                calls[0].fetch_add(1, Ordering::Relaxed);
                 let gate = delay.swap(false, Ordering::AcqRel).then(|| (requested.clone(), release.clone()));
                 async move {
                     assert_eq!(body, json!({
@@ -1909,9 +1922,11 @@ async fn receipt_delivery(verdict: &str) {
         }))
         .route("/graphql", post({
             let response = fixture["source"].clone();
+            let calls = capture_requests.clone();
             let later_source = later["source"].clone();
             let current_attempt = current_attempt.clone();
             move |headers: HeaderMap, Json(body): Json<Value>| {
+                calls[2].fetch_add(1, Ordering::Relaxed);
                 assert_eq!(headers["authorization"], "Bearer mock-read-token");
                 let response = match body["variables"]["suite"].as_str().unwrap() {
                     LATER_SUITE => later_source.clone(),
@@ -1943,7 +1958,9 @@ async fn receipt_delivery(verdict: &str) {
         .route(&format!("/repos/{SLUG}/actions/runs/{RUN}"), get({
             let response = fixture["attempt"].clone();
             let current_attempt = current_attempt.clone();
+            let calls = capture_requests.clone();
             move || async move {
+                calls[1].fetch_add(1, Ordering::Relaxed);
                 let mut response = response;
                 let attempt = current_attempt.load(Ordering::Acquire);
                 response["run_attempt"] = json!(attempt);
@@ -2098,6 +2115,62 @@ async fn receipt_delivery(verdict: &str) {
         send_event(&progress).await.unwrap().status(),
         StatusCode::ACCEPTED
     );
+    assert_eq!(take_capture_requests(), [1, 1, 1]);
+    assert_eq!(
+        send_event(&progress).await.unwrap().status(),
+        StatusCode::ACCEPTED
+    );
+    assert_eq!(take_capture_requests(), [0, 0, 0]);
+
+    let mut wrong_workflow = progress.clone();
+    wrong_workflow["workflow_run"]["workflow_id"] = json!(WORKFLOW + 1);
+    assert_eq!(
+        send_event(&wrong_workflow).await.unwrap().status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(take_capture_requests(), [1, 1, 0]);
+    assert_eq!(
+        send_event(&progress_event(2)).await.unwrap().status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(take_capture_requests(), [1, 1, 0]);
+
+    inbox
+        .update_one(key.clone(), doc! {"$set": {"baselineSha": LATER_HEAD}})
+        .await
+        .unwrap();
+    assert_eq!(
+        send_event(&progress).await.unwrap().status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(take_capture_requests(), [1, 1, 1]);
+    inbox
+        .update_one(key.clone(), doc! {"$set": {"baselineSha": BASE}})
+        .await
+        .unwrap();
+
+    // Two deliveries can both miss before the first confirmation is committed.
+    // Removing only the confirmation also exercises pre-upgrade snapshots.
+    inbox
+        .update_one(
+            key.clone(),
+            doc! {"$unset": {"workflowSourceConfirmation": ""}},
+        )
+        .await
+        .unwrap();
+    delay_token.store(true, Ordering::Release);
+    let concurrent = async {
+        tokio::time::timeout(Duration::from_secs(5), token_requested.notified())
+            .await
+            .unwrap();
+        let result = send_event(&progress).await.unwrap().status();
+        release_token.notify_one();
+        result
+    };
+    let (first, second) = tokio::join!(send_event(&progress), concurrent);
+    assert_eq!(first.unwrap().status(), StatusCode::ACCEPTED);
+    assert_eq!(second, StatusCode::ACCEPTED);
+    assert_eq!(take_capture_requests(), [2, 2, 2]);
     let saved = inbox.find_one(key.clone()).await.unwrap().unwrap();
     let source = saved.get_document("workflowSource").unwrap().clone();
     assert!(!saved.contains_key("receiptStatus"));
@@ -2140,6 +2213,12 @@ async fn receipt_delivery(verdict: &str) {
         .update_one(key.clone(), doc! {"$set": {"workflowSource": conflicting}})
         .await
         .unwrap();
+    take_capture_requests();
+    assert_eq!(
+        send_event(&progress).await.unwrap().status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(take_capture_requests(), [1, 1, 0]);
     deliver_and_verify().await;
     assert_uncredited("workflow_source_mismatch").await;
     inbox
@@ -2192,6 +2271,12 @@ async fn receipt_delivery(verdict: &str) {
     let (processed, ()) = tokio::join!(verify, unblock);
     assert_eq!(processed.unwrap(), 1);
     check_verdict(verdict).await;
+    take_capture_requests();
+    assert_eq!(
+        send_event(&progress).await.unwrap().status(),
+        StatusCode::ACCEPTED
+    );
+    assert_eq!(take_capture_requests(), [0, 0, 0]);
     let public = history().await;
     assert_eq!(public["status"], verdict);
     assert_eq!(public["proofs"][0]["verdict"], verdict);

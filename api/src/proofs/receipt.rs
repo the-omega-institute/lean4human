@@ -273,8 +273,71 @@ impl Attempt<'_> {
         Ok(run)
     }
 
-    // verus-boundary 87abd8ffc4f0ac43413203756ce2168d7e09d87f1d6dc037213a02b3ee115fbf Retrieves the signed workflow and GraphQL check suite before persisting its source snapshot.
-    pub async fn capture_source(&self, app: &App, signed_workflow: u64) -> Result<StatusCode> {
+    // verus-boundary 5c07f50872460a226b98381ba6671dd602c81c5279d0bc1f408d4c044df2fb23 Serializes the frozen binding, repository name, signed workflow ID and verified suite in a stable order for SHA-256.
+    fn source_confirmation(&self, workflow: u64, source: &Document) -> Result<String> {
+        let bytes = mongodb::bson::serialize_to_vec(&doc! {
+            "registration": self.inbox_binding(),
+            "repository": self.slug,
+            "workflowId": workflow.to_string(),
+            "source": source,
+        })
+        .map_err(|_| BAD_REGISTRY)?;
+        Ok(hash(&bytes))
+    }
+
+    // verus-boundary 5560f9807c1bfa29d4a9ee1c68876b09597d2904bfb49770a231b241a107d44b Reads a small projection of an unexpired or archived attempt and compares its stored source to the confirmation written after verification.
+    async fn confirmed_source(&self, app: &App, workflow: u64, head: Option<&str>) -> Result<bool> {
+        let mut filter = self.inbox_binding();
+        filter.extend(doc! {
+            "_id": self.key(),
+            "workflowId": workflow.to_string(),
+            "workflowSourceConfirmation": {"$type": "string"},
+            "workflowSource.workflowRun.event": "pull_request",
+            "$or": [
+                {"expiresAt": {"$gt": DateTime::now()}},
+                {
+                    "expiresAt": {"$exists": false},
+                    "verifiedReceipt.citation.runId": self.run.to_string(),
+                    "verifiedReceipt.citation.runAttempt": self.attempt,
+                    "verifiedReceipt.archive": {"$type": "binData"}
+                }
+            ]
+        });
+        if let Some(head) = head {
+            filter.insert("workflowSource.commit.oid", head);
+        }
+        let Some(saved) = app
+            .store
+            .proof_attempts()
+            .await?
+            .find_one(filter)
+            .projection(doc! {"_id": 0, "workflowSource": 1, "workflowSourceConfirmation": 1})
+            .await?
+        else {
+            return Ok(false);
+        };
+        let Ok(source) = saved.get_document("workflowSource") else {
+            return Ok(false);
+        };
+        let Some(Bson::String(confirmation)) = saved.get("workflowSourceConfirmation") else {
+            return Ok(false);
+        };
+        Ok(policy::confirmed_source(
+            confirmation,
+            &self.source_confirmation(workflow, source)?,
+        ))
+    }
+
+    // verus-boundary 1c808ef6b1ab12cbf63d9db5e324061f09f7d725a90cc01cd9b35b448a9e534d Retrieves the signed workflow and GraphQL check suite before persisting its source snapshot.
+    pub async fn capture_source(
+        &self,
+        app: &App,
+        signed_workflow: u64,
+        head: Option<&str>,
+    ) -> Result<StatusCode> {
+        if self.confirmed_source(app, signed_workflow, head).await? {
+            return Ok(StatusCode::ACCEPTED);
+        }
         let Ok(access) = app
             .problem_provisioner
             .proof_access(&self.registration.installation_id, self.repository)
@@ -308,7 +371,7 @@ impl Attempt<'_> {
         })
     }
 
-    // verus-boundary a409e6ccb4706d6a70ae52ba1efb0e9de8e2beb648251b4fd94be586a46d03f5 Writes an exact source binding to the MongoDB attempt document after validating the returned suite.
+    // verus-boundary 32acb7fe1e0e2ae39607d9709beaa0399daa99f4ef83f67a0e9d99daecc52f0d Writes an exact source binding to the MongoDB attempt document after validating the returned suite.
     async fn persist_source(&self, app: &App, run: &Run, suite: &Suite) -> Result<bool> {
         let source = serialize_to_document(suite).map_err(|_| BAD_REGISTRY)?;
         let mut filter = self.inbox_binding();
@@ -321,11 +384,19 @@ impl Attempt<'_> {
                 {"workflowSource": &source},
             ],
         });
+        let mut update = Document::new();
+        if can_capture_source(Some(&run.path), Some(&run.event)) {
+            update.insert(
+                "workflowSourceConfirmation",
+                self.source_confirmation(run.workflow_id, &source)?,
+            );
+        }
+        update.insert("workflowSource", source);
         let saved = app
             .store
             .proof_attempts()
             .await?
-            .update_one(filter, doc! { "$set": {"workflowSource": source} })
+            .update_one(filter, doc! { "$set": update })
             .await?;
         Ok(saved.matched_count == 1)
     }

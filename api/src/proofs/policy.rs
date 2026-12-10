@@ -66,6 +66,14 @@ pub fn source_review_head(event_matches_ref: bool, pull_matches_ref: bool) -> So
     }
 }
 
+/// Only an identical digest of the previously verified frozen binding and suite can suppress a provider read.
+#[cfg_attr(verus_keep_ghost, verus_spec(confirmed =>
+    ensures confirmed <==> stored@ == computed@,
+))]
+pub fn confirmed_source(stored: &String, computed: &String) -> bool {
+    String::eq(stored, computed)
+}
+
 pub enum SourceEvidence {
     Conflict,
     Exact,

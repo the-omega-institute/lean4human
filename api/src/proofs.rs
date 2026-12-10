@@ -598,7 +598,7 @@ fn verify_signature(key: &hmac::Key, headers: &HeaderMap, body: &[u8]) -> Result
     hmac::verify(key, body, &signature).map_err(|_| BAD_SIGNATURE)
 }
 
-// verus-boundary 74936e74b6ef1657df67268ad09b387a57a75e72c8d6eafc52936511e5aa3782 Verifies the GitHub HMAC, supplies decoded workflow fields to source_review_wakeup and dispatches to the repository's existing inbox.
+// verus-boundary d3eb05ba7cd1022e8093d7f0a3bbf291810399333e2fd1e636d15eefac8fb8db Verifies the GitHub HMAC, supplies decoded workflow fields to source_review_wakeup and dispatches to the repository's existing inbox.
 async fn webhook(State(app): State<App>, headers: HeaderMap, body: Bytes) -> Result<StatusCode> {
     if body.len() > MAX_WORKFLOW_BODY {
         return Err(ApiError(StatusCode::PAYLOAD_TOO_LARGE, "payload_too_large"));
@@ -723,7 +723,7 @@ async fn webhook(State(app): State<App>, headers: HeaderMap, body: Bytes) -> Res
     if capture_source {
         return tokio::time::timeout(
             Duration::from_secs(6),
-            attempt.capture_source(&app, run.workflow_id),
+            attempt.capture_source(&app, run.workflow_id, run.head_sha.as_deref()),
         )
         .await
         .unwrap_or(Err(ApiError(
