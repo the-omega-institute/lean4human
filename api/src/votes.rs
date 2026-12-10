@@ -34,7 +34,7 @@ pub struct ProblemVotes {
 }
 
 impl Default for ProblemVotes {
-    // verus-boundary 593b2ed68f33580047886f736ad2a65ca2a101ab3cad05027cb2f69fb461b5c8 Create the Tokio startup watch, vote collection OnceCell, and local revision lock.
+    // verus-boundary c73523fcaab6765761779966e8db3c5555332996847ccc79235cec64661055f9 Create the Tokio startup watch and the MongoDB vote collection OnceCell.
     fn default() -> Self {
         Self {
             first_shared: watch::channel(false).0,
@@ -60,7 +60,7 @@ impl ProblemVotes {
         delivered.map(|_| ()).map_err(|_| UNAVAILABLE)
     }
 
-    // verus-boundary 8699eb255c0a9ee203f88b3100aaced3bcf100c42e6f08f344997324c2a27909 Initialize the MongoDB ballot account, count and legacy migration indexes.
+    // verus-boundary 021d52bb96daa19be875a410b8ea94924c52483c03f91b56f0f4ea73d1817f86 Initialize the MongoDB ballot account, count and legacy migration indexes.
     async fn collection(&self, db: &Database) -> Result<&Collection<Document>> {
         self.collection
             .get_or_try_init(|| async {
@@ -155,7 +155,7 @@ async fn last_count(votes: &Collection<Document>, problem_id: &str) -> Result<i6
 /// The unique account and count indexes commit the next gapless count and its voter
 /// in a single document on standalone MongoDB. The guarded update can also number
 /// an unnumbered ballot left by a pre-upgrade writer.
-// verus-boundary e3c7c355ca99c8a356dde764e9eaf9ed39f411ced512e3e206e8d8260b7eb7ec Read the indexed head and conditionally append or backfill a MongoDB ballot, retrying a competing unique-index insert.
+// verus-boundary af63385a719e265b684803b37ac37562ff936f9bb96cd542882a5ec18cae77a5 Read the indexed head and conditionally append or backfill a MongoDB ballot, retrying a competing unique-index insert.
 async fn number_ballot(
     votes: &Collection<Document>,
     problem_id: &str,
@@ -202,7 +202,7 @@ async fn number_ballot(
 
 /// Only outstanding historical rows occupy this index. Scoping each read to its
 /// candidate IDs also picks up late writes during a rolling upgrade.
-// verus-boundary 5d345cb9c21668868fade87242671bd3fb1f09425201355d6097d12832946418 Search the legacy partial index for the requested problems and feed outstanding MongoDB ballots through number_ballot.
+// verus-boundary 4f73d0574502602da1078fb578403c65432861607d17227254d049289fd8a589 Search the legacy partial index for the requested problems and feed outstanding MongoDB ballots through number_ballot.
 async fn number_legacy(votes: &Collection<Document>, ids: Option<&[String]>) -> Result<()> {
     let mut filter = doc! {"voteCount": Bson::Null};
     if let Some(ids) = ids {
@@ -237,7 +237,7 @@ fn count_lookup() -> Document {
     }}
 }
 
-// verus-boundary e7431a1d3d33f152da1b1869169d601c796a8ae5ea2e088974a02a64d8ae5e04 Read the committed count and the authenticated account ballot for bounded MongoDB problem IDs.
+// verus-boundary bee3a2d42896630528a82e1a25644bd041699d947e65213930c5a1839e3d0af7 Read the committed count and the authenticated account ballot for bounded MongoDB problem IDs.
 async fn ballot_summaries(
     app: &App,
     ids: &[String],
@@ -349,7 +349,7 @@ pub(super) type HotProblemsBoard = PeriodicSnapshot<HotProblemsSource>;
 pub(super) struct HotFeed(Arc<HashMap<String, live::Feed>>);
 
 impl Default for HotFeed {
-    // verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Create a Tokio watch channel for each registered locale.
+    // verus-boundary d53838eab0569ae9d1e6ef7a14dd4c4d5a56ca8af5a66008b481b342f14e736e Create a Tokio watch channel for each registered locale.
     fn default() -> Self {
         Self(Arc::new(
             LOCALES
@@ -362,12 +362,12 @@ impl Default for HotFeed {
 }
 
 impl HotFeed {
-    // verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Resolve a registered locale to its shared watch channel.
+    // verus-boundary 6f743bdc4b0b4ea25c6edbf89678dab5ab8560e140af031e548ec8419ddb01b6 Resolve a registered locale to its shared watch channel.
     pub(super) fn locale(&self, code: &str) -> Result<&live::Feed> {
         self.0.get(code).ok_or(UNAVAILABLE)
     }
 
-    // verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Serialize the bounded public projection into each locale's watch channel.
+    // verus-boundary 100313fa0b1444f6fc229c0cd2d69b215eef1d81b5e49ab9dc9f09b2edb2a572 Serialize the bounded public projection into each locale's watch channel.
     fn publish(&self, rows: &[RankedProblem]) {
         for (code, feed) in self.0.iter() {
             match localized_hot(rows, code) {
@@ -428,7 +428,7 @@ impl SnapshotSource for HotProblemsSource {
         self.shared
     }
 
-    // verus-boundary d2e39b75783fa90d97026b400b32e7b7847ffa3a7919147bc90cc99bcb25d593 Read the ranked MongoDB snapshot under the revision lock and signal live readers.
+    // verus-boundary 60e6e531f1905b3c4678c8565b87b736d24410ca064aa2fdb451fddf3e73ffdf Prepare ballot and catalog indexes and load ranked MongoDB rows for atomic installation.
     async fn load(&self, _: DateTime) -> Result<HotSnapshot> {
         let votes = self.votes.collection(&self.store.db).await?;
         number_legacy(votes, None).await?;
@@ -437,7 +437,7 @@ impl SnapshotSource for HotProblemsSource {
         Ok(HotSnapshot { problems })
     }
 
-    // verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Reconcile actor updates with MongoDB rows using hot_count_after_refresh and publish the committed view.
+    // verus-boundary 1da7d9a58964bc248811c4705bd270af766da3d4d0f657ad08e602cc690b30e9 Reconcile actor updates with MongoDB rows using hot_count_after_refresh and publish the committed view.
     fn installed(&self, next: &mut HotSnapshot, changes: Self::Changes) {
         if !changes.is_empty() {
             next.problems.retain_mut(|row| {
@@ -458,7 +458,7 @@ impl SnapshotSource for HotProblemsSource {
     }
 }
 
-// verus-boundary 237a74880c751e2f2b8a22855f5aff157281e1f3b4bc72ae93501f2abd7dcfdf Execute the ranked public-problem aggregation and decode the returned rows.
+// verus-boundary 14e2b344fb58f7dd71355abf130e4c4d8fc7fdfed8eb0b573446b7074543f3f2 Execute the ranked public-problem aggregation and decode the returned rows.
 async fn ranked_problems(
     catalog: &Collection<Document>,
     touched: Option<&[String]>,
@@ -521,7 +521,7 @@ async fn ranked_problems(
 }
 
 impl RankedProblem {
-    // verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Forward MongoDB sort keys to the verified hot_order comparator.
+    // verus-boundary d19c5bdfbe8e7dbdb006ccc80d38298fcfbc4691178434a234f1aaca08f66337 Forward MongoDB sort keys to the verified hot_order comparator.
     fn compare(&self, other: &Self) -> std::cmp::Ordering {
         policy::portal::hot_order(
             self.vote_count,
@@ -531,7 +531,7 @@ impl RankedProblem {
         )
     }
 
-    // verus-boundary b69e3c55ee3c25ae749c9154a9a53a9a1a4f362bc121c7abe6248b372e701733 Translate a MongoDB row into per-locale hot-problem response values.
+    // verus-boundary cd9a491af3add772f95c67fcb6b6984a0a97b8491d150d0b037e22c574199f21 Translate a MongoDB row into per-locale hot-problem response values.
     fn from_row(row: HotRow) -> Result<Self> {
         let problem_id = public_problem_id(row.problem_id)?;
         let mut localized = HashMap::new();
@@ -604,7 +604,7 @@ pub(super) async fn build_shared(app: &App, change: Option<(&[u8], &[String])>) 
 }
 
 impl HotProblemsBoard {
-    // verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Borrow the actor's installed rows to update the localized public watch channels.
+    // verus-boundary e1ce733f507f8d0445108d0eab583ebfa6109c4765e6c9d3fb4ea739c151a8a7 Borrow the actor's installed rows to update the localized public watch channels.
     fn publish_hot(&self) {
         if let Some(snapshot) = self.latest() {
             self.source.feed.publish(&snapshot.problems);
@@ -617,7 +617,7 @@ struct ApplyShared(Vec<RankedProblem>);
 impl Message<ApplyShared> for HotProblemsBoard {
     type Reply = ();
 
-    // verus-boundary ab2be3c6a9c19c646db42edd20fc2b38e85cea1403e21091d5d222337b21a75b Replace the actor snapshot from the fenced shared publication and wake local WebSocket readers.
+    // verus-boundary 5f88be295cdad0864fdb8c86a694c74c4ac5d3cd60f59dd59e7fcb5af08c35b5 Replace the actor snapshot from the fenced shared publication and wake local WebSocket readers.
     async fn handle(&mut self, shared: ApplyShared, _: &mut Context<Self, ()>) {
         self.replace(HotSnapshot { problems: shared.0 });
         self.source.votes.first_shared.send_if_modified(|ready| {
@@ -682,7 +682,7 @@ struct RecordVote {
 impl Message<RecordVote> for HotProblemsBoard {
     type Reply = ();
 
-    // verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Merge the absolute committed ballot number and reorder the affected MongoDB row by hot_order.
+    // verus-boundary 29f500ffae633b50354d7819c533631ec49f14eb925b7fe39478dc80024403ad Merge the absolute committed ballot number and reorder the affected MongoDB row by hot_order.
     async fn handle(&mut self, vote: RecordVote, _: &mut Context<Self, ()>) {
         if let Some(changes) = &mut self.during_refresh {
             let pending = changes
@@ -722,15 +722,23 @@ pub(super) struct MarkResolved {
 impl Message<MarkResolved> for HotProblemsBoard {
     type Reply = ();
 
-    // verus-boundary 03546b3b0da94d1c79d0b3ea0f7a9330f13f86eb862b245afa427ee34f1757ba Remove the resolved ID from the held Kameo snapshot and notify its live readers.
+    // verus-boundary f45d77da7751c57c6b6c653f99531d68a519f4848c2932437170727da88495ba Remove the resolved ID from the held Kameo snapshot and notify its live readers.
     async fn handle(&mut self, resolved: MarkResolved, _: &mut Context<Self, ()>) {
         if let Some(changes) = &mut self.during_refresh {
             changes.insert(resolved.problem_id.clone(), None);
         }
-        let Some(snapshot) = self.latest_mut() else { return; };
-        if let Some(slot) = snapshot.problems.iter().position(|row| row.problem_id == resolved.problem_id) {
+        let Some(snapshot) = self.latest_mut() else {
+            return;
+        };
+        if let Some(slot) = snapshot
+            .problems
+            .iter()
+            .position(|row| row.problem_id == resolved.problem_id)
+        {
             snapshot.problems.remove(slot);
-            if policy::portal::visible_hot_slot(slot) { self.publish_hot(); }
+            if policy::portal::visible_hot_slot(slot) {
+                self.publish_hot();
+            }
         }
     }
 }
@@ -796,7 +804,7 @@ async fn read(
     ),
     responses((status = 204, description = "Vote recorded or already present"), (status = 401, description = "Sign in required"), (status = 403, description = "Origin does not match"), (status = 404, description = "No published problem for this identifier"), (status = 409, description = "Problem resolved or browser account changed"), (status = 503, description = "Catalog unavailable"))
 )]
-// verus-boundary 819df8df9e9b4999e7b5dfa88b7ecf14a54f8ce8009acf2e1b17b259812db577 Authenticate the browser, number any legacy ballots and notify the board of the committed MongoDB count.
+// verus-boundary 889258ecb21835937be6036cb767363eb6ea0f12e0a3a16a1b04e543affd3897 Authenticate the browser, number any legacy ballots and notify the board of the committed MongoDB count.
 async fn cast(
     State(app): State<App>,
     Path(problem_id): Path<String>,

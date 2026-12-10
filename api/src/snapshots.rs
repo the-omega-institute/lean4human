@@ -16,6 +16,7 @@ pub(super) trait SnapshotSource: Send + Sync + 'static {
     type Snapshot: Send + 'static;
     type Changes: Default + Send + 'static;
 
+    // verus-boundary 74c71ca9bb796c11d2d1bee5351a2775d5b28dc55cb529936a1e2a08edcbef7f Optional publication hook for sources whose snapshot has a second reader such as the localized watch channel.
     fn installed(&self, _next: &mut Self::Snapshot, _changes: Self::Changes) {}
     const UNAVAILABLE: ApiError;
     const TIMING_OPERATION: &'static str;
@@ -84,7 +85,7 @@ impl<S: SnapshotSource> Actor for PeriodicSnapshot<S> {
     type Args = S;
     type Error = Infallible;
 
-    // verus-boundary 434614918c975c3caece7f98409cd3fc7b63e550d036cc6c0c5c0a75846c9c2e Initialize the Kameo actor and schedule its first snapshot read.
+    // verus-boundary 6c323df64f2937fb9fa6f511007b29105486afac7edbdc2a0d63b120f458c93c Initialize the Kameo actor and schedule its first snapshot read.
     async fn on_start(source: S, actor: ActorRef<Self>) -> std::result::Result<Self, Infallible> {
         let mut board = Self {
             source: Arc::new(source),
@@ -104,12 +105,12 @@ impl<S: SnapshotSource> Actor for PeriodicSnapshot<S> {
                     code = error.1
                 );
             }
-            board.schedule(&actor);
+            board.schedule(&actor).await;
         }
         Ok(board)
     }
 
-    // verus-boundary 18d936de6afa86c4832b820b00ef4ed2accf38ac62e48b1c2743f4bd083ee25a Abort and join the outstanding Tokio wakeup during Kameo shutdown.
+    // verus-boundary 2d0d3440198a48448246c3beb4bbe5a4d5363a953c61141528febb5694e77e51 Abort and join the outstanding Tokio wakeup during Kameo shutdown.
     async fn on_stop(
         &mut self,
         _: WeakActorRef<Self>,
@@ -142,7 +143,7 @@ impl<S: SnapshotSource> PeriodicSnapshot<S> {
         self.snapshots.latest.as_mut()
     }
 
-    // verus-boundary 3025c8a706249f2c874e5e3f8e108936744c120f676d0bc2e6e1a33cd9d22e02 Time the async source read and forward it to the snapshot cache.
+    // verus-boundary a224989f7e69e493e27ef3bf18200e0cb31521247a44459a204fbcb4c54fc9df Time the async source read and forward it to the snapshot cache.
     async fn refresh(&mut self, at: DateTime) -> Result<()> {
         let source = &self.source;
         self.snapshots
@@ -155,8 +156,12 @@ impl<S: SnapshotSource> PeriodicSnapshot<S> {
             .await
     }
 
-    // verus-boundary daa55b61d87544b6da19a5a5ae09ac0dc1523ed8f0b2f18a0a66851f50d2c618 Attempt a timed refresh and schedule a wakeup using a weak Kameo reference.
-    fn schedule(&mut self, actor: &ActorRef<Self>) {
+    // verus-boundary 58781ce0866101d5d6003eb080842389c1a906979fdc03e6fa94f194a5b12c92 Attempt a timed refresh and schedule a wakeup using a weak Kameo reference.
+    async fn schedule(&mut self, actor: &ActorRef<Self>) {
+        if let Some(previous) = self.wakeup.take() {
+            previous.abort();
+            let _ = previous.await;
+        }
         let delay = self.snapshots.until_next(DateTime::now());
         let actor = actor.downgrade();
         // A sleeping sender must release the actor when its last external owner disappears.
@@ -172,7 +177,7 @@ impl<S: SnapshotSource> PeriodicSnapshot<S> {
 impl<S: SnapshotSource> Message<RefreshAt> for PeriodicSnapshot<S> {
     type Reply = DelegatedReply<Result<()>>;
 
-    // verus-boundary 0 Delegate the timed source read to an owned task and return its completion through the actor.
+    // verus-boundary ce241024250ae95d487edfa6fb1ab3160de7a84c444f242757077434dc91ba18 Delegate the timed source read to an owned task and return its completion through the actor.
     async fn handle(
         &mut self,
         RefreshAt(at): RefreshAt,
@@ -192,7 +197,7 @@ impl<S: SnapshotSource> Message<RefreshAt> for PeriodicSnapshot<S> {
                 reply.send(Ok(()));
             } else if !self.source.shared() {
                 // A wall-clock correction can move a timer back into an attempted window.
-                self.schedule(ctx.actor_ref());
+                self.schedule(ctx.actor_ref()).await;
             }
             return deferred;
         }
@@ -203,11 +208,16 @@ impl<S: SnapshotSource> Message<RefreshAt> for PeriodicSnapshot<S> {
         #[cfg(test)]
         let hold = self.hold.take();
         self.loading = Some(tokio::spawn(async move {
-            let result = crate::logging::timed_result(S::TIMING_OPERATION, source.load(at)).await;
+            let load = source.load(at);
             #[cfg(test)]
-            if let Some(hold) = hold {
-                hold.wait().await;
-            }
+            let load = async {
+                let result = load.await;
+                if let Some(hold) = hold {
+                    hold.wait().await;
+                }
+                result
+            };
+            let result = crate::logging::timed_result(S::TIMING_OPERATION, load).await;
             if let Some(actor) = actor.upgrade() {
                 let _ = actor.tell(Loaded(result)).await;
             }
@@ -219,7 +229,7 @@ impl<S: SnapshotSource> Message<RefreshAt> for PeriodicSnapshot<S> {
 impl<S: SnapshotSource> Message<Loaded<S::Snapshot>> for PeriodicSnapshot<S> {
     type Reply = ();
 
-    // verus-boundary 0 Install the completed read, acknowledge refresh callers and schedule the next clock window.
+    // verus-boundary 883bcc30c2d72c099f5282db7216dec0d8b404341a72500a5071e04b580053fb Install the completed read, acknowledge refresh callers and schedule the next clock window.
     async fn handle(&mut self, Loaded(result): Loaded<S::Snapshot>, ctx: &mut Context<Self, ()>) {
         if let Some(task) = self.loading.take() {
             let _ = task.await;
@@ -240,11 +250,7 @@ impl<S: SnapshotSource> Message<Loaded<S::Snapshot>> for PeriodicSnapshot<S> {
             waiter.send(result);
         }
         if !self.source.shared() {
-            if let Some(task) = self.wakeup.take() {
-                task.abort();
-                let _ = task.await;
-            }
-            self.schedule(ctx.actor_ref());
+            self.schedule(ctx.actor_ref()).await;
         }
     }
 }

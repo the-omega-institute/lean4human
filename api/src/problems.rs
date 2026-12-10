@@ -1228,7 +1228,7 @@ struct RefreshTaxonomy(Arc<Taxonomy>);
 impl kameo::message::Message<RefreshTaxonomy> for CatalogTaxonomyBoard {
     type Reply = Result<()>;
 
-    // verus-boundary 6156699835d227cf8b9b1626917ae9de8b794c7cec588ca00282e7dcbf29958c Read the catalog taxonomy from MongoDB and atomically replace the actor snapshot after a successful load.
+    // verus-boundary aef3680e3db425629bf0817aacbeb2bb19ff41b4d31790fabb7baa3c46f29ff4 Replace the actor snapshot with a completed MongoDB taxonomy read.
     async fn handle(
         &mut self,
         RefreshTaxonomy(fresh): RefreshTaxonomy,
@@ -1239,7 +1239,7 @@ impl kameo::message::Message<RefreshTaxonomy> for CatalogTaxonomyBoard {
     }
 }
 
-// verus-boundary 71c965911e46a77c591134cfa9af957c50e57696823388ed337614f5adaa668d Deliver the taxonomy refresh to Kameo and translate its delivery or handler error.
+// verus-boundary b45580e47f34de5622c00eb18be9c8d53df2964c53a6b91c5693bf148e0b11c6 Read MongoDB taxonomy outside the actor and deliver the completed value to its mailbox.
 pub(super) async fn refresh_taxonomy(app: &App) -> Result<()> {
     let source = TaxonomySource(app.store.clone(), app.public_problems.clone(), true);
     let fresh = source.load(DateTime::now()).await?;

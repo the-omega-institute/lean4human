@@ -103,6 +103,17 @@ pub(crate) fn include_highlight(count: usize) -> bool {
     count < 3
 }
 
+/// Ignore delayed or repeated ballot deliveries already present in the local ranking.
+#[cfg_attr(verus_keep_ghost, verus_spec(update => ensures update == (committed > installed)))]
+pub(crate) fn new_hot_count(installed: u64, committed: u64) -> bool {
+    committed > installed
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(visible => ensures visible == (index < 20)))]
+pub(crate) fn visible_hot_slot(index: usize) -> bool {
+    index < hot_limit()
+}
+
 /// Replay durable actor updates over a completed MongoDB read. A settlement removes
 /// the row even if an earlier ballot's delivery arrives after the settlement.
 #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures

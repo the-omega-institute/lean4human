@@ -195,7 +195,7 @@ impl Replica {
         Ok(())
     }
 
-    // verus-boundary d89bec5c5fd05c9ac8641fb1d4513d094cd706df57e9934742487e2ad981cd93 Claim or observe a Redis snapshot, run its authoritative source read under lease renewal, and install the committed publication.
+    // verus-boundary d4fffbc8c3ca517d3bedea672190c995dbe856397f3c662d1d9758485d6b6323 Claim or observe a Redis snapshot, run its authoritative source read under lease renewal, and install the committed publication.
     async fn sync(
         &mut self,
         app: &App,
@@ -360,7 +360,7 @@ mod namespace_tests {
     #[tokio::test]
     #[ignore = "requires TEST_MONGODB_URI and TEST_REDIS_URL"]
     async fn busy_reader_installs_previous_publication_before_next_lease_releases() {
-        use crate::auth::tests::{defaults, mongo_fixture};
+        use crate::auth::tests::{browser, defaults, mongo_fixture};
         use crate::test_http::{expect, public_stats::enable_redis};
         use axum::http::{HeaderMap, Method};
         use mongodb::bson::{doc, Document};
@@ -377,25 +377,51 @@ mod namespace_tests {
         let path = "/api/v1/problems/hot";
         let guest = HeaderMap::new();
 
+        catalog
+            .insert_one(
+                doc! {"problemId": id, "stage":"ready", "title":"Published problem",
+                "tags":[], "subjects":[]},
+            )
+            .await
+            .unwrap();
         reader.sync(&app, &redis, kind).await.unwrap();
         reader.sync(&app, &redis, kind).await.unwrap();
         let first = redis.latest(kind).await.unwrap().unwrap();
-        assert_eq!(expect(&app, Method::GET, path, &guest, Value::Null, 200).await["problems"], serde_json::json!([]));
+        assert_eq!(
+            expect(&app, Method::GET, path, &guest, Value::Null, 200).await["problems"][0]
+                ["voteCount"],
+            0
+        );
 
-        catalog.insert_one(doc! {"problemId": id, "stage":"ready", "title":"New publication",
-            "tags":[], "subjects":[]}).await.unwrap();
-        redis.invalidate(kind).await.unwrap();
-        let Claim::Build(next) = redis.claim(kind).await.unwrap() else { panic!("expected second build lease") };
+        let voter = browser(&app, "voter-during-lease", None);
+        expect(
+            &app,
+            Method::PUT,
+            &format!("/api/v1/problems/{id}/vote"),
+            &voter,
+            Value::Null,
+            204,
+        )
+        .await;
+        let Claim::Build(next) = redis.claim(kind).await.unwrap() else {
+            panic!("expected second build lease")
+        };
         let rows = votes::build_shared(&app, None).await.unwrap();
         assert!(redis.publish(&next, &rows).await.unwrap());
         redis.invalidate(kind).await.unwrap();
-        let Claim::Build(held) = redis.claim(kind).await.unwrap() else { panic!("expected third build lease") };
+        let Claim::Build(held) = redis.claim(kind).await.unwrap() else {
+            panic!("expected third build lease")
+        };
         reader.sync(&app, &redis, kind).await.unwrap();
         assert!(redis.renew(&held).await.unwrap());
         let second = expect(&app, Method::GET, path, &guest, Value::Null, 200).await;
         assert_eq!(second["problems"][0]["problemId"], id);
+        assert_eq!(second["problems"][0]["voteCount"], 1);
         reader.receive(&app, kind, &first).await.unwrap();
-        assert_eq!(expect(&app, Method::GET, path, &guest, Value::Null, 200).await, second);
+        assert_eq!(
+            expect(&app, Method::GET, path, &guest, Value::Null, 200).await,
+            second
+        );
         redis.clear_fixture(kind).await;
         db.drop().await.unwrap();
     }

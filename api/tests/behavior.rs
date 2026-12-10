@@ -78,7 +78,7 @@ pub(crate) fn defaults() -> Value {
 }
 use axum::http::Method;
 use Method as M;
-fn browser(a: &App, sub: &str, grant: Option<String>) -> HeaderMap {
+pub(crate) fn browser(a: &App, sub: &str, grant: Option<String>) -> HeaderMap {
     let b = a.browser.as_ref().unwrap();
     let s = Session {
         user: User {
@@ -2632,9 +2632,11 @@ async fn ballot_reads_have_bounded_index_work_at_ten_thousand_votes() {
                 .unwrap();
         }
         for endpoint in [path.as_str(), hot] {
+            let before = profile.count_documents(captured.clone()).await.unwrap();
             let begun = Instant::now();
             let result = expect(&app, M::GET, endpoint, &viewer, Value::Null, 200).await;
             let elapsed = begun.elapsed();
+            assert_eq!(profile.count_documents(captured.clone()).await.unwrap(), before + 1);
             let row = if endpoint == hot {
                 &result["problems"][0]
             } else {
