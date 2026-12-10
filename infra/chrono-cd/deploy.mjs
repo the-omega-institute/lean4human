@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { appendFileSync, readFileSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
@@ -8,6 +9,20 @@ const proxy = 'https://api.nyxid.ai/api/v1/proxy/s/chrono-cd/';
 // Give the cluster one propagation window before the single status read. A slow rollout
 // remains pending and can be verified by rerunning this same release artifact.
 const rolloutDelay = 60_000;
+
+// These are the two managed API digests observed before the migration.
+export const legacyReplayDigests = [
+  'sha256:1e7f1a55b24d516c7934168e53b5f06265a54ed39121475f799ba26c626e3083',
+  'sha256:241859d7792e816bce6b65273bc3c010c089b6227a20a1894ec0e48c2d5eec60',
+];
+export const bridgeReplayDigest = 'sha256:660de5ea671176f9fcbd5ee49f2db47b08774f752e940e5682beecc8edc54cda';
+
+export function imageReplayFormat(image, run = execFileSync) {
+  const output = run('skopeo', ['inspect', '--config', 'docker://' + image], {
+    encoding: 'utf8', timeout: 60_000,
+  });
+  return JSON.parse(output).config?.Labels?.['org.lean4human.replay-format'];
+}
 
 function checkIdentity(view, options) {
   if (!appIdentity(view, options)) {
@@ -29,7 +44,7 @@ function fixedReplicasMatch(live, replicas) {
   return live?.replicas === replicas && !live.autoscaling;
 }
 
-export function updateSpec(current, services) {
+export function updateSpec(current, services, imagesOnly = false) {
   const spec = structuredClone(current.spec);
   for (const [name, { image, env, replicas }] of Object.entries(services)) {
     const live = spec?.services?.[name];
@@ -37,9 +52,11 @@ export function updateSpec(current, services) {
       throw new Error('Cannot deploy ' + name + ' because its image belongs to a different repository');
     }
     live.image = image;
-    live.replicas = replicas;
-    delete live.autoscaling;
-    if (!organizationMatches(live, env)) live.env = { ...live.env, ...env };
+    if (!imagesOnly) {
+      live.replicas = replicas;
+      delete live.autoscaling;
+      if (!organizationMatches(live, env)) live.env = { ...live.env, ...env };
+    }
   }
   // image_digest is the registry observation on a GET, not part of the writable spec.
   for (const service of Object.values(spec.services)) delete service.image_digest;
@@ -74,7 +91,7 @@ function verifyStatus(status, services) {
 }
 
 export async function deploy(options, manifest, {
-  request = fetch, pause = delay, report = () => {},
+  request = fetch, pause = delay, report = () => {}, replayFormat = imageReplayFormat,
 } = {}) {
   const target = deploymentTarget(options);
   const services = imageSpecs(target, manifestDigests(target, manifest)).update.services;
@@ -99,47 +116,92 @@ export async function deploy(options, manifest, {
     return response.json();
   }
 
-  const current = await call(target.paths.app, { allowMissing: true });
-  let spec = manifest;
+  const apiName = target.prefix + '-api';
+  async function roll(current, desired, drain = false) {
+    let spec = structuredClone(manifest);
+    if (current) {
+      checkIdentity(current, options);
+      spec = updateSpec(current, desired, drain);
+    }
+    const matches = current ? Object.entries(desired).map(([name, { image, env, replicas }]) => {
+      const live = current.spec.services[name];
+      return live.image === image && fixedReplicasMatch(live, replicas) && organizationMatches(live, env);
+    }) : [];
+    let applied = current;
+    if (policy.apply(Boolean(current), matches[0] ?? false, matches[1] ?? true)) {
+      const generation = current?.generation ?? 0;
+      applied = await call(target.paths.app, { method: 'PUT', body: spec, generation });
+      checkIdentity(applied, options);
+      if (!policy.next_generation(integer(generation), integer(applied.generation))) throw new Error('The PUT response returned an unexpected generation for this update');
+      report('chrono-cd accepted generation ' + applied.generation + '. Deployment verification starts in 60 seconds.');
+      await pause(rolloutDelay);
+    }
+    report('Reading cluster status at ' + target.paths.status + ', generation ' + applied.generation);
+    const status = await call(target.paths.status);
+    verifyStatus(status, desired);
+    if (drain) {
+      const api = desired[apiName];
+      const apiStatus = status.services[apiName];
+      // A terminating pod can still finish a claim after losing readiness.
+      if (apiStatus.replicas !== api.replicas || apiStatus.pods.length !== api.replicas ||
+          apiStatus.pods.some(pod => !pod.ready)) {
+        throw new Error('Waiting for all previous API pods to exit before completing replay migration');
+      }
+    }
+    const actual = await call(target.paths.app);
+    checkIdentity(actual, options);
+    if (!policy.same_rollout(integer(applied.generation), integer(actual.generation), actual.owner === applied.owner)) {
+      throw new Error('The target app changed during deployment verification');
+    }
+    for (const [name, { image, env, replicas }] of Object.entries(desired)) {
+      const live = actual.spec?.services?.[name];
+      if (!fixedReplicasMatch(live, replicas)) throw new Error(name + ' live replicas differ from the requested count');
+      if (!organizationMatches(live, env)) {
+        throw new Error(name + ' 的 NYXID_ORG_ID 与部署组织不符');
+      }
+      if (!policy.live_image(live?.image === image, live?.image_digest === image.split('@')[1])) {
+        throw new Error(name + ' has a live image reference or digest that differs from this build');
+      }
+    }
+    return { actual, phase: status.phase };
+  }
+
+  const apiImage = target.imagePrefix + '-api';
+  if (replayFormat(services[apiName].image) !== 'keyed-v2') {
+    throw new Error('The target API digest does not declare keyed-v2 replay storage');
+  }
+  let current = await call(target.paths.app, { allowMissing: true });
   if (current) {
     checkIdentity(current, options);
-    spec = updateSpec(current, services);
-  }
-  const matches = current ? Object.entries(services).map(([name, { image, env, replicas }]) => {
-    const live = current.spec.services[name];
-    return live.image === image && fixedReplicasMatch(live, replicas) && organizationMatches(live, env);
-  }) : [false, false];
-  let applied = current;
-  if (policy.apply(Boolean(current), matches[0], matches[1])) {
-    const generation = current?.generation ?? 0;
-    applied = await call(target.paths.app, { method: 'PUT', body: spec, generation });
-    checkIdentity(applied, options);
-    if (!policy.next_generation(integer(generation), integer(applied.generation))) throw new Error('The PUT response returned an unexpected generation for this update');
-    report('chrono-cd accepted generation ' + applied.generation + '. Deployment verification starts in 60 seconds.');
-    await pause(rolloutDelay);
-  }
-  report('Reading cluster status at ' + target.paths.status + ', generation ' + applied.generation);
-  const status = await call(target.paths.status);
-  verifyStatus(status, services);
-  const actual = await call(target.paths.app);
-  checkIdentity(actual, options);
-  if (!policy.same_rollout(integer(applied.generation), integer(actual.generation), actual.owner === applied.owner)) {
-    throw new Error('The target app changed during deployment verification');
-  }
-  for (const [name, { image, env, replicas }] of Object.entries(services)) {
-    const live = actual.spec?.services?.[name];
-    if (!fixedReplicasMatch(live, replicas)) throw new Error(name + ' live replicas differ from the requested count');
-    if (!organizationMatches(live, env)) {
-      throw new Error(name + ' 的 NYXID_ORG_ID 与部署组织不符');
+    const live = current.spec?.services?.[apiName];
+    const digest = live?.image_digest;
+    if (live?.image?.split(/[:@]/)[0] !== apiImage || !/^sha256:[a-f\d]{64}$/.test(digest)) {
+      throw new Error('The current API requires a verified digest in the target registry');
     }
-    if (!policy.live_image(live?.image === image, live?.image_digest === image.split('@')[1])) {
-      throw new Error(name + ' has a live image reference or digest that differs from this build');
+    if (digest !== services[apiName].image.split('@')[1]) {
+      const legacy = legacyReplayDigests.includes(digest);
+      const transition = legacy ? bridgeReplayDigest : digest;
+      const image = apiImage + '@' + transition;
+      const format = replayFormat(image);
+      if (format === 'bridge-v2') {
+        // Keep the current web image during the API-only transition, including on retry.
+        if (!Number.isSafeInteger(live.replicas) || live.replicas < 1 || live.autoscaling) {
+          throw new Error('The API needs a fixed replica count to verify the bridge rollout');
+        }
+        const staged = await roll(current, { [apiName]: { image, replicas: live.replicas } }, true);
+        report('All API pods run the dual-claim verifier. Allowing old assertions to expire for 66 seconds.');
+        await pause(66_000);
+        current = staged.actual;
+      } else if (legacy || format !== 'keyed-v2') {
+        throw new Error('The API replay format for the observed image prevents automatic migration: ' + image);
+      }
     }
   }
+  const { actual, phase } = await roll(current, services);
   const url = new URL(actual.url);
   if (url.protocol !== 'https:') throw new Error('chrono-cd returned an invalid app URL');
   return { project: actual.project, app: actual.name, generation: actual.generation,
-    revision: actual.revision, url: url.origin, status: status.phase };
+    revision: actual.revision, url: url.origin, status: phase };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

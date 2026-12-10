@@ -1,9 +1,8 @@
 use super::*;
 use crate::auth_policy as policy;
 use crate::replay::ReplayGuard;
-use crate::replay_bridge::ReplayScope;
 use jsonwebtoken::{decode, decode_header, jwk::JwkSet, Algorithm, DecodingKey, Validation};
-use mongodb::bson::doc;
+use mongodb::bson::{doc, Document};
 use std::time::Instant;
 use tokio::sync::{Mutex, RwLock};
 use url::Url;
@@ -157,8 +156,8 @@ struct Proxy {
     issuer: String,
     jwks: Url,
     audience: String,
-    services: HashMap<String, ReplayScope>,
-    personal: ReplayScope,
+    services: HashMap<String, Document>,
+    personal: Document,
     replay: ReplayGuard,
 }
 
@@ -172,7 +171,7 @@ impl Verifier {
         self.proxy.is_some()
     }
 
-    // verus-boundary aed4874f6514a518e8ce1246b09a01dd9bfad70d9856e0c421bf8d3ee02170a1 Loads environment settings, validates trusted endpoints and identifiers, and builds distinct replay scopes and opens their shared MongoDB collection.
+    // verus-boundary 90b67fa198a793a6ca4eb996136910275756d0004b786e1d6d769247e13d69df Loads environment settings, validates trusted endpoints and identifiers, and builds distinct replay scopes and opens their shared MongoDB collection.
     pub fn new(
         env: &Settings,
         db: &mongodb::Database,
@@ -204,29 +203,17 @@ impl Verifier {
                 if !ident(id) {
                     return Err("invalid trusted NyxID service ID".into());
                 }
-                if !services.contains_key(id) {
-                    services.insert(
-                        id.to_owned(),
-                        ReplayScope::new(
-                            db,
-                            env,
-                            doc! { "issuer": issuer, "audience": aud, "service": id },
-                            &["nyxReplay", issuer, aud, id],
-                        )?,
-                    );
-                }
+                services.insert(
+                    id.to_owned(),
+                    doc! { "issuer": issuer, "audience": aud, "service": id },
+                );
             }
             Some(Proxy {
                 issuer: issuer.into(),
                 jwks: endpoint(url, false)?,
                 audience: aud.into(),
                 services,
-                personal: ReplayScope::new(
-                    db,
-                    env,
-                    doc! { "issuer": issuer },
-                    &["nyxPersonalReplay", issuer],
-                )?,
+                personal: doc! { "issuer": issuer },
                 replay: ReplayGuard::new(db, env)?,
             })
         } else {
@@ -244,7 +231,7 @@ impl Verifier {
 
     /// Registered services retain their own replay scope. Ordinary account endpoints can also
     /// validate unregistered connections against the portal origin and an online NyxID delegation.
-    // verus-boundary 7b346919498ad941cda3495321f04c447b3bb588f3cd36474ebf927f57c8eea0 Validates the signed token and its audience, applies assertion and replay_stream, and claims the token ID under the selected persistent replay scope.
+    // verus-boundary 5f06f4d1ee220942b73962f945ddddeb7af4d5788777ef5a4bdd631b0e0119ec Validates the signed token and its audience, applies assertion and replay_stream, and claims the token ID under the selected persistent replay scope.
     pub(crate) async fn verify_connection(
         &self,
         http: &reqwest::Client,
@@ -298,7 +285,7 @@ impl Verifier {
             policy::ReplayStream::Personal => &proxy.personal,
             policy::ReplayStream::Rejected => return Err(BAD),
         };
-        scope.claim(&proxy.replay, id, exp).await?;
+        proxy.replay.claim(scope, id, exp).await?;
         Ok((c, registered.is_none()))
     }
 }

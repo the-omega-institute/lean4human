@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { deploy } from './deploy.mjs';
+import { bridgeReplayDigest, deploy, imageReplayFormat, legacyReplayDigests } from './deploy.mjs';
 import { deploymentTarget, imageSpecs } from './release.mjs';
 
 const options = { repository: 'org/demo', project: 'apps', app: 'demo', org: '', key: 'test-only' };
@@ -25,7 +25,7 @@ const notFound = [404, { error: 'app_not_found', error_code: 13000 }];
 
 function transport(replies) {
   const calls = [];
-  return { calls, request: async (url, init) => {
+  return { calls, replayFormat: image => image.endsWith('@' + bridgeReplayDigest) ? 'bridge-v2' : 'keyed-v2', request: async (url, init) => {
     calls.push({ url, ...init });
     assert.ok(replies.length, 'unexpected request');
     const [code, body] = replies.shift();
@@ -46,7 +46,8 @@ test('creates only on explicit app absence and verifies the serving pods and gen
     ['GET', 'https://api.nyxid.ai/api/v1/proxy/s/chrono-cd/' + target.paths.app],
   ]);
   assert.equal(io.calls[1].headers['If-Match'], '0');
-  assert.deepEqual(JSON.parse(io.calls[1].body), manifest);
+  const created = structuredClone(manifest);
+  assert.deepEqual(JSON.parse(io.calls[1].body), created);
   for (const call of io.calls) {
     assert.equal(call.headers['X-API-Key'], options.key);
     assert.equal(call.redirect, 'error');
@@ -197,4 +198,73 @@ test('repairs scale drift with unchanged images and verifies cluster and spec in
   const lost = structuredClone(applied);
   lost.spec.services['demo-api'].replicas = 1;
   await assert.rejects(deploy(options, manifest, transport([[200, applied], [200, status], [200, lost]])), /replicas/);
+});
+
+test('uses only the API image to bridge a known legacy deployment, then verifies old assertions expired', async () => {
+  const old = structuredClone(applied);
+  const api = old.spec.services['demo-api'];
+  api.image_digest = legacyReplayDigests[0];
+  api.image = 'ghcr.io/org/demo-api@' + api.image_digest;
+  api.env = { CUSTOM: 'retained' };
+  const bridge = structuredClone(old);
+  bridge.generation++;
+  bridge.spec.services['demo-api'].image_digest = bridgeReplayDigest;
+  bridge.spec.services['demo-api'].image = 'ghcr.io/org/demo-api@' + bridgeReplayDigest;
+  const bridgeStatus = structuredClone(status);
+  for (const pod of bridgeStatus.services['demo-api'].pods) {
+    pod.app_container.image_id = bridge.spec.services['demo-api'].image;
+  }
+  const keyed = structuredClone(applied);
+  keyed.spec.services['demo-api'].env = api.env;
+  keyed.generation = bridge.generation + 1;
+  const io = transport([[200, old], [200, bridge], [200, bridgeStatus], [200, bridge],
+    [200, keyed], [200, status], [200, keyed]]);
+  const waits = [];
+  await deploy(options, manifest, { ...io, pause: async ms => waits.push(ms) });
+  const writes = io.calls.filter(c => c.method === 'PUT');
+  assert.deepEqual(writes.map(c => JSON.parse(c.body).services['demo-api'].image),
+    [bridge.spec.services['demo-api'].image, keyed.spec.services['demo-api'].image]);
+  for (const write of writes) assert.deepEqual(JSON.parse(write.body).services['demo-api'].env, api.env);
+  assert.deepEqual(writes.map(c => c.headers['If-Match']), [String(old.generation), String(bridge.generation)]);
+  assert.deepEqual(waits, [60_000, 66_000, 60_000]);
+
+  const retiring = structuredClone(bridgeStatus);
+  retiring.services['demo-api'].replicas++;
+  retiring.services['demo-api'].pods.push({ ready: false });
+  const partial = transport([[200, bridge], [200, retiring]]);
+  await assert.rejects(deploy(options, manifest, partial), /previous API pods/);
+  assert.deepEqual(partial.calls.map(c => c.method), ['GET', 'GET']);
+
+  const retry = transport([[200, bridge], [200, bridgeStatus], [200, bridge], [200, keyed], [200, status], [200, keyed]]);
+  await deploy(options, manifest, retry);
+  assert.deepEqual(retry.calls.map(c => c.method), ['GET', 'GET', 'GET', 'PUT', 'GET', 'GET']);
+});
+
+test('prevents downgrading an unknown deployed image and updates a keyed image directly', async () => {
+  const previous = structuredClone(applied);
+  const digest = 'sha256:' + 'c'.repeat(64);
+  previous.generation--;
+  previous.spec.services['demo-api'].image = 'ghcr.io/org/demo-api@' + digest;
+  previous.spec.services['demo-api'].image_digest = digest;
+  const unknown = transport([[200, previous]]);
+  await assert.rejects(deploy(options, manifest, { ...unknown,
+    replayFormat: (image) => image.endsWith(digest) ? undefined : 'keyed-v2',
+  }), /prevents automatic migration/);
+  assert.deepEqual(unknown.calls.map(c => c.method), ['GET']);
+  const keyed = transport([[200, previous], [200, applied], [200, status], [200, applied]]);
+  await deploy(options, manifest, keyed);
+  assert.deepEqual(keyed.calls.map(c => c.method), ['GET', 'PUT', 'GET', 'GET']);
+});
+
+test('reads the replay format label from the specified immutable registry image', () => {
+  const image = manifest.services['demo-api'].image;
+  const run = (command, args, options) => {
+    assert.equal(command, 'skopeo');
+    assert.deepEqual(args, ['inspect', '--config', 'docker://' + image]);
+    assert.equal(options.encoding, 'utf8');
+    return JSON.stringify({ config: { Labels: { 'org.lean4human.replay-format': 'bridge-v2' } } });
+  };
+  assert.equal(imageReplayFormat(image, run), 'bridge-v2');
+  assert.equal(imageReplayFormat(image, () => '{}'), undefined);
+  assert.throws(() => imageReplayFormat(image, () => { throw Error('registry unavailable'); }), /registry unavailable/);
 });
