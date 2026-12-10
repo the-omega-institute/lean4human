@@ -1,0 +1,174 @@
+{
+  "promptSha256": "3165963341e86a023e862e4bc6ddbd87d7d9612a79a6f40a5bfaa167f0a8372a",
+  "environment": {
+    "client": "Claude Code 2.1.339",
+    "os": "macOS 26.6.2 arm64",
+    "systemPrompt": "Use only the supplied paper-review exercise. Return the requested final JSON.",
+    "promptLanguage": "en",
+    "locale": "C.UTF-8 (LC_CTYPE), en_US.UTF-8 (LANG)",
+    "sampling": "CLI defaults, no caller-provided seed or temperature",
+    "isolation": "Separate empty working directories, tools disabled, strict empty MCP config, empty setting sources, no persisted sessions."
+  },
+  "runs": [
+    {
+      "alias": "sonnet",
+      "model": "claude-sonnet-5-5",
+      "status": "ok",
+      "startedUtc": "2026-12-10T11:18:13Z",
+      "endedUtc": "2026-12-10T11:18:24Z",
+      "exitCode": 0,
+      "cliReceipt": {
+        "is_error": false,
+        "num_turns": 1,
+        "subtype": "success",
+        "stop_reason": "end_turn",
+        "duration_ms": 10181,
+        "duration_api_ms": 7896,
+        "total_cost_usd": 0.02214,
+        "modelUsage": {
+          "claude-sonnet-5-5": {
+            "inputTokens": 2,
+            "outputTokens": 1106,
+            "cacheReadInputTokens": 0,
+            "cacheCreationInputTokens": 2769,
+            "webSearchRequests": 0,
+            "costUSD": 0.02214,
+            "contextWindow": 1000000,
+            "maxOutputTokens": 128000,
+            "thinkingTokens": 384,
+            "cacheCreationEphemeral5mInputTokens": 0,
+            "cacheCreationEphemeral1hInputTokens": 2769,
+            "canonicalModel": "claude-sonnet-5-5",
+            "provider": "firstParty",
+            "costBasis": "list"
+          }
+        }
+      },
+      "stderrBytes": 0,
+      "finalTextSha256": "07828ee0b3c5f8d57938a52e1aeda9eb532775ac5dfe1f6181e5d835a34eefc3",
+      "finalText": "```json\n{\n  \"answers\": [\n    {\"id\": \"Q01\", \"answer\": \"A\", \"evidence\": \"Scaled logits are (0,4)/sqrt(4) = (0,2), so the odds of the second key over the first are exp(2), not exp(1).\"},\n    {\"id\": \"Q02\", \"answer\": \"B\", \"evidence\": \"Position 2 may attend to positions 1 and 2. Position 3 has its logit set to -inf before softmax, so its weight is exactly 0.\"},\n    {\"id\": \"Q03\", \"answer\": \"C\", \"evidence\": \"At t=1, v1 = (1-b2)g^2 and the correction divides by (1-b2), so v_hat = g^2 for any b2 in (0,1).\"},\n    {\"id\": \"Q04\", \"answer\": \"D\", \"evidence\": \"Algorithm 1 uses sqrt(v_hat)+eps, which differs from sqrt(v_hat+eps). For v_hat=0 and eps=1e-8, the first gives 1e-8 and the second gives 1e-4.\"},\n    {\"id\": \"Q05\", \"answer\": \"A\", \"evidence\": \"Mean is 2 and variance is ((-1)^2+1^2)/2 = 1. The scale is sqrt(1+3) = 2, so the outputs are -1/2 and +1/2.\"},\n    {\"id\": \"Q06\", \"answer\": \"B\", \"evidence\": \"Algorithm 2 gives the population variance estimate as m/(m-1) times the average batch variance, so 4/3 × 9 = 12.\"},\n    {\"id\": \"Q07\", \"answer\": \"C\", \"evidence\": \"Each time step has its own across-unit mean. Adding c_t to all units shifts that mean by c_t, so (x+c_t - (mu+c_t))/sigma is unchanged, and the standard deviation is also unchanged.\"},\n    {\"id\": \"Q08\", \"answer\": \"D\", \"evidence\": \"Scaling by -2 gives mean -2mu and standard deviation 2sigma, since the standard deviation scales by |-2|. The centered numerator becomes -2(x-mu), so each output is multiplied by -1 and the record's claim of preservation fails.\"}\n  ]\n}\n```",
+      "answers": [
+        {
+          "id": "Q01",
+          "answer": "A",
+          "evidence": "Scaled logits are (0,4)/sqrt(4) = (0,2), so the odds of the second key over the first are exp(2), not exp(1)."
+        },
+        {
+          "id": "Q02",
+          "answer": "B",
+          "evidence": "Position 2 may attend to positions 1 and 2. Position 3 has its logit set to -inf before softmax, so its weight is exactly 0."
+        },
+        {
+          "id": "Q03",
+          "answer": "C",
+          "evidence": "At t=1, v1 = (1-b2)g^2 and the correction divides by (1-b2), so v_hat = g^2 for any b2 in (0,1)."
+        },
+        {
+          "id": "Q04",
+          "answer": "D",
+          "evidence": "Algorithm 1 uses sqrt(v_hat)+eps, which differs from sqrt(v_hat+eps). For v_hat=0 and eps=1e-8, the first gives 1e-8 and the second gives 1e-4."
+        },
+        {
+          "id": "Q05",
+          "answer": "A",
+          "evidence": "Mean is 2 and variance is ((-1)^2+1^2)/2 = 1. The scale is sqrt(1+3) = 2, so the outputs are -1/2 and +1/2."
+        },
+        {
+          "id": "Q06",
+          "answer": "B",
+          "evidence": "Algorithm 2 gives the population variance estimate as m/(m-1) times the average batch variance, so 4/3 × 9 = 12."
+        },
+        {
+          "id": "Q07",
+          "answer": "C",
+          "evidence": "Each time step has its own across-unit mean. Adding c_t to all units shifts that mean by c_t, so (x+c_t - (mu+c_t))/sigma is unchanged, and the standard deviation is also unchanged."
+        },
+        {
+          "id": "Q08",
+          "answer": "D",
+          "evidence": "Scaling by -2 gives mean -2mu and standard deviation 2sigma, since the standard deviation scales by |-2|. The centered numerator becomes -2(x-mu), so each output is multiplied by -1 and the record's claim of preservation fails."
+        }
+      ]
+    },
+    {
+      "alias": "haiku",
+      "model": "claude-haiku-5-5",
+      "status": "ok",
+      "startedUtc": "2026-12-10T11:18:13Z",
+      "endedUtc": "2026-12-10T11:18:24Z",
+      "exitCode": 0,
+      "cliReceipt": {
+        "is_error": false,
+        "num_turns": 1,
+        "subtype": "success",
+        "stop_reason": "end_turn",
+        "duration_ms": 9661,
+        "duration_api_ms": 7953,
+        "total_cost_usd": 0.0014698,
+        "modelUsage": {
+          "claude-haiku-5-5": {
+            "inputTokens": 2,
+            "outputTokens": 1824,
+            "cacheReadInputTokens": 0,
+            "cacheCreationInputTokens": 2788,
+            "webSearchRequests": 0,
+            "costUSD": 0.0014698,
+            "contextWindow": 1000000,
+            "maxOutputTokens": 128000,
+            "thinkingTokens": 1200,
+            "cacheCreationEphemeral5mInputTokens": 0,
+            "cacheCreationEphemeral1hInputTokens": 2788,
+            "canonicalModel": "claude-haiku-5-5",
+            "provider": "firstParty",
+            "costBasis": "list"
+          }
+        }
+      },
+      "stderrBytes": 0,
+      "finalTextSha256": "fcfa8795b85752e64e930cdad55adc4a04d188f89fe797874abdda412b03f8e9",
+      "finalText": "{\"answers\":[{\"id\":\"Q01\",\"answer\":\"A\",\"evidence\":\"Scaled logits are (0,4)/sqrt(4) = (0,2), so the odds are exp(2-0) = exp(2), not exp(1).\"},{\"id\":\"Q02\",\"answer\":\"B\",\"evidence\":\"Masked self-attention lets position 2 attend to positions 1 and 2, and sets position 3 to negative infinity before softmax, so its weight is zero.\"},{\"id\":\"Q03\",\"answer\":\"C\",\"evidence\":\"At t=1, v_1=(1-β2)g², so v̂_1=(1-β2)g²/(1-β2^1)=g², independent of β1.\"},{\"id\":\"Q04\",\"answer\":\"D\",\"evidence\":\"Algorithm 1 uses sqrt(v̂_t)+ε, not sqrt(v̂_t+ε); for v̂=0 these give ε versus sqrt(ε).\"},{\"id\":\"Q05\",\"answer\":\"A\",\"evidence\":\"Mean is 2, batch variance with divisor m is ((−1)²+(1)²)/2=1, and sqrt(1+3)=2, so outputs are −1/2=−0.5 and +1/2=+0.5.\"},{\"id\":\"Q06\",\"answer\":\"B\",\"evidence\":\"Algorithm 2 gives Var = (m/(m−1))·E[σ_B²] = (4/3)·9 = 12, not 9.\"},{\"id\":\"Q07\",\"answer\":\"C\",\"evidence\":\"Shifting all units by c_t moves the mean by c_t, leaving centered values and variance unchanged, so normalized outputs are identical.\"},{\"id\":\"Q08\",\"answer\":\"D\",\"evidence\":\"After scaling by −2, the std is 2σ and the centered numerator is −2(x−μ), so the output becomes −(x−μ)/σ: the sign flips, so the record's claim of preservation is false.\"}]}",
+      "answers": [
+        {
+          "id": "Q01",
+          "answer": "A",
+          "evidence": "Scaled logits are (0,4)/sqrt(4) = (0,2), so the odds are exp(2-0) = exp(2), not exp(1)."
+        },
+        {
+          "id": "Q02",
+          "answer": "B",
+          "evidence": "Masked self-attention lets position 2 attend to positions 1 and 2, and sets position 3 to negative infinity before softmax, so its weight is zero."
+        },
+        {
+          "id": "Q03",
+          "answer": "C",
+          "evidence": "At t=1, v_1=(1-β2)g², so v̂_1=(1-β2)g²/(1-β2^1)=g², independent of β1."
+        },
+        {
+          "id": "Q04",
+          "answer": "D",
+          "evidence": "Algorithm 1 uses sqrt(v̂_t)+ε, not sqrt(v̂_t+ε); for v̂=0 these give ε versus sqrt(ε)."
+        },
+        {
+          "id": "Q05",
+          "answer": "A",
+          "evidence": "Mean is 2, batch variance with divisor m is ((−1)²+(1)²)/2=1, and sqrt(1+3)=2, so outputs are −1/2=−0.5 and +1/2=+0.5."
+        },
+        {
+          "id": "Q06",
+          "answer": "B",
+          "evidence": "Algorithm 2 gives Var = (m/(m−1))·E[σ_B²] = (4/3)·9 = 12, not 9."
+        },
+        {
+          "id": "Q07",
+          "answer": "C",
+          "evidence": "Shifting all units by c_t moves the mean by c_t, leaving centered values and variance unchanged, so normalized outputs are identical."
+        },
+        {
+          "id": "Q08",
+          "answer": "D",
+          "evidence": "After scaling by −2, the std is 2σ and the centered numerator is −2(x−μ), so the output becomes −(x−μ)/σ: the sign flips, so the record's claim of preservation is false."
+        }
+      ]
+    }
+  ]
+}

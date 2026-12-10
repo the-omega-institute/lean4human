@@ -8,7 +8,9 @@
     "api",
     "api-tests",
     "deploy-spec",
-    "deploy-spec-tests"
+    "deploy-spec-tests",
+    "paper-review-score",
+    "paper-review-score-tests"
   ],
   "projects": [
     {
@@ -484,5 +486,38 @@
       }
     }
   ],
-  "scripts": []
+  "scripts": [
+    {
+      "id": "paper-review-score",
+      "language": "python",
+      "path": "experiments/paper-review/score.py",
+      "test_script": "paper-review-score-tests",
+      "actions": {
+        "replay": {
+          "operation": "replay.paper-review",
+          "tool": "python3",
+          "argv": [
+            "-B",
+            "experiments/paper-review/score.py"
+          ]
+        }
+      }
+    },
+    {
+      "id": "paper-review-score-tests",
+      "language": "python",
+      "path": "experiments/paper-review/test_score.py",
+      "tests_for": "paper-review-score",
+      "actions": {
+        "execute": {
+          "operation": "test.paper-review-score",
+          "tool": "python3",
+          "argv": [
+            "-B",
+            "experiments/paper-review/test_score.py"
+          ]
+        }
+      }
+    }
+  ]
 }
