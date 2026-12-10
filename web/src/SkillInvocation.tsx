@@ -5,8 +5,8 @@ import type { Locale } from './locale'
 import { messages } from './messages'
 import './agentQuickstart.css'
 
-export function SkillInvocation({ locale, prompt, label }: {
-  locale: Locale; prompt: string; label: string
+export function SkillInvocation({ locale, prompt, label, skillLink }: {
+  locale: Locale; prompt: string; label: string; skillLink?: { href: string; label: string }
 }) {
   const copy = messages(locale, 'home')
   const field = useRef<HTMLElement>(null)
@@ -36,7 +36,7 @@ export function SkillInvocation({ locale, prompt, label }: {
       <button type="button" className="primary-button" aria-label={copy.agentCopy + ' · ' + label} onClick={() => void copyPrompt()}>
         {result === 'copied' ? <Check size={16} aria-hidden="true" /> : <Copy size={16} aria-hidden="true" />}{copy.agentCopy}
       </button>
-      <a href={agentSkillsRepository}>{copy.agentInstall}</a>
+      <a href={skillLink?.href ?? agentSkillsRepository}>{skillLink?.label ?? copy.agentInstall}</a>
       <span role="status">{result === 'copied' ? copy.agentCopied : result === 'selected' ? copy.agentSelected : ''}</span>
     </div>
   </div>

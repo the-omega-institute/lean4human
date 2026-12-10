@@ -345,13 +345,12 @@ test('contribution links preserve their problem and page when switching language
 test('the copied prompt uses the selected language for every field and preserves the target values', () => {
   const values = [problem.problemId, problem.repository.url, problem.target.id, problem.target.baselineSha,
     problem.repository.sourceUrl, problem.target.sourcePath, problem.target.proofPath]
-  for (const [locale, copy, labels] of [
-    ['en', enProblems, ['Problem: ', 'Repository: ', 'Target ID: ', 'Baseline commit: ', 'Pinned target: ', 'Target file: ', 'Solution file: ']],
-    ['zh', zhProblems, ['题号：', '仓库：', '目标标识：', '基线提交：', '固定目标：', '目标文件：', '解答文件：']],
+  for (const [copy, labels] of [
+    [enProblems, ['Problem: ', 'Repository: ', 'Target ID: ', 'Baseline commit: ', 'Pinned target: ', 'Target file: ', 'Solution file: ']],
+    [zhProblems, ['题号：', '仓库：', '目标标识：', '基线提交：', '固定目标：', '目标文件：', '解答文件：']],
   ] as const) {
-    const prompt = contributionPrompt(problem, locale, copy)
-    assert.equal(prompt.split('\n')[0], '$lean4human-prove mode=auto')
-    assert.deepEqual(prompt.split('\n\n').slice(1), [labels.map((label, index) => label + values[index]).join('\n')])
+    const prompt = contributionPrompt(problem, copy)
+    assert.deepEqual(prompt.split('\n\n'), ['$lean4human-prove mode=auto', labels.map((label, index) => label + values[index]).join('\n')])
   }
 })
 
@@ -371,9 +370,9 @@ test('verified history alone cannot credit an author or turn the contribution pr
   assert.deepEqual(pending.disproofs, record.disproofs)
   const merged = await read(accepted)
   assert.deepEqual(merged.acceptedSolution, accepted)
-  for (const [locale, copy] of [['en', enProblems], ['zh', zhProblems]] as const) {
-    assert.equal(contributionPrompt(pending, locale, copy).split('\n')[0], '$lean4human-prove mode=auto')
-    const prompt = contributionPrompt(merged, locale, copy)
+  for (const copy of [enProblems, zhProblems]) {
+    assert.equal(contributionPrompt(pending, copy).split('\n')[0], '$lean4human-prove mode=auto')
+    const prompt = contributionPrompt(merged, copy)
     assert.equal(prompt.split('\n')[0], '$lean4human-prove mode=update')
     assert.ok(prompt.includes(accepted.mergeUrl))
     assert.ok(prompt.includes('@ada'))

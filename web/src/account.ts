@@ -7,17 +7,11 @@ import type { AgentService } from './config'
 
 export function cliServicePrompt(copy: Record<string, string>, origin: string, service?: AgentService, personalPapers = false): string | null {
   if (new URL(origin).protocol !== 'https:') return null
+  let goal = copy.cliPublic
+  if (service?.catalogSlug) goal = copy.cliCatalog
+  else if (service) goal = personalPapers ? copy.cliPapers : copy.cliShared
   const values: Record<string, string> = { origin, id: service?.id ?? '', slug: service?.catalogSlug ?? '' }
-  const steps = [copy.cliStart]
-  if (service) steps.push(service.catalogSlug ? copy.cliCatalog : copy.cliShared, copy.cliVerify)
-  if (!service?.catalogSlug) {
-    steps.push(copy.cliPublic, copy.cliPublicAdd,
-      'nyxid service add --custom --terminal --slug "$PUBLIC_SLUG" --label "{origin} (public)" --auth-method none --endpoint-url "{origin}" --openapi-spec-url "{origin}/api/nyxid/openapi.json" --output json',
-      copy.cliPublicVerify)
-    if (personalPapers && service) steps.push(copy.cliPaperIdentity, copy.cliPaperVerify)
-  }
-  if (service) steps.push(copy.cliDisclosure)
-  return steps.join('\n\n').replace(/\{(origin|id|slug)\}/g, (_, name: string) => values[name])
+  return '$chrono-app-participate ' + goal.replace(/\{(origin|id|slug)\}/g, (_, key: string) => values[key])
 }
 
 export type BrowserSession = {
