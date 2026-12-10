@@ -53,18 +53,20 @@ description: 从 trureturing 线索或指定论文批量录入 Lean4Human 开放
 | --- | --- |
 | 作者提出 Conjecture 或 Question / Problem，且该版未完整回答本站精确命题 | 复用 `source`、`form` 标签，分别按出处和原文选 `research-paper`、`conjecture` 或 `open-question`。原文有猜想时可为该处引文标 `original-conjecture`。 |
 | 有文献在某日期明确记载问题开放 | 在该处引文标 `open-as-of` 及其有据可查的 `asOf`。只有早期提问、后续情况缺证时，写明原文提问及后续待考。 |
-| 原文给出证明、反例，或其定理已直接蕴含答案 | 保留作者对原题的称呼，按书面已知结果登记 `targetRegistration.kind=written-result`。引用相应定理或反例并解释推论步骤，在 `priorCredit` 写原作者及确切范围。原文实际给出所录命题的证明或否证时，选用 `form=proved-in-source`（原文已证）。书面证明可用 `written-proof`，已知解答可用 `prior-solution`。 |
-| 后来文献解决同一完整命题 | 区分提出者、解答者、两个位置和时间。按已有解答登记背景；将后来的归功放到相应引文。 |
-| trureturing 有相关论文、Lean 定理、有限计算或特例 | 在引文中注明文献作者、固定版本、实际结论与适用范围。核对与原命题同域、同量词、同方向，或有完整蕴含推导。特例只说明该范围，一般问题保留其有据可查的状态。 |
+| 原文给出证明、反例，或其定理已直接蕴含答案 | 保留作者对原题的称呼，按书面已知结果登记 `targetRegistration.kind=written-result`。引用相应定理或反例并解释推论步骤，在 `priorCredit` 写原作者及确切范围。原文实际给出所录命题的证明或否证时，选用 `form=proved-in-source`（原文已证）。在提供完整书面证明的引文上填 `role=written-proof`，已有完整解答（包括反例）可用 `role=prior-solution`。 |
+| 后来文献或固定版本的 Lean 声明证明或否证本站完整目标 | 在承载解答的那条 `references[]` 填 `role=prior-solution`（完整书面证明也可用 `written-proof`）。指到实际定理或反例，在 `locator` 写明它解决的子问、方向及所需推导。原文的提问、日期和归功保存在原文引文。 |
+| trureturing 有相关论文、Lean 定理、有限计算或特例 | 在引文中注明文献作者、固定版本、实际结论与适用范围。逐项比对冻结目标的量词、定义域、假设和结论。一个有效反例可否证全称命题。有限个正例仅支持相应范围；定理多出前提时，核实所录目标或另一条有定位的结果确实蕴含该前提。推导有缺口时，记录限制，该条引文保留为普通背景。 |
 
-原论文以开放问题或猜想提出、且在该版本中未给出完整答案的命题，按原文登记 `targetRegistration.kind=open-question`。即使 trureturing 已有完整 Lean 证明或否证，仍保留该登记和原文分类，并提交或复用管理员引用 PR。trureturing 只列作引用来源。后续书面解答注明实际作者、版本和出处。原论文自身给出完整解答时才在原文背景中写“原文已解”。Lean4Human 的 `proved` / `disproved` 由固定目标的站内验证回执产生。[文献角色与结果展示](../../../docs/architecture-literature-context.zh.md)
+原论文以开放问题或猜想提出、且在该版本中未给出完整答案的命题，按原文登记 `targetRegistration.kind=open-question`。即使 trureturing 已有完整 Lean 证明或否证，仍保留该登记和原文分类，并提交或复用管理员引用 PR。将外部解答的引文角色随题面发布。后续书面解答注明实际作者、版本和出处。原论文自身给出完整解答时才在原文背景中写“原文已解”。Lean4Human 的 `proved` / `disproved` 由固定目标的站内验证回执产生。[文献角色与结果展示](../../../docs/architecture-literature-context.zh.md)
 
 ## 第一阶段 录入题面并完成来源审核
 
 1. 比较本批候选、同一任务中已分配的条目以及库内记录。读完 `GET /api/v1/problems?tag.status=all`，将 `nextBefore` 作为下一页的 `before` 并保留筛选参数。用现有授权读完 `GET /api/v1/admin/problems`，将 `nextCursor` 作为下一页的 `before`。检查草稿、建仓中、就绪及撤回记录的详情，必要时打开已有题仓的冻结原稿、`Target.lean`、待合入和已合入 PR。公开列表的默认筛选只含待验证题。
 2. 用 DOI 或带版本 arXiv ID、原题号/页码、作者和标题别名找候选，再比对定义、量词、假设和结论。翻译、改题名或等价改写复用同一题号；同一论文的不同子问、一般题与特例分别比对。已有同题草稿时，打开原 ID 核实缺项，用 `PUT /api/v1/admin/problems/{id}` 提交当前 revision 和补齐的完整 content，用返回的新 revision 发布。已编号的条目沿原记录继续。遇到已撤回的同题，查明原记录及撤回依据，在本批标注跳过。无法判定是否重复时保留两个定位，暂停该条写入。同一命题由一个录入者提交。
 3. 发布前准备原作者、精确定位、已有成果归功、中英文题名／题面／价值、假设、Lean 输入及带定位的参考文献。Lean 定义由读者能对照原文的数学对象构成。按下文核对待提交 JSON 中的中英文公式，再把 `targetRegistration` 的作者、原题定位和已有成果归功对回文献。用现有授权连接和部署的接口提交 JSON。通过 NyxID CLI 写入时显式传 `--header 'Content-Type: application/json'`。完整新题使用 `POST /api/v1/problems/publications`，每个逻辑发布保存一个小写 UUID `Idempotency-Key` 和原请求。同主体、同键、同内容可重放；已有草稿走 `POST /api/v1/admin/problems/{id}/publish` 加保存的 revision。失败读回原 ObjectId、错误和建仓步骤，已编号时按需要在原记录 `recover`。[发布字段与返回值](../../../api/src/publishing-openapi.json) · [连接与发布身份](../../../docs/identity.zh.md)
-4. 评审者从 `GET /api/v1/admin/problems/{id}/review` 取冻结原稿坐标，逐项对照论文、冻结原稿和实际 `Target.lean`，独立验收双语公式后提交与该版本相符的来源审核。把题号、目标摘要和审核响应记入清单。集中对账时，从原题号的公开题详情核对目标准入 SHA、题面、标签和引文。尚无完整形式化解答的题到此记录其实际状态。
+4. 评审者从 `GET /api/v1/admin/problems/{id}/review` 取冻结原稿坐标，逐项对照论文、冻结原稿和实际 `Target.lean`。同时核对同一 revision 的管理详情 `GET /api/v1/admin/problems/{id}` 中的 `content.references`。仅有审核权限时，由录入者交接本次管理回读的 revision 和完整引文。将原文、外部声明和冻结目标逐项对照，检查上表对应的引文角色、定位及归功，包括审核稿已提到的完整否证。
+5. 发现漏标或误标时，指出具体引文及依据，由录入者沿原草稿更新，已编号题则从最新管理详情用 `PATCH /api/v1/admin/problems/{id}/metadata` 更正并保留其余字段。遇版本冲突重新取回并核对。取得同版管理详情和审核坐标、独立验收双语公式后再提交审核。把题号、目标摘要和审核响应记入清单。
+6. 集中对账时，复用本批目录页与公开题详情，核对目标准入 SHA、题面、标签、解答引文及 `literature.roles`。已登记完整解答的题应从 `literatureSolution=unrecorded` 筛选结果中消失。尚无完整形式化解答的题到此记录其实际状态。
 
 ### 双语公式验收
 
