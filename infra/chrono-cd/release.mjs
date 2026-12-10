@@ -49,6 +49,7 @@ export function imageSpecs(target, digests) {
     update.services[name] = { ...service, autoscaling: null };
     create.services[name] = { ...service, port: 8080, routes: [route], health_path: health };
     if (kind === 'api') {
+      create.services[name].env = { ...service.env, MONGODB_MAX_POOL_SIZE: '8' };
       create.services[name].addon_env = { mongodb: { uri: 'MONGODB_URI', database: 'MONGODB_DATABASE' } };
     }
   }

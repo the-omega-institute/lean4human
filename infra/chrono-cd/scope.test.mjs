@@ -45,7 +45,7 @@ test('organization scope requires its own org_id query and honors the selected o
   const owned = { ...current, owner_type: 'org', owner: org };
   const input = scopeInputs({ ...opts, org }, owned, [service]);
   assert.deepEqual(input.put.body.properties.services.properties['sample-api'].properties.env,
-    { type: 'exact', value: { NYXID_ORG_ID: org } });
+    { type: 'exact', value: { NYXID_ORG_ID: org, MONGODB_MAX_POOL_SIZE: '8' } });
   assert.deepEqual(input.put.query, { org_id: { required: true, rule: { type: 'exact', value: org } } });
   assert.throws(() => scopeInputs(opts, owned, [service]));
   assert.throws(() => scopeInputs({ ...opts, org }, current, [service]));
@@ -66,7 +66,7 @@ test('first create uses exactly the registered template request and binds organi
   const orgOpts = { ...opts, org };
   const orgSpec = structuredClone(spec);
   orgSpec.target_org_id = org;
-  orgSpec.services['sample-api'].env = { NYXID_ORG_ID: org };
+  orgSpec.services['sample-api'].env.NYXID_ORG_ID = org;
   const input = scopeInputs(orgOpts, orgSpec, [service]);
   assert.deepEqual(input.put.body.properties.target_org_id, { type: 'exact', value: org });
   assert.throws(() => scopeInputs(opts, orgSpec, [service]));

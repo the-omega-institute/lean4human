@@ -22,7 +22,7 @@ test('a derived repository gets two same-origin services pinned to its own build
   for (const [kind, route, healthPath] of [['web', '/', '/healthz'], ['api', '/api', '/api/healthz']]) {
     const service = 'team-board-' + kind;
     const image = 'ghcr.io/octocat/blue-print-' + kind + '@' + digests[kind];
-    const bindings = kind === 'api' ? { addon_env: { mongodb: { uri: 'MONGODB_URI', database: 'MONGODB_DATABASE' } } } : {};
+    const bindings = kind === 'api' ? { env: { MONGODB_MAX_POOL_SIZE: '8' }, addon_env: { mongodb: { uri: 'MONGODB_URI', database: 'MONGODB_DATABASE' } } } : {};
     const replicas = kind === 'web' ? 2 : 3;
     assert.deepEqual(create.services[service], {
       image, replicas, port: 8080, routes: [route], health_path: healthPath, ...bindings,
@@ -40,7 +40,7 @@ test('organization paths bind reads and writes to the selected owner', () => {
   const { create, update } = imageSpecs(target, digests);
   assert.equal(create.target_org_id, org);
   assert.deepEqual(update.services['team-board-api'].env, { NYXID_ORG_ID: org });
-  assert.deepEqual(create.services['team-board-api'].env, { NYXID_ORG_ID: org });
+  assert.deepEqual(create.services['team-board-api'].env, { NYXID_ORG_ID: org, MONGODB_MAX_POOL_SIZE: '8' });
 });
 
 test('valid long app names and reserved service prefixes yield valid service names', () => {

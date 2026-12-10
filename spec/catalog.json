@@ -303,6 +303,20 @@
       ]
     },
     {
+      "id": "lean4human/anonymous-traffic",
+      "title": "Keep the public catalog available during bursts of anonymous traffic",
+      "behavior": "Visitors can share short-lived public HTTP responses. Signed-in readers receive their own view. Operators can bound origin work and size each API replica against the database connection budget.",
+      "acceptance": [
+        "An anonymous successful GET or HEAD to app configuration, the leaderboard, catalog overview, subjects, tags, a problem list or public problem detail can use the complete URL as its shared cache key for one second. Identity headers, private routes, writes, errors and responses setting cookies require no-store. Hot-list votes remain account-specific. Hashed web assets have a one-year immutable lifetime.",
+        "Health checks remain available under load. Admission sheds excess origin work with observable status codes. Read deadlines protect handlers while durable writes retain their recovery protocol. Record concurrency, latency and the observed rejection codes on the candidate before merging.",
+        "Configure the MongoDB driver pool per replica. Bound any rollout or CPU autoscaling policy by measured database headroom and tenant support. Verify production CDN and client-IP controls at the edge."
+      ],
+      "evidence": [
+        "https://github.com/the-omega-institute/lean4human/issues/595",
+        "https://github.com/the-omega-institute/lean4human/issues/633"
+      ]
+    },
+    {
       "id": "lean4human/public-proof-catalog",
       "title": "Find a published Lean problem and its verified proof evidence",
       "behavior": "Anonymous visitors reach the bilingual problem catalog from the home page and share permanent locale links keyed by the published proposition ID.",

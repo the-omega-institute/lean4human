@@ -106,7 +106,7 @@ export function watchPublicSnapshot<T extends { updatedAt?: string }>(
     publish({ snapshot, status: 'loading' })
     try {
       const response = await request(path, {
-        credentials: 'omit', cache: 'no-store', headers: { Accept: 'application/json' }, signal: current.signal,
+        credentials: 'omit', headers: { Accept: 'application/json' }, signal: current.signal,
       })
       if (!response.ok && response.status !== 503) throw new Error('Snapshot unavailable')
       const result = response.status === 503 ? null : decode(await response.json())

@@ -1,6 +1,20 @@
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
+/// Only anonymous successful reads of explicitly shared routes may enter an HTTP cache.
+#[cfg_attr(verus_keep_ghost, verus_spec(share => ensures
+    share == (public_route && read && !identified && status == 200 && !reserved_response),
+))]
+pub fn share_public_response(
+    public_route: bool,
+    read: bool,
+    identified: bool,
+    status: u16,
+    reserved_response: bool,
+) -> bool {
+    public_route && read && !identified && status == 200 && !reserved_response
+}
+
 /// Use the event clock if the system clock has moved backwards.
 #[cfg_attr(verus_keep_ghost, verus_spec(at => ensures
     at >= now, at >= previous, at == now || at == previous,
@@ -35,6 +49,20 @@ pub fn live_at(expires: u64, clock: u64) -> bool {
 ))]
 pub fn record_latency(health: bool, status: u16) -> bool {
     !health || !(200..300).contains(&status)
+}
+
+/// Keep the existing per-server pool budget unless the operator supplies a positive size.
+#[cfg_attr(verus_keep_ghost, verus_spec(size => ensures
+    configured.is_none() ==> size == Some(8u32),
+    configured == Some(0u32) ==> size.is_none(),
+    configured.is_some() && configured != Some(0u32) ==> size == configured,
+))]
+pub fn mongo_pool_size(configured: Option<u32>) -> Option<u32> {
+    match configured {
+        None => Some(8),
+        Some(0) => None,
+        Some(size) => Some(size),
+    }
 }
 
 /// An explicit configuration overrides the default embedded in the MongoDB URI.
@@ -213,5 +241,62 @@ pub fn socket_step(awaiting_pong: bool, event: SocketEvent) -> SocketStep {
         SocketEvent::Other => SocketStep::Close,
         SocketEvent::Tick if awaiting_pong => SocketStep::Close,
         SocketEvent::Tick => SocketStep::SendPing,
+    }
+}
+
+/// Charge one admission to the current one-second origin window. Reset on a new window.
+#[cfg_attr(verus_keep_ghost, verus_spec(next => ensures
+    (next.is_some()) == (limit > 0 && (!same_window || used < limit)),
+    next matches Some(n) ==> n <= limit && n > 0,
+    next matches Some(n) ==> !same_window || n as int == used as int + 1,
+    !same_window && limit > 0 ==> next == Some(1u32),
+))]
+pub(crate) fn origin_window_count(same_window: bool, used: u32, limit: u32) -> Option<u32> {
+    let current = if same_window { used } else { 0 };
+    if current < limit {
+        Some(current + 1)
+    } else {
+        None
+    }
+}
+
+/// Mutations, authentication flows, and administrator exports retain the platform's
+/// five-minute request budget. Public reads have a shorter response deadline.
+#[cfg_attr(verus_keep_ghost, verus_spec(seconds => ensures
+    (read && !export && !auth) ==> seconds == 20,
+    (!read || export || auth) ==> seconds == 300,
+))]
+pub(crate) fn origin_deadline_seconds(read: bool, export: bool, auth: bool) -> u64 {
+    if read && !export && !auth { 20 } else { 300 }
+}
+
+pub(crate) enum OriginLane {
+    Health,
+    Catalog,
+    Votes,
+    Auth,
+    Other,
+}
+
+/// Only the health probe bypasses concurrency admission. Catalog, vote and
+/// authentication traffic each charge their own origin-wide counter.
+#[cfg_attr(verus_keep_ghost, verus_spec(lane => ensures
+    (lane is Health) == health,
+    (lane is Catalog) == (!health && catalog),
+    (lane is Votes) == (!health && !catalog && vote),
+    (lane is Auth) == (!health && !catalog && !vote && auth),
+    (lane is Other) == (!health && !catalog && !vote && !auth),
+))]
+pub(crate) fn origin_lane(health: bool, catalog: bool, vote: bool, auth: bool) -> OriginLane {
+    if health {
+        OriginLane::Health
+    } else if catalog {
+        OriginLane::Catalog
+    } else if vote {
+        OriginLane::Votes
+    } else if auth {
+        OriginLane::Auth
+    } else {
+        OriginLane::Other
     }
 }

@@ -170,6 +170,12 @@ db.discussionThreads.find(
 
 **读写分离时按查询选择投影。** 投影 worker 按流 ID 从快照和后续事件恢复状态，再写入带版本的查询文档。按状态筛选、排序、游标分页可用 MongoDB 投影及复合索引。分词、相关性排序和搜索聚合可用 Elasticsearch。两种实现都能重试并防止旧版本覆盖新版本。业务队列负责投递、重试及遗漏流的对账。权限和要求立即看到刚提交写入的判断，直接读取权威状态。[投影实现和示例](https://github.com/ChronoAIProject/chrono-kameo-es/tree/v0.5.1#构建查询投影)
 
-**自动扩缩容由部署平台执行。** Kubernetes 配置了资源请求和 Metrics API 后，可以用 HPA 按 CPU 扩缩 API 副本。投影 worker 可以按队列积压量或最旧任务等待时间扩缩。副本上限要计入数据库连接预算。模板当前所在的 chrono-cd 租户环境使用固定副本数。平台内部环境支持 `autoscaling: {min_replicas, max_replicas, cpu_utilization}`。本项目尚未测量生产吞吐或自动扩容阈值。[Kubernetes Pod 水平自动扩缩容](https://kubernetes.io/zh-cn/docs/concepts/workloads/autoscaling/horizontal-pod-autoscale/)
+Axum 在每个 API 副本上允许 32 个 HTTP 处理器同时运行，满额立即返回 503。健康探针独立于该限额。题目列表与详情共用一个每秒 64 次的计数器，投票和登录路径各有同额的独立计数器。一个单调时钟秒内超额返回 429 和 `Retry-After: 1`。计数器各占固定空间，重启后从零开始。普通 GET/HEAD 有 20 秒响应期限，写入、认证和管理员导出有 300 秒；超时返回 504。写入超时后按原回执核对结果。WebSocket 完成升级后交给已有连接数和心跳策略。副本仅按 Axum 匹配的路由计数；按访客 IP 的边缘规则须在能够验证地址的网关生效。[入口验收](https://github.com/the-omega-institute/lean4human/issues/854)
+
+<a id="mongo-pool-budget"></a>
+
+**API 容量由数据库连接和租户权限共同约束。** 每个 API 进程创建一个 MongoDB 客户端，HTTP、榜单、来源审核、论文交付和证明任务共享它。在同一台 MongoDB 服务器上，按进程数 ×（每池上限 + 最多 2 条驱动监控连接）预留，再加上离线修复和其他客户的占用。池上限为 8 时，3 个进程的预留为 30 条；若滚动发布期间有 4 个仍连接的进程，则为 40 条。多节点拓扑要对每个节点单独核算。后台 worker 若移到独立进程，须加入进程数。Redis 的读命中会减少查询次数；数据库连接预算仍须覆盖回源。[MongoDB Rust 驱动连接池](https://www.mongodb.com/docs/drivers/rust/current/connect/connection-options/connection-pools/)
+
+chrono-cd 的 `GET /api/v1/account` 返回该组织的 `autoscaling` 权限。生产和预发布组织在 #855 核验时均为 `false`，实际各有 3 个 API 副本，单副本 CPU 请求 100m、上限 500m。生产遥测未提供 MongoDB 实例连接限额。取得实例预算后才能上调池上限；启用 CPU HPA 还需组织已有对应权限，并按实际资源、CPU 使用率、并发和 P95 延迟验收。发布人可以从 #855 查到取样窗口与每副本 CPU 分布。[容量核验](https://github.com/the-omega-institute/lean4human/issues/855) · [Kubernetes Pod 水平自动扩缩容](https://kubernetes.io/zh-cn/docs/concepts/workloads/autoscaling/horizontal-pod-autoscale/)
 
 存储、快照及两种投影实现都在独立 Rust 库中。模板显式编写业务命令、事件和状态转换。[独立库和可运行的 Kameo 订单示例](https://github.com/ChronoAIProject/chrono-kameo-es/tree/v0.5.1)
