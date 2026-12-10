@@ -46,16 +46,17 @@ export function updateSpec(current, services) {
   return spec;
 }
 
-function verifyStatus(status, images, spec) {
+function verifyStatus(status, services) {
   if (!policy.route_serving(status?.phase === 'ready', status?.route?.serving === true)) {
     throw new Error('Deployment verification failed with cluster phase ' + (status?.phase ?? 'unknown') +
       ', route.serving=' + String(status?.route?.serving));
   }
-  for (const [name, { image }] of Object.entries(images)) {
+  for (const [name, { image, replicas }] of Object.entries(services)) {
     const service = status.services?.[name];
-    const desired = spec.services[name];
-    if (!desired.autoscaling && service?.replicas !== (desired.replicas ?? 1)) {
-      throw new Error(name + ' replicas: expected ' + (desired.replicas ?? 1) + ', observed ' + service?.replicas);
+    const required = BigInt(replicas);
+    // During a rolling update the observed total can include a retiring pod.
+    if (integer(service?.replicas) < required) {
+      throw new Error(name + ' replicas: expected at least ' + replicas + ', observed ' + service?.replicas);
     }
     const digest = image.split('@')[1];
     const readyPods = service?.pods?.filter(pod => pod.ready === true) ?? [];
@@ -64,8 +65,8 @@ function verifyStatus(status, images, spec) {
       return policy.pod_digest(running === digest, Boolean(running?.endsWith('@' + digest)),
         Boolean(running?.endsWith('://' + digest)));
     });
-    if (!policy.service_replicas(service?.phase === 'ready', integer(service?.replicas),
-        service?.ready >= service?.replicas, service?.updated >= service?.replicas,
+    if (!policy.service_replicas(service?.phase === 'ready', required,
+        integer(service?.ready) >= required, integer(service?.updated) >= required,
         BigInt(readyPods.length), allDigests)) {
       throw new Error(name + ' has too few ready replicas running the requested image');
     }
@@ -119,7 +120,7 @@ export async function deploy(options, manifest, {
   }
   report('Reading cluster status at ' + target.paths.status + ', generation ' + applied.generation);
   const status = await call(target.paths.status);
-  verifyStatus(status, services, spec);
+  verifyStatus(status, services);
   const actual = await call(target.paths.app);
   checkIdentity(actual, options);
   if (!policy.same_rollout(integer(applied.generation), integer(actual.generation), actual.owner === applied.owner)) {

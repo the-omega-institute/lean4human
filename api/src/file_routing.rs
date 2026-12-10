@@ -17,6 +17,7 @@ pub(crate) enum FileOwner {
 }
 
 pub(crate) struct FileRoutes {
+    pub(crate) cache: Option<crate::stats_redis::SiteRedis>,
     installation: String,
     directory: Collection<Document>,
     network: ActorNetwork,
@@ -29,14 +30,16 @@ pub(crate) struct FileRoutes {
 const LEASE_MS: i64 = 120_000;
 
 impl FileRoutes {
-    // verus-boundary 8fd11550ec5e5ec384b203f893ce933d4b563ddef53b91dcca61b7362c8f95b0 Bind MongoDB and actor handles to a new UUID for this installation.
+    // verus-boundary 1f671d559cd325efba8e7203224e2a5f55d25f0359e2d9b9a912897145bae8fb Bind MongoDB and actor handles to a new UUID for this installation.
     pub(crate) fn new(
         app_id: &str,
         installation: &str,
         directory: Collection<Document>,
         network: ActorNetwork,
+        cache: Option<crate::stats_redis::SiteRedis>,
     ) -> Arc<Self> {
         Arc::new(Self {
+            cache,
             installation: format!("{app_id}:{installation}"),
             directory,
             network,

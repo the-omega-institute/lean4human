@@ -260,6 +260,84 @@ fn zip_artifact<const N: usize>(files: [(&str, Vec<u8>); N]) -> Vec<u8> {
     writer.finish().unwrap().into_inner()
 }
 
+// A blocked decoder on a single-thread Tokio runtime would prevent either HTTP route from answering.
+#[tokio::test(flavor = "current_thread")]
+async fn concurrent_receipt_decoding_keeps_health_and_public_routes_responsive() {
+    let app = Application::new(
+        serde_json::from_str(include_str!("../../app.config.json")).unwrap(),
+        &Settings::default(),
+    )
+    .await
+    .unwrap();
+    let routes = router(app).await.unwrap();
+    let fixture: Value = serde_json::from_str(MOCK).unwrap();
+    let proof = archive(&fixture, "proved", &vec![b'k'; MAX_LOG]);
+    let upgrade = upgrade_archive(&fixture, original_identity());
+    let (active, mut started) = tokio::sync::mpsc::unbounded_channel();
+    let mut release = Vec::new();
+    let mut decoders = Vec::new();
+    for (bytes, maintenance) in [(proof, false), (upgrade, true)] {
+        let active = active.clone();
+        let (done, resume) = std::sync::mpsc::channel();
+        release.push(done);
+        decoders.push(tokio::spawn(decode_artifact(bytes, move |archive| {
+            active.send(()).unwrap();
+            // The timeout bounds the test if decoding is accidentally returned to the request thread.
+            resume
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .map_err(|_| "request_scheduler_blocked")?;
+            if maintenance {
+                read_upgrade_entries(archive).map(|_| ())
+            } else {
+                read_proof_entries(archive).map(|_| ())
+            }
+        })));
+    }
+    started.recv().await.unwrap();
+    started.recv().await.unwrap();
+    let sample = || async {
+        let mut elapsed = Vec::new();
+        for path in ["/api/healthz", "/api/app"] {
+            let start = Instant::now();
+            let response = routes
+                .clone()
+                .oneshot(Request::get(path).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            let status = response.status();
+            let json: Value =
+                serde_json::from_slice(&to_bytes(response.into_body(), 64 * 1024).await.unwrap())
+                    .unwrap();
+            assert_eq!(status, StatusCode::OK);
+            if path == "/api/healthz" {
+                assert_eq!(json["status"], "ok");
+            } else {
+                assert!(json["name"].is_string());
+            }
+            elapsed.push((path, start.elapsed()));
+        }
+        elapsed
+    };
+    let waiting = sample().await;
+    for done in release {
+        done.send(()).unwrap();
+    }
+    let decoding = sample().await;
+    for task in decoders {
+        task.await.unwrap().unwrap();
+    }
+    let idle = sample().await;
+    eprintln!("in-process Axum with 2 receipt workers, waiting={waiting:?}, released={decoding:?}, idle={idle:?}");
+    assert_eq!(
+        decode_artifact(vec![0], read_proof_entries).await.err(),
+        Some("invalid_original_artifact")
+    );
+    assert_eq!(
+        decode_artifact(vec![0], read_upgrade_entries).await.err(),
+        Some(INVALID_UPGRADE)
+    );
+}
+
 #[test]
 fn upstream_proofs_are_bound_to_their_run_and_the_fixed_mathlib_target() {
     let mut fixture: Value = serde_json::from_str(MOCK).unwrap();
@@ -278,7 +356,7 @@ fn upstream_proofs_are_bound_to_their_run_and_the_fixed_mathlib_target() {
             &run,
             None,
             serde_json::from_value(fixture["registry"].clone()).unwrap(),
-            &proof_zip(plan, receipt, b"original kernel result"),
+            read_proof_entries(&proof_zip(plan, receipt, b"original kernel result"))?,
         )
         .map(|(receipt, verdict)| (receipt.upstream_revision, verdict.as_str()))
     };
@@ -464,23 +542,43 @@ fn exact_source_and_pinned_receipt_are_required() {
     for verdict in ["proved", "disproved"] {
         let archive = archive(&fixture, verdict, b"original kernel result");
         assert_eq!(
-            check_archive(&attempt, &run, pull, registry(), &archive)
-                .unwrap()
-                .1
-                .as_str(),
+            check_archive(
+                &attempt,
+                &run,
+                pull,
+                registry(),
+                read_proof_entries(&archive).unwrap()
+            )
+            .unwrap()
+            .1
+            .as_str(),
             verdict
         );
     }
     let wrong_log = archive(&fixture, "proved", b"wrong kernel result");
     assert_eq!(
-        check_archive(&attempt, &run, pull, registry(), &wrong_log).err(),
+        check_archive(
+            &attempt,
+            &run,
+            pull,
+            registry(),
+            read_proof_entries(&wrong_log).unwrap()
+        )
+        .err(),
         Some("receipt_evidence_mismatch")
     );
     let mut wrong_environment = fixture.clone();
     wrong_environment["registry"]["environment"]["lean_toolchain"] = json!("other");
     let wrong_environment = archive(&wrong_environment, "proved", b"original kernel result");
     assert_eq!(
-        check_archive(&attempt, &run, pull, registry(), &wrong_environment).err(),
+        check_archive(
+            &attempt,
+            &run,
+            pull,
+            registry(),
+            read_proof_entries(&wrong_environment).unwrap()
+        )
+        .err(),
         Some("target_binding_mismatch")
     );
 }
@@ -595,13 +693,27 @@ fn fork_precheck_upgrade_preserves_the_admitted_topic() {
         identity["harness_revision"] = json!(base);
         let bytes = upgrade_archive(&fixture, identity);
         let registry = serde_json::from_value(original).unwrap();
-        assert!(check_upgrade_archive(&attempt, &run, None, &registry, &bytes).is_ok());
+        assert!(check_upgrade_archive(
+            &attempt,
+            &run,
+            None,
+            &registry,
+            read_upgrade_entries(&bytes).unwrap()
+        )
+        .is_ok());
         let mut fork_run: Run = serde_json::from_value(fixture["attempt"].clone()).unwrap();
         fork_run.path = run.path.clone();
         fork_run.event = run.event.clone();
         fork_run.head_repository.id += 1;
         assert_eq!(
-            check_upgrade_archive(&attempt, &fork_run, None, &registry, &bytes).err(),
+            check_upgrade_archive(
+                &attempt,
+                &fork_run,
+                None,
+                &registry,
+                read_upgrade_entries(&bytes).unwrap()
+            )
+            .err(),
             Some(INVALID_UPGRADE)
         );
     }
@@ -624,7 +736,14 @@ fn upgrade_archives_require_a_migratable_checker_in_both_sources() {
         let archive = upgrade_archive(&fixture, identity);
         let mut registry: Registry = serde_json::from_value(fixture["registry"].clone()).unwrap();
         registry.harness_revision = registered_revision.to_owned();
-        check_upgrade_archive(&attempt, &run, None, &registry, &archive).err()
+        check_upgrade_archive(
+            &attempt,
+            &run,
+            None,
+            &registry,
+            read_upgrade_entries(&archive).unwrap(),
+        )
+        .err()
     };
     assert_eq!(check(CHECKER, ORIGINAL_EVENT_CHECKER), None);
     for revision in [
@@ -824,7 +943,7 @@ fn fork_precheck_cannot_issue_a_receipt_for_the_topic() {
                     run,
                     None,
                     serde_json::from_value(registry.clone()).unwrap(),
-                    &receipt,
+                    read_proof_entries(&receipt)?,
                 )
             };
             run.event = "pull_request_target".into();
@@ -870,7 +989,14 @@ fn rejects_conflicting_pull_associations_and_wrong_original_commits() {
             let bytes =
                 archive_with_identity(&fixture, "proved", b"original kernel result", identity);
             assert_eq!(
-                check_archive(&attempt, &run, pull, registry, &bytes).err(),
+                check_archive(
+                    &attempt,
+                    &run,
+                    pull,
+                    registry,
+                    read_proof_entries(&bytes).unwrap()
+                )
+                .err(),
                 Some("receipt_identity_mismatch"),
                 "{field}"
             );
@@ -1284,6 +1410,8 @@ async fn retry_delivery(scenario: ReceiptScenario) {
     let graphql_gate = Arc::new(Semaphore::new(0));
     let installation_calls = Arc::new(AtomicUsize::new(0));
     let graphql_calls = Arc::new(AtomicUsize::new(0));
+    let registry_requests = Arc::new(AtomicUsize::new(0));
+    let second_revision_requests = Arc::new(AtomicUsize::new(0));
     let archive_requests = Arc::new(AtomicUsize::new(0));
     let set_provider = |state| *provider.lock().unwrap() = state;
     let routes = Router::new()
@@ -1383,11 +1511,22 @@ async fn retry_delivery(scenario: ReceiptScenario) {
             }),
         )
         .route(
-            &format!("/repos/{SLUG}/contents/lean/targets.json"),
+            &format!("/repositories/{REPOSITORY}/contents/lean/targets.json"),
             get({
+                let registry_requests = registry_requests.clone();
+                let second_revision_requests = second_revision_requests.clone();
                 let registry = fixture["registry"].clone();
-                move |Query(query): Query<BTreeMap<String, String>>| async move {
-                    assert_eq!(query["ref"], BASE);
+                move |headers: HeaderMap, Query(query): Query<BTreeMap<String, String>>| async move {
+                    assert_eq!(headers["accept"], "application/vnd.github.raw+json");
+                    match query["ref"].as_str() {
+                        BASE => { registry_requests.fetch_add(1, Ordering::Relaxed); }
+                        HEAD => {
+                            if second_revision_requests.fetch_add(1, Ordering::Relaxed) == 0 {
+                                return Json(json!({"unexpected":"registry"}));
+                            }
+                        }
+                        other => panic!("unexpected registry ref {other}"),
+                    }
                     Json(registry)
                 }
             }),
@@ -1638,6 +1777,40 @@ async fn retry_delivery(scenario: ReceiptScenario) {
         assert_eq!(work().await.unwrap(), 0);
         publication_validation("off").await;
 
+        // Both inbox claims used fresh authorized sessions, but the frozen registry was fetched once.
+        assert_eq!(registry_requests.load(Ordering::Relaxed), 1);
+
+        let access = app
+            .problem_provisioner
+            .proof_access("20", REPOSITORY)
+            .await
+            .unwrap();
+        let wrong_repo = Attempt {
+            repository: REPOSITORY + 1,
+            ..attempt(&binding)
+        };
+        assert_eq!(
+            wrong_repo.frozen_registry(&access).await.err(),
+            Some("github_unavailable")
+        );
+        let mut changed = registration();
+        changed.baseline_sha = "main".into();
+        assert_eq!(
+            attempt(&changed).frozen_registry(&access).await.err(),
+            Some("github_unavailable")
+        );
+        changed.baseline_sha = HEAD.into();
+        let other_revision = attempt(&changed);
+        assert_eq!(
+            other_revision.frozen_registry(&access).await.err(),
+            Some("invalid_github_response")
+        );
+        assert!(other_revision.frozen_registry(&access).await.is_ok());
+        assert!(other_revision.frozen_registry(&access).await.is_ok());
+        assert_eq!(second_revision_requests.load(Ordering::Relaxed), 2);
+        assert_eq!(registry_requests.load(Ordering::Relaxed), 1);
+        drop(access);
+
         // Advance the persisted lease as if it elapsed while the service was down.
         assert_eq!(
             inbox
@@ -1837,15 +2010,31 @@ async fn receipt_delivery(verdict: &str) {
     let canonical_author_available = Arc::new(AtomicBool::new(false));
     let wrong_archive = Arc::new(AtomicBool::new(false));
     let current_attempt = Arc::new(AtomicI64::new(1));
+    // Counters follow the provider sequence: installation token, current run REST, check suite GraphQL.
+    let capture_requests = Arc::new([
+        AtomicUsize::new(0),
+        AtomicUsize::new(0),
+        AtomicUsize::new(0),
+    ]);
+    let take_capture_requests = || {
+        capture_requests
+            .each_ref()
+            .map(|counter| counter.swap(0, Ordering::AcqRel))
+    };
     let delay_token = Arc::new(AtomicBool::new(false));
     let token_requested = Arc::new(tokio::sync::Notify::new());
     let release_token = Arc::new(tokio::sync::Notify::new());
+    let delay_current = Arc::new(AtomicBool::new(false));
+    let current_requested = Arc::new(tokio::sync::Notify::new());
+    let release_current = Arc::new(tokio::sync::Notify::new());
     let routes = Router::new()
         .route("/app/installations/20/access_tokens", post({
+            let calls = capture_requests.clone();
             let delay = delay_token.clone();
             let requested = token_requested.clone();
             let release = release_token.clone();
             move |Json(body): Json<Value>| {
+                calls[0].fetch_add(1, Ordering::Relaxed);
                 let gate = delay.swap(false, Ordering::AcqRel).then(|| (requested.clone(), release.clone()));
                 async move {
                     assert_eq!(body, json!({
@@ -1862,9 +2051,11 @@ async fn receipt_delivery(verdict: &str) {
         }))
         .route("/graphql", post({
             let response = fixture["source"].clone();
+            let calls = capture_requests.clone();
             let later_source = later["source"].clone();
             let current_attempt = current_attempt.clone();
             move |headers: HeaderMap, Json(body): Json<Value>| {
+                calls[2].fetch_add(1, Ordering::Relaxed);
                 assert_eq!(headers["authorization"], "Bearer mock-read-token");
                 let response = match body["variables"]["suite"].as_str().unwrap() {
                     LATER_SUITE => later_source.clone(),
@@ -1896,7 +2087,16 @@ async fn receipt_delivery(verdict: &str) {
         .route(&format!("/repos/{SLUG}/actions/runs/{RUN}"), get({
             let response = fixture["attempt"].clone();
             let current_attempt = current_attempt.clone();
+            let calls = capture_requests.clone();
+            let delay = delay_current.clone();
+            let requested = current_requested.clone();
+            let release = release_current.clone();
             move || async move {
+                calls[1].fetch_add(1, Ordering::Relaxed);
+                if delay.swap(false, Ordering::AcqRel) {
+                    requested.notify_one();
+                    release.notified().await;
+                }
                 let mut response = response;
                 let attempt = current_attempt.load(Ordering::Acquire);
                 response["run_attempt"] = json!(attempt);
@@ -1927,7 +2127,7 @@ async fn receipt_delivery(verdict: &str) {
         .route(&format!("/repos/{SLUG}/actions/runs/{LATER_RUN}/artifacts"), get(move || async move {
             Json(later_metadata)
         }))
-        .route(&format!("/repos/{SLUG}/contents/lean/targets.json"), get({
+        .route(&format!("/repositories/{REPOSITORY}/contents/lean/targets.json"), get({
             let response = fixture["registry"].clone();
             move |headers: HeaderMap, Query(query): Query<BTreeMap<String, String>>| async move {
                 assert_eq!(headers["accept"], "application/vnd.github.raw+json");
@@ -2051,6 +2251,62 @@ async fn receipt_delivery(verdict: &str) {
         send_event(&progress).await.unwrap().status(),
         StatusCode::ACCEPTED
     );
+    assert_eq!(take_capture_requests(), [1, 1, 1]);
+    assert_eq!(
+        send_event(&progress).await.unwrap().status(),
+        StatusCode::ACCEPTED
+    );
+    assert_eq!(take_capture_requests(), [0, 0, 0]);
+
+    let mut wrong_workflow = progress.clone();
+    wrong_workflow["workflow_run"]["workflow_id"] = json!(WORKFLOW + 1);
+    assert_eq!(
+        send_event(&wrong_workflow).await.unwrap().status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(take_capture_requests(), [1, 1, 0]);
+    assert_eq!(
+        send_event(&progress_event(2)).await.unwrap().status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(take_capture_requests(), [1, 1, 0]);
+
+    inbox
+        .update_one(key.clone(), doc! {"$set": {"baselineSha": LATER_HEAD}})
+        .await
+        .unwrap();
+    assert_eq!(
+        send_event(&progress).await.unwrap().status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(take_capture_requests(), [1, 1, 1]);
+    inbox
+        .update_one(key.clone(), doc! {"$set": {"baselineSha": BASE}})
+        .await
+        .unwrap();
+
+    // Two deliveries can both miss before the first confirmation is committed.
+    // Removing only the confirmation also exercises pre-upgrade snapshots.
+    inbox
+        .update_one(
+            key.clone(),
+            doc! {"$unset": {"workflowSourceConfirmation": ""}},
+        )
+        .await
+        .unwrap();
+    delay_current.store(true, Ordering::Release);
+    let concurrent = async {
+        tokio::time::timeout(Duration::from_secs(5), current_requested.notified())
+            .await
+            .unwrap();
+        let result = send_event(&progress).await.unwrap().status();
+        release_current.notify_one();
+        result
+    };
+    let (first, second) = tokio::join!(send_event(&progress), concurrent);
+    assert_eq!(first.unwrap().status(), StatusCode::ACCEPTED);
+    assert_eq!(second, StatusCode::ACCEPTED);
+    assert_eq!(take_capture_requests(), [2, 2, 2]);
     let saved = inbox.find_one(key.clone()).await.unwrap().unwrap();
     let source = saved.get_document("workflowSource").unwrap().clone();
     assert!(!saved.contains_key("receiptStatus"));
@@ -2093,6 +2349,12 @@ async fn receipt_delivery(verdict: &str) {
         .update_one(key.clone(), doc! {"$set": {"workflowSource": conflicting}})
         .await
         .unwrap();
+    take_capture_requests();
+    assert_eq!(
+        send_event(&progress).await.unwrap().status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(take_capture_requests(), [1, 1, 0]);
     deliver_and_verify().await;
     assert_uncredited("workflow_source_mismatch").await;
     inbox
@@ -2145,6 +2407,12 @@ async fn receipt_delivery(verdict: &str) {
     let (processed, ()) = tokio::join!(verify, unblock);
     assert_eq!(processed.unwrap(), 1);
     check_verdict(verdict).await;
+    take_capture_requests();
+    assert_eq!(
+        send_event(&progress).await.unwrap().status(),
+        StatusCode::ACCEPTED
+    );
+    assert_eq!(take_capture_requests(), [0, 0, 0]);
     let public = history().await;
     assert_eq!(public["status"], verdict);
     assert_eq!(public["proofs"][0]["verdict"], verdict);
@@ -2416,7 +2684,9 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
         let stale = Arc::new(AtomicBool::new(false));
         let regenerated = Arc::new(AtomicBool::new(false));
         let closed = Arc::new(AtomicUsize::new(0));
+        let provider_requests = Arc::new(AtomicUsize::new(0));
         let provider = Router::new().fallback({
+            let provider_requests = provider_requests.clone();
             let closed = closed.clone();
             let (posts, downloads, stale) = (posts.clone(), downloads.clone(), stale.clone());
             let regenerated = regenerated.clone();
@@ -2426,6 +2696,7 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
             );
             let blob = format!("{origin}blob");
             move |request: HttpRequest| async move {
+                provider_requests.fetch_add(1, Ordering::Relaxed);
                 let path = request.uri().path().to_owned();
                 let current_merge = if regenerated.load(Ordering::Relaxed) {
                     REFRESHED_MERGE
@@ -2477,7 +2748,9 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
                 }
                 assert_eq!(request.method(), "GET");
                 let prefix = format!("/repos/{SLUG}");
-                let relative = path.strip_prefix(&prefix).unwrap();
+                let relative = path.strip_prefix(&prefix)
+                    .or_else(|| path.strip_prefix(&format!("/repositories/{REPOSITORY}")))
+                    .unwrap();
                 let json = match relative {
                     "" => json!({"id":REPOSITORY,"full_name":SLUG,"default_branch":"main","private":false}),
                     "/branches/main" => json!({"name":"main","protected":true,
@@ -2985,26 +3258,72 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
                 closed.store(0, Ordering::Relaxed);
                 let event = json!({"action": action, "number": 4, "installation":{"id":20},
                     "repository":{"id":REPOSITORY}, "pull_request":{"merged":action=="closed"}});
-                for _ in 0..2 {
+                let post = |event: Value| {
                     let mut request = signed_request(&app, &event);
                     request
                         .headers_mut()
                         .insert("x-github-event", "pull_request".parse().unwrap());
-                    assert_eq!(
-                        router(app.clone())
+                    let app = app.clone();
+                    async move {
+                        router(app)
                             .await
                             .unwrap()
                             .oneshot(request)
                             .await
                             .unwrap()
-                            .status(),
-                        if unknown_permission {
-                            StatusCode::SERVICE_UNAVAILABLE
-                        } else {
-                            StatusCode::NO_CONTENT
-                        },
-                        "{scenario} {action}"
-                    );
+                            .status()
+                    }
+                };
+                let calls_before = provider_requests.load(Ordering::Relaxed);
+                let mut text_only = event.clone();
+                text_only["action"] = json!("edited");
+                text_only["changes"] = json!({"body":{"from":"old body"}});
+                assert_eq!(post(text_only).await, StatusCode::NO_CONTENT);
+                let (first, second) = tokio::join!(post(event.clone()), post(event.clone()));
+                assert_eq!(
+                    (first, second),
+                    (StatusCode::ACCEPTED, StatusCode::ACCEPTED)
+                );
+                let queue = app.store.pull_work().await.unwrap();
+                assert_eq!(queue.count_documents(doc! {}).await.unwrap(), 1);
+                assert_eq!(closed.load(Ordering::Relaxed), 0);
+                assert_eq!(provider_requests.load(Ordering::Relaxed), calls_before);
+                let pending = queue.find_one(doc! {}).await.unwrap().unwrap();
+                let scope = if action == "closed" { "*" } else { "4" };
+                assert_eq!(
+                    pending.get_array("pending").unwrap(),
+                    &[Bson::String(scope.to_owned())]
+                );
+                // A prior worker may have stopped after claiming this repo. An
+                // expired lease must combine its work with new signed events.
+                if action == "closed" {
+                    let key = doc! {"_id":pending.get("_id")};
+                    queue
+                        .update_one(
+                            key,
+                            doc! {"$set":{"active":["4"],"claim":ObjectId::new(),
+                            "dueAt":DateTime::from_millis(0)}},
+                        )
+                        .await
+                        .unwrap();
+                }
+                let (a, b) =
+                    tokio::join!(pull_work::process_one(&app), pull_work::process_one(&app));
+                assert_ne!(a.unwrap(), b.unwrap());
+                if unknown_permission {
+                    let retry = queue.find_one(doc! {}).await.unwrap().unwrap();
+                    assert!(retry.get_datetime("dueAt").unwrap() > &DateTime::now());
+                    // Trigger this same pending job at its retry deadline before
+                    // exercising the next event in the independent scenario.
+                    queue
+                        .update_one(
+                            doc! {"_id":retry.get("_id")},
+                            doc! {"$set":{"dueAt":DateTime::from_millis(0)}},
+                        )
+                        .await
+                        .unwrap();
+                } else {
+                    assert_eq!(queue.count_documents(doc! {}).await.unwrap(), 0);
                 }
                 assert_eq!(
                     closed.load(Ordering::Relaxed),
@@ -3779,7 +4098,9 @@ async fn official_books_snapshots_issue_a_publication_receipt_and_preserve_proof
                     }].clone().into_response();
                 }
                 let prefix = format!("/repos/{SLUG}");
-                let relative = path.strip_prefix(&prefix).unwrap();
+                let relative = path.strip_prefix(&prefix)
+                    .or_else(|| path.strip_prefix(&format!("/repositories/{REPOSITORY}")))
+                    .unwrap();
                 let mut pull = fixture["fork"]["pull"].clone();
                 pull["number"] = json!(number);
                 if !proof {

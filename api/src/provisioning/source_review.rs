@@ -102,15 +102,26 @@ pub(in crate::provisioning) fn source_review_branch(
     ))
 }
 
-// verus-boundary 60e9b4f50076a2322a91ee404d9cae469184bb2daf879b542d76e822299269e9 Reads the signed source commit and submits GitHub identity and branch observations to site_review_pull.
+// verus-boundary c8adbe5082b60254c2246e768126b07ac83627cdd625e46ad94e9da51a7a7907 Reads the signed source commit and submits GitHub identity and branch observations to site_review_pull.
 pub(super) async fn verify_site_pull(
     reader: &ReadSession<'_>,
     repo: &Repository,
     pull: &Value,
     review: &SourceReview,
-) -> Result<(), Failure> {
+) -> Result<Value, Failure> {
     let source =
         repository_json(reader, repo, &format!("commits/{}", review.source_revision)).await?;
+    check_site_pull(&source, repo, pull, review)?;
+    Ok(source)
+}
+
+// verus-boundary df88875ad737f3fbdc60fb665828edaffd7ce65f448d1ad6b9282c06fbbef39e Binds the immutable source-commit response to this observed PR using the verified site_review_pull policy.
+fn check_site_pull(
+    source: &Value,
+    repo: &Repository,
+    pull: &Value,
+    review: &SourceReview,
+) -> Result<(), Failure> {
     let actor = positive(&source["author"]["id"])?;
     require(
         crate::repository_policy::site_review_pull(crate::repository_policy::SiteReviewPull {
@@ -175,14 +186,16 @@ async fn maintenance_run(
         .cloned())
 }
 
-// verus-boundary 79e83338e5f8b6abfdcc3a8d525a5b42a9230fb1649e38a0a643a3aa56d62577 Decodes shared repository, workflow, head and event identity for maintenance admission and failure checks.
+// verus-boundary 2161e849519d5fd102a7b00e597536e8150ac03ea903413bdec3c1e9bd5d5b6b Decodes shared repository, workflow, head and event identity for maintenance admission and failure checks.
 fn maintenance_run_matches(run: &Value, repo: &Repository, head: &str, branch: &str) -> bool {
-    run["repository"]["id"] == repo.id
-        && run["head_repository"]["id"] == repo.id
-        && run["path"] == PROOF_WORKFLOW
-        && run["head_sha"] == head
-        && run["head_branch"] == branch
-        && run["event"] == "pull_request_target"
+    crate::repository_policy::maintenance_run_matches(
+        run["repository"]["id"] == repo.id,
+        run["head_repository"]["id"] == repo.id,
+        run["path"] == PROOF_WORKFLOW,
+        run["head_sha"] == head,
+        run["head_branch"] == branch,
+        run["event"] == "pull_request_target",
+    )
 }
 
 // verus-boundary eacd53979326aff0f96bb2cfe81c9cd6897506d64b74c0616410eaf874f913cd Reads the attempt jobs for the repository-scoped workflow run used by both admission and failed review recovery.
@@ -234,8 +247,18 @@ async fn maintenance_checked(
     Ok(true)
 }
 
-/// Returns whether the saved wakeup needs another pass after the PR view catches up.
-// verus-boundary 188a56c5ce9d35ad4ee662e4dce05aba840da2bea583d52e7b3785b64d1b9579 Reconciles Git refs, review files and jobs for a guarded merge, and supplies GitHub PR readback to source_review_merge_readback on 405.
+pub(in crate::provisioning) enum ReviewDelivery {
+    Settled,
+    AwaitingPull,
+    AwaitingMaintenance {
+        number: u64,
+        base: String,
+        head: String,
+    },
+}
+
+/// A wait is created only after the source PR contains the bound registry at the checked head.
+// verus-boundary 18017a5b1872993e040ef15458c0f2bb8fd92bb0648f526807ee1df50f1bbf29 Reconciles Git refs, review files and jobs for a guarded merge, and supplies GitHub PR readback to source_review_merge_readback on 405.
 pub(in crate::provisioning) async fn deliver_source_review(
     session: &Session<'_>,
     reader: &ReadSession<'_>,
@@ -244,11 +267,11 @@ pub(in crate::provisioning) async fn deliver_source_review(
     review: &SourceReview,
     wakeup_head: Option<&str>,
     authorize_merge: impl Future<Output = Result<(), Failure>>,
-) -> Result<bool, Failure> {
+) -> Result<ReviewDelivery, Failure> {
     require(supports_site_review(&workspace.registry), ADMISSION)?;
     let row = &workspace.registry["targets"][TARGET_ID];
     if row["state"] == "ready" {
-        return Ok(false);
+        return Ok(ReviewDelivery::Settled);
     }
     let proposal = &review.proposal;
     let audit = &review.audit;
@@ -300,7 +323,7 @@ pub(in crate::provisioning) async fn deliver_source_review(
             source_review_head(reference.as_deref() == Some(expected), false),
             SourceReviewHead::Obsolete
         ) {
-            return Ok(false);
+            return Ok(ReviewDelivery::Settled);
         }
         expected.to_owned()
     } else if let Some(head) = reference {
@@ -352,7 +375,7 @@ pub(in crate::provisioning) async fn deliver_source_review(
     .await?;
     let rows = pulls.as_array().ok_or(ADMISSION)?;
     let number = match rows.as_slice() {
-        [] if wakeup_head.is_some() => return Ok(true),
+        [] if wakeup_head.is_some() => return Ok(ReviewDelivery::AwaitingPull),
         [] => {
             let body = format!(
                 "Lean4Human received an independent review of the frozen proposition at commit `{}`.\n\nThe proposal and audit bind the source to target digest `{}`. This PR registers those records for Mathesis maintenance validation.",
@@ -373,9 +396,9 @@ pub(in crate::provisioning) async fn deliver_source_review(
     };
     let path = format!("pulls/{number}");
     let pull = provider_json(request(Method::GET, &path)).await?;
-    verify_site_pull(reader, repo, &pull, review).await?;
+    let source = verify_site_pull(reader, repo, &pull, review).await?;
     if wakeup_head.is_some() && pull["state"] == "closed" {
-        return Ok(false);
+        return Ok(ReviewDelivery::Settled);
     }
     require(
         pull["state"] == "open" && pull["base"]["sha"] == *base,
@@ -383,10 +406,12 @@ pub(in crate::provisioning) async fn deliver_source_review(
     )?;
     let head = commit_sha(&pull["head"]["sha"])?;
     if head != branch_head {
-        return Ok(matches!(
-            source_review_head(wakeup_head == Some(branch_head.as_str()), false),
-            SourceReviewHead::AwaitingPull
-        ));
+        return Ok(
+            match source_review_head(wakeup_head == Some(branch_head.as_str()), false) {
+                SourceReviewHead::AwaitingPull => ReviewDelivery::AwaitingPull,
+                _ => ReviewDelivery::Settled,
+            },
+        );
     }
     let (stored_proposal, stored_audit, stored_target, manifest, files) = tokio::try_join!(
         file(reader, repo, PROPOSAL, head),
@@ -439,7 +464,7 @@ pub(in crate::provisioning) async fn deliver_source_review(
     let updated;
     let (pull, head) = if current == workspace.registry {
         if wakeup_head.is_some() {
-            return Ok(false);
+            return Ok(ReviewDelivery::Settled);
         }
         bound_head = session
             .commit_review_files(
@@ -454,9 +479,9 @@ pub(in crate::provisioning) async fn deliver_source_review(
         // supplies the head for the ready_for_review event.
         updated = provider_json(request(Method::GET, &path)).await?;
         if commit_sha(&updated["head"]["sha"])? != bound_head {
-            return Ok(false);
+            return Ok(ReviewDelivery::Settled);
         }
-        verify_site_pull(reader, repo, &updated, review).await?;
+        check_site_pull(&source, repo, &updated, review)?;
         require(
             updated["state"] == "open" && updated["base"]["sha"] == *base,
             ADMISSION,
@@ -487,16 +512,21 @@ pub(in crate::provisioning) async fn deliver_source_review(
                 SourceReviewHead::Current
             )
         {
-            return Ok(false);
+            return Ok(ReviewDelivery::Settled);
         }
         session.ready_source_review(&token, node, head).await?;
-        return Ok(false);
+        return Ok(ReviewDelivery::AwaitingMaintenance {
+            number,
+            base: base.clone(),
+            head: head.to_owned(),
+        });
     }
-    if wakeup_head.is_some() {
-        return Ok(false);
-    }
-    if !maintenance_checked(reader, repo, head, &branch).await? {
-        return Ok(false);
+    if wakeup_head.is_some() || !maintenance_checked(reader, repo, head, &branch).await? {
+        return Ok(ReviewDelivery::AwaitingMaintenance {
+            number,
+            base: base.clone(),
+            head: head.to_owned(),
+        });
     }
     authorize_merge.await?;
     session.protect_review_merge(repo, base).await?;
@@ -523,10 +553,10 @@ pub(in crate::provisioning) async fn deliver_source_review(
                     ),
                     ADMISSION,
                 )?;
-                verify_site_pull(reader, repo, &landed, review).await
+                check_site_pull(&source, repo, &landed, review)
             };
             confirmation.await.map_err(|_| error)?;
-            return Ok(false);
+            return Ok(ReviewDelivery::Settled);
         }
         result => result?,
     };
@@ -534,7 +564,7 @@ pub(in crate::provisioning) async fn deliver_source_review(
         diagnostic.log(StatusCode::OK, None, "merge_unconfirmed", None);
         return Err(ADMISSION.into());
     }
-    Ok(false)
+    Ok(ReviewDelivery::Settled)
 }
 
 // verus-boundary 44a70897d2bd64f9519ea8275e3e08d0225eee89b76ce7d4464e8259a2ad6e9c Renders the same admission registry for delivery and comparison with a failed PR.

@@ -500,7 +500,13 @@ async fn paper_execution_drives_a_verified_inventory_into_the_public_catalogue()
     checked["workflow_run"]["head_branch"] = json!(branch);
     let env = provider::settings();
     let secret = &env["GITHUB_REPOSITORY_WEBHOOK_SECRET"];
-    github.lock().await.target.review_check_complete = true;
+    {
+        let mut mock = github.lock().await;
+        let (review_branch, head, _) = mock.target.review_pr();
+        assert_eq!(review_branch, branch);
+        checked["workflow_run"]["head_sha"] = json!(head);
+        mock.target.review_check_complete = true;
+    }
     assert_eq!(deliver(&a, &checked, secret).await, 202);
     a.problem_provisioner
         .verify_pending_publishers()

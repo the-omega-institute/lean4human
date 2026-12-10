@@ -41,6 +41,10 @@ const PUBLISHER_WORKER: &str = "publication-completion";
 const PUBLISHER_LEASE_MS: i64 = 120_000;
 const PUBLISHER_RENEW_INTERVAL: Duration = Duration::from_secs(30);
 const PUBLISHER_LEASE_GUARD: Duration = Duration::from_secs(90);
+// Most template roots become readable within six seconds (#673).
+const INITIAL_TREE_FIRST_DELAY_MS: i64 = 6_100;
+const INITIAL_TREE_RETRY_MS: i64 = 15_000;
+const REVIEW_RECONCILE_MS: i64 = 15 * 60 * 1_000;
 const PUBLISHER_RECOVERY_INTERVAL: Duration = Duration::from_secs(60);
 const PUBLISHER_DEFERRAL_RETRY: Duration = Duration::from_secs(5);
 
@@ -51,6 +55,15 @@ pub struct ProblemProvisioner {
     publisher_wakeup: Notify,
     pending_publisher_index: OnceCell<()>,
     publisher_workers: Collection<Document>,
+}
+
+#[derive(Clone, Copy)]
+enum PublicationWork {
+    Start,
+    Resume,
+    PaperDelivery,
+    DueRoot(i64),
+    DueReview(DateTime),
 }
 
 pub(crate) struct PublisherWorker {
@@ -78,7 +91,7 @@ impl Actor for PublisherWorker {
 impl Message<VerifyPublisherInbox> for PublisherWorker {
     type Reply = Result<Option<Duration>, ResumeError>;
 
-    // verus-boundary 1299a795116b9cc3bf82860885a8801e613900a90339f93ba321b283d5dc7afe Runs the elected publisher against MongoDB and races the inbox work with lease renewal in Tokio.
+    // verus-boundary 85c364c9c1daedd07fb8e9b8736620eb26326ee52ef5e78f22c1dba08da256c4 Runs the elected publisher against MongoDB and races the inbox work with lease renewal in Tokio.
     async fn handle(
         &mut self,
         _: VerifyPublisherInbox,
@@ -111,6 +124,12 @@ impl Message<VerifyPublisherInbox> for PublisherWorker {
             .scope(Cell::new(None), async {
                 let execution = async {
                     provisioner.process_pending_publishers().await?;
+                    if publisher_retry_at().is_none() {
+                        provisioner.process_due_initial_trees().await?;
+                    }
+                    if publisher_retry_at().is_none() {
+                        provisioner.process_due_review_waits().await?;
+                    }
                     if publisher_retry_at().is_none() {
                         crate::papers::execution::deliver_pending(&app)
                             .await
@@ -235,8 +254,41 @@ impl Publication {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ReviewWait {
+    submission_digest: String,
+    repository_id: String,
+    pull: i64,
+    base: String,
+    head: String,
+    due_at: DateTime,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_event: Option<String>,
+}
+
+impl ReviewWait {
+    // verus-boundary 31009ec91e9b67ff9b3c60aedfb40e8f40724739e1a4c003ae62bf82c43741e8 Supplies the frozen review and repository observations to review_wait_registration.
+    fn registered(
+        &self,
+        review: Option<&crate::publishing::SourceReview>,
+        repository: Option<&str>,
+    ) -> bool {
+        crate::repository_policy::review_wait_registration(
+            review.is_some_and(|review| review.submission_digest == self.submission_digest),
+            repository == Some(self.repository_id.as_str()),
+        )
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Status {
     revision: i64,
+    #[serde(
+        rename = "reviewWait",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    review_wait: Option<ReviewWait>,
     #[serde(flatten)]
     checkpoint: Checkpoint,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -257,6 +309,8 @@ enum Checkpoint {
     VerifyingInitialTree {
         intent: Intent,
         repository_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        probe: Option<InitialTreeProbe>,
     },
     ConfiguringWorkflowHook {
         intent: Intent,
@@ -271,6 +325,15 @@ enum Checkpoint {
         intent: Intent,
         workflow_hook_id: String,
     },
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct InitialTreeProbe {
+    due_at: DateTime,
+    conflicts: u8,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    last_conflict: Option<Failure>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -321,14 +384,14 @@ impl ProblemProvisioner {
             .await
     }
 
-    // verus-boundary c4eb4d64da5c3558bb740c30d240bd01a8dc02977877979c26442f368826b18a Registers MongoDB discovery and actor networking for pinned GitHub file reads.
+    // verus-boundary 0e9e14d50f6134d371def2ea164ac2a14a2865fda8136e1d61fd84dae266f998 Registers MongoDB discovery and actor networking for pinned GitHub file reads.
     pub(crate) fn configure_file_routes(
         &mut self,
         directory: Collection<Document>,
         network: crate::actor_network::ActorNetwork,
     ) {
         if let Some(github) = self.github.as_mut() {
-            github.configure_file_routes(directory, network);
+            github.configure_file_routes(directory, network, self.public_stats.redis());
         }
     }
 
@@ -422,22 +485,28 @@ impl ProblemProvisioner {
 
     /// Start only while no provider checkpoint has been recorded. A retry of an intake
     /// interrupted before its first step may race the original caller.
-    // verus-boundary 16c4bf2aed527f7cf508f08253489b9b73bbbf4fc518434110615b1339136b82 Starts the MongoDB publication workflow with its only-unstarted condition.
+    // verus-boundary 6526912fc89d54001be2c3a2dd422c8560b4fb9fc34dd6395085bc26964e4b55 Starts the MongoDB publication workflow with its only-unstarted condition.
     pub(crate) async fn start(&self, id: ObjectId) -> Result<Status, ResumeError> {
-        self.run_publication(id, true).await
+        self.run_publication(id, PublicationWork::Start).await
     }
 
     /// An explicit retry resumes the persisted step for that same MongoDB object.
-    // verus-boundary 22bf8f245a515a0a5442194fb3c1b406bde3ad41d6d9ad92636cdae30789eca3 Reenters the workflow with the persisted publication checkpoint for the same ObjectId.
+    // verus-boundary 21d9eb3787bebcee7c3ec1307aa36c4a69823cd21f97a3c530caa3448b8be4fb Reenters the workflow with the persisted publication checkpoint for the same ObjectId.
     pub async fn resume(&self, id: ObjectId) -> Result<Status, ResumeError> {
-        self.run_publication(id, false).await
+        self.run_publication(id, PublicationWork::Resume).await
     }
 
-    // verus-boundary 96a0e2e395be99da0d33b2a24807cd8c254cc6d0c48b417960d77a332df8b5da Loads a filtered MongoDB snapshot, constructs the checkpoint attempt and persists its provider outcome.
+    // verus-boundary acb3c4fb335170940f353cd4e2605619e4d12f5c6676e4653e798cff9f952d54 Resumes paper delivery without rearming a terminal root check.
+    pub(crate) async fn resume_paper(&self, id: ObjectId) -> Result<Status, ResumeError> {
+        self.run_publication(id, PublicationWork::PaperDelivery)
+            .await
+    }
+
+    // verus-boundary 2d09f4ffa76f2dd361b00f78a62588d01f517a79f152885c7770c3d8fd090b0a Loads a filtered MongoDB snapshot, constructs the checkpoint attempt and persists its provider outcome.
     async fn run_publication(
         &self,
         id: ObjectId,
-        only_unstarted: bool,
+        work: PublicationWork,
     ) -> Result<Status, ResumeError> {
         let mut filter = problem_ids::assigned_filter();
         filter.extend(doc! {
@@ -445,6 +514,20 @@ impl ProblemProvisioner {
             "stage": {"$in": ["queued", "provisioning", "failed"]},
         });
         filter.extend(crate::publishing::source_correction_idle());
+        if let PublicationWork::DueRoot(revision) = work {
+            filter.extend(doc! {
+                "stage": "provisioning", "provisioning.step": "verifying_initial_tree",
+                "provisioning.revision": revision, "provisioning.probe.dueAt": {"$lte": DateTime::now()}
+            });
+        }
+        if let PublicationWork::DueReview(claim) = work {
+            filter.extend(publisher_filter());
+            filter.insert("provisioning.reviewWait.dueAt", claim);
+            filter.insert("$expr", doc!{"$and":[
+                {"$eq":["$provisioning.reviewWait.submissionDigest","$sourceReview.submissionDigest"]},
+                {"$eq":["$provisioning.reviewWait.repositoryId","$repository.id"]}
+            ]});
+        }
         let publication = self
             .problems
             .find_one(filter.clone())
@@ -452,12 +535,37 @@ impl ProblemProvisioner {
             .await
             .map_err(|_| ResumeError::Database)?
             .ok_or(ResumeError::NotPublished)?;
+        filter.remove("provisioning.probe.dueAt");
+        filter.remove("provisioning.step");
         let name = publication
             .repository_name(&mut filter)
             .ok_or(ResumeError::NotPublished)?;
         let status = match publication.provisioning {
-            Some(_) if only_unstarted => return Err(ResumeError::Changed),
+            Some(_) if matches!(work, PublicationWork::Start) => return Err(ResumeError::Changed),
             Some(status) => {
+                if let Some(wait) = &status.review_wait {
+                    let current = wait.registered(
+                        publication.source_review.as_ref(),
+                        publication.repository.as_ref().map(|repo| repo.id.as_str()),
+                    );
+                    if crate::repository_policy::hold_review_wait(
+                        matches!(work, PublicationWork::PaperDelivery),
+                        current,
+                    ) {
+                        return Ok(status);
+                    }
+                }
+                if let Checkpoint::VerifyingInitialTree { probe, .. } = &status.checkpoint {
+                    if crate::repository_policy::hold_initial_probe(
+                        probe.is_some(),
+                        status.error.is_some(),
+                        matches!(work, PublicationWork::PaperDelivery),
+                        probe.as_ref().map_or(0, |p| p.due_at.timestamp_millis()),
+                        DateTime::now().timestamp_millis(),
+                    ) {
+                        return Ok(status);
+                    }
+                }
                 filter.insert("provisioning.revision", status.revision);
                 status
             }
@@ -465,6 +573,7 @@ impl ProblemProvisioner {
                 filter.insert("provisioning", doc! {"$exists": false});
                 Status {
                     revision: 0,
+                    review_wait: None,
                     checkpoint: Checkpoint::Preparing,
                     error: None,
                 }
@@ -481,12 +590,101 @@ impl ProblemProvisioner {
         match attempt.run(publication.repository).await {
             Ok(status) => Ok(status),
             Err(AttemptError::State(error)) => Err(error),
-            Err(AttemptError::GitHub(error)) => attempt.record_failure(error).await,
+            Err(AttemptError::GitHub(error)) => {
+                if let Some(reset) = error.retry_at.or_else(publisher_retry_at) {
+                    if let Checkpoint::VerifyingInitialTree {
+                        probe: Some(mut scheduled),
+                        intent,
+                        repository_id,
+                    } = attempt.status.checkpoint.clone()
+                    {
+                        scheduled.due_at = DateTime::from_millis(reset.saturating_mul(1_000));
+                        return attempt.save_probe(intent, repository_id, scheduled).await;
+                    }
+                }
+                attempt.record_failure(error).await
+            }
         }
     }
 
-    /// Persist the authenticated event against the exact publication checkpoint before acknowledging.
-    // verus-boundary d97072cfa4048c60ad4e090dffc301615c1203cd9e1d88c70315a7352ae7b649 Persists the authenticated GitHub publisher event against the exact current checkpoint before acknowledging.
+    // verus-boundary 951d685cdad46d59bea22158ccc392fd555c7b1cb011c3fd20bf12f0f124b816 Recovers due MongoDB checkpoints through the revision-guarded publication workflow.
+    async fn process_due_initial_trees(&self) -> Result<(), ResumeError> {
+        let mut due = self
+            .problems
+            .clone_with_type::<Document>()
+            .find(
+                doc! {"stage":"provisioning", "provisioning.step":"verifying_initial_tree",
+                "provisioning.probe.dueAt":{"$lte": DateTime::now()}},
+            )
+            .sort(doc! {"provisioning.probe.dueAt":1})
+            .projection(doc! {"provisioning.revision":1})
+            .await
+            .map_err(|_| ResumeError::Database)?;
+        while let Some(row) = due.try_next().await.map_err(|_| ResumeError::Database)? {
+            let id = row
+                .get_object_id("_id")
+                .map_err(|_| ResumeError::Database)?;
+            let revision = row
+                .get_document("provisioning")
+                .and_then(|status| status.get_i64("revision"))
+                .map_err(|_| ResumeError::Database)?;
+            match Box::pin(self.run_publication(id, PublicationWork::DueRoot(revision))).await {
+                Ok(_) | Err(ResumeError::Changed | ResumeError::NotPublished) => {}
+                Err(error) => return Err(error),
+            }
+            if publisher_retry_at().is_some() {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    // verus-boundary 7cb1cdd3e3a2115a1165ac8cb76cab31a0d2e8040586cbb2697df0b650074a78 Claims a bounded batch of expired source-PR waits under the existing publisher lease and reconciles each persisted candidate.
+    async fn process_due_review_waits(&self) -> Result<(), ResumeError> {
+        let rows = self.problems.clone_with_type::<Document>();
+        let mut eligible = publisher_filter();
+        eligible.insert(
+            "provisioning.reviewWait.dueAt",
+            doc! {"$lte": DateTime::now()},
+        );
+        eligible.insert("$expr", doc!{"$and":[
+            {"$eq":["$provisioning.reviewWait.submissionDigest","$sourceReview.submissionDigest"]},
+            {"$eq":["$provisioning.reviewWait.repositoryId","$repository.id"]}
+        ]});
+        for _ in 0..16 {
+            let next = DateTime::from_millis(
+                DateTime::now()
+                    .timestamp_millis()
+                    .saturating_add(REVIEW_RECONCILE_MS),
+            );
+            let Some(row) = rows
+                .find_one_and_update(
+                    eligible.clone(),
+                    doc! {"$set":{"provisioning.reviewWait.dueAt":next}},
+                )
+                .sort(doc! {"provisioning.reviewWait.dueAt":1})
+                .projection(doc! {"_id":1})
+                .return_document(ReturnDocument::After)
+                .await
+                .map_err(|_| ResumeError::Database)?
+            else {
+                break;
+            };
+            let id = row
+                .get_object_id("_id")
+                .map_err(|_| ResumeError::Database)?;
+            match Box::pin(self.run_publication(id, PublicationWork::DueReview(next))).await {
+                Ok(_) | Err(ResumeError::Changed | ResumeError::NotPublished) => {}
+                Err(error) => return Err(error),
+            }
+            if publisher_retry_at().is_some() {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    // verus-boundary 76e0bedfccf76151293050dd14ca2941345bc185bc54846958d0cfd3a9e15851 Persists the authenticated GitHub publisher event against the exact current checkpoint before acknowledging.
     pub(crate) async fn publisher_completed(
         &self,
         repository_id: u64,
@@ -541,7 +739,9 @@ impl ProblemProvisioner {
             .await
             .map_err(|_| ResumeError::Database)?;
         if result.matched_count == 1 {
-            self.publisher_wakeup.notify_one();
+            if result.modified_count == 1 {
+                self.publisher_wakeup.notify_one();
+            }
             Ok(true)
         } else {
             Ok(false)
@@ -670,7 +870,7 @@ impl ProblemProvisioner {
             .await
     }
 
-    // verus-boundary d8c7cdad33af2e61df4f1124a93aa01573f7af669292452b38e1107577ad54c5 Scans the sparse MongoDB inbox index and removes a saved event after GitHub readback finishes.
+    // verus-boundary d1ff8dde3dbc0b240d5d6f29f7421a56ee43fae5beedb872ecb0b3af4200f301 Scans the sparse MongoDB inbox index and removes a saved event after GitHub readback finishes.
     async fn process_pending_publishers(&self) -> Result<(), ResumeError> {
         let Some(github) = &self.github else {
             return Ok(());
@@ -679,11 +879,18 @@ impl ProblemProvisioner {
         self.pending_publisher_index
             .get_or_try_init(|| async {
                 self.problems
-                    .create_index(
-                        IndexModel::builder()
-                            .keys(doc! {"pendingPublisherRuns.runId": 1})
-                            .options(IndexOptions::builder().sparse(true).build())
-                            .build(),
+                    .create_indexes(
+                        [
+                            "pendingPublisherRuns.runId",
+                            "provisioning.probe.dueAt",
+                            "provisioning.reviewWait.dueAt",
+                        ]
+                        .map(|path| {
+                            IndexModel::builder()
+                                .keys(doc! {path: 1})
+                                .options(IndexOptions::builder().sparse(true).build())
+                                .build()
+                        }),
                     )
                     .await
                     .map(|_| ())
@@ -721,11 +928,36 @@ impl ProblemProvisioner {
                     .await?
                     .filter(|publisher| publisher.attempt.name == snapshot.name)
                 {
-                    let retry = if snapshot.skipped_review {
+                    let event_key = format!(
+                        "{}/{}/{}",
+                        snapshot.run_id, snapshot.run_attempt, snapshot.skipped_review
+                    );
+                    let review_event = snapshot.event == "pull_request_target";
+                    let bound = publisher
+                        .attempt
+                        .status
+                        .review_wait
+                        .as_ref()
+                        .filter(|wait| {
+                            wait.registered(
+                                publisher.attempt.source_review.as_ref(),
+                                Some(&snapshot.repository_id),
+                            )
+                        });
+                    let skip = crate::repository_policy::skip_review_event(
+                        review_event,
+                        bound.is_some(),
+                        bound.is_some_and(|wait| wait.head == snapshot.head),
+                        bound.is_some_and(|wait| {
+                            wait.last_event.as_deref() == Some(event_key.as_str())
+                        }),
+                    );
+                    let (retry, checked) = if skip {
+                        (false, None)
+                    } else if snapshot.skipped_review {
                         publisher.wake_skipped_review(github, &snapshot).await
                     } else {
-                        publisher.verify(github, &snapshot).await?;
-                        false
+                        (false, publisher.verify(github, &snapshot).await?)
                     };
                     if publisher_retry_at().is_some() {
                         // Keep the original signed event for verification after the reset.
@@ -733,6 +965,19 @@ impl ProblemProvisioner {
                     }
                     if retry {
                         continue;
+                    }
+                    if let Some(wait) = checked.filter(|wait| {
+                        wait.head == snapshot.head && wait.repository_id == snapshot.repository_id
+                    }) {
+                        // A later delivery may have already replaced the review; only mark the bound candidate.
+                        self.problems.update_one(doc! {
+                            "_id":publication.id, "provisioning.revision":snapshot.revision,
+                            "repository.id": &snapshot.repository_id, "pendingPublisherRuns": &saved,
+                            "provisioning.reviewWait.head": &wait.head, "provisioning.reviewWait.base": &wait.base,
+                            "provisioning.reviewWait.pull": wait.pull, "provisioning.reviewWait.repositoryId": &wait.repository_id,
+                            "provisioning.reviewWait.submissionDigest": &wait.submission_digest,
+                            "sourceReview.submissionDigest": &wait.submission_digest, "provisioning.error":{"$exists":false}
+                        }, doc! {"$set":{"provisioning.reviewWait.lastEvent":event_key}}).await.map_err(|_|ResumeError::Database)?;
                     }
                 }
                 // Keep the snapshot until the read finishes. Cancellation or a database
@@ -1097,10 +1342,14 @@ struct PublisherAttempt<'a> {
 }
 
 impl PublisherAttempt<'_> {
-    // verus-boundary 537a3ec5aef1b2c7bc9acdbfc3cb4d5aa0b4fc066ca21cc9c0b3c1ebb1c9459a Resolves the saved repository and review and forwards their GitHub readback outcome to the inbox worker.
-    async fn wake_skipped_review(self, github: &GitHub, saved: &PendingPublisher) -> bool {
-        let Some(review) = self.attempt.source_review.as_ref() else {
-            return false;
+    // verus-boundary 28c133764645b865261aa34c3beee6dcd271a225015ec7565f1b633d00cfe0bf Resolves the saved repository and review and forwards their GitHub readback outcome to the inbox worker.
+    async fn wake_skipped_review(
+        mut self,
+        github: &GitHub,
+        saved: &PendingPublisher,
+    ) -> (bool, Option<ReviewWait>) {
+        let Some(review) = self.attempt.source_review.clone() else {
+            return (false, None);
         };
         let wake = async {
             let session = github.installation().await?;
@@ -1118,18 +1367,23 @@ impl PublisherAttempt<'_> {
                 &reader,
                 &repository,
                 &workspace,
-                review,
+                &review,
                 Some(&saved.head),
-                self.attempt.authorize_source_review_merge(review),
+                self.attempt.authorize_source_review_merge(&review),
             )
             .await?;
-            Ok::<_, Failure>(retry)
+            let pending = matches!(retry, target::ReviewDelivery::AwaitingPull);
+            self.attempt
+                .save_review_wait(retry, &review, &self.verified)
+                .await?;
+            Ok::<_, Failure>(pending)
         };
         match wake.await {
-            Ok(retry) => retry,
+            Ok(true) => (true, None),
+            Ok(false) => (false, self.attempt.status.review_wait),
             Err(error) => {
                 self.log_failure(saved, &error);
-                false
+                (false, None)
             }
         }
     }
@@ -1149,12 +1403,16 @@ impl PublisherAttempt<'_> {
         );
     }
 
-    // verus-boundary e7bad20f34c92e117ee818d2aa7315bb6e052abb74cec4f46bcb000c55e5d30b Reconciles the saved provider run, proof hooks and ruleset before updating the MongoDB target.
-    async fn verify(self, github: &GitHub, saved: &PendingPublisher) -> Result<(), ResumeError> {
+    // verus-boundary cf7b0db6fa83755bb2fa3241ee3aee54fb37edee557af211628ae812934ef426 Reconciles the saved provider run, proof hooks and ruleset before updating the MongoDB target.
+    async fn verify(
+        self,
+        github: &GitHub,
+        saved: &PendingPublisher,
+    ) -> Result<Option<ReviewWait>, ResumeError> {
         // Older inboxes contain successful ordinary PR checks. Admission uses
         // paper-proof.yml on pull_request_target, so these entries need no GitHub read.
         if saved.event == "pull_request" {
-            return Ok(());
+            return Ok(None);
         }
         // Delivery independently checks the exact PR, head and successful jobs from GitHub.
         if saved.event == "pull_request_target" {
@@ -1167,9 +1425,11 @@ impl PublisherAttempt<'_> {
                 let status = self.attempt.service.resume(id).await?;
                 if let Some(error) = status.error.as_ref() {
                     self.log_failure(saved, error);
+                } else {
+                    return Ok(status.review_wait);
                 }
             }
-            return Ok(());
+            return Ok(None);
         }
         let repository_id = saved
             .repository_id
@@ -1209,10 +1469,10 @@ impl PublisherAttempt<'_> {
         };
         let (repository, mut target) = match read.await {
             Ok((repository, Some(target))) => (repository, target),
-            Ok((_, None)) => return Ok(()),
+            Ok((_, None)) => return Ok(None),
             Err(error) => {
                 self.log_failure(saved, &error);
-                return Ok(());
+                return Ok(None);
             }
         };
         let ruleset = async {
@@ -1233,7 +1493,7 @@ impl PublisherAttempt<'_> {
             Err(error) => {
                 self.log_failure(saved, &error);
                 return match self.attempt.record_failure(error).await {
-                    Ok(_) | Err(ResumeError::Changed) => Ok(()),
+                    Ok(_) | Err(ResumeError::Changed) => Ok(None),
                     Err(error) => Err(error),
                 };
             }
@@ -1243,7 +1503,7 @@ impl PublisherAttempt<'_> {
             .mark_ready(self.intent, self.hook_id, target)
             .await
         {
-            Ok(_) | Err(ResumeError::Changed) => Ok(()),
+            Ok(_) | Err(ResumeError::Changed) => Ok(None),
             Err(error) => Err(error),
         }
     }
@@ -1285,11 +1545,22 @@ impl From<FailureCode> for AttemptError {
 }
 
 impl Attempt<'_> {
-    // verus-boundary 96a85ac151efed9eaaf7f6b5607f52df91cf7c2b685f752f96a76fa90b71ec90 Executes the persisted checkpoint through GitHub, verifies initial_commit and records progress in MongoDB.
+    // verus-boundary cdab3dfb15a6743f1ce87e3a5282041d00e3cbcd16bded5235e9b45146f3e8df Executes the persisted checkpoint through GitHub, verifies initial_commit and records progress in MongoDB.
     async fn run(
         &mut self,
         saved_repository: Option<VerifiedRepository>,
     ) -> Result<Status, AttemptError> {
+        if let Checkpoint::VerifyingInitialTree {
+            intent,
+            repository_id,
+            probe,
+        } = self.status.checkpoint.clone()
+        {
+            // A terminal failure is eligible for a new budget only on explicit recovery.
+            let previous = probe.filter(|_| self.status.error.is_none());
+            self.claim_probe(intent, repository_id, previous.as_ref())
+                .await?;
+        }
         let github = self
             .service
             .github
@@ -1356,6 +1627,7 @@ impl Attempt<'_> {
             Checkpoint::VerifyingInitialTree {
                 intent,
                 repository_id,
+                ..
             } => {
                 if session.owner_id != intent.owner_id {
                     return Err(FailureCode::InstallationScope.into());
@@ -1410,18 +1682,77 @@ impl Attempt<'_> {
         self.check_identity(&repository, &intent, expected_id.as_deref())?;
         let repository_id = repository.id.to_string();
         if expected_id.is_none() {
-            self.advance(Checkpoint::VerifyingInitialTree {
-                intent: intent.clone(),
-                repository_id: repository_id.clone(),
-            })
+            let due_at = DateTime::from_millis(
+                DateTime::now()
+                    .timestamp_millis()
+                    .saturating_add(INITIAL_TREE_FIRST_DELAY_MS),
+            );
+            self.save_probe(
+                intent.clone(),
+                repository_id.clone(),
+                InitialTreeProbe {
+                    due_at,
+                    conflicts: 0,
+                    last_conflict: None,
+                },
+            )
             .await?;
+            // The original caller can finish the ordinary fast path with its existing token.
+            // If it disconnects, the elected worker resumes the same due checkpoint.
+            tokio::time::sleep_until(Instant::now() + until_reset(due_at)).await;
+            self.claim_probe(intent.clone(), repository_id.clone(), None)
+                .await?;
         }
-        // A restored creation checkpoint may still point at a temporarily empty branch.
-        // Only read the repository whose identity was verified and persisted above.
-        let commit = session
+        let Checkpoint::VerifyingInitialTree {
+            probe: Some(probe), ..
+        } = &self.status.checkpoint
+        else {
+            return Err(ResumeError::Database.into());
+        };
+        let observation = session
             .reader
             .initial_commit_after_creation(&repository)
-            .await?;
+            .await;
+        tracing::info!(
+            event = "initial_tree_probe_result",
+            repository_id,
+            problem_id = self.name,
+            previous_conflicts = probe.conflicts,
+            received_commit = observation.is_ok(),
+            failure_status = observation
+                .as_ref()
+                .err()
+                .and_then(Failure::http_status)
+                .map(|s| s.as_u16())
+        );
+        let commit = match observation {
+            Ok(commit) => commit,
+            Err(error) => {
+                if let Some(conflicts) = crate::repository_policy::next_initial_probe(
+                    error.http_status().map(|s| s.as_u16()),
+                    probe.conflicts,
+                ) {
+                    let due_at = DateTime::from_millis(
+                        DateTime::now()
+                            .timestamp_millis()
+                            .saturating_add(INITIAL_TREE_RETRY_MS),
+                    );
+                    return self
+                        .save_probe(
+                            intent,
+                            repository_id,
+                            InitialTreeProbe {
+                                due_at,
+                                conflicts,
+                                last_conflict: Some(error),
+                            },
+                        )
+                        .await
+                        .map_err(Into::into);
+                }
+                return Err(error.into());
+            }
+        };
         if !crate::publication_policy::initial_commit(
             commit.parents.len(),
             commit.commit.tree.sha == intent.template.tree_sha,
@@ -1535,7 +1866,7 @@ impl Attempt<'_> {
         Box::pin(self.finish_target(session, repository, &verified, intent, hook_id)).await
     }
 
-    // verus-boundary 80cbb911f69c4d903207fa7348979872bad06518045d99a6383ed25c069e5539 Reconciles the target workspace and site review through GitHub before committing the ready target.
+    // verus-boundary 5230a38a0fa1e311a93b38fabfafbd60d39001731e197c4d91fe7c0ce05d2248 Reconciles the target workspace and site review through GitHub before committing the ready target.
     async fn finish_target(
         &mut self,
         session: &Session<'_>,
@@ -1549,7 +1880,7 @@ impl Attempt<'_> {
             .as_ref()
             .filter(|frozen| !frozen.lean_statement.trim().is_empty())
             .ok_or(FailureCode::TargetFrozenInputUnavailable)?;
-        let lean = target::lean_file(frozen);
+        let lean = target::lean_file(frozen).into_owned();
         if verified.publication_commit_sha.is_none() {
             // The initialization push can start the template's Pages deployment.
             session.ensure_workflow_pages(repository).await?;
@@ -1583,17 +1914,18 @@ impl Attempt<'_> {
         let reader = github
             .evidence_access(&verified.installation_id, repository.id)
             .await?;
-        if let Some(review) = self.source_review.as_ref() {
-            target::deliver_source_review(
+        if let Some(review) = self.source_review.clone() {
+            let delivery = target::deliver_source_review(
                 session,
                 &reader,
                 repository,
                 &workspace,
-                review,
+                &review,
                 None,
-                self.authorize_source_review_merge(review),
+                self.authorize_source_review_merge(&review),
             )
             .await?;
+            self.save_review_wait(delivery, &review, verified).await?;
         }
         let Some(mut target) = target::read_ready(
             &reader,
@@ -1632,6 +1964,62 @@ impl Attempt<'_> {
         self.mark_ready(intent, workflow_hook_id, target)
             .await
             .map_err(Into::into)
+    }
+
+    // verus-boundary a73719c59629b1cbf5c68ac9af2761f91fd694f49b75cee1f618cbff1cb872ee Stores the checked PR and deadlines against the exact repository, submitted review and active provisioning revision.
+    async fn save_review_wait(
+        &mut self,
+        outcome: target::ReviewDelivery,
+        review: &crate::publishing::SourceReview,
+        verified: &VerifiedRepository,
+    ) -> Result<(), Failure> {
+        let target::ReviewDelivery::AwaitingMaintenance { number, base, head } = outcome else {
+            return Ok(());
+        };
+        let pull = i64::try_from(number).map_err(|_| FailureCode::TargetAdmissionConflict)?;
+        if self.status.review_wait.as_ref().is_some_and(|wait| {
+            crate::repository_policy::review_wait_candidate(
+                wait.registered(Some(review), Some(&verified.id)),
+                wait.pull,
+                pull,
+                wait.base == base,
+                wait.head == head,
+            )
+        }) {
+            return Ok(());
+        }
+        let wait = ReviewWait {
+            submission_digest: review.submission_digest.clone(),
+            repository_id: verified.id.clone(),
+            pull,
+            base,
+            head,
+            last_event: None,
+            due_at: DateTime::from_millis(
+                DateTime::now()
+                    .timestamp_millis()
+                    .saturating_add(REVIEW_RECONCILE_MS),
+            ),
+        };
+        let mut filter = self.filter.clone();
+        filter.extend(crate::publishing::source_correction_idle());
+        filter.extend(doc! { "repository.id": &verified.id, "sourceReview.submissionDigest": &review.submission_digest,
+            "repository.publicationCommitSha": &review.source_revision, "target": {"$exists":false} });
+        let saved = serialize_to_document(&wait).map_err(|_| FailureCode::TargetReadUnavailable)?;
+        let result = self
+            .service
+            .problems
+            .update_one(filter, doc! {"$set":{"provisioning.reviewWait":saved}})
+            .await
+            .map_err(|_| FailureCode::TargetReadUnavailable)?;
+        if result.matched_count == 1 {
+            if self.filter.contains_key("provisioning.reviewWait.dueAt") {
+                self.filter
+                    .insert("provisioning.reviewWait.dueAt", wait.due_at);
+            }
+            self.status.review_wait = Some(wait);
+        }
+        Ok(())
     }
 
     // verus-boundary edc17b952e6059a8eed70af4fffb00567d555dd35b938619e29c8ad171a1a428 Atomically records the checked review's merge authorization against the same provisioning revision and idle correction predicate.
@@ -1714,6 +2102,46 @@ impl Attempt<'_> {
         }
     }
 
+    // verus-boundary 45f515930eb147e1f62a9433c647137f6053ceced7f0eabcb2f2c3915e056cd1 Saves the next root-read deadline and diagnostic with the checked repository identity at the current MongoDB revision.
+    async fn save_probe(
+        &mut self,
+        intent: Intent,
+        repository_id: String,
+        probe: InitialTreeProbe,
+    ) -> Result<Status, ResumeError> {
+        self.advance(Checkpoint::VerifyingInitialTree {
+            intent,
+            repository_id,
+            probe: Some(probe),
+        })
+        .await?;
+        Ok(self.status.clone())
+    }
+
+    // verus-boundary f77490f1b5b3e4053ee4e52f51e1a6c0a04b660716bffb3262458b89b9b2b230 Claims a bounded recovery lease by persisting the next eligible time under the original MongoDB revision.
+    async fn claim_probe(
+        &mut self,
+        intent: Intent,
+        repository_id: String,
+        previous: Option<&InitialTreeProbe>,
+    ) -> Result<(), ResumeError> {
+        self.save_probe(
+            intent,
+            repository_id,
+            InitialTreeProbe {
+                due_at: DateTime::from_millis(
+                    DateTime::now()
+                        .timestamp_millis()
+                        .saturating_add(PUBLISHER_LEASE_MS),
+                ),
+                conflicts: previous.map_or(0, |p| p.conflicts),
+                last_conflict: previous.and_then(|p| p.last_conflict.clone()),
+            },
+        )
+        .await
+        .map(|_| ())
+    }
+
     // verus-boundary ac318fd00d8123c682ce508433bbe4efffe52e5e509eed5d1679064eb06ee8dd Updates the MongoDB record and replaces the optimistic-concurrency filter with its new revision.
     async fn advance(&mut self, checkpoint: Checkpoint) -> Result<(), ResumeError> {
         self.status = self
@@ -1725,7 +2153,7 @@ impl Attempt<'_> {
         Ok(())
     }
 
-    // verus-boundary a79507ac7bd6bef6e679b96d3fae6382913292ad622fd383a8abcab1be000d04 Uses next_revision to construct a serializable checkpoint or report exhausted revisions.
+    // verus-boundary 9fee50f1e89c538718a09ef523a5851e39c58bbc786bcbb30e52352a719d37d9 Uses next_revision to construct a serializable checkpoint or report exhausted revisions.
     fn transition(
         &self,
         checkpoint: Checkpoint,
@@ -1735,17 +2163,19 @@ impl Attempt<'_> {
             revision: crate::repository_policy::next_revision(self.status.revision)
                 .ok_or(ResumeError::Database)?,
             checkpoint,
+            review_wait: None,
             error,
         })
     }
 
-    // verus-boundary 1b652972a26699bcfdc5246950ef777dc9f5e508cb5fe6c9b2b2b1aad40284a0 Persists a provider error against the same revision and checkpoint via a conditional MongoDB update.
+    // verus-boundary 329c2dd3016f265c1075bccb69c7066fd68d97bb84538c08ff4efc224c3e29e0 Persists a provider error against the same revision and checkpoint via a conditional MongoDB update.
     async fn record_failure(&self, error: Failure) -> Result<Status, ResumeError> {
         // A failed read on another replica must leave a concurrent successful transition valid.
         self.persist(
             Status {
                 revision: self.status.revision,
                 checkpoint: self.status.checkpoint.clone(),
+                review_wait: self.status.review_wait.clone(),
                 error: Some(error),
             },
             None,

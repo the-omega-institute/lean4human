@@ -520,7 +520,7 @@ fn delivery(stage: &str) -> policy::Delivery {
     policy::delivery(stage == "ready", stage == "deleted", stage == "queued")
 }
 
-// verus-boundary 5f477502999e6a3721367488b6225d1985f73aa57940daf53ae5da04592fd71b Reads the frozen problem and dispatches the verified delivery step to the publication or provisioning provider.
+// verus-boundary 3366dc6b32810c479662cc9f2a5ccc6733c8b6eeb271b6d224ef9c57e607a96d Reads the frozen problem and dispatches the verified delivery step to the publication or provisioning provider.
 async fn advance_publication(a: &App, id: ObjectId, name: &str, round: ObjectId) -> Result<String> {
     let collection = a.store.problems().await?;
     let filter = doc! {"_id":id,"problemId":name,"paperOrigin.roundId":round.to_hex()};
@@ -542,7 +542,7 @@ async fn advance_publication(a: &App, id: ObjectId, name: &str, round: ObjectId)
     let progress = if matches!(action, policy::Delivery::Start) {
         a.problem_provisioner.start(id).await
     } else {
-        a.problem_provisioner.resume(id).await
+        a.problem_provisioner.resume_paper(id).await
     };
     if matches!(progress, Err(ResumeError::Database)) {
         return Err(ApiError(

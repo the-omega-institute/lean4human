@@ -36,10 +36,11 @@ pub struct Store {
     grants: OnceCell<Collection<Document>>,
     problems: OnceCell<Collection<Document>>,
     proof_attempts: OnceCell<Collection<Document>>,
+    pull_work: OnceCell<Collection<Document>>,
     proof_records: OnceCell<Collection<proofs::ProofRecord>>,
 }
 impl Store {
-    // verus-boundary 9f080dd310bfac76bd52a8a8e01a1d49f02e8cc5c4d810a74c4a000f7f83f194 Parses MongoDB settings and applies configured_database to resolve the explicit or URI database before constructing the portal collections.
+    // verus-boundary db10c980239761dabfcce0f61d9d844bdba4c43bd32c81ba29ce01f8d452e103 Parses MongoDB settings and applies configured_database to resolve the explicit or URI database before constructing the portal collections.
     pub async fn new(env: &Settings) -> std::result::Result<Self, Box<dyn Error>> {
         let mut opts = ClientOptions::parse(
             env.get("MONGODB_URI")
@@ -65,6 +66,7 @@ impl Store {
             grants: OnceCell::new(),
             problems: OnceCell::new(),
             proof_attempts: OnceCell::new(),
+            pull_work: OnceCell::new(),
             proof_records: OnceCell::new(),
         })
     }
@@ -312,6 +314,18 @@ impl Store {
                 ])
                 .await?;
                 Ok(coll)
+            })
+            .await
+    }
+
+    // verus-boundary 2bac6763c88e8a0dece5bdd8a75f2a5708df8eea321420f6808b7b4485233ec7 Opens the durable pending PR work collection and creates its scheduling index.
+    pub(crate) async fn pull_work(&self) -> Result<&Collection<Document>> {
+        self.pull_work
+            .get_or_try_init(|| async {
+                let work = self.durable_collection("proofPullAdmissionWork");
+                work.create_index(IndexModel::builder().keys(doc! {"dueAt":1}).build())
+                    .await?;
+                Ok(work)
             })
             .await
     }

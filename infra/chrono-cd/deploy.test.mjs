@@ -145,6 +145,33 @@ test('a pending rollout or missing/old active pod is not verified', async () => 
   await assert.rejects(deploy(options, manifest, io));
 });
 
+test('verifies the requested capacity during a rolling update with an extra API pod', async () => {
+  const rolling = structuredClone(status);
+  const api = rolling.services['demo-api'];
+  api.replicas = 4;
+  api.pods.push({ ready: false, app_container: { image_id: 'sha256:' + 'c'.repeat(64) } });
+
+  const io = transport([[200, applied], [200, rolling], [200, applied]]);
+  assert.equal((await deploy(options, manifest, io)).status, 'ready');
+  assert.deepEqual(io.calls.map(call => call.method), ['GET', 'GET', 'GET']);
+  const superseded = { ...applied, generation: applied.generation + 1 };
+  await assert.rejects(deploy(options, manifest, transport([[200, applied], [200, rolling], [200, superseded]])),
+    /target app changed/);
+
+  for (const field of ['replicas', 'ready', 'updated']) {
+    const incomplete = structuredClone(rolling);
+    incomplete.services['demo-api'][field] = 2;
+    await assert.rejects(deploy(options, manifest, transport([[200, applied], [200, incomplete]])), /replicas/);
+  }
+
+  api.pods[0].ready = false;
+  await assert.rejects(deploy(options, manifest, transport([[200, applied], [200, rolling]])), /replicas/);
+  api.pods[0].ready = true;
+  api.pods[3].ready = true;
+  api.ready = 4;
+  await assert.rejects(deploy(options, manifest, transport([[200, applied], [200, rolling]])), /replicas/);
+});
+
 test('repairs scale drift with unchanged images and verifies cluster and spec independently', async () => {
   const before = structuredClone(applied);
   before.generation--;
