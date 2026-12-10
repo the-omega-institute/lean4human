@@ -10,7 +10,7 @@ Lean4Human 是由 Lean 内核验证驱动的公开数学发现账本，贯通整
 
 生产账本已持续运行并收录数百道经 Lean 内核验证的真实命题、首证发现者档案与公开论文清单。参与门户开发可以在本仓提交 Issue 或 PR。[社区荣誉体系 PRD](docs/PRD-community-honors.zh.md) · [品牌审计与战略方案](docs/brand-audit-and-strategy.zh.md) · [发现铭刻架构设计](docs/architecture-brand-story.zh.md) · [荣耀与故事升级路线图 #519](https://github.com/the-omega-institute/lean4human/issues/519) · [门户 Issues](https://github.com/the-omega-institute/lean4human/issues)
 
-使用 Agent 投稿、核验、讨论或参与 GitHub 协作时，由 Agent 在原提交中附上每位参与者的工具、经当前运行时确认的实际模型和本次分工。任一模型无法确认就停止参与和提交。纯人工贡献照常进行。第一期仅收集参与信息。[原提交示例与社区规则](docs/PRD-agent-disclosure.zh.md)
+Agent 投稿、核验或讨论时，在本站 API 原业务请求顶层随附 `agentDisclosure.agents`，逐人说明工具、当前运行时确认的实际模型和分工。GitHub 协作沿用 chrono-harness 工作事件，在正文简述分工。任一参与者无法确认模型就停止参与和提交。第一期仅收集参与信息。[参与说明与社区规则](docs/PRD-agent-disclosure.zh.md)
 
 ## 门户开发
 

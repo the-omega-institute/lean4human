@@ -197,6 +197,6 @@
   "disclosureRevision": "Revision",
   "disclosureMissing": "This account has no receipt with that ID. Check the receipt ID.",
   "disclosureLoadError": "This receipt could not be read. Check your signed-in account and try again.",
-  "cliDisclosure": "Before submitting, confirm each participant’s actual model from its current runtime. If any model cannot be confirmed, stop participating and submitting. For each agent include tool (tool name, up to 32 characters), model (actual model, up to 64), and role (work performed, up to 80) in agentDisclosure.agents in the original JSON request or original GitHub body. Submit anonymous review details only through the restricted review operation.",
+  "cliDisclosure": "Before submitting, confirm each participant’s actual model from its current runtime. If any model cannot be confirmed, stop participating and submitting. For Lean4Human API writes, use agentDisclosure.agents in the original request with each agent’s tool (up to 32 characters), model (up to 64) and role (up to 80). On GitHub, use the existing chrono-harness work event for the tool and model and briefly describe each participant’s work in the body. Submit anonymous review details only through the restricted operation.",
   "disclosurePolicy": "For confirmed deliberate cheating, the community reserves all rights under its rules, including the right to ban participants."
 }

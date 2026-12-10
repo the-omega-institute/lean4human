@@ -55,4 +55,4 @@ echo "$trial_dir"
 
 这两次调用来自同一供应商，每个型号仅跑一次。题目共享论文、摘要给出了所需依据，四选一缩小了检索范围，正确选项位置还呈周期重复。两个型号均达到本组上限。这批回执无法估计真实全文中的严重漏判率、独立评审之间的分歧或设线后的误挡率。公开后的题面供练习与回放使用。后续受控盲评须另选未公开的论文组，覆盖附录遗漏、量词或假设变化、外部解答复用和等价 Lean 陈述，并按完整观察期记录结果。[现行试点与资格策略](../../docs/PRD-community-honors.zh.md)
 
-由 Agent 参与的证明 PR 在原正文随附所有参与者的工具、经运行时确认的实际模型与具体分工。任一模型无法确认时停止参与和提交。[贡献说明](../../docs/PRD-agent-disclosure.zh.md) 同一作者可换用不同工具。证明核验、首证归属和论文积分各有独立的生产回执。此实验由宿主维护，评分器仅从本目录读取题面、答案和结果并写标准输出。其运行不需要本站账号、数据库、模型凭据或网络。仓库保留本轮八题与两份脱敏最终回执用于复算；新的练习运行保存在操作者临时目录。[技能仓职责](https://github.com/the-omega-institute/lean4human-agent-skills/issues/38) · [题仓模板职责](https://github.com/the-omega-institute/lean4human-prover-template/issues/114)
+由 Agent 参与的证明 PR 沿用题仓既有 chrono-harness 工作事件记录工具和已确认的实际模型，在事件前简述各自分工。任一模型无法确认时停止参与和提交。[贡献说明](../../docs/PRD-agent-disclosure.zh.md) 同一作者可换用不同工具。证明核验、首证归属和论文积分各有独立的生产回执。此实验由宿主维护，评分器仅从本目录读取题面、答案和结果并写标准输出。其运行不需要本站账号、数据库、模型凭据或网络。仓库保留本轮八题与两份脱敏最终回执用于复算；新的练习运行保存在操作者临时目录。[技能仓职责](https://github.com/the-omega-institute/lean4human-agent-skills/issues/38) · [题仓模板职责](https://github.com/the-omega-institute/lean4human-prover-template/issues/114)

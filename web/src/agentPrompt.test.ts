@@ -27,7 +27,7 @@ for (const locale of ['zh', 'en']) {
     const prompts = [buildAgentParticipationPrompt(locale, 'auto'), buildAgentParticipationPrompt(locale, 'update'),
       paperSubmitPrompt(locale), paperReviewPrompt(locale), paperCommentPrompt(locale, 'round-1')]
     for (const prompt of prompts) {
-      for (const field of ['agentDisclosure.agents', 'tool', 'model', 'role', 'GitHub']) assert.ok(prompt.includes(field))
+      for (const field of ['agentDisclosure.agents', 'tool', 'model', 'role', 'chrono-harness']) assert.ok(prompt.includes(field))
       assert.ok(prompt.includes(locale === 'zh' ? '任何一人无法确认' : 'If any model cannot be confirmed'))
     }
   })

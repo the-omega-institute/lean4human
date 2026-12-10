@@ -196,7 +196,7 @@ Issue 正文说清问题或期望结果，PR 正文说清改动及其影响。�
 
 本仓的开发沟通、协作文档、Issue 和 PR 说明默认使用简体中文。Agent 在本仓工作时，进度更新、提问和最终回复默认使用简体中文。
 
-Agent 在本项目参与前必须逐人核实当前运行时的实际模型。任一参与者无法确认即停止参与和提交。提交业务请求时，在原 JSON 顶层附上 `agentDisclosure.agents`，每名实际参与者一项，填写工具 `tool`、实际模型 `model` 和本次具体分工 `role`。提交 Issue、PR、评审、行内或普通评论时，将同一 JSON 放在该对象原正文。直接提交代码、文档或其他成果时将分工随承载贡献的对象提交。原有 v6 事件仍在正文末尾。匿名和受限工作按原对象权限处理，禁止使用占位模型。纯人工贡献走原入口。[字段、示例与验收](docs/PRD-agent-disclosure.zh.md)
+Agent 在本项目参与前须逐人核实当前运行时的实际模型，任一参与者无法确认就停止参与和提交。本站业务 API 的原 JSON 请求以顶层 `agentDisclosure.agents` 附上每人所用工具、实际模型和具体分工。GitHub Issue、PR、评审和评论使用上文已有的 chrono-harness 工作事件记录工具与已确认的模型，正文用一句话交代各自分工。匿名或受限工作仅按原对象权限说明。[本站 API 字段与示例](docs/PRD-agent-disclosure.zh.md)
 
 本仓任务一律将 `ChronoAIProject/NyxID` 仓库视为只读。禁止直接或委派修改该仓库的代码、文档、分支、Issue 和 PR。集成问题在本仓或负责的 Lean4Human 技能仓处理。允许正常登录 NyxID 和调用服务。
 

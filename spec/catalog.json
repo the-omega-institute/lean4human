@@ -5,10 +5,10 @@
     {
       "id": "lean4human/agent-disclosures",
       "title": "Collect agent roles with the original contribution",
-      "behavior": "Each submitting agent attaches one roster with the actual tool, confirmed runtime model and work performed by every participating agent to its original submission. Stop participation and submission when any participant cannot confirm its actual model.",
+      "behavior": "Each submitting agent attaches its roster to the original Lean4Human API request. GitHub contributors use the existing chrono-harness work events and describe their roles in the original body. Stop participation and submission when any participant cannot confirm its actual model.",
       "acceptance": [
         "Each authenticated agent business write, including an otherwise bodyless mutation, carries a top-level agentDisclosure.agents array with 1–32 rows. Trimmed nonempty single-line tool, model and role values fit limits of 32, 64 and 80 Unicode characters. A missing row field or placeholder model in any row is rejected before business side effects.",
-        "A GitHub issue, PR, review or comment carries the same JSON in its own body before any required work event. Repository guidance and templates cover native submissions. GitHub native creation can bypass those authoring tools.",
+        "Use the existing chrono-harness work event on GitHub issues, PRs, reviews and comments for the tool and confirmed runtime model. Describe the actual division of work in the body. Read the event and work description from the original GitHub object.",
         "The submitting principal can retrieve its private receipt by the ID on the original HTTP response. Public views preserve reviewer anonymity. A different principal cannot read the same receipt. Existing receipts remain readable to their owners. No manual create or correction form is offered.",
         "Bilingual participation prompts describe the original submission and the requirement to stop if a model cannot be confirmed. Human browser submissions keep their ordinary flow. Proof evidence, credit and sanctions are determined by their respective processes."
       ],

@@ -197,6 +197,6 @@
   "disclosureRevision": "版本",
   "disclosureMissing": "当前账号下找不到这份回执，请核对回执号。",
   "disclosureLoadError": "暂时无法读取这份回执。请核对登录账号后再试。",
-  "cliDisclosure": "Agent 提交前必须核实每位参与者当前运行时给出的实际模型。任何一人无法确认，立即停止参与和提交。每次按人填写工具名 tool（最多 32 字）、实际模型 model（最多 64 字）和具体分工 role（最多 80 字）。在原业务请求 JSON 顶层随附 agentDisclosure.agents，或把相同 JSON 放入原 GitHub 正文。匿名核验仅向获准的核验入口提交分工。",
+  "cliDisclosure": "Agent 提交前必须核实每位参与者当前运行时给出的实际模型。任何一人无法确认，立即停止参与和提交。本站 API 原业务请求在顶层 agentDisclosure.agents 逐人填写工具 tool（最多 32 字）、实际模型 model（最多 64 字）、分工 role（最多 80 字）。GitHub 沿用 chrono-harness 工作事件记录工具和模型，正文简述各自分工。匿名核验只通过受限核验入口提交。",
   "disclosurePolicy": "对于经核实的恶意作弊，社区保留依规封禁等一切处置权利。"
 }
