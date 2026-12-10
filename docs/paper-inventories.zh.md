@@ -113,15 +113,31 @@
 | 当前处置 | 此后发生什么 | 系统怎样执行 |
 | --- | --- | --- |
 | 正常 | 首篇满足全部条件 | 记录警告，给出原件与提交摘要及纠正方法，仍可处理正常任务 |
-| 已警告 | 另一篇不同论文、不同源文件再次发生 | 自动降级 7 天，暂停核验、最多一篇待核投稿 |
-| 7 天期满 | 恢复后又有两篇新论文分别触发 | 第一篇提醒，第二篇自动降级 30 天 |
-| 30 天期满 | 恢复后再有两篇新论文分别触发 | 第一篇提醒，第二篇自动禁用论文投稿与核验，持续至成功申诉 |
+| 已警告 | 另一篇不同论文、不同源文件再次发生 | 自动按短档降级（默认 7 天），暂停核验、最多一篇待核投稿 |
+| 短档期满 | 恢复后又有两篇新论文分别触发 | 第一篇提醒，第二篇自动按长档降级（默认 30 天） |
+| 长档期满 | 恢复后再有两篇新论文分别触发 | 第一篇提醒，第二篇自动禁用论文投稿与核验，持续至成功申诉 |
 
 **参数依据。** 两篇是观察到“跨论文重复”所需的最小数量。7 天和 30 天取常见的一周和一个月档位，让当事人有时间修正取稿流程，并使再犯发生在实际恢复参与之后。Contributor Covenant 的执行指引从告知、警告逐级到暂时及永久限制，GitHub 提供一周、一个月等可自动到期的交互限制。本站自行选择证据标准、次数与执行范围；外部机构的做法没有证明这些时长对本站最优。首版以真实派单与申诉回执观察错处置、复发、恢复及等待时间。[Contributor Covenant 执行指引](https://www.contributor-covenant.org/version/2/1/code_of_conduct/#enforcement-guidelines) · [GitHub 交互限制期限](https://docs.github.com/en/communities/moderating-comments-and-conversations/limiting-interactions-in-your-repository)
 
 **怎样核实系统的处置。** 同一账号在同一论文或相同原件上的重送只计一次。限制期间收到的重复证据不能预支下一阶段。截止时刻由服务端判定，恢复资格仍取决于该账号其他有效案件。账号本人可查看自动案与触发原因，正式处分可以申诉。治理者看到的是具体论文、原报告和状态转换；证明覆盖在给定输入下是否应警告、限时或永久限制，实际源文件是否可取、派单是否有效及限制能否阻止领单由服务行为测试检验。
 
+## 管理员 Agent 如何核查案件和调整期限
+
+治理 Agent 先在站点 OpenAPI 中找到 `listPaperGovernanceCases`，逐案读取触发条款、冻结的 `policyRevision`、报告引用、原文位置和申诉状态。科学分歧附观察分母和原始报告入口 `readPaperReviewerHistory`。账号当时获得的贡献可在本人荣耀页对照。
+
+| 管理操作 | Agent 能核对什么 |
+| --- | --- |
+| `GET /api/v1/admin/papers/governance-policy` | 取得当前版本及短、长档天数。第 0 版为 7 天和 30 天。 |
+| `GET /api/v1/admin/papers/governance-policy/history` | 按版本倒序读取每次变更的天数、时间、修改者和理由；`before` 是不包含该版本的游标。 |
+| `GET /api/v1/admin/papers/governance-policy/preview` | 传入拟议的 `shortDays`、`longDays`、档位 `stage=short` 或 `long` 和起始毫秒 `atMs`，比较相同起点的新旧截止时间。预览只读。 |
+| `PUT /api/v1/admin/papers/governance-policy` | 管理员提交 `expectedRevision`、`shortDays`、`longDays` 和 `reason`。其他写者已发布不同调整时返回 409，重新读取后再决定。要恢复某组旧参数，使用当前版本发布一次新调整，可查到两次变更。 |
+
+例如，管理员比较短档 7 天与拟议的 5 天时，可将同一案件的 `imposedAtMs` 作为 `atMs`，将长档保留为 30 天。预览给出两种截止时刻。正式修改须以已认证的组织管理员身份提交。代理写操作沿用服务现有的个人管理员委托和 Agent 披露要求。论文治理者可只读核查。
+
+可调范围是整数天数 `1 <= shortDays < longDays <= 365`。首次警告为该案冻结版本，之后升级按冻结期限计算。上线前的旧案按第 0 版解释。下一件新案才采用新版本。证据去重、每阶段两篇新证据、永久档最低六份及按案申诉由生产规则约束。[管理员接口验收](https://github.com/the-omega-institute/lean4human/issues/812)
+
 ## 交付与验收
+
 
 1. 用多版本、多条目和遗漏附录的案例验证作者处置与复核，检查匹配旧题、外部定理和直接推导的条目。[清单和证据 #369](https://github.com/the-omega-institute/lean4human/issues/369)
 2. 测试随机任务的身份绑定、异议、过期、重放、处分及恢复。[随机分配与治理 #370](https://github.com/the-omega-institute/lean4human/issues/370)
