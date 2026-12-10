@@ -1898,6 +1898,9 @@ async fn receipt_delivery(verdict: &str) {
     let delay_token = Arc::new(AtomicBool::new(false));
     let token_requested = Arc::new(tokio::sync::Notify::new());
     let release_token = Arc::new(tokio::sync::Notify::new());
+    let delay_current = Arc::new(AtomicBool::new(false));
+    let current_requested = Arc::new(tokio::sync::Notify::new());
+    let release_current = Arc::new(tokio::sync::Notify::new());
     let routes = Router::new()
         .route("/app/installations/20/access_tokens", post({
             let calls = capture_requests.clone();
@@ -1959,8 +1962,15 @@ async fn receipt_delivery(verdict: &str) {
             let response = fixture["attempt"].clone();
             let current_attempt = current_attempt.clone();
             let calls = capture_requests.clone();
+            let delay = delay_current.clone();
+            let requested = current_requested.clone();
+            let release = release_current.clone();
             move || async move {
                 calls[1].fetch_add(1, Ordering::Relaxed);
+                if delay.swap(false, Ordering::AcqRel) {
+                    requested.notify_one();
+                    release.notified().await;
+                }
                 let mut response = response;
                 let attempt = current_attempt.load(Ordering::Acquire);
                 response["run_attempt"] = json!(attempt);
@@ -2158,13 +2168,13 @@ async fn receipt_delivery(verdict: &str) {
         )
         .await
         .unwrap();
-    delay_token.store(true, Ordering::Release);
+    delay_current.store(true, Ordering::Release);
     let concurrent = async {
-        tokio::time::timeout(Duration::from_secs(5), token_requested.notified())
+        tokio::time::timeout(Duration::from_secs(5), current_requested.notified())
             .await
             .unwrap();
         let result = send_event(&progress).await.unwrap().status();
-        release_token.notify_one();
+        release_current.notify_one();
         result
     };
     let (first, second) = tokio::join!(send_event(&progress), concurrent);

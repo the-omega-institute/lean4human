@@ -60,7 +60,37 @@ struct Comparison {
     result: Arc<OnceCell<bool>>,
 }
 
+// The client belongs to exactly one App and installation. Each slot covers one exact scope.
+type TokenSlot = Arc<OnceCell<Result<GrantedToken, Failure>>>;
+type TokenSlots = Mutex<HashMap<(Option<u64>, String), TokenSlot>>;
+const TOKEN_CACHE_LIMIT: usize = 256;
+
+struct GrantedToken {
+    secret: String,
+    expires_at: Option<i64>,
+    fingerprint: ring::digest::Digest,
+}
+
+// Response diagnostics carry only the fingerprint of the credential that GitHub rejected.
+#[derive(Clone)]
+struct SentToken {
+    slots: std::sync::Weak<TokenSlots>,
+    fingerprint: ring::digest::Digest,
+}
+
+impl SentToken {
+    // verus-boundary 4e54af098fddf7c00a550b01d4171f11c3f5539286eedbcdd2bf2634ec882ec9 Removes only completed grants for the credential GitHub actually rejected.
+    fn invalidate(&self) {
+        if let Some(slots) = self.slots.upgrade() {
+            slots.lock().unwrap().retain(|_, slot| {
+                !matches!(slot.get(), Some(Ok(grant)) if grant.fingerprint.as_ref() == self.fingerprint.as_ref())
+            });
+        }
+    }
+}
+
 pub struct GitHub {
+    tokens: Arc<TokenSlots>,
     comparisons: Mutex<VecDeque<Comparison>>,
     quota: Option<ActorRef<Quota>>,
     pub(super) origin: Url,
@@ -245,6 +275,7 @@ struct Permissions {
 #[derive(Deserialize)]
 struct Token {
     token: String,
+    expires_at: Option<String>,
 }
 
 pub(super) struct WorkflowHook {
@@ -398,7 +429,6 @@ struct Claims<'a> {
 
 pub struct Session<'a> {
     pub(super) reader: ReadSession<'a>,
-    jwt: String,
     pub owner_id: String,
     pub installation_id: String,
 }
@@ -757,12 +787,17 @@ fn same_rule(actual: &Value, expected: &Value) -> bool {
 pub(crate) struct RequestBuilder {
     http: reqwest::RequestBuilder,
     gate: Option<Gate>,
+    tokens: Option<std::sync::Weak<TokenSlots>>,
 }
 
 impl RequestBuilder {
-    // verus-boundary be53c4c7475a7b413b96cce0ea785aaf3422418c2e88223c6c4eb101168dccad Wraps an external reqwest request without an installation quota gate.
+    // verus-boundary 9a4afa1bac3f4541f48bb3dc2073e14eab3b6f3fff273909ba09739b9d23b402 Wraps an external reqwest request without an installation quota gate.
     pub(crate) fn external(http: reqwest::RequestBuilder) -> Self {
-        Self { http, gate: None }
+        Self {
+            http,
+            gate: None,
+            tokens: None,
+        }
     }
 
     // verus-boundary 9626fc573db8ae82f1699e15498a2892533ace58deb92ea1a7d3fea9ee03457e Attaches the scoped bearer credential to the reqwest request builder.
@@ -804,7 +839,7 @@ impl RequestBuilder {
 }
 
 impl GitHub {
-    // verus-boundary 192d856b6ae4ce0b6b5abf4b494cf1917b527777a0fcdfe94062fe2ca74319ed Parses the deployment App id and RSA key and builds the non-redirecting, non-retrying HTTP client.
+    // verus-boundary 7ccd4ec3d5b9e035269dfb578322cd14f0bb369f630ac819d6dd9848cc7792bb Parses the deployment App id and RSA key and builds the non-redirecting, non-retrying HTTP client.
     pub fn new(settings: &crate::Settings) -> Result<Option<Self>, ConfigError> {
         let app = settings.get("GITHUB_APP_ID");
         let installation = settings.get("GITHUB_APP_INSTALLATION_ID");
@@ -826,6 +861,7 @@ impl GitHub {
             .build()
             .map_err(|_| ConfigError)?;
         Ok(Some(Self {
+            tokens: Arc::default(),
             comparisons: Mutex::default(),
             quota: None,
             http,
@@ -850,7 +886,7 @@ impl GitHub {
         self.request_url(method, url, "application/vnd.github+json")
     }
 
-    // verus-boundary 58d8e5a70b4f71f01eb8256e273dac0ff3fae110b6821713e7a709cf89ff48c6 Builds the HTTP request and attaches the installation gate for the requested API resource.
+    // verus-boundary 97b929466399b358f493b4f49c62443b9a9e2c2f4031db54903d952926daedc3 Builds the HTTP request and attaches the installation gate for the requested API resource.
     fn request_url(&self, method: Method, url: Url, accept: &'static str) -> RequestBuilder {
         let gate = self
             .quota
@@ -867,12 +903,13 @@ impl GitHub {
                     &self.installation_id,
                 )
             });
+        let tokens = (url.origin() == self.origin.origin()).then(|| Arc::downgrade(&self.tokens));
         let http = self
             .http
             .request(method, url)
             .header("accept", accept)
             .header("x-github-api-version", "2022-11-28");
-        RequestBuilder { http, gate }
+        RequestBuilder { http, gate, tokens }
     }
 
     // verus-boundary e9a22c642a80a82a8c87cdb993f6067e7952ed97ec0e35ae3a98ab8408bbf167 Installs actor discovery for reads scoped to this GitHub App and installation.
@@ -1194,7 +1231,7 @@ impl GitHub {
         Ok(ReadSession::new(self, token, ReadScope::Target(repository)))
     }
 
-    // verus-boundary 067ea95ee294b757beec644add8fa7de6d6750b07c89da6073daca1b74873fac Posts the requested repository id and permissions to the installation token endpoint.
+    // verus-boundary 51b12d5110746fb1b20c711f010eda88726e1890c146ec3cab8362ae08bbb64e Posts the requested repository id and permissions to the installation token endpoint.
     async fn repository_token(
         &self,
         installation: &str,
@@ -1204,27 +1241,96 @@ impl GitHub {
         if installation != self.installation_id || repository == 0 {
             return Err(FailureCode::InstallationScope.into());
         }
-        let token: Token = read(
-            self.request(
-                Method::POST,
-                &format!("app/installations/{installation}/access_tokens"),
-            )
-            .bearer_auth(self.app_jwt()?)
-            .json(&serde_json::json!({
-                "repository_ids": [repository],
-                "permissions": permissions
-            })),
-            StatusCode::CREATED,
+        self.scoped_token(
+            Some(repository),
+            permissions,
             FailureCode::InstallationTokenUnavailable,
         )
-        .await?;
-        if token.token.is_empty() {
-            return Err(FailureCode::InstallationTokenUnavailable.into());
-        }
-        Ok(token.token)
+        .await
     }
 
-    // verus-boundary a36e99f2209c35e781eb1ca5b3b94058b992794dcc8a71b3217669bcc5d7cc5a Reads the App installation, applies can_generate to its scope and permissions, and obtains the generation token.
+    // verus-boundary 95e69b972903afee938772a11ca4042d1b9c26373e1de0308ed80fa36d09a35d Shares concurrent signing for identical scopes, removing failed, orphaned and expiring entries before selecting the slot.
+    fn token_slot(&self, repository: Option<u64>, permissions: &Value) -> TokenSlot {
+        let mut entries = self.tokens.lock().unwrap();
+        let now = now_seconds();
+        let key = (repository, permissions.to_string());
+        let mut retained_others = 0;
+        entries.retain(|scope, slot| match slot.get() {
+            Some(Ok(grant))
+                if crate::repository_policy::reusable_installation_token(grant.expires_at, now) =>
+            {
+                if scope == &key {
+                    return true;
+                }
+                retained_others += 1;
+                retained_others < TOKEN_CACHE_LIMIT
+            }
+            Some(_) => false,
+            // An in-flight issuer must remain discoverable while its callers wait.
+            None => Arc::strong_count(slot) > 1,
+        });
+        entries.entry(key).or_default().clone()
+    }
+
+    // verus-boundary 49f9343e5736e08c40a04b7a0bd194be02499e1b00bdccde6ac3d91ff57aebb7 Requests the exact repositories and permissions from the installation endpoint and reads the absolute GitHub expiry.
+    async fn scoped_token(
+        &self,
+        repository: Option<u64>,
+        mut permissions: Value,
+        code: FailureCode,
+    ) -> Result<String, Failure> {
+        permissions.sort_all_objects();
+        let slot = self.token_slot(repository, &permissions);
+        let result = slot
+            .get_or_init(|| async {
+                let mut body = json!({"permissions":permissions});
+                if let Some(id) = repository {
+                    body["repository_ids"] = json!([id]);
+                }
+                let token: Token = read(
+                    self.request(
+                        Method::POST,
+                        &format!("app/installations/{}/access_tokens", self.installation_id),
+                    )
+                    .bearer_auth(self.app_jwt()?)
+                    .json(&body),
+                    StatusCode::CREATED,
+                    code,
+                )
+                .await?;
+                let expires_at = token
+                    .expires_at
+                    .as_deref()
+                    .and_then(|s| {
+                        time::OffsetDateTime::parse(
+                            s,
+                            &time::format_description::well_known::Rfc3339,
+                        )
+                        .ok()
+                    })
+                    .map(|date| date.unix_timestamp());
+                if token.token.is_empty() || expires_at.is_some_and(|at| at <= now_seconds()) {
+                    return Err(code.into());
+                }
+                let fingerprint =
+                    ring::digest::digest(&ring::digest::SHA256, token.token.as_bytes());
+                Ok(GrantedToken {
+                    secret: token.token,
+                    expires_at,
+                    fingerprint,
+                })
+            })
+            .await;
+        match result {
+            Ok(grant) => Ok(grant.secret.clone()),
+            Err(failure) => Err(Failure {
+                code,
+                ..failure.clone()
+            }),
+        }
+    }
+
+    // verus-boundary 9d824e98f11d39403d4ef6d2c1b84c61ede22cbf554618011fd3d8cd65862ce9 Reads the App installation, applies can_generate to its scope and permissions, and obtains the generation token.
     pub async fn installation(&self) -> Result<Session<'_>, Failure> {
         let jwt = self.app_jwt()?;
         let path = format!("app/installations/{}", self.installation_id);
@@ -1254,26 +1360,17 @@ impl GitHub {
         if installation.permissions.repository_hooks.as_deref() != Some("write") {
             return Err(FailureCode::WorkflowHookScope.into());
         }
-        let token: Token = read(
-            self.request(Method::POST, &format!("{path}/access_tokens"))
-                .bearer_auth(&jwt)
-                .json(&serde_json::json!({
-                    "permissions": {
-                        "metadata": "read",
-                        "contents": "read",
-                        "repository_creation": "write"
-                    }
-                })),
-            StatusCode::CREATED,
-            FailureCode::InstallationTokenUnavailable,
-        )
-        .await?;
-        if token.token.is_empty() {
-            return Err(FailureCode::InstallationTokenUnavailable.into());
-        }
+        let token = self
+            .scoped_token(
+                None,
+                json!({
+                    "metadata":"read", "contents":"read", "repository_creation":"write"
+                }),
+                FailureCode::InstallationTokenUnavailable,
+            )
+            .await?;
         Ok(Session {
-            reader: ReadSession::new(self, token.token, ReadScope::Generate),
-            jwt,
+            reader: ReadSession::new(self, token, ReadScope::Generate),
             owner_id: installation.account.owner.id.to_string(),
             installation_id: installation.id.to_string(),
         })
@@ -1900,7 +1997,7 @@ impl Session<'_> {
         .await
     }
 
-    // verus-boundary c3a6664460e0c5d58d181194681a63e8c86ee8e524c90ee97f23e2b9570f317c Commits the supplied additions through GraphQL with an expected head and validates the resulting revision.
+    // verus-boundary 5d9a92ea802238cc6e822fb72f0f517591002ea45412153d6230e45384a4e578 Commits the supplied additions through GraphQL with an expected head and validates the resulting revision.
     pub(super) async fn commit_review_files(
         &self,
         repository: &Repository,
@@ -1909,24 +2006,15 @@ impl Session<'_> {
         additions: Vec<Value>,
         message: &str,
     ) -> Result<String, Failure> {
-        let path = format!("app/installations/{}/access_tokens", self.installation_id);
-        let error = FailureCode::TargetWriteTokenUnavailable;
-        let token: Token = read(
-            self.reader
-                .github
-                .request(Method::POST, &path)
-                .bearer_auth(&self.jwt)
-                .json(&serde_json::json!({
-                    "repository_ids": [repository.id],
-                    "permissions": {"contents": "write"}
-                })),
-            StatusCode::CREATED,
-            error,
-        )
-        .await?;
-        if token.token.is_empty() {
-            return Err(error.into());
-        }
+        let token = self
+            .reader
+            .github
+            .scoped_token(
+                Some(repository.id),
+                json!({"contents":"write"}),
+                FailureCode::TargetWriteTokenUnavailable,
+            )
+            .await?;
         let error = FailureCode::TargetInitializationUnconfirmed;
         // GitHub FileChanges defines an empty object as a commit with no file changes.
         let changes = if additions.is_empty() {
@@ -1941,7 +2029,7 @@ impl Session<'_> {
             "fileChanges": changes,
         });
         let response = read_graphql(
-            self.reader.github.request(Method::POST, "graphql").bearer_auth(&token.token).json(&json!({
+            self.reader.github.request(Method::POST, "graphql").bearer_auth(&token).json(&json!({
                 "query": "mutation($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { oid } } }",
                 "variables": {"input": input}
             })),
@@ -1978,31 +2066,22 @@ impl Session<'_> {
         decode(response, StatusCode::CREATED, error).await
     }
 
-    // verus-boundary 3023e3b5afc1be4546d708d9229242adced4c4fe00ecd9f9e9465ff2d19a1b32 Reads and reconciles the managed GitHub webhook with the expected identity, configuration and event set.
+    // verus-boundary 89d87019d41a69e09cec10d13668aaaea2c7e92503ad2be78d65ab0adb27b777 Reads and reconciles the managed GitHub webhook with the expected identity, configuration and event set.
     pub(super) async fn ensure_workflow_hook(
         &self,
         repository: &Repository,
         url: &Url,
         settings: &WorkflowHook,
     ) -> Result<u64, Failure> {
-        let path = format!("app/installations/{}/access_tokens", self.installation_id);
-        let token: Token = read(
-            self.reader
-                .github
-                .request(Method::POST, &path)
-                .bearer_auth(&self.jwt)
-                .json(&serde_json::json!({
-                    "repository_ids": [repository.id],
-                    "permissions": {"repository_hooks": "write"}
-                })),
-            StatusCode::CREATED,
-            FailureCode::WorkflowHookTokenUnavailable,
-        )
-        .await?;
-        if token.token.is_empty() {
-            return Err(FailureCode::WorkflowHookTokenUnavailable.into());
-        }
-
+        let token = self
+            .reader
+            .github
+            .scoped_token(
+                Some(repository.id),
+                json!({"repository_hooks":"write"}),
+                FailureCode::WorkflowHookTokenUnavailable,
+            )
+            .await?;
         // GitHub's documented hooks route uses the name. The token confines writes to the ID.
         let path = format!("repos/{}/hooks", repository.full_name);
         let mut existing = None;
@@ -2012,7 +2091,7 @@ impl Session<'_> {
                 self.reader
                     .github
                     .request(Method::GET, &path)
-                    .bearer_auth(&token.token)
+                    .bearer_auth(&token)
                     .query(&[("per_page", PAGE_SIZE), ("page", page)]),
                 StatusCode::OK,
                 FailureCode::WorkflowHookUnavailable,
@@ -2038,7 +2117,7 @@ impl Session<'_> {
                 self.reader
                     .github
                     .request(Method::PATCH, &format!("{path}/{id}"))
-                    .bearer_auth(&token.token)
+                    .bearer_auth(&token)
                     .json(&json!({"events": HOOK_EVENTS,"config":{"secret": settings.secret}})),
                 StatusCode::OK,
                 error,
@@ -2057,7 +2136,7 @@ impl Session<'_> {
             self.reader
                 .github
                 .request(Method::POST, &path)
-                .bearer_auth(&token.token)
+                .bearer_auth(&token)
                 .json(&serde_json::json!({
                     "name": "web", "active": true, "events": HOOK_EVENTS,
                     "config": {
@@ -2121,13 +2200,13 @@ fn github_api_path(path: &str) -> &str {
     }
 }
 
-// verus-boundary 2fd57fbc8efb3868c2ee304d7dd0b3a5959761b1055bdaaef56642e6c5cec9dc Logs quota_rejection outcomes before external I/O and records the reqwest request and response outcomes.
+// verus-boundary 2b1e9d364e098a9c7c086777059e7c6f73c02f53d78ac329143be149c2e1e830 Logs quota_rejection outcomes before external I/O and records the reqwest request and response outcomes.
 async fn send_logged(
     request: RequestBuilder,
     code: FailureCode,
     proof: bool,
 ) -> Result<Response, Failure> {
-    let RequestBuilder { http, gate } = request;
+    let RequestBuilder { http, gate, tokens } = request;
     let (client, request) = http.build_split();
     let transport = |cause: reqwest::Error| {
         if proof {
@@ -2188,6 +2267,10 @@ async fn send_logged(
             return Err(blocked);
         }
     }
+    let authorization = request
+        .headers()
+        .get(reqwest::header::AUTHORIZATION)
+        .cloned();
     let started = std::time::Instant::now();
     let mut response = client.execute(request).await.inspect_err(|cause| {
         let failure = if cause.is_timeout() {
@@ -2210,6 +2293,24 @@ async fn send_logged(
         tracing::warn!(event = "github_request_failed", error_code = ?code, %method, endpoint = path, failure);
     }).map_err(transport)?;
     let status = response.status().as_u16();
+    if status == 401 || status == 403 || path == "/graphql" {
+        if let (Some(slots), Some(secret)) = (
+            tokens,
+            authorization
+                .as_ref()
+                .and_then(|value| value.as_bytes().strip_prefix(b"Bearer ")),
+        ) {
+            let sent = SentToken {
+                slots,
+                fingerprint: ring::digest::digest(&ring::digest::SHA256, secret),
+            };
+            if crate::repository_policy::reject_installation_token(status, false) {
+                sent.invalidate();
+            } else {
+                response.extensions_mut().insert(sent);
+            }
+        }
+    }
     let outcome = match status / 100 {
         1 => "http_1xx",
         2 => "http_2xx",
@@ -2269,6 +2370,7 @@ pub(crate) async fn send_proof_request(
 }
 
 pub(crate) struct ResponseDiagnostics {
+    sent_token: Option<SentToken>,
     gate: Option<Gate>,
     failure: Failure,
     method: Option<Method>,
@@ -2283,7 +2385,7 @@ pub(crate) struct ResponseDiagnostics {
 }
 
 impl ResponseDiagnostics {
-    // verus-boundary c355987a5a63180343e3ab0d3ac2b3eeee7cde74430aa82997a4c946424f111c Collects reqwest response metadata and parses recognized GitHub quota and permissions headers.
+    // verus-boundary 99e0ea5662c5276f81c96c765e22af7f64a66bb7271c0d3c1fca293d27e725f3 Collects reqwest response metadata and parses recognized GitHub quota and permissions headers.
     pub(crate) fn new(code: FailureCode, response: &Response) -> Self {
         let headers = response.headers();
         let number = |name| header(headers, name).and_then(|value| value.parse::<u64>().ok());
@@ -2308,6 +2410,7 @@ impl ResponseDiagnostics {
         let reset = number("x-ratelimit-reset");
         let retry_after = number("retry-after");
         Self {
+            sent_token: response.extensions().get::<SentToken>().cloned(),
             gate: response.extensions().get::<Gate>().cloned(),
             failure: Failure::response(code, response),
             method: response.extensions().get::<Method>().cloned(),
@@ -2413,8 +2516,26 @@ impl ResponseDiagnostics {
         Ok(())
     }
 
-    // verus-boundary a2c9b4155f139a1698bbd6d5db837c6552fe3a94ff5af69c9d4340b7af06bdbf Records a recognized GitHub limit in the response diagnostic and persists the pause using the gate.
+    // verus-boundary f2686b32273e5ca4ade75ce8683d77a9ecd191bded77597f0cc96fdd19df0daa Records a recognized GitHub limit in the response diagnostic and persists the pause using the gate.
     pub(crate) async fn note_reported_rate_limit(&mut self, reason: Option<&str>) {
+        let refused = matches!(
+            reason,
+            Some(
+                "integration_permission"
+                    | "token_permission"
+                    | "forbidden"
+                    | "unauthorized"
+                    | "bad_credentials"
+                    | "installation_suspended"
+            )
+        );
+        if self.failure.http_status().is_some_and(|status| {
+            crate::repository_policy::reject_installation_token(status.as_u16(), refused)
+        }) {
+            if let Some(sent) = &self.sent_token {
+                sent.invalidate();
+            }
+        }
         if let Some(pause) = self.pause(reason) {
             super::note_publisher_rate_limit(pause.until);
             if self.gate.is_some() {
@@ -2757,6 +2878,187 @@ mod proof_merge_rules_tests {
     use super::*;
     use std::io::{self, Write};
     use tracing::instrument::WithSubscriber;
+
+    #[tokio::test]
+    async fn installation_grants_share_only_live_exact_scopes_and_evict_rejected_credentials() {
+        use axum::{extract::Path, routing::post, Json, Router};
+        use futures_util::future::join_all;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let signed = Arc::new(Mutex::new(Vec::new()));
+        let writes = Arc::new(AtomicUsize::new(0));
+        let endpoint = Router::new()
+            .route(
+                "/app/installations/{installation}/access_tokens",
+                post({
+                    let signed = signed.clone();
+                    move |Path(installation): Path<String>, Json(body): Json<Value>| {
+                        let signed = signed.clone();
+                        async move {
+                            let mut calls = signed.lock().unwrap();
+                            calls.push((installation, body.clone()));
+                            let n = calls.len();
+                            let repository = body["repository_ids"][0].as_u64();
+                            let seconds = match repository {
+                                Some(8) => Some(120),
+                                Some(9) => Some(-1),
+                                Some(10) => None,
+                                _ => Some(3600),
+                            };
+                            let mut result = json!({"token":format!("grant-{n}")});
+                            if let Some(offset) = seconds {
+                                let expires = mongodb::bson::DateTime::from_millis(
+                                    (now_seconds() + offset) * 1000,
+                                );
+                                result["expires_at"] =
+                                    json!(expires.try_to_rfc3339_string().unwrap());
+                            }
+                            (StatusCode::CREATED, Json(result))
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/write/{reason}",
+                post({
+                    let writes = writes.clone();
+                    move |Path(reason): Path<String>| {
+                        let writes = writes.clone();
+                        async move {
+                            writes.fetch_add(1, Ordering::SeqCst);
+                            match reason.as_str() {
+                                "revoked" => (
+                                    StatusCode::UNAUTHORIZED,
+                                    Json(json!({"message":"Bad credentials"})),
+                                ),
+                                "permissions" => (
+                                    StatusCode::FORBIDDEN,
+                                    Json(
+                                        json!({"message":"Resource not accessible by integration"}),
+                                    ),
+                                ),
+                                "quota" => (
+                                    StatusCode::FORBIDDEN,
+                                    Json(json!({"message":"API rate limit exceeded"})),
+                                ),
+                                _ => unreachable!(),
+                            }
+                        }
+                    }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut github = GitHub::new(&crate::provisioning::tests::settings())
+            .unwrap()
+            .unwrap();
+        github.origin = format!("http://{}/", listener.local_addr().unwrap())
+            .parse()
+            .unwrap();
+        let (stop, end) = tokio::sync::oneshot::channel::<()>();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, endpoint)
+                .with_graceful_shutdown(async {
+                    let _ = end.await;
+                })
+                .await
+                .unwrap();
+        });
+        let permissions = json!({"checks":"read","contents":"read"});
+        let code = FailureCode::InstallationTokenUnavailable;
+        let grant = || github.repository_token("20", 7, permissions.clone());
+        let concurrent = join_all((0..16).map(|_| grant())).await;
+        let first = concurrent[0].as_ref().unwrap();
+        assert!(concurrent
+            .iter()
+            .all(|result| result.as_ref().unwrap() == first));
+        let reordered = github
+            .repository_token("20", 7, json!({"contents":"read","checks":"read"}))
+            .await
+            .unwrap();
+        assert_eq!(&reordered, first);
+        assert_eq!(signed.lock().unwrap().len(), 1);
+        assert!(github
+            .repository_token("21", 7, permissions.clone())
+            .await
+            .is_err());
+        assert!(github
+            .repository_token("20", 0, permissions.clone())
+            .await
+            .is_err());
+        let broad = github
+            .scoped_token(None, permissions.clone(), code)
+            .await
+            .unwrap();
+        let write = github
+            .repository_token("20", 7, json!({"contents":"write"}))
+            .await
+            .unwrap();
+        let other = github
+            .repository_token("20", 11, permissions.clone())
+            .await
+            .unwrap();
+        assert_ne!(&broad, first);
+        assert_ne!(&write, first);
+        assert_ne!(&other, first);
+        assert_eq!(
+            signed.lock().unwrap().as_slice(),
+            &[
+                (
+                    "20".into(),
+                    json!({"permissions":permissions,"repository_ids":[7]})
+                ),
+                ("20".into(), json!({"permissions":permissions})),
+                (
+                    "20".into(),
+                    json!({"permissions":{"contents":"write"},"repository_ids":[7]})
+                ),
+                (
+                    "20".into(),
+                    json!({"permissions":permissions,"repository_ids":[11]})
+                ),
+            ]
+        );
+        let reject = async |token: &str, reason: &str| {
+            let response = read::<Value>(
+                github
+                    .request(Method::POST, &format!("write/{reason}"))
+                    .bearer_auth(token),
+                StatusCode::OK,
+                code,
+            )
+            .await;
+            assert!(response.is_err());
+        };
+        reject(first, "quota").await;
+        assert_eq!(&grant().await.unwrap(), first);
+        reject(first, "revoked").await;
+        let second = grant().await.unwrap();
+        assert_ne!(&second, first);
+        reject(first, "revoked").await;
+        assert_eq!(grant().await.unwrap(), second);
+        reject(&second, "permissions").await;
+        assert_ne!(grant().await.unwrap(), second);
+        assert_eq!(writes.load(Ordering::SeqCst), 4);
+        assert_eq!(signed.lock().unwrap().len(), 6);
+        for id in [8, 10] {
+            let one = github
+                .repository_token("20", id, permissions.clone())
+                .await
+                .unwrap();
+            let two = github
+                .repository_token("20", id, permissions.clone())
+                .await
+                .unwrap();
+            assert_ne!(one, two);
+        }
+        assert!(github
+            .repository_token("20", 9, permissions.clone())
+            .await
+            .is_err());
+        assert!(github.repository_token("20", 9, permissions).await.is_err());
+        assert_eq!(signed.lock().unwrap().len(), 12);
+        stop.send(()).unwrap();
+        server.await.unwrap();
+    }
 
     #[tokio::test]
     async fn scoped_ancestry_reuses_success_and_recovers_after_bad_evidence() {

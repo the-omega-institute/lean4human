@@ -109,6 +109,24 @@ pub(crate) fn publisher_wait_ms(deadline: i64, now: i64) -> u64 {
     }
 }
 
+/// Reuse an installation grant only while more than five minutes remain until GitHub's absolute deadline.
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (expiry matches Some(at) && at as int - now as int > 300),
+))]
+pub(crate) fn reusable_installation_token(expiry: Option<i64>, now: i64) -> bool {
+    match expiry {
+        Some(at) => at as i128 - now as i128 > 300,
+        None => false,
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(evict => ensures
+    evict == (status == 401 || ((status == 403 || status == 200) && permission_denied)),
+))]
+pub(crate) fn reject_installation_token(status: u16, permission_denied: bool) -> bool {
+    status == 401 || ((status == 403 || status == 200) && permission_denied)
+}
+
 /// Only the elected worker or an explicit request may claim a due root probe.
 /// A failed root checkpoint with a scheduling record needs explicit operator recovery.
 #[cfg_attr(verus_keep_ghost, verus_spec(wait => ensures
