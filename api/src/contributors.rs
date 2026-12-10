@@ -346,7 +346,7 @@ async fn page_works(
         (status = 404, description = "No current first accepted solutions"),
         (status = 503, description = "Contributor data unavailable")
     ))]
-// verus-boundary 10955b2628e3aeccc866e72ab5ac5114066edfd442b1673e969eebb80406d59e Decode the HTTP query and apply page_limit and page_end to the indexed actor reply.
+// verus-boundary e5b2cde9401a2417b38541239b56f28ffad8d620e125afdeb8f40c2ae5af2988 Decode the HTTP query using page_limit and load its indexed projection from the profile actor.
 pub(crate) async fn read(
     State(app): State<App>,
     path: std::result::Result<Path<String>, PathRejection>,
@@ -371,33 +371,35 @@ pub(crate) async fn read(
         return Err(BAD_QUERY);
     }
     let before = query.before.as_deref().map(parse_before).transpose()?;
-    read_profile(&app, github_id, locale, limit, before)
-        .await
-        .map(Json)
-}
-
-// verus-boundary 938590d45cb7c9c467052a2aa29be4f856d4e6d374d6a608448d01fa2a2f033a Read the public first-solution profile and its latest work for sharing.
-pub(crate) async fn og_profile(
-    app: &App,
-    github_id: String,
-    locale: &str,
-) -> Result<PublicContributorProfile> {
-    read_profile(app, github_id, locale, 1, None).await
-}
-
-// verus-boundary 8d4da3921b55a5e97ace571da8927fd3648c51e4454ffecf60f10dd6a70fafd4 Query the public receipt projection and apply the verified page bounds to localized works.
-async fn read_profile(
-    app: &App,
-    github_id: String,
-    locale: &str,
-    limit: usize,
-    before: Option<(DateTime, &str)>,
-) -> Result<PublicContributorProfile> {
     let index = app
         .contributor_profiles
         .ask(ReadAuthor(github_id.clone()))
         .await
         .map_err(|_| BAD_DATA)?;
+    read_profile(&app.store, github_id, locale, limit, before, &index)
+        .await
+        .map(Json)
+}
+
+// verus-boundary 21a3ab0bbe6a96933516b56d2f1b68b6ffca2957ea1d0cf59ceb49a4bee74f87 Load the authoritative first-solution records from MongoDB and project the latest public work.
+pub(crate) async fn og_profile(
+    store: &store::Store,
+    github_id: &str,
+    locale: &str,
+) -> Result<PublicContributorProfile> {
+    let index = ContributorIndex::load(store, github_id, None).await?;
+    read_profile(store, github_id.to_owned(), locale, 1, None, &index).await
+}
+
+// verus-boundary 1b1dd21970220ef207d4a9ba6c8f529e1580b9ea21c55bcd52e174ef549dbc5b Apply the verified page bounds to an indexed projection and read the localized works from MongoDB.
+async fn read_profile(
+    store: &store::Store,
+    github_id: String,
+    locale: &str,
+    limit: usize,
+    before: Option<(DateTime, &str)>,
+    index: &ContributorIndex,
+) -> Result<PublicContributorProfile> {
     let login = index.login.clone().ok_or(NOT_FOUND)?;
     let start = before.map_or(0, |(at, id)| {
         index
@@ -413,7 +415,7 @@ async fn read_profile(
             last.problem_id
         )
     });
-    let works = page_works(&app.store, locale, &index.works[start..end]).await?;
+    let works = page_works(store, locale, &index.works[start..end]).await?;
     Ok(PublicContributorProfile {
         github_id,
         login,

@@ -81,6 +81,7 @@ test('public PNG proxy revalidates cached bytes before answering client ETags', 
   let currentBody = png, currentEtag = '"abc"'
   const validators = []
   const { request, calls } = await fixture(t, { fetcher: (url, init) => {
+    assert.equal(new Headers(init.headers).get('cache-control'), 'no-cache')
     const validator = init.headers?.['If-None-Match']
     validators.push(validator)
     return validator === currentEtag ? new Response(null, { status: 304 }) : imageResponse(currentBody, currentEtag)
@@ -137,6 +138,7 @@ test('withdrawals are visible on the first request after warming both PNG and HT
   let withdrawn = false
   const validators = []
   const { request } = await fixture(t, { fetcher: (url, init) => {
+    assert.equal(new Headers(init.headers).get('cache-control'), 'no-cache')
     if (url.includes('/og/')) validators.push(init.headers?.['If-None-Match'])
     if (withdrawn) return Response.json({}, { status: 404 })
     if (url.includes('/og/')) return imageResponse()

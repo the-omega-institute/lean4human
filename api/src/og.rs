@@ -14,6 +14,7 @@ use kameo::{
 };
 use resvg::{tiny_skia, usvg};
 use std::{
+    future::Future,
     path::Path as FsPath,
     sync::{Mutex, MutexGuard, OnceLock},
 };
@@ -25,6 +26,8 @@ use tokio::{
 const MAX_ENTRIES: usize = 128;
 const MAX_CACHE_BYTES: usize = 20_000_000;
 const MAX_CONCURRENT_RENDERS: usize = 4;
+const MAX_OG_QUERIES: usize = 8;
+static OG_QUERIES: Semaphore = Semaphore::const_new(MAX_OG_QUERIES);
 const LOOKUP_TIMEOUT: Duration = Duration::from_secs(4);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(6);
 const UNAVAILABLE: ApiError = ApiError(StatusCode::SERVICE_UNAVAILABLE, "og_unavailable");
@@ -297,7 +300,7 @@ fn parse(file: String, query: OgQuery, contributor: bool) -> Result<OgCacheKey> 
     }
 }
 
-// verus-boundary 3869f835023b24b1cb469d0d1fa396fc98486fbf73fcb412f38109328fc20533 Read the current public localized projection and assemble its SVG.
+// verus-boundary 7893470a121e6521f837b9bae863e528e156c402f7e2d512eaa3fbbe00dc62bb Read the current public localized projection and assemble its SVG.
 async fn public_svg(app: &App, key: &OgCacheKey) -> Result<(String, &'static str)> {
     match key {
         OgCacheKey::Problem { problem_id, locale } => {
@@ -314,7 +317,7 @@ async fn public_svg(app: &App, key: &OgCacheKey) -> Result<(String, &'static str
             Ok((problem_svg(&detail, locale)?, locale))
         }
         OgCacheKey::Contributor { github_id, locale } => {
-            let profile = contributors::og_profile(app, github_id.clone(), locale).await?;
+            let profile = contributors::og_profile(&app.store, github_id, locale).await?;
             let profile = serde_json::to_value(profile).map_err(|_| UNAVAILABLE)?;
             Ok((contributor_svg(&profile, locale)?, locale))
         }
@@ -345,13 +348,19 @@ pub(crate) fn png_response(image: Arc<OgImage>, headers: &HeaderMap) -> Response
     response
 }
 
-// verus-boundary 78d09a3ea807be23ac54a062fdfde9c7b2b0b5a5f2ee16a22b8554c5829ea2a9 Read the public record before cache lookup, then pass the SVG hash and rasterization job to Kameo under the request deadline.
+// verus-boundary b48ceade7a687b077a522a0dce5cdb9ad539bca7fff6d3f72b467337a59c4290 Use a Tokio permit to admit a public lookup without waiting and release it when the lookup finishes or times out.
+async fn lookup<T>(queries: &Semaphore, read: impl Future<Output = Result<T>>) -> Result<T> {
+    let _permit = queries.try_acquire().map_err(|_| UNAVAILABLE)?;
+    tokio::time::timeout(LOOKUP_TIMEOUT, read)
+        .await
+        .map_err(|_| UNAVAILABLE)?
+}
+
+// verus-boundary d3e141cc2c6c072c14dc7e98729027944d8dc01866b31c110e419ff5e882b79f Read the public record before cache lookup, then pass the SVG hash and rasterization job to Kameo under the request deadline.
 async fn respond(app: App, key: OgCacheKey, headers: HeaderMap) -> Result<Response> {
     let deadline = Instant::now() + REQUEST_TIMEOUT;
     tokio::time::timeout_at(deadline, async {
-        let (svg, locale) = tokio::time::timeout(LOOKUP_TIMEOUT, public_svg(&app, &key))
-            .await
-            .map_err(|_| UNAVAILABLE)??;
+        let (svg, locale) = lookup(&OG_QUERIES, public_svg(&app, &key)).await?;
         let fingerprint = ring::digest::digest(&ring::digest::SHA256, svg.as_bytes());
         let image = render(
             &app.og,
@@ -987,6 +996,23 @@ pub(crate) fn contributor_svg(data: &Value, locale: &str) -> Result<String> {
 mod render_tests {
     use super::*;
     use tokio::sync::{mpsc, oneshot};
+
+    #[tokio::test]
+    async fn og_lookups_reject_over_capacity_and_release_on_cancellation() {
+        let queries = Semaphore::new(MAX_OG_QUERIES);
+        let mut in_flight = Vec::new();
+        for _ in 0..MAX_OG_QUERIES {
+            let mut reading = Box::pin(lookup(&queries, std::future::pending::<Result<()>>()));
+            assert!(futures_util::poll!(&mut reading).is_pending());
+            in_flight.push(reading);
+        }
+        let denied = lookup::<()>(&queries, async { panic!("over-capacity query started") }).await;
+        assert_eq!(denied.unwrap_err().0, StatusCode::SERVICE_UNAVAILABLE);
+
+        drop(in_flight.pop().unwrap());
+        assert!(lookup(&queries, async { Ok(()) }).await.is_ok());
+        assert_eq!(queries.available_permits(), 1);
+    }
 
     fn job(key: u8, build: impl FnOnce() -> ImageResult + Send + 'static) -> Render {
         Render {

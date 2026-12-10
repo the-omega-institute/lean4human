@@ -179,7 +179,8 @@ function limitUpstream() {
 }
 const pngSignature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])
 async function requestUpstream(fetcher, url, { signal, image = false, etag }) {
-  const headers = etag ? { 'If-None-Match': etag } : undefined
+  const headers = { 'Cache-Control': 'no-cache' }
+  if (etag) headers['If-None-Match'] = etag
   const response = await fetcher(url, { signal, redirect: 'error', headers })
   let consumed = false
   try {

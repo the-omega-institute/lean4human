@@ -46,28 +46,60 @@ jobs:
           const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAABLAAAAJ2AQAAAABnO0bxAAAAc0lEQVR42u3BAQ0AAADCoPdPbQ43oAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAXg1zqQAB6RqMPAAAAABJRU5ErkJggg==', 'base64')
           const problemId = 'L4H-20261210-120000-ABCD-Smoke'
           const etag = '"og-smoke"'
+          const stats = { pngNoCache: 0, detailNoCache: 0, matchingIfNoneMatch: 0, conditional304: 0 }
           let withdrawn = false
           http.createServer((req, res) => {
             const url = new URL(req.url, 'http://localhost')
+            if (url.pathname === '/healthz') return res.writeHead(200).end()
+            if (url.pathname === '/_stats') {
+              return res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(stats))
+            }
             if (req.method === 'POST' && url.pathname === '/withdraw') {
               withdrawn = true
-              res.writeHead(204).end()
-            } else if (withdrawn) {
-              res.writeHead(404).end()
-            } else if (url.pathname === '/api/v1/og/problems/' + problemId + '.png') {
-              if (req.headers['if-none-match'] === etag) res.writeHead(304, { etag }).end()
-              else res.writeHead(200, { 'content-type': 'image/png', etag }).end(png)
-            } else if (url.pathname === '/api/v1/problems/' + problemId) {
+              return res.writeHead(204).end()
+            }
+            const image = url.pathname === '/api/v1/og/problems/' + problemId + '.png'
+            const detail = url.pathname === '/api/v1/problems/' + problemId
+            if (!image && !detail) return res.writeHead(404).end()
+            if (req.headers['cache-control'] !== 'no-cache') return res.writeHead(412).end()
+            if (image) {
+              const validator = req.headers['if-none-match']
+              if (validator !== undefined && validator !== etag) return res.writeHead(412).end()
+              stats.pngNoCache++
+              if (validator === etag) stats.matchingIfNoneMatch++
+              if (withdrawn) return res.writeHead(404).end()
+              if (validator === etag) {
+                stats.conditional304++
+                return res.writeHead(304, { etag }).end()
+              }
+              res.writeHead(200, { 'content-type': 'image/png', etag }).end(png)
+            } else {
+              stats.detailNoCache++
+              if (withdrawn) return res.writeHead(404).end()
               res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
                 problemId, title: 'Container smoke problem', status: 'proved',
               }))
-            } else {
-              res.writeHead(404).end()
             }
           }).listen(8080, '0.0.0.0')
           JS
           )
           docker run -d --name og-mock --network web-smoke --entrypoint node "$IMAGE" --input-type=module -e "$mock"
+          docker exec og-mock node --input-type=module -e '
+            for (let attempt = 0; attempt < 10; attempt++) {
+              try {
+                const response = await fetch("http://127.0.0.1:8080/healthz", { signal: AbortSignal.timeout(500) })
+                if (response.status === 200) {
+                  console.log("og-mock /healthz returned 200")
+                  process.exit(0)
+                }
+              } catch (error) {
+                if (attempt === 9) console.error(error)
+              }
+              await new Promise(resolve => setTimeout(resolve, 500))
+            }
+            console.error("og-mock failed to return 200 /healthz")
+            process.exit(1)
+          '
           docker run -d --name web --network web-smoke -p 127.0.0.1:8080:8080 \
             -e PORT=8080 -e API_UPSTREAM_URL=http://og-mock:8080 "$IMAGE"
           origin=http://127.0.0.1:8080
@@ -89,6 +121,13 @@ jobs:
           test "$(curl --silent --show-error -o /dev/null -w '%{http_code}' -H 'If-None-Match: "og-smoke"' "$image")" = 404
           curl --fail --silent --show-error -A 'Twitterbot/1.0' "$page" -o "$RUNNER_TEMP/web-crawler.html"
           cmp "$RUNNER_TEMP/web-shell.html" "$RUNNER_TEMP/web-crawler.html"
+          docker exec og-mock node -e 'fetch("http://127.0.0.1:8080/_stats").then(async response => {
+            const assert = require("node:assert/strict")
+            assert.equal(response.status, 200)
+            const stats = await response.json()
+            console.log(JSON.stringify(stats))
+            assert.deepEqual(stats, { pngNoCache: 3, detailNoCache: 2, matchingIfNoneMatch: 2, conditional304: 1 })
+          })'
           invalid_og=$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' \
             http://127.0.0.1:8080/og/problems/invalid.png)
           test "$invalid_og" = 400
@@ -101,7 +140,9 @@ jobs:
           curl --fail --silent --header 'Host: lean4human.org' "$origin$account_url" -o "$RUNNER_TEMP/web-account.html"
           grep -Fq 'id="root"' "$RUNNER_TEMP/web-account.html"
       - if: failure() && steps.container.outcome == 'failure'
-        run: docker logs web
+        run: |
+          docker logs og-mock
+          docker logs web
       - id: archive
         if: inputs.release
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
