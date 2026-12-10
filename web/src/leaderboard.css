@@ -6,8 +6,6 @@
 }
 .leaderboard-heading p { color: var(--muted); max-width: 68ch; }
 .leaderboard-participate { display: flex; flex-wrap: wrap; gap: 6px 18px; margin-top: 12px; }
-.leaderboard-heading h1:focus { outline: none; }
-.leaderboard-heading h1:focus-visible { outline: 2px solid var(--text-accent); outline-offset: 4px; }
 .leaderboard-participate a, .honors-cta { color: var(--text-accent); }
 .leaderboard-participate a:hover, .honors-cta:hover { text-decoration: underline; text-underline-offset: .2em; }
 /* A board row's featured work: readable title over a verdict, stamp and time line. */
