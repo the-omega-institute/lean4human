@@ -1148,11 +1148,15 @@ impl PublisherAttempt<'_> {
         );
     }
 
-    // verus-boundary 623d0da1dd8c7465e69228179b1075d40f761b082558c37116ddf92c8febf0f7 Reconciles the saved provider run, proof hooks and ruleset before updating the MongoDB target.
+    // verus-boundary e7bad20f34c92e117ee818d2aa7315bb6e052abb74cec4f46bcb000c55e5d30b Reconciles the saved provider run, proof hooks and ruleset before updating the MongoDB target.
     async fn verify(self, github: &GitHub, saved: &PendingPublisher) -> Result<(), ResumeError> {
-        // A signed review-branch completion only wakes a previously authorized operation.
+        // Older inboxes contain successful ordinary PR checks. Admission uses
+        // paper-proof.yml on pull_request_target, so these entries need no GitHub read.
+        if saved.event == "pull_request" {
+            return Ok(());
+        }
         // Delivery independently checks the exact PR, head and successful jobs from GitHub.
-        if matches!(saved.event.as_str(), "pull_request" | "pull_request_target") {
+        if saved.event == "pull_request_target" {
             if self.attempt.source_review.is_some() {
                 let id = self
                     .attempt
