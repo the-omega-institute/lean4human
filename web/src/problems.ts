@@ -389,15 +389,12 @@ export function removeTagFilter(locale: Locale, filters: ProblemFilters, tag: Ta
 
 export function catalogCollections(available: ProblemTag[]) {
   const classic = available.find(tag => tag.category === 'collection' && tag.key === 'classic-problems')
-  const paper = available.find(tag => tag.category === 'source' && tag.key === 'research-paper')
-  const questions = available.filter(tag => tag.category === 'form' && ['open-question', 'conjecture'].includes(tag.key))
   const collections: ({ name: string } & Pick<ProblemFilters, 'tags' | 'literatureSolution'>)[] = [{
     name: 'unansweredOriginals',
     tags: unansweredOriginals.tags,
     literatureSolution: unansweredOriginals.literatureSolution,
   }]
   if (classic) collections.push({ name: 'classicProblems', tags: [classic] })
-  if (paper && questions.length) collections.push({ name: 'paperQuestions', tags: [paper, ...questions] })
   return collections
 }
 
