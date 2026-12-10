@@ -117,12 +117,34 @@ pub(crate) fn publisher_wait_ms(deadline: i64, now: i64) -> u64 {
     offset.is_none() == (status != Some(409u16) || retry >= 3),
 ))]
 pub(crate) fn initial_commit_retry_offset_ms(status: Option<u16>, retry: u8) -> Option<u64> {
-    match (status, retry) {
-        (Some(409), 0) => Some(3_500),
-        (Some(409), 1) => Some(5_250),
-        (Some(409), 2) => Some(6_800),
+    branch_visibility_retry_offset_ms(matches!(status, Some(409)), retry)
+}
+
+/// Both branch-visibility delays share the same eight-second read budget.
+#[cfg_attr(verus_keep_ghost, verus_spec(offset => ensures
+    (offset == Some(3_500u64)) == (pending && retry == 0),
+    (offset == Some(5_250u64)) == (pending && retry == 1),
+    (offset == Some(6_800u64)) == (pending && retry == 2),
+    offset.is_none() == (!pending || retry >= 3),
+))]
+pub(crate) fn branch_visibility_retry_offset_ms(pending: bool, retry: u8) -> Option<u64> {
+    match (pending, retry) {
+        (true, 0) => Some(3_500),
+        (true, 1) => Some(5_250),
+        (true, 2) => Some(6_800),
         _ => None,
     }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(confirmed => ensures
+    confirmed == (distinct_write && advanced && includes_write),
+))]
+pub(crate) fn target_commit_confirmed(
+    distinct_write: bool,
+    advanced: bool,
+    includes_write: bool,
+) -> bool {
+    distinct_write && advanced && includes_write
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(latest => ensures
