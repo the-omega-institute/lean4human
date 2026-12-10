@@ -57,7 +57,7 @@ pub fn routes() -> Router<App> {
 
 type Body<T> = std::result::Result<Json<T>, JsonRejection>;
 
-// verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Delivers the Unicode scalar pairs from the submitted title to title_formula_marker.
+// verus-boundary 5011fe5f7096ac4d0f12d69bbd4efe632826044126680cebb794aa63c7d7a15d Delivers the Unicode scalar pairs from the submitted title to title_formula_marker.
 fn display_title(text: &str, path: &str) -> std::result::Result<(), JsonError> {
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
@@ -75,7 +75,7 @@ fn display_title(text: &str, path: &str) -> std::result::Result<(), JsonError> {
     Ok(())
 }
 
-// verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Reads the labelled digest and byte-location tokens of each source line and applies source_receipt_line.
+// verus-boundary b14a998c0adb7601e8e837c2737dcb0610a56e46ee2d2c098156631a2e103c81 Reads the labelled digest and byte-location tokens of each source line and applies source_receipt_line.
 fn display_source(text: &str, path: &str) -> std::result::Result<(), JsonError> {
     for line in text.lines().map(str::trim) {
         let receipt = [
@@ -113,7 +113,7 @@ fn display_source(text: &str, path: &str) -> std::result::Result<(), JsonError> 
     Ok(())
 }
 
-// verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Supplies field pointers and the actual localized and reference strings to the title and source validators.
+// verus-boundary b135a811587b6bfcf6a23181553ea893d75cd425d54a3e6af9ca611d26cfd35d Supplies field pointers and the actual localized and reference strings to the title and source validators.
 fn display_fields(
     title: &str,
     translations: Option<&Translations>,
@@ -1074,7 +1074,7 @@ fn normalize_metadata(
 }
 
 impl Content {
-    // verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Passes complete publication fields and their JSON pointer prefix to the display validators.
+    // verus-boundary 50d16a44ffeca47fbba29d37c403daf7ef48384e86b5f149c289a81f64ae4022 Passes complete publication fields and their JSON pointer prefix to the display validators.
     pub(crate) fn check_display(&self, prefix: &str) -> std::result::Result<(), JsonError> {
         display_fields(
             &self.title,
@@ -1618,7 +1618,7 @@ async fn list(State(a): State<App>, h: HeaderMap, Query(q): Query<Page>) -> Resu
     Ok(Json(json!({"problems": results, "nextCursor": next})))
 }
 
-// verus-boundary 213977ce40ca2c9ae1ea9161850ab8d8faa95ae2a0d7ee7651bcbbcdb0c4833f Authorizes draft creation and stores the normalized content and tag aliases.
+// verus-boundary 62f8b9699ff1e257abf521b2f7493f7d9ada9186715e70656c4e855ee6847283 Authorizes draft creation and stores the normalized content and tag aliases.
 async fn create(State(a): State<App>, h: HeaderMap, body: Body<Content>) -> Result<Response> {
     auth::publisher(&a, &h, Method::POST, &permissions::EDIT_PROBLEMS).await?;
     let mut aliases = Vec::new();
@@ -1769,7 +1769,7 @@ async fn edit(a: &App, filter: Document, fields: Document, id: ObjectId) -> Resu
     Err(REVISION_CONFLICT)
 }
 
-// verus-boundary 5ceea580dd68044d56ecf9f066f9fcf9d19f599a7967ab957a911ebb97b7f2f1 Authorizes the draft update, normalizes incoming and stored values and saves the canonical BSON fields.
+// verus-boundary e26d0de380ea1838e3c37dc3277ceb57b32c8f3fac981945c1d561e028106fbb Authorizes the draft update, normalizes incoming and stored values and saves the canonical BSON fields.
 async fn save(
     State(a): State<App>,
     h: HeaderMap,
@@ -1805,7 +1805,7 @@ async fn save(
         .map(IntoResponse::into_response)
 }
 
-// verus-boundary ff8f2fbe22b56b7a95af8e5d82ed60146e8768d15cfd2d4d32ec94acf11d8140 Commits the revision-bound edit and invalidates the published taxonomy, honors and hot views.
+// verus-boundary 63657f76e7bad499a3cb991a2217dc8375470d0c65999444191adf68dedfe5e8 Commits the revision-bound edit and invalidates the published taxonomy, honors and hot views.
 async fn edit_metadata(
     State(a): State<App>,
     h: HeaderMap,
@@ -1947,7 +1947,7 @@ fn validate_frozen_target(frozen: &Frozen, path: &str) -> std::result::Result<()
     Ok(())
 }
 
-// verus-boundary 0a166ddd081fa95b8fa9c8a488a3a11c3538faa70843d4cd01b73145aae2194b Validates the original source-form metadata before committing a new numbered publication, preserving the frozen-content diagnostics for incomplete drafts.
+// verus-boundary 776307f5d6ca7d1698853fd10a7d16eaf3753aa707dc8fc7efc7512893a7040d Validates the original source-form metadata before committing a new numbered publication, preserving the frozen-content diagnostics for incomplete drafts.
 fn checked_publication(
     content: Content,
     revision: i64,
@@ -1960,7 +1960,7 @@ fn checked_publication(
     Ok(result)
 }
 
-// verus-boundary 5a0e3d1c050de8420de0c4547866a0155935ffe9ba9985a4654428e9b6380974 Resolves publisher identity and its idempotency key and atomically saves the normalized publication through the store.
+// verus-boundary 94554c01cc1071f2f9b66221ebd7ebc64b20ad748eb4b8b19b68ca0dcc363f4a Resolves publisher identity and its idempotency key and atomically saves the normalized publication through the store.
 async fn publish_content(
     State(a): State<App>,
     h: HeaderMap,

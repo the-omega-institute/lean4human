@@ -589,7 +589,7 @@ async fn submission_receipt(a: &App, row: &Document) -> Result<Json<Value>> {
 }
 
 #[utoipa::path(post,path="/api/v1/papers",operation_id="submitPaperInventory",request_body=Inventory,security(("NyxIDProxy"=[]),("BrowserSession"=[])),responses((status=200,description="Frozen inventory and review state"),(status=409,description="Source version already submitted"),(status=429,description="Pending submission limit reached")))]
-// verus-boundary 87e209e25cdfffb5090200a01ca0eed44919ead714ad24741c090617a12d5a24 Authenticates a submission, validates the inventory and revision, obtains the checked seat limit and writes or recovers the idempotent MongoDB receipt.
+// verus-boundary eb16ea43b75f4bfc1610983abfa3a894d1f18b0c61f0139deb30d991c6621692 Authenticates a submission, validates the inventory and revision, obtains the checked seat limit and writes or recovers the idempotent MongoDB receipt.
 async fn submit(
     State(a): State<App>,
     h: HeaderMap,

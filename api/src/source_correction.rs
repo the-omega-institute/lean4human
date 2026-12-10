@@ -369,7 +369,7 @@ fn source_revision(row: &Document) -> Result<&str> {
         .map_err(|_| CONFLICT)
 }
 
-// verus-boundary 48f239f418fb618e1b68417410cc4641baac68369de68c2e6522eabdf55e950e Authenticates a publisher, compares the frozen base with correction_base and conditionally records the request in MongoDB.
+// verus-boundary b5b0a9b8d38f3268da479808b835ff5f864d0cdd1f85f9b69024390ed422701a Authenticates a publisher, compares the frozen base with correction_base and conditionally records the request in MongoDB.
 pub(super) async fn submit(
     State(a): State<App>,
     headers: HeaderMap,
