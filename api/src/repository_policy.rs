@@ -413,6 +413,18 @@ pub(crate) fn site_review_pull(facts: SiteReviewPull) -> bool {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (same_pull && same_head && closed_and_merged && merge_commit),
+))]
+pub(crate) fn source_review_merge_readback(
+    same_pull: bool,
+    same_head: bool,
+    closed_and_merged: bool,
+    merge_commit: bool,
+) -> bool {
+    same_pull && same_head && closed_and_merged && merge_commit
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
     ok == (exact || (default_false && expected_false && missing)),
 ))]
 pub(crate) fn rule_parameter(

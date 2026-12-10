@@ -2951,6 +2951,7 @@ async fn admin_publication(scenario: PublicationPath) {
             completed["workflow_run"]["workflow_id"] = json!(72);
             completed["workflow_run"]["head_sha"] = json!(head);
             mock.target.review_check_complete = true;
+            mock.target.reject_review_merge = scenario == PublicationPath::SourceReview;
         }
         assert_eq!(deliver(&restarted, &completed, secret).await, 202);
         restarted
@@ -2958,6 +2959,28 @@ async fn admin_publication(scenario: PublicationPath) {
             .verify_pending_publishers()
             .await
             .unwrap();
+        if scenario == PublicationPath::SourceReview {
+            let rejected = expect(&restarted, M::GET, &path, &h, Value::Null, 200).await;
+            assert_eq!(rejected["stage"], "failed");
+            assert_eq!(rejected["provisioning"]["httpStatus"], 405);
+            {
+                let mut mock = github_state.lock().await;
+                assert!(mock.target.original_review_is_open());
+                mock.target.reject_review_merge = false;
+                mock.target.concurrent_review_merge = true;
+            }
+            assert_eq!(deliver(&restarted, &completed, secret).await, 202);
+            restarted
+                .problem_provisioner
+                .verify_pending_publishers()
+                .await
+                .unwrap();
+            let landed = expect(&restarted, M::GET, &path, &h, Value::Null, 200).await;
+            assert_eq!(landed["stage"], "provisioning");
+            assert_eq!(landed["provisioning"]["step"], "awaiting_target");
+            assert!(landed["provisioning"]["errorCode"].is_null());
+            assert!(!github_state.lock().await.target.original_review_is_open());
+        }
         github_state.lock().await.target.publish_elaboration();
         assert_eq!(deliver(&restarted, &event, secret).await, 202);
         restarted
