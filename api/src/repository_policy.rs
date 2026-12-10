@@ -877,7 +877,7 @@ fn named_power_base(a: char, b: char, c: char, d: char) -> bool {
 #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec))]
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == explicit_marker(c,next,previous,before)))]
 fn explicit_marker(c: char, next: char, previous: char, before: char) -> bool {
-    matches!(c, '\\' | '<' | '>' | '=' | '±' | '×' | '÷' | '¼' | '½' | '¾' | '⅐'..='⅟' | 'ℂ' | 'ℕ' | 'ℍ' | 'ℙ'..='ℝ' | 'ℤ' | 'ℵ'..='ℸ' | '⁺'..='⁾' | '₊'..='₎'
+    matches!(c, '\\' | '<' | '>' | '±' | '×' | '÷' | '¼' | '½' | '¾' | '⅐'..='⅟' | 'ℂ' | 'ℕ' | 'ℍ' | 'ℙ'..='ℝ' | 'ℤ' | 'ℵ'..='ℸ' | '⁺'..='⁾' | '₊'..='₎'
         | '⁄' | '⁡'..='⁤' | '←'..='⇿' | '∀'..='⋿' | '⟀'..='⟿' | '⤀'..='⫿'
         | '𝐀'..='𝟿' | '＝' | '＜' | '＞' | '＋' | '＾')
         || (c == '$'
@@ -893,7 +893,7 @@ fn explicit_marker(c: char, next: char, previous: char, before: char) -> bool {
 #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec))]
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == arithmetic_sign(c)))]
 fn arithmetic_sign(c: char) -> bool {
-    matches!(c, '+' | '*' | '/' | '-' | '·')
+    matches!(c, '+' | '*' | '/' | '-' | '·' | '=')
 }
 
 #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec))]
@@ -917,18 +917,32 @@ fn arithmetic_operands(
         || left == ')';
     let right_operand = right_var || decimal(right) || right == '(';
     // Book and page ranges, numeric dates and DOI segments use '-' and '/'.
-    left_operand
-        && right_operand
-        && !(c == '/'
-            && !spaced
-            && matches!(left as u32, 65..=90)
-            && matches!(right as u32, 65..=90))
-        && (matches!(c, '+' | '*' | '·')
-            || (c == '/' && spaced)
-            || (left_var && !decimal(before))
-            || (right_var && !decimal(after))
-            || left == ')'
-            || right == '(')
+    if c == '=' {
+        // A printed reserved-character list, e.g. "& = #", has no operands.
+        left == '\0'
+            || right == '\0'
+            || variable(left)
+            || variable(right)
+            || decimal(left)
+            || decimal(right)
+            || (left as u32) >= 128
+            || (right as u32) >= 128
+            || matches!(left, ')' | ']' | '}')
+            || matches!(right, '(' | '[' | '{')
+    } else {
+        left_operand
+            && right_operand
+            && !(c == '/'
+                && !spaced
+                && matches!(left as u32, 65..=90)
+                && matches!(right as u32, 65..=90))
+            && (matches!(c, '+' | '*' | '·')
+                || (c == '/' && spaced)
+                || (left_var && !decimal(before))
+                || (right_var && !decimal(after))
+                || left == ')'
+                || right == '(')
+    }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(c => ensures c == scalar(text@, i as int - offset as int)))]

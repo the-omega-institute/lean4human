@@ -51,6 +51,7 @@ fn formula_syntax_in_plain_display_text() {
         "$数.学",
         "C++ and p-adic methods",
         "A/B testing in the source file covering_theorem.lean",
+        "URL query punctuation + & = # ? %",
         "Physica Scripta 101 (2026), 315210, DOI 10.1088/1402-4896/ae9148",
         "arXiv:2603.20717v1 (2026-03-21), §§ I–II, pp. 12-15",
         "10.1007/s13226-020-0433-5, DOI 10.1007/978-3-032-13992-4_5",
@@ -993,6 +994,7 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
         "explanation":{"en":"The paper proves the bound.","zh":"原论文证明了这个界。"}},
         "translations":{"zh":{"citation":"原论文","locator":"第 3 页，定义 1"}}
     });
+    metadata["translations"]["zh"]["source"] = json!("第 3 页，定义 1。");
     metadata["tags"] = json!([{"key":"physics","category":"subject","en":"Physics","zh":"物理"}]);
     metadata["translations"]["zh"]["subjects"] = json!([{"key":"Physics","label":"物理"}]);
     for path in [
@@ -1015,7 +1017,7 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
         "/targetRegistration/value/zh",
     ] {
         let mut request = metadata.clone();
-        *request.pointer_mut(path).unwrap() =
+        *request.pointer_mut(path).expect(path) =
             json!(r"第 II 节第 3 页，定义 1。对所有酉共轭 $U\rho U^\dagger$。");
         let rejected = expect(&app, M::POST, PROBLEMS, &headers, request, 400).await;
         assert_eq!(rejected["error"], "formula_in_plain_text", "{path}");
@@ -1235,11 +1237,14 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
         .await
         .unwrap();
     let inherited = expect(&app, M::PATCH, &meta_path, &headers, json!({
-        "revision":2, "title":"Historical attribution", "tags":[],
+        "revision":2, "title":"Historical attribution", "tags":[form_tag("other")],
         "references":[{"citation":reference.get_str("citation").unwrap(),
             "locator":reference.get_str("locator").unwrap(), "url":reference.get_str("url").unwrap()}]
     }), 400).await;
-    assert_eq!(inherited["path"], "/references/0/origin/proposers/0");
+    assert_eq!(
+        inherited["path"], "/references/0/origin/proposers/0",
+        "{inherited}"
+    );
     let preserved = collection
         .find_one(doc! {"_id":first_id})
         .await
