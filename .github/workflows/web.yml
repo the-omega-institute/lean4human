@@ -39,12 +39,56 @@ jobs:
         env:
           IMAGE: ${{ steps.build.outputs.image }}
         run: |
-          docker run -d --name web -p 127.0.0.1:8080:8080 -e PORT=8080 "$IMAGE"
-          curl --fail --silent --show-error --retry 4 --retry-all-errors http://127.0.0.1:8080/healthz
-          curl --fail --silent http://127.0.0.1:8080/ | grep -Fq 'id="root"'
-          skill=$(curl --silent --show-error --output /dev/null --write-out '%{http_code} %{content_type}' \
-            http://127.0.0.1:8080/skill.md)
-          test "$skill" = '200 text/markdown; charset=utf-8'
+          docker network create web-smoke
+          mock=$(cat <<'JS'
+          import http from 'node:http'
+          // 1200 × 630 solid-fill PNG for testing the proxy.
+          const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAABLAAAAJ2AQAAAABnO0bxAAAAc0lEQVR42u3BAQ0AAADCoPdPbQ43oAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAXg1zqQAB6RqMPAAAAABJRU5ErkJggg==', 'base64')
+          const problemId = 'L4H-20261210-120000-ABCD-Smoke'
+          const etag = '"og-smoke"'
+          let withdrawn = false
+          http.createServer((req, res) => {
+            const url = new URL(req.url, 'http://localhost')
+            if (req.method === 'POST' && url.pathname === '/withdraw') {
+              withdrawn = true
+              res.writeHead(204).end()
+            } else if (withdrawn) {
+              res.writeHead(404).end()
+            } else if (url.pathname === '/api/v1/og/problems/' + problemId + '.png') {
+              if (req.headers['if-none-match'] === etag) res.writeHead(304, { etag }).end()
+              else res.writeHead(200, { 'content-type': 'image/png', etag }).end(png)
+            } else if (url.pathname === '/api/v1/problems/' + problemId) {
+              res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
+                problemId, title: 'Container smoke problem', status: 'proved',
+              }))
+            } else {
+              res.writeHead(404).end()
+            }
+          }).listen(8080, '0.0.0.0')
+          JS
+          )
+          docker run -d --name og-mock --network web-smoke --entrypoint node "$IMAGE" --input-type=module -e "$mock"
+          docker run -d --name web --network web-smoke -p 127.0.0.1:8080:8080 \
+            -e PORT=8080 -e API_UPSTREAM_URL=http://og-mock:8080 "$IMAGE"
+          origin=http://127.0.0.1:8080
+          curl --fail --silent --show-error --retry 4 --retry-all-errors "$origin/healthz"
+          curl --fail --silent "$origin/" -o "$RUNNER_TEMP/web-shell.html"
+          grep -Fq 'id="root"' "$RUNNER_TEMP/web-shell.html"
+          id=L4H-20261210-120000-ABCD-Smoke
+          image="$origin/og/problems/$id.png?lang=en"
+          page="$origin/en/problems/$id"
+          png="$RUNNER_TEMP/web-og.png"
+          test "$(curl --silent --show-error -o "$png" -w '%{http_code} %{content_type}' "$image")" = '200 image/png'
+          test "$(od -An -t x1 -N 8 "$png" | tr -d ' \n')" = 89504e470d0a1a0a
+          test "$(od -An -t x1 -j 16 -N 8 "$png" | tr -d ' \n')" = 000004b000000276
+          test "$(curl --silent --show-error -o /dev/null -w '%{http_code}' -H 'If-None-Match: "og-smoke"' "$image")" = 304
+          curl --fail --silent --show-error -A 'Twitterbot/1.0' "$page" -o "$RUNNER_TEMP/web-crawler.html"
+          grep -Fq 'property="og:title" content="Container smoke problem · Proved · Lean4Human"' "$RUNNER_TEMP/web-crawler.html"
+          grep -Fq "property=\"og:image\" content=\"https://lean4human.org/og/problems/$id.png?lang=en\"" "$RUNNER_TEMP/web-crawler.html"
+          docker exec og-mock node -e "fetch('http://127.0.0.1:8080/withdraw', {method:'POST'}).then(r => { if (r.status !== 204) process.exitCode = 1 })"
+          test "$(curl --silent --show-error -o /dev/null -w '%{http_code}' -H 'If-None-Match: "og-smoke"' "$image")" = 404
+          curl --fail --silent --show-error -A 'Twitterbot/1.0' "$page" -o "$RUNNER_TEMP/web-crawler.html"
+          cmp "$RUNNER_TEMP/web-shell.html" "$RUNNER_TEMP/web-crawler.html"
           invalid_og=$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' \
             http://127.0.0.1:8080/og/problems/invalid.png)
           test "$invalid_og" = 400
@@ -54,7 +98,8 @@ jobs:
               --header "Host: $alias" "http://127.0.0.1:8080$account_url")
             test "$destination" = "302 https://lean4human.org$account_url"
           done
-          curl --fail --silent --header 'Host: lean4human.org' "http://127.0.0.1:8080$account_url" | grep -Fq 'id="root"'
+          curl --fail --silent --header 'Host: lean4human.org' "$origin$account_url" -o "$RUNNER_TEMP/web-account.html"
+          grep -Fq 'id="root"' "$RUNNER_TEMP/web-account.html"
       - if: failure() && steps.container.outcome == 'failure'
         run: docker logs web
       - id: archive

@@ -43,7 +43,7 @@ function validId(kind, id) {
   return Number.isFinite(date.getTime()) && date.toISOString().startsWith(iso)
 }
 function escapeHtml(text) {
-  return String(text).replace(/[\u0000-\u001F\u007F]/g, '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char])
+  return String(text).replace(/[\u0000-\u001F\u007F-\u009F]/g, '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char])
 }
 function literatureText(problem, locale) {
   const origin = problem.literature?.origin
@@ -56,7 +56,9 @@ function literatureText(problem, locale) {
   if (Number.isInteger(origin?.year)) template = names ? bylines.proposal : bylines.proposalYear
   else if (Number.isInteger(origin?.sourceYear)) template = names ? bylines.proposerInSource : bylines.sourceYear
   const byline = template.replace(/\{(names|year)\}/g, (_, field) => field === 'names' ? names : String(origin.year ?? origin.sourceYear))
-  const referenceText = [reference?.citation, reference?.locator].filter(part => part && !byline.includes(part)).join(' ')
+  const citation = reference?.citation?.trim() ?? ''
+  const locator = reference?.locator?.trim() ?? ''
+  const referenceText = [byline.includes(citation) ? '' : citation, citation.includes(locator) ? '' : locator].filter(Boolean).join(' ')
   return [byline, referenceText].filter(Boolean).join(' — ')
 }
 const copy = {
@@ -154,11 +156,9 @@ function imageCache() {
   }
 }
 
-function singleflight() {
-  const pending = new Map()
+function limitUpstream() {
   let inFlight = 0
-  return async (key, timeout, load) => {
-    if (pending.has(key)) return pending.get(key)
+  return async (timeout, load) => {
     if (inFlight >= MAX_IN_FLIGHT) throw new Error('upstream busy')
     const controller = new AbortController()
     let timer
@@ -170,12 +170,11 @@ function singleflight() {
     })
     inFlight += 1
     const work = Promise.resolve().then(() => load(controller.signal)).finally(() => { inFlight -= 1 })
-    const task = Promise.race([work, deadline]).finally(() => {
+    try {
+      return await Promise.race([work, deadline])
+    } finally {
       clearTimeout(timer)
-      pending.delete(key)
-    })
-    pending.set(key, task)
-    return task
+    }
   }
 }
 const pngSignature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])
@@ -234,7 +233,7 @@ export function createWebHandler({
 } = {}) {
   const root = resolve(dist)
   const images = imageCache()
-  const coalesce = singleflight()
+  const checkUpstream = limitUpstream()
   let realDistDir
   const staticPath = async file => {
     realDistDir ??= await realpath(root)
@@ -254,7 +253,7 @@ export function createWebHandler({
     const privatePage = /^\/(?:(?:en|zh)\/)?(?:account|admin)(?:\/|$)/.test(decoded ?? path)
     if (privatePage) res.setHeader('Cache-Control', 'no-store')
     const health = path === '/healthz'
-    const route = path === '/skill.md' || path.startsWith('/assets/') || path.startsWith('/og/') ? 'asset' : /^\/api(?:\/|$)/.test(path) ? 'api' : 'page'
+    const route = path.startsWith('/assets/') || path.startsWith('/og/') ? 'asset' : /^\/api(?:\/|$)/.test(path) ? 'api' : 'page'
     if (!health) res.once('finish', () => log({
       timestamp: new Date().toISOString(), level: res.statusCode >= 500 ? 'ERROR' : res.statusCode >= 400 ? 'WARN' : 'INFO',
       event: 'http_request', request_id: id,
@@ -289,16 +288,17 @@ export function createWebHandler({
         if (!origin) return error(503, 'og_unavailable')
         try {
           const url = origin + '/api/v1' + path + '?lang=' + lang
-          const image = await coalesce(url, 2500, async signal => {
+          const image = await checkUpstream(7000, async signal => {
             const cached = images.get(url)
             const response = await requestUpstream(fetcher, url, { signal, image: true, etag: cached?.etag })
             if (response.status === 400 || response.status === 404) {
               images.remove(url)
               return response
             }
-            const current = response.status === 304 ? cached : response
-            images.set(url, current)
-            return current
+            // Only reuse bytes after this request has independently confirmed the ETag.
+            if (response.status === 304) return cached
+            images.set(url, response)
+            return response
           })
           if (image.status !== 200) return error(image.status, image.status === 404 ? 'og_not_found' : 'og_bad_request')
           res.setHeader('Cache-Control', cacheControl)
@@ -314,12 +314,11 @@ export function createWebHandler({
         if (target && !withinDist(target)) return send(404)
         const info = target && await stat(target).catch(() => null)
         if (info?.isFile()) {
-          if (path === '/skill.md') res.setHeader('Cache-Control', 'public, max-age=300')
-          else if (path.startsWith('/assets/')) res.setHeader('Cache-Control', 'public, max-age=31536000, immutable')
+          if (path.startsWith('/assets/')) res.setHeader('Cache-Control', 'public, max-age=31536000, immutable')
           return send(200, mime[extname(file)] ?? 'application/octet-stream', await readFile(target))
         }
       }
-      if (path.startsWith('/assets/') || path === '/skill.md') return send(404)
+      if (path.startsWith('/assets/')) return send(404)
       const index = await staticPath(resolve(root, 'index.html'))
       if (!index || !withinDist(index)) return send(404)
       const html = await readFile(index, 'utf8')
@@ -328,7 +327,7 @@ export function createWebHandler({
         const [, locale, kind, subject] = page
         const url = origin + '/api/v1/' + kind + '/' + subject + '?locale=' + locale
         try {
-          const result = await coalesce(url, 800, signal => requestUpstream(fetcher, url, { signal }))
+          const result = await checkUpstream(800, signal => requestUpstream(fetcher, url, { signal }))
           if (result.status === 200) return send(200, mime['.html'], injectHeadMeta(html, buildOgMetaTags(kind, subject, locale, result.data, req.headers.host)))
         } catch { /* Keep the SPA usable during upstream failures. */ }
       }

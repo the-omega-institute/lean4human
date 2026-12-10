@@ -23,7 +23,6 @@ async function fixture(t, options = {}) {
   await mkdir(join(dir, 'assets'), { recursive: true })
   await writeFile(join(dir, 'index.html'), html)
   await writeFile(join(dir, 'assets', 'app.js'), 'app')
-  await writeFile(join(dir, 'skill.md'), 'protocol')
   await writeFile(join(dir, 'favicon.svg'), '<svg/>')
   const calls = [], logs = []
   const fetcher = async (url, init) => {
@@ -53,15 +52,13 @@ test('preserves static and alias contracts and categorical access logs', async t
   assert.equal(health.body, 'ok\n')
   assert.equal(health.headers['content-type'], 'text/plain')
   assert.equal(logs.length, 0)
-  const skill = await request('/skill.md?private=value', { cookie: 'private', 'x-request-id': 'test-id' })
-  assert.equal(skill.statusCode, 200)
-  assert.equal(skill.headers['content-type'], 'text/markdown; charset=utf-8')
-  assert.equal(skill.headers['cache-control'], 'public, max-age=300')
-  assert.equal(skill.headers['x-request-id'], 'test-id')
+  const asset = await request('/assets/app.js?private=value', { cookie: 'private', 'x-request-id': 'test-id' })
+  assert.equal(asset.statusCode, 200)
+  assert.equal(asset.headers['x-request-id'], 'test-id')
   assert.equal(logs[0].route, 'asset')
   assert.ok(!JSON.stringify(logs).includes('private'))
   for (const host of ['www.lean4human.org', 'lean4human-lean4human.apps.nyxid.ai']) {
-    for (const path of ['/skill.md', '/og/contributors/42.png', '/zh/account', '/account']) {
+    for (const path of ['/favicon.svg', '/og/contributors/42.png', '/zh/account', '/account']) {
       const result = await request(path, { host })
       assert.equal(result.statusCode, 302)
       assert.equal(result.headers.location, 'https://lean4human.org' + path)
@@ -80,7 +77,7 @@ function imageResponse(body = png, etag = '"abc"') {
   return new Response(body, { headers: { 'content-type': 'image/png', etag } })
 }
 
-test('public PNG proxy shares requests and revalidates cached bytes before answering client ETags', async t => {
+test('public PNG proxy revalidates cached bytes before answering client ETags', async t => {
   let currentBody = png, currentEtag = '"abc"'
   const validators = []
   const { request, calls } = await fixture(t, { fetcher: (url, init) => {
@@ -89,7 +86,7 @@ test('public PNG proxy shares requests and revalidates cached bytes before answe
     return validator === currentEtag ? new Response(null, { status: 304 }) : imageResponse(currentBody, currentEtag)
   } })
   const path = '/og/problems/' + id + '.png?lang=zh'
-  const results = await Promise.all(Array.from({ length: 100 }, () => request(path)))
+  const results = [await request(path)]
   for (const result of results) {
     assert.equal(result.statusCode, 200)
     assert.deepEqual(result.body, png)
@@ -158,6 +155,63 @@ test('withdrawals are visible on the first request after warming both PNG and HT
     withdrawn = false
   }
   assert.deepEqual(validators, [undefined, '"abc"', undefined, undefined, '"abc"', undefined])
+})
+
+for (const kind of ['PNG', 'HTML']) {
+  test(`${kind} independently checks a withdrawal while an older public response is paused`, async t => {
+    const image = kind === 'PNG'
+    const path = (image ? '/og/problems/' : '/en/problems/') + id + (image ? '.png' : '')
+    const headers = image ? { 'if-none-match': '"abc"' } : {}
+    const started = Promise.withResolvers()
+    const release = Promise.withResolvers()
+    const rechecked = Promise.withResolvers()
+    let state = 'public'
+    const { request } = await fixture(t, { fetcher: async (url, init) => {
+      if (state === 'withdrawn') {
+        rechecked.resolve(true)
+        return new Response(null, { status: 404 })
+      }
+      if (state === 'paused') {
+        if (image) assert.equal(init.headers?.['If-None-Match'], '"abc"')
+        const publicResponse = image ? new Response(null, { status: 304 }) : Response.json(problem)
+        started.resolve()
+        await release.promise
+        return publicResponse
+      }
+      return image ? imageResponse() : Response.json(problem)
+    } })
+    const warm = await request(path)
+    assert.equal(warm.statusCode, 200)
+    if (image) assert.equal(warm.headers.etag, '"abc"')
+    else assert.notEqual(warm.body, html)
+    state = 'paused'
+    const before = request(path, headers)
+    try {
+      await started.promise
+      state = 'withdrawn'
+      const during = request(path, headers)
+      assert.equal(await Promise.race([rechecked.promise, during]), true, 'B must start a fresh probe')
+      const after = await during
+      assert.equal(after.statusCode, image ? 404 : 200)
+      if (!image) assert.equal(after.body, html)
+    } finally {
+      release.resolve()
+      const old = await before
+      assert.equal(old.statusCode, image ? 304 : 200)
+      if (!image) assert.notEqual(old.body, html)
+    }
+  })
+}
+
+test('HTML preserves a locator matching the proposal year and escapes C1 controls', () => {
+  const tags = buildOgMetaTags('problems', id, 'en', {
+    ...problem, title: 'Before\u0085After',
+    references: [{ citation: 'Collected works', locator: '1900' }],
+    literature: { origin: { proposers: ['Author'], year: 1900, referenceIndex: 0 } },
+  })
+  assert.match(tags, /BeforeAfter/)
+  assert.ok(!tags.includes('\u0085'))
+  assert.match(tags, /Proposed by Author in 1900 — Collected works 1900/)
 })
 
 test('HTML metadata comes from public fields and leaves SPA resources intact', async t => {
@@ -264,14 +318,14 @@ test('upstream concurrency is shared by PNG and HTML requests and releases capac
     return imageResponse()
   } })
   const active = Array.from({ length: 32 }, (_, index) => request('/og/contributors/' + (index + 1) + '.png'))
-  const duplicate = request('/og/contributors/1.png')
   try {
+    assert.equal((await request('/og/contributors/1.png')).statusCode, 503)
     assert.equal((await request('/og/contributors/33.png')).statusCode, 503)
     assert.equal((await request('/en/problems/' + id)).body, html)
     assert.equal(calls.length, 32)
   } finally {
     hold.resolve()
-    assert.ok((await Promise.all([...active, duplicate])).every(result => result.statusCode === 200))
+    assert.ok((await Promise.all(active)).every(result => result.statusCode === 200))
   }
   assert.equal((await request('/og/contributors/33.png')).statusCode, 200)
 })

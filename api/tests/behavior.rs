@@ -5219,11 +5219,11 @@ fn save_og_sample(name: &str, bytes: &[u8]) {
 #[test]
 fn og_public_projections_and_real_pngs() {
     let mut problem = json!({
-        "problemId": OG_PROBLEM_ID, "title": "数学命题 A & B < C", "status": "proved",
+        "problemId": OG_PROBLEM_ID, "title": "A lattice identity for A & B < C", "status": "proved",
         "source": "Legacy source",
-        "references": [{"citation":"Other"}, {"citation":"Original citation","locator":"Theorem 1"}],
+        "references": [{"citation":"Other"}, {"citation":"Works","locator":"1900"}],
         "literature": {
-            "origin":{"proposers":["Author"], "year":2020, "referenceIndex":1},
+            "origin":{"proposers":["Author"], "year":1900, "referenceIndex":1},
             "contribution":{"kind":"formalized-proof", "proofSha":"b".repeat(40)}
         },
         "inscription":{"proofSha":"b".repeat(40),"author":{"login":"original"},
@@ -5232,8 +5232,7 @@ fn og_public_projections_and_real_pngs() {
     });
     let proved = og::problem_svg(&problem, "en").unwrap();
     for expected in [
-        "Original citation",
-        "Theorem 1",
+        "Works 1900",
         "@original",
         "Original proof formalized",
         "SHA bbbbbbbbbbbb",
@@ -5246,7 +5245,7 @@ fn og_public_projections_and_real_pngs() {
     }
     assert!(!proved.contains("Legacy source"));
     let image = og::rasterize(&proved, "en").unwrap();
-    save_og_sample("proved-en.png", &image.png);
+    save_og_sample("problem-en.png", &image.png);
     let response = og::png_response(image.clone(), &HeaderMap::new());
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(response.headers()["content-type"], "image/png");
@@ -5274,16 +5273,24 @@ fn og_public_projections_and_real_pngs() {
     let disproved = og::problem_svg(&problem, "zh").unwrap();
     assert!(disproved.contains("归属待确认"));
     assert!(disproved.contains("#80b9fa"));
-    save_og_sample(
-        "disproved-zh.png",
-        &og::rasterize(&disproved, "zh").unwrap().png,
-    );
+    check_og_png(&og::rasterize(&disproved, "zh").unwrap().png);
     problem["status"] = json!("unproved");
+    problem["title"] = json!("有限格上的不等式 Lattice inequality");
+    problem["literature"]["origin"] =
+        json!({"proposers": [], "sourceYear":1900,"referenceIndex":1});
+    problem["references"][1] = json!({"citation":"Works","locator":"§ 4"});
+    let source_only = og::problem_svg(&problem, "en").unwrap();
+    assert!(source_only.contains("Documented in the 1900 source"));
+    assert!(!source_only.contains(", documented"));
     let open = og::problem_svg(&problem, "zh").unwrap();
+    assert!(open.contains("见于 1900 年原文 — Works § 4"));
     assert!(open.contains("待证明矿脉"));
     assert!(open.contains("aaaaaaaaaaaa"));
     assert!(!open.contains("PR #25"));
-    save_og_sample("open-zh.png", &og::rasterize(&open, "zh").unwrap().png);
+    save_og_sample(
+        "problem-zh-proposerless.png",
+        &og::rasterize(&open, "zh").unwrap().png,
+    );
     let mut contributor = json!({
         "githubId":"42","login":"original", "summary":{"acceptedSolutions":3,"formalizations":1,
          "openResolutions":1,"uncategorized":1,"proved":2,"disproved":1},
@@ -5297,6 +5304,12 @@ fn og_public_projections_and_real_pngs() {
     save_og_sample(
         "contributor-zh.png",
         &og::rasterize(&profile, "zh").unwrap().png,
+    );
+    contributor["works"][0]["title"] = json!("A lattice identity");
+    let profile = og::contributor_svg(&contributor, "en").unwrap();
+    save_og_sample(
+        "contributor-en.png",
+        &og::rasterize(&profile, "en").unwrap().png,
     );
     contributor["summary"]["acceptedSolutions"] = json!(0);
     assert_eq!(
@@ -5498,9 +5511,7 @@ async fn og_http_png(app: &App, path: &str) -> axum::http::HeaderValue {
     etag
 }
 
-#[tokio::test]
-#[ignore = "requires TEST_MONGODB_URI"]
-async fn og_cached_pngs_disappear_immediately_after_withdrawal() {
+async fn og_catalog_fixture() -> (App, ObjectId) {
     use mongodb::bson::Document;
 
     let app = mongo_app().await;
@@ -5508,7 +5519,6 @@ async fn og_cached_pngs_disappear_immediately_after_withdrawal() {
     let receipts = app.store.db.collection::<Document>("proofRecords");
     let proof_id = ObjectId::new();
     let baseline = "a".repeat(40);
-    let filter = doc! {"problemId": OG_PROBLEM_ID};
     receipts
         .insert_one(doc! {
             "_id": proof_id, "problemId": OG_PROBLEM_ID, "repositoryId": "97",
@@ -5527,56 +5537,124 @@ async fn og_cached_pngs_disappear_immediately_after_withdrawal() {
             "leanStatement": "theorem problem : True := by sorry",
             "repository": {"id": "97", "installationId": "99", "url": "https://github.com/example/problem"},
             "target": {"id": "target", "digest": VERIFIED_DIGEST, "baselineSha": &baseline,
-                       "sourcePath": "Lean/Statement.lean", "proofPath": "Lean/Proof.lean"},
-            "proofDecision": proof_id,
-            "acceptedSolution": {"proofId": proof_id, "mergeSha": "c".repeat(40)}
+                       "sourcePath": "Lean/Statement.lean", "proofPath": "Lean/Proof.lean"}
         })
         .await
         .unwrap();
 
+    (app, proof_id)
+}
+
+async fn og_publish_proof(app: &App, proof_id: ObjectId) {
+    problems::public_evidence::publish(
+        app.store.problems().await.unwrap(),
+        doc! {"problemId": OG_PROBLEM_ID, "stage": "ready"},
+        doc! {"$set": {"proofDecision": proof_id, "acceptedSolution": {
+            "proofId": proof_id, "mergeSha": "c".repeat(40)
+        }}},
+        mongodb::options::ReturnDocument::After,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn og_png_and_detail_follow_atomic_publication_and_withdrawal() {
+    let (app, proof_id) = og_catalog_fixture().await;
+    let detail = format!("/api/v1/problems/{OG_PROBLEM_ID}");
     let problem = format!("/api/v1/og/problems/{OG_PROBLEM_ID}.png");
     let contributor = "/api/v1/og/contributors/42.png";
-    let problem_etag = og_http_png(&app, &problem).await;
+    let empty = HeaderMap::new();
+    let unproved = og_http_png(&app, &problem).await;
+    assert_eq!(
+        expect(&app, M::GET, &detail, &empty, Value::Null, 200).await["status"],
+        "unproved"
+    );
+    expect(&app, M::GET, contributor, &empty, Value::Null, 404).await;
+
+    og_publish_proof(&app, proof_id).await;
+    let proven = og_http_png(&app, &problem).await;
+    assert_ne!(
+        proven, unproved,
+        "the committed first solution changes the rendered PNG"
+    );
+    let public = expect(&app, M::GET, &detail, &empty, Value::Null, 200).await;
+    assert_eq!(public["status"], "proved");
+    assert_eq!(public["inscription"]["author"]["login"], "first");
     let contributor_etag = og_http_png(&app, contributor).await;
 
-    // A direct write leaves the process-local PNG cache and profile notifications untouched.
     assert_eq!(
-        problems
-            .update_one(filter.clone(), doc! {"$unset": {"acceptedSolution": ""}})
+        app.store
+            .problems()
+            .await
+            .unwrap()
+            .update_one(
+                doc! {"problemId": OG_PROBLEM_ID},
+                doc! {"$set": {"stage": "deleted"}}
+            )
             .await
             .unwrap()
             .modified_count,
         1
     );
-    let mut old_etag = HeaderMap::new();
-    old_etag.insert("if-none-match", contributor_etag);
-    for headers in [&old_etag, &HeaderMap::new()] {
-        assert_eq!(
-            expect(&app, M::GET, contributor, headers, Value::Null, 404).await,
-            json!({"error":"contributor_not_found"})
-        );
-    }
-    let updated_etag = og_http_png(&app, &problem).await;
-    assert_ne!(
-        updated_etag, problem_etag,
-        "the first-solution change alters the PNG"
-    );
-
-    assert_eq!(
-        problems
-            .update_one(filter, doc! {"$set": {"stage": "deleted"}})
-            .await
-            .unwrap()
-            .modified_count,
-        1
-    );
-    for etag in [Some(problem_etag), Some(updated_etag), None] {
+    for (path, etag, error) in [
+        (problem.as_str(), proven, "problem_not_found"),
+        (contributor, contributor_etag, "contributor_not_found"),
+    ] {
         let mut headers = HeaderMap::new();
-        headers.extend(etag.map(|etag| (axum::http::header::IF_NONE_MATCH, etag)));
+        headers.insert("if-none-match", etag);
         assert_eq!(
-            expect(&app, M::GET, &problem, &headers, Value::Null, 404).await,
-            json!({"error":"problem_not_found"})
+            expect(&app, M::GET, path, &headers, Value::Null, 404).await,
+            json!({"error": error})
         );
     }
+    app.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn og_rebuild_one_exposes_out_of_band_receipt_repair() {
+    let (app, proof_id) = og_catalog_fixture().await;
+    og_publish_proof(&app, proof_id).await;
+    let detail = format!("/api/v1/problems/{OG_PROBLEM_ID}");
+    let problem = format!("/api/v1/og/problems/{OG_PROBLEM_ID}.png");
+    let before = og_http_png(&app, &problem).await;
+    let empty = HeaderMap::new();
+
+    // An offline receipt repair must leave both public read paths on the old version
+    // until the catalog rebuild operation publishes the repaired attribution.
+    assert_eq!(
+        app.store
+            .proof_records()
+            .await
+            .unwrap()
+            .update_one(
+                doc! {"_id": proof_id},
+                doc! {"$set": {"author.login": "corrected"}}
+            )
+            .await
+            .unwrap()
+            .modified_count,
+        1
+    );
+    assert_eq!(
+        expect(&app, M::GET, &detail, &empty, Value::Null, 200).await["inscription"]["author"]
+            ["login"],
+        "first"
+    );
+    assert_eq!(og_http_png(&app, &problem).await, before);
+    assert!(
+        problems::public_evidence::rebuild_one(&app.store, OG_PROBLEM_ID)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        expect(&app, M::GET, &detail, &empty, Value::Null, 200).await["inscription"]["author"]
+            ["login"],
+        "corrected"
+    );
+    assert_ne!(og_http_png(&app, &problem).await, before);
     app.store.db.drop().await.unwrap();
 }

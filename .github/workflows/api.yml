@@ -82,7 +82,18 @@ jobs:
         id: container
         env:
           IMAGE: ${{ steps.build.outputs.image }}
+          MONGO: ${{ job.services.mongodb.id }}
         run: |
+          id=L4H-20261210-120000-ABCD-Smoke
+          docker exec "$MONGO" mongosh chrono_test --quiet --eval '
+            db.proofProblems.insertOne({
+              problemId:"L4H-20261210-120000-ABCD-Smoke", stage:"ready", title:"分享图 Smoke",
+              statement:"A public target for container verification.", source:"Smoke fixture",
+              assumptions:"None", leanStatement:"def wishpool_target_prop : Prop := True",
+              repository:{id:"97",installationId:"99",url:"https://github.com/example/problem"},
+              target:{id:"smoke",digest:"a".repeat(64),baselineSha:"b".repeat(40),
+                      sourcePath:"Lean/Statement.lean",proofPath:"Lean/Proof.lean"}
+            })'
           docker run -d --name api --network "${{ job.services.mongodb.network }}" \
             -p 127.0.0.1:8080:8080 -e PORT=8080 \
             -e MONGODB_URI=mongodb://mongodb:27017/chrono_test -e MONGODB_DATABASE=chrono_test "$IMAGE"
@@ -91,6 +102,19 @@ jobs:
           curl --fail --silent --show-error 'http://127.0.0.1:8080/api/v1/threads?space=public' | jq -e '.threads == [] and .nextCursor == null'
           test "$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' http://127.0.0.1:8080/api/v1/og/problems/invalid.png)" = 400
           test "$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' http://127.0.0.1:8080/api/v1/og/contributors/999999999999.png)" = 404
+          png="$RUNNER_TEMP/api-og.png"
+          headers="$RUNNER_TEMP/api-og.headers"
+          image="http://127.0.0.1:8080/api/v1/og/problems/$id.png?lang=zh"
+          test "$(curl --silent --show-error -D "$headers" -o "$png" -w '%{http_code} %{content_type}' "$image")" = '200 image/png'
+          test "$(od -An -t x1 -N 8 "$png" | tr -d ' \n')" = 89504e470d0a1a0a
+          test "$(od -An -t x1 -j 16 -N 8 "$png" | tr -d ' \n')" = 000004b000000276
+          etag=$(awk 'tolower($1) == "etag:" { sub(/\r$/, "", $2); print $2 }' "$headers")
+          test -n "$etag"
+          test "$(curl --silent --show-error -o /dev/null -w '%{http_code}' -H "If-None-Match: $etag" "$image")" = 304
+          docker exec "$MONGO" mongosh chrono_test --quiet --eval '
+            const result = db.proofProblems.updateOne({problemId:"L4H-20261210-120000-ABCD-Smoke"}, {$set:{stage:"deleted"}})
+            if (result.modifiedCount !== 1) quit(1)'
+          test "$(curl --silent --show-error -o /dev/null -w '%{http_code}' -H "If-None-Match: $etag" "$image")" = 404
       - if: failure() && steps.container.outcome == 'failure'
         run: docker logs api
       - id: archive

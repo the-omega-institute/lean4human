@@ -13,7 +13,10 @@ use kameo::{
     Actor,
 };
 use resvg::{tiny_skia, usvg};
-use std::{path::Path as FsPath, sync::OnceLock};
+use std::{
+    path::Path as FsPath,
+    sync::{Mutex, MutexGuard, OnceLock},
+};
 use tokio::{
     sync::{watch, Semaphore},
     time::Instant,
@@ -52,10 +55,6 @@ pub(crate) struct Render {
     pub(crate) build: Box<dyn FnOnce() -> ImageResult + Send>,
     pub(crate) deadline: Instant,
 }
-struct Rendered {
-    key: RenderKey,
-    result: ImageResult,
-}
 struct InvalidatePublication(String);
 struct Pending {
     sender: watch::Sender<Option<ImageResult>>,
@@ -65,24 +64,103 @@ struct Cached {
     image: Arc<OgImage>,
     used: Instant,
 }
-#[derive(Actor)]
-pub(crate) struct OgRenderActor {
+#[derive(Default)]
+struct RenderState {
     cache: HashMap<RenderKey, Cached>,
     pending: HashMap<RenderKey, Pending>,
     bytes: usize,
+}
+
+#[derive(Actor)]
+pub(crate) struct OgRenderActor {
+    state: Arc<Mutex<RenderState>>,
     semaphore: Arc<Semaphore>,
 }
+
+struct PendingRender {
+    state: Arc<Mutex<RenderState>>,
+    key: Option<RenderKey>,
+}
+
+fn lock(state: &Mutex<RenderState>) -> MutexGuard<'_, RenderState> {
+    state
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+impl PendingRender {
+    fn finish(mut self, result: ImageResult) {
+        let mut state = lock(&self.state);
+        let key = self.key.take().expect("a flight completes once");
+        let pending = state.pending.remove(&key).expect("flight owns its slot");
+        if let Ok(image) = &result {
+            if pending.cache_result {
+                state.insert(key, image.clone());
+            }
+        }
+        pending.sender.send_replace(Some(result));
+    }
+}
+
+impl Drop for PendingRender {
+    fn drop(&mut self) {
+        // Dropping the sender wakes every remaining waiter. No actor message is needed,
+        // including when the coordinator is cancelled before it is first polled.
+        if let Some(key) = self.key.take() {
+            lock(&self.state).pending.remove(&key);
+        }
+    }
+}
+
 impl OgRenderActor {
-    // verus-boundary 1523072b04ff83296446524f60e58045abc84fa8269f96fefffc63166f23d5a8 Initialize the process-local Kameo cache and rasterization semaphore.
     pub(crate) fn new() -> Self {
         Self {
-            cache: HashMap::new(),
-            pending: HashMap::new(),
-            bytes: 0,
+            state: Arc::new(Mutex::new(RenderState::default())),
             semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_RENDERS)),
         }
     }
 
+    fn start_render(
+        &self,
+        msg: Render,
+        state: &mut RenderState,
+    ) -> (Flight, tokio::task::JoinHandle<()>) {
+        let (sender, receiver) = watch::channel(None);
+        state.pending.insert(
+            msg.key.clone(),
+            Pending {
+                sender,
+                cache_result: true,
+            },
+        );
+        let flight = PendingRender {
+            state: self.state.clone(),
+            key: Some(msg.key),
+        };
+        let semaphore = self.semaphore.clone();
+        let task = tokio::spawn(async move {
+            let result = tokio::time::timeout_at(msg.deadline, async {
+                let permit = semaphore.acquire_owned().await.map_err(|_| UNAVAILABLE)?;
+                tokio::task::spawn_blocking(move || {
+                    // The worker owns the permit until it exits, including after a timeout.
+                    let _permit = permit;
+                    if Instant::now() >= msg.deadline {
+                        return Err(UNAVAILABLE);
+                    }
+                    (msg.build)()
+                })
+                .await
+                .map_err(|_| UNAVAILABLE)?
+            })
+            .await
+            .unwrap_or(Err(UNAVAILABLE));
+            flight.finish(result);
+        });
+        (receiver, task)
+    }
+}
+
+impl RenderState {
     // verus-boundary 83887c89615bb88d74df47272986ee99e093aaef30c743d802f36c3910de9e82 Remove a cached image and account for its byte size.
     fn remove(&mut self, key: &RenderKey) {
         if let Some(entry) = self.cache.remove(key) {
@@ -118,64 +196,19 @@ impl OgRenderActor {
 impl Message<Render> for OgRenderActor {
     type Reply = Result<Flight>;
 
-    // verus-boundary 9ca90291f222222ca6c8e6b22a60680b04ca7452b754c36f9b50fceb6c05ed4b Reuse a fingerprinted image or watch channel and schedule bounded rasterization with Tokio.
-    async fn handle(&mut self, msg: Render, ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
-        if let Some(cached) = self.cache.get_mut(&msg.key) {
+    async fn handle(&mut self, msg: Render, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        let mut state = lock(&self.state);
+        if let Some(cached) = state.cache.get_mut(&msg.key) {
             cached.used = Instant::now();
             return Ok(watch::channel(Some(Ok(cached.image.clone()))).1);
         }
-        if let Some(pending) = self.pending.get(&msg.key) {
+        if let Some(pending) = state.pending.get(&msg.key) {
             return Ok(pending.sender.subscribe());
         }
-        if self.pending.len() >= MAX_ENTRIES {
+        if state.pending.len() >= MAX_ENTRIES || Instant::now() >= msg.deadline {
             return Err(UNAVAILABLE);
         }
-        let (sender, receiver) = watch::channel(None);
-        self.pending.insert(
-            msg.key.clone(),
-            Pending {
-                sender,
-                cache_result: true,
-            },
-        );
-        let semaphore = self.semaphore.clone();
-        let actor = ctx.actor_ref().clone();
-        tokio::spawn(async move {
-            let result = tokio::time::timeout_at(msg.deadline, async {
-                let permit = semaphore.acquire_owned().await.map_err(|_| UNAVAILABLE)?;
-                tokio::task::spawn_blocking(move || {
-                    // A timed-out waiter cannot release a permit while the worker is running.
-                    let _permit = permit;
-                    (msg.build)()
-                })
-                .await
-                .map_err(|_| UNAVAILABLE)?
-            })
-            .await
-            .unwrap_or(Err(UNAVAILABLE));
-            let _ = actor
-                .tell(Rendered {
-                    key: msg.key,
-                    result,
-                })
-                .await;
-        });
-        Ok(receiver)
-    }
-}
-impl Message<Rendered> for OgRenderActor {
-    type Reply = ();
-
-    // verus-boundary 85a3ccbfc18de076da36f60f522141264f9b5a8bac27c84ff6ee3840aed2361d Publish the completed image or error to all subscribers and cache successful images.
-    async fn handle(&mut self, msg: Rendered, _: &mut Context<Self, ()>) {
-        if let Some(pending) = self.pending.remove(&msg.key) {
-            if let Ok(image) = &msg.result {
-                if pending.cache_result {
-                    self.insert(msg.key, image.clone());
-                }
-            }
-            pending.sender.send_replace(Some(msg.result));
-        }
+        Ok(self.start_render(msg, &mut state).0)
     }
 }
 
@@ -188,9 +221,14 @@ impl Message<InvalidatePublication> for OgRenderActor {
             OgCacheKey::Problem { problem_id, .. } => problem_id == &msg.0,
             OgCacheKey::Contributor { .. } => true,
         };
-        self.cache.retain(|key, _| !affected(key));
-        self.bytes = self.cache.values().map(|entry| entry.image.png.len()).sum();
-        for (key, pending) in &mut self.pending {
+        let mut state = lock(&self.state);
+        state.cache.retain(|key, _| !affected(key));
+        state.bytes = state
+            .cache
+            .values()
+            .map(|entry| entry.image.png.len())
+            .sum();
+        for (key, pending) in &mut state.pending {
             if affected(key) {
                 pending.cache_result = false;
             }
@@ -585,7 +623,7 @@ fn literature(problem: &Value, zh: bool) -> String {
     }
     let index = origin["referenceIndex"].as_u64().unwrap_or(0) as usize;
     let reference = &problem["references"][index];
-    let mut byline = origin["proposers"]
+    let names = origin["proposers"]
         .as_array()
         .map(|names| {
             names
@@ -595,32 +633,38 @@ fn literature(problem: &Value, zh: bool) -> String {
                 .join(if zh { "、" } else { ", " })
         })
         .unwrap_or_default();
-    if let Some(year) = origin["year"].as_u64() {
-        byline = if zh {
-            format!("{byline} {year} 年提出")
-        } else {
-            format!("Proposed by {byline} ({year})")
-        };
+    let mut byline = if let Some(year) = origin["year"].as_u64() {
+        match (zh, names.is_empty()) {
+            (true, true) => format!("{year} 年提出，提出者待考"),
+            (false, true) => format!("Proposed in {year} (proposer unconfirmed)"),
+            (true, false) => format!("{names} {year} 年提出"),
+            (false, false) => format!("Proposed by {names} ({year})"),
+        }
     } else if let Some(year) = origin["sourceYear"].as_u64() {
-        byline = if zh {
-            format!("{byline} 见于 {year} 年原文")
-        } else {
-            format!("{byline}, documented in the {year} source")
-        };
-    }
+        match (zh, names.is_empty()) {
+            (true, true) => format!("见于 {year} 年原文"),
+            (false, true) => format!("Documented in the {year} source"),
+            (true, false) => format!("{names} 提出，见于 {year} 年原文"),
+            (false, false) => format!("{names}, documented in the {year} source"),
+        }
+    } else {
+        names
+    };
     let citation = string(reference, "citation").trim();
-    if !citation.is_empty() && !byline.contains(citation) {
+    let locator = string(reference, "locator").trim();
+    let reference_text = [
+        (!citation.is_empty() && !byline.contains(citation)).then_some(citation),
+        (!locator.is_empty() && !citation.contains(locator)).then_some(locator),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join(" ");
+    if !reference_text.is_empty() {
         if !byline.is_empty() {
             byline.push_str(" — ");
         }
-        byline.push_str(citation);
-    }
-    let locator = string(reference, "locator").trim();
-    if !locator.is_empty() && !byline.contains(locator) {
-        if !byline.is_empty() {
-            byline.push(' ');
-        }
-        byline.push_str(locator);
+        byline.push_str(&reference_text);
     }
     if byline.is_empty() {
         source.into()
@@ -931,4 +975,121 @@ pub(crate) fn contributor_svg(data: &Value, locale: &str) -> Result<String> {
         },
     );
     Ok(svg)
+}
+
+#[cfg(test)]
+mod render_tests {
+    use super::*;
+    use tokio::sync::{mpsc, oneshot};
+
+    fn job(key: u8, build: impl FnOnce() -> ImageResult + Send + 'static) -> Render {
+        Render {
+            key: (
+                OgCacheKey::Contributor {
+                    github_id: "42".into(),
+                    locale: "en",
+                },
+                [key; 32],
+            ),
+            deadline: Instant::now() + REQUEST_TIMEOUT,
+            build: Box::new(build),
+        }
+    }
+
+    #[tokio::test]
+    async fn og_dropped_coordinator_closes_waiters_and_releases_key() {
+        let coordinator = OgRenderActor::new();
+        let mut first = job(1, || panic!("cancelled render started"));
+        // Hold all permits so the coordinator cannot dispatch before cancellation.
+        let permits = coordinator
+            .semaphore
+            .clone()
+            .acquire_many_owned(4)
+            .await
+            .unwrap();
+        let (mut flight, handle) = coordinator.start_render(first, &mut lock(&coordinator.state));
+        handle.abort();
+        assert!(handle.await.unwrap_err().is_cancelled());
+        assert!(flight.changed().await.is_err());
+        assert!(lock(&coordinator.state).pending.is_empty());
+        drop(permits);
+
+        let actor = OgRenderActor::spawn(coordinator);
+        first = job(1, || {
+            Ok(Arc::new(OgImage {
+                png: Bytes::from_static(b"rebuilt"),
+                etag: "rebuilt".into(),
+            }))
+        });
+        assert_eq!(render(&actor, first).await.unwrap().png, "rebuilt");
+        actor.stop_gracefully().await.unwrap();
+        actor.wait_for_shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn og_fifth_worker_waits_even_when_a_running_coordinator_is_cancelled() {
+        let coordinator = OgRenderActor::new();
+        let (started, mut active) = mpsc::unbounded_channel();
+        let mut jobs = Vec::new();
+        for n in 1..=4 {
+            let started = started.clone();
+            let (release, blocked) = oneshot::channel();
+            let (exited, worker_done) = oneshot::channel();
+            let msg = job(n, move || {
+                started.send(n).unwrap();
+                blocked.blocking_recv().unwrap();
+                exited.send(()).unwrap();
+                Err(UNAVAILABLE)
+            });
+            let (_, handle) = coordinator.start_render(msg, &mut lock(&coordinator.state));
+            jobs.push((release, worker_done, handle));
+        }
+        for _ in 0..4 {
+            tokio::time::timeout(REQUEST_TIMEOUT, active.recv())
+                .await
+                .unwrap()
+                .unwrap();
+        }
+        assert_eq!(coordinator.semaphore.available_permits(), 0);
+
+        let (release, done, cancelled) = jobs.pop().unwrap();
+        cancelled.abort();
+        assert!(cancelled.await.unwrap_err().is_cancelled());
+        assert_eq!(coordinator.semaphore.available_permits(), 0);
+
+        let fifth = Render {
+            deadline: Instant::now() + Duration::from_millis(100),
+            ..job(5, move || {
+                started.send(5).unwrap();
+                panic!("fifth worker started while four permits were held");
+            })
+        };
+        let (flight, waiting) = coordinator.start_render(fifth, &mut lock(&coordinator.state));
+        waiting.await.unwrap();
+        assert!(
+            matches!(*flight.borrow(), Some(Err(error)) if error.0 == StatusCode::SERVICE_UNAVAILABLE)
+        );
+        assert!(active.try_recv().is_err());
+        assert_eq!(coordinator.semaphore.available_permits(), 0);
+
+        release.send(()).unwrap();
+        done.await.unwrap();
+        let recovered = job(5, || {
+            Ok(Arc::new(OgImage {
+                png: Bytes::from_static(b"fifth"),
+                etag: "fifth".into(),
+            }))
+        });
+        let (flight, handle) = coordinator.start_render(recovered, &mut lock(&coordinator.state));
+        handle.await.unwrap();
+        assert_eq!(
+            flight.borrow().as_ref().unwrap().as_ref().unwrap().png,
+            "fifth"
+        );
+        for (release, done, handle) in jobs {
+            release.send(()).unwrap();
+            done.await.unwrap();
+            handle.await.unwrap();
+        }
+    }
 }

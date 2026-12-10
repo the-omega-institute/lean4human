@@ -118,7 +118,7 @@ summary "$api_service" fields.event http_request 'fields.method,fields.route,fie
 summary "$api_service" fields.event operation_timing 'fields.operation,fields.outcome' fields.duration_ms
 ```
 
-每一行的 `samples` 是该组的完成次数，`total` 是各次耗时之和。结果按累计耗时排序，同时给出均值、P95 和最大值。网页从 Node Web 服务 收到首批请求字节计到请求结束，单位为秒。API 从进入中间件计到处理器返回响应，单位为毫秒。内部操作也用毫秒，并保留小数。网页和 API 分别接收网关分流后的请求。
+每一行的 `samples` 是该组的完成次数，`total` 是各次耗时之和。结果按累计耗时排序，同时给出均值、P95 和最大值。网页从 Node Web 服务收到首批请求字节计到请求结束，单位为秒。API 从进入中间件计到处理器返回响应，单位为毫秒。内部操作也用毫秒，并保留小数。网页和 API 分别接收网关分流后的请求。
 
 | 内部操作 | 一个样本的范围 |
 | --- | --- |
@@ -131,6 +131,6 @@ summary "$api_service" fields.event operation_timing 'fields.operation,fields.ou
 
 ### 社交分享
 
-Node 24 Web 服务为命题和贡献者详情返回本地化社交元标签，并代理 `/og` 下的公开 PNG。网关按 `/api` 与 `/` 分流。API 每次读取当前公开状态，按内容指纹复用有界缓存中的 PNG，并将 resvg 并发渲染限制为 4。API 容器在 `/app/fonts` 携带选定的三份 DejaVu 与文泉驿字体。Web 最多缓存 128 张图片和 24 MiB，每次在 2.5 秒内用缓存的 ETag 向 API 再验证。上游返回 304 时复用图片字节。上游返回 400 或 404 时立即淘汰旧图。撤稿、删题或最后一条首解撤下后，下一次到达服务端的图片请求立即返回 404，即使带着旧 ETag。成功响应使用 `Cache-Control: public, max-age=60`。
+Node 24 Web 服务为命题和贡献者详情返回本地化社交元标签，并代理 `/og` 下的公开 PNG。网关按 `/api` 与 `/` 分流。API 每次读取当前公开状态，按内容指纹复用有界缓存中的 PNG，并将 resvg 并发渲染限制为 4。API 容器在 `/app/fonts` 携带选定的三份 DejaVu 与文泉驿字体。Web 最多缓存 128 张图片和 24 MiB，每个请求独立在 7 秒内用缓存的 ETag 向 API 再验证。上游返回 304 时复用图片字节。上游返回 400 或 404 时立即淘汰旧图。撤稿、删题或最后一条首解撤下后，下一次到达服务端的图片请求立即返回 404，即使带着旧 ETag。成功响应使用 `Cache-Control: public, max-age=60`。
 
-网页元标签共用并发的公开详情查询，800 ms 超时或公开对象缺失时回退静态页面。账号与管理路径使用 `no-store`。Web 上游可用 `API_UPSTREAM_URL` 指定，缺省使用明确登记的公开或 Staging 同源地址。Staging 白名单域名用于该环境的分享链接。
+每个网页元标签请求独立读取当前公开详情，800 ms 超时或公开对象缺失时回退静态页面。账号与管理路径使用 `no-store`。Web 上游可用 `API_UPSTREAM_URL` 指定，缺省使用明确登记的公开或 Staging 同源地址。Staging 白名单域名用于该环境的分享链接。
