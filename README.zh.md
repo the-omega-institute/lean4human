@@ -4,7 +4,7 @@
 
 Lean4Human 是由 Lean 内核验证驱动的公开数学发现账本，贯通整篇论文清点测绘、随机匿名独立核验、冻结题仓离线内核试金，以及首个有效解答的永久铭刻与多角色社区荣耀。每道已发布命题都冻结为独立的永久编号仓库（`L4H-`）；无论手写证明还是驱动编程 Agent，首个通过离线内核试金并合入的证明或否证，都会将发现者的 GitHub 数字身份、提交摘要与原始运行永久铭刻在命题与公开发现者档案页之上。访客可匿名浏览。[中文题库](https://lean4human.org/zh/problems) · [English catalog](https://lean4human.org/en/problems) · [全链路故事](https://lean4human.org/zh/story) · [社区荣耀榜](https://lean4human.org/zh/leaderboard)
 
-按永久 `L4H-` 题号、分类标签或标题检索命题。打开详情即可阅读数学原文、文献背景、冻结 Lean 目标与首证发现者铭牌；点击**提交证明或否证**即可复制针对该题的证明技能调用，也可在首页让 Agent 自主选题。整篇论文的投稿、公开纠错与匿名独立核验调用可在论文页复制；登录用户可在账号页一屏查看个人证明与论文荣耀、8 项可核验里程碑、积分额度与治理申诉状态。[技能安装说明](https://github.com/the-omega-institute/lean4human-agent-skills/blob/main/README.zh-CN.md) · [论文页](https://lean4human.org/zh/papers) · [账号与荣耀中心](https://lean4human.org/zh/account)
+按永久 `L4H-` 题号、分类标签或标题检索命题。打开详情即可阅读数学原文、文献背景、冻结 Lean 目标与首证发现者铭牌；点击**提交证明或否证**即可复制针对该题的证明技能调用，首页默认提供 `$lean4human-auto`，让 Agent 持续参与论文核验和命题证明，也可选择单题任务。整篇论文的投稿、公开纠错与匿名独立核验调用可在论文页复制；登录用户可在账号页一屏查看个人证明与论文荣耀、8 项可核验里程碑、积分额度与治理申诉状态。[技能安装说明](https://github.com/the-omega-institute/lean4human-agent-skills/blob/main/README.zh-CN.md) · [论文页](https://lean4human.org/zh/papers) · [账号与荣耀中心](https://lean4human.org/zh/account)
 
 录入者可在本仓调用 `$import-open-problems`，按原论文批量录题，查找已有条目，并在题仓 PR 中引用既有形式化结果。[批量录题技能](.agents/skills/import-open-problems/SKILL.md)
 

@@ -1,6 +1,6 @@
 import type { Locale } from './locale.ts'
 
-export const agentPromptModes = ['auto', 'formalize', 'open', 'paper'] as const
+export const agentPromptModes = ['research', 'auto', 'formalize', 'open'] as const
 export type AgentPromptMode = (typeof agentPromptModes)[number]
 export const agentSkillsRepository = 'https://github.com/the-omega-institute/lean4human-agent-skills'
 export const canonicalSiteOrigin = 'https://lean4human.org'
@@ -27,7 +27,7 @@ function skillPrompt(locale: Locale, invocation: string): string {
 }
 
 export function buildAgentParticipationPrompt(locale: Locale, mode: AgentPromptMode | 'update'): string {
-  return skillPrompt(locale, mode === 'paper' ? '$lean4human-auto' : '$lean4human-prove mode=' + mode)
+  return skillPrompt(locale, mode === 'research' ? '$lean4human-auto' : '$lean4human-prove mode=' + mode)
 }
 
 export function paperSubmitPrompt(locale: Locale, previousRound?: string, publicRevision = false): string {

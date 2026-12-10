@@ -9,15 +9,15 @@ import { allProblems, catalogHref } from './problems'
 import { SkillInvocation } from './SkillInvocation'
 
 const modeCopy: Record<AgentPromptMode, readonly [string, string]> = {
+  research: ['agentModeResearch', 'agentModeResearchHint'],
   auto: ['agentModeAuto', 'agentModeAutoHint'],
   formalize: ['agentModeFormalize', 'agentModeFormalizeHint'],
   open: ['agentModeOpen', 'agentModeOpenHint'],
-  paper: ['agentModePaper', 'agentModePaperHint'],
 }
 
 export function AgentQuickstart({ locale }: { locale: Locale }) {
   const copy = messages(locale, 'home')
-  const [mode, setMode] = useState<AgentPromptMode>('auto')
+  const [mode, setMode] = useState<AgentPromptMode>(agentPromptModes[0])
   const prompt = buildAgentParticipationPrompt(locale, mode)
   const [label, hint] = modeCopy[mode]
 
