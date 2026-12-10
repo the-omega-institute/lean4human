@@ -375,6 +375,65 @@ impl TargetMock {
         }
     }
 
+    fn contents_at(&self, file: &str, revision: &str) -> Option<Vec<u8>> {
+        match (file, revision) {
+            (WORKFLOW, ADMITTED) if self.substituted_workflow == Some(WORKFLOW) => {
+                Some(include_bytes!("fixtures/mathesis/review-paper-proof.yml").to_vec())
+            }
+            (PUBLISHER, ADMITTED) if self.substituted_workflow == Some(PUBLISHER) => {
+                Some(include_bytes!("fixtures/mathesis/review-paper-publish.yml").to_vec())
+            }
+            (MANUSCRIPT, INITIAL_COMMIT) => Some(TEMPLATE_GUIDE.to_vec()),
+            (MANUSCRIPT, BOUND | BACKFILLED) if !self.rebound.contains_key(MANUSCRIPT) => {
+                Some(TEMPLATE_GUIDE.to_vec())
+            }
+            (_, INITIAL_COMMIT) if file == REGISTRY || ANSWERS.contains(&file) => {
+                self.initial_workspace_text(file).map(String::into_bytes)
+            }
+            (REGISTRY, ADMITTED) if self.overwrite_branch => {
+                Some(registry("wrong/repo").to_string().into_bytes())
+            }
+            (FILEMAP, INITIAL_COMMIT) => {
+                (!self.template_without_filemap).then_some(INITIAL_FILEMAP.as_bytes().to_vec())
+            }
+            (_, REVIEW_PACKET | REVIEW_CANDIDATE) if !self.review_branch.is_empty() => self
+                .review_files
+                .get(file)
+                .or_else(|| self.rebound.get(file))
+                .cloned(),
+            (FILEMAP, _) => self.current_filemap().map(<[u8]>::to_vec),
+            (WORKFLOW, ADMITTED | BACKFILLED | REVIEW_ADVANCED | CORRECTED_REGISTRY) => {
+                Some(include_bytes!("fixtures/mathesis/staged-paper-proof.yml").to_vec())
+            }
+            (PUBLISHER, ADMITTED) => {
+                Some(include_bytes!("fixtures/mathesis/staged-paper-publish.yml").to_vec())
+            }
+            (_, ADMITTED) if file.starts_with("lean/environment/") => Some(
+                file.strip_prefix("lean/environment/")
+                    .unwrap()
+                    .as_bytes()
+                    .to_vec(),
+            ),
+            (TARGET, ADMISSION_PR_HEAD) if self.changed_admission_target => {
+                Some(b"def changed : Prop := True".to_vec())
+            }
+            (TARGET, ADVANCED) if self.changed_readback_target => {
+                Some(b"def changed : Prop := True".to_vec())
+            }
+            (_, ADMITTED | ADMISSION_PR_HEAD | SOURCE_SHA) => self
+                .admitted
+                .get(file)
+                .or_else(|| self.rebound.get(file))
+                .cloned(),
+            (_, CORRECTED) => self.corrected_source.get(file).cloned(),
+            (_, BOUND) if self.head() != BOUND => self.original.get(file).cloned(),
+            (_, BOUND | ADVANCED | BACKFILLED | REVIEW_ADVANCED | CORRECTED_REGISTRY) => {
+                self.rebound.get(file).cloned()
+            }
+            _ => panic!("unexpected Git file {file} at {revision}"),
+        }
+    }
+
     pub(super) fn respond(
         &mut self,
         method: &str,
@@ -398,18 +457,22 @@ impl TargetMock {
                 .as_str()
                 .unwrap()
                 .contains("query WorkspaceFiles("));
+            let revision = input["variables"]["revision"].as_str().unwrap();
             assert_eq!(
                 input["variables"],
-                json!({"owner":"lean4human","name":name,"revision":INITIAL_COMMIT,
+                json!({"owner":"lean4human","name":name,"revision":revision,
                 "registry":REGISTRY,"root":ANSWERS[0],"engineering":ANSWERS[1]})
             );
-            let mut commit = json!({"oid":INITIAL_COMMIT});
+            let mut commit = json!({"oid":revision});
             for (alias, path) in [
                 ("registry", REGISTRY),
                 ("root", ANSWERS[0]),
                 ("engineering", ANSWERS[1]),
             ] {
-                let text = self.initial_workspace_text(path).unwrap();
+                let Some(bytes) = self.contents_at(path, revision) else {
+                    continue;
+                };
+                let text = String::from_utf8(bytes).unwrap();
                 let oid: String = digest(
                     &ring::digest::SHA1_FOR_LEGACY_USE_ONLY,
                     format!("blob {}\0{text}", text.len()).as_bytes(),
@@ -697,7 +760,7 @@ impl TargetMock {
             .strip_prefix(&format!("/repos/{repo}/"))
             .or_else(|| {
                 path.strip_prefix(&format!("/repositories/{id}/"))
-                    .filter(|p| p.starts_with("compare/"))
+                    .filter(|p| p.starts_with("compare/") || p.starts_with("contents/"))
             })
             .unwrap();
         // Admission must still work when GitHub refuses anonymous API reads.
@@ -857,62 +920,7 @@ impl TargetMock {
                 "Bearer mock-installation-token" | "Bearer mock-target-read-token"
             ));
             let revision = query.unwrap().strip_prefix("ref=").unwrap();
-            let content = match (file, revision) {
-                (WORKFLOW, ADMITTED) if self.substituted_workflow == Some(WORKFLOW) => {
-                    Some(include_bytes!("fixtures/mathesis/review-paper-proof.yml").to_vec())
-                }
-                (PUBLISHER, ADMITTED) if self.substituted_workflow == Some(PUBLISHER) => {
-                    Some(include_bytes!("fixtures/mathesis/review-paper-publish.yml").to_vec())
-                }
-                (MANUSCRIPT, INITIAL_COMMIT) => Some(TEMPLATE_GUIDE.to_vec()),
-                (MANUSCRIPT, BOUND | BACKFILLED) if !self.rebound.contains_key(MANUSCRIPT) => {
-                    Some(TEMPLATE_GUIDE.to_vec())
-                }
-                (_, INITIAL_COMMIT) if file == REGISTRY || ANSWERS.contains(&file) => {
-                    self.initial_workspace_text(file).map(String::into_bytes)
-                }
-                (REGISTRY, ADMITTED) if self.overwrite_branch => {
-                    Some(registry("wrong/repo").to_string().into_bytes())
-                }
-                (FILEMAP, INITIAL_COMMIT) => {
-                    (!self.template_without_filemap).then_some(INITIAL_FILEMAP.as_bytes().to_vec())
-                }
-                (_, REVIEW_PACKET | REVIEW_CANDIDATE) if !self.review_branch.is_empty() => self
-                    .review_files
-                    .get(file)
-                    .or_else(|| self.rebound.get(file))
-                    .cloned(),
-                (FILEMAP, _) => self.current_filemap().map(<[u8]>::to_vec),
-                (WORKFLOW, ADMITTED | BACKFILLED | REVIEW_ADVANCED | CORRECTED_REGISTRY) => {
-                    Some(include_bytes!("fixtures/mathesis/staged-paper-proof.yml").to_vec())
-                }
-                (PUBLISHER, ADMITTED) => {
-                    Some(include_bytes!("fixtures/mathesis/staged-paper-publish.yml").to_vec())
-                }
-                (_, ADMITTED) if file.starts_with("lean/environment/") => Some(
-                    file.strip_prefix("lean/environment/")
-                        .unwrap()
-                        .as_bytes()
-                        .to_vec(),
-                ),
-                (TARGET, ADMISSION_PR_HEAD) if self.changed_admission_target => {
-                    Some(b"def changed : Prop := True".to_vec())
-                }
-                (TARGET, ADVANCED) if self.changed_readback_target => {
-                    Some(b"def changed : Prop := True".to_vec())
-                }
-                (_, ADMITTED | ADMISSION_PR_HEAD | SOURCE_SHA) => self
-                    .admitted
-                    .get(file)
-                    .or_else(|| self.rebound.get(file))
-                    .cloned(),
-                (_, CORRECTED) => self.corrected_source.get(file).cloned(),
-                (_, BOUND) if self.head() != BOUND => self.original.get(file).cloned(),
-                (_, BOUND | ADVANCED | BACKFILLED | REVIEW_ADVANCED | CORRECTED_REGISTRY) => {
-                    self.rebound.get(file).cloned()
-                }
-                _ => panic!("unexpected Git file {file} at {revision}"),
-            };
+            let content = self.contents_at(file, revision);
             return match content {
                 Some(bytes) => Json(json!({"type":"file","path":file,"encoding":"base64","size":bytes.len(),"content":STANDARD.encode(bytes)})).into_response(),
                 None => StatusCode::NOT_FOUND.into_response(),
