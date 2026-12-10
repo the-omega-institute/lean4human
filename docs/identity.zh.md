@@ -326,7 +326,7 @@ Site deployer   -> update web/API images               -> chrono-cd service
 <details>
 <summary>代理断言与部署凭据</summary>
 
-NyxID 为每次代理调用注入新的 `X-NyxID-Identity-Token`。API 核验 RS256 签名、签发方、受众、服务 ID 及有效期。断言最长有效 60 秒，API 接受断言前，ReplayGuard 先在共享事件流中登记一次性令牌 ID。[NyxID 签发实现](https://github.com/ChronoAIProject/NyxID/blob/f1661b635c79e1d08dbf3c483ebae218b2f30338/backend/src/services/identity_service.rs) · [ReplayGuard 持久化与恢复](architecture.zh.md)
+NyxID 为每次代理调用注入新的 `X-NyxID-Identity-Token`。API 核验 RS256 签名、签发方、受众、服务 ID 及有效期。断言最长有效 60 秒，API 接受断言前，ReplayGuard 按范围原子领取一次性令牌 ID。[NyxID 签发实现](https://github.com/ChronoAIProject/NyxID/blob/f1661b635c79e1d08dbf3c483ebae218b2f30338/backend/src/services/identity_service.rs) · [ReplayGuard 持久化与恢复](architecture.zh.md)
 
 chrono-cd 应用归个人或组织所有。GitHub Actions 使用另一把有有效期的 Agent Key，将它作为 `CHRONO_CD_API_KEY` 保存在 GitHub 的 `production` 环境中。其权限限于读取指定应用及其状态、更新该应用镜像。首次创建应用后及部署规格变更后，按实际运行的规格刷新权限。轮换时先用新的受限 Key 替换密钥，验证部署后再撤销旧 Key。OAuth 客户端 ID、助手 Agent Key ID、服务连接 ID 和部署所有者 ID 分别标识不同对象。[部署自己的应用](../infra/chrono-cd/README.zh.md) · [限制权限与轮换部署凭据](../infra/chrono-cd/credentials.zh.md)
 

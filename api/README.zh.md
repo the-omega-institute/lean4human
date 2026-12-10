@@ -98,19 +98,13 @@ nyxid proxy request "$SERVICE_SLUG" "api/v1/threads/$THREAD_ID/comments" --via-s
 
 ## 断言状态恢复
 
-模板用 Cargo 引用独立库。讨论数据通过 MongoDB 驱动直接读写。[chrono-kameo-es](https://github.com/ChronoAIProject/chrono-kameo-es)
+同一站点的 API 副本对每个已验签的断言编号执行一次原子领取。已登记服务按签发方、受众和服务 ID 区分范围；个人连接共用签发方范围。重复或到期返回 401，存储写入无法确认返回 503。到期后可领取复用同一编号的新断言。
 
-每个 API 进程用一个 Kameo `ReplayGuard` 为所有用户判重。签发方、受众及服务 ID 相同的副本共享同一条事件流。actor 等事件存储按预期版本确认持久化后，才更新内存并接受断言。各副本合计最多记录 10,000 个未过期的断言编号，一个用户用三份新断言发起请求会占三条。进程重启时先读最近的快照，再重放后续事件。
+使用持久 Redis 的部署设置 `EVENT_STORE_PROVIDER=redis` 和 `REDIS_URL`。每个断言使用独立键，原子操作仅在键不存在且断言有效时写入，以签名的到期时间设置过期。在同一连接取得 `WAITAOF` 确认后才放行。使用 Redis 7.2 或以上版本、AOF 和 `noeviction`。首次领取会执行 `CONFIG GET appendonly maxmemory-policy` 检查这两个配置。所有副本采用相同的逻辑库和 `REDIS_AOF_REPLICAS`。故障切换须提升含已确认写入的副本。默认的 MongoDB 部署对 `nyxAssertionClaims` 的唯一键执行条件写入，以多数派日志确认成功。TTL 索引回收过期文档。MongoDB 也保存本部署的存储选择，配置冲突时请求返回 503。
 
-默认配置为 `EVENT_STORE_PROVIDER=mongo` 和 `STATE_STORE_PROVIDER=mongo`。项目已有的 MongoDB 分别在两个集合中存储事件与快照。MongoDB 通过条件更新按预期版本追加事件，并等待多数派写入日志确认。每 256 个版本封存一页，支持单节点 MongoDB 和副本集。
+本次过渡镜像标记为 `org.lean4human.replay-format=bridge-v2`。镜像中的 API 同时领取旧事件流和新键，任一领取失败都拒绝授权。发布器只提交镜像更新。下个阶段须确认所有旧 API 进程已退出，等待 66 秒，再升级到按键镜像。这覆盖 60 秒有效期和允许提前签发的 5 秒，要求机器时钟同步。回退同样经过此镜像，确认最后一个按键副本退出并等待相同窗口，再部署旧二进制。两阶段使用相同存储配置。
 
-公开统计的跨副本更新通过所有 API 副本上的 `REDIS_URL` 启用。使用私有 CA 的 `rediss://` 地址时，将 `REDIS_CA_FILE` 指向已挂载的 PEM 证书。同一站点的副本使用相同的 MongoDB 数据库和 Redis 逻辑库。MongoDB 保存业务事实，统计发布者在 Redis 重启或通知漏发后重新同步快照。两种事件存储配置均可启用公开统计。
-
-要在 Redis 中创建事件流，设置 `EVENT_STORE_PROVIDER=redis`。本地开发启用代理身份且选择此实现时，会在 26379 端口启动 Redis。生产环境通过服务密钥 `REDIS_URL` 指向 Redis 7.2 或以上的持久化主节点，开启 AOF 和 `noeviction`。每次追加在同一连接执行带版本检查的 `XADD` 和 `WAITAOF`。`REDIS_AOF_REPLICAS` 指定额外需要确认刷盘的副本数，默认 0。故障切换时需要提升含有已确认写入的副本。
-
-所有 API 副本使用同一组存储。首次使用时，MongoDB 记录该事件流绑定的事件存储实现。副本配置冲突、追加结果无法确认或快照之后存在事件缺口时，代理请求返回 503。空闲 5 秒后，后台将状态和版本保存为快照。默认保留事件。启用 `NYXID_REPLAY_PRUNE_LOGS=true` 时，每轮空闲最多清理 256 条已经被持久快照覆盖的事件。清理开启后，应一起备份快照及后续事件。
-
-首次从纯内存版本切换时，旧进程此前接受过的断言无法回填。需要跨版本保证一次性时，应先停旧实例并等旧断言过期，再开放新实例流量。
+公开统计的跨副本更新通过所有 API 副本上的 `REDIS_URL` 启用。使用私有 CA 的 `rediss://` 地址时，将 `REDIS_CA_FILE` 指向已挂载的 PEM 证书。同一站点的副本使用相同的 MongoDB 数据库和 Redis 逻辑库。MongoDB 保存业务事实，统计发布者在 Redis 重启或通知漏发后重新同步快照。
 
 ## 讨论空间
 

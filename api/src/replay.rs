@@ -1,187 +1,375 @@
 use super::*;
 use crate::identity::{now, BAD, DOWN};
-use chrono_kameo_es::{Aggregate, CommandError, Entity, Journal, StoreResult, Stores};
-use kameo::{
-    actor::{ActorRef, Spawn},
-    error::SendError,
-    message::{Context, Message},
-    Actor,
+use mongodb::{
+    bson::{doc, oid::ObjectId, DateTime, Document},
+    options::{IndexOptions, ReturnDocument},
+    Collection, IndexModel,
 };
-use serde::{Deserialize, Serialize};
+use tokio::sync::OnceCell;
 
-#[cfg(test)]
-use crate::runtime_policy::CLAIM_LIMIT as LIMIT;
-use crate::runtime_policy::{claim_clock, live_at, room_for_claim};
-
-struct ClaimAssertion {
-    id: String,
-    expires: u64,
+struct MongoClaims {
+    claims: Collection<Document>,
+    index: OnceCell<()>,
 }
 
-#[derive(Serialize, Deserialize)]
-#[serde(tag = "type")]
-enum ReplayEvent {
-    AssertionClaimed { id: String, at: u64, expires: u64 },
-}
-
-#[derive(Default, Serialize, Deserialize)]
-struct Projection {
-    clock: u64,
-    active: HashMap<String, u64>,
-}
-
-impl Projection {
-    // verus-boundary 7a8d00730a79a4b2d9b905f76c69b2cbbe4ca454874efd18a3640c6a8150dd60 Reads the clock and stored claims, applies claim_clock, fresh_claim, live_at and room_for_claim, and builds the journal event or domain error.
-    fn decide(&self, claim: &ClaimAssertion) -> Result<ReplayEvent> {
-        let at = claim_clock(now(), self.clock);
-        if !access_policy::fresh_claim(claim.expires, at, self.active.get(&claim.id).copied()) {
-            return Err(BAD);
+impl MongoClaims {
+    // verus-boundary 4677c3c0476241c7c36ad55633b2a423a176c2690349d7a66d2f3114041e92fe Opens the shared claim collection with the store's journaled majority write concern.
+    pub fn new(db: &mongodb::Database) -> Self {
+        Self {
+            claims: store::durable_collection(db, "nyxAssertionClaims"),
+            index: OnceCell::new(),
         }
-        if !room_for_claim(self.active.len())
-            && !room_for_claim(
-                self.active
-                    .values()
-                    .filter(|exp| live_at(**exp, at))
-                    .count(),
-            )
-        {
-            return Err(DOWN);
-        }
-        Ok(ReplayEvent::AssertionClaimed {
-            id: claim.id.clone(),
-            at,
-            expires: claim.expires,
-        })
+    }
+
+    // verus-boundary 249c8ac721fb80c995586ff4eb1e6510cede47dc5168bb96600e2ddf907c9d8b Installs the TTL index, executes the atomic scoped MongoDB claim and applies claimed_assertion to the acknowledged receipt and clocks.
+    pub async fn claim(&self, scope: &Document, id: &str, expires: u64) -> Result<()> {
+        self.index
+            .get_or_try_init(|| async {
+                self.claims
+                    .create_index(
+                        IndexModel::builder()
+                            .keys(doc! { "expiresAt": 1 })
+                            .options(IndexOptions::builder().expire_after(Duration::ZERO).build())
+                            .build(),
+                    )
+                    .await
+                    .map(|_| ())
+                    .map_err(|_| DOWN)
+            })
+            .await?;
+
+        let expires_millis =
+            i64::try_from(expires.checked_mul(1000).ok_or(BAD)?).map_err(|_| BAD)?;
+        let deadline = DateTime::from_millis(expires_millis);
+        let receipt = ObjectId::new();
+        // Compare on the database clock, also used by MongoDB TTL. The TTL sweep may lag.
+        // Return the winning receipt in the same atomic operation, including on driver retries.
+        let update = doc! {
+            "$replaceWith": { "$cond": [
+                { "$gt": ["$expiresAt", "$$NOW"] },
+                "$$ROOT",
+                { "_id": "$_id", "expiresAt": deadline, "claimedAt": "$$NOW", "receipt": receipt }
+            ] }
+        };
+        let written = self
+            .claims
+            .find_one_and_update(doc! { "_id": { "scope": scope, "jti": id } }, vec![update])
+            .upsert(true)
+            .return_document(ReturnDocument::After)
+            .await
+            .map_err(|error| {
+                if store::duplicate_key(&error) {
+                    BAD
+                } else {
+                    DOWN
+                }
+            })?
+            .ok_or(DOWN)?;
+        let accepted = access_policy::claimed_assertion(
+            written.get_object_id("receipt").map_err(|_| DOWN)? == receipt,
+            written
+                .get_datetime("claimedAt")
+                .map_err(|_| DOWN)?
+                .timestamp_millis(),
+            expires_millis,
+            now(),
+            expires,
+        );
+        accepted.then_some(()).ok_or(BAD)
     }
 }
 
-impl Aggregate for Projection {
-    type Event = ReplayEvent;
+// Redis TIME and SET run as one script so an already expired assertion cannot
+// be accepted even when the API clock trails the store's clock.
+const REDIS_CLAIM: &str = r#"
+if tonumber(redis.call('TIME')[1]) >= tonumber(ARGV[1]) then return 0 end
+if redis.call('SET', KEYS[1], '1', 'NX', 'EXAT', ARGV[1]) then return 1 end
+return 0
+"#;
 
-    // Both confirmed appends and replay use the same event timestamp and fold.
-    // verus-boundary 544a51a68468cf0403ad3a2c44e6b2bcdb493ef0df6f83e9390b239b6346c1ae Decodes the stored event, gates the projection with replayable_event, and mutates the HashMap using live_at for expiry.
-    fn apply(&mut self, event: ReplayEvent) -> StoreResult<()> {
-        let ReplayEvent::AssertionClaimed { id, at, expires } = event;
-        if !access_policy::replayable_event(self.clock, at, expires) {
-            return Err("invalid assertion event timestamp".into());
-        }
-        if self.clock != at {
-            self.active.retain(|_, expiry| live_at(*expiry, at));
-            self.clock = at;
-        }
-        self.active.insert(id, expires);
-        Ok(())
-    }
+struct RedisClaims {
+    connection: redis::aio::ConnectionManager,
+    database: String,
+    replicas: u64,
 }
 
-#[derive(Actor)]
+enum Backend {
+    Redis(RedisClaims),
+    Mongo(MongoClaims),
+}
+
 pub struct ReplayGuard {
-    entity: Entity<Projection>,
+    backend: Backend,
+    bindings: Collection<Document>,
+    ready: OnceCell<()>,
 }
 
 impl ReplayGuard {
-    // verus-boundary 4e7d99b8f51089bf9fc2f721df8e0665d144f140bd930dcab70a4248fd02643c Opens the event-sourced replay aggregate with the supplied stores and prune configuration, then spawns it.
-    pub fn start(stores: Stores, prune: bool) -> ActorRef<Self> {
-        Self::spawn(Self {
-            entity: Entity::open(Journal(stores), prune),
+    // verus-boundary fc94daf8cf74e80e9cedca52728770326ecb5c84e26670b1476ae95186b49184 Parses the provider and replica acknowledgements, opens the selected MongoDB or Redis client and its journaled provider binding.
+    pub fn new(
+        db: &mongodb::Database,
+        env: &Settings,
+    ) -> std::result::Result<Self, Box<dyn Error>> {
+        let backend = match env.get("EVENT_STORE_PROVIDER").map(String::as_str) {
+            None | Some("mongo") => Backend::Mongo(MongoClaims::new(db)),
+            Some("redis") => {
+                let url = env.get("REDIS_URL");
+                let (_, connection) = crate::stats_redis::redis_connection(
+                    url.map(String::as_str)
+                        .unwrap_or("redis://127.0.0.1:26379/"),
+                    env.get("REDIS_CA_FILE").map(String::as_str),
+                    Duration::from_secs(4),
+                )?;
+                Backend::Redis(RedisClaims {
+                    connection,
+                    database: db.name().to_owned(),
+                    replicas: env.get("REDIS_AOF_REPLICAS").map_or(Ok(0), |n| n.parse())?,
+                })
+            }
+            _ => return Err("invalid EVENT_STORE_PROVIDER".into()),
+        };
+        Ok(Self {
+            backend,
+            bindings: store::durable_collection(db, "nyxReplayBindings"),
+            ready: OnceCell::new(),
         })
     }
-    // verus-boundary b1c807b240e93b1b8cc55fe888856ce72f397b95a2aa11192ccee079b8f14c4b Sends a claim to the Kameo actor and maps delivery or handler errors to the API.
-    pub async fn claim(actor: &ActorRef<Self>, id: &str, expires: u64) -> Result<()> {
-        actor
-            .ask(ClaimAssertion {
-                id: id.into(),
-                expires,
+
+    // verus-boundary 5b0ac52c6f1cf8b159989a8935ce44f15774aedc36b7ed6c6aa1aab683bd0928 Checks Redis durability settings, binds the site's provider with a MongoDB unique-key upsert, then dispatches claims to the selected backend.
+    pub async fn claim(&self, scope: &Document, id: &str, expires: u64) -> Result<()> {
+        self.ready
+            .get_or_try_init(|| async {
+                let provider = match &self.backend {
+                    Backend::Mongo(_) => "mongo",
+                    Backend::Redis(redis) => {
+                        let config: HashMap<String, String> = redis::cmd("CONFIG")
+                            .arg("GET")
+                            .arg("appendonly")
+                            .arg("maxmemory-policy")
+                            .query_async(&mut redis.connection.clone())
+                            .await
+                            .map_err(|_| DOWN)?;
+                        if !access_policy::persistent_redis(
+                            config.get("appendonly").is_some_and(|s| s == "yes"),
+                            config
+                                .get("maxmemory-policy")
+                                .is_some_and(|s| s == "noeviction"),
+                        ) {
+                            return Err(DOWN);
+                        }
+                        "redis"
+                    }
+                };
+                let binding = self
+                    .bindings
+                    .find_one_and_update(
+                        doc! {"_id": "assertions-v2"},
+                        doc! {"$setOnInsert": {"provider": provider}},
+                    )
+                    .upsert(true)
+                    .return_document(ReturnDocument::After)
+                    .await
+                    .map_err(|_| DOWN)?
+                    .ok_or(DOWN)?;
+                (binding.get_str("provider").map_err(|_| DOWN)? == provider)
+                    .then_some(())
+                    .ok_or(DOWN)
             })
-            .await
-            .map_err(|e| match e {
-                SendError::HandlerError(reason) => reason,
-                _ => DOWN,
-            })
+            .await?;
+        match &self.backend {
+            Backend::Mongo(store) => store.claim(scope, id, expires).await,
+            Backend::Redis(redis) => redis.claim(scope, id, expires).await,
+        }
     }
 }
-impl Message<ClaimAssertion> for ReplayGuard {
-    type Reply = Result<()>;
-    // verus-boundary 582aef2388f05dbac2280de7694aec83cfdccb8ec91bdadbe9d93d4d99f916ca Executes the persisted aggregate command, maps store errors and applies live_at against the clock after the commit.
-    async fn handle(
-        &mut self,
-        claim: ClaimAssertion,
-        _: &mut Context<Self, Self::Reply>,
-    ) -> Self::Reply {
-        self.entity
-            .execute(|state| state.decide(&claim))
+
+impl RedisClaims {
+    // verus-boundary ab3bf3f996c0b76054623511c1560b0ad7e62fb1ac91160be939d3672a079054 Encodes the scoped key and executes an atomic expiry-checked Redis SET NX EXAT and WAITAOF on one connection, passing the acknowledgements to redis_claim.
+    async fn claim(&self, scope: &Document, id: &str, expires: u64) -> Result<()> {
+        let key = format!(
+            "nyx:assertion:v2:{}",
+            serde_json::to_string(&(&self.database, scope, id)).map_err(|_| DOWN)?
+        );
+        let (first, (local, replicas)): (bool, (u64, u64)) = redis::pipe()
+            .cmd("EVAL")
+            .arg(REDIS_CLAIM)
+            .arg(1)
+            .arg(key)
+            .arg(expires)
+            .cmd("WAITAOF")
+            .arg(1)
+            .arg(self.replicas)
+            .arg(2000)
+            .query_async(&mut self.connection.clone())
             .await
-            .map_err(|error| match error {
-                CommandError::Rejected(reason) => reason,
-                CommandError::Unavailable(_) => DOWN,
-            })?;
-        if !live_at(claim.expires, now()) {
-            return Err(BAD);
+            .map_err(|_| DOWN)?;
+        match access_policy::redis_claim(first, expires, now(), local, replicas, self.replicas) {
+            access_policy::RedisClaim::Accepted => Ok(()),
+            access_policy::RedisClaim::Invalid => Err(BAD),
+            access_policy::RedisClaim::Unavailable => Err(DOWN),
         }
-        Ok(())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use futures_util::{stream, TryStreamExt};
+    use std::time::Instant;
 
-    fn event(n: u64, at: u64) -> ReplayEvent {
-        ReplayEvent::AssertionClaimed {
-            id: n.to_string(),
-            at,
-            expires: at + 60,
-        }
-    }
-
-    #[test]
-    fn projection_expires_and_bounds_live_ids() {
-        let at = now();
-        let mut p = Projection::default();
-        for n in 1..=LIMIT as u64 {
-            p.apply(event(n, at)).unwrap();
-        }
-        let cmd = |id: &str| ClaimAssertion {
-            id: id.into(),
-            expires: at + 60,
-        };
-        assert!(matches!(
-            p.decide(&cmd("1")),
-            Err(ApiError(StatusCode::UNAUTHORIZED, _))
-        ));
-        assert!(matches!(
-            p.decide(&cmd("fresh")),
-            Err(ApiError(StatusCode::SERVICE_UNAVAILABLE, _))
-        ));
-        p.apply(event(0, at + 61)).unwrap();
-        assert_eq!(p.active.len(), 1);
-    }
     #[tokio::test]
     #[ignore = "requires TEST_MONGODB_URI"]
-    async fn idle_guard_snapshots_prunes_and_rejects_replay_after_restart() {
-        let client = mongodb::Client::with_uri_str(std::env::var("TEST_MONGODB_URI").unwrap())
-            .await
-            .unwrap();
-        let db = client.database(&format!(
-            "test_idle_{}",
-            mongodb::bson::oid::ObjectId::new()
-        ));
-        let stores = chrono_kameo_es::providers(&db, "idle", &Settings::new()).unwrap();
-        let actor = ReplayGuard::start(stores.clone(), true);
+    async fn mongo_replicas_claim_live_assertions_and_reject_every_replay() {
+        replica_contract(false).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_MONGODB_URI and TEST_REDIS_URL"]
+    async fn redis_replicas_claim_live_assertions_and_reject_every_replay() {
+        replica_contract(true).await;
+    }
+
+    async fn replica_contract(redis: bool) {
+        const COUNT: usize = 15_001;
+        let mut settings: Settings = [
+            (
+                "MONGODB_URI".into(),
+                std::env::var("TEST_MONGODB_URI").unwrap(),
+            ),
+            (
+                "MONGODB_DATABASE".into(),
+                format!("test_assertions_{}", ObjectId::new()),
+            ),
+        ]
+        .into();
+        if redis {
+            settings.insert("EVENT_STORE_PROVIDER".into(), "redis".into());
+            settings.insert("REDIS_URL".into(), std::env::var("TEST_REDIS_URL").unwrap());
+            if let Ok(ca) = std::env::var("TEST_REDIS_CA_FILE") {
+                settings.insert("REDIS_CA_FILE".into(), ca);
+            }
+        }
+        let a = store::Store::new(&settings).await.unwrap();
+        let b = store::Store::new(&settings).await.unwrap();
+        let c = store::Store::new(&settings).await.unwrap();
+        let guards = [&a, &b, &c].map(|s| ReplayGuard::new(&s.db, &settings).unwrap());
+        let scope = doc! { "issuer": "test" };
+        let started = Instant::now();
         let expires = now() + 60;
-        ReplayGuard::claim(&actor, "claimed", expires)
+        stream::iter((0..COUNT).map(Ok))
+            .try_for_each_concurrent(96, |n| {
+                let winner = &guards[n % guards.len()];
+                let other = &guards[(n + 1) % guards.len()];
+                let scope = &scope;
+                async move {
+                    let id = n.to_string();
+                    winner.claim(scope, &id, expires).await?;
+                    let error = other
+                        .claim(scope, &id, expires)
+                        .await
+                        .expect_err("duplicate");
+                    assert_eq!(error.0, StatusCode::UNAUTHORIZED);
+                    Ok::<_, ApiError>(())
+                }
+            })
             .await
             .unwrap();
-        tokio::time::sleep(chrono_kameo_es::IDLE + Duration::from_secs(1)).await;
-        assert_eq!(stores.states.load().await.unwrap().unwrap().revision, 1);
-        assert!(stores.events.read(0, 1).await.unwrap().is_empty());
-        drop(actor);
-        let restarted = ReplayGuard::start(stores, true);
-        assert!(matches!(
-            ReplayGuard::claim(&restarted, "claimed", expires).await,
-            Err(ApiError(StatusCode::UNAUTHORIZED, _))
-        ));
-        drop(restarted);
-        db.drop().await.unwrap();
+        assert!(
+            now() < expires,
+            "a replay test must complete before the assertions expire"
+        );
+        println!(
+            "{COUNT} fresh and {COUNT} duplicate claims across 3 clients in {:?}",
+            started.elapsed()
+        );
+
+        let restarted = ReplayGuard::new(&a.db, &settings).unwrap();
+        assert_eq!(
+            restarted.claim(&scope, "0", expires).await.unwrap_err().0,
+            StatusCode::UNAUTHORIZED
+        );
+        let other_scope = doc! { "issuer": "test", "audience": "aud", "service": "registered" };
+        restarted.claim(&other_scope, "0", expires).await.unwrap();
+
+        assert_eq!(
+            restarted
+                .claim(&scope, "expired", now())
+                .await
+                .unwrap_err()
+                .0,
+            StatusCode::UNAUTHORIZED,
+        );
+        if redis {
+            // The fixture is a single primary. Redis may have consumed the key even
+            // though the request cannot receive its required replica acknowledgement.
+            let mut replicated = settings.clone();
+            replicated.insert("REDIS_AOF_REPLICAS".into(), "1".into());
+            let replicated = ReplayGuard::new(&a.db, &replicated).unwrap();
+            let expiry = now() + 60;
+            assert_eq!(
+                replicated
+                    .claim(&scope, "unconfirmed", expiry)
+                    .await
+                    .unwrap_err()
+                    .0,
+                StatusCode::SERVICE_UNAVAILABLE
+            );
+            assert_eq!(
+                restarted
+                    .claim(&scope, "unconfirmed", expiry)
+                    .await
+                    .unwrap_err()
+                    .0,
+                StatusCode::UNAUTHORIZED
+            );
+            let mut conflicting = settings.clone();
+            conflicting.insert("EVENT_STORE_PROVIDER".into(), "mongo".into());
+            let conflicting = ReplayGuard::new(&a.db, &conflicting).unwrap();
+            assert_eq!(
+                conflicting
+                    .claim(&scope, "conflict", expires)
+                    .await
+                    .unwrap_err()
+                    .0,
+                StatusCode::SERVICE_UNAVAILABLE
+            );
+        }
+
+        if let Backend::Mongo(mongo) = &restarted.backend {
+            // Keep this expired row physically present, as occurs between TTL passes.
+            mongo
+                .claims
+                .insert_one(doc! {
+                    "_id": { "scope": &scope, "jti": "reused" },
+                    "expiresAt": DateTime::from_millis(0),
+                })
+                .await
+                .unwrap();
+            restarted.claim(&scope, "reused", expires).await.unwrap();
+            assert_eq!(
+                restarted
+                    .claim(&scope, "reused", expires)
+                    .await
+                    .unwrap_err()
+                    .0,
+                StatusCode::UNAUTHORIZED
+            );
+            // A collection-validation fault makes MongoDB reject the write.
+            a.db.run_command(doc! {
+                "collMod": "nyxAssertionClaims",
+                "validator": { "unavailableTestField": { "$exists": true } },
+            })
+            .await
+            .unwrap();
+            assert_eq!(
+                restarted
+                    .claim(&scope, "unavailable", expires)
+                    .await
+                    .unwrap_err()
+                    .0,
+                StatusCode::SERVICE_UNAVAILABLE
+            );
+        }
+        a.db.drop().await.unwrap();
     }
 }

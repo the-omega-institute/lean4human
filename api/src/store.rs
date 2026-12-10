@@ -27,6 +27,21 @@ pub(crate) fn duplicate_key(error: &mongodb::error::Error) -> bool {
     }
 }
 
+// verus-boundary a9c6c6333a8b672054a0fad79a0efc05537181ae6f73703c1225a844032f50d5 Obtains a MongoDB collection using majority read concern and journaled majority write concern.
+pub(crate) fn durable_collection(db: &Database, name: &str) -> Collection<Document> {
+    let concern = WriteConcern::builder()
+        .w(Acknowledgment::Majority)
+        .journal(true)
+        .build();
+    db.collection_with_options(
+        name,
+        CollectionOptions::builder()
+            .write_concern(concern)
+            .read_concern(ReadConcern::majority())
+            .build(),
+    )
+}
+
 pub struct Store {
     pub db: Database,
     pub(crate) honors_projection: honors_projection::HonorsProjection,
@@ -236,19 +251,9 @@ impl Store {
         Err(ID_UNAVAILABLE)
     }
 
-    // verus-boundary 57b4dbe1ad34ccdb033a6538d4eef66e07bfb6e025d486b783f3484ba841d29c Obtains a MongoDB collection using majority read concern and journaled majority write concern.
+    // verus-boundary 9810ac6891803807d7d697987e1603ed05ae619794002e22d7161e199f779d00 Opens a durable collection on this store's database.
     pub(crate) fn durable_collection(&self, name: &str) -> Collection<Document> {
-        let concern = WriteConcern::builder()
-            .w(Acknowledgment::Majority)
-            .journal(true)
-            .build();
-        self.db.collection_with_options(
-            name,
-            CollectionOptions::builder()
-                .write_concern(concern)
-                .read_concern(ReadConcern::majority())
-                .build(),
-        )
+        durable_collection(&self.db, name)
     }
     // verus-boundary d44a97787aefa67b708309206b3020d27808eb8d812e07a193ce61018068c8cf Opens the durable problems collection for conditional decision writes.
     pub fn problems_with_decisions(&self) -> Collection<Document> {
