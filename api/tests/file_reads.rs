@@ -306,9 +306,9 @@ async fn workspace_inputs_share_one_query_and_retry_only_validated_bytes() {
                     let vars = &body["variables"];
                     assert_eq!(vars["owner"], "editor");
                     assert_eq!(vars["name"], "paper");
-                    assert_eq!(vars["registry"], super::REGISTRY);
-                    assert_eq!(vars["root"], super::ANSWERS[0]);
-                    assert_eq!(vars["engineering"], super::ANSWERS[1]);
+                    assert_eq!(vars["first"], super::REGISTRY);
+                    assert_eq!(vars["second"], super::ANSWERS[0]);
+                    assert_eq!(vars["third"], super::ANSWERS[1]);
                     counts.queries.fetch_add(1, SeqCst);
                     let mode = counts.mode.load(SeqCst);
                     if mode == 4 {
@@ -321,11 +321,11 @@ async fn workspace_inputs_share_one_query_and_retry_only_validated_bytes() {
                         answers = "repository: editor/paper\r\n".to_owned();
                     }
                     let mut commit = json!({"oid":if mode == 3 { json!("wrong") } else { vars["revision"].clone() }});
-                    for (key,text) in [("registry",&registry),("root",&answers),("engineering",&answers)] {
+                    for (key,text) in [("first",&registry),("second",&answers),("third",&answers)] {
                         let oid = digest(&SHA1_FOR_LEGACY_USE_ONLY,format!("blob {}\0{text}",text.len()).as_bytes());
                         commit[key] = json!({"path":vars[key],"mode":33188,"object":{
                             "oid":oid.as_ref().iter().map(|b|format!("{b:02x}")).collect::<String>(),
-                            "byteSize":text.len(),"text":text,"isBinary":false,"isTruncated":mode == 1 && key == "engineering"
+                            "byteSize":text.len(),"text":text,"isBinary":false,"isTruncated":mode == 1 && key == "third"
                         }});
                     }
                     Json(json!({"data":{"repository":{"fullDatabaseId":if mode == 2 {"8"} else {"7"},"object":commit},

@@ -258,7 +258,7 @@ pub(in crate::provisioning) enum ReviewDelivery {
 }
 
 /// A wait is created only after the source PR contains the bound registry at the checked head.
-// verus-boundary 0b3ac57264d2409597a120e238bcd906b8cfa3305528c6d24530494e96668daa Reconciles Git refs, review files and jobs for a guarded merge, and supplies GitHub PR readback to source_review_merge_readback on 405.
+// verus-boundary 1df4e62508f35e66b41871604fd30da121a625d2abe58cd47a0f5d4573faa69f Reconciles Git refs, review files and jobs for a guarded merge, and supplies GitHub PR readback to source_review_merge_readback on 405.
 pub(in crate::provisioning) async fn deliver_source_review(
     session: &Session<'_>,
     reader: &ReadSession<'_>,
@@ -413,10 +413,12 @@ pub(in crate::provisioning) async fn deliver_source_review(
             },
         );
     }
+    let batch = FileBatch::new([PROPOSAL, AUDIT, TARGET_LEAN]);
+    let pull_file = |path| file_with_batch(reader, repo, path, head, Some(&batch));
     let (stored_proposal, stored_audit, stored_target, manifest, files) = tokio::try_join!(
-        file(reader, repo, PROPOSAL, head),
-        file(reader, repo, AUDIT, head),
-        file(reader, repo, TARGET_LEAN, head),
+        pull_file(PROPOSAL),
+        pull_file(AUDIT),
+        pull_file(TARGET_LEAN),
         file(reader, repo, REGISTRY, head),
         provider_json(request(Method::GET, &format!("{path}/files?per_page=100")))
     )?;
@@ -587,7 +589,7 @@ fn ready_registry(
     ready
 }
 
-// verus-boundary 523f1f94c1d0ea0dd6d32731a3ee43dfcf22855ede0c8da028f94b5340e9c9cc Looks up the registered review branch and checks the original maintenance PR and its trusted workflow attempt.
+// verus-boundary 9e57b61d4310464fc0988451ed6d5690a8ecec4e1cd9ce54e19b74011af2f18c Looks up the registered review branch and checks the original maintenance PR and its trusted workflow attempt.
 pub(super) async fn failed_review(
     reader: &ReadSession<'_>,
     repo: &Repository,
@@ -623,11 +625,13 @@ pub(super) async fn failed_review(
         .as_str()
         .and_then(paper_policy)
         .ok_or(ADMISSION)?;
+    let batch = FileBatch::new([PROPOSAL, AUDIT, TARGET_LEAN]);
+    let pull_file = |path| file_with_batch(reader, repo, path, head, Some(&batch));
     let (workflow, target, proposal, audit, registry) = tokio::try_join!(
         file(reader, repo, PROOF_WORKFLOW, base),
-        file(reader, repo, TARGET_LEAN, head),
-        file(reader, repo, PROPOSAL, head),
-        file(reader, repo, AUDIT, head),
+        pull_file(TARGET_LEAN),
+        pull_file(PROPOSAL),
+        pull_file(AUDIT),
         file(reader, repo, REGISTRY, head),
     )?;
     require(
@@ -1017,7 +1021,11 @@ mod tests {
                 let data = fixture.lock().await;
                 let path = request.uri().path();
                 let prefix = format!("/repos/{}/", data["identity"]["repository"].as_str().unwrap());
-                let resource = path.strip_prefix(&prefix).unwrap();
+                if path == "/graphql" {
+                    return StatusCode::SERVICE_UNAVAILABLE.into_response();
+                }
+                let by_id = format!("/repositories/{}/", data["run"]["repository"]["id"]);
+                let resource = path.strip_prefix(&prefix).or_else(|| path.strip_prefix(&by_id)).unwrap();
                 if let Some(file) = resource.strip_prefix("contents/") {
                     let reference = url::form_urlencoded::parse(request.uri().query().unwrap().as_bytes())
                         .find(|(name, _)| name == "ref").unwrap().1;
