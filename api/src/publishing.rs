@@ -1129,14 +1129,19 @@ impl Content {
         display_source(&self.source, &format!("{prefix}/source"))
     }
 
-    // verus-boundary 4c71c90195b6bd558a5547ccf36523df2e89c44aae0f40503bc8e4a91bfc5689 Selects the provided identifier or derives it through the checked problem_ids title conversion.
-    fn statement_slug(&self) -> Option<String> {
-        self.statement_slug.clone().or_else(|| {
-            self.translations
-                .get(&LOCALES.default_locale)
-                .and_then(|text| problem_ids::default_slug(&text.title))
-                .or_else(|| problem_ids::default_slug(&self.title))
-        })
+    // verus-boundary 572bf1c3e8d44608a24e04bbed7ced4d3c97c212cf2772cd579f5014a8e65199 Maps explicit or title-derived publication content through the supplied identifier policy to the HTTP slug diagnostics.
+    pub(crate) fn statement_slug(&self, valid: fn(&str) -> bool) -> Result<String> {
+        if let Some(slug) = &self.statement_slug {
+            return valid(slug)
+                .then(|| slug.clone())
+                .ok_or_else(|| invalid("invalid_statement_slug"));
+        }
+        let derive = |title: &str| problem_ids::default_slug(title).filter(|slug| valid(slug));
+        self.translations
+            .get(&LOCALES.default_locale)
+            .and_then(|text| derive(&text.title))
+            .or_else(|| derive(&self.title))
+            .ok_or_else(|| invalid("statement_slug_required"))
     }
 
     // verus-boundary 24dbbd4ff3d347b13abbbbdce3202a9350922ff2b06111d4e78f5d5bcbd137f3 Decodes legacy subject-based tags when needed and passes them through the canonical key assignment.
@@ -1149,12 +1154,13 @@ impl Content {
         Ok(tags)
     }
 
-    // verus-boundary 44c830083bf96fe93c7f678f0d417835daac4582b1a71563f2018d3b35fa380f Hydrates the incoming publication fields and delegates text, metadata and tag validation to the normalization functions.
+    // verus-boundary f95e3672ae64287e7b1c53e8aa60b05f6e9c00189e21fc52a70c702c7a6b78ff Hydrates the incoming publication fields and delegates text, metadata and tag validation to the normalization functions.
     fn normalized(
         mut self,
         saved_tags: &[Tag],
         aliases: &mut Vec<TagKeyAlias>,
         saved_references: &[Reference],
+        valid_slug: fn(&str) -> bool,
     ) -> Result<Self> {
         normalize_metadata(
             &mut self.title,
@@ -1172,7 +1178,7 @@ impl Content {
         if self
             .statement_slug
             .as_deref()
-            .is_some_and(|slug| !problem_ids::valid_slug(slug))
+            .is_some_and(|slug| !valid_slug(slug))
         {
             return Err(invalid("invalid_statement_slug"));
         }
@@ -1510,19 +1516,18 @@ fn include_paper_origin(value: &mut Value, row: &Document) -> Result<()> {
     Ok(())
 }
 
-// verus-boundary 2575b8bd9bcb7a0b26bcc2e8877e27f6571aba66111884ee58294a7288da1a08 Renders localized MongoDB fields, canonical tags, preview names and revision-bound repository links.
+// verus-boundary a4318e1a38f7b6a24e222afdcc34ecc2d53daec98b665b7f902859c6f839725a Renders localized MongoDB fields, canonical tags, preview names and revision-bound repository links.
 fn localized_view(row: Document, locale: &str) -> Result<Json<Value>> {
     let mut value = summary(&row)?;
     include_paper_origin(&mut value, &row)?;
     let mut content = content(&row)?;
     let preview = if row.get_str("stage").ok() == Some("draft") {
-        content.statement_slug = content.statement_slug();
+        let slug = content.statement_slug(problem_ids::valid_new_slug).ok();
+        if content.statement_slug.is_none() {
+            content.statement_slug.clone_from(&slug);
+        }
         let id = row.get_object_id("_id").map_err(|_| BAD_DATA)?;
-        content
-            .statement_slug
-            .as_deref()
-            .filter(|slug| problem_ids::valid_slug(slug))
-            .and_then(|slug| problem_ids::candidates(id, slug).next())
+        slug.and_then(|slug| problem_ids::candidates(id, &slug).next())
             .map(|(name, _)| name)
     } else {
         None
@@ -1662,11 +1667,11 @@ async fn list(State(a): State<App>, h: HeaderMap, Query(q): Query<Page>) -> Resu
     Ok(Json(json!({"problems": results, "nextCursor": next})))
 }
 
-// verus-boundary 62f8b9699ff1e257abf521b2f7493f7d9ada9186715e70656c4e855ee6847283 Authorizes draft creation and stores the normalized content and tag aliases.
+// verus-boundary b68640cc8cfb0f91c4ad591aa28d483c4abe97a66512b9a3995d81e3c3838128 Authorizes draft creation and stores the normalized content and tag aliases.
 async fn create(State(a): State<App>, h: HeaderMap, body: Body<Content>) -> Result<Response> {
     auth::publisher(&a, &h, Method::POST, &permissions::EDIT_PROBLEMS).await?;
     let mut aliases = Vec::new();
-    let content = input(body)?.normalized(&[], &mut aliases, &[])?;
+    let content = input(body)?.normalized(&[], &mut aliases, &[], problem_ids::valid_new_slug)?;
     if let Err(error) = content.check_display("") {
         return Ok(error.into_response());
     }
@@ -1679,7 +1684,7 @@ async fn create(State(a): State<App>, h: HeaderMap, body: Body<Content>) -> Resu
 
 /// Prepare the same validated, frozen publication as the authenticated publishing
 /// endpoint. The paper worker only persists it after an attested plan is due.
-// verus-boundary 396eed704e6d15e2d18299b2bbdb4a1f4f87bdeb8bed3eadda240f7656b25090 Decodes a paper round's BSON and builds the same validated frozen publication and citation used at intake.
+// verus-boundary 5151df9b1b6fa57e08be8623fbd0fdd33531aca703f81bd0ede263ab5c5d42b2 Decodes a paper round's BSON and builds the same validated frozen publication and citation used at intake.
 pub(crate) fn paper_publication(
     input: &Document,
     round: &Document,
@@ -1690,7 +1695,7 @@ pub(crate) fn paper_publication(
     let content: Content = bson::deserialize_from_document(input.clone())
         .map_err(|_| invalid("invalid_paper_publication"))?;
     let mut aliases = Vec::new();
-    let mut content = content.normalized(&[], &mut aliases, &[])?;
+    let mut content = content.normalized(&[], &mut aliases, &[], problem_ids::valid_slug)?;
     if let Some(form) = reviewed_form {
         let tags = content.tags.as_mut().ok_or(BAD_DATA)?;
         if let Some(inherited) = resolve_form(tags, Some(form))? {
@@ -1708,7 +1713,11 @@ pub(crate) fn paper_publication(
         get(point, "locator")?,
         get(point, "quote")?
     );
-    let (_, mut frozen) = publication(content, 1, &get(round, "owner")?)
+    // Rebuild material for saved rounds even when their issued names use the old syntax.
+    let slug = content
+        .statement_slug(problem_ids::valid_new_slug)
+        .or_else(|_| content.statement_slug(problem_ids::valid_slug));
+    let (_, mut frozen) = publication(content, slug, 1, &get(round, "owner")?)
         .map_err(|_| invalid("invalid_paper_publication"))?;
     frozen
         .get_document_mut("frozen")
@@ -1813,7 +1822,7 @@ async fn edit(a: &App, filter: Document, fields: Document, id: ObjectId) -> Resu
     Err(REVISION_CONFLICT)
 }
 
-// verus-boundary e26d0de380ea1838e3c37dc3277ceb57b32c8f3fac981945c1d561e028106fbb Authorizes the draft update, normalizes incoming and stored values and saves the canonical BSON fields.
+// verus-boundary ba812233d73b8dcaaab3ec8eb6bd9674b5a89e08a7b8d21ae350a16d0ea6472e Authorizes the draft update, normalizes incoming and stored values and saves the canonical BSON fields.
 async fn save(
     State(a): State<App>,
     h: HeaderMap,
@@ -1835,6 +1844,7 @@ async fn save(
         &saved_tags,
         &mut aliases,
         &saved.references,
+        problem_ids::valid_new_slug,
     )?)?;
     write_aliases(&mut fields, &aliases)?;
     // PUT replaces draft content. Null also lets a caller return to the title-derived slug.
@@ -1959,18 +1969,15 @@ fn draft_filter(id: ObjectId, revision: i64) -> Result<Document> {
     Ok(filter)
 }
 
-// verus-boundary c8332bc907b9d903a793cb1e06f41a0b1ae182def27423eeda4d2a05273fc103 Validates the frozen proposition through Mathesis and constructs the queued BSON publication fields.
+// verus-boundary 5a8721f10d4433f4f710a7b13211b55528a782183681a6a86a91c3d97a52d70c Validates the frozen proposition through Mathesis and constructs the queued BSON publication fields.
 fn publication(
     content: Content,
+    slug: Result<String>,
     revision: i64,
     publisher: &str,
 ) -> std::result::Result<(String, Document), JsonError> {
-    let slug = content.statement_slug();
     let frozen = content.frozen()?;
-    let slug = slug.ok_or_else(|| invalid("statement_slug_required"))?;
-    if !problem_ids::valid_slug(&slug) {
-        return Err(invalid("invalid_statement_slug").into());
-    }
+    let slug = slug?;
     validate_frozen_target(&frozen, "/leanStatement")?;
     let publication = doc! {
         "statementSlug": &slug, "stage": "queued", "publishedRevision": revision,
@@ -1991,7 +1998,7 @@ fn validate_frozen_target(frozen: &Frozen, path: &str) -> std::result::Result<()
     Ok(())
 }
 
-// verus-boundary 776307f5d6ca7d1698853fd10a7d16eaf3753aa707dc8fc7efc7512893a7040d Validates the original source-form metadata before committing a new numbered publication, preserving the frozen-content diagnostics for incomplete drafts.
+// verus-boundary 31eb891ea3d2b8bd0b1eddb53ca4496922c49ce7c305ec8ae7070d12aebced28 Validates the original source-form metadata before committing a new numbered publication, preserving the frozen-content diagnostics for incomplete drafts.
 fn checked_publication(
     content: Content,
     revision: i64,
@@ -1999,12 +2006,13 @@ fn checked_publication(
 ) -> std::result::Result<(String, Document), JsonError> {
     content.check_display("")?;
     let form = resolve_form(content.tags.as_deref().unwrap_or_default(), None);
-    let result = publication(content, revision, publisher)?;
+    let slug = content.statement_slug(problem_ids::valid_new_slug);
+    let result = publication(content, slug, revision, publisher)?;
     form?;
     Ok(result)
 }
 
-// verus-boundary 94554c01cc1071f2f9b66221ebd7ebc64b20ad748eb4b8b19b68ca0dcc363f4a Resolves publisher identity and its idempotency key and atomically saves the normalized publication through the store.
+// verus-boundary e6d145097e8e0473678b9070f60543fe6015d71080923a8f02bde3ca3a1be8d1 Resolves publisher identity and its idempotency key and atomically saves the normalized publication through the store.
 async fn publish_content(
     State(a): State<App>,
     h: HeaderMap,
@@ -2017,7 +2025,7 @@ async fn publish_content(
         .filter(|key| bson::Uuid::parse_str(key).is_ok_and(|uuid| uuid.to_string() == *key))
         .ok_or(bad_key)?;
     let mut aliases = Vec::new();
-    let content = input(body)?.normalized(&[], &mut aliases, &[])?;
+    let content = input(body)?.normalized(&[], &mut aliases, &[], problem_ids::valid_slug)?;
     let digest = auth::sha256(&serde_json::to_string(&content).map_err(|_| BAD_DATA)?);
     let mut row = document(&content)?;
     write_aliases(&mut row, &aliases)?;
@@ -2030,13 +2038,15 @@ async fn publish_content(
                 .insert_publication(&publisher, key, &slug, &digest, row)
                 .await?
         }
-        // A frozen publication predating either admission contract remains replayable by exact input.
+        // Frozen publications remain replayable under the original key and normalized input.
         Err(error)
             if missing_registration
                 || matches!(
                     error.1 .0["error"].as_str(),
                     Some(
                         "source_form_required"
+                            | "invalid_statement_slug"
+                            | "statement_slug_required"
                             | "source_form_conflict"
                             | "formula_in_problem_title"
                             | "machine_provenance_in_reference"
