@@ -17,7 +17,7 @@ export function ResultTarget({ kind, target, locale, points }: {
   if (kind === 'local') return <a href={problemHref(locale, target)}>{target}</a>
   if (kind === 'external' && target.startsWith('https://')) return <a href={target} rel="noopener noreferrer" target="_blank">{target}</a>
   const index = kind === 'derived' ? points.findIndex(point => point.locator === target) : -1
-  return index >= 0 ? <a href={'#point-' + (index + 1)}>{target}</a> : <span>{target}</span>
+  return index >= 0 ? <a href={'#point-' + (index + 1)}>{points[index].locatorLabel ?? target}</a> : <span>{target}</span>
 }
 
 function ProblemPublication({ result, locale, copy }: { result: PlanResult; locale: Locale; copy: Copy }) {
@@ -62,7 +62,9 @@ function publicationText(point: PaperPoint, locale: Locale) {
   const publication = point.disposition?.publication
   const translation = record(record(publication?.translations)?.[locale])
   function field(key: 'title' | 'statement') {
-    return [translation?.[key], publication?.[key]].find((value): value is string =>
+    const hidden = key === 'title' ? point.unavailableTitles : undefined
+    return [hidden?.includes(locale) ? undefined : translation?.[key],
+      hidden?.includes('default') ? undefined : publication?.[key]].find((value): value is string =>
       typeof value === 'string' && value.trim().length > 0)
   }
   return { title: field('title'), statement: field('statement') }
@@ -97,7 +99,7 @@ function ItemReading({ point, paper, locale, copy, statement, result }: {
       </details>}
     </div>}
     {paper.canComment && <details><summary>{copy.correctPoint}</summary>
-      <SkillInvocation locale={locale} label={copy.correctPoint} prompt={paperCommentPrompt(locale, paper.id, point.locator)} />
+      <SkillInvocation locale={locale} label={copy.correctPoint} prompt={paperCommentPrompt(locale, paper.id, point.locatorLabel ? undefined : point.locator)} />
     </details>}
     {result && <Receipt result={result} paper={paper} copy={copy} locale={locale} />}
   </div>
@@ -149,8 +151,8 @@ export function PaperInventory({ paper, results, locale, copy, route, hash }: {
           <a className="inventory-permalink" href={'#' + id} aria-label={copy.itemPermalink.replace('{n}', String(number))}>#{number}</a>
           <h3><button type="button" id={heading} aria-expanded={open} aria-controls={id + '-body'}
             onClick={() => { location.hash = open ? heading : id }}>
-            <span className="inventory-item-name"><strong>{title ?? point.locator}</strong>
-              {title && <small>{point.locator}</small>}
+            <span className="inventory-item-name"><strong>{title ?? point.locatorLabel ?? point.locator}</strong>
+              {title && <small>{point.locatorLabel ?? point.locator}</small>}
             </span>
             <span className="inventory-item-meta">{copy[point.form] ?? point.form}
               {kind && <span>{copy['kind-' + kind]}</span>}

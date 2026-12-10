@@ -289,12 +289,12 @@ fn review_findings(
 }
 
 #[utoipa::path(post,path="/api/v1/papers/reviews",operation_id="reviewPaperInventory",request_body=PaperReport,security(("NyxIDProxy"=[])),responses((status=200,description="Assigned report recorded. Answer every assigned pending finding by ID on findings-v1 rounds. Earlier rounds use objectionResponse."),(status=409,description="Expired, changed or unassigned round")))]
-// verus-boundary b7d128b4dd1fdfc2fbe42b5c2dc3ef3e78b62452bd600fc3c602fa045189cd1f Authenticates a signed review, applies the verified ballot history, eligibility, budget and decision rules and atomically writes the result to MongoDB.
+// verus-boundary 54ccbabdec23ada781d1cabc9905f6f36bffc991b8e626c15815a691db0a613c Authenticates a signed review, applies the verified ballot history, eligibility, budget and decision rules and atomically writes the result to MongoDB.
 async fn review(
     State(a): State<App>,
     h: HeaderMap,
     Json(report): Json<PaperReport>,
-) -> Result<Json<Value>> {
+) -> Result<Response> {
     let key = principal(&a, &h, true).await?;
     let rounds = collection(&a).await?;
     let oid = parse_id(&report.paper_id)?;
@@ -317,7 +317,7 @@ async fn review(
                 if row.get_str("decisionWork").ok() == Some("select") {
                     decision::apply(&a, oid).await?;
                 }
-                return Ok(Json(json!({"recorded":true})));
+                return Ok(Json(json!({"recorded":true})).into_response());
             }
             publication_policy::PaperVoteHistory::Conflict => return Err(STALE),
             publication_policy::PaperVoteHistory::New(count) => count,
@@ -364,6 +364,9 @@ async fn review(
         }
         if !response_allowed {
             return Err(BAD);
+        }
+        if let Err(error) = report.check_display() {
+            return Ok(error.into_response());
         }
         let required = threshold(&row)?;
         let frozen = text_field(&row, "sourceSha256")?;
@@ -550,7 +553,7 @@ async fn review(
             } else {
                 summer::tracing::info!(event="paper_review_state", round_id=%oid,status=%saved_status,approvals,threshold=required);
             }
-            return Ok(Json(json!({"recorded":true})));
+            return Ok(Json(json!({"recorded":true})).into_response());
         }
     }
 }

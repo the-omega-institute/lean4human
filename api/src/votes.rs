@@ -4,7 +4,7 @@ use crate::snapshots::{PeriodicSnapshot, SnapshotSource};
 use crate::{
     auth::{verified_browser_session, VerifiedBrowserSession},
     problems::{
-        catalog_collation, problem_identifier_filter, public_problem_id, ready, translated,
+        catalog_collation, problem_identifier_filter, public_problem_id, ready,
         translated_subjects, Literature, Subjects,
     },
 };
@@ -412,7 +412,7 @@ struct HotRow {
 
 #[derive(Deserialize)]
 struct HotDisplay {
-    title: String,
+    title: Vec<Option<String>>,
     #[serde(flatten)]
     subjects: Subjects,
 }
@@ -472,7 +472,7 @@ async fn ranked_problems(
             (
                 code.clone(),
                 doc! {
-                    "title": translated(code, "title", "$title"),
+                    "title": problems::plain_candidates(code, "title", "$title"),
                     "subjectKeys": {"$ifNull": ["$subjects", []]},
                     "subjects": translated_subjects(code)
                 }
@@ -547,7 +547,7 @@ impl RankedProblem {
                 HotProblem {
                     problem_id: problem_id.clone(),
                     published_at: row.published_at,
-                    title: display.title,
+                    title: problems::plain_label(&display.title, &problem_id),
                     subjects: display.subjects,
                     tags,
                     vote_count: row.vote_count,
@@ -650,12 +650,23 @@ impl Message<GetHot> for HotProblemsBoard {
     }
 }
 
-// verus-boundary 2df3e8b90bd9c26b8b9d3ec7353151f8b8a0dc36547a0fbd672363a9d7429192 Copy the verified hot_limit prefix into the requested locale, preserving MongoDB ordering fields for the account overlay.
+// verus-boundary f9f55c81bbef77b38c10d74b448ee284a0df244d53f3c5a222c3b9db88b31f93 Copy the verified hot_limit prefix into the requested locale, preserving MongoDB ordering fields for the account overlay.
 fn localized_hot(rows: &[RankedProblem], locale: &str) -> Result<Vec<HotProblem>> {
     rows.iter()
         .take(hot_limit())
         .map(|row| {
             let mut problem = row.localized.get(locale).ok_or(UNAVAILABLE)?.clone();
+            // Shared snapshots may predate display-field validation.
+            if crate::publishing::readable_plain(&problem.title).is_none() {
+                problem.title = display_locales(locale)
+                    .filter_map(|code| row.localized.get(code))
+                    .find_map(|entry| crate::publishing::readable_plain(&entry.title))
+                    .unwrap_or(&row.problem_id)
+                    .to_owned();
+            }
+            problem.subjects = problem.subjects.public();
+            problem.tags.retain_mut(problems::public_tag);
+            problem.literature.public_text();
             problem.vote_count = row.vote_count;
             problem.published_at = row.published_at;
             Ok(problem)
@@ -689,7 +700,7 @@ impl Message<RecordVote> for HotProblemsBoard {
         else {
             return;
         };
-        if vote.vote_count <= snapshot.problems[index].vote_count {
+        if !policy::portal::new_hot_count(snapshot.problems[index].vote_count, vote.vote_count) {
             return;
         }
         let mut row = snapshot.problems.remove(index);
@@ -698,7 +709,7 @@ impl Message<RecordVote> for HotProblemsBoard {
             .problems
             .partition_point(|other| other.compare(&row).is_lt());
         snapshot.problems.insert(slot, row);
-        if slot < hot_limit() {
+        if policy::portal::visible_hot_slot(slot) {
             self.publish_hot();
         }
     }
@@ -716,14 +727,10 @@ impl Message<MarkResolved> for HotProblemsBoard {
         if let Some(changes) = &mut self.during_refresh {
             changes.insert(resolved.problem_id.clone(), None);
         }
-        if let Some(snapshot) = self.latest_mut() {
-            let old_len = snapshot.problems.len();
-            snapshot
-                .problems
-                .retain(|row| row.problem_id != resolved.problem_id);
-            if snapshot.problems.len() != old_len {
-                self.publish_hot();
-            }
+        let Some(snapshot) = self.latest_mut() else { return; };
+        if let Some(slot) = snapshot.problems.iter().position(|row| row.problem_id == resolved.problem_id) {
+            snapshot.problems.remove(slot);
+            if policy::portal::visible_hot_slot(slot) { self.publish_hot(); }
         }
     }
 }
