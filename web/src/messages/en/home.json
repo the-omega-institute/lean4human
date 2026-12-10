@@ -1,7 +1,6 @@
 {
   "title": "Frontier veins",
   "intro": "Whole papers are charted item by item in source order and re-checked by randomly assigned anonymous reviewers. Propositions that need their own home are frozen in a Lean repository. Prove P or ¬P, pass the offline kernel check, merge first, and your GitHub name is inscribed on that proposition for good.",
-  "catalog": "Explore open propositions",
   "signIn": "Sign in to vote",
   "sessionError": "Could not check your sign-in status.",
   "retry": "Try again",
