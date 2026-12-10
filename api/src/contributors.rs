@@ -159,19 +159,25 @@ impl ContributorProfiles {
         }
     }
 
-    // verus-boundary 7a171d4b6d611fa9050387dad27afeb5c87d0632b7f842775fa9305d95006a80 Read a published MongoDB revision and apply profile_cache_hit and profile_cache_admit around an independent author query.
+    // verus-boundary 825865db187270df5542cd97be0a851d8254ca0864a63a8c6c560cf1c0235fef Read a published MongoDB revision and apply profile_cache_hit and profile_cache_admit around an independent author query.
     async fn lookup(
         &self,
         github_id: &str,
         started: Instant,
     ) -> Result<(Arc<ContributorIndex>, bool)> {
         let stamp = honors_projection::stamp(&self.store).await.ok().flatten();
-        if let Some(entry) = self.profiles.lock().await.get(github_id) {
-            if crate::catalog_policy::portal::profile_cache_hit(
-                stamp == Some(entry.stamp),
-                entry.started.elapsed() < PROFILE_TTL,
-            ) {
-                return Ok((entry.index.clone(), true));
+        {
+            let mut profiles = self.profiles.lock().await;
+            if let Some(entry) = profiles.get(github_id) {
+                if crate::catalog_policy::portal::profile_cache_hit(
+                    stamp == Some(entry.stamp),
+                    entry.started.elapsed() < PROFILE_TTL,
+                ) {
+                    return Ok((entry.index.clone(), true));
+                }
+                if entry.started <= started {
+                    profiles.remove(github_id);
+                }
             }
         }
 

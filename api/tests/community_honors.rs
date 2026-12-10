@@ -853,6 +853,23 @@ async fn contributor_cache_evicts_one_author_and_preserves_private_receipts() {
     assert_eq!(profiles.read("45").await.unwrap().works.len(), 1);
     assert!(Arc::ptr_eq(&first, &profiles.read("42").await.unwrap()));
     assert!(!Arc::ptr_eq(&second, &profiles.read("43").await.unwrap()));
+
+    db.collection::<Document>("proofProblems")
+        .update_one(
+            doc! {"problemId":OTHER_FORM},
+            doc! {"$unset":{"acceptedSolution":""}},
+        )
+        .await
+        .unwrap();
+    app.store
+        .honors_projection
+        .update(&app.store, OTHER_FORM)
+        .await
+        .unwrap();
+    let refreshed = profiles.read("42").await.unwrap();
+    assert!(profiles.read("43").await.unwrap().works.is_empty());
+    assert_eq!(profiles.read("45").await.unwrap().works.len(), 1);
+    assert!(Arc::ptr_eq(&refreshed, &profiles.read("42").await.unwrap()));
     db.drop().await.unwrap();
 }
 
