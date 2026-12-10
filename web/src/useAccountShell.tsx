@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
 import { AccountMenu } from './AccountMenu'
-import type { HeaderMenus } from './HeaderMenu'
 import { Account } from './AccountPage'
 import { PermissionGuide } from './PermissionGuide'
 import { PermissionsPage } from './PermissionsPage'
@@ -9,8 +8,9 @@ import type { Locale } from './locale'
 import { messages } from './messages'
 import { useBrowserAccount } from './useBrowserAccount'
 
-export function useAccountShell(page: string, locale: Locale, config: AppConfig | null, menus: HeaderMenus, showService = true) {
-  const account = useBrowserAccount(menus.open === 'account' || page === 'account')
+export function useAccountShell(page: string, locale: Locale, config: AppConfig | null, showService = true) {
+  const [menuOpen, setMenuOpen] = useState(false)
+  const account = useBrowserAccount(menuOpen || page === 'account')
   const [serviceChatOwner, setServiceChatOwner] = useState<string | null>(null)
   const subject = account.session?.user?.subject ?? null
   const serviceChat = Boolean(account.session?.hostedNyxID && subject && subject === serviceChatOwner && config?.agentService)
@@ -34,7 +34,7 @@ export function useAccountShell(page: string, locale: Locale, config: AppConfig 
 
   const menu = <AccountMenu account={account} label={messages(locale, 'shell').account} locale={locale}
     page={page} atService={atService}
-    showService={showService} menus={menus} />
+    showService={showService} onOpenChange={setMenuOpen} />
 
   let content = null
   let title: string | undefined
