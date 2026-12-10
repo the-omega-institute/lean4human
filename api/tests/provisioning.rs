@@ -449,17 +449,22 @@ pub(crate) async fn mock_github(
             if mock.initial_tree_unavailable {
                 return StatusCode::CONFLICT.into_response();
             }
+            let (head, observed_tree, delay) = mock.target.branch_readback();
             let tree = if mock.replace_tree {
                 OTHER_TREE
             } else {
-                mock.target.tree()
+                observed_tree
             };
             let parents = if mock.has_parent {
                 vec![json!({"sha": TEMPLATE_COMMIT})]
             } else {
                 vec![]
             };
-            Json(commit(mock.target.head(), tree, parents)).into_response()
+            drop(mock);
+            if !delay.is_zero() {
+                tokio::time::sleep(delay).await;
+            }
+            Json(commit(head, tree, parents)).into_response()
         }
         (_, p) if p == format!("/repos/lean4human/{name}/pages") => {
             assert_eq!(auth, "Bearer mock-pages-token");

@@ -1577,6 +1577,80 @@ impl<'a> ReadSession<'a> {
         .await
     }
 
+    // verus-boundary a82f4706bd7b91507c952448a4450cb53a5a0cb9ebec0d38bba0b41bd02f613f Reads the branch under a single Tokio deadline, applies the verified visibility retry schedule and confirms the returned commit with scoped ancestry.
+    pub(super) async fn confirm_target_commit(
+        &self,
+        repository: &Repository,
+        stage: &str,
+        parent: &str,
+        created: &str,
+    ) -> Result<Commit, Failure> {
+        use crate::repository_policy::{
+            branch_visibility_retry_offset_ms, target_commit_confirmed,
+        };
+        let error = FailureCode::TargetInitializationUnconfirmed;
+        let started = Instant::now();
+        let deadline = started + REQUEST_TIMEOUT;
+        let mut scheduled = started;
+        let mut last_head = None;
+        let mut retry = 0;
+        let log_failure = |observed: Option<&str>, reason: &str| {
+            log_target_commit_failure(repository, stage, parent, created, observed, reason);
+        };
+        loop {
+            let read = async {
+                tokio::time::sleep_until(scheduled).await;
+                self.initial_commit(repository).await
+            };
+            let commit = tokio::select! {
+                biased;
+                _ = tokio::time::sleep_until(deadline) => {
+                    log_failure(last_head.as_deref(), "readback_deadline");
+                    return Err(error.into());
+                },
+                result = read => result.inspect_err(|_| {
+                    log_failure(last_head.as_deref(), "branch_read");
+                })?,
+            };
+            let distinct_write = created != parent;
+            let advanced = commit.sha != parent;
+            if let Some(offset) =
+                branch_visibility_retry_offset_ms(distinct_write && !advanced, retry)
+            {
+                last_head = Some(commit.sha);
+                scheduled = started + Duration::from_millis(offset);
+                retry += 1;
+                continue;
+            }
+            let includes_write = if distinct_write && advanced {
+                tokio::select! {
+                    biased;
+                    _ = tokio::time::sleep_until(deadline) => {
+                        log_failure(Some(&commit.sha), "ancestry_deadline");
+                        return Err(error.into());
+                    },
+                    result = self.ancestor(repository, created, &commit.sha) => {
+                        result.inspect_err(|_| log_failure(Some(&commit.sha), "ancestry_read"))?
+                    },
+                }
+            } else {
+                false
+            };
+            if target_commit_confirmed(distinct_write, advanced, includes_write) {
+                return Ok(commit);
+            }
+            let reason = if !distinct_write {
+                "write_returned_parent"
+            } else if !advanced {
+                "old_head_retry_exhausted"
+            } else {
+                "unrelated_head"
+            };
+            log_failure(Some(&commit.sha), reason);
+            return Err(error.into());
+        }
+    }
+
     // verus-boundary 9635cb41f42945e37c7ad1828ee7a92f8efdf935507576e9f18063a613ee4814 Schedules the verified initial_commit_retry_offset_ms through Tokio under the shared GitHub deadline.
     pub(super) async fn initial_commit_after_creation(
         &self,
@@ -1618,6 +1692,27 @@ impl<'a> ReadSession<'a> {
         }
         result
     }
+}
+
+// verus-boundary 613c9b78277e38140714a999703fc5702d58a6707b40e3cac56d3bd10ba0b6fc Reports the scoped repository and fixed commit identities without recording publication contents or credentials.
+pub(super) fn log_target_commit_failure(
+    repository: &Repository,
+    stage: &str,
+    parent: &str,
+    created: &str,
+    observed: Option<&str>,
+    reason: &str,
+) {
+    tracing::warn!(
+        event = "github_target_commit_unconfirmed",
+        repository_id = repository.id,
+        repository = repository.full_name.as_str(),
+        stage,
+        parent_sha = parent,
+        expected_sha = created,
+        observed_sha = observed,
+        reason,
+    );
 }
 
 impl Session<'_> {

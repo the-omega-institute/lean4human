@@ -1,7 +1,7 @@
 use super::github::RequestBuilder;
 use super::github::{
-    decode, read, send, valid_sha, Commit, Failure, FailureCode, ReadSession, Repository,
-    ResponseDiagnostics, Session, TEMPLATE,
+    decode, log_target_commit_failure, read, send, valid_sha, Commit, Failure, FailureCode,
+    ReadSession, Repository, ResponseDiagnostics, Session, TEMPLATE,
 };
 use super::VerifiedRepository;
 use crate::proofs::Checker;
@@ -517,7 +517,7 @@ pub(super) async fn read_review_workspace(
     .await
 }
 
-// verus-boundary a7c7e3b67bebf73858b38f1f72919a24e4935d9b523ad4c586ec9084b138489b Reconciles the template registry, publication files and immutable GitHub revisions before submitting an initialization commit.
+// verus-boundary 9f5cffb058dff0152c09a530c6283751c58927902a41b8c71002b41ccca90f58 Reconciles pinned template files, submits the preparation CAS and verifies its observed commit and publication contents.
 pub(super) async fn initialize(
     session: &Session<'_>,
     repository: &Repository,
@@ -661,30 +661,34 @@ pub(super) async fn initialize(
     let created = session
         .commit_target_preparation(repository, &parent.sha, additions)
         .await?;
-    let commit = reader.initial_commit(repository).await?;
+    let commit =
+        Box::pin(reader.confirm_target_commit(repository, "preparation", &parent.sha, &created))
+            .await?;
     let head = &commit.sha;
-    require(
-        *head != parent.sha,
-        FailureCode::TargetInitializationUnconfirmed,
-    )?;
-    require(
-        ancestor(reader, repository, &created, head).await?,
-        WORKSPACE,
-    )?;
-    let registry = rebound_registry(reader, repository, initial, head, &rebound, &answers).await?;
-    require(
-        publication_additions(
-            reader,
+    let log_failure = |reason| {
+        log_target_commit_failure(
             repository,
-            verified,
-            &commit,
-            &inputs,
-            &original_guide,
-        )
-        .await?
-        .is_empty(),
-        WORKSPACE,
-    )?;
+            "preparation",
+            &parent.sha,
+            &created,
+            Some(head),
+            reason,
+        );
+    };
+    let registry = rebound_registry(reader, repository, initial, head, &rebound, &answers)
+        .await
+        .inspect_err(|_| log_failure("registry_readback"))?;
+    publication_additions(
+        reader,
+        repository,
+        verified,
+        &commit,
+        &inputs,
+        &original_guide,
+    )
+    .await
+    .and_then(|additions| require(additions.is_empty(), WORKSPACE))
+    .inspect_err(|_| log_failure("publication_readback"))?;
     Ok(Workspace {
         publication_commit: saved_publication.unwrap_or(&created).to_owned(),
         head: commit.sha,
@@ -725,7 +729,7 @@ pub(super) async fn register(
     commit_registration(session, repository, workspace, lean).await
 }
 
-// verus-boundary 2d6e299865284aa40a8538f27ed918c1178afa19be19021f0bb3c73472f50810 Serializes the changed registry and Lean file and commits them against the expected branch head.
+// verus-boundary f615b3bddb1782700d6a1d8517326610d36897ec6c1b73601fbec7c4ead9ecf2 Commits the registry against the expected branch head and verifies its observed commit, registry and Lean bytes.
 async fn commit_registration(
     session: &Session<'_>,
     repository: &Repository,
@@ -734,31 +738,44 @@ async fn commit_registration(
 ) -> Result<Workspace, Failure> {
     let mut bytes = serde_json::to_vec_pretty(&workspace.registry).map_err(|_| WORKSPACE)?;
     bytes.push(b'\n');
-    session
+    let created = session
         .commit_target_preparation(
             repository,
             &workspace.head,
             vec![addition(REGISTRY, &bytes)],
         )
         .await?;
-    let commit = session.reader.initial_commit(repository).await?;
-    let (descended, registry, target) = tokio::try_join!(
-        ancestor(&session.reader, repository, &workspace.head, &commit.sha),
+    let commit = Box::pin(session.reader.confirm_target_commit(
+        repository,
+        "registration",
+        &workspace.head,
+        &created,
+    ))
+    .await?;
+    let log_failure = |reason| {
+        log_target_commit_failure(
+            repository,
+            "registration",
+            &workspace.head,
+            &created,
+            Some(&commit.sha),
+            reason,
+        );
+    };
+    let (registry, target) = tokio::try_join!(
         file(&session.reader, repository, REGISTRY, &commit.sha),
         file(&session.reader, repository, TARGET_LEAN, &commit.sha),
-    )?;
-    require(
-        commit.sha != workspace.head && descended,
-        FailureCode::TargetInitializationUnconfirmed,
-    )?;
-    require(
-        serde_json::from_slice::<Value>(&registry).map_err(|_| WORKSPACE)? == workspace.registry,
-        WORKSPACE,
-    )?;
+    )
+    .inspect_err(|_| log_failure("content_read"))?;
+    serde_json::from_slice::<Value>(&registry)
+        .map_err(|_| Failure::from(WORKSPACE))
+        .and_then(|registry| require(registry == workspace.registry, WORKSPACE))
+        .inspect_err(|_| log_failure("registry_readback"))?;
     require(
         target == lean.as_bytes(),
         FailureCode::TargetPropositionMismatch,
-    )?;
+    )
+    .inspect_err(|_| log_failure("target_readback"))?;
     workspace.head = commit.sha;
     Ok(workspace)
 }
