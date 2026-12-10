@@ -532,6 +532,61 @@ async fn organization_service_account_grant_and_revocation() {
         crate::auth::sha256(&bytes),
         submitted.get_str("publicationDigest").unwrap()
     );
+    let mut discarded_subject = direct_content.clone();
+    discarded_subject["subjects"] = json!(["$x$"]);
+    let rejected = expect(&app, M::POST, PUBLICATIONS, &direct, discarded_subject, 400).await;
+    assert_eq!(rejected["path"], "/subjects/0");
+    let mut legacy_reference = direct_content.clone();
+    legacy_reference["references"][0]["locator"] =
+        json!(r"Section II, page 3, for all $U\rho U^\dagger$.");
+    let rejected = expect(
+        &app,
+        M::POST,
+        PUBLICATIONS,
+        &legacy_headers,
+        legacy_reference.clone(),
+        400,
+    )
+    .await;
+    assert_eq!(rejected["error"], "formula_in_plain_text");
+    assert_eq!(rejected["path"], "/references/0/locator");
+    let mut normalized_reference: Value = serde_json::from_str(&bytes).unwrap();
+    normalized_reference["references"][0]["locator"] =
+        legacy_reference["references"][0]["locator"].clone();
+    let old_typed: crate::publishing::Content =
+        serde_json::from_value(normalized_reference).unwrap();
+    let mut old = submitted.clone();
+    old.extend(doc! {
+        "_id":legacy_id,"problemId":historical_name,"problemIdPrefix":"legacy-test-prefix",
+        "publicationRequest":namespace.to_string(),
+        "publicationDigest":crate::auth::sha256(&serde_json::to_string(&old_typed).unwrap()),
+    });
+    old.get_array_mut("references").unwrap()[0]
+        .as_document_mut()
+        .unwrap()
+        .insert(
+            "locator",
+            legacy_reference["references"][0]["locator"]
+                .as_str()
+                .unwrap(),
+        );
+    problems.insert_one(old).await.unwrap();
+    let replayed = expect(
+        &app,
+        M::POST,
+        PUBLICATIONS,
+        &legacy_headers,
+        legacy_reference.clone(),
+        200,
+    )
+    .await;
+    assert_eq!(replayed["id"], legacy_id.to_hex());
+    assert_eq!(
+        replayed["content"]["references"][0]["locator"],
+        legacy_reference["references"][0]["locator"]
+    );
+    problems.delete_one(doc! {"_id":legacy_id}).await.unwrap();
+
     let old_bytes = bytes.replace("VelocityFromTwoObservations", historical_slug);
     let mut historical_input = direct_content.clone();
     historical_input["statementSlug"] = json!(historical_slug);

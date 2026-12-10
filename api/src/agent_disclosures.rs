@@ -11,19 +11,23 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::OnceCell;
 use utoipa::{OpenApi, ToSchema};
 use uuid::Uuid;
+use validator::Validate;
 
 const INVALID: ApiError = ApiError(StatusCode::BAD_REQUEST, "invalid_agent_disclosure");
 const BAD_RECORD: ApiError = ApiError(StatusCode::SERVICE_UNAVAILABLE, "invalid_disclosure_record");
 
-#[derive(Debug, Deserialize, Serialize, ToSchema)]
+#[derive(Debug, Deserialize, Serialize, ToSchema, Validate)]
 #[serde(deny_unknown_fields)]
 struct AgentWork {
     #[schema(min_length = 1, max_length = 32)]
+    #[validate(custom(function = "publishing::plain_text"))]
     tool: String,
     /// Actual model identifier supplied by the runtime or invocation configuration.
     #[schema(min_length = 1, max_length = 64)]
+    #[validate(custom(function = "publishing::plain_text"))]
     model: String,
     #[schema(min_length = 1, max_length = 80)]
+    #[validate(custom(function = "publishing::plain_text"))]
     role: String,
 }
 #[derive(Deserialize, Serialize, ToSchema)]
@@ -111,6 +115,21 @@ fn roster(value: Option<Value>) -> Result<InlineAgentDisclosure> {
         }
     }
     serde_json::from_value(raw).map_err(|_| INVALID)
+}
+
+impl InlineAgentDisclosure {
+    // verus-boundary bb8c1b7f86f9327ca67fc1c11ed60eb1f95cd59e7af8b94b6a2eca575250e028 Maps authenticated agent roster entries to the verified plain-text validator and their HTTP JSON pointers.
+    fn check_display(&self) -> std::result::Result<(), JsonError> {
+        for (index, agent) in self.agents.iter().enumerate() {
+            if let Err(errors) = agent.validate() {
+                if let Some(field) = errors.field_errors().keys().min() {
+                    let path = format!("/agentDisclosure/agents/{index}/{field}");
+                    return Err(publishing::formula_field_error(&path));
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 struct Submission {
@@ -240,7 +259,7 @@ async fn complete(app: &App, key: &Document, id: &str, response: Response) -> Re
     Response::from_parts(parts, Body::from(body))
 }
 
-// verus-boundary c67e6d755ae6cd1cbb77191db29771ee9f9bff67e05bd375bd53f2557f874d1c Strips the server-only handle from incoming headers, decodes the inline HTTP envelope, scopes its authenticated MongoDB write and returns the business response.
+// verus-boundary cfd6b75acb1a8d4cf7e6b336bbbcc80e1b15cc31771eec1ddeebd44384c66e1d Strips the server-only handle from incoming headers, decodes the inline HTTP envelope, scopes its authenticated MongoDB write and returns the business response.
 pub(super) async fn submission(State(app): State<App>, mut req: Request, next: Next) -> Response {
     req.headers_mut().remove(REQUEST_CONTEXT);
     let method = req.method().clone();
@@ -296,6 +315,15 @@ pub(super) async fn submission(State(app): State<App>, mut req: Request, next: N
     } else {
         bytes
     };
+    let declaration = roster(supplied);
+    if let Ok(rows) = &declaration {
+        if let Err(error) = rows.check_display() {
+            return match auth::disclosure_principal(&app, &parts.headers, &method).await {
+                Ok(_) => error.into_response(),
+                Err(auth_error) => auth_error.into_response(),
+            };
+        }
+    }
     let id = parts
         .extensions
         .get::<Uuid>()
@@ -307,7 +335,7 @@ pub(super) async fn submission(State(app): State<App>, mut req: Request, next: N
         area,
         path: parts.uri.path().into(),
         digest: digest(&business),
-        declaration: roster(supplied),
+        declaration,
         key: OnceCell::new(),
     });
     parts.headers.remove(axum::http::header::CONTENT_LENGTH);

@@ -11,7 +11,7 @@ const disposition = z.object({
   publication: jsonObject.optional(), proposal: jsonObject.optional(),
 })
 const point = z.object({
-  locator: text, quote: text, statement: text,
+  locator: text, locatorLabel: optionalText, unavailableTitles: z.array(text).optional(), quote: text, statement: text,
   form: z.enum(['proved-in-source', 'conjecture', 'open-question', 'definition', 'other']),
   disposition: disposition.optional(),
   reviewMaterial: z.object({ manuscript: text, sourceDigest: text, lean: text, targetDigest: text }).optional(),
@@ -29,7 +29,7 @@ const history = z.object({
   }).nullable(),
   milestones: z.array(z.object({ status: text, at: text })),
 })
-const finding = z.object({ locator: text, evidence: text })
+const finding = z.object({ locator: text, locatorLabel: optionalText, evidence: text })
 const findingResult = finding.extend({
   claim: text, status: z.enum(['pending', 'confirmed', 'dismissed']), resolutionEvidence: text.nullish(),
 })
@@ -61,7 +61,7 @@ export const personalPaperList = paperList.extend({
 })
 const version = summary.extend({ contributor: optionalText, submittedAt: optionalText, supersedes: optionalText })
 export const versionList = paperList.extend({ papers: z.array(version) })
-export const paperComment = z.object({ id: text, message: text, locator: text.nullish(), createdAt: text, contributor: text })
+export const paperComment = z.object({ id: text, message: text, locator: text.nullish(), locatorLabel: optionalText, createdAt: text, contributor: text })
 export const commentList = z.object({ comments: z.array(paperComment), nextCursor: text.nullable() })
 
 const credit = z.object({

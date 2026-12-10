@@ -252,6 +252,14 @@ async fn seed_proofs(db: &mongodb::Database) {
     pairs[0]
         .1
         .insert("pullRequestCreatedAt", "2026-12-09T04:00:00z");
+    // These published titles predate validation of public display fields.
+    pairs[1]
+        .0
+        .get_document_mut("translations")
+        .unwrap()
+        .get_document_mut("en")
+        .unwrap()
+        .insert("title", r"old $x^2$");
     pairs[2].0.insert(
         "translations",
         doc! {"en":{"title":""},"zh":{"title":" \t"}},
@@ -364,6 +372,8 @@ async fn public_honors_share_the_verified_receipts_and_page_stably() {
     );
     assert_eq!(highlights[0]["proofSha"], "b".repeat(40));
     assert_eq!(highlights[0]["pullRequestNumber"], "42");
+    assert!(highlights[1].get("titleEn").is_none());
+    assert_eq!(highlights[1]["titleZh"], "中文题名");
     assert!(highlights[2].get("titleEn").is_none());
     assert!(highlights[2].get("titleZh").is_none());
 
@@ -467,6 +477,7 @@ async fn public_honors_share_the_verified_receipts_and_page_stably() {
         "2026-12-09T04:00:00Z"
     );
     assert_eq!(first["works"][1]["problemId"], OPEN);
+    assert_eq!(first["works"][1]["title"], "Proof problem");
     assert_eq!(first["works"][1]["status"], "disproved");
     assert_eq!(first["works"][1]["category"], "open-resolution");
     assert!(!first.to_string().contains("private-proof-marker"));
@@ -716,6 +727,7 @@ async fn private_honors_preserve_paper_balance_and_dated_receipt_privacy() {
     assert_eq!(contributions[0]["category"], "formalization");
     assert_eq!(contributions[1]["verdict"], "disproved");
     assert_eq!(contributions[1]["category"], "open-resolution");
+    assert_eq!(contributions[1]["problemTitle"], "Proof problem");
     assert_eq!(contributions[2]["category"], "uncategorized");
     db.drop().await.unwrap();
 }

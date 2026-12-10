@@ -80,7 +80,11 @@ fn inventory(digit: char) -> Value {
 fn ballot(task: &Value) -> Value {
     let paper = &task["paper"];
     let checks:Vec<Value>=paper["points"].as_array().unwrap().iter().map(|p|
-        json!({"locator":p["locator"],"faithful":true,"evidence":"Compared source page 3 with the referenced result.","disposition":p["disposition"]})).collect();
+        {
+            let mut disposition = p["disposition"].clone();
+            disposition["reason"] = json!("Independently compared the stated conclusion.");
+            json!({"locator":p["locator"],"faithful":true,"evidence":"Compared source page 3 with the referenced result.","disposition":disposition})
+        }).collect();
     json!({"paperId":paper["id"],"assignmentId":task["assignmentId"],"sourceSha256":paper["sourceSha256"],"complete":true,"coverage":"Read sections 1–4 and appendix A.","checks":checks})
 }
 async fn claim(app: &App, who: &str) -> Value {
@@ -455,6 +459,24 @@ async fn active_last_seat_and_legacy_ticket_retain_one_final_decision() {
 #[ignore = "requires TEST_MONGODB_URI"]
 async fn assignment_binds_the_round_and_principal_and_requires_three_reports() {
     let (app, _server) = fixture().await;
+    for path in [
+        "/title",
+        "/points/0/locator",
+        "/points/1/disposition/target",
+    ] {
+        let mut draft = inventory('a');
+        *draft.pointer_mut(path).unwrap() = json!("$x$");
+        let error = expect(
+            &app,
+            M::POST,
+            PAPERS,
+            &browser(&app, "owner", None),
+            draft,
+            400,
+        )
+        .await;
+        assert_eq!(error["path"], path);
+    }
     let paper = create(&app, "owner", 'a').await;
     assert!(claim(&app, "owner").await["paper"].is_null());
     expect(
@@ -479,6 +501,18 @@ async fn assignment_binds_the_round_and_principal_and_requires_three_reports() {
     );
     assert!(task["paper"].get("votes").is_none());
     let a = ballot(task);
+    for path in [
+        "/coverage",
+        "/checks/0/evidence",
+        "/checks/0/locator",
+        "/checks/0/disposition/reason",
+        "/checks/0/disposition/searchEvidence",
+    ] {
+        let mut invalid = a.clone();
+        *invalid.pointer_mut(path).unwrap() = json!("$x$");
+        let error = expect(&app, M::POST, CAST, &agent("alice"), invalid, 400).await;
+        assert_eq!(error["path"], path);
+    }
     expect(&app, M::POST, CAST, &agent("someone"), a.clone(), 409).await;
     let mut wrong = a.clone();
     wrong["assignmentId"] = json!("copied-other-assignment");
@@ -628,6 +662,29 @@ async fn public_catalogue_reads_delivery_stages_and_earlier_source_inventories()
         legacy["points"][0]["statement"],
         paper["points"][0]["statement"]
     );
+    rounds
+        .update_one(
+            doc! {"_id":oid},
+            doc! {"$set":{"title":"$H$","points.0.locator":"$n$","points.0.quote":"$n=2$"}},
+        )
+        .await
+        .unwrap();
+    let public = expect(&app, M::GET, &endpoint, &HeaderMap::new(), Value::Null, 200).await;
+    assert_eq!(public["title"], paper["sourceUrl"]);
+    assert_eq!(public["points"][0]["locator"], "$n$");
+    assert_eq!(public["points"][0]["locatorLabel"], "#1");
+    assert_eq!(public["points"][0]["quote"], "$n=2$");
+    let original = expect(
+        &app,
+        M::GET,
+        &endpoint,
+        &browser(&app, "owner", None),
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(original["title"], "$H$");
+    assert!(original["points"][0].get("locatorLabel").is_none());
     app.store.db.drop().await.unwrap();
 }
 
@@ -867,8 +924,8 @@ async fn concurrent_finding_referees_can_only_decide_their_assigned_ids() {
         let mut report = ballot(task);
         report["complete"] = json!(false);
         report["responses"] = json!([dismissed, unknown]);
-        report["findings"] = json!([{"locator":"Theorem 2","claim":"Requires x > 0",
-            "evidence":"The proof uses x = 0 but the theorem assumes strict positivity."}]);
+        report["findings"] = json!([{"locator":"Theorem 2","claim":"Requires strict positivity",
+            "evidence":"The proof uses $x = 0$ but the theorem assumes strict positivity."}]);
         report
     };
     for invalid in [
@@ -898,7 +955,7 @@ async fn concurrent_finding_referees_can_only_decide_their_assigned_ids() {
     let pending = independent["pendingFindings"].as_array().unwrap();
     assert_eq!(pending.len(), 2);
     assert_eq!(pending[0]["claim"], "Dependency missing");
-    assert_eq!(pending[1]["claim"], "Requires x > 0");
+    assert_eq!(pending[1]["claim"], "Requires strict positivity");
     let mut final_report = ballot(&independent);
     final_report["complete"] = json!(false);
     final_report["responses"] = json!([
@@ -1069,6 +1126,10 @@ async fn sanctions_require_specific_evidence_and_are_appealable_from_a_banned_ac
     let owner = browser(&app, "owner", None);
     let complaint = json!({"reason":"Identified a fabricated quotation","evidence":"Section 2, p. 4 has a different theorem."});
     let concerns = format!("/api/v1/papers/{id}/concerns");
+    let mut invalid = complaint.clone();
+    invalid["reason"] = json!("$x$");
+    let error = expect(&app, M::POST, &concerns, &owner, invalid, 400).await;
+    assert_eq!(error["path"], "/reason");
     let first = expect(&app, M::POST, &concerns, &owner, complaint.clone(), 200).await;
     let replay = expect(&app, M::POST, &concerns, &owner, complaint, 200).await;
     assert_eq!(first["id"], replay["id"]);
@@ -1196,7 +1257,7 @@ async fn reasoned_refutation_can_release_a_round_and_only_effective_reports_earn
     let task = claim(&app, "referee").await;
     let mut rebuttal = ballot(&task);
     rebuttal["responses"] = json!([{"id":task["pendingFindings"][0]["id"], "verdict":"dismissed",
-        "evidence":"Page 7 restates Prop. 1 with n=2 and is present as Cor. 2"}]);
+        "evidence":"Page 7 restates Prop. 1 with $n=2$ and is present as Cor. 2"}]);
     expect(&app, M::POST, CAST, &agent("referee"), rebuttal, 200).await;
     for who in ["third", "fourth"] {
         let assigned = claim(&app, who).await;
@@ -1260,6 +1321,10 @@ async fn attributed_corrections_are_bound_to_the_parent_and_awarded_once() {
         400,
     )
     .await;
+    let mut invalid = comment.clone();
+    invalid["message"] = json!("$x$");
+    let error = expect(&app, M::POST, &path, &agent("reader"), invalid, 400).await;
+    assert_eq!(error["path"], "/message");
     let posted = expect(&app, M::POST, &path, &agent("reader"), comment.clone(), 200).await;
     assert_eq!(
         posted,
