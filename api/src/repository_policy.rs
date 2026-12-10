@@ -838,12 +838,18 @@ verus! {
             || (arithmetic_sign(c) && arithmetic_operands(c, left < i || right > i + 1,
                 scalar(text,left-2),scalar(text,left-1),scalar(text,right),scalar(text,right+1)))
             || (c == '(' && variable(scalar(text,i-1)) && !variable(scalar(text,i-2))
-                && (variable(next) || matches!(next, '0'..='9')) && scalar(text,i+2) == ')')
+                && (variable(next) || decimal(next)) && scalar(text,i+2) == ')')
     }
 }
 
 // The return expressions specify character classes and local grammar used by
 // the quantified scan below. Their inputs are Unicode scalar values.
+#[cfg_attr(verus_keep_ghost, verus_verify(dual_spec))]
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == decimal(c)))]
+fn decimal(c: char) -> bool {
+    matches!(c as u32, 48..=57)
+}
+
 #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec))]
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == variable(c)))]
 fn variable(c: char) -> bool {
@@ -874,11 +880,11 @@ fn explicit_marker(c: char, next: char, previous: char, before: char) -> bool {
     matches!(c, '\\' | '<' | '>' | '=' | '±' | '×' | '÷' | '¼' | '½' | '¾' | '⅐'..='⅟' | 'ℂ' | 'ℕ' | 'ℍ' | 'ℙ'..='ℝ' | 'ℤ' | 'ℵ'..='ℸ' | '⁺'..='⁾' | '₊'..='₎'
         | '⁄' | '⁡'..='⁤' | '←'..='⇿' | '∀'..='⋿' | '⟀'..='⟿' | '⤀'..='⫿'
         | '𝐀'..='𝟿' | '＝' | '＜' | '＞' | '＋' | '＾')
-        || (c == '$' && !matches!(next, '0'..='9'))
+        || (c == '$' && !decimal(next))
         || ((c == '^'
             || (c == '_'
                 && (next == '{' || (!variable(before) && variable(previous)) || previous == '}')))
-            && (variable(next) || matches!(next, '0'..='9') || next == '{'))
+            && (variable(next) || decimal(next) || next == '{'))
 }
 
 #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec))]
@@ -904,17 +910,20 @@ fn arithmetic_operands(
     let left_operand = left_var
         || matches!(left, '₀'..='₉' | 'ₐ'..='ₜ')
         || superscript(left)
-        || matches!(left, '0'..='9')
+        || decimal(left)
         || left == ')';
-    let right_operand = right_var || matches!(right, '0'..='9') || right == '(';
+    let right_operand = right_var || decimal(right) || right == '(';
     // Book and page ranges, numeric dates and DOI segments use '-' and '/'.
     left_operand
         && right_operand
-        && !(c == '/' && !spaced && matches!(left, 'A'..='Z') && matches!(right, 'A'..='Z'))
+        && !(c == '/'
+            && !spaced
+            && matches!(left as u32, 65..=90)
+            && matches!(right as u32, 65..=90))
         && (matches!(c, '+' | '*' | '·')
             || (c == '/' && spaced)
-            || (left_var && !matches!(before, '0'..='9'))
-            || (right_var && !matches!(after, '0'..='9'))
+            || (left_var && !decimal(before))
+            || (right_var && !decimal(after))
             || left == ')'
             || right == '(')
 }
@@ -968,7 +977,7 @@ fn formula_at(text: &[char], i: usize) -> bool {
         return c == '('
             && variable(previous)
             && !variable(before(text, i, 2))
-            && (variable(next) || matches!(next, '0'..='9'))
+            && (variable(next) || decimal(next))
             && after(text, i, 2) == ')';
     }
     let mut left = i;
@@ -996,8 +1005,6 @@ fn formula_at(text: &[char], i: usize) -> bool {
 
 #[cfg(verus_keep_ghost)]
 verus! {
-    spec fn decimal(c: char) -> bool { matches!(c, '0'..='9') }
-
     spec fn doi_stem(text: Seq<char>, i: int, count: int) -> bool {
         4 <= count <= 9
             && scalar(text, i-count-3) == '1' && scalar(text, i-count-2) == '0'
@@ -1064,7 +1071,7 @@ fn starts_citation_suffix(text: &[char], i: usize) -> bool {
             forall|j:int| i as int - count <= j < i ==> decimal(#[trigger] scalar(text@,j)),
         decreases 9-count,
     ))]
-    while count < 9 && count < i && matches!(text[i - count - 1], '0'..='9') {
+    while count < 9 && count < i && decimal(text[i - count - 1]) {
         count += 1;
     }
     let stem = count >= 4
