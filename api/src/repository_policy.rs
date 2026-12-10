@@ -639,6 +639,33 @@ pub(crate) fn reusable_pinned_file(same_key: bool, before_expiration: bool) -> b
     same_key && before_expiration
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (scope && repository && from && to && live)))]
+pub(crate) fn reusable_ancestry(
+    scope: bool,
+    repository: bool,
+    from: bool,
+    to: bool,
+    live: bool,
+) -> bool {
+    scope && repository && from && to && live
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(result =>
+    ensures (result is Some) == (base_matches && valid_merge_base),
+            result matches Some(value) ==> value == merge_is_base,
+))]
+pub(crate) fn ancestor_result(
+    base_matches: bool,
+    valid_merge_base: bool,
+    merge_is_base: bool,
+) -> Option<bool> {
+    if base_matches && valid_merge_base {
+        Some(merge_is_base)
+    } else {
+        None
+    }
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (parsed > 0 && canonical)))]
 pub(crate) fn github_id(parsed: u64, canonical: bool) -> bool {
     parsed > 0 && canonical

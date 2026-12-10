@@ -6,7 +6,7 @@ use reqwest::{header::HeaderMap, Method, Response, StatusCode};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -47,7 +47,21 @@ const ERROR_BODY_TIMEOUT: Duration = Duration::from_millis(250);
 // Recursive Git trees have a documented GitHub limit of 7 MB.
 const REST_JSON_LIMIT: usize = 16 * 1024 * 1024;
 
+// One process-local cache belongs to one authenticated App installation.
+const ANCESTOR_LIMIT: usize = 256;
+const ANCESTOR_LIFETIME: Duration = Duration::from_secs(300);
+
+struct Comparison {
+    repository: u64,
+    scope: ReadScope,
+    from: String,
+    to: String,
+    expires: Instant,
+    result: Arc<OnceCell<bool>>,
+}
+
 pub struct GitHub {
+    comparisons: Mutex<VecDeque<Comparison>>,
     quota: Option<ActorRef<Quota>>,
     pub(super) origin: Url,
     http: reqwest::Client,
@@ -746,7 +760,7 @@ impl RequestBuilder {
 }
 
 impl GitHub {
-    // verus-boundary ea6f2db73c04388ab2e7cab7e5c04741ea0e7df2cdfbc81241183a6958c28f72 Parses the deployment App id and RSA key and builds the non-redirecting, non-retrying HTTP client.
+    // verus-boundary 192d856b6ae4ce0b6b5abf4b494cf1917b527777a0fcdfe94062fe2ca74319ed Parses the deployment App id and RSA key and builds the non-redirecting, non-retrying HTTP client.
     pub fn new(settings: &crate::Settings) -> Result<Option<Self>, ConfigError> {
         let app = settings.get("GITHUB_APP_ID");
         let installation = settings.get("GITHUB_APP_INSTALLATION_ID");
@@ -768,6 +782,7 @@ impl GitHub {
             .build()
             .map_err(|_| ConfigError)?;
         Ok(Some(Self {
+            comparisons: Mutex::default(),
             quota: None,
             http,
             origin: Url::parse("https://api.github.com/").expect("constant GitHub origin"),
@@ -1219,6 +1234,86 @@ impl GitHub {
 }
 
 impl<'a> ReadSession<'a> {
+    // verus-boundary fab7c2939d721cecbbd04b120e650722fa6664d35f4c3d97b3a807092000f38e Selects an unexpired scoped comparison cell and applies body_fits to FIFO retention.
+    fn comparison_cell(&self, repository: u64, from: &str, to: &str) -> Arc<OnceCell<bool>> {
+        let mut entries = self.github.comparisons.lock().unwrap();
+        let now = Instant::now();
+        while entries.front().is_some_and(|entry| entry.expires <= now) {
+            entries.pop_front();
+        }
+        if let Some(entry) = entries.iter().find(|entry| {
+            crate::repository_policy::reusable_ancestry(
+                entry.scope == self.scope,
+                entry.repository == repository,
+                entry.from == from,
+                entry.to == to,
+                entry.expires > now,
+            )
+        }) {
+            return entry.result.clone();
+        }
+        if !crate::repository_policy::body_fits(entries.len(), 1, ANCESTOR_LIMIT) {
+            entries.pop_front();
+        }
+        let result = Arc::new(OnceCell::new());
+        entries.push_back(Comparison {
+            repository,
+            scope: self.scope,
+            from: from.into(),
+            to: to.into(),
+            expires: now + ANCESTOR_LIFETIME,
+            result: result.clone(),
+        });
+        result
+    }
+
+    // verus-boundary e2171f721cb3dcee55dec32d189e2439c1edd9ebfc8106ced796f5a644b00f9b Authenticates the scoped repository read, checks fixed revisions and projects the verified compare response through ancestor_result.
+    pub(super) async fn ancestor(
+        &self,
+        repo: &Repository,
+        from: &str,
+        to: &str,
+    ) -> Result<bool, Failure> {
+        let code = FailureCode::TargetReadUnavailable;
+        if !self.scope.covers(repo.id) {
+            return Err(FailureCode::InstallationScope.into());
+        }
+        if !valid_sha(from) || !valid_sha(to) {
+            return Err(code.into());
+        }
+        if from == to {
+            return Ok(true);
+        }
+        let cell = self.comparison_cell(repo.id, from, to);
+        let mut fetched = false;
+        let result = cell
+            .get_or_try_init(|| async {
+                fetched = true;
+                let path = format!("repositories/{}/compare/{from}...{to}?per_page=1", repo.id);
+                let request = self
+                    .github
+                    .request(Method::GET, &path)
+                    .bearer_auth(&self.token);
+                let response: Value = read(request, StatusCode::OK, code).await?;
+                let merge_base = response["merge_base_commit"]["sha"].as_str();
+                crate::repository_policy::ancestor_result(
+                    response["base_commit"]["sha"] == from,
+                    merge_base.is_some_and(valid_sha),
+                    merge_base == Some(from),
+                )
+                .ok_or_else(|| Failure::from(code))
+            })
+            .await?;
+        if !fetched {
+            tracing::info!(
+                event = "github_ancestry_reused",
+                installation_id = self.github.installation_id.as_str(),
+                repository_id = repo.id
+            );
+        }
+        Ok(*result)
+    }
+
     // verus-boundary 8b3c8b0ca0ba49a514b2d74c0e36ed7e313d570e6dc09bf248fc2717f876ca88 Stores the scoped GitHub token and allocates the session's pinned-file cache.
     pub(super) fn new(github: &'a GitHub, token: String, scope: ReadScope) -> Self {
         Self {
@@ -2469,6 +2564,92 @@ mod proof_merge_rules_tests {
     use super::*;
     use std::io::{self, Write};
     use tracing::instrument::WithSubscriber;
+
+    #[tokio::test]
+    async fn scoped_ancestry_reuses_success_and_recovers_after_bad_evidence() {
+        use axum::{
+            extract::{Path, Query},
+            routing::get,
+            Json, Router,
+        };
+        use futures_util::future::join_all;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let count = calls.clone();
+        let origin = Router::new().route("/repositories/{repo}/compare/{range}", get(
+            move |Path((_id, range)): Path<(u64, String)>, headers: axum::http::HeaderMap,
+                  Query(params): Query<HashMap<String, String>>| {
+                let n = count.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    assert_eq!(params["per_page"], "1");
+                    assert_eq!(headers["authorization"], "Bearer fixture");
+                    let (from, to) = range.split_once("...").unwrap();
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                    Json(json!({"base_commit":{"sha": if n == 0 {to} else {from}},
+                        "merge_base_commit":{"sha": if n == 1 { "invalid" } else if from < to {from} else {to}}}))
+                }
+            }
+        ));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut github = GitHub::new(&crate::provisioning::tests::settings())
+            .unwrap()
+            .unwrap();
+        github.origin = format!("http://{}/", listener.local_addr().unwrap())
+            .parse()
+            .unwrap();
+        let server = tokio::spawn(async { axum::serve(listener, origin).await.unwrap() });
+        let repo = |id: u64| {
+            serde_json::from_value::<Repository>(json!({
+                "id":id, "owner":{"id":1,"login":"lean4human"}, "private":false,
+                "full_name":"lean4human/example","default_branch":"main"
+            }))
+            .unwrap()
+        };
+        let first = repo(11);
+        let second = repo(12);
+        let from = "1".repeat(40);
+        let to = "2".repeat(40);
+        let reader = ReadSession::new(&github, "fixture".into(), ReadScope::Target(11));
+        let fresh = ReadSession::new(&github, "fixture".into(), ReadScope::Target(11));
+        let broad = ReadSession::new(&github, "fixture".into(), ReadScope::Generate);
+        assert!(reader.ancestor(&first, &from, &from).await.unwrap());
+        assert!(reader.ancestor(&second, &from, &to).await.is_err());
+        assert!(reader.ancestor(&first, "main", &to).await.is_err());
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        for _ in 0..2 {
+            assert!(reader.ancestor(&first, &from, &to).await.is_err());
+        }
+        let started = Instant::now();
+        let results = join_all((0..32).map(|_| reader.ancestor(&first, &from, &to))).await;
+        let cold_ms = started.elapsed().as_secs_f64() * 1000.0;
+        assert!(results.into_iter().all(|x| x.unwrap()));
+        let warm = Instant::now();
+        for _ in 0..32 {
+            assert!(fresh.ancestor(&first, &from, &to).await.unwrap());
+        }
+        let warm_elapsed = warm.elapsed();
+        println!("ancestry fixed-pair: concurrency=32 cold_ms={cold_ms:.3} warm_reads=32 warm_ms={:.3} successful_requests={}", warm_elapsed.as_secs_f64() * 1000.0, calls.load(Ordering::SeqCst) - 2);
+        assert!(warm_elapsed < Duration::from_millis(320));
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+        assert!(!reader.ancestor(&first, &to, &from).await.unwrap());
+        assert!(!fresh.ancestor(&first, &to, &from).await.unwrap());
+        assert!(broad.ancestor(&first, &from, &to).await.unwrap());
+        assert!(broad.ancestor(&second, &from, &to).await.unwrap());
+        assert_eq!(calls.load(Ordering::SeqCst), 6);
+        for i in 0..ANCESTOR_LIMIT {
+            reader.comparison_cell(first.id, &from, &format!("{i:040x}"));
+        }
+        assert!(reader.ancestor(&first, &from, &to).await.unwrap());
+        assert_eq!(calls.load(Ordering::SeqCst), 7);
+        for entry in github.comparisons.lock().unwrap().iter_mut() {
+            entry.expires = Instant::now();
+        }
+        assert!(reader.ancestor(&first, &from, &to).await.unwrap());
+        assert_eq!(calls.load(Ordering::SeqCst), 8);
+        server.abort();
+        assert!(server.await.unwrap_err().is_cancelled());
+    }
 
     #[derive(Clone, Default)]
     struct Capture(Arc<Mutex<Vec<u8>>>);

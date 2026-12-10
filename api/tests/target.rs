@@ -605,7 +605,13 @@ impl TargetMock {
                 .into_response();
         }
         assert_eq!(method, "GET");
-        let path = path.strip_prefix(&format!("/repos/{repo}/")).unwrap();
+        let path = path
+            .strip_prefix(&format!("/repos/{repo}/"))
+            .or_else(|| {
+                path.strip_prefix(&format!("/repositories/{id}/"))
+                    .filter(|p| p.starts_with("compare/"))
+            })
+            .unwrap();
         // Admission must still work when GitHub refuses anonymous API reads.
         if path.starts_with("actions/")
             || path == "pulls"
@@ -850,7 +856,10 @@ impl TargetMock {
             let (from, to) = range.split_once("...").unwrap();
             if matches!(from, REVIEW_PACKET | REVIEW_CANDIDATE) {
                 assert_eq!(to, self.head());
-                return Json(json!({"merge_base_commit":{"sha":BACKFILLED}})).into_response();
+                return Json(
+                    json!({"base_commit":{"sha":from},"merge_base_commit":{"sha":BACKFILLED}}),
+                )
+                .into_response();
             }
             assert!(matches!(
                 from,
@@ -863,7 +872,8 @@ impl TargetMock {
                     | CORRECTED_REGISTRY
             ));
             assert!(to == self.head() || to == CORRECTED);
-            return Json(json!({"merge_base_commit":{"sha":from}})).into_response();
+            return Json(json!({"base_commit":{"sha":from},"merge_base_commit":{"sha":from}}))
+                .into_response();
         }
         let bot = json!({"id":41898282,"login":"github-actions[bot]","type":"Bot"});
         let result = match path {
