@@ -126,5 +126,7 @@ summary "$api_service" fields.event operation_timing 'fields.operation,fields.ou
 | `dispatch.local`、`dispatch.remote` | 一次本地或远程派单调用，远程调用含建立连接和等待宿主响应 |
 | `github_*_headers` | 一次建仓或核验所用 GitHub 客户端调用，从发送到收到响应头或传输失败，响应正文在此后读取 |
 | `snapshot_contributors`、`snapshot_taxonomy`、`snapshot_hot_problems` | 一次实际启动的快照读取，按成功或失败区分；同一窗口跳过的刷新不产生样本 |
+| `honors_projection_leaderboard`、`honors_projection_author` | 榜单或作者尝试读取物化行。各组以 `hit / (hit + fallback)` 计算命中率 |
+| `contributor_profile_cache` | 公开档案或个人荣耀读取作者索引。以 `hit / (hit + miss)` 计算命中率，另报 `error` 数量 |
 
 比较优化前后时选等长窗口、相同分组和相近流量，同时查看样本数。低频组的 P95 可能由单次请求决定。派单等待已包含在相应 HTTP 请求内，累计耗时也可能来自并发执行。跨版本滚动期间一个窗口可能包含多个版本。响应里的 `groups` 是返回的分组行数；`truncated` 为真时加上操作或路由过滤再查。窗口里没有完成记录时没有可解释的分位数。
