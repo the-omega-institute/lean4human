@@ -7,7 +7,6 @@ use crate::{
         catalog_collation, problem_identifier_filter, public_problem_id, ready, translated,
         translated_subjects, Literature, Subjects,
     },
-    proofs::{decision_verdict, with_proof_decision},
 };
 use axum::extract::{Path, Query};
 use futures_util::TryStreamExt;
@@ -533,23 +532,21 @@ impl Message<MarkResolved> for HotProblemsBoard {
     }
 }
 
-// verus-boundary 72a2f9e7b8a4760e19c3e4b1ccb73c4e9d7d034e00442456303a574015add378 Query the MongoDB decision, apply the verified vote policy and invalidate resolved problems.
+// verus-boundary 964f6eb59e6d9702884ee6d82843a2bc3e3b90b73e610b7d71c27da024cb0e16 Query the MongoDB decision, apply the verified vote policy and invalidate resolved problems.
 async fn require_open_problem(app: &App, problem_id: &str) -> Result<()> {
-    let mut filter = ready();
+    let mut filter = problems::published_evidence();
     filter.extend(problem_identifier_filter(problem_id).ok_or(MISSING)?);
-    let catalog = app.public_problems.collection(&app.store).await?;
+    let catalog = app.public_problems.evidence_collection(&app.store).await?;
     let problem = catalog
-        .aggregate([
-            doc! {"$match": filter},
-            with_proof_decision(),
-            doc! {"$project": {"_id": 0, "verdict": decision_verdict()}},
-        ])
+        .find_one(filter)
+        .projection(doc! {"_id":0,"resolved":{"$ne":["$publicEvidence.status","unproved"]}})
         .collation(catalog_collation())
         .max_time(crate::problems::MAX_TIME)
-        .await?
-        .try_next()
         .await?;
-    match policy::vote(problem.as_ref().map(|ready| ready.contains_key("verdict"))) {
+    let resolved = problem
+        .map(|row| row.get_bool("resolved").map_err(|_| UNAVAILABLE))
+        .transpose()?;
+    match policy::vote(resolved) {
         policy::Vote::Missing => Err(MISSING),
         policy::Vote::Resolved => {
             let _ = app

@@ -1292,7 +1292,7 @@ async fn shared_stats_decision_and_first_solution_reach_remote_readers() {
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
 async fn public_evidence_repairs_interrupted_writes_and_serializes_competing_replicas() {
-    use crate::problems::public_evidence::{rebuild_one, reconcile, repair_attributions};
+    use crate::problems::public_evidence::{backfill, rebuild_one, reconcile, repair_attributions};
     let settings = mongo_settings();
     let first = store::Store::new(&settings).await.unwrap();
     let second = store::Store::new(&settings).await.unwrap();
@@ -1303,7 +1303,7 @@ async fn public_evidence_repairs_interrupted_writes_and_serializes_competing_rep
     let identifier = doc! {"problemId":CANONICAL_ID};
     catalog.insert_one(&problem).await.unwrap();
     let read_row = || catalog.find_one(identifier.clone());
-    reconcile(&first).await.unwrap();
+    backfill(&first).await.unwrap();
     let initial = read_row().await.unwrap().unwrap();
     assert_eq!(
         initial.get_document("publicEvidence").unwrap(),
@@ -1452,4 +1452,37 @@ async fn public_evidence_repairs_interrupted_writes_and_serializes_competing_rep
         .unwrap();
     assert!(!rebuild_one(&second, CANONICAL_ID).await.unwrap());
     first.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn first_direct_reader_reconciles_a_stale_row_from_the_writer_rollout() {
+    let settings = mongo_settings();
+    let store = store::Store::new(&settings).await.unwrap();
+    let catalog = store.problems_with_decisions();
+    let id = doc! {"problemId": CANONICAL_ID};
+    let mut problem = ready_problem(CANONICAL_ID);
+    // A compatible writer published this revision. An older replica subsequently
+    // left its receipt pointer without matching evidence before it stopped.
+    problem.insert("publicEvidence", doc! {"version":4_i64,"status":"proved"});
+    catalog.insert_one(problem).await.unwrap();
+
+    let first = problems::PublicProblems::default();
+    first.evidence_collection(&store).await.unwrap();
+    let row = catalog.find_one(id.clone()).await.unwrap().unwrap();
+    assert_eq!(
+        row.get_document("publicEvidence").unwrap(),
+        &doc! {"status":"unproved", "version":5_i64}
+    );
+    let fence = row.get_object_id("publicEvidenceFence").unwrap();
+
+    // A later replica must open the already migrated data without republishing it.
+    let second = problems::PublicProblems::default();
+    second.evidence_collection(&store).await.unwrap();
+    let confirmed = catalog.find_one(id).await.unwrap().unwrap();
+    assert_eq!(
+        confirmed.get_object_id("publicEvidenceFence").unwrap(),
+        fence
+    );
+    store.db.drop().await.unwrap();
 }

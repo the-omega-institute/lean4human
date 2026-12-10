@@ -128,37 +128,6 @@ pub fn default_unproved(typed_system: bool, explicit_status: bool) -> bool {
     !typed_system && !explicit_status
 }
 
-pub enum LimitAt {
-    Catalog,
-    Status,
-    Contribution,
-}
-
-pub struct EvidenceFilters {
-    pub limit_at: LimitAt,
-    pub read_contribution: bool,
-}
-
-#[cfg_attr(verus_keep_ghost, verus_spec(plan =>
-    ensures
-        (plan.limit_at matches LimitAt::Catalog) <==> !status && !contribution,
-        (plan.limit_at matches LimitAt::Status) <==> status && !contribution,
-        (plan.limit_at matches LimitAt::Contribution) <==> contribution,
-        plan.read_contribution <==> contribution || !only_unproved,
-))]
-pub fn evidence_filters(status: bool, only_unproved: bool, contribution: bool) -> EvidenceFilters {
-    EvidenceFilters {
-        limit_at: if contribution {
-            LimitAt::Contribution
-        } else if status {
-            LimitAt::Status
-        } else {
-            LimitAt::Catalog
-        },
-        read_contribution: !only_unproved || contribution,
-    }
-}
-
 pub enum Direction {
     Initial,
     Older,
@@ -509,11 +478,6 @@ pub fn milestone_visibility(kind: MilestoneKind) -> MilestoneVisibility {
 #[cfg(verus_keep_ghost)]
 verus! {
     fn catalog_witnesses() {
-        let old = evidence_filters(false, false, false);
-        let annotated = evidence_filters(true, true, true);
-        assert(old.limit_at matches LimitAt::Catalog);
-        assert(annotated.limit_at matches LimitAt::Contribution);
-        assert(annotated.read_contribution);
         let yes = vote(Some(false));
         let settled = vote(Some(true));
         assert(yes matches Vote::Cast);

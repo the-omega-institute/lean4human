@@ -179,6 +179,13 @@ async fn rebuild(store: &store::Store, selection: Document) -> Result<()> {
         .await
 }
 
+// verus-boundary 81a80bd19742635b38f5645804ba2ba3855a40aeba0b5f378b890378cd6493e8 Selects ready MongoDB rows without a public evidence version for the resumable rebuild.
+pub(crate) async fn backfill(store: &store::Store) -> Result<()> {
+    let mut missing = super::ready();
+    missing.insert("publicEvidence.version", doc! {"$exists":false});
+    rebuild(store, missing).await
+}
+
 // verus-boundary 079666ffad173a0c3b59d8d35c482bad59020397fb55f90ad0adbac5c3dec99c Runs the verified evidence rebuild over all ready problems to repair older publications.
 pub(crate) async fn reconcile(store: &store::Store) -> Result<()> {
     rebuild(store, super::ready()).await

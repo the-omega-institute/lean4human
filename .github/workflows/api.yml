@@ -53,8 +53,10 @@ jobs:
           cargo test --locked
           # Measure the 500 ms budget on this runner before other database fixtures compete for it.
           scale=auth::tests::community_honors_tests::honors_scale_1000_problems_750_solutions_for_one_author
+          catalog=auth::tests::community_honors_tests::catalog_scale_10000_problems_indexed_pages
           cargo test --locked "$scale" -- --ignored --exact --show-output
-          cargo test --locked -- --ignored --skip "$scale"
+          cargo test --locked "$catalog" -- --ignored --exact --show-output
+          cargo test --locked -- --ignored --skip "$scale" --skip "$catalog"
   check-image:
     outputs:
       artifact: ${{ steps.archive.outputs.artifact-id }}
