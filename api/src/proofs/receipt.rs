@@ -899,7 +899,7 @@ impl Attempt<'_> {
     }
 }
 
-// verus-boundary 20050a8f6a9107e290f34fc87d7cb122f6d13282d6a5fb325c7e41a5ba5f9ae1 Sends the prepared GitHub merge request and decodes its HTTP status, merge flag and reported commit.
+// verus-boundary 5ff6ca8a28eef94f9f4e37b6dfd5a05f6f17cf6f8cfd19c0e7af0577878476d3 Sends the prepared GitHub merge request and decodes its HTTP status, merge flag and reported commit.
 pub(super) async fn send_merge(request: RequestBuilder) -> MergeRequest {
     let code = FailureCode::ProofRulesetUnavailable;
     let Ok(response) = github::send_proof_request(request, code).await else {
@@ -908,7 +908,9 @@ pub(super) async fn send_merge(request: RequestBuilder) -> MergeRequest {
     match github::expect_status(response, StatusCode::OK, code).await {
         Ok(response) => {
             let diagnostic = ResponseDiagnostics::new(code, &response);
-            if let Ok(result) = decode_provider_json::<Value>(response, &diagnostic, None).await {
+            if let Ok((result, _)) =
+                decode_provider_json::<Value>(response, &diagnostic, None).await
+            {
                 if result["merged"] == true {
                     if let Some(sha) = result["sha"].as_str().filter(|value| sha(value)) {
                         return MergeRequest::Reported(sha.to_owned());
