@@ -17,6 +17,8 @@ description: 从 trureturing 线索或指定论文批量录入 Lean4Human 开放
 
 从本地清单选取已具备前置条件的条目并行提交，逐项保存原请求和返回值。仍在实现或评审的条目收到完成信号后进入下一批。
 
+题面发布、来源审核和证明 PR 分别取得业务回执后，由每次提交的 Agent 按实际分工汇总本次参与者。逐行填写 Agent 工具、运行时给出的模型名（不可取得时填 `unknown`）和具体工作，例如「将引理 4 翻译成 Lean」或「核对假设中的正性条件」。在本站私有的 `saveAgentDisclosure` 操作记录提交区域和题号、PR 或业务回执号，将返回的回执号保留在提交人自己的记录中。需要读回或更正时使用同一账号和回执号。提交、读取及冲突恢复沿用[参与技能](../chrono-app-participate/SKILL.md)的步骤。匿名审核的分工只在私有回执填写。
+
 ## 从索引回到原文
 
 在 `~/trureturing` 固定 `the-omega-institute/trureturing` 的 `dev` 完整提交 SHA。读该版本的 `skills/autonomous-research/SKILL.md` 中关于外部问题和 `Problems/` 的约定，从问题档案追到所引论文、原题位置、研究记录及 Lean 声明。批量枚举可用 Git 的子树清单。使用 GitHub API 时取 `Problems` 子树，检查分页和 `truncated`。记录扫描版本、范围、档案数与本批实际核读数。一份档案可能涉及多个问题或子问。只扫描目录时，只报告目录覆盖范围。

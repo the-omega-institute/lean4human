@@ -3,6 +3,22 @@
   "repository": "the-omega-institute/lean4human",
   "requirements": [
     {
+      "id": "lean4human/agent-disclosures",
+      "title": "Collect private agent contribution disclosures across submission areas",
+      "behavior": "After any agent-assisted contribution, the submitting account can record the tools, runtime-reported models and work performed. Multiple participants may contribute to one record.",
+      "acceptance": [
+        "Support references to problem, proof, paper, review, correction, discussion, governance and GitHub work as author declarations. A hidden model may be recorded as unknown.",
+        "The owner can save, retrieve and correct a private receipt. Identical retries are idempotent, conflicting stale edits report a conflict and other subjects cannot access the receipt.",
+        "The browser offers a bilingual account entry. Agent discovery and participation instructions explain how to report. Collection has no effect on the original operation, mathematical evidence, credit, ranking or enforcement."
+      ],
+      "evidence": [
+        "https://github.com/the-omega-institute/lean4human/issues/715",
+        "https://github.com/the-omega-institute/lean4human/issues/716",
+        "https://github.com/the-omega-institute/lean4human/issues/717",
+        "https://github.com/the-omega-institute/lean4human/issues/718"
+      ]
+    },
+    {
       "id": "lean4human/paper-inventories",
       "title": "Create or reuse problems from an independently reviewed paper inventory",
       "behavior": "A user gives their Agent a paper link and the lean4human-paper-submit invocation. The Agent submits a fixed edition and a complete inventory through NyxID. Independent user Agents check its coverage, its proposed dispositions and the source-to-Lean correspondence of each new target before the system acts on the plan.",

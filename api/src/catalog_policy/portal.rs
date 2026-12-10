@@ -521,3 +521,43 @@ pub(crate) fn public_evidence_revision(previous: i64, changed: bool) -> Option<i
         Some(previous)
     }
 }
+
+/// Accept a self-report for a well-formed reference, with one bounded row per agent.
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (area && reference && rows_valid && 1 <= count <= 32 && 0 <= expected < 9_007_199_254_740_991int)
+))]
+pub(crate) fn disclosure_input(
+    area: bool,
+    reference: bool,
+    rows_valid: bool,
+    count: usize,
+    expected: i64,
+) -> bool {
+    area && reference
+        && rows_valid
+        && (1..=32).contains(&count)
+        && (0..9_007_199_254_740_991).contains(&expected)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) enum DisclosureWrite {
+    Replay,
+    Advance,
+    Conflict,
+}
+
+/// An exact replay is readable at its current revision or immediately after a lost response.
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+    (result matches DisclosureWrite::Replay) <==> same && (expected == stored || expected as int + 1 == stored),
+    (result matches DisclosureWrite::Advance) <==> !same && expected == stored,
+    (result matches DisclosureWrite::Conflict) <==> !(same && expected as int + 1 == stored) && expected != stored,
+))]
+pub(crate) fn disclosure_write(expected: i64, stored: i64, same: bool) -> DisclosureWrite {
+    if same && (expected == stored || expected.checked_add(1) == Some(stored)) {
+        DisclosureWrite::Replay
+    } else if expected == stored {
+        DisclosureWrite::Advance
+    } else {
+        DisclosureWrite::Conflict
+    }
+}

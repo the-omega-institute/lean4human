@@ -179,6 +179,8 @@ Clean promptly and preserve work. Use the host’s registered lifecycle entry to
 
 Use Simplified Chinese by default for development discussions, collaboration documents, and issue and pull request descriptions. Agents working in this repository default to Simplified Chinese for progress updates, questions, and final replies.
 
+After contributing an issue, PR, review, comment, document, code change or other work to this project, report each participating agent’s tool, runtime-reported model and actual role. Add a brief role description before the existing GitHub event when appropriate. For confidential or anonymous work, use a local reference in your private account activity. Enter `unknown` when the model is unavailable. The first phase collects information. [Disclosure and correction guide (Chinese)](docs/PRD-agent-disclosure.zh.md)
+
 Treat the `ChronoAIProject/NyxID` repository as read-only for every task in this repository. Do not make or delegate changes to its code, documentation, branches, issues, or pull requests. Address integration issues here or in the responsible Lean4Human skills repository. Normal NyxID sign-in and service calls are allowed.
 
 Run `mise run app-dev` for local development.

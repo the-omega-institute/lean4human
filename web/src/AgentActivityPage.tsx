@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react'
+import { Fragment, useEffect, useState } from 'react'
 import { ArrowLeft } from 'lucide-react'
 import { authNotice, signInHref } from './account'
 import { PaperStandingStrip } from './AccountHonors'
+import { AgentDisclosures } from './AgentDisclosures'
 import { formatEventTime, pageHref, type Locale } from './locale'
 import { messages } from './messages'
 import enPapers from './messages/en/papers.json'
@@ -138,15 +139,19 @@ export default function AgentActivityPage({ locale, account }: { locale: Locale;
       <h1>{copy.activityTitle}</h1>
     </header>
     {notice && <p role="status">{copy[notice]}</p>}
+    {session?.user && !error && !leaving && <Fragment key={session.user.subject}>
+      {!checkingSession && <><p>{copy.accountId} <bdi><code>{session.user.subject}</code></bdi></p><p>{copy.activityPrivacy}</p></>}
+      <AgentDisclosures subject={session.user.subject} checking={checkingSession} copy={copy} />
+    </Fragment>}
     {error ? <><p role="alert">{copy[error]}</p><button className="secondary-button" onClick={account.refresh}>{copy.check}</button></>
       : !session || checkingSession || leaving ? <p role="status">{copy.checking}</p>
       : !session.user ? (session.enabled
         ? <a className="primary-button" href={signInHref(locale, 'agent-activity')}>{copy.signIn}</a>
         : <p>{copy.disabled}</p>)
-      : <><p>{copy.accountId} <bdi><code>{session.user.subject}</code></bdi></p>
-        <p>{copy.activityPrivacy}</p>
-        <PaperStandingStrip key={session.user.subject} locale={locale} subject={session.user.subject} />
+      : <Fragment key={'papers-' + session.user.subject}>
+        <h2>{copy.paperActivityHeading}</h2>
+        <PaperStandingStrip locale={locale} subject={session.user.subject} />
         <p>{copy.activityBalanceRules}</p>
-        <ActivityList key={session.user.subject} subject={session.user.subject} locale={locale} copy={copy} /></>}
+        <ActivityList subject={session.user.subject} locale={locale} copy={copy} /></Fragment>}
   </main>
 }
