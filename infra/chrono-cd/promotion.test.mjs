@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { findStagedRelease, releaseDestination, releaseInputsMatch, promotedManifest, smokeStaging } from './promotion.mjs';
+import { findStagedRelease, releaseDestination, releaseInputsMatch, promotedManifest, requireHotfixIncluded, smokeStaging } from './promotion.mjs';
 import { deploymentTarget, imageSpecs } from './release.mjs';
 import sample from './fixtures/staging-run.json' with { type: 'json' };
 
@@ -32,6 +32,45 @@ test('routes pushes and manual revalidation of configured targets through their 
     { ...main, ...manual, MANUAL_ORG: stage.org }, { ...base, GITHUB_REF: 'refs/tags/dev' }]) {
     assert.throws(() => releaseDestination(env));
   }
+});
+
+test('hotfix is an explicit dispatch to the configured production target on main', () => {
+  const env = { GITHUB_EVENT_NAME: 'workflow_dispatch', GITHUB_REF: 'refs/heads/main',
+    GITHUB_REPOSITORY: repository, CD_PROJECT: 'apps', CD_APP: 'sample', PRODUCTION_ORG: prod.org,
+    STAGING_ORG: stage.org, MANUAL_PROJECT: 'apps', MANUAL_APP: 'sample', MANUAL_ORG: prod.org, HOTFIX: 'true' };
+  assert.equal(releaseDestination(env), 'hotfix');
+  assert.equal(releaseDestination({ ...env, HOTFIX: 'false' }), 'production');
+  for (const overrides of [{ GITHUB_EVENT_NAME: 'push' }, { GITHUB_EVENT_NAME: 'pull_request' },
+    { GITHUB_REF: 'refs/heads/dev', MANUAL_ORG: stage.org }, { MANUAL_APP: 'another' },
+    { GITHUB_REF: 'refs/tags/main' }, { PRODUCTION_ORG: '' }, { MANUAL_ORG: '' }]) {
+    assert.throws(() => releaseDestination({ ...env, ...overrides }));
+  }
+});
+
+test('hotfix accepts dev-only work when integrating the main changes would leave the dev tree intact', () => {
+  const dev = 'c'.repeat(40);
+  const base = 'd'.repeat(40);
+  const failure = Object.assign(new Error('missing Git object'), { status: 128 });
+  function check(mergedTree) {
+    const calls = [];
+    requireHotfixIncluded(sha, dev, (file, args) => {
+      assert.equal(file, 'git');
+      calls.push(args);
+      if (args[0] === 'merge-base') return base;
+      if (args[0] === 'rev-parse') return tree;
+      if (mergedTree instanceof Error) throw mergedTree;
+      return mergedTree;
+    });
+    assert.deepEqual(calls, [
+      ['merge-base', sha + '^1', dev],
+      ['rev-parse', dev + '^{tree}'],
+      ['merge-tree', '--write-tree', '--merge-base=' + base, dev, sha],
+    ]);
+  }
+  assert.throws(() => check(sha), /sync the main hotfix into dev/i);
+  assert.throws(() => check(Object.assign(new Error('conflict'), { status: 1 })), /conflict/i);
+  assert.throws(() => check(failure), error => error === failure);
+  check(tree);
 });
 
 test('selects only an unexpired artifact in a completed dev push of the release workflow', async () => {

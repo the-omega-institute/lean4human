@@ -7,7 +7,7 @@ import { deploymentTarget, imageSpecs, manifestDigests } from './release.mjs';
 const oid = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 const execute = (file, args) => execFileSync(file, args, { encoding: 'utf8' }).trim();
 
-export function releaseDestination(env) {
+function configuredDestination(env) {
   const { GITHUB_EVENT_NAME: event, GITHUB_REF: ref, CD_PROJECT: project, CD_APP: app,
     PRODUCTION_ORG: prod = '', STAGING_ORG: stage = '', MANUAL_ORG: manualOrg = '' } = env;
   if (event === 'workflow_dispatch') {
@@ -27,6 +27,30 @@ export function releaseDestination(env) {
     }
   }
   throw new Error('Choose the configured staging organization on dev or production organization on main');
+}
+
+export function releaseDestination(env) {
+  const destination = configuredDestination(env);
+  if (env.HOTFIX !== 'true') return destination;
+  if (env.GITHUB_EVENT_NAME !== 'workflow_dispatch' || destination !== 'production') {
+    throw new Error('Select hotfix only on main with the configured production target');
+  }
+  return 'hotfix';
+}
+
+export function requireHotfixIncluded(candidate, dev, invoke = execute) {
+  if (!oid.test(candidate) || !oid.test(dev)) throw new Error('Invalid hotfix or dev revision');
+  // Start before the main PR so a later revert on dev still counts as a missing change.
+  const base = invoke('git', ['merge-base', candidate + '^1', dev]);
+  const devTree = invoke('git', ['rev-parse', dev + '^{tree}']);
+  const merge = ['merge-tree', '--write-tree', '--merge-base=' + base, dev, candidate];
+  try {
+    if (invoke('git', merge) === devTree) return;
+  } catch (error) {
+    if (error.status !== 1) throw error;
+    throw new Error('Resolve the main hotfix conflict on dev before deploying ' + candidate, { cause: error });
+  }
+  throw new Error('Sync the main hotfix into dev before deploying ' + candidate);
 }
 
 export function releaseInputsMatch(source, candidate, candidateTree, invoke = execute) {
@@ -100,6 +124,12 @@ async function main(command, env) {
   }
   const repository = env.GITHUB_REPOSITORY;
   const sha = env.GITHUB_SHA;
+  if (command === 'verify-hotfix') {
+    const dev = execute('git', ['rev-parse', 'refs/remotes/origin/dev^{commit}']);
+    requireHotfixIncluded(sha, dev);
+    appendFileSync(env.GITHUB_STEP_SUMMARY, '\nVerified main hotfix `' + sha + '` is included in dev `' + dev + '`.\n');
+    return;
+  }
   const treeFor = commit => execute('git', ['rev-parse', commit + '^{tree}']);
   const directory = join(env.RUNNER_TEMP, 'chrono-cd');
   const receiptFile = join(directory, 'staging.json');
@@ -135,7 +165,7 @@ async function main(command, env) {
       '\nsha=' + run.head_sha + '\ntree=' + treeFor(run.head_sha) + '\n');
     return;
   }
-  if (command !== 'promote') throw new Error('Usage: promotion.mjs destination|record|select|promote');
+  if (command !== 'promote') throw new Error('Usage: promotion.mjs destination|verify-hotfix|record|select|promote');
   const manifest = promotedManifest({ repository, project: env.CD_PROJECT, app: env.CD_APP, org: env.CD_ORG,
     stagingOrg: env.STAGING_CD_ORG, sha: env.SOURCE_SHA, tree: env.SOURCE_TREE,
     run: env.SOURCE_RUN, attempt: env.SOURCE_ATTEMPT }, read(receiptFile));
