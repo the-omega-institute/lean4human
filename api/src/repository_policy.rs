@@ -586,6 +586,11 @@ pub(crate) fn pinned_file(path: bool, regular: bool, base64: bool) -> bool {
     path && regular && base64
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (same_key && before_expiration)))]
+pub(crate) fn reusable_pinned_file(same_key: bool, before_expiration: bool) -> bool {
+    same_key && before_expiration
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (parsed > 0 && canonical)))]
 pub(crate) fn github_id(parsed: u64, canonical: bool) -> bool {
     parsed > 0 && canonical

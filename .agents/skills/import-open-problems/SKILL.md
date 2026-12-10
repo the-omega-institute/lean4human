@@ -72,6 +72,8 @@ description: 从 trureturing 线索或指定论文批量录入 Lean4Human 开放
 
 实现者回读实际提交文件。评审者独立阅读解码后的两种语言和同一冻结原稿，逐式对照原文与 Lean 中的对象、量词、上下标、括号和关系符。用题目预览或站点同版 KaTeX 核对公式能解析。公式缺项、意外的源码、定界符破损、不可读的渲染和数学含义错误需要修订。按语言和字段记录原串、实际效果及改法，沿原题修订并复核。Quote 等逐字引文保持原样。
 
+核对范围包含阅读者会看到的出处定位、已有成果归功和冻结原稿的 `Source attribution`。例如位置说明中的矩阵下标写作 `$Q_k$` 与 `$R_k$`。按字段把预览或渲染结果与原稿中的公式逐项对照，记录漏渲染的表达式。
+
 集中对账时读原题号的 `?locale=zh` 和 `?locale=en`，检查公开显示值和公式效果。首次审核受理前沿 `source-correction` 校正冻结原稿。已公开题可通过 `/api/v1/admin/problems/{id}/metadata` 更新 `translations` 的中英文 `statement` 与 `assumptions`，保留其他元数据，回读双语公开详情及目标摘要。
 
 审核请求使用同一次 GET 保存的 `review-context.json`，并从独立核读结果 `evidence.json` 取符合 `ProblemReviewInput` 的 `proposal` 与 `audit`。每种语言的 `proposal.reading` 只填写 `motivation`、`credit`、`contribution`。服务会从冻结稿补齐 `title` 和 `statement`。下面的命令生成可直接提交的 JSON。若收到 `/proposal/reading/en/statement`，删除审核证据中该处的额外字段，再沿原题号提交。[审核字段定义](../../../api/src/publishing-openapi.json)
@@ -82,6 +84,8 @@ jq -en --slurpfile context review-context.json --slurpfile evidence evidence.jso
   ($evidence[0] | {proposal, audit})
 '
 ```
+
+提交前，以审核坐标固定的原稿和 `Target.lean` 逐条核对 `proposal.clauses`。`excerpt` 和 `lean_fragment` 分别引用对应文件中的连续原文。公式修订后从当前冻结稿重取受影响的原串，同时核对目标摘要和审核请求摘要。
 
 来源审核发现冻结稿有误且审核尚未受理时，沿用原题号。使用具备 `problem.publish` 的身份向 `POST /api/v1/admin/problems/{id}/source-correction` 提交审核入口返回的 `revision`、`sourceRevision`、`targetDigest` 和校正内容。保存原请求和固定坐标。写入中断时重放相同请求或调用原 ID 的 `/recover`。取得新原稿提交后，由原评审者用当前坐标复核内容和 Lean 摘要，再提交审核。已受理的审核沿现有维护 PR 继续。[校正字段与状态](../../../api/src/publishing-openapi.json)
 

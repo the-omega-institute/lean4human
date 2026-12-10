@@ -173,18 +173,37 @@ async fn exercise() {
         assert!(requests.try_recv().is_err());
     }
 
-    // Different authority, changed revisions and mutable refs each go upstream.
+    // An uncontended remote fetch also serves a later, separate ReadSession.
+    let repeat = format!("target reusable {sha}");
+    other.send(&repeat);
+    let first = requests.recv().await.unwrap();
+    assert_eq!(first.name, "reusable");
+    first.release.send(true).unwrap();
+    assert_eq!(other.result(), json!({"len":3,"valid":true}));
+    host.send(&repeat);
+    assert_eq!(host.result(), json!({"len":3,"valid":true}));
+    assert!(requests.try_recv().is_err());
+
+    let retry = format!("target retry {sha}");
+    other.send(&retry);
+    requests.recv().await.unwrap().release.send(false).unwrap();
+    assert_eq!(other.result(), json!({"error":"target_read_unavailable"}));
+    host.send(&retry);
+    requests.recv().await.unwrap().release.send(true).unwrap();
+    assert_eq!(host.result(), json!({"len":3,"valid":true}));
+
+    // Each comparison starts with separate files so neither exact key is warm.
     for (left, right) in [
         (
-            format!("target small {sha}"),
-            format!("evidence small {sha}"),
+            format!("target scope {sha}"),
+            format!("evidence scope {sha}"),
         ),
         (
-            format!("target small {sha}"),
-            format!("target small {}", "b".repeat(40)),
+            format!("target revision {sha}"),
+            format!("target revision {}", "b".repeat(40)),
         ),
         (
-            format!("target small {sha}"),
+            format!("target path {sha}"),
             format!("target different {sha}"),
         ),
         (
@@ -207,7 +226,7 @@ async fn exercise() {
     // Kill the holder during a GET: messages after its loss must not issue
     // another GET while the recorded lease is valid. Advancing the fixture's
     // persisted expiry exercises takeover without a two-minute wall-clock wait.
-    let command = format!("target small {sha}");
+    let command = format!("target takeover {sha}");
     host.send(&command);
     let active = requests.recv().await.unwrap();
     host.crash();
