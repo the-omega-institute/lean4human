@@ -118,7 +118,7 @@ pub(crate) fn visible_hot_slot(index: usize) -> bool {
 /// the row even if an earlier ballot's delivery arrives after the settlement.
 #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
     change.is_none() ==> result == Some(scanned),
-    change == Some(None) ==> result.is_none(),
+    change == Some(None::<u64>) ==> result.is_none(),
     forall |n: u64| change == Some(Some(n)) ==> result == Some(if n > scanned { n } else { scanned }),
 ))]
 pub(crate) fn hot_count_after_refresh(scanned: u64, change: Option<Option<u64>>) -> Option<u64> {
