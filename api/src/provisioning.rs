@@ -859,7 +859,7 @@ impl ProblemProvisioner {
             .await
     }
 
-    // verus-boundary f035295d598bdedf0eedf37efeec8437895eebc672032c9a6dac0b9ac3524a70 Scans the sparse MongoDB inbox index and removes a saved event after GitHub readback finishes.
+    // verus-boundary 805ff6ec427544723a29175b6378929aa8ea5d3c1f553135c2ce9ea2838b8b2d Scans the sparse MongoDB inbox index and removes a saved event after GitHub readback finishes.
     async fn process_pending_publishers(&self) -> Result<(), ResumeError> {
         let Some(github) = &self.github else {
             return Ok(());
@@ -945,13 +945,13 @@ impl ProblemProvisioner {
                             wait.last_event.as_deref() == Some(event_key.as_str())
                         }),
                     );
-                    let retry = if skip {
-                        false
+                    let (retry, checked) = if skip {
+                        (false, false)
                     } else if snapshot.skipped_review {
                         publisher.wake_skipped_review(github, &snapshot).await
                     } else {
                         publisher.verify(github, &snapshot).await?;
-                        false
+                        (false, true)
                     };
                     if publisher_retry_at().is_some() {
                         // Keep the original signed event for verification after the reset.
@@ -960,12 +960,12 @@ impl ProblemProvisioner {
                     if retry {
                         continue;
                     }
-                    if review_event && !skip {
+                    if review_event && checked {
                         // A later delivery may have already replaced the review; only mark the bound candidate.
                         self.problems.update_one(doc! {
                             "_id":publication.id, "provisioning.revision":snapshot.revision,
                             "repository.id": &snapshot.repository_id, "pendingPublisherRuns": &saved,
-                            "provisioning.reviewWait.head": &snapshot.head,
+                            "provisioning.reviewWait.head": &snapshot.head, "provisioning.error":{"$exists":false},
                             "$expr":{"$eq":["$provisioning.reviewWait.submissionDigest","$sourceReview.submissionDigest"]}
                         }, doc! {"$set":{"provisioning.reviewWait.lastEvent":event_key}}).await.map_err(|_|ResumeError::Database)?;
                     }
@@ -1332,10 +1332,14 @@ struct PublisherAttempt<'a> {
 }
 
 impl PublisherAttempt<'_> {
-    // verus-boundary e530ca2b76edfff176c5322a2e1516191e33c8877d3fd4371425b85e49b7ab7f Resolves the saved repository and review and forwards their GitHub readback outcome to the inbox worker.
-    async fn wake_skipped_review(mut self, github: &GitHub, saved: &PendingPublisher) -> bool {
+    // verus-boundary f5d6eb5af56d09dc34ef52c3005461bfe5d271f10acedff170ad089795be4513 Resolves the saved repository and review and forwards their GitHub readback outcome to the inbox worker.
+    async fn wake_skipped_review(
+        mut self,
+        github: &GitHub,
+        saved: &PendingPublisher,
+    ) -> (bool, bool) {
         let Some(review) = self.attempt.source_review.clone() else {
-            return false;
+            return (false, false);
         };
         let wake = async {
             let session = github.installation().await?;
@@ -1365,10 +1369,10 @@ impl PublisherAttempt<'_> {
             Ok::<_, Failure>(pending)
         };
         match wake.await {
-            Ok(retry) => retry,
+            Ok(retry) => (retry, !retry),
             Err(error) => {
                 self.log_failure(saved, &error);
-                false
+                (false, false)
             }
         }
     }
