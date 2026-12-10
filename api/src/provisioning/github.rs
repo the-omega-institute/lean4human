@@ -1263,7 +1263,7 @@ impl<'a> ReadSession<'a> {
         Some(self.files.lock().unwrap().entry(key).or_default().clone())
     }
 
-    // verus-boundary 112bb8e364061b92c342dc359d013a668d78c18b2cf37eb9bb75b9323823fd18 Sends the scoped GitHub GraphQL query and applies workspace_commit_matches to its immutable repository and commit evidence.
+    // verus-boundary f6301cee66d1643c909bfa63e2938c23b8fc0260729325f04e672ddd7c309a44 Sends the scoped GitHub GraphQL query and applies workspace_commit_matches to its immutable repository and commit evidence.
     pub(super) async fn workspace_files(
         &self,
         repo: &Repository,
@@ -1303,7 +1303,10 @@ impl<'a> ReadSession<'a> {
         };
         let repository = body.pointer_mut("/data/repository").ok_or(code)?;
         if !crate::repository_policy::workspace_commit_matches(
-            repository["fullDatabaseId"] == repo.id.to_string(),
+            repository["fullDatabaseId"]
+                .as_str()
+                .and_then(|id| id.parse::<u64>().ok())
+                == Some(repo.id),
             repository["object"]["oid"] == revision,
         ) {
             return Err(code.into());
