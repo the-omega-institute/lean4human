@@ -270,3 +270,150 @@ async fn exercise() {
     client.database(&db_name).drop().await.unwrap();
     client.shutdown().await;
 }
+
+#[tokio::test]
+async fn workspace_inputs_share_one_query_and_retry_only_validated_bytes() {
+    use crate::provisioning::{github::GitHub, VerifiedRepository};
+    use axum::{extract::Query, routing::post};
+    use ring::digest::{digest, SHA1_FOR_LEGACY_USE_ONLY};
+    use std::collections::HashMap;
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+
+    #[derive(Default)]
+    struct Counts {
+        mode: AtomicUsize,
+        queries: AtomicUsize,
+        contents: AtomicUsize,
+    }
+    let counts = Arc::new(Counts::default());
+    let answers = format!("repository: {}\r\n", super::TEMPLATE);
+    fn registry() -> String {
+        json!({"schema":"mathesis.paper-targets.v1","repository":super::TEMPLATE,
+            "branch":"main","auto_merge":false,"allow_solution_updates":false,
+            "harness_revision":super::CHECKER,"environment":{},"targets":{}})
+        .to_string()
+    }
+    let mock = Router::new()
+        .route("/graphql", post({
+            let counts = counts.clone();
+            let answers = answers.clone();
+            move |headers: HeaderMap, Json(body): Json<Value>| {
+                let counts = counts.clone();
+                let answers = answers.clone();
+                async move {
+                    assert_eq!(headers["authorization"], "Bearer scoped");
+                    assert!(body["query"].as_str().unwrap().contains("object(oid:$revision)"));
+                    let vars = &body["variables"];
+                    assert_eq!(vars["owner"], "editor");
+                    assert_eq!(vars["name"], "paper");
+                    assert_eq!(vars["registry"], super::REGISTRY);
+                    assert_eq!(vars["root"], super::ANSWERS[0]);
+                    assert_eq!(vars["engineering"], super::ANSWERS[1]);
+                    counts.queries.fetch_add(1, SeqCst);
+                    let mode = counts.mode.load(SeqCst);
+                    if mode == 4 {
+                        return Json(json!({"errors":[{"type":"FORBIDDEN"}]}));
+                    }
+                    let registry = registry();
+                    let mut commit = json!({"oid":if mode == 3 { json!("wrong") } else { vars["revision"].clone() }});
+                    for (key,text) in [("registry",&registry),("root",&answers),("engineering",&answers)] {
+                        let oid = digest(&SHA1_FOR_LEGACY_USE_ONLY,format!("blob {}\0{text}",text.len()).as_bytes());
+                        commit[key] = json!({"path":vars[key],"mode":33188,"object":{
+                            "oid":oid.as_ref().iter().map(|b|format!("{b:02x}")).collect::<String>(),
+                            "byteSize":text.len(),"text":text,"isBinary":false,"isTruncated":mode == 1 && key == "engineering"
+                        }});
+                    }
+                    Json(json!({"data":{"repository":{"fullDatabaseId":if mode == 2 {"8"} else {"7"},"object":commit},
+                        "rateLimit":{"cost":1}}}))
+                }
+            }
+        }))
+        .route("/repositories/7/contents/{*path}", get({
+            let counts = counts.clone();
+            move |Path(path):Path<String>, Query(query):Query<HashMap<String,String>>, headers:HeaderMap| {
+                let counts = counts.clone();
+                let answers = answers.clone();
+                async move {
+                    if counts.mode.load(SeqCst) == 1 {
+                        assert_eq!(query["ref"], "b".repeat(40));
+                        assert_eq!(path, super::ANSWERS[1]);
+                    } else {
+                        assert_eq!(counts.mode.load(SeqCst), 4);
+                        assert_eq!(query["ref"], "c".repeat(40));
+                    }
+                    let text = if path == super::REGISTRY { registry() } else { answers };
+                    assert_eq!(headers["authorization"],"Bearer scoped");
+                    counts.contents.fetch_add(1,SeqCst);
+                    Json(json!({"path":path,"type":"file","encoding":"base64","content":STANDARD.encode(&text),"size":text.len()}))
+                }
+            }
+        }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut github = GitHub::new(&settings()).unwrap().unwrap();
+    github.origin = format!("http://{}/", listener.local_addr().unwrap())
+        .parse()
+        .unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, mock).await });
+    let repo: Repository = serde_json::from_value(json!({"id":7,"owner":{"id":4,"login":"editor"},
+        "full_name":"editor/paper","private":false,"default_branch":"main"}))
+    .unwrap();
+    let mut verified = VerifiedRepository {
+        id: "7".into(),
+        installation_id: "20".into(),
+        url: "https://github.com/editor/paper".into(),
+        default_branch: "main".into(),
+        initial_commit_sha: "a".repeat(40),
+        initial_tree_sha: "0".repeat(40),
+        publication_commit_sha: None,
+    };
+    let reader = ReadSession::new(&github, "scoped".into(), ReadScope::Target(7));
+    let read = || super::workspace_base(&reader, &repo, &verified);
+    let (first, second) = tokio::try_join!(read(), read()).unwrap();
+    assert_eq!(first, second);
+    assert_eq!(first.0["repository"], "editor/paper");
+    assert!(first
+        .1
+        .iter()
+        .all(|(_, b)| b == b"repository: editor/paper\r\n"));
+    assert_eq!(read().await.unwrap(), first);
+    assert_eq!(
+        (counts.queries.load(SeqCst), counts.contents.load(SeqCst)),
+        (1, 0)
+    );
+    counts.mode.store(1, SeqCst);
+    verified.initial_commit_sha = "b".repeat(40);
+    assert_eq!(
+        super::workspace_base(&reader, &repo, &verified)
+            .await
+            .unwrap(),
+        first
+    );
+    assert_eq!(
+        (counts.queries.load(SeqCst), counts.contents.load(SeqCst)),
+        (2, 1)
+    );
+    let wrong_scope = ReadSession::new(&github, "scoped".into(), ReadScope::Evidence(8));
+    assert!(super::workspace_base(&wrong_scope, &repo, &verified)
+        .await
+        .is_err());
+    verified.initial_commit_sha = "c".repeat(40);
+    for mode in [2, 3] {
+        counts.mode.store(mode, SeqCst);
+        assert!(super::workspace_base(&reader, &repo, &verified)
+            .await
+            .is_err());
+    }
+    counts.mode.store(4, SeqCst);
+    assert_eq!(
+        super::workspace_base(&reader, &repo, &verified)
+            .await
+            .unwrap(),
+        first
+    );
+    assert_eq!(
+        (counts.queries.load(SeqCst), counts.contents.load(SeqCst)),
+        (5, 4)
+    );
+    server.abort();
+    assert!(server.await.unwrap_err().is_cancelled());
+}

@@ -23,6 +23,8 @@ use utoipa::ToSchema;
 
 #[path = "problems/overview.rs"]
 pub(crate) mod overview_view;
+#[path = "problems/public_evidence.rs"]
+pub(crate) mod public_evidence;
 
 const INVALID_QUERY: ApiError = ApiError(StatusCode::BAD_REQUEST, "invalid_catalog_query");
 const INVALID_RECORD: ApiError =

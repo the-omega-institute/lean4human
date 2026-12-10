@@ -369,15 +369,52 @@ async fn load_application(env: &Settings) -> std::result::Result<App, &'static s
 }
 
 #[tokio::main]
-// verus-boundary 13c6c7ef6a9967f2ac13ba6442fb5911d9bd4f1e3a9ab21b603563e1a67e2e64 Maps serve's result to the process exit status and reports failures to tracing.
+// verus-boundary 9e3563a335fdc080ea3a77de881f8228a593d4e91a7f028bf3d5ee13474217d2 Dispatches CLI arguments to serving or repair, validates a single problem ID with the production parser, and reports the outcome.
 async fn main() -> std::process::ExitCode {
-    match serve().await {
+    let arguments: Vec<String> = env::args().skip(1).collect();
+    let result = match arguments.as_slice() {
+        [] => serve().await,
+        [cmd] if cmd == "rebuild-public-evidence" => rebuild_evidence(None).await,
+        [cmd, id] if cmd == "rebuild-public-evidence" && problem_ids::valid(id) => {
+            rebuild_evidence(Some(id)).await
+        }
+        _ => Err("usage: chrono-app-api [rebuild-public-evidence [PROBLEM_ID]]"),
+    };
+    match result {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(stage) => {
+            eprintln!("{stage}");
             tracing::error!(event = "service_failed", stage);
             std::process::ExitCode::FAILURE
         }
     }
+}
+
+/// Offline repair uses the same database settings and evidence rules as the live writers.
+// verus-boundary e0b1dfefcf5b8aae84df09cfdb186b197c8c563c7a7a7fa4c9c55a550cf0ddf8 Opens the configured MongoDB, invokes the selected repair operation and reports the matched document or database error.
+async fn rebuild_evidence(id: Option<&str>) -> std::result::Result<(), &'static str> {
+    let store = store::Store::new(&env::vars().collect())
+        .await
+        .map_err(|_| "open_database")?;
+    store.initialize_catalog_indexes().await.map_err(|e| e.1)?;
+    match id {
+        Some(id) => {
+            if !problems::public_evidence::rebuild_one(&store, id)
+                .await
+                .map_err(|e| e.1)?
+            {
+                return Err("ready_problem_not_found");
+            }
+            println!("reconciled {id}");
+        }
+        None => {
+            problems::public_evidence::reconcile(&store)
+                .await
+                .map_err(|e| e.1)?;
+            println!("reconciled public catalog evidence");
+        }
+    }
+    Ok(())
 }
 
 // verus-boundary 7621a50099f61d0efec62df202b1e009745dd43fba74cae3de3cf074307ab3a3 Starts the Summer runtime, binds the configured TCP socket, starts the portal background services and serves the router with shutdown handling.

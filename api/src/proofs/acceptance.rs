@@ -31,7 +31,7 @@ impl Registration {
 
     // A review may replace only the exact prior pointer it read for this frozen target.
     // Ordinary writes only fill a missing pointer or confirm the same solution.
-    // verus-boundary 1b9d000f6d4c7a5afd1a89d84af1be693566f7058bbf8a06ea407f6a1986f0ae Conditionally binds the accepted MongoDB proof and invalidates honors and ledger views when the write changes its pointer.
+    // verus-boundary 201e2d837846e7eed279df0f10ce3e221efaa47cf1d8850a960a5525cecccf76 Conditionally binds the accepted MongoDB proof and invalidates honors and ledger views when the write changes its pointer.
     async fn store_first_solution(
         &self,
         app: &App,
@@ -59,16 +59,15 @@ impl Registration {
             target.remove("$or");
             target.insert("acceptedSolution", previous.clone());
         }
-        let saved = app
-            .store
-            .problems()
-            .await?
-            .update_one(target, doc! {"$set": {"acceptedSolution": accepted}})
-            .await?;
-        if saved.matched_count == 0 {
-            return Err(CHANGED);
-        }
-        if saved.modified_count != 0 {
+        let previous = problems::public_evidence::publish(
+            app.store.problems().await?,
+            target,
+            doc! {"$set": {"acceptedSolution": &accepted}},
+            mongodb::options::ReturnDocument::Before,
+        )
+        .await?
+        .ok_or(CHANGED)?;
+        if previous.get_document("acceptedSolution").ok() != Some(&accepted) {
             honors_projection::changed(app, &self.problem_id).await;
             app.public_stats
                 .changed(crate::stats_redis::FeedKind::Ledger)

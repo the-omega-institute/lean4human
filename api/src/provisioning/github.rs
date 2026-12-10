@@ -6,7 +6,7 @@ use reqwest::{header::HeaderMap, Method, Response, StatusCode};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -47,7 +47,21 @@ const ERROR_BODY_TIMEOUT: Duration = Duration::from_millis(250);
 // Recursive Git trees have a documented GitHub limit of 7 MB.
 const REST_JSON_LIMIT: usize = 16 * 1024 * 1024;
 
+// One process-local cache belongs to one authenticated App installation.
+const ANCESTOR_LIMIT: usize = 256;
+const ANCESTOR_LIFETIME: Duration = Duration::from_secs(300);
+
+struct Comparison {
+    repository: u64,
+    scope: ReadScope,
+    from: String,
+    to: String,
+    expires: Instant,
+    result: Arc<OnceCell<bool>>,
+}
+
 pub struct GitHub {
+    comparisons: Mutex<VecDeque<Comparison>>,
     quota: Option<ActorRef<Quota>>,
     pub(super) origin: Url,
     http: reqwest::Client,
@@ -746,7 +760,7 @@ impl RequestBuilder {
 }
 
 impl GitHub {
-    // verus-boundary ea6f2db73c04388ab2e7cab7e5c04741ea0e7df2cdfbc81241183a6958c28f72 Parses the deployment App id and RSA key and builds the non-redirecting, non-retrying HTTP client.
+    // verus-boundary 192d856b6ae4ce0b6b5abf4b494cf1917b527777a0fcdfe94062fe2ca74319ed Parses the deployment App id and RSA key and builds the non-redirecting, non-retrying HTTP client.
     pub fn new(settings: &crate::Settings) -> Result<Option<Self>, ConfigError> {
         let app = settings.get("GITHUB_APP_ID");
         let installation = settings.get("GITHUB_APP_INSTALLATION_ID");
@@ -768,6 +782,7 @@ impl GitHub {
             .build()
             .map_err(|_| ConfigError)?;
         Ok(Some(Self {
+            comparisons: Mutex::default(),
             quota: None,
             http,
             origin: Url::parse("https://api.github.com/").expect("constant GitHub origin"),
@@ -1219,6 +1234,86 @@ impl GitHub {
 }
 
 impl<'a> ReadSession<'a> {
+    // verus-boundary fab7c2939d721cecbbd04b120e650722fa6664d35f4c3d97b3a807092000f38e Selects an unexpired scoped comparison cell and applies body_fits to FIFO retention.
+    fn comparison_cell(&self, repository: u64, from: &str, to: &str) -> Arc<OnceCell<bool>> {
+        let mut entries = self.github.comparisons.lock().unwrap();
+        let now = Instant::now();
+        while entries.front().is_some_and(|entry| entry.expires <= now) {
+            entries.pop_front();
+        }
+        if let Some(entry) = entries.iter().find(|entry| {
+            crate::repository_policy::reusable_ancestry(
+                entry.scope == self.scope,
+                entry.repository == repository,
+                entry.from == from,
+                entry.to == to,
+                entry.expires > now,
+            )
+        }) {
+            return entry.result.clone();
+        }
+        if !crate::repository_policy::body_fits(entries.len(), 1, ANCESTOR_LIMIT) {
+            entries.pop_front();
+        }
+        let result = Arc::new(OnceCell::new());
+        entries.push_back(Comparison {
+            repository,
+            scope: self.scope,
+            from: from.into(),
+            to: to.into(),
+            expires: now + ANCESTOR_LIFETIME,
+            result: result.clone(),
+        });
+        result
+    }
+
+    // verus-boundary e2171f721cb3dcee55dec32d189e2439c1edd9ebfc8106ced796f5a644b00f9b Authenticates the scoped repository read, checks fixed revisions and projects the verified compare response through ancestor_result.
+    pub(super) async fn ancestor(
+        &self,
+        repo: &Repository,
+        from: &str,
+        to: &str,
+    ) -> Result<bool, Failure> {
+        let code = FailureCode::TargetReadUnavailable;
+        if !self.scope.covers(repo.id) {
+            return Err(FailureCode::InstallationScope.into());
+        }
+        if !valid_sha(from) || !valid_sha(to) {
+            return Err(code.into());
+        }
+        if from == to {
+            return Ok(true);
+        }
+        let cell = self.comparison_cell(repo.id, from, to);
+        let mut fetched = false;
+        let result = cell
+            .get_or_try_init(|| async {
+                fetched = true;
+                let path = format!("repositories/{}/compare/{from}...{to}?per_page=1", repo.id);
+                let request = self
+                    .github
+                    .request(Method::GET, &path)
+                    .bearer_auth(&self.token);
+                let response: Value = read(request, StatusCode::OK, code).await?;
+                let merge_base = response["merge_base_commit"]["sha"].as_str();
+                crate::repository_policy::ancestor_result(
+                    response["base_commit"]["sha"] == from,
+                    merge_base.is_some_and(valid_sha),
+                    merge_base == Some(from),
+                )
+                .ok_or_else(|| Failure::from(code))
+            })
+            .await?;
+        if !fetched {
+            tracing::info!(
+                event = "github_ancestry_reused",
+                installation_id = self.github.installation_id.as_str(),
+                repository_id = repo.id
+            );
+        }
+        Ok(*result)
+    }
+
     // verus-boundary 8b3c8b0ca0ba49a514b2d74c0e36ed7e313d570e6dc09bf248fc2717f876ca88 Stores the scoped GitHub token and allocates the session's pinned-file cache.
     pub(super) fn new(github: &'a GitHub, token: String, scope: ReadScope) -> Self {
         Self {
@@ -1261,6 +1356,64 @@ impl<'a> ReadSession<'a> {
         }
         let key = (repo, revision.to_owned(), path.to_owned());
         Some(self.files.lock().unwrap().entry(key).or_default().clone())
+    }
+
+    // verus-boundary f6301cee66d1643c909bfa63e2938c23b8fc0260729325f04e672ddd7c309a44 Sends the scoped GitHub GraphQL query and applies workspace_commit_matches to its immutable repository and commit evidence.
+    pub(super) async fn workspace_files(
+        &self,
+        repo: &Repository,
+        revision: &str,
+        paths: [&str; 3],
+    ) -> Result<Option<Value>, Failure> {
+        let code = FailureCode::TargetReadUnavailable;
+        let (owner, name) = repo.full_name.split_once('/').ok_or(code)?;
+        let query = "query WorkspaceFiles($owner:String!, $name:String!, $revision:GitObjectID!,
+                       $registry:String!, $root:String!, $engineering:String!) {
+          rateLimit { cost }
+          repository(owner:$owner, name:$name) { fullDatabaseId object(oid:$revision) {
+            ... on Commit { oid registry:file(path:$registry) { ...WorkspaceEntry }
+              root:file(path:$root) { ...WorkspaceEntry } engineering:file(path:$engineering) { ...WorkspaceEntry } }
+          } }
+        } fragment WorkspaceEntry on TreeEntry { path mode object {
+          ... on Blob { oid byteSize isBinary isTruncated text } } }";
+        let request = self
+            .github
+            .request(Method::POST, "graphql")
+            .bearer_auth(&self.token)
+            .json(&json!({"query":query,"variables":{
+                "owner":owner,"name":name,"revision":revision,
+                "registry":paths[0],"root":paths[1],"engineering":paths[2]
+            }}));
+        // A GraphQL-only failure can recover through Contents. The fresh core
+        // admission below observes any installation-wide deadline before I/O.
+        let (result, _) = super::with_rate_limit(Box::pin(read_graphql_bounded(
+            request,
+            "WorkspaceFiles",
+            code,
+            REST_JSON_LIMIT,
+        )))
+        .await;
+        let Ok(mut body) = result else {
+            return Ok(None);
+        };
+        let repository = body.pointer_mut("/data/repository").ok_or(code)?;
+        if !crate::repository_policy::workspace_commit_matches(
+            repository["fullDatabaseId"]
+                .as_str()
+                .and_then(|id| id.parse::<u64>().ok())
+                == Some(repo.id),
+            repository["object"]["oid"] == revision,
+        ) {
+            return Err(code.into());
+        }
+        let commit = repository["object"].take();
+        tracing::info!(
+            event = "github_workspace_files",
+            repository_id = repo.id,
+            revision,
+            graphql_cost = body["data"]["rateLimit"]["cost"].as_u64()
+        );
+        Ok(Some(commit))
     }
 
     // verus-boundary 1abc51900d25fa7185556f8f1c72868409f1cb436a84d8722319af032e348a05 Reads the template repository and branch commit to bind its repository id, commit and tree.
@@ -1335,6 +1488,16 @@ impl<'a> ReadSession<'a> {
             .request(
                 Method::GET,
                 &format!("repos/{}/{path}", repository.full_name),
+            )
+            .bearer_auth(&self.token)
+    }
+
+    // verus-boundary 331aad2b9dd0277bcc195cd5ae4411dca5d6389d1cb24ed6f06324e963f87dba Constructs a scoped Contents GET by immutable repository ID for a workspace file.
+    pub(super) fn workspace_contents(&self, repo: &Repository, path: &str) -> RequestBuilder {
+        self.github
+            .request(
+                Method::GET,
+                &format!("repositories/{}/contents/{path}", repo.id),
             )
             .bearer_auth(&self.token)
     }
@@ -1414,7 +1577,7 @@ impl<'a> ReadSession<'a> {
         .await
     }
 
-    // verus-boundary 0074afe57a7e58c3cc509f3b35dbdf3d7170696d046135602697002203a34813 Retries the newly generated branch's temporary HTTP 409 within the original Tokio deadline.
+    // verus-boundary 9635cb41f42945e37c7ad1828ee7a92f8efdf935507576e9f18063a613ee4814 Schedules the verified initial_commit_retry_offset_ms through Tokio under the shared GitHub deadline.
     pub(super) async fn initial_commit_after_creation(
         &self,
         repository: &Repository,
@@ -1427,19 +1590,24 @@ impl<'a> ReadSession<'a> {
         let path = format!("repositories/{}", repository.id);
         let request = || self.branch_commit_request(&path, branch);
         // Share one request's time budget across the first read and any retries.
-        let deadline = Instant::now() + REQUEST_TIMEOUT;
+        let started = Instant::now();
+        let deadline = started + REQUEST_TIMEOUT;
         let mut result = decode_initial_commit(send(request(), code).await?, deadline).await;
         // GitHub can briefly return 409 while the new repository's branch becomes readable.
-        for delay_ms in [100, 250, 500, 1_000, 2_000, 3_000] {
-            if !result
+        for retry in 0u8.. {
+            let status = result
                 .as_ref()
-                .is_err_and(|error| error.http_status() == Some(StatusCode::CONFLICT))
-            {
+                .err()
+                .and_then(|failure| failure.http_status);
+            let Some(offset) =
+                crate::repository_policy::initial_commit_retry_offset_ms(status, retry)
+            else {
                 break;
-            }
+            };
+            let scheduled = started + Duration::from_millis(offset);
             let Some(next) = Box::pin(retry_initial_commit(
                 request(),
-                Duration::from_millis(delay_ms),
+                scheduled.saturating_duration_since(Instant::now()),
                 deadline,
             ))
             .await
@@ -2434,17 +2602,27 @@ pub(crate) async fn decode_for<T: DeserializeOwned>(
         })
 }
 
-// verus-boundary 9106333ad47a49b9c2df390ad50e50c1c4b2f61671806e604df71cafb20311ba Checks HTTP and GraphQL-level errors and retains the operation-specific GitHub diagnostic.
+// verus-boundary 9888e2b762dca5307ec1ff541380e8bcb841e010fbc111b809255f712e76d53b Passes GitHub mutations to the bounded decoder with the mutation reply limit.
 async fn read_graphql(
     request: RequestBuilder,
     operation: &'static str,
     code: FailureCode,
 ) -> Result<Value, Failure> {
+    read_graphql_bounded(request, operation, code, ERROR_BODY_LIMIT).await
+}
+
+// verus-boundary 769cb311cd9a357b60113832bd716be624ddc73bc48148136a1be587a50ca91f Checks HTTP and GraphQL provider errors and records quota observations from the bounded JSON body.
+async fn read_graphql_bounded(
+    request: RequestBuilder,
+    operation: &'static str,
+    code: FailureCode,
+    limit: usize,
+) -> Result<Value, Failure> {
     let status = StatusCode::OK;
     let response =
         expect_status_for(send(request, code).await?, status, code, Some(operation)).await?;
     let mut diagnostic = ResponseDiagnostics::new(code, &response);
-    match Box::pin(read_json::<Value>(response, ERROR_BODY_LIMIT)).await {
+    match Box::pin(read_json::<Value>(response, limit)).await {
         Ok(body) if body.get("errors").is_some() => {
             let reason = response_reason(&body);
             diagnostic.note_reported_rate_limit(reason).await;
@@ -2465,6 +2643,92 @@ mod proof_merge_rules_tests {
     use std::io::{self, Write};
     use tracing::instrument::WithSubscriber;
 
+    #[tokio::test]
+    async fn scoped_ancestry_reuses_success_and_recovers_after_bad_evidence() {
+        use axum::{
+            extract::{Path, Query},
+            routing::get,
+            Json, Router,
+        };
+        use futures_util::future::join_all;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let count = calls.clone();
+        let origin = Router::new().route("/repositories/{repo}/compare/{range}", get(
+            move |Path((_id, range)): Path<(u64, String)>, headers: axum::http::HeaderMap,
+                  Query(params): Query<HashMap<String, String>>| {
+                let n = count.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    assert_eq!(params["per_page"], "1");
+                    assert_eq!(headers["authorization"], "Bearer fixture");
+                    let (from, to) = range.split_once("...").unwrap();
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                    Json(json!({"base_commit":{"sha": if n == 0 {to} else {from}},
+                        "merge_base_commit":{"sha": if n == 1 { "invalid" } else if from < to {from} else {to}}}))
+                }
+            }
+        ));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut github = GitHub::new(&crate::provisioning::tests::settings())
+            .unwrap()
+            .unwrap();
+        github.origin = format!("http://{}/", listener.local_addr().unwrap())
+            .parse()
+            .unwrap();
+        let server = tokio::spawn(async { axum::serve(listener, origin).await.unwrap() });
+        let repo = |id: u64| {
+            serde_json::from_value::<Repository>(json!({
+                "id":id, "owner":{"id":1,"login":"lean4human"}, "private":false,
+                "full_name":"lean4human/example","default_branch":"main"
+            }))
+            .unwrap()
+        };
+        let first = repo(11);
+        let second = repo(12);
+        let from = "1".repeat(40);
+        let to = "2".repeat(40);
+        let reader = ReadSession::new(&github, "fixture".into(), ReadScope::Target(11));
+        let fresh = ReadSession::new(&github, "fixture".into(), ReadScope::Target(11));
+        let broad = ReadSession::new(&github, "fixture".into(), ReadScope::Generate);
+        assert!(reader.ancestor(&first, &from, &from).await.unwrap());
+        assert!(reader.ancestor(&second, &from, &to).await.is_err());
+        assert!(reader.ancestor(&first, "main", &to).await.is_err());
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        for _ in 0..2 {
+            assert!(reader.ancestor(&first, &from, &to).await.is_err());
+        }
+        let started = Instant::now();
+        let results = join_all((0..32).map(|_| reader.ancestor(&first, &from, &to))).await;
+        let cold_ms = started.elapsed().as_secs_f64() * 1000.0;
+        assert!(results.into_iter().all(|x| x.unwrap()));
+        let warm = Instant::now();
+        for _ in 0..32 {
+            assert!(fresh.ancestor(&first, &from, &to).await.unwrap());
+        }
+        let warm_elapsed = warm.elapsed();
+        println!("ancestry fixed-pair: concurrency=32 cold_ms={cold_ms:.3} warm_reads=32 warm_ms={:.3} successful_requests={}", warm_elapsed.as_secs_f64() * 1000.0, calls.load(Ordering::SeqCst) - 2);
+        assert!(warm_elapsed < Duration::from_millis(320));
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+        assert!(!reader.ancestor(&first, &to, &from).await.unwrap());
+        assert!(!fresh.ancestor(&first, &to, &from).await.unwrap());
+        assert!(broad.ancestor(&first, &from, &to).await.unwrap());
+        assert!(broad.ancestor(&second, &from, &to).await.unwrap());
+        assert_eq!(calls.load(Ordering::SeqCst), 6);
+        for i in 0..ANCESTOR_LIMIT {
+            reader.comparison_cell(first.id, &from, &format!("{i:040x}"));
+        }
+        assert!(reader.ancestor(&first, &from, &to).await.unwrap());
+        assert_eq!(calls.load(Ordering::SeqCst), 7);
+        for entry in github.comparisons.lock().unwrap().iter_mut() {
+            entry.expires = Instant::now();
+        }
+        assert!(reader.ancestor(&first, &from, &to).await.unwrap());
+        assert_eq!(calls.load(Ordering::SeqCst), 8);
+        server.abort();
+        assert!(server.await.unwrap_err().is_cancelled());
+    }
+
     #[derive(Clone, Default)]
     struct Capture(Arc<Mutex<Vec<u8>>>);
     impl Write for Capture {
@@ -2474,6 +2738,59 @@ mod proof_merge_rules_tests {
         fn flush(&mut self) -> io::Result<()> {
             Ok(())
         }
+    }
+
+    #[tokio::test]
+    async fn new_repository_reads_wait_for_the_observed_ready_times() {
+        use axum::{extract::Path, response::IntoResponse, routing::get, Json, Router};
+
+        let mut github = GitHub::new(&crate::provisioning::tests::settings())
+            .unwrap()
+            .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        github.origin = Url::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+        let reader = ReadSession::new(&github, "test-token".into(), ReadScope::Generate);
+        let ready_seconds = [0, 3, 5, 6];
+        let observations = Arc::new(Mutex::new([0usize; 4]));
+        let requests = observations.clone();
+        let started = Instant::now();
+        let app = Router::new().route(
+            "/repositories/{id}/commits/main",
+            get(move |Path(id): Path<usize>| {
+                let requests = requests.clone();
+                async move {
+                    requests.lock().unwrap()[id] += 1;
+                    if started.elapsed() < Duration::from_secs(ready_seconds[id]) {
+                        return StatusCode::CONFLICT.into_response();
+                    }
+                    Json(json!({
+                        "sha": "a".repeat(40), "commit": {"tree": {"sha": "b".repeat(40)}}, "parents": []
+                    })).into_response()
+                }
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, app).await });
+        let reads = (0..ready_seconds.len()).map(|id| {
+            let reader = &reader;
+            async move {
+                let repository = serde_json::from_value(json!({
+                    "id": id, "owner": {"id": 1,"login": "lean4human"}, "private": false,
+                    "full_name": format!("lean4human/repo-{id}"), "default_branch": "main"
+                }))
+                .unwrap();
+                let commit = reader
+                    .initial_commit_after_creation(&repository)
+                    .await
+                    .unwrap();
+                assert_eq!(commit.sha, "a".repeat(40));
+            }
+        });
+        futures_util::future::join_all(reads).await;
+        let elapsed = started.elapsed();
+        server.abort();
+        assert!(server.await.unwrap_err().is_cancelled());
+        assert_eq!(*observations.lock().unwrap(), [1, 2, 3, 4]);
+        assert!(elapsed < REQUEST_TIMEOUT, "{elapsed:?}");
     }
 
     #[tokio::test]

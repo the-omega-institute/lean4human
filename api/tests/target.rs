@@ -331,6 +331,24 @@ impl TargetMock {
         }
     }
 
+    fn initial_workspace_text(&self, path: &str) -> Option<String> {
+        if path == REGISTRY {
+            let mut initial = registry(TEMPLATE);
+            if self.nonempty_initial {
+                initial["targets"][ID] = json!({"state":"preparing"});
+            }
+            Some(initial.to_string())
+        } else if path == ANSWERS[0] {
+            Some(format!(
+                "repository: \"{TEMPLATE}\"\ndev_branch: \"main\"\n"
+            ))
+        } else if path == ANSWERS[1] {
+            Some(format!("dev_branch: main\nrepository: {TEMPLATE}\n"))
+        } else {
+            None
+        }
+    }
+
     pub(super) fn respond(
         &mut self,
         method: &str,
@@ -342,6 +360,43 @@ impl TargetMock {
         let MockRepository { name, id } = &self.repository;
         let repo = format!("lean4human/{name}");
         let review_path = path.strip_prefix(&format!("/repos/{repo}/")).unwrap_or("");
+        if method == "POST"
+            && path == "/graphql"
+            && matches!(
+                auth,
+                "Bearer mock-installation-token" | "Bearer mock-target-read-token"
+            )
+        {
+            let input: Value = serde_json::from_slice(body).unwrap();
+            assert!(input["query"]
+                .as_str()
+                .unwrap()
+                .contains("query WorkspaceFiles("));
+            assert_eq!(
+                input["variables"],
+                json!({"owner":"lean4human","name":name,"revision":INITIAL_COMMIT,
+                "registry":REGISTRY,"root":ANSWERS[0],"engineering":ANSWERS[1]})
+            );
+            let mut commit = json!({"oid":INITIAL_COMMIT});
+            for (alias, path) in [
+                ("registry", REGISTRY),
+                ("root", ANSWERS[0]),
+                ("engineering", ANSWERS[1]),
+            ] {
+                let text = self.initial_workspace_text(path).unwrap();
+                let oid: String = digest(
+                    &ring::digest::SHA1_FOR_LEGACY_USE_ONLY,
+                    format!("blob {}\0{text}", text.len()).as_bytes(),
+                )
+                .as_ref()
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect();
+                commit[alias] = json!({"path":path,"mode":33188,"object":{
+                    "byteSize":text.len(),"text":text,"oid":oid,"isBinary":false,"isTruncated":false}});
+            }
+            return Json(json!({"data":{"rateLimit":{"cost":1},"repository":{"fullDatabaseId":id.to_string(),"object":commit}}})).into_response();
+        }
         if auth == "Bearer mock-review-close-token" {
             assert_eq!((method, review_path), ("PATCH", "pulls/3"));
             assert_eq!(
@@ -605,7 +660,13 @@ impl TargetMock {
                 .into_response();
         }
         assert_eq!(method, "GET");
-        let path = path.strip_prefix(&format!("/repos/{repo}/")).unwrap();
+        let path = path
+            .strip_prefix(&format!("/repos/{repo}/"))
+            .or_else(|| {
+                path.strip_prefix(&format!("/repositories/{id}/"))
+                    .filter(|p| p.starts_with("compare/"))
+            })
+            .unwrap();
         // Admission must still work when GitHub refuses anonymous API reads.
         if path.starts_with("actions/")
             || path == "pulls"
@@ -773,21 +834,11 @@ impl TargetMock {
                 (MANUSCRIPT, BOUND | BACKFILLED) if !self.rebound.contains_key(MANUSCRIPT) => {
                     Some(TEMPLATE_GUIDE.to_vec())
                 }
-                (REGISTRY, INITIAL_COMMIT) => {
-                    let mut initial = registry(TEMPLATE);
-                    if self.nonempty_initial {
-                        initial["targets"][ID] = json!({"state":"preparing"});
-                    }
-                    Some(initial.to_string().into_bytes())
+                (_, INITIAL_COMMIT) if file == REGISTRY || ANSWERS.contains(&file) => {
+                    self.initial_workspace_text(file).map(String::into_bytes)
                 }
                 (REGISTRY, ADMITTED) if self.overwrite_branch => {
                     Some(registry("wrong/repo").to_string().into_bytes())
-                }
-                (_, INITIAL_COMMIT) if file == ANSWERS[0] => {
-                    Some(format!("repository: \"{TEMPLATE}\"\ndev_branch: \"main\"\n").into_bytes())
-                }
-                (_, INITIAL_COMMIT) if file == ANSWERS[1] => {
-                    Some(format!("dev_branch: main\nrepository: {TEMPLATE}\n").into_bytes())
                 }
                 (FILEMAP, INITIAL_COMMIT) => {
                     (!self.template_without_filemap).then_some(INITIAL_FILEMAP.as_bytes().to_vec())
@@ -850,7 +901,10 @@ impl TargetMock {
             let (from, to) = range.split_once("...").unwrap();
             if matches!(from, REVIEW_PACKET | REVIEW_CANDIDATE) {
                 assert_eq!(to, self.head());
-                return Json(json!({"merge_base_commit":{"sha":BACKFILLED}})).into_response();
+                return Json(
+                    json!({"base_commit":{"sha":from},"merge_base_commit":{"sha":BACKFILLED}}),
+                )
+                .into_response();
             }
             assert!(matches!(
                 from,
@@ -863,7 +917,8 @@ impl TargetMock {
                     | CORRECTED_REGISTRY
             ));
             assert!(to == self.head() || to == CORRECTED);
-            return Json(json!({"merge_base_commit":{"sha":from}})).into_response();
+            return Json(json!({"base_commit":{"sha":from},"merge_base_commit":{"sha":from}}))
+                .into_response();
         }
         let bot = json!({"id":41898282,"login":"github-actions[bot]","type":"Bot"});
         let result = match path {

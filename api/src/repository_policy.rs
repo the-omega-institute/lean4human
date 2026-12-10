@@ -109,6 +109,22 @@ pub(crate) fn publisher_wait_ms(deadline: i64, now: i64) -> u64 {
     }
 }
 
+/// Retry only a newly generated repository's pending first commit, within its eight-second window.
+#[cfg_attr(verus_keep_ghost, verus_spec(offset => ensures
+    (offset == Some(3_500u64)) == (status == Some(409u16) && retry == 0),
+    (offset == Some(5_250u64)) == (status == Some(409u16) && retry == 1),
+    (offset == Some(6_800u64)) == (status == Some(409u16) && retry == 2),
+    offset.is_none() == (status != Some(409u16) || retry >= 3),
+))]
+pub(crate) fn initial_commit_retry_offset_ms(status: Option<u16>, retry: u8) -> Option<u64> {
+    match (status, retry) {
+        (Some(409), 0) => Some(3_500),
+        (Some(409), 1) => Some(5_250),
+        (Some(409), 2) => Some(6_800),
+        _ => None,
+    }
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(latest => ensures
     latest >= observed, current matches Some(old) ==> latest >= old,
     latest == observed || current == Some(latest),
@@ -528,6 +544,29 @@ pub(crate) fn accepted_paper_check(unique: bool, faithful: bool, creates: bool) 
     unique && faithful && creates
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (repository && revision)))]
+pub(crate) fn workspace_commit_matches(repository: bool, revision: bool) -> bool {
+    repository && revision
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (path && (mode == 33188 || mode == 33261) && complete_text && length <= 1048576 && size && oid),
+))]
+pub(crate) fn workspace_blob_usable(
+    path: bool,
+    mode: u64,
+    complete_text: bool,
+    length: usize,
+    size: bool,
+    oid: bool,
+) -> bool {
+    path && (mode == 0o100644 || mode == 0o100755)
+        && complete_text
+        && length <= 1_048_576
+        && size
+        && oid
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (received == threshold && received > 0)))]
 pub(crate) fn complete_receipts(received: usize, threshold: usize) -> bool {
     received == threshold && received > 0
@@ -621,6 +660,33 @@ pub(crate) fn pinned_file(path: bool, regular: bool, base64: bool) -> bool {
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (same_key && before_expiration)))]
 pub(crate) fn reusable_pinned_file(same_key: bool, before_expiration: bool) -> bool {
     same_key && before_expiration
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (scope && repository && from && to && live)))]
+pub(crate) fn reusable_ancestry(
+    scope: bool,
+    repository: bool,
+    from: bool,
+    to: bool,
+    live: bool,
+) -> bool {
+    scope && repository && from && to && live
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(result =>
+    ensures (result is Some) == (base_matches && valid_merge_base),
+            result matches Some(value) ==> value == merge_is_base,
+))]
+pub(crate) fn ancestor_result(
+    base_matches: bool,
+    valid_merge_base: bool,
+    merge_is_base: bool,
+) -> Option<bool> {
+    if base_matches && valid_merge_base {
+        Some(merge_is_base)
+    } else {
+        None
+    }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (parsed > 0 && canonical)))]
