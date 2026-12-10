@@ -109,18 +109,36 @@ pub(crate) fn publisher_wait_ms(deadline: i64, now: i64) -> u64 {
     }
 }
 
-/// Retry only a newly generated repository's pending first commit, within its eight-second window.
-#[cfg_attr(verus_keep_ghost, verus_spec(offset => ensures
-    (offset == Some(3_500u64)) == (status == Some(409u16) && retry == 0),
-    (offset == Some(5_250u64)) == (status == Some(409u16) && retry == 1),
-    (offset == Some(6_800u64)) == (status == Some(409u16) && retry == 2),
-    offset.is_none() == (status != Some(409u16) || retry >= 3),
+/// Only the elected worker or an explicit request may claim a due root probe.
+/// A failed root checkpoint with a scheduling record needs explicit operator recovery.
+#[cfg_attr(verus_keep_ghost, verus_spec(wait => ensures
+    wait == (scheduled && ((failed && automatic) || (!failed && due > now))),
 ))]
-pub(crate) fn initial_commit_retry_offset_ms(status: Option<u16>, retry: u8) -> Option<u64> {
-    branch_visibility_retry_offset_ms(matches!(status, Some(409)), retry)
+pub(crate) fn hold_initial_probe(
+    scheduled: bool,
+    failed: bool,
+    automatic: bool,
+    due: i64,
+    now: i64,
+) -> bool {
+    scheduled && ((failed && automatic) || (!failed && due > now))
 }
 
-/// Both branch-visibility delays share the same eight-second read budget.
+/// A confirmed root-read conflict gets three further scheduled probes. Other failures end the attempt.
+#[cfg_attr(verus_keep_ghost, verus_spec(next => ensures
+    (next == Some(1u8)) == (status == Some(409u16) && previous == 0),
+    (next == Some(2u8)) == (status == Some(409u16) && previous == 1),
+    (next == Some(3u8)) == (status == Some(409u16) && previous == 2),
+    next.is_none() == (status != Some(409u16) || previous >= 3),
+))]
+pub(crate) fn next_initial_probe(status: Option<u16>, previous: u8) -> Option<u8> {
+    match (status, previous) {
+        (Some(409), 0..=2) => Some(previous + 1),
+        _ => None,
+    }
+}
+
+/// Readback after an expected-head write stays within its eight-second budget.
 #[cfg_attr(verus_keep_ghost, verus_spec(offset => ensures
     (offset == Some(3_500u64)) == (pending && retry == 0),
     (offset == Some(5_250u64)) == (pending && retry == 1),

@@ -1653,7 +1653,7 @@ impl<'a> ReadSession<'a> {
         }
     }
 
-    // verus-boundary 9635cb41f42945e37c7ad1828ee7a92f8efdf935507576e9f18063a613ee4814 Schedules the verified initial_commit_retry_offset_ms through Tokio under the shared GitHub deadline.
+    // verus-boundary 524e1d17172657c972da412a1d52b8ee4d25ab2bd883d34a084fb780fcfb8a6a Reads the persisted repository's branch once under a bounded HTTP deadline; MongoDB schedules subsequent probes.
     pub(super) async fn initial_commit_after_creation(
         &self,
         repository: &Repository,
@@ -1664,35 +1664,12 @@ impl<'a> ReadSession<'a> {
             return Err(code.into());
         }
         let path = format!("repositories/{}", repository.id);
-        let request = || self.branch_commit_request(&path, branch);
-        // Share one request's time budget across the first read and any retries.
-        let started = Instant::now();
-        let deadline = started + REQUEST_TIMEOUT;
-        let mut result = decode_initial_commit(send(request(), code).await?, deadline).await;
-        // GitHub can briefly return 409 while the new repository's branch becomes readable.
-        for retry in 0u8.. {
-            let status = result
-                .as_ref()
-                .err()
-                .and_then(|failure| failure.http_status);
-            let Some(offset) =
-                crate::repository_policy::initial_commit_retry_offset_ms(status, retry)
-            else {
-                break;
-            };
-            let scheduled = started + Duration::from_millis(offset);
-            let Some(next) = Box::pin(retry_initial_commit(
-                request(),
-                scheduled.saturating_duration_since(Instant::now()),
-                deadline,
-            ))
-            .await
-            else {
-                break;
-            };
-            result = next;
-        }
-        result
+        read_initial_commit(
+            self.branch_commit_request(&path, branch),
+            Instant::now() + REQUEST_TIMEOUT,
+        )
+        .await
+        .unwrap_or_else(|| Err(code.into()))
     }
 }
 
@@ -2605,17 +2582,13 @@ async fn decode_commit(response: Response, error: FailureCode) -> Result<Commit,
     }
 }
 
-// verus-boundary 695d11b34f8b052852e83a0f429b55c0cbd5a1d064c1cdbcf605b45d53188a6d Races the delayed GitHub commit read and its body against the original Tokio deadline.
-async fn retry_initial_commit(
+// verus-boundary dee66f71c97c5d7314afbe00aaeb5fb88f84c26ad9dd2960c572c73b96327cbd Bounds one GitHub root-commit read and its body with the same Tokio deadline.
+async fn read_initial_commit(
     request: RequestBuilder,
-    delay: Duration,
     deadline: Instant,
 ) -> Option<Result<Commit, Failure>> {
     let code = FailureCode::InitialTreeUnavailable;
-    let attempt = async {
-        tokio::time::sleep(delay).await;
-        send(request, code).await
-    };
+    let attempt = send(request, code);
     let response = tokio::select! {
         biased;
         _ = tokio::time::sleep_until(deadline) => return None,
@@ -2838,8 +2811,9 @@ mod proof_merge_rules_tests {
     }
 
     #[tokio::test]
-    async fn new_repository_reads_wait_for_the_observed_ready_times() {
-        use axum::{extract::Path, response::IntoResponse, routing::get, Json, Router};
+    async fn root_probe_returns_first_conflict_to_its_durable_scheduler() {
+        use axum::{response::IntoResponse, routing::get, Json, Router};
+        use std::sync::atomic::{AtomicUsize, Ordering};
 
         let mut github = GitHub::new(&crate::provisioning::tests::settings())
             .unwrap()
@@ -2847,47 +2821,42 @@ mod proof_merge_rules_tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         github.origin = Url::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
         let reader = ReadSession::new(&github, "test-token".into(), ReadScope::Generate);
-        let ready_seconds = [0, 3, 5, 6];
-        let observations = Arc::new(Mutex::new([0usize; 4]));
-        let requests = observations.clone();
-        let started = Instant::now();
-        let app = Router::new().route(
-            "/repositories/{id}/commits/main",
-            get(move |Path(id): Path<usize>| {
-                let requests = requests.clone();
-                async move {
-                    requests.lock().unwrap()[id] += 1;
-                    if started.elapsed() < Duration::from_secs(ready_seconds[id]) {
-                        return StatusCode::CONFLICT.into_response();
-                    }
-                    Json(json!({
-                        "sha": "a".repeat(40), "commit": {"tree": {"sha": "b".repeat(40)}}, "parents": []
-                    })).into_response()
-                }
-            }),
-        );
-        let server = tokio::spawn(async move { axum::serve(listener, app).await });
-        let reads = (0..ready_seconds.len()).map(|id| {
-            let reader = &reader;
+        let repository: Repository = serde_json::from_value(json!({
+            "id":42,"owner":{"id":1,"login":"lean4human"},"private":false,
+            "full_name":"lean4human/probe","default_branch":"main"
+        }))
+        .unwrap();
+        let count = Arc::new(AtomicUsize::new(0));
+        let calls = count.clone();
+        let app = Router::new().route("/repositories/42/commits/main", get(move || {
+            let attempt = calls.fetch_add(1, Ordering::Relaxed);
             async move {
-                let repository = serde_json::from_value(json!({
-                    "id": id, "owner": {"id": 1,"login": "lean4human"}, "private": false,
-                    "full_name": format!("lean4human/repo-{id}"), "default_branch": "main"
-                }))
-                .unwrap();
-                let commit = reader
-                    .initial_commit_after_creation(&repository)
-                    .await
-                    .unwrap();
-                assert_eq!(commit.sha, "a".repeat(40));
+                if attempt == 0 {
+                    return (StatusCode::CONFLICT, [("x-github-request-id","AB:42:1")]).into_response();
+                }
+                Json(json!({"sha":"a".repeat(40),"commit":{"tree":{"sha":"b".repeat(40)}},"parents":[]})).into_response()
             }
-        });
-        futures_util::future::join_all(reads).await;
-        let elapsed = started.elapsed();
+        }));
+        let server = tokio::spawn(async move { axum::serve(listener, app).await });
+        let conflict = reader
+            .initial_commit_after_creation(&repository)
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(conflict.http_status(), Some(StatusCode::CONFLICT));
+        assert_eq!(conflict.request_id(), Some("AB:42:1"));
+        assert_eq!(count.load(Ordering::Relaxed), 1);
+        assert_eq!(
+            reader
+                .initial_commit_after_creation(&repository)
+                .await
+                .unwrap()
+                .sha,
+            "a".repeat(40)
+        );
+        assert_eq!(count.load(Ordering::Relaxed), 2);
         server.abort();
         assert!(server.await.unwrap_err().is_cancelled());
-        assert_eq!(*observations.lock().unwrap(), [1, 2, 3, 4]);
-        assert!(elapsed < REQUEST_TIMEOUT, "{elapsed:?}");
     }
 
     #[tokio::test]
@@ -3369,9 +3338,8 @@ mod proof_merge_rules_tests {
             .await
             .unwrap_err();
             assert_eq!(large.http_status(), Some(StatusCode::BAD_GATEWAY));
-            let near_deadline = retry_initial_commit(
+            let near_deadline = read_initial_commit(
                 RequestBuilder::external(http.get(format!("{origin}/repositories/42/commits/main"))),
-                Duration::ZERO,
                 Instant::now() + Duration::from_millis(160),
             )
             .await
@@ -3388,9 +3356,8 @@ mod proof_merge_rules_tests {
             assert_eq!(missing.code, FailureCode::CreationUnconfirmed);
             assert_eq!(missing.http_status(), Some(StatusCode::NOT_FOUND));
             assert_eq!(missing.request_id(), Some("ABCD:5678"));
-            assert!(retry_initial_commit(
+            assert!(read_initial_commit(
                 RequestBuilder::external(http.get(format!("{origin}/repositories/43/commits/main"))),
-                Duration::ZERO,
                 Instant::now() + Duration::from_millis(160),
             ).await.is_none());
             let stalled = send(

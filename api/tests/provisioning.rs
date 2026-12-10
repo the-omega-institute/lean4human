@@ -107,8 +107,10 @@ pub(crate) struct Mock {
     has_parent: bool,
     initial_tree_unavailable: bool,
     initial_commit_errors: VecDeque<StatusCode>,
-    initial_commit_error_delays: VecDeque<Duration>,
+    initial_tree_ready_after: Option<Duration>,
+    generated_at: Option<Instant>,
     initial_commit_reads: u32,
+    root_probe_reads: u32,
     pages_build_type: Option<&'static str>,
     pages_writes: Vec<String>,
     pages_read_failure: Option<StatusCode>,
@@ -406,6 +408,7 @@ pub(crate) async fn mock_github(
                 })
             );
             mock.generate_calls += 1;
+            mock.generated_at = Some(Instant::now());
             if let Some(gate) = mock.gate.clone() {
                 drop(mock);
                 gate.submitted.notify_one();
@@ -434,17 +437,19 @@ pub(crate) async fn mock_github(
                 "Bearer mock-installation-token" | "Bearer mock-target-read-token"
             ));
             mock.initial_commit_reads += 1;
+            if mock.hook_create_calls == 0 {
+                mock.root_probe_reads += 1;
+            }
             if let Some(status) = mock.initial_commit_errors.pop_front() {
                 let request_id = format!("AB:42:{:X}", mock.initial_commit_reads);
-                let delay = mock
-                    .initial_commit_error_delays
-                    .pop_front()
-                    .unwrap_or_default();
-                drop(mock);
-                if !delay.is_zero() {
-                    tokio::time::sleep(delay).await;
-                }
                 return (status, [("x-github-request-id", request_id)]).into_response();
+            }
+            if mock
+                .initial_tree_ready_after
+                .zip(mock.generated_at)
+                .is_some_and(|(delay, start)| start.elapsed() < delay)
+            {
+                return StatusCode::CONFLICT.into_response();
             }
             if mock.initial_tree_unavailable {
                 return StatusCode::CONFLICT.into_response();
@@ -800,6 +805,14 @@ impl Fixture {
             .unwrap()
     }
 
+    async fn expire_initial_probe(&self) {
+        let result = self.collection.update_one(
+            doc! {"_id":self.id, "stage":"provisioning", "provisioning.step":"verifying_initial_tree"},
+            doc! {"$set":{"provisioning.probe.dueAt":DateTime::from_millis(0)}},
+        ).await.unwrap();
+        assert_eq!(result.matched_count, 1);
+    }
+
     async fn assert_waiting_target(&self) {
         let saved = self.saved().await;
         assert_eq!(saved.get_str("problemId").unwrap(), NAME);
@@ -1044,6 +1057,8 @@ async fn lost_generation_response_is_recovered_after_restart() {
         mock.template_commit_error = Some(StatusCode::FORBIDDEN);
     }
     fixture.service().resume(fixture.id).await.unwrap();
+    fixture.expire_initial_probe().await;
+    fixture.service().process_due_initial_trees().await.unwrap();
     fixture.assert_waiting_target().await;
     fixture.service().resume(fixture.id).await.unwrap();
     fixture.finish(1).await;
@@ -1194,83 +1209,117 @@ async fn template_read_failures_preserve_the_number_and_preparing_checkpoint() {
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
-async fn first_creation_waits_past_three_initial_commit_conflicts() {
+async fn new_repository_first_probe_waits_for_observed_readiness() {
+    // The old schedule issued four initial reads at 0, 3.5, 5.25 and 6.8s for a 6s cold root.
     let fixture = Fixture::new(Mock {
-        initial_commit_errors: [StatusCode::CONFLICT; 3].into(),
+        initial_tree_ready_after: Some(Duration::from_secs(6)),
         ..Mock::default()
     })
     .await;
+    let started = Instant::now();
     fixture.service().resume(fixture.id).await.unwrap();
     fixture.assert_waiting_target().await;
-    {
-        let mock = fixture.mock.lock().await;
-        assert!(mock.initial_commit_errors.is_empty());
-        assert_eq!(mock.hook_create_calls, 1);
-        assert_eq!(mock.target.mutations, 1);
-    }
+    let state = fixture.mock.lock().await;
+    // Other reads of main verify target creation and do not check the virgin root.
+    assert_eq!(state.root_probe_reads, 1);
+    assert!(started.elapsed() >= Duration::from_secs(6));
+    drop(state);
     fixture.finish(1).await;
 }
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
-async fn resumed_initial_tree_read_waits_for_the_same_repository() {
+async fn due_root_survives_restart_and_only_one_replica_probes() {
     let fixture = Fixture::new(Mock {
-        initial_commit_errors: [StatusCode::CONFLICT; 5].into(),
+        initial_commit_errors: [StatusCode::CONFLICT, StatusCode::CONFLICT].into(),
         ..Mock::default()
     })
     .await;
-    let result = fixture.service().resume(fixture.id).await.unwrap();
-    assert_eq!(failure(&result), FailureCode::InitialTreeUnavailable);
-    {
-        let mock = fixture.mock.lock().await;
-        assert_eq!(mock.initial_commit_reads, 4);
-        assert_eq!(mock.hook_create_calls, 0);
-        assert_eq!(mock.target.mutations, 0);
-    }
+    let pending = fixture.service().resume(fixture.id).await.unwrap();
+    assert!(pending.error.is_none());
     let saved = fixture.saved().await;
-    assert_eq!(saved.get_str("stage").unwrap(), "failed");
-    assert!(!saved.contains_key("repository"));
-    let progress = saved.get_document("provisioning").unwrap();
-    assert_eq!(progress.get_str("step").unwrap(), "verifying_initial_tree");
+    let checkpoint = saved.get_document("provisioning").unwrap();
+    let probe = checkpoint.get_document("probe").unwrap();
+    assert!(probe.get_datetime("dueAt").unwrap() > &DateTime::now());
+    assert_eq!(probe.get_i32("conflicts").unwrap(), 1);
     assert_eq!(
-        progress.get_str("repositoryId").unwrap(),
-        REPOSITORY.to_string()
+        probe
+            .get_document("lastConflict")
+            .unwrap()
+            .get_str("requestId")
+            .unwrap(),
+        "AB:42:1"
     );
-    assert_eq!(
-        progress.get_document("error").unwrap(),
-        &doc! {"code": "initial_tree_unavailable", "httpStatus": 409, "requestId": "AB:42:4"}
+    fixture.service().resume(fixture.id).await.unwrap();
+    fixture.service().process_due_initial_trees().await.unwrap();
+    assert_eq!(fixture.mock.lock().await.initial_commit_reads, 1);
+    fixture.expire_initial_probe().await;
+    let first = fixture.service();
+    let second = fixture.service();
+    let (left, right) = tokio::join!(
+        first.process_due_initial_trees(),
+        second.process_due_initial_trees()
     );
+    left.unwrap();
+    right.unwrap();
+    assert_eq!(fixture.mock.lock().await.initial_commit_reads, 2);
+    fixture.expire_initial_probe().await;
+    fixture.service().process_due_initial_trees().await.unwrap();
+    fixture.assert_waiting_target().await;
+    fixture.finish(1).await;
+}
 
-    // The branch still returns one 409 during recovery of this precise ID.
-    // The same resume call must reach the frozen target without another generate.
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn root_conflicts_stop_across_restarts_and_allow_explicit_recovery() {
+    let fixture = Fixture::new(Mock {
+        initial_commit_errors: [StatusCode::CONFLICT; 4].into(),
+        ..Mock::default()
+    })
+    .await;
+    fixture.service().resume(fixture.id).await.unwrap();
+    for _ in 0..3 {
+        fixture.expire_initial_probe().await;
+        fixture.service().process_due_initial_trees().await.unwrap();
+    }
+    let failed = fixture.saved().await;
+    assert_eq!(failed.get_str("stage").unwrap(), "failed");
+    assert_eq!(
+        failed
+            .get_document("provisioning")
+            .unwrap()
+            .get_document("error")
+            .unwrap(),
+        &doc! {"code":"initial_tree_unavailable","httpStatus":409,"requestId":"AB:42:4"}
+    );
+    fixture.service().process_due_initial_trees().await.unwrap();
+    fixture.service().resume_paper(fixture.id).await.unwrap();
+    assert_eq!(fixture.mock.lock().await.initial_commit_reads, 4);
     fixture.service().resume(fixture.id).await.unwrap();
     fixture.assert_waiting_target().await;
+    fixture.finish(1).await;
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn old_verifying_checkpoint_recovers_and_non_conflicts_stop() {
+    let fixture = Fixture::new(Mock {
+        initial_commit_errors: [StatusCode::CONFLICT, StatusCode::BAD_GATEWAY].into(),
+        ..Mock::default()
+    })
+    .await;
     fixture.service().resume(fixture.id).await.unwrap();
-    let mock = fixture.mock.lock().await;
-    assert_eq!(mock.hook_create_calls, 1);
-    assert_eq!(mock.target.mutations, 1);
-    drop(mock);
-    fixture.finish(1).await;
-}
-
-#[tokio::test]
-#[ignore = "requires TEST_MONGODB_URI"]
-async fn first_creation_cuts_off_slow_conflict_retry_and_saves_last_response() {
-    let fixture = Fixture::new(Mock {
-        initial_commit_errors: [StatusCode::CONFLICT, StatusCode::BAD_GATEWAY].into(),
-        // Each read is under the client timeout, but together they exceed it.
-        initial_commit_error_delays: [Duration::from_secs(4), Duration::from_secs(6)].into(),
-        ..Mock::default()
-    })
-    .await;
+    // An existing publication from before durable scheduling has the repository ID and intent.
+    fixture
+        .collection
+        .update_one(
+            doc! {"_id":fixture.id},
+            doc! {"$unset":{"provisioning.probe":""}},
+        )
+        .await
+        .unwrap();
     let result = fixture.service().resume(fixture.id).await.unwrap();
     assert_eq!(failure(&result), FailureCode::InitialTreeUnavailable);
-    {
-        let mock = fixture.mock.lock().await;
-        assert_eq!(mock.initial_commit_reads, 2);
-        assert_eq!(mock.hook_create_calls, 0);
-        assert_eq!(mock.target.mutations, 0);
-    }
     assert_eq!(
         fixture
             .saved()
@@ -1279,37 +1328,10 @@ async fn first_creation_cuts_off_slow_conflict_retry_and_saves_last_response() {
             .unwrap()
             .get_document("error")
             .unwrap(),
-        &doc! {"code": "initial_tree_unavailable", "httpStatus": 409, "requestId": "AB:42:1"}
+        &doc! {"code":"initial_tree_unavailable","httpStatus":502,"requestId":"AB:42:2"}
     );
-    fixture.finish(1).await;
-}
-
-#[tokio::test]
-#[ignore = "requires TEST_MONGODB_URI"]
-async fn first_creation_stops_retrying_on_non_conflict() {
-    let fixture = Fixture::new(Mock {
-        initial_commit_errors: [StatusCode::CONFLICT, StatusCode::BAD_GATEWAY].into(),
-        ..Mock::default()
-    })
-    .await;
-    let result = fixture.service().resume(fixture.id).await.unwrap();
-    assert_eq!(failure(&result), FailureCode::InitialTreeUnavailable);
-    {
-        let mock = fixture.mock.lock().await;
-        assert_eq!(mock.initial_commit_reads, 2);
-        assert_eq!(mock.hook_create_calls, 0);
-        assert_eq!(mock.target.mutations, 0);
-    }
-    assert_eq!(
-        fixture
-            .saved()
-            .await
-            .get_document("provisioning")
-            .unwrap()
-            .get_document("error")
-            .unwrap(),
-        &doc! {"code": "initial_tree_unavailable", "httpStatus": 502, "requestId": "AB:42:2"}
-    );
+    fixture.service().process_due_initial_trees().await.unwrap();
+    assert_eq!(fixture.mock.lock().await.initial_commit_reads, 2);
     fixture.finish(1).await;
 }
 
@@ -1321,10 +1343,9 @@ async fn initial_tree_and_repository_identity_are_verified_before_repository_is_
         ..Mock::default()
     })
     .await;
-    assert_eq!(
-        failure(&fixture.service().resume(fixture.id).await.unwrap()),
-        FailureCode::InitialTreeUnavailable
-    );
+    let pending = fixture.service().resume(fixture.id).await.unwrap();
+    assert!(pending.error.is_none());
+    fixture.expire_initial_probe().await;
     let original = {
         let mut mock = fixture.mock.lock().await;
         let original = mock.repository.clone().unwrap();
