@@ -6,12 +6,12 @@ import {
 } from './agentPrompt.ts'
 
 for (const locale of ['zh', 'en']) {
-  test(`homepage offers all four tasks in ${locale}`, () => {
-    assert.deepEqual(agentPromptModes, ['auto', 'formalize', 'open', 'paper'])
+  test(`homepage defaults to autonomous research and offers three single-topic modes in ${locale}`, () => {
+    assert.deepEqual(agentPromptModes, ['research', 'auto', 'formalize', 'open'])
     const help = locale === 'zh' ? '若需安装，请从此仓库获取技能' : 'If the skill needs installing, use this repository'
     const source = help + ' — https://github.com/the-omega-institute/lean4human-agent-skills'
     for (const mode of agentPromptModes) {
-      const command = mode === 'paper' ? '$lean4human-auto' : '$lean4human-prove mode=' + mode
+      const command = mode === 'research' ? '$lean4human-auto' : '$lean4human-prove mode=' + mode
       const lines = buildAgentParticipationPrompt(locale, mode).split('\n')
       assert.deepEqual(lines.slice(0, 2), [command, source])
       assert.equal(lines.length, 3)
