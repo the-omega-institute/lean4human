@@ -49,7 +49,7 @@ mise run harness-setup
 
 首次准备宿主使用 Git、mise 和系统命令。模板会从 origin 识别 GitHub 仓库及其默认分支，再用本次核验过的 `chrono-host-bootstrap` 执行 `prepare-template`。若用户禁用该工具，首次准备仍会从随附配方临时安装一份，校验摘要并在用完后删除。
 
-本仓在 `.chrono-harness/rules.json` 排除 `test.same-language`，由根指南中的 Rust + Verus 规则统一规定实现与测试语言。根目录的工作指南默认使用简体中文。[简体中文工作指南](../CLAUDE.md) · [英文版](../CLAUDE.en.md)
+本仓默认接纳全部上游规则，可在 `.chrono-harness/rules.json` 按 ID 选择。根目录的工作指南默认使用简体中文。[简体中文工作指南](../CLAUDE.md) · [英文版](../CLAUDE.en.md)
 
 用 `mise exec -- chrono-pr pr-reminders` 查看本地提醒，再运行 `mise exec -- chrono-pr pr-status --pr NUMBER --head-sha SHA` 查询 GitHub。
 
