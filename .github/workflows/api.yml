@@ -42,6 +42,10 @@ jobs:
           workspaces: api
       - name: Enable Redis append-only persistence
         run: docker exec "${{ job.services.redis.id }}" redis-cli CONFIG SET appendonly yes appendfsync always
+      - name: Install OG test fonts
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends fonts-dejavu-core fonts-wqy-microhei
       - name: Check and test the Rust API
         working-directory: api
         env:
@@ -85,6 +89,8 @@ jobs:
           curl --fail --silent --show-error --retry 4 --retry-all-errors http://127.0.0.1:8080/api/healthz
           curl --fail --silent http://127.0.0.1:8080/api/app | jq -e --slurpfile expected app.config.json '.assistant == true and ({layout, theme} == ($expected[0] | {layout, theme}))'
           curl --fail --silent --show-error 'http://127.0.0.1:8080/api/v1/threads?space=public' | jq -e '.threads == [] and .nextCursor == null'
+          test "$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' http://127.0.0.1:8080/api/v1/og/problems/invalid.png)" = 400
+          test "$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' http://127.0.0.1:8080/api/v1/og/contributors/999999999999.png)" = 404
       - if: failure() && steps.container.outcome == 'failure'
         run: docker logs api
       - id: archive

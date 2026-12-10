@@ -12,7 +12,7 @@ Browser
 +-- React / TypeScript
 |   +-- HTTPS --> chrono-cd ingress (one origin)
 |                 |
-|                 +-- /     --> Web × 2 (Nginx) --> HTML / JS / CSS
+|                 +-- /     --> Web × 2 (the Node web service) --> HTML / JS / CSS
 |                 |
 |                 +-- /api  --> Rust API × 3 (summer-web + Axum + Tokio)
 |                               +-- Login and roles --> NyxID

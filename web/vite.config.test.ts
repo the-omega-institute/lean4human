@@ -15,6 +15,8 @@ test('HTTP and WebSocket API traffic follows the backend port', async () => {
         target: 'http://127.0.0.1:' + (port ?? '3001'),
         ws: true,
       })
+      assert.equal(config.server.proxy['/og'].target, 'http://127.0.0.1:' + (port ?? '3001'))
+      assert.equal(config.server.proxy['/og'].rewrite('/og/problems/test.png?lang=zh'), '/api/v1/og/problems/test.png?lang=zh')
     }
   } finally {
     if (previous === undefined) delete process.env.PORT

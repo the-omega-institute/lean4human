@@ -540,3 +540,29 @@ pub(crate) fn inline_field(
 pub(crate) fn inline_roster(rows: usize) -> bool {
     (1..=32).contains(&rows)
 }
+
+// Public sharing accepts only canonical, ready subjects with public first solutions.
+#[cfg_attr(verus_keep_ghost, verus_spec(eligible =>
+    ensures eligible <==> valid_id && ready,
+))]
+pub(crate) fn og_problem_eligible(valid_id: bool, ready: bool) -> bool {
+    valid_id && ready
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(eligible =>
+    ensures eligible <==> valid_id && accepted_solutions > 0,
+))]
+pub(crate) fn og_contributor_eligible(valid_id: bool, accepted_solutions: u64) -> bool {
+    valid_id && accepted_solutions > 0
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(visible =>
+    ensures visible <==> has_contribution && has_inscription_sha && sha_matches,
+))]
+pub(crate) fn og_contribution_matches_first_solution(
+    has_contribution: bool,
+    has_inscription_sha: bool,
+    sha_matches: bool,
+) -> bool {
+    has_contribution && has_inscription_sha && sha_matches
+}

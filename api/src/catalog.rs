@@ -131,7 +131,7 @@ async fn me(State(a): State<App>, h: HeaderMap) -> Result<Json<Identity>> {
     }))
 }
 #[derive(OpenApi)]
-#[openapi(paths(health, app_config, me, github::status, github::unlink, github::start, github::callback, contributions::list, contributors::read, honors::read, leaderboard::read, catalog_backup::download, permissions::read, permissions::update, permissions::options, permissions::read_service_account_grant, permissions::update_service_account_grant),
+#[openapi(paths(health, app_config, me, github::status, github::unlink, github::start, github::callback, contributions::list, contributors::read, og::problem, og::contributor, honors::read, leaderboard::read, catalog_backup::download, permissions::read, permissions::update, permissions::options, permissions::read_service_account_grant, permissions::update_service_account_grant),
     components(schemas(Health, AppConfig, Identity, github::Status, github::Authorization, github::Identity,
         contributions::ContributionPage, contributions::Contribution, leaderboard::Leaderboard, leaderboard::Rankings, leaderboard::LeaderboardEntry, leaderboard::CategoryEntry,
         leaderboard::RepresentativeSolution, leaderboard::RecentHighlight, leaderboard::LeaderboardTotals,

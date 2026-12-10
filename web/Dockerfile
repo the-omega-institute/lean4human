@@ -7,9 +7,10 @@ COPY web/ ./
 ARG SOURCE_REPOSITORY
 RUN npm run build
 
-FROM nginxinc/nginx-unprivileged:stable-alpine
-COPY web/nginx.conf /etc/nginx/conf.d/default.conf
-COPY --from=build /app/web/dist/ /usr/share/nginx/html/
+FROM node:24-alpine
+WORKDIR /app
+COPY --from=build /app/web/dist/ ./dist/
+COPY web/server.mjs ./server.mjs
 USER 101:101
 EXPOSE 8080
-ENTRYPOINT ["nginx", "-g", "daemon off;"]
+ENTRYPOINT ["node", "/app/server.mjs"]

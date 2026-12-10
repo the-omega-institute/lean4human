@@ -579,6 +579,41 @@ async fn public_catalog_inscription_and_overview_require_the_first_landed_receip
     receipts.insert_many(proof_rows).await.unwrap();
     problems.insert_many(rows).await.unwrap();
 
+    for name in ["Proved", "Disproved", "Unproved"] {
+        og_http_png(
+            &app,
+            &format!("/api/v1/og/problems/{}.png?lang=zh", id(name)),
+        )
+        .await;
+    }
+    for name in ["Draft", "Unknown"] {
+        assert_eq!(
+            expect(
+                &app,
+                M::GET,
+                &format!("/api/v1/og/problems/{}.png", id(name)),
+                &headers,
+                Value::Null,
+                404
+            )
+            .await,
+            json!({"error":"problem_not_found"})
+        );
+    }
+    og_http_png(&app, "/api/v1/og/contributors/123.png?lang=en").await;
+    assert_eq!(
+        expect(
+            &app,
+            M::GET,
+            "/api/v1/og/contributors/999.png",
+            &headers,
+            Value::Null,
+            404
+        )
+        .await,
+        json!({"error":"contributor_not_found"})
+    );
+
     let page = expect(
         &app,
         M::GET,
@@ -5156,4 +5191,392 @@ async fn shared_snapshot_failure_reaches_remote_and_reconnecting_readers_then_re
     }
     tokio::join!(a.stop(), b.stop(), c.stop());
     db.drop().await.unwrap();
+}
+
+const OG_PROBLEM_ID: &str = "L4H-20261210-120000-ABCD-Example";
+
+fn check_og_png(bytes: &[u8]) {
+    assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");
+    let image = resvg::tiny_skia::Pixmap::decode_png(bytes).unwrap();
+    assert_eq!((image.width(), image.height()), (1200, 630));
+    let background = image.pixel(0, 0).unwrap();
+    assert_ne!(image.pixel(22, 22).unwrap(), background);
+    assert!((150..300).any(|y| (52..1148).any(|x| image.pixel(x, y).unwrap() != background)));
+    eprintln!(
+        "OG PNG: {} bytes; {} decoded RGBA bytes",
+        bytes.len(),
+        image.data().len()
+    );
+}
+
+fn save_og_sample(name: &str, bytes: &[u8]) {
+    check_og_png(bytes);
+    if let Some(directory) = std::env::var_os("OG_SAMPLE_DIR") {
+        std::fs::write(std::path::PathBuf::from(directory).join(name), bytes).unwrap();
+    }
+}
+
+#[test]
+fn og_public_projections_and_real_pngs() {
+    let mut problem = json!({
+        "problemId": OG_PROBLEM_ID, "title": "数学命题 A & B < C", "status": "proved",
+        "source": "Legacy source",
+        "references": [{"citation":"Other"}, {"citation":"Original citation","locator":"Theorem 1"}],
+        "literature": {
+            "origin":{"proposers":["Author"], "year":2020, "referenceIndex":1},
+            "contribution":{"kind":"formalized-proof", "proofSha":"b".repeat(40)}
+        },
+        "inscription":{"proofSha":"b".repeat(40),"author":{"login":"original"},
+            "pullRequestNumber":"25","verifiedAt":"2026-12-09T12:00:00Z"},
+        "target":{"baselineSha":"a".repeat(40)}
+    });
+    let proved = og::problem_svg(&problem, "en").unwrap();
+    for expected in [
+        "Original citation",
+        "Theorem 1",
+        "@original",
+        "Original proof formalized",
+        "SHA bbbbbbbbbbbb",
+        "PR #25",
+        "UTC 2026-12-09",
+        "A &amp; B &lt; C",
+        "#73d4aa",
+    ] {
+        assert!(proved.contains(expected), "{expected}");
+    }
+    assert!(!proved.contains("Legacy source"));
+    let image = og::rasterize(&proved, "en").unwrap();
+    save_og_sample("proved-en.png", &image.png);
+    let response = og::png_response(image.clone(), &HeaderMap::new());
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["content-type"], "image/png");
+    assert_eq!(response.headers()["cache-control"], "public, max-age=60");
+    assert_eq!(response.headers()["x-content-type-options"], "nosniff");
+    let mut headers = HeaderMap::new();
+    headers.insert("if-none-match", response.headers()["etag"].clone());
+    assert_eq!(
+        og::png_response(image, &headers).status(),
+        StatusCode::NOT_MODIFIED
+    );
+    let mut hilbert = problem.clone();
+    hilbert["literature"]["origin"] = json!({"proposers":["Hilbert"],"referenceIndex":1});
+    hilbert["references"][1] = json!({"citation":"Hilbert","locator":"Problem 10"});
+    assert!(og::problem_svg(&hilbert, "en")
+        .unwrap()
+        .contains("Hilbert Problem 10"));
+    problem["literature"]["origin"] = Value::Null;
+    problem["literature"]["contribution"]["proofSha"] = json!("c".repeat(40));
+    let legacy = og::problem_svg(&problem, "en").unwrap();
+    assert!(legacy.contains("Legacy source"));
+    assert!(!legacy.contains("Original proof formalized"));
+    problem["status"] = json!("disproved");
+    problem["inscription"]["author"] = Value::Null;
+    let disproved = og::problem_svg(&problem, "zh").unwrap();
+    assert!(disproved.contains("归属待确认"));
+    assert!(disproved.contains("#80b9fa"));
+    save_og_sample(
+        "disproved-zh.png",
+        &og::rasterize(&disproved, "zh").unwrap().png,
+    );
+    problem["status"] = json!("unproved");
+    let open = og::problem_svg(&problem, "zh").unwrap();
+    assert!(open.contains("待证明矿脉"));
+    assert!(open.contains("aaaaaaaaaaaa"));
+    assert!(!open.contains("PR #25"));
+    save_og_sample("open-zh.png", &og::rasterize(&open, "zh").unwrap().png);
+    let mut contributor = json!({
+        "githubId":"42","login":"original", "summary":{"acceptedSolutions":3,"formalizations":1,
+         "openResolutions":1,"uncategorized":1,"proved":2,"disproved":1},
+        "works":[{"title":"中文代表作","status":"proved"}],
+        "papers":{"title":"private marker"},"subject":"private marker"
+    });
+    let profile = og::contributor_svg(&contributor, "zh").unwrap();
+    assert!(profile.contains("待归类 1"));
+    assert!(profile.contains("中文代表作"));
+    assert!(!profile.contains("private marker"));
+    save_og_sample(
+        "contributor-zh.png",
+        &og::rasterize(&profile, "zh").unwrap().png,
+    );
+    contributor["summary"]["acceptedSolutions"] = json!(0);
+    assert_eq!(
+        og::contributor_svg(&contributor, "en").unwrap_err().0,
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[tokio::test]
+async fn og_actor_shares_success_and_error_by_content_fingerprint() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let actor = og::OgRenderActor::spawn(og::OgRenderActor::new());
+    let key = og::OgCacheKey::Problem {
+        problem_id: OG_PROBLEM_ID.into(),
+        locale: "en",
+    };
+    let svg = og::problem_svg(
+        &json!({"problemId":OG_PROBLEM_ID,"title":"Open target","status":"unproved"}),
+        "en",
+    )
+    .unwrap();
+    let image = og::rasterize(&svg, "en").unwrap();
+    let count = Arc::new(AtomicUsize::new(0));
+    let request = |key: og::OgCacheKey, fingerprint, fail: bool| {
+        let count = count.clone();
+        let image = image.clone();
+        og::Render {
+            key: (key, [fingerprint; 32]),
+            deadline: tokio::time::Instant::now() + Duration::from_secs(6),
+            build: Box::new(move || {
+                count.fetch_add(1, Ordering::SeqCst);
+                std::thread::sleep(Duration::from_millis(30));
+                if fail {
+                    Err(ApiError(StatusCode::NOT_FOUND, "problem_not_found"))
+                } else {
+                    Ok(image)
+                }
+            }),
+        }
+    };
+    let concurrent = futures_util::future::join_all(
+        (0..100).map(|_| og::render(&actor, request(key.clone(), 1, false))),
+    )
+    .await;
+    assert!(concurrent
+        .into_iter()
+        .all(|result| Arc::ptr_eq(&result.unwrap(), &image)));
+    assert_eq!(count.load(Ordering::SeqCst), 1);
+    og::render(&actor, request(key.clone(), 1, false))
+        .await
+        .unwrap();
+    assert_eq!(count.load(Ordering::SeqCst), 1);
+    og::render(&actor, request(key.clone(), 2, false))
+        .await
+        .unwrap();
+    assert_eq!(count.load(Ordering::SeqCst), 2);
+    let missing = og::OgCacheKey::Contributor {
+        github_id: "42".into(),
+        locale: "en",
+    };
+    let concurrent = futures_util::future::join_all(
+        (0..100).map(|_| og::render(&actor, request(missing.clone(), 1, true))),
+    )
+    .await;
+    assert!(concurrent
+        .into_iter()
+        .all(|result| result.unwrap_err().0 == StatusCode::NOT_FOUND));
+    assert_eq!(count.load(Ordering::SeqCst), 3);
+    actor.stop_gracefully().await.unwrap();
+    actor.wait_for_shutdown().await;
+}
+
+#[tokio::test]
+async fn og_actor_releases_timed_out_and_panicking_flights() {
+    let actor = og::OgRenderActor::spawn(og::OgRenderActor::new());
+    let key = (
+        og::OgCacheKey::Problem {
+            problem_id: OG_PROBLEM_ID.into(),
+            locale: "en",
+        },
+        [1; 32],
+    );
+    let (started, running) = tokio::sync::oneshot::channel();
+    let (finished, exiting) = tokio::sync::oneshot::channel();
+    let (release, blocked) = std::sync::mpsc::channel();
+    let timed_out = og::Render {
+        key: key.clone(),
+        deadline: tokio::time::Instant::now() + Duration::from_millis(300),
+        build: Box::new(move || {
+            started.send(()).unwrap();
+            blocked.recv_timeout(Duration::from_secs(3)).unwrap();
+            finished.send(()).unwrap();
+            Err(ApiError(StatusCode::SERVICE_UNAVAILABLE, "og_unavailable"))
+        }),
+    };
+    let (result, started) = tokio::join!(og::render(&actor, timed_out), running);
+    started.unwrap();
+    assert_eq!(result.unwrap_err().0, StatusCode::SERVICE_UNAVAILABLE);
+    let panicking = og::Render {
+        key: key.clone(),
+        deadline: tokio::time::Instant::now() + Duration::from_secs(1),
+        build: Box::new(|| panic!("test render panic")),
+    };
+    assert_eq!(
+        og::render(&actor, panicking).await.unwrap_err().0,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    release.send(()).unwrap();
+    exiting.await.unwrap();
+    let svg = og::problem_svg(
+        &json!({"problemId":OG_PROBLEM_ID,"title":"Open target","status":"unproved"}),
+        "en",
+    )
+    .unwrap();
+    let recovered = og::Render {
+        key,
+        deadline: tokio::time::Instant::now() + Duration::from_secs(6),
+        build: Box::new(move || og::rasterize(&svg, "en")),
+    };
+    check_og_png(&og::render(&actor, recovered).await.unwrap().png);
+    actor.stop_gracefully().await.unwrap();
+    actor.wait_for_shutdown().await;
+}
+
+#[tokio::test]
+async fn og_invalid_ids_and_suffixes_are_rejected_before_database_reads() {
+    let app = Application::new(defaults(), &Settings::new())
+        .await
+        .unwrap();
+    for (path, error) in [
+        ("/api/v1/og/problems/invalid.png", "invalid_problem_id"),
+        ("/api/v1/og/contributors/0.png", "invalid_contributor_id"),
+        ("/api/v1/og/contributors/01.png", "invalid_contributor_id"),
+        (
+            "/api/v1/og/contributors/18446744073709551616.png",
+            "invalid_contributor_id",
+        ),
+    ] {
+        assert_eq!(
+            expect(&app, M::GET, path, &HeaderMap::new(), Value::Null, 400).await,
+            json!({"error":error})
+        );
+    }
+    expect(
+        &app,
+        M::GET,
+        "/api/v1/og/contributors/42",
+        &HeaderMap::new(),
+        Value::Null,
+        404,
+    )
+    .await;
+    let document = expect(
+        &app,
+        M::GET,
+        "/api/openapi.json",
+        &HeaderMap::new(),
+        Value::Null,
+        200,
+    )
+    .await;
+    for name in ["problems", "contributors"] {
+        assert_eq!(
+            document["paths"][format!("/api/v1/og/{name}/{{file}}")]["get"]["responses"]["200"]
+                ["content"]["image/png"]["schema"],
+            json!({"type":"string","format":"binary"})
+        );
+    }
+}
+
+async fn og_http_png(app: &App, path: &str) -> axum::http::HeaderValue {
+    let service = crate::router(app.clone()).await.unwrap();
+    let response = service
+        .clone()
+        .oneshot(Request::builder().uri(path).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK, "{path}");
+    assert_eq!(response.headers()["content-type"], "image/png");
+    assert_eq!(response.headers()["cache-control"], "public, max-age=60");
+    assert_eq!(response.headers()["x-content-type-options"], "nosniff");
+    let etag = response.headers()["etag"].clone();
+    check_og_png(&to_bytes(response.into_body(), 1 << 20).await.unwrap());
+    let response = service
+        .oneshot(
+            Request::builder()
+                .uri(path)
+                .header("if-none-match", &etag)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_MODIFIED);
+    assert!(to_bytes(response.into_body(), 1 << 20)
+        .await
+        .unwrap()
+        .is_empty());
+    etag
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn og_cached_pngs_disappear_immediately_after_withdrawal() {
+    use mongodb::bson::Document;
+
+    let app = mongo_app().await;
+    let problems = app.store.db.collection::<Document>("proofProblems");
+    let receipts = app.store.db.collection::<Document>("proofRecords");
+    let proof_id = ObjectId::new();
+    let baseline = "a".repeat(40);
+    let filter = doc! {"problemId": OG_PROBLEM_ID};
+    receipts
+        .insert_one(doc! {
+            "_id": proof_id, "problemId": OG_PROBLEM_ID, "repositoryId": "97",
+            "installationId": "99", "targetDigest": VERIFIED_DIGEST, "targetId": "target",
+            "baselineSha": &baseline, "verdict": "proved", "proofSha": "b".repeat(40),
+            "runId": "101", "runAttempt": 2_i64, "pullRequestNumber": "25",
+            "author": {"githubId": "42", "login": "first"},
+            "receiptEvidence": verified_receipt_fixture()
+        })
+        .await
+        .unwrap();
+    problems
+        .insert_one(doc! {
+            "problemId": OG_PROBLEM_ID, "stage": "ready", "title": "Public target",
+            "statement": "Let A be …", "source": "Research note", "assumptions": "A is finite",
+            "leanStatement": "theorem problem : True := by sorry",
+            "repository": {"id": "97", "installationId": "99", "url": "https://github.com/example/problem"},
+            "target": {"id": "target", "digest": VERIFIED_DIGEST, "baselineSha": &baseline,
+                       "sourcePath": "Lean/Statement.lean", "proofPath": "Lean/Proof.lean"},
+            "proofDecision": proof_id,
+            "acceptedSolution": {"proofId": proof_id, "mergeSha": "c".repeat(40)}
+        })
+        .await
+        .unwrap();
+
+    let problem = format!("/api/v1/og/problems/{OG_PROBLEM_ID}.png");
+    let contributor = "/api/v1/og/contributors/42.png";
+    let problem_etag = og_http_png(&app, &problem).await;
+    let contributor_etag = og_http_png(&app, contributor).await;
+
+    // A direct write leaves the process-local PNG cache and profile notifications untouched.
+    assert_eq!(
+        problems
+            .update_one(filter.clone(), doc! {"$unset": {"acceptedSolution": ""}})
+            .await
+            .unwrap()
+            .modified_count,
+        1
+    );
+    let mut old_etag = HeaderMap::new();
+    old_etag.insert("if-none-match", contributor_etag);
+    for headers in [&old_etag, &HeaderMap::new()] {
+        assert_eq!(
+            expect(&app, M::GET, contributor, headers, Value::Null, 404).await,
+            json!({"error":"contributor_not_found"})
+        );
+    }
+    let updated_etag = og_http_png(&app, &problem).await;
+    assert_ne!(
+        updated_etag, problem_etag,
+        "the first-solution change alters the PNG"
+    );
+
+    assert_eq!(
+        problems
+            .update_one(filter, doc! {"$set": {"stage": "deleted"}})
+            .await
+            .unwrap()
+            .modified_count,
+        1
+    );
+    for etag in [Some(problem_etag), Some(updated_etag), None] {
+        let mut headers = HeaderMap::new();
+        headers.extend(etag.map(|etag| (axum::http::header::IF_NONE_MATCH, etag)));
+        assert_eq!(
+            expect(&app, M::GET, &problem, &headers, Value::Null, 404).await,
+            json!({"error":"problem_not_found"})
+        );
+    }
+    app.store.db.drop().await.unwrap();
 }

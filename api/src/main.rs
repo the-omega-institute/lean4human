@@ -19,6 +19,7 @@ mod identity;
 mod leaderboard;
 mod live;
 mod logging;
+mod og;
 mod pagination;
 mod paper_dispatch;
 mod papers;
@@ -151,6 +152,7 @@ pub struct Application {
     hot_feed: live::Feed,
     leaderboard: ActorRef<leaderboard::ContributorBoard>,
     contributor_profiles: ActorRef<contributors::ContributorProfiles>,
+    og: ActorRef<og::OgRenderActor>,
     catalog_overview: problems::overview_view::LedgerView,
     catalog_taxonomy: ActorRef<problems::CatalogTaxonomyBoard>,
     hot_problems: ActorRef<votes::HotProblemsBoard>,
@@ -279,6 +281,7 @@ impl Application {
             identity,
             catalog_overview: problems::overview_view::LedgerView::new(store.clone()),
             leaderboard,
+            og: og::OgRenderActor::spawn(og::OgRenderActor::new()),
             contributor_profiles: contributors::ContributorProfiles::spawn(
                 contributors::ContributorProfiles::new(store.clone()),
             ),
@@ -316,6 +319,8 @@ fn register_routes(portal: &mut summer::app::AppBuilder, app: App) {
         .merge(discussions::routes())
         .merge(agent_disclosures::routes())
         .merge(problems::routes())
+        .route("/api/v1/og/problems/{file}", get(og::problem))
+        .route("/api/v1/og/contributors/{file}", get(og::contributor))
         .merge(votes::routes())
         .merge(publishing::routes())
         .merge(papers::routes())
@@ -341,7 +346,15 @@ fn register_routes(portal: &mut summer::app::AppBuilder, app: App) {
                     ("x-content-type-options", "nosniff"),
                     ("referrer-policy", "no-referrer"),
                 ] {
-                    r.headers_mut().insert(k, v.parse().unwrap());
+                    if k == "cache-control"
+                        && r.headers()
+                            .get("content-type")
+                            .is_some_and(|value| value == "image/png")
+                    {
+                        r.headers_mut().entry(k).or_insert(v.parse().unwrap());
+                    } else {
+                        r.headers_mut().insert(k, v.parse().unwrap());
+                    }
                 }
                 r
             },

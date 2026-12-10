@@ -1320,7 +1320,7 @@ struct PublicProof {
 
 #[derive(Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
-struct ProblemDetail {
+pub(crate) struct ProblemDetail {
     problem_id: String,
     title: String,
     /// Time the publication record was frozen, in UTC.
@@ -1514,9 +1514,34 @@ async fn detail(
     Path(value): Path<String>,
     RawQuery(raw): RawQuery,
 ) -> Result<Json<ProblemDetail>> {
-    let mut filter = published_evidence();
-    filter.extend(problem_identifier_filter(&value).ok_or(MISSING)?);
+    let identifiers = problem_identifier_filter(&value).ok_or(MISSING)?;
     let query = detail_query(raw.as_deref())?;
+    read_detail(&app, identifiers, query, true).await.map(Json)
+}
+
+// verus-boundary ff40c0cb2f7e4532dddcdf1abfa4bb984bc24697570a4ee893199d4bca1ec198 Reuse the public ready-stage detail projection without fetching paginated evidence.
+pub(crate) async fn og_detail(app: &App, id: &str, locale: &'static str) -> Result<ProblemDetail> {
+    read_detail(
+        app,
+        problem_identifier_filter(id).ok_or(MISSING)?,
+        DetailQuery {
+            locale: Some(locale),
+            ..DetailQuery::default()
+        },
+        false,
+    )
+    .await
+}
+
+// verus-boundary 260864dcd2ea32e56057a8f9a165c2cd0b5833d5ce7e069814117fcac8ca4009 Read and localize the ready-stage public catalog projection and optionally fetch evidence pages.
+async fn read_detail(
+    app: &App,
+    identifiers: Document,
+    query: DetailQuery,
+    include_evidence: bool,
+) -> Result<ProblemDetail> {
+    let mut filter = published_evidence();
+    filter.extend(identifiers);
     let locale = query.locale.unwrap_or(&LOCALES.default_locale);
     let collection = app.public_problems.evidence_collection(&app.store).await?;
     let mut projection = summary_projection(locale);
@@ -1569,7 +1594,7 @@ async fn detail(
             (expected.as_str() == stored).then(|| stored.clone())
         }),
     };
-    let (proofs, disproofs) = if !matches!(row.status, ProofStatus::Unproved) {
+    let (proofs, disproofs) = if include_evidence && !matches!(row.status, ProofStatus::Unproved) {
         let evidence = app.store.proof_records().await?.clone_with_type();
         let binding = registered_proofs(
             proof_binding(
@@ -1619,7 +1644,7 @@ async fn detail(
         })
         .collect();
     let problem_id = public_problem_id(row.problem_id)?;
-    Ok(Json(ProblemDetail {
+    Ok(ProblemDetail {
         problem_id,
         title: row.title,
         published_at: row.published_at,
@@ -1643,7 +1668,7 @@ async fn detail(
         disproofs: disproofs.entries,
         next_disproof_before: disproofs.next_before,
         inscription: inscription(status, row.accepted_proof, Some(&base)),
-    }))
+    })
 }
 
 #[derive(utoipa::OpenApi)]

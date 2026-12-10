@@ -68,6 +68,7 @@ impl Registration {
         .await?
         .ok_or(CHANGED)?;
         if previous.get_document("acceptedSolution").ok() != Some(&accepted) {
+            og::invalidate_publication(app, &self.problem_id).await;
             honors_projection::changed(app, &self.problem_id).await;
             app.public_stats
                 .changed(crate::stats_redis::FeedKind::Ledger)

@@ -346,7 +346,7 @@ async fn page_works(
         (status = 404, description = "No current first accepted solutions"),
         (status = 503, description = "Contributor data unavailable")
     ))]
-// verus-boundary 998fd9a95f59a644762a19e3ae2b1bc2a0b53b9bbac7015c54183ee41477a5a7 Decode the HTTP query and apply page_limit and page_end to the indexed actor reply.
+// verus-boundary 10955b2628e3aeccc866e72ab5ac5114066edfd442b1673e969eebb80406d59e Decode the HTTP query and apply page_limit and page_end to the indexed actor reply.
 pub(crate) async fn read(
     State(app): State<App>,
     path: std::result::Result<Path<String>, PathRejection>,
@@ -371,6 +371,28 @@ pub(crate) async fn read(
         return Err(BAD_QUERY);
     }
     let before = query.before.as_deref().map(parse_before).transpose()?;
+    read_profile(&app, github_id, locale, limit, before)
+        .await
+        .map(Json)
+}
+
+// verus-boundary 938590d45cb7c9c467052a2aa29be4f856d4e6d374d6a608448d01fa2a2f033a Read the public first-solution profile and its latest work for sharing.
+pub(crate) async fn og_profile(
+    app: &App,
+    github_id: String,
+    locale: &str,
+) -> Result<PublicContributorProfile> {
+    read_profile(app, github_id, locale, 1, None).await
+}
+
+// verus-boundary 8d4da3921b55a5e97ace571da8927fd3648c51e4454ffecf60f10dd6a70fafd4 Query the public receipt projection and apply the verified page bounds to localized works.
+async fn read_profile(
+    app: &App,
+    github_id: String,
+    locale: &str,
+    limit: usize,
+    before: Option<(DateTime, &str)>,
+) -> Result<PublicContributorProfile> {
     let index = app
         .contributor_profiles
         .ask(ReadAuthor(github_id.clone()))
@@ -392,11 +414,11 @@ pub(crate) async fn read(
         )
     });
     let works = page_works(&app.store, locale, &index.works[start..end]).await?;
-    Ok(Json(PublicContributorProfile {
+    Ok(PublicContributorProfile {
         github_id,
         login,
         summary: index.summary.clone(),
         works,
         next_before,
-    }))
+    })
 }

@@ -1748,7 +1748,7 @@ async fn read(
     localized_view(load(&a, parse_id(&id)?).await?, locale)
 }
 
-// verus-boundary c30ec281a39d966a9ca4025f8989f6116939e3ad6d0acd1b7728fedaeb91894e Authorizes withdrawal, atomically captures the previous stage, and invalidates the public views that contained this publication.
+// verus-boundary bf30a9370c1a6b37ad220b3225a040c8e8dbcacfbc5df5aecc6af83b82b9e443 Authorizes withdrawal, atomically captures the previous stage, and invalidates the public views that contained this publication.
 async fn delete_problem(
     State(a): State<App>,
     h: HeaderMap,
@@ -1776,6 +1776,9 @@ async fn delete_problem(
         .await?;
     if let Some(mut row) = updated {
         if row.get_str("stage").ok() == Some("ready") {
+            if let Some(id) = problem_id(&row) {
+                og::invalidate_publication(&a, id).await;
+            }
             a.public_stats.catalog_changed().await;
             if row.contains_key("acceptedSolution") {
                 if let Some(id) = problem_id(&row) {
@@ -1924,6 +1927,7 @@ async fn edit_metadata(
         )
         .await?
         .ok_or(REVISION_CONFLICT)?;
+        og::invalidate_publication(&a, &problem_id).await;
         a.public_stats.metadata_changed().await;
         honors_projection::changed(&a, &problem_id).await;
         view(row).map(IntoResponse::into_response)

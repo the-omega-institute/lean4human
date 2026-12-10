@@ -1,0 +1,934 @@
+//! Public social images with process-local caching by the current SVG fingerprint.
+use super::*;
+use axum::{
+    body::{Body, Bytes},
+    extract::{rejection::PathRejection, Path, Query},
+    http::header,
+};
+use catalog_policy::portal::{
+    og_contribution_matches_first_solution, og_contributor_eligible, og_problem_eligible,
+};
+use kameo::{
+    message::{Context, Message},
+    Actor,
+};
+use resvg::{tiny_skia, usvg};
+use std::{path::Path as FsPath, sync::OnceLock};
+use tokio::{
+    sync::{watch, Semaphore},
+    time::Instant,
+};
+
+const MAX_ENTRIES: usize = 128;
+const MAX_CACHE_BYTES: usize = 20_000_000;
+const MAX_CONCURRENT_RENDERS: usize = 4;
+const LOOKUP_TIMEOUT: Duration = Duration::from_secs(4);
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(6);
+const UNAVAILABLE: ApiError = ApiError(StatusCode::SERVICE_UNAVAILABLE, "og_unavailable");
+const PROBLEM_MISSING: ApiError = ApiError(StatusCode::NOT_FOUND, "problem_not_found");
+const CONTRIBUTOR_MISSING: ApiError = ApiError(StatusCode::NOT_FOUND, "contributor_not_found");
+
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub(crate) enum OgCacheKey {
+    Problem {
+        problem_id: String,
+        locale: &'static str,
+    },
+    Contributor {
+        github_id: String,
+        locale: &'static str,
+    },
+}
+#[derive(Debug)]
+pub(crate) struct OgImage {
+    pub(crate) png: Bytes,
+    etag: String,
+}
+type ImageResult = Result<Arc<OgImage>>;
+type Flight = watch::Receiver<Option<ImageResult>>;
+type RenderKey = (OgCacheKey, [u8; 32]);
+pub(crate) struct Render {
+    pub(crate) key: RenderKey,
+    pub(crate) build: Box<dyn FnOnce() -> ImageResult + Send>,
+    pub(crate) deadline: Instant,
+}
+struct Rendered {
+    key: RenderKey,
+    result: ImageResult,
+}
+struct InvalidatePublication(String);
+struct Pending {
+    sender: watch::Sender<Option<ImageResult>>,
+    cache_result: bool,
+}
+struct Cached {
+    image: Arc<OgImage>,
+    used: Instant,
+}
+#[derive(Actor)]
+pub(crate) struct OgRenderActor {
+    cache: HashMap<RenderKey, Cached>,
+    pending: HashMap<RenderKey, Pending>,
+    bytes: usize,
+    semaphore: Arc<Semaphore>,
+}
+impl OgRenderActor {
+    // verus-boundary 1523072b04ff83296446524f60e58045abc84fa8269f96fefffc63166f23d5a8 Initialize the process-local Kameo cache and rasterization semaphore.
+    pub(crate) fn new() -> Self {
+        Self {
+            cache: HashMap::new(),
+            pending: HashMap::new(),
+            bytes: 0,
+            semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_RENDERS)),
+        }
+    }
+
+    // verus-boundary 83887c89615bb88d74df47272986ee99e093aaef30c743d802f36c3910de9e82 Remove a cached image and account for its byte size.
+    fn remove(&mut self, key: &RenderKey) {
+        if let Some(entry) = self.cache.remove(key) {
+            self.bytes -= entry.image.png.len();
+        }
+    }
+
+    // verus-boundary c493a314ef5ad90685aae0f4e26c83b08d31a90fb43eb3c45a90394ee2037669 Evict least recently used images and store a completed PNG within the entry and byte limits.
+    fn insert(&mut self, key: RenderKey, image: Arc<OgImage>) {
+        if image.png.len() > MAX_CACHE_BYTES {
+            return;
+        }
+        self.remove(&key);
+        while self.cache.len() >= MAX_ENTRIES || self.bytes + image.png.len() > MAX_CACHE_BYTES {
+            let oldest = self
+                .cache
+                .iter()
+                .min_by_key(|(_, entry)| entry.used)
+                .map(|(key, _)| key.clone())
+                .expect("cache has an eviction candidate");
+            self.remove(&oldest);
+        }
+        self.bytes += image.png.len();
+        self.cache.insert(
+            key,
+            Cached {
+                image,
+                used: Instant::now(),
+            },
+        );
+    }
+}
+impl Message<Render> for OgRenderActor {
+    type Reply = Result<Flight>;
+
+    // verus-boundary 9ca90291f222222ca6c8e6b22a60680b04ca7452b754c36f9b50fceb6c05ed4b Reuse a fingerprinted image or watch channel and schedule bounded rasterization with Tokio.
+    async fn handle(&mut self, msg: Render, ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        if let Some(cached) = self.cache.get_mut(&msg.key) {
+            cached.used = Instant::now();
+            return Ok(watch::channel(Some(Ok(cached.image.clone()))).1);
+        }
+        if let Some(pending) = self.pending.get(&msg.key) {
+            return Ok(pending.sender.subscribe());
+        }
+        if self.pending.len() >= MAX_ENTRIES {
+            return Err(UNAVAILABLE);
+        }
+        let (sender, receiver) = watch::channel(None);
+        self.pending.insert(
+            msg.key.clone(),
+            Pending {
+                sender,
+                cache_result: true,
+            },
+        );
+        let semaphore = self.semaphore.clone();
+        let actor = ctx.actor_ref().clone();
+        tokio::spawn(async move {
+            let result = tokio::time::timeout_at(msg.deadline, async {
+                let permit = semaphore.acquire_owned().await.map_err(|_| UNAVAILABLE)?;
+                tokio::task::spawn_blocking(move || {
+                    // A timed-out waiter cannot release a permit while the worker is running.
+                    let _permit = permit;
+                    (msg.build)()
+                })
+                .await
+                .map_err(|_| UNAVAILABLE)?
+            })
+            .await
+            .unwrap_or(Err(UNAVAILABLE));
+            let _ = actor
+                .tell(Rendered {
+                    key: msg.key,
+                    result,
+                })
+                .await;
+        });
+        Ok(receiver)
+    }
+}
+impl Message<Rendered> for OgRenderActor {
+    type Reply = ();
+
+    // verus-boundary 85a3ccbfc18de076da36f60f522141264f9b5a8bac27c84ff6ee3840aed2361d Publish the completed image or error to all subscribers and cache successful images.
+    async fn handle(&mut self, msg: Rendered, _: &mut Context<Self, ()>) {
+        if let Some(pending) = self.pending.remove(&msg.key) {
+            if let Ok(image) = &msg.result {
+                if pending.cache_result {
+                    self.insert(msg.key, image.clone());
+                }
+            }
+            pending.sender.send_replace(Some(msg.result));
+        }
+    }
+}
+
+impl Message<InvalidatePublication> for OgRenderActor {
+    type Reply = ();
+
+    // verus-boundary ae9fa527f8183397db84d2d7682c44c1c1c169ae1b5a6080c972680687b038df Remove cached publication images and contributor aggregates that may refer to the publication.
+    async fn handle(&mut self, msg: InvalidatePublication, _: &mut Context<Self, ()>) {
+        let affected = |key: &RenderKey| match &key.0 {
+            OgCacheKey::Problem { problem_id, .. } => problem_id == &msg.0,
+            OgCacheKey::Contributor { .. } => true,
+        };
+        self.cache.retain(|key, _| !affected(key));
+        self.bytes = self.cache.values().map(|entry| entry.image.png.len()).sum();
+        for (key, pending) in &mut self.pending {
+            if affected(key) {
+                pending.cache_result = false;
+            }
+        }
+    }
+}
+
+// verus-boundary ae433bcd74d78871417732461746e0c299e71c7b62438639c16a95257c7fd68c Forward the committed publication change to the process-local Kameo PNG cache.
+pub(crate) async fn invalidate_publication(app: &App, problem_id: &str) {
+    let _ = app
+        .og
+        .tell(InvalidatePublication(problem_id.to_owned()))
+        .await;
+}
+
+// verus-boundary a4698ef260823201b991ead766473148f2161d3ba609a7de0d4fac81f421d561 Await the shared Tokio watch channel from the rendering actor.
+pub(crate) async fn render(actor: &ActorRef<OgRenderActor>, msg: Render) -> ImageResult {
+    let mut flight = actor.ask(msg).await.map_err(|error| match error {
+        kameo::error::SendError::HandlerError(error) => error,
+        _ => UNAVAILABLE,
+    })?;
+    loop {
+        if let Some(result) = flight.borrow_and_update().clone() {
+            return result;
+        }
+        flight.changed().await.map_err(|_| UNAVAILABLE)?;
+    }
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct OgQuery {
+    lang: Option<String>,
+}
+
+// verus-boundary f79bb4a8d63471ee58b969581d9b5f24663f843fdc5819a0414081a0823c6622 Decode the PNG filename and locale using the canonical public identifier validators.
+fn parse(file: String, query: OgQuery, contributor: bool) -> Result<OgCacheKey> {
+    let id = file.strip_suffix(".png").ok_or(MISSING)?;
+    let locale = match query.lang.as_deref().unwrap_or("en") {
+        "en" => "en",
+        "zh" => "zh",
+        _ => return Err(invalid("invalid_locale")),
+    };
+    if contributor {
+        if !proofs::decimal(id) {
+            return Err(invalid("invalid_contributor_id"));
+        }
+        Ok(OgCacheKey::Contributor {
+            github_id: id.into(),
+            locale,
+        })
+    } else {
+        if !og_problem_eligible(problem_ids::valid(id), true) {
+            return Err(invalid("invalid_problem_id"));
+        }
+        Ok(OgCacheKey::Problem {
+            problem_id: id.into(),
+            locale,
+        })
+    }
+}
+
+// verus-boundary 3869f835023b24b1cb469d0d1fa396fc98486fbf73fcb412f38109328fc20533 Read the current public localized projection and assemble its SVG.
+async fn public_svg(app: &App, key: &OgCacheKey) -> Result<(String, &'static str)> {
+    match key {
+        OgCacheKey::Problem { problem_id, locale } => {
+            let detail = problems::og_detail(app, problem_id, locale)
+                .await
+                .map_err(|error| {
+                    if error.0 == StatusCode::NOT_FOUND {
+                        PROBLEM_MISSING
+                    } else {
+                        error
+                    }
+                })?;
+            let detail = serde_json::to_value(detail).map_err(|_| UNAVAILABLE)?;
+            Ok((problem_svg(&detail, locale)?, locale))
+        }
+        OgCacheKey::Contributor { github_id, locale } => {
+            let profile = contributors::og_profile(app, github_id.clone(), locale).await?;
+            let profile = serde_json::to_value(profile).map_err(|_| UNAVAILABLE)?;
+            Ok((contributor_svg(&profile, locale)?, locale))
+        }
+    }
+}
+
+// verus-boundary 0d99f76795bfd95faab881339d61862d8b6c83159a62d25d4d2e0822ce9c48a5 Convert the shared image to a conditional HTTP PNG response with public caching headers.
+pub(crate) fn png_response(image: Arc<OgImage>, headers: &HeaderMap) -> Response {
+    let matches = headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| {
+            value.split(',').any(|tag| {
+                let tag = tag.trim();
+                tag == "*" || tag.strip_prefix("W/").unwrap_or(tag) == image.etag
+            })
+        });
+    let mut response = if matches {
+        StatusCode::NOT_MODIFIED.into_response()
+    } else {
+        Body::from(image.png.clone()).into_response()
+    };
+    let headers = response.headers_mut();
+    headers.insert(header::CONTENT_TYPE, "image/png".parse().unwrap());
+    headers.insert(header::CACHE_CONTROL, "public, max-age=60".parse().unwrap());
+    headers.insert(header::ETAG, image.etag.parse().unwrap());
+    headers.insert(header::X_CONTENT_TYPE_OPTIONS, "nosniff".parse().unwrap());
+    response
+}
+
+// verus-boundary 78d09a3ea807be23ac54a062fdfde9c7b2b0b5a5f2ee16a22b8554c5829ea2a9 Read the public record before cache lookup, then pass the SVG hash and rasterization job to Kameo under the request deadline.
+async fn respond(app: App, key: OgCacheKey, headers: HeaderMap) -> Result<Response> {
+    let deadline = Instant::now() + REQUEST_TIMEOUT;
+    tokio::time::timeout_at(deadline, async {
+        let (svg, locale) = tokio::time::timeout(LOOKUP_TIMEOUT, public_svg(&app, &key))
+            .await
+            .map_err(|_| UNAVAILABLE)??;
+        let fingerprint = ring::digest::digest(&ring::digest::SHA256, svg.as_bytes());
+        let image = render(
+            &app.og,
+            Render {
+                key: (
+                    key,
+                    fingerprint.as_ref().try_into().expect("SHA-256 digest"),
+                ),
+                build: Box::new(move || rasterize(&svg, locale)),
+                deadline,
+            },
+        )
+        .await?;
+        Ok(png_response(image, &headers))
+    })
+    .await
+    .map_err(|_| UNAVAILABLE)?
+}
+
+#[derive(utoipa::ToSchema)]
+#[schema(value_type = String, format = Binary)]
+struct PngBody(#[allow(dead_code)] Vec<u8>);
+
+#[utoipa::path(get, path = "/api/v1/og/problems/{file}", operation_id = "getProblemOgImage",
+    params(("file" = String, Path, description = "Canonical problem ID followed by .png"),
+        ("lang" = Option<String>, Query, description = "en or zh")),
+    responses((status = 200, description = "1200 × 630 public share image", content_type = "image/png", body = inline(PngBody)),
+        (status = 304, description = "ETag matched"), (status = 400, description = "Invalid identifier or locale"),
+        (status = 404, description = "Public problem not found"), (status = 503, description = "Rendering unavailable")))]
+// verus-boundary e3b59817a3ef57b7a7d11d1bc74e8d475565b0228d0bf7c2fc50915083c7caa8 Validate the problem filename and locale and send the request to the render actor.
+pub(crate) async fn problem(
+    State(app): State<App>,
+    path: std::result::Result<Path<String>, PathRejection>,
+    Query(query): Query<OgQuery>,
+    headers: HeaderMap,
+) -> Result<Response> {
+    let Path(file) = path.map_err(|_| invalid("invalid_problem_id"))?;
+    respond(app, parse(file, query, false)?, headers).await
+}
+
+#[utoipa::path(get, path = "/api/v1/og/contributors/{file}", operation_id = "getContributorOgImage",
+    params(("file" = String, Path, description = "Canonical positive GitHub ID followed by .png"),
+        ("lang" = Option<String>, Query, description = "en or zh")),
+    responses((status = 200, description = "1200 × 630 public share image", content_type = "image/png", body = inline(PngBody)),
+        (status = 304, description = "ETag matched"), (status = 400, description = "Invalid identifier or locale"),
+        (status = 404, description = "No public accepted first solutions"), (status = 503, description = "Rendering unavailable")))]
+// verus-boundary fd056053b6d3bbae0052e30be0620bd21b6e5675d2d9ce5bda2d7382eb64ed7c Validate the contributor filename and locale and send the request to the render actor.
+pub(crate) async fn contributor(
+    State(app): State<App>,
+    path: std::result::Result<Path<String>, PathRejection>,
+    Query(query): Query<OgQuery>,
+    headers: HeaderMap,
+) -> Result<Response> {
+    let Path(file) = path.map_err(|_| invalid("invalid_contributor_id"))?;
+    respond(app, parse(file, query, true)?, headers).await
+}
+
+static FONTS: OnceLock<Arc<usvg::fontdb::Database>> = OnceLock::new();
+
+// verus-boundary b956e6516c15a46a427d3a67c4e3108e5704fbadef6961e85d2b19bfc4f16932 Load only explicitly selected font files into the shared font database once.
+fn fonts() -> Arc<usvg::fontdb::Database> {
+    FONTS
+        .get_or_init(|| {
+            let mut db = usvg::fontdb::Database::new();
+            if let Some(directory) = env::var_os("OG_FONT_DIR") {
+                if let Ok(entries) = std::fs::read_dir(directory) {
+                    for path in entries.flatten().map(|entry| entry.path()) {
+                        if matches!(
+                            path.extension().and_then(|ext| ext.to_str()),
+                            Some("ttf" | "otf" | "ttc")
+                        ) {
+                            if let Ok(bytes) = std::fs::read(path) {
+                                db.load_font_data(bytes);
+                            }
+                        }
+                    }
+                }
+            } else {
+                for path in [
+                    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+                    "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+                    "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+                    "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
+                    "/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf",
+                    "/usr/share/fonts/truetype/liberation2/LiberationMono-Regular.ttf",
+                    "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+                    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+                    "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
+                    "/System/Library/Fonts/Supplemental/Arial.ttf",
+                    "/System/Library/Fonts/Menlo.ttc",
+                    "/System/Library/Fonts/Hiragino Sans GB.ttc",
+                ] {
+                    if FsPath::new(path).is_file() {
+                        if let Ok(bytes) = std::fs::read(path) {
+                            db.load_font_data(bytes);
+                        }
+                    }
+                }
+            }
+            db.set_sans_serif_family(if cfg!(target_os = "macos") {
+                "Arial"
+            } else {
+                "DejaVu Sans"
+            });
+            db.set_monospace_family(if cfg!(target_os = "macos") {
+                "Menlo"
+            } else {
+                "DejaVu Sans Mono"
+            });
+            Arc::new(db)
+        })
+        .clone()
+}
+
+// verus-boundary 39afafdffd0e4b2105538b8f23b561e495f66e33ae00564542b58bca2cc7be79 Parse trusted SVG markup, rasterize at the fixed dimensions and hash the encoded PNG.
+pub(crate) fn rasterize(svg: &str, locale: &str) -> ImageResult {
+    let options = usvg::Options {
+        fontdb: fonts(),
+        languages: vec![locale.to_owned()],
+        ..Default::default()
+    };
+    if options.fontdb.faces().next().is_none() {
+        return Err(UNAVAILABLE);
+    }
+    let tree = usvg::Tree::from_str(svg, &options).map_err(|_| UNAVAILABLE)?;
+    let mut pixmap = tiny_skia::Pixmap::new(1200, 630).ok_or(UNAVAILABLE)?;
+    resvg::render(
+        &tree,
+        tiny_skia::Transform::identity(),
+        &mut pixmap.as_mut(),
+    );
+    // The fixed opaque background makes the premultiplied pixels valid RGBA.
+    let mut png = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut png, 1200, 630);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder.set_compression(png::Compression::Default);
+        encoder.set_adaptive_filter(png::AdaptiveFilterType::Adaptive);
+        let mut writer = encoder.write_header().map_err(|_| UNAVAILABLE)?;
+        writer
+            .write_image_data(pixmap.data())
+            .map_err(|_| UNAVAILABLE)?;
+        writer.finish().map_err(|_| UNAVAILABLE)?;
+    }
+    let hash = ring::digest::digest(&ring::digest::SHA256, &png);
+    let etag = format!(
+        "\"{}\"",
+        hash.as_ref()[..16]
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    );
+    Ok(Arc::new(OgImage {
+        png: Bytes::from(png),
+        etag,
+    }))
+}
+
+// verus-boundary 1af9e6be72ad29a34dd06b987f71d7d87eca9d02dada163b13d166042688abaf Escape XML entities and discard characters forbidden in XML 1.0.
+fn escape(value: &str) -> String {
+    let mut out = String::new();
+    for ch in value.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            '\t' | '\n' | '\r' => out.push(' '),
+            ch if ch.is_control() || matches!(ch, '\u{fffe}' | '\u{ffff}') => {}
+            ch => out.push(ch),
+        }
+    }
+    out
+}
+
+// verus-boundary 486961a407815803ca7437a9e0a6303d01a222f48bb38325dbf1e5df56d8b316 Wrap display text into bounded lines using conservative character widths and truncate the final line.
+fn lines(value: &str, width: usize, max_lines: usize) -> Vec<String> {
+    let normalized = value.split_whitespace().collect::<Vec<_>>().join(" ");
+    let weight = |ch: char| if " ilI.,:;!|".contains(ch) { 1 } else { 2 };
+    let mut result = Vec::new();
+    let mut line = String::new();
+    let mut used = 0;
+    for ch in normalized.chars() {
+        let size = weight(ch);
+        if used + size > width {
+            if result.len() + 1 == max_lines {
+                while used + 2 > width {
+                    if let Some(last) = line.pop() {
+                        used -= weight(last);
+                    }
+                }
+                line.push('…');
+                result.push(line);
+                return result;
+            }
+            let tail = if let Some(space) = line.rfind(' ') {
+                let tail = line.split_off(space + 1);
+                line.truncate(space);
+                tail
+            } else {
+                String::new()
+            };
+            result.push(line);
+            line = tail;
+            used = line.chars().map(weight).sum();
+        }
+        if line.is_empty() && ch == ' ' {
+            continue;
+        }
+        line.push(ch);
+        used += size;
+    }
+    if !line.is_empty() || result.is_empty() {
+        result.push(line);
+    }
+    result
+}
+
+const FRAME: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630">
+<rect width="1200" height="630" fill="#0b0c0f"/>
+<rect x="22" y="22" width="1156" height="586" fill="none" stroke="#d4a24c" stroke-width="2"/>
+<path d="M46 30H1154L1170 46V584L1154 600H46L30 584V46Z" fill="none" stroke="#e7c278" stroke-opacity=".5"/>
+<g transform="translate(52 44) scale(1.5)">
+<path d="M9.5 1.5h13l8 8v13l-8 8h-13l-8-8v-13z" fill="#0b0c0f" stroke="#d4a24c" stroke-width="2"/>
+<path d="M10.6 4.6h10.8l6 6v10.8l-6 6H10.6l-6-6V10.6z" fill="none" stroke="#e7c278" stroke-opacity=".28" stroke-width=".75"/>
+<path d="M8.6 9.5v13M8.6 16H17" fill="none" stroke="#e7c278" stroke-width="2.6" stroke-linecap="square"/>
+<path d="M21 12.2l3.8 3.8-3.8 3.8-3.8-3.8z" fill="#e7c278"/>
+</g>
+<path d="M52 104H1148M52 530H1148" stroke="#d4a24c" stroke-opacity=".5"/>
+"##;
+
+// verus-boundary e173739bb0edd10ebafa8cc5318dbf4cb05b830fc8cdf69faf52232b484aa51d Write an escaped text element using the embedded Latin, CJK and monospace family preference.
+fn text(svg: &mut String, x: usize, y: usize, size: usize, color: &str, value: &str, mono: bool) {
+    let family = if mono {
+        "DejaVu Sans Mono, Liberation Mono, Menlo, monospace"
+    } else if value
+        .chars()
+        .any(|ch| matches!(ch, '\u{2e80}'..='\u{9fff}' | '\u{f900}'..='\u{faff}'))
+    {
+        "WenQuanYi Micro Hei, Hiragino Sans GB, Noto Sans CJK SC, DejaVu Sans, Arial, sans-serif"
+    } else {
+        "DejaVu Sans, Arial, Liberation Sans, Noto Sans, WenQuanYi Micro Hei, Hiragino Sans GB, sans-serif"
+    };
+    svg.push_str(&format!(r#"<text x="{x}" y="{y}" font-size="{size}" fill="{color}" font-family="{family}">{}</text>"#, escape(value)));
+}
+
+// verus-boundary b07a9ff4dd112d3a6a453788bd1a5c0e61da6971b3e4e08bb889dd61b7cdfbd9 Initialize the shared archival frame and engraved brand title.
+fn frame() -> String {
+    let mut svg = FRAME.to_owned();
+    text(
+        &mut svg,
+        118,
+        76,
+        24,
+        "#e7c278",
+        "LEAN4HUMAN · VERIFIED TRUTH LEDGER",
+        true,
+    );
+    svg
+}
+
+// verus-boundary 8e673f23033c95920456fbcd8b5debd6c340225e13a11cfdc767502474b03a84 Read a string from an already public serialized projection.
+fn string<'a>(value: &'a Value, key: &str) -> &'a str {
+    value[key].as_str().unwrap_or_default()
+}
+
+// verus-boundary 96a04bd1322a81eff862d44785d273e4eeea2dd62f2fb3059a003ba21406a9e6 Select the original literature byline and its associated reference, or the existing source fallback.
+fn literature(problem: &Value, zh: bool) -> String {
+    let origin = &problem["literature"]["origin"];
+    let source = string(problem, "source").trim();
+    if origin.is_null() && !source.is_empty() {
+        return source.into();
+    }
+    let index = origin["referenceIndex"].as_u64().unwrap_or(0) as usize;
+    let reference = &problem["references"][index];
+    let mut byline = origin["proposers"]
+        .as_array()
+        .map(|names| {
+            names
+                .iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join(if zh { "、" } else { ", " })
+        })
+        .unwrap_or_default();
+    if let Some(year) = origin["year"].as_u64() {
+        byline = if zh {
+            format!("{byline} {year} 年提出")
+        } else {
+            format!("Proposed by {byline} ({year})")
+        };
+    } else if let Some(year) = origin["sourceYear"].as_u64() {
+        byline = if zh {
+            format!("{byline} 见于 {year} 年原文")
+        } else {
+            format!("{byline}, documented in the {year} source")
+        };
+    }
+    let citation = string(reference, "citation").trim();
+    if !citation.is_empty() && !byline.contains(citation) {
+        if !byline.is_empty() {
+            byline.push_str(" — ");
+        }
+        byline.push_str(citation);
+    }
+    let locator = string(reference, "locator").trim();
+    if !locator.is_empty() && !byline.contains(locator) {
+        if !byline.is_empty() {
+            byline.push(' ');
+        }
+        byline.push_str(locator);
+    }
+    if byline.is_empty() {
+        source.into()
+    } else {
+        byline
+    }
+}
+
+// verus-boundary 2ec14e65b1809a0533913d4194e36700acea1e080aa4a011c55973ac81828f10 Select the status-specific localized display text and accent color.
+fn verdict(status: &str, zh: bool) -> (&'static str, &'static str) {
+    match (status, zh) {
+        ("proved", true) => ("已证明", "#73d4aa"),
+        ("proved", false) => ("Proved", "#73d4aa"),
+        ("disproved", true) => ("已否证", "#80b9fa"),
+        ("disproved", false) => ("Disproved", "#80b9fa"),
+        (_, true) => ("待证明矿脉", "#e8b75f"),
+        (_, false) => ("Open Lean 4 target", "#e8b75f"),
+    }
+}
+
+// verus-boundary 0ec5210a25c09d6d6c61a88de5dc554e90da4cb7f476b32a0fd5174a365ddb4d Write a localized permanent URL and source attribution note into the shared footer.
+fn footer(svg: &mut String, kind: &str, id: &str, locale: &str, note: &str) {
+    let url = format!("https://lean4human.org/{locale}/{kind}/{id}");
+    text(
+        svg,
+        52,
+        554,
+        if url.len() > 120 { 13 } else { 15 },
+        "#d4a24c",
+        &url,
+        true,
+    );
+    text(svg, 52, 585, 18, "#bfb5a2", note, false);
+    svg.push_str("</svg>");
+}
+
+// verus-boundary f2e73ccc6363d2a2986c2345ff4f3c23e5dd5aa213ab05d34ff1f531c4262e7a Render only the public problem projection into escaped SVG with first-acceptance attribution.
+pub(crate) fn problem_svg(data: &Value, locale: &str) -> Result<String> {
+    let id = string(data, "problemId");
+    let status = string(data, "status");
+    if !og_problem_eligible(problem_ids::valid(id), true)
+        || !matches!(status, "proved" | "disproved" | "unproved")
+    {
+        return Err(PROBLEM_MISSING);
+    }
+    let zh = locale == "zh";
+    let (label, accent) = verdict(status, zh);
+    let mut svg = frame();
+    let seal = id.split('-').take(4).collect::<Vec<_>>().join("-");
+    text(&mut svg, 52, 136, 22, "#e7c278", &seal, true);
+    svg.push_str(&format!(r##"<path d="M940 111H1136L1148 123V139L1136 151H940L928 139V123Z" fill="#15151a" stroke="{accent}" stroke-width="1.5"/><g text-anchor="middle">"##));
+    text(&mut svg, 1038, 139, 21, accent, label, false);
+    svg.push_str("</g>");
+    for (index, line) in lines(string(data, "title"), 52, 3).iter().enumerate() {
+        text(&mut svg, 52, 188 + index * 46, 40, "#f3ebda", line, false);
+    }
+    let origin = literature(data, zh);
+    if !origin.is_empty() {
+        let origin = format!(
+            "{} · {origin}",
+            if zh {
+                "原文献出处"
+            } else {
+                "Original literature"
+            }
+        );
+        for (index, line) in lines(&origin, 96, 2).iter().enumerate() {
+            text(&mut svg, 52, 333 + index * 27, 22, "#bfb5a2", line, false);
+        }
+    }
+    if status == "unproved" {
+        let sha = string(&data["target"], "baselineSha");
+        text(
+            &mut svg,
+            52,
+            422,
+            25,
+            accent,
+            if zh {
+                "开放 Lean 4 形式化 · 认领解题"
+            } else {
+                "Open Lean 4 formalization · Claim this target"
+            },
+            false,
+        );
+        text(
+            &mut svg,
+            52,
+            480,
+            24,
+            "#e7c278",
+            &format!(
+                "{} SHA {}",
+                if zh {
+                    "冻结基线"
+                } else {
+                    "Frozen baseline"
+                },
+                sha.chars().take(12).collect::<String>()
+            ),
+            false,
+        );
+    } else {
+        let inscription = &data["inscription"];
+        let login = string(&inscription["author"], "login").trim();
+        let attribution = if login.is_empty() {
+            if zh {
+                "归属待确认".into()
+            } else {
+                "Attribution pending".into()
+            }
+        } else {
+            format!("@{login}")
+        };
+        text(
+            &mut svg,
+            52,
+            410,
+            24,
+            "#e7c278",
+            &format!(
+                "{} · {attribution}",
+                if zh {
+                    "本站首证归属"
+                } else {
+                    "Lean4Human first accepted solution"
+                }
+            ),
+            false,
+        );
+        let sha = string(inscription, "proofSha");
+        let contribution = &data["literature"]["contribution"];
+        if og_contribution_matches_first_solution(
+            contribution.is_object(),
+            !sha.is_empty(),
+            string(contribution, "proofSha") == sha,
+        ) {
+            let kind = match (string(contribution, "kind"), zh) {
+                ("open-resolution", true) => "开放问题解决",
+                ("open-resolution", false) => "Open resolution",
+                ("formalized-proof", true) => "原证明形式化",
+                ("formalized-proof", false) => "Original proof formalized",
+                ("independent-proof", true) => "独立证明",
+                ("independent-proof", false) => "Independent proof",
+                ("special-case", true) => "特殊情形",
+                ("special-case", false) => "Special case",
+                _ => "",
+            };
+            text(&mut svg, 52, 449, 22, accent, kind, false);
+        }
+        let mut evidence = Vec::new();
+        if !sha.is_empty() {
+            evidence.push(format!("SHA {}", sha.chars().take(12).collect::<String>()));
+        }
+        let pr = string(inscription, "pullRequestNumber");
+        if !pr.is_empty() {
+            evidence.push(format!("PR #{pr}"));
+        }
+        let date = string(inscription, "verifiedAt");
+        if let Some(date) = date.get(..10) {
+            evidence.push(format!("UTC {date}"));
+        }
+        text(
+            &mut svg,
+            52,
+            492,
+            24,
+            "#f3ebda",
+            &evidence.join("   ·   "),
+            true,
+        );
+    }
+    footer(
+        &mut svg,
+        "problems",
+        id,
+        locale,
+        if zh {
+            "Lean4Human 记录本站首次合入，已有学术成果请引用原文献。"
+        } else {
+            "Lean4Human records first acceptance here. Cite the original literature for prior work."
+        },
+    );
+    Ok(svg)
+}
+
+// verus-boundary ffc7f219e2de115e67d26737ac07affe4ff7d93c7718910b736857b91de71e53 Render a public first-solution contributor projection, using the verified positive-count eligibility policy.
+pub(crate) fn contributor_svg(data: &Value, locale: &str) -> Result<String> {
+    let id = string(data, "githubId");
+    let summary = &data["summary"];
+    let count = |field: &str| summary[field].as_u64().unwrap_or(0);
+    if !og_contributor_eligible(proofs::decimal(id), count("acceptedSolutions")) {
+        return Err(CONTRIBUTOR_MISSING);
+    }
+    let zh = locale == "zh";
+    let mut svg = frame();
+    text(
+        &mut svg,
+        52,
+        185,
+        46,
+        "#f3ebda",
+        &format!("@{}", string(data, "login")),
+        false,
+    );
+    text(
+        &mut svg,
+        52,
+        224,
+        22,
+        "#bfb5a2",
+        &format!("GitHub ID {id}"),
+        true,
+    );
+    let metrics = [
+        (
+            if zh {
+                "采纳首解"
+            } else {
+                "Accepted first solutions"
+            },
+            count("acceptedSolutions").to_string(),
+        ),
+        (
+            if zh {
+                "开放问题解决"
+            } else {
+                "Open resolutions"
+            },
+            count("openResolutions").to_string(),
+        ),
+        (
+            if zh {
+                "原文形式化"
+            } else {
+                "Formalizations"
+            },
+            count("formalizations").to_string(),
+        ),
+        (
+            if zh {
+                "已证 / 已否证"
+            } else {
+                "Proved / disproved"
+            },
+            format!("{} / {}", count("proved"), count("disproved")),
+        ),
+    ];
+    for (index, (label, value)) in metrics.iter().enumerate() {
+        let x = 52 + index * 276;
+        svg.push_str(&format!(
+            r##"<rect x="{x}" y="250" width="264" height="123" fill="#15151a" stroke="#d4a24c"/>"##
+        ));
+        text(&mut svg, x + 12, 280, 18, "#bfb5a2", label, false);
+        let size = match value.len() {
+            0..=12 => 31,
+            13..=30 => 13,
+            _ => 9,
+        };
+        text(&mut svg, x + 12, 335, size, "#e7c278", value, true);
+    }
+    if count("uncategorized") > 0 {
+        text(
+            &mut svg,
+            52,
+            406,
+            20,
+            "#bfb5a2",
+            &format!(
+                "{} {}",
+                if zh { "待归类" } else { "Unclassified" },
+                count("uncategorized")
+            ),
+            false,
+        );
+    }
+    if let Some(work) = data["works"].as_array().and_then(|works| works.first()) {
+        let (label, accent) = verdict(string(work, "status"), zh);
+        text(
+            &mut svg,
+            52,
+            446,
+            22,
+            accent,
+            &format!(
+                "{} · {label}",
+                if zh {
+                    "最新代表作"
+                } else {
+                    "Latest accepted work"
+                }
+            ),
+            false,
+        );
+        for (index, line) in lines(string(work, "title"), 92, 2).iter().enumerate() {
+            text(&mut svg, 52, 475 + index * 24, 23, "#f3ebda", line, false);
+        }
+    }
+    footer(
+        &mut svg,
+        "contributors",
+        id,
+        locale,
+        if zh {
+            "统计范围为 Lean4Human 采纳的首解。已有学术成果请引用原文献。"
+        } else {
+            "Counts cover Lean4Human first acceptances. Cite the original literature for prior work."
+        },
+    );
+    Ok(svg)
+}

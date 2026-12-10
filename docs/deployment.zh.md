@@ -52,7 +52,7 @@
 
 ## 在 chrono-cd 中定位一次请求
 
-网关将 `/api` 交给 summer-rs 服务，网页请求交给 Nginx。两个服务都在响应头返回 `x-request-id`，并向标准输出写入一行 JSON 格式的 `http_request` 事件。chrono-cd 可以读取当前容器输出，也可以从 VictoriaLogs 检索历史事件。定位时使用服务名和请求标识。
+网关将 `/api` 交给 summer-rs 服务，网页请求交给 Node Web 服务。两个服务都在响应头返回 `x-request-id`，并向标准输出写入一行 JSON 格式的 `http_request` 事件。chrono-cd 可以读取当前容器输出，也可以从 VictoriaLogs 检索历史事件。定位时使用服务名和请求标识。
 
 | 服务 | JSON 解码后的字段 | 路由和耗时 |
 | --- | --- | --- |
@@ -118,7 +118,7 @@ summary "$api_service" fields.event http_request 'fields.method,fields.route,fie
 summary "$api_service" fields.event operation_timing 'fields.operation,fields.outcome' fields.duration_ms
 ```
 
-每一行的 `samples` 是该组的完成次数，`total` 是各次耗时之和。结果按累计耗时排序，同时给出均值、P95 和最大值。网页从 Nginx 收到首批请求字节计到请求结束，单位为秒。API 从进入中间件计到处理器返回响应，单位为毫秒。内部操作也用毫秒，并保留小数。网页和 API 分别接收网关分流后的请求。
+每一行的 `samples` 是该组的完成次数，`total` 是各次耗时之和。结果按累计耗时排序，同时给出均值、P95 和最大值。网页从 Node Web 服务 收到首批请求字节计到请求结束，单位为秒。API 从进入中间件计到处理器返回响应，单位为毫秒。内部操作也用毫秒，并保留小数。网页和 API 分别接收网关分流后的请求。
 
 | 内部操作 | 一个样本的范围 |
 | --- | --- |
@@ -128,3 +128,9 @@ summary "$api_service" fields.event operation_timing 'fields.operation,fields.ou
 | `snapshot_contributors`、`snapshot_taxonomy`、`snapshot_hot_problems` | 一次实际启动的快照读取，按成功或失败区分；同一窗口跳过的刷新不产生样本 |
 
 比较优化前后时选等长窗口、相同分组和相近流量，同时查看样本数。低频组的 P95 可能由单次请求决定。派单等待已包含在相应 HTTP 请求内，累计耗时也可能来自并发执行。跨版本滚动期间一个窗口可能包含多个版本。响应里的 `groups` 是返回的分组行数；`truncated` 为真时加上操作或路由过滤再查。窗口里没有完成记录时没有可解释的分位数。
+
+### 社交分享
+
+Node 24 Web 服务为命题和贡献者详情返回本地化社交元标签，并代理 `/og` 下的公开 PNG。网关按 `/api` 与 `/` 分流。API 每次读取当前公开状态，按内容指纹复用有界缓存中的 PNG，并将 resvg 并发渲染限制为 4。API 容器在 `/app/fonts` 携带选定的三份 DejaVu 与文泉驿字体。Web 最多缓存 128 张图片和 24 MiB，每次在 2.5 秒内用缓存的 ETag 向 API 再验证。上游返回 304 时复用图片字节。上游返回 400 或 404 时立即淘汰旧图。撤稿、删题或最后一条首解撤下后，下一次到达服务端的图片请求立即返回 404，即使带着旧 ETag。成功响应使用 `Cache-Control: public, max-age=60`。
+
+网页元标签共用并发的公开详情查询，800 ms 超时或公开对象缺失时回退静态页面。账号与管理路径使用 `no-store`。Web 上游可用 `API_UPSTREAM_URL` 指定，缺省使用明确登记的公开或 Staging 同源地址。Staging 白名单域名用于该环境的分享链接。

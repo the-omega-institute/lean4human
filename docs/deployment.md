@@ -52,7 +52,7 @@ After repairing a historical receipt directly, run `chrono-app-api rebuild-publi
 
 ## Locate a request in chrono-cd logs
 
-The gateway sends `/api` to the summer-rs service and browser pages to Nginx. Each service returns an `x-request-id` response header and emits a JSON `http_request` event to stdout. chrono-cd reads current container output and serves historical events from VictoriaLogs. Use the service name and request ID together.
+The gateway sends `/api` to the summer-rs service and browser pages to the Node web service. Each service returns an `x-request-id` response header and emits a JSON `http_request` event to stdout. chrono-cd reads current container output and serves historical events from VictoriaLogs. Use the service name and request ID together.
 
 | Service | Log fields after JSON decoding | Route and duration |
 | --- | --- | --- |
@@ -118,7 +118,7 @@ summary "$api_service" fields.event http_request 'fields.method,fields.route,fie
 summary "$api_service" fields.event operation_timing 'fields.operation,fields.outcome' fields.duration_ms
 ```
 
-Each row gives its completion count (`samples`), cumulative duration (`total`), mean, P95 and maximum. Rows are sorted by cumulative duration. Nginx measures seconds from the first request bytes to request completion. The API measures milliseconds from middleware entry until the handler returns a response. Internal operations also report milliseconds, including fractions. The gateway routes web and API requests separately.
+Each row gives its completion count (`samples`), cumulative duration (`total`), mean, P95 and maximum. Rows are sorted by cumulative duration. the Node web service measures seconds from the first request bytes to request completion. The API measures milliseconds from middleware entry until the handler returns a response. Internal operations also report milliseconds, including fractions. The gateway routes web and API requests separately.
 
 | Internal operation | One sample covers |
 | --- | --- |
@@ -128,3 +128,9 @@ Each row gives its completion count (`samples`), cumulative duration (`total`), 
 | `snapshot_contributors`, `snapshot_taxonomy`, `snapshot_hot_problems` | One attempted snapshot load, grouped by outcome. Skipped refreshes produce no load sample. |
 
 Compare equal windows, the same groups and similar traffic before and after an optimization. Read P95 alongside sample count, especially for low-volume groups where one request can determine the percentile. HTTP duration already includes synchronous dispatch waits. Concurrent operations can overlap, and a window spanning a rollout may include multiple versions. The response's `groups` counts returned rows. If `truncated` is true, add a route or operation filter and repeat the query. A window without completed samples has no meaningful percentile.
+
+### Social sharing
+
+The Node 24 web service serves localized problem and contributor metadata and proxies public PNG images under `/og`. The ingress splits `/api` and `/`. The API reads current public state on each request, reuses PNGs by content fingerprint in a bounded cache, and limits concurrent resvg renders to four. The API container ships three selected DejaVu and WenQuanYi font files at `/app/fonts`. The web service stores up to 128 images and 24 MiB and conditionally revalidates cached ETags with the API within 2.5 seconds. It reuses the cached bytes on an upstream 304 and evicts the old image on a 400 or 404. After a problem is withdrawn or deleted or a contributor loses their last first accepted solution, the next image request to the server returns 404 even with an old ETag. Successful responses use `Cache-Control: public, max-age=60`.
+
+HTML metadata requests share concurrent public detail reads and fall back to the static shell after 800 ms or when the public subject is missing. Account and administrator paths use `no-store`. The web service uses `API_UPSTREAM_URL` when configured and otherwise uses the allowed public or staging origin. Allowlisted staging hosts supply the share URLs for that environment.

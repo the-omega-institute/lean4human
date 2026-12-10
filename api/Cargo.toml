@@ -24,7 +24,9 @@ mathesis-proof-harness = { git = "https://github.com/the-omega-institute/mathesi
 mongodb = { version = "3", default-features = false, features = ["bson-3", "compat-3-3-0", "rustls-tls", "dns-resolver"] }
 redis = { version = "1", default-features = false, features = ["connection-manager", "tokio-rustls-comp", "tls-rustls-webpki-roots"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+png = "0.17.16"
 ring = "0.17"
+resvg = { version = "0.45.1", default-features = false, features = ["text"] }
 rmp-serde = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
