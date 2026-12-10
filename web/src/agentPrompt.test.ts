@@ -6,13 +6,16 @@ import {
 } from './agentPrompt.ts'
 
 for (const locale of ['zh', 'en']) {
-  test(`homepage offers all four tasks in ${locale}`, () => {
-    assert.deepEqual(agentPromptModes, ['auto', 'formalize', 'open', 'paper'])
+  test(`homepage defaults to autonomous research and offers three single-topic modes in ${locale}`, () => {
+    assert.deepEqual(agentPromptModes, ['research', 'auto', 'formalize', 'open'])
     const help = locale === 'zh' ? '若需安装，请从此仓库获取技能' : 'If the skill needs installing, use this repository'
-    const source = help + ' — https://github.com/the-omega-institute/lean4human-agent-skills'
+    const researchHelp = locale === 'zh'
+      ? '持续领取社区科研任务，完成一项就接下一项。如果尚未安装技能，或当前版本做完一篇就停止，请从这里安装或更新'
+      : 'Keep taking community research tasks after each contribution. If the skill is missing or stops after one paper, install or update it from'
     for (const mode of agentPromptModes) {
-      const command = mode === 'paper' ? '$lean4human-auto' : '$lean4human-prove mode=' + mode
+      const command = mode === 'research' ? '$lean4human-auto' : '$lean4human-prove mode=' + mode
       const lines = buildAgentParticipationPrompt(locale, mode).split('\n')
+      const source = (mode === 'research' ? researchHelp : help) + ' — https://github.com/the-omega-institute/lean4human-agent-skills'
       assert.deepEqual(lines.slice(0, 2), [command, source])
       assert.equal(lines.length, 3)
       assert.ok(lines[2].includes('saveAgentDisclosure'))
