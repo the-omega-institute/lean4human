@@ -4,6 +4,19 @@
 
 沿请求路径了解网页与 API 如何配合，再为自己的应用选择写入确认、状态恢复和查询方式。
 
+<a id="business-design"></a>
+
+## 本站 Redis 与业务设计
+
+**Lean4Human 的生产部署已启用托管 Redis。** API 通过 `REDIS_URL` 连接，按部署组织、Redis 逻辑库和 MongoDB 库名隔离统计。首次建站规格继承模板，只申请 MongoDB。核对运行中的站点可读生产验收记录，其中两个版本共观察到 258 次固定提交文件缓存命中。[首次创建规格](../infra/chrono-cd/release.mjs) · [统计连接](../api/src/stats.rs) · [生产记录](https://github.com/the-omega-institute/lean4human/issues/722#issuecomment-7590841760)
+
+| 业务操作 | 成功回执与 Redis 的职责 | 故障与验收 |
+| --- | --- | --- |
+| 在副本 A 投票，在副本 B 看首页热门榜 | MongoDB 确认选票后通知统计变化。Redis 合并变更题号、协调刷新租约、保存带版本的榜单并通知各副本。个人选票按当前账号读取。 | 漏通知由 UTC 十分钟校准补回，Redis 失联期间从 MongoDB 刷新。三副本健康时，在另一副本十秒内读到新的排名。[协调器](../api/src/stats.rs) · [三副本验收](https://github.com/the-omega-institute/lean4human/issues/633) |
+| 另一副本再次读取 GitHub 固定提交的小文件 | 先匹配部署、App、安装、权限范围、仓库 ID、提交和路径，仅复用已核验的内容。首次成功填充保留一小时，读取与竞争填充维持原到期点。 | 热命中可省一次 GitHub GET。缓存丢失、过期或不可用时，同一授权范围的邮箱合并回源。以跨副本命中、原到期时间和权限变化分别验收。[读取实现与故障用例](../api/src/provisioning/file_reads.rs) |
+
+新业务按操作选择存储。需要回放的命令还应核对事件库的确认策略；启用业务 Redis 并不会自动选择 Redis Streams。[业务设计步骤与完整 DEMO](../.agents/skills/app-frameworks/SKILL.md)
+
 ## 运行时架构
 
 ```text
