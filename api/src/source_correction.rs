@@ -394,6 +394,13 @@ pub(super) async fn submit(
             return Err(CONFLICT);
         }
     }
+    for (locale, text) in [("en", &request.changes.en), ("zh", &request.changes.zh)] {
+        if let Some(source) = text.as_ref().and_then(|t| t.source.as_deref()) {
+            if let Err(error) = display_source(source, &format!("/changes/{locale}/source")) {
+                return Ok(error.into_response());
+            }
+        }
+    }
     let old = frozen(&row)?;
     let after_review = row.contains_key("sourceReview");
     let paper_review = row.contains_key("paperPreReview");

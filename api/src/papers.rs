@@ -594,7 +594,7 @@ async fn submit(
     State(a): State<App>,
     h: HeaderMap,
     Json(mut input): Json<Inventory>,
-) -> Result<Json<Value>> {
+) -> Result<Response> {
     let (issuer, sub, attribution) = auth::paper_principal(&a, &h, &Method::POST, false).await?;
     let owner = account_key(&issuer, &sub);
     input.paper_identity = source_url(&input.paper_identity)?.to_string();
@@ -608,7 +608,20 @@ async fn submit(
         .find_one(doc! {"owner":&owner,"inventoryKey":&key})
         .await?
     {
-        return submission_receipt(&a, &existing).await;
+        return submission_receipt(&a, &existing)
+            .await
+            .map(IntoResponse::into_response);
+    }
+    for (index, point) in input.points.iter().enumerate() {
+        if let Some(raw) = &point.disposition.publication {
+            let publication: publishing::Content = serde_json::from_value(raw.clone())
+                .map_err(|_| invalid("invalid_paper_publication"))?;
+            if let Err(error) =
+                publication.check_display(&format!("/points/{index}/disposition/publication"))
+            {
+                return Ok(error.into_response());
+            }
+        }
     }
     let mut decision_slot = input.source_sha256.clone();
     let mut inherited_authors = Vec::new();
@@ -688,14 +701,18 @@ async fn submit(
             Ok(_) => {
                 summer::tracing::info!(event = "paper_version_submitted", round_id = %id(&row)?,
                     approval_threshold = community::threshold(&row)?, points = input.points.len());
-                return submission_receipt(&a, &row).await;
+                return submission_receipt(&a, &row)
+                    .await
+                    .map(IntoResponse::into_response);
             }
             Err(e) if store::duplicate_key(&e) => {
                 if let Some(own) = c
                     .find_one(doc! {"owner":&owner,"inventoryKey":&key})
                     .await?
                 {
-                    return submission_receipt(&a, &own).await;
+                    return submission_receipt(&a, &own)
+                        .await
+                        .map(IntoResponse::into_response);
                 }
                 if c.find_one(doc! {"active":true,"sourceSha256":&input.source_sha256})
                     .projection(doc! {"_id":1})

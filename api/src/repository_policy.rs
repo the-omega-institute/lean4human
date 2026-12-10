@@ -641,6 +641,45 @@ pub(crate) fn record_alias(different: bool, existing_alias: bool) -> bool {
     different && !existing_alias
 }
 
+/// A dollar prefix on an amount is prose. TeX and explicit mathematical
+/// operators belong in the statement, where the portal can render them.
+#[cfg_attr(verus_keep_ghost, verus_spec(marker => ensures
+    marker == ((c == '$' && !(48 <= next as int <= 57))
+        || (c == '\\' && (65 <= next as int <= 90 || 97 <= next as int <= 122 ||
+            next == '(' || next == ')' || next == '[' || next == ']'))
+        || ((c == '_' || c == '^') && (65 <= next as int <= 90 || 97 <= next as int <= 122 ||
+            48 <= next as int <= 57 || next == '{'))
+        || c == '=' || c == '∫' || c == '∑' || c == '∏' || c == '√' || c == '∞' ||
+        c == '≤' || c == '≥' || c == '≠' || c == '≈' || c == '≡' || c == '∀' || c == '∃'),
+))]
+pub(crate) fn title_formula_marker(c: char, next: char) -> bool {
+    let letter = matches!(next, 'a'..='z' | 'A'..='Z');
+    let digit = matches!(next, '0'..='9');
+    match c {
+        '$' => !digit,
+        '\\' => letter || matches!(next, '(' | ')' | '[' | ']'),
+        '_' | '^' => letter || digit || next == '{',
+        '=' | '∫' | '∑' | '∏' | '√' | '∞' | '≤' | '≥' | '≠' | '≈' | '≡' | '∀' | '∃' => {
+            true
+        }
+        _ => false,
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(reject => ensures
+    reject == ((receipt_label && digest) || target_identity || (quote && byte_range && tagged_digest)),
+))]
+pub(crate) fn source_receipt_line(
+    receipt_label: bool,
+    digest: bool,
+    target_identity: bool,
+    quote: bool,
+    byte_range: bool,
+    tagged_digest: bool,
+) -> bool {
+    (receipt_label && digest) || target_identity || (quote && byte_range && tagged_digest)
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (subjects <= 32 && references <=32)))]
 pub(crate) fn metadata_size(subjects: usize, references: usize) -> bool {
     subjects <= 32 && references <= 32
