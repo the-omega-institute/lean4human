@@ -2522,9 +2522,7 @@ async fn admin_publication(scenario: PublicationPath) {
             assert_eq!(wait.get_i64("pull").unwrap(), 3);
             let requests = github_state.lock().await.provider_requests;
             let replica = connect().await;
-            replica
-                .problem_provisioner
-                .resume_paper(object)
+            Box::pin(replica.problem_provisioner.resume_paper(object))
                 .await
                 .unwrap();
             assert_eq!(github_state.lock().await.provider_requests, requests);

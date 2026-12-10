@@ -1849,7 +1849,7 @@ impl Attempt<'_> {
         Box::pin(self.finish_target(session, repository, &verified, intent, hook_id)).await
     }
 
-    // verus-boundary 3662f153bc8940a770319b381f0504645f4d1b78688f0d31abe8b135b27a3042 Reconciles the target workspace and site review through GitHub before committing the ready target.
+    // verus-boundary 5230a38a0fa1e311a93b38fabfafbd60d39001731e197c4d91fe7c0ce05d2248 Reconciles the target workspace and site review through GitHub before committing the ready target.
     async fn finish_target(
         &mut self,
         session: &Session<'_>,
@@ -1863,7 +1863,7 @@ impl Attempt<'_> {
             .as_ref()
             .filter(|frozen| !frozen.lean_statement.trim().is_empty())
             .ok_or(FailureCode::TargetFrozenInputUnavailable)?;
-        let lean = target::lean_file(frozen);
+        let lean = target::lean_file(frozen).into_owned();
         if verified.publication_commit_sha.is_none() {
             // The initialization push can start the template's Pages deployment.
             session.ensure_workflow_pages(repository).await?;
