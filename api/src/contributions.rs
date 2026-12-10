@@ -44,7 +44,7 @@ struct Row {
     repository_id: String,
     repository_url: String,
     problem_id: String,
-    problem_title: String,
+    title_candidates: Vec<Option<String>>,
     first_accepted: bool,
     verdict: Option<proofs::ProofVerdict>,
     tags: Option<mongodb::bson::Bson>,
@@ -80,7 +80,7 @@ pub(crate) struct Contribution {
 impl TryFrom<Row> for Contribution {
     type Error = ApiError;
 
-    // verus-boundary baf7b10221ccb5830bbba0757a07995529148f17dbbabea362168c33d17f7030 Convert a MongoDB projection to response fields and validated GitHub URLs.
+    // verus-boundary 1344a0b6ad7846b8c581eacb2ba5d45641d716ea4cd6ec124f8c9eb1b36e05cd Convert a MongoDB projection to response fields and validated GitHub URLs.
     fn try_from(row: Row) -> Result<Self> {
         let root = problems::repository_url(&row.repository_url).ok_or(BAD_RECORD)?;
         let problem_id = problems::public_problem_id(row.problem_id).map_err(|_| BAD_RECORD)?;
@@ -98,8 +98,8 @@ impl TryFrom<Row> for Contribution {
                 ],
             )?,
             repository_id: row.repository_id,
+            problem_title: problems::plain_label(&row.title_candidates, &problem_id),
             problem_id,
-            problem_title: row.problem_title,
             first_accepted: row.first_accepted,
             verdict: row.verdict,
             classification: proofs::projected_category(&doc! {"tags": row.tags}),
@@ -119,7 +119,7 @@ pub(crate) struct ContributionPage {
     next_cursor: Option<String>,
 }
 
-// verus-boundary c0c8df9a18b0e51b880b9c3e0fe2815ff18e4d07dfa04940e628f1e8291ec7e9 Encode the author receipt join, grouping and ordered page as a MongoDB pipeline.
+// verus-boundary aa6570a76292238bdae72f25652c529337fedd0e3569eb95f59c87cbb614cd98 Encode the author receipt join, grouping and ordered page as a MongoDB pipeline.
 fn pipeline(github_id: &str, after: Option<(&str, &str)>, locale: &str) -> Vec<Document> {
     let mut filter = proofs::author_receipts(github_id);
     if let Some((repository_id, pull_request_number)) = after {
@@ -131,7 +131,7 @@ fn pipeline(github_id: &str, after: Option<(&str, &str)>, locale: &str) -> Vec<D
     vec![
         doc! { "$match": filter },
         proofs::author_problem_lookup(doc! {
-            "title": problems::translated(locale, "title", "$title"), "repository.url": 1,
+            "title": 1, "titleCandidates": problems::plain_candidates(locale, "title", "$title"), "repository.url": 1,
             "acceptedSolution": 1, "tags": 1,
         }),
         doc! { "$unwind": "$problem" },
@@ -140,7 +140,7 @@ fn pipeline(github_id: &str, after: Option<(&str, &str)>, locale: &str) -> Vec<D
         doc! { "$project": {
             "_id": 0,
             "repositoryId": 1, "pullRequestNumber": 1, "pullRequestCreatedAt": 1, "proofSha": 1, "runId": 1, "runAttempt": 1,
-            "problemId": "$problem.problemId", "problemTitle": "$problem.title",
+            "problemId": "$problem.problemId", "titleCandidates": "$problem.titleCandidates",
             "repositoryUrl": "$problem.repository.url",
             "numericRun": { "$toDecimal": "$runId" },
             "firstAccepted": proofs::accepted_solution("$problem.acceptedSolution.proofId", "$problem.acceptedSolution.mergeSha", "$problem.repository.url"),

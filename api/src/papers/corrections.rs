@@ -174,16 +174,24 @@ fn public_comment(row: &Document) -> Result<Value> {
     }))
 }
 
+// verus-boundary f95f57e20712972a776c39efde99cae92ba6d664a8c2668edeb93fc8c2c2d6d5 Projects the stored correction with a display label and verified readable text.
+fn reading_comment(row: &Document) -> Result<Value> {
+    let mut data = public_comment(row)?;
+    reading_locator(&mut data, "");
+    reading_field(&mut data, "message", "");
+    Ok(data)
+}
+
 #[utoipa::path(post,path="/api/v1/papers/{id}/comments",operation_id="commentOnPaperRevision",
     request_body=CommentInput,params(("id"=String,Path)),security(("BrowserSession"=[]),("NyxIDProxy"=[])),
     responses((status=200,description="A public correction on the exact paper revision, optionally referencing a locator.")))]
-// verus-boundary 888f9d9e8768615e28573984a8b186cd298105468fd2f4971fb1b20903a432d8 Authenticates the caller, verifies the target round, writes its comment and resolves duplicate MongoDB writes by the request key.
+// verus-boundary 2c5647b73ba00574e4a6ae8d167788130c622251c14682b9585944f8d7b98bd3 Authenticates the caller, verifies the target round, writes its comment and resolves duplicate MongoDB writes by the request key.
 pub(super) async fn post_comment(
     State(a): State<App>,
     h: HeaderMap,
     Path(raw): Path<String>,
     Json(input): Json<CommentInput>,
-) -> Result<Json<Value>> {
+) -> Result<Response> {
     let (issuer, subject, _) = auth::paper_principal(&a, &h, &Method::POST, false).await?;
     let key = account_key(&issuer, &subject);
     let paper = public_round(&a, &raw).await?;
@@ -197,6 +205,25 @@ pub(super) async fn post_comment(
     if !checked_text(message, 8192) {
         return Err(BAD);
     }
+    let paper_id = paper.get_object_id("_id").map_err(|_| DATA)?;
+    let link = auth::sha256(&json!([paper_id.to_hex(), key, input.locator, message]).to_string());
+    let mut row = doc! {"_id":&link,"paperId":paper_id,"author":&key,"message":message,"createdAt":DateTime::now(),"sequence":ObjectId::new()};
+    if let Some(locator) = &input.locator {
+        row.insert("locator", locator);
+    }
+    let comments = a.store.durable_collection("paper_comments");
+    let display = publishing::display_plain(message, "/message").and_then(|_| {
+        input
+            .locator
+            .as_deref()
+            .map_or(Ok(()), |text| publishing::display_plain(text, "/locator"))
+    });
+    if let Err(error) = display {
+        if let Some(saved) = comments.find_one(doc! {"_id":&link}).await? {
+            return Ok(Json(public_comment(&saved)?).into_response());
+        }
+        return Ok(error.into_response());
+    }
     if let Some(locator) = &input.locator {
         if !paper
             .get_array("points")
@@ -209,18 +236,11 @@ pub(super) async fn post_comment(
             return Err(BAD);
         }
     }
-    let paper_id = paper.get_object_id("_id").map_err(|_| DATA)?;
-    let link = auth::sha256(&json!([paper_id.to_hex(), key, input.locator, message]).to_string());
-    let mut row = doc! {"_id":&link,"paperId":paper_id,"author":&key,"message":message,"createdAt":DateTime::now(),"sequence":ObjectId::new()};
-    if let Some(locator) = input.locator {
-        row.insert("locator", locator);
-    }
-    let comments = a.store.durable_collection("paper_comments");
     match comments.insert_one(&row).await {
-        Ok(_) => Ok(Json(public_comment(&row)?)),
+        Ok(_) => Ok(Json(public_comment(&row)?).into_response()),
         Err(e) if store::duplicate_key(&e) => {
             let saved = comments.find_one(doc! {"_id":link}).await?.ok_or(DATA)?;
-            Ok(Json(public_comment(&saved)?))
+            Ok(Json(public_comment(&saved)?).into_response())
         }
         Err(e) => Err(e.into()),
     }
@@ -247,7 +267,7 @@ pub(super) async fn read_comment(
 
 #[utoipa::path(get,path="/api/v1/papers/{id}/comments",operation_id="readPaperCorrections",
     params(("id"=String,Path),("before"=Option<String>,Query)),responses((status=200,description="Public comments on one exact revision, newest first.")))]
-// verus-boundary 0097f0858aa38ec6b700e9481ff03f82e152e94be22ccedbf82fca92a0cdb8b3 Queries a version's public comments using the sequence cursor and serializes the result.
+// verus-boundary 3030750123c0e85bf115fc1ab1db773d37f52ba824f4784683df50e80f821b29 Queries a version's public comments using the sequence cursor and serializes the result.
 pub(super) async fn list(
     State(a): State<App>,
     Path(raw): Path<String>,
@@ -276,13 +296,13 @@ pub(super) async fn list(
         })
         .transpose()?;
     Ok(Json(
-        json!({"comments":rows.iter().map(public_comment).collect::<Result<Vec<_>>>()?,"nextCursor":next}),
+        json!({"comments":rows.iter().map(reading_comment).collect::<Result<Vec<_>>>()?,"nextCursor":next}),
     ))
 }
 
 #[utoipa::path(get,path="/api/v1/papers/{id}/versions",operation_id="readPaperVersions",
     params(("id"=String,Path),("before"=Option<String>,Query)),responses((status=200,description="Public competing versions for the same fixed paper edition, newest first, each with its submittedAt timestamp.")))]
-// verus-boundary 1ef3be74e88cfb4739f4bb37c5dc9b63a8aad641b836bee35b864a50c8887b55 Queries the public versions by paper identity and encodes their summaries and cursors.
+// verus-boundary c86cbfeecde458c9f6eb9c1a567cca39b3342a6cf5152eb25691a27eed5329e8 Queries the public versions by paper identity and encodes their summaries and cursors.
 pub(super) async fn versions(
     State(a): State<App>,
     Path(raw): Path<String>,
@@ -301,7 +321,7 @@ pub(super) async fn versions(
     let mut rows: Vec<Document> = collection(&a)
         .await?
         .find(filter)
-        .projection(doc! {"title":1,"status":1,"pointCount":1,"owner":1,"supersedes":1})
+        .projection(doc! {"title":1,"status":1,"pointCount":1,"owner":1,"supersedes":1,"paperIdentity":1,"sourceUrl":1})
         .sort(doc! {"_id":-1})
         .limit(PAGE as i64 + 1)
         .await?
@@ -313,7 +333,7 @@ pub(super) async fn versions(
     let versions = rows
         .iter()
         .map(|row| {
-            let mut value = summary(row)?;
+            let mut value = reading_summary(row)?;
             value["submittedAt"] = json!(submitted_at(row)?);
             value["contributor"] = json!(contributor(row.get_str("owner").map_err(|_| DATA)?));
             if let Ok(prior) = row.get_str("supersedes") {

@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react'
+import { MathText } from './MathText'
 import { paperHistoryDays, paperProgress, type Paper, type FindingResult } from './papers'
 import type { Locale } from './locale'
 import type en from './messages/en/papers.json'
@@ -10,12 +11,13 @@ export function FindingResults({ findings, copy, points }: {
 }) {
   return <ul>{findings.map((finding, index) => {
     const pointIndex = points?.findIndex(point => point.locator === finding.locator) ?? -1
+    const label = pointIndex >= 0 ? points?.[pointIndex].locatorLabel ?? finding.locator : finding.locatorLabel ?? finding.locator
     return <li key={index}>
-      <strong>{pointIndex < 0 ? finding.locator : <a href={'#point-' + (pointIndex + 1)}>{finding.locator}</a>}</strong>
+      <strong>{pointIndex < 0 ? label : <a href={'#point-' + (pointIndex + 1)}>{label}</a>}</strong>
       {' · '}{finding.role && <>{copy['findingRole-' + finding.role]} · </>}{copy['findingStatus-' + finding.status]}
       <p>{finding.claim}</p>
-      <p>{copy.findingEvidence} · {finding.evidence}</p>
-      {finding.resolutionEvidence && <p>{copy.findingResolutionEvidence} · {finding.resolutionEvidence}</p>}
+      <MathText text={copy.findingEvidence + ' · ' + finding.evidence} />
+      {finding.resolutionEvidence && <MathText text={copy.findingResolutionEvidence + ' · ' + finding.resolutionEvidence} />}
     </li>
   })}</ul>
 }

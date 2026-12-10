@@ -169,8 +169,8 @@ function PublicRoundRecords({ kind, paper, copy, locale, commentId }: {
             ? <details className="paper-correction-text" open={commentId === comment.id || undefined}>
                 <summary>{copy.readCorrection}</summary><p>{comment.message}</p>
               </details>
-            : <p>{comment.message}</p>}
-          {comment.locator && (index >= 0 ? <a href={'#point-' + (index + 1)}>{comment.locator}</a> : <span>{comment.locator}</span>)}{' '}
+            : comment.message ? <p>{comment.message}</p> : <a href={paperHref(locale, { id: paper.id, commentId: comment.id }) + '#paper-comments'}>{copy.readCorrection}</a>}
+          {comment.locator && (index >= 0 ? <a href={'#point-' + (index + 1)}>{paper.points[index].locatorLabel ?? comment.locator}</a> : <span>{comment.locatorLabel ?? comment.locator}</span>)}{' '}
         </li>
       })}</ul>
       {commentId && <a href={paperHref(locale, { id: paper.id }) + '#paper-comments'}>{copy.allComments}</a>}
@@ -257,7 +257,7 @@ function Detail({ locale, subject, id, route, copy, hash }: {
         {paper.status === 'blocked' && <>
           {paper.blockedReason && <p><strong>{copy.blockedReason}</strong> · {copy[paper.blockedReason] ?? paper.blockedReason}</p>}
           {paper.blockedLocator && <p>{copy.affectedItem}{' '}{blockedIndex >= 0
-            ? <a href={'#point-' + (blockedIndex + 1)}>{paper.blockedLocator}</a> : paper.blockedLocator}</p>}
+            ? <a href={'#point-' + (blockedIndex + 1)}>{paper.points[blockedIndex].locatorLabel ?? paper.blockedLocator}</a> : paper.blockedLocator}</p>}
           {actions?.revise && <p>{copy.blockedRevision}</p>}
         </>}
         {paper.moderationReason && <p>{paper.moderationReason}</p>}
@@ -295,14 +295,14 @@ function Detail({ locale, subject, id, route, copy, hash }: {
       </section>}
       {Boolean(paper.revisionFindings?.length) && <section className="paper-records">
         <h2>{copy.revisionFindings}</h2>{paper.revisionFindings?.map((finding, index) => <article key={index}>
-          <p>{finding.coverage}</p><ul>{finding.checks.map(check => <li key={check.locator}><strong>{check.locator}</strong> · {check.evidence}</li>)}</ul>
+          <p>{finding.coverage}</p><ul>{finding.checks.map(check => <li key={check.locator}><strong>{check.locatorLabel ?? check.locator}</strong> · {check.evidence}</li>)}</ul>
           {finding.objectionResponse && <p>{copy.objectionResponse} · {finding.objectionResponse}</p>}
         </article>)}<p>{copy.roundLevelReview}</p>
       </section>}
       <PaperInventory paper={paper} results={results} locale={locale} copy={copy} route={route} hash={hash} />
       {paper.feedback?.map((report, i) => <details key={i} id={i === 0 ? 'paper-feedback' : undefined}><summary>{copy.feedback} {i + 1}</summary>
         <p>{report.coverage}</p>{report.checks.map(check => <div key={check.locator}>
-          <p><strong>{check.locator}</strong> · {check.evidence}</p>
+          <p><strong>{check.locatorLabel ?? check.locator}</strong> · {check.evidence}</p>
           {check.disposition && <><p>{copy['kind-' + check.disposition.kind]} · {check.disposition.reason}</p>
             {check.disposition.target && <ResultTarget kind={check.disposition.kind} target={check.disposition.target} locale={locale} points={paper.points} />}
             <p>{check.disposition.searchEvidence}</p></>}

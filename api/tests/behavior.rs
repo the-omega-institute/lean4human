@@ -1790,6 +1790,7 @@ async fn hosted_setup_uses_personal_connections_and_checks_the_provider_handoff(
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
 async fn discussions_persist_and_guard_visibility_and_pagination() {
+    use mongodb::bson::doc;
     let a = mongo_app().await;
     let alice = browser(&a, "alice", None);
     let bob = browser(&a, "bob", None);
@@ -1849,6 +1850,23 @@ async fn discussions_persist_and_guard_visibility_and_pagination() {
         409,
     )
     .await;
+    let legacy_body = "Retained paragraph.\n\n$x$";
+    let thread_id = ObjectId::parse_str(thread["id"].as_str().unwrap()).unwrap();
+    a.store
+        .threads()
+        .await
+        .unwrap()
+        .update_one(doc! {"_id":thread_id}, doc! {"$set":{"body":legacy_body}})
+        .await
+        .unwrap();
+    assert_eq!(
+        expect(&a, M::GET, &path, &guest, Value::Null, 200).await["thread"]["body"],
+        "Retained paragraph."
+    );
+    assert_eq!(
+        expect(&a, M::GET, &path, &alice, Value::Null, 200).await["thread"]["body"],
+        legacy_body
+    );
     let mut ids = std::collections::HashSet::new();
     for i in 0..22 {
         let response = expect(
@@ -3097,6 +3115,53 @@ async fn public_catalog_only_shows_ready_problems_and_matching_proofs() {
     assert!(detail.get("internal").is_none());
     assert!(detail["repository"].get("privateField").is_none());
     assert!(detail["repository"].get("installationId").is_none());
+
+    // Earlier submissions can contain formulas in localized bibliographic fields.
+    // Read through the public detail path while retaining the source links and frozen bytes.
+    let unedited = problems
+        .find_one(doc! {"problemId":proved})
+        .await
+        .unwrap()
+        .unwrap();
+    let historical_references = vec![
+        doc! {"citation":"Wang, Chen and Song (2026)","locator":"Section II, Definition 1",
+        "translations":{"zh":{"citation":"Wang、Chen 与 Song（2026）","locator":"第 3 页。对所有酉共轭 $U\\rho U^\\dagger$。"}},
+        "url":"https://arxiv.org/pdf/2603.20717v1#page=3"},
+        doc! {"citation":"$x$","locator":"$y$","url":"https://example.org/paper#page=4"},
+    ];
+    problems.update_one(doc!{"problemId":proved},doc!{"$set":{
+        "translations.zh.title":"$x$","translations.zh.source":"$y$","references":historical_references,
+    }}).await.unwrap();
+    let legacy = expect(
+        &app,
+        M::GET,
+        &format!("{path}?locale=zh"),
+        &headers,
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(legacy["title"], detail["title"]);
+    assert_eq!(legacy["source"], chinese["source"]);
+    assert_eq!(legacy["statement"], chinese["statement"]);
+    assert_eq!(legacy["assumptions"], chinese["assumptions"]);
+    assert_eq!(
+        legacy["references"],
+        json!([
+            {"citation":"Wang、Chen 与 Song（2026）","locator":"Section II, Definition 1","url":"https://arxiv.org/pdf/2603.20717v1#page=3"},
+            {"citation":"参考文献","url":"https://example.org/paper#page=4"},
+        ])
+    );
+    let read_back = problems
+        .find_one(doc! {"problemId":proved})
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(read_back.get("frozen"), unedited.get("frozen"));
+    problems
+        .replace_one(doc! {"problemId":proved}, unedited)
+        .await
+        .unwrap();
 
     for id in [
         deleted,
