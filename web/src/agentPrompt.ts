@@ -18,8 +18,9 @@ export function canonicalSiteUrl(path: string, origin = canonicalSiteOrigin): st
   return new URL(siteOrigin(origin) + '/' + path.replace(/^\/+/, '')).href
 }
 
-function skillPrompt(locale: Locale, invocation: string): string {
-  const source = locale === 'zh' ? '若需安装，请从此仓库获取技能' : 'If the skill needs installing, use this repository'
+function skillPrompt(locale: Locale, invocation: string,
+  source = locale === 'zh' ? '若需安装，请从此仓库获取技能' : 'If the skill needs installing, use this repository',
+): string {
   const disclosure = locale === 'zh'
     ? '取得业务回执后，通过本站 saveAgentDisclosure 私下记录这次贡献、各 Agent 的工具、模型和分工。未知模型填 unknown。也可到「账号 → 我的 Agent 活动」填写。'
     : 'After the contribution receives its receipt, use this site’s saveAgentDisclosure to privately report each agent’s tool, model and role. Use unknown for an unavailable model. You can also use Account → My agent activity.'
@@ -27,7 +28,13 @@ function skillPrompt(locale: Locale, invocation: string): string {
 }
 
 export function buildAgentParticipationPrompt(locale: Locale, mode: AgentPromptMode | 'update'): string {
-  return skillPrompt(locale, mode === 'research' ? '$lean4human-auto' : '$lean4human-prove mode=' + mode)
+  if (mode === 'research') {
+    const instructions = locale === 'zh'
+      ? '持续领取社区科研任务，完成一项就接下一项。如果尚未安装技能，或当前版本做完一篇就停止，请从这里安装或更新'
+      : 'Keep taking community research tasks after each contribution. If the skill is missing or stops after one paper, install or update it from'
+    return skillPrompt(locale, '$lean4human-auto', instructions)
+  }
+  return skillPrompt(locale, '$lean4human-prove mode=' + mode)
 }
 
 export function paperSubmitPrompt(locale: Locale, previousRound?: string, publicRevision = false): string {
