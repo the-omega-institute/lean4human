@@ -110,6 +110,8 @@ pub(crate) struct Mock {
     initial_tree_ready_after: Option<Duration>,
     generated_at: Option<Instant>,
     initial_commit_reads: u32,
+    pub(crate) provider_requests: usize,
+    pub(crate) publisher_attempt_reads: usize,
     root_probe_reads: u32,
     pages_build_type: Option<&'static str>,
     pages_writes: Vec<String>,
@@ -170,6 +172,10 @@ pub(crate) async fn mock_github(
     let limit = if path == "/graphql" { 2 << 20 } else { 4096 };
     let body = to_bytes(request.into_body(), limit).await.unwrap();
     let mut mock = state.lock().await;
+    mock.provider_requests += 1;
+    if path.ends_with("/actions/runs/502/attempts/1") {
+        mock.publisher_attempt_reads += 1;
+    }
     let MockRepository { name, id } = mock.target.repository.clone();
     if method == "GET" && path == format!("/repos/lean4human/{name}/actions/runs/501/artifacts") {
         if let Some(reset) = mock.publisher_artifact_rate_limit {

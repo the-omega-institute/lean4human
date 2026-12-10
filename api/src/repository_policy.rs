@@ -124,6 +124,27 @@ pub(crate) fn hold_initial_probe(
     scheduled && ((failed && automatic) || (!failed && due > now))
 }
 
+/// The elected Mongo worker owns every deadline for a bound review. Unscheduled papers proceed.
+#[cfg_attr(verus_keep_ghost, verus_spec(hold => ensures
+    hold == (paper_delivery && same_review),
+))]
+pub(crate) fn hold_review_wait(paper_delivery: bool, same_review: bool) -> bool {
+    paper_delivery && same_review
+}
+
+/// Only an event for a bound review can be discarded from the durable inbox using local state.
+#[cfg_attr(verus_keep_ghost, verus_spec(skip => ensures
+    skip == (review_event && bound && (!same_head || processed)),
+))]
+pub(crate) fn skip_review_event(
+    review_event: bool,
+    bound: bool,
+    same_head: bool,
+    processed: bool,
+) -> bool {
+    review_event && bound && (!same_head || processed)
+}
+
 /// A confirmed root-read conflict gets three further scheduled probes. Other failures end the attempt.
 #[cfg_attr(verus_keep_ghost, verus_spec(next => ensures
     (next == Some(1u8)) == (status == Some(409u16) && previous == 0),

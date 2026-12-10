@@ -44,6 +44,7 @@ const PUBLISHER_LEASE_GUARD: Duration = Duration::from_secs(90);
 // Most template roots become readable within six seconds (#673).
 const INITIAL_TREE_FIRST_DELAY_MS: i64 = 6_100;
 const INITIAL_TREE_RETRY_MS: i64 = 15_000;
+const REVIEW_RECONCILE_MS: i64 = 15 * 60 * 1_000;
 const PUBLISHER_RECOVERY_INTERVAL: Duration = Duration::from_secs(60);
 const PUBLISHER_DEFERRAL_RETRY: Duration = Duration::from_secs(5);
 
@@ -62,6 +63,7 @@ enum PublicationWork {
     Resume,
     PaperDelivery,
     DueRoot(i64),
+    DueReview(DateTime),
 }
 
 pub(crate) struct PublisherWorker {
@@ -89,7 +91,7 @@ impl Actor for PublisherWorker {
 impl Message<VerifyPublisherInbox> for PublisherWorker {
     type Reply = Result<Option<Duration>, ResumeError>;
 
-    // verus-boundary d2ac1e5a9cdce99fb2d4877190721dc7e92f5d73f9f4ab788387240ffacd301f Runs the elected publisher against MongoDB and races the inbox work with lease renewal in Tokio.
+    // verus-boundary 85c364c9c1daedd07fb8e9b8736620eb26326ee52ef5e78f22c1dba08da256c4 Runs the elected publisher against MongoDB and races the inbox work with lease renewal in Tokio.
     async fn handle(
         &mut self,
         _: VerifyPublisherInbox,
@@ -124,6 +126,9 @@ impl Message<VerifyPublisherInbox> for PublisherWorker {
                     provisioner.process_pending_publishers().await?;
                     if publisher_retry_at().is_none() {
                         provisioner.process_due_initial_trees().await?;
+                    }
+                    if publisher_retry_at().is_none() {
+                        provisioner.process_due_review_waits().await?;
                     }
                     if publisher_retry_at().is_none() {
                         crate::papers::execution::deliver_pending(&app)
@@ -249,8 +254,27 @@ impl Publication {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ReviewWait {
+    submission_digest: String,
+    repository_id: String,
+    pull: i64,
+    base: String,
+    head: String,
+    due_at: DateTime,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_event: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Status {
     revision: i64,
+    #[serde(
+        rename = "reviewWait",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    review_wait: Option<ReviewWait>,
     #[serde(flatten)]
     checkpoint: Checkpoint,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -464,7 +488,7 @@ impl ProblemProvisioner {
             .await
     }
 
-    // verus-boundary 26a505ab058641aed9e15082132ffd49720985ddcd5f61f5d8375702df16ff69 Loads a filtered MongoDB snapshot, constructs the checkpoint attempt and persists its provider outcome.
+    // verus-boundary 0eaebf17b5b4b0b95a8a01c2867ed475d3368ea58dcc562c045c11c04ab95eb2 Loads a filtered MongoDB snapshot, constructs the checkpoint attempt and persists its provider outcome.
     async fn run_publication(
         &self,
         id: ObjectId,
@@ -482,6 +506,14 @@ impl ProblemProvisioner {
                 "provisioning.revision": revision, "provisioning.probe.dueAt": {"$lte": DateTime::now()}
             });
         }
+        if let PublicationWork::DueReview(claim) = work {
+            filter.extend(publisher_filter());
+            filter.insert("provisioning.reviewWait.dueAt", claim);
+            filter.insert("$expr", doc!{"$and":[
+                {"$eq":["$provisioning.reviewWait.submissionDigest","$sourceReview.submissionDigest"]},
+                {"$eq":["$provisioning.reviewWait.repositoryId","$repository.id"]}
+            ]});
+        }
         let publication = self
             .problems
             .find_one(filter.clone())
@@ -497,6 +529,21 @@ impl ProblemProvisioner {
         let status = match publication.provisioning {
             Some(_) if matches!(work, PublicationWork::Start) => return Err(ResumeError::Changed),
             Some(status) => {
+                if let Some(wait) = &status.review_wait {
+                    let current =
+                        publication.source_review.as_ref().is_some_and(|review| {
+                            review.submission_digest == wait.submission_digest
+                        }) && publication
+                            .repository
+                            .as_ref()
+                            .is_some_and(|repo| repo.id == wait.repository_id);
+                    if crate::repository_policy::hold_review_wait(
+                        matches!(work, PublicationWork::PaperDelivery),
+                        current,
+                    ) {
+                        return Ok(status);
+                    }
+                }
                 if let Checkpoint::VerifyingInitialTree { probe, .. } = &status.checkpoint {
                     if crate::repository_policy::hold_initial_probe(
                         probe.is_some(),
@@ -515,6 +562,7 @@ impl ProblemProvisioner {
                 filter.insert("provisioning", doc! {"$exists": false});
                 Status {
                     revision: 0,
+                    review_wait: None,
                     checkpoint: Checkpoint::Preparing,
                     error: None,
                 }
@@ -580,8 +628,52 @@ impl ProblemProvisioner {
         Ok(())
     }
 
-    /// Persist the authenticated event against the exact publication checkpoint before acknowledging.
-    // verus-boundary d97072cfa4048c60ad4e090dffc301615c1203cd9e1d88c70315a7352ae7b649 Persists the authenticated GitHub publisher event against the exact current checkpoint before acknowledging.
+    // verus-boundary 7cb1cdd3e3a2115a1165ac8cb76cab31a0d2e8040586cbb2697df0b650074a78 Claims a bounded batch of expired source-PR waits under the existing publisher lease and reconciles each persisted candidate.
+    async fn process_due_review_waits(&self) -> Result<(), ResumeError> {
+        let rows = self.problems.clone_with_type::<Document>();
+        let mut eligible = publisher_filter();
+        eligible.insert(
+            "provisioning.reviewWait.dueAt",
+            doc! {"$lte": DateTime::now()},
+        );
+        eligible.insert("$expr", doc!{"$and":[
+            {"$eq":["$provisioning.reviewWait.submissionDigest","$sourceReview.submissionDigest"]},
+            {"$eq":["$provisioning.reviewWait.repositoryId","$repository.id"]}
+        ]});
+        for _ in 0..16 {
+            let next = DateTime::from_millis(
+                DateTime::now()
+                    .timestamp_millis()
+                    .saturating_add(REVIEW_RECONCILE_MS),
+            );
+            let Some(row) = rows
+                .find_one_and_update(
+                    eligible.clone(),
+                    doc! {"$set":{"provisioning.reviewWait.dueAt":next}},
+                )
+                .sort(doc! {"provisioning.reviewWait.dueAt":1})
+                .projection(doc! {"_id":1})
+                .return_document(ReturnDocument::After)
+                .await
+                .map_err(|_| ResumeError::Database)?
+            else {
+                break;
+            };
+            let id = row
+                .get_object_id("_id")
+                .map_err(|_| ResumeError::Database)?;
+            match Box::pin(self.run_publication(id, PublicationWork::DueReview(next))).await {
+                Ok(_) | Err(ResumeError::Changed | ResumeError::NotPublished) => {}
+                Err(error) => return Err(error),
+            }
+            if publisher_retry_at().is_some() {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    // verus-boundary 76e0bedfccf76151293050dd14ca2941345bc185bc54846958d0cfd3a9e15851 Persists the authenticated GitHub publisher event against the exact current checkpoint before acknowledging.
     pub(crate) async fn publisher_completed(
         &self,
         repository_id: u64,
@@ -636,7 +728,9 @@ impl ProblemProvisioner {
             .await
             .map_err(|_| ResumeError::Database)?;
         if result.matched_count == 1 {
-            self.publisher_wakeup.notify_one();
+            if result.modified_count == 1 {
+                self.publisher_wakeup.notify_one();
+            }
             Ok(true)
         } else {
             Ok(false)
@@ -765,7 +859,7 @@ impl ProblemProvisioner {
             .await
     }
 
-    // verus-boundary 331deb7319567a19adaa11b82fc1ed910a9c58b14a1b641282e3a2919fbf323f Scans the sparse MongoDB inbox index and removes a saved event after GitHub readback finishes.
+    // verus-boundary f035295d598bdedf0eedf37efeec8437895eebc672032c9a6dac0b9ac3524a70 Scans the sparse MongoDB inbox index and removes a saved event after GitHub readback finishes.
     async fn process_pending_publishers(&self) -> Result<(), ResumeError> {
         let Some(github) = &self.github else {
             return Ok(());
@@ -775,7 +869,12 @@ impl ProblemProvisioner {
             .get_or_try_init(|| async {
                 self.problems
                     .create_indexes(
-                        ["pendingPublisherRuns.runId", "provisioning.probe.dueAt"].map(|path| {
+                        [
+                            "pendingPublisherRuns.runId",
+                            "provisioning.probe.dueAt",
+                            "provisioning.reviewWait.dueAt",
+                        ]
+                        .map(|path| {
                             IndexModel::builder()
                                 .keys(doc! {path: 1})
                                 .options(IndexOptions::builder().sparse(true).build())
@@ -818,7 +917,37 @@ impl ProblemProvisioner {
                     .await?
                     .filter(|publisher| publisher.attempt.name == snapshot.name)
                 {
-                    let retry = if snapshot.skipped_review {
+                    let event_key = format!(
+                        "{}/{}/{}",
+                        snapshot.run_id, snapshot.run_attempt, snapshot.skipped_review
+                    );
+                    let review_event = snapshot.event == "pull_request_target";
+                    let bound = publisher
+                        .attempt
+                        .status
+                        .review_wait
+                        .as_ref()
+                        .filter(|wait| {
+                            publisher
+                                .attempt
+                                .source_review
+                                .as_ref()
+                                .is_some_and(|review| {
+                                    review.submission_digest == wait.submission_digest
+                                })
+                                && wait.repository_id == snapshot.repository_id
+                        });
+                    let skip = crate::repository_policy::skip_review_event(
+                        review_event,
+                        bound.is_some(),
+                        bound.is_some_and(|wait| wait.head == snapshot.head),
+                        bound.is_some_and(|wait| {
+                            wait.last_event.as_deref() == Some(event_key.as_str())
+                        }),
+                    );
+                    let retry = if skip {
+                        false
+                    } else if snapshot.skipped_review {
                         publisher.wake_skipped_review(github, &snapshot).await
                     } else {
                         publisher.verify(github, &snapshot).await?;
@@ -830,6 +959,15 @@ impl ProblemProvisioner {
                     }
                     if retry {
                         continue;
+                    }
+                    if review_event && !skip {
+                        // A later delivery may have already replaced the review; only mark the bound candidate.
+                        self.problems.update_one(doc! {
+                            "_id":publication.id, "provisioning.revision":snapshot.revision,
+                            "repository.id": &snapshot.repository_id, "pendingPublisherRuns": &saved,
+                            "provisioning.reviewWait.head": &snapshot.head,
+                            "$expr":{"$eq":["$provisioning.reviewWait.submissionDigest","$sourceReview.submissionDigest"]}
+                        }, doc! {"$set":{"provisioning.reviewWait.lastEvent":event_key}}).await.map_err(|_|ResumeError::Database)?;
                     }
                 }
                 // Keep the snapshot until the read finishes. Cancellation or a database
@@ -1194,9 +1332,9 @@ struct PublisherAttempt<'a> {
 }
 
 impl PublisherAttempt<'_> {
-    // verus-boundary 537a3ec5aef1b2c7bc9acdbfc3cb4d5aa0b4fc066ca21cc9c0b3c1ebb1c9459a Resolves the saved repository and review and forwards their GitHub readback outcome to the inbox worker.
-    async fn wake_skipped_review(self, github: &GitHub, saved: &PendingPublisher) -> bool {
-        let Some(review) = self.attempt.source_review.as_ref() else {
+    // verus-boundary e530ca2b76edfff176c5322a2e1516191e33c8877d3fd4371425b85e49b7ab7f Resolves the saved repository and review and forwards their GitHub readback outcome to the inbox worker.
+    async fn wake_skipped_review(mut self, github: &GitHub, saved: &PendingPublisher) -> bool {
+        let Some(review) = self.attempt.source_review.clone() else {
             return false;
         };
         let wake = async {
@@ -1215,12 +1353,16 @@ impl PublisherAttempt<'_> {
                 &reader,
                 &repository,
                 &workspace,
-                review,
+                &review,
                 Some(&saved.head),
-                self.attempt.authorize_source_review_merge(review),
+                self.attempt.authorize_source_review_merge(&review),
             )
             .await?;
-            Ok::<_, Failure>(retry)
+            let pending = matches!(retry, target::ReviewDelivery::AwaitingPull);
+            self.attempt
+                .save_review_wait(retry, &review, &self.verified)
+                .await?;
+            Ok::<_, Failure>(pending)
         };
         match wake.await {
             Ok(retry) => retry,
@@ -1703,7 +1845,7 @@ impl Attempt<'_> {
         Box::pin(self.finish_target(session, repository, &verified, intent, hook_id)).await
     }
 
-    // verus-boundary 80cbb911f69c4d903207fa7348979872bad06518045d99a6383ed25c069e5539 Reconciles the target workspace and site review through GitHub before committing the ready target.
+    // verus-boundary 3662f153bc8940a770319b381f0504645f4d1b78688f0d31abe8b135b27a3042 Reconciles the target workspace and site review through GitHub before committing the ready target.
     async fn finish_target(
         &mut self,
         session: &Session<'_>,
@@ -1751,17 +1893,18 @@ impl Attempt<'_> {
         let reader = github
             .evidence_access(&verified.installation_id, repository.id)
             .await?;
-        if let Some(review) = self.source_review.as_ref() {
-            target::deliver_source_review(
+        if let Some(review) = self.source_review.clone() {
+            let delivery = target::deliver_source_review(
                 session,
                 &reader,
                 repository,
                 &workspace,
-                review,
+                &review,
                 None,
-                self.authorize_source_review_merge(review),
+                self.authorize_source_review_merge(&review),
             )
             .await?;
+            self.save_review_wait(delivery, &review, verified).await?;
         }
         let Some(mut target) = target::read_ready(
             &reader,
@@ -1800,6 +1943,60 @@ impl Attempt<'_> {
         self.mark_ready(intent, workflow_hook_id, target)
             .await
             .map_err(Into::into)
+    }
+
+    // verus-boundary 18ee5db99a8fc9642a395506d3f558c77067b01a2250399fb63480e71b7ddba4 Stores the checked PR and deadlines against the exact repository, submitted review and active provisioning revision.
+    async fn save_review_wait(
+        &mut self,
+        outcome: target::ReviewDelivery,
+        review: &crate::publishing::SourceReview,
+        verified: &VerifiedRepository,
+    ) -> Result<(), Failure> {
+        let target::ReviewDelivery::AwaitingMaintenance { number, base, head } = outcome else {
+            return Ok(());
+        };
+        let pull = i64::try_from(number).map_err(|_| FailureCode::TargetAdmissionConflict)?;
+        if self.status.review_wait.as_ref().is_some_and(|wait| {
+            wait.pull == pull
+                && wait.head == head
+                && wait.base == base
+                && wait.submission_digest == review.submission_digest
+                && wait.repository_id == verified.id
+        }) {
+            return Ok(());
+        }
+        let wait = ReviewWait {
+            submission_digest: review.submission_digest.clone(),
+            repository_id: verified.id.clone(),
+            pull,
+            base,
+            head,
+            last_event: None,
+            due_at: DateTime::from_millis(
+                DateTime::now()
+                    .timestamp_millis()
+                    .saturating_add(REVIEW_RECONCILE_MS),
+            ),
+        };
+        let mut filter = self.filter.clone();
+        filter.extend(crate::publishing::source_correction_idle());
+        filter.extend(doc! { "repository.id": &verified.id, "sourceReview.submissionDigest": &review.submission_digest,
+            "repository.publicationCommitSha": &review.source_revision, "target": {"$exists":false} });
+        let saved = serialize_to_document(&wait).map_err(|_| FailureCode::TargetReadUnavailable)?;
+        let result = self
+            .service
+            .problems
+            .update_one(filter, doc! {"$set":{"provisioning.reviewWait":saved}})
+            .await
+            .map_err(|_| FailureCode::TargetReadUnavailable)?;
+        if result.matched_count == 1 {
+            if self.filter.contains_key("provisioning.reviewWait.dueAt") {
+                self.filter
+                    .insert("provisioning.reviewWait.dueAt", wait.due_at);
+            }
+            self.status.review_wait = Some(wait);
+        }
+        Ok(())
     }
 
     // verus-boundary edc17b952e6059a8eed70af4fffb00567d555dd35b938619e29c8ad171a1a428 Atomically records the checked review's merge authorization against the same provisioning revision and idle correction predicate.
@@ -1933,7 +2130,7 @@ impl Attempt<'_> {
         Ok(())
     }
 
-    // verus-boundary a79507ac7bd6bef6e679b96d3fae6382913292ad622fd383a8abcab1be000d04 Uses next_revision to construct a serializable checkpoint or report exhausted revisions.
+    // verus-boundary 9fee50f1e89c538718a09ef523a5851e39c58bbc786bcbb30e52352a719d37d9 Uses next_revision to construct a serializable checkpoint or report exhausted revisions.
     fn transition(
         &self,
         checkpoint: Checkpoint,
@@ -1943,17 +2140,19 @@ impl Attempt<'_> {
             revision: crate::repository_policy::next_revision(self.status.revision)
                 .ok_or(ResumeError::Database)?,
             checkpoint,
+            review_wait: None,
             error,
         })
     }
 
-    // verus-boundary 1b652972a26699bcfdc5246950ef777dc9f5e508cb5fe6c9b2b2b1aad40284a0 Persists a provider error against the same revision and checkpoint via a conditional MongoDB update.
+    // verus-boundary 329c2dd3016f265c1075bccb69c7066fd68d97bb84538c08ff4efc224c3e29e0 Persists a provider error against the same revision and checkpoint via a conditional MongoDB update.
     async fn record_failure(&self, error: Failure) -> Result<Status, ResumeError> {
         // A failed read on another replica must leave a concurrent successful transition valid.
         self.persist(
             Status {
                 revision: self.status.revision,
                 checkpoint: self.status.checkpoint.clone(),
+                review_wait: self.status.review_wait.clone(),
                 error: Some(error),
             },
             None,

@@ -2510,6 +2510,37 @@ async fn admin_publication(scenario: PublicationPath) {
                 );
             }
 
+            let object = ObjectId::parse_str(id).unwrap();
+            let same_topic = doc! {"_id":object};
+            let saved = records.find_one(same_topic.clone()).await.unwrap().unwrap();
+            let wait = saved
+                .get_document("provisioning")
+                .unwrap()
+                .get_document("reviewWait")
+                .unwrap();
+            assert_eq!(wait.get_str("head").unwrap(), head);
+            assert_eq!(wait.get_i64("pull").unwrap(), 3);
+            let requests = github_state.lock().await.provider_requests;
+            let replica = connect().await;
+            replica
+                .problem_provisioner
+                .resume_paper(object)
+                .await
+                .unwrap();
+            assert_eq!(github_state.lock().await.provider_requests, requests);
+            // An acknowledged redelivery and a delayed event for a superseded head need no GitHub read.
+            for duplicate in [&skipped, &old_head] {
+                assert_eq!(deliver(&restarted, duplicate, secret).await, 202);
+                assert_eq!(actor.ask(VerifyPublisherInbox).await.unwrap(), None);
+            }
+            assert_eq!(github_state.lock().await.provider_requests, requests);
+            // Simulate one lost maintenance delivery. Only an expired wait starts a recovery read.
+            records.update_one(same_topic, doc! {"$set":{"provisioning.reviewWait.dueAt":mongodb::bson::DateTime::from_millis(0)}}).await.unwrap();
+            assert_eq!(actor.ask(VerifyPublisherInbox).await.unwrap(), None);
+            let after_due = github_state.lock().await.provider_requests;
+            assert!(after_due > requests);
+            assert_eq!(actor.ask(VerifyPublisherInbox).await.unwrap(), None);
+            assert_eq!(github_state.lock().await.provider_requests, after_due);
             // The scoped GitHub read still reports the maintenance run as skipped.
             let mut reported_success = skipped;
             reported_success["workflow_run"]["conclusion"] = json!("success");
@@ -3216,15 +3247,17 @@ async fn admin_publication(scenario: PublicationPath) {
             {
                 let mut provider = github_state.lock().await;
                 provider.target.publish_elaboration();
-                provider.target.invalid_publisher = true;
             }
             let mut false_workflow = event.clone();
             false_workflow["workflow_run"]["workflow_id"] = json!(19);
             rejected(false_workflow).await;
+            github_state.lock().await.target.invalid_publisher = true;
             let mut old_head = event.clone();
             old_head["workflow_run"]["head_sha"] = json!(BOUND);
             rejected(old_head.clone()).await;
+            let attempts = github_state.lock().await.publisher_attempt_reads;
             rejected(event.clone()).await;
+            assert_eq!(github_state.lock().await.publisher_attempt_reads, attempts);
             {
                 let mut provider = github_state.lock().await;
                 provider.target.invalid_publisher = false;
