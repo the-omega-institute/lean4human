@@ -19,6 +19,7 @@ struct Case {
 async fn submit_case(app: &App, case: &Case) -> String {
     let mut draft = inventory('a');
     draft["title"] = json!(case.case);
+    draft["paperIdentity"] = json!(format!("https://paper.example/{}", case.case));
     draft["sourceSha256"] = json!(mathesis_verifier::digest(&case.source));
     draft["points"][0]["quote"] = json!(case.quote);
     draft["points"][0]["statement"] = json!(case.statement);
@@ -261,4 +262,122 @@ async fn two_timely_handbacks_leave_the_finding_open_until_an_independent_confir
     for who in ["raiser", "confirmer"] {
         assert_eq!(paper_honors(&app, who).await["credits"], 1);
     }
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn automatic_review_scientific_signals_show_reports_without_restricting_reviewers() {
+    let (app, _server) = fixture().await;
+    let cases: Vec<Case> =
+        serde_json::from_str(include_str!("fixtures/paper-review-pilot.json")).unwrap();
+    let source_error = cases.iter().find(|c| c.case == "quantifier").unwrap();
+    let correct = cases
+        .iter()
+        .find(|c| c.case == "false-alarm-dismissed")
+        .unwrap();
+    app.store.db.collection::<Document>("organizationPermissions").insert_one(doc! {
+        "_id":"portal","revision":1_i64,"overrides":[],"agent_overrides":{"paper.moderate":["admin"]}
+    }).await.unwrap();
+    let queue = "/api/v1/admin/papers/cases";
+    expect(&app, M::GET, queue, &HeaderMap::new(), Value::Null, 401).await;
+    let first = submit_case(&app, source_error).await;
+    let supporter_task = claim(&app, "scientific-reader").await;
+    let support = ballot(&supporter_task);
+    expect(
+        &app,
+        M::POST,
+        CAST,
+        &agent("scientific-reader"),
+        support,
+        200,
+    )
+    .await;
+    let raiser_task = claim(&app, "first-checker").await;
+    let finding = scripted_ballot(&raiser_task, &source_error.reports[0]);
+    expect(&app, M::POST, CAST, &agent("first-checker"), finding, 200).await;
+    let pending = expect(&app, M::GET, queue, &moderator(), Value::Null, 200).await;
+    assert!(
+        pending["scientificSignals"].as_array().unwrap().is_empty(),
+        "{pending}"
+    );
+    let confirmer_task = claim(&app, "second-checker").await;
+    let confirm = scripted_ballot(&confirmer_task, &source_error.reports[1]);
+    expect(&app, M::POST, CAST, &agent("second-checker"), confirm, 200).await;
+
+    let second = submit_case(&app, correct).await;
+    let raising_task = claim(&app, "scientific-reader").await;
+    let mistaken = scripted_ballot(&raising_task, &correct.reports[0]);
+    expect(
+        &app,
+        M::POST,
+        CAST,
+        &agent("scientific-reader"),
+        mistaken,
+        200,
+    )
+    .await;
+    let dismissing_task = claim(&app, "new-reviewer").await;
+    let dismissal = scripted_ballot(&dismissing_task, &correct.reports[1]);
+    expect(&app, M::POST, CAST, &agent("new-reviewer"), dismissal, 200).await;
+
+    let reviewed = expect(&app, M::GET, queue, &moderator(), Value::Null, 200).await;
+    let signals = reviewed["scientificSignals"].as_array().unwrap();
+    let combined = signals
+        .iter()
+        .find(|s| s["distinctSignalPapers"] == 2)
+        .expect("one reviewer with evidence from both papers");
+    assert_eq!(combined["reportsReviewed"], 2);
+    assert_eq!(combined["dismissedFindings"], 1);
+    assert_eq!(combined["supportReportsLaterChallenged"], 1);
+    let examples = combined["examples"].as_array().unwrap();
+    for (kind, paper, reported, origin, resolved) in [
+        (
+            "support-later-challenged",
+            &first,
+            &supporter_task,
+            &raiser_task,
+            &confirmer_task,
+        ),
+        (
+            "dismissed-finding",
+            &second,
+            &raising_task,
+            &raising_task,
+            &dismissing_task,
+        ),
+    ] {
+        let evidence = examples
+            .iter()
+            .find(|e| e["kind"] == kind && e["paperId"] == paper.as_str())
+            .unwrap();
+        assert_eq!(evidence["reportId"], reported["assignmentId"]);
+        assert_eq!(evidence["originReportId"], origin["assignmentId"]);
+        assert_eq!(evidence["responseReportId"], resolved["assignmentId"]);
+        assert_eq!(evidence["locator"], "Prop. 1");
+        assert!(!evidence["resolutionEvidence"].as_str().unwrap().is_empty());
+    }
+    let history = combined["historyUrl"].as_str().unwrap();
+    expect(
+        &app,
+        M::GET,
+        history,
+        &agent("scientific-reader"),
+        Value::Null,
+        401,
+    )
+    .await;
+    let confirmed = expect(&app, M::GET, history, &moderator(), Value::Null, 200).await;
+    assert_eq!(confirmed["reports"].as_array().unwrap().len(), 2);
+    for who in [
+        "scientific-reader",
+        "first-checker",
+        "second-checker",
+        "new-reviewer",
+    ] {
+        assert_eq!(
+            paper_standing(&app, who).await,
+            json!({"restriction":"normal","cases":[]})
+        );
+    }
+    app.store.db.drop().await.unwrap();
 }

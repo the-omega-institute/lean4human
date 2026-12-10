@@ -4,6 +4,8 @@ use mongodb::bson::{Bson, DateTime};
 
 #[path = "governance.rs"]
 mod governance;
+#[path = "scientific_signals.rs"]
+mod scientific_signals;
 pub(super) use governance::{
     account_status, can_report_concern, credits, honor_standing, limit_for, round_credits,
     submission_limit,
@@ -88,10 +90,18 @@ pub(super) fn cancellable_tickets(now: DateTime) -> Document {
     doc! {"$or":[{"timeoutPenalty":{"$ne":1}},{"expiresAt":{"$gt":now}}]}
 }
 
-// verus-boundary c3a65024447f3745d33d98eca5a559598e3ee72a74fcdf191a90e44c06802fc0 Creates the community's MongoDB indexes and initializes the corrections and governance collections.
+// verus-boundary 1236f4351fd8fe5da77ddb6c08c1c53b49b84a8eb0d7e703fbde6e06a7e2e24e Creates the community's MongoDB indexes and initializes the corrections and governance collections.
 pub(super) async fn indexes(a: &App, rounds: &Collection<Document>) -> Result<()> {
     rounds
         .create_indexes([
+            IndexModel::builder()
+                .keys(doc! {"findings.status":1, "_id":-1})
+                .options(
+                    IndexOptions::builder()
+                        .partial_filter_expression(doc! {"findings.status":{"$exists":true}})
+                        .build(),
+                )
+                .build(),
             IndexModel::builder()
                 .keys(doc! {"archiveSweepComplete":1,"status":1})
                 .options(
@@ -168,11 +178,12 @@ struct ReviewedFindings {
     credits: Vec<String>,
 }
 
-// verus-boundary 5b424b09505b833a753945be7da67d4b92c75b21c1596d9a180917472b3ab2e2 Matches responses against stored round-scoped IDs, decodes evidence and material ownership, and assembles the BSON records for the verified ballot.
+// verus-boundary 637e4e686391ab93cd717f1109bb8e274cfde7d45fa0dfddda60780ff76201a8 Matches responses against stored round-scoped IDs, decodes evidence and material ownership, and assembles the BSON records for the verified ballot.
 fn review_findings(
     row: &Document,
     report: &PaperReport,
     reviewer: &str,
+    digest_matches: bool,
 ) -> Result<ReviewedFindings> {
     let material = report.material_unavailable == Some(true);
     let supports = if material {
@@ -187,10 +198,10 @@ fn review_findings(
         }
         false
     } else {
-        if report.source_sha256.as_deref() != Some(text_field(row, "sourceSha256")?) {
+        if !digest_matches {
             return Err(BAD);
         }
-        approves(report, row, reviewer)?
+        approves(report, row, reviewer, digest_matches)?
     };
     let mut replies = BTreeMap::new();
     for reply in &report.responses {
@@ -278,7 +289,7 @@ fn review_findings(
 }
 
 #[utoipa::path(post,path="/api/v1/papers/reviews",operation_id="reviewPaperInventory",request_body=PaperReport,security(("NyxIDProxy"=[])),responses((status=200,description="Assigned report recorded. Answer every assigned pending finding by ID on findings-v1 rounds. Earlier rounds use objectionResponse."),(status=409,description="Expired, changed or unassigned round")))]
-// verus-boundary 247ba56af830bb4086b7873e91a5cf6bbb91c88f584f726947a054082064c788 Authenticates a signed review, applies the verified ballot history, eligibility, budget and decision rules and atomically writes the result to MongoDB.
+// verus-boundary 4226df1229330f0c7e582c4a6c2ba0fb25280556ee07fdcc7aaf981437c086c9 Authenticates a signed review, applies the verified ballot history, eligibility, budget and decision rules and atomically writes the result to MongoDB.
 async fn review(
     State(a): State<App>,
     h: HeaderMap,
@@ -355,13 +366,72 @@ async fn review(
             return Err(BAD);
         }
         let required = threshold(&row)?;
+        let frozen = text_field(&row, "sourceSha256")?;
+        let reported = report.source_sha256.as_deref();
+        let digest_matches = reported == Some(frozen);
+        let conflict = workflow::complete_digest_conflict(
+            report.complete,
+            report.material_unavailable == Some(true),
+            reported.is_some_and(sha256),
+            digest_matches,
+        );
+        // A digest discrepancy cannot mask an invalid point, attestation or reply.
+        // Validate every remaining field before recording the separate observation.
         let findings = structured
-            .then(|| review_findings(&row, &report, &key))
+            .then(|| review_findings(&row, &report, &key, digest_matches || conflict))
             .transpose()?;
         let yes = match &findings {
             Some(review) => matches!(review.ballot, workflow::FindingBallot::Support),
-            None => approves(&report, &row, &key)?,
+            None => approves(&report, &row, &key, digest_matches || conflict)?,
         };
+        if conflict {
+            if matches!(
+                findings.as_ref().map(|review| review.ballot),
+                Some(workflow::FindingBallot::Handback)
+            ) {
+                return Err(BAD);
+            }
+            // Match the ticket again at the database clock, after checking the
+            // report. A concurrent closure or replaced assignment cannot qualify.
+            let mut guard = revision(&row)?;
+            guard.insert(
+                "tickets",
+                doc! {"$elemMatch":{"id":&report.assignment_id,"account":&key}},
+            );
+            guard.insert(
+                "$expr",
+                doc! {"$anyElementTrue":[{"$map":{"input":"$tickets","as":"t",
+                "in":{"$and":[{"$eq":["$$t.id",&report.assignment_id]},{"$eq":["$$t.account",&key]},
+                    {"$gt":["$$t.expiresAt","$$NOW"]}]}}}]},
+            );
+            let observation = rounds
+                .find_one(guard)
+                .projection(doc! {"observedAt":"$$NOW"})
+                .await?
+                .ok_or(STALE)?;
+            // Earlier rounds without an immutable work identity cannot establish
+            // whether this is a distinct paper for a cross-paper restriction.
+            let Ok(identity) = row.get_str("paperIdentity") else {
+                return Err(BAD);
+            };
+            let source_url = text_field(&row, "sourceUrl")?;
+            let declared = reported.ok_or(DATA)?;
+            let finding = format!("Assigned reviewer declared a complete check of {source_url} with sourceSha256 {declared}; the frozen sourceSha256 was {frozen}.");
+            let evidence = governance::ReviewContradiction {
+                paper_id: oid,
+                paper_identity: identity,
+                source_sha256: frozen,
+                report_id: &report.assignment_id,
+                locator: "sourceSha256",
+                finding: &finding,
+                observed_at: *observation.get_datetime("observedAt").map_err(|_| DATA)?,
+            };
+            governance::record_review_contradiction(&a, &key, evidence).await?;
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                "paper_review_source_contradiction",
+            ));
+        }
         // Reject an oversize stream of disputed reports before the BSON document limit.
         // Nonconverging rounds return their accumulated evidence for a new submission.
         let total_bytes = prior

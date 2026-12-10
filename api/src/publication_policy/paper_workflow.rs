@@ -103,6 +103,50 @@ pub(crate) fn review_source(digest_matches: bool, complete: bool, checks: usize)
     }
 }
 
+/// The admitted contradiction requires a positive claim on readable material.
+/// The caller separately validates the complete report and its live assignment.
+#[cfg_attr(verus_keep_ghost, verus_spec(fact => ensures
+    fact == (complete && !handback && valid_digest && !digest_matches),
+))]
+pub(crate) fn complete_digest_conflict(
+    complete: bool,
+    handback: bool,
+    valid_digest: bool,
+    digest_matches: bool,
+) -> bool {
+    complete && !handback && valid_digest && !digest_matches
+}
+
+#[derive(Clone, Copy)]
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) enum ScientificAttention {
+    Dismissed,
+    Challenged,
+}
+
+/// These outputs describe evidence for human review; neither is a sanction.
+#[cfg_attr(verus_keep_ghost, verus_spec(signal => ensures
+    (signal matches Some(ScientificAttention::Dismissed)) ==
+        (independent_reply && dismissed && own_finding),
+    (signal matches Some(ScientificAttention::Challenged)) ==
+        (independent_reply && !dismissed && !own_finding && prior_support && same_point),
+))]
+pub(crate) fn scientific_attention(
+    independent_reply: bool,
+    dismissed: bool,
+    own_finding: bool,
+    prior_support: bool,
+    same_point: bool,
+) -> Option<ScientificAttention> {
+    if independent_reply && dismissed && own_finding {
+        Some(ScientificAttention::Dismissed)
+    } else if independent_reply && !dismissed && !own_finding && prior_support && same_point {
+        Some(ScientificAttention::Challenged)
+    } else {
+        None
+    }
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(limit => ensures limit == (bytes > 4 * 1024 * 1024 || submitted as int >= required as int + 5)))]
 pub(crate) fn review_budget_exceeded(bytes: usize, submitted: usize, required: usize) -> bool {
     bytes > 4 * 1024 * 1024 || submitted.saturating_sub(required) >= 5
