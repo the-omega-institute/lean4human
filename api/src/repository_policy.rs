@@ -649,19 +649,21 @@ pub(crate) fn record_alias(different: bool, existing_alias: bool) -> bool {
             next == '(' || next == ')' || next == '[' || next == ']'))
         || ((c == '_' || c == '^') && (65 <= next as int <= 90 || 97 <= next as int <= 122 ||
             48 <= next as int <= 57 || next == '{'))
-        || c == '=' || c == '∫' || c == '∑' || c == '∏' || c == '√' || c == '∞' ||
-        c == '≤' || c == '≥' || c == '≠' || c == '≈' || c == '≡' || c == '∀' || c == '∃'),
+        || c == '<' || c == '>' || c == '×' || c == '÷' || c == '=' || c == '∫' || c == '∑' || c == '∏' || c == '√' || c == '∞' ||
+        c == '≤' || c == '≥' || c == '≠' || c == '≈' || c == '≡' || c == '∀' || c == '∃' || (script && !named_script)),
 ))]
-pub(crate) fn title_formula_marker(c: char, next: char) -> bool {
+pub(crate) fn title_formula_marker(c: char, next: char, script: bool, named_script: bool) -> bool {
+    if script && !named_script {
+        return true;
+    }
     let letter = matches!(next, 'a'..='z' | 'A'..='Z');
     let digit = matches!(next, '0'..='9');
     match c {
         '$' => !digit,
         '\\' => letter || matches!(next, '(' | ')' | '[' | ']'),
         '_' | '^' => letter || digit || next == '{',
-        '=' | '∫' | '∑' | '∏' | '√' | '∞' | '≤' | '≥' | '≠' | '≈' | '≡' | '∀' | '∃' => {
-            true
-        }
+        '<' | '>' | '×' | '÷' | '=' | '∫' | '∑' | '∏' | '√' | '∞' | '≤' | '≥' | '≠' | '≈' | '≡'
+        | '∀' | '∃' => true,
         _ => false,
     }
 }

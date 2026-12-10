@@ -57,12 +57,36 @@ pub fn routes() -> Router<App> {
 
 type Body<T> = std::result::Result<Json<T>, JsonRejection>;
 
-// verus-boundary 5011fe5f7096ac4d0f12d69bbd4efe632826044126680cebb794aa63c7d7a15d Delivers the Unicode scalar pairs from the submitted title to title_formula_marker.
+// verus-boundary c2833f3867eec4e2f9c8378e2b788f866bc4b8f225baadfcf54f2599c4642a81 Delivers the Unicode scalar pairs from the submitted title to title_formula_marker.
 fn display_title(text: &str, path: &str) -> std::result::Result<(), JsonError> {
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
-        if crate::repository_policy::title_formula_marker(c, chars.peek().copied().unwrap_or('\0'))
-        {
+    let mut chars = text.char_indices().peekable();
+    let mut base_start = 0;
+    let mut named_script = false;
+    while let Some((i, c)) = chars.next() {
+        let script = matches!(c, '¹' | '²' | '³' | 'ᵢ' | 'ᵣ' | 'ᵤ' | 'ᵥ' | '\u{2070}'..='\u{2071}'
+            | '\u{2074}'..='\u{208e}' | '\u{2090}'..='\u{209c}');
+        if script && base_start < i {
+            named_script = matches!(
+                &text[base_start..i],
+                "L" | "C"
+                    | "H"
+                    | "W"
+                    | "m"
+                    | "cm"
+                    | "mm"
+                    | "km"
+                    | "dm"
+                    | "nm"
+                    | "µm"
+                    | "s"
+                    | "ms"
+                    | "kg"
+                    | "g"
+                    | "mol"
+            );
+        }
+        let next = chars.peek().map(|(_, c)| *c).unwrap_or('\0');
+        if crate::repository_policy::title_formula_marker(c, next, script, named_script) {
             return Err((
                 StatusCode::BAD_REQUEST,
                 Json(json!({
@@ -70,6 +94,12 @@ fn display_title(text: &str, path: &str) -> std::result::Result<(), JsonError> {
                     "diagnostic":"Use a plain-language title. Put the formula in the statement."
                 })),
             ));
+        }
+        if !c.is_ascii_alphabetic() && c != 'µ' {
+            base_start = i + c.len_utf8();
+            if !script {
+                named_script = false;
+            }
         }
     }
     Ok(())
