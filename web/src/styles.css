@@ -24,7 +24,8 @@ button, input, textarea, select { font: inherit; }
 button, label { -webkit-tap-highlight-color: transparent; }
 button { color: inherit; cursor: pointer; }
 button, a { touch-action: manipulation; }
-:where(button, a, input, textarea, select, summary, [tabindex]):focus-visible { outline: 2px solid var(--text-accent); outline-offset: 4px; }
+/* Route and anchor destinations receive focus so reading can continue there. */
+:where(h1, h2, section, li)[tabindex="-1"] { outline: none; }
 .site { min-height: 100svh; display: flex; flex-direction: column; overflow-x: clip; }
 /* Observatory sky behind every page: a faint zenith lift, three hairline orbits
    and one tilted meridian ring. Line alpha stays between 3% and 6%, so the
@@ -187,7 +188,6 @@ button, a { touch-action: manipulation; }
 .identity-summary .account-details { display: flex; flex-wrap: wrap; width: auto; gap: 2px 10px; padding: 0; margin-top: 6px; border: 0; background: transparent; font-size: .8125rem; }
 .account-organization { display: flex; align-items: center; gap: 12px; padding: clamp(14px, 1.5vw, 20px); }
 .account-organization:hover { background: var(--panel-raised); }
-.account-organization:focus-visible { outline-offset: -2px; }
 .account-organization svg { color: var(--text-accent); flex: none; }
 .account-organization > svg:last-child { margin-inline-start: auto; }
 .account-organization strong, .account-organization small { display: block; }
