@@ -1414,7 +1414,7 @@ impl<'a> ReadSession<'a> {
         .await
     }
 
-    // verus-boundary 0074afe57a7e58c3cc509f3b35dbdf3d7170696d046135602697002203a34813 Retries the newly generated branch's temporary HTTP 409 within the original Tokio deadline.
+    // verus-boundary 9635cb41f42945e37c7ad1828ee7a92f8efdf935507576e9f18063a613ee4814 Schedules the verified initial_commit_retry_offset_ms through Tokio under the shared GitHub deadline.
     pub(super) async fn initial_commit_after_creation(
         &self,
         repository: &Repository,
@@ -1427,19 +1427,24 @@ impl<'a> ReadSession<'a> {
         let path = format!("repositories/{}", repository.id);
         let request = || self.branch_commit_request(&path, branch);
         // Share one request's time budget across the first read and any retries.
-        let deadline = Instant::now() + REQUEST_TIMEOUT;
+        let started = Instant::now();
+        let deadline = started + REQUEST_TIMEOUT;
         let mut result = decode_initial_commit(send(request(), code).await?, deadline).await;
         // GitHub can briefly return 409 while the new repository's branch becomes readable.
-        for delay_ms in [100, 250, 500, 1_000, 2_000, 3_000] {
-            if !result
+        for retry in 0u8.. {
+            let status = result
                 .as_ref()
-                .is_err_and(|error| error.http_status() == Some(StatusCode::CONFLICT))
-            {
+                .err()
+                .and_then(|failure| failure.http_status);
+            let Some(offset) =
+                crate::repository_policy::initial_commit_retry_offset_ms(status, retry)
+            else {
                 break;
-            }
+            };
+            let scheduled = started + Duration::from_millis(offset);
             let Some(next) = Box::pin(retry_initial_commit(
                 request(),
-                Duration::from_millis(delay_ms),
+                scheduled.saturating_duration_since(Instant::now()),
                 deadline,
             ))
             .await
@@ -2474,6 +2479,59 @@ mod proof_merge_rules_tests {
         fn flush(&mut self) -> io::Result<()> {
             Ok(())
         }
+    }
+
+    #[tokio::test]
+    async fn new_repository_reads_wait_for_the_observed_ready_times() {
+        use axum::{extract::Path, response::IntoResponse, routing::get, Json, Router};
+
+        let mut github = GitHub::new(&crate::provisioning::tests::settings())
+            .unwrap()
+            .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        github.origin = Url::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+        let reader = ReadSession::new(&github, "test-token".into(), ReadScope::Generate);
+        let ready_seconds = [0, 3, 5, 6];
+        let observations = Arc::new(Mutex::new([0usize; 4]));
+        let requests = observations.clone();
+        let started = Instant::now();
+        let app = Router::new().route(
+            "/repositories/{id}/commits/main",
+            get(move |Path(id): Path<usize>| {
+                let requests = requests.clone();
+                async move {
+                    requests.lock().unwrap()[id] += 1;
+                    if started.elapsed() < Duration::from_secs(ready_seconds[id]) {
+                        return StatusCode::CONFLICT.into_response();
+                    }
+                    Json(json!({
+                        "sha": "a".repeat(40), "commit": {"tree": {"sha": "b".repeat(40)}}, "parents": []
+                    })).into_response()
+                }
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, app).await });
+        let reads = (0..ready_seconds.len()).map(|id| {
+            let reader = &reader;
+            async move {
+                let repository = serde_json::from_value(json!({
+                    "id": id, "owner": {"id": 1,"login": "lean4human"}, "private": false,
+                    "full_name": format!("lean4human/repo-{id}"), "default_branch": "main"
+                }))
+                .unwrap();
+                let commit = reader
+                    .initial_commit_after_creation(&repository)
+                    .await
+                    .unwrap();
+                assert_eq!(commit.sha, "a".repeat(40));
+            }
+        });
+        futures_util::future::join_all(reads).await;
+        let elapsed = started.elapsed();
+        server.abort();
+        assert!(server.await.unwrap_err().is_cancelled());
+        assert_eq!(*observations.lock().unwrap(), [1, 2, 3, 4]);
+        assert!(elapsed < REQUEST_TIMEOUT, "{elapsed:?}");
     }
 
     #[tokio::test]
