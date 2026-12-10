@@ -281,54 +281,18 @@ test('account honors distinguish an expired session and rebind from unavailable 
   }
 })
 
-test('CLI prompts use the current deployment and choose its supported connection flow in both languages', () => {
+test('connection calls carry the deployment and the requested access', () => {
+  const origin = 'https://tenant.example:8443'
   for (const copy of [en, zh]) {
-    const origin = 'https://tenant.example'
-    const catalog = cliServicePrompt(copy, origin, { id: 'catalog-42', catalogSlug: 'tenant-forum' })
-    const shared = cliServicePrompt(copy, origin, { id: 'shared-7' })
-    assert.ok(catalog && shared)
-    for (const prompt of [catalog, shared]) {
-      assert.deepEqual(prompt.match(/https?:\/\/[^\s]+/g)?.[0], origin)
-      assert.ok(prompt.includes('command -v nyxid'))
-      assert.ok(prompt.includes('nyxid service list --output json'))
-      assert.ok(prompt.includes('api/v1/me'))
-      assert.doesNotMatch(prompt, /\{(?:origin|id|slug)\}/)
-    }
-    assert.ok(catalog.includes('catalog-42'))
-    assert.ok(catalog.includes('nyxid connect tenant-forum'))
-    assert.ok(shared.includes('shared-7'))
-    assert.ok(!shared.includes('nyxid connect'))
-  }
-})
-
-
-test('a public HTTPS deployment can be added personally with or without an existing shared identity', () => {
-  const origin = 'https://public.example:8443'
-  const add = 'nyxid service add --custom --terminal --slug "$PUBLIC_SLUG" --label "https://public.example:8443 (public)" --auth-method none --endpoint-url "https://public.example:8443" --openapi-spec-url "https://public.example:8443/api/nyxid/openapi.json" --output json'
-  for (const copy of [en, zh]) {
+    const prefix = '$chrono-app-participate '
     assert.equal(cliServicePrompt(copy, 'http://localhost:5173'), null)
-    for (const service of [undefined, { id: 'shared-7' }]) {
-      const prompt = cliServicePrompt(copy, origin, service)
-      assert.ok(prompt)
-      assert.deepEqual(prompt.split('\n').filter(line => line.startsWith('nyxid service add ')), [add])
-      assert.ok(prompt.includes('nyxid proxy request <slug> api/app --via-service <connection-id>'))
-      assert.ok(prompt.includes('nyxid mcp discover --output json'))
-      assert.equal(prompt.includes('api/v1/me'), Boolean(service))
-    }
-    const catalog = cliServicePrompt(copy, origin, { id: 'catalog-id', catalogSlug: 'example' })
-    assert.ok(catalog)
-    assert.deepEqual(catalog.split('\n').filter(line => line.startsWith('nyxid service add ')), [])
-  }
-})
-
-test('hosted personal paper access verifies the signed account and its own connection', () => {
-  for (const copy of [en, zh]) {
-    const origin = 'https://public.example'
-    const active = cliServicePrompt(copy, origin, { id: 'shared-7' }, true)
-    assert.ok(active?.includes('--delegation-token-scope account:read'))
-    assert.ok(active.includes('--identity-jwt-audience ' + origin))
-    assert.ok(active.includes('nyxid proxy request <slug> api/v1/me --via-service <connection-id>'))
-    assert.ok(!cliServicePrompt(copy, origin, { id: 'shared-7' })?.includes('account:read'))
+    assert.equal(cliServicePrompt(copy, origin), prefix + copy.cliPublic.replace('{origin}', origin))
+    assert.equal(cliServicePrompt(copy, origin, { id: 'shared-7' }),
+      prefix + copy.cliShared.replace('{origin}', origin).replace('{id}', 'shared-7'))
+    assert.equal(cliServicePrompt(copy, origin, { id: 'shared-7' }, true),
+      prefix + copy.cliPapers.replace('{origin}', origin))
+    assert.equal(cliServicePrompt(copy, origin, { id: 'catalog-42', catalogSlug: 'tenant' }, true),
+      prefix + copy.cliCatalog.replace('{origin}', origin).replace('{slug}', 'tenant').replace('{id}', 'catalog-42'))
   }
 })
 

@@ -413,7 +413,7 @@ function SolutionAcceptance({ problem, copy, locale }: { problem: ProblemDetail;
 
 function ProofContribution({ locale, problem }: { locale: Locale; problem: ProblemDetail }) {
   const t = messages(locale, 'problems')
-  const prompt = contributionPrompt(problem, locale, t)
+  const prompt = contributionPrompt(problem, t)
   const cloneCommands = [
     'git clone YOUR_FORK_URL lean4human-proof',
     'cd lean4human-proof',

@@ -72,7 +72,7 @@
   "mergeCommit": "合入提交",
   "updateAccess": "只有首解作者或对题仓有写权限的人可以提交数学更新。本题在贡献榜只计一次。",
   "unconfirmedMerge": "本站尚未确认哪个经验证的解答最先合入题仓。",
-  "updatePrompt": "请帮我更新 {author} 已被接纳的解答，合入提交见 {mergeUrl}。准备更新前，先确认我是首解作者或对题仓有写权限。本题已计入贡献榜。",
+  "updatePrompt": "已接纳解答：{author}，{mergeUrl}",
   "backToStatement": "返回题面",
   "evidenceEmpty": "暂无可供查看的结论记录。",
   "prBy": "PR 提交者",
