@@ -67,6 +67,14 @@
 }
 .header-menu-panel :is(a, button) svg { flex: none; }
 .header-menu-panel [data-focus] { background: var(--panel-raised); }
+@media (forced-colors: active) {
+  .header-menu-panel [role="menuitem"][data-focus] {
+    forced-color-adjust: none;
+    background: Highlight;
+    color: HighlightText;
+  }
+  .header-menu-panel [role="menuitem"][data-focus] :is(small, svg) { color: inherit; }
+}
 .account-menu .header-menu-trigger {
   border: 1px solid var(--line); background: var(--panel); white-space: nowrap;
 }
