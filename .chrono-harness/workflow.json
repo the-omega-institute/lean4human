@@ -67,6 +67,24 @@
       "id": "rust-proof-policy-tests",
       "replacement": "rust-contract-inventory",
       "reason": "chrono-judge-registration owns parser and plan tests. The host runs the released checker on its registered production inputs."
+    },
+    {
+      "kind": "script",
+      "id": "paper-review-score",
+      "replacement": "paper-review-simulation",
+      "reason": "The current experiment enumerates reviewer behavior. The published model-answer benchmark remains reproducible at its original revision."
+    },
+    {
+      "kind": "script",
+      "id": "paper-review-score-tests",
+      "replacement": "paper-review-simulation-tests",
+      "reason": "The current experiment enumerates reviewer behavior. The published model-answer benchmark remains reproducible at its original revision."
+    },
+    {
+      "kind": "test",
+      "id": "paper-review-score-tests",
+      "replacement": "paper-review-simulation-tests",
+      "reason": "The current experiment enumerates reviewer behavior. The published model-answer benchmark remains reproducible at its original revision."
     }
   ],
   "migrations": [],
