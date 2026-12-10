@@ -1,7 +1,24 @@
-import { useEffect, useRef } from 'react'
-import type { KeyboardEvent, ReactNode } from 'react'
+import { useEffect } from 'react'
+import type { ReactNode } from 'react'
+import { Menu, MenuButton, MenuItems } from '@headlessui/react'
 import { ChevronDown } from 'lucide-react'
 import { navigationEvent } from './locale'
+
+function OpenMenu({ close, onOpenChange }: { close: () => void; onOpenChange?: (open: boolean) => void }) {
+  useEffect(() => {
+    onOpenChange?.(true)
+    window.addEventListener('popstate', close)
+    window.addEventListener('hashchange', close)
+    window.addEventListener(navigationEvent, close)
+    return () => {
+      onOpenChange?.(false)
+      window.removeEventListener('popstate', close)
+      window.removeEventListener('hashchange', close)
+      window.removeEventListener(navigationEvent, close)
+    }
+  }, [close, onOpenChange])
+  return null
+}
 
 export function HeaderMenu({ className, label, summary, children, onOpenChange }: {
   className: string
@@ -10,63 +27,14 @@ export function HeaderMenu({ className, label, summary, children, onOpenChange }
   children: ReactNode
   onOpenChange?: (open: boolean) => void
 }) {
-  const disclosure = useRef<HTMLDetailsElement>(null)
-  const trigger = useRef<HTMLElement>(null)
-
-  useEffect(() => {
-    const menu = disclosure.current!
-    function close() { menu.open = false }
-    function outside(event: PointerEvent) {
-      if (!event.composedPath().includes(menu)) close()
-    }
-    document.addEventListener('pointerdown', outside)
-    window.addEventListener('popstate', close)
-    window.addEventListener('hashchange', close)
-    window.addEventListener(navigationEvent, close)
-    return () => {
-      document.removeEventListener('pointerdown', outside)
-      window.removeEventListener('popstate', close)
-      window.removeEventListener('hashchange', close)
-      window.removeEventListener(navigationEvent, close)
-    }
-  }, [])
-
-  function navigate(event: KeyboardEvent<HTMLDetailsElement>) {
-    const menu = event.currentTarget
-    if (menu.open && event.key === 'Escape') {
-      event.preventDefault()
-      menu.open = false
-      trigger.current?.focus()
-      return
-    }
-    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
-    if (!menu.open && (event.key === 'Home' || event.key === 'End')) return
-    event.preventDefault()
-    menu.open = true
-    const items = Array.from(menu.querySelectorAll<HTMLElement>('a[href], button:enabled'))
-    const index = items.findIndex(item => item === document.activeElement)
-    let next = event.key === 'End' ? items.length - 1 : 0
-    if (event.key === 'ArrowDown') next = (index + 1) % items.length
-    if (event.key === 'ArrowUp') next = index <= 0 ? items.length - 1 : index - 1
-    items[next]?.focus()
-  }
-
-  return <details className={'header-menu ' + className} name="portal-tools" ref={disclosure} onKeyDown={navigate}
-    onToggle={event => onOpenChange?.(event.currentTarget.open)}
-    onBlur={event => {
-      if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false
-    }}>
-    <summary ref={trigger} aria-label={label}>
-      {summary}
-      <ChevronDown className="menu-chevron" size={13} aria-hidden="true" />
-    </summary>
-    <nav className="header-menu-panel" aria-label={label} onClick={event => {
-      if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
-      if (!(event.target instanceof Element) || !event.target.closest('a[href]')) return
-      disclosure.current!.open = false
-      trigger.current?.focus({ preventScroll: true })
-    }}>
-      {children}
-    </nav>
-  </details>
+  return <Menu as="div" className={'header-menu ' + className}>
+    {({ open, close }) => <>
+      <MenuButton className="header-menu-trigger" aria-label={label}>
+        {summary}
+        <ChevronDown className="menu-chevron" size={13} aria-hidden="true" />
+      </MenuButton>
+      <MenuItems modal={false} className="header-menu-panel">{children}</MenuItems>
+      {open && <OpenMenu close={close} onOpenChange={onOpenChange} />}
+    </>}
+  </Menu>
 }

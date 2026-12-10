@@ -148,7 +148,7 @@ function Application() {
         {portalPages.filter(id => id === 'home' || id === 'problems' || id === 'papers' || id === 'leaderboard' || id === 'story').map(id =>
           <a key={id} aria-current={page === id ? 'page' : undefined} href={pageHref(locale, id)}>{t[id]}</a>)}
       </nav>
-      <div className="portal-tools">
+      <div className="portal-tools" key={page + location.hash}>
         <LanguageSwitcher locale={locale} label={t.language} onSelect={selectLanguage} />
         {shell.menu}
       </div>
