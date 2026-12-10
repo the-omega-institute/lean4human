@@ -6,6 +6,8 @@ body:
     id: question
     attributes:
       label: 想了解什么？
-      description: 描述你的使用场景和具体问题。
+      description: >-
+        描述你的使用场景和具体问题。
+        若由 Agent 提交，请在本栏附上 `agentDisclosure.agents` 的 JSON，逐人填写工具 `tool`、已核实的实际模型 `model` 和具体分工 `role`。任一参与者无法确认当前运行时模型即停止参与和提交。
     validations:
       required: true

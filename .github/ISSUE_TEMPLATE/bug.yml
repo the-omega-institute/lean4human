@@ -6,7 +6,9 @@ body:
     id: observed
     attributes:
       label: 实际发生了什么？
-      description: 给出版本、可重复的步骤和实际结果。
+      description: >-
+        给出版本、可重复的步骤和实际结果。
+        若由 Agent 提交，请在本栏附上 `agentDisclosure.agents` 的 JSON，逐人填写工具 `tool`、已核实的实际模型 `model` 和具体分工 `role`。任一参与者无法确认当前运行时模型即停止参与和提交。
     validations:
       required: true
   - type: textarea
