@@ -794,8 +794,13 @@ struct PaperReport {
     /// In inventory order. If the actual file digest differs, return an empty list and explain in coverage.
     checks: Vec<PointCheck>,
 }
-// verus-boundary c0359a5c0aea8231e4846839200a1db999368ae3ed7df92f0fed118b6d8a5f0c Decodes a stored inventory and submitted review, checks review_source, disposition and point_support, and validates the attestation against its referenced source.
-fn approves(report: &PaperReport, row: &Document, reviewer: &str) -> Result<bool> {
+// verus-boundary 1786e46e8b8be9d49cd4085e99f942ef11e490a612581cffb4ad6131eda731b3 Decodes a stored inventory and submitted review, checks review_source, disposition and point_support, and validates the attestation against its referenced source.
+fn approves(
+    report: &PaperReport,
+    row: &Document,
+    reviewer: &str,
+    digest_matches: bool,
+) -> Result<bool> {
     if !checked_text(&report.coverage, 8192)
         || report
             .source_sha256
@@ -804,11 +809,7 @@ fn approves(report: &PaperReport, row: &Document, reviewer: &str) -> Result<bool
     {
         return Err(BAD);
     }
-    match workflow::review_source(
-        Some(row.get_str("sourceSha256").map_err(|_| DATA)?) == report.source_sha256.as_deref(),
-        report.complete,
-        report.checks.len(),
-    ) {
+    match workflow::review_source(digest_matches, report.complete, report.checks.len()) {
         Some(true) => (),
         Some(false) => return Ok(false),
         None => return Err(BAD),

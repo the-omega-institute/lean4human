@@ -3,8 +3,10 @@ use super::paper_workflow::{
     finding_ballot, finding_decision, finding_response, FindingBallot, FindingVerdict, Resolution,
 };
 use super::*;
-use vstd::arithmetic::mul::{lemma_mul_inequality, lemma_mul_is_associative, lemma_mul_is_commutative};
-use vstd::arithmetic::power::{pow, lemma1_pow, lemma_pow_positive};
+use vstd::arithmetic::mul::{
+    lemma_mul_inequality, lemma_mul_is_associative, lemma_mul_is_commutative,
+};
+use vstd::arithmetic::power::{lemma1_pow, lemma_pow_positive, pow};
 use vstd::prelude::*;
 
 verus! {

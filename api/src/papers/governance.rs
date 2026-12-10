@@ -6,6 +6,21 @@ use crate::publication_policy::assignment as policy;
 fn cases(a: &App) -> Collection<Document> {
     a.store.durable_collection("paperCases")
 }
+
+const AUTO_CONTRADICTION: &str = "automatic-review-contradiction";
+
+// verus-boundary ab5ffbbff355146cd547a6795c9f44a12d6573327cd39fa675951c4a311c740b Applies the verified end-exclusive restriction deadline to the optional stored UTC date.
+fn restriction_effective(row: &Document, at: DateTime) -> Result<bool> {
+    let until = row
+        .get("until")
+        .map(|v| v.as_datetime().ok_or(DATA))
+        .transpose()?;
+    Ok(revisions::effective_restriction(
+        row.get_bool("active").map_err(|_| DATA)?,
+        until.map(|time| time.timestamp_millis()),
+        at.timestamp_millis(),
+    ))
+}
 // verus-boundary 6680d13e0858ead1fb308975ef233058abe3048daf5e1b5a037bb5d2b571df24 Creates governance indexes for event uniqueness and account/status queries.
 pub(super) async fn indexes(a: &App) -> Result<()> {
     cases(a)
@@ -24,14 +39,53 @@ pub(super) async fn indexes(a: &App) -> Result<()> {
         .await?;
     Ok(())
 }
-// verus-boundary 1bc32c2ae69e3d8f4c833cf6a632e84e2a8ec4054e2a4d29e5ee7e457e03c32e Reads the most severe active governance record for an account from its indexed MongoDB result.
+// verus-boundary 072873879d49121801bb82d6c508b629b573936058a3759c4ca6cb8ec3c84db5 Releases tickets issued by the time of this automatic sanction and clears its durable cleanup marker after the idempotent removal.
+async fn release_auto_tickets(
+    a: &App,
+    account: &str,
+    oid: ObjectId,
+    imposed: DateTime,
+) -> Result<()> {
+    let mut tickets = cancellable_tickets(imposed);
+    tickets.insert("account", account);
+    tickets.insert("issuedAt", doc! {"$lte":imposed});
+    collection(a)
+        .await?
+        .update_many(
+            doc! {"status":{"$in":REVIEWABLE.to_vec()},"tickets":{"$elemMatch":&tickets}},
+            doc! {"$pull":{"tickets":tickets},"$inc":{"reviewRevision":1_i64}},
+        )
+        .await?;
+    cases(a)
+        .update_one(
+            doc! {"_id":oid,"releaseDue":true},
+            doc! {"$unset":{"releaseDue":""}},
+        )
+        .await?;
+    Ok(())
+}
+
+// verus-boundary 4fd1ad5ad17227393bb3a86919c306c0042e904ff34ce52e24e68392ed750048 Reads the most severe active governance record for an account from its indexed MongoDB result.
 pub(super) async fn restriction(a: &App, key: &str) -> Result<String> {
     let collection = cases(a);
     let row = collection
-        .find_one(doc! {"account":key,"active":true})
+        .find_one(doc! {"account":key,"active":true,
+        "$or":[{"until":{"$exists":false}},{"until":{"$gt":DateTime::now()}}]})
         .sort(doc! {"severity":-1})
-        .projection(doc! {"restriction":1})
+        .projection(doc! {"restriction":1,"imposedAt":1,"releaseDue":1})
         .await?;
+    if let Some(case) = row
+        .as_ref()
+        .filter(|case| case.get_bool("releaseDue").ok() == Some(true))
+    {
+        release_auto_tickets(
+            a,
+            key,
+            case.get_object_id("_id").map_err(|_| DATA)?,
+            *case.get_datetime("imposedAt").map_err(|_| DATA)?,
+        )
+        .await?;
+    }
     row.as_ref()
         .map(|v| text_field(v, "restriction").map(str::to_owned))
         .unwrap_or(Ok("normal".into()))
@@ -126,7 +180,7 @@ pub(in crate::papers) struct HonorStanding {
     pub open_appeals: u64,
 }
 
-// verus-boundary 0727ea0147c7d1dc7c0cb3aaced228551f42d129f0defe6dc7704ff14b165f3d Reads sorted governance records from MongoDB, captures the current restriction and aggregates case and appeal counts.
+// verus-boundary 89158aa19831e3a63e871d81211f7fe764e817cf2bc392768b9783fc37da2768 Reads sorted governance records from MongoDB, captures the current restriction and aggregates case and appeal counts.
 pub(in crate::papers) async fn honor_standing(a: &App, key: &str) -> Result<HonorStanding> {
     let mut rows = cases(a)
         .find(doc! {"kind": "sanction", "account": key,
@@ -138,11 +192,12 @@ pub(in crate::papers) async fn honor_standing(a: &App, key: &str) -> Result<Hono
     let mut restriction = None;
     let mut active_cases = 0;
     let mut open_appeals = 0;
+    let now = DateTime::now();
     while let Some(row) = rows.try_next().await? {
         if row.get_str("appealStatus").ok() == Some("pending") {
             open_appeals += 1;
         }
-        if row.get_bool("active").ok() == Some(true) {
+        if restriction_effective(&row, now)? {
             active_cases += 1;
             if restriction.is_none() {
                 restriction = Some(HonorRestriction {
@@ -169,7 +224,159 @@ pub(in crate::papers) async fn honor_standing(a: &App, key: &str) -> Result<Hono
     })
 }
 
-// verus-boundary 4acf0ef99aa07d3944f44fc26e9490a675a9b3709bea51f96a5700712d350569 Encodes the public fields of a stored governance or appeal record as JSON.
+pub(super) struct ReviewContradiction<'a> {
+    pub paper_id: ObjectId,
+    pub paper_identity: &'a str,
+    pub source_sha256: &'a str,
+    pub report_id: &'a str,
+    pub locator: &'a str,
+    pub finding: &'a str,
+    pub observed_at: DateTime,
+}
+
+// verus-boundary 317ad9cc61b76c365cda43599547c4f245156d14e5094388c67a47e873cb4d17 Reads the account's existing automatic cases, applies the verified escalation rule, and uses the unique stage key or warning CAS for a single durable transition.
+pub(super) async fn record_review_contradiction(
+    a: &App,
+    account: &str,
+    observation: ReviewContradiction<'_>,
+) -> Result<()> {
+    let ReviewContradiction {
+        paper_id,
+        paper_identity,
+        source_sha256,
+        report_id,
+        locator,
+        finding,
+        observed_at,
+    } = observation;
+    let records = cases(a);
+    let reference = doc! {"paperId":paper_id.to_hex(),"paperIdentity":paper_identity,
+    "sourceSha256":source_sha256,"reportId":report_id,"locator":locator,
+    "finding":finding,"observedAt":observed_at};
+    loop {
+        let history: Vec<Document> = records
+            .find(doc! {"account":account,"category":AUTO_CONTRADICTION})
+            .sort(doc! {"autoSequence":-1})
+            .await?
+            .try_collect()
+            .await?;
+        let mut used = false;
+        let mut restricted = false;
+        let mut prior = 0;
+        for case in &history {
+            if case.get_bool("releaseDue").ok() == Some(true) {
+                release_auto_tickets(
+                    a,
+                    account,
+                    case.get_object_id("_id").map_err(|_| DATA)?,
+                    *case.get_datetime("imposedAt").map_err(|_| DATA)?,
+                )
+                .await?;
+            }
+            for saved in docs(case, "relatedReports")? {
+                used |= revisions::repeated_contradiction(
+                    text_field(saved, "paperIdentity")? == paper_identity,
+                    text_field(saved, "sourceSha256")? == source_sha256,
+                    text_field(saved, "reportId")? == report_id,
+                );
+            }
+            if case.get_str("rule").ok() == Some("source-contradiction-warning") {
+                continue;
+            }
+            let restored = case.get_str("appealStatus").ok() == Some("restored");
+            if !restored {
+                prior += 1;
+            }
+            // Incidents observed before a restriction ended cannot start a new
+            // pair when a delayed request or a retry reaches us after recovery.
+            restricted |= revisions::prior_restriction_suppresses(
+                observed_at.timestamp_millis(),
+                case.get_datetime("until")
+                    .ok()
+                    .map(|at| at.timestamp_millis()),
+                case.get_datetime("restoredAt")
+                    .ok()
+                    .map(|at| at.timestamp_millis()),
+            );
+        }
+        let latest = history.first();
+        let warning =
+            latest.filter(|row| row.get_str("rule").ok() == Some("source-contradiction-warning"));
+        use revisions::AutoReviewAction::*;
+        let action = revisions::auto_review_action(used, restricted, warning.is_some(), prior);
+        match action {
+            Ignore => return Ok(()),
+            Warn => {
+                let serial = latest
+                    .map(|row| row.get_i64("autoSequence").map_err(|_| DATA))
+                    .transpose()?
+                    .unwrap_or(0)
+                    .checked_add(1)
+                    .ok_or(DATA)?;
+                let event_key =
+                    auth::sha256(&json!([AUTO_CONTRADICTION, account, serial]).to_string());
+                let case = doc! {"_id":ObjectId::new(),"eventKey":event_key,"kind":"sanction",
+                "account":account,"category":AUTO_CONTRADICTION,"autoSequence":serial,
+                "paperId":paper_id.to_hex(),"target":report_id,"severity":0,"active":false,
+                "restriction":"normal","rule":"source-contradiction-warning","appealStatus":"notice",
+                "reason":"One claim of a complete source check contradicts the frozen source receipt.",
+                "evidence":"The claim and its source are recorded below.","relatedReports":[&reference]};
+                match records.insert_one(case).await {
+                    Ok(_) => return Ok(()),
+                    Err(error) if store::duplicate_key(&error) => continue,
+                    Err(error) => return Err(error.into()),
+                }
+            }
+            SevenDays | ThirtyDays | Ban => {
+                let (restriction, severity, rule, reason) = match action {
+                    SevenDays => (
+                        "downgraded",
+                        1,
+                        "source-contradiction-7d",
+                        "Two distinct papers have contradictory source checks. Paper review is suspended for 7 days.",
+                    ),
+                    ThirtyDays => (
+                        "downgraded",
+                        1,
+                        "source-contradiction-30d",
+                        "Two further papers have contradictory source checks. Paper review is suspended for 30 days.",
+                    ),
+                    _ => (
+                        "banned",
+                        2,
+                        "source-contradiction-permanent",
+                        "Two further papers have contradictory source checks. Paper participation is restricted indefinitely, subject to appeal.",
+                    ),
+                };
+                let mut set = doc! {"rule":rule,"restriction":restriction,"severity":severity,"active":true,
+                "reason":reason,"appealStatus":"available","imposedAt":observed_at,"releaseDue":true};
+                if !matches!(action, Ban) {
+                    let end = revisions::auto_review_deadline(
+                        observed_at.timestamp_millis(),
+                        matches!(action, ThirtyDays),
+                    )
+                    .ok_or(DATA)?;
+                    set.insert("until", DateTime::from_millis(end));
+                }
+                let oid = warning
+                    .ok_or(DATA)?
+                    .get_object_id("_id")
+                    .map_err(|_| DATA)?;
+                let updated = records
+                    .update_one(
+                        doc! {"_id":oid,"rule":"source-contradiction-warning"},
+                        doc! {"$set":set,"$push":{"relatedReports":&reference}},
+                    )
+                    .await?;
+                if updated.matched_count > 0 {
+                    return release_auto_tickets(a, account, oid, observed_at).await;
+                }
+            }
+        }
+    }
+}
+
+// verus-boundary 558d39aa9e6cb7746f355153a2dbaab856d68271e83b2f2a5bdeac696c53ea38 Encodes the public fields of a stored governance or appeal record as JSON.
 fn case_view(row: &Document) -> Result<Value> {
     let mut v = json!({"id":id(row)?});
     for field in [
@@ -183,10 +390,32 @@ fn case_view(row: &Document) -> Result<Value> {
         "appealStatus",
         "appealReason",
         "decisionReason",
+        "rule",
     ] {
         if let Ok(value) = row.get_str(field) {
             v[field] = json!(value);
         }
+    }
+    if row.get_str("category").ok() == Some(AUTO_CONTRADICTION) {
+        v["active"] = json!(restriction_effective(row, DateTime::now())?);
+        if let Ok(until) = row.get_datetime("until") {
+            v["until"] = json!(until.try_to_rfc3339_string().map_err(|_| DATA)?);
+        }
+    }
+    if row.contains_key("relatedReports") {
+        let mut evidence = text_field(row, "evidence")?.to_owned();
+        let reports = docs(row, "relatedReports")?;
+        for report in &reports {
+            let paper_id = text_field(report, "paperId")?;
+            let report_id = text_field(report, "reportId")?;
+            let locator = text_field(report, "locator")?;
+            let finding = text_field(report, "finding")?;
+            evidence.push_str(&format!(
+                "\n\n{paper_id} / {report_id} · {locator}\n{finding}"
+            ));
+        }
+        v["evidence"] = json!(evidence);
+        v["relatedReports"] = json!(reports);
     }
     Ok(v)
 }
@@ -210,6 +439,14 @@ pub(super) struct Finding {
     evidence: String,
 }
 #[derive(Deserialize, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RelatedReport {
+    paper_id: String,
+    report_id: String,
+    locator: String,
+    finding: String,
+}
+#[derive(Deserialize, Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Sanction {
     /// "author" or the id of a stored report from the specified round.
@@ -220,6 +457,14 @@ pub(super) struct Sanction {
     restriction: String,
     reason: String,
     evidence: String,
+    /// For a recurrent-quality downgrade, cite 2–16 different papers including the target report.
+    #[serde(
+        rename = "relatedReports",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schema(inline)]
+    related_reports: Option<Vec<RelatedReport>>,
 }
 #[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
@@ -246,7 +491,7 @@ async fn moderator(a: &App, h: &HeaderMap, method: Method) -> Result<String> {
         .await?
         .subject)
 }
-// verus-boundary d1ae89cdc16ee2e8164084c69343eec26e3c0a8af7a31ae2c480016728a2e028 Writes the governance receipt under its hashed event key and reads the prior event on a MongoDB duplicate.
+// verus-boundary 3a1ad99b66601385d24e069c614c1625196ab93a68896d11825ae178e4658463 Writes the governance receipt under its hashed event key and reads the prior event on a MongoDB duplicate.
 async fn insert_case(a: &App, mut row: Document, uniqueness: &Value) -> Result<Json<Value>> {
     let key = auth::sha256(&uniqueness.to_string());
     row.insert("_id", ObjectId::new());
@@ -259,7 +504,14 @@ async fn insert_case(a: &App, mut row: Document, uniqueness: &Value) -> Result<J
                 .find_one(doc! {"eventKey":key})
                 .await?
                 .ok_or(STALE)?;
-            for field in ["target", "category", "restriction", "reason", "evidence"] {
+            for field in [
+                "target",
+                "category",
+                "restriction",
+                "reason",
+                "evidence",
+                "relatedReports",
+            ] {
                 if existing.get(field) != row.get(field) {
                     return Err(STALE);
                 }
@@ -331,15 +583,22 @@ pub(super) async fn concern(
         &json!(["concern",key,raw])).await
 }
 
-#[utoipa::path(get,path="/api/v1/admin/papers/cases",operation_id="listPaperGovernanceCases",params(("before"=Option<String>,Query)),security(("BrowserSession"=[]),("NyxIDProxy"=[],"NyxIDDelegation"=[]),("NyxIDProxy"=[],"NyxIDForwardedBearer"=[]),("NyxIDServiceAccount"=[])),responses((status=200,description="Paper concerns, sanctions and appeals for authorized moderators.")))]
-// verus-boundary 507e9e9e05a971c503bf483509cf3b40b39380f6ffeb0dab3052f8133829740d Authenticates the moderator and loads its MongoDB page of pending cases.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(super) struct CasePage {
+    before: Option<String>,
+    scientific_before: Option<String>,
+}
+
+#[utoipa::path(get,path="/api/v1/admin/papers/cases",operation_id="listPaperGovernanceCases",params(("before"=Option<String>,Query),("scientificBefore"=Option<String>,Query,description="Exclusive round cursor from nextScientificCursor")),security(("BrowserSession"=[]),("NyxIDProxy"=[],"NyxIDDelegation"=[]),("NyxIDProxy"=[],"NyxIDForwardedBearer"=[]),("NyxIDServiceAccount"=[])),responses((status=200,description="Paper concerns, sanctions, appeals and independent scientific disagreements for moderator attention. Each scientific summary covers at most 20 account reports through its anchor round.")))]
+// verus-boundary 2660018ae3248497f4816f133e797c7831684d4809a45a785ff66e018a0b73b4 Authenticates the moderator and loads its MongoDB page of pending cases.
 pub(super) async fn case_queue(
     State(a): State<App>,
     h: HeaderMap,
-    Query(q): Query<Page>,
+    Query(q): Query<CasePage>,
 ) -> Result<Json<Value>> {
     moderator(&a, &h, Method::GET).await?;
-    collection(&a).await?;
+    let rounds = collection(&a).await?;
     let mut filter = doc! {};
     if let Some(before) = q.before {
         filter.insert("_id", doc! {"$lt":parse_id(&before)?});
@@ -354,13 +613,16 @@ pub(super) async fn case_queue(
     let next = pagination::retain_page(&mut rows, PAGE)
         .map(|i| id(&rows[i]))
         .transpose()?;
+    let (signals, scientific_cursor) =
+        scientific_signals::read(rounds, q.scientific_before.as_deref()).await?;
     Ok(Json(
-        json!({"cases":rows.iter().map(case_view).collect::<Result<Vec<_>>>()?,"nextCursor":next}),
+        json!({"cases":rows.iter().map(case_view).collect::<Result<Vec<_>>>()?,
+        "nextCursor":next, "scientificSignals":signals, "nextScientificCursor":scientific_cursor}),
     ))
 }
 
 #[utoipa::path(get,path="/api/v1/admin/papers/{id}/evidence",operation_id="readPaperGovernanceEvidence",params(("id"=String,Path)),security(("BrowserSession"=[]),("NyxIDProxy"=[],"NyxIDDelegation"=[]),("NyxIDProxy"=[],"NyxIDForwardedBearer"=[]),("NyxIDServiceAccount"=[])),responses((status=200,description="The frozen round and its stored reports, including their reference IDs.")))]
-// verus-boundary 6aeb6bf168e5294961ba02e0a905a77438c3823b326270311d9d9b14f410b66d Authenticates the moderator and renders the stored evidence from the referenced round and its reviews.
+// verus-boundary bc49e9d784991d1fda410576373796ef13d7b67fc75e28ab877b4d5c78231bd0 Authenticates the moderator and renders the stored evidence from the referenced round and its reviews.
 pub(super) async fn evidence(
     State(a): State<App>,
     h: HeaderMap,
@@ -372,12 +634,177 @@ pub(super) async fn evidence(
         .find_one(doc! {"_id":parse_id(&raw)?})
         .await?
         .ok_or(MISSING)?;
-    let reports:Vec<Value>=docs(&row,"votes")?.iter().map(|r|Ok(json!({"id":text_field(r,"id")?,"report":r.get_document("report").map_err(|_|DATA)?}))).collect::<Result<_>>()?;
+    let mut reports = Vec::new();
+    for vote in docs(&row, "votes")? {
+        let report_id = text_field(vote, "id")?;
+        reports.push(json!({
+            "id": report_id,
+            "report": vote.get_document("report").map_err(|_| DATA)?,
+            "historyUrl": format!("/api/v1/admin/papers/{raw}/reports/{report_id}/history"),
+        }));
+    }
     Ok(Json(json!({"paper":view(&row)?,"reports":reports})))
 }
 
+#[utoipa::path(get,path="/api/v1/admin/papers/{id}/reports/{reportId}/history",
+    operation_id="readPaperReviewerHistory",
+    params(("id"=String,Path,description="Frozen round ID"),("reportId"=String,Path,description="Stored report ID in that round"),
+        ("before"=Option<String>,Query,description="Exclusive round ObjectId cursor from the preceding page")),
+    security(("BrowserSession"=[]),("NyxIDProxy"=[],"NyxIDDelegation"=[]),("NyxIDProxy"=[],"NyxIDForwardedBearer"=[]),("NyxIDServiceAccount"=[])),
+    responses((status=200,description="Requires paper.moderate. Returns reports from the same authenticated account, with frozen paper ID, source, and scientific evidence, newest round first. Continue with nextCursor."),
+        (status=403,description="Paper moderation permission required"),(status=404,description="Unknown round, report or invalid cursor")))]
+// verus-boundary e16ccabd9a912751d0b5e314b03abff44ec737c3220167b0b1776cb326b91225 Authenticates the moderator, scopes MongoDB reads to the anchor report's reviewer, projects scientific evidence and paginates through retain_page.
+pub(super) async fn reviewer_history(
+    State(a): State<App>,
+    h: HeaderMap,
+    Path((raw, report_id)): Path<(String, String)>,
+    Query(q): Query<Page>,
+) -> Result<Json<Value>> {
+    moderator(&a, &h, Method::GET).await?;
+    let rounds = collection(&a).await?;
+    let anchor = rounds
+        .find_one(doc! {"_id":parse_id(&raw)?, "votes.id":&report_id})
+        .projection(doc! {"_id":0, "votes":{"$elemMatch":{"id":&report_id}}})
+        .await?
+        .ok_or(MISSING)?;
+    let account = report_account(&anchor, &report_id)?;
+    let mut filter = doc! {"votes.account":account};
+    if let Some(before) = q.before {
+        filter.insert("_id", doc! {"$lt":parse_id(&before)?});
+    }
+    // One recorded report per account and round. Bound the indexed round scan
+    // first, then select only that account's vote before projecting report fields.
+    let mut rows: Vec<Document> = rounds
+        .aggregate([
+            doc! {"$match":filter},
+            doc! {"$sort":{"_id":-1}},
+            doc! {"$limit":PAGE as i64 + 1},
+            doc! {"$project":{
+                "paperIdentity":{"$ifNull":["$paperIdentity",Bson::Null]},
+                "sourceUrl":1, "sourceSha256":1,
+                "vote":{"$arrayElemAt":[{"$filter":{"input":"$votes","as":"v",
+                    "cond":{"$eq":["$$v.account",account]}}},0]},
+            }},
+            doc! {"$project":{
+                "_id":0, "paperId":{"$toString":"$_id"}, "reportId":"$vote.id",
+                "recordedAt":{"$dateToString":{"date":"$vote.recordedAt"}},
+                "paperIdentity":1, "sourceUrl":1, "sourceSha256":1, "report":"$vote.report",
+            }},
+            // Nested audits and publication payloads can contain private review
+            // material. Select the frozen scientific fields at each object level.
+            doc! {"$project":{
+                "paperId":1, "reportId":1, "recordedAt":1, "paperIdentity":1, "sourceUrl":1, "sourceSha256":1,
+                "report.sourceSha256":1, "report.complete":1, "report.coverage":1,
+                "report.materialUnavailable":1, "report.objectionResponse":1,
+                "report.checks.locator":1, "report.checks.faithful":1, "report.checks.evidence":1,
+                "report.checks.sourceDigest":1, "report.checks.targetDigest":1,
+                "report.checks.disposition.kind":1, "report.checks.disposition.target":1,
+                "report.checks.disposition.reason":1, "report.checks.disposition.searchEvidence":1,
+                "report.findings.locator":1, "report.findings.claim":1, "report.findings.evidence":1,
+                "report.responses.id":1, "report.responses.verdict":1, "report.responses.evidence":1,
+            }},
+        ])
+        .await?
+        .try_collect()
+        .await?;
+    let next = pagination::retain_page(&mut rows, PAGE)
+        .map(|i| text_field(&rows[i], "paperId"))
+        .transpose()?;
+    Ok(Json(json!({"reports":rows, "nextCursor":next})))
+}
+
+// verus-boundary e58ae47e3093b4c13ce37c3e3bc26da001909533840cc49f6fd8be0bb0b66ab1 Finds the immutable vote named by its assignment receipt in the stored round.
+fn stored_report<'a>(row: &'a Document, report_id: &str) -> Result<&'a Document> {
+    docs(row, "votes")?
+        .into_iter()
+        .find(|vote| vote.get_str("id").ok() == Some(report_id))
+        .ok_or(MISSING)
+}
+
+// verus-boundary f53b39165057c4df447b34f130422f86df6824d0e8bf61340ad01ec860791d79 Decodes the authenticated account from the specified stored review receipt.
+fn report_account<'a>(row: &'a Document, report_id: &str) -> Result<&'a str> {
+    text_field(stored_report(row, report_id)?, "account")
+}
+
+// verus-boundary 788cedf2d14ddeec733ab20e5ebd06b87e3b2c465f3231310f75d8901fc312e4 Loads immutable source and report metadata in one MongoDB query and applies the verified quality-evidence rules.
+async fn frozen_quality_reports(
+    rounds: &Collection<Document>,
+    target_round: ObjectId,
+    target: &str,
+    account: &str,
+    references: &[RelatedReport],
+) -> Result<Vec<Document>> {
+    let mut requested = BTreeMap::new();
+    for reference in references {
+        if requested
+            .insert(parse_id(&reference.paper_id)?, reference)
+            .is_some()
+        {
+            return Err(BAD);
+        }
+    }
+    let has_target = requested
+        .get(&target_round)
+        .is_some_and(|r| r.report_id == target);
+    let mut rows = rounds
+        .find(doc! {"_id":{"$in":requested.keys().copied().collect::<Vec<_>>()}})
+        .projection(
+            doc! {"paperIdentity":1,"sourceSha256":1,"votes.id":1,"votes.account":1,
+            "votes.materialOnly":1,"votes.report.sourceSha256":1},
+        )
+        .sort(doc! {"_id":1})
+        .await?;
+    let mut evidence = Vec::with_capacity(references.len());
+    let mut papers = HashSet::new();
+    let mut digests = HashSet::new();
+    let mut report_ids = HashSet::new();
+    while let Some(row) = rows.try_next().await? {
+        let oid = row.get_object_id("_id").map_err(|_| DATA)?;
+        let reference = requested.remove(&oid).ok_or(DATA)?;
+        let vote = stored_report(&row, &reference.report_id)?;
+        let identity = text_field(&row, "paperIdentity")?;
+        let digest = text_field(&row, "sourceSha256")?;
+        let source = vote
+            .get_document("report")
+            .map_err(|_| DATA)?
+            .get_str("sourceSha256")
+            .ok();
+        if !revisions::quality_evidence_item(
+            text_field(vote, "account")? == account,
+            vote.get_bool("materialOnly").unwrap_or(false),
+            source == Some(digest),
+            checked_text(&reference.locator, 512),
+            checked_text(&reference.finding, 2048),
+        ) {
+            return Err(BAD);
+        }
+        papers.insert(identity.to_owned());
+        digests.insert(digest.to_owned());
+        report_ids.insert(reference.report_id.as_str());
+        evidence.push(
+            doc! {"paperId":oid.to_hex(),"reportId":&reference.report_id,
+            "paperIdentity":identity,"sourceSha256":digest,"locator":&reference.locator,
+            "finding":&reference.finding},
+        );
+    }
+    if !requested.is_empty() {
+        return Err(MISSING);
+    }
+    if !revisions::quality_evidence_complete(
+        references.len(),
+        has_target,
+        evidence.len(),
+        papers.len(),
+        digests.len(),
+        report_ids.len(),
+    ) {
+        return Err(BAD);
+    }
+    Ok(evidence)
+}
+
 #[utoipa::path(post,path="/api/v1/admin/papers/{id}/sanctions",operation_id="sanctionPaperParticipant",params(("id"=String,Path)),request_body=Sanction,security(("BrowserSession"=[]),("NyxIDProxy"=[],"NyxIDDelegation"=[]),("NyxIDProxy"=[],"NyxIDForwardedBearer"=[]),("NyxIDServiceAccount"=[])),responses((status=200,description="Issue an evidence-based paper-only restriction. A ban requires an identified abuse category.")))]
-// verus-boundary 9ea7327343c6fbe737d2c5eb206c4bafb53c7b21ccd5bacf018a21befbafc7c9 Authenticates moderation, applies the verified sanction matrix, resolves the target identity in MongoDB and persists the resulting restriction.
+// verus-boundary e4a174862b8ebea90b352243a6ce811a777de016aaacd2b12ef6077d3d8f2bbe Authenticates moderation, applies the verified sanction matrix, resolves the target identity in MongoDB and persists the resulting restriction.
 pub(super) async fn sanction(
     State(a): State<App>,
     h: HeaderMap,
@@ -397,24 +824,55 @@ pub(super) async fn sanction(
         _ => revisions::Restriction::Other,
     };
     let severity = revisions::sanction(cause, restriction_kind).ok_or(BAD)?;
+    if let Some(references) = &input.related_reports {
+        if !revisions::quality_evidence_scope(
+            cause,
+            restriction_kind,
+            input.target != "author",
+            references.len(),
+        ) {
+            return Err(BAD);
+        }
+    }
     let rounds = collection(&a).await?;
+    let target_round = parse_id(&raw)?;
     let row = rounds
-        .find_one(doc! {"_id":parse_id(&raw)?})
+        .find_one(doc! {"_id":target_round})
+        .projection(doc! {"owner":1,"votes.id":1,"votes.account":1})
         .await?
         .ok_or(MISSING)?;
     let key = if input.target == "author" {
         text_field(&row, "owner")?
     } else {
-        let votes = docs(&row, "votes")?;
-        let v = votes
-            .iter()
-            .find(|v| v.get_str("id").ok() == Some(&input.target))
-            .ok_or(MISSING)?;
-        text_field(v, "account")?
+        report_account(&row, &input.target)?
     };
-    let receipt=insert_case(&a,doc!{"kind":"sanction","paperId":&raw,"target":&input.target,"account":key,"category":&input.category,
-        "restriction":&input.restriction,"severity":severity,"active":true,"reason":&input.reason,"evidence":&input.evidence,"imposedBy":actor,"appealStatus":"available"},
-        &json!(["sanction",raw,input.target,input.category,input.restriction,input.evidence])).await?;
+    let case_paper_id = if input.related_reports.is_some() {
+        target_round.to_hex()
+    } else {
+        raw
+    };
+    let mut case = doc! {"kind":"sanction","paperId":&case_paper_id,"target":&input.target,"account":key,
+    "category":&input.category,"restriction":&input.restriction,"severity":severity,"active":true,
+    "reason":&input.reason,"evidence":&input.evidence,"imposedBy":actor,"appealStatus":"available"};
+    if let Some(references) = &input.related_reports {
+        case.insert(
+            "relatedReports",
+            frozen_quality_reports(rounds, target_round, &input.target, key, references).await?,
+        );
+    }
+    let receipt = insert_case(
+        &a,
+        case,
+        &json!([
+            "sanction",
+            case_paper_id,
+            input.target,
+            input.category,
+            input.restriction,
+            input.evidence
+        ]),
+    )
+    .await?;
     // Replays of a restored case must not cancel later legitimate assignments.
     if restriction(&a, key).await? != "normal" {
         let mut remove = cancellable_tickets(DateTime::now());
@@ -471,7 +929,7 @@ pub(super) async fn appeal(
 }
 
 #[utoipa::path(post,path="/api/v1/admin/papers/appeals/{id}",operation_id="resolvePaperAppeal",params(("id"=String,Path)),request_body=Resolution,security(("BrowserSession"=[]),("NyxIDProxy"=[],"NyxIDDelegation"=[]),("NyxIDProxy"=[],"NyxIDForwardedBearer"=[]),("NyxIDServiceAccount"=[])),responses((status=200,description="Decide a pending appeal. Restoring this case preserves other active restrictions.")))]
-// verus-boundary 65494509a91d89c380ebdc09259c3259581f523a264f54b28efa329c33f52556 Applies the verified appeal-resolution outcome to the moderator's conditional MongoDB update, then reconciles a repeated request.
+// verus-boundary 984793184bdea4149e6dc44f5ab44bb82c151b95757ed00353bc76445062fbf1 Applies the verified appeal-resolution outcome to the moderator's conditional MongoDB update, then reconciles a repeated request.
 pub(super) async fn resolve(
     State(a): State<App>,
     h: HeaderMap,
@@ -490,11 +948,14 @@ pub(super) async fn resolve(
         revisions::Appeal::Restored => "restored",
         revisions::Appeal::Upheld => "upheld",
     };
+    let mut update = doc! {"$set":{"appealStatus":status,"active":active,"decisionReason":&input.reason,"decidedBy":actor}};
+    if input.restore {
+        update.insert("$currentDate", doc! {"restoredAt":true});
+    }
     let row = c
         .find_one_and_update(
             doc! {"_id":oid,"kind":"sanction","appealStatus":"pending"},
-            doc! {"$set":{"appealStatus":status,
-            "active":active,"decisionReason":&input.reason,"decidedBy":actor}},
+            update,
         )
         .return_document(ReturnDocument::After)
         .await?;
@@ -564,12 +1025,16 @@ pub(super) async fn moderate(
     }
     Err(STALE)
 }
-// verus-boundary ffd6f19764eacbd73bb6748305b97c577dce8ecfef3f3405868c1a17007308a7 Registers the governance and appeal handlers on the Axum router.
+// verus-boundary 3042adc0369d177c683d5b43b89102f33c11c2dff10483aedece180e6beb7a65 Registers the governance and appeal handlers on the Axum router.
 pub(super) fn routes() -> Router<App> {
     Router::new()
         .route("/api/v1/papers/{id}/concerns", post(concern))
         .route("/api/v1/admin/papers/cases", get(case_queue))
         .route("/api/v1/admin/papers/{id}/evidence", get(evidence))
+        .route(
+            "/api/v1/admin/papers/{id}/reports/{reportId}/history",
+            get(reviewer_history),
+        )
         .route("/api/v1/admin/papers/{id}/sanctions", post(sanction))
         .route("/api/v1/admin/papers/{id}/return", post(moderate))
         .route("/api/v1/account/papers/appeals/{id}", post(appeal))
