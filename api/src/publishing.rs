@@ -56,6 +56,135 @@ pub fn routes() -> Router<App> {
 }
 
 type Body<T> = std::result::Result<Json<T>, JsonRejection>;
+
+// verus-boundary 42746762e22d37735f04b2611a890ce8985779ca8e952246af6e7ef97a992c1e Delivers the Unicode scalar pairs from the submitted title to title_formula_marker.
+fn display_title(text: &str, path: &str) -> std::result::Result<(), JsonError> {
+    let mut chars = text.char_indices().peekable();
+    let mut base_start = 0;
+    let mut named_power = false;
+    let mut subscript = false;
+    while let Some((i, c)) = chars.next() {
+        let power = matches!(c, '¹' | '²' | '³' | '\u{2070}'..='\u{2071}'
+            | '\u{2074}'..='\u{207f}');
+        if power && base_start < i {
+            named_power = matches!(
+                &text[base_start..i],
+                "L" | "C"
+                    | "H"
+                    | "W"
+                    | "m"
+                    | "cm"
+                    | "mm"
+                    | "km"
+                    | "dm"
+                    | "nm"
+                    | "µm"
+                    | "s"
+                    | "ms"
+                    | "kg"
+                    | "g"
+                    | "mol"
+            );
+        }
+        let next = chars.peek().map(|(_, c)| *c).unwrap_or('\0');
+        let arithmetic_argument = subscript
+            && c == '('
+            && text[i + 1..]
+                .split_once(')')
+                .is_some_and(|(argument, _)| argument.contains(['+', '-', '−', '*', '/']));
+        if crate::repository_policy::title_formula_marker(
+            c,
+            next,
+            power,
+            named_power,
+            arithmetic_argument,
+        ) {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(json!({
+                    "error":"formula_in_problem_title","path":path,
+                    "diagnostic":"Use a plain-language title. Put the formula in the statement."
+                })),
+            ));
+        }
+        if !c.is_ascii_alphabetic() && c != 'µ' {
+            base_start = i + c.len_utf8();
+            if !power {
+                named_power = false;
+            }
+        }
+        subscript =
+            matches!(c, 'ᵢ' | 'ᵣ' | 'ᵤ' | 'ᵥ' | '\u{2080}'..='\u{2089}' | '\u{2090}'..='\u{209c}');
+    }
+    Ok(())
+}
+
+// verus-boundary b14a998c0adb7601e8e837c2737dcb0610a56e46ee2d2c098156631a2e103c81 Reads the labelled digest and byte-location tokens of each source line and applies source_receipt_line.
+fn display_source(text: &str, path: &str) -> std::result::Result<(), JsonError> {
+    for line in text.lines().map(str::trim) {
+        let receipt = [
+            "Source SHA-256:",
+            "Target SHA-256:",
+            "Public package SHA-256:",
+        ]
+        .into_iter()
+        .find_map(|label| line.strip_prefix(label));
+        let digest =
+            |value: &str| value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit());
+        let locator = line
+            .strip_prefix("Statement location:")
+            .unwrap_or(line)
+            .trim();
+        if crate::repository_policy::source_receipt_line(
+            receipt.is_some(),
+            receipt.is_some_and(|value| digest(value.trim())),
+            line.starts_with("Mathesis target: mathesis-papers/"),
+            locator.starts_with("quote_"),
+            locator.contains(": bytes ") && locator.contains(".."),
+            locator
+                .rsplit_once(" sha256 ")
+                .is_some_and(|(_, value)| digest(value)),
+        ) {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(json!({
+                    "error":"machine_provenance_in_reference","path":path,
+                    "diagnostic":"Cite the work with a readable section, theorem or page. Keep verification receipts with the frozen evidence."
+                })),
+            ));
+        }
+    }
+    Ok(())
+}
+
+// verus-boundary b135a811587b6bfcf6a23181553ea893d75cd425d54a3e6af9ca611d26cfd35d Supplies field pointers and the actual localized and reference strings to the title and source validators.
+fn display_fields(
+    title: &str,
+    translations: Option<&Translations>,
+    references: &[Reference],
+    prefix: &str,
+) -> std::result::Result<(), JsonError> {
+    display_title(title, &format!("{prefix}/title"))?;
+    for (locale, text) in translations.into_iter().flatten() {
+        let path = format!("{prefix}/translations/{locale}");
+        display_title(&text.title, &format!("{path}/title"))?;
+        display_source(&text.source, &format!("{path}/source"))?;
+    }
+    for (index, reference) in references.iter().enumerate() {
+        let path = format!("{prefix}/references/{index}");
+        display_source(&reference.citation, &format!("{path}/citation"))?;
+        if let Some(locator) = &reference.locator {
+            display_source(locator, &format!("{path}/locator"))?;
+        }
+        for (locale, text) in &reference.translations {
+            let path = format!("{path}/translations/{locale}");
+            display_source(&text.citation, &format!("{path}/citation"))?;
+            display_source(&text.locator, &format!("{path}/locator"))?;
+        }
+    }
+    Ok(())
+}
+
 // verus-boundary 392fbf7dd7d48af33bd1ee366656b3913d52c004c16134bb3273f03ac225230f Maps Axum JSON rejection statuses to publication API errors.
 fn input<T>(body: Body<T>) -> Result<T> {
     body.map(|Json(value)| value)
@@ -348,7 +477,7 @@ fn complete_text(value: &str) -> bool {
 
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
-struct Content {
+pub(crate) struct Content {
     #[serde(skip_serializing_if = "Option::is_none")]
     target_registration: Option<TargetRegistration>,
     translations: Translations,
@@ -989,6 +1118,17 @@ fn normalize_metadata(
 }
 
 impl Content {
+    // verus-boundary 50d16a44ffeca47fbba29d37c403daf7ef48384e86b5f149c289a81f64ae4022 Passes complete publication fields and their JSON pointer prefix to the display validators.
+    pub(crate) fn check_display(&self, prefix: &str) -> std::result::Result<(), JsonError> {
+        display_fields(
+            &self.title,
+            Some(&self.translations),
+            &self.references,
+            prefix,
+        )?;
+        display_source(&self.source, &format!("{prefix}/source"))
+    }
+
     // verus-boundary 4c71c90195b6bd558a5547ccf36523df2e89c44aae0f40503bc8e4a91bfc5689 Selects the provided identifier or derives it through the checked problem_ids title conversion.
     fn statement_slug(&self) -> Option<String> {
         self.statement_slug.clone().or_else(|| {
@@ -1522,11 +1662,15 @@ async fn list(State(a): State<App>, h: HeaderMap, Query(q): Query<Page>) -> Resu
     Ok(Json(json!({"problems": results, "nextCursor": next})))
 }
 
-// verus-boundary 213977ce40ca2c9ae1ea9161850ab8d8faa95ae2a0d7ee7651bcbbcdb0c4833f Authorizes draft creation and stores the normalized content and tag aliases.
+// verus-boundary 62f8b9699ff1e257abf521b2f7493f7d9ada9186715e70656c4e855ee6847283 Authorizes draft creation and stores the normalized content and tag aliases.
 async fn create(State(a): State<App>, h: HeaderMap, body: Body<Content>) -> Result<Response> {
     auth::publisher(&a, &h, Method::POST, &permissions::EDIT_PROBLEMS).await?;
     let mut aliases = Vec::new();
-    let mut row = document(&input(body)?.normalized(&[], &mut aliases, &[])?)?;
+    let content = input(body)?.normalized(&[], &mut aliases, &[])?;
+    if let Err(error) = content.check_display("") {
+        return Ok(error.into_response());
+    }
+    let mut row = document(&content)?;
     write_aliases(&mut row, &aliases)?;
     row.extend(doc! {"_id": ObjectId::new(), "revision": 1_i64, "stage": "draft"});
     a.store.problems().await?.insert_one(&row).await?;
@@ -1669,13 +1813,13 @@ async fn edit(a: &App, filter: Document, fields: Document, id: ObjectId) -> Resu
     Err(REVISION_CONFLICT)
 }
 
-// verus-boundary 5ceea580dd68044d56ecf9f066f9fcf9d19f599a7967ab957a911ebb97b7f2f1 Authorizes the draft update, normalizes incoming and stored values and saves the canonical BSON fields.
+// verus-boundary e26d0de380ea1838e3c37dc3277ceb57b32c8f3fac981945c1d561e028106fbb Authorizes the draft update, normalizes incoming and stored values and saves the canonical BSON fields.
 async fn save(
     State(a): State<App>,
     h: HeaderMap,
     Path(id): Path<String>,
     body: Body<DraftEdit>,
-) -> Result<Json<Value>> {
+) -> Result<Response> {
     auth::publisher(&a, &h, Method::PUT, &permissions::EDIT_PROBLEMS).await?;
     let input = input(body)?;
     let id = parse_id(&id)?;
@@ -1684,6 +1828,9 @@ async fn save(
     let mut aliases = stored_aliases(&saved)?;
     let mut saved = content(&saved)?;
     let saved_tags = saved.take_saved_tags(&mut aliases)?;
+    if let Err(error) = input.content.check_display("/content") {
+        return Ok(error.into_response());
+    }
     let mut fields = document(&input.content.normalized(
         &saved_tags,
         &mut aliases,
@@ -1697,16 +1844,18 @@ async fn save(
     if !fields.contains_key("statementSlug") {
         fields.insert("statementSlug", bson::Bson::Null);
     }
-    edit(&a, filter, fields, id).await
+    edit(&a, filter, fields, id)
+        .await
+        .map(IntoResponse::into_response)
 }
 
-// verus-boundary ff8f2fbe22b56b7a95af8e5d82ed60146e8768d15cfd2d4d32ec94acf11d8140 Commits the revision-bound edit and invalidates the published taxonomy, honors and hot views.
+// verus-boundary 63657f76e7bad499a3cb991a2217dc8375470d0c65999444191adf68dedfe5e8 Commits the revision-bound edit and invalidates the published taxonomy, honors and hot views.
 async fn edit_metadata(
     State(a): State<App>,
     h: HeaderMap,
     Path(id): Path<String>,
     body: Body<MetadataEdit>,
-) -> Result<Json<Value>> {
+) -> Result<Response> {
     auth::publisher(&a, &h, Method::PATCH, &permissions::EDIT_PROBLEMS).await?;
     let mut input = input(body)?;
     let id = parse_id(&id)?;
@@ -1719,6 +1868,14 @@ async fn edit_metadata(
     filter.extend(source_correction::idle());
     if input.tags.is_none() && input.subjects.is_none() {
         return Err(invalid("invalid_problem_input"));
+    }
+    if let Err(error) = display_fields(
+        &input.title,
+        input.translations.as_ref(),
+        &input.references,
+        "",
+    ) {
+        return Ok(error.into_response());
     }
     let subjects = input.subjects.get_or_insert_with(Vec::new);
     let saved = load(&a, id).await?;
@@ -1769,12 +1926,14 @@ async fn edit_metadata(
         .ok_or(REVISION_CONFLICT)?;
         a.public_stats.metadata_changed().await;
         honors_projection::changed(&a, &problem_id).await;
-        view(row)
+        view(row).map(IntoResponse::into_response)
     } else {
         // A publisher may admit the target between load and this update without
         // changing the editorial revision. A retried edit then uses the ready path.
         filter.insert("stage", doc! {"$in":["queued","provisioning","failed"]});
-        edit(&a, filter, fields, id).await
+        edit(&a, filter, fields, id)
+            .await
+            .map(IntoResponse::into_response)
     }
 }
 
@@ -1832,19 +1991,20 @@ fn validate_frozen_target(frozen: &Frozen, path: &str) -> std::result::Result<()
     Ok(())
 }
 
-// verus-boundary 0a166ddd081fa95b8fa9c8a488a3a11c3538faa70843d4cd01b73145aae2194b Validates the original source-form metadata before committing a new numbered publication, preserving the frozen-content diagnostics for incomplete drafts.
+// verus-boundary 776307f5d6ca7d1698853fd10a7d16eaf3753aa707dc8fc7efc7512893a7040d Validates the original source-form metadata before committing a new numbered publication, preserving the frozen-content diagnostics for incomplete drafts.
 fn checked_publication(
     content: Content,
     revision: i64,
     publisher: &str,
 ) -> std::result::Result<(String, Document), JsonError> {
+    content.check_display("")?;
     let form = resolve_form(content.tags.as_deref().unwrap_or_default(), None);
     let result = publication(content, revision, publisher)?;
     form?;
     Ok(result)
 }
 
-// verus-boundary 5a0e3d1c050de8420de0c4547866a0155935ffe9ba9985a4654428e9b6380974 Resolves publisher identity and its idempotency key and atomically saves the normalized publication through the store.
+// verus-boundary 94554c01cc1071f2f9b66221ebd7ebc64b20ad748eb4b8b19b68ca0dcc363f4a Resolves publisher identity and its idempotency key and atomically saves the normalized publication through the store.
 async fn publish_content(
     State(a): State<App>,
     h: HeaderMap,
@@ -1875,7 +2035,12 @@ async fn publish_content(
             if missing_registration
                 || matches!(
                     error.1 .0["error"].as_str(),
-                    Some("source_form_required" | "source_form_conflict")
+                    Some(
+                        "source_form_required"
+                            | "source_form_conflict"
+                            | "formula_in_problem_title"
+                            | "machine_provenance_in_reference"
+                    )
                 ) =>
         {
             match a

@@ -1097,9 +1097,9 @@
       "ProblemTranslation": {
         "type": "object",
         "properties": {
-          "title": {"type": "string", "maxLength": 320},
+          "title": {"type": "string", "maxLength": 320, "description": "Plain-language display title. Put formulas in the statement. Explicit formula markup returns formula_in_problem_title with a JSON pointer."},
           "statement": {"type": "string", "maxLength": 32768},
-          "source": {"type": "string", "maxLength": 8192},
+          "source": {"type": "string", "maxLength": 8192, "description": "Localized reader-facing source. Cite the work and a readable location."},
           "assumptions": {"type": "string", "maxLength": 32768},
           "subjects": {
             "type": "array",
@@ -1145,11 +1145,11 @@
         "type": "object",
         "properties": {
           "targetRegistration": {"$ref": "#/components/schemas/TargetRegistration"},
-          "title": {"type": "string", "maxLength": 320},
+          "title": {"type": "string", "maxLength": 320, "description": "Plain-language display title. Put formulas in the statement. Explicit formula markup returns formula_in_problem_title with a JSON pointer."},
           "translations": {"$ref": "#/components/schemas/ProblemTranslations", "description": "A draft save replaces the set of translations. Omission or an empty object clears them."},
           "statementSlug": {"type": ["string", "null"], "maxLength": 63, "pattern": "^(?=[A-Za-z0-9-]*[A-Za-z])[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*$", "description": "Short English phrase describing the proposition. Draft reads suggest a phrase from the English title when available, falling back to a suitable original title. Send null or omit to derive it on publication. The limit reserves room for the longest collision suffix."},
           "statement": {"type": "string", "maxLength": 32768},
-          "source": {"type": "string", "maxLength": 8192, "description": "Free-text provenance or an original work note. Required at publication."},
+          "source": {"type": "string", "maxLength": 8192, "description": "Reader-facing citation or original work note. Required at publication. Put Mathesis byte offsets and verification digests in the evidence records. Machine receipt lines return machine_provenance_in_reference with a JSON pointer."},
           "assumptions": {"type": "string", "maxLength": 32768},
           "leanStatement": {"type": "string", "maxLength": 65536, "description": "Complete UTF-8 Target.lean text preserved verbatim in file mode, or a closed Lean Prop expression in proposition mode."},
           "leanInputKind": {"type": "string", "enum": ["file", "proposition"], "default": "file"},
@@ -1190,7 +1190,7 @@
         "properties": {
           "revision": {"type": "integer", "minimum": 0, "maximum": 9007199254740990},
           "translations": {"$ref": "#/components/schemas/ProblemTranslations", "description": "Supply the complete replacement set, or {} to clear translations. Omission preserves saved text and labels for subjects still assigned."},
-          "title": {"type": "string", "maxLength": 320},
+          "title": {"type": "string", "maxLength": 320, "description": "Plain-language display title. Put formulas in the statement. Explicit formula markup returns formula_in_problem_title with a JSON pointer."},
           "tags": {"type": "array", "maxItems": 32, "description": "Categorized bilingual tags. Each new stable key starts with a lowercase ASCII letter and contains lowercase ASCII letters or digits in hyphen-separated words. Keys are unique on the problem. Previously assigned aliases remain valid on edits. Supply both en and zh. Keys and names are trimmed and limited to 192 UTF-8 bytes. When present, tags is the complete replacement. Drafts can be incomplete. Publication and published metadata edits require exactly one primary form after normalization. Missing and conflicting primary forms return HTTP 400 with source_form_required and source_form_conflict respectively.", "items": {"$ref": "#/components/schemas/EditorialTagInput"}},
           "subjects": {"type": "array", "maxItems": 32, "description": "Legacy subject input. New unknown subjects require matching en and zh labels in translations. The English label supplies the stable slug. For an ambiguous or unsuitable slug, submit tags with an explicit key.", "items": {"type": "string", "minLength": 1, "maxLength": 192}},
           "references": {"type": "array", "maxItems": 32, "items": {"$ref": "#/components/schemas/ProblemReferenceInput"}}

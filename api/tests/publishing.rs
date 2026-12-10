@@ -860,6 +860,41 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
         collection.insert_one(draft).await.unwrap();
     }
     let first_path = format!("{PROBLEMS}/{first_id}");
+    for title in [
+        r"$\int_0^1 T_m$",
+        r"\(x\)",
+        r"\[x\]",
+        r"\alpha",
+        "T_m",
+        "x^2",
+        "∫",
+        "x=y",
+        "for 0 < p < 1",
+        "2×4",
+        "x²",
+        "A₃(12n+7)",
+        "x⁻¹",
+        "p²q³",
+        "37³",
+    ] {
+        let error = expect(&app, M::POST, PROBLEMS, &headers, fixture(title), 400).await;
+        assert_eq!(error["error"], "formula_in_problem_title");
+        assert_eq!(error["path"], "/title");
+    }
+    let mut translation =
+        fixture("A164660, C² functions, cm², F₂, PSL₂(7), U₂,₄, Sₙ, θ₃ – prizes from $5 to $10");
+    translation["translations"]["zh"]["title"] = json!("取值为 $2$ 的情形");
+    let error = expect(
+        &app,
+        M::PUT,
+        &first_path,
+        &headers,
+        json!({"revision":1,"content":translation}),
+        400,
+    )
+    .await;
+    assert_eq!(error["path"], "/content/translations/zh/title");
+
     let first_publish = format!("{first_path}/publish");
     let recover_path = format!("{first_path}/recover");
     let unpublished = expect(&app, M::POST, &recover_path, &headers, Value::Null, 409).await;
@@ -1032,6 +1067,24 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
         .await
         .unwrap();
     let meta_path = format!("{first_path}/metadata");
+    let receipt = format!("quote_1: bytes 3636..4189 sha256 {}", "a".repeat(64));
+    let metadata_error = expect(
+        &app,
+        M::PATCH,
+        &meta_path,
+        &headers,
+        json!({
+            "revision":2, "title":"A164660 (2016)", "tags":[],
+            "references":[{"citation":"A164660", "translations":{"zh":{"locator":receipt}}}]
+        }),
+        400,
+    )
+    .await;
+    assert_eq!(
+        metadata_error["path"],
+        "/references/0/translations/zh/locator"
+    );
+
     expect(
         &app,
         M::PUT,
@@ -1843,6 +1896,12 @@ async fn admin_publication(scenario: PublicationPath) {
             .unwrap()
             .starts_with("site-review-"));
         let correction_path = format!("{path}/source-correction");
+        let error = expect(&restarted, M::POST, &correction_path, &publish_agent(), json!({
+            "revision":context["revision"],"sourceRevision":context["sourceRevision"],"targetDigest":context["targetDigest"],
+            "changes":{"zh":{"source":format!("Target SHA-256: {}", "f".repeat(64))}}
+        }), 400).await;
+        assert_eq!(error["path"], "/changes/zh/source");
+
         if scenario == PublicationPath::ChineseAssumptionsCorrection {
             let assumptions = r"$n \in \mathbb{N}$。";
             let mut translations = recovered["content"]["translations"].clone();

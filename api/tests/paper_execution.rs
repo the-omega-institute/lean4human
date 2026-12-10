@@ -95,6 +95,18 @@ async fn verified(a: &App, submission: Value) -> ObjectId {
     let mut bad = submission.clone();
     bad["points"][0]["disposition"]["proposal"]["clauses"][0]["excerpt"] = json!(bad_excerpt);
     expect(a, M::POST, PAPERS, &agent("paper-author", None), bad, 400).await;
+    let mut formula = submission.clone();
+    formula["points"][0]["disposition"]["publication"]["title"] = json!("$$x$$");
+    let rejected = expect(
+        a,
+        M::POST,
+        PAPERS,
+        &agent("paper-author", None),
+        formula,
+        400,
+    )
+    .await;
+    assert_eq!(rejected["path"], "/points/0/disposition/publication/title");
     let mut contradictory = submission.clone();
     contradictory["points"][0]["disposition"]["publication"]["tags"] =
         json!([form_tag("conjecture")]);
