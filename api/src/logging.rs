@@ -36,10 +36,12 @@ pub(crate) async fn timed_result<T, E>(
     result
 }
 
-// verus-boundary a0f2b7c54fee3d37b76f87329bf802cb1dcbf676635250068f231888ec7b1cf5 Reads matched Axum routes and credential-header presence, assigns a request ID and emits the level and diagnostic payload selected by request_log.
-pub(super) async fn request(request: Request, next: Next) -> Response {
+// verus-boundary 659b21558a42751f4cad48ba98e253baa7e0b043e65af64da3d337685b525d8a Reads matched Axum routes and credential-header presence, assigns a request ID and emits the level and diagnostic payload selected by request_log.
+pub(super) async fn request(mut request: Request, next: Next) -> Response {
     let started = Instant::now();
-    let request_id = Uuid::new_v4().to_string();
+    let id = Uuid::new_v4();
+    request.extensions_mut().insert(id);
+    let request_id = id.to_string();
     // Extension methods and unmatched paths can contain arbitrary user input.
     let method = request.method().clone();
     let method = match method.as_str() {
