@@ -8,13 +8,12 @@ import {
 for (const locale of ['zh', 'en']) {
   test(`homepage offers all four tasks in ${locale}`, () => {
     assert.deepEqual(agentPromptModes, ['auto', 'formalize', 'open', 'paper'])
-    const wholePaper = buildAgentParticipationPrompt(locale, 'paper')
-    assert.equal(wholePaper.split('\n')[0], '$lean4human-auto')
-    assert.ok(wholePaper.includes('https://github.com/the-omega-institute/lean4human-agent-skills'))
+    const help = locale === 'zh' ? '若需安装，请从此仓库获取技能' : 'If the skill needs installing, use this repository'
+    const source = help + ' — https://github.com/the-omega-institute/lean4human-agent-skills'
+    assert.equal(buildAgentParticipationPrompt(locale, 'paper'), '$lean4human-auto\n' + source)
     for (const mode of ['auto', 'formalize', 'open'] as const) {
       const prompt = buildAgentParticipationPrompt(locale, mode)
-      assert.equal(prompt.split('\n')[0], '$lean4human-prove mode=' + mode)
-      assert.ok(prompt.includes('https://github.com/the-omega-institute/lean4human-agent-skills'))
+      assert.equal(prompt, '$lean4human-prove mode=' + mode + '\n' + source)
     }
   })
 
