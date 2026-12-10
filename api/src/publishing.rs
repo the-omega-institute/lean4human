@@ -57,16 +57,17 @@ pub fn routes() -> Router<App> {
 
 type Body<T> = std::result::Result<Json<T>, JsonRejection>;
 
-// verus-boundary c2833f3867eec4e2f9c8378e2b788f866bc4b8f225baadfcf54f2599c4642a81 Delivers the Unicode scalar pairs from the submitted title to title_formula_marker.
+// verus-boundary 42746762e22d37735f04b2611a890ce8985779ca8e952246af6e7ef97a992c1e Delivers the Unicode scalar pairs from the submitted title to title_formula_marker.
 fn display_title(text: &str, path: &str) -> std::result::Result<(), JsonError> {
     let mut chars = text.char_indices().peekable();
     let mut base_start = 0;
-    let mut named_script = false;
+    let mut named_power = false;
+    let mut subscript = false;
     while let Some((i, c)) = chars.next() {
-        let script = matches!(c, '¹' | '²' | '³' | 'ᵢ' | 'ᵣ' | 'ᵤ' | 'ᵥ' | '\u{2070}'..='\u{2071}'
-            | '\u{2074}'..='\u{208e}' | '\u{2090}'..='\u{209c}');
-        if script && base_start < i {
-            named_script = matches!(
+        let power = matches!(c, '¹' | '²' | '³' | '\u{2070}'..='\u{2071}'
+            | '\u{2074}'..='\u{207f}');
+        if power && base_start < i {
+            named_power = matches!(
                 &text[base_start..i],
                 "L" | "C"
                     | "H"
@@ -86,7 +87,18 @@ fn display_title(text: &str, path: &str) -> std::result::Result<(), JsonError> {
             );
         }
         let next = chars.peek().map(|(_, c)| *c).unwrap_or('\0');
-        if crate::repository_policy::title_formula_marker(c, next, script, named_script) {
+        let arithmetic_argument = subscript
+            && c == '('
+            && text[i + 1..]
+                .split_once(')')
+                .is_some_and(|(argument, _)| argument.contains(['+', '-', '−', '*', '/']));
+        if crate::repository_policy::title_formula_marker(
+            c,
+            next,
+            power,
+            named_power,
+            arithmetic_argument,
+        ) {
             return Err((
                 StatusCode::BAD_REQUEST,
                 Json(json!({
@@ -97,10 +109,12 @@ fn display_title(text: &str, path: &str) -> std::result::Result<(), JsonError> {
         }
         if !c.is_ascii_alphabetic() && c != 'µ' {
             base_start = i + c.len_utf8();
-            if !script {
-                named_script = false;
+            if !power {
+                named_power = false;
             }
         }
+        subscript =
+            matches!(c, 'ᵢ' | 'ᵣ' | 'ᵤ' | 'ᵥ' | '\u{2080}'..='\u{2089}' | '\u{2090}'..='\u{209c}');
     }
     Ok(())
 }

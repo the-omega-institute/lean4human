@@ -872,13 +872,17 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
         "for 0 < p < 1",
         "2×4",
         "x²",
-        "Tₘ",
+        "A₃(12n+7)",
+        "x⁻¹",
+        "p²q³",
+        "37³",
     ] {
         let error = expect(&app, M::POST, PROBLEMS, &headers, fixture(title), 400).await;
         assert_eq!(error["error"], "formula_in_problem_title");
         assert_eq!(error["path"], "/title");
     }
-    let mut translation = fixture("Chebyshev (A164660), C² functions, cm² – prizes from $5 to $10");
+    let mut translation =
+        fixture("A164660, C² functions, cm², F₂, PSL₂(7), U₂,₄, Sₙ, θ₃ – prizes from $5 to $10");
     translation["translations"]["zh"]["title"] = json!("取值为 $2$ 的情形");
     let error = expect(
         &app,

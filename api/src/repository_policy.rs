@@ -649,21 +649,27 @@ pub(crate) fn record_alias(different: bool, existing_alias: bool) -> bool {
             next == '(' || next == ')' || next == '[' || next == ']'))
         || ((c == '_' || c == '^') && (65 <= next as int <= 90 || 97 <= next as int <= 122 ||
             48 <= next as int <= 57 || next == '{'))
-        || c == '<' || c == '>' || c == '×' || c == '÷' || c == '=' || c == '∫' || c == '∑' || c == '∏' || c == '√' || c == '∞' ||
-        c == '≤' || c == '≥' || c == '≠' || c == '≈' || c == '≡' || c == '∀' || c == '∃' || (script && !named_script)),
+        || c == '₊' || c == '₋' || c == '₌' || c == '<' || c == '>' || c == '×' || c == '÷' || c == '=' || c == '∫' || c == '∑' || c == '∏' || c == '√' || c == '∞' ||
+        c == '≤' || c == '≥' || c == '≠' || c == '≈' || c == '≡' || c == '∀' || c == '∃' || (power && !named_power) || arithmetic_argument),
 ))]
-pub(crate) fn title_formula_marker(c: char, next: char, script: bool, named_script: bool) -> bool {
-    if script && !named_script {
+pub(crate) fn title_formula_marker(
+    c: char,
+    next: char,
+    power: bool,
+    named_power: bool,
+    arithmetic_argument: bool,
+) -> bool {
+    if (power && !named_power) || arithmetic_argument {
         return true;
     }
-    let letter = matches!(next, 'a'..='z' | 'A'..='Z');
-    let digit = matches!(next, '0'..='9');
+    let letter = matches!(next as u32, 65..=90 | 97..=122);
+    let digit = matches!(next as u32, 48..=57);
     match c {
         '$' => !digit,
         '\\' => letter || matches!(next, '(' | ')' | '[' | ']'),
         '_' | '^' => letter || digit || next == '{',
-        '<' | '>' | '×' | '÷' | '=' | '∫' | '∑' | '∏' | '√' | '∞' | '≤' | '≥' | '≠' | '≈' | '≡'
-        | '∀' | '∃' => true,
+        '₊' | '₋' | '₌' | '<' | '>' | '×' | '÷' | '=' | '∫' | '∑' | '∏' | '√' | '∞' | '≤' | '≥'
+        | '≠' | '≈' | '≡' | '∀' | '∃' => true,
         _ => false,
     }
 }
