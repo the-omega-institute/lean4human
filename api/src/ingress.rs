@@ -14,6 +14,7 @@ use tokio::{sync::Semaphore, time::Instant};
 /// The three counters belong to one API replica. Their keys are matched routes
 /// installed by Axum. Forwarded client headers never select a counter.
 pub(super) struct Limits {
+    public_problems: Arc<crate::problems::PublicProblems>,
     in_flight: Semaphore,
     epoch: Instant,
     catalog: Mutex<(u64, u32)>,
@@ -21,10 +22,11 @@ pub(super) struct Limits {
     auth: Mutex<(u64, u32)>,
 }
 
-impl Default for Limits {
-    // verus-boundary 312a506674e427f9eaa48015e007a90c09a00692a8a12ee0ef8adbe831477639 Allocates the process-local semaphore, clock and route counters when the Axum router is created.
-    fn default() -> Self {
+impl Limits {
+    // verus-boundary a1096c6f902b8dfbd39d4595f026a98ab7c90a20f935219775829dd15349d038 Allocates the process-local semaphore, clock and route counters when the Axum router is created.
+    pub(super) fn new(public_problems: Arc<crate::problems::PublicProblems>) -> Self {
         Self {
+            public_problems,
             in_flight: Semaphore::new(32),
             epoch: Instant::now(),
             catalog: Default::default(),
@@ -48,7 +50,7 @@ impl Limits {
     }
 }
 
-// verus-boundary de652f5304cbbc4f0390559ba2bbe7a23adec52ab107e8f044e1616bea97a126 Applies origin admission to Axum routes, acquires a Tokio semaphore permit, and runs the handler under the selected read deadline.
+// verus-boundary 7c3b75e459b2b02f27ce3873ec8c27040ed12bf36f26514a8558a6f1023f4648 Applies origin admission to Axum routes, acquires a Tokio semaphore permit, and runs the handler under the selected read deadline.
 pub(super) async fn admit(State(limits): State<Arc<Limits>>, req: Request, next: Next) -> Response {
     let route = req
         .extensions()
@@ -56,9 +58,11 @@ pub(super) async fn admit(State(limits): State<Arc<Limits>>, req: Request, next:
         .map(MatchedPath::as_str)
         .unwrap_or_default();
     let auth = route.starts_with("/api/auth/nyxid/");
+    let list = route == "/api/v1/problems";
+    let detail = route == "/api/v1/problems/{problemId}";
     let lane = runtime_policy::origin_lane(
         route == "/api/healthz",
-        matches!(route, "/api/v1/problems" | "/api/v1/problems/{problemId}"),
+        detail || (list && crate::problems::catalog_search(req.uri().query())),
         route == "/api/v1/problems/{problemId}/vote",
         auth,
     );
@@ -85,6 +89,10 @@ pub(super) async fn admit(State(limits): State<Arc<Limits>>, req: Request, next:
         matches!(*req.method(), Method::GET | Method::HEAD),
         route == "/api/v1/admin/backups/catalog",
         auth,
+        list || detail
+            || matches!(lane, OriginLane::Votes)
+            || route == "/api/v1/problems/{problemId}/proofs",
+        limits.public_problems.evidence_prepared.initialized(),
     );
     // A WebSocket upgrade returns its handshake response here. The upgraded
     // socket has its own semaphore and heartbeat for the rest of its lifetime.
@@ -106,7 +114,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn origin_rejects_full_capacity_and_recovers_across_route_groups_and_seconds() {
-        let limits = Arc::new(Limits::default());
+        let limits = Arc::new(Limits::new(Default::default()));
         let router = Router::new()
             .route("/api/healthz", get(|| async {}))
             .route("/api/v1/problems", get(|| async {}))
@@ -128,6 +136,14 @@ mod tests {
                 StatusCode::OK
             );
         }
+        assert_eq!(
+            call(&router, "/api/v1/problems?locale=en").await.status(),
+            StatusCode::OK
+        );
+        assert_eq!(
+            call(&router, "/api/v1/problems?%71=math").await.status(),
+            StatusCode::TOO_MANY_REQUESTS
+        );
         let limited = call(&router, "/api/v1/problems/example").await;
         assert_eq!(limited.status(), StatusCode::TOO_MANY_REQUESTS);
         assert_eq!(limited.headers()[RETRY_AFTER], "1");
@@ -153,11 +169,16 @@ mod tests {
         async fn delayed() {
             tokio::time::sleep(Duration::from_secs(21)).await;
         }
-        let limits = Arc::new(Limits::default());
+        let limits = Arc::new(Limits::new(Default::default()));
         let router = Router::new()
             .route("/api/v1/problems", get(delayed).post(delayed))
             .route("/api/v1/admin/backups/catalog", get(delayed))
             .layer(axum::middleware::from_fn_with_state(limits.clone(), admit));
+        assert_eq!(
+            call(&router, "/api/v1/problems").await.status(),
+            StatusCode::OK
+        );
+        limits.public_problems.evidence_prepared.set(()).unwrap();
         assert_eq!(
             call(&router, "/api/v1/problems").await.status(),
             StatusCode::GATEWAY_TIMEOUT

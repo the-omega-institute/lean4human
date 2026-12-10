@@ -304,7 +304,7 @@ impl Application {
         }))
     }
 }
-// verus-boundary eaf0d6077750e6c4d91052edf84ba7a8ddafd6e85036700f18f6b05a023d9d66 Wires the portal's Axum routes, response headers, diagnostic middleware and application components into Summer.
+// verus-boundary da6649844c750f2cdb2b987dc59a0c05dea345c9b7807d21b28013e7bb0e793f Wires the portal's Axum routes, response headers, diagnostic middleware and application components into Summer.
 fn register_routes(portal: &mut summer::app::AppBuilder, app: App) {
     let routes = catalog::routes()
         .route("/api/auth/nyxid/login", get(auth::login))
@@ -340,7 +340,7 @@ fn register_routes(portal: &mut summer::app::AppBuilder, app: App) {
             agent_disclosures::submission,
         ))
         .layer(axum::middleware::from_fn_with_state(
-            Arc::new(ingress::Limits::default()),
+            Arc::new(ingress::Limits::new(app.public_problems.clone())),
             ingress::admit,
         ))
         .layer(axum::middleware::from_fn(logging::request))
