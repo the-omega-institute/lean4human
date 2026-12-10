@@ -37,6 +37,13 @@
 2. 将验证过的 dev 版本通过 PR 合入 main。生产作业从本仓 dev 分支成功的 staging 部署运行中取回验收工件，核对提交、源码树、运行及尝试次数。源码树一致可直接晋级。若 staging 提交是生产候选的祖先，且按 FILEMAP 对两端比较确认 Web、API 和部署规格均无发布输入变化，也可晋级。生产使用原来的两个 GHCR 镜像摘要，按 production 的组织和当前 generation 更新，并回读生产副本及镜像。发布负责人核对实际结果后逐项关闭子 Issue 和路线图。
 3. 如果 staging 的 rollout 尚在进行，按失败日志核对原运行、generation 和摘要。收到完成信号后重跑原部署作业。晋级工件保留 7 天。工件过期可在 GitHub 的重跑窗口内重跑对应 dev push 的所有作业，重新完成 staging 验收，再重跑 main 晋级。原运行超出重跑窗口时，在 **Publish Nyx app → Run workflow** 选择 dev、staging 的项目、应用和组织，并按上文填写 candidate 和 base。成功后在 main 选择 production 的目标，走同一晋级检查。生产回退也要将目标版本通过 staging 验证后晋级。
 
+### 只发布本次 PR 的 hotfix
+
+1. 如果 dev 上还有未确认可以上线的改动，从当前 main 建 `hotfix/<名称>` 分支，只带入本次 PR 已核对的修复和必要依赖。检查候选相对线上版本的完整差异，向 main 提 PR。必需的 `check` 会在合入前对候选合并结果执行下一步的 dev 包含检查。通过后合入。普通 main push 会尝试匹配 staging 回执。缺少匹配回执时，可显式发起 hotfix。
+2. 确认 dev 已包含该版本的改动。若尚有缺项，通过 PR 把 main 的修复同步回 dev。工作流从 main 候选的第一父提交与 dev 的共同祖先试合并两端。试合并必须无冲突且结果与 dev 的树完全一致。这样既允许 dev 保留额外功能，也允许同一修复经 cherry-pick 进入两条分支。
+3. 在 **Publish Nyx app → Run workflow** 选择 `main`，填写当前 main 的完整 `candidate`、上文的 `base`、生产项目、应用与 `CD_ORG`，勾选 `hotfix`。工作流从该 SHA 构建 Web 和 API，测试两个镜像并核对 GHCR 摘要。它取得生产部署锁后重新读取 main 和 dev，核对通过才按本次镜像摘要部署并回读线上副本。在 Summary 中可核对两次检查所用的分支提交。
+4. 如果 dev 缺少修复或试合并冲突，先在 dev 补齐、验证，再对同一个 main 候选重跑。如果 main 已前移，重新核对新候选的完整发布范围，再发起运行。
+
 ## 切换至题库索引直读
 
 先将兼容写者版本部署到目标环境并核对所有 API 副本镜像，再发布直读版本。兼容写者在更新当前题目时一并保存已核验的公开证据。直读版本首次准备目录时，全量核对目标数据库的既有题目，成功后在 `catalogSnapshots` 保存本次迁移的完成记录。后续副本补齐尚无公开版本的题目。预热期间首次访问目录可能等待，检查各运行副本的 `catalog_public_evidence_ready` 事件和实际中文页列表请求。
