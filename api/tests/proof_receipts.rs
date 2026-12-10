@@ -295,33 +295,39 @@ async fn concurrent_receipt_decoding_keeps_health_and_public_routes_responsive()
     }
     started.recv().await.unwrap();
     started.recv().await.unwrap();
-    let mut elapsed = Vec::new();
-    for path in ["/api/healthz", "/api/app"] {
-        let start = Instant::now();
-        let response = routes
-            .clone()
-            .oneshot(Request::get(path).body(Body::empty()).unwrap())
-            .await
-            .unwrap();
-        let status = response.status();
-        let json: Value =
-            serde_json::from_slice(&to_bytes(response.into_body(), 64 * 1024).await.unwrap())
+    let sample = || async {
+        let mut elapsed = Vec::new();
+        for path in ["/api/healthz", "/api/app"] {
+            let start = Instant::now();
+            let response = routes
+                .clone()
+                .oneshot(Request::get(path).body(Body::empty()).unwrap())
+                .await
                 .unwrap();
-        assert_eq!(status, StatusCode::OK);
-        if path == "/api/healthz" {
-            assert_eq!(json["status"], "ok");
-        } else {
-            assert!(json["name"].is_string());
+            let status = response.status();
+            let json: Value =
+                serde_json::from_slice(&to_bytes(response.into_body(), 64 * 1024).await.unwrap())
+                    .unwrap();
+            assert_eq!(status, StatusCode::OK);
+            if path == "/api/healthz" {
+                assert_eq!(json["status"], "ok");
+            } else {
+                assert!(json["name"].is_string());
+            }
+            elapsed.push((path, start.elapsed()));
         }
-        elapsed.push((path, start.elapsed()));
-    }
+        elapsed
+    };
+    let waiting = sample().await;
     for done in release {
         done.send(()).unwrap();
     }
+    let decoding = sample().await;
     for task in decoders {
         task.await.unwrap().unwrap();
     }
-    eprintln!("two concurrent receipt decoders, in-process Axum response times: {elapsed:?}");
+    let idle = sample().await;
+    eprintln!("in-process Axum with 2 receipt workers, waiting={waiting:?}, released={decoding:?}, idle={idle:?}");
     assert_eq!(
         decode_artifact(vec![0], read_proof_entries).await.err(),
         Some("invalid_original_artifact")
