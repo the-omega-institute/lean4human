@@ -486,13 +486,14 @@ impl ProblemProvisioner {
     }
 
     /// Persist the authenticated event against the exact publication checkpoint before acknowledging.
-    // verus-boundary 045d81668b4b111c3d2618eb821432744573a49dbaf12cf21ce9aa0fb5519ff3 Persists the authenticated GitHub publisher event against the exact current checkpoint before acknowledging.
+    // verus-boundary d97072cfa4048c60ad4e090dffc301615c1203cd9e1d88c70315a7352ae7b649 Persists the authenticated GitHub publisher event against the exact current checkpoint before acknowledging.
     pub(crate) async fn publisher_completed(
         &self,
         repository_id: u64,
         installation_id: Option<u64>,
         run: PublisherRun<'_>,
         review_branch: Option<&str>,
+        skipped_review: bool,
     ) -> Result<bool, ResumeError> {
         if !self.configured() {
             return Ok(false);
@@ -528,6 +529,7 @@ impl ProblemProvisioner {
             workflow_id: run.workflow.to_string(),
             head: run.head.to_owned(),
             event: run.event.to_owned(),
+            skipped_review,
         })
         .map_err(|_| ResumeError::Database)?;
         let result = self
@@ -668,7 +670,7 @@ impl ProblemProvisioner {
             .await
     }
 
-    // verus-boundary 81c5f46a406693cb61cb496f6e1b642e7f45433aa33b2a4d80b8ba3bb5618651 Scans the sparse MongoDB inbox index and removes a saved event after GitHub readback finishes.
+    // verus-boundary d8c7cdad33af2e61df4f1124a93aa01573f7af669292452b38e1107577ad54c5 Scans the sparse MongoDB inbox index and removes a saved event after GitHub readback finishes.
     async fn process_pending_publishers(&self) -> Result<(), ResumeError> {
         let Some(github) = &self.github else {
             return Ok(());
@@ -719,10 +721,18 @@ impl ProblemProvisioner {
                     .await?
                     .filter(|publisher| publisher.attempt.name == snapshot.name)
                 {
-                    publisher.verify(github, &snapshot).await?;
+                    let retry = if snapshot.skipped_review {
+                        publisher.wake_skipped_review(github, &snapshot).await
+                    } else {
+                        publisher.verify(github, &snapshot).await?;
+                        false
+                    };
                     if publisher_retry_at().is_some() {
                         // Keep the original signed event for verification after the reset.
                         return Ok(());
+                    }
+                    if retry {
+                        continue;
                     }
                 }
                 // Keep the snapshot until the read finishes. Cancellation or a database
@@ -1073,6 +1083,8 @@ struct PendingPublisher {
     workflow_id: String,
     head: String,
     event: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    skipped_review: bool,
 }
 
 struct PublisherAttempt<'a> {
@@ -1084,6 +1096,43 @@ struct PublisherAttempt<'a> {
 }
 
 impl PublisherAttempt<'_> {
+    // verus-boundary 537a3ec5aef1b2c7bc9acdbfc3cb4d5aa0b4fc066ca21cc9c0b3c1ebb1c9459a Resolves the saved repository and review and forwards their GitHub readback outcome to the inbox worker.
+    async fn wake_skipped_review(self, github: &GitHub, saved: &PendingPublisher) -> bool {
+        let Some(review) = self.attempt.source_review.as_ref() else {
+            return false;
+        };
+        let wake = async {
+            let session = github.installation().await?;
+            let repository = self
+                .attempt
+                .verified_repository(&session, &self.intent, &self.verified)
+                .await?;
+            let reader = github
+                .evidence_access(&self.verified.installation_id, repository.id)
+                .await?;
+            let workspace =
+                target::read_review_workspace(&reader, &repository, &self.verified).await?;
+            let retry = target::deliver_source_review(
+                &session,
+                &reader,
+                &repository,
+                &workspace,
+                review,
+                Some(&saved.head),
+                self.attempt.authorize_source_review_merge(review),
+            )
+            .await?;
+            Ok::<_, Failure>(retry)
+        };
+        match wake.await {
+            Ok(retry) => retry,
+            Err(error) => {
+                self.log_failure(saved, &error);
+                false
+            }
+        }
+    }
+
     // verus-boundary 886ef4fbc862f7df4e058c0887339589f59a598438ee93211eb48d81c8d0e40e Logs the saved GitHub run and matching publication checkpoint using structured tracing fields.
     fn log_failure(&self, saved: &PendingPublisher, error: &Failure) {
         let reset = publisher_retry_at();
@@ -1398,22 +1447,21 @@ impl Attempt<'_> {
         Ok(hook.url(publication))
     }
 
-    // verus-boundary 99ea1b2550646cf76121294a725c8aaff8ccf2ac199eb90eef1872f7f17d2fa6 Binds GitHub owner and installation through installation_scope before obtaining the repository.
+    // verus-boundary 583ce90b8148fca2a45682fb5f474eda295715a2794055b63c26e51739937ecd Binds GitHub owner and installation through installation_scope before obtaining the repository.
     async fn verified_repository(
         &self,
         session: &Session<'_>,
         intent: &Intent,
         verified: &VerifiedRepository,
-    ) -> Result<Repository, AttemptError> {
+    ) -> Result<Repository, Failure> {
         if !crate::repository_policy::installation_scope(
             session.owner_id == intent.owner_id,
             session.installation_id == verified.installation_id,
         ) {
             return Err(FailureCode::InstallationScope.into());
         }
-        Ok(self
-            .read_repository(&session.reader, intent, verified)
-            .await?)
+        self.read_repository(&session.reader, intent, verified)
+            .await
     }
 
     // verus-boundary ba98881df34b47628ed5eccb804ad85cf7d73d641640c7c9c0ecc446fd445ed1 Rereads the repository by name and applies check_identity to its provider response.
@@ -1482,7 +1530,7 @@ impl Attempt<'_> {
         Box::pin(self.finish_target(session, repository, &verified, intent, hook_id)).await
     }
 
-    // verus-boundary 7d6720162313f0d27ea4c2809e49ee38df61c585552133c59c7c9ffae0112b1b Reconciles the target workspace and site review through GitHub before committing the ready target.
+    // verus-boundary 80cbb911f69c4d903207fa7348979872bad06518045d99a6383ed25c069e5539 Reconciles the target workspace and site review through GitHub before committing the ready target.
     async fn finish_target(
         &mut self,
         session: &Session<'_>,
@@ -1537,6 +1585,7 @@ impl Attempt<'_> {
                 repository,
                 &workspace,
                 review,
+                None,
                 self.authorize_source_review_merge(review),
             )
             .await?;

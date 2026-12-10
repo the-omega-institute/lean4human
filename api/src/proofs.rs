@@ -19,6 +19,7 @@ mod acceptance;
 mod policy;
 pub(crate) use acceptance::recover_accepted_solutions;
 pub(crate) use policy::Checker;
+pub(crate) use policy::{source_review_head, SourceReviewHead};
 mod receipt;
 
 const MAX_WORKFLOW_BODY: usize = 25 * 1024 * 1024;
@@ -597,7 +598,7 @@ fn verify_signature(key: &hmac::Key, headers: &HeaderMap, body: &[u8]) -> Result
     hmac::verify(key, body, &signature).map_err(|_| BAD_SIGNATURE)
 }
 
-// verus-boundary 1b8aea6918b63323efe7be34fecdb9f0021f8257736b9a675b5de0f0e8cd400d Verifies the incoming GitHub HMAC, deserializes the event and dispatches the signed workflow or pull to its registered repository.
+// verus-boundary 209a6b7a8ad24a52209c23d8459b289df5db891572f8ca222de6428c2627ed07 Verifies the GitHub HMAC, supplies decoded workflow fields to skipped_source_review_wakeup and dispatches to the repository's existing inbox.
 async fn webhook(State(app): State<App>, headers: HeaderMap, body: Bytes) -> Result<StatusCode> {
     if body.len() > MAX_WORKFLOW_BODY {
         return Err(ApiError(StatusCode::PAYLOAD_TOO_LARGE, "payload_too_large"));
@@ -630,10 +631,24 @@ async fn webhook(State(app): State<App>, headers: HeaderMap, body: Bytes) -> Res
     let capture_source = event.action == "in_progress"
         && run.status == "in_progress"
         && receipt::can_capture_source(run.path.as_deref(), run.event.as_deref());
-    let completed = event.action == "completed"
-        && run.status == "completed"
-        && run.conclusion.as_deref() == Some("success");
-    if !capture_source && !completed {
+    let completed = event.action == "completed" && run.status == "completed";
+    let successful = completed && run.conclusion.as_deref() == Some("success");
+    let skipped_review = policy::skipped_source_review_wakeup(
+        completed,
+        run.conclusion.as_deref() == Some("skipped"),
+        run.path.as_deref() == Some(provisioning::PROOF_WORKFLOW),
+        run.event.as_deref() == Some("pull_request_target"),
+    );
+    let review_branch = run.head_branch.as_deref().filter(|branch| {
+        branch.starts_with("feat/source-review-")
+            && ((successful
+                && matches!(
+                    run.event.as_deref(),
+                    Some("pull_request" | "pull_request_target")
+                ))
+                || skipped_review)
+    });
+    if !capture_source && !successful && review_branch.is_none() {
         return Ok(StatusCode::NO_CONTENT);
     }
     if run.id == 0
@@ -653,14 +668,6 @@ async fn webhook(State(app): State<App>, headers: HeaderMap, body: Bytes) -> Res
         return Ok(StatusCode::NO_CONTENT);
     }
 
-    let review_branch = run.head_branch.as_deref().filter(|branch| {
-        completed
-            && matches!(
-                run.event.as_deref(),
-                Some("pull_request" | "pull_request_target")
-            )
-            && branch.starts_with("feat/source-review-")
-    });
     if review_branch.is_some() || run.path.as_deref() == Some(provisioning::PUBLISH_WORKFLOW) {
         let Some(head) = run.head_sha.as_deref().filter(|head| sha(head)) else {
             return Ok(StatusCode::NO_CONTENT);
@@ -685,6 +692,7 @@ async fn webhook(State(app): State<App>, headers: HeaderMap, body: Bytes) -> Res
                 event: trigger,
             },
             review_branch,
+            skipped_review,
         );
         // The deadline applies to durable intake; provider validation runs independently.
         let accepted = tokio::time::timeout(Duration::from_secs(8), intake)

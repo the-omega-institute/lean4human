@@ -2238,6 +2238,9 @@ async fn admin_publication(scenario: PublicationPath) {
         if replace_target {
             submission["proposal"]["clauses"][0]["lean_fragment"] = json!("∀ n : Nat, (n + 0 = n)");
         }
+        if scenario == PublicationPath::SourceReview {
+            github_state.lock().await.target.stale_bound_pull = true;
+        }
         let accepted = expect(
             &restarted,
             M::POST,
@@ -2252,6 +2255,130 @@ async fn admin_publication(scenario: PublicationPath) {
             "{accepted}"
         );
         assert_eq!(accepted["stage"], "provisioning");
+        if scenario == PublicationPath::SourceReview {
+            use crate::provisioning::{PublisherWorker, VerifyPublisherInbox};
+
+            let (branch, head) = {
+                let mut mock = github_state.lock().await;
+                let (branch, head, draft) = mock.target.review_pr();
+                assert!(draft);
+                let identity = (branch.to_owned(), head.to_owned());
+                mock.target.stale_bound_pull = false;
+                mock.target.review_check_skipped = true;
+                identity
+            };
+            let skipped = json!({
+                "action":"completed", "repository":{"id":github::REPOSITORY},
+                "workflow_run":{
+                    "id":504, "run_attempt":1, "workflow_id":72, "status":"completed",
+                    "conclusion":"skipped", "path":".github/workflows/paper-proof.yml",
+                    "event":"pull_request_target", "head_branch":branch, "head_sha":head,
+                    "repository":{"id":github::REPOSITORY},
+                    "head_repository":{"id":github::REPOSITORY},
+                }
+            });
+            assert_eq!(deliver(&restarted, &skipped, "wrong-signature").await, 401);
+            let mut app_delivery = skipped.clone();
+            app_delivery["installation"] = json!({"id":20});
+            assert_eq!(
+                deliver(&restarted, &app_delivery, "test-app-webhook-key").await,
+                204
+            );
+            let mut requested = skipped.clone();
+            requested["action"] = json!("requested");
+            assert_eq!(deliver(&restarted, &requested, secret).await, 204);
+            for (field, value) in [
+                ("path", json!(".github/workflows/paper-proof.yml.bak")),
+                ("event", json!("pull_request")),
+                ("head_branch", json!("feat/ordinary-proof")),
+                (
+                    "head_branch",
+                    json!(format!("feat/source-review-{}", "0".repeat(64))),
+                ),
+                ("head_sha", json!("invalid-head")),
+                ("head_repository", json!({"id":42})),
+                ("status", json!("in_progress")),
+                ("conclusion", json!("failure")),
+            ] {
+                let mut unrelated = skipped.clone();
+                unrelated["workflow_run"][field] = value;
+                assert_eq!(
+                    deliver(&restarted, &unrelated, secret).await,
+                    204,
+                    "{field}"
+                );
+            }
+            let records = restarted.store.problems().await.unwrap();
+            let pending = || async {
+                let row = records
+                    .find_one(doc! {"_id": ObjectId::parse_str(id).unwrap()})
+                    .await
+                    .unwrap()
+                    .unwrap();
+                row.get_array("pendingPublisherRuns").unwrap().clone()
+            };
+
+            // Deliver a signed completion for the earlier packet commit on the same branch.
+            let mut old_head = skipped.clone();
+            old_head["workflow_run"]["id"] = json!(505);
+            old_head["workflow_run"]["head_sha"] = json!(github::target_tests::REVIEW_PACKET);
+            assert_eq!(deliver(&restarted, &old_head, secret).await, 202);
+            let actor = PublisherWorker::spawn(restarted.clone());
+            assert_eq!(actor.ask(VerifyPublisherInbox).await.unwrap(), None);
+            assert!(pending().await.is_empty());
+            {
+                let mut mock = github_state.lock().await;
+                assert_eq!(
+                    mock.target.review_pr(),
+                    (branch.as_str(), head.as_str(), true)
+                );
+                mock.target.stale_bound_pull = true;
+            }
+
+            assert_eq!(deliver(&restarted, &skipped, secret).await, 202);
+            let inbox = pending().await;
+            assert_eq!(inbox.len(), 1);
+            assert_eq!(
+                inbox[0].as_document().unwrap().get_str("head").unwrap(),
+                head
+            );
+            assert_eq!(actor.ask(VerifyPublisherInbox).await.unwrap(), None);
+            assert_eq!(pending().await, inbox);
+            {
+                let mut mock = github_state.lock().await;
+                assert_eq!(
+                    mock.target.review_pr(),
+                    (branch.as_str(), head.as_str(), true)
+                );
+                mock.target.stale_bound_pull = false;
+            }
+            // Consume the same persisted run once GitHub's PR read catches up.
+            assert_eq!(actor.ask(VerifyPublisherInbox).await.unwrap(), None);
+            assert!(pending().await.is_empty());
+            {
+                let mock = github_state.lock().await;
+                assert_eq!(
+                    mock.target.review_pr(),
+                    (branch.as_str(), head.as_str(), false)
+                );
+            }
+
+            // The scoped GitHub read still reports the maintenance run as skipped.
+            let mut reported_success = skipped;
+            reported_success["workflow_run"]["conclusion"] = json!("success");
+            assert_eq!(deliver(&restarted, &reported_success, secret).await, 202);
+            assert_eq!(actor.ask(VerifyPublisherInbox).await.unwrap(), None);
+            actor.stop_gracefully().await.unwrap();
+            actor.wait_for_shutdown().await;
+            {
+                let mut mock = github_state.lock().await;
+                assert_eq!(
+                    mock.target.review_pr(),
+                    (branch.as_str(), head.as_str(), false)
+                );
+                mock.target.review_check_skipped = false;
+            }
+        }
         let resumed = expect(
             &restarted,
             M::POST,
@@ -2646,7 +2773,15 @@ async fn admin_publication(scenario: PublicationPath) {
         completed["workflow_run"]["event"] = json!("pull_request_target");
         completed["workflow_run"]["path"] = json!(".github/workflows/paper-proof.yml");
         completed["workflow_run"]["head_branch"] = json!(branch);
-        github_state.lock().await.target.review_check_complete = true;
+        {
+            let mut mock = github_state.lock().await;
+            let (_, head, draft) = mock.target.review_pr();
+            assert!(!draft);
+            completed["workflow_run"]["id"] = json!(503);
+            completed["workflow_run"]["workflow_id"] = json!(72);
+            completed["workflow_run"]["head_sha"] = json!(head);
+            mock.target.review_check_complete = true;
+        }
         assert_eq!(deliver(&restarted, &completed, secret).await, 202);
         restarted
             .problem_provisioner
@@ -2662,6 +2797,12 @@ async fn admin_publication(scenario: PublicationPath) {
             .unwrap();
         let ready = expect(&restarted, M::GET, &path, &h, Value::Null, 200).await;
         assert_eq!(ready["stage"], "ready", "{ready}");
+        if scenario == PublicationPath::SourceReview {
+            let mut ordinary = completed;
+            ordinary["workflow_run"]["head_branch"] = json!("feat/ordinary-proof");
+            ordinary["workflow_run"]["conclusion"] = json!("skipped");
+            assert_eq!(deliver(&restarted, &ordinary, secret).await, 204);
+        }
         let ready_context = expect(&restarted, M::GET, &endpoint, &h, Value::Null, 200).await;
         let rejected = expect(
             &restarted,
