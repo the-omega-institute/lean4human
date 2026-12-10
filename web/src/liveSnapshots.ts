@@ -7,6 +7,10 @@ function browserSocket(path: string) {
   return new WebSocket(url)
 }
 
+export function reconnectReadDelay() {
+  return 1000 + Math.random() * 4000
+}
+
 export function subscribeJson(
   path: string, receive: (value: unknown) => void, disconnected: () => void,
   open: OpenSocket | undefined = typeof window === 'undefined' || typeof WebSocket === 'undefined' ? undefined : browserSocket,
@@ -18,7 +22,7 @@ export function subscribeJson(
 
   function retry() {
     if (stopped) return
-    timer = setTimeout(connect, retryDelay)
+    timer = setTimeout(connect, retryDelay * (0.5 + Math.random() / 2))
     retryDelay = Math.min(retryDelay * 2, 60_000)
   }
   function connect() {
@@ -136,7 +140,7 @@ export function watchPublicSnapshot<T extends { updatedAt?: string }>(
   }, () => {
     if (!streaming) return
     streaming = false
-    void refresh()
+    schedule(reconnectReadDelay())
   }, open)
   return {
     refresh,

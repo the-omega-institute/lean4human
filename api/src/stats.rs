@@ -63,16 +63,6 @@ impl PublicStats {
         }
     }
 
-    // verus-boundary 48b22eb86266c18b09aeb8dc2e9c49bc8e5128f438849260dc30cb97cd4e6fd5 Read the published hot snapshot directly for a notification-triggered HTTP read on any replica.
-    pub(crate) async fn latest_hot(&self) -> Option<Vec<u8>> {
-        self.0
-            .as_ref()?
-            .latest(FeedKind::Hot)
-            .await
-            .ok()?
-            .map(|snapshot| snapshot.bytes)
-    }
-
     // verus-boundary f234bc822c9b83b4125932318bfe6f21935e511e42e322fe1fb23f1f99a26629 Send the committed vote identifier to the shared feed and log delivery failures.
     pub(crate) async fn voted(&self, problem_id: &str) {
         if let Some(redis) = &self.0 {
@@ -205,7 +195,7 @@ impl Replica {
         Ok(())
     }
 
-    // verus-boundary d89bec5c5fd05c9ac8641fb1d4513d094cd706df57e9934742487e2ad981cd93 Claim or observe a Redis snapshot, run its authoritative source read under lease renewal, and install the committed publication.
+    // verus-boundary d4fffbc8c3ca517d3bedea672190c995dbe856397f3c662d1d9758485d6b6323 Claim or observe a Redis snapshot, run its authoritative source read under lease renewal, and install the committed publication.
     async fn sync(
         &mut self,
         app: &App,
@@ -222,12 +212,12 @@ impl Replica {
                 Ok(None)
             }
             Ok(Claim::Busy(remaining, failed)) => {
-                if self.installed.is_none() || failed {
-                    match redis.latest(kind).await {
-                        Ok(Some(snapshot)) => self.receive(app, kind, &snapshot).await?,
-                        Ok(None) if failed => Self::failed(app, kind),
-                        _ => (),
-                    }
+                // The lease covers the next build. The last completed publication
+                // may already be newer than this replica's installed version.
+                match redis.latest(kind).await {
+                    Ok(Some(snapshot)) => self.receive(app, kind, &snapshot).await?,
+                    Ok(None) if failed => Self::failed(app, kind),
+                    _ => (),
                 }
                 Ok(Some(remaining.max(Duration::from_millis(100))))
             }
@@ -368,6 +358,75 @@ mod namespace_tests {
     use uuid::Uuid;
 
     #[tokio::test]
+    #[ignore = "requires TEST_MONGODB_URI and TEST_REDIS_URL"]
+    async fn busy_reader_installs_previous_publication_before_next_lease_releases() {
+        use crate::auth::tests::{browser, defaults, mongo_fixture};
+        use crate::test_http::{expect, public_stats::enable_redis};
+        use axum::http::{HeaderMap, Method};
+        use mongodb::bson::{doc, Document};
+        use serde_json::Value;
+
+        let (mut env, db) = mongo_fixture().await;
+        enable_redis(&mut env);
+        let app = crate::Application::new(defaults(), &env).await.unwrap();
+        let redis = app.public_stats.redis().unwrap();
+        let mut reader = Replica::default();
+        let kind = FeedKind::Hot;
+        let catalog = db.collection::<Document>("proofProblems");
+        let id = "L4H-20261202-120105-ABCD-LiveLease";
+        let path = "/api/v1/problems/hot";
+        let guest = HeaderMap::new();
+
+        catalog
+            .insert_one(
+                doc! {"problemId": id, "stage":"ready", "title":"Published problem",
+                "tags":[], "subjects":[]},
+            )
+            .await
+            .unwrap();
+        reader.sync(&app, &redis, kind).await.unwrap();
+        reader.sync(&app, &redis, kind).await.unwrap();
+        let first = redis.latest(kind).await.unwrap().unwrap();
+        assert_eq!(
+            expect(&app, Method::GET, path, &guest, Value::Null, 200).await["problems"][0]
+                ["voteCount"],
+            0
+        );
+
+        let voter = browser(&app, "voter-during-lease", None);
+        expect(
+            &app,
+            Method::PUT,
+            &format!("/api/v1/problems/{id}/vote"),
+            &voter,
+            Value::Null,
+            204,
+        )
+        .await;
+        let Claim::Build(next) = redis.claim(kind).await.unwrap() else {
+            panic!("expected second build lease")
+        };
+        let rows = votes::build_shared(&app, None).await.unwrap();
+        assert!(redis.publish(&next, &rows).await.unwrap());
+        redis.invalidate(kind).await.unwrap();
+        let Claim::Build(held) = redis.claim(kind).await.unwrap() else {
+            panic!("expected third build lease")
+        };
+        reader.sync(&app, &redis, kind).await.unwrap();
+        assert!(redis.renew(&held).await.unwrap());
+        let second = expect(&app, Method::GET, path, &guest, Value::Null, 200).await;
+        assert_eq!(second["problems"][0]["problemId"], id);
+        assert_eq!(second["problems"][0]["voteCount"], 1);
+        reader.receive(&app, kind, &first).await.unwrap();
+        assert_eq!(
+            expect(&app, Method::GET, path, &guest, Value::Null, 200).await,
+            second
+        );
+        redis.clear_fixture(kind).await;
+        db.drop().await.unwrap();
+    }
+
+    #[tokio::test]
     #[ignore = "requires TEST_REDIS_URL"]
     async fn organizations_with_same_database_cannot_read_each_others_snapshots() {
         let mut env = Settings::default();
@@ -383,11 +442,29 @@ mod namespace_tests {
         };
         assert!(redis.publish(&ticket, b"public-in-a").await.unwrap());
         assert_eq!(
-            peer.latest_hot().await.as_deref(),
+            peer.redis()
+                .unwrap()
+                .latest(FeedKind::Hot)
+                .await
+                .unwrap()
+                .as_ref()
+                .map(|s| s.bytes.as_slice()),
             Some(b"public-in-a".as_slice())
         );
-        assert!(other.latest_hot().await.is_none());
-        assert!(personal.latest_hot().await.is_none());
+        assert!(other
+            .redis()
+            .unwrap()
+            .latest(FeedKind::Hot)
+            .await
+            .unwrap()
+            .is_none());
+        assert!(personal
+            .redis()
+            .unwrap()
+            .latest(FeedKind::Hot)
+            .await
+            .unwrap()
+            .is_none());
         redis.clear_fixture(FeedKind::Hot).await;
     }
 }

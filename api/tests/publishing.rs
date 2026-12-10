@@ -3869,14 +3869,13 @@ async fn exercise_public_stats(
         Replica::without_subscriber(alternate)
     );
     let mut ledger = b.subscribe("/api/v1/problems/overview/live").await;
-    let mut hot = b.subscribe("/api/v1/problems/hot/live").await;
-    let mut notified = h.clone();
-    notified.insert("x-chrono-hot-update", "1".parse().unwrap());
+    let mut hot_zh = b.subscribe("/api/v1/problems/hot/live?locale=zh").await;
+    let mut hot_en = b.subscribe("/api/v1/problems/hot/live?locale=en").await;
     let lookup = |rows: &[Value]| rows.iter().find(|p| p["problemId"] == id).cloned();
     visible(Instant::now(), "initial publication views", async {
         tokio::join!(
             snapshot(&mut ledger, |v| v["totalProblems"] == 1),
-            hot_read(&mut hot, &c, "zh", |rows| rows.len() == 1
+            hot_read(&mut hot_zh, |rows| rows.len() == 1
                 && lookup(rows).is_none())
         );
     })
@@ -3904,18 +3903,17 @@ async fn exercise_public_stats(
         ),
         visible(
             committed,
-            "publish -> Chinese hot C",
-            hot_read(&mut hot, &c, "zh", |rows| lookup(rows)
-                .is_some_and(
-                    |p| p["title"] == "两段路程与位移" && p["voteCount"] == 0
-                ))
+            "publish -> Chinese hot B",
+            hot_read(&mut hot_zh, |rows| lookup(rows).is_some_and(|p| p["title"]
+                == "两段路程与位移"
+                && p["voteCount"] == 0))
         )
     );
     let vote_path = format!("/api/v1/problems/{id}/vote");
     a.request(M::PUT, &vote_path, h, Value::Null, 204).await;
     let committed = Instant::now();
-    visible(committed, "vote -> anonymous C + personal B", async {
-        hot_read(&mut hot, &c, "zh", |rows| {
+    visible(committed, "vote -> anonymous + personal B", async {
+        hot_read(&mut hot_zh, |rows| {
             lookup(rows).is_some_and(|p| p["voteCount"] == 1 && p["voted"] == false)
         })
         .await;
@@ -3923,7 +3921,7 @@ async fn exercise_public_stats(
             .request(
                 M::GET,
                 "/api/v1/problems/hot?locale=en",
-                &notified,
+                h,
                 Value::Null,
                 200,
             )
@@ -3954,8 +3952,8 @@ async fn exercise_public_stats(
     let committed = Instant::now();
     visible(
         committed,
-        "metadata -> English hot C",
-        hot_read(&mut hot, &c, "en", |rows| {
+        "metadata -> English hot B",
+        hot_read(&mut hot_en, |rows| {
             lookup(rows).is_some_and(|p| p["title"] == "New public title" && p["voteCount"] == 1)
         }),
     )
@@ -3979,12 +3977,13 @@ async fn exercise_public_stats(
         ),
         visible(
             committed,
-            "withdrawal -> hot C",
-            hot_read(&mut hot, &c, "en", |rows| lookup(rows).is_none())
+            "withdrawal -> hot B",
+            hot_read(&mut hot_en, |rows| lookup(rows).is_none())
         )
     );
     ledger.close(None).await.unwrap();
-    hot.close(None).await.unwrap();
+    hot_zh.close(None).await.unwrap();
+    hot_en.close(None).await.unwrap();
     tokio::join!(a.stop(), b.stop(), c.stop());
 }
 

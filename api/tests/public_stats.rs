@@ -2,7 +2,7 @@
 use crate::{live::tests::Client, App, Settings};
 use axum::http::{HeaderMap, Method};
 use futures_util::StreamExt;
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::time::Duration;
 use std::{future::Future, net::SocketAddr};
 use tokio::{net::TcpListener, sync::oneshot, task::JoinHandle, time::Instant};
@@ -120,29 +120,11 @@ pub(crate) async fn snapshot(socket: &mut Client, matches: impl Fn(&Value) -> bo
 
 pub(crate) async fn hot_read(
     socket: &mut Client,
-    reader: &Replica,
-    locale: &str,
     matches: impl Fn(&[Value]) -> bool,
 ) -> Vec<Value> {
-    loop {
-        snapshot(socket, |v| v == &json!({"type": "invalidate"})).await;
-        let response = reader
-            .http
-            .get(format!(
-                "http://{}/api/v1/problems/hot?locale={locale}",
-                reader.address
-            ))
-            .header("x-chrono-hot-update", "1")
-            .send()
-            .await
-            .unwrap();
-        if response.status().as_u16() == 503 {
-            continue;
-        }
-        let reply: Value = response.error_for_status().unwrap().json().await.unwrap();
-        let rows = reply["problems"].as_array().unwrap();
-        if matches(rows) {
-            return rows.clone();
-        }
-    }
+    let reply = snapshot(socket, |v| {
+        v["problems"].as_array().is_some_and(|rows| matches(rows))
+    })
+    .await;
+    reply["problems"].as_array().unwrap().clone()
 }
