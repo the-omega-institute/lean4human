@@ -153,6 +153,10 @@ test('verifies the requested capacity during a rolling update with an extra API 
 
   const io = transport([[200, applied], [200, rolling], [200, applied]]);
   assert.equal((await deploy(options, manifest, io)).status, 'ready');
+  assert.deepEqual(io.calls.map(call => call.method), ['GET', 'GET', 'GET']);
+  const superseded = { ...applied, generation: applied.generation + 1 };
+  await assert.rejects(deploy(options, manifest, transport([[200, applied], [200, rolling], [200, superseded]])),
+    /target app changed/);
 
   for (const field of ['replicas', 'ready', 'updated']) {
     const incomplete = structuredClone(rolling);
