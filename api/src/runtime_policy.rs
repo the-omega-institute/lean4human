@@ -1,20 +1,6 @@
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
-/// Only anonymous successful reads of explicitly shared routes may enter an HTTP cache.
-#[cfg_attr(verus_keep_ghost, verus_spec(share => ensures
-    share == (public_route && read && !identified && status == 200 && !reserved_response),
-))]
-pub fn share_public_response(
-    public_route: bool,
-    read: bool,
-    identified: bool,
-    status: u16,
-    reserved_response: bool,
-) -> bool {
-    public_route && read && !identified && status == 200 && !reserved_response
-}
-
 /// A public snapshot becomes visible after its bytes change or its source recovers.
 #[cfg_attr(verus_keep_ghost, verus_spec(send => ensures send == (!same_payload || unavailable)))]
 pub fn publish_live_frame(same_payload: bool, unavailable: bool) -> bool {
@@ -31,6 +17,20 @@ pub fn claim_clock(now: u64, previous: u64) -> u64 {
     } else {
         previous
     }
+}
+
+/// Only anonymous successful reads of explicitly shared routes may enter an HTTP cache.
+#[cfg_attr(verus_keep_ghost, verus_spec(share => ensures
+    share == (public_route && read && !identified && status == 200 && !reserved_response),
+))]
+pub fn share_public_response(
+    public_route: bool,
+    read: bool,
+    identified: bool,
+    status: u16,
+    reserved_response: bool,
+) -> bool {
+    public_route && read && !identified && status == 200 && !reserved_response
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec)]

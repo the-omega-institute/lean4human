@@ -42,6 +42,18 @@ pub(crate) fn durable_collection(db: &Database, name: &str) -> Collection<Docume
     )
 }
 
+pub struct Store {
+    pub db: Database,
+    pub(crate) honors_projection: honors_projection::HonorsProjection,
+    pub(crate) papers: OnceCell<Collection<Document>>,
+    pub(crate) paper_draft_index: OnceCell<()>,
+    threads: OnceCell<Collection<Document>>,
+    grants: OnceCell<Collection<Document>>,
+    problems: OnceCell<Collection<Document>>,
+    proof_attempts: OnceCell<Collection<Document>>,
+    pull_work: OnceCell<Collection<Document>>,
+    proof_records: OnceCell<Collection<proofs::ProofRecord>>,
+}
 // verus-boundary 72093813090c1bc6263b4ee3652cbfc2f4549765b17df8b750e49c5f646c6a79 Parses driver options and the environment value, applying verified mongo_pool_size before the shared MongoDB client is constructed.
 pub(crate) async fn client_options(
     env: &Settings,
@@ -66,18 +78,6 @@ pub(crate) async fn client_options(
     Ok(opts)
 }
 
-pub struct Store {
-    pub db: Database,
-    pub(crate) honors_projection: honors_projection::HonorsProjection,
-    pub(crate) papers: OnceCell<Collection<Document>>,
-    pub(crate) paper_draft_index: OnceCell<()>,
-    threads: OnceCell<Collection<Document>>,
-    grants: OnceCell<Collection<Document>>,
-    problems: OnceCell<Collection<Document>>,
-    proof_attempts: OnceCell<Collection<Document>>,
-    pull_work: OnceCell<Collection<Document>>,
-    proof_records: OnceCell<Collection<proofs::ProofRecord>>,
-}
 impl Store {
     // verus-boundary 33c231635a4cf82aa2036c405e88cba35053568b973ad8bca4684e329d94c60d Parses MongoDB settings and applies configured_database to resolve the explicit or URI database before constructing the portal collections.
     pub async fn new(env: &Settings) -> std::result::Result<Self, Box<dyn Error>> {
