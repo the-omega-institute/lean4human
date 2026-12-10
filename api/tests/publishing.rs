@@ -2308,6 +2308,21 @@ async fn admin_publication(scenario: PublicationPath) {
                     "{field}"
                 );
             }
+            // Other passing PR checks provide no source-admission evidence.
+            for (path, trigger) in [
+                (".github/workflows/file-checks.yml", "pull_request"),
+                (".github/workflows/paper-proof.yml", "pull_request"),
+                (
+                    ".github/workflows/pr-conventions.yml",
+                    "pull_request_target",
+                ),
+            ] {
+                let mut unrelated = skipped.clone();
+                unrelated["workflow_run"]["path"] = json!(path);
+                unrelated["workflow_run"]["event"] = json!(trigger);
+                unrelated["workflow_run"]["conclusion"] = json!("success");
+                assert_eq!(deliver(&restarted, &unrelated, secret).await, 204);
+            }
             let records = restarted.store.problems().await.unwrap();
             let pending = || async {
                 let row = records
