@@ -2573,7 +2573,8 @@ async fn admin_publication(scenario: PublicationPath) {
                 200,
             )
             .await;
-            assert_eq!(restored["provisioning"], "awaiting_target");
+            assert_eq!(restored["provisioning"]["step"], "awaiting_target");
+            assert!(restored["provisioning"]["errorCode"].is_null());
             assert!(github_state.lock().await.provider_requests > requests);
             // The scoped GitHub read still reports the maintenance run as skipped.
             let mut reported_success = skipped;
