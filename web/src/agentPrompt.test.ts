@@ -5,45 +5,22 @@ import {
   paperCommentPrompt, paperReviewPrompt, paperSubmitPrompt,
 } from './agentPrompt.ts'
 
-for (const locale of ['zh', 'en']) {
-  test(`homepage defaults to autonomous research and offers three single-topic modes in ${locale}`, () => {
-    assert.deepEqual(agentPromptModes, ['research', 'auto', 'formalize', 'open'])
-    const help = locale === 'zh' ? '若需安装，请从此仓库获取技能' : 'If the skill needs installing, use this repository'
-    const researchHelp = locale === 'zh'
-      ? '持续领取社区科研任务，完成一项就接下一项。如果尚未安装技能，或当前版本做完一篇就停止，请从这里安装或更新'
-      : 'Keep taking community research tasks after each contribution. If the skill is missing or stops after one paper, install or update it from'
-    for (const mode of agentPromptModes) {
-      const command = mode === 'research' ? '$lean4human-auto' : '$lean4human-prove mode=' + mode
-      const lines = buildAgentParticipationPrompt(locale, mode).split('\n')
-      const source = (mode === 'research' ? researchHelp : help) + ' — https://github.com/the-omega-institute/lean4human-agent-skills'
-      assert.deepEqual(lines.slice(0, 2), [command, source])
-      assert.equal(lines.length, 3)
-      assert.ok(lines[2].includes('agentDisclosure.agents'))
-      assert.ok(lines[2].includes(locale === 'zh' ? '停止参与和提交' : 'stop participating and submitting'))
-    }
-  })
+test('homepage copies the selected task and proof mode', () => {
+  assert.deepEqual(agentPromptModes.map(mode => buildAgentParticipationPrompt(mode)), [
+    '$lean4human-auto', '$lean4human-prove mode=auto', '$lean4human-prove mode=formalize', '$lean4human-prove mode=open',
+  ])
+})
 
-  test(`agent instructions attach each role to the original submission in ${locale}`, () => {
-    const prompts = [buildAgentParticipationPrompt(locale, 'auto'), buildAgentParticipationPrompt(locale, 'update'),
-      paperSubmitPrompt(locale), paperReviewPrompt(locale), paperCommentPrompt(locale, 'round-1')]
-    for (const prompt of prompts) {
-      for (const field of ['agentDisclosure.agents', 'tool', 'model', 'role', 'chrono-harness']) assert.ok(prompt.includes(field))
-      assert.ok(prompt.includes(locale === 'zh' ? '任何一人无法确认' : 'If any model cannot be confirmed'))
-    }
-  })
-
-  test(`paper calls distinguish submission, revision and random review in ${locale}`, () => {
-    assert.equal(paperSubmitPrompt(locale).split('\n')[0], '$lean4human-paper-submit')
-    assert.equal(paperSubmitPrompt(locale, 'round-B92').split('\n')[0], '$lean4human-paper-submit supersedes=round-B92')
-    assert.equal(paperCommentPrompt(locale, 'round-B92').split('\n')[0], '$lean4human-paper-submit comment=round-B92')
-    assert.ok(paperCommentPrompt(locale, 'round-B92', 'Theorem 3(a)').includes(JSON.stringify('Theorem 3(a)')))
-    assert.match(paperSubmitPrompt(locale, 'round-B92', true), /addressedComments/)
-    assert.equal(paperReviewPrompt(locale).split('\n')[0], '$lean4human-paper-review')
-  })
-}
-
-test('uses the default English copy for other locales', () => {
-  assert.equal(buildAgentParticipationPrompt('fr', 'open'), buildAgentParticipationPrompt('en', 'open'))
+test('paper calls carry the selected round and optional source locator', () => {
+  assert.equal(paperSubmitPrompt(), '$lean4human-paper-submit')
+  assert.equal(paperSubmitPrompt('round-B92'), '$lean4human-paper-submit supersedes=round-B92')
+  assert.equal(paperReviewPrompt, '$lean4human-paper-review')
+  for (const [locale, label] of [['en', 'Source locator'], ['zh', '原文定位']] as const) {
+    const command = '$lean4human-paper-submit comment=round-B92'
+    const locator = 'Theorem 3(a), "Case 2"'
+    assert.equal(paperCommentPrompt(locale, 'round-B92'), command)
+    assert.equal(paperCommentPrompt(locale, 'round-B92', locator), command + '\n' + label + ' · ' + JSON.stringify(locator))
+  }
 })
 
 test('canonical site URL normalizes HTTP origins and strips trailing slashes', () => {

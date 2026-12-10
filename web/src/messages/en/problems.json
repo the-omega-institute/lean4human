@@ -72,7 +72,7 @@
   "mergeCommit": "Merge commit",
   "updateAccess": "Only the author of the first accepted solution or someone with write access to the problem repository may submit a mathematical update. The leaderboard credits this problem once.",
   "unconfirmedMerge": "The first verified solution merged into the problem repository has yet to be confirmed.",
-  "updatePrompt": "Help me update the accepted solution by {author}, merged at {mergeUrl}. Check that I am the first accepted author or have write access to this repository before preparing the update. This problem already has leaderboard credit.",
+  "updatePrompt": "Accepted solution by {author}: {mergeUrl}",
   "backToStatement": "Back to statement",
   "evidenceEmpty": "No records are available for this conclusion.",
   "prBy": "PR submitted by",

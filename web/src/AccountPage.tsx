@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Activity, ArrowLeft, ArrowUpRight, ArrowRight, Copy, Fingerprint, LogIn, LogOut, Network, RefreshCw, ShieldCheck } from 'lucide-react'
+import { Activity, ArrowLeft, ArrowUpRight, ArrowRight, Fingerprint, LogIn, LogOut, Network, RefreshCw, ShieldCheck } from 'lucide-react'
 import { authNotice, cliServicePrompt, githubNotice, signInHref, type GitHubAccountStatus } from './account'
+import { SkillInvocation } from './SkillInvocation'
 import { AccountHonors } from './AccountHonors'
 import { GitHubAccount } from './GitHubAccount'
 import type { AppConfig } from './config'
@@ -9,26 +10,6 @@ import type { BrowserAccount } from './useBrowserAccount'
 import { messages, oauthSetupHref } from './messages'
 import { pageHref } from './locale'
 import type { Locale } from './locale'
-
-function CliPrompt({ prompt, copy }: { prompt: string; copy: Record<string, string> }) {
-  const [status, setStatus] = useState('')
-
-  async function copyPrompt() {
-    try {
-      await navigator.clipboard.writeText(prompt)
-      setStatus(copy.cliCopied)
-    } catch {
-      setStatus(copy.cliManual)
-    }
-  }
-
-  return <details className="cli-prompt">
-    <summary>{copy.cliTitle}</summary>
-    <textarea aria-label={copy.cliPromptLabel} value={prompt} readOnly rows={7} />
-    <button type="button" className="secondary-button" onClick={copyPrompt}><Copy size={15} />{copy.cliCopy}</button>
-    <span role="status">{status}</span>
-  </details>
-}
 
 export function Account({ config, locale, account, serviceChat, changeChat }: {
   config: AppConfig | null; locale: Locale; account: BrowserAccount; serviceChat: boolean; changeChat: () => void
@@ -157,7 +138,11 @@ export function Account({ config, locale, account, serviceChat, changeChat }: {
               <button className="secondary-button" onClick={changeChat}>{serviceChat ? copy.pageChat : copy.serviceChat}</button>
             </>}
           </>}
-          {prompt && <CliPrompt key={prompt} prompt={prompt} copy={copy} />}
+          {prompt && <details className="cli-prompt">
+            <summary>{copy.cliTitle}</summary>
+            <SkillInvocation locale={locale} prompt={prompt} label={copy.cliTitle}
+              skillLink={{ href: 'https://github.com/the-omega-institute/lean4human/blob/dev/.agents/skills/chrono-app-participate/SKILL.md', label: copy.cliSkill }} />
+          </details>}
         </div>
       </section>}
       <a className="back-link" href={pageHref(locale, 'permission-guide')}>
