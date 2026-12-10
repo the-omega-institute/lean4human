@@ -544,6 +544,29 @@ pub(crate) fn accepted_paper_check(unique: bool, faithful: bool, creates: bool) 
     unique && faithful && creates
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (repository && revision)))]
+pub(crate) fn workspace_commit_matches(repository: bool, revision: bool) -> bool {
+    repository && revision
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (path && (mode == 33188 || mode == 33261) && complete_text && length <= 1048576 && size && oid),
+))]
+pub(crate) fn workspace_blob_usable(
+    path: bool,
+    mode: u64,
+    complete_text: bool,
+    length: usize,
+    size: bool,
+    oid: bool,
+) -> bool {
+    path && (mode == 0o100644 || mode == 0o100755)
+        && complete_text
+        && length <= 1_048_576
+        && size
+        && oid
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (received == threshold && received > 0)))]
 pub(crate) fn complete_receipts(received: usize, threshold: usize) -> bool {
     received == threshold && received > 0
