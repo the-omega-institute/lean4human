@@ -105,6 +105,8 @@ jq -en --slurpfile context review-context.json --slurpfile evidence evidence.jso
 
 来源审核发现冻结稿有误且审核尚未受理时，沿用原题号。使用具备 `problem.publish` 的身份向 `POST /api/v1/admin/problems/{id}/source-correction` 提交审核入口返回的 `revision`、`sourceRevision`、`targetDigest` 和校正内容。保存原请求和固定坐标。写入中断时重放相同请求或调用原 ID 的 `/recover`。取得新原稿提交后，由原评审者用当前坐标复核内容和 Lean 摘要，再提交审核。已受理的审核沿现有维护 PR 继续。[校正字段与状态](../../../api/src/publishing-openapi.json)
 
+来源审核已受理后，题仓 CI 若在原维护 PR 的确切 head 证实冻结 Lean 目标 elaboration 失败，可通过原管理 ID 提交 `source-correction` 替换 Lean 字节。沿用原题号、仓库和维护 PR。读取新的 `revision`、`sourceRevision` 和 `targetDigest`，让独立评审者逐条核对新冻结稿、Lean 目标和原文。由其他已获 `problem.review` 权限的主体提交这份审核。若由执行替换的同一主体提交，该主体须是当前组织管理员，并亲自核对独立评审的条款、`proposal`、`audit` 及冻结坐标，然后在同一审核请求中写入 `replacementAttestation: "verified-independent-content-review"`。遇到 `target_replacement_review_conflict` 时，先回读审核坐标和状态，再核对签署主体与声明。以原维护 PR 的题仓 CI 和官网准入回执验收。[替换审核的接口约定](../../../api/src/publishing-openapi.json)
+
 编号前对比原文提问、同版定理或反例和后续解答的适用范围。例如第 10 题问所有正整数 h 时，原文对 h=2、3 的定理属于部分解答。另行核实后续引文的版本、常数和假设，在对应引文注明它实际证明的范围。检查原文反例是否已经否证完整的全称提问。[两种实际登记](https://github.com/the-omega-institute/lean4human/issues/549)
 
 首次来源审核尚未受理时，沿原题号更正登记类别。在 `source-correction` 的 `changes.attribution` 一起提交 `kind`、`authors`、`locator` 和 `priorCredit`。用 `open-question` 或 `written-result` 标明原论文是否已完整回答这项命题，写清后续解答的出处。按返回的新冻结提交核对登记、原题号和 Lean 摘要，再由独立评审者核对新稿。涉及展示引文时，使用现有元数据接口更新并回读引文。结案时核对公开题号的唯一性。[原号校正接口](../../../api/src/publishing-openapi.json) · [8292 原稿修订](https://github.com/lean4human/L4H-20261209-110754-8292-NathansonFourIntegerSumsetRangeCardinality/commit/d58c1f1dc00f1934ae6512036103816bb255d65e)
