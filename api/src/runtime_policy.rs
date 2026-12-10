@@ -1,6 +1,18 @@
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
+/// Use the event clock if the system clock has moved backwards.
+#[cfg_attr(verus_keep_ghost, verus_spec(at => ensures
+    at >= now, at >= previous, at == now || at == previous,
+))]
+pub fn claim_clock(now: u64, previous: u64) -> u64 {
+    if now > previous {
+        now
+    } else {
+        previous
+    }
+}
+
 /// Only anonymous successful reads of explicitly shared routes may enter an HTTP cache.
 #[cfg_attr(verus_keep_ghost, verus_spec(share => ensures
     share == (public_route && read && !identified && status == 200 && !reserved_response),
@@ -13,18 +25,6 @@ pub fn share_public_response(
     reserved_response: bool,
 ) -> bool {
     public_route && read && !identified && status == 200 && !reserved_response
-}
-
-/// Use the event clock if the system clock has moved backwards.
-#[cfg_attr(verus_keep_ghost, verus_spec(at => ensures
-    at >= now, at >= previous, at == now || at == previous,
-))]
-pub fn claim_clock(now: u64, previous: u64) -> u64 {
-    if now > previous {
-        now
-    } else {
-        previous
-    }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec)]
