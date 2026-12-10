@@ -173,7 +173,7 @@ pub struct Application {
     actor_network: actor_network::ActorNetwork,
 }
 impl Application {
-    // verus-boundary d6edded832d8f220701797135450dece9a68b137c73e84c84c5a51181fe080bd Builds providers, MongoDB stores and actors from environment settings, applying public_service, organization_config and separate_webhook_secrets and preserving startup-stage diagnostics.
+    // verus-boundary a2bc9bd6b3bea01ddaa8221335a33aefe849db4cc2be1d13f2759495be6ea9c6 Builds providers, MongoDB stores and actors from environment settings, applying public_service, organization_config and separate_webhook_secrets and preserving startup-stage diagnostics.
     async fn new(config: Value, env: &Settings) -> std::result::Result<App, &'static str> {
         let mut config = catalog::AppConfig::parse(config, env).map_err(|_| "app_config")?;
         let agent_service =
@@ -306,7 +306,7 @@ impl Application {
         }))
     }
 }
-// verus-boundary 08316834fc6ca61426d5854791e361701f56175c4258a090d9db15b2db53f685 Wires the portal's Axum routes, response headers, diagnostic middleware and application components into Summer.
+// verus-boundary ce9f03841d52f90e4d0f3bfece8fe84fdac94d2711fe8217152946d532141699 Wires the portal's Axum routes, response headers, diagnostic middleware and application components into Summer.
 fn register_routes(portal: &mut summer::app::AppBuilder, app: App) {
     let routes = catalog::routes()
         .route("/api/auth/nyxid/login", get(auth::login))

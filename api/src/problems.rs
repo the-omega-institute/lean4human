@@ -1508,7 +1508,7 @@ async fn evidence_page(
     ),
     responses((status = 200, description = "Published problem details for the requested identifier", body = ProblemDetail), (status = 400, description = "Invalid detail query"), (status = 404, description = "No published problem for that identifier"), (status = 503, description = "Catalog unavailable"))
 )]
-// verus-boundary 5efe103d1d3cee316754e83b9b4abd4a9d8400f095941d1270ac36a735f33bca Read a single ready problem and its evidence, then construct the localized HTTP response.
+// verus-boundary a4a9cfae5ace37f70652e2abd8c531062810d4405f20423d944675b40a5b6387 Read a single ready problem and its evidence, then construct the localized HTTP response.
 async fn detail(
     State(app): State<App>,
     Path(value): Path<String>,
@@ -1519,7 +1519,7 @@ async fn detail(
     read_detail(&app, identifiers, query, true).await.map(Json)
 }
 
-// verus-boundary ff40c0cb2f7e4532dddcdf1abfa4bb984bc24697570a4ee893199d4bca1ec198 Reuse the public ready-stage detail projection without fetching paginated evidence.
+// verus-boundary d612bf3acdef5cb37bd9ec95e62820bc268512e42726d3947ee2a7c822cb1177 Reuse the public ready-stage detail projection without fetching paginated evidence.
 pub(crate) async fn og_detail(app: &App, id: &str, locale: &'static str) -> Result<ProblemDetail> {
     read_detail(
         app,
@@ -1533,7 +1533,7 @@ pub(crate) async fn og_detail(app: &App, id: &str, locale: &'static str) -> Resu
     .await
 }
 
-// verus-boundary 260864dcd2ea32e56057a8f9a165c2cd0b5833d5ce7e069814117fcac8ca4009 Read and localize the ready-stage public catalog projection and optionally fetch evidence pages.
+// verus-boundary 5e609e1f5c31415ee20c4e6aee231efd9b177cd74034ba104a4e1e043427bd92 Read and localize the ready-stage public catalog projection and optionally fetch evidence pages.
 async fn read_detail(
     app: &App,
     identifiers: Document,

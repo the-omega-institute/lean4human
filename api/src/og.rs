@@ -82,6 +82,7 @@ struct PendingRender {
     key: Option<RenderKey>,
 }
 
+// verus-boundary 05f2ba8014fc5f12b9f655a8859ed51240bd65250ae8dd46f4f17f212d47c6d8 Acquire or recover the synchronous Tokio coordinator state lock.
 fn lock(state: &Mutex<RenderState>) -> MutexGuard<'_, RenderState> {
     state
         .lock()
@@ -89,6 +90,7 @@ fn lock(state: &Mutex<RenderState>) -> MutexGuard<'_, RenderState> {
 }
 
 impl PendingRender {
+    // verus-boundary 16dc796c24d65ccf1ece54ebca32c6db5fab232c6152ca3c309ae056aa4c22e2 Complete the shared watch reply and synchronously consume its cache slot.
     fn finish(mut self, result: ImageResult) {
         let mut state = lock(&self.state);
         let key = self.key.take().expect("a flight completes once");
@@ -103,6 +105,7 @@ impl PendingRender {
 }
 
 impl Drop for PendingRender {
+    // verus-boundary 41de9e21a575bda5e5915122640d9f13336240b4b48c75fa5d10a29f8e70b61a Close the Tokio watch channel and release its slot on task cancellation or unwind.
     fn drop(&mut self) {
         // Dropping the sender wakes every remaining waiter. No actor message is needed,
         // including when the coordinator is cancelled before it is first polled.
@@ -113,6 +116,7 @@ impl Drop for PendingRender {
 }
 
 impl OgRenderActor {
+    // verus-boundary c5633c62055464dd842d656abdcf92b53f92da2d950a6b5bd43484fd89e845d3 Initialize the actor state and the Tokio rasterization semaphore.
     pub(crate) fn new() -> Self {
         Self {
             state: Arc::new(Mutex::new(RenderState::default())),
@@ -120,6 +124,7 @@ impl OgRenderActor {
         }
     }
 
+    // verus-boundary 44b8ce619836ee3c68e705e3c897e336b470ac23da8c6a897678b613ef9b0681 Schedule the Tokio coordinator and transfer the semaphore permit to the blocking worker.
     fn start_render(
         &self,
         msg: Render,
@@ -196,6 +201,7 @@ impl RenderState {
 impl Message<Render> for OgRenderActor {
     type Reply = Result<Flight>;
 
+    // verus-boundary 1826445f9d09d34a21e2515a5ffc47cd9fa4f4c2fb2f5bd0703ff3443f3502c5 Reuse the fingerprinted PNG or Tokio watch channel and bound scheduling under capacity and deadline.
     async fn handle(&mut self, msg: Render, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
         let mut state = lock(&self.state);
         if let Some(cached) = state.cache.get_mut(&msg.key) {
@@ -215,7 +221,7 @@ impl Message<Render> for OgRenderActor {
 impl Message<InvalidatePublication> for OgRenderActor {
     type Reply = ();
 
-    // verus-boundary ae9fa527f8183397db84d2d7682c44c1c1c169ae1b5a6080c972680687b038df Remove cached publication images and contributor aggregates that may refer to the publication.
+    // verus-boundary 734d2e944e036831b175cdf386efe35991283bbc313e677a2526181e564f3c79 Remove cached publication images and contributor aggregates that may refer to the publication.
     async fn handle(&mut self, msg: InvalidatePublication, _: &mut Context<Self, ()>) {
         let affected = |key: &RenderKey| match &key.0 {
             OgCacheKey::Problem { problem_id, .. } => problem_id == &msg.0,
@@ -614,7 +620,7 @@ fn string<'a>(value: &'a Value, key: &str) -> &'a str {
     value[key].as_str().unwrap_or_default()
 }
 
-// verus-boundary 96a04bd1322a81eff862d44785d273e4eeea2dd62f2fb3059a003ba21406a9e6 Select the original literature byline and its associated reference, or the existing source fallback.
+// verus-boundary 64bfb82a49f3000518492dca8fa79ff1372b1856a157d2501ec9ebb0917d42d3 Select the original literature byline and its associated reference, or the existing source fallback.
 fn literature(problem: &Value, zh: bool) -> String {
     let origin = &problem["literature"]["origin"];
     let source = string(problem, "source").trim();

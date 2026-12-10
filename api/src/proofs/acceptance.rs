@@ -31,7 +31,7 @@ impl Registration {
 
     // A review may replace only the exact prior pointer it read for this frozen target.
     // Ordinary writes only fill a missing pointer or confirm the same solution.
-    // verus-boundary 201e2d837846e7eed279df0f10ce3e221efaa47cf1d8850a960a5525cecccf76 Conditionally binds the accepted MongoDB proof and invalidates honors and ledger views when the write changes its pointer.
+    // verus-boundary 44e871674a31dc43411f7686865ed3e61881d514b269c0b14127edc67783c76e Conditionally binds the accepted MongoDB proof and invalidates honors and ledger views when the write changes its pointer.
     async fn store_first_solution(
         &self,
         app: &App,
