@@ -186,14 +186,16 @@ async fn maintenance_run(
         .cloned())
 }
 
-// verus-boundary 79e83338e5f8b6abfdcc3a8d525a5b42a9230fb1649e38a0a643a3aa56d62577 Decodes shared repository, workflow, head and event identity for maintenance admission and failure checks.
+// verus-boundary 2161e849519d5fd102a7b00e597536e8150ac03ea903413bdec3c1e9bd5d5b6b Decodes shared repository, workflow, head and event identity for maintenance admission and failure checks.
 fn maintenance_run_matches(run: &Value, repo: &Repository, head: &str, branch: &str) -> bool {
-    run["repository"]["id"] == repo.id
-        && run["head_repository"]["id"] == repo.id
-        && run["path"] == PROOF_WORKFLOW
-        && run["head_sha"] == head
-        && run["head_branch"] == branch
-        && run["event"] == "pull_request_target"
+    crate::repository_policy::maintenance_run_matches(
+        run["repository"]["id"] == repo.id,
+        run["head_repository"]["id"] == repo.id,
+        run["path"] == PROOF_WORKFLOW,
+        run["head_sha"] == head,
+        run["head_branch"] == branch,
+        run["event"] == "pull_request_target",
+    )
 }
 
 // verus-boundary eacd53979326aff0f96bb2cfe81c9cd6897506d64b74c0616410eaf874f913cd Reads the attempt jobs for the repository-scoped workflow run used by both admission and failed review recovery.

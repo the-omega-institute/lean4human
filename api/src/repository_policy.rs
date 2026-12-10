@@ -142,6 +142,38 @@ pub(crate) fn hold_initial_probe(
     scheduled && ((failed && automatic) || (!failed && due > now))
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (repository && head_repository && workflow && head && branch && pull_target),
+))]
+pub(crate) fn maintenance_run_matches(
+    repository: bool,
+    head_repository: bool,
+    workflow: bool,
+    head: bool,
+    branch: bool,
+    pull_target: bool,
+) -> bool {
+    repository && head_repository && workflow && head && branch && pull_target
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(same => ensures same == (review && repository)))]
+pub(crate) fn review_wait_registration(review: bool, repository: bool) -> bool {
+    review && repository
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(same => ensures
+    same == (registered && saved_pull == pull && base && head),
+))]
+pub(crate) fn review_wait_candidate(
+    registered: bool,
+    saved_pull: i64,
+    pull: i64,
+    base: bool,
+    head: bool,
+) -> bool {
+    registered && saved_pull == pull && base && head
+}
+
 /// The elected Mongo worker owns every deadline for a bound review. Unscheduled papers proceed.
 #[cfg_attr(verus_keep_ghost, verus_spec(hold => ensures
     hold == (paper_delivery && same_review),
