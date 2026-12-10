@@ -2,16 +2,16 @@ import { useLayoutEffect, useRef, useState } from 'react'
 import { Activity, BookOpen, CircleUserRound, Fingerprint, LogIn, LogOut, Network, RefreshCw, ShieldCheck } from 'lucide-react'
 import { signInHref } from './account'
 import type { BrowserSession } from './account'
-import { HeaderMenu } from './HeaderMenu'
+import { HeaderMenu, type HeaderMenus } from './HeaderMenu'
 import { pageHref } from './locale'
 import type { Locale } from './locale'
 import { messages, oauthSetupHref } from './messages'
 import type { BrowserAccount } from './useBrowserAccount'
 
-export function AccountMenu({ account, label, locale, page, atService, showService = true, onOpenChange }: {
+export function AccountMenu({ account, label, locale, page, atService, showService = true, menus }: {
   account: BrowserAccount; label: string; locale: Locale
   page: string; atService: boolean; showService?: boolean
-  onOpenChange: (open: boolean) => void
+  menus: HeaderMenus
 }) {
   const atActivity = page === 'account/agent-activity'
   const copy = messages(locale, 'account')
@@ -60,7 +60,7 @@ export function AccountMenu({ account, label, locale, page, atService, showServi
     action = <a href={oauthSetupHref(locale)} target="_blank" rel="noreferrer"><BookOpen size={18} aria-hidden="true" />{copy.setup}</a>
   }
 
-  return <HeaderMenu className="account-menu" label={identity ? [label, identity].join(', ') : label} onOpenChange={onOpenChange} summary={<>
+  return <HeaderMenu name="account" menus={menus} className="account-menu" label={identity ? [label, identity].join(', ') : label} summary={<>
     <CircleUserRound className="account-symbol" size={19} aria-hidden="true" />
     <span className="account-trigger-label">{identity ? <bdi translate="no">{identity}</bdi> : label}</span>
   </>}>

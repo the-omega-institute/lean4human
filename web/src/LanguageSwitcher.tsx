@@ -1,9 +1,10 @@
 import { Check, Globe2 } from 'lucide-react'
-import { HeaderMenu } from './HeaderMenu'
+import { HeaderMenu, type HeaderMenus } from './HeaderMenu'
 import { languageLocation, locales } from './locale'
 import type { Locale } from './locale'
 
-export function LanguageSwitcher({ locale, label, onSelect }: {
+export function LanguageSwitcher({ locale, label, onSelect, menus }: {
+  menus: HeaderMenus
   locale: Locale
   label: string
   onSelect: (code: Locale) => void
@@ -11,7 +12,7 @@ export function LanguageSwitcher({ locale, label, onSelect }: {
   const selected = locales.find(item => item.code === locale)
   const currentUrl = new URL(location.href)
 
-  return <HeaderMenu className="language-selector" label={[label, selected?.label].join(', ')} summary={<>
+  return <HeaderMenu name="language" menus={menus} className="language-selector" label={[label, selected?.label].join(', ')} summary={<>
     <Globe2 size={16} aria-hidden="true" />
     <span className="language-name" lang={locale}>{selected?.label}</span>
   </>}>
