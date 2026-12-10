@@ -76,7 +76,9 @@ pub(crate) struct TargetMock {
     overwrite_branch: bool,
     published: bool,
     pub(crate) invalid_asset: bool,
-    substituted_workflow: Option<&'static str>,
+    substituted_file: Option<&'static str>,
+    environment_queries: usize,
+    environment_contents_gets: usize,
     pub(crate) invalid_publisher: bool,
     pub(crate) unprotected: bool,
     permission_denied: bool,
@@ -380,10 +382,10 @@ impl TargetMock {
 
     fn contents_at(&self, file: &str, revision: &str) -> Option<Vec<u8>> {
         match (file, revision) {
-            (WORKFLOW, ADMITTED) if self.substituted_workflow == Some(WORKFLOW) => {
+            (WORKFLOW, ADMITTED) if self.substituted_file == Some(WORKFLOW) => {
                 Some(include_bytes!("fixtures/mathesis/review-paper-proof.yml").to_vec())
             }
-            (PUBLISHER, ADMITTED) if self.substituted_workflow == Some(PUBLISHER) => {
+            (PUBLISHER, ADMITTED) if self.substituted_file == Some(PUBLISHER) => {
                 Some(include_bytes!("fixtures/mathesis/review-paper-publish.yml").to_vec())
             }
             (MANUSCRIPT, INITIAL_COMMIT) => Some(TEMPLATE_GUIDE.to_vec()),
@@ -411,6 +413,7 @@ impl TargetMock {
             (PUBLISHER, ADMITTED) => {
                 Some(include_bytes!("fixtures/mathesis/staged-paper-publish.yml").to_vec())
             }
+            (_, ADMITTED) if self.substituted_file == Some(file) => Some(b"changed".to_vec()),
             (_, ADMITTED) if file.starts_with("lean/environment/") => Some(
                 file.strip_prefix("lean/environment/")
                     .unwrap()
@@ -465,10 +468,21 @@ impl TargetMock {
             assert_eq!(vars["owner"], "lean4human");
             assert_eq!(vars["name"], name.as_str());
             let paths = ["first", "second", "third"].map(|alias| vars[alias].as_str().unwrap());
+            let environment = paths
+                == [
+                    "lean/environment/lake-manifest.json",
+                    "lean/environment/lakefile.toml",
+                    "lean/environment/lean-toolchain",
+                ];
+            if environment {
+                assert_eq!(revision, ADMITTED);
+                self.environment_queries += 1;
+            }
             assert!(
                 paths == [REGISTRY, ANSWERS[0], ANSWERS[1]]
                     || paths == [PROPOSAL, AUDIT, TARGET]
                     || paths == [TARGET, PROPOSAL, AUDIT]
+                    || environment
             );
             if paths == [PROPOSAL, AUDIT, TARGET] {
                 self.review_packet_queries += 1;
@@ -949,6 +963,9 @@ impl TargetMock {
             return Json(json!({"sha":tree,"truncated":false,"tree":entries})).into_response();
         }
         if let Some(file) = path.strip_prefix("contents/") {
+            if file.starts_with("lean/environment/") {
+                self.environment_contents_gets += 1;
+            }
             if matches!(file, INPUT_LEAN | INPUT_README) {
                 self.preparation_contents_reads += 1;
             }
@@ -1723,15 +1740,21 @@ async fn readback_requires_matching_target_and_authenticated_admission() {
     fixture.service().resume(fixture.id).await.unwrap();
     fixture.assert_waiting_target().await;
     fixture.mock.lock().await.target.publish_elaboration();
-    for workflow in [WORKFLOW, PUBLISHER] {
-        fixture.mock.lock().await.target.substituted_workflow = Some(workflow);
+    for file in [
+        WORKFLOW,
+        PUBLISHER,
+        "lean/environment/lake-manifest.json",
+        "lean/environment/lakefile.toml",
+        "lean/environment/lean-toolchain",
+    ] {
+        fixture.mock.lock().await.target.substituted_file = Some(file);
         let status = fixture.service().resume(fixture.id).await.unwrap();
         assert_eq!(failure(&status), FailureCode::TargetAdmissionConflict);
         assert!(!fixture.saved().await.contains_key("target"));
     }
     {
         let mut mock = fixture.mock.lock().await;
-        mock.target.substituted_workflow = None;
+        mock.target.substituted_file = None;
         mock.target.invalid_asset = true;
     }
     let status = fixture.service().resume(fixture.id).await.unwrap();
@@ -1767,7 +1790,13 @@ async fn readback_requires_matching_target_and_authenticated_admission() {
         mock.proof_ruleset = None;
         mock.lose_rule_response = true;
     }
+    let before = fixture.mock.lock().await.target.environment_queries;
     let (result, logs) = crate::logging::tests::capture(fixture.service().resume(fixture.id)).await;
+    {
+        let mock = fixture.mock.lock().await;
+        assert_eq!(mock.target.environment_contents_gets, 0);
+        assert_eq!(mock.target.environment_queries - before, 1);
+    }
     let status = result.unwrap();
     let ready: Vec<_> = logs
         .iter()
