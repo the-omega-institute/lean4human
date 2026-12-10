@@ -240,7 +240,7 @@ async fn complete(app: &App, key: &Document, id: &str, response: Response) -> Re
     Response::from_parts(parts, Body::from(body))
 }
 
-// verus-boundary 6b1d334b38bfa4bb66c1bf616e3d060918eb4de2d6fb126828ab41be7d526c54 Strips the server-only handle from incoming headers, decodes the inline HTTP envelope, scopes its authenticated MongoDB write and returns the business response.
+// verus-boundary c67e6d755ae6cd1cbb77191db29771ee9f9bff67e05bd375bd53f2557f874d1c Strips the server-only handle from incoming headers, decodes the inline HTTP envelope, scopes its authenticated MongoDB write and returns the business response.
 pub(super) async fn submission(State(app): State<App>, mut req: Request, next: Next) -> Response {
     req.headers_mut().remove(REQUEST_CONTEXT);
     let method = req.method().clone();
@@ -260,6 +260,12 @@ pub(super) async fn submission(State(app): State<App>, mut req: Request, next: N
     ) {
         return next.run(req).await;
     }
+    // Proof merge and reconciliation validate that their native command body has zero bytes.
+    let empty_proof_command = matches!(
+        template,
+        "/api/v1/admin/problems/{problemId}/proof-attempts/{run}/{attempt}/merge"
+            | "/api/v1/admin/problems/{problemId}/accepted-solution/reconcile"
+    );
     let area = format!("{method} {template}");
     let machine = auth::proxy_request(req.headers());
     let (mut parts, body) = req.into_parts();
@@ -277,7 +283,15 @@ pub(super) async fn submission(State(app): State<App>, mut req: Request, next: N
             .run(Request::from_parts(parts, Body::from(bytes)))
             .await;
     }
-    let business = if supplied.is_some() {
+    let business = if supplied.is_some()
+        && empty_proof_command
+        && json
+            .as_ref()
+            .and_then(Value::as_object)
+            .is_some_and(|map| map.is_empty())
+    {
+        axum::body::Bytes::new()
+    } else if supplied.is_some() {
         axum::body::Bytes::from(serde_json::to_vec(&json).expect("JSON document"))
     } else {
         bytes

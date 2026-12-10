@@ -1466,7 +1466,11 @@ async fn proof_merge_reconciles_the_original_request_without_sending_it_twice() 
     assert_eq!(writes.load(Ordering::Relaxed), 1);
     // Initial state, candidate recheck, guarded write precondition, then uncertain-write readback.
     assert_eq!(pull_reads.load(Ordering::Relaxed), 4);
-    assert_eq!(send(3, Body::empty()).await.0, StatusCode::CONFLICT);
+    let attached = json!({"agentDisclosure":{"agents":[{"tool":"test","model":"fixture-v1","role":"reconcile the verified merge"}]}});
+    assert_eq!(
+        send(3, Body::from(attached.to_string())).await.0,
+        StatusCode::CONFLICT
+    );
     assert_eq!(
         send(2, Body::empty()).await.0,
         StatusCode::SERVICE_UNAVAILABLE
