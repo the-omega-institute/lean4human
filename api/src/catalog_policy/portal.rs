@@ -93,9 +93,19 @@ pub(crate) fn next_ballot_count(last: i64) -> Option<i64> {
     }
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (observed && same_stamp)))]
-pub(crate) fn profile_cache_hit(observed: bool, same_stamp: bool) -> bool {
-    observed && same_stamp
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (same_stamp && unexpired)))]
+pub(crate) fn profile_cache_hit(same_stamp: bool, unexpired: bool) -> bool {
+    same_stamp && unexpired
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (same_stamp && latest_load && unexpired)))]
+pub(crate) fn profile_cache_admit(same_stamp: bool, latest_load: bool, unexpired: bool) -> bool {
+    same_stamp && latest_load && unexpired
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (same_receipt && landed && same_target)))]
+pub(crate) fn profile_work_current(same_receipt: bool, landed: bool, same_target: bool) -> bool {
+    same_receipt && landed && same_target
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(accept => ensures accept == (count as int + 1 <= 3)))]
@@ -573,4 +583,23 @@ pub(crate) fn inline_field(
 #[cfg_attr(verus_keep_ghost, verus_spec(valid => ensures valid == (1 <= rows <= 32)))]
 pub(crate) fn inline_roster(rows: usize) -> bool {
     (1..=32).contains(&rows)
+}
+
+/// Only a complete, current-window generation produced by managed writers is readable.
+#[cfg_attr(verus_keep_ghost, verus_spec(ready => ensures ready == (
+    0 < floor && floor <= revision && managed == revision && pending == 0 && window == current_window
+)))]
+pub(crate) fn honors_projection_ready(
+    floor: i64,
+    revision: i64,
+    managed: i64,
+    pending: i64,
+    window: i64,
+    current_window: i64,
+) -> bool {
+    floor > 0
+        && floor <= revision
+        && managed == revision
+        && pending == 0
+        && window == current_window
 }

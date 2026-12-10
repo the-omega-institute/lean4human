@@ -160,11 +160,11 @@ impl SnapshotSource for ContributorSource {
 }
 
 impl ContributorSource {
-    // verus-boundary b87c80d3cf65d3c6d293084aff068958f93f70eee4d3901e3788af2f12adfa79 Read the catalog from MongoDB under a deadline and construct the dated leaderboard snapshot.
+    // verus-boundary 406f9d2c46b1ee8122b1462986002727e52962617c89e4d212c117369a6ca28a Read the catalog from MongoDB under a deadline and construct the dated leaderboard snapshot.
     async fn compute(store: &store::Store, at: DateTime) -> Result<Arc<Leaderboard>> {
         let updated_at = at.try_to_rfc3339_string().map_err(|_| BAD_DATA)?;
         let rows = tokio::time::timeout(Duration::from_secs(8), async {
-            let stamp = honors_projection::stamp(store, "0").await.ok().flatten();
+            let stamp = honors_projection::stamp(store).await.ok().flatten();
             match store.honors_projection.read(store, None, stamp).await {
                 Some(rows) => Ok(rows),
                 None => proofs::project_catalog(store, true).await,

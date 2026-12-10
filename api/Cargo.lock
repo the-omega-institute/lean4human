@@ -710,6 +710,7 @@ dependencies = [
  "casbin",
  "chrono-kameo-es",
  "futures-util",
+ "hashlink 0.10.0",
  "jsonwebtoken",
  "kameo",
  "libp2p",
