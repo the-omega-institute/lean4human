@@ -64,6 +64,7 @@ pub(crate) struct TargetMock {
     readback_delays: VecDeque<Duration>,
     unrelated_readback: bool,
     changed_readback_target: bool,
+    preparation_contents_reads: usize,
     pub(crate) lose_correction_response: bool,
     correction_message: Option<String>,
     correction_paths: Vec<String>,
@@ -907,14 +908,37 @@ impl TargetMock {
                     }
                 }
             }
-            return Json(
-                json!({"sha":tree,"truncated":false,"tree":files.into_iter().map(
-                |(path,(mode,kind))| json!({"path":path,"mode":mode,"type":kind})
-            ).collect::<Vec<_>>()}),
-            )
-            .into_response();
+            let revision = if initial {
+                INITIAL_COMMIT
+            } else if tree == BACKFILLED_TREE {
+                BACKFILLED
+            } else {
+                self.head()
+            };
+            let entries = files
+                .into_iter()
+                .map(|(path, (mode, kind))| {
+                    let oid = if kind == "blob" {
+                        let bytes = self.contents_at(path, revision).unwrap();
+                        let header = format!("blob {}\0", bytes.len());
+                        let object = [header.as_bytes(), &bytes].concat();
+                        ring::digest::digest(&ring::digest::SHA1_FOR_LEGACY_USE_ONLY, &object)
+                            .as_ref()
+                            .iter()
+                            .map(|byte| format!("{byte:02x}"))
+                            .collect()
+                    } else {
+                        PINNED_TREE.to_owned()
+                    };
+                    json!({"path":path,"mode":mode,"type":kind,"sha":oid})
+                })
+                .collect::<Vec<_>>();
+            return Json(json!({"sha":tree,"truncated":false,"tree":entries})).into_response();
         }
         if let Some(file) = path.strip_prefix("contents/") {
+            if matches!(file, INPUT_LEAN | INPUT_README) {
+                self.preparation_contents_reads += 1;
+            }
             assert!(matches!(
                 auth,
                 "Bearer mock-installation-token" | "Bearer mock-target-read-token"
@@ -1250,6 +1274,7 @@ async fn registered_target_recovers_lost_receipt_and_rejects_changed_lean() {
     {
         let mut mock = fixture.mock.lock().await;
         mock.target.assert_registered(LEAN);
+        assert_eq!(mock.target.preparation_contents_reads, 0);
         assert_eq!(mock.target.mutations, 2);
         let manifest: Value = serde_json::from_slice(&mock.target.rebound[REGISTRY]).unwrap();
         assert_eq!(manifest["targets"][ID]["kind"], "written-result");
