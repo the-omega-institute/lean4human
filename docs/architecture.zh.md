@@ -18,9 +18,7 @@ Browser
 |                               +-- Login and roles --> NyxID
 |                               +-- Grants and discussions --> MongoDB
 |                               +-- Signed proxy assertions
-|                                   +-- ReplayGuard (Kameo, per process)
-|                                       +-- EventStore --> MongoDB (default) or Redis Streams
-|                                       +-- StateStore --> MongoDB (snapshots)
+|                                   +-- Scoped assertion key --> Redis (AOF) or MongoDB
 |
 +-- Nyx Assistant SDK
     +-- Authorization --> NyxID
@@ -49,9 +47,9 @@ API 读取 `APP_CONFIG_PATH`（默认 `../app.config.json`）和部署环境，�
 
 ### ReplayGuard
 
-每个 API 进程按已配置的代理服务启动 ReplayGuard。同一签发方、受众和服务 ID 的三个 actor 打开同一条持久事件流。两个 actor 同时以相同版本追加事件时，chrono-kameo-es v0.5.1 会读取胜出的事件，在新状态上重新判断命令。同一份新断言只会有一个请求成功。重启的 actor 从共享快照和后续事件恢复。[actor 实现](../api/src/replay.rs) · [HTTP 与恢复测试](../api/tests/behavior.rs) · [订单示例](https://github.com/ChronoAIProject/chrono-kameo-es/blob/v0.5.1/examples/order.rs)
+签名、受众和时间校验通过后，API 在共享存储中原子领取该范围内的断言编号。不同编号可以并行领取。Redis 使用带到期时间的独立键和 AOF 确认。MongoDB 使用唯一键和多数派日志写入。副本重启后直接查询同一存储。旧事件流只在版本切换期间参与双重领取。[领取实现](../api/src/replay.rs) · [升级和回滚](../api/README.zh.md#断言状态恢复)
 
-各副本合计最多记录 10,000 个未过期的断言编号，一个用户用三份新断言发起请求会占三条。进程重启时先读最近的快照，再重放后续事件。[断言恢复、快照与日志清理](../api/README.zh.md#断言状态恢复) · [身份指南](identity.zh.md)
+每个密钥缓存保存一个不可变 JWKS 快照。仍有效的已知密钥直接参与验签。刷新者在独立互斥锁内访问公钥端点，其他缓存读者可继续取用当前快照。缓存满 300 秒须重新取得密钥，缺失密钥和获取失败受共享冷却期约束。[公钥缓存](../api/src/identity.rs)
 
 ### GitHub App 安装的额度与文件读取
 
@@ -74,14 +72,14 @@ API 读取 `APP_CONFIG_PATH`（默认 `../app.config.json`）和部署环境，�
 | 评论、账户设置、普通表单 | 直接条件更新 MongoDB | 数据库确认写入 | 按文档原子更新，按配置的写关注恢复 | MongoDB 复合索引 | 无状态 API 副本 |
 | 临时房间、单局辅助状态 | `Entity::memory()` | 内存状态更新完成 | 重启清空；同一实体由单个进程处理 | actor 内存 | 按房间或会话分配所有者 |
 | 单写者处理的有序更新 | `Entity::write_behind` 或 `Entity::write_behind_with_queue` + MongoDB 或 Redis 事件库 | 内存状态已更新，选定的队列已确认入队 | 各队列的恢复语义见下表，`flush()` 等待事件写入与消费确认 | 所有者内存或持久化投影 | 按独立业务流分片 |
-| 订单状态、一次性断言 | `Entity::open` + MongoDB | 预期版本追加已持久化，内存已更新 | 跨副本版本竞争时重新求值，可从快照与尾部恢复 | 权威状态或 MongoDB 索引 | 独立订单、租户或服务流 |
+| 订单状态变更 | `Entity::open` + MongoDB | 预期版本追加已持久化，内存已更新 | 跨副本版本竞争时重新求值，可从快照与尾部恢复 | 权威状态或 MongoDB 索引 | 独立订单、租户或服务流 |
 | 有顺序要求且选用 Redis 日志 | `Entity::open` + Redis Streams | 预期版本追加并取得配置的刷盘确认，内存已更新 | 快照存 MongoDB；故障切换要提升含已确认写入的副本 | 权威状态或独立读模型 | 多流并行，同一流保持有序 |
 | 可延迟的筛选、排序、分页 | 任一持久化事件组合 + `MongoProjection` | 写侧按所选模式确认，投影稍后可见 | 按版本更新查询文档，任务可重试和重建 | MongoDB 复合索引 | 独立读服务与投影消费者 |
 | 分词、相关性排序、多维聚合 | 任一持久化事件组合 + `ElasticsearchProjection` | 写侧按所选模式确认，索引刷新后可搜索 | 外部版本阻止迟到任务覆盖新文档 | Elasticsearch 索引 | 搜索节点、索引分片和投影消费者 |
 
 ### 异步写回队列
 
-每条异步写回流由一个写者负责。队列和 EventStore 独立选择，例如队列用 Redis Streams，事件用 MongoDB，快照也用 MongoDB。纯内存 actor 和持久化优先模式直接调用原有入口。模板的 ReplayGuard 要在多个副本之间确认断言只消费一次，因此使用持久化优先。
+每条异步写回流由一个写者负责。队列和 EventStore 独立选择，例如队列用 Redis Streams，事件用 MongoDB，快照也用 MongoDB。纯内存 actor 和持久化优先模式直接调用原有入口。
 
 ```text
 Entity.execute
@@ -110,7 +108,7 @@ Entity.execute
 
 **普通读写用 MongoDB。** 讨论、评论和 OAuth 授权只需要当前状态。模板直接按文档检查权限。发布回复时，MongoDB 确认条件更新命中目标话题后，API 才返回 HTTP 201。API 重启后，下一次请求仍从同一 MongoDB 集合读取话题和回复。流量增加时，负载均衡可把请求分给多个 API 副本，同时要核对查询计划、连接数和数据库容量。[讨论空间与存储](../api/README.zh.md#讨论空间)
 
-**需要命令顺序或历史恢复时用 Kameo 事件溯源。** ReplayGuard 记录已经消费的一次性断言。订单系统可以每个订单一条流，不同订单交给不同 worker 并行处理。同一条热点流的写入仍要串行。模板的 ReplayGuard 按签发方、受众和服务共享流，单纯增加 API 副本无法提高这条流的写入上限。
+**需要命令顺序或历史恢复时用 Kameo 事件溯源。** 订单系统可以每个订单一条流，不同订单交给不同 worker 并行处理。同一条流的写入保持有序。
 
 ### 公开统计的写入与发布
 
@@ -142,7 +140,7 @@ chrono-kameo-es 的三节点示例通过 Redis Pub/Sub 发送在线通知，并�
 | 首页热门待证题 | `/api/v1/problems/hot/live` 发出更新通知，页面用当前语言及账号重读 `GET /api/v1/problems/hot`。 | 通知只表示榜单可能已变。标题、票数和本人的 `voted` 由原查询提供。各副本在安装发布快照后通知读者。 |
 | 标签、学科筛选和题库分页 | 打开或更改筛选时读取 HTTP。 | 结果依赖语言、所选项及游标，后台刷新可供下一次查询使用。 |
 | 论文轮次与执行、讨论、个人贡献和服务授权 | 页面按操作和身份读取 HTTP。 | 论文工作者会更新持久状态，详情按读者权限呈现；私有讨论和授权在读取时核对当前主体。 |
-| 断言去重、仓库供应和论文任务分配 actor | 后台完成工作，通过对应业务对象查询结果。 | 内部消息供执行者使用，其中包含租约、身份或任务数据。 |
+| 仓库供应和论文任务分配 actor | 后台完成工作，通过对应业务对象查询结果。 | 内部消息供执行者使用，其中包含租约、身份或任务数据。 |
 
 快照适合允许跳过中间版本的页面。连接恢复时重新取得当前值，更新失败时保留上次成功的数据及时间；浏览器在实时链路不可用时可以走原 HTTP 读路径。订阅数量不会改变后台生成快照的频率。[产品验收](../spec/catalog.zh.md) · [项目路线图 #453](https://github.com/the-omega-institute/lean4human/issues/453)
 

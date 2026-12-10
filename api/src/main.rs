@@ -30,6 +30,7 @@ mod provisioning;
 mod publication_policy;
 mod publishing;
 mod replay;
+mod replay_bridge;
 mod repository_policy;
 mod runtime_policy;
 mod snapshots;
@@ -171,7 +172,7 @@ pub struct Application {
     actor_network: actor_network::ActorNetwork,
 }
 impl Application {
-    // verus-boundary d6edded832d8f220701797135450dece9a68b137c73e84c84c5a51181fe080bd Builds providers, MongoDB stores and actors from environment settings, applying public_service, organization_config and separate_webhook_secrets and preserving startup-stage diagnostics.
+    // verus-boundary b9b754366ce2d47182e2fea171a7614f6fa821321f068674f8a4441503b25273 Builds providers, MongoDB stores and actors from environment settings, applying public_service, organization_config and separate_webhook_secrets and preserving startup-stage diagnostics.
     async fn new(config: Value, env: &Settings) -> std::result::Result<App, &'static str> {
         let mut config = catalog::AppConfig::parse(config, env).map_err(|_| "app_config")?;
         let agent_service =
@@ -244,7 +245,7 @@ impl Application {
         ) {
             return Err("webhook_secret_collision");
         }
-        let identity = identity::Verifier::new(env, &store.db, agent_service.as_ref())
+        let identity = identity::Verifier::new(env, &store, agent_service.as_ref())
             .map_err(|_| "identity_verifier_config")?;
         let public_problems = Arc::new(problems::PublicProblems::default());
         let problem_votes = Arc::new(votes::ProblemVotes::default());

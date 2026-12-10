@@ -18,9 +18,7 @@ Browser
 |                               +-- Login and roles --> NyxID
 |                               +-- Grants and discussions --> MongoDB
 |                               +-- Signed proxy assertions
-|                                   +-- ReplayGuard (Kameo, per process)
-|                                       +-- EventStore --> MongoDB (default) or Redis Streams
-|                                       +-- StateStore --> MongoDB (snapshots)
+|                                   +-- Scoped assertion key --> Redis (AOF) or MongoDB
 |
 +-- Nyx Assistant SDK
     +-- Authorization --> NyxID
@@ -49,9 +47,9 @@ Competing inventories for one paper share a publication decision. A Kameo actor 
 
 ### ReplayGuard
 
-Each API process starts a ReplayGuard for each configured proxy service. All three guards for the same issuer, audience and service ID open the same durable stream. If two guards race to append at the same version, chrono-kameo-es v0.5.1 reloads the winning events and evaluates the command again. Exactly one request can consume a fresh assertion. A restarted guard loads the shared snapshot and its remaining events. [Actor implementation](../api/src/replay.rs) · [HTTP recovery tests](../api/tests/behavior.rs) · [Durable order example](https://github.com/ChronoAIProject/chrono-kameo-es/blob/v0.5.1/examples/order.rs)
+After signature, audience and time validation, the API atomically claims the assertion ID in its scope. Different IDs can be claimed concurrently. Redis uses independent expiring keys and AOF acknowledgement. MongoDB uses unique keys and majority journaled writes. A restarted replica uses the same durable store. The original stream participates in dual claims during migration. [Claim implementation](../api/src/replay.rs) · [Upgrade and rollback](../api/README.md#assertion-recovery)
 
-The shared stream holds up to 10,000 unexpired assertion IDs. Three calls using fresh assertions occupy three entries. [Assertion recovery, snapshot and log retention](../api/README.md#assertion-recovery) · [Identity guide](identity.md)
+Each verifier publishes an immutable JWKS snapshot. Requests using a known key in a fresh snapshot can verify signatures while a separate refresh lock coalesces network reads. A snapshot reaches its hard expiry at 300 seconds. Missing keys and failed requests share a refresh cooldown. [Key cache](../api/src/identity.rs)
 
 ### GitHub App installation limits and file reads
 
@@ -74,14 +72,14 @@ Choose the point at which a command may return success, then select event storag
 | Comments, settings, forms | Conditional MongoDB update | Database acknowledged the write | Atomic document update under the chosen write concern | MongoDB compound index | Stateless API replicas |
 | Temporary room or game state | `Entity::memory()` | Local state applied | Reopening starts empty, one owner per entity | Actor memory | Assign rooms or sessions to owners |
 | Ordered, single-owner updates | `Entity::write_behind` or `Entity::write_behind_with_queue` + MongoDB or Redis EventStore | Local state applied and queue admission confirmed | See the queue choices below. `flush()` waits for journal and consumption confirmation | Owner memory or persisted projection | Independent streams |
-| Order transitions, one-use assertions | `Entity::open` + MongoDB | Expected revision persisted, then state applied | Competing replicas re-evaluate commands. Recover from snapshot and tail | Authoritative state or MongoDB index | Independent order, tenant or service streams |
+| Order transitions | `Entity::open` + MongoDB | Expected revision persisted, then state applied | Competing replicas re-evaluate commands. Recover from snapshot and tail | Authoritative state or MongoDB index | Independent order, tenant or service streams |
 | Ordered commands with a Redis journal | `Entity::open` + Redis Streams | Expected revision appended with configured disk acknowledgements, then state applied | MongoDB snapshot and event tail. Failover must preserve confirmed writes | Authoritative state or a read model | Independent streams |
 | Filtered lists, sorting, cursor pagination | Either persistent event store + `MongoProjection` | Writer acknowledges per its mode. Projection follows | Retry and rebuild versioned documents | MongoDB compound index | Read services and projection consumers |
 | Full text, relevance, search aggregations | Either persistent event store + `ElasticsearchProjection` | Writer acknowledges per its mode. Search follows index refresh | External versions protect documents from late workers | Elasticsearch index | Search nodes, index shards and consumers |
 
 ### Write-behind queues
 
-Each write-behind stream has one writer. Choose the queue independently of the EventStore. For example, Redis Streams can feed a MongoDB journal with MongoDB snapshots. Memory-only and durable-first actors use their existing constructors. The template’s ReplayGuard uses durable-first writes so that replicas agree on each one-use assertion.
+Each write-behind stream has one writer. Choose the queue independently of the EventStore. For example, Redis Streams can feed a MongoDB journal with MongoDB snapshots. Memory-only and durable-first actors use their existing constructors.
 
 ```text
 Entity.execute
@@ -110,7 +108,7 @@ In the order example, set `ORDER_WRITE_MODE=write_behind`. Set `WRITE_QUEUE_PROV
 
 Use ordinary MongoDB documents for discussions, comments and OAuth grants. The template already checks permissions against current documents. Posting a reply returns HTTP 201 after MongoDB acknowledges a conditional update that matches the thread. After an API restart, the next request reads the thread and its replies from the same MongoDB collection. Add API replicas behind the load balancer as traffic grows. Check query plans, connection counts and database capacity alongside API CPU. [Discussion spaces and storage](../api/README.md#discussion-spaces)
 
-Use an event-sourced Kameo actor when commands for the same business entity must agree on their order, or when the business needs to reconstruct past decisions. ReplayGuard records one-use assertions. An order service can put each order in its own stream. Independent streams can run on different workers. A single hot stream still serializes writes. ReplayGuard currently shares a stream per issuer, audience and service, so adding API replicas alone cannot increase that stream’s write capacity.
+Use an event-sourced Kameo actor when commands for one entity require ordering or durable history. An order service can place each order in its own stream. Independent streams can run on different workers. A single stream still serializes writes.
 
 ### Publishing public statistics
 
@@ -142,7 +140,7 @@ HTTP and WebSocket leaderboard readers share the actor's serialized snapshot. Co
 | Home hot problems | `/api/v1/problems/hot/live` signals a change, then the browser calls `GET /api/v1/problems/hot` for its current locale and account. | The notice carries no ballot data. The HTTP query supplies localized titles, totals and the reader’s own `voted` value. Each replica notifies readers after installing a publication. |
 | Subject and tag filters, catalog pages | Fetch over HTTP when a filter opens or the query changes. | Results depend on the locale, selection and cursor. The next query reads the refreshed data. |
 | Paper rounds and execution, discussions, personal contributions and service grants | Fetch according to the user’s action and identity. | Workers update durable paper state. Detail and private discussions enforce the current reader’s permissions. |
-| Assertion replay, repository provisioning and paper assignment actors | Workers expose outcomes through their business records. | Their messages carry internal leases, identity or work assignments. |
+| Repository provisioning and paper assignment actors | Workers expose outcomes through their business records. | Their messages carry internal leases, identity or work assignments. |
 
 These snapshots support readers that can skip intermediate versions. Reconnection obtains the current result. A failed refresh preserves the last successful values and time, and the HTTP read path remains available if a stream fails. The number of readers does not change the producer’s refresh schedule. [Acceptance criteria](../spec/catalog.json) · [Project roadmap #453](https://github.com/the-omega-institute/lean4human/issues/453)
 

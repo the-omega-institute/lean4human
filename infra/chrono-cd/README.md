@@ -16,7 +16,7 @@ Project and app names accept 1–40 lowercase letters, digits and internal hyphe
 
 ## Proxy identity event storage
 
-The default deployment uses the existing MongoDB add-on for events and snapshots. Selecting `EVENT_STORE_PROVIDER=redis` uses the API service secret `REDIS_URL` for an AOF-enabled Redis event store. MongoDB still holds the snapshots. [Durability settings and idle cleanup](../../api/README.md#assertion-recovery)
+Proxy authentication defaults to MongoDB. Set `EVENT_STORE_PROVIDER=redis` and supply the `REDIS_URL` service secret to use per-assertion keys on a durable Redis server. During the first rolling upgrade, bridge replicas claim both stores until the previous replicas have exited and their assertions have expired. [Configuration, upgrade and rollback](../../api/README.md#assertion-recovery)
 
 ## MongoDB
 

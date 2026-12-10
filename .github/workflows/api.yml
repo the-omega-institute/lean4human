@@ -56,7 +56,10 @@ jobs:
           catalog=auth::tests::community_honors_tests::catalog_scale_10000_problems_indexed_pages
           cargo test --locked "$scale" -- --ignored --exact --show-output
           cargo test --locked "$catalog" -- --ignored --exact --show-output
-          cargo test --locked -- --ignored --skip "$scale" --skip "$catalog"
+          # Measure the shared 60-second assertion window before starting concurrent database fixtures.
+          claims=replicas_claim_live_assertions_and_reject_every_replay
+          cargo test --locked "$claims" -- --ignored --test-threads=1 --show-output
+          cargo test --locked -- --ignored --skip "$scale" --skip "$catalog" --skip "$claims"
   check-image:
     outputs:
       artifact: ${{ steps.archive.outputs.artifact-id }}

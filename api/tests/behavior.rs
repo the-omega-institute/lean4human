@@ -58,8 +58,11 @@ static SIGNER: LazyLock<jsonwebtoken::EncodingKey> = LazyLock::new(|| {
     jsonwebtoken::EncodingKey::from_rsa_der(info.private_key.as_bytes())
 });
 fn signed(claims: &Value) -> String {
+    signed_with_kid(claims, "test")
+}
+pub(crate) fn signed_with_kid(claims: &Value, kid: &str) -> String {
     let mut header = jsonwebtoken::Header::new(jsonwebtoken::Algorithm::RS256);
-    header.kid = Some("test".into());
+    header.kid = Some(kid.into());
     jsonwebtoken::encode(&header, claims, &SIGNER).unwrap()
 }
 pub(crate) fn settings() -> Settings {
@@ -951,7 +954,7 @@ impl Drop for MockServer {
         self.task.abort();
     }
 }
-async fn jwks() -> Json<Value> {
+pub(crate) async fn jwks() -> Json<Value> {
     let mut key =
         jsonwebtoken::jwk::Jwk::from_encoding_key(&SIGNER, jsonwebtoken::Algorithm::RS256).unwrap();
     key.common.key_id = Some("test".into());

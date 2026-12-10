@@ -14,6 +14,7 @@ const applied = {
     name, { ...spec, image_digest: spec.image.split('@')[1] },
   ])) },
 };
+applied.spec.services['demo-api'].env = { NYXID_REPLAY_BRIDGE: 'false' };
 const status = {
   phase: 'ready', route: { serving: true },
   services: Object.fromEntries(Object.entries(manifest.services).map(([name, spec]) => [
@@ -46,7 +47,9 @@ test('creates only on explicit app absence and verifies the serving pods and gen
     ['GET', 'https://api.nyxid.ai/api/v1/proxy/s/chrono-cd/' + target.paths.app],
   ]);
   assert.equal(io.calls[1].headers['If-Match'], '0');
-  assert.deepEqual(JSON.parse(io.calls[1].body), manifest);
+  const created = structuredClone(manifest);
+  created.services['demo-api'].env = { NYXID_REPLAY_BRIDGE: 'false' };
+  assert.deepEqual(JSON.parse(io.calls[1].body), created);
   for (const call of io.calls) {
     assert.equal(call.headers['X-API-Key'], options.key);
     assert.equal(call.redirect, 'error');
@@ -57,17 +60,17 @@ test('organization update repairs the API owner even with current images and pre
   const org = '90ab1301-7d51-4c03-810f-5d65291eeb03';
   const orgManifest = imageSpecs(deploymentTarget({ ...options, org }), digests).create;
   const latest = { ...structuredClone(applied), owner: org, owner_type: 'org' };
-  latest.spec.services['demo-api'].env = { CUSTOM: 'yes', NYXID_ORG_ID: org };
+  latest.spec.services['demo-api'].env = { NYXID_REPLAY_BRIDGE: 'false', CUSTOM: 'yes', NYXID_ORG_ID: org };
   const before = structuredClone(latest);
   before.generation = 2;
-  before.spec.services['demo-api'].env = { CUSTOM: 'yes' };
+  before.spec.services['demo-api'].env = { NYXID_REPLAY_BRIDGE: 'false', CUSTOM: 'yes' };
   before.spec.services.worker = { image: 'ghcr.io/team/worker:v1', image_digest: digests.web };
   const io = transport([[200, before], [200, latest], [200, status], [200, latest]]);
   await deploy({ ...options, org }, orgManifest, io);
   const body = JSON.parse(io.calls[1].body);
   assert.equal(io.calls[1].headers['If-Match'], '2');
   assert.equal(body.services['demo-api'].image, manifest.services['demo-api'].image);
-  assert.deepEqual(body.services['demo-api'].env, { CUSTOM: 'yes', NYXID_ORG_ID: org });
+  assert.deepEqual(body.services['demo-api'].env, { NYXID_REPLAY_BRIDGE: 'false', CUSTOM: 'yes', NYXID_ORG_ID: org });
   assert.deepEqual(body.services.worker, { image: 'ghcr.io/team/worker:v1' });
   assert.ok(io.calls.every(c => c.url.endsWith('?org_id=' + org)));
   const retry = transport([[200, latest], [200, status], [200, latest]]);
@@ -84,7 +87,7 @@ test('publishing deployments keep an equivalent publisher binding through image 
   const orgOptions = { ...options, org };
   const orgManifest = imageSpecs(deploymentTarget(orgOptions), digests).create;
   const latest = { ...structuredClone(applied), owner: org, owner_type: 'org' };
-  const env = { CUSTOM: 'yes', L4H_PUBLISHER_ORG_ID: org };
+  const env = { NYXID_REPLAY_BRIDGE: 'false', CUSTOM: 'yes', L4H_PUBLISHER_ORG_ID: org };
   latest.spec.services['demo-api'].env = env;
   const before = structuredClone(latest);
   before.generation--;
@@ -197,4 +200,33 @@ test('repairs scale drift with unchanged images and verifies cluster and spec in
   const lost = structuredClone(applied);
   lost.spec.services['demo-api'].replicas = 1;
   await assert.rejects(deploy(options, manifest, transport([[200, applied], [200, status], [200, lost]])), /replicas/);
+});
+
+test('migrates an existing app only after the old pods exit and their assertions expire', async () => {
+  const old = structuredClone(applied);
+  delete old.spec.services['demo-api'].env;
+  old.spec.services['demo-api'].image = 'ghcr.io/org/demo-api:legacy';
+  const bridge = structuredClone(applied);
+  bridge.generation = old.generation + 1;
+  bridge.spec.services['demo-api'].env.NYXID_REPLAY_BRIDGE = 'true';
+  const keyed = { ...applied, generation: bridge.generation + 1 };
+  const io = transport([[200, old], [200, bridge], [200, status], [200, bridge],
+    [200, keyed], [200, status], [200, keyed]]);
+  const waits = [];
+  await deploy(options, manifest, { ...io, pause: async ms => waits.push(ms) });
+  const writes = io.calls.filter(c => c.method === 'PUT');
+  assert.deepEqual(writes.map(c => JSON.parse(c.body).services['demo-api'].env.NYXID_REPLAY_BRIDGE), ['true', 'false']);
+  assert.deepEqual(writes.map(c => c.headers['If-Match']), [String(old.generation), String(bridge.generation)]);
+  assert.deepEqual(waits, [60_000, 66_000, 60_000]);
+
+  const retiring = structuredClone(status);
+  retiring.services['demo-api'].replicas++;
+  retiring.services['demo-api'].pods.push({ ready: false });
+  const partial = transport([[200, bridge], [200, retiring]]);
+  await assert.rejects(deploy(options, manifest, partial), /previous API pods/);
+  assert.deepEqual(partial.calls.map(c => c.method), ['GET', 'GET']);
+
+  const retry = transport([[200, bridge], [200, status], [200, bridge], [200, keyed], [200, status], [200, keyed]]);
+  await deploy(options, manifest, retry);
+  assert.deepEqual(retry.calls.map(c => c.method), ['GET', 'GET', 'GET', 'PUT', 'GET', 'GET']);
 });

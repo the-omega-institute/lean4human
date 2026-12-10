@@ -1,10 +1,11 @@
 use super::*;
 use crate::auth_policy as policy;
 use crate::replay::ReplayGuard;
+use crate::replay_bridge::ReplayScope;
 use jsonwebtoken::{decode, decode_header, jwk::JwkSet, Algorithm, DecodingKey, Validation};
-use kameo::actor::ActorRef;
+use mongodb::bson::doc;
 use std::time::Instant;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, RwLock};
 use url::Url;
 pub const BAD: ApiError = ApiError(StatusCode::UNAUTHORIZED, "invalid_identity");
 pub const DOWN: ApiError = ApiError(StatusCode::SERVICE_UNAVAILABLE, "identity_unavailable");
@@ -45,13 +46,56 @@ pub fn ident(s: &str) -> bool {
         s.chars().any(|c| c.is_control() || c.is_whitespace()),
     )
 }
-pub struct Keys(Mutex<Option<(Instant, JwkSet)>>);
+pub struct Keys {
+    snapshot: RwLock<Option<(Instant, Arc<JwkSet>)>>,
+    // A fetch holds this guard, never the snapshot lock. Its timestamp survives
+    // a failed or cancelled fetch, so waiters also share the retry cooldown.
+    last_attempt: Mutex<Option<Instant>>,
+}
+
 impl Keys {
-    // verus-boundary 9ed4bc6b3e761ad700e53b9a2d4baad6851db13961fbe0ddc62783d3279180a7 Constructs an empty JWKS cache under a Tokio mutex.
+    // verus-boundary b2e3c827588d877574b0620806b7b46db227e85afe033c6e5f4dcd1ea1faf40c Creates an empty JWKS snapshot and a separate Tokio refresh mutex.
     pub fn new() -> Self {
-        Self(Mutex::new(None))
+        Self {
+            snapshot: RwLock::new(None),
+            last_attempt: Mutex::new(None),
+        }
     }
-    // verus-boundary 44dc9fddcbbefe986261944e5d7bfaa31460d62394f6ad0d7cc65c9b466a56aa Parses the signed header, applies jwt_header, refresh_jwks and matching_key, and invokes jsonwebtoken's RS256 signature, issuer, audience and time validation.
+
+    // verus-boundary a13e349425658da040340ef33bf8d78fce9c649d43f8cecbf1c32b74be5edc26 Reads the cached snapshot time and key presence and applies refresh_jwks before sharing the set.
+    async fn cached(&self, kid: Option<&str>) -> Option<Arc<JwkSet>> {
+        let snapshot = self.snapshot.read().await;
+        let (at, set) = snapshot.as_ref()?;
+        let missing = kid.is_some_and(|id| set.find(id).is_none());
+        (!policy::refresh_jwks(at.elapsed().as_secs(), missing)).then(|| set.clone())
+    }
+
+    // verus-boundary db90812e4643f4d66e586c94681e5e14b4ff316288c5b91cb3cc0bae266a83a2 Rechecks the snapshot after acquiring the refresh guard, applies jwks_retry_ready, awaits the provider and publishes its result.
+    async fn key_set(
+        &self,
+        kid: Option<&str>,
+        fetch: impl std::future::Future<Output = Result<JwkSet>>,
+    ) -> Result<Arc<JwkSet>> {
+        if let Some(set) = self.cached(kid).await {
+            return Ok(set);
+        }
+        let mut last_attempt = self.last_attempt.lock().await;
+        if let Some(set) = self.cached(kid).await {
+            return Ok(set);
+        }
+        if !policy::jwks_retry_ready(last_attempt.map(|at| at.elapsed().as_secs())) {
+            return Err(DOWN);
+        }
+        *last_attempt = Some(Instant::now());
+        let result = fetch.await;
+        let at = Instant::now();
+        *last_attempt = Some(at);
+        let set = Arc::new(result?);
+        *self.snapshot.write().await = Some((at, set.clone()));
+        Ok(set)
+    }
+
+    // verus-boundary 56f64feb4d20cc52ad502487bd75a0a41d40d09d3a592c706a7bf521dab75220 Parses the header, acquires a JWKS snapshot and applies matching_key and jsonwebtoken signature, issuer, audience and time validation.
     pub async fn claims(
         &self,
         http: &reqwest::Client,
@@ -71,27 +115,20 @@ impl Keys {
         ) {
             return Err(BAD);
         }
-        let mut cache = self.0.lock().await;
-        if cache.as_ref().is_none_or(|(at, set)| {
-            policy::refresh_jwks(
-                at.elapsed().as_secs(),
-                kid.is_some_and(|k| set.find(k).is_none()),
-            )
-        }) {
-            let set = http
-                .get(uri.clone())
-                .send()
-                .await
-                .map_err(|_| DOWN)?
-                .error_for_status()
-                .map_err(|_| DOWN)?
-                .json()
-                .await
-                .map_err(|_| DOWN)?;
-            *cache = Some((Instant::now(), set));
-        }
-        let keys = &cache.as_ref().unwrap().1.keys;
-        let mut matching = keys.iter().filter(|k| {
+        let keys = self
+            .key_set(kid, async {
+                http.get(uri.clone())
+                    .send()
+                    .await
+                    .map_err(|_| DOWN)?
+                    .error_for_status()
+                    .map_err(|_| DOWN)?
+                    .json()
+                    .await
+                    .map_err(|_| DOWN)
+            })
+            .await?;
+        let mut matching = keys.keys.iter().filter(|k| {
             policy::matching_key(
                 kid.map(|v| k.common.key_id.as_deref() == Some(v)),
                 k.common
@@ -107,7 +144,6 @@ impl Keys {
         if matching.next().is_some() {
             return Err(BAD);
         }
-        drop(cache);
         let mut v = Validation::new(Algorithm::RS256);
         v.set_issuer(&[issuer]);
         v.set_audience(audiences);
@@ -121,8 +157,9 @@ struct Proxy {
     issuer: String,
     jwks: Url,
     audience: String,
-    services: HashMap<String, ActorRef<ReplayGuard>>,
-    personal: ActorRef<ReplayGuard>,
+    services: HashMap<String, ReplayScope>,
+    personal: ReplayScope,
+    replay: ReplayGuard,
 }
 
 pub struct Verifier {
@@ -135,10 +172,10 @@ impl Verifier {
         self.proxy.is_some()
     }
 
-    // verus-boundary 32837ab9e3d613b7f477e1bffada9adaf70ca0a0696de62a06ec57d83b22d54e Loads environment settings, validates trusted endpoints and identifiers, and starts a persistent replay actor for each distinct service.
+    // verus-boundary 7fde27b4f22b50210baa9994b88adbe3f4017244a7202378c493cc8db6be50b0 Loads environment settings, validates trusted endpoints and identifiers, and builds distinct replay scopes and opens their shared MongoDB collection.
     pub fn new(
         env: &Settings,
-        db: &mongodb::Database,
+        store: &store::Store,
         agent_service: Option<&catalog::AgentService>,
     ) -> std::result::Result<Self, Box<dyn Error>> {
         let names = [
@@ -156,16 +193,6 @@ impl Verifier {
                 return Err("incomplete NYXID JWT settings".into());
             }
             let mut services = HashMap::new();
-            let guard = |namespace| -> std::result::Result<_, Box<dyn Error>> {
-                let stores =
-                    chrono_kameo_es::providers(db, &serde_json::to_string(&namespace)?, env)
-                        .map_err(|e| e as Box<dyn Error>)?;
-                Ok(ReplayGuard::start(
-                    stores,
-                    env.get("NYXID_REPLAY_PRUNE_LOGS")
-                        .map_or(Ok(false), |s| s.parse())?,
-                ))
-            };
             let configured = std::iter::once(svc)
                 .chain(agent_service.map(|service| service.id.as_str()))
                 .chain(
@@ -177,17 +204,30 @@ impl Verifier {
                 if !ident(id) {
                     return Err("invalid trusted NyxID service ID".into());
                 }
-                if services.contains_key(id) {
-                    continue;
+                if !services.contains_key(id) {
+                    services.insert(
+                        id.to_owned(),
+                        ReplayScope::new(
+                            store,
+                            env,
+                            doc! { "issuer": issuer, "audience": aud, "service": id },
+                            &["nyxReplay", issuer, aud, id],
+                        )?,
+                    );
                 }
-                services.insert(id.to_owned(), guard(vec!["nyxReplay", issuer, aud, id])?);
             }
             Some(Proxy {
                 issuer: issuer.into(),
                 jwks: endpoint(url, false)?,
                 audience: aud.into(),
                 services,
-                personal: guard(vec!["nyxPersonalReplay", issuer])?,
+                personal: ReplayScope::new(
+                    store,
+                    env,
+                    doc! { "issuer": issuer },
+                    &["nyxPersonalReplay", issuer],
+                )?,
+                replay: ReplayGuard::new(store, env)?,
             })
         } else {
             None
@@ -202,9 +242,9 @@ impl Verifier {
         Ok(self.verify_connection(http, h, None).await?.0)
     }
 
-    /// Registered services retain their own replay stream. Ordinary account endpoints can also
+    /// Registered services retain their own replay scope. Ordinary account endpoints can also
     /// validate unregistered connections against the portal origin and an online NyxID delegation.
-    // verus-boundary 103fbc6edb8fda6c48306e1b34a4e9fa59a616103c96b286d05e2f50475786eb Validates the signed token and its audience, applies assertion and replay_stream, and claims the token ID in the selected persistent replay actor.
+    // verus-boundary 7b346919498ad941cda3495321f04c447b3bb588f3cd36474ebf927f57c8eea0 Validates the signed token and its audience, applies assertion and replay_stream, and claims the token ID under the selected persistent replay scope.
     pub(crate) async fn verify_connection(
         &self,
         http: &reqwest::Client,
@@ -245,7 +285,7 @@ impl Verifier {
         let id = c["jti"].as_str().filter(|v| ident(v)).ok_or(BAD)?;
         let service = c["nyx_service_id"].as_str().ok_or(BAD)?;
         let registered = proxy.services.get(service);
-        let guard = match policy::replay_stream(
+        let scope = match policy::replay_stream(
             registered.is_some(),
             c["aud"] == proxy.audience,
             personal_origin.is_some_and(|origin| c["aud"] == origin),
@@ -258,7 +298,7 @@ impl Verifier {
             policy::ReplayStream::Personal => &proxy.personal,
             policy::ReplayStream::Rejected => return Err(BAD),
         };
-        ReplayGuard::claim(guard, id, exp).await?;
+        scope.claim(&proxy.replay, id, exp).await?;
         Ok((c, registered.is_none()))
     }
 }
@@ -267,5 +307,122 @@ impl Verifier {
 impl Verifier {
     pub fn test_key_url(&mut self, url: Url) {
         self.proxy.as_mut().unwrap().jwks = url;
+    }
+}
+
+#[cfg(test)]
+mod key_tests {
+    use super::*;
+    use crate::auth::tests::{jwks, signed_with_kid};
+    use futures_util::future::join_all;
+
+    #[tokio::test]
+    async fn cached_signatures_finish_while_one_rotation_is_in_flight() {
+        let cache = Keys::new();
+        let fixture: JwkSet = serde_json::from_value(jwks().await.0).unwrap();
+        let mut rotated = fixture.clone();
+        rotated.keys[0].common.key_id = Some("next".into());
+        let old = Instant::now() - Duration::from_secs(5);
+        cache
+            .key_set(Some("test"), async { Ok(fixture) })
+            .await
+            .unwrap();
+        cache.snapshot.write().await.as_mut().unwrap().0 = old;
+        *cache.last_attempt.lock().await = Some(old);
+        let payload = json!({"sub":"user","iss":"issuer","aud":"service","exp":now()+60});
+        let token = signed_with_kid(&payload, "test");
+        let next_token = signed_with_kid(&payload, "next");
+        let http = reqwest::Client::new();
+        let uri = Url::parse("http://127.0.0.1:0/unused").unwrap();
+        let started = tokio::sync::Notify::new();
+        let rotation = cache.key_set(Some("next"), async {
+            started.notify_one();
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            Ok(rotated)
+        });
+        let readers = async {
+            started.notified().await;
+            let checks =
+                (0..4).map(|_| cache.claims(&http, &uri, "issuer", &["service"], &token, true));
+            let start = Instant::now();
+            let claims = tokio::time::timeout(Duration::from_millis(250), join_all(checks))
+                .await
+                .expect("valid signatures must finish during the provider delay");
+            let elapsed = start.elapsed();
+            assert!(elapsed < Duration::from_millis(250), "{elapsed:?}");
+            eprintln!("4 cached signatures during a 5-second JWKS rotation: {elapsed:?}");
+            for claim in claims {
+                assert_eq!(claim.unwrap()["sub"], "user");
+            }
+            cache
+                .key_set(Some("next"), async { panic!("duplicate JWKS fetch") })
+                .await
+        };
+        let (first, second) = tokio::join!(rotation, readers);
+        assert!(Arc::ptr_eq(&first.unwrap(), &second.unwrap()));
+        assert_eq!(
+            cache
+                .claims(&http, &uri, "issuer", &["service"], &next_token, true)
+                .await
+                .unwrap()["sub"],
+            "user"
+        );
+        assert_eq!(
+            cache
+                .claims(&http, &uri, "issuer", &["service"], &token, true)
+                .await
+                .unwrap_err()
+                .0,
+            StatusCode::UNAUTHORIZED
+        );
+    }
+
+    #[tokio::test]
+    async fn expired_keys_fail_closed_and_failed_or_cancelled_refresh_retries_after_cooldown() {
+        let cache = Keys::new();
+        let fixture: JwkSet = serde_json::from_value(jwks().await.0).unwrap();
+        let expired = Instant::now() - Duration::from_secs(300);
+        *cache.snapshot.write().await = Some((expired, Arc::new(fixture.clone())));
+        assert_eq!(
+            cache
+                .key_set(Some("test"), async { Err(DOWN) })
+                .await
+                .unwrap_err()
+                .0,
+            DOWN.0
+        );
+        assert_eq!(
+            cache
+                .key_set(Some("test"), async {
+                    panic!("retried failed refresh early")
+                })
+                .await
+                .unwrap_err()
+                .0,
+            DOWN.0
+        );
+        let ready = Instant::now() - Duration::from_secs(5);
+        *cache.last_attempt.lock().await = Some(ready);
+        {
+            let mut pending = Box::pin(cache.key_set(Some("test"), std::future::pending()));
+            assert!(futures_util::poll!(pending.as_mut()).is_pending());
+        }
+        assert_eq!(
+            cache
+                .key_set(Some("test"), async {
+                    panic!("retried cancelled refresh early")
+                })
+                .await
+                .unwrap_err()
+                .0,
+            DOWN.0
+        );
+        *cache.last_attempt.lock().await = Some(ready);
+        assert!(cache
+            .key_set(Some("test"), async { Ok(fixture) })
+            .await
+            .unwrap()
+            .find("test")
+            .is_some());
     }
 }
