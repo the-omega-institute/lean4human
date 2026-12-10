@@ -2172,34 +2172,31 @@ fn identifier_collation() -> Collation {
     Collation::builder().locale("simple").build()
 }
 
-// verus-boundary 57e08f35105eec39916e02b815f932ae05ace506beed7e69dd913653d6a2163d Read the verified MongoDB receipt page and publish any confirmed GitHub attribution updates.
+// verus-boundary 0be32167455ad839f9c19dacd78d19aa1affe12a5fa83f4a5ccc85228c1f19e8 Queries a page of verified MongoDB receipts and notifies public views when GitHub attribution was persisted for the accepted receipt.
 async fn history(
     State(app): State<App>,
     Path(identifier): Path<String>,
     Query(query): Query<HistoryQuery>,
 ) -> Result<Json<History>> {
-    let filter = ready_problem_filter(&identifier).ok_or(MISSING)?;
+    let mut filter = problems::published_evidence();
+    filter.extend(problems::problem_identifier_filter(&identifier).ok_or(MISSING)?);
     if query.after.as_deref().is_some_and(|value| !sha(value)) {
         return Err(invalid("invalid_proof_cursor"));
     }
 
     let problem = app
-        .store
-        .problems_with_decisions()
-        .aggregate([
-            doc! {"$match": filter},
-            with_proof_decision(),
-            doc! {"$set": {"selectedVerdict": decision_verdict()}},
-        ])
+        .public_problems
+        .evidence_collection(&app.store)
+        .await?
+        .find_one(filter)
         .collation(identifier_collation())
         .await?
-        .try_next()
-        .await?
         .ok_or(MISSING)?;
-    let verdict = problem
-        .get_str("selectedVerdict")
-        .ok()
-        .and_then(policy::parse_verdict);
+    let status_key = problem
+        .get_document("publicEvidence")
+        .and_then(|evidence| evidence.get_str("status"))
+        .map_err(|_| BAD_REGISTRY)?;
+    let verdict = policy::parse_verdict(status_key);
     let status = problems::ProofStatus::from(verdict);
     if verdict.is_none() {
         return Ok(Json(History {

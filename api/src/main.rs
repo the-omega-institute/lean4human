@@ -417,7 +417,7 @@ async fn rebuild_evidence(id: Option<&str>) -> std::result::Result<(), &'static 
     Ok(())
 }
 
-// verus-boundary 7621a50099f61d0efec62df202b1e009745dd43fba74cae3de3cf074307ab3a3 Starts the Summer runtime, binds the configured TCP socket, starts the portal background services and serves the router with shutdown handling.
+// verus-boundary e86e3a94f1093171700ea2c985cef33194f6c39d0285e5ef45f8ce855ed2552e Starts the Summer runtime, binds the configured TCP socket, starts the portal background services and serves the router with shutdown handling.
 async fn serve() -> std::result::Result<(), &'static str> {
     let env = env::vars().collect::<Settings>();
     provisioning::github::configure_repository_owner(
@@ -455,6 +455,17 @@ async fn serve() -> std::result::Result<(), &'static str> {
             Err(ApiError(_, code)) => {
                 tracing::warn!(event = "catalog_indexes_initialization_failed", code)
             }
+        }
+        match background_app
+            .public_problems
+            .evidence_collection(&background_app.store)
+            .await
+        {
+            Ok(_) => tracing::info!(event = "catalog_public_evidence_ready"),
+            Err(failure) => tracing::error!(
+                event = "catalog_public_evidence_prepare_failed",
+                stage = failure.stage
+            ),
         }
         match honors_projection::initialize_index(&background_app.store).await {
             Ok(()) => tracing::info!(event = "honors_projection_index_initialized"),

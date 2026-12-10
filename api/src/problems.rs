@@ -1,9 +1,8 @@
 use super::*;
 use crate::catalog_policy as policy;
 use crate::proofs::{
-    decision_verdict, proof_binding, registered_proofs, sha, with_accepted_solution,
-    with_contribution_receipt, with_proof_decision, AcceptedProofRow, ProofCitation,
-    ProofInscription, ProofRecord, ProofVerdict,
+    proof_binding, registered_proofs, sha, AcceptedProofRow, ProofCitation, ProofInscription,
+    ProofRecord, ProofVerdict,
 };
 use crate::publishing::MAX_SUBJECT_BYTES;
 use crate::snapshots::{GetSnapshot, PeriodicSnapshot, SnapshotSource};
@@ -104,11 +103,12 @@ impl IntoResponse for CatalogFailure {
 #[derive(Default)]
 pub struct PublicProblems {
     tags_prepared: OnceCell<()>,
+    evidence_prepared: OnceCell<()>,
     collection: OnceCell<Collection<Document>>,
 }
 
 impl PublicProblems {
-    // verus-boundary e2679603001dc4371b355e5f8a0a2658b5cc41e46c32591c2e28cfcd14b340df Open the majority-read MongoDB collection and initialize its public catalog index.
+    // verus-boundary c0344db5de14bd78364f50beeeb4bd70d38364aac247c11a8b8594d18c255a44 Open the majority-read MongoDB collection and initialize its public catalog index.
     pub(crate) async fn collection(
         &self,
         store: &store::Store,
@@ -121,18 +121,17 @@ impl PublicProblems {
                         .read_concern(mongodb::options::ReadConcern::majority())
                         .build(),
                 );
+                let indexes = [
+                    ("public_ready_problem_id_order", doc! {"stage":1, "problemId":-1}),
+                    ("public_status_problem_id_order", doc! {"stage":1, "publicEvidence.status":1, "problemId":-1}),
+                    ("public_tag_problem_id_order", doc! {"stage":1, "tags.key":1, "tags.category":1, "problemId":-1}),
+                    ("public_alias_problem_id_order", doc! {"stage":1, "tagKeyAliases.alias":1, "tagKeyAliases.category":1, "problemId":-1}),
+                ].map(|(name, keys)| IndexModel::builder()
+                    .keys(keys)
+                    .options(IndexOptions::builder().name(name.to_owned()).collation(catalog_collation()).build())
+                    .build());
                 collection
-                    .create_index(
-                        IndexModel::builder()
-                            .keys(doc! { "stage": 1, "problemId": -1 })
-                            .options(
-                                IndexOptions::builder()
-                                    .name("public_ready_problem_id_order".to_owned())
-                                    .collation(catalog_collation())
-                                    .build(),
-                            )
-                            .build(),
-                    )
+                    .create_indexes(indexes)
                     .await
                     .map_err(|e| CatalogFailure::mongo("catalog_index", e))?;
                 Ok(collection)
@@ -147,6 +146,43 @@ impl PublicProblems {
         let collection = self.collection(store).await?;
         self.tags_prepared
             .get_or_try_init(|| store.migrate_problem_tags())
+            .await?;
+        Ok(collection)
+    }
+
+    // verus-boundary e7cfee5ae0ec1093042b8171f598fb06385445e681a585322aae89ce91e7eaa1 Opens the catalog after reconciling older writers and recording completion; later replicas backfill missing evidence.
+    pub(crate) async fn evidence_collection(
+        &self,
+        store: &store::Store,
+    ) -> CatalogResult<&Collection<Document>> {
+        let collection = self.tagged_collection(store).await?;
+        self.evidence_prepared
+            .get_or_try_init(|| async {
+                // Written only by the direct-read release after its compatible writers
+                // have replaced every earlier replica. An interrupted sweep has no receipt.
+                let migrations = store.durable_collection("catalogSnapshots");
+                let key = doc! {"_id":"public_evidence_read_v1"};
+                if migrations
+                    .find_one(key.clone())
+                    .await
+                    .map_err(|e| CatalogFailure::mongo("evidence_migration", e))?
+                    .is_none()
+                {
+                    public_evidence::reconcile(store)
+                        .await
+                        .map_err(|e| CatalogFailure::data("evidence_reconcile", e))?;
+                    migrations
+                        .update_one(key, doc! {"$set":{"completed":true}})
+                        .upsert(true)
+                        .await
+                        .map_err(|e| CatalogFailure::mongo("evidence_migration", e))?;
+                } else {
+                    public_evidence::backfill(store)
+                        .await
+                        .map_err(|e| CatalogFailure::data("evidence_backfill", e))?;
+                }
+                Ok::<(), CatalogFailure>(())
+            })
             .await?;
         Ok(collection)
     }
@@ -391,9 +427,29 @@ impl Browse {
         Ok(browse)
     }
 
-    // verus-boundary f900da67f1821c5e37deb028d157633e5153599837649b9373c158f480d51c0e Translate selected languages, tags and literal search text into BSON filters.
+    // verus-boundary 9414195834274465bb22f9eb0b1276773458a5c70ca156f5f7d85eed94218e2e Translate selected languages, tags and literal search text into BSON filters.
     fn filter(&self) -> Document {
-        let mut filter = ready();
+        let mut filter = published_evidence();
+        if let Some(keys) = self
+            .tags
+            .system
+            .get(&TagCategory::Status)
+            .filter(|keys| !keys.iter().any(|key| key == "all"))
+        {
+            filter.insert("publicEvidence.status", doc! {"$in":keys});
+        }
+        if let Some(keys) = self.tags.system.get(&TagCategory::Contribution) {
+            filter.insert(
+                "publicEvidence.verifiedContribution.kind",
+                doc! {"$in":keys},
+            );
+        }
+        if let Some(cursor) = &self.before {
+            filter.insert("problemId", doc! {"$lt":cursor});
+        }
+        if let Some(cursor) = &self.after {
+            filter.insert("problemId", doc! {"$gt":cursor});
+        }
         if !self.tags.groups.is_empty() {
             filter.extend(self.tags.catalog_match());
             filter.insert("tagMigrationError", doc! {"$exists":false});
@@ -435,6 +491,11 @@ pub(crate) fn translated(locale: &str, field: &str, original: impl Into<Bson>) -
         .chain(std::iter::once(original.into()))
         .collect();
     doc! {"$ifNull": paths}.into()
+}
+
+// verus-boundary 8d8e4235885dec3a6af11af17d8af1b7a35c4a32a55f079bd67f1772ecd72e02 Select published catalog rows whose validated evidence has been written.
+pub(crate) fn published_evidence() -> Document {
+    doc! {"stage":"ready", "publicEvidence.version":{"$gt":0}}
 }
 
 // A subject is an exact string value. Even keys containing dots or dollar signs are data.
@@ -700,6 +761,20 @@ struct ProblemPage {
     previous_after: Option<String>,
 }
 
+// verus-boundary 1b88b3c7d16ecbc157695ee4a8010f1baee699b8ee076e51d96cb5d0ff4ae3a7 Select the published evidence and localized fields in a single MongoDB find projection.
+fn summary_projection(locale: &str) -> Document {
+    doc! {
+        "_id": 0, "problemId": 1, "title": translated(locale, "title", "$title"),
+        "publishedAt": publication_time(),
+        "subjectKeys": {"$cond":["$tagMigrationError",[],{"$ifNull":["$subjects",[]]}]},
+        "subjects": {"$cond":["$tagMigrationError",[],translated_subjects(locale)]},
+        "tags": {"$cond":["$tagMigrationError",[],{"$ifNull":["$tags",[]]}]},
+        "status": "$publicEvidence.status", "references": 1,
+        "verifiedContribution": "$publicEvidence.verifiedContribution",
+        "repository.url": 1, "acceptedProof": "$publicEvidence.acceptedProof"
+    }
+}
+
 /// Browse published problems. The default view shows unproved problems.
 #[utoipa::path(get, path = "/api/v1/problems", operation_id = "listProofProblems",
     params(
@@ -721,97 +796,25 @@ struct ProblemPage {
     ),
     responses((status = 200, description = "Page of published problems matching the requested filters", body = ProblemPage), (status = 400, description = "Invalid catalog query"), (status = 503, description = "Catalog unavailable"))
 )]
-// verus-boundary 0b2a2ab183799163ff146b15c5709123a67a2d583632edd78aa94d2d56f4a728 Execute the MongoDB catalog pipeline and use the verified page and evidence rules for the HTTP page.
+// verus-boundary 71201283fd55a00564176af1693640ac591c6406eb7bb6742fbe1a5fffadf70f Read an indexed MongoDB page of published summaries and produce the verified pagination cursors.
 async fn list(State(app): State<App>, RawQuery(raw): RawQuery) -> CatalogResult<Json<ProblemPage>> {
     let browse = Browse::parse(raw.as_deref()).map_err(|e| CatalogFailure::data("query", e))?;
-    let collection = app.public_problems.tagged_collection(&app.store).await?;
+    let collection = app.public_problems.evidence_collection(&app.store).await?;
     let sort = if matches!(browse.direction, policy::Direction::Newer) {
         1
     } else {
         -1
     };
-    let mut pipeline = vec![doc! { "$match": browse.filter() }];
-    if let Some(cursor) = &browse.before {
-        pipeline.push(doc! {"$match": {"problemId": {"$lt": cursor}}});
-    }
-    if let Some(cursor) = &browse.after {
-        pipeline.push(doc! {"$match": {"problemId": {"$gt": cursor}}});
-    }
-    pipeline.push(doc! {"$sort": {"problemId": sort}});
-    let limit = doc! {"$limit": browse.limit as i64 + 1};
-    let statuses = browse
-        .tags
-        .system
-        .get(&TagCategory::Status)
-        .filter(|keys| !keys.iter().any(|key| key == "all"));
-    let contributions = browse.tags.system.get(&TagCategory::Contribution);
-    let plan = policy::evidence_filters(
-        statuses.is_some(),
-        statuses.is_some_and(|keys| keys.len() == 1 && keys[0] == "unproved"),
-        contributions.is_some(),
-    );
-    if matches!(plan.limit_at, policy::LimitAt::Catalog) {
-        pipeline.push(limit.clone());
-    }
-    if let Some(keys) = contributions {
-        // Eliminate unrelated annotations before verifying receipts. The receipt
-        // match below still decides whether the contribution may be exposed.
-        pipeline.push(doc! {"$match":{"references.contribution.kind":{"$in":keys}}});
-    }
-    if let Some(verdicts) = statuses.filter(|keys| !keys.iter().any(|key| key == "unproved")) {
-        // A settled problem needs a receipt of the requested kind in its repository.
-        // The decision lookup below still verifies the exact target and selects the
-        // authoritative receipt, including for problems predating proofDecision.
-        pipeline.extend([
-            doc! {"$lookup": {
-                "from": store::PROOF_RECORDS,
-                "localField": "repository.id", "foreignField": "repositoryId",
-                "pipeline": [
-                    {"$match": {"verdict": {"$in": verdicts}}},
-                    {"$limit": 1}, {"$project": {"_id": 1}}
-                ],
-                "as": "candidateReceipt"
-            }},
-            doc! {"$match": {"candidateReceipt.0": {"$exists": true}}},
-        ]);
-    }
-    pipeline.extend([
-        with_proof_decision(),
-        doc! {"$set": {"status": {"$ifNull": [decision_verdict(), "unproved"]}}},
-    ]);
-    if let Some(keys) = statuses {
-        pipeline.push(doc! {"$match": {"status": {"$in":keys}}});
-        if matches!(plan.limit_at, policy::LimitAt::Status) {
-            pipeline.push(limit.clone());
-        }
-    }
-    if plan.read_contribution {
-        pipeline.push(with_contribution_receipt());
-    }
-    if let Some(keys) = contributions {
-        pipeline.extend([
-            doc! {"$match":{"contributionReceipt.kind":{"$in":keys}}},
-            limit,
-        ]);
-    }
-    pipeline.extend([
-        with_accepted_solution(),
-        display_tag_fields(),
-        doc! {"$project": {
-            "_id": 0, "problemId": 1, "title": translated(browse.locale, "title", "$title"),
-            "publishedAt": publication_time(),
-            "subjectKeys": {"$ifNull": ["$subjects", []]}, "subjects": translated_subjects(browse.locale), "tags": {"$ifNull": ["$tags", []]}, "status": 1,
-            "references": 1, "verifiedContribution": {"$arrayElemAt": ["$contributionReceipt", 0]},
-            "repository.url": 1, "acceptedProof": {"$arrayElemAt": ["$acceptedSolutionReceipt", 0]}
-        }},
-    ]);
     let mut rows: Vec<SummaryRow> = collection
-        .aggregate(pipeline)
-        .with_type()
+        .clone_with_type()
+        .find(browse.filter())
+        .projection(summary_projection(browse.locale))
+        .sort(doc! {"problemId":sort})
+        .limit(browse.limit as i64 + 1)
         .collation(catalog_collation())
         .max_time(MAX_TIME)
         .await
-        .map_err(|e| CatalogFailure::mongo("aggregate", e))?
+        .map_err(|e| CatalogFailure::mongo("find", e))?
         .try_collect()
         .await
         .map_err(|e| CatalogFailure::mongo("read_cursor", e))?;
@@ -1255,7 +1258,7 @@ struct DetailRow {
     repository: RepositoryRow,
     target: Target,
     accepted_solution: Option<AcceptedSolutionReceipt>,
-    verdict: Option<ProofVerdict>,
+    status: ProofStatus,
     accepted_proof: Option<AcceptedProofRow>,
 }
 
@@ -1494,49 +1497,40 @@ async fn evidence_page(
     ),
     responses((status = 200, description = "Published problem details for the requested identifier", body = ProblemDetail), (status = 400, description = "Invalid detail query"), (status = 404, description = "No published problem for that identifier"), (status = 503, description = "Catalog unavailable"))
 )]
-// verus-boundary f99a6d9a119eeed71a2a156d43111cb840b8e622cbc9ae59ce0bec560766c570 Read a single ready problem and its evidence, then construct the localized HTTP response.
+// verus-boundary 5efe103d1d3cee316754e83b9b4abd4a9d8400f095941d1270ac36a735f33bca Read a single ready problem and its evidence, then construct the localized HTTP response.
 async fn detail(
     State(app): State<App>,
     Path(value): Path<String>,
     RawQuery(raw): RawQuery,
 ) -> Result<Json<ProblemDetail>> {
-    let mut filter = ready();
+    let mut filter = published_evidence();
     filter.extend(problem_identifier_filter(&value).ok_or(MISSING)?);
     let query = detail_query(raw.as_deref())?;
     let locale = query.locale.unwrap_or(&LOCALES.default_locale);
-    let collection = app.public_problems.tagged_collection(&app.store).await?;
+    let collection = app.public_problems.evidence_collection(&app.store).await?;
+    let mut projection = summary_projection(locale);
+    projection.extend(doc! {
+        "statement": translated(locale, "statement", doc! {"$ifNull": ["$frozen.statement", "$statement"]}),
+        "source": translated(locale, "source", doc! {"$ifNull": ["$frozen.source", "$source"]}),
+        "assumptions": translated(locale, "assumptions", doc! {"$ifNull": ["$frozen.assumptions", "$assumptions"]}),
+        "leanStatement": {"$ifNull": ["$frozen.leanStatement", "$leanStatement"]},
+        "repository.id": 1, "repository.installationId": 1, "target": 1,
+        "acceptedSolution": {"$cond": [
+            {"$eq":[{"$type":"$publicEvidence.acceptedProof"},"object"]},
+            {"githubId": "$publicEvidence.acceptedProof.author.githubId",
+             "login": "$publicEvidence.acceptedProof.author.login",
+             "pullRequestNumber": "$publicEvidence.acceptedProof.pullRequestNumber",
+             "pullRequestCreatedAt": "$publicEvidence.acceptedProof.pullRequestCreatedAt",
+             "mergeSha": "$publicEvidence.acceptedProof.mergeSha"},
+            "$$REMOVE"
+        ]}
+    });
     let mut row: DetailRow = collection
-        .aggregate([
-            doc! {"$match": filter},
-            with_proof_decision(),
-            with_contribution_receipt(),
-            with_accepted_solution(),
-            display_tag_fields(),
-            doc! {"$project": {
-                "_id": 0, "problemId": 1, "title": translated(locale, "title", "$title"),
-                "publishedAt": publication_time(),
-                "statement": translated(locale, "statement", doc! {"$ifNull": ["$frozen.statement", "$statement"]}),
-                "source": translated(locale, "source", doc! {"$ifNull": ["$frozen.source", "$source"]}),
-                "assumptions": translated(locale, "assumptions", doc! {"$ifNull": ["$frozen.assumptions", "$assumptions"]}),
-                "leanStatement": {"$ifNull": ["$frozen.leanStatement", "$leanStatement"]},
-                "subjectKeys": {"$ifNull": ["$subjects", []]}, "subjects": translated_subjects(locale), "tags": {"$ifNull": ["$tags", []]}, "references": 1,
-                "repository.id": 1, "repository.url": 1, "repository.installationId": 1, "target": 1,
-                "acceptedSolution": {"$arrayElemAt": [{"$map": {
-                    "input": "$acceptedSolutionReceipt", "as": "receipt",
-                    "in": {"githubId": "$$receipt.author.githubId", "login": "$$receipt.author.login",
-                        "pullRequestNumber": "$$receipt.pullRequestNumber", "pullRequestCreatedAt": "$$receipt.pullRequestCreatedAt",
-                        "mergeSha": "$acceptedSolution.mergeSha"}
-                }}, 0]},
-                "verdict": decision_verdict(),
-                "acceptedProof": {"$arrayElemAt": ["$acceptedSolutionReceipt", 0]},
-                "verifiedContribution": {"$arrayElemAt": ["$contributionReceipt", 0]}
-            }},
-        ])
-        .with_type()
+        .clone_with_type()
+        .find_one(filter)
+        .projection(projection)
         .collation(catalog_collation())
         .max_time(MAX_TIME)
-        .await?
-        .try_next()
         .await?
         .ok_or(MISSING)?;
     let base = repository_url(&row.repository.url).ok_or(INVALID_RECORD)?;
@@ -1564,7 +1558,7 @@ async fn detail(
             (expected.as_str() == stored).then(|| stored.clone())
         }),
     };
-    let (proofs, disproofs) = if row.verdict.is_some() {
+    let (proofs, disproofs) = if !matches!(row.status, ProofStatus::Unproved) {
         let evidence = app.store.proof_records().await?.clone_with_type();
         let binding = registered_proofs(
             proof_binding(
@@ -1596,7 +1590,7 @@ async fn detail(
     } else {
         (EvidencePage::default(), EvidencePage::default())
     };
-    let status = row.verdict.into();
+    let status = row.status;
     let literature = row.literature.public(locale);
     literature.append_tags(&mut row.tags, status);
     let references = row
