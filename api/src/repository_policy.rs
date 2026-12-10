@@ -880,7 +880,10 @@ fn explicit_marker(c: char, next: char, previous: char, before: char) -> bool {
     matches!(c, '\\' | '<' | '>' | '=' | '±' | '×' | '÷' | '¼' | '½' | '¾' | '⅐'..='⅟' | 'ℂ' | 'ℕ' | 'ℍ' | 'ℙ'..='ℝ' | 'ℤ' | 'ℵ'..='ℸ' | '⁺'..='⁾' | '₊'..='₎'
         | '⁄' | '⁡'..='⁤' | '←'..='⇿' | '∀'..='⋿' | '⟀'..='⟿' | '⤀'..='⫿'
         | '𝐀'..='𝟿' | '＝' | '＜' | '＞' | '＋' | '＾')
-        || (c == '$' && !decimal(next))
+        || (c == '$'
+            && !decimal(next)
+            && !(previous == '\0'
+                && matches!(next, '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}')))
         || ((c == '^'
             || (c == '_'
                 && (next == '{' || (!variable(before) && variable(previous)) || previous == '}')))
