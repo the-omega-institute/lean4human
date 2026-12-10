@@ -34,15 +34,16 @@ pub fn possible_workflow(path: Option<Workflow>, event: Option<Event>) -> bool {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(wake =>
-    ensures wake <==> completed && skipped && exact_workflow && pull_target,
+    ensures wake <==> completed && (succeeded || skipped) && exact_workflow && pull_target,
 ))]
-pub fn skipped_source_review_wakeup(
+pub fn source_review_wakeup(
     completed: bool,
+    succeeded: bool,
     skipped: bool,
     exact_workflow: bool,
     pull_target: bool,
 ) -> bool {
-    completed && skipped && exact_workflow && pull_target
+    completed && (succeeded || skipped) && exact_workflow && pull_target
 }
 
 pub enum SourceReviewHead {

@@ -2308,6 +2308,21 @@ async fn admin_publication(scenario: PublicationPath) {
                     "{field}"
                 );
             }
+            // Other passing PR checks provide no source-admission evidence.
+            for (path, trigger) in [
+                (".github/workflows/file-checks.yml", "pull_request"),
+                (".github/workflows/paper-proof.yml", "pull_request"),
+                (
+                    ".github/workflows/pr-conventions.yml",
+                    "pull_request_target",
+                ),
+            ] {
+                let mut unrelated = skipped.clone();
+                unrelated["workflow_run"]["path"] = json!(path);
+                unrelated["workflow_run"]["event"] = json!(trigger);
+                unrelated["workflow_run"]["conclusion"] = json!("success");
+                assert_eq!(deliver(&restarted, &unrelated, secret).await, 204);
+            }
             let records = restarted.store.problems().await.unwrap();
             let pending = || async {
                 let row = records
@@ -2323,7 +2338,24 @@ async fn admin_publication(scenario: PublicationPath) {
             old_head["workflow_run"]["id"] = json!(505);
             old_head["workflow_run"]["head_sha"] = json!(github::target_tests::REVIEW_PACKET);
             assert_eq!(deliver(&restarted, &old_head, secret).await, 202);
+            let saved = pending().await[0].as_document().unwrap().clone();
+            // Entries persisted by the earlier webhook carry a trigger but no workflow path.
+            let mut ordinary = saved.clone();
+            ordinary.insert("event", "pull_request");
+            ordinary.remove("skippedReview");
+            records
+                .update_one(
+                    doc! {"_id": ObjectId::parse_str(id).unwrap()},
+                    doc! {"$set":{"pendingPublisherRuns":[ordinary]}},
+                )
+                .await
+                .unwrap();
             let actor = PublisherWorker::spawn(restarted.clone());
+            let tokens = github_state.lock().await.target.tokens;
+            assert_eq!(actor.ask(VerifyPublisherInbox).await.unwrap(), None);
+            assert!(pending().await.is_empty());
+            assert_eq!(github_state.lock().await.target.tokens, tokens);
+            assert_eq!(deliver(&restarted, &old_head, secret).await, 202);
             assert_eq!(actor.ask(VerifyPublisherInbox).await.unwrap(), None);
             assert!(pending().await.is_empty());
             {
