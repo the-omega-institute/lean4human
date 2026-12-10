@@ -220,7 +220,7 @@ fn contribution_reference(problem: &Document) -> Option<(&str, &str)> {
     ))
 }
 
-// verus-boundary 304a7ae8e10e2326536559c7e17994d1ceb9199e45d638235e20781ae2078776 Join MongoDB records and use credited_contribution and public_literature to project the public page.
+// verus-boundary 583bdd9b5b74599f9284230d26c22a34bc01a8c23cdef09fd4ff47e95f9108f3 Join MongoDB records and use credited_contribution and public_literature to project the public page.
 async fn page_works(
     store: &store::Store,
     locale: &str,
@@ -295,8 +295,13 @@ async fn page_works(
             });
             let title = display_locales(locale)
                 .filter_map(|code| proofs::projected_title(problem, code))
-                .find(|title| !title.is_empty())
-                .or_else(|| problem.get_str("title").ok())
+                .find_map(crate::publishing::readable_plain)
+                .or_else(|| {
+                    problem
+                        .get_str("title")
+                        .ok()
+                        .and_then(crate::publishing::readable_plain)
+                })
                 .unwrap_or(&work.problem_id)
                 .to_owned();
             let literature = problems::projected_literature(problem, locale, verified)?;

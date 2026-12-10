@@ -369,7 +369,7 @@ fn source_revision(row: &Document) -> Result<&str> {
         .map_err(|_| CONFLICT)
 }
 
-// verus-boundary b5b0a9b8d38f3268da479808b835ff5f864d0cdd1f85f9b69024390ed422701a Authenticates a publisher, compares the frozen base with correction_base and conditionally records the request in MongoDB.
+// verus-boundary 2deb7158286e8828614d0a23a05e36fcb7f7c18314d8141de19a770f0dcbca0e Authenticates a publisher, compares the frozen base with correction_base and conditionally records the request in MongoDB.
 pub(super) async fn submit(
     State(a): State<App>,
     headers: HeaderMap,
@@ -394,12 +394,8 @@ pub(super) async fn submit(
             return Err(CONFLICT);
         }
     }
-    for (locale, text) in [("en", &request.changes.en), ("zh", &request.changes.zh)] {
-        if let Some(source) = text.as_ref().and_then(|t| t.source.as_deref()) {
-            if let Err(error) = display_source(source, &format!("/changes/{locale}/source")) {
-                return Ok(error.into_response());
-            }
-        }
+    if let Err(error) = display_fields(&request.changes, "/changes", true) {
+        return Ok(error.into_response());
     }
     let old = frozen(&row)?;
     let after_review = row.contains_key("sourceReview");

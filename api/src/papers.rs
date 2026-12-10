@@ -1,6 +1,7 @@
 //! Immutable paper inventory rounds and the evidence used to choose each point’s disposition.
 use crate::catalog_policy::portal::SourceForm;
 use crate::publication_policy::paper_workflow::{self as workflow, FindingVerdict};
+use crate::publishing::reading_field;
 pub(crate) mod activity;
 pub(crate) mod assignment_io;
 mod community;
@@ -146,6 +147,26 @@ fn source_url(raw: &str) -> Result<url::Url> {
     Ok(u)
 }
 impl Disposition {
+    // A derived target is a displayed parent locator. Local IDs and external URLs have their own parsers.
+    // verus-boundary e3a54adef82d54af818fb5dce0fc800236da43ce0c9b751f2aafedb842a10ee4 Decodes the disposal kind and routes the displayed locator and localized reading fields to their display validators.
+    fn check_display(&self, prefix: &str) -> std::result::Result<(), JsonError> {
+        let Self {
+            kind,
+            target,
+            proposal,
+            reason: _,
+            search_evidence: _,
+            publication: _,
+        } = self;
+        if let Some(proposal) = proposal {
+            publishing::display_review_reading(proposal, &format!("{prefix}/proposal"))?;
+        }
+        if let (DispositionKind::Derived, Some(locator)) = (kind, target.as_deref()) {
+            publishing::display_plain(locator, &format!("{prefix}/target"))?;
+        }
+        Ok(())
+    }
+
     // verus-boundary 01ed07542c6a57ad9136d12cced6eb393cc6f652f0472ceaddb2c650612d3a2a Decodes the chosen disposition, validates its target with the relevant parser and applies the disposition contract.
     fn validate(&self) -> Result<()> {
         let target = self.target.as_deref();
@@ -170,6 +191,33 @@ impl Disposition {
 }
 
 impl Inventory {
+    // verus-boundary 4072bc9c4a249e7b360a73efc007ad613450ca70fd711400108c96fd333f14cc Maps the decoded inventory and its located entries to the verified plain-text validator with JSON pointers.
+    fn check_display(&self) -> std::result::Result<(), JsonError> {
+        let Self {
+            title,
+            points,
+            paper_identity: _,
+            source_url: _,
+            source_sha256: _,
+            supersedes: _,
+            addressed_comments: _,
+        } = self;
+        publishing::display_plain(title, "/title")?;
+        for (index, point) in points.iter().enumerate() {
+            let PaperPoint {
+                locator,
+                quote: _,
+                statement: _,
+                form: _,
+                disposition,
+            } = point;
+            let path = format!("/points/{index}");
+            publishing::display_plain(locator, &format!("{path}/locator"))?;
+            disposition.check_display(&format!("{path}/disposition"))?;
+        }
+        Ok(())
+    }
+
     // verus-boundary d99784a63d8499568e7df160c3f69f98e5cb6ecea415ff1dbe7ce77f67bb5e97 Reads inventory JSON fields, normalizes locator strings, applies inventory and creation_material, and checks the indexed dependency graph with paper_execution::resolves.
     fn validate(&self) -> Result<()> {
         source_url(&self.paper_identity)?;
@@ -285,6 +333,95 @@ fn summary(row: &Document) -> Result<Value> {
         "status":row.get_str("status").map_err(|_|DATA)?, "pointCount":row.get_i32("pointCount").map_err(|_|DATA)?}),
     )
 }
+// verus-boundary 8a819bf592cfda0a7d1e7c156c72ab6a627c140a087ad1201bbf5b3177943bfa Reads the BSON title and existing paper identifier or URL for the public summary.
+fn reading_summary(row: &Document) -> Result<Value> {
+    let mut data = summary(row)?;
+    let fallback = row
+        .get_str("paperIdentity")
+        .or_else(|_| row.get_str("sourceUrl"))
+        .ok()
+        .and_then(|raw| source_url(raw).ok())
+        .map(|url| url.to_string())
+        .unwrap_or(id(row)?);
+    reading_field(&mut data, "title", &fallback);
+    Ok(data)
+}
+
+// Locators are foreign keys for comments, results and derived targets. Keep them exact
+// and attach a separate display label only where a historical locator contains notation.
+// verus-boundary a3f8b11468ec865b3c4ed42280c5cb22e5ed11633d0ee2a21d5f46138839e366 Attaches a fallback JSON label to a locator rejected by the verified readable prose predicate.
+fn reading_locator(row: &mut Value, fallback: &str) {
+    if row["locator"]
+        .as_str()
+        .is_some_and(|s| publishing::readable_plain(s).is_none())
+    {
+        row["locatorLabel"] = json!(fallback);
+    }
+}
+
+// verus-boundary 35009363e1551f0aa210dc89bd64ebb5e4950b65e7b54f05bdf330c7bc7811f9 Builds the public JSON reading copy by applying the verified prose predicate to paper metadata and review labels, preserving the raw locator keys.
+fn reading_inventory(data: &mut Value) {
+    let fallback = data["paperIdentity"]
+        .as_str()
+        .or_else(|| data["sourceUrl"].as_str())
+        .and_then(|raw| source_url(raw).ok())
+        .map(|url| url.to_string())
+        .unwrap_or_else(|| data["id"].as_str().unwrap_or_default().to_owned());
+    reading_field(data, "title", &fallback);
+    if let Some(points) = data.get_mut("points").and_then(Value::as_array_mut) {
+        for (index, point) in points.iter_mut().enumerate() {
+            reading_locator(point, &format!("#{}", index + 1));
+            if let Some(publication) = point.pointer("/disposition/publication") {
+                // The original publication JSON is also the reviewer's evidence. Mark only
+                // the display titles so the raw JSON disclosure remains byte-equivalent.
+                let mut titles = Vec::new();
+                if let Some(title) = publication["title"].as_str() {
+                    if publishing::readable_plain(title).is_none() {
+                        titles.push("default".to_owned());
+                    }
+                }
+                if let Some(translations) = publication["translations"].as_object() {
+                    for (locale, text) in translations {
+                        if text["title"].as_str().is_some_and(|t| {
+                            !t.is_empty() && publishing::readable_plain(t).is_none()
+                        }) {
+                            titles.push(locale.clone());
+                        }
+                    }
+                }
+                if !titles.is_empty() {
+                    point["unavailableTitles"] = json!(titles);
+                }
+            }
+        }
+    }
+    if let Some(findings) = data.get_mut("findingResults").and_then(Value::as_array_mut) {
+        for finding in findings {
+            reading_locator(finding, &fallback);
+            reading_field(finding, "claim", "");
+        }
+    }
+    for group in ["revisionFindings", "feedback"] {
+        if let Some(reports) = data.get_mut(group).and_then(Value::as_array_mut) {
+            for report in reports {
+                reading_field(report, "coverage", "");
+                reading_field(report, "objectionResponse", "");
+                if let Some(checks) = report.get_mut("checks").and_then(Value::as_array_mut) {
+                    for check in checks {
+                        reading_locator(check, &fallback);
+                        reading_field(check, "evidence", "");
+                        if let Some(disposition) = check.get_mut("disposition") {
+                            reading_field(disposition, "reason", "");
+                            reading_field(disposition, "searchEvidence", "");
+                        }
+                    }
+                }
+            }
+        }
+    }
+    reading_field(data, "moderationReason", "");
+}
+
 // Appended inside the conditional state update. A losing writer or replay cannot add an event.
 // verus-boundary 2bbdb8545958a34780ccf6218e4faaced68fb2051302d1194d341a4da695dee1 Builds the BSON state-transition event at the database driver's current time.
 fn milestone(status: &str) -> Document {
@@ -374,13 +511,13 @@ fn view(row: &Document) -> Result<Value> {
     inventory_view(row, false)
 }
 
-// verus-boundary b901d71325e73994aa0cf1aa0486526c0fc8fb615698efaebe0fb7390678f6dc Projects frozen inventory rows and asks the reviewer material builder to validate the publication form on new intake.
+// verus-boundary 55828a29fb417ef15ca99c4afe3830eb95a05418231dbd8fbdea297b4e0d826a Projects frozen inventory rows and asks the reviewer material builder to validate the publication form on new intake.
 fn inventory_view(row: &Document, submitting: bool) -> Result<Value> {
     let mut data = summary(row)?;
     for field in ["sourceUrl", "sourceSha256", "points"] {
         data[field] = serde_json::to_value(row.get(field).ok_or(DATA)?).map_err(|_| DATA)?;
     }
-    if let Some(points) = data["points"].as_array_mut() {
+    if let Some(points) = data.get_mut("points").and_then(Value::as_array_mut) {
         for (point, record) in points
             .iter_mut()
             .zip(row.get_array("points").map_err(|_| DATA)?)
@@ -422,14 +559,14 @@ fn inventory_view(row: &Document, submitting: bool) -> Result<Value> {
 struct Page {
     before: Option<String>,
 }
-// verus-boundary 7c9aeaa609f86a1d9dcd792ba17ae68adf889eef32f9ed1b78566bd2e024db9c Runs the range-filtered MongoDB query, serializes the rows and converts the cursor from retain_page to a response ID.
+// verus-boundary 5bff99671a158f619e4a6c18d77c5a66b9847f0355f6c4eaa623ac29593e16fe Runs the range-filtered MongoDB query, serializes the rows and converts the cursor from retain_page to a response ID.
 async fn page(c: &Collection<Document>, mut filter: Document, q: Page) -> Result<Value> {
     if let Some(before) = q.before {
         filter.insert("_id", doc! {"$lt":parse_id(&before)?});
     }
     let mut rows: Vec<Document> = c
         .find(filter)
-        .projection(doc! {"title":1,"status":1,"pointCount":1})
+        .projection(doc! {"title":1,"status":1,"pointCount":1,"paperIdentity":1,"sourceUrl":1})
         .sort(doc! {"_id":-1})
         .limit(PAGE as i64 + 1)
         .await?
@@ -438,7 +575,9 @@ async fn page(c: &Collection<Document>, mut filter: Document, q: Page) -> Result
     let next = pagination::retain_page(&mut rows, PAGE)
         .map(|i| id(&rows[i]))
         .transpose()?;
-    Ok(json!({"papers":rows.iter().map(summary).collect::<Result<Vec<_>>>()?, "nextCursor":next}))
+    Ok(
+        json!({"papers":rows.iter().map(reading_summary).collect::<Result<Vec<_>>>()?, "nextCursor":next}),
+    )
 }
 
 #[utoipa::path(get,path="/api/v1/papers",operation_id="listAcceptedPapers",params(("before"=Option<String>, Query)),responses((status=200,description="Public paper inventories, newest round first, including submissions awaiting independent review and rounds under adjudication. Superseded rounds remain available through version history and direct links.")))]
@@ -454,7 +593,7 @@ async fn list(State(a): State<App>, Query(q): Query<Page>) -> Result<Json<Value>
     ))
 }
 #[utoipa::path(get,path="/api/v1/papers/{id}",operation_id="readPaperInventory",params(("id"=String,Path)),security((),("NyxIDProxy"=[]),("BrowserSession"=[])),responses((status=200,description="Public inventory with its current status and all points in source order. Versioned changes requested and superseded inventories remain publicly readable. Withdrawn and moderated inventories are readable only by their submitter. History contains the round creation time (submittedAt), recorded transitions (milestones with status and at), and review totals (supports, objections, and days grouped by UTC date). Missing review evidence is null. Undated receipts contribute only to totals. Reviewer reports, assignments and private feedback are excluded from public reads.")))]
-// verus-boundary ec3d4fcc12d103f2418c84d474165f15e8a71a36a27c4257ae85e69acae2749d Resolves the request identity and loads a MongoDB inventory, applies round_readable, private_feedback, public_findings and revisions rules, then serializes the permitted fields.
+// verus-boundary 64f975f9fa0a0a74f18e677ee05a66f18f480e978bfc115c55dbfcad048009be Resolves the request identity and loads a MongoDB inventory, applies round_readable, private_feedback, public_findings and revisions rules, then serializes the permitted fields.
 async fn read(State(a): State<App>, h: HeaderMap, Path(raw): Path<String>) -> Result<Json<Value>> {
     let row = collection(&a)
         .await?
@@ -554,6 +693,9 @@ async fn read(State(a): State<App>, h: HeaderMap, Path(raw): Path<String>) -> Re
     if private_feedback {
         data["moderationReason"] = json!(row.get_str("reason").ok());
     }
+    if !is_owner {
+        reading_inventory(&mut data);
+    }
     Ok(Json(data))
 }
 #[utoipa::path(get,path="/api/v1/account/papers",operation_id="readMyPaperContributions",params(("before"=Option<String>, Query)),security(("NyxIDProxy"=[]),("BrowserSession"=[])),responses((status=200,description="Own submissions, earned paper credits and pending slot limit")))]
@@ -590,7 +732,7 @@ async fn submission_receipt(a: &App, row: &Document) -> Result<Json<Value>> {
 }
 
 #[utoipa::path(post,path="/api/v1/papers",operation_id="submitPaperInventory",request_body=Inventory,security(("NyxIDProxy"=[]),("BrowserSession"=[])),responses((status=200,description="Frozen inventory and review state"),(status=409,description="Source version already submitted"),(status=429,description="Pending submission limit reached")))]
-// verus-boundary 5cb342ee2d4c176c0d6fc73d43128d71a1b30fd6fb2d3694cbd5fee9ef306f87 Authenticates a submission, validates the inventory and revision, obtains the checked seat limit and writes or recovers the idempotent MongoDB receipt.
+// verus-boundary c3e2f3b41b7dba15af157e5f3359ad7ae950b15b4c7ca886380131ef3ee6e0bf Authenticates a submission, validates the inventory and revision, obtains the checked seat limit and writes or recovers the idempotent MongoDB receipt.
 async fn submit(
     State(a): State<App>,
     h: HeaderMap,
@@ -602,7 +744,12 @@ async fn submit(
     if let Some(prior) = input.supersedes.as_mut() {
         *prior = parse_id(prior)?.to_hex();
     }
-    input.validate()?;
+    if let Err(error) = input.validate() {
+        return match input.check_display() {
+            Err(display) => Ok(display.into_response()),
+            Ok(()) => Err(error),
+        };
+    }
     let key = auth::sha256(&serde_json::to_string(&input).map_err(|_| BAD)?);
     let c = collection(&a).await?;
     if let Some(existing) = c
@@ -612,6 +759,9 @@ async fn submit(
         return submission_receipt(&a, &existing)
             .await
             .map(IntoResponse::into_response);
+    }
+    if let Err(error) = input.check_display() {
+        return Ok(error.into_response());
     }
     for (index, point) in input.points.iter().enumerate() {
         if let Some(raw) = &point.disposition.publication {
@@ -796,6 +946,74 @@ struct PaperReport {
     /// In inventory order. If the actual file digest differs, return an empty list and explain in coverage.
     checks: Vec<PointCheck>,
 }
+impl PaperReport {
+    // verus-boundary a5038126c39f7bf2f75c0f49cd3923c51f18816d9617f0ab75d4985455742782 Maps the decoded report, its per-point metadata and findings to the verified digest and plain-text validators with JSON pointers.
+    fn check_display(&self) -> std::result::Result<(), JsonError> {
+        let Self {
+            coverage,
+            checks,
+            findings,
+            responses: _,
+            objection_response,
+            assignment_id: _,
+            paper_id: _,
+            source_sha256: _,
+            complete: _,
+            material_unavailable: _,
+        } = self;
+        publishing::display_plain(coverage, "/coverage")?;
+        if let Some(reply) = objection_response {
+            publishing::display_plain(reply, "/objectionResponse")?;
+        }
+        for (index, check) in checks.iter().enumerate() {
+            let PointCheck {
+                locator,
+                evidence,
+                disposition,
+                audit: _,
+                faithful: _,
+                source_digest,
+                target_digest,
+            } = check;
+            let path = format!("/checks/{index}");
+            for (name, digest) in [
+                ("sourceDigest", source_digest),
+                ("targetDigest", target_digest),
+            ] {
+                if let Some(digest) = digest {
+                    if !sha256(digest) {
+                        return Err((
+                            StatusCode::BAD_REQUEST,
+                            Json(json!({"error":"invalid_digest","path":format!("{path}/{name}")})),
+                        ));
+                    }
+                }
+            }
+            publishing::display_plain(locator, &format!("{path}/locator"))?;
+            publishing::display_plain(evidence, &format!("{path}/evidence"))?;
+            publishing::display_plain(&disposition.reason, &format!("{path}/disposition/reason"))?;
+            publishing::display_plain(
+                &disposition.search_evidence,
+                &format!("{path}/disposition/searchEvidence"),
+            )?;
+            disposition.check_display(&format!("{path}/disposition"))?;
+        }
+        // Scientific evidence may quote a formula or give an exact counterexample.
+        // The finding's label and source location are plain text.
+        for (index, finding) in findings.iter().enumerate() {
+            let ScientificFinding {
+                locator,
+                claim,
+                evidence: _,
+            } = finding;
+            let path = format!("/findings/{index}");
+            publishing::display_plain(locator, &format!("{path}/locator"))?;
+            publishing::display_plain(claim, &format!("{path}/claim"))?;
+        }
+        Ok(())
+    }
+}
+
 // verus-boundary 1786e46e8b8be9d49cd4085e99f942ef11e490a612581cffb4ad6131eda731b3 Decodes a stored inventory and submitted review, checks review_source, disposition and point_support, and validates the attestation against its referenced source.
 fn approves(
     report: &PaperReport,

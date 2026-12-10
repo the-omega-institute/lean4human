@@ -6,6 +6,62 @@ mod publisher_auth;
 
 const PROBLEMS: &str = "/api/v1/admin/problems";
 
+#[test]
+fn formula_syntax_in_plain_display_text() {
+    use crate::repository_policy::contains_display_formula;
+    let recognizes = |text: &str| contains_display_formula(&text.chars().collect::<Vec<_>>());
+    for formula in [
+        r"第 II 节的全局酉共轭 $U\rho U^\dagger$。",
+        r"\(x\)",
+        r"\[x\]",
+        "$2$",
+        r"\sqrt{2}",
+        "T_m",
+        "x^2",
+        "∫",
+        "x≤2",
+        "x∈S",
+        "ρ⊗ρ",
+        "ℂ",
+        "𝑥",
+        "2×4",
+        "2÷3",
+        "x²",
+        "37³",
+        "p²q³",
+        "x⁻¹",
+        "A₃(12n+7)",
+        "x  +\ty",
+        "3 * 4",
+        "n-1",
+        "x / y",
+        "2 / 3",
+        "x₁+y₂",
+        "f(x)",
+        "φ(n)",
+        "a · b",
+    ] {
+        assert!(recognizes(formula), "accepted formula {formula:?}");
+    }
+    for prose in [
+        "",
+        "A164660, C² functions, cm², F₂, PSL₂(7), U₂,₄, Sₙ, θ₃",
+        "Prize amounts from $5 to $10",
+        "C++ and p-adic methods",
+        "A/B testing in the source file covering_theorem.lean",
+        "Physica Scripta 101 (2026), 315210, DOI 10.1088/1402-4896/ae9148",
+        "arXiv:2603.20717v1 (2026-03-21), §§ I–II, pp. 12-15",
+        "10.1007/s13226-020-0433-5, DOI 10.1007/978-3-032-13992-4_5",
+        "See L4H-20261208-020608-C998-Example and D5/S3/Combinatorics/Graphs.",
+        "DOI 10.1016/0022-247X(92)90261-B. Erwin Miña-Díaz",
+        "Source at https://example.org/a_b?q=1#page=3 (2026).",
+        "作者为约翰·史密斯，详见第 3 页，定义 1。",
+        "first and/or second edition",
+    ] {
+        assert!(!recognizes(prose), "rejected prose {prose:?}");
+    }
+}
+
 fn form_tag(key: &str) -> Value {
     json!({"category":"form","key":key,"en":key,"zh":"原文表述"})
 }
@@ -926,6 +982,44 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
     .await;
     assert_eq!(error["path"], "/content/translations/zh/title");
 
+    let mut metadata = fixture("Absolute separability of two qutrits");
+    metadata["references"][0] = json!({
+        "citation":"Wang, Chen and Song (2026)", "locator":"Section II, Definition 1",
+        "url":"https://example.org/paper?version=1#page=3",
+        "origin":{"proposers":["Source author"],"year":2026},
+        "role":"written-proof","contribution":{"kind":"formalized-proof","proofSha":"a".repeat(40),
+        "explanation":{"en":"The paper proves the bound.","zh":"原论文证明了这个界。"}},
+        "translations":{"zh":{"citation":"原论文","locator":"第 3 页，定义 1"}}
+    });
+    metadata["tags"] = json!([{"key":"physics","category":"subject","en":"Physics","zh":"物理"}]);
+    metadata["translations"]["zh"]["subjects"] = json!([{"key":"Physics","label":"物理"}]);
+    for path in [
+        "/source",
+        "/translations/zh/source",
+        "/subjects/0",
+        "/tags/0/en",
+        "/tags/0/zh",
+        "/translations/zh/subjects/0/label",
+        "/references/0/citation",
+        "/references/0/locator",
+        "/references/0/translations/zh/citation",
+        "/references/0/translations/zh/locator",
+        "/references/0/origin/proposers/0",
+        "/references/0/contribution/explanation/en",
+        "/references/0/contribution/explanation/zh",
+        "/targetRegistration/authors/0",
+        "/targetRegistration/locator",
+        "/targetRegistration/priorCredit",
+        "/targetRegistration/value/zh",
+    ] {
+        let mut request = metadata.clone();
+        *request.pointer_mut(path).unwrap() =
+            json!(r"第 II 节第 3 页，定义 1。对所有酉共轭 $U\rho U^\dagger$。");
+        let rejected = expect(&app, M::POST, PROBLEMS, &headers, request, 400).await;
+        assert_eq!(rejected["error"], "formula_in_plain_text", "{path}");
+        assert_eq!(rejected["path"], path);
+    }
+
     let first_publish = format!("{first_path}/publish");
     let recover_path = format!("{first_path}/recover");
     let unpublished = expect(&app, M::POST, &recover_path, &headers, Value::Null, 409).await;
@@ -1129,6 +1223,35 @@ async fn publishing_checks_live_role_and_persists_one_frozen_publication_per_dra
         .await
         .unwrap();
     let meta_path = format!("{first_path}/metadata");
+    // A client can omit an existing annotation. Validate the restored value before persistence.
+    let reference = published_refs[0].as_document().unwrap();
+    collection
+        .update_one(
+            doc! {"_id":first_id},
+            doc! {"$set":{"references.0.origin.proposers":["$x$"]}},
+        )
+        .await
+        .unwrap();
+    let inherited = expect(&app, M::PATCH, &meta_path, &headers, json!({
+        "revision":2, "title":"Historical attribution", "tags":[],
+        "references":[{"citation":reference.get_str("citation").unwrap(),
+            "locator":reference.get_str("locator").unwrap(), "url":reference.get_str("url").unwrap()}]
+    }), 400).await;
+    assert_eq!(inherited["path"], "/references/0/origin/proposers/0");
+    let preserved = collection
+        .find_one(doc! {"_id":first_id})
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(preserved.get_i64("revision").unwrap(), 2);
+    collection
+        .update_one(
+            doc! {"_id":first_id},
+            doc! {"$set":{"references":published_refs.clone()}},
+        )
+        .await
+        .unwrap();
+
     let receipt = format!("quote_1: bytes 3636..4189 sha256 {}", "a".repeat(64));
     let metadata_error = expect(
         &app,
@@ -1964,6 +2087,12 @@ async fn admin_publication(scenario: PublicationPath) {
             "changes":{"zh":{"source":format!("Target SHA-256: {}", "f".repeat(64))}}
         }), 400).await;
         assert_eq!(error["path"], "/changes/zh/source");
+
+        let error = expect(&restarted, M::POST, &correction_path, &publish_agent(), json!({
+            "revision":context["revision"],"sourceRevision":context["sourceRevision"],"targetDigest":context["targetDigest"],
+            "changes":{"attribution":{"authors":["Source Author"], "locator":"Section I","priorCredit":"An argument for $x$."}}
+        }), 400).await;
+        assert_eq!(error["path"], "/changes/attribution/priorCredit");
 
         if scenario == PublicationPath::ChineseAssumptionsCorrection {
             let assumptions = r"$n \in \mathbb{N}$。";
