@@ -54,12 +54,6 @@
           "test:rust-contract-inventory"
         ],
         "report_path": ".chrono-harness/state/rust-contract-inventory/check.json"
-      },
-      "paper-review-simulation": {
-        "tests": [
-          "test:paper-review-simulation-tests"
-        ],
-        "report_path": ".chrono-harness/state/paper-review-simulation/check.json"
       }
     },
     "shared_operations": {}

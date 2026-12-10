@@ -21,8 +21,7 @@
       "api-tests",
       "web-tests",
       "deploy-spec-tests",
-      "rust-contract-inventory",
-      "paper-review-simulation-tests"
+      "rust-contract-inventory"
     ],
     "bind": [
       "base",
@@ -71,20 +70,20 @@
     {
       "kind": "script",
       "id": "paper-review-score",
-      "replacement": "paper-review-simulation",
-      "reason": "The current experiment enumerates reviewer behavior. The published model-answer benchmark remains reproducible at its original revision."
+      "replacement": null,
+      "reason": "The published season is archived. Consensus bounds use the production Rust rules in verify.publication."
     },
     {
       "kind": "script",
       "id": "paper-review-score-tests",
-      "replacement": "paper-review-simulation-tests",
-      "reason": "The current experiment enumerates reviewer behavior. The published model-answer benchmark remains reproducible at its original revision."
+      "replacement": null,
+      "reason": "The published season is archived. Consensus bounds use the production Rust rules in verify.publication."
     },
     {
       "kind": "test",
       "id": "paper-review-score-tests",
-      "replacement": "paper-review-simulation-tests",
-      "reason": "The current experiment enumerates reviewer behavior. The published model-answer benchmark remains reproducible at its original revision."
+      "replacement": "api-tests",
+      "reason": "The published season is archived. Consensus bounds use the production Rust rules in verify.publication."
     }
   ],
   "migrations": [],

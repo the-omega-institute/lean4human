@@ -8,9 +8,7 @@
     "api",
     "api-tests",
     "deploy-spec",
-    "deploy-spec-tests",
-    "paper-review-simulation",
-    "paper-review-simulation-tests"
+    "deploy-spec-tests"
   ],
   "projects": [
     {
@@ -486,38 +484,5 @@
       }
     }
   ],
-  "scripts": [
-    {
-      "id": "paper-review-simulation",
-      "language": "python",
-      "path": "experiments/paper-review/simulate.py",
-      "test_script": "paper-review-simulation-tests",
-      "actions": {
-        "simulate": {
-          "operation": "simulate.paper-review",
-          "tool": "python3",
-          "argv": [
-            "-B",
-            "experiments/paper-review/simulate.py"
-          ]
-        }
-      }
-    },
-    {
-      "id": "paper-review-simulation-tests",
-      "language": "python",
-      "path": "experiments/paper-review/test_simulate.py",
-      "tests_for": "paper-review-simulation",
-      "actions": {
-        "execute": {
-          "operation": "test.paper-review-simulation",
-          "tool": "python3",
-          "argv": [
-            "-B",
-            "experiments/paper-review/test_simulate.py"
-          ]
-        }
-      }
-    }
-  ]
+  "scripts": []
 }
