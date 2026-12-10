@@ -5,9 +5,10 @@ use super::policy;
 use super::*;
 use crate::provisioning::github::RequestBuilder;
 use crate::provisioning::github::{self, FailureCode, ResponseDiagnostics};
+#[cfg(test)]
+use crate::provisioning::ORIGINAL_EVENT_CHECKER;
 use crate::provisioning::{
-    paper_policy, ProofAccess, ORIGINAL_EVENT_CHECKER, PROOF_WORKFLOW, PUBLISH_WORKFLOW,
-    UPDATE_CHECKER,
+    paper_policy, ProofAccess, PROOF_WORKFLOW, PUBLISH_WORKFLOW, UPDATE_CHECKER,
 };
 use reqwest::Method;
 use ring::digest::{digest, SHA256};
@@ -513,7 +514,7 @@ impl Attempt<'_> {
         Ok(())
     }
 
-    // verus-boundary 9bf83c7ab9983ebdf0e8039a17ab89cd6cd1cebfff27471e0e947a8deefb1485 Reads both Git trees and managed revisions, and compares the checked policy files against the registry transition.
+    // verus-boundary d4efe9b87297e4c9faf676ddade624f802cf7acef85b979cbc6f264c60504a1b Reads both Git trees and managed revisions, and compares the checked policy files against the registry transition.
     async fn check_policy_change(
         &self,
         access: &ProofAccess<'_>,
@@ -534,9 +535,16 @@ impl Attempt<'_> {
             raw_file(access, &prefix, TARGET_REGISTRY, base),
             raw_file(access, &prefix, TARGET_REGISTRY, head),
         )?;
-        if original == candidate && identity.harness_revision == ORIGINAL_EVENT_CHECKER {
+        let checker = migration_checker(&identity.harness_revision);
+        if original == candidate && policy::managed_template_checker(checker) {
+            let paper = paper_policy(&identity.harness_revision).ok_or(INVALID_UPGRADE)?;
+            let publication = matches!(checker, policy::Checker::Publication);
             if comparison["base_commit"]["sha"] != *base
                 || comparison["merge_base_commit"]["sha"] != *base
+                || serde_json::from_slice::<Registry>(&original)
+                    .map_err(|_| INVALID_UPGRADE)?
+                    .harness_revision
+                    != paper.checker
             {
                 return Err(INVALID_UPGRADE);
             }
@@ -552,23 +560,36 @@ impl Attempt<'_> {
                 raw_file(access, &prefix, "template-manifest.json", head),
             )?;
             let (old_version, new_version) =
-                book_template::manifest_delta(&old_manifest, &new_manifest)?;
+                book_template::manifest_delta(&old_manifest, &new_manifest, publication)?;
             let (old_config, new_config) = tokio::try_join!(
                 raw_file(access, &prefix, "template.toml", base),
                 raw_file(access, &prefix, "template.toml", head),
             )?;
             book_template::version_edit(&old_config, &new_config, &old_version, &new_version)?;
-            let (before, release) = book_template::revisions(access, &topic_base, &tree).await?;
-            let (template_base, template_release) =
-                tokio::try_join!(tree_at(SOURCE, &before), tree_at(SOURCE, &release),)?;
-            book_template::verify(
-                &identity.harness_revision,
+            let filemaps = if publication {
+                let (publish_workflow, old, new) = tokio::try_join!(
+                    raw_file(access, &prefix, PUBLISH_WORKFLOW, base),
+                    raw_file(access, &prefix, book_template::FILEMAP, base),
+                    raw_file(access, &prefix, book_template::FILEMAP, head),
+                )?;
+                if hash(&publish_workflow) != paper.publish_digest {
+                    return Err(INVALID_UPGRADE);
+                }
+                Some((old, new))
+            } else {
+                None
+            };
+            let release = book_template::resolve(
+                access,
+                checker,
                 &topic_base,
                 &tree,
-                &template_base,
-                &template_release,
-            )?;
-            return Ok((ORIGINAL_EVENT_CHECKER, Some(release)));
+                filemaps
+                    .as_ref()
+                    .map(|(old, new)| (old.as_slice(), new.as_slice())),
+            )
+            .await?;
+            return Ok((paper.checker, Some(release)));
         }
         let next = check_upgrade_registry(&original, &candidate, &identity.harness_revision)?;
         let paths: &[_] = if identity.harness_revision == next {
@@ -2327,7 +2348,7 @@ fn check_upgrade_paths(
     Ok(())
 }
 
-// verus-boundary 79f3fd21d637aba19f1ab08af294473b6a7daab3a93a437eb98a1a2e4a6ce798 Reads the stored checker transition from BSON and resolves a verified migration to its registered revision.
+// verus-boundary 32beaea92a73dc48989f3685cf9130d7f662598c04f30592266da473cd38bbe5 Reads the stored checker transition from BSON and resolves a verified migration to its registered revision.
 fn next_policy_upgrade(prior: Option<&str>, evidence: &Document) -> Verification<&'static str> {
     let checker = evidence
         .get_str("checkerRevision")
@@ -2338,11 +2359,14 @@ fn next_policy_upgrade(prior: Option<&str>, evidence: &Document) -> Verification
         .map(|value| value.as_str().ok_or(OWNER_UNVERIFIED))
         .transpose()?;
     if let Some(release) = evidence.get("bookTemplateRevision") {
-        return (release.as_str().is_some_and(sha)
-            && checker == ORIGINAL_EVENT_CHECKER
-            && next == Some(checker)
-            && prior.is_none_or(|pin| pin == checker))
-        .then_some(ORIGINAL_EVENT_CHECKER)
+        let paper = paper_policy(checker).ok_or(OWNER_UNVERIFIED)?;
+        return policy::managed_template_receipt(
+            migration_checker(checker),
+            release.as_str().is_some_and(sha),
+            next == Some(checker),
+            prior.is_none_or(|pin| pin == checker),
+        )
+        .then_some(paper.checker)
         .ok_or(OWNER_UNVERIFIED);
     }
     let accepted = policy::migration(

@@ -862,6 +862,58 @@ pub fn upgrade_paths(count: usize, expected: usize, entries_match: bool) -> bool
     count == expected && entries_match
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(allowed => ensures
+    allowed == (checker == Checker::OriginalEvent || checker == Checker::Publication)
+))]
+pub fn managed_template_checker(checker: Checker) -> bool {
+    matches!(checker, Checker::OriginalEvent | Checker::Publication)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(allowed => ensures
+    allowed == ((checker == Checker::OriginalEvent || checker == Checker::Publication)
+        && release_valid && next_matches && prior_matches)
+))]
+pub fn managed_template_receipt(
+    checker: Checker,
+    release_valid: bool,
+    next_matches: bool,
+    prior_matches: bool,
+) -> bool {
+    managed_template_checker(checker) && release_valid && next_matches && prior_matches
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(accept => ensures
+    accept == (paths_match && filemap_matches)
+))]
+pub fn managed_snapshot(paths_match: bool, filemap_matches: bool) -> bool {
+    paths_match && filemap_matches
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(next => ensures
+    remaining == 0 ==> next.is_none(),
+    remaining > 0 ==> next == Some((remaining - 1) as u8),
+))]
+pub fn spend_official_request(remaining: u8) -> Option<u8> {
+    if remaining == 0 {
+        None
+    } else {
+        Some(remaining - 1)
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(allowed => ensures
+    allowed == (publication && expected_path && absent_in_template_base && regular && installed)
+))]
+pub fn managed_file_addition(
+    publication: bool,
+    expected_path: bool,
+    absent_in_template_base: bool,
+    regular: bool,
+    installed: bool,
+) -> bool {
+    publication && expected_path && absent_in_template_base && regular && installed
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (source && old_blob && new_blob && same_mode && regular && installed)))]
 pub fn managed_file(
     source: bool,
