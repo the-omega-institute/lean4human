@@ -6,6 +6,7 @@ pub(crate) mod assignment_io;
 mod community;
 mod corrections;
 pub(crate) mod decision;
+pub(crate) mod governance_policy;
 mod settings;
 pub(crate) use community::{threshold as review_threshold, HonorRestriction};
 pub(crate) mod execution;
@@ -903,6 +904,10 @@ async fn withdraw(
         activity::review,
         settings::read,
         settings::update,
+        governance_policy::read,
+        governance_policy::history,
+        governance_policy::preview,
+        governance_policy::publish,
         corrections::list,
         corrections::post_comment,
         corrections::read_comment,
@@ -920,6 +925,11 @@ async fn withdraw(
         FindingVerdict,
         FindingResponse,
         settings::ReviewSettings,
+        governance_policy::PolicyVersion,
+        governance_policy::PolicyEdit,
+        governance_policy::PolicyHistory,
+        governance_policy::PolicyPreview,
+        governance_policy::Stage,
         corrections::CommentInput
     ))
 )]
@@ -928,9 +938,21 @@ pub(crate) struct PaperCatalog;
 pub(crate) fn openapi() -> utoipa::openapi::OpenApi {
     PaperCatalog::openapi().merge_from(community::CommunityCatalog::openapi())
 }
-// verus-boundary 2c3700cce13be09ea23675645d2bb68f4cbded91db5d09786ded751797472edb Registers the paper inventory, community and governance routes in Axum.
+// verus-boundary 327d874c01c86cc0b5617337f6edd1067750c9ca6399c1aff6af955894c4eec6 Registers the paper inventory, community and governance routes in Axum.
 pub(crate) fn routes() -> Router<App> {
     Router::new()
+        .route(
+            "/api/v1/admin/papers/governance-policy",
+            get(governance_policy::read).put(governance_policy::publish),
+        )
+        .route(
+            "/api/v1/admin/papers/governance-policy/history",
+            get(governance_policy::history),
+        )
+        .route(
+            "/api/v1/admin/papers/governance-policy/preview",
+            get(governance_policy::preview),
+        )
         .route("/api/v1/papers", get(list).post(submit))
         .route("/api/v1/papers/{id}", get(read))
         .route("/api/v1/account/papers", get(mine))

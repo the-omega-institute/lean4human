@@ -708,7 +708,7 @@ pub async fn publisher(
     Ok(publisher_with_role(a, h, method, action).await?.0)
 }
 
-// verus-boundary fe3215049ffd817390a07c49808843de79531df0ef52b501dda1d304259aaf49 Reads live organization membership or the service account grant and returns the admitted identity with its membership role.
+// verus-boundary 12ed417f9107f85aeda8db8e0bf79f43dfb1e6e3155cd1f7ac15f681f27e99a6 Reads live organization membership or the service account grant and returns the admitted identity with its membership role.
 pub(crate) async fn publisher_with_role(
     a: &App,
     h: &HeaderMap,
@@ -719,26 +719,44 @@ pub(crate) async fn publisher_with_role(
         StatusCode::SERVICE_UNAVAILABLE,
         "publishing_unconfigured",
     ))?;
-    // Browser publishers bind the expected subject for every configured OIDC issuer.
-    let actor = if direct_bearer_request(h) {
-        action_actor(a, h, &method, Some(action))
-            .await?
-            .ok_or(LOGIN)?
+    let actor = publisher_actor(a, h, &method, action).await?;
+    let (allowed, role) = publisher_permission(a, org, &actor, action).await?;
+    crate::publication_policy::admitted_publisher(allowed, (actor.user, role)).ok_or(DENIED)
+}
+
+// verus-boundary fa65ff19790b081e3cfc6a4fb32da6f892f9b7dcb7c556cf416d767aa71c4f0e Obtains the authenticated actor for a publication action and binds the browser subject without consuming a signed assertion twice.
+async fn publisher_actor(
+    a: &App,
+    h: &HeaderMap,
+    method: &Method,
+    action: &permissions::Action,
+) -> Result<Actor> {
+    if direct_bearer_request(h) {
+        action_actor(a, h, method, Some(action)).await?.ok_or(LOGIN)
     } else {
-        let actor = request_actor(a, h, &method, true).await?.ok_or(LOGIN)?;
+        let actor = request_actor(a, h, method, true).await?.ok_or(LOGIN)?;
         expected_subject(
             h,
             Some(&actor.user.subject),
             actor.kind == "proxy",
             actor.kind == "browser",
         )?;
-        actor
-    };
-    let (allowed, role) = if actor.kind == "service_account" {
-        (
-            permissions::service_account_allowed(a, &actor, org, action).await?,
+        Ok(actor)
+    }
+}
+
+// verus-boundary 4b32cfb5201ca02fa138a2363ebfdd3cbb2ca3bd8ecf287d9c78398b48033881 Looks up the existing organization role or scoped service account grant for the authenticated publishing actor.
+async fn publisher_permission(
+    a: &App,
+    org: &str,
+    actor: &Actor,
+    action: &permissions::Action,
+) -> Result<(bool, Option<String>)> {
+    if actor.kind == "service_account" {
+        Ok((
+            permissions::service_account_allowed(a, actor, org, action).await?,
             None,
-        )
+        ))
     } else {
         let token = actor.verified_token(a).await?;
         let role = org_role(a, org, &token).await?.ok_or(DENIED)?;
@@ -750,9 +768,8 @@ pub(crate) async fn publisher_with_role(
             actor.permission_claims.as_ref(),
         )
         .await?;
-        (allowed, Some(role))
-    };
-    crate::publication_policy::admitted_publisher(allowed, (actor.user, role)).ok_or(DENIED)
+        Ok((allowed, Some(role)))
+    }
 }
 
 // verus-boundary 4821d2237007b5b8f560ea45a9621f89ce04a015449a9a584b59607699716e29 Passes the request's three credential-header flags to channel and selects the direct service account route.
@@ -1078,19 +1095,31 @@ async fn introspect(a: &App, browser: &Browser, provider: &Provider, token: &str
         .map_err(|_| ORG_DOWN)
 }
 
-// verus-boundary 08b1a275495e2a8be2e01ab4890f0685fc09d1460312bf1592d268d16264a180 Checks the headers, signed assertion, provider and delegation using grant_provider and delegation, then supplies fresh HTTP profile and membership facts to grant_administrator.
+// verus-boundary 13704bc118e26079325f4af0616e0f78aea7e63ec8bd0136fb5eb42630afc675 Checks the headers, signed assertion, provider and delegation using grant_provider and delegation, then supplies fresh HTTP profile and membership facts to grant_administrator.
 pub(crate) async fn grant_administrator<'a>(
     a: &'a App,
     h: &HeaderMap,
     org: &str,
-) -> Result<&'a str> {
-    let browser = a.browser.as_ref().ok_or(ORG_DOWN)?;
+) -> Result<(&'a str, String)> {
     if h.contains_key("authorization") {
         return Err(BAD);
     }
     expected(a, h, None, true)?;
     let delegation = valid_token(one(h, DELEGATION_HEADER)?.ok_or(LOGIN)?)?;
     let assertion = a.identity.verify(&a.http, h).await?;
+    let (issuer, subject) = verified_grant_administrator(a, org, &assertion, delegation).await?;
+    agent_disclosures::authenticated(a, h, issuer, &subject).await?;
+    Ok((issuer, subject))
+}
+
+// verus-boundary e2fe60dbf8dba80b193cade1d5d0f868ee63b924050cd383d4229dd77f587401 Verifies the delegation and fetches the exact live administrator membership for an already authenticated proxy assertion.
+async fn verified_grant_administrator<'a>(
+    a: &'a App,
+    org: &str,
+    assertion: &Value,
+    delegation: &str,
+) -> Result<(&'a str, String)> {
+    let browser = a.browser.as_ref().ok_or(ORG_DOWN)?;
     let subject = assertion["sub"]
         .as_str()
         .filter(|id| permissions::service_account_id(id))
@@ -1144,11 +1173,43 @@ pub(crate) async fn grant_administrator<'a>(
         membership["role"] == "admin",
         membership.get("revoked_at") == Some(&Value::Null),
     ) {
-        agent_disclosures::authenticated(a, h, &provider.issuer, subject).await?;
-        Ok(&provider.issuer)
+        Ok((&provider.issuer, subject.to_owned()))
     } else {
         Err(DENIED)
     }
+}
+
+// verus-boundary e90b2f3c7930b85429f84ff492f0a401269bd0a4950fc687b9cffb46387d1e66 Authenticates a single actor and reuses its signed assertion when checking a personal administrator as an alternative to the paper moderation grant.
+pub(crate) async fn paper_policy_reader(a: &App, h: &HeaderMap) -> Result<()> {
+    let org = a.organization_id.as_deref().ok_or(ORG_DOWN)?;
+    let action = &permissions::MODERATE_PAPERS;
+    let actor = publisher_actor(a, h, &Method::GET, action).await?;
+    let regular = publisher_permission(a, org, &actor, action).await;
+    match &regular {
+        Ok((true, _)) => return Ok(()),
+        Ok((_, Some(role)))
+            if permissions::decision::browser_administrator(
+                actor.kind == "browser",
+                role == "admin",
+            ) =>
+        {
+            return Ok(())
+        }
+        _ => (),
+    }
+    let ordinary_error = regular.err().unwrap_or(DENIED);
+    if let (Some(ProxyCredential::Delegated(token)), Some(claims)) =
+        (&actor.token, &actor.permission_claims)
+    {
+        if !h.contains_key("authorization") {
+            return match verified_grant_administrator(a, org, claims, token).await {
+                Ok(_) => Ok(()),
+                Err(strict) if ordinary_error.0 == StatusCode::FORBIDDEN => Err(strict),
+                Err(_) => Err(ordinary_error),
+            };
+        }
+    }
+    Err(ordinary_error)
 }
 
 impl Actor {

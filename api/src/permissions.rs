@@ -577,7 +577,7 @@ pub(super) async fn read_service_account_grant(
         (status=403, description="Requires a current organization administrator and verified ownership to grant access"),
         (status=404, description="Grant management or action is unavailable"),
         (status=409, description="Policy revision changed")))]
-// verus-boundary 1e54f8b4e3af9be0c1becf9db57ee08eefe0b690c056aa35ba5029653abc616e Loads the issuing administrator and matching candidate row, applies grant_update and update_grant_membership, and performs the revision-bound MongoDB save.
+// verus-boundary 6f0e4664d9dfe07aaf05f3f6b2800b5da72be07d571ac93d86a183b924c1a428 Loads the issuing administrator and matching candidate row, applies grant_update and update_grant_membership, and performs the revision-bound MongoDB save.
 pub(super) async fn update_service_account_grant(
     State(a): State<App>,
     h: HeaderMap,
@@ -586,7 +586,7 @@ pub(super) async fn update_service_account_grant(
 ) -> Result<Json<ServiceAccountGrant>> {
     let action = service_account_action(&a, &action, &subject)?;
     let org = a.organization_id.as_deref().ok_or(MISSING)?;
-    let issuer = auth::grant_administrator(&a, &h, org).await?;
+    let (issuer, _) = auth::grant_administrator(&a, &h, org).await?;
     let mut policy = Policy::read(&a, org).await?;
     let candidate = policy
         .verified_accounts(action)
