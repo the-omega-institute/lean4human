@@ -797,7 +797,7 @@ async fn maintenance_log(
     read_bytes(response, 2 * 1024 * 1024).await
 }
 
-// verus-boundary a8da5c026d680a753e4ee62982ab24f4d31654dd39245ae6df855beecb29ee71 Decodes the pinned workflow's maintenance step log and reads the trusted harness diagnostic for the proposition input.
+// verus-boundary 879e154b3bd912253507de5a398ccea7e4f9a7a9c727e2c9a852c9deb4d3dcc0 Decodes the pinned maintenance log into the target location and severity fields checked by failed_review_diagnostic.
 fn elaboration_diagnostic(log: &[u8]) -> bool {
     let Ok(log) = std::str::from_utf8(log) else {
         return false;
@@ -813,14 +813,32 @@ fn elaboration_diagnostic(log: &[u8]) -> bool {
         if line.contains("paper-elaborate /input /opt/lean-workspace /scratch/elaboration.json") {
             elaborating = true;
         }
+        let Some(diagnostic) = line.strip_prefix(
+            "mathesis-proof-harness: /input/proposition.lean failed elaboration: /scratch/",
+        ) else {
+            continue;
+        };
+        let Some((location, message)) = diagnostic.split_once(": ") else {
+            continue;
+        };
+        let Some((_, position)) = location.rsplit_once("/Target.lean:") else {
+            continue;
+        };
+        let Some((row, column)) = position.split_once(':') else {
+            continue;
+        };
+        let Some((severity, _)) = message.split_once(':') else {
+            continue;
+        };
+        let name = severity
+            .strip_prefix("error(")
+            .and_then(|rest| rest.strip_suffix(')'));
         if crate::repository_policy::failed_review_diagnostic(
             elaborating,
-            line.strip_prefix(
-                "mathesis-proof-harness: /input/proposition.lean failed elaboration: /scratch/",
-            )
-            .is_some_and(|diagnostic| {
-                diagnostic.contains("/Target.lean:") && diagnostic.contains(": error:")
-            }),
+            severity == "error",
+            name.map(str::as_bytes),
+            row.as_bytes(),
+            column.as_bytes(),
         ) {
             return true;
         }
@@ -865,6 +883,37 @@ pub(in crate::provisioning) async fn failed_pull_state(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn target_elaboration_reads_the_diagnostic_severity_at_its_position() {
+        let sample: Vec<Value> = serde_json::from_str(include_str!(
+            "../../tests/fixtures/failed-source-reviews.json"
+        ))
+        .unwrap();
+        let log = sample[0]["log"].as_str().unwrap();
+        let position = "/Target.lean:52:56: error:";
+        assert!(log.contains(position));
+        for (replacement, accepted) in [
+            ("/Target.lean:24:4: error(lean.unknownIdentifier):", true),
+            ("/Other.lean:24:4: error(lean.unknownIdentifier):", false),
+            ("/Target.lean:24:4: warning: text containing: error:", false),
+            ("/Target.lean:24:4: error():", false),
+            ("/Target.lean:24:4: error(lean..invalid):", false),
+            ("/Target.lean:line:4: error:", false),
+        ] {
+            let candidate = log.replace(position, replacement);
+            assert_eq!(
+                elaboration_diagnostic(candidate.as_bytes()),
+                accepted,
+                "{replacement}"
+            );
+        }
+        assert!(elaboration_diagnostic(log.as_bytes()));
+        assert!(!elaboration_diagnostic(
+            log.replace("paper-elaborate /input", "other command")
+                .as_bytes()
+        ));
+    }
 
     #[tokio::test]
     async fn original_failed_reviews_have_exact_pr_and_elaboration_evidence() {
