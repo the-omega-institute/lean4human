@@ -794,7 +794,7 @@ struct PaperReport {
     /// In inventory order. If the actual file digest differs, return an empty list and explain in coverage.
     checks: Vec<PointCheck>,
 }
-// verus-boundary 56468ff9a728f1cdceb1c3316f6a2ab3c2240a3dffe655fa48212ae8ae9535fe Decodes a stored inventory and submitted review, checks review_source, disposition and point_support, and validates the attestation against its referenced source.
+// verus-boundary 1786e46e8b8be9d49cd4085e99f942ef11e490a612581cffb4ad6131eda731b3 Decodes a stored inventory and submitted review, checks review_source, disposition and point_support, and validates the attestation against its referenced source.
 fn approves(
     report: &PaperReport,
     row: &Document,
