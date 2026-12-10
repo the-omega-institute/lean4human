@@ -66,6 +66,17 @@ fn input(h: &HeaderMap, data: &Bytes, allowed: &[&str]) -> Result<Value> {
     }
     Ok(data)
 }
+// Thread titles, thread bodies and comment bodies share the same plain-text presentation.
+// verus-boundary 4e5e5f3421780cc8a39cde63f6a81838d43b780090cf931fdf9e85972decc8fb Maps a discussion JSON request’s displayed text fields to the verified plain-text validator and their HTTP JSON pointers.
+fn check_display(data: &Value) -> std::result::Result<(), JsonError> {
+    for (field, path) in [("title", "/title"), ("body", "/body")] {
+        if let Some(text) = data[field].as_str() {
+            publishing::display_plain(text, path)?;
+        }
+    }
+    Ok(())
+}
+
 // verus-boundary 250a5b4ddcadb073a5b963d30729bb991d3e6b207bdf2967e5118bb6ed9d4571 Reads a JSON string, normalizes its Unicode whitespace and length, and passes bytes and derived facts to verified discussion_text.
 fn text(v: &Value, max: usize) -> Result<&str> {
     v.as_str()
@@ -180,10 +191,23 @@ fn view(mut row: Document) -> Result<Value> {
     }
     serde_json::to_value(row).map_err(|_| BAD_DATA)
 }
-// verus-boundary af9a10668fd535e78f277c0e6f2838ed240ef176008329e6a032ab070bbcad93 Converts a MongoDB thread to JSON and serializes its verified edit, deletion, visibility and comment permissions.
+// Keep complete, independently readable paragraphs. Authorised editors use the
+// original value to correct their text. No source link is invented for a discussion.
+// verus-boundary ac3814c29c15315cee89ea4446d7a398206eb996d3bc29a328d6a42bbf159527 Routes the discussion title and body JSON fields to the shared prose projection.
+fn reading_view(mut value: Value) -> Value {
+    let id = value["id"].as_str().unwrap_or_default().to_owned();
+    publishing::reading_field(&mut value, "title", &id);
+    publishing::reading_field(&mut value, "body", "");
+    value
+}
+
+// verus-boundary 724c1c1e23cb65b4dcc19e5530ea9bd8a6620d4837d844e1c0a7e8a6a5371247 Converts a MongoDB thread to JSON and serializes its verified edit, deletion, visibility and comment permissions.
 fn thread_view(mut row: Document, p: &Access) -> Result<Value> {
     row.remove("comments");
     let mut value = view(row)?;
+    if !p.edit {
+        value = reading_view(value);
+    }
     value["permissions"] = json!({"edit":p.edit,"delete":access_policy::can_delete_thread(p.browser, p.edit),"changeVisibility":p.manage,"comment":p.comment});
     Ok(value)
 }
@@ -219,10 +243,13 @@ fn reply_rights(row: &Document, who: Option<&Actor>, p: &Access, moderate: bool)
         moderate,
     )
 }
-// verus-boundary 7888b15fb621959e9ea33d6c9a2fd12bb70f917057a0c7c2f6af985685dc81f2 Converts a stored comment to JSON and attaches its verified reply rights.
+// verus-boundary e382633e6114db480d998ac48093b6b0a0cd0d5f2d9d5d3a4526f29ccb824e88 Converts a stored comment to JSON and attaches its verified reply rights.
 fn reply_view(row: Document, who: Option<&Actor>, p: &Access, moderate: bool) -> Result<Value> {
     let (edit, delete) = reply_rights(&row, who, p, moderate);
     let mut value = view(row)?;
+    if !edit {
+        value = reading_view(value);
+    }
     value["permissions"] = json!({"edit":edit,"delete":delete});
     Ok(value)
 }
@@ -243,7 +270,7 @@ async fn context(State(a): State<App>, h: HeaderMap) -> Result<Json<Value>> {
         json!({"actor":who,"organizations":orgs.unwrap_or_default(),"organizationsUnavailable":err.is_some(),"organizationsError":err}),
     ))
 }
-// verus-boundary 20a366e7ed024798afe6aee1410b61e9efd1889ad33ef5c749d370ef27e89ca8 Decodes the requested space with verified query_space, retrieves the caller's organization role when required, then runs the scoped MongoDB query.
+// verus-boundary d7ffbbd590892ac34322483ab26552ac57d8eb4b6bb6c5c007a31dc7885fadf0 Decodes the requested space with verified query_space, retrieves the caller's organization role when required, then runs the scoped MongoDB query.
 async fn list(State(a): State<App>, h: HeaderMap, Query(q): Query<Params>) -> Result<Json<Value>> {
     let who = auth::actor(&a, &h, &Method::GET).await?;
     let space = q.get("space").map(String::as_str).unwrap_or("public");
@@ -286,10 +313,12 @@ async fn list(State(a): State<App>, h: HeaderMap, Query(q): Query<Params>) -> Re
         .await?;
     Ok(page(
         "threads",
-        rows.into_iter().map(view).collect::<Result<_>>()?,
+        rows.into_iter()
+            .map(|row| view(row).map(reading_view))
+            .collect::<Result<_>>()?,
     ))
 }
-// verus-boundary f70f9b1103e56dd7a1949e3ffd9428d0914815c11ba6a3629bbf57ef03e39f22 Parses the HTTP owner and visibility, obtains the selected organization grant and calls the verified creation and creator_rights functions before inserting the BSON thread and reporting its permissions.
+// verus-boundary 61c40669d2e647f63b45fec18b29cb75c3e223b2acfe273b581035a899f209a6 Parses the HTTP owner and visibility, obtains the selected organization grant and calls the verified creation and creator_rights functions before inserting the BSON thread and reporting its permissions.
 async fn create(State(a): State<App>, h: HeaderMap, body: Bytes) -> Result<Response> {
     let who = auth::action_actor(&a, &h, &Method::POST, Some(&permissions::CREATE_THREAD))
         .await?
@@ -299,6 +328,9 @@ async fn create(State(a): State<App>, h: HeaderMap, body: Bytes) -> Result<Respo
         &body,
         &["ownerType", "orgId", "visibility", "title", "body"],
     )?;
+    if let Err(error) = check_display(&data) {
+        return Ok(error.into_response());
+    }
     let owner = data["ownerType"].as_str().ok_or(invalid("invalid_owner"))?;
     let org = access_policy::organization_owner(
         owner == "personal",
@@ -410,7 +442,7 @@ fn check_visibility(row: &Document, expected: Option<&str>) -> Result<()> {
     }
     Ok(())
 }
-// verus-boundary 9c2ee9dcb8431e2ce40175f1600c961ef5a5ab03665e92d4a05f5b34d8ffcbf0 Translates the HTTP read, edit or delete action to MongoDB operations and applies thread rights, current_visibility, has_thread_edit and visibility_change before conditional writes.
+// verus-boundary 1399a682469456a54e4c26f632dab7b2c9844c4014aa5d1170e448e7195ac92f Translates the HTTP read, edit or delete action to MongoDB operations and applies thread rights, current_visibility, has_thread_edit and visibility_change before conditional writes.
 async fn thread(
     State(a): State<App>,
     Path(key): Path<String>,
@@ -442,6 +474,9 @@ async fn thread(
         &body,
         &["title", "body", "expectedVisibility", "visibility"],
     )?;
+    if let Err(error) = check_display(&data) {
+        return Ok(error.into_response());
+    }
     check_visibility(&row, data["expectedVisibility"].as_str())?;
     if !access_policy::has_thread_edit(
         data.get("expectedVisibility").is_some(),
@@ -489,7 +524,7 @@ async fn thread(
 fn projection(comments: Bson) -> Document {
     doc! {"ownerType":1,"ownerId":1,"visibility":1,"author":1,"commentCount":1,"comments":comments}
 }
-// verus-boundary c3480ccbeddfa72bf027d6b75a16cbdc1b01dcf4e7b851ab96c818ae8b8352b8 Fetches and renders a MongoDB comment page, or appends with the verified capacity limit and interprets the write through append_comment.
+// verus-boundary 2a95d8e5f8cfc9f87f8f33c10a016ea9f18740bcf98ceb35b7064159ccccfd8c Fetches and renders a MongoDB comment page, or appends with the verified capacity limit and interprets the write through append_comment.
 async fn comments(
     State(a): State<App>,
     Path(key): Path<String>,
@@ -527,6 +562,9 @@ async fn comments(
         return Err(DENIED);
     }
     let data = input(&h, &body, &["body", "expectedVisibility"])?;
+    if let Err(error) = check_display(&data) {
+        return Ok(error.into_response());
+    }
     check_visibility(&row, data["expectedVisibility"].as_str())?;
     let now = DateTime::now();
     let item = doc! {"id":ObjectId::new().to_hex(),"author":author(w),"body":text(&data["body"],2000)?,"createdAt":now,"updatedAt":now};
@@ -554,7 +592,7 @@ async fn comments(
     )
         .into_response())
 }
-// verus-boundary f5a3e1a425545ba49b76ac6a91a195830a7aacc929e26bf09041f106d2a36f0b Maps the HTTP verb and credentials through comment_actor, obtains external grants, passes its authorization to verified comment_mutation_rights and checks current_visibility before the guarded MongoDB write.
+// verus-boundary 99dc12538c038fcacb333d6f93b78268e5527825b11ef4ad48338d3cefd6e090 Maps the HTTP verb and credentials through comment_actor, obtains external grants, passes its authorization to verified comment_mutation_rights and checks current_visibility before the guarded MongoDB write.
 async fn comment(
     State(a): State<App>,
     Path((key, cid)): Path<(String, String)>,
@@ -647,6 +685,9 @@ async fn comment(
     }
     let p = access.as_ref().ok_or(DENIED)?;
     let data = input(&h, &body, &["body", "expectedVisibility"])?;
+    if let Err(error) = check_display(&data) {
+        return Ok(error.into_response());
+    }
     check_visibility(&row, data["expectedVisibility"].as_str())?;
     let body = text(&data["body"], 2000)?;
     let now = DateTime::now();

@@ -48,6 +48,24 @@ async fn agent_disclosure_model_and_field_boundaries() {
         assert!(!headers.contains_key("x-agent-disclosure-id"));
         assert_eq!(error["error"], code);
     }
+    for (base, field) in [
+        ("", "title"),
+        ("", "body"),
+        ("/agentDisclosure/agents/1", "tool"),
+        ("/agentDisclosure/agents/1", "model"),
+        ("/agentDisclosure/agents/1", "role"),
+    ] {
+        let mut request = post();
+        if !base.is_empty() {
+            request["agentDisclosure"] = roster();
+        }
+        let path = format!("{base}/{field}");
+        *request.pointer_mut(&path).unwrap() = json!("\\(x\\)");
+        let (status, _, error) = raw_call(&app, M::POST, NEW, user.clone(), request).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{error}");
+        assert_eq!(error["error"], "formula_in_plain_text");
+        assert_eq!(error["path"], path);
+    }
     expect(&app, M::PUT, OLD, &user, roster(), 405).await;
 }
 

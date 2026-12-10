@@ -1056,6 +1056,7 @@
         ]
       },
       "ProblemReferenceInput": {
+        "description": "Use plain text for citations, locators, proposer names and contribution explanations in every language. A formula returns HTTP 400 formula_in_plain_text with the exact field path. Use a DOI or work URL when the original title needs mathematical notation.",
         "type": "object",
         "properties": {
           "citation": {"type": "string", "minLength": 1, "maxLength": 2048},
@@ -1125,7 +1126,7 @@
       },
       "TargetRegistration": {
         "type": "object",
-        "description": "Drafts may omit fields. Publication requires all fields. The publisher supplies the original authors, precise location, prior attribution and the mathematical value in both languages. Registration freezes these values along with the Lean code.",
+        "description": "Drafts may omit fields. Publication requires all fields. The publisher supplies the original authors, precise location, prior attribution and the mathematical value in both languages. Use plain text for authors, locator, prior credit and both value fields. Registration freezes these values along with the Lean code.",
         "properties": {
           "kind": {"type":"string","enum":["open-question","written-result"]},
           "authors": {"type":"array","maxItems":128,"items":{"type":"string","maxLength":30000}},
@@ -1149,7 +1150,7 @@
           "translations": {"$ref": "#/components/schemas/ProblemTranslations", "description": "A draft save replaces the set of translations. Omission or an empty object clears them."},
           "statementSlug": {"type": ["string", "null"], "maxLength": 63, "pattern": "^(?=[A-Za-z0-9-]*[A-Za-z])[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*$", "description": "Stored proposition phrase. Older records can contain lowercase initials and hyphens. New draft writes use ProblemDraftInput. Send null or omit to derive the phrase from a suitable title. The limit reserves room for the longest collision suffix."},
           "statement": {"type": "string", "maxLength": 32768},
-          "source": {"type": "string", "maxLength": 8192, "description": "Reader-facing citation or original work note. Required at publication. Put Mathesis byte offsets and verification digests in the evidence records. Machine receipt lines return machine_provenance_in_reference with a JSON pointer."},
+          "source": {"type": "string", "maxLength": 8192, "description": "Plain-text source attribution. Required at publication. Put formulas in statements or assumptions. Formula syntax returns formula_in_plain_text and machine receipt lines return machine_provenance_in_reference, each with a JSON Pointer."},
           "assumptions": {"type": "string", "maxLength": 32768},
           "leanStatement": {"type": "string", "maxLength": 65536, "description": "Complete UTF-8 Target.lean text preserved verbatim in file mode, or a closed Lean Prop expression in proposition mode."},
           "leanInputKind": {"type": "string", "enum": ["file", "proposition"], "default": "file"},

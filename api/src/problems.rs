@@ -503,6 +503,44 @@ pub(crate) fn translated(locale: &str, field: &str, original: impl Into<Bson>) -
     doc! {"$ifNull": paths}.into()
 }
 
+// verus-boundary 0cd805e35e69076adbe2da7ee4f0a3a90312c64e4ae02fa03b7ebf01a8f37062 Projects localization candidates from MongoDB so the Rust validator can skip unreadable legacy values.
+pub(crate) fn plain_candidates(locale: &str, field: &str, original: impl Into<Bson>) -> Bson {
+    let mut fields: Vec<Bson> = display_locales(locale)
+        .map(|code| Bson::String(format!("$translations.{code}.{field}")))
+        .collect();
+    match original.into() {
+        Bson::Array(originals) => fields.extend(originals),
+        original => fields.push(original),
+    }
+    Bson::Array(fields)
+}
+
+// verus-boundary 2ce329609cc94a674ef46cf65d1e548091f0462f1d4baab567060776c16502ce Select the first complete localized string accepted by the publication scanner.
+pub(crate) fn plain_label(candidates: &[Option<String>], fallback: &str) -> String {
+    candidates
+        .iter()
+        .flatten()
+        .find_map(|s| publishing::readable_plain(s))
+        .unwrap_or(fallback)
+        .to_owned()
+}
+
+// verus-boundary db8d9cb4cbb944b1edc88a74894453e979b8ecb262cf3c7f4fa747bc2a36de3d Retain verified plain taxonomy labels and use a readable registered key when a legacy label contains mathematical notation.
+pub(crate) fn public_tag(tag: &mut Tag) -> bool {
+    if publishing::readable_plain(&tag.key).is_none() {
+        return false;
+    }
+    if publishing::readable_plain(&tag.en).is_none() {
+        tag.en = publishing::readable_plain(&tag.zh)
+            .unwrap_or(&tag.key)
+            .to_owned();
+    }
+    if publishing::readable_plain(&tag.zh).is_none() {
+        tag.zh.clone_from(&tag.en);
+    }
+    true
+}
+
 // verus-boundary 8d8e4235885dec3a6af11af17d8af1b7a35c4a32a55f079bd67f1772ecd72e02 Select published catalog rows whose validated evidence has been written.
 pub(crate) fn published_evidence() -> Document {
     doc! {"stage":"ready", "publicEvidence.version":{"$gt":0}}
@@ -575,14 +613,39 @@ pub(crate) struct Literature {
 }
 
 impl Literature {
-    // verus-boundary e22d95898cfc4e0a288c4f8f40f87ea8827dd53e095b3f07b02f5abaed3e5069 Attach public tag DTOs according to the verified show_system_tag decision.
+    // verus-boundary 5b6e04eb5059d56083c23d8ee8018e2d07c8c77ca6871d55063eda173ad125c0 Filter older literature labels using the shared plain-text scanner while preserving reference positions and evidence identities.
+    pub(crate) fn public_text(&mut self) {
+        self.roles
+            .retain(|role| publishing::readable_plain(role).is_some());
+        self.open_as_of = self
+            .open_as_of
+            .take()
+            .filter(|date| publishing::readable_plain(date).is_some());
+        if let Some(origin) = &mut self.origin {
+            // Partial lists could misattribute the result to just one of several authors.
+            if origin
+                .proposers
+                .iter()
+                .any(|name| publishing::readable_plain(name).is_none())
+            {
+                origin.proposers.clear();
+            }
+        }
+        if let Some(claim) = &mut self.contribution {
+            if publishing::readable_plain(&claim.explanation).is_none() {
+                claim.explanation.clear();
+            }
+        }
+    }
+
+    // verus-boundary 028f97cfdf69f9c304154e9fe0b2455ff14fd1bec856d016d15e0b0edfa1a138 Attach public tag DTOs according to the verified show_system_tag decision.
     pub(crate) fn append_tags(&self, tags: &mut Vec<Tag>, status: ProofStatus) {
         let status_key = match status {
             ProofStatus::Proved => "proved",
             ProofStatus::Disproved => "disproved",
             ProofStatus::Unproved => "unproved",
         };
-        tags.retain(|tag| tag.category.is_editorial());
+        tags.retain_mut(|tag| tag.category.is_editorial() && public_tag(tag));
         tags.extend(system_tags().filter(|tag| {
             let category = match tag.category {
                 TagCategory::Status => policy::SystemCategory::Status,
@@ -682,7 +745,7 @@ pub(crate) fn publication_time() -> Document {
 #[serde(rename_all = "camelCase")]
 struct SummaryRow {
     problem_id: String,
-    title: String,
+    title: Vec<Option<String>>,
     published_at: Option<String>,
     #[serde(flatten)]
     subjects: Subjects,
@@ -732,7 +795,7 @@ fn inscription(
 }
 
 impl ProblemSummary {
-    // verus-boundary 793b262daab2770422b6f065655ce80c451e19090763953a63798acb9b70495c Decode the publication row, its status, localized fields and repository link for the catalog response.
+    // verus-boundary 546ec41351bce7fe3a8ee7e5f0869f9712a347f2f46d7e6d5169776ab2b16499 Decode the publication row, its status, localized fields and repository link for the catalog response.
     fn from_row(mut row: SummaryRow, locale: &str) -> Result<Self> {
         let literature = row.literature.public(locale);
         literature.append_tags(&mut row.tags, row.status);
@@ -744,10 +807,10 @@ impl ProblemSummary {
             .and_then(|repository| repository.get_str("url").ok())
             .and_then(repository_url);
         Ok(Self {
+            title: plain_label(&row.title, &problem_id),
             problem_id,
-            title: row.title,
             published_at: row.published_at,
-            subjects: row.subjects,
+            subjects: row.subjects.public(),
             tags: row.tags,
             status: row.status,
             literature,
@@ -771,10 +834,10 @@ struct ProblemPage {
     previous_after: Option<String>,
 }
 
-// verus-boundary 1b88b3c7d16ecbc157695ee4a8010f1baee699b8ee076e51d96cb5d0ff4ae3a7 Select the published evidence and localized fields in a single MongoDB find projection.
+// verus-boundary a1cb9e4ab94d362c2b0f63afb78ab3100d5ba9093581a1e1d8d9d4d101973249 Select the published evidence and localized fields in a single MongoDB find projection.
 fn summary_projection(locale: &str) -> Document {
     doc! {
-        "_id": 0, "problemId": 1, "title": translated(locale, "title", "$title"),
+        "_id": 0, "problemId": 1, "title": plain_candidates(locale, "title", "$title"),
         "publishedAt": publication_time(),
         "subjectKeys": {"$cond":["$tagMigrationError",[],{"$ifNull":["$subjects",[]]}]},
         "subjects": {"$cond":["$tagMigrationError",[],translated_subjects(locale)]},
@@ -928,6 +991,27 @@ pub struct Subjects {
     subject_keys: Vec<String>,
 }
 
+impl Subjects {
+    // verus-boundary 156da88fbe7c3b714345abf9c6e78b534f5ae5d84a6953dfdad5b2791e263b3d Keep each readable subject attached to its filter key and use that key if its legacy label contains a formula.
+    pub(crate) fn public(self) -> Self {
+        let (subject_keys, subjects) = self
+            .subject_keys
+            .into_iter()
+            .zip(self.subjects)
+            .filter_map(|(key, label)| {
+                let label = publishing::readable_plain(&label)
+                    .or_else(|| publishing::readable_plain(&key))?
+                    .to_owned();
+                Some((key, label))
+            })
+            .unzip();
+        Self {
+            subject_keys,
+            subjects,
+        }
+    }
+}
+
 #[derive(Deserialize)]
 struct SubjectRow {
     #[serde(rename = "_id")]
@@ -936,15 +1020,20 @@ struct SubjectRow {
 }
 
 impl SubjectRow {
-    // verus-boundary 4e3ffbbe6f13b7e7cdf460314116847566d8437d764a93794b44292e70f1c64a Read localized labels from the MongoDB projection using display_locales fallback order.
-    fn label(&self, locale: &str) -> &str {
+    // verus-boundary 9cd115503f9bbd69ff73e5fdb1996ada7b6648c91fe4a37474256061afe853af Read localized labels from the MongoDB projection using display_locales fallback order.
+    fn label(&self, locale: &str) -> Option<&str> {
         display_locales(locale)
-            .find_map(|code| self.labels.get(code).and_then(Option::as_deref))
-            .unwrap_or(&self.key)
+            .find_map(|code| {
+                self.labels
+                    .get(code)
+                    .and_then(Option::as_deref)
+                    .and_then(publishing::readable_plain)
+            })
+            .or_else(|| publishing::readable_plain(&self.key))
     }
 }
 
-// verus-boundary 72aa421b50f3fd1b509c7d778672161b6eb5cb6b3ca6ac4f9ae375bc818c1105 Obtain the taxonomy actor snapshot and encode the selected subject options for the HTTP query.
+// verus-boundary b6c225dab605623716fa1eeb84dd6f79a90a62fa701311ae1d01001191ae0c14 Obtain the taxonomy actor snapshot and encode the selected subject options for the HTTP query.
 async fn subjects(State(app): State<App>, RawQuery(raw): RawQuery) -> Result<Json<Subjects>> {
     let mut locale = None;
     let mut filters = TagFilters::default();
@@ -969,8 +1058,11 @@ async fn subjects(State(app): State<App>, RawQuery(raw): RawQuery) -> Result<Jso
     rows.sort_by_key(|row| !selected.contains(&row.key));
     let (subject_keys, subjects) = rows
         .into_iter()
+        .filter_map(|row| {
+            row.label(locale)
+                .map(|label| (row.key.clone(), label.to_owned()))
+        })
         .take(100)
-        .map(|row| (row.key.clone(), row.label(locale).to_owned()))
         .unzip();
     Ok(Json(Subjects {
         subject_keys,
@@ -1155,7 +1247,7 @@ pub(super) async fn refresh_taxonomy(app: &App) -> Result<()> {
         .map_err(|_| INVALID_RECORD)
 }
 
-// verus-boundary 057cbb3098b9b0568036666e83fe6ff6500d7b5a704f0245b3fc70a808b9daf7 Decode the aggregation results for registered editorial tag options and their aliases.
+// verus-boundary 27e18be734436c94cda94a348b7edccda13dec33a00aaf39acf0db1399121211 Decode the aggregation results for registered editorial tag options and their aliases.
 async fn editorial_tag_rows(collection: &Collection<Document>) -> Result<Vec<EditorialTagRow>> {
     let mut pipeline = vec![
         doc! {"$match": ready()},
@@ -1199,6 +1291,7 @@ async fn editorial_tag_rows(collection: &Collection<Document>) -> Result<Vec<Edi
         .await?
         .try_collect()
         .await?;
+    rows.retain_mut(|row| public_tag(&mut row.option.tag));
     for row in &mut rows {
         row.option.aliases.sort_unstable();
     }
@@ -1255,10 +1348,10 @@ struct Target {
 #[serde(rename_all = "camelCase")]
 struct DetailRow {
     problem_id: String,
-    title: String,
+    title: Vec<Option<String>>,
     published_at: Option<String>,
     statement: String,
-    source: String,
+    source: Vec<Option<String>>,
     assumptions: String,
     lean_statement: String,
     #[serde(flatten)]
@@ -1508,7 +1601,7 @@ async fn evidence_page(
     ),
     responses((status = 200, description = "Published problem details for the requested identifier", body = ProblemDetail), (status = 400, description = "Invalid detail query"), (status = 404, description = "No published problem for that identifier"), (status = 503, description = "Catalog unavailable"))
 )]
-// verus-boundary 5efe103d1d3cee316754e83b9b4abd4a9d8400f095941d1270ac36a735f33bca Read a single ready problem and its evidence, then construct the localized HTTP response.
+// verus-boundary 2a16063f7bce8ea667b878c3be030f9d757051ba40c7f5916a927c65c36fab42 Read a single ready problem and its evidence, then construct the localized HTTP response.
 async fn detail(
     State(app): State<App>,
     Path(value): Path<String>,
@@ -1522,7 +1615,7 @@ async fn detail(
     let mut projection = summary_projection(locale);
     projection.extend(doc! {
         "statement": translated(locale, "statement", doc! {"$ifNull": ["$frozen.statement", "$statement"]}),
-        "source": translated(locale, "source", doc! {"$ifNull": ["$frozen.source", "$source"]}),
+        "source": plain_candidates(locale, "source", vec![Bson::from("$frozen.source"), Bson::from("$source")]),
         "assumptions": translated(locale, "assumptions", doc! {"$ifNull": ["$frozen.assumptions", "$assumptions"]}),
         "leanStatement": {"$ifNull": ["$frozen.leanStatement", "$leanStatement"]},
         "repository.id": 1, "repository.installationId": 1, "target": 1,
@@ -1620,8 +1713,8 @@ async fn detail(
         .collect();
     let problem_id = public_problem_id(row.problem_id)?;
     Ok(Json(ProblemDetail {
+        title: plain_label(&row.title, &problem_id),
         problem_id,
-        title: row.title,
         published_at: row.published_at,
         status,
         accepted_solution: row
@@ -1629,10 +1722,10 @@ async fn detail(
             .map(|receipt| receipt.public(&base))
             .transpose()?,
         statement: row.statement,
-        source: row.source,
+        source: plain_label(&row.source, ""),
         assumptions: row.assumptions,
         lean_statement: row.lean_statement,
-        subjects: row.subjects,
+        subjects: row.subjects.public(),
         tags: row.tags,
         references,
         literature,

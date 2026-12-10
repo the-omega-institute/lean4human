@@ -151,8 +151,8 @@ test('account activity preserves original reports and rejects malformed nested r
 })
 
 test('public findings expose scientific results and the personal activity copy includes the caller’s role', () => {
-  const finding = { locator: 'Thm 2', claim: 'Assumption omitted', evidence: 'Requires x > 0',
-    status: 'confirmed', resolutionEvidence: 'The inventory applies it at x = 0.' }
+  const finding = { locator: 'Thm 2', claim: 'Assumption omitted', evidence: 'Requires $x > 0$',
+    status: 'confirmed', resolutionEvidence: 'The inventory applies it at $x = 0$.' }
   const stored = { ...finding, role: 'raised', raisedBy: 'private', resolvedBy: 'other' }
   assert.deepEqual(paperDetail.parse({ ...paper, findingResults: [stored] }).findingResults, [finding])
   const review = { approved: false, coverage: 'Appendix', objectionResponse: null, at: null,
