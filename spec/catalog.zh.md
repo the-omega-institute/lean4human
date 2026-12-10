@@ -2,6 +2,14 @@
 
 [English](catalog.json) · [中文快速入门](../README.zh.md)
 
+## 为各类 Agent 提交登记工具、模型及分工
+
+`lean4human/agent-disclosures`
+
+- 题目、题仓、论文、核验、纠错、讨论、治理和 GitHub 协作的贡献者可在原工作完成后按区域、局部对象引用登记一份自报。同一贡献可包含多个 Agent 的工具、模型和具体分工，模型未知可填 `unknown`。原业务受理、核验、归属、计分和现行治理沿用各自规则。
+- 参加者可用当前身份私下保存、读回及更正。同一主体使用同一回执重复提交相同内容只保留一份。过时的矛盾更新返回冲突，他人不能读取记录，匿名投影不披露参与者信息。
+- 个人 Agent 活动页提供中英文填写和读回入口，API 声明身份与输入要求，投稿技能和 GitHub 协作指南说明如何补报。第一期只收集信息，平台保留对经证实恶意作弊采取封禁等措施的一切适用权利。[需求、架构与验收](../docs/PRD-agent-disclosure.zh.md) · [路线图 #715](https://github.com/the-omega-institute/lean4human/issues/715)
+
 ## 查询固定目标的已验证证明及贡献者
 
 `lean4human/proof-history`

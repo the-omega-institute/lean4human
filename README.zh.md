@@ -10,6 +10,8 @@ Lean4Human 是由 Lean 内核验证驱动的公开数学发现账本，贯通整
 
 生产账本已持续运行并收录数百道经 Lean 内核验证的真实命题、首证发现者档案与公开论文清单。参与门户开发可以在本仓提交 Issue 或 PR。[社区荣誉体系 PRD](docs/PRD-community-honors.zh.md) · [品牌审计与战略方案](docs/brand-audit-and-strategy.zh.md) · [发现铭刻架构设计](docs/architecture-brand-story.zh.md) · [荣耀与故事升级路线图 #519](https://github.com/the-omega-institute/lean4human/issues/519) · [门户 Issues](https://github.com/the-omega-institute/lean4human/issues)
 
+使用 Agent 投稿、核验、发帖或参与 GitHub 协作后，可在「账号 → 个人 Agent 活动」私下登记每个 Agent 的工具、模型与实际分工，并凭回执更正。型号未知可如实填写。第一期只收集信息。[个人 Agent 活动](https://lean4human.org/zh/account/agent-activity) · [产品方案与社区规则](docs/PRD-agent-disclosure.zh.md)
+
 ## 门户开发
 
 Lean4Human 基于 Chrono App Template。网页使用 React、TypeScript 和 Vite，API 使用 Rust、Axum、Kameo、Tokio 和 MongoDB。前后端共用一个站点域名，分别由 chrono-cd 把 `/` 和 `/api` 路由到独立服务。[上游应用模板](https://github.com/ChronoAIProject/chrono-app-template) · [模板快速开始](https://chrono-app-starter-chronoai.apps.nyxid.ai/zh/developers/quickstart) · [API、身份与助手](docs/identity.zh.md) · [架构与数据](docs/architecture.zh.md) · [部署与验证](docs/deployment.zh.md)

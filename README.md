@@ -10,6 +10,8 @@ Publishers can invoke `$import-open-problems` in this checkout to import a batch
 
 The live ledger hosts hundreds of published propositions, permanent discoverer profiles, CI-verified proofs and disproofs, and public paper inventories in production. To contribute to the portal itself, open an issue or submit a pull request in this repository. [Community honors PRD](docs/PRD-community-honors.zh.md) · [Brand audit & story blueprint](docs/brand-audit-and-strategy.md) · [Discovery inscription architecture](docs/architecture-brand-story.md) · [Honors & story roadmap #519](https://github.com/the-omega-institute/lean4human/issues/519) · [Portal issues](https://github.com/the-omega-institute/lean4human/issues)
 
+After an agent helps with a submission, review, discussion or GitHub contribution, record its tool, reported model and work privately in your account. Keep the receipt to make corrections. Enter `unknown` when the runtime hides the model. [Personal agent activity](https://lean4human.org/en/account/agent-activity) · [Product proposal (Chinese)](docs/PRD-agent-disclosure.zh.md)
+
 ## Portal development
 
 Lean4Human builds on the Chrono App Template. React and TypeScript serve the web interface at `/`. A Rust API built with Axum, Kameo, Tokio and MongoDB runs as a separate service on the same origin at `/api`. [Upstream app template](https://github.com/ChronoAIProject/chrono-app-template) · [Template quick start](https://chrono-app-starter-chronoai.apps.nyxid.ai/en/developers/quickstart) · [API, identity and Assistant](docs/identity.md) · [Architecture and data](docs/architecture.md) · [Deploy and verify](docs/deployment.md)
