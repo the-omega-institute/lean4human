@@ -458,7 +458,7 @@ impl Attempt<'_> {
         }
     }
 
-    // verus-boundary dbb25509ba04dc7e3cac9b55d654b975cddb36bfd55eea1720a8863cb637d14e Downloads the named artifact and reads its archive, then assembles BSON citations for the verified target.
+    // verus-boundary 248da8233e9a4e06e31d2d9697bde843ffd60bc42ad53baee5cfee4edabbdd38 Downloads the named artifact and reads its archive, then assembles BSON citations for the verified target.
     async fn verify_receipt(
         &self,
         app: &App,
@@ -474,7 +474,8 @@ impl Attempt<'_> {
         let artifact = artifacts.original(self, run, &upload)?;
         let bytes = download(access, &app.http, self.slug, artifact).await?;
         if upload.policy_upgrade {
-            let identity = check_upgrade_archive(self, run, pull, &registry, &bytes)?;
+            let (bytes, parsed) = decode_artifact(bytes, read_upgrade_entries).await?;
+            let identity = check_upgrade_archive(self, run, pull, &registry, parsed)?;
             artifacts.check_name(artifact, identity.pull_request, self.attempt, true)?;
             let (topic, _) = self
                 .check_topic(access, run, pull, &identity, &upload)
@@ -505,7 +506,8 @@ impl Attempt<'_> {
             }
             return Ok((citation, bytes));
         }
-        let (evidence, verdict) = check_archive(self, run, pull, registry, &bytes)?;
+        let (bytes, parsed) = decode_artifact(bytes, read_proof_entries).await?;
+        let (evidence, verdict) = check_archive(self, run, pull, registry, parsed)?;
         let number = evidence.identity.pull_request;
         artifacts.check_name(artifact, number, self.attempt, run.topic_workflow())?;
         let (topic, created_at) = if run.topic_workflow() {
@@ -2357,14 +2359,21 @@ fn migration_checker(revision: &str) -> policy::Checker {
         .unwrap_or(policy::Checker::Unknown)
 }
 
-// verus-boundary ae42ab90a05a4e6a67a364a70408d0fd7ce8ef96db6c344e74dc477de6b3f72d Opens the maintenance ZIP, decodes plan and elaboration JSON and compares evidence with the installed checker and registration.
-fn check_upgrade_archive(
-    attempt: &Attempt<'_>,
-    run: &Run,
-    pull: Option<&RunPull>,
-    registry: &Registry,
-    bytes: &[u8],
-) -> Verification<Identity> {
+// verus-boundary e175aec655ad60afa1f30b03e99c5ade21f22165dc3d34065ef389d3165ae0ce Runs bounded ZIP decompression and JSON decoding on Tokio's blocking pool and returns the same owned archive for receipt persistence.
+async fn decode_artifact<T: Send + 'static>(
+    bytes: Vec<u8>,
+    decode: impl FnOnce(&[u8]) -> Verification<T> + Send + 'static,
+) -> Verification<(Vec<u8>, T)> {
+    tokio::task::spawn_blocking(move || {
+        let parsed = decode(&bytes)?;
+        Ok((bytes, parsed))
+    })
+    .await
+    .map_err(|_| "artifact_unavailable")?
+}
+
+// verus-boundary 3df6190fb362c50f733dd14a022fdcb73230e540a4e63b02d6379f7ed4a3a61c Reads bounded maintenance ZIP entries and decodes the plan and elaboration JSON.
+fn read_upgrade_entries(bytes: &[u8]) -> Verification<(Plan, Value)> {
     let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|_| INVALID_UPGRADE)?;
     if zip.len() != 2 || zip.has_overlapping_files().map_err(|_| INVALID_UPGRADE)? {
         return Err(INVALID_UPGRADE);
@@ -2374,6 +2383,18 @@ fn check_upgrade_archive(
     let elaboration: Value =
         serde_json::from_slice(&entry(&mut zip, "proof-output/elaboration.json", MAX_JSON)?)
             .map_err(|_| INVALID_UPGRADE)?;
+    Ok((plan, elaboration))
+}
+
+// verus-boundary c043d3bdf95951c7bf287fbe90caab26504cb7e08c69f62bf0f91ed7205ced85 Binds the decoded maintenance plan and elaboration to the installed checker and registration.
+fn check_upgrade_archive(
+    attempt: &Attempt<'_>,
+    run: &Run,
+    pull: Option<&RunPull>,
+    registry: &Registry,
+    entries: (Plan, Value),
+) -> Verification<Identity> {
+    let (plan, elaboration) = entries;
     let identity = plan.identity;
     let id = &attempt.registration.target_id;
     let target_digest = &attempt.registration.target_digest;
@@ -2642,14 +2663,8 @@ fn compiled_library_matches(
         })
 }
 
-// verus-boundary e57a4906f03326e7da058521040c91c645223cac164f0834b10333f7224a128d Reads the original ZIP and mathesis outputs, compares plan, kernel and comparison evidence with the registered target and applies kernel_evidence.
-fn check_archive(
-    attempt: &Attempt<'_>,
-    run: &Run,
-    pull: Option<&RunPull>,
-    registry: Registry,
-    bytes: &[u8],
-) -> Verification<(Receipt, ProofVerdict)> {
+// verus-boundary e43eb982770028a33f9cd860d2d07262e6fa7446b245a6605b53e5ae8e15c478 Reads bounded proof ZIP entries, decodes the plan and receipt, and hashes the decompressed kernel log.
+fn read_proof_entries(bytes: &[u8]) -> Verification<(Plan, Receipt, String)> {
     let invalid = "invalid_original_artifact";
     let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|_| invalid)?;
     if zip.len() != 3 || zip.has_overlapping_files().map_err(|_| invalid)? {
@@ -2661,6 +2676,18 @@ fn check_archive(
         serde_json::from_slice(&entry(&mut zip, "proof-output/receipt.json", MAX_JSON)?)
             .map_err(|_| invalid)?;
     let log = entry(&mut zip, "proof-output/kernel.log", MAX_LOG)?;
+    Ok((plan, receipt, hash(&log)))
+}
+
+// verus-boundary 4365bf8550eaa3a64ddb9b2c40913988c42eed12e46b94daf4a9248704c787e9 Binds the decoded plan, hashed kernel log and comparison evidence to the registered target and applies kernel_evidence.
+fn check_archive(
+    attempt: &Attempt<'_>,
+    run: &Run,
+    pull: Option<&RunPull>,
+    registry: Registry,
+    entries: (Plan, Receipt, String),
+) -> Verification<(Receipt, ProofVerdict)> {
+    let (plan, receipt, log_digest) = entries;
     let [shard] = plan.shards.as_slice() else {
         return Err("target_binding_mismatch");
     };
@@ -2741,7 +2768,7 @@ fn check_archive(
             sandboxed: comparison.sandboxed,
             lean_kernel: comparison.lean_kernel,
             nanoda: comparison.nanoda,
-            log_bound: comparison.report_digest == hash(&log),
+            log_bound: comparison.report_digest == log_digest,
         })
     {
         return Err("receipt_evidence_mismatch");
@@ -3187,7 +3214,13 @@ mod kind_tests {
             zip.write_all(&contents).unwrap();
         }
         let bytes = zip.finish().unwrap().into_inner();
-        check_archive(&attempt, &run, Some(pull), registry, &bytes)
-            .map(|(_, verdict)| verdict.as_str().to_owned())
+        check_archive(
+            &attempt,
+            &run,
+            Some(pull),
+            registry,
+            read_proof_entries(&bytes)?,
+        )
+        .map(|(_, verdict)| verdict.as_str().to_owned())
     }
 }

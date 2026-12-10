@@ -260,6 +260,78 @@ fn zip_artifact<const N: usize>(files: [(&str, Vec<u8>); N]) -> Vec<u8> {
     writer.finish().unwrap().into_inner()
 }
 
+// A blocked decoder on a single-thread Tokio runtime would prevent either HTTP route from answering.
+#[tokio::test(flavor = "current_thread")]
+async fn concurrent_receipt_decoding_keeps_health_and_public_routes_responsive() {
+    let app = Application::new(
+        serde_json::from_str(include_str!("../../app.config.json")).unwrap(),
+        &Settings::default(),
+    )
+    .await
+    .unwrap();
+    let routes = router(app).await.unwrap();
+    let fixture: Value = serde_json::from_str(MOCK).unwrap();
+    let proof = archive(&fixture, "proved", &vec![b'k'; MAX_LOG]);
+    let upgrade = upgrade_archive(&fixture, original_identity());
+    let (active, mut started) = tokio::sync::mpsc::unbounded_channel();
+    let mut release = Vec::new();
+    let mut decoders = Vec::new();
+    for (bytes, maintenance) in [(proof, false), (upgrade, true)] {
+        let active = active.clone();
+        let (done, resume) = std::sync::mpsc::channel();
+        release.push(done);
+        decoders.push(tokio::spawn(decode_artifact(bytes, move |archive| {
+            active.send(()).unwrap();
+            // The timeout bounds the test if decoding is accidentally returned to the request thread.
+            resume
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .map_err(|_| "request_scheduler_blocked")?;
+            if maintenance {
+                read_upgrade_entries(archive).map(|_| ())
+            } else {
+                read_proof_entries(archive).map(|_| ())
+            }
+        })));
+    }
+    started.recv().await.unwrap();
+    started.recv().await.unwrap();
+    let mut elapsed = Vec::new();
+    for path in ["/api/healthz", "/api/app"] {
+        let start = Instant::now();
+        let response = routes
+            .clone()
+            .oneshot(Request::get(path).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let status = response.status();
+        let json: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 64 * 1024).await.unwrap())
+                .unwrap();
+        assert_eq!(status, StatusCode::OK);
+        if path == "/api/healthz" {
+            assert_eq!(json["status"], "ok");
+        } else {
+            assert!(json["name"].is_string());
+        }
+        elapsed.push((path, start.elapsed()));
+    }
+    for done in release {
+        done.send(()).unwrap();
+    }
+    for task in decoders {
+        task.await.unwrap().unwrap();
+    }
+    eprintln!("two concurrent receipt decoders, in-process Axum response times: {elapsed:?}");
+    assert_eq!(
+        decode_artifact(vec![0], read_proof_entries).await.err(),
+        Some("invalid_original_artifact")
+    );
+    assert_eq!(
+        decode_artifact(vec![0], read_upgrade_entries).await.err(),
+        Some(INVALID_UPGRADE)
+    );
+}
+
 #[test]
 fn upstream_proofs_are_bound_to_their_run_and_the_fixed_mathlib_target() {
     let mut fixture: Value = serde_json::from_str(MOCK).unwrap();
@@ -278,7 +350,7 @@ fn upstream_proofs_are_bound_to_their_run_and_the_fixed_mathlib_target() {
             &run,
             None,
             serde_json::from_value(fixture["registry"].clone()).unwrap(),
-            &proof_zip(plan, receipt, b"original kernel result"),
+            read_proof_entries(&proof_zip(plan, receipt, b"original kernel result"))?,
         )
         .map(|(receipt, verdict)| (receipt.upstream_revision, verdict.as_str()))
     };
@@ -464,23 +536,43 @@ fn exact_source_and_pinned_receipt_are_required() {
     for verdict in ["proved", "disproved"] {
         let archive = archive(&fixture, verdict, b"original kernel result");
         assert_eq!(
-            check_archive(&attempt, &run, pull, registry(), &archive)
-                .unwrap()
-                .1
-                .as_str(),
+            check_archive(
+                &attempt,
+                &run,
+                pull,
+                registry(),
+                read_proof_entries(&archive).unwrap()
+            )
+            .unwrap()
+            .1
+            .as_str(),
             verdict
         );
     }
     let wrong_log = archive(&fixture, "proved", b"wrong kernel result");
     assert_eq!(
-        check_archive(&attempt, &run, pull, registry(), &wrong_log).err(),
+        check_archive(
+            &attempt,
+            &run,
+            pull,
+            registry(),
+            read_proof_entries(&wrong_log).unwrap()
+        )
+        .err(),
         Some("receipt_evidence_mismatch")
     );
     let mut wrong_environment = fixture.clone();
     wrong_environment["registry"]["environment"]["lean_toolchain"] = json!("other");
     let wrong_environment = archive(&wrong_environment, "proved", b"original kernel result");
     assert_eq!(
-        check_archive(&attempt, &run, pull, registry(), &wrong_environment).err(),
+        check_archive(
+            &attempt,
+            &run,
+            pull,
+            registry(),
+            read_proof_entries(&wrong_environment).unwrap()
+        )
+        .err(),
         Some("target_binding_mismatch")
     );
 }
@@ -595,13 +687,27 @@ fn fork_precheck_upgrade_preserves_the_admitted_topic() {
         identity["harness_revision"] = json!(base);
         let bytes = upgrade_archive(&fixture, identity);
         let registry = serde_json::from_value(original).unwrap();
-        assert!(check_upgrade_archive(&attempt, &run, None, &registry, &bytes).is_ok());
+        assert!(check_upgrade_archive(
+            &attempt,
+            &run,
+            None,
+            &registry,
+            read_upgrade_entries(&bytes).unwrap()
+        )
+        .is_ok());
         let mut fork_run: Run = serde_json::from_value(fixture["attempt"].clone()).unwrap();
         fork_run.path = run.path.clone();
         fork_run.event = run.event.clone();
         fork_run.head_repository.id += 1;
         assert_eq!(
-            check_upgrade_archive(&attempt, &fork_run, None, &registry, &bytes).err(),
+            check_upgrade_archive(
+                &attempt,
+                &fork_run,
+                None,
+                &registry,
+                read_upgrade_entries(&bytes).unwrap()
+            )
+            .err(),
             Some(INVALID_UPGRADE)
         );
     }
@@ -624,7 +730,14 @@ fn upgrade_archives_require_a_migratable_checker_in_both_sources() {
         let archive = upgrade_archive(&fixture, identity);
         let mut registry: Registry = serde_json::from_value(fixture["registry"].clone()).unwrap();
         registry.harness_revision = registered_revision.to_owned();
-        check_upgrade_archive(&attempt, &run, None, &registry, &archive).err()
+        check_upgrade_archive(
+            &attempt,
+            &run,
+            None,
+            &registry,
+            read_upgrade_entries(&archive).unwrap(),
+        )
+        .err()
     };
     assert_eq!(check(CHECKER, ORIGINAL_EVENT_CHECKER), None);
     for revision in [
@@ -824,7 +937,7 @@ fn fork_precheck_cannot_issue_a_receipt_for_the_topic() {
                     run,
                     None,
                     serde_json::from_value(registry.clone()).unwrap(),
-                    &receipt,
+                    read_proof_entries(&receipt)?,
                 )
             };
             run.event = "pull_request_target".into();
@@ -870,7 +983,14 @@ fn rejects_conflicting_pull_associations_and_wrong_original_commits() {
             let bytes =
                 archive_with_identity(&fixture, "proved", b"original kernel result", identity);
             assert_eq!(
-                check_archive(&attempt, &run, pull, registry, &bytes).err(),
+                check_archive(
+                    &attempt,
+                    &run,
+                    pull,
+                    registry,
+                    read_proof_entries(&bytes).unwrap()
+                )
+                .err(),
                 Some("receipt_identity_mismatch"),
                 "{field}"
             );
