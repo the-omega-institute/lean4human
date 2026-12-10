@@ -280,16 +280,6 @@
               }
             }
           },
-          "409": {
-            "description": "Another review won the revision, the frozen repository no longer matches this request, or the authenticated reviewer also replaced these Lean bytes (target_replacement_review_conflict).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
           "503": {
             "$ref": "#/components/responses/AdminProblemUnavailable"
           },
@@ -323,7 +313,7 @@
           }
         ],
         "summary": "Submit an independent source review of the frozen proposition",
-        "description": "Requires problem.review. Supply the two coordinates returned by GET, clause anchors and the reviewer’s mathematical findings. The server constructs the original source packets and computes their digests. An identical submission from the same reviewer resumes the recorded review.",
+        "description": "Requires problem.review. Supply the two coordinates returned by GET, clause anchors and the reviewer’s mathematical findings. The server constructs the original source packets and computes their digests. A person signing their own target replacement must be a current organization administrator and explicitly attest to checking the independent content review. An identical submission from the same reviewer resumes the recorded review.",
         "operationId": "submitProblemSourceReview",
         "responses": {
           "200": {
@@ -367,7 +357,7 @@
             }
           },
           "409": {
-            "description": "Another review won the revision or the frozen repository no longer matches this request.",
+            "description": "Another review won the revision, frozen coordinates conflict, or the signer and their attestation are ineligible for this replacement (target_replacement_review_conflict).",
             "content": {
               "application/json": {
                 "schema": {
@@ -454,7 +444,7 @@
           }
         ],
         "summary": "Correct a numbered problem’s frozen source or replace a Lean target after verified elaboration failure",
-        "description": "Requires problem.publish. Submit the current revision, source commit and target digest from the review context, which requires problem.review. After a review has been accepted, changes.leanStatement must replace the frozen Lean bytes. The problem must still await target admission and the original maintenance PR must have a verified target elaboration failure at its exact head. The portal reserves correction against its own merge authorization and preserves the original GitHub PR and branch. It writes against the expected default branch commit and retains the original review and CI coordinates. Known conflicts release unwritten reservations. Unknown writes are recoverable. An identical request from the same subject resumes the saved correction. An authorized publisher may also resume it with POST /recover. On success the problem keeps its ID and repository. Read a fresh review context. If the Lean bytes changed, an authenticated subject distinct from the target corrector must submit the review. Admission still requires the topic repository CI.",
+        "description": "Requires problem.publish. Submit the current revision, source commit and target digest from the review context, which requires problem.review. After a review has been accepted, changes.leanStatement must replace the frozen Lean bytes. The problem must still await target admission and the original maintenance PR must have a verified target elaboration failure at its exact head. The portal reserves correction against its own merge authorization and preserves the original GitHub PR and branch. It writes against the expected default branch commit and retains the original review and CI coordinates. Known conflicts release unwritten reservations. Unknown writes are recoverable. An identical request from the same subject resumes the saved correction. An authorized publisher may also resume it with POST /recover. On success the problem keeps its ID and repository. Read a fresh review context. If the Lean bytes changed, a different authorized subject may submit the review. A current organization administrator with problem.review who replaced the target may sign after checking an independent review and including replacementAttestation. Admission still requires the topic repository CI.",
         "operationId": "correctProblemSource",
         "requestBody": {
           "required": true,
@@ -597,6 +587,11 @@
           "targetDigest": {
             "type": "string",
             "pattern": "^[a-f0-9]{64}$"
+          },
+          "replacementAttestation": {
+            "type": "string",
+            "enum": ["verified-independent-content-review"],
+            "description": "The current organization administrator who replaced this target confirms they have checked the independent clause-by-clause review for the submitted sourceRevision and targetDigest. Include the corresponding proposal and audit. The portal records this statement with the signer and review."
           },
           "proposal": {
             "type": "object",

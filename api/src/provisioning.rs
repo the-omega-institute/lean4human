@@ -749,11 +749,12 @@ impl ProblemProvisioner {
         Ok(())
     }
 
-    // verus-boundary 66c6c47031a4d7a32cd21b1ee2647e50667677d6ed70d907b658dfdda5cfccba Checks replacement_review_allowed on the frozen record before validating the review through the scoped GitHub reader.
+    // verus-boundary d846265f36f20117e99068d6cb74fe1e4fe9f94169c99b16a33279add46a6c7a Checks replacement_review_allowed on the frozen record before validating the review through the scoped GitHub reader.
     pub(crate) async fn validate_review(
         &self,
         id: ObjectId,
         review: &mut crate::publishing::SourceReview,
+        administrator: bool,
     ) -> Result<(), crate::JsonError> {
         let mut filter = publisher_filter();
         filter.insert("_id", id);
@@ -765,18 +766,18 @@ impl ProblemProvisioner {
                 reqwest::StatusCode::CONFLICT,
                 "problem_not_awaiting_review",
             ))?;
-        if pending
-            .frozen
-            .target_replacement
-            .as_ref()
-            .is_some_and(|replacement| {
-                !crate::repository_policy::replacement_review_allowed(
-                    replacement.source_revision == review.source_revision,
-                    replacement.target_digest == review.target_digest,
-                    replacement.subject == review.reviewer_subject,
-                )
-            })
-        {
+        let replacement = pending.frozen.target_replacement.as_ref().map(|r| {
+            (
+                r.source_revision == review.source_revision,
+                r.target_digest == review.target_digest,
+                r.subject == review.reviewer_subject,
+            )
+        });
+        if !crate::repository_policy::replacement_review_allowed(
+            replacement,
+            administrator,
+            review.replacement_attestation.is_some(),
+        ) {
             return Err(crate::ApiError(
                 reqwest::StatusCode::CONFLICT,
                 "target_replacement_review_conflict",
