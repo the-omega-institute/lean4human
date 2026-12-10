@@ -284,10 +284,18 @@ pub(crate) struct TargetRegistration {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum ReplacementAttestation {
+    VerifiedIndependentContentReview,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct SourceReview {
     pub reviewer_subject: String,
     pub submission_digest: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replacement_attestation: Option<ReplacementAttestation>,
     pub reviewer: String,
     pub source_revision: String,
     pub target_digest: String,
@@ -303,6 +311,7 @@ struct ReviewSubmission {
     target_digest: String,
     proposal: Value,
     audit: Value,
+    replacement_attestation: Option<ReplacementAttestation>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1986,15 +1995,16 @@ async fn review_context(
     Ok(Json(context))
 }
 
-// verus-boundary eb2ecfffa875e0b990333fb4b00c7f5cd92b29df6c7eedebe81b3713055f3de9 Authenticates the reviewer, loads the frozen source and submits or resumes its review operation.
+// verus-boundary a8ca86d1a8dbfae80737c7bdf606bbf4b6820daa6794d6c5dc4ca11d9f63e41c Authenticates the reviewer, loads the frozen source and submits or resumes its review operation.
 async fn review_problem(
     State(a): State<App>,
     headers: HeaderMap,
     Path(id): Path<String>,
     body: Body<ReviewSubmission>,
 ) -> axum::response::Result<Response> {
-    let reviewer =
-        auth::publisher(&a, &headers, Method::POST, &permissions::REVIEW_PROBLEMS).await?;
+    let (reviewer, role) =
+        auth::publisher_with_role(&a, &headers, Method::POST, &permissions::REVIEW_PROBLEMS)
+            .await?;
     let id = parse_id(&id)?;
     let input = input(body)?;
     let row = load(&a, id).await?;
@@ -2028,7 +2038,15 @@ async fn review_problem(
     {
         return Err(ApiError(StatusCode::CONFLICT, "stale_source_review").into());
     }
-    let (saved, review) = validate_and_save(&a, id, input.revision, review, None).await?;
+    let (saved, review) = validate_and_save(
+        &a,
+        id,
+        input.revision,
+        review,
+        role.as_deref() == Some("admin"),
+        None,
+    )
+    .await?;
     match saved {
         Some(row) => Ok(provision(&a, id, row).await?),
         None => {
@@ -2041,20 +2059,23 @@ async fn review_problem(
     }
 }
 
-// verus-boundary 50e75fd62603aa871a239d4b0ceae702cb049ee7fb4e81b76af2df1870df168f Encodes the submitted proposal, audit and source digests as the idempotent review record.
+// verus-boundary b1f8643de7124702cc2361b13a1f4c8dfbca1f75ae61a3d76edd5d6d2bf04cec Encodes the submitted proposal, audit and source digests as the idempotent review record.
 fn make_review(subject: String, id: ObjectId, input: &ReviewSubmission) -> SourceReview {
+    // The first four elements are the replay identity of existing reviews.
+    let mut contents = vec![
+        json!(input.source_revision),
+        json!(input.target_digest),
+        input.proposal.clone(),
+        input.audit.clone(),
+    ];
+    if let Some(attestation) = &input.replacement_attestation {
+        contents.push(json!(attestation));
+    }
     SourceReview {
         reviewer: review_operation(&subject, id, &input.source_revision),
         reviewer_subject: subject,
-        submission_digest: auth::sha256(
-            &json!([
-                input.source_revision,
-                input.target_digest,
-                input.proposal,
-                input.audit
-            ])
-            .to_string(),
-        ),
+        submission_digest: auth::sha256(&Value::Array(contents).to_string()),
+        replacement_attestation: input.replacement_attestation.clone(),
         source_revision: input.source_revision.clone(),
         target_digest: input.target_digest.clone(),
         proposal: input.proposal.clone(),
@@ -2062,17 +2083,18 @@ fn make_review(subject: String, id: ObjectId, input: &ReviewSubmission) -> Sourc
     }
 }
 
-// verus-boundary 28c89f71a2023d510c1b200e8a54c6dd07a5041b39b874fe12acf4e5488878f9 Sends the review for repository validation and uses MongoDB compare-and-set to persist the confirmed result.
+// verus-boundary 6a63877a0457a0a6a1b0005d544eaa51afba14c9ab80d455038e51baf0757ead Sends the review for repository validation and uses MongoDB compare-and-set to persist the confirmed result.
 async fn validate_and_save(
     a: &App,
     id: ObjectId,
     revision: i64,
     mut review: SourceReview,
+    administrator: bool,
     paper_source: Option<&str>,
 ) -> std::result::Result<(Option<Document>, SourceReview), JsonError> {
     let mut filter = revision_filter(id, revision)?;
     a.problem_provisioner
-        .validate_review(id, &mut review)
+        .validate_review(id, &mut review, administrator)
         .await?;
     if let Some(digest) = paper_source {
         let profile = mathesis_proof_harness::paper::source_review::preparation_profile("mathlib")

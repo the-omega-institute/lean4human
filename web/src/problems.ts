@@ -142,6 +142,7 @@ export function sameTag(left: TagFilter, right: TagFilter) {
 export type ProblemFilters = {
   q: string
   tags: TagFilter[]
+  literatureSolution?: 'unrecorded'
   before?: string
   after?: string
 }
@@ -269,6 +270,16 @@ export function problemFormula({ problemId, target }: Pick<ProblemDetail, 'probl
     formula.targetId === target.id, formula.baselineSha === target.baselineSha, formula.digest === target.digest))?.latex
 }
 
+const unansweredOriginals = {
+  q: '',
+  tags: [
+    { category: 'form', key: 'conjecture' },
+    { category: 'form', key: 'open-question' },
+    { category: 'status', key: 'unproved' },
+  ],
+  literatureSolution: 'unrecorded',
+} satisfies ProblemFilters
+
 const endpoint = '/api/v1/problems'
 const contributionSuffix = '/contribute'
 export const maxTagFilters = 8
@@ -291,10 +302,17 @@ function canonicalId(value: string | null | undefined): string | undefined {
 }
 
 export function problemRoute(url: URL) {
-  const params = url.searchParams
+  const params = new URLSearchParams(url.search)
+  const explicitScope = [...params.keys()].some(key =>
+    key.startsWith('tag.') || ['status', 'background', 'subject', 'literatureSolution'].includes(key))
+  if (!explicitScope) {
+    appendTagParams(params, unansweredOriginals.tags)
+    params.set('literatureSolution', unansweredOriginals.literatureSolution)
+  }
   // Keep each legacy subject in its original cross-category OR group.
   const tags: TagFilter[] = []
-  let invalidTags = false
+  const solutionValues = params.getAll('literatureSolution')
+  let invalidTags = solutionValues.length > 1 || solutionValues.some(value => value !== 'unrecorded')
   const legacyStatus = params.get('status')
   const legacyBackground = params.get('background')
   for (const category of ['legacy', ...editorialCategories] as const) {
@@ -324,6 +342,7 @@ export function problemRoute(url: URL) {
   const filters: ProblemFilters = {
     q: (params.get('q') ?? '').trim(),
     tags,
+    ...(solutionValues[0] === 'unrecorded' && { literatureSolution: 'unrecorded' as const }),
     before: canonicalId(params.get('before')),
     after: params.has('before') ? undefined : canonicalId(params.get('after')),
   }
@@ -341,6 +360,7 @@ function filterQuery(filters: ProblemFilters, locale?: Locale) {
   const params = new URLSearchParams()
   if (locale) params.set('locale', locale)
   if (!filters.tags.some(tag => tag.category === 'status')) params.set('tag.status', 'all')
+  if (filters.literatureSolution) params.set('literatureSolution', filters.literatureSolution)
   if (filters.q) params.set('q', filters.q)
   appendTagParams(params, filters.tags)
   if (filters.before) params.set('before', filters.before)
@@ -371,7 +391,11 @@ export function catalogCollections(available: ProblemTag[]) {
   const classic = available.find(tag => tag.category === 'collection' && tag.key === 'classic-problems')
   const paper = available.find(tag => tag.category === 'source' && tag.key === 'research-paper')
   const questions = available.filter(tag => tag.category === 'form' && ['open-question', 'conjecture'].includes(tag.key))
-  const collections: { name: string; tags: TagFilter[] }[] = []
+  const collections: ({ name: string } & Pick<ProblemFilters, 'tags' | 'literatureSolution'>)[] = [{
+    name: 'unansweredOriginals',
+    tags: unansweredOriginals.tags,
+    literatureSolution: unansweredOriginals.literatureSolution,
+  }]
   if (classic) collections.push({ name: 'classicProblems', tags: [classic] })
   if (paper && questions.length) collections.push({ name: 'paperQuestions', tags: [paper, ...questions] })
   return collections

@@ -1189,12 +1189,27 @@ async fn seed_catalog_scale(db: &mongodb::Database) {
         for seq in batch * 500 + 1..=(batch + 1) * 500 {
             let id = catalog_scale_id(seq);
             let (mut row, proof) = proof_pair(seq, 1_765_000_000, &id, SCALE_AUTHOR, &[], "proved");
-            let form = if seq % 3 == 0 { "conjecture" } else { "other" };
+            let form = match seq % 3 {
+                0 => "conjecture",
+                1 => "open-question",
+                _ => "other",
+            };
             let title = if seq % 11 == 0 { "图论" } else { "数论" };
             row.extend(doc! {
                 "tags": [{"category":"form", "key":form, "en":form, "zh":form}],
                 "tagKeyAliases": [],
             });
+            if seq % 5 == 0 || seq % 7 == 0 {
+                let role = if seq % 5 == 0 {
+                    "prior-solution"
+                } else {
+                    "written-proof"
+                };
+                row.insert(
+                    "references",
+                    vec![doc! {"citation":"Solution", "locator":"p. 2", "role":role}],
+                );
+            }
             row.get_document_mut("translations")
                 .unwrap()
                 .get_document_mut("zh")
@@ -1233,8 +1248,12 @@ async fn catalog_scale_10000_problems_indexed_pages() {
     );
     let mut server = MockServer::start(crate::router(app.clone()).await.unwrap()).await;
     let client = reqwest::Client::new();
+    let unanswered = "locale=zh&tag.form=conjecture&tag.form=open-question&tag.status=unproved&literatureSolution=unrecorded";
+    let next_page = format!("{unanswered}&before={}", catalog_scale_id(5000));
     let paths = [
-        ("default", "locale=zh", 4),
+        ("api_default", "locale=zh", 4),
+        ("catalog_default", unanswered, 4),
+        ("catalog_cursor", next_page.as_str(), 4),
         ("all", "locale=zh&tag.status=all", 1),
         (
             "tag",
@@ -1258,6 +1277,15 @@ async fn catalog_scale_10000_problems_indexed_pages() {
         let expected: Vec<_> = (1..=10_000)
             .rev()
             .filter(|seq| seq % multiple == 0)
+            .filter(|seq| match name {
+                "catalog_default" | "catalog_cursor" => {
+                    (name != "catalog_cursor" || *seq < 5000)
+                        && seq % 3 != 2
+                        && seq % 5 != 0
+                        && seq % 7 != 0
+                }
+                _ => true,
+            })
             .take(20)
             .map(catalog_scale_id)
             .collect();

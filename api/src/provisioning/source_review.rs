@@ -945,6 +945,7 @@ mod tests {
             let audit: Value = serde_json::from_str(sample["audit"].as_str().unwrap()).unwrap();
             let review = SourceReview {
                 reviewer_subject: "original-reviewer".into(),
+                replacement_attestation: None,
                 submission_digest: String::new(),
                 reviewer: proposal["review_scope"]["reviewer"]
                     .as_str()

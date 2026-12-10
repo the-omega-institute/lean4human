@@ -59,6 +59,11 @@ pub(crate) struct TargetMock {
     backfilled: bool,
     advanced: bool,
     pub(crate) lose_registration_response: bool,
+    readback_after_mutation: usize,
+    readback_heads: VecDeque<&'static str>,
+    readback_delays: VecDeque<Duration>,
+    unrelated_readback: bool,
+    changed_readback_target: bool,
     pub(crate) lose_correction_response: bool,
     correction_message: Option<String>,
     correction_paths: Vec<String>,
@@ -108,6 +113,24 @@ pub(crate) struct TargetMock {
 }
 
 impl TargetMock {
+    pub(super) fn branch_readback(&mut self) -> (&'static str, &'static str, Duration) {
+        if self.mutations == self.readback_after_mutation {
+            if let Some(head) = self.readback_heads.pop_front() {
+                let tree = match head {
+                    INITIAL_COMMIT => PINNED_TREE,
+                    BACKFILLED | ADVANCED => BACKFILLED_TREE,
+                    _ => BOUND_TREE,
+                };
+                return (
+                    head,
+                    tree,
+                    self.readback_delays.pop_front().unwrap_or_default(),
+                );
+            }
+        }
+        (self.head(), self.tree(), Duration::ZERO)
+    }
+
     pub(crate) fn reset_failed_evidence_read(&mut self) {
         self.evidence_read = false;
     }
@@ -864,6 +887,9 @@ impl TargetMock {
                 (TARGET, ADMISSION_PR_HEAD) if self.changed_admission_target => {
                     Some(b"def changed : Prop := True".to_vec())
                 }
+                (TARGET, ADVANCED) if self.changed_readback_target => {
+                    Some(b"def changed : Prop := True".to_vec())
+                }
                 (_, ADMITTED | ADMISSION_PR_HEAD | SOURCE_SHA) => self
                     .admitted
                     .get(file)
@@ -899,6 +925,14 @@ impl TargetMock {
                 "Bearer mock-installation-token" | "Bearer mock-target-read-token"
             ));
             let (from, to) = range.split_once("...").unwrap();
+            if to == ADVANCED && self.backfilled && matches!(from, BOUND | BACKFILLED) {
+                // An advanced main can contain the same files without containing the CAS commit.
+                let merge_base = if self.unrelated_readback { BOUND } else { from };
+                return Json(
+                    json!({"base_commit":{"sha":from},"merge_base_commit":{"sha":merge_base}}),
+                )
+                .into_response();
+            }
             if matches!(from, REVIEW_PACKET | REVIEW_CANDIDATE) {
                 assert_eq!(to, self.head());
                 return Json(
@@ -1044,6 +1078,7 @@ async fn reviewed_publication_recovers_branch_and_merge_and_verifies_the_candida
         target.lose_review_ref = true;
         crate::publishing::SourceReview {
             reviewer_subject: "reviewer".into(),
+            replacement_attestation: None,
             submission_digest: hash("test-submission"),
             reviewer: "test-audit-operation".into(),
             source_revision: BOUND.into(),
@@ -1210,6 +1245,168 @@ async fn registered_target_recovers_lost_receipt_and_rejects_changed_lean() {
     assert_eq!(mock.target.rebound[TARGET], b"def replacement := True");
     assert_eq!(mock.target.mutations, 2);
     drop(mock);
+    fixture.finish(1).await;
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn preparation_readback_accepts_commit_after_old_head() {
+    let fixture = Fixture::new(Mock {
+        target: TargetMock {
+            readback_after_mutation: 1,
+            readback_heads: [INITIAL_COMMIT, BOUND].into(),
+            ..TargetMock::default()
+        },
+        ..Mock::default()
+    })
+    .await;
+    fixture.service().resume(fixture.id).await.unwrap();
+    fixture.assert_waiting_target().await;
+    {
+        let mock = fixture.mock.lock().await;
+        assert!(mock.target.readback_heads.is_empty());
+        assert_eq!(mock.target.mutations, 1);
+        assert_eq!(mock.target.tokens, 1);
+    }
+    fixture.finish(1).await;
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn registration_readback_accepts_commit_or_descendant_after_old_head() {
+    for observed in [BACKFILLED, ADVANCED] {
+        let fixture = Fixture::new(Mock {
+            target: TargetMock {
+                readback_after_mutation: 2,
+                readback_heads: [BOUND, observed].into(),
+                ..TargetMock::default()
+            },
+            ..Mock::default()
+        })
+        .await;
+        save_frozen_registration(&fixture).await;
+        fixture.service().resume(fixture.id).await.unwrap();
+        fixture.assert_waiting_target().await;
+        {
+            let mock = fixture.mock.lock().await;
+            mock.target.assert_registered(LEAN);
+            assert!(mock.target.readback_heads.is_empty());
+            assert_eq!(mock.target.mutations, 2);
+            assert_eq!(mock.target.tokens, 2);
+        }
+        fixture.finish(1).await;
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn registration_readback_rejects_unrelated_head_with_identical_content() {
+    let fixture = Fixture::new(Mock {
+        target: TargetMock {
+            readback_after_mutation: 2,
+            readback_heads: [ADVANCED, BACKFILLED].into(),
+            unrelated_readback: true,
+            ..TargetMock::default()
+        },
+        ..Mock::default()
+    })
+    .await;
+    save_frozen_registration(&fixture).await;
+    let status = fixture.service().resume(fixture.id).await.unwrap();
+    assert_eq!(
+        failure(&status),
+        FailureCode::TargetInitializationUnconfirmed
+    );
+    {
+        let mock = fixture.mock.lock().await;
+        mock.target.assert_registered(LEAN);
+        assert_eq!(mock.target.readback_heads, [BACKFILLED]);
+        assert_eq!(mock.target.mutations, 2);
+        assert_eq!(mock.target.tokens, 2);
+    }
+    fixture.finish(1).await;
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn registration_readback_rejects_descendant_with_changed_target() {
+    let fixture = Fixture::new(Mock {
+        target: TargetMock {
+            readback_after_mutation: 2,
+            readback_heads: [ADVANCED, BACKFILLED].into(),
+            changed_readback_target: true,
+            ..TargetMock::default()
+        },
+        ..Mock::default()
+    })
+    .await;
+    save_frozen_registration(&fixture).await;
+    let status = fixture.service().resume(fixture.id).await.unwrap();
+    assert_eq!(failure(&status), FailureCode::TargetPropositionMismatch);
+    {
+        let mock = fixture.mock.lock().await;
+        assert_eq!(mock.target.readback_heads, [BACKFILLED]);
+        assert_eq!(mock.target.mutations, 2);
+        assert_eq!(mock.target.tokens, 2);
+    }
+    fixture.finish(1).await;
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn registration_readback_exhausts_old_head_retry_budget() {
+    let fixture = Fixture::new(Mock {
+        target: TargetMock {
+            readback_after_mutation: 2,
+            readback_heads: [BOUND, BOUND, BOUND, BOUND, BACKFILLED].into(),
+            ..TargetMock::default()
+        },
+        ..Mock::default()
+    })
+    .await;
+    save_frozen_registration(&fixture).await;
+    let status = fixture.service().resume(fixture.id).await.unwrap();
+    assert_eq!(
+        failure(&status),
+        FailureCode::TargetInitializationUnconfirmed
+    );
+    {
+        let mock = fixture.mock.lock().await;
+        mock.target.assert_registered(LEAN);
+        assert_eq!(mock.target.readback_heads, [BACKFILLED]);
+        assert_eq!(mock.target.mutations, 2);
+        assert_eq!(mock.target.tokens, 2);
+    }
+    fixture.finish(1).await;
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn registration_readback_obeys_shared_deadline() {
+    let fixture = Fixture::new(Mock {
+        target: TargetMock {
+            readback_after_mutation: 2,
+            readback_heads: [BOUND, BACKFILLED, BACKFILLED].into(),
+            // Both individual responses fit the HTTP timeout, but together exceed it.
+            readback_delays: [Duration::from_secs(4), Duration::from_secs(6)].into(),
+            ..TargetMock::default()
+        },
+        ..Mock::default()
+    })
+    .await;
+    save_frozen_registration(&fixture).await;
+    let status = fixture.service().resume(fixture.id).await.unwrap();
+    assert_eq!(
+        failure(&status),
+        FailureCode::TargetInitializationUnconfirmed
+    );
+    {
+        let mock = fixture.mock.lock().await;
+        mock.target.assert_registered(LEAN);
+        assert_eq!(mock.target.readback_heads, [BACKFILLED]);
+        assert_eq!(mock.target.mutations, 2);
+        assert_eq!(mock.target.tokens, 2);
+    }
     fixture.finish(1).await;
 }
 

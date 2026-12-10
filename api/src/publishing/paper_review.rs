@@ -88,7 +88,7 @@ impl Materials {
         })
     }
 
-    // verus-boundary 89df7d76d9527e9fab03d67561266ee328bb3488451db883502ab49ae0eef137 Checks same_review_digests then invokes the Mathesis harness on the hydrated proposal and independent audit.
+    // verus-boundary b51e8a0d1f858f7b5413bed4f5c5acb91b5b39042aab6628c3aa5667f9748c14 Checks same_review_digests then invokes the Mathesis harness on the hydrated proposal and independent audit.
     fn check(
         &self,
         reviewer: &str,
@@ -111,6 +111,7 @@ impl Materials {
         );
         let mut review = SourceReview {
             reviewer_subject: reviewer.to_owned(),
+            replacement_attestation: None,
             submission_digest: String::new(),
             reviewer: review_operation(reviewer, self.round_id, &self.revision),
             source_revision: self.revision.clone(),
@@ -233,7 +234,7 @@ pub(crate) fn attestation(round: &Document, point: &Document) -> Result<Document
     )
 }
 
-// verus-boundary a5287d2897bdd28586c0dd5f0d748c966044fa0674f7c8a23cb73961f62aec39 Rereads a paper round and frozen evidence, rechecks the attestation and records the source review through the publication endpoint.
+// verus-boundary b00004dd252f065f7cfe15ce4893f9e63e7038e5d10f3fa333e15a3d578dd102 Rereads a paper round and frozen evidence, rechecks the attestation and records the source review through the publication endpoint.
 pub(crate) async fn advance(a: &App, row: &Document) -> Result<()> {
     if row.contains_key("sourceReview") {
         return Ok(());
@@ -275,6 +276,7 @@ pub(crate) async fn advance(a: &App, row: &Document) -> Result<()> {
         "publicationCommitSha",
     )?;
     let input = ReviewSubmission {
+        replacement_attestation: None,
         revision: row.get_i64("revision").map_err(|_| BAD_DATA)?,
         source_revision: source_revision.into(),
         target_digest: field(attested, "targetDigest")?.into(),
@@ -289,6 +291,7 @@ pub(crate) async fn advance(a: &App, row: &Document) -> Result<()> {
         id,
         input.revision,
         review,
+        false,
         Some(field(attested, "sourceDigest")?),
     )
     .await
