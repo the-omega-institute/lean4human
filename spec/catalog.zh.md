@@ -2,13 +2,13 @@
 
 [English](catalog.json) · [中文快速入门](../README.zh.md)
 
-## 为各类 Agent 提交登记工具、模型及分工
+## 随原 Agent 提交收集工具、实际模型与分工
 
 `lean4human/agent-disclosures`
 
-- 题目、题仓、论文、核验、纠错、讨论、治理和 GitHub 协作的贡献者可在原工作完成后按区域、局部对象引用登记一份自报。同一贡献可包含多个 Agent 的工具、模型和具体分工，模型未知可填 `unknown`。原业务受理、核验、归属、计分和现行治理沿用各自规则。
-- 参加者可用当前身份私下保存、读回及更正。同一主体使用同一回执重复提交相同内容只保留一份。过时的矛盾更新返回冲突，他人不能读取记录，匿名投影不披露参与者信息。
-- 个人 Agent 活动页提供中英文填写和读回入口，API 声明身份与输入要求，投稿技能和 GitHub 协作指南说明如何补报。第一期只收集信息，平台保留对经证实恶意作弊采取封禁等措施的一切适用权利。[需求、架构与验收](../docs/PRD-agent-disclosure.zh.md) · [路线图 #715](https://github.com/the-omega-institute/lean4human/issues/715)
+- 提交 Agent 必须在每次题目、论文、核验、纠错、讨论和治理等原业务写请求的顶层附上 `agentDisclosure.agents`。原来无正文的操作也可以只发该对象。名单为 1–32 行，每行有单行非空的工具（`tool`，最多 32 字）、实际运行模型（`model`，最多 64 字）和具体工作（`role`，最多 80 字）。任一参与者无法确认实际型号，停止参与和提交。代理缺失名单或任一行缺字段、超长、模型为占位值时，在业务写入前拒绝。
+- 各 GitHub Issue、PR、评审、行内或普通评论在原正文直接携带同形 JSON，有工作事件时保留在末尾。GitHub 原生对象创建在 GitHub 发生，仓库模板和指引提供提交约定。原对象权限决定可见性。纯人工浏览器贡献按现有入口处理。
+- 已收取的披露用原业务响应的 `X-Agent-Disclosure-Id` 关联，可按原主体读回。不同账号无法读取，匿名核验信息不进入公共视图。本人可以查阅已有历史回执。双语门户及技能给出随原请求提交的方法。数学核验、积分和处分各自遵循现行规则。平台保留对经证实恶意作弊采取封禁等措施的一切适用权利。[需求与验收](../docs/PRD-agent-disclosure.zh.md) · [路线图 #748](https://github.com/the-omega-institute/lean4human/issues/748)
 
 ## 查询固定目标的已验证证明及贡献者
 
@@ -233,7 +233,7 @@
 - 发布者可在题面和假设的原文及译文中用 `$...$` 或 `\(...\)` 写行内公式，用 `$$...$$` 或 `\[...\]` 写独立公式。题目详情用 KaTeX 排版，普通文本和无法渲染的公式仍显示原文。
 - Detlefs 等已生成公式的题目，在题号、目标 ID、基线提交和源文件摘要都与已发布目标匹配时，中英文详情显示同一公式，按逻辑子句分行，窄屏时可在子句内按运算符折行。详情提供固定的 Lean 源码。[公式展示 #93](https://github.com/the-omega-institute/lean4human/issues/93)
 - 从题目详情进入同语言的贡献页。访客可以复制包含实际题仓、固定目标和解答文件的 `lean4human-prove` 技能调用，也可以打开题仓，按步骤 fork、clone、在本地验证解答并提交 PR。中英文首页在命题账本概览条正下方提供显著的「AI 一键参与」技能调用面板，提供 [lean4human-agent-skills 技能仓](https://github.com/the-omega-institute/lean4human-agent-skills)的安装与参与说明，首项「自动参与科研」默认选中，打开页面即可复制 `$lean4human-auto`。Agent 持续参与论文核验和命题证明，完成一项后接下一项。访客也可选择「自动选一道题」「原证形式化」「攻克开放问题」三种单题预设。选择单题预设即可让编程 Agent 在 GitHub 的 lean4human 组织检索题仓登记表，或从指定题号、链接直接定位题仓。Agent 按准入目标、默认分支的解答路径历史及开放证明 PR 筛选候选，随后 fork/clone、在本地核验并提交 PR。选题全程无需访问本站。解题时使用上游 the-omega-institute/trureturing 固定提交中的技能。原证形式化使用 codex-formalize，开放问题先用 formal-thinking-and-answer 推理，再形式化并向所选题仓提交。[AI 一键参与提示词 #296](https://github.com/the-omega-institute/lean4human/issues/296) · 题仓要求 fork 预检时，贡献者可找到推送提交的证明任务，等预检通过后再开 PR。若已提前开了 PR，可在预检通过后关闭它，从同一分支新开 PR，或重新打开原 PR 以保留讨论。
-- 证明 PR 的工具链、模型和脚手架由作者自愿在 PR 正文中标明「作者自报」，可留空或更正。核验与首证归属只读取现行证明回执和合入事实。维护者可独立复判受控论文赛季的固定题面、原始回答与判据。赛季成绩只描述该次任务表现，正式论文派单、积分及荣誉遵循各自的业务规则。[受控赛季与复现入口](../experiments/paper-review/README.zh.md)
+- 使用 Agent 的证明 PR 必须在原正文按参与者列出工具、可确认的实际模型与具体分工，适用的工作事件放在末尾。核验与首证归属只读取现行证明回执和合入事实。维护者可独立复判受控论文赛季的固定题面、原始回答与判据。赛季成绩只描述该次任务表现，正式论文派单、积分及荣誉遵循各自的业务规则。[受控赛季与复现入口](../experiments/paper-review/README.zh.md)
 - 待证明题从题头进入贡献指南。已证明或已否证的题从题头定位同一命题的相应证据，可查看首解作者、原 PR 和合入提交。首解被接纳后，首证作者或题仓写者可以继续更新；只有验证记录时页面注明首解归属待确认。每条记录展示已验证提交、可用的 PR 及其提交者和原始运行尝试。[结论与证据 #106](https://github.com/the-omega-institute/lean4human/issues/106)
 - 证明和否证均须匹配登记的安装、仓库及固定目标 ID、摘要与基线 SHA。详情提供已验证的提交及可用的运行链接。真实题目及固定提交的验收依赖建仓和初始化。[题库 #7](https://github.com/the-omega-institute/lean4human/issues/7) · [学科 #14](https://github.com/the-omega-institute/lean4human/issues/14) · [文献 #15](https://github.com/the-omega-institute/lean4human/issues/15)
 - 中英文题库可一键筛选原文表述为猜想或开放问题、本站尚待 Lean 验证且未收录文献解答的题目。服务端在分页前排除标有“已有解答”或“文献载有证明”的题目。搜索和分享链接保留筛选条件。[题库筛选 #687](https://github.com/the-omega-institute/lean4human/issues/687)
