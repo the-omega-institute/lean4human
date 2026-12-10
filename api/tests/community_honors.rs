@@ -799,7 +799,9 @@ async fn contributor_cache_evicts_one_author_and_preserves_private_receipts() {
         options::ClientOptions,
     };
 
-    let (env, db) = mongo_fixture().await;
+    let env = mongo_settings();
+    let mut store = store::Store::new(&env).await.unwrap();
+    let db = store.db.clone();
     seed_proofs(&db).await;
     let (problem, receipt) = proof_pair(
         50,
@@ -817,12 +819,7 @@ async fn contributor_cache_evicts_one_author_and_preserves_private_receipts() {
         .insert_one(problem)
         .await
         .unwrap();
-    let app = Application::new(defaults(), &env).await.unwrap();
-    app.store
-        .honors_projection
-        .rebuild(&app.store)
-        .await
-        .unwrap();
+    store.honors_projection.rebuild(&store).await.unwrap();
     // Pause the first cold read inside the driver's command-started callback.
     // Author 43 must load and return while author 42 still owns a connection.
     let (reached, waiting) = tokio::sync::oneshot::channel();
@@ -842,11 +839,10 @@ async fn contributor_cache_evicts_one_author_and_preserves_private_receipts() {
             }
         }
     }));
-    let mut store = store::Store::new(&env).await.unwrap();
-    store.db = mongodb::Client::with_options(options)
-        .unwrap()
-        .database(db.name());
-    let profiles = Arc::new(contributors::ContributorProfiles::new(Arc::new(store), 2));
+    let reader_client = mongodb::Client::with_options(options).unwrap();
+    store.db = reader_client.database(db.name());
+    let store = Arc::new(store);
+    let profiles = Arc::new(contributors::ContributorProfiles::new(store.clone(), 2));
     let first_reader = profiles.clone();
     let first = tokio::spawn(async move { first_reader.read("42").await });
     tokio::time::timeout(Duration::from_secs(8), waiting)
@@ -873,16 +869,19 @@ async fn contributor_cache_evicts_one_author_and_preserves_private_receipts() {
         )
         .await
         .unwrap();
-    app.store
+    store
         .honors_projection
-        .update(&app.store, OTHER_FORM)
+        .update(&store, OTHER_FORM)
         .await
         .unwrap();
     let refreshed = profiles.read("42").await.unwrap();
     assert!(profiles.read("43").await.unwrap().works.is_empty());
     assert_eq!(profiles.read("45").await.unwrap().works.len(), 1);
     assert!(Arc::ptr_eq(&refreshed, &profiles.read("42").await.unwrap()));
+    drop(profiles);
+    drop(store);
     db.drop().await.unwrap();
+    tokio::join!(reader_client.shutdown(), db.client().clone().shutdown());
 }
 
 const SCALE_AUTHOR: &str = "1593871";
