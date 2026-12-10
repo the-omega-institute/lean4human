@@ -139,6 +139,56 @@ pub(crate) fn sanction(cause: Cause, restriction: Restriction) -> Option<i32> {
     }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (cause is Quality && restriction is Downgrade && target_is_report && 2 <= count <= 16),
+))]
+pub(crate) fn quality_evidence_scope(
+    cause: Cause,
+    restriction: Restriction,
+    target_is_report: bool,
+    count: usize,
+) -> bool {
+    matches!(
+        (cause, restriction),
+        (Cause::Quality, Restriction::Downgrade)
+    ) && target_is_report
+        && (2..=16).contains(&count)
+}
+
+/// The counts are distinct values from the resolved, stored reports. The caller
+/// resolves every reference and counts only scientific reports from the target account.
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (has_target && eligible == count && distinct_papers == count &&
+        distinct_sources == count && distinct_reports == count),
+))]
+pub(crate) fn quality_evidence_complete(
+    count: usize,
+    has_target: bool,
+    eligible: usize,
+    distinct_papers: usize,
+    distinct_sources: usize,
+    distinct_reports: usize,
+) -> bool {
+    has_target
+        && eligible == count
+        && distinct_papers == count
+        && distinct_sources == count
+        && distinct_reports == count
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (same_account && !material_only && digest_matches && valid_locator && valid_finding),
+))]
+pub(crate) fn quality_evidence_item(
+    same_account: bool,
+    material_only: bool,
+    digest_matches: bool,
+    valid_locator: bool,
+    valid_finding: bool,
+) -> bool {
+    same_account && !material_only && digest_matches && valid_locator && valid_finding
+}
+
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) enum Appeal {
     Restored,

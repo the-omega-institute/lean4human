@@ -499,6 +499,7 @@ fn submitted_size(report: &Document) -> Result<usize> {
         governance::concern,
         governance::moderate,
         governance::evidence,
+        governance::reviewer_history,
         governance::case_queue,
         governance::sanction,
         governance::appeal,

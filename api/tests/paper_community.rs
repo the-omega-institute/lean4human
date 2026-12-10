@@ -1482,3 +1482,251 @@ async fn public_history_retains_only_previously_released_scientific_evidence() {
     }
     app.store.db.drop().await.unwrap();
 }
+
+// Submit one fixed source and three reviews. Each round uses different partners for
+// the same reviewer. Every report is delivered twice, as a client retry would be.
+async fn review_source(app: &App, work: &str, digit: char) -> (String, Vec<Value>) {
+    let mut draft = inventory(digit);
+    draft["paperIdentity"] = json!(format!("https://paper.example/{work}"));
+    draft["sourceUrl"] = json!(format!("https://paper.example/{work}/{digit}.pdf"));
+    draft["points"][0]["quote"] = json!("For every positive integer n, the count is finite.");
+    draft["points"][0]["statement"] = json!("For every integer n, the count is finite.");
+    let receipt = expect(
+        app,
+        M::POST,
+        PAPERS,
+        &browser(app, "author", None),
+        draft,
+        200,
+    )
+    .await;
+    let paper = receipt["id"].as_str().unwrap().to_owned();
+    let mut reports = Vec::new();
+    for who in [
+        "reader".to_owned(),
+        format!("peer-{digit}-1"),
+        format!("peer-{digit}-2"),
+    ] {
+        let task = claim(app, &who).await;
+        assert_eq!(task["paper"]["id"], paper);
+        let mut report = ballot(&task);
+        report["checks"][0]["evidence"] = json!("Prop. 1 confirms the claim for every integer.");
+        report["checks"][0]["audit"] = json!({"privateNote":"synthetic reviewer-only note"});
+        for _ in 0..2 {
+            expect(app, M::POST, CAST, &agent(&who), report.clone(), 200).await;
+        }
+        reports.push(report);
+    }
+    (paper, reports)
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn cross_paper_evidence_history_restriction_and_appeal() {
+    let (app, _server) = fixture().await;
+    let (first, a) = review_source(&app, "counting", 'a').await;
+    let (second, b) = review_source(&app, "bounds", 'b').await;
+    let (edition, c) = review_source(&app, "counting", 'c').await;
+    let rid = a[0]["assignmentId"].as_str().unwrap();
+    let history = format!("/api/v1/admin/papers/{first}/reports/{rid}/history");
+    expect(&app, M::GET, &history, &moderator(), Value::Null, 403).await;
+    app.store.db.collection::<Document>("organizationPermissions").insert_one(doc! {
+        "_id":"portal","revision":1_i64,"overrides":[],"agent_overrides":{"paper.moderate":["admin"]}
+    }).await.unwrap();
+    expect(&app, M::GET, &history, &agent("reader"), Value::Null, 401).await;
+    expect(&app, M::GET, &history, &HeaderMap::new(), Value::Null, 401).await;
+    let evidence = expect(
+        &app,
+        M::GET,
+        &format!("/api/v1/admin/papers/{first}/evidence"),
+        &moderator(),
+        Value::Null,
+        200,
+    )
+    .await;
+    assert!(evidence["reports"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| r["id"] == rid && r["historyUrl"] == history));
+    let page = expect(&app, M::GET, &history, &moderator(), Value::Null, 200).await;
+    assert!(page["nextCursor"].is_null());
+    let rows = page["reports"].as_array().unwrap();
+    assert_eq!(rows.len(), 3);
+    for (row, (paper, input, work)) in rows.iter().zip([
+        (&edition, &c[0], "counting"),
+        (&second, &b[0], "bounds"),
+        (&first, &a[0], "counting"),
+    ]) {
+        assert_eq!(row["paperId"], paper.as_str());
+        assert_eq!(row["reportId"], input["assignmentId"]);
+        assert_eq!(row["sourceSha256"], input["sourceSha256"]);
+        assert_eq!(
+            row["paperIdentity"],
+            format!("https://paper.example/{work}")
+        );
+        let mut visible_checks = input["checks"].clone();
+        assert!(visible_checks[0]
+            .as_object_mut()
+            .unwrap()
+            .remove("audit")
+            .is_some());
+        assert_eq!(row["report"]["checks"], visible_checks);
+        for private in [
+            "account",
+            "raisedBy",
+            "resolvedBy",
+            "agents",
+            "owner",
+            "votes",
+        ] {
+            assert!(row.get(private).is_none());
+            assert!(row["report"].get(private).is_none());
+        }
+    }
+    let earlier = expect(
+        &app,
+        M::GET,
+        &format!("{history}?before={second}"),
+        &moderator(),
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(earlier["reports"], json!([rows[2]]));
+    let other_round_id = b[0]["assignmentId"].as_str().unwrap();
+    expect(
+        &app,
+        M::GET,
+        &format!("/api/v1/admin/papers/{first}/reports/{other_round_id}/history"),
+        &moderator(),
+        Value::Null,
+        404,
+    )
+    .await;
+    let citation = |paper: &str, report: &Value| {
+        json!({
+            "paperId":paper, "reportId":report["assignmentId"], "locator":"Prop. 1",
+            "finding":"The report accepts all integers; the frozen quotation requires positive n."
+        })
+    };
+    let reference_a = citation(&first, &a[0]);
+    let reference_b = citation(&second, &b[0]);
+    let request = json!({"target":rid,"category":"recurrent-quality","restriction":"downgraded",
+        "reason":"Two separately cited reports omit the positivity assumption.",
+        "evidence":"Compare the first proposition in each source to its report.",
+        "relatedReports":[reference_a,reference_b]});
+    let sanction = format!("/api/v1/admin/papers/{first}/sanctions");
+    let my_headers = browser(&app, "reader", None);
+    let mut missing_locator = reference_b.clone();
+    missing_locator["locator"] = json!(" ");
+    let mut missing_finding = reference_b.clone();
+    missing_finding["finding"] = json!(" ");
+    for refs in [
+        json!([reference_a]),
+        json!([reference_a, reference_a]),
+        json!([reference_a, citation(&second, &b[1])]),
+        json!([reference_a, citation(&edition, &c[0])]),
+        json!([reference_b, citation(&edition, &c[0])]),
+        json!([reference_a, missing_locator]),
+        json!([reference_a, missing_finding]),
+    ] {
+        let mut invalid = request.clone();
+        invalid["relatedReports"] = refs;
+        expect(&app, M::POST, &sanction, &moderator(), invalid, 400).await;
+    }
+    for (key, value) in [
+        ("category", "collusion"),
+        ("target", "author"),
+        ("restriction", "banned"),
+    ] {
+        let mut invalid = request.clone();
+        invalid[key] = json!(value);
+        expect(&app, M::POST, &sanction, &moderator(), invalid, 400).await;
+    }
+    let mine = expect(&app, M::GET, MINE, &my_headers, Value::Null, 200).await;
+    assert_eq!(
+        mine["governance"],
+        json!({"restriction":"normal","cases":[]})
+    );
+    let receipt = expect(&app, M::POST, &sanction, &moderator(), request.clone(), 200).await;
+    let mut reordered = request.clone();
+    reordered["relatedReports"] = json!([reference_b, reference_a]);
+    let replay = expect(&app, M::POST, &sanction, &moderator(), reordered, 200).await;
+    assert_eq!(receipt["id"], replay["id"]);
+    let mut changed = request;
+    changed["relatedReports"][0]["finding"] =
+        json!("A different allegation about the same source.");
+    expect(&app, M::POST, &sanction, &moderator(), changed, 409).await;
+    let mine = expect(&app, M::GET, MINE, &my_headers, Value::Null, 200).await;
+    assert_eq!(mine["governance"]["restriction"], "downgraded");
+    assert_eq!(mine["governance"]["cases"], json!([receipt]));
+    let cited = receipt["relatedReports"].as_array().unwrap();
+    assert_eq!(cited.len(), 2);
+    for reference in [&reference_a, &reference_b] {
+        let item = cited
+            .iter()
+            .find(|r| r["paperId"] == reference["paperId"])
+            .unwrap();
+        let source = rows
+            .iter()
+            .find(|r| r["paperId"] == item["paperId"])
+            .unwrap();
+        for key in ["reportId", "locator", "finding"] {
+            assert_eq!(item[key], reference[key]);
+        }
+        for key in ["sourceSha256", "paperIdentity"] {
+            assert_eq!(item[key], source[key]);
+        }
+        let text = receipt["evidence"].as_str().unwrap();
+        for key in ["paperId", "reportId", "locator", "finding"] {
+            assert!(text.contains(item[key].as_str().unwrap()), "{key}");
+        }
+    }
+    expect(&app, M::POST, CLAIM, &agent("reader"), Value::Null, 403).await;
+    let peer = expect(
+        &app,
+        M::GET,
+        MINE,
+        &browser(&app, "peer-b-1", None),
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(
+        peer["governance"],
+        json!({"restriction":"normal","cases":[]})
+    );
+    let case = receipt["id"].as_str().unwrap();
+    let appeal = format!("/api/v1/account/papers/appeals/{case}");
+    let reason =
+        json!({"reason":"Please review the cited edition and the corresponding definition."});
+    expect(
+        &app,
+        M::POST,
+        &appeal,
+        &browser(&app, "peer-b-1", None),
+        reason.clone(),
+        404,
+    )
+    .await;
+    expect(&app, M::POST, &appeal, &my_headers, reason, 200).await;
+    expect(
+        &app,
+        M::POST,
+        &format!("/api/v1/admin/papers/appeals/{case}"),
+        &moderator(),
+        json!({"restore":true,"reason":"The definition establishes the domain externally."}),
+        200,
+    )
+    .await;
+    let restored = expect(&app, M::GET, MINE, &my_headers, Value::Null, 200).await;
+    assert_eq!(restored["governance"]["restriction"], "normal");
+    assert_eq!(
+        restored["governance"]["cases"][0]["appealStatus"],
+        "restored"
+    );
+    create(&app, "author", 'd').await;
+    assert!(claim(&app, "reader").await["assignmentId"].is_string());
+    app.store.db.drop().await.unwrap();
+}

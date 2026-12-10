@@ -85,6 +85,27 @@
 
 每次派单的到期时间、候选版本的实际余席、actor 对在途预留的判断、单票超时结算、账户余额及投稿额度由 `verify.publication` 验证。对任意有效时间戳，等于截止时刻即已过期。证明组合了同票首次结算、删除后再结算和提前撤销后再结算。存储接入依赖 MongoDB 按版本和票号匹配，在同一文档内原子移除该票并增加超时次数。MongoDB 的时间比较、随机采样、聚合和多副本切换由 API 回归用例验收。[派单策略](../api/src/publication_policy/assignment.rs) · [核验回归](../api/tests/paper_community.rs) · [跨副本回归](../api/tests/paper_dispatch.rs)
 
+## 跨论文质量案件
+
+当治理者需要判断同一位评审者是否在不同论文上反复出现严重错误时，从举报指向的冻结轮次开始。只有具备 `paper.moderate` 的治理者可以使用跨论文读取入口。主体取自已经认证并存入该票的账号，治理接口的输入使用轮次和报告编号。[授权和证据读取](../api/src/papers/governance.rs)
+
+```text
+论文轮次的治理证据 --> 某份报告的 historyUrl --> 同一账号的实际报告
+                                                     |
+                                              治理者逐篇读原文
+                                                     |
+  轮次 + 报告 + 原文定位 + 具体错误 ----------------------+
+                                                     v
+                    已有处分接口 --> 质量案件及逐项引用 --> 我的论文 / 申诉
+```
+
+1. 调用 `readPaperGovernanceEvidence`，选择要核对的报告，打开其 `historyUrl`。历史按轮次倒序返回，同一账号的材料交回和科学报告都可查看。用返回的 `nextCursor` 作为下一页的 `before`。治理者可以在同类题里同时核对正确报告和错例。
+2. 对每个拟采用的错例，从 `sourceUrl` 取得原文，核对 `sourceSha256`，检查报告里的实际判断。例如对照定理 3，确定该报告确实遗漏了非零前提。缺原文或仅有组级错误时，在该例保留待核状态。
+3. 经核实存在跨论文重复质量问题时，调用 `sanctionPaperParticipant`。以相关轮次中的原报告 ID 作 `target`，类别为 `recurrent-quality`，处置为 `downgraded`，填写整案的 `reason`、`evidence`。在 `relatedReports` 中提交 2–16 条引用，其中包括目标报告。每条填写 `paperId`（冻结轮次 ID）、`reportId`、`locator` 和 `finding`。服务检查账号归属、科学报告的来源摘要、原文定位和具体理由；每份引用须来自不同的论文身份和源文件摘要。
+4. 案件保存服务端查得的论文身份和摘要，支持同案重送。本人在「论文 → 我的论文」展开案件，可以看到每份报告引用、定位和治理者的判断，按案申诉。恢复该案后，系统依其他仍有效的处分重算资格。公众和独立评审者按原有权限读取该轮的科学内容。[资格与申诉规则](../api/src/publication_policy/revisions.rs) · [服务验收](../api/tests/paper_community.rs)
+
+历史查询沿用 `votes.account, _id` 索引并按轮次游标分页。核对单案引用时批量读指定轮次。案件与各引用作为一个文档按原事件键保存。名单和判断来自治理者逐份取证，系统没有为模型或账号计算跨题可信分。[路线图及子项](https://github.com/the-omega-institute/lean4human/issues/787)
+
 ## 交付与验收
 
 1. 用多版本、多条目和遗漏附录的案例验证作者处置与复核，检查匹配旧题、外部定理和直接推导的条目。[清单和证据 #369](https://github.com/the-omega-institute/lean4human/issues/369)
