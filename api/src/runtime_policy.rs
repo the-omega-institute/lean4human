@@ -247,13 +247,19 @@ pub(crate) fn origin_window_count(same_window: bool, used: u32, limit: u32) -> O
 }
 
 /// Mutations, authentication flows, and administrator exports retain the platform's
-/// five-minute request budget. Public reads have a shorter response deadline.
+/// five-minute request budget, including reads awaiting the catalog migration.
 #[cfg_attr(verus_keep_ghost, verus_spec(seconds => ensures
-    (read && !export && !auth) ==> seconds == 20,
-    (!read || export || auth) ==> seconds == 300,
+    (read && !export && !auth && (!uses_evidence || ready)) ==> seconds == 20,
+    (!read || export || auth || (uses_evidence && !ready)) ==> seconds == 300,
 ))]
-pub(crate) fn origin_deadline_seconds(read: bool, export: bool, auth: bool) -> u64 {
-    if read && !export && !auth {
+pub(crate) fn origin_deadline_seconds(
+    read: bool,
+    export: bool,
+    auth: bool,
+    uses_evidence: bool,
+    ready: bool,
+) -> u64 {
+    if read && !export && !auth && (!uses_evidence || ready) {
         20
     } else {
         300
