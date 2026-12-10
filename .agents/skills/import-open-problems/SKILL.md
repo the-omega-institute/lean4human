@@ -1,6 +1,6 @@
 ---
 name: import-open-problems
-description: 从 trureturing 线索或指定论文批量录入 Lean4Human 开放问题与猜想时使用。清点同篇论文的全部开放问题，依原文逐题定类、查重、发布，并在管理员题仓 PR 引用已有的完整形式化解答。
+description: 从 Trureturing 线索或指定论文批量录入 Lean4Human 开放问题与猜想时使用。清点同篇论文的全部开放问题，依原文逐题定类、查重、发布，并在管理员题仓 PR 引用已有的完整形式化解答。
 ---
 
 # 批量录入开放问题
@@ -21,6 +21,8 @@ description: 从 trureturing 线索或指定论文批量录入 Lean4Human 开放
 
 ## 从索引回到原文
 
+展示名称写作 Trureturing，仓库名、路径和工具键沿用 `trureturing`。
+
 在 `~/trureturing` 固定 `the-omega-institute/trureturing` 的 `dev` 完整提交 SHA。读该版本的 `skills/autonomous-research/SKILL.md` 中关于外部问题和 `Problems/` 的约定，从问题档案追到所引论文、原题位置、研究记录及 Lean 声明。批量枚举可用 Git 的子树清单。使用 GitHub API 时取 `Problems` 子树，检查分页和 `truncated`。记录扫描版本、范围、档案数与本批实际核读数。一份档案可能涉及多个问题或子问。只扫描目录时，只报告目录覆盖范围。
 
 团队已有完整答复时，直接复用逐题清单、`Problems/` 档案或 Blueprint 登记的固定提交与声明。把精确文件路径、命题范围、原文位置和已知题号交给实现者与评审者。评审核对冻结目标是否与已登记声明对应。只有档案缺少具体原文、独立子问或声明的定位时，才按缺项补查。
@@ -33,7 +35,7 @@ description: 从 trureturing 线索或指定论文批量录入 Lean4Human 开放
 
 读公开目录时，在本批清单保存筛选参数、每一成功页的输入游标、题号及返回的 `nextBefore`。先保存整页，再推进游标。遇到 HTTP 503，记录失败页的完整请求、时间、响应头的 `x-request-id`、HTTP 状态和调用方退出码。续接时使用最后成功页返回的游标和原筛选参数读取失败页。成功页可直接复用。持续失败时保存该页缺口；只有到达 `nextBefore=null` 且逐页核对过重复题号，才报告全批对账结果。
 
-从一题追到论文后，以固定版本的全文为一批。通读正文、结语和附录，列出作者提出或明确重述的开放问题与猜想，包括未编号的提问和可独立回答的子问。记下原句、页码或编号；同一题在多处出现时合并定位。读到论文后文给出的完整或部分答案时，把它对应到实际回答的子问。逐题查重并录入，同篇尚无解答或没有 trureturing 档案的题也走正常发布流程。
+从一题追到论文后，以固定版本的全文为一批。通读正文、结语和附录，列出作者提出或明确重述的开放问题与猜想，包括未编号的提问和可独立回答的子问。记下原句、页码或编号；同一题在多处出现时合并定位。读到论文后文给出的完整或部分答案时，把它对应到实际回答的子问。逐题查重并录入，同篇尚无解答或没有 Trureturing 档案的题也走正常发布流程。
 
 核对作者、定义域、量词、假设、结论方向及子问的相互关系。区分预印本各版和期刊版。将中英题面及 Lean 的每个实质条件对回原文；原文问“是否 P”时固定 P，允许证明 P 或否证 P。极值题若要求给出具体最小值，目标需刻画该值、给出下界并能达到；仅断言自然数集合有最小元会丢掉原问题。分类或构造题也应逐项对照作者所求。原文或等价 Lean 表述尚未核实时，标出缺口，继续处理其他条目。
 
@@ -59,9 +61,9 @@ description: 从 trureturing 线索或指定论文批量录入 Lean4Human 开放
 | 有文献在某日期明确记载问题开放 | 在该处引文标 `open-as-of` 及其有据可查的 `asOf`。只有早期提问、后续情况缺证时，写明原文提问及后续待考。 |
 | 原文给出证明、反例，或其定理已直接蕴含答案 | 保留作者对原题的称呼，按书面已知结果登记 `targetRegistration.kind=written-result`。引用相应定理或反例并解释推论步骤，在 `priorCredit` 写原作者及确切范围。原文实际给出所录命题的证明或否证时，选用 `form=proved-in-source`（原文已证）。在提供完整书面证明的引文上填 `role=written-proof`，已有完整解答（包括反例）可用 `role=prior-solution`。 |
 | 后来文献或固定版本的 Lean 声明证明或否证本站完整目标 | 在承载解答的那条 `references[]` 填 `role=prior-solution`（完整书面证明也可用 `written-proof`）。指到实际定理或反例，在 `locator` 写明它解决的子问、方向及所需推导。原文的提问、日期和归功保存在原文引文。 |
-| trureturing 有相关论文、Lean 定理、有限计算或特例 | 在引文中注明文献作者、固定版本、实际结论与适用范围。逐项比对冻结目标的量词、定义域、假设和结论。一个有效反例可否证全称命题。有限个正例仅支持相应范围；定理多出前提时，核实所录目标或另一条有定位的结果确实蕴含该前提。推导有缺口时，记录限制，该条引文保留为普通背景。 |
+| Trureturing 有相关论文、Lean 定理、有限计算或特例 | 在引文中注明文献作者、固定版本、实际结论与适用范围。逐项比对冻结目标的量词、定义域、假设和结论。一个有效反例可否证全称命题。有限个正例仅支持相应范围；定理多出前提时，核实所录目标或另一条有定位的结果确实蕴含该前提。推导有缺口时，记录限制，该条引文保留为普通背景。 |
 
-原论文以开放问题或猜想提出、且在该版本中未给出完整答案的命题，按原文登记 `targetRegistration.kind=open-question`。即使 trureturing 已有完整 Lean 证明或否证，仍保留该登记和原文分类，并提交或复用管理员引用 PR。将外部解答的引文角色随题面发布。若解答来自后续公开的书面推导，引用载有完整论证的固定版本，注明推导者及其使用的原定理。审核稿只说「另附证明」时，追到所附证明并核对；材料暂缺则登记缺口。后续书面解答注明实际作者、版本和出处。原论文自身给出完整解答时才在原文背景中写“原文已解”。Lean4Human 的 `proved` / `disproved` 由固定目标的站内验证回执产生。[文献角色与结果展示](../../../docs/architecture-literature-context.zh.md)
+原论文以开放问题或猜想提出、且在该版本中未给出完整答案的命题，按原文登记 `targetRegistration.kind=open-question`。即使 Trureturing 已有完整 Lean 证明或否证，仍保留该登记和原文分类，并提交或复用管理员引用 PR。将外部解答的引文角色随题面发布。若解答来自后续公开的书面推导，引用载有完整论证的固定版本，注明推导者及其使用的原定理。审核稿只说「另附证明」时，追到所附证明并核对；材料暂缺则登记缺口。后续书面解答注明实际作者、版本和出处。原论文自身给出完整解答时才在原文背景中写“原文已解”。Lean4Human 的 `proved` / `disproved` 由固定目标的站内验证回执产生。[文献角色与结果展示](../../../docs/architecture-literature-context.zh.md)
 
 ## 第一阶段 录入题面并完成来源审核
 
@@ -76,7 +78,7 @@ description: 从 trureturing 线索或指定论文批量录入 Lean4Human 开放
 
 中英文页面共用同一题号、文献角色和分类。`locale` 选择显示语言。目录的 `literatureSolution=unrecorded` 依据题面引文中是否有 `written-proof` 或 `prior-solution`。题仓 PR、`proved` / `disproved` 状态、普通链接或审核稿里的解答说明各有自己的用途。用该题实际保存的 `references[].role` 核对筛选依据。
 
-- 发布前，录入者把完整的书面证明或固定 Lean 声明对应到提交 JSON 中的一条精确引文。核对引文的 `role`、定位和归功，并按原版判断 `form`。例如原版提出猜想、TrureTuring 后来否证时，保留 `form=conjecture`，在指向固定否证声明的引文填 `role=prior-solution`。该解答引文随题面发布，题仓 CI 独立验证本站的解答提交。
+- 发布前，录入者把完整的书面证明或固定 Lean 声明对应到提交 JSON 中的一条精确引文。核对引文的 `role`、定位和归功，并按原版判断 `form`。例如原版提出猜想、Trureturing 后来否证时，保留 `form=conjecture`，在指向固定否证声明的引文填 `role=prior-solution`。该解答引文随题面发布，题仓 CI 独立验证本站的解答提交。
 - 评审时，从同一版本的管理详情确认该角色已经保存。用冻结目标核对论文和固定声明的完整范围。一个全称命题的有效反例可以构成完整解答。只涵盖不同子问或特例的证据保留为普通背景。存量专项可用 `GET /api/v1/problems?tag.status=all&literatureSolution=unrecorded` 分页取候选，并用合入回执、既有引文或档案线索优先排查。确认漏标后沿原题号更新对应引文，使用最新 revision 和完整的原有元数据。
 - 发布或更正后集中读回原题号的公开 `references` 与 `literature.roles`，核对目标摘要。按原题号同时查询正常目录与 `literatureSolution=unrecorded`，确认普通查询仍返回该题且筛选查询已排除该题。记录仍待同步的条目，下一批集中对账时再核对。
 
@@ -117,7 +119,7 @@ jq -en --slurpfile context review-context.json --slurpfile evidence evidence.jso
 
 ## 第二阶段 通过管理员题仓 PR 合入已有解答
 
-对有完整已解证据的题，查题仓是否已有同一目标、同一方向的引用 PR 或回执。有则复用；缺少时，在获准的管理员账号下从题仓当前默认分支开同仓证明 PR。先读该题仓的投稿契约。引用 TrureTuring 时，将 `-- trureturing-ref: <完整提交 SHA>` 写在 `Solution.lean` 第一行，再导入冻结目标及上游模块，调用实际声明证明目标或其否定。PR 正文指明原论文作者、题号、原文状态和固定声明链接，解释该声明为何能回答完整原题。有书面解答时另附作者和定位。只有文字文献时可以引用，尚缺可提交 CI 验证的证明时把该项记为待办。已有书面答案的题同样等待本站回执。[管理员引用 PR 实例](https://github.com/lean4human/L4H-20261206-202132-4942-DDMOGScaledSiteArcMinima/pull/2)
+对有完整已解证据的题，查题仓是否已有同一目标、同一方向的引用 PR 或回执。有则复用；缺少时，在获准的管理员账号下从题仓当前默认分支开同仓证明 PR。先读该题仓的投稿契约。引用 Trureturing 时，将 `-- trureturing-ref: <完整提交 SHA>` 写在 `Solution.lean` 第一行，再导入冻结目标及上游模块，调用实际声明证明目标或其否定。PR 正文指明原论文作者、题号、原文状态和固定声明链接，解释该声明为何能回答完整原题。有书面解答时另附作者和定位。只有文字文献时可以引用，尚缺可提交 CI 验证的证明时把该项记为待办。已有书面答案的题同样等待本站回执。[管理员引用 PR 实例](https://github.com/lean4human/L4H-20261206-202132-4942-DDMOGScaledSiteArcMinima/pull/2)
 
 开管理员证明 PR 前，按题仓目标分支的 `CONTRIBUTING.md` 核对将要提交的完整标题和源分支名。证明用 `feat(proof): prove Archer–Laudone Conjecture 5.6 for the third iterate` 这样的标题，否证用 `feat(proof): disprove the triangle-network penalty inequality`。标题使用半角冒号加一个空格，整行最多 100 个字符。摘要写清数学对象并按需缩短。源分支用 `feat/admin-cite-trureturing` 这样的 `type/lowercase-topic` 格式。目标分支的 `tools/ci/pr_conventions.py` 是 `PR conventions` 实际调用的检查程序，遇到规则差异以该版本为准。
 
