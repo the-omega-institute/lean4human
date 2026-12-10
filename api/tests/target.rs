@@ -88,6 +88,8 @@ pub(crate) struct TargetMock {
     review_main_advanced: bool,
     lose_review_ref: bool,
     lose_merge: bool,
+    pub(crate) reject_review_merge: bool,
+    pub(crate) concurrent_review_merge: bool,
     changed_review_actor: bool,
     review_head: String,
     review_pull: bool,
@@ -497,9 +499,16 @@ impl TargetMock {
                     assert_eq!(data["sha"], REVIEW_CANDIDATE);
                     assert!(self.review_check_complete);
                     assert!(!self.review_draft);
+                    assert!(self.original_review_is_open());
+                    if self.reject_review_merge {
+                        return StatusCode::METHOD_NOT_ALLOWED.into_response();
+                    }
                     self.admitted = self.review_files.clone();
                     self.admitted
                         .insert(TARGET.into(), self.rebound[TARGET].clone());
+                    if self.concurrent_review_merge {
+                        return StatusCode::METHOD_NOT_ALLOWED.into_response();
+                    }
                     if self.lose_merge {
                         return StatusCode::BAD_GATEWAY.into_response();
                     }
