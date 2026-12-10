@@ -218,6 +218,14 @@
 - 登录 NyxID 后，每个账号可为每道题投一票。用户可在首页或任何待验证命题的详情投票，包括热门榜外的命题。同源会话提交投票，并发和重试只计一次。两处刷新后均读回总票数和当前账号的投票状态。[详情投票 #246](https://github.com/the-omega-institute/lean4human/issues/246)
 - 草稿和已证明或已否证的题不能接收新投票。证明与否证继续以已验证的证据为准。[投票 #76](https://github.com/the-omega-institute/lean4human/issues/76)
 
+## 匿名访问高峰时读取公开题库
+
+`lean4human/anonymous-traffic`
+
+- 匿名访客读取站点配置、贡献榜、账本、标签、学科、题目列表和公开详情时，成功的 GET 或 HEAD 可按完整 URL 共享一秒。带身份头的请求、私有路由、写入、错误及设置 Cookie 的响应都带 `no-store`。热门榜按当前账号补齐选票。哈希静态文件可缓存一年。
+- 入口饱和时，健康检查仍可用，超过限额的请求收到明确状态码。普通读取有截止时间，持久写入沿用已有回执与恢复流程。合并前记录候选在本机的并发数、延迟和拒绝码。
+- 运维人员可按副本配置 MongoDB 驱动池。滚动发布及 CPU 自动扩缩容应符合实测连接预算与租户能力。生产 CDN 命中和按访客 IP 限流通过边缘回执验收。[需求与路线图](https://github.com/the-omega-institute/lean4human/issues/595)
+
 ## 在公开题库查找 Lean 命题与已验证的证明
 
 `lean4human/public-proof-catalog`

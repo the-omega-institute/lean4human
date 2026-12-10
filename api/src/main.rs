@@ -16,6 +16,7 @@ mod github_binding;
 mod honors;
 mod honors_projection;
 mod identity;
+mod ingress;
 mod leaderboard;
 mod live;
 mod logging;
@@ -303,7 +304,7 @@ impl Application {
         }))
     }
 }
-// verus-boundary 08316834fc6ca61426d5854791e361701f56175c4258a090d9db15b2db53f685 Wires the portal's Axum routes, response headers, diagnostic middleware and application components into Summer.
+// verus-boundary da6649844c750f2cdb2b987dc59a0c05dea345c9b7807d21b28013e7bb0e793f Wires the portal's Axum routes, response headers, diagnostic middleware and application components into Summer.
 fn register_routes(portal: &mut summer::app::AppBuilder, app: App) {
     let routes = catalog::routes()
         .route("/api/auth/nyxid/login", get(auth::login))
@@ -334,28 +335,91 @@ fn register_routes(portal: &mut summer::app::AppBuilder, app: App) {
         .merge(proofs::routes())
         .fallback(|| async { MISSING })
         .method_not_allowed_fallback(|| async { METHOD })
-        .layer(axum::middleware::map_response(
-            |mut r: Response| async move {
-                for (k, v) in [
-                    ("cache-control", "no-store"),
-                    ("x-content-type-options", "nosniff"),
-                    ("referrer-policy", "no-referrer"),
-                ] {
-                    r.headers_mut().insert(k, v.parse().unwrap());
-                }
-                r
-            },
-        ))
         .layer(axum::middleware::from_fn_with_state(
             app.clone(),
             agent_disclosures::submission,
         ))
+        .layer(axum::middleware::from_fn_with_state(
+            Arc::new(ingress::Limits::new(app.public_problems.clone())),
+            ingress::admit,
+        ))
         .layer(axum::middleware::from_fn(logging::request))
+        .layer(axum::middleware::from_fn(response_headers))
         .with_state(app.clone());
     portal
         .add_component(app)
         .add_router(routes)
         .add_plugin(WebPlugin);
+}
+
+// verus-boundary b10df7fd47c1bbbcba9dd90f12a1231e717979834f02565cc02af5bc93a7e1d1 Reads the matched route, method, identity headers and actual downstream response, then writes the headers selected by share_public_response.
+async fn response_headers(
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    use axum::extract::MatchedPath;
+    use axum::http::header::{CACHE_CONTROL, SET_COOKIE, VARY};
+    use axum::http::HeaderValue;
+
+    const IDENTITY_HEADERS: [&str; 5] = [
+        "cookie",
+        "authorization",
+        "x-chrono-expected-subject",
+        auth::IDENTITY_HEADER,
+        auth::DELEGATION_HEADER,
+    ];
+    let route = request
+        .extensions()
+        .get::<MatchedPath>()
+        .map(MatchedPath::as_str);
+    let public_route = matches!(
+        route,
+        Some(
+            "/api/app"
+                | "/api/v1/leaderboard"
+                | "/api/v1/problems"
+                | "/api/v1/problems/overview"
+                | "/api/v1/problems/subjects"
+                | "/api/v1/problems/tags"
+                | "/api/v1/problems/{problemId}"
+        )
+    );
+    let read = matches!(
+        *request.method(),
+        axum::http::Method::GET | axum::http::Method::HEAD
+    );
+    let identified = IDENTITY_HEADERS
+        .iter()
+        .any(|name| request.headers().contains_key(*name));
+    let mut response = next.run(request).await;
+    let status = response.status().as_u16();
+    let headers = response.headers_mut();
+    let share = runtime_policy::share_public_response(
+        public_route,
+        read,
+        identified,
+        status,
+        headers.contains_key(SET_COOKIE) || headers.contains_key(CACHE_CONTROL),
+    );
+    if share {
+        headers.insert(
+            CACHE_CONTROL,
+            HeaderValue::from_static("public, max-age=0, s-maxage=1, must-revalidate"),
+        );
+        // Shared responses can reach multiple clients. Keep the origin ID in its log.
+        headers.remove("x-request-id");
+        for name in IDENTITY_HEADERS {
+            headers.append(VARY, HeaderValue::from_static(name));
+        }
+    } else {
+        headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    }
+    headers.insert(
+        "x-content-type-options",
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert("referrer-policy", HeaderValue::from_static("no-referrer"));
+    response
 }
 
 #[cfg(test)]

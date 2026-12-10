@@ -22,6 +22,8 @@ Proxy authentication defaults to MongoDB. Set `EVENT_STORE_PROVIDER=redis` and s
 
 The creation manifest requests the managed `mongodb` add-on. chrono-cd provisions a database and a database-scoped user for the app, then injects the connection URI and database name into the API container as `MONGODB_URI` and `MONGODB_DATABASE`. These values do not need to be copied into GitHub. The web container communicates with the API over HTTP.
 
+New manifests set `MONGODB_MAX_POOL_SIZE=8` on the API service. Each API process has one pool per MongoDB server. Set a positive 32-bit integer in the API service environment to tune an existing app. Image updates preserve the live setting. The default is 8. An empty, zero, non-integer or overflowing value fails API initialization. Size the pool against the database topology, connected processes during rollout and other clients. Restore the previous value to roll back and check the ready replica count. [Connection budget and tenant capabilities](../../docs/architecture.md#mongo-pool-budget)
+
 For an existing installation created before MongoDB was enabled, set `CD_APP_PATH` to the app request path in your release Summary, including any organization query. Set `API_SERVICE` to the name of its service with route `/api`. In Bash, use your logged-in NyxID owner account to add the binding once:
 
 ```bash

@@ -21,6 +21,104 @@ use mongodb::bson::oid::ObjectId;
 use std::sync::{LazyLock, Mutex};
 use tower::ServiceExt;
 
+#[tokio::test]
+async fn http_cache_admits_only_anonymous_public_reads() {
+    let app = Application::new(defaults(), &Settings::new())
+        .await
+        .unwrap();
+    let service = router(app).await.unwrap();
+    let public = "public, max-age=0, s-maxage=1, must-revalidate";
+    let identity = [
+        "cookie",
+        "authorization",
+        "x-chrono-expected-subject",
+        "x-nyxid-identity-token",
+        "x-nyxid-delegation-token",
+    ];
+    // Prime an anonymous representation, make each kind of identified request,
+    // and then read anonymously once more.
+    for header in std::iter::once(None)
+        .chain(identity.map(Some))
+        .chain([None])
+    {
+        let mut builder = Request::builder().method(M::GET).uri("/api/app");
+        if let Some(name) = header {
+            builder = builder.header(name, "present");
+        }
+        let response = service
+            .clone()
+            .oneshot(builder.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers()["cache-control"],
+            if header.is_none() { public } else { "no-store" }
+        );
+        assert_eq!(
+            response.headers().contains_key("x-request-id"),
+            header.is_some()
+        );
+        if header.is_none() {
+            let varies = response
+                .headers()
+                .get_all("vary")
+                .iter()
+                .flat_map(|value| value.to_str().unwrap().split(',').map(str::trim))
+                .collect::<Vec<_>>();
+            for name in identity {
+                assert!(varies.contains(&name));
+            }
+        }
+    }
+    for (method, path, status, cache) in [
+        (M::HEAD, "/api/app", 200, public),
+        (M::POST, "/api/app", 405, "no-store"),
+        (M::GET, "/api/healthz", 200, "no-store"),
+        (
+            M::GET,
+            "/api/v1/problems/overview?unknown=1",
+            400,
+            "no-store",
+        ),
+        (
+            M::GET,
+            "/api/v1/problems/unrecognized/extra",
+            404,
+            "no-store",
+        ),
+    ] {
+        let request = Request::builder()
+            .method(method)
+            .uri(path)
+            .body(Body::empty())
+            .unwrap();
+        let response = service.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status().as_u16(), status, "{path}");
+        assert_eq!(response.headers()["cache-control"], cache, "{path}");
+    }
+}
+
+#[tokio::test]
+async fn public_route_preserves_response_cookie_and_privacy_boundaries() {
+    // An allowlisted handler may later gain a private response. Exercise the
+    // production middleware with each opt-out independently on a public path.
+    for header in [
+        ("set-cookie", "fixture=private"),
+        ("cache-control", "private"),
+    ] {
+        let service = Router::new()
+            .route("/api/app", get(move || async move { ([header], "") }))
+            .layer(axum::middleware::from_fn(response_headers));
+        let response = service
+            .oneshot(Request::get("/api/app").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()["cache-control"], "no-store");
+    }
+}
+
 #[test]
 fn pagination_preserves_the_prefix_and_selects_its_continuation() {
     let check = |input: &[u8], limit, expected: &[u8], cursor| {
@@ -34,6 +132,27 @@ fn pagination_preserves_the_prefix_and_selects_its_continuation() {
     check(&[7, 3], 2, &[7, 3], None);
     check(&[7, 3, 9], 2, &[7, 3], Some(1));
     check(&[7, 3], 1, &[7], Some(0));
+}
+
+#[tokio::test]
+async fn mongo_pool_settings_bound_the_driver_pool_before_startup() {
+    let mut env = Settings::from([(
+        "MONGODB_URI".to_owned(),
+        "mongodb://127.0.0.1:27018/chrono_app?maxPoolSize=100".to_owned(),
+    )]);
+    let options = store::client_options(&env).await.unwrap();
+    assert_eq!(options.max_pool_size, Some(8));
+    for (value, accepted) in [("1", 1), ("12", 12), ("4294967295", u32::MAX)] {
+        env.insert("MONGODB_MAX_POOL_SIZE".into(), value.into());
+        assert_eq!(
+            store::client_options(&env).await.unwrap().max_pool_size,
+            Some(accepted)
+        );
+    }
+    for value in ["", "0", "-1", "2.5", "4294967296"] {
+        env.insert("MONGODB_MAX_POOL_SIZE".into(), value.into());
+        assert!(store::Store::new(&env).await.is_err(), "{value:?}");
+    }
 }
 
 const VERIFIED_DIGEST: &str = "c40c9b0d14e28bd1e6bbf8c5876b3b0c8f408bed7b4be0438f966a1a72c89c4e";

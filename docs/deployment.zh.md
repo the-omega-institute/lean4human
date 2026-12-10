@@ -52,7 +52,7 @@
 
 ## 在 chrono-cd 中定位一次请求
 
-网关将 `/api` 交给 summer-rs 服务，网页请求交给 Nginx。两个服务都在响应头返回 `x-request-id`，并向标准输出写入一行 JSON 格式的 `http_request` 事件。chrono-cd 可以读取当前容器输出，也可以从 VictoriaLogs 检索历史事件。定位时使用服务名和请求标识。
+网关将 `/api` 交给 summer-rs 服务，网页请求交给 Nginx。请求回源时，服务向标准输出写入一行 JSON 格式的 `http_request` 事件。公开可缓存的 API 响应和哈希资源省略 `x-request-id`，其余响应通过此头关联源站日志。chrono-cd 可以读取当前容器输出，也可以从 VictoriaLogs 检索历史事件。定位时使用服务名和请求标识。
 
 | 服务 | JSON 解码后的字段 | 路由和耗时 |
 | --- | --- | --- |
@@ -71,7 +71,7 @@ nyxid proxy request chrono-cd "$base/status?${scope}" --output json |
 将 `service` 设为 API 服务名。发起一次 GET 请求，记录响应标识，然后在当前各副本中查找这一条日志。网页探针保持静默，成功的 API 探针只在 DEBUG 级别写入。
 
 ```sh
-request_id=$(curl -fsS -D - -o /dev/null "$APP_URL/api/app" |
+request_id=$(curl -fsS -D - -o /dev/null "$APP_URL/api/openapi.json" |
   awk 'tolower($1) == "x-request-id:" {gsub(/\r/, "", $2); print $2}')
 printf '%s\n' "$request_id"
 nyxid proxy request chrono-cd "$base/logs?service=$service&tail=200&$scope" --output json |
@@ -130,3 +130,28 @@ summary "$api_service" fields.event operation_timing 'fields.operation,fields.ou
 | `contributor_profile_cache` | 公开档案或个人荣耀读取作者索引。以 `hit / (hit + miss)` 计算命中率，另报 `error` 数量 |
 
 比较优化前后时选等长窗口、相同分组和相近流量，同时查看样本数。低频组的 P95 可能由单次请求决定。派单等待已包含在相应 HTTP 请求内，累计耗时也可能来自并发执行。跨版本滚动期间一个窗口可能包含多个版本。响应里的 `groups` 是返回的分组行数；`truncated` 为真时加上操作或路由过滤再查。窗口里没有完成记录时没有可解释的分位数。
+
+## Cloudflare 匿名 API 缓存
+
+在源站上线后，为 `lean4human.org` 的 `/api/` 前缀设置 **Bypass cache**，在其后创建一条 **Eligible for cache** 规则，使用下面的表达式。Cache Rules 按顺序应用，后一条匹配的设置优先。请求带身份头、升级到 WebSocket 或头列表被截断时，第一条规则会让请求直接到源站。热门榜也沿这条路径读取每个账号的选票。[Cache Rules 设置](https://developers.cloudflare.com/cache/how-to/cache-rules/settings/)
+
+```text
+(http.host eq "lean4human.org"
+ and http.request.method in {"GET" "HEAD"}
+ and not http.request.headers.truncated
+ and not has_key(http.request.headers, "cookie")
+ and not has_key(http.request.headers, "authorization")
+ and not has_key(http.request.headers, "x-chrono-expected-subject")
+ and not has_key(http.request.headers, "x-nyxid-identity-token")
+ and not has_key(http.request.headers, "x-nyxid-delegation-token")
+ and not has_key(http.request.headers, "upgrade")
+ and (http.request.uri.path in {
+   "/api/app" "/api/v1/leaderboard" "/api/v1/problems"
+   "/api/v1/problems/overview" "/api/v1/problems/tags" "/api/v1/problems/subjects"
+ } or (starts_with(http.request.uri.path, "/api/v1/problems/L4H-")
+       and not (http.request.uri.path wildcard "/api/v1/problems/*/*"))))
+```
+
+边缘 TTL 选择 **Use cache-control header if present, bypass cache if not**，浏览器 TTL 选择 **Respect origin**。保留含主机、路径和完整查询串的默认缓存键，关闭 Query String Sort，避免改变语言、重复筛选参数和翻页游标的含义。将这两条规则放在适用的通用规则之后，确认后续规则没有覆盖它们。源站给共享响应一秒有效期。身份请求与失败响应带 `no-store`。Web 的哈希资源沿用静态资源缓存。
+
+在同一边缘节点一秒内连续 GET 相同公开 URL，核对第二次的 `CF-Cache-Status: HIT`、状态和正文。随后以同一 URL 分别做匿名和带会话的读取，交换顺序再测一次。带身份的请求必须到源站，并带 `no-store`。回退时保留 API 的绕过规则，停用允许缓存的规则，并清除已有 API 条目。[需求与验收记录](https://github.com/the-omega-institute/lean4human/issues/853)

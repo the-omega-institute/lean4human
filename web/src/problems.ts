@@ -502,7 +502,7 @@ export async function readCatalogOverview(signal: AbortSignal, request = fetch):
 
 function requestOverview(signal: AbortSignal, request: typeof fetch) {
   return request(endpoint + '/overview', {
-    credentials: 'omit', cache: 'no-store', headers: { Accept: 'application/json' }, signal,
+    credentials: 'omit', headers: { Accept: 'application/json' }, signal,
   })
 }
 

@@ -22,6 +22,8 @@
 
 首次创建的规格自动申请 `mongodb` 托管插件。chrono-cd 为该应用开通独立数据库和只能访问该库的用户，将连接 URI 和库名通过 `MONGODB_URI`、`MONGODB_DATABASE` 注入 API 容器。网页通过 HTTP 访问 API。GitHub 无需保存数据库连接凭据。
 
+新建清单为 API 设置 `MONGODB_MAX_POOL_SIZE=8`。每个 API 进程对每台 MongoDB 服务器使用一个连接池。既有应用可以在 API 服务环境中设置正的 32 位整数；更新镜像保留现场值。未设置时仍取 8。0、空值、非整数及溢出会使 API 初始化失败。修改前按拓扑、滚动期间仍连接数据库的进程数和其他客户的占用核算，回退时恢复原值并核对就绪副本。[连接预算与租户能力](../../docs/architecture.zh.md#mongo-pool-budget)
+
 对于尚未接入 MongoDB 的既有应用，把发布 Summary 给出的请求路径设为 `CD_APP_PATH`，包括组织查询参数。将路由为 `/api` 的服务名设为 `API_SERVICE`。在 Bash 中通过已登录的 NyxID 应用所有者账号，一次性添加绑定。
 
 ```bash

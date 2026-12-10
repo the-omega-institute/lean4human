@@ -52,7 +52,7 @@ After repairing a historical receipt directly, run `chrono-app-api rebuild-publi
 
 ## Locate a request in chrono-cd logs
 
-The gateway sends `/api` to the summer-rs service and browser pages to Nginx. Each service returns an `x-request-id` response header and emits a JSON `http_request` event to stdout. chrono-cd reads current container output and serves historical events from VictoriaLogs. Use the service name and request ID together.
+The gateway sends `/api` to the summer-rs service and browser pages to Nginx. Each origin request emits a JSON `http_request` event to stdout. Publicly cacheable API responses and hashed assets omit the origin request ID. Other responses carry it in `x-request-id`. chrono-cd reads current container output and serves historical events from VictoriaLogs. Use the service name and request ID together.
 
 | Service | Log fields after JSON decoding | Route and duration |
 | --- | --- | --- |
@@ -71,7 +71,7 @@ nyxid proxy request chrono-cd "$base/status?${scope}" --output json |
 Set `service` to the API service name. Send a GET request, record its response ID, then look for that event in the current pods. The web health probe stays silent. Successful API probes log at DEBUG.
 
 ```sh
-request_id=$(curl -fsS -D - -o /dev/null "$APP_URL/api/app" |
+request_id=$(curl -fsS -D - -o /dev/null "$APP_URL/api/openapi.json" |
   awk 'tolower($1) == "x-request-id:" {gsub(/\r/, "", $2); print $2}')
 printf '%s\n' "$request_id"
 nyxid proxy request chrono-cd "$base/logs?service=$service&tail=200&$scope" --output json |
@@ -130,3 +130,28 @@ Each row gives its completion count (`samples`), cumulative duration (`total`), 
 | `contributor_profile_cache` | A public or private author-index lookup. Divide `hit` by `hit + miss` and report `error` separately. |
 
 Compare equal windows, the same groups and similar traffic before and after an optimization. Read P95 alongside sample count, especially for low-volume groups where one request can determine the percentile. HTTP duration already includes synchronous dispatch waits. Concurrent operations can overlap, and a window spanning a rollout may include multiple versions. The response's `groups` counts returned rows. If `truncated` is true, add a route or operation filter and repeat the query. A window without completed samples has no meaningful percentile.
+
+## Cloudflare caching for anonymous API reads
+
+After deploying the origin policy, set **Bypass cache** for the `/api/` prefix on `lean4human.org`. Add an **Eligible for cache** rule after it using the expression below. Cloudflare applies the last matching cache setting. Identity headers, WebSocket upgrades and truncated header lists keep the request on the bypass path. The hot list also takes that path to return votes for the current account. [Cache Rules settings](https://developers.cloudflare.com/cache/how-to/cache-rules/settings/)
+
+```text
+(http.host eq "lean4human.org"
+ and http.request.method in {"GET" "HEAD"}
+ and not http.request.headers.truncated
+ and not has_key(http.request.headers, "cookie")
+ and not has_key(http.request.headers, "authorization")
+ and not has_key(http.request.headers, "x-chrono-expected-subject")
+ and not has_key(http.request.headers, "x-nyxid-identity-token")
+ and not has_key(http.request.headers, "x-nyxid-delegation-token")
+ and not has_key(http.request.headers, "upgrade")
+ and (http.request.uri.path in {
+   "/api/app" "/api/v1/leaderboard" "/api/v1/problems"
+   "/api/v1/problems/overview" "/api/v1/problems/tags" "/api/v1/problems/subjects"
+ } or (starts_with(http.request.uri.path, "/api/v1/problems/L4H-")
+       and not (http.request.uri.path wildcard "/api/v1/problems/*/*"))))
+```
+
+Set edge TTL to **Use cache-control header if present, bypass cache if not** and browser TTL to **Respect origin**. Use the default host, path and full query string in the cache key. Keep Query String Sort off to preserve locales, repeated filters and pagination cursors. Place both rules after any applicable general rules and check for later overrides. The origin gives shared responses a one-second lifetime. Identity requests and failed responses carry `no-store`. Hashed web assets use static asset caching.
+
+Send two GETs for the same public URL at the same edge location within one second. Check for `CF-Cache-Status: HIT` on the second response and compare the status and body. Read the same URL anonymously and with a session, then repeat in reverse order. The session request must reach the origin and return `no-store`. To roll back, keep the API bypass rule, disable the eligibility rule and purge existing API entries. [Requirements and acceptance evidence](https://github.com/the-omega-institute/lean4human/issues/853)

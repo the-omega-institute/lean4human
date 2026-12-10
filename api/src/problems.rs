@@ -103,7 +103,7 @@ impl IntoResponse for CatalogFailure {
 #[derive(Default)]
 pub struct PublicProblems {
     tags_prepared: OnceCell<()>,
-    evidence_prepared: OnceCell<()>,
+    pub(super) evidence_prepared: OnceCell<()>,
     collection: OnceCell<Collection<Document>>,
 }
 
@@ -365,6 +365,11 @@ impl TagFilters {
             )
         })
     }
+}
+
+// verus-boundary bafc5b890a18ccbec84bc1379951a9d53336ab693e007e09c57b912b905eeba6 Reads the validated search term from the same bounded form parser used by the catalog handler.
+pub(super) fn catalog_search(raw: Option<&str>) -> bool {
+    Browse::parse(raw).is_ok_and(|browse| !browse.query.is_empty())
 }
 
 impl Browse {
