@@ -22,7 +22,7 @@
       "web-tests",
       "deploy-spec-tests",
       "rust-contract-inventory",
-      "paper-review-score-tests"
+      "paper-review-simulation-tests"
     ],
     "bind": [
       "base",
