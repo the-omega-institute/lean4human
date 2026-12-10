@@ -295,16 +295,16 @@ struct VerifiedRepository {
 }
 
 pub(crate) use target::{
-    lean_file, paper_policy, publication_url, review_material_urls, PaperPolicy, PublisherRun,
-    CHECKER, ORIGINAL_EVENT_CHECKER, PAPER_POLICIES, PROOF_WORKFLOW, PUBLISH_WORKFLOW,
-    UPDATE_CHECKER,
+    lean_file, paper_policy, publication_url, register_publication, review_material_urls,
+    PaperPolicy, PublisherRun, CHECKER, PAPER_POLICIES, PROOF_WORKFLOW, PUBLISH_WORKFLOW,
+    TARGET_LEAN, UPDATE_CHECKER,
 };
 
 #[cfg(test)]
 pub(crate) use target::{
     DIAGNOSTICS_CHECKER, FORK_CHECKER, INDEX_COVERAGE_CHECKER, MODULE_CACHE_CHECKER,
-    RECEIPT_INDEX_CHECKER, RUN_UPSTREAM_CHECKER, SHARED_IMAGE_CHECKER, SITE_REVIEW_CHECKER,
-    SIX_HOUR_PROOF_CHECKER, VERIFIED_FORK_CHECKER,
+    ORIGINAL_EVENT_CHECKER, PUBLICATION_CHECKER, RECEIPT_INDEX_CHECKER, RUN_UPSTREAM_CHECKER,
+    SHARED_IMAGE_CHECKER, SITE_REVIEW_CHECKER, SIX_HOUR_PROOF_CHECKER, VERIFIED_FORK_CHECKER,
 };
 
 impl ProblemProvisioner {

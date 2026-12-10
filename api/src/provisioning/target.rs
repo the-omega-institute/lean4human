@@ -17,7 +17,7 @@ use tokio::sync::OnceCell;
 use url::Url;
 
 const TARGET_ID: &str = "proposition";
-const TARGET_LEAN: &str = "lean/targets/proposition/Target.lean";
+pub(crate) const TARGET_LEAN: &str = "lean/targets/proposition/Target.lean";
 const REGISTRY: &str = "lean/targets.json";
 const PUBLICATION: &str = "lean/preparation/portal-publication";
 const PUBLICATION_README: &str = "lean/preparation/portal-publication/README.md";
@@ -1312,8 +1312,8 @@ fn publication_row(path: &str) -> String {
     )
 }
 
-// verus-boundary e62a7732154b7181d669bb60b10ba304c57f2364375160aae252d588029ed8cb Augments the serialized FILEMAP with the generated publication files and optional source additions.
-fn register_publication(
+// verus-boundary ee3e0b3dd4cf5e0c2b57ab806cdd17a12b335fcd53b9b316a14c530caee00493 Augments the serialized FILEMAP with the generated publication files and optional source additions.
+pub(crate) fn register_publication(
     contents: &[u8],
     canonical_target: bool,
 ) -> Result<Option<String>, Failure> {
