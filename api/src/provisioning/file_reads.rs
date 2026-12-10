@@ -1,7 +1,10 @@
 //! The installation mailbox coalesces pinned GETs and briefly retains successful
 //! small files. The caller holding a ticket uses its own installation token.
 use super::github::{Failure, FailureCode};
-use crate::file_routing::FileOwner;
+use crate::{
+    file_routing::FileOwner,
+    repository_policy::{body_fits, reusable_pinned_file},
+};
 use kameo::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -98,33 +101,37 @@ struct CompletedFiles {
 }
 
 impl CompletedFiles {
+    // verus-boundary b1f6641d5424f92d31de195933bb2d2e60167e2bc4505f5248d336e87a6e97ae Removes a VecDeque entry and balances the actor's byte accounting.
     fn evict_oldest(&mut self) {
         if let Some(file) = self.entries.pop_front() {
             self.bytes -= file.bytes.len();
         }
     }
 
+    // verus-boundary 3835c2f8522d7c97301c61e69a02655e9d36e78f6e51d50705c209f62b2bc710 Removes expired entries in insertion order using the actor's monotonic clock.
     fn expire(&mut self, now: Instant) {
         while self.entries.front().is_some_and(|file| file.expires <= now) {
             self.evict_oldest();
         }
     }
 
+    // verus-boundary c8fbaa13da608dc941bb252dfad1f57b9a3357a5d8730cdb40f829fa13258f24 Applies reusable_pinned_file to the existing key and monotonic clock, then clones the Vec bytes.
     fn read(&mut self, key: &FileKey, now: Instant) -> Option<Vec<u8>> {
         self.expire(now);
         self.entries
             .iter()
-            .find(|file| &file.key == key)
+            .find(|file| reusable_pinned_file(&file.key == key, now < file.expires))
             .map(|file| file.bytes.clone())
     }
 
+    // verus-boundary d839718a7bf507ab66520c1bd6504ebbb15b26ad6189b2e85555586d6b366ca9 Applies body_fits to single-file, total-size and entry limits while updating the actor-owned VecDeque.
     fn store(&mut self, key: &FileKey, bytes: &[u8], now: Instant) {
-        if bytes.len() > MAX_COMPLETED_FILE {
+        if !body_fits(0, bytes.len(), MAX_COMPLETED_FILE) {
             return;
         }
         self.expire(now);
-        while self.entries.len() >= MAX_COMPLETED_FILES
-            || self.bytes + bytes.len() > MAX_COMPLETED_BYTES
+        while !body_fits(self.entries.len(), 1, MAX_COMPLETED_FILES)
+            || !body_fits(self.bytes, bytes.len(), MAX_COMPLETED_BYTES)
         {
             self.evict_oldest();
         }
@@ -173,7 +180,7 @@ impl Actor for FileActor {
 impl Message<Begin> for FileActor {
     type Reply = DelegatedReply<Reply>;
 
-    // verus-boundary 54aed48ee241516f1d1e1a146b1ae220b372a748c04a5d399d0c6164690b54a9 Creates bounded actor tickets and Tokio expiry timers or registers a reply sender on an in-flight read.
+    // verus-boundary a25ef9d3480671b5dd3a25be153d673bf9cdad19830835bd2bd718cad233c135 Replies with a validated cached file or creates a bounded actor ticket and Tokio timer.
     async fn handle(
         &mut self,
         Begin(key): Begin,
@@ -218,7 +225,7 @@ impl Message<Begin> for FileActor {
 }
 
 impl FileActor {
-    // verus-boundary 28c0ca6976f6f92150392feffee8c248fc95e8d30b6baacf322a23f5090d7209 Removes the matching UUID ticket, cancels its timer and delivers the result through Kameo reply channels.
+    // verus-boundary 8036a234286d9dcd6a8daa7a19013e6f2b6e08af58a6d1fd67daff369699156c Removes the matching UUID ticket, cancels its timer, stores successful bytes and replies to waiting callers.
     fn finish(&mut self, key: &FileKey, ticket: Uuid, result: Option<Contents>) {
         let Some(active) = self.pending.get(key) else {
             return;
@@ -300,7 +307,7 @@ async fn fetch_before(deadline: Instant, fetch: impl Future<Output = Contents>) 
     }
 }
 
-// verus-boundary ec84a7001efd5f53a460135cdec8293e3feaf9222d9cd4eb80d7f1c851249a80 Exchanges Begin, OfferFile and Complete messages with a local or remote Kameo actor around the pinned fetch.
+// verus-boundary 9c62fd6f76529951eb2b03b09a8166f163e50d4b1a38a312c5857575cd841928 Exchanges Begin, OfferFile and Complete messages with a local or remote Kameo actor around the pinned fetch.
 pub(super) async fn read<F: Future<Output = Contents>>(
     owner: FileOwner,
     key: FileKey,
