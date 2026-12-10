@@ -1078,6 +1078,7 @@ async fn reviewed_publication_recovers_branch_and_merge_and_verifies_the_candida
         target.lose_review_ref = true;
         crate::publishing::SourceReview {
             reviewer_subject: "reviewer".into(),
+            replacement_attestation: None,
             submission_digest: hash("test-submission"),
             reviewer: "test-audit-operation".into(),
             source_revision: BOUND.into(),
