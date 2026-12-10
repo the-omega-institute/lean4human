@@ -68,7 +68,7 @@ test('uses ten-minute UTC windows and reads legacy snapshots as ready during rol
   const reads = t.mock.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
     assert.equal(url, '/api/v1/problems/overview')
     assert.equal(init?.credentials, 'omit')
-    assert.equal(init?.cache, 'no-store')
+    assert.equal(init?.cache, undefined)
     return Response.json(legacy)
   })
   const watcher = watchCatalogOverview(events.publish, reads)
