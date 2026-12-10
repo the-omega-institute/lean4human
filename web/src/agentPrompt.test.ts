@@ -18,17 +18,17 @@ for (const locale of ['zh', 'en']) {
       const source = (mode === 'research' ? researchHelp : help) + ' — https://github.com/the-omega-institute/lean4human-agent-skills'
       assert.deepEqual(lines.slice(0, 2), [command, source])
       assert.equal(lines.length, 3)
-      assert.ok(lines[2].includes('saveAgentDisclosure'))
-      assert.ok(lines[2].includes('unknown'))
+      assert.ok(lines[2].includes('agentDisclosure.agents'))
+      assert.ok(lines[2].includes(locale === 'zh' ? '停止参与和提交' : 'stop participating and submitting'))
     }
   })
 
-  test(`agent instructions offer private reporting after each contribution in ${locale}`, () => {
+  test(`agent instructions attach each role to the original submission in ${locale}`, () => {
     const prompts = [buildAgentParticipationPrompt(locale, 'auto'), buildAgentParticipationPrompt(locale, 'update'),
       paperSubmitPrompt(locale), paperReviewPrompt(locale), paperCommentPrompt(locale, 'round-1')]
     for (const prompt of prompts) {
-      assert.ok(prompt.includes('saveAgentDisclosure'))
-      assert.ok(prompt.includes('unknown'))
+      for (const field of ['agentDisclosure.agents', 'tool', 'model', 'role', 'GitHub']) assert.ok(prompt.includes(field))
+      assert.ok(prompt.includes(locale === 'zh' ? '任何一人无法确认' : 'If any model cannot be confirmed'))
     }
   })
 

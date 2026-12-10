@@ -305,16 +305,14 @@ const disclosureReceipt = z.object({
 })
 
 export type DisclosureReceipt = z.infer<typeof disclosureReceipt>
-export type DisclosureInput = Omit<DisclosureReceipt, 'id' | 'revision'> & { expectedRevision: number }
 
-export async function requestDisclosure(
-  id: string, subject: string, input?: DisclosureInput, signal?: AbortSignal, request: typeof fetch = fetch,
+export async function readDisclosure(
+  id: string, subject: string, signal?: AbortSignal, request: typeof fetch = fetch,
 ): Promise<DisclosureReceipt> {
   const response = await request('/api/v1/account/agent-disclosures/' + z.uuidv4().parse(id), {
-    method: input ? 'PUT' : 'GET',
-    headers: { Accept: 'application/json', ...expectedSubjectHeader(subject), ...(input && { 'Content-Type': 'application/json' }) },
+    method: 'GET',
+    headers: { Accept: 'application/json', ...expectedSubjectHeader(subject) },
     credentials: 'same-origin', cache: 'no-store', signal,
-    body: input && JSON.stringify(input),
   })
   if (!response.ok) throw new Error((await response.json().catch(() => null))?.error ?? String(response.status))
   const receipt = disclosureReceipt.parse(await response.json())

@@ -1,4 +1,6 @@
 import type { Locale } from './locale.ts'
+import en from './messages/en/account.json' with { type: 'json' }
+import zh from './messages/zh/account.json' with { type: 'json' }
 
 export const agentPromptModes = ['research', 'auto', 'formalize', 'open'] as const
 export type AgentPromptMode = (typeof agentPromptModes)[number]
@@ -21,9 +23,7 @@ export function canonicalSiteUrl(path: string, origin = canonicalSiteOrigin): st
 function skillPrompt(locale: Locale, invocation: string,
   source = locale === 'zh' ? '若需安装，请从此仓库获取技能' : 'If the skill needs installing, use this repository',
 ): string {
-  const disclosure = locale === 'zh'
-    ? '取得业务回执后，通过本站 saveAgentDisclosure 私下记录这次贡献、各 Agent 的工具、模型和分工。未知模型填 unknown。也可到「账号 → 我的 Agent 活动」填写。'
-    : 'After the contribution receives its receipt, use this site’s saveAgentDisclosure to privately report each agent’s tool, model and role. Use unknown for an unavailable model. You can also use Account → My agent activity.'
+  const disclosure = (locale === 'zh' ? zh : en).cliDisclosure
   return [invocation, source + ' — ' + agentSkillsRepository, disclosure].join('\n')
 }
 
