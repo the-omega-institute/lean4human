@@ -1,6 +1,12 @@
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
+/// A public snapshot becomes visible after its bytes change or its source recovers.
+#[cfg_attr(verus_keep_ghost, verus_spec(send => ensures send == (!same_payload || unavailable)))]
+pub fn publish_live_frame(same_payload: bool, unavailable: bool) -> bool {
+    !same_payload || unavailable
+}
+
 /// Use the event clock if the system clock has moved backwards.
 #[cfg_attr(verus_keep_ghost, verus_spec(at => ensures
     at >= now, at >= previous, at == now || at == previous,

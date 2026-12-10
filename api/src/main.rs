@@ -148,7 +148,8 @@ pub struct Application {
     public_problems: Arc<problems::PublicProblems>,
     problem_votes: Arc<votes::ProblemVotes>,
     leaderboard_feed: live::Feed,
-    hot_feed: live::Feed,
+    hot_feed: votes::HotFeed,
+    live_slots: Arc<tokio::sync::Semaphore>,
     leaderboard: ActorRef<leaderboard::ContributorBoard>,
     contributor_profiles: ActorRef<contributors::ContributorProfiles>,
     catalog_overview: problems::overview_view::LedgerView,
@@ -249,7 +250,7 @@ impl Application {
         let public_problems = Arc::new(problems::PublicProblems::default());
         let problem_votes = Arc::new(votes::ProblemVotes::default());
         let leaderboard_feed = live::Feed::default();
-        let hot_feed = live::Feed::invalidations();
+        let hot_feed = votes::HotFeed::default();
         let leaderboard = leaderboard::ContributorBoard::spawn(leaderboard::ContributorSource(
             store.clone(),
             leaderboard_feed.clone(),
@@ -298,6 +299,7 @@ impl Application {
             public_stats,
             leaderboard_feed,
             hot_feed,
+            live_slots: Arc::new(tokio::sync::Semaphore::new(live::MAX_CONNECTIONS)),
             public_problems,
             problem_votes,
         }))

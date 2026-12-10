@@ -3,6 +3,7 @@ use kameo::{
     actor::WeakActorRef,
     error::{ActorStopReason, Infallible},
     message::{Context, Message},
+    prelude::{DelegatedReply, ReplySender},
     Actor,
 };
 use mongodb::bson::DateTime;
@@ -13,6 +14,9 @@ pub(super) const WINDOW_MS: i64 = 600_000;
 
 pub(super) trait SnapshotSource: Send + Sync + 'static {
     type Snapshot: Send + 'static;
+    type Changes: Default + Send + 'static;
+
+    fn installed(&self, _next: &mut Self::Snapshot, _changes: Self::Changes) {}
     const UNAVAILABLE: ApiError;
     const TIMING_OPERATION: &'static str;
 
@@ -22,7 +26,12 @@ pub(super) trait SnapshotSource: Send + Sync + 'static {
 }
 
 pub(super) struct PeriodicSnapshot<S: SnapshotSource> {
-    pub(super) source: S,
+    pub(super) source: Arc<S>,
+    pub(super) during_refresh: Option<S::Changes>,
+    loading: Option<JoinHandle<()>>,
+    waiters: Vec<ReplySender<Result<()>>>,
+    #[cfg(test)]
+    hold: Option<HoldRefresh>,
     snapshots: Snapshots<S::Snapshot>,
     wakeup: Option<JoinHandle<()>>,
 }
@@ -67,7 +76,8 @@ impl<T> Snapshots<T> {
     }
 }
 
-struct Refresh;
+pub(crate) struct RefreshAt(pub(crate) DateTime);
+struct Loaded<T>(Result<T>);
 pub(super) struct GetSnapshot;
 
 impl<S: SnapshotSource> Actor for PeriodicSnapshot<S> {
@@ -77,12 +87,24 @@ impl<S: SnapshotSource> Actor for PeriodicSnapshot<S> {
     // verus-boundary 434614918c975c3caece7f98409cd3fc7b63e550d036cc6c0c5c0a75846c9c2e Initialize the Kameo actor and schedule its first snapshot read.
     async fn on_start(source: S, actor: ActorRef<Self>) -> std::result::Result<Self, Infallible> {
         let mut board = Self {
-            source,
+            source: Arc::new(source),
+            loading: None,
+            waiters: Vec::new(),
+            during_refresh: None,
+            #[cfg(test)]
+            hold: None,
             snapshots: Snapshots::default(),
             wakeup: None,
         };
         if !board.source.shared() {
-            board.refresh_and_schedule(&actor).await;
+            if let Err(error) = board.refresh(DateTime::now()).await {
+                tracing::warn!(
+                    event = "snapshot_refresh_failed",
+                    source = S::TIMING_OPERATION,
+                    code = error.1
+                );
+            }
+            board.schedule(&actor);
         }
         Ok(board)
     }
@@ -93,9 +115,12 @@ impl<S: SnapshotSource> Actor for PeriodicSnapshot<S> {
         _: WeakActorRef<Self>,
         _: ActorStopReason,
     ) -> std::result::Result<(), Infallible> {
-        if let Some(wakeup) = self.wakeup.take() {
-            wakeup.abort();
-            let _ = wakeup.await;
+        for task in [self.wakeup.take(), self.loading.take()]
+            .into_iter()
+            .flatten()
+        {
+            task.abort();
+            let _ = task.await;
         }
         Ok(())
     }
@@ -119,37 +144,108 @@ impl<S: SnapshotSource> PeriodicSnapshot<S> {
 
     // verus-boundary 3025c8a706249f2c874e5e3f8e108936744c120f676d0bc2e6e1a33cd9d22e02 Time the async source read and forward it to the snapshot cache.
     async fn refresh(&mut self, at: DateTime) -> Result<()> {
-        let load = crate::logging::timed_result(S::TIMING_OPERATION, self.source.load(at));
-        self.snapshots.update(at, load).await
+        let source = &self.source;
+        self.snapshots
+            .update(at, async {
+                let mut snapshot =
+                    crate::logging::timed_result(S::TIMING_OPERATION, source.load(at)).await?;
+                source.installed(&mut snapshot, S::Changes::default());
+                Ok(snapshot)
+            })
+            .await
     }
 
     // verus-boundary daa55b61d87544b6da19a5a5ae09ac0dc1523ed8f0b2f18a0a66851f50d2c618 Attempt a timed refresh and schedule a wakeup using a weak Kameo reference.
-    async fn refresh_and_schedule(&mut self, actor: &ActorRef<Self>) {
-        if let Err(error) = self.refresh(DateTime::now()).await {
-            tracing::warn!(
-                event = "snapshot_refresh_failed",
-                source = std::any::type_name::<S>(),
-                code = error.1
-            );
-        }
+    fn schedule(&mut self, actor: &ActorRef<Self>) {
         let delay = self.snapshots.until_next(DateTime::now());
         let actor = actor.downgrade();
         // A sleeping sender must release the actor when its last external owner disappears.
         self.wakeup = Some(tokio::spawn(async move {
             tokio::time::sleep(delay).await;
             if let Some(actor) = actor.upgrade() {
-                let _ = actor.tell(Refresh).await;
+                let _ = actor.tell(RefreshAt(DateTime::now())).await;
             }
         }));
     }
 }
 
-impl<S: SnapshotSource> Message<Refresh> for PeriodicSnapshot<S> {
+impl<S: SnapshotSource> Message<RefreshAt> for PeriodicSnapshot<S> {
+    type Reply = DelegatedReply<Result<()>>;
+
+    // verus-boundary 0 Delegate the timed source read to an owned task and return its completion through the actor.
+    async fn handle(
+        &mut self,
+        RefreshAt(at): RefreshAt,
+        ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let (deferred, reply) = ctx.reply_sender();
+        if self.loading.is_some() {
+            self.waiters.extend(reply);
+            return deferred;
+        }
+        let window = at.timestamp_millis().div_euclid(WINDOW_MS);
+        if !crate::catalog_policy::portal::claim_snapshot_window(
+            &mut self.snapshots.attempted_window,
+            window,
+        ) {
+            if let Some(reply) = reply {
+                reply.send(Ok(()));
+            } else if !self.source.shared() {
+                // A wall-clock correction can move a timer back into an attempted window.
+                self.schedule(ctx.actor_ref());
+            }
+            return deferred;
+        }
+        self.waiters.extend(reply);
+        self.during_refresh = Some(S::Changes::default());
+        let actor = ctx.actor_ref().downgrade();
+        let source = self.source.clone();
+        #[cfg(test)]
+        let hold = self.hold.take();
+        self.loading = Some(tokio::spawn(async move {
+            let result = crate::logging::timed_result(S::TIMING_OPERATION, source.load(at)).await;
+            #[cfg(test)]
+            if let Some(hold) = hold {
+                hold.wait().await;
+            }
+            if let Some(actor) = actor.upgrade() {
+                let _ = actor.tell(Loaded(result)).await;
+            }
+        }));
+        deferred
+    }
+}
+
+impl<S: SnapshotSource> Message<Loaded<S::Snapshot>> for PeriodicSnapshot<S> {
     type Reply = ();
 
-    // verus-boundary 35502ecd6b3329b4c6c1ebeb65a58bb74f4d6375100e0e2e3c6b4253164e91fe Forward a timer message to the actor refresh and scheduling adapter.
-    async fn handle(&mut self, _: Refresh, context: &mut Context<Self, ()>) {
-        self.refresh_and_schedule(context.actor_ref()).await;
+    // verus-boundary 0 Install the completed read, acknowledge refresh callers and schedule the next clock window.
+    async fn handle(&mut self, Loaded(result): Loaded<S::Snapshot>, ctx: &mut Context<Self, ()>) {
+        if let Some(task) = self.loading.take() {
+            let _ = task.await;
+        }
+        let changes = self.during_refresh.take().unwrap_or_default();
+        let result = result.map(|mut next| {
+            self.source.installed(&mut next, changes);
+            self.replace(next);
+        });
+        if let Err(error) = result {
+            tracing::warn!(
+                event = "snapshot_refresh_failed",
+                source = S::TIMING_OPERATION,
+                code = error.1
+            );
+        }
+        for waiter in self.waiters.drain(..) {
+            waiter.send(result);
+        }
+        if !self.source.shared() {
+            if let Some(task) = self.wakeup.take() {
+                task.abort();
+                let _ = task.await;
+            }
+            self.schedule(ctx.actor_ref());
+        }
     }
 }
 
@@ -165,16 +261,36 @@ where
     }
 }
 
+/// Suspend the next source result before commit to exercise reads and writes against an older view.
 #[cfg(test)]
-#[derive(Debug)]
-pub(crate) struct RefreshAt(pub(crate) DateTime);
+pub(crate) struct HoldRefresh {
+    ready: tokio::sync::oneshot::Sender<()>,
+    release: tokio::sync::oneshot::Receiver<()>,
+}
 
 #[cfg(test)]
-impl<S: SnapshotSource> Message<RefreshAt> for PeriodicSnapshot<S> {
-    type Reply = Result<()>;
+impl HoldRefresh {
+    pub(crate) fn new() -> (
+        Self,
+        tokio::sync::oneshot::Receiver<()>,
+        tokio::sync::oneshot::Sender<()>,
+    ) {
+        let (ready, waiting) = tokio::sync::oneshot::channel();
+        let (resume, release) = tokio::sync::oneshot::channel();
+        (Self { ready, release }, waiting, resume)
+    }
 
-    async fn handle(&mut self, at: RefreshAt, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
-        self.refresh(at.0).await
+    async fn wait(self) {
+        let _ = self.ready.send(());
+        let _ = self.release.await;
+    }
+}
+
+#[cfg(test)]
+impl<S: SnapshotSource> Message<HoldRefresh> for PeriodicSnapshot<S> {
+    type Reply = ();
+    async fn handle(&mut self, gate: HoldRefresh, _: &mut Context<Self, ()>) {
+        self.hold = Some(gate);
     }
 }
 
@@ -229,6 +345,7 @@ mod tests {
 
     impl SnapshotSource for TestSource {
         type Snapshot = DateTime;
+        type Changes = ();
         const UNAVAILABLE: ApiError = BAD_DATA;
         const TIMING_OPERATION: &'static str = "snapshot_test";
 
@@ -248,9 +365,14 @@ mod tests {
     async fn only_actual_snapshot_loads_produce_timing_samples() {
         let failed_window = at(12, 10, 0);
         let mut board = PeriodicSnapshot {
-            source: TestSource {
+            source: Arc::new(TestSource {
                 fail_at: Some(failed_window),
-            },
+            }),
+            during_refresh: None,
+            loading: None,
+            waiters: Vec::new(),
+            #[cfg(test)]
+            hold: None,
             snapshots: Snapshots::default(),
             wakeup: None,
         };
