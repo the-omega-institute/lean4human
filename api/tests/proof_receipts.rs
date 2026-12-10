@@ -1285,6 +1285,7 @@ async fn retry_delivery(scenario: ReceiptScenario) {
     let installation_calls = Arc::new(AtomicUsize::new(0));
     let graphql_calls = Arc::new(AtomicUsize::new(0));
     let registry_requests = Arc::new(AtomicUsize::new(0));
+    let second_revision_requests = Arc::new(AtomicUsize::new(0));
     let archive_requests = Arc::new(AtomicUsize::new(0));
     let set_provider = |state| *provider.lock().unwrap() = state;
     let routes = Router::new()
@@ -1387,11 +1388,19 @@ async fn retry_delivery(scenario: ReceiptScenario) {
             &format!("/repositories/{REPOSITORY}/contents/lean/targets.json"),
             get({
                 let registry_requests = registry_requests.clone();
+                let second_revision_requests = second_revision_requests.clone();
                 let registry = fixture["registry"].clone();
                 move |headers: HeaderMap, Query(query): Query<BTreeMap<String, String>>| async move {
                     assert_eq!(headers["accept"], "application/vnd.github.raw+json");
-                    assert_eq!(query["ref"], BASE);
-                    registry_requests.fetch_add(1, Ordering::Relaxed);
+                    match query["ref"].as_str() {
+                        BASE => { registry_requests.fetch_add(1, Ordering::Relaxed); }
+                        HEAD => {
+                            if second_revision_requests.fetch_add(1, Ordering::Relaxed) == 0 {
+                                return Json(json!({"unexpected":"registry"}));
+                            }
+                        }
+                        other => panic!("unexpected registry ref {other}"),
+                    }
                     Json(registry)
                 }
             }),
@@ -1644,6 +1653,37 @@ async fn retry_delivery(scenario: ReceiptScenario) {
 
         // Both inbox claims used fresh authorized sessions, but the frozen registry was fetched once.
         assert_eq!(registry_requests.load(Ordering::Relaxed), 1);
+
+        let access = app
+            .problem_provisioner
+            .proof_access("20", REPOSITORY)
+            .await
+            .unwrap();
+        let wrong_repo = Attempt {
+            repository: REPOSITORY + 1,
+            ..attempt(&binding)
+        };
+        assert_eq!(
+            wrong_repo.frozen_registry(&access).await.err(),
+            Some("github_unavailable")
+        );
+        let mut changed = registration();
+        changed.baseline_sha = "main".into();
+        assert_eq!(
+            attempt(&changed).frozen_registry(&access).await.err(),
+            Some("github_unavailable")
+        );
+        changed.baseline_sha = HEAD.into();
+        let other_revision = attempt(&changed);
+        assert_eq!(
+            other_revision.frozen_registry(&access).await.err(),
+            Some("invalid_github_response")
+        );
+        assert!(other_revision.frozen_registry(&access).await.is_ok());
+        assert!(other_revision.frozen_registry(&access).await.is_ok());
+        assert_eq!(second_revision_requests.load(Ordering::Relaxed), 2);
+        assert_eq!(registry_requests.load(Ordering::Relaxed), 1);
+        drop(access);
 
         // Advance the persisted lease as if it elapsed while the service was down.
         assert_eq!(
