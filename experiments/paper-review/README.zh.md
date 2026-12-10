@@ -21,6 +21,15 @@
 
 已核实答对 `c` 项、答错 `e` 项，另有 `u` 项，每项最终可判为对或错。`pool_score_bounds` 给出正确数的上下界 `[c, c+u]`。`pool_score_attainable` 对区间内每个整数构造相应的未决答案填补，假设没有跨题约束排除该种填补。`pool_threshold_decision` 证明三种情形。要求至少答对 `k` 项时，下界已达线就可以确认达线，上界仍低于线就可以确认未达，跨线时两种结论均与记录相容。结论只涵盖这个固定题池。能力迁移到新论文、真实误判率和实施资格线后的等待时间还需要实际观测。[固定样例的原始盲评](https://github.com/the-omega-institute/lean4human/tree/5d08e7e58c45d4ac17e7d3ab893b7f2fc0582279/experiments/paper-review)
 
+## 长期观察同一参与者
+
+分清三种观察：某个账号参加了多次失误的团队、该账号的多份原报告已经逐项证实有错、该账号明知有错仍然提交。前两种记录可用于定位并处理质量问题。动机需要额外证据。[跨题资格方案](../../docs/PRD-community-honors.zh.md#同一账号跨多题换搭档后仍然出错)
+
+- **谁是共同来源。** `same_source_lies_in_group_intersection` 以每组的问题均源于同一名组员为前提，此人必属于全部失败组的交集。交集只含甲时只能是甲。`different_sources_share_an_innocent_participant` 构造甲乙组由乙出错、甲丙组由丙出错，两组仍然只有甲共同参与。
+- **公平抽搭档的界。** `uniform_partner_failure_bound` 固定一道题和此前历史。在甲正常、这道题只能因搭档而失败的二人组模型中，选择空间是所有等概率的合格搭档。若 `N` 人中至多 `B` 人可导致该题失败，一次组失败的概率至多为 `B/N`。连续多次使用该上界要求它在前面各次已发生之后仍成立。
+- **多少次核验能发现。** 用同等概率的有限条路径表示题目、搭档及核验结果；同一结果可由多条路径表示。`consecutive_observation_bound` 对尚未发现的路径数递推。若每次在前面均漏检的条件下，继续漏检的比例至多为 `q/d`，那么连续 `n` 次漏检的比例至多为 `(q/d)^n`。`repeated_blind_spot` 给出所有轮次遗漏相同路径的情形，此时继续观察也仍然遗漏这些路径。
+- **预定比较与反复搜索。** `matched_direction_bound` 取上式的比值为二分之一。在事前固定的配对比较中，若基准下历次可判分歧都指向目标后，下一次分歧仍指向目标的条件概率至多一半，则前 `k` 次同向的概率至多为 `2^(-k)`。`false_alert_union_bound` 对多个账号、方向或查看时点的误报事件取并集，其概率不超过各项上界之和，事件可以重叠。所有上界都取决于前提，现场账号能力和错误率须另用可核验的样本估计。
+
 ## 复验
 
 证明随登记的 `verify.publication` 操作执行，严格参数为 `--no-cheating --no-external-by-default`。在准备完成的候选工作树提交相关修改后，从仓库根目录运行 `mise exec -- chrono-harness check`。生产请求的认证、MongoDB 条件写入、积分和本人荣耀读回由服务行为测试覆盖。[登记操作](../../.chrono-harness/projects.json) · [Rust 服务回归](../../api/tests/paper_review_pilot.rs)
