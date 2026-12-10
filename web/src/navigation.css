@@ -66,7 +66,7 @@
   color: var(--text-accent); font-weight: 600;
 }
 .header-menu-panel :is(a, button) svg { flex: none; }
-.header-menu-panel [data-focus] { background: var(--panel-raised); }
+.header-menu-panel [role="menuitem"][data-focus] { background: var(--panel-raised); }
 @media (forced-colors: active) {
   .header-menu-panel [role="menuitem"][data-focus] {
     forced-color-adjust: none;
