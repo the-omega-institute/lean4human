@@ -230,7 +230,11 @@ pub(crate) fn origin_window_count(same_window: bool, used: u32, limit: u32) -> O
     (!read || export || auth) ==> seconds == 300,
 ))]
 pub(crate) fn origin_deadline_seconds(read: bool, export: bool, auth: bool) -> u64 {
-    if read && !export && !auth { 20 } else { 300 }
+    if read && !export && !auth {
+        20
+    } else {
+        300
+    }
 }
 
 pub(crate) enum OriginLane {
