@@ -1043,19 +1043,19 @@ pub(super) async fn protected_main(
 }
 
 impl Registration {
-    // verus-boundary 212d168de42af37739bf7750742a5a1c1e82df909c422ed27b68d9122d13553d Collects GitHub pull numbers before making conditional closure requests to avoid pagination shifts.
+    // verus-boundary 5cfdca216e81ec2ee77b1401423167c3ce52e51d5cb6fddbbe34733d6176a968 Collects GitHub pull numbers before making conditional closure requests to avoid pagination shifts.
     pub(super) async fn close_ineligible_pulls(
         &self,
         access: &ProofAccess<'_>,
         slug: &str,
         repository: u64,
         owner: &str,
-        number: Option<u64>,
+        selected: Option<&[u64]>,
     ) -> Verification<()> {
         let path = format!("repos/{slug}/pulls");
         let mut numbers = Vec::new();
-        if let Some(number) = number {
-            numbers.push(number);
+        if let Some(selected) = selected {
+            numbers.extend_from_slice(selected);
         } else {
             // Finish pagination before closing anything so our writes cannot shift a page.
             for page in 1_u64.. {

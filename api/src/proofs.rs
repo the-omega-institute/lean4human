@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 
 mod acceptance;
 mod policy;
+mod pull_work;
 pub(crate) use acceptance::recover_accepted_solutions;
 pub(crate) use policy::{pinned_registry, Checker};
 pub(crate) use policy::{source_review_head, SourceReviewHead};
@@ -598,8 +599,9 @@ fn verify_signature(key: &hmac::Key, headers: &HeaderMap, body: &[u8]) -> Result
     hmac::verify(key, body, &signature).map_err(|_| BAD_SIGNATURE)
 }
 
-// verus-boundary d3eb05ba7cd1022e8093d7f0a3bbf291810399333e2fd1e636d15eefac8fb8db Verifies the GitHub HMAC, supplies decoded workflow fields to source_review_wakeup and dispatches to the repository's existing inbox.
+// verus-boundary 93b489eb9ebb989516e06c225a0694bcf20df78b77a174a1077c153ad60fb1ac Verifies the GitHub HMAC, supplies decoded workflow fields to source_review_wakeup and dispatches to the repository's existing inbox.
 async fn webhook(State(app): State<App>, headers: HeaderMap, body: Bytes) -> Result<StatusCode> {
+    let received = std::time::Instant::now();
     if body.len() > MAX_WORKFLOW_BODY {
         return Err(ApiError(StatusCode::PAYLOAD_TOO_LARGE, "payload_too_large"));
     }
@@ -619,7 +621,18 @@ async fn webhook(State(app): State<App>, headers: HeaderMap, body: Bytes) -> Res
     }
 
     if headers.get("x-github-event").and_then(|v| v.to_str().ok()) == Some("pull_request") {
-        return enforce_pull_event(&app, &body, repository_signature).await;
+        let status = tokio::time::timeout(
+            RECEIPT_STORAGE_TIMEOUT,
+            record_pull_event(&app, &body, repository_signature),
+        )
+        .await
+        .map_err(|_| WEBHOOK_UNAVAILABLE)??;
+        tracing::info!(
+            event = "github_pull_webhook_intake",
+            http_status = status.as_u16(),
+            elapsed_ms = received.elapsed().as_millis() as u64
+        );
+        return Ok(status);
     }
     if headers.get("x-github-event").and_then(|v| v.to_str().ok()) != Some("workflow_run") {
         return Ok(StatusCode::NO_CONTENT);
@@ -746,6 +759,7 @@ struct PullEvent {
     installation: Option<Object<GithubId>>,
     number: u64,
     pull_request: Object<PullEventDetails>,
+    changes: Option<serde_json::Map<String, Value>>,
 }
 
 #[derive(Deserialize)]
@@ -753,17 +767,28 @@ struct PullEventDetails {
     merged: bool,
 }
 
-// verus-boundary cce5e28e27d41bfbeb726d1d639c02d56b28f6a7f5a0adb4b7d6b987b73110d9 Decodes the GitHub pull notification and resolves the registered topic before updating contributor access.
-async fn enforce_pull_event(
+// verus-boundary cd6de924b93e2cd5b46a313045ce6cd6338ad7da5ffdfe76979e8322d97d37de Decodes a signed pull notification, calls pull_work_scope, and enqueues one bound topic in MongoDB.
+async fn record_pull_event(
     app: &App,
     body: &[u8],
     repository_signature: bool,
 ) -> Result<StatusCode> {
     let event: PullEvent = parse_event(body)?;
-    let sweep = event.action == "closed" && event.pull_request.0.merged;
-    if !sweep && !matches!(event.action.as_str(), "opened" | "reopened" | "edited") {
+    let scope = policy::pull_work_scope(
+        event.action == "closed" && event.pull_request.0.merged,
+        matches!(event.action.as_str(), "opened" | "reopened"),
+        event.action == "edited",
+        event.changes.as_ref().is_some_and(|changes| {
+            !changes.is_empty()
+                && changes
+                    .keys()
+                    .all(|key| matches!(key.as_str(), "title" | "body"))
+        }),
+        event.number,
+    );
+    let Some(pull) = scope else {
         return Ok(StatusCode::NO_CONTENT);
-    }
+    };
     let repository = event.repository.0.id;
     if repository == 0
         || event.number == 0
@@ -781,14 +806,8 @@ async fn enforce_pull_event(
     {
         return Ok(StatusCode::NO_CONTENT);
     }
-    update_pull_access(
-        app,
-        &problem,
-        &registration,
-        if sweep { None } else { Some(event.number) },
-    )
-    .await?;
-    Ok(StatusCode::NO_CONTENT)
+    pull_work::enqueue(app, &registration, pull).await?;
+    Ok(StatusCode::ACCEPTED)
 }
 
 // verus-boundary 9dfa96960e52ca772d0ea4029773d7564d17be52107c8e37a23ab3f68c29f454 Reads the stored target registration and requests access reconciliation for its open GitHub pulls.
@@ -797,12 +816,12 @@ pub(crate) async fn reconcile_open_proof_pulls(app: &App, problem: &Document) ->
     update_pull_access(app, problem, &registration, None).await
 }
 
-// verus-boundary 856ec34d694172d32cafe14fefcf466fa62526cf3e0af1444dac5d57adaa1597 Obtains installation access for the registered repository and reconciles the contributor's pull permissions.
+// verus-boundary 1f057fae2164f36036ce70b60a4903231f5f48ba2f1c0c01a05386f5e2e68f73 Obtains installation access for the registered repository and reconciles the contributor's pull permissions.
 async fn update_pull_access(
     app: &App,
     problem: &Document,
     registration: &Registration,
-    pull: Option<u64>,
+    pulls: Option<&[u64]>,
 ) -> Result<()> {
     let repository = registration
         .repository_id
@@ -830,7 +849,7 @@ async fn update_pull_access(
             }
         }
         registration
-            .close_ineligible_pulls(&access, slug, repository, &first.owner, pull)
+            .close_ineligible_pulls(&access, slug, repository, &first.owner, pulls)
             .await
             .map_err(merge_check_error)?;
     }
@@ -934,7 +953,7 @@ async fn store_attempt(
     Ok(())
 }
 
-// verus-boundary ba43d6975aafc983ae6e7f4a47e0f207f6c2a9bfaa6806430379bd102ea472ef Starts accepted-solution recovery, GitHub pull-date recovery and the receipt inbox with Tokio.
+// verus-boundary 7890668876855e1d9a9b8c5dbcbe0dc8bfc7cd1ce643e5054f7fb6cef48f0c3f Starts accepted-solution recovery, GitHub pull-date recovery and the receipt inbox with Tokio.
 pub(crate) async fn run_pending(app: &App) {
     if !app.problem_provisioner.configured() {
         std::future::pending::<()>().await;
@@ -949,7 +968,12 @@ pub(crate) async fn run_pending(app: &App) {
             tracing::error!(event = "pull_creation_time_recovery_failed", code = error.1);
         }
     };
-    tokio::join!(backfill, pr_dates, run_receipt_inbox(app));
+    tokio::join!(
+        backfill,
+        pr_dates,
+        run_receipt_inbox(app),
+        pull_work::run(app)
+    );
 }
 
 // verus-boundary 7961570f414f14a0f20f2f72a05d36f42f172d2fa250075b9c4bb22c12cec6c4 Drains MongoDB receipt batches and waits on the scheduler wakeup or deadline between batches.

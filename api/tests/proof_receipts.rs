@@ -2558,7 +2558,9 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
         let stale = Arc::new(AtomicBool::new(false));
         let regenerated = Arc::new(AtomicBool::new(false));
         let closed = Arc::new(AtomicUsize::new(0));
+        let provider_requests = Arc::new(AtomicUsize::new(0));
         let provider = Router::new().fallback({
+            let provider_requests = provider_requests.clone();
             let closed = closed.clone();
             let (posts, downloads, stale) = (posts.clone(), downloads.clone(), stale.clone());
             let regenerated = regenerated.clone();
@@ -2568,6 +2570,7 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
             );
             let blob = format!("{origin}blob");
             move |request: HttpRequest| async move {
+                provider_requests.fetch_add(1, Ordering::Relaxed);
                 let path = request.uri().path().to_owned();
                 let current_merge = if regenerated.load(Ordering::Relaxed) {
                     REFRESHED_MERGE
@@ -3129,26 +3132,72 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
                 closed.store(0, Ordering::Relaxed);
                 let event = json!({"action": action, "number": 4, "installation":{"id":20},
                     "repository":{"id":REPOSITORY}, "pull_request":{"merged":action=="closed"}});
-                for _ in 0..2 {
+                let post = |event: Value| {
                     let mut request = signed_request(&app, &event);
                     request
                         .headers_mut()
                         .insert("x-github-event", "pull_request".parse().unwrap());
-                    assert_eq!(
-                        router(app.clone())
+                    let app = app.clone();
+                    async move {
+                        router(app)
                             .await
                             .unwrap()
                             .oneshot(request)
                             .await
                             .unwrap()
-                            .status(),
-                        if unknown_permission {
-                            StatusCode::SERVICE_UNAVAILABLE
-                        } else {
-                            StatusCode::NO_CONTENT
-                        },
-                        "{scenario} {action}"
-                    );
+                            .status()
+                    }
+                };
+                let calls_before = provider_requests.load(Ordering::Relaxed);
+                let mut text_only = event.clone();
+                text_only["action"] = json!("edited");
+                text_only["changes"] = json!({"body":{"from":"old body"}});
+                assert_eq!(post(text_only).await, StatusCode::NO_CONTENT);
+                let (first, second) = tokio::join!(post(event.clone()), post(event.clone()));
+                assert_eq!(
+                    (first, second),
+                    (StatusCode::ACCEPTED, StatusCode::ACCEPTED)
+                );
+                let queue = app.store.pull_work().await.unwrap();
+                assert_eq!(queue.count_documents(doc! {}).await.unwrap(), 1);
+                assert_eq!(closed.load(Ordering::Relaxed), 0);
+                assert_eq!(provider_requests.load(Ordering::Relaxed), calls_before);
+                let pending = queue.find_one(doc! {}).await.unwrap().unwrap();
+                let scope = if action == "closed" { "*" } else { "4" };
+                assert_eq!(
+                    pending.get_array("pending").unwrap(),
+                    &[Bson::String(scope.to_owned())]
+                );
+                // A prior worker may have stopped after claiming this repo. An
+                // expired lease must combine its work with new signed events.
+                if action == "closed" {
+                    let key = doc! {"_id":pending.get("_id")};
+                    queue
+                        .update_one(
+                            key,
+                            doc! {"$set":{"active":["4"],"claim":ObjectId::new(),
+                            "dueAt":DateTime::from_millis(0)}},
+                        )
+                        .await
+                        .unwrap();
+                }
+                let (a, b) =
+                    tokio::join!(pull_work::process_one(&app), pull_work::process_one(&app));
+                assert_ne!(a.unwrap(), b.unwrap());
+                if unknown_permission {
+                    let retry = queue.find_one(doc! {}).await.unwrap().unwrap();
+                    assert!(retry.get_datetime("dueAt").unwrap() > &DateTime::now());
+                    // Trigger this same pending job at its retry deadline before
+                    // exercising the next event in the independent scenario.
+                    queue
+                        .update_one(
+                            doc! {"_id":retry.get("_id")},
+                            doc! {"$set":{"dueAt":DateTime::from_millis(0)}},
+                        )
+                        .await
+                        .unwrap();
+                } else {
+                    assert_eq!(queue.count_documents(doc! {}).await.unwrap(), 0);
                 }
                 assert_eq!(
                     closed.load(Ordering::Relaxed),

@@ -46,6 +46,29 @@ pub fn source_review_wakeup(
     completed && (succeeded || skipped) && exact_workflow && pull_target
 }
 
+/// An outer None ignores the event. An inner None reconciles every open PR.
+#[cfg_attr(verus_keep_ghost, verus_spec(scope =>
+    ensures
+        (scope == Some(None::<u64>)) <==> merged,
+        (scope == Some(Some(number))) <==> !merged && (opened || (edited && !text_only)),
+        scope.is_none() <==> !merged && !opened && (!edited || text_only),
+))]
+pub fn pull_work_scope(
+    merged: bool,
+    opened: bool,
+    edited: bool,
+    text_only: bool,
+    number: u64,
+) -> Option<Option<u64>> {
+    if merged {
+        Some(None)
+    } else if opened || (edited && !text_only) {
+        Some(Some(number))
+    } else {
+        None
+    }
+}
+
 pub enum SourceReviewHead {
     Obsolete,
     AwaitingPull,

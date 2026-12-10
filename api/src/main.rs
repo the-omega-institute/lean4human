@@ -164,12 +164,13 @@ pub struct Application {
     github_webhook_key: Option<ring::hmac::Key>,
     github_repository_webhook_key: Option<ring::hmac::Key>,
     proof_wakeup: tokio::sync::Notify,
+    pull_wakeup: tokio::sync::Notify,
     paper_decisions: papers::decision::Decisions,
     paper_dispatch: paper_dispatch::Dispatch,
     actor_network: actor_network::ActorNetwork,
 }
 impl Application {
-    // verus-boundary 8b8d8617dc56cd84a533bc95e1255a7bf0d45c6d07b6c162b325d1c4460fcc03 Builds providers, MongoDB stores and actors from environment settings, applying public_service, organization_config and separate_webhook_secrets and preserving startup-stage diagnostics.
+    // verus-boundary 00a683ec6dfc9a7d64f37e757683e72863b8f9deab8614bc8363645ec952859e Builds providers, MongoDB stores and actors from environment settings, applying public_service, organization_config and separate_webhook_secrets and preserving startup-stage diagnostics.
     async fn new(config: Value, env: &Settings) -> std::result::Result<App, &'static str> {
         let mut config = catalog::AppConfig::parse(config, env).map_err(|_| "app_config")?;
         let agent_service =
@@ -263,6 +264,7 @@ impl Application {
             github_repository_webhook_key: repository_secret
                 .map(|secret| ring::hmac::Key::new(ring::hmac::HMAC_SHA256, secret.as_bytes())),
             proof_wakeup: tokio::sync::Notify::new(),
+            pull_wakeup: tokio::sync::Notify::new(),
             paper_decisions: Default::default(),
             paper_dispatch: Default::default(),
             actor_network,
