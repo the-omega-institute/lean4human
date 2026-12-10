@@ -14,7 +14,6 @@ import { HomePage } from './HomePage'
 import { StoryPage } from './StoryPage'
 import { BrandMark } from './BrandMark'
 import { LanguageSwitcher } from './LanguageSwitcher'
-import { useHeaderMenus } from './HeaderMenu'
 import { useAccountShell } from './useAccountShell'
 import { requestSession } from './account'
 import type { Portal } from './portalTools'
@@ -49,8 +48,7 @@ function Application() {
   const [base, setBase] = useState<AppConfig | null>(null)
   const t = messages(locale, 'shell')
   const showService = Boolean(base && (base.agentService || location.protocol === 'https:'))
-  const menus = useHeaderMenus()
-  const shell = useAccountShell(page, locale, base, menus, showService)
+  const shell = useAccountShell(page, locale, base, showService)
   const { account, serviceChat, subject } = shell
   const title = shell.title ?? (page === 'story' ? messages(locale, 'story').title
     : page === 'contributor' ? messages(locale, 'leaderboard').contributorTitle
@@ -150,8 +148,8 @@ function Application() {
         {portalPages.filter(id => id === 'home' || id === 'problems' || id === 'papers' || id === 'leaderboard' || id === 'story').map(id =>
           <a key={id} aria-current={page === id ? 'page' : undefined} href={pageHref(locale, id)}>{t[id]}</a>)}
       </nav>
-      <div className="portal-tools">
-        <LanguageSwitcher menus={menus} locale={locale} label={t.language} onSelect={selectLanguage} />
+      <div className="portal-tools" key={page + location.hash}>
+        <LanguageSwitcher locale={locale} label={t.language} onSelect={selectLanguage} />
         {shell.menu}
       </div>
     </div></header>
