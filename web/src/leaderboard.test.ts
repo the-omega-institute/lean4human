@@ -157,7 +157,7 @@ test('reads anonymously on open and each UTC ten-minute boundary, preserving the
   const board = watchLeaderboard(events.publish, async (url, init) => {
     assert.equal(url, '/api/v1/leaderboard')
     assert.equal(init?.credentials, 'omit')
-    assert.equal(init?.cache, 'no-store')
+    assert.equal(init?.cache, undefined)
     return responses[reads++]
   })
   t.after(board.stop)

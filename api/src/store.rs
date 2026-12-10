@@ -42,6 +42,30 @@ pub(crate) fn durable_collection(db: &Database, name: &str) -> Collection<Docume
     )
 }
 
+// verus-boundary 72093813090c1bc6263b4ee3652cbfc2f4549765b17df8b750e49c5f646c6a79 Parses driver options and the environment value, applying verified mongo_pool_size before the shared MongoDB client is constructed.
+pub(crate) async fn client_options(
+    env: &Settings,
+) -> std::result::Result<ClientOptions, Box<dyn Error>> {
+    let mut opts = ClientOptions::parse(
+        env.get("MONGODB_URI")
+            .map(String::as_str)
+            .unwrap_or("mongodb://127.0.0.1:27018/chrono_app"),
+    )
+    .await?;
+    let configured = env
+        .get("MONGODB_MAX_POOL_SIZE")
+        .map(|value| value.parse::<u32>())
+        .transpose()
+        .map_err(|_| "MONGODB_MAX_POOL_SIZE must be a positive 32-bit integer")?;
+    opts.max_pool_size = Some(
+        crate::runtime_policy::mongo_pool_size(configured)
+            .ok_or("MONGODB_MAX_POOL_SIZE must be positive")?,
+    );
+    opts.server_selection_timeout = Some(Duration::from_millis(3500));
+    opts.max_idle_time = Some(Duration::from_secs(60));
+    Ok(opts)
+}
+
 pub struct Store {
     pub db: Database,
     pub(crate) honors_projection: honors_projection::HonorsProjection,
@@ -55,18 +79,9 @@ pub struct Store {
     proof_records: OnceCell<Collection<proofs::ProofRecord>>,
 }
 impl Store {
-    // verus-boundary db10c980239761dabfcce0f61d9d844bdba4c43bd32c81ba29ce01f8d452e103 Parses MongoDB settings and applies configured_database to resolve the explicit or URI database before constructing the portal collections.
+    // verus-boundary 33c231635a4cf82aa2036c405e88cba35053568b973ad8bca4684e329d94c60d Parses MongoDB settings and applies configured_database to resolve the explicit or URI database before constructing the portal collections.
     pub async fn new(env: &Settings) -> std::result::Result<Self, Box<dyn Error>> {
-        let mut opts = ClientOptions::parse(
-            env.get("MONGODB_URI")
-                .map(String::as_str)
-                .unwrap_or("mongodb://127.0.0.1:27018/chrono_app"),
-        )
-        .await?;
-        opts.server_selection_timeout = Some(Duration::from_millis(3500));
-        opts.max_pool_size = Some(8);
-        opts.max_idle_time = Some(Duration::from_secs(60));
-        let client = Client::with_options(opts)?;
+        let client = Client::with_options(client_options(env).await?)?;
         let configured = env
             .get("MONGODB_DATABASE")
             .map(|name| client.database(name));
