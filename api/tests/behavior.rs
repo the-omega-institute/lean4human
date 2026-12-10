@@ -2089,6 +2089,13 @@ async fn public_catalog_snapshots_refresh_by_window_and_apply_durable_votes_loca
     let startup = DateTime::from_millis((updated_at.unix_timestamp_nanos() / 1_000_000) as i64);
     let next = next_snapshot_window(startup);
 
+    for replica in [&app, &writer] {
+        replica
+            .public_problems
+            .evidence_collection(&replica.store)
+            .await
+            .unwrap();
+    }
     // The profiler is scoped to this fixture database and the three catalog collections.
     let namespaces = ["proofProblems", "proofRecords", "proofProblemVotes"]
         .map(|name| format!("{}.{name}", db.name()));
@@ -2194,6 +2201,14 @@ async fn public_catalog_snapshots_refresh_by_window_and_apply_durable_votes_loca
     assert_eq!(
         profile
             .count_documents(doc! {"command.aggregate":"proofProblems"})
+            .await
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        profile
+            .count_documents(doc! {"command.find":"proofProblems",
+            "command.projection.resolved":{"$exists":true}})
             .await
             .unwrap(),
         3
@@ -2439,6 +2454,9 @@ async fn hot_problems_rank_durable_votes_from_verified_accounts() {
         .insert_one(record("62", "proved", "c".repeat(40)))
         .await
         .unwrap();
+    problems::public_evidence::refresh_one(&app.store, older)
+        .await
+        .unwrap();
     let server = MockServer::start(router(app.clone()).await.unwrap()).await;
     let mut hot_live = server.live("/api/v1/problems/hot/live").await;
     let invalidate = json!({"type":"invalidate"});
@@ -2466,6 +2484,9 @@ async fn hot_problems_rank_durable_votes_from_verified_accounts() {
         }
     });
     problems.insert_many(publications).await.unwrap();
+    problems::public_evidence::backfill(&app.store)
+        .await
+        .unwrap();
     app.hot_problems
         .ask(snapshots::RefreshAt(next_window))
         .await
@@ -3120,6 +3141,10 @@ async fn public_catalog_only_shows_ready_problems_and_matching_proofs() {
         )
         .await
         .unwrap();
+    // A repair made outside the publisher becomes visible after rebuilding this topic.
+    problems::public_evidence::refresh_one(&app.store, proved)
+        .await
+        .unwrap();
     let read_claim = || expect(&app, M::GET, &path, &headers, Value::Null, 200);
     assert_eq!(
         read_claim().await["literature"]["contribution"]["proofSha"],
@@ -3137,6 +3162,9 @@ async fn public_catalog_only_shows_ready_problems_and_matching_proofs() {
     ] {
         proofs
             .update_one(doc! {"proofSha": &later_sha}, doc! {"$set": correction})
+            .await
+            .unwrap();
+        problems::public_evidence::refresh_one(&app.store, proved)
             .await
             .unwrap();
         let detail = read_claim().await;
@@ -3591,6 +3619,9 @@ async fn catalog_pages_only_by_canonical_ids_with_verified_evidence() {
     settled.update_one(doc! {"problemId": canonical},
         doc! {"$set": {"acceptedSolution": {"proofId": winner.get_object_id("_id").unwrap(), "mergeSha": &merge_sha}}}
     ).await.unwrap();
+    problems::public_evidence::refresh_one(&app.store, canonical)
+        .await
+        .unwrap();
     let accepted = json!({
         "githubId":"42", "login":"fixture-author", "pullRequestNumber":"15",
         "pullRequestCreatedAt":"2026-11-28T23:00:00Z",

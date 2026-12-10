@@ -163,18 +163,18 @@ fn available(row: &Document, claimed: i32) -> Result<i64> {
 /// Fold expired tickets into counters before reusing the slots. A ticket ID can match
 /// this atomic removal only once. Closing a round and a concurrent sweep may both
 /// see the same ticket without producing a second debit.
-// verus-boundary 52d0c2bb02b6ba4888f9d1e67f4dee0033c070a27fa2f54d82ddac6f2532712d Applies the verified timeout decision by atomically removing the observed ticket and updating its owner's penalty.
+// verus-boundary 67c0982b7e1e4bf5d5bfb44f80f8a3cfcab6125bd4aa75aad2bc2c81e9e09536 Applies the verified timeout decision by atomically removing the observed ticket and updating its owner's penalty.
 async fn collect_expired(
     rounds: &Collection<Document>,
     now: DateTime,
     lease_valid: &Document,
 ) -> Result<()> {
     let mut expired = rounds
-        .aggregate([
-            doc! {"$match":{"tickets.expiresAt":{"$lte":now},"$expr":lease_valid}},
-            doc! {"$project":{"tickets":{"$filter":{"input":"$tickets","as":"ticket",
-            "cond":{"$lte":["$$ticket.expiresAt",now]}}}}},
-        ])
+        .find(doc! {"tickets.expiresAt":{"$lte":now},"$expr":lease_valid})
+        .projection(
+            doc! {"tickets":{"$filter":{"input":"$tickets","as":"ticket",
+            "cond":{"$lte":["$$ticket.expiresAt",now]}}}},
+        )
         .await?;
     while let Some(row) = expired.try_next().await? {
         let round = row.get_object_id("_id").map_err(|_| DATA)?;

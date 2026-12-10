@@ -37,6 +37,12 @@
 2. 将验证过的 dev 版本通过 PR 合入 main。生产作业从本仓 dev 分支成功的 staging 部署运行中取回验收工件，核对提交、源码树、运行及尝试次数。源码树一致可直接晋级。若 staging 提交是生产候选的祖先，且按 FILEMAP 对两端比较确认 Web、API 和部署规格均无发布输入变化，也可晋级。生产使用原来的两个 GHCR 镜像摘要，按 production 的组织和当前 generation 更新，并回读生产副本及镜像。发布负责人核对实际结果后逐项关闭子 Issue 和路线图。
 3. 如果 staging 的 rollout 尚在进行，按失败日志核对原运行、generation 和摘要。收到完成信号后重跑原部署作业。晋级工件保留 7 天。工件过期可在 GitHub 的重跑窗口内重跑对应 dev push 的所有作业，重新完成 staging 验收，再重跑 main 晋级。原运行超出重跑窗口时，在 **Publish Nyx app → Run workflow** 选择 dev、staging 的项目、应用和组织，并按上文填写 candidate 和 base。成功后在 main 选择 production 的目标，走同一晋级检查。生产回退也要将目标版本通过 staging 验证后晋级。
 
+## 切换至题库索引直读
+
+先将兼容写者版本部署到目标环境并核对所有 API 副本镜像，再发布直读版本。兼容写者在更新当前题目时一并保存已核验的公开证据。直读版本首次准备目录时，全量核对目标数据库的既有题目，成功后在 `catalogSnapshots` 保存本次迁移的完成记录。后续副本补齐尚无公开版本的题目。预热期间首次访问目录可能等待，检查各运行副本的 `catalog_public_evidence_ready` 事件和实际中文页列表请求。
+
+若管理员直接修复了一条历史回执，在相同数据库配置下运行 `chrono-app-api rebuild-public-evidence PROBLEM_ID`。命令成功后再核对列表与详情。当改动涉及多个未知题号、恢复备份或曾回退到旧写者版本时，运行 `chrono-app-api rebuild-public-evidence` 全量核对。单题命令找不到已就绪题目时以非零状态退出。回退直读先使用兼容写者镜像。[迁移设计与验收](https://github.com/the-omega-institute/lean4human/issues/669)
+
 ## 在 chrono-cd 中定位一次请求
 
 网关将 `/api` 交给 summer-rs 服务，网页请求交给 Nginx。两个服务都在响应头返回 `x-request-id`，并向标准输出写入一行 JSON 格式的 `http_request` 事件。chrono-cd 可以读取当前容器输出，也可以从 VictoriaLogs 检索历史事件。定位时使用服务名和请求标识。

@@ -1173,3 +1173,216 @@ async fn shared_honors_and_ledger_growth_with_distinct_authors() {
     }
     db.drop().await.unwrap();
 }
+
+fn catalog_scale_id(seq: u64) -> String {
+    format!("L4H-20261209-120000-{seq:04X}-Catalog")
+}
+
+// Interleave settled and open problems across the full key range. Every request
+// sees the same 10,000 canonical rows, including real proof records for 7,500.
+async fn seed_catalog_scale(db: &mongodb::Database) {
+    let catalog = db.collection::<Document>("proofProblems");
+    let records = db.collection::<Document>("proofRecords");
+    for batch in 0..20 {
+        let mut problems = Vec::new();
+        let mut proofs = Vec::new();
+        for seq in batch * 500 + 1..=(batch + 1) * 500 {
+            let id = catalog_scale_id(seq);
+            let (mut row, proof) = proof_pair(seq, 1_765_000_000, &id, SCALE_AUTHOR, &[], "proved");
+            let form = if seq % 3 == 0 { "conjecture" } else { "other" };
+            let title = if seq % 11 == 0 { "图论" } else { "数论" };
+            row.extend(doc! {
+                "tags": [{"category":"form", "key":form, "en":form, "zh":form}],
+                "tagKeyAliases": [],
+            });
+            row.get_document_mut("translations")
+                .unwrap()
+                .get_document_mut("zh")
+                .unwrap()
+                .insert("title", format!("{title}命题 {seq}"));
+            if seq % 4 == 0 {
+                row.remove("proofDecision");
+                row.remove("acceptedSolution");
+            } else {
+                proofs.push(proof);
+            }
+            problems.push(row);
+        }
+        catalog.insert_many(problems).await.unwrap();
+        records.insert_many(proofs).await.unwrap();
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI; isolated performance budget"]
+async fn catalog_scale_10000_problems_indexed_pages() {
+    use futures_util::{future::join_all, TryStreamExt};
+    use std::time::Instant;
+
+    let (env, db) = mongo_fixture().await;
+    seed_catalog_scale(&db).await;
+    let app = Application::new(defaults(), &env).await.unwrap();
+    app.store.initialize_catalog_indexes().await.unwrap();
+    app.catalog_taxonomy.stop_gracefully().await.unwrap();
+    app.hot_problems.stop_gracefully().await.unwrap();
+    app.leaderboard.stop_gracefully().await.unwrap();
+    tokio::join!(
+        app.catalog_taxonomy.wait_for_shutdown(),
+        app.hot_problems.wait_for_shutdown(),
+        app.leaderboard.wait_for_shutdown(),
+    );
+    let mut server = MockServer::start(crate::router(app.clone()).await.unwrap()).await;
+    let client = reqwest::Client::new();
+    let paths = [
+        ("default", "locale=zh", 4),
+        ("all", "locale=zh&tag.status=all", 1),
+        (
+            "tag",
+            "locale=zh&tag.form=conjecture&tag.status=unproved",
+            12,
+        ),
+        (
+            "search",
+            "locale=zh&q=%E5%9B%BE%E8%AE%BA&tag.status=unproved",
+            44,
+        ),
+    ];
+    let mut p95s = Vec::new();
+    // One warmup per shape; then 5 batches of 4 simultaneous loopback GETs.
+    // Time from sending the request through receiving its complete body.
+    for (name, query, multiple) in paths {
+        let url = server
+            .url
+            .join(&format!("/api/v1/problems?{query}"))
+            .unwrap();
+        let expected: Vec<_> = (1..=10_000)
+            .rev()
+            .filter(|seq| seq % multiple == 0)
+            .take(20)
+            .map(catalog_scale_id)
+            .collect();
+        let fetch = || async {
+            let started = Instant::now();
+            let response = client.get(url.clone()).send().await.unwrap();
+            let status = response.status();
+            let bytes = response.bytes().await.unwrap();
+            let elapsed = started.elapsed();
+            assert_eq!(status.as_u16(), 200, "{name}: {bytes:?}");
+            let json: Value = serde_json::from_slice(&bytes).unwrap();
+            let ids: Vec<_> = json["problems"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|row| row["problemId"].as_str().unwrap())
+                .collect();
+            assert_eq!(ids, expected, "{name}");
+            assert_eq!(
+                json["nextBefore"].as_str(),
+                expected.last().map(String::as_str)
+            );
+            elapsed
+        };
+        fetch().await;
+        let mut samples = Vec::new();
+        for _ in 0..5 {
+            samples.extend(join_all((0..4).map(|_| fetch())).await);
+        }
+        samples.sort_unstable();
+        let p95 = samples[(samples.len() * 95).div_ceil(100) - 1];
+        println!(
+            "catalog_scale route={name} rows=10000 settled=7500 concurrency=4 n={} p95_ms={:.3}",
+            samples.len(),
+            p95.as_secs_f64() * 1000.0
+        );
+        p95s.push((name, p95));
+    }
+
+    // Profile separately from timing. One GET per shape makes redundant reads
+    // (including reads from another collection or an unexpected getMore) visible.
+    db.run_command(doc! {"profile":2, "filter":{"$or":[
+        {"command.find":{"$exists":true}}, {"command.aggregate":{"$exists":true}},
+        {"command.getMore":{"$exists":true}}
+    ]}})
+    .await
+    .unwrap();
+    for (_, query, _) in paths {
+        let url = server
+            .url
+            .join(&format!("/api/v1/problems?{query}"))
+            .unwrap();
+        client
+            .get(url)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .bytes()
+            .await
+            .unwrap();
+    }
+    db.run_command(doc! {"profile":0}).await.unwrap();
+    let reads: Vec<_> = db
+        .collection::<Document>("system.profile")
+        .find(doc! {})
+        .projection(
+            doc! {"_id":0,"command.find":1,"command.aggregate":1,"command.getMore":1,
+            "planSummary":1,"docsExamined":1,"keysExamined":1,"hasSortStage":1},
+        )
+        .sort(doc! {"$natural":1})
+        .await
+        .unwrap()
+        .try_collect()
+        .await
+        .unwrap();
+    for ((name, _, _), read) in paths.iter().zip(&reads) {
+        println!("catalog_scale route={name} profile={read}");
+    }
+
+    let mut filter = problems::ready();
+    filter.insert("repository.id", "5432");
+    let explain = db
+        .run_command(
+            doc! {"explain":{"find":"proofProblems","filter":filter,"limit":2},
+            "verbosity":"executionStats"},
+        )
+        .await
+        .unwrap();
+    let stats = explain.get_document("executionStats").unwrap();
+    let numeric = |key| {
+        stats
+            .get(key)
+            .and_then(|value| value.as_i64().or_else(|| value.as_i32().map(i64::from)))
+            .unwrap()
+    };
+    let examined = numeric("totalDocsExamined");
+    let keys = numeric("totalKeysExamined");
+    println!(
+        "catalog_scale repository_lookup docs={examined} keys={keys} returned={}",
+        numeric("nReturned")
+    );
+    server.task.abort();
+    assert!((&mut server.task).await.unwrap_err().is_cancelled());
+    db.drop().await.unwrap();
+
+    assert_eq!(reads.len(), paths.len(), "{reads:?}");
+    for ((name, _, _), read) in paths.iter().zip(&reads) {
+        assert_eq!(
+            read.get_document("command").unwrap().get_str("find").ok(),
+            Some("proofProblems"),
+            "{name}: {read}"
+        );
+        assert!(
+            read.get_str("planSummary").unwrap().contains("IXSCAN"),
+            "{name}: {read}"
+        );
+    }
+    assert_eq!(numeric("nReturned"), 1);
+    assert!(
+        keys > 0 && examined <= 2,
+        "repository lookup docs={examined}, keys={keys}"
+    );
+    for (name, p95) in p95s {
+        assert!(p95 < Duration::from_millis(100), "{name}: p95={p95:?}");
+    }
+}

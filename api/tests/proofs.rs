@@ -1288,3 +1288,168 @@ async fn shared_stats_decision_and_first_solution_reach_remote_readers() {
     tokio::join!(a.stop(), b.stop(), c.stop());
     writer.store.db.drop().await.unwrap();
 }
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn public_evidence_repairs_interrupted_writes_and_serializes_competing_replicas() {
+    use crate::problems::public_evidence::{backfill, rebuild_one, reconcile, repair_attributions};
+    let settings = mongo_settings();
+    let first = store::Store::new(&settings).await.unwrap();
+    let second = store::Store::new(&settings).await.unwrap();
+    let catalog = first.problems_with_decisions();
+    let records = first.durable_collection(store::PROOF_RECORDS);
+    let problem = ready_problem(CANONICAL_ID);
+    let binding = Registration::read(&problem).unwrap().proof_filter();
+    let identifier = doc! {"problemId":CANONICAL_ID};
+    catalog.insert_one(&problem).await.unwrap();
+    let read_row = || catalog.find_one(identifier.clone());
+    backfill(&first).await.unwrap();
+    let initial = read_row().await.unwrap().unwrap();
+    assert_eq!(
+        initial.get_document("publicEvidence").unwrap(),
+        &doc! {"status":"unproved","version":1_i64}
+    );
+
+    let citation = doc! {"problemId":CANONICAL_ID,"proofSha":PROOF,"verdict":"proved",
+    "runId":RUN_ID,"runAttempt":1_i64,"pullRequestNumber":"25",
+    "author":{"githubId":AUTHOR,"login":"solver"},"receiptEvidence":verified_receipt_fixture()};
+    // Simulate losing the process immediately after archiving a scoped receipt.
+    // Its decision and public state must both wait for the recovered publication.
+    let mut archived = binding.clone();
+    archived.extend(citation.clone());
+    let id = records
+        .insert_one(archived)
+        .await
+        .unwrap()
+        .inserted_id
+        .as_object_id()
+        .unwrap();
+    reconcile(&second).await.unwrap();
+    let waiting = read_row().await.unwrap().unwrap();
+    assert_eq!(
+        waiting.get_document("publicEvidence").unwrap(),
+        initial.get_document("publicEvidence").unwrap()
+    );
+    assert!(!waiting.contains_key("proofDecision"));
+
+    let (left, right) = tokio::join!(
+        first.insert_verified_proof(binding.clone(), citation.clone()),
+        second.insert_verified_proof(binding.clone(), citation.clone()),
+    );
+    assert_ne!(left.unwrap(), right.unwrap());
+    let published = read_row().await.unwrap().unwrap();
+    assert_eq!(published.get_object_id("proofDecision").unwrap(), id);
+    assert_eq!(
+        published.get_document("publicEvidence").unwrap(),
+        &doc! {"status":"proved","version":2_i64}
+    );
+    assert!(!second
+        .insert_verified_proof(binding, citation)
+        .await
+        .unwrap());
+    let replayed = read_row().await.unwrap().unwrap();
+    assert_eq!(
+        published.get_document("publicEvidence").unwrap(),
+        replayed.get_document("publicEvidence").unwrap()
+    );
+
+    // A first-solution writer may already have read the old author while its
+    // pointer is still absent. Recovery fences that snapshot before clearing the marker.
+    records
+        .update_one(
+            doc! {"_id":id},
+            doc! {"$set":{
+            "author.login":"before-acceptance","catalogAttributionPending":ObjectId::new()}},
+        )
+        .await
+        .unwrap();
+    repair_attributions(&second, doc! {}).await.unwrap();
+    assert_eq!(
+        catalog
+            .update_one(
+                doc! {"problemId":CANONICAL_ID,
+                "publicEvidenceFence":replayed.get_object_id("publicEvidenceFence").unwrap()},
+                doc! {"$set":{"publicEvidence.status":"unproved"}},
+            )
+            .await
+            .unwrap()
+            .matched_count,
+        0
+    );
+    crate::problems::public_evidence::publish(
+        &catalog,
+        identifier.clone(),
+        doc! {"$set":{"acceptedSolution":{"proofId":id,"mergeSha":DISPROOF}}},
+        mongodb::options::ReturnDocument::After,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let accepted = read_row().await.unwrap().unwrap();
+    let evidence = accepted.get_document("publicEvidence").unwrap();
+    assert_eq!(evidence.get_i64("version").unwrap(), 3);
+    assert_eq!(
+        evidence
+            .get_document("acceptedProof")
+            .unwrap()
+            .get_str("mergeSha")
+            .unwrap(),
+        DISPROOF
+    );
+
+    // Attribution and its durable pending marker have committed, but no summary
+    // update happened. A second process consumes that marker after restart.
+    let token = ObjectId::new();
+    records
+        .update_one(
+            doc! {"_id":id},
+            doc! {"$set":{
+            "author.login":"renamed","catalogAttributionPending":token}},
+        )
+        .await
+        .unwrap();
+    repair_attributions(&second, doc! {}).await.unwrap();
+    let repaired = read_row().await.unwrap().unwrap();
+    let evidence = repaired.get_document("publicEvidence").unwrap();
+    assert_eq!(evidence.get_i64("version").unwrap(), 4);
+    assert_eq!(
+        evidence
+            .get_document("acceptedProof")
+            .unwrap()
+            .get_document("author")
+            .unwrap()
+            .get_str("login")
+            .unwrap(),
+        "renamed"
+    );
+    assert!(!records
+        .find_one(doc! {"_id":id})
+        .await
+        .unwrap()
+        .unwrap()
+        .contains_key("catalogAttributionPending"));
+    reconcile(&first).await.unwrap();
+    let checked = read_row().await.unwrap().unwrap();
+    assert_eq!(checked.get_document("publicEvidence").unwrap(), evidence);
+    // A previously evaluated writer must retry even when the new reconciliation
+    // observed exactly the bytes already visible to readers.
+    assert_eq!(
+        catalog
+            .update_one(
+                doc! {"problemId":CANONICAL_ID,
+                "publicEvidenceFence":repaired.get_object_id("publicEvidenceFence").unwrap()},
+                doc! {"$set":{"publicEvidence.status":"unproved"}},
+            )
+            .await
+            .unwrap()
+            .matched_count,
+        0
+    );
+
+    catalog
+        .update_one(identifier, doc! {"$set":{"stage":"deleted"}})
+        .await
+        .unwrap();
+    assert!(!rebuild_one(&second, CANONICAL_ID).await.unwrap());
+    first.db.drop().await.unwrap();
+}

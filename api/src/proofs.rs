@@ -1934,7 +1934,7 @@ impl GithubPull {
     }
 }
 
-// verus-boundary 8819cb247cc1e7f3c1cd983926f4faeca521815af9617b47c8d8a050478111c9 Reads missing timestamps from MongoDB and asks GitHub for each bound pull's creation time.
+// verus-boundary 1f2bc98f1bf4ab26f5688603cd68e04e85ce0dd31a09eb393e4010b35ba5e92b Reads missing timestamps from MongoDB and asks GitHub for each bound pull's creation time.
 async fn recover_pr_creation_times(app: &App, api_origin: &str) -> Result<()> {
     let records = app.store.proof_records().await?;
     let missing = verified_proofs(doc! {"pullRequestCreatedAt": null});
@@ -1971,15 +1971,25 @@ async fn recover_pr_creation_times(app: &App, api_origin: &str) -> Result<()> {
         if let Some(created_at) = pull.and_then(|pull| pull.created_at) {
             let mut filter = missing.clone();
             filter.extend(pair.clone());
+            let marker = ObjectId::new();
             records
-                .update_many(filter, doc! {"$set": {"pullRequestCreatedAt": created_at}})
+                .update_many(
+                    filter,
+                    doc! {"$set": {"pullRequestCreatedAt": created_at,
+                    "catalogAttributionPending":marker}},
+                )
                 .await?;
+            problems::public_evidence::repair_attributions(
+                &app.store,
+                doc! {"catalogAttributionPending": marker},
+            )
+            .await?;
         }
     }
     Ok(())
 }
 
-// verus-boundary 15dea08551fd43bec26f1f0878c5900b456d99caac75855a6029b2e81d491961 Claims the MongoDB author retry, fetches GitHub attribution, and returns the ID actually updated by the database.
+// verus-boundary 6a80b2e74cf8978da9b675730cfffb8376b26cc56b9d34a8ed514498ef712527 Claims the MongoDB author retry, fetches GitHub attribution, and returns the ID actually updated by the database.
 async fn refresh_author(
     records: &Collection<ProofRecord>,
     http: &reqwest::Client,
@@ -2023,7 +2033,8 @@ async fn refresh_author(
     {
         let mut changed = None;
         if let Ok(author_doc) = serialize_to_document(&author) {
-            let mut attribution = doc! {"author": author_doc};
+            let mut attribution =
+                doc! {"author": author_doc, "catalogAttributionPending":ObjectId::new()};
             if let Some(created_at) = created_at {
                 attribution.insert("pullRequestCreatedAt", &created_at);
                 proof.pull_request_created_at = Some(created_at);
@@ -2161,34 +2172,31 @@ fn identifier_collation() -> Collation {
     Collation::builder().locale("simple").build()
 }
 
-// verus-boundary 8c36f30cb5a5ab2d87438fcd7b559656a8abbaff49bb3ff9b865ff791c862ccc Queries a page of verified MongoDB receipts and notifies public views when GitHub attribution was persisted for the accepted receipt.
+// verus-boundary 0be32167455ad839f9c19dacd78d19aa1affe12a5fa83f4a5ccc85228c1f19e8 Queries a page of verified MongoDB receipts and notifies public views when GitHub attribution was persisted for the accepted receipt.
 async fn history(
     State(app): State<App>,
     Path(identifier): Path<String>,
     Query(query): Query<HistoryQuery>,
 ) -> Result<Json<History>> {
-    let filter = ready_problem_filter(&identifier).ok_or(MISSING)?;
+    let mut filter = problems::published_evidence();
+    filter.extend(problems::problem_identifier_filter(&identifier).ok_or(MISSING)?);
     if query.after.as_deref().is_some_and(|value| !sha(value)) {
         return Err(invalid("invalid_proof_cursor"));
     }
 
     let problem = app
-        .store
-        .problems_with_decisions()
-        .aggregate([
-            doc! {"$match": filter},
-            with_proof_decision(),
-            doc! {"$set": {"selectedVerdict": decision_verdict()}},
-        ])
+        .public_problems
+        .evidence_collection(&app.store)
+        .await?
+        .find_one(filter)
         .collation(identifier_collation())
         .await?
-        .try_next()
-        .await?
         .ok_or(MISSING)?;
-    let verdict = problem
-        .get_str("selectedVerdict")
-        .ok()
-        .and_then(policy::parse_verdict);
+    let status_key = problem
+        .get_document("publicEvidence")
+        .and_then(|evidence| evidence.get_str("status"))
+        .map_err(|_| BAD_REGISTRY)?;
+    let verdict = policy::parse_verdict(status_key);
     let status = problems::ProofStatus::from(verdict);
     if verdict.is_none() {
         return Ok(Json(History {
@@ -2233,6 +2241,9 @@ async fn history(
             .and_then(|row| row.get_object_id("proofId").ok());
         let changed =
             refresh_author(records, &app.http, &endpoint, &registration, proof, now).await;
+        if let Some(id) = changed {
+            problems::public_evidence::repair_attributions(&app.store, doc! {"_id":id}).await?;
+        }
         if changed.is_some_and(|id| Some(id) == accepted) {
             tokio::join!(
                 honors_projection::changed(&app, &registration.problem_id),

@@ -68,7 +68,7 @@ impl Store {
             proof_records: OnceCell::new(),
         })
     }
-    // verus-boundary 1a70354ed1843e82e1716a2864acd32a8d90ea0e4a31be254465714298fb615d Creates unique problem ID, prefix and publication request indexes plus the accepted proof index on the durable MongoDB collection.
+    // verus-boundary 9e775afd6f273e59347ff0dcbbf783ab2c78a3b1f6a2dcc6cf693680915652ef Creates unique problem ID, prefix and publication request indexes plus the accepted proof index on the durable MongoDB collection.
     pub async fn problems(&self) -> Result<&Collection<Document>> {
         self.problems
             .get_or_try_init(|| async {
@@ -95,8 +95,11 @@ impl Store {
                 let accepted = IndexModel::builder()
                     .keys(doc! {"acceptedSolution.proofId": 1})
                     .build();
+                let by_repository = IndexModel::builder()
+                    .keys(doc! {"repository.id":1,"stage":1})
+                    .build();
                 problems
-                    .create_indexes(indexes.into_iter().chain([accepted]))
+                    .create_indexes(indexes.into_iter().chain([accepted, by_repository]))
                     .await?;
                 Ok(problems)
             })
@@ -341,7 +344,7 @@ impl Store {
         Ok(())
     }
 
-    // verus-boundary a3a71784e29f8e8f65c01507408e8702900c2f0df9419bcd45165016079cd3c3 Persists immutable evidence and returns whether MongoDB installed the first proof decision for the indexed registration.
+    // verus-boundary 8bab72c79426ea5980608edcaea158e8c2d7f98d35ea8e02a0754bfe68de1528 Persists immutable evidence and returns whether MongoDB installed the first proof decision for the indexed registration.
     pub async fn insert_verified_proof(
         &self,
         binding: Document,
@@ -430,13 +433,18 @@ impl Store {
             .collation(collation)
             .await?
             .ok_or(CHANGED)?;
-        if publish_candidate {
-            return Self::publish_proof_decision(&problems, &registration, &citation).await;
+        if publish_candidate
+            && Self::publish_proof_decision(&problems, &registration, &citation).await?
+        {
+            return Ok(true);
         }
+        // A later citation may validate a published literature annotation even when
+        // the first decision has already been installed.
+        crate::problems::public_evidence::refresh_one(self, &problem_id).await?;
         Ok(recovered)
     }
 
-    // verus-boundary ac26b312b1d4a255ff63dccd2ee2c98526ed27b680a41914e030f5c9c8be42c6 Conditionally publishes the first MongoDB decision and confirms an existing concurrent winner from the same ready registration.
+    // verus-boundary dd560e713ba58da3941fce0b8fb48e2fe61bfdaa0f2dcdb615164e7fec45d6dc Conditionally publishes the first MongoDB decision and confirms an existing concurrent winner from the same ready registration.
     async fn publish_proof_decision(
         problems: &Collection<Document>,
         registration: &Document,
@@ -447,15 +455,14 @@ impl Store {
         // decision wins, scoped to the original ready registration.
         let mut unset = registration.clone();
         unset.insert("proofDecision", doc! {"$exists": false});
-        if problems
-            .update_one(
-                unset,
-                doc! {"$set": {"proofDecision": citation.get_object_id("_id").map_err(|_| CHANGED)?}},
-            )
-            .collation(collation.clone())
-            .await?
-            .matched_count
-            == 0
+        if crate::problems::public_evidence::publish(
+            problems,
+            unset,
+            doc! {"$set": {"proofDecision": citation.get_object_id("_id").map_err(|_| CHANGED)?}},
+            ReturnDocument::Before,
+        )
+        .await?
+        .is_none()
         {
             let mut decided = registration.clone();
             decided.insert("proofDecision", doc! {"$type": "objectId"});

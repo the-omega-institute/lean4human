@@ -1691,7 +1691,7 @@ async fn save(
     edit(&a, filter, fields, id).await
 }
 
-// verus-boundary 6801f7e46d619f28565765875fc1d0e6606d877cab971275a2f9f3fcf307b0f2 Commits the revision-bound edit and invalidates the published taxonomy, honors and hot views.
+// verus-boundary ff8f2fbe22b56b7a95af8e5d82ed60146e8768d15cfd2d4d32ec94acf11d8140 Commits the revision-bound edit and invalidates the published taxonomy, honors and hot views.
 async fn edit_metadata(
     State(a): State<App>,
     h: HeaderMap,
@@ -1748,12 +1748,25 @@ async fn edit_metadata(
     input.translations = Some(translations);
     let mut fields = document(&input)?;
     write_aliases(&mut fields, &aliases)?;
-    let edited = edit(&a, filter, fields, id).await?;
     if let Some(problem_id) = saved_problem_id {
+        filter.insert("stage", "ready");
+        let row = problems::public_evidence::publish(
+            a.store.problems().await?,
+            filter,
+            doc! {"$set":fields,"$inc":{"revision":1_i64}},
+            ReturnDocument::After,
+        )
+        .await?
+        .ok_or(REVISION_CONFLICT)?;
         a.public_stats.metadata_changed().await;
         honors_projection::changed(&a, &problem_id).await;
+        view(row)
+    } else {
+        // A publisher may admit the target between load and this update without
+        // changing the editorial revision. A retried edit then uses the ready path.
+        filter.insert("stage", doc! {"$in":["queued","provisioning","failed"]});
+        edit(&a, filter, fields, id).await
     }
-    Ok(edited)
 }
 
 // verus-boundary 134261fc629688bf4c0647ba38b0f5742a8bdcf5a72edbb97e43bd38d49aaea3 Maps the request revision and BSON publication state to the verified publish decision.
