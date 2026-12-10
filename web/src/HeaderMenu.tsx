@@ -16,15 +16,18 @@ export function HeaderMenu({ className, label, summary, children, onOpenChange }
   useEffect(() => {
     const menu = disclosure.current!
     function close() { menu.open = false }
-    function outside(event: PointerEvent) {
+    function outside(event: Event) {
       if (!event.composedPath().includes(menu)) close()
     }
     document.addEventListener('pointerdown', outside)
+    // A WebKit touch can blur the summary before the tapped link receives its click.
+    document.addEventListener('focusin', outside)
     window.addEventListener('popstate', close)
     window.addEventListener('hashchange', close)
     window.addEventListener(navigationEvent, close)
     return () => {
       document.removeEventListener('pointerdown', outside)
+      document.removeEventListener('focusin', outside)
       window.removeEventListener('popstate', close)
       window.removeEventListener('hashchange', close)
       window.removeEventListener(navigationEvent, close)
@@ -52,10 +55,7 @@ export function HeaderMenu({ className, label, summary, children, onOpenChange }
   }
 
   return <details className={'header-menu ' + className} name="portal-tools" ref={disclosure} onKeyDown={navigate}
-    onToggle={event => onOpenChange?.(event.currentTarget.open)}
-    onBlur={event => {
-      if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false
-    }}>
+    onToggle={event => onOpenChange?.(event.currentTarget.open)}>
     <summary ref={trigger} aria-label={label}>
       {summary}
       <ChevronDown className="menu-chevron" size={13} aria-hidden="true" />
