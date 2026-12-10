@@ -97,6 +97,9 @@ function TagPicker({ locale, filters }: { locale: Locale; filters: ProblemFilter
   const manualHref = addTagFilter(locale, filters, { category, key: manualKey })
   const collections = catalogCollections(available)
   const hasSelection = Boolean(filters.tags.length || filters.literatureSolution)
+  const literatureSolutionHref = catalogHref(locale, {
+    ...filters, literatureSolution: filters.literatureSolution ? undefined : 'unrecorded',
+  })
   const [expanded, setExpanded] = useState(false)
 
   return <div className="catalog-tag-picker">
@@ -105,7 +108,7 @@ function TagPicker({ locale, filters }: { locale: Locale; filters: ProblemFilter
         <h2><ListFilter size={15} aria-hidden="true" />{t.selectedTags}</h2>
         {hasSelection ? <ul className="catalog-tags">
           {filters.literatureSolution && <li>
-            <a href={catalogHref(locale, { ...filters, literatureSolution: undefined })} aria-label={t.remove.replace('{tag}', t.noLiteratureSolution)}>
+            <a href={literatureSolutionHref} aria-label={t.remove.replace('{tag}', t.noLiteratureSolution)}>
               {t.noLiteratureSolution}<X size={13} aria-hidden="true" />
             </a>
           </li>}
@@ -138,10 +141,15 @@ function TagPicker({ locale, filters }: { locale: Locale; filters: ProblemFilter
       <div className="catalog-tag-groups">
         {tagCategories.map(group => {
           const choices = tagOptions(available.filter(tag => tag.category === group), locale)
-          if (!choices.length) return null
+          if (!choices.length && group !== 'background') return null
           return <div className="catalog-tag-group" key={group} data-wide={choices.length > 6 ? 'true' : undefined}>
             <h3 id={'group-' + group}><CategoryIcon category={group} />{t[group]}</h3>
             <ul className="catalog-tags" aria-labelledby={'group-' + group}>
+              {group === 'background' && <li>
+                <a href={literatureSolutionHref} aria-current={filters.literatureSolution ? 'true' : undefined}>
+                  {t.noLiteratureSolution}{filters.literatureSolution && <Check size={13} aria-hidden="true" />}
+                </a>
+              </li>}
               {choices.map(({ tag, label }) => {
                 const selected = filters.tags.find(filter => sameTag(tag, filter))
                 const href = selected ? removeTagFilter(locale, filters, selected) : addTagFilter(locale, filters, tag)
