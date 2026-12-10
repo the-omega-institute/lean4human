@@ -446,7 +446,7 @@ test('opening a Chinese tag bookmark labels its active filter and generates Engl
   }
 })
 
-test('catalog shortcuts use known published categories and retain both question forms', () => {
+test('catalog shortcuts keep the default and published classic collection when paper forms are available', () => {
   const paper = { key: 'research-paper', category: 'source', en: 'Research paper', zh: '论文' } as const
   const conjecture = { key: 'conjecture', category: 'form', en: 'Conjecture', zh: '猜想' } as const
   const question = { key: 'open-question', category: 'form', en: 'Question', zh: '原文提问' } as const
@@ -456,7 +456,7 @@ test('catalog shortcuts use known published categories and retain both question 
   assert.deepEqual(catalogCollections([paper]), [unanswered])
   assert.deepEqual(catalogCollections([{ ...classic, category: 'subject' }]), [unanswered])
   assert.deepEqual(catalogCollections([paper, conjecture, question, classic]), [
-    unanswered, { name: 'classicProblems', tags: [classic] }, { name: 'paperQuestions', tags: [paper, conjecture, question] },
+    unanswered, { name: 'classicProblems', tags: [classic] },
   ])
 })
 
