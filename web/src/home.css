@@ -110,7 +110,6 @@
   min-height: 84px;
   padding: 14px var(--ledger-pad);
 }
-.home-ledger-stats a:focus-visible, .home-ledger-discoverers:focus-visible { outline-offset: -2px; }
 .home-ledger-stats a:hover { background: var(--panel-raised); }
 .home-stat-value {
   display: flex;
