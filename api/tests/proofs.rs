@@ -1039,7 +1039,31 @@ async fn check_interrupted_decision(
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
 async fn attribution_can_arrive_later_without_changing_proof_identity() {
-    let portal = app(&mongo_settings()).await;
+    let mut portal = app(&mongo_settings()).await;
+    // Route any public github.com connection through an observed socket. The local
+    // API used by the recovery worker remains directly reachable by this client.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy = format!("http://{}", listener.local_addr().unwrap());
+    let attempted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let attempts = attempted.clone();
+    let (stop, mut stopped) = oneshot::channel::<()>();
+    let observer = tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                accepted = listener.accept() => {
+                    drop(accepted.unwrap());
+                    attempts.fetch_add(1, Ordering::Relaxed);
+                }
+                _ = &mut stopped => break,
+            }
+        }
+    });
+    Arc::get_mut(&mut portal).unwrap().http = reqwest::Client::builder()
+        .proxy(reqwest::Proxy::custom(move |url| {
+            (url.host_str() == Some("api.github.com")).then(|| proxy.clone())
+        }))
+        .build()
+        .unwrap();
     let mut problem = ready_problem(CANONICAL_ID);
     problem.insert("_id", ObjectId::new());
     portal
@@ -1088,6 +1112,7 @@ async fn attribution_can_arrive_later_without_changing_proof_identity() {
     assert!(before
         .iter()
         .all(|(status, body)| *status == StatusCode::OK && body["proofs"][0]["author"].is_null()));
+    assert_eq!(attempted.load(Ordering::Relaxed), 0);
     let (base, mock) = mock_pull().await;
     let now = DateTime::now();
     recover_pr_attributions(&portal, &format!("{base}/missing"), now)
@@ -1129,6 +1154,9 @@ async fn attribution_can_arrive_later_without_changing_proof_identity() {
     );
     mock.abort();
     assert!(mock.await.unwrap_err().is_cancelled());
+    stop.send(()).unwrap();
+    observer.await.unwrap();
+    assert_eq!(attempted.load(Ordering::Relaxed), 0);
     portal.store.db.drop().await.unwrap();
 }
 
@@ -1173,9 +1201,20 @@ async fn recovery_fills_only_missing_dates_once_per_verified_pr() {
         &format!("/repositories/{REPOSITORY}/pulls/{{number}}"),
         get({
             let calls = calls.clone();
-            move || async move {
+            move |axum::extract::Path(number): axum::extract::Path<String>| async move {
                 calls.fetch_add(1, Ordering::Relaxed);
-                Json(serde_json::from_str::<Value>(PULL).unwrap())
+                if number == "27" {
+                    return (
+                        StatusCode::TOO_MANY_REQUESTS,
+                        [("retry-after", "7200")],
+                        Json(json!({})),
+                    );
+                }
+                (
+                    StatusCode::OK,
+                    [("retry-after", "0")],
+                    Json(serde_json::from_str::<Value>(PULL).unwrap()),
+                )
             }
         }),
     );
@@ -1218,6 +1257,17 @@ async fn recovery_fills_only_missing_dates_once_per_verified_pr() {
     .await
     .unwrap();
     assert_eq!(calls.load(Ordering::Relaxed), 3); // only the previously mismatched PR is still missing
+    records.insert_one(row(6, "27")).await.unwrap();
+    for periods in [2, 3] {
+        recover_pr_attributions(
+            &app,
+            &origin,
+            DateTime::from_millis(now.timestamp_millis() + periods * AUTHOR_RETRY_MS),
+        )
+        .await
+        .unwrap();
+        assert_eq!(calls.load(Ordering::Relaxed), 4);
+    }
     mock.abort();
     assert!(mock.await.unwrap_err().is_cancelled());
     app.store.db.drop().await.unwrap();
