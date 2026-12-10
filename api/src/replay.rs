@@ -132,7 +132,7 @@ impl ReplayGuard {
         })
     }
 
-    // verus-boundary 59c0bf35d321279902619b990e0eb4f80d28a2ab7e3176fb92c542a4e9ae51df Checks Redis durability settings, binds the site's provider with a MongoDB unique-key upsert, then dispatches claims to the selected backend.
+    // verus-boundary 5b0ac52c6f1cf8b159989a8935ce44f15774aedc36b7ed6c6aa1aab683bd0928 Checks Redis durability settings, binds the site's provider with a MongoDB unique-key upsert, then dispatches claims to the selected backend.
     pub async fn claim(&self, scope: &Document, id: &str, expires: u64) -> Result<()> {
         self.ready
             .get_or_try_init(|| async {
@@ -157,15 +157,20 @@ impl ReplayGuard {
                         "redis"
                     }
                 };
-                self.bindings
-                    .update_one(
-                        doc! {"_id":"assertions-v2", "provider":provider},
-                        doc! {"$setOnInsert":{"provider":provider}},
+                let binding = self
+                    .bindings
+                    .find_one_and_update(
+                        doc! {"_id": "assertions-v2"},
+                        doc! {"$setOnInsert": {"provider": provider}},
                     )
                     .upsert(true)
+                    .return_document(ReturnDocument::After)
                     .await
-                    .map(|_| ())
-                    .map_err(|_| DOWN)
+                    .map_err(|_| DOWN)?
+                    .ok_or(DOWN)?;
+                (binding.get_str("provider").map_err(|_| DOWN)? == provider)
+                    .then_some(())
+                    .ok_or(DOWN)
             })
             .await?;
         match &self.backend {
