@@ -205,11 +205,7 @@
     {"path": "docs/quickstart.md", "owner": "host", "surface": "documentation", "cost": "unmeasured", "edges": []},
     {"path": "docs/quickstart.zh.md", "owner": "host", "surface": "documentation", "cost": "unmeasured", "edges": []},
     {"path": "experiments/paper-review/README.zh.md", "owner": "host", "surface": "documentation", "cost": "unmeasured", "edges": []},
-    {"path": "experiments/paper-review/key.json", "owner": "paper-review-score", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "test-execution", "to": "test:paper-review-score-tests"}]},
-    {"path": "experiments/paper-review/prompt.txt", "owner": "paper-review-score", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "test-execution", "to": "test:paper-review-score-tests"}]},
-    {"path": "experiments/paper-review/results.json", "owner": "paper-review-score", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "test-execution", "to": "test:paper-review-score-tests"}]},
-    {"path": "experiments/paper-review/score.py", "owner": "paper-review-score", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "test-execution", "to": "test:paper-review-score-tests"}]},
-    {"path": "experiments/paper-review/test_score.py", "owner": "paper-review-score-tests", "surface": "test", "cost": "unmeasured", "edges": [{"kind": "test-execution", "to": "test:paper-review-score-tests"}]},
+    {"path": "experiments/paper-review/proof.rs", "owner": "api-tests", "surface": "test", "cost": "unmeasured", "edges": [{"kind": "test-execution", "to": "test:api-tests"}]},
     {"path": "infra/chrono-cd/README.md", "owner": "host", "surface": "documentation", "cost": "unmeasured", "edges": []},
     {"path": "infra/chrono-cd/README.zh.md", "owner": "host", "surface": "documentation", "cost": "unmeasured", "edges": []},
     {"path": "infra/chrono-cd/credentials.md", "owner": "host", "surface": "documentation", "cost": "unmeasured", "edges": []},
@@ -396,14 +392,6 @@
       ],
       "timeout_seconds": 30,
       "output_limit_bytes": 65536
-    },
-    "test:paper-review-score-tests": {
-      "operations": [
-        "test.paper-review-score",
-        "replay.paper-review"
-      ],
-      "timeout_seconds": 30,
-      "output_limit_bytes": 65536
     }
   },
   "cost_models": {
@@ -430,10 +418,6 @@
     },
     {
       "test": "rust-contract-inventory",
-      "cost": "unmeasured"
-    },
-    {
-      "test": "paper-review-score-tests",
       "cost": "unmeasured"
     }
   ]
