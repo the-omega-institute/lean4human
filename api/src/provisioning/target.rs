@@ -2008,19 +2008,14 @@ async fn provider_json(request: RequestBuilder) -> Result<Value, Failure> {
     read(request, StatusCode::OK, READ).await
 }
 
-// verus-boundary 0185808646aa519dbe905d4f70cc8d938e1b1cab6b422474ed81f4edb1ec0a4f Asks GitHub for the merge base of two revisions to establish ancestry of the fixed commit.
+// verus-boundary 6a4cece532bc8c0b3d96fa1631a1948688f25303a0543f07a28ccf603d4662be Forwards the fixed commit pair to the scoped comparison reader, boxing the nested provider future.
 async fn ancestor(
     session: &ReadSession<'_>,
     repo: &Repository,
     from: &str,
     to: &str,
 ) -> Result<bool, Failure> {
-    if from == to {
-        return Ok(true);
-    }
-    let path = format!("compare/{from}...{to}?per_page=1");
-    let comparison = provider_json(session.target_read(repo, &path)).await?;
-    Ok(comparison["merge_base_commit"]["sha"] == from)
+    Box::pin(session.ancestor(repo, from, to)).await
 }
 
 // verus-boundary 3d5c101c90f3a58b261a663cf9ab796ccea950ae3319f0db54b573841111edf3 Uses a pinned GitHub contents request and optional shared Kameo ticket to retrieve the file bytes.
