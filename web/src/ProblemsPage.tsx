@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import {
   ArrowLeft, ArrowRight, ArrowUpRight, BookOpen, Check, ChevronDown,
-  Award, Code2, GitCommitHorizontal, ListFilter, Search, SlidersHorizontal, X,
+  Award, Code2, FileSearch, GitCommitHorizontal, ListFilter, Search, SlidersHorizontal, X,
 } from 'lucide-react'
 import { MathText } from './MathText'
 import { SkillInvocation } from './SkillInvocation'
@@ -97,6 +97,7 @@ function TagPicker({ locale, filters }: { locale: Locale; filters: ProblemFilter
   const manualHref = addTagFilter(locale, filters, { category, key: manualKey })
   const collections = catalogCollections(available)
   const hasSelection = Boolean(filters.tags.length || filters.literatureSolution)
+  const literatureSolutionIcon = <FileSearch className="catalog-symbol" size={15} aria-hidden="true" />
   const literatureSolutionHref = catalogHref(locale, {
     ...filters, literatureSolution: filters.literatureSolution ? undefined : 'unrecorded',
   })
@@ -109,7 +110,7 @@ function TagPicker({ locale, filters }: { locale: Locale; filters: ProblemFilter
         {hasSelection ? <ul className="catalog-tags">
           {filters.literatureSolution && <li>
             <a href={literatureSolutionHref} aria-label={t.remove.replace('{tag}', t.noLiteratureSolution)}>
-              {t.noLiteratureSolution}<X size={13} aria-hidden="true" />
+              {literatureSolutionIcon}{t.noLiteratureSolution}<X size={13} aria-hidden="true" />
             </a>
           </li>}
           {filters.tags.map(filter => {
@@ -147,7 +148,7 @@ function TagPicker({ locale, filters }: { locale: Locale; filters: ProblemFilter
             <ul className="catalog-tags" aria-labelledby={'group-' + group}>
               {group === 'background' && <li>
                 <a href={literatureSolutionHref} aria-current={filters.literatureSolution ? 'true' : undefined}>
-                  {t.noLiteratureSolution}{filters.literatureSolution && <Check size={13} aria-hidden="true" />}
+                  {literatureSolutionIcon}{t.noLiteratureSolution}{filters.literatureSolution && <Check size={13} aria-hidden="true" />}
                 </a>
               </li>}
               {choices.map(({ tag, label }) => {
