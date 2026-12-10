@@ -258,7 +258,7 @@ pub(in crate::provisioning) enum ReviewDelivery {
 }
 
 /// A wait is created only after the source PR contains the bound registry at the checked head.
-// verus-boundary 419bc33b6fcb8bb34764a70c5b63801f2d926db5915d58c8b4220ed7ee338bf7 Validates the PR creation receipt or recovered detail, reconciles Git refs, review files and jobs for a guarded merge, and supplies GitHub PR readback to source_review_merge_readback on 405.
+// verus-boundary f4cd3e84d59f3612ea2416884787fc82dfe2180b323df6e42d15ac86173ec84c Reuses the authorized base file for the same repository and commit. Validates the PR creation receipt or recovered detail, reconciles Git refs, review files and jobs for a guarded merge, and supplies GitHub PR readback to source_review_merge_readback on 405.
 pub(in crate::provisioning) async fn deliver_source_review(
     session: &Session<'_>,
     reader: &ReadSession<'_>,
@@ -445,24 +445,29 @@ pub(in crate::provisioning) async fn deliver_source_review(
     )?;
     let changed = |path: &str| files.iter().any(|f| f["filename"] == path);
     require(changed(PROPOSAL) && changed(AUDIT), ADMISSION)?;
-    let original_map = optional(
-        reader
-            .target_read(repo, &format!("contents/{FILEMAP}"))
-            .query(&[("ref", base)]),
-    )
-    .await?;
-    if let Some(record) = original_map {
-        let original = file_bytes(&record, FILEMAP)?;
-        let expected = review_filemap(&original)?;
-        require(changed(FILEMAP) == expected.is_some(), ADMISSION)?;
-        if let Some(updated) = expected {
-            require(
-                file(reader, repo, FILEMAP, head).await? == updated.as_bytes(),
-                ADMISSION,
-            )?;
+    // Preparing this PR may already have read the file at its exact base.
+    let base_file = reader.pinned_file(repo.id, base, FILEMAP);
+    let expected = match base_file.as_ref().and_then(|entry| entry.get()) {
+        Some(original) => review_filemap(original)?,
+        None => {
+            let original = optional(
+                reader
+                    .target_read(repo, &format!("contents/{FILEMAP}"))
+                    .query(&[("ref", base)]),
+            )
+            .await?;
+            match original {
+                Some(record) => review_filemap(&file_bytes(&record, FILEMAP)?)?,
+                None => None,
+            }
         }
-    } else {
-        require(!changed(FILEMAP), ADMISSION)?;
+    };
+    require(changed(FILEMAP) == expected.is_some(), ADMISSION)?;
+    if let Some(updated) = expected {
+        require(
+            file(reader, repo, FILEMAP, head).await? == updated.as_bytes(),
+            ADMISSION,
+        )?;
     }
     let ready = ready_registry(workspace, review, number, &proposal_bytes, &audit_bytes);
     let current: Value = serde_json::from_slice(&manifest).map_err(|_| ADMISSION)?;

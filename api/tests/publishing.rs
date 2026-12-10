@@ -2574,6 +2574,7 @@ async fn admin_publication(scenario: PublicationPath) {
 
             let (branch, head) = {
                 let mut mock = github_state.lock().await;
+                assert_eq!(mock.target.review_base_map_readbacks, Vec::<String>::new());
                 let (branch, head, draft) = mock.target.review_pr();
                 assert!(draft);
                 let identity = (branch.to_owned(), head.to_owned());
