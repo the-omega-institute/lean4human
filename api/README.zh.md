@@ -102,7 +102,7 @@ nyxid proxy request "$SERVICE_SLUG" "api/v1/threads/$THREAD_ID/comments" --via-s
 
 使用持久 Redis 的部署设置 `EVENT_STORE_PROVIDER=redis` 和 `REDIS_URL`。每个断言使用独立键，原子操作仅在键不存在且断言有效时写入，以签名的到期时间设置过期。在同一连接取得 `WAITAOF` 确认后才放行。使用 Redis 7.2 或以上版本、AOF 和 `noeviction`。首次领取会执行 `CONFIG GET appendonly maxmemory-policy` 检查这两个配置。所有副本采用相同的逻辑库和 `REDIS_AOF_REPLICAS`。故障切换须提升含已确认写入的副本。默认的 MongoDB 部署对 `nyxAssertionClaims` 的唯一键执行条件写入，以多数派日志确认成功。TTL 索引回收过期文档。MongoDB 也保存本部署的存储选择，配置冲突时请求返回 503。
 
-从旧版本滚动升级时，先让新副本使用 `NYXID_REPLAY_BRIDGE=true`。桥接副本同时领取旧事件流和新键。确认旧副本全部退出后等待 66 秒，再将桥接设为 `false`。该窗口覆盖最长 60 秒有效期和允许提前签发的 5 秒，要求各机器时钟同步。托管发布器执行这两个阶段。回退到旧二进制时先把所有副本切回桥接，确认按键模式的副本全部退出，等待相同窗口，再部署旧版。部署旧二进制时移除桥接标记，以便下次升级再次执行双领取。两个阶段都使用同一存储配置。
+本次过渡镜像标记为 `org.lean4human.replay-format=bridge-v2`。镜像中的 API 同时领取旧事件流和新键，任一领取失败都拒绝授权。发布器只提交镜像更新。下个阶段须确认所有旧 API 进程已退出，等待 66 秒，再升级到按键镜像。这覆盖 60 秒有效期和允许提前签发的 5 秒，要求机器时钟同步。回退同样经过此镜像，确认最后一个按键副本退出并等待相同窗口，再部署旧二进制。两阶段使用相同存储配置。
 
 公开统计的跨副本更新通过所有 API 副本上的 `REDIS_URL` 启用。使用私有 CA 的 `rediss://` 地址时，将 `REDIS_CA_FILE` 指向已挂载的 PEM 证书。同一站点的副本使用相同的 MongoDB 数据库和 Redis 逻辑库。MongoDB 保存业务事实，统计发布者在 Redis 重启或通知漏发后重新同步快照。
 

@@ -99,75 +99,47 @@ export async function deploy(options, manifest, {
     return response.json();
   }
 
-  const apiName = target.prefix + '-api';
-  async function roll(current, bridge) {
-    let spec = structuredClone(manifest);
-    if (current) {
-      checkIdentity(current, options);
-      spec = updateSpec(current, services);
-    }
-    const api = spec.services[apiName];
-    api.env = { ...api.env, NYXID_REPLAY_BRIDGE: String(bridge) };
-    const matches = current ? Object.entries(services).map(([name, { image, env, replicas }]) => {
-      const live = current.spec.services[name];
-      const migrated = name !== apiName || live.env?.NYXID_REPLAY_BRIDGE === String(bridge);
-      return migrated && live.image === image && fixedReplicasMatch(live, replicas) && organizationMatches(live, env);
-    }) : [false, false];
-    let applied = current;
-    if (policy.apply(Boolean(current), matches[0], matches[1])) {
-      const generation = current?.generation ?? 0;
-      applied = await call(target.paths.app, { method: 'PUT', body: spec, generation });
-      checkIdentity(applied, options);
-      if (!policy.next_generation(integer(generation), integer(applied.generation))) throw new Error('The PUT response returned an unexpected generation for this update');
-      report('chrono-cd accepted generation ' + applied.generation + '. Deployment verification starts in 60 seconds.');
-      await pause(rolloutDelay);
-    }
-    report('Reading cluster status at ' + target.paths.status + ', generation ' + applied.generation);
-    const status = await call(target.paths.status);
-    verifyStatus(status, services);
-    if (bridge) {
-      const apiStatus = status.services[apiName];
-      // A terminating pod can still finish a claim after losing readiness.
-      if (apiStatus.replicas !== api.replicas || apiStatus.pods.length !== api.replicas ||
-          apiStatus.pods.some(pod => !pod.ready)) {
-        throw new Error('Waiting for all previous API pods to exit before completing replay migration');
-      }
-    }
-    const actual = await call(target.paths.app);
-    checkIdentity(actual, options);
-    if (!policy.same_rollout(integer(applied.generation), integer(actual.generation), actual.owner === applied.owner)) {
-      throw new Error('The target app changed during deployment verification');
-    }
-    for (const [name, { image, env, replicas }] of Object.entries(services)) {
-      const live = actual.spec?.services?.[name];
-      if (!fixedReplicasMatch(live, replicas)) throw new Error(name + ' live replicas differ from the requested count');
-      if (!organizationMatches(live, env)) {
-        throw new Error(name + ' 的 NYXID_ORG_ID 与部署组织不符');
-      }
-      if (!policy.live_image(live?.image === image, live?.image_digest === image.split('@')[1])) {
-        throw new Error(name + ' has a live image reference or digest that differs from this build');
-      }
-    }
-    if (actual.spec.services[apiName].env?.NYXID_REPLAY_BRIDGE !== String(bridge)) {
-      throw new Error('The deployed API replay migration setting differs from the requested setting');
-    }
-    return { actual, phase: status.phase };
+  const current = await call(target.paths.app, { allowMissing: true });
+  let spec = manifest;
+  if (current) {
+    checkIdentity(current, options);
+    spec = updateSpec(current, services);
   }
-
-  let current = await call(target.paths.app, { allowMissing: true });
-  if (current && current.spec?.services?.[apiName]?.env?.NYXID_REPLAY_BRIDGE !== 'false') {
-    const staged = await roll(current, true);
-    // The old verifier accepted an iat up to 5 s ahead and a lifetime up to 60 s.
-    // The next write is conditional on the generation verified before this interval.
-    report('All API pods run the dual-claim verifier. Allowing old assertions to expire for 66 seconds.');
-    await pause(66_000);
-    current = staged.actual;
+  const matches = current ? Object.entries(services).map(([name, { image, env, replicas }]) => {
+    const live = current.spec.services[name];
+    return live.image === image && fixedReplicasMatch(live, replicas) && organizationMatches(live, env);
+  }) : [false, false];
+  let applied = current;
+  if (policy.apply(Boolean(current), matches[0], matches[1])) {
+    const generation = current?.generation ?? 0;
+    applied = await call(target.paths.app, { method: 'PUT', body: spec, generation });
+    checkIdentity(applied, options);
+    if (!policy.next_generation(integer(generation), integer(applied.generation))) throw new Error('The PUT response returned an unexpected generation for this update');
+    report('chrono-cd accepted generation ' + applied.generation + '. Deployment verification starts in 60 seconds.');
+    await pause(rolloutDelay);
   }
-  const { actual, phase } = await roll(current, false);
+  report('Reading cluster status at ' + target.paths.status + ', generation ' + applied.generation);
+  const status = await call(target.paths.status);
+  verifyStatus(status, services);
+  const actual = await call(target.paths.app);
+  checkIdentity(actual, options);
+  if (!policy.same_rollout(integer(applied.generation), integer(actual.generation), actual.owner === applied.owner)) {
+    throw new Error('The target app changed during deployment verification');
+  }
+  for (const [name, { image, env, replicas }] of Object.entries(services)) {
+    const live = actual.spec?.services?.[name];
+    if (!fixedReplicasMatch(live, replicas)) throw new Error(name + ' live replicas differ from the requested count');
+    if (!organizationMatches(live, env)) {
+      throw new Error(name + ' 的 NYXID_ORG_ID 与部署组织不符');
+    }
+    if (!policy.live_image(live?.image === image, live?.image_digest === image.split('@')[1])) {
+      throw new Error(name + ' has a live image reference or digest that differs from this build');
+    }
+  }
   const url = new URL(actual.url);
   if (url.protocol !== 'https:') throw new Error('chrono-cd returned an invalid app URL');
   return { project: actual.project, app: actual.name, generation: actual.generation,
-    revision: actual.revision, url: url.origin, status: phase };
+    revision: actual.revision, url: url.origin, status: status.phase };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

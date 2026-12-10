@@ -130,16 +130,17 @@ pub struct ReplayScope {
 }
 
 impl ReplayScope {
-    // verus-boundary fc116491f1e68f07a9016a565b24b8a4d5d2bcc9e50b781fd80ecfaa6bdee4a2 Constructs the original namespace and provider when the deployer enables the bridge and retains the keyed scope for every mode.
+    // verus-boundary 58607a2a54c2d1c1eb4cdc44a93f5409333f25bcb15fff617832fbfbcec93655 Constructs the original namespace and provider when the deployer enables the bridge and retains the keyed scope for every mode.
     pub fn new(
         db: &mongodb::Database,
         env: &Settings,
         key: Document,
         namespace: &[&str],
     ) -> std::result::Result<Self, Box<dyn Error>> {
-        let bridge = env
-            .get("NYXID_REPLAY_BRIDGE")
-            .map_or(Ok(false), |value| value.parse())?;
+        let bridge = option_env!("LEAN4HUMAN_BUILD_REPLAY_BRIDGE").is_some()
+            || env
+                .get("NYXID_REPLAY_BRIDGE")
+                .map_or(Ok(false), |value| value.parse())?;
         let legacy = if bridge {
             let stores = chrono_kameo_es::providers(db, &serde_json::to_string(namespace)?, env)
                 .map_err(|e| e as Box<dyn Error>)?;
