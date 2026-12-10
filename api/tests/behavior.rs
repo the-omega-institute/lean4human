@@ -2636,7 +2636,10 @@ async fn ballot_reads_have_bounded_index_work_at_ten_thousand_votes() {
             let begun = Instant::now();
             let result = expect(&app, M::GET, endpoint, &viewer, Value::Null, 200).await;
             let elapsed = begun.elapsed();
-            assert_eq!(profile.count_documents(captured.clone()).await.unwrap(), before + 1);
+            assert_eq!(
+                profile.count_documents(captured.clone()).await.unwrap(),
+                before + 1
+            );
             let row = if endpoint == hot {
                 &result["problems"][0]
             } else {
