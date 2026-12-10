@@ -2560,13 +2560,22 @@ async fn admin_publication(scenario: PublicationPath) {
                 assert_eq!(actor.ask(VerifyPublisherInbox).await.unwrap(), None);
             }
             assert_eq!(github_state.lock().await.provider_requests, requests);
-            // Simulate one lost maintenance delivery. Only an expired wait starts a recovery read.
+            // Legacy overdue waits remain idle until a signed delivery or explicit recovery.
             records.update_one(same_topic, doc! {"$set":{"provisioning.reviewWait.dueAt":mongodb::bson::DateTime::from_millis(0)}}).await.unwrap();
             assert_eq!(actor.ask(VerifyPublisherInbox).await.unwrap(), None);
-            let after_due = github_state.lock().await.provider_requests;
-            assert!(after_due > requests);
-            assert_eq!(actor.ask(VerifyPublisherInbox).await.unwrap(), None);
-            assert_eq!(github_state.lock().await.provider_requests, after_due);
+            assert_eq!(github_state.lock().await.provider_requests, requests);
+            let restored = expect(
+                &restarted,
+                M::POST,
+                &format!("{path}/recover"),
+                &h,
+                Value::Null,
+                200,
+            )
+            .await;
+            assert_eq!(restored["provisioning"]["step"], "awaiting_target");
+            assert!(restored["provisioning"]["errorCode"].is_null());
+            assert!(github_state.lock().await.provider_requests > requests);
             // The scoped GitHub read still reports the maintenance run as skipped.
             let mut reported_success = skipped;
             reported_success["workflow_run"]["conclusion"] = json!("success");

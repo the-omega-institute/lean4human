@@ -1081,7 +1081,7 @@ fn validate_registration(registry: &Value, expected: &Value) -> Result<(), Failu
     )
 }
 
-// verus-boundary 5bbbe3801c870321cf69c6d9e4ce3a1697c9b2d836527bfdfd9ffa610c452b30 Reads the initial registry and template answers through the authorized per-file cache and binds them to the target repository.
+// verus-boundary 8a63ba54873d72bdd3575f1b1775323ed0deab341a7dce3f3cb93596e78cc7a2 Reads the initial registry and template answers through the authorized per-file cache and binds them to the target repository.
 async fn workspace_base(
     session: &ReadSession<'_>,
     repository: &Repository,
@@ -1094,10 +1094,9 @@ async fn workspace_base(
         return Err(WORKSPACE.into());
     }
     let initial = &verified.initial_commit_sha;
-    let batch = OnceCell::new();
-    let input =
-        |path, alias| file_with_batch(session, repository, path, initial, Some((&batch, alias)));
-    let initial_bytes = input(REGISTRY, "registry").await?;
+    let batch = FileBatch::new([REGISTRY, ANSWERS[0], ANSWERS[1]]);
+    let input = |path| file_with_batch(session, repository, path, initial, Some(&batch));
+    let initial_bytes = input(REGISTRY).await?;
     let mut rebound = workspace_registry(&initial_bytes, TEMPLATE, &repository.default_branch)?;
     let empty = rebound["targets"]
         .as_object()
@@ -1107,12 +1106,10 @@ async fn workspace_base(
         WORKSPACE,
     )?;
     rebound["repository"] = json!(repository.full_name);
-    let answers = try_join_all(ANSWERS.into_iter().zip(["root", "engineering"]).map(
-        |(path, alias)| async move {
-            let original = input(path, alias).await?;
-            rebind_answers(&original, &repository.full_name).map(|bytes| (path, bytes))
-        },
-    ))
+    let answers = try_join_all(ANSWERS.into_iter().map(|path| async move {
+        let original = input(path).await?;
+        rebind_answers(&original, &repository.full_name).map(|bytes| (path, bytes))
+    }))
     .await?;
     Ok((rebound, answers))
 }
@@ -1147,7 +1144,7 @@ async fn read_initialized(
     })
 }
 
-// verus-boundary 4c99eaea383d055e0ec7829b29a138e031b45e97052e195273145a65ef7a1488 Reads the target registry and rebound answer files at a fixed revision and verifies their ancestry.
+// verus-boundary 13cc3beea872f34e3f175a37b40c24530fdec2624423c65d2f33c8e0df77965b Reads the target registry and rebound answer files at a fixed revision and verifies their ancestry.
 async fn rebound_registry(
     session: &ReadSession<'_>,
     repository: &Repository,
@@ -1156,24 +1153,20 @@ async fn rebound_registry(
     rebound: &Value,
     answers: &[(&str, Vec<u8>)],
 ) -> Result<Value, Failure> {
-    let batch = OnceCell::new();
-    let input =
-        |path, alias| file_with_batch(session, repository, path, head, Some((&batch, alias)));
+    let batch = FileBatch::new([REGISTRY, ANSWERS[0], ANSWERS[1]]);
+    let input = |path| file_with_batch(session, repository, path, head, Some(&batch));
     let registry = workspace_registry(
-        &input(REGISTRY, "registry").await?,
+        &input(REGISTRY).await?,
         &repository.full_name,
         &repository.default_branch,
     )?;
     let (descended, _) = tokio::try_join!(
         ancestor(session, repository, initial, head),
-        try_join_all(answers.iter().map(|(path, bytes)| async {
-            let alias = if *path == ANSWERS[0] {
-                "root"
-            } else {
-                "engineering"
-            };
-            require(input(path, alias).await? == *bytes, WORKSPACE)
-        })),
+        try_join_all(
+            answers
+                .iter()
+                .map(|(path, bytes)| async { require(input(path).await? == *bytes, WORKSPACE) })
+        ),
     )?;
     require(descended, WORKSPACE)?;
     require(
@@ -1193,26 +1186,28 @@ struct GitTree {
 #[derive(Deserialize)]
 struct TreeEntry {
     path: String,
+    sha: String,
     mode: String,
     #[serde(rename = "type")]
     kind: String,
 }
 
 impl GitTree {
-    // verus-boundary d505fae7403bce080fccac5f5a9f9cc8f290c0b5f4dab94d64d305176a0894d9 Interprets Git tree modes, blob paths and intermediate directory entries from GitHub's recursive tree response.
-    fn regular_file(&self, path: &str) -> Result<bool, Failure> {
-        let mut found = false;
+    // verus-boundary c1b6d3af00d71784ae608ba9cb01afa3ee61be911b0262a2b908a02b2aa901c8 Interprets Git tree modes, blob paths and intermediate directory entries from GitHub's recursive tree response.
+    fn regular_blob_oid(&self, path: &str) -> Result<Option<&str>, Failure> {
+        let mut found = None;
         for entry in &self.tree {
             if entry.path == path {
                 require(
                     crate::repository_policy::regular_blob(
-                        found,
+                        found.is_some(),
                         entry.kind == "blob",
                         entry.mode == "100644",
                     ),
                     WORKSPACE,
                 )?;
-                found = true;
+                require(valid_sha(&entry.sha), WORKSPACE)?;
+                found = Some(entry.sha.as_str());
             } else if path
                 .strip_prefix(&entry.path)
                 .is_some_and(|tail| tail.starts_with('/'))
@@ -1247,7 +1242,7 @@ async fn git_tree(
     Ok(tree)
 }
 
-// verus-boundary 59ae786581c1b90462ca79fd7f72162e63affd3736c48518e4475eef0ae27353 Computes GitHub file additions against the current and initial trees, preserving existing registered files.
+// verus-boundary 78e323fe6188e5d8b558ea47cf1c962cc710ada960b2e38e48871de78a63500e Computes GitHub file additions against the current and initial trees, preserving existing registered files.
 async fn publication_additions(
     session: &ReadSession<'_>,
     repository: &Repository,
@@ -1267,17 +1262,18 @@ async fn publication_additions(
     }
     let mut additions = Vec::new();
     for (path, expected) in inputs {
-        if tree.regular_file(path)? {
-            let current = file(session, repository, path, &head.sha).await?;
-            if current != *expected {
-                require(*path == MANUSCRIPT && current == original_guide, WORKSPACE)?;
-                additions.push(addition(path, expected));
-            }
-        } else {
+        let oid = tree.regular_blob_oid(path)?;
+        let write = crate::repository_policy::publication_blob_write(
+            oid.is_some(),
+            oid.is_some_and(|oid| oid == git_blob_oid(expected)),
+            *path == MANUSCRIPT && oid.is_some_and(|oid| oid == git_blob_oid(original_guide)),
+        )
+        .ok_or(WORKSPACE)?;
+        if write {
             additions.push(addition(path, expected));
         }
     }
-    if tree.regular_file(FILEMAP)? {
+    if tree.regular_blob_oid(FILEMAP)?.is_some() {
         let current = file(session, repository, FILEMAP, &head.sha).await?;
         if let Some(updated) = register_publication(
             &current,
@@ -1287,7 +1283,7 @@ async fn publication_additions(
         }
     } else if tree.sha != verified.initial_tree_sha {
         let initial = git_tree(session, repository, &verified.initial_tree_sha).await?;
-        require(!initial.regular_file(FILEMAP)?, WORKSPACE)?;
+        require(initial.regular_blob_oid(FILEMAP)?.is_none(), WORKSPACE)?;
     }
     Ok(additions)
 }
@@ -1607,7 +1603,7 @@ pub(in crate::provisioning) use source_review::{
     deliver_source_review, source_review_branch, ReviewDelivery,
 };
 
-// verus-boundary 22780d59aea5ba1b4b4e318a31b0bf7d8f855a580e126944fbbb5c22874abf79 Fetches the PR, actor authority, audit and source files and applies owner_admission and supports_source.
+// verus-boundary dd910e4194563529615117f6000233032deb35f2c6180d97a9fd9a910b599d7d Fetches the PR, actor authority, audit and source files and applies owner_admission and supports_source.
 async fn read_owner_admission(
     session: &ReadSession<'_>,
     repo: &Repository,
@@ -1680,10 +1676,9 @@ async fn read_owner_admission(
     let files = repository_json(session, repo, &format!("{pr_path}/files?per_page=100")).await?;
     let files = files.as_array().ok_or(ADMISSION)?;
     let target_path = format!("lean/targets/{id}/Target.lean");
-    require(
-        file(session, repo, &target_path, pr_head).await? == lean,
-        ADMISSION,
-    )?;
+    let batch = FileBatch::new([&target_path, &proposal_path, &audit_path]);
+    let pull_file = |path| file_with_batch(session, repo, path, pr_head, Some(&batch));
+    require(pull_file(&target_path).await? == lean, ADMISSION)?;
     for path in [REGISTRY, &proposal_path, &audit_path] {
         require(
             files.iter().any(|row| {
@@ -1698,7 +1693,7 @@ async fn read_owner_admission(
         (&proposal_path, "proposal_sha256"),
         (&audit_path, "audit_sha256"),
     ] {
-        let bytes = file(session, repo, path, pr_head).await?;
+        let bytes = pull_file(path).await?;
         require(
             evidence[key] == sha256(&bytes) && bytes == file(session, repo, path, head).await?,
             ADMISSION,
@@ -2057,28 +2052,42 @@ async fn file(
     Box::pin(file_with_batch(session, repo, path, revision, None)).await
 }
 
-type BatchResponse = OnceCell<Result<Option<Value>, Failure>>;
+struct FileBatch<'a> {
+    paths: [&'a str; 3],
+    response: OnceCell<Result<Option<Value>, Failure>>,
+}
+
+impl<'a> FileBatch<'a> {
+    // verus-boundary 064f223b08a0a422be7628e8b910b168dcd4d2738301acd39f28e5ed173e4a5a Pairs one request-local GitHub response cell with the paths required at this revision.
+    fn new(paths: [&'a str; 3]) -> Self {
+        Self {
+            paths,
+            response: OnceCell::new(),
+        }
+    }
+}
 
 // A batch only runs inside the existing per-file cache miss. Other readers of the
 // same pinned path keep using the same cache entry, regardless of read protocol.
-// verus-boundary 88ed8cccd36474a2d4ac008c00b979bbe4bc1d8c5fa1e563e4d9916f01ff0afb Obtains authorized pinned bytes through the session and shared file caches, fetching REST Contents or lazily resolving one workspace query.
+// verus-boundary c7c467f1abb38fb5530c7f2157a57fb33d363be84384a00aeeee892237642a4f Obtains authorized pinned bytes through the session and shared file caches, fetching REST Contents or lazily resolving one workspace query.
 async fn file_with_batch(
     session: &ReadSession<'_>,
     repo: &Repository,
     path: &str,
     revision: &str,
-    batch: Option<(&BatchResponse, &str)>,
+    batch: Option<&FileBatch<'_>>,
 ) -> Result<Vec<u8>, Failure> {
     let fetch = || async {
-        let request = if let Some((batch, alias)) = batch {
+        let request = if let Some(batch) = batch {
+            let alias = batch
+                .paths
+                .into_iter()
+                .zip(["first", "second", "third"])
+                .find_map(|(candidate, alias)| (candidate == path).then_some(alias))
+                .ok_or(READ)?;
             let commit = batch
-                .get_or_init(|| {
-                    Box::pin(session.workspace_files(
-                        repo,
-                        revision,
-                        [REGISTRY, ANSWERS[0], ANSWERS[1]],
-                    ))
-                })
+                .response
+                .get_or_init(|| Box::pin(session.workspace_files(repo, revision, batch.paths)))
                 .await
                 .as_ref()
                 .map_err(Clone::clone)?;
@@ -2119,28 +2128,32 @@ async fn file_with_batch(
     }
 }
 
-// GitHub returns text for complete UTF-8 blobs. Check the Git object identity
-// before exposing those bytes through the same cache used by Contents.
-// verus-boundary d7b12ae0a0aa797ea7289a6be1f43d465fa3b221420fe5a45e85e2979b2735c5 Hashes GitHub Blob text with its Git object header and calls workspace_blob_usable on the tree entry and digest evidence.
-fn workspace_blob<'a>(entry: &'a Value, path: &str) -> Option<&'a [u8]> {
-    let blob = &entry["object"];
-    let bytes = blob["text"].as_str()?.as_bytes();
+// verus-boundary 7c06ed08b02959101381e4704be3cd8505d2f1754104078e80bea5620f991ecc Hashes the Git blob header and raw bytes with the provider object format.
+fn git_blob_oid(bytes: &[u8]) -> String {
     let mut digest = DigestContext::new(&SHA1_FOR_LEGACY_USE_ONLY);
     digest.update(format!("blob {}\0", bytes.len()).as_bytes());
     digest.update(bytes);
-    let oid: String = digest
+    digest
         .finish()
         .as_ref()
         .iter()
         .map(|b| format!("{b:02x}"))
-        .collect();
+        .collect()
+}
+
+// GitHub returns text for complete UTF-8 blobs. Check the Git object identity
+// before exposing those bytes through the same cache used by Contents.
+// verus-boundary 3ffa2fb9492212c33284395c0e60521f4e5373703e058ca07f1ec3fbb520e7c8 Hashes GitHub Blob text with its Git object header and calls workspace_blob_usable on the tree entry and digest evidence.
+fn workspace_blob<'a>(entry: &'a Value, path: &str) -> Option<&'a [u8]> {
+    let blob = &entry["object"];
+    let bytes = blob["text"].as_str()?.as_bytes();
     crate::repository_policy::workspace_blob_usable(
         entry["path"] == path,
         entry["mode"].as_u64()?,
         blob["isBinary"] == false && blob["isTruncated"] == false,
         bytes.len(),
         blob["byteSize"] == bytes.len(),
-        blob["oid"] == oid,
+        blob["oid"] == git_blob_oid(bytes),
     )
     .then_some(bytes)
 }

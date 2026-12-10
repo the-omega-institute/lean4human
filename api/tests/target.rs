@@ -64,6 +64,7 @@ pub(crate) struct TargetMock {
     readback_delays: VecDeque<Duration>,
     unrelated_readback: bool,
     changed_readback_target: bool,
+    preparation_contents_reads: usize,
     pub(crate) lose_correction_response: bool,
     correction_message: Option<String>,
     correction_paths: Vec<String>,
@@ -93,6 +94,8 @@ pub(crate) struct TargetMock {
     pub(crate) source_commit_reads: usize,
     changed_review_actor: bool,
     review_head: String,
+    review_packet_queries: usize,
+    review_packet_contents_gets: usize,
     review_pull: bool,
     review_draft: bool,
     pub(crate) stale_bound_pull: bool,
@@ -458,17 +461,20 @@ impl TargetMock {
                 .unwrap()
                 .contains("query WorkspaceFiles("));
             let revision = input["variables"]["revision"].as_str().unwrap();
-            assert_eq!(
-                input["variables"],
-                json!({"owner":"lean4human","name":name,"revision":revision,
-                "registry":REGISTRY,"root":ANSWERS[0],"engineering":ANSWERS[1]})
+            let vars = &input["variables"];
+            assert_eq!(vars["owner"], "lean4human");
+            assert_eq!(vars["name"], name.as_str());
+            let paths = ["first", "second", "third"].map(|alias| vars[alias].as_str().unwrap());
+            assert!(
+                paths == [REGISTRY, ANSWERS[0], ANSWERS[1]]
+                    || paths == [PROPOSAL, AUDIT, TARGET]
+                    || paths == [TARGET, PROPOSAL, AUDIT]
             );
+            if paths == [PROPOSAL, AUDIT, TARGET] {
+                self.review_packet_queries += 1;
+            }
             let mut commit = json!({"oid":revision});
-            for (alias, path) in [
-                ("registry", REGISTRY),
-                ("root", ANSWERS[0]),
-                ("engineering", ANSWERS[1]),
-            ] {
+            for (alias, path) in ["first", "second", "third"].into_iter().zip(paths) {
                 let Some(bytes) = self.contents_at(path, revision) else {
                     continue;
                 };
@@ -907,19 +913,47 @@ impl TargetMock {
                     }
                 }
             }
-            return Json(
-                json!({"sha":tree,"truncated":false,"tree":files.into_iter().map(
-                |(path,(mode,kind))| json!({"path":path,"mode":mode,"type":kind})
-            ).collect::<Vec<_>>()}),
-            )
-            .into_response();
+            let revision = if initial {
+                INITIAL_COMMIT
+            } else if tree == BACKFILLED_TREE {
+                BACKFILLED
+            } else {
+                self.head()
+            };
+            let entries = files
+                .into_iter()
+                .map(|(path, (mode, kind))| {
+                    let oid = if kind == "blob" {
+                        let bytes = self.contents_at(path, revision).unwrap();
+                        let header = format!("blob {}\0", bytes.len());
+                        let object = [header.as_bytes(), &bytes].concat();
+                        ring::digest::digest(&ring::digest::SHA1_FOR_LEGACY_USE_ONLY, &object)
+                            .as_ref()
+                            .iter()
+                            .map(|byte| format!("{byte:02x}"))
+                            .collect()
+                    } else {
+                        PINNED_TREE.to_owned()
+                    };
+                    json!({"path":path,"mode":mode,"type":kind,"sha":oid})
+                })
+                .collect::<Vec<_>>();
+            return Json(json!({"sha":tree,"truncated":false,"tree":entries})).into_response();
         }
         if let Some(file) = path.strip_prefix("contents/") {
+            if matches!(file, INPUT_LEAN | INPUT_README) {
+                self.preparation_contents_reads += 1;
+            }
             assert!(matches!(
                 auth,
                 "Bearer mock-installation-token" | "Bearer mock-target-read-token"
             ));
             let revision = query.unwrap().strip_prefix("ref=").unwrap();
+            if matches!(revision, REVIEW_PACKET | REVIEW_CANDIDATE)
+                && matches!(file, PROPOSAL | AUDIT)
+            {
+                self.review_packet_contents_gets += 1;
+            }
             let content = self.contents_at(file, revision);
             return match content {
                 Some(bytes) => Json(json!({"type":"file","path":file,"encoding":"base64","size":bytes.len(),"content":STANDARD.encode(bytes)})).into_response(),
@@ -1137,6 +1171,8 @@ async fn reviewed_publication_recovers_branch_and_merge_and_verifies_the_candida
         let mut mock = fixture.mock.lock().await;
         assert_eq!(mock.target.review_head, REVIEW_CANDIDATE);
         assert!(mock.target.review_draft);
+        assert_eq!(mock.target.review_packet_queries, 1);
+        assert_eq!(mock.target.review_packet_contents_gets, 0);
         mock.target.stale_bound_pull = false;
         mock.target.lose_ready_response = true;
     }
@@ -1250,6 +1286,7 @@ async fn registered_target_recovers_lost_receipt_and_rejects_changed_lean() {
     {
         let mut mock = fixture.mock.lock().await;
         mock.target.assert_registered(LEAN);
+        assert_eq!(mock.target.preparation_contents_reads, 0);
         assert_eq!(mock.target.mutations, 2);
         let manifest: Value = serde_json::from_slice(&mock.target.rebound[REGISTRY]).unwrap();
         assert_eq!(manifest["targets"][ID]["kind"], "written-result");

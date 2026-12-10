@@ -1502,7 +1502,7 @@ impl<'a> ReadSession<'a> {
         Some(self.files.lock().unwrap().entry(key).or_default().clone())
     }
 
-    // verus-boundary f6301cee66d1643c909bfa63e2938c23b8fc0260729325f04e672ddd7c309a44 Sends the scoped GitHub GraphQL query and applies workspace_commit_matches to its immutable repository and commit evidence.
+    // verus-boundary ca3b42b3548e3e2cfb5c688136dabf61f786816b010b6c2f44ae264ce4a47455 Sends the scoped GitHub GraphQL query and applies workspace_commit_matches to its immutable repository and commit evidence.
     pub(super) async fn workspace_files(
         &self,
         repo: &Repository,
@@ -1512,11 +1512,11 @@ impl<'a> ReadSession<'a> {
         let code = FailureCode::TargetReadUnavailable;
         let (owner, name) = repo.full_name.split_once('/').ok_or(code)?;
         let query = "query WorkspaceFiles($owner:String!, $name:String!, $revision:GitObjectID!,
-                       $registry:String!, $root:String!, $engineering:String!) {
+                       $first:String!, $second:String!, $third:String!) {
           rateLimit { cost }
           repository(owner:$owner, name:$name) { fullDatabaseId object(oid:$revision) {
-            ... on Commit { oid registry:file(path:$registry) { ...WorkspaceEntry }
-              root:file(path:$root) { ...WorkspaceEntry } engineering:file(path:$engineering) { ...WorkspaceEntry } }
+            ... on Commit { oid first:file(path:$first) { ...WorkspaceEntry }
+              second:file(path:$second) { ...WorkspaceEntry } third:file(path:$third) { ...WorkspaceEntry } }
           } }
         } fragment WorkspaceEntry on TreeEntry { path mode object {
           ... on Blob { oid byteSize isBinary isTruncated text } } }";
@@ -1526,7 +1526,7 @@ impl<'a> ReadSession<'a> {
             .bearer_auth(&self.token)
             .json(&json!({"query":query,"variables":{
                 "owner":owner,"name":name,"revision":revision,
-                "registry":paths[0],"root":paths[1],"engineering":paths[2]
+                "first":paths[0],"second":paths[1],"third":paths[2]
             }}));
         // A GraphQL-only failure can recover through Contents. The fresh core
         // admission below observes any installation-wide deadline before I/O.

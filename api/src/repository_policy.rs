@@ -174,7 +174,7 @@ pub(crate) fn review_wait_candidate(
     registered && saved_pull == pull && base && head
 }
 
-/// The elected Mongo worker owns every deadline for a bound review. Unscheduled papers proceed.
+/// Ordinary paper delivery waits for a bound review. Callbacks and explicit recovery may proceed.
 #[cfg_attr(verus_keep_ghost, verus_spec(hold => ensures
     hold == (paper_delivery && same_review),
 ))]
@@ -909,6 +909,27 @@ pub(crate) fn asset_redirect(origin: bool, username: bool, password: bool) -> bo
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (!already_found && blob && regular)))]
 pub(crate) fn regular_blob(already_found: bool, blob: bool, regular: bool) -> bool {
     !already_found && blob && regular
+}
+
+/// Whether preparing this path needs a write. Only the original manuscript may be replaced.
+#[cfg_attr(verus_keep_ghost, verus_spec(write => ensures
+    write == if !present { Some(true) } else if expected { Some(false) }
+             else if original_manuscript { Some(true) } else { None }
+))]
+pub(crate) fn publication_blob_write(
+    present: bool,
+    expected: bool,
+    original_manuscript: bool,
+) -> Option<bool> {
+    if !present {
+        Some(true)
+    } else if expected {
+        Some(false)
+    } else if original_manuscript {
+        Some(true)
+    } else {
+        None
+    }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (tree && directory)))]
