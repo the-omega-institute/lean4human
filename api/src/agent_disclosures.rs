@@ -1,86 +1,334 @@
-//! Private, author-reported agent participation, independently of the contribution it describes.
+//! Private author declarations attached to an authenticated business submission.
 use super::*;
-use crate::catalog_policy::portal::{disclosure_input, disclosure_write, DisclosureWrite};
-use axum::{extract::Path, http::Method};
-use mongodb::bson::{doc, serialize_to_document, Document};
+use axum::{
+    body::{to_bytes, Body},
+    extract::{MatchedPath, Path, Request},
+    http::Method,
+    middleware::Next,
+};
+use mongodb::bson::{doc, serialize_to_bson, Document};
 use serde::{Deserialize, Serialize};
+use tokio::sync::OnceCell;
 use utoipa::{OpenApi, ToSchema};
+use uuid::Uuid;
 
 const INVALID: ApiError = ApiError(StatusCode::BAD_REQUEST, "invalid_agent_disclosure");
-const STALE: ApiError = ApiError(StatusCode::CONFLICT, "agent_disclosure_changed");
 const BAD_RECORD: ApiError = ApiError(StatusCode::SERVICE_UNAVAILABLE, "invalid_disclosure_record");
 
-#[derive(Debug, Deserialize, PartialEq, Serialize, ToSchema)]
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 struct AgentWork {
-    #[schema(min_length = 1, max_length = 128)]
+    #[schema(min_length = 1, max_length = 32)]
     tool: String,
-    /// The reported model name or runtime alias. Use "unknown" when unavailable.
-    #[schema(min_length = 1, max_length = 128)]
+    /// Actual model identifier supplied by the runtime or invocation configuration.
+    #[schema(min_length = 1, max_length = 64)]
     model: String,
-    /// What this agent actually contributed.
-    #[schema(min_length = 1, max_length = 256)]
+    #[schema(min_length = 1, max_length = 80)]
     role: String,
 }
-
-#[derive(Debug, Deserialize, PartialEq, Serialize, ToSchema)]
-struct Declaration {
-    /// An extensible area slug, for example paper-review, discussion or proof-pr.
-    #[schema(pattern = "^[a-z][a-z0-9-]{0,63}$")]
-    area: String,
-    /// Minimal object identifier in this area, supplied by the author.
-    #[schema(min_length = 1, max_length = 256)]
-    reference: String,
+#[derive(Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+struct InlineAgentDisclosure {
     #[schema(min_items = 1, max_items = 32)]
     agents: Vec<AgentWork>,
 }
-
-#[derive(Deserialize, ToSchema)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-struct DisclosureEdit {
-    /// Use zero to create, then use the revision returned by this receipt.
-    expected_revision: i64,
-    #[serde(flatten)]
-    declaration: Declaration,
-}
-
-#[derive(Serialize, Deserialize, ToSchema)]
+#[derive(Deserialize, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
 struct DisclosureReceipt {
     id: String,
     revision: i64,
-    #[serde(flatten)]
-    declaration: Declaration,
+    area: String,
+    reference: String,
+    agents: Vec<AgentWork>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    outcome: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    http_status: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    object_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    request_digest: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    response_digest: Option<String>,
 }
 
-// verus-boundary d85176b0e56ba35028b9cea24ca4fc362662c48fa79936b334530df580a1c70c Counts Unicode scalars and control characters for the verified text boundary.
-fn single_line(value: &str, limit: usize) -> bool {
-    crate::publication_policy::paper_workflow::text(
+// verus-boundary d41b4f12fbb1fc648542458f76d0baa6388b550a3f7eb341d53560f6ff52847f Decodes Unicode scalar and placeholder observations for the verified inline_field predicate.
+fn field(value: &str, limit: usize, model: bool) -> bool {
+    let placeholder = model
+        && matches!(
+            value.trim().to_lowercase().as_str(),
+            "unknown"
+                | "unknow"
+                | "未知"
+                | "未知模型"
+                | "不详"
+                | "unknown model"
+                | "model unknown"
+                | "n/a"
+                | "na"
+                | "none"
+                | "null"
+                | "unspecified"
+                | "unavailable"
+                | "auto"
+                | "default"
+                | "tbd"
+                | "?"
+                | "-"
+        );
+    crate::catalog_policy::portal::inline_field(
         value.chars().count(),
         limit,
         !value.trim().is_empty(),
-        value.chars().any(char::is_control),
+        !value.chars().any(char::is_control),
+        placeholder,
     )
 }
 
-// verus-boundary 8c21815a00defd04d8019881f3330d40b141fc157282fb63615ac8ee07b72648 Measures the submitted strings and rows and applies valid_identifier, text and disclosure_input.
-fn validate(edit: &DisclosureEdit) -> Result<()> {
-    let data = &edit.declaration;
-    let rows_valid = data.agents.iter().all(|entry| {
-        single_line(&entry.tool, 128)
-            && single_line(&entry.model, 128)
-            && single_line(&entry.role, 256)
+// verus-boundary 1469f6f07c3555b5b49aedd09d8dd37031b8822e01ef43c43d965648c99d50a8 Checks the decoded JSON through inline_roster and inline_field and returns field-specific HTTP diagnostics.
+fn roster(value: Option<Value>) -> Result<InlineAgentDisclosure> {
+    let raw = value.ok_or(invalid("agent_disclosure_required"))?;
+    let entries = raw
+        .get("agents")
+        .and_then(Value::as_array)
+        .ok_or(invalid("agent_disclosure_agents_required"))?;
+    if !crate::catalog_policy::portal::inline_roster(entries.len()) {
+        return Err(invalid("agent_disclosure_agents_count"));
+    }
+    for entry in entries {
+        for (key, limit, diagnostic) in [
+            ("tool", 32, "agent_disclosure_invalid_tool"),
+            ("model", 64, "agent_disclosure_real_model_required"),
+            ("role", 80, "agent_disclosure_invalid_role"),
+        ] {
+            if !entry
+                .get(key)
+                .and_then(Value::as_str)
+                .is_some_and(|raw| field(raw, limit, key == "model"))
+            {
+                return Err(invalid(diagnostic));
+            }
+        }
+    }
+    serde_json::from_value(raw).map_err(|_| INVALID)
+}
+
+struct Submission {
+    id: String,
+    area: String,
+    path: String,
+    digest: String,
+    declaration: Result<InlineAgentDisclosure>,
+    key: OnceCell<Document>,
+}
+// The original authentication helpers receive the HTTP headers. This server-only handle
+// links them to the active submission while their existing credential check runs once.
+const REQUEST_CONTEXT: &str = "x-l4h-internal-disclosure";
+#[derive(Default)]
+pub(crate) struct Requests(std::sync::Mutex<HashMap<String, Arc<Submission>>>);
+struct Active<'a> {
+    requests: &'a Requests,
+    id: &'a str,
+}
+impl Drop for Active<'_> {
+    // verus-boundary 18052d61dcc3eb482fec9941f909496ee4aeb6709a5f56b7bd9edc292b36247b Removes the request-scoped authentication handle when Axum completes or cancels the request.
+    fn drop(&mut self) {
+        self.requests
+            .0
+            .lock()
+            .expect("disclosure requests")
+            .remove(self.id);
+    }
+}
+
+/// Called by the original operation's authentication path before its first business write.
+// verus-boundary 15fad3a401853a7f52b7d5be2cd7e1d9061d4f3b1c00f147b5d05fac782eede4 Finds the active HTTP request and inserts its private MongoDB envelope under the verified issuer and subject before dispatching the business effect.
+pub(crate) async fn authenticated(
+    app: &App,
+    headers: &HeaderMap,
+    issuer: &str,
+    subject: &str,
+) -> Result<()> {
+    let Some(handle) = headers.get(REQUEST_CONTEXT) else {
+        return Ok(());
+    };
+    let submission = app
+        .disclosure_requests
+        .0
+        .lock()
+        .expect("disclosure requests")
+        .get(handle.to_str().map_err(|_| BAD_RECORD)?)
+        .cloned()
+        .ok_or(BAD_RECORD)?;
+    let declared = submission.declaration.as_ref().map_err(|e| *e)?;
+    let key = doc! {"owner": auth::sha256(&json!([issuer,subject]).to_string()), "receipt": &submission.id};
+    let stored = submission.key.get_or_try_init(|| async {
+        app.store.durable_collection("agentDisclosures").insert_one(doc!{
+            "_id": &key, "id": &submission.id, "revision": 1i64, "area": &submission.area,
+            "reference": &submission.path, "requestDigest": &submission.digest,
+            "outcome":"submitted", "agents":serialize_to_bson(&declared.agents).map_err(|_| BAD_RECORD)?
+        }).await?;
+        Ok::<Document,ApiError>(key.clone())
+    }).await?;
+    if stored != &key {
+        return Err(DENIED);
+    }
+    Ok(())
+}
+
+// verus-boundary 08a2638c3363ac5597e5c359e77f375f1de6b196d348e703f20968d71c6e1e47 Formats the SHA-256 digest of the actual HTTP bytes.
+fn digest(bytes: &[u8]) -> String {
+    ring::digest::digest(&ring::digest::SHA256, bytes)
+        .as_ref()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+// verus-boundary b7720f2d6094b9467c45503c932b13b0745b8399fc8cd5efc81ac142453a1b37 Reads the original JSON or empty business response, records its status and digest against the saved request, then returns its original body.
+async fn complete(app: &App, key: &Document, id: &str, response: Response) -> Response {
+    let (mut parts, body) = response.into_parts();
+    parts
+        .headers
+        .insert("x-agent-disclosure-id", id.parse().expect("server UUID"));
+    // These mutation handlers produce finite JSON or an empty success response.
+    let body = match to_bytes(body, usize::MAX).await {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            return Response::from_parts(
+                parts,
+                Body::from_stream(futures_util::stream::once(async move {
+                    Err::<axum::body::Bytes, _>(error)
+                })),
+            )
+        }
+    };
+    let mut result = doc! {"httpStatus": i32::from(parts.status.as_u16()), "responseDigest": digest(&body),
+    "outcome": if parts.status.is_success() {"accepted"} else {"failed"}};
+    if parts.status.is_success() {
+        if let Ok(value) = serde_json::from_slice::<Value>(&body) {
+            for pointer in [
+                "/id",
+                "/assignmentId",
+                "/paperId",
+                "/problemId",
+                "/thread/id",
+                "/comment/id",
+                "/problem/id",
+                "/submission/id",
+            ] {
+                if let Some(id) = value.pointer(pointer).and_then(Value::as_str) {
+                    result.insert("objectId", id);
+                    break;
+                }
+            }
+        }
+    }
+    if app
+        .store
+        .durable_collection("agentDisclosures")
+        .update_one(doc! {"_id":key}, doc! {"$set":result})
+        .await
+        .is_err()
+    {
+        // The submission was saved before dispatch. Preserve the original operation's outcome.
+        parts
+            .headers
+            .insert("x-agent-disclosure-status", "submitted".parse().unwrap());
+        tracing::warn!(event = "agent_disclosure_outcome_pending", request_id = id);
+    }
+    Response::from_parts(parts, Body::from(body))
+}
+
+// verus-boundary 6b1d334b38bfa4bb66c1bf616e3d060918eb4de2d6fb126828ab41be7d526c54 Strips the server-only handle from incoming headers, decodes the inline HTTP envelope, scopes its authenticated MongoDB write and returns the business response.
+pub(super) async fn submission(State(app): State<App>, mut req: Request, next: Next) -> Response {
+    req.headers_mut().remove(REQUEST_CONTEXT);
+    let method = req.method().clone();
+    let template = req
+        .extensions()
+        .get::<MatchedPath>()
+        .map(MatchedPath::as_str)
+        .unwrap_or_default();
+    let community = template.starts_with("/api/v1/")
+        && !template.starts_with("/api/v1/account/agent-disclosures/");
+    if !config_policy::agent_submission_operation(
+        community,
+        matches!(
+            method,
+            Method::POST | Method::PUT | Method::PATCH | Method::DELETE
+        ),
+    ) {
+        return next.run(req).await;
+    }
+    let area = format!("{method} {template}");
+    let machine = auth::proxy_request(req.headers());
+    let (mut parts, body) = req.into_parts();
+    let bytes = match to_bytes(body, 2 * 1024 * 1024).await {
+        Ok(bytes) => bytes,
+        Err(_) => return StatusCode::PAYLOAD_TOO_LARGE.into_response(),
+    };
+    let mut json = serde_json::from_slice::<Value>(&bytes).ok();
+    let supplied = json
+        .as_mut()
+        .and_then(Value::as_object_mut)
+        .and_then(|m| m.remove("agentDisclosure"));
+    if !machine && supplied.is_none() {
+        return next
+            .run(Request::from_parts(parts, Body::from(bytes)))
+            .await;
+    }
+    let business = if supplied.is_some() {
+        axum::body::Bytes::from(serde_json::to_vec(&json).expect("JSON document"))
+    } else {
+        bytes
+    };
+    let id = parts
+        .extensions
+        .get::<Uuid>()
+        .copied()
+        .unwrap_or_else(Uuid::new_v4)
+        .to_string();
+    let submission = Arc::new(Submission {
+        id,
+        area,
+        path: parts.uri.path().into(),
+        digest: digest(&business),
+        declaration: roster(supplied),
+        key: OnceCell::new(),
     });
-    disclosure_input(
-        config_policy::valid_identifier(data.area.as_bytes(), true),
-        single_line(&data.reference, 256),
-        rows_valid,
-        data.agents.len(),
-        edit.expected_revision,
-    )
-    .then_some(())
-    .ok_or(INVALID)
+    parts.headers.remove(axum::http::header::CONTENT_LENGTH);
+    parts
+        .headers
+        .insert(REQUEST_CONTEXT, submission.id.parse().expect("server UUID"));
+    app.disclosure_requests
+        .0
+        .lock()
+        .expect("disclosure requests")
+        .insert(submission.id.clone(), submission.clone());
+    let _active = Active {
+        requests: &app.disclosure_requests,
+        id: &submission.id,
+    };
+    if !machine {
+        let principal = auth::disclosure_principal(&app, &parts.headers, &method).await;
+        match principal {
+            Ok((issuer, subject)) => {
+                if let Err(error) = authenticated(&app, &parts.headers, &issuer, &subject).await {
+                    return error.into_response();
+                }
+            }
+            Err(error) => return error.into_response(),
+        }
+    }
+    let response = next
+        .run(Request::from_parts(parts, Body::from(business)))
+        .await;
+    if let Some(key) = submission.key.get() {
+        complete(&app, key, &submission.id, response).await
+    } else {
+        response
+    }
 }
-
 // verus-boundary 76eabdf0ac8334644f000fc1b6a5ce803b9237b2ce5383785dc02a6a3216ba6c Authenticates the HTTP channel, decodes the canonical UUIDv4 and constructs the owner-scoped MongoDB key.
 async fn record_key(app: &App, headers: &HeaderMap, method: &Method, id: &str) -> Result<Document> {
     let (issuer, subject) = auth::disclosure_principal(app, headers, method).await?;
@@ -120,93 +368,14 @@ async fn read(State(app): State<App>, headers: HeaderMap, Path(id): Path<String>
     ([(axum::http::header::CACHE_CONTROL, "no-store")], reply).into_response()
 }
 
-// verus-boundary 962a1f7186ebef43d10bc2cb17a42324d8cf70ebd1d2bcb1ee55c55da252278a Applies disclosure_write to the saved revision and current content, executes the conditional MongoDB write and reconciles its receipt.
-async fn store(
-    app: &App,
-    key: Document,
-    id: String,
-    edit: DisclosureEdit,
-) -> Result<DisclosureReceipt> {
-    validate(&edit)?;
-    let prior = load(app, &key).await?;
-    let stored_revision = prior.as_ref().map_or(0, |receipt| receipt.revision);
-    let same = prior
-        .as_ref()
-        .is_some_and(|receipt| receipt.declaration == edit.declaration);
-    match disclosure_write(edit.expected_revision, stored_revision, same) {
-        DisclosureWrite::Replay => return prior.ok_or(BAD_RECORD),
-        DisclosureWrite::Conflict => return Err(STALE),
-        DisclosureWrite::Advance => {}
-    }
-
-    let receipt = DisclosureReceipt {
-        id,
-        revision: stored_revision.checked_add(1).ok_or(BAD_RECORD)?,
-        declaration: edit.declaration,
-    };
-    let mut document = serialize_to_document(&receipt).map_err(|_| BAD_RECORD)?;
-    document.insert("_id", &key);
-    let coll = app.store.durable_collection("agentDisclosures");
-    let applied = if prior.is_some() {
-        coll.replace_one(doc! {"_id": &key, "revision": stored_revision}, document)
-            .await?
-            .matched_count
-            == 1
-    } else {
-        match coll.insert_one(document).await {
-            Ok(_) => true,
-            Err(error) if store::duplicate_key(&error) => false,
-            Err(error) => return Err(error.into()),
-        }
-    };
-    if applied {
-        return Ok(receipt);
-    }
-    // An identical concurrent writer may have won the same revision.
-    let winner = load(app, &key).await?.ok_or(STALE)?;
-    match disclosure_write(
-        edit.expected_revision,
-        winner.revision,
-        winner.declaration == receipt.declaration,
-    ) {
-        DisclosureWrite::Replay => Ok(winner),
-        _ => Err(STALE),
-    }
-}
-
-/// Privately record or correct the tools, models and roles used for any Agent contribution.
-/// Retain the same receipt ID across retries. This is an author declaration about the reference.
-#[utoipa::path(put, path="/api/v1/account/agent-disclosures/{id}", operation_id="saveAgentDisclosure",
-    params(("id"=String, Path, description="Generate one lowercase UUIDv4 per contribution and retain it for retries and corrections")),
-    request_body=DisclosureEdit, security(("BrowserSession"=[]),("NyxIDProxy"=[]),("NyxIDServiceAccount"=[])),
-    responses((status=200, body=DisclosureReceipt,description="Saved private self-report or identical replay"),
-        (status=400,description="Invalid declaration"),(status=409,description="Different declaration already saved for this revision")))]
-// verus-boundary 0522c130ea64ebd33eaf894fe5d8f1d2083b87d6992c782ad764f2baf358a5c3 Authenticates the private writer, persists the declaration and marks the HTTP response no-store.
-async fn save(
-    State(app): State<App>,
-    headers: HeaderMap,
-    Path(id): Path<String>,
-    Json(edit): Json<DisclosureEdit>,
-) -> Response {
-    let reply: Result<_> = async {
-        let key = record_key(&app, &headers, &Method::PUT, &id).await?;
-        Ok(Json(store(&app, key, id, edit).await?))
-    }
-    .await;
-    ([(axum::http::header::CACHE_CONTROL, "no-store")], reply).into_response()
-}
-
-// verus-boundary d7ebdd0e494dadf80f545157f13310dd73f80cbdac72d0dc4481bef795034e58 Registers the disclosure read and write handlers with the Axum router.
+// verus-boundary 747f5f71d07fcf8266b1415378a23873d5ba4d84ef2c22d7820b9c3937c6496d Registers the private read-only receipt route with the Axum router.
 pub(super) fn routes() -> Router<App> {
-    Router::new().route(
-        "/api/v1/account/agent-disclosures/{id}",
-        get(read).put(save),
-    )
+    Router::new().route("/api/v1/account/agent-disclosures/{id}", get(read))
 }
 
 #[derive(OpenApi)]
 #[openapi(
-    paths(read, save),
-    components(schemas(AgentWork, Declaration, DisclosureEdit, DisclosureReceipt))
+    paths(read),
+    components(schemas(AgentWork, InlineAgentDisclosure, DisclosureReceipt))
 )]
 pub(super) struct DisclosureCatalog;

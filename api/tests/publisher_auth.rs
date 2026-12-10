@@ -248,26 +248,16 @@ async fn organization_service_account_grant_and_revocation() {
         "permissions": ["release.approve"],
     });
     let machine = bearer(&claims);
-    // The same service subject can report its own role using the site's existing token.
-    let disclosure = "/api/v1/account/agent-disclosures/2ea2e179-b07e-41da-8cca-811ac93873fd";
-    let declaration = json!({"expectedRevision":0,"area":"publication","reference":"request one",
-        "agents":[{"tool":"integration","model":"unknown","role":"prepare the draft"}]});
-    let saved = expect(&app, M::PUT, disclosure, &machine, declaration, 200).await;
-    assert_eq!(saved["revision"], 1);
-    assert_eq!(
-        expect(&app, M::GET, disclosure, &machine, Value::Null, 200).await,
-        saved
-    );
-    expect(
+    let (status, _, error) = crate::test_http::raw_call(
         &app,
-        M::GET,
-        disclosure,
-        &service_token("unrelated"),
-        Value::Null,
-        403,
+        M::POST,
+        PROBLEMS,
+        service_token("problem.edit"),
+        fixture("Draft"),
     )
     .await;
-    expect(&app, M::GET, disclosure, &admin, Value::Null, 404).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(error["error"], "agent_disclosure_required");
     let mut content = fixture("Displacement");
     content["tags"] = json!([form_tag("other")]);
     content["statementSlug"] = json!("Displacement");
