@@ -98,6 +98,7 @@ pub(crate) struct TargetMock {
     review_head: String,
     review_packet_queries: usize,
     review_packet_contents_gets: usize,
+    pub(crate) review_base_map_readbacks: Vec<String>,
     review_pull: bool,
     review_draft: bool,
     pub(crate) stale_bound_pull: bool,
@@ -974,6 +975,13 @@ impl TargetMock {
                 "Bearer mock-installation-token" | "Bearer mock-target-read-token"
             ));
             let revision = query.unwrap().strip_prefix("ref=").unwrap();
+            if file == FILEMAP
+                && self.review_pull
+                && self.review_head == REVIEW_PACKET
+                && matches!(revision, BACKFILLED | REVIEW_ADVANCED)
+            {
+                self.review_base_map_readbacks.push(revision.to_owned());
+            }
             if matches!(revision, REVIEW_PACKET | REVIEW_CANDIDATE)
                 && matches!(file, PROPOSAL | AUDIT)
             {
@@ -1196,6 +1204,7 @@ async fn reviewed_publication_recovers_branch_and_merge_and_verifies_the_candida
         let mut mock = fixture.mock.lock().await;
         assert_eq!(mock.target.review_head, REVIEW_CANDIDATE);
         assert!(mock.target.review_draft);
+        assert_eq!(mock.target.review_base_map_readbacks, [REVIEW_ADVANCED]);
         assert_eq!(mock.target.review_packet_queries, 1);
         assert_eq!(mock.target.review_packet_contents_gets, 0);
         mock.target.stale_bound_pull = false;
@@ -1225,10 +1234,23 @@ async fn reviewed_publication_recovers_branch_and_merge_and_verifies_the_candida
     assert!(original_target.is_none());
     let status = fixture.service().resume(fixture.id).await.unwrap();
     assert_eq!(failure(&status), FailureCode::TargetAdmissionConflict);
-    {
+    let original_map = {
         let mut mock = fixture.mock.lock().await;
         assert!(mock.target.admitted.is_empty());
         mock.target.review_files.remove(TARGET);
+        mock.target
+            .review_files
+            .insert(FILEMAP.into(), b"substituted".to_vec())
+            .unwrap()
+    };
+    let status = fixture.service().resume(fixture.id).await.unwrap();
+    assert_eq!(failure(&status), FailureCode::TargetAdmissionConflict);
+    {
+        let mut mock = fixture.mock.lock().await;
+        assert!(mock.target.admitted.is_empty());
+        mock.target
+            .review_files
+            .insert(FILEMAP.into(), original_map);
         mock.target.changed_review_actor = true;
     }
     let status = fixture.service().resume(fixture.id).await.unwrap();
