@@ -28,6 +28,8 @@
   "source": "题目出处",
   "form": "原文表述",
   "collection": "专题",
+  "unansweredOriginals": "未收录解答的猜想与开放问题",
+  "noLiteratureSolution": "未收录文献解答",
   "classicProblems": "经典名题",
   "paperQuestions": "论文提出的问题",
   "add": "添加",

@@ -211,6 +211,7 @@ impl From<Option<ProofVerdict>> for ProofStatus {
 struct Browse {
     locale: &'static str,
     query: String,
+    without_literature_solution: bool,
     tags: TagFilters,
     direction: policy::Direction,
     before: Option<String>,
@@ -367,11 +368,12 @@ impl TagFilters {
 }
 
 impl Browse {
-    // verus-boundary 332c4f6f50df3b5b0e0c3214700baed2f666c92170465c50773b8553bdac1edb Decode the catalog query and apply page_limit, direction and default_unproved before executing it.
+    // verus-boundary b55cccd306788a62f445b6adb115d036c95a690fe61e2751734435ebcc30ab4e Decode the catalog query and apply page_limit, direction and default_unproved before executing it.
     fn parse(raw: Option<&str>) -> Result<Self> {
         let mut browse = Self {
             locale: &LOCALES.default_locale,
             query: String::new(),
+            without_literature_solution: false,
             tags: TagFilters::default(),
             direction: policy::Direction::Initial,
             before: None,
@@ -391,6 +393,9 @@ impl Browse {
             }
             match key.as_ref() {
                 "locale" => browse.locale = registered_locale(&value).ok_or(INVALID_QUERY)?,
+                "literatureSolution" if value == "unrecorded" => {
+                    browse.without_literature_solution = true
+                }
                 "q" => browse.query = bounded(&value, 120)?.to_owned(),
                 "before" | "after" if crate::problem_ids::valid(&value) => {
                     let cursor = if key == "before" {
@@ -427,9 +432,14 @@ impl Browse {
         Ok(browse)
     }
 
-    // verus-boundary 9414195834274465bb22f9eb0b1276773458a5c70ca156f5f7d85eed94218e2e Translate selected languages, tags and literal search text into BSON filters.
+    // verus-boundary 21c9d5873cf192f964a1071547b88fc409ca072d76db2f3541570f546bcdff2f Encode excluded_solution_roles, selected tags, locale and literal search text as MongoDB predicates.
     fn filter(&self) -> Document {
         let mut filter = published_evidence();
+        if let Some((proof, solution)) =
+            policy::portal::excluded_solution_roles(self.without_literature_solution)
+        {
+            filter.insert("references.role", doc! {"$nin": [proof, solution]});
+        }
         if let Some(keys) = self
             .tags
             .system
@@ -784,6 +794,7 @@ fn summary_projection(locale: &str) -> Document {
         ("background" = Option<String>, Query, description = "Evidence role: written-proof, open-as-of, original-conjecture, prior-solution, or unknown for no recorded role. Combines with status and other filters."),
         ("subject" = Option<Vec<String>>, Query, style = Form, explode = true, description = "Up to eight repeated stable subjectKeys, matched by union. Each key can be up to 192 UTF-8 bytes or 80 Unicode characters."),
         ("tag.status" = Option<Vec<String>>, Query, style = Form, explode = true, description = "Lean result keys: unproved, proved, disproved. Use all alone to select every status."),
+        ("literatureSolution" = Option<String>, Query, description = "Use unrecorded to exclude problems with a written-proof or prior-solution reference. Can be combined with source form, Lean status, search and cursors."),
         ("tag.background" = Option<Vec<String>>, Query, style = Form, explode = true, description = "Literature roles or unknown. Repeated keys in this category match any."),
         ("tag.contribution" = Option<Vec<String>>, Query, style = Form, explode = true, description = "Verified contribution kinds. Repeated keys in this category match any."),
         ("tag.subject" = Option<Vec<String>>, Query, style = Form, explode = true, description = "Repeated subject keys match any within this category. Every selected category must match (up to eight keys total)."),
@@ -796,7 +807,7 @@ fn summary_projection(locale: &str) -> Document {
     ),
     responses((status = 200, description = "Page of published problems matching the requested filters", body = ProblemPage), (status = 400, description = "Invalid catalog query"), (status = 503, description = "Catalog unavailable"))
 )]
-// verus-boundary 71201283fd55a00564176af1693640ac591c6406eb7bb6742fbe1a5fffadf70f Read an indexed MongoDB page of published summaries and produce the verified pagination cursors.
+// verus-boundary f93219177f839b188540dd51a146651778303f81f48c1ee85494f8a10718af78 Read an indexed MongoDB page of published summaries and produce the verified pagination cursors.
 async fn list(State(app): State<App>, RawQuery(raw): RawQuery) -> CatalogResult<Json<ProblemPage>> {
     let browse = Browse::parse(raw.as_deref()).map_err(|e| CatalogFailure::data("query", e))?;
     let collection = app.public_problems.evidence_collection(&app.store).await?;

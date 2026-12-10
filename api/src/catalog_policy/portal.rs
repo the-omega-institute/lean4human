@@ -395,6 +395,18 @@ pub(crate) fn credited_contribution(sha: bool, verdict: bool, repository: bool) 
     sha && verdict && repository
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(roles => ensures
+    roles.is_some() == unrecorded,
+    roles matches Some((proof, solution)) ==> proof == "written-proof" && solution == "prior-solution",
+))]
+pub(crate) fn excluded_solution_roles(unrecorded: bool) -> Option<(&'static str, &'static str)> {
+    if unrecorded {
+        Some(("written-proof", "prior-solution"))
+    } else {
+        None
+    }
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (roles || origin || contribution)))]
 pub(crate) fn public_literature(roles: bool, origin: bool, contribution: bool) -> bool {
     roles || origin || contribution

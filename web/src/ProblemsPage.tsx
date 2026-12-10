@@ -96,13 +96,19 @@ function TagPicker({ locale, filters }: { locale: Locale; filters: ProblemFilter
   const [manualKey, setManualKey] = useState('')
   const manualHref = addTagFilter(locale, filters, { category, key: manualKey })
   const collections = catalogCollections(available)
+  const hasSelection = Boolean(filters.tags.length || filters.literatureSolution)
   const [expanded, setExpanded] = useState(false)
 
   return <div className="catalog-tag-picker">
     <div className="catalog-filter-bar">
       <div className="catalog-selection">
         <h2><ListFilter size={15} aria-hidden="true" />{t.selectedTags}</h2>
-        {filters.tags.length > 0 ? <ul className="catalog-tags">
+        {hasSelection ? <ul className="catalog-tags">
+          {filters.literatureSolution && <li>
+            <a href={catalogHref(locale, { ...filters, literatureSolution: undefined })} aria-label={t.remove.replace('{tag}', t.noLiteratureSolution)}>
+              {t.noLiteratureSolution}<X size={13} aria-hidden="true" />
+            </a>
+          </li>}
           {filters.tags.map(filter => {
             const tag = filter.category === 'legacy'
               ? selectedTag(available.filter(option => editorialCategories.some(group => group === option.category)), filter.key)
@@ -116,12 +122,12 @@ function TagPicker({ locale, filters }: { locale: Locale; filters: ProblemFilter
             </li>
           })}
         </ul> : <span>{t.all}</span>}
-        {filters.tags.length > 0 && <a className="catalog-text-link" href={catalogHref(locale, { ...filters, tags: [] })}>{t.clearTags}</a>}
+        {hasSelection && <a className="catalog-text-link" href={catalogHref(locale, { ...allProblems, q: filters.q })}>{t.clearTags}</a>}
       </div>
-      {collections.length > 0 && <nav className="catalog-shortcuts" aria-label={t.collection}>{collections.map(({ name, tags }) => {
-        const current = tags.length === filters.tags.length && tags.every(tag => filters.tags.some(filter => sameTag(tag, filter)))
-        return <a key={name} href={catalogHref(locale, { ...allProblems, tags })} aria-current={current ? 'true' : undefined}>{t[name]}</a>
-      })}</nav>}
+      <nav className="catalog-shortcuts" aria-label={t.collection}>{collections.map(({ name, tags, literatureSolution }) => {
+        const current = literatureSolution === filters.literatureSolution && tags.length === filters.tags.length && tags.every(tag => filters.tags.some(filter => sameTag(tag, filter)))
+        return <a key={name} href={catalogHref(locale, { q: filters.q, tags, literatureSolution })} aria-current={current ? 'true' : undefined}>{t[name]}</a>
+      })}</nav>
       <button type="button" className="catalog-filter-toggle" aria-expanded={expanded} aria-controls="catalog-filter-drawer"
         onClick={() => setExpanded(open => !open)}>
         <SlidersHorizontal size={15} aria-hidden="true" />{t.filters}<ChevronDown size={15} aria-hidden="true" />
@@ -181,7 +187,7 @@ function CatalogResults({ locale, filters }: { locale: Locale; filters: ProblemF
     </div>
   }
   if (!result.data.problems.length) {
-    const narrowed = Boolean(filters.q || filters.tags.length || filters.before || filters.after)
+    const narrowed = Boolean(filters.q || filters.tags.length || filters.literatureSolution || filters.before || filters.after)
     return <div className="catalog-message" role="status">
       <BookOpen size={24} aria-hidden="true" />
       <h3>{narrowed ? t.noMatches : t.allEmpty}</h3>
