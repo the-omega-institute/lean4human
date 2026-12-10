@@ -102,15 +102,26 @@ pub(in crate::provisioning) fn source_review_branch(
     ))
 }
 
-// verus-boundary 60e9b4f50076a2322a91ee404d9cae469184bb2daf879b542d76e822299269e9 Reads the signed source commit and submits GitHub identity and branch observations to site_review_pull.
+// verus-boundary c8adbe5082b60254c2246e768126b07ac83627cdd625e46ad94e9da51a7a7907 Reads the signed source commit and submits GitHub identity and branch observations to site_review_pull.
 pub(super) async fn verify_site_pull(
     reader: &ReadSession<'_>,
     repo: &Repository,
     pull: &Value,
     review: &SourceReview,
-) -> Result<(), Failure> {
+) -> Result<Value, Failure> {
     let source =
         repository_json(reader, repo, &format!("commits/{}", review.source_revision)).await?;
+    check_site_pull(&source, repo, pull, review)?;
+    Ok(source)
+}
+
+// verus-boundary df88875ad737f3fbdc60fb665828edaffd7ce65f448d1ad6b9282c06fbbef39e Binds the immutable source-commit response to this observed PR using the verified site_review_pull policy.
+fn check_site_pull(
+    source: &Value,
+    repo: &Repository,
+    pull: &Value,
+    review: &SourceReview,
+) -> Result<(), Failure> {
     let actor = positive(&source["author"]["id"])?;
     require(
         crate::repository_policy::site_review_pull(crate::repository_policy::SiteReviewPull {
@@ -235,7 +246,7 @@ async fn maintenance_checked(
 }
 
 /// Returns whether the saved wakeup needs another pass after the PR view catches up.
-// verus-boundary 188a56c5ce9d35ad4ee662e4dce05aba840da2bea583d52e7b3785b64d1b9579 Reconciles Git refs, review files and jobs for a guarded merge, and supplies GitHub PR readback to source_review_merge_readback on 405.
+// verus-boundary a494a1249470b36fa079c16f1c3668c88ebf04fa027331c85d155f1f59752e0b Reconciles Git refs, review files and jobs for a guarded merge, and supplies GitHub PR readback to source_review_merge_readback on 405.
 pub(in crate::provisioning) async fn deliver_source_review(
     session: &Session<'_>,
     reader: &ReadSession<'_>,
@@ -373,7 +384,7 @@ pub(in crate::provisioning) async fn deliver_source_review(
     };
     let path = format!("pulls/{number}");
     let pull = provider_json(request(Method::GET, &path)).await?;
-    verify_site_pull(reader, repo, &pull, review).await?;
+    let source = verify_site_pull(reader, repo, &pull, review).await?;
     if wakeup_head.is_some() && pull["state"] == "closed" {
         return Ok(false);
     }
@@ -456,7 +467,7 @@ pub(in crate::provisioning) async fn deliver_source_review(
         if commit_sha(&updated["head"]["sha"])? != bound_head {
             return Ok(false);
         }
-        verify_site_pull(reader, repo, &updated, review).await?;
+        check_site_pull(&source, repo, &updated, review)?;
         require(
             updated["state"] == "open" && updated["base"]["sha"] == *base,
             ADMISSION,
@@ -523,7 +534,7 @@ pub(in crate::provisioning) async fn deliver_source_review(
                     ),
                     ADMISSION,
                 )?;
-                verify_site_pull(reader, repo, &landed, review).await
+                check_site_pull(&source, repo, &landed, review)
             };
             confirmation.await.map_err(|_| error)?;
             return Ok(false);

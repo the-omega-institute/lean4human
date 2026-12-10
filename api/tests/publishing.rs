@@ -2963,12 +2963,13 @@ async fn admin_publication(scenario: PublicationPath) {
             let rejected = expect(&restarted, M::GET, &path, &h, Value::Null, 200).await;
             assert_eq!(rejected["stage"], "failed");
             assert_eq!(rejected["provisioning"]["httpStatus"], 405);
-            {
+            let reads_before_retry = {
                 let mut mock = github_state.lock().await;
                 assert!(mock.target.original_review_is_open());
                 mock.target.reject_review_merge = false;
                 mock.target.concurrent_review_merge = true;
-            }
+                mock.target.source_commit_reads
+            };
             assert_eq!(deliver(&restarted, &completed, secret).await, 202);
             restarted
                 .problem_provisioner
@@ -2979,7 +2980,9 @@ async fn admin_publication(scenario: PublicationPath) {
             assert_eq!(landed["stage"], "provisioning");
             assert_eq!(landed["provisioning"]["step"], "awaiting_target");
             assert!(landed["provisioning"]["errorCode"].is_null());
-            assert!(!github_state.lock().await.target.original_review_is_open());
+            let mock = github_state.lock().await;
+            assert!(!mock.target.original_review_is_open());
+            assert_eq!(mock.target.source_commit_reads - reads_before_retry, 1);
         }
         github_state.lock().await.target.publish_elaboration();
         assert_eq!(deliver(&restarted, &event, secret).await, 202);

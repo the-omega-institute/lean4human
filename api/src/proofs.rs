@@ -1631,7 +1631,7 @@ async fn merge_attempt(
     ))
 }
 
-// verus-boundary 6f94026b13b4d276eedf848f4cfb2a4efeca87908d133a9906ea26b27ab4e9d7 Acquires a MongoDB merge lock, checks protected GitHub state, sends the guarded merge and records its observed landing.
+// verus-boundary 6ffe33f1c5f0957da728c545771a9df7eddc3e7d6b9fcd7a72ec6dd04fe0f4dc Acquires a MongoDB merge lock, checks protected GitHub state, sends the guarded merge and records its observed landing.
 async fn land_verified_attempt(
     app: &App,
     attempt: &receipt::Attempt<'_>,
@@ -1673,16 +1673,21 @@ async fn land_verified_attempt(
     if active.is_some_and(|active| active.get_str("attemptKey").ok() != Some(key.as_str())) {
         return Err(MERGE_LOCKED);
     }
-    let landed = attempt
-        .landed_merge(access, &evidence)
+    let readback_error = |error| {
+        if active.is_some() {
+            MERGE_UNKNOWN
+        } else {
+            merge_check_error(error)
+        }
+    };
+    let pull = attempt
+        .fetch_pull(access, evidence.number)
         .await
-        .map_err(|error| {
-            if active.is_some() {
-                MERGE_UNKNOWN
-            } else {
-                merge_check_error(error)
-            }
-        })?;
+        .map_err(readback_error)?;
+    let landed = attempt
+        .landed_merge(access, &evidence, &pull)
+        .await
+        .map_err(readback_error)?;
     let lock_matches = active.is_some_and(|lock| {
         lock.get_str("base").ok() == Some(evidence.base.as_str())
             && lock.get_str("head").ok() == Some(evidence.head.as_str())
@@ -1712,7 +1717,13 @@ async fn land_verified_attempt(
     // Complete provider preflight before claiming the one outstanding merge write.
     // The strict base rule and the head SHA on the PUT still bind the prepared request.
     attempt
-        .current_merge_candidate(app, access, &evidence, verdict == receipt::POLICY_UPGRADE)
+        .current_merge_candidate(
+            app,
+            access,
+            &evidence,
+            &pull,
+            verdict == receipt::POLICY_UPGRADE,
+        )
         .await
         .map_err(merge_check_error)?;
     let request = attempt
@@ -1754,8 +1765,12 @@ async fn land_verified_attempt(
         }
         receipt::MergeRequest::Unknown => None,
     };
+    let final_pull = attempt
+        .fetch_pull(access, evidence.number)
+        .await
+        .map_err(|_| MERGE_UNKNOWN)?;
     let merge_commit_sha = attempt
-        .landed_merge(access, &evidence)
+        .landed_merge(access, &evidence, &final_pull)
         .await
         .map_err(|_| MERGE_UNKNOWN)?
         .ok_or(MERGE_UNKNOWN)?;

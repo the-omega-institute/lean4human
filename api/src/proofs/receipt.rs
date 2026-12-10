@@ -198,7 +198,7 @@ impl PullAuthor {
 }
 
 #[derive(Deserialize)]
-struct CanonicalPull {
+pub(super) struct CanonicalPull {
     #[serde(flatten)]
     pull: RunPull,
     user: PullAuthor,
@@ -710,8 +710,8 @@ impl Attempt<'_> {
         Ok((next, None))
     }
 
-    // verus-boundary db25a73a9dc293203684e7f6141310f91526094237428e55478458258587efae Retrieves the numbered GitHub pull and decodes its canonical metadata.
-    async fn fetch_pull(
+    // verus-boundary bac7ed65571ac6bb5e9ca7c38f8dae2502e68a25d267ed630c0c5970e3a4b902 Retrieves the numbered GitHub pull and decodes its canonical metadata.
+    pub(super) async fn fetch_pull(
         &self,
         access: &ProofAccess<'_>,
         number: u64,
@@ -753,7 +753,7 @@ impl Attempt<'_> {
         Ok(())
     }
 
-    // verus-boundary 4849e0fa41b6bc1288d20dcd22ce290f4fdfa5e0e3f7d9e838dca19dae12dcea Writes the merge-evidence status to GitHub for this exact run and commit.
+    // verus-boundary c8c10b2f46d01a06218e94902cc4c6b39152f7c3608222c00dae64edf3c6fea5 Writes the merge-evidence status to GitHub for this exact run and commit.
     pub async fn publish_merge_status(
         &self,
         app: &App,
@@ -762,11 +762,13 @@ impl Attempt<'_> {
         previously_approved: Option<&str>,
     ) -> Verification<String> {
         let evidence = self.merge_evidence(citation)?;
+        let pull = self.fetch_pull(access, evidence.number).await?;
         let merge = self
             .current_merge_candidate(
                 app,
                 access,
                 &evidence,
+                &pull,
                 citation.get_str("verdict").ok() == Some(POLICY_UPGRADE),
             )
             .await?;
@@ -834,12 +836,13 @@ impl Attempt<'_> {
         })
     }
 
-    // verus-boundary cf1560cce11a5b33307689ac3e44e1069154275355a8af72d810cecd02aa9812 Reads the current pull, main ref and candidate commit from GitHub and validates their checked tree.
+    // verus-boundary 20fe59a6f245a3d0fa4994409ebb808c8f051abdb0e136541fd918c985648670 Reads the current pull, main ref and candidate commit from GitHub and validates their checked tree.
     pub(super) async fn current_merge_candidate(
         &self,
         app: &App,
         access: &ProofAccess<'_>,
         evidence: &MergeEvidence,
+        pull: &CanonicalPull,
         policy_upgrade: bool,
     ) -> Verification<String> {
         let MergeEvidence {
@@ -849,8 +852,7 @@ impl Attempt<'_> {
             base,
         } = evidence;
         let (number, head, base) = (*number, head.as_str(), base.as_str());
-        let pull = self.fetch_pull(access, number).await?;
-        topic.check(&pull, self, number, base, head)?;
+        topic.check(pull, self, number, base, head)?;
         let merge = pull.test_merge_sha()?;
         if merge == head || merge == base {
             return Err("merge_candidate_mismatch");
@@ -888,19 +890,19 @@ impl Attempt<'_> {
         Ok(merge.to_owned())
     }
 
-    // verus-boundary bc3ad9790897224646e86983fc2d78447bfdcd2fd5b021342f75017968ca3056 Retrieves GitHub merge and ancestry records and checks the candidate against the captured base and head.
+    // verus-boundary c1bd5a7af2cc54b58c416276c41064cab466e112c8070b48026014da15d62376 Retrieves GitHub merge and ancestry records and checks the candidate against the captured base and head.
     pub(super) async fn landed_merge(
         &self,
         access: &ProofAccess<'_>,
         evidence: &MergeEvidence,
+        canonical: &CanonicalPull,
     ) -> Verification<Option<String>> {
-        let canonical = self.fetch_pull(access, evidence.number).await?;
         if canonical.merged != Some(true) {
             return Ok(None);
         }
         evidence
             .topic
-            .check_identity(&canonical, self, evidence.number, &evidence.head)?;
+            .check_identity(canonical, self, evidence.number, &evidence.head)?;
         let landed = canonical
             .merge_commit_sha
             .as_deref()

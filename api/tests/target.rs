@@ -90,6 +90,7 @@ pub(crate) struct TargetMock {
     lose_merge: bool,
     pub(crate) reject_review_merge: bool,
     pub(crate) concurrent_review_merge: bool,
+    pub(crate) source_commit_reads: usize,
     changed_review_actor: bool,
     review_head: String,
     review_pull: bool,
@@ -787,6 +788,7 @@ impl TargetMock {
             }
         }
         if path == format!("commits/{BOUND}") {
+            self.source_commit_reads += 1;
             return Json(json!({"sha":BOUND,"author":{"type":"Bot","id":85},"commit":{"verification":{"verified":true}}})).into_response();
         }
         if path == format!("commits/{CORRECTION_FENCE}") {
