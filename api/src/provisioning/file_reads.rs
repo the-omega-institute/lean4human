@@ -130,7 +130,7 @@ impl<'a> RedisFile<'a> {
 }
 
 impl FileRoutes {
-    // verus-boundary e3bddd78db083172b5034445f3336c6209a0865b81b77c63763f71d96356d332 Reuse a scoped Redis hit before obtaining the MongoDB placement lease and fill only after this caller actually fetched successful GitHub bytes.
+    // verus-boundary 6d9a4dbcedb9cde3071b8ea8b2a2dcbdb900f71da8a6bb5621d0b016fc37baed Reuse a scoped Redis hit before obtaining the MongoDB placement lease and fill only after this caller actually fetched successful GitHub bytes.
     pub(super) async fn read<F: Future<Output = Contents>>(
         &self,
         key: FileKey,
@@ -148,15 +148,17 @@ impl FileRoutes {
             }
         }
         let mut fetched = false;
-        let origin = async {
-            fetched = true;
-            summer::tracing::info!(event="github_pinned_file_read", source="origin", scope=?key.scope, repository_id=key.repository);
-            fetch.await
-        };
-        let result = match self.owner().await {
-            Ok(owner) => read(owner, key.clone(), origin).await,
-            Err(()) if matches!(key.scope, ReadScope::Proof(_)) => origin.await,
-            Err(()) => Err(FailureCode::TargetReadUnavailable.into()),
+        let result = {
+            let origin = async {
+                fetched = true;
+                summer::tracing::info!(event="github_pinned_file_read", source="origin", scope=?key.scope, repository_id=key.repository);
+                fetch.await
+            };
+            match self.owner().await {
+                Ok(owner) => read(owner, key.clone(), origin).await,
+                Err(()) if matches!(key.scope, ReadScope::Proof(_)) => origin.await,
+                Err(()) => Err(FailureCode::TargetReadUnavailable.into()),
+            }
         };
         if let (true, Some(entry), Ok(bytes)) = (fetched, cache, &result) {
             entry.fill(bytes).await;
