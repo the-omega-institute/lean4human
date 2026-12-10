@@ -197,6 +197,44 @@ async fn paper_execution_preflight_concurrency_recovery_and_target_deduplication
     let (a, _upstream, github) = setup().await;
     let rounds = a.store.db.collection::<Document>("papers");
     let problems = a.store.problems().await.unwrap();
+    let mut old_submission = inventory(STATEMENT);
+    let old_slug = "adding-zero-preserves-n";
+    old_submission["points"][0]["disposition"]["publication"]["statementSlug"] = json!(old_slug);
+    let denied = expect(
+        &a,
+        M::POST,
+        PAPERS,
+        &agent("paper-author", None),
+        old_submission,
+        400,
+    )
+    .await;
+    assert_eq!(denied["error"], "invalid_statement_slug");
+
+    // A previously approved but unnumbered item must be corrected before its first insert.
+    let unnumbered = verified(&a, inventory(STATEMENT)).await;
+    rounds
+        .update_one(
+            doc! {"_id":unnumbered},
+            doc! {"$set":{
+                "points.0.disposition.publication.statementSlug":old_slug
+            }},
+        )
+        .await
+        .unwrap();
+    execute(&a, unnumbered).await.unwrap();
+    let blocked = rounds
+        .find_one(doc! {"_id":unnumbered})
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        blocked.get_str("blockedReason").unwrap(),
+        "invalid_statement_slug"
+    );
+    assert_eq!(blocked.get_str("blockedLocator").unwrap(), "Theorem 1");
+    assert_eq!(problems.count_documents(doc! {}).await.unwrap(), 0);
+
     let missing = verified(&a, inventory(STATEMENT)).await;
     // A verified round from the previous release is runnable on the next worker scan.
     rounds.update_one(doc! {"_id":missing},doc! {"$set":{"executeAfter":DateTime::from_millis(DateTime::now().timestamp_millis()+3_600_000)}}).await.unwrap();
@@ -293,25 +331,37 @@ async fn paper_execution_preflight_concurrency_recovery_and_target_deduplication
         1
     );
 
-    // The insert committed, but the writer lost the reply before adding its receipt.
-    // An editorial title change and a later governance pause must both survive replay.
-    problems
+    // Recreate a historical insert committed under the previous syntax, with no receipt yet.
+    // The editorial change and a later governance pause must both survive exact replay.
+    let original_name = format!(
+        "{}{}",
+        name.strip_suffix("AddingZeroPreservesN").unwrap(),
+        old_slug
+    );
+    problems.update_one(doc! {"problemId":name}, doc! {"$set":{
+        "problemId":&original_name, "statementSlug":old_slug,
+        "paperOrigin.disposition.publication.statementSlug":old_slug,"title":"Edited after creation"
+    }}).await.unwrap();
+    let name = original_name.as_str();
+    rounds
         .update_one(
-            doc! {"problemId":name},
-            doc! {"$set":{"title":"Edited after creation"}},
+            doc! {"_id":id},
+            doc! {"$set":{"status":"materializing","planCursor":0,"writingPoint":0,"planResults":[],
+            "points.0.disposition.publication.statementSlug":old_slug,"pauseRequested":true}},
         )
         .await
         .unwrap();
-    rounds.update_one(doc!{"_id":id},doc!{"$set":{"status":"materializing","planCursor":0,"writingPoint":0,"planResults":[],"pauseRequested":true}}).await.unwrap();
     execute(&a, id).await.unwrap();
     let interrupted = rounds.find_one(doc! {"_id":id}).await.unwrap().unwrap();
     assert_eq!(
         interrupted.get_str("blockedReason").unwrap(),
         "paper_execution_paused"
     );
+    let mut expected_receipt = receipt.clone();
+    expected_receipt.insert("problemId", name);
     assert_eq!(
         interrupted.get_array("planResults").unwrap(),
-        &vec![receipts[0].clone()]
+        &vec![mongodb::bson::Bson::Document(expected_receipt)]
     );
     assert_eq!(
         problems
