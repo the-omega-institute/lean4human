@@ -562,7 +562,11 @@ impl TargetMock {
                     assert_eq!(input["draft"], true);
                     self.review_pull = true;
                     self.review_draft = true;
-                    (StatusCode::CREATED, Json(json!({"number":3}))).into_response()
+                    (
+                        StatusCode::CREATED,
+                        self.review_pull_response("pulls/3", *id, &repo),
+                    )
+                        .into_response()
                 }
                 ("PUT", "pulls/3/merge") => {
                     let data: Value = serde_json::from_slice(body).unwrap();
@@ -583,6 +587,10 @@ impl TargetMock {
                         return StatusCode::BAD_GATEWAY.into_response();
                     }
                     Json(json!({"merged":true,"sha":ADMITTED})).into_response()
+                }
+                // The create receipt can arrive before the new PR detail becomes visible.
+                ("GET", "pulls/3") if self.review_head == REVIEW_PACKET => {
+                    StatusCode::NOT_FOUND.into_response()
                 }
                 ("GET", "pulls/3" | "pulls/3/files") => {
                     self.review_pull_response(review_path, *id, &repo)

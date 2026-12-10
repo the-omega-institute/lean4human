@@ -258,7 +258,7 @@ pub(in crate::provisioning) enum ReviewDelivery {
 }
 
 /// A wait is created only after the source PR contains the bound registry at the checked head.
-// verus-boundary 1df4e62508f35e66b41871604fd30da121a625d2abe58cd47a0f5d4573faa69f Reconciles Git refs, review files and jobs for a guarded merge, and supplies GitHub PR readback to source_review_merge_readback on 405.
+// verus-boundary 419bc33b6fcb8bb34764a70c5b63801f2d926db5915d58c8b4220ed7ee338bf7 Validates the PR creation receipt or recovered detail, reconciles Git refs, review files and jobs for a guarded merge, and supplies GitHub PR readback to source_review_merge_readback on 405.
 pub(in crate::provisioning) async fn deliver_source_review(
     session: &Session<'_>,
     reader: &ReadSession<'_>,
@@ -374,28 +374,32 @@ pub(in crate::provisioning) async fn deliver_source_review(
     ]))
     .await?;
     let rows = pulls.as_array().ok_or(ADMISSION)?;
-    let number = match rows.as_slice() {
+    let pull = match rows.as_slice() {
         [] if wakeup_head.is_some() => return Ok(ReviewDelivery::AwaitingPull),
         [] => {
             let body = format!(
                 "Lean4Human received an independent review of the frozen proposition at commit `{}`.\n\nThe proposal and audit bind the source to target digest `{}`. This PR registers those records for Mathesis maintenance validation.",
                 review.source_revision, review.target_digest
             );
-            let pull = create(request(Method::POST, "pulls").json(&json!({
+            create(request(Method::POST, "pulls").json(&json!({
                 "base": repo.default_branch,
                 "head": branch,
                 "draft": true,
                 "title": "feat(source): admit the reviewed frozen proposition",
                 "body": body,
             })))
-            .await?;
-            positive(&pull["number"])?
+            .await?
         }
-        [pull] => positive(&pull["number"])?,
+        [listed] => {
+            let number = positive(&listed["number"])?;
+            let detail = provider_json(request(Method::GET, &format!("pulls/{number}"))).await?;
+            require(detail["number"] == number, ADMISSION)?;
+            detail
+        }
         _ => return Err(ADMISSION.into()),
     };
+    let number = positive(&pull["number"])?;
     let path = format!("pulls/{number}");
-    let pull = provider_json(request(Method::GET, &path)).await?;
     let source = verify_site_pull(reader, repo, &pull, review).await?;
     if wakeup_head.is_some() && pull["state"] == "closed" {
         return Ok(ReviewDelivery::Settled);
