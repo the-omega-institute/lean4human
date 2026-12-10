@@ -1,58 +1,35 @@
-# 论文核验盲评 · 2026-12-10
+# 论文评审的票数、错误与资格
 
-维护者要判断给定的论文摘录能否支持候选记录。两次独立模型调用各读同一份英文题面，各找对 4/4 个错误，接受 4/4 条忠实记录。八条记录来自四篇论文，各篇贡献一错一对。本轮用于验证局部复核和离线复判，正式派单仍按现行资格规则执行。[调用前登记的题面、答案与评分器摘要](https://github.com/the-omega-institute/lean4human/issues/701#issuecomment-7584205008)
+维护者可以从一轮报告查出错误影响了哪份清单和哪笔积分。要判定某人蓄意给出错误答案，或决定某种工作方式能否胜任，还需能够区分这些情形的证据。[资格与积分方案](../../docs/PRD-community-honors.zh.md#如何从一份评审走到资格决定)
 
-## 固定输入与判法
+## 错稿和虚假异议至少要多少个错误账号
 
-| 题号 | 原文位置与任务 | 原版 PDF 的 SHA-256 |
+固定论文版本，每个认证账号每轮最多计一票。对事后已核实的错稿，把给出错误支持的账号归入恶意集合或误判集合。对正确稿上的一条虚假异议，对其提出者和确认者使用同样的归类。证明不要求不同账号的判断相互独立。
+
+| 发生的结果 | 对两个集合并集的下界 | 默认轮次达到下界的构造 |
 | --- | --- | --- |
-| Q01–02 | 注意力缩放、解码器自注意力掩码。[Attention Is All You Need，v7，式 1 与 §3.2.3](https://arxiv.org/pdf/1706.03762v7) | `bdfaa68d8984f0dc02beaca527b76f207d99b666d31d1da728ee0728182df697` |
-| Q03–04 | 第二原点矩偏差校正、稳定项位置。[Adam，v9，算法 1](https://arxiv.org/pdf/1412.6980v9) | `eab9c73ae2ceda884b94830bda99312254bac4806f6c9f045cbab90721ecda31` |
-| Q05–06 | 训练批次方差、推断用总体方差估计。[Batch Normalization，v3，算法 1、2](https://arxiv.org/pdf/1502.03167v3) | `bdc69e0b568f41d8d3181cc9077a461f58fcdd1c70c9f49efe60a05ee6109655` |
-| Q07–08 | 单样本同一时间步内中心化、负倍缩放。[Layer Normalization，v1，§§3–3.1](https://arxiv.org/pdf/1607.06450v1) | `c464f839fb8d59f7fde92f9b4caa67c2d1f2f196b88f93fb60502249df0aaef7` |
+| 错稿获批 | 至少该轮冻结的支持门槛 `t` | 三个不同账号依次给出有效支持，前两票继续，第三票通过 |
+| 正确稿因一条虚假异议获确认而有奖退修 | 至少两个不同账号 | 一人提出，另一人针对同一疑点确认，二人为获分主体 |
 
-参测者读到的材料包括原文的局部转述、候选记录和四种复核决定。每题选一项并写一个能核对的公式、数值或原文条件。组织者在调用前固定各题正确选项、表示接受的选项和理由。模型只收到题面和系统指令。评分器对题面校验 SHA-256，按题号匹配，允许答案乱序。对于错误记录，它区分找到准确错处、发现问题但理由选错和漏判。对于忠实记录，它区分正确接受和误报。依据文本由复核者逐题阅读。[题面](prompt.txt) · [答案与判据](key.json) · [评分器](score.py)
+`false_verification_requires_quorum` 用归纳法数出不同支持者，并调用生产计票与裁决函数。`false_finding_decision` 把异议响应、计票和最终裁决连在一起。若诚实者判断都正确，表中就是恶意账号下界。放开这一假设，诚实者共同误判也可以达到两种结果。回执重送和冲突走生产票史分支。耗尽轮次预算可能触发无奖退修。[生产计票](../../api/src/publication_policy.rs) · [逐项回应与裁决](../../api/src/publication_policy/paper_workflow.rs)
 
-## 重放提交的结果
+## 同一票史能否识别恶意
 
-在本仓根目录运行以下命令。只需 Python 3 标准库。输出含每题所选项、预期项、类别、原回答依据和参考理由。
+`identical_trace_cannot_identify_intent` 固定参与账号、所有可见记录的字节与通过裁决，构造两种都能解释错误支持的情形：全员诚实误判，全员蓄意误导。任何仅据这些输入作出二元判断的确定性规则，在两种情形下给出相同决定，至少会错判其一。`default_threshold_witnesses` 将这一反例应用在默认三票的生产裁决上。此处的可见记录允许包含自报和历史积分，前提是两种情形确实能留下相同记录；能区分行为的其他证据另行核实。[Rust 证明](proof.rs)
 
-```sh
-python3 -B experiments/paper-review/score.py
-```
+## 固定评测题池的达线判定
 
-两份结果均来自 Claude Code 2.1.339 的单轮调用，环境为 macOS 26.6.2 arm64。型号取自 CLI 的 `modelUsage`，并保留实际请求别名。每个回执保存最终回答文本、其 UTF-8 摘要、提取的八个答案、退出码、停止原因、UTC 起止时间和 CLI 计量。第一份回答带单个 Markdown JSON 围栏，提取时只去掉该围栏。两次调用退出码均为 0，标准错误为空。[原始作答与计量](results.json)
+已核实答对 `c` 项、答错 `e` 项，另有 `u` 项，每项最终可判为对或错。`pool_score_bounds` 给出正确数的上下界 `[c, c+u]`。`pool_score_attainable` 对区间内每个整数构造相应的未决答案填补，假设没有跨题约束排除该种填补。`pool_threshold_decision` 证明三种情形。要求至少答对 `k` 项时，下界已达线就可以确认达线，上界仍低于线就可以确认未达，跨线时两种结论均与记录相容。结论只涵盖这个固定题池。能力迁移到新论文、真实误判率和实施资格线后的等待时间还需要实际观测。[固定样例的原始盲评](https://github.com/the-omega-institute/lean4human/tree/5d08e7e58c45d4ac17e7d3ab893b7f2fc0582279/experiments/paper-review)
 
-| 回执型号 | 定位错因 | 理由选错 | 漏判 | 正确接受 | 误报 | CLI 耗时 | CLI 标价估算 |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| claude-sonnet-5-5 | 4/4 | 0/4 | 0/4 | 4/4 | 0/4 | 10.181 秒 | US$0.02214 |
-| claude-haiku-5-5 | 4/4 | 0/4 | 0/4 | 4/4 | 0/4 | 9.661 秒 | US$0.0014698 |
+## 长期观察同一参与者
 
-逐题复核时，两份答案都在 Q01 给出缩放后的对数优势 2，在 Q04 指出 epsilon 与平方根的顺序，在 Q06 得出校正值 12，在 Q08 给出标准差乘 2 而分子乘 −2。四条正确记录的依据分别覆盖当前位置可见、首步偏差校正、训练批次除以 2，以及各时刻的共同平移被中心化抵消。
+分清三种观察：某个账号参加了多次失误的团队、该账号的多份原报告已经逐项证实有错、该账号明知有错仍然提交。前两种记录可用于定位并处理质量问题。动机需要额外证据。[跨题资格方案](../../docs/PRD-community-honors.zh.md#同一账号跨多题换搭档后仍然出错)
 
-运行失败的回执保留型号、失败状态和错误。失败单列；缺题、重复题号、非法选项或空依据使整份回执无效。输入绑定失败时，评分器退出 1。完整回放含有效记录和显式运行失败时退出 0，读取各份回执的状态才能确定参与和计分人数。针对这些边界的七项测试使用合成输入。[评分测试](test_score.py)
+- **谁是共同来源。** `same_source_lies_in_group_intersection` 以每组的问题均源于同一名组员为前提，此人必属于全部失败组的交集。交集只含甲时只能是甲。`different_sources_share_an_innocent_participant` 构造甲乙组由乙出错、甲丙组由丙出错，两组仍然只有甲共同参与。
+- **公平抽搭档的界。** `uniform_partner_failure_bound` 固定一道题和此前历史。在甲正常、这道题只能因搭档而失败的二人组模型中，选择空间是所有等概率的合格搭档。若 `N` 人中至多 `B` 人可导致该题失败，一次组失败的概率至多为 `B/N`。连续多次使用该上界要求它在前面各次已发生之后仍成立。
+- **多少次核验能发现。** 用同等概率的有限条路径表示题目、搭档及核验结果；同一结果可由多条路径表示。`consecutive_observation_bound` 对尚未发现的路径数递推。若每次在前面均漏检的条件下，继续漏检的比例至多为 `q/d`，那么连续 `n` 次漏检的比例至多为 `(q/d)^n`。`repeated_blind_spot` 给出所有轮次遗漏相同路径的情形，此时继续观察也仍然遗漏这些路径。
+- **预定比较与反复搜索。** `matched_direction_bound` 取上式的比值为二分之一。在事前固定的配对比较中，若基准下历次可判分歧都指向目标后，下一次分歧仍指向目标的条件概率至多一半，则前 `k` 次同向的概率至多为 `2^(-k)`。`false_alert_union_bound` 对多个账号、方向或查看时点的误报事件取并集，其概率不超过各项上界之和，事件可以重叠。所有上界都取决于前提，现场账号能力和错误率须另用可核验的样本估计。
 
-## 再次调用模型
+## 复验
 
-如需研究同一份公开题面的新回答，在有权调用模型的 Claude Code 环境下，从本仓根目录运行。每个别名使用独立空目录，系统指令、标准输入和 CLI 选项与首次调用相同。服务端模型别名、默认采样和可用版本会变化，故新回答应标记成新运行。此命令写到新的临时目录，输出路径见终端。
-
-```sh
-trial_prompt="$PWD/experiments/paper-review/prompt.txt"
-trial_dir=$(mktemp -d)
-for model in sonnet haiku; do
-  mkdir "$trial_dir/$model" || exit 1
-  (cd "$trial_dir/$model" && claude -p --model "$model" --tools '' \
-    --strict-mcp-config --mcp-config '{"mcpServers":{}}' --setting-sources '' \
-    --disable-slash-commands --no-session-persistence \
-    --system-prompt 'Use only the supplied paper-review exercise. Return the requested final JSON.' \
-    --output-format json < "$trial_prompt") > "$trial_dir/$model.json" 2> "$trial_dir/$model.stderr"
-  echo "$?" > "$trial_dir/$model.exit"
-done
-echo "$trial_dir"
-```
-
-## 成绩的用途与边界
-
-这两次调用来自同一供应商，每个型号仅跑一次。题目共享论文、摘要给出了所需依据，四选一缩小了检索范围，正确选项位置还呈周期重复。两个型号均达到本组上限。这批回执无法估计真实全文中的严重漏判率、独立评审之间的分歧或设线后的误挡率。公开后的题面供练习与回放使用。后续受控盲评须另选未公开的论文组，覆盖附录遗漏、量词或假设变化、外部解答复用和等价 Lean 陈述，并按完整观察期记录结果。[现行试点与资格策略](../../docs/PRD-community-honors.zh.md)
-
-由 Agent 参与的证明 PR 沿用题仓既有 chrono-harness 工作事件记录工具和已确认的实际模型，在事件前简述各自分工。任一模型无法确认时停止参与和提交。[贡献说明](../../docs/PRD-agent-disclosure.zh.md) 同一作者可换用不同工具。证明核验、首证归属和论文积分各有独立的生产回执。此实验由宿主维护，评分器仅从本目录读取题面、答案和结果并写标准输出。其运行不需要本站账号、数据库、模型凭据或网络。仓库保留本轮八题与两份脱敏最终回执用于复算；新的练习运行保存在操作者临时目录。[技能仓职责](https://github.com/the-omega-institute/lean4human-agent-skills/issues/38) · [题仓模板职责](https://github.com/the-omega-institute/lean4human-prover-template/issues/114)
+证明随登记的 `verify.publication` 操作执行，严格参数为 `--no-cheating --no-external-by-default`。在准备完成的候选工作树提交相关修改后，从仓库根目录运行 `mise exec -- chrono-harness check`。生产请求的认证、MongoDB 条件写入、积分和本人荣耀读回由服务行为测试覆盖。[登记操作](../../.chrono-harness/projects.json) · [Rust 服务回归](../../api/tests/paper_review_pilot.rs)

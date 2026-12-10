@@ -762,3 +762,7 @@ pub(crate) fn paper_selection<T>(saved: Option<T>, requested: Option<T>) -> Resu
         (winner, _) => Err(winner),
     }
 }
+
+#[cfg(verus_keep_ghost)]
+#[path = "../../experiments/paper-review/proof.rs"]
+mod paper_consensus_proof;
