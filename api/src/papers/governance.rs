@@ -234,7 +234,24 @@ pub(super) struct ReviewContradiction<'a> {
     pub observed_at: DateTime,
 }
 
-// verus-boundary 317ad9cc61b76c365cda43599547c4f245156d14e5094388c67a47e873cb4d17 Reads the account's existing automatic cases, applies the verified escalation rule, and uses the unique stage key or warning CAS for a single durable transition.
+// verus-boundary 87690d0388c1d4ecc0142d0690f37b2ee64a8c0575e11f3c36b7aa2a3a5804bc Decodes the immutable policy snapshot of a stored case; earlier automatic cases used the original 7/30-day policy.
+fn frozen_review_policy(case: &Document) -> Result<(i64, i32, i32)> {
+    let revision = case
+        .get("policyRevision")
+        .map(|v| v.as_i64().ok_or(DATA))
+        .transpose()?;
+    let short = case
+        .get("shortDays")
+        .map(|v| v.as_i32().ok_or(DATA))
+        .transpose()?;
+    let long = case
+        .get("longDays")
+        .map(|v| v.as_i32().ok_or(DATA))
+        .transpose()?;
+    revisions::case_review_durations(revision, short, long).ok_or(DATA)
+}
+
+// verus-boundary cbdce578494fa5cc2e473f6119626b17e29d699625aa14ba6a8671591672c7d2 Reads the account's existing automatic cases, applies the verified escalation rule, and uses the unique stage key or warning CAS for a single durable transition.
 pub(super) async fn record_review_contradiction(
     a: &App,
     account: &str,
@@ -315,8 +332,10 @@ pub(super) async fn record_review_contradiction(
                     .ok_or(DATA)?;
                 let event_key =
                     auth::sha256(&json!([AUTO_CONTRADICTION, account, serial]).to_string());
+                let policy = crate::papers::governance_policy::current(a).await?;
                 let case = doc! {"_id":ObjectId::new(),"eventKey":event_key,"kind":"sanction",
                 "account":account,"category":AUTO_CONTRADICTION,"autoSequence":serial,
+                "policyRevision":policy.revision,"shortDays":policy.short_days,"longDays":policy.long_days,
                 "paperId":paper_id.to_hex(),"target":report_id,"severity":0,"active":false,
                 "restriction":"normal","rule":"source-contradiction-warning","appealStatus":"notice",
                 "reason":"One claim of a complete source check contradicts the frozen source receipt.",
@@ -327,41 +346,45 @@ pub(super) async fn record_review_contradiction(
                     Err(error) => return Err(error.into()),
                 }
             }
-            SevenDays | ThirtyDays | Ban => {
+            ShortSuspension | LongSuspension | Ban => {
+                let warning = warning.ok_or(DATA)?;
+                let (revision, short_days, long_days) = frozen_review_policy(warning)?;
                 let (restriction, severity, rule, reason) = match action {
-                    SevenDays => (
+                    ShortSuspension => (
                         "downgraded",
                         1,
-                        "source-contradiction-7d",
-                        "Two distinct papers have contradictory source checks. Paper review is suspended for 7 days.",
+                        "source-contradiction-short",
+                        format!("Two distinct papers have contradictory source checks. A {short_days}-day paper review suspension applies."),
                     ),
-                    ThirtyDays => (
+                    LongSuspension => (
                         "downgraded",
                         1,
-                        "source-contradiction-30d",
-                        "Two further papers have contradictory source checks. Paper review is suspended for 30 days.",
+                        "source-contradiction-long",
+                        format!("Two further papers have contradictory source checks. A {long_days}-day paper review suspension applies."),
                     ),
                     _ => (
                         "banned",
                         2,
                         "source-contradiction-permanent",
-                        "Two further papers have contradictory source checks. Paper participation is restricted indefinitely, subject to appeal.",
+                        "Two further papers have contradictory source checks. Paper participation is restricted indefinitely, subject to appeal.".to_owned(),
                     ),
                 };
                 let mut set = doc! {"rule":rule,"restriction":restriction,"severity":severity,"active":true,
+                "policyRevision":revision,"shortDays":short_days,"longDays":long_days,
                 "reason":reason,"appealStatus":"available","imposedAt":observed_at,"releaseDue":true};
                 if !matches!(action, Ban) {
                     let end = revisions::auto_review_deadline(
                         observed_at.timestamp_millis(),
-                        matches!(action, ThirtyDays),
+                        revisions::auto_suspension_days(
+                            matches!(action, LongSuspension),
+                            short_days,
+                            long_days,
+                        ),
                     )
                     .ok_or(DATA)?;
                     set.insert("until", DateTime::from_millis(end));
                 }
-                let oid = warning
-                    .ok_or(DATA)?
-                    .get_object_id("_id")
-                    .map_err(|_| DATA)?;
+                let oid = warning.get_object_id("_id").map_err(|_| DATA)?;
                 let updated = records
                     .update_one(
                         doc! {"_id":oid,"rule":"source-contradiction-warning"},
@@ -376,7 +399,7 @@ pub(super) async fn record_review_contradiction(
     }
 }
 
-// verus-boundary 558d39aa9e6cb7746f355153a2dbaab856d68271e83b2f2a5bdeac696c53ea38 Encodes the public fields of a stored governance or appeal record as JSON.
+// verus-boundary 3dbc29c6c618a5615a768cc481886e9701869d5692d19c9d42bff396491f43a1 Encodes the public fields of a stored governance or appeal record as JSON.
 fn case_view(row: &Document) -> Result<Value> {
     let mut v = json!({"id":id(row)?});
     for field in [
@@ -397,13 +420,27 @@ fn case_view(row: &Document) -> Result<Value> {
         }
     }
     if row.get_str("category").ok() == Some(AUTO_CONTRADICTION) {
+        let (revision, short_days, long_days) = frozen_review_policy(row)?;
+        v["policyRevision"] = json!(revision);
+        v["shortDays"] = json!(short_days);
+        v["longDays"] = json!(long_days);
+        let mut evidence = format!(
+            "{}\n\nPolicy v{revision} · short {short_days} d · long {long_days} d",
+            text_field(row, "evidence")?
+        );
         v["active"] = json!(restriction_effective(row, DateTime::now())?);
-        if let Ok(until) = row.get_datetime("until") {
-            v["until"] = json!(until.try_to_rfc3339_string().map_err(|_| DATA)?);
+        if let Ok(start) = row.get_datetime("imposedAt") {
+            v["imposedAtMs"] = json!(start.timestamp_millis());
         }
+        if let Ok(until) = row.get_datetime("until") {
+            let end = until.try_to_rfc3339_string().map_err(|_| DATA)?;
+            evidence.push_str(&format!(" · scheduled end {end}"));
+            v["until"] = json!(end);
+        }
+        v["evidence"] = json!(evidence);
     }
     if row.contains_key("relatedReports") {
-        let mut evidence = text_field(row, "evidence")?.to_owned();
+        let mut evidence = v["evidence"].as_str().ok_or(DATA)?.to_owned();
         let reports = docs(row, "relatedReports")?;
         for report in &reports {
             let paper_id = text_field(report, "paperId")?;
