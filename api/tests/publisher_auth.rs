@@ -1432,7 +1432,12 @@ async fn proof_merge_reconciles_the_original_request_without_sending_it_twice() 
         403,
     )
     .await;
-    let send = |run: u32, body: Body| {
+    let send = |run: u32, extra: Option<(&str, Value)>| {
+        let mut data = json!({"agentDisclosure":{"agents":[{"tool":"test","model":"fixture-v1","role":"reconcile the verified merge"}]}});
+        if let Some((key, value)) = extra {
+            data[key] = value;
+        }
+        let body = Body::from(data.to_string());
         let app = app.clone();
         let headers = reviewer.clone();
         async move {
@@ -1448,7 +1453,10 @@ async fn proof_merge_reconciles_the_original_request_without_sending_it_twice() 
             (parts.status, data)
         }
     };
-    assert_eq!(send(2, Body::from("{}")).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        send(2, Some(("unexpected", json!(true)))).await.0,
+        StatusCode::BAD_REQUEST
+    );
     // Deliver an archived CI success to the ordinary worker. GitHub loses
     // the merge response. An administrator can reconcile it without a second PUT.
     let winner = doc! {"_id":"20:7:2:1"};
@@ -1466,15 +1474,8 @@ async fn proof_merge_reconciles_the_original_request_without_sending_it_twice() 
     assert_eq!(writes.load(Ordering::Relaxed), 1);
     // Initial state, candidate recheck, guarded write precondition, then uncertain-write readback.
     assert_eq!(pull_reads.load(Ordering::Relaxed), 4);
-    let attached = json!({"agentDisclosure":{"agents":[{"tool":"test","model":"fixture-v1","role":"reconcile the verified merge"}]}});
-    assert_eq!(
-        send(3, Body::from(attached.to_string())).await.0,
-        StatusCode::CONFLICT
-    );
-    assert_eq!(
-        send(2, Body::empty()).await.0,
-        StatusCode::SERVICE_UNAVAILABLE
-    );
+    assert_eq!(send(3, None).await.0, StatusCode::CONFLICT);
+    assert_eq!(send(2, None).await.0, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(writes.load(Ordering::Relaxed), 1);
 
     landed.store(true, Ordering::Relaxed);
@@ -1491,7 +1492,7 @@ async fn proof_merge_reconciles_the_original_request_without_sending_it_twice() 
     assert_eq!(recovered.get_str("mergeStatus").unwrap(), "success");
     for _ in 0..2 {
         assert_eq!(
-            send(2, Body::empty()).await,
+            send(2, None).await,
             (StatusCode::OK, json!({"mergeCommitSha":LANDED}))
         );
     }
@@ -1514,6 +1515,6 @@ async fn proof_merge_reconciles_the_original_request_without_sending_it_twice() 
     )
     .await;
     expect(&app, M::POST, PROOF_REPLAY, &reviewer, Value::Null, 403).await;
-    assert_eq!(send(2, Body::empty()).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(send(2, None).await.0, StatusCode::FORBIDDEN);
     app.store.db.drop().await.unwrap();
 }
