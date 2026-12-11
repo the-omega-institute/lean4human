@@ -580,8 +580,8 @@ async fn page(c: &Collection<Document>, mut filter: Document, q: Page) -> Result
     )
 }
 
-#[utoipa::path(get,path="/api/v1/papers",operation_id="listAcceptedPapers",params(("before"=Option<String>, Query)),responses((status=200,description="Public paper inventories, newest round first, including submissions awaiting independent review and rounds under adjudication. Superseded rounds remain available through version history and direct links.")))]
-// verus-boundary 2560c9faa616d0f4474f017b3fb03986a6e397b0ef8be1192b9bcc87257bb6a7 Runs the public MongoDB paper query and serializes its paginated result.
+#[utoipa::path(get,path="/api/v1/papers",operation_id="listAcceptedPapers",params(("before"=Option<String>, Query, description="Pass the previous response’s nextCursor to read the next page. A null nextCursor ends pagination.")),responses((status=200,description="Public paper inventories, newest round first, including submissions awaiting independent review and rounds under adjudication. Superseded rounds remain available through version history and direct links.")))]
+// verus-boundary f7c1811910a4e74ca26ab4b53ef0851db5cfbc99a2fb6bc7d172362b2558cdca Runs the public MongoDB paper query and serializes its paginated result.
 async fn list(State(a): State<App>, Query(q): Query<Page>) -> Result<Json<Value>> {
     Ok(Json(
         page(
