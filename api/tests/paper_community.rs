@@ -2386,3 +2386,246 @@ async fn governance_policy_audits_concurrent_edits_and_freezes_each_case() {
     }
     app.store.db.drop().await.unwrap();
 }
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn paper_works_group_sources_receipts_and_recheck_visibility() {
+    let settings = mongo_settings();
+    let app = Application::new(defaults(), &settings).await.unwrap();
+    let rounds = crate::papers::collection(&app).await.unwrap();
+    let problems = app
+        .public_problems
+        .evidence_collection(&app.store)
+        .await
+        .unwrap();
+    let ids = [
+        "L4H-20261211-145831-AE70-CubePartitionRelaxedCountAsymptotic",
+        "L4H-20261211-145829-AE6F-AlmostAllRelaxedSquarePartitionsAdmitATiling",
+    ];
+    let source = "https://arxiv.org/pdf/2611.37813v1#page=16";
+    for (i, id) in ids.iter().enumerate() {
+        problems.insert_one(doc!{"problemId":*id,"title":format!("Question {i}"),"stage":"ready",
+            "tags":[{"category":"source","key":"research-paper"}],"tagKeyAliases":[],
+            "publicEvidence":{"status":if i==0 {"proved"} else {"unproved"},"version":1_i64},
+            "references":[{"role":"open-as-of","url":source,"citation":"Partition functions","locator":format!("p. 16, Q{i}"),
+               "translations":{"zh":{"citation":"分割函数","locator":format!("第 16 页，问题 {i}")}}},
+            {"role":"prior-solution","url":"https://doi.org/10.1234/solution","citation":"A later solution"}]}).await.unwrap();
+    }
+    let round = ObjectId::new();
+    rounds.insert_one(doc!{"_id":round,"paperIdentity":"https://arxiv.org/abs/2611.37813","title":"Partitions","status":"completed","pointCount":2,
+        "planResults":[{"kind":"create","problemId":ids[0],"locator":"Q0"},{"kind":"local","problemId":ids[0],"locator":"Repeated reference"}]}).await.unwrap();
+    let url = "/api/v1/paper-works?q=2611.37813";
+    let h = HeaderMap::new();
+    let result = expect(&app, M::GET, url, &h, Value::Null, 200).await;
+    assert_eq!(result["total"], 1);
+    let work = &result["works"][0];
+    assert_eq!(
+        work["problemCounts"],
+        json!({"proved":1,"unproved":1,"disproved":0,"unknown":0})
+    );
+    assert_eq!(work["roundCount"], 1);
+    assert_eq!(work["identityConfirmed"], true);
+    for term in [
+        "arXiv%3A2611.37813v1",
+        "https%3A%2F%2Farxiv.org%2Fhtml%2F2611.37813v1",
+    ] {
+        let matches = expect(
+            &app,
+            M::GET,
+            &format!("/api/v1/paper-works?q={term}"),
+            &h,
+            Value::Null,
+            200,
+        )
+        .await;
+        assert_eq!(matches, result);
+    }
+    for (locale, title) in [("zh", "Partition functions"), ("en", "分割函数")] {
+        let params = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("locale", locale)
+            .append_pair("q", title)
+            .finish();
+        let found = expect(
+            &app,
+            M::GET,
+            &format!("/api/v1/paper-works?{params}"),
+            &h,
+            Value::Null,
+            200,
+        )
+        .await;
+        assert_eq!(found["total"], 1, "{locale}: {title}");
+        assert_eq!(found["works"][0]["id"], work["id"]);
+    }
+    let detail = format!("/api/v1/paper-works/{}", work["id"].as_str().unwrap());
+    let filtered = expect(
+        &app,
+        M::GET,
+        &format!("{detail}?status=proved&locale=zh"),
+        &h,
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(filtered["problems"].as_array().unwrap().len(), 1);
+    assert_eq!(filtered["problems"][0]["problemId"], ids[0]);
+    assert_eq!(filtered["rounds"][0]["id"], round.to_hex());
+    let later = expect(
+        &app,
+        M::GET,
+        "/api/v1/paper-works?q=solution",
+        &h,
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(later["total"], 0);
+    rounds
+        .update_one(doc! {"_id":round}, doc! {"$set":{"status":"withdrawn"}})
+        .await
+        .unwrap();
+    let replica = Application::new(defaults(), &settings).await.unwrap();
+    let direct = expect(&replica, M::GET, &detail, &h, Value::Null, 200).await;
+    assert_eq!(direct["work"]["roundCount"], 0);
+    assert_eq!(direct["problems"].as_array().unwrap().len(), 2);
+    // Simulate an older writer replacing an already indexed primary citation.
+    let revised = doc! {"role":"open-as-of","url":"https://doi.org/10.1234/partition","citation":"Revised partition paper","locator":"Q1"};
+    problems
+        .update_one(
+            doc! {"problemId":ids[1]},
+            doc! {"$set":{"references":[revised]}},
+        )
+        .await
+        .unwrap();
+    crate::papers::work_sources::reconcile(&app.store, true, Some(ids[1]))
+        .await
+        .unwrap();
+    let after = expect(&replica, M::GET, &detail, &h, Value::Null, 200).await;
+    assert_eq!(after["problems"].as_array().unwrap().len(), 1);
+    assert_eq!(after["work"]["problemCounts"]["proved"], 1);
+    let revised = expect(
+        &replica,
+        M::GET,
+        "/api/v1/paper-works?q=10.1234%2Fpartition",
+        &h,
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(revised["works"][0]["problemCounts"]["unproved"], 1);
+    // A partially restored collection has one missing key. A restarted API
+    // resumes the incomplete rows; another run leaves the same lookup intact.
+    problems
+        .update_one(
+            doc! {"problemId":ids[1]},
+            doc! {"$unset":{"workSources":""}},
+        )
+        .await
+        .unwrap();
+    let restarted = Application::new(defaults(), &settings).await.unwrap();
+    let rebuilt = expect(
+        &restarted,
+        M::GET,
+        "/api/v1/paper-works?q=10.1234%2Fpartition",
+        &h,
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(rebuilt, revised);
+    problems
+        .update_many(
+            doc! {"problemId":{"$in":ids.to_vec()}},
+            doc! {"$set":{"stage":"deleted"}},
+        )
+        .await
+        .unwrap();
+    expect(&app, M::GET, &detail, &h, Value::Null, 404).await;
+    app.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn paper_works_page_distinct_sources_during_reconciliation() {
+    let settings = mongo_settings();
+    let app = Application::new(defaults(), &settings).await.unwrap();
+    let replica = Application::new(defaults(), &settings).await.unwrap();
+    let problems = app
+        .public_problems
+        .evidence_collection(&app.store)
+        .await
+        .unwrap();
+    let title = "Shared title";
+    let source = |index| format!("https://doi.org/10.1234/distinct{index}");
+    let shared = |url: String| doc! {"role":"open-as-of","citation":title,"url":url};
+    let tags = vec![doc! {"category":"source","key":"research-paper"}];
+    let problem = |index: usize| format!("L4H-20261211-145831-{index:04X}-DistinctArticle");
+    let mut documents = Vec::new();
+    for index in 0..22 {
+        documents.push(
+            doc! {"problemId":problem(index),"stage":"ready","title":"Question","tags":&tags,
+            "publicEvidence":{"status":"unproved","version":1_i64},"revision":1,
+            "references":[shared(source(index))]},
+        );
+    }
+    problems.insert_many(documents).await.unwrap();
+    let headers = HeaderMap::new();
+    let list = "/api/v1/paper-works?q=Shared";
+    let first = expect(&app, M::GET, list, &headers, Value::Null, 200).await;
+    assert_eq!(first["total"], 22);
+    let cursor = first["nextCursor"].as_str().unwrap();
+    let second = expect(
+        &replica,
+        M::GET,
+        &format!("{list}&cursor={cursor}"),
+        &headers,
+        Value::Null,
+        200,
+    )
+    .await;
+    let first_rows = first["works"].as_array().unwrap();
+    let second_rows = second["works"].as_array().unwrap();
+    assert_eq!((first_rows.len(), second_rows.len()), (20, 2));
+    assert!(second["nextCursor"].is_null());
+    let ids: std::collections::BTreeSet<_> = first_rows
+        .iter()
+        .chain(second_rows)
+        .map(|row| row["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids.len(), 22);
+
+    // A normal writer changes source, revision and derived keys in one update
+    // while another replica reconciles an earlier interrupted backfill.
+    problems
+        .update_many(doc! {}, doc! {"$unset":{"workSources":""}})
+        .await
+        .unwrap();
+    let updated = doc! {"references":[shared(source(1))],"tags":tags};
+    let next_sources = crate::papers::work_sources::references(&updated);
+    let edit = problems.update_one(doc! {"problemId":problem(0),"revision":1},
+        doc! {"$set":{"references":updated.get_array("references").unwrap(),"workSources":next_sources},"$inc":{"revision":1}});
+    let (updated, reconciled) = tokio::join!(
+        async { edit.await.unwrap() },
+        crate::papers::work_sources::reconcile(&replica.store, true, None)
+    );
+    assert_eq!(updated.modified_count, 1);
+    reconciled.unwrap();
+    let after = expect(&app, M::GET, list, &headers, Value::Null, 200).await;
+    assert_eq!(after["total"], 21);
+    for (index, count) in [(0, 0), (1, 1)] {
+        let found = expect(
+            &replica,
+            M::GET,
+            &format!("/api/v1/paper-works?q=10.1234%2Fdistinct{index}"),
+            &headers,
+            Value::Null,
+            200,
+        )
+        .await;
+        assert_eq!(found["total"], count);
+        if index == 1 {
+            assert_eq!(found["works"][0]["problemCounts"]["unproved"], 2);
+        }
+    }
+    app.store.db.drop().await.unwrap();
+}

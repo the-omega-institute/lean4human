@@ -9,6 +9,8 @@ mod corrections;
 pub(crate) mod decision;
 pub(crate) mod governance_policy;
 mod settings;
+pub(crate) mod work_sources;
+mod works;
 pub(crate) use community::{threshold as review_threshold, HonorRestriction};
 pub(crate) mod execution;
 use super::*;
@@ -817,7 +819,7 @@ async fn submission_receipt(a: &App, row: &Document) -> Result<Json<Value>> {
 }
 
 #[utoipa::path(post,path="/api/v1/papers",operation_id="submitPaperInventory",request_body=Inventory,security(("NyxIDProxy"=[]),("BrowserSession"=[])),responses((status=200,description="Frozen inventory and review state"),(status=409,description="Source version already submitted"),(status=429,description="Pending submission limit reached")))]
-// verus-boundary b91b0312c16aaaa16901cdb47277fbda14e0a2f29a520c244bd0a82f9d605341 Authenticates a submission, validates the inventory and revision, obtains the checked seat limit and writes or recovers the idempotent MongoDB receipt.
+// verus-boundary 8bcf66fd19fe68ba7b4ce292895554e0753b7abedfc0b2d640733c6cb018fad7 Authenticates a submission, validates the inventory and revision, obtains the checked seat limit and writes or recovers the idempotent MongoDB receipt.
 async fn submit(
     State(a): State<App>,
     h: HeaderMap,
@@ -897,6 +899,7 @@ async fn submit(
         "votes":[],"credits":[],"approvals":initial.approvals,"objections":initial.objections},
     );
 
+    row.insert("workSource", work_sources::round(&row));
     row.insert("decisionSlot", &decision_slot);
     row.insert("decisionWork", "admit");
     row.insert("approvalThreshold", initial.threshold);
@@ -1212,6 +1215,8 @@ async fn withdraw(
         governance_policy::history,
         governance_policy::preview,
         governance_policy::publish,
+        works::list,
+        works::read,
         corrections::list,
         corrections::post_comment,
         corrections::read_comment,
@@ -1242,7 +1247,7 @@ pub(crate) struct PaperCatalog;
 pub(crate) fn openapi() -> utoipa::openapi::OpenApi {
     PaperCatalog::openapi().merge_from(community::CommunityCatalog::openapi())
 }
-// verus-boundary 327d874c01c86cc0b5617337f6edd1067750c9ca6399c1aff6af955894c4eec6 Registers the paper inventory, community and governance routes in Axum.
+// verus-boundary cda475f9a825547465d5787612d4c8b3d675515ac85cfb6930a70b4110ce5131 Registers the paper inventory, community and governance routes in Axum.
 pub(crate) fn routes() -> Router<App> {
     Router::new()
         .route(
@@ -1257,6 +1262,8 @@ pub(crate) fn routes() -> Router<App> {
             "/api/v1/admin/papers/governance-policy/preview",
             get(governance_policy::preview),
         )
+        .route("/api/v1/paper-works", get(works::list))
+        .route("/api/v1/paper-works/{id}", get(works::read))
         .route("/api/v1/papers", get(list).post(submit))
         .route("/api/v1/papers/{id}", get(read))
         .route("/api/v1/account/papers", get(mine))
