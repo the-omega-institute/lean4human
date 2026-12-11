@@ -84,7 +84,7 @@ pub(crate) struct TargetMock {
     ci_recheck_requests: usize,
     environment_contents_gets: usize,
     admitted_workflow_gets: usize,
-    pub(crate) invalid_publisher: bool,
+    pub(crate) skipped_publisher_receipt: bool,
     pub(crate) unprotected: bool,
     permission_denied: bool,
     substituted_pull_file: Option<&'static str>,
@@ -1118,8 +1118,10 @@ impl TargetMock {
             }
             "actions/runs/502/attempts/1/jobs" => json!({"jobs":[{
                 "name":"preserve","conclusion":"success","steps":[{
+                    "name":"Select a run that produced paper evidence", "conclusion":"success",
+                },{
                     "name":"Preserve the original receipt with exact execution provenance",
-                    "conclusion":if self.invalid_publisher {"skipped"} else {"success"},
+                    "conclusion":if self.skipped_publisher_receipt {"skipped"} else {"success"},
                 }],
             }]}),
             "collaborators/example-owner/permission" => {

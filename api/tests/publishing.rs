@@ -3578,7 +3578,7 @@ async fn admin_publication(scenario: PublicationPath) {
             let mut false_workflow = event.clone();
             false_workflow["workflow_run"]["workflow_id"] = json!(19);
             rejected(false_workflow).await;
-            github_state.lock().await.target.invalid_publisher = true;
+            github_state.lock().await.target.skipped_publisher_receipt = true;
             let mut old_head = event.clone();
             old_head["workflow_run"]["head_sha"] = json!(BOUND);
             rejected(old_head.clone()).await;
@@ -3587,7 +3587,7 @@ async fn admin_publication(scenario: PublicationPath) {
             assert_eq!(github_state.lock().await.publisher_attempt_reads, attempts);
             {
                 let mut provider = github_state.lock().await;
-                provider.target.invalid_publisher = false;
+                provider.target.skipped_publisher_receipt = false;
                 provider.target.invalid_asset = true;
             }
             rejected(event.clone()).await;
