@@ -33,10 +33,11 @@ runs:
         args=()
         if [[ "$SERVICE" == web ]]; then args+=(--build-arg "SOURCE_REPOSITORY=$GITHUB_REPOSITORY"); fi
         if [[ "$SERVICE" == api ]]; then
-          # API inputs from the verified production build c1accbdfa7e298d06d7494fba2e6244f0974bfa7.
+          # Complete legacy API build inputs: c1accbdf and its source-review-only update 76cf5301.
           inputs=(.dockerignore api/Dockerfile api/Cargo.toml api/Cargo.lock api/config/app.toml api/src app.config.json locales.json)
           tree=$(git ls-tree HEAD -- "${inputs[@]}" | sha256sum)
-          if [[ "${tree%% *}" == e63b0a3d0fb7002741260e89cb5b5a439592e5d61d501efef05628a3e26a613b ]]; then
+          if [[ "${tree%% *}" == e63b0a3d0fb7002741260e89cb5b5a439592e5d61d501efef05628a3e26a613b ||
+                "${tree%% *}" == b8677d1af7b59bde56b6f3b3959385294ff7830beda1d95fd42edde4a4e1074a ]]; then
             args+=(--label org.lean4human.replay-format=legacy-v1)
           fi
         fi
