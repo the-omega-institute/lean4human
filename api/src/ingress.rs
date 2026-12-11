@@ -50,7 +50,7 @@ impl Limits {
     }
 }
 
-// verus-boundary 7c3b75e459b2b02f27ce3873ec8c27040ed12bf36f26514a8558a6f1023f4648 Applies origin admission to Axum routes, acquires a Tokio semaphore permit, and runs the handler under the selected read deadline.
+// verus-boundary bde94a76b27d46343aa9af38d31ad0b9e5155cba8dfd147cce55f4edb78b1507 Applies origin admission to Axum routes, acquires a Tokio semaphore permit, and runs the handler under the selected read deadline.
 pub(super) async fn admit(State(limits): State<Arc<Limits>>, req: Request, next: Next) -> Response {
     let route = req
         .extensions()
@@ -58,8 +58,11 @@ pub(super) async fn admit(State(limits): State<Arc<Limits>>, req: Request, next:
         .map(MatchedPath::as_str)
         .unwrap_or_default();
     let auth = route.starts_with("/api/auth/nyxid/");
-    let list = route == "/api/v1/problems";
-    let detail = route == "/api/v1/problems/{problemId}";
+    let list = matches!(route, "/api/v1/problems" | "/api/v1/paper-works");
+    let detail = matches!(
+        route,
+        "/api/v1/problems/{problemId}" | "/api/v1/paper-works/{id}"
+    );
     let lane = runtime_policy::origin_lane(
         route == "/api/healthz",
         detail || (list && crate::problems::catalog_search(req.uri().query())),

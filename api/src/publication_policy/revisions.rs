@@ -18,6 +18,24 @@ pub(crate) enum Phase {
     Other,
 }
 
+/// Public list filters accept these phases. MongoDB also checks a decision slot for changes requested.
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (phase is Pending || phase is Adjudicating || phase is ChangesRequested ||
+           phase is Verified || phase is Materializing || phase is Completed || phase is Blocked)
+))]
+pub(crate) fn catalog_status(phase: Phase) -> bool {
+    matches!(
+        phase,
+        Phase::Pending
+            | Phase::Adjudicating
+            | Phase::ChangesRequested
+            | Phase::Verified
+            | Phase::Materializing
+            | Phase::Completed
+            | Phase::Blocked
+    )
+}
+
 /// These are the live candidates that can be retired by a rival's decision.
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
     ok == (phase is Pending || phase is Adjudicating || phase is ChangesRequested)

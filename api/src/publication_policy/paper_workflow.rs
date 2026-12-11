@@ -48,6 +48,33 @@ pub(crate) fn creation_material(create: bool, publication: bool, proposal: bool)
     create == publication && create == proposal
 }
 
+/// Readers can inspect a stored inventory even when one item's evidence cannot
+/// be reconstructed. Admission and independent review require the original bytes.
+#[derive(Clone, Copy)]
+pub(crate) enum MaterialUse {
+    Submit,
+    Review,
+    Read,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+    material matches Ok(value) ==> result == Ok::<Option<T>, E>(Some(value)),
+    material matches Err(error) ==> (
+        ((purpose is Read) ==> result == Ok::<Option<T>, E>(None))
+        && (!(purpose is Read) ==> result == Err::<Option<T>, E>(error))
+    ),
+))]
+pub(crate) fn review_material<T, E>(
+    purpose: MaterialUse,
+    material: Result<T, E>,
+) -> Result<Option<T>, E> {
+    match material {
+        Ok(value) => Ok(Some(value)),
+        Err(_) if matches!(purpose, MaterialUse::Read) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (versioned && (public || open_revision))))]
 pub(crate) fn comments_public(versioned: bool, public: bool, open_revision: bool) -> bool {
     versioned && (public || open_revision)
@@ -540,4 +567,53 @@ pub(crate) fn finding_decision(
         FindingBallot::Object => PaperDecision::Adjudicate,
         FindingBallot::Handback => PaperDecision::Continue,
     }
+}
+
+/// A published article's identified origin or source of the question can
+/// contribute to its work. Later solution references serve a different role.
+#[cfg_attr(verus_keep_ghost, verus_spec(eligible => ensures
+    eligible == (is_paper && (has_origin || source_role) && !later_solution)
+))]
+pub(crate) fn work_reference(
+    is_paper: bool,
+    has_origin: bool,
+    source_role: bool,
+    later_solution: bool,
+) -> bool {
+    is_paper && (has_origin || source_role) && !later_solution
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (digits && 4 <= registry_length <= 9 && has_suffix)
+))]
+pub(crate) fn doi_identifier(registry_length: usize, digits: bool, has_suffix: bool) -> bool {
+    digits && (4..=9).contains(&registry_length) && has_suffix
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (valid_characters && (if archived {
+        prefix_length > 0 && number_length == 7
+    } else {
+        prefix_length == 4 && 4 <= number_length <= 5
+    }))
+))]
+pub(crate) fn arxiv_identifier(
+    archived: bool,
+    prefix_length: usize,
+    number_length: usize,
+    valid_characters: bool,
+) -> bool {
+    valid_characters
+        && if archived {
+            prefix_length > 0 && number_length == 7
+        } else {
+            prefix_length == 4 && (4..=5).contains(&number_length)
+        }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(selected => ensures
+    selected == (if canonical.is_some() {canonical.unwrap()} else {local})
+))]
+pub(crate) fn work_identity<T>(canonical: Option<T>, local: T) -> T {
+    canonical.unwrap_or(local)
 }
