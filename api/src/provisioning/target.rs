@@ -1770,7 +1770,7 @@ async fn read_owner_admission(
     Ok(number)
 }
 
-// verus-boundary b219120ece51265224345b59cc9c0ace4b6db53db0eef5af526aa070f8bd827f Verifies preserved release bytes, workflow fingerprints, batched commit-pinned environment files and GitHub attempts with matches_run, elaborated and artifact_binding.
+// verus-boundary fd19da12d9c1eb73eccfc25e2f76281fb6c28ec4551a6468d0ead5269c41d649 Verifies preserved release bytes, workflow fingerprints, batched commit-pinned workflow and environment files and GitHub attempts with matches_run, elaborated and artifact_binding.
 async fn read_elaboration(
     session: &ReadSession<'_>,
     repo: &Repository,
@@ -1833,20 +1833,25 @@ async fn read_elaboration(
             ),
         ADMISSION,
     )?;
+    let names = ["lake-manifest.json", "lakefile.toml", "lean-toolchain"];
+    let environment = names.map(|name| format!("lean/environment/{name}"));
+    let [manifest, lakefile, toolchain] = environment.each_ref().map(String::as_str);
+    let batch = FileBatch::new([
+        PROOF_WORKFLOW,
+        PUBLISH_WORKFLOW,
+        manifest,
+        lakefile,
+        toolchain,
+    ]);
+    let input = |path| file_with_batch(session, repo, path, head, Some(&batch));
     for (path, expected_hash) in [
         (PROOF_WORKFLOW, policy.proof_digest),
         (PUBLISH_WORKFLOW, policy.publish_digest),
     ] {
-        require(
-            sha256(&file(session, repo, path, head).await?) == expected_hash,
-            ADMISSION,
-        )?;
+        require(sha256(&input(path).await?) == expected_hash, ADMISSION)?;
     }
-    let names = ["lake-manifest.json", "lakefile.toml", "lean-toolchain"];
-    let paths = names.map(|name| format!("lean/environment/{name}"));
-    let batch = FileBatch::new(paths.each_ref().map(String::as_str));
-    for (name, path) in names.into_iter().zip(batch.paths) {
-        let contents = file_with_batch(session, repo, path, head, Some(&batch)).await?;
+    for (name, path) in names.into_iter().zip(&environment) {
+        let contents = input(path).await?;
         require(
             detail["environment_files"][name] == sha256(&contents),
             ADMISSION,
@@ -2058,15 +2063,15 @@ async fn file(
 }
 
 struct FileBatch<'a> {
-    paths: [&'a str; 3],
+    paths: Vec<&'a str>,
     response: OnceCell<Result<Option<Value>, Failure>>,
 }
 
 impl<'a> FileBatch<'a> {
-    // verus-boundary 064f223b08a0a422be7628e8b910b168dcd4d2738301acd39f28e5ed173e4a5a Pairs one request-local GitHub response cell with the paths required at this revision.
-    fn new(paths: [&'a str; 3]) -> Self {
+    // verus-boundary 34adc7b5940900e197463673fe956f1197625a20db391bc549e16a59a5fadd07 Pairs one request-local GitHub response cell with the paths required at this revision.
+    fn new<const N: usize>(paths: [&'a str; N]) -> Self {
         Self {
-            paths,
+            paths: paths.into(),
             response: OnceCell::new(),
         }
     }
@@ -2074,7 +2079,7 @@ impl<'a> FileBatch<'a> {
 
 // A batch only runs inside the existing per-file cache miss. Other readers of the
 // same pinned path keep using the same cache entry, regardless of read protocol.
-// verus-boundary c7c467f1abb38fb5530c7f2157a57fb33d363be84384a00aeeee892237642a4f Obtains authorized pinned bytes through the session and shared file caches, fetching REST Contents or lazily resolving one workspace query.
+// verus-boundary fd0ef328613bfde64aea653a2bc956232a8df802bba74ff3fd97f724ed2c223d Obtains authorized pinned bytes through the session and shared file caches, fetching REST Contents or lazily resolving one workspace query.
 async fn file_with_batch(
     session: &ReadSession<'_>,
     repo: &Repository,
@@ -2084,21 +2089,20 @@ async fn file_with_batch(
 ) -> Result<Vec<u8>, Failure> {
     let fetch = || async {
         let request = if let Some(batch) = batch {
-            let alias = batch
+            let index = batch
                 .paths
-                .into_iter()
-                .zip(["first", "second", "third"])
-                .find_map(|(candidate, alias)| (candidate == path).then_some(alias))
+                .iter()
+                .position(|candidate| *candidate == path)
                 .ok_or(READ)?;
             let commit = batch
                 .response
-                .get_or_init(|| Box::pin(session.workspace_files(repo, revision, batch.paths)))
+                .get_or_init(|| Box::pin(session.workspace_files(repo, revision, &batch.paths)))
                 .await
                 .as_ref()
                 .map_err(Clone::clone)?;
             if let Some(bytes) = commit
                 .as_ref()
-                .and_then(|commit| workspace_blob(&commit[alias], path))
+                .and_then(|commit| workspace_blob(&commit[format!("file{index}")], path))
             {
                 summer::tracing::info!(
                     event = "github_workspace_file_read",
