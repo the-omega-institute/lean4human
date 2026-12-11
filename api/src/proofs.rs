@@ -1006,7 +1006,7 @@ pub(crate) async fn process_pending(app: &App) -> Result<usize> {
     process_pending_with_timeout(app, RECEIPT_TIMEOUT).await
 }
 
-// verus-boundary 2bfaaf3147264e5e079641bbcf375782e08bda39d4caec17559dd9362c4234b2 Claims due MongoDB receipts with a lease and bounds each attempt with a Tokio verification deadline.
+// verus-boundary e2895be71bc5f7a2430234094bbc3216d5abf57939dd19e3d2d288fd1dfe204c Claims due MongoDB receipts with a lease and bounds each attempt with a Tokio verification deadline.
 pub(crate) async fn process_pending_with_timeout(
     app: &App,
     verification_timeout: Duration,
@@ -1060,7 +1060,7 @@ pub(crate) async fn process_pending_with_timeout(
             tracing::warn!(event = "proof_completion_verification_timeout");
             Ok(policy::pending_receipt(VERIFICATION_TIMED_OUT))
         });
-        match (verification, reset) {
+        let stopped = match (verification, reset) {
             (Ok(outcome), Some(reset)) if outcome.reason.is_some() || outcome.merge_pending => {
                 // Keep the signed work and restore the budgets from immediately before
                 // this lease. A concurrent replay keeps ownership of its completed result.
@@ -1080,32 +1080,33 @@ pub(crate) async fn process_pending_with_timeout(
                 }
                 changes.insert("$set", fields);
                 receipt_storage(inbox.update_one(filter, changes)).await??;
+                None
             }
             (Ok(outcome), _) => {
                 let release = !retry_receipt(&saved, lease, outcome);
                 let changed =
                     receipt_storage(save_receipt_status(inbox, claim, outcome, release)).await??;
-                if changed && release {
-                    if let Some(reason) = outcome.reason {
-                        tracing::warn!(
-                            event = "proof_completion_stopped",
-                            repository_id = saved.get_str("repositoryId").ok(),
-                            run_id = saved.get_str("runId").ok(),
-                            run_attempt = saved.get_i64("runAttempt").ok(),
-                            reason,
-                        );
-                    }
-                }
+                outcome.reason.filter(|_| changed && release)
             }
             (Err(error), _) if error.0 == CHANGED.0 => {
                 let mut unverified = claim;
                 unverified.insert("verifiedReceipt", doc! {"$exists": false});
-                receipt_storage(
+                let result = receipt_storage(
                     inbox.update_one(unverified, doc! {"$unset": {"receiptDueAt": ""}}),
                 )
                 .await??;
+                (result.modified_count != 0).then_some(error.1)
             }
             (Err(error), _) => return Err(error),
+        };
+        if let Some(reason) = stopped {
+            tracing::warn!(
+                event = "proof_completion_stopped",
+                repository_id = saved.get_str("repositoryId").ok(),
+                run_id = saved.get_str("runId").ok(),
+                run_attempt = saved.get_i64("runAttempt").ok(),
+                reason,
+            );
         }
     }
     Ok(RECEIPT_BATCH_SIZE)
