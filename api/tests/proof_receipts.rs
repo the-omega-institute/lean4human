@@ -91,7 +91,6 @@ async fn proof_reads_log_provider_failures_without_changing_outcomes() {
             "workflowSource",
             |reply| (!reply.errors.is_empty()).then_some(reply.errors.as_slice()),
             "workflow_source_unavailable",
-            "run_not_successful",
         )
         .await;
         assert_eq!(failure.err(), Some("workflow_source_unavailable"));
@@ -1298,6 +1297,7 @@ fn receipt_retry_budget_only_applies_to_temporary_failures_before_expiry() {
         read_status(StatusCode::FORBIDDEN, "github_unavailable"),
         read_status(StatusCode::GONE, "artifact_download_failed"),
         "workflow_source_unavailable",
+        "run_not_successful",
         "artifact_binding_mismatch",
         "artifact_digest_mismatch",
         "canonical_pull_request_mismatch",
