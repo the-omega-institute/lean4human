@@ -29,7 +29,7 @@ const REVISION_CONFLICT: ApiError = ApiError(StatusCode::CONFLICT, "problem_revi
 const NOT_PUBLISHED: ApiError = ApiError(StatusCode::CONFLICT, "problem_not_published");
 pub(crate) const MAX_SUBJECT_BYTES: usize = 192;
 
-// verus-boundary ff00dcf474da9db9549cfe60f26927b483b03f094913347e081b9d68d44ff57e Registers the Axum publication, review and metadata endpoints and their body-size limit.
+// verus-boundary 4eb6a3e3a1f3aa49946102bd39f2e3ac7c609ee4ee6011ea902b37dcca856125 Registers the Axum publication, review and metadata endpoints and their body-size limit.
 pub fn routes() -> Router<App> {
     Router::new()
         .route("/api/v1/problems/publications", post(publish_content))
@@ -43,6 +43,10 @@ pub fn routes() -> Router<App> {
         .route(
             "/api/v1/admin/problems/{id}/source-correction",
             post(source_correction::submit),
+        )
+        .route(
+            "/api/v1/admin/problems/{id}/title-erratum",
+            post(source_correction::sign_title_erratum),
         )
         .route(
             "/api/v1/admin/problems/{id}/review",
