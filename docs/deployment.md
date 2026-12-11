@@ -13,17 +13,17 @@ Open the successful run’s **Summary**. Run its first command block to sign in 
 ## Create or update the deployment
 
 - **First deployment.** Run the Summary’s create command (**首次创建**). It sends the full `app.json` with `PUT` and `If-Match:0`. The manifest requests managed MongoDB. chrono-cd creates the project with its first app.
-- **Existing app.** Run **Publish Nyx app** with the same `project`, `app` and `org_id`. In the new run’s Summary, use the image update command. Its `PATCH` sets both images and two fixed web replicas, and preserves the current API capacity settings. [Updates and rollback](../infra/chrono-cd/README.md#updates-and-recovery)
+- **Existing app.** Run **Publish Nyx app** with the same `project`, `app` and `org_id`. In the new run’s Summary, use the image update command. Its `PATCH` updates both images and preserves the capacity settings of each service. [Updates and rollback](../infra/chrono-cd/README.md#updates-and-recovery)
 
 ## Verify the running app
 
 If this checkout has a local resource inventory, find `lean4human/local-resources.md` in the directory returned by `git rev-parse --path-format=absolute --git-common-dir`.
 
-Open the `url` from the create or update response. Run the Summary’s status command and check for `phase: ready`, two ready web replicas, the configured API target (fixed replicas or the autoscaler’s desired count), and `route.serving: true`. Compare the running image digests in `pods[].app_container.image_id` with `images.patch.json`. Open `/api/app` on the same origin and check the published `name`, `layout` and `theme`.
+Open the `url` from the create or update response. Run the Summary’s status command and check for `phase: ready`, ready replica counts for both services that meet their fixed or autoscaling targets, and `route.serving: true`. Compare the running image digests in `pods[].app_container.image_id` with `images.patch.json`. Open `/api/app` on the same origin and check the published `name`, `layout` and `theme`.
 
 ## Deploy on merge
 
-Both environments use the project and app `apps/lean4human`. The `main` branch uses `CD_ORG` for production. The `dev` branch uses `STAGING_CD_ORG` for staging. Restrict each GitHub environment to its branch and store its own scoped `CHRONO_CD_API_KEY` there. Each app starts with two web replicas, three API replicas and its own MongoDB database. Once CPU autoscaling is enabled on the API, its controller chooses the replica count within the configured range. [Production](https://lean4human.org) · [Staging](https://lean4human-lean4human-staging.apps.nyxid.ai)
+Both environments use the project and app `apps/lean4human`. The `main` branch uses `CD_ORG` for production. The `dev` branch uses `STAGING_CD_ORG` for staging. Restrict each GitHub environment to its branch and store its own scoped `CHRONO_CD_API_KEY` there. Each app starts with two web replicas, three API replicas and its own MongoDB database. For CPU autoscaling in staging and production, the web minimum is two and the API minimum is three. Each service uses the maximum replica count granted to the organization by the platform. [Production](https://lean4human.org) · [Staging](https://lean4human-lean4human-staging.apps.nyxid.ai)
 
 ### From requirements to staging
 
