@@ -26,7 +26,6 @@ mod receipt;
 const MAX_WORKFLOW_BODY: usize = 25 * 1024 * 1024;
 const MAX_WORKFLOW_DEPTH: usize = 64;
 const INBOX_RETENTION_MS: i64 = 90 * 24 * 60 * 60 * 1_000;
-const LIBRARY_USE_SETTLE_MS: i64 = 60 * 60 * 1_000;
 const RECEIPT_BATCH_SIZE: usize = 8;
 const RECEIPT_LEASE_MS: i64 = 120_000;
 const RECEIPT_TIMEOUT: Duration = Duration::from_secs(75);
@@ -955,7 +954,7 @@ async fn store_attempt(
     Ok(())
 }
 
-// verus-boundary 45de88fc542a08724ddf7add897e557979bcea5b4f55131d2a0a50b63530bd98 Starts accepted-solution and library-report recovery, GitHub pull-date recovery and the receipt inbox with Tokio.
+// verus-boundary 1d74c4661372a3d99ff9e773216814eb3a855cf67d0e9f3e77e81582cc2636ae Starts accepted-solution recovery, GitHub pull-date recovery and the receipt inbox with Tokio.
 pub(crate) async fn run_pending(app: &App) {
     if !app.problem_provisioner.configured() {
         std::future::pending::<()>().await;
@@ -963,9 +962,6 @@ pub(crate) async fn run_pending(app: &App) {
     let backfill = async {
         if let Err(error) = recover_accepted_solutions(app).await {
             tracing::error!(event = "first_solution_recovery_failed", code = error.1);
-        }
-        if let Err(error) = recover_library_use(app, DateTime::now()).await {
-            tracing::error!(event = "library_use_recovery_failed", code = error.1);
         }
     };
     let pr_dates = async {
@@ -1407,151 +1403,6 @@ fn archived_citation(record: &Document) -> Result<&Document> {
         return Err(CHANGED);
     }
     Ok(citation)
-}
-
-// Proofs accepted before the record kept `libraryUse` still have their verified archive in the
-// inbox. The first pass copies the report into each such record and leaves every other field
-// as written. Replicas of the earlier release can still accept proofs while that pass runs, so
-// the first start an hour or more later repeats it for records created since and settles it.
-// verus-boundary 8fdd4b2ba77ecf9221fdc8f5635011c475b7f5fbb2f6be5209fc81de54a1b20c Streams MongoDB proof records without a library report, fills them from archived receipts and records the first and the settling pass.
-pub(crate) async fn recover_library_use(app: &App, now: DateTime) -> Result<()> {
-    let passes = app.store.durable_collection("catalogSnapshots");
-    let pass = doc! {"_id": "proof_library_use_v1"};
-    let mut missing = doc! {
-        "trureturingRevision": {"$exists": true},
-        "libraryUse": {"$exists": false},
-    };
-    let first = passes.find_one(pass.clone()).await?;
-    if let Some(first) = &first {
-        let started = first
-            .get_datetime("startedAt")
-            .map_err(|_| CHANGED)?
-            .timestamp_millis();
-        if first.get_bool("settled").unwrap_or_default()
-            || now.timestamp_millis() < started.saturating_add(LIBRARY_USE_SETTLE_MS)
-        {
-            return Ok(());
-        }
-        // The same margin before the first pass covers clock differences with MongoDB.
-        let created = u32::try_from(started.saturating_sub(LIBRARY_USE_SETTLE_MS) / 1_000)
-            .map_err(|_| CHANGED)?;
-        let created = mongodb::bson::oid::ObjectId::from_parts(created, [0; 5], [0; 3]);
-        missing.insert("_id", doc! {"$gte": created});
-    }
-    let records = app.store.durable_collection(store::PROOF_RECORDS);
-    let inbox = app.store.proof_attempts().await?;
-    let mut pending = records
-        .find(missing.clone())
-        .projection(doc! {
-            "installationId": 1, "repositoryId": 1, "runId": 1, "runAttempt": 1, "proofSha": 1,
-            "trureturingRevision": 1, "receiptEvidence.artifactDigest": 1,
-        })
-        .await?;
-    let (mut reported, mut unreported, mut unavailable) = (0_i64, 0_i64, 0_i64);
-    while let Some(record) = pending.try_next().await? {
-        match archived_report(inbox, &record).await? {
-            Ok(Some(report)) => {
-                let target = doc! {
-                    "_id": record.get("_id").cloned().ok_or(CHANGED)?,
-                    "libraryUse": {"$exists": false},
-                };
-                records
-                    .update_one(target, doc! {"$set": {"libraryUse": report}})
-                    .await?;
-                reported += 1;
-            }
-            Ok(None) => unreported += 1,
-            Err(code) => {
-                unavailable += 1;
-                tracing::warn!(
-                    event = "library_use_recovery_skipped",
-                    code,
-                    repository_id = record.get_str("repositoryId").unwrap_or_default(),
-                    proof_sha = record.get_str("proofSha").unwrap_or_default(),
-                );
-            }
-        }
-    }
-    // The counts are what this pass read. A concurrent replica's pass can have filled some
-    // records before this one reached them.
-    let counts = doc! {"reported": reported, "unreported": unreported, "unavailable": unavailable};
-    let update = if first.is_some() {
-        doc! {"$set": {"settled": true}, "$inc": counts}
-    } else {
-        let mut started = doc! {"startedAt": now};
-        started.extend(counts);
-        doc! {"$setOnInsert": started}
-    };
-    passes.update_one(pass, update).upsert(true).await?;
-    tracing::info!(
-        event = "library_use_recovered",
-        settled = first.is_some(),
-        reported,
-        unreported,
-        unavailable
-    );
-    Ok(())
-}
-
-// verus-boundary 057aca9372642f1d480419154cea0ce155ed4200903f0ba7740f6f11f23506be Reads the archived MongoDB attempt of a proof record, binds its digest and commit to the record, and decodes the library report.
-async fn archived_report(
-    inbox: &Collection<Document>,
-    record: &Document,
-) -> Result<receipt::Verification<Option<Document>>> {
-    let attempt = record
-        .get("runAttempt")
-        .and_then(|value| value.as_i64().or(value.as_i32().map(i64::from)));
-    let digest = record
-        .get_document("receiptEvidence")
-        .and_then(|evidence| evidence.get_str("artifactDigest"));
-    let (
-        Ok(installation),
-        Ok(repository),
-        Ok(run),
-        Some(attempt),
-        Ok(sha),
-        Ok(revision),
-        Ok(digest),
-    ) = (
-        record.get_str("installationId"),
-        record.get_str("repositoryId"),
-        record.get_str("runId"),
-        attempt,
-        record.get_str("proofSha"),
-        record.get_str("trureturingRevision"),
-        digest,
-    )
-    else {
-        return Ok(Err("archive_unavailable"));
-    };
-    let key = doc! {"_id": format!("{installation}:{repository}:{run}:{attempt}")};
-    let row = inbox
-        .find_one(key)
-        .projection(doc! {"verifiedReceipt": 1})
-        .await?;
-    let Some(verified) = row
-        .as_ref()
-        .and_then(|row| row.get_document("verifiedReceipt").ok())
-    else {
-        return Ok(Err("archive_unavailable"));
-    };
-    // archived_citation has matched the archive bytes to the citation's digest.
-    let bound = archived_citation(verified).is_ok_and(|citation| {
-        citation.get_str("proofSha").ok() == Some(sha)
-            && citation
-                .get_document("receiptEvidence")
-                .and_then(|evidence| evidence.get_str("artifactDigest"))
-                .ok()
-                == Some(digest)
-    });
-    let Some(archive) = verified
-        .get_binary_generic("archive")
-        .ok()
-        .filter(|_| bound)
-    else {
-        return Ok(Err("archive_changed"));
-    };
-    Ok(receipt::archived_library_use(archive, revision))
 }
 
 // verus-boundary 7a10bfba0d446e0d0305a6bb034fa9828d73ec2c4fb682d4495dc7e3126f9832 Resolves the observed GitHub merge state against the archived receipt before publishing status.
