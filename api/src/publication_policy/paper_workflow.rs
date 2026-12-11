@@ -560,7 +560,7 @@ pub(crate) fn work_reference(
     ok == (digits && 4 <= registry_length <= 9 && has_suffix)
 ))]
 pub(crate) fn doi_identifier(registry_length: usize, digits: bool, has_suffix: bool) -> bool {
-    digits && 4 <= registry_length && registry_length <= 9 && has_suffix
+    digits && (4..=9).contains(&registry_length) && has_suffix
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
@@ -580,7 +580,7 @@ pub(crate) fn arxiv_identifier(
         && if archived {
             prefix_length > 0 && number_length == 7
         } else {
-            prefix_length == 4 && 4 <= number_length && number_length <= 5
+            prefix_length == 4 && (4..=5).contains(&number_length)
         }
 }
 
