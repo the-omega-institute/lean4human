@@ -1514,32 +1514,42 @@ impl<'a> ReadSession<'a> {
         Some(self.files.lock().unwrap().entry(key).or_default().clone())
     }
 
-    // verus-boundary ca3b42b3548e3e2cfb5c688136dabf61f786816b010b6c2f44ae264ce4a47455 Sends the scoped GitHub GraphQL query and applies workspace_commit_matches to its immutable repository and commit evidence.
+    // verus-boundary fe38f57e6c6c86aca430c67c222bbd31a25e83e07155e4cce9828e25cf1e55c6 Sends the scoped GitHub GraphQL query and applies workspace_commit_matches to its immutable repository and commit evidence.
     pub(super) async fn workspace_files(
         &self,
         repo: &Repository,
         revision: &str,
-        paths: [&str; 3],
+        paths: &[&str],
     ) -> Result<Option<Value>, Failure> {
         let code = FailureCode::TargetReadUnavailable;
         let (owner, name) = repo.full_name.split_once('/').ok_or(code)?;
-        let query = "query WorkspaceFiles($owner:String!, $name:String!, $revision:GitObjectID!,
-                       $first:String!, $second:String!, $third:String!) {
-          rateLimit { cost }
-          repository(owner:$owner, name:$name) { fullDatabaseId object(oid:$revision) {
-            ... on Commit { oid first:file(path:$first) { ...WorkspaceEntry }
-              second:file(path:$second) { ...WorkspaceEntry } third:file(path:$third) { ...WorkspaceEntry } }
-          } }
-        } fragment WorkspaceEntry on TreeEntry { path mode object {
-          ... on Blob { oid byteSize isBinary isTruncated text } } }";
+        let mut variables = json!({"owner":owner,"name":name,"revision":revision});
+        let mut query = String::from(
+            "query WorkspaceFiles($owner:String!, $name:String!, $revision:GitObjectID!",
+        );
+        let mut fields = String::new();
+        for (index, path) in paths.iter().enumerate() {
+            let alias = format!("file{index}");
+            query.push_str(&format!(", ${alias}:String!"));
+            fields.push_str(&format!(
+                " {alias}:file(path:${alias}) {{ ...WorkspaceEntry }}"
+            ));
+            variables[alias] = json!(path);
+        }
+        query.push_str(
+            ") { rateLimit { cost } repository(owner:$owner, name:$name) {
+            fullDatabaseId object(oid:$revision) { ... on Commit { oid",
+        );
+        query.push_str(&fields);
+        query.push_str(
+            " } } } } fragment WorkspaceEntry on TreeEntry { path mode object {
+            ... on Blob { oid byteSize isBinary isTruncated text } } }",
+        );
         let request = self
             .github
             .request(Method::POST, "graphql")
             .bearer_auth(&self.token)
-            .json(&json!({"query":query,"variables":{
-                "owner":owner,"name":name,"revision":revision,
-                "first":paths[0],"second":paths[1],"third":paths[2]
-            }}));
+            .json(&json!({"query":query,"variables":variables}));
         // A GraphQL-only failure can recover through Contents. The fresh core
         // admission below observes any installation-wide deadline before I/O.
         let (result, _) = super::with_rate_limit(Box::pin(read_graphql_bounded(

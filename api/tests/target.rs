@@ -79,6 +79,7 @@ pub(crate) struct TargetMock {
     substituted_file: Option<&'static str>,
     environment_queries: usize,
     environment_contents_gets: usize,
+    admitted_workflow_gets: usize,
     pub(crate) invalid_publisher: bool,
     pub(crate) unprotected: bool,
     permission_denied: bool,
@@ -475,9 +476,21 @@ impl TargetMock {
             let vars = &input["variables"];
             assert_eq!(vars["owner"], "lean4human");
             assert_eq!(vars["name"], name.as_str());
-            let paths = ["first", "second", "third"].map(|alias| vars[alias].as_str().unwrap());
+            let paths: Vec<_> = (0..vars.as_object().unwrap().len() - 3)
+                .map(|index| {
+                    let alias = format!("file{index}");
+                    let query = input["query"].as_str().unwrap();
+                    assert!(query.contains(&format!("${alias}:String!")));
+                    assert!(query.contains(&format!(
+                        "{alias}:file(path:${alias}) {{ ...WorkspaceEntry }}"
+                    )));
+                    vars[alias].as_str().unwrap()
+                })
+                .collect();
             let environment = paths
                 == [
+                    WORKFLOW,
+                    PUBLISHER,
                     "lean/environment/lake-manifest.json",
                     "lean/environment/lakefile.toml",
                     "lean/environment/lean-toolchain",
@@ -496,7 +509,7 @@ impl TargetMock {
                 self.review_packet_queries += 1;
             }
             let mut commit = json!({"oid":revision});
-            for (alias, path) in ["first", "second", "third"].into_iter().zip(paths) {
+            for (index, path) in paths.into_iter().enumerate() {
                 let Some(bytes) = self.contents_at(path, revision) else {
                     continue;
                 };
@@ -509,7 +522,7 @@ impl TargetMock {
                 .iter()
                 .map(|b| format!("{b:02x}"))
                 .collect();
-                commit[alias] = json!({"path":path,"mode":33188,"object":{
+                commit[format!("file{index}")] = json!({"path":path,"mode":33188,"object":{
                     "byteSize":text.len(),"text":text,"oid":oid,"isBinary":false,"isTruncated":false}});
             }
             return Json(json!({"data":{"rateLimit":{"cost":1},"repository":{"fullDatabaseId":id.to_string(),"object":commit}}})).into_response();
@@ -982,6 +995,9 @@ impl TargetMock {
                 "Bearer mock-installation-token" | "Bearer mock-target-read-token"
             ));
             let revision = query.unwrap().strip_prefix("ref=").unwrap();
+            if revision == ADMITTED && matches!(file, WORKFLOW | PUBLISHER) {
+                self.admitted_workflow_gets += 1;
+            }
             if file == FILEMAP
                 && self.review_pull
                 && self.review_head == REVIEW_PACKET
@@ -1287,7 +1303,12 @@ async fn reviewed_publication_recovers_branch_and_merge_and_verifies_the_candida
         mock.lose_rule_response = true;
     }
     let (result, logs) = crate::logging::tests::capture(fixture.service().resume(fixture.id)).await;
-    result.unwrap();
+    let status = result.unwrap();
+    assert!(
+        status.error.is_none(),
+        "reviewed target failed: {:?}",
+        status.error
+    );
     let ruleset_path = format!("/repos/lean4human/{NAME}/rulesets");
     let ruleset_calls: Vec<_> = logs
         .iter()
@@ -1844,10 +1865,17 @@ async fn readback_requires_matching_target_and_authenticated_admission() {
         mock.proof_ruleset = None;
         mock.lose_rule_response = true;
     }
-    let before = fixture.mock.lock().await.target.environment_queries;
+    let (before, workflow_gets) = {
+        let mock = fixture.mock.lock().await;
+        (
+            mock.target.environment_queries,
+            mock.target.admitted_workflow_gets,
+        )
+    };
     let (result, logs) = crate::logging::tests::capture(fixture.service().resume(fixture.id)).await;
     {
         let mock = fixture.mock.lock().await;
+        assert_eq!(mock.target.admitted_workflow_gets - workflow_gets, 0);
         assert_eq!(mock.target.environment_contents_gets, 0);
         assert_eq!(mock.target.environment_queries - before, 1);
     }
