@@ -52,6 +52,7 @@ const INITIAL_FILEMAP: &str = r#"{
 
 #[derive(Default)]
 pub(crate) struct TargetMock {
+    preparation_ancestry_reads: usize,
     pub(super) repository: MockRepository,
     pub(crate) tokens: usize,
     pub(crate) mutations: usize,
@@ -1068,6 +1069,9 @@ impl TargetMock {
             return Json(json!([{"sha":BOUND,"parents":[{"sha":INITIAL_COMMIT}]}])).into_response();
         }
         if let Some(range) = path.strip_prefix("compare/") {
+            if range == format!("{INITIAL_COMMIT}...{BOUND}") {
+                self.preparation_ancestry_reads += 1;
+            }
             assert!(matches!(
                 auth,
                 "Bearer mock-installation-token" | "Bearer mock-target-read-token"
@@ -1502,6 +1506,7 @@ async fn preparation_readback_accepts_commit_after_old_head() {
         assert_eq!(mock.target.mutations, 1);
         assert_eq!(mock.target.tokens, 1);
         assert_eq!(mock.target.prepared_filemap_gets, 0);
+        assert_eq!(mock.target.preparation_ancestry_reads, 0);
     }
     fixture.finish(1).await;
 }
