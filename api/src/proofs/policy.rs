@@ -292,6 +292,19 @@ pub fn recover_merge(landed: bool, locked: bool, lock_matches: bool) -> MergeRec
     }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(replay => ensures
+    replay <==> manual && matches && cooldown_elapsed && !reported && !replayed,
+))]
+pub fn may_replay_merge(
+    manual: bool,
+    matches: bool,
+    cooldown_elapsed: bool,
+    reported: bool,
+    replayed: bool,
+) -> bool {
+    manual && matches && cooldown_elapsed && !reported && !replayed
+}
+
 pub enum ProofStep {
     Successful,
     Skipped,
