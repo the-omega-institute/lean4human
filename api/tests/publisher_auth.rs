@@ -1308,8 +1308,19 @@ async fn publisher_rejects_proxy_credentials_that_do_not_prove_the_current_admin
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
 async fn proof_merge_reconciles_the_original_request_without_sending_it_twice() {
+    check_merge_recovery(false).await;
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn concurrent_recovery_claims_an_aged_merge_lock_once() {
+    check_merge_recovery(true).await;
+}
+
+async fn check_merge_recovery(retry_aged_lock: bool) {
     use mongodb::bson::{spec::BinarySubtype, Binary, Document};
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use tokio::sync::Barrier;
 
     const ID: &str = "L4H-20261201-235959-CDEF-AddZero";
     const SLUG: &str = "lean4human/L4H-20261201-235959-CDEF-AddZero";
@@ -1323,9 +1334,11 @@ async fn proof_merge_reconciles_the_original_request_without_sending_it_twice() 
     let landed = Arc::new(AtomicBool::new(false));
     let writes = Arc::new(AtomicUsize::new(0));
     let pull_reads = Arc::new(AtomicUsize::new(0));
+    let read_barriers = Arc::new(std::sync::Mutex::new(Vec::<Arc<Barrier>>::new()));
     let provider = MockServer::start(Router::new().route("/keys", get(jwks)).fallback({
         let (landed, writes) = (landed.clone(), writes.clone());
         let pull_reads = pull_reads.clone();
+        let read_barriers = read_barriers.clone();
         move |request: axum::extract::Request| async move {
             let path = request.uri().path();
             let method = request.method().clone();
@@ -1388,7 +1401,11 @@ async fn proof_merge_reconciles_the_original_request_without_sending_it_twice() 
                 request.headers()["authorization"],
                 if relative.starts_with("/rulesets") { "Bearer admin" } else { "Bearer read" }
             );
-            if relative == "/pulls/4" { pull_reads.fetch_add(1, Ordering::Relaxed); }
+            if relative == "/pulls/4" {
+                pull_reads.fetch_add(1, Ordering::Relaxed);
+                let barrier = read_barriers.lock().unwrap().pop();
+                if let Some(barrier) = barrier { barrier.wait().await; }
+            }
             let done = landed.load(Ordering::Relaxed);
             let proof_rules = [
                 json!({"type":"deletion"}),
@@ -1577,6 +1594,45 @@ async fn proof_merge_reconciles_the_original_request_without_sending_it_twice() 
     assert_eq!(send(2, None).await.0, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(writes.load(Ordering::Relaxed), 1);
 
+    let expected_writes = if retry_aged_lock {
+        let old_id = ObjectId::from_bytes([0; 12]);
+        let aged = problems
+            .update_one(
+                doc! {"_id": problem, "proofMerge.attemptKey": "20:7:2:1"},
+                doc! {"$set": {"proofMerge.id": old_id}},
+            )
+            .await
+            .unwrap();
+        assert_eq!(aged.modified_count, 1);
+
+        // The first PR read follows the database snapshot. Both requests must
+        // observe the same old lock before either can claim it.
+        *read_barriers.lock().unwrap() = vec![Arc::new(Barrier::new(2)); 2];
+        let (first, second) = tokio::time::timeout(std::time::Duration::from_secs(20), async {
+            tokio::join!(send(2, None), send(2, None))
+        })
+        .await
+        .expect("both recovery requests finished");
+        let mut responses = [first, second];
+        responses.sort_by_key(|(status, _)| status.as_u16());
+        assert_eq!(responses[0].0, StatusCode::CONFLICT);
+        assert_eq!(responses[0].1["error"], "proof_merge_in_progress");
+        assert_eq!(responses[1].0, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(responses[1].1["error"], "proof_merge_outcome_unknown");
+        let row = problems
+            .find_one(doc! {"_id": problem})
+            .await
+            .unwrap()
+            .unwrap();
+        let lock = row.get_document("proofMerge").unwrap();
+        assert_ne!(lock.get_object_id("id").unwrap(), old_id);
+        assert!(lock.get_datetime("replayedAt").is_ok());
+        assert_eq!(send(2, None).await.0, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(writes.load(Ordering::Relaxed), 2);
+        2
+    } else {
+        1
+    };
     landed.store(true, Ordering::Relaxed);
     inbox
         .update_one(
@@ -1595,7 +1651,7 @@ async fn proof_merge_reconciles_the_original_request_without_sending_it_twice() 
             (StatusCode::OK, json!({"mergeCommitSha":LANDED}))
         );
     }
-    assert_eq!(writes.load(Ordering::Relaxed), 1);
+    assert_eq!(writes.load(Ordering::Relaxed), expected_writes);
     let row = problems
         .find_one(doc! {"_id":problem})
         .await
