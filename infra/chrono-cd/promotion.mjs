@@ -7,9 +7,12 @@ import { deploymentTarget, imageSpecs, manifestDigests } from './release.mjs';
 const oid = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 const execute = (file, args) => execFileSync(file, args, { encoding: 'utf8' }).trim();
 
-function configuredDestination(env) {
+export function releaseDestination(env) {
   const { GITHUB_EVENT_NAME: event, GITHUB_REF: ref, CD_PROJECT: project, CD_APP: app,
     PRODUCTION_ORG: prod = '', STAGING_ORG: stage = '', MANUAL_ORG: manualOrg = '' } = env;
+  if (event === 'pull_request' && env.GITHUB_BASE_REF === 'main' && (project || app || prod || stage)) {
+    return 'production-pr';
+  }
   if (event === 'workflow_dispatch') {
     deploymentTarget({ repository: env.GITHUB_REPOSITORY, project: env.MANUAL_PROJECT, app: env.MANUAL_APP, org: manualOrg });
   }
@@ -29,28 +32,43 @@ function configuredDestination(env) {
   throw new Error('Choose the configured staging organization on dev or production organization on main');
 }
 
-export function releaseDestination(env) {
-  const destination = configuredDestination(env);
-  if (env.HOTFIX !== 'true') return destination;
-  if (env.GITHUB_EVENT_NAME !== 'workflow_dispatch' || destination !== 'production') {
-    throw new Error('Select hotfix only on main with the configured production target');
-  }
-  return 'hotfix';
+export function mainRelease(repository, pr) {
+  if (pr.base?.ref !== 'main' || pr.base.repo?.full_name !== repository || pr.head?.repo?.full_name !== repository ||
+      !oid.test(pr.base.sha) || !oid.test(pr.head.sha)) throw new Error('Expected a release PR within this repository into main');
+  if (pr.head.ref === 'release/current') return 'batch';
+  if (/^hotfix\/.+/.test(pr.head.ref)) return 'single';
+  throw new Error('Open the production PR from release/current or hotfix/<change>');
 }
 
-export function requireHotfixIncluded(candidate, dev, invoke = execute) {
-  if (!oid.test(candidate) || !oid.test(dev)) throw new Error('Invalid hotfix or dev revision');
-  // Start before the main PR so a later revert on dev still counts as a missing change.
-  const base = invoke('git', ['merge-base', candidate + '^1', dev]);
+export function mergedMainPull(repository, candidate, pulls) {
+  const merged = pulls.filter(pr => pr.merged_at && pr.merge_commit_sha === candidate &&
+    pr.base?.repo?.full_name === repository && pr.base.ref === 'main');
+  if (merged.length !== 1) throw new Error('Expected one merged main PR at ' + candidate);
+  return merged[0];
+}
+
+function hotfixIncluded(candidate, dev, mainBase, invoke) {
+  if (![candidate, dev, mainBase].every(rev => oid.test(rev))) throw new Error('Invalid hotfix, dev or main base revision');
+  // Use the PR base before the fix, including for a cherry-pick or a later revert on dev.
+  const base = invoke('git', ['merge-base', mainBase, dev]);
   const devTree = invoke('git', ['rev-parse', dev + '^{tree}']);
-  const merge = ['merge-tree', '--write-tree', '--merge-base=' + base, dev, candidate];
   try {
-    if (invoke('git', merge) === devTree) return;
+    return invoke('git', ['merge-tree', '--write-tree', '--merge-base=' + base, dev, candidate]) === devTree;
   } catch (error) {
-    if (error.status !== 1) throw error;
-    throw new Error('Resolve the main hotfix conflict on dev before deploying ' + candidate, { cause: error });
+    if (error.status === 1) return false;
+    throw error;
   }
-  throw new Error('Sync the main hotfix into dev before deploying ' + candidate);
+}
+
+export function requireHotfixIncluded(candidate, dev, mainBase, invoke = execute) {
+  if (!hotfixIncluded(candidate, dev, mainBase, invoke)) {
+    throw new Error('Sync the main hotfix into dev before deploying ' + candidate);
+  }
+}
+
+export function stagingMatches(mode, pr, candidate, candidateTree, source, invoke = execute) {
+  if (mode === 'single') return hotfixIncluded(candidate, source, pr.base.sha, invoke);
+  return source === pr.head.sha && releaseInputsMatch(source, candidate, candidateTree, invoke);
 }
 
 export function releaseInputsMatch(source, candidate, candidateTree, invoke = execute) {
@@ -126,7 +144,7 @@ async function main(command, env) {
   const sha = env.GITHUB_SHA;
   if (command === 'verify-hotfix') {
     const dev = execute('git', ['rev-parse', 'refs/remotes/origin/dev^{commit}']);
-    requireHotfixIncluded(sha, dev);
+    requireHotfixIncluded(sha, dev, env.MAIN_BASE);
     appendFileSync(env.GITHUB_STEP_SUMMARY, '\nVerified main hotfix `' + sha + '` is included in dev `' + dev + '`.\n');
     return;
   }
@@ -149,30 +167,45 @@ async function main(command, env) {
   if (command === 'select') {
     const candidateTree = treeFor(sha);
     const api = async path => {
-      const response = await fetch(env.GITHUB_API_URL + '/repos/' + repository + '/actions/' + path, {
+      const response = await fetch(env.GITHUB_API_URL + '/repos/' + repository + '/' + path, {
         headers: { Authorization: 'Bearer ' + env.GH_TOKEN, Accept: 'application/vnd.github+json' },
         redirect: 'error', signal: AbortSignal.timeout(30_000),
       });
       if (!response.ok) throw new Error('GitHub Actions ' + path + ' HTTP ' + response.status);
       return response.json();
     };
+    let pr;
+    if (env.GITHUB_EVENT_NAME === 'pull_request') {
+      pr = read(env.GITHUB_EVENT_PATH).pull_request;
+      if (execute('git', ['rev-parse', sha + '^2']) !== pr.head.sha ||
+          execute('git', ['rev-parse', sha + '^1']) !== pr.base.sha) throw new Error('PR merge parents changed');
+    } else {
+      pr = mergedMainPull(repository, sha, await api('commits/' + sha + '/pulls?per_page=100'));
+    }
+    const mode = mainRelease(repository, pr);
+    if (mode === 'single') {
+      requireHotfixIncluded(sha, execute('git', ['rev-parse', 'refs/remotes/origin/dev^{commit}']), pr.base.sha);
+    }
     const { artifact, run } = await findStagedRelease(repository, {
-      listArtifacts: async page => (await api('artifacts?name=staging-verified&per_page=100&page=' + page)).artifacts,
-      getRun: id => api('runs/' + id),
-      matchesCandidate: source => releaseInputsMatch(source, sha, candidateTree),
+      listArtifacts: async page => (await api('actions/artifacts?name=staging-verified&per_page=100&page=' + page)).artifacts,
+      getRun: id => api('actions/runs/' + id),
+      matchesCandidate: source => stagingMatches(mode, pr, sha, candidateTree, source),
     });
-    appendFileSync(env.GITHUB_OUTPUT, 'artifact=' + artifact.id + '\nrun=' + run.id + '\nattempt=' + run.run_attempt +
-      '\nsha=' + run.head_sha + '\ntree=' + treeFor(run.head_sha) + '\n');
+    appendFileSync(env.GITHUB_OUTPUT, 'mode=' + mode + '\nbase=' + pr.base.sha + '\nartifact=' + artifact.id +
+      '\nrun=' + run.id + '\nattempt=' + run.run_attempt + '\nsha=' + run.head_sha + '\ntree=' + treeFor(run.head_sha) + '\n');
     return;
   }
-  if (command !== 'promote') throw new Error('Usage: promotion.mjs destination|verify-hotfix|record|select|promote');
-  const manifest = promotedManifest({ repository, project: env.CD_PROJECT, app: env.CD_APP, org: env.CD_ORG,
+  if (command !== 'verify-receipt') throw new Error('Usage: promotion.mjs destination|verify-hotfix|record|select|verify-receipt');
+  const options = { repository, project: env.CD_PROJECT, app: env.CD_APP, org: env.CD_ORG,
     stagingOrg: env.STAGING_CD_ORG, sha: env.SOURCE_SHA, tree: env.SOURCE_TREE,
-    run: env.SOURCE_RUN, attempt: env.SOURCE_ATTEMPT }, read(receiptFile));
-  writeFileSync(manifestFile, JSON.stringify(manifest) + '\n');
-  appendFileSync(env.GITHUB_STEP_SUMMARY, '\nProduction candidate uses the images from [verified staging run](' + env.GITHUB_SERVER_URL +
-    '/' + repository + '/actions/runs/' + env.SOURCE_RUN + '/attempts/' + env.SOURCE_ATTEMPT + '), commit `' +
-    env.SOURCE_SHA + '`.\n');
+    run: env.SOURCE_RUN, attempt: env.SOURCE_ATTEMPT };
+  const manifest = promotedManifest(options, read(receiptFile));
+  const digests = manifestDigests(deploymentTarget(options), manifest);
+  appendFileSync(env.GITHUB_OUTPUT, 'web=' + digests.web + '\napi=' + digests.api + '\n');
+  appendFileSync(env.GITHUB_STEP_SUMMARY, '\nVerified [staging run](' + env.GITHUB_SERVER_URL +
+    '/' + repository + '/actions/runs/' + options.run + '/attempts/' + options.attempt + '), commit `' +
+    options.sha + '`.\n');
+
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
