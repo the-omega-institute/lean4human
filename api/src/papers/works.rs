@@ -149,7 +149,7 @@ fn rows(doc: &Document, field: &str, id: &str) -> Result<(Vec<Value>, Option<Str
 #[utoipa::path(get,path="/api/v1/paper-works",operation_id="listPaperWorks",
 params(("q"=Option<String>, Query),("locale"=Option<String>, Query),("cursor"=Option<String>, Query)),
 responses((status=200,description="Public works grouped by bibliographic identity. Returns works, total and nextCursor. Counts use distinct ready problem IDs and current public rounds.")))]
-// verus-boundary 00d591b01f9103583dc3b6aeb59ff97dadc6b955c13405b26e734886b9908177 Decodes public search parameters, executes the work aggregation and serializes its bounded page and total.
+// verus-boundary aaa0a388eae71cd0b0261544056ffe09e55238de0283eeb1c933a8fbf73d1743 Decodes public search parameters, executes the work aggregation and serializes its bounded page and total.
 pub(super) async fn list(
     State(app): State<App>,
     Query(query): Query<Browse>,
@@ -162,7 +162,12 @@ pub(super) async fn list(
     if term.chars().count() > 120 || query.cursor.as_ref().is_some_and(|v| v.len() > 180) {
         return Err(BAD);
     }
-    let mut stages = entities(locale, None, term);
+    let key = work_sources::search_key(term);
+    let mut stages = entities(
+        locale,
+        key.as_deref(),
+        if key.is_some() { "" } else { term },
+    );
     stages.extend(summaries());
     stages.push(
         doc! {"$facet":{"works":page("id",query.cursor.as_deref()),"total":[{"$count":"n"}]}},
