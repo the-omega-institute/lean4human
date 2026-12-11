@@ -688,16 +688,17 @@ pub(crate) fn paper_response_allowed(adjudicating: bool, response: Option<bool>)
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
-    r == (prior && faithful && resolved && same_kind && same_target),
+    r == (prior && faithful && (findings_v1 || resolved) && same_kind && same_target),
 ))]
 pub(crate) fn paper_point_support(
+    findings_v1: bool,
     prior: bool,
     faithful: bool,
     resolved: bool,
     same_kind: bool,
     same_target: bool,
 ) -> bool {
-    prior && faithful && resolved && same_kind && same_target
+    prior && faithful && (findings_v1 || resolved) && same_kind && same_target
 }
 
 /// Select the transition for a new, evidence-checked ballot on its bound round.
