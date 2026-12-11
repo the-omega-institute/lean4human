@@ -146,7 +146,15 @@ async fn stored_review_material_is_optional_only_for_authorized_reading() {
         .await
         .unwrap();
     expect(&app, M::GET, &endpoint, &anonymous, Value::Null, 404).await;
-    let owned = expect(&app, M::GET, &endpoint, &owner, Value::Null, 200).await;
+    let owned = expect(
+        &app,
+        M::GET,
+        &endpoint,
+        &agent("paper-author", None),
+        Value::Null,
+        200,
+    )
+    .await;
     assert_eq!(owned["isOwner"], true);
     app.store.db.drop().await.unwrap();
 }
