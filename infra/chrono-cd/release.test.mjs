@@ -27,7 +27,7 @@ test('a derived repository gets two same-origin services pinned to its own build
     assert.deepEqual(create.services[service], {
       image, replicas, port: 8080, routes: [route], health_path: healthPath, ...bindings,
     });
-    assert.deepEqual(update.services[service], kind === 'web' ? { image, replicas, autoscaling: null } : { image });
+    assert.deepEqual(update.services[service], { image });
   }
   assert.deepEqual(create.addons, { mongodb: {} });
   assert.deepEqual(Object.keys(update), ['services']);
