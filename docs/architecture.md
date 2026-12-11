@@ -8,7 +8,7 @@ Follow requests through the web app and API, then choose how your own app acknow
 
 ## Redis in Lean4Human production
 
-**Lean4Human production uses managed Redis.** The API connects through `REDIS_URL`. Statistics are scoped by deployment organization, Redis logical database and MongoDB database. The inherited first-create spec provisions MongoDB alone. Production observations recorded 258 Redis hits for files at fixed commits across two deployed revisions. [Creation spec](../infra/chrono-cd/release.mjs) · [Statistics connection](../api/src/stats.rs) · [Production evidence](https://github.com/the-omega-institute/lean4human/issues/722#issuecomment-7590841760)
+**Lean4Human production uses managed Redis.** The API connects through `REDIS_URL`. Statistics are scoped by deployment organization, Redis logical database and MongoDB database. The inherited first-create spec provisions MongoDB alone. Production observations recorded 258 Redis hits for files at fixed commits across two deployed revisions. [Creation spec](../infra/chrono-cd/src/release.rs) · [Statistics connection](../api/src/stats.rs) · [Production evidence](https://github.com/the-omega-institute/lean4human/issues/722#issuecomment-7590841760)
 
 | Operation | Acknowledgement and Redis role | Recovery and acceptance |
 | --- | --- | --- |

@@ -66,17 +66,23 @@ jobs:
           fetch-depth: 0
       - name: Install registered check tools
         run: sh .chrono-harness/ci/bootstrap.sh
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        with:
+          toolchain: 1.97.0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          workspaces: infra/chrono-cd
       - name: Resolve the configured destination
         id: target
         run: |
-          destination=$(node infra/chrono-cd/promotion.mjs destination)
+          destination=$(cargo +1.97.0 run --quiet --locked --manifest-path infra/chrono-cd/Cargo.toml -- promotion destination)
           echo "destination=$destination" >> "$GITHUB_OUTPUT"
       - name: Match the main PR and its staging verification
         id: source
         if: steps.target.outputs.destination == 'production' || steps.target.outputs.destination == 'production-pr'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: node infra/chrono-cd/promotion.mjs select
+        run: cargo +1.97.0 run --quiet --locked --manifest-path infra/chrono-cd/Cargo.toml -- promotion select
       - name: Download that rollout's staging receipt
         if: steps.source.outputs.artifact != ''
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
@@ -96,7 +102,7 @@ jobs:
           SOURCE_ATTEMPT: ${{ steps.source.outputs.attempt }}
           SOURCE_SHA: ${{ steps.source.outputs.sha }}
           SOURCE_TREE: ${{ steps.source.outputs.tree }}
-        run: node infra/chrono-cd/promotion.mjs verify-receipt
+        run: cargo +1.97.0 run --quiet --locked --manifest-path infra/chrono-cd/Cargo.toml -- promotion verify-receipt
       - name: Select checks from the event revisions
         id: delta
         env:
@@ -233,9 +239,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        with:
+          toolchain: 1.97.0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          workspaces: infra/chrono-cd
       - name: Prepare destination and image names
         id: target
-        run: node infra/chrono-cd/release.mjs prepare
+        run: cargo +1.97.0 run --quiet --locked --manifest-path infra/chrono-cd/Cargo.toml -- release prepare
       - name: Download tested web image
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
@@ -274,7 +286,7 @@ jobs:
         env:
           WEB_DIGEST: ${{ needs.web.outputs.digest }}
           API_DIGEST: ${{ needs.api.outputs.digest }}
-        run: node infra/chrono-cd/release.mjs manifest
+        run: cargo +1.97.0 run --quiet --locked --manifest-path infra/chrono-cd/Cargo.toml -- release manifest
       - id: files
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -305,10 +317,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 0
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
         with:
-          node-version: 24
-          package-manager-cache: false
+          toolchain: 1.97.0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          workspaces: infra/chrono-cd
       - name: Check for superseding releases under the deployment lock
         id: current
         shell: bash
@@ -348,7 +362,7 @@ jobs:
           DEPLOY_ENVIRONMENT: production
           WEB_DIGEST: ${{ needs.select.outputs.staged-web }}
           API_DIGEST: ${{ needs.select.outputs.staged-api }}
-        run: node infra/chrono-cd/release.mjs manifest
+        run: cargo +1.97.0 run --quiet --locked --manifest-path infra/chrono-cd/Cargo.toml -- release manifest
       - name: Recheck the main hotfix against current dev under the deployment lock
         if: steps.current.outputs.deploy == 'true' && needs.select.outputs.mode == 'single'
         env:
@@ -359,7 +373,7 @@ jobs:
             echo 'Main has advanced. Review the new single-release candidate.' >&2
             exit 1
           fi
-          node infra/chrono-cd/promotion.mjs verify-hotfix
+          cargo +1.97.0 run --quiet --locked --manifest-path infra/chrono-cd/Cargo.toml -- promotion verify-hotfix
       - name: Apply and verify chrono-cd rollout
         id: rollout
         if: steps.current.outputs.deploy == 'true'
@@ -368,7 +382,7 @@ jobs:
           CD_APP: ${{ vars.CD_APP }}
           CD_ORG: ${{ needs.select.outputs.org }}
           CHRONO_CD_API_KEY: ${{ secrets.CHRONO_CD_API_KEY }}
-        run: node infra/chrono-cd/deploy.mjs "$RUNNER_TEMP/chrono-cd/app.json"
+        run: cargo +1.97.0 run --quiet --locked --manifest-path infra/chrono-cd/Cargo.toml -- deploy "$RUNNER_TEMP/chrono-cd/app.json"
       - name: Smoke-test the verified staging rollout and record its image digests
         if: needs.select.outputs.environment == 'staging' && steps.rollout.outcome == 'success'
         env:
@@ -377,7 +391,7 @@ jobs:
           CD_ORG: ${{ needs.select.outputs.org }}
           STAGING_ORIGIN: ${{ steps.rollout.outputs.url }}
           STAGING_GENERATION: ${{ steps.rollout.outputs.generation }}
-        run: node infra/chrono-cd/promotion.mjs record
+        run: cargo +1.97.0 run --quiet --locked --manifest-path infra/chrono-cd/Cargo.toml -- promotion record
       - name: Publish the verified staging receipt
         if: needs.select.outputs.environment == 'staging' && steps.rollout.outcome == 'success'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
