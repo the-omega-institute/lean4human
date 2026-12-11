@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { findStagedRelease, releaseDestination, releaseInputsMatch, promotedManifest, requireHotfixIncluded, smokeStaging } from './promotion.mjs';
+import { findStagedRelease, releaseDestination, mainRelease, mergedMainPull, stagingMatches, releaseInputsMatch, promotedManifest, requireHotfixIncluded, smokeStaging } from './promotion.mjs';
 import { deploymentTarget, imageSpecs } from './release.mjs';
 import sample from './fixtures/staging-run.json' with { type: 'json' };
 
@@ -34,16 +34,49 @@ test('routes pushes and manual revalidation of configured targets through their 
   }
 });
 
-test('hotfix is an explicit dispatch to the configured production target on main', () => {
-  const env = { GITHUB_EVENT_NAME: 'workflow_dispatch', GITHUB_REF: 'refs/heads/main',
-    GITHUB_REPOSITORY: repository, CD_PROJECT: 'apps', CD_APP: 'sample', PRODUCTION_ORG: prod.org,
-    STAGING_ORG: stage.org, MANUAL_PROJECT: 'apps', MANUAL_APP: 'sample', MANUAL_ORG: prod.org, HOTFIX: 'true' };
-  assert.equal(releaseDestination(env), 'hotfix');
-  assert.equal(releaseDestination({ ...env, HOTFIX: 'false' }), 'production');
-  for (const overrides of [{ GITHUB_EVENT_NAME: 'push' }, { GITHUB_EVENT_NAME: 'pull_request' },
-    { GITHUB_REF: 'refs/heads/dev', MANUAL_ORG: stage.org }, { MANUAL_APP: 'another' },
-    { GITHUB_REF: 'refs/tags/main' }, { PRODUCTION_ORG: '' }, { MANUAL_ORG: '' }]) {
-    assert.throws(() => releaseDestination({ ...env, ...overrides }));
+const mainPull = { base: { ref: 'main', sha: 'f'.repeat(40), repo: { full_name: repository } },
+  head: { ref: 'release/current', sha, repo: { full_name: repository } } };
+
+test('only the frozen release branch or a same-repository hotfix qualifies for main', () => {
+  assert.equal(mainRelease(repository, mainPull), 'batch');
+  assert.equal(mainRelease(repository, { ...mainPull, head: { ...mainPull.head, ref: 'hotfix/selected-feature' } }), 'single');
+  for (const overrides of [{ ref: 'dev' }, { ref: 'release/another' }, { ref: 'hotfix/' },
+    { repo: { full_name: 'other/fork' } }, { sha: '' }]) {
+    assert.throws(() => mainRelease(repository, { ...mainPull, head: { ...mainPull.head, ...overrides } }));
+  }
+  const merged = { ...mainPull, merged_at: '2026-12-12T00:00:00Z', merge_commit_sha: tree };
+  assert.deepEqual(mergedMainPull(repository, tree, [mainPull, merged]), merged);
+  for (const candidates of [[], [mainPull], [merged, merged], [{ ...merged, merge_commit_sha: sha }],
+    [{ ...merged, base: { ...merged.base, ref: 'dev' } }]]) {
+    assert.throws(() => mergedMainPull(repository, tree, candidates));
+  }
+});
+
+test('batch receipts must match the frozen dev head and inputs of the main candidate', () => {
+  assert.equal(stagingMatches('batch', mainPull, sha, tree, sha, () => tree), true);
+  assert.equal(stagingMatches('batch', mainPull, sha, tree, tree, () => tree), false);
+  const changed = (file, args) => {
+    if (file === 'bash') return JSON.stringify({ web: true, api: false, spec: false });
+    return args[0] === 'rev-parse' ? 'e'.repeat(40) : '';
+  };
+  assert.equal(stagingMatches('batch', mainPull, sha, tree, sha, changed), false);
+});
+
+test('single-release evidence must contain the candidate even when other dev work was staged', () => {
+  const calls = [];
+  const git = (file, args) => {
+    assert.equal(file, 'git');
+    calls.push(args);
+    return args[0] === 'merge-base' ? mainPull.base.sha : tree;
+  };
+  assert.equal(stagingMatches('single', mainPull, sha, tree, run.head_sha, git), true);
+  assert.deepEqual(calls[0], ['merge-base', mainPull.base.sha, run.head_sha]);
+  for (const trial of ['d'.repeat(40), Object.assign(new Error('conflict'), { status: 1 })]) {
+    assert.equal(stagingMatches('single', mainPull, sha, tree, run.head_sha, (file, args) => {
+      if (args[0] !== 'merge-tree') return git(file, args);
+      if (trial instanceof Error) throw trial;
+      return trial;
+    }), false);
   }
 });
 
@@ -53,7 +86,7 @@ test('hotfix accepts dev-only work when integrating the main changes would leave
   const failure = Object.assign(new Error('missing Git object'), { status: 128 });
   function check(mergedTree) {
     const calls = [];
-    requireHotfixIncluded(sha, dev, (file, args) => {
+    requireHotfixIncluded(sha, dev, mainPull.base.sha, (file, args) => {
       assert.equal(file, 'git');
       calls.push(args);
       if (args[0] === 'merge-base') return base;
@@ -62,13 +95,13 @@ test('hotfix accepts dev-only work when integrating the main changes would leave
       return mergedTree;
     });
     assert.deepEqual(calls, [
-      ['merge-base', sha + '^1', dev],
+      ['merge-base', mainPull.base.sha, dev],
       ['rev-parse', dev + '^{tree}'],
       ['merge-tree', '--write-tree', '--merge-base=' + base, dev, sha],
     ]);
   }
   assert.throws(() => check(sha), /sync the main hotfix into dev/i);
-  assert.throws(() => check(Object.assign(new Error('conflict'), { status: 1 })), /conflict/i);
+  assert.throws(() => check(Object.assign(new Error('conflict'), { status: 1 })), /sync the main hotfix/i);
   assert.throws(() => check(failure), error => error === failure);
   check(tree);
 });
