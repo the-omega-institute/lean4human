@@ -49,11 +49,10 @@ export function mergedMainPull(repository, candidate, pulls) {
 
 function hotfixIncluded(candidate, dev, mainBase, invoke) {
   if (![candidate, dev, mainBase].every(rev => oid.test(rev))) throw new Error('Invalid hotfix, dev or main base revision');
-  // Use the PR base before the fix, including for a cherry-pick or a later revert on dev.
-  const base = invoke('git', ['merge-base', mainBase, dev]);
+  // Apply only the delta introduced by this PR, even when main and dev have diverged.
   const devTree = invoke('git', ['rev-parse', dev + '^{tree}']);
   try {
-    return invoke('git', ['merge-tree', '--write-tree', '--merge-base=' + base, dev, candidate]) === devTree;
+    return invoke('git', ['merge-tree', '--write-tree', '--merge-base=' + mainBase, dev, candidate]) === devTree;
   } catch (error) {
     if (error.status === 1) return false;
     throw error;
@@ -62,7 +61,7 @@ function hotfixIncluded(candidate, dev, mainBase, invoke) {
 
 export function requireHotfixIncluded(candidate, dev, mainBase, invoke = execute) {
   if (!hotfixIncluded(candidate, dev, mainBase, invoke)) {
-    throw new Error('Sync the main hotfix into dev before deploying ' + candidate);
+    throw new Error('Sync the main hotfix into dev before deploying ' + candidate + ' (checked dev ' + dev + ')');
   }
 }
 

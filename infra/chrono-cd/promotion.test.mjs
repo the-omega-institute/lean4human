@@ -67,10 +67,13 @@ test('single-release evidence must contain the candidate even when other dev wor
   const git = (file, args) => {
     assert.equal(file, 'git');
     calls.push(args);
-    return args[0] === 'merge-base' ? mainPull.base.sha : tree;
+    return tree;
   };
   assert.equal(stagingMatches('single', mainPull, sha, tree, run.head_sha, git), true);
-  assert.deepEqual(calls[0], ['merge-base', mainPull.base.sha, run.head_sha]);
+  assert.deepEqual(calls, [
+    ['rev-parse', run.head_sha + '^{tree}'],
+    ['merge-tree', '--write-tree', '--merge-base=' + mainPull.base.sha, run.head_sha, sha],
+  ]);
   for (const trial of ['d'.repeat(40), Object.assign(new Error('conflict'), { status: 1 })]) {
     assert.equal(stagingMatches('single', mainPull, sha, tree, run.head_sha, (file, args) => {
       if (args[0] !== 'merge-tree') return git(file, args);
@@ -82,22 +85,19 @@ test('single-release evidence must contain the candidate even when other dev wor
 
 test('hotfix accepts dev-only work when integrating the main changes would leave the dev tree intact', () => {
   const dev = 'c'.repeat(40);
-  const base = 'd'.repeat(40);
   const failure = Object.assign(new Error('missing Git object'), { status: 128 });
   function check(mergedTree) {
     const calls = [];
     requireHotfixIncluded(sha, dev, mainPull.base.sha, (file, args) => {
       assert.equal(file, 'git');
       calls.push(args);
-      if (args[0] === 'merge-base') return base;
       if (args[0] === 'rev-parse') return tree;
       if (mergedTree instanceof Error) throw mergedTree;
       return mergedTree;
     });
     assert.deepEqual(calls, [
-      ['merge-base', mainPull.base.sha, dev],
       ['rev-parse', dev + '^{tree}'],
-      ['merge-tree', '--write-tree', '--merge-base=' + base, dev, sha],
+      ['merge-tree', '--write-tree', '--merge-base=' + mainPull.base.sha, dev, sha],
     ]);
   }
   assert.throws(() => check(sha), /sync the main hotfix into dev/i);
