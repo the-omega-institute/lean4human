@@ -191,20 +191,21 @@ fn require_hotfix(candidate: &str, dev: &str, base: &str, exec: &mut Execute<'_>
     Ok(())
 }
 
-// verus-boundary 5ea0a676715c2fa9d9434f6a07400533db9bbdd6dc9ed4d43b4616f48614c34a Resolves the staged Git tree and registered endpoint delta and applies eligible_source, includes_hotfix and release_inputs_match.
+// verus-boundary 01726b008ad4fc5f4b9cfeca3d071e5d66adfbe75dd8204526bfc588f753061b Resolves the staged Git tree and registered endpoint delta and applies eligible_source, includes_hotfix and release_inputs_match.
 pub fn staging_matches(
     mode: ReleaseMode,
-    pr: &Value,
+    head: &str,
+    base: &str,
     candidate: &str,
     candidate_tree: &str,
     source: &str,
     exec: &mut Execute<'_>,
 ) -> Result<bool> {
-    if !policy::eligible_source(mode, pr["head"]["sha"] == source) {
+    if !policy::eligible_source(mode, head == source) {
         return Ok(false);
     }
     if mode == ReleaseMode::Single {
-        return hotfix_included(candidate, source, field(&pr["base"], "sha")?, exec);
+        return hotfix_included(candidate, source, base, exec);
     }
     ensure!(
         [source, candidate, candidate_tree]
@@ -396,7 +397,7 @@ fn http_client(timeout: u64) -> Result<Client> {
         .build()?)
 }
 
-// verus-boundary 62eee97a34ba96dc8f39af58207cb61796f81e4f7328fc5502384af001edf8ac Resolves PR and commit identities from GitHub and Git, then serializes the selected run identifiers for downstream Actions steps.
+// verus-boundary b3b2fa5a1c215bab4c3dbdc8bec2cffebd558908b2b085306869c0a2d207e7e1 Resolves PR and commit identities from GitHub and Git, then serializes the selected run identifiers for downstream Actions steps.
 pub fn select(
     env: &Environment,
     pull_event: Option<&Value>,
@@ -407,13 +408,13 @@ pub fn select(
     let sha = var(env, "GITHUB_SHA");
     ensure!(policy::git_oid(sha.as_bytes()), "Invalid GitHub SHA");
     let tree = rev_parse(&format!("{sha}^{{tree}}"), exec)?;
+    let base = rev_parse(&format!("{sha}^1"), exec)?;
     let merged;
     let pr = if let Some(pr) = pull_event {
         let head = rev_parse(&format!("{sha}^2"), exec)?;
-        let base = rev_parse(&format!("{sha}^1"), exec)?;
         ensure!(
-            policy::merge_parents(pr["head"]["sha"] == head, pr["base"]["sha"] == base),
-            "PR merge parents changed"
+            policy::pr_merge_parents(policy::git_oid(base.as_bytes()), pr["head"]["sha"] == head),
+            "Invalid PR merge base or second parent differs from event head"
         );
         pr
     } else {
@@ -421,13 +422,13 @@ pub fn select(
         merged_main_pull(repository, sha, &merged)?
     };
     let mode = main_release(repository, pr)?;
-    let base = field(&pr["base"], "sha")?;
+    let head = field(&pr["head"], "sha")?;
     if mode == ReleaseMode::Single {
         let dev = rev_parse("refs/remotes/origin/dev^{commit}", exec)?;
-        require_hotfix(sha, &dev, base, exec)?;
+        require_hotfix(sha, &dev, &base, exec)?;
     }
     let (artifact, run) = find_staged_release(repository, github, |source| {
-        staging_matches(mode, pr, sha, &tree, source, exec)
+        staging_matches(mode, head, &base, sha, &tree, source, exec)
     })?;
     let source = field(&run, "head_sha")?;
     let source_tree = rev_parse(&format!("{source}^{{tree}}"), exec)?;

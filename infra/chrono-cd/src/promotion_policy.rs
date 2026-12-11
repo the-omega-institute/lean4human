@@ -181,9 +181,10 @@ pub fn eligible_source(mode: ReleaseMode, frozen_head: bool) -> bool {
     matches!(mode, ReleaseMode::Single) || frozen_head
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (head && base)))]
-pub fn merge_parents(head: bool, base: bool) -> bool {
-    head && base
+/// The first parent supplies the comparison base. The event identifies the second parent.
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (base_oid && event_head)))]
+pub fn pr_merge_parents(base_oid: bool, event_head: bool) -> bool {
+    base_oid && event_head
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (name && layout && theme && namespace)))]

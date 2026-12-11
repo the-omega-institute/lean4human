@@ -134,7 +134,6 @@ fn main_releases_require_exact_repository_branch_and_merged_sha() {
 
 #[test]
 fn single_release_applies_the_pr_base_delta_to_the_staged_tree() {
-    let pr = pull();
     let sha = "c".repeat(40);
     let dev = "a".repeat(40);
     let tree = "d".repeat(40);
@@ -146,7 +145,7 @@ fn single_release_applies_the_pr_base_delta_to_the_staged_tree() {
         (true, 128, None),
     ] {
         let mut calls = Vec::new();
-        let result = staging_matches(Single, &pr, &sha, &tree, &dev, &mut |cmd, args| {
+        let result = staging_matches(Single, &sha, &base, &sha, &tree, &dev, &mut |cmd, args| {
             assert_eq!(cmd, "git");
             calls.push(args.join(" "));
             if args[0] == "rev-parse" {
@@ -172,21 +171,28 @@ fn single_release_applies_the_pr_base_delta_to_the_staged_tree() {
 
 #[test]
 fn batch_proves_the_frozen_sha_and_merge_inputs() {
-    let pr = pull();
+    let base = "f".repeat(40);
     let source = "a".repeat(40);
     let candidate = "e".repeat(40);
     let tree = "b".repeat(40);
     assert!(!staging_matches(
         Batch,
-        &pr,
+        &source,
+        &base,
         &candidate,
         &tree,
         &candidate,
         &mut |_, _| panic!()
     )
     .unwrap());
-    assert!(
-        staging_matches(Batch, &pr, &candidate, &tree, &source, &mut |_, args| {
+    assert!(staging_matches(
+        Batch,
+        &source,
+        &base,
+        &candidate,
+        &tree,
+        &source,
+        &mut |_, args| {
             assert_eq!(
                 args,
                 [
@@ -197,9 +203,9 @@ fn batch_proves_the_frozen_sha_and_merge_inputs() {
                 ]
             );
             git_reply(&tree, 0)
-        })
-        .unwrap()
-    );
+        }
+    )
+    .unwrap());
     for (ancestor, delta, expected) in [
         (false, json!({}), Some(false)),
         (true, json!({}), None),
@@ -226,7 +232,8 @@ fn batch_proves_the_frozen_sha_and_merge_inputs() {
     ] {
         let result = staging_matches(
             Batch,
-            &pr,
+            &source,
+            &base,
             &candidate,
             &tree,
             &source,
@@ -459,6 +466,7 @@ fn selector_emits_run_identity_and_checks_the_proposed_merge_parents() {
     let env = env(&[("GITHUB_REPOSITORY", REPO), ("GITHUB_SHA", &sha)]);
     let data = fixture();
     let pr = pull();
+    let actual_base = "9".repeat(40);
     let test = |is_pr: bool, head: &str| {
         select(
             &env,
@@ -481,7 +489,7 @@ fn selector_emits_run_identity_and_checks_the_proposed_merge_parents() {
                 if args == ["rev-parse", &format!("{sha}^2")] {
                     git_reply(head, 0)
                 } else if args == ["rev-parse", &format!("{sha}^1")] {
-                    git_reply(&"f".repeat(40), 0)
+                    git_reply(&actual_base, 0)
                 } else {
                     assert!(args.last().unwrap().ends_with("^{tree}"));
                     git_reply(&tree, 0)
@@ -494,8 +502,7 @@ fn selector_emits_run_identity_and_checks_the_proposed_merge_parents() {
         assert_eq!(
             result,
             format!(
-                "mode=batch\nbase={}\nartifact=42\nrun=101\nattempt=2\nsha={source}\ntree={tree}\n",
-                "f".repeat(40)
+                "mode=batch\nbase={actual_base}\nartifact=42\nrun=101\nattempt=2\nsha={source}\ntree={tree}\n"
             )
         );
     }
