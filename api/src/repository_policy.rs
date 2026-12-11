@@ -484,6 +484,21 @@ pub(crate) fn correction_differs(en: bool, zh: bool, attribution: bool, lean: bo
     en || zh || attribution || lean
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(differs => ensures
+    differs == !(manuscript_matches && (reading matches Some(text) && ext_equal(title@, text@))),
+))]
+pub(crate) fn correction_title_differs(
+    title: &[u8],
+    reading: Option<&[u8]>,
+    manuscript_matches: bool,
+) -> bool {
+    !manuscript_matches
+        || match reading {
+            Some(text) => !matches!(compare_text(title, text), std::cmp::Ordering::Equal),
+            None => true,
+        }
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(replaced => ensures replaced == !ext_equal(old@, new@)))]
 pub(crate) fn target_replaced(old: &[u8], new: &[u8]) -> bool {
     !matches!(compare_text(old, new), std::cmp::Ordering::Equal)

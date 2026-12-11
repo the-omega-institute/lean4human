@@ -607,6 +607,8 @@ pub(crate) struct RevisedManuscript {
     pub chinese_source: Option<String>,
     // Earlier revisions must still render the exact bytes pinned in GitHub.
     #[serde(default)]
+    pub show_chinese_title: bool,
+    #[serde(default)]
     pub show_registration_kind: bool,
     #[serde(default)]
     pub show_values: bool,
