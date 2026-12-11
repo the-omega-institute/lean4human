@@ -519,7 +519,7 @@ pub(super) async fn read_review_workspace(
     .await
 }
 
-// verus-boundary 8081bf0edd77c1a1ee20ffd857bd8a77af5cf3a99e3d1163f9dc43dd9a151b95 Reconciles pinned template files, submits the preparation CAS and verifies its observed commit and publication contents.
+// verus-boundary 661069ebb4fd24995f5ec9d87291bf35cbba4da2c200148d3b8765436a071177 Reconciles pinned template files, submits the preparation CAS and verifies its observed commit and publication contents.
 pub(super) async fn initialize(
     session: &Session<'_>,
     repository: &Repository,
@@ -582,32 +582,16 @@ pub(super) async fn initialize(
         additions.extend(answers.iter().map(|(path, bytes)| addition(path, bytes)));
         rebound.clone()
     } else {
-        let workspace = if let Some(sha) = saved_publication {
-            read_initialized(
-                reader,
-                repository,
-                verified,
-                parent.sha.clone(),
-                sha,
-                &rebound,
-                &answers,
-            )
-            .await?
-        } else {
-            Workspace {
-                registry: rebound_registry(
-                    reader,
-                    repository,
-                    initial,
-                    &parent.sha,
-                    &rebound,
-                    &answers,
-                )
-                .await?,
-                head: parent.sha.clone(),
-                publication_commit: parent.sha.clone(),
-            }
-        };
+        let workspace = read_initialized(
+            reader,
+            repository,
+            verified,
+            parent.sha.clone(),
+            saved_publication.unwrap_or(&parent.sha),
+            &rebound,
+            &answers,
+        )
+        .await?;
         // A ready target needs the elaboration at its original branch head.
         if workspace.registry["targets"]
             .as_object()
@@ -676,7 +660,9 @@ pub(super) async fn initialize(
             reason,
         );
     };
-    let registry = rebound_registry(reader, repository, initial, head, &rebound, &answers)
+    // The checked parent contains the initial commit. The expected-head write and
+    // confirmed readback already bind that parent to this observed revision.
+    let registry = rebound_registry(reader, repository, head, &rebound, &answers)
         .await
         .inspect_err(|_| log_failure("registry_readback"))?;
     publication_additions(
@@ -1126,7 +1112,7 @@ async fn workspace_base(
     Ok((rebound, answers))
 }
 
-// verus-boundary c1468f279a5b3ce4f027a7d237a2989c19be03441fc2bc1fdc64ac4f134a072f Confirms the publication commit ancestry and retrieves the initialized registry and answer files from GitHub.
+// verus-boundary f72daad60048dee11d58530bd779ba817e17ac97ded63e72526a86785b6fccda Confirms the publication commit ancestry and retrieves the initialized registry and answer files from GitHub.
 async fn read_initialized(
     session: &ReadSession<'_>,
     repository: &Repository,
@@ -1137,18 +1123,12 @@ async fn read_initialized(
     answers: &[(&str, Vec<u8>)],
 ) -> Result<Workspace, Failure> {
     require(valid_sha(publication_commit), WORKSPACE)?;
-    let (initialized, registry) = tokio::try_join!(
+    let (initialized, descended, registry) = tokio::try_join!(
         ancestor(session, repository, publication_commit, &head),
-        rebound_registry(
-            session,
-            repository,
-            &verified.initial_commit_sha,
-            &head,
-            rebound,
-            answers
-        ),
+        ancestor(session, repository, &verified.initial_commit_sha, &head),
+        rebound_registry(session, repository, &head, rebound, answers),
     )?;
-    require(initialized, WORKSPACE)?;
+    require(initialized && descended, WORKSPACE)?;
     Ok(Workspace {
         head,
         registry,
@@ -1156,11 +1136,10 @@ async fn read_initialized(
     })
 }
 
-// verus-boundary 13cc3beea872f34e3f175a37b40c24530fdec2624423c65d2f33c8e0df77965b Reads the target registry and rebound answer files at a fixed revision and verifies their ancestry.
+// verus-boundary 2fd4d3261d60b733e41c0f0379d7b899c592a5cb9b6e04ef5124b3e5f5f68696 Reads the target registry and checks the rebound answer files at the specified revision.
 async fn rebound_registry(
     session: &ReadSession<'_>,
     repository: &Repository,
-    initial: &str,
     head: &str,
     rebound: &Value,
     answers: &[(&str, Vec<u8>)],
@@ -1172,15 +1151,12 @@ async fn rebound_registry(
         &repository.full_name,
         &repository.default_branch,
     )?;
-    let (descended, _) = tokio::try_join!(
-        ancestor(session, repository, initial, head),
-        try_join_all(
-            answers
-                .iter()
-                .map(|(path, bytes)| async { require(input(path).await? == *bytes, WORKSPACE) })
-        ),
-    )?;
-    require(descended, WORKSPACE)?;
+    try_join_all(
+        answers
+            .iter()
+            .map(|(path, bytes)| async { require(input(path).await? == *bytes, WORKSPACE) }),
+    )
+    .await?;
     require(
         registry["environment"] == rebound["environment"] && registry["auto_merge"] == false,
         WORKSPACE,
