@@ -633,6 +633,155 @@ async fn public_catalogue(app: &App, paper: &Value, status: &str, public: bool) 
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
+async fn public_catalogue_counts_all_current_phases_before_filtering_and_paging() {
+    let (app, _server) = fixture().await;
+    let anonymous = HeaderMap::new();
+    let path = format!("{PAPERS}?includeCounts=true");
+    let empty = expect(&app, M::GET, &path, &anonymous, Value::Null, 200).await;
+    let mut counts = json!({"pending":0,"adjudicating":0,"verified":0,"materializing":0,
+        "completed":0,"blocked":0,"changes-requested":0});
+    assert_eq!(empty["statusCounts"], counts);
+    assert_eq!(empty["papers"], json!([]));
+
+    let rounds = app.store.db.collection::<Document>("papers");
+    let mut rows = Vec::new();
+    let mut completed = Vec::new();
+    for status in [
+        "pending",
+        "adjudicating",
+        "verified",
+        "materializing",
+        "blocked",
+        "changes-requested",
+        "returned",
+        "withdrawn",
+        "superseded",
+        "other",
+    ]
+    .into_iter()
+    .chain(std::iter::repeat_n("completed", 22))
+    {
+        let id = ObjectId::new();
+        rows.push(
+            doc! {"_id":id,"title":"Inventory","status":status,"pointCount":1,
+            "owner":id.to_hex(),"decisionSlot":"edition","votes":["private"]},
+        );
+        if let Some(count) = counts.get_mut(status) {
+            *count = json!(count.as_u64().unwrap() + 1);
+        }
+        if status == "completed" {
+            completed.push(id.to_hex());
+        }
+    }
+    rows.push(doc! {"title":"Private legacy revision","status":"changes-requested","pointCount":1});
+    rounds.insert_many(rows).await.unwrap();
+    completed.sort_by(|a, b| b.cmp(a));
+
+    let first_path = format!("{path}&status=completed");
+    let first = expect(&app, M::GET, &first_path, &anonymous, Value::Null, 200).await;
+    assert_eq!(first["statusCounts"], counts);
+    assert_eq!(first["papers"].as_array().unwrap().len(), 20);
+    assert_eq!(first["nextCursor"], completed[19]);
+    let next = format!("{first_path}&before={}", completed[19]);
+    let second = expect(&app, M::GET, &next, &anonymous, Value::Null, 200).await;
+    assert_eq!(second["statusCounts"], counts);
+    assert_eq!(second["nextCursor"], Value::Null);
+    let ids: Vec<_> = [&first, &second]
+        .iter()
+        .flat_map(|p| p["papers"].as_array().unwrap())
+        .map(|p| p["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, completed);
+
+    let allowed = vec![anonymous.clone(), browser(&app, "owner", None), moderator()];
+    for status in [
+        "pending",
+        "adjudicating",
+        "verified",
+        "materializing",
+        "blocked",
+        "changes-requested",
+    ] {
+        let selected = format!("{path}&status={status}");
+        for headers in &allowed {
+            let data = expect(&app, M::GET, &selected, headers, Value::Null, 200).await;
+            assert_eq!(data["statusCounts"], counts);
+            let selected = data["papers"].as_array().unwrap();
+            assert_eq!(selected.len(), 1);
+            assert_eq!(selected[0]["status"], status);
+            assert_eq!(selected[0]["title"], "Inventory");
+            assert!(selected[0].get("votes").is_none());
+        }
+    }
+    for status in ["withdrawn", "superseded", "returned", "unknown"] {
+        let error = expect(
+            &app,
+            M::GET,
+            &format!("{path}&status={status}"),
+            &anonymous,
+            Value::Null,
+            400,
+        )
+        .await;
+        assert_eq!(error["error"], "invalid_paper_status");
+    }
+    let old = expect(&app, M::GET, PAPERS, &anonymous, Value::Null, 200).await;
+    assert!(old.get("statusCounts").is_none());
+    let plain = expect(
+        &app,
+        M::GET,
+        &format!("{PAPERS}?status=completed"),
+        &anonymous,
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(plain["papers"], first["papers"]);
+    assert!(plain.get("statusCounts").is_none());
+
+    // A change racing the request can contribute either state, with one count per returned round.
+    let race = format!("{path}&status=pending");
+    let (_, observed) = tokio::join!(
+        async {
+            rounds
+                .update_one(
+                    doc! {"status":"pending"},
+                    doc! {"$set":{"status":"withdrawn"}},
+                )
+                .await
+                .unwrap()
+        },
+        expect(&app, M::GET, &race, &anonymous, Value::Null, 200),
+    );
+    assert_eq!(
+        observed["statusCounts"]["pending"].as_u64().unwrap() as usize,
+        observed["papers"].as_array().unwrap().len()
+    );
+    let current = expect(&app, M::GET, &race, &anonymous, Value::Null, 200).await;
+    assert_eq!(current["statusCounts"]["pending"], 0);
+    assert_eq!(current["papers"], json!([]));
+    rounds
+        .update_one(
+            doc! {"status":"verified"},
+            doc! {"$unset":{"pointCount":""}},
+        )
+        .await
+        .unwrap();
+    let broken = expect(
+        &app,
+        M::GET,
+        &format!("{path}&status=verified"),
+        &anonymous,
+        Value::Null,
+        503,
+    )
+    .await;
+    assert_eq!(broken["error"], "invalid_paper_record");
+    app.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
 async fn public_catalogue_reads_delivery_stages_and_earlier_source_inventories() {
     let (app, _server) = fixture().await;
     let paper = create(&app, "owner", 'a').await;
