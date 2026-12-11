@@ -428,6 +428,30 @@ async fn public_problem_openapi_lists_only_supported_statuses() {
         json!([{"BrowserSession": []}])
     );
     let list = &paths["/api/v1/problems"]["get"];
+    let parameters = list["parameters"].as_array().unwrap();
+    let limit = parameters.iter().find(|p| p["name"] == "limit").unwrap();
+    assert_eq!(limit["schema"]["minimum"], 1);
+    assert_eq!(limit["schema"]["maximum"], 50);
+    for (name, cursor) in [("before", "nextBefore"), ("after", "previousAfter")] {
+        let param = parameters.iter().find(|p| p["name"] == name).unwrap();
+        assert!(param["description"].as_str().unwrap().contains(cursor));
+    }
+    for path in [
+        "/api/v1/papers",
+        "/api/v1/papers/{id}/comments",
+        "/api/v1/papers/{id}/versions",
+    ] {
+        let before = paths[path]["get"]["parameters"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["name"] == "before")
+            .unwrap();
+        assert!(before["description"]
+            .as_str()
+            .unwrap()
+            .contains("nextCursor"));
+    }
     let filter = list["parameters"]
         .as_array()
         .unwrap()
@@ -491,6 +515,16 @@ async fn catalog_snapshots_reject_invalid_queries_before_reading_data() {
         .await
         .unwrap();
     let headers = HeaderMap::new();
+    for limit in ["0", "51", "100", "-1", "oops", "100000000000000000000"] {
+        let path = format!("/api/v1/problems?limit={limit}");
+        let response = expect(&app, M::GET, &path, &headers, Value::Null, 400).await;
+        assert_eq!(
+            response,
+            json!({
+                "error": "invalid_catalog_query", "parameter": "limit", "minimum": 1, "maximum": 50
+            })
+        );
+    }
     for path in [
         "/api/v1/problems/overview?locale=en",
         "/api/v1/problems/overview?unexpected",
