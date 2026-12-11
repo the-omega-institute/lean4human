@@ -21,7 +21,7 @@ pub(super) struct Detail {
 
 // Normalize the ready problem's direct references into rows with the same
 // keys as public round receipts. Never infer a work from a problem title.
-// verus-boundary 03744b59e509722705970123c1ba04a6e7f5a9bb38142a0c541d6adf6b5b2cdb Builds the MongoDB plan projecting work keys and original reference coordinates from ready problem records.
+// verus-boundary f77f1bbf40457a83c00064f255090351d937f89a391607e3a096caf931bfd5fa Builds the MongoDB plan projecting work keys and original reference coordinates from ready problem records.
 fn direct_rows(locale: &str, work: Option<&str>) -> Vec<Document> {
     let mut filter = problems::ready();
     if let Some(id) = work {
@@ -39,6 +39,7 @@ fn direct_rows(locale: &str, work: Option<&str>) -> Vec<Document> {
         "work":{"$cond":["$workSources.confirmed","$workSources.id",{"$concat":["$workSources.id",".","$problemId"]}]},
         "confirmed":"$workSources.confirmed","citationKey":"$workSources.citationKey","url":"$workSources.url",
         "label":{"$ifNull":[citation,"$ref.translations.en.citation","$ref.citation","$workSources.citationKey","$problemId"]},
+        "citationTerms":{"$concat":[{"$ifNull":["$ref.citation",""]}," ",{"$ifNull":["$ref.translations.en.citation",""]}," ",{"$ifNull":["$ref.translations.zh.citation",""]}]},
         "locator":{"$ifNull":[locator,"$ref.translations.en.locator","$ref.locator", Bson::Null]},
         "title":problems::translated(locale,"title","$title"),"status":{"$ifNull":["$publicEvidence.status","unknown"]}}},
     ]
@@ -72,7 +73,7 @@ fn round_rows(locale: &str, work: Option<&str>) -> Vec<Document> {
     ]
 }
 
-// verus-boundary fe41973d58122fba093f0c6a3bdb26164aafbe44905d9be9c15060463d47cdc6 Builds the MongoDB union, literal search and distinct work/entity grouping stages.
+// verus-boundary eb9e25c8df61e60460d2519463113b6d343edc78ce2ba20e87796c336c22bd59 Builds the MongoDB union, literal search and distinct work/entity grouping stages.
 fn entities(locale: &str, id: Option<&str>, query: &str) -> Vec<Document> {
     let mut stages = direct_rows(locale, id);
     stages.push(doc! {"$unionWith":{"coll":"papers","pipeline":round_rows(locale,id)}});
@@ -80,8 +81,13 @@ fn entities(locale: &str, id: Option<&str>, query: &str) -> Vec<Document> {
         stages.push(doc! {"$match":{"work":id}});
     }
     let pattern = problems::literal_regex(query);
+    let matched = if query.is_empty() {
+        doc! {"$literal": true}
+    } else {
+        doc! {"$regexMatch":{"input":{"$concat":[{"$ifNull":["$label",""]}," ",{"$ifNull":["$citationTerms",""]}," ",{"$ifNull":["$citationKey",""]}," ",{"$ifNull":["$url",""]}]},"regex":pattern,"options":"i"}}
+    };
     stages.extend([
-        doc!{"$set":{"matched":{"$regexMatch":{"input":{"$concat":[{"$ifNull":["$label",""]}," ",{"$ifNull":["$citationKey",""]}," ",{"$ifNull":["$url",""]}]},"regex":pattern,"options":"i"}}}},
+        doc!{"$set":{"matched":matched}},
         doc!{"$sort":{"work":1,"kind":1,"key":1,"url":1,"locator":1}},
         doc!{"$group":{"_id":{"work":"$work","kind":"$kind","key":"$key"},
             "label":{"$first":"$label"},"url":{"$first":"$url"},"locator":{"$first":"$locator"},
