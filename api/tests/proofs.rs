@@ -22,6 +22,47 @@ fn verified_at_formats_object_id_seconds_in_utc() {
     }
 }
 
+#[test]
+fn proof_merge_replay_requires_the_same_aged_unreported_lock() {
+    let exact = ObjectId::parse_str("000000011234567890abcdef").unwrap();
+    let archived = doc! {"id": exact, "base": "base", "head": "head"};
+    let eligible_at = 1000 + RECEIPT_LEASE_MS;
+    assert_eq!(
+        replayable_merge_lock(&archived, true, true, eligible_at),
+        Some(exact)
+    );
+    assert_eq!(
+        replayable_merge_lock(&archived, true, true, eligible_at - 1),
+        None
+    );
+    assert_eq!(
+        replayable_merge_lock(&archived, true, false, eligible_at),
+        None
+    );
+    assert_eq!(
+        replayable_merge_lock(&archived, false, true, eligible_at),
+        None
+    );
+    assert_eq!(
+        replayable_merge_lock(&doc! {"id": "invalid"}, true, true, eligible_at),
+        None
+    );
+
+    let mut reported = archived.clone();
+    reported.insert("reportedSha", "expected-sha");
+    assert_eq!(
+        replayable_merge_lock(&reported, true, true, eligible_at),
+        None
+    );
+
+    let mut replayed = archived;
+    replayed.insert("replayedAt", DateTime::from_millis(eligible_at));
+    assert_eq!(
+        replayable_merge_lock(&replayed, true, true, eligible_at * 2),
+        None
+    );
+}
+
 const KEY: &str = "test-webhook-key";
 const REPOSITORY_KEY: &str = "test-repository-webhook-key";
 const REPOSITORY: &str = "9007199254740995";

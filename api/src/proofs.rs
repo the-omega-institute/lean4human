@@ -1405,7 +1405,7 @@ fn archived_citation(record: &Document) -> Result<&Document> {
     Ok(citation)
 }
 
-// verus-boundary ff028a554c8c8eff476ab5a0deb4c0b02b28efa80be8166dbc0bfd5201308101 Resolves the observed GitHub merge state against the archived receipt before publishing status.
+// verus-boundary 7a10bfba0d446e0d0305a6bb034fa9828d73ec2c4fb682d4495dc7e3126f9832 Resolves the observed GitHub merge state against the archived receipt before publishing status.
 async fn reconcile_merge_status(
     app: &App,
     attempt: &receipt::Attempt<'_>,
@@ -1453,7 +1453,7 @@ async fn reconcile_merge_status(
                 .split_once('/')
                 .is_some_and(|(owner, _)| owner == provisioning::repository_owner())
         {
-            let landed = land_verified_attempt(app, attempt, problem, &access, citation)
+            let landed = land_verified_attempt(app, attempt, problem, &access, citation, false)
                 .await
                 .map_err(|error| error.1)?;
             return Ok(landed.merge_commit_sha);
@@ -1596,7 +1596,7 @@ struct LandedProof {
     merge_commit_sha: String,
 }
 
-// verus-boundary 17cd09aa7bad7515100d2698b9aebdaed73d790fcbdbedcc66a293c309a5584a Authorizes the reviewer request and resolves the archived citation and installation before merging.
+// verus-boundary 52034a5abd310688c875e52a7b5557d98b9081fab039fdb85c0a449e0443af59 Authorizes the reviewer request and resolves the archived citation and installation before merging.
 async fn merge_attempt(
     State(app): State<App>,
     headers: HeaderMap,
@@ -1657,17 +1657,37 @@ async fn merge_attempt(
             )
         })?;
     Ok(Json(
-        land_verified_attempt(&app, &attempt, &problem, &access, citation).await?,
+        land_verified_attempt(&app, &attempt, &problem, &access, citation, true).await?,
     ))
 }
 
-// verus-boundary 6ffe33f1c5f0957da728c545771a9df7eddc3e7d6b9fcd7a72ec6dd04fe0f4dc Acquires a MongoDB merge lock, checks protected GitHub state, sends the guarded merge and records its observed landing.
+// verus-boundary dd27a4b9628bc45119d52f35add5cab54a7937095c0ad124a42ace6a8a4f3d63 Reads the BSON lock identity and age, then applies the verified replay policy.
+fn replayable_merge_lock(
+    active: &Document,
+    manual: bool,
+    lock_matches: bool,
+    now_ms: i64,
+) -> Option<ObjectId> {
+    let id = active.get_object_id("id").ok()?;
+    let age_ms = now_ms.saturating_sub(id.timestamp().timestamp_millis());
+    policy::may_replay_merge(
+        manual,
+        lock_matches,
+        age_ms >= RECEIPT_LEASE_MS,
+        active.contains_key("reportedSha"),
+        active.contains_key("replayedAt"),
+    )
+    .then_some(id)
+}
+
+// verus-boundary 8c2698b04a7ffacbc010cee55857f898a9f8035d81133de726ea6e9becd53db8 Acquires a MongoDB merge lock, checks protected GitHub state, sends the guarded merge and records its observed landing.
 async fn land_verified_attempt(
     app: &App,
     attempt: &receipt::Attempt<'_>,
     problem: &Document,
     access: &provisioning::ProofAccess<'_>,
     citation: &Document,
+    manual: bool,
 ) -> Result<LandedProof> {
     let registration = attempt.registration;
     let key = attempt.key();
@@ -1726,7 +1746,7 @@ async fn land_verified_attempt(
                 .ok()
                 .is_none_or(|reported| Some(reported) == landed.as_deref())
     });
-    match policy::recover_merge(landed.is_some(), active.is_some(), lock_matches) {
+    let replay = match policy::recover_merge(landed.is_some(), active.is_some(), lock_matches) {
         policy::MergeRecovery::Confirm => {
             let merge_commit_sha = landed.ok_or(MERGE_UNKNOWN)?;
             if let Some(active) = active {
@@ -1741,9 +1761,28 @@ async fn land_verified_attempt(
                 .record_landing(app, problem, access, &evidence, citation, merge_commit_sha)
                 .await;
         }
-        policy::MergeRecovery::Unknown => return Err(MERGE_UNKNOWN),
-        policy::MergeRecovery::Prepare => {}
-    }
+        policy::MergeRecovery::Unknown => Some(
+            active
+                .and_then(|lock| {
+                    replayable_merge_lock(
+                        lock,
+                        manual && landed.is_none(),
+                        lock_matches,
+                        DateTime::now().timestamp_millis(),
+                    )
+                })
+                .ok_or_else(|| {
+                    tracing::warn!(
+                        event = "proof_merge_replay_unavailable",
+                        problem_id = %registration.problem_id,
+                        run_id = attempt.run,
+                        run_attempt = attempt.attempt,
+                    );
+                    MERGE_UNKNOWN
+                })?,
+        ),
+        policy::MergeRecovery::Prepare => None,
+    };
     // Complete provider preflight before claiming the one outstanding merge write.
     // The strict base rule and the head SHA on the PUT still bind the prepared request.
     attempt
@@ -1761,29 +1800,55 @@ async fn land_verified_attempt(
         .await
         .map_err(merge_check_error)?;
     let lock = ObjectId::new();
-    let mut unlocked = snapshot.clone();
-    unlocked.insert("proofMerge", doc! {"$exists": false});
-    if receipt_storage(problems.update_one(
-        unlocked,
+    let mut claim = snapshot.clone();
+    let replacement = if let Some(previous) = replay {
+        // Rotate the lock identity. The original caller can no longer release
+        // or write a reported SHA into the lock owned by this replay.
+        claim.extend(doc! {
+            "proofMerge.id": previous,
+            "proofMerge.attemptKey": &key,
+            "proofMerge.base": &evidence.base,
+            "proofMerge.head": &evidence.head,
+            "proofMerge.reportedSha": {"$exists": false},
+            "proofMerge.replayedAt": {"$exists": false},
+        });
+        doc! {"$set": {
+            "proofMerge.id": lock,
+            "proofMerge.replayedAt": DateTime::now(),
+        }}
+    } else {
+        claim.insert("proofMerge", doc! {"$exists": false});
         doc! {"$set": {"proofMerge": {
             "id": lock,
             "attemptKey": &key,
             "base": &evidence.base,
             "head": &evidence.head,
-        }}},
-    ))
-    .await??
-    .matched_count
+        }}}
+    };
+    if receipt_storage(problems.update_one(claim, replacement))
+        .await??
+        .matched_count
         != 1
     {
         return Err(MERGE_LOCKED);
     }
+    if replay.is_some() {
+        tracing::info!(
+            event = "proof_merge_replay_claimed",
+            problem_id = %registration.problem_id,
+            run_id = attempt.run,
+            run_attempt = attempt.attempt,
+        );
+    }
     let result = receipt::send_merge(request).await;
-    let expected = match result {
-        receipt::MergeRequest::Rejected(reason) => {
+    let (expected, rejection) = match result {
+        receipt::MergeRequest::Rejected(reason) if replay.is_none() => {
             release_proof_merge(problems, snapshot, lock).await?;
             return Err(merge_check_error(reason));
         }
+        // A replay rejection does not settle the original uncertain request.
+        // Read back both before changing the lock or assigning credit.
+        receipt::MergeRequest::Rejected(reason) => (None, Some(reason)),
         receipt::MergeRequest::Reported(commit) => {
             let mut active = snapshot.clone();
             active.insert("proofMerge.id", lock);
@@ -1791,9 +1856,9 @@ async fn land_verified_attempt(
                 problems.update_one(active, doc! {"$set": {"proofMerge.reportedSha": &commit}}),
             )
             .await??;
-            Some(commit)
+            (Some(commit), None)
         }
-        receipt::MergeRequest::Unknown => None,
+        receipt::MergeRequest::Unknown => (None, None),
     };
     let final_pull = attempt
         .fetch_pull(access, evidence.number)
@@ -1803,7 +1868,7 @@ async fn land_verified_attempt(
         .landed_merge(access, &evidence, &final_pull)
         .await
         .map_err(|_| MERGE_UNKNOWN)?
-        .ok_or(MERGE_UNKNOWN)?;
+        .ok_or_else(|| rejection.map_or(MERGE_UNKNOWN, merge_check_error))?;
     if expected
         .as_ref()
         .is_some_and(|expected| expected != &merge_commit_sha)
