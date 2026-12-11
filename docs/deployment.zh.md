@@ -13,17 +13,17 @@
 ## 创建或更新应用
 
 - **首次部署**执行 Summary 中的「首次创建」命令。它用 `PUT` 和 `If-Match:0` 提交完整的 `app.json`。规格会申请托管 MongoDB。chrono-cd 在部署第一个应用时创建项目。
-- **更新已有应用**时，用相同的 `project`、`app` 和 `org_id` 运行 **Publish Nyx app**。在新一次运行的 Summary 执行镜像与副本更新命令。它用 `PATCH` 提交 `images.patch.json`，设置本次镜像、2 个网页副本和 3 个 API 副本。[更新和回退](../infra/chrono-cd/README.zh.md#更新与恢复)
+- **更新已有应用**时，用相同的 `project`、`app` 和 `org_id` 运行 **Publish Nyx app**。在新一次运行的 Summary 执行镜像更新命令。`images.patch.json` 更新两个镜像，将 Web 固定为 2 个副本，保留 API 当前的容量设置。[更新和回退](../infra/chrono-cd/README.zh.md#更新与恢复)
 
 ## 验证线上应用
 
 如本机已有资源清单，可在 `git rev-parse --path-format=absolute --git-common-dir` 返回的目录下查看 `lean4human/local-resources.md`。
 
-打开创建或更新响应中的 `url`。执行 Summary 中的状态命令，确认 `phase: ready`、网页、API 的就绪副本分别为 2 和 3，并且 `route.serving: true`。用 `images.patch.json` 核对 `pods[].app_container.image_id` 中的运行镜像摘要。访问同一域名的 `/api/app`，核对发布的 `name`、`layout` 和 `theme`。
+打开创建或更新响应中的 `url`。执行 Summary 中的状态命令，确认 `phase: ready`、网页有 2 个就绪副本，API 就绪副本数达到固定副本数或扩缩容控制器的期望数，且 `route.serving: true`。用 `images.patch.json` 核对 `pods[].app_container.image_id` 中的运行镜像摘要。访问同一域名的 `/api/app`，核对发布的 `name`、`layout` 和 `theme`。
 
 ## 合并后自动部署
 
-本仓的两个环境使用同一项目名和应用名（`apps/lean4human`）。`main` 使用 `CD_ORG` 发布到 production，`dev` 使用 `STAGING_CD_ORG` 发布到 staging。每个 GitHub Environment 只允许对应分支，分别保存自己的 `CHRONO_CD_API_KEY`。两套应用各有 2 个 Web 副本、3 个 API 副本和独立 MongoDB。[生产站点](https://lean4human.org) · [预发布站点](https://lean4human-lean4human-staging.apps.nyxid.ai)
+本仓的两个环境使用同一项目名和应用名（`apps/lean4human`）。`main` 使用 `CD_ORG` 发布到 production，`dev` 使用 `STAGING_CD_ORG` 发布到 staging。每个 GitHub Environment 只允许对应分支，分别保存自己的 `CHRONO_CD_API_KEY`。两套应用各有独立的 MongoDB，首次创建时运行 2 个 Web 副本和 3 个 API 副本。API 启用 CPU 自动扩缩容后，控制器在配置的范围内决定副本数。[生产站点](https://lean4human.org) · [预发布站点](https://lean4human-lean4human-staging.apps.nyxid.ai)
 
 ### 从需求到预发布
 
@@ -33,7 +33,7 @@
 
 ### 从 staging 晋级主站
 
-1. 合入 dev 后打开对应的 **Publish Nyx app** 运行。部署作业按摘要核对路由、2 个 Web 副本和 3 个 API 副本，再访问本次 rollout 返回的 HTTPS 地址，读取首页、`/api/app` 和公开讨论列表。只有实际通过验收的作业会上传 `staging-verified`。
+1. 合入 dev 后打开对应的 **Publish Nyx app** 运行。部署作业核对路由、2 个 Web 副本、当前容量策略要求的 API 副本数及就绪副本的镜像摘要，再访问本次 rollout 返回的 HTTPS 地址，读取首页、`/api/app` 和公开讨论列表。只有实际通过验收的作业会上传 `staging-verified`。
 2. 将验证过的 dev 版本通过 PR 合入 main。生产作业从本仓 dev 分支成功的 staging 部署运行中取回验收工件，核对提交、源码树、运行及尝试次数。源码树一致可直接晋级。若 staging 提交是生产候选的祖先，且按 FILEMAP 对两端比较确认 Web、API 和部署规格均无发布输入变化，也可晋级。生产使用原来的两个 GHCR 镜像摘要，按 production 的组织和当前 generation 更新，并回读生产副本及镜像。发布负责人核对实际结果后逐项关闭子 Issue 和路线图。
 3. 如果 staging 的 rollout 尚在进行，保留原运行、generation 和清单。收到完成信号后按[同代只读验收](../infra/chrono-cd/README.zh.md)核对现场。晋级工件保留 7 天。工件过期可在 GitHub 的重跑窗口内重跑对应 dev push 的所有作业，重新完成 staging 验收，再重跑 main 晋级。原运行超出重跑窗口时，在 **Publish Nyx app → Run workflow** 选择 dev、staging 的项目、应用和组织，并按上文填写 candidate 和 base。成功后在 main 选择 production 的目标，走同一晋级检查。生产回退也要将目标版本通过 staging 验证后晋级。
 
