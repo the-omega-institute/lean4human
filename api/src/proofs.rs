@@ -955,17 +955,22 @@ async fn store_attempt(
     Ok(())
 }
 
-// verus-boundary 45de88fc542a08724ddf7add897e557979bcea5b4f55131d2a0a50b63530bd98 Starts accepted-solution and library-report recovery, GitHub pull-date recovery and the receipt inbox with Tokio.
+// verus-boundary 486f9cde21494b4ffea7fd7c9e67a90d57d8fd7f6189200b5feb4c8056896874 Starts accepted-solution and library-report recovery, GitHub pull-date recovery and the receipt inbox with Tokio.
 pub(crate) async fn run_pending(app: &App) {
+    // The library reports come from MongoDB alone. They run without the GitHub App and do not
+    // wait for the provider-backed recoveries below.
+    let reports = async {
+        if let Err(error) = recover_library_use(app, DateTime::now()).await {
+            tracing::error!(event = "library_use_recovery_failed", code = error.1);
+        }
+    };
     if !app.problem_provisioner.configured() {
-        std::future::pending::<()>().await;
+        reports.await;
+        return std::future::pending::<()>().await;
     }
     let backfill = async {
         if let Err(error) = recover_accepted_solutions(app).await {
             tracing::error!(event = "first_solution_recovery_failed", code = error.1);
-        }
-        if let Err(error) = recover_library_use(app, DateTime::now()).await {
-            tracing::error!(event = "library_use_recovery_failed", code = error.1);
         }
     };
     let pr_dates = async {
@@ -979,6 +984,7 @@ pub(crate) async fn run_pending(app: &App) {
         }
     };
     tokio::join!(
+        reports,
         backfill,
         pr_dates,
         run_receipt_inbox(app),

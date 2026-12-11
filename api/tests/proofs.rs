@@ -1165,6 +1165,27 @@ async fn worst_case_library_reports_keep_evidence_pages_within_budget() {
     }
 }
 
+// The library reports are read from MongoDB alone, so a portal without the GitHub App settles
+// them while its provider-backed proof work stays idle.
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn library_reports_recover_without_the_github_app() {
+    let portal = app(&mongo_settings()).await;
+    assert!(!portal.problem_provisioner.configured());
+    let idle = tokio::time::timeout(Duration::from_secs(2), run_pending(&portal)).await;
+    assert!(idle.is_err());
+    let pass = portal
+        .store
+        .durable_collection("catalogSnapshots")
+        .find_one(doc! {"_id": "proof_library_use_v1"})
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(pass.get_i64("reported").ok(), Some(0));
+    assert!(pass.get_datetime("startedAt").is_ok());
+    portal.store.db.drop().await.unwrap();
+}
+
 // Catalog rows carry one inscription per problem. Declarations stay on the evidence pages.
 #[test]
 fn inscriptions_omit_the_library_declarations_of_their_record() {
