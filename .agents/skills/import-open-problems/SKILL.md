@@ -75,6 +75,8 @@ description: 从 Trureturing 线索或指定论文批量录入 Lean4Human 开放
 
 ## 第一阶段 录入题面并完成来源审核
 
+原题要求精确值或分类判据时，使用 `leanInputKind=file` 冻结可计算的答案类型 `wishpool_answer_type` 和正确性谓词 `wishpool_answer_spec`。独立审核者对照原文逐项核实极值可达到且约束所有可行对象，或分类判据在指定范围内双向成立。当前部署尚未支持此接口时，保留已有草稿和原文定位，待支持后沿原草稿继续。
+
 1. 比较本批候选、同一任务中已分配的条目以及库内记录。读完 `GET /api/v1/problems?tag.status=all`，将 `nextBefore` 作为下一页的 `before` 并保留筛选参数。用现有授权读完 `GET /api/v1/admin/problems`，将 `nextCursor` 作为下一页的 `before`。检查草稿、建仓中、就绪及撤回记录的详情，必要时打开已有题仓的冻结原稿、`Target.lean`、待合入和已合入 PR。公开列表的默认筛选只含待验证题。
 2. 用 DOI 或带版本 arXiv ID、原题号/页码、作者和标题别名找候选，再比对定义、量词、假设和结论。翻译、改题名或等价改写复用同一题号；同一论文的不同子问、一般题与特例分别比对。已有同题草稿时，打开原 ID 核实缺项，用 `PUT /api/v1/admin/problems/{id}` 提交当前 revision 和补齐的完整 content，用返回的新 revision 发布。已编号的条目沿原记录继续。遇到已撤回的同题，查明原记录及撤回依据，在本批标注跳过。无法判定是否重复时保留两个定位，暂停该条写入。同一命题由一个录入者提交。
 3. 为新仓拟英文命题短句，用完整单词概括数学对象、条件或结论，例如 `AddingZeroPreservesEveryNat`。在 `statementSlug` 中使用 PascalCase，以大写英文字母开头，仅含 ASCII 字母和数字，最长 63 个字符。题名过长时重新概括，保留完整单词。作者、年份和论文位置填在归功与出处字段。已有题号按原拼写引用。
