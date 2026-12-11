@@ -1,0 +1,2 @@
+In §2 of Lower bounds on expressions depending on the functions φ(n), ψ(n) and σ(n), III (arXiv:2606.12484v1), Dimitrov recalls this theorem from the literature. K. Atanassov, Note on φ, ψ and σ-functions. Part 6 (2013); p. 23, Theorem (1). Dimitrov cites this earlier result in §2.
+\varphi(n)\psi(n)\sigma(n)\geq n^{3}+n^{2}-n-1
