@@ -1751,7 +1751,7 @@ async fn create(State(a): State<App>, h: HeaderMap, body: Body<Content>) -> Resu
 
 /// Prepare the same validated, frozen publication as the authenticated publishing
 /// endpoint. The paper worker only persists it after an attested plan is due.
-// verus-boundary 79144af1f6e2a983feb684fe0c73ed881910246cacc4fafd6e5bc51bef4a8984 Decodes a paper round's BSON and builds the same validated frozen publication and citation used at intake.
+// verus-boundary 4da8709f027aad4d0712cc4328b4d31ad5502eafb11606739b6100e8001fa0ce Decodes a paper round's BSON and builds the same validated frozen publication and citation used at intake.
 pub(crate) fn paper_publication(
     input: &Document,
     round: &Document,
@@ -1762,14 +1762,18 @@ pub(crate) fn paper_publication(
     let content: Content = bson::deserialize_from_document(input.clone())
         .map_err(|_| invalid("invalid_paper_publication"))?;
     let mut aliases = Vec::new();
-    content
-        .check_display("")
-        .map_err(|_| invalid("invalid_paper_publication"))?;
+    // Only new publications are subject to today's display policy. Rebuilding
+    // accepted material must hash the original manuscript, including its source.
+    if reviewed_form.is_some() {
+        content
+            .check_display("")
+            .map_err(|_| invalid("invalid_paper_publication"))?;
+    }
     let mut content = content.normalized(&[], &mut aliases, &[], problem_ids::valid_slug)?;
-    content
-        .check_display("")
-        .map_err(|_| invalid("invalid_paper_publication"))?;
     if let Some(form) = reviewed_form {
+        content
+            .check_display("")
+            .map_err(|_| invalid("invalid_paper_publication"))?;
         let tags = content.tags.as_mut().ok_or(BAD_DATA)?;
         if let Some(inherited) = resolve_form(tags, Some(form))? {
             tags.push(inherited);

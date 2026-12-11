@@ -48,6 +48,33 @@ pub(crate) fn creation_material(create: bool, publication: bool, proposal: bool)
     create == publication && create == proposal
 }
 
+/// Readers can inspect a stored inventory even when one item's evidence cannot
+/// be reconstructed. Admission and independent review require the original bytes.
+#[derive(Clone, Copy)]
+pub(crate) enum MaterialUse {
+    Submit,
+    Review,
+    Read,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+    material matches Ok(value) ==> result == Ok::<Option<T>, E>(Some(value)),
+    material matches Err(error) ==> (
+        ((purpose is Read) ==> result == Ok::<Option<T>, E>(None))
+        && (!(purpose is Read) ==> result == Err::<Option<T>, E>(error))
+    ),
+))]
+pub(crate) fn review_material<T, E>(
+    purpose: MaterialUse,
+    material: Result<T, E>,
+) -> Result<Option<T>, E> {
+    match material {
+        Ok(value) => Ok(Some(value)),
+        Err(_) if matches!(purpose, MaterialUse::Read) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (versioned && (public || open_revision))))]
 pub(crate) fn comments_public(versioned: bool, public: bool, open_revision: bool) -> bool {
     versioned && (public || open_revision)

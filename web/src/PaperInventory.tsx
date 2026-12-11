@@ -89,6 +89,7 @@ function ItemReading({ point, paper, locale, copy, statement, result }: {
       <MathText text={d.reason} />
       {d.target && <ResultTarget kind={d.kind} target={d.target} locale={locale} points={paper.points} />}
       <details><summary>{copy.searchEvidence}</summary><MathText text={d.searchEvidence} /></details>
+      {d.kind === 'create' && !point.reviewMaterial && <p>{copy.unavailableMaterial}</p>}
       {d.kind === 'create' && d.publication && <details><summary>{copy.targetReview}</summary>
         {point.reviewMaterial && <>
           <details><summary>{copy.manuscript}</summary><code>{point.reviewMaterial.sourceDigest}</code><pre>{point.reviewMaterial.manuscript}</pre></details>
