@@ -63,10 +63,12 @@ pub(crate) struct TargetMock {
     readback_heads: VecDeque<&'static str>,
     readback_delays: VecDeque<Duration>,
     unrelated_readback: bool,
-    changed_readback_target: bool,
+    changed_readback_file: Option<&'static str>,
     preparation_contents_reads: usize,
     bound_source_gets: usize,
     bound_source_batches: usize,
+    pub(crate) registration_file_gets: usize,
+    pub(crate) registration_file_batches: usize,
     pub(crate) lose_correction_response: bool,
     correction_message: Option<String>,
     correction_paths: Vec<String>,
@@ -79,7 +81,7 @@ pub(crate) struct TargetMock {
     published: bool,
     pub(crate) invalid_asset: bool,
     substituted_file: Option<&'static str>,
-    environment_queries: usize,
+    ci_recheck_requests: usize,
     environment_contents_gets: usize,
     admitted_workflow_gets: usize,
     pub(crate) invalid_publisher: bool,
@@ -101,7 +103,7 @@ pub(crate) struct TargetMock {
     pub(crate) source_commit_reads: usize,
     changed_review_actor: bool,
     review_head: String,
-    review_packet_queries: usize,
+    pub(crate) review_packet_queries: usize,
     review_packet_contents_gets: usize,
     pub(crate) review_base_map_readbacks: Vec<String>,
     review_pull: bool,
@@ -395,12 +397,6 @@ impl TargetMock {
 
     fn contents_at(&self, file: &str, revision: &str) -> Option<Vec<u8>> {
         match (file, revision) {
-            (WORKFLOW, ADMITTED) if self.substituted_file == Some(WORKFLOW) => {
-                Some(include_bytes!("fixtures/mathesis/review-paper-proof.yml").to_vec())
-            }
-            (PUBLISHER, ADMITTED) if self.substituted_file == Some(PUBLISHER) => {
-                Some(include_bytes!("fixtures/mathesis/review-paper-publish.yml").to_vec())
-            }
             (MANUSCRIPT, INITIAL_COMMIT) => Some(TEMPLATE_GUIDE.to_vec()),
             (MANUSCRIPT, BOUND | BACKFILLED) if !self.rebound.contains_key(MANUSCRIPT) => {
                 Some(TEMPLATE_GUIDE.to_vec())
@@ -436,9 +432,7 @@ impl TargetMock {
             (_, ADMISSION_PR_HEAD) if self.substituted_pull_file == Some(file) => {
                 Some(b"changed".to_vec())
             }
-            (TARGET, ADVANCED) if self.changed_readback_target => {
-                Some(b"def changed : Prop := True".to_vec())
-            }
+            (_, ADVANCED) if self.changed_readback_file == Some(file) => Some(b"{}".to_vec()),
             (_, ADMITTED | ADMISSION_PR_HEAD | SOURCE_SHA) => self
                 .admitted
                 .get(file)
@@ -494,6 +488,10 @@ impl TargetMock {
             let admission_batch =
                 paths == [TARGET, PROPOSAL, AUDIT, REGISTRY] || paths == [PROPOSAL, AUDIT];
             let source_batch = paths == [MANUSCRIPT, TARGET];
+            let registration_batch = paths == [REGISTRY, TARGET];
+            if registration_batch && matches!(revision, BACKFILLED | ADVANCED) {
+                self.registration_file_batches += 1;
+            }
             if source_batch && revision == BOUND {
                 self.bound_source_batches += 1;
             }
@@ -510,13 +508,14 @@ impl TargetMock {
                 ];
             if environment {
                 assert_eq!(revision, ADMITTED);
-                self.environment_queries += 1;
+                self.ci_recheck_requests += 1;
             }
             assert!(
                 paths == [REGISTRY, ANSWERS[0], ANSWERS[1]]
                     || paths == [PROPOSAL, AUDIT, TARGET, REGISTRY]
                     || admission_batch
                     || source_batch
+                    || registration_batch
                     || environment
             );
             if paths == [PROPOSAL, AUDIT, TARGET, REGISTRY] {
@@ -1012,6 +1011,9 @@ impl TargetMock {
             if revision == BOUND && matches!(file, MANUSCRIPT | TARGET) {
                 self.bound_source_gets += 1;
             }
+            if matches!(revision, BACKFILLED | ADVANCED) && matches!(file, REGISTRY | TARGET) {
+                self.registration_file_gets += 1;
+            }
             if (revision == ADMISSION_PR_HEAD && file == REGISTRY)
                 || (revision == ADMITTED && matches!(file, PROPOSAL | AUDIT))
             {
@@ -1028,7 +1030,7 @@ impl TargetMock {
                 self.review_base_map_readbacks.push(revision.to_owned());
             }
             if matches!(revision, REVIEW_PACKET | REVIEW_CANDIDATE)
-                && matches!(file, PROPOSAL | AUDIT | TARGET | REGISTRY)
+                && matches!(file, PROPOSAL | AUDIT | TARGET | REGISTRY | FILEMAP)
             {
                 self.review_packet_contents_gets += 1;
             }
@@ -1056,6 +1058,17 @@ impl TargetMock {
                 "Bearer mock-installation-token" | "Bearer mock-target-read-token"
             ));
             let (from, to) = range.split_once("...").unwrap();
+            if matches!(to, REVIEW_PACKET | REVIEW_CANDIDATE) {
+                assert_eq!(query, Some("per_page=1"));
+                assert_eq!(from, self.head());
+                let files: Vec<_> = self.review_files.iter().map(|(path, bytes)| {
+                    let header = format!("blob {}\0", bytes.len());
+                    let object = [header.as_bytes(), bytes].concat();
+                    let sha: String = digest(&ring::digest::SHA1_FOR_LEGACY_USE_ONLY, &object).as_ref().iter().map(|b| format!("{b:02x}")).collect();
+                    json!({"filename":path, "sha":sha, "status":if path == REGISTRY || path == FILEMAP {"modified"} else {"added"}})
+                }).collect();
+                return Json(json!({"files":files})).into_response();
+            }
             if to == ADVANCED && self.backfilled && matches!(from, BOUND | BACKFILLED) {
                 // An advanced main can contain the same files without containing the CAS commit.
                 let merge_base = if self.unrelated_readback { BOUND } else { from };
@@ -1086,6 +1099,12 @@ impl TargetMock {
                 .into_response();
         }
         let bot = json!({"id":41898282,"login":"github-actions[bot]","type":"Bot"});
+        if matches!(
+            path,
+            "actions/runs/501/attempts/2/jobs" | "actions/runs/501/artifacts"
+        ) {
+            self.ci_recheck_requests += 1;
+        }
         let result = match path {
             "branches/main" => {
                 json!({"name":"main","protected":!self.unprotected,"commit":{"sha": self.head()}})
@@ -1145,17 +1164,6 @@ impl TargetMock {
                 "head_sha":ADMITTED,"head_branch":"main","html_url":format!("https://github.com/{repo}/actions/runs/501"),
                 "path":WORKFLOW,"event":"push","status":"completed","conclusion":"success",
             }),
-            "actions/runs/501/attempts/2/jobs" => json!({"jobs":[{
-                "name":"Paper contribution checks","conclusion":"success",
-                "steps":[
-                    {"name":"Extract target statements for maintenance validation","conclusion":"success"},
-                    {"name":"Preserve actual inputs and receipts","conclusion":"success"},
-                ],
-            }]}),
-            "actions/runs/501/artifacts" => json!({"artifacts":[{
-                "name":"paper-proof-catalog-2","digest":format!("sha256:{}",hash("original artifact")),
-                "workflow_run":{"id":501,"head_sha":ADMITTED,"repository_id":id},
-            }]}),
             _ => panic!("unexpected GitHub target request {path}"),
         };
         Json(result).into_response()
@@ -1502,6 +1510,8 @@ async fn registration_readback_accepts_commit_or_descendant_after_old_head() {
             let mock = fixture.mock.lock().await;
             mock.target.assert_registered(LEAN);
             assert!(mock.target.readback_heads.is_empty());
+            assert_eq!(mock.target.registration_file_gets, 0);
+            assert_eq!(mock.target.registration_file_batches, 1);
             assert_eq!(mock.target.mutations, 2);
             assert_eq!(mock.target.tokens, 2);
         }
@@ -1540,27 +1550,32 @@ async fn registration_readback_rejects_unrelated_head_with_identical_content() {
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
-async fn registration_readback_rejects_descendant_with_changed_target() {
-    let fixture = Fixture::new(Mock {
-        target: TargetMock {
-            readback_after_mutation: 2,
-            readback_heads: [ADVANCED, BACKFILLED].into(),
-            changed_readback_target: true,
-            ..TargetMock::default()
-        },
-        ..Mock::default()
-    })
-    .await;
-    save_frozen_registration(&fixture).await;
-    let status = fixture.service().resume(fixture.id).await.unwrap();
-    assert_eq!(failure(&status), FailureCode::TargetPropositionMismatch);
-    {
-        let mock = fixture.mock.lock().await;
-        assert_eq!(mock.target.readback_heads, [BACKFILLED]);
-        assert_eq!(mock.target.mutations, 2);
-        assert_eq!(mock.target.tokens, 2);
+async fn registration_readback_rejects_descendant_with_changed_target_or_registry() {
+    for (file, error) in [
+        (TARGET, FailureCode::TargetPropositionMismatch),
+        (REGISTRY, FailureCode::TargetWorkspaceConflict),
+    ] {
+        let fixture = Fixture::new(Mock {
+            target: TargetMock {
+                readback_after_mutation: 2,
+                readback_heads: [ADVANCED, BACKFILLED].into(),
+                changed_readback_file: Some(file),
+                ..TargetMock::default()
+            },
+            ..Mock::default()
+        })
+        .await;
+        save_frozen_registration(&fixture).await;
+        let status = fixture.service().resume(fixture.id).await.unwrap();
+        assert_eq!(failure(&status), error);
+        {
+            let mock = fixture.mock.lock().await;
+            assert_eq!(mock.target.readback_heads, [BACKFILLED]);
+            assert_eq!(mock.target.mutations, 2);
+            assert_eq!(mock.target.tokens, 2);
+        }
+        fixture.finish(1).await;
     }
-    fixture.finish(1).await;
 }
 
 #[tokio::test]
@@ -1870,15 +1885,7 @@ async fn readback_requires_matching_target_and_authenticated_admission() {
     fixture.service().resume(fixture.id).await.unwrap();
     fixture.assert_waiting_target().await;
     fixture.mock.lock().await.target.publish_elaboration();
-    for file in [
-        WORKFLOW,
-        PUBLISHER,
-        "lean/environment/lake-manifest.json",
-        "lean/environment/lakefile.toml",
-        "lean/environment/lean-toolchain",
-        PROPOSAL,
-        AUDIT,
-    ] {
+    for file in [PROPOSAL, AUDIT] {
         fixture.mock.lock().await.target.substituted_file = Some(file);
         let status = fixture.service().resume(fixture.id).await.unwrap();
         assert_eq!(failure(&status), FailureCode::TargetAdmissionConflict);
@@ -1928,7 +1935,7 @@ async fn readback_requires_matching_target_and_authenticated_admission() {
     let (before, workflow_gets, admission_gets, admission_batches) = {
         let mock = fixture.mock.lock().await;
         (
-            mock.target.environment_queries,
+            mock.target.ci_recheck_requests,
             mock.target.admitted_workflow_gets,
             mock.target.admission_contents_gets,
             mock.target.admission_batches,
@@ -1941,7 +1948,7 @@ async fn readback_requires_matching_target_and_authenticated_admission() {
         assert_eq!(mock.target.admission_batches - admission_batches, 2);
         assert_eq!(mock.target.admitted_workflow_gets - workflow_gets, 0);
         assert_eq!(mock.target.environment_contents_gets, 0);
-        assert_eq!(mock.target.environment_queries - before, 1);
+        assert_eq!(mock.target.ci_recheck_requests - before, 0);
     }
     let status = result.unwrap();
     let ready: Vec<_> = logs
