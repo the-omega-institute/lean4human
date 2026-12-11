@@ -2699,7 +2699,8 @@ async fn admin_publication(scenario: PublicationPath) {
 
             let (branch, head) = {
                 let mut mock = github_state.lock().await;
-                assert_eq!(mock.target.review_base_map_readbacks, Vec::<String>::new());
+                assert!(mock.target.review_base_map_readbacks.is_empty());
+                assert_eq!(mock.target.review_packet_queries, 0);
                 let (branch, head, draft) = mock.target.review_pr();
                 assert!(draft);
                 let identity = (branch.to_owned(), head.to_owned());
@@ -3671,7 +3672,7 @@ async fn admin_publication(scenario: PublicationPath) {
                 .update_one(lease.clone(), doc! {"$set": {"leaseUntil": expired}})
                 .await
                 .unwrap();
-            github_state.lock().await.publisher_artifact_rate_limit = Some(reset);
+            github_state.lock().await.elaboration_run_rate_limit = Some(reset);
             use crate::provisioning::{ProblemProvisioner, PublisherWorker, VerifyPublisherInbox};
             restarted.store.db.run_command(doc! {
             "collMod":"problemPublicationWorkers",
@@ -3725,7 +3726,7 @@ async fn admin_publication(scenario: PublicationPath) {
             let remaining =
                 reset_at.timestamp_millis() - mongodb::bson::DateTime::now().timestamp_millis();
             tokio::time::sleep(Duration::from_millis(remaining.max(0) as u64)).await;
-            github_state.lock().await.publisher_artifact_rate_limit = None;
+            github_state.lock().await.elaboration_run_rate_limit = None;
 
             // A restarted server recovers the signed event with no redelivery or admin action.
             // The two provider reads alone take over eight seconds.
