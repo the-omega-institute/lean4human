@@ -1606,7 +1606,7 @@ pub(in crate::provisioning) use source_review::{
     deliver_source_review, source_review_branch, ReviewDelivery,
 };
 
-// verus-boundary dd910e4194563529615117f6000233032deb35f2c6180d97a9fd9a910b599d7d Fetches the PR, actor authority, audit and source files and applies owner_admission and supports_source.
+// verus-boundary e51847843f46b02b7e1386dc233d8d061fdbb50029cbe7addabcfe7e1d58364a Checks PR and actor authority, then batches pinned files separately for the pull and admitted heads and applies owner_admission and supports_source.
 async fn read_owner_admission(
     session: &ReadSession<'_>,
     repo: &Repository,
@@ -1661,8 +1661,13 @@ async fn read_owner_admission(
             ADMISSION,
         )?;
     }
+    let target_path = format!("lean/targets/{id}/Target.lean");
+    let proposal_path = format!("lean/preparation/{id}/proposal.json");
+    let audit_path = format!("lean/preparation/{id}/audit.json");
+    let pull_batch = FileBatch::new([&target_path, &proposal_path, &audit_path, REGISTRY]);
+    let pull_file = |path| file_with_batch(session, repo, path, pr_head, Some(&pull_batch));
     let original = workspace_registry(
-        &file(session, repo, REGISTRY, pr_head).await?,
+        &pull_file(REGISTRY).await?,
         &repo.full_name,
         &repo.default_branch,
     )?;
@@ -1674,13 +1679,8 @@ async fn read_owner_admission(
         ADMISSION,
     )?;
 
-    let proposal_path = format!("lean/preparation/{id}/proposal.json");
-    let audit_path = format!("lean/preparation/{id}/audit.json");
     let files = repository_json(session, repo, &format!("{pr_path}/files?per_page=100")).await?;
     let files = files.as_array().ok_or(ADMISSION)?;
-    let target_path = format!("lean/targets/{id}/Target.lean");
-    let batch = FileBatch::new([&target_path, &proposal_path, &audit_path]);
-    let pull_file = |path| file_with_batch(session, repo, path, pr_head, Some(&batch));
     require(pull_file(&target_path).await? == lean, ADMISSION)?;
     for path in [REGISTRY, &proposal_path, &audit_path] {
         require(
@@ -1691,6 +1691,8 @@ async fn read_owner_admission(
             ADMISSION,
         )?;
     }
+    let admitted_batch = FileBatch::new([&proposal_path, &audit_path]);
+    let admitted_file = |path| file_with_batch(session, repo, path, head, Some(&admitted_batch));
     let mut packets = Vec::new();
     for (path, key) in [
         (&proposal_path, "proposal_sha256"),
@@ -1698,7 +1700,7 @@ async fn read_owner_admission(
     ] {
         let bytes = pull_file(path).await?;
         require(
-            evidence[key] == sha256(&bytes) && bytes == file(session, repo, path, head).await?,
+            evidence[key] == sha256(&bytes) && bytes == admitted_file(path).await?,
             ADMISSION,
         )?;
         let record: Value = serde_json::from_slice(&bytes).map_err(|_| ADMISSION)?;
