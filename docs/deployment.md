@@ -31,18 +31,36 @@ Both environments use the project and app `apps/lean4human`. The `main` branch u
 2. Treat changes to concurrency, persistent state, external failure recovery, the cost of a critical operation or deployment gates as complex. Before merging into dev, run local stress, fault-recovery and performance tests against the affected production entry point. Set the data size, concurrency, failure point, recovery assertion, measurement window and threshold in advance. Register reproducible scenarios in the relevant required check. Record the candidate revision, commands, measurements and exit status in the PR. CI repeats the checks in its own environment.
 3. For example, a promotion change can exercise the real selector against controlled GitHub responses, checking concurrent selections, the outcome of a failed page read and P95 selection latency. For a database change, run the affected query against a local database populated with representative records. Document the metric and its threshold in the issue.
 
-### Promote from staging to production
+### Release a batch
 
-1. Open the **Publish Nyx app** run for the merged dev revision. The deploy job verifies the serving route, two web replicas, the API target for the current capacity policy and the running image digests. It then opens the HTTPS origin returned by the rollout and reads the home page, `/api/app` and the public thread list. A job that completes these checks uploads `staging-verified`.
-2. Merge the verified dev revision into main by PR. The production workflow reads the verification artifact from a successful staging deployment on dev in this repository and checks the source commit, tree, run and attempt. Identical trees qualify. A staged ancestor also qualifies if the registered FILEMAP comparison of the two revisions reports no changes to web, API or deployment inputs. Production deploys the same two GHCR digests using its own organization and the current generation, then verifies the running production replicas and images. Close each sub-issue and the roadmap when its acceptance criteria have been verified.
-3. For a pending rollout, retain the original run, generation and manifest. Once the platform reports completion, follow the [read-only verification instructions](../infra/chrono-cd/README.md) for that generation. The promotion artifact expires after seven days. Within GitHub’s rerun window, rerun all jobs on the corresponding dev push to renew verification, then rerun the main promotion. If the old run is beyond that window, use **Publish Nyx app → Run workflow** on dev with the configured staging project, app and organization, candidate and base. Once verified, select main and the configured production destination to run the same promotion check. For a production rollback, stage and verify the desired version before promoting it.
+1. After a feature PR merges into `dev`, open its **Publish Nyx app** run. The staging job verifies the route, ready replicas and both image digests, then reads the home page, `/api/app` and the public thread list from the deployed HTTPS origin. A successful run uploads a `staging-verified` receipt. For manual acceptance, record the run, commit and results in the PR. If staging changes during a test, identify the version that each completed test covered and repeat the affected tests on the selected version.
+2. Confirm that every change in that dev snapshot is ready to ship. Set `STAGED_SHA` to the successful run’s full commit SHA. From a checkout of this repository, create the single `release/current` branch atomically. If it exists, GitHub rejects the create request. Continue the existing release PR or wait until it finishes. Dev can keep updating staging after the batch is frozen.
 
-### Release a single PR as a hotfix
+   ```sh
+   gh api --method POST 'repos/{owner}/{repo}/git/refs' \
+     -f ref=refs/heads/release/current -f sha="$STAGED_SHA"
+   ```
 
-1. When dev contains changes that are still under review for production, create a `hotfix/<name>` branch from current main and bring over the reviewed fix and its required dependencies. Check the entire diff against the live version and open a PR into main. The required `check` tests the proposed merge against dev as described below. Merge after the checks pass. The main push attempts ordinary promotion. If it lacks a matching staging receipt, the release owner can dispatch a hotfix.
-2. Verify that dev already includes the main changes. If any are missing, bring them back to dev by PR. The workflow uses the common ancestor of the main candidate’s first parent and dev as the base of a trial merge. The merge must succeed and produce exactly the dev tree. This allows additional features on dev and fixes cherry-picked onto both branches.
-3. In **Publish Nyx app → Run workflow**, select `main`, enter its full `candidate` SHA, the `base` described above, and the production project, app and `CD_ORG`. Select `hotfix`. The workflow builds and tests the web and API images from that SHA and verifies their GHCR digests. Under the production deployment lock it reads main and dev again before deploying those digests and verifying the running replicas. The summary records the revisions used for both checks.
-4. If dev lacks the fix or the trial merge conflicts, reconcile and verify dev, then retry the same main candidate. If main advances, review the new candidate’s full release scope before dispatching again.
+3. Open a PR from this repository’s `release/current` into `main`, link the staging run and review the entire diff. The check compares the frozen commit’s receipt with the proposed merge. Identical source trees qualify. A staged ancestor also qualifies when FILEMAP reports identical web, API and deployment inputs. Merge with a merge commit after checks pass. Production deploys the two original GHCR digests and verifies its route, replicas and running images.
+4. After production verification, or after cancelling the batch and closing its unmerged PR, check the batch PR, the remote ref and the original `STAGED_SHA`. Release the branch using the expected SHA below. If the ref has moved, keep it and identify the release that owns it. Close the related issues as their acceptance criteria pass.
+
+   ```sh
+   git push --force-with-lease="refs/heads/release/current:$STAGED_SHA" \
+     origin :refs/heads/release/current
+   ```
+
+### Release one fix or feature
+
+1. Cut `hotfix/<item>` from current `main`. Bring in the item and its required dependencies. Merge a new fix into `dev` by PR first. For a feature already on dev, cherry-pick its commits onto the hotfix branch. Review the full diff against main and check that the item can run independently. If feature A needs feature B and B is still under review, remove the dependency or release them together.
+2. Test the item in staging, then open a PR from this repository’s hotfix branch into `main`. Link the dev deployment run covering that item and record the test results. The check verifies that current dev and a verified dev snapshot both include the change. Staging may contain other features, so run the item’s tests against the actual production candidate as well.
+3. Merge with a merge commit after checks pass. The workflow identifies the single-item path from the merged PR. It builds and tests both images from the landed main commit and deploys their digests to production. If dev lacks changes or the trial merge conflicts, reconcile dev by PR and obtain fresh staging evidence before retrying.
+4. If `release/current` is active, compare its proposed merge with the updated main before shipping that batch. If they conflict or release inputs changed, bring the single-item change into dev, verify the revised batch in staging, cancel the old batch and freeze the newly verified SHA. Preserve the fix that is already in production.
+
+### Recover a release
+
+For a pending staging rollout, keep the original run, generation and manifest. When the platform reports completion, check the route, pods and digests for that generation. [Read-only verification](../infra/chrono-cd/README.md)
+
+Receipts expire after seven days. If the original dev revision can still deploy, rerun all jobs on its dev push to verify staging again. Outside GitHub’s rerun window, if dev still points to the intended commit, dispatch **Publish Nyx app** on dev with the staging target. If newer deployment inputs superseded that revision, prepare the desired version on dev, verify it in staging and freeze it using the new receipt. For a production retry, rerun the original main job or dispatch the production target on current main at the merged PR’s commit. Both use the path of the original PR. For a batch rollback, first verify the target version in staging.
 
 ## Switch the catalog to indexed reads
 

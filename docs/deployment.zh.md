@@ -31,18 +31,36 @@
 2. 触及并发、持久状态、外部依赖的失败恢复、关键读写开销或发布门控，按复杂变更处理。合入 dev 前，在本地对受影响的生产入口分别做压力、故障和性能测试。预先固定样本、并发量、故障点、恢复后的业务断言、计时窗口及阈值。将可重复的场景接入对应的必需检查。PR 写明候选版本、执行命令、观察值和退出状态。CI 在自己的环境复验。
 3. 例如改动镜像晋级时，用受控的 GitHub 响应驱动真实选择逻辑，比较并发选择的返回值、分页失败后能否取得生产候选，以及每次选择的 P95。改动数据库查询时，则用本地数据库和代表性的记录量测受影响的查询。阈值和测量对象记入当前 Issue。
 
-### 从 staging 晋级主站
+### 整批发布
 
-1. 合入 dev 后打开对应的 **Publish Nyx app** 运行。部署作业核对路由、2 个 Web 副本、当前容量策略要求的 API 副本数及就绪副本的镜像摘要，再访问本次 rollout 返回的 HTTPS 地址，读取首页、`/api/app` 和公开讨论列表。只有实际通过验收的作业会上传 `staging-verified`。
-2. 将验证过的 dev 版本通过 PR 合入 main。生产作业从本仓 dev 分支成功的 staging 部署运行中取回验收工件，核对提交、源码树、运行及尝试次数。源码树一致可直接晋级。若 staging 提交是生产候选的祖先，且按 FILEMAP 对两端比较确认 Web、API 和部署规格均无发布输入变化，也可晋级。生产使用原来的两个 GHCR 镜像摘要，按 production 的组织和当前 generation 更新，并回读生产副本及镜像。发布负责人核对实际结果后逐项关闭子 Issue 和路线图。
-3. 如果 staging 的 rollout 尚在进行，保留原运行、generation 和清单。收到完成信号后按[同代只读验收](../infra/chrono-cd/README.zh.md)核对现场。晋级工件保留 7 天。工件过期可在 GitHub 的重跑窗口内重跑对应 dev push 的所有作业，重新完成 staging 验收，再重跑 main 晋级。原运行超出重跑窗口时，在 **Publish Nyx app → Run workflow** 选择 dev、staging 的项目、应用和组织，并按上文填写 candidate 和 base。成功后在 main 选择 production 的目标，走同一晋级检查。生产回退也要将目标版本通过 staging 验证后晋级。
+1. 功能 PR 合入 `dev` 后，在对应的 **Publish Nyx app** 运行核对 staging 部署。作业检查路由、就绪副本和 Web、API 镜像摘要，并在本次部署的 HTTPS 地址读取首页、`/api/app` 和公开讨论列表。通过后上传 `staging-verified` 回执。人工验收时在 PR 记录同一运行、提交和验收结果。如果验收期间 staging 换版，先确认已完成的用例对应哪个版本，再在选定版本补验受影响的用例。
+2. 确认这个 dev 快照里的整批改动都可以发布。将 `STAGED_SHA` 设为成功运行的完整提交 SHA，在本仓检出中原子创建唯一的 `release/current`。已存在时 GitHub 会拒绝创建，沿用原发布 PR 或等它结束。分支冻结后 dev 可继续更新 staging。
 
-### 只发布本次 PR 的 hotfix
+   ```sh
+   gh api --method POST 'repos/{owner}/{repo}/git/refs' \
+     -f ref=refs/heads/release/current -f sha="$STAGED_SHA"
+   ```
 
-1. 如果 dev 上还有未确认可以上线的改动，从当前 main 建 `hotfix/<名称>` 分支，只带入本次 PR 已核对的修复和必要依赖。检查候选相对线上版本的完整差异，向 main 提 PR。必需的 `check` 会在合入前对候选合并结果执行下一步的 dev 包含检查。通过后合入。普通 main push 会尝试匹配 staging 回执。缺少匹配回执时，可显式发起 hotfix。
-2. 确认 dev 已包含该版本的改动。若尚有缺项，通过 PR 把 main 的修复同步回 dev。工作流从 main 候选的第一父提交与 dev 的共同祖先试合并两端。试合并必须无冲突且结果与 dev 的树完全一致。这样既允许 dev 保留额外功能，也允许同一修复经 cherry-pick 进入两条分支。
-3. 在 **Publish Nyx app → Run workflow** 选择 `main`，填写当前 main 的完整 `candidate`、上文的 `base`、生产项目、应用与 `CD_ORG`，勾选 `hotfix`。工作流从该 SHA 构建 Web 和 API，测试两个镜像并核对 GHCR 摘要。它取得生产部署锁后重新读取 main 和 dev，核对通过才按本次镜像摘要部署并回读线上副本。在 Summary 中可核对两次检查所用的分支提交。
-4. 如果 dev 缺少修复或试合并冲突，先在 dev 补齐、验证，再对同一个 main 候选重跑。如果 main 已前移，重新核对新候选的完整发布范围，再发起运行。
+3. 从本仓 `release/current` 向 `main` 提 PR，链接 staging 验收运行并核对完整差异。检查将冻结提交的回执与候选合并结果比对。源码树相同，或冻结提交为其祖先且 FILEMAP 确认 Web、API、部署输入相同，才能复用镜像。检查通过后用 merge commit 合入。生产流程按原来两个 GHCR 摘要部署，回读生产路由、副本与镜像。
+4. 生产回读成功后，或明确取消本批并关闭未合的 PR 后，核对本批 PR、远端 ref 和原 `STAGED_SHA`，再释放候选。以下命令要求远端仍指向本次冻结的 SHA。若远端已前移，保留该分支并查明对应的发布。按实际验收结果关闭相关 Issue。
+
+   ```sh
+   git push --force-with-lease="refs/heads/release/current:$STAGED_SHA" \
+     origin :refs/heads/release/current
+   ```
+
+### 单独发布一个修复或功能
+
+1. 以当前 `main` 为基线创建 `hotfix/<事项>`，只带这项改动和它的必要依赖。新修复先通过 PR 合到 `dev`。功能已合入 dev 时，可将对应提交挑入 hotfix。核对相对 main 的完整差异，确认选中的改动能独立运行。如果功能 A 必须依赖仍待验收的 B，先解除依赖或等 A、B 一起发。
+2. 在 staging 测过该项后，从本仓 hotfix 分支向 `main` 提 PR，附上覆盖该项的 dev 部署运行和用例结果。检查核对当前 dev 和已验收的 dev 快照都包含本次改动。staging 可同时包含其他已合功能，所以还须在实际生产候选上验证单项用例。
+3. 检查通过后用 merge commit 合入。工作流根据已合 PR 自动选择单发路径，从落地的 main 提交构建、测试两个镜像，再用该对摘要部署 production。遇到 dev 缺项或试合并冲突时，先通过 PR 同步改动，取得新的 staging 验收记录，再继续。
+4. 若已有活跃的 `release/current`，在合入前用更新后的 main 核对整批候选。出现冲突或发布输入变化时，先将单发改动同步至 dev，重新验收包含该改动的批次，取消旧批并从新验收的 SHA 冻结。保留已上线的修复。
+
+### 恢复发布
+
+staging rollout 尚在进行时，保留原运行、generation 和清单。收到完成信号后，按同一 generation 核对路由、副本和摘要。[同代只读验收](../infra/chrono-cd/README.zh.md)
+
+回执保留 7 天。若已过期且原 dev 提交仍可部署，重跑对应 dev push 的全部作业，完成 staging 验收。原运行超出 GitHub 重跑窗口且 dev 仍在目标提交时，在 dev 手动运行 **Publish Nyx app** 并选择 staging 目标。若更新的发布输入已取代旧版，先在 dev 准备本次要上线的版本并重新验收，再以新回执冻结。生产重试可重跑原 main 作业，或在当前 main 对已合 PR 的提交手动选择 production 目标，走原 PR 对应的路径。整批回退也要从 staging 验过的版本晋级。
 
 ## 切换至题库索引直读
 
