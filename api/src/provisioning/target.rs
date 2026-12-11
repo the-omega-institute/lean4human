@@ -519,7 +519,7 @@ pub(super) async fn read_review_workspace(
     .await
 }
 
-// verus-boundary 8081bf0edd77c1a1ee20ffd857bd8a77af5cf3a99e3d1163f9dc43dd9a151b95 Reconciles pinned template files, submits the preparation CAS and verifies its observed commit and publication contents.
+// verus-boundary 71ce94ffed7d43f5971ccd72f4462c8e18191255c3e8bd1be2f90b80cfec241d Reconciles pinned template files, submits the preparation CAS and verifies its observed commit and publication contents.
 pub(super) async fn initialize(
     session: &Session<'_>,
     repository: &Repository,
@@ -582,32 +582,16 @@ pub(super) async fn initialize(
         additions.extend(answers.iter().map(|(path, bytes)| addition(path, bytes)));
         rebound.clone()
     } else {
-        let workspace = if let Some(sha) = saved_publication {
-            read_initialized(
-                reader,
-                repository,
-                verified,
-                parent.sha.clone(),
-                sha,
-                &rebound,
-                &answers,
-            )
-            .await?
-        } else {
-            Workspace {
-                registry: rebound_registry(
-                    reader,
-                    repository,
-                    initial,
-                    &parent.sha,
-                    &rebound,
-                    &answers,
-                )
-                .await?,
-                head: parent.sha.clone(),
-                publication_commit: parent.sha.clone(),
-            }
-        };
+        let workspace = read_initialized(
+            reader,
+            repository,
+            verified,
+            parent.sha.clone(),
+            saved_publication.unwrap_or(&parent.sha),
+            &rebound,
+            &answers,
+        )
+        .await?;
         // A ready target needs the elaboration at its original branch head.
         if workspace.registry["targets"]
             .as_object()
@@ -636,17 +620,17 @@ pub(super) async fn initialize(
     if frozen.target_registration.is_some() {
         inputs.push((TARGET_LEAN, lean.as_bytes()));
     }
-    additions.extend(
-        publication_additions(
-            reader,
-            repository,
-            verified,
-            &parent,
-            &inputs,
-            &original_guide,
-        )
-        .await?,
-    );
+    let (files, prepared_filemap) = publication_additions(
+        reader,
+        repository,
+        verified,
+        &parent,
+        &inputs,
+        &original_guide,
+        None,
+    )
+    .await?;
+    additions.extend(files);
     if additions.is_empty() {
         return Ok(Workspace {
             publication_commit: saved_publication.unwrap_or(&parent.sha).to_owned(),
@@ -676,7 +660,9 @@ pub(super) async fn initialize(
             reason,
         );
     };
-    let registry = rebound_registry(reader, repository, initial, head, &rebound, &answers)
+    // The checked parent contains the initial commit. The expected-head write and
+    // confirmed readback already bind that parent to this observed revision.
+    let registry = rebound_registry(reader, repository, head, &rebound, &answers)
         .await
         .inspect_err(|_| log_failure("registry_readback"))?;
     publication_additions(
@@ -686,9 +672,10 @@ pub(super) async fn initialize(
         &commit,
         &inputs,
         &original_guide,
+        prepared_filemap.as_deref(),
     )
     .await
-    .and_then(|additions| require(additions.is_empty(), WORKSPACE))
+    .and_then(|(additions, _)| require(additions.is_empty(), WORKSPACE))
     .inspect_err(|_| log_failure("publication_readback"))?;
     Ok(Workspace {
         publication_commit: saved_publication.unwrap_or(&created).to_owned(),
@@ -1126,7 +1113,7 @@ async fn workspace_base(
     Ok((rebound, answers))
 }
 
-// verus-boundary c1468f279a5b3ce4f027a7d237a2989c19be03441fc2bc1fdc64ac4f134a072f Confirms the publication commit ancestry and retrieves the initialized registry and answer files from GitHub.
+// verus-boundary f72daad60048dee11d58530bd779ba817e17ac97ded63e72526a86785b6fccda Confirms the publication commit ancestry and retrieves the initialized registry and answer files from GitHub.
 async fn read_initialized(
     session: &ReadSession<'_>,
     repository: &Repository,
@@ -1137,18 +1124,12 @@ async fn read_initialized(
     answers: &[(&str, Vec<u8>)],
 ) -> Result<Workspace, Failure> {
     require(valid_sha(publication_commit), WORKSPACE)?;
-    let (initialized, registry) = tokio::try_join!(
+    let (initialized, descended, registry) = tokio::try_join!(
         ancestor(session, repository, publication_commit, &head),
-        rebound_registry(
-            session,
-            repository,
-            &verified.initial_commit_sha,
-            &head,
-            rebound,
-            answers
-        ),
+        ancestor(session, repository, &verified.initial_commit_sha, &head),
+        rebound_registry(session, repository, &head, rebound, answers),
     )?;
-    require(initialized, WORKSPACE)?;
+    require(initialized && descended, WORKSPACE)?;
     Ok(Workspace {
         head,
         registry,
@@ -1156,11 +1137,10 @@ async fn read_initialized(
     })
 }
 
-// verus-boundary 13cc3beea872f34e3f175a37b40c24530fdec2624423c65d2f33c8e0df77965b Reads the target registry and rebound answer files at a fixed revision and verifies their ancestry.
+// verus-boundary 2fd4d3261d60b733e41c0f0379d7b899c592a5cb9b6e04ef5124b3e5f5f68696 Reads the target registry and checks the rebound answer files at the specified revision.
 async fn rebound_registry(
     session: &ReadSession<'_>,
     repository: &Repository,
-    initial: &str,
     head: &str,
     rebound: &Value,
     answers: &[(&str, Vec<u8>)],
@@ -1172,15 +1152,12 @@ async fn rebound_registry(
         &repository.full_name,
         &repository.default_branch,
     )?;
-    let (descended, _) = tokio::try_join!(
-        ancestor(session, repository, initial, head),
-        try_join_all(
-            answers
-                .iter()
-                .map(|(path, bytes)| async { require(input(path).await? == *bytes, WORKSPACE) })
-        ),
-    )?;
-    require(descended, WORKSPACE)?;
+    try_join_all(
+        answers
+            .iter()
+            .map(|(path, bytes)| async { require(input(path).await? == *bytes, WORKSPACE) }),
+    )
+    .await?;
     require(
         registry["environment"] == rebound["environment"] && registry["auto_merge"] == false,
         WORKSPACE,
@@ -1254,7 +1231,7 @@ async fn git_tree(
     Ok(tree)
 }
 
-// verus-boundary 78e323fe6188e5d8b558ea47cf1c962cc710ada960b2e38e48871de78a63500e Computes GitHub file additions against the current and initial trees, preserving existing registered files.
+// verus-boundary 021ce8cae9ff5b5299b6a51eb5febcbd68b13562c8f303997d9a6d3e19b568e6 Computes GitHub file additions against the current and initial trees, preserving existing registered files.
 async fn publication_additions(
     session: &ReadSession<'_>,
     repository: &Repository,
@@ -1262,7 +1239,8 @@ async fn publication_additions(
     head: &Commit,
     inputs: &[(&str, &[u8])],
     original_guide: &[u8],
-) -> Result<Vec<Value>, Failure> {
+    prepared_filemap: Option<&str>,
+) -> Result<(Vec<Value>, Option<String>), Failure> {
     let tree = git_tree(session, repository, &head.commit.tree.sha).await?;
     if head.sha == verified.initial_commit_sha {
         require(
@@ -1285,19 +1263,26 @@ async fn publication_additions(
             additions.push(addition(path, expected));
         }
     }
-    if tree.regular_blob_oid(FILEMAP)?.is_some() {
+    if let Some(oid) = tree.regular_blob_oid(FILEMAP)? {
+        // A regular blob with the prepared OID already contains the registered paths.
+        if prepared_filemap == Some(oid) {
+            return Ok((additions, Some(oid.to_owned())));
+        }
         let current = file(session, repository, FILEMAP, &head.sha).await?;
         if let Some(updated) = register_publication(
             &current,
             inputs.iter().any(|(path, _)| *path == TARGET_LEAN),
         )? {
             additions.push(addition(FILEMAP, updated.as_bytes()));
+            return Ok((additions, Some(git_blob_oid(updated.as_bytes()))));
         }
-    } else if tree.sha != verified.initial_tree_sha {
+        return Ok((additions, Some(git_blob_oid(&current))));
+    }
+    if tree.sha != verified.initial_tree_sha {
         let initial = git_tree(session, repository, &verified.initial_tree_sha).await?;
         require(initial.regular_blob_oid(FILEMAP)?.is_none(), WORKSPACE)?;
     }
-    Ok(additions)
+    Ok((additions, None))
 }
 
 #[derive(Deserialize)]

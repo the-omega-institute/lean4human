@@ -52,6 +52,7 @@ const INITIAL_FILEMAP: &str = r#"{
 
 #[derive(Default)]
 pub(crate) struct TargetMock {
+    preparation_ancestry_reads: usize,
     pub(super) repository: MockRepository,
     pub(crate) tokens: usize,
     pub(crate) mutations: usize,
@@ -65,6 +66,8 @@ pub(crate) struct TargetMock {
     unrelated_readback: bool,
     changed_readback_file: Option<&'static str>,
     preparation_contents_reads: usize,
+    prepared_filemap_gets: usize,
+    changed_preparation_filemap: Option<bool>,
     bound_source_gets: usize,
     bound_source_batches: usize,
     pub(crate) registration_file_gets: usize,
@@ -805,6 +808,16 @@ impl TargetMock {
                         || (registering && path == REGISTRY)
                 );
             }
+            if let Some(valid) = self.changed_preparation_filemap.take() {
+                let mut map: Value = serde_json::from_slice(&self.rebound[FILEMAP]).unwrap();
+                if valid {
+                    map["other"] = json!("independent change");
+                } else {
+                    map["files"] = json!([]);
+                }
+                self.rebound
+                    .insert(FILEMAP.into(), serde_json::to_vec(&map).unwrap());
+            }
             if self.original.is_empty() {
                 self.original = self.rebound.clone();
             }
@@ -1008,6 +1021,9 @@ impl TargetMock {
                 "Bearer mock-installation-token" | "Bearer mock-target-read-token"
             ));
             let revision = query.unwrap().strip_prefix("ref=").unwrap();
+            if revision == BOUND && file == FILEMAP {
+                self.prepared_filemap_gets += 1;
+            }
             if revision == BOUND && matches!(file, MANUSCRIPT | TARGET) {
                 self.bound_source_gets += 1;
             }
@@ -1053,6 +1069,9 @@ impl TargetMock {
             return Json(json!([{"sha":BOUND,"parents":[{"sha":INITIAL_COMMIT}]}])).into_response();
         }
         if let Some(range) = path.strip_prefix("compare/") {
+            if range == format!("{INITIAL_COMMIT}...{BOUND}") {
+                self.preparation_ancestry_reads += 1;
+            }
             assert!(matches!(
                 auth,
                 "Bearer mock-installation-token" | "Bearer mock-target-read-token"
@@ -1486,8 +1505,37 @@ async fn preparation_readback_accepts_commit_after_old_head() {
         assert!(mock.target.readback_heads.is_empty());
         assert_eq!(mock.target.mutations, 1);
         assert_eq!(mock.target.tokens, 1);
+        assert_eq!(mock.target.prepared_filemap_gets, 0);
+        assert_eq!(mock.target.preparation_ancestry_reads, 0);
     }
     fixture.finish(1).await;
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn preparation_readback_checks_a_changed_filemap() {
+    for valid in [true, false] {
+        let fixture = Fixture::new(Mock {
+            target: TargetMock {
+                changed_preparation_filemap: Some(valid),
+                ..TargetMock::default()
+            },
+            ..Mock::default()
+        })
+        .await;
+        let status = fixture.service().resume(fixture.id).await.unwrap();
+        if valid {
+            fixture.assert_waiting_target().await;
+        } else {
+            assert_eq!(failure(&status), FailureCode::TargetWorkspaceConflict);
+        }
+        {
+            let mock = fixture.mock.lock().await;
+            assert_eq!(mock.target.prepared_filemap_gets, 1);
+            assert_eq!(mock.target.mutations, 1);
+        }
+        fixture.finish(1).await;
+    }
 }
 
 #[tokio::test]
