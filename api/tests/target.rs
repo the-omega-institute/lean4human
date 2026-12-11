@@ -254,6 +254,13 @@ impl TargetMock {
         assert_eq!(self.mutations, 4);
     }
 
+    pub(crate) fn assert_registered_titles(&self, en: &str, zh: &str) {
+        let registry: Value = serde_json::from_slice(&self.rebound[REGISTRY]).unwrap();
+        let reading = &registry["targets"][ID]["reading"];
+        assert_eq!(reading["en"]["title"], en);
+        assert_eq!(reading["zh"]["title"], zh);
+    }
+
     fn current_filemap(&self) -> Option<&[u8]> {
         if self.filemap_removed {
             None

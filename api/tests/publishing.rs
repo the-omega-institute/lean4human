@@ -1712,6 +1712,12 @@ async fn source_correction_freezes_chinese_assumptions_already_edited_for_displa
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
+async fn source_correction_recovers_titles_already_edited_for_display() {
+    admin_publication(PublicationPath::TitleCorrection).await;
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
 async fn failed_source_review_correction_recovers_on_both_hosted_failure_states() {
     for row in [0, 1] {
         admin_publication(PublicationPath::FailedReviewCorrection(
@@ -1760,6 +1766,7 @@ enum PublicationPath {
     CorrectionRecovery,
     TargetCorrectionRecovery,
     ChineseAssumptionsCorrection,
+    TitleCorrection,
 }
 
 async fn admin_publication(scenario: PublicationPath) {
@@ -1779,6 +1786,7 @@ async fn admin_publication(scenario: PublicationPath) {
             | PublicationPath::CorrectionRecovery
             | PublicationPath::TargetCorrectionRecovery
             | PublicationPath::ChineseAssumptionsCorrection
+            | PublicationPath::TitleCorrection
     );
     let gate = Arc::new(github::Gate::default());
     let github_state = Arc::new(AsyncMutex::new(if interrupt_creation {
@@ -2100,6 +2108,111 @@ async fn admin_publication(scenario: PublicationPath) {
             "changes":{"attribution":{"authors":["Source Author"], "locator":"Section I","priorCredit":"An argument for $x$."}}
         }), 400).await;
         assert_eq!(error["path"], "/changes/attribution/priorCredit");
+
+        if scenario == PublicationPath::TitleCorrection {
+            let en = "The original conjecture";
+            let zh = "原猜想";
+            let mut translations = recovered["content"]["translations"].clone();
+            translations["en"]["title"] = json!(en);
+            translations["zh"]["title"] = json!(zh);
+            let displayed = expect(
+                &restarted,
+                M::PATCH,
+                &format!("{path}/metadata"),
+                &h,
+                json!({
+                    "revision": context["revision"], "title": en,
+                    "tags": recovered["content"]["tags"], "references": recovered["content"]["references"],
+                    "translations": translations
+                }),
+                200,
+            )
+            .await;
+            let heading = format!("# {en}\n");
+            assert_eq!(displayed["title"], en);
+            assert_eq!(displayed["content"]["translations"]["en"]["title"], en);
+            assert_eq!(displayed["content"]["translations"]["zh"]["title"], zh);
+            assert!(!github_state
+                .lock()
+                .await
+                .target
+                .manuscript()
+                .starts_with(&heading));
+
+            let mut request = json!({
+                "revision": displayed["revision"], "sourceRevision": context["sourceRevision"],
+                "targetDigest": context["targetDigest"],
+                "changes": {"en": {"title": en}, "zh": {"title": zh}}
+            });
+            let mut formula = request.clone();
+            formula["changes"]["zh"]["title"] = json!("题名 $$x$$");
+            let error = expect(&restarted, M::POST, &correction_path, &h, formula, 400).await;
+            assert_eq!(error["error"], "formula_in_problem_title");
+            assert_eq!(error["path"], "/changes/zh/title");
+            for (field, stale) in [
+                ("revision", context["revision"].clone()),
+                ("sourceRevision", json!("a".repeat(40))),
+                ("targetDigest", json!("a".repeat(64))),
+            ] {
+                let mut invalid = request.clone();
+                invalid[field] = stale;
+                let error = expect(&restarted, M::POST, &correction_path, &h, invalid, 409).await;
+                assert_eq!(error["error"], "source_correction_conflict");
+            }
+
+            github_state.lock().await.target.lose_correction_response = true;
+            let lost = expect(
+                &restarted,
+                M::POST,
+                &correction_path,
+                &h,
+                request.clone(),
+                503,
+            )
+            .await;
+            assert_eq!(lost["error"], "source_correction_unavailable");
+            let result = expect(&restarted, M::POST, &recover, &h, Value::Null, 200).await;
+            for field in ["id", "problemId", "title"] {
+                assert_eq!(result[field], displayed[field]);
+            }
+            assert_eq!(result["repository"]["id"], displayed["repository"]["id"]);
+            assert_eq!(result["content"]["translations"], translations);
+            assert_eq!(
+                expect(
+                    &restarted,
+                    M::POST,
+                    &correction_path,
+                    &h,
+                    request.clone(),
+                    200
+                )
+                .await,
+                result
+            );
+            let corrected = expect(&restarted, M::GET, &endpoint, &h, Value::Null, 200).await;
+            assert_eq!(corrected["state"], "awaiting_review");
+            assert_eq!(corrected["sourceRevision"], github::target_tests::CORRECTED);
+            assert_eq!(corrected["targetDigest"], context["targetDigest"]);
+            request["revision"] = corrected["revision"].clone();
+            request["sourceRevision"] = corrected["sourceRevision"].clone();
+            let no_change = expect(&restarted, M::POST, &correction_path, &h, request, 400).await;
+            assert_eq!(no_change["error"], "invalid_source_correction");
+            {
+                let mock = github_state.lock().await;
+                let section = format!("## 中文题名\n\n{zh}\n");
+                mock.target.assert_corrected(lean_file, lean_file, &section);
+                mock.target.assert_registered_titles(en, zh);
+                assert!(mock.target.manuscript().starts_with(&heading));
+                assert!(mock.target.publication().0.contains(&section));
+                assert!(mock
+                    .target
+                    .publication()
+                    .0
+                    .contains(&format!("## Title\n\n    {en}\n")));
+            }
+            restarted.store.db.drop().await.unwrap();
+            return;
+        }
 
         if scenario == PublicationPath::ChineseAssumptionsCorrection {
             let assumptions = r"$n \in \mathbb{N}$。";

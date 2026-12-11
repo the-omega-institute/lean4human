@@ -36,6 +36,12 @@ struct ManuscriptText {
         deserialize_with = "present_text",
         skip_serializing_if = "Option::is_none"
     )]
+    title: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "present_text",
+        skip_serializing_if = "Option::is_none"
+    )]
     statement: Option<String>,
     #[serde(
         default,
@@ -95,7 +101,7 @@ struct Correction {
 }
 
 impl Changes {
-    // verus-boundary 94b45327301097415b50c295f1d1ea993ade9a2dc04c703556edcfdd086d5036 Normalizes submitted text and applies correction_fields and valid_registration_kind to the supplied attribution.
+    // verus-boundary 8911a11bc74b5739910acd46800900b5970ccf180358ef827def1e311e2dbf3d Supplies submitted text to correction_fields, publishable_text and valid_registration_kind before normalization.
     fn validate(&mut self) -> Result<()> {
         if !crate::repository_policy::correction_fields(
             self.en.is_some(),
@@ -109,7 +115,17 @@ impl Changes {
             validate_text(lean, 64 * 1024).map_err(|_| INVALID)?;
         }
         for text in [self.en.as_mut(), self.zh.as_mut()].into_iter().flatten() {
+            if text.title.as_ref().is_some_and(|title| {
+                !crate::repository_policy::publishable_text(
+                    title.len(),
+                    320,
+                    title.chars().any(char::is_control),
+                )
+            }) {
+                return Err(INVALID);
+            }
             let supplied = [
+                text.title.as_mut(),
                 text.statement.as_mut(),
                 text.assumptions.as_mut(),
                 text.source.as_mut(),
@@ -144,9 +160,20 @@ impl Changes {
         Ok(())
     }
 
-    // verus-boundary 93715e9f7eab22df1f7670ad526dffae667b32abf517834e665c84d5e6a02dfd Compares stored multilingual text and attribution using changed_registration_kind and correction_differs.
+    // verus-boundary fbf74bc094c4d013e35e6c131c56d93b2cda2ab27b720bb923a9c05a5c21904d Supplies frozen text and title visibility to correction_title_differs and correction_differs.
     fn changes_source(&self, old: &Frozen) -> Result<bool> {
         let registration = old.target_registration.as_ref().ok_or(CONFLICT)?;
+        let reading_title = |locale| {
+            registration
+                .reading
+                .get(locale)
+                .and_then(|reading| reading["title"].as_str())
+                .map(str::as_bytes)
+        };
+        let shows_chinese_title = old
+            .manuscript
+            .as_ref()
+            .is_some_and(|source| source.show_chinese_title);
         let old_chinese_assumptions = old
             .manuscript
             .as_ref()
@@ -157,7 +184,13 @@ impl Changes {
             .and_then(|source| source.chinese_source.as_deref());
         Ok(crate::repository_policy::correction_differs(
             self.en.as_ref().is_some_and(|text| {
-                text.statement.as_deref().is_some_and(|statement| {
+                text.title.as_deref().is_some_and(|title| {
+                    crate::repository_policy::correction_title_differs(
+                        title.as_bytes(),
+                        reading_title("en"),
+                        old.title == title,
+                    )
+                }) || text.statement.as_deref().is_some_and(|statement| {
                     old.statement != statement
                         || registration
                             .reading
@@ -177,7 +210,13 @@ impl Changes {
                     })
             }),
             self.zh.as_ref().is_some_and(|text| {
-                text.statement.as_deref().is_some_and(|statement| {
+                text.title.as_deref().is_some_and(|title| {
+                    crate::repository_policy::correction_title_differs(
+                        title.as_bytes(),
+                        reading_title("zh"),
+                        shows_chinese_title,
+                    )
+                }) || text.statement.as_deref().is_some_and(|statement| {
                     registration
                         .reading
                         .get("zh")
@@ -212,7 +251,7 @@ impl Changes {
         ))
     }
 
-    // verus-boundary 627b06e6987b3e258933a503aecdade484b2f44732dab2b59cb0b7dbb1cf4596 Copies corrected text and attribution into the frozen and display BSON using changed_registration_kind for the category.
+    // verus-boundary 73de0182dd9f442b484ea5c61596f0f8f03ef2952a7b62cfb62f9cb9ef5962d5 Copies corrected titles, text and attribution into the frozen and display BSON using changed_registration_kind for the category.
     fn apply(&self, old: &Frozen, previous_revision: &str) -> Result<(Frozen, Document)> {
         let mut corrected = old.clone();
         let frozen_registration = corrected.target_registration.as_mut().ok_or(CONFLICT)?;
@@ -236,6 +275,9 @@ impl Changes {
                     .reading
                     .get_mut(locale)
                     .ok_or(BAD_DATA)?;
+                if let Some(title) = &text.title {
+                    reading["title"] = json!(title);
+                }
                 if let Some(statement) = &text.statement {
                     reading["statement"] = json!(statement);
                 }
@@ -249,6 +291,7 @@ impl Changes {
                     show_values = true;
                 }
                 for (field, value) in [
+                    ("title", &text.title),
                     ("statement", &text.statement),
                     ("assumptions", &text.assumptions),
                     ("source", &text.source),
@@ -261,6 +304,7 @@ impl Changes {
         }
         if let Some(text) = &self.en {
             for (field, frozen, value) in [
+                ("title", &mut corrected.title, &text.title),
                 ("statement", &mut corrected.statement, &text.statement),
                 ("assumptions", &mut corrected.assumptions, &text.assumptions),
                 ("source", &mut corrected.source, &text.source),
@@ -303,10 +347,16 @@ impl Changes {
             .as_ref()
             .and_then(|text| text.source.clone())
             .or_else(|| old.manuscript.as_ref()?.chinese_source.clone());
+        let show_chinese_title = self.zh.as_ref().is_some_and(|text| text.title.is_some())
+            || old
+                .manuscript
+                .as_ref()
+                .is_some_and(|source| source.show_chinese_title);
         corrected.manuscript = Some(RevisedManuscript {
             previous_revision: previous_revision.to_owned(),
             chinese_assumptions,
             chinese_source,
+            show_chinese_title,
             show_registration_kind,
             show_values,
         });
@@ -743,5 +793,62 @@ mod tests {
             serde_json::from_value(json!({"en": {"source": "a".repeat(8193)}})).unwrap();
         assert!(oversized.validate().is_err());
         assert!(serde_json::from_value::<Changes>(json!({"en": {"source": null}})).is_err());
+    }
+
+    #[test]
+    fn title_correction_preserves_omitted_titles_and_updates_display_fields() {
+        let original: Frozen = serde_json::from_value(json!({
+            "title": "Counterexample to the conjecture",
+            "statement": "Original statement",
+            "source": "Original source",
+            "assumptions": "Original assumptions",
+            "leanStatement": "def wishpool_target_prop : Prop := True",
+            "targetRegistration": {
+                "registration": {},
+                "reading": {
+                    "en": {"title": "Counterexample to the conjecture"},
+                    "zh": {"title": "原猜想"}
+                }
+            },
+            "manuscript": {"previousRevision": "older"}
+        }))
+        .unwrap();
+        let mut chinese: Changes =
+            serde_json::from_value(json!({"zh": {"title": " 原猜想 "}})).unwrap();
+        chinese.validate().unwrap();
+        assert!(chinese.changes_source(&original).unwrap());
+        let (corrected, fields) = chinese.apply(&original, "previous").unwrap();
+        assert_eq!(fields, doc! {"translations.zh.title": "原猜想"});
+        assert!(!chinese.changes_source(&corrected).unwrap());
+
+        let english: Changes =
+            serde_json::from_value(json!({"en": {"title": "The original conjecture"}})).unwrap();
+        let (corrected, fields) = english.apply(&corrected, "next").unwrap();
+        assert_eq!(
+            fields,
+            doc! {"translations.en.title": "The original conjecture", "title": "The original conjecture"}
+        );
+        assert_eq!(
+            corrected.target_registration.as_ref().unwrap().reading["en"]["title"],
+            "The original conjecture"
+        );
+        let readme =
+            String::from_utf8(provisioning::publication_manuscript(&corrected, b"")).unwrap();
+        assert!(readme.starts_with("# The original conjecture\n"));
+        assert!(readme.contains("## 中文题名\n\n原猜想\n"));
+    }
+
+    #[test]
+    fn corrected_title_requires_nonempty_single_line_text_within_the_byte_limit() {
+        for title in ["  ".to_owned(), "line\nbreak".to_owned(), "题".repeat(107)] {
+            let mut changes: Changes =
+                serde_json::from_value(json!({"en": {"title": title}})).unwrap();
+            assert!(changes.validate().is_err());
+        }
+        let mut limit: Changes =
+            serde_json::from_value(json!({"zh": {"title": format!("{}ab", "题".repeat(106))}}))
+                .unwrap();
+        limit.validate().unwrap();
+        assert!(serde_json::from_value::<Changes>(json!({"zh": {"title": null}})).is_err());
     }
 }
