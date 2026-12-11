@@ -19,7 +19,7 @@ mod acceptance;
 mod policy;
 mod pull_work;
 pub(crate) use acceptance::recover_accepted_solutions;
-pub(crate) use policy::{pinned_registry, Checker};
+pub(crate) use policy::{evidence_id, pinned_registry, Checker, EvidenceId};
 pub(crate) use policy::{source_review_head, SourceReviewHead};
 mod receipt;
 
@@ -1355,7 +1355,7 @@ async fn process(
     Ok(outcome)
 }
 
-// verus-boundary f6c62a00589cdda4b6fb507b02dd4668f3b94a4f43b2a75ff4eb43375d51a260 Persists verified MongoDB evidence, notifies public statistics after a first durable decision, and delivers the resolved ID to Kameo.
+// verus-boundary 42646aedfd273773b503a54a7bcbc8e242deb9f89fbcdb5e4b9ea26177ab9d7e Persists verified MongoDB evidence, notifies public statistics after a first durable decision, and delivers the resolved ID to Kameo.
 async fn publish_receipt(
     app: &App,
     attempt: &receipt::Attempt<'_>,
@@ -1366,14 +1366,14 @@ async fn publish_receipt(
         && citation.get_i64("runAttempt").ok() == Some(attempt.attempt);
     let verdict = match policy::publication(
         same_attempt,
-        raw == receipt::POLICY_UPGRADE,
+        receipt::maintenance_verdict(raw).is_some(),
         citation.get_document("topicProof").is_ok(),
         raw == ProofVerdict::Proved.as_str(),
         raw == ProofVerdict::Disproved.as_str(),
     ) {
         policy::Publication::Maintenance => {
             return Ok(ReceiptStatus {
-                status: receipt::POLICY_UPGRADE,
+                status: receipt::maintenance_verdict(raw).ok_or(CHANGED)?,
                 reason: None,
                 merge_pending: true,
             })
@@ -1692,7 +1692,7 @@ fn replayable_merge_lock(
     .then_some(id)
 }
 
-// verus-boundary 8c2698b04a7ffacbc010cee55857f898a9f8035d81133de726ea6e9becd53db8 Acquires a MongoDB merge lock, checks protected GitHub state, sends the guarded merge and records its observed landing.
+// verus-boundary 0ea0b3caab2e0cf8769032a719c3a4b39958822c77b2070b84328bd2faf8f23c Acquires a MongoDB merge lock, checks protected GitHub state, sends the guarded merge and records its observed landing.
 async fn land_verified_attempt(
     app: &App,
     attempt: &receipt::Attempt<'_>,
@@ -1704,7 +1704,7 @@ async fn land_verified_attempt(
     let registration = attempt.registration;
     let key = attempt.key();
     let verdict = citation.get_str("verdict").map_err(|_| CHANGED)?;
-    if (verdict != receipt::POLICY_UPGRADE && policy::parse_verdict(verdict).is_none())
+    if (receipt::maintenance_verdict(verdict).is_none() && policy::parse_verdict(verdict).is_none())
         || citation.get_str("runId").ok() != Some(&attempt.run.to_string())
         || citation.get_i64("runAttempt").ok() != Some(attempt.attempt)
     {
@@ -1724,6 +1724,12 @@ async fn land_verified_attempt(
         "target.digest": &registration.target_digest,
         "target.baselineSha": &registration.baseline_sha,
     });
+    if verdict == receipt::TITLE_ERRATUM {
+        snapshot.insert(
+            "signedTitleErratum",
+            citation.get_document("titleErratum").map_err(|_| CHANGED)?,
+        );
+    }
     let current = receipt_storage(
         problems
             .find_one(snapshot.clone())
@@ -1761,14 +1767,17 @@ async fn land_verified_attempt(
     let replay = match policy::recover_merge(landed.is_some(), active.is_some(), lock_matches) {
         policy::MergeRecovery::Confirm => {
             let merge_commit_sha = landed.ok_or(MERGE_UNKNOWN)?;
-            if let Some(active) = active {
-                release_proof_merge(
-                    problems,
-                    snapshot,
-                    active.get_object_id("id").map_err(|_| CHANGED)?,
-                )
-                .await?;
-            }
+            confirm_proof_landing(
+                problems,
+                snapshot,
+                active
+                    .map(|lock| lock.get_object_id("id"))
+                    .transpose()
+                    .map_err(|_| CHANGED)?,
+                citation,
+                &merge_commit_sha,
+            )
+            .await?;
             return attempt
                 .record_landing(app, problem, access, &evidence, citation, merge_commit_sha)
                 .await;
@@ -1803,7 +1812,7 @@ async fn land_verified_attempt(
             access,
             &evidence,
             &pull,
-            verdict == receipt::POLICY_UPGRADE,
+            receipt::maintenance_verdict(verdict).is_some(),
         )
         .await
         .map_err(merge_check_error)?;
@@ -1887,10 +1896,51 @@ async fn land_verified_attempt(
     {
         return Err(MERGE_UNKNOWN);
     }
-    release_proof_merge(problems, snapshot, lock).await?;
+    confirm_proof_landing(problems, snapshot, Some(lock), citation, &merge_commit_sha).await?;
     attempt
         .record_landing(app, problem, access, &evidence, citation, merge_commit_sha)
         .await
+}
+
+/// Publish a checked manuscript in the same write that releases its merge claim.
+// verus-boundary f965a0661637a1688f130573ee238541ecc58e43d67f04e8a18fae2a2069901d Atomically publishes the read-back GitHub merge and releases its matching MongoDB claim.
+async fn confirm_proof_landing(
+    problems: &Collection<Document>,
+    mut snapshot: Document,
+    lock: Option<ObjectId>,
+    citation: &Document,
+    merge: &str,
+) -> Result<()> {
+    if citation.get_str("verdict").ok() != Some(receipt::TITLE_ERRATUM) {
+        if let Some(id) = lock {
+            release_proof_merge(problems, snapshot, id).await?;
+        }
+        return Ok(());
+    }
+    let signed = citation.get_document("titleErratum").map_err(|_| CHANGED)?;
+    let mut landed = signed.clone();
+    landed.insert("mergeSha", merge);
+    // Concurrent readbacks either confirm the same landing or preserve the
+    // outstanding claim. A replacement signature cannot publish this receipt.
+    let mut already = snapshot.clone();
+    already.insert("titleErratum", &landed);
+    if let Some(id) = lock {
+        snapshot.insert("proofMerge.id", id);
+    } else {
+        snapshot.insert("proofMerge", doc! {"$exists": false});
+    }
+    let update = doc! {"$set": {"titleErratum": &landed}, "$unset": {"proofMerge": ""}};
+    if receipt_storage(problems.update_one(snapshot, update))
+        .await??
+        .matched_count
+        == 0
+        && receipt_storage(problems.find_one(already).projection(doc! {"_id": 1}))
+            .await??
+            .is_none()
+    {
+        return Err(CHANGED);
+    }
+    Ok(())
 }
 
 // verus-boundary a127f9df25bb24b4eb90135e7bb3fc2f00defbda23fb42e06d53fd2b5311b4ab Unsets the MongoDB merge lock using both the original snapshot binding and lock object ID.

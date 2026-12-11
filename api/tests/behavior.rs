@@ -2229,15 +2229,28 @@ async fn public_catalog_snapshots_refresh_by_window_and_apply_durable_votes_loca
 
     let app = Application::new(defaults(), &env).await.unwrap();
     let writer = Application::new(defaults(), &env).await.unwrap();
-    writer.leaderboard.wait_for_startup().await;
-    writer
-        .catalog_overview
-        .refresh(DateTime::now())
-        .await
-        .unwrap();
-    writer.catalog_taxonomy.wait_for_startup().await;
-    writer.hot_problems.wait_for_startup().await;
-    app.leaderboard.wait_for_startup().await;
+    // Drive both replicas through the same fixture windows. A wall-clock timer
+    // at a ten-minute boundary must not publish the next fixture generation.
+    let startup = next_snapshot_window(DateTime::now());
+    let next = next_snapshot_window(startup);
+    writer.catalog_overview.refresh(startup).await.unwrap();
+    for replica in [&app, &writer] {
+        replica
+            .leaderboard
+            .ask(snapshots::RefreshAt(startup))
+            .await
+            .unwrap();
+        replica
+            .catalog_taxonomy
+            .ask(snapshots::RefreshAt(startup))
+            .await
+            .unwrap();
+        replica
+            .hot_problems
+            .ask(snapshots::RefreshAt(startup))
+            .await
+            .unwrap();
+    }
     let guest = HeaderMap::new();
     let alice = browser(&app, "alice", None);
     let bob = browser(&app, "bob", None);
@@ -2259,8 +2272,10 @@ async fn public_catalog_snapshots_refresh_by_window_and_apply_durable_votes_loca
     )
     .unwrap();
     assert_eq!(updated_at.offset(), time::UtcOffset::UTC);
-    let startup = DateTime::from_millis((updated_at.unix_timestamp_nanos() / 1_000_000) as i64);
-    let next = next_snapshot_window(startup);
+    assert_eq!(
+        updated_at.unix_timestamp_nanos() / 1_000_000,
+        i128::from(startup.timestamp_millis())
+    );
 
     for replica in [&app, &writer] {
         replica
