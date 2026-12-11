@@ -508,11 +508,11 @@ impl TargetMock {
             }
             assert!(
                 paths == [REGISTRY, ANSWERS[0], ANSWERS[1]]
-                    || paths == [PROPOSAL, AUDIT, TARGET]
+                    || paths == [PROPOSAL, AUDIT, TARGET, REGISTRY]
                     || admission_batch
                     || environment
             );
-            if paths == [PROPOSAL, AUDIT, TARGET] {
+            if paths == [PROPOSAL, AUDIT, TARGET, REGISTRY] {
                 self.review_packet_queries += 1;
             }
             let mut commit = json!({"oid":revision});
@@ -1018,7 +1018,7 @@ impl TargetMock {
                 self.review_base_map_readbacks.push(revision.to_owned());
             }
             if matches!(revision, REVIEW_PACKET | REVIEW_CANDIDATE)
-                && matches!(file, PROPOSAL | AUDIT)
+                && matches!(file, PROPOSAL | AUDIT | TARGET | REGISTRY)
             {
                 self.review_packet_contents_gets += 1;
             }
@@ -1280,12 +1280,25 @@ async fn reviewed_publication_recovers_branch_and_merge_and_verifies_the_candida
     };
     let status = fixture.service().resume(fixture.id).await.unwrap();
     assert_eq!(failure(&status), FailureCode::TargetAdmissionConflict);
-    {
+    let original_registry = {
         let mut mock = fixture.mock.lock().await;
         assert!(mock.target.admitted.is_empty());
         mock.target
             .review_files
             .insert(FILEMAP.into(), original_map);
+        mock.target
+            .review_files
+            .insert(REGISTRY.into(), b"{}".to_vec())
+            .unwrap()
+    };
+    let status = fixture.service().resume(fixture.id).await.unwrap();
+    assert_eq!(failure(&status), FailureCode::TargetAdmissionConflict);
+    {
+        let mut mock = fixture.mock.lock().await;
+        assert!(mock.target.admitted.is_empty());
+        mock.target
+            .review_files
+            .insert(REGISTRY.into(), original_registry);
         mock.target.changed_review_actor = true;
     }
     let status = fixture.service().resume(fixture.id).await.unwrap();
