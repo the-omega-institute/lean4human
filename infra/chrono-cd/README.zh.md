@@ -9,7 +9,7 @@
 1. 在自己的仓库打开 **Actions → Publish Nyx app → Run workflow**，选择要发布的分支。填项目名 `project` 和应用名 `app`。个人应用留空 `org_id`。组织应用填写自己的 NyxID 组织 UUID，使用具有该组织管理员角色的账号。项目会随第一个应用创建。 在所选提交上，用 `git rev-parse HEAD` 的完整 SHA 填 `candidate`，用 `git merge-base HEAD origin/默认分支名` 的结果填 `base`。若结果等于 HEAD，填第一父提交 `git rev-parse HEAD^1`。没有父提交时留空 `base` 并勾选 `initial`。
 2. 打开成功运行的 **Summary**。复制第一段命令，在本机登录 NyxID，并用 GitHub CLI 下载这次运行的 `app.json` 和 `images.patch.json`。已登录的账号可直接下载。浏览器也可从该运行的 **Artifacts** 下载并解压到 Summary 列出的目录。工件保留 7 天。[NyxID CLI 安装](https://github.com/ChronoAIProject/NyxID/blob/main/skills/INSTALL.md) · [GitHub CLI](https://cli.github.com/)
 3. 如果 GHCR 的两个包是私有包，在本机运行 `nyxid connect github --scope read:packages`，连接有包读取权限的 GitHub 账号。公开包可直接部署。该连接取决于平台启用 GitHub 凭据转发。平台也支持在创建请求的本机私有副本里传入 `registry_credential`。
-4. 复制 Summary 的 **首次创建** 命令。它带上本次指定的项目、应用和组织，以 `PUT` 提交完整规格。请求头 `If-Match:0` 保护已有应用。出现 `409 stale_generation` 时核对应用名和归属，如果是要升级自己的现有应用，执行更新镜像和副本数的命令。
+4. 复制 Summary 的 **首次创建** 命令。它带上本次指定的项目、应用和组织，以 `PUT` 提交完整规格。请求头 `If-Match:0` 保护已有应用。出现 `409 stale_generation` 时核对应用名和归属，如果是要升级自己的现有应用，执行更新镜像的命令。
 5. 在响应的 `url` 查看应用。以 Summary 中的 **查看本次部署的集群状态** 命令读取 `/status`，确认 `phase: ready`、网页有 2 个、API 有 3 个本次镜像的就绪副本、`route.serving: true`。访问同一域名的 `/api/app` 可核对本次发布的名称、布局和配色。
 
 项目名和应用名接受 1–40 位小写字母、数字和内部连字符。应用名须在个人或组织范围内唯一，平台另有保留名。`nyxid proxy request chrono-cd api/v1/account --output json` 可查看部署权限、配额及组织 ID。
@@ -55,21 +55,21 @@
 
 每个 PR 都会产生 `check`。它检查本次改动涉及的部分，以及工程工具的首次启动。启用双环境 CD 后，dev 构建并向 GHCR 发布两个镜像，在 staging 验收。main 常规晋级按对应 staging 运行的摘要生成生产规格。显式选择 hotfix 时，工作流确认 dev 包含修复，再使用选定 main 提交构建、测试的两个镜像。部署作业在部署锁内检查更新的发布提交，用当前 generation 条件更新。GitHub 的 Deployments → production → View deployment 可打开已验收站点。[晋级条件和故障恢复](../../docs/deployment.zh.md#合并后自动部署)
 
-本仓的两个环境使用同一项目名和应用名（`apps/lean4human`）。`main` 使用 `CD_ORG` 发布到 production，`dev` 使用 `STAGING_CD_ORG` 发布到 staging。每个 GitHub Environment 只允许对应分支，分别保存自己的 `CHRONO_CD_API_KEY`。两套应用各有 2 个 Web 副本、3 个 API 副本和独立 MongoDB。[生产站点](https://lean4human.org) · [预发布站点](https://lean4human-lean4human-staging.apps.nyxid.ai)
+本仓的两个环境使用同一项目名和应用名（`apps/lean4human`）。`main` 使用 `CD_ORG` 发布到 production，`dev` 使用 `STAGING_CD_ORG` 发布到 staging。每个 GitHub Environment 只允许对应分支，分别保存自己的 `CHRONO_CD_API_KEY`。两套应用各有独立的 MongoDB，首次创建时运行 2 个 Web 副本和 3 个 API 副本。API 启用 CPU 自动扩缩容后，控制器在配置的范围内决定副本数。[生产站点](https://lean4human.org) · [预发布站点](https://lean4human-lean4human-staging.apps.nyxid.ai)
 
 ## 更新与恢复
 
-对单独部署的实例，在 **Publish Nyx app** 选择相同的项目、应用和组织。首次从单副本扩容前，使用候选分支的部署脚本按线上规格刷新已有 Key 的精确作用域。网页和 API 的 `replicas` 分别限定为 2 和 3。给滚动发布留足组织 Pod、CPU 和内存配额。[刷新已有部署 Key](credentials.zh.md)
+对单独部署的实例，在 **Publish Nyx app** 选择相同的项目、应用和组织。修改 API 容量配置后，在下次自动发布前按线上规格刷新已有部署 Key 的精确作用域。Web 固定为 2 个副本。API 固定模式限定为 3 个副本，自动扩缩容模式锁定线上配置的策略与资源。给滚动发布留足组织 Pod、CPU 和内存配额。[刷新已有部署 Key](credentials.zh.md)
 
-下载新运行的规格，再执行 Summary 的更新命令。`PATCH` 更新两个服务的镜像、停用这两个服务的 HPA、固定网页 2 个和 API 3 个副本，并为组织应用设置 API 的 `NYXID_ORG_ID`。其余环境变量、服务、资源和密钥声明会保留。需要恢复某次发布时，可向相同目标提交那次成功运行的 `images.patch.json`。旧摘要须仍可从 GHCR 拉取。若旧 API 只支持单实例，先将 API 缩至 1 个副本并核对状态，再恢复旧镜像。
+下载新运行的规格，再执行 Summary 的更新命令。`PATCH` 更新两个镜像，将 Web 固定为 2 个副本，并保留 API 当前的容量设置。组织应用的 API 同时设置 `NYXID_ORG_ID`。其余环境变量、服务、资源和密钥声明会保留。回退镜像时，用当前发布脚本和仍可从 GHCR 拉取的旧摘要生成更新工件。旧版工件可能会清除 API 的自动扩缩容设置。若旧 API 只支持单实例，先将 API 缩至 1 个副本并核对状态，再恢复旧镜像。
 
-自动验收在写入后等待 8 分钟，再读取一次状态。滚动更新时，只要同一代的路由已提供服务、Web 和 API 分别有至少 2 个和 3 个已更新且就绪的副本，所有就绪 Pod 均运行对应的目标镜像，就允许晋级，即使还有额外的 Pod 正在退出。若同一代仍为 `progressing`，脚本以 75 退出。保留此运行的 `app.json` 和日志中的 generation。平台确认完成后，在原发布版本、目标和凭据环境中执行 `CD_VERIFY_GENERATION=130 node infra/chrono-cd/deploy.mjs app.json`，将 130 换为原代次。命令只读，应用已被替换或镜像与工件不符时会退出。
+自动验收在写入后等待 8 分钟，再读取一次状态。滚动更新时，只要同一代的路由已提供服务、Web 至少有 2 个已更新且就绪的副本，API 的更新数和就绪数均达到目标（固定模式为 3，自动扩缩容模式取控制器期望数），所有就绪 Pod 均运行对应的目标镜像，就允许晋级，即使还有额外的 Pod 正在退出。若同一代仍为 `progressing`，脚本以 75 退出。保留此运行的 `app.json` 和日志中的 generation。平台确认完成后，在原发布版本、目标和凭据环境中执行 `CD_VERIFY_GENERATION=130 node infra/chrono-cd/deploy.mjs app.json`，将 130 换为原代次。命令只读，应用已被替换或镜像与工件不符时会退出。
 
 请求超时或返回 apply 错误时，先按本次运行 Summary 给出的路径查询应用及 `/status`。应用视图中的 `spec.services` 给出期望镜像，状态里的 `pods[].app_container.image_id` 给出运行中的镜像。用运行的两个摘要核对后再决定是否更新。
 
 ## 服务
 
-| 服务 | 固定副本 | 公网路径 | 容器端口 | 探针 |
+| 服务 | 首次创建副本数 | 公网路径 | 容器端口 | 探针 |
 | --- | --- | --- | --- | --- |
 | web | 2 | `/` | 8080 | `/healthz` |
 | api | 3 | `/api` | 8080 | `/api/healthz` |

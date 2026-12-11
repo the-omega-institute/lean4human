@@ -2,7 +2,8 @@ import { execFileSync } from 'node:child_process';
 import { appendFileSync, readFileSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
-import { deploymentTarget, imageSpecs, manifestDigests } from './release.mjs';
+import { isDeepStrictEqual } from 'node:util';
+import { deploymentTarget, manifestDigests, serviceUpdate } from './release.mjs';
 import { appIdentity, integer, policy } from './policy.mjs';
 
 const proxy = 'https://api.nyxid.ai/api/v1/proxy/s/chrono-cd/';
@@ -13,16 +14,6 @@ function checkIdentity(view, options) {
   if (!appIdentity(view, options)) {
     throw new Error('chrono-cd returned an unexpected app identity or generation');
   }
-}
-
-function organizationMatches(live, desired) {
-  if (!desired) return true;
-  const publisher = live?.env?.L4H_PUBLISHER_ORG_ID;
-  if (publisher !== undefined && publisher !== desired.NYXID_ORG_ID) {
-    throw new Error('L4H_PUBLISHER_ORG_ID differs from the deployment organization');
-  }
-  // Lean4Human accepts its publisher binding when the generic setting is absent.
-  return (live?.env?.NYXID_ORG_ID ?? publisher) === desired.NYXID_ORG_ID;
 }
 
 // These are the two managed API digests observed before the migration.
@@ -39,11 +30,23 @@ export function imageReplayFormat(image, run = execFileSync) {
   return JSON.parse(output).config?.Labels?.['org.lean4human.replay-format'];
 }
 
-function fixedReplicasMatch(live, replicas) {
-  return live?.replicas === replicas && !live.autoscaling;
+function organizationMatches(live, desired) {
+  if (!desired) return true;
+  const publisher = live?.env?.L4H_PUBLISHER_ORG_ID;
+  if (publisher !== undefined && publisher !== desired.NYXID_ORG_ID) {
+    throw new Error('L4H_PUBLISHER_ORG_ID differs from the deployment organization');
+  }
+  // Lean4Human accepts its publisher binding when the generic setting is absent.
+  return (live?.env?.NYXID_ORG_ID ?? publisher) === desired.NYXID_ORG_ID;
 }
 
-export function updateSpec(current, services, imagesOnly = false) {
+function capacityMatches(live, expected) {
+  return live?.replicas === expected.replicas
+    && isDeepStrictEqual(live?.autoscaling ?? null, expected.autoscaling ?? null)
+    && (!expected.autoscaling || isDeepStrictEqual(live.resources, expected.resources));
+}
+
+export function updateSpec(current, services) {
   const spec = structuredClone(current.spec);
   for (const [name, { image, env, replicas }] of Object.entries(services)) {
     const live = spec?.services?.[name];
@@ -51,24 +54,41 @@ export function updateSpec(current, services, imagesOnly = false) {
       throw new Error('Cannot deploy ' + name + ' because its image belongs to a different repository');
     }
     live.image = image;
-    if (!imagesOnly) {
+    // The release manifest binds exactly <prefix>-web and <prefix>-api.
+    if (name.endsWith('-api') && live.autoscaling) {
+      delete live.replicas;
+    } else {
       live.replicas = replicas;
       delete live.autoscaling;
-      if (!organizationMatches(live, env)) live.env = { ...live.env, ...env };
     }
+    if (!organizationMatches(live, env)) live.env = { ...live.env, ...env };
   }
   // image_digest is the registry observation on a GET, not part of the writable spec.
   for (const service of Object.values(spec.services)) delete service.image_digest;
   return spec;
 }
 
-function verifyStatus(status, services) {
+function requiredReplicas(name, spec, service) {
+  const scale = spec.autoscaling;
+  if (!scale) return spec.replicas;
+  const observed = service?.autoscaler;
+  if (observed?.found !== true || observed.engine !== (scale.metric ? 'keda' : undefined)
+      || observed.min_replicas !== scale.min_replicas
+      || observed.max_replicas !== scale.max_replicas || !Number.isSafeInteger(observed.desired_replicas)
+      || observed.desired_replicas < scale.min_replicas || observed.desired_replicas > scale.max_replicas) {
+    throw new Error(name + ' live autoscaler has no confirmed target in the configured range');
+  }
+  return observed.desired_replicas;
+}
+
+function verifyStatus(status, services, spec) {
   if (!policy.route_serving(status?.phase === 'ready', status?.route?.serving === true)) {
     throw new Error('Deployment verification failed with cluster phase ' + (status?.phase ?? 'unknown') +
       ', route.serving=' + String(status?.route?.serving));
   }
-  for (const [name, { image, replicas }] of Object.entries(services)) {
+  for (const [name, { image }] of Object.entries(services)) {
     const service = status.services?.[name];
+    const replicas = requiredReplicas(name, spec.services[name], service);
     const required = BigInt(replicas);
     // During a rolling update the observed total can include a retiring pod.
     if (integer(service?.replicas) < required) {
@@ -100,7 +120,12 @@ export async function deploy(options, manifest, {
   request = fetch, pause = delay, report = () => {}, replayFormat = imageReplayFormat,
 } = {}) {
   const target = deploymentTarget(options);
-  const services = imageSpecs(target, manifestDigests(target, manifest)).update.services;
+  const digests = manifestDigests(target, manifest);
+  const services = {};
+  for (const kind of Object.keys(digests)) {
+    const name = target.prefix + '-' + kind;
+    services[name] = serviceUpdate(target, kind, manifest.services[name].image);
+  }
   if (!options.key) throw new Error('Missing CHRONO_CD_API_KEY');
 
   const verifyOnly = options.verifyGeneration !== undefined;
@@ -113,9 +138,9 @@ export async function deploy(options, manifest, {
   async function roll(current, desired, spec, wait) {
     let applied = current;
     if (!verifyOnly) {
-      const matches = current ? Object.entries(desired).map(([name, { image, env, replicas }]) => {
+      const matches = current ? Object.entries(desired).map(([name, { image, env }]) => {
         const live = current.spec.services[name];
-        return live.image === image && fixedReplicasMatch(live, replicas) && organizationMatches(live, env);
+        return live.image === image && capacityMatches(live, spec.services[name]) && organizationMatches(live, env);
       }) : [];
       if (policy.apply(Boolean(current), matches[0] ?? false, matches[1] ?? true)) {
         const generation = current?.generation ?? 0;
@@ -133,9 +158,9 @@ export async function deploy(options, manifest, {
     if (!policy.same_rollout(integer(applied.generation), integer(actual.generation), actual.owner === applied.owner)) {
       throw new Error('The target app changed during deployment verification');
     }
-    for (const [name, { image, env, replicas }] of Object.entries(desired)) {
+    for (const [name, { image, env }] of Object.entries(desired)) {
       const live = actual.spec?.services?.[name];
-      if (!fixedReplicasMatch(live, replicas)) throw new Error(name + ' live replicas differ from the requested count');
+      if (!capacityMatches(live, spec.services[name])) throw new Error(name + ' live replicas or autoscaling capacity differ from the requested spec');
       if (!organizationMatches(live, env)) {
         throw new Error(name + ' 的 NYXID_ORG_ID 与部署组织不符');
       }
@@ -151,7 +176,7 @@ export async function deploy(options, manifest, {
       pending.generation = actual.generation;
       throw pending;
     }
-    verifyStatus(status, desired);
+    verifyStatus(status, desired, spec);
     return { actual, status };
   }
 
@@ -203,7 +228,7 @@ export async function deploy(options, manifest, {
           throw new Error('The API needs a fixed replica count to verify the bridge rollout');
         }
         const desired = { [apiName]: { image, replicas: live.replicas } };
-        const staged = await roll(current, desired, updateSpec(current, desired, true), wait).catch(error => {
+        const staged = await roll(current, desired, updateSpec(current, desired), wait).catch(error => {
           if (error.code === 'ROLLOUT_PENDING') throw bridgePending(error.generation);
           throw error;
         });
