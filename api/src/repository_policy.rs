@@ -1183,17 +1183,6 @@ pub(crate) fn reference_url(
     http && host && !user && !password && !space
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (revision && run && repository && unique && digest)))]
-pub(crate) fn artifact_binding(
-    revision: bool,
-    run: bool,
-    repository: bool,
-    unique: bool,
-    digest: bool,
-) -> bool {
-    unique && digest && run && revision && repository
-}
-
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (unique && actions && size > 0 && size <= limit)))]
 pub(crate) fn release_asset(unique: bool, actions: bool, size: u64, limit: u64) -> bool {
     unique && actions && size > 0 && size <= limit

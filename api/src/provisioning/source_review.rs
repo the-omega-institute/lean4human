@@ -259,7 +259,7 @@ pub(in crate::provisioning) enum ReviewDelivery {
 }
 
 /// A wait is created only after the source PR contains the bound registry at the checked head.
-// verus-boundary 836c7f103ffc84d76d8c801742dee6537dff9c14b59dc66b2ce1181b15766af7 Batch-reads the review files and registry at the verified PR head. Reuses the authorized base file for the same repository and commit. Validates the PR creation receipt or recovered detail, reconciles Git refs, review files and jobs for a guarded merge, and supplies GitHub PR readback to source_review_merge_readback on 405.
+// verus-boundary 7d8f10bd90831a192f3f91dcf9a73ac27f7eb33d253c205bc6bde9f6c508466b Uses the authenticated commit result for freshly written review files. For recovered reviews reads the pinned comparison and files before the guarded merge.
 pub(in crate::provisioning) async fn deliver_source_review(
     session: &Session<'_>,
     reader: &ReadSession<'_>,
@@ -338,6 +338,7 @@ pub(in crate::provisioning) async fn deliver_source_review(
         base.clone()
     };
     // A lost ref creation response can leave the branch at an older main commit.
+    let mut wrote_from_current_base = false;
     let branch_head = if wakeup_head.is_none() && ancestor(reader, repo, &head, base).await? {
         let commit = provider_json(reader.target_read(repo, &format!("commits/{head}"))).await?;
         require(commit["sha"] == head, WORKSPACE)?;
@@ -356,6 +357,7 @@ pub(in crate::provisioning) async fn deliver_source_review(
                 changes.push(addition(FILEMAP, updated.as_bytes()));
             }
         }
+        wrote_from_current_base = &head == base;
         session
             .commit_review_files(
                 repo,
@@ -418,63 +420,76 @@ pub(in crate::provisioning) async fn deliver_source_review(
             },
         );
     }
-    let batch = FileBatch::new(REVIEW_HEAD_FILES);
-    let pull_file = |path| file_with_batch(reader, repo, path, head, Some(&batch));
-    let (stored_proposal, stored_audit, stored_target, manifest, files) = tokio::try_join!(
-        pull_file(PROPOSAL),
-        pull_file(AUDIT),
-        pull_file(TARGET_LEAN),
-        pull_file(REGISTRY),
-        provider_json(request(Method::GET, &format!("{path}/files?per_page=100")))
-    )?;
-    require(
-        stored_proposal == proposal_bytes
-            && stored_audit == audit_bytes
-            && sha256(&stored_target) == review.target_digest,
-        ADMISSION,
-    )?;
-    let files = files.as_array().ok_or(ADMISSION)?;
-    require(
-        pull["changed_files"] == files.len()
-            && files.iter().all(|f| {
-                matches!(
-                    f["filename"].as_str(),
-                    Some(PROPOSAL | AUDIT | FILEMAP | REGISTRY)
-                ) && matches!(f["status"].as_str(), Some("added" | "modified"))
-            }),
-        ADMISSION,
-    )?;
-    let changed = |path: &str| files.iter().any(|f| f["filename"] == path);
-    require(changed(PROPOSAL) && changed(AUDIT), ADMISSION)?;
-    // Preparing this PR may already have read the file at its exact base.
-    let base_file = reader.pinned_file(repo.id, base, FILEMAP);
-    let expected = match base_file.as_ref().and_then(|entry| entry.get()) {
-        Some(original) => review_filemap(original)?,
-        None => {
-            let original = optional(
-                reader
-                    .target_read(repo, &format!("contents/{FILEMAP}"))
-                    .query(&[("ref", base)]),
-            )
-            .await?;
-            match original {
-                Some(record) => review_filemap(&file_bytes(&record, FILEMAP)?)?,
-                None => None,
-            }
-        }
-    };
-    require(changed(FILEMAP) == expected.is_some(), ADMISSION)?;
-    if let Some(updated) = expected {
+    let ready = ready_registry(workspace, review, number, &proposal_bytes, &audit_bytes);
+    // The acknowledged commit was written against this exact base and is still the PR head.
+    let needs_binding = if wrote_from_current_base {
+        true
+    } else {
+        let batch = FileBatch::new(REVIEW_HEAD_FILES);
+        let pull_file = |path| file_with_batch(reader, repo, path, head, Some(&batch));
+        let range = format!("compare/{base}...{head}?per_page=1");
+        let (stored_proposal, stored_audit, stored_target, manifest, comparison) = tokio::try_join!(
+            pull_file(PROPOSAL),
+            pull_file(AUDIT),
+            pull_file(TARGET_LEAN),
+            pull_file(REGISTRY),
+            repository_json(reader, repo, &range)
+        )?;
         require(
-            file(reader, repo, FILEMAP, head).await? == updated.as_bytes(),
+            stored_proposal == proposal_bytes
+                && stored_audit == audit_bytes
+                && sha256(&stored_target) == review.target_digest,
             ADMISSION,
         )?;
-    }
-    let ready = ready_registry(workspace, review, number, &proposal_bytes, &audit_bytes);
-    let current: Value = serde_json::from_slice(&manifest).map_err(|_| ADMISSION)?;
+        let files = comparison["files"].as_array().ok_or(ADMISSION)?;
+        require(
+            pull["changed_files"] == files.len()
+                && files.iter().all(|f| {
+                    matches!(
+                        f["filename"].as_str(),
+                        Some(PROPOSAL | AUDIT | FILEMAP | REGISTRY)
+                    ) && matches!(f["status"].as_str(), Some("added" | "modified"))
+                }),
+            ADMISSION,
+        )?;
+        let changed = |path: &str| files.iter().any(|f| f["filename"] == path);
+        require(changed(PROPOSAL) && changed(AUDIT), ADMISSION)?;
+        // Preparing this PR may already have read the file at its exact base.
+        let base_file = reader.pinned_file(repo.id, base, FILEMAP);
+        let expected = match base_file.as_ref().and_then(|entry| entry.get()) {
+            Some(original) => review_filemap(original)?,
+            None => {
+                let original = optional(
+                    reader
+                        .target_read(repo, &format!("contents/{FILEMAP}"))
+                        .query(&[("ref", base)]),
+                )
+                .await?;
+                match original {
+                    Some(record) => review_filemap(&file_bytes(&record, FILEMAP)?)?,
+                    None => None,
+                }
+            }
+        };
+        let map_change = files.iter().find(|change| change["filename"] == FILEMAP);
+        match (expected, map_change) {
+            (None, None) => (),
+            (Some(updated), Some(change)) => {
+                require(change["sha"] == git_blob_oid(updated.as_bytes()), ADMISSION)?
+            }
+            _ => return Err(ADMISSION.into()),
+        }
+        let current: Value = serde_json::from_slice(&manifest).map_err(|_| ADMISSION)?;
+        if current == workspace.registry {
+            true
+        } else {
+            require(current == ready && changed(REGISTRY), ADMISSION)?;
+            false
+        }
+    };
     let bound_head;
     let updated;
-    let (pull, head) = if current == workspace.registry {
+    let (pull, head) = if needs_binding {
         if wakeup_head.is_some() {
             return Ok(ReviewDelivery::Settled);
         }
@@ -500,7 +515,6 @@ pub(in crate::provisioning) async fn deliver_source_review(
         )?;
         (&updated, bound_head.as_str())
     } else {
-        require(current == ready && changed(REGISTRY), ADMISSION)?;
         (&pull, head)
     };
     let checker = workspace.registry["harness_revision"]
