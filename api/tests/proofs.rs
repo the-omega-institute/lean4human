@@ -1002,14 +1002,30 @@ async fn history_and_detail_cite_the_library_declarations_from_the_receipt() {
             assert_eq!(proof["author"]["githubId"], AUTHOR);
         }
     }
-    // Catalog rows and the inscription keep their size: declarations stay on the evidence pages.
-    assert_eq!(detail["inscription"]["proofSha"], PROOF);
-    assert!(detail["inscription"].get("libraryUse").is_none());
-    let (_, catalog) = read(&portal, "/api/v1/problems").await;
-    let listed = &catalog["problems"][0];
-    assert_eq!(listed["inscription"]["proofSha"], PROOF);
-    assert!(listed["inscription"].get("libraryUse").is_none());
     portal.store.db.drop().await.unwrap();
+}
+
+// Catalog rows carry one inscription per problem. Declarations stay on the evidence pages.
+#[test]
+fn inscriptions_omit_the_library_declarations_of_their_record() {
+    let row: AcceptedProofRow = mongodb::bson::deserialize_from_document(doc! {
+        "_id": ObjectId::new(),
+        "verdict": "proved", "proofSha": PROOF, "runId": RUN_ID, "runAttempt": 1_i64,
+        "pullRequestNumber": "25", "trureturingRevision": BASELINE,
+        "libraryUse": {
+            "libraries": [{"name":"trureturing","revision":BASELINE}],
+            "declarations": [{"library":"trureturing","module":"D5.Example","name":"D5.Example.result"}],
+            "total": 1_i64,
+            "complete": true
+        },
+    })
+    .unwrap();
+    assert!(row.record.library_use.is_some());
+    let repository = url::Url::parse("https://github.com/example/topic").unwrap();
+    let inscription = serde_json::to_value(row.into_inscription(&repository)).unwrap();
+    assert_eq!(inscription["proofSha"], PROOF);
+    assert_eq!(inscription["trureturingRevision"], BASELINE);
+    assert!(inscription.get("libraryUse").is_none());
 }
 
 #[tokio::test]

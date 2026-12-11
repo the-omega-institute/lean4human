@@ -512,7 +512,12 @@ fn upstream_proofs_are_bound_to_their_run_and_the_fixed_mathlib_target() {
         )
         .unwrap();
         let mut citation = Document::new();
-        cite_upstream(&mut citation, &receipt).unwrap();
+        cite_upstream(
+            &mut citation,
+            receipt.upstream_revision.as_deref(),
+            receipt.receipt.library_use.as_ref(),
+        )
+        .unwrap();
         serde_json::to_value(&citation).unwrap()
     };
     let mut bound_report = reexport_report.clone();

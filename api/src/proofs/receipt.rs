@@ -458,7 +458,7 @@ impl Attempt<'_> {
         }
     }
 
-    // verus-boundary d7d9181b69a17bb7c2db6ce2a5a828fa29bb69116487a106232cbe1e6c4f13ff Downloads the named artifact and reads its archive, then assembles BSON citations for the verified target.
+    // verus-boundary 2a64cd66b87068dec553a570a270aba60bcbc20b0ffdc898944f1e3efa25a09b Downloads the named artifact and reads its archive, then assembles BSON citations for the verified target.
     async fn verify_receipt(
         &self,
         app: &App,
@@ -542,7 +542,11 @@ impl Attempt<'_> {
         if let Some(created_at) = created_at {
             citation.insert("pullRequestCreatedAt", created_at);
         }
-        cite_upstream(&mut citation, &evidence)?;
+        cite_upstream(
+            &mut citation,
+            evidence.upstream_revision.as_deref(),
+            evidence.receipt.library_use.as_ref(),
+        )?;
         if let Some(topic) = topic {
             citation
                 .get_document_mut("receiptEvidence")
@@ -2338,13 +2342,17 @@ struct Comparison {
 
 // check_archive has bound the report's libraries to the selected pins, so readers can
 // follow a proof to the library declarations it used.
-// verus-boundary 74af17e9936c9c3230c2ea178bd569c6ef8f23b1558f55b4751e6d9ff62aa85f Copies the selected upstream commit and the receipt's compiler library report into the BSON citation.
-fn cite_upstream(citation: &mut Document, evidence: &Receipt) -> Verification<()> {
-    let Some(revision) = &evidence.upstream_revision else {
+// verus-boundary 5a55bb78c05063483285eb9122903cce19365c0a782894d24d92181706c6c001 Copies the selected upstream commit and the receipt's compiler library report into the BSON citation.
+fn cite_upstream(
+    citation: &mut Document,
+    revision: Option<&str>,
+    used: Option<&mathesis_verifier::LibraryUse>,
+) -> Verification<()> {
+    let Some(revision) = revision else {
         return Ok(());
     };
     citation.insert("trureturingRevision", revision);
-    if let Some(used) = &evidence.receipt.library_use {
+    if let Some(used) = used {
         citation.insert(
             "libraryUse",
             serialize_to_document(used).map_err(|_| "invalid_original_artifact")?,
