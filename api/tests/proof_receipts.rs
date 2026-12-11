@@ -1271,6 +1271,12 @@ async fn completion_captures_source_and_archived_receipt_resumes_offline() {
     retry_delivery(ReceiptScenario::ArchivedRecovery).await;
 }
 
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn signed_completion_recovers_when_the_exact_attempt_still_looks_in_progress() {
+    retry_delivery(ReceiptScenario::RunCompletionLag).await;
+}
+
 #[test]
 fn receipt_retry_budget_only_applies_to_temporary_failures_before_expiry() {
     let lease = DateTime::from_millis(RECEIPT_LEASE_MS);
@@ -1283,6 +1289,7 @@ fn receipt_retry_budget_only_applies_to_temporary_failures_before_expiry() {
         "artifact_unavailable",
         "artifact_upload_pending",
         "workflow_source_pending",
+        "run_completion_pending",
     ] {
         assert!(retry(&saved, reason), "{reason}");
     }
@@ -1290,6 +1297,7 @@ fn receipt_retry_budget_only_applies_to_temporary_failures_before_expiry() {
         read_status(StatusCode::FORBIDDEN, "github_unavailable"),
         read_status(StatusCode::GONE, "artifact_download_failed"),
         "workflow_source_unavailable",
+        "run_not_successful",
         "artifact_binding_mismatch",
         "artifact_digest_mismatch",
         "canonical_pull_request_mismatch",
@@ -1368,6 +1376,7 @@ fn artifact_metadata(mut item: Value, bytes: &[u8]) -> Value {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ProviderState {
+    RunInProgress,
     InstallationUnavailable,
     GraphqlUnavailable,
     GraphqlGated,
@@ -1385,6 +1394,7 @@ enum ReceiptScenario {
     DeadlineBudget,
     DeadlineExpiry,
     ArchivedRecovery,
+    RunCompletionLag,
 }
 
 async fn receipt_app(settings: &Settings, origin: &str) -> App {
@@ -1448,6 +1458,7 @@ async fn retry_delivery(scenario: ReceiptScenario) {
     Arc::get_mut(&mut app).unwrap().org_base = origin.parse().unwrap();
 
     let provider = Arc::new(Mutex::new(match scenario {
+        ReceiptScenario::RunCompletionLag => RunInProgress,
         ReceiptScenario::TemporaryFailures => InstallationUnavailable,
         ReceiptScenario::DeadlineBudget | ReceiptScenario::DeadlineExpiry => GraphqlGated,
         ReceiptScenario::MissingWebhook | ReceiptScenario::ArchivedRecovery => ExactFile,
@@ -1532,7 +1543,17 @@ async fn retry_delivery(scenario: ReceiptScenario) {
         )
         .route(
             &format!("/repos/{SLUG}/actions/runs/{RUN}/attempts/2"),
-            get(move || async move { Json(run) }),
+            get({
+                let provider = provider.clone();
+                move || async move {
+                    let mut response = run;
+                    if *provider.lock().unwrap() == RunInProgress {
+                        response["status"] = json!("in_progress");
+                        response["conclusion"] = Value::Null;
+                    }
+                    Json(response)
+                }
+            }),
         )
         .route(
             &format!("/repos/{SLUG}/actions/runs/{RUN}/attempts/2/jobs"),
@@ -1544,7 +1565,7 @@ async fn retry_delivery(scenario: ReceiptScenario) {
                 let provider = provider.clone();
                 move || async move {
                     let artifacts = match *provider.lock().unwrap() {
-                        ExactFile if scenario == ReceiptScenario::MissingWebhook => {
+                        ExactFile if matches!(scenario, ReceiptScenario::MissingWebhook | ReceiptScenario::RunCompletionLag) => {
                             vec![earlier, current]
                         }
                         EarlierArtifact => vec![earlier],
@@ -1704,6 +1725,22 @@ async fn retry_delivery(scenario: ReceiptScenario) {
     let detail_path = format!("/api/v1/problems/{PROBLEM_ID}");
     let history_path = format!("{detail_path}/proofs");
     let unproved = json!({"status": "unproved", "proofs": [], "nextCursor": null});
+    if scenario == ReceiptScenario::RunCompletionLag {
+        assert_eq!(work().await.unwrap(), 1);
+        let saved = unverified("run_completion_pending", 1).await;
+        assert_eq!(graphql_calls.load(Ordering::Relaxed), 0);
+        release_backoff(&saved).await;
+        set_provider(ExactFile);
+        assert_eq!(work().await.unwrap(), 1);
+        assert_eq!(receipt_json(&app, &history_path).await["status"], "proved");
+        assert_eq!(proofs.count_documents(doc! {}).await.unwrap(), 1);
+        assert_eq!(archive_requests.load(Ordering::Relaxed), 1);
+        assert_eq!(work().await.unwrap(), 0);
+        stop.send(()).unwrap();
+        server.await.unwrap();
+        app.store.db.drop().await.unwrap();
+        return;
+    }
     if scenario == ReceiptScenario::DeadlineBudget {
         for followups in 0..=5 {
             timed_work().await;
