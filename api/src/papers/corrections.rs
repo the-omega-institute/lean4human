@@ -266,8 +266,8 @@ pub(super) async fn read_comment(
 }
 
 #[utoipa::path(get,path="/api/v1/papers/{id}/comments",operation_id="readPaperCorrections",
-    params(("id"=String,Path),("before"=Option<String>,Query)),responses((status=200,description="Public comments on one exact revision, newest first.")))]
-// verus-boundary 3030750123c0e85bf115fc1ab1db773d37f52ba824f4784683df50e80f821b29 Queries a version's public comments using the sequence cursor and serializes the result.
+    params(("id"=String,Path),("before"=Option<String>,Query,description="Pass the previous response’s nextCursor to read the next page. A null nextCursor ends pagination.")),responses((status=200,description="Public comments on one exact revision, newest first.")))]
+// verus-boundary eecab12894de5d289ceb360819f9c5737fa7c172df27a40405c6c62a0a7cf67b Queries a version's public comments using the sequence cursor and serializes the result.
 pub(super) async fn list(
     State(a): State<App>,
     Path(raw): Path<String>,
@@ -301,8 +301,8 @@ pub(super) async fn list(
 }
 
 #[utoipa::path(get,path="/api/v1/papers/{id}/versions",operation_id="readPaperVersions",
-    params(("id"=String,Path),("before"=Option<String>,Query)),responses((status=200,description="Public competing versions for the same fixed paper edition, newest first, each with its submittedAt timestamp.")))]
-// verus-boundary c86cbfeecde458c9f6eb9c1a567cca39b3342a6cf5152eb25691a27eed5329e8 Queries the public versions by paper identity and encodes their summaries and cursors.
+    params(("id"=String,Path),("before"=Option<String>,Query,description="Pass the previous response’s nextCursor to read the next page. A null nextCursor ends pagination.")),responses((status=200,description="Public competing versions for the same fixed paper edition, newest first, each with its submittedAt timestamp.")))]
+// verus-boundary 1f9855ee2901c55e16ef6648bce832ff71ae470977fb6964b79edffbf6702f69 Queries the public versions by paper identity and encodes their summaries and cursors.
 pub(super) async fn versions(
     State(a): State<App>,
     Path(raw): Path<String>,
