@@ -5,11 +5,13 @@ use axum::{
     response::Response,
 };
 use serde::Serialize;
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
+use tokio::sync::Semaphore;
 use tokio::{sync::watch, time};
 
 const UNAVAILABLE: &str = r#"{"type":"unavailable"}"#;
-const INVALIDATE: &str = r#"{"type":"invalidate"}"#;
+pub(super) const MAX_CONNECTIONS: usize = 4096;
+const HOT_PUSH_INTERVAL: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Default)]
 struct Publication {
@@ -35,19 +37,6 @@ impl Feed {
     // verus-boundary 1013c0031dce004a92ef22181f41f2baef073367f722eed25fa7f754335042b0 Convert the current watch channel frame to an Axum response body.
     pub(crate) fn snapshot(&self) -> Option<axum::body::Bytes> {
         self.0.borrow().snapshot.clone().map(Into::into)
-    }
-
-    // verus-boundary ce90fc07fcf23c43a9071e1f32e205eddfbdcaa6ae1809e47568e6027f62795e Initialize a watch channel with the invalidation protocol frame.
-    pub(crate) fn invalidations() -> Self {
-        Self(watch::Sender::new(Publication {
-            snapshot: Some(INVALIDATE.into()),
-            ..Default::default()
-        }))
-    }
-
-    // verus-boundary 17d42eea103d3f8201c8792cb76fea45cf75098a6af5639aabf31fff9c694ef6 Notify the Tokio watch receivers to reread the current publication.
-    pub(crate) fn invalidate(&self) {
-        self.0.send_modify(|_| {});
     }
 
     // verus-boundary 2af35cc7327be0f54833dd6def289eafe70be3406d26297efcf1579d8df8b3dd Forward a committed window and serializable payload to the watch channel adapter.
@@ -110,27 +99,66 @@ impl Feed {
         }
     }
 
-    // verus-boundary 853cbb7d2180d087cca64ae3f329276968efc5df36bd4ffd9936ec94513f4fa1 Register the Axum WebSocket upgrade with bounded frames and a watch receiver.
-    pub(crate) fn upgrade(&self, upgrade: WebSocketUpgrade) -> Response {
+    // verus-boundary 3ebfa95cd1c95c4d09034ee08e0305310a265b616f04748c59ec7bcac2fa204a Encode the public rows once and notify watch receivers only on a changed frame or recovery.
+    pub(crate) fn publish_distinct(&self, value: &impl Serialize) {
+        let Ok(json) = serde_json::to_string(value) else {
+            self.failed();
+            return;
+        };
+        let frame = Utf8Bytes::from(json);
+        self.0.send_if_modified(|state| {
+            let same = state.snapshot.as_ref() == Some(&frame);
+            if !crate::runtime_policy::publish_live_frame(same, state.unavailable) {
+                return false;
+            }
+            state.snapshot = Some(frame);
+            state.unavailable = false;
+            true
+        });
+    }
+
+    // verus-boundary 8c5c78dd13175bea52ba7b2507d40e141c92978c8eeb483fd8de97d24405d8ac Register the Axum WebSocket upgrade with bounded frames and a watch receiver.
+    pub(crate) fn upgrade(
+        &self,
+        upgrade: WebSocketUpgrade,
+        slots: &Arc<Semaphore>,
+        interval: Duration,
+    ) -> super::Result<Response> {
+        let permit = slots.clone().try_acquire_owned().map_err(|_| {
+            super::ApiError(axum::http::StatusCode::SERVICE_UNAVAILABLE, "live_capacity")
+        })?;
         let mut updates = self.0.subscribe();
         updates.mark_changed();
-        upgrade
+        Ok(upgrade
             .max_message_size(1024)
             .max_frame_size(1024)
-            .on_upgrade(move |socket| stream(socket, updates))
+            .on_upgrade(move |socket| async move {
+                let _permit = permit;
+                stream(socket, updates, interval).await;
+            }))
     }
 }
 
-// verus-boundary 48e04d1b519deadadd163a4ac7a298308242a62b4485a862fc576c32b2471c23 Exchange bounded WebSocket frames and drive the verified socket_step heartbeat transitions.
-async fn stream(mut socket: WebSocket, mut updates: watch::Receiver<Publication>) {
+// verus-boundary 6ae534a72cae56fb51eb8a8a6c8f0b3cacba148cf73498aae6c971e1a5b50d50 Exchange bounded WebSocket frames and drive the verified socket_step heartbeat transitions.
+async fn stream(
+    mut socket: WebSocket,
+    mut updates: watch::Receiver<Publication>,
+    interval: Duration,
+) {
     use crate::runtime_policy::{socket_step, SocketEvent, SocketStep};
     let heartbeat = Duration::from_secs(25);
     let mut ticks = time::interval_at(time::Instant::now() + heartbeat, heartbeat);
     ticks.set_missed_tick_behavior(time::MissedTickBehavior::Delay);
     let mut awaiting_pong = false;
+    let mut next_frame = time::Instant::now();
     loop {
         let event = tokio::select! {
-            result = updates.changed() => {
+            result = async {
+                if !interval.is_zero() && next_frame > time::Instant::now() {
+                    time::sleep_until(next_frame).await;
+                }
+                updates.changed().await
+            } => {
                 if result.is_err() { return; }
                 let state = updates.borrow_and_update().clone();
                 let frames = state.snapshot.into_iter().chain(state.unavailable.then(|| UNAVAILABLE.into()));
@@ -141,6 +169,7 @@ async fn stream(mut socket: WebSocket, mut updates: watch::Receiver<Publication>
                     Ok::<_, axum::Error>(())
                 }).await;
                 if !matches!(sent, Ok(Ok(()))) { return; }
+                next_frame = time::Instant::now() + interval;
                 continue;
             }
             frame = socket.recv() => match frame {
@@ -166,19 +195,34 @@ async fn stream(mut socket: WebSocket, mut updates: watch::Receiver<Publication>
     }
 }
 
-// verus-boundary 5e0e4116d5bbcfa3880d7328cb513a87500db277928888d7d73d6a4213e39d4a Upgrade the HTTP connection for leaderboard publications.
-pub(super) async fn leaderboard(State(app): State<App>, upgrade: WebSocketUpgrade) -> Response {
-    app.leaderboard_feed.upgrade(upgrade)
+// verus-boundary 23d3631ba04638d206ecc95dd5f8978e357a276fbf43cafdc5fe016fa9d21603 Upgrade the HTTP connection for leaderboard publications.
+pub(super) async fn leaderboard(
+    State(app): State<App>,
+    upgrade: WebSocketUpgrade,
+) -> super::Result<Response> {
+    app.leaderboard_feed
+        .upgrade(upgrade, &app.live_slots, Duration::ZERO)
 }
 
-// verus-boundary a7310adf6318a0b43b7e026740d68c0d4db81216b3fd977e21f35901df644aeb Upgrade the HTTP connection for catalog overview publications.
-pub(super) async fn overview(State(app): State<App>, upgrade: WebSocketUpgrade) -> Response {
-    app.catalog_overview.feed.upgrade(upgrade)
+// verus-boundary e0c1f016e490ef8b4aa3cf361230dde490dcf9fd4bb2f46061ebd0d1a99217e3 Upgrade the HTTP connection for catalog overview publications.
+pub(super) async fn overview(
+    State(app): State<App>,
+    upgrade: WebSocketUpgrade,
+) -> super::Result<Response> {
+    app.catalog_overview
+        .feed
+        .upgrade(upgrade, &app.live_slots, Duration::ZERO)
 }
 
-// verus-boundary 0cb152457c19e1f60a3a75f739125b49154a4fd4f67ddf5bcde759aa7a0742a5 Upgrade the HTTP connection for hot-problem invalidations.
-pub(super) async fn hot(State(app): State<App>, upgrade: WebSocketUpgrade) -> Response {
-    app.hot_feed.upgrade(upgrade)
+// verus-boundary 1a8a286c223fe9f7b65f4a95987cb18b7439afb14c4308c0b13293795df36f7b Upgrade the HTTP connection for the requested locale and hold its semaphore slot through disconnect.
+pub(super) async fn hot(
+    State(app): State<App>,
+    axum::extract::Query(query): axum::extract::Query<super::LocaleQuery>,
+    upgrade: WebSocketUpgrade,
+) -> super::Result<Response> {
+    app.hot_feed
+        .locale(query.resolve()?)?
+        .upgrade(upgrade, &app.live_slots, HOT_PUSH_INTERVAL)
 }
 
 #[cfg(test)]
@@ -193,7 +237,7 @@ pub(crate) mod tests {
     pub(crate) type Client = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
 
     pub(crate) async fn frame(client: &mut Client) -> Value {
-        let frame = time::timeout(Duration::from_secs(3), client.next())
+        let frame = time::timeout(Duration::from_secs(7), client.next())
             .await
             .expect("missing pushed snapshot")
             .unwrap()
@@ -202,13 +246,70 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn public_streams_share_capacity_and_send_only_the_latest_changed_rows() {
+        let feed = Feed::default();
+        let slots = Arc::new(Semaphore::new(1));
+        let router_feed = feed.clone();
+        let router_slots = slots.clone();
+        let endpoint = get(move |ws: WebSocketUpgrade| async move {
+            router_feed.upgrade(ws, &router_slots, Duration::from_millis(200))
+        });
+        let api = Router::new()
+            .route("/hot", endpoint.clone())
+            .route("/ledger", endpoint);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("ws://{}", listener.local_addr().unwrap());
+        let (stop, stopped) = oneshot::channel();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, api)
+                .with_graceful_shutdown(async {
+                    let _ = stopped.await;
+                })
+                .await
+                .unwrap();
+        });
+        let rows = |total| json!({"problems":[{"voteCount":total, "voted":false}]});
+        feed.publish_distinct(&rows(1));
+        let (mut client, _) = connect_async(format!("{base}/hot")).await.unwrap();
+        assert_eq!(frame(&mut client).await, rows(1));
+        let error = connect_async(format!("{base}/ledger")).await.unwrap_err();
+        assert!(
+            matches!(error, tokio_tungstenite::tungstenite::Error::Http(r) if r.status() == 503)
+        );
+
+        let mut observer = feed.0.subscribe();
+        feed.publish_distinct(&rows(1));
+        assert!(!observer.has_changed().unwrap());
+        feed.publish_distinct(&rows(2));
+        feed.publish_distinct(&rows(3));
+        assert!(observer.changed().await.is_ok());
+        assert_eq!(frame(&mut client).await, rows(3));
+        client.close(None).await.unwrap();
+        drop(
+            time::timeout(Duration::from_secs(3), slots.acquire())
+                .await
+                .unwrap()
+                .unwrap(),
+        );
+        let (mut next, _) = connect_async(format!("{base}/ledger")).await.unwrap();
+        assert_eq!(frame(&mut next).await, rows(3));
+        next.close(None).await.unwrap();
+        stop.send(()).unwrap();
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
     async fn websockets_start_at_the_latest_committed_window_and_recover_after_failure() {
         let feed = Feed::default();
         let endpoint = feed.clone();
-        let api = Router::new().route(
-            "/live",
-            get(move |ws: WebSocketUpgrade| async move { endpoint.upgrade(ws) }),
-        );
+        let slots = Arc::new(Semaphore::new(2));
+        let api =
+            Router::new().route(
+                "/live",
+                get(move |ws: WebSocketUpgrade| async move {
+                    endpoint.upgrade(ws, &slots, Duration::ZERO)
+                }),
+            );
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("ws://{}/live", listener.local_addr().unwrap());
         let (stop, stopped) = oneshot::channel();

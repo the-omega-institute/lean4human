@@ -437,7 +437,20 @@ fn fixed_replica_drift_is_repaired_and_autoscaling_resources_survive_for_both_se
 
 #[test]
 fn bridge_migration_holds_old_assertions_until_every_old_api_pod_exits() {
-    let f = Fixture::new("");
+    for scaled in [true, false] {
+        check_bridge_migration(scaled);
+    }
+}
+
+fn check_bridge_migration(scaled: bool) {
+    let mut f = Fixture::new("");
+    if scaled {
+        let api = &mut f.app["spec"]["services"]["demo-api"];
+        api.as_object_mut().unwrap().remove("replicas");
+        api["autoscaling"] = json!({"min_replicas":2,"max_replicas":10,"cpu_utilization":60});
+        f.status["services"]["demo-api"]["autoscaler"] =
+            json!({"found":true,"min_replicas":2,"max_replicas":10,"desired_replicas":3});
+    }
     let mut old = f.app.clone();
     let set_api = |app: &mut Value, digest: &str| {
         let api = &mut app["spec"]["services"]["demo-api"];
@@ -482,6 +495,25 @@ fn bridge_migration_holds_old_assertions_until_every_old_api_pod_exits() {
         writes[0].1["services"]["demo-web"]["image"],
         old["spec"]["services"]["demo-web"]["image"]
     );
+    if scaled {
+        for (_, spec) in &writes {
+            let api = &spec["services"]["demo-api"];
+            assert_eq!(
+                api["autoscaling"],
+                old["spec"]["services"]["demo-api"]["autoscaling"]
+            );
+            assert!(api.get("replicas").is_none());
+        }
+        let mut scaling = ready.clone();
+        scaling["services"]["demo-api"]["autoscaler"]["desired_replicas"] = json!(2);
+        let mut still_scaling = Mock::new(vec![
+            (200, bridge.clone()),
+            (200, scaling),
+            (200, bridge.clone()),
+        ]);
+        assert!(f.run(&mut still_scaling, None).unwrap_err().is::<Pending>());
+        assert!(still_scaling.written().is_empty());
+    }
     assert_eq!(io.waits, [480, 66, 240]);
 
     let mut retiring = ready.clone();
@@ -520,14 +552,14 @@ fn bridge_migration_holds_old_assertions_until_every_old_api_pod_exits() {
     f.run(&mut io, None).unwrap();
     assert_eq!(io.written().len(), 1);
     assert_eq!(io.waits, [66, 480]);
-    old["spec"]["services"]["demo-api"]["autoscaling"] = json!({"min_replicas":2,"max_replicas":5});
+    old["spec"]["services"]["demo-api"]["autoscaling"] = json!({"min_replicas":3,"max_replicas":2});
     let mut io = Mock::new(vec![(200, old)]);
     io.labels.insert(legacy, json!("legacy-v1"));
     assert!(f
         .run(&mut io, None)
         .unwrap_err()
         .to_string()
-        .contains("fixed replica count"));
+        .contains("bridge capacity"));
 }
 
 #[test]

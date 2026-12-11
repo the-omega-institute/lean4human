@@ -144,6 +144,8 @@ Each row gives its completion count (`samples`), cumulative duration (`total`), 
 | `dispatch.local`, `dispatch.remote` | One dispatch call through the local or remote actor, including connection setup and the reply for remote calls |
 | `github_*_headers` | A GitHub client call during provisioning or verification, from send until response headers or transport failure. Body reads follow this boundary. |
 | `snapshot_contributors`, `snapshot_taxonomy`, `snapshot_hot_problems` | One attempted snapshot load, grouped by outcome. Skipped refreshes produce no load sample. |
+| `honors_projection_leaderboard`, `honors_projection_author` | A materialized read attempt. Divide `hit` by `hit + fallback` for each operation. |
+| `contributor_profile_cache` | A public or private author-index lookup. Divide `hit` by `hit + miss` and report `error` separately. |
 
 Compare equal windows, the same groups and similar traffic before and after an optimization. Read P95 alongside sample count, especially for low-volume groups where one request can determine the percentile. HTTP duration already includes synchronous dispatch waits. Concurrent operations can overlap, and a window spanning a rollout may include multiple versions. The response's `groups` counts returned rows. If `truncated` is true, add a route or operation filter and repeat the query. A window without completed samples has no meaningful percentile.
 

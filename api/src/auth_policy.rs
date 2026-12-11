@@ -136,6 +136,16 @@ pub fn refresh_jwks(age_secs: u64, missing_key: bool) -> bool {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (elapsed.is_none() || (elapsed matches Some(age) && age >= 5)),
+))]
+pub fn jwks_retry_ready(elapsed: Option<u64>) -> bool {
+    match elapsed {
+        Some(age) => age >= 5,
+        None => true,
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
     ok == (kid != Some(false) && signature != Some(false) && rs256 != Some(false)),
 ))]
 pub fn matching_key(kid: Option<bool>, signature: Option<bool>, rs256: Option<bool>) -> bool {

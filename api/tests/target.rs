@@ -67,6 +67,7 @@ pub(crate) struct TargetMock {
     changed_readback_file: Option<&'static str>,
     preparation_contents_reads: usize,
     prepared_filemap_gets: usize,
+    initial_tree_gets: usize,
     changed_preparation_filemap: Option<bool>,
     bound_source_gets: usize,
     bound_source_batches: usize,
@@ -96,6 +97,7 @@ pub(crate) struct TargetMock {
     template_without_filemap: bool,
     filemap_removed: bool,
     obstructed_source: bool,
+    filemap_directory: bool,
     rebound: BTreeMap<String, Vec<u8>>,
     review_branch: String,
     review_main_advanced: bool,
@@ -109,6 +111,7 @@ pub(crate) struct TargetMock {
     pub(crate) review_packet_queries: usize,
     review_packet_contents_gets: usize,
     pub(crate) review_base_map_readbacks: Vec<String>,
+    review_candidate_base_gets: usize,
     review_pull: bool,
     review_draft: bool,
     pub(crate) stale_bound_pull: bool,
@@ -955,6 +958,9 @@ impl TargetMock {
             assert_eq!(query, Some("recursive=1"));
             assert!(tree == PINNED_TREE || tree == BACKFILLED_TREE || tree == self.tree());
             let initial = tree == PINNED_TREE;
+            if initial {
+                self.initial_tree_gets += 1;
+            }
             let mut files = BTreeMap::from([
                 (MANUSCRIPT, ("100644", "blob")),
                 ("lean", ("040000", "tree")),
@@ -967,6 +973,9 @@ impl TargetMock {
             };
             if has_filemap {
                 files.insert(FILEMAP, ("100644", "blob"));
+            }
+            if self.filemap_directory {
+                files.insert(FILEMAP, ("040000", "tree"));
             }
             if self.obstructed_source {
                 files.insert(MANUSCRIPT, ("120000", "blob"));
@@ -1044,6 +1053,12 @@ impl TargetMock {
                 && matches!(revision, BACKFILLED | REVIEW_ADVANCED)
             {
                 self.review_base_map_readbacks.push(revision.to_owned());
+            }
+            if file == FILEMAP
+                && self.review_head == REVIEW_CANDIDATE
+                && revision == REVIEW_ADVANCED
+            {
+                self.review_candidate_base_gets += 1;
             }
             if matches!(revision, REVIEW_PACKET | REVIEW_CANDIDATE)
                 && matches!(file, PROPOSAL | AUDIT | TARGET | REGISTRY | FILEMAP)
@@ -1284,7 +1299,10 @@ async fn reviewed_publication_recovers_branch_and_merge_and_verifies_the_candida
         mock.target.stale_bound_pull = false;
         mock.target.lose_ready_response = true;
     }
-    let status = fixture.service().resume(fixture.id).await.unwrap();
+    let network = crate::actor_network::ActorNetwork::new(fixture.db.collection("swarm"));
+    let mut recovery = fixture.service();
+    recovery.configure_file_routes(fixture.db.collection("githubFileOwners"), network.clone());
+    let status = recovery.resume(fixture.id).await.unwrap();
     assert_eq!(
         failure(&status),
         FailureCode::TargetInitializationUnconfirmed
@@ -1294,7 +1312,15 @@ async fn reviewed_publication_recovers_branch_and_merge_and_verifies_the_candida
         assert!(!mock.target.review_draft);
         assert!(mock.target.admitted.is_empty());
     }
-    fixture.service().resume(fixture.id).await.unwrap();
+    let reads_before_retry = fixture.mock.lock().await.target.review_candidate_base_gets;
+    recovery.resume(fixture.id).await.unwrap();
+    recovery.shutdown().await.unwrap();
+    network.shutdown().await;
+    assert_eq!(
+        fixture.mock.lock().await.target.review_candidate_base_gets,
+        reads_before_retry,
+        "retry of the same authorized base must reuse its FILEMAP"
+    );
     let original_target = {
         let mut mock = fixture.mock.lock().await;
         assert!(mock.target.review_pull);
@@ -1867,10 +1893,20 @@ async fn template_without_filemap_requires_the_pinned_tree_to_confirm_absence() 
         let mut mock = fixture.mock.lock().await;
         assert_eq!(mock.target.tokens, 0);
         mock.target.obstructed_source = false;
+        mock.target.filemap_directory = true;
+    }
+    let status = fixture.service().resume(fixture.id).await.unwrap();
+    assert_eq!(failure(&status), FailureCode::TargetWorkspaceConflict);
+    {
+        let mut mock = fixture.mock.lock().await;
+        assert_eq!(mock.target.tokens, 0);
+        mock.target.filemap_directory = false;
+        mock.target.initial_tree_gets = 0;
     }
     fixture.service().resume(fixture.id).await.unwrap();
     fixture.assert_waiting_target().await;
     let mock = fixture.mock.lock().await;
+    assert_eq!(mock.target.initial_tree_gets, 1);
     assert_eq!(mock.target.mutations, 1);
     assert!(!mock.target.rebound.contains_key(FILEMAP));
     assert!(mock.target.manuscript().starts_with("# Add zero\n"));
@@ -1880,6 +1916,10 @@ async fn template_without_filemap_requires_the_pinned_tree_to_confirm_absence() 
         .as_bytes()
         .ends_with(TEMPLATE_GUIDE));
     drop(mock);
+    // Recovery starts without the initial-tree observation from the earlier request.
+    fixture.service().resume(fixture.id).await.unwrap();
+    fixture.assert_waiting_target().await;
+    assert_eq!(fixture.mock.lock().await.target.initial_tree_gets, 2);
     fixture.finish(1).await;
 }
 

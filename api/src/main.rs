@@ -149,9 +149,10 @@ pub struct Application {
     public_problems: Arc<problems::PublicProblems>,
     problem_votes: Arc<votes::ProblemVotes>,
     leaderboard_feed: live::Feed,
-    hot_feed: live::Feed,
+    hot_feed: votes::HotFeed,
+    live_slots: Arc<tokio::sync::Semaphore>,
     leaderboard: ActorRef<leaderboard::ContributorBoard>,
-    contributor_profiles: ActorRef<contributors::ContributorProfiles>,
+    contributor_profiles: contributors::ContributorProfiles,
     catalog_overview: problems::overview_view::LedgerView,
     catalog_taxonomy: ActorRef<problems::CatalogTaxonomyBoard>,
     hot_problems: ActorRef<votes::HotProblemsBoard>,
@@ -172,7 +173,7 @@ pub struct Application {
     actor_network: actor_network::ActorNetwork,
 }
 impl Application {
-    // verus-boundary d6edded832d8f220701797135450dece9a68b137c73e84c84c5a51181fe080bd Builds providers, MongoDB stores and actors from environment settings, applying public_service, organization_config and separate_webhook_secrets and preserving startup-stage diagnostics.
+    // verus-boundary fcf33b6f241f2bb8150faa265a412ff82f2124ea6b9d2e8f741ae94921be29bd Builds providers, MongoDB stores and actors from environment settings, applying public_service, organization_config and separate_webhook_secrets and preserving startup-stage diagnostics.
     async fn new(config: Value, env: &Settings) -> std::result::Result<App, &'static str> {
         let mut config = catalog::AppConfig::parse(config, env).map_err(|_| "app_config")?;
         let agent_service =
@@ -250,7 +251,7 @@ impl Application {
         let public_problems = Arc::new(problems::PublicProblems::default());
         let problem_votes = Arc::new(votes::ProblemVotes::default());
         let leaderboard_feed = live::Feed::default();
-        let hot_feed = live::Feed::invalidations();
+        let hot_feed = votes::HotFeed::default();
         let leaderboard = leaderboard::ContributorBoard::spawn(leaderboard::ContributorSource(
             store.clone(),
             leaderboard_feed.clone(),
@@ -280,9 +281,7 @@ impl Application {
             identity,
             catalog_overview: problems::overview_view::LedgerView::new(store.clone()),
             leaderboard,
-            contributor_profiles: contributors::ContributorProfiles::spawn(
-                contributors::ContributorProfiles::new(store.clone()),
-            ),
+            contributor_profiles: contributors::ContributorProfiles::new(store.clone(), 1024),
             catalog_taxonomy: problems::CatalogTaxonomyBoard::spawn(problems::TaxonomySource(
                 store.clone(),
                 public_problems.clone(),
@@ -299,6 +298,7 @@ impl Application {
             public_stats,
             leaderboard_feed,
             hot_feed,
+            live_slots: Arc::new(tokio::sync::Semaphore::new(live::MAX_CONNECTIONS)),
             public_problems,
             problem_votes,
         }))
@@ -494,7 +494,7 @@ async fn rebuild_evidence(id: Option<&str>) -> std::result::Result<(), &'static 
     Ok(())
 }
 
-// verus-boundary e86e3a94f1093171700ea2c985cef33194f6c39d0285e5ef45f8ce855ed2552e Starts the Summer runtime, binds the configured TCP socket, starts the portal background services and serves the router with shutdown handling.
+// verus-boundary f1472277299ae2c8d8a5a632903dd4c7a604038690cf9fd75b968c69806473a0 Starts the Summer runtime, binds the configured TCP socket, starts the portal background services and serves the router with shutdown handling.
 async fn serve() -> std::result::Result<(), &'static str> {
     let env = env::vars().collect::<Settings>();
     provisioning::github::configure_repository_owner(
@@ -576,20 +576,17 @@ async fn serve() -> std::result::Result<(), &'static str> {
         app.leaderboard.stop_gracefully(),
         app.catalog_taxonomy.stop_gracefully(),
         app.hot_problems.stop_gracefully(),
-        app.contributor_profiles.stop_gracefully(),
     );
     tokio::join!(
         app.leaderboard.wait_for_shutdown(),
         app.catalog_taxonomy.wait_for_shutdown(),
         app.hot_problems.wait_for_shutdown(),
-        app.contributor_profiles.wait_for_shutdown(),
     );
     provisioner.map_err(|_| "stop_github_actors")?;
     dispatch.map_err(|_| "stop_paper_dispatch")?;
     stops.0.map_err(|_| "stop_leaderboard")?;
     stops.1.map_err(|_| "stop_catalog_taxonomy")?;
     stops.2.map_err(|_| "stop_hot_problems")?;
-    stops.3.map_err(|_| "stop_contributor_profiles")?;
     served.map_err(|_| "serve_http")?;
     tracing::info!(event = "service_stopped");
     Ok(())

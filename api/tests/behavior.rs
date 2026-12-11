@@ -177,8 +177,11 @@ static SIGNER: LazyLock<jsonwebtoken::EncodingKey> = LazyLock::new(|| {
     jsonwebtoken::EncodingKey::from_rsa_der(info.private_key.as_bytes())
 });
 fn signed(claims: &Value) -> String {
+    signed_with_kid(claims, "test")
+}
+pub(crate) fn signed_with_kid(claims: &Value, kid: &str) -> String {
     let mut header = jsonwebtoken::Header::new(jsonwebtoken::Algorithm::RS256);
-    header.kid = Some("test".into());
+    header.kid = Some(kid.into());
     jsonwebtoken::encode(&header, claims, &SIGNER).unwrap()
 }
 pub(crate) fn settings() -> Settings {
@@ -192,12 +195,12 @@ pub(crate) fn settings() -> Settings {
     .map(|(k, v)| (k.into(), v.into()))
     .collect()
 }
-fn defaults() -> Value {
+pub(crate) fn defaults() -> Value {
     json!({"name":" Studio ","permissionNamespace":"fixture","layout":"focus","theme":"nyx"})
 }
 use axum::http::Method;
 use Method as M;
-fn browser(a: &App, sub: &str, grant: Option<String>) -> HeaderMap {
+pub(crate) fn browser(a: &App, sub: &str, grant: Option<String>) -> HeaderMap {
     let b = a.browser.as_ref().unwrap();
     let s = Session {
         user: User {
@@ -260,7 +263,7 @@ async fn mongo_app() -> App {
         .unwrap()
 }
 
-async fn mongo_fixture() -> (Settings, mongodb::Database) {
+pub(crate) async fn mongo_fixture() -> (Settings, mongodb::Database) {
     let env = mongo_settings();
     let client = mongodb::Client::with_uri_str(&env["MONGODB_URI"])
         .await
@@ -1104,7 +1107,7 @@ impl Drop for MockServer {
         self.task.abort();
     }
 }
-async fn jwks() -> Json<Value> {
+pub(crate) async fn jwks() -> Json<Value> {
     let mut key =
         jsonwebtoken::jwk::Jwk::from_encoding_key(&SIGNER, jsonwebtoken::Algorithm::RS256).unwrap();
     key.common.key_id = Some("test".into());
@@ -2312,8 +2315,7 @@ async fn public_catalog_snapshots_refresh_by_window_and_apply_durable_votes_loca
     let mut board_live = server.live("/api/v1/leaderboard/live").await;
     use crate::live::tests::frame;
     assert_eq!(frame(&mut ledger_live).await, json!({"type":"unavailable"}));
-    let invalidate = json!({"type":"invalidate"});
-    assert_eq!(frame(&mut hot_live).await, invalidate);
+    assert_eq!(frame(&mut hot_live).await, before[3]);
     assert_eq!(
         frame(&mut board_live).await,
         expect(
@@ -2356,35 +2358,12 @@ async fn public_catalog_snapshots_refresh_by_window_and_apply_durable_votes_loca
         profile.count_documents(catalog_commands).await.unwrap(),
         commands + 1
     );
-    let lookup = profile
-        .find_one(doc! {"command.aggregate": "proofProblemVotes"})
-        .await
-        .unwrap()
-        .unwrap();
-    let command = lookup.get_document("command").unwrap();
-    let pipeline = command.get_array("pipeline").unwrap();
-    assert_eq!(
-        pipeline[0].as_document().unwrap(),
-        &doc! {"$match": {"problemId": {"$in": [id]}}}
-    );
-    assert_eq!(
-        command.get_str("hint").unwrap(),
-        "one_vote_per_problem_and_account"
-    );
-    assert_eq!(
-        lookup
-            .get("docsExamined")
-            .and_then(mongodb::bson::Bson::as_i64)
-            .or_else(|| lookup.get_i32("docsExamined").ok().map(i64::from)),
-        Some(0)
-    );
-
     let carol = browser(&app, "carol", None);
     expect(&app, M::PUT, &vote, &carol, Value::Null, 204).await;
-    assert_eq!(frame(&mut hot_live).await, invalidate);
     let voted = expect(&app, M::GET, hot, &guest, Value::Null, 200).await;
+    assert_eq!(frame(&mut hot_live).await, voted);
     assert_eq!(voted["problems"].as_array().unwrap().len(), 1);
-    assert_eq!(voted["problems"][0]["voteCount"], 1);
+    assert_eq!(voted["problems"][0]["voteCount"], 3);
     assert_eq!(voted["problems"][0]["voted"], false);
     assert_eq!(
         profile
@@ -2412,7 +2391,10 @@ async fn public_catalog_snapshots_refresh_by_window_and_apply_durable_votes_loca
     c.unwrap();
     let fresh = expect(&app, M::GET, overview, &guest, Value::Null, 200).await;
     assert_eq!(frame(&mut ledger_live).await, fresh);
-    assert_eq!(frame(&mut hot_live).await, invalidate);
+    assert_eq!(
+        frame(&mut hot_live).await,
+        expect(&app, M::GET, hot, &guest, Value::Null, 200).await
+    );
     app.leaderboard
         .ask(snapshots::RefreshAt(next))
         .await
@@ -2647,11 +2629,16 @@ async fn hot_problems_rank_durable_votes_from_verified_accounts() {
         .unwrap();
     let server = MockServer::start(router(app.clone()).await.unwrap()).await;
     let mut hot_live = server.live("/api/v1/problems/hot/live").await;
-    let invalidate = json!({"type":"invalidate"});
-    assert_eq!(crate::live::tests::frame(&mut hot_live).await, invalidate);
+    assert_eq!(
+        crate::live::tests::frame(&mut hot_live).await,
+        expect(&app, M::GET, feed, &guest, Value::Null, 200).await
+    );
     // A resolved ballot evicts the cached entry without a catalog refresh.
     expect(&app, M::PUT, &path, &alice, Value::Null, 409).await;
-    assert_eq!(crate::live::tests::frame(&mut hot_live).await, invalidate);
+    assert_eq!(
+        crate::live::tests::frame(&mut hot_live).await["problems"][0]["problemId"],
+        newer
+    );
     hot_live.close(None).await.unwrap();
     let remaining = expect(&app, M::GET, feed, &alice, Value::Null, 200).await;
     assert_eq!(remaining["problems"].as_array().unwrap().len(), 1);
@@ -2747,6 +2734,155 @@ async fn hot_problems_rank_durable_votes_from_verified_accounts() {
     assert_eq!(recovered.len(), 20);
     assert!(recovered.iter().all(|p| p["problem_id"] != off_rank));
     app.store.db.drop().await.unwrap();
+}
+
+/// Verify the work of the actual HTTP query at two ballot cardinalities. Capture
+/// its pipeline from this fixture's profiler and explain both of its indexed joins.
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn ballot_reads_have_bounded_index_work_at_ten_thousand_votes() {
+    use futures_util::TryStreamExt;
+    use mongodb::bson::{doc, Bson, Document};
+    use std::time::Instant;
+
+    let (env, db) = mongo_fixture().await;
+    let id = "L4H-20261207-120000-ABCD-Counting";
+    let path = format!("/api/v1/problems/{id}/vote");
+    let problems = db.collection::<Document>("proofProblems");
+    problems
+        .insert_one(doc! {"problemId": id,"stage": "ready","title": "Counting"})
+        .await
+        .unwrap();
+    let ballots = db.collection::<Document>("proofProblemVotes");
+    // An old replica can still insert a legacy ballot after the first migration.
+    ballots
+        .insert_one(doc! {"problemId": id, "voter": "legacy-first"})
+        .await
+        .unwrap();
+    let app = Application::new(defaults(), &env).await.unwrap();
+    app.hot_problems.wait_for_startup().await;
+    let viewer = browser(&app, "viewer", None);
+    let hot = "/api/v1/problems/hot";
+    let detail = expect(&app, M::GET, &path, &viewer, Value::Null, 200).await;
+    assert_eq!(detail, json!({"voteCount":1, "voted":false}));
+    ballots
+        .insert_one(doc! {"problemId": id, "voter": "legacy-late"})
+        .await
+        .unwrap();
+    let writers = futures_util::future::join_all((0..12).map(|i| {
+        call(
+            &app,
+            M::PUT,
+            &path,
+            browser(&app, &format!("writer-{i}"), None),
+            Value::Null,
+        )
+    }))
+    .await;
+    assert!(writers
+        .iter()
+        .all(|(status, _, _)| *status == StatusCode::NO_CONTENT));
+    expect(&app, M::PUT, &path, &viewer, Value::Null, 204).await;
+    expect(&app, M::PUT, &path, &viewer, Value::Null, 204).await;
+
+    let profile = db.collection::<Document>("system.profile");
+    let captured = doc! {"command.aggregate":1, "command.pipeline.0.$documents":{"$exists":true}};
+    db.run_command(doc! {"profile":2, "filter":{"command.aggregate":1}})
+        .await
+        .unwrap();
+    let mut previous = 15;
+    for total in [15_i64, 10_000] {
+        if total > previous {
+            ballots
+                .insert_many((previous + 1..=total).map(|n| {
+                    doc! {
+                        "problemId": id, "voter": format!("fixture-{n}"), "voteCount": n
+                    }
+                }))
+                .await
+                .unwrap();
+        }
+        for endpoint in [path.as_str(), hot] {
+            let before = profile.count_documents(captured.clone()).await.unwrap();
+            let begun = Instant::now();
+            let result = expect(&app, M::GET, endpoint, &viewer, Value::Null, 200).await;
+            let elapsed = begun.elapsed();
+            assert_eq!(
+                profile.count_documents(captured.clone()).await.unwrap(),
+                before + 1
+            );
+            let row = if endpoint == hot {
+                &result["problems"][0]
+            } else {
+                &result
+            };
+            assert_eq!(row["voted"], true);
+            assert_eq!(row["voteCount"], total);
+            let recorded = profile
+                .find_one(captured.clone())
+                .sort(doc! {"$natural":-1})
+                .await
+                .unwrap()
+                .unwrap();
+            let cmd = recorded.get_document("command").unwrap();
+            let plan = db
+                .run_command(
+                    doc! {"explain": {"aggregate":1, "pipeline": cmd.get_array("pipeline").unwrap(),
+                    "collation":{"locale":"simple"}, "cursor":{}}, "verbosity":"executionStats"},
+                )
+                .await
+                .unwrap();
+            let stages: Vec<_> = plan
+                .get_array("stages")
+                .unwrap()
+                .iter()
+                .filter_map(Bson::as_document)
+                .filter(|stage| stage.contains_key("$lookup"))
+                .collect();
+            assert_eq!(stages.len(), 2, "{plan}");
+            for (stage, index) in stages
+                .iter()
+                .zip(["one_vote_per_problem_and_account", "one_count_per_problem"])
+            {
+                assert!(
+                    stage
+                        .get_array("indexesUsed")
+                        .unwrap()
+                        .contains(&Bson::String(index.into())),
+                    "{stage}"
+                );
+                assert_eq!(stage.get_i64("collectionScans").unwrap(), 0, "{stage}");
+                assert!(stage.get_i64("totalKeysExamined").unwrap() <= 2, "{stage}");
+                assert!(stage.get_i64("totalDocsExamined").unwrap() <= 2, "{stage}");
+            }
+            eprintln!(
+                "ballot read votes={total} endpoint={endpoint} elapsed_us={} plans={stages:?}",
+                elapsed.as_micros()
+            );
+        }
+        previous = total;
+    }
+    let mut numbers = ballots
+        .find(doc! {"problemId": id})
+        .sort(doc! {"voteCount":1})
+        .projection(doc! {"_id":0, "voteCount":1})
+        .await
+        .unwrap();
+    for expected in 1..=previous {
+        assert_eq!(
+            numbers
+                .try_next()
+                .await
+                .unwrap()
+                .unwrap()
+                .get_i64("voteCount")
+                .unwrap(),
+            expected
+        );
+    }
+    assert!(numbers.try_next().await.unwrap().is_none());
+    db.run_command(doc! {"profile":0}).await.unwrap();
+    db.drop().await.unwrap();
 }
 
 /// Compare point updates with the full Mongo ranking on the same committed ballots.
@@ -5114,6 +5250,84 @@ async fn startup_failures_report_only_the_failed_operation() {
     );
 }
 
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn hot_and_taxonomy_refresh_leave_reads_and_votes_available() {
+    use mongodb::bson::{doc, DateTime, Document};
+    let (env, db) = mongo_fixture().await;
+    let id = "L4H-20261202-120105-ABCD-VotedDuringRefresh";
+    let settled = "L4H-20261202-120106-ABCD-SettledDuringRefresh";
+    let catalog = db.collection::<Document>("proofProblems");
+    catalog.insert_many([id, settled].map(|id| doc! {
+        "problemId":id, "stage":"ready", "title":"Concurrent snapshot", "tags":[], "subjects":["Math"]
+    })).await.unwrap();
+    let app = Application::new(defaults(), &env).await.unwrap();
+    let guest = HeaderMap::new();
+    let path = format!("/api/v1/problems/{id}/vote");
+    let hot = "/api/v1/problems/hot";
+    let tags = "/api/v1/problems/tags";
+    let subjects = "/api/v1/problems/subjects";
+    let previous_tags = expect(&app, M::GET, tags, &guest, Value::Null, 200).await;
+    let previous_subjects = expect(&app, M::GET, subjects, &guest, Value::Null, 200).await;
+    assert_eq!(
+        expect(&app, M::GET, hot, &guest, Value::Null, 200).await["problems"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    let user = browser(&app, "voter-during-refresh", None);
+    expect(&app, M::GET, &path, &user, Value::Null, 200).await;
+
+    let (hot_gate, hot_read, finish_hot) = snapshots::HoldRefresh::new();
+    let (taxonomy_gate, taxonomy_read, finish_taxonomy) = snapshots::HoldRefresh::new();
+    app.hot_problems.ask(hot_gate).await.unwrap();
+    app.catalog_taxonomy.ask(taxonomy_gate).await.unwrap();
+    let next = next_snapshot_window(DateTime::now());
+    let refresh = async {
+        tokio::try_join!(
+            app.hot_problems.ask(snapshots::RefreshAt(next)).send(),
+            app.catalog_taxonomy.ask(snapshots::RefreshAt(next)).send()
+        )
+        .unwrap();
+    };
+    let check = async {
+        tokio::try_join!(hot_read, taxonomy_read).unwrap();
+        // Both MongoDB results are held. All 32 HTTP operations have to complete before either commit.
+        let readers = futures_util::future::join_all((0..8).map(|_| async {
+            let (h, t, s, _) = tokio::join!(
+                expect(&app, M::GET, hot, &guest, Value::Null, 200),
+                expect(&app, M::GET, tags, &guest, Value::Null, 200),
+                expect(&app, M::GET, subjects, &guest, Value::Null, 200),
+                expect(&app, M::PUT, &path, &user, Value::Null, 204),
+            );
+            assert_eq!(t, previous_tags);
+            assert_eq!(s, previous_subjects);
+            assert_eq!(h["problems"].as_array().unwrap().len(), 2);
+        }));
+        readers.await;
+        app.hot_problems
+            .ask(crate::votes::MarkResolved {
+                problem_id: settled.into(),
+            })
+            .await
+            .unwrap();
+        finish_hot.send(()).unwrap();
+        finish_taxonomy.send(()).unwrap();
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        tokio::join!(refresh, check);
+    })
+    .await
+    .expect("GET or PUT waited for an in-flight MongoDB snapshot");
+    let hot = expect(&app, M::GET, hot, &guest, Value::Null, 200).await;
+    let rows = hot["problems"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["problemId"], id);
+    assert_eq!(rows[0]["voteCount"], 1);
+    db.drop().await.unwrap();
+}
+
 /// Three independent routers accept new votes and idempotent replays while
 /// anonymous readers stay on each replica and WS clients confirm the final counts.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -5150,7 +5364,13 @@ async fn concurrent_votes_and_reads_converge_on_every_replica() {
     .await;
     let guest = &HeaderMap::new();
     let mut sockets = Vec::new();
+    let vote = format!("/api/v1/problems/{}/vote", ids[0]);
     for replica in &replicas {
+        // Each replica prepares historical evidence independently on the first detail vote read.
+        // Keep migration and sustained vote visibility in separate measurement windows.
+        replica
+            .request(M::GET, &vote, guest, Value::Null, 200)
+            .await;
         let hot = replica.request(M::GET, HOT, guest, Value::Null, 200).await;
         let rows = hot["problems"].as_array().unwrap();
         assert_eq!(rows.len(), WRITERS);
@@ -5225,27 +5445,20 @@ async fn concurrent_votes_and_reads_converge_on_every_replica() {
     let (written, read) = tokio::join!(async { (writers.await, Instant::now()) }, readers);
     let (write_times, committed) = written;
     let elapsed = begin.elapsed();
-    let catchup = join_all(
-        replicas
-            .iter()
-            .zip(sockets.iter_mut())
-            .map(|(replica, socket)| {
-                let ids = &ids;
-                async move {
-                    loop {
-                        snapshot(socket, |v| *v == json!({"type":"invalidate"})).await;
-                        let reply = replica.request(M::GET, HOT, guest, Value::Null, 200).await;
-                        let rows = reply["problems"].as_array().unwrap();
-                        if ids.iter().all(|id| {
-                            rows.iter()
-                                .any(|r| r["problemId"] == *id && r["voteCount"] == rounds)
-                        }) {
-                            return;
-                        }
-                    }
-                }
-            }),
-    );
+    let catchup = join_all(sockets.iter_mut().map(|socket| {
+        let ids = &ids;
+        async move {
+            snapshot(socket, |reply| {
+                reply["problems"].as_array().is_some_and(|rows| {
+                    ids.iter().all(|id| {
+                        rows.iter()
+                            .any(|row| row["problemId"] == *id && row["voteCount"] == rounds)
+                    })
+                })
+            })
+            .await;
+        }
+    }));
     visible(committed, "final vote -> three local actors", catchup).await;
     let ballots = db.collection::<Document>("proofProblemVotes");
     for id in &ids {

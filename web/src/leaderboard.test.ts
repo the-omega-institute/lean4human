@@ -281,8 +281,11 @@ test('a valid push supersedes HTTP, an unavailable publication preserves data, a
   requests[1].done.resolve(Response.json(otherHost))
   await retry
   assert.deepEqual(states.at(-1), { snapshot: otherHost, status: 'delayed' })
+  t.mock.method(Math, 'random', () => 0.5)
   sockets[0].onclose!(new Event('close') as CloseEvent)
-  t.mock.timers.tick(1000)
+  t.mock.timers.tick(2999)
+  assert.equal(requests.length, 2)
+  t.mock.timers.tick(1)
   assert.equal(sockets.length, 2)
   assert.equal(requests.length, 3)
   requests[2].done.resolve(Response.json({ ...first, updatedAt: '2026-12-07T07:55:00Z' }))

@@ -466,7 +466,7 @@ impl Session<'_> {
     }
 }
 
-// verus-boundary a4cba83aa86e452b1cb6d80ae2bb35f54983b40c71112443d8a9b37b254a52af Decodes the manifest and requested generation, coordinates registry and cluster I/O using the verified transition and rollout predicates and serializes the receipt.
+// verus-boundary 5e319baaa117309e84a1620451192ca140886c59b68a16a1acf4e09bf224ffbf Decodes the manifest and requested generation, coordinates registry and cluster I/O using the verified transition and rollout predicates and serializes the receipt.
 pub fn deploy(
     target: &Target,
     key: &str,
@@ -553,12 +553,18 @@ pub fn deploy(
                 } else {
                     live_image
                 };
-                let replicas = integer(&live["replicas"]);
-                ensure!(
-                    rollout::can_bridge(!live["autoscaling"].is_null(), replicas),
-                    "The API needs a fixed replica count to verify the bridge rollout"
-                );
-                let desired = json!({(&api_name):{"image":image,"replicas":replicas}});
+                let scale = &live["autoscaling"];
+                let (min, max) = if scale.is_null() {
+                    let replicas = integer(&live["replicas"]);
+                    (replicas, replicas)
+                } else {
+                    (
+                        integer(&scale["min_replicas"]),
+                        integer(&scale["max_replicas"]),
+                    )
+                };
+                ensure!(rollout::can_bridge(min, max), "Invalid API bridge capacity");
+                let desired = json!({(&api_name):{"image":image,"replicas":live["replicas"]}});
                 let bridge_spec = update_spec(view, &desired)?;
                 let staged = session.roll(
                     Some(view),
@@ -579,8 +585,13 @@ pub fn deploy(
                 let pods = observed["pods"]
                     .as_array()
                     .context("missing bridge API pods")?;
+                let target_replicas = required_replicas(
+                    &api_name,
+                    &bridge_view["spec"]["services"][&api_name],
+                    observed,
+                )?;
                 if !rollout::previous_pods_gone(
-                    replicas,
+                    target_replicas,
                     integer(&observed["replicas"]),
                     i64::try_from(pods.len())?,
                     pods.iter().all(|p| p["ready"] == true),

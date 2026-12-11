@@ -9,6 +9,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     cargo build --release --locked && cp target/release/chrono-app-api /out-api
 
 FROM gcr.io/distroless/cc-debian13:nonroot@sha256:cc66d222f0a7ec996b78a99fe76a969bc80b539a5016ad866c14d1949bc6d0ab
+LABEL org.lean4human.replay-format=keyed-v2
 ENV PORT=8080 APP_CONFIG_PATH=/app/app.config.json
 WORKDIR /app
 COPY api/config/app.toml ./config/

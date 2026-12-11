@@ -20,6 +20,7 @@
 - 门户记录每份经核实的证明或否证回执，并按原 PR 的 GitHub 作者署名。仓库写权限只影响自动合入资格。
 - 工程模板更新沿用站点的受保护合并流程。站点把完整题仓差异与官方证明模板的固定版本核对，将验收版本写入维护回执。公开证明保留原作者和原判题记录。
 - App 核验 Lean CI 回执、当前基线、PR 提交及待合并的文件树后，自动合入符合条件的证明或否证 PR。首个合入受保护 `main` 的有效证明或否证确定首证作者，以其 GitHub 数字 ID 为准。此后，首证作者或对题仓有 `write`、`maintain`、`admin` 权限的用户可以提交更新，每次仍须通过相同的 CI。App 关闭其他作者指向 `main` 的在途、新开和重开 PR。归属或权限无法核实时，保留 PR 并暂停合并。[独占证明规则 #133](https://github.com/the-omega-institute/lean4human/issues/133)
+- 同一次证明合入可复用同一仓库、同一 SHA 已验过的 Git 提交。直接父提交可以证明祖先关系。实际落地时读取 PR 和受保护分支，遇到不同落地提交或冷恢复时重新取所需证据。全仓扫描按 GitHub 分页读取开放 PR，列表中仓库与首解作者数字 ID 均已核实的条目可直接放行，其他可能关闭的 PR 在写入前核对实时资格。[证明合入与扫描](https://github.com/the-omega-institute/lean4human/issues/947)
 - 已就绪题仓的有效 PR 通知在 MongoDB 持久受理后返回 HTTP 202。持租约的 worker 核对当前受保护分支、首解归属和 PR 权限。同一 PR 的待处理通知合并，处理期间新到的通知保留到下一批，重启后可接管未完成工作。[PR 通知收件 #597](https://github.com/the-omega-institute/lean4human/issues/597)
 - 门户可在收到签名的运行中事件后，趁 GitHub 仍指向该次运行，在收件箱保存固定工作流来源。如果第一次成功的通知晚于重跑失败，门户可用保存的原始来源核验第一次运行。来源缺失或不一致时保留待核验状态。
 - 后续运行失败或 PR 关闭后仍可查原证明 SHA 和运行次数。同一证明提交重送后只有一条历史记录。
@@ -85,7 +86,7 @@
 访客使用 NyxID 登录并退出。开发者将同源 API 作为 NyxID 自定义服务登记。
 
 - 配置保密 OAuth 客户端后，网页以授权码与 PKCE 登录，显示验证的主体并可退出。
-- NyxID 从登记的 OpenAPI 地址发现公开操作和接受代理身份的操作。需要浏览器会话的操作收录在完整 HTTP 参考。获准的 Agent 可以通过连接验证调用者主体和服务 ID，并读取公开讨论列表。同一断言跨副本及重启只接受一次。actor 通过 chrono-kameo-es 执行命令。架构指南用选型表对照 MongoDB CRUD、纯内存、异步写回、持久化优先、MongoDB 和 Elasticsearch 投影的应答、恢复与扩容边界。指南说明异步写回队列可独立选择有界内存（默认）、Redis Streams 或 Kafka，并给出确认时刻和流的所有权约束。默认用 MongoDB 存事件和快照，事件也可使用 Redis Streams。从快照恢复后重放后续事件，按配置在空闲时回收快照已覆盖的日志。
+- NyxID 从登记的 OpenAPI 地址发现公开操作和接受代理身份的操作。需要浏览器会话的操作收录在完整 HTTP 参考。获准的 Agent 可以通过连接验证调用者主体和服务 ID，并读取公开讨论列表。各 API 副本在配置的持久 Redis 或 MongoDB 中原子领取带范围的断言编号。重启和版本切换均保持一次性。有效的缓存密钥在公钥刷新期间继续验签，缓存到期后须重新取回公钥。架构指南对照直接写文档、纯内存 actor、持久化优先、异步写回队列和查询投影的确认与恢复边界。
 
 ## 将 GitHub 账户绑定到 NyxID
 
@@ -120,7 +121,7 @@
 
 - 英文和中文分类榜的贡献者行可打开本分类的一道代表题，显示可读的本地化题名、已验证的证明或否证以及核验时间。从该作者在本类的题中按回执时间降序、题号升序挑选。旧快照缺少代表题时仍显示上榜人数与题数，访客在当前题页核对原 PR 和运行。[代表作 #503](https://github.com/the-omega-institute/lean4human/issues/503)
 - 同一份公开榜快照与 `/api/v1/leaderboard/live` 推送向后兼容地补充全站最近 3 条已验证首解焦点（`recentHighlights`）、截断前全站诚实总计（`totals`，含总铭刻发现者、已接纳首解、原文已证、开放问题及未分类首解，由 Verus 守恒证明），以及总榜每行的可选代表作（`entries[].representative`），使仅有未分类首解的发现者也可在荣耀殿堂被诚实呈现并直达作品。榜单页另通过匿名直读 `GET /api/v1/papers` 展示近期公开论文轮次，独立于贡献榜快照。[荣耀与故事路线图 #519](https://github.com/the-omega-institute/lean4human/issues/519) · [后端荣耀与 Verus #521](https://github.com/the-omega-institute/lean4human/issues/521)
-- 访客可通过公开只读接口 `GET /api/v1/contributors/{githubId}`（使用 `majority` 读）与可分享页面 `/{locale}/contributors/{githubId}` 查看任一位已铭刻发现者的永久公开档案，包含分类与结论统计及按验证时间降序、同时间按题号升序稳定分页（默认每页 20 条）的首解铭牌列表。非规范正整数 ID 返回 400，零首解返回 404；该接口仅查询 `proofRecords` 与已就绪 `proofProblems`，绝不读取 `githubBindings`、`papers`、`paperCases` 或 NyxID 身份。全站仅对已确认的首解作者生成指向该档案页的可点击链接，证明历史中的非首解作者不生成无效链接。[荣耀殿堂与个人中心 #523](https://github.com/the-omega-institute/lean4human/issues/523)
+- 访客可通过公开只读接口 `GET /api/v1/contributors/{githubId}`（使用 `majority` 读）与可分享页面 `/{locale}/contributors/{githubId}` 查看任一位已铭刻发现者的永久公开档案，包含分类与结论统计及按验证时间降序、同时间按题号升序稳定分页（默认每页 20 条）的首解铭牌列表。非规范正整数 ID 返回 400，零首解返回 404；档案数据仅来自 `proofRecords` 与已就绪的 `proofProblems`，可用多数读取得源记录或其已发布的首解投影。投票等无关写入后，首解投影与作者缓存仍可命中。不同作者可以并发加载，查无贡献者不会占用有界缓存。公开接口绝不读取 `githubBindings`、`papers`、`paperCases` 或 NyxID 身份。全站仅对已确认的首解作者生成指向该档案页的可点击链接，证明历史中的非首解作者不生成无效链接。[荣耀殿堂与个人中心 #523](https://github.com/the-omega-institute/lean4human/issues/523) · [投影与作者缓存 #592](https://github.com/the-omega-institute/lean4human/issues/592)
 - 首页命题账本与荣耀殿堂复用现有 `GET /api/v1/problems/overview` 与 `GET /api/v1/leaderboard` 展示 60 格等比「未知数学疆域刻度图」，呈现已证明、已否证与待证矿脉的实时占比（任一非零状态保底占 1 格）及直达筛选入口。已结题单题铭刻牌、公开贡献者档案页以及个人荣耀中心（仅当 `public_named` 已接纳首解存在且当前 GitHub 绑定与身份一致时，绝不混入 `private_only` 或 `public_pseudonymous` 论文信息）提供纯前端 1200×630 黑金铭刻 PNG 战报卡导出、纯文本学术引用、GitHub Profile README Markdown 片段与自愿分享到 X，明确区分文献原作者与本站首证。[荣耀传播 Wave 1 #572](https://github.com/the-omega-institute/lean4human/issues/572) · [战报卡与分享 #574](https://github.com/the-omega-institute/lean4human/issues/574) · [疆域刻度图 #575](https://github.com/the-omega-institute/lean4human/issues/575)
 
 ## 在公开、个人及组织空间讨论
@@ -207,14 +208,15 @@
 - 仓库签名的固定 `paper-publish` 工作流在默认分支完成后，门户按已登记的仓库和安装读回已初始化的目标。门户持久保存签名完成事件后确认收件。所有 API 副本由一个持租约的 actor 核验证据，无需等待原回调。租约到期后其他副本可以接管。GitHub App 核心额度用尽时保留原事件，记录请求 ID 和重置时间。接管的 actor 也在同一重置时间后继续核验。证据通过后才登记就绪。管理员仍可主动恢复。
 - 已提交的来源审核经核验绑定到受管 PR 的 base 和 head 后，门户保存等待记录。普通论文投递在等待期间不向 GitHub 发请求。签名维护事件或发布者显式恢复按当前候选及实际 jobs 核验合并条件。主分支发布运行的回执保存步骤被跳过时，题目继续等待准入证据。[来源审核恢复 #729](https://github.com/the-omega-institute/lean4human/issues/729)
 - 发布、来源审核和证明处理使用同一 GitHub App 安装时，每个副本都先遵守已记录的限流截止时间。主限流按资源区分，安装级退避覆盖该安装。两个副本同时核对同一授权范围、题仓、提交和路径的文件时，共用一次经过内容校验的上游读取。读取失败可重试，文件邮箱可在宿主退出后接管。Redis 从写入时起限时保留已校验的小文件，读取和竞争回填均沿用原到期时间。证明回执可在同一授权范围内复用冻结基线上的登记表，缓存丢失后沿用授权读取和持久收件流程。[读取合并 #527](https://github.com/the-omega-institute/lean4human/issues/527) · [缓存与恢复 #722](https://github.com/the-omega-institute/lean4human/issues/722)
+- 初始完整文件树已确认缺少 FILEMAP 时，发布回读可复用该树的检查结果。恢复时按原树身份补取缺失的证据。配置 webhook 前按 GitHub 分页读取全部条目。[发布与回读](https://github.com/the-omega-institute/lean4human/issues/949)
 - 初始化时，第一次读取已核实的初始提交可合并取得注册表和两份模板配置，逐文件验证字节并复用已有授权缓存。发布和审核按相同授权、仓库及有方向的固定提交对复用已经核实的祖先关系。新仓身份确认后，MongoDB 保存仓库数字 ID 和根提交核验的到期时间。后台接管到期任务，遇到暂不可读的分支有限重试，核对原模板树后继续发布。[配额设计与生产验收 #673](https://github.com/the-omega-institute/lean4human/issues/673)
 
 ## 浏览热点问题并投票
 
 `lean4human/hot-problem-voting`
 
-- 首页订阅 `/api/v1/problems/hot/live`。公开通知只说明热门题数据可能已变，客户端使用当前语言和账号读取原有 HTTP 接口更新列表。
-- 中英文首页最多展示 20 道已经公开且待证明的题，按累计票数、发布时间和正式题号降序排列。题名和标签按所选语言显示，缺译时依次使用英文和原文。热门待证榜由常驻 Kameo actor 在启动与 UTC 整十分钟窗口聚合维护。常规匿名请求读取本机内存快照，收到 WebSocket 通知后重读最新共享结果。启用 Redis 后，已确认的选票、结题、发题、撤题和元数据编辑在健康三副本上十秒内更新公开前 20 名。每批最多记录 64 个投票变更题号，超限时重建。定时校准覆盖漏发通知。登录用户跨副本刷新时，通过投票索引读回本页最多 20 道题的最新票数和本人投票状态。每道题链接到详情，首页提供完整题库入口。[聚合 Actor #289](https://github.com/the-omega-institute/lean4human/issues/289)
+- 首页订阅 `/api/v1/problems/hot/live?locale=zh` 或英文流。首帧直接给出最近已发布的匿名榜单，每条连接每五秒最多收到一次变化后的榜单。匿名访客通过正常的 WebSocket 首帧展示榜单。登录用户首次加载用一次热门题 HTTP 读取校准个人选票。浏览器为断线重连及 HTTP 回退加入随机延迟。每个副本的三个公开 WebSocket 端点共享 4096 个连接名额，满载时返回 HTTP 503。[首页读写改造 #594](https://github.com/the-omega-institute/lean4human/issues/594)
+- 中英文首页最多展示 20 道已经公开且待证明的题，按累计票数、发布时间和正式题号降序排列。题名和标签按所选语言显示，缺译时依次使用英文和原文。热门待证榜由常驻 Kameo actor 在启动与 UTC 整十分钟窗口聚合维护。匿名请求读取本机最近完成的内存快照。后台计算和其他副本持有的构建租约均允许读者继续取得已发布的结果。启用 Redis 后，已确认的选票、结题、发题、撤题和元数据编辑在健康三副本上十秒内更新公开前 20 名。每批最多记录 64 个投票变更题号，超限时重建。定时校准覆盖漏发通知。登录用户跨副本刷新时，通过投票索引读回本页最多 20 道题的最新票数和本人投票状态。每道题链接到详情，首页提供完整题库入口。[聚合 Actor #289](https://github.com/the-omega-institute/lean4human/issues/289)
 - 首页从同语言题库分别取第一道已证明题和已否证题，展示题名、标签与状态入口。待证榜为空时先读已结题示例。某类读取失败可单独重试，暂无示例的类别仍可浏览。[首页结果示例 #104](https://github.com/the-omega-institute/lean4human/issues/104)
 - 登录 NyxID 后，每个账号可为每道题投一票。用户可在首页或任何待验证命题的详情投票，包括热门榜外的命题。同源会话提交投票，并发和重试只计一次。两处刷新后均读回总票数和当前账号的投票状态。[详情投票 #246](https://github.com/the-omega-institute/lean4human/issues/246)
 - 草稿和已证明或已否证的题不能接收新投票。证明与否证继续以已验证的证据为准。[投票 #76](https://github.com/the-omega-institute/lean4human/issues/76)

@@ -4,6 +4,19 @@
 
 沿请求路径了解网页与 API 如何配合，再为自己的应用选择写入确认、状态恢复和查询方式。
 
+<a id="business-design"></a>
+
+## 本站 Redis 与业务设计
+
+**Lean4Human 的生产部署已启用托管 Redis。** API 通过 `REDIS_URL` 连接，按部署组织、Redis 逻辑库和 MongoDB 库名隔离统计。首次建站规格继承模板，只申请 MongoDB。核对运行中的站点可读生产验收记录，其中两个版本共观察到 258 次固定提交文件缓存命中。[首次创建规格](../infra/chrono-cd/src/release.rs) · [统计连接](../api/src/stats.rs) · [生产记录](https://github.com/the-omega-institute/lean4human/issues/722#issuecomment-7590841760)
+
+| 业务操作 | 成功回执与 Redis 的职责 | 故障与验收 |
+| --- | --- | --- |
+| 在副本 A 投票，在副本 B 看首页热门榜 | MongoDB 确认选票后通知统计变化。Redis 合并变更题号、协调刷新租约、保存带版本的榜单并通知各副本。个人选票按当前账号读取。 | 漏通知由 UTC 十分钟校准补回，Redis 失联期间从 MongoDB 刷新。三副本健康时，在另一副本十秒内读到新的排名。[协调器](../api/src/stats.rs) · [三副本验收](https://github.com/the-omega-institute/lean4human/issues/633) |
+| 另一副本再次读取 GitHub 固定提交的小文件 | 先匹配部署、App、安装、权限范围、仓库 ID、提交和路径，仅复用已核验的内容。首次成功填充保留一小时，读取与竞争填充维持原到期点。 | 热命中可省一次 GitHub GET。缓存丢失、过期或不可用时，同一授权范围的邮箱合并回源。以跨副本命中、原到期时间和权限变化分别验收。[读取实现与故障用例](../api/src/provisioning/file_reads.rs) |
+
+新业务按操作选择存储。需要回放的命令还应核对事件库的确认策略；启用业务 Redis 并不会自动选择 Redis Streams。[业务设计步骤与完整 DEMO](../.agents/skills/app-frameworks/SKILL.md)
+
 ## 运行时架构
 
 ```text
@@ -18,9 +31,7 @@ Browser
 |                               +-- Login and roles --> NyxID
 |                               +-- Grants and discussions --> MongoDB
 |                               +-- Signed proxy assertions
-|                                   +-- ReplayGuard (Kameo, per process)
-|                                       +-- EventStore --> MongoDB (default) or Redis Streams
-|                                       +-- StateStore --> MongoDB (snapshots)
+|                                   +-- Scoped assertion key --> Redis (AOF) or MongoDB
 |
 +-- Nyx Assistant SDK
     +-- Authorization --> NyxID
@@ -49,9 +60,9 @@ API 读取 `APP_CONFIG_PATH`（默认 `../app.config.json`）和部署环境，�
 
 ### ReplayGuard
 
-每个 API 进程按已配置的代理服务启动 ReplayGuard。同一签发方、受众和服务 ID 的三个 actor 打开同一条持久事件流。两个 actor 同时以相同版本追加事件时，chrono-kameo-es v0.5.1 会读取胜出的事件，在新状态上重新判断命令。同一份新断言只会有一个请求成功。重启的 actor 从共享快照和后续事件恢复。[actor 实现](../api/src/replay.rs) · [HTTP 与恢复测试](../api/tests/behavior.rs) · [订单示例](https://github.com/ChronoAIProject/chrono-kameo-es/blob/v0.5.1/examples/order.rs)
+签名、受众和时间校验通过后，API 在共享存储中原子领取该范围内的断言编号。不同编号可以并行领取。Redis 使用带到期时间的独立键和 AOF 确认。MongoDB 使用唯一键和多数派日志写入。副本重启后直接查询同一存储。旧事件流只在版本切换期间参与双重领取。[领取实现](../api/src/replay.rs) · [升级和回滚](../api/README.zh.md#断言状态恢复)
 
-各副本合计最多记录 10,000 个未过期的断言编号，一个用户用三份新断言发起请求会占三条。进程重启时先读最近的快照，再重放后续事件。[断言恢复、快照与日志清理](../api/README.zh.md#断言状态恢复) · [身份指南](identity.zh.md)
+每个密钥缓存保存一个不可变 JWKS 快照。仍有效的已知密钥直接参与验签。刷新者在独立互斥锁内访问公钥端点，其他缓存读者可继续取用当前快照。缓存满 300 秒须重新取得密钥，缺失密钥和获取失败受共享冷却期约束。[公钥缓存](../api/src/identity.rs)
 
 ### GitHub App 安装的额度与文件读取
 
@@ -74,14 +85,14 @@ API 读取 `APP_CONFIG_PATH`（默认 `../app.config.json`）和部署环境，�
 | 评论、账户设置、普通表单 | 直接条件更新 MongoDB | 数据库确认写入 | 按文档原子更新，按配置的写关注恢复 | MongoDB 复合索引 | 无状态 API 副本 |
 | 临时房间、单局辅助状态 | `Entity::memory()` | 内存状态更新完成 | 重启清空；同一实体由单个进程处理 | actor 内存 | 按房间或会话分配所有者 |
 | 单写者处理的有序更新 | `Entity::write_behind` 或 `Entity::write_behind_with_queue` + MongoDB 或 Redis 事件库 | 内存状态已更新，选定的队列已确认入队 | 各队列的恢复语义见下表，`flush()` 等待事件写入与消费确认 | 所有者内存或持久化投影 | 按独立业务流分片 |
-| 订单状态、一次性断言 | `Entity::open` + MongoDB | 预期版本追加已持久化，内存已更新 | 跨副本版本竞争时重新求值，可从快照与尾部恢复 | 权威状态或 MongoDB 索引 | 独立订单、租户或服务流 |
+| 订单状态变更 | `Entity::open` + MongoDB | 预期版本追加已持久化，内存已更新 | 跨副本版本竞争时重新求值，可从快照与尾部恢复 | 权威状态或 MongoDB 索引 | 独立订单、租户或服务流 |
 | 有顺序要求且选用 Redis 日志 | `Entity::open` + Redis Streams | 预期版本追加并取得配置的刷盘确认，内存已更新 | 快照存 MongoDB；故障切换要提升含已确认写入的副本 | 权威状态或独立读模型 | 多流并行，同一流保持有序 |
 | 可延迟的筛选、排序、分页 | 任一持久化事件组合 + `MongoProjection` | 写侧按所选模式确认，投影稍后可见 | 按版本更新查询文档，任务可重试和重建 | MongoDB 复合索引 | 独立读服务与投影消费者 |
 | 分词、相关性排序、多维聚合 | 任一持久化事件组合 + `ElasticsearchProjection` | 写侧按所选模式确认，索引刷新后可搜索 | 外部版本阻止迟到任务覆盖新文档 | Elasticsearch 索引 | 搜索节点、索引分片和投影消费者 |
 
 ### 异步写回队列
 
-每条异步写回流由一个写者负责。队列和 EventStore 独立选择，例如队列用 Redis Streams，事件用 MongoDB，快照也用 MongoDB。纯内存 actor 和持久化优先模式直接调用原有入口。模板的 ReplayGuard 要在多个副本之间确认断言只消费一次，因此使用持久化优先。
+每条异步写回流由一个写者负责。队列和 EventStore 独立选择，例如队列用 Redis Streams，事件用 MongoDB，快照也用 MongoDB。纯内存 actor 和持久化优先模式直接调用原有入口。
 
 ```text
 Entity.execute
@@ -110,7 +121,7 @@ Entity.execute
 
 **普通读写用 MongoDB。** 讨论、评论和 OAuth 授权只需要当前状态。模板直接按文档检查权限。发布回复时，MongoDB 确认条件更新命中目标话题后，API 才返回 HTTP 201。API 重启后，下一次请求仍从同一 MongoDB 集合读取话题和回复。流量增加时，负载均衡可把请求分给多个 API 副本，同时要核对查询计划、连接数和数据库容量。[讨论空间与存储](../api/README.zh.md#讨论空间)
 
-**需要命令顺序或历史恢复时用 Kameo 事件溯源。** ReplayGuard 记录已经消费的一次性断言。订单系统可以每个订单一条流，不同订单交给不同 worker 并行处理。同一条热点流的写入仍要串行。模板的 ReplayGuard 按签发方、受众和服务共享流，单纯增加 API 副本无法提高这条流的写入上限。
+**需要命令顺序或历史恢复时用 Kameo 事件溯源。** 订单系统可以每个订单一条流，不同订单交给不同 worker 并行处理。同一条流的写入保持有序。
 
 ### 公开统计的写入与发布
 
@@ -120,18 +131,20 @@ chrono-kameo-es 的三节点示例通过 Redis Pub/Sub 发送在线通知，并�
 
 | 数据与读者 | 计算与更新 |
 | --- | --- |
-| 首页热门待证题 | MongoDB 对账号和题号的唯一索引负责计票。单批至多 64 个不同题号可按实际票数更新前 20 名，包含原先未入榜的题。批次超过上限、题目资格变化或基线缺失时重建。浏览器按当前语言和身份重读；通知触发的 HTTP 请求可以从任一副本读取 Redis 最新结果，再为当前用户查询其个人选票。 |
+| 首页热门待证题 | MongoDB 对账号和题号的唯一索引负责计票。单批至多 64 个不同题号可按实际票数更新前 20 名，包含原先未入榜的题。批次超过上限、题目资格变化或基线缺失时重建。每张选票的题内唯一序号与选票同时写入，按索引取最大序号得到总数。旧选票按缺序号索引补号。Redis 的构建租约与已发布值分别读取，其他副本可在下一轮构建期间安装上一轮结果。 |
 | 贡献榜与最近首解 | 首解归属和分类取自已发布题目与核验回执。按完整来源排序后发布分类前 100、总榜、三项焦点及总计。HTTP 和 WebSocket 共享本机已序列化结果。 |
 | 首页与故事页账本 | 租约持有者在 MongoDB 的 `catalogSnapshots` 文档中一起发布五项计数、源读取时间和发布序号。同一十分钟窗口可以发布多次。HTTP 按主键读取已提交值，各副本可以转发同一份快照。 |
-| 标签与学科 | 发布、撤题和编辑元数据会唤醒各副本的目录 actor。每次查询按语言、已选项和别名筛选本机目录。 |
+| 标签与学科 | 发布、撤题和编辑元数据会唤醒各副本的目录 actor。后台计算保留上一份已完成的目录，查询按语言、已选项和别名筛选。 |
 
 订阅中断后，副本在重连时重新同步。每个 UTC 十分钟窗口还会校准，覆盖数据库已提交而通知未发出的中断。失败时保留最近成功值，首次取得结果前返回 503。Redis 清空后可以从 MongoDB 重建；未配置 Redis 的部署保留各 actor 原有刷新路径。[协调器](../api/src/stats.rs) · [Redis 存储与通知](../api/src/stats_redis.rs) · [三副本交付与验收](https://github.com/the-omega-institute/lean4human/issues/633)
 
 每道已发布的题目最多贡献一分。门户核对题仓受保护 main 的第一父提交历史、原 PR 作者和当前目标的证明或否证回执，把首解的回执 ID 与合入提交固定在题目上。题目详情用这份记录展示作者、PR 和合入提交。匿名接口 `GET /api/v1/leaderboard` 按这份记录的 GitHub 数字 ID 汇总题数，并依原文表述标签给首解分类。每份公开快照从全部贡献者中分别选出原文已证（`formalizations`）和猜想或开放问题（`openResolutions`）的正分前 100 人。页面读取同一快照中的两份榜单。v1 响应同时保留原有的总榜字段 `entries`。通过验证的后续解答仍可在个人贡献和题目验证历史中查看。[计分规格](../spec/catalog.zh.md#按被接纳的首解题数比较贡献者)
 
-`proofProblems` 与 `proofRecords` 保存首解事实。应用用 chrono-kameo-es v0.5.1 的 `MongoProjection` 按题号写入可重建的平面集合 `honorsAcceptedSolutions`。启动后在后台创建索引并回填，核对首解或编辑已就绪命题时更新一题。失效条目移除首解字段并保留修订号，避免迟到写入恢复旧首解。Actor 优先读取经过多数读时间戳确认的投影，时间戳变化或不可取得时用两张源表的平面查询重新核验。
+`proofProblems` 与 `proofRecords` 保存首解事实。应用用 chrono-kameo-es v0.5.1 的 `MongoProjection` 按题号写入 `honorsAcceptedSolutions`。榜单刷新和作者查询在读取物化行前后核对集合内的修订记录。一次读取须落在同一个已完成的版本内。投票、登录和租约续期可以与读取同时进行。
 
-榜单的 HTTP 与 WebSocket 共用 Actor 已序列化的内存结果。贡献者档案用覆盖索引检查时间戳，只为当页读取文献详情。个人荣耀在证明和论文查询结束后再核对 GitHub 绑定。命题账本保留 `catalogSnapshots` 单发布者租约，在 Rust 里对平面结果计数。HTTP 监听及健康检查与索引和回填独立运行。
+完整重建从源表读取全部已接纳首解，按新版本写入。重建的版本是可读行的下界。接受首解、更正作者、撤题或编辑已就绪题目的元数据后，应用按题更新。写入中的版本、未完成的重建和上个 UTC 十分钟窗口的版本都会让读者转向源表。后台按窗口从源数据校准，恢复中断的写入和漏发的通知。失效行保留修订号，迟到的写者无法覆盖较新的行。[投影与恢复](../api/src/honors_projection.rs)
+
+榜单的 HTTP 与 WebSocket 共用已发布快照。公开档案与个人荣耀共用按 GitHub 数字 ID 索引的进程内缓存。不同作者可以并发查库。命中的条目必须仍在有效期内并匹配当前投影版本。缓存逐条淘汰，零公开首解的查询不占槽。公开页按请求页补充文献详情。个人荣耀在证明和论文查询结束后再核对 GitHub 绑定。命题账本保留 `catalogSnapshots` 单发布者租约，在 Rust 里对平面结果计数。HTTP 监听及健康检查与索引和回填独立运行。
 
 ### 哪些页面订阅 WebSocket
 
@@ -139,10 +152,10 @@ chrono-kameo-es 的三节点示例通过 Redis Pub/Sub 发送在线通知，并�
 | --- | --- | --- |
 | 贡献榜 | `/api/v1/leaderboard/live` 推送最近成功的完整榜单，以及 actor 此后发布的榜单。 | 数据公开；两份分类榜共用一次计算和时间。 |
 | 首页、故事页的命题账本 | `/api/v1/problems/overview/live` 推送 MongoDB 已发布的完整统计。 | 胜出的租约持有者发布，每个副本向本地连接转发已确认的结果。 |
-| 首页热门待证题 | `/api/v1/problems/hot/live` 发出更新通知，页面用当前语言及账号重读 `GET /api/v1/problems/hot`。 | 通知只表示榜单可能已变。标题、票数和本人的 `voted` 由原查询提供。各副本在安装发布快照后通知读者。 |
+| 首页热门待证题 | `/api/v1/problems/hot/live` 按请求语言直接推送最近一次公开前 20 名。每条连接在五秒内合并多次变化。 | 本人的 `voted` 来自当前会话的 HTTP 读取和投票回执。浏览器分散重连和回退请求时间。三个实时端点在每个副本共用 4096 个连接名额，断开即归还。 |
 | 标签、学科筛选和题库分页 | 打开或更改筛选时读取 HTTP。 | 结果依赖语言、所选项及游标，后台刷新可供下一次查询使用。 |
 | 论文轮次与执行、讨论、个人贡献和服务授权 | 页面按操作和身份读取 HTTP。 | 论文工作者会更新持久状态，详情按读者权限呈现；私有讨论和授权在读取时核对当前主体。 |
-| 断言去重、仓库供应和论文任务分配 actor | 后台完成工作，通过对应业务对象查询结果。 | 内部消息供执行者使用，其中包含租约、身份或任务数据。 |
+| 仓库供应和论文任务分配 actor | 后台完成工作，通过对应业务对象查询结果。 | 内部消息供执行者使用，其中包含租约、身份或任务数据。 |
 
 快照适合允许跳过中间版本的页面。连接恢复时重新取得当前值，更新失败时保留上次成功的数据及时间；浏览器在实时链路不可用时可以走原 HTTP 读路径。订阅数量不会改变后台生成快照的频率。[产品验收](../spec/catalog.zh.md) · [项目路线图 #453](https://github.com/the-omega-institute/lean4human/issues/453)
 

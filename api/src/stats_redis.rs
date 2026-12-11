@@ -159,39 +159,49 @@ redis.call('PUBLISH', ARGV[4], ARGV[5])
 return 1
 "#;
 
+// verus-boundary a457419fe3ce4bf32bbc5262bcb85601fcbc84addf209330d826472b7d4ba028 Opens the configured Redis TLS client and builds a bounded, lazy connection manager shared by the site's Redis consumers.
+pub(crate) fn redis_connection(
+    url: &str,
+    ca_file: Option<&str>,
+    timeout: Duration,
+) -> RedisResult<(Client, ConnectionManager)> {
+    let client = match ca_file {
+        Some(path) => Client::build_with_tls(
+            url,
+            redis::TlsCertificates {
+                client_tls: None,
+                root_cert: Some(std::fs::read(path)?),
+            },
+        )?,
+        None => Client::open(url)?,
+    };
+    if matches!(
+        client.get_connection_info().addr(),
+        redis::ConnectionAddr::TcpTls { insecure: true, .. }
+    ) {
+        return Err((
+            redis::ErrorKind::InvalidClientConfig,
+            "Redis TLS certificate verification is required",
+        )
+            .into());
+    }
+    let config = ConnectionManagerConfig::new()
+        .set_connection_timeout(Some(timeout))
+        .set_response_timeout(Some(timeout))
+        .set_number_of_retries(0);
+    let commands = ConnectionManager::new_lazy_with_config(client.clone(), config)?;
+    Ok((client, commands))
+}
+
 impl SiteRedis {
-    // verus-boundary 8ac887d0fb097b80a31e6ce459aedfb1191f657ae541f1a7e9b818e9a0765cb7 Construct the namespaced Redis client and connection manager with bounded network deadlines.
+    // verus-boundary 0475d9a3762c53a7f4e4241c2a1bc1a73c2552ab957e7be248f25751dbf6e819 Construct the namespaced Redis client and connection manager with bounded network deadlines.
     pub(crate) fn new(url: &str, database: &str, ca_file: Option<&str>) -> RedisResult<Self> {
-        let client = match ca_file {
-            Some(path) => Client::build_with_tls(
-                url,
-                redis::TlsCertificates {
-                    client_tls: None,
-                    root_cert: Some(std::fs::read(path)?),
-                },
-            )?,
-            None => Client::open(url)?,
-        };
-        if matches!(
-            client.get_connection_info().addr(),
-            redis::ConnectionAddr::TcpTls { insecure: true, .. }
-        ) {
-            return Err((
-                redis::ErrorKind::InvalidClientConfig,
-                "Redis TLS certificate verification is required",
-            )
-                .into());
-        }
+        let (client, commands) = redis_connection(url, ca_file, COMMAND_TIMEOUT)?;
         let index = client.get_connection_info().redis_settings().db();
         // Redis logical databases share Pub/Sub. Include both databases in the
         // channel and use a cluster hash tag to keep a feed's two keys together.
         let name = URL_SAFE_NO_PAD.encode(database);
         let channel = format!("lean4human:stats:v1:{{{index}:{name}}}");
-        let config = ConnectionManagerConfig::new()
-            .set_connection_timeout(Some(COMMAND_TIMEOUT))
-            .set_response_timeout(Some(COMMAND_TIMEOUT))
-            .set_number_of_retries(0);
-        let commands = ConnectionManager::new_lazy_with_config(client.clone(), config)?;
         Ok(Self {
             client,
             commands,

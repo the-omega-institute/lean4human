@@ -209,6 +209,20 @@ pub fn checker_allowed(
     }
 }
 
+/// A list observation can only exempt an identified first solver's own open main PR.
+#[cfg_attr(verus_keep_ghost, verus_spec(skip => ensures skip ==
+    (number > 0 && same_repo && open_main && author > 0 && author == owner),
+))]
+pub fn listed_owner_pull(
+    number: u64,
+    same_repo: bool,
+    open_main: bool,
+    author: u64,
+    owner: u64,
+) -> bool {
+    number > 0 && same_repo && open_main && author > 0 && author == owner
+}
+
 pub struct Collaborator {
     pub same_user: bool,
     pub write_access: bool,
@@ -242,6 +256,24 @@ pub fn update_access(first_author: bool, observation: Option<Collaborator>) -> U
         Some(p) if p.same_user && p.read_access => UpdateAccess::Denied,
         Some(_) => UpdateAccess::Unverified,
     }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(direct =>
+    ensures direct <==> matches_head && base_is_parent,
+))]
+pub fn direct_merge_ancestry(matches_head: bool, base_is_parent: bool) -> bool {
+    matches_head && base_is_parent
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(reuse =>
+    ensures reuse <==> (observed_repository matches Some(id) && id == repository) && same_sha,
+))]
+pub fn reuse_merge_commit(
+    repository: u64,
+    observed_repository: Option<u64>,
+    same_sha: bool,
+) -> bool {
+    matches!(observed_repository, Some(id) if id == repository) && same_sha
 }
 
 pub struct MergeTree {

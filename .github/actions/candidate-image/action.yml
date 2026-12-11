@@ -32,14 +32,6 @@ runs:
         fi
         args=()
         if [[ "$SERVICE" == web ]]; then args+=(--build-arg "SOURCE_REPOSITORY=$GITHUB_REPOSITORY"); fi
-        if [[ "$SERVICE" == api ]]; then
-          # API inputs from the verified production build c1accbdfa7e298d06d7494fba2e6244f0974bfa7.
-          inputs=(.dockerignore api/Dockerfile api/Cargo.toml api/Cargo.lock api/config/app.toml api/src app.config.json locales.json)
-          tree=$(git ls-tree HEAD -- "${inputs[@]}" | sha256sum)
-          if [[ "${tree%% *}" == e63b0a3d0fb7002741260e89cb5b5a439592e5d61d501efef05628a3e26a613b ]]; then
-            args+=(--label org.lean4human.replay-format=legacy-v1)
-          fi
-        fi
         docker build --platform linux/amd64 --provenance=false "${args[@]}" \
           --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
           -f "$SERVICE/Dockerfile" -t "$image" .

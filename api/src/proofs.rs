@@ -1692,7 +1692,7 @@ fn replayable_merge_lock(
     .then_some(id)
 }
 
-// verus-boundary 0ea0b3caab2e0cf8769032a719c3a4b39958822c77b2070b84328bd2faf8f23c Acquires a MongoDB merge lock, checks protected GitHub state, sends the guarded merge and records its observed landing.
+// verus-boundary 854324738224682baa71e3f2dcc3267a8ef020ca087d076050f7bde15bec9803 Acquires a MongoDB merge lock, checks protected GitHub state, sends the guarded merge and records its observed landing.
 async fn land_verified_attempt(
     app: &App,
     attempt: &receipt::Attempt<'_>,
@@ -1753,7 +1753,7 @@ async fn land_verified_attempt(
         .await
         .map_err(readback_error)?;
     let landed = attempt
-        .landed_merge(access, &evidence, &pull)
+        .landed_merge(access, &evidence, &pull, None)
         .await
         .map_err(readback_error)?;
     let lock_matches = active.is_some_and(|lock| {
@@ -1806,7 +1806,7 @@ async fn land_verified_attempt(
     };
     // Complete provider preflight before claiming the one outstanding merge write.
     // The strict base rule and the head SHA on the PUT still bind the prepared request.
-    attempt
+    let checked = attempt
         .current_merge_candidate(
             app,
             access,
@@ -1886,7 +1886,7 @@ async fn land_verified_attempt(
         .await
         .map_err(|_| MERGE_UNKNOWN)?;
     let merge_commit_sha = attempt
-        .landed_merge(access, &evidence, &final_pull)
+        .landed_merge(access, &evidence, &final_pull, Some(checked))
         .await
         .map_err(|_| MERGE_UNKNOWN)?
         .ok_or_else(|| rejection.map_or(MERGE_UNKNOWN, merge_check_error))?;
@@ -2954,11 +2954,11 @@ async fn project_problems(
     resolve_catalog(store, problems, Vec::new()).await
 }
 
-// verus-boundary 589a40dadc151dbd17485d183ec5c64cb59cc6063f1b5ca71affbc0787e7577e Reads the author's receipts and relevant MongoDB problems and resolves their frozen catalog bindings.
+// verus-boundary 42bce3a716c279fb867b648914d44fbabf413bb3b8833dcfdcd28806f4971317 Reads the author's receipts and relevant MongoDB problems and resolves their frozen catalog bindings.
 pub(crate) async fn author_catalog(
     store: &store::Store,
     author: &str,
-    stamp: Option<mongodb::bson::Timestamp>,
+    stamp: Option<honors_projection::ProjectionStamp>,
 ) -> Result<(Vec<Arc<ProjectionReceipt>>, Vec<CatalogRow>)> {
     let records = flat_find(
         &store.durable_collection(store::PROOF_RECORDS),

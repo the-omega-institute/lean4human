@@ -1608,12 +1608,12 @@ async fn shared_stats_decision_and_first_solution_reach_remote_readers() {
     );
     let mut ledger = b.subscribe("/api/v1/problems/overview/live").await;
     let mut board = c.subscribe("/api/v1/leaderboard/live").await;
-    let mut hot = c.subscribe("/api/v1/problems/hot/live").await;
+    let mut hot = c.subscribe("/api/v1/problems/hot/live?locale=en").await;
     visible(Instant::now(), "initial proof views", async {
         tokio::join!(
             snapshot(&mut ledger, |v| v["unprovedProblems"] == 1),
             snapshot(&mut board, |v| v["entries"] == json!([])),
-            hot_read(&mut hot, &c, "en", |rows| rows
+            hot_read(&mut hot, |rows| rows
                 .iter()
                 .any(|p| p["problemId"] == CANONICAL_ID))
         );
@@ -1646,7 +1646,7 @@ async fn shared_stats_decision_and_first_solution_reach_remote_readers() {
         visible(
             committed,
             "proof -> hot C",
-            hot_read(&mut hot, &c, "en", |r| r.is_empty())
+            hot_read(&mut hot, |r| r.is_empty())
         )
     );
     let accepted = receipt::FirstSolution {

@@ -59,6 +59,12 @@ pub(crate) fn settings() -> crate::Settings {
     .into()
 }
 
+pub(crate) fn github_at(origin: url::Url) -> github::GitHub {
+    let mut github = github::GitHub::new(&settings()).unwrap().unwrap();
+    github.origin = origin;
+    github
+}
+
 #[derive(Default)]
 pub(crate) struct Gate {
     pub(crate) submitted: Notify,
@@ -121,6 +127,7 @@ pub(crate) struct Mock {
     initial_homepage: Option<&'static str>,
     lose_homepage_response: bool,
     hooks_denied: bool,
+    hook_list_pages: Vec<u32>,
     hook_create_calls: u32,
     hook_patch_calls: u32,
     hook: Option<Value>,
@@ -614,10 +621,34 @@ pub(crate) async fn mock_github(
         }
         ("GET", p) if p == format!("/repos/lean4human/{name}/hooks") => {
             assert!(auth.strip_prefix("Bearer ") == Some(HOOK_TOKEN.as_str()));
-            let mut hooks = vec![json!({
+            let other = json!({
                 "id": 78, "name": "web", "active": true, "events": ["workflow_run"],
                 "config": {"url": format!("{PORTAL}/api/github/webhook"), "content_type": "json"}
-            })];
+            });
+            let mut hooks = vec![other.clone()];
+            if mock.lose_hook_response {
+                let params =
+                    url::form_urlencoded::parse(request_query.as_deref().unwrap().as_bytes())
+                        .into_owned()
+                        .collect::<std::collections::HashMap<_, _>>();
+                assert_eq!(params["per_page"], "100");
+                let page = params["page"].parse::<u32>().unwrap();
+                mock.hook_list_pages.push(page);
+                let link = match page {
+                    1 => "</hooks?page=2>; rel=\"next\"",
+                    2 => {
+                        hooks.extend(mock.hook.clone());
+                        "</hooks?page=1>; rel=\"prev\""
+                    }
+                    _ => panic!("unexpected hooks page {page}"),
+                };
+                while hooks.len() < 100 {
+                    let mut filler = other.clone();
+                    filler["id"] = json!(1000 * page + hooks.len() as u32);
+                    hooks.push(filler);
+                }
+                return ([("link", link)], Json(hooks)).into_response();
+            }
             hooks.extend(mock.hook.clone());
             Json(hooks).into_response()
         }
@@ -897,6 +928,7 @@ async fn hook_failure_holds_target_handoff_and_lost_response_recovers_same_hook(
         let mock = fixture.mock.lock().await;
         assert_eq!(mock.hook_create_calls, 1);
         assert_eq!(mock.hook_patch_calls, 1);
+        assert_eq!(mock.hook_list_pages, [1, 2, 1, 2, 1, 2]);
     }
 
     fixture
