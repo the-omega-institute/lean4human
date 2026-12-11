@@ -519,7 +519,7 @@ pub(super) async fn read_review_workspace(
     .await
 }
 
-// verus-boundary 661069ebb4fd24995f5ec9d87291bf35cbba4da2c200148d3b8765436a071177 Reconciles pinned template files, submits the preparation CAS and verifies its observed commit and publication contents.
+// verus-boundary 71ce94ffed7d43f5971ccd72f4462c8e18191255c3e8bd1be2f90b80cfec241d Reconciles pinned template files, submits the preparation CAS and verifies its observed commit and publication contents.
 pub(super) async fn initialize(
     session: &Session<'_>,
     repository: &Repository,
@@ -620,17 +620,17 @@ pub(super) async fn initialize(
     if frozen.target_registration.is_some() {
         inputs.push((TARGET_LEAN, lean.as_bytes()));
     }
-    additions.extend(
-        publication_additions(
-            reader,
-            repository,
-            verified,
-            &parent,
-            &inputs,
-            &original_guide,
-        )
-        .await?,
-    );
+    let (files, prepared_filemap) = publication_additions(
+        reader,
+        repository,
+        verified,
+        &parent,
+        &inputs,
+        &original_guide,
+        None,
+    )
+    .await?;
+    additions.extend(files);
     if additions.is_empty() {
         return Ok(Workspace {
             publication_commit: saved_publication.unwrap_or(&parent.sha).to_owned(),
@@ -672,9 +672,10 @@ pub(super) async fn initialize(
         &commit,
         &inputs,
         &original_guide,
+        prepared_filemap.as_deref(),
     )
     .await
-    .and_then(|additions| require(additions.is_empty(), WORKSPACE))
+    .and_then(|(additions, _)| require(additions.is_empty(), WORKSPACE))
     .inspect_err(|_| log_failure("publication_readback"))?;
     Ok(Workspace {
         publication_commit: saved_publication.unwrap_or(&created).to_owned(),
@@ -1230,7 +1231,7 @@ async fn git_tree(
     Ok(tree)
 }
 
-// verus-boundary 78e323fe6188e5d8b558ea47cf1c962cc710ada960b2e38e48871de78a63500e Computes GitHub file additions against the current and initial trees, preserving existing registered files.
+// verus-boundary 021ce8cae9ff5b5299b6a51eb5febcbd68b13562c8f303997d9a6d3e19b568e6 Computes GitHub file additions against the current and initial trees, preserving existing registered files.
 async fn publication_additions(
     session: &ReadSession<'_>,
     repository: &Repository,
@@ -1238,7 +1239,8 @@ async fn publication_additions(
     head: &Commit,
     inputs: &[(&str, &[u8])],
     original_guide: &[u8],
-) -> Result<Vec<Value>, Failure> {
+    prepared_filemap: Option<&str>,
+) -> Result<(Vec<Value>, Option<String>), Failure> {
     let tree = git_tree(session, repository, &head.commit.tree.sha).await?;
     if head.sha == verified.initial_commit_sha {
         require(
@@ -1261,19 +1263,26 @@ async fn publication_additions(
             additions.push(addition(path, expected));
         }
     }
-    if tree.regular_blob_oid(FILEMAP)?.is_some() {
+    if let Some(oid) = tree.regular_blob_oid(FILEMAP)? {
+        // A regular blob with the prepared OID already contains the registered paths.
+        if prepared_filemap == Some(oid) {
+            return Ok((additions, Some(oid.to_owned())));
+        }
         let current = file(session, repository, FILEMAP, &head.sha).await?;
         if let Some(updated) = register_publication(
             &current,
             inputs.iter().any(|(path, _)| *path == TARGET_LEAN),
         )? {
             additions.push(addition(FILEMAP, updated.as_bytes()));
+            return Ok((additions, Some(git_blob_oid(updated.as_bytes()))));
         }
-    } else if tree.sha != verified.initial_tree_sha {
+        return Ok((additions, Some(git_blob_oid(&current))));
+    }
+    if tree.sha != verified.initial_tree_sha {
         let initial = git_tree(session, repository, &verified.initial_tree_sha).await?;
         require(initial.regular_blob_oid(FILEMAP)?.is_none(), WORKSPACE)?;
     }
-    Ok(additions)
+    Ok((additions, None))
 }
 
 #[derive(Deserialize)]
