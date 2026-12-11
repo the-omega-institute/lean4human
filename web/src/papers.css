@@ -1,4 +1,7 @@
-.papers-page { max-width: 62rem; padding-block: 3rem 5rem; overflow-wrap: anywhere; }
+.papers-page {
+  --paper-list-title-size: clamp(1rem, 2vw, 1.125rem);
+  max-width: 62rem; padding-block: 3rem 5rem; overflow-wrap: anywhere;
+}
 .papers-page h1 { font-size: clamp(2rem, 5vw, 3.2rem); line-height: 1.15; }
 .papers-page section, .papers-page details { margin-block: 1.6rem; }
 .papers-page summary, .papers-page button { cursor: pointer; }
@@ -16,7 +19,7 @@
 }
 .paper-record > svg { color: var(--text-accent); margin-block-start: .2rem; }
 .paper-record-text { display: grid; gap: .5rem; }
-.paper-record-title { font: 600 clamp(1.05rem, 2vw, 1.32rem)/1.38 var(--heading-font); text-wrap: pretty; }
+.paper-record-title { font: 600 var(--paper-list-title-size)/1.38 var(--heading-font); text-wrap: pretty; }
 .paper-record:hover .paper-record-title, .paper-record:focus-visible .paper-record-title { text-decoration: underline; text-underline-offset: .2em; }
 .paper-record-meta { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem 1rem; font-size: .875rem; color: var(--muted); }
 .paper-catalog-intro { color: var(--muted); }
@@ -47,7 +50,7 @@
 .paper-entry-links { display: flex; align-items: center; flex-wrap: wrap; gap: 0 1.15rem; }
 .paper-entry-links a { display: inline-flex; align-items: center; gap: .45rem; min-height: 44px; font-size: .9rem; }
 .paper-skill-panel { scroll-margin-block-start: 5rem; }
-.paper-catalog-heading h1 { margin: 0; }
+.paper-catalog-heading h1 { margin: 0; font-size: clamp(1.5rem, 3vw, 1.875rem); }
 .paper-catalog-actions { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr)); gap: 1rem; }
 .papers-page .paper-skill-panel { min-width: 0; margin: 0; padding: 1rem; border: 1px solid var(--line); border-radius: .5rem; background: var(--panel); }
 .paper-skill-panel h2 { font: 650 1.125rem/1.4 var(--heading-font); }
@@ -232,7 +235,7 @@
   padding-block: 1.15rem; border-bottom: 1px solid var(--line);
 }
 .work-list .work-title {
-  color: var(--fg); font: 500 clamp(1.1rem, 1.7vw, 1.32rem)/1.48 Georgia, 'Songti SC', 'Noto Serif CJK SC', serif;
+  color: var(--fg); font: 500 var(--paper-list-title-size)/1.48 Georgia, 'Songti SC', 'Noto Serif CJK SC', serif;
   text-decoration: none;
 }
 .work-list .work-title:is(:hover, :focus-visible) { text-decoration: underline; text-underline-offset: .2em; }
