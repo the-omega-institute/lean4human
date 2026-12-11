@@ -283,12 +283,61 @@ test('repairs scale drift with unchanged images and verifies cluster and spec in
   await assert.rejects(deploy(options, manifest, transport([[200, applied], [200, status], [200, lost]])), /replicas/);
 });
 
+test('API autoscaling survives image replacement, retry and generation verification', async () => {
+  const latest = structuredClone(applied);
+  const api = latest.spec.services['demo-api'];
+  delete api.replicas;
+  api.autoscaling = { min_replicas: 2, max_replicas: 5, cpu_utilization: 60 };
+  api.resources = { cpu_request: '125m', cpu_limit: '500m' };
+  const before = structuredClone(latest);
+  before.generation--;
+  const previous = 'sha256:' + 'c'.repeat(64);
+  Object.assign(before.spec.services['demo-api'], { image: 'ghcr.io/org/demo-api@' + previous, image_digest: previous });
+  const live = structuredClone(status);
+  const service = live.services['demo-api'];
+  service.autoscaler = { found: true, min_replicas: 2, max_replicas: 5, current_replicas: 2, desired_replicas: 2, cpu_utilization: 35 };
+  Object.assign(service, { ready: 2, updated: 2, replicas: 2, pods: service.pods.slice(0, 2) });
+  const update = transport([[200, before], [200, latest], [200, live], [200, latest]]);
+  assert.equal((await deploy(options, manifest, update)).status, 'ready');
+  const written = JSON.parse(update.calls[1].body).services['demo-api'];
+  assert.equal(written.replicas, undefined);
+  assert.deepEqual(written.autoscaling, api.autoscaling);
+  assert.deepEqual(written.resources, api.resources);
+  for (const mode of [options, { ...options, verifyGeneration: String(latest.generation) }]) {
+    const retry = transport([[200, latest], [200, live], [200, latest]]);
+    assert.equal((await deploy(mode, manifest, retry)).generation, latest.generation);
+    assert.deepEqual(retry.calls.map(c => c.method), ['GET', 'GET', 'GET']);
+  }
+  for (const change of [{ autoscaling: null, replicas: 3 }, { autoscaling: { ...api.autoscaling, cpu_utilization: 70 } }, { resources: {} }]) {
+    const drift = structuredClone(latest);
+    Object.assign(drift.spec.services['demo-api'], change);
+    await assert.rejects(deploy(options, manifest, transport([[200, latest], [200, live], [200, drift]])), /capacity/);
+  }
+  for (const delta of [null, { found: false }, { engine: 'keda' }, { max_replicas: 4 }, { desired_replicas: 1 },
+    { desired_replicas: 6 }, { desired_replicas: 2.5 }, { desired_replicas: 3 }]) {
+    const wrong = structuredClone(live);
+    const observed = wrong.services['demo-api'];
+    observed.autoscaler = delta && { ...observed.autoscaler, ...delta };
+    await assert.rejects(deploy(options, manifest, transport([[200, latest], [200, wrong], [200, latest]])), /autoscaler|replicas/);
+  }
+  const stale = structuredClone(live);
+  stale.services['demo-api'].pods[0].app_container.image_id = previous;
+  await assert.rejects(deploy(options, manifest, transport([[200, latest], [200, stale], [200, latest]])), /replicas/);
+});
+
 test('uses only the API image to bridge a known legacy deployment, then verifies old assertions expired', async () => {
   const old = structuredClone(applied);
   const api = old.spec.services['demo-api'];
   api.image_digest = legacyReplayDigests[0];
   api.image = 'ghcr.io/org/demo-api@' + api.image_digest;
   api.env = { CUSTOM: 'retained' };
+  const autoscaledLegacy = structuredClone(old);
+  delete autoscaledLegacy.spec.services['demo-api'].replicas;
+  autoscaledLegacy.spec.services['demo-api'].autoscaling = { min_replicas: 2, max_replicas: 5, cpu_utilization: 60 };
+  const rejected = transport([[200, autoscaledLegacy]]);
+  await assert.rejects(deploy(options, manifest, rejected), /fixed replica count/);
+  assert.deepEqual(rejected.calls.map(c => c.method), ['GET']);
+
   const bridge = structuredClone(old);
   bridge.generation++;
   bridge.spec.services['demo-api'].image_digest = bridgeReplayDigest;

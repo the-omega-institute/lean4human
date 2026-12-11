@@ -13,17 +13,17 @@ Open the successful run’s **Summary**. Run its first command block to sign in 
 ## Create or update the deployment
 
 - **First deployment.** Run the Summary’s create command (**首次创建**). It sends the full `app.json` with `PUT` and `If-Match:0`. The manifest requests managed MongoDB. chrono-cd creates the project with its first app.
-- **Existing app.** Run **Publish Nyx app** with the same `project`, `app` and `org_id`. In the new run’s Summary, use the image and replica update command. It sends `images.patch.json` with `PATCH` to set the two service images and request two web replicas and three API replicas. [Updates and rollback](../infra/chrono-cd/README.md#updates-and-recovery)
+- **Existing app.** Run **Publish Nyx app** with the same `project`, `app` and `org_id`. In the new run’s Summary, use the image update command. Its `PATCH` sets both images and two fixed web replicas, and preserves the current API capacity settings. [Updates and rollback](../infra/chrono-cd/README.md#updates-and-recovery)
 
 ## Verify the running app
 
 If this checkout has a local resource inventory, find `lean4human/local-resources.md` in the directory returned by `git rev-parse --path-format=absolute --git-common-dir`.
 
-Open the `url` from the create or update response. Run the Summary’s status command and check for `phase: ready`, two ready web replicas and three ready API replicas and `route.serving: true`. Compare the running image digests in `pods[].app_container.image_id` with `images.patch.json`. Open `/api/app` on the same origin and check the published `name`, `layout` and `theme`.
+Open the `url` from the create or update response. Run the Summary’s status command and check for `phase: ready`, two ready web replicas, the configured API target (fixed replicas or the autoscaler’s desired count), and `route.serving: true`. Compare the running image digests in `pods[].app_container.image_id` with `images.patch.json`. Open `/api/app` on the same origin and check the published `name`, `layout` and `theme`.
 
 ## Deploy on merge
 
-Both environments use the project and app `apps/lean4human`. The `main` branch uses `CD_ORG` for production. The `dev` branch uses `STAGING_CD_ORG` for staging. Restrict each GitHub environment to its branch and store its own scoped `CHRONO_CD_API_KEY` there. Each app has two web replicas, three API replicas and its own MongoDB database. [Production](https://lean4human.org) · [Staging](https://lean4human-lean4human-staging.apps.nyxid.ai)
+Both environments use the project and app `apps/lean4human`. The `main` branch uses `CD_ORG` for production. The `dev` branch uses `STAGING_CD_ORG` for staging. Restrict each GitHub environment to its branch and store its own scoped `CHRONO_CD_API_KEY` there. Each app starts with two web replicas, three API replicas and its own MongoDB database. Once CPU autoscaling is enabled on the API, its controller chooses the replica count within the configured range. [Production](https://lean4human.org) · [Staging](https://lean4human-lean4human-staging.apps.nyxid.ai)
 
 ### From requirements to staging
 
@@ -33,7 +33,7 @@ Both environments use the project and app `apps/lean4human`. The `main` branch u
 
 ### Promote from staging to production
 
-1. Open the **Publish Nyx app** run for the merged dev revision. The deploy job verifies the serving route, two web replicas, three API replicas and their image digests. It then opens the HTTPS origin returned by the rollout and reads the home page, `/api/app` and the public thread list. A job that completes these checks uploads `staging-verified`.
+1. Open the **Publish Nyx app** run for the merged dev revision. The deploy job verifies the serving route, two web replicas, the API target for the current capacity policy and the running image digests. It then opens the HTTPS origin returned by the rollout and reads the home page, `/api/app` and the public thread list. A job that completes these checks uploads `staging-verified`.
 2. Merge the verified dev revision into main by PR. The production workflow reads the verification artifact from a successful staging deployment on dev in this repository and checks the source commit, tree, run and attempt. Identical trees qualify. A staged ancestor also qualifies if the registered FILEMAP comparison of the two revisions reports no changes to web, API or deployment inputs. Production deploys the same two GHCR digests using its own organization and the current generation, then verifies the running production replicas and images. Close each sub-issue and the roadmap when its acceptance criteria have been verified.
 3. For a pending rollout, retain the original run, generation and manifest. Once the platform reports completion, follow the [read-only verification instructions](../infra/chrono-cd/README.md) for that generation. The promotion artifact expires after seven days. Within GitHub’s rerun window, rerun all jobs on the corresponding dev push to renew verification, then rerun the main promotion. If the old run is beyond that window, use **Publish Nyx app → Run workflow** on dev with the configured staging project, app and organization, candidate and base. Once verified, select main and the configured production destination to run the same promotion check. For a production rollback, stage and verify the desired version before promoting it.
 
