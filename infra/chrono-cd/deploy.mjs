@@ -6,23 +6,8 @@ import { deploymentTarget, imageSpecs, manifestDigests } from './release.mjs';
 import { appIdentity, integer, policy } from './policy.mjs';
 
 const proxy = 'https://api.nyxid.ai/api/v1/proxy/s/chrono-cd/';
-// Give the cluster one propagation window before the single status read. A slow rollout
-// remains pending and can be verified by rerunning this same release artifact.
-const rolloutDelay = 60_000;
-
-// These are the two managed API digests observed before the migration.
-export const legacyReplayDigests = [
-  'sha256:1e7f1a55b24d516c7934168e53b5f06265a54ed39121475f799ba26c626e3083',
-  'sha256:241859d7792e816bce6b65273bc3c010c089b6227a20a1894ec0e48c2d5eec60',
-];
-export const bridgeReplayDigest = 'sha256:660de5ea671176f9fcbd5ee49f2db47b08774f752e940e5682beecc8edc54cda';
-
-export function imageReplayFormat(image, run = execFileSync) {
-  const output = run('skopeo', ['inspect', '--config', 'docker://' + image], {
-    encoding: 'utf8', timeout: 60_000,
-  });
-  return JSON.parse(output).config?.Labels?.['org.lean4human.replay-format'];
-}
+// Use the eight-minute rollout observation window published by chrono-cd.
+const rolloutDelay = 480_000;
 
 function checkIdentity(view, options) {
   if (!appIdentity(view, options)) {
@@ -38,6 +23,20 @@ function organizationMatches(live, desired) {
   }
   // Lean4Human accepts its publisher binding when the generic setting is absent.
   return (live?.env?.NYXID_ORG_ID ?? publisher) === desired.NYXID_ORG_ID;
+}
+
+// These are the two managed API digests observed before the migration.
+export const legacyReplayDigests = [
+  'sha256:1e7f1a55b24d516c7934168e53b5f06265a54ed39121475f799ba26c626e3083',
+  'sha256:241859d7792e816bce6b65273bc3c010c089b6227a20a1894ec0e48c2d5eec60',
+];
+export const bridgeReplayDigest = 'sha256:660de5ea671176f9fcbd5ee49f2db47b08774f752e940e5682beecc8edc54cda';
+
+export function imageReplayFormat(image, run = execFileSync) {
+  const output = run('skopeo', ['inspect', '--config', 'docker://' + image], {
+    encoding: 'utf8', timeout: 60_000,
+  });
+  return JSON.parse(output).config?.Labels?.['org.lean4human.replay-format'];
 }
 
 function fixedReplicasMatch(live, replicas) {
@@ -90,12 +89,71 @@ function verifyStatus(status, services) {
   }
 }
 
+function bridgePending(generation) {
+  const error = new Error('Migration pending at generation ' + generation +
+    '. Wait for all previous API pods to exit. Keep the original artifact and resume the migration after completion.');
+  error.code = 'ROLLOUT_PENDING';
+  return error;
+}
+
 export async function deploy(options, manifest, {
   request = fetch, pause = delay, report = () => {}, replayFormat = imageReplayFormat,
 } = {}) {
   const target = deploymentTarget(options);
   const services = imageSpecs(target, manifestDigests(target, manifest)).update.services;
   if (!options.key) throw new Error('Missing CHRONO_CD_API_KEY');
+
+  const verifyOnly = options.verifyGeneration !== undefined;
+  const expectedGeneration = Number(options.verifyGeneration);
+  if (verifyOnly && (!Number.isSafeInteger(expectedGeneration) || expectedGeneration < 1 ||
+      String(expectedGeneration) !== options.verifyGeneration)) {
+    throw new Error('CD_VERIFY_GENERATION must be a positive decimal safe integer');
+  }
+
+  async function roll(current, desired, spec, wait) {
+    let applied = current;
+    if (!verifyOnly) {
+      const matches = current ? Object.entries(desired).map(([name, { image, env, replicas }]) => {
+        const live = current.spec.services[name];
+        return live.image === image && fixedReplicasMatch(live, replicas) && organizationMatches(live, env);
+      }) : [];
+      if (policy.apply(Boolean(current), matches[0] ?? false, matches[1] ?? true)) {
+        const generation = current?.generation ?? 0;
+        applied = await call(target.paths.app, { method: 'PUT', body: spec, generation });
+        checkIdentity(applied, options);
+        if (!policy.next_generation(integer(generation), integer(applied.generation))) throw new Error('The PUT response returned an unexpected generation for this update');
+        report('chrono-cd accepted generation ' + applied.generation + '. Deployment verification starts in ' + wait / 60_000 + ' minutes.');
+        await pause(wait);
+      }
+    }
+    report('Reading cluster status at ' + target.paths.status + ', generation ' + applied.generation);
+    const status = await call(target.paths.status);
+    const actual = await call(target.paths.app);
+    checkIdentity(actual, options);
+    if (!policy.same_rollout(integer(applied.generation), integer(actual.generation), actual.owner === applied.owner)) {
+      throw new Error('The target app changed during deployment verification');
+    }
+    for (const [name, { image, env, replicas }] of Object.entries(desired)) {
+      const live = actual.spec?.services?.[name];
+      if (!fixedReplicasMatch(live, replicas)) throw new Error(name + ' live replicas differ from the requested count');
+      if (!organizationMatches(live, env)) {
+        throw new Error(name + ' 的 NYXID_ORG_ID 与部署组织不符');
+      }
+      if (!policy.live_image(live?.image === image, live?.image_digest === image.split('@')[1])) {
+        throw new Error(name + ' has a live image reference or digest that differs from this build');
+      }
+    }
+    if (status?.phase === 'progressing') {
+      const pending = new Error('Deployment pending for generation ' + actual.generation +
+        '. Keep this run’s app.json. After a completion signal, verify the original artifact with ' +
+        'CD_VERIFY_GENERATION=' + actual.generation + ' node infra/chrono-cd/deploy.mjs app.json');
+      pending.code = 'ROLLOUT_PENDING';
+      pending.generation = actual.generation;
+      throw pending;
+    }
+    verifyStatus(status, desired);
+    return { actual, status };
+  }
 
   async function call(path, { method = 'GET', body, generation, allowMissing = false } = {}) {
     const headers = { 'X-API-Key': options.key, 'Accept': 'application/json' };
@@ -116,61 +174,17 @@ export async function deploy(options, manifest, {
     return response.json();
   }
 
-  const apiName = target.prefix + '-api';
-  async function roll(current, desired, drain = false) {
-    let spec = structuredClone(manifest);
-    if (current) {
-      checkIdentity(current, options);
-      spec = updateSpec(current, desired, drain);
-    }
-    const matches = current ? Object.entries(desired).map(([name, { image, env, replicas }]) => {
-      const live = current.spec.services[name];
-      return live.image === image && fixedReplicasMatch(live, replicas) && organizationMatches(live, env);
-    }) : [];
-    let applied = current;
-    if (policy.apply(Boolean(current), matches[0] ?? false, matches[1] ?? true)) {
-      const generation = current?.generation ?? 0;
-      applied = await call(target.paths.app, { method: 'PUT', body: spec, generation });
-      checkIdentity(applied, options);
-      if (!policy.next_generation(integer(generation), integer(applied.generation))) throw new Error('The PUT response returned an unexpected generation for this update');
-      report('chrono-cd accepted generation ' + applied.generation + '. Deployment verification starts in 60 seconds.');
-      await pause(rolloutDelay);
-    }
-    report('Reading cluster status at ' + target.paths.status + ', generation ' + applied.generation);
-    const status = await call(target.paths.status);
-    verifyStatus(status, desired);
-    if (drain) {
-      const api = desired[apiName];
-      const apiStatus = status.services[apiName];
-      // A terminating pod can still finish a claim after losing readiness.
-      if (apiStatus.replicas !== api.replicas || apiStatus.pods.length !== api.replicas ||
-          apiStatus.pods.some(pod => !pod.ready)) {
-        throw new Error('Waiting for all previous API pods to exit before completing replay migration');
-      }
-    }
-    const actual = await call(target.paths.app);
-    checkIdentity(actual, options);
-    if (!policy.same_rollout(integer(applied.generation), integer(actual.generation), actual.owner === applied.owner)) {
-      throw new Error('The target app changed during deployment verification');
-    }
-    for (const [name, { image, env, replicas }] of Object.entries(desired)) {
-      const live = actual.spec?.services?.[name];
-      if (!fixedReplicasMatch(live, replicas)) throw new Error(name + ' live replicas differ from the requested count');
-      if (!organizationMatches(live, env)) {
-        throw new Error(name + ' 的 NYXID_ORG_ID 与部署组织不符');
-      }
-      if (!policy.live_image(live?.image === image, live?.image_digest === image.split('@')[1])) {
-        throw new Error(name + ' has a live image reference or digest that differs from this build');
-      }
-    }
-    return { actual, phase: status.phase };
+  let current = await call(target.paths.app, { allowMissing: !verifyOnly });
+  if (verifyOnly && current?.generation !== expectedGeneration) {
+    throw new Error('The target app changed since generation ' + expectedGeneration + ' was accepted');
   }
-
+  let wait = rolloutDelay;
+  let spec = manifest;
+  const apiName = target.prefix + '-api';
   const apiImage = target.imagePrefix + '-api';
   if (replayFormat(services[apiName].image) !== 'keyed-v2') {
     throw new Error('The target API digest does not declare keyed-v2 replay storage');
   }
-  let current = await call(target.paths.app, { allowMissing: true });
   if (current) {
     checkIdentity(current, options);
     const live = current.spec?.services?.[apiName];
@@ -178,7 +192,7 @@ export async function deploy(options, manifest, {
     if (live?.image?.split(/[:@]/)[0] !== apiImage || !/^sha256:[a-f\d]{64}$/.test(digest)) {
       throw new Error('The current API requires a verified digest in the target registry');
     }
-    if (digest !== services[apiName].image.split('@')[1]) {
+    if (!verifyOnly && digest !== services[apiName].image.split('@')[1]) {
       const legacy = legacyReplayDigests.includes(digest);
       const transition = legacy ? bridgeReplayDigest : digest;
       const image = apiImage + '@' + transition;
@@ -188,7 +202,18 @@ export async function deploy(options, manifest, {
         if (!Number.isSafeInteger(live.replicas) || live.replicas < 1 || live.autoscaling) {
           throw new Error('The API needs a fixed replica count to verify the bridge rollout');
         }
-        const staged = await roll(current, { [apiName]: { image, replicas: live.replicas } }, true);
+        const desired = { [apiName]: { image, replicas: live.replicas } };
+        const staged = await roll(current, desired, updateSpec(current, desired, true), wait).catch(error => {
+          if (error.code === 'ROLLOUT_PENDING') throw bridgePending(error.generation);
+          throw error;
+        });
+        const apiStatus = staged.status.services[apiName];
+        if (apiStatus.replicas !== live.replicas || apiStatus.pods.length !== live.replicas ||
+            apiStatus.pods.some(pod => !pod.ready)) {
+          throw bridgePending(staged.actual.generation);
+        }
+        // Two writes share twelve minutes of observation time under the same deployment lock.
+        if (staged.actual.generation !== current.generation) wait = 4 * 60_000;
         report('All API pods run the dual-claim verifier. Allowing old assertions to expire for 66 seconds.');
         await pause(66_000);
         current = staged.actual;
@@ -197,11 +222,15 @@ export async function deploy(options, manifest, {
       }
     }
   }
-  const { actual, phase } = await roll(current, services);
+  if (current) {
+    checkIdentity(current, options);
+    spec = updateSpec(current, services);
+  }
+  const { actual, status } = await roll(current, services, spec, wait);
   const url = new URL(actual.url);
   if (url.protocol !== 'https:') throw new Error('chrono-cd returned an invalid app URL');
   return { project: actual.project, app: actual.name, generation: actual.generation,
-    revision: actual.revision, url: url.origin, status: phase };
+    revision: actual.revision, url: url.origin, status: status.phase };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
@@ -209,7 +238,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const env = process.env;
     const result = await deploy({
       repository: env.GITHUB_REPOSITORY, project: env.CD_PROJECT, app: env.CD_APP,
-      org: env.CD_ORG, key: env.CHRONO_CD_API_KEY,
+      org: env.CD_ORG, key: env.CHRONO_CD_API_KEY, verifyGeneration: env.CD_VERIFY_GENERATION,
     }, JSON.parse(readFileSync(process.argv[2], 'utf8')), { report: console.log });
     console.log(JSON.stringify(result));
     if (env.GITHUB_OUTPUT) appendFileSync(env.GITHUB_OUTPUT, 'url=' + result.url + '\ngeneration=' + result.generation + '\n');
@@ -218,6 +247,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
         result.generation + ' · revision ' + result.revision + '\n');
   } catch (error) {
     console.error(error.message);
-    process.exitCode = 1;
+    process.exitCode = error.code === 'ROLLOUT_PENDING' ? 75 : 1;
   }
 }
