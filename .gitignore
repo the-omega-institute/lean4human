@@ -4,3 +4,4 @@ web/dist/
 .DS_Store
 /.local/mongodb/
 /api/target/
+/infra/chrono-cd/target/
