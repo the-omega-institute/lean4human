@@ -2243,7 +2243,7 @@ impl ProofRecord {
         valid.then(|| url.to_owned())
     }
 
-    // verus-boundary 0ae501d3ab9ac1e822085571ce7fb2b4f4aa0185120047419db4d01ed7ed7883 Encodes the canonical commit, pull and run URLs and supported optional metadata into the public proof response.
+    // verus-boundary 74e5c0003878e170396e4377bb8801c4df117f23c27ae30ab9c628742e841c09 Encodes the canonical commit, pull and run URLs and supported optional metadata into the public proof response.
     pub(crate) fn public(self, repository_url: &str) -> PublicProof {
         let run_url = self.run_url(repository_url);
         PublicProof {
@@ -2466,7 +2466,7 @@ fn receipt_id(value: &str) -> bool {
     policy::evidence_id(policy::EvidenceId::Archived, value)
 }
 
-// verus-boundary 03d250dd0a3742aa371e269815b0a0e867557e977c88c022a006b9d054cf862c Decodes mixed historical BSON integer types, citation and evidence, using the verified verdict and ID parsers.
+// verus-boundary 733448fbe988dcc0d1c590380102404a00b5ee5881a8066ddb12ca2e96031e83 Decodes mixed historical BSON integer types, citation and evidence, using the verified verdict and ID parsers.
 fn verified_row(row: &Document) -> Option<AcceptedProofRow> {
     let id = row.get_object_id("_id").ok()?;
     let verdict = policy::parse_verdict(row.get_str("verdict").ok()?)?;

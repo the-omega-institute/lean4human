@@ -1560,7 +1560,7 @@ struct EvidencePage {
     next_before: Option<String>,
 }
 
-// verus-boundary f80c1cbcbfb6b3da4adcdc1960ed9d5e642d4cdeedb1a0c4afc16fee928b8375 Obtain and decode the next ordered MongoDB receipt page.
+// verus-boundary 1984b48c1d8f8fdda2ccd26544b3a303405f92ebb5dc1af03043079c69946e25 Obtain and decode the next ordered MongoDB receipt page.
 async fn evidence_page(
     collection: &Collection<ProofRecord>,
     mut filter: Document,

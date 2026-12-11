@@ -981,17 +981,18 @@ async fn history_and_detail_cite_the_library_declarations_from_the_receipt() {
             .unwrap();
     }
 
-    let (code, history) = read(
-        &portal,
-        &format!("/api/v1/problems/{CANONICAL_ID}/proofs"),
-    )
-    .await;
+    let (code, history) = read(&portal, &format!("/api/v1/problems/{CANONICAL_ID}/proofs")).await;
     assert_eq!(code, StatusCode::OK);
     let (_, detail) = read(&portal, &format!("/api/v1/problems/{CANONICAL_ID}")).await;
     for proofs in [&history["proofs"], &detail["proofs"]] {
         let proofs = proofs.as_array().unwrap();
         assert_eq!(proofs.len(), 3);
-        let by_sha = |sha: &str| proofs.iter().find(|proof| proof["proofSha"] == sha).unwrap();
+        let by_sha = |sha: &str| {
+            proofs
+                .iter()
+                .find(|proof| proof["proofSha"] == sha)
+                .unwrap()
+        };
         assert_eq!(by_sha(PROOF)["libraryUse"], library_use);
         assert_eq!(by_sha(PROOF)["trureturingRevision"], BASELINE);
         for sha in [DISPROOF, malformed_sha] {

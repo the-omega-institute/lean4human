@@ -458,7 +458,7 @@ impl Attempt<'_> {
         }
     }
 
-    // verus-boundary 248da8233e9a4e06e31d2d9697bde843ffd60bc42ad53baee5cfee4edabbdd38 Downloads the named artifact and reads its archive, then assembles BSON citations for the verified target.
+    // verus-boundary d7d9181b69a17bb7c2db6ce2a5a828fa29bb69116487a106232cbe1e6c4f13ff Downloads the named artifact and reads its archive, then assembles BSON citations for the verified target.
     async fn verify_receipt(
         &self,
         app: &App,
@@ -2338,7 +2338,7 @@ struct Comparison {
 
 // check_archive has bound the report's libraries to the selected pins, so readers can
 // follow a proof to the library declarations it used.
-// verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Copies the selected upstream commit and the receipt's compiler library report into the BSON citation.
+// verus-boundary 74af17e9936c9c3230c2ea178bd569c6ef8f23b1558f55b4751e6d9ff62aa85f Copies the selected upstream commit and the receipt's compiler library report into the BSON citation.
 fn cite_upstream(citation: &mut Document, evidence: &Receipt) -> Verification<()> {
     let Some(revision) = &evidence.upstream_revision else {
         return Ok(());
