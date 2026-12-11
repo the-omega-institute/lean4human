@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useState } from 'react'
 import type { FormEvent } from 'react'
 import { SkillInvocation } from './SkillInvocation'
-import { ArrowDown, ArrowUpRight, BookOpenText, FileText } from 'lucide-react'
+import { ArrowDown, ArrowUpRight, BookOpenText } from 'lucide-react'
+import { RoundCatalog, RoundRows, WorkCatalog, WorkDetail } from './PaperDirectory'
 import { PaperProgress, PaperStatus } from './PaperProgress'
 import { ConsensusTally, FindingResults, PaperHistory, PublicAlias } from './PaperHistory'
 import { PaperInventory, ResultTarget, RoundProblems } from './PaperInventory'
@@ -9,7 +10,7 @@ import { paperCommentPrompt, paperReviewPrompt, paperSubmitPrompt } from './agen
 import { formatEventTime, pageHref, type Locale } from './locale'
 import en from './messages/en/papers.json'
 import zh from './messages/zh/papers.json'
-import { commentList, ownerActions, paperComment, paperDetail, paperList, paperRequest, personalPaperList, versionList } from './papers'
+import { commentList, ownerActions, paperComment, paperDetail, paperRequest, personalPaperList, versionList } from './papers'
 import type { Paper, PaperComment, PaperListPage, PaperVersion } from './papers'
 import { paperHref, type PaperRoute } from './paperRoutes'
 
@@ -47,7 +48,7 @@ function ReportForm({ endpoint, subject, copy, appeal, onSaved }: {
   </details>
 }
 
-function PaperList({ locale, subject, mine, copy }: { locale: Locale; subject: string | null; mine: boolean; copy: Copy }) {
+function PersonalList({ locale, subject, copy }: { locale: Locale; subject: string; copy: Copy }) {
   const [page, setPage] = useState<PaperListPage>()
   const [cursor, setCursor] = useState('')
   const [error, setError] = useState('')
@@ -57,18 +58,18 @@ function PaperList({ locale, subject, mine, copy }: { locale: Locale; subject: s
     const controller = new AbortController()
     setBusy(true)
     setError('')
-    const path = mine ? '/api/v1/account/papers' : '/api/v1/papers'
-    paperRequest(path + (cursor ? '?before=' + encodeURIComponent(cursor) : ''), mine ? subject : null, { signal: controller.signal })
-      .then(data => mine ? personalPaperList.parse(data) : paperList.parse(data))
+    const path = '/api/v1/account/papers'
+    paperRequest(path + (cursor ? '?before=' + encodeURIComponent(cursor) : ''), subject, { signal: controller.signal })
+      .then(data => personalPaperList.parse(data))
       .then(data => { if (!controller.signal.aborted) setPage(old => ({ ...data, papers: cursor ? [...(old?.papers ?? []), ...data.papers] : data.papers })) })
       .catch(() => { if (!controller.signal.aborted) setError(copy.unavailable) })
       .finally(() => { if (!controller.signal.aborted) setBusy(false) })
     return () => controller.abort()
-  }, [subject, mine, cursor, retry, copy.unavailable])
+  }, [subject, cursor, retry, copy.unavailable])
   function reloadFirstPage() { setCursor(''); setRetry(value => value + 1) }
-  return <section aria-label={mine ? copy.mine : copy.heading}>
-    {mine && page && <p>{copy.balance.replace('{credits}', String(page.credits)).replace('{limit}', String(page.pendingLimit))}</p>}
-    {mine && subject && page?.governance && <>
+  return <section aria-label={copy.mine}>
+    {page && <p>{copy.balance.replace('{credits}', String(page.credits)).replace('{limit}', String(page.pendingLimit))}</p>}
+    {page?.governance && <>
       <p>{copy.creditRules}</p>
       {page.governance.restriction !== 'normal' && <p role="status">{copy[page.governance.restriction]}</p>}
       {page.governance.cases.map(item => <details key={item.id}><summary>{copy.caseTitle} · {copy[item.restriction]}</summary>
@@ -80,19 +81,7 @@ function PaperList({ locale, subject, mine, copy }: { locale: Locale; subject: s
       </details>)}
     </>}
     {page?.papers.length === 0 && <p>{copy.empty}</p>}
-    <ul className="paper-list">{page?.papers.map(row => <li key={row.id}>
-      <a className="paper-record" href={paperHref(locale, { id: row.id, mine })}
-        aria-labelledby={'paper-title-' + row.id} aria-describedby={'paper-meta-' + row.id}>
-        <FileText className="paper-record-icon" aria-hidden="true" size={23} />
-        <span className="paper-record-text">
-          <span className="paper-record-title" id={'paper-title-' + row.id}>{row.title}</span>
-          <span className="paper-record-meta" id={'paper-meta-' + row.id}><PaperStatus status={row.status} copy={copy} />
-            <span>{row.pointCount} {row.pointCount === 1 ? copy.point : copy.points}</span>
-          </span>
-        </span>
-        <ArrowUpRight size={19} aria-hidden="true" />
-      </a>
-    </li>)}</ul>
+    {page && <RoundRows rounds={page.papers} locale={locale} copy={copy} mine />}
     {busy && <p role="status">{copy.loading}</p>}
     {error ? <p role="alert">{error} <button onClick={() => setRetry(retry + 1)}>{copy.retry}</button></p>
       : page?.nextCursor && <button disabled={busy} className="secondary-button" onClick={() => setCursor(page.nextCursor!)}>{copy.more}</button>}
@@ -327,6 +316,9 @@ export default function PapersPage({ locale, subject, route, hash }: {
     if (!id && hash) document.getElementById(hash.slice(1))?.scrollIntoView({ block: 'start' })
   }, [id, hash])
   if (!route) return <main className="shell papers-page"><a className="back-link" href={href}>← {copy.back}</a><p role="alert">{copy.not_found}</p></main>
+  if (route.directory?.view === 'work') return <main className="shell papers-page">
+    <WorkDetail route={route.directory} locale={locale} copy={copy} />
+  </main>
   if (id) return <main className="shell papers-page"><Detail key={JSON.stringify([id, subject])} locale={locale} subject={subject} id={id} route={route} hash={hash} copy={copy} /></main>
   return <main className="shell papers-page">
     {mine ? <>
@@ -336,9 +328,14 @@ export default function PapersPage({ locale, subject, route, hash }: {
       <header className="paper-catalog-heading"><h1>{copy.heading}</h1>
         {subject && <a href={paperHref(locale, { mine: true })}>{copy.mine}</a>}
       </header>
-      <p className="paper-catalog-intro">{copy.catalogIntro} <a href="#paper-rules">{copy.rulesTitle}</a></p>
+      <nav className="paper-directory-nav" aria-label={copy.paperNavigation}>
+        <a href={href} aria-current={route.directory?.view !== 'rounds' ? 'page' : undefined}>{copy.worksTab}</a>
+        <a href={paperHref(locale, { directory: { view: 'rounds' } })} aria-current={route.directory?.view === 'rounds' ? 'page' : undefined}>{copy.roundsTab}</a>
+      </nav>
     </>}
-    <PaperList key={mine ? 'mine' : 'public'} mine={mine} subject={mine ? subject : null} locale={locale} copy={copy} />
+    {mine && subject ? <PersonalList subject={subject} locale={locale} copy={copy} />
+      : route.directory?.view === 'rounds' ? <RoundCatalog route={route.directory} locale={locale} copy={copy} />
+      : <WorkCatalog route={route.directory ?? { view: 'works' }} locale={locale} copy={copy} />}
     {!mine && <PaperRules locale={locale} copy={copy} />}
     {!mine && <div className="paper-catalog-actions">
       <section className="paper-skill-panel" id="paper-submit" aria-labelledby="paper-submit-title">

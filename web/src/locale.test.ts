@@ -171,6 +171,22 @@ test('paper path selects the exact revision, correction and filter on every visi
   }
 })
 
+test('paper directory bookmarks preserve work, search, status and page across languages', () => {
+  const paths = [
+    '/papers?q=2611.37813&cursor=next',
+    '/papers/rounds?status=changes-requested&before=6b17ecd029676c97f0c62451',
+    '/papers/works/YXJ4aXYtMQ?status=disproved&problemCursor=second&roundCursor=third',
+  ]
+  for (const path of paths) {
+    const original = new URL('https://app.test/zh' + path)
+    assert.equal(isPortalPath(original.pathname), true)
+    assert.equal(languageLocation(original, 'en'), '/en' + path)
+  }
+  for (const path of ['/papers/rounds?status=withdrawn', '/papers/works/ab?status=pending', '/papers/works/a%2Fb']) {
+    assert.equal(resolveRoute(new URL('https://app.test/en' + path), null).paper, null)
+  }
+})
+
 test('published bookmarks and a legacy OAuth return resolve to the canonical path', () => {
   for (const [before, after] of [
     ['/?auth=cancelled&source=a%2Fb#account', '/zh/account?auth=cancelled&source=a%2Fb'],
