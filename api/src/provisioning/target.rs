@@ -2024,7 +2024,7 @@ impl<'a> FileBatch<'a> {
 
 // A batch only runs inside the existing per-file cache miss. Other readers of the
 // same pinned path keep using the same cache entry, regardless of read protocol.
-// verus-boundary fd0ef328613bfde64aea653a2bc956232a8df802bba74ff3fd97f724ed2c223d Obtains authorized pinned bytes through the session and shared file caches, fetching REST Contents or lazily resolving one workspace query.
+// verus-boundary f8ec300d9c25e79956af01204bcacce6c6f66c38e1d2c6a9d10c70d22acd9ec1 Obtains authorized pinned bytes through the session and shared file caches, fetching REST Contents or lazily resolving one workspace query.
 async fn file_with_batch(
     session: &ReadSession<'_>,
     repo: &Repository,
@@ -2032,7 +2032,7 @@ async fn file_with_batch(
     revision: &str,
     batch: Option<&FileBatch<'_>>,
 ) -> Result<Vec<u8>, Failure> {
-    let fetch = || async {
+    let fetch = async {
         let request = if let Some(batch) = batch {
             let index = batch
                 .paths
@@ -2064,6 +2064,17 @@ async fn file_with_batch(
         let record = provider_json(request.query(&[("ref", revision)])).await?;
         file_bytes(&record, path)
     };
+    read_pinned(session, repo, revision, path, fetch).await
+}
+
+// verus-boundary 3afe36d0fdba4a642a21a9b8d834e3870b3956f4c861a023d36fdff2e18b1f6d Shares successful bytes for a scoped repository, immutable revision and path across read sessions.
+async fn read_pinned(
+    session: &ReadSession<'_>,
+    repo: &Repository,
+    revision: &str,
+    path: &str,
+    fetch: impl std::future::Future<Output = Result<Vec<u8>, Failure>>,
+) -> Result<Vec<u8>, Failure> {
     match session.pinned_file(repo.id, revision, path) {
         Some(entry) => entry
             // Keep network discovery and the remote mailbox future off the caller's
@@ -2071,14 +2082,14 @@ async fn file_with_batch(
             .get_or_try_init(|| {
                 Box::pin(async {
                     match session.shared_file(repo.id, revision, path)? {
-                        Some((routes, key)) => Box::pin(routes.read(key, fetch())).await,
-                        None => fetch().await,
+                        Some((routes, key)) => Box::pin(routes.read(key, fetch)).await,
+                        None => fetch.await,
                     }
                 })
             })
             .await
             .cloned(),
-        None => fetch().await,
+        None => fetch.await,
     }
 }
 

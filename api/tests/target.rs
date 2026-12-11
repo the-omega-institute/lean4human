@@ -109,6 +109,7 @@ pub(crate) struct TargetMock {
     pub(crate) review_packet_queries: usize,
     review_packet_contents_gets: usize,
     pub(crate) review_base_map_readbacks: Vec<String>,
+    review_candidate_base_gets: usize,
     review_pull: bool,
     review_draft: bool,
     pub(crate) stale_bound_pull: bool,
@@ -1045,6 +1046,12 @@ impl TargetMock {
             {
                 self.review_base_map_readbacks.push(revision.to_owned());
             }
+            if file == FILEMAP
+                && self.review_head == REVIEW_CANDIDATE
+                && revision == REVIEW_ADVANCED
+            {
+                self.review_candidate_base_gets += 1;
+            }
             if matches!(revision, REVIEW_PACKET | REVIEW_CANDIDATE)
                 && matches!(file, PROPOSAL | AUDIT | TARGET | REGISTRY | FILEMAP)
             {
@@ -1284,7 +1291,10 @@ async fn reviewed_publication_recovers_branch_and_merge_and_verifies_the_candida
         mock.target.stale_bound_pull = false;
         mock.target.lose_ready_response = true;
     }
-    let status = fixture.service().resume(fixture.id).await.unwrap();
+    let network = crate::actor_network::ActorNetwork::new(fixture.db.collection("swarm"));
+    let mut recovery = fixture.service();
+    recovery.configure_file_routes(fixture.db.collection("githubFileOwners"), network.clone());
+    let status = recovery.resume(fixture.id).await.unwrap();
     assert_eq!(
         failure(&status),
         FailureCode::TargetInitializationUnconfirmed
@@ -1294,7 +1304,15 @@ async fn reviewed_publication_recovers_branch_and_merge_and_verifies_the_candida
         assert!(!mock.target.review_draft);
         assert!(mock.target.admitted.is_empty());
     }
-    fixture.service().resume(fixture.id).await.unwrap();
+    let reads_before_retry = fixture.mock.lock().await.target.review_candidate_base_gets;
+    recovery.resume(fixture.id).await.unwrap();
+    recovery.shutdown().await.unwrap();
+    network.shutdown().await;
+    assert_eq!(
+        fixture.mock.lock().await.target.review_candidate_base_gets,
+        reads_before_retry,
+        "retry of the same authorized base must reuse its FILEMAP"
+    );
     let original_target = {
         let mut mock = fixture.mock.lock().await;
         assert!(mock.target.review_pull);
