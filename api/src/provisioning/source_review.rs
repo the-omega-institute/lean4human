@@ -259,7 +259,7 @@ pub(in crate::provisioning) enum ReviewDelivery {
 }
 
 /// A wait is created only after the source PR contains the bound registry at the checked head.
-// verus-boundary 7d8f10bd90831a192f3f91dcf9a73ac27f7eb33d253c205bc6bde9f6c508466b Uses the authenticated commit result for freshly written review files. For recovered reviews reads the pinned comparison and files before the guarded merge.
+// verus-boundary 0db681a5d55ab2f17200cbe833ddcbb9a9bacd798fa660b2c9a186ff41049c47 Uses the authenticated commit result for freshly written review files. For recovered reviews reads the pinned comparison and files before the guarded merge.
 pub(in crate::provisioning) async fn deliver_source_review(
     session: &Session<'_>,
     reader: &ReadSession<'_>,
@@ -454,22 +454,20 @@ pub(in crate::provisioning) async fn deliver_source_review(
         )?;
         let changed = |path: &str| files.iter().any(|f| f["filename"] == path);
         require(changed(PROPOSAL) && changed(AUDIT), ADMISSION)?;
-        // Preparing this PR may already have read the file at its exact base.
-        let base_file = reader.pinned_file(repo.id, base, FILEMAP);
-        let expected = match base_file.as_ref().and_then(|entry| entry.get()) {
-            Some(original) => review_filemap(original)?,
-            None => {
-                let original = optional(
-                    reader
-                        .target_read(repo, &format!("contents/{FILEMAP}"))
-                        .query(&[("ref", base)]),
-                )
-                .await?;
-                match original {
-                    Some(record) => review_filemap(&file_bytes(&record, FILEMAP)?)?,
-                    None => None,
-                }
+        let read_base_map = async {
+            let request = reader
+                .target_read(repo, &format!("contents/{FILEMAP}"))
+                .query(&[("ref", base)]);
+            let response = send(request, READ).await?;
+            if response.status() == StatusCode::NOT_FOUND {
+                return Err(Failure::response(READ, &response));
             }
+            file_bytes(&decode(response, StatusCode::OK, READ).await?, FILEMAP)
+        };
+        let expected = match read_pinned(reader, repo, base, FILEMAP, read_base_map).await {
+            Ok(original) => review_filemap(&original)?,
+            Err(error) if error.http_status() == Some(StatusCode::NOT_FOUND) => None,
+            Err(error) => return Err(error),
         };
         let map_change = files.iter().find(|change| change["filename"] == FILEMAP);
         match (expected, map_change) {

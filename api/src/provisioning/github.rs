@@ -215,8 +215,8 @@ impl Failure {
         self
     }
 
-    // verus-boundary ab8032bdde0d7915448e770952657b124497bb100c0b4cf69e50f843356aef6e Captures the HTTP status, sanitized request identifier and quota extension from a reqwest response.
-    fn response(code: FailureCode, response: &Response) -> Self {
+    // verus-boundary 7c4f4bc97c3ad5944ee5922c654777e8ba044402d2725888ae07d3c14eb7e815 Captures the HTTP status, sanitized request identifier and quota extension from a reqwest response.
+    pub(super) fn response(code: FailureCode, response: &Response) -> Self {
         let request_id = response
             .headers()
             .get("x-github-request-id")
