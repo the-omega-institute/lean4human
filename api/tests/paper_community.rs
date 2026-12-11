@@ -2424,6 +2424,21 @@ async fn paper_works_group_sources_receipts_and_recheck_visibility() {
     );
     assert_eq!(work["roundCount"], 1);
     assert_eq!(work["identityConfirmed"], true);
+    for term in [
+        "arXiv%3A2611.37813v1",
+        "https%3A%2F%2Farxiv.org%2Fhtml%2F2611.37813v1",
+    ] {
+        let matches = expect(
+            &app,
+            M::GET,
+            &format!("/api/v1/paper-works?q={term}"),
+            &h,
+            Value::Null,
+            200,
+        )
+        .await;
+        assert_eq!(matches, result);
+    }
     let detail = format!("/api/v1/paper-works/{}", work["id"].as_str().unwrap());
     let filtered = expect(
         &app,

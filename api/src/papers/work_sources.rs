@@ -64,6 +64,24 @@ fn identity(raw: &str, declared_work: bool) -> Option<String> {
     Some(url.to_string())
 }
 
+/// Parse a pasted paper identifier using the same grammar as publication writes.
+// verus-boundary 005cea2f5f8b326c9cfc6a1cc7ebb969529c4baadc70c10b1d71ce381fa372ee Encodes a pasted DOI or arXiv citation as a URL and calls the same identity parser and SHA-256 encoder used by source writers.
+pub(super) fn search_key(query: &str) -> Option<String> {
+    let folded = query.to_ascii_lowercase();
+    let url = if let Some(doi) = folded.strip_prefix("doi:") {
+        format!("https://doi.org/{}", doi.trim())
+    } else if folded.starts_with("10.") && folded.contains('/') {
+        format!("https://doi.org/{folded}")
+    } else if let Some(arxiv) = folded.strip_prefix("arxiv:") {
+        format!("https://arxiv.org/abs/{}", arxiv.trim())
+    } else if query.starts_with("https://") || query.starts_with("http://") {
+        query.to_owned()
+    } else {
+        format!("https://arxiv.org/abs/{folded}")
+    };
+    identity(&url, false).map(|key| auth::sha256(&key))
+}
+
 // verus-boundary d6e4f9bd5d4ad704a3fa71ffcb3672810863426f3436a7288970b3a109203c0e Parses an optional hyperlink and applies external_url to the URL parser’s scheme, host and credential fields.
 fn safe_url(value: Option<&str>) -> Option<&str> {
     value.filter(|raw| {
