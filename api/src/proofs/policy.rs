@@ -936,8 +936,33 @@ impl ProofHonorsTotals {
     }
 }
 
+/// A signed completion may reach the inbox before its REST representation is complete.
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+    result.is_ok() == (completed && success == Some(true)),
+    result matches Err(reason) ==> reason.spec_bytes() == (
+        if (completed && success.is_none()) || (!completed && active) {
+            "run_completion_pending".spec_bytes()
+        } else {
+            "run_not_successful".spec_bytes()
+        }),
+))]
+pub(crate) fn run_completion(
+    completed: bool,
+    active: bool,
+    success: Option<bool>,
+) -> Result<(), &'static str> {
+    if completed && success == Some(true) {
+        Ok(())
+    } else if (completed && success.is_none()) || (!completed && active) {
+        Err("run_completion_pending")
+    } else {
+        Err("run_not_successful")
+    }
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (reason.spec_bytes() == "installation_read_temporarily_unavailable".spec_bytes()
     || reason.spec_bytes() == "github_temporarily_unavailable".spec_bytes()
+    || reason.spec_bytes() == "run_completion_pending".spec_bytes()
     || reason.spec_bytes() == "workflow_source_pending".spec_bytes()
     || reason.spec_bytes() == "artifact_upload_pending".spec_bytes()
     || reason.spec_bytes() == "artifact_unavailable".spec_bytes()
@@ -949,6 +974,7 @@ impl ProofHonorsTotals {
 pub(crate) fn retryable(reason: &str) -> bool {
     same_text(reason, "installation_read_temporarily_unavailable")
         || same_text(reason, "github_temporarily_unavailable")
+        || same_text(reason, "run_completion_pending")
         || same_text(reason, "workflow_source_pending")
         || same_text(reason, "artifact_upload_pending")
         || same_text(reason, "artifact_unavailable")
