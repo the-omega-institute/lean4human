@@ -562,19 +562,22 @@ fn inventory_view(row: &Document, purpose: MaterialUse) -> Result<Value> {
 struct Page {
     before: Option<String>,
 }
-// verus-boundary 5bff99671a158f619e4a6c18d77c5a66b9847f0355f6c4eaa623ac29593e16fe Runs the range-filtered MongoDB query, serializes the rows and converts the cursor from retain_page to a response ID.
-async fn page(c: &Collection<Document>, mut filter: Document, q: Page) -> Result<Value> {
-    if let Some(before) = q.before {
-        filter.insert("_id", doc! {"$lt":parse_id(&before)?});
-    }
-    let mut rows: Vec<Document> = c
-        .find(filter)
-        .projection(doc! {"title":1,"status":1,"pointCount":1,"paperIdentity":1,"sourceUrl":1})
-        .sort(doc! {"_id":-1})
-        .limit(PAGE as i64 + 1)
-        .await?
-        .try_collect()
-        .await?;
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PublicPaperQuery {
+    before: Option<String>,
+    status: Option<String>,
+    #[serde(default)]
+    include_counts: bool,
+}
+
+// verus-boundary 37c6acc45064cc86eb1c8fca3eeb87ec51efa635770fc2f7f2b83f6830f77c1a Encodes the common MongoDB projection for public and personal round summary rows.
+fn summary_projection() -> Document {
+    doc! {"title":1,"status":1,"pointCount":1,"paperIdentity":1,"sourceUrl":1}
+}
+
+// verus-boundary 67afca32172744524aff7d67e8c7c2259aecf94603d65fcddc56d7c35158af9a Encodes paginated MongoDB summaries and the continuation ID selected by retain_page.
+fn summary_page(mut rows: Vec<Document>) -> Result<Value> {
     let next = pagination::retain_page(&mut rows, PAGE)
         .map(|i| id(&rows[i]))
         .transpose()?;
@@ -583,17 +586,94 @@ async fn page(c: &Collection<Document>, mut filter: Document, q: Page) -> Result
     )
 }
 
-#[utoipa::path(get,path="/api/v1/papers",operation_id="listAcceptedPapers",params(("before"=Option<String>, Query, description="Pass the previous response’s nextCursor to read the next page. A null nextCursor ends pagination.")),responses((status=200,description="Public paper inventories, newest round first, including submissions awaiting independent review and rounds under adjudication. Superseded rounds remain available through version history and direct links.")))]
-// verus-boundary f7c1811910a4e74ca26ab4b53ef0851db5cfbc99a2fb6bc7d172362b2558cdca Runs the public MongoDB paper query and serializes its paginated result.
-async fn list(State(a): State<App>, Query(q): Query<Page>) -> Result<Json<Value>> {
-    Ok(Json(
-        page(
-            collection(&a).await?,
-            corrections::public_filter(&["changes-requested"]),
-            q,
-        )
-        .await?,
-    ))
+// verus-boundary e0ad6dd98e34a39eab6a6df4644cd86e90924d8121bec8a8ec0cf034fe3b5fd3 Reads a range of MongoDB paper summaries in descending round ID order.
+async fn page(c: &Collection<Document>, filter: Document) -> Result<Value> {
+    let rows = c
+        .find(filter)
+        .projection(summary_projection())
+        .sort(doc! {"_id":-1})
+        .limit(PAGE as i64 + 1)
+        .await?
+        .try_collect()
+        .await?;
+    summary_page(rows)
+}
+
+// verus-boundary 45bba03a0d9f73d722dff989b8ce4ebe784f3feca53f96101b9629dbee167367 Encodes the optional MongoDB range bound for the last returned round.
+fn before_filter(before: Option<&str>) -> Result<Document> {
+    match before {
+        Some(raw) => Ok(doc! {"_id":{"$lt":parse_id(raw)?}}),
+        None => Ok(Document::new()),
+    }
+}
+
+#[derive(Deserialize)]
+struct RoundFacet {
+    papers: Vec<Document>,
+    counts: Vec<StatusCount>,
+}
+
+#[derive(Deserialize)]
+struct StatusCount {
+    #[serde(rename = "_id")]
+    status: String,
+    count: i64,
+}
+
+// verus-boundary 3c7d44c7e94a371745a581e4c609ee91ff7f6386505f875da9cc2df6b1255a90 Runs the public visibility query once and serializes its global counts and filtered page from the same MongoDB facet.
+async fn counted_page(
+    c: &Collection<Document>,
+    visible: Document,
+    selected: Document,
+) -> Result<Value> {
+    let facet = c
+        .aggregate([
+            doc! {"$match":visible},
+            doc! {"$project":summary_projection()},
+            doc! {"$facet":{
+                "counts":[{"$group":{"_id":"$status","count":{"$sum":1_i64}}}],
+                "papers":[{"$match":selected},{"$sort":{"_id":-1}},{"$limit":PAGE as i64 + 1}]
+            }},
+        ])
+        .with_type::<RoundFacet>()
+        .await?
+        .try_next()
+        .await?
+        .ok_or(DATA)?;
+    let mut counts: BTreeMap<&str, i64> = PUBLIC_STATES
+        .into_iter()
+        .chain(["changes-requested"])
+        .map(|status| (status, 0))
+        .collect();
+    for entry in &facet.counts {
+        *counts.get_mut(entry.status.as_str()).ok_or(DATA)? = entry.count;
+    }
+    let mut result = summary_page(facet.papers)?;
+    result["statusCounts"] = json!(counts);
+    Ok(result)
+}
+
+#[utoipa::path(get,path="/api/v1/papers",operation_id="listAcceptedPapers",params(
+    ("before"=Option<String>, Query, description="Pass the previous nextCursor for the same filter. A null cursor ends pagination."),
+    ("status"=Option<String>, Query, description="Select pending, adjudicating, changes-requested, verified, materializing, completed or blocked."),
+    ("includeCounts"=Option<bool>, Query, description="Include statusCounts for all current public rounds, before status and cursor filtering. Each of the seven status keys has an integer count, including zero.")
+),responses((status=200,description="Public paper inventories in descending round ID order. Only versioned changes-requested rounds are visible. Superseded rounds are available through version history."),(status=400,description="Invalid query or unsupported status")))]
+// verus-boundary 5f291f884a341af64403f37755cdc5bd8446c13229307a28b58af275339e2292 Decodes the verified public phase filter and runs the requested MongoDB query over current visible rounds.
+async fn list(State(a): State<App>, Query(q): Query<PublicPaperQuery>) -> Result<Json<Value>> {
+    let mut selected = before_filter(q.before.as_deref())?;
+    if let Some(status) = q.status {
+        if !revisions::catalog_status(Phase::from_stored(&status)) {
+            return Err(ApiError(StatusCode::BAD_REQUEST, "invalid_paper_status"));
+        }
+        selected.insert("status", status);
+    }
+    let mut visible = corrections::public_filter(&["changes-requested"]);
+    let c = collection(&a).await?;
+    if q.include_counts {
+        return counted_page(c, visible, selected).await.map(Json);
+    }
+    visible.extend(selected);
+    page(c, visible).await.map(Json)
 }
 #[utoipa::path(get,path="/api/v1/papers/{id}",operation_id="readPaperInventory",params(("id"=String,Path)),security((),("NyxIDProxy"=[]),("BrowserSession"=[])),responses((status=200,description="Public inventory with its current status and all points in source order. Versioned changes requested and superseded inventories remain publicly readable. Withdrawn and moderated inventories are readable only by their submitter. History contains the round creation time (submittedAt), recorded transitions (milestones with status and at), and review totals (supports, objections, and days grouped by UTC date). Missing review evidence is null. Undated receipts contribute only to totals. Reviewer reports, assignments and private feedback are excluded from public reads.")))]
 // verus-boundary 3d5f45746b79f52f5ee6f620731455dbd4282ccdad070b7b9b088c2308f655f4 Resolves the request identity and loads a MongoDB inventory, applies round_readable, private_feedback, public_findings and revisions rules, then serializes the permitted fields.
@@ -702,13 +782,15 @@ async fn read(State(a): State<App>, h: HeaderMap, Path(raw): Path<String>) -> Re
     Ok(Json(data))
 }
 #[utoipa::path(get,path="/api/v1/account/papers",operation_id="readMyPaperContributions",params(("before"=Option<String>, Query)),security(("NyxIDProxy"=[]),("BrowserSession"=[])),responses((status=200,description="Own submissions, earned paper credits and pending slot limit")))]
-// verus-boundary 48d58c334e13d06470b2e4a5a581f3c91f400a988d863f412c5179adbdc6d0c9 Reads the caller's submitted rounds and governance receipts and returns the account page.
+// verus-boundary 356a41a0ea094bf3464d8e30b9ee58c2931262e8a604a727ed9161470be3dfbf Reads the caller's submitted rounds and governance receipts and returns the account page.
 async fn mine(State(a): State<App>, h: HeaderMap, Query(q): Query<Page>) -> Result<Json<Value>> {
     let (issuer, sub, _) = auth::paper_principal(&a, &h, &Method::GET, false).await?;
     let key = account_key(&issuer, &sub);
     let c = collection(&a).await?;
     let points = community::credits(c, &key).await?;
-    let mut data = page(c, doc! {"owner":&key}, q).await?;
+    let mut filter = before_filter(q.before.as_deref())?;
+    filter.insert("owner", &key);
+    let mut data = page(c, filter).await?;
     data["credits"] = json!(points);
     data["pendingLimit"] = json!(community::submission_limit(&a, &key, points).await?);
     data["governance"] = community::account_status(&a, &key).await?;
