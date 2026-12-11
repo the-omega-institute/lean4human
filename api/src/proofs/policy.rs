@@ -512,7 +512,24 @@ pub enum Checker {
     Diagnostics,
     SharedImage,
     SixHourProof,
+    PaperAnswer,
     Unknown,
+}
+
+/// An answer interface is attested only by a checker that elaborates paper answers.
+#[cfg_attr(verus_keep_ghost, verus_spec(valid => ensures valid ==
+    ((closed_prop == Some(true) && paper_interface != Some(true)) ||
+     ((checker matches Checker::PaperAnswer) && closed_prop == Some(false) && paper_interface == Some(true))),
+))]
+pub(crate) fn elaboration_guard(
+    checker: Checker,
+    closed_prop: Option<bool>,
+    paper_interface: Option<bool>,
+) -> bool {
+    (closed_prop == Some(true) && paper_interface != Some(true))
+        || (matches!(checker, Checker::PaperAnswer)
+            && closed_prop == Some(false)
+            && paper_interface == Some(true))
 }
 
 /// Revisions admitted as the source of a maintenance archive.
@@ -523,7 +540,8 @@ pub enum Checker {
         || (checker matches Checker::ModuleCache) || (checker matches Checker::OriginalEvent)
         || (checker matches Checker::Publication) || (checker matches Checker::ReleaseCache)
         || (checker matches Checker::ReceiptIndex) || (checker matches Checker::IndexCoverage) || (checker matches Checker::Diagnostics)
-        || (checker matches Checker::SharedImage) || (checker matches Checker::SixHourProof)),
+        || (checker matches Checker::SharedImage) || (checker matches Checker::SixHourProof)
+        || (checker matches Checker::PaperAnswer)),
 ))]
 pub fn upgrade_base(checker: Checker) -> bool {
     matches!(
@@ -543,6 +561,7 @@ pub fn upgrade_base(checker: Checker) -> bool {
             | Checker::Diagnostics
             | Checker::SharedImage
             | Checker::SixHourProof
+            | Checker::PaperAnswer
     )
 }
 
@@ -563,6 +582,7 @@ pub fn upgrade_base(checker: Checker) -> bool {
         (result matches Some(Checker::SixHourProof)) <==> (next matches Some(Checker::SixHourProof)) && (((prior.is_none() || prior matches Some(Checker::SharedImage)) && (base matches Checker::SharedImage)) || (prior.is_none() && (base matches Checker::ReceiptIndex))),
         !(result matches Some(Checker::ReceiptIndex)),
         !(result matches Some(Checker::Publication)),
+        !(result matches Some(Checker::PaperAnswer)),
         !(result matches Some(Checker::Unknown)),
 ))]
 pub fn migration(prior: Option<Checker>, base: Checker, next: Option<Checker>) -> Option<Checker> {

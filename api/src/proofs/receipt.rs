@@ -2582,7 +2582,7 @@ fn read_upgrade_entries(bytes: &[u8]) -> Verification<(Plan, Value)> {
     Ok((plan, elaboration))
 }
 
-// verus-boundary c043d3bdf95951c7bf287fbe90caab26504cb7e08c69f62bf0f91ed7205ced85 Binds the decoded maintenance plan and elaboration to the installed checker and registration.
+// verus-boundary fb70053cd0b8244ccc0b3de700bd43000f1922286792a4c5be8b4f1f00590fa4 Binds the decoded maintenance plan and elaboration to the installed checker and registration.
 fn check_upgrade_archive(
     attempt: &Attempt<'_>,
     run: &Run,
@@ -2624,7 +2624,11 @@ fn check_upgrade_archive(
             .is_some_and(|target| target.state == "ready" && &target.target_digest == target_digest)
         || !registry.environment.is_object()
         || elaboration["schema"] != "mathesis.target-elaboration.v1"
-        || elaboration["closed_prop_guard"] != true
+        || !policy::elaboration_guard(
+            migration_checker(&identity.harness_revision),
+            elaboration["closed_prop_guard"].as_bool(),
+            elaboration["paper_interface_guard"].as_bool(),
+        )
         || elaboration["environment"] != registry.environment
         || elaboration["targets"] != json!({id: target_digest})
         || stamp(elaboration["checked_at"].as_str()).is_none()

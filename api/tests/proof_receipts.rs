@@ -899,6 +899,27 @@ fn fork_precheck_upgrade_preserves_the_admitted_topic() {
 }
 
 #[test]
+fn paper_answer_elaboration_requires_the_registered_checker_and_explicit_guard() {
+    use policy::{elaboration_guard, Checker};
+    assert!(elaboration_guard(
+        Checker::PaperAnswer,
+        Some(false),
+        Some(true)
+    ));
+    for checker in [Checker::PaperAnswer, Checker::SixHourProof] {
+        assert!(elaboration_guard(checker, Some(true), None));
+        assert!(!elaboration_guard(checker, Some(false), None));
+        assert!(!elaboration_guard(checker, None, Some(true)));
+        assert!(!elaboration_guard(checker, Some(true), Some(true)));
+    }
+    assert!(!elaboration_guard(
+        Checker::SixHourProof,
+        Some(false),
+        Some(true)
+    ));
+}
+
+#[test]
 fn maintenance_archives_require_an_admitted_checker_in_both_sources() {
     let fixture: Value = serde_json::from_str(MOCK).unwrap();
     let registration = registration();

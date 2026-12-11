@@ -1775,7 +1775,7 @@ async fn read_owner_admission(
     Ok(number)
 }
 
-// verus-boundary ca8cdf5d5fecb54030de1a7b6c95f1d02224403b0c8adbc37fb16ed530f6ff82 Reads the Actions release receipt and binds its target, environment and revision to the successful proof workflow attempt.
+// verus-boundary f5f85b6977c8aee305c5b8fba310c62b8ceed55fa5baf6063da62c7d61b6cdd3 Reads the Actions release receipt and binds its target, environment and revision to the successful proof workflow attempt.
 async fn read_elaboration(
     session: &ReadSession<'_>,
     repo: &Repository,
@@ -1830,7 +1830,11 @@ async fn read_elaboration(
                 detail["schema"] == "mathesis.target-elaboration.v1",
                 detail["environment"] == registry["environment"],
                 detail["targets"] == json!({target:target_hash}),
-                detail["closed_prop_guard"] == true,
+                crate::proofs::elaboration_guard(
+                    policy.migration.unwrap_or(Checker::Unknown),
+                    detail["closed_prop_guard"].as_bool(),
+                    detail["paper_interface_guard"].as_bool(),
+                ),
             ),
         ADMISSION,
     )?;

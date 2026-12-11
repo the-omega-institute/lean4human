@@ -562,15 +562,15 @@ pub(crate) fn supports_source(
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
-    r == (schema && environment && sole_target && closed_proposition),
+    r == (schema && environment && sole_target && verified_target_guard),
 ))]
 pub(crate) fn elaborated(
     schema: bool,
     environment: bool,
     sole_target: bool,
-    closed_proposition: bool,
+    verified_target_guard: bool,
 ) -> bool {
-    schema && environment && sole_target && closed_proposition
+    schema && environment && sole_target && verified_target_guard
 }
 
 /// Inputs to the immutable version's contributor snapshot, before the
