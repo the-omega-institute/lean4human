@@ -65,6 +65,8 @@ pub(crate) struct TargetMock {
     unrelated_readback: bool,
     changed_readback_target: bool,
     preparation_contents_reads: usize,
+    bound_source_gets: usize,
+    bound_source_batches: usize,
     pub(crate) lose_correction_response: bool,
     correction_message: Option<String>,
     correction_paths: Vec<String>,
@@ -491,6 +493,10 @@ impl TargetMock {
                 .collect();
             let admission_batch =
                 paths == [TARGET, PROPOSAL, AUDIT, REGISTRY] || paths == [PROPOSAL, AUDIT];
+            let source_batch = paths == [MANUSCRIPT, TARGET];
+            if source_batch && revision == BOUND {
+                self.bound_source_batches += 1;
+            }
             if admission_batch {
                 self.admission_batches += 1;
             }
@@ -510,6 +516,7 @@ impl TargetMock {
                 paths == [REGISTRY, ANSWERS[0], ANSWERS[1]]
                     || paths == [PROPOSAL, AUDIT, TARGET, REGISTRY]
                     || admission_batch
+                    || source_batch
                     || environment
             );
             if paths == [PROPOSAL, AUDIT, TARGET, REGISTRY] {
@@ -1002,6 +1009,9 @@ impl TargetMock {
                 "Bearer mock-installation-token" | "Bearer mock-target-read-token"
             ));
             let revision = query.unwrap().strip_prefix("ref=").unwrap();
+            if revision == BOUND && matches!(file, MANUSCRIPT | TARGET) {
+                self.bound_source_gets += 1;
+            }
             if (revision == ADMISSION_PR_HEAD && file == REGISTRY)
                 || (revision == ADMITTED && matches!(file, PROPOSAL | AUDIT))
             {
@@ -1326,23 +1336,19 @@ async fn reviewed_publication_recovers_branch_and_merge_and_verifies_the_candida
         let mut mock = fixture.mock.lock().await;
         mock.target.publish_elaboration();
         mock.lose_rule_response = true;
+        mock.ruleset_requests.clear();
     }
-    let (result, logs) = crate::logging::tests::capture(fixture.service().resume(fixture.id)).await;
-    let status = result.unwrap();
+    let status = fixture.service().resume(fixture.id).await.unwrap();
     assert!(
         status.error.is_none(),
         "reviewed target failed: {:?}",
         status.error
     );
-    let ruleset_path = format!("/repos/lean4human/{NAME}/rulesets");
-    let ruleset_calls: Vec<_> = logs
+    let mock = fixture.mock.lock().await;
+    let ruleset_calls: Vec<_> = mock
+        .ruleset_requests
         .iter()
-        .map(|record| &record["fields"])
-        .filter(|fields| fields["event"] == "operation_timing")
-        .filter_map(|fields| {
-            let suffix = fields["endpoint"].as_str()?.strip_prefix(&ruleset_path)?;
-            Some((fields["method"].as_str()?, suffix))
-        })
+        .map(|(method, suffix)| (method.as_str(), suffix.as_str()))
         .collect();
     // The mock stored the proof rule but lost its creation response. Reconcile
     // both managed rules from one fresh listing and read each rule's details.
@@ -1354,6 +1360,7 @@ async fn reviewed_publication_recovers_branch_and_merge_and_verifies_the_candida
         &ruleset_calls[creation + 1..],
         &[("GET", ""), ("GET", "/24"), ("GET", "/25")]
     );
+    drop(mock);
     assert_eq!(fixture.saved().await.get_str("stage").unwrap(), "ready");
     fixture.finish(1).await;
 }
@@ -1380,10 +1387,28 @@ async fn lost_publication_response_pins_the_original_source_after_branch_advance
         mock.target.lose_response = false;
         mock.target.advanced = true;
     }
+    for path in [MANUSCRIPT, TARGET] {
+        let original = fixture
+            .mock
+            .lock()
+            .await
+            .target
+            .original
+            .insert(path.into(), b"substituted".to_vec())
+            .unwrap();
+        let status = fixture.service().resume(fixture.id).await.unwrap();
+        assert_eq!(failure(&status), FailureCode::TargetWorkspaceConflict);
+        let mut mock = fixture.mock.lock().await;
+        assert_eq!(mock.target.mutations, 1);
+        mock.target.original.insert(path.into(), original);
+    }
+    let batches = fixture.mock.lock().await.target.bound_source_batches;
     fixture.service().resume(fixture.id).await.unwrap();
     fixture.assert_waiting_target().await;
     let mock = fixture.mock.lock().await;
     mock.target.assert_registered(LEAN);
+    assert_eq!(mock.target.bound_source_gets, 0);
+    assert_eq!(mock.target.bound_source_batches - batches, 1);
     assert_eq!(mock.target.mutations, 2);
     drop(mock);
     fixture.finish(1).await;
@@ -1406,6 +1431,11 @@ async fn registered_target_recovers_lost_receipt_and_rejects_changed_lean() {
         failure(&status),
         FailureCode::TargetInitializationUnconfirmed
     );
+    {
+        let mock = fixture.mock.lock().await;
+        assert_eq!(mock.target.bound_source_gets, 0);
+        assert_eq!(mock.target.bound_source_batches, 1);
+    }
     fixture.service().resume(fixture.id).await.unwrap();
     fixture.assert_waiting_target().await;
     {
