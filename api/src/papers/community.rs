@@ -201,7 +201,7 @@ fn review_findings(
         if !digest_matches {
             return Err(BAD);
         }
-        approves(report, row, reviewer, digest_matches)?
+        approves(true, report, row, reviewer, digest_matches)?
     };
     let mut replies = BTreeMap::new();
     for reply in &report.responses {
@@ -385,7 +385,7 @@ async fn review(
             .transpose()?;
         let yes = match &findings {
             Some(review) => matches!(review.ballot, workflow::FindingBallot::Support),
-            None => approves(&report, &row, &key, digest_matches || conflict)?,
+            None => approves(false, &report, &row, &key, digest_matches || conflict)?,
         };
         if conflict {
             if matches!(
