@@ -1607,7 +1607,8 @@ async fn check_merge_recovery(retry_aged_lock: bool) {
 
         // The first PR read follows the database snapshot. Both requests must
         // observe the same old lock before either can claim it.
-        *read_barriers.lock().unwrap() = vec![Arc::new(Barrier::new(2)); 2];
+        let recovery_barrier = Arc::new(Barrier::new(2));
+        *read_barriers.lock().unwrap() = vec![Arc::clone(&recovery_barrier), recovery_barrier];
         let (first, second) = tokio::time::timeout(std::time::Duration::from_secs(20), async {
             tokio::join!(send(2, None), send(2, None))
         })
