@@ -103,6 +103,89 @@ test('publishing deployments keep an equivalent publisher binding through image 
   assert.deepEqual(conflict.calls.map(c => c.method), ['GET']);
 });
 
+test('a slow apply reads status once after the eight-minute observation window', async () => {
+  const fresh = { ...applied, generation: 1 };
+  let elapsed = 0;
+  const io = transport([notFound, [201, fresh], [200, status], [200, fresh]]);
+  const result = await deploy(options, manifest, { ...io,
+    pause: async ms => { elapsed += ms; },
+    request: (url, init) => {
+      if (url.endsWith(target.paths.status)) {
+        assert.equal(elapsed, 480_000);
+      }
+      return io.request(url, init);
+    },
+  });
+  assert.equal(result.generation, 1);
+  assert.deepEqual(io.calls.map(call => call.method), ['GET', 'PUT', 'GET', 'GET']);
+});
+
+test('pending preserves the artifact and generation and terminal errors stay distinct', async () => {
+  for (const phase of ['progressing', 'degraded', 'error', 'deleting']) {
+    const io = transport([[200, applied], [200, { ...status, phase }], [200, applied]]);
+    await assert.rejects(deploy(options, manifest, io), error => {
+      if (phase === 'progressing') {
+        assert.equal(error.code, 'ROLLOUT_PENDING');
+        assert.match(error.message, /CD_VERIFY_GENERATION=3/);
+        assert.match(error.message, /app.json/);
+      } else {
+        assert.notEqual(error.code, 'ROLLOUT_PENDING');
+        assert.ok(error.message.includes(phase));
+      }
+      return true;
+    });
+    assert.deepEqual(io.calls.map(call => call.method), ['GET', 'GET', 'GET']);
+  }
+});
+
+test('verify-only binds a canonical generation, never writes and detects supersession', async () => {
+  const verify = { ...options, verifyGeneration: '3' };
+  const success = transport([[200, applied], [200, status], [200, applied]]);
+  assert.equal((await deploy(verify, manifest, { ...success, pause: assert.fail })).generation, 3);
+  assert.deepEqual(success.calls.map(call => call.method), ['GET', 'GET', 'GET']);
+  for (const invalid of ['', '0', '-1', '03', '3.0', ' 3', '3e0', '9007199254740992']) {
+    const io = transport([]);
+    await assert.rejects(deploy({ ...verify, verifyGeneration: invalid }, manifest, io), /CD_VERIFY_GENERATION/);
+    assert.deepEqual(io.calls, []);
+  }
+  for (const first of [notFound, [200, { ...applied, generation: 4 }]]) {
+    const io = transport([first]);
+    await assert.rejects(deploy(verify, manifest, io));
+    assert.deepEqual(io.calls.map(call => call.method), ['GET']);
+  }
+  const wrong = structuredClone(applied);
+  wrong.spec.services['demo-api'].image = 'ghcr.io/org/demo-api@' + digests.web;
+  const mismatch = transport([[200, wrong], [200, status], [200, wrong]]);
+  await assert.rejects(deploy(verify, manifest, mismatch), /image/);
+  assert.ok(mismatch.calls.every(call => call.method === 'GET'));
+  for (const changed of [{ ...applied, generation: 4 }, { ...applied, owner: 'other' }]) {
+    const race = transport([[200, applied], [200, { ...status, phase: 'progressing' }], [200, changed]]);
+    await assert.rejects(deploy(verify, manifest, race), /target app changed/);
+  }
+});
+
+test('concurrent generation checks isolate superseded and ready observations', async () => {
+  const verify = { ...options, verifyGeneration: String(applied.generation) };
+  const operations = Array.from({ length: 32 }, (_, index) => {
+    const changed = index % 2 === 1;
+    const final = changed ? { ...applied, generation: applied.generation + 1 } : applied;
+    const io = transport([[200, applied], [200, status], [200, final]]);
+    return { changed, io, result: deploy(verify, manifest, { ...io, pause: assert.fail }) };
+  });
+  const results = await Promise.allSettled(operations.map(operation => operation.result));
+  for (const [index, { changed, io }] of operations.entries()) {
+    assert.deepEqual(io.calls.map(call => call.method), ['GET', 'GET', 'GET']);
+    const result = results[index];
+    if (changed) {
+      assert.equal(result.status, 'rejected');
+      assert.match(result.reason.message, /target app changed/);
+    } else {
+      assert.equal(result.status, 'fulfilled');
+      assert.equal(result.value.generation, applied.generation);
+    }
+  }
+});
+
 test('identical desired release can verify a previous write without sending a second PUT', async () => {
   const io = transport([[200, applied], [200, status], [200, applied]]);
   await deploy(options, manifest, io);
@@ -138,9 +221,9 @@ test('a pending rollout or missing/old active pod is not verified', async () => 
   const empty = structuredClone(status);
   empty.services['demo-api'].pods = [];
   for (const incomplete of [{ ...status, phase: 'progressing' }, { ...status, route: { serving: false } }, old, empty]) {
-    const io = transport([[200, applied], [200, incomplete]]);
+    const io = transport([[200, applied], [200, incomplete], [200, applied]]);
     await assert.rejects(deploy(options, manifest, io));
-    assert.equal(io.calls.length, 2);
+    assert.equal(io.calls.length, 3);
   }
   const io = transport([[200, applied], [200, status], [200, { ...applied, generation: 4 }]]);
   await assert.rejects(deploy(options, manifest, io));
@@ -162,15 +245,15 @@ test('verifies the requested capacity during a rolling update with an extra API 
   for (const field of ['replicas', 'ready', 'updated']) {
     const incomplete = structuredClone(rolling);
     incomplete.services['demo-api'][field] = 2;
-    await assert.rejects(deploy(options, manifest, transport([[200, applied], [200, incomplete]])), /replicas/);
+    await assert.rejects(deploy(options, manifest, transport([[200, applied], [200, incomplete], [200, applied]])), /replicas/);
   }
 
   api.pods[0].ready = false;
-  await assert.rejects(deploy(options, manifest, transport([[200, applied], [200, rolling]])), /replicas/);
+  await assert.rejects(deploy(options, manifest, transport([[200, applied], [200, rolling], [200, applied]])), /replicas/);
   api.pods[0].ready = true;
   api.pods[3].ready = true;
   api.ready = 4;
-  await assert.rejects(deploy(options, manifest, transport([[200, applied], [200, rolling]])), /replicas/);
+  await assert.rejects(deploy(options, manifest, transport([[200, applied], [200, rolling], [200, applied]])), /replicas/);
 });
 
 test('repairs scale drift with unchanged images and verifies cluster and spec independently', async () => {
@@ -189,11 +272,11 @@ test('repairs scale drift with unchanged images and verifies cluster and spec in
   const stale = structuredClone(status);
   const api = stale.services['demo-api'];
   Object.assign(api, { replicas: 1, ready: 1, updated: 1, available: 1, pods: api.pods.slice(0, 1) });
-  await assert.rejects(deploy(options, manifest, transport([[200, applied], [200, stale]])), /replicas/);
+  await assert.rejects(deploy(options, manifest, transport([[200, applied], [200, stale], [200, applied]])), /replicas/);
 
   const missingPod = structuredClone(status);
   missingPod.services['demo-api'].pods.pop();
-  await assert.rejects(deploy(options, manifest, transport([[200, applied], [200, missingPod]])), /replicas/);
+  await assert.rejects(deploy(options, manifest, transport([[200, applied], [200, missingPod], [200, applied]])), /replicas/);
 
   const lost = structuredClone(applied);
   lost.spec.services['demo-api'].replicas = 1;
@@ -226,14 +309,18 @@ test('uses only the API image to bridge a known legacy deployment, then verifies
     [bridge.spec.services['demo-api'].image, keyed.spec.services['demo-api'].image]);
   for (const write of writes) assert.deepEqual(JSON.parse(write.body).services['demo-api'].env, api.env);
   assert.deepEqual(writes.map(c => c.headers['If-Match']), [String(old.generation), String(bridge.generation)]);
-  assert.deepEqual(waits, [60_000, 66_000, 60_000]);
+  assert.deepEqual(waits, [480_000, 66_000, 240_000]);
 
   const retiring = structuredClone(bridgeStatus);
   retiring.services['demo-api'].replicas++;
   retiring.services['demo-api'].pods.push({ ready: false });
-  const partial = transport([[200, bridge], [200, retiring]]);
+  const partial = transport([[200, bridge], [200, retiring], [200, bridge]]);
   await assert.rejects(deploy(options, manifest, partial), /previous API pods/);
-  assert.deepEqual(partial.calls.map(c => c.method), ['GET', 'GET']);
+  assert.deepEqual(partial.calls.map(c => c.method), ['GET', 'GET', 'GET']);
+
+  const pinned = transport([[200, bridge], [200, bridgeStatus], [200, bridge]]);
+  await assert.rejects(deploy({ ...options, verifyGeneration: String(bridge.generation) }, manifest, pinned), /image/);
+  assert.deepEqual(pinned.calls.map(call => call.method), ['GET', 'GET', 'GET']);
 
   const retry = transport([[200, bridge], [200, bridgeStatus], [200, bridge], [200, keyed], [200, status], [200, keyed]]);
   await deploy(options, manifest, retry);

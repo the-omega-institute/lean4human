@@ -16,7 +16,7 @@ Project and app names accept 1–40 lowercase letters, digits and internal hyphe
 
 ## Proxy identity event storage
 
-Proxy authentication defaults to MongoDB. Set `EVENT_STORE_PROVIDER=redis` and supply the `REDIS_URL` service secret to use per-assertion keys on a durable Redis server. The first upgrade from a managed legacy image deploys a verified dual-claim image. The publisher verifies that every legacy API pod has exited and allows 66 seconds before installing the keyed release. [Configuration, upgrade and rollback](../../api/README.md#assertion-recovery)
+Proxy authentication defaults to MongoDB. Set `EVENT_STORE_PROVIDER=redis` and supply the `REDIS_URL` service secret to use per-assertion keys on a durable Redis server. The first upgrade from a managed legacy image deploys a verified dual-claim image. The publisher verifies that every legacy API pod has exited and allows 66 seconds before installing the keyed release. When the job applies both generations, it allows eight minutes for the bridge and four for the final rollout, leaving time for requests and verification within the 15-minute job. A pending bridge stops the release at that generation. [Configuration, upgrade and rollback](../../api/README.md#assertion-recovery)
 
 ## MongoDB
 
@@ -63,7 +63,7 @@ For a separately managed instance, choose the same project, app and organization
 
 Download the new artifacts and run the update command. Its `PATCH` sets both images, replaces autoscaling with fixed counts of two web and three API replicas and, for an organization deployment, sets the API’s `NYXID_ORG_ID` to the selected owner. Other environment, resource and service settings are preserved. To roll back, apply a previous successful run's `images.patch.json` to the same target while its digests are still available in GHCR. For an older API that requires a single instance, scale the API down to one, confirm its status, then restore the image.
 
-After an automatic apply, the deployment job allows 60 seconds for startup and reads status once. During a rolling update, promotion can proceed while an extra pod exits if the same generation is serving, at least two web replicas and three API replicas are updated and ready, and every ready pod runs its service's requested image. If the app is still `progressing`, retain the run's artifact. Once rollout completes, rerun the deployment job with that artifact. An already-applied release can be verified without another write.
+After an automatic apply, the deployment job allows eight minutes for startup and reads status once. During a rolling update, promotion can proceed while an extra pod exits if the same generation is serving, at least two web replicas and three API replicas are updated and ready, and every ready pod runs its service's requested image. If that generation is still `progressing`, the script exits with code 75. Keep the run’s `app.json` and the accepted generation from its log. After the platform confirms completion, use the original checkout, destination and credentials to run `CD_VERIFY_GENERATION=130 node infra/chrono-cd/deploy.mjs app.json`, replacing 130 with that generation. This reads the deployment and rejects a superseded generation or a different image.
 
 After a timeout or apply error, inspect the app and `/status` using the paths in the Summary. The app view's `spec.services` gives the intended images. `pods[].app_container.image_id` identifies the running images. Compare them with the two digests from the run before deciding whether another update is needed.
 

@@ -35,7 +35,7 @@
 
 1. 合入 dev 后打开对应的 **Publish Nyx app** 运行。部署作业按摘要核对路由、2 个 Web 副本和 3 个 API 副本，再访问本次 rollout 返回的 HTTPS 地址，读取首页、`/api/app` 和公开讨论列表。只有实际通过验收的作业会上传 `staging-verified`。
 2. 将验证过的 dev 版本通过 PR 合入 main。生产作业从本仓 dev 分支成功的 staging 部署运行中取回验收工件，核对提交、源码树、运行及尝试次数。源码树一致可直接晋级。若 staging 提交是生产候选的祖先，且按 FILEMAP 对两端比较确认 Web、API 和部署规格均无发布输入变化，也可晋级。生产使用原来的两个 GHCR 镜像摘要，按 production 的组织和当前 generation 更新，并回读生产副本及镜像。发布负责人核对实际结果后逐项关闭子 Issue 和路线图。
-3. 如果 staging 的 rollout 尚在进行，按失败日志核对原运行、generation 和摘要。收到完成信号后重跑原部署作业。晋级工件保留 7 天。工件过期可在 GitHub 的重跑窗口内重跑对应 dev push 的所有作业，重新完成 staging 验收，再重跑 main 晋级。原运行超出重跑窗口时，在 **Publish Nyx app → Run workflow** 选择 dev、staging 的项目、应用和组织，并按上文填写 candidate 和 base。成功后在 main 选择 production 的目标，走同一晋级检查。生产回退也要将目标版本通过 staging 验证后晋级。
+3. 如果 staging 的 rollout 尚在进行，保留原运行、generation 和清单。收到完成信号后按[同代只读验收](../infra/chrono-cd/README.zh.md)核对现场。晋级工件保留 7 天。工件过期可在 GitHub 的重跑窗口内重跑对应 dev push 的所有作业，重新完成 staging 验收，再重跑 main 晋级。原运行超出重跑窗口时，在 **Publish Nyx app → Run workflow** 选择 dev、staging 的项目、应用和组织，并按上文填写 candidate 和 base。成功后在 main 选择 production 的目标，走同一晋级检查。生产回退也要将目标版本通过 staging 验证后晋级。
 
 ### 只发布本次 PR 的 hotfix
 
