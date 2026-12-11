@@ -765,7 +765,7 @@ fn fork_precheck_upgrade_preserves_the_admitted_topic() {
 }
 
 #[test]
-fn upgrade_archives_require_a_migratable_checker_in_both_sources() {
+fn maintenance_archives_require_an_admitted_checker_in_both_sources() {
     let fixture: Value = serde_json::from_str(MOCK).unwrap();
     let registration = registration();
     let attempt = attempt(&registration);
@@ -791,9 +791,11 @@ fn upgrade_archives_require_a_migratable_checker_in_both_sources() {
         .err()
     };
     assert_eq!(check(CHECKER, ORIGINAL_EVENT_CHECKER), None);
+    assert_eq!(check(SIX_HOUR_PROOF_CHECKER, CHECKER), None);
+    assert_eq!(check(SIX_HOUR_PROOF_CHECKER, SIX_HOUR_PROOF_CHECKER), None);
+    assert_eq!(check(CHECKER, SIX_HOUR_PROOF_CHECKER), None);
     for revision in [
         "b8483ecf90939dddd5500b13a3a2fc55d423f7f0", // Staged publication
-        SIX_HOUR_PROOF_CHECKER, // A verified destination with no outgoing migration
         "0000000000000000000000000000000000000000",
     ] {
         assert_eq!(check(revision, CHECKER), Some(INVALID_UPGRADE));
