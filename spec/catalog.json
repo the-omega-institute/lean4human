@@ -264,7 +264,6 @@
       "title": "Publish a Lean problem with a permanent ID",
       "behavior": "An authorized member of the configured NyxID publishing organization saves and reopens a private draft, publishes the exact saved revision, and can resume provisioning for its permanent number. A NyxID Agent Key can use the publishing API without a browser session.",
       "acceptance": [
-        "For a source that asks for an exact value or a classification, freeze an answer type and its correctness predicate in the numbered target. Independent source review checks the original parameter range, required witnesses and directions of implication. A successful solution exposes an answer and proves the frozen predicate of that very answer. Keep the solution commit and kernel receipt accessible from that topic. An existence theorem alone earns no solution receipt. A worked special case has its own explicit scope and can earn credit only for that scope.",
         "An authorized caller can submit complete problem content directly with a per-caller Idempotency-Key UUID. Successful concurrent or repeated submissions with the same key and content share one problem ID and publish record, including the verified subject, original source and translations. Reusing the key with different valid content returns 409. Authorization, content and Lean validation precede storage and provisioning.",
         "Publishers can use the repository skill to import paper questions and conjectures in batches, retain source classifications and prior credit, independently verify each complete proof or refutation against the exact target and its citation role through the public unrecorded-solution filter, reuse equivalent entries, and cite matching trureturing results in administrator topic-repository PRs with verifiable receipts.",
         "Legacy subject writes preserve existing terms and accept new terms with explicit English and Chinese labels. A usable English label provides the stable key, and an ambiguous name can be assigned an explicit key through tags.",
@@ -291,7 +290,6 @@
         "app/numbered-repository-provisioning"
       ],
       "evidence": [
-        "https://github.com/the-omega-institute/lean4human/issues/660",
         "https://github.com/the-omega-institute/lean4human/issues/355",
         "https://github.com/the-omega-institute/lean4human/issues/5",
         "https://github.com/the-omega-institute/lean4human/issues/14",
