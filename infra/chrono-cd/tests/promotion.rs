@@ -465,9 +465,10 @@ fn selector_emits_run_identity_and_checks_the_proposed_merge_parents() {
     let source = "a".repeat(40);
     let env = env(&[("GITHUB_REPOSITORY", REPO), ("GITHUB_SHA", &sha)]);
     let data = fixture();
-    let pr = pull();
     let actual_base = "9".repeat(40);
-    let test = |is_pr: bool, head: &str| {
+    let test = |is_pr: bool, branch: &str, head: &str| {
+        let mut pr = pull();
+        pr["head"]["ref"] = json!(branch);
         select(
             &env,
             is_pr.then_some(&pr),
@@ -490,6 +491,20 @@ fn selector_emits_run_identity_and_checks_the_proposed_merge_parents() {
                     git_reply(head, 0)
                 } else if args == ["rev-parse", &format!("{sha}^1")] {
                     git_reply(&actual_base, 0)
+                } else if args == ["rev-parse", "refs/remotes/origin/dev^{commit}"] {
+                    git_reply(&source, 0)
+                } else if args.first() == Some(&"merge-tree") {
+                    assert_eq!(
+                        args,
+                        [
+                            "merge-tree",
+                            "--write-tree",
+                            &format!("--merge-base={actual_base}"),
+                            &source,
+                            &sha
+                        ]
+                    );
+                    git_reply(&tree, 0)
                 } else {
                     assert!(args.last().unwrap().ends_with("^{tree}"));
                     git_reply(&tree, 0)
@@ -498,13 +513,15 @@ fn selector_emits_run_identity_and_checks_the_proposed_merge_parents() {
         )
     };
     for is_pr in [true, false] {
-        let result = test(is_pr, &source).unwrap();
-        assert_eq!(
+        for (branch, mode) in [("release/current", "batch"), ("hotfix/one", "single")] {
+            let result = test(is_pr, branch, &source).unwrap();
+            assert_eq!(
             result,
             format!(
-                "mode=batch\nbase={actual_base}\nartifact=42\nrun=101\nattempt=2\nsha={source}\ntree={tree}\n"
+                "mode={mode}\nbase={actual_base}\nartifact=42\nrun=101\nattempt=2\nsha={source}\ntree={tree}\n"
             )
         );
+        }
     }
-    assert!(test(true, &sha).is_err());
+    assert!(test(true, "hotfix/one", &sha).is_err());
 }
