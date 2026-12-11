@@ -27,34 +27,39 @@ Both environments use the project and app `apps/lean4human`. The `main` branch u
 
 ### From requirements to staging
 
-1. Open an issue in the responsible repository with the affected user, current behavior, requirement and observable acceptance criteria. Use a parent roadmap and GitHub sub-issues for work spanning components or dependent deliveries. Record component ownership, state and interfaces, recovery and delivery order in the roadmap. Fix a confirmed upstream defect in the owning repository and track adoption here.
+1. Open an issue in the responsible repository with the affected user, current behavior, requirement and observable acceptance criteria. Use a parent roadmap and GitHub sub-issues for work spanning components or dependent deliveries. Record component ownership, state and interfaces, recovery and delivery order in the roadmap. Fix a confirmed upstream defect in the owning repository and track adoption here. Reference issues awaiting environment acceptance with `Refs #number` in development PRs so the issues stay open after the dev merge.
 2. Treat changes to concurrency, persistent state, external failure recovery, the cost of a critical operation or deployment gates as complex. Before merging into dev, run local stress, fault-recovery and performance tests against the affected production entry point. Set the data size, concurrency, failure point, recovery assertion, measurement window and threshold in advance. Register reproducible scenarios in the relevant required check. Record the candidate revision, commands, measurements and exit status in the PR. CI repeats the checks in its own environment.
 3. For example, a promotion change can exercise the real selector against controlled GitHub responses, checking concurrent selections, the outcome of a failed page read and P95 selection latency. For a database change, run the affected query against a local database populated with representative records. Document the metric and its threshold in the issue.
 
-### Release a batch
+### Complete an ordinary feature
 
-1. After a feature PR merges into `dev`, open its **Publish Nyx app** run. The staging job verifies the route, ready replicas and both image digests, then reads the home page, `/api/app` and the public thread list from the deployed HTTPS origin. A successful run uploads a `staging-verified` receipt. For manual acceptance, record the run, commit and results in the PR. If staging changes during a test, identify the version that each completed test covered and repeat the affected tests on the selected version.
-2. Confirm that every change in that dev snapshot is ready to ship. Set `STAGED_SHA` to the successful run’s full commit SHA. From a checkout of this repository, create the single `release/current` branch atomically. If it exists, GitHub rejects the create request. Continue the existing release PR or wait until it finishes. Dev can keep updating staging after the batch is frozen.
+1. After a feature PR merges into `dev`, open its **Publish Nyx app** run. The staging job verifies the route, ready replicas and both image digests, then reads the home page, `/api/app` and the public thread list from the deployed HTTPS origin. A successful run uploads a `staging-verified` receipt. Run the issue’s behavior tests and agreed stability checks against that same version. If staging changes during a test, identify the version that each completed test covered and repeat the affected tests on the selected version.
+2. Record the landed dev commit, staging run and individual results in the issue. Once all criteria pass, check them off, close the issue as completed and confirm its state. Keep the issue open and identify any failed or outstanding cases.
+
+### Release a batch on request
+
+1. Confirm that every change in that dev snapshot is ready to ship. Set `STAGED_SHA` to the successful run’s full commit SHA. From a checkout of this repository, create the single `release/current` branch atomically. If it exists, GitHub rejects the create request. Continue the existing release PR or wait until it finishes. Dev can keep updating staging after the batch is frozen.
 
    ```sh
    gh api --method POST 'repos/{owner}/{repo}/git/refs' \
      -f ref=refs/heads/release/current -f sha="$STAGED_SHA"
    ```
 
-3. Open a PR from this repository’s `release/current` into `main`, link the staging run and review the entire diff. The check compares the frozen commit’s receipt with the proposed merge. Identical source trees qualify. A staged ancestor also qualifies when FILEMAP reports identical web, API and deployment inputs. Merge with a merge commit after checks pass. Production deploys the two original GHCR digests and verifies its route, replicas and running images.
-4. After production verification, or after cancelling the batch and closing its unmerged PR, check the batch PR, the remote ref and the original `STAGED_SHA`. Release the branch using the expected SHA below. If the ref has moved, keep it and identify the release that owns it. Close the related issues as their acceptance criteria pass.
+2. Open a PR from this repository’s `release/current` into `main`, link the staging run and review the entire diff. The check compares the frozen commit’s receipt with the proposed merge. Identical source trees qualify. A staged ancestor also qualifies when FILEMAP reports identical web, API and deployment inputs. Merge with a merge commit after checks pass. Production deploys the two original GHCR digests and verifies its route, replicas and running images.
+3. After production verification, or after cancelling the batch and closing its unmerged PR, check the batch PR, the remote ref and the original `STAGED_SHA`. Release the branch using the expected SHA below. If the ref has moved, keep it and identify the release that owns it. If this release has a tracking issue, close it once its release criteria pass.
 
    ```sh
    git push --force-with-lease="refs/heads/release/current:$STAGED_SHA" \
      origin :refs/heads/release/current
    ```
 
-### Release one fix or feature
+### Deliver a hotfix
 
 1. Cut `hotfix/<item>` from current `main`. Bring in the item and its required dependencies. Merge a new fix into `dev` by PR first. For a feature already on dev, cherry-pick its commits onto the hotfix branch. Review the full diff against main and check that the item can run independently. If feature A needs feature B and B is still under review, remove the dependency or release them together.
 2. Test the item in staging, then open a PR from this repository’s hotfix branch into `main`. Link the dev deployment run covering that item and record the test results. The check verifies that current dev and a verified dev snapshot both include the change. Staging may contain other features, so run the item’s tests against the actual production candidate as well.
-3. Merge with a merge commit after checks pass. The workflow identifies the single-item path from the merged PR. It builds and tests both images from the landed main commit and deploys their digests to production. If dev lacks changes or the trial merge conflicts, reconcile dev by PR and obtain fresh staging evidence before retrying.
-4. If `release/current` is active, compare its proposed merge with the updated main before shipping that batch. If they conflict or release inputs changed, bring the single-item change into dev, verify the revised batch in staging, cancel the old batch and freeze the newly verified SHA. Preserve the fix that is already in production.
+3. Reference the hotfix issue with `Refs #number`. Merge with a merge commit after checks pass. The workflow identifies the single-item path from the merged PR. It builds and tests both images from the landed main commit and deploys their digests to production. If dev lacks changes or the trial merge conflicts, reconcile dev by PR and obtain fresh staging evidence before retrying.
+4. Verify the production run, route, ready replicas and image digests for the landed main commit. Test each fix criterion in production and record the commit, run and results in the hotfix issue. Once all pass, check them off, close as completed and confirm its state. On failure, keep the issue open and follow the recovery steps below.
+5. If `release/current` is active, compare its proposed merge with the updated main before shipping that batch. If they conflict or release inputs changed, bring the single-item change into dev, verify the revised batch in staging, cancel the old batch and freeze the newly verified SHA. Preserve the fix that is already in production.
 
 ### Recover a release
 
