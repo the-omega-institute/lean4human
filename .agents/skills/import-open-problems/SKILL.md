@@ -148,3 +148,5 @@ jq -en --slurpfile context review-context.json --slurpfile evidence evidence.jso
 对每个管理员证明 PR，在清单中保留三种可核对的状态。题仓正式回执已确认当前 head 且原 PR 仍开放时，记「CI 已确认，等待合并」。原 PR 已合并、官网尚缺同一 head 的证明历史或同一合并提交的首解指针时，记「已合并，等待网站同步」，沿原 attempt 核对。对于批次中的首解，题号、证明方向、证明文件摘要、目标摘要、上游固定提交、原 PR 和两端合并 SHA 均相符后，记「站内已落地」。若 main 随后已有新提交，核对原合并提交仍在 main 的历史中。记录有分歧的字段和两边的实际值，留给负责该题的人续接。
 
 排查证明回执未同步时，若已有确认当前证明或否证的 `receipt.json`，核对原 PR、head 和运行次数。使用现有的证明复核权限调用 `POST /api/v1/admin/problems/{problemId}/proof-attempts/{run}/{attempt}/replay`，再从网站读回原题号的回执。[回执重放接口](../../../api/src/proof-openapi.json)
+
+集中对账确认原证明 PR 仍开放、当前 head 与可信回执一致时，如 GitHub 原合并返回不明结果，使用具备 `proof.review` 的现有身份沿原题号、run 和 attempt 调用 `POST /api/v1/admin/problems/{problemId}/proof-attempts/{run}/{attempt}/merge`。通过 NyxID 代理时，带 JSON 内容类型，正文只填写 `agentDisclosure` 中实际参与者的工具、模型和分工。旧锁恢复由服务核对原基线、head、规则和候选树后认领。读回原 PR、受保护 `main` 的合并 SHA 和官网同一证明回执。[证明合并接口](../../../api/src/proof-openapi.json) · [生产验收](https://github.com/the-omega-institute/lean4human/issues/889)

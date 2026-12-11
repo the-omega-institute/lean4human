@@ -165,6 +165,7 @@
   "/api/v1/admin/problems/{problemId}/proof-attempts/{run}/{attempt}/merge": {
     "post": {
       "operationId": "mergeVerifiedProofAttempt",
+      "description": "For signed NyxID proxy or service-account requests, send a JSON object containing only agentDisclosure with the actual agent participants, models, and roles. The server strips the disclosure before executing the command. Browser sessions may send an empty body.",
       "summary": "Merge the pull request bound to an archived verified proof attempt",
       "security": [{ "NyxIDProxy": [], "NyxIDDelegation": [] }, { "NyxIDProxy": [], "NyxIDForwardedBearer": [] }, { "BrowserSession": [] }, { "NyxIDServiceAccount": [] }],
       "parameters": [
@@ -178,7 +179,7 @@
           "description": "GitHub confirms that the archived base, proof head and validated tree landed in protected main through the original pull request.",
           "content": { "application/json": { "schema": { "type": "object", "required": ["mergeCommitSha"], "properties": { "mergeCommitSha": { "type": "string", "pattern": "^[a-f0-9]{40}([a-f0-9]{24})?$" } } } } }
         },
-        "400": { "description": "The identifier, run or attempt is malformed or the request included a body." },
+        "400": { "description": "The identifier, run or attempt is malformed, the agent disclosure is missing or invalid, or the request includes unexpected business fields." },
         "401": { "description": "Publisher authentication is required." },
         "403": { "description": "Merging a verified attempt requires proof.review in the deployment organization. Browser requests require the same origin. Service accounts need the lean4human:proof.review scope and the site grant." },
         "404": { "description": "The problem or its verified archive was not found." },
