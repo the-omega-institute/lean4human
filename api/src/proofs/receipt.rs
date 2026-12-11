@@ -2688,6 +2688,26 @@ fn compiled_library_matches(
         })
 }
 
+// A record written before `libraryUse` was stored recovers the report from the archive that
+// was verified for it. The receipt must name the upstream commit the record cites.
+// verus-boundary 13c364b54515d32e590d59c0bf8fefc38c4c416e98ee25982ab94508be6c8b08 Decodes the archived proof ZIP and serializes the compiler library report of the cited upstream commit to BSON.
+pub(super) fn archived_library_use(
+    archive: &[u8],
+    revision: &str,
+) -> Verification<Option<Document>> {
+    let (_, receipt, _) = read_proof_entries(archive)?;
+    if receipt.upstream_revision.as_deref() != Some(revision) {
+        return Err("receipt_evidence_mismatch");
+    }
+    let mut citation = Document::new();
+    cite_upstream(
+        &mut citation,
+        Some(revision),
+        receipt.receipt.library_use.as_ref(),
+    )?;
+    Ok(citation.get_document("libraryUse").ok().cloned())
+}
+
 // verus-boundary 2e857be60ddd8a80d8b7a45c897db5552f55ddf8b16dc681e2453b0a4c85b528 Reads bounded proof ZIP entries, decodes the plan and receipt, and hashes the decompressed kernel log.
 fn read_proof_entries(bytes: &[u8]) -> Verification<(Plan, Receipt, String)> {
     let invalid = "invalid_original_artifact";
