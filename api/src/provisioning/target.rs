@@ -2266,6 +2266,76 @@ mod tests {
     use super::{publication_row, ready_target, register_publication, ADMISSION, PUBLICATION_LEAN};
     use serde_json::{json, Value};
 
+    #[test]
+    fn legacy_revision_keeps_pinned_manuscript_and_preparation_readme_bytes() {
+        let frozen: super::Frozen = serde_json::from_value(json!({
+            "title": "An open problem",
+            "statement": "Original statement",
+            "source": "Original source",
+            "assumptions": "Original assumptions",
+            "leanStatement": "True",
+            "targetRegistration": {
+                "registration": {
+                    "kind": "open-question",
+                    "authors": ["Source Author"],
+                    "locator": "Section I",
+                    "priorCredit": "Prior work",
+                    "value": {"en": "Original value", "zh": "原价值"}
+                },
+                "reading": {"zh": {"title": "原题名", "statement": "原题面"}}
+            },
+            "manuscript": {
+                "previousRevision": "0123456789abcdef0123456789abcdef01234567",
+                "chineseAssumptions": "原假设",
+                "chineseSource": "原来源",
+                "showRegistrationKind": true,
+                "showValues": true
+            }
+        }))
+        .unwrap();
+        let manuscript = concat!(
+            "# An open problem\n",
+            "\n## Original statement\n\nOriginal statement\n",
+            "\n## Source or original work\n\nOriginal source\n",
+            "\n## Definitions and assumptions\n\nOriginal assumptions\n",
+            "\n## Source attribution\n\nAuthors: Source Author\n\nLocation: Section I\n\n",
+            "Registration kind: `open-question`\n\nPrior work\n\n",
+            "Previous manuscript commit: `0123456789abcdef0123456789abcdef01234567`\n",
+            "\n## 中文题面\n\n原题面\n",
+            "\n## 中文假设\n\n原假设\n",
+            "\n## 中文来源说明\n\n原来源\n",
+            "\n## Mathematical value\n\nOriginal value\n",
+            "\n## 中文价值说明\n\n原价值\n",
+            "\n[Portal preparation and Lean input](lean/preparation/portal-publication/README.md)\n",
+            "\nTemplate guide\n",
+        );
+        let readme = concat!(
+            "# Lean4Human publication\n\n**Status: preparing**\n\n",
+            "The portal freezes the statement below and registers the exact [Lean target](../../targets/proposition/Target.lean). ",
+            "The [Mathesis worksheet](../../PROPOSITION.md) describes source review and admission.\n",
+            "\n## Title\n\n    An open problem\n",
+            "\n## Original statement\n\n    Original statement\n",
+            "\n## Source or original work\n\n    Original source\n",
+            "\n## Definitions and assumptions\n\n    Original assumptions\n",
+            "\n## Source attribution\n\nAuthors: Source Author\n\nLocation: Section I\n\n",
+            "Registration kind: `open-question`\n\nPrior work\n\n",
+            "Previous manuscript commit: `0123456789abcdef0123456789abcdef01234567`\n",
+            "\n## 中文题面\n\n原题面\n",
+            "\n## 中文假设\n\n原假设\n",
+            "\n## 中文来源说明\n\n原来源\n",
+            "\n## Mathematical value\n\nOriginal value\n",
+            "\n## 中文价值说明\n\n原价值\n",
+        );
+        assert_eq!(
+            super::publication_manuscript(&frozen, b"Template guide\n").as_slice(),
+            manuscript.as_bytes()
+        );
+        assert_eq!(
+            super::publication_readme(&frozen).as_bytes(),
+            readme.as_bytes()
+        );
+    }
+
     #[tokio::test]
     async fn pinned_file_reads_share_only_valid_bytes_within_one_session() {
         use super::{file, ReadSession, Repository};

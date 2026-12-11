@@ -2201,6 +2201,7 @@ async fn admin_publication(scenario: PublicationPath) {
                 let mock = github_state.lock().await;
                 let section = format!("## 中文题名\n\n{zh}\n");
                 mock.target.assert_corrected(lean_file, lean_file, &section);
+                mock.target.assert_registered_titles(en, zh);
                 assert!(mock.target.manuscript().starts_with(&heading));
                 assert!(mock.target.publication().0.contains(&section));
                 assert!(mock
