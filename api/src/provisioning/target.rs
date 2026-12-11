@@ -519,7 +519,7 @@ pub(super) async fn read_review_workspace(
     .await
 }
 
-// verus-boundary 1eee25c378efe8b01bcdc344b073a00043f9204a880cb70cd769bd8ed4570d0b Reconciles pinned template files, submits the preparation CAS and verifies its observed commit and publication contents.
+// verus-boundary 8081bf0edd77c1a1ee20ffd857bd8a77af5cf3a99e3d1163f9dc43dd9a151b95 Reconciles pinned template files, submits the preparation CAS and verifies its observed commit and publication contents.
 pub(super) async fn initialize(
     session: &Session<'_>,
     repository: &Repository,
@@ -559,7 +559,7 @@ pub(super) async fn initialize(
             )?;
             recovered_source = commit_sha(&commit["sha"])?.to_owned();
             let ((source, target), template) = tokio::try_join!(
-                publication_source_files(reader, repository, &recovered_source),
+                target_files(reader, repository, &recovered_source, MANUSCRIPT),
                 file(reader, repository, MANUSCRIPT, initial),
             )?;
             require(
@@ -730,7 +730,7 @@ pub(super) async fn register(
     commit_registration(session, repository, workspace, lean).await
 }
 
-// verus-boundary f615b3bddb1782700d6a1d8517326610d36897ec6c1b73601fbec7c4ead9ecf2 Commits the registry against the expected branch head and verifies its observed commit, registry and Lean bytes.
+// verus-boundary 78b00f76b2a07d6730412916cac87e9f138acbebb678b8d22f60d1a01bdfe2f8 Commits the registry against the expected branch head and verifies its observed commit, registry and Lean bytes.
 async fn commit_registration(
     session: &Session<'_>,
     repository: &Repository,
@@ -763,11 +763,9 @@ async fn commit_registration(
             reason,
         );
     };
-    let (registry, target) = tokio::try_join!(
-        file(&session.reader, repository, REGISTRY, &commit.sha),
-        file(&session.reader, repository, TARGET_LEAN, &commit.sha),
-    )
-    .inspect_err(|_| log_failure("content_read"))?;
+    let (registry, target) = target_files(&session.reader, repository, &commit.sha, REGISTRY)
+        .await
+        .inspect_err(|_| log_failure("content_read"))?;
     serde_json::from_slice::<Value>(&registry)
         .map_err(|_| Failure::from(WORKSPACE))
         .and_then(|registry| require(registry == workspace.registry, WORKSPACE))
@@ -781,20 +779,21 @@ async fn commit_registration(
     Ok(workspace)
 }
 
-// verus-boundary 430b9b35ba318be411cedbe091adf9482ed152670ecaa81d7a293929244858b7 Reads the manuscript and Lean target at one publication commit through the scoped Git blob batch and Contents fallback.
-async fn publication_source_files(
+// verus-boundary fa98886678bfef5a40504f8123bf33bd9c04d2a3489bcb37bdf2e7267868779e Reads the manuscript or registry together with the Lean target at one commit through the scoped Git blob batch and Contents fallback.
+async fn target_files(
     reader: &ReadSession<'_>,
     repository: &Repository,
     revision: &str,
+    companion: &str,
 ) -> Result<(Vec<u8>, Vec<u8>), Failure> {
-    let batch = FileBatch::new([MANUSCRIPT, TARGET_LEAN]);
+    let batch = FileBatch::new([companion, TARGET_LEAN]);
     tokio::try_join!(
-        file_with_batch(reader, repository, MANUSCRIPT, revision, Some(&batch)),
+        file_with_batch(reader, repository, companion, revision, Some(&batch)),
         file_with_batch(reader, repository, TARGET_LEAN, revision, Some(&batch)),
     )
 }
 
-// verus-boundary 77bfedccc1be214cfa5bdb679f734182ff40b0f99ba8eb03769c314ca7ff4c89 Reads the pinned manuscript and constructs the Mathesis target entry for this frozen registration.
+// verus-boundary eea6a5b8764ca83072f9d94c35b0e0154808c5eed27aa2b9c13ad4df0ab19cea Reads the pinned manuscript and constructs the Mathesis target entry for this frozen registration.
 async fn registered_entry(
     reader: &ReadSession<'_>,
     repository: &Repository,
@@ -805,7 +804,7 @@ async fn registered_entry(
 ) -> Result<Value, Failure> {
     let registration = frozen.target_registration.as_ref().ok_or(WORKSPACE)?;
     let ((source, target), template) = tokio::try_join!(
-        publication_source_files(reader, repository, source_commit),
+        target_files(reader, repository, source_commit, MANUSCRIPT),
         file(reader, repository, MANUSCRIPT, &verified.initial_commit_sha),
     )?;
     require(
@@ -825,7 +824,7 @@ async fn registered_entry(
     }))
 }
 
-// verus-boundary b1f84509a15cab7ffd0a9a9ba0b1204bde8221364d72064dc511591380242344 Retrieves the frozen registry and manuscript and asks Mathesis to validate the submitted review packet.
+// verus-boundary d83f592cfc4648d23ac25c9ee86fbe79b8a97ebb3619816e355df720d4bafdf4 Retrieves the frozen registry and manuscript and asks Mathesis to validate the submitted review packet.
 pub(super) async fn validate_review(
     reader: &ReadSession<'_>,
     repository: &Repository,
@@ -851,10 +850,9 @@ pub(super) async fn validate_review(
     let expected = registered_entry(reader, repository, verified, source_revision, frozen, &lean)
         .await
         .map_err(|_| conflict)?;
-    let (registry, manuscript, canonical) = tokio::try_join!(
-        file(reader, repository, REGISTRY, &head),
+    let ((registry, canonical), manuscript) = tokio::try_join!(
+        target_files(reader, repository, &head, REGISTRY),
         file(reader, repository, MANUSCRIPT, source_revision),
-        file(reader, repository, TARGET_LEAN, &head)
     )
     .map_err(|_| unavailable)?;
     let mut registry =
