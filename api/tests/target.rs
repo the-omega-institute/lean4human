@@ -63,10 +63,12 @@ pub(crate) struct TargetMock {
     readback_heads: VecDeque<&'static str>,
     readback_delays: VecDeque<Duration>,
     unrelated_readback: bool,
-    changed_readback_target: bool,
+    changed_readback_file: Option<&'static str>,
     preparation_contents_reads: usize,
     bound_source_gets: usize,
     bound_source_batches: usize,
+    pub(crate) registration_file_gets: usize,
+    pub(crate) registration_file_batches: usize,
     pub(crate) lose_correction_response: bool,
     correction_message: Option<String>,
     correction_paths: Vec<String>,
@@ -436,9 +438,7 @@ impl TargetMock {
             (_, ADMISSION_PR_HEAD) if self.substituted_pull_file == Some(file) => {
                 Some(b"changed".to_vec())
             }
-            (TARGET, ADVANCED) if self.changed_readback_target => {
-                Some(b"def changed : Prop := True".to_vec())
-            }
+            (_, ADVANCED) if self.changed_readback_file == Some(file) => Some(b"{}".to_vec()),
             (_, ADMITTED | ADMISSION_PR_HEAD | SOURCE_SHA) => self
                 .admitted
                 .get(file)
@@ -494,6 +494,10 @@ impl TargetMock {
             let admission_batch =
                 paths == [TARGET, PROPOSAL, AUDIT, REGISTRY] || paths == [PROPOSAL, AUDIT];
             let source_batch = paths == [MANUSCRIPT, TARGET];
+            let registration_batch = paths == [REGISTRY, TARGET];
+            if registration_batch && matches!(revision, BACKFILLED | ADVANCED) {
+                self.registration_file_batches += 1;
+            }
             if source_batch && revision == BOUND {
                 self.bound_source_batches += 1;
             }
@@ -517,6 +521,7 @@ impl TargetMock {
                     || paths == [PROPOSAL, AUDIT, TARGET, REGISTRY]
                     || admission_batch
                     || source_batch
+                    || registration_batch
                     || environment
             );
             if paths == [PROPOSAL, AUDIT, TARGET, REGISTRY] {
@@ -1012,6 +1017,9 @@ impl TargetMock {
             if revision == BOUND && matches!(file, MANUSCRIPT | TARGET) {
                 self.bound_source_gets += 1;
             }
+            if matches!(revision, BACKFILLED | ADVANCED) && matches!(file, REGISTRY | TARGET) {
+                self.registration_file_gets += 1;
+            }
             if (revision == ADMISSION_PR_HEAD && file == REGISTRY)
                 || (revision == ADMITTED && matches!(file, PROPOSAL | AUDIT))
             {
@@ -1502,6 +1510,8 @@ async fn registration_readback_accepts_commit_or_descendant_after_old_head() {
             let mock = fixture.mock.lock().await;
             mock.target.assert_registered(LEAN);
             assert!(mock.target.readback_heads.is_empty());
+            assert_eq!(mock.target.registration_file_gets, 0);
+            assert_eq!(mock.target.registration_file_batches, 1);
             assert_eq!(mock.target.mutations, 2);
             assert_eq!(mock.target.tokens, 2);
         }
@@ -1540,27 +1550,32 @@ async fn registration_readback_rejects_unrelated_head_with_identical_content() {
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
-async fn registration_readback_rejects_descendant_with_changed_target() {
-    let fixture = Fixture::new(Mock {
-        target: TargetMock {
-            readback_after_mutation: 2,
-            readback_heads: [ADVANCED, BACKFILLED].into(),
-            changed_readback_target: true,
-            ..TargetMock::default()
-        },
-        ..Mock::default()
-    })
-    .await;
-    save_frozen_registration(&fixture).await;
-    let status = fixture.service().resume(fixture.id).await.unwrap();
-    assert_eq!(failure(&status), FailureCode::TargetPropositionMismatch);
-    {
-        let mock = fixture.mock.lock().await;
-        assert_eq!(mock.target.readback_heads, [BACKFILLED]);
-        assert_eq!(mock.target.mutations, 2);
-        assert_eq!(mock.target.tokens, 2);
+async fn registration_readback_rejects_descendant_with_changed_target_or_registry() {
+    for (file, error) in [
+        (TARGET, FailureCode::TargetPropositionMismatch),
+        (REGISTRY, FailureCode::TargetWorkspaceConflict),
+    ] {
+        let fixture = Fixture::new(Mock {
+            target: TargetMock {
+                readback_after_mutation: 2,
+                readback_heads: [ADVANCED, BACKFILLED].into(),
+                changed_readback_file: Some(file),
+                ..TargetMock::default()
+            },
+            ..Mock::default()
+        })
+        .await;
+        save_frozen_registration(&fixture).await;
+        let status = fixture.service().resume(fixture.id).await.unwrap();
+        assert_eq!(failure(&status), error);
+        {
+            let mock = fixture.mock.lock().await;
+            assert_eq!(mock.target.readback_heads, [BACKFILLED]);
+            assert_eq!(mock.target.mutations, 2);
+            assert_eq!(mock.target.tokens, 2);
+        }
+        fixture.finish(1).await;
     }
-    fixture.finish(1).await;
 }
 
 #[tokio::test]
