@@ -255,6 +255,36 @@ test('verifies the requested capacity during a rolling update with an extra API 
   await assert.rejects(deploy(options, manifest, transport([[200, applied], [200, rolling], [200, applied]])), /replicas/);
 });
 
+test('Web image updates preserve its autoscaler and verify all desired Web pods', async () => {
+  const latest = structuredClone(applied);
+  const web = latest.spec.services['demo-web'];
+  const autoscaling = { min_replicas: 2, max_replicas: 6, cpu_utilization: 60 };
+  delete web.replicas;
+  web.autoscaling = autoscaling;
+  web.resources = { cpu_request: '100m', cpu_limit: '400m' };
+  const before = structuredClone(latest);
+  before.generation--;
+  before.spec.services['demo-web'].image = 'ghcr.io/org/demo-web:v1';
+  const ready = structuredClone(status);
+  const live = ready.services['demo-web'];
+  live.autoscaler = { ...autoscaling, found: true, desired_replicas: 3, current_replicas: 3 };
+  live.replicas = live.ready = live.updated = 3;
+  live.pods.push(structuredClone(live.pods[0]));
+  const io = transport([[200, before], [200, latest], [200, ready], [200, latest]]);
+  await deploy(options, manifest, io);
+  const written = JSON.parse(io.calls[1].body).services['demo-web'];
+  assert.deepEqual(written.autoscaling, autoscaling);
+  assert.deepEqual(written.resources, web.resources);
+  assert.equal(written.replicas, undefined);
+  for (const mode of [options, { ...options, verifyGeneration: String(latest.generation) }]) {
+    const retry = transport([[200, latest], [200, ready], [200, latest]]);
+    await deploy(mode, manifest, retry);
+    assert.deepEqual(retry.calls.map(c => c.method), ['GET', 'GET', 'GET']);
+  }
+  live.pods.pop();
+  await assert.rejects(deploy(options, manifest, transport([[200, latest], [200, ready], [200, latest]])), /replicas/);
+});
+
 test('API autoscaling survives image replacement, retry and generation verification', async () => {
   const latest = structuredClone(applied);
   const api = latest.spec.services['demo-api'];

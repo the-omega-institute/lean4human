@@ -16,7 +16,9 @@ const current = { name: opts.app, project: opts.project, owner_type: 'person', o
 
 test('scope restricts paths and query and fixes every non-image field in the live update', () => {
   const view = structuredClone(current);
-  view.spec.services['sample-web'].replicas = 1;
+  delete view.spec.services['sample-web'].replicas;
+  const webPolicy = { min_replicas: 2, max_replicas: 6, cpu_utilization: 65 };
+  view.spec.services['sample-web'].autoscaling = webPolicy;
   delete view.spec.services['sample-api'].replicas;
   view.spec.services['sample-api'].autoscaling = { min_replicas: 1, max_replicas: 3, cpu_utilization: 65 };
   view.spec.services['sample-api'].resources = { cpu_request: '125m', cpu_limit: '500m' };
@@ -35,7 +37,8 @@ test('scope restricts paths and query and fixes every non-image field in the liv
   assert.deepEqual(services.required.sort(), ['sample-api', 'sample-web', 'worker']);
   assert.deepEqual(services.properties.worker, { type: 'exact', value: { image: 'ghcr.io/other/worker:current', port: 8080 } });
   assert.deepEqual(services.properties['sample-api'].properties.env, { type: 'exact', value: { CUSTOM: 'keep' } });
-  assert.deepEqual(services.properties['sample-web'].properties.replicas, { type: 'exact', value: 2 });
+  assert.equal(services.properties['sample-web'].properties.replicas, undefined);
+  assert.deepEqual(services.properties['sample-web'].properties.autoscaling, { type: 'exact', value: webPolicy });
   assert.equal(services.properties['sample-api'].properties.replicas, undefined);
   assert.deepEqual(services.properties['sample-api'].properties.autoscaling,
     { type: 'exact', value: { min_replicas: 1, max_replicas: 3, cpu_utilization: 65 } });
