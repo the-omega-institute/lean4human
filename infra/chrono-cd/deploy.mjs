@@ -16,16 +16,6 @@ function checkIdentity(view, options) {
   }
 }
 
-function organizationMatches(live, desired) {
-  if (!desired) return true;
-  const publisher = live?.env?.L4H_PUBLISHER_ORG_ID;
-  if (publisher !== undefined && publisher !== desired.NYXID_ORG_ID) {
-    throw new Error('L4H_PUBLISHER_ORG_ID differs from the deployment organization');
-  }
-  // Lean4Human accepts its publisher binding when the generic setting is absent.
-  return (live?.env?.NYXID_ORG_ID ?? publisher) === desired.NYXID_ORG_ID;
-}
-
 // These are the two managed API digests observed before the migration.
 export const legacyReplayDigests = [
   'sha256:1e7f1a55b24d516c7934168e53b5f06265a54ed39121475f799ba26c626e3083',
@@ -40,13 +30,23 @@ export function imageReplayFormat(image, run = execFileSync) {
   return JSON.parse(output).config?.Labels?.['org.lean4human.replay-format'];
 }
 
+function organizationMatches(live, desired) {
+  if (!desired) return true;
+  const publisher = live?.env?.L4H_PUBLISHER_ORG_ID;
+  if (publisher !== undefined && publisher !== desired.NYXID_ORG_ID) {
+    throw new Error('L4H_PUBLISHER_ORG_ID differs from the deployment organization');
+  }
+  // Lean4Human accepts its publisher binding when the generic setting is absent.
+  return (live?.env?.NYXID_ORG_ID ?? publisher) === desired.NYXID_ORG_ID;
+}
+
 function capacityMatches(live, expected) {
   return live?.replicas === expected.replicas
     && isDeepStrictEqual(live?.autoscaling ?? null, expected.autoscaling ?? null)
     && (!expected.autoscaling || isDeepStrictEqual(live.resources, expected.resources));
 }
 
-export function updateSpec(current, services, apiName, imagesOnly = false) {
+export function updateSpec(current, services) {
   const spec = structuredClone(current.spec);
   for (const [name, { image, env, replicas }] of Object.entries(services)) {
     const live = spec?.services?.[name];
@@ -54,15 +54,14 @@ export function updateSpec(current, services, apiName, imagesOnly = false) {
       throw new Error('Cannot deploy ' + name + ' because its image belongs to a different repository');
     }
     live.image = image;
-    if (!imagesOnly) {
-      if (name === apiName && live.autoscaling) {
-        delete live.replicas;
-      } else {
-        live.replicas = replicas;
-        delete live.autoscaling;
-      }
-      if (!organizationMatches(live, env)) live.env = { ...live.env, ...env };
+    // The release manifest binds exactly <prefix>-web and <prefix>-api.
+    if (name.endsWith('-api') && live.autoscaling) {
+      delete live.replicas;
+    } else {
+      live.replicas = replicas;
+      delete live.autoscaling;
     }
+    if (!organizationMatches(live, env)) live.env = { ...live.env, ...env };
   }
   // image_digest is the registry observation on a GET, not part of the writable spec.
   for (const service of Object.values(spec.services)) delete service.image_digest;
@@ -229,7 +228,7 @@ export async function deploy(options, manifest, {
           throw new Error('The API needs a fixed replica count to verify the bridge rollout');
         }
         const desired = { [apiName]: { image, replicas: live.replicas } };
-        const staged = await roll(current, desired, updateSpec(current, desired, apiName, true), wait).catch(error => {
+        const staged = await roll(current, desired, updateSpec(current, desired), wait).catch(error => {
           if (error.code === 'ROLLOUT_PENDING') throw bridgePending(error.generation);
           throw error;
         });
@@ -250,7 +249,7 @@ export async function deploy(options, manifest, {
   }
   if (current) {
     checkIdentity(current, options);
-    spec = updateSpec(current, services, apiName);
+    spec = updateSpec(current, services);
   }
   const { actual, status } = await roll(current, services, spec, wait);
   const url = new URL(actual.url);
