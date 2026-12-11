@@ -1193,6 +1193,19 @@ pub(crate) fn required_job(named: bool, completed: bool, required_steps: bool) -
     named && completed && required_steps
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(result =>
+    ensures result == (if saved { Some(true) } else if automatic && selected_skip { Some(false) } else { None })
+))]
+pub(crate) fn publisher_receipt(saved: bool, automatic: bool, selected_skip: bool) -> Option<bool> {
+    if saved {
+        Some(true)
+    } else if automatic && selected_skip {
+        Some(false)
+    } else {
+        None
+    }
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (length == expected && digest)))]
 pub(crate) fn asset_integrity(length: usize, expected: usize, digest: bool) -> bool {
     length == expected && digest
