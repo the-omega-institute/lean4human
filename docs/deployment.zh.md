@@ -13,17 +13,17 @@
 ## 创建或更新应用
 
 - **首次部署**执行 Summary 中的「首次创建」命令。它用 `PUT` 和 `If-Match:0` 提交完整的 `app.json`。规格会申请托管 MongoDB。chrono-cd 在部署第一个应用时创建项目。
-- **更新已有应用**时，用相同的 `project`、`app` 和 `org_id` 运行 **Publish Nyx app**。在新一次运行的 Summary 执行镜像更新命令。`images.patch.json` 更新两个镜像，将 Web 固定为 2 个副本，保留 API 当前的容量设置。[更新和回退](../infra/chrono-cd/README.zh.md#更新与恢复)
+- **更新已有应用**时，用相同的 `project`、`app` 和 `org_id` 运行 **Publish Nyx app**。在新一次运行的 Summary 执行镜像更新命令。`images.patch.json` 更新两个镜像，保留 Web 和 API 各自的容量设置。[更新和回退](../infra/chrono-cd/README.zh.md#更新与恢复)
 
 ## 验证线上应用
 
 如本机已有资源清单，可在 `git rev-parse --path-format=absolute --git-common-dir` 返回的目录下查看 `lean4human/local-resources.md`。
 
-打开创建或更新响应中的 `url`。执行 Summary 中的状态命令，确认 `phase: ready`、网页有 2 个就绪副本，API 就绪副本数达到固定副本数或扩缩容控制器的期望数，且 `route.serving: true`。用 `images.patch.json` 核对 `pods[].app_container.image_id` 中的运行镜像摘要。访问同一域名的 `/api/app`，核对发布的 `name`、`layout` 和 `theme`。
+打开创建或更新响应中的 `url`。执行 Summary 中的状态命令，确认 `phase: ready`、Web 与 API 的就绪副本数分别达到固定副本数或各自扩缩容控制器的期望数，且 `route.serving: true`。用 `images.patch.json` 核对 `pods[].app_container.image_id` 中的运行镜像摘要。访问同一域名的 `/api/app`，核对发布的 `name`、`layout` 和 `theme`。
 
 ## 合并后自动部署
 
-本仓的两个环境使用同一项目名和应用名（`apps/lean4human`）。`main` 使用 `CD_ORG` 发布到 production，`dev` 使用 `STAGING_CD_ORG` 发布到 staging。每个 GitHub Environment 只允许对应分支，分别保存自己的 `CHRONO_CD_API_KEY`。两套应用各有独立的 MongoDB，首次创建时运行 2 个 Web 副本和 3 个 API 副本。API 启用 CPU 自动扩缩容后，控制器在配置的范围内决定副本数。[生产站点](https://lean4human.org) · [预发布站点](https://lean4human-lean4human-staging.apps.nyxid.ai)
+本仓的两个环境使用同一项目名和应用名（`apps/lean4human`）。`main` 使用 `CD_ORG` 发布到 production，`dev` 使用 `STAGING_CD_ORG` 发布到 staging。每个 GitHub Environment 只允许对应分支，分别保存自己的 `CHRONO_CD_API_KEY`。两套应用各有独立的 MongoDB，首次创建时运行 2 个 Web 副本和 3 个 API 副本。预发布和生产启用 CPU 自动扩缩容时，Web 下限为 2，API 下限为 3，各服务的上限取平台授予该组织的副本上限。[生产站点](https://lean4human.org) · [预发布站点](https://lean4human-lean4human-staging.apps.nyxid.ai)
 
 ### 从需求到预发布
 

@@ -40,7 +40,7 @@ export function updateSpec(current, services) {
     }
     live.image = image;
     // The release manifest binds exactly <prefix>-web and <prefix>-api.
-    if (name.endsWith('-api') && live.autoscaling) {
+    if (live.autoscaling) {
       delete live.replicas;
     } else {
       live.replicas = replicas;
