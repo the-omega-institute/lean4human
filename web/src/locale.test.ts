@@ -174,6 +174,7 @@ test('paper path selects the exact revision, correction and filter on every visi
 test('paper directory bookmarks preserve work, search, status and page across languages', () => {
   const paths = [
     '/papers?q=2611.37813&cursor=next',
+    '/papers/works/c2NvcGVk.L4H-20261211-145831-AE70-Example',
     '/papers/rounds?status=changes-requested&before=6b17ecd029676c97f0c62451',
     '/papers/works/YXJ4aXYtMQ?status=disproved&problemCursor=second&roundCursor=third',
   ]

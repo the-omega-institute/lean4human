@@ -50,7 +50,7 @@ export function parsePaperRoute(path: string, search: string): PaperRoute | null
     if (params.has('status') && !status) return null
     return { directory: { view: 'rounds', status, before: params.get('before') || undefined } }
   }
-  const work = /^papers\/works\/([A-Za-z0-9_-]+)$/.exec(path)
+  const work = /^papers\/works\/([A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)$/.exec(path)
   if (work) {
     const status = workProblemStatuses.find(value => value === params.get('status'))
     if (params.has('status') && !status) return null
