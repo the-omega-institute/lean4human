@@ -331,7 +331,7 @@ pub(super) async fn read_after_publisher(
         .await?;
         validate_registration(&workspace.registry, &expected)?;
     }
-    // The shared readback verifies both pinned workflows at this revision and the owner admission.
+    // The shared readback binds the CI receipt and owner admission to this revision.
     read_ready(reader, repository, verified, workspace, lean, review).await
 }
 
@@ -1783,7 +1783,7 @@ async fn read_owner_admission(
     Ok(number)
 }
 
-// verus-boundary fd19da12d9c1eb73eccfc25e2f76281fb6c28ec4551a6468d0ead5269c41d649 Verifies preserved release bytes, workflow fingerprints, batched commit-pinned workflow and environment files and GitHub attempts with matches_run, elaborated and artifact_binding.
+// verus-boundary ca8cdf5d5fecb54030de1a7b6c95f1d02224403b0c8adbc37fb16ed530f6ff82 Reads the Actions release receipt and binds its target, environment and revision to the successful proof workflow attempt.
 async fn read_elaboration(
     session: &ReadSession<'_>,
     repo: &Repository,
@@ -1834,10 +1834,6 @@ async fn read_elaboration(
             && record["harness_revision"] == policy.checker
             && record["elaboration_sha256"] == sha256(&elaboration)
             && execution["run_url"] == run_url
-            && execution["artifact_digest"]
-                .as_str()
-                .and_then(|digest| digest.strip_prefix("sha256:"))
-                .is_some_and(sha256_string)
             && crate::publication_policy::elaborated(
                 detail["schema"] == "mathesis.target-elaboration.v1",
                 detail["environment"] == registry["environment"],
@@ -1846,30 +1842,6 @@ async fn read_elaboration(
             ),
         ADMISSION,
     )?;
-    let names = ["lake-manifest.json", "lakefile.toml", "lean-toolchain"];
-    let environment = names.map(|name| format!("lean/environment/{name}"));
-    let [manifest, lakefile, toolchain] = environment.each_ref().map(String::as_str);
-    let batch = FileBatch::new([
-        PROOF_WORKFLOW,
-        PUBLISH_WORKFLOW,
-        manifest,
-        lakefile,
-        toolchain,
-    ]);
-    let input = |path| file_with_batch(session, repo, path, head, Some(&batch));
-    for (path, expected_hash) in [
-        (PROOF_WORKFLOW, policy.proof_digest),
-        (PUBLISH_WORKFLOW, policy.publish_digest),
-    ] {
-        require(sha256(&input(path).await?) == expected_hash, ADMISSION)?;
-    }
-    for (name, path) in names.into_iter().zip(&environment) {
-        let contents = input(path).await?;
-        require(
-            detail["environment_files"][name] == sha256(&contents),
-            ADMISSION,
-        )?;
-    }
     let run_path = format!("actions/runs/{run_id}/attempts/{attempt}");
     let run = repository_json(session, repo, &run_path).await?;
     require(
@@ -1890,41 +1862,6 @@ async fn read_elaboration(
         ) && run["html_url"] == run_url,
         ADMISSION,
     )?;
-    let jobs = repository_json(session, repo, &format!("{run_path}/jobs?per_page=100")).await?;
-    require(
-        successful_job(
-            &jobs,
-            "Paper contribution checks",
-            &[
-                "Extract target statements for maintenance validation",
-                "Preserve actual inputs and receipts",
-            ],
-        ),
-        ADMISSION,
-    )?;
-    // The publisher preserves the original bytes beyond GitHub's artifact retention.
-    // Check the provider's artifact binding whenever the original is still listed.
-    let artifacts = repository_json(
-        session,
-        repo,
-        &format!("actions/runs/{run_id}/artifacts?per_page=100"),
-    )
-    .await?;
-    let artifacts = artifacts["artifacts"].as_array().ok_or(ADMISSION)?;
-    let artifact_name = format!("paper-proof-catalog-{attempt}");
-    let mut matching = artifacts.iter().filter(|row| row["name"] == artifact_name);
-    if let Some(artifact) = matching.next() {
-        require(
-            crate::repository_policy::artifact_binding(
-                artifact["workflow_run"]["head_sha"] == head,
-                artifact["workflow_run"]["id"] == run_id,
-                artifact["workflow_run"]["repository_id"] == repo.id,
-                matching.next().is_none(),
-                artifact["digest"] == execution["artifact_digest"],
-            ),
-            ADMISSION,
-        )?;
-    }
     Ok(Some((run_id, attempt)))
 }
 
@@ -2228,15 +2165,6 @@ fn sha256(bytes: &[u8]) -> String {
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect()
-}
-
-// verus-boundary 4da4e013d41322c65de83d83a212fbeb61efd30df9ebbdce80b062b16084f86f Decodes the SHA-256 field width and applies identifier_field to its lowercase hexadecimal bytes.
-fn sha256_string(input: &str) -> bool {
-    input.len() == 64
-        && crate::repository_policy::identifier_field(
-            input.as_bytes(),
-            crate::repository_policy::IdentifierField::LowerHex,
-        )
 }
 
 // verus-boundary b6b18b4eda00cd143ffc75b6ed1488845429d44a078a3520814188df9347459a Excludes empty or dot path segments and checks the remaining bytes through identifier_field.
