@@ -1,6 +1,7 @@
 {
   "worksTab": "Papers",
   "roundsTab": "Submission progress",
+  "clearSearch": "Clear search",
   "searchWorks": "Find a paper",
   "searchHint": "Title, DOI or arXiv ID",
   "searchButton": "Search",
@@ -27,7 +28,7 @@
   "paperNavigation": "Paper navigation",
   "readInventory": "Read inventory ({count})",
   "sourceRecord": "Edition and file checksum",
-  "catalogIntro": "Open a paper to read its statements, follow the review and find related problems.",
+  "catalogIntro": "Find a paper and follow its statements to their Lean proofs and disproofs.",
   "heading": "Public paper catalog",
   "mine": "My submissions and appeals",
   "balance": "{credits} paper credits · up to {limit} pending submissions",

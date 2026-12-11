@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react'
-import { ArrowRight, ArrowUpRight, BookOpenText, Search } from 'lucide-react'
+import { ArrowRight, ArrowUpRight, BookOpenText, ChevronRight, Search } from 'lucide-react'
 import type { ZodType } from 'zod'
 import { paperHref, roundStatuses, workProblemStatuses, type PaperDirectoryRoute } from './paperRoutes'
 import { countedPaperList, paperRequest, paperWorkDetail, paperWorks } from './papers'
@@ -65,24 +65,39 @@ export function WorkCatalog({ route, locale, copy }: Props & { route: Route<'wor
   return <>
     <form className="work-search" role="search" action={paperHref(locale, {})}>
       <label htmlFor="work-query">{copy.searchWorks}</label>
-      <div><input key={route.q} type="search" id="work-query" name="q" defaultValue={route.q} placeholder={copy.searchHint} />
-        <button type="submit" className="secondary-button"><Search aria-hidden="true" size={17} />{copy.searchButton}</button></div>
+      <div className="work-search-field"><Search aria-hidden="true" size={19} />
+        <input key={route.q} type="search" id="work-query" name="q" defaultValue={route.q} placeholder={copy.searchHint} />
+        <button type="submit" className="primary-button">{copy.searchButton}</button>
+      </div>
     </form>
     <PublicPage key={params.toString()} path={'/api/v1/paper-works?' + params} schema={paperWorks} copy={copy}>{data => <>
-      <p role="status">{copy.workTotal.replace('{count}', String(data.total))}</p>
-      {!data.works.length && <p>{copy.noWorks}</p>}
-      <ul className="paper-list">{data.works.map(work => <li key={work.id}>
-        <a className="paper-record" href={directoryHref(locale, { view: 'work', workId: work.id })}>
-          <BookOpenText className="paper-record-icon" size={23} aria-hidden="true" />
-          <span className="paper-record-text"><span className="paper-record-title">{work.title}</span>
-            <span className="paper-record-meta">
-              <span>{copy.problemTotal.replace('{count}', String(Object.values(work.problemCounts).reduce((sum, n) => sum + n, 0)))}</span>
+      <div className="work-results-heading">
+        <p role="status">{copy.workTotal.replace('{count}', data.total.toLocaleString(locale))}</p>
+        {route.q && <a href={paperHref(locale, {})}>{copy.clearSearch}</a>}
+      </div>
+      {!data.works.length && <p className="work-empty">{route.q ? copy.noWorks : copy.empty}</p>}
+      <ul className="work-list">{data.works.map(work => {
+        const directory = { view: 'work', workId: work.id } as const
+        const count = Object.values(work.problemCounts).reduce((sum, n) => sum + n, 0)
+        return <li key={work.id}>
+          <div className="work-citation">
+            <a className="work-title" id={'work-' + work.id} href={directoryHref(locale, directory)}>{work.title}</a>
+            <div className="paper-record-meta">
+              <span>{copy.problemTotal.replace('{count}', String(count))}</span>
               <span>{work.roundCount ? copy.roundTotal.replace('{count}', String(work.roundCount)) : copy.noInventory}</span>
-              {!work.identityConfirmed && <span>{copy.sourceUnconfirmed}</span>}
-            </span>
-          </span><ArrowUpRight size={19} aria-hidden="true" />
-        </a>
-      </li>)}</ul>
+              {!work.identityConfirmed && <span className="work-unconfirmed">{copy.sourceUnconfirmed}</span>}
+            </div>
+          </div>
+          {count > 0 && <div className="work-evidence">{workProblemStatuses.filter(status => work.problemCounts[status] > 0).map(status => {
+            const labelId = work.id + '-' + status
+            return <a key={status} href={directoryHref(locale, { ...directory, status })}
+              aria-labelledby={labelId + ' work-' + work.id}>
+              <span id={labelId}><strong>{work.problemCounts[status]}</strong> {copy['proof-' + status]}</span>
+              <ChevronRight size={15} aria-hidden="true" />
+            </a>
+          })}</div>}
+        </li>
+      })}</ul>
       <PageLinks first={route.cursor && directoryHref(locale, { ...route, cursor: undefined })}
         next={data.nextCursor ? directoryHref(locale, { ...route, cursor: data.nextCursor }) : undefined} copy={copy} />
     </>}</PublicPage>

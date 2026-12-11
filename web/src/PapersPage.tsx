@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useState } from 'react'
 import type { FormEvent } from 'react'
 import { SkillInvocation } from './SkillInvocation'
-import { ArrowDown, ArrowUpRight, BookOpenText } from 'lucide-react'
+import { ArrowDown, ArrowUpRight, BookOpenText, FilePenLine, ListChecks } from 'lucide-react'
 import { RoundCatalog, RoundRows, WorkCatalog, WorkDetail } from './PaperDirectory'
 import { PaperProgress, PaperStatus } from './PaperProgress'
 import { ConsensusTally, FindingResults, PaperHistory, PublicAlias } from './PaperHistory'
@@ -325,8 +325,13 @@ export default function PapersPage({ locale, subject, route, hash }: {
       <a className="back-link" href={href}>← {copy.heading}</a>
       <h1>{copy.mine}</h1>
     </> : <>
-      <header className="paper-catalog-heading"><h1>{copy.heading}</h1>
-        {subject && <a href={paperHref(locale, { mine: true })}>{copy.mine}</a>}
+      <header className="paper-catalog-heading">
+        <div><h1>{copy.heading}</h1><p>{copy.catalogIntro}</p></div>
+        <div className="paper-entry-links">
+          <a href="#paper-submit"><FilePenLine size={17} aria-hidden="true" />{copy.submitPrompt}</a>
+          <a href="#paper-review"><ListChecks size={17} aria-hidden="true" />{copy.reviewPrompt}</a>
+          {subject && <a href={paperHref(locale, { mine: true })}>{copy.mine}</a>}
+        </div>
       </header>
       <nav className="paper-directory-nav" aria-label={copy.paperNavigation}>
         <a href={href} aria-current={route.directory?.view !== 'rounds' ? 'page' : undefined}>{copy.worksTab}</a>
