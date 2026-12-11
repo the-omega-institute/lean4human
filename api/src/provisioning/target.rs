@@ -331,7 +331,7 @@ pub(super) async fn read_after_publisher(
         .await?;
         validate_registration(&workspace.registry, &expected)?;
     }
-    // The shared readback verifies both pinned workflows at this revision and the owner admission.
+    // The shared readback binds the CI receipt and owner admission to this revision.
     read_ready(reader, repository, verified, workspace, lean, review).await
 }
 
@@ -519,7 +519,7 @@ pub(super) async fn read_review_workspace(
     .await
 }
 
-// verus-boundary 387e5ab2ecc031deecc0f77accdbb5149fd2eafff4ed5e51713da97e36c27244 Reconciles pinned template files, submits the preparation CAS and verifies its observed commit and publication contents.
+// verus-boundary 661069ebb4fd24995f5ec9d87291bf35cbba4da2c200148d3b8765436a071177 Reconciles pinned template files, submits the preparation CAS and verifies its observed commit and publication contents.
 pub(super) async fn initialize(
     session: &Session<'_>,
     repository: &Repository,
@@ -559,7 +559,7 @@ pub(super) async fn initialize(
             )?;
             recovered_source = commit_sha(&commit["sha"])?.to_owned();
             let ((source, target), template) = tokio::try_join!(
-                publication_source_files(reader, repository, &recovered_source),
+                target_files(reader, repository, &recovered_source, MANUSCRIPT),
                 file(reader, repository, MANUSCRIPT, initial),
             )?;
             require(
@@ -716,7 +716,7 @@ pub(super) async fn register(
     commit_registration(session, repository, workspace, lean).await
 }
 
-// verus-boundary f615b3bddb1782700d6a1d8517326610d36897ec6c1b73601fbec7c4ead9ecf2 Commits the registry against the expected branch head and verifies its observed commit, registry and Lean bytes.
+// verus-boundary 78b00f76b2a07d6730412916cac87e9f138acbebb678b8d22f60d1a01bdfe2f8 Commits the registry against the expected branch head and verifies its observed commit, registry and Lean bytes.
 async fn commit_registration(
     session: &Session<'_>,
     repository: &Repository,
@@ -749,11 +749,9 @@ async fn commit_registration(
             reason,
         );
     };
-    let (registry, target) = tokio::try_join!(
-        file(&session.reader, repository, REGISTRY, &commit.sha),
-        file(&session.reader, repository, TARGET_LEAN, &commit.sha),
-    )
-    .inspect_err(|_| log_failure("content_read"))?;
+    let (registry, target) = target_files(&session.reader, repository, &commit.sha, REGISTRY)
+        .await
+        .inspect_err(|_| log_failure("content_read"))?;
     serde_json::from_slice::<Value>(&registry)
         .map_err(|_| Failure::from(WORKSPACE))
         .and_then(|registry| require(registry == workspace.registry, WORKSPACE))
@@ -767,20 +765,21 @@ async fn commit_registration(
     Ok(workspace)
 }
 
-// verus-boundary 430b9b35ba318be411cedbe091adf9482ed152670ecaa81d7a293929244858b7 Reads the manuscript and Lean target at one publication commit through the scoped Git blob batch and Contents fallback.
-async fn publication_source_files(
+// verus-boundary fa98886678bfef5a40504f8123bf33bd9c04d2a3489bcb37bdf2e7267868779e Reads the manuscript or registry together with the Lean target at one commit through the scoped Git blob batch and Contents fallback.
+async fn target_files(
     reader: &ReadSession<'_>,
     repository: &Repository,
     revision: &str,
+    companion: &str,
 ) -> Result<(Vec<u8>, Vec<u8>), Failure> {
-    let batch = FileBatch::new([MANUSCRIPT, TARGET_LEAN]);
+    let batch = FileBatch::new([companion, TARGET_LEAN]);
     tokio::try_join!(
-        file_with_batch(reader, repository, MANUSCRIPT, revision, Some(&batch)),
+        file_with_batch(reader, repository, companion, revision, Some(&batch)),
         file_with_batch(reader, repository, TARGET_LEAN, revision, Some(&batch)),
     )
 }
 
-// verus-boundary 77bfedccc1be214cfa5bdb679f734182ff40b0f99ba8eb03769c314ca7ff4c89 Reads the pinned manuscript and constructs the Mathesis target entry for this frozen registration.
+// verus-boundary eea6a5b8764ca83072f9d94c35b0e0154808c5eed27aa2b9c13ad4df0ab19cea Reads the pinned manuscript and constructs the Mathesis target entry for this frozen registration.
 async fn registered_entry(
     reader: &ReadSession<'_>,
     repository: &Repository,
@@ -791,7 +790,7 @@ async fn registered_entry(
 ) -> Result<Value, Failure> {
     let registration = frozen.target_registration.as_ref().ok_or(WORKSPACE)?;
     let ((source, target), template) = tokio::try_join!(
-        publication_source_files(reader, repository, source_commit),
+        target_files(reader, repository, source_commit, MANUSCRIPT),
         file(reader, repository, MANUSCRIPT, &verified.initial_commit_sha),
     )?;
     require(
@@ -811,7 +810,7 @@ async fn registered_entry(
     }))
 }
 
-// verus-boundary b1f84509a15cab7ffd0a9a9ba0b1204bde8221364d72064dc511591380242344 Retrieves the frozen registry and manuscript and asks Mathesis to validate the submitted review packet.
+// verus-boundary d83f592cfc4648d23ac25c9ee86fbe79b8a97ebb3619816e355df720d4bafdf4 Retrieves the frozen registry and manuscript and asks Mathesis to validate the submitted review packet.
 pub(super) async fn validate_review(
     reader: &ReadSession<'_>,
     repository: &Repository,
@@ -837,10 +836,9 @@ pub(super) async fn validate_review(
     let expected = registered_entry(reader, repository, verified, source_revision, frozen, &lean)
         .await
         .map_err(|_| conflict)?;
-    let (registry, manuscript, canonical) = tokio::try_join!(
-        file(reader, repository, REGISTRY, &head),
+    let ((registry, canonical), manuscript) = tokio::try_join!(
+        target_files(reader, repository, &head, REGISTRY),
         file(reader, repository, MANUSCRIPT, source_revision),
-        file(reader, repository, TARGET_LEAN, &head)
     )
     .map_err(|_| unavailable)?;
     let mut registry =
@@ -1759,7 +1757,7 @@ async fn read_owner_admission(
     Ok(number)
 }
 
-// verus-boundary fd19da12d9c1eb73eccfc25e2f76281fb6c28ec4551a6468d0ead5269c41d649 Verifies preserved release bytes, workflow fingerprints, batched commit-pinned workflow and environment files and GitHub attempts with matches_run, elaborated and artifact_binding.
+// verus-boundary ca8cdf5d5fecb54030de1a7b6c95f1d02224403b0c8adbc37fb16ed530f6ff82 Reads the Actions release receipt and binds its target, environment and revision to the successful proof workflow attempt.
 async fn read_elaboration(
     session: &ReadSession<'_>,
     repo: &Repository,
@@ -1810,10 +1808,6 @@ async fn read_elaboration(
             && record["harness_revision"] == policy.checker
             && record["elaboration_sha256"] == sha256(&elaboration)
             && execution["run_url"] == run_url
-            && execution["artifact_digest"]
-                .as_str()
-                .and_then(|digest| digest.strip_prefix("sha256:"))
-                .is_some_and(sha256_string)
             && crate::publication_policy::elaborated(
                 detail["schema"] == "mathesis.target-elaboration.v1",
                 detail["environment"] == registry["environment"],
@@ -1822,30 +1816,6 @@ async fn read_elaboration(
             ),
         ADMISSION,
     )?;
-    let names = ["lake-manifest.json", "lakefile.toml", "lean-toolchain"];
-    let environment = names.map(|name| format!("lean/environment/{name}"));
-    let [manifest, lakefile, toolchain] = environment.each_ref().map(String::as_str);
-    let batch = FileBatch::new([
-        PROOF_WORKFLOW,
-        PUBLISH_WORKFLOW,
-        manifest,
-        lakefile,
-        toolchain,
-    ]);
-    let input = |path| file_with_batch(session, repo, path, head, Some(&batch));
-    for (path, expected_hash) in [
-        (PROOF_WORKFLOW, policy.proof_digest),
-        (PUBLISH_WORKFLOW, policy.publish_digest),
-    ] {
-        require(sha256(&input(path).await?) == expected_hash, ADMISSION)?;
-    }
-    for (name, path) in names.into_iter().zip(&environment) {
-        let contents = input(path).await?;
-        require(
-            detail["environment_files"][name] == sha256(&contents),
-            ADMISSION,
-        )?;
-    }
     let run_path = format!("actions/runs/{run_id}/attempts/{attempt}");
     let run = repository_json(session, repo, &run_path).await?;
     require(
@@ -1866,41 +1836,6 @@ async fn read_elaboration(
         ) && run["html_url"] == run_url,
         ADMISSION,
     )?;
-    let jobs = repository_json(session, repo, &format!("{run_path}/jobs?per_page=100")).await?;
-    require(
-        successful_job(
-            &jobs,
-            "Paper contribution checks",
-            &[
-                "Extract target statements for maintenance validation",
-                "Preserve actual inputs and receipts",
-            ],
-        ),
-        ADMISSION,
-    )?;
-    // The publisher preserves the original bytes beyond GitHub's artifact retention.
-    // Check the provider's artifact binding whenever the original is still listed.
-    let artifacts = repository_json(
-        session,
-        repo,
-        &format!("actions/runs/{run_id}/artifacts?per_page=100"),
-    )
-    .await?;
-    let artifacts = artifacts["artifacts"].as_array().ok_or(ADMISSION)?;
-    let artifact_name = format!("paper-proof-catalog-{attempt}");
-    let mut matching = artifacts.iter().filter(|row| row["name"] == artifact_name);
-    if let Some(artifact) = matching.next() {
-        require(
-            crate::repository_policy::artifact_binding(
-                artifact["workflow_run"]["head_sha"] == head,
-                artifact["workflow_run"]["id"] == run_id,
-                artifact["workflow_run"]["repository_id"] == repo.id,
-                matching.next().is_none(),
-                artifact["digest"] == execution["artifact_digest"],
-            ),
-            ADMISSION,
-        )?;
-    }
     Ok(Some((run_id, attempt)))
 }
 
@@ -2204,15 +2139,6 @@ fn sha256(bytes: &[u8]) -> String {
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect()
-}
-
-// verus-boundary 4da4e013d41322c65de83d83a212fbeb61efd30df9ebbdce80b062b16084f86f Decodes the SHA-256 field width and applies identifier_field to its lowercase hexadecimal bytes.
-fn sha256_string(input: &str) -> bool {
-    input.len() == 64
-        && crate::repository_policy::identifier_field(
-            input.as_bytes(),
-            crate::repository_policy::IdentifierField::LowerHex,
-        )
 }
 
 // verus-boundary b6b18b4eda00cd143ffc75b6ed1488845429d44a078a3520814188df9347459a Excludes empty or dot path segments and checks the remaining bytes through identifier_field.

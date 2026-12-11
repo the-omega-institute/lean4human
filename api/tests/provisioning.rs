@@ -88,7 +88,7 @@ pub(crate) struct Mock {
     pub(crate) correction_gate: Option<Arc<Gate>>,
     pub(crate) review_merge_gate: Option<Arc<Gate>>,
     pub(crate) publisher_read_delay: Duration,
-    pub(crate) publisher_artifact_rate_limit: Option<u64>,
+    pub(crate) elaboration_run_rate_limit: Option<u64>,
     pub(crate) target: target_tests::TargetMock,
     repository: Option<Value>,
     template_disabled: bool,
@@ -182,8 +182,8 @@ pub(crate) async fn mock_github(
         mock.ruleset_requests
             .push((method.clone(), suffix.to_owned()));
     }
-    if method == "GET" && path == format!("/repos/lean4human/{name}/actions/runs/501/artifacts") {
-        if let Some(reset) = mock.publisher_artifact_rate_limit {
+    if method == "GET" && path == format!("/repos/lean4human/{name}/actions/runs/501/attempts/2") {
+        if let Some(reset) = mock.elaboration_run_rate_limit {
             return (
                 StatusCode::FORBIDDEN,
                 [
