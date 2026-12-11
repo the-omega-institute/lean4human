@@ -50,6 +50,7 @@
   "back": "Papers",
   "original": "Open the original paper",
   "originalDigest": "Original paper file SHA-256",
+  "unavailableMaterial": "The stored manuscript and Lean target could not be reconstructed for this item.",
   "manuscript": "Problem manuscript and SHA-256",
   "leanFile": "Target.lean and SHA-256",
   "feedback": "Review report",

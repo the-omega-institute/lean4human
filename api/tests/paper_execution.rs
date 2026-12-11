@@ -70,6 +70,87 @@ fn inventory(statement: &str) -> Value {
         point("Lemma 4","The source records a separate theorem.","external",Some("https://example.org/src/commit/123/Lemma"))]})
 }
 
+// Source text of the first create item in public round 6b17ecd029676c97f0c62451,
+// preserved in the published topic README at b564059fa5524d577aa9144b3788708e8bb413a5.
+#[test]
+fn stored_review_material_preserves_historical_source_bytes() {
+    let source = include_str!("fixtures/dimitrov-product-source.txt").trim_end();
+    let mut inventory = inventory(STATEMENT);
+    inventory["points"][0]["disposition"]["publication"]["source"] = json!(source);
+    let mut round = mongodb::bson::serialize_to_document(&inventory).unwrap();
+    round.insert("_id", ObjectId::new());
+    round.insert("owner", "submitter");
+    let point = round.get_array("points").unwrap()[0].as_document().unwrap();
+    let form = crate::tags::source_form_from_key("proved-in-source").unwrap();
+
+    let input = &inventory["points"][0]["disposition"]["publication"];
+    let content: crate::publishing::Content = serde_json::from_value(input.clone()).unwrap();
+    assert_eq!(
+        content.check_display("").unwrap_err().1 .0["path"],
+        "/source"
+    );
+    let rejected =
+        crate::publishing::paper_review::material(&round, point, Some(form)).unwrap_err();
+    assert_eq!(rejected.1, "invalid_paper_publication");
+
+    let material = crate::publishing::paper_review::material(&round, point, None).unwrap();
+    let manuscript = material["manuscript"].as_str().unwrap();
+    assert!(manuscript.contains(source));
+    assert_eq!(
+        material["sourceDigest"],
+        mathesis_verifier::digest(manuscript)
+    );
+    assert_eq!(
+        material["targetDigest"],
+        mathesis_verifier::digest(material["lean"].as_str().unwrap())
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn stored_review_material_is_optional_only_for_authorized_reading() {
+    let (app, _upstream, _) = setup().await;
+    let submission = inventory(STATEMENT);
+    let owner = agent("paper-author", None);
+    let saved = expect(&app, M::POST, PAPERS, &owner, submission, 200).await;
+    let id = ObjectId::parse_str(saved["id"].as_str().unwrap()).unwrap();
+    let endpoint = format!("{PAPERS}/{id}");
+    let rounds = app.store.db.collection::<Document>("papers");
+    rounds
+        .update_one(
+            doc! {"_id": id},
+            doc! {"$unset": {"points.0.disposition.proposal": ""}},
+        )
+        .await
+        .unwrap();
+
+    let anonymous = HeaderMap::new();
+    let detail = expect(&app, M::GET, &endpoint, &anonymous, Value::Null, 200).await;
+    let point = &detail["points"][0];
+    assert!(point.get("reviewMaterial").is_none());
+    assert_eq!(point["quote"], saved["points"][0]["quote"]);
+    assert_eq!(detail["points"][1], saved["points"][1]);
+    let blocked = expect(
+        &app,
+        M::POST,
+        "/api/v1/papers/review-task",
+        &agent("reviewer", None),
+        Value::Null,
+        503,
+    )
+    .await;
+    assert_eq!(blocked["error"], "paper_dispatch_unavailable");
+
+    rounds
+        .update_one(doc! {"_id": id}, doc! {"$set": {"status": "withdrawn"}})
+        .await
+        .unwrap();
+    expect(&app, M::GET, &endpoint, &anonymous, Value::Null, 404).await;
+    let owned = expect(&app, M::GET, &endpoint, &owner, Value::Null, 200).await;
+    assert_eq!(owned["isOwner"], true);
+    app.store.db.drop().await.unwrap();
+}
+
 fn paper_ballot(task: &Value) -> Value {
     let checks:Vec<_>=task["paper"]["points"].as_array().unwrap().iter().map(|point|{
             let mut d=point["disposition"].clone();

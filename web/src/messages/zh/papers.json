@@ -50,6 +50,7 @@
   "back": "论文列表",
   "original": "打开论文原文",
   "originalDigest": "论文原文件 SHA-256",
+  "unavailableMaterial": "此条目保存的材料暂时无法还原为原提取稿和 Lean 目标。",
   "manuscript": "单题提取稿与 SHA-256",
   "leanFile": "Target.lean 与 SHA-256",
   "feedback": "核验意见",
