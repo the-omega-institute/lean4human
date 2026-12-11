@@ -519,7 +519,7 @@ pub(super) async fn read_review_workspace(
     .await
 }
 
-// verus-boundary 9f5cffb058dff0152c09a530c6283751c58927902a41b8c71002b41ccca90f58 Reconciles pinned template files, submits the preparation CAS and verifies its observed commit and publication contents.
+// verus-boundary 1eee25c378efe8b01bcdc344b073a00043f9204a880cb70cd769bd8ed4570d0b Reconciles pinned template files, submits the preparation CAS and verifies its observed commit and publication contents.
 pub(super) async fn initialize(
     session: &Session<'_>,
     repository: &Repository,
@@ -558,10 +558,9 @@ pub(super) async fn initialize(
                 WORKSPACE,
             )?;
             recovered_source = commit_sha(&commit["sha"])?.to_owned();
-            let (source, template, target) = tokio::try_join!(
-                file(reader, repository, MANUSCRIPT, &recovered_source),
+            let ((source, target), template) = tokio::try_join!(
+                publication_source_files(reader, repository, &recovered_source),
                 file(reader, repository, MANUSCRIPT, initial),
-                file(reader, repository, TARGET_LEAN, &recovered_source),
             )?;
             require(
                 source == publication_manuscript(frozen, &template) && target == lean.as_bytes(),
@@ -782,7 +781,20 @@ async fn commit_registration(
     Ok(workspace)
 }
 
-// verus-boundary 8df3300971a607dec9ac8f87d86062fbf06bfc3c9ae31ec579d5a186780eea03 Reads the pinned manuscript and constructs the Mathesis target entry for this frozen registration.
+// verus-boundary 430b9b35ba318be411cedbe091adf9482ed152670ecaa81d7a293929244858b7 Reads the manuscript and Lean target at one publication commit through the scoped Git blob batch and Contents fallback.
+async fn publication_source_files(
+    reader: &ReadSession<'_>,
+    repository: &Repository,
+    revision: &str,
+) -> Result<(Vec<u8>, Vec<u8>), Failure> {
+    let batch = FileBatch::new([MANUSCRIPT, TARGET_LEAN]);
+    tokio::try_join!(
+        file_with_batch(reader, repository, MANUSCRIPT, revision, Some(&batch)),
+        file_with_batch(reader, repository, TARGET_LEAN, revision, Some(&batch)),
+    )
+}
+
+// verus-boundary 77bfedccc1be214cfa5bdb679f734182ff40b0f99ba8eb03769c314ca7ff4c89 Reads the pinned manuscript and constructs the Mathesis target entry for this frozen registration.
 async fn registered_entry(
     reader: &ReadSession<'_>,
     repository: &Repository,
@@ -792,10 +804,9 @@ async fn registered_entry(
     lean: &str,
 ) -> Result<Value, Failure> {
     let registration = frozen.target_registration.as_ref().ok_or(WORKSPACE)?;
-    let (source, template, target) = tokio::try_join!(
-        file(reader, repository, MANUSCRIPT, source_commit),
+    let ((source, target), template) = tokio::try_join!(
+        publication_source_files(reader, repository, source_commit),
         file(reader, repository, MANUSCRIPT, &verified.initial_commit_sha),
-        file(reader, repository, TARGET_LEAN, source_commit)
     )?;
     require(
         source == publication_manuscript(frozen, &template),

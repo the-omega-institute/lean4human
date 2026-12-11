@@ -95,6 +95,7 @@ pub(crate) struct Mock {
     pub(crate) proof_ruleset: Option<Value>,
     proof_update_ruleset: Option<Value>,
     pub(crate) proof_rule_writes: usize,
+    ruleset_requests: Vec<(String, String)>,
     pub(crate) lose_rule_response: bool,
     template_default_branch: Option<&'static str>,
     template_metadata_error: Option<StatusCode>,
@@ -177,6 +178,10 @@ pub(crate) async fn mock_github(
         mock.publisher_attempt_reads += 1;
     }
     let MockRepository { name, id } = mock.target.repository.clone();
+    if let Some(suffix) = path.strip_prefix(&format!("/repos/lean4human/{name}/rulesets")) {
+        mock.ruleset_requests
+            .push((method.clone(), suffix.to_owned()));
+    }
     if method == "GET" && path == format!("/repos/lean4human/{name}/actions/runs/501/artifacts") {
         if let Some(reset) = mock.publisher_artifact_rate_limit {
             return (
