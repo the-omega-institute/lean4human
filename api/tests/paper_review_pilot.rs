@@ -78,6 +78,81 @@ async fn paper_honors(app: &App, who: &str) -> Value {
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
+async fn faithful_uncertain_review_is_recorded_and_returns_the_plan_at_threshold() {
+    let (app, _server) = fixture().await;
+    app.store
+        .db
+        .collection::<Document>("settings")
+        .insert_one(doc! {"_id":"paper-review","approvalThreshold":1})
+        .await
+        .unwrap();
+    let source =
+        "Prop. 1 holds for all natural numbers. Outlook: extension to other domains is open.";
+    let digest = mathesis_verifier::digest(source);
+    let mut draft = inventory('a');
+    draft["sourceSha256"] = json!(digest);
+    draft["points"][0]["quote"] = json!("Prop. 1 holds for all natural numbers.");
+    draft["points"][1] = json!({
+        "locator":"Outlook", "quote":"extension to other domains is open.",
+        "statement":"Extension to other domains is open.", "form":"open-question",
+        "disposition":{"kind":"uncertain","reason":"The domain is unspecified.",
+            "searchEvidence":"The outlook supplies no hypotheses for the extension."}
+    });
+    let paper = expect(
+        &app,
+        M::POST,
+        PAPERS,
+        &browser(&app, "owner", None),
+        draft,
+        200,
+    )
+    .await;
+    let id = paper["id"].as_str().unwrap();
+    let task = claim(&app, "reader").await;
+    assert_eq!(task["paper"]["id"], id);
+    assert_eq!(task["reviewProtocol"], "findings-v1");
+    let mut report = ballot(&task);
+    report["sourceSha256"] = json!(digest);
+    report["coverage"] = json!("Read Prop. 1 and the outlook.");
+    report["checks"][1]["evidence"] = json!("The outlook gives no domain or precise conjecture.");
+    let mut disagreement = report.clone();
+    disagreement["checks"][0]["faithful"] = json!(false);
+    expect(&app, M::POST, CAST, &agent("reader"), disagreement, 400).await;
+    for _ in 0..2 {
+        let receipt = expect(&app, M::POST, CAST, &agent("reader"), report.clone(), 200).await;
+        assert_eq!(receipt, json!({"recorded":true}));
+    }
+    let path = format!("/api/v1/account/agent-activity/{id}/review");
+    let stored = expect(
+        &app,
+        M::GET,
+        &path,
+        &browser(&app, "reader", None),
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(stored["report"], report);
+    let honors = paper_honors(&app, "reader").await;
+    assert_eq!(honors["activeAssignments"], 0);
+    assert_eq!(honors["independentReviews"], 1);
+    crate::papers::execution::run_due(&app).await.unwrap();
+    let detail = expect(
+        &app,
+        M::GET,
+        &format!("{PAPERS}/{id}"),
+        &HeaderMap::new(),
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(detail["status"], "changes-requested");
+    assert_eq!(detail["history"]["review"]["supports"], 1);
+    assert_eq!(detail["history"]["review"]["objections"], 0);
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
 async fn local_paper_review_pilot() {
     let cases: Vec<Case> =
         serde_json::from_str(include_str!("fixtures/paper-review-pilot.json")).unwrap();
