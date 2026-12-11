@@ -113,6 +113,8 @@ jq -en --slurpfile context review-context.json --slurpfile evidence evidence.jso
 
 来源审核发现冻结稿有误且审核尚未受理时，沿用原题号。使用具备 `problem.publish` 的身份向 `POST /api/v1/admin/problems/{id}/source-correction` 提交审核入口返回的 `revision`、`sourceRevision`、`targetDigest` 和校正内容。保存原请求和固定坐标。写入中断时重放相同请求或调用原 ID 的 `/recover`。取得新原稿提交后，由原评审者用当前坐标复核内容和 Lean 摘要，再提交审核。已受理的审核沿现有维护 PR 继续。[校正字段与状态](../../../api/src/publishing-openapi.json)
 
+校正题名时，英文填写 `changes.en.title`，中文填写 `changes.zh.title`。旧冻结稿缺少「中文题名」一节时，即使站点显示的译名已经正确，也要在请求中写入该中文题名。原评审者从更新后的审核坐标打开冻结 README，对照英文首行、中文题名和题仓登记的两种题名。仅改题名时，再核对 `targetDigest` 与校正前一致，然后提交本版审核。[Wu 题冻结稿与登记的差异](https://github.com/the-omega-institute/lean4human/issues/868#issuecomment-7611326102)
+
 来源审核已受理后，题仓 CI 若在原维护 PR 的确切 head 证实冻结 Lean 目标 elaboration 失败，可通过原管理 ID 提交 `source-correction` 替换 Lean 字节。沿用原题号、仓库和维护 PR。读取新的 `revision`、`sourceRevision` 和 `targetDigest`，让独立评审者逐条核对新冻结稿、Lean 目标和原文。由其他已获 `problem.review` 权限的主体提交这份审核。若由执行替换的同一主体提交，该主体须是当前组织管理员，并亲自核对独立评审的条款、`proposal`、`audit` 及冻结坐标，然后在同一审核请求中写入 `replacementAttestation: "verified-independent-content-review"`。遇到 `target_replacement_review_conflict` 时，先回读审核坐标和状态，再核对签署主体与声明。以原维护 PR 的题仓 CI 和官网准入回执验收。[替换审核的接口约定](../../../api/src/publishing-openapi.json)
 
 编号前对比原文提问、同版定理或反例和后续解答的适用范围。例如第 10 题问所有正整数 h 时，原文对 h=2、3 的定理属于部分解答。另行核实后续引文的版本、常数和假设，在对应引文注明它实际证明的范围。检查原文反例是否已经否证完整的全称提问。[两种实际登记](https://github.com/the-omega-institute/lean4human/issues/549)
