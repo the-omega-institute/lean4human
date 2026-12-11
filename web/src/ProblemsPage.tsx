@@ -11,7 +11,7 @@ import { messages } from './messages'
 import { navigateTo, pageHref, type Locale } from './locale'
 import problemFormulas from './problemFormulas.json'
 import {
-  addTagFilter, allProblems, editorialCategories, browseProblems, CatalogError, catalogCollections, catalogHref, attributionCorrectionHref, contributionEvidence, contributionHref, contributionPrompt, literatureRoleLabel, maxTagKeyBytes,
+  addTagFilter, allProblems, editorialCategories, browseProblems, CatalogError, catalogCollections, catalogHref, attributionCorrectionHref, citedDeclarations, contributionEvidence, contributionHref, contributionPrompt, literatureRoleLabel, maxTagKeyBytes,
   problemFormula, problemHref, problemRoute, readProblem, readTags, removeTagFilter, selectedTag, sameTag, tagCategories, tagName, tagOptions,
 } from './problems'
 import type { ProblemDetail, ProblemFilters, ProblemPage, Proof, TagCategory } from './problems'
@@ -463,6 +463,20 @@ function ProofContribution({ locale, problem }: { locale: Locale; problem: Probl
   </main>
 }
 
+function UsedDeclarations({ use, t }: { use: Proof['libraryUse']; t: Record<string, string> }) {
+  const { declarations, unlisted } = citedDeclarations(use)
+  if (declarations.length === 0) return null
+  return <div className="evidence-declarations">
+    <span>{t.usedDeclarations}</span>
+    {declarations.map(declaration => declaration.url
+      ? <a className="catalog-text-link" key={declaration.name} href={declaration.url}>
+        <code translate="no">{declaration.name}</code><ArrowUpRight size={14} aria-hidden="true" />
+      </a>
+      : <code translate="no" key={declaration.name}>{declaration.name}</code>)}
+    {unlisted > 0 && <span>{t.unlistedDeclarations.replace('{count}', String(unlisted))}</span>}
+  </div>
+}
+
 function ProofHistory({ locale, problem, disproof = false }: { locale: Locale; problem: ProblemDetail; disproof?: boolean }) {
   const t = messages(locale, 'problems')
   const [proofs, setProofs] = useState<Proof[]>(disproof ? problem.disproofs : problem.proofs)
@@ -513,6 +527,7 @@ function ProofHistory({ locale, problem, disproof = false }: { locale: Locale; p
           title={proof.trureturingRevision} aria-label={t.upstreamCommit + ' ' + proof.trureturingRevision}>
           {t.upstreamCommit} <code>{proof.trureturingRevision.slice(0, 12)}</code><ArrowUpRight size={14} aria-hidden="true" />
         </a>}
+        <UsedDeclarations use={proof.libraryUse} t={t} />
         {proof.runUrl && <a className="catalog-text-link evidence-run" href={proof.runUrl}>
           {t.run}{proof.runId && ' ' + proof.runId}{proof.runAttempt && ' · ' + t.attempt.replace('{number}', String(proof.runAttempt))}
           <ArrowUpRight size={14} aria-hidden="true" />

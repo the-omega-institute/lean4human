@@ -284,7 +284,8 @@
 .problem-sidebar dd { overflow-wrap: anywhere; font-size: .75rem; }
 .problem-history li + li { border-top: 1px solid var(--line); margin-top: 8px; padding-top: 8px; }
 .evidence-return { margin-bottom: 6px; }
-.evidence-pr, .evidence-run { overflow-wrap: anywhere; }
+.evidence-pr, .evidence-run, .evidence-declarations { overflow-wrap: anywhere; }
+.evidence-declarations { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; }
 .evidence-pr span { color: var(--muted); }
 .problem-history a { min-height: 30px; margin-inline-end: 8px; }
 .problem-history li:has(.evidence-founding) { margin-inline: -14px; padding-inline: 12px 14px; border-inline-start: 2px solid var(--accent); }

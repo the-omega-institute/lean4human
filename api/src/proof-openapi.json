@@ -221,6 +221,7 @@
                         "pullRequestNumber": { "type": ["string", "null"], "pattern": "^[1-9][0-9]*$" },
                         "pullRequestCreatedAt": { "type": "string", "format": "date-time", "description": "Creation time from the bound GitHub pull request, when recorded." },
                         "pullRequestUrl": { "type": ["string", "null"], "format": "uri" },
+                        "trureturingRevision": { "type": "string", "pattern": "^[0-9a-f]{40}$", "description": "The trureturing commit selected for this proof, when the proof enabled the shared library." },
                         "author": {
                           "type": ["object", "null"],
                           "required": ["githubId", "login"],

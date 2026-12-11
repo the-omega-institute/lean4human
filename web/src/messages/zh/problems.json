@@ -78,6 +78,8 @@
   "prBy": "PR 提交者",
   "attempt": "第 {number} 次尝试",
   "upstreamCommit": "trureturing 提交",
+  "usedDeclarations": "引用的共享库声明",
+  "unlistedDeclarations": "另有 {count} 条未列出",
   "commit": "已验证的提交",
   "backToProblem": "返回题目",
   "agentHeading": "使用编程 Agent",

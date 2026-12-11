@@ -500,6 +500,51 @@ fn upstream_proofs_are_bound_to_their_run_and_the_fixed_mathlib_target() {
         check(&first, &first_receipt),
         Ok((Some(BASE.to_owned()), "proved"))
     );
+
+    // The stored citation carries the bound compiler report next to its upstream commit.
+    let cited = |plan: &Value, receipt: &Value| {
+        let (receipt, _) = check_archive(
+            &attempt,
+            &run,
+            None,
+            serde_json::from_value(fixture["registry"].clone()).unwrap(),
+            read_proof_entries(&proof_zip(plan, receipt, b"original kernel result")).unwrap(),
+        )
+        .unwrap();
+        let mut citation = Document::new();
+        cite_upstream(
+            &mut citation,
+            receipt.upstream_revision.as_deref(),
+            receipt.receipt.library_use.as_ref(),
+        )
+        .unwrap();
+        serde_json::to_value(&citation).unwrap()
+    };
+    let mut bound_report = reexport_report.clone();
+    bound_report["receipt"]["library_use"]["libraries"][1]["revision"] = json!(BASE);
+    assert_eq!(
+        cited(&reexport, &bound_report),
+        json!({
+            "trureturingRevision": HEAD,
+            "libraryUse": {
+                "libraries": [
+                    {"name":"trureturing","url":TRURETURING_URL,"revision":HEAD},
+                    {"name":"omegamath","url":"https://github.com/the-omega-institute/omegamath","revision":BASE}
+                ],
+                "declarations": [{
+                    "library":"omegamath", "module":omega_module, "name":"OmegaMath.groupLemma"
+                }],
+                "total": 1,
+                "complete": true
+            },
+        })
+    );
+    let (unused, unused_receipt) = proof(HEAD, &[]);
+    assert_eq!(
+        cited(&unused, &unused_receipt),
+        json!({"trureturingRevision": HEAD})
+    );
+    assert_eq!(cited(&plan, &receipt), json!({}));
 }
 
 #[test]
