@@ -26,6 +26,7 @@ pub(crate) mod overview_view;
 pub(crate) mod public_evidence;
 
 const INVALID_QUERY: ApiError = ApiError(StatusCode::BAD_REQUEST, "invalid_catalog_query");
+const INVALID_LIMIT: ApiError = ApiError(StatusCode::BAD_REQUEST, "invalid_catalog_limit");
 const INVALID_RECORD: ApiError =
     ApiError(StatusCode::SERVICE_UNAVAILABLE, "catalog_data_unavailable");
 pub(crate) const MAX_TIME: Duration = Duration::from_secs(3);
@@ -90,8 +91,17 @@ impl From<CatalogFailure> for ApiError {
 }
 
 impl IntoResponse for CatalogFailure {
-    // verus-boundary 48d79fb4a546c61a49e064b3a74f959a5c0a1522b55b991125be4c9f3207b1c5 Attach the server-error diagnostic to the Axum response extensions.
+    // verus-boundary a2355b7ffa40f4031640bf137061b85fd5c59def59f91cb2d142afaff20a49a7 Attach the server-error diagnostic to the Axum response extensions.
     fn into_response(self) -> Response {
+        if self.error.1 == INVALID_LIMIT.1 {
+            return (
+                self.error.0,
+                Json(json!({
+                    "error": INVALID_QUERY.1, "parameter": "limit", "minimum": 1, "maximum": 50
+                })),
+            )
+                .into_response();
+        }
         let mut response = self.error.into_response();
         if response.status().is_server_error() {
             response.extensions_mut().insert(self);
@@ -373,7 +383,7 @@ pub(super) fn catalog_search(raw: Option<&str>) -> bool {
 }
 
 impl Browse {
-    // verus-boundary b55cccd306788a62f445b6adb115d036c95a690fe61e2751734435ebcc30ab4e Decode the catalog query and apply page_limit, direction and default_unproved before executing it.
+    // verus-boundary c0ab44c9720c0cd0a27a11605876503d003a75498e4a19b27d54cbf16f5d5972 Decode the catalog query and apply page_limit, direction and default_unproved before executing it.
     fn parse(raw: Option<&str>) -> Result<Self> {
         let mut browse = Self {
             locale: &LOCALES.default_locale,
@@ -415,8 +425,9 @@ impl Browse {
                         .parse::<usize>()
                         .ok()
                         .filter(|n| policy::portal::page_limit(*n))
-                        .ok_or(INVALID_QUERY)?;
+                        .ok_or(INVALID_LIMIT)?;
                 }
+                "limit" => return Err(INVALID_LIMIT),
                 _ => return Err(INVALID_QUERY),
             }
         }
@@ -869,13 +880,13 @@ fn summary_projection(locale: &str) -> Document {
         ("tag.source" = Option<Vec<String>>, Query, style = Form, explode = true, description = "Repeated source keys match any within this category. Every selected category must match (up to eight keys total)."),
         ("tag.form" = Option<Vec<String>>, Query, style = Form, explode = true, description = "Repeated form keys match any within this category. Every selected category must match (up to eight keys total)."),
         ("tag.collection" = Option<Vec<String>>, Query, style = Form, explode = true, description = "Repeated collection keys match any within this category. Every selected category must match (up to eight keys total)."),
-        ("before" = Option<String>, Query, description = "Canonical problemId for the next page. Use with the same filters"),
-        ("after" = Option<String>, Query, description = "Canonical problemId for the previous page. Exclusive with before"),
-        ("limit" = Option<u32>, Query, description = "Page size from 1 to 50, default 20")
+        ("before" = Option<String>, Query, description = "Pass nextBefore from the previous response to read the next page with the same filters. A null nextBefore ends pagination."),
+        ("after" = Option<String>, Query, description = "Pass previousAfter to read the previous page with the same filters. Use only when previousAfter is non-null and omit before."),
+        ("limit" = Option<u32>, Query, minimum = 1, maximum = 50, description = "Page size from 1 to 50, default 20")
     ),
     responses((status = 200, description = "Page of published problems matching the requested filters", body = ProblemPage), (status = 400, description = "Invalid catalog query"), (status = 503, description = "Catalog unavailable"))
 )]
-// verus-boundary f93219177f839b188540dd51a146651778303f81f48c1ee85494f8a10718af78 Read an indexed MongoDB page of published summaries and produce the verified pagination cursors.
+// verus-boundary 0577c6d3f4b86b29248da451d3d638eaae783b7d476a6eff1fffb0a884bbe137 Read an indexed MongoDB page of published summaries and produce the verified pagination cursors.
 async fn list(State(app): State<App>, RawQuery(raw): RawQuery) -> CatalogResult<Json<ProblemPage>> {
     let browse = Browse::parse(raw.as_deref()).map_err(|e| CatalogFailure::data("query", e))?;
     let collection = app.public_problems.evidence_collection(&app.store).await?;
