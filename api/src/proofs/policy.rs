@@ -808,6 +808,25 @@ pub fn registry_read_reason(reason: &str) -> &'static str {
     }
 }
 
+#[cfg(not(verus_keep_ghost))]
+pub(crate) const TITLE_ERRATUM: &str = "topic_title_erratum_verified";
+#[cfg(not(verus_keep_ghost))]
+pub(crate) const POLICY_UPGRADE: &str = "topic_policy_upgrade_verified";
+
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+    result.is_some() == (raw.spec_bytes() == "topic_title_erratum_verified".spec_bytes() || raw.spec_bytes() == "topic_policy_upgrade_verified".spec_bytes()),
+    result matches Some(value) ==> value.spec_bytes() == raw.spec_bytes(),
+))]
+pub(crate) fn maintenance_verdict(raw: &str) -> Option<&'static str> {
+    if same_text(raw, "topic_policy_upgrade_verified") {
+        Some("topic_policy_upgrade_verified")
+    } else if same_text(raw, "topic_title_erratum_verified") {
+        Some("topic_title_erratum_verified")
+    } else {
+        None
+    }
+}
+
 /// Compare the complete UTF-8 representation of fixed protocol identifiers.
 #[cfg_attr(verus_keep_ghost, verus_spec(matches => ensures matches == (left.spec_bytes() == right.spec_bytes())))]
 fn same_text(left: &str, right: &str) -> bool {

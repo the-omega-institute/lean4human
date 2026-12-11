@@ -39,7 +39,7 @@ const UPLOAD_PENDING: &str = "artifact_upload_pending";
 const UPLOAD_UNAVAILABLE: &str = "artifact_upload_unavailable";
 const OWNER_UNVERIFIED: &str = "repository_owner_unverified";
 const INVALID_UPGRADE: &str = "invalid_topic_policy_upgrade";
-pub(super) const POLICY_UPGRADE: &str = "topic_policy_upgrade_verified";
+pub(super) use policy::{maintenance_verdict, POLICY_UPGRADE, TITLE_ERRATUM};
 const TARGET_REGISTRY: &str = "lean/targets.json";
 const UPLOAD_STEP: &str = "Run actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02";
 const SOURCE_QUERY: &str = r#"
@@ -463,7 +463,7 @@ impl Attempt<'_> {
         }
     }
 
-    // verus-boundary 2a64cd66b87068dec553a570a270aba60bcbc20b0ffdc898944f1e3efa25a09b Downloads the named artifact and reads its archive, then assembles BSON citations for the verified target.
+    // verus-boundary 5f7f97fe4e6e614516625af0ec21055607bc67fc508b9e627ec1c6f0d6195f6b Downloads the named artifact and reads its archive, then assembles BSON citations for the verified target.
     async fn verify_receipt(
         &self,
         app: &App,
@@ -485,9 +485,15 @@ impl Attempt<'_> {
             let (topic, _) = self
                 .check_topic(access, run, pull, &identity, &upload)
                 .await?;
-            let (next_checker, book_release) = self.check_policy_change(access, &identity).await?;
+            let (next_checker, book_release, erratum) =
+                self.check_policy_change(app, access, &identity).await?;
+            let verdict = if erratum.is_some() {
+                TITLE_ERRATUM
+            } else {
+                POLICY_UPGRADE
+            };
             let mut citation = doc! {
-                "verdict": POLICY_UPGRADE,
+                "verdict": verdict,
                 "proofSha": &identity.head,
                 "runId": self.run.to_string(),
                 "runAttempt": self.attempt,
@@ -503,6 +509,9 @@ impl Attempt<'_> {
                 },
                 "topicProof": serialize_to_document(&topic).map_err(|_| INVALID_UPGRADE)?,
             };
+            if let Some(signed) = erratum {
+                citation.insert("titleErratum", signed);
+            }
             if let Some(revision) = book_release {
                 citation
                     .get_document_mut("receiptEvidence")
@@ -622,12 +631,13 @@ impl Attempt<'_> {
         Ok(())
     }
 
-    // verus-boundary 6910821eb9689e0ac908c1d4e8da3a285e191688e9ecf65e5de4422b53618386 Reads the fixed Git trees, workflows and registries and passes their facts to the registered maintenance change checks.
+    // verus-boundary 14d29b66adfa4395392c56bf1cddd50cb09e7049d6b86a74d62c8e9217803c72 Reads the fixed Git trees, workflows and registries and passes their facts to the registered maintenance change checks.
     async fn check_policy_change(
         &self,
+        app: &App,
         access: &ProofAccess<'_>,
         identity: &Identity,
-    ) -> Verification<(&'static str, Option<String>)> {
+    ) -> Verification<(&'static str, Option<String>, Option<Document>)> {
         let prefix = format!("repos/{}", self.slug);
         let base = &identity.base;
         let head = &identity.head;
@@ -643,6 +653,20 @@ impl Attempt<'_> {
             raw_file(access, &prefix, TARGET_REGISTRY, base),
             raw_file(access, &prefix, TARGET_REGISTRY, head),
         )?;
+        if comparison["files"]
+            .as_array()
+            .is_some_and(|files| files.iter().any(|file| file["filename"] == "README.md"))
+            && original != candidate
+        {
+            let checker = paper_policy(&identity.harness_revision)
+                .ok_or(INVALID_UPGRADE)?
+                .checker;
+            check_upgrade_paths(&comparison, &tree, base, &["README.md", TARGET_REGISTRY])?;
+            let signed = self
+                .check_title_erratum(app, access, identity, &original, &candidate)
+                .await?;
+            return Ok((checker, None, Some(signed)));
+        }
         let checker = migration_checker(&identity.harness_revision);
         if original == candidate && policy::managed_template_checker(checker) {
             let paper = paper_policy(&identity.harness_revision).ok_or(INVALID_UPGRADE)?;
@@ -667,7 +691,7 @@ impl Attempt<'_> {
                 let (topic_base, official) =
                     tokio::try_join!(tree_at(self.slug, base), tree_at(SOURCE, release),)?;
                 book_template::verify(checker, &topic_base, &tree, &official, &official, false)?;
-                return Ok((paper.checker, Some(release.to_owned())));
+                return Ok((paper.checker, Some(release.to_owned()), None));
             }
             let (topic_base, old_manifest, new_manifest) = tokio::try_join!(
                 tree_at(self.slug, base),
@@ -704,7 +728,7 @@ impl Attempt<'_> {
                     .map(|(old, new)| (old.as_slice(), new.as_slice())),
             )
             .await?;
-            return Ok((paper.checker, Some(release)));
+            return Ok((paper.checker, Some(release), None));
         }
         let next = check_upgrade_registry(&original, &candidate, &identity.harness_revision)?;
         let paths: &[_] = if identity.harness_revision == next {
@@ -723,7 +747,74 @@ impl Attempt<'_> {
         {
             return Err(INVALID_UPGRADE);
         }
-        Ok((next, None))
+        Ok((next, None, None))
+    }
+
+    // verus-boundary a74691d49365cf557194941b3940d1cc354feaca0b7df0a0b913bc3a3adbcfd5 Reads the signed MongoDB snapshot and fixed GitHub Markdown and registry blobs, passing their normalized header and byte comparisons to title_files_match.
+    async fn check_title_erratum(
+        &self,
+        app: &App,
+        access: &ProofAccess<'_>,
+        identity: &Identity,
+        original: &[u8],
+        candidate: &[u8],
+    ) -> Verification<Document> {
+        let mut filter = problems::ready();
+        filter.extend(doc!{
+            "problemId": &self.registration.problem_id,
+            "repository.id": &self.registration.repository_id,
+            "repository.installationId": &self.registration.installation_id,
+            "target.id": &self.registration.target_id,
+            "target.digest": &self.registration.target_digest,
+            "target.baselineSha": &self.registration.baseline_sha,
+            "signedTitleErratum.baseSha": &identity.base,
+            "signedTitleErratum.headSha": &identity.head,
+            "signedTitleErratum.pullRequest": i64::try_from(identity.pull_request).map_err(|_| INVALID_UPGRADE)?,
+        });
+        let problems = app.store.problems().await.map_err(|_| OWNER_UNVERIFIED)?;
+        let saved = problems
+            .find_one(filter)
+            .projection(doc! {"signedTitleErratum": 1})
+            .await
+            .map_err(|_| OWNER_UNVERIFIED)?
+            .ok_or("reviewed_title_erratum_required")?;
+        let signed = saved
+            .get_document("signedTitleErratum")
+            .map_err(|_| INVALID_UPGRADE)?;
+        let en = signed.get_str("en").map_err(|_| INVALID_UPGRADE)?;
+        let zh = signed.get_str("zh").map_err(|_| INVALID_UPGRADE)?;
+        let prefix = format!("repos/{}", self.slug);
+        let (base_readme, head_readme) = tokio::try_join!(
+            raw_file(access, &prefix, "README.md", &identity.base),
+            raw_file(access, &prefix, "README.md", &identity.head),
+        )?;
+        let mut registry: Value = serde_json::from_slice(original).map_err(|_| INVALID_UPGRADE)?;
+        let proposed: Value = serde_json::from_slice(candidate).map_err(|_| INVALID_UPGRADE)?;
+        let target = &mut registry["targets"][&self.registration.target_id];
+        if target["source"]["revision"].as_str() != signed.get_str("sourceRevision").ok()
+            || target["target_digest"].as_str() != Some(self.registration.target_digest.as_str())
+        {
+            return Err(INVALID_UPGRADE);
+        }
+        for (locale, title) in [("en", en), ("zh", zh)] {
+            let old = target["reading"][locale]
+                .get_mut("title")
+                .ok_or(INVALID_UPGRADE)?;
+            if !old.is_string() {
+                return Err(INVALID_UPGRADE);
+            }
+            *old = Value::String(title.to_owned());
+        }
+        let original_text = std::str::from_utf8(&base_readme).map_err(|_| INVALID_UPGRADE)?;
+        let corrected = corrected_readme_titles(original_text, en, zh).ok_or(INVALID_UPGRADE)?;
+        if !crate::repository_policy::title_files_match(
+            registry == proposed,
+            corrected.as_bytes() == head_readme,
+            signed.get_str("manuscriptDigest").ok() == Some(hash(&head_readme).as_str()),
+        ) {
+            return Err("invalid_title_erratum");
+        }
+        Ok(signed.clone())
     }
 
     // verus-boundary bac7ed65571ac6bb5e9ca7c38f8dae2502e68a25d267ed630c0c5970e3a4b902 Retrieves the numbered GitHub pull and decodes its canonical metadata.
@@ -769,7 +860,7 @@ impl Attempt<'_> {
         Ok(())
     }
 
-    // verus-boundary c8c10b2f46d01a06218e94902cc4c6b39152f7c3608222c00dae64edf3c6fea5 Writes the merge-evidence status to GitHub for this exact run and commit.
+    // verus-boundary 19a00f1897f7488d08c6c8717d5afebce4abee7c4454d7ce6e66b166b6639d86 Writes the merge-evidence status to GitHub for this exact run and commit.
     pub async fn publish_merge_status(
         &self,
         app: &App,
@@ -785,7 +876,11 @@ impl Attempt<'_> {
                 access,
                 &evidence,
                 &pull,
-                citation.get_str("verdict").ok() == Some(POLICY_UPGRADE),
+                citation
+                    .get_str("verdict")
+                    .ok()
+                    .and_then(maintenance_verdict)
+                    .is_some(),
             )
             .await?;
         if previously_approved == Some(merge.as_str()) {
@@ -1159,7 +1254,7 @@ impl Registration {
             .map(|solution| solution.owner))
     }
 
-    // verus-boundary 527e05f06fc5cfda872626886d946735ec615299917584f6276b44bd79dbf6cf Traverses paginated first-parent GitHub history and joins each merged pull to its frozen MongoDB receipt and policy migration.
+    // verus-boundary fb3a6b2af7ba3af9560dc9318d877b08d9337b6db0e5e5eaaf7c1fb7a03f3df1 Traverses paginated first-parent GitHub history and joins each merged pull to its frozen MongoDB receipt and policy migration.
     pub(super) async fn first_solution(
         &self,
         access: &ProofAccess<'_>,
@@ -1234,7 +1329,7 @@ impl Registration {
                 "verifiedReceipt.citation.author.githubId": &owner,
                 "verifiedReceipt.citation.receiptEvidence.workflowKind": TOPIC_SOURCE,
                 "verifiedReceipt.citation.receiptEvidence.workflowRevision": previous,
-                "verifiedReceipt.citation.verdict": {"$in": ["proved", "disproved", POLICY_UPGRADE]},
+                "verifiedReceipt.citation.verdict": {"$in": ["proved", "disproved", POLICY_UPGRADE, TITLE_ERRATUM]},
             });
             let evidence = inbox
                 .find_one(proof)
@@ -1266,6 +1361,7 @@ impl Registration {
                     return Err(OWNER_UNVERIFIED);
                 }
                 "proved" | "disproved" => return Ok(Some(solution)),
+                TITLE_ERRATUM => {}
                 POLICY_UPGRADE => {
                     let evidence = citation
                         .get_document("receiptEvidence")
@@ -2476,6 +2572,44 @@ fn check_upgrade_archive(
         return Err(INVALID_UPGRADE);
     }
     Ok(identity)
+}
+
+/// Render a title-only correction of the bilingual publication manuscript.
+// verus-boundary bc4560ac7144a0866c2b3b302d175d8efb06ccf550f40b8147888b050fad8d8a Decodes the two supported Markdown section layouts and forwards validated UTF-8 sections to render_title_erratum.
+fn corrected_readme_titles(original: &str, en: &str, zh: &str) -> Option<String> {
+    const STATEMENT: &str = "\n## 中文题面\n\n";
+    const TITLE: &str = "\n## 中文题名\n\n";
+    if [en, zh].iter().any(|title| {
+        title.trim().is_empty()
+            || !crate::repository_policy::publishable_text(
+                title.len(),
+                320,
+                title.chars().any(char::is_control),
+            )
+    }) {
+        return None;
+    }
+    let (heading, rest) = original.split_once('\n')?;
+    heading.strip_prefix("# ")?;
+    let (preamble, body) = rest.split_once(STATEMENT)?;
+    if body.contains(STATEMENT) || body.contains(TITLE) {
+        return None;
+    }
+    let before_title = if let Some((before, old_title)) = preamble.split_once(TITLE) {
+        if old_title.strip_suffix('\n')?.contains('\n') {
+            return None;
+        }
+        before
+    } else {
+        preamble
+    };
+    String::from_utf8(crate::repository_policy::render_title_erratum(
+        en.as_bytes(),
+        before_title.as_bytes(),
+        zh.as_bytes(),
+        body.as_bytes(),
+    ))
+    .ok()
 }
 
 // verus-boundary f2500ac5bdf65e0859e94f7fe9d860eac00bffde06a7d0165b935c26a40388a9 Normalizes GitHub comparison and tree JSON for upgrade_trees and upgrade_paths.
