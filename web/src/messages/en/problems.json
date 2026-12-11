@@ -78,6 +78,8 @@
   "prBy": "PR submitted by",
   "attempt": "attempt {number}",
   "upstreamCommit": "trureturing commit",
+  "usedDeclarations": "Library declarations used",
+  "unlistedDeclarations": "and {count} more not listed",
   "commit": "Verified commit",
   "backToProblem": "Back to problem",
   "agentHeading": "Use a coding agent",

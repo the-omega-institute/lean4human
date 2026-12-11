@@ -924,6 +924,95 @@ async fn canonical_history_deduplicates_verified_runs_for_the_pinned_target() {
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
+async fn history_and_detail_cite_the_library_declarations_from_the_receipt() {
+    let portal = app(&mongo_settings()).await;
+    let mut ready = ready_problem(CANONICAL_ID);
+    ready.extend(doc! {"title":"Test proposition","statement":"True","source":"","assumptions":"","leanStatement":"True"});
+    let target = ready.get_document_mut("target").unwrap();
+    target.insert("sourcePath", "Target.lean");
+    target.insert("proofPath", "Proof.lean");
+    portal
+        .store
+        .db
+        .collection::<Document>("proofProblems")
+        .insert_one(&ready)
+        .await
+        .unwrap();
+    let binding = Registration::read(&ready).unwrap().proof_filter();
+    let mut topic_receipt = verified_receipt_fixture();
+    topic_receipt.insert("workflowKind", receipt::TOPIC_SOURCE);
+    topic_receipt.insert("workflowRevision", BASELINE);
+    topic_receipt.insert("checkerRevision", provisioning::RUN_UPSTREAM_CHECKER);
+    // The receipt's compiler report, as the proof workflow emits it.
+    let library_use = json!({
+        "libraries": [
+            {"name":"trureturing","revision":BASELINE,"url":"https://github.com/the-omega-institute/trureturing"},
+            {"name":"omegamath","revision":DISPROOF,"url":"https://github.com/the-omega-institute/omegamath"}
+        ],
+        "declarations": [
+            {"library":"omegamath","module":"OmegaMath.Algebra.Group.Basic","name":"OmegaMath.groupLemma"},
+            {"library":"trureturing","module":"D5.S3.Arith.Divisors.DimitrovPairSumC2","name":"D5.S3.Arith.Divisors.DimitrovPairSumC2.result"}
+        ],
+        "total": 2,
+        "complete": true
+    });
+    let evidence = |proof_sha: &str, run_id: &str| {
+        doc! {
+            "problemId": CANONICAL_ID,
+            "proofSha": proof_sha, "verdict": "proved", "runId": run_id, "runAttempt": 1_i64,
+            "pullRequestNumber": "25", "author": {"githubId": AUTHOR, "login": "fork-author"},
+            "receiptEvidence": topic_receipt.clone(), "trureturingRevision": BASELINE,
+        }
+    };
+    let mut cited = evidence(PROOF, RUN_ID);
+    cited.insert(
+        "libraryUse",
+        mongodb::bson::serialize_to_bson(&library_use).unwrap(),
+    );
+    let uncited = evidence(DISPROOF, "9007199254740998");
+    let malformed_sha = "4444444444444444444444444444444444444444";
+    let mut malformed = evidence(malformed_sha, "9007199254740999");
+    malformed.insert("libraryUse", doc! {"declarations": "unlisted"});
+    for record in [cited, uncited, malformed] {
+        let _ = portal
+            .store
+            .insert_verified_proof(binding.clone(), record)
+            .await
+            .unwrap();
+    }
+
+    let (code, history) = read(
+        &portal,
+        &format!("/api/v1/problems/{CANONICAL_ID}/proofs"),
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK);
+    let (_, detail) = read(&portal, &format!("/api/v1/problems/{CANONICAL_ID}")).await;
+    for proofs in [&history["proofs"], &detail["proofs"]] {
+        let proofs = proofs.as_array().unwrap();
+        assert_eq!(proofs.len(), 3);
+        let by_sha = |sha: &str| proofs.iter().find(|proof| proof["proofSha"] == sha).unwrap();
+        assert_eq!(by_sha(PROOF)["libraryUse"], library_use);
+        assert_eq!(by_sha(PROOF)["trureturingRevision"], BASELINE);
+        for sha in [DISPROOF, malformed_sha] {
+            let proof = by_sha(sha);
+            assert!(proof.get("libraryUse").is_none());
+            assert_eq!(proof["trureturingRevision"], BASELINE);
+            assert_eq!(proof["author"]["githubId"], AUTHOR);
+        }
+    }
+    // Catalog rows and the inscription keep their size: declarations stay on the evidence pages.
+    assert_eq!(detail["inscription"]["proofSha"], PROOF);
+    assert!(detail["inscription"].get("libraryUse").is_none());
+    let (_, catalog) = read(&portal, "/api/v1/problems").await;
+    let listed = &catalog["problems"][0];
+    assert_eq!(listed["inscription"]["proofSha"], PROOF);
+    assert!(listed["inscription"].get("libraryUse").is_none());
+    portal.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
 async fn first_durable_citation_wins_after_interrupted_decision() {
     for ((first_sha, first_verdict), (second_sha, second_verdict)) in [
         ((PROOF, "proved"), (DISPROOF, "disproved")),

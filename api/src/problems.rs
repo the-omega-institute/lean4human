@@ -1,8 +1,8 @@
 use super::*;
 use crate::catalog_policy as policy;
 use crate::proofs::{
-    proof_binding, registered_proofs, sha, AcceptedProofRow, ProofCitation, ProofInscription,
-    ProofRecord, ProofVerdict,
+    proof_binding, registered_proofs, sha, AcceptedProofRow, LibraryUse, ProofCitation,
+    ProofInscription, ProofRecord, ProofVerdict,
 };
 use crate::publishing::MAX_SUBJECT_BYTES;
 use crate::snapshots::{GetSnapshot, PeriodicSnapshot, SnapshotSource};
@@ -1416,6 +1416,9 @@ struct PublicProof {
     commit_url: String,
     #[serde(flatten)]
     citation: ProofCitation,
+    /// Library declarations the checked proof used, when its verified receipt reports them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    library_use: Option<LibraryUse>,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -1570,7 +1573,7 @@ async fn evidence_page(
     let mut history: Vec<ProofRecord> = collection
         .find(filter)
         .projection(doc! {
-            "_id": 0, "verdict": 1, "proofSha": 1, "trureturingRevision": 1, "runId": 1, "runAttempt": 1, "runUrl": 1, "pullRequestNumber": 1, "pullRequestCreatedAt": 1, "author": 1
+            "_id": 0, "verdict": 1, "proofSha": 1, "trureturingRevision": 1, "runId": 1, "runAttempt": 1, "runUrl": 1, "pullRequestNumber": 1, "pullRequestCreatedAt": 1, "author": 1, "libraryUse": 1
         })
         .sort(doc! {"proofSha": -1})
         .limit(PROOF_PAGE_SIZE as i64 + 1)
@@ -1589,6 +1592,7 @@ async fn evidence_page(
                 commit_url: proof.proof_url,
                 proof_sha: proof.proof_sha,
                 citation: proof.citation,
+                library_use: proof.library_use,
             }
         })
         .collect();

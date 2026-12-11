@@ -1851,6 +1851,41 @@ pub(crate) struct ProofRecord {
     pull_request_created_at: Option<String>,
     #[serde(default, deserialize_with = "optional_attribution")]
     author: Option<ProofAuthor>,
+    // Evidence pages cite it. A record without a well-formed report keeps its other fields.
+    #[serde(
+        default,
+        deserialize_with = "optional_attribution",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(crate) library_use: Option<LibraryUse>,
+}
+
+/// What the checked proof took from the prepared libraries, as its verified receipt reports it.
+#[derive(Clone, Deserialize, Serialize, utoipa::ToSchema)]
+pub(crate) struct LibraryUse {
+    /// Imported libraries at the exact revisions the proof was compiled with.
+    libraries: Vec<LibraryPin>,
+    /// Library declarations the proof references directly, sorted. The checker lists at most 64.
+    declarations: Vec<LibraryDeclaration>,
+    /// Number of referenced declarations, including any beyond the listed ones.
+    total: u32,
+    /// False when the checker's bounded inspection stopped before reading every local constant.
+    complete: bool,
+}
+
+#[derive(Clone, Deserialize, Serialize, utoipa::ToSchema)]
+pub(crate) struct LibraryPin {
+    name: String,
+    revision: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    url: Option<String>,
+}
+
+#[derive(Clone, Deserialize, Serialize, utoipa::ToSchema)]
+pub(crate) struct LibraryDeclaration {
+    library: String,
+    module: String,
+    name: String,
 }
 
 #[derive(Deserialize)]
@@ -2154,6 +2189,8 @@ pub(crate) struct PublicProof {
     pub(crate) proof_url: String,
     #[serde(flatten)]
     pub(crate) citation: ProofCitation,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) library_use: Option<LibraryUse>,
 }
 
 #[derive(Serialize, utoipa::ToSchema)]
@@ -2229,6 +2266,7 @@ impl ProofRecord {
                     .author
                     .filter(|author| decimal(&author.github_id) && !author.login.is_empty()),
             },
+            library_use: self.library_use,
         }
     }
 }
@@ -2482,6 +2520,7 @@ fn verified_row(row: &Document) -> Option<AcceptedProofRow> {
             pull_request_number: text("pullRequestNumber"),
             pull_request_created_at,
             author,
+            library_use: None,
         },
     })
 }
