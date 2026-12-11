@@ -3,12 +3,10 @@ import Target
 namespace FangXia.Four
 
 /-- The n = 4 acceptance example. -/
-def wishpool_answer_type : Type := Nat
+def wishpool_answer_type : Type := Maximum
 def wishpool_answer_spec (value : wishpool_answer_type) : Prop := exactAt 4 value
 
-def wishpool_answer : wishpool_answer_type := (8 : Nat)
-
-private def witness : List (List Nat) := [
+def wishpool_answer : wishpool_answer_type := Maximum.mk 8 [
   [0, 1, 2, 3], [1, 0, 3, 2], [2, 3, 0, 1], [3, 2, 1, 0],
   [1, 0, 2, 3], [0, 1, 3, 2], [2, 3, 1, 0], [3, 2, 0, 1]
 ]
@@ -29,14 +27,13 @@ private theorem labelsBounded :
     (permutations 4).map label ⊆ List.range 8 := by decide
 
 theorem wishpool_solution : wishpool_answer_spec wishpool_answer := by
-  constructor
-  · exact ⟨witness, ⟨by decide, by decide⟩, rfl⟩
-  · intro family feasibleFamily
-    obtain ⟨subset, pairs⟩ := feasibleFamily
-    have distinct : (family.map label).Nodup :=
-      List.pairwise_map.mpr (pairs.imp_of_mem (fun hp hq hab =>
-        labelsDistinct _ (subset hp) _ (subset hq) hab.1 hab.2))
-    have bound := distinct.length_le_of_subset ((List.map_subset label subset).trans labelsBounded)
-    simpa [wishpool_answer] using bound
+  refine ⟨⟨by decide, by decide⟩, rfl, ?_⟩
+  intro family feasibleFamily
+  obtain ⟨subset, pairs⟩ := feasibleFamily
+  have distinct : (family.map label).Nodup :=
+    List.pairwise_map.mpr (pairs.imp_of_mem (fun hp hq hab =>
+      labelsDistinct _ (subset hp) _ (subset hq) hab.1 hab.2))
+  have bound := distinct.length_le_of_subset ((List.map_subset label subset).trans labelsBounded)
+  simpa [wishpool_answer] using bound
 
 end FangXia.Four

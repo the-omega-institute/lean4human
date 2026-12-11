@@ -18,14 +18,19 @@ def feasible (n : Nat) (family : List (List Nat)) : Prop :=
   family ⊆ permutations n ∧
   family.Pairwise (fun p q => p ≠ q ∧ agreements p q ≠ n - 3)
 
-def exactAt (n value : Nat) : Prop :=
-  (∃ family, feasible n family ∧ family.length = value) ∧
-  ∀ family, feasible n family → family.length ≤ value
+/-- A reader can evaluate both projections without extracting data from a proof. -/
+structure Maximum where
+  value : Nat
+  witness : List (List Nat)
+
+def exactAt (n : Nat) (answer : Maximum) : Prop :=
+  feasible n answer.witness ∧ answer.witness.length = answer.value ∧
+  ∀ family, feasible n family → family.length ≤ answer.value
 
 end FangXia
 
-def wishpool_answer_type : Type := Nat → Nat
+def wishpool_answer_type : Type := Nat → FangXia.Maximum
 
 /-- Section 4.3 defines the forbidden intersection i in {1, ..., n}; i = n-3. -/
-def wishpool_answer_spec (value : wishpool_answer_type) : Prop :=
-  ∀ n, 4 ≤ n → FangXia.exactAt n (value n)
+def wishpool_answer_spec (answer : wishpool_answer_type) : Prop :=
+  ∀ n, 4 ≤ n → FangXia.exactAt n (answer n)
