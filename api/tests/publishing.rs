@@ -3400,6 +3400,63 @@ async fn admin_publication(scenario: PublicationPath) {
                 draft["content"]["leanStatement"].clone()
             }
         );
+        let ready = if scenario == PublicationPath::SourceReview {
+            let sign = format!("{path}/title-erratum");
+            let request = json!({
+                "revision": ready_context["revision"], "sourceRevision": ready_context["sourceRevision"],
+                "targetDigest": ready_context["targetDigest"], "pullRequest": 5,
+                "baseSha": "b".repeat(40), "headSha": "c".repeat(40),
+                "manuscriptDigest": "e".repeat(64), "attestation": "verified-independent-content-review",
+            });
+            let sign_request =
+                |body| expect(&restarted, M::POST, &sign, &review_headers, body, 200);
+            let (first, concurrent) =
+                tokio::join!(sign_request(request.clone()), sign_request(request.clone()));
+            assert_eq!(first, concurrent);
+            assert_eq!(first["review"]["signedByOriginalReviewer"], true);
+            let signed = expect(&restarted, M::GET, &path, &h, Value::Null, 200).await;
+            assert_eq!(
+                signed["revision"].as_i64(),
+                ready["revision"].as_i64().map(|n| n + 1)
+            );
+            let rows = restarted.store.problems().await.unwrap();
+            let filter = doc! {"_id":stored.get_object_id("_id").unwrap()};
+            rows.update_one(
+                filter.clone(),
+                doc! {"$set":{"proofMerge":{"head":"c".repeat(40)}}},
+            )
+            .await
+            .unwrap();
+            let mut replacement = request.clone();
+            replacement["revision"] = signed["revision"].clone();
+            replacement["headSha"] = json!("d".repeat(40));
+            expect(
+                &restarted,
+                M::POST,
+                &sign,
+                &review_headers,
+                replacement,
+                409,
+            )
+            .await;
+            assert_eq!(sign_request(request).await, first);
+            let current = rows.find_one(filter.clone()).await.unwrap().unwrap();
+            assert_eq!(
+                current
+                    .get_document("signedTitleErratum")
+                    .unwrap()
+                    .get_str("headSha")
+                    .unwrap(),
+                "c".repeat(40)
+            );
+            assert!(!current.contains_key("titleErratum"));
+            rows.update_one(filter, doc! {"$unset":{"proofMerge":""}})
+                .await
+                .unwrap();
+            signed
+        } else {
+            ready
+        };
         let delete = json!({"revision":ready["revision"]});
         expect(&restarted, M::DELETE, &path, &h, json!({"revision":0}), 409).await;
         let removed = expect(&restarted, M::DELETE, &path, &h, delete.clone(), 200).await;
