@@ -55,15 +55,15 @@
 
 每个 PR 都会产生 `check`。它检查本次改动涉及的部分，以及工程工具的首次启动。启用双环境 CD 后，dev 构建并向 GHCR 发布两个镜像，在 staging 验收。main 常规晋级按对应 staging 运行的摘要生成生产规格。显式选择 hotfix 时，工作流确认 dev 包含修复，再使用选定 main 提交构建、测试的两个镜像。部署作业在部署锁内检查更新的发布提交，用当前 generation 条件更新。GitHub 的 Deployments → production → View deployment 可打开已验收站点。[晋级条件和故障恢复](../../docs/deployment.zh.md#合并后自动部署)
 
-本仓的两个环境使用同一项目名和应用名（`apps/lean4human`）。`main` 使用 `CD_ORG` 发布到 production，`dev` 使用 `STAGING_CD_ORG` 发布到 staging。每个 GitHub Environment 只允许对应分支，分别保存自己的 `CHRONO_CD_API_KEY`。两套应用各有独立的 MongoDB，首次创建时运行 2 个 Web 副本和 3 个 API 副本。API 启用 CPU 自动扩缩容后，控制器在配置的范围内决定副本数。[生产站点](https://lean4human.org) · [预发布站点](https://lean4human-lean4human-staging.apps.nyxid.ai)
+本仓的两个环境使用同一项目名和应用名（`apps/lean4human`）。`main` 使用 `CD_ORG` 发布到 production，`dev` 使用 `STAGING_CD_ORG` 发布到 staging。每个 GitHub Environment 只允许对应分支，分别保存自己的 `CHRONO_CD_API_KEY`。两套应用各有独立的 MongoDB，首次创建时运行 2 个 Web 副本和 3 个 API 副本。预发布和生产启用 CPU 自动扩缩容时，Web 下限为 2，API 下限为 3，各服务的上限取平台授予该组织的副本上限。[生产站点](https://lean4human.org) · [预发布站点](https://lean4human-lean4human-staging.apps.nyxid.ai)
 
 ## 更新与恢复
 
-对单独部署的实例，在 **Publish Nyx app** 选择相同的项目、应用和组织。修改 API 容量配置后，在下次自动发布前按线上规格刷新已有部署 Key 的精确作用域。Web 固定为 2 个副本。API 固定模式限定为 3 个副本，自动扩缩容模式锁定线上配置的策略与资源。给滚动发布留足组织 Pod、CPU 和内存配额。[刷新已有部署 Key](credentials.zh.md)
+对单独部署的实例，在 **Publish Nyx app** 选择相同的项目、应用和组织。修改 Web 或 API 容量配置后，在下次自动发布前按线上规格刷新已有部署 Key 的精确作用域。固定模式下，Web 目标为 2，API 为 3。对启用自动扩缩容的服务，Key 锁定线上配置的策略与资源。给滚动发布留足组织 Pod、CPU 和内存配额。[刷新已有部署 Key](credentials.zh.md)
 
-下载新运行的规格，再执行 Summary 的更新命令。`PATCH` 更新两个镜像，将 Web 固定为 2 个副本，并保留 API 当前的容量设置。组织应用的 API 同时设置 `NYXID_ORG_ID`。其余环境变量、服务、资源和密钥声明会保留。回退镜像时，用当前发布脚本和仍可从 GHCR 拉取的旧摘要生成更新工件。旧版工件可能会清除 API 的自动扩缩容设置。若旧 API 只支持单实例，先将 API 缩至 1 个副本并核对状态，再恢复旧镜像。
+下载新运行的规格，再执行 Summary 的更新命令。`PATCH` 更新两个镜像，保留两个服务各自的容量设置。组织应用的 API 同时设置 `NYXID_ORG_ID`。其余环境变量、服务、资源和密钥声明会保留。回退镜像时，用当前发布脚本和仍可从 GHCR 拉取的旧摘要生成更新工件。旧版工件可能会清除自动扩缩容设置。若旧 API 只支持单实例，先将 API 缩至 1 个副本并核对状态，再恢复旧镜像。
 
-自动验收在写入后等待 8 分钟，再读取一次状态。滚动更新时，只要同一代的路由已提供服务、Web 至少有 2 个已更新且就绪的副本，API 的更新数和就绪数均达到目标（固定模式为 3，自动扩缩容模式取控制器期望数），所有就绪 Pod 均运行对应的目标镜像，就允许晋级，即使还有额外的 Pod 正在退出。若同一代仍为 `progressing`，脚本以 75 退出。保留此运行的 `app.json` 和日志中的 generation。平台确认完成后，在原发布版本、目标和凭据环境中执行 `CD_VERIFY_GENERATION=130 node infra/chrono-cd/deploy.mjs app.json`，将 130 换为原代次。命令只读，应用已被替换或镜像与工件不符时会退出。
+自动验收在写入后等待 8 分钟，再读取一次状态。滚动更新时，只要同一代的路由已提供服务、Web 和 API 的更新数和就绪数均达到各自目标（固定时分别为 2 和 3，启用自动扩缩容时取该控制器的期望数），所有就绪 Pod 均运行对应的目标镜像，就允许晋级，即使还有额外的 Pod 正在退出。若同一代仍为 `progressing`，脚本以 75 退出。保留此运行的 `app.json` 和日志中的 generation。平台确认完成后，在原发布版本、目标和凭据环境中执行 `CD_VERIFY_GENERATION=130 node infra/chrono-cd/deploy.mjs app.json`，将 130 换为原代次。命令只读，应用已被替换或镜像与工件不符时会退出。
 
 请求超时或返回 apply 错误时，先按本次运行 Summary 给出的路径查询应用及 `/status`。应用视图中的 `spec.services` 给出期望镜像，状态里的 `pods[].app_container.image_id` 给出运行中的镜像。用运行的两个摘要核对后再决定是否更新。
 
