@@ -255,33 +255,6 @@ test('verifies the requested capacity during a rolling update with an extra API 
   await assert.rejects(deploy(options, manifest, transport([[200, applied], [200, rolling], [200, applied]])), /replicas/);
 });
 
-test('repairs scale drift with unchanged images and verifies cluster and spec independently', async () => {
-  const before = structuredClone(applied);
-  before.generation--;
-  delete before.spec.services['demo-web'].replicas;
-  before.spec.services['demo-api'].replicas = 1;
-
-  const io = transport([[200, before], [200, applied], [200, status], [200, applied]]);
-  await deploy(options, manifest, io);
-  const { services } = JSON.parse(io.calls[1].body);
-  assert.equal(io.calls[1].headers['If-Match'], '2');
-  assert.equal(services['demo-web'].replicas, 2);
-  assert.equal(services['demo-api'].replicas, 3);
-
-  const stale = structuredClone(status);
-  const api = stale.services['demo-api'];
-  Object.assign(api, { replicas: 1, ready: 1, updated: 1, available: 1, pods: api.pods.slice(0, 1) });
-  await assert.rejects(deploy(options, manifest, transport([[200, applied], [200, stale], [200, applied]])), /replicas/);
-
-  const missingPod = structuredClone(status);
-  missingPod.services['demo-api'].pods.pop();
-  await assert.rejects(deploy(options, manifest, transport([[200, applied], [200, missingPod], [200, applied]])), /replicas/);
-
-  const lost = structuredClone(applied);
-  lost.spec.services['demo-api'].replicas = 1;
-  await assert.rejects(deploy(options, manifest, transport([[200, applied], [200, status], [200, lost]])), /replicas/);
-});
-
 test('API autoscaling survives image replacement, retry and generation verification', async () => {
   const latest = structuredClone(applied);
   const api = latest.spec.services['demo-api'];
@@ -322,4 +295,31 @@ test('API autoscaling survives image replacement, retry and generation verificat
   const stale = structuredClone(live);
   stale.services['demo-api'].pods[0].app_container.image_id = previous;
   await assert.rejects(deploy(options, manifest, transport([[200, latest], [200, stale], [200, latest]])), /replicas/);
+});
+
+test('repairs scale drift with unchanged images and verifies cluster and spec independently', async () => {
+  const before = structuredClone(applied);
+  before.generation--;
+  delete before.spec.services['demo-web'].replicas;
+  before.spec.services['demo-api'].replicas = 1;
+
+  const io = transport([[200, before], [200, applied], [200, status], [200, applied]]);
+  await deploy(options, manifest, io);
+  const { services } = JSON.parse(io.calls[1].body);
+  assert.equal(io.calls[1].headers['If-Match'], '2');
+  assert.equal(services['demo-web'].replicas, 2);
+  assert.equal(services['demo-api'].replicas, 3);
+
+  const stale = structuredClone(status);
+  const api = stale.services['demo-api'];
+  Object.assign(api, { replicas: 1, ready: 1, updated: 1, available: 1, pods: api.pods.slice(0, 1) });
+  await assert.rejects(deploy(options, manifest, transport([[200, applied], [200, stale], [200, applied]])), /replicas/);
+
+  const missingPod = structuredClone(status);
+  missingPod.services['demo-api'].pods.pop();
+  await assert.rejects(deploy(options, manifest, transport([[200, applied], [200, missingPod], [200, applied]])), /replicas/);
+
+  const lost = structuredClone(applied);
+  lost.spec.services['demo-api'].replicas = 1;
+  await assert.rejects(deploy(options, manifest, transport([[200, applied], [200, status], [200, lost]])), /replicas/);
 });

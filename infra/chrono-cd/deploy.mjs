@@ -31,7 +31,7 @@ function capacityMatches(live, expected) {
     && (!expected.autoscaling || isDeepStrictEqual(live.resources, expected.resources));
 }
 
-export function updateSpec(current, services, apiName) {
+export function updateSpec(current, services) {
   const spec = structuredClone(current.spec);
   for (const [name, { image, env, replicas }] of Object.entries(services)) {
     const live = spec?.services?.[name];
@@ -39,7 +39,8 @@ export function updateSpec(current, services, apiName) {
       throw new Error('Cannot deploy ' + name + ' because its image belongs to a different repository');
     }
     live.image = image;
-    if (name === apiName && live.autoscaling) {
+    // The release manifest binds exactly <prefix>-web and <prefix>-api.
+    if (name.endsWith('-api') && live.autoscaling) {
       delete live.replicas;
     } else {
       live.replicas = replicas;
@@ -182,10 +183,9 @@ export async function deploy(options, manifest, {
   }
   let wait = rolloutDelay;
   let spec = manifest;
-  const apiName = target.prefix + '-api';
   if (current) {
     checkIdentity(current, options);
-    spec = updateSpec(current, services, apiName);
+    spec = updateSpec(current, services);
   }
   const { actual, status } = await roll(current, services, spec, wait);
   const url = new URL(actual.url);
