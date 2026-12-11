@@ -631,7 +631,7 @@ impl Attempt<'_> {
         Ok(())
     }
 
-    // verus-boundary 510efa97e7cdf188fc586661680d0b53683a31e7017742e06aae53f433c24bef Reads the fixed Git trees, workflows and registries and passes their facts to the registered maintenance change checks.
+    // verus-boundary 14d29b66adfa4395392c56bf1cddd50cb09e7049d6b86a74d62c8e9217803c72 Reads the fixed Git trees, workflows and registries and passes their facts to the registered maintenance change checks.
     async fn check_policy_change(
         &self,
         app: &App,
@@ -661,16 +661,9 @@ impl Attempt<'_> {
             let checker = paper_policy(&identity.harness_revision)
                 .ok_or(INVALID_UPGRADE)?
                 .checker;
+            check_upgrade_paths(&comparison, &tree, base, &["README.md", TARGET_REGISTRY])?;
             let signed = self
-                .check_title_erratum(
-                    app,
-                    access,
-                    identity,
-                    &comparison,
-                    &tree,
-                    &original,
-                    &candidate,
-                )
+                .check_title_erratum(app, access, identity, &original, &candidate)
                 .await?;
             return Ok((checker, None, Some(signed)));
         }
@@ -757,23 +750,15 @@ impl Attempt<'_> {
         Ok((next, None, None))
     }
 
-    // verus-boundary 6670f672f221e0945d3deeb87639de8887e3ecadd67c6aab6bc767c5ff40880f Reads the signed MongoDB snapshot and fixed GitHub Markdown and registry blobs, passing their normalized header and byte comparisons to title_files_match.
+    // verus-boundary a74691d49365cf557194941b3940d1cc354feaca0b7df0a0b913bc3a3adbcfd5 Reads the signed MongoDB snapshot and fixed GitHub Markdown and registry blobs, passing their normalized header and byte comparisons to title_files_match.
     async fn check_title_erratum(
         &self,
         app: &App,
         access: &ProofAccess<'_>,
         identity: &Identity,
-        comparison: &Value,
-        tree: &Value,
         original: &[u8],
         candidate: &[u8],
     ) -> Verification<Document> {
-        check_upgrade_paths(
-            comparison,
-            tree,
-            &identity.base,
-            &["README.md", TARGET_REGISTRY],
-        )?;
         let mut filter = problems::ready();
         filter.extend(doc!{
             "problemId": &self.registration.problem_id,
