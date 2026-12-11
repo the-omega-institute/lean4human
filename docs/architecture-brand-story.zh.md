@@ -235,3 +235,114 @@
 2. **OpenAPI 与身份边界（`api/src/catalog.rs`）**：公开档案 `getPublicContributorProfile` 同时发布到 `/api/openapi.json` 与 `/api/nyxid/openapi.json`；私有总览 `readMyAccountHonors` 限定为 `BrowserSession`-only，仅收录于 `/api/openapi.json`、自动排除出 `/api/nyxid/openapi.json`。
 3. **上游同步修复**：在 `the-omega-institute/lean4human-prover-template` 修复 `README.md` 残留退役域名 `lean4human-lean4human.apps.nyxid.ai`，切换至 `https://lean4human.org` 并补齐故事页、荣耀榜与账号页入口（已通过[上游 #104](https://github.com/the-omega-institute/lean4human-prover-template/issues/104) 与 [PR #105](https://github.com/the-omega-institute/lean4human-prover-template/pull/105) 合入 `main` `e03076b6` 并关闭）。
 4. **路线图追踪**：[总路线图 #519](https://github.com/the-omega-institute/lean4human/issues/519) · [文档与规格 #520](https://github.com/the-omega-institute/lean4human/issues/520) · [后端荣耀与 Verus #521](https://github.com/the-omega-institute/lean4human/issues/521) · [四幕故事前端 #522](https://github.com/the-omega-institute/lean4human/issues/522) · [荣耀殿堂与个人中心 #523](https://github.com/the-omega-institute/lean4human/issues/523) · [集成验证与生产验收 #524](https://github.com/the-omega-institute/lean4human/issues/524)。
+
+---
+
+## 8. 第三阶段架构设计：知识图谱双维投影、交互式局部星图与全链路可追根荣耀（2026-12-12）
+
+本节承接[《品牌战略 §08：发现与绘制人类知识图谱》](brand-audit-and-strategy.zh.md#08--第三阶段叙事升级发现与绘制人类知识图谱2026-12-12-完整方案讨论稿)与[《全站荣耀体系整体升级总案》](PRD-community-honors.zh.md)，遵循 `app-frameworks` 技能流程，在**零新增真源表、零图数据库依赖、零新增 Verus 二进制、完全向后兼容**的前提下，定义后端聚合投影、Verus 业务契约、交互式知识星图可视化与跨仓协同规范。
+
+### 8.1 `chrono-kameo-es`（`v0.5.1` · `3aff548`）完整示例对照与存储选型
+
+核对宿主 `api/Cargo.lock` 锁定的 `chrono-kameo-es` `v0.5.1`（提交 `3aff54898c949289df2624ac531b21a242eb3276`）六个示例与本站 Redis + MongoDB 拓扑，逐项确定本阶段各读写的权威源与一致性保证：
+
+| 上游 DEMO 入口 | 解决的核心问题 | 在本阶段功能中的适用性与取舍结论 |
+| --- | --- | --- |
+| `order`（默认 / `ship` / `project` / `reconcile`） | 持久事件流与可补建查询投影的边界 | **复用既有机制，不新增写流。** 题目首解投影 `honorsAcceptedSolutions` 已采用 `MongoProjection` 版本化幂等写入与 UTC 窗口 `reconcile_window` 对账；论文胜出决定已由 `papers/decision.rs` 事件流保证单决定位唯一胜出 |
+| `order_cluster`（三节点成员与故障恢复） | 多 API 副本并发写入与节点退出后的版本一致性 | **适用。** 本站生产运行 3 个 API 副本，所有新增图谱与荣耀字段均从 MongoDB 权威集合读取，不依赖单副本本地内存私有状态 |
+| `leaderboard`（幂等计分与赛季排名重建） | 同结果重投不重复加分、投影中断可从源重建 | **部分适用（仅限命题首解侧）。** 命题首解双榜继续使用 `honorsAcceptedSolutions` + 10 分钟 `ContributorBoard` Kameo Actor；**论文作品与轮次严禁放入 10 分钟榜单快照**，因为论文治理退回或作者撤回要求公开出口 0 秒延迟即时消失 |
+| `tournament`（同页多操作差异化保证） | 同一页面混合强一致条件写、投影排名与可容忍延迟的统计 | **直接采用其分层思想。** 荣耀殿堂同页并列两柱：「节点首证铭刻」读 10 分钟 Kameo 快照（高吞吐、允许窗口内延迟）；「文献测绘成果」由浏览器以 `credentials: 'omit'` 直读 MongoDB `ReadConcern::majority()` 实时聚合 |
+| `realtime`（Redis Pub/Sub 在线通知与租期心跳） | 至多一次在线广播与跨副本会话去重 | **复用既有 `/api/v1/leaderboard/live` 与 `/api/v1/problems/overview/live`。** 知识图谱单篇作品拓扑为低频点读，直接走带 `max_time` 保护的 HTTP GET，无需新增 WebSocket 频道 |
+| `bench`（首次写、重复写与 Top-N 读吞吐压测） | 同输入规模下对比 P95 延迟与载荷字节 | **适用作上线门禁。** `planResults` 已内嵌在 `papers` 文档内，在既有聚合管道内用 `$filter` / `$size` 计算四类边计数，零额外跨集合 `$lookup`；合入前实测对比扩展前后延迟与响应字节 |
+
+### 8.2 调用链、权威源、隔离键与故障恢复矩阵
+
+```text
++---------------------------------------------------------------------------------------------------+
+| 浏览器端 (React 19 + TypeScript · Archival Obsidian & Engraved Gold · 零重型 3D/图谱第三方依赖)    |
+|                                                                                                   |
+|  [首页 / 故事页]                     [荣耀殿堂 /leaderboard]            [作品页 & 题页双向图谱]    |
+|   - 知识图谱四幕叙事 + 五条诚实红线   - 双柱切换/并列：                  - WorkKnowledgeGraph.tsx  |
+|   - 60 格节点刻度 + 文献织网实证卡      A. 节点首证铭刻 (双榜+总账本)      (交互式星盘有向子图)    |
+|                                         B. 文献测绘成果 (四类边+纠错致谢) - 题页上游文献坐标回链   |
+|  [黑金测绘碑刻卡 trophyCard.ts]      [个人荣耀中心 /account]             - 验证史首解/后续解答铭章 |
+|   - kind: 'paper_work' 1200x630 PNG   - 8 项里程碑一键直达原始回执                                 |
+|   - 学术引用 + GitHub README 片段     - 永久科研荣誉 vs 当前参与资格分区                           |
++------------------+----------------------------------+-------------------------------+-------------+
+                   | 匿名公开直读 (credentials: omit)  | 快照 + WS                     | BrowserSession (no-store)
+                   v                                  v                               v
++------------------+----------------------------------+-------------------------------+-------------+
+| Rust Axum API                                                                                     |
+|  1. GET /api/v1/papers & /api/v1/paper-works[/{id}] (papers.rs, papers/works.rs)                  |
+|     - 权威源: MongoDB `papers` + `proofProblems` (ReadConcern::majority, max_time 15s)            |
+|     - 增量输出: edgeCounts {create,local,external,derived}, readyProblems, contributor,           |
+|       addressedCommentCount, 以及作品详情的 bounded `topology` (最新公开已核定轮次的有向边集)      |
+|  2. GET /api/v1/problems/{problemId} (problems.rs)                                                |
+|     - 权威源: MongoDB `proofProblems` + `proofRecords` (max_time 3s)                              |
+|     - 增量输出: chartedWorks[] (由本行 workSources + references 原地派生，零额外查询)              |
+|  3. GET /api/v1/account/honors (honors.rs, papers/activity.rs)                                    |
+|     - 权威源: `honorsAcceptedSolutions`/`proofRecords` + `papers` + `paperCases`                  |
+|     - 隔离键: VerifiedBrowserSession + 读前读后双重 GitHub 绑定核对 (变动返 409)                   |
+|     - 增量输出: milestones[].evidence (HonorEvidenceRef), papers.latestEvidence, papers.chartedEdges|
++---------------------------------------------------------------------------------------------------+
+```
+
+- **权限与隐私隔离**：
+  - 公开接口仅匹配 `corrections::public_filter(&["changes-requested"])` 与 `problems::ready()`；一旦轮次转为 `returned`、`withdrawn` 或受治理限制，下次匿名请求立即排除该轮及其边计数。
+  - `GET /api/v1/account/honors` 严格保持 `BrowserSession`-only 与 `Cache-Control: no-store`，不进入 `/api/nyxid/openapi.json`。当某轮论文对调用者无 `has_activity_context`（如非作者在受限轮次上的历史账目）时，Verus 策略强制省略 `title` 与 `locator`，绝不泄漏受限论文标题。
+- **断线、重启与空态恢复**：
+  - 所有新增字段均为只读实时派生或随既有文档原地投影，API 进程任意时刻重启零状态丢失、无需数据迁移脚本。
+  - 历史缺时间戳返回 `at: null`；早期轮次无 `decisionSlot` 公开代号时省略 `contributor` 而完整保留四类知识边计数；荣耀殿堂任一侧接口失败时另一侧独立正常交互。
+
+### 8.3 向后兼容的增量 JSON 接口契约
+
+所有扩展字段均为可选字段（`skip_serializing_if` 或前端 Zod `.optional()`），旧客户端与滚升期间的新旧副本完全兼容：
+
+1. **四类有向知识边统计 `PaperEdgeCounts`**（附加于 `GET /api/v1/papers` 的 `papers[]`、`GET /api/v1/paper-works` 的 `works[]` 及 `GET /api/v1/paper-works/{id}` 的 `work`）：
+   - `edgeCounts?: { create: u64, local: u64, external: u64, derived: u64 }`：仅统计轮次已生成的 `planResults` 中四类已核定处置条目数（未进入执行的待审草稿不虚报已确认边，或显式区分计划与已执行回执）。
+   - `contributor?: String`：仅在存在 `decisionSlot` 时返回 `SHA-256("paper-public-contributor/" + owner)`。
+   - `addressedCommentCount?: u64`：本版（或该作品最新公开采纳版）通过 `addressedComments` 显式采纳的父版公开纠错条数。
+2. **单篇作品局部知识拓扑 `WorkTopology`**（附加于 `GET /api/v1/paper-works/{id}` 顶层可选字段 `topology`）：
+   - 选取该作品当前最新一轮具备 `planResults` 的公开轮次（上限 200 条目），返回 `{ roundId, status, contributor?, supersedes?, addressedCommentCount, edges: WorkTopologyEdge[] }`。
+   - 每条 `WorkTopologyEdge` 含：`{ locator, form, kind: "create" | "local" | "external" | "derived", target?, problemId?, problemStatus?: "unproved" | "proved" | "disproved" | "unknown", publicationStage? }`。其中 `problemId` 与 `problemStatus` 仅在关联目标满足 `problems::ready()` 时填充；尚未准入完成的新建条目保留 `publicationStage`（前端显示「准入核验中」）。
+3. **命题详情上游文献坐标 `ChartedWorkRef`**（附加于 `GET /api/v1/problems/{problemId}` 可选字段 `chartedWorks`）：
+   - 从当前命题文档已有的 `workSources` 与 `references` 原地构造：`{ workId, title, locator?, sourceUrl?, confirmed }`，其中 `workId` 与 `papers/works.rs` 的规范键严格一致（`confirmed ? id : id + "." + problemId`），确保点击必能打开对应作品详情而不产生 404。
+4. **私有荣耀一键追根指针 `HonorEvidenceRef`**（附加于 `GET /api/v1/account/honors`）：
+   - `milestones[].evidence?: { targetKind: "problem" | "paper_round" | "paper_activity", targetId: String, title?: String, pullRequestNumber?: String, proofSha?: String, verdict?: "proved" | "disproved", locator?: String }`。
+   - `papers.latestEvidence?: { targetKind: "paper_round" | "paper_activity", roundId: String, role: "curator" | "corrector" | "reviewer" | "objector", title?: String, locator?: String, at?: String }`。
+   - `papers.chartedEdges?: { create: u64, local: u64, external: u64, derived: u64 }`（汇总本人获采纳清单为知识图谱贡献的四类有向边总数）。
+
+### 8.4 Verus 形式化契约设计（复用既有证明根，零新增 Verus 二进制）
+
+| 所在证明根与验证操作 | 新增/扩展生产判断函数 | 形式化后置条件（`ensures`）保证的业务不变量 |
+| --- | --- | --- |
+| `api/src/publication_policy.rs`<br>`verify.publication` | `edge_counts_summary(create: u64, local: u64, external: u64, derived: u64)` | 四类已核定有向边无溢出求和守恒；当 `create == 0 && (local > 0 \|\| external > 0 \|\| derived > 0)` 时判定为有效的「零新题纯织网测绘成果」（`ZeroNewProblemCharted`），防止前端或聚合将其丢弃为空作品 |
+| `api/src/catalog_policy.rs`<br>`verify.catalog-policy` | `milestone_evidence_policy(kind: MilestoneKind, has_context: bool, round_public: bool)` | ① `PrivateOnly` 里程碑（独立核验、成立异议）恒定向到私有 `paper_activity` 视图且永不允许生成公开分享主题；② 当 `!has_context`（受限且非可读上下文）时，强制 `include_title == false`，静态杜绝受限论文标题泄漏 |
+| `.chrono-harness/verification/browser_policy.rs` & `web/src/browserPolicy.ts`<br>`verify.browser-policy` | `work_share_allowed(public_work: bool, has_edges_or_problems: bool, includes_private_review: bool)` 与 `solution_history_role(has_accepted_sha: bool, matches_accepted_sha: bool)` | ① 仅在作品公开、至少含一条已核定知识边或公开节点、且 `includes_private_review == false` 时开放「知识图谱测绘黑金卡」导出；② 题页验证历史仅在已确认首解 SHA 且严格相等时标为 `first_accepted`，其余已验证提交标为 `verified_followup`，未确认首解时标为 `verified_unsettled` |
+
+### 8.5 交互式「局部知识星图」与黑金测绘碑刻卡设计（`web/src/`）
+
+1. **交互式局部知识星图（`web/src/WorkKnowledgeGraph.tsx` + `workKnowledgeGraph.css`）**：
+   - **零外部图谱库依赖**：使用纯 TypeScript 确定性极坐标/分层星盘布局算法 + 高清响应式 SVG（配暗金辉光滤镜与 CSS 硬件加速过渡），延续 `MathObservatory3D` 的**档案黑曜石与铭刻鎏金（Archival Obsidian & Engraved Gold）**美学。
+   - **视觉拓扑层次**：
+     - **中心星盘核（Work Core）**：当前测绘文献作品，外环刻有四类知识边的等比鎏金/翡翠/星蓝弧段刻度；
+     - **内环主条目与推导有向弧（`derived` Curved Directed Arcs）**：当条目 B 由同篇主条目 A 推出时，绘制带方向箭头的金色贝塞尔测地弧 `A ⟹ B`，悬停或键盘聚焦任一节点时高亮整条推导链并淡化无关边；
+     - **外环三类跨界锚点**：**新辟命题节点（`create`）**按实时真值着色（翡翠绿=已证明、星蓝/朱砂=已否证、呼吸暗金=待探索未知节点、虚线环=准入核验中）；**连通站内节点（`local`）**以双环同心坐标标识跨文献共引；**外部大陆锚点（`external`）**以八角星芒锚标指向 Mathlib 等外部形式化定理库。
+   - **无障碍、性能与克制防乱门禁**：
+     - 拒绝杂乱无章的随机力导向模拟：布局对同一输入 100% 确定性输出，节点过多（>24 项）时自动按四类边象限聚类展开，保持字迹锐利可读；
+     - 每个 SVG 节点均具备语义化 `<button>` / `<a>` 键盘焦点、`aria-label` 及下方同步联动的「四类知识边筛选明细表」；点击节点直接跳往对应 `L4H-` 题页、外部定理链接或页内定位锚点；
+     - 严格遵守 `prefers-reduced-motion: reduce`（关闭流光脉冲动画，呈现静态精密铜仪刻线）。
+2. **黑金「知识图谱测绘碑刻卡」（`trophyCard.ts` `PaperWorkTrophySubject` + `ShareHonorBar.tsx`）**：
+   - 纯前端 Canvas 2D 渲染 1200×630 PNG：顶部镌刻八角 `BrandMark` 印章与 `LEAN4HUMAN · VERIFIED KNOWLEDGE GRAPH`，中部呈现文献标题、出处状态（未核实必标「出处待确认」）、右侧微缩金色星盘环与四类已核定知识边统计格（外部定理锚定 · 主从推导边 · 站内节点连通 · 新辟/已点亮节点），底部标注论文域公开代号短章（若有）与作品固定 URL，配套一键复制学术引用、GitHub README 片段与自愿分享到 X。
+
+### 8.6 路线图子事项拆分与并行协作分工
+
+| 序号 | 子事项职责范围 | 执行引擎（遵循 Guardrail） | 前置依赖与并行方式 |
+| --- | --- | --- | --- |
+| **子事项 1** | 需求分析、知识图谱品牌叙事蓝本、系统架构设计文档与 `spec/catalog.{zh.md,json}` 规格同步 | Gemini（纯散文设计文档）+ `codex-cli`（JSON 规格与 Git 提交） | 起点阶段，锁定前后端 JSON 契约 |
+| **子事项 2** | 上游 `lean4human-prover-template`（双语 `README.md` 知识图谱节点说明、论文目录与荣耀中心入口）及 `lean4human-agent-skills`（`/api/v1/paper-works` 发现指引）修复与合入 | `codex-cli` | **与子事项 3、4 完全并行**（独立上游仓库 Issue + PR + CI 合入） |
+| **子事项 3** | 后端 `works.rs` / `papers.rs` 四类边与局部拓扑投影、`problems.rs` 上游文献回链、`honors.rs` / `activity.rs` 可追根证据指针、Verus 证明扩展及 Rust 集成/压测/恢复测试 | `codex-cli` | 依赖子事项 1 契约；**与子事项 2、4 并行**（严格限定 `api/` 目录） |
+| **子事项 4** | 全站知识图谱四幕双语文案、`WorkKnowledgeGraph.tsx` 交互式局部知识星图、双柱荣耀殿堂、题页双向回链与验证史角色铭章、`PaperWorkTrophySubject` 黑金测绘卡、可点击 8 里程碑个人中心 | `claude -p --model opus`（UI/交互可视化/双语文案）+ `codex-cli`（`browser_policy` 与 Vitest 测试） | 依赖子事项 1 契约；**与子事项 2、3 并行**（严格限定 `web/` 目录） |
+| **子事项 5** | `FILEMAP.json` 核对、全量 `mise exec -- chrono-harness check`、本地延迟与故障恢复实测、向 `dev` 提 PR 并通过 CI、Staging 公网部署验收及全部子/父 Issue 自动闭环关闭 | `codex-cli` + 独立只读审查 | 汇聚子事项 2、3、4 成果后完成最终集成交付 |
+
+**跟踪** [路线图 #1000](https://github.com/the-omega-institute/lean4human/issues/1000) · [#1001](https://github.com/the-omega-institute/lean4human/issues/1001) · [#1002](https://github.com/the-omega-institute/lean4human/issues/1002) · [#1003](https://github.com/the-omega-institute/lean4human/issues/1003) · [#1004](https://github.com/the-omega-institute/lean4human/issues/1004) · [#1005](https://github.com/the-omega-institute/lean4human/issues/1005)

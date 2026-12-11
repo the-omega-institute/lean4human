@@ -215,3 +215,91 @@
 2. **发现者永远在一级视野**：只要命题已有可信决定回执，发现者的 `@handle` 就是主角之一——在首页铭刻墙、题库列表行与详情页顶部铭牌均清晰可见。
 3. **证据紧贴宣言**：每一句品牌承诺下方都紧跟可点击的真实证据（实时统计数字、GitHub 提交 SHA、PR 编号、CI 运行链接），让读者 1 秒验证而非盲信。
 4. **双语同等精致**：中英文排版分别优化字距与行高（中文取消负字距、保留清晰标点节奏；英文利用 `Inter Tight` / `Mona Sans` 紧凑标题张力），窄屏手机端触控热区 >= 44px。
+
+---
+
+## 08 — 第三阶段叙事升级：发现与绘制人类知识图谱（2026-12-12 完整方案讨论稿）
+
+本节与[《全站荣耀体系整体升级总案》](PRD-community-honors.zh.md)同步设计，继续采用外部产品经理技能库 `deanpeters/Product-Manager-Skills`（`positioning-workshop` → `problem-framing-canvas` → `storyboard` → `jobs-to-be-done` → `prd-development` → `roadmap-planning`），并结合现有品牌文案三问检验（画面感、可证伪性、竞品替换测试），将全站故事主轴从「单题掘金」升维为**「发现与绘制机器可验证的人类知识图谱」**。[Positioning Workshop](https://github.com/deanpeters/Product-Manager-Skills/blob/837706eb44961c80c651652d7fe6c06dfd10a78c/skills/positioning-workshop/SKILL.md) · [Storyboard](https://github.com/deanpeters/Product-Manager-Skills/blob/837706eb44961c80c651652d7fe6c06dfd10a78c/skills/storyboard/SKILL.md) · [Problem Framing](https://github.com/deanpeters/Product-Manager-Skills/blob/837706eb44961c80c651652d7fe6c06dfd10a78c/skills/problem-framing-canvas/SKILL.md) · [PRD Development](https://github.com/deanpeters/Product-Manager-Skills/blob/837706eb44961c80c651652d7fe6c06dfd10a78c/skills/prd-development/SKILL.md)
+
+### 8.1 为什么要从「单点掘金」升维到「发现与绘制人类知识图谱」（Problem Framing）
+
+第一、二阶段的「掘金」比喻成功解决了「题库像冷冰冰作业列表」的问题，但当整篇论文清点（`papers`）与作品聚合目录（`#969` `paper-works`）上线后，**「单点掘金」叙事出现了明显的结构性盲区**：
+
+| 审计维度 | 「掘金」旧叙事的隐含假设 | 生产真实发生的科研工作 | 造成的叙事与荣誉撕裂 |
+| --- | --- | --- | --- |
+| **什么算核心产出** | 只有「挖出新矿脉并首个炼出金子」（`create` 新建题 + `acceptedSolution` 首解）才算高光时刻 | 12 月 12 日三个公开已完成轮次共 **51** 个条目中，仅 **5** 项新建题；其余 **46** 项是在**织网连边**（`10` 项连通本站已有题、`17` 项锚定外部形式化库、`19` 项建立主从推导链） | 一篇核对完 14 项（10 项外部锚定 + 4 项推论）、零新题的严谨测绘，在掘金叙事里像「没挖出金子的空矿井」，页面只显示「已完成 · 14 项」与「0 道相关题目」 |
+| **作品之间是什么关系** | 每道 `L4H-` 题是一座彼此孤立的矿井或纪念碑 | 同一命题节点会被多篇论文共同引用或独立重现（`workSources`），一篇论文的主定理会推出多条推论，外部 Mathlib 定理会支撑站内新猜想 | 访客在首页和故事页只看到孤立的题数（879 道题），看不见文献与定理之间正在生长的连接网络 |
+| **现有视觉资产与文案是否契合** | 文案讲「矿脉与矿镐」，但首屏背景画的是 72 刻度星盘与几何流形（`MathObservatory3D`），下方放的是 60 格疆域矩阵（`FrontierMosaic`） | 星盘、星场、流形、疆域刻度与黑曜石碑刻，在视觉语义上本来就是**天体观测与知识疆域测绘仪** | 升维到「发现与绘制人类知识图谱」后，**零视觉推翻成本**——现有三维星盘、60 格疆域刻度图与暗金碑刻视觉首次与文字叙事完全合一 |
+
+**继承而非推翻。** 升维后保留全部既有视觉 Token（`#0b0c0f` 黑曜石、`#d4a24c` 锻金、`#6cd4a0` 已证翡翠绿、`#80b9fa` / `#f59384` 已否证色）、八角试金印章 `BrandMark` 与三维数学星盘；原有的「内核试金、首证铭名」不被废弃，而是精准归位为知识图谱中的**未知节点定真与坐标铭刻**。
+
+### 8.2 战略定位陈述（Geoffrey Moore Positioning Statement）
+
+- **中文定位陈述**：面向数学研究者、文献测绘者、形式化贡献者与 AI 推理构建者，**Lean4Human** 是**由机器内核验真的人类数学知识图谱与发现账本**。百万篇已发表论文像散落在纸面上的孤岛；不同于只堆自然语言条目的问答列表、也不依赖大模型未经核验的自动连线，我们在精确原文定位与离线 Lean 内核双重校验下，将每篇文献测绘为可核查的**命题节点**与**四类有向知识边**（新辟未知节点、连通站内等价节点、锚定外部定理库、建立主从推导链），把悬而未决的未知疆域开放给人机共同攻关，并将每一位测绘织网者、盲审校图者、公开纠错者与首证发现者的功绩记录在他们推进的坐标之上。
+- **English Positioning Statement**：For mathematicians, literature cartographers, formalizers, and AI-reasoning builders, **Lean4Human** is the **kernel-verified human mathematical knowledge graph and discovery ledger**. Published papers sit scattered as isolated islands; rather than stacking unverified prose lists or hallucinated links, we chart whole papers under exact source location and offline Lean kernel verification into auditable **proposition nodes** and **four directed knowledge edges** (uncharted frontier nodes, local equivalences, external library anchors, and logical derivations), open unsettled frontiers to human and agent resolution, and credit every cartographer, blind verifier, public corrector, and proof discoverer on the coordinates they advanced.
+
+### 8.3 六幕用户故事板（6-Frame Storyboard：从文献孤岛到连通图谱）
+
+按 `storyboard` 技能的六帧叙事弧线，用真实发生的跨角色协作检验新故事的画面感与同理心：
+
+| 故事帧 | 真实场景与冲突 | 产品给出的关键体验 |
+| --- | --- | --- |
+| **1. 主角登场（Main Character）** | 研究者林砚（或她驱动的科研 Agent）读到一篇含 15 条定理、引理与猜想的论文，想知道哪些结论已有机器验证依据、哪处未知缺口最值得投入算力 | 从首页或论文目录看到「把整篇论文测绘入图，或挑一个未知节点定真」的清晰路径与一键 Agent 技能调用 |
+| **2. 孤岛困境（Problem Emerges）** | PDF 原文、Mathlib 代码库与各处的开放问题列表彼此割裂：同名定理假设微妙不同，附录推论隐式依赖正文里的正数条件 | 传统检索搜不到跨库等价关系，读者只能凭经验逐条盲翻 |
+| **3. 失真危机（"Oh Crap" Moment）** | 若直接把 15 条全部拆成新题扔给证明 Agent，不仅会造出 14 个重复题仓浪费算力，还会因抄漏 `x > 0` 假设造出一道伪命题污染题库 | 没有测绘与校图，自动化只会加速制造垃圾题仓与错误连线 |
+| **4. 测绘与盲审校图（Solution Appears）** | 测绘者按原文顺序提交清单，画出四类知识边：7 条锚定外部库、6 条连向主定理推论、1 条连通本站已有节点、仅 1 条立为新未知节点；随机盲审者逐字节核对原文 `SHA-256` 与 `Target.lean`，公开纠错者补齐遗漏假设并获新版采纳 | 每条边都绑定可点击的检索或推导依据；伪边与漏条件在入图前被拦截 |
+| **5. 双重顿悟（"Aha" Moment）** | 另一篇 14 项论文经测绘发现 10 条已有外部形式化、4 条可由主定理推出（**零新题**），依然作为「点亮 14 条知识连边的完整作品」登上荣耀殿堂并生成黑金测绘引用卡；而在那 1 个真正的新未知节点上，解题者交出首个离线 Lean 否证，节点瞬间点亮 | **「织清已知网络的测绘者」与「攻克未知节点的破题者」第一次在同一张图谱上获得同等庄重的认可** |
+| **6. 图谱生长与回流（Life After）** | 未知节点结题后，真值沿图谱边自动回流至上游论文作品页；后来者点开这篇论文，10 秒内看清整片局部知识拓扑，顺着边就能走到下一处真正的未知前沿 | 散落的文献孤岛一步步生长为双向可走、机器保真的人类知识图谱 |
+
+### 8.4 知识图谱四层信息屋与双语文案规范（Message House）
+
+以下文案严格执行既有禁说清单（零「不是……而是……」「赋能」「革命性」等 AI 套话，零夸大史实，每一句均对应真实数据库字段）：
+
+1. **北极星主主张（Core Manifesto / Roof）**
+   - **中文**：**发现未知节点，绘制人类知识图谱。**
+   - **English**：**Discover open nodes. Chart the human knowledge graph.**
+2. **首页首屏（`HomePage.tsx` · `messages/*/home.json`）**
+   - **眉标（Eyebrow）**：`Lean4Human · 人类数学知识图谱` / `Lean4Human · Verified Knowledge Graph`
+   - **主标题（Headline）**：`发现未知命题，绘制内核验真的人类知识图谱` / `Discover open propositions. Chart a kernel-verified knowledge graph.`
+   - **导语（Intro）**：`百万篇数学文献散落在纸面上。在 Lean4Human，社区与 Agent 按原文逐条测绘论文，把已有成果连成复用与推导边，将真正的未知命题冻结为独立 Lean 节点；首个通过离线内核验证的证明或否证，会把发现者的名字永久刻在该节点上。`
+   - **英文导语**：`Published mathematics sits scattered across millions of papers. On Lean4Human, contributors and agents chart papers in source order—linking known theorems as reuse and derivation edges, freezing genuinely open claims into standalone Lean nodes, and permanently inscribing the first kernel-verified proof or disproof onto the node.`
+3. **故事页宣言与升级四幕（`StoryPage.tsx` · `messages/*/story.json`）**
+   - **宣言主标**：`孤岛连成图谱，真伪交由内核，每一步推进都留名。` / *Islands woven into a graph. Truth settled by the kernel. Every advance recorded.*
+   - **三条信条（Three Tenets）**：
+     - **01 连边如实（Honest Edges）**：整篇文献按原文顺序入图。外部已有定理直接锚定，站内同题直接连通，推论归入主定理有向边，只为真正的未知缺口立新节点。
+     - **02 定真公正（Kernel Truth）**：每个未知节点都有冻结的 `Target.lean` 坐标。真假只由离线沙箱中的 Lean 内核与 NanoDa 回执裁定，头衔与热度票数不参与判定。
+     - **03 各记其功（Layered Credit）**：文献原作者的历史首创、测绘者的织网清单、公开纠错者的坐标校订、盲审者的匿名勘界与首解者的内核破题，在同一张图谱上分层记录、互不侵占。
+   - **全链路四幕（从孤立文献到连通图谱）**：
+     - **第 01 幕 · 文献测绘（织边入图 / Chart Literature into Edges）**：按原文顺序清点定理、推论、猜想与定义，为每一条画出四类知识边——**新辟未知节点**（`create`）、**连通站内节点**（`local`）、**锚定外部定理库**（`external`）、**建立主从推导边**（`derived`）。零新题的完整测绘同样在图谱上点亮一片已知版图。
+     - **第 02 幕 · 盲审校图（匿名勘界 / Blind Cartographic Verification）**：随机派单、2 小时窗口、身份保密。核验者独立核对原文 `SHA-256`、假设边界与 `Target.lean` 字节，按具体疑点（`findings-v1`）拦截伪复用与遗漏条件。
+     - **第 03 幕 · 内核定真（攻坚未知节点 / Kernel Assay on Open Nodes）**：未知节点冻结为永久 `L4H-` 题仓。人类或编程 Agent 提交证明 `P` 或否证 `¬P` 的 PR，离线 Lean 内核与 NanoDa 拒绝 `sorry`、新公理与改题。
+     - **第 04 幕 · 坐标铭刻（多角色荣誉与图谱回流 / Inscribe Coordinates & Propagate）**：首个合入受保护 `main` 的有效解答点亮该节点、永久铭刻发现者 GitHub 数字 ID 并授予节点仓维护权；后续新证法留存节点验证史；结题真值自动回流至上游文献作品，荣耀殿堂并列展示「节点首证铭刻」与「文献测绘成果」。
+4. **页脚品牌副标（`shell.json`）**
+   - **中文**：`文献织网 · 盲审勘界 · 内核定真 · 坐标铭名`
+   - **English**：`Charted works · Blind review · Kernel assay · Inscribed nodes`
+
+### 8.5 「人类知识图谱」比喻的真实映射与五条诚实红线（遵循 `communication.plain-language`）
+
+- **哪里与真实程序行为完全一致（读者如何现场检验）**：
+  1. **节点有不可篡改的坐标**：文献作品绑定持久标识（`paperIdentity` / `workSources.id`）与原文件 `SHA-256`；命题节点绑定永久 `L4H-` 编号与冻结 `Target.lean` 字节，点开即可逐字节核对。
+  2. **四类有向边各有回执**：每条 `create / local / external / derived` 均携带原文页码/定理号定位、检索证据或推导依据，且推导链必须在同篇主条目终止、禁止悬空环路。
+  3. **多文献共引同一节点**：当两篇论文指向同一道本站公开题时，`works.rs` 通过 `workSources` 与 `planResults` 自然汇交于同一节点，形成真实的跨文献连通图。
+  4. **真值仅由内核点亮**：节点的翡翠绿（已证明）与星蓝/朱砂（已否证）状态严格取自受保护 `main` 的离线内核回执。
+- **比喻到哪里止步（绝不越过的五条红线）**：
+  1. **已入图 ≠ 覆盖人类全部知识**：账本只展示已经提交并通过核验的局部图谱。未经核实的文献关联必须诚实标注「出处待确认」（`identityConfirmed: false`），**绝不用大模型自动生成未经逐条核验的知识连线**。
+  2. **本站点亮节点 ≠ 人类历史首创**：无论形式化已有定理还是解开开放猜想，节点与分享卡必须并列展示原文献提出者、年份与本站贡献角色。
+  3. **四种「完成」各看各的回执**：文献清单测绘完成、命题节点通过准入公开、本站首个 Lean 解答合入、数学史上首次证明，四件事各自独立记录，文案绝不混为一谈。
+  4. **不为刷榜造孤点，也不画无用「毛线团」**：已有外部或站内定理直接连边复用；图谱展示以「10 秒查清已知连边与未知缺口、1 次点击打开原始依据」为准绳，拒绝渲染看不清文字、点不开证据的装饰性力导向球动画。
+  5. **知识图谱公开，盲审校图者保密**：图谱上的节点、连边与科学退修理由公开可查，但随机盲审者的身份与个人核验记录恒为 `PrivateOnly`，永不画进公开人物网络。
+
+### 8.6 让知识图谱「肉眼可见、双向可走」的四大产品联动（零图数据库依赖）
+
+叙事升级不单靠改标题，而是与[《全站荣耀体系整体升级总案》](PRD-community-honors.zh.md)共用同一组轻量只读投影，在零新增真源表、零图数据库的前提下，让访客在全站走通真实的知识图谱：
+
+| 产品触点 | 访客或贡献者能直观感受到的「图谱生长」 | 复用的现有数据结构 |
+| --- | --- | --- |
+| **1. 首页与故事页「节点 + 连边」双维疆域遥测** | 既有 60 格「未知数学疆域刻度图」与命题账本展示**节点定真进度**（待探未知节点 / 已证明 / 已否证 / 已铭刻发现者）；紧邻的公开文献条从裸轮次列表升级为**文献织网实证卡**，直接呈现最近获采纳文献画出的四类知识连边 | `/api/v1/problems/overview` 快照 + 匿名实时 `/api/v1/paper-works` 或扩展后的 `/api/v1/papers` 摘要（`credentials: 'omit'`） |
+| **2. 文献作品页「局部知识拓扑条」** | 打开任一论文作品（`/{locale}/papers` → 作品视图），顶部一眼看清该文献在图谱上的四类出边分布（`新辟未知节点` · `连通站内节点` · `锚定外部定理` · `主从推导边`），彻底消除零新题论文显示「0 道相关题目」的错觉 | `api/src/papers/works.rs` 聚合已内嵌的 `planResults` 四类处置计数 |
+| **3.「文献 ⇄ 边 ⇄ 节点 ⇄ 解答」双向一跳漫游** | 从文献条目可顺着边跳到外部 Mathlib 链接、主条目或本站 `L4H-` 节点；反过来，从任一 `L4H-` 题页的文献出处区可一键跳回测绘/引用该节点的上游论文作品聚合页，节点结题状态也自动回显在作品页 | `proofProblems.workSources` 双向关联 `papers.workSource` 与 `planResults` |
+| **4. 荣耀殿堂双柱与黑金「知识图谱测绘卡」** | 荣耀殿堂并列**「节点首证铭刻」**（致敬点亮未知节点的发现者）与**「文献测绘成果」**（致敬织清知识连边与公开纠错的测绘者）；公开论文作品支持一键导出 1200×630 黑金测绘碑刻卡与标准学术引用 | 既有 `ContributorBoard` + 扩展 `TrophySubject`（新增 `kind: 'paper_work'`） |
