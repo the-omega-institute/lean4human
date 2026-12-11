@@ -250,7 +250,7 @@ pub(crate) struct PublisherRun<'a> {
     pub event: &'a str,
 }
 
-// verus-boundary 3968bacdbf6f29e8bb9d351a945b494c6c851b0f3559aba2d9374668a590547f Rereads the provider run, applies matches_run and validates the preserved source and target before returning admission.
+// verus-boundary 52ca230ac1aa5bb29f93c4eeddf4f89809dbf63b134a6056d6d7f8cb63b98ae5 Rereads the provider run, applies matches_run and validates the preserved source and target before returning admission.
 pub(super) async fn read_after_publisher(
     reader: &ReadSession<'_>,
     repository: &Repository,
@@ -1884,7 +1884,7 @@ fn run_evidence(
     }
 }
 
-// verus-boundary 78cdc245f0fe83917652ad8577575c67db597fbab6c4533be56fb286e0e00e14 Matches GitHub job names and step conclusions and requires them jointly through required_job.
+// verus-boundary 891ed6bec84df276e4476b5e63892a389bf74d3f3421ea13748ec76115b9dcc8 Matches GitHub job names and step conclusions and requires them jointly through required_job.
 fn successful_job(jobs: &Value, name: &str, required_steps: &[(&str, &str)]) -> bool {
     jobs["jobs"].as_array().is_some_and(|rows| {
         rows.iter().any(|job| {
@@ -1905,7 +1905,7 @@ fn successful_job(jobs: &Value, name: &str, required_steps: &[(&str, &str)]) -> 
 
 const SAVE_RECEIPT: &str = "Preserve the original receipt with exact execution provenance";
 
-// verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Reads the exact attempt's named job and steps and maps the receipt decision to the admission result.
+// verus-boundary 2016663351eab53f522ba1da15926462f6f3d29f8907897db0eff1fee0835cf4 Reads the exact attempt's named job and steps and maps the receipt decision to the admission result.
 fn publisher_receipt_saved(jobs: &Value, event: &str) -> Result<bool, Failure> {
     let saved = successful_job(jobs, "preserve", &[(SAVE_RECEIPT, "success")]);
     let skipped = successful_job(
