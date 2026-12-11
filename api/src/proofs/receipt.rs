@@ -622,7 +622,7 @@ impl Attempt<'_> {
         Ok(())
     }
 
-    // verus-boundary d4efe9b87297e4c9faf676ddade624f802cf7acef85b979cbc6f264c60504a1b Reads both Git trees and managed revisions, and compares the checked policy files against the registry transition.
+    // verus-boundary 6910821eb9689e0ac908c1d4e8da3a285e191688e9ecf65e5de4422b53618386 Reads the fixed Git trees, workflows and registries and passes their facts to the registered maintenance change checks.
     async fn check_policy_change(
         &self,
         access: &ProofAccess<'_>,
@@ -662,6 +662,13 @@ impl Attempt<'_> {
                     &format!("repos/{source}/git/trees/{revision}?recursive=1"),
                 ))
             };
+            if matches!(checker, policy::Checker::SixHourProof) {
+                let release = book_template::SIX_HOUR_TEMPLATE;
+                let (topic_base, official) =
+                    tokio::try_join!(tree_at(self.slug, base), tree_at(SOURCE, release),)?;
+                book_template::verify(checker, &topic_base, &tree, &official, &official, false)?;
+                return Ok((paper.checker, Some(release.to_owned())));
+            }
             let (topic_base, old_manifest, new_manifest) = tokio::try_join!(
                 tree_at(self.slug, base),
                 raw_file(access, &prefix, "template-manifest.json", base),
@@ -2504,7 +2511,7 @@ fn check_upgrade_paths(
     Ok(())
 }
 
-// verus-boundary 32beaea92a73dc48989f3685cf9130d7f662598c04f30592266da473cd38bbe5 Reads the stored checker transition from BSON and resolves a verified migration to its registered revision.
+// verus-boundary 3aa3ed30d988dc5de7d3ef0024305e330b0b67337c52803fd23e4ed8e4b51a0c Reads the stored checker and official release from BSON and uses the verified maintenance and migration decisions to resolve the active policy.
 fn next_policy_upgrade(prior: Option<&str>, evidence: &Document) -> Verification<&'static str> {
     let checker = evidence
         .get_str("checkerRevision")
@@ -2516,9 +2523,16 @@ fn next_policy_upgrade(prior: Option<&str>, evidence: &Document) -> Verification
         .transpose()?;
     if let Some(release) = evidence.get("bookTemplateRevision") {
         let paper = paper_policy(checker).ok_or(OWNER_UNVERIFIED)?;
+        let version = migration_checker(checker);
+        let release_valid = match version {
+            policy::Checker::SixHourProof => {
+                release.as_str() == Some(book_template::SIX_HOUR_TEMPLATE)
+            }
+            _ => release.as_str().is_some_and(sha),
+        };
         return policy::managed_template_receipt(
-            migration_checker(checker),
-            release.as_str().is_some_and(sha),
+            version,
+            release_valid,
             next == Some(checker),
             prior.is_none_or(|pin| pin == checker),
         )

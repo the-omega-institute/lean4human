@@ -1006,14 +1006,17 @@ pub fn upgrade_paths(count: usize, expected: usize, entries_match: bool) -> bool
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(allowed => ensures
-    allowed == (checker == Checker::OriginalEvent || checker == Checker::Publication)
+    allowed == (checker == Checker::OriginalEvent || checker == Checker::Publication || checker == Checker::SixHourProof)
 ))]
 pub fn managed_template_checker(checker: Checker) -> bool {
-    matches!(checker, Checker::OriginalEvent | Checker::Publication)
+    matches!(
+        checker,
+        Checker::OriginalEvent | Checker::Publication | Checker::SixHourProof
+    )
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(allowed => ensures
-    allowed == ((checker == Checker::OriginalEvent || checker == Checker::Publication)
+    allowed == ((checker == Checker::OriginalEvent || checker == Checker::Publication || checker == Checker::SixHourProof)
         && release_valid && next_matches && prior_matches)
 ))]
 pub fn managed_template_receipt(
