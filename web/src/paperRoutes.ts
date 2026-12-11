@@ -3,14 +3,34 @@ import type { Locale } from './locale.ts'
 export const dispositions = ['create', 'local', 'external', 'derived', 'uncertain'] as const
 export type DispositionKind = typeof dispositions[number]
 
+export const roundStatuses = ['pending', 'adjudicating', 'changes-requested', 'verified', 'materializing', 'completed', 'blocked'] as const
+export const workProblemStatuses = ['unproved', 'proved', 'disproved', 'unknown'] as const
+export type PaperDirectoryRoute =
+  | { view: 'works'; q?: string; cursor?: string }
+  | { view: 'rounds'; status?: typeof roundStatuses[number]; before?: string }
+  | { view: 'work'; workId: string; status?: typeof workProblemStatuses[number]; problemCursor?: string; roundCursor?: string }
+
 export type PaperRoute = {
+  directory?: PaperDirectoryRoute
   mine?: boolean
   id?: string
   commentId?: string
   disposition?: DispositionKind
 }
 
-export function paperPath({ mine, id, commentId, disposition }: PaperRoute): string {
+function directoryPath(route: PaperDirectoryRoute): string {
+  const params = new URLSearchParams()
+  const path = route.view === 'rounds' ? '/papers/rounds'
+    : route.view === 'work' ? '/papers/works/' + encodeURIComponent(route.workId) : '/papers'
+  for (const [key, value] of Object.entries(route)) {
+    if (value && key !== 'view' && key !== 'workId') params.set(key, value)
+  }
+  const query = params.toString()
+  return path + (query ? '?' + query : '')
+}
+
+export function paperPath({ directory, mine, id, commentId, disposition }: PaperRoute): string {
+  if (directory) return directoryPath(directory)
   const parts = ['papers']
   if (mine) parts.push('mine')
   if (id) {
@@ -24,7 +44,23 @@ export function paperPath({ mine, id, commentId, disposition }: PaperRoute): str
 export const paperHref = (locale: Locale, route: PaperRoute) => '/' + locale + paperPath(route)
 
 export function parsePaperRoute(path: string, search: string): PaperRoute | null {
-  // Only the original list path used query parameters to select a reading destination.
+  const params = new URLSearchParams(search)
+  if (path === 'papers/rounds') {
+    const status = roundStatuses.find(value => value === params.get('status'))
+    if (params.has('status') && !status) return null
+    return { directory: { view: 'rounds', status, before: params.get('before') || undefined } }
+  }
+  const work = /^papers\/works\/([A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)$/.exec(path)
+  if (work) {
+    const status = workProblemStatuses.find(value => value === params.get('status'))
+    if (params.has('status') && !status) return null
+    return { directory: { view: 'work', workId: work[1], status,
+      problemCursor: params.get('problemCursor') || undefined, roundCursor: params.get('roundCursor') || undefined } }
+  }
+  if (path === 'papers' && !params.has('id') && !params.has('view') && (params.has('q') || params.has('cursor'))) {
+    return { directory: { view: 'works', q: params.get('q')?.trim() || undefined, cursor: params.get('cursor') || undefined } }
+  }
+  // Older bookmarks identify a round, private list or correction in the query.
   const query = new URLSearchParams(path === 'papers' ? search : '')
   const match = /^papers(?:\/(mine))?(?:\/([^/]+)(?:\/comments\/([^/]+))?(?:\/disposition\/([^/]+))?)?$/.exec(path)
   if (!match) return null

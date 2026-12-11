@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { expectedSubjectHeader } from './account.ts'
-import { dispositions } from './paperRoutes.ts'
+import { dispositions, roundStatuses, workProblemStatuses } from './paperRoutes.ts'
 
 const text = z.string()
 const count = z.number().int().nonnegative()
@@ -50,6 +50,18 @@ export const paperDetail = summary.extend({
   feedback: z.array(z.object({ coverage: text, checks: z.array(feedbackCheck) })).optional(),
 })
 export const paperList = z.object({ papers: z.array(summary), nextCursor: text.nullable() })
+export const countedPaperList = paperList.extend({ statusCounts: z.record(z.enum(roundStatuses), count) })
+const sourceLink = z.url({ protocol: /^https?$/ }).nullable()
+const work = z.object({
+  id: text, title: text, identityConfirmed: z.boolean(), sourceUrl: sourceLink, roundCount: count,
+  problemCounts: z.record(z.enum(workProblemStatuses), count),
+})
+export const paperWorks = z.object({ works: z.array(work), total: count, nextCursor: text.nullable() })
+export const paperWorkDetail = z.object({
+  work,
+  problems: z.array(z.object({ problemId: text, title: text, status: z.enum(workProblemStatuses), locator: text.nullable(), sourceUrl: sourceLink })),
+  rounds: z.array(summary), nextProblemCursor: text.nullable(), nextRoundCursor: text.nullable(),
+})
 export const personalPaperList = paperList.extend({
   credits: z.number().int(), pendingLimit: count,
   governance: z.object({
