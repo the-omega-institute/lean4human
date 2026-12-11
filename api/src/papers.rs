@@ -1,6 +1,6 @@
 //! Immutable paper inventory rounds and the evidence used to choose each point’s disposition.
 use crate::catalog_policy::portal::SourceForm;
-use crate::publication_policy::paper_workflow::{self as workflow, FindingVerdict};
+use crate::publication_policy::paper_workflow::{self as workflow, FindingVerdict, MaterialUse};
 use crate::publishing::reading_field;
 pub(crate) mod activity;
 pub(crate) mod assignment_io;
@@ -506,13 +506,13 @@ pub(crate) fn history(row: &Document) -> Result<Value> {
     )
 }
 
-// verus-boundary ff4d57b3b134e359575f7593420646bd1896079521b61eb22d99729e32dc773b Builds the public JSON from the stored inventory, review material, disposition and verified review threshold.
+// verus-boundary 54bdc220ae381b0b5041a6466c32a502ce63c77bae710d28c2dd54c59bc285c8 Builds the public JSON from the stored inventory, review material, disposition and verified review threshold.
 fn view(row: &Document) -> Result<Value> {
-    inventory_view(row, false)
+    inventory_view(row, MaterialUse::Review)
 }
 
-// verus-boundary 55828a29fb417ef15ca99c4afe3830eb95a05418231dbd8fbdea297b4e0d826a Projects frozen inventory rows and asks the reviewer material builder to validate the publication form on new intake.
-fn inventory_view(row: &Document, submitting: bool) -> Result<Value> {
+// verus-boundary 1121b3cd1dd8b12ad7742750b2b38c87c86354119542d80ef2128ee68aafd1ba Projects frozen inventory rows and asks the reviewer material builder to validate the publication form on new intake.
+fn inventory_view(row: &Document, purpose: MaterialUse) -> Result<Value> {
     let mut data = summary(row)?;
     for field in ["sourceUrl", "sourceSha256", "points"] {
         data[field] = serde_json::to_value(row.get(field).ok_or(DATA)?).map_err(|_| DATA)?;
@@ -523,10 +523,10 @@ fn inventory_view(row: &Document, submitting: bool) -> Result<Value> {
             .zip(row.get_array("points").map_err(|_| DATA)?)
         {
             if point["disposition"]["kind"] == "create" {
-                point["reviewMaterial"] = publishing::paper_review::material(
+                let material = publishing::paper_review::material(
                     row,
                     record.as_document().ok_or(DATA)?,
-                    if submitting {
+                    if matches!(purpose, MaterialUse::Submit) {
                         Some(
                             crate::tags::source_form_from_key(point["form"].as_str().ok_or(DATA)?)
                                 .ok_or(DATA)?,
@@ -534,7 +534,10 @@ fn inventory_view(row: &Document, submitting: bool) -> Result<Value> {
                     } else {
                         None
                     },
-                )?;
+                );
+                if let Some(material) = workflow::review_material(purpose, material)? {
+                    point["reviewMaterial"] = material;
+                }
             }
         }
     }
@@ -593,7 +596,7 @@ async fn list(State(a): State<App>, Query(q): Query<Page>) -> Result<Json<Value>
     ))
 }
 #[utoipa::path(get,path="/api/v1/papers/{id}",operation_id="readPaperInventory",params(("id"=String,Path)),security((),("NyxIDProxy"=[]),("BrowserSession"=[])),responses((status=200,description="Public inventory with its current status and all points in source order. Versioned changes requested and superseded inventories remain publicly readable. Withdrawn and moderated inventories are readable only by their submitter. History contains the round creation time (submittedAt), recorded transitions (milestones with status and at), and review totals (supports, objections, and days grouped by UTC date). Missing review evidence is null. Undated receipts contribute only to totals. Reviewer reports, assignments and private feedback are excluded from public reads.")))]
-// verus-boundary 64f975f9fa0a0a74f18e677ee05a66f18f480e978bfc115c55dbfcad048009be Resolves the request identity and loads a MongoDB inventory, applies round_readable, private_feedback, public_findings and revisions rules, then serializes the permitted fields.
+// verus-boundary 3d5f45746b79f52f5ee6f620731455dbd4282ccdad070b7b9b088c2308f655f4 Resolves the request identity and loads a MongoDB inventory, applies round_readable, private_feedback, public_findings and revisions rules, then serializes the permitted fields.
 async fn read(State(a): State<App>, h: HeaderMap, Path(raw): Path<String>) -> Result<Json<Value>> {
     let row = collection(&a)
         .await?
@@ -625,7 +628,7 @@ async fn read(State(a): State<App>, h: HeaderMap, Path(raw): Path<String>) -> Re
     if !workflow::round_readable(is_owner, public, corrections::comments_public(&row)) {
         return Err(MISSING);
     }
-    let mut data = view(&row)?;
+    let mut data = inventory_view(&row, MaterialUse::Read)?;
     data["history"] = history(&row)?;
     data["isOwner"] = json!(is_owner);
     let status = row.get_str("status").map_err(|_| DATA)?;
@@ -732,7 +735,7 @@ async fn submission_receipt(a: &App, row: &Document) -> Result<Json<Value>> {
 }
 
 #[utoipa::path(post,path="/api/v1/papers",operation_id="submitPaperInventory",request_body=Inventory,security(("NyxIDProxy"=[]),("BrowserSession"=[])),responses((status=200,description="Frozen inventory and review state"),(status=409,description="Source version already submitted"),(status=429,description="Pending submission limit reached")))]
-// verus-boundary c3e2f3b41b7dba15af157e5f3359ad7ae950b15b4c7ca886380131ef3ee6e0bf Authenticates a submission, validates the inventory and revision, obtains the checked seat limit and writes or recovers the idempotent MongoDB receipt.
+// verus-boundary b91b0312c16aaaa16901cdb47277fbda14e0a2f29a520c244bd0a82f9d605341 Authenticates a submission, validates the inventory and revision, obtains the checked seat limit and writes or recovers the idempotent MongoDB receipt.
 async fn submit(
     State(a): State<App>,
     h: HeaderMap,
@@ -829,7 +832,7 @@ async fn submit(
         row.insert("commentAuthors", comment_authors);
     }
     // Validate the exact output a reviewer will receive before committing a round.
-    inventory_view(&row, true)?;
+    inventory_view(&row, MaterialUse::Submit)?;
     let points = community::credits(c, &owner).await?;
     let limit = community::submission_limit(&a, &owner, points).await?;
     if limit == 0 {
