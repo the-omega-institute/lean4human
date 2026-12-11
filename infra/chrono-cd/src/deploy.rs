@@ -14,7 +14,9 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 const PROXY: &str = "https://api.nyxid.ai/api/v1/proxy/s/chrono-cd/";
-pub const LEGACY_DIGESTS: [&str; 2] = [
+pub const LEGACY_DIGESTS: [&str; 3] = [
+    // Production run 48836292866, verified at generation 136.
+    "sha256:e6f47bcd37f7f47a2015a9f5fd9733597992fc44ec1e356b1397441114e84321",
     "sha256:1e7f1a55b24d516c7934168e53b5f06265a54ed39121475f799ba26c626e3083",
     "sha256:241859d7792e816bce6b65273bc3c010c089b6227a20a1894ec0e48c2d5eec60",
 ];
@@ -325,8 +327,8 @@ impl Session<'_> {
         ))
     }
 
-    // verus-boundary dfbf84e9e700b2904d1d1f025b720eee4eb0409b79cd27d50a2f1d1107cdc36a Inspects the pinned registry image with a 60-second skopeo deadline and decodes its replay-format label.
-    fn replay_format(&mut self, image: &str) -> Result<Option<String>> {
+    // verus-boundary 1a28f74a1bde564a2c1adc4c324805e17be98433b6634574799b29c0f1fbe325 Inspects the pinned registry image with a 60-second deadline and classifies its label and known production digest using legacy_format.
+    fn replay_format(&mut self, image: &str) -> Result<String> {
         let output = self.io.skopeo(&[
             "--command-timeout",
             "60s",
@@ -336,9 +338,32 @@ impl Session<'_> {
         ])?;
         let config: Value =
             serde_json::from_slice(&output).context("invalid registry image configuration")?;
-        Ok(config["config"]["Labels"]["org.lean4human.replay-format"]
-            .as_str()
-            .map(str::to_owned))
+        let config = config["config"]
+            .as_object()
+            .context("missing registry image configuration")?;
+        let labels = config
+            .get("Labels")
+            .filter(|v| !v.is_null())
+            .map(object)
+            .transpose()?;
+        let label = labels.and_then(|v| v.get("org.lean4human.replay-format"));
+        let value = label
+            .map(|v| v.as_str().context("invalid replay format label"))
+            .transpose()?;
+        let digest = image
+            .rsplit_once('@')
+            .context("expected digest-pinned registry image")?
+            .1;
+        Ok(if rollout::legacy_format(
+            value.unwrap_or(""),
+            value.is_none(),
+            LEGACY_DIGESTS.contains(&digest),
+        ) {
+            "legacy-v1"
+        } else {
+            value.unwrap_or("")
+        }
+        .to_owned())
     }
 
     // verus-boundary 7b3590a0bf6e0585e6d46ae737fb9dde9b8c747f99b535a1ac6bfbb1e877a461 Coordinates the conditional PUT, wait and readback using write_allowed, next_generation, same_rollout and the verified service observations.
@@ -441,7 +466,7 @@ impl Session<'_> {
     }
 }
 
-// verus-boundary df34b347f48731ec2d0904cad5ebda9d7aafc04cbc8180dacebf03b5fde0af27 Decodes the manifest and requested generation, coordinates registry and cluster I/O using the verified transition and rollout predicates and serializes the receipt.
+// verus-boundary a4cba83aa86e452b1cb6d80ae2bb35f54983b40c71112443d8a9b37b254a52af Decodes the manifest and requested generation, coordinates registry and cluster I/O using the verified transition and rollout predicates and serializes the receipt.
 pub fn deploy(
     target: &Target,
     key: &str,
@@ -486,9 +511,15 @@ pub fn deploy(
     let api_image = services[&api_name]["image"]
         .as_str()
         .context("missing API image")?;
+    let target_format = session.replay_format(api_image)?;
+    let target_legacy = target_format == "legacy-v1";
     ensure!(
-        session.replay_format(api_image)?.as_deref() == Some("keyed-v2"),
-        "The target API digest does not declare keyed-v2 replay storage"
+        rollout::target_supported(
+            current.is_some(),
+            target_legacy,
+            target_format == "keyed-v2"
+        ),
+        "The target API digest has no supported replay format for this rollout"
     );
     let mut wrote_bridge = false;
     if let Some(view) = &current {
@@ -505,14 +536,23 @@ pub fn deploy(
             "The current API requires a verified digest in the target registry"
         );
         if rollout::inspect_transition(true, session.verify_only, digests["api"] == digest) {
-            let legacy = LEGACY_DIGESTS.contains(&digest);
-            let transition = if legacy { BRIDGE_DIGEST } else { digest };
-            let image = format!("{api_package}@{transition}");
-            let format = session.replay_format(&image)?;
-            let bridge = format.as_deref() == Some("bridge-v2");
-            ensure!(rollout::transition_supported(bridge,legacy,format.as_deref() == Some("keyed-v2")),
-                "The API replay format for the observed image prevents automatic migration: {image}");
-            if bridge {
+            let live_image = format!("{api_package}@{digest}");
+            let live_format = session.replay_format(&live_image)?;
+            let legacy = live_format == "legacy-v1";
+            let bridge = live_format == "bridge-v2";
+            ensure!(rollout::transition_supported(legacy, bridge, live_format == "keyed-v2", target_legacy),
+                "The API replay format for the observed image prevents automatic migration: {live_image}");
+            if rollout::bridge_required(legacy, bridge, target_legacy) {
+                let image = if legacy {
+                    let pinned = format!("{api_package}@{BRIDGE_DIGEST}");
+                    ensure!(
+                        session.replay_format(&pinned)? == "bridge-v2",
+                        "The pinned bridge image does not declare bridge-v2 replay storage"
+                    );
+                    pinned
+                } else {
+                    live_image
+                };
                 let replicas = integer(&live["replicas"]);
                 ensure!(
                     rollout::can_bridge(!live["autoscaling"].is_null(), replicas),

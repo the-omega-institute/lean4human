@@ -51,9 +51,30 @@ pub fn inspect_transition(present: bool, verify_only: bool, same_digest: bool) -
     present && !verify_only && !same_digest
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == (bridge || (!legacy && keyed))))]
-pub fn transition_supported(bridge: bool, legacy: bool, keyed: bool) -> bool {
-    bridge || (!legacy && keyed)
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == (label == "legacy-v1" || (absent && known_digest))))]
+pub fn legacy_format(label: &str, absent: bool, known_digest: bool) -> bool {
+    matches!(label, "legacy-v1") || (absent && known_digest)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == (keyed || (present && legacy))))]
+pub fn target_supported(present: bool, legacy: bool, keyed: bool) -> bool {
+    keyed || (present && legacy)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == ((live_legacy && target_legacy)
+    || (!target_legacy && (live_legacy || live_bridge || live_keyed)))))]
+pub fn transition_supported(
+    live_legacy: bool,
+    live_bridge: bool,
+    live_keyed: bool,
+    target_legacy: bool,
+) -> bool {
+    (live_legacy && target_legacy) || (!target_legacy && (live_legacy || live_bridge || live_keyed))
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == (!target_legacy && (live_legacy || live_bridge))))]
+pub fn bridge_required(live_legacy: bool, live_bridge: bool, target_legacy: bool) -> bool {
+    !target_legacy && (live_legacy || live_bridge)
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == (!scaled && 1 <= replicas <= 9_007_199_254_740_991)))]

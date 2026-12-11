@@ -3,7 +3,7 @@ use lean4human_infra::deploy::{deploy, DeployIo, Pending, BRIDGE_DIGEST, LEGACY_
 use lean4human_infra::release::{deployment_target, image_specs, Target};
 use reqwest::blocking::Request;
 use serde_json::{json, Value};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::time::Duration;
 
 struct Fixture {
@@ -57,7 +57,7 @@ struct Mock {
     replies: VecDeque<(u16, Value)>,
     requests: Vec<Request>,
     waits: Vec<u64>,
-    rejected_image: Option<String>,
+    labels: HashMap<String, Value>,
     unavailable: bool,
 }
 
@@ -67,7 +67,7 @@ impl Mock {
             replies: replies.into(),
             requests: vec![],
             waits: vec![],
-            rejected_image: None,
+            labels: HashMap::new(),
             unavailable: false,
         }
     }
@@ -112,18 +112,22 @@ impl DeployIo for Mock {
         if self.unavailable {
             bail!("registry unavailable");
         }
-        let label = if self.rejected_image.as_deref() == Some(image) {
-            Value::Null
+        let default_label = if image == BRIDGE_DIGEST {
+            "bridge-v2"
         } else {
-            Value::from(if image == BRIDGE_DIGEST {
-                "bridge-v2"
-            } else {
-                "keyed-v2"
-            })
+            "keyed-v2"
         };
-        Ok(serde_json::to_vec(
-            &json!({"config":{"Labels":{"org.lean4human.replay-format":label}}}),
-        )?)
+        let label = self
+            .labels
+            .get(image)
+            .cloned()
+            .unwrap_or_else(|| Value::from(default_label));
+        let labels = if label.is_null() {
+            json!({})
+        } else {
+            json!({"org.lean4human.replay-format":label})
+        };
+        Ok(serde_json::to_vec(&json!({"config":{"Labels":labels}}))?)
     }
     fn wait(&mut self, duration: Duration) {
         self.waits.push(duration.as_secs());
@@ -440,7 +444,8 @@ fn bridge_migration_holds_old_assertions_until_every_old_api_pod_exits() {
         api["image"] = json!(format!("ghcr.io/org/demo-api@{digest}"));
         api["image_digest"] = json!(digest);
     };
-    set_api(&mut old, LEGACY_DIGESTS[0]);
+    let legacy = format!("sha256:{}", "c".repeat(64));
+    set_api(&mut old, &legacy);
     let mut bridge = old.clone();
     set_api(&mut bridge, BRIDGE_DIGEST);
     bridge["generation"] = json!(4);
@@ -462,6 +467,7 @@ fn bridge_migration_holds_old_assertions_until_every_old_api_pod_exits() {
         (200, f.status.clone()),
         (200, latest.clone()),
     ]);
+    io.labels.insert(legacy.clone(), json!("legacy-v1"));
     f.run(&mut io, None).unwrap();
     let writes = io.written();
     assert_eq!(
@@ -515,8 +521,10 @@ fn bridge_migration_holds_old_assertions_until_every_old_api_pod_exits() {
     assert_eq!(io.written().len(), 1);
     assert_eq!(io.waits, [66, 480]);
     old["spec"]["services"]["demo-api"]["autoscaling"] = json!({"min_replicas":2,"max_replicas":5});
+    let mut io = Mock::new(vec![(200, old)]);
+    io.labels.insert(legacy, json!("legacy-v1"));
     assert!(f
-        .run(&mut Mock::new(vec![(200, old)]), None)
+        .run(&mut io, None)
         .unwrap_err()
         .to_string()
         .contains("fixed replica count"));
@@ -531,7 +539,7 @@ fn replay_format_must_be_confirmed_by_the_registry_before_a_write() {
     old["spec"]["services"]["demo-api"]["image_digest"] = json!(digest);
     old["generation"] = json!(2);
     let mut io = Mock::new(vec![(200, old.clone())]);
-    io.rejected_image = Some(digest);
+    io.labels.insert(digest, Value::Null);
     assert!(f
         .run(&mut io, None)
         .unwrap_err()
@@ -553,4 +561,84 @@ fn replay_format_must_be_confirmed_by_the_registry_before_a_write() {
     ]);
     f.run(&mut io, None).unwrap();
     assert_eq!(io.written().len(), 1);
+}
+
+#[test]
+fn main_single_only_accepts_compatible_legacy_images_with_a_verified_origin() {
+    let f = Fixture::new("");
+    let target = f.app["spec"]["services"]["demo-api"]["image_digest"]
+        .as_str()
+        .unwrap();
+    let current_release = "sha256:e6f47bcd37f7f47a2015a9f5fd9733597992fc44ec1e356b1397441114e84321";
+    let other = format!("sha256:{}", "c".repeat(64));
+    for (old, old_label, new_label, allowed) in [
+        (current_release, Value::Null, json!("legacy-v1"), true),
+        (other.as_str(), json!("legacy-v1"), json!("legacy-v1"), true),
+        (
+            current_release,
+            json!("unrecognized"),
+            json!("legacy-v1"),
+            false,
+        ),
+        (current_release, json!(9), json!("legacy-v1"), false),
+        (current_release, Value::Null, json!("unrecognized"), false),
+        (current_release, Value::Null, Value::Null, false),
+        (other.as_str(), Value::Null, json!("legacy-v1"), false),
+        (
+            other.as_str(),
+            json!("bridge-v2"),
+            json!("legacy-v1"),
+            false,
+        ),
+        (other.as_str(), json!("keyed-v2"), json!("legacy-v1"), false),
+    ] {
+        let mut before = f.app.clone();
+        before["generation"] = json!(2);
+        before["spec"]["services"]["demo-api"]["image"] =
+            json!(format!("ghcr.io/org/demo-api@{old}"));
+        before["spec"]["services"]["demo-api"]["image_digest"] = json!(old);
+        let mut io = Mock::new(vec![
+            (200, before),
+            (200, f.app.clone()),
+            (200, f.status.clone()),
+            (200, f.app.clone()),
+        ]);
+        io.labels.insert(old.into(), old_label.clone());
+        io.labels.insert(target.into(), new_label.clone());
+        assert_eq!(
+            f.run(&mut io, None).is_ok(),
+            allowed,
+            "{old} {old_label} -> {new_label}"
+        );
+        assert_eq!(io.written().len(), usize::from(allowed));
+    }
+    let mut io = Mock::new(vec![(404, json!({"error":"app_not_found"}))]);
+    io.labels.insert(target.into(), json!("legacy-v1"));
+    assert!(f.run(&mut io, None).is_err());
+    assert!(io.written().is_empty());
+    for digest in LEGACY_DIGESTS {
+        let mut before = f.app.clone();
+        before["spec"]["services"]["demo-api"]["image"] =
+            json!(format!("ghcr.io/org/demo-api@{digest}"));
+        before["spec"]["services"]["demo-api"]["image_digest"] = json!(digest);
+        let mut io = Mock::new(vec![
+            (200, before.clone()),
+            (409, json!({"error":"conflict"})),
+        ]);
+        io.labels.insert(digest.into(), Value::Null);
+        f.run(&mut io, None).unwrap_err();
+        assert_eq!(
+            io.written()[0].1["services"]["demo-api"]["image"],
+            format!("ghcr.io/org/demo-api@{BRIDGE_DIGEST}")
+        );
+        let mut io = Mock::new(vec![(200, before)]);
+        io.labels.insert(digest.into(), Value::Null);
+        io.labels.insert(BRIDGE_DIGEST.into(), json!("keyed-v2"));
+        assert!(f
+            .run(&mut io, None)
+            .unwrap_err()
+            .to_string()
+            .contains("pinned bridge"));
+        assert!(io.written().is_empty());
+    }
 }
