@@ -77,9 +77,9 @@ pub fn bridge_required(live_legacy: bool, live_bridge: bool, target_legacy: bool
     !target_legacy && (live_legacy || live_bridge)
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == (!scaled && 1 <= replicas <= 9_007_199_254_740_991)))]
-pub fn can_bridge(scaled: bool, replicas: i64) -> bool {
-    !scaled && positive_safe(replicas)
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == (1 <= minimum <= maximum <= 9_007_199_254_740_991)))]
+pub fn can_bridge(minimum: i64, maximum: i64) -> bool {
+    minimum >= 1 && minimum <= maximum && positive_safe(maximum)
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == (observed == requested && pods == requested && all_ready)))]
