@@ -46,11 +46,13 @@ export function imageSpecs(target, digests) {
     const name = target.prefix + '-' + kind;
     const image = target.imagePrefix + '-' + kind + '@' + digests[kind];
     const service = serviceUpdate(target, kind, image);
-    update.services[name] = { ...service, autoscaling: null };
     create.services[name] = { ...service, port: 8080, routes: [route], health_path: health };
     if (kind === 'api') {
+      update.services[name] = service.env ? { image, env: service.env } : { image };
       create.services[name].env = { ...service.env, MONGODB_MAX_POOL_SIZE: '8' };
       create.services[name].addon_env = { mongodb: { uri: 'MONGODB_URI', database: 'MONGODB_DATABASE' } };
+    } else {
+      update.services[name] = { ...service, autoscaling: null };
     }
   }
   return { create, update };
@@ -101,7 +103,7 @@ function main(command, env) {
     'gh run download ' + env.GITHUB_RUN_ID + ' --repo ' + env.GITHUB_REPOSITORY + ' --name ' + artifact + ' --dir ' + local,
     '```', '', 'Create the app', '', '```sh',
     request + " --method PUT --header 'If-Match:0' --data @" + local + '/app.json --output json',
-    '```', '', 'Update both images and fixed replica counts', '', '```sh',
+    '```', '', 'Update both images and preserve the API capacity settings', '', '```sh',
     request + ' --method PATCH --data @' + local + '/images.patch.json --output json',
     '```', '', 'Check the cluster status. The create or update response contains the app address in the `url` field.', '', '```sh',
     "nyxid proxy request chrono-cd '" + target.paths.status + "' --output json", '```', '',
