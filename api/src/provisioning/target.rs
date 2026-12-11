@@ -514,7 +514,7 @@ pub(super) async fn read_review_workspace(
     .await
 }
 
-// verus-boundary 71ce94ffed7d43f5971ccd72f4462c8e18191255c3e8bd1be2f90b80cfec241d Reconciles pinned template files, submits the preparation CAS and verifies its observed commit and publication contents.
+// verus-boundary 6b70ae23434a96f5927c4b963e75e3eecb2aaee465a28c733da64ffec29dfd26 Reconciles pinned template files, submits the preparation CAS and verifies its observed commit and publication contents.
 pub(super) async fn initialize(
     session: &Session<'_>,
     repository: &Repository,
@@ -667,7 +667,7 @@ pub(super) async fn initialize(
         &commit,
         &inputs,
         &original_guide,
-        prepared_filemap.as_deref(),
+        Some(&prepared_filemap),
     )
     .await
     .and_then(|(additions, _)| require(additions.is_empty(), WORKSPACE))
@@ -1226,7 +1226,12 @@ async fn git_tree(
     Ok(tree)
 }
 
-// verus-boundary 021ce8cae9ff5b5299b6a51eb5febcbd68b13562c8f303997d9a6d3e19b568e6 Computes GitHub file additions against the current and initial trees, preserving existing registered files.
+enum PreparedFilemap {
+    Blob(String),
+    AbsentFromInitialTree,
+}
+
+// verus-boundary 69a1f44cc098c7ea340bd1b0e0b3413481b11c7f51fd96e8dc0a8adaa5ac9f81 Reads the GitHub tree, preserves registered paths, and calls initial_filemap_read_required before loading the original tree.
 async fn publication_additions(
     session: &ReadSession<'_>,
     repository: &Repository,
@@ -1234,8 +1239,8 @@ async fn publication_additions(
     head: &Commit,
     inputs: &[(&str, &[u8])],
     original_guide: &[u8],
-    prepared_filemap: Option<&str>,
-) -> Result<(Vec<Value>, Option<String>), Failure> {
+    prepared_filemap: Option<&PreparedFilemap>,
+) -> Result<(Vec<Value>, PreparedFilemap), Failure> {
     let tree = git_tree(session, repository, &head.commit.tree.sha).await?;
     if head.sha == verified.initial_commit_sha {
         require(
@@ -1260,8 +1265,8 @@ async fn publication_additions(
     }
     if let Some(oid) = tree.regular_blob_oid(FILEMAP)? {
         // A regular blob with the prepared OID already contains the registered paths.
-        if prepared_filemap == Some(oid) {
-            return Ok((additions, Some(oid.to_owned())));
+        if matches!(prepared_filemap, Some(PreparedFilemap::Blob(prepared)) if prepared == oid) {
+            return Ok((additions, PreparedFilemap::Blob(oid.to_owned())));
         }
         let current = file(session, repository, FILEMAP, &head.sha).await?;
         if let Some(updated) = register_publication(
@@ -1269,15 +1274,24 @@ async fn publication_additions(
             inputs.iter().any(|(path, _)| *path == TARGET_LEAN),
         )? {
             additions.push(addition(FILEMAP, updated.as_bytes()));
-            return Ok((additions, Some(git_blob_oid(updated.as_bytes()))));
+            return Ok((
+                additions,
+                PreparedFilemap::Blob(git_blob_oid(updated.as_bytes())),
+            ));
         }
-        return Ok((additions, Some(git_blob_oid(&current))));
+        return Ok((additions, PreparedFilemap::Blob(git_blob_oid(&current))));
     }
-    if tree.sha != verified.initial_tree_sha {
+    if crate::repository_policy::initial_filemap_read_required(
+        tree.sha == verified.initial_tree_sha,
+        matches!(
+            prepared_filemap,
+            Some(PreparedFilemap::AbsentFromInitialTree)
+        ),
+    ) {
         let initial = git_tree(session, repository, &verified.initial_tree_sha).await?;
         require(initial.regular_blob_oid(FILEMAP)?.is_none(), WORKSPACE)?;
     }
-    Ok((additions, None))
+    Ok((additions, PreparedFilemap::AbsentFromInitialTree))
 }
 
 #[derive(Deserialize)]
