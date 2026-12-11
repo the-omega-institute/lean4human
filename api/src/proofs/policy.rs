@@ -491,7 +491,7 @@ pub enum Checker {
         || (checker matches Checker::ModuleCache) || (checker matches Checker::OriginalEvent)
         || (checker matches Checker::Publication) || (checker matches Checker::ReleaseCache)
         || (checker matches Checker::ReceiptIndex) || (checker matches Checker::IndexCoverage) || (checker matches Checker::Diagnostics)
-        || (checker matches Checker::SharedImage)),
+        || (checker matches Checker::SharedImage) || (checker matches Checker::SixHourProof)),
 ))]
 pub fn upgrade_base(checker: Checker) -> bool {
     matches!(
@@ -510,6 +510,7 @@ pub fn upgrade_base(checker: Checker) -> bool {
             | Checker::IndexCoverage
             | Checker::Diagnostics
             | Checker::SharedImage
+            | Checker::SixHourProof
     )
 }
 
