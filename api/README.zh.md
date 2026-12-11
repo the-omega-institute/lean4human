@@ -102,7 +102,7 @@ nyxid proxy request "$SERVICE_SLUG" "api/v1/threads/$THREAD_ID/comments" --via-s
 
 使用持久 Redis 的部署设置 `EVENT_STORE_PROVIDER=redis` 和 `REDIS_URL`。每个断言使用独立键，原子操作仅在键不存在且断言有效时写入，以签名的到期时间设置过期。在同一连接取得 `WAITAOF` 确认后才放行。使用 Redis 7.2 或以上版本、AOF 和 `noeviction`。首次领取会执行 `CONFIG GET appendonly maxmemory-policy` 检查这两个配置。所有副本采用相同的逻辑库和 `REDIS_AOF_REPLICAS`。故障切换须提升含已确认写入的副本。默认的 MongoDB 部署对 `nyxAssertionClaims` 的唯一键执行条件写入，以多数派日志确认成功。TTL 索引回收过期文档。MongoDB 也保存本部署的存储选择，配置冲突时请求返回 503。
 
-托管发布器使用[发布脚本](../infra/chrono-cd/deploy.mjs)中固定的桥接镜像，迁移已核实的两个旧部署。该镜像同时领取旧事件流和新键。发布器确认旧版 API 副本全部退出后等待 66 秒，再切换到按键镜像。该窗口覆盖 60 秒有效期和允许提前签发的 5 秒，要求各机器时钟同步。后续按键版本直接升级。需要回退到旧二进制时，先将所有副本部署为同一固定桥接镜像，确认最后一个按键副本已退出，等待 66 秒后部署旧版。整个过程沿用同一存储配置。
+托管发布器使用[Rust 部署命令](../infra/chrono-cd/src/deploy.rs)中固定的桥接镜像，迁移已核实的两个旧部署。该镜像同时领取旧事件流和新键。发布器确认旧版 API 副本全部退出后等待 66 秒，再切换到按键镜像。该窗口覆盖 60 秒有效期和允许提前签发的 5 秒，要求各机器时钟同步。后续按键版本直接升级。需要回退到旧二进制时，先将所有副本部署为同一固定桥接镜像，确认最后一个按键副本已退出，等待 66 秒后部署旧版。整个过程沿用同一存储配置。
 
 公开统计的跨副本更新通过所有 API 副本上的 `REDIS_URL` 启用。使用私有 CA 的 `rediss://` 地址时，将 `REDIS_CA_FILE` 指向已挂载的 PEM 证书。同一站点的副本使用相同的 MongoDB 数据库和 Redis 逻辑库。MongoDB 保存业务事实，统计发布者在 Redis 重启或通知漏发后重新同步快照。
 
