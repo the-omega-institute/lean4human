@@ -185,7 +185,7 @@ Treat the `ChronoAIProject/NyxID` repository as read-only for every task in this
 
 Run `mise run app-dev` for local development.
 
-Merge an ordinary feature into `dev`. Verify the staging rollout and each issue acceptance criterion there. Once stable, the delivery agent records the commit, run and test results and closes the issue as completed. Only hotfix issues require production acceptance. Branch `hotfix/<item>` from current `main`, take the staged change and its dependencies, test the candidate images, then merge into `main` and verify the fix in production before closing. For a separately requested batch release, freeze the verified dev commit on `release/current`. [Release and recovery](docs/deployment.md#deploy-on-merge)
+Merge features into `dev` and verify them in staging. To ship a batch, freeze the verified dev commit on the repository’s single `release/current` branch and open a PR into `main` to promote the staged images. To ship one fix or feature, branch `hotfix/<item>` from current `main`, take only the item and its dependencies, verify that staging tested the changes, then test and publish the main candidate’s images. [Release and recovery](docs/deployment.md#deploy-on-merge)
 
 Run `mise run app-dev` for local development. Every Rust business decision must have a Verus contract on the production function the application calls. Use postconditions to state the outcomes and boundary behavior required by the feature. Include the function in a registered proof root and run strict Verus verification in the project or script’s test plan. Report the function name, verification operation and passing result. Cover external I/O with behavior tests. [Rust business proofs](.chrono-harness/USAGE.md#rust-verus)
 
