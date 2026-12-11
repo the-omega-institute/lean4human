@@ -697,7 +697,7 @@ pub(super) async fn failed_review(
     Ok(evidence)
 }
 
-// verus-boundary adda91ea828e07eeffb6f1b80de8682cb29bfd0dbcba5872aa4326e821197b9f Selects the newest attempt that processed the exact source PR, skipping only a verified skipped maintenance job.
+// verus-boundary 04f5af50a72a679fd3040a6d9ab3f65692979b83f11c6c2ecbe18e93a95ca1ea Selects the newest maintenance attempt for the bound PR and reads its jobs or reuses the reserved result for that completed attempt.
 async fn failed_maintenance(
     reader: &ReadSession<'_>,
     repo: &Repository,
@@ -737,24 +737,57 @@ async fn failed_maintenance(
             let id = positive(&run["id"])?;
             let attempt = positive(&run["run_attempt"])?;
             let workflow = positive(&run["workflow_id"])?;
-            let recorded = repository_json(
-                reader,
-                repo,
-                &format!("actions/runs/{id}/attempts/{attempt}"),
-            )
-            .await?;
-            let exact_pull = recorded["pull_requests"].as_array().is_some_and(|rows| {
-                matches!(rows.as_slice(), [pr] if pr["id"] == evidence.pull_id && pr["number"] == evidence.pull_request
-                    && pr["head"]["repo"]["id"] == repo.id && pr["base"]["repo"]["id"] == repo.id
-                    && pr["head"]["sha"] == *head && pr["head"]["ref"] == branch
-                    && pr["base"]["sha"] == evidence.base && pr["base"]["ref"] == repo.default_branch)
-            });
-            let exact_run = maintenance_run_matches(&recorded, repo, head, branch)
+            let matches_pull = |run: &Value| {
+                let Some([pr]) = run["pull_requests"].as_array().map(Vec::as_slice) else {
+                    return false;
+                };
+                pr["id"] == evidence.pull_id
+                    && pr["number"] == evidence.pull_request
+                    && pr["head"]["repo"]["id"] == repo.id
+                    && pr["base"]["repo"]["id"] == repo.id
+                    && pr["head"]["sha"] == *head
+                    && pr["head"]["ref"] == branch
+                    && pr["base"]["sha"] == evidence.base
+                    && pr["base"]["ref"] == repo.default_branch
+            };
+            // A first attempt has a single run snapshot. Resolve a rerun or a
+            // sparse list entry through the exact attempt endpoint.
+            let detail;
+            let recorded = if attempt == 1 && matches_pull(run) && run["conclusion"].is_string() {
+                run
+            } else {
+                detail = repository_json(
+                    reader,
+                    repo,
+                    &format!("actions/runs/{id}/attempts/{attempt}"),
+                )
+                .await?;
+                &detail
+            };
+            let exact_pull = matches_pull(recorded);
+            let exact_run = maintenance_run_matches(recorded, repo, head, branch)
                 && recorded["id"] == id
                 && recorded["run_attempt"] == attempt
                 && recorded["workflow_id"] == workflow
                 && recorded["status"] == "completed";
             require(exact_run && exact_pull, ADMISSION)?;
+            let failed = crate::repository_policy::failed_review_run(
+                exact_run,
+                exact_pull,
+                recorded["conclusion"] == "failure",
+            );
+            // The server saved this job after checking the steps and the Lean log.
+            // Its result belongs to one completed attempt, including across recovery.
+            if failed
+                && evidence.repository_id == repo.id
+                && evidence.repository == repo.full_name
+                && evidence.run_id == id
+                && evidence.run_attempt == attempt
+                && evidence.workflow_id == workflow
+                && evidence.job_id != 0
+            {
+                return Ok(Some((id, attempt, workflow, evidence.job_id)));
+            }
             let jobs = maintenance_jobs(reader, repo, id, attempt).await?;
             let mut named = jobs["jobs"]
                 .as_array()
@@ -774,11 +807,7 @@ async fn failed_maintenance(
             if noop {
                 continue;
             }
-            if !crate::repository_policy::failed_review_run(
-                exact_run,
-                exact_pull,
-                recorded["conclusion"] == "failure",
-            ) {
+            if !failed {
                 return Ok(None);
             }
             let job = failed_maintenance_job(&jobs, id, head)?;
@@ -1040,7 +1069,7 @@ mod tests {
             let fixture = Arc::new(Mutex::new(sample.clone()));
             let routes = Router::new().fallback(|axum::extract::State(fixture): axum::extract::State<Arc<Mutex<Value>>>, request: Request| async move {
                 assert_eq!(request.headers()["authorization"], "Bearer fixture");
-                let data = fixture.lock().await;
+                let mut data = fixture.lock().await;
                 let path = request.uri().path();
                 let prefix = format!("/repos/{}/", data["identity"]["repository"].as_str().unwrap());
                 if path == "/graphql" {
@@ -1071,6 +1100,9 @@ mod tests {
                         }
                     };
                     return Json(json!({"path":file,"type":"file","encoding":"base64","size":bytes.len(),"content":STANDARD.encode(bytes)})).into_response();
+                }
+                if let Some(requests) = data["recheckRequests"].as_array_mut() {
+                    requests.push(json!(resource));
                 }
                 let newer_id = 9001;
                 let mut newer = data["run"].clone();
@@ -1108,16 +1140,18 @@ mod tests {
                 }
                 let run = data["run"]["id"].as_u64().unwrap();
                 let job = data["job"]["id"].as_u64().unwrap();
+                let listed = data.get("listedRun").unwrap_or(&data["run"]);
+                let attempt_path = format!("actions/runs/{run}/attempts/{}", data["run"]["run_attempt"]);
                 let record = match resource {
                     "pulls" => json!([data["pull"]]),
                     "pulls/1" => data["pull"].clone(),
-                    "actions/workflows/paper-proof.yml/runs" => json!({"workflow_runs":[data["run"]]}),
+                    "actions/workflows/paper-proof.yml/runs" => json!({"workflow_runs":[listed]}),
                     _ if resource == format!("commits/{}", data["state"]["source"].as_str().unwrap()) => json!({
                         "sha":data["state"]["source"],"author":data["pull"]["user"],
                         "commit":{"verification":{"verified":true}},
                     }),
-                    _ if resource == format!("actions/runs/{run}/attempts/1") => data["run"].clone(),
-                    _ if resource == format!("actions/runs/{run}/attempts/1/jobs") => json!({"jobs":[data["job"]]}),
+                    _ if resource == attempt_path => data["run"].clone(),
+                    _ if resource == format!("{attempt_path}/jobs") => json!({"jobs":[data["job"]]}),
                     _ if resource == format!("actions/jobs/{job}/logs") => {
                         return Body::from(data["log"].as_str().unwrap().to_owned()).into_response();
                     }
@@ -1141,9 +1175,25 @@ mod tests {
             assert_eq!(state["step"]["errorCode"], "target_admission_conflict");
             assert_eq!(state["reviewState"], "submitted");
             fixture.lock().await["newer"] = json!("skip");
+            fixture.lock().await["recheckRequests"] = json!([]);
             let proof = failed_review(&reader, &repository, &workspace, &review)
                 .await
                 .unwrap();
+            let first_requests = fixture.lock().await["recheckRequests"].clone();
+            let attempts: Vec<_> = first_requests
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(Value::as_str)
+                .filter(|path| path.contains("/attempts/"))
+                .collect();
+            assert_eq!(
+                attempts,
+                [
+                    "actions/runs/9001/attempts/1/jobs",
+                    &format!("actions/runs/{expected_run}/attempts/1/jobs"),
+                ]
+            );
             assert_eq!(proof.run_id, expected_run);
             assert_eq!(proof.base, sample["identity"]["base"]);
             assert_eq!(proof.head, sample["identity"]["head"]);
@@ -1164,7 +1214,62 @@ mod tests {
                     "{protected}"
                 );
             }
-            fixture.lock().await["newer"] = Value::Null;
+            *fixture.lock().await = sample.clone();
+            fixture.lock().await["recheckRequests"] = json!([]);
+            assert!(matches!(
+                failed_review_current(&reader, &repository, &review, &proof)
+                    .await
+                    .unwrap(),
+                FailedReviewPull::Eligible
+            ));
+            let listing = "actions/workflows/paper-proof.yml/runs";
+            assert_eq!(
+                fixture.lock().await["recheckRequests"],
+                json!([listing, "pulls/1"])
+            );
+
+            // A sparse list still resolves through the original attempt. A rerun must
+            // establish its own evidence even when the PR and head match.
+            for (attempt, listed_pulls) in [
+                (1, Value::Null),
+                (2, sample["run"]["pull_requests"].clone()),
+            ] {
+                {
+                    let mut data = fixture.lock().await;
+                    data["run"]["run_attempt"] = json!(attempt);
+                    data["listedRun"] = data["run"].clone();
+                    data["listedRun"]["pull_requests"] = listed_pulls;
+                    data["recheckRequests"] = json!([]);
+                }
+                let state = failed_review_current(&reader, &repository, &review, &proof)
+                    .await
+                    .unwrap();
+                assert!(matches!(
+                    (attempt, state),
+                    (1, FailedReviewPull::Eligible) | (2, FailedReviewPull::Changed)
+                ));
+                let path = format!("actions/runs/{expected_run}/attempts/{attempt}");
+                let expected = if attempt == 1 {
+                    json!([listing, path, "pulls/1"])
+                } else {
+                    json!([listing, path, format!("{path}/jobs"), "pulls/1"])
+                };
+                assert_eq!(fixture.lock().await["recheckRequests"], expected);
+            }
+            *fixture.lock().await = sample.clone();
+            fixture.lock().await["run"]["pull_requests"][0]["base"]["sha"] = json!("f".repeat(40));
+            assert!(failed_review_current(&reader, &repository, &review, &proof)
+                .await
+                .is_err());
+            *fixture.lock().await = sample.clone();
+            fixture.lock().await["pull"]["head"]["sha"] = json!("f".repeat(40));
+            assert!(matches!(
+                failed_review_current(&reader, &repository, &review, &proof)
+                    .await
+                    .unwrap(),
+                FailedReviewPull::Changed
+            ));
+            *fixture.lock().await = sample.clone();
 
             fixture.lock().await["pull"]["state"] = json!("closed");
             assert!(matches!(

@@ -15,6 +15,130 @@ pub(super) struct Submission {
     changes: Changes,
 }
 
+/// These coordinates identify the already-reviewed Git objects. The protected
+/// maintenance check reads their bytes before the App can authorize a merge.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct TitleErratum {
+    revision: i64,
+    source_revision: String,
+    target_digest: String,
+    pull_request: i64,
+    base_sha: String,
+    head_sha: String,
+    manuscript_digest: String,
+    attestation: ReplacementAttestation,
+}
+
+// verus-boundary 498a58b7e4f64eec8139f6c8240a7557e483cab1cdb053bec1ca8d517915ae4d Binds the authenticated organization role, review and Git coordinates to may_sign_title_erratum and evidence_id, then persists or re-reads the optimistic MongoDB update.
+pub(super) async fn sign_title_erratum(
+    State(a): State<App>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    body: Body<TitleErratum>,
+) -> Result<Response> {
+    let (signer, role) =
+        auth::publisher_with_role(&a, &headers, Method::POST, &permissions::REVIEW_PROBLEMS)
+            .await?;
+    let id = parse_id(&id)?;
+    let request = input(body)?;
+    let mut filter = revision_filter(id, request.revision)?;
+    let row = load(&a, id).await?;
+    ensure_not_deleted(&row)?;
+    let review: SourceReview = bson::deserialize_from_document(
+        row.get_document("sourceReview")
+            .map_err(|_| NOT_PUBLISHED)?
+            .clone(),
+    )
+    .map_err(|_| BAD_DATA)?;
+    let binding = row.get_document("target").map_err(|_| NOT_PUBLISHED)?;
+    let repository = row.get_document("repository").map_err(|_| NOT_PUBLISHED)?;
+    let source = repository
+        .get_str("publicationCommitSha")
+        .map_err(|_| BAD_DATA)?;
+    let target = binding.get_str("digest").map_err(|_| BAD_DATA)?;
+    let allowed = crate::repository_policy::may_sign_title_erratum(
+        role.as_deref() == Some("admin"),
+        matches!(
+            request.attestation,
+            ReplacementAttestation::VerifiedIndependentContentReview
+        ),
+        row.get_str("stage").ok() == Some("ready"),
+        source == request.source_revision && source == review.source_revision,
+        target == request.target_digest && target == review.target_digest,
+    );
+    if !allowed {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "title_erratum_not_authorized",
+        ));
+    }
+    if request.pull_request <= 0
+        || !crate::proofs::sha(&request.base_sha)
+        || !crate::proofs::sha(&request.head_sha)
+        || request.base_sha == request.head_sha
+        || !crate::proofs::evidence_id(
+            crate::proofs::EvidenceId::Digest,
+            &request.manuscript_digest,
+        )
+    {
+        return Err(INVALID);
+    }
+    let translations = row.get_document("translations").map_err(|_| BAD_DATA)?;
+    let title = |locale: &str| {
+        translations
+            .get_document(locale)
+            .and_then(|d| d.get_str("title"))
+            .map_err(|_| BAD_DATA)
+    };
+    let mut signed = document(&request)?;
+    // Early publications can store their English display title only at the top level.
+    signed.insert(
+        "en",
+        title("en").or_else(|_| row.get_str("title").map_err(|_| BAD_DATA))?,
+    );
+    signed.insert("zh", title("zh")?);
+    signed.insert("originalReviewer", &review.reviewer);
+    signed.insert(
+        "signedByOriginalReviewer",
+        signer.subject == review.reviewer_subject,
+    );
+    signed.insert("originalReviewDigest", &review.submission_digest);
+    signed.insert(
+        "operation",
+        review_operation(&signer.subject, id, &request.head_sha),
+    );
+    if row.get_document("signedTitleErratum").ok() == Some(&signed) {
+        return Ok(Json(json!({"status":"signed","review": signed})).into_response());
+    }
+    // A competing protected merge may already hold authority for an older
+    // head. Do not replace its signature while its outcome is unknown.
+    filter.extend(doc! {
+        "stage": "ready",
+        "sourceReview.submissionDigest": &review.submission_digest,
+        "repository.publicationCommitSha": source,
+        "target.digest": target,
+        "proofMerge": {"$exists": false},
+    });
+    let update = a
+        .store
+        .problems()
+        .await?
+        .update_one(
+            filter,
+            doc! {
+                "$set": {"signedTitleErratum": &signed}, "$inc": {"revision": 1_i64}
+            },
+        )
+        .await?;
+    if update.matched_count != 1
+        && load(&a, id).await?.get_document("signedTitleErratum").ok() != Some(&signed)
+    {
+        return Err(REVISION_CONFLICT);
+    }
+    Ok(Json(json!({"status":"signed","review":signed})).into_response())
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Changes {

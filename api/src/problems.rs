@@ -585,8 +585,8 @@ pub(crate) fn translated_subjects(locale: &str) -> Document {
     }}
 }
 
-// verus-boundary 89494dfdaabaa64e0a1e948a50f7320c30b6027f71cec2b0615dae2e4a471e7a Escape literal user text for the MongoDB regex syntax used by the title query.
-fn literal_regex(value: &str) -> String {
+// verus-boundary dcf13888fa08a8ea24b8cfc6db77016c1dea7de4b3ebac97bbf945f4a4810588 Escape literal user text for the MongoDB regex syntax used by the title query.
+pub(crate) fn literal_regex(value: &str) -> String {
     let mut escaped = String::new();
     for c in value.chars() {
         if r"\.^$|?*+()[]{}".contains(c) {
@@ -1377,9 +1377,26 @@ struct DetailRow {
     literature: LiteratureRow,
     repository: RepositoryRow,
     target: Target,
+    title_erratum: Option<TitleErratum>,
     accepted_solution: Option<AcceptedSolutionReceipt>,
     status: ProofStatus,
     accepted_proof: Option<AcceptedProofRow>,
+}
+
+/// Public coordinates of the protected title correction and its original review.
+#[derive(Deserialize, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+struct TitleErratum {
+    source_revision: String,
+    target_digest: String,
+    base_sha: String,
+    head_sha: String,
+    merge_sha: String,
+    pull_request: i64,
+    manuscript_digest: String,
+    original_reviewer: String,
+    signed_by_original_reviewer: bool,
+    operation: String,
 }
 
 #[derive(Deserialize, Serialize, ToSchema)]
@@ -1442,6 +1459,8 @@ struct ProblemDetail {
     status: ProofStatus,
     /// First solution accepted on the repository default branch, when the landing has been verified.
     accepted_solution: Option<AcceptedSolution>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    title_erratum: Option<TitleErratum>,
     statement: String,
     source: String,
     assumptions: String,
@@ -1621,7 +1640,7 @@ async fn evidence_page(
     ),
     responses((status = 200, description = "Published problem details for the requested identifier", body = ProblemDetail), (status = 400, description = "Invalid detail query"), (status = 404, description = "No published problem for that identifier"), (status = 503, description = "Catalog unavailable"))
 )]
-// verus-boundary 2a16063f7bce8ea667b878c3be030f9d757051ba40c7f5916a927c65c36fab42 Read a single ready problem and its evidence, then construct the localized HTTP response.
+// verus-boundary 10daa8c999980a239bbce4753558881473ffd4fc24af40b80bb5f9e698f35d7d Read a single ready problem and its evidence, then construct the localized HTTP response.
 async fn detail(
     State(app): State<App>,
     Path(value): Path<String>,
@@ -1638,7 +1657,7 @@ async fn detail(
         "source": plain_candidates(locale, "source", vec![Bson::from("$frozen.source"), Bson::from("$source")]),
         "assumptions": translated(locale, "assumptions", doc! {"$ifNull": ["$frozen.assumptions", "$assumptions"]}),
         "leanStatement": {"$ifNull": ["$frozen.leanStatement", "$leanStatement"]},
-        "repository.id": 1, "repository.installationId": 1, "target": 1,
+        "repository.id": 1, "repository.installationId": 1, "target": 1, "titleErratum": 1,
         "acceptedSolution": {"$cond": [
             {"$eq":[{"$type":"$publicEvidence.acceptedProof"},"object"]},
             {"githubId": "$publicEvidence.acceptedProof.author.githubId",
@@ -1737,6 +1756,7 @@ async fn detail(
         problem_id,
         published_at: row.published_at,
         status,
+        title_erratum: row.title_erratum,
         accepted_solution: row
             .accepted_solution
             .map(|receipt| receipt.public(&base))
@@ -1772,6 +1792,7 @@ async fn detail(
         ProblemDetail,
         AcceptedSolution,
         AcceptedSolutionReceipt,
+        TitleErratum,
         Literature,
         LiteratureContribution,
         LiteratureOrigin,

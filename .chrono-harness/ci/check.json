@@ -15,6 +15,7 @@
       ".chrono-harness/bin/",
       ".chrono-harness/state/",
       "web/node_modules/",
+      "infra/chrono-cd/target/",
       ".chrono-harness/pr.json",
       ".chrono-harness/pr-reminders.sqlite3",
       ".chrono-harness/pr-reminders.sqlite3-journal",

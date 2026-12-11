@@ -39,8 +39,14 @@
 .papers-page pre { white-space: pre-wrap; overflow-wrap: anywhere; margin-inline: 0; }
 .paper-receipt { padding: .7rem 1rem; background: var(--panel); border-inline-start: 2px solid var(--text-accent); }
 
-.paper-catalog-heading { display: flex; align-items: center; flex-wrap: wrap; gap: .75rem 1rem; }
-.paper-catalog-heading { justify-content: space-between; margin-block-end: .6rem; }
+.paper-catalog-heading {
+  display: flex; align-items: flex-end; justify-content: space-between; flex-wrap: wrap;
+  gap: .6rem 1.5rem; margin-block-end: 1.25rem;
+}
+.paper-catalog-heading p { margin-block: .5rem 0; color: var(--muted); max-width: 56ch; }
+.paper-entry-links { display: flex; align-items: center; flex-wrap: wrap; gap: 0 1.15rem; }
+.paper-entry-links a { display: inline-flex; align-items: center; gap: .45rem; min-height: 44px; font-size: .9rem; }
+.paper-skill-panel { scroll-margin-block-start: 5rem; }
 .paper-catalog-heading h1 { margin: 0; }
 .paper-catalog-actions { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr)); gap: 1rem; }
 .papers-page .paper-skill-panel { min-width: 0; margin: 0; padding: 1rem; border: 1px solid var(--line); border-radius: .5rem; background: var(--panel); }
@@ -194,3 +200,61 @@
 @media (pointer: coarse) {
   .paper-rules-links a { min-height: 44px; }
 }
+
+.paper-directory-nav, .directory-filters, .directory-pager {
+  display: flex; align-items: center; flex-wrap: wrap; gap: .5rem 1rem;
+}
+.paper-directory-nav { gap: 1.6rem; margin: .5rem 0 1.25rem; border-bottom: 1px solid var(--line); }
+.paper-directory-nav a { padding: .65rem 0; color: var(--muted); }
+.paper-directory-nav a[aria-current=page] { color: var(--text-accent); border-bottom: 2px solid currentColor; font-weight: 650; }
+.work-search label { display: block; margin-block-end: .4rem; font-weight: 600; }
+.work-search-field {
+  display: flex; align-items: center; gap: .75rem; padding: .3rem .3rem .3rem .9rem;
+  border: 1px solid var(--line); border-radius: .5rem; background: var(--panel);
+}
+.work-search-field > svg { color: var(--muted); flex: none; }
+.work-search-field:focus-within { border-color: var(--text-accent); }
+.work-search input {
+  flex: 1; min-width: 0; min-height: 44px; border: 0; color: var(--fg); background: transparent; font: inherit;
+}
+.work-search input::placeholder { color: var(--muted); }
+.work-search .primary-button { min-height: 44px; padding-inline: 1.3rem; }
+.work-results-heading {
+  display: flex; align-items: baseline; justify-content: space-between; gap: 1rem;
+  margin-block: 1.4rem .5rem; font-size: .875rem; color: var(--muted);
+}
+.work-results-heading p { margin: 0; font-variant-numeric: tabular-nums; }
+.work-empty { padding-block: 1rem; }
+.work-list { list-style: none; padding: 0; margin: 0; border-top: 1px solid var(--gold-border); }
+.work-list > li {
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(12rem, 24%);
+  gap: 1rem clamp(1rem, 4vw, 3rem); align-items: start;
+  padding-block: 1.15rem; border-bottom: 1px solid var(--line);
+}
+.work-list .work-title {
+  color: var(--fg); font: 500 clamp(1.1rem, 1.7vw, 1.32rem)/1.48 Georgia, 'Songti SC', 'Noto Serif CJK SC', serif;
+  text-decoration: none;
+}
+.work-list .work-title:is(:hover, :focus-visible) { text-decoration: underline; text-underline-offset: .2em; }
+.work-citation .paper-record-meta { margin-top: .5rem; font-size: .8125rem; }
+.work-unconfirmed { font-style: italic; }
+.work-evidence { display: flex; flex-direction: column; align-items: stretch; gap: .25rem; }
+.work-evidence a {
+  display: flex; align-items: center; justify-content: space-between; gap: .65rem;
+  min-height: 44px; padding-inline: .75rem; border-inline-start: 2px solid var(--gold-border);
+  background: var(--panel); font-size: .875rem; line-height: 1.35;
+}
+.work-evidence a:is(:hover, :focus-visible) { background: var(--gold-soft); }
+.work-evidence strong { margin-inline-end: .3rem; font-variant-numeric: tabular-nums; }
+.work-evidence svg { flex: none; }
+@media (max-width: 44rem) {
+  .work-list > li { grid-template-columns: minmax(0, 1fr); gap: .5rem; }
+  .work-evidence { flex-direction: row; flex-wrap: wrap; }
+  .paper-catalog-heading { margin-block-end: .25rem; }
+}
+.directory-filters { margin: 1rem 0; }
+.directory-filters a { display: inline-flex; align-items: baseline; gap: .4rem; padding: .4rem .6rem; border: 1px solid var(--line); border-radius: .4rem; }
+.directory-filters a[aria-current=page] { border-color: currentColor; font-weight: 650; }
+.directory-pager { justify-content: flex-end; margin-block: 1rem; }
+.directory-pager a { display: inline-flex; align-items: center; gap: .3rem; }
+.directory-pager:empty { display: none; }

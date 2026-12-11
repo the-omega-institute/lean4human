@@ -412,18 +412,35 @@
       "id": "deploy-spec",
       "kind": "production",
       "root": "infra/chrono-cd",
-      "language": "javascript",
+      "language": "rust",
       "test_project": "deploy-spec-tests",
       "actions": {
         "build": {
           "operation": "build.deploy-spec",
-          "tool": "node",
+          "tool": "rustup",
           "argv": [
-            "infra/chrono-cd/release.mjs",
-            "manifest"
+            "run",
+            "--install",
+            "1.97.0",
+            "cargo",
+            "build",
+            "--locked",
+            "--manifest-path",
+            "infra/chrono-cd/Cargo.toml",
+            "--target-dir",
+            ".chrono-harness/state/deploy-spec/cargo"
           ]
         },
-        "verify": {
+        "rust_contracts": {
+          "operation": "validate.deploy-spec-rust-contracts",
+          "tool": "chrono-judge-registration",
+          "argv": [
+            "rust-contracts",
+            ".chrono-harness/config.json",
+            "deploy-spec"
+          ]
+        },
+        "verify_policy": {
           "operation": "verify.deployment",
           "tool": "verus",
           "argv": [
@@ -435,7 +452,7 @@
             "--output-json",
             "--compile",
             "--emit=link=.chrono-harness/state/verify.deployment.rlib,dep-info=.chrono-harness/state/verify.deployment.rlib.d",
-            "infra/chrono-cd/policy.rs",
+            "infra/chrono-cd/src/policy.rs",
             "-o",
             ".chrono-harness/state/verify.deployment.rlib",
             "-Zchecksum-hash-algorithm=sha256"
@@ -445,40 +462,94 @@
             "commit": "f8e17045c4ac17a02e566b8997070f2eecc255be"
           }
         },
-        "rust_contracts": {
-          "operation": "validate.deploy-spec-rust-contracts",
-          "tool": "chrono-judge-registration",
+        "verify_target_policy": {
+          "operation": "verify.deployment-target",
+          "tool": "verus",
           "argv": [
-            "rust-contracts",
-            ".chrono-harness/config.json",
-            "deploy-spec"
-          ]
+            "--crate-type=lib",
+            "--no-cheating",
+            "--no-external-by-default",
+            "--num-threads",
+            "2",
+            "--output-json",
+            "--compile",
+            "--emit=link=.chrono-harness/state/verify.deployment-target.rlib,dep-info=.chrono-harness/state/verify.deployment-target.rlib.d",
+            "infra/chrono-cd/src/target_policy.rs",
+            "-o",
+            ".chrono-harness/state/verify.deployment-target.rlib",
+            "-Zchecksum-hash-algorithm=sha256"
+          ],
+          "output_contract": {
+            "version": "0.2026.04.24.f8e1704",
+            "commit": "f8e17045c4ac17a02e566b8997070f2eecc255be"
+          }
+        },
+        "verify_rollout_policy": {
+          "operation": "verify.deployment-rollout",
+          "tool": "verus",
+          "argv": [
+            "--crate-type=lib",
+            "--no-cheating",
+            "--no-external-by-default",
+            "--num-threads",
+            "2",
+            "--output-json",
+            "--compile",
+            "--emit=link=.chrono-harness/state/verify.deployment-rollout.rlib,dep-info=.chrono-harness/state/verify.deployment-rollout.rlib.d",
+            "infra/chrono-cd/src/rollout_policy.rs",
+            "-o",
+            ".chrono-harness/state/verify.deployment-rollout.rlib",
+            "-Zchecksum-hash-algorithm=sha256"
+          ],
+          "output_contract": {
+            "version": "0.2026.04.24.f8e1704",
+            "commit": "f8e17045c4ac17a02e566b8997070f2eecc255be"
+          }
+        },
+        "verify_promotion_policy": {
+          "operation": "verify.deployment-promotion",
+          "tool": "verus",
+          "argv": [
+            "--crate-type=lib",
+            "--no-cheating",
+            "--no-external-by-default",
+            "--num-threads",
+            "2",
+            "--output-json",
+            "--compile",
+            "--emit=link=.chrono-harness/state/verify.deployment-promotion.rlib,dep-info=.chrono-harness/state/verify.deployment-promotion.rlib.d",
+            "infra/chrono-cd/src/promotion_policy.rs",
+            "-o",
+            ".chrono-harness/state/verify.deployment-promotion.rlib",
+            "-Zchecksum-hash-algorithm=sha256"
+          ],
+          "output_contract": {
+            "version": "0.2026.04.24.f8e1704",
+            "commit": "f8e17045c4ac17a02e566b8997070f2eecc255be"
+          }
         }
       }
     },
     {
       "id": "deploy-spec-tests",
       "kind": "test",
-      "language": "javascript",
+      "language": "rust",
       "tests_for": "deploy-spec",
       "actions": {
         "execute": {
           "operation": "test.deploy-spec",
-          "tool": "node",
+          "tool": "rustup",
           "argv": [
-            "--test",
-            "infra/chrono-cd/release.test.mjs",
-            "infra/chrono-cd/deploy.test.mjs",
-            "infra/chrono-cd/scope.test.mjs",
-            "infra/chrono-cd/promotion.test.mjs",
-            "infra/chrono-cd/promotion-load.test.mjs"
-          ]
-        },
-        "verify_wasm": {
-          "operation": "verify.deployment-wasm",
-          "tool": "sh",
-          "argv": [
-            "infra/chrono-cd/check-policy.sh"
+            "run",
+            "--install",
+            "1.97.0",
+            "cargo",
+            "test",
+            "--locked",
+            "--manifest-path",
+            "infra/chrono-cd/Cargo.toml",
+            "--target-dir",
+            ".chrono-harness/state/deploy-spec/cargo"
           ]
         }
       }

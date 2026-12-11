@@ -1,6 +1,17 @@
 #!/bin/sh
 set -eu
 
+# The publish selector compares revisions only for PRs and non-initial pushes.
+if [ "${GITHUB_ACTIONS:-}" = true ] && [ "${GITHUB_JOB:-}" = select ]; then
+    case "${GITHUB_EVENT_NAME:-}" in
+        workflow_dispatch) exit 0 ;;
+        push)
+            if jq -e '.before | test("^0+$")' "${GITHUB_EVENT_PATH:?missing push payload}" >/dev/null; then
+                exit 0
+            fi ;;
+    esac
+fi
+
 # The generated workflow runs on ubuntu-24.04. Local setup already provides mise.
 if ! command -v mise >/dev/null 2>&1; then
     : "${RUNNER_TEMP:?install mise to use the checks locally}"
@@ -15,16 +26,28 @@ if ! command -v mise >/dev/null 2>&1; then
     printf '%s\n' "$manager_dir" >> "${GITHUB_PATH:?missing Actions path file}"
 fi
 
-if [ "$#" -eq 0 ] && [ "${GITHUB_ACTIONS:-}" = true ]; then
-    mise trust
-    sh .chrono-harness/install-tools.sh
-    set -- --installed
-fi
-
 bin=.chrono-harness/bin
 mkdir -p "$bin"
-# Only the executables declared as host-local entry points need links.
 programs=$(jq -er '.tools[].program | select(startswith(".chrono-harness/bin/"))' .chrono-harness/config.json)
+if [ "$#" -eq 0 ] && [ "${GITHUB_ACTIONS:-}" = true ]; then
+    case "${GITHUB_JOB:?missing check job}" in
+        select|deploy)
+            # app-jobs.sh uses filemap, its revision binder, registration and classification.
+            set -- http:chrono-judge-filemap http:chrono-harness http:chrono-judge-registration http:chrono-judge-mixed
+            ;;
+        check)
+            # The file judge consumes the CI tools, diagnostic publisher and project proof toolchain.
+            set -- http:chrono-harness http:chrono-ci http:chrono-judge-ci http:chrono-judge-filemap \
+                http:chrono-judge-registration http:chrono-judge-mixed http:chrono-judge-projects \
+                http:chrono-judge-routes http:chrono-diagnostics http:verus
+            ;;
+        *) echo "Unregistered check job: $GITHUB_JOB" >&2; exit 2 ;;
+    esac
+    programs=$(printf '%s\n' "$@" | sed "s|^http:|$bin/|")
+    if [ "$GITHUB_JOB" = check ]; then set -- "$@" rust; fi
+    mise trust
+    mise install "$@"
+fi
 while IFS= read -r program; do
     case "${program#"$bin"/}" in */*|""|.|..) echo "Invalid tool path: $program" >&2; exit 1 ;; esac
     name=${program##*/}
@@ -42,5 +65,9 @@ done <<EOF
 $programs
 EOF
 if [ -n "${GITHUB_PATH:-}" ]; then
-    mise bin-paths >> "$GITHUB_PATH"
+    if [ "${GITHUB_ACTIONS:-}" = true ]; then
+        printf '%s\n' "$PWD/$bin" >> "$GITHUB_PATH"
+    else
+        mise bin-paths >> "$GITHUB_PATH"
+    fi
 fi
