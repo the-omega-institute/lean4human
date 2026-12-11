@@ -219,8 +219,47 @@ export type ProblemPage = {
 }
 
 type Reference = { citation: string; locator?: string; url?: string; role?: LiteratureRole; asOf?: string }
+// What the checked proof took from the shared libraries, as its verified receipt reports it.
+export type LibraryUse = {
+  libraries: { name: string; revision: string; url?: string }[]
+  declarations: { library: string; module: string; name: string }[]
+  total: number
+  complete: boolean
+}
+
+export type CitedDeclaration = { name: string; url?: string }
+
+// Lists the declarations a proof used. A declaration links to its module source at the revision
+// the proof was compiled with when its library is pinned to a GitHub commit.
+export function citedDeclarations(use: unknown): { declarations: CitedDeclaration[]; unlisted: number } {
+  const none = { declarations: [], unlisted: 0 }
+  if (!use || typeof use !== 'object') return none
+  const { libraries, declarations, total } = use as Partial<Record<keyof LibraryUse, unknown>>
+  if (!Array.isArray(libraries) || !Array.isArray(declarations)) return none
+  const sources = new Map<string, string>()
+  for (const pin of libraries) {
+    const { name, revision, url } = (pin ?? {}) as Record<string, unknown>
+    if (typeof name !== 'string' || typeof revision !== 'string' || typeof url !== 'string') continue
+    if (!commitHash.test(revision) || !/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+$/.test(url)) continue
+    sources.set(name, url + '/blob/' + revision + '/')
+  }
+  const cited: CitedDeclaration[] = []
+  for (const entry of declarations) {
+    const { library, module, name } = (entry ?? {}) as Record<string, unknown>
+    if (typeof name !== 'string' || !name) continue
+    const source = typeof library === 'string' ? sources.get(library) : undefined
+    const path = typeof module === 'string' && module ? module.split('.') : []
+    cited.push(source && path.length > 0 && path.every(Boolean)
+      ? { name, url: source + path.map(encodeURIComponent).join('/') + '.lean' }
+      : { name })
+  }
+  const unlisted = Number.isSafeInteger(total) ? Math.max(0, (total as number) - cited.length) : 0
+  return { declarations: cited, unlisted }
+}
+
 export type Proof = {
   trureturingRevision?: string
+  libraryUse?: LibraryUse
   proofSha: string
   commitUrl: string
   runUrl: string | null

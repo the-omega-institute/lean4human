@@ -2,8 +2,36 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { mathRenderSource } from './mathSource.ts'
 import {
-  attributionCorrectionHref, readCatalogOverview, watchCatalogOverview, type CatalogOverviewState,
+  attributionCorrectionHref, citedDeclarations, readCatalogOverview, watchCatalogOverview, type CatalogOverviewState,
 } from './problems.ts'
+
+test('a proof cites its library declarations at the revisions it was compiled with', () => {
+  const revision = 'facf4a9e05012045054d727ea2b68b6ed734bfa9'
+  const trureturing = 'https://github.com/the-omega-institute/trureturing'
+  const result = { library: 'trureturing', module: 'D5.S3.Arith.Divisors.DimitrovPairSumC2', name: 'D5.S3.Arith.Divisors.DimitrovPairSumC2.result' }
+  const use = {
+    libraries: [{ name: 'trureturing', revision, url: trureturing }, { name: 'omegamath', revision: 'dev', url: 'https://github.com/the-omega-institute/omegamath' }],
+    declarations: [result, { library: 'omegamath', module: 'OmegaMath.Algebra.Group.Basic', name: 'OmegaMath.groupLemma' }],
+    total: 2, complete: true,
+  }
+  assert.deepEqual(citedDeclarations(use), {
+    declarations: [
+      { name: result.name, url: trureturing + '/blob/' + revision + '/D5/S3/Arith/Divisors/DimitrovPairSumC2.lean' },
+      // A library without a commit pin is named without a source link.
+      { name: 'OmegaMath.groupLemma' },
+    ],
+    unlisted: 0,
+  })
+  // The checker lists at most 64 declarations and reports the full count.
+  assert.equal(citedDeclarations({ ...use, declarations: [result], total: 70 }).unlisted, 69)
+  for (const url of ['http://github.com/a/b', 'https://github.com/a/b/tree/x', 'https://example.org/a/b', 'javascript:alert(1)']) {
+    assert.deepEqual(citedDeclarations({ ...use, libraries: [{ name: 'trureturing', revision, url }], declarations: [result] }).declarations, [{ name: result.name }])
+  }
+  assert.deepEqual(citedDeclarations({ ...use, declarations: [{ ...result, module: 'D5..S3' }, { ...result, name: '' }, null] }).declarations, [{ name: result.name }])
+  for (const malformed of [undefined, null, 'trureturing', {}, { libraries: [], declarations: 'none' }]) {
+    assert.deepEqual(citedDeclarations(malformed), { declarations: [], unlisted: 0 })
+  }
+})
 
 test('paper quotes allow complete bare TeX expressions while preserving surrounding prose', () => {
   const formula = String.raw`\varphi(n)\psi(n)\geq n^{2}-1`

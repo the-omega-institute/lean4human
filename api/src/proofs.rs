@@ -1916,6 +1916,41 @@ pub(crate) struct ProofRecord {
     pull_request_created_at: Option<String>,
     #[serde(default, deserialize_with = "optional_attribution")]
     author: Option<ProofAuthor>,
+    // Evidence pages cite it. A record without a well-formed report keeps its other fields.
+    #[serde(
+        default,
+        deserialize_with = "optional_attribution",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(crate) library_use: Option<LibraryUse>,
+}
+
+/// What the checked proof took from the prepared libraries, as its verified receipt reports it.
+#[derive(Clone, Deserialize, Serialize, utoipa::ToSchema)]
+pub(crate) struct LibraryUse {
+    /// Imported libraries at the exact revisions the proof was compiled with.
+    libraries: Vec<LibraryPin>,
+    /// Library declarations the proof references directly, sorted. The checker lists at most 64.
+    declarations: Vec<LibraryDeclaration>,
+    /// Number of referenced declarations, including any beyond the listed ones.
+    total: u32,
+    /// False when the checker's bounded inspection stopped before reading every local constant.
+    complete: bool,
+}
+
+#[derive(Clone, Deserialize, Serialize, utoipa::ToSchema)]
+pub(crate) struct LibraryPin {
+    name: String,
+    revision: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    url: Option<String>,
+}
+
+#[derive(Clone, Deserialize, Serialize, utoipa::ToSchema)]
+pub(crate) struct LibraryDeclaration {
+    library: String,
+    module: String,
+    name: String,
 }
 
 #[derive(Deserialize)]
@@ -2219,6 +2254,8 @@ pub(crate) struct PublicProof {
     pub(crate) proof_url: String,
     #[serde(flatten)]
     pub(crate) citation: ProofCitation,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) library_use: Option<LibraryUse>,
 }
 
 #[derive(Serialize, utoipa::ToSchema)]
@@ -2271,7 +2308,7 @@ impl ProofRecord {
         valid.then(|| url.to_owned())
     }
 
-    // verus-boundary 0ae501d3ab9ac1e822085571ce7fb2b4f4aa0185120047419db4d01ed7ed7883 Encodes the canonical commit, pull and run URLs and supported optional metadata into the public proof response.
+    // verus-boundary 74e5c0003878e170396e4377bb8801c4df117f23c27ae30ab9c628742e841c09 Encodes the canonical commit, pull and run URLs and supported optional metadata into the public proof response.
     pub(crate) fn public(self, repository_url: &str) -> PublicProof {
         let run_url = self.run_url(repository_url);
         PublicProof {
@@ -2294,6 +2331,7 @@ impl ProofRecord {
                     .author
                     .filter(|author| decimal(&author.github_id) && !author.login.is_empty()),
             },
+            library_use: self.library_use,
         }
     }
 }
@@ -2310,7 +2348,7 @@ fn identifier_collation() -> Collation {
     Collation::builder().locale("simple").build()
 }
 
-// verus-boundary 02aa49130d5a1ae07c59c652356ef31ad8ecb18b1ccc4aec25eea07bcb92d734 Queries a page of verified MongoDB receipts with the locally persisted author and PR time.
+// verus-boundary bba8d889a13938db25e48284966e7f7139d5070e3a6a0af2437fe93be9b58cc7 Queries a page of verified MongoDB receipts with the locally persisted author and PR time.
 async fn history(
     State(app): State<App>,
     Path(identifier): Path<String>,
@@ -2353,8 +2391,10 @@ async fn history(
     if let Some(after) = &query.after {
         page_filter.insert("proofSha", doc! {"$gt": after});
     }
+    // A page holds up to 50 proofs. Their library reports are served 20 at a time by the detail pages.
     let mut proofs: Vec<ProofRecord> = records
         .find(page_filter)
+        .projection(doc! {"libraryUse": 0})
         .collation(identifier_collation())
         .sort(doc! {"proofSha": 1})
         .limit(PAGE_SIZE as i64 + 1)
@@ -2493,7 +2533,7 @@ fn receipt_id(value: &str) -> bool {
     policy::evidence_id(policy::EvidenceId::Archived, value)
 }
 
-// verus-boundary 03d250dd0a3742aa371e269815b0a0e867557e977c88c022a006b9d054cf862c Decodes mixed historical BSON integer types, citation and evidence, using the verified verdict and ID parsers.
+// verus-boundary 733448fbe988dcc0d1c590380102404a00b5ee5881a8066ddb12ca2e96031e83 Decodes mixed historical BSON integer types, citation and evidence, using the verified verdict and ID parsers.
 fn verified_row(row: &Document) -> Option<AcceptedProofRow> {
     let id = row.get_object_id("_id").ok()?;
     let verdict = policy::parse_verdict(row.get_str("verdict").ok()?)?;
@@ -2547,6 +2587,7 @@ fn verified_row(row: &Document) -> Option<AcceptedProofRow> {
             pull_request_number: text("pullRequestNumber"),
             pull_request_created_at,
             author,
+            library_use: None,
         },
     })
 }

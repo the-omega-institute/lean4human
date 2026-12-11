@@ -458,7 +458,7 @@ impl Attempt<'_> {
         }
     }
 
-    // verus-boundary 248da8233e9a4e06e31d2d9697bde843ffd60bc42ad53baee5cfee4edabbdd38 Downloads the named artifact and reads its archive, then assembles BSON citations for the verified target.
+    // verus-boundary 2a64cd66b87068dec553a570a270aba60bcbc20b0ffdc898944f1e3efa25a09b Downloads the named artifact and reads its archive, then assembles BSON citations for the verified target.
     async fn verify_receipt(
         &self,
         app: &App,
@@ -542,9 +542,11 @@ impl Attempt<'_> {
         if let Some(created_at) = created_at {
             citation.insert("pullRequestCreatedAt", created_at);
         }
-        if let Some(revision) = &evidence.upstream_revision {
-            citation.insert("trureturingRevision", revision);
-        }
+        cite_upstream(
+            &mut citation,
+            evidence.upstream_revision.as_deref(),
+            evidence.receipt.library_use.as_ref(),
+        )?;
         if let Some(topic) = topic {
             citation
                 .get_document_mut("receiptEvidence")
@@ -2336,6 +2338,27 @@ struct Comparison {
     solution_digest: String,
     toolchain: String,
     report_digest: String,
+}
+
+// check_archive has bound the report's libraries to the selected pins, so readers can
+// follow a proof to the library declarations it used.
+// verus-boundary 5a55bb78c05063483285eb9122903cce19365c0a782894d24d92181706c6c001 Copies the selected upstream commit and the receipt's compiler library report into the BSON citation.
+fn cite_upstream(
+    citation: &mut Document,
+    revision: Option<&str>,
+    used: Option<&mathesis_verifier::LibraryUse>,
+) -> Verification<()> {
+    let Some(revision) = revision else {
+        return Ok(());
+    };
+    citation.insert("trureturingRevision", revision);
+    if let Some(used) = used {
+        citation.insert(
+            "libraryUse",
+            serialize_to_document(used).map_err(|_| "invalid_original_artifact")?,
+        );
+    }
+    Ok(())
 }
 
 // verus-boundary 123041c79346f41aa4b5e1007830cf9ad39a04feda3c67beccee6745e7d62764 Computes the artifact's SHA-256 with ring and hex-encodes the result.
