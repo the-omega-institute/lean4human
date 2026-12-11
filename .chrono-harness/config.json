@@ -256,6 +256,12 @@
       "tracked": false
     },
     {
+      "path": "infra/chrono-cd/target/",
+      "owner": "deploy-spec",
+      "kind": "build-output",
+      "tracked": false
+    },
+    {
       "path": "web/node_modules/",
       "owner": "host",
       "kind": "installed-dependencies",
