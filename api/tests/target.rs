@@ -512,14 +512,19 @@ impl TargetMock {
                 assert_eq!(revision, ADMITTED);
                 self.environment_queries += 1;
             }
+            let review_packet = paths == [PROPOSAL, AUDIT, TARGET, REGISTRY]
+                || paths == [PROPOSAL, AUDIT, TARGET, REGISTRY, FILEMAP];
             assert!(
                 paths == [REGISTRY, ANSWERS[0], ANSWERS[1]]
-                    || paths == [PROPOSAL, AUDIT, TARGET, REGISTRY]
+                    || review_packet
                     || admission_batch
                     || source_batch
                     || environment
             );
-            if paths == [PROPOSAL, AUDIT, TARGET, REGISTRY] {
+            if review_packet {
+                if paths.contains(&FILEMAP) {
+                    assert!(self.review_files.contains_key(FILEMAP));
+                }
                 self.review_packet_queries += 1;
             }
             let mut commit = json!({"oid":revision});
@@ -1028,7 +1033,7 @@ impl TargetMock {
                 self.review_base_map_readbacks.push(revision.to_owned());
             }
             if matches!(revision, REVIEW_PACKET | REVIEW_CANDIDATE)
-                && matches!(file, PROPOSAL | AUDIT | TARGET | REGISTRY)
+                && matches!(file, PROPOSAL | AUDIT | TARGET | REGISTRY | FILEMAP)
             {
                 self.review_packet_contents_gets += 1;
             }

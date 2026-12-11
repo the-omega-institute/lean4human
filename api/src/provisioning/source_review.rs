@@ -259,7 +259,7 @@ pub(in crate::provisioning) enum ReviewDelivery {
 }
 
 /// A wait is created only after the source PR contains the bound registry at the checked head.
-// verus-boundary 836c7f103ffc84d76d8c801742dee6537dff9c14b59dc66b2ce1181b15766af7 Batch-reads the review files and registry at the verified PR head. Reuses the authorized base file for the same repository and commit. Validates the PR creation receipt or recovered detail, reconciles Git refs, review files and jobs for a guarded merge, and supplies GitHub PR readback to source_review_merge_readback on 405.
+// verus-boundary 4aa1f50f00d4e830174ef02d09e73a8d12d0b779d206a2816c52ab7a59ab088b Batch-reads the review files and registry at the verified PR head. Reuses the authorized base file for the same repository and commit. Validates the PR creation receipt or recovered detail, reconciles Git refs, review files and jobs for a guarded merge, and supplies GitHub PR readback to source_review_merge_readback on 405.
 pub(in crate::provisioning) async fn deliver_source_review(
     session: &Session<'_>,
     reader: &ReadSession<'_>,
@@ -418,7 +418,27 @@ pub(in crate::provisioning) async fn deliver_source_review(
             },
         );
     }
-    let batch = FileBatch::new(REVIEW_HEAD_FILES);
+    // Preparing this PR may already have read the file at its exact base.
+    let base_file = reader.pinned_file(repo.id, base, FILEMAP);
+    let expected = match base_file.as_ref().and_then(|entry| entry.get()) {
+        Some(original) => review_filemap(original)?,
+        None => {
+            let original = optional(
+                reader
+                    .target_read(repo, &format!("contents/{FILEMAP}"))
+                    .query(&[("ref", base)]),
+            )
+            .await?;
+            match original {
+                Some(record) => review_filemap(&file_bytes(&record, FILEMAP)?)?,
+                None => None,
+            }
+        }
+    };
+    let mut batch = FileBatch::new(REVIEW_HEAD_FILES);
+    if expected.is_some() {
+        batch.paths.push(FILEMAP);
+    }
     let pull_file = |path| file_with_batch(reader, repo, path, head, Some(&batch));
     let (stored_proposal, stored_audit, stored_target, manifest, files) = tokio::try_join!(
         pull_file(PROPOSAL),
@@ -446,27 +466,12 @@ pub(in crate::provisioning) async fn deliver_source_review(
     )?;
     let changed = |path: &str| files.iter().any(|f| f["filename"] == path);
     require(changed(PROPOSAL) && changed(AUDIT), ADMISSION)?;
-    // Preparing this PR may already have read the file at its exact base.
-    let base_file = reader.pinned_file(repo.id, base, FILEMAP);
-    let expected = match base_file.as_ref().and_then(|entry| entry.get()) {
-        Some(original) => review_filemap(original)?,
-        None => {
-            let original = optional(
-                reader
-                    .target_read(repo, &format!("contents/{FILEMAP}"))
-                    .query(&[("ref", base)]),
-            )
-            .await?;
-            match original {
-                Some(record) => review_filemap(&file_bytes(&record, FILEMAP)?)?,
-                None => None,
-            }
-        }
-    };
     require(changed(FILEMAP) == expected.is_some(), ADMISSION)?;
     if let Some(updated) = expected {
+        // Reuse the review blobs already fetched. A fully cached review needs only the map.
+        let fetched = batch.response.get().map(|_| &batch);
         require(
-            file(reader, repo, FILEMAP, head).await? == updated.as_bytes(),
+            file_with_batch(reader, repo, FILEMAP, head, fetched).await? == updated.as_bytes(),
             ADMISSION,
         )?;
     }
