@@ -194,3 +194,18 @@
 @media (pointer: coarse) {
   .paper-rules-links a { min-height: 44px; }
 }
+
+.paper-directory-nav, .directory-filters, .directory-pager, .work-search > div {
+  display: flex; align-items: center; flex-wrap: wrap; gap: .5rem 1rem;
+}
+.paper-directory-nav { margin: 1rem 0 1.5rem; border-bottom: 1px solid var(--line); }
+.paper-directory-nav a { padding: .65rem .2rem; }
+.paper-directory-nav a[aria-current=page] { border-bottom: 2px solid currentColor; font-weight: 650; }
+.work-search { display: grid; gap: .45rem; }
+.work-search input { flex: 1; min-width: 9rem; padding: .65rem; }
+.directory-filters { margin: 1rem 0; }
+.directory-filters a { display: inline-flex; align-items: baseline; gap: .4rem; padding: .4rem .6rem; border: 1px solid var(--line); border-radius: .4rem; }
+.directory-filters a[aria-current=page] { border-color: currentColor; font-weight: 650; }
+.directory-pager { justify-content: flex-end; margin-block: 1rem; }
+.directory-pager a { display: inline-flex; align-items: center; gap: .3rem; }
+.directory-pager:empty { display: none; }

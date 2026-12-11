@@ -585,8 +585,8 @@ pub(crate) fn translated_subjects(locale: &str) -> Document {
     }}
 }
 
-// verus-boundary 89494dfdaabaa64e0a1e948a50f7320c30b6027f71cec2b0615dae2e4a471e7a Escape literal user text for the MongoDB regex syntax used by the title query.
-fn literal_regex(value: &str) -> String {
+// verus-boundary dcf13888fa08a8ea24b8cfc6db77016c1dea7de4b3ebac97bbf945f4a4810588 Escape literal user text for the MongoDB regex syntax used by the title query.
+pub(crate) fn literal_regex(value: &str) -> String {
     let mut escaped = String::new();
     for c in value.chars() {
         if r"\.^$|?*+()[]{}".contains(c) {
