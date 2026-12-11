@@ -412,7 +412,7 @@ fn publication_readme(frozen: &Frozen) -> String {
     readme
 }
 
-// verus-boundary 5283829ed957e6660d8d4bf5ae2f1f18b74bdb716504c253bf865e14fe05befd Renders attribution, the recorded category display and Chinese text for the pinned manuscript.
+// verus-boundary bdcbc2600c35acac60eea72871a4ae2408cfcce4251c04406db424e916cc306a Renders attribution and the recorded title, category and other Chinese text for the pinned manuscript.
 fn revised_source_sections(frozen: &Frozen, manuscript: &mut String) {
     let Some(revision) = &frozen.manuscript else {
         return;
@@ -433,11 +433,14 @@ fn revised_source_sections(frozen: &Frozen, manuscript: &mut String) {
         "{}\n\nPrevious manuscript commit: `{}`\n",
         credit.prior_credit, revision.previous_revision,
     ));
-    if let Some(statement) = registration
-        .reading
-        .get("zh")
-        .and_then(|reading| reading["statement"].as_str())
+    let chinese = registration.reading.get("zh");
+    if let Some(title) = chinese
+        .filter(|_| revision.show_chinese_title)
+        .and_then(|reading| reading["title"].as_str())
     {
+        manuscript.push_str(&format!("\n## 中文题名\n\n{title}\n"));
+    }
+    if let Some(statement) = chinese.and_then(|reading| reading["statement"].as_str()) {
         manuscript.push_str(&format!("\n## 中文题面\n\n{statement}\n"));
     }
     if let Some(assumptions) = &revision.chinese_assumptions {
