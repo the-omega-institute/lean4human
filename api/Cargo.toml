@@ -20,8 +20,8 @@ libp2p = { version = "0.56", default-features = false, features = ["noise", "pne
 futures-util = "0.3"
 hashlink = "0.10"
 jsonwebtoken = { version = "12.0", default-features = false, features = ["aws_lc_rs", "use_pem"] }
-mathesis-verifier = { git = "https://github.com/the-omega-institute/mathesis", rev = "2902e03cd84c8b2489a5fbbd1887559faf51ba1d" }
-mathesis-proof-harness = { git = "https://github.com/the-omega-institute/mathesis", rev = "2902e03cd84c8b2489a5fbbd1887559faf51ba1d" }
+mathesis-verifier = { git = "https://github.com/the-omega-institute/mathesis", rev = "202b9e3baff58db93fc493d704e25123a05dff3f" }
+mathesis-proof-harness = { git = "https://github.com/the-omega-institute/mathesis", rev = "202b9e3baff58db93fc493d704e25123a05dff3f" }
 mongodb = { version = "3", default-features = false, features = ["bson-3", "compat-3-3-0", "rustls-tls", "dns-resolver"] }
 redis = { version = "1", default-features = false, features = ["connection-manager", "tokio-rustls-comp", "tls-rustls-webpki-roots"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }

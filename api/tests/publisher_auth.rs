@@ -264,7 +264,8 @@ async fn organization_service_account_grant_and_revocation() {
     content["tags"] = json!([form_tag("open-question")]);
     content["targetRegistration"]["kind"] = json!("open-question");
     content["statement"] = json!("Give the displacement function at every natural time for each integer velocity, starting at zero and adding the velocity each tick.");
-    content["translations"]["zh"]["statement"] = json!("起点为零，每个时刻增加相同的整数速度。求任意自然数时刻的位移函数。");
+    content["translations"]["zh"]["statement"] =
+        json!("起点为零，每个时刻增加相同的整数速度。求任意自然数时刻的位移函数。");
     content["statementSlug"] = json!("Displacement");
     let mut direct = machine.clone();
     direct.insert(
