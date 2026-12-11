@@ -236,14 +236,19 @@ impl Attempt<'_> {
         binding
     }
 
-    // verus-boundary 50194a69e3f2908780006dd49b22043d54992e694efb5c8e12435dd6bba2da80 Reads the exact GitHub Actions attempt and requires its recorded successful completion.
+    // verus-boundary cc195bc210174ce9c448256632b2d06a0329e49896d0903e18dd971f574bff81 Reads the exact GitHub Actions attempt and requires its recorded successful completion.
     pub async fn fetch_run(&self, access: &ProofAccess<'_>) -> Verification<Run> {
         let run = self
             .fetch(access, &format!("/attempts/{}", self.attempt))
             .await?;
-        if run.status != "completed" || run.conclusion.as_deref() != Some("success") {
-            return Err("run_not_successful");
-        }
+        policy::run_completion(
+            run.status == "completed",
+            matches!(
+                run.status.as_str(),
+                "requested" | "queued" | "pending" | "waiting" | "in_progress"
+            ),
+            run.conclusion.as_deref().map(|value| value == "success"),
+        )?;
         Ok(run)
     }
 

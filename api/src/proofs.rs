@@ -1006,7 +1006,7 @@ pub(crate) async fn process_pending(app: &App) -> Result<usize> {
     process_pending_with_timeout(app, RECEIPT_TIMEOUT).await
 }
 
-// verus-boundary 57a49917ed6d174630368c3626070377445e0c09ed5e8ebf601ca8c16c4b8877 Claims due MongoDB receipts with a lease and bounds each attempt with a Tokio verification deadline.
+// verus-boundary e2895be71bc5f7a2430234094bbc3216d5abf57939dd19e3d2d288fd1dfe204c Claims due MongoDB receipts with a lease and bounds each attempt with a Tokio verification deadline.
 pub(crate) async fn process_pending_with_timeout(
     app: &App,
     verification_timeout: Duration,
@@ -1060,7 +1060,7 @@ pub(crate) async fn process_pending_with_timeout(
             tracing::warn!(event = "proof_completion_verification_timeout");
             Ok(policy::pending_receipt(VERIFICATION_TIMED_OUT))
         });
-        match (verification, reset) {
+        let stopped = match (verification, reset) {
             (Ok(outcome), Some(reset)) if outcome.reason.is_some() || outcome.merge_pending => {
                 // Keep the signed work and restore the budgets from immediately before
                 // this lease. A concurrent replay keeps ownership of its completed result.
@@ -1080,20 +1080,33 @@ pub(crate) async fn process_pending_with_timeout(
                 }
                 changes.insert("$set", fields);
                 receipt_storage(inbox.update_one(filter, changes)).await??;
+                None
             }
             (Ok(outcome), _) => {
                 let release = !retry_receipt(&saved, lease, outcome);
-                receipt_storage(save_receipt_status(inbox, claim, outcome, release)).await??;
+                let changed =
+                    receipt_storage(save_receipt_status(inbox, claim, outcome, release)).await??;
+                outcome.reason.filter(|_| changed && release)
             }
             (Err(error), _) if error.0 == CHANGED.0 => {
                 let mut unverified = claim;
                 unverified.insert("verifiedReceipt", doc! {"$exists": false});
-                receipt_storage(
+                let result = receipt_storage(
                     inbox.update_one(unverified, doc! {"$unset": {"receiptDueAt": ""}}),
                 )
                 .await??;
+                (result.modified_count != 0).then_some(error.1)
             }
             (Err(error), _) => return Err(error),
+        };
+        if let Some(reason) = stopped {
+            tracing::warn!(
+                event = "proof_completion_stopped",
+                repository_id = saved.get_str("repositoryId").ok(),
+                run_id = saved.get_str("runId").ok(),
+                run_attempt = saved.get_i64("runAttempt").ok(),
+                reason,
+            );
         }
     }
     Ok(RECEIPT_BATCH_SIZE)
@@ -1481,13 +1494,13 @@ async fn reconcile_merge_status(
     Ok(false)
 }
 
-// verus-boundary 1d31e2617e9d493308c6cfc4a2bb86fda5076d650b665827a55c305930cc3fda Writes the processing outcome and lease-bound status to the MongoDB attempt.
+// verus-boundary a54f5ed7b66cd314068c5ed1c9e06b97cba1ff14631f56f584f0180c06e9a8d2 Writes the processing outcome and lease-bound status to the MongoDB attempt.
 async fn save_receipt_status(
     inbox: &Collection<Document>,
     mut update: Document,
     outcome: ReceiptStatus,
     release: bool,
-) -> Result<()> {
+) -> Result<bool> {
     let mut status = doc! {"receiptStatus": outcome.status};
     let mut unset = Document::new();
     if let Some(reason) = outcome.reason {
@@ -1507,8 +1520,7 @@ async fn save_receipt_status(
     if !unset.is_empty() {
         changes.insert("$unset", unset);
     }
-    inbox.update_one(update, changes).await?;
-    Ok(())
+    Ok(inbox.update_one(update, changes).await?.modified_count != 0)
 }
 
 // verus-boundary 45e45b7d82121ade8a2a5bf526d315e36fb91940d5592f320b59bed5caa9be28 Schedules replay by updating the archived MongoDB attempt's due time.
