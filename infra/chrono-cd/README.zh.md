@@ -53,7 +53,7 @@
 | Settings → Environments → production | Deployment branches and tags 只允许 `main`（staging 只允许 `dev`）。在此环境添加 `CHRONO_CD_API_KEY`。按[创建、限制和轮换部署凭据](credentials.zh.md)获取自己应用的部署 Key。 |
 | Settings → Secrets and variables → Actions → Variables | 新建仓库变量 `CD_PROJECT` 和 `CD_APP`。`STAGING_CD_ORG` 和 `CD_ORG` 分别填 staging 和 production 的组织 UUID。 |
 
-每个 PR 都会产生 `check`。它检查本次改动涉及的部分，以及工程工具的首次启动。启用双环境 CD 后，dev 构建并向 GHCR 发布两个镜像，在 staging 验收。main 常规晋级按对应 staging 运行的摘要生成生产规格。显式选择 hotfix 时，工作流确认 dev 包含修复，再使用选定 main 提交构建、测试的两个镜像。部署作业在部署锁内检查更新的发布提交，用当前 generation 条件更新。GitHub 的 Deployments → production → View deployment 可打开已验收站点。[晋级条件和故障恢复](../../docs/deployment.zh.md#合并后自动部署)
+每个 PR 都会产生 `check`，检查受影响的组件和工程工具。dev 构建并发布镜像到 staging。整批由 `release/current` 向 main 提 PR，晋级这次验收的原镜像。单项由 main 基线的 `hotfix/*` 提 PR，使用核对过的 staging 记录和单发候选的镜像测试。部署作业取得环境锁后按当前 generation 更新，验收后可从 GitHub 的 Deployments → production → View deployment 打开站点。[晋级和恢复](../../docs/deployment.zh.md#合并后自动部署)
 
 本仓的两个环境使用同一项目名和应用名（`apps/lean4human`）。`main` 使用 `CD_ORG` 发布到 production，`dev` 使用 `STAGING_CD_ORG` 发布到 staging。每个 GitHub Environment 只允许对应分支，分别保存自己的 `CHRONO_CD_API_KEY`。两套应用各有独立的 MongoDB，首次创建时运行 2 个 Web 副本和 3 个 API 副本。预发布和生产启用 CPU 自动扩缩容时，Web 下限为 2，API 下限为 3，各服务的上限取平台授予该组织的副本上限。[生产站点](https://lean4human.org) · [预发布站点](https://lean4human-lean4human-staging.apps.nyxid.ai)
 
@@ -63,7 +63,7 @@
 
 下载新运行的规格，再执行 Summary 的更新命令。`PATCH` 更新两个镜像，保留两个服务各自的容量设置。组织应用的 API 同时设置 `NYXID_ORG_ID`。其余环境变量、服务、资源和密钥声明会保留。回退镜像时，用当前发布脚本和仍可从 GHCR 拉取的旧摘要生成更新工件。旧版工件可能会清除自动扩缩容设置。若旧 API 只支持单实例，先将 API 缩至 1 个副本并核对状态，再恢复旧镜像。
 
-自动验收在写入后等待 8 分钟，再读取一次状态。滚动更新时，只要同一代的路由已提供服务、Web 和 API 的更新数和就绪数均达到各自目标（固定时分别为 2 和 3，启用自动扩缩容时取该控制器的期望数），所有就绪 Pod 均运行对应的目标镜像，就允许晋级，即使还有额外的 Pod 正在退出。若同一代仍为 `progressing`，脚本以 75 退出。保留此运行的 `app.json` 和日志中的 generation。平台确认完成后，在原发布版本、目标和凭据环境中执行 `CD_VERIFY_GENERATION=130 node infra/chrono-cd/deploy.mjs app.json`，将 130 换为原代次。命令只读，应用已被替换或镜像与工件不符时会退出。
+自动验收在写入后等待 8 分钟，再读取一次状态。滚动更新时，只要同一代的路由已提供服务、Web 和 API 的更新数和就绪数均达到各自目标（固定时分别为 2 和 3，启用自动扩缩容时取该控制器的期望数），所有就绪 Pod 均运行对应的目标镜像，就允许晋级，即使还有额外的 Pod 正在退出。若同一代仍为 `progressing`，脚本以 75 退出。保留此运行的 `app.json` 和日志中的 generation。平台确认完成后，在原发布版本、目标和凭据环境中执行 `CD_VERIFY_GENERATION=130 cargo +1.97.0 run --quiet --locked --manifest-path infra/chrono-cd/Cargo.toml -- deploy app.json`，将 130 换为原代次。命令只读，应用已被替换或镜像与工件不符时会退出。
 
 请求超时或返回 apply 错误时，先按本次运行 Summary 给出的路径查询应用及 `/status`。应用视图中的 `spec.services` 给出期望镜像，状态里的 `pods[].app_container.image_id` 给出运行中的镜像。用运行的两个摘要核对后再决定是否更新。
 
@@ -86,6 +86,6 @@ HTTP 状态异常的正文限读 8 KiB 和 250 毫秒。题仓 REST JSON 响应�
 
 ### 部署判定的形式化验证
 
-部署与授权作用域命令会用 Node 自带的 WebAssembly 运行时加载 `policy.wasm`。已登记的部署检查用 Verus 验证 `policy.rs`，再用 Rust 1.95.0 将同一文件编译为 `wasm32-unknown-unknown`，逐字节比较线上命令加载的模块。修改判定逻辑后，可运行 `sh infra/chrono-cd/check-policy.sh --write` 更新模块。
+部署与凭据范围命令直接调用 Rust 的目标、镜像和副本判定函数。登记的检查使用严格 Verus 验证生产函数，并用 Rust 行为测试核对 HTTP、命令和故障恢复。
 
-验证覆盖应用、项目、所有者、generation、明确的应用缺失响应、两个服务是否需要更新、就绪副本及其镜像摘要、发布后的 generation 回读，以及部署凭据是否只绑定目标服务和唯一匹配的操作。Node 适配器提供 HTTP 字段、镜像字符串比较结果与服务列表。行为测试使用模拟响应核对这些输入。实际镜像来源、部署服务、集群观测、Rust 编译和 Node 运行时属于外部依赖。
+验证覆盖应用、项目、所有者、generation、明确的应用缺失响应、两个服务是否需要更新、就绪副本及其镜像摘要、发布后的 generation 回读，以及部署凭据是否只绑定目标服务和唯一匹配的操作。Rust 适配器提供 HTTP 字段、镜像字符串比较结果与服务列表。行为测试使用模拟响应核对这些输入。实际镜像来源、部署服务、集群观测、Rust 编译和 操作系统属于外部依赖。

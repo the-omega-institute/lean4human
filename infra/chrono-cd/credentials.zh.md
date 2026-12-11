@@ -49,7 +49,7 @@ export CD_ORG=''  # 组织应用填 UUID
   fi
 
   nyxid api-key operations "$KEY_ID" --output json > "$temp/operations"
-  node infra/chrono-cd/scope.mjs "$temp/app" "$temp/operations" > "$temp/inputs"
+  cargo +1.97.0 run --quiet --locked --manifest-path infra/chrono-cd/Cargo.toml -- scope "$temp/app" "$temp/operations" > "$temp/inputs"
   selected=()
   while IFS= read -r endpoint; do selected+=(--allow-endpoint "$endpoint"); done < <(jq -r 'keys[]' "$temp/inputs")
   nyxid api-key operations "$KEY_ID" --service chrono-cd "${selected[@]}" \
