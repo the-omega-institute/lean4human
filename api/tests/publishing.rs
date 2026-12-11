@@ -2334,6 +2334,13 @@ async fn admin_publication(scenario: PublicationPath) {
         let mut stale = submission.clone();
         stale["targetDigest"] = json!("a".repeat(64));
         expect(&restarted, M::POST, &endpoint, &h, stale, 409).await;
+        let (gets, batches) = {
+            let mock = github_state.lock().await;
+            (
+                mock.target.registration_file_gets,
+                mock.target.registration_file_batches,
+            )
+        };
         for (pointer, key, rejected) in [
             (
                 "/proposal/reading/en",
@@ -2354,6 +2361,11 @@ async fn admin_publication(scenario: PublicationPath) {
         let mut unanchored = submission.clone();
         unanchored["proposal"]["clauses"][0]["excerpt"] = json!("a different statement");
         expect(&restarted, M::POST, &endpoint, &h, unanchored, 400).await;
+        if scenario == PublicationPath::SourceReview {
+            let mock = github_state.lock().await;
+            assert_eq!(mock.target.registration_file_gets - gets, 0);
+            assert_eq!(mock.target.registration_file_batches - batches, 1);
+        }
         assert_eq!(
             expect(&restarted, M::GET, &endpoint, &h, Value::Null, 200).await,
             context
