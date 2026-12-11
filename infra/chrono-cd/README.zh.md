@@ -53,7 +53,7 @@
 | Settings → Environments → production | Deployment branches and tags 只允许 `main`（staging 只允许 `dev`）。在此环境添加 `CHRONO_CD_API_KEY`。按[创建、限制和轮换部署凭据](credentials.zh.md)获取自己应用的部署 Key。 |
 | Settings → Secrets and variables → Actions → Variables | 新建仓库变量 `CD_PROJECT` 和 `CD_APP`。`STAGING_CD_ORG` 和 `CD_ORG` 分别填 staging 和 production 的组织 UUID。 |
 
-每个 PR 都会产生 `check`，检查受影响的组件和工程工具。dev 构建并发布镜像到 staging。整批由 `release/current` 向 main 提 PR，晋级这次验收的原镜像。单项由 main 基线的 `hotfix/*` 提 PR，使用核对过的 staging 记录和单发候选的镜像测试。部署作业取得环境锁后按当前 generation 更新，验收后可从 GitHub 的 Deployments → production → View deployment 打开站点。[晋级和恢复](../../docs/deployment.zh.md#合并后自动部署)
+每个 PR 都会产生 `check`，检查受影响的组件和工程工具。dev 构建并发布镜像到 staging。普通 feature 在 staging 确认部署稳定并逐项通过验收后关闭 Issue。hotfix 由 main 基线的 `hotfix/*` 提 PR，使用 staging 记录和候选镜像测试，在 production 验收通过后结单。另行发起的整批发布由 `release/current` 向 main 提 PR，晋级已验收的原镜像。部署作业取得环境锁后按当前 generation 更新，验收后可从 GitHub 的 Deployments → production → View deployment 打开站点。[晋级和恢复](../../docs/deployment.zh.md#合并后自动部署)
 
 本仓的两个环境使用同一项目名和应用名（`apps/lean4human`）。`main` 使用 `CD_ORG` 发布到 production，`dev` 使用 `STAGING_CD_ORG` 发布到 staging。每个 GitHub Environment 只允许对应分支，分别保存自己的 `CHRONO_CD_API_KEY`。两套应用各有独立的 MongoDB，首次创建时运行 2 个 Web 副本和 3 个 API 副本。预发布和生产启用 CPU 自动扩缩容时，Web 下限为 2，API 下限为 3，各服务的上限取平台授予该组织的副本上限。[生产站点](https://lean4human.org) · [预发布站点](https://lean4human-lean4human-staging.apps.nyxid.ai)
 

@@ -59,7 +59,7 @@ New pages inherit the active palette, text color and font. Use the same CSS vari
 
 ## Deploy through chrono-cd
 
-Lean4Human runs local stress, fault-recovery and performance checks for complex changes. Merges to `dev` deploy to staging. For a verified batch, cut `release/current` at the tested commit and promote those images by PR into `main`. For one urgent fix or feature, branch `hotfix/<item>` from `main`, verify that staging tested the change, then test and publish the production candidate’s images. The steps below apply to a separate deployment. [Production releases and recovery](docs/deployment.md#deploy-on-merge)
+Lean4Human runs local stress, fault-recovery and performance checks for complex changes. Merge ordinary features into `dev` and close their issues once staging is stable and all issue criteria pass. Hotfixes also require a PR from `hotfix/<item>` into `main` and acceptance in production before closure. For a separately requested batch release, promote the verified staging images using `release/current`. The steps below apply to a separate deployment. [Production releases and recovery](docs/deployment.md#deploy-on-merge)
 
 1. Open **Actions → Publish Nyx app** in the repository for that deployment. Enter a project and app name. Leave the organization empty for a personal app, or enter your organization's NyxID UUID.
 2. In the successful run's **Summary**, follow the commands to sign in, download the manifests and create the app. Private GHCR packages require pull access.
