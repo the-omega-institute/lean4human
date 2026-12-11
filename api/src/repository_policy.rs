@@ -499,6 +499,45 @@ pub(crate) fn correction_title_differs(
         }
 }
 
+/// Preserve the original manuscript sections around the two approved title replacements.
+#[cfg_attr(verus_keep_ghost, verus_spec(bytes => ensures
+    bytes@ == "# ".spec_bytes() + en@ + "\n".spec_bytes() + preamble@ +
+        "\n## 中文题名\n\n".spec_bytes() + zh@ + "\n".spec_bytes() +
+        "\n## 中文题面\n\n".spec_bytes() + body@,
+))]
+pub(crate) fn render_title_erratum(en: &[u8], preamble: &[u8], zh: &[u8], body: &[u8]) -> Vec<u8> {
+    let mut output = Vec::new();
+    output.extend_from_slice("# ".as_bytes());
+    output.extend_from_slice(en);
+    output.extend_from_slice("\n".as_bytes());
+    output.extend_from_slice(preamble);
+    output.extend_from_slice("\n## 中文题名\n\n".as_bytes());
+    output.extend_from_slice(zh);
+    output.extend_from_slice("\n".as_bytes());
+    output.extend_from_slice("\n## 中文题面\n\n".as_bytes());
+    output.extend_from_slice(body);
+    output
+}
+
+/// Every non-title registry field and every non-title manuscript byte must survive a correction.
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (registry && manuscript && digest)))]
+pub(crate) fn title_files_match(registry: bool, manuscript: bool, digest: bool) -> bool {
+    registry && manuscript && digest
+}
+
+/// A title erratum signs an already admitted source and its exact Lean target.
+#[cfg_attr(verus_keep_ghost, verus_spec(allowed => ensures allowed ==
+    (administrator && reviewed && admitted && same_source && same_target)))]
+pub(crate) fn may_sign_title_erratum(
+    administrator: bool,
+    reviewed: bool,
+    admitted: bool,
+    same_source: bool,
+    same_target: bool,
+) -> bool {
+    administrator && reviewed && admitted && same_source && same_target
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(replaced => ensures replaced == !ext_equal(old@, new@)))]
 pub(crate) fn target_replaced(old: &[u8], new: &[u8]) -> bool {
     !matches!(compare_text(old, new), std::cmp::Ordering::Equal)

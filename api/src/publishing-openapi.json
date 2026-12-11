@@ -414,6 +414,155 @@
         }
       }
     },
+    "/api/v1/admin/problems/{id}/title-erratum": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{24}$"
+          }
+        }
+      ],
+      "post": {
+        "security": [
+          {
+            "NyxIDProxy": [],
+            "NyxIDDelegation": []
+          },
+          {
+            "NyxIDProxy": [],
+            "NyxIDForwardedBearer": []
+          },
+          {
+            "BrowserSession": []
+          },
+          {
+            "NyxIDServiceAccount": []
+          }
+        ],
+        "operationId": "signReviewedTitleErratum",
+        "summary": "Sign a reviewed bilingual title correction for an admitted problem",
+        "description": "An administrator with problem.review attests to an independent content review of the pinned candidate. The protected maintenance run checks the manuscript and registry at the signed base and head. Public details expose the corrected manuscript coordinates after the protected merge lands. The original admission and proof keep their own source revisions. Repeating the identical request from the same signer returns the saved signature.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "revision",
+                  "sourceRevision",
+                  "targetDigest",
+                  "pullRequest",
+                  "baseSha",
+                  "headSha",
+                  "manuscriptDigest",
+                  "attestation"
+                ],
+                "properties": {
+                  "revision": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "sourceRevision": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$"
+                  },
+                  "targetDigest": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$"
+                  },
+                  "pullRequest": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "baseSha": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$"
+                  },
+                  "headSha": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$"
+                  },
+                  "manuscriptDigest": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$"
+                  },
+                  "attestation": {
+                    "type": "string",
+                    "enum": [
+                      "verified-independent-content-review"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Signature bound to the reviewed pull request and manuscript digest."
+          },
+          "400": {
+            "description": "Malformed revision, pull, commit or manuscript digest.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The signer, review, source or admitted target does not meet the signature policy.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown problem.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The revision or outstanding merge changed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Publication storage or authorization service unavailable."
+          }
+        }
+      }
+    },
     "/api/v1/admin/problems/{id}/source-correction": {
       "parameters": [
         {

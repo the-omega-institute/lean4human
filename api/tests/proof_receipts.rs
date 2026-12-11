@@ -19,6 +19,39 @@ use std::{
 use tokio::{sync::Semaphore, time::Instant};
 use tower::ServiceExt;
 
+#[test]
+fn title_erratum_only_replaces_the_manuscript_headings() {
+    let old = "# Old English\n\n## Source\n\nOriginal citation.\n\n## 中文题面\n\n原命题。\n";
+    let corrected = "# New English\n\n## Source\n\nOriginal citation.\n\n## 中文题名\n\n新题名\n\n## 中文题面\n\n原命题。\n";
+    assert_eq!(
+        corrected_readme_titles(old, "New English", "新题名").as_deref(),
+        Some(corrected)
+    );
+    assert_eq!(
+        corrected_readme_titles(corrected, "New English", "新题名").as_deref(),
+        Some(corrected)
+    );
+    assert_eq!(corrected_readme_titles(old, " ", "新题名"), None);
+    assert_eq!(
+        corrected_readme_titles(old, "New English", "题名\n替换正文"),
+        None
+    );
+    assert_eq!(
+        corrected_readme_titles("# No Chinese section\n", "New", "新"),
+        None
+    );
+    assert_eq!(
+        corrected_readme_titles(
+            &old.replace("原命题。", "额外\n## 中文题面\n\n文字"),
+            "New",
+            "新"
+        ),
+        None
+    );
+    let ambiguous = corrected.replace("新题名\n", "新题名\n附加文字\n");
+    assert_eq!(corrected_readme_titles(&ambiguous, "New", "新"), None);
+}
+
 const MOCK: &str = include_str!("fixtures/proof-receipt-provider.json");
 const SLUG: &str = "the-omega-institute/lean4human-prover-example-a008365";
 const PROBLEM_ID: &str = "L4H-20261202-120102-ABCD-DetlefsSequence";
@@ -4582,7 +4615,9 @@ async fn official_books_snapshots_issue_a_publication_receipt_and_preserve_proof
         identity["harness_revision"] = json!(checker);
         let identity: Identity = serde_json::from_value(identity).unwrap();
         assert_eq!(
-            maintenance.check_policy_change(&access, &identity).await,
+            maintenance
+                .check_policy_change(&app, &access, &identity)
+                .await,
             Err(INVALID_UPGRADE)
         );
     }
@@ -4593,14 +4628,18 @@ async fn official_books_snapshots_issue_a_publication_receipt_and_preserve_proof
     for original in [OriginalEvent, OriginalEventRepair] {
         *stage.lock().unwrap() = original;
         assert_eq!(
-            maintenance.check_policy_change(&access, &identity).await,
-            Ok((ORIGINAL_EVENT_CHECKER, Some(RELEASE.to_owned()))),
+            maintenance
+                .check_policy_change(&app, &access, &identity)
+                .await,
+            Ok((ORIGINAL_EVENT_CHECKER, Some(RELEASE.to_owned()), None)),
             "{original:?}"
         );
     }
     *stage.lock().unwrap() = OriginalEventWrongWorkflow;
     assert_eq!(
-        maintenance.check_policy_change(&access, &identity).await,
+        maintenance
+            .check_policy_change(&app, &access, &identity)
+            .await,
         Err("invalid_managed_template_update")
     );
 

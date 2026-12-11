@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { activityList, activityReport, commentList, paperComment, paperDetail, paperList, paperRequest, personalPaperList, versionList, hasPublicProblem, ownerActions, paperHistoryDays, paperProgress, paperStages, roundProblemItems, type Paper, type PlanResult } from './papers.ts'
+import { countedPaperList, paperWorks, activityList, activityReport, commentList, paperComment, paperDetail, paperList, paperRequest, personalPaperList, versionList, hasPublicProblem, ownerActions, paperHistoryDays, paperProgress, paperStages, roundProblemItems, type Paper, type PlanResult } from './papers.ts'
 
 const paper: Paper = {
   id: 'frozen-round', title: 'An example', status: 'changes-requested', pointCount: 1, isOwner: true,
@@ -177,4 +177,15 @@ test('public paper reads omit account credentials while private reads bind the c
   assert.deepEqual(requests.map(request => request.credentials), ['omit', 'same-origin'])
   assert.equal(new Headers(requests[0].headers).has('x-chrono-expected-subject'), false)
   assert.equal(new Headers(requests[1].headers).get('x-chrono-expected-subject'), 'member')
+})
+
+test('directory responses distinguish zero from missing evidence and missing counts', () => {
+  const counts = { unproved: 0, proved: 1, disproved: 0, unknown: 2 }
+  const work = { id: 'arxiv', title: 'Work', sourceUrl: null, identityConfirmed: false, roundCount: 0, problemCounts: counts }
+  const list = { total: 1, works: [work], nextCursor: null }
+  assert.deepEqual(paperWorks.parse(list), list)
+  assert.equal(paperWorks.safeParse({ ...list, works: [{ ...work, problemCounts: { proved: 1 } }] }).success, false)
+  assert.equal(countedPaperList.safeParse({ papers: [], nextCursor: null }).success, false)
+  const statusCounts = { pending: 0, adjudicating: 0, 'changes-requested': 0, verified: 0, materializing: 0, completed: 0, blocked: 0 }
+  assert.deepEqual(countedPaperList.parse({ papers: [], nextCursor: null, statusCounts }).statusCounts, statusCounts)
 })

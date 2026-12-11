@@ -17,10 +17,6 @@ on:
         description: Verify a parentless initial commit
         type: boolean
         default: false
-      hotfix:
-        description: Build and deploy the reviewed main hotfix included in dev
-        type: boolean
-        default: false
       project:
         description: chrono-cd project
         type: string
@@ -40,8 +36,24 @@ permissions:
 
 jobs:
   select:
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    env:
+      CD_PROJECT: ${{ vars.CD_PROJECT }}
+      CD_APP: ${{ vars.CD_APP }}
+      PRODUCTION_ORG: ${{ vars.CD_ORG }}
+      STAGING_ORG: ${{ vars.STAGING_CD_ORG }}
+      MANUAL_ORG: ${{ inputs.org_id }}
+      MANUAL_PROJECT: ${{ inputs.project }}
+      MANUAL_APP: ${{ inputs.app }}
     runs-on: ubuntu-24.04
     outputs:
+      mode: ${{ steps.source.outputs.mode }}
+      base: ${{ steps.source.outputs.base }}
+      staged-web: ${{ steps.receipt.outputs.web }}
+      staged-api: ${{ steps.receipt.outputs.api }}
       web: ${{ steps.delta.outputs.web }}
       api: ${{ steps.delta.outputs.api }}
       spec: ${{ steps.delta.outputs.spec }}
@@ -54,6 +66,37 @@ jobs:
           fetch-depth: 0
       - name: Install registered check tools
         run: sh .chrono-harness/ci/bootstrap.sh
+      - name: Resolve the configured destination
+        id: target
+        run: |
+          destination=$(node infra/chrono-cd/promotion.mjs destination)
+          echo "destination=$destination" >> "$GITHUB_OUTPUT"
+      - name: Match the main PR and its staging verification
+        id: source
+        if: steps.target.outputs.destination == 'production' || steps.target.outputs.destination == 'production-pr'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node infra/chrono-cd/promotion.mjs select
+      - name: Download that rollout's staging receipt
+        if: steps.source.outputs.artifact != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.source.outputs.run }}
+          artifact-ids: ${{ steps.source.outputs.artifact }}
+          path: ${{ runner.temp }}/chrono-cd
+          merge-multiple: true
+      - name: Verify the receipt identity, target and original staged image digests
+        id: receipt
+        if: steps.source.outputs.artifact != ''
+        env:
+          CD_ORG: ${{ vars.CD_ORG }}
+          STAGING_CD_ORG: ${{ vars.STAGING_CD_ORG }}
+          SOURCE_RUN: ${{ steps.source.outputs.run }}
+          SOURCE_ATTEMPT: ${{ steps.source.outputs.attempt }}
+          SOURCE_SHA: ${{ steps.source.outputs.sha }}
+          SOURCE_TREE: ${{ steps.source.outputs.tree }}
+        run: node infra/chrono-cd/promotion.mjs verify-receipt
       - name: Select checks from the event revisions
         id: delta
         env:
@@ -61,16 +104,10 @@ jobs:
           MANUAL_CANDIDATE: ${{ inputs.candidate }}
           MANUAL_BASE: ${{ inputs.base }}
           MANUAL_INITIAL: ${{ inputs.initial }}
-          HOTFIX: ${{ inputs.hotfix }}
+          DESTINATION: ${{ steps.target.outputs.destination }}
+          RELEASE_MODE: ${{ steps.source.outputs.mode }}
           BEFORE: ${{ github.event.before }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
-          CD_PROJECT: ${{ vars.CD_PROJECT }}
-          CD_APP: ${{ vars.CD_APP }}
-          PRODUCTION_ORG: ${{ vars.CD_ORG }}
-          STAGING_ORG: ${{ vars.STAGING_CD_ORG }}
-          MANUAL_ORG: ${{ inputs.org_id }}
-          MANUAL_PROJECT: ${{ inputs.project }}
-          MANUAL_APP: ${{ inputs.app }}
         shell: bash
         run: |
           web=true
@@ -78,7 +115,6 @@ jobs:
           spec=true
           publish=false
           environment=''
-          destination=$(node infra/chrono-cd/promotion.mjs destination)
           CD_ORG=$MANUAL_ORG
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
             test "$MANUAL_CANDIDATE" = "$GITHUB_SHA"
@@ -101,9 +137,6 @@ jobs:
             if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
               test "$(git rev-parse HEAD^2)" = "$PR_HEAD"
               base=$(git rev-parse HEAD^1)
-              if [[ "$GITHUB_BASE_REF" == main && "$GITHUB_HEAD_REF" == hotfix/* ]]; then
-                node infra/chrono-cd/promotion.mjs verify-hotfix
-              fi
             else
               base=$BEFORE
             fi
@@ -118,20 +151,20 @@ jobs:
             fi
           fi
           if [[ "$web" == true || "$api" == true || "$spec" == true ]]; then
-            case "$destination" in
+            case "$DESTINATION" in
               production)
                 environment=production
                 CD_ORG=$PRODUCTION_ORG
-                # Both image tests ran on the trusted dev build in the staging receipt.
-                web=false
-                api=false
-                publish=false
-                ;;
-              hotfix)
-                node infra/chrono-cd/promotion.mjs verify-hotfix
-                environment=production
-                CD_ORG=$PRODUCTION_ORG
-                # A dispatch builds and tests both images from its pinned main SHA.
+                if [[ "$RELEASE_MODE" == single ]]; then
+                  web=true
+                  api=true
+                  publish=true
+                else
+                  test "$RELEASE_MODE" = batch
+                  web=false
+                  api=false
+                  publish=false
+                fi
                 ;;
               staging)
                 environment=staging
@@ -306,41 +339,24 @@ jobs:
           artifact-ids: ${{ needs.publish.outputs.artifact }}
           path: ${{ runner.temp }}/chrono-cd
           merge-multiple: true
-      - name: Select a verified staging rollout for the production candidate
-        if: steps.current.outputs.deploy == 'true' && needs.select.outputs.environment == 'production' && needs.select.outputs.publish == 'false'
-        id: source
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          sh .chrono-harness/ci/bootstrap.sh
-          node infra/chrono-cd/promotion.mjs select
-      - name: Download that rollout's staging receipt
-        if: steps.source.outcome == 'success'
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          github-token: ${{ github.token }}
-          run-id: ${{ steps.source.outputs.run }}
-          artifact-ids: ${{ steps.source.outputs.artifact }}
-          path: ${{ runner.temp }}/chrono-cd
-          merge-multiple: true
-      - name: Bind the original staged images to the production target
-        if: steps.source.outcome == 'success'
+      - name: Generate the production manifest with the verified batch image digests
+        if: steps.current.outputs.deploy == 'true' && needs.select.outputs.mode == 'batch'
         env:
           CD_PROJECT: ${{ vars.CD_PROJECT }}
           CD_APP: ${{ vars.CD_APP }}
           CD_ORG: ${{ needs.select.outputs.org }}
-          STAGING_CD_ORG: ${{ vars.STAGING_CD_ORG }}
-          SOURCE_RUN: ${{ steps.source.outputs.run }}
-          SOURCE_ATTEMPT: ${{ steps.source.outputs.attempt }}
-          SOURCE_SHA: ${{ steps.source.outputs.sha }}
-          SOURCE_TREE: ${{ steps.source.outputs.tree }}
-        run: node infra/chrono-cd/promotion.mjs promote
+          DEPLOY_ENVIRONMENT: production
+          WEB_DIGEST: ${{ needs.select.outputs.staged-web }}
+          API_DIGEST: ${{ needs.select.outputs.staged-api }}
+        run: node infra/chrono-cd/release.mjs manifest
       - name: Recheck the main hotfix against current dev under the deployment lock
-        if: steps.current.outputs.deploy == 'true' && inputs.hotfix
+        if: steps.current.outputs.deploy == 'true' && needs.select.outputs.mode == 'single'
+        env:
+          MAIN_BASE: ${{ needs.select.outputs.base }}
         run: |
           git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main +refs/heads/dev:refs/remotes/origin/dev
           if [[ "$(git rev-parse refs/remotes/origin/main)" != "$GITHUB_SHA" ]]; then
-            echo 'Main has advanced. Review the new candidate before dispatching a hotfix.' >&2
+            echo 'Main has advanced. Review the new single-release candidate.' >&2
             exit 1
           fi
           node infra/chrono-cd/promotion.mjs verify-hotfix
