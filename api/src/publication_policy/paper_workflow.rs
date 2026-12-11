@@ -541,3 +541,52 @@ pub(crate) fn finding_decision(
         FindingBallot::Handback => PaperDecision::Continue,
     }
 }
+
+/// A published article's identified origin or source of the question can
+/// contribute to its work. Later solution references serve a different role.
+#[cfg_attr(verus_keep_ghost, verus_spec(eligible => ensures
+    eligible == (is_paper && (has_origin || source_role) && !later_solution)
+))]
+pub(crate) fn work_reference(
+    is_paper: bool,
+    has_origin: bool,
+    source_role: bool,
+    later_solution: bool,
+) -> bool {
+    is_paper && (has_origin || source_role) && !later_solution
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (digits && 4 <= registry_length <= 9 && has_suffix)
+))]
+pub(crate) fn doi_identifier(registry_length: usize, digits: bool, has_suffix: bool) -> bool {
+    digits && 4 <= registry_length && registry_length <= 9 && has_suffix
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (valid_characters && (if archived {
+        prefix_length > 0 && number_length == 7
+    } else {
+        prefix_length == 4 && 4 <= number_length <= 5
+    }))
+))]
+pub(crate) fn arxiv_identifier(
+    archived: bool,
+    prefix_length: usize,
+    number_length: usize,
+    valid_characters: bool,
+) -> bool {
+    valid_characters
+        && if archived {
+            prefix_length > 0 && number_length == 7
+        } else {
+            prefix_length == 4 && 4 <= number_length && number_length <= 5
+        }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(selected => ensures
+    selected == (if canonical.is_some() {canonical.unwrap()} else {local})
+))]
+pub(crate) fn work_identity<T>(canonical: Option<T>, local: T) -> T {
+    canonical.unwrap_or(local)
+}
