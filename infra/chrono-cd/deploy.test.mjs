@@ -102,6 +102,89 @@ test('publishing deployments keep an equivalent publisher binding through image 
   assert.deepEqual(conflict.calls.map(c => c.method), ['GET']);
 });
 
+test('a slow apply reads status once after the eight-minute observation window', async () => {
+  const fresh = { ...applied, generation: 1 };
+  let elapsed = 0;
+  const io = transport([notFound, [201, fresh], [200, status], [200, fresh]]);
+  const result = await deploy(options, manifest, { ...io,
+    pause: async ms => { elapsed += ms; },
+    request: (url, init) => {
+      if (url.endsWith(target.paths.status)) {
+        assert.equal(elapsed, 480_000);
+      }
+      return io.request(url, init);
+    },
+  });
+  assert.equal(result.generation, 1);
+  assert.deepEqual(io.calls.map(call => call.method), ['GET', 'PUT', 'GET', 'GET']);
+});
+
+test('pending preserves the artifact and generation and terminal errors stay distinct', async () => {
+  for (const phase of ['progressing', 'degraded', 'error', 'deleting']) {
+    const io = transport([[200, applied], [200, { ...status, phase }], [200, applied]]);
+    await assert.rejects(deploy(options, manifest, io), error => {
+      if (phase === 'progressing') {
+        assert.equal(error.code, 'ROLLOUT_PENDING');
+        assert.match(error.message, /CD_VERIFY_GENERATION=3/);
+        assert.match(error.message, /app.json/);
+      } else {
+        assert.notEqual(error.code, 'ROLLOUT_PENDING');
+        assert.ok(error.message.includes(phase));
+      }
+      return true;
+    });
+    assert.deepEqual(io.calls.map(call => call.method), ['GET', 'GET', 'GET']);
+  }
+});
+
+test('verify-only binds a canonical generation, never writes and detects supersession', async () => {
+  const verify = { ...options, verifyGeneration: '3' };
+  const success = transport([[200, applied], [200, status], [200, applied]]);
+  assert.equal((await deploy(verify, manifest, { ...success, pause: assert.fail })).generation, 3);
+  assert.deepEqual(success.calls.map(call => call.method), ['GET', 'GET', 'GET']);
+  for (const invalid of ['', '0', '-1', '03', '3.0', ' 3', '3e0', '9007199254740992']) {
+    const io = transport([]);
+    await assert.rejects(deploy({ ...verify, verifyGeneration: invalid }, manifest, io), /CD_VERIFY_GENERATION/);
+    assert.deepEqual(io.calls, []);
+  }
+  for (const first of [notFound, [200, { ...applied, generation: 4 }]]) {
+    const io = transport([first]);
+    await assert.rejects(deploy(verify, manifest, io));
+    assert.deepEqual(io.calls.map(call => call.method), ['GET']);
+  }
+  const wrong = structuredClone(applied);
+  wrong.spec.services['demo-api'].image = 'ghcr.io/org/demo-api@' + digests.web;
+  const mismatch = transport([[200, wrong], [200, status], [200, wrong]]);
+  await assert.rejects(deploy(verify, manifest, mismatch), /image/);
+  assert.ok(mismatch.calls.every(call => call.method === 'GET'));
+  for (const changed of [{ ...applied, generation: 4 }, { ...applied, owner: 'other' }]) {
+    const race = transport([[200, applied], [200, { ...status, phase: 'progressing' }], [200, changed]]);
+    await assert.rejects(deploy(verify, manifest, race), /target app changed/);
+  }
+});
+
+test('concurrent generation checks isolate superseded and ready observations', async () => {
+  const verify = { ...options, verifyGeneration: String(applied.generation) };
+  const operations = Array.from({ length: 32 }, (_, index) => {
+    const changed = index % 2 === 1;
+    const final = changed ? { ...applied, generation: applied.generation + 1 } : applied;
+    const io = transport([[200, applied], [200, status], [200, final]]);
+    return { changed, io, result: deploy(verify, manifest, { ...io, pause: assert.fail }) };
+  });
+  const results = await Promise.allSettled(operations.map(operation => operation.result));
+  for (const [index, { changed, io }] of operations.entries()) {
+    assert.deepEqual(io.calls.map(call => call.method), ['GET', 'GET', 'GET']);
+    const result = results[index];
+    if (changed) {
+      assert.equal(result.status, 'rejected');
+      assert.match(result.reason.message, /target app changed/);
+    } else {
+      assert.equal(result.status, 'fulfilled');
+      assert.equal(result.value.generation, applied.generation);
+    }
+  }
+});
+
 test('identical desired release can verify a previous write without sending a second PUT', async () => {
   const io = transport([[200, applied], [200, status], [200, applied]]);
   await deploy(options, manifest, io);
@@ -197,65 +280,4 @@ test('repairs scale drift with unchanged images and verifies cluster and spec in
   const lost = structuredClone(applied);
   lost.spec.services['demo-api'].replicas = 1;
   await assert.rejects(deploy(options, manifest, transport([[200, applied], [200, status], [200, lost]])), /replicas/);
-});
-
-test('a slow apply reads status once after the eight-minute observation window', async () => {
-  const fresh = { ...applied, generation: 1 };
-  let elapsed = 0;
-  const io = transport([notFound, [201, fresh], [200, status], [200, fresh]]);
-  const result = await deploy(options, manifest, { ...io,
-    pause: async ms => { elapsed += ms; },
-    request: (url, init) => {
-      if (url.endsWith(target.paths.status)) {
-        assert.equal(elapsed, 480_000);
-      }
-      return io.request(url, init);
-    },
-  });
-  assert.equal(result.generation, 1);
-  assert.deepEqual(io.calls.map(call => call.method), ['GET', 'PUT', 'GET', 'GET']);
-});
-
-test('pending preserves the artifact and generation and terminal errors stay distinct', async () => {
-  for (const phase of ['progressing', 'degraded', 'error', 'deleting']) {
-    const io = transport([[200, applied], [200, { ...status, phase }], [200, applied]]);
-    await assert.rejects(deploy(options, manifest, io), error => {
-      if (phase === 'progressing') {
-        assert.equal(error.code, 'ROLLOUT_PENDING');
-        assert.match(error.message, /CD_VERIFY_GENERATION=3/);
-        assert.match(error.message, /app.json/);
-      } else {
-        assert.notEqual(error.code, 'ROLLOUT_PENDING');
-        assert.ok(error.message.includes(phase));
-      }
-      return true;
-    });
-    assert.deepEqual(io.calls.map(call => call.method), ['GET', 'GET', 'GET']);
-  }
-});
-
-test('verify-only binds a canonical generation, never writes and detects supersession', async () => {
-  const verify = { ...options, verifyGeneration: '3' };
-  const success = transport([[200, applied], [200, status], [200, applied]]);
-  assert.equal((await deploy(verify, manifest, { ...success, pause: assert.fail })).generation, 3);
-  assert.deepEqual(success.calls.map(call => call.method), ['GET', 'GET', 'GET']);
-  for (const invalid of ['', '0', '-1', '03', '3.0', ' 3', '3e0', '9007199254740992']) {
-    const io = transport([]);
-    await assert.rejects(deploy({ ...verify, verifyGeneration: invalid }, manifest, io), /CD_VERIFY_GENERATION/);
-    assert.deepEqual(io.calls, []);
-  }
-  for (const first of [notFound, [200, { ...applied, generation: 4 }]]) {
-    const io = transport([first]);
-    await assert.rejects(deploy(verify, manifest, io));
-    assert.deepEqual(io.calls.map(call => call.method), ['GET']);
-  }
-  const wrong = structuredClone(applied);
-  wrong.spec.services['demo-api'].image = 'ghcr.io/org/demo-api@' + digests.web;
-  const mismatch = transport([[200, wrong], [200, status], [200, wrong]]);
-  await assert.rejects(deploy(verify, manifest, mismatch), /image/);
-  assert.ok(mismatch.calls.every(call => call.method === 'GET'));
-  for (const changed of [{ ...applied, generation: 4 }, { ...applied, owner: 'other' }]) {
-    const race = transport([[200, applied], [200, { ...status, phase: 'progressing' }], [200, changed]]);
-    await assert.rejects(deploy(verify, manifest, race), /target app changed/);
-  }
 });
