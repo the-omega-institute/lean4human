@@ -87,7 +87,7 @@
   "serviceUnavailable": "NyxID could not open setup for this account. Check the catalog registration and connection access.",
   "hostedSignInRequired": "This deployment needs nyxid.ai browser sign-in to add a personal connection from this page.",
   "cliTitle": "Connect with a CLI assistant",
-  "personalPaperDescription": "Use the CLI assistant prompt below to add this site to your personal NyxID account and participate in paper submission and review.",
+  "personalPaperDescription": "Use NyxID CLI 0.79.1 or later to connect your personal account for paper submission and review. The CLI assistant prompt below sets up signed JWTs and verifies your identity.",
   "centerHint": "GitHub identity and your verified discoveries",
   "serviceHint": "Service connections and Agent Keys",
   "signedInAs": "Signed in as",
@@ -187,7 +187,7 @@
   "disclosurePolicy": "For confirmed deliberate cheating, the community reserves all rights under its rules, including the right to ban participants.",
   "cliCatalog": "Connect my NyxID account to the catalog service {slug} ({id}) at {origin}.",
   "cliShared": "Connect my NyxID account to {origin} using shared service {id} or public access.",
-  "cliPapers": "Set up my personal NyxID access to {origin} for paper submissions and reviews.",
+  "cliPapers": "Use NyxID CLI 0.79.1 or later to enable signed JWTs on my personal connection to {origin}, set that origin as the audience, enable account:read delegation and turn off access-token forwarding. Verify my identity and connection ID through /api/v1/me.",
   "cliPublic": "Connect my NyxID account to the public API at {origin}.",
   "cliSkill": "Connection skill"
 }

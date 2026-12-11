@@ -54,7 +54,7 @@ Set `SERVICE_ID` and `SERVICE_SLUG` from the returned connection. If creation wa
 nyxid proxy request "$SERVICE_SLUG" api/app --via-service "$SERVICE_ID" --output json
 ```
 
-For a deployment that explicitly supports signed personal custom connections, apply its published mode, audience and minimum delegation requirements to this connection. A tenant that specifies signed JWTs and `account:read` delegation can use the command below **when the local help lists both identity flags**. Set the audience to the tenant's advertised value.
+For a deployment that explicitly supports signed personal custom connections, apply its published mode, audience and minimum delegation requirements to this connection. For personal paper access on Lean4Human, use NyxID CLI **0.79.1 or later**. Run `nyxid --version` and upgrade an older client using the official release. Set `AUDIENCE` to the tenant's advertised origin. For Lean4Human, use `AUDIENCE="$APP_URL"`. Run the following command on the selected personal connection. [Official CLI release](https://github.com/ChronoAIProject/NyxID/releases/tag/v0.79.1)
 
 ```sh
 nyxid service update "$SERVICE_ID" --identity-propagation-mode jwt \
@@ -62,7 +62,7 @@ nyxid service update "$SERVICE_ID" --identity-propagation-mode jwt \
   --inject-delegation-token true --delegation-token-scope account:read
 ```
 
-For older CLI builds, use the documented authenticated NyxID console update on the user's connection, then read it back. The existing REST endpoint is `PUT /api/v1/keys/{id}`; its fields are `identity_propagation_mode`, `identity_jwt_audience`, `forward_access_token`, `inject_delegation_token` and `delegation_token_scope`. Use the owner's normal NyxID session. NyxID rejects delegation injection for guests and operation-scoped Agent Keys. [Connection configuration](https://github.com/ChronoAIProject/chrono-app-template/blob/dev/api/README.md) · [NyxID operation scopes](https://github.com/ChronoAIProject/NyxID/blob/main/docs/AGENT_OPERATION_SCOPES.md)
+Read the connection back with `nyxid service show "$SERVICE_ID" --output json`. Check for `jwt`, the exact audience, enabled `account:read` delegation and disabled access-token forwarding before verifying the signed identity below.
 
 ## Verify identity and carry out the requested action
 
