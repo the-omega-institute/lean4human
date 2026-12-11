@@ -421,8 +421,7 @@ async fn workspace_inputs_share_one_query_and_retry_only_validated_bytes() {
     );
     counts.mode.store(5, SeqCst);
     let head = "d".repeat(40);
-    // Equal endpoints isolate the fixture from the separate ancestry API.
-    let reread = || super::rebound_registry(&reader, &repo, &head, &head, &first.0, &first.1);
+    let reread = || super::rebound_registry(&reader, &repo, &head, &first.0, &first.1);
     assert_eq!(reread().await.unwrap(), first.0);
     assert_eq!(reread().await.unwrap(), first.0);
     assert_eq!(
