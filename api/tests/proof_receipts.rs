@@ -3627,22 +3627,47 @@ fn installed_verifier_recovery_uses_the_release_for_the_actual_workflows() {
         })
     };
     let release = tree(&current, &current, &old);
-    let verify = |base: Value, head: Value| {
-        book_template::verify(
-            policy::Checker::OriginalEvent,
-            &base,
-            &head,
-            &release,
-            &release,
-            false,
-        )
+    for checker in [
+        policy::Checker::OriginalEvent,
+        policy::Checker::SixHourProof,
+    ] {
+        let verify = |base: &Value, head: &Value| {
+            book_template::verify(checker, base, head, &release, &release, false)
+        };
+        let base = tree(&old, &current, &wrong);
+        let corrected = tree(&current, &current, &wrong);
+        assert!(verify(&base, &corrected).is_ok());
+        assert!(verify(&base, &tree(&wrong, &current, &wrong)).is_err());
+        assert!(verify(&base, &tree(&current, &current, &old)).is_err());
+        assert!(verify(&tree(&old, &old, &old), &tree(&current, &old, &old)).is_err());
+        assert!(verify(&tree(&old, &old, &wrong), &corrected).is_err());
+        let mut mixed = corrected.clone();
+        mixed["tree"].as_array_mut().unwrap().push(json!({
+            "path":"lean/proofs/proposition/Solution.lean","type":"blob","mode":"100644","sha":current
+        }));
+        assert!(verify(&base, &mixed).is_err());
+        assert!(verify(&base, &base).is_err());
+    }
+}
+
+#[test]
+fn six_hour_verifier_maintenance_requires_the_pinned_template_in_history() {
+    use crate::provisioning::{PUBLICATION_CHECKER, SIX_HOUR_PROOF_CHECKER};
+    let mut evidence = doc! {
+        "checkerRevision": SIX_HOUR_PROOF_CHECKER,
+        "nextCheckerRevision": SIX_HOUR_PROOF_CHECKER,
+        "bookTemplateRevision": book_template::SIX_HOUR_TEMPLATE,
     };
-    let base = tree(&old, &current, &wrong);
-    assert!(verify(base.clone(), tree(&current, &current, &wrong)).is_ok());
-    assert!(verify(base.clone(), tree(&wrong, &current, &wrong)).is_err());
-    assert!(verify(base.clone(), tree(&current, &current, &old)).is_err());
-    assert!(verify(tree(&old, &old, &old), tree(&current, &old, &old)).is_err());
-    assert!(verify(base.clone(), base).is_err());
+    assert_eq!(
+        next_policy_upgrade(Some(SIX_HOUR_PROOF_CHECKER), &evidence),
+        Ok(SIX_HOUR_PROOF_CHECKER)
+    );
+    assert_eq!(
+        next_policy_upgrade(Some(PUBLICATION_CHECKER), &evidence),
+        Err(OWNER_UNVERIFIED)
+    );
+    evidence.insert("bookTemplateRevision", HEAD);
+    assert_eq!(next_policy_upgrade(None, &evidence), Err(OWNER_UNVERIFIED));
 }
 
 #[test]

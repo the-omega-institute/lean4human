@@ -12,6 +12,7 @@ const INVALID: &str = "invalid_managed_template_update";
 const OFFICIAL_REQUEST_LIMIT: u8 = 24;
 const OFFICIAL_REQUEST_LIMIT_EXCEEDED: &str = "managed_template_source_request_limit_exceeded";
 const MANIFEST: &str = "template-manifest.json";
+pub(super) const SIX_HOUR_TEMPLATE: &str = "6207b30837c04b8cf1555313618c19a2f1a37f23";
 const WORKFLOW_VERIFIER: &str = "lean/engineering/paper_workflows.py";
 pub(super) const FILEMAP: &str = ".chrono-harness/FILEMAP.json";
 const VIZ_HUB_TEST: &str = "tools/tests/viz_server_hub.mjs";
@@ -370,7 +371,7 @@ fn publication_snapshot_matches(
     policy::managed_snapshot(paths_match, filemap_ok)
 }
 
-// verus-boundary a0301cb621f0a9bbd9092320f20bd059c78206b274819d87fda97ab82b02ab31 Reads the four GitHub trees and evaluates managed_file and managed_release against their blob, mode, workflow and release facts.
+// verus-boundary 3fb4bf8dc069895308397a985a6d3c854249d177f3a69246367d67ae638fc0a3 Compares both installed workflows and changed Git entries to the official tree and passes mode, source and completeness facts to managed_file and managed_release.
 pub(super) fn verify(
     checker: policy::Checker,
     topic_base: &Value,
@@ -383,10 +384,11 @@ pub(super) fn verify(
         return Err(INVALID);
     }
     let publication = matches!(checker, policy::Checker::Publication);
-    let managed = if publication {
-        PUBLICATION_MANAGED
-    } else {
-        MANAGED
+    let managed = match checker {
+        policy::Checker::Publication => PUBLICATION_MANAGED,
+        // SixHourProof installs the verifier accompanying the two pinned workflows.
+        policy::Checker::SixHourProof => &[],
+        _ => MANAGED,
     };
     let base = entries(topic_base)?;
     let head = entries(candidate)?;
