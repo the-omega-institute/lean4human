@@ -1102,8 +1102,9 @@ impl PaperReport {
     }
 }
 
-// verus-boundary 1786e46e8b8be9d49cd4085e99f942ef11e490a612581cffb4ad6131eda731b3 Decodes a stored inventory and submitted review, checks review_source, disposition and point_support, and validates the attestation against its referenced source.
+// verus-boundary bd214c83e68b548392c70406151e64ddfd62abb7d01567024a9f18a251359490 Decodes a stored inventory and submitted review, checks review_source, disposition and point_support, and validates the attestation against its referenced source.
 fn approves(
+    findings_v1: bool,
     report: &PaperReport,
     row: &Document,
     reviewer: &str,
@@ -1138,6 +1139,7 @@ fn approves(
         )
         .map_err(|_| DATA)?;
         supports = publication_policy::paper_point_support(
+            findings_v1,
             supports,
             check.faithful,
             saved.kind != DispositionKind::Uncertain,
