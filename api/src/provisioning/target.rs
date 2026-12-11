@@ -276,14 +276,9 @@ pub(super) async fn read_after_publisher(
     );
     let jobs =
         repository_json(reader, repository, &format!("{run_path}/jobs?per_page=100")).await?;
-    require(
-        successful_job(
-            &jobs,
-            "preserve",
-            &["Preserve the original receipt with exact execution provenance"],
-        ),
-        ADMISSION,
-    )?;
+    if !publisher_receipt_saved(&jobs, publisher.event)? {
+        return Ok(None);
+    }
     let (run, (rebound, answers)) = tokio::try_join!(
         repository_json(reader, repository, &run_path),
         workspace_base(reader, repository, verified),
@@ -1875,22 +1870,39 @@ fn run_evidence(
 }
 
 // verus-boundary 78cdc245f0fe83917652ad8577575c67db597fbab6c4533be56fb286e0e00e14 Matches GitHub job names and step conclusions and requires them jointly through required_job.
-fn successful_job(jobs: &Value, name: &str, required_steps: &[&str]) -> bool {
+fn successful_job(jobs: &Value, name: &str, required_steps: &[(&str, &str)]) -> bool {
     jobs["jobs"].as_array().is_some_and(|rows| {
         rows.iter().any(|job| {
             crate::repository_policy::required_job(
                 job["name"] == name,
                 job["conclusion"] == "success",
                 job["steps"].as_array().is_some_and(|steps| {
-                    required_steps.iter().all(|name| {
+                    required_steps.iter().all(|(name, conclusion)| {
                         steps
                             .iter()
-                            .any(|step| step["name"] == *name && step["conclusion"] == "success")
+                            .any(|step| step["name"] == *name && step["conclusion"] == *conclusion)
                     })
                 }),
             )
         })
     })
+}
+
+const SAVE_RECEIPT: &str = "Preserve the original receipt with exact execution provenance";
+
+// verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Reads the exact attempt's named job and steps and maps the receipt decision to the admission result.
+fn publisher_receipt_saved(jobs: &Value, event: &str) -> Result<bool, Failure> {
+    let saved = successful_job(jobs, "preserve", &[(SAVE_RECEIPT, "success")]);
+    let skipped = successful_job(
+        jobs,
+        "preserve",
+        &[
+            ("Select a run that produced paper evidence", "success"),
+            (SAVE_RECEIPT, "skipped"),
+        ],
+    );
+    crate::repository_policy::publisher_receipt(saved, event == "workflow_run", skipped)
+        .ok_or_else(|| ADMISSION.into())
 }
 
 // verus-boundary ca4a2d49503e3a149425d89d67961b64f34c6e9e849a531055cd6901d7b8897f Finds the unique release asset, applies release_asset, fetches its bytes and checks asset_integrity.
@@ -2193,6 +2205,26 @@ mod cluster_tests;
 mod tests {
     use super::{publication_row, ready_target, register_publication, ADMISSION, PUBLICATION_LEAN};
     use serde_json::{json, Value};
+
+    #[test]
+    fn publisher_receipt_distinguishes_a_skipped_save_from_missing_or_failed_evidence() {
+        let selection = "Select a run that produced paper evidence";
+        let mut jobs = json!({"jobs": [{"name": "preserve", "conclusion": "success", "steps": [
+            {"name": selection, "conclusion": "success"},
+            {"name": super::SAVE_RECEIPT, "conclusion": "skipped"}
+        ]}]});
+        assert!(!super::publisher_receipt_saved(&jobs, "workflow_run").unwrap());
+        assert!(super::publisher_receipt_saved(&jobs, "workflow_dispatch").is_err());
+        jobs["jobs"][0]["steps"][0]["conclusion"] = json!("failure");
+        assert!(super::publisher_receipt_saved(&jobs, "workflow_run").is_err());
+        jobs["jobs"][0]["steps"][0]["conclusion"] = json!("success");
+        jobs["jobs"][0]["steps"][1]["conclusion"] = json!("failure");
+        assert!(super::publisher_receipt_saved(&jobs, "workflow_run").is_err());
+        jobs["jobs"][0]["steps"][1]["conclusion"] = json!("success");
+        assert!(super::publisher_receipt_saved(&jobs, "workflow_dispatch").unwrap());
+        jobs["jobs"][0]["steps"].as_array_mut().unwrap().pop();
+        assert!(super::publisher_receipt_saved(&jobs, "workflow_run").is_err());
+    }
 
     #[test]
     fn legacy_revision_keeps_pinned_manuscript_and_preparation_readme_bytes() {
