@@ -173,7 +173,9 @@ NyxID 发现文档列出发布管理操作。连接为每次调用注入新签�
 
 为等待来源审核且尚未受理的题校正冻结原稿或 Lean 目标时，用 `GET /api/v1/admin/problems/{id}/review` 取得 `revision`、`sourceRevision` 和 `targetDigest`。查询需要 `problem.review`。仅有 `problem.publish` 时，请有审核权限的同事转交这三项坐标。具备 `problem.publish` 的调用者向 `POST /api/v1/admin/problems/{id}/source-correction` 提交三项坐标和 `changes`。
 
-`changes` 至少提供一项。 `en` 和 `zh` 各自包含 `statement` 和 `assumptions`。 `attribution` 包含 `authors`、`locator` 和 `priorCredit`，并可指定 `kind` 为 `open-question` 或 `written-result`。 `leanStatement` 按原输入格式提交，写入前使用首次发布的 Mathesis 检查校验实际 Lean 文件字节。
+`changes` 至少提供一项。`en` 和 `zh` 各自可提供 `title`、`statement`、`assumptions`、`source` 或 `value`，只需提交要校正的字段。题名须是最长 320 个 UTF-8 字节的单行纯文本。英文题名同步到冻结原稿首行和站点主标题，中文题名同步到冻结原稿的中文题名和站点中文标题。两种语言都会更新相应的目标登记题名。若管理端已改过显示标题，可提交同一题名来校正冻结原稿。只校正题名时保留 Lean 目标摘要。
+
+`attribution` 包含 `authors`、`locator` 和 `priorCredit`，并可指定 `kind` 为 `open-question` 或 `written-result`。`leanStatement` 按原输入格式提交，写入前使用首次发布的 Mathesis 检查校验实际 Lean 文件字节。
 
 临时故障时，用最初提交校正的主体重放原请求，或由有发布权限的调用者用 `POST /api/v1/admin/problems/{id}/recover` 继续。审核入口在校正期间返回 `correction_pending`。校正完成后，审核者重新读取三项坐标并核对新提交。Lean 字节改变时，具备 `problem.review` 权限的其他主体可直接提交审核。若签发者本人替换了目标，须具有当前组织管理员角色，核对独立评审已完成的逐项 `proposal` 和 `audit`，并在原请求顶层附上 `"replacementAttestation": "verified-independent-content-review"`。签发者对这项声明负责。门户仍校验冻结提交、Lean 摘要与逐项材料。旧稿与旧 Lean 文件可沿原 SHA 查阅。[校正 API 契约](src/publishing-openapi.json)
 
