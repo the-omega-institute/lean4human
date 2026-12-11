@@ -83,7 +83,9 @@ pub(crate) struct TargetMock {
     pub(crate) invalid_publisher: bool,
     pub(crate) unprotected: bool,
     permission_denied: bool,
-    changed_admission_target: bool,
+    substituted_pull_file: Option<&'static str>,
+    admission_contents_gets: usize,
+    admission_batches: usize,
     template_without_filemap: bool,
     filemap_removed: bool,
     obstructed_source: bool,
@@ -429,8 +431,8 @@ impl TargetMock {
                     .as_bytes()
                     .to_vec(),
             ),
-            (TARGET, ADMISSION_PR_HEAD) if self.changed_admission_target => {
-                Some(b"def changed : Prop := True".to_vec())
+            (_, ADMISSION_PR_HEAD) if self.substituted_pull_file == Some(file) => {
+                Some(b"changed".to_vec())
             }
             (TARGET, ADVANCED) if self.changed_readback_target => {
                 Some(b"def changed : Prop := True".to_vec())
@@ -487,6 +489,11 @@ impl TargetMock {
                     vars[alias].as_str().unwrap()
                 })
                 .collect();
+            let admission_batch =
+                paths == [TARGET, PROPOSAL, AUDIT, REGISTRY] || paths == [PROPOSAL, AUDIT];
+            if admission_batch {
+                self.admission_batches += 1;
+            }
             let environment = paths
                 == [
                     WORKFLOW,
@@ -502,7 +509,7 @@ impl TargetMock {
             assert!(
                 paths == [REGISTRY, ANSWERS[0], ANSWERS[1]]
                     || paths == [PROPOSAL, AUDIT, TARGET]
-                    || paths == [TARGET, PROPOSAL, AUDIT]
+                    || admission_batch
                     || environment
             );
             if paths == [PROPOSAL, AUDIT, TARGET] {
@@ -995,6 +1002,11 @@ impl TargetMock {
                 "Bearer mock-installation-token" | "Bearer mock-target-read-token"
             ));
             let revision = query.unwrap().strip_prefix("ref=").unwrap();
+            if (revision == ADMISSION_PR_HEAD && file == REGISTRY)
+                || (revision == ADMITTED && matches!(file, PROPOSAL | AUDIT))
+            {
+                self.admission_contents_gets += 1;
+            }
             if revision == ADMITTED && matches!(file, WORKFLOW | PUBLISHER) {
                 self.admitted_workflow_gets += 1;
             }
@@ -1821,6 +1833,8 @@ async fn readback_requires_matching_target_and_authenticated_admission() {
         "lean/environment/lake-manifest.json",
         "lean/environment/lakefile.toml",
         "lean/environment/lean-toolchain",
+        PROPOSAL,
+        AUDIT,
     ] {
         fixture.mock.lock().await.target.substituted_file = Some(file);
         let status = fixture.service().resume(fixture.id).await.unwrap();
@@ -1837,13 +1851,16 @@ async fn readback_requires_matching_target_and_authenticated_admission() {
     {
         let mut mock = fixture.mock.lock().await;
         mock.target.invalid_asset = false;
-        mock.target.changed_admission_target = true;
     }
-    let status = fixture.service().resume(fixture.id).await.unwrap();
-    assert_eq!(failure(&status), FailureCode::TargetAdmissionConflict);
+    for file in [TARGET, PROPOSAL, AUDIT] {
+        fixture.mock.lock().await.target.substituted_pull_file = Some(file);
+        let status = fixture.service().resume(fixture.id).await.unwrap();
+        assert_eq!(failure(&status), FailureCode::TargetAdmissionConflict);
+        assert!(!fixture.saved().await.contains_key("target"));
+    }
     {
         let mut mock = fixture.mock.lock().await;
-        mock.target.changed_admission_target = false;
+        mock.target.substituted_pull_file = None;
         mock.target.permission_denied = true;
     }
     let status = fixture.service().resume(fixture.id).await.unwrap();
@@ -1865,16 +1882,20 @@ async fn readback_requires_matching_target_and_authenticated_admission() {
         mock.proof_ruleset = None;
         mock.lose_rule_response = true;
     }
-    let (before, workflow_gets) = {
+    let (before, workflow_gets, admission_gets, admission_batches) = {
         let mock = fixture.mock.lock().await;
         (
             mock.target.environment_queries,
             mock.target.admitted_workflow_gets,
+            mock.target.admission_contents_gets,
+            mock.target.admission_batches,
         )
     };
     let (result, logs) = crate::logging::tests::capture(fixture.service().resume(fixture.id)).await;
     {
         let mock = fixture.mock.lock().await;
+        assert_eq!(mock.target.admission_contents_gets - admission_gets, 0);
+        assert_eq!(mock.target.admission_batches - admission_batches, 2);
         assert_eq!(mock.target.admitted_workflow_gets - workflow_gets, 0);
         assert_eq!(mock.target.environment_contents_gets, 0);
         assert_eq!(mock.target.environment_queries - before, 1);
