@@ -2088,7 +2088,7 @@ impl Session<'_> {
         decode(response, StatusCode::CREATED, error).await
     }
 
-    // verus-boundary 89d87019d41a69e09cec10d13668aaaea2c7e92503ad2be78d65ab0adb27b777 Reads and reconciles the managed GitHub webhook with the expected identity, configuration and event set.
+    // verus-boundary 14de3b6bb9374a91f1f04c0d4e46ac853ec366161b2341402598475ca7d86e3e Reads and reconciles the managed GitHub webhook with the expected identity, configuration and event set.
     pub(super) async fn ensure_workflow_hook(
         &self,
         repository: &Repository,
@@ -2109,16 +2109,19 @@ impl Session<'_> {
         let mut existing = None;
         for page in 1.. {
             const PAGE_SIZE: usize = 100;
-            let hooks: Vec<Hook> = read(
+            let code = FailureCode::WorkflowHookUnavailable;
+            let response = send(
                 self.reader
                     .github
                     .request(Method::GET, &path)
                     .bearer_auth(&token)
                     .query(&[("per_page", PAGE_SIZE), ("page", page)]),
-                StatusCode::OK,
-                FailureCode::WorkflowHookUnavailable,
+                code,
             )
             .await?;
+            let next = has_next_page(response.headers());
+            let hooks: Vec<Hook> = decode(response, StatusCode::OK, code).await?;
+            let next = next.ok_or(code)?;
             for hook in &hooks {
                 if hook.config.url.as_deref() == Some(url.as_str()) {
                     if existing.is_some() || !hook.managed(url) {
@@ -2127,7 +2130,7 @@ impl Session<'_> {
                     existing = Some(hook.id);
                 }
             }
-            if hooks.len() < PAGE_SIZE {
+            if !next {
                 break;
             }
         }
@@ -2191,6 +2194,25 @@ pub(super) fn valid_sha(sha: &str) -> bool {
             sha.as_bytes(),
             crate::repository_policy::IdentifierField::LowerHex,
         )
+}
+
+/// GitHub's REST pagination links contain a target and a quoted relation. The
+/// next request is built locally, so the link target never receives credentials.
+// verus-boundary 0785152f28c1e755dfedbe0987fc445f23285dfb4ddf24ad79180b7d100cbc48 Decodes GitHub REST Link headers into the presence of a next page.
+pub(crate) fn has_next_page(headers: &HeaderMap) -> Option<bool> {
+    let mut next = false;
+    for header in headers.get_all(reqwest::header::LINK) {
+        for link in header.to_str().ok()?.split(',') {
+            let (_, relation) = link.trim().strip_prefix('<')?.split_once('>')?;
+            let relation = relation.trim().strip_prefix(';')?.trim();
+            match relation {
+                "rel=\"next\"" => next = true,
+                "rel=\"first\"" | "rel=\"prev\"" | "rel=\"last\"" => {}
+                _ => return None,
+            }
+        }
+    }
+    Some(next)
 }
 
 // verus-boundary d9fb58f5c509cc309db85b03d54906de1cb821551ac82fc6181167ec592c5da1 Classifies a reqwest URL for tracing and delegates recognized GitHub resources to github_api_path.

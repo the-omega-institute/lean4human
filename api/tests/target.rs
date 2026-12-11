@@ -67,6 +67,7 @@ pub(crate) struct TargetMock {
     changed_readback_file: Option<&'static str>,
     preparation_contents_reads: usize,
     prepared_filemap_gets: usize,
+    initial_tree_gets: usize,
     changed_preparation_filemap: Option<bool>,
     bound_source_gets: usize,
     bound_source_batches: usize,
@@ -96,6 +97,7 @@ pub(crate) struct TargetMock {
     template_without_filemap: bool,
     filemap_removed: bool,
     obstructed_source: bool,
+    filemap_directory: bool,
     rebound: BTreeMap<String, Vec<u8>>,
     review_branch: String,
     review_main_advanced: bool,
@@ -955,6 +957,9 @@ impl TargetMock {
             assert_eq!(query, Some("recursive=1"));
             assert!(tree == PINNED_TREE || tree == BACKFILLED_TREE || tree == self.tree());
             let initial = tree == PINNED_TREE;
+            if initial {
+                self.initial_tree_gets += 1;
+            }
             let mut files = BTreeMap::from([
                 (MANUSCRIPT, ("100644", "blob")),
                 ("lean", ("040000", "tree")),
@@ -967,6 +972,9 @@ impl TargetMock {
             };
             if has_filemap {
                 files.insert(FILEMAP, ("100644", "blob"));
+            }
+            if self.filemap_directory {
+                files.insert(FILEMAP, ("040000", "tree"));
             }
             if self.obstructed_source {
                 files.insert(MANUSCRIPT, ("120000", "blob"));
@@ -1867,10 +1875,20 @@ async fn template_without_filemap_requires_the_pinned_tree_to_confirm_absence() 
         let mut mock = fixture.mock.lock().await;
         assert_eq!(mock.target.tokens, 0);
         mock.target.obstructed_source = false;
+        mock.target.filemap_directory = true;
+    }
+    let status = fixture.service().resume(fixture.id).await.unwrap();
+    assert_eq!(failure(&status), FailureCode::TargetWorkspaceConflict);
+    {
+        let mut mock = fixture.mock.lock().await;
+        assert_eq!(mock.target.tokens, 0);
+        mock.target.filemap_directory = false;
+        mock.target.initial_tree_gets = 0;
     }
     fixture.service().resume(fixture.id).await.unwrap();
     fixture.assert_waiting_target().await;
     let mock = fixture.mock.lock().await;
+    assert_eq!(mock.target.initial_tree_gets, 1);
     assert_eq!(mock.target.mutations, 1);
     assert!(!mock.target.rebound.contains_key(FILEMAP));
     assert!(mock.target.manuscript().starts_with("# Add zero\n"));
@@ -1880,6 +1898,10 @@ async fn template_without_filemap_requires_the_pinned_tree_to_confirm_absence() 
         .as_bytes()
         .ends_with(TEMPLATE_GUIDE));
     drop(mock);
+    // Recovery starts without the initial-tree observation from the earlier request.
+    fixture.service().resume(fixture.id).await.unwrap();
+    fixture.assert_waiting_target().await;
+    assert_eq!(fixture.mock.lock().await.target.initial_tree_gets, 2);
     fixture.finish(1).await;
 }
 

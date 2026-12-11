@@ -1308,16 +1308,37 @@ async fn publisher_rejects_proxy_credentials_that_do_not_prove_the_current_admin
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
 async fn proof_merge_reconciles_the_original_request_without_sending_it_twice() {
-    check_merge_recovery(false).await;
+    check_merge_recovery(false, None).await;
 }
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
 async fn concurrent_recovery_claims_an_aged_merge_lock_once() {
-    check_merge_recovery(true).await;
+    check_merge_recovery(true, None).await;
 }
 
-async fn check_merge_recovery(retry_aged_lock: bool) {
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum CommitReadCase {
+    SameCommit,
+    DifferentCommit,
+    WrongLandedTree,
+    WrongLandedParents,
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn proof_merge_reads_each_immutable_commit_once_and_verifies_landing() {
+    for case in [
+        CommitReadCase::SameCommit,
+        CommitReadCase::DifferentCommit,
+        CommitReadCase::WrongLandedTree,
+        CommitReadCase::WrongLandedParents,
+    ] {
+        check_merge_recovery(false, Some(case)).await;
+    }
+}
+
+async fn check_merge_recovery(retry_aged_lock: bool, case: Option<CommitReadCase>) {
     use mongodb::bson::{spec::BinarySubtype, Binary, Document};
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use tokio::sync::Barrier;
@@ -1334,9 +1355,16 @@ async fn check_merge_recovery(retry_aged_lock: bool) {
     let landed = Arc::new(AtomicBool::new(false));
     let writes = Arc::new(AtomicUsize::new(0));
     let pull_reads = Arc::new(AtomicUsize::new(0));
+    let object_reads = Arc::new(std::sync::Mutex::new(std::collections::BTreeMap::new()));
+    let landed_sha = if case == Some(CommitReadCase::SameCommit) {
+        TEST_MERGE
+    } else {
+        LANDED
+    };
     let read_barriers = Arc::new(std::sync::Mutex::new(Vec::<Arc<Barrier>>::new()));
     let provider = MockServer::start(Router::new().route("/keys", get(jwks)).fallback({
         let (landed, writes) = (landed.clone(), writes.clone());
+        let object_reads = object_reads.clone();
         let pull_reads = pull_reads.clone();
         let read_barriers = read_barriers.clone();
         move |request: axum::extract::Request| async move {
@@ -1394,6 +1422,10 @@ async fn check_merge_recovery(retry_aged_lock: bool) {
                 ).unwrap();
                 assert_eq!(input, json!({"sha":HEAD,"merge_method":"merge"}));
                 writes.fetch_add(1, Ordering::Relaxed);
+                if case.is_some() {
+                    landed.store(true, Ordering::Relaxed);
+                    return Json(json!({"merged": true, "sha": landed_sha})).into_response();
+                }
                 return StatusCode::BAD_GATEWAY.into_response();
             }
             assert_eq!(method, M::GET);
@@ -1405,6 +1437,9 @@ async fn check_merge_recovery(retry_aged_lock: bool) {
                 pull_reads.fetch_add(1, Ordering::Relaxed);
                 let barrier = read_barriers.lock().unwrap().pop();
                 if let Some(barrier) = barrier { barrier.wait().await; }
+            }
+            if relative.starts_with("/git/commits/") || relative.starts_with("/compare/") {
+                *object_reads.lock().unwrap().entry(relative.to_owned()).or_insert(0_usize) += 1;
             }
             let done = landed.load(Ordering::Relaxed);
             let proof_rules = [
@@ -1426,10 +1461,10 @@ async fn check_merge_recovery(retry_aged_lock: bool) {
             let main_only = json!({"ref_name":{"include":["refs/heads/main"],"exclude":[]}});
             let result = match relative {
                 "" => json!({"full_name":SLUG,"id":7,"default_branch":"main","private":false}),
-                "/branches/main" => json!({"name":"main","protected":true,"commit":{"sha":if done { LANDED } else { BASE }}}),
+                "/branches/main" => json!({"name":"main","protected":true,"commit":{"sha":if done { landed_sha } else { BASE }}}),
                 "/pulls/4" => json!({
                     "id":44,"number":4,"user":{"id":123},"state":if done { "closed" } else {"open"},
-                    "merged":done,"mergeable":!done,"merge_commit_sha":if done { LANDED } else { TEST_MERGE },
+                    "merged":done,"mergeable":!done,"merge_commit_sha":if done { landed_sha } else { TEST_MERGE },
                     "base":{"repo":{"id":7},"ref":"main","sha":BASE},
                     "head":{"repo":{"id":8},"ref":"proof","sha":HEAD}
                 }),
@@ -1447,9 +1482,21 @@ async fn check_merge_recovery(retry_aged_lock: bool) {
                     rules.push(update);
                     json!(rules)
                 }
-                path if path == format!("/git/commits/{HEAD}") => json!({"sha":HEAD,"tree":{"sha":TREE}}),
+                path if path == format!("/git/commits/{HEAD}") => {
+                    let mut head = json!({"sha":HEAD,"tree":{"sha":TREE}});
+                    match case {
+                        Some(CommitReadCase::SameCommit) => head["parents"] = json!([{"sha":BASE}]),
+                        Some(CommitReadCase::DifferentCommit) => head["parents"] = json!([{"sha":TREE}]),
+                        _ => {}
+                    }
+                    head
+                }
                 path if path == format!("/git/commits/{TEST_MERGE}") => json!({"sha":TEST_MERGE,"tree":{"sha":TREE},"parents":[{"sha":BASE},{"sha":HEAD}]}),
-                path if path == format!("/git/commits/{LANDED}") => json!({"sha":LANDED,"tree":{"sha":TREE},"parents":[{"sha":BASE},{"sha":HEAD}]}),
+                path if path == format!("/git/commits/{LANDED}") => json!({
+                    "sha":LANDED,
+                    "tree":{"sha":if case == Some(CommitReadCase::WrongLandedTree) { HEAD } else { TREE }},
+                    "parents":[{"sha":BASE},{"sha":if case == Some(CommitReadCase::WrongLandedParents) { TREE } else { HEAD }}]
+                }),
                 path if path == format!("/compare/{BASE}...{HEAD}") => json!({"base_commit":{"sha":BASE},"merge_base_commit":{"sha":BASE}}),
                 _ => panic!("unexpected endpoint {relative}"),
             };
@@ -1586,6 +1633,37 @@ async fn check_merge_recovery(retry_aged_lock: bool) {
         "verifiedReceipt.citation.receiptEvidence.inputDigest":DIGEST,
         "verifiedReceipt.citation.receiptEvidence.kernelLogSha256":DIGEST
     }}).await.unwrap();
+    if let Some(case) = case {
+        let expected = match case {
+            CommitReadCase::SameCommit | CommitReadCase::DifferentCommit => {
+                (StatusCode::OK, json!({"mergeCommitSha":landed_sha}))
+            }
+            CommitReadCase::WrongLandedTree | CommitReadCase::WrongLandedParents => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                json!({"error":"proof_merge_outcome_unknown"}),
+            ),
+        };
+        assert_eq!(send(2, None).await, expected, "{case:?}");
+        {
+            let reads = object_reads.lock().unwrap();
+            let count = |path: String| reads.get(&path).copied().unwrap_or_default();
+            assert_eq!(count(format!("/git/commits/{HEAD}")), 1, "{case:?}");
+            assert_eq!(count(format!("/git/commits/{TEST_MERGE}")), 1, "{case:?}");
+            let different = usize::from(case != CommitReadCase::SameCommit);
+            assert_eq!(
+                count(format!("/git/commits/{LANDED}")),
+                different,
+                "{case:?}"
+            );
+            assert_eq!(
+                count(format!("/compare/{BASE}...{HEAD}")),
+                different,
+                "{case:?}"
+            );
+        }
+        app.store.db.drop().await.unwrap();
+        return;
+    }
     assert_eq!(crate::proofs::process_pending(&app).await.unwrap(), 1);
     assert_eq!(writes.load(Ordering::Relaxed), 1);
     // Initial state, candidate recheck, guarded write precondition, then uncertain-write readback.
@@ -1634,6 +1712,7 @@ async fn check_merge_recovery(retry_aged_lock: bool) {
     } else {
         1
     };
+    object_reads.lock().unwrap().clear();
     landed.store(true, Ordering::Relaxed);
     inbox
         .update_one(
@@ -1643,6 +1722,11 @@ async fn check_merge_recovery(retry_aged_lock: bool) {
         .await
         .unwrap();
     assert_eq!(crate::proofs::process_pending(&app).await.unwrap(), 1);
+    {
+        let reads = object_reads.lock().unwrap();
+        assert_eq!(reads.get(&format!("/git/commits/{HEAD}")), Some(&1));
+        assert_eq!(reads.get(&format!("/git/commits/{LANDED}")), Some(&1));
+    }
     let recovered = inbox.find_one(winner).await.unwrap().unwrap();
     assert_eq!(recovered.get_str("mergeCommitSha").unwrap(), LANDED);
     assert_eq!(recovered.get_str("mergeStatus").unwrap(), "success");

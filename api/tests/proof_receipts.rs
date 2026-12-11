@@ -153,6 +153,107 @@ fn registration() -> Registration {
     Registration::read(&registration_document()).unwrap()
 }
 
+#[tokio::test]
+async fn closure_reads_all_pages_then_checks_only_unresolved_pulls() {
+    use crate::provisioning::tests::github_at;
+    use axum::{extract::Request as HttpRequest, response::IntoResponse, Json, Router};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let github = github_at(
+        format!("http://{}/", listener.local_addr().unwrap())
+            .parse()
+            .unwrap(),
+    );
+    let calls = Arc::new(Mutex::new(Vec::<String>::new()));
+    let broken_link = Arc::new(AtomicBool::new(false));
+    let provider = Router::new().fallback({
+        let calls = calls.clone();
+        let broken_link = broken_link.clone();
+        move |request: HttpRequest| {
+            let calls = calls.clone();
+            let broken_link = broken_link.clone();
+            async move {
+                let path = request.uri().path();
+                if path == "/app/installations/20/access_tokens" {
+                    return (StatusCode::CREATED, Json(json!({"token":"fixture"}))).into_response();
+                }
+                let suffix = path.strip_prefix(&format!("/repos/{SLUG}/")).unwrap();
+                let pull = |number: u64, author: u64| json!({
+                    "number":number, "state":"open", "base":{"ref":"main", "sha":BASE, "repo":{"id":REPOSITORY}},
+                    "user":{"id":author, "login":"contributor"}
+                });
+                if suffix == "pulls" {
+                    let params = url::form_urlencoded::parse(request.uri().query().unwrap().as_bytes())
+                        .into_owned().collect::<std::collections::HashMap<_, _>>();
+                    assert_eq!(params["per_page"], "100");
+                    let page = params["page"].parse::<u64>().unwrap();
+                    calls.lock().unwrap().push(format!("list {page}"));
+                    let (start, mut link) = match page {
+                        1 => (1, "</pulls?page=2>; rel=\"next\""),
+                        2 => (101, "</pulls?page=1>; rel=\"prev\""),
+                        _ => panic!("unexpected PR page {page}")
+                    };
+                    if page == 2 && broken_link.load(Ordering::SeqCst) {
+                        link = "incomplete";
+                    }
+                    let rows: Vec<_> = (start..start + 100).map(|number| match number {
+                        2 => json!({"number":2}),
+                        3 => {
+                            let mut other_repo = pull(3, 234);
+                            other_repo["base"]["repo"]["id"] = json!(REPOSITORY + 1);
+                            other_repo
+                        }
+                        101 => pull(101, 999),
+                        _ => pull(number, 234),
+                    }).collect();
+                    return ([("link", link)], Json(rows)).into_response();
+                }
+                let method = request.method().as_str();
+                calls.lock().unwrap().push(format!("{method} {suffix}"));
+                let value = match (method, suffix) {
+                    ("GET", "pulls/2") => pull(2, 234),
+                    ("GET", "pulls/3") => pull(3, 234),
+                    ("GET", "pulls/101") => pull(101, 999),
+                    ("GET", "collaborators/contributor/permission") =>
+                        json!({"permission":"read", "user":{"id":999}}),
+                    ("PATCH", "pulls/101") => json!({"number":101, "state":"closed", "base":{"repo":{"id":REPOSITORY}}}),
+                    _ => panic!("unexpected {method} {suffix}"),
+                };
+                Json(value).into_response()
+            }
+        }
+    });
+    let server = tokio::spawn(async move { axum::serve(listener, provider).await });
+    let access = github.proof_access("20", REPOSITORY).await.unwrap();
+    let registration = registration();
+    let run = || registration.close_ineligible_pulls(&access, SLUG, REPOSITORY, "234", None);
+    run().await.unwrap();
+    assert_eq!(
+        *calls.lock().unwrap(),
+        [
+            "list 1",
+            "list 2",
+            "GET pulls/2",
+            "GET pulls/3",
+            "GET pulls/101",
+            "GET collaborators/contributor/permission",
+            "PATCH pulls/101",
+        ]
+    );
+    calls.lock().unwrap().clear();
+    broken_link.store(true, Ordering::SeqCst);
+    assert_eq!(run().await.unwrap_err(), "invalid_github_response");
+    assert_eq!(*calls.lock().unwrap(), ["list 1", "list 2"]);
+    calls.lock().unwrap().clear();
+    registration
+        .close_ineligible_pulls(&access, SLUG, REPOSITORY, "234", Some(&[2]))
+        .await
+        .unwrap();
+    assert_eq!(*calls.lock().unwrap(), ["GET pulls/2"]);
+    server.abort();
+    assert!(server.await.unwrap_err().is_cancelled());
+}
+
 fn attempt(registration: &Registration) -> Attempt<'_> {
     Attempt {
         registration,

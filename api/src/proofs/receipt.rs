@@ -769,7 +769,7 @@ impl Attempt<'_> {
         Ok(())
     }
 
-    // verus-boundary c8c10b2f46d01a06218e94902cc4c6b39152f7c3608222c00dae64edf3c6fea5 Writes the merge-evidence status to GitHub for this exact run and commit.
+    // verus-boundary 7d6050bbb6cbca7e784fc912d83f388c3d3f265a380f0807529a31640e2f6a10 Writes the merge-evidence status to GitHub for this exact run and commit.
     pub async fn publish_merge_status(
         &self,
         app: &App,
@@ -787,7 +787,8 @@ impl Attempt<'_> {
                 &pull,
                 citation.get_str("verdict").ok() == Some(POLICY_UPGRADE),
             )
-            .await?;
+            .await?
+            .sha;
         if previously_approved == Some(merge.as_str()) {
             return Ok(merge);
         }
@@ -813,7 +814,7 @@ impl Attempt<'_> {
                     "merge_status_unavailable"
                 }
             })?;
-        Ok(merge.to_owned())
+        Ok(merge)
     }
 
     // verus-boundary a85be99eea57b85d640aae386c23da06a900e584863a93c12b92dee4c8a43416 Decodes a MongoDB topic citation and validates its pull, head and base identifiers.
@@ -852,7 +853,7 @@ impl Attempt<'_> {
         })
     }
 
-    // verus-boundary 20fe59a6f245a3d0fa4994409ebb808c8f051abdb0e136541fd918c985648670 Reads the current pull, main ref and candidate commit from GitHub and validates their checked tree.
+    // verus-boundary 79ddadd11ef7a68f13dfda5a659210c123d8b3b9ce53308ed12e7098a44f1694 Reads the current pull, main ref and candidate commit from GitHub and validates their checked tree.
     pub(super) async fn current_merge_candidate(
         &self,
         app: &App,
@@ -860,7 +861,7 @@ impl Attempt<'_> {
         evidence: &MergeEvidence,
         pull: &CanonicalPull,
         policy_upgrade: bool,
-    ) -> Verification<String> {
+    ) -> Verification<CheckedMerge> {
         let MergeEvidence {
             topic,
             number,
@@ -874,21 +875,28 @@ impl Attempt<'_> {
             return Err("merge_candidate_mismatch");
         }
         let prefix = format!("repos/{}", self.slug);
-        let (candidate, head_commit, comparison) = tokio::try_join!(
+        let (candidate, head_commit) = tokio::try_join!(
             json::<Value>(access.request(Method::GET, &format!("{prefix}/git/commits/{merge}"))),
             json::<Value>(access.request(Method::GET, &format!("{prefix}/git/commits/{head}"))),
-            json::<Value>(access.request(
-                Method::GET,
-                &format!("{prefix}/compare/{base}...{head}?per_page=1")
-            )),
         )?;
         check_candidate(&candidate, &head_commit, base, head, merge)?;
-        // Mathesis checks the merge-base-to-head tree delta. Confirm that the
-        // current protected base is that merge base and that the checked tree would land.
-        if comparison["base_commit"]["sha"] != base
-            || comparison["merge_base_commit"]["sha"] != base
-        {
-            return Err("merge_head_behind_base");
+        // A parent edge on the authenticated head proves ancestry. Otherwise
+        // use GitHub's merge-base decision for indirect or missing history.
+        let parents = head_commit["parents"].as_array();
+        if !policy::direct_merge_ancestry(
+            head_commit["sha"] == head,
+            parents.is_some_and(|rows| rows.iter().any(|parent| parent["sha"] == base)),
+        ) {
+            let comparison: Value = json(access.request(
+                Method::GET,
+                &format!("{prefix}/compare/{base}...{head}?per_page=1"),
+            ))
+            .await?;
+            if comparison["base_commit"]["sha"] != base
+                || comparison["merge_base_commit"]["sha"] != base
+            {
+                return Err("merge_head_behind_base");
+            }
         }
         let (main, current) = tokio::try_join!(
             protected_main(access, self.slug, self.repository),
@@ -903,15 +911,21 @@ impl Attempt<'_> {
         if current.test_merge_sha()? != merge {
             return Err("merge_candidate_pending");
         }
-        Ok(merge.to_owned())
+        Ok(CheckedMerge {
+            sha: merge.to_owned(),
+            repository: self.repository,
+            candidate,
+            head: head_commit,
+        })
     }
 
-    // verus-boundary c1bd5a7af2cc54b58c416276c41064cab466e112c8070b48026014da15d62376 Retrieves GitHub merge and ancestry records and checks the candidate against the captured base and head.
+    // verus-boundary 382007816da74d432ed5ad71bc3c07cad0c8a5aedceaf2b7555596532f6f22b7 Retrieves GitHub merge and ancestry records and checks the candidate against the captured base and head.
     pub(super) async fn landed_merge(
         &self,
         access: &ProofAccess<'_>,
         evidence: &MergeEvidence,
         canonical: &CanonicalPull,
+        checked: Option<CheckedMerge>,
     ) -> Verification<Option<String>> {
         if canonical.merged != Some(true) {
             return Ok(None);
@@ -932,12 +946,25 @@ impl Attempt<'_> {
             return Err("merge_candidate_mismatch");
         }
         let prefix = format!("repos/{}", self.slug);
+        let observed_repository = checked.as_ref().map(|commits| commits.repository);
+        let (candidate, head) = checked.map_or((None, None), |commits| {
+            (Some(commits.candidate), Some(commits.head))
+        });
+        let read_commit = async |revision: &str, saved: Option<Value>| -> Verification<Value> {
+            if let Some(commit) = saved.filter(|commit| {
+                policy::reuse_merge_commit(
+                    self.repository,
+                    observed_repository,
+                    commit["sha"] == revision,
+                )
+            }) {
+                return Ok(commit);
+            }
+            json(access.request(Method::GET, &format!("{prefix}/git/commits/{revision}"))).await
+        };
         let (commit, head, main) = tokio::try_join!(
-            json::<Value>(access.request(Method::GET, &format!("{prefix}/git/commits/{landed}"))),
-            json::<Value>(access.request(
-                Method::GET,
-                &format!("{prefix}/git/commits/{}", evidence.head)
-            )),
+            read_commit(landed, candidate),
+            read_commit(&evidence.head, head),
             protected_main(access, self.slug, self.repository),
         )?;
         check_candidate(&commit, &head, &evidence.base, &evidence.head, landed)?;
@@ -1059,7 +1086,7 @@ pub(super) async fn protected_main(
 }
 
 impl Registration {
-    // verus-boundary 5cfdca216e81ec2ee77b1401423167c3ce52e51d5cb6fddbbe34733d6176a968 Collects GitHub pull numbers before making conditional closure requests to avoid pagination shifts.
+    // verus-boundary d2c05a23a70be20342bbfa69b0b392293bce664e12bf88f3d00e5449cfeb3380 Collects unresolved GitHub pull numbers across all pages using listed_owner_pull before requesting live details or closure.
     pub(super) async fn close_ineligible_pulls(
         &self,
         access: &ProofAccess<'_>,
@@ -1073,27 +1100,50 @@ impl Registration {
         if let Some(selected) = selected {
             numbers.extend_from_slice(selected);
         } else {
+            #[derive(Deserialize)]
+            struct ListedPull {
+                number: u64,
+                #[serde(default)]
+                state: Value,
+                #[serde(default)]
+                base: Value,
+                #[serde(default)]
+                user: Value,
+            }
+            // An owner match requires the repository, ref and author from the same list entry.
+            let owner_id = owner
+                .parse::<u64>()
+                .ok()
+                .filter(|id| id.to_string() == owner)
+                .unwrap_or(0);
             // Finish pagination before closing anything so our writes cannot shift a page.
             for page in 1_u64.. {
-                #[derive(Deserialize)]
-                struct Entry {
-                    number: u64,
+                let request = access
+                    .request(Method::GET, &path)
+                    .query(&[
+                        ("state", "open"),
+                        ("base", "main"),
+                        ("sort", "created"),
+                        ("direction", "asc"),
+                    ])
+                    .query(&[("per_page", 100), ("page", page)]);
+                let response =
+                    provider_response(request, StatusCode::OK, "github_unavailable").await?;
+                let next =
+                    github::has_next_page(response.headers()).ok_or("invalid_github_response")?;
+                let pulls: Vec<ListedPull> = json_body(response).await?;
+                for pull in pulls {
+                    if !policy::listed_owner_pull(
+                        pull.number,
+                        pull.base["repo"]["id"].as_u64() == Some(repository),
+                        pull.state == "open" && pull.base["ref"] == "main",
+                        pull.user["id"].as_u64().unwrap_or(0),
+                        owner_id,
+                    ) {
+                        numbers.push(pull.number);
+                    }
                 }
-                let pulls: Vec<Entry> = json(
-                    access
-                        .request(Method::GET, &path)
-                        .query(&[
-                            ("state", "open"),
-                            ("base", "main"),
-                            ("sort", "created"),
-                            ("direction", "asc"),
-                        ])
-                        .query(&[("per_page", 100), ("page", page)]),
-                )
-                .await?;
-                let last = pulls.len() < 100;
-                numbers.extend(pulls.into_iter().map(|p| p.number));
-                if last {
+                if !next {
                     break;
                 }
             }
@@ -1671,6 +1721,14 @@ async fn raw_file(
     bounded(response, MAX_JSON).await
 }
 
+/// Immutable Git objects from preflight, owned by this merge invocation.
+pub(super) struct CheckedMerge {
+    sha: String,
+    repository: u64,
+    candidate: Value,
+    head: Value,
+}
+
 pub(super) struct MergeEvidence {
     topic: TopicProof,
     pub number: u64,
@@ -2068,9 +2126,14 @@ pub(super) fn stamp(value: Option<&str>) -> Option<OffsetDateTime> {
     OffsetDateTime::parse(value?, &Rfc3339).ok()
 }
 
-// verus-boundary 9381cd4bf33a7fcaab123d71a64c387e8d0b38bb92f8d822eff32b067b9986da Fetches an HTTP 200 response and deserializes the requested GitHub response type.
+// verus-boundary c6a9e0a5f427515b44224f631145da7bbf573e6ea29645a6d1635e99d0215a9c Fetches an HTTP 200 response and deserializes the requested GitHub response type.
 async fn json<T: DeserializeOwned>(request: RequestBuilder) -> Verification<T> {
     let response = provider_response(request, StatusCode::OK, "github_unavailable").await?;
+    json_body(response).await
+}
+
+// verus-boundary f6db0739029a2339c48069e8c7ba6d8e7c3cf7bb71a35f39cc3e347f4a359f9c Decodes the provider response body through the shared JSON diagnostics.
+async fn json_body<T: DeserializeOwned>(response: reqwest::Response) -> Verification<T> {
     let diagnostic = ResponseDiagnostics::new(FailureCode::TargetReadUnavailable, &response);
     let (value, _) = decode_provider_json(response, &diagnostic, None).await?;
     Ok(value)

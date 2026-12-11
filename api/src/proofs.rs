@@ -1692,7 +1692,7 @@ fn replayable_merge_lock(
     .then_some(id)
 }
 
-// verus-boundary 8c2698b04a7ffacbc010cee55857f898a9f8035d81133de726ea6e9becd53db8 Acquires a MongoDB merge lock, checks protected GitHub state, sends the guarded merge and records its observed landing.
+// verus-boundary 2ad1af97303aa0bd407280a8095ff5190e08d4574b95e5fc40c8d544834b9c65 Acquires a MongoDB merge lock, checks protected GitHub state, sends the guarded merge and records its observed landing.
 async fn land_verified_attempt(
     app: &App,
     attempt: &receipt::Attempt<'_>,
@@ -1747,7 +1747,7 @@ async fn land_verified_attempt(
         .await
         .map_err(readback_error)?;
     let landed = attempt
-        .landed_merge(access, &evidence, &pull)
+        .landed_merge(access, &evidence, &pull, None)
         .await
         .map_err(readback_error)?;
     let lock_matches = active.is_some_and(|lock| {
@@ -1797,7 +1797,7 @@ async fn land_verified_attempt(
     };
     // Complete provider preflight before claiming the one outstanding merge write.
     // The strict base rule and the head SHA on the PUT still bind the prepared request.
-    attempt
+    let checked = attempt
         .current_merge_candidate(
             app,
             access,
@@ -1877,7 +1877,7 @@ async fn land_verified_attempt(
         .await
         .map_err(|_| MERGE_UNKNOWN)?;
     let merge_commit_sha = attempt
-        .landed_merge(access, &evidence, &final_pull)
+        .landed_merge(access, &evidence, &final_pull, Some(checked))
         .await
         .map_err(|_| MERGE_UNKNOWN)?
         .ok_or_else(|| rejection.map_or(MERGE_UNKNOWN, merge_check_error))?;

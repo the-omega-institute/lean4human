@@ -1291,6 +1291,17 @@ pub(crate) fn regular_blob(already_found: bool, blob: bool, regular: bool) -> bo
     !already_found && blob && regular
 }
 
+/// A missing current FILEMAP must also be absent from the verified initial tree.
+#[cfg_attr(verus_keep_ghost, verus_spec(read => ensures
+    read == (!at_initial_tree && !initial_absence_confirmed),
+))]
+pub(crate) fn initial_filemap_read_required(
+    at_initial_tree: bool,
+    initial_absence_confirmed: bool,
+) -> bool {
+    !at_initial_tree && !initial_absence_confirmed
+}
+
 /// Whether preparing this path needs a write. Only the original manuscript may be replaced.
 #[cfg_attr(verus_keep_ghost, verus_spec(write => ensures
     write == if !present { Some(true) } else if expected { Some(false) }
