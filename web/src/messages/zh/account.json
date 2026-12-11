@@ -87,7 +87,7 @@
   "serviceUnavailable": "NyxID 暂时无法为当前账号打开本站的服务配置。请核对目录登记和连接权限。",
   "hostedSignInRequired": "此部署需要启用 nyxid.ai 网页登录，用户才能从这里添加个人连接。",
   "cliTitle": "用终端助手接入",
-  "personalPaperDescription": "通过下方「用终端助手接入」将本站添加到你的个人 NyxID，可用普通账号投稿和核验论文。",
+  "personalPaperDescription": "用 NyxID CLI 0.79.1 或更高版本配置个人连接，即可用普通账号投稿和核验论文。下方的终端提示词会引导你开启 JWT 身份传递并验证本人身份。",
   "centerHint": "GitHub 身份与你的已验证发现",
   "serviceHint": "服务连接与 Agent Key 授权",
   "signedInAs": "当前登录账号",
@@ -187,7 +187,7 @@
   "disclosurePolicy": "对于经核实的恶意作弊，社区保留依规封禁等一切处置权利。",
   "cliCatalog": "将我的 NyxID 账号接入 {origin} 的目录服务 {slug}（{id}）。",
   "cliShared": "将我的 NyxID 账号接入 {origin} 的共享服务 {id} 或公开 API。",
-  "cliPapers": "为我的 NyxID 账号接入 {origin} 的论文投稿和核验服务。",
+  "cliPapers": "用 NyxID CLI 0.79.1 或更高版本为我的个人连接开启 JWT 身份传递，将受众设为 {origin}，配置 account:read 委托并关闭访问令牌转发，再通过 /api/v1/me 核对我的身份和连接 ID。",
   "cliPublic": "将我的 NyxID 账号接入 {origin} 的公开 API。",
   "cliSkill": "接入技能"
 }
