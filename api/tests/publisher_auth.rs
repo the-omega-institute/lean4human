@@ -259,7 +259,12 @@ async fn organization_service_account_grant_and_revocation() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(error["error"], "agent_disclosure_required");
     let mut content = fixture("Displacement");
-    content["tags"] = json!([form_tag("other")]);
+    let answer_target = include_str!("fixtures/mathesis/displacement-answer.lean");
+    content["leanStatement"] = json!(answer_target);
+    content["tags"] = json!([form_tag("open-question")]);
+    content["targetRegistration"]["kind"] = json!("open-question");
+    content["statement"] = json!("Give the displacement function at every natural time for each integer velocity, starting at zero and adding the velocity each tick.");
+    content["translations"]["zh"]["statement"] = json!("起点为零，每个时刻增加相同的整数速度。求任意自然数时刻的位移函数。");
     content["statementSlug"] = json!("Displacement");
     let mut direct = machine.clone();
     direct.insert(
@@ -669,6 +674,10 @@ async fn organization_service_account_grant_and_revocation() {
     let problems = app.store.problems().await.unwrap();
     let filter = doc! {"_id": ObjectId::parse_str(draft_id).unwrap()};
     let stored = problems.find_one(filter.clone()).await.unwrap().unwrap();
+    assert_eq!(published["content"]["leanStatement"], answer_target);
+    let frozen = stored.get_document("frozen").unwrap();
+    assert_eq!(frozen.get_str("leanStatement").unwrap(), answer_target);
+    assert_eq!(frozen.get_str("leanInputKind").unwrap(), "file");
     assert_eq!(stored.get_str("publishedBy").unwrap(), SERVICE_SUBJECT);
     assert_eq!(stored.get_i64("publishedRevision").unwrap(), revision);
     assert_eq!(

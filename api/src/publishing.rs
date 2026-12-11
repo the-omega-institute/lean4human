@@ -2079,9 +2079,9 @@ fn publication(
     Ok((slug, publication))
 }
 
-// verus-boundary bff7ef9ac29d2877e0b8b745f063bed52a2575c39726cfbd0cfb7177ff406758 Runs the pinned Mathesis validator on the bytes destined for GitHub and returns its diagnostic at the caller's field.
+// verus-boundary ef7f5f56eefc56e8e74b482fd498a5c1a29654da971898fe3ae5e3087c5f054e Runs the pinned Mathesis paper-target validator on the frozen bytes destined for GitHub and forwards its diagnostic.
 fn validate_frozen_target(frozen: &Frozen, path: &str) -> std::result::Result<(), JsonError> {
-    if let Err(diagnostic) = mathesis_verifier::validate_target(&provisioning::lean_file(frozen)) {
+    if let Err(diagnostic) = mathesis_verifier::validate_paper_target(&provisioning::lean_file(frozen)) {
         return Err((
             StatusCode::BAD_REQUEST,
             Json(json!({"error": "invalid_lean_target", "path": path, "diagnostic": diagnostic})),
