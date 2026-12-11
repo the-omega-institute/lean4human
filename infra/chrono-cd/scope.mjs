@@ -26,7 +26,7 @@ export function scopeInputs(options, baseline, listings) {
       // updateSpec verifies the live image package and strips CD's read-only observations.
       owned[names[index]] = serviceUpdate(target, kind, target.imagePrefix + '-' + kind);
     }
-    spec = updateSpec(baseline, owned, target.prefix + '-api');
+    spec = updateSpec(baseline, owned);
   } else {
     const digests = {};
     for (const kind of ['web', 'api']) {
