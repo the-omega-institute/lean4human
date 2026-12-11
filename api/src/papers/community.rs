@@ -178,7 +178,7 @@ struct ReviewedFindings {
     credits: Vec<String>,
 }
 
-// verus-boundary 637e4e686391ab93cd717f1109bb8e274cfde7d45fa0dfddda60780ff76201a8 Matches responses against stored round-scoped IDs, decodes evidence and material ownership, and assembles the BSON records for the verified ballot.
+// verus-boundary 0103f69962eb45cd37b38f621a1ca3630f8290c7f535264290ed6c18fb37ca33 Matches responses against stored round-scoped IDs, decodes evidence and material ownership, and assembles the BSON records for the verified ballot.
 fn review_findings(
     row: &Document,
     report: &PaperReport,
@@ -201,7 +201,7 @@ fn review_findings(
         if !digest_matches {
             return Err(BAD);
         }
-        approves(report, row, reviewer, digest_matches)?
+        approves(true, report, row, reviewer, digest_matches)?
     };
     let mut replies = BTreeMap::new();
     for reply in &report.responses {
@@ -289,7 +289,7 @@ fn review_findings(
 }
 
 #[utoipa::path(post,path="/api/v1/papers/reviews",operation_id="reviewPaperInventory",request_body=PaperReport,security(("NyxIDProxy"=[])),responses((status=200,description="Assigned report recorded. Answer every assigned pending finding by ID on findings-v1 rounds. Earlier rounds use objectionResponse."),(status=409,description="Expired, changed or unassigned round")))]
-// verus-boundary 54ccbabdec23ada781d1cabc9905f6f36bffc991b8e626c15815a691db0a613c Authenticates a signed review, applies the verified ballot history, eligibility, budget and decision rules and atomically writes the result to MongoDB.
+// verus-boundary 81764adb49d10bc0e97ee582422b163996ef9d91713b38c8afb406cc9cc30d4f Authenticates a signed review, applies the verified ballot history, eligibility, budget and decision rules and atomically writes the result to MongoDB.
 async fn review(
     State(a): State<App>,
     h: HeaderMap,
@@ -385,7 +385,7 @@ async fn review(
             .transpose()?;
         let yes = match &findings {
             Some(review) => matches!(review.ballot, workflow::FindingBallot::Support),
-            None => approves(&report, &row, &key, digest_matches || conflict)?,
+            None => approves(false, &report, &row, &key, digest_matches || conflict)?,
         };
         if conflict {
             if matches!(
