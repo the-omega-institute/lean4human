@@ -465,12 +465,15 @@ async fn main() -> std::process::ExitCode {
 }
 
 /// Offline repair uses the same database settings and evidence rules as the live writers.
-// verus-boundary e0b1dfefcf5b8aae84df09cfdb186b197c8c563c7a7a7fa4c9c55a550cf0ddf8 Opens the configured MongoDB, invokes the selected repair operation and reports the matched document or database error.
+// verus-boundary 600becaf250c2737b76d6d5cd50aa28050335d128030527c024d06b6d0dd68f7 Opens the configured MongoDB, invokes the selected repair operation and reports the matched document or database error.
 async fn rebuild_evidence(id: Option<&str>) -> std::result::Result<(), &'static str> {
     let store = store::Store::new(&env::vars().collect())
         .await
         .map_err(|_| "open_database")?;
     store.initialize_catalog_indexes().await.map_err(|e| e.1)?;
+    papers::work_sources::reconcile(&store, true, id)
+        .await
+        .map_err(|e| e.1)?;
     match id {
         Some(id) => {
             if !problems::public_evidence::rebuild_one(&store, id)
