@@ -5,9 +5,8 @@ import { deploymentTarget, imageSpecs, manifestDigests } from './release.mjs';
 import { appIdentity, integer, policy } from './policy.mjs';
 
 const proxy = 'https://api.nyxid.ai/api/v1/proxy/s/chrono-cd/';
-// Give the cluster one propagation window before the single status read. A slow rollout
-// remains pending and can be verified by rerunning this same release artifact.
-const rolloutDelay = 60_000;
+// Use the eight-minute rollout observation window published by chrono-cd.
+const rolloutDelay = 480_000;
 
 function checkIdentity(view, options) {
   if (!appIdentity(view, options)) {
@@ -80,6 +79,58 @@ export async function deploy(options, manifest, {
   const services = imageSpecs(target, manifestDigests(target, manifest)).update.services;
   if (!options.key) throw new Error('Missing CHRONO_CD_API_KEY');
 
+  const verifyOnly = options.verifyGeneration !== undefined;
+  const expectedGeneration = Number(options.verifyGeneration);
+  if (verifyOnly && (!Number.isSafeInteger(expectedGeneration) || expectedGeneration < 1 ||
+      String(expectedGeneration) !== options.verifyGeneration)) {
+    throw new Error('CD_VERIFY_GENERATION must be a positive decimal safe integer');
+  }
+
+  async function roll(current, desired, spec, wait) {
+    let applied = current;
+    if (!verifyOnly) {
+      const matches = current ? Object.entries(desired).map(([name, { image, env, replicas }]) => {
+        const live = current.spec.services[name];
+        return live.image === image && fixedReplicasMatch(live, replicas) && organizationMatches(live, env);
+      }) : [];
+      if (policy.apply(Boolean(current), matches[0] ?? false, matches[1] ?? true)) {
+        const generation = current?.generation ?? 0;
+        applied = await call(target.paths.app, { method: 'PUT', body: spec, generation });
+        checkIdentity(applied, options);
+        if (!policy.next_generation(integer(generation), integer(applied.generation))) throw new Error('The PUT response returned an unexpected generation for this update');
+        report('chrono-cd accepted generation ' + applied.generation + '. Deployment verification starts in ' + wait / 60_000 + ' minutes.');
+        await pause(wait);
+      }
+    }
+    report('Reading cluster status at ' + target.paths.status + ', generation ' + applied.generation);
+    const status = await call(target.paths.status);
+    const actual = await call(target.paths.app);
+    checkIdentity(actual, options);
+    if (!policy.same_rollout(integer(applied.generation), integer(actual.generation), actual.owner === applied.owner)) {
+      throw new Error('The target app changed during deployment verification');
+    }
+    for (const [name, { image, env, replicas }] of Object.entries(desired)) {
+      const live = actual.spec?.services?.[name];
+      if (!fixedReplicasMatch(live, replicas)) throw new Error(name + ' live replicas differ from the requested count');
+      if (!organizationMatches(live, env)) {
+        throw new Error(name + ' 的 NYXID_ORG_ID 与部署组织不符');
+      }
+      if (!policy.live_image(live?.image === image, live?.image_digest === image.split('@')[1])) {
+        throw new Error(name + ' has a live image reference or digest that differs from this build');
+      }
+    }
+    if (status?.phase === 'progressing') {
+      const pending = new Error('Deployment pending for generation ' + actual.generation +
+        '. Keep this run’s app.json. After a completion signal, verify the original artifact with ' +
+        'CD_VERIFY_GENERATION=' + actual.generation + ' node infra/chrono-cd/deploy.mjs app.json');
+      pending.code = 'ROLLOUT_PENDING';
+      pending.generation = actual.generation;
+      throw pending;
+    }
+    verifyStatus(status, desired);
+    return { actual, status };
+  }
+
   async function call(path, { method = 'GET', body, generation, allowMissing = false } = {}) {
     const headers = { 'X-API-Key': options.key, 'Accept': 'application/json' };
     if (body) {
@@ -99,43 +150,17 @@ export async function deploy(options, manifest, {
     return response.json();
   }
 
-  const current = await call(target.paths.app, { allowMissing: true });
+  let current = await call(target.paths.app, { allowMissing: !verifyOnly });
+  if (verifyOnly && current?.generation !== expectedGeneration) {
+    throw new Error('The target app changed since generation ' + expectedGeneration + ' was accepted');
+  }
+  let wait = rolloutDelay;
   let spec = manifest;
   if (current) {
     checkIdentity(current, options);
     spec = updateSpec(current, services);
   }
-  const matches = current ? Object.entries(services).map(([name, { image, env, replicas }]) => {
-    const live = current.spec.services[name];
-    return live.image === image && fixedReplicasMatch(live, replicas) && organizationMatches(live, env);
-  }) : [false, false];
-  let applied = current;
-  if (policy.apply(Boolean(current), matches[0], matches[1])) {
-    const generation = current?.generation ?? 0;
-    applied = await call(target.paths.app, { method: 'PUT', body: spec, generation });
-    checkIdentity(applied, options);
-    if (!policy.next_generation(integer(generation), integer(applied.generation))) throw new Error('The PUT response returned an unexpected generation for this update');
-    report('chrono-cd accepted generation ' + applied.generation + '. Deployment verification starts in 60 seconds.');
-    await pause(rolloutDelay);
-  }
-  report('Reading cluster status at ' + target.paths.status + ', generation ' + applied.generation);
-  const status = await call(target.paths.status);
-  verifyStatus(status, services);
-  const actual = await call(target.paths.app);
-  checkIdentity(actual, options);
-  if (!policy.same_rollout(integer(applied.generation), integer(actual.generation), actual.owner === applied.owner)) {
-    throw new Error('The target app changed during deployment verification');
-  }
-  for (const [name, { image, env, replicas }] of Object.entries(services)) {
-    const live = actual.spec?.services?.[name];
-    if (!fixedReplicasMatch(live, replicas)) throw new Error(name + ' live replicas differ from the requested count');
-    if (!organizationMatches(live, env)) {
-      throw new Error(name + ' 的 NYXID_ORG_ID 与部署组织不符');
-    }
-    if (!policy.live_image(live?.image === image, live?.image_digest === image.split('@')[1])) {
-      throw new Error(name + ' has a live image reference or digest that differs from this build');
-    }
-  }
+  const { actual, status } = await roll(current, services, spec, wait);
   const url = new URL(actual.url);
   if (url.protocol !== 'https:') throw new Error('chrono-cd returned an invalid app URL');
   return { project: actual.project, app: actual.name, generation: actual.generation,
@@ -147,7 +172,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const env = process.env;
     const result = await deploy({
       repository: env.GITHUB_REPOSITORY, project: env.CD_PROJECT, app: env.CD_APP,
-      org: env.CD_ORG, key: env.CHRONO_CD_API_KEY,
+      org: env.CD_ORG, key: env.CHRONO_CD_API_KEY, verifyGeneration: env.CD_VERIFY_GENERATION,
     }, JSON.parse(readFileSync(process.argv[2], 'utf8')), { report: console.log });
     console.log(JSON.stringify(result));
     if (env.GITHUB_OUTPUT) appendFileSync(env.GITHUB_OUTPUT, 'url=' + result.url + '\ngeneration=' + result.generation + '\n');
@@ -156,6 +181,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
         result.generation + ' · revision ' + result.revision + '\n');
   } catch (error) {
     console.error(error.message);
-    process.exitCode = 1;
+    process.exitCode = error.code === 'ROLLOUT_PENDING' ? 75 : 1;
   }
 }
