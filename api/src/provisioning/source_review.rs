@@ -32,6 +32,7 @@ pub(crate) struct FailedReviewEvidence {
 
 const PROPOSAL: &str = "lean/preparation/proposition/proposal.json";
 const AUDIT: &str = "lean/preparation/proposition/audit.json";
+const REVIEW_HEAD_FILES: [&str; 4] = [PROPOSAL, AUDIT, TARGET_LEAN, REGISTRY];
 
 // The first proof arrives after admission. Its two supported paths must be
 // registered in the base tree before the contributor creates any Lean files.
@@ -258,7 +259,7 @@ pub(in crate::provisioning) enum ReviewDelivery {
 }
 
 /// A wait is created only after the source PR contains the bound registry at the checked head.
-// verus-boundary f4cd3e84d59f3612ea2416884787fc82dfe2180b323df6e42d15ac86173ec84c Reuses the authorized base file for the same repository and commit. Validates the PR creation receipt or recovered detail, reconciles Git refs, review files and jobs for a guarded merge, and supplies GitHub PR readback to source_review_merge_readback on 405.
+// verus-boundary 836c7f103ffc84d76d8c801742dee6537dff9c14b59dc66b2ce1181b15766af7 Batch-reads the review files and registry at the verified PR head. Reuses the authorized base file for the same repository and commit. Validates the PR creation receipt or recovered detail, reconciles Git refs, review files and jobs for a guarded merge, and supplies GitHub PR readback to source_review_merge_readback on 405.
 pub(in crate::provisioning) async fn deliver_source_review(
     session: &Session<'_>,
     reader: &ReadSession<'_>,
@@ -417,13 +418,13 @@ pub(in crate::provisioning) async fn deliver_source_review(
             },
         );
     }
-    let batch = FileBatch::new([PROPOSAL, AUDIT, TARGET_LEAN]);
+    let batch = FileBatch::new(REVIEW_HEAD_FILES);
     let pull_file = |path| file_with_batch(reader, repo, path, head, Some(&batch));
     let (stored_proposal, stored_audit, stored_target, manifest, files) = tokio::try_join!(
         pull_file(PROPOSAL),
         pull_file(AUDIT),
         pull_file(TARGET_LEAN),
-        file(reader, repo, REGISTRY, head),
+        pull_file(REGISTRY),
         provider_json(request(Method::GET, &format!("{path}/files?per_page=100")))
     )?;
     require(
@@ -598,7 +599,7 @@ fn ready_registry(
     ready
 }
 
-// verus-boundary 9e57b61d4310464fc0988451ed6d5690a8ecec4e1cd9ce54e19b74011af2f18c Looks up the registered review branch and checks the original maintenance PR and its trusted workflow attempt.
+// verus-boundary cdba39cb3233753c269f14859e936b8f89513479664033a343773d5c2e2df22f Batch-reads the review files and registry at the failed head. Looks up the registered review branch and checks the original maintenance PR and its trusted workflow attempt.
 pub(super) async fn failed_review(
     reader: &ReadSession<'_>,
     repo: &Repository,
@@ -634,14 +635,14 @@ pub(super) async fn failed_review(
         .as_str()
         .and_then(paper_policy)
         .ok_or(ADMISSION)?;
-    let batch = FileBatch::new([PROPOSAL, AUDIT, TARGET_LEAN]);
+    let batch = FileBatch::new(REVIEW_HEAD_FILES);
     let pull_file = |path| file_with_batch(reader, repo, path, head, Some(&batch));
     let (workflow, target, proposal, audit, registry) = tokio::try_join!(
         file(reader, repo, PROOF_WORKFLOW, base),
         pull_file(TARGET_LEAN),
         pull_file(PROPOSAL),
         pull_file(AUDIT),
-        file(reader, repo, REGISTRY, head),
+        pull_file(REGISTRY),
     )?;
     require(
         sha256(&workflow) == policy.proof_digest
