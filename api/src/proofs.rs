@@ -2283,7 +2283,7 @@ fn identifier_collation() -> Collation {
     Collation::builder().locale("simple").build()
 }
 
-// verus-boundary 02aa49130d5a1ae07c59c652356ef31ad8ecb18b1ccc4aec25eea07bcb92d734 Queries a page of verified MongoDB receipts with the locally persisted author and PR time.
+// verus-boundary bba8d889a13938db25e48284966e7f7139d5070e3a6a0af2437fe93be9b58cc7 Queries a page of verified MongoDB receipts with the locally persisted author and PR time.
 async fn history(
     State(app): State<App>,
     Path(identifier): Path<String>,
@@ -2326,8 +2326,10 @@ async fn history(
     if let Some(after) = &query.after {
         page_filter.insert("proofSha", doc! {"$gt": after});
     }
+    // A page holds up to 50 proofs. Their library reports are served 20 at a time by the detail pages.
     let mut proofs: Vec<ProofRecord> = records
         .find(page_filter)
+        .projection(doc! {"libraryUse": 0})
         .collation(identifier_collation())
         .sort(doc! {"proofSha": 1})
         .limit(PAGE_SIZE as i64 + 1)

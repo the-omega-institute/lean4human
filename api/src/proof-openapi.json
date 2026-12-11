@@ -222,42 +222,6 @@
                         "pullRequestCreatedAt": { "type": "string", "format": "date-time", "description": "Creation time from the bound GitHub pull request, when recorded." },
                         "pullRequestUrl": { "type": ["string", "null"], "format": "uri" },
                         "trureturingRevision": { "type": "string", "pattern": "^[0-9a-f]{40}$", "description": "The trureturing commit selected for this proof, when the proof enabled the shared library." },
-                        "libraryUse": {
-                          "type": "object",
-                          "description": "What the checked proof took from the prepared libraries, as its verified receipt reports it. Present when the proof imported a shared library and its record holds the report.",
-                          "required": ["libraries", "declarations", "total", "complete"],
-                          "properties": {
-                            "libraries": {
-                              "type": "array",
-                              "description": "Imported libraries at the exact revisions the proof was compiled with.",
-                              "items": {
-                                "type": "object",
-                                "required": ["name", "revision"],
-                                "properties": {
-                                  "name": { "type": "string" },
-                                  "revision": { "type": "string" },
-                                  "url": { "type": "string", "format": "uri" }
-                                }
-                              }
-                            },
-                            "declarations": {
-                              "type": "array",
-                              "maxItems": 64,
-                              "description": "Library declarations the proof references directly, sorted. The checker lists at most 64.",
-                              "items": {
-                                "type": "object",
-                                "required": ["library", "module", "name"],
-                                "properties": {
-                                  "library": { "type": "string", "description": "The name of one entry in libraries." },
-                                  "module": { "type": "string", "description": "The Lean module that defines the declaration." },
-                                  "name": { "type": "string", "description": "The full Lean declaration name." }
-                                }
-                              }
-                            },
-                            "total": { "type": "integer", "format": "int32", "minimum": 0, "description": "Number of referenced declarations, including any beyond the listed ones." },
-                            "complete": { "type": "boolean", "description": "False when the checker's bounded inspection stopped before reading every local constant." }
-                          }
-                        },
                         "author": {
                           "type": ["object", "null"],
                           "required": ["githubId", "login"],

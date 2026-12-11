@@ -924,7 +924,7 @@ async fn canonical_history_deduplicates_verified_runs_for_the_pinned_target() {
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
-async fn history_and_detail_cite_the_library_declarations_from_the_receipt() {
+async fn detail_pages_cite_the_library_declarations_from_the_receipt() {
     let portal = app(&mongo_settings()).await;
     let mut ready = ready_problem(CANONICAL_ID);
     ready.extend(doc! {"title":"Test proposition","statement":"True","source":"","assumptions":"","leanStatement":"True"});
@@ -984,8 +984,17 @@ async fn history_and_detail_cite_the_library_declarations_from_the_receipt() {
     let (code, history) = read(&portal, &format!("/api/v1/problems/{CANONICAL_ID}/proofs")).await;
     assert_eq!(code, StatusCode::OK);
     let (_, detail) = read(&portal, &format!("/api/v1/problems/{CANONICAL_ID}")).await;
-    for proofs in [&history["proofs"], &detail["proofs"]] {
-        let proofs = proofs.as_array().unwrap();
+    // The history page lists the same proofs without their reports.
+    let listed = history["proofs"].as_array().unwrap();
+    assert_eq!(listed.len(), 3);
+    assert!(
+        listed
+            .iter()
+            .all(|proof| proof.get("libraryUse").is_none()
+                && proof["trureturingRevision"] == BASELINE)
+    );
+    {
+        let proofs = detail["proofs"].as_array().unwrap();
         assert_eq!(proofs.len(), 3);
         let by_sha = |sha: &str| {
             proofs
@@ -1003,6 +1012,157 @@ async fn history_and_detail_cite_the_library_declarations_from_the_receipt() {
         }
     }
     portal.store.db.drop().await.unwrap();
+}
+
+// Measures the evidence pages at the checker's cap: every stored proof lists 64 declarations.
+// Detail pages return them 20 proofs at a time. History pages of 50 leave them out.
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn worst_case_library_reports_keep_evidence_pages_within_budget() {
+    const PROOFS: usize = 50;
+    const READERS: usize = 8;
+    const READS: usize = 25;
+    let portal = app(&mongo_settings()).await;
+    let plain_id = CANONICAL_ID.replace("7A3C", "7A3D");
+    let mut topic_receipt = verified_receipt_fixture();
+    topic_receipt.insert("workflowKind", receipt::TOPIC_SOURCE);
+    topic_receipt.insert("workflowRevision", BASELINE);
+    topic_receipt.insert("checkerRevision", provisioning::RUN_UPSTREAM_CHECKER);
+    let declarations: Vec<Value> = (0..64)
+        .map(|n| {
+            let module = format!("D5.S3.{}{n:02}", "M".repeat(52));
+            json!({"library":"trureturing","name":format!("{module}.{}", "d".repeat(39)),"module":module})
+        })
+        .collect();
+    assert!(declarations
+        .iter()
+        .all(|d| d["module"].as_str().unwrap().len() == 60
+            && d["name"].as_str().unwrap().len() == 100));
+    let library_use = json!({
+        "libraries": [
+            {"name":"trureturing","revision":BASELINE,"url":"https://github.com/the-omega-institute/trureturing"},
+            {"name":"omegamath","revision":DISPROOF,"url":"https://github.com/the-omega-institute/omegamath"}
+        ],
+        "declarations": declarations, "total": 64, "complete": true
+    });
+    for (problem_id, repository, cited) in [
+        (CANONICAL_ID, REPOSITORY, true),
+        (&plain_id, "9007199254740996", false),
+    ] {
+        let mut ready = ready_problem(problem_id);
+        ready.extend(doc! {"title":"Test proposition","statement":"True","source":"","assumptions":"","leanStatement":"True"});
+        ready
+            .get_document_mut("repository")
+            .unwrap()
+            .insert("id", repository);
+        let target = ready.get_document_mut("target").unwrap();
+        target.insert("sourcePath", "Target.lean");
+        target.insert("proofPath", "Proof.lean");
+        portal
+            .store
+            .db
+            .collection::<Document>("proofProblems")
+            .insert_one(&ready)
+            .await
+            .unwrap();
+        let binding = Registration::read(&ready).unwrap().proof_filter();
+        for n in 0..PROOFS {
+            let mut record = doc! {
+                "problemId": problem_id,
+                "proofSha": format!("{:040x}", n + 1), "verdict": "proved",
+                "runId": (9007199254750000_u64 + n as u64).to_string(), "runAttempt": 1_i64,
+                "pullRequestNumber": "25", "author": {"githubId": AUTHOR, "login": "fork-author"},
+                "receiptEvidence": topic_receipt.clone(), "trureturingRevision": BASELINE,
+            };
+            if cited {
+                record.insert(
+                    "libraryUse",
+                    mongodb::bson::serialize_to_bson(&library_use).unwrap(),
+                );
+            }
+            let _ = portal
+                .store
+                .insert_verified_proof(binding.clone(), record)
+                .await
+                .unwrap();
+        }
+    }
+
+    let routes = router(portal.clone()).await.unwrap();
+    let mut report = Vec::new();
+    let mut measured = Vec::new();
+    for (problem_id, cited) in [(CANONICAL_ID, true), (plain_id.as_str(), false)] {
+        // Each API replica admits 64 detail reads a second, so detail is read in three
+        // one-second windows of 64. The history route has no per-second count.
+        for (page, suffix, limit, reads, windows) in [
+            ("history", "/proofs", 64 << 10, READS, 1),
+            ("detail", "", 512 << 10, 8, 3),
+        ] {
+            let path = format!("/api/v1/problems/{problem_id}{suffix}");
+            let mut elapsed = Vec::new();
+            let mut body = None;
+            for _ in 0..windows {
+                if page == "detail" {
+                    tokio::time::sleep(Duration::from_millis(1100)).await;
+                }
+                let readers: Vec<_> = (0..READERS)
+                    .map(|_| {
+                        let (routes, path) = (routes.clone(), path.clone());
+                        tokio::spawn(async move {
+                            let mut samples = Vec::with_capacity(reads);
+                            for _ in 0..reads {
+                                let start = std::time::Instant::now();
+                                let response = routes
+                                    .clone()
+                                    .oneshot(Request::get(&path).body(Body::empty()).unwrap())
+                                    .await
+                                    .unwrap();
+                                assert_eq!(response.status(), StatusCode::OK);
+                                let body = to_bytes(response.into_body(), 4 << 20).await.unwrap();
+                                samples.push((start.elapsed(), body));
+                            }
+                            samples
+                        })
+                    })
+                    .collect();
+                for reader in readers {
+                    for (time, bytes) in reader.await.unwrap() {
+                        elapsed.push(time);
+                        body = Some(bytes);
+                    }
+                }
+            }
+            elapsed.sort();
+            let p95 = elapsed[elapsed.len() * 95 / 100 - 1];
+            let body = body.unwrap();
+            let json: Value = serde_json::from_slice(&body).unwrap();
+            let proofs = json["proofs"].as_array().unwrap();
+            assert_eq!(proofs.len(), if page == "history" { PROOFS } else { 20 });
+            assert!(proofs.iter().all(|proof| {
+                proof["libraryUse"]["declarations"]
+                    .as_array()
+                    .map_or(0, Vec::len)
+                    == if cited && page == "detail" { 64 } else { 0 }
+            }));
+            report.push(format!(
+                "{page} cited={cited}: {} requests, {} bytes, median {:?}, p95 {:?}, max {:?}",
+                elapsed.len(),
+                body.len(),
+                elapsed[elapsed.len() / 2],
+                p95,
+                elapsed[elapsed.len() - 1]
+            ));
+            measured.push((page, cited, body.len(), limit));
+        }
+    }
+    eprintln!(
+        "in-process Axum, {PROOFS} proofs per problem, {READERS} concurrent readers: {report:#?}"
+    );
+    portal.store.db.drop().await.unwrap();
+    // CI runs the database fixtures together, so the timings above are read from an isolated run.
+    for (page, cited, bytes, limit) in measured {
+        assert!(bytes <= limit, "{page} cited={cited} body is {bytes} bytes");
+    }
 }
 
 // Catalog rows carry one inscription per problem. Declarations stay on the evidence pages.
