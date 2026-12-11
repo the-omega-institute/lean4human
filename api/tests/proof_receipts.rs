@@ -1,8 +1,8 @@
 use super::*;
 use crate::provisioning::{
     DIAGNOSTICS_CHECKER, FORK_CHECKER, INDEX_COVERAGE_CHECKER, MODULE_CACHE_CHECKER,
-    RECEIPT_INDEX_CHECKER, RUN_UPSTREAM_CHECKER, SHARED_IMAGE_CHECKER, SITE_REVIEW_CHECKER,
-    SIX_HOUR_PROOF_CHECKER, VERIFIED_FORK_CHECKER,
+    PAPER_ANSWER_CHECKER, RECEIPT_INDEX_CHECKER, RUN_UPSTREAM_CHECKER, SHARED_IMAGE_CHECKER,
+    SITE_REVIEW_CHECKER, SIX_HOUR_PROOF_CHECKER, VERIFIED_FORK_CHECKER,
 };
 use axum::{
     body::{to_bytes, Body},
@@ -928,7 +928,7 @@ fn maintenance_archives_require_an_admitted_checker_in_both_sources() {
     run.path = PROOF_WORKFLOW.into();
     run.event = "pull_request_target".into();
 
-    let check = |plan_revision: &str, registered_revision: &str| {
+    let check = |plan_revision: &str, registered_revision: &str, answer: bool| {
         let mut identity = original_identity();
         // A later maintenance base can legitimately differ from the admitted baseline.
         identity["base"] = json!("1111111111111111111111111111111111111111");
@@ -936,25 +936,38 @@ fn maintenance_archives_require_an_admitted_checker_in_both_sources() {
         let archive = upgrade_archive(&fixture, identity);
         let mut registry: Registry = serde_json::from_value(fixture["registry"].clone()).unwrap();
         registry.harness_revision = registered_revision.to_owned();
-        check_upgrade_archive(
-            &attempt,
-            &run,
-            None,
-            &registry,
-            read_upgrade_entries(&archive).unwrap(),
-        )
-        .err()
+        let (plan, mut elaboration) = read_upgrade_entries(&archive).unwrap();
+        if answer {
+            elaboration["closed_prop_guard"] = json!(false);
+            elaboration["paper_interface_guard"] = json!(true);
+        }
+        check_upgrade_archive(&attempt, &run, None, &registry, (plan, elaboration)).err()
     };
-    assert_eq!(check(CHECKER, ORIGINAL_EVENT_CHECKER), None);
-    assert_eq!(check(SIX_HOUR_PROOF_CHECKER, CHECKER), None);
-    assert_eq!(check(SIX_HOUR_PROOF_CHECKER, SIX_HOUR_PROOF_CHECKER), None);
-    assert_eq!(check(CHECKER, SIX_HOUR_PROOF_CHECKER), None);
+    assert_eq!(check(CHECKER, ORIGINAL_EVENT_CHECKER, false), None);
+    assert_eq!(check(SIX_HOUR_PROOF_CHECKER, CHECKER, false), None);
+    assert_eq!(
+        check(SIX_HOUR_PROOF_CHECKER, SIX_HOUR_PROOF_CHECKER, false),
+        None
+    );
+    assert_eq!(check(CHECKER, SIX_HOUR_PROOF_CHECKER, false), None);
+    assert_eq!(
+        check(PAPER_ANSWER_CHECKER, PAPER_ANSWER_CHECKER, true),
+        None
+    );
+    assert_eq!(
+        check(PAPER_ANSWER_CHECKER, PAPER_ANSWER_CHECKER, false),
+        None
+    );
+    assert_eq!(
+        check(SIX_HOUR_PROOF_CHECKER, PAPER_ANSWER_CHECKER, true),
+        Some(INVALID_UPGRADE)
+    );
     for revision in [
         "b8483ecf90939dddd5500b13a3a2fc55d423f7f0", // Staged publication
         "0000000000000000000000000000000000000000",
     ] {
-        assert_eq!(check(revision, CHECKER), Some(INVALID_UPGRADE));
-        assert_eq!(check(CHECKER, revision), Some(INVALID_UPGRADE));
+        assert_eq!(check(revision, CHECKER, false), Some(INVALID_UPGRADE));
+        assert_eq!(check(CHECKER, revision, false), Some(INVALID_UPGRADE));
     }
 }
 
