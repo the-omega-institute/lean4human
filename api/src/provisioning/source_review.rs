@@ -214,7 +214,7 @@ async fn maintenance_jobs(
     .await
 }
 
-// verus-boundary 1add1b6e9495487c81b5674bb9aeab52975dc8efefee4fa83921ae43e476b980 Reads the attempt's workflow jobs and applies successful_job to the required maintenance steps.
+// verus-boundary f97b10547721dae589e768f4e2b6312ebbd74bb64e604a31c4321c2b1b276fc3 Reads the attempt's workflow jobs and applies successful_job to the required maintenance steps.
 async fn maintenance_checked(
     reader: &ReadSession<'_>,
     repo: &Repository,
@@ -237,10 +237,10 @@ async fn maintenance_checked(
             &jobs,
             MAINTENANCE_JOB,
             &[
-                SELECT_TARGET,
-                EXTRACT_TARGET,
-                PRESERVE_INPUTS,
-                PUBLISH_RESULT,
+                (SELECT_TARGET, "success"),
+                (EXTRACT_TARGET, "success"),
+                (PRESERVE_INPUTS, "success"),
+                (PUBLISH_RESULT, "success"),
             ],
         ),
         ADMISSION,
