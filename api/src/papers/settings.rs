@@ -24,8 +24,8 @@ pub(super) async fn approval_threshold(a: &App) -> Result<i32> {
     .ok_or(DATA)
 }
 
-// verus-boundary def01caefb4642cb434f00342b016fa8310c58426865094b2e42a24e8639ba33 Requires the current organizational administrator and checks the browser's pinned subject at the HTTP boundary.
-async fn administrator(a: &App, h: &HeaderMap, method: &Method) -> Result<String> {
+// verus-boundary 19f49e4d15612494512d838b3e51c990b26ab7b4a30fd4e8fc15737010b3eba5 Requires the current organizational administrator and checks the browser's pinned subject at the HTTP boundary.
+pub(super) async fn administrator(a: &App, h: &HeaderMap, method: &Method) -> Result<String> {
     let (_, actor) = permissions::administrator(a, h, method).await?;
     auth::expected_subject(h, Some(&actor.user.subject), false, true)?;
     Ok(actor.user.subject)

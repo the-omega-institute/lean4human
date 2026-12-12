@@ -4143,6 +4143,110 @@ async fn catalog_pages_only_by_canonical_ids_with_verified_evidence() {
 #[path = "publishing.rs"]
 mod publishing;
 
+async fn check_admin_paper_overview(
+    app: &App,
+    admin: &HeaderMap,
+    member: &HeaderMap,
+    switched: &HeaderMap,
+) {
+    let overview = "/api/v1/admin/papers/overview";
+    for (headers, status) in [(&HeaderMap::new(), 401), (member, 403), (switched, 409)] {
+        expect(app, M::GET, overview, headers, Value::Null, status).await;
+    }
+    let empty = expect(app, M::GET, overview, admin, Value::Null, 200).await;
+    assert_eq!(empty["totalRounds"], 0);
+    assert_eq!(empty["submittedWorks"], 0);
+    assert_eq!(empty["papers"], json!([]));
+    let papers = papers::collection(app).await.unwrap();
+    let mut rounds = Vec::new();
+    for i in 0..23 {
+        let status = match i {
+            0 => "withdrawn",
+            1 => "accepted",
+            22 => "blocked",
+            _ => "pending",
+        };
+        let mut round = doc! {
+            "_id": ObjectId::parse_str(format!("{i:024x}")).unwrap(),
+            "title": format!("Round {i}"), "status":status, "pointCount":3,
+            "paperIdentity":"https://doi.org/10.1234/shared", "workSource":{"id":"shared"},
+            "owner": format!("owner-{i}"), "slot":0, "votes":[{"account":"secret-reviewer"}],
+        };
+        if i == 20 {
+            round.insert("planResults", Vec::<mongodb::bson::Document>::new());
+        }
+        if i == 22 {
+            round.extend(
+                doc! {"workSource":{"id":"second"},"blockedReason":"paper_plan_invalid",
+                "blockedLocator":"Theorem 2","planResults":[{"locator":"Theorem 1"}]},
+            );
+        }
+        rounds.push(round);
+    }
+    papers.insert_many(rounds).await.unwrap();
+    let first = expect(app, M::GET, overview, admin, Value::Null, 200).await;
+    assert_eq!(first["subject"], "alice");
+    assert!(first["observedAt"].as_str().unwrap().ends_with('Z'));
+    assert_eq!(first["totalRounds"], 23);
+    assert_eq!(first["submittedWorks"], 2);
+    assert_eq!(first["statusCounts"]["pending"], 20);
+    assert_eq!(first["statusCounts"]["withdrawn"], 1);
+    assert_eq!(first["statusCounts"]["accepted"], 1);
+    assert_eq!(first["statusCounts"]["blocked"], 1);
+    assert_eq!(first["papers"].as_array().unwrap().len(), 20);
+    let blocked = &first["papers"][0];
+    assert_eq!(blocked["title"], "Round 22");
+    assert_eq!(blocked["pointCount"], 3);
+    assert_eq!(blocked["receiptCount"], 1);
+    assert_eq!(blocked["publicDetail"], true);
+    assert_eq!(blocked["blockedLocator"], "Theorem 2");
+    assert_eq!(blocked["blockedReason"], "paper_plan_invalid");
+    assert_eq!(first["papers"][1]["receiptCount"], Value::Null);
+    assert_eq!(first["papers"][2]["receiptCount"], 0);
+    let second = expect(
+        app,
+        M::GET,
+        &format!(
+            "{overview}?before={}",
+            first["nextCursor"].as_str().unwrap()
+        ),
+        admin,
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(second["papers"].as_array().unwrap().len(), 3);
+    assert_eq!(second["nextCursor"], Value::Null);
+    assert_eq!(second["totalRounds"], 23);
+    let filtered = expect(
+        app,
+        M::GET,
+        &format!("{overview}?status=withdrawn"),
+        admin,
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(filtered["statusCounts"], first["statusCounts"]);
+    assert_eq!(filtered["papers"].as_array().unwrap().len(), 1);
+    let private = &filtered["papers"][0];
+    assert_eq!(private["status"], "withdrawn");
+    assert_eq!(private["publicDetail"], false);
+    assert!(private.get("owner").is_none() && private.get("votes").is_none());
+    assert!(!filtered.to_string().contains("secret-reviewer"));
+    for query in ["before=invalid", "status="] {
+        expect(
+            app,
+            M::GET,
+            &format!("{overview}?{query}"),
+            admin,
+            Value::Null,
+            400,
+        )
+        .await;
+    }
+}
+
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
 async fn organization_admin_edits_the_policy_used_for_comment_moderation() {
@@ -4180,6 +4284,21 @@ async fn organization_admin_edits_the_policy_used_for_comment_moderation() {
     }
     let alice = browser(&app, "alice", Some("alice".into()));
     let bob = browser(&app, "bob", Some("bob".into()));
+    let presence_path = "/api/v1/admin/presence";
+    expect(
+        &app,
+        M::GET,
+        presence_path,
+        &HeaderMap::new(),
+        Value::Null,
+        401,
+    )
+    .await;
+    expect(&app, M::GET, presence_path, &bob, Value::Null, 403).await;
+    assert_eq!(
+        expect(&app, M::GET, presence_path, &alice, Value::Null, 503).await["error"],
+        "presence_unavailable"
+    );
     let paper_settings = "/api/v1/admin/papers/settings";
     let initial = expect(&app, M::GET, paper_settings, &alice, Value::Null, 200).await;
     assert_eq!(initial, json!({"approvalThreshold":3}));
@@ -4213,6 +4332,7 @@ async fn organization_admin_edits_the_policy_used_for_comment_moderation() {
         expect(&app, M::GET, paper_settings, &alice, Value::Null, 200).await,
         threshold
     );
+    check_admin_paper_overview(&app, &alice, &bob, &switched).await;
     let settings_path = "/api/v1/admin/permissions";
     expect(
         &app,

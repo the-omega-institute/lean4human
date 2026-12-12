@@ -659,3 +659,12 @@ test('published tag links preserve long keys, reset cursors and respect the comb
   const atLimit = { ...filtered, tags: [...filtered.tags, ...Array.from('甲乙丙丁戊己庚', key => ({ category: 'legacy' as const, key }))] }
   assert.equal(addTagFilter('en', atLimit, legacyTag), undefined)
 })
+
+test('paper administration URLs preserve status and round pagination across languages', () => {
+  const suffix = '/admin/papers?status=returned&before=aaaaaaaaaaaaaaaaaaaaaaaa'
+  const url = new URL('https://app.test/zh' + suffix)
+  assert.equal(pageHref('zh', 'admin/papers'), '/zh/admin/papers')
+  assert.equal(isPortalPath(url.pathname), true)
+  assert.equal(resolveRoute(url, 'en').page, 'admin/papers')
+  assert.equal(languageLocation(url, 'en'), '/en' + suffix)
+})

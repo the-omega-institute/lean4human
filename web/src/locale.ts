@@ -22,10 +22,10 @@ export function formatEventTime(locale: Locale, value?: string | null) {
 
 export const portalPages = ['home', 'problems', 'papers', 'leaderboard', 'story', 'account', 'account/agent-activity', 'admin', 'permission-guide'] as const
 export type Page = typeof portalPages[number]
-export type RoutePage = Page | 'contributor'
+export type RoutePage = Page | 'contributor' | 'admin/papers'
 export const agentQuickstartId = 'agent-quickstart'
 
-export function pageHref(locale: Locale, page: Page): string {
+export function pageHref(locale: Locale, page: Page | 'admin/papers'): string {
   return '/' + locale + '/' + (page === 'home' ? '' : page)
 }
 
@@ -47,6 +47,7 @@ export function parseContributorId(path: string): string | undefined {
 
 function pageAt(path: string): RoutePage | undefined {
   if (!path) return 'home'
+  if (path === 'admin/papers') return path
   if (path.startsWith('problems/')) return 'problems'
   if (path.startsWith('papers/')) return 'papers'
   if (contributorPath.test(path)) return 'contributor'

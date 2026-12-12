@@ -8,6 +8,7 @@ mod community;
 mod corrections;
 pub(crate) mod decision;
 pub(crate) mod governance_policy;
+mod overview;
 mod settings;
 pub(crate) mod work_sources;
 mod works;
@@ -326,10 +327,7 @@ pub(crate) async fn collection(a: &App) -> Result<&Collection<Document>> {
         .await
 }
 
-// verus-boundary 83eee8de86f80ce15a5564934af7dd2fbe88f936cb10b78127b724eeadb075e1 Hashes the serialized issuer and subject tuple to obtain the paper account key.
-fn account_key(issuer: &str, subject: &str) -> String {
-    auth::sha256(&json!([issuer, subject]).to_string())
-}
+use auth::account_key;
 // verus-boundary 2aea58a841fefdac00227428f59014cabf5e2226510de65935db5b915b77187e Reads the BSON object ID and formats its public hexadecimal spelling.
 fn id(row: &Document) -> Result<String> {
     Ok(row.get_object_id("_id").map_err(|_| DATA)?.to_hex())
@@ -1307,6 +1305,7 @@ async fn withdraw(
         withdraw,
         activity::read,
         activity::review,
+        overview::read,
         settings::read,
         settings::update,
         governance_policy::read,
@@ -1345,9 +1344,10 @@ pub(crate) struct PaperCatalog;
 pub(crate) fn openapi() -> utoipa::openapi::OpenApi {
     PaperCatalog::openapi().merge_from(community::CommunityCatalog::openapi())
 }
-// verus-boundary cda475f9a825547465d5787612d4c8b3d675515ac85cfb6930a70b4110ce5131 Registers the paper inventory, community and governance routes in Axum.
+// verus-boundary 43e5a25cf95f32641ffeb8ec15470c6e668a66b5c7d0cf213cd1b7f800729621 Registers the paper inventory, community and governance routes in Axum.
 pub(crate) fn routes() -> Router<App> {
     Router::new()
+        .route("/api/v1/admin/papers/overview", get(overview::read))
         .route(
             "/api/v1/admin/papers/governance-policy",
             get(governance_policy::read).put(governance_policy::publish),

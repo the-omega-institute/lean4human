@@ -215,6 +215,30 @@ impl SiteRedis {
         format!("{}:{kind:?}", self.channel)
     }
 
+    // verus-boundary f6fbecfbcdb17af479d1ab50e661a5dd8a7a40d38967055632050d51d5adf5be Runs an atomic expiry and distinct-account observation on the deployment-scoped Redis clock.
+    pub(crate) async fn presence(&self, owner: Option<&str>) -> RedisResult<(u64, i64)> {
+        const SAMPLE: &str = r#"
+local clock = redis.call('TIME')
+local now = tonumber(clock[1]) * 1000 + math.floor(tonumber(clock[2]) / 1000)
+local window = tonumber(ARGV[1]) * 1000
+redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now - window)
+if ARGV[2] then
+    redis.call('ZADD', KEYS[1], now, ARGV[2])
+    redis.call('PEXPIRE', KEYS[1], window)
+end
+return {redis.call('ZCARD', KEYS[1]), now}
+"#;
+        let mut cmd = redis::cmd("EVAL");
+        cmd.arg(SAMPLE)
+            .arg(1)
+            .arg(format!("{}:presence", self.channel))
+            .arg(crate::presence::WINDOW_SECONDS);
+        if let Some(member) = owner {
+            cmd.arg(member);
+        }
+        self.execute(&mut cmd).await
+    }
+
     // verus-boundary 607a58dbf8f86b6d862aa354c85308791059435470e0a0d25f3c4fe51386aeef Run a Redis driver command through the shared connection manager under an outer deadline.
     pub(crate) async fn execute<T: redis::FromRedisValue>(
         &self,
@@ -464,6 +488,25 @@ mod tests {
             panic!("expected sole producer");
         };
         ticket
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_REDIS_URL"]
+    async fn recent_presence_drops_expired_accounts_without_waiting_for_ttl_cleanup() {
+        let (writer, reader) = replicas();
+        let (_, measured_at) = writer.presence(Some("closed")).await.unwrap();
+        let key = format!("{}:presence", writer.channel);
+        let cutoff = measured_at - i64::from(crate::presence::WINDOW_SECONDS) * 1000;
+        // A disconnected account is present physically at the exact cutoff.
+        writer
+            .execute::<()>(redis::cmd("ZADD").arg(&key).arg(cutoff).arg("closed"))
+            .await
+            .unwrap();
+        assert_eq!(reader.presence(None).await.unwrap().0, 0);
+        writer.presence(Some("returned")).await.unwrap();
+        assert_eq!(reader.presence(None).await.unwrap().0, 1);
+        let ttl: i64 = reader.execute(redis::cmd("PTTL").arg(&key)).await.unwrap();
+        assert!((1..=90_000).contains(&ttl));
     }
 
     #[tokio::test]

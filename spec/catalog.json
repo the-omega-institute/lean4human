@@ -20,6 +20,22 @@
       ]
     },
     {
+      "id": "lean4human/admin-paper-overview",
+      "title": "Inspect paper operations and recent account participation",
+      "behavior": "A current deployment organization administrator can open a bilingual read-only dashboard to locate a paper round, inspect execution progress and see the number of recently active authenticated accounts.",
+      "acceptance": [
+        "Count submitted works by the existing source identity and all stored rounds by current status before filtering or pagination. Show bounded cursor pages with point and recorded receipt counts, known blocker information, and links permitted by the public visibility rule. Preserve unknown receipt counts for legacy rounds.",
+        "Count distinct accounts observed through a visible signed-in page or an accepted authenticated agent contribution in the preceding 90 seconds. Merge repeated signals across tabs, channels and API replicas. Report the observation time and window. A failed observation is distinguishable from zero.",
+        "Authorize each private read for the current deployment organization administrator and pin the browser subject. Private review identities and personal reports stay on their original authorized routes. Each source can recover independently."
+      ],
+      "evidence": [
+        "https://github.com/the-omega-institute/lean4human/issues/1033",
+        "https://github.com/the-omega-institute/lean4human/issues/1034",
+        "https://github.com/the-omega-institute/lean4human/issues/1035",
+        "https://github.com/the-omega-institute/lean4human/issues/1036"
+      ]
+    },
+    {
       "id": "lean4human/paper-inventories",
       "title": "Create or reuse problems from an independently reviewed paper inventory",
       "behavior": "A user gives their Agent a paper link and the lean4human-paper-submit invocation. The Agent submits a fixed edition and a complete inventory through NyxID. Independent user Agents check its coverage, its proposed dispositions and the source-to-Lean correspondence of each new target before the system acts on the plan.",

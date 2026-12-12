@@ -77,6 +77,10 @@ pub(crate) fn secret() -> String {
 pub(crate) fn sha256(value: &str) -> String {
     B64.encode(digest::digest(&digest::SHA256, value.as_bytes()))
 }
+// verus-boundary a0c47d7ad42f122969668c60b17031e21e08eb87256a0e683afe3c471fca4ed9 Hashes the serialized issuer and subject tuple for authenticated account observations and receipts.
+pub(crate) fn account_key(issuer: &str, subject: &str) -> String {
+    sha256(&json!([issuer, subject]).to_string())
+}
 // verus-boundary 0885f84d191ffa6598e5d5a56125fe4cbc019fcd15d4f7b12f696674b4887109 Formats the localized browser return path and optional authentication status.
 fn account(lang: Option<&str>, status: Option<&str>) -> String {
     account_return(lang, "auth", status)

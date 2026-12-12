@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { AccountMenu } from './AccountMenu'
 import { Account } from './AccountPage'
 import { PermissionGuide } from './PermissionGuide'
@@ -8,9 +8,11 @@ import type { Locale } from './locale'
 import { messages } from './messages'
 import { useBrowserAccount } from './useBrowserAccount'
 
+const AdminPapersPage = lazy(() => import('./AdminPapersPage'))
+
 export function useAccountShell(page: string, locale: Locale, config: AppConfig | null, showService = true) {
   const [menuOpen, setMenuOpen] = useState(false)
-  const account = useBrowserAccount(menuOpen || page === 'account')
+  const account = useBrowserAccount(menuOpen || page === 'account' || page === 'admin')
   const [serviceChatOwner, setServiceChatOwner] = useState<string | null>(null)
   const subject = account.session?.user?.subject ?? null
   const serviceChat = Boolean(account.session?.hostedNyxID && subject && subject === serviceChatOwner && config?.agentService)
@@ -26,7 +28,7 @@ export function useAccountShell(page: string, locale: Locale, config: AppConfig 
       heading?.scrollIntoView({ block: 'start' })
     } else if (previousDestination.current !== destination) {
       const heading = page === 'account' && !location.hash ? 'account-heading'
-        : page === 'admin' ? 'permissions-heading' : page === 'permission-guide' ? 'permission-guide' : null
+        : page === 'admin/papers' ? 'admin-papers-heading' : page === 'admin' ? 'permissions-heading' : page === 'permission-guide' ? 'permission-guide' : null
       if (heading) document.getElementById(heading)?.focus({ preventScroll: true })
     }
     previousDestination.current = destination
@@ -47,6 +49,11 @@ export function useAccountShell(page: string, locale: Locale, config: AppConfig 
     case 'admin':
       content = <PermissionsPage locale={locale} account={account} />
       title = messages(locale, 'permissions').title
+      break
+    case 'admin/papers':
+      title = messages(locale, 'adminPapers').title
+      content = <Suspense fallback={<main className="shell" aria-busy="true"><h1>{title}</h1></main>}>
+        <AdminPapersPage locale={locale} account={account} /></Suspense>
       break
     case 'permission-guide':
       content = <PermissionGuide locale={locale} />

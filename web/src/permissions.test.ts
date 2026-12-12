@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { overviewQuery, overviewSchema, presenceSchema, readAdminSample } from './adminPapers.ts'
+import { expectedSubjectHeader } from './account.ts'
 import { conditionBranches, checkManagementAccess, paperReviewThreshold, requestClaimOptions, requestPermissions, siteClaimValues, validClaimValue } from './permissions.ts'
 
 const subject = 'user:管理'
@@ -262,4 +264,42 @@ test('paper settings read the default and confirm changes from the site', async 
   for (const reply of [Response.json({ approvalThreshold: 2 }), Response.json({ approvalThreshold: null }), new Response(null, { status: 503 })]) {
     await assert.rejects(paperReviewThreshold(subject, signal, 3, async () => reply), /thresholdUnavailable/)
   }
+})
+
+test('administrator observations bind requests to the active account and preserve confirmed zero', async () => {
+  const at = '2026-12-11T12:00:00Z'
+  const path = '/api/v1/admin/presence'
+  const zero = { activeAccounts: 0, windowSeconds: 90, observedAt: at }
+  const result = await readAdminSample(path, presenceSchema, subject, signal, async (url, init) => {
+    assert.equal(url, path)
+    assert.equal(init?.cache, 'no-store')
+    assert.equal(init?.credentials, 'same-origin')
+    assert.deepEqual(init?.headers, { Accept: 'application/json', ...expectedSubjectHeader(subject) })
+    return Response.json(zero)
+  })
+  assert.deepEqual(result, zero)
+  for (const [status, error] of [[401, 'signedOut'], [403, 'denied'], [409, 'accountChanged'], [503, 'unavailable']] as const) {
+    await assert.rejects(readAdminSample(path, presenceSchema, subject, signal, async () => new Response(null, { status })), { message: error })
+  }
+  await assert.rejects(readAdminSample(path, presenceSchema, subject, signal, async () => Response.json({ ...zero, activeAccounts: null })))
+  assert.equal(presenceSchema.safeParse({ ...zero, observedAt: 'local noon' }).success, false)
+})
+
+test('round observation keeps private titles and unknown receipt counts distinguishable from public rows and zero', async () => {
+  const at = '2026-12-11T12:00:00Z'
+  const id = 'aaaaaaaaaaaaaaaaaaaaaaaa'
+  const sample = {
+    subject, observedAt: at, submittedWorks: 1, totalRounds: 2, statusCounts: { withdrawn: 1, pending: 1 },
+    nextCursor: id, papers: [
+      { id, title: 'Private revision', status: 'withdrawn', publicDetail: false, pointCount: 2,
+        submittedAt: at, receiptCount: null, blockedReason: null, blockedLocator: null },
+    ],
+  }
+  assert.deepEqual(overviewSchema.parse(sample), sample)
+  const query = overviewQuery('changes-requested', id)
+  assert.equal(query, '?status=changes-requested&before=' + id)
+  assert.equal(overviewQuery(null, null), '')
+  assert.equal(overviewQuery('blocked', null), '?status=blocked')
+  await assert.rejects(readAdminSample('/api/v1/admin/papers/overview' + query, overviewSchema, 'another', signal,
+    async () => Response.json(sample)), { message: 'accountChanged' })
 })

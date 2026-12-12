@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Activity, BookOpen, CircleUserRound, Fingerprint, LogIn, LogOut, Network, RefreshCw, ShieldCheck } from 'lucide-react'
+import { ChartNoAxesColumnIncreasing, Activity, BookOpen, CircleUserRound, Fingerprint, LogIn, LogOut, Network, RefreshCw, ShieldCheck } from 'lucide-react'
 import { signInHref } from './account'
 import type { BrowserSession } from './account'
 import { MenuItem } from '@headlessui/react'
@@ -60,6 +60,9 @@ export function AccountMenu({ account, label, locale, page, atService, showServi
     {showService && <MenuItem as="a" href={href + '#registration-heading'} aria-current={atService ? 'location' : undefined}>
       <Network size={20} aria-hidden="true" />
       <span><strong>{copy.registration}</strong><small>{copy.serviceHint}</small></span>
+    </MenuItem>}
+    {account.canManagePermissions && <MenuItem as="a" href={pageHref(locale, 'admin/papers')} aria-current={page === 'admin/papers' ? 'page' : undefined}>
+      <ChartNoAxesColumnIncreasing size={20} aria-hidden="true" /><span>{messages(locale, 'adminPapers').title}</span>
     </MenuItem>}
     {account.canManagePermissions && <MenuItem as="a" href={pageHref(locale, 'admin')} aria-current={page === 'admin' ? 'page' : undefined}>
       <ShieldCheck size={20} aria-hidden="true" />

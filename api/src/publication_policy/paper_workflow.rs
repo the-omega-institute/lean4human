@@ -105,6 +105,21 @@ pub(crate) fn review_material<T, E>(
     }
 }
 
+/// A recorded zero is distinct from a round with no execution receipt evidence.
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+    result.is_some() == (points >= 0 && (receipts.is_none() || (receipts matches Some(n) && 0 <= n <= points))),
+    result.is_some() ==> result == Some(receipts),
+))]
+pub(crate) fn overview_receipts(points: i32, receipts: Option<i32>) -> Option<Option<i32>> {
+    if points < 0 {
+        return None;
+    }
+    match receipts {
+        Some(n) if n < 0 || n > points => None,
+        _ => Some(receipts),
+    }
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (versioned && (public || open_revision))))]
 pub(crate) fn comments_public(versioned: bool, public: bool, open_revision: bool) -> bool {
     versioned && (public || open_revision)
