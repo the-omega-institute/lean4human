@@ -60,6 +60,7 @@ pub(crate) struct TargetMock {
     backfilled: bool,
     advanced: bool,
     pub(crate) lose_registration_response: bool,
+    pub(crate) unconfirmed_preparation_read: bool,
     readback_after_mutation: usize,
     readback_heads: VecDeque<&'static str>,
     readback_delays: VecDeque<Duration>,
@@ -491,6 +492,15 @@ impl TargetMock {
                     vars[alias].as_str().unwrap()
                 })
                 .collect();
+            if self.unconfirmed_preparation_read
+                && revision == BOUND
+                && paths == [REGISTRY, ANSWERS[0], ANSWERS[1]]
+            {
+                self.unconfirmed_preparation_read = false;
+                return ([( "x-github-request-id", "AA:42:CC")],
+                    Json(json!({"data":{"repository":{"fullDatabaseId":id.to_string(),"object":null}}})))
+                    .into_response();
+            }
             let admission_batch =
                 paths == [TARGET, PROPOSAL, AUDIT, REGISTRY] || paths == [PROPOSAL, AUDIT];
             let source_batch = paths == [MANUSCRIPT, TARGET];
