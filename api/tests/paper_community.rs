@@ -568,7 +568,14 @@ async fn assignment_binds_the_round_and_principal_and_requires_three_reports() {
     let withdraw = format!("{PAPERS}/{round}/withdraw");
     expect(&app, M::POST, &withdraw, &agent("owner"), Value::Null, 409).await;
     crate::papers::execution::run_due(&app).await.unwrap();
-    public_catalogue(&app, &paper, "completed", true).await;
+    public_catalogue(
+        &app,
+        &paper,
+        "completed",
+        true,
+        Some(json!({"create":0,"local":0,"external":1,"derived":1})),
+    )
+    .await;
     crate::papers::execution::run_due(&app).await.unwrap();
     let done = expect(&app, M::GET, &path, &HeaderMap::new(), Value::Null, 200).await;
     let milestones = done["history"]["milestones"].as_array().unwrap();
@@ -578,7 +585,13 @@ async fn assignment_binds_the_round_and_principal_and_requires_three_reports() {
     assert_eq!(milestones[2]["status"], "completed");
     app.store.db.drop().await.unwrap();
 }
-async fn public_catalogue(app: &App, paper: &Value, status: &str, public: bool) {
+async fn public_catalogue(
+    app: &App,
+    paper: &Value,
+    status: &str,
+    public: bool,
+    edge_counts: Option<Value>,
+) {
     let anonymous = HeaderMap::new();
     let catalog = expect(app, M::GET, PAPERS, &anonymous, Value::Null, 200).await;
     let listed = catalog["papers"]
@@ -588,13 +601,18 @@ async fn public_catalogue(app: &App, paper: &Value, status: &str, public: bool) 
         .find(|row| row["id"] == paper["id"]);
     let endpoint = format!("{PAPERS}/{}", paper["id"].as_str().unwrap());
     if public {
-        assert_eq!(
-            listed.unwrap(),
-            &json!({"id":paper["id"],"title":paper["title"],"status":status,"pointCount":paper["pointCount"]})
-        );
+        let owner = crate::auth::sha256(r#"["https://issuer.test","owner"]"#);
+        let contributor = crate::auth::sha256(&format!("paper-public-contributor/{owner}"));
+        let mut summary = json!({"id":paper["id"],"title":paper["title"],"status":status,
+            "pointCount":paper["pointCount"],"contributor":contributor});
+        if let Some(counts) = edge_counts {
+            summary["edgeCounts"] = counts;
+        }
+        assert_eq!(listed.unwrap(), &summary);
         let detail = expect(app, M::GET, &endpoint, &anonymous, Value::Null, 200).await;
         assert_eq!(detail["status"], status);
         assert_eq!(detail["points"], paper["points"]);
+        assert_eq!(detail["contributor"], summary["contributor"]);
         assert_eq!(detail["isOwner"], false);
         assert_eq!(detail["canReportConcern"], false);
         for key in [
@@ -798,7 +816,7 @@ async fn public_catalogue_reads_delivery_stages_and_earlier_source_inventories()
             .update_one(doc! {"_id":oid}, doc! {"$set":{"status":status}})
             .await
             .unwrap();
-        public_catalogue(&app, &paper, status, status != "returned").await;
+        public_catalogue(&app, &paper, status, status != "returned", None).await;
     }
 
     // The first inventory format stored an edition URL and digest without a separate work identifier.
@@ -1159,7 +1177,7 @@ async fn commitment_expiry_and_confirmed_objection_return_evidence_and_credits()
         .await
         .unwrap();
     let first = claim(&app, "alice").await;
-    public_catalogue(&app, &paper, "pending", true).await;
+    public_catalogue(&app, &paper, "pending", true, None).await;
     let endpoint = format!("{PAPERS}/{}", paper["id"].as_str().unwrap());
     for (name, can_report) in [("unassigned", false), ("alice", true), ("owner", true)] {
         let detail = expect(
@@ -1201,13 +1219,13 @@ async fn commitment_expiry_and_confirmed_objection_return_evidence_and_credits()
     assert!(claim(&app, "alice").await["paper"].is_null());
     let referee = claim(&app, "referee").await;
     assert_eq!(referee["objection"]["coverage"], "Appendix lemma 7 omitted");
-    public_catalogue(&app, &paper, "adjudicating", true).await;
+    public_catalogue(&app, &paper, "adjudicating", true, None).await;
     let mut answer = ballot(&referee);
     expect(&app, M::POST, CAST, &agent("referee"), answer.clone(), 400).await;
     answer["objectionResponse"] = json!("Independently confirmed lemma 7 in appendix B");
     answer["complete"] = json!(false);
     expect(&app, M::POST, CAST, &agent("referee"), answer, 200).await;
-    public_catalogue(&app, &paper, "changes-requested", true).await;
+    public_catalogue(&app, &paper, "changes-requested", true, None).await;
     let row = rounds
         .find_one(doc! {"status":"changes-requested"})
         .await
@@ -1253,7 +1271,7 @@ async fn commitment_expiry_and_confirmed_objection_return_evidence_and_credits()
     assert_eq!(revision["status"], "pending");
     let endpoint = format!("{PAPERS}/{}/withdraw", revision["id"].as_str().unwrap());
     expect(&app, M::POST, &endpoint, &agent("owner"), Value::Null, 200).await;
-    public_catalogue(&app, &revision, "withdrawn", false).await;
+    public_catalogue(&app, &revision, "withdrawn", false, None).await;
     assert_eq!(
         app.store
             .problems()
