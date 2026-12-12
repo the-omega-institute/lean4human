@@ -4728,8 +4728,9 @@ async fn official_books_snapshots_issue_a_publication_receipt_and_preserve_proof
         assert_eq!(
             maintenance
                 .check_policy_change(&app, &access, &identity)
-                .await,
-            Err(INVALID_UPGRADE)
+                .await
+                .err(),
+            Some(INVALID_UPGRADE)
         );
     }
 
@@ -4738,20 +4739,24 @@ async fn official_books_snapshots_issue_a_publication_receipt_and_preserve_proof
     let identity = serde_json::from_value(identity).unwrap();
     for original in [OriginalEvent, OriginalEventRepair] {
         *stage.lock().unwrap() = original;
-        assert_eq!(
-            maintenance
-                .check_policy_change(&app, &access, &identity)
-                .await,
-            Ok((ORIGINAL_EVENT_CHECKER, Some(RELEASE.to_owned()), None)),
-            "{original:?}"
-        );
+        let (checker, source, erratum) = maintenance
+            .check_policy_change(&app, &access, &identity)
+            .await
+            .unwrap_or_else(|reason| panic!("{original:?}: {reason}"));
+        assert_eq!(checker, ORIGINAL_EVENT_CHECKER, "{original:?}");
+        let Some(MaintenanceSource::BookTemplate(revision)) = source else {
+            panic!("{original:?}: expected a book-template revision");
+        };
+        assert_eq!(revision, RELEASE, "{original:?}");
+        assert!(erratum.is_none(), "{original:?}");
     }
     *stage.lock().unwrap() = OriginalEventWrongWorkflow;
     assert_eq!(
         maintenance
             .check_policy_change(&app, &access, &identity)
-            .await,
-        Err("invalid_managed_template_update")
+            .await
+            .err(),
+        Some("invalid_managed_template_update")
     );
 
     *stage.lock().unwrap() = ProofAfterMaintenance;
