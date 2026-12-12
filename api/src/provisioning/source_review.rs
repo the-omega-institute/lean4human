@@ -5,8 +5,6 @@ use crate::publishing::SourceReview;
 use crate::repository_policy::FailedReviewPull;
 use reqwest::Method;
 use std::future::Future;
-use std::ops::RangeInclusive;
-use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 
 const MAINTENANCE_JOB: &str = "Paper contribution checks";
 const EXTRACT_TARGET: &str = "Extract target statements for maintenance validation";
@@ -29,12 +27,9 @@ pub(crate) struct FailedReviewEvidence {
     job_id: u64,
     harness_revision: String,
     workflow_digest: String,
-    log_digest: String,
-}
-
-struct FailedMaintenance {
-    identity: (u64, u64, u64, u64),
-    target_step_seconds: Option<RangeInclusive<i64>>,
+    // Preserve the log digest on reservations made before CI status became the gate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    log_digest: Option<String>,
 }
 
 const PROPOSAL: &str = "lean/preparation/proposition/proposal.json";
@@ -618,7 +613,7 @@ fn ready_registry(
     ready
 }
 
-// verus-boundary 29f4e75d37e0960eeb2ea98aeb46b02ea918a082446242684c3ee5af9498719d Reads the pinned PR and files and checks the target diagnostics within the failed maintenance step.
+// verus-boundary 818444f7411dc545876c09dbc7ab04b2107e8bc0fc675db1e9d664490c29e77a Reads the pinned PR and files and binds the recorded maintenance failure to that candidate.
 pub(super) async fn failed_review(
     reader: &ReadSession<'_>,
     repo: &Repository,
@@ -688,30 +683,26 @@ pub(super) async fn failed_review(
         job_id: 0,
         harness_revision: policy.checker.into(),
         workflow_digest: policy.proof_digest.into(),
-        log_digest: String::new(),
+        log_digest: None,
     };
-    let failure = failed_maintenance(reader, repo, &branch, &evidence)
-        .await?
-        .ok_or(ADMISSION)?;
-    let (run_id, attempt, workflow_id, job_id) = failure.identity;
-    let step = failure.target_step_seconds.ok_or(ADMISSION)?;
-    let log = maintenance_log(reader, repo, job_id).await?;
-    require(elaboration_diagnostic(&log, &step), ADMISSION)?;
+    let (run_id, attempt, workflow_id, job_id) =
+        failed_maintenance(reader, repo, &branch, &evidence)
+            .await?
+            .ok_or(ADMISSION)?;
     evidence.run_id = run_id;
     evidence.run_attempt = attempt;
     evidence.workflow_id = workflow_id;
     evidence.job_id = job_id;
-    evidence.log_digest = sha256(&log);
     Ok(evidence)
 }
 
-// verus-boundary 3ade1e20172b9ae45ec051ecb341d667ead5f4c982dfd76ae307514d00fee484 Reads the newest relevant attempt and its failed step time range or reuses a reserved job identity.
+// verus-boundary 04f5af50a72a679fd3040a6d9ab3f65692979b83f11c6c2ecbe18e93a95ca1ea Reads the newest relevant attempt and its CI status or reuses its reserved job identity.
 async fn failed_maintenance(
     reader: &ReadSession<'_>,
     repo: &Repository,
     branch: &str,
     evidence: &FailedReviewEvidence,
-) -> Result<Option<FailedMaintenance>, Failure> {
+) -> Result<Option<(u64, u64, u64, u64)>, Failure> {
     let head = &evidence.head;
     for page in 1..=10 {
         let response = send(
@@ -784,8 +775,8 @@ async fn failed_maintenance(
                 exact_pull,
                 recorded["conclusion"] == "failure",
             );
-            // The server saved this job after checking the steps and the Lean log.
-            // Its result belongs to one completed attempt, including across recovery.
+            // The saved job identity belongs to this exact completed attempt.
+            // A new attempt must establish its own status before correction.
             if failed
                 && evidence.repository_id == repo.id
                 && evidence.repository == repo.full_name
@@ -794,10 +785,7 @@ async fn failed_maintenance(
                 && evidence.workflow_id == workflow
                 && evidence.job_id != 0
             {
-                return Ok(Some(FailedMaintenance {
-                    identity: (id, attempt, workflow, evidence.job_id),
-                    target_step_seconds: None,
-                }));
+                return Ok(Some((id, attempt, workflow, evidence.job_id)));
             }
             let jobs = maintenance_jobs(reader, repo, id, attempt).await?;
             let mut named = jobs["jobs"]
@@ -821,11 +809,8 @@ async fn failed_maintenance(
             if !failed {
                 return Ok(None);
             }
-            let (job, target_step_seconds) = failed_maintenance_job(&jobs, id, head)?;
-            return Ok(Some(FailedMaintenance {
-                identity: (id, attempt, workflow, job),
-                target_step_seconds: Some(target_step_seconds),
-            }));
+            let job = failed_maintenance_job(&jobs, id, head)?;
+            return Ok(Some((id, attempt, workflow, job)));
         }
         if !next {
             return Err(ADMISSION.into());
@@ -834,7 +819,7 @@ async fn failed_maintenance(
     Err(READ.into())
 }
 
-// verus-boundary 6bc6db4018635d2cb59fec7a2a6c480849119594e18badafd8e3b3c3f4165fb2 Rechecks the PR and the reserved job identity before writing a revision.
+// verus-boundary bc916f31a26e1f03b82ed23fc26d463cc335c570b627662496bdd65f56b4c664 Rechecks the PR and the reserved job identity before writing a revision.
 pub(super) async fn failed_review_current(
     reader: &ReadSession<'_>,
     repo: &Repository,
@@ -853,21 +838,15 @@ pub(super) async fn failed_review_current(
         evidence.workflow_id,
         evidence.job_id,
     );
-    Ok(
-        if found?.map(|failure| failure.identity) == Some(expected) {
-            state
-        } else {
-            FailedReviewPull::Changed
-        },
-    )
+    Ok(if found? == Some(expected) {
+        state
+    } else {
+        FailedReviewPull::Changed
+    })
 }
 
-// verus-boundary cb0374a443d09c0c564792616db0c13ea37a2820585089fed5ce8573c4d0a413 Validates the required GitHub job facts and reads the time range of the named failed step.
-fn failed_maintenance_job(
-    jobs: &Value,
-    run: u64,
-    head: &str,
-) -> Result<(u64, RangeInclusive<i64>), Failure> {
+// verus-boundary 4adabad26236f3cbf2ac2d96b9b09e918a558da5562c8bc9d99ba737b0a6bccd Reads the exact maintenance job and its final CI conclusion.
+fn failed_maintenance_job(jobs: &Value, run: u64, head: &str) -> Result<u64, Failure> {
     let mut named = jobs["jobs"]
         .as_array()
         .ok_or(ADMISSION)?
@@ -877,157 +856,12 @@ fn failed_maintenance_job(
     let exact_job = named.next().is_none()
         && job["run_id"] == run
         && job["head_sha"] == head
-        && job["status"] == "completed"
-        && job["conclusion"] == "failure";
-    let steps = job["steps"].as_array().ok_or(ADMISSION)?;
-    let exact_steps = [
-        (SELECT_TARGET, "success"),
-        ("Prepare the pinned offline environment", "success"),
-        (EXTRACT_TARGET, "failure"),
-        (PRESERVE_INPUTS, "success"),
-        (PUBLISH_RESULT, "success"),
-    ]
-    .into_iter()
-    .all(|(name, conclusion)| {
-        let mut matching = steps.iter().filter(|step| step["name"] == name);
-        matching
-            .next()
-            .is_some_and(|step| step["status"] == "completed" && step["conclusion"] == conclusion)
-            && matching.next().is_none()
-    });
+        && job["status"] == "completed";
     require(
-        crate::repository_policy::failed_review_job(exact_job, exact_steps),
+        crate::repository_policy::failed_review_job(exact_job, job["conclusion"] == "failure"),
         ADMISSION,
     )?;
-    let target_step = steps
-        .iter()
-        .find(|step| step["name"] == EXTRACT_TARGET)
-        .ok_or(ADMISSION)?;
-    let second = |field: &str| {
-        let timestamp = target_step[field].as_str().ok_or(ADMISSION)?;
-        OffsetDateTime::parse(timestamp, &Rfc3339)
-            .map(|time| time.unix_timestamp())
-            .map_err(|_| ADMISSION)
-    };
-    let first = second("started_at")?;
-    let last = second("completed_at")?;
-    require(first <= last, ADMISSION)?;
-    Ok((positive(&job["id"])?, first..=last))
-}
-
-// verus-boundary f9e506b04e7c96a767dabb3332131e1481ad27014b5b3f9d2c27a4a5db9cca84 Reads the raw GitHub job log through its scoped API and strips credentials from the signed download.
-async fn maintenance_log(
-    reader: &ReadSession<'_>,
-    repo: &Repository,
-    job: u64,
-) -> Result<Vec<u8>, Failure> {
-    let response = send(
-        reader.target_read(repo, &format!("actions/jobs/{job}/logs")),
-        READ,
-    )
-    .await?;
-    let response = if response.status() == StatusCode::FOUND {
-        let request = response
-            .headers()
-            .get("location")
-            .and_then(|value| value.to_str().ok())
-            .and_then(|location| reader.job_log_request(location))
-            .ok_or(READ)?;
-        send(request, READ).await?
-    } else {
-        response
-    };
-    read_bytes(response, 2 * 1024 * 1024).await
-}
-
-// verus-boundary efd2880bc6a1ced5cbc5c30d5b29b96a85e020d230706451aa788fd9f25c44e9 Decodes diagnostics within the authenticated step time range for failed_review_diagnostic.
-fn elaboration_diagnostic(log: &[u8], step_seconds: &RangeInclusive<i64>) -> bool {
-    let Ok(log) = std::str::from_utf8(log) else {
-        return false;
-    };
-    let mut reading_command = false;
-    let mut maintenance_command = false;
-    let mut elaborating = false;
-    let mut diagnostic_directory = None;
-    let mut target_error = false;
-    for line in log.lines().filter_map(|line| {
-        let (timestamp, contents) = line.split_once(' ')?;
-        let second = OffsetDateTime::parse(timestamp, &Rfc3339)
-            .ok()?
-            .unix_timestamp();
-        // The Jobs API reports whole seconds. Group boundaries separate
-        // neighboring steps that start or end in the same second.
-        step_seconds.contains(&second).then_some(contents)
-    }) {
-        if let Some(group) = line.strip_prefix("##[group]") {
-            if elaborating {
-                return false;
-            }
-            reading_command = group == "Run set -euo pipefail";
-            maintenance_command = false;
-            continue;
-        }
-        if line == "##[endgroup]" && !elaborating {
-            elaborating = reading_command && maintenance_command;
-            reading_command = false;
-            continue;
-        }
-        if elaborating && line.starts_with("##[error]Process completed with exit code ") {
-            return target_error;
-        }
-        if reading_command {
-            // GitHub emits the command script inside the group and its output after it.
-            let echoed = line
-                .strip_prefix("\x1b[36;1m")
-                .and_then(|command| command.strip_suffix("\x1b[0m"))
-                .map(str::trim);
-            maintenance_command |= echoed
-                == Some("paper-elaborate /input /opt/lean-workspace /scratch/elaboration.json");
-        }
-        if !elaborating {
-            continue;
-        }
-        let first_diagnostic = line.strip_prefix(
-            "mathesis-proof-harness: /input/proposition.lean failed elaboration: /scratch/",
-        );
-        if first_diagnostic.is_some() {
-            diagnostic_directory = None;
-        }
-        let Some(diagnostic) = first_diagnostic.or_else(|| line.strip_prefix("/scratch/")) else {
-            continue;
-        };
-        let Some((location, message)) = diagnostic.split_once(": ") else {
-            continue;
-        };
-        let Some((directory, position)) = location.rsplit_once("/Target.lean:") else {
-            continue;
-        };
-        let Some((row, column)) = position.split_once(':') else {
-            continue;
-        };
-        let Some((severity, _)) = message.split_once(':') else {
-            continue;
-        };
-        if first_diagnostic.is_some()
-            && severity == "warning"
-            && [row, column].into_iter().all(|coordinate| {
-                !coordinate.is_empty() && coordinate.bytes().all(|b| b.is_ascii_digit())
-            })
-        {
-            diagnostic_directory = Some(directory);
-        }
-        let name = severity
-            .strip_prefix("error(")
-            .and_then(|rest| rest.strip_suffix(')'));
-        target_error |= crate::repository_policy::failed_review_diagnostic(
-            first_diagnostic.is_some() || diagnostic_directory == Some(directory),
-            severity == "error",
-            name.map(str::as_bytes),
-            row.as_bytes(),
-            column.as_bytes(),
-        );
-    }
-    false
+    positive(&job["id"])
 }
 
 // verus-boundary e50a3d2661c6182050dece64a8cf131cd00e51c5c319abc27edb35213942d10e Reads the original pull by number and feeds its exact repository and PR identity and state into failed_review_pull.
@@ -1068,138 +902,10 @@ pub(in crate::provisioning) async fn failed_pull_state(
 mod tests {
     use super::*;
 
-    fn failed_target_step_seconds(sample: &Value) -> RangeInclusive<i64> {
-        let run = sample["run"]["id"].as_u64().unwrap();
-        let head = sample["identity"]["head"].as_str().unwrap();
-        failed_maintenance_job(&json!({"jobs": [sample["job"]]}), run, head)
-            .unwrap()
-            .1
-    }
-
-    #[test]
-    fn target_elaboration_reads_the_diagnostic_severity_at_its_position() {
-        let sample: Vec<Value> = serde_json::from_str(include_str!(
-            "../../tests/fixtures/failed-source-reviews.json"
-        ))
-        .unwrap();
-        let log = sample[0]["log"].as_str().unwrap();
-        let step = failed_target_step_seconds(&sample[0]);
-        let position = "/Target.lean:52:56: error:";
-        assert!(log.contains(position));
-        for (replacement, accepted) in [
-            ("/Target.lean:24:4: error(lean.unknownIdentifier):", true),
-            ("/Other.lean:24:4: error(lean.unknownIdentifier):", false),
-            ("/Target.lean:24:4: warning: text containing: error:", false),
-            ("/Target.lean:24:4: error():", false),
-            ("/Target.lean:24:4: error(lean..invalid):", false),
-            ("/Target.lean:line:4: error:", false),
-        ] {
-            let candidate = log.replace(position, replacement);
-            assert_eq!(
-                elaboration_diagnostic(candidate.as_bytes(), &step),
-                accepted,
-                "{replacement}"
-            );
-        }
-        assert!(elaboration_diagnostic(log.as_bytes(), &step));
-        assert!(!elaboration_diagnostic(
-            log.replace("paper-elaborate /input", "other command")
-                .as_bytes(),
-            &step
-        ));
-    }
-
-    #[test]
-    fn target_elaboration_reads_an_error_after_a_warning_on_the_same_file() {
-        let sample: Vec<Value> = serde_json::from_str(include_str!(
-            "../../tests/fixtures/failed-source-reviews.json"
-        ))
-        .unwrap();
-        let log = sample[0]["log"].as_str().unwrap();
-        let seconds = failed_target_step_seconds(&sample[0]);
-        let (diagnostic_log, exit) = log.rsplit_once("\n").unwrap();
-        let (step, first) = diagnostic_log.rsplit_once("\n").unwrap();
-        let (timestamp, diagnostic) = first.split_once("Z ").unwrap();
-        let target = diagnostic
-            .split_once(" failed elaboration: ")
-            .unwrap()
-            .1
-            .split_once("/Target.lean:")
-            .unwrap()
-            .0;
-        let warning = first.replace(":52:56: error:", ":2:0: warning:");
-        let warning_log = format!("{step}\n{warning}");
-        for (separator, location, should_accept) in [
-            ("", format!("{target}/Target.lean"), true),
-            ("", format!("{target}/Other.lean"), false),
-            ("", "/scratch/.tmpOther/Target.lean".to_owned(), false),
-            (
-                "##[error]Process completed with exit code 1.",
-                format!("{target}/Target.lean"),
-                false,
-            ),
-            (
-                "##[group]Run next task",
-                format!("{target}/Target.lean"),
-                false,
-            ),
-        ] {
-            let later = format!(
-                "{warning_log}\n{timestamp}Z {separator}\n{timestamp}Z {location}:16:23: error(lean.synthInstanceFailed): failed to synthesize instance\n{exit}"
-            );
-            assert_eq!(
-                elaboration_diagnostic(later.as_bytes(), &seconds),
-                should_accept
-            );
-        }
-        assert!(!elaboration_diagnostic(
-            format!("{warning_log}\n{exit}").as_bytes(),
-            &seconds
-        ));
-        assert!(!elaboration_diagnostic(diagnostic_log.as_bytes(), &seconds));
-        assert!(!elaboration_diagnostic(
-            format!("{warning_log}\n{exit}\n{log}").as_bytes(),
-            &seconds
-        ));
-    }
-
-    #[test]
-    fn target_elaboration_reads_original_multiline_ci_diagnostics() {
-        let sample: Vec<Value> = serde_json::from_str(include_str!(
-            "../../tests/fixtures/failed-source-reviews.json"
-        ))
-        .unwrap();
-        let logs = sample[0]["warningBeforeErrorLogs"].as_array().unwrap();
-        assert_eq!(logs.len(), 3);
-        for observed in logs {
-            let log = observed["log"].as_str().unwrap();
-            let first = observed["stepStartedSecond"].as_i64().unwrap();
-            let last = observed["stepCompletedSecond"].as_i64().unwrap();
-            let seconds = first..=last;
-            assert!(elaboration_diagnostic(log.as_bytes(), &seconds));
-            assert!(!elaboration_diagnostic(
-                log.replace(
-                    "##[group]Run set -euo pipefail",
-                    "##[group]Run another step"
-                )
-                .as_bytes(),
-                &seconds
-            ));
-            assert!(!elaboration_diagnostic(
-                log.replace(":0: warning:", ":invalid: warning:").as_bytes(),
-                &seconds
-            ));
-            assert!(!elaboration_diagnostic(
-                log.as_bytes(),
-                &(last + 1..=last + 5)
-            ));
-        }
-    }
-
     #[tokio::test]
-    async fn original_failed_reviews_have_exact_pr_and_elaboration_evidence() {
+    async fn original_failed_reviews_use_the_exact_ci_attempt_status() {
         use crate::provisioning::{file_reads::ReadScope, github::GitHub};
-        use axum::{body::Body, extract::Request, response::IntoResponse, Json, Router};
+        use axum::{extract::Request, response::IntoResponse, Json, Router};
         use std::sync::Arc;
         use tokio::sync::Mutex;
 
@@ -1310,7 +1016,6 @@ mod tests {
                     }]})).into_response();
                 }
                 let run = data["run"]["id"].as_u64().unwrap();
-                let job = data["job"]["id"].as_u64().unwrap();
                 let listed = data.get("listedRun").unwrap_or(&data["run"]);
                 let attempt_path = format!("actions/runs/{run}/attempts/{}", data["run"]["run_attempt"]);
                 let record = match resource {
@@ -1323,9 +1028,6 @@ mod tests {
                     }),
                     _ if resource == attempt_path => data["run"].clone(),
                     _ if resource == format!("{attempt_path}/jobs") => json!({"jobs":[data["job"]]}),
-                    _ if resource == format!("actions/jobs/{job}/logs") => {
-                        return Body::from(data["log"].as_str().unwrap().to_owned()).into_response();
-                    }
                     _ => panic!("unexpected resource {resource}"),
                 };
                 Json(record).into_response()
@@ -1474,8 +1176,14 @@ mod tests {
             ));
 
             *fixture.lock().await = sample;
-            fixture.lock().await["log"] =
-                json!("2026-12-09T09:17:29.4721546Z docker: no space left on device");
+            fixture.lock().await["job"]["steps"] = json!([
+                {"name":"Prepare the pinned offline environment","conclusion":"failure"}
+            ]);
+            let evidence = failed_review(&reader, &repository, &workspace, &review)
+                .await
+                .unwrap();
+            assert_eq!(evidence.run_id, expected_run);
+            fixture.lock().await["job"]["conclusion"] = json!("success");
             assert!(failed_review(&reader, &repository, &workspace, &review)
                 .await
                 .is_err());
