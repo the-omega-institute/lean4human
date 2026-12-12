@@ -940,7 +940,7 @@ async fn maintenance_log(
     read_bytes(response, 2 * 1024 * 1024).await
 }
 
-// verus-boundary fbb418ae1ea47ad2236f593e29a03b36a7877106f6c3e8711b195696249ac93e Decodes diagnostics within the authenticated step time range for failed_review_diagnostic.
+// verus-boundary efd2880bc6a1ced5cbc5c30d5b29b96a85e020d230706451aa788fd9f25c44e9 Decodes diagnostics within the authenticated step time range for failed_review_diagnostic.
 fn elaboration_diagnostic(log: &[u8], step_seconds: &RangeInclusive<i64>) -> bool {
     let Ok(log) = std::str::from_utf8(log) else {
         return false;
@@ -949,6 +949,7 @@ fn elaboration_diagnostic(log: &[u8], step_seconds: &RangeInclusive<i64>) -> boo
     let mut maintenance_command = false;
     let mut elaborating = false;
     let mut diagnostic_directory = None;
+    let mut target_error = false;
     for line in log.lines().filter_map(|line| {
         let (timestamp, contents) = line.split_once(' ')?;
         let second = OffsetDateTime::parse(timestamp, &Rfc3339)
@@ -959,22 +960,20 @@ fn elaboration_diagnostic(log: &[u8], step_seconds: &RangeInclusive<i64>) -> boo
         step_seconds.contains(&second).then_some(contents)
     }) {
         if let Some(group) = line.strip_prefix("##[group]") {
+            if elaborating {
+                return false;
+            }
             reading_command = group == "Run set -euo pipefail";
             maintenance_command = false;
-            elaborating = false;
-            diagnostic_directory = None;
             continue;
         }
-        if line == "##[endgroup]" {
+        if line == "##[endgroup]" && !elaborating {
             elaborating = reading_command && maintenance_command;
             reading_command = false;
             continue;
         }
-        if line.starts_with("##[error]Process completed") {
-            reading_command = false;
-            elaborating = false;
-            diagnostic_directory = None;
-            continue;
+        if elaborating && line.starts_with("##[error]Process completed with exit code ") {
+            return target_error;
         }
         if reading_command {
             // GitHub emits the command script inside the group and its output after it.
@@ -1020,15 +1019,13 @@ fn elaboration_diagnostic(log: &[u8], step_seconds: &RangeInclusive<i64>) -> boo
         let name = severity
             .strip_prefix("error(")
             .and_then(|rest| rest.strip_suffix(')'));
-        if crate::repository_policy::failed_review_diagnostic(
+        target_error |= crate::repository_policy::failed_review_diagnostic(
             first_diagnostic.is_some() || diagnostic_directory == Some(directory),
             severity == "error",
             name.map(str::as_bytes),
             row.as_bytes(),
             column.as_bytes(),
-        ) {
-            return true;
-        }
+        );
     }
     false
 }
@@ -1120,7 +1117,8 @@ mod tests {
         .unwrap();
         let log = sample[0]["log"].as_str().unwrap();
         let seconds = failed_target_step_seconds(&sample[0]);
-        let (step, first) = log.rsplit_once("\n").unwrap();
+        let (diagnostic_log, exit) = log.rsplit_once("\n").unwrap();
+        let (step, first) = diagnostic_log.rsplit_once("\n").unwrap();
         let (timestamp, diagnostic) = first.split_once("Z ").unwrap();
         let target = diagnostic
             .split_once(" failed elaboration: ")
@@ -1147,14 +1145,22 @@ mod tests {
             ),
         ] {
             let later = format!(
-                "{warning_log}\n{timestamp}Z {separator}\n{timestamp}Z {location}:16:23: error(lean.synthInstanceFailed): failed to synthesize instance"
+                "{warning_log}\n{timestamp}Z {separator}\n{timestamp}Z {location}:16:23: error(lean.synthInstanceFailed): failed to synthesize instance\n{exit}"
             );
             assert_eq!(
                 elaboration_diagnostic(later.as_bytes(), &seconds),
                 should_accept
             );
         }
-        assert!(!elaboration_diagnostic(warning_log.as_bytes(), &seconds));
+        assert!(!elaboration_diagnostic(
+            format!("{warning_log}\n{exit}").as_bytes(),
+            &seconds
+        ));
+        assert!(!elaboration_diagnostic(diagnostic_log.as_bytes(), &seconds));
+        assert!(!elaboration_diagnostic(
+            format!("{warning_log}\n{exit}\n{log}").as_bytes(),
+            &seconds
+        ));
     }
 
     #[test]
