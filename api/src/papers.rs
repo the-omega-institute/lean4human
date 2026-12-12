@@ -47,6 +47,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use utoipa::{OpenApi, ToSchema};
 
+const LICENSE_REQUIRED: ApiError = ApiError(StatusCode::BAD_REQUEST, "content_license_required");
 const BAD: ApiError = ApiError(StatusCode::BAD_REQUEST, "invalid_paper_inventory");
 const FINDINGS_PROTOCOL: &str = "findings-v1";
 const STALE: ApiError = ApiError(StatusCode::CONFLICT, "paper_review_changed");
@@ -86,6 +87,12 @@ struct Inventory {
     source_url: String,
     /// Lowercase hexadecimal SHA-256 of the source file.
     source_sha256: String,
+    /// With the rights holder's authorization, pass CC-BY-4.0 to license their own original explanations
+    /// to everyone for attribution-based reuse and publication, including commercial use.
+    /// Source quotations, third-party material and code retain their own terms.
+    #[schema(required = true, value_type = String, pattern = "^CC-BY-4[.]0$")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    content_license: Option<String>,
     points: Vec<PaperPoint>,
 }
 
@@ -196,7 +203,7 @@ impl Disposition {
 }
 
 impl Inventory {
-    // verus-boundary 4072bc9c4a249e7b360a73efc007ad613450ca70fd711400108c96fd333f14cc Maps the decoded inventory and its located entries to the verified plain-text validator with JSON pointers.
+    // verus-boundary f5c7ba9197d00ab3d30b485f85783930b1d0a047adb7ead7132f85cba95b411a Maps the decoded inventory and its located entries to the verified plain-text validator with JSON pointers.
     fn check_display(&self) -> std::result::Result<(), JsonError> {
         let Self {
             title,
@@ -206,6 +213,7 @@ impl Inventory {
             source_sha256: _,
             supersedes: _,
             addressed_comments: _,
+            content_license: _,
         } = self;
         publishing::display_plain(title, "/title")?;
         for (index, point) in points.iter().enumerate() {
@@ -592,9 +600,12 @@ fn view(row: &Document) -> Result<Value> {
     inventory_view(row, MaterialUse::Review)
 }
 
-// verus-boundary 1121b3cd1dd8b12ad7742750b2b38c87c86354119542d80ef2128ee68aafd1ba Projects frozen inventory rows and asks the reviewer material builder to validate the publication form on new intake.
+// verus-boundary 0e832aad33bfefede15ca6d089d7f2ba408b875e7d52065b73a6542e7e9b2520 Projects frozen inventory rows and asks the reviewer material builder to validate the publication form on new intake.
 fn inventory_view(row: &Document, purpose: MaterialUse) -> Result<Value> {
     let mut data = summary(row)?;
+    data["contentLicense"] = json!(workflow::confirmed_content_license(
+        row.get_str("contentLicense").ok()
+    ));
     for field in ["sourceUrl", "sourceSha256", "points"] {
         data[field] = serde_json::to_value(row.get(field).ok_or(DATA)?).map_err(|_| DATA)?;
     }
@@ -758,8 +769,8 @@ async fn list(State(a): State<App>, Query(q): Query<PublicPaperQuery>) -> Result
     visible.extend(selected);
     page(c, visible).await.map(Json)
 }
-#[utoipa::path(get,path="/api/v1/papers/{id}",operation_id="readPaperInventory",params(("id"=String,Path)),security((),("NyxIDProxy"=[]),("BrowserSession"=[])),responses((status=200,description="Public inventory with its current status and all points in source order. Versioned changes requested and superseded inventories remain publicly readable. Withdrawn and moderated inventories are readable only by their submitter. History contains the round creation time (submittedAt), recorded transitions (milestones with status and at), and review totals (supports, objections, and days grouped by UTC date). Missing review evidence is null. Undated receipts contribute only to totals. Reviewer reports, assignments and private feedback are excluded from public reads.")))]
-// verus-boundary 3d5f45746b79f52f5ee6f620731455dbd4282ccdad070b7b9b088c2308f655f4 Resolves the request identity and loads a MongoDB inventory, applies round_readable, private_feedback, public_findings and revisions rules, then serializes the permitted fields.
+#[utoipa::path(get,path="/api/v1/papers/{id}",operation_id="readPaperInventory",params(("id"=String,Path)),security((),("NyxIDProxy"=[]),("BrowserSession"=[])),responses((status=200,description="Public inventory with its current status and all points in source order. Versioned changes requested and superseded inventories remain publicly readable. Withdrawn and moderated inventories are readable only by their submitter. contentLicense applies only to the submitter’s original explanations and is null without a recorded grant. History contains the round creation time (submittedAt), recorded transitions (milestones with status and at), and review totals (supports, objections, and days grouped by UTC date). Missing review evidence is null. Undated receipts contribute only to totals. Reviewer reports, assignments and private feedback are excluded from public reads.")))]
+// verus-boundary 1d9ec698f22d6cb14238ed8782fff10c4d44bcd7ae15fb53248b0b9b0edc5a6b Resolves the request identity and loads a MongoDB inventory, applies round_readable, private_feedback, public_findings and revisions rules, then serializes the permitted fields.
 async fn read(State(a): State<App>, h: HeaderMap, Path(raw): Path<String>) -> Result<Json<Value>> {
     let row = collection(&a)
         .await?
@@ -899,8 +910,8 @@ async fn submission_receipt(a: &App, row: &Document) -> Result<Json<Value>> {
     Ok(Json(view(row)?))
 }
 
-#[utoipa::path(post,path="/api/v1/papers",operation_id="submitPaperInventory",request_body=Inventory,security(("NyxIDProxy"=[]),("BrowserSession"=[])),responses((status=200,description="Frozen inventory and review state"),(status=409,description="Source version already submitted"),(status=429,description="Pending submission limit reached")))]
-// verus-boundary 8bcf66fd19fe68ba7b4ce292895554e0753b7abedfc0b2d640733c6cb018fad7 Authenticates a submission, validates the inventory and revision, obtains the checked seat limit and writes or recovers the idempotent MongoDB receipt.
+#[utoipa::path(post,path="/api/v1/papers",operation_id="submitPaperInventory",request_body=Inventory,security(("NyxIDProxy"=[]),("BrowserSession"=[])),responses((status=200,description="Frozen inventory and review state with the original contentLicense, null when no grant was recorded"),(status=400,description="Missing or invalid contentLicense confirmation, or an invalid inventory"),(status=409,description="Source version already submitted"),(status=429,description="Pending submission limit reached")))]
+// verus-boundary 360d5da81b3e13490647ef3b610a2a585c074fc9c031f248cfaf02d350724981 Authenticates a submission, validates the inventory and revision, obtains the checked seat limit and writes or recovers the idempotent MongoDB receipt.
 async fn submit(
     State(a): State<App>,
     h: HeaderMap,
@@ -918,6 +929,9 @@ async fn submit(
             Ok(()) => Err(error),
         };
     }
+    // Preserve the content key across protocol versions. A replay reads the original grant.
+    let license = workflow::confirmed_content_license(input.content_license.take().as_deref())
+        .ok_or(LICENSE_REQUIRED)?;
     let key = auth::sha256(&serde_json::to_string(&input).map_err(|_| BAD)?);
     let c = collection(&a).await?;
     if let Some(existing) = c
@@ -980,6 +994,7 @@ async fn submit(
         "votes":[],"credits":[],"approvals":initial.approvals,"objections":initial.objections},
     );
 
+    row.insert("contentLicense", license);
     row.insert("workSource", work_sources::round(&row));
     row.insert("decisionSlot", &decision_slot);
     row.insert("decisionWork", "admit");
