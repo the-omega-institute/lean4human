@@ -55,6 +55,7 @@ export function RoundRows({ rounds, locale, copy, mine = false }: Props & { roun
           <span className="paper-record-title" id={'paper-title-' + row.id}>{row.title}</span>
           <span className="paper-record-meta" id={'paper-meta-' + row.id}><PaperStatus status={row.status} copy={copy} />
             <span>{row.pointCount} {row.pointCount === 1 ? copy.point : copy.points}</span>
+            {!mine && row.status === 'changes-requested' && <span>{copy.revisionDirectory}</span>}
           </span>
           {edges && <EdgeBreakdown id={'paper-edges-' + row.id} counts={edges} locale={locale} variant="pills" />}
         </div>
@@ -164,8 +165,6 @@ export function RoundCatalog({ route, locale, copy }: Props & { route: Route<'ro
       {roundStatuses.map(status => <a key={status} aria-current={route.status === status ? 'page' : undefined}
         href={directoryHref(locale, { view: 'rounds', status })}>{copy[status]} <b>{data.statusCounts[status]}</b></a>)}
     </nav>
-    {data.papers.some(row => row.status === 'changes-requested') &&
-      <p className="paper-record-note">{copy.revisionDirectory}</p>}
     {data.papers.length ? <RoundRows rounds={data.papers} locale={locale} copy={copy} /> : <p>{copy.noRounds}</p>}
     <PageLinks first={route.before && directoryHref(locale, { ...route, before: undefined })}
       next={data.nextCursor ? directoryHref(locale, { ...route, before: data.nextCursor }) : undefined} copy={copy} />

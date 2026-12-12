@@ -96,7 +96,7 @@
   "next-completed": "Every item has a receipt. Each new problem opens once its own admission checks pass.",
   "next-blocked": "Execution has paused. Check the affected item and any receipts already issued. Allocated problem IDs are retained.",
   "next-changes-requested": "This round needs changes. A revision starts a new independent review with no votes carried over.",
-  "revisionDirectory": "Anyone can take up a public revision. One paper can have several rounds. Check the latest version before starting.",
+  "revisionDirectory": "Help revise · Check latest version",
   "checkingVersions": "Checking public versions…",
   "unknownVersion": "The latest version could not be confirmed. Refresh before starting a revision.",
   "newerVersion": "View the latest public version for this edition",

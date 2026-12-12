@@ -229,9 +229,9 @@ function Detail({ locale, subject, id, route, copy, hash }: {
   const mine = Boolean(subject && route.mine)
   const { commentId } = route
   const [paper, setPaper] = useState<Paper>()
+  const [latest, setLatest] = useState<PaperVersion | null>()
   const [error, setError] = useState('')
   const [refresh, setRefresh] = useState(0)
-  const [latest, setLatest] = useState<PaperVersion | null>()
   const [withdrawing, setWithdrawing] = useState(false)
   const endpoint = '/api/v1/papers/' + encodeURIComponent(id)
   useEffect(() => {

@@ -1,44 +1,13 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { publicRevision, unresolvedPoints } from './papers.ts'
 import { countedPaperList, paperWorkDetail, paperWorks, activityList, activityReport, commentList, paperComment, paperDetail, paperList, paperRequest, personalPaperList, versionList, hasPublicProblem, ownerActions, paperHistoryDays, paperProgress, paperStages, roundProblemItems, type Paper, type PlanResult } from './papers.ts'
 // The knowledge-graph model has no entry of its own in the npm test list; it runs with this file.
+import { publicRevision, unresolvedPoints } from './papers.ts'
 
 const paper: Paper = {
   id: 'frozen-round', title: 'An example', status: 'changes-requested', pointCount: 1, isOwner: true,
   sourceSha256: 'e'.repeat(64), sourceUrl: 'https://example.org/v1', points: [],
 }
-
-test('a public revision follows the first version of this edition, including a newer review', () => {
-  const current = { ...paper, isOwner: false, canProposeRevision: true, canComment: true }
-  assert.equal(publicRevision(current, undefined), 'loading')
-  assert.equal(publicRevision(current, null), 'unknown')
-  assert.equal(publicRevision(current, current), 'current')
-  assert.equal(publicRevision(current, { ...current, status: 'superseded' }), 'unknown')
-  for (const status of ['pending', 'changes-requested', 'completed']) {
-    const newer = { ...current, status, id: 'newer' }
-    assert.equal(publicRevision(current, newer), 'newer')
-  }
-})
-
-test('private returns and old author-only revisions retain their own workflow', () => {
-  assert.equal(publicRevision(paper, paper), undefined)
-  assert.equal(publicRevision({ ...paper, canComment: true, canProposeRevision: false }, paper), undefined)
-  for (const status of ['returned', 'withdrawn', 'blocked', 'pending', 'adjudicating', 'superseded']) {
-    assert.equal(publicRevision({ ...paper, status, canProposeRevision: true, canComment: true }, paper), undefined)
-  }
-})
-
-test('unresolved points keep source numbers, labels and evidence even with no objections', () => {
-  const point = { locator: 'A', statement: '', quote: '', form: 'other' as const }
-  const disposition = { kind: 'uncertain' as const, reason: 'missing scope', searchEvidence: '' }
-  assert.deepEqual(unresolvedPoints([point, { ...point, disposition, locatorLabel: 'B' },
-    { ...point, disposition: { ...disposition, kind: 'external' } }, { ...point, disposition }]), [
-    { number: 2, label: 'B', reason: 'missing scope' },
-    { number: 4, label: 'A', reason: 'missing scope' },
-  ])
-  assert.deepEqual(unresolvedPoints([]), [])
-})
 
 test('owner actions follow round state while public visitors only read the plan and outcomes', () => {
   assert.deepEqual(ownerActions({ ...paper, status: 'pending' }), { withdraw: true, revise: false })
@@ -252,4 +221,35 @@ test('knowledge-graph fields decode when present and older replicas without them
   for (const edge of [{ ...topology.edges[0], kind: 'uncertain' }, { ...topology.edges[2], problemStatus: 'settled' }, { ...topology.edges[0], form: 'lemma' }]) {
     assert.equal(paperWorkDetail.safeParse({ ...detail, topology: { ...topology, edges: [edge] } }).success, false)
   }
+})
+
+test('a public revision follows the first version of this edition, including a newer review', () => {
+  const current = { ...paper, isOwner: false, canProposeRevision: true, canComment: true }
+  assert.equal(publicRevision(current, undefined), 'loading')
+  assert.equal(publicRevision(current, null), 'unknown')
+  assert.equal(publicRevision(current, current), 'current')
+  assert.equal(publicRevision(current, { ...current, status: 'superseded' }), 'unknown')
+  for (const status of ['pending', 'changes-requested', 'completed']) {
+    const newer = { ...current, status, id: 'newer' }
+    assert.equal(publicRevision(current, newer), 'newer')
+  }
+})
+
+test('private returns and old author-only revisions retain their own workflow', () => {
+  assert.equal(publicRevision(paper, paper), undefined)
+  assert.equal(publicRevision({ ...paper, canComment: true, canProposeRevision: false }, paper), undefined)
+  for (const status of ['returned', 'withdrawn', 'blocked', 'pending', 'adjudicating', 'superseded']) {
+    assert.equal(publicRevision({ ...paper, status, canProposeRevision: true, canComment: true }, paper), undefined)
+  }
+})
+
+test('unresolved points keep source numbers, labels and evidence even with no objections', () => {
+  const point = { locator: 'A', statement: '', quote: '', form: 'other' as const }
+  const disposition = { kind: 'uncertain' as const, reason: 'missing scope', searchEvidence: '' }
+  assert.deepEqual(unresolvedPoints([point, { ...point, disposition, locatorLabel: 'B' },
+    { ...point, disposition: { ...disposition, kind: 'external' } }, { ...point, disposition }]), [
+    { number: 2, label: 'B', reason: 'missing scope' },
+    { number: 4, label: 'A', reason: 'missing scope' },
+  ])
+  assert.deepEqual(unresolvedPoints([]), [])
 })
