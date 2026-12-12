@@ -986,7 +986,7 @@ mod tests {
                 newer["id"] = json!(newer_id);
                 let newer_kind = data["newer"].as_str().unwrap_or_default();
                 newer["status"] = json!(if newer_kind == "running" { "in_progress" } else { "completed" });
-                newer["conclusion"] = json!("success");
+                newer["conclusion"] = json!(if newer_kind == "cancelled" { "cancelled" } else { "success" });
                 if !newer_kind.is_empty() && resource == "actions/workflows/paper-proof.yml/runs" {
                     let params: std::collections::BTreeMap<_, _> = url::form_urlencoded::parse(
                         request.uri().query().unwrap().as_bytes()
@@ -994,6 +994,7 @@ mod tests {
                     assert_eq!(params["head_sha"], data["identity"]["head"].as_str().unwrap());
                     assert_eq!(params["per_page"], "100");
                     return match params["page"].as_ref() {
+                        "1" if newer_kind == "missing" => Json(json!({"workflow_runs":[]})).into_response(),
                         "1" if newer_kind == "only_skipped" => Json(json!({"workflow_runs":[newer]})).into_response(),
                         "1" => ([("link", "<https://api.github.com/unused?page=2>; rel=\"next\"")],
                             Json(json!({"workflow_runs":[newer]}))).into_response(),
@@ -1078,7 +1079,7 @@ mod tests {
             ));
 
             assert_eq!(proof.job_id, sample["job"]["id"].as_u64().unwrap());
-            for protected in ["success", "running", "only_skipped"] {
+            for protected in ["success", "running", "cancelled", "only_skipped", "missing"] {
                 fixture.lock().await["newer"] = json!(protected);
                 assert!(
                     failed_review(&reader, &repository, &workspace, &review)
@@ -1099,6 +1100,16 @@ mod tests {
             assert_eq!(
                 fixture.lock().await["recheckRequests"],
                 json!([listing, "pulls/1"])
+            );
+            let status_evidence = mongodb::bson::serialize_to_document(&proof).unwrap();
+            assert!(!status_evidence.contains_key("logDigest"));
+            let mut original_evidence = status_evidence;
+            original_evidence.insert("logDigest", "a".repeat(64));
+            let loaded: FailedReviewEvidence =
+                mongodb::bson::deserialize_from_document(original_evidence.clone()).unwrap();
+            assert_eq!(
+                mongodb::bson::serialize_to_document(&loaded).unwrap(),
+                original_evidence
             );
 
             // A sparse list still resolves through the original attempt. A rerun must
