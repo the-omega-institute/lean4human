@@ -4143,6 +4143,107 @@ async fn catalog_pages_only_by_canonical_ids_with_verified_evidence() {
 #[path = "publishing.rs"]
 mod publishing;
 
+async fn check_admin_dispatch(
+    app: &App,
+    admin: &HeaderMap,
+    member: &HeaderMap,
+    switched: &HeaderMap,
+) {
+    let path = "/api/v1/admin/papers/dispatch";
+    for (headers, status) in [(&HeaderMap::new(), 401), (member, 403), (switched, 409)] {
+        expect(app, M::GET, path, headers, Value::Null, status).await;
+    }
+    for query in ["page=0", "page=-1", "account=secret"] {
+        expect(
+            app,
+            M::GET,
+            &format!("{path}?{query}"),
+            admin,
+            Value::Null,
+            400,
+        )
+        .await;
+    }
+    let empty = expect(app, M::GET, path, admin, Value::Null, 200).await;
+    assert_eq!(empty["subject"], "alice");
+    assert_eq!(empty["actor"]["state"], "unassigned");
+    assert_eq!(empty["activeAgents"], 0);
+    assert_eq!(empty["activeTasks"], 0);
+    assert_eq!(empty["legacyInvitations"], 0);
+    assert_eq!(empty["expiredTickets"], 0);
+    assert_eq!(empty["tasks"], json!([]));
+
+    let papers = papers::collection(app).await.unwrap();
+    let anchor = now() as i64 * 1000 + 123;
+    let due = |i: i64| DateTime::from_millis(anchor + 60_000 * i);
+    let issued = due(-119);
+    let mut tickets = (2..=22)
+        .rev()
+        .map(|i| {
+            doc! {
+                "id":format!("secret-id-{i}"),"account":format!("secret-agent-{}", i.max(3)),
+                "expiresAt":due(i),"claimed":true,
+            }
+        })
+        .collect::<Vec<_>>();
+    tickets.push(doc! {"id":"secret-old","account":"secret-invited","expiresAt":due(2)});
+    tickets.push(
+        doc! {"id":"secret-expired","account":"secret-former","expiresAt":due(-1),"claimed":true},
+    );
+    let round = ObjectId::new();
+    let rows = [
+        doc! {"_id":round,"title":"Recheck","status":"adjudicating","owner":"secret-author",
+        "slot":0,"votes":[{"report":"secret-report"}],"tickets":[
+        {"id":"secret-task","account":"secret-agent-1","claimed":true,"issuedAt":issued,"expiresAt":due(1)}]},
+        doc! {"_id":ObjectId::new(),"title":"Review","status":"pending","owner":"secret-author-2",
+        "slot":0,"tickets":tickets},
+        doc! {"_id":ObjectId::new(),"title":"Closed","status":"withdrawn","owner":"secret-author-3",
+        "slot":0,"tickets":[{"id":"secret-closed","account":"secret-agent-1","claimed":true,"expiresAt":due(1)},
+        {"id":"secret-due","account":"secret-former","timeoutPenalty":1,"expiresAt":due(-1)}]},
+    ];
+    papers.insert_many(&rows).await.unwrap();
+    let first = expect(app, M::GET, path, admin, Value::Null, 200).await;
+    assert!(first["observedAt"].as_str().unwrap().ends_with('Z'));
+    assert_eq!(first["page"], 1);
+    assert_eq!(first["pageSize"], 20);
+    assert_eq!(first["activeAgents"], 21);
+    assert_eq!(first["activeTasks"], 22);
+    assert_eq!(first["legacyInvitations"], 1);
+    assert_eq!(first["expiredTickets"], 2);
+    assert_eq!(first["tasks"].as_array().unwrap().len(), 20);
+    assert_eq!(
+        first["tasks"][0],
+        json!({
+            "roundId":round.to_hex(),"title":"Recheck","status":"adjudicating",
+            "issuedAt":issued.try_to_rfc3339_string().unwrap(),
+            "expiresAt":due(1).try_to_rfc3339_string().unwrap(),
+        })
+    );
+    assert_eq!(first["tasks"][1]["status"], "pending");
+    assert_eq!(first["tasks"][1]["issuedAt"], Value::Null);
+    let second = expect(
+        app,
+        M::GET,
+        &format!("{path}?page=2"),
+        admin,
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(second["activeTasks"], 22);
+    assert_eq!(second["page"], 2);
+    assert_eq!(second["tasks"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        second["tasks"][0]["expiresAt"],
+        due(21).try_to_rfc3339_string().unwrap()
+    );
+    assert!(!first.to_string().contains("secret") && !second.to_string().contains("secret"));
+    for row in rows {
+        let id = row.get_object_id("_id").unwrap();
+        assert_eq!(papers.find_one(doc! {"_id":id}).await.unwrap(), Some(row));
+    }
+}
+
 async fn check_admin_paper_overview(
     app: &App,
     admin: &HeaderMap,
@@ -4333,6 +4434,7 @@ async fn organization_admin_edits_the_policy_used_for_comment_moderation() {
         threshold
     );
     check_admin_paper_overview(&app, &alice, &bob, &switched).await;
+    check_admin_dispatch(&app, &alice, &bob, &switched).await;
     let settings_path = "/api/v1/admin/permissions";
     expect(
         &app,

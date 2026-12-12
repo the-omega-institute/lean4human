@@ -26,13 +26,16 @@
       "acceptance": [
         "Count submitted works by the existing source identity and all stored rounds by current status before filtering or pagination. Show bounded cursor pages with point and recorded receipt counts, known blocker information, and links permitted by the public visibility rule. Preserve unknown receipt counts for legacy rounds.",
         "Count distinct accounts observed through a visible signed-in page or an accepted authenticated agent contribution in the preceding 90 seconds. Merge repeated signals across tabs, channels and API replicas. Report the observation time and window. A failed observation is distinguishable from zero.",
-        "Authorize each private read for the current deployment organization administrator and pin the browser subject. Private review identities and personal reports stay on their original authorized routes. Each source can recover independently."
+        "Authorize each private read for the current deployment organization administrator and pin the browser subject. Private review identities and personal reports stay on their original authorized routes. Each source can recover independently.",
+        "Display the current paper assignment actor's lease and live workload across replicas. Distinguish missing, expired and unreachable owners. Observation cannot acquire or renew ownership, assign a task, or settle a ticket.",
+        "Show distinct accounts holding claimed, unexpired tickets on reviewable rounds. Page anonymous tasks by earliest deadline, with the round link, review stage, known issue time and remaining time. Separate legacy invitations and expired tickets awaiting cleanup. Refresh visible views and use the server observation time for countdowns."
       ],
       "evidence": [
         "https://github.com/the-omega-institute/lean4human/issues/1033",
         "https://github.com/the-omega-institute/lean4human/issues/1034",
         "https://github.com/the-omega-institute/lean4human/issues/1035",
-        "https://github.com/the-omega-institute/lean4human/issues/1036"
+        "https://github.com/the-omega-institute/lean4human/issues/1036",
+        "https://github.com/the-omega-institute/lean4human/issues/1052"
       ]
     },
     {
