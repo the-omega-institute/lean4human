@@ -303,3 +303,61 @@
 | **2. 文献作品页「局部知识拓扑条」** | 打开任一论文作品（`/{locale}/papers` → 作品视图），顶部一眼看清该文献在图谱上的四类出边分布（`新辟未知节点` · `连通站内节点` · `锚定外部定理` · `主从推导边`），彻底消除零新题论文显示「0 道相关题目」的错觉 | `api/src/papers/works.rs` 聚合已内嵌的 `planResults` 四类处置计数 |
 | **3.「文献 ⇄ 边 ⇄ 节点 ⇄ 解答」双向一跳漫游** | 从文献条目可顺着边跳到外部 Mathlib 链接、主条目或本站 `L4H-` 节点；反过来，从任一 `L4H-` 题页的文献出处区可一键跳回测绘/引用该节点的上游论文作品聚合页，节点结题状态也自动回显在作品页 | `proofProblems.workSources` 双向关联 `papers.workSource` 与 `planResults` |
 | **4. 荣耀殿堂双柱与黑金「知识图谱测绘卡」** | 荣耀殿堂并列**「节点首证铭刻」**（致敬点亮未知节点的发现者）与**「文献测绘成果」**（致敬织清知识连边与公开纠错的测绘者）；公开论文作品支持一键导出 1200×630 黑金测绘碑刻卡与标准学术引用 | 既有 `ContributorBoard` + 扩展 `TrophySubject`（新增 `kind: 'paper_work'`） |
+
+---
+
+## 09 — 第四阶段叙事升级：不止于数学定理——一切可形式化逻辑皆可入图定真（2026-12-12）
+
+本节将第三阶段的人类知识图谱扩展到更多形式化领域，沿用 `deanpeters/Product-Manager-Skills`（`problem-framing-canvas` → `positioning-workshop` → `jobs-to-be-done` → `storyboard` → `prd-development`）和既有文案规范，并与[第四期系统架构设计](architecture-brand-story.zh.md#9-第四期系统架构设计全逻辑形式化知识图谱多领域分类保底与规约入图)同步。
+
+### 9.1 问题界定：为何「仅限纯数学」低估了 Lean 4 内核与四边图谱的真实疆域（Problem Framing）
+
+Lean 4 依类型论与 Curry–Howard 同构把任何无歧义的逻辑断言统一表达为 `Prop`。在同一个离线沙箱（Lean 4 内核 + NanoDa 独立检查器）面前，欧拉数论猜想、归并排序置换有序不变量、拜占庭法定人数交集安全性（当故障副本少于三分之一时任意两个法定人数必有诚实交集）、密码学承诺绑定性归约，以及维克里二价拍卖占优策略诚实性，接受的是**完全相同的机器定真标尺**：
+
+| 现状断点 | 代码与产品证据 | 造成的认知与连接损失 | 第四阶段升级对策 |
+| --- | --- | --- | --- |
+| **叙事外延窄化为纯数学** | 首页、故事页、60 格刻度图（`未知数学疆域`）、题页字段（`数学公式`、`提交数学更新`）及上游题仓模板均把节点限定为「数学定理/数学论文」 | 分布式协议设计者、形式化验证工程师、密码学与算法研究者误以为平台仅收录纯数论或组合数学题，忽视了协议不变量与程序规约同样可在此冻结定真与留名 | 将主叙事拓展为**「不止于数学定理——一切边界清晰的可形式化逻辑，皆可入图定真」**，并在首屏与故事页推出交互式**「万物逻辑形式化棱镜」（`LogicSpectrumAtlas`）** |
+| **非论文技术文献无法入图** | `work_sources.rs` 与 Verus `paper_workflow.rs` 仅放行 `source=research-paper` 或 `arxiv:` 链接，且未对 IETF RFC 等标准规范 URL 做持久标识归一 | 来自协议规范（`protocol-specification` / RFC）、系统架构规约（`system-specification`）、专著/技术报告（`monograph`）与公理体系（`axiom-system`）的命题在 `chartedWorks` 与 `/api/v1/paper-works` 中断链，同一份 RFC 的多条不变量无法汇入同一作品星图 | 经 Verus 形式化证明扩展作品来源标签与 `rfc:<编号>` 规范标识，使论文、协议 RFC、系统规约与公理专著在同一套四边拓扑（`create / local / external / derived`）上双向连通 |
+| **多领域分类冷启动与挤占** | `editorial_tag_rows` 仅预置单一 `proved-in-source`，四类编辑标签共用单一字母序截断窗口 | 冷启动或高基数专题（`collection`）增长时，算法、分布式系统、密码学、软硬件规约、博弈与公理体系等学科及规范来源筛选项缺位或被挤出 | 预置双语多领域 `subject`、`source` 与形式化性质 `form` 种子，并用 Verus 证明四类编辑标签的分类保底配额，保持原有 5 类主 `SourceForm` 与首解双榜零改动 |
+
+### 9.2 升级战略定位陈述（Positioning Statement）
+
+- **中文定位陈述**：面向数学家、理论计算机与算法研究者、分布式协议与安全工程师、形式化验证实践者及 AI 推理构建者，**Lean4Human** 是**由机器内核验真的形式化逻辑与人类知识图谱账本**。论文、协议标准（RFC）、系统规约与公理体系长期散落在自然语言文档中，隐含假设与边界漏洞难以靠肉眼穷举；Lean4Human 在精确出处定位、随机盲审校图与离线 Lean 4 内核检验下，将一切可明确陈述为封闭命题 `P` 的逻辑测绘为**冻结节点**与**四类有向知识边**，用证明 `P` 或构造反例证明 `¬P` 给出不可篡改的裁定，并让测绘者、校图者、纠错者与破题者在同一张人类逻辑版图上各留其名。
+- **English Positioning Statement**：For mathematicians, theoretical computer scientists, protocol and security engineers, formal verification practitioners, and AI-reasoning builders, **Lean4Human** is the **kernel-verified formal knowledge graph and discovery ledger for every formalizable logic**. Across papers, protocol RFCs, system specifications, and axiomatic frameworks, prose hides edge-case gaps that informal reading misses; Lean4Human charts every logical claim expressible as a closed Lean proposition `P` into **frozen nodes** and **four directed knowledge edges**, settles truth or counterexample (`P` or `¬P`) through offline Lean 4 and NanoDa verification, and credits every cartographer, blind verifier, public corrector, and solver on the coordinates they advanced.
+
+### 9.3 五大形式化逻辑疆域与统一交互棱镜（5 Domains × Same Kernel Yardstick）
+
+首页与故事页通过懒加载交互组件 **`LogicSpectrumAtlas`（万物逻辑形式化棱镜）**，用真实可核验的 Lean 4 `Prop` 标本直观展示五大逻辑领域如何汇入同一内核与同一张四边图谱：
+
+| 逻辑疆域（Domain Lens） | 自然语言常见盲点（Prose Blind Spot） | 冻结 `Target.lean` 统一标尺（`P` / `¬P`） | 入图连边方式（4-Edge Projection） |
+| --- | --- | --- | --- |
+| **1. 数学定理与猜想**<br>`mathematics` | 隐式略去定义域下界、退化情形或素数条件，导致推论越界 | 封闭数论/组合/代数命题 `P : Prop`，证明恒成立或构造有限反例证明 `¬P` | 锚定 `Mathlib` 既有定理（`external`），建立主定理推论弧（`derived`），为真开放猜想立 `L4H-` 节点（`create`） |
+| **2. 算法与计算复杂性**<br>`algorithms-complexity` | 口头声称「排序稳定且保持原多重集」，遗漏重复元素或空输入边界 | 同时约束输出有序性与输入输出多重集置换等价的合取命题 `P : Prop` | 复用标准库列表/数据结构引理（`external`），将复杂度上界或辅助不变量连向主规约（`derived` / `local`） |
+| **3. 分布式共识与协议规约**<br>`distributed-systems` | RFC 或白皮书用散文描述法定人数，漏写异步重排或恰好三分之一故障临界点（反例 `¬P`） | 在有限副本状态机上陈述安全性不变量（如少于三分之一拜占庭故障下任意两法定人数必含诚实交集） | 以 `protocol-specification` 与 `rfc:<编号>` 聚合整份协议规范，区分 `safety-invariant` 与 `liveness-property` |
+| **4. 密码学与安全归约**<br>`cryptography-security` | 安全性证明混用计算不可区分与完美保密，或漏计敌手查询预算 | 将不可伪造性、承诺绑定性或一次性密码本均匀性固定为精确概率/双射归约命题 `P : Prop` | 关联底层困难问题假设节点（`local`），标注 `cryptographic-reduction` 性质标签 |
+| **5. 博弈机制与科学公理体系**<br>`game-theory-mechanism` · `scientific-axioms` | 机制设计或公理化推演中隐含单峰偏好、打破平局规则或独立公理相容性 | 将二价拍卖占优策略激励相容（DSIC）或公理系统一致性/蕴涵关系写为无自由变量的 `Prop` | 以 `axiom-system` / `monograph` 汇合公理簇与推论链，一跳追溯哪条公理推出了哪条定理 |
+
+### 9.4 全逻辑四层信息屋与双语文案规范（Phase 4 Message House）
+
+下表采用直接陈述，所有数据均须核实。
+
+1. **北极星主主张（North Star）**
+   - **中文**：**不止于数学定理——一切可形式化的逻辑，皆可入图定真。**
+   - **English**：**Beyond mathematics alone: chart and verify every formalizable logic in one knowledge graph.**
+2. **首页首屏（`HomePage.tsx` · `messages/*/home.json`）**
+   - **眉标（Eyebrow）**：`Lean4Human · 形式化逻辑与人类知识图谱` / `Lean4Human · Formal Logic & Human Knowledge Graph`
+   - **主标题（Headline）**：`万物逻辑皆可形式化，绘制内核验真的人类知识图谱`（两拍分句均控制在 12 字以内，确保大屏与窄屏绝无孤字折行） / `Every formalizable logic, charted in one kernel-verified knowledge graph.`
+   - **五大疆域胶囊条（Scope Strip）**：`数学定理` · `算法规约` · `分布式协议` · `密码学归约` · `博弈与公理体系`
+   - **60 格疆域刻度标题（`frontierTitle`）**：`未知逻辑与知识疆域` / `The uncharted formal frontier`
+3. **题库与作品目录中性精准术语（`problems.json` · `papers.json` · `trophyCard.ts`）**
+   - 展示表达式统一称**「形式化表达式 / Formal expression」**（兼容数学公式、状态机转移谓词与类型论命题）；
+   - 后续解答权限说明统一称**「提交证明或解答更新 / submit a proof or solution update」**；
+   - 作品来源目录覆盖研究论文、协议标准（RFC）、系统规约、专著与公理体系。
+
+### 9.5 「一切逻辑皆可形式化」的诚实边界红线（Admission & Honesty Red Lines）
+
+把版图扩展到一切可形式化逻辑，绝不意味着降低准入精度；相反，边界比以往更加清晰可验：
+
+1. **可形式化 = 可固定为单一封闭的 Lean 命题 `P`**：只有当原问题能完整表达为一个封闭无歧义的 `Target.lean` 命题，使得证明 `P` 或证明 `¬P` 即可完备裁定原问时，才准许入库。诸如「哪个架构更优雅」「最优常数大概是多少（却只写了存在性）」「留给解题者自行定义判据的开放构造」一律按既有门禁拒收。
+2. **内核证明的是「形式模型内的逻辑必然」，而非经验世界的物理测量**：当一道分布式协议或密码学命题被点亮为「已证明」，它严格证明该形式化状态机或敌手模型满足所陈述的不变量；现实生产代码是否忠实实现了该状态机、物理信道是否符合假设，仍需各自的实现层精化（`refinement-equivalence`）与工程审计，文案绝不混淆「模型定理成立」与「线上系统永不出故障」。
+3. **反例否证（`¬P`）在一等公民位置发光**：在协议规约、算法边界与公理相容性领域，构造一个经 Lean 内核验真的反例证明 `¬P`（例如揪出某共识草案在边界法定人数下的分叉漏洞）与证明 `P` 具有同等重大的科学价值，同样点亮节点、永久铭刻发现者并回流上游规约作品页。

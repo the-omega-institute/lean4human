@@ -346,3 +346,63 @@
 | **子事项 5** | `FILEMAP.json` 核对、全量 `mise exec -- chrono-harness check`、本地延迟与故障恢复实测、向 `dev` 提 PR 并通过 CI、Staging 公网部署验收及全部子/父 Issue 自动闭环关闭 | `codex-cli` + 独立只读审查 | 汇聚子事项 2、3、4 成果后完成最终集成交付 |
 
 **跟踪** [路线图 #1000](https://github.com/the-omega-institute/lean4human/issues/1000) · [#1001](https://github.com/the-omega-institute/lean4human/issues/1001) · [#1002](https://github.com/the-omega-institute/lean4human/issues/1002) · [#1003](https://github.com/the-omega-institute/lean4human/issues/1003) · [#1004](https://github.com/the-omega-institute/lean4human/issues/1004) · [#1005](https://github.com/the-omega-institute/lean4human/issues/1005)
+
+---
+
+## 9. 第四期系统架构设计：全逻辑形式化知识图谱、多领域分类保底与规约入图
+
+本节与[《品牌战略 §09：不止于数学定理——一切可形式化逻辑皆可入图定真》](brand-audit-and-strategy.zh.md#09--第四阶段叙事升级不止于数学定理一切可形式化逻辑皆可入图定真2026-12-12)配对，严格按照 `.agents/skills/app-frameworks/SKILL.md` 完成 `chrono-kameo-es` `v0.5.1`（`3aff548`）全量示例核对、读写所有权与恢复边界分析、Verus 证明扩展及前端懒加载交互架构设计。
+
+### 9.1 `chrono-kameo-es` `v0.5.1` (`3aff548`) 全量 DEMO 清点与存储一致性选型
+
+宿主 `api/Cargo.lock` 锁定 `chrono-kameo-es` `v0.5.1`（上游提交 `3aff54898c949289df2624ac531b21a242eb3276`）。针对本次升级涉及的「多领域分类快照」「跨领域作品/RFC 入图聚合」与「冻结原稿兼容边界」，逐项对照六个示例及参考提交 `354ff75` 的七种存储组合：
+
+| 上游示例入口（`3aff548`） | 上游验证的机制与故障断言 | 第四期业务操作适用性与差异说明 |
+| --- | --- | --- |
+| `order`（默认 / `ship` / `project` / `reconcile`） | 持久化优先事件追加 vs 版本化投影对账补建 | **采用投影幂等补建思想，不新增写事件流。** `work_sources::reconcile` 在首次准备时对缺少 `workSources` 或 `workSourcesRule != 2` 的 `proofProblems` 行按已观测 `revision`（或原始 `references` + `tags` 值相等守卫）分批（`<= 128` 条、`<= 8 MiB`、`w: majority, j: true`）补建派生作品键；并发编辑命中版本守卫时至多重试一次，零覆盖并发新版本 |
+| `order_cluster`（三节点成员与故障恢复） | 多节点并发命令唯一接受与宿主退出后幸存节点一致读取 | **适用。** Staging 与生产均运行 3 个 API 副本 + 2 个 Web 副本；`workSources` 存于共享 MongoDB，`CatalogTaxonomyBoard` 在各副本由同一 MongoDB 聚合与确定性预置种子构建，单副本退出不影响其余副本返回一致分类与作品视图 |
+| `leaderboard`（幂等计分与赛季排名重建） | 同结果 ID 重投不重复计分、投影可从权威源重建 | **保持零改动。** 首解双榜仍严格依据 5 类主 `SourceForm`（`proved-in-source` vs `conjecture`/`open-question` vs `definition`/`other`）经 `honorsAcceptedSolutions` `MongoProjection` 计分；新增的形式化性质标签（如 `safety-invariant`、`cryptographic-reduction`）作为附加 `form` 描述标签共存，不改变任何既有首解归类或积分 |
+| `tournament`（同页多操作差异化保证） | 同一页面混合强一致条件写、窗口快照与实时查询 | **直接适用。** 题库筛选栏读 `CatalogTaxonomyBoard` 内存快照（0 次每请求数据库 IO，允许 10 分钟窗口或 Redis 广播内微秒级读取）；作品星图 `/api/v1/paper-works` 与题页 `chartedWorks` 直读 MongoDB `ReadConcern::snapshot()`（副本集）/ `majority()`，治理退回或撤回后下次匿名读取 0 秒延迟生效 |
+| `realtime`（Redis Pub/Sub 在线广播与会话心跳） | 至多一次在线通知，漏通知由持久源兜底 | **复用既有 `stats_redis` 通道。** 题目发布、撤回或标签修订通过 Redis 唤醒各副本 `refresh_taxonomy`，Redis 失联或漏通知由每个 UTC 整十分钟窗口校准兜底；无需为静态 `LogicSpectrumAtlas` 交互棱镜建立任何 WebSocket 会话 |
+| `bench`（首次写、重复写与 Top-N 读吞吐测量） | 固定并发度与测量窗口对比吞吐、P95 延迟与载荷字节 | **作为合入 `dev` 前强制门禁。** 在本地独立 MongoDB 上以固定 4 并发对比 `/api/v1/problems/tags`、`/api/v1/paper-works` 与 `/api/v1/problems/{id}` 的 P95 延迟与响应字节，验证 `$unionWith` 18 条静态种子文档与 RFC 解析无回退 |
+
+### 9.2 业务操作读写路径、成功回执、隔离键与故障恢复矩阵
+
+| 业务操作 | 调用方与写者 | 权威源与派生数据 | 成功回执、隔离键与允许陈旧度 | 断线、竞争或重启后的恢复方式 |
+| --- | --- | --- | --- | --- |
+| **多领域分类目录读取**<br>`GET /api/v1/problems/tags` | 匿名或登录访客读取；`CatalogTaxonomyBoard` Kameo Actor 单写自身内存快照 | 权威源：`proofProblems`（`stage="ready"`）+ 代码内建 18 条双语规范种子（`$unionWith` `$documents`）；派生：`Arc<Taxonomy>` 内存快照 | 匿名响应可按完整 URL 共享缓存 1 秒；Redis 健康时元数据变更 10 秒内跨 3 副本生效，最大陈旧度 <= 10 分钟 UTC 窗口 | 聚合超时（`max_time 3s`）或数据库瞬断时保留上一份成功 `Arc<Taxonomy>`；进程冷启动首次成功前返回 `503`，不缓存错误态 |
+| **跨领域作品与协议 RFC 入图**<br>`work_sources` → `/api/v1/paper-works[/{id}]` & `/api/v1/problems/{id}` | 发布写者（`publishing`）与论文提交写者（`papers`）写入；启动/首读 `work_sources::prepare` 幂等补齐 | 权威源：`proofProblems.{references, tags}` 与 `papers.{paperIdentity, sourceUrl, title}`；派生：`workSources`（含 `workSourcesRule: 2`）与 `workSource` | 写入以 MongoDB `w: majority, j: true` 确认为准；作品键 `SHA-256("doi:..." \| "arxiv:..." \| "rfc:...")` 跨论文与题库全局一致；匿名读允许陈旧度为 **0 秒**（撤回即刻消失） | 滚升期间旧规则写入的行由新副本 `prepare()` 按 `workSourcesRule != 2` 扫描并用 `revision` CAS 条件更新补齐；管理员亦可随时运行 `rebuild-public-evidence` 全量重算 |
+| **冻结题仓原稿与修订校验**<br>`provisioning/target.rs` | 题仓供应 worker 与来源校正 API | 权威源：题仓受保护 Git 提交中的 `README.md`、`Target.lean` 与 MongoDB 冻结字段 | **不可变红线**：`publication_manuscript()` 输出的 Markdown 章节字面量参与 `verify_revised_manuscript` SHA-256 校验，**保持字节级零改动**；仅更新不参与原稿哈希的 OpenAPI 描述与前端文案 | 任何历史已准入或待审题仓在升级后执行勘误、来源复核与证明回执核验时，原稿字节摘要 100% 匹配 |
+
+### 9.3 多领域分类种子、RFC 规范标识与 Verus 形式化契约
+
+#### 1. 跨领域双语规范分类种子（`suggested: true`，零破坏既有 5 类主 `SourceForm`）
+
+在 `api/src/problems.rs` 的 `editorial_tag_rows` 中，通过单阶段 `$unionWith` `$documents` 注入以下规范双语种子（与真实已就绪题目标签按 `(category, key)` 自动 `$group` 去重合并）：
+
+- **`subject`（八大形式化逻辑学科疆域）**：
+  `mathematics`（`Mathematics` / `数学`）、`algorithms-complexity`（`Algorithms and complexity` / `算法与计算复杂性`）、`distributed-systems`（`Distributed systems and protocols` / `分布式系统与共识协议`）、`cryptography-security`（`Cryptography and security` / `密码学与安全归约`）、`software-hardware-verification`（`Software and hardware verification` / `软硬件形式化规约`）、`logic-type-theory`（`Logic and type theory` / `数理逻辑与类型论`）、`game-theory-mechanism`（`Game theory and mechanism design` / `博弈论与机制设计`）、`scientific-axioms`（`Scientific axiom systems` / `自然科学公理体系`）。
+- **`source`（五类可追溯作品出处，全部具备入图资格）**：
+  `research-paper`（`Research paper` / `研究论文`）、`protocol-specification`（`Protocol or standard specification` / `协议与标准规范`）、`system-specification`（`System or architecture specification` / `系统与架构规约`）、`monograph`（`Monograph or technical report` / `专著与技术报告`）、`axiom-system`（`Axiomatic or logical framework` / `公理与逻辑体系`）（兼容细粒度别名键 `standard`、`technical-report` 入图）。
+- **`form`（保留 5 类主 `SourceForm` 计分基准 + 5 类补充形式化性质标签）**：
+  主形式继续预置 `proved-in-source`（原文已证）、`conjecture`（猜想）、`open-question`（开放问题）；同时预置补充性质标签 `safety-invariant`（`Safety invariant` / `安全性不变量`）、`liveness-property`（`Liveness property` / `活性性质`）、`algorithm-correctness`（`Algorithm correctness` / `算法正确性`）、`cryptographic-reduction`（`Cryptographic reduction` / `密码学归约`）、`refinement-equivalence`（`Refinement and equivalence` / `精化与等价性`）。`api/src/tags.rs` 的 `source_forms()` 仅抽取 5 类主形式决定首解双榜归属，附加性质标签完全正交共存。
+
+#### 2. Verus 静态证明契约（复用既有证明根，零新增 Verus 二进制，严禁 `assume`/`admit`）
+
+| 证明根与登记检查 | 新增/扩展验证函数 | Verus `ensures` 形式化保证 |
+| --- | --- | --- |
+| `api/src/publication_policy/paper_workflow.rs`<br>`verify.publication` | `rfc_identifier(digits_len: usize, all_digits: bool, leading_nonzero: bool) -> bool`<br>`work_reference(has_work_source: bool, has_origin: bool, source_role: bool, later_solution: bool) -> bool` | ① `rfc_identifier` 仅接受 `1..=6` 位无前导零纯十进制正整数（将 `www.rfc-editor.org/rfc/rfc9000[.txt\|.html]` 与 `datatracker.ietf.org/doc/html/rfc9000` 唯一归一为 `rfc:9000`，同时支持 `/api/v1/paper-works?q=rfc:9000` / `RFC 9000` 精确检索），且与 `doi:`、`arxiv:` 前缀空间互不相交，既有作品 `workId` 哈希 100% 不变；② 具备作品型 `source` 标签或已识别 `doi:`/`arxiv:`/`rfc:` 规范标识的原始出处引用均可入图，事后解答引用（`later_solution`）仍严格排除 |
+| `api/src/catalog_policy.rs`<br>`verify.catalog-policy` | `editorial_category_quota(limit: usize, categories: usize) -> usize` | 当 `categories > 0` 时，静态证明 `quota * categories <= limit` 且当 `limit >= categories` 时每类保底配额 `quota >= 1`（在默认 `limit = 88, categories = 4` 下每类至少享有 `22` 个保底席位，剩余未用席位按全局优先级回填），彻底根除 `collection` 或 `subject` 按字母序饿死 `source`/`form`/`subject` 的缺陷，同时保证总返回编辑标签数 `<= limit` |
+
+### 9.4 交互式「万物逻辑形式化棱镜」（`LogicSpectrumAtlas.tsx`）前端架构
+
+1. **按需懒加载与体积门禁**：
+   - 将 `web/src/LogicSpectrumAtlas.tsx`、`web/src/logicSpectrumModel.ts` 与 `web/src/logicSpectrum.css` 拆分为 `React.lazy` 独立异步分包（目标未压缩体积 `< 20 kB`，gzip `< 7 kB`，**零新增 npm 依赖**），在 `HomePage.tsx` 与 `StoryPage.tsx` 以固定高度黑曜石暗金骨架容器包裹，确保主入口 `index` 包稳居 `500 kB` 警戒线以下且 CLS 为 `0`。
+2. **三工位同步交互状态机与无障碍契约**：
+   - **顶部五域棱镜切换栏（WAI-ARIA `role="tablist"`）**：支持鼠标点击与 `ArrowLeft` / `ArrowRight` / `Home` / `End` 键盘焦点漫游，切换五大形式化逻辑领域标本；
+   - **工位 I · 自然语言原命题与散文盲点（Source Claim & Prose Blind Spot）**：展示论文/RFC/规约的简洁陈述，以及散文最易忽略的边界漏洞卡片；
+   - **工位 II · 同一把离线内核标尺（Frozen `Target.lean` & Kernel Assay Switcher）**：展示真实语法着色的 Lean 4 `Prop` 代码，提供 **`证明 P（Proved）` / `反例否证 ¬P（Disproved）` / `篡改或 sorry 拒收（Kernel Rejected）`** 三态试金切换器，实时演示离线 Lean 4 + NanoDa 如何用完全相同的规则裁定不同学科逻辑；
+   - **工位 III · 四边知识图谱汇流投影（4-Edge Constellation Mini-Graph）**：以确定性 SVG 绘制该作品与外部库（`Mathlib` / `Std`）、站内关联节点及主从推论的有向连边（复用 `--edge-create`、`--edge-local`、`--edge-external`、`--edge-derived` 语义色），底部提供直达对应学科题库筛选（`/{locale}/problems?tag.subject=...`）、作品目录（`/{locale}/papers`）与 `#agent-quickstart` 的一键行动入口；
+   - **动效降级**：在 `prefers-reduced-motion: reduce` 下自动停用光束过渡动画，保留全部交互切换与高对比度静态刻线。
+
+**跟踪** [路线图 #1077](https://github.com/the-omega-institute/lean4human/issues/1077) · [#1072](https://github.com/the-omega-institute/lean4human/issues/1072) · [#1073](https://github.com/the-omega-institute/lean4human/issues/1073) · [#1074](https://github.com/the-omega-institute/lean4human/issues/1074) · [#1075](https://github.com/the-omega-institute/lean4human/issues/1075) · [#1076](https://github.com/the-omega-institute/lean4human/issues/1076)
