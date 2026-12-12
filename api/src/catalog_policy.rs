@@ -318,6 +318,32 @@ pub fn editorial_options_limit(system: usize) -> usize {
     100_usize.saturating_sub(system)
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(quota =>
+    ensures
+        categories == 0 ==> quota == 0,
+        categories > 0 ==> quota == limit / categories,
+        categories > 0 ==> quota * categories <= limit,
+        categories > 0 && limit >= categories ==> quota >= 1,
+))]
+pub fn editorial_category_quota(limit: usize, categories: usize) -> usize {
+    if categories == 0 {
+        return 0;
+    }
+    let quota = limit / categories;
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        use vstd::arithmetic::div_mod::{lemma_div_non_zero, lemma_fundamental_div_mod, lemma_mod_bound};
+        use vstd::arithmetic::mul::lemma_mul_is_commutative;
+        lemma_fundamental_div_mod(limit as int, categories as int);
+        lemma_mod_bound(limit as int, categories as int);
+        lemma_mul_is_commutative(quota as int, categories as int);
+        if limit >= categories {
+            lemma_div_non_zero(limit as int, categories as int);
+        }
+    }
+    quota
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(visible =>
     ensures visible <==> settled && has_accepted_proof && valid_repository,
 ))]
