@@ -20,7 +20,11 @@ pub fn record_latency(health: bool, status: u16) -> bool {
     (status < 200 || status >= 300) ==> result.is_none(),
 ))]
 pub fn observed_submission_owner<T>(status: u16, owner: Option<T>) -> Option<T> {
-    if (200..300).contains(&status) { owner } else { None }
+    if (200..300).contains(&status) {
+        owner
+    } else {
+        None
+    }
 }
 
 /// Keep the existing per-server pool budget unless the operator supplies a positive size.

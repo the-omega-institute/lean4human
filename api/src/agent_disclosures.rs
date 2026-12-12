@@ -204,7 +204,7 @@ fn digest(bytes: &[u8]) -> String {
         .collect()
 }
 
-// verus-boundary 64cc33e648fc864f2e6810b4c32e8debde67d3763e4073f62588112f9e8d1711 Reads the original JSON or empty business response, records its status and digest against the saved request, then returns its original body.
+// verus-boundary af66877039a831add2d6e79b06b45b94d3d48bf81ed2683c32567ecfcbc159b7 Reads the original JSON or empty business response, records its status and digest against the saved request, then returns its original body.
 async fn complete(app: &App, key: &Document, id: &str, response: Response) -> Response {
     let (mut parts, body) = response.into_parts();
     parts
@@ -243,10 +243,9 @@ async fn complete(app: &App, key: &Document, id: &str, response: Response) -> Re
             }
         }
     }
-    if let Some(owner) = runtime_policy::observed_submission_owner(
-        parts.status.as_u16(),
-        key.get_str("owner").ok(),
-    ) {
+    if let Some(owner) =
+        runtime_policy::observed_submission_owner(parts.status.as_u16(), key.get_str("owner").ok())
+    {
         presence::observe_submission(app, owner).await;
     }
     if app

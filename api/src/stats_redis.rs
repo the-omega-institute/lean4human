@@ -498,7 +498,10 @@ mod tests {
         let key = format!("{}:presence", writer.channel);
         let cutoff = measured_at - i64::from(crate::presence::WINDOW_SECONDS) * 1000;
         // A disconnected account is present physically at the exact cutoff.
-        writer.execute::<()>(redis::cmd("ZADD").arg(&key).arg(cutoff).arg("closed")).await.unwrap();
+        writer
+            .execute::<()>(redis::cmd("ZADD").arg(&key).arg(cutoff).arg("closed"))
+            .await
+            .unwrap();
         assert_eq!(reader.presence(None).await.unwrap().0, 0);
         writer.presence(Some("returned")).await.unwrap();
         assert_eq!(reader.presence(None).await.unwrap().0, 1);
