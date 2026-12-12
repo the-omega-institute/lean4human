@@ -1622,11 +1622,10 @@ async fn receipt_app(settings: &Settings, origin: &str) -> App {
     app
 }
 
-async fn receipt_app_with_reviewer(origin: &str) -> App {
-    let mut settings = receipt_settings();
+async fn receipt_app_with_reviewer(settings: &mut Settings, origin: &str) -> App {
     settings.extend(crate::auth::tests::settings());
     settings.insert("L4H_PUBLISHER_ORG_ID".into(), "publisher".into());
-    let mut app = receipt_app(&settings, origin).await;
+    let mut app = receipt_app(settings, origin).await;
     Arc::get_mut(&mut app).unwrap().org_base = origin.parse().unwrap();
     app
 }
@@ -1687,10 +1686,11 @@ async fn retry_delivery(scenario: ReceiptScenario) {
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}/", listener.local_addr().unwrap());
+    let mut settings = receipt_settings();
     let app = if scenario == ReceiptScenario::MissingWebhook {
-        receipt_app_with_reviewer(&origin).await
+        receipt_app_with_reviewer(&mut settings, &origin).await
     } else {
-        receipt_app(&receipt_settings(), &origin).await
+        receipt_app(&settings, &origin).await
     };
 
     let provider = Arc::new(Mutex::new(match scenario {
@@ -3032,7 +3032,7 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
         let origin = format!("http://{}/", listener.local_addr().unwrap());
         let (app, provider) = if recovery_install {
             (
-                receipt_app_with_reviewer(&origin).await,
+                receipt_app_with_reviewer(&mut receipt_settings(), &origin).await,
                 receipt_reviewer_routes(),
             )
         } else {
