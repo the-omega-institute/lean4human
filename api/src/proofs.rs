@@ -20,6 +20,7 @@ mod policy;
 mod pull_work;
 pub(crate) use acceptance::recover_accepted_solutions;
 pub(crate) use policy::{evidence_id, pinned_registry, Checker, EvidenceId};
+pub(crate) use policy::{named_answer_workflows, target_checker, target_contract, TargetContract};
 pub(crate) use policy::{source_review_head, SourceReviewHead};
 mod receipt;
 

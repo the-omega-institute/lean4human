@@ -353,6 +353,7 @@ struct VerifiedRepository {
     publication_commit_sha: Option<String>,
 }
 
+pub(crate) use target::component as target_component;
 pub(crate) use target::{
     lean_file, paper_policy, publication_url, register_publication, review_material_urls,
     PaperPolicy, PublisherRun, CHECKER, PAPER_POLICIES, PROOF_WORKFLOW, PUBLISH_WORKFLOW,

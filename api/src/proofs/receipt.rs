@@ -8,8 +8,9 @@ use crate::provisioning::github::{self, FailureCode, ResponseDiagnostics};
 #[cfg(test)]
 use crate::provisioning::ORIGINAL_EVENT_CHECKER;
 use crate::provisioning::{
-    paper_policy, ProofAccess, PROOF_WORKFLOW, PUBLISH_WORKFLOW, UPDATE_CHECKER,
+    paper_policy, target_component, ProofAccess, PROOF_WORKFLOW, PUBLISH_WORKFLOW, UPDATE_CHECKER,
 };
+use mathesis_verifier::named_answer::NamedAnswer;
 use reqwest::Method;
 use ring::digest::{digest, SHA256};
 use serde::de::DeserializeOwned;
@@ -463,7 +464,32 @@ impl Attempt<'_> {
         }
     }
 
-    // verus-boundary 5f7f97fe4e6e614516625af0ec21055607bc67fc508b9e627ec1c6f0d6195f6b Downloads the named artifact and reads its archive, then assembles BSON citations for the verified target.
+    // verus-boundary 671bfbd2b96ddb29411a5ba220b0e3f9e9db702111de26c17604311a4d09c5d1 Reads pinned GitHub target bytes through the proof file mailbox and preserves the provider diagnostic.
+    async fn frozen_target(&self, access: &ProofAccess<'_>) -> Verification<Vec<u8>> {
+        let id = &self.registration.target_id;
+        if !target_component(id) {
+            return Err("target_binding_mismatch");
+        }
+        let path = format!("lean/targets/{id}/Target.lean");
+        let revision = &self.registration.baseline_sha;
+        let prefix = format!("repositories/{}", self.repository);
+        access
+            .pinned_file(self.repository, revision, &path, async {
+                let request = access
+                    .raw(&format!("{prefix}/contents/{path}"))
+                    .query(&[("ref", revision)]);
+                let response = provider_response(request, StatusCode::OK, "github_unavailable")
+                    .await
+                    .map_err(github::Failure::proof_read)?;
+                bounded(response, MAX_JSON)
+                    .await
+                    .map_err(github::Failure::proof_read)
+            })
+            .await
+            .map_err(|error| policy::registry_read_reason(error.proof_read_reason().unwrap_or("")))
+    }
+
+    // verus-boundary 8143dd87edb13b007f20d30e0b10f79e786d683cc3e0bede05ef32297816cb07 Loads the original GitHub artifact, frozen target, workflow, pull and named solution bytes and builds a BSON citation after verification.
     async fn verify_receipt(
         &self,
         app: &App,
@@ -521,7 +547,9 @@ impl Attempt<'_> {
             return Ok((citation, bytes));
         }
         let (bytes, parsed) = decode_artifact(bytes, read_proof_entries).await?;
-        let (evidence, verdict) = check_archive(self, run, pull, registry, parsed)?;
+        let target = self.frozen_target(access).await?;
+        let (evidence, verdict, named_solution) =
+            check_archive(self, run, pull, registry, &target, parsed)?;
         let number = evidence.identity.pull_request;
         artifacts.check_name(artifact, number, self.attempt, run.topic_workflow())?;
         let (topic, created_at) = if run.topic_workflow() {
@@ -536,6 +564,15 @@ impl Attempt<'_> {
             self.check_canonical_pull(run, &evidence.identity, &canonical)?;
             (None, canonical.pull.created_at)
         };
+        if let Some(solution) = named_solution {
+            let prefix = format!("repositories/{}", run.head_repository.id);
+            let path = format!("lean/proofs/{}/Solution.lean", self.registration.target_id);
+            let actual = raw_file(access, &prefix, &path, &run.head_sha).await?;
+            let actual = std::str::from_utf8(&actual).map_err(|_| "solution_binding_mismatch")?;
+            if !policy::named_answer_source(actual, &solution) {
+                return Err("solution_binding_mismatch");
+            }
+        }
         let mut citation = doc! {
                 "verdict": verdict.as_str(),
                 "proofSha": &run.head_sha,
@@ -2478,6 +2515,10 @@ struct Target {
 struct VerificationInput {
     target_digest: String,
     toolchain: String,
+    target: Option<String>,
+    solution: Option<String>,
+    #[serde(default)]
+    modules: BTreeMap<String, String>,
 }
 #[derive(Deserialize)]
 struct Receipt {
@@ -2509,6 +2550,7 @@ struct Comparison {
     solution_digest: String,
     toolchain: String,
     report_digest: String,
+    permitted_axioms: Option<Vec<String>>,
 }
 
 // check_archive has bound the report's libraries to the selected pins, so readers can
@@ -2922,16 +2964,17 @@ fn read_proof_entries(bytes: &[u8]) -> Verification<(Plan, Receipt, String)> {
     Ok((plan, receipt, hash(&log)))
 }
 
-// verus-boundary 4365bf8550eaa3a64ddb9b2c40913988c42eed12e46b94daf4a9248704c787e9 Binds the decoded plan, hashed kernel log and comparison evidence to the registered target and applies kernel_evidence.
+// verus-boundary 43125d434dfad6d60028144a586f33ecd1c068bedc57f03dfa00ddc37e0c8f07 Decodes the frozen target through Mathesis and binds the archive and its hashed log through the receipt policy.
 fn check_archive(
     attempt: &Attempt<'_>,
     run: &Run,
     pull: Option<&RunPull>,
     registry: Registry,
+    target_bytes: &[u8],
     entries: (Plan, Receipt, String),
-) -> Verification<(Receipt, ProofVerdict)> {
-    let (plan, receipt, log_digest) = entries;
-    let [shard] = plan.shards.as_slice() else {
+) -> Verification<(Receipt, ProofVerdict, Option<String>)> {
+    let (mut plan, receipt, log_digest) = entries;
+    let [shard] = plan.shards.as_mut_slice() else {
         return Err("target_binding_mismatch");
     };
     let registered = attempt.registration;
@@ -2946,6 +2989,7 @@ fn check_archive(
         || plan.maintenance
         || shard.id != registered.target_id
         || shard.target.target_digest != registered.target_digest
+        || hash(target_bytes) != registered.target_digest
         || !matches!(
             shard.target.kind.as_str(),
             "open-question" | "written-result"
@@ -2992,8 +3036,27 @@ fn check_archive(
     {
         return Err("receipt_identity_mismatch");
     }
+    let target = std::str::from_utf8(target_bytes).map_err(|_| "invalid_frozen_target")?;
+    let named = NamedAnswer::from_target(target).map_err(|_| "invalid_frozen_target")?;
+    let contract = policy::target_contract(named.is_some(), shard.target.kind == "open-question")
+        .ok_or("invalid_frozen_target")?;
     let verdict = &receipt.receipt;
     let comparison = &receipt.comparison;
+    let parsed_verdict = policy::parse_verdict(&verdict.verdict);
+    let comparator_bound = match contract {
+        policy::TargetContract::Proposition => comparison.backend == "lean-lake-comparator.v1",
+        policy::TargetContract::NamedAnswer => check_named_answer(
+            run.topic_workflow(),
+            paper_policy(&registry.harness_revision)
+                .is_some_and(|policy| policy.supports_named_answer),
+            paper_policy(&identity.harness_revision)
+                .is_some_and(|policy| policy.supports_named_answer),
+            target,
+            &shard.verification,
+            &receipt,
+            parsed_verdict,
+        ),
+    };
     if receipt.schema != SCHEMA
         || !policy::kernel_evidence(policy::KernelReceipt {
             target_bound: receipt.target == shard.id
@@ -3007,7 +3070,7 @@ fn check_archive(
             toolchain_bound: !verdict.toolchain.is_empty()
                 && verdict.toolchain == shard.verification.toolchain
                 && comparison.toolchain == verdict.toolchain,
-            comparator_bound: comparison.backend == "lean-lake-comparator.v1",
+            comparator_bound,
             sandboxed: comparison.sandboxed,
             lean_kernel: comparison.lean_kernel,
             nanoda: comparison.nanoda,
@@ -3018,8 +3081,46 @@ fn check_archive(
     }
     // Mathesis aggregates a written result's disproof as source-conflict.
     // The verified raw receipt carries the mathematical verdict for the fixed proposition.
-    let verdict = policy::parse_verdict(&verdict.verdict).ok_or("unknown_receipt_verdict")?;
-    Ok((receipt, verdict))
+    let verdict = parsed_verdict.ok_or("unknown_receipt_verdict")?;
+    let solution = match contract {
+        policy::TargetContract::Proposition => None,
+        policy::TargetContract::NamedAnswer => shard.verification.solution.take(),
+    };
+    Ok((receipt, verdict, solution))
+}
+
+// verus-boundary 8bc3ad80cc1f4acc43dde28e346ef7cdcbd60dbb3d1b99127c1504f53f7997e8 Extracts Mathesis plan, project digest and raw comparison observations for named_answer_receipt.
+fn check_named_answer(
+    topic: bool,
+    admitted_checker: bool,
+    proof_checker: bool,
+    target: &str,
+    input: &VerificationInput,
+    receipt: &Receipt,
+    verdict: Option<ProofVerdict>,
+) -> bool {
+    let comparison = &receipt.comparison;
+    policy::named_answer_receipt(policy::NamedAnswerReceipt {
+        topic,
+        admitted_checker,
+        proof_checker,
+        backend: comparison.backend == "lean-lake-comparator.named-answer.v1",
+        proved: matches!(verdict, Some(ProofVerdict::Proved)),
+        target: input.target.as_deref() == Some(target),
+        project: input.solution.as_ref().is_some_and(|solution| {
+            mathesis_verifier::solution_digest(solution, &input.modules)
+                == receipt.receipt.solution_digest
+        }),
+        axioms: comparison
+            .permitted_axioms
+            .as_deref()
+            .is_some_and(|axioms| {
+                axioms
+                    .iter()
+                    .map(String::as_str)
+                    .eq(mathesis_verifier::STANDARD_AXIOMS)
+            }),
+    })
 }
 
 // verus-boundary e5bae5f05e073841187da1eada9566a3cb7d6290944d5991f09d8534a94fe98e Reads the named ZIP entry with its declared size and enforces the byte-read cap.
@@ -3391,7 +3492,8 @@ mod kind_tests {
         let pull = &run.pull_requests[0];
         let slug = run.repository.full_name.as_str();
         let log = b"original kernel result";
-        let target_digest = hash(b"fixed Lean proposition");
+        let target_bytes = b"import Mathlib\ndef wishpool_target_prop : Prop := True\n";
+        let target_digest = hash(target_bytes);
         let solution_digest = hash(b"submitted Lean solution");
         let input_digest = hash(b"prepared inputs");
         let toolchain = "leanprover/lean4:v4.35.0";
@@ -3463,8 +3565,9 @@ mod kind_tests {
             &run,
             Some(pull),
             registry,
+            target_bytes,
             read_proof_entries(&bytes)?,
         )
-        .map(|(_, verdict)| verdict.as_str().to_owned())
+        .map(|(_, verdict, _)| verdict.as_str().to_owned())
     }
 }

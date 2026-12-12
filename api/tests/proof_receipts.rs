@@ -67,7 +67,8 @@ const LATER_SUITE: &str = "CS_fixture_second_run";
 const LATER_NODE: &str = "WFR_fixture_second_run";
 const LATER_ARTIFACT: u64 = 123457;
 const TARGET: &str = "detlefs-a008365";
-const DIGEST: &str = "c40c9b0d14e28bd1e6bbf8c5876b3b0c8f408bed7b4be0438f966a1a72c89c4e";
+const FIXED_TARGET: &str = "import Mathlib\n\ndef wishpool_target_prop : Prop := True\n";
+const DIGEST: &str = "f5348dbcb99e92f5d66f86af5a01e0de0ec68cb8a0ef86e3d9bbed18b11158b0";
 
 #[tokio::test]
 async fn proof_reads_log_provider_failures_without_changing_outcomes() {
@@ -359,6 +360,143 @@ fn proof_zip(plan: &Value, receipt: &Value, log: &[u8]) -> Vec<u8> {
     ])
 }
 
+#[test]
+fn named_answer_requires_the_frozen_contract_and_both_checker_pins() {
+    let mut fixture: Value = serde_json::from_str(MOCK).unwrap();
+    let mut run: Run = serde_json::from_value(fixture["attempt"].clone()).unwrap();
+    run.path = PROOF_WORKFLOW.into();
+    run.event = "pull_request_target".into();
+    let lean = "import Mathlib\n-- mathesis-named-answer-v1: Nat.succ\n\
+        def wishpool_answer_type : Type := Nat\n\
+        def wishpool_answer_spec : wishpool_answer_type → Prop := fun n => n = 0\n";
+    let solution = "import Target\n\
+        def wishpool_answer : wishpool_answer_type := 0\n\
+        theorem wishpool_solution : wishpool_answer_spec wishpool_answer := rfl\n";
+    let log = b"original kernel result";
+    let target_digest = hash(lean.as_bytes());
+    let mut registration = registration();
+    registration.target_digest = target_digest.clone();
+    let attempt = attempt(&registration);
+    fixture["registry"]["targets"][TARGET]["kind"] = json!("open-question");
+    fixture["registry"]["targets"][TARGET]["target_digest"] = json!(target_digest);
+    let (mut plan, mut receipt) = proof_documents(&fixture, "proved", original_identity());
+    let modules = BTreeMap::from([("Aux".into(), "import Target\n".into())]);
+    let solution_digest = mathesis_verifier::solution_digest(solution, &modules);
+    let input = &mut plan["shards"][0]["verification"];
+    input["target_digest"] = json!(target_digest);
+    input["target"] = json!(lean);
+    input["solution"] = json!(solution);
+    input["modules"] = json!(modules);
+    for name in ["comparison", "receipt"] {
+        receipt[name]["target_digest"] = json!(target_digest);
+        receipt[name]["solution_digest"] = json!(solution_digest);
+    }
+    receipt["comparison"]["backend"] = json!("lean-lake-comparator.named-answer.v1");
+    receipt["comparison"]["permitted_axioms"] = json!(mathesis_verifier::STANDARD_AXIOMS);
+    let parse =
+        |plan: &Value, receipt: &Value| read_proof_entries(&proof_zip(plan, receipt, log)).unwrap();
+    let (decoded, report, _) = parse(&plan, &receipt);
+    let input = &decoded.shards[0].verification;
+    let evidence = check_named_answer;
+    assert!(policy::named_answer_source(solution, solution));
+    assert!(!policy::named_answer_source(solution, solution.trim_end()));
+    let proved = Some(ProofVerdict::Proved);
+    assert!(evidence(true, true, true, lean, input, &report, proved));
+    for (topic, admission, checker) in [
+        (false, true, true),
+        (true, false, true),
+        (true, true, false),
+    ] {
+        assert!(!evidence(
+            topic, admission, checker, lean, input, &report, proved
+        ));
+    }
+    assert!(!evidence(
+        true,
+        true,
+        true,
+        FIXED_TARGET,
+        input,
+        &report,
+        proved
+    ));
+    assert!(!evidence(
+        true,
+        true,
+        true,
+        lean,
+        input,
+        &report,
+        Some(ProofVerdict::Disproved)
+    ));
+
+    let mut changed = plan.clone();
+    changed["shards"][0]["verification"]["modules"]["Aux"] = json!("changed helper");
+    let (different, _, _) = parse(&changed, &receipt);
+    assert!(!evidence(
+        true,
+        true,
+        true,
+        lean,
+        &different.shards[0].verification,
+        &report,
+        proved
+    ));
+    changed["shards"][0]["verification"]["solution"] = Value::Null;
+    let (missing, _, _) = parse(&changed, &receipt);
+    assert!(!evidence(
+        true,
+        true,
+        true,
+        lean,
+        &missing.shards[0].verification,
+        &report,
+        proved
+    ));
+    let mut altered_receipt = receipt.clone();
+    altered_receipt["comparison"]["permitted_axioms"] = json!(["propext"]);
+    let (_, altered, _) = parse(&plan, &altered_receipt);
+    assert!(!evidence(true, true, true, lean, input, &altered, proved));
+
+    let registry = || serde_json::from_value(fixture["registry"].clone()).unwrap();
+    let check = |target: &str| {
+        check_archive(
+            &attempt,
+            &run,
+            None,
+            registry(),
+            target.as_bytes(),
+            parse(&plan, &receipt),
+        )
+        .err()
+    };
+    assert_eq!(check(lean), Some("receipt_evidence_mismatch"));
+    assert_eq!(check(FIXED_TARGET), Some("target_binding_mismatch"));
+}
+
+#[test]
+fn historical_proposition_does_not_accept_a_relabelled_backend() {
+    let fixture: Value = serde_json::from_str(MOCK).unwrap();
+    let run: Run = serde_json::from_value(fixture["attempt"].clone()).unwrap();
+    let registration = registration();
+    let attempt = attempt(&registration);
+    let (plan, mut receipt) = proof_documents(&fixture, "proved", original_identity());
+    receipt["comparison"]["backend"] = json!("lean-lake-comparator.named-answer.v1");
+    let archive = proof_zip(&plan, &receipt, b"original kernel result");
+    assert_eq!(
+        check_archive(
+            &attempt,
+            &run,
+            attempt.check_pull(&run).unwrap(),
+            serde_json::from_value(fixture["registry"].clone()).unwrap(),
+            FIXED_TARGET.as_bytes(),
+            read_proof_entries(&archive).unwrap()
+        )
+        .err(),
+        Some("receipt_evidence_mismatch")
+    );
+}
+
 fn upgrade_archive(fixture: &Value, identity: Value) -> Vec<u8> {
     let plan = json!({
         "schema": SCHEMA, "identity": identity, "branch": "main", "maintenance": true,
@@ -490,9 +628,10 @@ fn upstream_proofs_are_bound_to_their_run_and_the_fixed_mathlib_target() {
             &run,
             None,
             serde_json::from_value(fixture["registry"].clone()).unwrap(),
+            FIXED_TARGET.as_bytes(),
             read_proof_entries(&proof_zip(plan, receipt, b"original kernel result"))?,
         )
-        .map(|(receipt, verdict)| (receipt.upstream_revision, verdict.as_str()))
+        .map(|(receipt, verdict, _)| (receipt.upstream_revision, verdict.as_str()))
     };
     assert_eq!(check(&plan, &receipt), Err("target_binding_mismatch"));
     plan["shards"][0]["upstream_mode"] = json!("disabled");
@@ -637,11 +776,12 @@ fn upstream_proofs_are_bound_to_their_run_and_the_fixed_mathlib_target() {
 
     // The stored citation carries the bound compiler report next to its upstream commit.
     let cited = |plan: &Value, receipt: &Value| {
-        let (receipt, _) = check_archive(
+        let (receipt, _, _) = check_archive(
             &attempt,
             &run,
             None,
             serde_json::from_value(fixture["registry"].clone()).unwrap(),
+            FIXED_TARGET.as_bytes(),
             read_proof_entries(&proof_zip(plan, receipt, b"original kernel result")).unwrap(),
         )
         .unwrap();
@@ -726,6 +866,7 @@ fn exact_source_and_pinned_receipt_are_required() {
                 &run,
                 pull,
                 registry(),
+                FIXED_TARGET.as_bytes(),
                 read_proof_entries(&archive).unwrap()
             )
             .unwrap()
@@ -741,6 +882,7 @@ fn exact_source_and_pinned_receipt_are_required() {
             &run,
             pull,
             registry(),
+            FIXED_TARGET.as_bytes(),
             read_proof_entries(&wrong_log).unwrap()
         )
         .err(),
@@ -755,6 +897,7 @@ fn exact_source_and_pinned_receipt_are_required() {
             &run,
             pull,
             registry(),
+            FIXED_TARGET.as_bytes(),
             read_proof_entries(&wrong_environment).unwrap()
         )
         .err(),
@@ -1124,6 +1267,7 @@ fn fork_precheck_cannot_issue_a_receipt_for_the_topic() {
                     run,
                     None,
                     serde_json::from_value(registry.clone()).unwrap(),
+                    FIXED_TARGET.as_bytes(),
                     read_proof_entries(&receipt)?,
                 )
             };
@@ -1175,6 +1319,7 @@ fn rejects_conflicting_pull_associations_and_wrong_original_commits() {
                     &run,
                     pull,
                     registry,
+                    FIXED_TARGET.as_bytes(),
                     read_proof_entries(&bytes).unwrap()
                 )
                 .err(),
@@ -1710,6 +1855,14 @@ async fn retry_delivery(scenario: ReceiptScenario) {
                     };
                     Json(json!({"total_count": artifacts.len(), "artifacts": artifacts}))
                 }
+            }),
+        )
+        .route(
+            &format!("/repositories/{REPOSITORY}/contents/lean/targets/{TARGET}/Target.lean"),
+            get(|headers: HeaderMap, Query(query): Query<BTreeMap<String, String>>| async move {
+                assert_eq!(headers["accept"], "application/vnd.github.raw+json");
+                assert_eq!(query["ref"], BASE);
+                FIXED_TARGET
             }),
         )
         .route(
@@ -2345,6 +2498,14 @@ async fn receipt_delivery(verdict: &str) {
         .route(&format!("/repos/{SLUG}/actions/runs/{LATER_RUN}/artifacts"), get(move || async move {
             Json(later_metadata)
         }))
+        .route(
+            &format!("/repositories/{REPOSITORY}/contents/lean/targets/{TARGET}/Target.lean"),
+            get(|headers: HeaderMap, Query(query): Query<BTreeMap<String, String>>| async move {
+                assert_eq!(headers["accept"], "application/vnd.github.raw+json");
+                assert_eq!(query["ref"], BASE);
+                FIXED_TARGET
+            }),
+        )
         .route(&format!("/repositories/{REPOSITORY}/contents/lean/targets.json"), get({
             let response = fixture["registry"].clone();
             move |headers: HeaderMap, Query(query): Query<BTreeMap<String, String>>| async move {
@@ -3097,6 +3258,10 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
                         return include_str!("fixtures/mathesis/paper-publish.yml")
                             .replace(CHECKER, UPDATE_CHECKER)
                             .into_response();
+                    }
+                    path if path == format!("/contents/lean/targets/{TARGET}/Target.lean") => {
+                        assert_eq!(query, Some(format!("ref={BASE}")));
+                        return FIXED_TARGET.into_response();
                     }
                     "/contents/lean/targets.json" => {
                         if site_review {

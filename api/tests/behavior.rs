@@ -155,7 +155,7 @@ async fn mongo_pool_settings_bound_the_driver_pool_before_startup() {
     }
 }
 
-const VERIFIED_DIGEST: &str = "c40c9b0d14e28bd1e6bbf8c5876b3b0c8f408bed7b4be0438f966a1a72c89c4e";
+const VERIFIED_DIGEST: &str = "f5348dbcb99e92f5d66f86af5a01e0de0ec68cb8a0ef86e3d9bbed18b11158b0";
 
 fn verified_receipt_fixture() -> mongodb::bson::Document {
     mongodb::bson::doc! {

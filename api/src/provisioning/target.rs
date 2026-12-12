@@ -5,6 +5,7 @@ use super::github::{
 };
 use super::VerifiedRepository;
 use crate::proofs::Checker;
+use crate::proofs::{target_checker, target_contract, TargetContract};
 use crate::publishing::{Frozen, LeanInputKind};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use futures_util::future::try_join_all;
@@ -50,6 +51,8 @@ pub(crate) const PROOF_WORKFLOW: &str = ".github/workflows/paper-proof.yml";
 pub(crate) struct PaperPolicy {
     pub checker: &'static str,
     supports_site_review: bool,
+    // Set only on a released checker with both rendered workflow digests below.
+    pub(crate) supports_named_answer: bool,
     // A revision can admit proofs without participating in the maintenance history.
     pub(crate) migration: Option<Checker>,
     pub proof_digest: &'static str,
@@ -64,6 +67,7 @@ pub(crate) const PAPER_POLICIES: [PaperPolicy; 16] = [
     PaperPolicy {
         checker: CHECKER,
         supports_site_review: false,
+        supports_named_answer: false,
         migration: Some(Checker::Original),
         receipt_upload_step: 19,
         proof_digest: "3958fd9a7af43777e5c6fa695711e1e29dcf97432972f24bbc572bcd4cbc2030",
@@ -74,6 +78,7 @@ pub(crate) const PAPER_POLICIES: [PaperPolicy; 16] = [
     PaperPolicy {
         checker: UPDATE_CHECKER,
         supports_site_review: false,
+        supports_named_answer: false,
         migration: Some(Checker::Updates),
         receipt_upload_step: 19,
         proof_digest: "c5d07c4eca5d42ad603c52052bde0f30d1725b1ff83635765711521557ba23dd",
@@ -84,6 +89,7 @@ pub(crate) const PAPER_POLICIES: [PaperPolicy; 16] = [
     PaperPolicy {
         checker: FORK_CHECKER,
         supports_site_review: false,
+        supports_named_answer: false,
         migration: Some(Checker::Fork),
         receipt_upload_step: 19,
         proof_digest: "61b95fe1b80513cf1c858e42c3e78efa81815ec13d6f6fb72a0432a2416a1bb5",
@@ -94,6 +100,7 @@ pub(crate) const PAPER_POLICIES: [PaperPolicy; 16] = [
     PaperPolicy {
         checker: VERIFIED_FORK_CHECKER,
         supports_site_review: false,
+        supports_named_answer: false,
         migration: Some(Checker::VerifiedFork),
         receipt_upload_step: 19,
         proof_digest: "ce8ee4ad4df421f14c20a7c1fd5ad4eda28cb134cba1dbc1a41e67bd2fd44b5d",
@@ -104,6 +111,7 @@ pub(crate) const PAPER_POLICIES: [PaperPolicy; 16] = [
     PaperPolicy {
         checker: RUN_UPSTREAM_CHECKER,
         supports_site_review: true,
+        supports_named_answer: false,
         migration: Some(Checker::RunUpstream),
         receipt_upload_step: 19,
         proof_digest: "06f6078414389029d038ce94bbd0244cc9ebddf74c51fa5b44d83cff9e11065f",
@@ -114,6 +122,7 @@ pub(crate) const PAPER_POLICIES: [PaperPolicy; 16] = [
     PaperPolicy {
         checker: SITE_REVIEW_CHECKER,
         supports_site_review: true,
+        supports_named_answer: false,
         migration: Some(Checker::SiteReview),
         receipt_upload_step: 19,
         proof_digest: "13acd7400efdb7c93772e899a9fcfb1fff3b0c40feb948f335cc2f12a2c32c60",
@@ -124,6 +133,7 @@ pub(crate) const PAPER_POLICIES: [PaperPolicy; 16] = [
     PaperPolicy {
         checker: MODULE_CACHE_CHECKER,
         supports_site_review: true,
+        supports_named_answer: false,
         migration: Some(Checker::ModuleCache),
         receipt_upload_step: 19,
         proof_digest: "572ec22fbd1581054d9348f34d002ab7c9cdad2b5fa573775474be1031b659d2",
@@ -134,6 +144,7 @@ pub(crate) const PAPER_POLICIES: [PaperPolicy; 16] = [
     PaperPolicy {
         checker: ORIGINAL_EVENT_CHECKER,
         supports_site_review: true,
+        supports_named_answer: false,
         migration: Some(Checker::OriginalEvent),
         receipt_upload_step: 19,
         proof_digest: "c17ad12e3e1f9ce2754f39754625792726ee05b5f132e003a2cdda696404175d",
@@ -144,6 +155,7 @@ pub(crate) const PAPER_POLICIES: [PaperPolicy; 16] = [
     PaperPolicy {
         checker: STAGED_CHECKER,
         supports_site_review: true,
+        supports_named_answer: false,
         migration: None,
         receipt_upload_step: 19,
         proof_digest: "320cb46ddf504ef2db0eb4084a6b582c03b3cc5d3f3fbdfc41688332f63156f4",
@@ -154,6 +166,7 @@ pub(crate) const PAPER_POLICIES: [PaperPolicy; 16] = [
     PaperPolicy {
         checker: PUBLICATION_CHECKER,
         supports_site_review: true,
+        supports_named_answer: false,
         migration: Some(Checker::Publication),
         receipt_upload_step: 18,
         proof_digest: "2fe01dd2a8121e6a29a0da337c7159418f51b1f01f9cc825c00f0040239541e4",
@@ -164,6 +177,7 @@ pub(crate) const PAPER_POLICIES: [PaperPolicy; 16] = [
     PaperPolicy {
         checker: RELEASE_CACHE_CHECKER,
         supports_site_review: true,
+        supports_named_answer: false,
         migration: Some(Checker::ReleaseCache),
         receipt_upload_step: 18,
         proof_digest: "24e049273cd277029a6e0681a90ff69906f37f6b9bfae7402b0ab8a258a06777",
@@ -174,6 +188,7 @@ pub(crate) const PAPER_POLICIES: [PaperPolicy; 16] = [
     PaperPolicy {
         checker: RECEIPT_INDEX_CHECKER,
         supports_site_review: true,
+        supports_named_answer: false,
         migration: Some(Checker::ReceiptIndex),
         receipt_upload_step: 18,
         proof_digest: "d93ba8ad35bd74654b652288d6b0751a5a7ec30b2651bf4ab0e20cc41d6c0c40",
@@ -184,6 +199,7 @@ pub(crate) const PAPER_POLICIES: [PaperPolicy; 16] = [
     PaperPolicy {
         checker: INDEX_COVERAGE_CHECKER,
         supports_site_review: true,
+        supports_named_answer: false,
         migration: Some(Checker::IndexCoverage),
         receipt_upload_step: 18,
         proof_digest: "b14459da9c624ced2050ad14952691796278f0a12eb041455c8d86a3e4e7af2f",
@@ -194,6 +210,7 @@ pub(crate) const PAPER_POLICIES: [PaperPolicy; 16] = [
     PaperPolicy {
         checker: DIAGNOSTICS_CHECKER,
         supports_site_review: true,
+        supports_named_answer: false,
         migration: Some(Checker::Diagnostics),
         receipt_upload_step: 18,
         proof_digest: "78a40497f397f9c4417a49a364fbd627cac9ad3ae2a8858c15a50d962f075a02",
@@ -204,6 +221,7 @@ pub(crate) const PAPER_POLICIES: [PaperPolicy; 16] = [
     PaperPolicy {
         checker: SHARED_IMAGE_CHECKER,
         supports_site_review: true,
+        supports_named_answer: false,
         migration: Some(Checker::SharedImage),
         receipt_upload_step: 18,
         proof_digest: "90fb6b04df6ae16ee8554f6d35319c5fb869efab04eca52453c410ec059a2684",
@@ -214,6 +232,7 @@ pub(crate) const PAPER_POLICIES: [PaperPolicy; 16] = [
     PaperPolicy {
         checker: SIX_HOUR_PROOF_CHECKER,
         supports_site_review: true,
+        supports_named_answer: false,
         migration: Some(Checker::SixHourProof),
         receipt_upload_step: 18,
         proof_digest: "a54e07e3521a0ae2e914cce901f6c070f4a877ca008bb97f535d10e35015a289",
@@ -806,7 +825,7 @@ async fn registered_entry(
     }))
 }
 
-// verus-boundary d83f592cfc4648d23ac25c9ee86fbe79b8a97ebb3619816e355df720d4bafdf4 Retrieves the frozen registry and manuscript and asks Mathesis to validate the submitted review packet.
+// verus-boundary 3b0e6362d0647677f8b806f19876258155e64a7e36036ef45678de7b4dcc5b89 Retrieves the frozen registry and manuscript, applies the target checker policy and invokes Mathesis source review validation.
 pub(super) async fn validate_review(
     reader: &ReadSession<'_>,
     repository: &Repository,
@@ -840,16 +859,27 @@ pub(super) async fn validate_review(
     let mut registry =
         workspace_registry(&registry, &repository.full_name, &repository.default_branch)
             .map_err(|_| conflict)?;
+    let upgrade_required = crate::ApiError(
+        StatusCode::CONFLICT,
+        "source_review_checker_upgrade_required",
+    );
     if !supports_site_review(&registry) {
-        return Err(crate::ApiError(
-            StatusCode::CONFLICT,
-            "source_review_checker_upgrade_required",
-        )
-        .into());
+        return Err(upgrade_required.into());
     }
     validate_registration(&registry, &expected).map_err(|_| conflict)?;
     if canonical != lean.as_bytes() || registry["targets"][TARGET_ID]["state"] != "preparing" {
         return Err(conflict.into());
+    }
+    let named =
+        mathesis_verifier::named_answer::NamedAnswer::from_target(&lean).map_err(|_| conflict)?;
+    let contract =
+        target_contract(named.is_some(), expected["kind"] == "open-question").ok_or(conflict)?;
+    let named_checker = registry["harness_revision"]
+        .as_str()
+        .and_then(paper_policy)
+        .is_some_and(|policy| policy.supports_named_answer);
+    if !target_checker(contract, named_checker) {
+        return Err(upgrade_required.into());
     }
     complete_review_packets(
         review,
@@ -1436,7 +1466,7 @@ fn register_paths(contents: &[u8], generated: &[&str]) -> Result<Option<String>,
     Ok(Some(result))
 }
 
-// verus-boundary cd550530d3714e12b417830abb74eeb8693e16098a3f32ff743203c49687f1ed Builds the public target from the verified registry, owner admission, elaboration evidence and GitHub paths.
+// verus-boundary 9daa768c9b8c67941aae162bbd27388dbc7f7b050688b70d765b7c1fa9f3acd4 Binds the frozen Lean bytes to GitHub admission, exact named-answer workflows and elaboration before building the public target.
 pub(super) async fn read_ready(
     session: &ReadSession<'_>,
     repository: &Repository,
@@ -1457,6 +1487,32 @@ pub(super) async fn read_ready(
     )?;
     let target_hash = sha256(&lean);
     require(entry["target_digest"] == target_hash, ADMISSION)?;
+
+    let named = mathesis_verifier::named_answer::NamedAnswer::from_target(frozen_lean)
+        .map_err(|_| ADMISSION)?;
+    let contract =
+        target_contract(named.is_some(), entry["kind"] == "open-question").ok_or(ADMISSION)?;
+    if matches!(contract, TargetContract::NamedAnswer) {
+        let policy = registry["harness_revision"]
+            .as_str()
+            .and_then(paper_policy)
+            .ok_or(ADMISSION)?;
+        require(
+            target_checker(contract, policy.supports_named_answer),
+            ADMISSION,
+        )?;
+        let (proof, publish) = tokio::try_join!(
+            file(session, repository, PROOF_WORKFLOW, &head),
+            file(session, repository, PUBLISH_WORKFLOW, &head),
+        )?;
+        require(
+            crate::proofs::named_answer_workflows(
+                sha256(&proof) == policy.proof_digest,
+                sha256(&publish) == policy.publish_digest,
+            ),
+            ADMISSION,
+        )?;
+    }
 
     let Some(run) =
         read_elaboration(session, repository, &head, id, &target_hash, &registry).await?
@@ -2209,8 +2265,8 @@ fn sha256(bytes: &[u8]) -> String {
         .collect()
 }
 
-// verus-boundary b6b18b4eda00cd143ffc75b6ed1488845429d44a078a3520814188df9347459a Excludes empty or dot path segments and checks the remaining bytes through identifier_field.
-fn component(input: &str) -> bool {
+// verus-boundary 78bfa911e27d2b97d7d23aecad1b99955692322eeadfebee0d94786b2c01e7c8 Excludes empty or dot path segments and checks the remaining bytes through identifier_field.
+pub(crate) fn component(input: &str) -> bool {
     !input.is_empty()
         && !matches!(input, "." | "..")
         && crate::repository_policy::identifier_field(

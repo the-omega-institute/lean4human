@@ -2070,7 +2070,7 @@ fn draft_filter(id: ObjectId, revision: i64) -> Result<Document> {
     Ok(filter)
 }
 
-// verus-boundary 5a8721f10d4433f4f710a7b13211b55528a782183681a6a86a91c3d97a52d70c Validates the frozen proposition through Mathesis and constructs the queued BSON publication fields.
+// verus-boundary 5a8721f10d4433f4f710a7b13211b55528a782183681a6a86a91c3d97a52d70c Validates the frozen target through Mathesis and constructs the queued BSON publication fields.
 fn publication(
     content: Content,
     slug: Result<String>,
@@ -2088,14 +2088,27 @@ fn publication(
     Ok((slug, publication))
 }
 
-// verus-boundary bff7ef9ac29d2877e0b8b745f063bed52a2575c39726cfbd0cfb7177ff406758 Runs the pinned Mathesis validator on the bytes destined for GitHub and returns its diagnostic at the caller's field.
+// verus-boundary dcbbebf4b852705e58b58efa2a5feb623fdf009e6ffcc57a28f8b24a33e1dc92 Passes the exact GitHub input to Mathesis and maps the verified target contract to the publication field diagnostic.
 fn validate_frozen_target(frozen: &Frozen, path: &str) -> std::result::Result<(), JsonError> {
-    if let Err(diagnostic) = mathesis_verifier::validate_target(&provisioning::lean_file(frozen)) {
-        return Err((
+    let lean = provisioning::lean_file(frozen);
+    let invalid = |diagnostic: String| {
+        (
             StatusCode::BAD_REQUEST,
             Json(json!({"error": "invalid_lean_target", "path": path, "diagnostic": diagnostic})),
-        ));
-    }
+        )
+    };
+    use mathesis_verifier::named_answer::NamedAnswer;
+    let named = NamedAnswer::from_target(&lean).map_err(&invalid)?;
+    let file = matches!(frozen.lean_input_kind, LeanInputKind::File);
+    let named_source = named.is_some()
+        || (!file && NamedAnswer::from_target(&frozen.lean_statement).is_ok_and(|it| it.is_some()));
+    let open_file = file
+        && frozen
+            .target_registration
+            .as_ref()
+            .is_some_and(|target| target.registration.kind == "open-question");
+    crate::proofs::target_contract(named_source, open_file)
+        .ok_or_else(|| invalid("a named answer requires an open-question Lean file".into()))?;
     Ok(())
 }
 

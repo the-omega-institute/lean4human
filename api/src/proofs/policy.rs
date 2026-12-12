@@ -403,6 +403,75 @@ pub fn proof_environment(per_run: bool, exact_environment: bool, upstream: Proof
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum TargetContract {
+    Proposition,
+    NamedAnswer,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(contract => ensures
+    (contract matches Some(TargetContract::Proposition)) == !named,
+    (contract matches Some(TargetContract::NamedAnswer)) == (named && open_file),
+    contract.is_none() == (named && !open_file),
+))]
+pub(crate) fn target_contract(named: bool, open_file: bool) -> Option<TargetContract> {
+    if !named {
+        Some(TargetContract::Proposition)
+    } else if open_file {
+        Some(TargetContract::NamedAnswer)
+    } else {
+        None
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == ((contract is Proposition) || checker_supports_named_answer),
+))]
+pub(crate) fn target_checker(
+    contract: TargetContract,
+    checker_supports_named_answer: bool,
+) -> bool {
+    matches!(contract, TargetContract::Proposition) || checker_supports_named_answer
+}
+
+pub(crate) struct NamedAnswerReceipt {
+    pub topic: bool,
+    pub admitted_checker: bool,
+    pub proof_checker: bool,
+    pub backend: bool,
+    pub proved: bool,
+    pub target: bool,
+    pub project: bool,
+    pub axioms: bool,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (facts.topic && facts.admitted_checker && facts.proof_checker && facts.backend
+        && facts.proved && facts.target && facts.project && facts.axioms),
+))]
+pub(crate) fn named_answer_receipt(facts: NamedAnswerReceipt) -> bool {
+    facts.topic
+        && facts.admitted_checker
+        && facts.proof_checker
+        && facts.backend
+        && facts.proved
+        && facts.target
+        && facts.project
+        && facts.axioms
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (proof && publish)))]
+pub(crate) fn named_answer_workflows(proof: bool, publish: bool) -> bool {
+    proof && publish
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (original.spec_bytes() == submitted.spec_bytes()),
+))]
+pub(crate) fn named_answer_source(original: &str, submitted: &str) -> bool {
+    same_text(original, submitted)
+}
+
 /// Normalized facts from the plan, registered target, raw receipt and kernel log.
 pub struct KernelReceipt {
     pub target_bound: bool,

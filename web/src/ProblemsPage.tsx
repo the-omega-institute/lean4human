@@ -432,6 +432,9 @@ function SolutionAcceptance({ problem, copy, locale }: { problem: ProblemDetail;
       <strong>{fillTemplate(copy.firstAcceptedBy, 'author', <FirstAuthorLogin locale={locale} author={accepted} />)}</strong>
       <a className="catalog-text-link" href={accepted.pullRequestUrl}>{copy.pullRequest} #{accepted.pullRequestNumber}</a>
       <ProblemTime locale={locale} label={copy.pullRequestCreatedAt} value={accepted.pullRequestCreatedAt} />
+      {problem.inscription && <a className="catalog-text-link" href={problem.inscription.commitUrl}>
+        {copy.commit} <code>{problem.inscription.proofSha.slice(0, 12)}</code>
+      </a>}
       <a className="catalog-text-link" href={accepted.mergeUrl} title={accepted.mergeSha}>
         {copy.mergeCommit} <code>{accepted.mergeSha.slice(0, 12)}</code>
       </a>
@@ -540,6 +543,7 @@ function ProofHistory({ locale, problem, disproof = false }: { locale: Locale; p
     {proofs.length === 0 ? <p>{t.evidenceEmpty}</p> : <ul className="problem-history">
       {proofs.map(proof => {
         const role = solutionHistoryRole(Boolean(problem.inscription?.proofSha), proof.proofSha === problem.inscription?.proofSha)
+        const accepted = role === 'first' ? problem.acceptedSolution : null
         return <li key={proof.proofSha} data-role={role}>
         {role !== 'unsettled' && <span className="evidence-role" data-role={role}>
           {role === 'first' ? <Award size={13} aria-hidden="true" /> : <BadgeCheck size={13} aria-hidden="true" />}
@@ -556,6 +560,9 @@ function ProofHistory({ locale, problem, disproof = false }: { locale: Locale; p
         <a className="catalog-text-link" href={proof.commitUrl} title={proof.proofSha} aria-label={t.commit + ' ' + proof.proofSha}>
           <GitCommitHorizontal size={16} aria-hidden="true" /><code>{proof.proofSha.slice(0, 12)}</code><ArrowUpRight size={14} aria-hidden="true" />
         </a>
+        {accepted && <a className="catalog-text-link" href={accepted.mergeUrl} title={accepted.mergeSha}>
+          {t.mergeCommit} <code>{accepted.mergeSha.slice(0, 12)}</code>
+        </a>}
         {proof.trureturingRevision && <a className="catalog-text-link" href={'https://github.com/the-omega-institute/trureturing/commit/' + proof.trureturingRevision}
           title={proof.trureturingRevision} aria-label={t.upstreamCommit + ' ' + proof.trureturingRevision}>
           {t.upstreamCommit} <code>{proof.trureturingRevision.slice(0, 12)}</code><ArrowUpRight size={14} aria-hidden="true" />
