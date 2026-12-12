@@ -1,11 +1,38 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { readdirSync, readFileSync } from 'node:fs'
 import { contributorHref, formatEventTime, languageLocation, isPortalPath, pageHref, parseContributorId, portalPages, resolveRoute, validGitHubId } from './locale.ts'
 import { addTagFilter, allProblems, browseProblems, removeTagFilter, selectedTag, catalogCollections, catalogHref, contributionEvidence, contributionHeading, contributionHref, contributionPrompt, inscriptionDate, maxTagKeyBytes, originByline, problemFormula, problemHref, problemRoute, readProblem, readTags, shortSha, tagName, tagOptions, validInscription, validLiterature } from './problems.ts'
 import enProblems from './messages/en/problems.json' with { type: 'json' }
 import zhProblems from './messages/zh/problems.json' with { type: 'json' }
 import type { ProblemDetail, ProofInscription } from './problems.ts'
 import { dispositions, paperHref } from './paperRoutes.ts'
+
+function catalog(locale: string, file: string): Record<string, string> {
+  return JSON.parse(readFileSync(new URL('./messages/' + locale + '/' + file, import.meta.url), 'utf8'))
+}
+
+test('formal logic catalogs have matching keys and placeholders in both languages', () => {
+  const slots = (value: string) => (value.match(/\{[\w-]+\}/g) ?? []).sort()
+  for (const file of ['home.json', 'story.json', 'problems.json', 'papers.json', 'leaderboard.json']) {
+    const en = catalog('en', file)
+    const zh = catalog('zh', file)
+    assert.deepEqual(Object.keys(zh).sort(), Object.keys(en).sort(), file)
+    for (const key of Object.keys(en)) assert.deepEqual(slots(zh[key]), slots(en[key]), file + ':' + key)
+  }
+})
+
+test('public messages avoid stock contrasts and promotional clichés', () => {
+  const banned = /不是[^。！？]*而是|赋能|革命性|颠覆|\b(?:world-class|revolutionary)\b|\bnot\b[^.!?]*,\s*but\b|\bit['’]s not\b[^.!?]*,\s*it['’]s\b/i
+  for (const locale of ['zh', 'en']) {
+    for (const file of readdirSync(new URL('./messages/' + locale, import.meta.url))) {
+      if (!file.endsWith('.json')) continue
+      for (const [key, value] of Object.entries(catalog(locale, file))) {
+        assert.doesNotMatch(value, banned, [locale, file, key].join('/'))
+      }
+    }
+  }
+})
 
 test('historical attribution uses only the cited names and year in each language', () => {
   const origin = { proposers: ['Ada', 'Emil'], year: 1957, referenceIndex: 1 }

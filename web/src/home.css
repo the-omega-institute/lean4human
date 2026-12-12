@@ -19,18 +19,19 @@
 .home-eyebrow { display: flex; align-items: center; gap: 10px; }
 .home-eyebrow::before { content: ''; flex: none; width: 22px; border-top: 1px solid var(--accent); }
 .home-introduction h1 {
-  --headline-size: clamp(2.125rem, 1.35rem + 3.1vw, 3.75rem);
-  max-width: 17ch;
+  max-width: 21ch;
   margin-top: 16px;
-  font: 650 var(--headline-size)/1.04 var(--heading-font);
-  letter-spacing: var(--display-tracking);
+  font: 650 3.125rem/1.06 var(--heading-font);
+  letter-spacing: 0;
   text-wrap: balance;
 }
-/* Cap the size so the 11-character clause after the comma fits the text column
-   (11 × 8.8cqi < 100cqi) instead of stranding its last character on a new line. */
+@container (max-width: 32rem) {
+  .home-introduction h1 { font-size: 2.125rem; }
+}
+/* Keep the 13-character second clause together at the comma break. */
 :lang(zh) .home-introduction h1 {
   max-width: 15em;
-  font-size: min(var(--headline-size), 8.8cqi);
+  font-size: min(2.875rem, 7.6cqi);
   line-height: 1.18;
   font-weight: 700;
   word-break: keep-all;
@@ -44,8 +45,28 @@
   line-height: 1.6;
 }
 :lang(zh) .home-summary { line-height: 1.8; }
-.home-actions { display: flex; flex-wrap: wrap; gap: 10px 12px; margin-top: 26px; }
-.home-actions :is(.primary-button, .secondary-button) { min-height: 42px; padding: 9px 16px; font-size: .9375rem; }
+.home-scope { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 16px; }
+.home-scope a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 32px;
+  justify-content: center;
+  padding: 4px 7px;
+  border: 1px solid var(--gold-border);
+  border-radius: 999px;
+  background: var(--glass-panel);
+  color: var(--fg);
+  font-size: .75rem;
+  font-weight: 500;
+}
+.home-scope a:is(:hover, :focus-visible) { color: var(--text-accent); border-color: var(--accent); background: var(--gold-soft); }
+:lang(zh) .home-scope a { font-size: .8125rem; padding-inline: 10px; }
+@media (max-width: 760px), (pointer: coarse) {
+  .home-scope a { min-width: 44px; min-height: 44px; }
+  :lang(zh) .home-scope a { padding-inline: 6px; }
+}
+.home-actions { display: flex; flex-wrap: wrap; gap: 10px 12px; margin-top: 18px; }
+.home-actions :is(.primary-button, .secondary-button) { min-height: 44px; padding: 9px 16px; font-size: .9375rem; }
 .home-actions svg { flex: none; }
 /* Two classes: styles.css loads after this file and would win a one-class tie. */
 .home-actions .home-story { border-color: var(--gold-border); }
@@ -137,6 +158,27 @@
 .home-ledger-discoverers .home-stat-label { grid-column: 1 / -1; }
 .home-ledger-cue { grid-area: 1 / 2; display: inline-flex; align-items: center; gap: 4px; color: var(--text-accent); font-size: .75rem; font-weight: 600; white-space: nowrap; }
 .home-ledger-discoverers:hover .home-ledger-cue { text-decoration: underline; text-underline-offset: 3px; }
+
+/* Both routes load this stylesheet before the atlas chunk arrives. */
+.logic-atlas-skeleton, .logic-atlas {
+  margin-top: 2.5rem;
+  min-height: 47rem;
+}
+.logic-atlas-skeleton {
+  border-block: 1px solid var(--gold-border);
+  background: linear-gradient(var(--panel) 0 8rem, var(--panel-raised) 8rem 15rem, var(--panel) 15rem);
+}
+@media (max-width: 1050px) {
+  .logic-atlas-skeleton, .logic-atlas { min-height: 64rem; }
+}
+@media (max-width: 740px) {
+  .logic-atlas-skeleton, .logic-atlas { min-height: 121rem; }
+  :lang(zh) :is(.logic-atlas-skeleton, .logic-atlas) { min-height: 114rem; }
+}
+@media (max-width: 370px) {
+  .logic-atlas-skeleton, .logic-atlas { min-height: 129rem; }
+  :lang(zh) :is(.logic-atlas-skeleton, .logic-atlas) { min-height: 118rem; }
+}
 
 /* Act 2 — the four acts of a discovery: four columns on desktop, two by two
    on tablets, stacked on phones. Gold diamonds mark each hand-off. */
@@ -280,12 +322,16 @@
      (styles.css) fades out on its own, so the ledger follows it directly. */
   .home-hero { align-items: flex-start; min-height: 0; padding-bottom: 0; }
   .home-introduction { width: 100%; }
+  :lang(en) .home-introduction h1 { font-size: 1.875rem; }
+  :lang(en) .home-scope a { padding-inline: 5px; }
+  :lang(en) .home-actions { gap: 8px; }
+  :lang(en) .home-actions a { font-size: .875rem; padding-inline: 6px; gap: 6px; }
   .home-ledger-time { flex-direction: column; align-items: flex-start; }
   .home-ledger-time > span + span::before { content: none; }
   .home-ledger-stats a { align-content: start; min-height: 0; padding-block: 12px 14px; }
   .home-stat-value { gap: 6px; }
   .home-stat-label { font-size: .75rem; }
-  .home-actions :is(.primary-button, .secondary-button) { flex: 1 1 auto; }
+  .home-actions :is(.primary-button, .secondary-button) { flex: 1 1 auto; padding-inline: 9px; }
   .home-problem { gap: 6px; }
   .home-vote { flex-direction: column; align-items: end; }
   .home-examples { padding-inline: 14px; }

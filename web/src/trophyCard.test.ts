@@ -341,7 +341,7 @@ test('work card lists the four edge kinds, a pending source and the short curato
   assert.deepEqual(model.content.total, { label: '核定知识关系', value: '18' })
   assert.equal(model.content.source.value, '出处待确认')
   assert.deepEqual(model.content.nodes, { label: '命题节点', value: 'Lean 已证 2 · 待证 1' })
-  assert.deepEqual(model.content.curator, { label: '论文测绘代号', value: 'abc12345…90ef' })
+  assert.deepEqual(model.content.curator, { label: '作品测绘代号', value: 'abc12345…90ef' })
   assert.deepEqual(model.content.corrections, { label: '采纳公开纠错', value: '2' })
 
   const english = buildTrophyCardModel({ ...subject, locale: 'en', identityConfirmed: true })
@@ -357,8 +357,8 @@ test('work citation, README excerpt and X caption carry the edges and the perman
     '出处 出处待确认 (https://arxiv.org/abs/2401.01234)',
     '核定知识关系 18 (外部定理锚定 10 · 主从推导边 4 · 站内节点连通 3 · 新辟命题节点 1)',
     '命题节点 Lean 已证 2 · 待证 1',
-    '论文测绘代号 abc12345…90ef · 采纳公开纠错 2',
-    'Lean4Human 记录本站为这篇作品核定的知识连边。论文结论请引用原文献。',
+    '作品测绘代号 abc12345…90ef · 采纳公开纠错 2',
+    'Lean4Human 记录这份作品中经核验的知识关系。引用结论或规约条款时，请注明原作。',
     'https://lean4human.org/zh/papers/works/arxiv.2401.01234',
   ].join('\n'))
   const readme = buildGitHubReadmeSnippet(subject)
@@ -368,6 +368,17 @@ test('work citation, README excerpt and X caption carry the edges and the perman
   assert.equal(share.searchParams.get('text'), 'Lean4Human · 有限群表示的一个分类定理 (出处待确认) · 核定知识关系 18')
   assert.equal(share.searchParams.get('url'), 'https://lean4human.org/zh/papers/works/arxiv.2401.01234')
   assert.equal(buildTrophyFilename(subject), 'lean4human-work-arxiv-2401-01234.png')
+})
+
+test('a protocol specification credits the original work on the share card and citation', () => {
+  const subject = buildPaperWorkTrophySubject({
+    ...workInput, locale: 'en', title: 'RFC 9000', workId: 'rfc.9000', identityConfirmed: true,
+    sourceUrl: 'https://www.rfc-editor.org/rfc/rfc9000', canonicalPath: '/en/papers/works/rfc.9000',
+  })!
+  const citation = buildCitationText(subject)
+  assert.match(citation, /Cartographer alias abc12345…90ef/)
+  assert.match(citation, /Cite the original work/)
+  assert.doesNotMatch(citation, /\bpaper\b/i)
 })
 
 test('site links keep the selected HTTP origin and fall back to the canonical site', () => {
