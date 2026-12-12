@@ -146,6 +146,8 @@ jq -en --slurpfile context review-context.json --slurpfile evidence evidence.jso
 
 对有完整已解证据的题，查题仓是否已有同一目标、同一方向的引用 PR 或回执。有则复用；缺少时，在获准的管理员账号下从题仓当前默认分支开同仓证明 PR。先读该题仓的投稿契约。引用 Trureturing 时，将 `-- trureturing-ref: <完整提交 SHA>` 写在 `Solution.lean` 第一行，再导入冻结目标及上游模块，调用实际声明证明目标或其否定。PR 正文指明原论文作者、题号、原文状态和固定声明链接，解释该声明为何能回答完整原题。有书面解答时另附作者和定位。只有文字文献时可以引用，尚缺可提交 CI 验证的证明时把该项记为待办。已有书面答案的题同样等待本站回执。[管理员引用 PR 实例](https://github.com/lean4human/L4H-20261206-202132-4942-DDMOGScaledSiteArcMinima/pull/2)
 
+实现和评审管理员证明 PR 时，按题仓登记的 Mathesis 版本编写 `Solution.lean`。当前导入中，`namespace` 和 `set_option` 会导致正式检查拒绝候选。需要限定辅助声明时用限定名，遇到心跳上限时可将证明拆成较小的引理或缩小化简集合。让原实现席按正式回执修订，原评审席复核修订文件的摘要和证明范围，沿同一 PR 交付。以题仓 CI 核对实际候选。[命名空间拒绝回执](https://github.com/lean4human/L4H-20261209-130933-3A59-ChaudharyKhandelwalAperySpectrumKb/actions/runs/48997911708) · [选项拒绝回执](https://github.com/lean4human/L4H-20261209-134652-173D-ide-konno-mano-2026-hypercube-walk-limit-coincidence/actions/runs/48999501089)
+
 开管理员证明 PR 前，按题仓目标分支的 `CONTRIBUTING.md` 核对将要提交的完整标题和源分支名。证明用 `feat(proof): prove Archer–Laudone Conjecture 5.6 for the third iterate` 这样的标题，否证用 `feat(proof): disprove the triangle-network penalty inequality`。标题使用半角冒号加一个空格，整行最多 100 个字符。摘要写清数学对象并按需缩短。源分支用 `feat/admin-cite-trureturing` 这样的 `type/lowercase-topic` 格式。目标分支的 `tools/ci/pr_conventions.py` 是 `PR conventions` 实际调用的检查程序，遇到规则差异以该版本为准。
 
 创建证明 PR 前，保存题仓、目标分支、同仓源分支、提交 head、证明文件路径及已评审文件的 SHA-256。创建请求超时后，按原仓和原分支查所有状态的 PR，包含已合并和已关闭的记录。核对源仓、源分支、目标分支和 head，再读取该 head 上证明文件的原始字节并比对摘要。匹配时记录原 PR 编号及状态，沿该 PR 继续验收。head 已变动时，核对后续提交和评审记录。若有多个候选、内容不符或尚未查到对象，保留原请求及未确认状态，等原请求的结果。
