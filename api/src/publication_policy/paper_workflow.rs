@@ -256,6 +256,19 @@ pub(crate) fn historical_tally(
         && i64::from(yes) + i64::from(no) == count
 }
 
+/// Publish a sample only while the replying generation still holds the lease.
+#[cfg_attr(verus_keep_ghost, verus_spec(load => ensures
+    load.is_some() == (live && same_owner && reply.is_some()),
+    load.is_some() ==> load == reply,
+))]
+pub(crate) fn dispatch_load<T>(live: bool, same_owner: bool, reply: Option<T>) -> Option<T> {
+    if live && same_owner {
+        reply
+    } else {
+        None
+    }
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (pending && same_attempt && same_ticket)))]
 pub(crate) fn forget_uncertain(pending: bool, same_attempt: bool, same_ticket: bool) -> bool {
     pending && same_attempt && same_ticket

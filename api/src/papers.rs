@@ -7,6 +7,7 @@ pub(crate) mod assignment_io;
 mod community;
 mod corrections;
 pub(crate) mod decision;
+mod dispatch_monitor;
 pub(crate) mod governance_policy;
 mod overview;
 mod settings;
@@ -1306,6 +1307,7 @@ async fn withdraw(
         activity::read,
         activity::review,
         overview::read,
+        dispatch_monitor::read,
         settings::read,
         settings::update,
         governance_policy::read,
@@ -1344,10 +1346,11 @@ pub(crate) struct PaperCatalog;
 pub(crate) fn openapi() -> utoipa::openapi::OpenApi {
     PaperCatalog::openapi().merge_from(community::CommunityCatalog::openapi())
 }
-// verus-boundary 43e5a25cf95f32641ffeb8ec15470c6e668a66b5c7d0cf213cd1b7f800729621 Registers the paper inventory, community and governance routes in Axum.
+// verus-boundary ffb30209bca13da9902799771f0225485730fa39ea1dd704be8e671283c00564 Registers the paper inventory, community and governance routes in Axum.
 pub(crate) fn routes() -> Router<App> {
     Router::new()
         .route("/api/v1/admin/papers/overview", get(overview::read))
+        .route("/api/v1/admin/papers/dispatch", get(dispatch_monitor::read))
         .route(
             "/api/v1/admin/papers/governance-policy",
             get(governance_policy::read).put(governance_policy::publish),

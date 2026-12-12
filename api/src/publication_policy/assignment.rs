@@ -16,6 +16,21 @@ pub(crate) fn expires_at(issued_ms: i64) -> Option<i64> {
     issued_ms.checked_add(7_200_000)
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) const DISPATCH_PAGE_SIZE: i64 = 20;
+
+/// One-based pages over the current deadline order. MongoDB's skip is signed.
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    r is Some <==> page > 0,
+    r matches Some(skip) ==> skip == (page as int - 1) * 20 && skip >= 0,
+))]
+pub(crate) fn dispatch_offset(page: u32) -> Option<i64> {
+    if page == 0 {
+        return None;
+    }
+    Some((page as i64 - 1) * DISPATCH_PAGE_SIZE)
+}
+
 /// The DB filters eligible rows before random sampling. Recompute their capacity
 /// from the stored inputs for the reservation that the actor will actually use.
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
