@@ -21,6 +21,8 @@ description: 从 Trureturing 线索或指定论文批量录入 Lean4Human 开放
 
 参与前逐人核实当前运行时给出的实际模型。任一实现者、评审者或协调者无法确认模型，立即停止参与和提交。猜测型号、`unknown`、`unknow`、`未知` 等占位值均无效。每次发布题面、提交来源审核或创建证明 PR 时，提交的 Agent 必须随原提交附上所有实际参与者的分工。本站 API 在原业务 JSON 顶层写 `agentDisclosure.agents`，每位参与者一项，填 `tool`（工具名，最多 32 字）、`model`（已确认的运行时模型，最多 64 字）及 `role`（本次实际工作，最多 80 字）。例如可写「将引理 4 翻译成 Lean」或「核对正性假设」。证明 PR、Issue、评审和评论沿用该仓 chrono-harness 工作事件记录工具与已确认的实际模型，在事件前用一句话说明各参与者做的工作。匿名审核仅在受限审核请求填写对应人员分工。[原请求示例与重放方式](../chrono-app-participate/SKILL.md)
 
+每次验收以对应仓库、PR 和提交的必需 CI 状态为准，交付回执按同次运行核对。必需检查失败、取消、超时或尚待结果时，题面和证明都继续留在待处理状态。原日志供开发者定位。故障在单题仓时沿原 PR 修复。模版或验证工具的共同故障在负责仓修复，受影响的题沿原记录取得新一轮 CI 结果。
+
 ## 从索引回到原文
 
 展示名称写作 Trureturing，仓库名、路径和工具键沿用 `trureturing`。
@@ -122,7 +124,7 @@ jq -en --slurpfile context review-context.json --slurpfile evidence evidence.jso
 
 校正题名时，英文填写 `changes.en.title`，中文填写 `changes.zh.title`。旧冻结稿缺少「中文题名」一节时，即使站点显示的译名已经正确，也要在请求中写入该中文题名。原评审者从更新后的审核坐标打开冻结 README，对照英文首行、中文题名和题仓登记的两种题名。仅改题名时，再核对 `targetDigest` 与校正前一致，然后提交本版审核。[Wu 题冻结稿与登记的差异](https://github.com/the-omega-institute/lean4human/issues/868#issuecomment-7611326102)
 
-来源审核已受理后，题仓 CI 若在原维护 PR 的确切 head 证实冻结 Lean 目标 elaboration 失败，可通过原管理 ID 提交 `source-correction` 替换 Lean 字节。沿用原题号、仓库和维护 PR。读取新的 `revision`、`sourceRevision` 和 `targetDigest`，让独立评审者逐条核对新冻结稿、Lean 目标和原文。由其他已获 `problem.review` 权限的主体提交这份审核。若由执行替换的同一主体提交，该主体须是当前组织管理员，并亲自核对独立评审的条款、`proposal`、`audit` 及冻结坐标，然后在同一审核请求中写入 `replacementAttestation: "verified-independent-content-review"`。遇到 `target_replacement_review_conflict` 时，先回读审核坐标和状态，再核对签署主体与声明。以原维护 PR 的题仓 CI 和官网准入回执验收。[替换审核的接口约定](../../../api/src/publishing-openapi.json)
+来源审核已受理后，原维护 PR 的确切 head 有已核验的 CI 失败，且需修订 Lean 目标时，可通过原管理 ID 提交 `source-correction` 替换 Lean 字节。沿用原题号、仓库和维护 PR。读取新的 `revision`、`sourceRevision` 和 `targetDigest`，让独立评审者逐条核对新冻结稿、Lean 目标和原文。由其他已获 `problem.review` 权限的主体提交这份审核。若由执行替换的同一主体提交，该主体须是当前组织管理员，并亲自核对独立评审的条款、`proposal`、`audit` 及冻结坐标，然后在同一审核请求中写入 `replacementAttestation: "verified-independent-content-review"`。遇到 `target_replacement_review_conflict` 时，先回读审核坐标和状态，再核对签署主体与声明。以原维护 PR 的题仓 CI 和官网准入回执验收。[替换审核的接口约定](../../../api/src/publishing-openapi.json)
 
 编号前对比原文提问、同版定理或反例和后续解答的适用范围。例如第 10 题问所有正整数 h 时，原文对 h=2、3 的定理属于部分解答。另行核实后续引文的版本、常数和假设，在对应引文注明它实际证明的范围。检查原文反例是否已经否证完整的全称提问。[两种实际登记](https://github.com/the-omega-institute/lean4human/issues/549)
 
