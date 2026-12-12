@@ -54,7 +54,6 @@ pub(crate) enum IdentifierField {
     UpperHex,
     LowerHex,
     Component,
-    DiagnosticName,
     Phrase,
     NewPhrase,
 }
@@ -69,8 +68,6 @@ verus! {
             IdentifierField::UpperHex => 48 <= c <= 57 || 65 <= c <= 70,
             IdentifierField::LowerHex => 48 <= c <= 57 || 97 <= c <= 102,
             IdentifierField::Component => letter(c) || 48 <= c <= 57 || c == 46 || c == 95 || c == 45,
-            IdentifierField::DiagnosticName => letter(c) || 48 <= c <= 57 || c == 95 ||
-                (c == 46 && i > 0 && i + 1 < bytes.len() && bytes[i-1] != 46),
             IdentifierField::NewPhrase => 65 <= c <= 90 || (i > 0 && (letter(c) || 48 <= c <= 57)),
             IdentifierField::Phrase => 48 <= c <= 57 || letter(c) ||
                 (c == 45 && i > 0 && i + 1 < bytes.len() && bytes[i-1] != 45)
@@ -102,12 +99,6 @@ pub(crate) fn identifier_field(bytes: &[u8], field: IdentifierField) -> bool {
             IdentifierField::UpperHex => digit || matches!(c, 65..=70),
             IdentifierField::LowerHex => digit || matches!(c, 97..=102),
             IdentifierField::Component => alpha || digit || matches!(c, 46 | 95 | 45),
-            IdentifierField::DiagnosticName => {
-                alpha
-                    || digit
-                    || c == 95
-                    || (c == 46 && i > 0 && i + 1 < bytes.len() && bytes[i - 1] != 46)
-            }
             IdentifierField::NewPhrase => upper || (i > 0 && (alpha || digit)),
             IdentifierField::Phrase => {
                 digit || alpha || (c == 45 && i > 0 && i + 1 < bytes.len() && bytes[i - 1] != 45)
@@ -414,37 +405,9 @@ pub(crate) fn failed_review_run(run: bool, exact_pull: bool, failed: bool) -> bo
     run && exact_pull && failed
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (exact_job && steps)))]
-pub(crate) fn failed_review_job(exact_job: bool, steps: bool) -> bool {
-    exact_job && steps
-}
-
-#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
-    ok == (step_log && (plain || (name matches Some(bytes) && bytes.len() > 0
-            && forall|i: int| 0 <= i < bytes.len() ==> permitted_byte(bytes@, IdentifierField::DiagnosticName, i)))
-        && line.len() > 0 && column.len() > 0
-        && (forall|i: int| 0 <= i < line.len() ==> permitted_byte(line@, IdentifierField::Decimal, i))
-        && (forall|i: int| 0 <= i < column.len() ==> permitted_byte(column@, IdentifierField::Decimal, i))),
-))]
-pub(crate) fn failed_review_diagnostic(
-    step_log: bool,
-    plain: bool,
-    name: Option<&[u8]>,
-    line: &[u8],
-    column: &[u8],
-) -> bool {
-    let named = match name {
-        Some(bytes) => {
-            !bytes.is_empty() && identifier_field(bytes, IdentifierField::DiagnosticName)
-        }
-        None => false,
-    };
-    step_log
-        && (plain || named)
-        && !line.is_empty()
-        && !column.is_empty()
-        && identifier_field(line, IdentifierField::Decimal)
-        && identifier_field(column, IdentifierField::Decimal)
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (exact_job && failed)))]
+pub(crate) fn failed_review_job(exact_job: bool, failed: bool) -> bool {
+    exact_job && failed
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(same => ensures same == (subject && digest)))]

@@ -3038,7 +3038,9 @@ async fn admin_publication(scenario: PublicationPath) {
                 mock.target.review_check_complete = true;
                 mock.target.review_check_failed = true;
                 mock.target.failed_run = example["run"]["id"].as_u64().unwrap();
-                mock.target.failed_log = "infrastructure failure".into();
+                mock.target.failed_steps = json!([
+                    {"name":"Prepare the pinned offline environment","conclusion":"failure"}
+                ]);
                 mock.provider_requests
             };
             let mut stale = completed.clone();
@@ -3070,20 +3072,8 @@ async fn admin_publication(scenario: PublicationPath) {
                     "targetDigest":context["targetDigest"],"changes":{"leanStatement":replacement},
                 })
             };
-            expect(
-                &restarted,
-                M::POST,
-                &correction_path,
-                &h,
-                request_for(&failed_context),
-                409,
-            )
-            .await;
-            assert_eq!(github_state.lock().await.target.close_calls, 0);
-
             {
                 let mut mock = github_state.lock().await;
-                mock.target.failed_log = example["log"].as_str().unwrap().into();
                 if index == 0 {
                     mock.target.merge_after_evidence = true;
                 } else {
