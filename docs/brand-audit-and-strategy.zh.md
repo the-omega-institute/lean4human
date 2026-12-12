@@ -306,58 +306,50 @@
 
 ---
 
-## 09 — 第四阶段叙事升级：不止于数学定理——一切可形式化逻辑皆可入图定真（2026-12-12）
+## 09 — 第四阶段叙事重塑：维特根斯坦「逻辑空间」与主站数学/量子物理实证驱动的知识图谱（2026-12-13 · 路线图 #1122）
 
-本节将第三阶段的人类知识图谱扩展到更多形式化领域，沿用 `deanpeters/Product-Manager-Skills`（`problem-framing-canvas` → `positioning-workshop` → `jobs-to-be-done` → `storyboard` → `prd-development`）和既有文案规范，并与[第四期系统架构设计](architecture-brand-story.zh.md#9-第四期系统架构设计全逻辑形式化知识图谱多领域分类保底与规约入图)同步。
+本节基于 2026 年 12 月 13 日对主站 `https://lean4human.org`（**4,890** 道已发布命题、**2,049** 道已证明、**964** 道已否证、**1,877** 道待证明、**200+** 篇作品）与预发站（**1,086** 道命题）的真实数据普查，运用 `deanpeters/Product-Manager-Skills`（`problem-framing-canvas` → `positioning-workshop` → `jobs-to-be-done` → `storyboard` → `prd-development`）修正此前将「逻辑」窄化为计算机工程规约的偏差，确立以**哲学与科学意义上的「逻辑空间」（Logical Space）**为灵魂、以**主站真实有数据的学科（数学与量子物理领衔）**为锚点的全站叙事体系，并与[系统架构设计 §9](architecture-brand-story.zh.md#9-逻辑空间数据驱动架构真实题数聚合防截断与数学量子物理星谱)同步落地。
 
-### 9.1 问题界定：为何「仅限纯数学」低估了 Lean 4 内核与四边图谱的真实疆域（Problem Framing）
+[原始审计](https://github.com/the-omega-institute/lean4human/issues/1116)统计了 4,890 道公开题。2026-12-12 16:58 UTC 复查[主站总览](https://lean4human.org/api/v1/problems/overview)时已有 4,891 道。各学科均可写明假设，提交闭合的 Lean `Prop`。原始审计按结论分为已证 2,049、已否证 964、待证 1,877，合计 4,890。学科可重叠，不能将各科数量相加当作总题数。[英文学科列表](https://lean4human.org/api/v1/problems/subjects?locale=en)按名称取前 100 项，止于 Linear optics，直接筛选仍能找到数论、量子信息、数理物理和统计力学。[回归用例](../api/tests/community_honors.rs)中的 192 个 A–L 单题学科足以挤出这四科。按学科键去重计数后再截取，四科以 25、12、9、8 题排在前四。
 
-Lean 4 依类型论与 Curry–Howard 同构把任何无歧义的逻辑断言统一表达为 `Prop`。在同一个离线沙箱（Lean 4 内核 + NanoDa 独立检查器）面前，欧拉数论猜想、归并排序置换有序不变量、拜占庭法定人数交集安全性（当故障副本少于三分之一时任意两个法定人数必有诚实交集）、密码学承诺绑定性归约，以及维克里二价拍卖占优策略诚实性，接受的是**完全相同的机器定真标尺**：
+### 9.1 问题界定：从「计算机小逻辑」回归「万物皆有逻辑结构」与现网真实数据（Problem Framing）
 
-| 现状断点 | 代码与产品证据 | 造成的认知与连接损失 | 第四阶段升级对策 |
+维特根斯坦在《逻辑哲学论》（*Tractatus Logico-Philosophicus*）开篇指出：**「逻辑空间中的诸事实就是世界」**（1.13），**「凡是可以思考的，都可以清晰地思考；凡是可以言说的，都可以清晰地言说」**（4.116），并在终命题划定边界：**「凡不可言说者，对此必须保持沉默」**（7）。在科学哲学与莱布尼茨普遍语言（*characteristica universalis*）的脉络中，「逻辑」从来不局限于软件代码、协议包或电路规约等计算机工程子领域——**逻辑是数学结构、物理自然法则与一切清晰思想的共同骨架**。
+
+对照主站 `lean4human.org` 的 4,890 道真实命题，此前实现存在三处实证断层：
+
+| 实证断层 | 主站 `lean4human.org` 真实数据证据 | 此前窄化方案的问题 | 本轮根因修正策略 |
 | --- | --- | --- | --- |
-| **叙事外延窄化为纯数学** | 首页、故事页、60 格刻度图（`未知数学疆域`）、题页字段（`数学公式`、`提交数学更新`）及上游题仓模板均把节点限定为「数学定理/数学论文」 | 分布式协议设计者、形式化验证工程师、密码学与算法研究者误以为平台仅收录纯数论或组合数学题，忽视了协议不变量与程序规约同样可在此冻结定真与留名 | 将主叙事拓展为**「不止于数学定理——一切边界清晰的可形式化逻辑，皆可入图定真」**，并在首屏与故事页推出交互式**「万物逻辑形式化棱镜」（`LogicSpectrumAtlas`）** |
-| **非论文技术文献无法入图** | `work_sources.rs` 与 Verus `paper_workflow.rs` 仅放行 `source=research-paper` 或 `arxiv:` 链接，且未对 IETF RFC 等标准规范 URL 做持久标识归一 | 来自协议规范（`protocol-specification` / RFC）、系统架构规约（`system-specification`）、专著/技术报告（`monograph`）与公理体系（`axiom-system`）的命题在 `chartedWorks` 与 `/api/v1/paper-works` 中断链，同一份 RFC 的多条不变量无法汇入同一作品星图 | 经 Verus 形式化证明扩展作品来源标签与 `rfc:<编号>` 规范标识，使论文、协议 RFC、系统规约与公理专著在同一套四边拓扑（`create / local / external / derived`）上双向连通 |
-| **多领域分类冷启动与挤占** | `editorial_tag_rows` 仅预置单一 `proved-in-source`，四类编辑标签共用单一字母序截断窗口 | 冷启动或高基数专题（`collection`）增长时，算法、分布式系统、密码学、软硬件规约、博弈与公理体系等学科及规范来源筛选项缺位或被挤出 | 预置双语多领域 `subject`、`source` 与形式化性质 `form` 种子，并用 Verus 证明四类编辑标签的分类保底配额，保持原有 5 类主 `SourceForm` 与首解双榜零改动 |
+| **1. 哲学视野被窄化为计算机工程规约** | 主站现网沉淀的是纯粹与应用数学（数论、图论、组合、代数、分析、拓扑、概率）以及**量子物理与理论物理**（量子信息、贝尔非局域性、纠缠浓缩、线性光学、玻色哈密顿谱、统计力学、可积系统） | 首屏与交互台被写成了排序函数、三人投票、比特掩码和拍卖代码，把宏大的科学逻辑窄化成了软件测试样例 | 以维特根斯坦**「逻辑空间」**重构核心宣言：自然法则与数学结构凡可清晰言说，皆在逻辑空间中拥有确定命题坐标 `Target.lean`，由同一内核裁定 `P` 或 `¬P`；不可明确验证之含糊问题则按准入边界保持沉默（拒收） |
+| **2. 现网字母序截断隐藏了量子物理与数论** | 主站拥有超过 180 个真实学科，其中 `quantum-information`（量子信息）、`mathematical-physics`（数学物理）、`statistical-mechanics`（统计力学）、`number-theory`（数论）、`probability`（概率论）、`topology`（拓扑学）均有大批量真题与结题铭牌（如量子仪器 Choi 迹判据 `9AA0` 已证、广义 Bell 基局部酉等价 `6A24` 已否证、有限玻色扇区最大特征值 `8C6E` 已证） | `/api/v1/problems/subjects` 与 `/api/v1/problems/tags` 未聚合真实题数，仅按字母序/拼音序截断前 100 项（英文止步于 `linear-optics`），导致 `M–Z` 的**量子信息、数学物理、统计力学、数论、拓扑、概率**在接口中被截断；0 题的计算机种子标签反而排在前面 | 后端聚合真实就绪题数 `problemCount` 并经 Verus 证明「有真实数据的学科（`problemCount > 0`）严格优先且按题数降序排列」，彻底终结字母序截断与 0 题种子污染 |
+| **3. 首屏与星谱展示了无数据的空链接** | 主站与预发站当前以**数学各分支与量子物理/数学物理/统计力学**为主力数据，部分新兴工程标签当前题数为 `0` | 硬编码的领域胶囊点击后跳入 0 题空列表，而真正拥有丰富成果的**量子信息、数学物理、统计力学**却未在首页登场 | **严守「有数据才展示」铁律**：首屏活跃疆域条与交互式「逻辑空间星谱」实时读取 `/api/v1/problems/tags` 的 `problemCount` 与 `/api/v1/problems` 真实题目，只向访客呈现当前确有真题的学科（数学与量子物理双翼领衔），并直连站内真实 `L4H-` 命题 |
 
 ### 9.2 升级战略定位陈述（Positioning Statement）
 
-- **中文定位陈述**：面向数学家、理论计算机与算法研究者、分布式协议与安全工程师、形式化验证实践者及 AI 推理构建者，**Lean4Human** 是**由机器内核验真的形式化逻辑与人类知识图谱账本**。论文、协议标准（RFC）、系统规约与公理体系长期散落在自然语言文档中，隐含假设与边界漏洞难以靠肉眼穷举；Lean4Human 在精确出处定位、随机盲审校图与离线 Lean 4 内核检验下，将一切可明确陈述为封闭命题 `P` 的逻辑测绘为**冻结节点**与**四类有向知识边**，用证明 `P` 或构造反例证明 `¬P` 给出不可篡改的裁定，并让测绘者、校图者、纠错者与破题者在同一张人类逻辑版图上各留其名。
-- **English Positioning Statement**：For mathematicians, theoretical computer scientists, protocol and security engineers, formal verification practitioners, and AI-reasoning builders, **Lean4Human** is the **kernel-verified formal knowledge graph and discovery ledger for every formalizable logic**. Across papers, protocol RFCs, system specifications, and axiomatic frameworks, prose hides edge-case gaps that informal reading misses; Lean4Human charts every logical claim expressible as a closed Lean proposition `P` into **frozen nodes** and **four directed knowledge edges**, settles truth or counterexample (`P` or `¬P`) through offline Lean 4 and NanoDa verification, and credits every cartographer, blind verifier, public corrector, and solver on the coordinates they advanced.
+- **中文定位陈述**：面向数学家、量子与理论物理学家、形式化研究者及 AI 科学推理构建者，**Lean4Human** 是**在逻辑空间中测绘并验真人类可形式化知识的公开图谱与发现账本**。万物皆有其逻辑结构——无论是数论、组合图论、代数几何与分析学中的数学命题，还是量子信息、贝尔非局域性、哈密顿对称谱与统计力学中的物理定律，抑或未来任何可被无歧义陈述的科学公理，凡可清晰言说之结构，皆在精确文献溯源、随机盲审校图与离线 Lean 4 内核检验下，测绘为**冻结命题坐标**与**四类有向知识边**（新辟未知节点、连通站内节点、锚定外部定理、建立主从推导链），以证明 `P` 或反例否证 `¬P` 刻下不可篡改的真值与发现者署名。
+- **English Positioning Statement**：For mathematicians, quantum and theoretical physicists, formalizers, and AI scientific-reasoning builders, **Lean4Human** is the **open discovery ledger and human knowledge graph charting verifiable propositions in logical space**. Every intelligible law—across number theory, combinatorics, algebra, geometry, and analysis, across quantum information, Bell nonlocality, Hamiltonian spectra, and statistical mechanics, and across any axiomatic science whose claims admit clear statement—is charted under exact source provenance, blind verification, and offline Lean 4 kernel assay into **frozen `L4H-` coordinates** and **four directed knowledge edges**, settling `P` or counterexample `¬P` with enduring multi-role attribution.
 
-### 9.3 五大形式化逻辑疆域与统一交互棱镜（5 Domains × Same Kernel Yardstick）
+### 9.3 主站真实数据驱动的五大「逻辑空间星谱」透镜（Mathematics & Quantum Physics Led）
 
-首页与故事页通过懒加载交互组件 **`LogicSpectrumAtlas`（万物逻辑形式化棱镜）**，用真实可核验的 Lean 4 `Prop` 标本直观展示五大逻辑领域如何汇入同一内核与同一张四边图谱：
+交互组件 **`LogicSpectrumAtlas`（逻辑空间与形式化星谱）** 彻底摒弃虚构的计算机玩具代码，全部扎根主站与预发站**确有真实数据（`problemCount > 0`）的五大核心科学疆域**，实时展示各领域的现网公开题数与可点击的真实 `L4H-` 命题：
 
-| 逻辑疆域（Domain Lens） | 自然语言常见盲点（Prose Blind Spot） | 冻结 `Target.lean` 统一标尺（`P` / `¬P`） | 入图连边方式（4-Edge Projection） |
+| 真实科学疆域（Live Cluster） | 主站现网代表命题与文献根基 | 自然语言直觉盲点 → 冻结 `Target.lean` 内核裁定（`P` / `¬P`） | 实时数据联动 |
 | --- | --- | --- | --- |
-| **1. 数学定理与猜想**<br>`mathematics` | 隐式略去定义域下界、退化情形或素数条件，导致推论越界 | 封闭数论/组合/代数命题 `P : Prop`，证明恒成立或构造有限反例证明 `¬P` | 锚定 `Mathlib` 既有定理（`external`），建立主定理推论弧（`derived`），为真开放猜想立 `L4H-` 节点（`create`） |
-| **2. 算法与计算复杂性**<br>`algorithms-complexity` | 口头声称「排序稳定且保持原多重集」，遗漏重复元素或空输入边界 | 同时约束输出有序性与输入输出多重集置换等价的合取命题 `P : Prop` | 复用标准库列表/数据结构引理（`external`），将复杂度上界或辅助不变量连向主规约（`derived` / `local`） |
-| **3. 分布式共识与协议规约**<br>`distributed-systems` | RFC 或白皮书用散文描述法定人数，漏写异步重排或恰好三分之一故障临界点（反例 `¬P`） | 在有限副本状态机上陈述安全性不变量（如少于三分之一拜占庭故障下任意两法定人数必含诚实交集） | 以 `protocol-specification` 与 `rfc:<编号>` 聚合整份协议规范，区分 `safety-invariant` 与 `liveness-property` |
-| **4. 密码学与安全归约**<br>`cryptography-security` | 安全性证明混用计算不可区分与完美保密，或漏计敌手查询预算 | 将不可伪造性、承诺绑定性或一次性密码本均匀性固定为精确概率/双射归约命题 `P : Prop` | 关联底层困难问题假设节点（`local`），标注 `cryptographic-reduction` 性质标签 |
-| **5. 博弈机制与科学公理体系**<br>`game-theory-mechanism` · `scientific-axioms` | 机制设计或公理化推演中隐含单峰偏好、打破平局规则或独立公理相容性 | 将二价拍卖占优策略激励相容（DSIC）或公理系统一致性/蕴涵关系写为无自由变量的 `Prop` | 以 `axiom-system` / `monograph` 汇合公理簇与推论链，一跳追溯哪条公理推出了哪条定理 |
+| **1. 量子物理与量子信息**<br>`quantum-information` · `bell-nonlocality` · `physics` | 有限量子仪器 Choi 矩阵迹判据（`9AA0` 已证）、广义 Bell 基局部酉等价性（`6A24` 已否证）、量子因果网络不相容测量与纠缠见证 | 物理直觉常默认「所有最大纠缠基在局部酉变换下等价」或略去算子完备归一化边界；化为酉矩阵与迹恒等式 `Prop` 后，内核既能证明普适量子判据 `P`，也能核验推翻直觉的精确反例 `¬P` | 实时读取 `quantum-information` 等物理标签 `problemCount`，直连站内量子物理真题 |
+| **2. 数学物理与统计力学**<br>`mathematical-physics` · `statistical-mechanics` · `integrable-systems` | 埃夫宁有限玻色扇区最大特征值猜想（`8C6E` 已证）、张量配分函数渐近指数、圆柱渗流与可积哈密顿流 | 粒子数与动量双重守恒扇区的谱界在散文推导中极易遗漏简并态或边界模态；冻结守恒约束后，内核严密裁定对称扇区上界与破缺反例 | 实时聚合数学物理、统计力学与可积系统真题数及站内最新样本 |
+| **3. 数论与算术结构**<br>`number-theory` · `analytic-number-theory` | 约数和倒数阈值最小元（`9DD7`、`92FE` 已证）、Zagier 对合恒等式、分圆与模同余结构 | 有限数值验证往往掩盖大模数或合数伪素数反例；在 `Target.lean` 中固定量化域后，普适算术定律与首个反例分界一目了然 | 实时显示数论领域题数并展示站内数论真题 |
+| **4. 组合、图论与代数对称**<br>`graph-theory` · `combinatorics` · `group-theory` · `algebra` | 德萨格图阿贝尔凯莱宿主结构性排除（`93CE` 已证）、排列模式 Wilf 等价（`B887` 已证）、李代数与群对称 | 图与群的构造常受隐式奇偶度或阶数阻碍限制；形式化不变量可在有限与无限族上同时给出存在性构造或结构性不可能证明 | 实时显示组合、图论与代数领域题数并直达真题 |
+| **5. 分析、几何与熵信息**<br>`analysis` · `linear-algebra` · `probability` · `information-theory` · `topology` | Monkman–Sirker 构型熵端点极小值猜想（`6AF4`）、算子迹范数与凸优化半间距稳定性（`7454` 已证） | 连续不等式与熵泛函极值对凸性区间、边界测度与维数极其敏感；内核逐条校验分析假设，杜绝隐式跳步 | 实时显示分析、几何、拓扑与概率信息真题数并直达真题 |
 
-### 9.4 全逻辑四层信息屋与双语文案规范（Phase 4 Message House）
+### 9.4 「逻辑空间」四层信息屋与诚实边界（Message House & Wittgensteinian Boundary）
 
-下表采用直接陈述，所有数据均须核实。
-
-1. **北极星主主张（North Star）**
-   - **中文**：**不止于数学定理——一切可形式化的逻辑，皆可入图定真。**
-   - **English**：**Beyond mathematics alone: chart and verify every formalizable logic in one knowledge graph.**
+1. **北极星哲学主张（North Star）**
+   - **中文**：**万物皆有逻辑结构；凡可清晰言说者，皆可在逻辑空间中化为形式命题定真。**
+   - **English**：**Every intelligible structure has a logic; whatever can be stated clearly can be formalized in logical space and settled by the kernel.**
 2. **首页首屏（`HomePage.tsx` · `messages/*/home.json`）**
-   - **眉标（Eyebrow）**：`Lean4Human · 形式化逻辑与人类知识图谱` / `Lean4Human · Formal Logic & Human Knowledge Graph`
-   - **主标题（Headline）**：`万物逻辑皆可形式化，绘制内核验真的人类知识图谱`（两拍分句均控制在 12 字以内，确保大屏与窄屏绝无孤字折行） / `Every formalizable logic, charted in one kernel-verified knowledge graph.`
-   - **五大疆域胶囊条（Scope Strip）**：`数学定理` · `算法规约` · `分布式协议` · `密码学归约` · `博弈与公理体系`
-   - **60 格疆域刻度标题（`frontierTitle`）**：`未知逻辑与知识疆域` / `The uncharted formal frontier`
-3. **题库与作品目录中性精准术语（`problems.json` · `papers.json` · `trophyCard.ts`）**
-   - 展示表达式统一称**「形式化表达式 / Formal expression」**（兼容数学公式、状态机转移谓词与类型论命题）；
-   - 后续解答权限说明统一称**「提交证明或解答更新 / submit a proof or solution update」**；
-   - 作品来源目录覆盖研究论文、协议标准（RFC）、系统规约、专著与公理体系。
-
-### 9.5 「一切逻辑皆可形式化」的诚实边界红线（Admission & Honesty Red Lines）
-
-把版图扩展到一切可形式化逻辑，绝不意味着降低准入精度；相反，边界比以往更加清晰可验：
-
-1. **可形式化 = 可固定为单一封闭的 Lean 命题 `P`**：只有当原问题能完整表达为一个封闭无歧义的 `Target.lean` 命题，使得证明 `P` 或证明 `¬P` 即可完备裁定原问时，才准许入库。诸如「哪个架构更优雅」「最优常数大概是多少（却只写了存在性）」「留给解题者自行定义判据的开放构造」一律按既有门禁拒收。
-2. **内核证明的是「形式模型内的逻辑必然」，而非经验世界的物理测量**：当一道分布式协议或密码学命题被点亮为「已证明」，它严格证明该形式化状态机或敌手模型满足所陈述的不变量；现实生产代码是否忠实实现了该状态机、物理信道是否符合假设，仍需各自的实现层精化（`refinement-equivalence`）与工程审计，文案绝不混淆「模型定理成立」与「线上系统永不出故障」。
-3. **反例否证（`¬P`）在一等公民位置发光**：在协议规约、算法边界与公理相容性领域，构造一个经 Lean 内核验真的反例证明 `¬P`（例如揪出某共识草案在边界法定人数下的分叉漏洞）与证明 `P` 具有同等重大的科学价值，同样点亮节点、永久铭刻发现者并回流上游规约作品页。
+   - **眉标（Eyebrow）**：`Lean4Human · 逻辑空间与人类知识图谱` / `Lean4Human · Logical Space & Human Knowledge Graph`
+   - **主标题（Headline）**：`凡可清晰言说，皆入逻辑图谱定真`（14 字紧凑两拍：`凡可清晰言说，` / `皆入逻辑图谱定真`） / `Whatever can be stated clearly belongs in one verified knowledge graph.`
+   - **首屏活跃学科疆域条（Live Frontier Strip）**：**100% 由 `/api/v1/problems/tags` 实时 `problemCount > 0` 驱动**——优先并列呈现当前真题最丰富的**数学核心分支**与**量子物理/数学物理/统计力学**入口及其实时题数，**绝不渲染任何 0 题空标签**；随未来天体物理、理论化学、理论生物学或经济学公理新题入库，达到 `problemCount > 0` 后自动点亮浮现。
+3. **两条维特根斯坦式诚实边界**：
+   - **可言说之门槛（清晰封闭命题准入）**：只有能完整固定为单一封闭 Lean 命题 `P`（证明 `P` 或 `¬P` 即可完备回答原问）的科学断言才进入逻辑空间；意义含混、判据未定或不可检验的提问按准入铁律拒收。
+   - **逻辑必然与经验世界之别**：内核在逻辑空间中证明的是「给定公理、希尔伯特空间算子或数学假设下的必然推论（`P`）或逻辑反例（`¬P`）」，物理实验对自然常数的测量与文献历史首创归属各自独立记录、互不混淆。
