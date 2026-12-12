@@ -1113,10 +1113,8 @@ async fn lost_generation_response_is_recovered_after_restart() {
         progress.get_document("generationFailure").unwrap(),
         original_failure
     );
-    assert_eq!(
-        progress.get_document("error").unwrap().get_i32("httpStatus"),
-        Ok(404)
-    );
+    let recovery_failure = progress.get_document("error").unwrap();
+    assert_eq!(recovery_failure.get_i32("httpStatus").unwrap(), 404);
     {
         let mut mock = fixture.mock.lock().await;
         mock.repository = repository;
