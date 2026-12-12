@@ -76,10 +76,21 @@ jobs:
                       or bumps[0][2:] != (update["prevVersion"], update["newVersion"])
                       or message.count("\n- dependency-name: ") != 1 or "dependency-group:" in message):
                   return False
-              paths = {f"{directory.rstrip('/')}/{filename}".lstrip("/") for filename in manifests[ecosystem]}
               files = commit.get("files", [])
-              return (0 < len(files) == pull.get("changed_files")
-                      and all(f.get("status") == "modified" and f.get("filename") in paths for f in files))
+              target = pull.get("base", {}).get("ref")
+              if (not files or len(files) != pull.get("changed_files")
+                      or not target or target != update.get("targetBranch")):
+                  return False
+              # With an explicit target-branch, fetch-metadata includes the branch in
+              # directory. Derive one actual path from the signed files before matching.
+              parent = files[0]["filename"].rpartition("/")[0]
+              actual = "/" + parent
+              if directory not in (actual, f"{actual.rstrip('/')}/{target}"):
+                  return False
+              if not head["ref"].startswith(f"dependabot/{ecosystem}{directory.rstrip('/')}/"):
+                  return False
+              paths = {f"{parent}/{name}" if parent else name for name in manifests[ecosystem]}
+              return all(f.get("status") == "modified" and f.get("filename") in paths for f in files)
 
 
           def main():
