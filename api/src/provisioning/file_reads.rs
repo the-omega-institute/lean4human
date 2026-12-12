@@ -60,6 +60,21 @@ pub(super) struct FileKey {
     pub path: String,
 }
 
+impl FileKey {
+    // verus-boundary 8dd76f48b8c616850299bf2c733591ffd9eaf58344e5f4af14a8353c40b33e8c Emits the failing read stage and the immutable GitHub file coordinates through tracing.
+    fn record_read_failure(&self, stage: &str) {
+        summer::tracing::warn!(
+            event = "github_pinned_file_read_failed",
+            stage,
+            scope = ?self.scope,
+            installation_id = %self.installation,
+            repository_id = self.repository,
+            revision = %self.revision,
+            path = %self.path,
+        );
+    }
+}
+
 const REDIS_LIFETIME_SECONDS: u64 = 3600;
 const CHECKSUM_BYTES: usize = 32;
 
@@ -130,7 +145,7 @@ impl<'a> RedisFile<'a> {
 }
 
 impl FileRoutes {
-    // verus-boundary 6d9a4dbcedb9cde3071b8ea8b2a2dcbdb900f71da8a6bb5621d0b016fc37baed Reuse a scoped Redis hit before obtaining the MongoDB placement lease and fill only after this caller actually fetched successful GitHub bytes.
+    // verus-boundary 364d8ecf232b300a9a04e36c54a53bbc3392411199703d33a9ec8b69b6cbd428 Reuse a scoped Redis hit before obtaining the MongoDB placement lease and fill only after this caller actually fetched successful GitHub bytes.
     pub(super) async fn read<F: Future<Output = Contents>>(
         &self,
         key: FileKey,
@@ -156,8 +171,14 @@ impl FileRoutes {
             };
             match self.owner().await {
                 Ok(owner) => read(owner, key.clone(), origin).await,
-                Err(()) if matches!(key.scope, ReadScope::Proof(_)) => origin.await,
-                Err(()) => Err(FailureCode::TargetReadUnavailable.into()),
+                Err(stage) => {
+                    key.record_read_failure(stage);
+                    if matches!(key.scope, ReadScope::Proof(_)) {
+                        origin.await
+                    } else {
+                        Err(FailureCode::TargetReadUnavailable.into())
+                    }
+                }
             }
         };
         if let (true, Some(entry), Ok(bytes)) = (fetched, cache, &result) {
@@ -400,9 +421,14 @@ impl Message<Expire> for FileActor {
     }
 }
 
-// verus-boundary 40d37ee5271d825e1492e418ed559f2ce6359038d69773d0f660c30296d6207a Races an HTTP fetch against a Tokio deadline and retains the observed provider retry time.
-async fn fetch_before(deadline: Instant, fetch: impl Future<Output = Contents>) -> Contents {
+// verus-boundary 85fc94b79b8eba440bf98d85188cdf5aebf2dabe2f2505d7fcadc803db168b6a Races an HTTP fetch against a Tokio deadline and retains the observed provider retry time.
+async fn fetch_before(
+    key: &FileKey,
+    deadline: Instant,
+    fetch: impl Future<Output = Contents>,
+) -> Contents {
     let expired = || {
+        key.record_read_failure("read_ticket_expired");
         let mut failure = Failure::from(FailureCode::TargetReadUnavailable);
         failure.retry_at = super::publisher_retry_at();
         failure
@@ -417,7 +443,7 @@ async fn fetch_before(deadline: Instant, fetch: impl Future<Output = Contents>) 
     }
 }
 
-// verus-boundary bc24c2aa03b5f5a96959420f8884ebd8290dc2733c971239ea67306f2ac17fb3 Exchanges Begin, OfferFile and Complete messages with a local or remote Kameo actor around the pinned fetch.
+// verus-boundary 7bdd8ccf527771ab94716cb07acd581032724cb1a6cbfd2c4e57d9b2174bd5f0 Exchanges Begin, OfferFile and Complete messages with a local or remote Kameo actor around the pinned fetch.
 pub(super) async fn read<F: Future<Output = Contents>>(
     owner: FileOwner,
     key: FileKey,
@@ -439,10 +465,17 @@ pub(super) async fn read<F: Future<Output = Contents>>(
     };
     let reply = match reply {
         Ok(reply) => reply,
-        Err(true) if matches!(key.scope, ReadScope::Proof(_)) => {
-            return fetch_before(deadline, fetch).await
+        Err(transport) => {
+            key.record_read_failure(if transport {
+                "begin_transport"
+            } else {
+                "begin_handler"
+            });
+            if transport && matches!(key.scope, ReadScope::Proof(_)) {
+                return fetch_before(&key, deadline, fetch).await;
+            }
+            return Err(FailureCode::TargetReadUnavailable.into());
         }
-        Err(_) => return Err(FailureCode::TargetReadUnavailable.into()),
     };
     match reply {
         ReadReply::Finished(result) => {
@@ -452,7 +485,7 @@ pub(super) async fn read<F: Future<Output = Contents>>(
             result
         }
         ReadReply::Fetch(ticket) => {
-            let result = fetch_before(deadline, fetch).await;
+            let result = fetch_before(&key, deadline, fetch).await;
             // A lost completion acknowledgement cannot invalidate our verified GET.
             // The waiters either received these bytes or expire with the old ticket.
             if let (Ok(bytes), FileOwner::Remote(actor)) = (&result, &owner) {
@@ -700,14 +733,17 @@ mod tests {
     #[tokio::test]
     async fn expired_ticket_cannot_start_or_resume_a_github_read() {
         let already_late = async { panic!("expired permit started a GET") };
-        assert!(fetch_before(Instant::now(), already_late).await.is_err());
+        let key = file_key("timeout".into());
+        assert!(fetch_before(&key, Instant::now(), already_late)
+            .await
+            .is_err());
 
         let (permit, admitted) = tokio::sync::oneshot::channel::<()>();
         let waiting = async {
             admitted.await.unwrap();
             panic!("expired permit resumed a GET");
         };
-        let result = fetch_before(Instant::now() + Duration::from_millis(5), waiting).await;
+        let result = fetch_before(&key, Instant::now() + Duration::from_millis(5), waiting).await;
         assert!(matches!(
             result,
             Err(Failure {

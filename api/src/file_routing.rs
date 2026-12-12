@@ -48,15 +48,22 @@ impl FileRoutes {
         })
     }
 
-    // verus-boundary 847e3273cba58287c9e825a255b1d919fae6928d0c8df166dda50337178292f6 Acquire or renew the placement lease in MongoDB and resolve the named Kameo peer.
-    pub(crate) async fn owner(&self) -> Result<FileOwner, ()> {
-        let peer = self.network.peer().await?;
+    // verus-boundary 41f1c0ffff494add55e6175e2026657348bbad009cd3380e6872f01eadf86924 Acquire or renew the placement lease in MongoDB and resolve the named Kameo peer.
+    pub(crate) async fn owner(&self) -> Result<FileOwner, &'static str> {
+        let peer = self
+            .network
+            .peer()
+            .await
+            .map_err(|_| "peer_initialization")?;
         let (actor, endpoint) = self
             .host
             .get_or_try_init(|| async {
                 let actor = FileActor::spawn(());
-                let endpoint = peer.endpoint(&actor).await?;
-                Ok::<_, ()>((actor, endpoint))
+                let endpoint = peer
+                    .endpoint(&actor)
+                    .await
+                    .map_err(|_| "actor_registration")?;
+                Ok::<_, &'static str>((actor, endpoint))
             })
             .await?;
         #[cfg(test)]
@@ -87,25 +94,31 @@ impl FileRoutes {
             Err(e) if crate::store::duplicate_key(&e) => update(false).await,
             result => result,
         }
-        .map_err(|_| ())?
-        .ok_or(())?;
-        let placement = row.get_document("placement").map_err(|_| ())?;
-        let holder = placement.get_str("incarnation").map_err(|_| ())?;
+        .map_err(|_| "lease_lookup")?
+        .ok_or("lease_missing")?;
+        let placement = row
+            .get_document("placement")
+            .map_err(|_| "placement_record")?;
+        let holder = placement
+            .get_str("incarnation")
+            .map_err(|_| "placement_record")?;
         if holder == self.incarnation {
             return Ok(FileOwner::Local(actor.clone()));
         }
+        let encoded_actor = placement
+            .get_binary_generic("actor")
+            .map_err(|_| "placement_actor")?;
         let remote: RemoteActorRef<FileActor> =
-            rmp_serde::from_slice(placement.get_binary_generic("actor").map_err(|_| ())?)
-                .map_err(|_| ())?;
-        peer.connect(
-            *remote.id().peer_id().ok_or(())?,
-            placement
-                .get_str("address")
-                .map_err(|_| ())?
-                .parse()
-                .map_err(|_| ())?,
-        )
-        .await?;
+            rmp_serde::from_slice(encoded_actor).map_err(|_| "placement_actor")?;
+        let peer_id = *remote.id().peer_id().ok_or("placement_actor")?;
+        let address = placement
+            .get_str("address")
+            .map_err(|_| "placement_address")?
+            .parse()
+            .map_err(|_| "placement_address")?;
+        peer.connect(peer_id, address)
+            .await
+            .map_err(|_| "peer_connection")?;
         let renewed = self
             .directory
             .update_one(
@@ -114,11 +127,11 @@ impl FileRoutes {
                 vec![doc! {"$set":{"until":{"$add":["$$NOW",LEASE_MS]}}}],
             )
             .await
-            .map_err(|_| ())?;
+            .map_err(|_| "lease_renewal")?;
         if renewed.matched_count == 1 {
             Ok(FileOwner::Remote(remote))
         } else {
-            Err(())
+            Err("lease_changed")
         }
     }
 
