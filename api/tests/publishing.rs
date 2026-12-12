@@ -90,68 +90,6 @@ fn fixture(title: &str) -> Value {
     })
 }
 
-#[test]
-fn proposition_files_require_the_registered_target_declaration() {
-    let mut input = fixture("Displacement at fixed velocity");
-    input["leanInputKind"] = json!("file");
-    let freeze = |value: Value| {
-        let content: Content = serde_json::from_value(value).unwrap();
-        publication(content, Ok("displacement".into()), 1, "editor")
-    };
-    assert!(freeze(input.clone()).is_ok());
-
-    let mut invalid = input;
-    invalid["leanStatement"] = json!("import Mathlib\n\ndef unrelated : Prop := True\n");
-    let (status, Json(body)) = freeze(invalid).unwrap_err();
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert_eq!(body["error"], "invalid_lean_target");
-    assert_eq!(body["path"], "/leanStatement");
-    assert_eq!(
-        body["diagnostic"],
-        "declare exactly one def wishpool_target_prop : Prop"
-    );
-}
-
-#[test]
-fn named_answer_freezes_the_reviewed_open_question_file_verbatim() {
-    let lean = "import Mathlib\n-- mathesis-named-answer-v1: Nat.succ\n\n\
-        def wishpool_answer_type : Type := Nat\n\
-        def wishpool_answer_spec : wishpool_answer_type → Prop := fun n => n = 0\n";
-    let mut input = fixture("Find the natural number equal to zero");
-    input["leanInputKind"] = json!("file");
-    input["leanStatement"] = json!(lean);
-    input["targetRegistration"]["kind"] = json!("open-question");
-    let freeze = |value: Value| {
-        let content: Content = serde_json::from_value(value).unwrap();
-        publication(content, Ok("zero".into()), 1, "editor")
-    };
-    let (_, row) = freeze(input.clone()).unwrap();
-    let frozen = row.get_document("frozen").unwrap();
-    assert_eq!(frozen.get_str("leanStatement"), Ok(lean));
-    assert_eq!(frozen.get_str("leanInputKind"), Ok("file"));
-    assert_eq!(frozen.get_str("source"), Ok("Original formulation.\n"));
-
-    for (field, replacement) in [
-        ("/targetRegistration/kind", json!("written-result")),
-        ("/leanInputKind", json!("proposition")),
-        (
-            "/leanStatement",
-            json!(lean.replace("Nat.succ", "Nat.succ,Nat.succ")),
-        ),
-        (
-            "/leanStatement",
-            json!(lean.replace("def wishpool_answer_spec", "def different_spec")),
-        ),
-    ] {
-        let mut invalid = input.clone();
-        *invalid.pointer_mut(field).unwrap() = replacement;
-        let (status, Json(body)) = freeze(invalid).unwrap_err();
-        assert_eq!(status, StatusCode::BAD_REQUEST, "{field}");
-        assert_eq!(body["error"], "invalid_lean_target", "{field}");
-        assert_eq!(body["path"], "/leanStatement", "{field}");
-    }
-}
-
 #[path = "paper_execution.rs"]
 mod paper_execution;
 

@@ -2761,3 +2761,77 @@ mod evidence_tests {
         assert!(corrected[0].contribution.is_none());
     }
 }
+
+#[cfg(test)]
+mod publication_target_tests {
+    use super::*;
+
+    #[test]
+    fn publication_preflights_propositions_and_preserves_named_answer_bytes() {
+        let proposition = "import Mathlib\n\ndef wishpool_target_prop : Prop := True\n";
+        let named_answer = "import Mathlib\n-- mathesis-named-answer-v1: Nat.succ\n\n\
+            def wishpool_answer_type : Type := Nat\n\
+            def wishpool_answer_spec : wishpool_answer_type → Prop := fun n => n = 0\n";
+        let input = json!({
+            "title": "Natural numbers equal to zero",
+            "statement": "Determine the natural number equal to zero.",
+            "source": "Original formulation.\n",
+            "assumptions": "The answer is a natural number.",
+            "translations": {"zh": {"title": "等于零的自然数", "statement": "求等于零的自然数。"}},
+            "targetRegistration": {
+                "kind": "open-question", "authors": ["Example author"],
+                "locator": "Question 1", "priorCredit": "The question comes from the source.",
+                "value": {"en": "Identifies the answer.", "zh": "确定所求的自然数。"}
+            },
+            "leanInputKind": "file"
+        });
+        let freeze = |value: Value| {
+            let content: Content = serde_json::from_value(value).unwrap();
+            publication(content, Ok("Zero".into()), 1, "editor")
+        };
+        for source in [proposition, named_answer] {
+            let mut candidate = input.clone();
+            candidate["leanStatement"] = json!(source);
+            let (_, row) = freeze(candidate).unwrap();
+            let frozen = row.get_document("frozen").unwrap();
+            assert_eq!(frozen.get_str("leanStatement"), Ok(source));
+            assert_eq!(frozen.get_str("leanInputKind"), Ok("file"));
+            assert_eq!(frozen.get_str("source"), Ok("Original formulation.\n"));
+        }
+
+        let mut ordinary = input.clone();
+        ordinary["leanStatement"] = json!(proposition.replace("wishpool_target_prop", "unrelated"));
+        let (status, Json(body)) = freeze(ordinary).unwrap_err();
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            body,
+            json!({
+                "error": "invalid_lean_target",
+                "path": "/leanStatement",
+                "diagnostic": "declare exactly one def wishpool_target_prop : Prop"
+            })
+        );
+
+        let mut named = input;
+        named["leanStatement"] = json!(named_answer);
+        for (field, replacement) in [
+            ("/targetRegistration/kind", json!("written-result")),
+            ("/leanInputKind", json!("proposition")),
+            (
+                "/leanStatement",
+                json!(named_answer.replace("Nat.succ", "Nat.succ,Nat.succ")),
+            ),
+            (
+                "/leanStatement",
+                json!(named_answer.replace("def wishpool_answer_spec", "def different_spec")),
+            ),
+        ] {
+            let mut invalid = named.clone();
+            *invalid.pointer_mut(field).unwrap() = replacement;
+            let (status, Json(body)) = freeze(invalid).unwrap_err();
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{field}");
+            assert_eq!(body["error"], "invalid_lean_target", "{field}");
+            assert_eq!(body["path"], "/leanStatement", "{field}");
+        }
+    }
+}
