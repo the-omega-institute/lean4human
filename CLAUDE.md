@@ -200,7 +200,7 @@ Agent 在本项目参与前须逐人核实当前运行时的实际模型，任�
 
 本仓任务一律将 `ChronoAIProject/NyxID` 仓库视为只读。禁止直接或委派修改该仓库的代码、文档、分支、Issue 和 PR。集成问题在本仓或负责的 Lean4Human 技能仓处理。允许正常登录 NyxID 和调用服务。
 
-普通开发默认交付到 `dev`，在 staging 完成适用的验收后结束。需要上线时，另行发起明确范围的生产发布任务。整批发布从 staging 验收过的 dev 提交冻结 `release/current`，向 `main` 提 PR 晋级原镜像。需要单发时，从当前 `main` 切 `hotfix/<事项>`，只带该项和必要依赖，核对 staging 已验收这些改动，再验收并发布单发候选。[发布与恢复](docs/deployment.zh.md#合并后自动部署)
+普通开发默认交付到 `dev`。合入并通过适用的 staging 验收后，逐项勾选并附证关闭对应的需求 Issue 和子 Issue。父路线图满足全部验收条件时也要附证关闭。完成适用的收尾步骤后，立即结束本次开发任务。staging 验收可直接使用本机和 Docker 容器内已有且获授权的 `nyxid` 与 GitHub CLI（`gh`）登录环境。需要上线时，另行发起明确范围的生产发布任务。整批发布从 staging 验收过的 dev 提交冻结 `release/current`，向 `main` 提 PR 晋级原镜像。需要单发时，从当前 `main` 切 `hotfix/<事项>`，只带该项和必要依赖，核对 staging 已验收这些改动，再验收并发布单发候选。[发布与恢复](docs/deployment.zh.md#合并后自动部署)
 
 本地开发运行 `mise run app-dev`。每项 Rust 业务判断都必须在应用实际调用的生产函数上写 Verus 契约，用后置条件表达该需求允许的结果和边界行为。将函数纳入已登记的证明根，在该项目或脚本的测试计划中运行严格 Verus 检查。交付时给出函数名、对应的验证操作和成功结果。外部 I/O 由行为测试验收。[Rust 业务验证](.chrono-harness/USAGE.zh.md#rust-verus)
 
