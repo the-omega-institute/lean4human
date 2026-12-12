@@ -3,6 +3,7 @@
 #[path = "catalog_policy/portal.rs"]
 pub(crate) mod portal;
 
+use std::cmp::Ordering;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
@@ -316,6 +317,29 @@ pub fn show_system_tag(
 ))]
 pub fn editorial_options_limit(system: usize) -> usize {
     100_usize.saturating_sub(system)
+}
+
+/// Rank selected tags first, then rank by distinct ready problem count.
+#[cfg_attr(verus_keep_ghost, verus_spec(order => ensures
+    left_selected && !right_selected ==> order == Ordering::Less,
+    !left_selected && right_selected ==> order == Ordering::Greater,
+    !left_selected && !right_selected && left_count > 0 && right_count == 0
+        ==> order == Ordering::Less,
+    left_selected == right_selected && left_count > right_count ==> order == Ordering::Less,
+    left_selected == right_selected && left_count < right_count ==> order == Ordering::Greater,
+    left_selected == right_selected && left_count == right_count ==> order == Ordering::Equal,
+))]
+pub(crate) fn editorial_tag_order(
+    left_selected: bool,
+    left_count: u64,
+    right_selected: bool,
+    right_count: u64,
+) -> Ordering {
+    match (left_selected, right_selected) {
+        (true, false) => Ordering::Less,
+        (false, true) => Ordering::Greater,
+        _ => right_count.cmp(&left_count),
+    }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(quota =>
