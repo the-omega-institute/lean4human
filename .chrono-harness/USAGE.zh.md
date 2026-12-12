@@ -93,7 +93,7 @@ Actions、分组、0.x、跨主版本、维护者变动和证据不足的更新�
 
 **机器人合并后的验收。** GitHub 使用工作流令牌合并时，可能不会触发 `push` 作业。维护 Agent 从已合并的 PR 取得合并提交，核对第二父提交是受检 head。用合并提交查找 [Publish Nyx app](../.github/workflows/publish.yml) 的落地运行。复用已有运行和回执，只有 PR 检查通过还不能证明已部署。
 
-确认缺少落地运行且需要部署时，按[部署恢复说明](../docs/deployment.zh.md)在 `dev` 触发该工作流。合并提交仍为分支顶端时，`candidate` 填完整合并 SHA，`base` 填第一父提交，`initial` 选 false，项目和应用填 `apps` 和 `lean4human`。核对 `check` 和 `staging-verified` 回执。若分支已前移，核实新版本包含该升级并在新版补验受影响行为，不把旧提交重新部署到 staging。
+确认缺少落地运行且需要部署时，按[部署恢复说明](../docs/deployment.zh.md)在 `dev` 触发该工作流。`candidate` 填当前 `dev` 顶端的完整 SHA，`base` 填升级合并提交的第一父提交，`initial` 选 false。`project`、`app` 和 `org_id` 分别填仓库变量 `CD_PROJECT`、`CD_APP` 和 `STAGING_CD_ORG` 的值。表单允许留空的 `org_id` 在 `dev` 上必须填写预发布组织。若分支已前移，先确认当前版本仍包含该升级，再在新版补验受影响行为。核对 `check` 和 `staging-verified` 回执。
 
 在新仓运行首次 `mise run harness-setup`，提交生成的仓库和分支设置，再调整依赖更新。Copier 的 `dependabot_updates` 接受原生 v2 更新列表。每项使用 `package-ecosystem`、`directory` 或 `directories` 和 `schedule`。例如将现有 `schedule.interval` 从 `daily` 改为 `weekly`。将你要采用的完整列表写入一个 YAML 数据文件，顶层字段为 `dependabot_updates`，然后运行以下命令。
 
