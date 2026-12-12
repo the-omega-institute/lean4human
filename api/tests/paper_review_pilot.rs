@@ -115,6 +115,32 @@ async fn faithful_uncertain_review_is_recorded_and_returns_the_plan_at_threshold
     report["sourceSha256"] = json!(digest);
     report["coverage"] = json!("Read Prop. 1 and the outlook.");
     report["checks"][1]["evidence"] = json!("The outlook gives no domain or precise conjecture.");
+    let schema = expect(
+        &app,
+        M::GET,
+        "/api/openapi.json",
+        &HeaderMap::new(),
+        Value::Null,
+        200,
+    )
+    .await;
+    let example = schema["components"]["schemas"]["Disposition"]["properties"]["searchEvidence"]
+        ["examples"][0]
+        .as_str()
+        .expect("reviewers need a searchable declaration citation");
+    assert!(example.contains("grid_4d_partition"));
+    let evidence_path = "/checks/0/disposition/searchEvidence";
+    for invalid in [
+        "The declaration grid_4d_partition covers the claim.".to_owned(),
+        format!("{example} The formula is $x$."),
+    ] {
+        let mut rejected = report.clone();
+        *rejected.pointer_mut(evidence_path).unwrap() = json!(invalid);
+        let error = expect(&app, M::POST, CAST, &agent("reader"), rejected, 400).await;
+        assert_eq!(error["error"], "formula_in_plain_text");
+        assert_eq!(error["path"], evidence_path);
+    }
+    *report.pointer_mut(evidence_path).unwrap() = json!(example);
     let mut disagreement = report.clone();
     disagreement["checks"][0]["faithful"] = json!(false);
     expect(&app, M::POST, CAST, &agent("reader"), disagreement, 400).await;

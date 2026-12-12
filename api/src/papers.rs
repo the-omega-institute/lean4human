@@ -121,6 +121,9 @@ struct Disposition {
     /// Independent value, coverage comparison, direct derivation or the open question.
     reason: String,
     /// Catalogues, source editions and theorem identifiers searched, with the observed findings.
+    /// In a review, cite each exact Lean name in the HTTPS search URL you used.
+    /// Describe what you found in the surrounding prose, including searches with no matches.
+    #[schema(examples("This search returned no matches in mathlib4 at review time. https://github.com/search?q=repo%3Aleanprover-community%2Fmathlib4%20grid_4d_partition&type=code"))]
     search_evidence: String,
     /// A public problem ID, fixed external URL, or parent locator as chosen by kind.
     #[serde(default, skip_serializing_if = "Option::is_none")]
