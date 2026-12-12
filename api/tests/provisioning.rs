@@ -1103,8 +1103,21 @@ async fn lost_generation_response_is_recovered_after_restart() {
     assert_eq!(template.get_str("id").unwrap(), TEMPLATE_ID.to_string());
     assert_eq!(template.get_str("commitSha").unwrap(), TEMPLATE_COMMIT);
     assert_eq!(template.get_str("treeSha").unwrap(), PINNED_TREE);
+    let original_failure = progress.get_document("generationFailure").unwrap();
+    assert_eq!(original_failure, progress.get_document("error").unwrap());
+    let repository = fixture.mock.lock().await.repository.take();
+    fixture.service().resume(fixture.id).await.unwrap();
+    let retry = fixture.saved().await;
+    let progress = retry.get_document("provisioning").unwrap();
+    assert_eq!(
+        progress.get_document("generationFailure").unwrap(),
+        original_failure
+    );
+    let recovery_failure = progress.get_document("error").unwrap();
+    assert_eq!(recovery_failure.get_i32("httpStatus").unwrap(), 404);
     {
         let mut mock = fixture.mock.lock().await;
+        mock.repository = repository;
         mock.repository.as_mut().unwrap()["template_repository"] = Value::Null;
         mock.initial_commit_errors.push_back(StatusCode::CONFLICT);
         mock.template_metadata_error = Some(StatusCode::FORBIDDEN);

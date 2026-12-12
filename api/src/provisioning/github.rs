@@ -148,6 +148,14 @@ pub enum FailureCode {
     UserAuthorizationFailed,
 }
 
+#[derive(Debug, Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum TransportReason {
+    Timeout,
+    Connect,
+    Request,
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Failure {
@@ -161,11 +169,13 @@ pub struct Failure {
     #[serde(skip)]
     transport_unavailable: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    transport_reason: Option<TransportReason>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     proof_read_reason: Option<String>,
 }
 
 impl From<FailureCode> for Failure {
-    // verus-boundary cc7e4785123ff9bc290e4a2906545935f0002380876d122642acc309c908916a Constructs a serializable provider failure before an HTTP response exists.
+    // verus-boundary d5634a0fb68a0be3197c2a7206e24965503124700505b8e16eda0602a90c3eb4 Constructs a serializable provider failure before an HTTP response exists.
     fn from(code: FailureCode) -> Self {
         Self {
             code,
@@ -173,6 +183,7 @@ impl From<FailureCode> for Failure {
             request_id: None,
             retry_at: None,
             transport_unavailable: false,
+            transport_reason: None,
             proof_read_reason: None,
         }
     }
@@ -209,13 +220,22 @@ impl Failure {
         self.request_id.as_deref()
     }
 
-    // verus-boundary 754004cca102ee3bb2dc882f48b02c0b904eda880d44cdd08c26a7c8de221da5 Classifies a reqwest transport failure using its connectivity and timeout observations.
+    // verus-boundary 19bad0b76214a424090487050c56f2cd2fa94f1c4b2785a9ba6b6e630cc181d4 Classifies a reqwest transport failure using its connectivity and timeout observations.
     fn with_transport_error(mut self, error: reqwest::Error) -> Self {
-        self.transport_unavailable = error.is_timeout() || error.is_connect();
+        let reason = if error.is_timeout() {
+            TransportReason::Timeout
+        } else if error.is_connect() {
+            TransportReason::Connect
+        } else {
+            TransportReason::Request
+        };
+        self.transport_unavailable =
+            matches!(reason, TransportReason::Timeout | TransportReason::Connect);
+        self.transport_reason = Some(reason);
         self
     }
 
-    // verus-boundary 7c4f4bc97c3ad5944ee5922c654777e8ba044402d2725888ae07d3c14eb7e815 Captures the HTTP status, sanitized request identifier and quota extension from a reqwest response.
+    // verus-boundary 35c74b0f3cbb5d7fc3e46ba38b06ab891e054b7f2982b8aaa4e131cd76a51a5e Captures the HTTP status, sanitized request identifier and quota extension from a reqwest response.
     pub(super) fn response(code: FailureCode, response: &Response) -> Self {
         let request_id = response
             .headers()
@@ -236,6 +256,7 @@ impl Failure {
                 .get::<Pause>()
                 .map(|pause| pause.until),
             transport_unavailable: false,
+            transport_reason: None,
             proof_read_reason: None,
         }
     }

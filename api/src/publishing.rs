@@ -1582,7 +1582,7 @@ fn include_paper_origin(value: &mut Value, row: &Document) -> Result<()> {
     Ok(())
 }
 
-// verus-boundary a4318e1a38f7b6a24e222afdcc34ecc2d53daec98b665b7f902859c6f839725a Renders localized MongoDB fields, canonical tags, preview names and revision-bound repository links.
+// verus-boundary f2d4f61e693d70a2ba5d06e7334f1e00781b7a08fe109c57274840ecf4d818fd Renders localized MongoDB fields, canonical tags, preview names and revision-bound repository links.
 fn localized_view(row: Document, locale: &str) -> Result<Json<Value>> {
     let mut value = summary(&row)?;
     include_paper_origin(&mut value, &row)?;
@@ -1649,12 +1649,21 @@ fn localized_view(row: Document, locale: &str) -> Result<Json<Value>> {
         .ok()
         .map_or(Value::Null, |progress| {
             let error = progress.get_document("error").ok();
-            json!({
+            let mut observed = json!({
                 "step": progress.get_str("step").ok(),
                 "errorCode": error.and_then(|error| error.get_str("code").ok()),
                 "httpStatus": error.and_then(|error| error.get_i32("httpStatus").ok()),
                 "requestId": error.and_then(|error| error.get_str("requestId").ok()),
-            })
+            });
+            if let Ok(failure) = progress.get_document("generationFailure") {
+                observed["generationFailure"] = json!({
+                    "errorCode": failure.get_str("code").ok(),
+                    "httpStatus": failure.get_i32("httpStatus").ok(),
+                    "requestId": failure.get_str("requestId").ok(),
+                    "transportReason": failure.get_str("transportReason").ok(),
+                });
+            }
+            observed
         });
     value["repository"] = row
         .get_document("repository")

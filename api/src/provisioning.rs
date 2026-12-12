@@ -299,6 +299,8 @@ enum Checkpoint {
     Preparing,
     CreatingRepository {
         intent: Intent,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        generation_failure: Option<Failure>,
     },
     VerifyingInitialTree {
         intent: Intent,
@@ -1481,7 +1483,7 @@ impl From<FailureCode> for AttemptError {
 }
 
 impl Attempt<'_> {
-    // verus-boundary cdab3dfb15a6743f1ce87e3a5282041d00e3cbcd16bded5235e9b45146f3e8df Executes the persisted checkpoint through GitHub, verifies initial_commit and records progress in MongoDB.
+    // verus-boundary 627f054e968f0fc7c4290b24b19f320cb1d73253523dcb1429a8690a4e5b42ba Executes the persisted checkpoint through GitHub, verifies initial_commit and records progress in MongoDB.
     async fn run(
         &mut self,
         saved_repository: Option<VerifiedRepository>,
@@ -1532,6 +1534,7 @@ impl Attempt<'_> {
                 // Only the writer of the durable intent may submit this creation request.
                 self.advance(Checkpoint::CreatingRepository {
                     intent: intent.clone(),
+                    generation_failure: None,
                 })
                 .await?;
                 let repository = match session.generate(&self.name, &intent.description).await {
@@ -1546,11 +1549,27 @@ impl Attempt<'_> {
                             .await
                             .map_err(Into::into);
                     }
-                    Err(error) => return Err(error.into()),
+                    Err(error) => {
+                        // Advance the revision so an earlier recovery read cannot overwrite this evidence.
+                        return self
+                            .persist(
+                                self.transition(
+                                    Checkpoint::CreatingRepository {
+                                        intent,
+                                        generation_failure: Some(error.clone()),
+                                    },
+                                    Some(error),
+                                )?,
+                                None,
+                                None,
+                            )
+                            .await
+                            .map_err(Into::into);
+                    }
                 };
                 (intent, repository, None)
             }
-            Checkpoint::CreatingRepository { intent } => {
+            Checkpoint::CreatingRepository { intent, .. } => {
                 if session.owner_id != intent.owner_id {
                     return Err(FailureCode::InstallationScope.into());
                 }
