@@ -967,10 +967,12 @@ async fn rfc_work_groups_ready_problems_and_reconciles_old_projections() {
         reconcile(&app.store, true, Some(ids[0])),
         reconcile(&replica.store, false, Some(ids[0])),
         async {
-            catalog.update_one(
-                doc! {"problemId":ids[0],"revision":1_i64},
-                doc! {"$set":edited, "$inc":{"revision":1_i64}}
-            ).await
+            catalog
+                .update_one(
+                    doc! {"problemId":ids[0],"revision":1_i64},
+                    doc! {"$set":edited, "$inc":{"revision":1_i64}},
+                )
+                .await
         },
     );
     first.unwrap();
