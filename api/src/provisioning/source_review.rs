@@ -907,24 +907,47 @@ async fn maintenance_log(
     read_bytes(response, 2 * 1024 * 1024).await
 }
 
-// verus-boundary e86681d9349e134fc6eddce570d1a832c1ae6aaa9027b1404d466d48b5a0f017 Decodes the pinned maintenance log into the target location and severity fields checked by failed_review_diagnostic.
+// verus-boundary ef59b56ad2126dbd6190626b1faf2629e5e5ebff4a40c7ac4424bcba4193375d Decodes the pinned maintenance log into the target location and severity fields checked by failed_review_diagnostic.
 fn elaboration_diagnostic(log: &[u8]) -> bool {
     let Ok(log) = std::str::from_utf8(log) else {
         return false;
     };
+    let mut reading_command = false;
+    let mut maintenance_command = false;
     let mut elaborating = false;
     let mut diagnostic_directory = None;
     for line in log
         .lines()
         .filter_map(|line| line.split_once("Z ").map(|(_, contents)| contents))
     {
-        if line.starts_with("##[group]") || line.starts_with("##[error]Process completed") {
+        if let Some(group) = line.strip_prefix("##[group]") {
+            reading_command = group == "Run set -euo pipefail";
+            maintenance_command = false;
             elaborating = false;
             diagnostic_directory = None;
             continue;
         }
-        if line.contains("paper-elaborate /input /opt/lean-workspace /scratch/elaboration.json") {
-            elaborating = true;
+        if line == "##[endgroup]" {
+            elaborating = reading_command && maintenance_command;
+            reading_command = false;
+            continue;
+        }
+        if line.starts_with("##[error]Process completed") {
+            elaborating = false;
+            diagnostic_directory = None;
+            continue;
+        }
+        if reading_command {
+            // GitHub emits the command script inside the group and its output after it.
+            let echoed = line
+                .strip_prefix("\x1b[36;1m")
+                .and_then(|command| command.strip_suffix("\x1b[0m"))
+                .map(str::trim);
+            maintenance_command |= echoed
+                == Some("paper-elaborate /input /opt/lean-workspace /scratch/elaboration.json");
+        }
+        if !elaborating {
+            continue;
         }
         let first_diagnostic = line.strip_prefix(
             "mathesis-proof-harness: /input/proposition.lean failed elaboration: /scratch/",
@@ -941,23 +964,25 @@ fn elaboration_diagnostic(log: &[u8]) -> bool {
         let Some((directory, position)) = location.rsplit_once("/Target.lean:") else {
             continue;
         };
-        if first_diagnostic.is_some() && elaborating {
-            diagnostic_directory = Some(directory);
-        }
-        if diagnostic_directory != Some(directory) {
-            continue;
-        }
         let Some((row, column)) = position.split_once(':') else {
             continue;
         };
         let Some((severity, _)) = message.split_once(':') else {
             continue;
         };
+        if first_diagnostic.is_some()
+            && severity == "warning"
+            && [row, column].into_iter().all(|coordinate| {
+                !coordinate.is_empty() && coordinate.bytes().all(|b| b.is_ascii_digit())
+            })
+        {
+            diagnostic_directory = Some(directory);
+        }
         let name = severity
             .strip_prefix("error(")
             .and_then(|rest| rest.strip_suffix(')'));
         if crate::repository_policy::failed_review_diagnostic(
-            elaborating,
+            first_diagnostic.is_some() || diagnostic_directory == Some(directory),
             severity == "error",
             name.map(str::as_bytes),
             row.as_bytes(),
@@ -1077,6 +1102,30 @@ mod tests {
             assert_eq!(elaboration_diagnostic(later.as_bytes()), should_accept);
         }
         assert!(!elaboration_diagnostic(warning_log.as_bytes()));
+    }
+
+    #[test]
+    fn target_elaboration_reads_original_multiline_ci_diagnostics() {
+        let sample: Vec<Value> = serde_json::from_str(include_str!(
+            "../../tests/fixtures/failed-source-reviews.json"
+        ))
+        .unwrap();
+        let logs = sample[0]["warningBeforeErrorLogs"].as_array().unwrap();
+        assert_eq!(logs.len(), 3);
+        for log in logs {
+            let log = log.as_str().unwrap();
+            assert!(elaboration_diagnostic(log.as_bytes()));
+            assert!(!elaboration_diagnostic(
+                log.replace(
+                    "##[group]Run set -euo pipefail",
+                    "##[group]Run another step"
+                )
+                .as_bytes()
+            ));
+            assert!(!elaboration_diagnostic(
+                log.replace(":0: warning:", ":invalid: warning:").as_bytes()
+            ));
+        }
     }
 
     #[tokio::test]
