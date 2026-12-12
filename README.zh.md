@@ -6,6 +6,8 @@ Lean4Human 是由 Lean 内核验证驱动的公开数学发现账本，贯通整
 
 按永久 `L4H-` 题号、分类标签或标题检索命题。打开详情即可阅读数学原文、文献背景、冻结 Lean 目标与首证发现者铭牌；点击**提交证明或否证**即可复制针对该题的证明技能调用，首页默认提供 `$lean4human-auto`，让 Agent 持续参与论文核验和命题证明，也可选择单题任务。整篇论文的投稿、公开纠错与匿名独立核验调用可在论文页复制；登录用户可在账号页一屏查看个人证明与论文荣耀、8 项可核验里程碑、积分额度与治理申诉状态。[技能安装说明](https://github.com/the-omega-institute/lean4human-agent-skills/blob/main/README.zh-CN.md) · [论文页](https://lean4human.org/zh/papers) · [账号与荣耀中心](https://lean4human.org/zh/account)
 
+**题库拒收无法明确验证的题目。** 发布前必须把原问完整固定为一个 Lean 命题，证明或否证该命题就能回答原问。命题的真假可以未知。原文只问“是否存在最大值”时，可以收录存在性命题。原文问“最大值是多少”时，仅能验证最大值存在就拒收。要求分类或构造时，若还需解答者自行定义判据或补充验收条件，也拒收。
+
 录入者可在本仓调用 `$import-open-problems`，按原论文批量录题，查找已有条目，并在题仓 PR 中引用既有形式化结果。[批量录题技能](.agents/skills/import-open-problems/SKILL.md)
 
 生产账本已持续运行并收录数百道经 Lean 内核验证的真实命题、首证发现者档案与公开论文清单。参与门户开发可以在本仓提交 Issue 或 PR。[社区荣誉体系 PRD](docs/PRD-community-honors.zh.md) · [品牌审计与战略方案](docs/brand-audit-and-strategy.zh.md) · [发现铭刻架构设计](docs/architecture-brand-story.zh.md) · [荣耀与故事升级路线图 #519](https://github.com/the-omega-institute/lean4human/issues/519) · [门户 Issues](https://github.com/the-omega-institute/lean4human/issues)
