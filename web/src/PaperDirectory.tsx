@@ -217,6 +217,8 @@ export function RoundCatalog({ route, locale, copy }: Props & { route: Route<'ro
       {roundStatuses.map(status => <a key={status} aria-current={route.status === status ? 'page' : undefined}
         href={directoryHref(locale, { view: 'rounds', status })}>{copy[status]} <b>{data.statusCounts[status]}</b></a>)}
     </nav>
+    {data.papers.some(row => row.status === 'changes-requested') &&
+      <p className="paper-record-note">{copy.revisionDirectory}</p>}
     {data.papers.length ? <LiveRoundRows rounds={data.papers} locale={locale} copy={copy} route={route} /> : <p>{copy.noRounds}</p>}
     <PageLinks first={route.before && directoryHref(locale, { ...route, before: undefined })}
       next={data.nextCursor ? directoryHref(locale, { ...route, before: data.nextCursor }) : undefined} copy={copy} />

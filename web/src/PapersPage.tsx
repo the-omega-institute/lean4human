@@ -17,6 +17,7 @@ import en from './messages/en/papers.json'
 import zh from './messages/zh/papers.json'
 import { commentList, ownerActions, paperComment, paperDetail, paperRequest, personalPaperList, versionList } from './papers'
 import type { Paper, PaperComment, PaperListPage, PaperVersion } from './papers'
+import { publicRevision, unresolvedPoints } from './papers'
 import { contributionTermsHref, paperHref, type PaperRoute } from './paperRoutes'
 import { ShareHonorBar } from './ShareHonorBar'
 import { buildPaperWorkTrophySubject } from './trophyCard'
@@ -130,7 +131,8 @@ function PaperRules({ locale, copy }: { locale: Locale; copy: Copy }) {
   </aside>
 }
 
-function PublicRoundRecords({ kind, paper, copy, locale, commentId }: {
+function PublicRoundRecords({ kind, paper, copy, locale, commentId, onLatest }: {
+  onLatest?: (version: PaperVersion | null | undefined) => void
   kind: 'comments' | 'versions'; paper: Paper; copy: Copy; locale: Locale; commentId?: string | null
 }) {
   const [comments, setComments] = useState<PaperComment[]>([])
@@ -144,6 +146,7 @@ function PublicRoundRecords({ kind, paper, copy, locale, commentId }: {
     const controller = new AbortController()
     setLoading(true)
     setError(false)
+    if (!cursor) onLatest?.(undefined)
     const path = '/api/v1/papers/' + encodeURIComponent(paper.id) + '/' + kind
       + (commentId ? '/' + encodeURIComponent(commentId) : '')
       + (cursor ? '?before=' + encodeURIComponent(cursor) : '')
@@ -158,13 +161,18 @@ function PublicRoundRecords({ kind, paper, copy, locale, commentId }: {
       } else {
         const page = versionList.parse(data)
         const rows = page.papers
+        if (!cursor) onLatest?.(rows[0] ?? null)
         setNext(page.nextCursor)
         setVersions(previous => cursor ? [...previous, ...rows] : rows)
       }
-    }).catch(() => { if (!controller.signal.aborted) setError(true) })
+    }).catch(() => {
+      if (controller.signal.aborted) return
+      if (!cursor) onLatest?.(null)
+      setError(true)
+    })
       .finally(() => { if (!controller.signal.aborted) setLoading(false) })
     return () => controller.abort()
-  }, [paper.id, cursor, kind, retry, commentId])
+  }, [paper.id, cursor, kind, retry, commentId, onLatest])
   useEffect(() => {
     if (commentId && (!location.hash || location.hash === '#paper-comments') && comments.some(row => row.id === commentId)) document.getElementById('comment-' + commentId)?.scrollIntoView()
   }, [comments, commentId])
@@ -237,6 +245,7 @@ function Detail({ locale, subject, id, route, copy, hash }: {
   const [withdrawing, setWithdrawing] = useState(false)
   const [observed, setObserved] = useState('')
   const [refresh, setRefresh] = useState(0)
+  const [latest, setLatest] = useState<PaperVersion | null>()
   const current = useRef<Paper | undefined>(undefined)
   const endpoint = '/api/v1/papers/' + encodeURIComponent(id)
   const read = useCallback(async (signal: AbortSignal) => {
@@ -287,6 +296,8 @@ function Detail({ locale, subject, id, route, copy, hash }: {
     finally { setWithdrawing(false) }
   }
   const actions = paper && ownerActions(paper)
+  const revision = paper && publicRevision(paper, latest)
+  const unresolved = paper?.status === 'changes-requested' ? unresolvedPoints(paper.points) : []
   const results = new Map(paper?.planResults?.map(result => [result.locator, result]))
   const blockedIndex = paper?.points.findIndex(point => point.locator === paper.blockedLocator) ?? -1
   return <><a className="back-link" href={paperReturnHref(locale, route)}>← {mine ? copy.mine : route.from?.view === 'rounds' ? copy.roundsTab : copy.back}</a>
@@ -327,7 +338,24 @@ function Detail({ locale, subject, id, route, copy, hash }: {
           {results.size > 0 && <a href="#paper-plan">{copy.itemResults.replace('{count}', String(results.size)).replace('{total}', String(paper.pointCount))}</a>}
           {Boolean(paper.feedback?.length) && <a href="#paper-feedback">{copy.viewFeedback}</a>}
         </div>}
-        {(paper.canProposeRevision || (actions?.revise && subject)) && <details className="paper-revise">
+        {revision === 'loading' && <p role="status">{copy.checkingVersions}</p>}
+        {revision === 'unknown' && <p role="alert">{copy.unknownVersion} <a href="#paper-versions">{copy.versions}</a></p>}
+        {revision === 'newer' && latest && <p className="paper-progress-links">
+          <a href={paperHref(locale, { id: latest.id })}>{copy.newerVersion} <ArrowUpRight size={15} aria-hidden="true" /></a>
+          <PaperStatus status={latest.status} copy={copy} />
+        </p>}
+        {revision === 'current' && <p><strong>{copy.openRevision}</strong> {copy.revisionScope}</p>}
+        {revision && (paper.findingResults?.length || paper.revisionFindings?.length) ?
+          <p><a href="#revision-findings">{copy.revisionFindings}</a></p> : null}
+        {unresolved.length > 0 && <details className="paper-revise" open={unresolved.length <= 3}>
+          <summary>{copy.unresolvedCount.replace('{count}', String(unresolved.length))}</summary>
+          <p>{copy.unresolvedRule}</p>
+          <ul>{unresolved.map(({ number, label, reason }) => <li key={number}>
+            <a href={'#point-' + number}>{copy.itemNumber.replace('{n}', String(number))} · {label}</a>
+            <p>{reason}</p>
+          </li>)}</ul>
+        </details>}
+        {(!revision || revision === 'current') && (paper.canProposeRevision || (actions?.revise && subject)) && <details className="paper-revise" open={revision === 'current'}>
           <summary>{paper.canProposeRevision ? copy.proposeRevision : copy.revise}</summary>
           <p>{copy.revisionGuide} <a href={contributionTermsHref(locale)}>{copy.contributionTerms}</a></p>
           {paper.canComment && <a href="#paper-comments">{copy.comments}</a>}
@@ -351,13 +379,13 @@ function Detail({ locale, subject, id, route, copy, hash }: {
           <a href={paperHref(locale, { id: paper.supersedes!, commentId: id }) + '#paper-comments'}>{copy.previousCorrection} · <code>{id}</code></a>
         </li>)}</ul>
       </section>}
-      {paper.findingResults && <section className="paper-records">
+      {paper.findingResults && <section className="paper-records" id="revision-findings">
         <h2>{copy.revisionFindings}</h2>
         {paper.returnedForMaterials && <p>{copy.returnedForMaterials}</p>}
         {paper.findingResults.length ? <FindingResults findings={paper.findingResults} copy={copy} points={paper.points} />
           : !paper.returnedForMaterials && <p>{copy.noFindingResults}</p>}
       </section>}
-      {Boolean(paper.revisionFindings?.length) && <section className="paper-records">
+      {Boolean(paper.revisionFindings?.length) && <section className="paper-records" id={paper.findingResults ? undefined : 'revision-findings'}>
         <h2>{copy.revisionFindings}</h2>{paper.revisionFindings?.map((finding, index) => <article key={index}>
           <p>{finding.coverage}</p><ul>{finding.checks.map(check => <li key={check.locator}><strong>{check.locatorLabel ?? check.locator}</strong> · {check.evidence}</li>)}</ul>
           {finding.objectionResponse && <p>{copy.objectionResponse} · {finding.objectionResponse}</p>}
@@ -371,7 +399,7 @@ function Detail({ locale, subject, id, route, copy, hash }: {
             {check.disposition.target && <ResultTarget kind={check.disposition.kind} target={check.disposition.target} locale={locale} points={paper.points} />}
             <p>{check.disposition.searchEvidence}</p></>}
         </div>)}</details>)}
-      {paper.canComment && <PublicRoundRecords key={paper.id + refresh + 'versions'} kind="versions" paper={paper} copy={copy} locale={locale} />}
+      {paper.canComment && <PublicRoundRecords key={paper.id + refresh + 'versions'} kind="versions" paper={paper} copy={copy} locale={locale} onLatest={setLatest} />}
       {subject && paper.canReportConcern && <section id="paper-concern" aria-label={copy.raiseConcern}>
         <ReportForm endpoint={endpoint + '/concerns'} subject={subject} copy={copy} />
       </section>}
