@@ -122,7 +122,6 @@ pub(crate) struct TargetMock {
     pub(crate) review_check_skipped: bool,
     pub(crate) failed_run: u64,
     pub(crate) failed_steps: Value,
-    pub(crate) failed_log: String,
     pub(crate) close_calls: usize,
     pub(crate) review_closed: bool,
     pub(crate) reject_correction_before_write: bool,
@@ -886,15 +885,12 @@ impl TargetMock {
                     return Json(attempt).into_response();
                 }
                 if path == format!("{attempt_path}/jobs") {
+                    self.evidence_read = true;
                     return Json(json!({"jobs":[{
                         "id":73,"run_id":run,"head_sha":REVIEW_CANDIDATE,
                         "name":"Paper contribution checks","status":"completed","conclusion":"failure",
                         "steps": self.failed_steps,
                     }]})).into_response();
-                }
-                if path == "actions/jobs/73/logs" {
-                    self.evidence_read = true;
-                    return self.failed_log.clone().into_response();
                 }
             }
             if path == format!("commits/{BACKFILLED}") {

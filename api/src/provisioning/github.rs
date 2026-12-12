@@ -1705,22 +1705,6 @@ impl<'a> ReadSession<'a> {
         })
     }
 
-    // verus-boundary 5e499a673477202eecfc350d38f96b0734d52cb393b913a725f31e1cdf16c8fa Restricts signed Actions log downloads to GitHub's results storage without forwarding credentials.
-    pub(super) fn job_log_request(&self, location: &str) -> Option<RequestBuilder> {
-        let url = Url::parse(location).ok()?;
-        let storage = url
-            .host_str()
-            .and_then(|host| host.strip_prefix("productionresultssa"))
-            .and_then(|host| host.strip_suffix(".blob.core.windows.net"))
-            .is_some_and(|number| !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()));
-        crate::repository_policy::asset_redirect(
-            url.scheme() == "https" && url.port().is_none() && storage,
-            !url.username().is_empty(),
-            url.password().is_some(),
-        )
-        .then(|| self.github.request_url(Method::GET, url, "text/plain"))
-    }
-
     // verus-boundary f8ac847dbc49aa23ba7df55fb7c918d77c13c0cd9b5f1eddb965d0e169f2cb30 Reads the named repository, preserving HTTP 404 as an absent value.
     pub async fn repository(&self, name: &str) -> Result<Option<Repository>, Failure> {
         let error = FailureCode::RepositoryUnavailable;
