@@ -169,6 +169,8 @@ const progressByStatus = {
   accepted: { stage: null, tone: 'neutral' },
 } as const satisfies Record<string, PhaseDisplay>
 
+export const workflowStatuses = Object.keys(progressByStatus)
+
 export function paperProgress(status: string) {
   if (!Object.hasOwn(progressByStatus, status)) {
     return { status: 'unknown', stage: null, tone: 'neutral' } as const

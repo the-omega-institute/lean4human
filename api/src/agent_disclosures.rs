@@ -161,7 +161,7 @@ impl Drop for Active<'_> {
 }
 
 /// Called by the original operation's authentication path before its first business write.
-// verus-boundary 15fad3a401853a7f52b7d5be2cd7e1d9061d4f3b1c00f147b5d05fac782eede4 Finds the active HTTP request and inserts its private MongoDB envelope under the verified issuer and subject before dispatching the business effect.
+// verus-boundary 5737d1e83dd5220f3613a13725fe6c3b33e89ccb7dac2b6ed008a882c1761e44 Finds the active HTTP request and inserts its private MongoDB envelope under the verified issuer and subject before dispatching the business effect.
 pub(crate) async fn authenticated(
     app: &App,
     headers: &HeaderMap,
@@ -180,7 +180,7 @@ pub(crate) async fn authenticated(
         .cloned()
         .ok_or(BAD_RECORD)?;
     let declared = submission.declaration.as_ref().map_err(|e| *e)?;
-    let key = doc! {"owner": auth::sha256(&json!([issuer,subject]).to_string()), "receipt": &submission.id};
+    let key = doc! {"owner": auth::account_key(issuer, subject), "receipt": &submission.id};
     let stored = submission.key.get_or_try_init(|| async {
         app.store.durable_collection("agentDisclosures").insert_one(doc!{
             "_id": &key, "id": &submission.id, "revision": 1i64, "area": &submission.area,
@@ -204,7 +204,7 @@ fn digest(bytes: &[u8]) -> String {
         .collect()
 }
 
-// verus-boundary b7720f2d6094b9467c45503c932b13b0745b8399fc8cd5efc81ac142453a1b37 Reads the original JSON or empty business response, records its status and digest against the saved request, then returns its original body.
+// verus-boundary 64cc33e648fc864f2e6810b4c32e8debde67d3763e4073f62588112f9e8d1711 Reads the original JSON or empty business response, records its status and digest against the saved request, then returns its original body.
 async fn complete(app: &App, key: &Document, id: &str, response: Response) -> Response {
     let (mut parts, body) = response.into_parts();
     parts
@@ -243,6 +243,12 @@ async fn complete(app: &App, key: &Document, id: &str, response: Response) -> Re
             }
         }
     }
+    if let Some(owner) = runtime_policy::observed_submission_owner(
+        parts.status.as_u16(),
+        key.get_str("owner").ok(),
+    ) {
+        presence::observe_submission(app, owner).await;
+    }
     if app
         .store
         .durable_collection("agentDisclosures")
@@ -259,7 +265,7 @@ async fn complete(app: &App, key: &Document, id: &str, response: Response) -> Re
     Response::from_parts(parts, Body::from(body))
 }
 
-// verus-boundary cfd6b75acb1a8d4cf7e6b336bbbcc80e1b15cc31771eec1ddeebd44384c66e1d Strips the server-only handle from incoming headers, decodes the inline HTTP envelope, scopes its authenticated MongoDB write and returns the business response.
+// verus-boundary e3f4554b8f99c9e4be70a6748fce59225261a6e6f3ccbdb7fe5e5ecb2f4d7384 Strips the server-only handle from incoming headers, decodes the inline HTTP envelope, scopes its authenticated MongoDB write and returns the business response.
 pub(super) async fn submission(State(app): State<App>, mut req: Request, next: Next) -> Response {
     req.headers_mut().remove(REQUEST_CONTEXT);
     let method = req.method().clone();
@@ -269,6 +275,7 @@ pub(super) async fn submission(State(app): State<App>, mut req: Request, next: N
         .map(MatchedPath::as_str)
         .unwrap_or_default();
     let community = template.starts_with("/api/v1/")
+        && template != "/api/v1/account/presence"
         && !template.starts_with("/api/v1/account/agent-disclosures/");
     if !config_policy::agent_submission_operation(
         community,
@@ -371,7 +378,7 @@ pub(super) async fn submission(State(app): State<App>, mut req: Request, next: N
         response
     }
 }
-// verus-boundary 76eabdf0ac8334644f000fc1b6a5ce803b9237b2ce5383785dc02a6a3216ba6c Authenticates the HTTP channel, decodes the canonical UUIDv4 and constructs the owner-scoped MongoDB key.
+// verus-boundary 1abd509cfa764bcf9a1a2a88820896ba170840e2e51b474fb32c7c3e2a50f954 Authenticates the HTTP channel, decodes the canonical UUIDv4 and constructs the owner-scoped MongoDB key.
 async fn record_key(app: &App, headers: &HeaderMap, method: &Method, id: &str) -> Result<Document> {
     let (issuer, subject) = auth::disclosure_principal(app, headers, method).await?;
     let uuid = uuid::Uuid::try_parse(id).map_err(|_| INVALID)?;
@@ -381,7 +388,7 @@ async fn record_key(app: &App, headers: &HeaderMap, method: &Method, id: &str) -
     {
         return Err(INVALID);
     }
-    Ok(doc! {"owner": auth::sha256(&json!([issuer, subject]).to_string()), "receipt": id})
+    Ok(doc! {"owner": auth::account_key(&issuer, &subject), "receipt": id})
 }
 
 // verus-boundary d9eb347ff86d3d5f4dfec4c70c78843a57365bc31634ce6b9d9f4591e9d64738 Reads one owner-scoped MongoDB record and decodes its BSON receipt.

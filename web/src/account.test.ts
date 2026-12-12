@@ -1,3 +1,4 @@
+import { startBrowserPresence } from './browserPresence.ts'
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { ALL_MILESTONE_KINDS, authNotice, cliServicePrompt, githubNotice, honorEvidenceHref, paperEvidenceHref, readAccountHonors, readContributions, requestGitHubAccount, readDisclosure, requestSession, signInHref, updateBrowserAccount, type AccountHonors } from './account.ts'
@@ -359,4 +360,46 @@ test('historical disclosure lookup reads only the named receipt for the current 
   await assert.rejects(readDisclosure(id, 'another-member', undefined, missing), /not_found/)
   const anotherReceipt = async () => Response.json({ ...recorded, id: '16273b09-d95c-4258-9093-9f178d5596c2' })
   await assert.rejects(readDisclosure(id, subject, undefined, anotherReceipt), /unexpected_receipt/)
+})
+
+test('visible browser presence renews one authenticated account, stops when hidden and releases in-flight work', async () => {
+  let state: DocumentVisibilityState = 'hidden'
+  const visibility = new class extends EventTarget {
+    get visibilityState() { return state }
+  }()
+  let next: (() => void) | undefined
+  const clock = {
+    setTimeout(fn: () => void, ms: number) { assert.equal(ms, 30_000); next = fn; return 1 },
+    clearTimeout() { next = undefined },
+  }
+  const signals: AbortSignal[] = []
+  const stop = startBrowserPresence('A/甲', visibility, clock, async (url, init) => {
+    assert.equal(url, '/api/v1/account/presence')
+    assert.equal(init?.method, 'POST')
+    assert.equal(init?.credentials, 'same-origin')
+    assert.equal(new Headers(init?.headers).get('x-chrono-expected-subject'), 'A%2F%E7%94%B2')
+    signals.push(init!.signal!)
+    return new Response(null, { status: 204 })
+  })
+  assert.equal(signals.length, 0)
+  state = 'visible'
+  visibility.dispatchEvent(new Event('visibilitychange'))
+  await Promise.resolve()
+  assert.equal(signals.length, 1)
+  next!()
+  assert.equal(signals.length, 2)
+  state = 'hidden'
+  visibility.dispatchEvent(new Event('visibilitychange'))
+  await Promise.resolve()
+  assert.equal(signals[1].aborted, true)
+  assert.equal(next, undefined)
+  state = 'visible'
+  visibility.dispatchEvent(new Event('visibilitychange'))
+  stop()
+  await Promise.resolve()
+  assert.equal(signals.length, 3)
+  assert.equal(signals[2].aborted, true)
+  assert.equal(next, undefined)
+  visibility.dispatchEvent(new Event('visibilitychange'))
+  assert.equal(signals.length, 3)
 })

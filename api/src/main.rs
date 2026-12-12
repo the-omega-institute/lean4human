@@ -24,6 +24,7 @@ mod pagination;
 mod paper_dispatch;
 mod papers;
 mod permissions;
+mod presence;
 mod problem_ids;
 mod problems;
 mod proofs;
@@ -304,7 +305,7 @@ impl Application {
         }))
     }
 }
-// verus-boundary da6649844c750f2cdb2b987dc59a0c05dea345c9b7807d21b28013e7bb0e793f Wires the portal's Axum routes, response headers, diagnostic middleware and application components into Summer.
+// verus-boundary 9a14541120597d4c14a317205cc901a923d4b38970e7cb84044098ea3b984850 Wires the portal's Axum routes, response headers, diagnostic middleware and application components into Summer.
 fn register_routes(portal: &mut summer::app::AppBuilder, app: App) {
     let routes = catalog::routes()
         .route("/api/auth/nyxid/login", get(auth::login))
@@ -325,6 +326,8 @@ fn register_routes(portal: &mut summer::app::AppBuilder, app: App) {
             get(catalog_backup::download),
         )
         .merge(permissions::routes())
+        .route("/api/v1/account/presence", post(presence::renew))
+        .route("/api/v1/admin/presence", get(presence::read))
         .route("/api/v1/account/contributions", get(contributions::list))
         .route("/api/v1/account/honors", get(honors::read))
         .route("/api/v1/contributors/{githubId}", get(contributors::read))

@@ -458,6 +458,7 @@ export function PermissionsPage({ locale, account }: { locale: Locale; account: 
     <a className="back-link" href={pageHref(locale, 'account')}><ArrowLeft size={15} aria-hidden="true" />{session.title}</a>
     <header className="permissions-heading">
       <h1 id="permissions-heading" tabIndex={-1}>{copy.title}</h1>
+      {account.canManagePermissions && <a className="back-link" href={pageHref(locale, 'admin/papers')}>{messages(locale, 'adminPapers').title}</a>}
       <a className="back-link" href={pageHref(locale, 'permission-guide')}><BookOpen size={16} aria-hidden="true" />{messages(locale, 'permissionGuide').title}</a>
     </header>
     {view === 'error' ? <div className="permission-state"><p role="alert">{session[account.error!]}</p>

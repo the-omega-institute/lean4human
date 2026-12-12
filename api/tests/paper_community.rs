@@ -29,6 +29,7 @@ async fn fixture() -> (App, MockServer) {
 async fn fixture_on(mut env: Settings) -> (App, MockServer) {
     let server = MockServer::start(
         Router::new()
+            .route("/oauth/userinfo", get(|| async { Json(json!({"sub":"receipt-reviewer"})) }))
             .route("/keys", get(jwks))
             .route(
                 "/api/v1/users/me",
@@ -69,6 +70,44 @@ async fn fixture_on(mut env: Settings) -> (App, MockServer) {
         .test_key_url(server.url.join("keys").unwrap());
     (app, server)
 }
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI and TEST_REDIS_URL"]
+async fn browser_and_agent_observations_share_accounts_across_replicas() {
+    let mut env = mongo_settings();
+    crate::test_http::public_stats::enable_redis(&mut env);
+    let (app, _first_server) = fixture_on(env.clone()).await;
+    let (replica, _second_server) = fixture_on(env).await;
+    let redis = replica.public_stats.redis().unwrap();
+    let pulse = "/api/v1/account/presence";
+    let mut a = browser(&app, "author", None);
+    let b = browser(&app, "other", None);
+    let admin = proof_reviewer(&replica).await;
+    let sample_path = "/api/v1/admin/presence";
+    let empty = expect(&replica, M::GET, sample_path, &admin, Value::Null, 200).await;
+    assert_eq!(empty.as_object().unwrap().len(), 3);
+    assert_eq!(empty["activeAccounts"], 0);
+    assert_eq!(empty["windowSeconds"], 90);
+    assert!(empty["observedAt"].as_str().unwrap().ends_with('Z'));
+    expect(&app, M::POST, pulse, &HeaderMap::new(), Value::Null, 401).await;
+    let mut wrong_origin = a.clone();
+    wrong_origin.insert("origin", "https://other.invalid".parse().unwrap());
+    expect(&app, M::POST, pulse, &wrong_origin, Value::Null, 403).await;
+    assert_eq!(redis.presence(None).await.unwrap().0, 0);
+
+    expect(&app, M::POST, PAPERS, &agent("author"), inventory('a'), 200).await;
+    assert_eq!(redis.presence(None).await.unwrap().0, 1);
+    a.insert("x-chrono-expected-subject", "author".parse().unwrap());
+    for (target, headers) in [(&app, &a), (&replica, &a), (&replica, &b)] {
+        expect(target, M::POST, pulse, headers, Value::Null, 204).await;
+    }
+    assert_eq!(redis.presence(None).await.unwrap().0, 2);
+    a.insert("x-chrono-expected-subject", "other".parse().unwrap());
+    expect(&app, M::POST, pulse, &a, Value::Null, 409).await;
+    expect(&app, M::POST, PAPERS, &agent("failed"), json!({}), 422).await;
+    let active = expect(&replica, M::GET, sample_path, &admin, Value::Null, 200).await;
+    assert_eq!(active["activeAccounts"], 2);
+}
+
 fn inventory(digit: char) -> Value {
     let external = json!({"kind":"external","target":"https://paper.example/repository/commit/abc",
         "reason":"The existing theorem covers every natural number.","searchEvidence":"Repository A, theorem Count."});

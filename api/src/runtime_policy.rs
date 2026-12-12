@@ -14,6 +14,15 @@ pub fn record_latency(health: bool, status: u16) -> bool {
     !health || !(200..300).contains(&status)
 }
 
+/// Only an authenticated account whose original submission succeeded renews its activity.
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+    (200 <= status && status < 300) ==> result == owner,
+    (status < 200 || status >= 300) ==> result.is_none(),
+))]
+pub fn observed_submission_owner<T>(status: u16, owner: Option<T>) -> Option<T> {
+    if (200..300).contains(&status) { owner } else { None }
+}
+
 /// Keep the existing per-server pool budget unless the operator supplies a positive size.
 #[cfg_attr(verus_keep_ghost, verus_spec(size => ensures
     configured.is_none() ==> size == Some(8u32),
