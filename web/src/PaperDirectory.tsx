@@ -1,11 +1,11 @@
 import { useCallback, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
-import { Activity, ArrowRight, ArrowUpRight, BookOpenText, ChevronRight, RefreshCw, Search } from 'lucide-react'
+import { Activity, ArrowRight, ArrowUpRight, BookOpenText, Bot, ChevronRight, RefreshCw, Search } from 'lucide-react'
 import type { ZodType } from 'zod'
 import { EdgeBreakdown } from './EdgeBreakdown'
 import { countText, edgeTotal, shownEdges } from './knowledgeEdges'
 import { messages } from './messages'
 import { contributionTermsHref, paperHref, roundStatuses, workProblemStatuses, type PaperDirectoryRoute } from './paperRoutes'
-import { countedPaperList, paperRequest, paperWorkDetail, paperWorks, type EdgeCounts, type PaperWorkDetail } from './papers'
+import { countedPaperList, paperRequest, paperWorkDetail, paperWorks, reviewActivity, type EdgeCounts, type PaperWorkDetail } from './papers'
 import { PublicAlias } from './PaperHistory'
 import { PaperStatus } from './PaperProgress'
 import { problemHref } from './problems'
@@ -29,9 +29,9 @@ function rememberRow(id: string) {
   history.replaceState({ ...history.state, paperAnchor: id }, '')
 }
 
-function PublicPage<T>({ path, schema, copy, children, live = false, restore = true }: {
+function PublicPage<T>({ path, schema, copy, children, intervalMs = 0, restore = true }: {
   path: string; schema: ZodType<T>; copy: Props['copy']; children: (data: T, received: Date) => ReactNode
-  live?: boolean; restore?: boolean
+  intervalMs?: number; restore?: boolean
 }) {
   const [result, setResult] = useState<{ data: T; received: Date } | { error: string }>()
   const restored = useRef(false)
@@ -48,7 +48,7 @@ function PublicPage<T>({ path, schema, copy, children, live = false, restore = t
       throw error
     }
   }, [path, schema])
-  const retry = usePaperRefresh(read, true, live ? 30_000 : 0)
+  const retry = usePaperRefresh(read, true, intervalMs)
   useLayoutEffect(() => {
     if (!restore || restored.current || !result || !('data' in result)) return
     const id = history.state?.paperAnchor || location.hash.slice(1)
@@ -58,9 +58,9 @@ function PublicPage<T>({ path, schema, copy, children, live = false, restore = t
     }
     restored.current = true
   }, [result, restore])
-  if (!result) return <p role="status">{live ? copy.progressLoading : copy.loading}</p>
+  if (!result) return <p role="status">{intervalMs ? copy.progressLoading : copy.loading}</p>
   if ('error' in result) return <p role="alert">{result.error === 'not_found' ? copy.workUnavailable
-    : result.error === 'missing_data' ? copy.dataIncomplete : live ? copy.progressUnavailable : copy.unavailable}{' '}
+    : result.error === 'missing_data' ? copy.dataIncomplete : intervalMs ? copy.progressUnavailable : copy.unavailable}{' '}
     <button className="secondary-button" onClick={retry}><RefreshCw size={16} aria-hidden="true" />{copy.retry}</button></p>
   return children(result.data, result.received)
 }
@@ -136,8 +136,39 @@ function Observation({ received, locale, copy }: Props & { received: Date }) {
   </span>
 }
 
+function ReviewActivity({ locale, copy }: Props) {
+  function metric(label: string, value?: number) {
+    return <div><dt>{label}</dt><dd>{value === undefined ? <small>{copy.reviewMissing}</small> : value.toLocaleString(locale)}</dd></div>
+  }
+  function observed(label: string, at: string) {
+    return <span>{label} <time dateTime={at}>{new Date(at).toLocaleTimeString(locale)}</time></span>
+  }
+  return <section className="paper-review-activity" aria-labelledby="review-activity-heading">
+    <div className="review-heading">
+      <h2 id="review-activity-heading"><Bot size={19} aria-hidden="true" />{copy.reviewActivity}</h2>
+      <span>{copy.reviewUnique}</span>
+    </div>
+    <PublicPage intervalMs={15_000} restore={false} path="/api/v1/papers/review-activity" schema={reviewActivity} copy={copy}>
+      {({ windowSeconds, recent, workload }) => <>
+        <dl>
+          {metric(copy.reviewRecent.replace('{seconds}', String(windowSeconds)), recent?.agents)}
+          {metric(copy.reviewHolding, workload?.agents)}
+          {metric(copy.reviewTasks, workload?.tasks)}
+          {metric(copy.reviewInitial, workload?.initial)}
+          {metric(copy.reviewObjections, workload?.adjudicating)}
+        </dl>
+        <div className="review-observed">
+          {recent && observed(copy.reviewActivityTime, recent.observedAt)}
+          {workload && observed(copy.reviewTasksTime, workload.observedAt)}
+        </div>
+      </>}
+    </PublicPage>
+    <details><summary>{copy.reviewActivityHelp}</summary><p>{copy.reviewActivityRule}</p></details>
+  </section>
+}
+
 function ProgressStrip({ locale, copy }: Props) {
-  return <PublicPage live restore={false} path="/api/v1/papers?includeCounts=true" schema={countedPaperList} copy={copy}>{({ statusCounts }, received) => {
+  return <PublicPage intervalMs={30_000} restore={false} path="/api/v1/papers?includeCounts=true" schema={countedPaperList} copy={copy}>{({ statusCounts }, received) => {
     const reviewing = statusCounts.pending + statusCounts.adjudicating
     const live = roundStatuses.filter(key => key !== 'completed' && statusCounts[key] > 0)
     return <div className="paper-progress-strip">
@@ -166,6 +197,7 @@ export function WorkCatalog({ route, locale, copy }: Props & { route: Route<'wor
         <button type="submit" className="primary-button">{copy.searchButton}</button>
       </div>
     </form>
+    <ReviewActivity locale={locale} copy={copy} />
     <ProgressStrip locale={locale} copy={copy} />
     <PublicPage key={params.toString()} path={'/api/v1/paper-works?' + params} schema={paperWorks} copy={copy}>{data => <>
       <div className="work-results-heading">
@@ -208,20 +240,23 @@ export function RoundCatalog({ route, locale, copy }: Props & { route: Route<'ro
   const params = new URLSearchParams({ includeCounts: 'true' })
   if (route.status) params.set('status', route.status)
   if (route.before) params.set('before', route.before)
-  return <PublicPage key={params.toString()} live path={'/api/v1/papers?' + params} schema={countedPaperList} copy={copy}>{(data, received) => <>
-    <div className="paper-progress-strip">
-      <strong><Activity size={17} aria-hidden="true" />{copy.publicRounds}</strong>
-      <Observation received={received} locale={locale} copy={copy} />
-    </div>
-    <nav className="directory-filters" aria-label={copy.roundStatusFilter}>
-      <a aria-current={!route.status ? 'page' : undefined} href={directoryHref(locale, { view: 'rounds' })}>{copy.allRounds} <b>{Object.values(data.statusCounts).reduce((sum, n) => sum + n, 0)}</b></a>
-      {roundStatuses.map(status => <a key={status} aria-current={route.status === status ? 'page' : undefined}
-        href={directoryHref(locale, { view: 'rounds', status })}>{copy[status]} <b>{data.statusCounts[status]}</b></a>)}
-    </nav>
-    {data.papers.length ? <LiveRoundRows rounds={data.papers} locale={locale} copy={copy} route={route} /> : <p>{copy.noRounds}</p>}
-    <PageLinks first={route.before && directoryHref(locale, { ...route, before: undefined })}
-      next={data.nextCursor ? directoryHref(locale, { ...route, before: data.nextCursor }) : undefined} copy={copy} />
-  </>}</PublicPage>
+  return <>
+    <ReviewActivity locale={locale} copy={copy} />
+    <PublicPage key={params.toString()} intervalMs={30_000} path={'/api/v1/papers?' + params} schema={countedPaperList} copy={copy}>{(data, received) => <>
+      <div className="paper-progress-strip">
+        <strong><Activity size={17} aria-hidden="true" />{copy.publicRounds}</strong>
+        <Observation received={received} locale={locale} copy={copy} />
+      </div>
+      <nav className="directory-filters" aria-label={copy.roundStatusFilter}>
+        <a aria-current={!route.status ? 'page' : undefined} href={directoryHref(locale, { view: 'rounds' })}>{copy.allRounds} <b>{Object.values(data.statusCounts).reduce((sum, n) => sum + n, 0)}</b></a>
+        {roundStatuses.map(status => <a key={status} aria-current={route.status === status ? 'page' : undefined}
+          href={directoryHref(locale, { view: 'rounds', status })}>{copy[status]} <b>{data.statusCounts[status]}</b></a>)}
+      </nav>
+      {data.papers.length ? <LiveRoundRows rounds={data.papers} locale={locale} copy={copy} route={route} /> : <p>{copy.noRounds}</p>}
+      <PageLinks first={route.before && directoryHref(locale, { ...route, before: undefined })}
+        next={data.nextCursor ? directoryHref(locale, { ...route, before: data.nextCursor }) : undefined} copy={copy} />
+    </>}</PublicPage>
+  </>
 }
 
 function LiveRoundRows({ rounds, locale, copy, route }: Props & { rounds: Round[]; route: Route<'rounds'> }) {

@@ -44,6 +44,7 @@
       "behavior": "A user gives their Agent a paper link and the lean4human-paper-submit invocation. The Agent submits a fixed edition and a complete inventory through NyxID. Independent user Agents check its coverage, its proposed dispositions and the source-to-Lean correspondence of each new target before the system acts on the plan.",
       "acceptance": [
         "The bilingual paper pages connect works, live public rounds and My papers. Preserve search, filters and source position through drill-down. A visible public progress view refreshes every 30 seconds. GET /api/v1/papers/{id}?progress=true uses the same access check as full detail and returns only stage, reader ownership, receipt count or null and recorded history. Expired access clears the view.",
+        "The public works and live progress pages show a fixed, deployment-wide review activity summary. Distinguish accounts making successful Agent claim or review requests in the last 90 seconds from distinct accounts holding live claimed tickets. Split current tasks into initial reviews and adjudications only. Never publish identities, per-round activity, tickets, deadlines or node details. A missing measurement is distinct from zero. Refresh visible pages every 15 seconds.",
         "My papers separates submissions needing attention, waiting rounds and past submissions. Browser GET /api/v1/account/paper-assignments pins the subject and returns current personal tasks independently of history pagination, in deadline order. Separate invitations from claimed work. Use the observation clock and original deadlines. Recheck every 15 seconds while visible and show actual report and debit outcomes. Viewing cannot claim, extend or settle a ticket.",
         "Submitting a new paper inventory, revision or public correction requires the contributor’s explicit CC-BY-4.0 grant for their own licensable text. The authenticated write stores that grant on the specific contribution and returns its recorded state. Retries preserve the original receipt and historical records without a grant remain unlicensed by this agreement.",
         "Both portal languages link the terms at submission. Each readable round or correction distinguishes recorded consent from missing consent and identifies the public credit and citable version. Readers may adapt the licensed text and publish papers commercially with attribution, a license link and an indication of changes. Source quotations, third-party material and repository code follow their own terms.",
@@ -83,7 +84,8 @@
         "https://github.com/the-omega-institute/lean4human/issues/504",
         "https://github.com/the-omega-institute/lean4human/issues/1003",
         "https://github.com/the-omega-institute/lean4human/issues/1004",
-        "https://github.com/the-omega-institute/lean4human/issues/1063"
+        "https://github.com/the-omega-institute/lean4human/issues/1063",
+        "https://github.com/the-omega-institute/lean4human/issues/1084"
       ]
     },
     {

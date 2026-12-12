@@ -31,6 +31,12 @@ pub(crate) fn ticket_terms(claimed: Option<bool>, penalty: Option<i32>) -> (bool
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) const DISPATCH_PAGE_SIZE: i64 = 20;
 
+/// An empty source still supplied a measurement. Only a double outage hides the summary.
+#[cfg_attr(verus_keep_ghost, verus_spec(show => ensures show == (recent || workload)))]
+pub(crate) fn review_activity_available(recent: bool, workload: bool) -> bool {
+    recent || workload
+}
+
 /// One-based pages over the current deadline order. MongoDB's skip is signed.
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
     r is Some <==> page > 0,
