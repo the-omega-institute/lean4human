@@ -738,7 +738,7 @@ async fn counted_page(
     ("status"=Option<String>, Query, description="Select pending, adjudicating, changes-requested, verified, materializing, completed or blocked."),
     ("includeCounts"=Option<bool>, Query, description="Include statusCounts for all current public rounds, before status and cursor filtering. Each of the seven status keys has an integer count, including zero.")
 ),responses((status=200,description="Public paper inventories in descending round ID order. Public execution receipts include edgeCounts for create, local, external and derived edges. Only versioned changes-requested rounds are visible. Superseded rounds are available through version history."),(status=400,description="Invalid query or unsupported status")))]
-// verus-boundary 5f291f884a341af64403f37755cdc5bd8446c13229307a28b58af275339e2292 Decodes the verified public phase filter and runs the requested MongoDB query over current visible rounds.
+// verus-boundary 122d7d92a0924f5954b2270263760d244ac1933043e88df55ab0c132960c58b9 Decodes the verified public phase filter and runs the requested MongoDB query over current visible rounds.
 async fn list(State(a): State<App>, Query(q): Query<PublicPaperQuery>) -> Result<Json<Value>> {
     let mut selected = before_filter(q.before.as_deref())?;
     if let Some(status) = q.status {
