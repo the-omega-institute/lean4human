@@ -1622,6 +1622,33 @@ async fn receipt_app(settings: &Settings, origin: &str) -> App {
     app
 }
 
+async fn receipt_app_with_reviewer(origin: &str) -> App {
+    let mut settings = receipt_settings();
+    settings.extend(crate::auth::tests::settings());
+    settings.insert("L4H_PUBLISHER_ORG_ID".into(), "publisher".into());
+    let mut app = receipt_app(&settings, origin).await;
+    Arc::get_mut(&mut app).unwrap().org_base = origin.parse().unwrap();
+    app
+}
+
+fn receipt_reviewer_routes() -> Router {
+    Router::new()
+        .route(
+            "/oauth/userinfo",
+            get(|headers: HeaderMap| async move {
+                assert_eq!(headers["authorization"], "Bearer test-reviewer-token");
+                Json(json!({"sub":"receipt-reviewer"}))
+            }),
+        )
+        .route(
+            "/api/v1/orgs/publisher/authorization",
+            get(|headers: HeaderMap| async move {
+                assert_eq!(headers["authorization"], "Bearer test-reviewer-token");
+                Json(json!({"id":"publisher", "your_role":"admin"}))
+            }),
+        )
+}
+
 async fn receipt_get(app: &App, path: &str) -> axum::response::Response {
     router(app.clone())
         .await
@@ -1658,15 +1685,13 @@ async fn retry_delivery(scenario: ReceiptScenario) {
     current["name"] = json!("mathesis-proof-decision-4-2");
     current["created_at"] = json!("2026-12-01T23:49:12Z");
 
-    let mut settings = receipt_settings();
-    if scenario == ReceiptScenario::MissingWebhook {
-        settings.extend(crate::auth::tests::settings());
-        settings.insert("L4H_PUBLISHER_ORG_ID".into(), "publisher".into());
-    }
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}/", listener.local_addr().unwrap());
-    let mut app = receipt_app(&settings, &origin).await;
-    Arc::get_mut(&mut app).unwrap().org_base = origin.parse().unwrap();
+    let app = if scenario == ReceiptScenario::MissingWebhook {
+        receipt_app_with_reviewer(&origin).await
+    } else {
+        receipt_app(&receipt_settings(), &origin).await
+    };
 
     let provider = Arc::new(Mutex::new(match scenario {
         ReceiptScenario::RunCompletionLag => RunInProgress,
@@ -1681,21 +1706,7 @@ async fn retry_delivery(scenario: ReceiptScenario) {
     let second_revision_requests = Arc::new(AtomicUsize::new(0));
     let archive_requests = Arc::new(AtomicUsize::new(0));
     let set_provider = |state| *provider.lock().unwrap() = state;
-    let routes = Router::new()
-        .route(
-            "/oauth/userinfo",
-            get(|headers: HeaderMap| async move {
-                assert_eq!(headers["authorization"], "Bearer test-reviewer-token");
-                Json(json!({"sub":"receipt-reviewer"}))
-            }),
-        )
-        .route(
-            "/api/v1/orgs/publisher/authorization",
-            get(|headers: HeaderMap| async move {
-                assert_eq!(headers["authorization"], "Bearer test-reviewer-token");
-                Json(json!({"id":"publisher", "your_role":"admin"}))
-            }),
-        )
+    let routes = receipt_reviewer_routes()
         .route(
             "/app/installations/20/access_tokens",
             post({
@@ -3019,14 +3030,24 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
         }
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}/", listener.local_addr().unwrap());
-        let app = receipt_app(&receipt_settings(), &origin).await;
+        let (app, provider) = if recovery_install {
+            (
+                receipt_app_with_reviewer(&origin).await,
+                receipt_reviewer_routes(),
+            )
+        } else {
+            (
+                receipt_app(&receipt_settings(), &origin).await,
+                Router::new(),
+            )
+        };
         let posts = Arc::new(AtomicUsize::new(0));
         let downloads = Arc::new(AtomicUsize::new(0));
         let stale = Arc::new(AtomicBool::new(false));
         let regenerated = Arc::new(AtomicBool::new(false));
         let closed = Arc::new(AtomicUsize::new(0));
         let provider_requests = Arc::new(AtomicUsize::new(0));
-        let provider = Router::new().fallback({
+        let provider = provider.fallback({
             let provider_requests = provider_requests.clone();
             let closed = closed.clone();
             let (posts, downloads, stale) = (posts.clone(), downloads.clone(), stale.clone());
