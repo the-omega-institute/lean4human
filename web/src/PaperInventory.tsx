@@ -4,12 +4,19 @@ import { useLayoutEffect } from 'react'
 import { ChevronDown } from 'lucide-react'
 import { MathText } from './MathText'
 import type { Locale } from './locale'
-import { dispositions, paperHref, type DispositionKind, type PaperRoute } from './paperRoutes'
+import { contributionTermsHref, dispositions, paperHref, type DispositionKind, type PaperRoute } from './paperRoutes'
 import { hasPublicProblem, roundProblemItems, type Paper, type PaperPoint, type PlanResult } from './papers'
 import { problemHref } from './problems'
 import './paperInventory.css'
 
 type Copy = Record<string, string>
+
+export function PaperSubmission({ label, prompt, locale, copy }: { label: string; prompt: string; locale: Locale; copy: Copy }) {
+  return <>
+    <p>{copy.submissionConsent}{' '}<a href={contributionTermsHref(locale)}>{copy.contributionTerms}</a></p>
+    <SkillInvocation locale={locale} label={label} prompt={prompt} />
+  </>
+}
 
 export function ResultTarget({ kind, target, locale, points }: {
   kind: DispositionKind; target: string; locale: Locale; points: PaperPoint[]
@@ -100,7 +107,7 @@ function ItemReading({ point, paper, locale, copy, statement, result }: {
       </details>}
     </div>}
     {paper.canComment && <details><summary>{copy.correctPoint}</summary>
-      <SkillInvocation locale={locale} label={copy.correctPoint} prompt={paperCommentPrompt(locale, paper.id, point.locatorLabel ? undefined : point.locator)} />
+      <PaperSubmission locale={locale} label={copy.correctPoint} copy={copy} prompt={paperCommentPrompt(locale, paper.id, point.locatorLabel ? undefined : point.locator)} />
     </details>}
     {result && <Receipt result={result} paper={paper} copy={copy} locale={locale} />}
   </div>

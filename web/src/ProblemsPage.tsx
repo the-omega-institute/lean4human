@@ -5,7 +5,7 @@ import {
   ArrowLeft, ArrowRight, ArrowUpRight, BookOpen, Check, ChevronDown,
   Award, BadgeCheck, Code2, FileSearch, GitCommitHorizontal, ListFilter, Orbit, Search, SlidersHorizontal, X,
 } from 'lucide-react'
-import { paperHref } from './paperRoutes'
+import { contributionTermsHref, paperHref } from './paperRoutes'
 import { MathText } from './MathText'
 import { SkillInvocation } from './SkillInvocation'
 import { messages } from './messages'
@@ -407,11 +407,21 @@ function ProblemArticle({ identifier, locale, contribute, account }: {
         <section>
           <h2>{t.repositoryHeading}</h2>
           <a className="catalog-text-link" href={problem.repository.url}>{t.repository}<ArrowUpRight size={15} aria-hidden="true" /></a>
+          <ProofReuse problem={problem} locale={locale} copy={t} />
           <dl><dt>{t.baseline}</dt><dd><code>{problem.target.baselineSha}</code></dd></dl>
         </section>
       </aside>
     </div>
   </main>
+}
+
+function ProofReuse({ problem, locale, copy }: { problem: ProblemDetail; locale: Locale; copy: Record<string, string> }) {
+  const revision = problem.acceptedSolution?.mergeSha ?? problem.target.baselineSha
+  return <div>
+    <p>{copy.proofCredit}</p>
+    <a href={problem.repository.url.replace(/\/$/, '') + '/blob/' + revision + '/LICENSE'}>{copy.proofLicense}</a>
+    {' · '}<a href={contributionTermsHref(locale)}>{copy.contributionTerms}</a>
+  </div>
 }
 
 function SolutionAcceptance({ problem, copy, locale }: { problem: ProblemDetail; copy: Record<string, string>; locale: Locale }) {
@@ -460,6 +470,7 @@ function ProofContribution({ locale, problem }: { locale: Locale; problem: Probl
       <p>{problem.status === 'unproved' ? t.stakesOpen : t.stakesSettled}</p>
       <InlineInscriptionBadge locale={locale} status={problem.status} inscription={problem.inscription} />
       <p className="contribution-stakes-note">{t.stakesHonesty}</p>
+      <ProofReuse problem={problem} locale={locale} copy={t} />
     </section>
     <div className="contribution-grid">
       <section className="contribution-panel" aria-labelledby="agent-heading">

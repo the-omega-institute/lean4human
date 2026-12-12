@@ -127,6 +127,9 @@ test('summary, detail, versions and comments decode the fields read by their res
     points: [{ locator: '§2', statement: 'x', quote: 'y', form: 'definition' }],
     history: { milestones: [], submittedAt: '2026-12-01T00:00:00Z', review: null } }
   assert.deepEqual(paperDetail.parse(detail), detail)
+  const license = 'CC-BY-4.0'
+  assert.deepEqual(paperDetail.parse({ ...detail, contentLicense: license }), { ...detail, contentLicense: license })
+  assert.deepEqual(paperDetail.parse({ ...detail, contentLicense: null }), { ...detail, contentLicense: null })
   for (const invalid of [
     { points: null }, { points: [{}] }, { feedback: [{ coverage: 'A', checks: [null] }] },
     { history: { ...detail.history, review: { supports: 1, objections: 0, days: [{ date: 'bad', supports: 1, objections: 0 }] } } },
@@ -135,6 +138,10 @@ test('summary, detail, versions and comments decode the fields read by their res
   assert.deepEqual(versionList.parse(page), page)
   const comment = { id: 'c', contributor: 'alias', message: 'text', createdAt: '2026-12-01T00:00:00Z', locator: null }
   assert.deepEqual(paperComment.parse(comment), comment)
+  const licensedCorrection = { ...comment, contentLicense: license }
+  assert.deepEqual(paperComment.parse(licensedCorrection), licensedCorrection)
+  assert.deepEqual(commentList.parse({ comments: [comment, licensedCorrection], nextCursor: null }).comments,
+    [comment, licensedCorrection])
   assert.deepEqual(commentList.parse({ comments: [comment], nextCursor: null }).comments, [comment])
   assert.equal(commentList.safeParse({ comments: [{ ...comment, message: {} }], nextCursor: null }).success, false)
 })

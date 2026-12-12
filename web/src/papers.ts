@@ -42,6 +42,7 @@ const findingResult = finding.extend({
 const personalFinding = findingResult.extend({ role: z.enum(['raised', 'reviewed']) })
 const feedbackCheck = finding.extend({ faithful: z.boolean(), disposition: disposition.optional() })
 export const paperDetail = summary.extend({
+  contentLicense: text.nullish(),
   sourceSha256: text, sourceUrl: text, points: z.array(point), history: history.optional(),
   canWithdraw: z.boolean().optional(), canProposeRevision: z.boolean().optional(), canComment: z.boolean().optional(),
   isOwner: z.boolean().optional(), canReportConcern: z.boolean().optional(), approvalThreshold: count.optional(),
@@ -94,7 +95,10 @@ export const personalPaperList = paperList.extend({
 })
 const version = summary.extend({ contributor: optionalText, submittedAt: optionalText, supersedes: optionalText })
 export const versionList = paperList.extend({ papers: z.array(version) })
-export const paperComment = z.object({ id: text, message: text, locator: text.nullish(), locatorLabel: optionalText, createdAt: text, contributor: text })
+export const paperComment = z.object({
+  id: text, message: text, locator: text.nullish(), locatorLabel: optionalText, createdAt: text, contributor: text,
+  contentLicense: text.nullish(),
+})
 export const commentList = z.object({ comments: z.array(paperComment), nextCursor: text.nullable() })
 
 const credit = z.object({
