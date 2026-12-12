@@ -645,7 +645,7 @@ async fn private_honors_preserve_paper_balance_and_dated_receipt_privacy() {
     let expires = DateTime::from_millis(DateTime::now().timestamp_millis() + 3_600_000);
     let mut assignment = base(&other, "pending", "Assigned round");
     assignment.extend(doc! {
-        "tickets":[{"account":&key,"expiresAt":expires,"timeoutPenalty":1},
+        "tickets":[{"account":&key,"expiresAt":expires,"claimed":true,"timeoutPenalty":1},
             {"account":&key,"expiresAt":DateTime::from_millis(2000),"timeoutPenalty":1}],
     });
     round_rows.push(assignment);

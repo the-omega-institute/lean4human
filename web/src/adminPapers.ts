@@ -1,5 +1,4 @@
 import { z } from 'zod'
-import { expectedSubjectHeader } from './account.ts'
 
 const count = z.number().int().nonnegative()
 const time = z.iso.datetime({ offset: true })
@@ -31,30 +30,9 @@ export const dispatchSchema = z.object({
   })),
 })
 
-export function taskCountdown(observedAt: string, expiresAt: string, elapsedMs: number) {
-  const seconds = Math.ceil((Date.parse(expiresAt) - Date.parse(observedAt) - elapsedMs) / 1000)
-  if (seconds <= 0) return null
-  return [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60]
-    .map(value => String(value).padStart(2, '0')).join(':')
-}
-
 export function overviewQuery(status: string | null, before: string | null) {
   const query = new URLSearchParams()
   if (status) query.set('status', status)
   if (before) query.set('before', before)
   return query.size ? '?' + query : ''
-}
-
-export async function readAdminSample<T>(path: string, schema: z.ZodType<T>, subject: string, signal: AbortSignal, request: typeof fetch = fetch) {
-  const response = await request(path, {
-    credentials: 'same-origin', cache: 'no-store', signal,
-    headers: { Accept: 'application/json', ...expectedSubjectHeader(subject) },
-  })
-  if (!response.ok) {
-    const errors: Record<number, string> = { 401: 'signedOut', 403: 'denied', 409: 'accountChanged' }
-    throw new Error(errors[response.status] ?? 'unavailable')
-  }
-  const data = schema.parse(await response.json())
-  if (data && typeof data === 'object' && 'subject' in data && data.subject !== subject) throw new Error('accountChanged')
-  return data
 }
