@@ -89,6 +89,7 @@ impl Default for MockRepository {
 #[derive(Default)]
 pub(crate) struct Mock {
     pub(crate) generate_calls: u32,
+    pub(crate) accept_allocated_name: bool,
     pub(crate) target_read_tokens: u32,
     pub(crate) publisher_gate: Option<Arc<Gate>>,
     pub(crate) correction_gate: Option<Arc<Gate>>,
@@ -183,6 +184,15 @@ pub(crate) async fn mock_github(
     mock.provider_requests += 1;
     if path.ends_with("/actions/runs/502/attempts/1") {
         mock.publisher_attempt_reads += 1;
+    }
+    if let Some(name) = path.strip_prefix("/repos/lean4human/").filter(|name| {
+        mock.accept_allocated_name
+            && method == "GET"
+            && crate::problem_ids::valid(name)
+            && name.ends_with("-AddingZeroPreservesN")
+    }) {
+        mock.expect_repository(name, REPOSITORY);
+        mock.accept_allocated_name = false;
     }
     let MockRepository { name, id } = mock.target.repository.clone();
     if let Some(suffix) = path.strip_prefix(&format!("/repos/lean4human/{name}/rulesets")) {
