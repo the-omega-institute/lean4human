@@ -200,7 +200,7 @@ Agent 在本项目参与前须逐人核实当前运行时的实际模型，任�
 
 本仓任务一律将 `ChronoAIProject/NyxID` 仓库视为只读。禁止直接或委派修改该仓库的代码、文档、分支、Issue 和 PR。集成问题在本仓或负责的 Lean4Human 技能仓处理。允许正常登录 NyxID 和调用服务。
 
-普通开发默认交付到 `dev`。合入并通过适用的 staging 验收后，逐项勾选并附证关闭对应的需求 Issue 和子 Issue。父路线图满足全部验收条件时也要附证关闭。完成适用的收尾步骤后，立即结束本次开发任务。staging 验收仅在验收条件涉及登录态、多账号协作或 GitHub 操作时，才按需登录或复用已有登录。无需登录即可验证的路径可以直接验收。本机或 Docker 容器内已有且获授权的 `nyxid` 和 GitHub CLI（`gh`）环境均可按需使用。如有需要且清单存在，可查阅 `git rev-parse --path-format=absolute --git-common-dir` 返回目录下的 `lean4human/local-resources.md`。本机没有 Docker 或验收用不到 Docker 时，无需安装或启动 Docker。需要上线时，另行发起明确范围的生产发布任务。整批发布从 staging 验收过的 dev 提交冻结 `release/current`，向 `main` 提 PR 晋级原镜像。需要单发时，从当前 `main` 切 `hotfix/<事项>`，只带该项和必要依赖，核对 staging 已验收这些改动，再验收并发布单发候选。[发布与恢复](docs/deployment.zh.md#合并后自动部署)
+普通开发默认交付到 `dev`。合入并通过适用的 staging 验收后，立即逐项勾选验收项、附证，并以 `completed` 关闭对应的需求 Issue 和子 Issue。父路线图满足全部验收条件时也按同样方式关闭。回读关闭状态后结束本次开发任务。staging 验收仅在条件涉及登录态、多账号协作或 GitHub 操作时按需登录或复用已有登录。可匿名验证的路径直接验收。本机没有 Docker 或验收用不到 Docker 时，无需安装或启动。本机、Docker 容器及本地资源清单中已保存或登记的 staging 凭证均已预授权，包括 `nyxid` 连接、`gh` 登录和持久 Chromium 会话（`chromium-profile` 或 `storage-state.json`）。验收需要时直接复用，无需再向用户请示。需要查找凭证时，可从 `git rev-parse --path-format=absolute --git-common-dir` 返回的目录下查看 `lean4human/local-resources.md` 或该文件同目录的 `staging-credentials/`（如有）。测试浏览器登出时使用单独授权的临时 OAuth 会话，避免吊销持久主会话的服务端授权。需要上线时，另行发起明确范围的生产发布任务，发布验收后只关闭本次发布对应的事项。整批发布从 staging 验收过的 dev 提交冻结 `release/current`，向 `main` 提 PR 晋级原镜像。需要单发时，从当前 `main` 切 `hotfix/<事项>`，只带该项和必要依赖，核对 staging 已验收这些改动，再验收并发布单发候选。[发布与恢复](docs/deployment.zh.md#合并后自动部署)
 
 本地开发运行 `mise run app-dev`。每项 Rust 业务判断都必须在应用实际调用的生产函数上写 Verus 契约，用后置条件表达该需求允许的结果和边界行为。将函数纳入已登记的证明根，在该项目或脚本的测试计划中运行严格 Verus 检查。交付时给出函数名、对应的验证操作和成功结果。外部 I/O 由行为测试验收。[Rust 业务验证](.chrono-harness/USAGE.zh.md#rust-verus)
 
