@@ -496,6 +496,46 @@ async fn active_last_seat_and_legacy_ticket_retain_one_final_decision() {
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
+async fn round_progress_rechecks_access_without_exposing_review_tasks() {
+    let (app, _server) = fixture().await;
+    let paper = create(&app, "owner", 'a').await;
+    let path = format!("{PAPERS}/{}", paper["id"].as_str().unwrap());
+    let progress = format!("{path}?progress=true");
+    let public = HeaderMap::new();
+    let before = expect(&app, M::GET, &progress, &public, Value::Null, 200).await;
+    let task = claim(&app, "alice").await;
+    let claimed = expect(&app, M::GET, &progress, &public, Value::Null, 200).await;
+    assert_eq!(claimed, before);
+    assert_eq!(claimed["history"]["review"]["supports"], 0);
+    expect(&app, M::POST, CAST, &agent("alice"), ballot(&task), 200).await;
+    let detail = expect(&app, M::GET, &path, &public, Value::Null, 200).await;
+    let after = expect(&app, M::GET, &progress, &public, Value::Null, 200).await;
+    assert_eq!(after["history"]["review"]["supports"], 1);
+    assert_eq!(
+        after,
+        json!({
+            "status":"pending","history":detail["history"],"isOwner":false,
+            "receiptCount":detail["planResults"].as_array().map(Vec::len)
+        })
+    );
+    let owner = browser(&app, "owner", None);
+    expect(
+        &app,
+        M::POST,
+        &format!("{path}/withdraw"),
+        &owner,
+        Value::Null,
+        200,
+    )
+    .await;
+    expect(&app, M::GET, &progress, &public, Value::Null, 404).await;
+    let own = expect(&app, M::GET, &progress, &owner, Value::Null, 200).await;
+    assert_eq!(own["status"], "withdrawn");
+    assert_eq!(own["isOwner"], true);
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
 async fn assignment_binds_the_round_and_principal_and_requires_three_reports() {
     let (app, _server) = fixture().await;
     for path in [

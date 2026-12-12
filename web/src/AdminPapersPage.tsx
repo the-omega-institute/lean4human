@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useState } from 'react'
 import { ArrowLeft, ArrowRight, ArrowUpRight, RefreshCw } from 'lucide-react'
 import type { z } from 'zod'
-import { dispatchSchema, overviewQuery, overviewSchema, presenceSchema, readAdminSample, taskCountdown } from './adminPapers'
+import { dispatchSchema, overviewQuery, overviewSchema, presenceSchema } from './adminPapers'
+import { readAccountSample } from './account'
+import { taskCountdown } from './paperAssignmentModel'
 import { formatEventTime, navigateTo, pageHref, type Locale } from './locale'
 import { messages } from './messages'
 import enPapers from './messages/en/papers.json'
@@ -27,7 +29,7 @@ function useAdminSample<T extends { observedAt: string }>(path: string, schema: 
       if (intervalMs && document.visibilityState !== 'visible') return
       setSample(previous => ({ ...previous, loading: true }))
       try {
-        const data = await readAdminSample(path, schema, subject, controller.signal)
+        const data = await readAccountSample(path, schema, subject, controller.signal)
         if (!controller.signal.aborted) setSample({ data, lastSample: data.observedAt, receivedAt: performance.now(), loading: false, failed: false })
       } catch (error) {
         if (controller.signal.aborted) return

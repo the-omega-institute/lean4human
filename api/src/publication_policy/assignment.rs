@@ -16,6 +16,18 @@ pub(crate) fn expires_at(issued_ms: i64) -> Option<i64> {
     issued_ms.checked_add(7_200_000)
 }
 
+/// Reclaiming a legacy invitation occupies a seat without introducing a debit.
+#[cfg_attr(verus_keep_ghost, verus_spec(terms => ensures
+    terms.0 == (claimed == Some(true)),
+    terms.1 == (if penalty == Some(1i32) { 1u8 } else { 0u8 }),
+))]
+pub(crate) fn ticket_terms(claimed: Option<bool>, penalty: Option<i32>) -> (bool, u8) {
+    (
+        matches!(claimed, Some(true)),
+        if matches!(penalty, Some(1)) { 1 } else { 0 },
+    )
+}
+
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) const DISPATCH_PAGE_SIZE: i64 = 20;
 
