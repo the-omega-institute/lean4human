@@ -1582,7 +1582,7 @@ fn include_paper_origin(value: &mut Value, row: &Document) -> Result<()> {
     Ok(())
 }
 
-// verus-boundary a4318e1a38f7b6a24e222afdcc34ecc2d53daec98b665b7f902859c6f839725a Renders localized MongoDB fields, canonical tags, preview names and revision-bound repository links.
+// verus-boundary f2d4f61e693d70a2ba5d06e7334f1e00781b7a08fe109c57274840ecf4d818fd Renders localized MongoDB fields, canonical tags, preview names and revision-bound repository links.
 fn localized_view(row: Document, locale: &str) -> Result<Json<Value>> {
     let mut value = summary(&row)?;
     include_paper_origin(&mut value, &row)?;

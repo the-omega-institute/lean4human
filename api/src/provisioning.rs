@@ -1483,7 +1483,7 @@ impl From<FailureCode> for AttemptError {
 }
 
 impl Attempt<'_> {
-    // verus-boundary cdab3dfb15a6743f1ce87e3a5282041d00e3cbcd16bded5235e9b45146f3e8df Executes the persisted checkpoint through GitHub, verifies initial_commit and records progress in MongoDB.
+    // verus-boundary 627f054e968f0fc7c4290b24b19f320cb1d73253523dcb1429a8690a4e5b42ba Executes the persisted checkpoint through GitHub, verifies initial_commit and records progress in MongoDB.
     async fn run(
         &mut self,
         saved_repository: Option<VerifiedRepository>,
