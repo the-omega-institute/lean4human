@@ -1,6 +1,7 @@
 import { z } from 'zod'
-import type { Locale } from './locale.ts'
-import { validProblemId } from './problems.ts'
+import { pageHref, type Locale } from './locale.ts'
+import { paperHref } from './paperRoutes.ts'
+import { problemHref, validProblemId } from './problems.ts'
 import { decimalId, honorCategory, validFormFlag, proofProblemId, proofSha, proofTotals, proofVerdict, receiptTime, type HonorCategory } from './leaderboard.ts'
 
 import type { AgentService } from './config'
@@ -236,7 +237,20 @@ const honorRestriction = z.object({
   reason: z.string().optional(),
   until: receiptTime.optional(),
 })
+// The receipt behind one personal paper honor: a round the caller may read, or
+// the private activity view when the round is restricted.
+const paperLatestEvidence = z.object({
+  targetKind: z.enum(['paper_round', 'paper_activity']),
+  roundId: z.string().min(1),
+  role: z.enum(['curator', 'corrector', 'reviewer', 'objector']),
+  title: z.string().optional(),
+  locator: z.string().optional(),
+  at: receiptTime.optional(),
+})
+const chartedEdges = z.object({ create: count, local: count, external: count, derived: count })
 const paperHonors = z.object({
+  latestEvidence: paperLatestEvidence.optional(),
+  chartedEdges: chartedEdges.optional(),
   submittedRounds: count,
   acceptedRounds: count,
   creditedCorrections: count,
@@ -250,10 +264,20 @@ const paperHonors = z.object({
   activeCases: count,
   openAppeals: count,
 })
+const honorEvidenceRef = z.object({
+  targetKind: z.enum(['problem', 'paper_round', 'paper_activity']),
+  targetId: z.string().min(1),
+  title: z.string().optional(),
+  pullRequestNumber: decimalId.optional(),
+  proofSha: proofSha.optional(),
+  verdict: proofVerdict.optional(),
+  locator: z.string().optional(),
+})
 const honorMilestone = z.object({
   kind: z.enum(ALL_MILESTONE_KINDS.map(({ kind }) => kind)),
   visibility: z.enum(['public_named', 'public_pseudonymous', 'private_only']),
   at: receiptTime.nullable(),
+  evidence: honorEvidenceRef.optional(),
 }).refine(({ kind, visibility }) => ALL_MILESTONE_KINDS.some(item => item.kind === kind && item.visibility === visibility))
 const accountHonors = z.object({
   proofs: proofHonors,
@@ -267,7 +291,34 @@ export type ProofHonors = z.infer<typeof proofHonors>
 export type HonorRestriction = z.infer<typeof honorRestriction>
 export type PaperHonors = z.infer<typeof paperHonors>
 export type HonorMilestone = z.infer<typeof honorMilestone>
+export type HonorEvidenceRef = z.infer<typeof honorEvidenceRef>
+export type PaperLatestEvidence = z.infer<typeof paperLatestEvidence>
 export type AccountHonors = z.infer<typeof accountHonors>
+
+const roundId = /^[\da-f]{24}$/i
+const activityHref = (locale: Locale) => pageHref(locale, 'account/agent-activity')
+
+// One click from a personal honor to its receipt. A private-only milestone
+// always opens the private activity view; an identifier the page routes
+// cannot address yields no link rather than a broken one.
+export function honorEvidenceHref(
+  locale: Locale, evidence: Pick<HonorEvidenceRef, 'targetKind' | 'targetId' | 'verdict'>,
+  visibility?: MilestoneVisibility,
+): string | null {
+  if (visibility === 'private_only' || evidence.targetKind === 'paper_activity') return activityHref(locale)
+  if (evidence.targetKind === 'problem') {
+    if (!validProblemId(evidence.targetId)) return null
+    return problemHref(locale, evidence.targetId) + (evidence.verdict === 'disproved' ? '#disproofs' : '#proofs')
+  }
+  return roundId.test(evidence.targetId) ? paperHref(locale, { id: evidence.targetId.toLowerCase() }) : null
+}
+
+// Reviewers and objectors stay anonymous on public pages, so their latest
+// receipt opens the private activity view.
+export function paperEvidenceHref(locale: Locale, evidence: PaperLatestEvidence): string | null {
+  if (evidence.role === 'reviewer' || evidence.role === 'objector') return activityHref(locale)
+  return honorEvidenceHref(locale, { targetKind: evidence.targetKind, targetId: evidence.roundId })
+}
 export type AccountHonorsResult =
   | { status: 'ok'; honors: AccountHonors }
   | { status: 'signed_out' }

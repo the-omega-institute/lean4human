@@ -2,8 +2,20 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { mathRenderSource } from './mathSource.ts'
 import {
-  attributionCorrectionHref, citedDeclarations, readCatalogOverview, watchCatalogOverview, type CatalogOverviewState,
+  attributionCorrectionHref, chartedWorkList, citedDeclarations, readCatalogOverview, watchCatalogOverview, type CatalogOverviewState,
 } from './problems.ts'
+
+test('charted works keep valid upstream paper coordinates and drop malformed ones', () => {
+  const work = { workId: 'arxiv.2401.01234', title: 'A classification theorem', locator: 'Thm 2', sourceUrl: 'https://arxiv.org/abs/2401.01234', confirmed: true }
+  const pending = { workId: 'doi-10_1000-xyz', title: '待确认的作品', confirmed: false }
+  assert.deepEqual(chartedWorkList([work, pending]), [work, pending])
+  assert.deepEqual(chartedWorkList([
+    null, 'work', { ...work, workId: '../secret' }, { ...work, workId: 'a..b' }, { ...work, title: '  ' },
+    { ...work, confirmed: 'yes' }, { ...work, sourceUrl: 'javascript:alert(1)' }, { ...work, locator: 3 },
+    { ...work, workId: 'x'.repeat(201) }, pending,
+  ]), [pending])
+  for (const value of [undefined, null, {}, 'works']) assert.deepEqual(chartedWorkList(value), [])
+})
 
 test('a proof cites its library declarations at the revisions it was compiled with', () => {
   const revision = 'facf4a9e05012045054d727ea2b68b6ed734bfa9'

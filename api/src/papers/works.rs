@@ -1,4 +1,5 @@
 //! Public works group visible round receipts and ready problem sources at read time.
+use super::community::text_field;
 use super::*;
 use bson::Bson;
 use std::time::Duration;
@@ -21,7 +22,7 @@ pub(super) struct Detail {
 
 // Normalize the ready problem's direct references into rows with the same
 // keys as public round receipts. Never infer a work from a problem title.
-// verus-boundary f77f1bbf40457a83c00064f255090351d937f89a391607e3a096caf931bfd5fa Builds the MongoDB plan projecting work keys and original reference coordinates from ready problem records.
+// verus-boundary 8f2e433db827e69159a5ea08d0e9af85b7add98267a8c021dc95e5acb95fcf06 Builds the MongoDB plan projecting work keys and original reference coordinates from ready problem records.
 fn direct_rows(locale: &str, work: Option<&str>) -> Vec<Document> {
     let mut filter = problems::ready();
     if let Some(id) = work {
@@ -29,8 +30,6 @@ fn direct_rows(locale: &str, work: Option<&str>) -> Vec<Document> {
         // below checks the complete key.
         filter.insert("workSources.id", id.split('.').next().unwrap_or(id));
     }
-    let citation = format!("$ref.translations.{locale}.citation");
-    let locator = format!("$ref.translations.{locale}.locator");
     vec![
         doc! {"$match":filter},
         doc! {"$unwind":"$workSources"},
@@ -38,16 +37,16 @@ fn direct_rows(locale: &str, work: Option<&str>) -> Vec<Document> {
         doc! {"$project":{"_id":0,"kind":{"$literal":"problem"},"key":"$problemId",
         "work":{"$cond":["$workSources.confirmed","$workSources.id",{"$concat":["$workSources.id",".","$problemId"]}]},
         "confirmed":"$workSources.confirmed","citationKey":"$workSources.citationKey","url":"$workSources.url",
-        "label":{"$ifNull":[citation,"$ref.translations.en.citation","$ref.citation","$workSources.citationKey","$problemId"]},
+        "label":problems::work_reference_text(locale,"$ref","citation",["$workSources.citationKey".into(),"$problemId".into()]),
         "citationTerms":{"$concat":[{"$ifNull":["$ref.citation",""]}," ",{"$ifNull":["$ref.translations.en.citation",""]}," ",{"$ifNull":["$ref.translations.zh.citation",""]}]},
-        "locator":{"$ifNull":[locator,"$ref.translations.en.locator","$ref.locator", Bson::Null]},
+        "locator":problems::work_reference_text(locale,"$ref","locator",[Bson::Null]),
         "title":problems::translated(locale,"title","$title"),"status":{"$ifNull":["$publicEvidence.status","unknown"]}}},
     ]
 }
 
 // The proof lookup filters receipt targets against the authoritative ready
 // catalog. Only public rounds can supply edges and searchable titles here.
-// verus-boundary 2af4996b852cbe1c9769ed38a2a655dfa7f34a09faadd489901c6c2d05406cac Builds the public round pipeline with the shared visibility predicate and a ready problem lookup for each local receipt.
+// verus-boundary f69aedfc81f5939b1fdb6f6c3d24772e076fa320645e33f8df81bedeeb70b116 Builds the public round pipeline with the shared visibility predicate and a ready problem lookup for each local receipt.
 fn round_rows(locale: &str, work: Option<&str>) -> Vec<Document> {
     let mut filter = corrections::public_filter(&["changes-requested"]);
     if let Some(id) = work {
@@ -58,7 +57,11 @@ fn round_rows(locale: &str, work: Option<&str>) -> Vec<Document> {
     vec![
         doc! {"$match":filter},
         doc! {"$project":{"work":"$workSource.id","confirmed":"$workSource.confirmed","url":"$workSource.url","citationKey":"$workSource.citationKey",
-        "label":"$workSource.title","pointCount":1,"status":1,"entries":{"$concatArrays":[[{"kind":"round"}], {"$filter":{"input":{"$ifNull":["$planResults",[]]},"as":"r","cond":{"$and":[
+        "label":"$workSource.title","pointCount":1,"status":1,
+        "graph":{"owner":"$owner","decisionSlot":"$decisionSlot","edgeCounts":edge_counts_projection(),
+            "addressedCommentCount":addressed_count_projection()},
+        "charted":{"$isArray":"$planResults"},
+        "entries":{"$concatArrays":[[{"kind":"round"}], {"$filter":{"input":{"$ifNull":["$planResults",[]]},"as":"r","cond":{"$and":[
             {"$in":["$$r.kind",["create","local"]]}, {"$eq":[{"$type":"$$r.problemId"},"string"]}]}}}]}}},
         doc! {"$unwind":"$entries"},
         doc! {"$lookup":{"from":"proofProblems","let":{"target":{"$ifNull":["$entries.problemId",Bson::Null]}},"pipeline":[
@@ -67,13 +70,15 @@ fn round_rows(locale: &str, work: Option<&str>) -> Vec<Document> {
         doc! {"$match":{"$or":[{"entries.kind":"round"},{"visible.0":{"$exists":true}}]}},
         doc! {"$project":{"_id":0,"work":1,"confirmed":1,"url":1,"citationKey":1,"label":1,"pointCount":1,"locator":"$entries.locator",
         "kind":{"$cond":[{"$eq":["$entries.kind","round"]},"round","problem"]},
+        "graph":{"$cond":[{"$eq":["$entries.kind","round"]},"$graph","$$REMOVE"]},
+        "charted":{"$and":[{"$eq":["$entries.kind","round"]},"$charted"]},
         "key":{"$ifNull":["$entries.problemId",{"$toString":"$_id"}]},
         "status":{"$cond":[{"$eq":["$entries.kind","round"]},"$status",{"$ifNull":[{"$first":"$visible.status"},"unknown"]}]},
         "title":{"$ifNull":[{"$first":"$visible.title"},"$label"]}}},
     ]
 }
 
-// verus-boundary eb9e25c8df61e60460d2519463113b6d343edc78ce2ba20e87796c336c22bd59 Builds the MongoDB union, literal search and distinct work/entity grouping stages.
+// verus-boundary d974cb21359bdd033b502dd71547585cccc15482ee3150ecc3392602b6ccbce1 Builds the MongoDB union, literal search and distinct work/entity grouping stages.
 fn entities(locale: &str, id: Option<&str>, query: &str) -> Vec<Document> {
     let mut stages = direct_rows(locale, id);
     stages.push(doc! {"$unionWith":{"coll":"papers","pipeline":round_rows(locale,id)}});
@@ -92,24 +97,28 @@ fn entities(locale: &str, id: Option<&str>, query: &str) -> Vec<Document> {
         doc!{"$group":{"_id":{"work":"$work","kind":"$kind","key":"$key"},
             "label":{"$first":"$label"},"url":{"$first":"$url"},"locator":{"$first":"$locator"},
             "confirmed":{"$first":"$confirmed"},"title":{"$first":"$title"},"status":{"$first":"$status"},
-            "pointCount":{"$first":"$pointCount"},"matched":{"$max":"$matched"}}},
+            "pointCount":{"$first":"$pointCount"},"matched":{"$max":"$matched"},
+            "graph":{"$first":"$graph"},"charted":{"$max":"$charted"}}},
     ]);
     stages
 }
 
-// verus-boundary 696a9d0a02c6b383cbe96b96845d5208121639bcd4838ef91bbe117ddcd4b8a1 Encodes per-work MongoDB counters over the already deduplicated round and problem IDs.
+// verus-boundary e45fcbb6794b5d77a06fd7fedd9728682ad09ec12dce6dbcfe947aacbd908d74 Encodes per-work MongoDB counters over the already deduplicated round and problem IDs.
 fn summaries() -> Vec<Document> {
     let mut group = doc! {"_id":"$_id.work","roundCount":{"$sum":{"$cond":[{"$eq":["$_id.kind","round"]},1,0]}},
     "identityConfirmed":{"$max":"$confirmed"},"matched":{"$max":"$matched"},
     "title":{"$top":{"sortBy":{"_id.kind":-1,"_id.key":1},"output":"$label"}},
-    "sourceUrl":{"$top":{"sortBy":{"_id.kind":-1,"_id.key":1},"output":"$url"}}};
+    "sourceUrl":{"$top":{"sortBy":{"_id.kind":-1,"_id.key":1},"output":"$url"}},
+    "latest":{"$top":{"sortBy":{"_id.kind":-1,"_id.key":-1},
+        "output":{"$cond":[{"$eq":["$_id.kind","round"]},{"id":"$_id.key","graph":"$graph"},Bson::Null]}}},
+    "edgeCounts":{"$top":{"sortBy":{"charted":-1,"_id.key":-1},"output":"$graph.edgeCounts"}}};
     for state in ["proved", "unproved", "disproved", "unknown"] {
         group.insert(state,doc!{"$sum":{"$cond":[{"$and":[{"$eq":["$_id.kind","problem"]},{"$eq":["$status",state]}]},1,0]}});
     }
     vec![
         doc! {"$group":group},
         doc! {"$match":{"matched":true}},
-        doc! {"$project":{"_id":0,"id":"$_id","title":1,"sourceUrl":1,"identityConfirmed":1,"roundCount":1,
+        doc! {"$project":{"_id":0,"id":"$_id","title":1,"sourceUrl":1,"identityConfirmed":1,"roundCount":1,"latest":1,"edgeCounts":1,
         "problemCounts":{"unproved":"$unproved","proved":"$proved","disproved":"$disproved","unknown":"$unknown"}}},
     ]
 }
@@ -138,13 +147,18 @@ async fn collect(app: &App, stages: Vec<Document>) -> Result<Document> {
         .ok_or(DATA)
 }
 
-// verus-boundary c12590d3bd0ba1223da36f774cb46463353d1695ce73a871530d69173ff1086d Decodes MongoDB facet rows and invokes retain_page to derive a continuation cursor.
-fn rows(doc: &Document, field: &str, id: &str) -> Result<(Vec<Value>, Option<String>)> {
+// verus-boundary 93a936c7a4742147db2136acbfc6468e2d0ef2eeab8d9e2b25d29ce4d969cece Decodes MongoDB facet rows and invokes retain_page to derive a continuation cursor.
+fn rows(
+    doc: &Document,
+    field: &str,
+    id: &str,
+    decode: fn(&Document) -> Result<Value>,
+) -> Result<(Vec<Value>, Option<String>)> {
     let mut rows: Vec<Value> = doc
         .get_array(field)
         .map_err(|_| DATA)?
         .iter()
-        .map(|v| serde_json::to_value(v).map_err(|_| DATA))
+        .map(|v| decode(v.as_document().ok_or(DATA)?))
         .collect::<Result<_>>()?;
     let next = crate::pagination::retain_page(&mut rows, PAGE)
         .map(|idx| rows[idx][id].as_str().map(str::to_owned).ok_or(DATA))
@@ -152,10 +166,146 @@ fn rows(doc: &Document, field: &str, id: &str) -> Result<(Vec<Value>, Option<Str
     Ok((rows, next))
 }
 
+// verus-boundary 9eb947a89e7a4a7ea2eaab4da8723d990aa6735fde2026faf0c33f7631a6359a Encodes the public work fields and replaces internal round attribution with a pseudonym.
+fn work_summary(row: &Document) -> Result<Value> {
+    let mut public = row.clone();
+    let latest = public.remove("latest");
+    let mut value = plain_row(&public)?;
+    if let Some(Bson::Document(latest)) = latest {
+        value["latestRoundId"] = json!(text_field(&latest, "id")?);
+        add_round_graph(&mut value, latest.get_document("graph").map_err(|_| DATA)?)?;
+    }
+    value["edgeCounts"] = json!(projected_edge_counts(row)?.unwrap_or_default());
+    Ok(value)
+}
+
+// verus-boundary ba33f2b1e28a30decc8a08779ec6ad18ba27ac7fbc6ff5b8777b00a9f0ba6384 Encodes a public facet document that contains only response fields.
+fn plain_row(row: &Document) -> Result<Value> {
+    serde_json::to_value(row).map_err(|_| DATA)
+}
+
+// verus-boundary a3135548f695432dfe1d9a2681ee8a124521484d9a06f122dabc9725699b919c Removes the internal attribution document and encodes the public round summary.
+fn round_summary(row: &Document) -> Result<Value> {
+    let mut public = row.clone();
+    let graph = public.remove("graph").ok_or(DATA)?;
+    let mut value = plain_row(&public)?;
+    add_round_graph(&mut value, graph.as_document().ok_or(DATA)?)?;
+    Ok(value)
+}
+
+const TOPOLOGY_LIMIT: i32 = 200;
+
+// verus-boundary 9c3cc944467f3ecc49de3076bc84727d54a76c34b15bc991abca81948af51698 Queries the newest public round with an execution receipt and joins only ready problem targets in the bounded result.
+fn topology_lookup(locale: &str, work: &str) -> Document {
+    let mut eligible = corrections::public_filter(&["changes-requested"]);
+    eligible.extend(doc! {"workSource.id":work,"planResults":{"$type":"array"}});
+    doc! {"$lookup":{
+        "from":"papers",
+        "pipeline":[
+            {"$match":eligible},{"$sort":{"_id":-1}},{"$limit":1},
+            {"$project":{
+                "status":1,"decisionSlot":1,"owner":1,"supersedes":1,
+                "addressedCommentCount":addressed_count_projection(),
+                "planResults":{"$slice":[{"$filter":{"input":"$planResults","as":"receipt",
+                    "cond":{"$in":["$$receipt.kind",["create","local","external","derived"]]}}},TOPOLOGY_LIMIT]},
+                "points.locator":1,"points.locatorLabel":1,"points.form":1,"points.disposition.target":1,
+            }},
+            {"$lookup":{"from":"proofProblems","localField":"planResults.problemId","foreignField":"problemId",
+                "pipeline":[{"$match":problems::ready()},{"$project":{"_id":0,"problemId":1,
+                    "title":problems::translated(locale,"title","$title"),
+                    "status":{"$ifNull":["$publicEvidence.status","unknown"]}}}],
+                "as":"readyProblems"}},
+        ],
+        "as":"topology",
+    }}
+}
+
+// verus-boundary 1756c3d2ee749ad58958fcb476ae30b3f16975a532e4bede69b5a26e1dd117fe Joins BSON receipt and locator fields, then applies topology_problem_fields before encoding public node details.
+fn topology(row: &Document) -> Result<Value> {
+    let ready: BTreeMap<_, _> = row
+        .get_array("readyProblems")
+        .map_err(|_| DATA)?
+        .iter()
+        .filter_map(Bson::as_document)
+        .filter_map(|p| Some((p.get_str("problemId").ok()?, p)))
+        .collect();
+    let points: BTreeMap<_, _> = row
+        .get_array("points")
+        .into_iter()
+        .flatten()
+        .filter_map(Bson::as_document)
+        .enumerate()
+        .filter_map(|(index, p)| Some((p.get_str("locator").ok()?, (index, p))))
+        .collect();
+    let mut edges = Vec::new();
+    for entry in row.get_array("planResults").map_err(|_| DATA)? {
+        let receipt = entry.as_document().ok_or(DATA)?;
+        let locator = text_field(receipt, "locator")?;
+        let kind = text_field(receipt, "kind")?;
+        let point = points.get(locator).copied();
+        let form = point
+            .and_then(|(_, p)| p.get_str("form").ok())
+            .unwrap_or("other");
+        let mut edge = json!({"locator":locator,"form":form,"kind":kind});
+        if let Some((index, point)) = point {
+            if let Ok(label) = point.get_str("locatorLabel") {
+                edge["locatorLabel"] = json!(label);
+            } else {
+                reading_locator(&mut edge, &format!("#{}", index + 1));
+            }
+        }
+        let target = receipt.get_str("target").ok().or_else(|| {
+            let (_, point) = point?;
+            point
+                .get_document("disposition")
+                .ok()?
+                .get_str("target")
+                .ok()
+        });
+        let problem = receipt
+            .get_str("problemId")
+            .ok()
+            .and_then(|id| ready.get(id).copied());
+        let (show_problem, show_stage) = publication_policy::topology_problem_fields(
+            kind == "create",
+            kind == "local",
+            problem.is_some(),
+        );
+        if let Some(target) =
+            target.filter(|_| show_problem || matches!(kind, "external" | "derived"))
+        {
+            edge["target"] = json!(target);
+        }
+        if show_problem {
+            let problem = problem.ok_or(DATA)?;
+            edge["problemId"] = json!(text_field(problem, "problemId")?);
+            edge["problemTitle"] = json!(text_field(problem, "title")?);
+            edge["problemStatus"] = json!(text_field(problem, "status")?);
+        }
+        if show_stage {
+            if let Ok(stage) = receipt.get_str("publicationStage") {
+                edge["publicationStage"] = json!(stage);
+            }
+        }
+        edges.push(edge);
+    }
+    let mut value = json!({
+        "roundId":id(row)?,"status":text_field(row, "status")?,
+        "addressedCommentCount":addressed_comment_count(row),"edges":edges,
+    });
+    if let Some(contributor) = round_contributor(row) {
+        value["contributor"] = json!(contributor);
+    }
+    if let Ok(parent) = row.get_str("supersedes") {
+        value["supersedes"] = json!(parent);
+    }
+    Ok(value)
+}
+
 #[utoipa::path(get,path="/api/v1/paper-works",operation_id="listPaperWorks",
 params(("q"=Option<String>, Query),("locale"=Option<String>, Query),("cursor"=Option<String>, Query)),
 responses((status=200,description="Public works grouped by bibliographic identity. Returns works, total and nextCursor. Counts use distinct ready problem IDs and current public rounds.")))]
-// verus-boundary aaa0a388eae71cd0b0261544056ffe09e55238de0283eeb1c933a8fbf73d1743 Decodes public search parameters, executes the work aggregation and serializes its bounded page and total.
+// verus-boundary c57d96e41c8ba6c17d5730deb830fe9d50bfc1ecb38332baef98b44fdca099a3 Decodes public search parameters, executes the work aggregation and serializes its bounded page and total.
 pub(super) async fn list(
     State(app): State<App>,
     Query(query): Query<Browse>,
@@ -179,7 +329,7 @@ pub(super) async fn list(
         doc! {"$facet":{"works":page("id",query.cursor.as_deref()),"total":[{"$count":"n"}]}},
     );
     let result = collect(&app, stages).await?;
-    let (works, next) = rows(&result, "works", "id")?;
+    let (works, next) = rows(&result, "works", "id", work_summary)?;
     let total = result
         .get_array("total")
         .map_err(|_| DATA)?
@@ -194,7 +344,7 @@ pub(super) async fn list(
 #[utoipa::path(get,path="/api/v1/paper-works/{id}",operation_id="readPaperWork",
 params(("id"=String,Path),("locale"=Option<String>,Query),("status"=Option<String>,Query),("problemCursor"=Option<String>,Query),("roundCursor"=Option<String>,Query)),
 responses((status=200,description="A public work with independently pageable ready problems and submission rounds, located citations and current proof status."),(status=404,description="No visible source for this work.")))]
-// verus-boundary fae680fad9f214b1947085b9a32566bf1f9f04a192d3ace791d3f514787a217b Decodes the public work ID and filters, then serializes the work with independent problem and round cursors.
+// verus-boundary 1e198dfea2a854181d1bea38ef49d02b06f9cbe1fb4365cce98867b3d57a10f0 Decodes the public work ID and filters, then serializes the work with independent problem and round cursors.
 pub(super) async fn read(
     State(app): State<App>,
     Path(id): Path<String>,
@@ -218,20 +368,25 @@ pub(super) async fn read(
     problems.extend(page("problemId", q.problem_cursor.as_deref()));
     let mut rounds = vec![
         doc! {"$match":{"_id.kind":"round"}},
-        doc! {"$project":{"_id":0,"id":"$_id.key","title":1,"status":1,"pointCount":1}},
+        doc! {"$project":{"_id":0,"id":"$_id.key","title":1,"status":1,"pointCount":1,"graph":1}},
     ];
     rounds.extend(page("id", q.round_cursor.as_deref()));
     let mut stages = entities(locale, Some(&id), "");
     stages.push(doc! {"$facet":{"work":summaries(),"problems":problems,"rounds":rounds}});
+    stages.push(topology_lookup(locale, &id));
     let result = collect(&app, stages).await?;
     let work = result
         .get_array("work")
         .map_err(|_| DATA)?
         .first()
+        .and_then(Bson::as_document)
         .ok_or(MISSING)?;
-    let (problems, next_p) = rows(&result, "problems", "problemId")?;
-    let (rounds, next_r) = rows(&result, "rounds", "id")?;
-    Ok(Json(
-        json!({"work":work,"problems":problems,"rounds":rounds,"nextProblemCursor":next_p,"nextRoundCursor":next_r}),
-    ))
+    let (problems, next_p) = rows(&result, "problems", "problemId", plain_row)?;
+    let (rounds, next_r) = rows(&result, "rounds", "id", round_summary)?;
+    let mut value = json!({"work":work_summary(work)?,"problems":problems,"rounds":rounds,
+        "nextProblemCursor":next_p,"nextRoundCursor":next_r});
+    if let Some(round) = result.get_array("topology").map_err(|_| DATA)?.first() {
+        value["topology"] = topology(round.as_document().ok_or(DATA)?)?;
+    }
+    Ok(Json(value))
 }

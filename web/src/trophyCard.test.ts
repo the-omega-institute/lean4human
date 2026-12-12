@@ -3,11 +3,12 @@ import test from 'node:test'
 import type { ProofHonors } from './account.ts'
 import type { Literature } from './problems.ts'
 import {
-  buildAccountContributorSubject, buildCitationText, buildGitHubReadmeSnippet, buildTrophyCardModel,
+  buildAccountContributorSubject, buildCitationText, buildGitHubReadmeSnippet, buildPaperWorkTrophySubject, buildTrophyCardModel,
   buildTrophyFilename, buildVoluntaryXShareUrl, canonicalSiteUrl, resolveFirstSolutionCategoryLabel,
-  resolveProblemLiteratureOrigin, waitForCardFonts, wrapTrophyText,
+  resolveProblemLiteratureOrigin, shortPseudonym, wrapTrophyText,
   type ContributorTrophySubject, type ProblemTrophySubject,
 } from './trophyCard.ts'
+import { waitForCardFonts } from './trophyCardPng.ts'
 
 const problemId = 'L4H-20261202-120102-ABCD-EveryEvenIntegerAboveTwo'
 const proofSha = '0123456789abcdef0123456789abcdef01234567'
@@ -294,6 +295,79 @@ test('filenames use the short seal or ID and contain only safe ASCII', () => {
   assert.equal(buildTrophyFilename({ ...problem, problemId: '../题/<odd>\n:identifier' }), 'lean4human-odd-identifier.png')
   assert.equal(buildTrophyFilename({ ...contributor, githubId: '未知/../' }), 'lean4human-contributor-unknown.png')
   assert.match(buildTrophyFilename({ ...problem, problemId: 'x'.repeat(200) }), /^lean4human-x{100}\.png$/)
+})
+
+const workInput = {
+  locale: 'zh' as const, workId: 'arxiv.2401.01234', title: '  有限群表示的一个分类定理  ', identityConfirmed: false,
+  sourceUrl: 'https://arxiv.org/abs/2401.01234', edgeCounts: { create: 1, local: 3, external: 10, derived: 4 },
+  problemCounts: { proved: 2, disproved: 0, unproved: 1, unknown: 0 },
+  contributor: 'abc12345def6789090ef', addressedCommentCount: 2,
+  canonicalPath: '/zh/papers/works/arxiv.2401.01234', publicWork: true, includesPrivateReview: false,
+}
+
+test('work share subject requires a public work with charted content and no private review', () => {
+  const subject = buildPaperWorkTrophySubject(workInput)
+  assert.deepEqual(subject, {
+    kind: 'paper_work', locale: 'zh', workId: 'arxiv.2401.01234', title: '有限群表示的一个分类定理', identityConfirmed: false,
+    sourceUrl: 'https://arxiv.org/abs/2401.01234', edgeCounts: { create: 1, local: 3, external: 10, derived: 4 },
+    problemCounts: { proved: 2, disproved: 0, unproved: 1, unknown: 0 },
+    contributorPseudonym: 'abc12345def6789090ef', addressedCommentCount: 2,
+    canonicalUrl: 'https://lean4human.org/zh/papers/works/arxiv.2401.01234',
+  })
+  assert.equal(buildPaperWorkTrophySubject({ ...workInput, publicWork: false }), null)
+  assert.equal(buildPaperWorkTrophySubject({ ...workInput, includesPrivateReview: true }), null)
+  assert.equal(buildPaperWorkTrophySubject({ ...workInput, edgeCounts: null, problemCounts: null }), null)
+  assert.equal(buildPaperWorkTrophySubject({ ...workInput, title: '  ' }), null)
+  // Nodes alone are charted content; unsafe values fall back to nothing.
+  const nodesOnly = buildPaperWorkTrophySubject({
+    ...workInput, edgeCounts: { create: -1, local: 1.5 }, sourceUrl: 'javascript:alert(1)',
+    contributor: 'not a pseudonym', addressedCommentCount: 0,
+  })!
+  assert.deepEqual(nodesOnly.edgeCounts, { create: 0, local: 0, external: 0, derived: 0 })
+  assert.equal(nodesOnly.sourceUrl, null)
+  assert.equal('contributorPseudonym' in nodesOnly, false)
+  assert.equal('addressedCommentCount' in nodesOnly, false)
+})
+
+test('work card lists the four edge kinds, a pending source and the short curator seal', () => {
+  const subject = buildPaperWorkTrophySubject(workInput)!
+  const model = buildTrophyCardModel(subject)
+  assert.equal(model.brand, 'LEAN4HUMAN · VERIFIED KNOWLEDGE GRAPH')
+  assert.equal(model.titleMaxLines, 2)
+  assert.equal(model.content.kind, 'paper_work')
+  if (model.content.kind !== 'paper_work') return
+  assert.deepEqual(model.content.metrics.map(({ label, value }) => [label, value]),
+    [['外部定理锚定', '10'], ['主从推导边', '4'], ['站内节点连通', '3'], ['新辟命题节点', '1']])
+  assert.deepEqual(model.content.total, { label: '核定知识关系', value: '18' })
+  assert.equal(model.content.source.value, '出处待确认')
+  assert.deepEqual(model.content.nodes, { label: '命题节点', value: 'Lean 已证 2 · 待证 1' })
+  assert.deepEqual(model.content.curator, { label: '论文测绘代号', value: 'abc12345…90ef' })
+  assert.deepEqual(model.content.corrections, { label: '采纳公开纠错', value: '2' })
+
+  const english = buildTrophyCardModel({ ...subject, locale: 'en', identityConfirmed: true })
+  assert.equal(english.content.kind === 'paper_work' && english.content.source.value, 'Confirmed source')
+  assert.equal(shortPseudonym('abcdef12'), 'abcdef12')
+})
+
+test('work citation, README excerpt and X caption carry the edges and the permanent link', () => {
+  const subject = buildPaperWorkTrophySubject(workInput)!
+  assert.equal(buildCitationText(subject), [
+    'Lean4Human',
+    '有限群表示的一个分类定理 · WORK arxiv.2401.01234',
+    '出处 出处待确认 (https://arxiv.org/abs/2401.01234)',
+    '核定知识关系 18 (外部定理锚定 10 · 主从推导边 4 · 站内节点连通 3 · 新辟命题节点 1)',
+    '命题节点 Lean 已证 2 · 待证 1',
+    '论文测绘代号 abc12345…90ef · 采纳公开纠错 2',
+    'Lean4Human 记录本站为这篇作品核定的知识连边。论文结论请引用原文献。',
+    'https://lean4human.org/zh/papers/works/arxiv.2401.01234',
+  ].join('\n'))
+  const readme = buildGitHubReadmeSnippet(subject)
+  assert.match(readme, /^> \*\*Lean4Human\*\*\n>\n> 有限群表示的一个分类定理 · WORK arxiv\.2401\.01234  \n/)
+  assert.match(readme, /> <https:\/\/lean4human\.org\/zh\/papers\/works\/arxiv\.2401\.01234>$/)
+  const share = new URL(buildVoluntaryXShareUrl(subject))
+  assert.equal(share.searchParams.get('text'), 'Lean4Human · 有限群表示的一个分类定理 (出处待确认) · 核定知识关系 18')
+  assert.equal(share.searchParams.get('url'), 'https://lean4human.org/zh/papers/works/arxiv.2401.01234')
+  assert.equal(buildTrophyFilename(subject), 'lean4human-work-arxiv-2401-01234.png')
 })
 
 test('site links keep the selected HTTP origin and fall back to the canonical site', () => {

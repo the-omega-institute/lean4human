@@ -6,17 +6,23 @@ const text = z.string()
 const count = z.number().int().nonnegative()
 const optionalText = text.optional()
 const jsonObject = z.record(text, z.unknown())
+const pointForm = z.enum(['proved-in-source', 'conjecture', 'open-question', 'definition', 'other'])
 const disposition = z.object({
   kind: z.enum(dispositions), reason: text, searchEvidence: text, target: optionalText,
   publication: jsonObject.optional(), proposal: jsonObject.optional(),
 })
 const point = z.object({
   locator: text, locatorLabel: optionalText, unavailableTitles: z.array(text).optional(), quote: text, statement: text,
-  form: z.enum(['proved-in-source', 'conjecture', 'open-question', 'definition', 'other']),
+  form: pointForm,
   disposition: disposition.optional(),
   reviewMaterial: z.object({ manuscript: text, sourceDigest: text, lean: text, targetDigest: text }).optional(),
 })
-const summary = z.object({ id: text, title: text, status: text, pointCount: count })
+// Confirmed plan results by knowledge-edge kind. Older API replicas omit it.
+const edgeCounts = z.object({ create: count, local: count, external: count, derived: count })
+const summary = z.object({
+  id: text, title: text, status: text, pointCount: count,
+  edgeCounts: edgeCounts.optional(), contributor: optionalText, addressedCommentCount: count.optional(),
+})
 const planResult = z.object({
   locator: text, kind: z.enum(dispositions), draftId: optionalText, problemId: optionalText,
   target: optionalText, publicationStage: optionalText,
@@ -55,12 +61,27 @@ const sourceLink = z.url({ protocol: /^https?$/ }).nullable()
 const work = z.object({
   id: text, title: text, identityConfirmed: z.boolean(), sourceUrl: sourceLink, roundCount: count,
   problemCounts: z.record(z.enum(workProblemStatuses), count),
+  edgeCounts: edgeCounts.optional(), latestRoundId: optionalText, contributor: optionalText,
+  addressedCommentCount: count.optional(),
 })
 export const paperWorks = z.object({ works: z.array(work), total: count, nextCursor: text.nullable() })
+// One edge of the latest public round that has plan results. problemId and
+// problemStatus are present only for a public problem.
+const topologyEdge = z.object({
+  locator: text, locatorLabel: optionalText, form: pointForm,
+  kind: z.enum(['create', 'local', 'external', 'derived']),
+  target: optionalText, problemId: optionalText, problemTitle: optionalText,
+  problemStatus: z.enum(workProblemStatuses).optional(), publicationStage: optionalText,
+})
+const workTopology = z.object({
+  roundId: text, status: text, contributor: optionalText, supersedes: optionalText,
+  addressedCommentCount: count.optional(), edges: z.array(topologyEdge),
+})
 export const paperWorkDetail = z.object({
   work,
   problems: z.array(z.object({ problemId: text, title: text, status: z.enum(workProblemStatuses), locator: text.nullable(), sourceUrl: sourceLink })),
   rounds: z.array(summary), nextProblemCursor: text.nullable(), nextRoundCursor: text.nullable(),
+  topology: workTopology.optional(),
 })
 export const personalPaperList = paperList.extend({
   credits: z.number().int(), pendingLimit: count,
@@ -107,6 +128,12 @@ export type PaperListPage = z.infer<typeof paperList> & Partial<z.infer<typeof p
 export type PaperComment = z.infer<typeof paperComment>
 export type PaperVersion = z.infer<typeof version>
 export type ActivityPage = z.infer<typeof activityList>
+export type EdgeCounts = z.infer<typeof edgeCounts>
+export type PaperSummary = z.infer<typeof summary>
+export type PaperWork = z.infer<typeof work>
+export type PaperWorkDetail = z.infer<typeof paperWorkDetail>
+export type WorkTopology = z.infer<typeof workTopology>
+export type TopologyEdge = z.infer<typeof topologyEdge>
 export type StoredReport = z.infer<typeof report>
 type ReviewCounts = z.infer<typeof reviewCounts>
 type PaperHistoryRecord = z.infer<typeof history>

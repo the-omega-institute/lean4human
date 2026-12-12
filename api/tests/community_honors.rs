@@ -79,6 +79,50 @@ fn verified_honor_policies_cover_conflicting_forms_and_conservation() {
     }
 }
 
+#[test]
+fn graph_policy_keeps_cartography_and_limits_honor_evidence() {
+    use crate::catalog_policy::{
+        milestone_evidence_policy, MilestoneKind::*, MilestoneTargetKind::*,
+    };
+    use crate::publication_policy::{
+        edge_counts_summary, has_charted_knowledge_edges, round_pseudonym_visible,
+    };
+    assert_eq!(edge_counts_summary(0, 0, 10, 4), Some(14));
+    assert_eq!(edge_counts_summary(u64::MAX, 0, 0, 1), None);
+    assert!(has_charted_knowledge_edges(0, 0, 10, 4));
+    assert!(!has_charted_knowledge_edges(0, 0, 0, 0));
+    for context in [false, true] {
+        assert_eq!(round_pseudonym_visible(context), context);
+        for public in [false, true] {
+            for kind in [FirstIndependentReview, FirstConfirmedObjection] {
+                assert_eq!(
+                    milestone_evidence_policy(kind, context, public),
+                    (PaperActivity, context)
+                );
+            }
+            for kind in [FirstAcceptedPaper, FirstCreditedCorrection] {
+                let target = if context && public {
+                    PaperRound
+                } else {
+                    PaperActivity
+                };
+                assert_eq!(
+                    milestone_evidence_policy(kind, context, public),
+                    (target, context)
+                );
+            }
+            for kind in [
+                FirstVerifiedProof,
+                FirstAcceptedSolution,
+                FirstOpenResolution,
+                FirstFormalization,
+            ] {
+                assert_eq!(milestone_evidence_policy(kind, context, public).0, Problem);
+            }
+        }
+    }
+}
+
 #[tokio::test]
 async fn honors_http_boundaries_and_discovery() {
     let app = Application::new(defaults(), &settings()).await.unwrap();
@@ -146,6 +190,11 @@ async fn honors_http_boundaries_and_discovery() {
         "AccountHonors",
         "ProofHonors",
         "PaperHonors",
+        "PaperLatestEvidence",
+        "PaperEdgeCounts",
+        "HonorEvidenceRef",
+        "MilestoneTargetKind",
+        "ChartedWorkRef",
         "HonorRestriction",
         "HonorCategory",
         "MilestoneKind",
@@ -542,7 +591,13 @@ async fn private_honors_preserve_paper_balance_and_dated_receipt_privacy() {
     };
     let merged = DateTime::from_millis(15_000);
     let mut accepted = base(&key, "completed", "My completed paper");
-    accepted.extend(doc! {"credits":[&key], "milestones":[{"status":"verified","at":merged}]});
+    accepted.extend(
+        doc! {"credits":[&key], "milestones":[{"status":"verified","at":merged}],
+        "planResults":[{"kind":"external"},{"kind":"external"},{"kind":"derived"}]},
+    );
+    let accepted_id = accepted.get_object_id("_id").unwrap().to_hex();
+    let earlier_review_at = DateTime::from_millis(3000);
+    let mut review_id = None;
     let mut correction = base(&other, "returned", "Restricted correction title");
     correction.extend(doc! {"credits":[&key], "commentAuthors":[&key],
     "milestones":[{"status":"verified","at":DateTime::from_millis(1000)}]});
@@ -561,13 +616,19 @@ async fn private_honors_preserve_paper_balance_and_dated_receipt_privacy() {
             vote.insert("approved", value);
         }
         if !credit {
-            vote.insert("recordedAt", DateTime::from_millis(3000));
+            vote.insert("recordedAt", earlier_review_at);
+            review_id = Some(review.get_object_id("_id").unwrap().to_hex());
         }
         review.insert("votes", [vote]);
         if credit {
             review.insert("credits", [&key]);
         }
         if status == "changes-requested" && credit && approved == Some(false) {
+            review.insert("reviewProtocol", "findings-v1");
+            review.insert("findings", [
+                doc! {"id":"confirmed-finding", "status":"confirmed","locator":"Theorem 3","raisedBy":&key,
+                    "claim":"Review claim","evidence":"Review evidence"}
+            ]);
             review.insert(
                 "milestones",
                 [doc! {"status":"changes-requested", "at":merged}],
@@ -605,6 +666,10 @@ async fn private_honors_preserve_paper_balance_and_dated_receipt_privacy() {
         json!({"submittedRounds":1,"acceptedRounds":1,"creditedCorrections":1,
         "independentReviews":5,"confirmedObjections":1,"activeAssignments":1,
         "nextAssignmentExpiresAt":expires.try_to_rfc3339_string().unwrap(),
+        "chartedEdges":{"create":0,"local":0,"external":2,"derived":1},
+        "latestEvidence":{"targetKind":"paper_activity","roundId":unbound["milestones"].as_array().unwrap()
+            .iter().find(|r| r["kind"] == "first_confirmed_objection").unwrap()["evidence"]["targetId"],
+            "role":"objector","title":"Confidential review title","locator":"Theorem 3","at":"1970-01-01T00:00:15Z"},
         "credits":5,"pendingLimit":1,"restriction":{"status":"downgraded","reason":"Review quality",
             "until":expires.try_to_rfc3339_string().unwrap()},"activeCases":1,"openAppeals":1})
     );
@@ -621,7 +686,7 @@ async fn private_honors_preserve_paper_balance_and_dated_receipt_privacy() {
         .as_array()
         .unwrap()
         .iter()
-        .find(|r| r["review"]["confirmedObjection"] == true)
+        .find(|r| r["review"]["findings"][0]["status"] == "confirmed")
         .unwrap();
     let confirmed_id = ObjectId::parse_str(confirmed["id"].as_str().unwrap()).unwrap();
     db.collection::<Document>("papers").update_one(doc! {"_id":confirmed_id},
@@ -644,7 +709,10 @@ async fn private_honors_preserve_paper_balance_and_dated_receipt_privacy() {
         .find(|r| r["id"] == confirmed["id"])
         .unwrap();
     assert_eq!(archived_review["status"], "superseded");
-    assert_eq!(archived_review["review"]["confirmedObjection"], true);
+    assert_eq!(
+        archived_review["review"]["findings"][0]["status"],
+        "confirmed"
+    );
     let balance_only = activity["papers"]
         .as_array()
         .unwrap()
@@ -653,7 +721,6 @@ async fn private_honors_preserve_paper_balance_and_dated_receipt_privacy() {
         .unwrap();
     assert_eq!(balance_only["balanceOnly"], true);
     assert!(balance_only.get("title").is_none());
-    assert!(!unbound.to_string().contains("Confidential review title"));
     assert!(!unbound.to_string().contains("Restricted correction title"));
     assert!(!unbound.to_string().contains("Private review content"));
 
@@ -673,44 +740,89 @@ async fn private_honors_preserve_paper_balance_and_dated_receipt_privacy() {
     );
     let milestones = linked["milestones"].as_array().unwrap();
     assert_eq!(milestones.len(), 8);
-    for (kind, visibility, at) in [
+    for (kind, visibility, at, target_kind, target_id) in [
         (
             "first_verified_proof",
             "public_named",
             Some("1970-01-01T00:00:04Z"),
+            "problem",
+            FORMAL,
         ),
         (
             "first_accepted_solution",
             "public_named",
             Some("1970-01-01T00:00:04Z"),
+            "problem",
+            FORMAL,
         ),
         (
             "first_open_resolution",
             "public_named",
             Some("1970-01-01T00:00:04Z"),
+            "problem",
+            OPEN,
         ),
         (
             "first_formalization",
             "public_named",
             Some("1970-01-01T00:00:04Z"),
+            "problem",
+            FORMAL,
         ),
         (
             "first_accepted_paper",
             "public_pseudonymous",
             Some("1970-01-01T00:00:15Z"),
+            "paper_round",
+            &accepted_id,
         ),
-        ("first_credited_correction", "public_pseudonymous", None),
-        ("first_independent_review", "private_only", None),
+        (
+            "first_credited_correction",
+            "public_pseudonymous",
+            None,
+            "paper_activity",
+            &correction_oid,
+        ),
+        (
+            "first_independent_review",
+            "private_only",
+            None,
+            "paper_activity",
+            review_id.as_deref().unwrap(),
+        ),
         (
             "first_confirmed_objection",
             "private_only",
             Some("1970-01-01T00:00:15Z"),
+            "paper_activity",
+            confirmed["id"].as_str().unwrap(),
         ),
     ] {
-        assert!(
-            milestones.contains(&json!({"kind":kind,"visibility":visibility,"at":at})),
-            "{kind}: {milestones:?}"
-        );
+        let milestone = milestones.iter().find(|r| r["kind"] == kind).unwrap();
+        assert_eq!(milestone["visibility"], visibility);
+        assert_eq!(milestone["at"], json!(at));
+        let evidence = &milestone["evidence"];
+        assert_eq!(evidence["targetKind"], target_kind);
+        assert_eq!(evidence["targetId"], target_id);
+        if target_kind == "problem" {
+            assert_eq!(evidence["proofSha"], "b".repeat(40));
+            assert!(evidence["pullRequestNumber"].is_string());
+            assert_eq!(
+                evidence["verdict"],
+                if target_id == OPEN {
+                    "disproved"
+                } else {
+                    "proved"
+                }
+            );
+        }
+        if kind == "first_credited_correction" {
+            assert!(evidence.get("title").is_none());
+            assert!(evidence.get("locator").is_none());
+        }
+        if kind == "first_confirmed_objection" {
+            assert_eq!(evidence["locator"], "Theorem 3");
+        }
     }
     let contributions = expect(
         &app,
@@ -729,6 +841,83 @@ async fn private_honors_preserve_paper_balance_and_dated_receipt_privacy() {
     assert_eq!(contributions[1]["category"], "open-resolution");
     assert_eq!(contributions[1]["problemTitle"], "Proof problem");
     assert_eq!(contributions[2]["category"], "uncategorized");
+    db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn problem_charted_works_link_to_confirmed_and_provisional_catalog_keys() {
+    let (env, db) = mongo_fixture().await;
+    let (mut problem, _) = proof_pair(1, 4, OPEN, "42", &[], "proved");
+    let arxiv = "https://arxiv.org/abs/2612.00333";
+    let provisional = "https://journal.example/article/provisional";
+    problem.extend(doc! {
+        "statement":"True","source":"","assumptions":"","leanStatement":"True",
+        "tags":[{"category":"source","key":"research-paper"}],
+        "references":[
+            {"role":"open-as-of","url":arxiv,"citation":"Confirmed paper","locator":"p. 3",
+                "translations":{"zh":{"citation":"已确认论文","locator":"第 3 页"}}},
+            {"role":"open-as-of","url":arxiv,"citation":"Duplicate source","locator":"p. 7"},
+            {"role":"open-as-of","url":provisional,"citation":"Original citation",
+                "translations":{"en":{"citation":"English citation","locator":"Lemma 4"}}},
+        ],
+    });
+    db.collection::<Document>("proofProblems")
+        .insert_one(problem)
+        .await
+        .unwrap();
+    let app = Application::new(defaults(), &env).await.unwrap();
+    let anon = HeaderMap::new();
+    let list = expect(
+        &app,
+        M::GET,
+        "/api/v1/paper-works?locale=zh",
+        &anon,
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(list["total"], 2);
+    let detail = expect(
+        &app,
+        M::GET,
+        &format!("/api/v1/problems/{OPEN}?locale=zh"),
+        &anon,
+        Value::Null,
+        200,
+    )
+    .await;
+    let charted = detail["chartedWorks"].as_array().unwrap();
+    assert_eq!(charted.len(), 2);
+    assert_eq!(charted[0]["title"], "已确认论文");
+    assert_eq!(charted[0]["locator"], "第 3 页");
+    assert_eq!(charted[0]["sourceUrl"], arxiv);
+    assert_eq!(charted[0]["confirmed"], true);
+    assert_eq!(charted[1]["title"], "English citation");
+    assert_eq!(charted[1]["locator"], "Lemma 4");
+    assert_eq!(charted[1]["sourceUrl"], provisional);
+    assert_eq!(charted[1]["confirmed"], false);
+    assert!(charted[1]["workId"]
+        .as_str()
+        .unwrap()
+        .ends_with(&format!(".{OPEN}")));
+    for reference in charted {
+        let work_id = reference["workId"].as_str().unwrap();
+        let result = expect(
+            &app,
+            M::GET,
+            &format!("/api/v1/paper-works/{work_id}?locale=zh"),
+            &anon,
+            Value::Null,
+            200,
+        )
+        .await;
+        assert_eq!(result["work"]["id"], work_id);
+        assert_eq!(result["problems"][0]["problemId"], OPEN);
+        assert_eq!(result["work"]["roundCount"], 0);
+        assert!(result["work"].get("latestRoundId").is_none());
+        assert!(result.get("topology").is_none());
+    }
     db.drop().await.unwrap();
 }
 

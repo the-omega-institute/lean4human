@@ -1,0 +1,60 @@
+/* Knowledge-edge breakdown: a four-segment bar and its sentence, or kind pills. */
+.edge-breakdown {
+  display: grid;
+  gap: .4rem;
+  min-width: 0;
+}
+
+.edge-bar {
+  display: flex;
+  gap: 2px;
+  height: 6px;
+  overflow: hidden;
+  border-radius: 1px;
+  background: var(--line);
+}
+
+.edge-bar > span {
+  flex-basis: 0;
+  min-width: 4px;
+}
+
+.edge-summary {
+  color: var(--muted);
+  font-size: .86rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.edge-bar > span { background: var(--edge); }
+
+.edge-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .35rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.edge-pills > li {
+  display: inline-flex;
+  align-items: center;
+  gap: .4rem;
+  padding: .18rem .55rem;
+  border: 1px solid color-mix(in srgb, var(--edge) 45%, var(--line));
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--edge) 8%, var(--panel));
+  color: var(--fg);
+  font-size: .8rem;
+  line-height: 1.35;
+  white-space: nowrap;
+}
+
+.edge-pills > li::before {
+  content: "";
+  flex: none;
+  width: .5rem;
+  height: .5rem;
+  background: var(--edge);
+}

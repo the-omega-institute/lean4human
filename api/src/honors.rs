@@ -1,7 +1,9 @@
 use super::*;
 use crate::{
     auth::VerifiedBrowserSession,
-    catalog_policy::{self as policy, HonorCategory, MilestoneKind, MilestoneVisibility},
+    catalog_policy::{
+        self as policy, HonorCategory, MilestoneKind, MilestoneTargetKind, MilestoneVisibility,
+    },
     contributions::BINDING_CHANGED,
     papers::activity::PaperHonors,
     proofs::ProofHonorsTotals,
@@ -45,11 +47,34 @@ pub(crate) struct HonorMilestone {
     visibility: MilestoneVisibility,
     #[schema(format = DateTime)]
     at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    evidence: Option<HonorEvidenceRef>,
+}
+
+#[derive(Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct HonorEvidenceRef {
+    pub(crate) target_kind: MilestoneTargetKind,
+    pub(crate) target_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) pull_request_number: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) proof_sha: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) verdict: Option<proofs::ProofVerdict>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) locator: Option<String>,
 }
 
 impl HonorMilestone {
-    // verus-boundary 905a4e91cb1a4136db785ba22213ab3f3568f802960189a52057995ce9d61a7d Encode the BSON timestamp in RFC 3339 and attach the visibility returned by milestone_visibility.
-    pub(crate) fn new(kind: MilestoneKind, at: Option<DateTime>) -> Result<Self> {
+    // verus-boundary eca99fc2dd03bbc42f0b18a040e53488beee6265b59c2f76c3b1bc7dd52e37c3 Encode the BSON timestamp in RFC 3339 and attach the visibility returned by milestone_visibility.
+    pub(crate) fn new(
+        kind: MilestoneKind,
+        at: Option<DateTime>,
+        evidence: Option<HonorEvidenceRef>,
+    ) -> Result<Self> {
         Ok(Self {
             kind,
             visibility: policy::milestone_visibility(kind),
@@ -57,6 +82,7 @@ impl HonorMilestone {
                 .map(|value| value.try_to_rfc3339_string())
                 .transpose()
                 .map_err(|_| BAD_DATA)?,
+            evidence,
         })
     }
 }
@@ -68,7 +94,7 @@ pub(crate) struct AccountHonors {
     milestones: Vec<HonorMilestone>,
 }
 
-// verus-boundary d6301eacce30102b92ba93a4f25b25723b2fc0c06422e9dc147232e76a201cdc Read the shared contributor index and project receipts, dated milestones and totals into the account response.
+// verus-boundary aae122b400e1200b75e4692996237cdfcd8bfb5b7ac1c5a84c10d316e2f5f43d Read the shared contributor index and project receipts, dated milestones and totals into the account response.
 pub(super) async fn proof_honors(
     app: &App,
     github_id: &str,
@@ -96,35 +122,48 @@ pub(super) async fn proof_honors(
             verdict: receipt.record.verdict,
             verified_at: proofs::verified_at(receipt.id),
         });
-    let first_in = |category| {
+    let first_work = |category: Option<HonorCategory>| {
         index
             .works
             .iter()
-            .rev()
-            .find(|work| Some(work.classification.category) == category)
-            .map(|work| work.receipt.id.timestamp())
+            .filter(|work| category.is_none() || Some(work.classification.category) == category)
+            .min_by_key(|work| work.receipt.id)
+            .map(|work| (work.receipt.as_ref(), Some(work.problem_id.as_str())))
     };
+    let first_verified = index
+        .receipts
+        .iter()
+        .min_by_key(|row| row.id)
+        .map(|row| (row.as_ref(), row.problem_id.as_deref()));
     let mut milestones = Vec::new();
-    for (kind, at) in [
-        (
-            FirstVerifiedProof,
-            index.receipts.iter().map(|row| row.id.timestamp()).min(),
-        ),
-        (
-            FirstAcceptedSolution,
-            index.works.last().map(|row| row.receipt.id.timestamp()),
-        ),
+    for (kind, first) in [
+        (FirstVerifiedProof, first_verified),
+        (FirstAcceptedSolution, first_work(None)),
         (
             FirstOpenResolution,
-            first_in(Some(HonorCategory::OpenResolution)),
+            first_work(Some(HonorCategory::OpenResolution)),
         ),
         (
             FirstFormalization,
-            first_in(Some(HonorCategory::Formalization)),
+            first_work(Some(HonorCategory::Formalization)),
         ),
     ] {
-        if let Some(at) = at {
-            milestones.push(HonorMilestone::new(kind, Some(at))?);
+        if let Some((receipt, problem_id)) = first {
+            let (target_kind, _) = policy::milestone_evidence_policy(kind, true, true);
+            let evidence = problem_id.map(|id| HonorEvidenceRef {
+                target_kind,
+                target_id: id.to_owned(),
+                title: None,
+                pull_request_number: Some(receipt.pull_request_number().to_owned()),
+                proof_sha: Some(receipt.record.proof_sha.clone()),
+                verdict: Some(receipt.record.verdict),
+                locator: None,
+            });
+            milestones.push(HonorMilestone::new(
+                kind,
+                Some(receipt.id.timestamp()),
+                evidence,
+            )?);
         }
     }
     Ok((

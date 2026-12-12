@@ -13,6 +13,10 @@ import zh from './messages/zh/papers.json'
 import { commentList, ownerActions, paperComment, paperDetail, paperRequest, personalPaperList, versionList } from './papers'
 import type { Paper, PaperComment, PaperListPage, PaperVersion } from './papers'
 import { paperHref, type PaperRoute } from './paperRoutes'
+import { ShareHonorBar } from './ShareHonorBar'
+import { buildPaperWorkTrophySubject } from './trophyCard'
+import { WorkKnowledgeGraph } from './WorkKnowledgeGraph'
+import { countGraphItems, itemsFromPaper } from './workKnowledgeGraphModel'
 
 type Copy = typeof en & Record<string, string>
 const catalogs: Record<string, Copy> = { en, zh }
@@ -183,6 +187,26 @@ function PublicRoundRecords({ kind, paper, copy, locale, commentId }: {
   </section>
 }
 
+// Rounds past review whose public receipts may be shared as a cartography card.
+const shareStatuses = new Set(['verified', 'materializing', 'completed'])
+
+// The round's executed receipts as a knowledge graph, and on the public view of a
+// reviewed round the share bar for its cartography card.
+function RoundGraph({ paper, locale, copy, mine }: { paper: Paper; locale: Locale; copy: Copy; mine: boolean }) {
+  const items = itemsFromPaper(paper.points, paper.planResults)
+  if (!items.length) return null
+  const share = !mine && shareStatuses.has(paper.status) ? buildPaperWorkTrophySubject({
+    locale, workId: paper.id, title: paper.title, identityConfirmed: Boolean(paper.paperIdentity),
+    sourceUrl: paper.paperIdentity ?? paper.sourceUrl, edgeCounts: paper.edgeCounts ?? countGraphItems(items),
+    contributor: paper.contributor, addressedCommentCount: paper.addressedComments?.length,
+    canonicalPath: paperHref(locale, { id: paper.id }), publicWork: true, includesPrivateReview: false,
+  }) : null
+  return <>
+    <WorkKnowledgeGraph items={items} title={paper.title} locale={locale} copy={copy} sourceNote={copy.graphFromRound} />
+    {share && <ShareHonorBar variant="featured" subject={share} />}
+  </>
+}
+
 function Detail({ locale, subject, id, route, copy, hash }: {
   locale: Locale; subject: string | null; id: string; route: PaperRoute; copy: Copy; hash: string
 }) {
@@ -265,6 +289,7 @@ function Detail({ locale, subject, id, route, copy, hash }: {
           {actions?.withdraw && subject && <button className="secondary-button" disabled={withdrawing} onClick={withdraw}>{copy.withdraw}</button>}
         </div>
       </PaperProgress>
+      <RoundGraph paper={paper} locale={locale} copy={copy} mine={mine} />
       <PaperHistory paper={paper} locale={locale} copy={copy} corrections={paper.canComment &&
         <PublicRoundRecords key={paper.id + refresh + 'comments' + (commentId ?? '')} kind="comments" commentId={commentId} paper={paper} copy={copy} locale={locale} />
       } />

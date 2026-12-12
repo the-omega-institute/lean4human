@@ -106,6 +106,26 @@
 .honors-privacy { display: flex; align-items: flex-start; gap: 8px; color: var(--muted); font-size: .8125rem; max-width: 80ch; }
 .honors-privacy svg { flex: none; margin-top: 2px; color: var(--positive); }
 .honors-cta { display: inline-flex; align-items: center; gap: 6px; min-height: 36px; margin-top: 6px; font-weight: 600; }
+.honors-paper-credit { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 0; color: var(--muted); font-size: .75rem; }
+.honors-paper-curator code { color: var(--fg); }
+.honors-paper-corrections { color: var(--text-accent); }
+.honors-paper-open { display: inline-flex; align-items: center; gap: 4px; justify-self: start; min-height: 32px; color: var(--text-accent); font-size: .8125rem; font-weight: 600; }
+.honors-paper-open:hover, .honors-paper-title:hover { text-decoration: underline; text-underline-offset: .18em; }
+
+/* Two pillars: first proofs on proposition nodes and charted paper works. */
+.honors-pillar-filter { display: flex; flex-wrap: wrap; gap: 6px; margin-block: 28px 4px; }
+.honors-pillar-filter button {
+  min-height: 40px; padding: 6px 14px; border: 1px solid var(--line); border-radius: 2px;
+  background: var(--panel); color: var(--muted); font: 600 .875rem/1.2 var(--font); cursor: pointer;
+}
+.honors-pillar-filter button[aria-pressed='true'] { border-color: var(--gold-border); background: var(--gold-soft); color: var(--text-accent); }
+.honors-pillar-filter button:focus-visible { outline: 2px solid var(--text-accent); outline-offset: 2px; }
+.honors-pillar { min-width: 0; padding-top: 22px; }
+.honors-pillar[hidden] { display: none; }
+.honors-pillars[data-pillar='all'] .honors-pillar + .honors-pillar { margin-top: 30px; border-top: 1px solid var(--gold-border); }
+.honors-pillar-head { display: grid; gap: 6px; max-width: 80ch; }
+.honors-pillar-head h2 { margin: 0; color: var(--text-accent); font-family: var(--heading-font); font-size: 1.3rem; letter-spacing: var(--heading-tracking); }
+.honors-pillar-head p { margin: 0; color: var(--muted); font-size: .875rem; line-height: 1.6; }
 .leaderboard-time {
   display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 18px;
   padding-block: 10px; border-top: 1px solid var(--line); color: var(--muted); font-size: .8125rem;
@@ -152,7 +172,7 @@
   .ledger-breakdown-inline { display: block; }
 }
 @media (pointer: coarse) {
-  .leaderboard-participate a, .leaderboard-evidence, .honors-cta { min-height: 44px; }
+  .leaderboard-participate a, .leaderboard-evidence, .honors-cta, .honors-paper-open, .honors-pillar-filter button { min-height: 44px; }
   .leaderboard-participate a { display: inline-flex; align-items: center; }
   .honors-spotlight-meta a, .leaderboard tbody th > .contributor-link { display: inline-flex; align-items: center; min-height: 44px; }
 }

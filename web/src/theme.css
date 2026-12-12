@@ -84,6 +84,11 @@
   --reticle: color-mix(in srgb, #e7c278 46%, var(--line));
   --positive: #6cd4a0;
   --danger: #f59384;
+  /* The four knowledge-edge kinds; the share card uses the same values. */
+  --edge-create: #e7c278;
+  --edge-local: #6cd4a0;
+  --edge-external: #80b9fa;
+  --edge-derived: #c79a52;
   --art: 40;
   --font: 'Inter Variable', 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans SC', 'Microsoft YaHei', system-ui, sans-serif;
   --heading-font: 'Inter Tight Variable', var(--font);
@@ -93,6 +98,11 @@
   --heading-tracking: -.015em;
   --display-tracking: -.025em;
 }
+/* Any element tagged with an edge kind takes that kind's colour as --edge. */
+[data-edge="create"] { --edge: var(--edge-create); }
+[data-edge="local"] { --edge: var(--edge-local); }
+[data-edge="external"] { --edge: var(--edge-external); }
+[data-edge="derived"] { --edge: var(--edge-derived); }
 :root:lang(zh) {
   --label-tracking: .06em;
   --heading-tracking: 0;

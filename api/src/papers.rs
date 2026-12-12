@@ -335,7 +335,82 @@ fn summary(row: &Document) -> Result<Value> {
         "status":row.get_str("status").map_err(|_|DATA)?, "pointCount":row.get_i32("pointCount").map_err(|_|DATA)?}),
     )
 }
-// verus-boundary 8a819bf592cfda0a7d1e7c156c72ab6a627c140a087ad1201bbf5b3177943bfa Reads the BSON title and existing paper identifier or URL for the public summary.
+
+#[derive(Clone, Copy, Default, Deserialize, Serialize, ToSchema)]
+pub(crate) struct PaperEdgeCounts {
+    create: u64,
+    local: u64,
+    external: u64,
+    derived: u64,
+}
+
+// verus-boundary 713557ab8c713af62b3e467b8b96b19b5e7804fddc7ffeb788c51d9aa1a49e3d Builds MongoDB counters over the stored disposition kinds; missing receipts stay absent.
+fn edge_counts_projection() -> Document {
+    let counts: Document = ["create", "local", "external", "derived"]
+        .into_iter()
+        .map(|kind| {
+            (
+                kind.to_owned(),
+                bson::Bson::Document(doc! {"$size":{"$filter":{
+                    "input":"$planResults","as":"receipt","cond":{"$eq":["$$receipt.kind",kind]}
+                }}}),
+            )
+        })
+        .collect();
+    doc! {"$cond":[{"$isArray":"$planResults"},counts,"$$REMOVE"]}
+}
+
+// verus-boundary 9cd34f7d645f6b8ebd44bc7c2cd6cba9dab5ca55bdd8f249c1b4be9bc061b162 Counts the stored correction links without returning their identifiers.
+fn addressed_count_projection() -> Document {
+    doc! {"$cond":[{"$isArray":"$addressedComments"},{"$size":"$addressedComments"},0]}
+}
+
+// verus-boundary 4d2401f12e4b1cb971c6bb113562013c0dfed6de7d351e2a5e5493e5b02e00b6 Decodes the four MongoDB counters and checks their verified sum before exposing them.
+fn projected_edge_counts(row: &Document) -> Result<Option<PaperEdgeCounts>> {
+    let Ok(counts) = row.get_document("edgeCounts") else {
+        return Ok(None);
+    };
+    let counts: PaperEdgeCounts =
+        bson::deserialize_from_document(counts.clone()).map_err(|_| DATA)?;
+    let PaperEdgeCounts {
+        create,
+        local,
+        external,
+        derived,
+    } = counts;
+    if publication_policy::has_charted_knowledge_edges(create, local, external, derived) {
+        publication_policy::edge_counts_summary(create, local, external, derived).ok_or(DATA)?;
+    }
+    Ok(Some(counts))
+}
+
+// verus-boundary fa54fac0161fe8430047d1da20f41d60a5b5afe48ea832bbdaeced9748724b2b Decodes the verified decision-slot fact and returns only the round's pseudonym.
+fn round_contributor(row: &Document) -> Option<String> {
+    publication_policy::round_pseudonym_visible(row.contains_key("decisionSlot"))
+        .then(|| row.get_str("owner").ok().map(corrections::contributor))
+        .flatten()
+}
+
+// verus-boundary 94e964a9ac091afef15baa56a78d8bd062e4222278082e509b46a66daa6e7e17 Decodes the correction count emitted by the MongoDB size expression.
+fn addressed_comment_count(row: &Document) -> u64 {
+    row.get_i32("addressedCommentCount").unwrap_or(0) as u64
+}
+
+// verus-boundary a2f6a70cbf8745b5e7b0310c5728e39152712e2ee93f7f18a5b671932ea81eb5 Writes only public graph summary fields to the response JSON.
+fn add_round_graph(data: &mut Value, row: &Document) -> Result<()> {
+    if let Some(counts) = projected_edge_counts(row)? {
+        data["edgeCounts"] = json!(counts);
+    }
+    if let Some(contributor) = round_contributor(row) {
+        data["contributor"] = json!(contributor);
+    }
+    let addressed = addressed_comment_count(row);
+    if addressed > 0 {
+        data["addressedCommentCount"] = json!(addressed);
+    }
+    Ok(())
+}
+// verus-boundary ff19ccdfd05b444ffa88f52220e2df6efbd944690221287ba08a4bb1debd8a78 Reads the BSON title and existing paper identifier or URL for the public summary.
 fn reading_summary(row: &Document) -> Result<Value> {
     let mut data = summary(row)?;
     let fallback = row
@@ -346,6 +421,7 @@ fn reading_summary(row: &Document) -> Result<Value> {
         .map(|url| url.to_string())
         .unwrap_or(id(row)?);
     reading_field(&mut data, "title", &fallback);
+    add_round_graph(&mut data, row)?;
     Ok(data)
 }
 
@@ -573,9 +649,11 @@ struct PublicPaperQuery {
     include_counts: bool,
 }
 
-// verus-boundary 37c6acc45064cc86eb1c8fca3eeb87ec51efa635770fc2f7f2b83f6830f77c1a Encodes the common MongoDB projection for public and personal round summary rows.
+// verus-boundary 70aa6b913ea0194b6a254fe984e03de64b35368a5d4b3ccd525a1f5dee914454 Encodes the common MongoDB projection for public and personal round summary rows.
 fn summary_projection() -> Document {
-    doc! {"title":1,"status":1,"pointCount":1,"paperIdentity":1,"sourceUrl":1}
+    doc! {"title":1,"status":1,"pointCount":1,"paperIdentity":1,"sourceUrl":1,
+    "decisionSlot":1,"owner":1,"edgeCounts":edge_counts_projection(),
+    "addressedCommentCount":addressed_count_projection()}
 }
 
 // verus-boundary 67afca32172744524aff7d67e8c7c2259aecf94603d65fcddc56d7c35158af9a Encodes paginated MongoDB summaries and the continuation ID selected by retain_page.

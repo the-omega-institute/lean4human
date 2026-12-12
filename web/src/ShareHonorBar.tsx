@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState } from 'react'
 import { Check, ClipboardCopy, Download, FileCode2, LoaderCircle, Quote, Share2 } from 'lucide-react'
 import { messages } from './messages'
 import {
-  buildCitationText, buildGitHubReadmeSnippet, buildTrophyFilename, buildVoluntaryXShareUrl, exportTrophyCardPng,
+  buildCitationText, buildGitHubReadmeSnippet, buildTrophyFilename, buildVoluntaryXShareUrl,
   type TrophySubject,
 } from './trophyCard'
 import './shareHonor.css'
@@ -36,6 +36,7 @@ function saveBlob(blob: Blob, filename: string) {
 // it neither downloads nor overwrites the new subject's status or manual copy field.
 export function ShareHonorBar({ subject, variant = 'featured' }: { subject: TrophySubject; variant?: 'featured' | 'compact' }) {
   const copy = messages(subject.locale, 'leaderboard')
+  const work = subject.kind === 'paper_work'
   const headingId = useId()
   const citation = buildCitationText(subject)
   const readme = buildGitHubReadmeSnippet(subject)
@@ -80,6 +81,7 @@ export function ShareHonorBar({ subject, variant = 'featured' }: { subject: Trop
     busy.current = true
     setExporting(true)
     try {
+      const { exportTrophyCardPng } = await import('./trophyCardPng')
       const blob = await exportTrophyCardPng(subject)
       if (!current(runGen, runKey)) return
       saveBlob(blob, buildTrophyFilename(subject))
@@ -121,7 +123,7 @@ export function ShareHonorBar({ subject, variant = 'featured' }: { subject: Trop
   return <div className="share-honor" data-variant={variant} role="group" aria-labelledby={headingId}>
     <div className="share-honor-heading">
       <p id={headingId} className="share-honor-title engraved-label"><Share2 size={13} aria-hidden="true" />{copy.shareTitle}</p>
-      {variant === 'featured' && <p className="share-honor-note">{copy.shareNote}</p>}
+      {variant === 'featured' && <p className="share-honor-note">{work ? copy.shareWorkNote : copy.shareNote}</p>}
     </div>
     <div className="share-honor-actions">
       {/* aria-disabled, not disabled: a disabled button would drop keyboard focus to the page body. */}
@@ -129,7 +131,7 @@ export function ShareHonorBar({ subject, variant = 'featured' }: { subject: Trop
         aria-disabled={exporting || undefined} aria-busy={exporting}>
         {exporting ? <LoaderCircle className="share-honor-spinner" size={15} aria-hidden="true" />
           : copied('downloaded') ?? <Download size={15} aria-hidden="true" />}
-        {exporting ? copy.shareDownloading : copy.shareDownload}
+        {exporting ? copy.shareDownloading : work ? copy.shareWorkDownload : copy.shareDownload}
       </button>
       <button type="button" className="secondary-button" onClick={() => void copyText(citation, 'citation', 'manualCitation')}>
         {copied('citation') ?? <Quote size={15} aria-hidden="true" />}{copy.shareCitation}

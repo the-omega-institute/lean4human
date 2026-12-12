@@ -1,10 +1,11 @@
-import { problemAction } from './browserPolicy.ts'
+import { problemAction, solutionHistoryRole } from './browserPolicy.ts'
 import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import {
   ArrowLeft, ArrowRight, ArrowUpRight, BookOpen, Check, ChevronDown,
-  Award, Code2, FileSearch, GitCommitHorizontal, ListFilter, Search, SlidersHorizontal, X,
+  Award, BadgeCheck, Code2, FileSearch, GitCommitHorizontal, ListFilter, Orbit, Search, SlidersHorizontal, X,
 } from 'lucide-react'
+import { paperHref } from './paperRoutes'
 import { MathText } from './MathText'
 import { SkillInvocation } from './SkillInvocation'
 import { messages } from './messages'
@@ -362,6 +363,24 @@ function ProblemArticle({ identifier, locale, contribute, account }: {
             </li>)}
           </ol>}
         </section>}
+        {problem.chartedWorks && problem.chartedWorks.length > 0 && <section className="problem-charted" aria-labelledby="charted-works">
+          <h2 id="charted-works" tabIndex={-1}><Orbit size={19} aria-hidden="true" />{t.chartedWorksTitle}</h2>
+          <p>{t.chartedWorksIntro}</p>
+          <ul className="problem-charted-list" role="list">
+            {problem.chartedWorks.map(work => <li key={work.workId}>
+              <a className="catalog-text-link problem-charted-title" href={paperHref(locale, { directory: { view: 'work', workId: work.workId } })}>
+                {work.title}<ArrowRight size={14} aria-hidden="true" />
+              </a>
+              <span className="problem-charted-meta">
+                {work.locator && <span translate="no">{work.locator}</span>}
+                {!work.confirmed && <span className="problem-charted-pending">{t.chartedWorkUnconfirmed}</span>}
+                {work.sourceUrl && <a className="catalog-text-link" href={work.sourceUrl} target="_blank" rel="noopener noreferrer">
+                  {t.chartedWorkSource}<ArrowUpRight size={14} aria-hidden="true" />
+                </a>}
+              </span>
+            </li>)}
+          </ul>
+        </section>}
       </div>
       <aside className="problem-sidebar">
         {plaque}
@@ -508,9 +527,12 @@ function ProofHistory({ locale, problem, disproof = false }: { locale: Locale; p
     <h2 id={disproof ? 'disproofs' : 'proofs'} tabIndex={-1}>{disproof ? t.disproofHistory : t.history}</h2>
     <a className="catalog-text-link evidence-return" href="#statement">{t.backToStatement}</a>
     {proofs.length === 0 ? <p>{t.evidenceEmpty}</p> : <ul className="problem-history">
-      {proofs.map(proof => <li key={proof.proofSha}>
-        {proof.proofSha === problem.inscription?.proofSha && <span className="evidence-founding">
-          <Award size={13} aria-hidden="true" />{t.foundingInscription}
+      {proofs.map(proof => {
+        const role = solutionHistoryRole(Boolean(problem.inscription?.proofSha), proof.proofSha === problem.inscription?.proofSha)
+        return <li key={proof.proofSha} data-role={role}>
+        {role !== 'unsettled' && <span className="evidence-role" data-role={role}>
+          {role === 'first' ? <Award size={13} aria-hidden="true" /> : <BadgeCheck size={13} aria-hidden="true" />}
+          {role === 'first' ? t.historyRoleFirst : t.historyRoleFollowup}
         </span>}
         {proof.pullRequestUrl && <div className="evidence-pr">
           <a className="catalog-text-link" href={proof.pullRequestUrl}>
@@ -532,7 +554,8 @@ function ProofHistory({ locale, problem, disproof = false }: { locale: Locale; p
           {t.run}{proof.runId && ' ' + proof.runId}{proof.runAttempt && ' · ' + t.attempt.replace('{number}', String(proof.runAttempt))}
           <ArrowUpRight size={14} aria-hidden="true" />
         </a>}
-      </li>)}
+      </li>
+      })}
     </ul>}
     {failed && <p role="alert">{t.unavailable}</p>}
     {cursor && <button className="catalog-more" onClick={() => void more()} disabled={loading}>

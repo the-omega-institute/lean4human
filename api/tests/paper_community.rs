@@ -2389,6 +2389,187 @@ async fn governance_policy_audits_concurrent_edits_and_freezes_each_case() {
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
+async fn knowledge_graph_uses_latest_public_receipts_and_only_ready_nodes() {
+    let (app, _keys) = fixture().await;
+    let rounds = crate::papers::collection(&app).await.unwrap();
+    let problems = app
+        .public_problems
+        .evidence_collection(&app.store)
+        .await
+        .unwrap();
+    let ready = "L4H-20261211-145831-AE70-ReadyNode";
+    let unready = "L4H-20261211-145831-AE71-UnreadyNode";
+    problems.insert_many([
+        doc! {"problemId":ready,"title":"Ready node","translations":{"zh":{"title":"已就绪节点"}},
+            "stage":"ready","publicEvidence":{"status":"disproved","version":1_i64}},
+        doc! {"problemId":unready,"title":"Unready node","stage":"draft"},
+    ]).await.unwrap();
+    let pure = ObjectId::new();
+    let mixed = ObjectId::new();
+    let pending = ObjectId::new();
+    let subject = "raw-nyxid-subject-never-public";
+    let owner_key = auth::sha256(&json!(["https://issuer.test", subject]).to_string());
+    let owner = owner_key.as_str();
+    let expected_contributor = auth::sha256(&format!("paper-public-contributor/{owner}"));
+    let identity = "https://arxiv.org/abs/2612.10003";
+    let pure_edges: Vec<_> = (0..14).map(|i| {
+        let locator = format!("Point {i}");
+        if i < 10 {
+            doc! {"kind":"external","locator":locator,"target":format!("https://example.org/theorem/{i}")}
+        } else {
+            doc! {"kind":"derived","locator":locator,"target":"Point 0"}
+        }
+    }).collect();
+    let mut mixed_edges = vec![
+        doc! {"kind":"create","locator":"Ready","problemId":ready,"publicationStage":"ready"},
+        doc! {"kind":"create","locator":"Draft","problemId":unready,"publicationStage":"draft"},
+        doc! {"kind":"local","locator":"Link","problemId":ready},
+        doc! {"kind":"external","locator":"Anchor","target":"https://example.org/theorem"},
+        doc! {"kind":"derived","locator":"Derived"},
+    ];
+    mixed_edges.extend(pure_edges.iter().take(10).cloned());
+    rounds.insert_many([
+        doc! {"_id":pure,"paperIdentity":identity,"title":"Pure cartography","status":"completed",
+            "pointCount":14,"owner":owner,"planResults":pure_edges},
+        doc! {"_id":mixed,"paperIdentity":identity,"title":"Mixed cartography","status":"materializing",
+            "pointCount":15,"decisionSlot":"mixed-decision","owner":owner,"supersedes":pure.to_hex(),
+            "addressedComments":[ObjectId::new().to_hex()],
+            "points":[{"locator":"Ready","locatorLabel":"Lemma 1","form":"conjecture"},
+                {"locator":"Draft","form":"open-question"},
+                {"locator":"Link","form":"proved-in-source","disposition":{"target":ready}},
+                {"locator":"Derived","form":"definition","disposition":{"target":"Ready"}}],
+            "planResults":mixed_edges},
+    ]).await.unwrap();
+    let anon = HeaderMap::new();
+    let browse = "/api/v1/paper-works?q=2612.10003";
+    let pure_counts = json!({"create":0,"local":0,"external":10,"derived":4});
+    let mixed_counts = json!({"create":2,"local":1,"external":11,"derived":1});
+    let public = expect(
+        &app,
+        M::GET,
+        "/api/v1/papers?includeCounts=true",
+        &anon,
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(public["papers"][0]["edgeCounts"], mixed_counts);
+    assert_eq!(public["papers"][0]["contributor"], expected_contributor);
+    assert_eq!(public["papers"][0]["addressedCommentCount"], 1);
+    assert_eq!(public["papers"][1]["edgeCounts"], pure_counts);
+    assert!(public["papers"][1].get("contributor").is_none());
+    let mine = expect(&app, M::GET, MINE, &agent(subject), Value::Null, 200).await;
+    assert_eq!(mine["papers"], public["papers"]);
+    let listed = expect(&app, M::GET, browse, &anon, Value::Null, 200).await;
+    let work = &listed["works"][0];
+    let work_id = work["id"].as_str().unwrap();
+    let detail_url = format!("/api/v1/paper-works/{work_id}?locale=zh");
+    assert_eq!(work["edgeCounts"], mixed_counts);
+    assert_eq!(work["latestRoundId"], mixed.to_hex());
+    assert_eq!(work["contributor"], expected_contributor);
+    assert_eq!(work["addressedCommentCount"], 1);
+    let details = expect(&app, M::GET, &detail_url, &anon, Value::Null, 200).await;
+    assert_eq!(details["work"], *work);
+    let graph = &details["topology"];
+    assert_eq!(graph["roundId"], mixed.to_hex());
+    assert_eq!(graph["contributor"], expected_contributor);
+    assert_eq!(graph["status"], "materializing");
+    assert_eq!(graph["supersedes"], pure.to_hex());
+    assert_eq!(graph["addressedCommentCount"], 1);
+    let edges = graph["edges"].as_array().unwrap();
+    assert_eq!(edges.len(), 15);
+    assert_eq!(
+        edges[0],
+        json!({"locator":"Ready","locatorLabel":"Lemma 1","form":"conjecture",
+        "kind":"create","problemId":ready,"problemTitle":"已就绪节点","problemStatus":"disproved"})
+    );
+    assert_eq!(
+        edges[1],
+        json!({"locator":"Draft","form":"open-question","kind":"create","publicationStage":"draft"})
+    );
+    assert_eq!(edges[2]["problemId"], ready);
+    assert_eq!(edges[2]["target"], ready);
+    assert_eq!(edges[3]["target"], "https://example.org/theorem");
+    assert_eq!(edges[4]["target"], "Ready");
+    assert_eq!(details["rounds"][0]["edgeCounts"], pure_counts);
+    assert_eq!(details["rounds"][1]["edgeCounts"], mixed_counts);
+    assert_eq!(details["rounds"][1]["contributor"], expected_contributor);
+    assert_eq!(details["rounds"][1]["addressedCommentCount"], 1);
+    for response in [&public, &mine, &listed, &details] {
+        let response = response.to_string();
+        assert!(!response.contains(owner));
+        assert!(!response.contains(subject));
+        assert!(!response.contains("\"owner\""));
+        assert!(!response.contains(unready));
+    }
+    rounds
+        .update_one(doc! {"_id":mixed}, doc! {"$set":{"status":"withdrawn"}})
+        .await
+        .unwrap();
+    let listed = expect(&app, M::GET, browse, &anon, Value::Null, 200).await;
+    assert_eq!(listed["works"][0]["edgeCounts"], pure_counts);
+    assert_eq!(listed["works"][0]["latestRoundId"], pure.to_hex());
+    assert!(listed["works"][0].get("contributor").is_none());
+    let fallback = expect(&app, M::GET, &detail_url, &anon, Value::Null, 200).await;
+    assert_eq!(fallback["work"]["edgeCounts"], pure_counts);
+    assert_eq!(fallback["topology"]["roundId"], pure.to_hex());
+    assert_eq!(fallback["topology"]["edges"].as_array().unwrap().len(), 14);
+    assert_eq!(fallback["topology"]["edges"][13]["target"], "Point 0");
+    assert!(fallback["topology"].get("contributor").is_none());
+    assert_eq!(fallback["rounds"].as_array().unwrap().len(), 1);
+    rounds.insert_one(doc! {"_id":pending,"paperIdentity":identity,"title":"Later draft","status":"pending",
+        "pointCount":0,"owner":owner,"workSource":{"id":work_id,"title":"Later draft","confirmed":true}})
+        .await.unwrap();
+    let pending_detail = expect(&app, M::GET, &detail_url, &anon, Value::Null, 200).await;
+    assert_eq!(pending_detail["work"]["latestRoundId"], pending.to_hex());
+    assert_eq!(pending_detail["work"]["edgeCounts"], pure_counts);
+    assert_eq!(pending_detail["topology"]["roundId"], pure.to_hex());
+    assert!(pending_detail["rounds"][1].get("edgeCounts").is_none());
+    let public = expect(&app, M::GET, "/api/v1/papers", &anon, Value::Null, 200).await;
+    assert!(public["papers"][0].get("edgeCounts").is_none());
+    assert_eq!(public["papers"][1]["edgeCounts"], pure_counts);
+    assert_eq!(public["papers"].as_array().unwrap().len(), 2);
+    rounds
+        .update_one(doc! {"_id":pure}, doc! {"$set":{"status":"returned"}})
+        .await
+        .unwrap();
+    let uncharted = expect(&app, M::GET, &detail_url, &anon, Value::Null, 200).await;
+    assert!(uncharted.get("topology").is_none());
+    assert_eq!(uncharted["work"]["roundCount"], 1);
+    assert_eq!(
+        uncharted["work"]["edgeCounts"],
+        json!({"create":0,"local":0,"external":0,"derived":0})
+    );
+    let many_edges = (0..203)
+        .map(|index| {
+            doc! {"kind":"derived","locator":format!("Derived {index}"),"target":"Principal result"}
+        })
+        .collect::<Vec<_>>();
+    rounds
+        .update_one(
+            doc! {"_id":pending},
+            doc! {"$set":{"status":"completed","planResults":many_edges}},
+        )
+        .await
+        .unwrap();
+    let bounded = expect(&app, M::GET, &detail_url, &anon, Value::Null, 200).await;
+    assert_eq!(bounded["work"]["edgeCounts"]["derived"], 203);
+    assert_eq!(bounded["topology"]["edges"].as_array().unwrap().len(), 200);
+    assert_eq!(bounded["topology"]["edges"][199]["locator"], "Derived 199");
+    rounds
+        .update_one(doc! {"_id":pending}, doc! {"$set":{"status":"returned"}})
+        .await
+        .unwrap();
+    assert_eq!(
+        expect(&app, M::GET, browse, &anon, Value::Null, 200).await["total"],
+        0
+    );
+    expect(&app, M::GET, &detail_url, &anon, Value::Null, 404).await;
+    app.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
 async fn paper_works_group_sources_receipts_and_recheck_visibility() {
     let settings = mongo_settings();
     let app = Application::new(defaults(), &settings).await.unwrap();

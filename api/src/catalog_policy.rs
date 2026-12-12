@@ -475,6 +475,55 @@ pub fn milestone_visibility(kind: MilestoneKind) -> MilestoneVisibility {
     }
 }
 
+#[derive(Clone, Copy)]
+#[cfg_attr(
+    not(verus_keep_ghost),
+    derive(Debug, Eq, PartialEq, serde::Serialize, utoipa::ToSchema)
+)]
+#[cfg_attr(not(verus_keep_ghost), serde(rename_all = "snake_case"))]
+pub enum MilestoneTargetKind {
+    Problem,
+    PaperRound,
+    PaperActivity,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(evidence => ensures
+    (kind matches MilestoneKind::FirstIndependentReview || kind matches MilestoneKind::FirstConfirmedObjection)
+        ==> evidence.0 matches MilestoneTargetKind::PaperActivity,
+    (kind matches MilestoneKind::FirstVerifiedProof || kind matches MilestoneKind::FirstAcceptedSolution
+        || kind matches MilestoneKind::FirstOpenResolution || kind matches MilestoneKind::FirstFormalization)
+        ==> evidence.0 matches MilestoneTargetKind::Problem,
+    (kind matches MilestoneKind::FirstAcceptedPaper || kind matches MilestoneKind::FirstCreditedCorrection)
+        ==> (if round_public && has_context { evidence.0 matches MilestoneTargetKind::PaperRound }
+             else { evidence.0 matches MilestoneTargetKind::PaperActivity }),
+    !(evidence.0 matches MilestoneTargetKind::Problem) ==> evidence.1 == has_context,
+))]
+pub fn milestone_evidence_policy(
+    kind: MilestoneKind,
+    has_context: bool,
+    round_public: bool,
+) -> (MilestoneTargetKind, bool) {
+    use MilestoneTargetKind::*;
+    match milestone_visibility(kind) {
+        MilestoneVisibility::PublicNamed => (Problem, true),
+        MilestoneVisibility::PublicPseudonymous if round_public && has_context => {
+            (PaperRound, true)
+        }
+        _ => (PaperActivity, has_context),
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(key => ensures
+    key == if confirmed { confirmed_id } else { provisional_id },
+))]
+pub(crate) fn charted_work_id<T>(confirmed: bool, confirmed_id: T, provisional_id: T) -> T {
+    if confirmed {
+        confirmed_id
+    } else {
+        provisional_id
+    }
+}
+
 #[cfg(verus_keep_ghost)]
 verus! {
     fn catalog_witnesses() {
