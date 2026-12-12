@@ -34,6 +34,10 @@ const AUDIT: &str = "lean/preparation/proposition/audit.json";
 const CHECKER: &str = "37a30f9844354f84a03ea53e59afca8da5f730cf";
 const WORKFLOW: &str = ".github/workflows/paper-proof.yml";
 pub(crate) const PUBLISHER: &str = ".github/workflows/paper-publish.yml";
+const NAMED_CHECKER: &str = crate::provisioning::NAMED_ANSWER_CHECKER;
+const NAMED_TARGET: &str = "import Mathlib\n-- mathesis-named-answer-v1: Nat.succ\n\n\
+    def wishpool_answer_type : Type := Nat\n\
+    def wishpool_answer_spec : wishpool_answer_type → Prop := fun n => n = 0\n";
 pub(crate) const STATEMENT: &str = "For every natural number n, n + 0 = n.";
 pub(crate) const LEAN: &str =
     "import Mathlib.Data.Nat.Basic\r\n\r\ndef wishpool_target_prop : Prop := ∀ n : Nat, n + 0 = n";
@@ -85,6 +89,8 @@ pub(crate) struct TargetMock {
     overwrite_branch: bool,
     published: bool,
     pub(crate) invalid_asset: bool,
+    named_answer: bool,
+    missing_elaboration_guard: bool,
     substituted_file: Option<&'static str>,
     ci_recheck_requests: usize,
     environment_contents_gets: usize,
@@ -136,6 +142,14 @@ pub(crate) struct TargetMock {
 }
 
 impl TargetMock {
+    fn checker(&self) -> &'static str {
+        if self.named_answer {
+            NAMED_CHECKER
+        } else {
+            CHECKER
+        }
+    }
+
     pub(super) fn branch_readback(&mut self) -> (&'static str, &'static str, Duration) {
         if self.mutations == self.readback_after_mutation {
             if let Some(head) = self.readback_heads.pop_front() {
@@ -342,7 +356,7 @@ impl TargetMock {
     fn release_assets(&self) -> [Vec<u8>; 2] {
         let name = &self.repository.name;
         let elaboration = json!({
-            "schema":"mathesis.target-elaboration.v1", "closed_prop_guard":true,
+            "schema":"mathesis.target-elaboration.v1", "closed_prop_guard":!self.missing_elaboration_guard,
             "environment":registry(TEMPLATE)["environment"],
             "environment_files":{
                 "lake-manifest.json":hash("lake-manifest.json"),
@@ -355,7 +369,7 @@ impl TargetMock {
         .into_bytes();
         let admission = json!({
             "schema":"mathesis.paper-elaboration-evidence.v1","repository":format!("lean4human/{name}"),
-            "revision":ADMITTED,"harness_revision":CHECKER,"elaboration_sha256":hash(&elaboration),
+            "revision":ADMITTED,"harness_revision":self.checker(),"elaboration_sha256":hash(&elaboration),
             "execution":{"run_id":501,"run_attempt":2,"workflow_id":17,"artifact_digest":format!("sha256:{}",hash("original artifact")),
                 "run_url":format!("https://github.com/lean4human/{name}/actions/runs/501")},
         }).to_string().into_bytes();
@@ -387,6 +401,7 @@ impl TargetMock {
     fn initial_workspace_text(&self, path: &str) -> Option<String> {
         if path == REGISTRY {
             let mut initial = registry(TEMPLATE);
+            initial["harness_revision"] = json!(self.checker());
             if self.nonempty_initial {
                 initial["targets"][ID] = json!({"state":"preparing"});
             }
@@ -423,13 +438,21 @@ impl TargetMock {
                 .or_else(|| self.rebound.get(file))
                 .cloned(),
             (FILEMAP, _) => self.current_filemap().map(<[u8]>::to_vec),
+            (_, ADMITTED) if self.substituted_file == Some(file) => Some(b"changed".to_vec()),
+            (WORKFLOW, ADMITTED | BACKFILLED | REVIEW_ADVANCED | CORRECTED_REGISTRY)
+                if self.named_answer =>
+            {
+                Some(include_bytes!("fixtures/mathesis/named-answer-paper-proof.yml").to_vec())
+            }
             (WORKFLOW, ADMITTED | BACKFILLED | REVIEW_ADVANCED | CORRECTED_REGISTRY) => {
                 Some(include_bytes!("fixtures/mathesis/staged-paper-proof.yml").to_vec())
+            }
+            (PUBLISHER, ADMITTED) if self.named_answer => {
+                Some(include_bytes!("fixtures/mathesis/named-answer-paper-publish.yml").to_vec())
             }
             (PUBLISHER, ADMITTED) => {
                 Some(include_bytes!("fixtures/mathesis/staged-paper-publish.yml").to_vec())
             }
-            (_, ADMITTED) if self.substituted_file == Some(file) => Some(b"changed".to_vec()),
             (_, ADMITTED) if file.starts_with("lean/environment/") => Some(
                 file.strip_prefix("lean/environment/")
                     .unwrap()
@@ -785,8 +808,9 @@ impl TargetMock {
                 expected_paths
             );
             if self.head() == INITIAL_COMMIT {
-                let expected_registry =
-                    serde_json::to_string_pretty(&self::registry(&repo)).unwrap() + "\n";
+                let mut expected_registry = registry(&repo);
+                expected_registry["harness_revision"] = json!(self.checker());
+                let expected_registry = serde_json::to_string_pretty(&expected_registry).unwrap() + "\n";
                 let expected_root = format!("repository: \"{repo}\"\ndev_branch: \"main\"\n");
                 let expected_engineering = format!("dev_branch: main\nrepository: {repo}\n");
                 for (entry, name, bytes) in [
@@ -1427,6 +1451,94 @@ async fn reviewed_publication_recovers_branch_and_merge_and_verifies_the_candida
     );
     drop(mock);
     assert_eq!(fixture.saved().await.get_str("stage").unwrap(), "ready");
+    fixture.finish(1).await;
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn named_answer_admission_pins_target_workflows_and_elaboration() {
+    let fixture = Fixture::new(Mock::default()).await;
+    save_frozen_registration(&fixture).await;
+    fixture.collection.update_one(
+        doc! {"_id":fixture.id},
+        doc! {"$set":{
+            "frozen.leanStatement": NAMED_TARGET,
+            "frozen.leanInputKind": "file",
+            "frozen.targetRegistration.registration.kind": "open-question",
+        }},
+    ).await.unwrap();
+    fixture.mock.lock().await.target.named_answer = true;
+    fixture.service().resume(fixture.id).await.unwrap();
+    fixture.assert_waiting_target().await;
+
+    let review = {
+        let mut mock = fixture.mock.lock().await;
+        let target = &mut mock.target;
+        target.admit(NAMED_TARGET, STATEMENT);
+        let proposal = serde_json::from_slice(&target.admitted[PROPOSAL]).unwrap();
+        let audit = serde_json::from_slice(&target.admitted[AUDIT]).unwrap();
+        target.admitted.clear();
+        crate::publishing::SourceReview {
+            reviewer_subject: "reviewer".into(),
+            replacement_attestation: None,
+            submission_digest: hash("named-answer-review"),
+            reviewer: "test-audit-operation".into(),
+            source_revision: BOUND.into(),
+            target_digest: hash(NAMED_TARGET),
+            proposal,
+            audit,
+        }
+    };
+    fixture.collection.update_one(
+        doc! {"_id":fixture.id},
+        doc! {"$set":{
+            "sourceReview":mongodb::bson::serialize_to_document(&review).unwrap(),
+        }},
+    ).await.unwrap();
+    fixture.service().resume(fixture.id).await.unwrap();
+    fixture.assert_waiting_target().await;
+    {
+        let mut mock = fixture.mock.lock().await;
+        assert!(mock.target.review_pull);
+        mock.target.review_check_complete = true;
+    }
+    fixture.service().resume(fixture.id).await.unwrap();
+    fixture.assert_waiting_target().await;
+    {
+        let mut mock = fixture.mock.lock().await;
+        assert_eq!(mock.target.head(), ADMITTED);
+        mock.target.publish_elaboration();
+    }
+
+    for (file, expected) in [
+        (TARGET, FailureCode::TargetPropositionMismatch),
+        (WORKFLOW, FailureCode::TargetAdmissionConflict),
+        (PUBLISHER, FailureCode::TargetAdmissionConflict),
+    ] {
+        fixture.mock.lock().await.target.substituted_file = Some(file);
+        let status = fixture.service().resume(fixture.id).await.unwrap();
+        assert_eq!(failure(&status), expected, "{file}");
+        assert!(!fixture.saved().await.contains_key("target"));
+    }
+    {
+        let mut mock = fixture.mock.lock().await;
+        mock.target.substituted_file = None;
+        mock.target.missing_elaboration_guard = true;
+    }
+    let status = fixture.service().resume(fixture.id).await.unwrap();
+    assert_eq!(failure(&status), FailureCode::TargetAdmissionConflict);
+    assert!(!fixture.saved().await.contains_key("target"));
+
+    fixture.mock.lock().await.target.missing_elaboration_guard = false;
+    let status = fixture.service().resume(fixture.id).await.unwrap();
+    assert!(status.error.is_none(), "{:?}", status.error);
+    let saved = fixture.saved().await;
+    assert_eq!(saved.get_str("stage").unwrap(), "ready");
+    let target = saved.get_document("target").unwrap();
+    assert_eq!(target.get_str("baselineSha").unwrap(), ADMITTED);
+    assert_eq!(target.get_str("digest").unwrap(), hash(NAMED_TARGET));
+    assert_eq!(target.get_i64("elaborationRunId"), Ok(501));
+    assert_eq!(target.get_i64("elaborationRunAttempt"), Ok(2));
     fixture.finish(1).await;
 }
 

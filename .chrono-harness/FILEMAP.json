@@ -164,6 +164,8 @@
     {"path": "api/tests/fixtures/mathesis/staged-paper-proof.yml", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:api"}, {"kind": "test-execution", "to": "test:api-tests"}]},
     {"path": "api/tests/fixtures/mathesis/review-paper-publish.yml", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:api"}, {"kind": "test-execution", "to": "test:api-tests"}]},
     {"path": "api/tests/fixtures/mathesis/staged-paper-publish.yml", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:api"}, {"kind": "test-execution", "to": "test:api-tests"}]},
+    {"path": "api/tests/fixtures/mathesis/named-answer-paper-proof.yml", "owner": "api-tests", "surface": "test", "cost": "unmeasured", "edges": [{"kind": "test-execution", "to": "test:api-tests"}]},
+    {"path": "api/tests/fixtures/mathesis/named-answer-paper-publish.yml", "owner": "api-tests", "surface": "test", "cost": "unmeasured", "edges": [{"kind": "test-execution", "to": "test:api-tests"}]},
     {"path": "api/tests/fixtures/mathesis/sorting-target.lean", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "test-execution", "to": "test:api-tests"}]},
     {"path": "api/tests/fixtures/dimitrov-product-source.txt", "owner": "api-tests", "surface": "test", "cost": "unmeasured", "edges": [{"kind": "test-execution", "to": "test:api-tests"}]},
     {"path": "api/tests/fixtures/paper-review-pilot.json", "owner": "api-tests", "surface": "test", "cost": "unmeasured", "edges": [{"kind": "test-execution", "to": "test:api-tests"}]},

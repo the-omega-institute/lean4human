@@ -489,7 +489,7 @@ impl Attempt<'_> {
             .map_err(|error| policy::registry_read_reason(error.proof_read_reason().unwrap_or("")))
     }
 
-    // verus-boundary 8143dd87edb13b007f20d30e0b10f79e786d683cc3e0bede05ef32297816cb07 Loads the original GitHub artifact, frozen target, workflow, pull and named solution bytes and builds a BSON citation after verification.
+    // verus-boundary a4ad68f08d359df42db20c9d4c7437619503b18df158e8ac2a5ce3084c614b62 Loads the original GitHub artifact, workflow and pull, reads frozen target bytes for named-answer policies, and builds a BSON citation after verification.
     async fn verify_receipt(
         &self,
         app: &App,
@@ -547,9 +547,15 @@ impl Attempt<'_> {
             return Ok((citation, bytes));
         }
         let (bytes, parsed) = decode_artifact(bytes, read_proof_entries).await?;
-        let target = self.frozen_target(access).await?;
+        let target = if paper_policy(&registry.harness_revision)
+            .is_some_and(|policy| policy.supports_named_answer)
+        {
+            Some(self.frozen_target(access).await?)
+        } else {
+            None
+        };
         let (evidence, verdict, named_solution) =
-            check_archive(self, run, pull, registry, &target, parsed)?;
+            check_archive(self, run, pull, registry, target.as_deref(), parsed)?;
         let number = evidence.identity.pull_request;
         artifacts.check_name(artifact, number, self.attempt, run.topic_workflow())?;
         let (topic, created_at) = if run.topic_workflow() {
@@ -2964,13 +2970,13 @@ fn read_proof_entries(bytes: &[u8]) -> Verification<(Plan, Receipt, String)> {
     Ok((plan, receipt, hash(&log)))
 }
 
-// verus-boundary 43125d434dfad6d60028144a586f33ecd1c068bedc57f03dfa00ddc37e0c8f07 Decodes the frozen target through Mathesis and binds the archive and its hashed log through the receipt policy.
+// verus-boundary 1af0984493cf4f5eac11b0a423d5cd53330c14706d7da498f1c4b5ba96a7499d Decodes the available frozen target through Mathesis and binds the archive and its hashed log through the receipt policy.
 fn check_archive(
     attempt: &Attempt<'_>,
     run: &Run,
     pull: Option<&RunPull>,
     registry: Registry,
-    target_bytes: &[u8],
+    target_bytes: Option<&[u8]>,
     entries: (Plan, Receipt, String),
 ) -> Verification<(Receipt, ProofVerdict, Option<String>)> {
     let (mut plan, receipt, log_digest) = entries;
@@ -2989,7 +2995,6 @@ fn check_archive(
         || plan.maintenance
         || shard.id != registered.target_id
         || shard.target.target_digest != registered.target_digest
-        || hash(target_bytes) != registered.target_digest
         || !matches!(
             shard.target.kind.as_str(),
             "open-question" | "written-result"
@@ -3036,8 +3041,19 @@ fn check_archive(
     {
         return Err("receipt_identity_mismatch");
     }
-    let target = std::str::from_utf8(target_bytes).map_err(|_| "invalid_frozen_target")?;
-    let named = NamedAnswer::from_target(target).map_err(|_| "invalid_frozen_target")?;
+    let target = target_bytes
+        .map(|bytes| {
+            if hash(bytes) != registered.target_digest {
+                return Err("target_binding_mismatch");
+            }
+            std::str::from_utf8(bytes).map_err(|_| "invalid_frozen_target")
+        })
+        .transpose()?;
+    let named = target
+        .map(NamedAnswer::from_target)
+        .transpose()
+        .map_err(|_| "invalid_frozen_target")?
+        .flatten();
     let contract = policy::target_contract(named.is_some(), shard.target.kind == "open-question")
         .ok_or("invalid_frozen_target")?;
     let verdict = &receipt.receipt;
@@ -3051,7 +3067,7 @@ fn check_archive(
                 .is_some_and(|policy| policy.supports_named_answer),
             paper_policy(&identity.harness_revision)
                 .is_some_and(|policy| policy.supports_named_answer),
-            target,
+            target.ok_or("invalid_frozen_target")?,
             &shard.verification,
             &receipt,
             parsed_verdict,
@@ -3565,7 +3581,7 @@ mod kind_tests {
             &run,
             Some(pull),
             registry,
-            target_bytes,
+            None,
             read_proof_entries(&bytes)?,
         )
         .map(|(_, verdict, _)| verdict.as_str().to_owned())

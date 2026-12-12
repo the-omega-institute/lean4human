@@ -1861,14 +1861,6 @@ async fn retry_delivery(scenario: ReceiptScenario) {
             }),
         )
         .route(
-            &format!("/repositories/{REPOSITORY}/contents/lean/targets/{TARGET}/Target.lean"),
-            get(|headers: HeaderMap, Query(query): Query<BTreeMap<String, String>>| async move {
-                assert_eq!(headers["accept"], "application/vnd.github.raw+json");
-                assert_eq!(query["ref"], BASE);
-                FIXED_TARGET
-            }),
-        )
-        .route(
             &format!("/repositories/{REPOSITORY}/contents/lean/targets.json"),
             get({
                 let registry_requests = registry_requests.clone();
@@ -2501,14 +2493,6 @@ async fn receipt_delivery(verdict: &str) {
         .route(&format!("/repos/{SLUG}/actions/runs/{LATER_RUN}/artifacts"), get(move || async move {
             Json(later_metadata)
         }))
-        .route(
-            &format!("/repositories/{REPOSITORY}/contents/lean/targets/{TARGET}/Target.lean"),
-            get(|headers: HeaderMap, Query(query): Query<BTreeMap<String, String>>| async move {
-                assert_eq!(headers["accept"], "application/vnd.github.raw+json");
-                assert_eq!(query["ref"], BASE);
-                FIXED_TARGET
-            }),
-        )
         .route(&format!("/repositories/{REPOSITORY}/contents/lean/targets.json"), get({
             let response = fixture["registry"].clone();
             move |headers: HeaderMap, Query(query): Query<BTreeMap<String, String>>| async move {
@@ -2911,36 +2895,6 @@ async fn receipt_delivery(verdict: &str) {
     app.store.db.drop().await.unwrap();
 }
 
-fn named_answer_workflow_fixture() -> String {
-    // Template #133 generated these changes to the registered staged workflow.
-    // The production receipt reader checks the resulting bytes against its pinned digest.
-    let inline_build = concat!(
-        "          image=\"$RUNNER_TEMP/proof-image\"\n",
-        "          baseline=\"$image\"\n",
-        "          if [ -d \"$image/mathlib/environment\" ]; then baseline=\"$image/mathlib\"; fi\n",
-        "          docker build -f checker/sdk/proof-harness/templates/Dockerfile \\\n",
-        "            -t mathesis-proof-environment \"$baseline\"\n",
-        "          if [ \"$baseline\" != \"$image\" ]; then\n",
-        "            python3 checker/sdk/proof-harness/templates/paper/release_cache.py \"$image\"\n",
-        "            docker build -f checker/sdk/proof-harness/templates/paper/Dockerfile \\\n",
-        "              -t mathesis-proof-environment \"$image\"\n",
-        "          fi\n",
-    );
-    let prepare = concat!(
-        "bash checker/sdk/proof-harness/templates/paper/prepare-environment.sh ",
-        "checker/sdk/proof-harness \"$RUNNER_TEMP/proof-image\""
-    );
-    include_str!("fixtures/mathesis/staged-paper-proof.yml")
-        .replace(RECEIPT_INDEX_CHECKER, NAMED_ANSWER_CHECKER)
-        .replace("timeout-minutes: 50", "timeout-minutes: 360")
-        .replacen(
-            &format!("        run: |\n          set -euo pipefail\n{inline_build}"),
-            &format!("        run: {prepare}\n"),
-            1,
-        )
-        .replace(inline_build, &format!("          {prepare}\n"))
-}
-
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
 async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archive() {
@@ -3323,7 +3277,7 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
                         let revision = query.as_deref().and_then(|value| value.strip_prefix("ref="));
                         assert!(revision == Some(base) || upgrade && revision == Some(HEAD));
                         if named && scenario != "named_answer_wrong_workflow" {
-                            return named_answer_workflow_fixture().into_response();
+                            return include_str!("fixtures/mathesis/named-answer-paper-proof.yml").into_response();
                         }
                         if site_review {
                             let version = if revision == Some(HEAD) { SITE_REVIEW_CHECKER } else { checker };
@@ -3344,7 +3298,8 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
                     }
                     path if path == format!("/contents/lean/targets/{TARGET}/Target.lean") => {
                         assert_eq!(query, Some(format!("ref={BASE}")));
-                        return if named { NAMED_TARGET } else { FIXED_TARGET }.into_response();
+                        assert!(named, "Legacy proof receipt asked for a frozen target file");
+                        return NAMED_TARGET.into_response();
                     }
                     "/contents/lean/targets.json" => {
                         if site_review {

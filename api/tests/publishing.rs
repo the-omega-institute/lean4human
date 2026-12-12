@@ -91,6 +91,28 @@ fn fixture(title: &str) -> Value {
 }
 
 #[test]
+fn proposition_files_require_the_registered_target_declaration() {
+    let mut input = fixture("Displacement at fixed velocity");
+    input["leanInputKind"] = json!("file");
+    let freeze = |value: Value| {
+        let content: Content = serde_json::from_value(value).unwrap();
+        publication(content, Ok("displacement".into()), 1, "editor")
+    };
+    assert!(freeze(input.clone()).is_ok());
+
+    let mut invalid = input;
+    invalid["leanStatement"] = json!("import Mathlib\n\ndef unrelated : Prop := True\n");
+    let (status, Json(body)) = freeze(invalid).unwrap_err();
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"], "invalid_lean_target");
+    assert_eq!(body["path"], "/leanStatement");
+    assert_eq!(
+        body["diagnostic"],
+        "declare exactly one def wishpool_target_prop : Prop"
+    );
+}
+
+#[test]
 fn named_answer_freezes_the_reviewed_open_question_file_verbatim() {
     let lean = "import Mathlib\n-- mathesis-named-answer-v1: Nat.succ\n\n\
         def wishpool_answer_type : Type := Nat\n\
