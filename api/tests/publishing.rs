@@ -2087,6 +2087,10 @@ async fn admin_publication(scenario: PublicationPath) {
         let (failed, ()) = tokio::join!(first, concurrent);
         assert_eq!(failed["stage"], "failed");
         assert_eq!(failed["provisioning"]["errorCode"], "creation_unconfirmed");
+        assert_eq!(
+            failed["provisioning"]["generationFailure"]["errorCode"],
+            "creation_unconfirmed"
+        );
         assert_eq!(failed["repository"], Value::Null);
         failed
     } else {

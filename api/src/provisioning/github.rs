@@ -148,6 +148,14 @@ pub enum FailureCode {
     UserAuthorizationFailed,
 }
 
+#[derive(Debug, Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum TransportReason {
+    Timeout,
+    Connect,
+    Request,
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Failure {
@@ -161,6 +169,8 @@ pub struct Failure {
     #[serde(skip)]
     transport_unavailable: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    transport_reason: Option<TransportReason>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     proof_read_reason: Option<String>,
 }
 
@@ -173,6 +183,7 @@ impl From<FailureCode> for Failure {
             request_id: None,
             retry_at: None,
             transport_unavailable: false,
+            transport_reason: None,
             proof_read_reason: None,
         }
     }
@@ -211,7 +222,16 @@ impl Failure {
 
     // verus-boundary 754004cca102ee3bb2dc882f48b02c0b904eda880d44cdd08c26a7c8de221da5 Classifies a reqwest transport failure using its connectivity and timeout observations.
     fn with_transport_error(mut self, error: reqwest::Error) -> Self {
-        self.transport_unavailable = error.is_timeout() || error.is_connect();
+        let reason = if error.is_timeout() {
+            TransportReason::Timeout
+        } else if error.is_connect() {
+            TransportReason::Connect
+        } else {
+            TransportReason::Request
+        };
+        self.transport_unavailable =
+            matches!(reason, TransportReason::Timeout | TransportReason::Connect);
+        self.transport_reason = Some(reason);
         self
     }
 
@@ -236,6 +256,7 @@ impl Failure {
                 .get::<Pause>()
                 .map(|pause| pause.until),
             transport_unavailable: false,
+            transport_reason: None,
             proof_read_reason: None,
         }
     }

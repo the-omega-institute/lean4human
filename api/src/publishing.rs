@@ -1649,12 +1649,21 @@ fn localized_view(row: Document, locale: &str) -> Result<Json<Value>> {
         .ok()
         .map_or(Value::Null, |progress| {
             let error = progress.get_document("error").ok();
-            json!({
+            let mut observed = json!({
                 "step": progress.get_str("step").ok(),
                 "errorCode": error.and_then(|error| error.get_str("code").ok()),
                 "httpStatus": error.and_then(|error| error.get_i32("httpStatus").ok()),
                 "requestId": error.and_then(|error| error.get_str("requestId").ok()),
-            })
+            });
+            if let Ok(failure) = progress.get_document("generationFailure") {
+                observed["generationFailure"] = json!({
+                    "errorCode": failure.get_str("code").ok(),
+                    "httpStatus": failure.get_i32("httpStatus").ok(),
+                    "requestId": failure.get_str("requestId").ok(),
+                    "transportReason": failure.get_str("transportReason").ok(),
+                });
+            }
+            observed
         });
     value["repository"] = row
         .get_document("repository")
