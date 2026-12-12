@@ -563,6 +563,15 @@ test('catalog list and detail preserve valid inscriptions and reject malformed o
   await assert.rejects(read({ ...detail, inscription: malformed }), /Invalid proof inscription/)
 })
 
+test('problem detail keeps valid charted works and leaves an absent list absent', async () => {
+  const signal = new AbortController().signal
+  const read = (payload: unknown) => readProblem('en', problem.problemId, signal, undefined, async () => Response.json(payload))
+  const work = { workId: 'arxiv.2401.01234', title: 'Upstream work', locator: 'Thm 2', confirmed: false }
+  assert.deepEqual((await read({ ...problem, chartedWorks: [work, { workId: '../x', title: 'bad', confirmed: true }] })).chartedWorks, [work])
+  assert.deepEqual((await read({ ...problem, chartedWorks: 'invalid' })).chartedWorks, [])
+  assert.equal('chartedWorks' in await read(problem), false)
+})
+
 test('catalog list and detail reject unsupported verdicts before rendering', async () => {
   const signal = new AbortController().signal
   const filters = catalogRoute('/en/problems?status=all').filters

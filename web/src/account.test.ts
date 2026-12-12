@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { ALL_MILESTONE_KINDS, authNotice, cliServicePrompt, githubNotice, readAccountHonors, readContributions, requestGitHubAccount, readDisclosure, requestSession, signInHref, updateBrowserAccount, type AccountHonors } from './account.ts'
+import { ALL_MILESTONE_KINDS, authNotice, cliServicePrompt, githubNotice, honorEvidenceHref, paperEvidenceHref, readAccountHonors, readContributions, requestGitHubAccount, readDisclosure, requestSession, signInHref, updateBrowserAccount, type AccountHonors } from './account.ts'
+import { pageHref } from './locale.ts'
+import { paperHref } from './paperRoutes.ts'
+import { problemHref } from './problems.ts'
 
 import en from './messages/en/account.json' with { type: 'json' }
 import zh from './messages/zh/account.json' with { type: 'json' }
@@ -278,6 +281,47 @@ test('account honors distinguish an expired session and rebind from unavailable 
   assert.deepEqual(await readAccountHonors(), { status: 'changed' })
   for (const status of ['HTTP 503', 'malformed JSON', ...invalid, 'network error']) {
     assert.deepEqual(await readAccountHonors(), { status: 'error' }, JSON.stringify(status))
+  }
+})
+
+test('honor receipts decode when present and each links one step to its evidence', async t => {
+  const roundId = 'A'.repeat(4) + '0123456789abcdef0123'
+  const enriched: AccountHonors = {
+    ...linkedHonors,
+    papers: {
+      ...linkedHonors.papers, chartedEdges: { create: 1, local: 2, external: 10, derived: 4 },
+      latestEvidence: { targetKind: 'paper_round', roundId, role: 'curator', title: 'Round', at: verifiedAt },
+    },
+    milestones: [
+      { kind: 'first_verified_proof', visibility: 'public_named', at: verifiedAt,
+        evidence: { targetKind: 'problem', targetId: proof.problemId, pullRequestNumber: '42', proofSha: sha, verdict: 'disproved' } },
+      { kind: 'first_accepted_paper', visibility: 'public_pseudonymous', at: null, evidence: { targetKind: 'paper_round', targetId: roundId } },
+      { kind: 'first_independent_review', visibility: 'private_only', at: verifiedAt, evidence: { targetKind: 'paper_round', targetId: roundId } },
+    ],
+  }
+  const invalid = [
+    { ...enriched, papers: { ...enriched.papers, chartedEdges: { create: 1 } } },
+    { ...enriched, papers: { ...enriched.papers, latestEvidence: { ...enriched.papers.latestEvidence, role: 'author' } } },
+    { ...enriched, milestones: [{ ...enriched.milestones[0], evidence: { targetKind: 'commit', targetId: 'x' } }] },
+    { ...enriched, milestones: [{ ...enriched.milestones[0], evidence: { targetKind: 'problem', targetId: '' } }] },
+  ]
+  const responses = [enriched, ...invalid]
+  t.mock.method(globalThis, 'fetch', async () => Response.json(responses.shift()))
+  assert.deepEqual(await readAccountHonors(), { status: 'ok', honors: enriched })
+  for (const value of invalid) assert.deepEqual(await readAccountHonors(), { status: 'error' }, JSON.stringify(value))
+
+  const [proved, paper, review] = enriched.milestones.map(milestone => milestone.evidence!)
+  assert.equal(honorEvidenceHref('en', proved), problemHref('en', proof.problemId) + '#disproofs')
+  assert.equal(honorEvidenceHref('zh', { ...proved, verdict: 'proved' }), problemHref('zh', proof.problemId) + '#proofs')
+  assert.equal(honorEvidenceHref('en', paper), paperHref('en', { id: roundId.toLowerCase() }))
+  assert.equal(honorEvidenceHref('en', review, 'private_only'), pageHref('en', 'account/agent-activity'))
+  assert.equal(honorEvidenceHref('en', { targetKind: 'paper_activity', targetId: roundId }), pageHref('en', 'account/agent-activity'))
+  assert.equal(honorEvidenceHref('en', { targetKind: 'paper_round', targetId: '../secret' }), null)
+  assert.equal(honorEvidenceHref('en', { targetKind: 'problem', targetId: 'not a problem' }), null)
+  const latest = enriched.papers.latestEvidence!
+  assert.equal(paperEvidenceHref('zh', latest), paperHref('zh', { id: roundId.toLowerCase() }))
+  for (const role of ['reviewer', 'objector'] as const) {
+    assert.equal(paperEvidenceHref('en', { ...latest, role }), pageHref('en', 'account/agent-activity'))
   }
 })
 

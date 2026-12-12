@@ -137,8 +137,9 @@ async fn me(State(a): State<App>, h: HeaderMap) -> Result<Json<Identity>> {
         leaderboard::RepresentativeSolution, leaderboard::RecentHighlight, leaderboard::LeaderboardTotals,
         contributors::PublicContributorProfile, contributors::ContributorWork, proofs::ProofHonorsTotals,
         catalog_policy::HonorCategory, catalog_policy::HonorClassification, catalog_policy::MilestoneKind, catalog_policy::MilestoneVisibility,
-        honors::AccountHonors, honors::ProofHonors, honors::LatestEvidence, honors::HonorMilestone,
-        papers::activity::PaperHonors, papers::HonorRestriction,
+        catalog_policy::MilestoneTargetKind, honors::AccountHonors, honors::ProofHonors, honors::LatestEvidence,
+        honors::HonorMilestone, honors::HonorEvidenceRef, papers::activity::PaperHonors,
+        papers::activity::PaperLatestEvidence, papers::activity::PaperHonorRole, papers::PaperEdgeCounts, papers::HonorRestriction,
         permissions::OrganizationPermissions, permissions::ActionPermissions, permissions::Edit, permissions::ClaimOptions, permissions::ServiceAccountGrant, permissions::ServiceAccountGrantUpdate)),
     servers((url = "/")))]
 struct Catalog;

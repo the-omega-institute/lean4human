@@ -6,11 +6,14 @@ import {
 } from './leaderboard'
 import { defaultLocale, formatEventTime, pageHref, type Locale } from './locale'
 import { FirstAuthorLogin, HonorCategoryPill, VerdictBadge, fillTemplate, stampOf } from './DiscoveryInscription'
+import { EdgeBreakdown } from './EdgeBreakdown'
 import { FrontierMosaic } from './FrontierMosaic'
+import { countText, shownEdges } from './knowledgeEdges'
 import type { paperList, paperProgress } from './papers'
 import { paperHref } from './paperRoutes'
 import { problemHref, shortSha } from './problems'
 import { messages } from './messages'
+import { shortPseudonym } from './trophyCard'
 import './leaderboard.css'
 
 type Copy = Record<string, string>
@@ -201,6 +204,7 @@ function PublicPaperRounds({ locale, copy }: { locale: Locale; copy: Copy }) {
   const state: RoundsState = loaded?.locale === locale && loaded.attempt === attempt ? loaded.state : { status: 'loading' }
   const number = new Intl.NumberFormat(locale)
   const plural = new Intl.PluralRules(locale)
+  const edgeCopy = messages(locale, 'knowledgeEdges')
 
   return <section className="honors-papers" aria-labelledby="honors-papers-heading" aria-busy={state.status === 'loading'}>
     <h2 id="honors-papers-heading"><ScrollText size={17} aria-hidden="true" />{copy.papersTitle}</h2>
@@ -214,14 +218,24 @@ function PublicPaperRounds({ locale, copy }: { locale: Locale; copy: Copy }) {
       : <ul className="honors-paper-list">{state.rounds.map(round => {
         const { progress } = round
         const points = plural.select(round.pointCount) === 'one' ? copy.papersPointsOne : copy.papersPointsOther
+        const edges = shownEdges(round.edgeCounts)
+        const corrections = round.addressedCommentCount ?? 0
         return <li key={round.id}>
-          <a className="honors-paper-card" href={paperHref(locale, { id: round.id })}>
-            <span className="honors-paper-title">{round.title}</span>
+          <article className="honors-paper-card" aria-labelledby={'honors-paper-' + round.id}>
+            <a className="honors-paper-title" id={'honors-paper-' + round.id} href={paperHref(locale, { id: round.id })}>{round.title}</a>
             <span className="honors-paper-meta">
               <span className="honors-paper-status" data-tone={progress.tone}>{state.statusCopy[progress.status] ?? progress.status}</span>
-              <span>{points.replace('{count}', number.format(round.pointCount))}</span>
+              {!edges && <span>{points.replace('{count}', number.format(round.pointCount))}</span>}
             </span>
-          </a>
+            {edges && <EdgeBreakdown counts={edges} locale={locale} />}
+            {(round.contributor || corrections > 0) && <p className="honors-paper-credit">
+              {round.contributor && <span className="honors-paper-curator">{edgeCopy.curatorAlias}{' '}
+                <code title={round.contributor} translate="no">{shortPseudonym(round.contributor)}</code></span>}
+              {corrections > 0 && <span className="honors-paper-corrections">{countText(edgeCopy, 'addressedComments', locale, corrections)}</span>}
+            </p>}
+            <a className="honors-paper-open" href={paperHref(locale, { id: round.id })}
+              aria-describedby={'honors-paper-' + round.id}>{copy.papersOpenRound}<ArrowRight size={14} aria-hidden="true" /></a>
+          </article>
         </li>
       })}</ul>}
     <p className="honors-privacy"><ShieldCheck size={15} aria-hidden="true" />{copy.papersPrivacy}</p>
@@ -232,6 +246,7 @@ function PublicPaperRounds({ locale, copy }: { locale: Locale; copy: Copy }) {
 export function LeaderboardPage({ locale }: { locale: Locale }) {
   const copy = messages(locale, 'leaderboard')
   const [{ snapshot, status }, setState] = useState<LeaderboardState>({ snapshot: null, status: 'loading' })
+  const [pillar, setPillar] = useState<'all' | 'nodes' | 'papers'>('all')
   const board = useRef<ReturnType<typeof watchLeaderboard> | null>(null)
   useEffect(() => {
     const view = watchLeaderboard(setState)
@@ -246,6 +261,7 @@ export function LeaderboardPage({ locale }: { locale: Locale }) {
     year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short',
   })
   const highlights = snapshot?.recentHighlights ?? []
+  const pillars = [['all', copy.pillarAll], ['nodes', copy.pillarNodes], ['papers', copy.pillarPapers]] as const
   return <main className="shell leaderboard" aria-labelledby="leaderboard-heading">
     <header className="leaderboard-heading">
       <h1 id="leaderboard-heading" tabIndex={-1}>{copy.title}</h1>
@@ -266,10 +282,29 @@ export function LeaderboardPage({ locale }: { locale: Locale }) {
     </div>}
     <FrontierMosaic locale={locale} variant="hall" recentHighlights={highlights} />
     {snapshot?.totals && <TotalsStrip totals={snapshot.totals} locale={locale} copy={copy} />}
-    {highlights.length > 0 && <Spotlight highlights={highlights} locale={locale} copy={copy} />}
-    {snapshot && <CategoryBoards snapshot={snapshot} locale={locale} copy={copy} />}
-    {snapshot?.entries && <DiscovererLedger snapshot={snapshot} locale={locale} copy={copy} />}
-    {!snapshot && status === 'loading' && <p className="leaderboard-status" role="status">{copy.loading}</p>}
-    <PublicPaperRounds locale={locale} copy={copy} />
+    <div className="honors-pillar-filter" role="group" aria-label={copy.pillarsLabel}>
+      {pillars.map(([value, label]) => <button key={value} type="button" aria-pressed={pillar === value}
+        aria-controls="honors-pillar-nodes honors-pillar-papers" onClick={() => setPillar(value)}>{label}</button>)}
+    </div>
+    <div className="honors-pillars" data-pillar={pillar}>
+      {/* hidden keeps each pillar mounted, so switching back never refetches or loses its state. */}
+      <section id="honors-pillar-nodes" className="honors-pillar" aria-labelledby="honors-pillar-nodes-title" hidden={pillar === 'papers'}>
+        <header className="honors-pillar-head">
+          <h2 id="honors-pillar-nodes-title">{copy.pillarNodes}</h2>
+          <p>{copy.pillarNodesNote}</p>
+        </header>
+        {highlights.length > 0 && <Spotlight highlights={highlights} locale={locale} copy={copy} />}
+        {snapshot && <CategoryBoards snapshot={snapshot} locale={locale} copy={copy} />}
+        {snapshot?.entries && <DiscovererLedger snapshot={snapshot} locale={locale} copy={copy} />}
+        {!snapshot && status === 'loading' && <p className="leaderboard-status" role="status">{copy.loading}</p>}
+      </section>
+      <section id="honors-pillar-papers" className="honors-pillar" aria-labelledby="honors-pillar-papers-title" hidden={pillar === 'nodes'}>
+        <header className="honors-pillar-head">
+          <h2 id="honors-pillar-papers-title">{copy.pillarPapers}</h2>
+          <p>{copy.pillarPapersNote}</p>
+        </header>
+        <PublicPaperRounds locale={locale} copy={copy} />
+      </section>
+    </div>
   </main>
 }

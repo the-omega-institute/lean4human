@@ -81,3 +81,12 @@ export function contributorView(validId: boolean, loading: boolean, error: boole
 export function contributorLinkAllowed(validId: boolean, firstAccepted: boolean) {
   return validId && firstAccepted
 }
+
+export function workShareAllowed(publicWork: boolean, hasChartedContent: boolean, includesPrivateReview: boolean) {
+  return publicWork && hasChartedContent && !includesPrivateReview
+}
+
+export function solutionHistoryRole(hasAcceptedSha: boolean, matchesAcceptedSha: boolean) {
+  if (!hasAcceptedSha) return 'unsettled'
+  return matchesAcceptedSha ? 'first' : 'followup'
+}

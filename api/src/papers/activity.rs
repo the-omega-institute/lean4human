@@ -1,6 +1,9 @@
 //! Account-scoped projection of paper rounds, current assignments and durable receipts.
 use super::{community::text_field, *};
-use crate::{catalog_policy::MilestoneKind, honors::HonorMilestone};
+use crate::{
+    catalog_policy::{milestone_evidence_policy, MilestoneKind, MilestoneTargetKind},
+    honors::{HonorEvidenceRef, HonorMilestone},
+};
 use mongodb::bson::DateTime;
 
 // verus-boundary 85b1b5340e1ae305c3729cf72f02114fb070c7258e628442633e605b888b94dc Converts a stored BSON datetime to the timestamp representation of the activity API.
@@ -171,25 +174,143 @@ pub(crate) struct PaperHonors {
     restriction: HonorRestriction,
     active_cases: u64,
     open_appeals: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    latest_evidence: Option<PaperLatestEvidence>,
+    charted_edges: PaperEdgeCounts,
+}
+
+#[derive(Clone, Copy, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum PaperHonorRole {
+    Curator,
+    Corrector,
+    Reviewer,
+    Objector,
+}
+
+#[derive(Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PaperLatestEvidence {
+    target_kind: MilestoneTargetKind,
+    round_id: String,
+    role: PaperHonorRole,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    locator: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(format = DateTime)]
+    at: Option<String>,
+}
+
+#[derive(Clone)]
+struct PaperReceipt {
+    evidence: HonorEvidenceRef,
+    role: PaperHonorRole,
+    at: Option<DateTime>,
+    context: bool,
+}
+
+// verus-boundary 248b4060e9f6306ffe4518ad07f1f030e63ac696f83422443cad5ef5047193d6 Encodes scoped BSON values after milestone_evidence_policy decides where the pointer may link and which fields it may show.
+fn paper_receipt(
+    row: &Document,
+    kind: MilestoneKind,
+    role: PaperHonorRole,
+    at: Option<DateTime>,
+    context: bool,
+    locator: Option<&str>,
+) -> Result<PaperReceipt> {
+    let status = text_field(row, "status")?;
+    let public = publication_policy::round_in_public_directory(
+        PUBLIC_STATES.contains(&status),
+        status == "changes-requested",
+        row.get_str("decisionSlot").is_ok(),
+    );
+    let (target_kind, include_title) = milestone_evidence_policy(kind, context, public);
+    let title = row
+        .get_str("title")
+        .ok()
+        .and_then(publishing::readable_plain);
+    Ok(PaperReceipt {
+        evidence: HonorEvidenceRef {
+            target_kind,
+            target_id: id(row)?,
+            title: title.filter(|_| include_title).map(str::to_owned),
+            locator: locator.filter(|_| include_title).map(str::to_owned),
+            pull_request_number: None,
+            proof_sha: None,
+            verdict: None,
+        },
+        role,
+        at,
+        context,
+    })
+}
+
+// verus-boundary 071f1a46cba104ad7475849c87c036ccd2dec64a85f348c3de931da230005b97 Compares stored timestamps and round IDs for the verified evidence selection.
+fn prefer_receipt(current: Option<&PaperReceipt>, candidate: &PaperReceipt, latest: bool) -> bool {
+    let Some(current) = current else {
+        return true;
+    };
+    let (candidate_id, current_id) = (&candidate.evidence.target_id, &current.evidence.target_id);
+    publication_policy::prefer_paper_evidence(
+        latest,
+        candidate.at.map(|v| v.timestamp_millis()),
+        current.at.map(|v| v.timestamp_millis()),
+        if latest {
+            candidate_id >= current_id
+        } else {
+            candidate_id < current_id
+        },
+    )
 }
 
 #[derive(Default)]
 struct FirstReceipt {
     count: u64,
     at: Option<DateTime>,
+    evidence: Option<PaperReceipt>,
 }
 
 impl FirstReceipt {
-    // verus-boundary 230ac81da27d50db67501c1ad9972ba1190e7f5397d63e2aaf6537f2911003e7 Converts MongoDB datetimes to milliseconds for earliest_receipt, stores the selected time and increments the count from the current query.
-    fn observe(&mut self, at: Option<DateTime>) {
+    // verus-boundary 59fc34074cb6389f49423d760c40f6e065945f2aec2f8461d733c58f5f11c1cd Converts MongoDB datetimes to milliseconds for earliest_receipt, stores the selected time and increments the count from the current query.
+    fn observe(&mut self, receipt: PaperReceipt, latest: &mut Option<PaperReceipt>) {
         self.at = workflow::earliest_receipt(
             self.count == 0,
             self.at.map(|v| v.timestamp_millis()),
-            at.map(|v| v.timestamp_millis()),
+            receipt
+                .at
+                .filter(|_| receipt.context)
+                .map(|v| v.timestamp_millis()),
         )
         .map(DateTime::from_millis);
         self.count += 1;
+        if prefer_receipt(latest.as_ref(), &receipt, true) {
+            *latest = Some(receipt.clone());
+        }
+        if prefer_receipt(self.evidence.as_ref(), &receipt, false) {
+            self.evidence = Some(receipt);
+        }
     }
+}
+
+// verus-boundary ee860b7c9dfb97eccc6f2dd4a18b78ffd75dea86b191c9d986d0f9051e43105a Sums projected BSON counts from qualifying rounds and returns an error if the total is unrepresentable.
+fn accumulate_edges(total: &mut PaperEdgeCounts, counts: PaperEdgeCounts) -> Result<()> {
+    let result = PaperEdgeCounts {
+        create: total.create.checked_add(counts.create).ok_or(DATA)?,
+        local: total.local.checked_add(counts.local).ok_or(DATA)?,
+        external: total.external.checked_add(counts.external).ok_or(DATA)?,
+        derived: total.derived.checked_add(counts.derived).ok_or(DATA)?,
+    };
+    publication_policy::edge_counts_summary(
+        result.create,
+        result.local,
+        result.external,
+        result.derived,
+    )
+    .ok_or(DATA)?;
+    *total = result;
+    Ok(())
 }
 
 // verus-boundary af3a2d97498a9490fb3bd24f5d1270552706c95a3a9671094e124ff7e8ecb118 Reads recorded event statuses and dates from the BSON history and obtains the minimum timestamp for the specified statuses.
@@ -203,7 +324,7 @@ fn first_transition(row: &Document, states: &[&str]) -> Option<DateTime> {
         .min()
 }
 
-// verus-boundary 4eca05893dd2c051daacdf6ffc7f0cd5bbf735eb35bd520eab56b97d7aa38d74 Reads account-scoped MongoDB projections, applies activity_context, review_honors and earliest_receipt, then encodes the honors and governance response.
+// verus-boundary 583f14d56a45c4873986c02e5f7c08d06733288e191c13db251a548b830b7ca1 Reads account-scoped MongoDB projections, applies activity_context, review_honors and earliest_receipt, then encodes the honors and governance response.
 pub(crate) async fn honors(
     a: &App,
     issuer: &str,
@@ -215,16 +336,18 @@ pub(crate) async fn honors(
     let mut rows = rounds.aggregate([
         doc! {"$match": projection.filter},
         doc! {"$project": {
-            "_id": 0, "status": 1, "decisionSlot": 1, "milestones": 1,
+            "status": 1, "title":1, "decisionSlot": 1, "milestones": 1,
+            "edgeCounts":{"$cond":[&projection.owner,edge_counts_projection(),"$$REMOVE"]},
             "reviewProtocol":1, "myFindings":projection.my_findings,
             "isOwner": projection.owner, "vote": projection.vote, "ticket": projection.ticket,
             "earnedCredit": projection.earned, "creditedCorrection": projection.credited_correction,
             "missedAssignments": projection.missed,
         }},
         doc! {"$project": {
-            "status": 1, "decisionSlot": 1, "milestones.status": 1, "milestones.at": 1, "milestones.from": 1,
+            "status": 1, "title":1, "edgeCounts":1, "decisionSlot": 1,
+            "milestones.status": 1, "milestones.at": 1, "milestones.from": 1,
             "isOwner": 1, "vote.approved": 1, "vote.recordedAt": 1, "ticket.expiresAt": 1,
-            "reviewProtocol":1, "myFindings.status":1, "vote.materialOnly":1,
+            "reviewProtocol":1, "myFindings.status":1, "myFindings.locator":1, "vote.materialOnly":1,
             "earnedCredit": 1, "creditedCorrection": 1, "missedAssignments": 1,
         }},
     ]).max_time(std::time::Duration::from_secs(3)).await?;
@@ -233,6 +356,10 @@ pub(crate) async fn honors(
     let mut next_expires: Option<DateTime> = None;
     let [mut accepted, mut corrected, mut reviewed, mut objected] =
         std::array::from_fn(|_| FirstReceipt::default());
+    let mut latest = None;
+    let mut charted_edges = PaperEdgeCounts::default();
+    use MilestoneKind::*;
+    use PaperHonorRole::*;
     while let Some(row) = rows.try_next().await? {
         let owner = row.get_bool("isOwner").map_err(|_| DATA)?;
         let has_credit = row.get_bool("earnedCredit").map_err(|_| DATA)?;
@@ -241,11 +368,19 @@ pub(crate) async fn honors(
             .checked_add(row.get_i64("missedAssignments").map_err(|_| DATA)?)
             .ok_or(DATA)?;
         let context = has_activity_context(&row, round_readable(&row, owner)?);
-        let accepted_at = context
-            .then(|| first_transition(&row, &["verified", "accepted"]))
-            .flatten();
+        let accepted_at = first_transition(&row, &["verified", "accepted"]);
         if row.get_bool("creditedCorrection").map_err(|_| DATA)? {
-            corrected.observe(accepted_at);
+            corrected.observe(
+                paper_receipt(
+                    &row,
+                    FirstCreditedCorrection,
+                    Corrector,
+                    accepted_at,
+                    context,
+                    None,
+                )?,
+                &mut latest,
+            );
         }
         if !context {
             continue;
@@ -253,23 +388,37 @@ pub(crate) async fn honors(
         let status = text_field(&row, "status")?;
         if owner {
             submitted += 1;
-            if matches!(
+        }
+        if publication_policy::counts_toward_paper_honors(
+            owner,
+            matches!(
                 status,
                 "accepted" | "verified" | "materializing" | "completed" | "blocked"
-            ) {
-                accepted.observe(accepted_at);
+            ),
+        ) {
+            accepted.observe(
+                paper_receipt(
+                    &row,
+                    FirstAcceptedPaper,
+                    Curator,
+                    accepted_at,
+                    context,
+                    None,
+                )?,
+                &mut latest,
+            );
+            if let Some(counts) = projected_edge_counts(&row)? {
+                accumulate_edges(&mut charted_edges, counts)?;
             }
         }
         if let Ok(vote) = row.get_document("vote") {
-            let own_confirmed = if community::finding_protocol(&row)? {
+            let confirmed_findings = if community::finding_protocol(&row)? {
                 Some(
                     row.get_array("myFindings")
                         .map_err(|_| DATA)?
                         .iter()
-                        .any(|finding| {
-                            finding.as_document().and_then(|f| f.get_str("status").ok())
-                                == Some("confirmed")
-                        }),
+                        .filter_map(bson::Bson::as_document)
+                        .filter(|finding| finding.get_str("status").ok() == Some("confirmed")),
                 )
             } else {
                 None
@@ -279,13 +428,39 @@ pub(crate) async fn honors(
                 corrections::revision_requested(&row),
                 has_credit,
                 vote.get_bool("approved").ok() == Some(false),
-                own_confirmed,
+                confirmed_findings
+                    .clone()
+                    .map(|mut findings| findings.next().is_some()),
             );
             if scientific {
-                reviewed.observe(vote.get_datetime("recordedAt").ok().copied());
+                reviewed.observe(
+                    paper_receipt(
+                        &row,
+                        FirstIndependentReview,
+                        Reviewer,
+                        vote.get_datetime("recordedAt").ok().copied(),
+                        context,
+                        None,
+                    )?,
+                    &mut latest,
+                );
             }
             if confirmed {
-                objected.observe(first_transition(&row, &["changes-requested"]));
+                let locator = confirmed_findings
+                    .into_iter()
+                    .flatten()
+                    .find_map(|finding| finding.get_str("locator").ok());
+                objected.observe(
+                    paper_receipt(
+                        &row,
+                        FirstConfirmedObjection,
+                        Objector,
+                        first_transition(&row, &["changes-requested"]),
+                        context,
+                        locator,
+                    )?,
+                    &mut latest,
+                );
             }
         }
         if let Ok(ticket) = row.get_document("ticket") {
@@ -299,15 +474,31 @@ pub(crate) async fn honors(
     let pending_limit = community::limit_for(&standing.restriction.status, credits)?;
     let mut milestones = Vec::new();
     for (kind, receipt) in [
-        (MilestoneKind::FirstAcceptedPaper, &accepted),
-        (MilestoneKind::FirstCreditedCorrection, &corrected),
-        (MilestoneKind::FirstIndependentReview, &reviewed),
-        (MilestoneKind::FirstConfirmedObjection, &objected),
+        (FirstAcceptedPaper, &accepted),
+        (FirstCreditedCorrection, &corrected),
+        (FirstIndependentReview, &reviewed),
+        (FirstConfirmedObjection, &objected),
     ] {
         if receipt.count > 0 {
-            milestones.push(HonorMilestone::new(kind, receipt.at)?);
+            milestones.push(HonorMilestone::new(
+                kind,
+                receipt.at,
+                receipt.evidence.as_ref().map(|r| r.evidence.clone()),
+            )?);
         }
     }
+    let latest_evidence = latest
+        .map(|receipt| {
+            Ok::<_, ApiError>(PaperLatestEvidence {
+                target_kind: receipt.evidence.target_kind,
+                round_id: receipt.evidence.target_id,
+                title: receipt.evidence.title,
+                locator: receipt.evidence.locator,
+                role: receipt.role,
+                at: receipt.at.map(timestamp).transpose()?,
+            })
+        })
+        .transpose()?;
     Ok((
         PaperHonors {
             submitted_rounds: submitted,
@@ -322,6 +513,8 @@ pub(crate) async fn honors(
             restriction: standing.restriction,
             active_cases: standing.active_cases,
             open_appeals: standing.open_appeals,
+            latest_evidence,
+            charted_edges,
         },
         milestones,
     ))

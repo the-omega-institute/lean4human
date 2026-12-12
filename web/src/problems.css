@@ -288,8 +288,8 @@
 .evidence-declarations { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; }
 .evidence-pr span { color: var(--muted); }
 .problem-history a { min-height: 30px; margin-inline-end: 8px; }
-.problem-history li:has(.evidence-founding) { margin-inline: -14px; padding-inline: 12px 14px; border-inline-start: 2px solid var(--accent); }
-.evidence-founding {
+.problem-history li[data-role='first'] { margin-inline: -14px; padding-inline: 12px 14px; border-inline-start: 2px solid var(--accent); }
+.evidence-role {
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -303,7 +303,15 @@
   letter-spacing: var(--label-tracking);
   text-transform: uppercase;
 }
-.evidence-founding svg { flex: none; }
+.evidence-role svg { flex: none; }
+.evidence-role[data-role='followup'] { border-color: var(--line); background: var(--panel-raised); color: var(--muted); }
+
+/* Paper works whose charted inventories list this problem as a node. */
+.problem-charted-list { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.problem-charted-list li { display: grid; gap: 4px; padding: 10px 12px; border: 1px solid var(--line); border-inline-start: 2px solid var(--edge-local); background: var(--panel); }
+.problem-charted-title { font-weight: 600; overflow-wrap: anywhere; }
+.problem-charted-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; color: var(--muted); font-size: .875rem; overflow-wrap: anywhere; }
+.problem-charted-pending { padding: 0 7px; border: 1px dashed var(--gold-border); border-radius: 3px; color: var(--text-accent); font-size: .8125rem; }
 .catalog-more { margin-top: 8px; }
 
 .contribution-problem-name { margin-top: 8px; overflow-wrap: anywhere; font-weight: 550; }

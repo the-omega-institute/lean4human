@@ -261,3 +261,14 @@
 .directory-pager { justify-content: flex-end; margin-block: 1rem; }
 .directory-pager a { display: inline-flex; align-items: center; gap: .3rem; }
 .directory-pager:empty { display: none; }
+
+/* Work page: the latest public charting of a work, above its knowledge graph. */
+.work-topology { display: grid; gap: .75rem; margin-block: 1.5rem; padding: 1rem 1.25rem; border: 1px solid var(--gold-border); background: var(--gold-soft); }
+.work-topology h2 { margin: 0; font-size: 1.05rem; }
+.work-topology-facts { display: flex; flex-wrap: wrap; gap: .5rem 2rem; margin: 0; }
+.work-topology-facts > div { display: grid; gap: .15rem; min-width: 0; }
+.work-topology-facts dt { color: var(--muted); font-size: .75rem; letter-spacing: var(--label-tracking); text-transform: uppercase; }
+.work-topology-facts dd { margin: 0; overflow-wrap: anywhere; }
+.work-corrections { justify-self: start; margin: 0; padding: .2rem .6rem; border: 1px solid var(--gold-border); color: var(--text-accent); font-size: .85rem; }
+.work-zero-new { margin: 0; color: var(--muted); }
+.work-citation .edge-pills { margin-top: .5rem; }

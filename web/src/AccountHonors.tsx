@@ -1,14 +1,16 @@
 import { outsideBoardCounts } from './leaderboard'
 import { useCallback, useEffect, useState } from 'react'
 import {
-  ArrowRight, Award, BookCheck, CircleCheck, CircleDashed, Globe, Lock, RefreshCw, ScrollText, ShieldCheck, VenetianMask,
+  ArrowRight, Award, BookCheck, CircleCheck, CircleDashed, Globe, Lock, Orbit, RefreshCw, ScrollText, ShieldCheck, VenetianMask,
 } from 'lucide-react'
 import {
-  ALL_MILESTONE_KINDS, accountChannelName, readAccountHonors, signInHref,
+  ALL_MILESTONE_KINDS, accountChannelName, honorEvidenceHref, paperEvidenceHref, readAccountHonors, signInHref,
   type AccountHonors as Honors, type AccountHonorsResult, type HonorRestriction, type MilestoneVisibility, type PaperHonors, type ProofHonors,
 } from './account'
 import { contributorLinkAllowed } from './browserPolicy.ts'
 import { fillTemplate } from './DiscoveryInscription'
+import { EdgeBreakdown } from './EdgeBreakdown'
+import { edgeTotal } from './knowledgeEdges'
 import { contributorHref, formatEventTime, pageHref, validGitHubId, type Locale } from './locale'
 import { messages } from './messages'
 import { paperHref } from './paperRoutes'
@@ -106,7 +108,7 @@ function ProofCard({ proofs, githubIdentity, locale, copy }: {
   // binding matches the GitHub ID of this honors read.
   const shareSubject = buildAccountContributorSubject(proofs, githubIdentity, locale)
   return <article className="honors-card" aria-labelledby="proof-honors-heading">
-    <h3 id="proof-honors-heading"><BookCheck size={17} aria-hidden="true" />{copy.proofHonorsTitle}</h3>
+    <h4 id="proof-honors-heading"><BookCheck size={17} aria-hidden="true" />{copy.proofHonorsTitle}</h4>
     {!proofs.linked ? <p className="honors-card-note">{copy.proofNotLinked}</p> : <>
       <Counts locale={locale} lead items={[
         [copy.proofVerifiedPrs, proofs.verifiedPullRequests],
@@ -136,16 +138,55 @@ function ProofCard({ proofs, githubIdentity, locale, copy }: {
   </article>
 }
 
-function PaperCard({ papers, locale, copy }: { papers: PaperHonors; locale: Locale; copy: Copy }) {
+// Headline counts across both kinds of permanent honor.
+function Footprint({ honors, locale, copy }: { honors: Honors; locale: Locale; copy: Copy }) {
+  const number = new Intl.NumberFormat(locale)
+  const { proofs, papers } = honors
+  const edges = papers.chartedEdges
+  const items: [string, number][] = [
+    [copy.footprintProofs, proofs.verifiedPullRequests],
+    [copy.footprintRounds, papers.acceptedRounds],
+    [copy.footprintCorrections, papers.creditedCorrections],
+    ...(edges ? [[copy.footprintEdges, edgeTotal(edges)] as [string, number]] : []),
+  ]
+  return <section className="honors-footprint" aria-labelledby="honors-footprint-heading">
+    <h4 id="honors-footprint-heading" className="engraved-label">{copy.footprintTitle}</h4>
+    <dl>{items.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{number.format(value)}</dd></div>)}</dl>
+    {edges && <p className="honors-card-note">{copy.footprintEdgesNote}</p>}
+  </section>
+}
+
+// Accepted charting rounds and corrections: the edges they verified and the latest receipt.
+function ChartingCard({ papers, locale, copy }: { papers: PaperHonors; locale: Locale; copy: Copy }) {
+  const latest = papers.latestEvidence
+  const href = latest ? paperEvidenceHref(locale, latest) : null
+  const when = formatEventTime(locale, latest?.at)
+  const label = latest && copy['paperLatest-' + latest.role]
+  return <article className="honors-card" aria-labelledby="charting-honors-heading">
+    <h4 id="charting-honors-heading"><Orbit size={17} aria-hidden="true" />{copy.chartingHonorsTitle}</h4>
+    <Counts locale={locale} items={[
+      [copy.paperAccepted, papers.acceptedRounds],
+      [copy.paperCorrections, papers.creditedCorrections],
+    ]} />
+    {papers.chartedEdges && <EdgeBreakdown counts={papers.chartedEdges} locale={locale} />}
+    {latest && <p className="honors-latest">
+      {href ? <a href={href}>{label}</a> : <span>{label}</span>}
+      {latest.title && <span className="honors-latest-title">{latest.title}</span>}
+      {latest.locator && <code translate="no">{latest.locator}</code>}
+      {when && latest.at && <time dateTime={latest.at}>{when}</time>}
+    </p>}
+  </article>
+}
+
+// Submission, review and governance state: changes with participation, never an honor.
+function ParticipationCard({ papers, locale, copy }: { papers: PaperHonors; locale: Locale; copy: Copy }) {
   const expiry = formatEventTime(locale, papers.nextAssignmentExpiresAt)
   const number = new Intl.NumberFormat(locale)
   return <article className="honors-card" aria-labelledby="paper-honors-heading">
-    <h3 id="paper-honors-heading"><ScrollText size={17} aria-hidden="true" />{copy.paperHonorsTitle}</h3>
+    <h4 id="paper-honors-heading"><ScrollText size={17} aria-hidden="true" />{copy.paperHonorsTitle}</h4>
     <PaperStanding restriction={papers.restriction} locale={locale} copy={copy} />
     <Counts locale={locale} items={[
       [copy.paperSubmitted, papers.submittedRounds],
-      [copy.paperAccepted, papers.acceptedRounds],
-      [copy.paperCorrections, papers.creditedCorrections],
       [copy.paperReviews, papers.independentReviews],
       [copy.paperObjections, papers.confirmedObjections],
       [copy.paperAssignments, papers.activeAssignments],
@@ -169,7 +210,7 @@ function PaperCard({ papers, locale, copy }: { papers: PaperHonors; locale: Loca
 function Milestones({ honors, locale, copy }: { honors: Honors; locale: Locale; copy: Copy }) {
   const earned = new Map(honors.milestones.map(milestone => [milestone.kind, milestone]))
   return <section className="honors-milestones" aria-labelledby="honors-milestones-heading">
-    <h3 id="honors-milestones-heading">{copy.milestonesTitle}</h3>
+    <h4 id="honors-milestones-heading">{copy.milestonesTitle}</h4>
     <p className="honors-card-note">{copy.milestonesIntro}</p>
     <ol className="honors-milestone-grid">
       {ALL_MILESTONE_KINDS.map(({ kind, visibility }) => {
@@ -177,18 +218,25 @@ function Milestones({ honors, locale, copy }: { honors: Honors; locale: Locale; 
         const at = record?.at ?? undefined
         const date = formatEventTime(locale, at)
         const Visibility = visibilityIcons[visibility]
+        const name = copy['milestone-' + kind]
+        const receipt = record?.evidence ? honorEvidenceHref(locale, record.evidence, visibility) : null
         return <li key={kind} className="honors-milestone" data-earned={record ? 'true' : 'false'}>
           <span className="honors-milestone-mark">
             {record ? <CircleCheck size={18} aria-hidden="true" /> : <CircleDashed size={18} aria-hidden="true" />}
           </span>
           <div className="honors-milestone-body">
-            <h4>{copy['milestone-' + kind]}</h4>
+            <h5>{name}</h5>
             <p className="honors-milestone-status">
               {!record ? copy.milestonePending
                 : date && at ? fillTemplate(copy.milestoneEarned, 'date', <time dateTime={at}>{date}</time>)
                 : copy.milestoneUndated}
             </p>
             {!record && <p className="honors-milestone-hint">{copy['milestoneHint-' + kind]}</p>}
+            {receipt && <a className="honors-milestone-evidence" href={receipt}>
+              {copy.milestoneEvidence}<span className="visually-hidden"> · {name}</span>
+              {record?.evidence?.title && <span className="honors-milestone-evidence-title"> · {record.evidence.title}</span>}
+              <ArrowRight size={13} aria-hidden="true" />
+            </a>}
             <span className="honors-visibility" data-visibility={visibility}>
               <Visibility size={12} aria-hidden="true" />{copy['visibility-' + visibility]}
             </span>
@@ -219,11 +267,25 @@ export function AccountHonors({ locale, subject, bindingRevision, githubIdentity
     {!result ? <p role="status" className="honors-card-note">{copy.honorsLoading}</p>
       : result.status !== 'ok' ? <HonorsProblem result={result} copy={copy} locale={locale} retry={retry} />
       : <>
-        <div className="honors-summary">
-          <ProofCard proofs={result.honors.proofs} githubIdentity={githubIdentity} locale={locale} copy={copy} />
-          <PaperCard papers={result.honors.papers} locale={locale} copy={copy} />
-        </div>
-        <Milestones honors={result.honors} locale={locale} copy={copy} />
+        <section className="honors-area" aria-labelledby="honors-permanent-heading">
+          <header className="honors-area-head">
+            <h3 id="honors-permanent-heading">{copy.honorsPermanentTitle}</h3>
+            <p>{copy.honorsPermanentIntro}</p>
+          </header>
+          <Footprint honors={result.honors} locale={locale} copy={copy} />
+          <div className="honors-summary">
+            <ProofCard proofs={result.honors.proofs} githubIdentity={githubIdentity} locale={locale} copy={copy} />
+            <ChartingCard papers={result.honors.papers} locale={locale} copy={copy} />
+          </div>
+          <Milestones honors={result.honors} locale={locale} copy={copy} />
+        </section>
+        <section className="honors-area" data-area="standing" aria-labelledby="honors-standing-heading">
+          <header className="honors-area-head">
+            <h3 id="honors-standing-heading">{copy.honorsStandingTitle}</h3>
+            <p>{copy.honorsStandingIntro}</p>
+          </header>
+          <ParticipationCard papers={result.honors.papers} locale={locale} copy={copy} />
+        </section>
       </>}
   </section>
 }
