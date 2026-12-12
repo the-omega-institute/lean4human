@@ -157,17 +157,23 @@ pub(super) fn contributor(account: &str) -> String {
 }
 
 #[derive(Deserialize, ToSchema)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(super) struct CommentInput {
+    /// With the rights holder's authorization, pass CC-BY-4.0 to license their own original explanations
+    /// to everyone for attribution-based reuse and publication, including commercial use.
+    /// Source quotations, third-party material and code retain their own terms.
+    #[schema(required = true, value_type = String, pattern = "^CC-BY-4[.]0$")]
+    content_license: Option<String>,
     locator: Option<String>,
     message: String,
 }
 
-// verus-boundary 2b487277ee4e427d06c5aaa04d43eb6ab79b72cb819d360593ddab6a59a7ec92 Serializes one stored comment with public contributor attribution and timestamp.
+// verus-boundary ba0ea41999b0af81780f1e83603a340780b0371a2874a53303a67c026e65f2ec Serializes one stored comment with public contributor attribution and timestamp.
 fn public_comment(row: &Document) -> Result<Value> {
     Ok(json!({
         "id":row.get_str("_id").map_err(|_|DATA)?,
         "contributor":contributor(row.get_str("author").map_err(|_|DATA)?),
+        "contentLicense":workflow::confirmed_content_license(row.get_str("contentLicense").ok()),
         "locator":row.get_str("locator").ok(),
         "message":row.get_str("message").map_err(|_|DATA)?,
         "createdAt":row.get_datetime("createdAt").map_err(|_|DATA)?.try_to_rfc3339_string().map_err(|_|DATA)?,
@@ -184,8 +190,8 @@ fn reading_comment(row: &Document) -> Result<Value> {
 
 #[utoipa::path(post,path="/api/v1/papers/{id}/comments",operation_id="commentOnPaperRevision",
     request_body=CommentInput,params(("id"=String,Path)),security(("BrowserSession"=[]),("NyxIDProxy"=[])),
-    responses((status=200,description="A public correction on the exact paper revision, optionally referencing a locator.")))]
-// verus-boundary 2c5647b73ba00574e4a6ae8d167788130c622251c14682b9585944f8d7b98bd3 Authenticates the caller, verifies the target round, writes its comment and resolves duplicate MongoDB writes by the request key.
+    responses((status=200,description="A public correction with its original contentLicense, null if no grant was recorded."),(status=400,description="Missing or invalid contentLicense confirmation, locator or message.")))]
+// verus-boundary 08b78a846cca5ad2e86ab8efd1c63b93325081b6ef2480b9172e4ed193f5a13c Authenticates the caller, verifies the target round, writes its comment and resolves duplicate MongoDB writes by the request key.
 pub(super) async fn post_comment(
     State(a): State<App>,
     h: HeaderMap,
@@ -201,13 +207,15 @@ pub(super) async fn post_comment(
             "paper_participation_restricted",
         ));
     }
+    let license = workflow::confirmed_content_license(input.content_license.as_deref())
+        .ok_or(LICENSE_REQUIRED)?;
     let message = input.message.trim();
     if !checked_text(message, 8192) {
         return Err(BAD);
     }
     let paper_id = paper.get_object_id("_id").map_err(|_| DATA)?;
     let link = auth::sha256(&json!([paper_id.to_hex(), key, input.locator, message]).to_string());
-    let mut row = doc! {"_id":&link,"paperId":paper_id,"author":&key,"message":message,"createdAt":DateTime::now(),"sequence":ObjectId::new()};
+    let mut row = doc! {"_id":&link,"paperId":paper_id,"author":&key,"message":message,"contentLicense":license,"createdAt":DateTime::now(),"sequence":ObjectId::new()};
     if let Some(locator) = &input.locator {
         row.insert("locator", locator);
     }
@@ -247,8 +255,8 @@ pub(super) async fn post_comment(
 }
 
 #[utoipa::path(get,path="/api/v1/papers/{id}/comments/{commentId}",operation_id="readPaperCorrection",
-    params(("id"=String,Path),("commentId"=String,Path)),responses((status=200,description="One public correction on its original revision.")))]
-// verus-boundary e30b1c42ee3564c1b91c24a8c3b0ac4beacdd8d66e1aebf4b9e88b0c9eff41e6 Fetches the public round and its associated comment by their stored identifiers.
+    params(("id"=String,Path),("commentId"=String,Path)),responses((status=200,description="One public correction on its original revision with its contributor and contentLicense (null without a recorded grant).")))]
+// verus-boundary 9316ae2d537ceefb5f87976ef6331c8e95ffd3e7775c2f0d230fbb52b07b9374 Fetches the public round and its associated comment by their stored identifiers.
 pub(super) async fn read_comment(
     State(a): State<App>,
     Path((raw, comment_id)): Path<(String, String)>,
@@ -266,8 +274,8 @@ pub(super) async fn read_comment(
 }
 
 #[utoipa::path(get,path="/api/v1/papers/{id}/comments",operation_id="readPaperCorrections",
-    params(("id"=String,Path),("before"=Option<String>,Query,description="Pass the previous response’s nextCursor to read the next page. A null nextCursor ends pagination.")),responses((status=200,description="Public comments on one exact revision, newest first.")))]
-// verus-boundary eecab12894de5d289ceb360819f9c5737fa7c172df27a40405c6c62a0a7cf67b Queries a version's public comments using the sequence cursor and serializes the result.
+    params(("id"=String,Path),("before"=Option<String>,Query,description="Pass the previous response’s nextCursor to read the next page. A null nextCursor ends pagination.")),responses((status=200,description="Public comments on one exact revision, newest first, each with its own contentLicense (null without a recorded grant).")))]
+// verus-boundary 7965f5ac14d861c342fed06f159f8986f027648d15ee6b5b01f737d417ad3b7c Queries a version's public comments using the sequence cursor and serializes the result.
 pub(super) async fn list(
     State(a): State<App>,
     Path(raw): Path<String>,

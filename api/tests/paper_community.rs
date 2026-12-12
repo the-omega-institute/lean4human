@@ -73,7 +73,7 @@ fn inventory(digit: char) -> Value {
     let external = json!({"kind":"external","target":"https://paper.example/repository/commit/abc",
         "reason":"The existing theorem covers every natural number.","searchEvidence":"Repository A, theorem Count."});
     let derived = json!({"kind":"derived","target":"Prop. 1","reason":"Instantiate n = 2.","searchEvidence":"Compare Prop. 1 and Cor. 2."});
-    json!({"title":"Example","paperIdentity":"https://paper.example/work","sourceUrl":"https://paper.example/v1.pdf","sourceSha256":digit.to_string().repeat(64),
+    json!({"title":"Example","contentLicense":"CC-BY-4.0","paperIdentity":"https://paper.example/work","sourceUrl":"https://paper.example/v1.pdf","sourceSha256":digit.to_string().repeat(64),
         "points":[{"locator":"Prop. 1","quote":"For each n…","statement":"For each n…","form":"proved-in-source","disposition":external},
                   {"locator":"Cor. 2","quote":"For n=2…","statement":"Take n=2.","form":"proved-in-source","disposition":derived}]})
 }
@@ -1473,18 +1473,138 @@ mod personal_papers;
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
-async fn attributed_corrections_are_bound_to_the_parent_and_awarded_once() {
+async fn content_license_is_required_and_replays_preserve_historical_grants() {
     let (app, _server) = fixture().await;
-    let paper = create(&app, "author", 'b').await;
-    let parent = paper["id"].as_str().unwrap();
-    let path = format!("{PAPERS}/{parent}/comments");
-    let comment = json!({"locator":"Prop. 1","message":"The proof also treats zero."});
+    let mut draft = inventory('a');
+    draft.as_object_mut().unwrap().remove("contentLicense");
+    let missing = expect(&app, M::POST, PAPERS, &agent("author"), draft.clone(), 400).await;
+    assert_eq!(missing["error"], "content_license_required");
+    draft["contentLicense"] = json!(" CC-BY-4.0");
+    expect(&app, M::POST, PAPERS, &agent("author"), draft, 400).await;
+    let rounds = app.store.durable_collection("papers");
+    assert_eq!(rounds.count_documents(doc! {}).await.unwrap(), 0);
+
+    let paper = create(&app, "author", 'a').await;
+    let id = paper["id"].as_str().unwrap();
+    let detail = format!("{PAPERS}/{id}");
+    let anon = HeaderMap::new();
+    assert_eq!(paper["contentLicense"], "CC-BY-4.0");
+    assert_eq!(
+        expect(&app, M::GET, &detail, &anon, Value::Null, 200).await["contentLicense"],
+        "CC-BY-4.0"
+    );
+    assert_eq!(create(&app, "author", 'a').await["id"], id);
+    let path = format!("{detail}/comments");
+    let mut correction = json!({"message":"Check the endpoint."});
     expect(
         &app,
         M::POST,
         &path,
         &agent("reader"),
-        json!({"locator":"unknown", "message":"x"}),
+        correction.clone(),
+        400,
+    )
+    .await;
+    correction["contentLicense"] = json!("CC0");
+    expect(
+        &app,
+        M::POST,
+        &path,
+        &agent("reader"),
+        correction.clone(),
+        400,
+    )
+    .await;
+    let comments = app.store.durable_collection("paper_comments");
+    assert_eq!(comments.count_documents(doc! {}).await.unwrap(), 0);
+    correction["contentLicense"] = json!("CC-BY-4.0");
+    let posted = expect(
+        &app,
+        M::POST,
+        &path,
+        &agent("reader"),
+        correction.clone(),
+        200,
+    )
+    .await;
+    assert_eq!(posted["contentLicense"], "CC-BY-4.0");
+
+    // Older deployments used the same author/content keys and omitted the grant.
+    // Sending the same content must recover those rows without retroactively licensing them.
+    let oid = ObjectId::parse_str(id).unwrap();
+    rounds
+        .update_one(doc! {"_id":oid}, doc! {"$unset":{"contentLicense":""}})
+        .await
+        .unwrap();
+    comments
+        .update_one(
+            doc! {"_id":posted["id"].as_str().unwrap()},
+            doc! {"$unset":{"contentLicense":""}},
+        )
+        .await
+        .unwrap();
+    let replay = create(&app, "author", 'a').await;
+    assert_eq!(replay["id"], id);
+    assert_eq!(replay.get("contentLicense"), Some(&Value::Null));
+    assert_eq!(
+        expect(&app, M::GET, &detail, &anon, Value::Null, 200)
+            .await
+            .get("contentLicense"),
+        Some(&Value::Null)
+    );
+    let replay = expect(&app, M::POST, &path, &agent("reader"), correction, 200).await;
+    assert_eq!(replay["id"], posted["id"]);
+    assert_eq!(replay.get("contentLicense"), Some(&Value::Null));
+    let public = expect(&app, M::GET, &path, &anon, Value::Null, 200).await;
+    assert_eq!(public["comments"], json!([replay]));
+
+    let mut revision = inventory('a');
+    revision["supersedes"] = json!(id);
+    revision.as_object_mut().unwrap().remove("contentLicense");
+    expect(
+        &app,
+        M::POST,
+        PAPERS,
+        &agent("editor"),
+        revision.clone(),
+        400,
+    )
+    .await;
+    revision["contentLicense"] = json!("CC-BY-4.0");
+    let new_round = expect(&app, M::POST, PAPERS, &agent("editor"), revision, 200).await;
+    assert_ne!(new_round["id"], id);
+    assert_eq!(new_round["contentLicense"], "CC-BY-4.0");
+    assert_eq!(
+        rounds
+            .count_documents(doc! {"contentLicense":{"$exists":true}})
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        comments
+            .count_documents(doc! {"contentLicense":{"$exists":true}})
+            .await
+            .unwrap(),
+        0
+    );
+    app.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn attributed_corrections_are_bound_to_the_parent_and_awarded_once() {
+    let (app, _server) = fixture().await;
+    let paper = create(&app, "author", 'b').await;
+    let parent = paper["id"].as_str().unwrap();
+    let path = format!("{PAPERS}/{parent}/comments");
+    let comment = json!({"locator":"Prop. 1","message":"The proof also treats zero.","contentLicense":"CC-BY-4.0"});
+    expect(
+        &app,
+        M::POST,
+        &path,
+        &agent("reader"),
+        json!({"locator":"unknown","message":"x","contentLicense":"CC-BY-4.0"}),
         400,
     )
     .await;

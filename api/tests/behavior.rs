@@ -436,6 +436,16 @@ async fn public_problem_openapi_lists_only_supported_statuses() {
         let param = parameters.iter().find(|p| p["name"] == name).unwrap();
         assert!(param["description"].as_str().unwrap().contains(cursor));
     }
+    for name in ["Inventory", "CommentInput"] {
+        let schema = &contract["components"]["schemas"][name];
+        assert!(schema["required"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("contentLicense")));
+        let confirmation = &schema["properties"]["contentLicense"];
+        assert_eq!(confirmation["type"], "string");
+        assert_eq!(confirmation["pattern"], "^CC-BY-4[.]0$");
+    }
     for path in [
         "/api/v1/papers",
         "/api/v1/papers/{id}/comments",

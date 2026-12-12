@@ -5,14 +5,14 @@ import { ArrowDown, ArrowUpRight, BookOpenText, FilePenLine, ListChecks } from '
 import { RoundCatalog, RoundRows, WorkCatalog, WorkDetail } from './PaperDirectory'
 import { PaperProgress, PaperStatus } from './PaperProgress'
 import { ConsensusTally, FindingResults, PaperHistory, PublicAlias } from './PaperHistory'
-import { PaperInventory, ResultTarget, RoundProblems } from './PaperInventory'
+import { PaperInventory, PaperSubmission, ResultTarget, RoundProblems } from './PaperInventory'
 import { paperCommentPrompt, paperReviewPrompt, paperSubmitPrompt } from './agentPrompt'
 import { formatEventTime, pageHref, type Locale } from './locale'
 import en from './messages/en/papers.json'
 import zh from './messages/zh/papers.json'
 import { commentList, ownerActions, paperComment, paperDetail, paperRequest, personalPaperList, versionList } from './papers'
 import type { Paper, PaperComment, PaperListPage, PaperVersion } from './papers'
-import { paperHref, type PaperRoute } from './paperRoutes'
+import { contributionTermsHref, paperHref, type PaperRoute } from './paperRoutes'
 import { ShareHonorBar } from './ShareHonorBar'
 import { buildPaperWorkTrophySubject } from './trophyCard'
 import { WorkKnowledgeGraph } from './WorkKnowledgeGraph'
@@ -20,6 +20,13 @@ import { countGraphItems, itemsFromPaper } from './workKnowledgeGraphModel'
 
 type Copy = typeof en & Record<string, string>
 const catalogs: Record<string, Copy> = { en, zh }
+const ccBy = 'https://creativecommons.org/licenses/by/4.0/'
+
+function LicenseNotice({ value, copy, locale }: { value?: string | null; copy: Copy; locale: Locale }) {
+  return <small>{copy.originalWriting}{' · '}{value === 'CC-BY-4.0'
+    ? <a href={ccBy}>CC BY 4.0</a>
+    : copy.noCcLicense}{' · '}<a href={contributionTermsHref(locale)}>{copy.contributionTerms}</a></small>
+}
 function errorMessage(copy: Copy, err: unknown) {
   return err instanceof Error && Object.hasOwn(copy, err.message) ? copy[err.message] : copy.unavailable
 }
@@ -158,6 +165,7 @@ function PublicRoundRecords({ kind, paper, copy, locale, commentId }: {
           <div className="paper-correction-byline"><PublicAlias id={comment.contributor} copy={copy} />
             <a href={paperHref(locale, { id: paper.id, commentId: comment.id }) + '#paper-comments'}><time dateTime={comment.createdAt}>{formatEventTime(locale, comment.createdAt) ?? comment.createdAt}</time></a>
           </div>
+          <LicenseNotice value={comment.contentLicense} copy={copy} locale={locale} />
           {comment.message.length > 200
             ? <details className="paper-correction-text" open={commentId === comment.id || undefined}>
                 <summary>{copy.readCorrection}</summary><p>{comment.message}</p>
@@ -169,7 +177,7 @@ function PublicRoundRecords({ kind, paper, copy, locale, commentId }: {
       {commentId && <a href={paperHref(locale, { id: paper.id }) + '#paper-comments'}>{copy.allComments}</a>}
       {!comments.length && !loading && !error && <p>{copy.noComments}</p>}
       <details><summary>{copy.commentPrompt}</summary>
-        <SkillInvocation locale={locale} label={copy.commentPrompt} prompt={paperCommentPrompt(locale, paper.id)} />
+        <PaperSubmission locale={locale} copy={copy} label={copy.commentPrompt} prompt={paperCommentPrompt(locale, paper.id)} />
       </details>
     </>}
     {kind === 'versions' && <ul>{versions.map(version => <li key={version.id}>
@@ -259,9 +267,10 @@ function Detail({ locale, subject, id, route, copy, hash }: {
         {subject && <a href={paperHref(locale, { mine: true })}>{copy.mine}</a>}
         <a href={paper.sourceUrl} target="_blank" rel="noopener noreferrer">{copy.original}<ArrowUpRight size={15} aria-hidden="true" /></a>
       </nav>
+      <LicenseNotice value={paper.contentLicense} copy={copy} locale={locale} />
       <details className="paper-source"><summary>{copy.sourceRecord}</summary>
         <dl>{paper.paperIdentity && <><dt>{copy.identity}</dt><dd><a href={paper.paperIdentity} target="_blank" rel="noopener noreferrer">{paper.paperIdentity}</a></dd></>}
-          <dt>{copy.reviewRevision}</dt><dd><code>{paper.id}</code></dd>
+          <dt>{copy.reviewRevision}</dt><dd><a href={paperHref(locale, { id: paper.id, mine })}><code>{paper.id}</code></a></dd>
           <dt>{copy.originalDigest}</dt><dd><code>{paper.sourceSha256}</code></dd>
         </dl>
       </details>
@@ -282,7 +291,7 @@ function Detail({ locale, subject, id, route, copy, hash }: {
         </div>}
         {(paper.canProposeRevision || (actions?.revise && subject)) && <details className="paper-revise">
           <summary>{paper.canProposeRevision ? copy.proposeRevision : copy.revise}</summary>
-          <SkillInvocation locale={locale} label={paper.canProposeRevision ? copy.proposeRevision : copy.revise} prompt={paperSubmitPrompt(paper.id)} />
+          <PaperSubmission locale={locale} copy={copy} label={paper.canProposeRevision ? copy.proposeRevision : copy.revise} prompt={paperSubmitPrompt(paper.id)} />
         </details>}
         <div className="paper-progress-actions">
           <button className="secondary-button" onClick={() => setRefresh(value => value + 1)}>{copy.refresh}</button>
@@ -367,11 +376,18 @@ export default function PapersPage({ locale, subject, route, hash }: {
       : route.directory?.view === 'rounds' ? <RoundCatalog route={route.directory} locale={locale} copy={copy} />
       : <WorkCatalog route={route.directory ?? { view: 'works' }} locale={locale} copy={copy} />}
     {!mine && <PaperRules locale={locale} copy={copy} />}
+    {!mine && <section className="contribution-terms" aria-labelledby="contribution-terms">
+      <h2 id="contribution-terms" tabIndex={-1}>{copy.contributionTerms}</h2>
+      <p>{copy.grantTerms}{' '}<a href={ccBy}>{copy.licenseText}</a></p>
+      <p>{copy.reuseTerms}</p>
+      <p>{copy.creditTerms}</p>
+      <p>{copy.sourceTerms}</p>
+    </section>}
     {!mine && <div className="paper-catalog-actions">
       <section className="paper-skill-panel" id="paper-submit" aria-labelledby="paper-submit-title">
         <h2 id="paper-submit-title">{copy.submitPrompt}</h2>
         <p>{copy.submitHint}</p>
-        <SkillInvocation locale={locale} label={copy.submitPrompt} prompt={paperSubmitPrompt()} />
+        <PaperSubmission locale={locale} copy={copy} label={copy.submitPrompt} prompt={paperSubmitPrompt()} />
       </section>
       <section className="paper-skill-panel" id="paper-review" aria-labelledby="paper-review-title">
         <h2 id="paper-review-title">{copy.reviewPrompt}</h2>

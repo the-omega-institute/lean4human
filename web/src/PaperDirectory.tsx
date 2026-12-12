@@ -4,7 +4,7 @@ import type { ZodType } from 'zod'
 import { EdgeBreakdown } from './EdgeBreakdown'
 import { countText, edgeTotal, shownEdges } from './knowledgeEdges'
 import { messages } from './messages'
-import { paperHref, roundStatuses, workProblemStatuses, type PaperDirectoryRoute } from './paperRoutes'
+import { contributionTermsHref, paperHref, roundStatuses, workProblemStatuses, type PaperDirectoryRoute } from './paperRoutes'
 import { countedPaperList, paperRequest, paperWorkDetail, paperWorks, type EdgeCounts, type PaperWorkDetail } from './papers'
 import { PublicAlias } from './PaperHistory'
 import { PaperStatus } from './PaperProgress'
@@ -182,6 +182,7 @@ export function WorkDetail({ route, locale, copy }: Props & { route: Route<'work
       <h1>{data.work.title}</h1>
       {!data.work.identityConfirmed && <p>{copy.sourceUnconfirmed}</p>}
       {data.work.sourceUrl && <a href={data.work.sourceUrl} target="_blank" rel="noopener noreferrer">{copy.original} ↗</a>}
+      <p>{copy.workCredit}{' '}<a href={contributionTermsHref(locale)}>{copy.contributionTerms}</a></p>
       <WorkTopology data={data} locale={locale} copy={copy} />
       <section className="paper-records"><h2>{copy.relatedProblems}</h2>
         <nav className="directory-filters" aria-label={copy.relatedProblems}>
