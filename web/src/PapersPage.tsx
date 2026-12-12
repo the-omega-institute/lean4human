@@ -396,12 +396,13 @@ export default function PapersPage({ locale, account, route, hash }: {
   if (route.directory?.view === 'work') return <main className="shell papers-page">
     <WorkDetail route={route.directory} locale={locale} copy={copy} />
   </main>
-  const privateView = account.checkingSession || account.leaving ? <p role="status">{copy.loading}</p>
+  const checking = account.checkingSession && !!subject
+  const privateView = (account.checkingSession && !subject) || account.leaving ? <p role="status">{copy.loading}</p>
     : account.error ? <p role="alert">{copy.unavailable} <button className="secondary-button" onClick={account.refresh}>{copy.retry}</button></p>
     : !subject ? <p><a href={pageHref(locale, 'account')}>{copy.signInPapers}</a></p> : null
-  if (id) return <main className="shell papers-page">{mine && privateView ? privateView :
+  if (id) return <main className="shell papers-page" hidden={checking}>{mine && privateView ? privateView :
     <Detail key={JSON.stringify([id, subject])} locale={locale} subject={subject} id={id} route={route} hash={hash} copy={copy} />}</main>
-  return <main className="shell papers-page">
+  return <main className="shell papers-page" hidden={mine && checking}>
     <header className="paper-catalog-heading">
       <div><h1>{mine ? copy.mine : copy.heading}</h1>{!mine && <p>{copy.catalogIntro}</p>}</div>
       <div className="paper-entry-links">
