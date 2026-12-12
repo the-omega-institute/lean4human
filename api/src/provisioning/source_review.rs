@@ -907,33 +907,46 @@ async fn maintenance_log(
     read_bytes(response, 2 * 1024 * 1024).await
 }
 
-// verus-boundary 879e154b3bd912253507de5a398ccea7e4f9a7a9c727e2c9a852c9deb4d3dcc0 Decodes the pinned maintenance log into the target location and severity fields checked by failed_review_diagnostic.
+// verus-boundary e86681d9349e134fc6eddce570d1a832c1ae6aaa9027b1404d466d48b5a0f017 Decodes the pinned maintenance log into the target location and severity fields checked by failed_review_diagnostic.
 fn elaboration_diagnostic(log: &[u8]) -> bool {
     let Ok(log) = std::str::from_utf8(log) else {
         return false;
     };
     let mut elaborating = false;
+    let mut diagnostic_directory = None;
     for line in log
         .lines()
         .filter_map(|line| line.split_once("Z ").map(|(_, contents)| contents))
     {
-        if line.starts_with("##[group]") {
+        if line.starts_with("##[group]") || line.starts_with("##[error]Process completed") {
             elaborating = false;
+            diagnostic_directory = None;
+            continue;
         }
         if line.contains("paper-elaborate /input /opt/lean-workspace /scratch/elaboration.json") {
             elaborating = true;
         }
-        let Some(diagnostic) = line.strip_prefix(
+        let first_diagnostic = line.strip_prefix(
             "mathesis-proof-harness: /input/proposition.lean failed elaboration: /scratch/",
-        ) else {
+        );
+        if first_diagnostic.is_some() {
+            diagnostic_directory = None;
+        }
+        let Some(diagnostic) = first_diagnostic.or_else(|| line.strip_prefix("/scratch/")) else {
             continue;
         };
         let Some((location, message)) = diagnostic.split_once(": ") else {
             continue;
         };
-        let Some((_, position)) = location.rsplit_once("/Target.lean:") else {
+        let Some((directory, position)) = location.rsplit_once("/Target.lean:") else {
             continue;
         };
+        if first_diagnostic.is_some() && elaborating {
+            diagnostic_directory = Some(directory);
+        }
+        if diagnostic_directory != Some(directory) {
+            continue;
+        }
         let Some((row, column)) = position.split_once(':') else {
             continue;
         };
@@ -1023,6 +1036,47 @@ mod tests {
             log.replace("paper-elaborate /input", "other command")
                 .as_bytes()
         ));
+    }
+
+    #[test]
+    fn target_elaboration_reads_an_error_after_a_warning_on_the_same_file() {
+        let sample: Vec<Value> = serde_json::from_str(include_str!(
+            "../../tests/fixtures/failed-source-reviews.json"
+        ))
+        .unwrap();
+        let log = sample[0]["log"].as_str().unwrap();
+        let (step, first) = log.rsplit_once("\n").unwrap();
+        let (timestamp, diagnostic) = first.split_once("Z ").unwrap();
+        let target = diagnostic
+            .split_once(" failed elaboration: ")
+            .unwrap()
+            .1
+            .split_once("/Target.lean:")
+            .unwrap()
+            .0;
+        let warning = first.replace(":52:56: error:", ":2:0: warning:");
+        let warning_log = format!("{step}\n{warning}");
+        for (separator, location, should_accept) in [
+            ("", format!("{target}/Target.lean"), true),
+            ("", format!("{target}/Other.lean"), false),
+            ("", "/scratch/.tmpOther/Target.lean".to_owned(), false),
+            (
+                "##[error]Process completed with exit code 1.",
+                format!("{target}/Target.lean"),
+                false,
+            ),
+            (
+                "##[group]Run next task",
+                format!("{target}/Target.lean"),
+                false,
+            ),
+        ] {
+            let later = format!(
+                "{warning_log}\n{timestamp}Z {separator}\n{timestamp}Z {location}:16:23: error(lean.synthInstanceFailed): failed to synthesize instance"
+            );
+            assert_eq!(elaboration_diagnostic(later.as_bytes()), should_accept);
+        }
+        assert!(!elaboration_diagnostic(warning_log.as_bytes()));
     }
 
     #[tokio::test]
