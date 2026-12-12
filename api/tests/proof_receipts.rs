@@ -52,6 +52,117 @@ fn title_erratum_only_replaces_the_manuscript_headings() {
     assert_eq!(corrected_readme_titles(&ambiguous, "New", "新"), None);
 }
 
+#[test]
+fn recovery_installation_requires_the_registered_topic_and_one_added_workflow() {
+    let topics = [
+        (
+            1490286082,
+            "lean4human/L4H-20261209-181838-768B-ZhangQubitIncompatibilityProbability",
+            "b1ee45d43505759c1f39535599ea7571e402cad1",
+            SHARED_IMAGE_CHECKER,
+        ),
+        (
+            1489909462,
+            "lean4human/L4H-20261209-130900-16B6-TaHoangNguyenFerrersStability",
+            "b8055628fe67b645a262595f353565d67fd97cba",
+            INDEX_COVERAGE_CHECKER,
+        ),
+    ];
+    for (repository, slug, base, pin) in topics {
+        let checker = migration_checker(pin);
+        let author = 1593871;
+        assert!(policy::recovery_install(
+            repository, slug, base, checker, author, true,
+        ));
+        for (repo, name, revision, checker, actor, unchanged) in [
+            (repository + 1, slug, base, checker, author, true),
+            (repository, SLUG, base, checker, author, true),
+            (repository, slug, BASE, checker, author, true),
+            (
+                repository,
+                slug,
+                base,
+                policy::Checker::SixHourProof,
+                author,
+                true,
+            ),
+            (repository, slug, base, checker, author + 1, true),
+            (repository, slug, base, checker, author, false),
+        ] {
+            assert!(!policy::recovery_install(
+                repo, name, revision, checker, actor, unchanged,
+            ));
+        }
+
+        let comparison = json!({
+            "base_commit": {"sha": base},
+            "merge_base_commit": {"sha": base},
+            "files": [{"filename": RECOVERY_WORKFLOW, "status": "added"}]
+        });
+        let tree = json!({
+            "truncated": false,
+            "tree": [{"path": RECOVERY_WORKFLOW, "type": "blob", "mode": "100644"}]
+        });
+        let delta = |compare: &Value, tree: &Value| {
+            check_upgrade_paths(compare, tree, base, &[RECOVERY_WORKFLOW], "added")
+        };
+        assert_eq!(delta(&comparison, &tree), Ok(()));
+        let mut mixed = comparison.clone();
+        mixed["files"].as_array_mut().unwrap().push(json!({
+            "filename": "Target.lean", "status": "modified"
+        }));
+        assert_eq!(delta(&mixed, &tree), Err(INVALID_UPGRADE));
+        let mut changed = comparison.clone();
+        changed["files"][0]["status"] = json!("modified");
+        assert_eq!(delta(&changed, &tree), Err(INVALID_UPGRADE));
+        let mut stale = comparison.clone();
+        stale["merge_base_commit"]["sha"] = json!(BASE);
+        assert_eq!(delta(&stale, &tree), Err(INVALID_UPGRADE));
+        let mut symlink = tree.clone();
+        symlink["tree"][0]["mode"] = json!("120000");
+        assert_eq!(delta(&comparison, &symlink), Err(INVALID_UPGRADE));
+        let mut incomplete = tree;
+        incomplete["truncated"] = json!(true);
+        assert_eq!(delta(&comparison, &incomplete), Err(INVALID_UPGRADE));
+    }
+}
+
+#[test]
+fn recovery_installation_history_preserves_the_checker() {
+    for checker in [INDEX_COVERAGE_CHECKER, SHARED_IMAGE_CHECKER] {
+        let receipt = doc! {
+            "checkerRevision": checker,
+            "nextCheckerRevision": checker,
+            "recoveryPublisherRevision": RECOVERY_PUBLISHER,
+        };
+        assert_eq!(next_policy_upgrade(None, &receipt), Ok(checker));
+        assert_eq!(next_policy_upgrade(Some(checker), &receipt), Ok(checker));
+        assert_eq!(
+            next_policy_upgrade(Some(SIX_HOUR_PROOF_CHECKER), &receipt),
+            Err(OWNER_UNVERIFIED)
+        );
+        for (key, value) in [
+            ("nextCheckerRevision", SIX_HOUR_PROOF_CHECKER),
+            ("recoveryPublisherRevision", BASE),
+            ("bookTemplateRevision", BASE),
+        ] {
+            let mut wrong = receipt.clone();
+            wrong.insert(key, value);
+            assert_eq!(next_policy_upgrade(None, &wrong), Err(OWNER_UNVERIFIED));
+        }
+    }
+}
+
+#[test]
+fn recovery_installation_rejects_different_workflow_bytes() {
+    assert!(policy::recovery_workflow_digest(
+        "6331877bb95238d60c25434cf7f9e2a569fd576377ff5d748dc0df33e181d19b"
+    ));
+    assert!(!policy::recovery_workflow_digest(&hash(
+        b"workflow_dispatch:"
+    )));
+}
+
 const MOCK: &str = include_str!("fixtures/proof-receipt-provider.json");
 const SLUG: &str = "the-omega-institute/lean4human-prover-example-a008365";
 const PROBLEM_ID: &str = "L4H-20261202-120102-ABCD-DetlefsSequence";
