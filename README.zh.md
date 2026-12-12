@@ -49,7 +49,7 @@ mise run app-dev
 
 ## 部署到 chrono-cd
 
-Lean4Human 的复杂变更先在本地完成压力、故障和性能验收。普通开发合入 `dev` 并完成适用的 staging 验收后结束。生产发布单独发起。整批发布用 `release/current` 晋级验收过的镜像，需要单发时用 `hotfix/<事项>` 验收并发布单发候选。以下步骤适用于单独部署的实例。[主站上线与恢复](docs/deployment.zh.md#合并后自动部署)
+Lean4Human 的复杂变更先在本地完成压力、故障和性能验收。普通开发合入 `dev` 并通过适用的 staging 验收后，关闭已验收的 Issue 并结束任务。生产发布单独发起。整批发布用 `release/current` 晋级验收过的镜像，需要单发时用 `hotfix/<事项>` 验收并发布单发候选。以下步骤适用于单独部署的实例。[主站上线与恢复](docs/deployment.zh.md#合并后自动部署)
 
 1. 在该部署对应的仓库运行 **Actions → Publish Nyx app**，填项目名和应用名。个人应用留空组织字段，组织应用填写自己的 NyxID 组织 UUID。
 2. 打开该次运行的 **Summary**，按其中的命令登录 NyxID、下载规格并创建应用。私有 GHCR 包还需授予镜像拉取权限。
