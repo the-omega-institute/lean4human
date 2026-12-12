@@ -77,6 +77,7 @@ export function RoundRows({ rounds, locale, copy, mine = false, from }: Props & 
           <span className="paper-record-title" id={'paper-title-' + row.id}>{row.title}</span>
           <span className="paper-record-meta" id={'paper-meta-' + row.id}><PaperStatus status={row.status} copy={copy} />
             <span>{row.pointCount} {row.pointCount === 1 ? copy.point : copy.points}</span>
+            {!mine && row.status === 'changes-requested' && <span>{copy.revisionDirectory}</span>}
           </span>
           {edges && <EdgeBreakdown id={'paper-edges-' + row.id} counts={edges} locale={locale} variant="pills" />}
         </div>
