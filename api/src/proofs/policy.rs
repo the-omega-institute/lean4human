@@ -1131,22 +1131,6 @@ pub(crate) fn recovery_workflow_digest(digest: &str) -> bool {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(allowed => ensures
-    allowed == ((checker == Checker::IndexCoverage || checker == Checker::SharedImage)
-        && publisher_matches && checker_preserved && prior_matches),
-))]
-pub(crate) fn recovery_history(
-    checker: Checker,
-    publisher_matches: bool,
-    checker_preserved: bool,
-    prior_matches: bool,
-) -> bool {
-    matches!(checker, Checker::IndexCoverage | Checker::SharedImage)
-        && publisher_matches
-        && checker_preserved
-        && prior_matches
-}
-
-#[cfg_attr(verus_keep_ghost, verus_spec(allowed => ensures
     allowed == (checker == Checker::OriginalEvent || checker == Checker::Publication || checker == Checker::SixHourProof)
 ))]
 pub fn managed_template_checker(checker: Checker) -> bool {

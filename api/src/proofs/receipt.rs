@@ -1364,7 +1364,7 @@ impl Registration {
             .map(|solution| solution.owner))
     }
 
-    // verus-boundary 2a851e61fce340a5b1ad9808cf7e677573bcbe4dc1d8395edcabfe3dd57aa1a7 Traverses paginated first-parent GitHub history and joins each merged pull to its frozen MongoDB receipt and policy migration.
+    // verus-boundary fb3a6b2af7ba3af9560dc9318d877b08d9337b6db0e5e5eaaf7c1fb7a03f3df1 Traverses paginated first-parent GitHub history and joins each merged pull to its frozen MongoDB receipt and policy migration.
     pub(super) async fn first_solution(
         &self,
         access: &ProofAccess<'_>,
@@ -1443,7 +1443,7 @@ impl Registration {
             });
             let evidence = inbox
                 .find_one(proof)
-                .projection(doc! {"verifiedReceipt.citation.verdict": 1, "verifiedReceipt.citation.receiptEvidence.checkerRevision": 1, "verifiedReceipt.citation.receiptEvidence.nextCheckerRevision": 1, "verifiedReceipt.citation.receiptEvidence.bookTemplateRevision": 1, "verifiedReceipt.citation.receiptEvidence.recoveryPublisherRevision": 1})
+                .projection(doc! {"verifiedReceipt.citation.verdict": 1, "verifiedReceipt.citation.receiptEvidence.checkerRevision": 1, "verifiedReceipt.citation.receiptEvidence.nextCheckerRevision": 1, "verifiedReceipt.citation.receiptEvidence.bookTemplateRevision": 1})
                 .await
                 .map_err(|_| OWNER_UNVERIFIED)?;
             let Some(evidence) = evidence else {
@@ -2769,7 +2769,7 @@ fn check_upgrade_paths(
     Ok(())
 }
 
-// verus-boundary 9e7bc49b760c36a7a7974d47ec5c514cf365d09f7aaaa0080da87d31a4c2e59e Reads the stored checker and official release from BSON and uses the verified maintenance and migration decisions to resolve the active policy.
+// verus-boundary 3aa3ed30d988dc5de7d3ef0024305e330b0b67337c52803fd23e4ed8e4b51a0c Reads the stored checker and official release from BSON and uses the verified maintenance and migration decisions to resolve the active policy.
 fn next_policy_upgrade(prior: Option<&str>, evidence: &Document) -> Verification<&'static str> {
     let checker = evidence
         .get_str("checkerRevision")
@@ -2779,18 +2779,6 @@ fn next_policy_upgrade(prior: Option<&str>, evidence: &Document) -> Verification
         .get("nextCheckerRevision")
         .map(|value| value.as_str().ok_or(OWNER_UNVERIFIED))
         .transpose()?;
-    if let Some(publisher) = evidence.get("recoveryPublisherRevision") {
-        let paper = paper_policy(checker).ok_or(OWNER_UNVERIFIED)?;
-        return policy::recovery_history(
-            migration_checker(checker),
-            publisher.as_str() == Some(RECOVERY_PUBLISHER)
-                && !evidence.contains_key("bookTemplateRevision"),
-            next == Some(checker),
-            prior.is_none_or(|pin| pin == checker),
-        )
-        .then_some(paper.checker)
-        .ok_or(OWNER_UNVERIFIED);
-    }
     if let Some(release) = evidence.get("bookTemplateRevision") {
         let paper = paper_policy(checker).ok_or(OWNER_UNVERIFIED)?;
         let version = migration_checker(checker);
