@@ -3038,6 +3038,7 @@ async fn admin_publication(scenario: PublicationPath) {
                 mock.target.review_check_complete = true;
                 mock.target.review_check_failed = true;
                 mock.target.failed_run = example["run"]["id"].as_u64().unwrap();
+                mock.target.failed_steps = example["job"]["steps"].clone();
                 mock.target.failed_log = "infrastructure failure".into();
                 mock.provider_requests
             };

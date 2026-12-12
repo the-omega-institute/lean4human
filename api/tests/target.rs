@@ -121,6 +121,7 @@ pub(crate) struct TargetMock {
     pub(crate) review_check_failed: bool,
     pub(crate) review_check_skipped: bool,
     pub(crate) failed_run: u64,
+    pub(crate) failed_steps: Value,
     pub(crate) failed_log: String,
     pub(crate) close_calls: usize,
     pub(crate) review_closed: bool,
@@ -888,13 +889,7 @@ impl TargetMock {
                     return Json(json!({"jobs":[{
                         "id":73,"run_id":run,"head_sha":REVIEW_CANDIDATE,
                         "name":"Paper contribution checks","status":"completed","conclusion":"failure",
-                        "steps":([
-                            ("Read candidate Git objects and select the target", "success"),
-                            ("Prepare the pinned offline environment", "success"),
-                            ("Extract target statements for maintenance validation", "failure"),
-                            ("Preserve actual inputs and receipts", "success"),
-                            ("Publish the result for this proof revision", "success"),
-                        ].map(|(name, conclusion)| json!({"name":name,"status":"completed","conclusion":conclusion})))
+                        "steps": self.failed_steps,
                     }]})).into_response();
                 }
                 if path == "actions/jobs/73/logs" {
