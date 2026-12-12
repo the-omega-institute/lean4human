@@ -8,7 +8,7 @@ use vstd::{prelude::*, string::StringSliceAdditionalSpecFns};
     license matches Some(s) ==> s == "CC-BY-4.0",
 ))]
 pub(crate) fn confirmed_content_license(raw: Option<&str>) -> Option<&'static str> {
-    let Some(text) = raw else { return None };
+    let text = raw?;
     let bytes = text.as_bytes();
     let expected = "CC-BY-4.0".as_bytes();
     if bytes.len() != expected.len() {
