@@ -17,7 +17,7 @@
 
 ## 验证线上应用
 
-如本机已有资源清单，可在 `git rev-parse --path-format=absolute --git-common-dir` 返回的目录下查看 `lean4human/local-resources.md`。
+如有需要且清单存在，可查阅 `git rev-parse --path-format=absolute --git-common-dir` 返回目录下的 `lean4human/local-resources.md`。
 
 打开创建或更新响应中的 `url`。执行 Summary 中的状态命令，确认 `phase: ready`、Web 与 API 的就绪副本数分别达到固定副本数或各自扩缩容控制器的期望数，且 `route.serving: true`。用 `images.patch.json` 核对 `pods[].app_container.image_id` 中的运行镜像摘要。访问同一域名的 `/api/app`，核对发布的 `name`、`layout` 和 `theme`。
 
@@ -32,7 +32,7 @@
 3. 例如改动镜像晋级时，用受控的 GitHub 响应驱动真实选择逻辑，比较并发选择的返回值、分页失败后能否取得生产候选，以及每次选择的 P95。改动数据库查询时，则用本地数据库和代表性的记录量测受影响的查询。阈值和测量对象记入当前 Issue。
 4. 普通开发合入 `dev` 后，按 Issue 的条件完成适用的 staging 验收。改动触发 staging 部署时，在对应的 **Publish Nyx app** 运行核对 staging。作业检查路由、就绪副本和 Web、API 镜像摘要，并从本次部署的 HTTPS 地址读取首页、`/api/app` 和公开讨论列表。通过后上传 `staging-verified` 回执。
 
-   可直接使用本机和 Docker 容器内已有且获授权的 `nyxid` 与 GitHub CLI（`gh`）登录环境，在 staging 做端到端实测，覆盖适用的真实登录、多账号协作、公开和受限业务路径。资源清单位于 `git rev-parse --path-format=absolute --git-common-dir` 返回目录下的 `lean4human/local-resources.md`。`ChronoAIProject/NyxID` 仓库保持只读。在 PR 记录运行、提交和结果。如果验收期间 staging 换版，核对已完成的用例对应哪个版本，再在选定版本补验受影响的用例。
+   在 staging 做端到端实测，覆盖适用的真实登录、多账号协作、公开和受限业务路径。staging 验收仅在验收条件涉及登录态、多账号协作或 GitHub 操作时，才按需登录或复用已有登录。无需登录即可验证的路径可以直接验收。本机或 Docker 容器内已有且获授权的 `nyxid` 和 GitHub CLI（`gh`）环境均可按需使用。如有需要且清单存在，可查阅 `git rev-parse --path-format=absolute --git-common-dir` 返回目录下的 `lean4human/local-resources.md`。本机没有 Docker 或验收用不到 Docker 时，无需安装或启动 Docker。`ChronoAIProject/NyxID` 仓库保持只读。在 PR 记录运行、提交和结果。如果验收期间 staging 换版，核对已完成的用例对应哪个版本，再在选定版本补验受影响的用例。
 
    验收通过后，逐项勾选并附证，以完成状态关闭对应的需求 Issue 和子 Issue。父路线图满足全部验收条件时也要附证关闭。回读 GitHub 确认关闭状态，然后结束本次开发任务。
 
