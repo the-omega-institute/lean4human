@@ -131,14 +131,15 @@ async fn me(State(a): State<App>, h: HeaderMap) -> Result<Json<Identity>> {
     }))
 }
 #[derive(OpenApi)]
-#[openapi(paths(health, app_config, me, github::status, github::unlink, github::start, github::callback, contributions::list, contributors::read, honors::read, leaderboard::read, catalog_backup::download, permissions::read, permissions::update, permissions::options, permissions::read_service_account_grant, permissions::update_service_account_grant),
-    components(schemas(Health, AppConfig, Identity, github::Status, github::Authorization, github::Identity,
+#[openapi(paths(health, app_config, me, presence::read, presence::renew, github::status, github::unlink, github::start, github::callback, contributions::list, contributors::read, honors::read, leaderboard::read, catalog_backup::download, permissions::read, permissions::update, permissions::options, permissions::read_service_account_grant, permissions::update_service_account_grant),
+    components(schemas(Health, AppConfig, Identity, presence::Sample, github::Status, github::Authorization, github::Identity,
         contributions::ContributionPage, contributions::Contribution, leaderboard::Leaderboard, leaderboard::Rankings, leaderboard::LeaderboardEntry, leaderboard::CategoryEntry,
         leaderboard::RepresentativeSolution, leaderboard::RecentHighlight, leaderboard::LeaderboardTotals,
         contributors::PublicContributorProfile, contributors::ContributorWork, proofs::ProofHonorsTotals,
         catalog_policy::HonorCategory, catalog_policy::HonorClassification, catalog_policy::MilestoneKind, catalog_policy::MilestoneVisibility,
-        honors::AccountHonors, honors::ProofHonors, honors::LatestEvidence, honors::HonorMilestone,
-        papers::activity::PaperHonors, papers::HonorRestriction,
+        catalog_policy::MilestoneTargetKind, honors::AccountHonors, honors::ProofHonors, honors::LatestEvidence,
+        honors::HonorMilestone, honors::HonorEvidenceRef, papers::activity::PaperHonors,
+        papers::activity::PaperLatestEvidence, papers::activity::PaperHonorRole, papers::PaperEdgeCounts, papers::HonorRestriction,
         permissions::OrganizationPermissions, permissions::ActionPermissions, permissions::Edit, permissions::ClaimOptions, permissions::ServiceAccountGrant, permissions::ServiceAccountGrantUpdate)),
     servers((url = "/")))]
 struct Catalog;
@@ -227,13 +228,14 @@ fn extend_submission_schema(schema: &mut Value, schemas: &mut serde_json::Map<St
     }
 }
 
-// verus-boundary 091f47bb542dcfedede5fc65ab855a17965f9d2495efbb548ebca42f6edd6fdf Reads registered HTTP paths, methods and security options and describes the fields and response header on each applicable OpenAPI operation.
+// verus-boundary a89b3c1c1a61936bc665fe7ce03e9c0fd768f5ab72a06d2ac4a82f83448e9cc6 Reads registered HTTP paths, methods and security options and describes the fields and response header on each applicable OpenAPI operation.
 fn describe_agent_submissions(spec: &mut Value) {
     let mut schemas = spec["components"]["schemas"].take();
     let definitions = schemas.as_object_mut().expect("OpenAPI component schemas");
     for (path, item) in spec["paths"].as_object_mut().expect("OpenAPI paths") {
-        let community =
-            path.starts_with("/api/v1/") && !path.starts_with("/api/v1/account/agent-disclosures/");
+        let community = path.starts_with("/api/v1/")
+            && path != "/api/v1/account/presence"
+            && !path.starts_with("/api/v1/account/agent-disclosures/");
         for (method, operation) in item.as_object_mut().expect("OpenAPI path item") {
             let write = matches!(method.as_str(), "put" | "patch" | "post" | "delete");
             if !config_policy::agent_submission_operation(community, write) {
@@ -304,7 +306,7 @@ fn nyxid_security(requirement: &Value) -> bool {
     })
 }
 
-// verus-boundary 2ad3ee2e8cd8b455a963ec1e6af1ac3451efbc16224e9a69a71adf5cb43dcdc6 Filters the operations offered to signed NyxID agents and projects required inline metadata on their community writes.
+// verus-boundary b1b27ffbe4e05fa2a21658cebc187a5285a7fb8e2d3f172e4de55d57076f8cc9 Filters the operations offered to signed NyxID agents and projects required inline metadata on their community writes.
 fn nyxid_document(mut spec: Value) -> Value {
     let default_security = spec.get("security").cloned();
     // Each published operation below carries its effective security, including inherited rules.
@@ -333,6 +335,7 @@ fn nyxid_document(mut spec: Value) -> Value {
                 operation["security"] = Value::Array(allowed);
             }
             let community = path.starts_with("/api/v1/")
+                && path != "/api/v1/account/presence"
                 && !path.starts_with("/api/v1/account/agent-disclosures/");
             let write = matches!(method.as_str(), "post" | "put" | "patch" | "delete");
             if config_policy::agent_submission_operation(community, write) {

@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { countedPaperList, paperWorks, activityList, activityReport, commentList, paperComment, paperDetail, paperList, paperRequest, personalPaperList, versionList, hasPublicProblem, ownerActions, paperHistoryDays, paperProgress, paperStages, roundProblemItems, type Paper, type PlanResult } from './papers.ts'
+import { countedPaperList, paperWorkDetail, paperWorks, activityList, activityReport, commentList, paperComment, paperDetail, paperList, paperRequest, personalPaperList, versionList, hasPublicProblem, ownerActions, paperHistoryDays, paperProgress, paperStages, roundProblemItems, type Paper, type PlanResult } from './papers.ts'
+// The knowledge-graph model has no entry of its own in the npm test list; it runs with this file.
 
 const paper: Paper = {
   id: 'frozen-round', title: 'An example', status: 'changes-requested', pointCount: 1, isOwner: true,
@@ -126,6 +127,9 @@ test('summary, detail, versions and comments decode the fields read by their res
     points: [{ locator: '§2', statement: 'x', quote: 'y', form: 'definition' }],
     history: { milestones: [], submittedAt: '2026-12-01T00:00:00Z', review: null } }
   assert.deepEqual(paperDetail.parse(detail), detail)
+  const license = 'CC-BY-4.0'
+  assert.deepEqual(paperDetail.parse({ ...detail, contentLicense: license }), { ...detail, contentLicense: license })
+  assert.deepEqual(paperDetail.parse({ ...detail, contentLicense: null }), { ...detail, contentLicense: null })
   for (const invalid of [
     { points: null }, { points: [{}] }, { feedback: [{ coverage: 'A', checks: [null] }] },
     { history: { ...detail.history, review: { supports: 1, objections: 0, days: [{ date: 'bad', supports: 1, objections: 0 }] } } },
@@ -134,6 +138,10 @@ test('summary, detail, versions and comments decode the fields read by their res
   assert.deepEqual(versionList.parse(page), page)
   const comment = { id: 'c', contributor: 'alias', message: 'text', createdAt: '2026-12-01T00:00:00Z', locator: null }
   assert.deepEqual(paperComment.parse(comment), comment)
+  const licensedCorrection = { ...comment, contentLicense: license }
+  assert.deepEqual(paperComment.parse(licensedCorrection), licensedCorrection)
+  assert.deepEqual(commentList.parse({ comments: [comment, licensedCorrection], nextCursor: null }).comments,
+    [comment, licensedCorrection])
   assert.deepEqual(commentList.parse({ comments: [comment], nextCursor: null }).comments, [comment])
   assert.equal(commentList.safeParse({ comments: [{ ...comment, message: {} }], nextCursor: null }).success, false)
 })
@@ -188,4 +196,28 @@ test('directory responses distinguish zero from missing evidence and missing cou
   assert.equal(countedPaperList.safeParse({ papers: [], nextCursor: null }).success, false)
   const statusCounts = { pending: 0, adjudicating: 0, 'changes-requested': 0, verified: 0, materializing: 0, completed: 0, blocked: 0 }
   assert.deepEqual(countedPaperList.parse({ papers: [], nextCursor: null, statusCounts }).statusCounts, statusCounts)
+})
+
+test('knowledge-graph fields decode when present and older replicas without them still parse', () => {
+  const edgeCounts = { create: 0, local: 1, external: 10, derived: 4 }
+  const summary = { id: 'round', title: 'A', status: 'completed', pointCount: 15, edgeCounts, contributor: 'abc12345def6789090ef', addressedCommentCount: 2 }
+  assert.deepEqual(paperList.parse({ papers: [summary], nextCursor: null }).papers[0], summary)
+  assert.equal(paperList.safeParse({ papers: [{ ...summary, edgeCounts: { ...edgeCounts, derived: -1 } }], nextCursor: null }).success, false)
+  assert.equal(paperList.safeParse({ papers: [{ ...summary, edgeCounts: { create: 1 } }], nextCursor: null }).success, false)
+
+  const counts = { unproved: 0, proved: 1, disproved: 0, unknown: 0 }
+  const work = { id: 'arxiv.2401.01234', title: 'Work', sourceUrl: null, identityConfirmed: true, roundCount: 1, problemCounts: counts }
+  const enriched = { ...work, edgeCounts, latestRoundId: 'round', contributor: 'abc12345def6789090ef', addressedCommentCount: 0 }
+  assert.deepEqual(paperWorks.parse({ total: 1, works: [enriched], nextCursor: null }).works[0], enriched)
+  const topology = { roundId: 'round', status: 'completed', contributor: 'abc12345def6789090ef', addressedCommentCount: 2, edges: [
+    { locator: 'Thm 1', form: 'proved-in-source', kind: 'external', target: 'https://mathlib.example/thm1' },
+    { locator: 'Cor 1', form: 'proved-in-source', kind: 'derived', target: 'Thm 1' },
+    { locator: 'Thm 2', form: 'conjecture', kind: 'local', problemId: 'L4H-A', problemTitle: 'T', problemStatus: 'proved' },
+  ] }
+  const detail = { work: enriched, problems: [], rounds: [summary], nextProblemCursor: null, nextRoundCursor: null }
+  assert.deepEqual(paperWorkDetail.parse({ ...detail, topology }), { ...detail, topology })
+  assert.deepEqual(paperWorkDetail.parse({ ...detail, work }), { ...detail, work })
+  for (const edge of [{ ...topology.edges[0], kind: 'uncertain' }, { ...topology.edges[2], problemStatus: 'settled' }, { ...topology.edges[0], form: 'lemma' }]) {
+    assert.equal(paperWorkDetail.safeParse({ ...detail, topology: { ...topology, edges: [edge] } }).success, false)
+  }
 })

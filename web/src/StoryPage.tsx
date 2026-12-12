@@ -1,11 +1,14 @@
 import { useEffect, useState } from 'react'
 import type { ComponentType } from 'react'
 import {
-  ArrowRight, Award, Ban, CornerDownRight, EyeOff, FilePlus, FileSearch, Gavel, Library, Link2, ListChecks,
-  Lock, Pickaxe, ScanLine, Scale, Trophy, UserRound,
+  ArrowRight, Award, Ban, CornerDownRight, EyeOff, FilePlus, FileSearch, Fingerprint, Gavel, Library, Link2, ListChecks,
+  Lock, Orbit, Pickaxe, ScanLine, Scale, Share2, Trophy, UserRound,
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import { InscriptionPlate } from './DiscoveryInscription'
+import { EdgeBreakdown } from './EdgeBreakdown'
+import { shownEdges } from './knowledgeEdges'
+import type { EdgeCounts } from './papers'
 import { LedgerTelemetry } from './HomePage'
 import { MathObservatory3D } from './MathObservatory3D'
 import { pageHref } from './locale'
@@ -75,7 +78,7 @@ function LedgerPlates({ locale }: { locale: Locale }) {
   </section>
 }
 
-type PaperRound = { id: string; title: string; status: string; pointCount: number }
+type PaperRound = { id: string; title: string; status: string; pointCount: number; edgeCounts?: EdgeCounts }
 type LoadedRounds = {
   copy: Record<string, string>
   Status: ComponentType<{ status: string; copy: Record<string, string> }>
@@ -97,6 +100,11 @@ function readPaperRounds(locale: Locale, signal: AbortSignal): Promise<LoadedRou
     // leaderboard snapshot: a round that leaves the public catalog leaves here too.
     import('./papers').then(({ paperList, paperRequest }) => paperRequest('/api/v1/papers', null, { signal }).then(paperList.parse)),
   ]).then(([copy, { PaperStatus }, page]) => ({ copy: copy.default, Status: PaperStatus, rounds: page.papers.slice(0, shownRounds) }))
+}
+
+function RoundEdges({ counts, locale }: { counts?: EdgeCounts; locale: Locale }) {
+  const edges = shownEdges(counts)
+  return edges ? <EdgeBreakdown counts={edges} locale={locale} variant="pills" /> : null
 }
 
 // A tab that becomes visible again or returns from the back-forward cache reads
@@ -141,6 +149,7 @@ function LedgerPaperRounds({ locale }: { locale: Locale }) {
             <Status status={round.status} copy={paperCopy} />
             <span>{round.pointCount} {round.pointCount === 1 ? paperCopy.point : paperCopy.points}</span>
           </span>
+          <RoundEdges counts={round.edgeCounts} locale={locale} />
         </a>
       </li>)}
     </ul>
@@ -268,17 +277,17 @@ export function StoryPage({ locale }: { locale: Locale }) {
     { name: copy.tenetName, text: copy.tenetNameText },
   ]
   const holds = [
-    { icon: FileSearch, title: copy.holdsChart, text: copy.holdsChartText },
-    { icon: EyeOff, title: copy.holdsReview, text: copy.holdsReviewText },
-    { icon: ScanLine, title: copy.holdsAssay, text: copy.holdsAssayText },
-    { icon: Award, title: copy.holdsName, text: copy.holdsNameText },
+    { icon: Fingerprint, title: copy.holdsCoordinates, text: copy.holdsCoordinatesText },
+    { icon: Link2, title: copy.holdsEdges, text: copy.holdsEdgesText },
+    { icon: Share2, title: copy.holdsShared, text: copy.holdsSharedText },
+    { icon: ScanLine, title: copy.holdsKernel, text: copy.holdsKernelText },
   ]
   const stops = [
+    { icon: Ban, title: copy.stopsCoverage, text: copy.stopsCoverageText },
     { icon: Scale, title: copy.stopsHistory, text: copy.stopsHistoryText },
     { icon: ListChecks, title: copy.stopsStages, text: copy.stopsStagesText },
-    { icon: Link2, title: copy.stopsDisposition, text: copy.stopsDispositionText },
+    { icon: Orbit, title: copy.stopsDisposition, text: copy.stopsDispositionText },
     { icon: Lock, title: copy.stopsAnonymity, text: copy.stopsAnonymityText },
-    { icon: Ban, title: copy.stopsHype, text: copy.stopsHypeText },
   ]
   const paths = [
     { icon: Pickaxe, title: copy.pathVeins, text: copy.pathVeinsText, href: catalogHref(locale, unprovedFilters) },

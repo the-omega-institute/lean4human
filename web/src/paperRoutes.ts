@@ -42,6 +42,7 @@ export function paperPath({ directory, mine, id, commentId, disposition }: Paper
 }
 
 export const paperHref = (locale: Locale, route: PaperRoute) => '/' + locale + paperPath(route)
+export const contributionTermsHref = (locale: Locale) => paperHref(locale, {}) + '#contribution-terms'
 
 export function parsePaperRoute(path: string, search: string): PaperRoute | null {
   const params = new URLSearchParams(search)

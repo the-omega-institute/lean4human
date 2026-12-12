@@ -29,6 +29,7 @@ async fn fixture() -> (App, MockServer) {
 async fn fixture_on(mut env: Settings) -> (App, MockServer) {
     let server = MockServer::start(
         Router::new()
+            .route("/oauth/userinfo", get(|| async { Json(json!({"sub":"receipt-reviewer"})) }))
             .route("/keys", get(jwks))
             .route(
                 "/api/v1/users/me",
@@ -69,11 +70,49 @@ async fn fixture_on(mut env: Settings) -> (App, MockServer) {
         .test_key_url(server.url.join("keys").unwrap());
     (app, server)
 }
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI and TEST_REDIS_URL"]
+async fn browser_and_agent_observations_share_accounts_across_replicas() {
+    let mut env = mongo_settings();
+    crate::test_http::public_stats::enable_redis(&mut env);
+    let (app, _first_server) = fixture_on(env.clone()).await;
+    let (replica, _second_server) = fixture_on(env).await;
+    let redis = replica.public_stats.redis().unwrap();
+    let pulse = "/api/v1/account/presence";
+    let mut a = browser(&app, "author", None);
+    let b = browser(&app, "other", None);
+    let admin = proof_reviewer(&replica).await;
+    let sample_path = "/api/v1/admin/presence";
+    let empty = expect(&replica, M::GET, sample_path, &admin, Value::Null, 200).await;
+    assert_eq!(empty.as_object().unwrap().len(), 3);
+    assert_eq!(empty["activeAccounts"], 0);
+    assert_eq!(empty["windowSeconds"], 90);
+    assert!(empty["observedAt"].as_str().unwrap().ends_with('Z'));
+    expect(&app, M::POST, pulse, &HeaderMap::new(), Value::Null, 401).await;
+    let mut wrong_origin = a.clone();
+    wrong_origin.insert("origin", "https://other.invalid".parse().unwrap());
+    expect(&app, M::POST, pulse, &wrong_origin, Value::Null, 403).await;
+    assert_eq!(redis.presence(None).await.unwrap().0, 0);
+
+    expect(&app, M::POST, PAPERS, &agent("author"), inventory('a'), 200).await;
+    assert_eq!(redis.presence(None).await.unwrap().0, 1);
+    a.insert("x-chrono-expected-subject", "author".parse().unwrap());
+    for (target, headers) in [(&app, &a), (&replica, &a), (&replica, &b)] {
+        expect(target, M::POST, pulse, headers, Value::Null, 204).await;
+    }
+    assert_eq!(redis.presence(None).await.unwrap().0, 2);
+    a.insert("x-chrono-expected-subject", "other".parse().unwrap());
+    expect(&app, M::POST, pulse, &a, Value::Null, 409).await;
+    expect(&app, M::POST, PAPERS, &agent("failed"), json!({}), 422).await;
+    let active = expect(&replica, M::GET, sample_path, &admin, Value::Null, 200).await;
+    assert_eq!(active["activeAccounts"], 2);
+}
+
 fn inventory(digit: char) -> Value {
     let external = json!({"kind":"external","target":"https://paper.example/repository/commit/abc",
         "reason":"The existing theorem covers every natural number.","searchEvidence":"Repository A, theorem Count."});
     let derived = json!({"kind":"derived","target":"Prop. 1","reason":"Instantiate n = 2.","searchEvidence":"Compare Prop. 1 and Cor. 2."});
-    json!({"title":"Example","paperIdentity":"https://paper.example/work","sourceUrl":"https://paper.example/v1.pdf","sourceSha256":digit.to_string().repeat(64),
+    json!({"title":"Example","contentLicense":"CC-BY-4.0","paperIdentity":"https://paper.example/work","sourceUrl":"https://paper.example/v1.pdf","sourceSha256":digit.to_string().repeat(64),
         "points":[{"locator":"Prop. 1","quote":"For each n…","statement":"For each n…","form":"proved-in-source","disposition":external},
                   {"locator":"Cor. 2","quote":"For n=2…","statement":"Take n=2.","form":"proved-in-source","disposition":derived}]})
 }
@@ -568,7 +607,14 @@ async fn assignment_binds_the_round_and_principal_and_requires_three_reports() {
     let withdraw = format!("{PAPERS}/{round}/withdraw");
     expect(&app, M::POST, &withdraw, &agent("owner"), Value::Null, 409).await;
     crate::papers::execution::run_due(&app).await.unwrap();
-    public_catalogue(&app, &paper, "completed", true).await;
+    public_catalogue(
+        &app,
+        &paper,
+        "completed",
+        true,
+        Some(json!({"create":0,"local":0,"external":1,"derived":1})),
+    )
+    .await;
     crate::papers::execution::run_due(&app).await.unwrap();
     let done = expect(&app, M::GET, &path, &HeaderMap::new(), Value::Null, 200).await;
     let milestones = done["history"]["milestones"].as_array().unwrap();
@@ -578,7 +624,13 @@ async fn assignment_binds_the_round_and_principal_and_requires_three_reports() {
     assert_eq!(milestones[2]["status"], "completed");
     app.store.db.drop().await.unwrap();
 }
-async fn public_catalogue(app: &App, paper: &Value, status: &str, public: bool) {
+async fn public_catalogue(
+    app: &App,
+    paper: &Value,
+    status: &str,
+    public: bool,
+    edge_counts: Option<Value>,
+) {
     let anonymous = HeaderMap::new();
     let catalog = expect(app, M::GET, PAPERS, &anonymous, Value::Null, 200).await;
     let listed = catalog["papers"]
@@ -588,13 +640,18 @@ async fn public_catalogue(app: &App, paper: &Value, status: &str, public: bool) 
         .find(|row| row["id"] == paper["id"]);
     let endpoint = format!("{PAPERS}/{}", paper["id"].as_str().unwrap());
     if public {
-        assert_eq!(
-            listed.unwrap(),
-            &json!({"id":paper["id"],"title":paper["title"],"status":status,"pointCount":paper["pointCount"]})
-        );
+        let owner = crate::auth::sha256(r#"["https://issuer.test","owner"]"#);
+        let contributor = crate::auth::sha256(&format!("paper-public-contributor/{owner}"));
+        let mut summary = json!({"id":paper["id"],"title":paper["title"],"status":status,
+            "pointCount":paper["pointCount"],"contributor":contributor});
+        if let Some(counts) = edge_counts {
+            summary["edgeCounts"] = counts;
+        }
+        assert_eq!(listed.unwrap(), &summary);
         let detail = expect(app, M::GET, &endpoint, &anonymous, Value::Null, 200).await;
         assert_eq!(detail["status"], status);
         assert_eq!(detail["points"], paper["points"]);
+        assert_eq!(detail["contributor"], summary["contributor"]);
         assert_eq!(detail["isOwner"], false);
         assert_eq!(detail["canReportConcern"], false);
         for key in [
@@ -798,7 +855,7 @@ async fn public_catalogue_reads_delivery_stages_and_earlier_source_inventories()
             .update_one(doc! {"_id":oid}, doc! {"$set":{"status":status}})
             .await
             .unwrap();
-        public_catalogue(&app, &paper, status, status != "returned").await;
+        public_catalogue(&app, &paper, status, status != "returned", None).await;
     }
 
     // The first inventory format stored an edition URL and digest without a separate work identifier.
@@ -1159,7 +1216,7 @@ async fn commitment_expiry_and_confirmed_objection_return_evidence_and_credits()
         .await
         .unwrap();
     let first = claim(&app, "alice").await;
-    public_catalogue(&app, &paper, "pending", true).await;
+    public_catalogue(&app, &paper, "pending", true, None).await;
     let endpoint = format!("{PAPERS}/{}", paper["id"].as_str().unwrap());
     for (name, can_report) in [("unassigned", false), ("alice", true), ("owner", true)] {
         let detail = expect(
@@ -1201,13 +1258,13 @@ async fn commitment_expiry_and_confirmed_objection_return_evidence_and_credits()
     assert!(claim(&app, "alice").await["paper"].is_null());
     let referee = claim(&app, "referee").await;
     assert_eq!(referee["objection"]["coverage"], "Appendix lemma 7 omitted");
-    public_catalogue(&app, &paper, "adjudicating", true).await;
+    public_catalogue(&app, &paper, "adjudicating", true, None).await;
     let mut answer = ballot(&referee);
     expect(&app, M::POST, CAST, &agent("referee"), answer.clone(), 400).await;
     answer["objectionResponse"] = json!("Independently confirmed lemma 7 in appendix B");
     answer["complete"] = json!(false);
     expect(&app, M::POST, CAST, &agent("referee"), answer, 200).await;
-    public_catalogue(&app, &paper, "changes-requested", true).await;
+    public_catalogue(&app, &paper, "changes-requested", true, None).await;
     let row = rounds
         .find_one(doc! {"status":"changes-requested"})
         .await
@@ -1253,7 +1310,7 @@ async fn commitment_expiry_and_confirmed_objection_return_evidence_and_credits()
     assert_eq!(revision["status"], "pending");
     let endpoint = format!("{PAPERS}/{}/withdraw", revision["id"].as_str().unwrap());
     expect(&app, M::POST, &endpoint, &agent("owner"), Value::Null, 200).await;
-    public_catalogue(&app, &revision, "withdrawn", false).await;
+    public_catalogue(&app, &revision, "withdrawn", false, None).await;
     assert_eq!(
         app.store
             .problems()
@@ -1455,18 +1512,138 @@ mod personal_papers;
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
-async fn attributed_corrections_are_bound_to_the_parent_and_awarded_once() {
+async fn content_license_is_required_and_replays_preserve_historical_grants() {
     let (app, _server) = fixture().await;
-    let paper = create(&app, "author", 'b').await;
-    let parent = paper["id"].as_str().unwrap();
-    let path = format!("{PAPERS}/{parent}/comments");
-    let comment = json!({"locator":"Prop. 1","message":"The proof also treats zero."});
+    let mut draft = inventory('a');
+    draft.as_object_mut().unwrap().remove("contentLicense");
+    let missing = expect(&app, M::POST, PAPERS, &agent("author"), draft.clone(), 400).await;
+    assert_eq!(missing["error"], "content_license_required");
+    draft["contentLicense"] = json!(" CC-BY-4.0");
+    expect(&app, M::POST, PAPERS, &agent("author"), draft, 400).await;
+    let rounds = app.store.durable_collection("papers");
+    assert_eq!(rounds.count_documents(doc! {}).await.unwrap(), 0);
+
+    let paper = create(&app, "author", 'a').await;
+    let id = paper["id"].as_str().unwrap();
+    let detail = format!("{PAPERS}/{id}");
+    let anon = HeaderMap::new();
+    assert_eq!(paper["contentLicense"], "CC-BY-4.0");
+    assert_eq!(
+        expect(&app, M::GET, &detail, &anon, Value::Null, 200).await["contentLicense"],
+        "CC-BY-4.0"
+    );
+    assert_eq!(create(&app, "author", 'a').await["id"], id);
+    let path = format!("{detail}/comments");
+    let mut correction = json!({"message":"Check the endpoint."});
     expect(
         &app,
         M::POST,
         &path,
         &agent("reader"),
-        json!({"locator":"unknown", "message":"x"}),
+        correction.clone(),
+        400,
+    )
+    .await;
+    correction["contentLicense"] = json!("CC0");
+    expect(
+        &app,
+        M::POST,
+        &path,
+        &agent("reader"),
+        correction.clone(),
+        400,
+    )
+    .await;
+    let comments = app.store.durable_collection("paper_comments");
+    assert_eq!(comments.count_documents(doc! {}).await.unwrap(), 0);
+    correction["contentLicense"] = json!("CC-BY-4.0");
+    let posted = expect(
+        &app,
+        M::POST,
+        &path,
+        &agent("reader"),
+        correction.clone(),
+        200,
+    )
+    .await;
+    assert_eq!(posted["contentLicense"], "CC-BY-4.0");
+
+    // Older deployments used the same author/content keys and omitted the grant.
+    // Sending the same content must recover those rows without retroactively licensing them.
+    let oid = ObjectId::parse_str(id).unwrap();
+    rounds
+        .update_one(doc! {"_id":oid}, doc! {"$unset":{"contentLicense":""}})
+        .await
+        .unwrap();
+    comments
+        .update_one(
+            doc! {"_id":posted["id"].as_str().unwrap()},
+            doc! {"$unset":{"contentLicense":""}},
+        )
+        .await
+        .unwrap();
+    let replay = create(&app, "author", 'a').await;
+    assert_eq!(replay["id"], id);
+    assert_eq!(replay.get("contentLicense"), Some(&Value::Null));
+    assert_eq!(
+        expect(&app, M::GET, &detail, &anon, Value::Null, 200)
+            .await
+            .get("contentLicense"),
+        Some(&Value::Null)
+    );
+    let replay = expect(&app, M::POST, &path, &agent("reader"), correction, 200).await;
+    assert_eq!(replay["id"], posted["id"]);
+    assert_eq!(replay.get("contentLicense"), Some(&Value::Null));
+    let public = expect(&app, M::GET, &path, &anon, Value::Null, 200).await;
+    assert_eq!(public["comments"], json!([replay]));
+
+    let mut revision = inventory('a');
+    revision["supersedes"] = json!(id);
+    revision.as_object_mut().unwrap().remove("contentLicense");
+    expect(
+        &app,
+        M::POST,
+        PAPERS,
+        &agent("editor"),
+        revision.clone(),
+        400,
+    )
+    .await;
+    revision["contentLicense"] = json!("CC-BY-4.0");
+    let new_round = expect(&app, M::POST, PAPERS, &agent("editor"), revision, 200).await;
+    assert_ne!(new_round["id"], id);
+    assert_eq!(new_round["contentLicense"], "CC-BY-4.0");
+    assert_eq!(
+        rounds
+            .count_documents(doc! {"contentLicense":{"$exists":true}})
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        comments
+            .count_documents(doc! {"contentLicense":{"$exists":true}})
+            .await
+            .unwrap(),
+        0
+    );
+    app.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn attributed_corrections_are_bound_to_the_parent_and_awarded_once() {
+    let (app, _server) = fixture().await;
+    let paper = create(&app, "author", 'b').await;
+    let parent = paper["id"].as_str().unwrap();
+    let path = format!("{PAPERS}/{parent}/comments");
+    let comment = json!({"locator":"Prop. 1","message":"The proof also treats zero.","contentLicense":"CC-BY-4.0"});
+    expect(
+        &app,
+        M::POST,
+        &path,
+        &agent("reader"),
+        json!({"locator":"unknown","message":"x","contentLicense":"CC-BY-4.0"}),
         400,
     )
     .await;
@@ -2384,6 +2561,187 @@ async fn governance_policy_audits_concurrent_edits_and_freezes_each_case() {
         );
         assert_eq!(diff, days * 86_400_000);
     }
+    app.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn knowledge_graph_uses_latest_public_receipts_and_only_ready_nodes() {
+    let (app, _keys) = fixture().await;
+    let rounds = crate::papers::collection(&app).await.unwrap();
+    let problems = app
+        .public_problems
+        .evidence_collection(&app.store)
+        .await
+        .unwrap();
+    let ready = "L4H-20261211-145831-AE70-ReadyNode";
+    let unready = "L4H-20261211-145831-AE71-UnreadyNode";
+    problems.insert_many([
+        doc! {"problemId":ready,"title":"Ready node","translations":{"zh":{"title":"已就绪节点"}},
+            "stage":"ready","publicEvidence":{"status":"disproved","version":1_i64}},
+        doc! {"problemId":unready,"title":"Unready node","stage":"draft"},
+    ]).await.unwrap();
+    let pure = ObjectId::new();
+    let mixed = ObjectId::new();
+    let pending = ObjectId::new();
+    let subject = "raw-nyxid-subject-never-public";
+    let owner_key = auth::sha256(&json!(["https://issuer.test", subject]).to_string());
+    let owner = owner_key.as_str();
+    let expected_contributor = auth::sha256(&format!("paper-public-contributor/{owner}"));
+    let identity = "https://arxiv.org/abs/2612.10003";
+    let pure_edges: Vec<_> = (0..14).map(|i| {
+        let locator = format!("Point {i}");
+        if i < 10 {
+            doc! {"kind":"external","locator":locator,"target":format!("https://example.org/theorem/{i}")}
+        } else {
+            doc! {"kind":"derived","locator":locator,"target":"Point 0"}
+        }
+    }).collect();
+    let mut mixed_edges = vec![
+        doc! {"kind":"create","locator":"Ready","problemId":ready,"publicationStage":"ready"},
+        doc! {"kind":"create","locator":"Draft","problemId":unready,"publicationStage":"draft"},
+        doc! {"kind":"local","locator":"Link","problemId":ready},
+        doc! {"kind":"external","locator":"Anchor","target":"https://example.org/theorem"},
+        doc! {"kind":"derived","locator":"Derived"},
+    ];
+    mixed_edges.extend(pure_edges.iter().take(10).cloned());
+    rounds.insert_many([
+        doc! {"_id":pure,"paperIdentity":identity,"title":"Pure cartography","status":"completed",
+            "pointCount":14,"owner":owner,"planResults":pure_edges},
+        doc! {"_id":mixed,"paperIdentity":identity,"title":"Mixed cartography","status":"materializing",
+            "pointCount":15,"decisionSlot":"mixed-decision","owner":owner,"supersedes":pure.to_hex(),
+            "addressedComments":[ObjectId::new().to_hex()],
+            "points":[{"locator":"Ready","locatorLabel":"Lemma 1","form":"conjecture"},
+                {"locator":"Draft","form":"open-question"},
+                {"locator":"Link","form":"proved-in-source","disposition":{"target":ready}},
+                {"locator":"Derived","form":"definition","disposition":{"target":"Ready"}}],
+            "planResults":mixed_edges},
+    ]).await.unwrap();
+    let anon = HeaderMap::new();
+    let browse = "/api/v1/paper-works?q=2612.10003";
+    let pure_counts = json!({"create":0,"local":0,"external":10,"derived":4});
+    let mixed_counts = json!({"create":2,"local":1,"external":11,"derived":1});
+    let public = expect(
+        &app,
+        M::GET,
+        "/api/v1/papers?includeCounts=true",
+        &anon,
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(public["papers"][0]["edgeCounts"], mixed_counts);
+    assert_eq!(public["papers"][0]["contributor"], expected_contributor);
+    assert_eq!(public["papers"][0]["addressedCommentCount"], 1);
+    assert_eq!(public["papers"][1]["edgeCounts"], pure_counts);
+    assert!(public["papers"][1].get("contributor").is_none());
+    let mine = expect(&app, M::GET, MINE, &agent(subject), Value::Null, 200).await;
+    assert_eq!(mine["papers"], public["papers"]);
+    let listed = expect(&app, M::GET, browse, &anon, Value::Null, 200).await;
+    let work = &listed["works"][0];
+    let work_id = work["id"].as_str().unwrap();
+    let detail_url = format!("/api/v1/paper-works/{work_id}?locale=zh");
+    assert_eq!(work["edgeCounts"], mixed_counts);
+    assert_eq!(work["latestRoundId"], mixed.to_hex());
+    assert_eq!(work["contributor"], expected_contributor);
+    assert_eq!(work["addressedCommentCount"], 1);
+    let details = expect(&app, M::GET, &detail_url, &anon, Value::Null, 200).await;
+    assert_eq!(details["work"], *work);
+    let graph = &details["topology"];
+    assert_eq!(graph["roundId"], mixed.to_hex());
+    assert_eq!(graph["contributor"], expected_contributor);
+    assert_eq!(graph["status"], "materializing");
+    assert_eq!(graph["supersedes"], pure.to_hex());
+    assert_eq!(graph["addressedCommentCount"], 1);
+    let edges = graph["edges"].as_array().unwrap();
+    assert_eq!(edges.len(), 15);
+    assert_eq!(
+        edges[0],
+        json!({"locator":"Ready","locatorLabel":"Lemma 1","form":"conjecture",
+        "kind":"create","problemId":ready,"problemTitle":"已就绪节点","problemStatus":"disproved"})
+    );
+    assert_eq!(
+        edges[1],
+        json!({"locator":"Draft","form":"open-question","kind":"create","publicationStage":"draft"})
+    );
+    assert_eq!(edges[2]["problemId"], ready);
+    assert_eq!(edges[2]["target"], ready);
+    assert_eq!(edges[3]["target"], "https://example.org/theorem");
+    assert_eq!(edges[4]["target"], "Ready");
+    assert_eq!(details["rounds"][0]["edgeCounts"], pure_counts);
+    assert_eq!(details["rounds"][1]["edgeCounts"], mixed_counts);
+    assert_eq!(details["rounds"][1]["contributor"], expected_contributor);
+    assert_eq!(details["rounds"][1]["addressedCommentCount"], 1);
+    for response in [&public, &mine, &listed, &details] {
+        let response = response.to_string();
+        assert!(!response.contains(owner));
+        assert!(!response.contains(subject));
+        assert!(!response.contains("\"owner\""));
+        assert!(!response.contains(unready));
+    }
+    rounds
+        .update_one(doc! {"_id":mixed}, doc! {"$set":{"status":"withdrawn"}})
+        .await
+        .unwrap();
+    let listed = expect(&app, M::GET, browse, &anon, Value::Null, 200).await;
+    assert_eq!(listed["works"][0]["edgeCounts"], pure_counts);
+    assert_eq!(listed["works"][0]["latestRoundId"], pure.to_hex());
+    assert!(listed["works"][0].get("contributor").is_none());
+    let fallback = expect(&app, M::GET, &detail_url, &anon, Value::Null, 200).await;
+    assert_eq!(fallback["work"]["edgeCounts"], pure_counts);
+    assert_eq!(fallback["topology"]["roundId"], pure.to_hex());
+    assert_eq!(fallback["topology"]["edges"].as_array().unwrap().len(), 14);
+    assert_eq!(fallback["topology"]["edges"][13]["target"], "Point 0");
+    assert!(fallback["topology"].get("contributor").is_none());
+    assert_eq!(fallback["rounds"].as_array().unwrap().len(), 1);
+    rounds.insert_one(doc! {"_id":pending,"paperIdentity":identity,"title":"Later draft","status":"pending",
+        "pointCount":0,"owner":owner,"workSource":{"id":work_id,"title":"Later draft","confirmed":true}})
+        .await.unwrap();
+    let pending_detail = expect(&app, M::GET, &detail_url, &anon, Value::Null, 200).await;
+    assert_eq!(pending_detail["work"]["latestRoundId"], pending.to_hex());
+    assert_eq!(pending_detail["work"]["edgeCounts"], pure_counts);
+    assert_eq!(pending_detail["topology"]["roundId"], pure.to_hex());
+    assert!(pending_detail["rounds"][1].get("edgeCounts").is_none());
+    let public = expect(&app, M::GET, "/api/v1/papers", &anon, Value::Null, 200).await;
+    assert!(public["papers"][0].get("edgeCounts").is_none());
+    assert_eq!(public["papers"][1]["edgeCounts"], pure_counts);
+    assert_eq!(public["papers"].as_array().unwrap().len(), 2);
+    rounds
+        .update_one(doc! {"_id":pure}, doc! {"$set":{"status":"returned"}})
+        .await
+        .unwrap();
+    let uncharted = expect(&app, M::GET, &detail_url, &anon, Value::Null, 200).await;
+    assert!(uncharted.get("topology").is_none());
+    assert_eq!(uncharted["work"]["roundCount"], 1);
+    assert_eq!(
+        uncharted["work"]["edgeCounts"],
+        json!({"create":0,"local":0,"external":0,"derived":0})
+    );
+    let many_edges = (0..203)
+        .map(|index| {
+            doc! {"kind":"derived","locator":format!("Derived {index}"),"target":"Principal result"}
+        })
+        .collect::<Vec<_>>();
+    rounds
+        .update_one(
+            doc! {"_id":pending},
+            doc! {"$set":{"status":"completed","planResults":many_edges}},
+        )
+        .await
+        .unwrap();
+    let bounded = expect(&app, M::GET, &detail_url, &anon, Value::Null, 200).await;
+    assert_eq!(bounded["work"]["edgeCounts"]["derived"], 203);
+    assert_eq!(bounded["topology"]["edges"].as_array().unwrap().len(), 200);
+    assert_eq!(bounded["topology"]["edges"][199]["locator"], "Derived 199");
+    rounds
+        .update_one(doc! {"_id":pending}, doc! {"$set":{"status":"returned"}})
+        .await
+        .unwrap();
+    assert_eq!(
+        expect(&app, M::GET, browse, &anon, Value::Null, 200).await["total"],
+        0
+    );
+    expect(&app, M::GET, &detail_url, &anon, Value::Null, 404).await;
     app.store.db.drop().await.unwrap();
 }
 

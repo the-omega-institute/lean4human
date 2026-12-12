@@ -1,7 +1,7 @@
 import { outsideBoardCounts } from './leaderboard.ts'
 import type { ProofHonors } from './account.ts'
 import { canonicalSiteOrigin, canonicalSiteUrl } from './agentPrompt.ts'
-import { contributorLinkAllowed } from './browserPolicy.ts'
+import { contributorLinkAllowed, workShareAllowed } from './browserPolicy.ts'
 import { contributorHref, validGitHubId, type Locale } from './locale.ts'
 import { contributionHeading, inscriptionDate, originByline, shortSha, type Literature, type ProofInscription } from './problems.ts'
 
@@ -39,7 +39,75 @@ export interface ContributorTrophySubject {
   canonicalUrl: string
 }
 
-export type TrophySubject = ProblemTrophySubject | ContributorTrophySubject
+type KnowledgeEdges = { create: number; local: number; external: number; derived: number }
+type NodeStatusCounts = { proved: number; disproved: number; unproved: number; unknown: number }
+
+// A public paper work and the knowledge edges its accepted inventory charted.
+// It carries no blind-review record and no GitHub or NyxID identity.
+export interface PaperWorkTrophySubject {
+  kind: 'paper_work'
+  locale: Locale
+  workId: string
+  title: string
+  identityConfirmed: boolean
+  sourceUrl?: string | null
+  edgeCounts: KnowledgeEdges
+  problemCounts?: NodeStatusCounts
+  contributorPseudonym?: string
+  addressedCommentCount?: number
+  canonicalUrl: string
+}
+
+export type TrophySubject = ProblemTrophySubject | ContributorTrophySubject | PaperWorkTrophySubject
+
+const nonNegative = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : 0
+const pseudonymPattern = /^[A-Za-z0-9_-]{8,128}$/
+
+// Builds the share subject only for a public work with charted edges or public
+// nodes. It copies the public fields one by one, so extra input never reaches the card.
+export function buildPaperWorkTrophySubject(input: {
+  locale: Locale
+  workId: string
+  title: string
+  identityConfirmed: boolean
+  sourceUrl?: string | null
+  edgeCounts?: Partial<KnowledgeEdges> | null
+  problemCounts?: Partial<NodeStatusCounts> | null
+  contributor?: string | null
+  addressedCommentCount?: number | null
+  canonicalPath: string
+  publicWork: boolean
+  includesPrivateReview: boolean
+}, origin = canonicalSiteOrigin): PaperWorkTrophySubject | null {
+  const title = input.title.trim()
+  const edgeCounts = {
+    create: nonNegative(input.edgeCounts?.create), local: nonNegative(input.edgeCounts?.local),
+    external: nonNegative(input.edgeCounts?.external), derived: nonNegative(input.edgeCounts?.derived),
+  }
+  const problemCounts = input.problemCounts ? {
+    proved: nonNegative(input.problemCounts.proved), disproved: nonNegative(input.problemCounts.disproved),
+    unproved: nonNegative(input.problemCounts.unproved), unknown: nonNegative(input.problemCounts.unknown),
+  } : undefined
+  const edges = edgeCounts.create + edgeCounts.local + edgeCounts.external + edgeCounts.derived
+  const nodes = problemCounts ? problemCounts.proved + problemCounts.disproved + problemCounts.unproved + problemCounts.unknown : 0
+  if (!title || !input.workId || !workShareAllowed(input.publicWork, edges + nodes > 0, input.includesPrivateReview)) return null
+  const pseudonym = input.contributor?.trim()
+  const corrections = nonNegative(input.addressedCommentCount)
+  const sourceUrl = input.sourceUrl && /^https?:\/\//i.test(input.sourceUrl) ? input.sourceUrl : null
+  return {
+    kind: 'paper_work', locale: input.locale, workId: input.workId, title, identityConfirmed: input.identityConfirmed,
+    sourceUrl, edgeCounts,
+    ...(nodes > 0 ? { problemCounts } : {}),
+    ...(pseudonym && pseudonymPattern.test(pseudonym) ? { contributorPseudonym: pseudonym } : {}),
+    ...(corrections > 0 ? { addressedCommentCount: corrections } : {}),
+    canonicalUrl: canonicalSiteUrl(input.canonicalPath, origin),
+  }
+}
+
+// abc12345…90ef, the same short form for every surface.
+export function shortPseudonym(value: string): string {
+  return value.length <= 14 ? value : value.slice(0, 8) + '…' + value.slice(-4)
+}
 
 export function resolveProblemLiteratureOrigin({ locale, literature, source, references, copy }: {
   locale: Locale
@@ -96,6 +164,12 @@ const copy = {
     otherSourceForms: 'Other forms', outsideBoards: 'Outside the two boards', uncategorized: 'Unclassified', distribution: 'Proved / disproved', featured: 'Featured solution',
     problemNote: 'Lean4Human records first acceptance here. Cite the original literature for prior work.',
     contributorNote: 'Counts cover Lean4Human first acceptances. Cite the original literature for prior work.',
+    workNote: 'Lean4Human records the knowledge edges confirmed for this work. Cite the original paper for its results.',
+    edges: 'Verified knowledge edges', external: 'External theorem anchors', derived: 'Derivation edges',
+    local: 'Site node links', create: 'New proposition nodes', source: 'Source', sourceConfirmed: 'Confirmed source',
+    sourcePending: 'Source pending confirmation', nodes: 'Proposition nodes', nodeProved: 'Lean proved',
+    nodeDisproved: 'Lean disproved', nodeUnproved: 'Awaiting proof', nodeUnknown: 'Evidence pending',
+    curator: 'Paper cartographer alias', corrections: 'Adopted public corrections',
   },
   zh: {
     proved: '已证明', disproved: '已否证', attribution: 'Lean4Human 本站首证归属',
@@ -104,12 +178,21 @@ const copy = {
     otherSourceForms: '其他形式', outsideBoards: '双榜以外', uncategorized: '待归类', distribution: '已证 / 已否证', featured: '代表作',
     problemNote: 'Lean4Human 记录本站首次合入。已有学术成果请引用原文献。',
     contributorNote: '统计范围为 Lean4Human 采纳的首解。已有学术成果请引用原文献。',
+    workNote: 'Lean4Human 记录本站为这篇作品核定的知识连边。论文结论请引用原文献。',
+    edges: '核定知识关系', external: '外部定理锚定', derived: '主从推导边',
+    local: '站内节点连通', create: '新辟命题节点', source: '出处', sourceConfirmed: '出处已确认',
+    sourcePending: '出处待确认', nodes: '命题节点', nodeProved: 'Lean 已证',
+    nodeDisproved: 'Lean 已否证', nodeUnproved: '待证', nodeUnknown: '证据待查',
+    curator: '论文测绘代号', corrections: '采纳公开纠错',
   },
 }
 
 const accent = { proved: '#6cd4a0', disproved: '#f59384', contributor: '#d4a24c' }
 const palette = { background: '#0b0c0f', gold: '#d4a24c', lightGold: '#e7c278', text: '#f3ebda', muted: '#bfb5a2' }
+// Knowledge-edge kinds, as on the local knowledge graph.
+const edgeColors = { create: '#e7c278', local: '#6cd4a0', external: '#80b9fa', derived: '#c79a52' }
 const brand = 'LEAN4HUMAN · VERIFIED TRUTH LEDGER'
+const graphBrand = 'LEAN4HUMAN · VERIFIED KNOWLEDGE GRAPH'
 const githubIdLabel = 'GitHub ID'
 
 type CardField = { label: string; value: string; note?: string }
@@ -129,6 +212,17 @@ type ContributorCard = {
   metrics: CardField[]
   featured?: { label: string; title: string; problemId: string; verdict: string; color: string }
 }
+type WorkMetric = CardField & { kind: keyof KnowledgeEdges; count: number; color: string }
+type WorkCard = {
+  kind: 'paper_work'
+  workId: string
+  source: CardField & { confirmed: boolean }
+  total: CardField
+  metrics: WorkMetric[]
+  nodes?: CardField
+  curator?: CardField
+  corrections?: CardField
+}
 
 export interface TrophyCardModel {
   brand: string
@@ -137,16 +231,50 @@ export interface TrophyCardModel {
   theme: typeof palette & { accent: string }
   canonicalUrl: string
   note: string
-  content: ProblemCard | ContributorCard
+  content: ProblemCard | ContributorCard | WorkCard
 }
 
-function problemSeal(problemId: string): string {
+// Order of the card's metric grid: anchors and derivations lead, new nodes close.
+const workMetricOrder = ['external', 'derived', 'local', 'create'] as const
+
+function workCard(subject: PaperWorkTrophySubject, labels: typeof copy.en): WorkCard {
+  const metrics = workMetricOrder.map(kind => ({
+    kind, label: labels[kind], count: subject.edgeCounts[kind], value: String(subject.edgeCounts[kind]), color: edgeColors[kind],
+  }))
+  const total = metrics.reduce((sum, metric) => sum + metric.count, 0)
+  const nodeParts = subject.problemCounts
+    ? ([['nodeProved', 'proved'], ['nodeDisproved', 'disproved'], ['nodeUnproved', 'unproved'], ['nodeUnknown', 'unknown']] as const)
+      .filter(([, status]) => subject.problemCounts![status] > 0)
+      .map(([label, status]) => labels[label] + ' ' + subject.problemCounts![status])
+    : []
+  const confirmed = subject.identityConfirmed
+  return {
+    kind: 'paper_work', workId: subject.workId,
+    source: {
+      label: labels.source, value: confirmed ? labels.sourceConfirmed : labels.sourcePending, confirmed,
+      ...(subject.sourceUrl ? { note: subject.sourceUrl } : {}),
+    },
+    total: { label: labels.edges, value: String(total) },
+    metrics,
+    ...(nodeParts.length ? { nodes: { label: labels.nodes, value: nodeParts.join(' · ') } } : {}),
+    ...(subject.contributorPseudonym ? { curator: { label: labels.curator, value: shortPseudonym(subject.contributorPseudonym) } } : {}),
+    ...(subject.addressedCommentCount ? { corrections: { label: labels.corrections, value: String(subject.addressedCommentCount) } } : {}),
+  }
+}
+
+export function problemSeal(problemId: string): string {
   return /^L4H-\d{8}-\d{6}-[0-9A-F]+(?=-|$)/.exec(problemId)?.[0] ?? problemId
 }
 
 export function buildTrophyCardModel(subject: TrophySubject): TrophyCardModel {
   const labels = subject.locale === 'zh' ? copy.zh : copy.en
   const shared = { brand, canonicalUrl: subject.canonicalUrl }
+  if (subject.kind === 'paper_work') {
+    return {
+      brand: graphBrand, canonicalUrl: subject.canonicalUrl, title: subject.title, titleMaxLines: 2,
+      note: labels.workNote, theme: { ...palette, accent: palette.gold }, content: workCard(subject, labels),
+    }
+  }
   if (subject.kind === 'problem') {
     const proof = subject.inscription
     const login = proof.author?.login.trim()
@@ -193,9 +321,10 @@ export function buildTrophyCardModel(subject: TrophySubject): TrophyCardModel {
 }
 
 export function buildTrophyFilename(subject: TrophySubject): string {
-  const id = subject.kind === 'problem' ? problemSeal(subject.problemId) : subject.githubId
+  const id = subject.kind === 'problem' ? problemSeal(subject.problemId)
+    : subject.kind === 'paper_work' ? subject.workId : subject.githubId
   const safeId = id.replace(/[^A-Za-z0-9_-]+/g, '-').slice(0, 100).replace(/^-+|-+$/g, '')
-  const prefix = subject.kind === 'problem' ? 'lean4human-' : 'lean4human-contributor-'
+  const prefix = { problem: 'lean4human-', contributor: 'lean4human-contributor-', paper_work: 'lean4human-work-' }[subject.kind]
   return prefix + (safeId || 'unknown') + '.png'
 }
 
@@ -203,7 +332,7 @@ function oneLine(text: string): string {
   return text.replace(/\s+/g, ' ').trim()
 }
 
-function fieldText({ label, value, note }: CardField): string {
+export function fieldText({ label, value, note }: CardField): string {
   return label + ' ' + value + (note ? ' (' + note + ')' : '')
 }
 
@@ -214,6 +343,18 @@ function citationLines({ content, title, note }: TrophyCardModel): string[] {
       fieldText(content.attribution),
       ...(content.literature ? [fieldText(content.literature)] : []),
       content.evidence.map(fieldText).join(' · '),
+      note,
+    ]
+  }
+  if (content.kind === 'paper_work') {
+    const parts = content.metrics.filter(metric => metric.count > 0).map(({ label, value }) => label + ' ' + value).join(' · ')
+    return [
+      [title, 'WORK ' + content.workId].join(' · '),
+      fieldText(content.source),
+      fieldText({ ...content.total, ...(parts ? { note: parts } : {}) }),
+      ...(content.nodes ? [fieldText(content.nodes)] : []),
+      ...([content.curator, content.corrections].some(Boolean)
+        ? [[content.curator, content.corrections].filter(field => field !== undefined).map(fieldText).join(' · ')] : []),
       note,
     ]
   }
@@ -252,13 +393,16 @@ function xWeightedLength(text: string): number {
 }
 
 export function buildVoluntaryXShareUrl(subject: TrophySubject): string {
-  const { content, canonicalUrl } = buildTrophyCardModel(subject)
-  const login = (subject.kind === 'problem' ? subject.inscription.author?.login : subject.login)?.trim()
+  const { content, canonicalUrl, title } = buildTrophyCardModel(subject)
+  const login = subject.kind === 'problem' ? subject.inscription.author?.login.trim()
+    : subject.kind === 'contributor' ? subject.login.trim() : undefined
   const github = login ? 'GitHub: ' + login : undefined
   const text = content.kind === 'problem'
     ? ['Lean4Human', content.seal + ' (' + content.verdict + ')', github ?? content.attribution.value,
       content.literature?.value].filter(Boolean).join(' · ')
-    : ['Lean4Human', github, fieldText(content.metrics[0])].filter(Boolean).join(' · ')
+    : content.kind === 'paper_work'
+      ? ['Lean4Human', title + ' (' + content.source.value + ')', fieldText(content.total)].join(' · ')
+      : ['Lean4Human', github, fieldText(content.metrics[0])].filter(Boolean).join(' · ')
   const url = new URL('https://x.com/intent/tweet')
   url.searchParams.set('text', wrapTrophyText(text, xShareBudget, 1, xWeightedLength)[0] ?? '')
   url.searchParams.set('url', canonicalUrl)
@@ -319,207 +463,4 @@ export function wrapTrophyText(
   }
   if (line) lines.push(line)
   return lines
-}
-
-export const TROPHY_CARD_WIDTH = 1200
-export const TROPHY_CARD_HEIGHT = 630
-
-const sans = '"Inter Tight Variable", "Inter Tight", "Inter Variable", Inter, "Geist Variable", Geist, "PingFang SC", "Noto Sans CJK SC", sans-serif'
-const mono = 'ui-monospace, SFMono-Regular, Menlo, monospace'
-const left = 72
-const right = TROPHY_CARD_WIDTH - left
-const contentWidth = right - left
-
-type Point = readonly [number, number]
-
-function trace(ctx: CanvasRenderingContext2D, points: readonly Point[], closed = false) {
-  ctx.beginPath()
-  ctx.moveTo(...points[0])
-  for (const point of points.slice(1)) ctx.lineTo(...point)
-  if (closed) ctx.closePath()
-}
-
-function octagon(left: number, top: number, right: number, bottom: number, cut: number): Point[] {
-  return [
-    [left + cut, top], [right - cut, top], [right, top + cut], [right, bottom - cut],
-    [right - cut, bottom], [left + cut, bottom], [left, bottom - cut], [left, top + cut],
-  ]
-}
-
-function write(ctx: CanvasRenderingContext2D, text: string, x: number, y: number, width: number,
-  font: string, color: string, rows = 1, leading = 0): number {
-  ctx.font = font
-  ctx.fillStyle = color
-  const lines = wrapTrophyText(text, width, rows, value => ctx.measureText(value).width)
-  lines.forEach((line, index) => ctx.fillText(line, x, y + index * leading))
-  return lines.length
-}
-
-function drawFrame(ctx: CanvasRenderingContext2D, theme: TrophyCardModel['theme']) {
-  const width = TROPHY_CARD_WIDTH
-  const height = TROPHY_CARD_HEIGHT
-  ctx.fillStyle = theme.background
-  ctx.fillRect(0, 0, width, height)
-  const glow = ctx.createRadialGradient(920, 125, 0, 920, 125, 640)
-  glow.addColorStop(0, theme.accent + '12')
-  glow.addColorStop(1, theme.accent + '00')
-  ctx.fillStyle = glow
-  ctx.fillRect(0, 0, width, height)
-
-  ctx.strokeStyle = 'rgba(212, 162, 76, 0.45)'
-  ctx.strokeRect(15.5, 15.5, width - 31, height - 31)
-  ctx.strokeStyle = 'rgba(231, 194, 120, 0.22)'
-  trace(ctx, octagon(26.5, 26.5, width - 26.5, height - 26.5, 17), true)
-  ctx.stroke()
-  ctx.strokeStyle = theme.gold + 'ba'
-  for (const [x, y] of [[0, 0], [width, 0], [0, height], [width, height]]) {
-    ctx.save()
-    ctx.translate(x, y)
-    ctx.scale(x ? -1 : 1, y ? -1 : 1)
-    trace(ctx, [[16, 51], [16, 16], [51, 16]])
-    ctx.stroke()
-    trace(ctx, [[22, 38], [34, 22], [46, 22]])
-    ctx.stroke()
-    trace(ctx, [[31, 42], [42, 31]])
-    ctx.stroke()
-    ctx.restore()
-  }
-}
-
-function drawBrandMark(ctx: CanvasRenderingContext2D, theme: TrophyCardModel['theme']) {
-  // Match the BrandMark viewBox with explicit points for Canvas 2D.
-  ctx.save()
-  ctx.translate(left, 55)
-  ctx.scale(1.55, 1.55)
-  trace(ctx, octagon(1.5, 1.5, 30.5, 30.5, 8), true)
-  ctx.fillStyle = theme.background
-  ctx.fill()
-  ctx.strokeStyle = theme.gold
-  ctx.lineWidth = 2
-  ctx.stroke()
-  trace(ctx, octagon(4.6, 4.6, 27.4, 27.4, 6), true)
-  ctx.strokeStyle = theme.lightGold + '47'
-  ctx.lineWidth = 0.75
-  ctx.stroke()
-  trace(ctx, [[8.6, 9.5], [8.6, 22.5]])
-  ctx.moveTo(8.6, 16)
-  ctx.lineTo(17, 16)
-  ctx.strokeStyle = theme.lightGold
-  ctx.lineWidth = 2.6
-  ctx.lineCap = 'square'
-  ctx.stroke()
-  trace(ctx, [[21, 12.2], [24.8, 16], [21, 19.8], [17.2, 16]], true)
-  ctx.fillStyle = theme.lightGold
-  ctx.fill()
-  ctx.restore()
-}
-
-function drawProblem(ctx: CanvasRenderingContext2D, model: TrophyCardModel, card: ProblemCard) {
-  const { theme } = model
-  const badgeFont = '650 19px ' + sans
-  ctx.font = badgeFont
-  const badgeWidth = Math.ceil(ctx.measureText(card.verdict).width) + 30
-  trace(ctx, octagon(left, 138, left + badgeWidth, 174, 6), true)
-  ctx.fillStyle = theme.accent + '15'
-  ctx.fill()
-  ctx.strokeStyle = theme.accent + '92'
-  ctx.stroke()
-  write(ctx, card.verdict, left + 15, 145, badgeWidth - 27, badgeFont, theme.accent)
-  if (card.categoryLabel) {
-    write(ctx, card.categoryLabel, left + badgeWidth + 16, 147, contentWidth - badgeWidth - 16, '500 18px ' + sans, theme.lightGold)
-  }
-  const rows = write(ctx, model.title, left, 193, contentWidth, '650 50px ' + sans, theme.text, model.titleMaxLines, 55)
-  if (card.literature) {
-    write(ctx, fieldText(card.literature), left, 201 + rows * 55, contentWidth, '400 20px ' + sans, theme.muted, 2, 23)
-  }
-  write(ctx, card.attribution.label, left, 420, contentWidth, '500 16px ' + sans, theme.lightGold)
-  write(ctx, card.attribution.value, left, 442, contentWidth, '630 38px ' + sans, theme.text)
-
-  ctx.strokeStyle = theme.gold + '65'
-  trace(ctx, [[left, 496.5], [right, 496.5]])
-  ctx.stroke()
-  const fieldWidth = contentWidth / card.evidence.length
-  card.evidence.forEach(({ label, value }, index) => {
-    const x = left + index * fieldWidth
-    write(ctx, label, x, 509, fieldWidth - 12, '500 14px ' + sans, theme.muted)
-    write(ctx, value, x, 529, fieldWidth - 12, '16px ' + mono, theme.lightGold)
-  })
-}
-
-function drawContributor(ctx: CanvasRenderingContext2D, model: TrophyCardModel, card: ContributorCard) {
-  const { theme } = model
-  write(ctx, model.title, left, 126, contentWidth, '660 64px ' + sans, theme.text, model.titleMaxLines)
-  write(ctx, fieldText(card.identity), left, 204, contentWidth, '18px ' + mono, theme.lightGold)
-
-  const gap = 13
-  const width = (contentWidth - 3 * gap) / 4
-  card.metrics.forEach(({ label, value, note }, index) => {
-    const x = left + index * (width + gap)
-    trace(ctx, octagon(x + 0.5, 253.5, x + width - 0.5, 380.5, 8), true)
-    ctx.fillStyle = theme.gold + '0a'
-    ctx.fill()
-    ctx.strokeStyle = theme.gold + '59'
-    ctx.stroke()
-    write(ctx, label, x + 18, 267, width - 36, '520 18px ' + sans, theme.lightGold)
-    write(ctx, value, x + 18, 293, width - 36, '625 43px ' + sans, theme.text)
-    if (note) write(ctx, note, x + 18, 350, width - 36, '15px ' + sans, theme.muted)
-  })
-
-  if (card.featured) {
-    const { label, title, problemId, verdict, color } = card.featured
-    write(ctx, label + ' · ' + problemSeal(problemId), left, 413, contentWidth - 140, '500 16px ' + sans, theme.lightGold)
-    ctx.textAlign = 'right'
-    write(ctx, verdict, right, 413, 130, '600 16px ' + sans, color)
-    ctx.textAlign = 'left'
-    write(ctx, title, left, 439, contentWidth, '620 29px ' + sans, theme.text, 2, 32)
-  }
-
-  ctx.strokeStyle = theme.gold + '65'
-  trace(ctx, [[left, 532.5], [right, 532.5]])
-  ctx.stroke()
-}
-
-export function renderTrophyCard(canvas: HTMLCanvasElement, subject: TrophySubject): void {
-  const model = buildTrophyCardModel(subject)
-  canvas.width = TROPHY_CARD_WIDTH
-  canvas.height = TROPHY_CARD_HEIGHT
-  const ctx = canvas.getContext('2d')
-  if (!ctx) throw new Error('Canvas 2D is unavailable')
-  const { theme, content } = model
-  ctx.textBaseline = 'top'
-  drawFrame(ctx, theme)
-  drawBrandMark(ctx, theme)
-  write(ctx, model.brand, left + 65, 71, 530, '600 17px ' + mono, theme.lightGold)
-  if (content.kind === 'problem') {
-    ctx.textAlign = 'right'
-    write(ctx, content.seal, right, 73, 410, '15px ' + mono, theme.muted)
-    ctx.textAlign = 'left'
-    drawProblem(ctx, model, content)
-  } else {
-    drawContributor(ctx, model, content)
-  }
-  write(ctx, model.canonicalUrl.replace(/^https?:\/\//i, ''), left, 557, contentWidth, '15px ' + mono, theme.lightGold)
-  write(ctx, model.note, left, 580, contentWidth, '14px ' + sans, theme.muted)
-}
-
-export async function waitForCardFonts(timeoutMs = 1500): Promise<void> {
-  const ready = typeof document !== 'undefined' && document.fonts?.ready
-  if (!ready) return
-
-  let timer: ReturnType<typeof setTimeout> | undefined
-  const timeout = new Promise<void>(resolve => { timer = setTimeout(resolve, timeoutMs) })
-  await Promise.race([Promise.resolve(ready).catch(() => undefined), timeout])
-    .finally(() => clearTimeout(timer))
-}
-
-export async function exportTrophyCardPng(subject: TrophySubject): Promise<Blob> {
-  await waitForCardFonts()
-  const canvas = document.createElement('canvas')
-  renderTrophyCard(canvas, subject)
-  return new Promise((resolve, reject) => {
-    canvas.toBlob(blob => {
-      if (blob) resolve(blob)
-      else reject(new Error('Could not export the trophy card as PNG'))
-    }, 'image/png')
-  })
 }

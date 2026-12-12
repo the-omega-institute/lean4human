@@ -2038,7 +2038,7 @@ impl<'a> FileBatch<'a> {
 
 // A batch only runs inside the existing per-file cache miss. Other readers of the
 // same pinned path keep using the same cache entry, regardless of read protocol.
-// verus-boundary f8ec300d9c25e79956af01204bcacce6c6f66c38e1d2c6a9d10c70d22acd9ec1 Obtains authorized pinned bytes through the session and shared file caches, fetching REST Contents or lazily resolving one workspace query.
+// verus-boundary 4f67ac8cae70a5c58eeb8c5eaab64e6ee80dc58a71935015ab4b7e8d73a87a21 Obtains authorized pinned bytes through the session and shared file caches, fetching REST Contents or lazily resolving one workspace query.
 async fn file_with_batch(
     session: &ReadSession<'_>,
     repo: &Repository,
@@ -2046,6 +2046,19 @@ async fn file_with_batch(
     revision: &str,
     batch: Option<&FileBatch<'_>>,
 ) -> Result<Vec<u8>, Failure> {
+    let log_failure = |stage: &str, error: &Failure| {
+        summer::tracing::warn!(
+            event = "github_pinned_file_read_failed",
+            stage,
+            repository_id = repo.id,
+            repository = %repo.full_name,
+            revision,
+            path,
+            request_id = crate::logging::http_request_id().try_get().ok().map(summer::tracing::field::display),
+            github_request_id = error.request_id(),
+            http_status = error.http_status().map(|status| status.as_u16()),
+        );
+    };
     let fetch = async {
         let request = if let Some(batch) = batch {
             let index = batch
@@ -2058,6 +2071,7 @@ async fn file_with_batch(
                 .get_or_init(|| Box::pin(session.workspace_files(repo, revision, &batch.paths)))
                 .await
                 .as_ref()
+                .inspect_err(|error| log_failure("workspace_identity", error))
                 .map_err(Clone::clone)?;
             if let Some(bytes) = commit
                 .as_ref()
@@ -2075,8 +2089,16 @@ async fn file_with_batch(
         } else {
             session.target_read(repo, &format!("contents/{path}"))
         };
-        let record = provider_json(request.query(&[("ref", revision)])).await?;
+        let response = send(request.query(&[("ref", revision)]), READ)
+            .await
+            .inspect_err(|error| log_failure("contents_request", error))?;
+        let metadata = Failure::response(READ, &response);
+        let record = decode(response, StatusCode::OK, READ)
+            .await
+            .inspect_err(|error| log_failure("contents_response", error))?;
         file_bytes(&record, path)
+            .map_err(|_| metadata)
+            .inspect_err(|error| log_failure("contents_validation", error))
     };
     read_pinned(session, repo, revision, path, fetch).await
 }

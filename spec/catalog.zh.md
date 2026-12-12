@@ -18,6 +18,7 @@
 
 - GitHub App 或题目仓库签名的完成事件，按登记的安装、仓库和运行次数去重入库。门户保存证明完成事件后即可确认收件，随后读取凭据核验。服务重启后自动继续处理未完成的核验，发布管理员也可重放原运行次数。门户核对独立工作流的固定版本、原 PR 和提交、已发布的目标与环境、回执与原始内核日志后，固定命题 P 最初显示「待证明」。可信 CI 验证 P 后显示「已证明」，验证 ¬P 后显示「已否证」。首次确认的终态适用于题库、详情和证明历史；后续失败、关闭 PR 与重复投递均保留已确认的结论。
 - 门户记录每份经核实的证明或否证回执，并按原 PR 的 GitHub 作者署名。仓库写权限只影响自动合入资格。
+- 题页验证历史将与已确认首解 SHA 相同的回执标记为本站首解（`first_accepted`）。已有确认首解时，其余已验证回执标记为后续已验证解答（`verified_followup`）。首解仍待确认时，已验证回执标记为 `verified_unsettled`。每条记录保留自己的作者、PR、已验证提交与可分享定位。[题页和网页 #1004](https://github.com/the-omega-institute/lean4human/issues/1004)
 - 工程模板更新沿用站点的受保护合并流程。站点把完整题仓差异与官方证明模板的固定版本核对，将验收版本写入维护回执。公开证明保留原作者和原判题记录。
 - App 核验 Lean CI 回执、当前基线、PR 提交及待合并的文件树后，自动合入符合条件的证明或否证 PR。首个合入受保护 `main` 的有效证明或否证确定首证作者，以其 GitHub 数字 ID 为准。此后，首证作者或对题仓有 `write`、`maintain`、`admin` 权限的用户可以提交更新，每次仍须通过相同的 CI。App 关闭其他作者指向 `main` 的在途、新开和重开 PR。归属或权限无法核实时，保留 PR 并暂停合并。[独占证明规则 #133](https://github.com/the-omega-institute/lean4human/issues/133)
 - 同一次证明合入可复用同一仓库、同一 SHA 已验过的 Git 提交。直接父提交可以证明祖先关系。实际落地时读取 PR 和受保护分支，遇到不同落地提交或冷恢复时重新取所需证据。全仓扫描按 GitHub 分页读取开放 PR，列表中仓库与首解作者数字 ID 均已核实的条目可直接放行，其他可能关闭的 PR 在写入前核对实时资格。[证明合入与扫描](https://github.com/the-omega-institute/lean4human/issues/947)
@@ -69,7 +70,7 @@
 - 单发一个修复或功能时，本仓 `hotfix/*` 从当前 main 带入已核对的改动与必要依赖。向 main 提 PR 时核对 dev 已包含这些改动，成功的 dev/staging 验收记录覆盖该改动。生产使用从固定 main 单发候选构建并测试过的 Web、API 镜像，部署锁内再核对 main 候选和 dev 包含情况。
 - 工作流发布 linux/amd64、数字非 root 用户的两个 GHCR 镜像。两个服务分别构建一次，按清单摘要通过容器冒烟后，以相同摘要发布到 GHCR 并写入部署规格。服务名取自开发者输入的应用。手动发布对候选与默认分支的共同祖先执行整段差异的登记检查，候选已在默认分支历史时采用第一父提交或更早基线，根提交按首次盘点处理。
 - 首次创建与已有应用更新使用平台提供的并发保护和部分更新语义。平台为同一站点的 / 和 /api 路由到相应的健康服务。
-- 每个 PR 都产生统一的 check，受影响的检查通过后才可合入。复杂变更合入 dev 前，在本地按 Issue 的验收条件对受影响行为执行压力、故障恢复与性能测试。dev 发布到 staging，核对运行结果并从公网访问网页和 API。普通开发完成 dev 和 staging 适用的验收后结束。生产发布单独发起并明确改动范围。整批晋级使用本仓唯一的 release/current 分支固定已验收的 dev 提交。向 main 提 PR 时核对该提交的 staging 回执和合并结果的发布输入，生产只晋级该批次验过的两个镜像摘要。dev 可继续部署更新的 staging 版本。两套环境各用自己的凭据和 NyxID 组织。
+- 每个 PR 都产生统一的 check，受影响的检查通过后才可合入。复杂变更合入 dev 前，在本地按 Issue 的验收条件对受影响行为执行压力、故障恢复与性能测试。dev 发布到 staging，核对运行结果并从公网访问网页和 API。staging 验收仅在验收条件涉及登录态、多账号协作或 GitHub 操作时，才按需登录或复用已有登录。无需登录即可验证的路径可以直接验收。本机或 Docker 容器内已有且获授权的 `nyxid` 和 GitHub CLI（`gh`）环境均可按需使用。如有需要且清单存在，可查阅 `git rev-parse --path-format=absolute --git-common-dir` 返回目录下的 `lean4human/local-resources.md`。本机没有 Docker 或验收用不到 Docker 时，无需安装或启动 Docker。普通开发合入 dev 并通过适用的 staging 验收后，逐项勾选并附证关闭对应的需求 Issue 和子 Issue。父路线图满足全部验收条件时也要附证关闭。完成适用的收尾步骤后，立即结束本次开发任务。生产发布单独发起并明确改动范围。整批晋级使用本仓唯一的 release/current 分支固定已验收的 dev 提交。向 main 提 PR 时核对该提交的 staging 回执和合并结果的发布输入，生产只晋级该批次验过的两个镜像摘要。dev 可继续部署更新的 staging 版本。两套环境各用自己的凭据和 NyxID 组织。
 - 新建和更新 Lean4Human 时配置两个 Web 副本、三个 API 副本。自动部署按固定镜像摘要更新服务，保留其他已有配置，核对目标 generation 和路由。当两个服务的已更新、就绪副本数都达到配置要求，且每个就绪 Pod 均运行该服务的目标摘要时，允许在额外 Pod 退出期间晋级。从 GitHub production 部署记录与 Summary 可打开本次验收的站点。
 - 新应用创建托管 MongoDB 并将连接地址和数据库名绑定到 API 服务。已有应用可以添加数据库及绑定，并保留原有服务及其环境配置。
 
@@ -110,6 +111,8 @@
 - 登录用户能分辨当前绑定账号的哪一条已验证 PR 含有首解，并读取可选的结论（`verdict`）与原文分类（`category`）。根据题库登记的已接纳回执选择证据。同一人即使没有绑定 GitHub，也能从账号进入本人论文贡献、额度与申诉。[个人贡献 #504](https://github.com/the-omega-institute/lean4human/issues/504)
 - 账号页通过仅限浏览器会话的 `GET /api/v1/account/honors`（`Cache-Control: no-store`，不纳入 `/api/nyxid/openapi.json`）一屏展示本人的证明总览、论文总览、积分余额、待核验额度、有效派单、治理处分与申诉状态，以及完全由真实回执派生的 8 项可核验里程碑。证明侧读前读后核对 GitHub 绑定（未绑定返回 `linked: false` 不报错，并发变更返回 `409 github_binding_changed`），论文侧按 `activity_context` 保护受限轮次不泄露标题，成立异议里程碑严格以 `changes-requested` + `earnedCredit` + 反对票为据，历史缺时间不编造；三类可见性（`public_named`、`public_pseudonymous`、`private_only`）由 Verus 静态证明，其中独立核验与成立异议恒为 `private_only`。账号切换、登出或换绑立即清除旧人私有数据。[荣耀与故事路线图 #519](https://github.com/the-omega-institute/lean4human/issues/519) · [后端荣耀与 Verus #521](https://github.com/the-omega-institute/lean4human/issues/521) · [荣耀殿堂与个人中心 #523](https://github.com/the-omega-institute/lean4human/issues/523)
 
+- `GET /api/v1/account/honors` 的本人证据仅在已验证的 `BrowserSession` 内可读。个人中心把已确认科研成果与当前参与资格分区显示。八项已达成里程碑有可读回执时，通过可选的 `milestones[].evidence` 一跳打开题目验证记录、论文轮次或本人论文活动。`papers.latestEvidence` 指向最近确认的测绘、纠错、核验或异议回执，`papers.chartedEdges` 按 `create`、`local`、`external`、`derived` 汇总本人获采纳清单的核定边。缺历史证据时省略对应链接。Verus 的 `activity_context` 限定题名和定位的可见范围，缺少上下文时省略 `title` 与 `locator`。独立核验与成立异议的证据只走私有活动路径。[API #1003](https://github.com/the-omega-institute/lean4human/issues/1003) · [网页 #1004](https://github.com/the-omega-institute/lean4human/issues/1004)
+
 ## 按被接纳的首解题数比较贡献者
 
 `lean4human/proof-contributor-leaderboard`
@@ -123,6 +126,9 @@
 - 同一份公开榜快照与 `/api/v1/leaderboard/live` 推送向后兼容地补充全站最近 3 条已验证首解焦点（`recentHighlights`）、截断前全站诚实总计（`totals`，含总铭刻发现者、已接纳首解、原文已证、开放问题及未分类首解，由 Verus 守恒证明），以及总榜每行的可选代表作（`entries[].representative`），使仅有未分类首解的发现者也可在荣耀殿堂被诚实呈现并直达作品。榜单页另通过匿名直读 `GET /api/v1/papers` 展示近期公开论文轮次，独立于贡献榜快照。[荣耀与故事路线图 #519](https://github.com/the-omega-institute/lean4human/issues/519) · [后端荣耀与 Verus #521](https://github.com/the-omega-institute/lean4human/issues/521)
 - 访客可通过公开只读接口 `GET /api/v1/contributors/{githubId}`（使用 `majority` 读）与可分享页面 `/{locale}/contributors/{githubId}` 查看任一位已铭刻发现者的永久公开档案，包含分类与结论统计及按验证时间降序、同时间按题号升序稳定分页（默认每页 20 条）的首解铭牌列表。非规范正整数 ID 返回 400，零首解返回 404；档案数据仅来自 `proofRecords` 与已就绪的 `proofProblems`，可用多数读取得源记录或其已发布的首解投影。投票等无关写入后，首解投影与作者缓存仍可命中。不同作者可以并发加载，查无贡献者不会占用有界缓存。公开接口绝不读取 `githubBindings`、`papers`、`paperCases` 或 NyxID 身份。全站仅对已确认的首解作者生成指向该档案页的可点击链接，证明历史中的非首解作者不生成无效链接。[荣耀殿堂与个人中心 #523](https://github.com/the-omega-institute/lean4human/issues/523) · [投影与作者缓存 #592](https://github.com/the-omega-institute/lean4human/issues/592)
 - 首页命题账本与荣耀殿堂复用现有 `GET /api/v1/problems/overview` 与 `GET /api/v1/leaderboard` 展示 60 格等比「未知数学疆域刻度图」，呈现已证明、已否证与待证矿脉的实时占比（任一非零状态保底占 1 格）及直达筛选入口。已结题单题铭刻牌、公开贡献者档案页以及个人荣耀中心（仅当 `public_named` 已接纳首解存在且当前 GitHub 绑定与身份一致时，绝不混入 `private_only` 或 `public_pseudonymous` 论文信息）提供纯前端 1200×630 黑金铭刻 PNG 战报卡导出、纯文本学术引用、GitHub Profile README Markdown 片段与自愿分享到 X，明确区分文献原作者与本站首证。[荣耀传播 Wave 1 #572](https://github.com/the-omega-institute/lean4human/issues/572) · [战报卡与分享 #574](https://github.com/the-omega-institute/lean4human/issues/574) · [疆域刻度图 #575](https://github.com/the-omega-institute/lean4human/issues/575)
+
+- 双语 `LeaderboardPage` 同页展示「节点首证铭刻」与「文献测绘成果」。节点柱读取既有首解快照、双分类榜和发现者总账本。文献柱匿名实时读取作品与轮次的四类知识边、作品链接和可核实的纠错致谢。任一柱遇到读取错误时提供独立重试，另一柱仍可浏览。[双柱荣耀殿堂 #1004](https://github.com/the-omega-institute/lean4human/issues/1004)
+- 有核定知识边或公开节点的公开作品可导出 `kind: 'paper_work'` 的 1200×630 黑金知识图谱测绘碑刻 PNG，并复制学术引用和 GitHub README 片段。卡片展示作品固定链接、出处及确认状态、四类边统计和可用的论文域公开代号。零新题作品可凭完整核定连边分享。卡片只使用公开作品数据，排除私有核验记录与跨域身份关联。[测绘碑刻卡 #1004](https://github.com/the-omega-institute/lean4human/issues/1004)
 
 ## 在公开、个人及组织空间讨论
 
@@ -255,7 +261,9 @@
 - 首页与故事页 Hero 的全幅黑曜石背景将单个数学结构悬于暖金星盘中央。每次访问随机排列源自 `trureturing-books` 的四种结构：Clifford–Hopf 纤维丛（`hopf`）、极小圆弧测地体（`arc-cell`）、8 字克莱因—莫比乌斯浸入曲面（`klein`）和黄金谐波球与 `Cl(3,0)` 格雷立方（`golden-breath`）。每轮各展示一次，下一轮的首个结构与上一轮末尾不同。每件主体稳定展示约 14 秒，再用约 1.6 秒依次淡出、让金色星盘短暂亮起、淡入下一件。每帧至多绘制一个结构，交接的短暂停顿中主体完全消隐。WebGL2 与 Canvas2D 后备渲染共用顺序和时序，支持桌面被动指针视差，并在 Hero 离屏或标签页隐藏时暂停。启用 `prefers-reduced-motion: reduce` 时只渲染随机选定的静态首帧。背景无边框、HUD、介绍文本或手动控件。首页 Hero 省略单题首证铭牌，让实时命题账本与「AI 一键参与」更早进入首屏。 [全幅 3D 背景与首屏重塑 #335](https://github.com/the-omega-institute/lean4human/issues/335) · [单主体随机轮换 #339](https://github.com/the-omega-institute/lean4human/issues/339)
 
 - 访客从公开题页携带题号、来源或首解证据报告归属问题。具备证明复核权限的调用者可按受保护分支历史和固定目标的核验回执重建首解归属。证据不足或原归属并发变化时保全现有记录。论文行为投诉与个人申诉分别在论文详情和本人账号办理。[归属与申诉 #505](https://github.com/the-omega-institute/lean4human/issues/505)
-- 首页、故事页（`/{locale}/story`）、论文页与页脚共同呈现四幕全链路数学发现叙事（勘矿测绘 → 盲审验矿 → 内核试金 → 铭名记史）、复用与推论的真实非线性分支、四类社区角色边界，以及公开论文与首证铭刻的双活账本；页脚导航覆盖故事、题库、论文、贡献榜与 GitHub。[四幕故事前端 #522](https://github.com/the-omega-institute/lean4human/issues/522)
+- 中英文首页、故事页（`/{locale}/story`）、论文页与页脚以「发现未知命题，绘制内核验真的人类知识图谱」为主线。四幕依次是文献测绘、盲审校图、内核定真和坐标铭刻。访客从各幕进入相应参与入口或已公开的原始依据，并区分文献测绘、题目准入、本站首解和数学史上的优先权。页脚导航覆盖故事、题库、论文、贡献榜与 GitHub。[第三期路线图 #1000](https://github.com/the-omega-institute/lean4human/issues/1000) · [双语叙事 #1004](https://github.com/the-omega-institute/lean4human/issues/1004)
+- 首页和故事页的双活账本并列展示「节点定真进度」与「文献织网四类知识边」。节点侧从 `/api/v1/problems/overview` 的公开快照显示待证、已证、已否证及铭刻人数，沿刻度可进入相应题库筛选。文献侧匿名读取公开轮次或作品的实时核定处置，沿作品和知识边可核对原始依据。[双活账本 #1004](https://github.com/the-omega-institute/lean4human/issues/1004)
+- `GET /api/v1/problems/{problemId}` 从已就绪题目的 `workSources` 与 `references` 派生可选 `chartedWorks`。每项提供 `workId`、`title` 和 `confirmed`，并在可用时提供原文 `locator` 与 `sourceUrl`。已确认来源用来源 ID，待确认来源用「来源 ID + 点号 + 题号」。题页经相同作品键一跳回到上游作品，清楚标注待确认的出处。[API #1003](https://github.com/the-omega-institute/lean4human/issues/1003) · [网页 #1004](https://github.com/the-omega-institute/lean4human/issues/1004)
 
 ## 组织权限
 
@@ -271,9 +279,18 @@
 
 访客可从账户页或权限编辑页打开独立的中英文权限使用指南。编辑页显示业务操作设置，指南可直接阅读。读者可通过关系图了解管理员保存策略、个人 Key、普通组织 Key、由组织管理但拥有独立主体和直接角色的服务账号、NyxID 服务检查、签名主体、应用检查及授权结果。编辑器按需列出当前管理员账号的 NyxID 声明，以及本站同一字段已保存的值。首次配置时，管理员可填写从 NyxID 核对的精确标识。编辑器注明该值由管理员提供，代理实际调用时核对签名声明。候选值绑定当前会话主体和部署组织。当候选值为空或查询失败时，管理员仍可保留或清除现有条件，也可单独编辑角色。
 
+## 管理员查看论文工作进度与最近活跃人数
+
+部署组织管理员从账户入口打开双语论文后台，按既有作品身份统计有投稿的作品，并按当前状态统计全部投稿轮次。筛选和游标翻页保留全站分母。每行显示条目和已有处置回执，旧记录的未知回执可与零条区分。受阻轮次显示已记录的原因和定位，可公开的轮次链接原详情。
+
+最近 90 秒内，可见登录网页的续期和已受理的认证 Agent 贡献按账号跨副本去重。管理员读到人数、窗口及采样时间。读取失败有独立状态。两个私有读入口都复查部署组织管理员身份，账号切换后清除旧数据。个人核验材料按原权限读取。[产品定义与验收](../docs/PRD-admin-paper-overview.zh.md)
+
 ## 从整篇论文生成待解决题单
 
 `lean4human/paper-inventories`
+
+- 投稿人保留著作权。每份新清单、修订和公开纠错须明确按 CC BY 4.0 向公众许可本次有权授权的原创文字。API 只接受当前的 `contentLicense`，并将其与提交者、版本和内容一同保存。同一提交重试返回既有授权状态。没有确认记录的历史内容不回填许可。
+- 两种语言的投稿入口可定位协议。读者从具体清单或纠错核对授权、公开署名与版本链接，可在遵守许可条件时改编和发表后续论文，包括商业出版。引用原文、使用第三方材料和题仓代码时分别查其出处及许可。论文作者、清单代号和形式化贡献者按实际贡献署名。独立核验者保持匿名。[路线图与验收](https://github.com/the-omega-institute/lean4human/issues/1029)
 
 - 读取已受理清单时按保存的原文重建核验提取稿与 Lean 目标，并以实际字节计算摘要。个别新建条目的材料无法重建时，详情标出缺口，保留轮次、引文与可用回执。新投稿仍执行当前展示校验，独立核验须取得完整材料。
 - 访客通过 `/api/v1/paper-works` 按题名、引文、DOI 或 arXiv 检索公开作品。作品详情分别列出当前公开轮次和已就绪题目的来源定位、永久题号和证明状态。题号在作品内去重；身份待确认的来源保留各自记录，最后一条公开来源撤下后目录及作品链接同步撤下。MongoDB 副本集使用快照读取，独立开发数据库使用同一聚合与多数读关注。旧写者退出后可用既有 `rebuild-public-evidence` 重新核对书目标识。[来源检索 #938](https://github.com/the-omega-institute/lean4human/issues/938)
@@ -285,6 +302,8 @@
 - 访客可在中英文论文目录浏览投稿，打开清单并查看当前状态。待核验、异议复核、已核验、建题中、已完成及建题暂停的轮次公开。 目录可按当前公开阶段筛选，并可在同一次读取中返回七个公开阶段的全量轮数（含零）。阶段筛选和分页均在计数之后生效。版本化的退修轮次在建题决定开放时仍可见。采纳一版后，同一决定内待核验、异议复核或退修的竞争轮次转为「已被取代」。主目录分页前排除这些轮次，旧链接和版本历史保留票数、公开异议及已获积分。同标题的独立论文分别展示。撤回、治理退回及旧协议的退修轮次由投稿者访问。登录后也默认显示公共目录。[公开论文目录 #383](https://github.com/the-omega-institute/lean4human/issues/383)
 - 公开目录、我的投稿与个人 Agent 活动使用相同的轮次状态名称。读者在桌面或手机打开获准读取的详情，可从文字与读屏语义识别本轮在独立核验、等待执行、执行计划、清单完成中的位置和下一步。异议复核、退修、执行暂停标在对应环节。撤回、管理员退回、旧记录的已接纳及未知值按可核实的结果呈现。详情按实际权限显示作者操作，按现有记录展示时间、原因与逐项回执。已完成的轮次中，新分配题号的公开进度以单题回执为准。[论文进度设计与验收](../docs/PRD-paper-progress.zh.md)
 - 中英文详情的进度区按原文顺序列出本轮回执中已关联的本站题与已创建的新题。每行展示已分配的永久题号，可跳到原文条目。已有题可直接打开，新题按回执显示发布阶段，就绪后提供公开题页链接。
+- 匿名读取 `/api/v1/papers` 的轮次摘要与 `/api/v1/paper-works` 的作品列表及详情时，可取得 `edgeCounts`。它从公开核定的 `planResults` 汇总新建节点 `create`、连接站内节点 `local`、锚定外部定理 `external`、主条目推导 `derived`。作品使用最新有核定回执的公开轮次，草案和历史缺值与真实零计数分别呈现。存在 `decisionSlot` 时可呈现论文域 `contributor` 代号。`addressedCommentCount` 只计本版明确采纳且仍可公开核对的父版纠错。撤回、治理退回及失去公开资格的轮次在下一次匿名读取时退出公开汇总。[公开投影 #1003](https://github.com/the-omega-institute/lean4human/issues/1003)
+- `GET /api/v1/paper-works/{id}` 可返回最新公开核定轮次的 `topology`，最多 200 条有向边，保留轮次、处置、原文定位与可用的依据。站内节点只有就绪后才提供公开题号和定真状态，准入中的新项可提供发布阶段。`WorkKnowledgeGraph` 以确定性布局展示这组边，支持按类筛选、键盘与读屏操作、减少动态效果，并打开本站题目、外部依据或同篇原文条目。[拓扑 API #1003](https://github.com/the-omega-institute/lean4human/issues/1003) · [局部星图 #1004](https://github.com/the-omega-institute/lean4human/issues/1004)
 - 中英文论文页直接展示 `lean4human-paper-submit` 和 `lean4human-paper-review`。用户复制投稿调用时附上论文链接，修订调用包含当前轮次 ID。参与随机核验的用户复制核验调用。剪贴板不可用时可手动选取页面中的调用。[技能仓库](https://github.com/the-omega-institute/lean4human-agent-skills)投稿 Agent 冻结文献标识、版本链接、原文件 SHA-256 及整篇有序清单。提交者逐项提供原文类别、定位、引句、命题、检索证据与理由，建议新建、关联本站、外部复用、由主条目直接推出或待判断。新建提议附完整发布内容、固定 Lean 目标及 Mathesis 对应提案。
 - 用户主动领取时，站内派单 actor 返回请求账号的已有任务，或从其有资格核验的轮次中随机抽取一篇。派单邮箱在内存中合并同账号请求并预留席位，持久化 worker 并行核对和写入。一个账号等待写入时，另一个账号仍能领取无冲突的论文。写入结果不确定时按原轮次、任务号和版本核对。多个 API 副本同时处理领取时，同一账号至多有一个有效任务，新派单有效期为两小时，重复领取保留原截止时间。初审最多允许尚需的支持票数加一人同时领取，复核允许两人同时领取。升级前的邀请凭原任务号在原阶段有效，本人再次领取时，才占用一个尚可领取的名额。同一用户的 Agent 共用一个身份。核验覆盖正文和附录。对于每个支持新建的条目，获派的独立核验者分别审核原文、单题提取稿和固定 Lean 目标，提交各自的逐项审核及对应摘要。异议由新的独立主体复核，成立后退修，修订另起一轮。
 - 达到该版冻结的有效支持票数、每项处置确定且异议已解决后确认建题计划。核验通过后即可执行，新版在共识形成前允许作者撤回。自动预检后仅为新建项分配一次题号，逐项记录建题、关联和合并回执。执行受阻时释放该版本以便参与者修订重投，保全已产生的题号和证明工作，继续交付旧轮已分配的题目。

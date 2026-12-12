@@ -8,6 +8,7 @@ mod community;
 mod corrections;
 pub(crate) mod decision;
 pub(crate) mod governance_policy;
+mod overview;
 mod settings;
 pub(crate) mod work_sources;
 mod works;
@@ -47,6 +48,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use utoipa::{OpenApi, ToSchema};
 
+const LICENSE_REQUIRED: ApiError = ApiError(StatusCode::BAD_REQUEST, "content_license_required");
 const BAD: ApiError = ApiError(StatusCode::BAD_REQUEST, "invalid_paper_inventory");
 const FINDINGS_PROTOCOL: &str = "findings-v1";
 const STALE: ApiError = ApiError(StatusCode::CONFLICT, "paper_review_changed");
@@ -86,6 +88,12 @@ struct Inventory {
     source_url: String,
     /// Lowercase hexadecimal SHA-256 of the source file.
     source_sha256: String,
+    /// With the rights holder's authorization, pass CC-BY-4.0 to license their own original explanations
+    /// to everyone for attribution-based reuse and publication, including commercial use.
+    /// Source quotations, third-party material and code retain their own terms.
+    #[schema(required = true, value_type = String, pattern = "^CC-BY-4[.]0$")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    content_license: Option<String>,
     points: Vec<PaperPoint>,
 }
 
@@ -121,6 +129,9 @@ struct Disposition {
     /// Independent value, coverage comparison, direct derivation or the open question.
     reason: String,
     /// Catalogues, source editions and theorem identifiers searched, with the observed findings.
+    /// In a review, cite each exact Lean name in the HTTPS search URL you used.
+    /// Describe what you found in the surrounding prose, including searches with no matches.
+    #[schema(examples("This search returned no matches in mathlib4 at review time. https://github.com/search?q=repo%3Aleanprover-community%2Fmathlib4%20grid_4d_partition&type=code"))]
     search_evidence: String,
     /// A public problem ID, fixed external URL, or parent locator as chosen by kind.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -193,7 +204,7 @@ impl Disposition {
 }
 
 impl Inventory {
-    // verus-boundary 4072bc9c4a249e7b360a73efc007ad613450ca70fd711400108c96fd333f14cc Maps the decoded inventory and its located entries to the verified plain-text validator with JSON pointers.
+    // verus-boundary f5c7ba9197d00ab3d30b485f85783930b1d0a047adb7ead7132f85cba95b411a Maps the decoded inventory and its located entries to the verified plain-text validator with JSON pointers.
     fn check_display(&self) -> std::result::Result<(), JsonError> {
         let Self {
             title,
@@ -203,6 +214,7 @@ impl Inventory {
             source_sha256: _,
             supersedes: _,
             addressed_comments: _,
+            content_license: _,
         } = self;
         publishing::display_plain(title, "/title")?;
         for (index, point) in points.iter().enumerate() {
@@ -315,10 +327,7 @@ pub(crate) async fn collection(a: &App) -> Result<&Collection<Document>> {
         .await
 }
 
-// verus-boundary 83eee8de86f80ce15a5564934af7dd2fbe88f936cb10b78127b724eeadb075e1 Hashes the serialized issuer and subject tuple to obtain the paper account key.
-fn account_key(issuer: &str, subject: &str) -> String {
-    auth::sha256(&json!([issuer, subject]).to_string())
-}
+use auth::account_key;
 // verus-boundary 2aea58a841fefdac00227428f59014cabf5e2226510de65935db5b915b77187e Reads the BSON object ID and formats its public hexadecimal spelling.
 fn id(row: &Document) -> Result<String> {
     Ok(row.get_object_id("_id").map_err(|_| DATA)?.to_hex())
@@ -335,7 +344,82 @@ fn summary(row: &Document) -> Result<Value> {
         "status":row.get_str("status").map_err(|_|DATA)?, "pointCount":row.get_i32("pointCount").map_err(|_|DATA)?}),
     )
 }
-// verus-boundary 8a819bf592cfda0a7d1e7c156c72ab6a627c140a087ad1201bbf5b3177943bfa Reads the BSON title and existing paper identifier or URL for the public summary.
+
+#[derive(Clone, Copy, Default, Deserialize, Serialize, ToSchema)]
+pub(crate) struct PaperEdgeCounts {
+    create: u64,
+    local: u64,
+    external: u64,
+    derived: u64,
+}
+
+// verus-boundary 713557ab8c713af62b3e467b8b96b19b5e7804fddc7ffeb788c51d9aa1a49e3d Builds MongoDB counters over the stored disposition kinds; missing receipts stay absent.
+fn edge_counts_projection() -> Document {
+    let counts: Document = ["create", "local", "external", "derived"]
+        .into_iter()
+        .map(|kind| {
+            (
+                kind.to_owned(),
+                bson::Bson::Document(doc! {"$size":{"$filter":{
+                    "input":"$planResults","as":"receipt","cond":{"$eq":["$$receipt.kind",kind]}
+                }}}),
+            )
+        })
+        .collect();
+    doc! {"$cond":[{"$isArray":"$planResults"},counts,"$$REMOVE"]}
+}
+
+// verus-boundary 9cd34f7d645f6b8ebd44bc7c2cd6cba9dab5ca55bdd8f249c1b4be9bc061b162 Counts the stored correction links without returning their identifiers.
+fn addressed_count_projection() -> Document {
+    doc! {"$cond":[{"$isArray":"$addressedComments"},{"$size":"$addressedComments"},0]}
+}
+
+// verus-boundary 4d2401f12e4b1cb971c6bb113562013c0dfed6de7d351e2a5e5493e5b02e00b6 Decodes the four MongoDB counters and checks their verified sum before exposing them.
+fn projected_edge_counts(row: &Document) -> Result<Option<PaperEdgeCounts>> {
+    let Ok(counts) = row.get_document("edgeCounts") else {
+        return Ok(None);
+    };
+    let counts: PaperEdgeCounts =
+        bson::deserialize_from_document(counts.clone()).map_err(|_| DATA)?;
+    let PaperEdgeCounts {
+        create,
+        local,
+        external,
+        derived,
+    } = counts;
+    if publication_policy::has_charted_knowledge_edges(create, local, external, derived) {
+        publication_policy::edge_counts_summary(create, local, external, derived).ok_or(DATA)?;
+    }
+    Ok(Some(counts))
+}
+
+// verus-boundary fa54fac0161fe8430047d1da20f41d60a5b5afe48ea832bbdaeced9748724b2b Decodes the verified decision-slot fact and returns only the round's pseudonym.
+fn round_contributor(row: &Document) -> Option<String> {
+    publication_policy::round_pseudonym_visible(row.contains_key("decisionSlot"))
+        .then(|| row.get_str("owner").ok().map(corrections::contributor))
+        .flatten()
+}
+
+// verus-boundary 94e964a9ac091afef15baa56a78d8bd062e4222278082e509b46a66daa6e7e17 Decodes the correction count emitted by the MongoDB size expression.
+fn addressed_comment_count(row: &Document) -> u64 {
+    row.get_i32("addressedCommentCount").unwrap_or(0) as u64
+}
+
+// verus-boundary a2f6a70cbf8745b5e7b0310c5728e39152712e2ee93f7f18a5b671932ea81eb5 Writes only public graph summary fields to the response JSON.
+fn add_round_graph(data: &mut Value, row: &Document) -> Result<()> {
+    if let Some(counts) = projected_edge_counts(row)? {
+        data["edgeCounts"] = json!(counts);
+    }
+    if let Some(contributor) = round_contributor(row) {
+        data["contributor"] = json!(contributor);
+    }
+    let addressed = addressed_comment_count(row);
+    if addressed > 0 {
+        data["addressedCommentCount"] = json!(addressed);
+    }
+    Ok(())
+}
+// verus-boundary ff19ccdfd05b444ffa88f52220e2df6efbd944690221287ba08a4bb1debd8a78 Reads the BSON title and existing paper identifier or URL for the public summary.
 fn reading_summary(row: &Document) -> Result<Value> {
     let mut data = summary(row)?;
     let fallback = row
@@ -346,6 +430,7 @@ fn reading_summary(row: &Document) -> Result<Value> {
         .map(|url| url.to_string())
         .unwrap_or(id(row)?);
     reading_field(&mut data, "title", &fallback);
+    add_round_graph(&mut data, row)?;
     Ok(data)
 }
 
@@ -513,9 +598,12 @@ fn view(row: &Document) -> Result<Value> {
     inventory_view(row, MaterialUse::Review)
 }
 
-// verus-boundary 1121b3cd1dd8b12ad7742750b2b38c87c86354119542d80ef2128ee68aafd1ba Projects frozen inventory rows and asks the reviewer material builder to validate the publication form on new intake.
+// verus-boundary 0e832aad33bfefede15ca6d089d7f2ba408b875e7d52065b73a6542e7e9b2520 Projects frozen inventory rows and asks the reviewer material builder to validate the publication form on new intake.
 fn inventory_view(row: &Document, purpose: MaterialUse) -> Result<Value> {
     let mut data = summary(row)?;
+    data["contentLicense"] = json!(workflow::confirmed_content_license(
+        row.get_str("contentLicense").ok()
+    ));
     for field in ["sourceUrl", "sourceSha256", "points"] {
         data[field] = serde_json::to_value(row.get(field).ok_or(DATA)?).map_err(|_| DATA)?;
     }
@@ -573,9 +661,11 @@ struct PublicPaperQuery {
     include_counts: bool,
 }
 
-// verus-boundary 37c6acc45064cc86eb1c8fca3eeb87ec51efa635770fc2f7f2b83f6830f77c1a Encodes the common MongoDB projection for public and personal round summary rows.
+// verus-boundary 70aa6b913ea0194b6a254fe984e03de64b35368a5d4b3ccd525a1f5dee914454 Encodes the common MongoDB projection for public and personal round summary rows.
 fn summary_projection() -> Document {
-    doc! {"title":1,"status":1,"pointCount":1,"paperIdentity":1,"sourceUrl":1}
+    doc! {"title":1,"status":1,"pointCount":1,"paperIdentity":1,"sourceUrl":1,
+    "decisionSlot":1,"owner":1,"edgeCounts":edge_counts_projection(),
+    "addressedCommentCount":addressed_count_projection()}
 }
 
 // verus-boundary 67afca32172744524aff7d67e8c7c2259aecf94603d65fcddc56d7c35158af9a Encodes paginated MongoDB summaries and the continuation ID selected by retain_page.
@@ -659,8 +749,8 @@ async fn counted_page(
     ("before"=Option<String>, Query, description="Pass the previous nextCursor for the same filter. A null cursor ends pagination."),
     ("status"=Option<String>, Query, description="Select pending, adjudicating, changes-requested, verified, materializing, completed or blocked."),
     ("includeCounts"=Option<bool>, Query, description="Include statusCounts for all current public rounds, before status and cursor filtering. Each of the seven status keys has an integer count, including zero.")
-),responses((status=200,description="Public paper inventories in descending round ID order. Only versioned changes-requested rounds are visible. Superseded rounds are available through version history."),(status=400,description="Invalid query or unsupported status")))]
-// verus-boundary 5f291f884a341af64403f37755cdc5bd8446c13229307a28b58af275339e2292 Decodes the verified public phase filter and runs the requested MongoDB query over current visible rounds.
+),responses((status=200,description="Public paper inventories in descending round ID order. Public execution receipts include edgeCounts for create, local, external and derived edges. Only versioned changes-requested rounds are visible. Superseded rounds are available through version history."),(status=400,description="Invalid query or unsupported status")))]
+// verus-boundary 122d7d92a0924f5954b2270263760d244ac1933043e88df55ab0c132960c58b9 Decodes the verified public phase filter and runs the requested MongoDB query over current visible rounds.
 async fn list(State(a): State<App>, Query(q): Query<PublicPaperQuery>) -> Result<Json<Value>> {
     let mut selected = before_filter(q.before.as_deref())?;
     if let Some(status) = q.status {
@@ -677,8 +767,8 @@ async fn list(State(a): State<App>, Query(q): Query<PublicPaperQuery>) -> Result
     visible.extend(selected);
     page(c, visible).await.map(Json)
 }
-#[utoipa::path(get,path="/api/v1/papers/{id}",operation_id="readPaperInventory",params(("id"=String,Path)),security((),("NyxIDProxy"=[]),("BrowserSession"=[])),responses((status=200,description="Public inventory with its current status and all points in source order. Versioned changes requested and superseded inventories remain publicly readable. Withdrawn and moderated inventories are readable only by their submitter. History contains the round creation time (submittedAt), recorded transitions (milestones with status and at), and review totals (supports, objections, and days grouped by UTC date). Missing review evidence is null. Undated receipts contribute only to totals. Reviewer reports, assignments and private feedback are excluded from public reads.")))]
-// verus-boundary 3d5f45746b79f52f5ee6f620731455dbd4282ccdad070b7b9b088c2308f655f4 Resolves the request identity and loads a MongoDB inventory, applies round_readable, private_feedback, public_findings and revisions rules, then serializes the permitted fields.
+#[utoipa::path(get,path="/api/v1/papers/{id}",operation_id="readPaperInventory",params(("id"=String,Path)),security((),("NyxIDProxy"=[]),("BrowserSession"=[])),responses((status=200,description="Public inventory with its current status and all points in source order. Versioned changes requested and superseded inventories remain publicly readable. Withdrawn and moderated inventories are readable only by their submitter. contentLicense applies only to the submitter’s original explanations and is null without a recorded grant. History contains the round creation time (submittedAt), recorded transitions (milestones with status and at), and review totals (supports, objections, and days grouped by UTC date). Missing review evidence is null. Undated receipts contribute only to totals. Reviewer reports, assignments and private feedback are excluded from public reads.")))]
+// verus-boundary 1d9ec698f22d6cb14238ed8782fff10c4d44bcd7ae15fb53248b0b9b0edc5a6b Resolves the request identity and loads a MongoDB inventory, applies round_readable, private_feedback, public_findings and revisions rules, then serializes the permitted fields.
 async fn read(State(a): State<App>, h: HeaderMap, Path(raw): Path<String>) -> Result<Json<Value>> {
     let row = collection(&a)
         .await?
@@ -818,8 +908,8 @@ async fn submission_receipt(a: &App, row: &Document) -> Result<Json<Value>> {
     Ok(Json(view(row)?))
 }
 
-#[utoipa::path(post,path="/api/v1/papers",operation_id="submitPaperInventory",request_body=Inventory,security(("NyxIDProxy"=[]),("BrowserSession"=[])),responses((status=200,description="Frozen inventory and review state"),(status=409,description="Source version already submitted"),(status=429,description="Pending submission limit reached")))]
-// verus-boundary 8bcf66fd19fe68ba7b4ce292895554e0753b7abedfc0b2d640733c6cb018fad7 Authenticates a submission, validates the inventory and revision, obtains the checked seat limit and writes or recovers the idempotent MongoDB receipt.
+#[utoipa::path(post,path="/api/v1/papers",operation_id="submitPaperInventory",request_body=Inventory,security(("NyxIDProxy"=[]),("BrowserSession"=[])),responses((status=200,description="Frozen inventory and review state with the original contentLicense, null when no grant was recorded"),(status=400,description="Missing or invalid contentLicense confirmation, or an invalid inventory"),(status=409,description="Source version already submitted"),(status=429,description="Pending submission limit reached")))]
+// verus-boundary 360d5da81b3e13490647ef3b610a2a585c074fc9c031f248cfaf02d350724981 Authenticates a submission, validates the inventory and revision, obtains the checked seat limit and writes or recovers the idempotent MongoDB receipt.
 async fn submit(
     State(a): State<App>,
     h: HeaderMap,
@@ -837,6 +927,9 @@ async fn submit(
             Ok(()) => Err(error),
         };
     }
+    // Preserve the content key across protocol versions. A replay reads the original grant.
+    let license = workflow::confirmed_content_license(input.content_license.take().as_deref())
+        .ok_or(LICENSE_REQUIRED)?;
     let key = auth::sha256(&serde_json::to_string(&input).map_err(|_| BAD)?);
     let c = collection(&a).await?;
     if let Some(existing) = c
@@ -899,6 +992,7 @@ async fn submit(
         "votes":[],"credits":[],"approvals":initial.approvals,"objections":initial.objections},
     );
 
+    row.insert("contentLicense", license);
     row.insert("workSource", work_sources::round(&row));
     row.insert("decisionSlot", &decision_slot);
     row.insert("decisionWork", "admit");
@@ -1211,6 +1305,7 @@ async fn withdraw(
         withdraw,
         activity::read,
         activity::review,
+        overview::read,
         settings::read,
         settings::update,
         governance_policy::read,
@@ -1249,9 +1344,10 @@ pub(crate) struct PaperCatalog;
 pub(crate) fn openapi() -> utoipa::openapi::OpenApi {
     PaperCatalog::openapi().merge_from(community::CommunityCatalog::openapi())
 }
-// verus-boundary cda475f9a825547465d5787612d4c8b3d675515ac85cfb6930a70b4110ce5131 Registers the paper inventory, community and governance routes in Axum.
+// verus-boundary 43e5a25cf95f32641ffeb8ec15470c6e668a66b5c7d0cf213cd1b7f800729621 Registers the paper inventory, community and governance routes in Axum.
 pub(crate) fn routes() -> Router<App> {
     Router::new()
+        .route("/api/v1/admin/papers/overview", get(overview::read))
         .route(
             "/api/v1/admin/papers/governance-policy",
             get(governance_policy::read).put(governance_policy::publish),

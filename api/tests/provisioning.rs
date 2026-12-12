@@ -89,6 +89,7 @@ impl Default for MockRepository {
 #[derive(Default)]
 pub(crate) struct Mock {
     pub(crate) generate_calls: u32,
+    pub(crate) accept_allocated_name: bool,
     pub(crate) target_read_tokens: u32,
     pub(crate) publisher_gate: Option<Arc<Gate>>,
     pub(crate) correction_gate: Option<Arc<Gate>>,
@@ -183,6 +184,15 @@ pub(crate) async fn mock_github(
     mock.provider_requests += 1;
     if path.ends_with("/actions/runs/502/attempts/1") {
         mock.publisher_attempt_reads += 1;
+    }
+    if let Some(name) = path.strip_prefix("/repos/lean4human/").filter(|name| {
+        mock.accept_allocated_name
+            && method == "GET"
+            && crate::problem_ids::valid(name)
+            && name.ends_with("-AddingZeroPreservesN")
+    }) {
+        mock.expect_repository(name, REPOSITORY);
+        mock.accept_allocated_name = false;
     }
     let MockRepository { name, id } = mock.target.repository.clone();
     if let Some(suffix) = path.strip_prefix(&format!("/repos/lean4human/{name}/rulesets")) {
@@ -1093,8 +1103,21 @@ async fn lost_generation_response_is_recovered_after_restart() {
     assert_eq!(template.get_str("id").unwrap(), TEMPLATE_ID.to_string());
     assert_eq!(template.get_str("commitSha").unwrap(), TEMPLATE_COMMIT);
     assert_eq!(template.get_str("treeSha").unwrap(), PINNED_TREE);
+    let original_failure = progress.get_document("generationFailure").unwrap();
+    assert_eq!(original_failure, progress.get_document("error").unwrap());
+    let repository = fixture.mock.lock().await.repository.take();
+    fixture.service().resume(fixture.id).await.unwrap();
+    let retry = fixture.saved().await;
+    let progress = retry.get_document("provisioning").unwrap();
+    assert_eq!(
+        progress.get_document("generationFailure").unwrap(),
+        original_failure
+    );
+    let recovery_failure = progress.get_document("error").unwrap();
+    assert_eq!(recovery_failure.get_i32("httpStatus").unwrap(), 404);
     {
         let mut mock = fixture.mock.lock().await;
+        mock.repository = repository;
         mock.repository.as_mut().unwrap()["template_repository"] = Value::Null;
         mock.initial_commit_errors.push_back(StatusCode::CONFLICT);
         mock.template_metadata_error = Some(StatusCode::FORBIDDEN);

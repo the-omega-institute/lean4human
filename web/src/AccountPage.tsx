@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Activity, ArrowLeft, ArrowUpRight, ArrowRight, Fingerprint, LogIn, LogOut, Network, RefreshCw, ShieldCheck } from 'lucide-react'
+import { ChartNoAxesColumnIncreasing, Activity, ArrowLeft, ArrowUpRight, ArrowRight, Fingerprint, LogIn, LogOut, Network, RefreshCw, ShieldCheck } from 'lucide-react'
 import { authNotice, cliServicePrompt, githubNotice, signInHref, type GitHubAccountStatus } from './account'
 import { SkillInvocation } from './SkillInvocation'
 import { AccountHonors } from './AccountHonors'
@@ -112,6 +112,11 @@ export function Account({ config, locale, account, serviceChat, changeChat }: {
         <span><strong>{copy.activityTitle}</strong><small>{copy.activityHint}</small></span>
         <ArrowRight size={17} aria-hidden="true" />
       </a>
+      {account.canManagePermissions && <a className="account-organization" href={pageHref(locale, 'admin/papers')}>
+        <ChartNoAxesColumnIncreasing size={22} aria-hidden="true" />
+        <span><strong>{messages(locale, 'adminPapers').title}</strong><small>{messages(locale, 'adminPapers').hint}</small></span>
+        <ArrowRight size={17} aria-hidden="true" />
+      </a>}
       {account.canManagePermissions && <a className="account-organization" href={pageHref(locale, 'admin')}>
         <ShieldCheck size={22} aria-hidden="true" />
         <span><strong>{messages(locale, 'permissions').title}</strong><small>{copy.permissionsHint}</small></span>

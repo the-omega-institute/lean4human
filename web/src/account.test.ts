@@ -1,6 +1,10 @@
+import { startBrowserPresence } from './browserPresence.ts'
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { ALL_MILESTONE_KINDS, authNotice, cliServicePrompt, githubNotice, readAccountHonors, readContributions, requestGitHubAccount, readDisclosure, requestSession, signInHref, updateBrowserAccount, type AccountHonors } from './account.ts'
+import { ALL_MILESTONE_KINDS, authNotice, cliServicePrompt, githubNotice, honorEvidenceHref, paperEvidenceHref, readAccountHonors, readContributions, requestGitHubAccount, readDisclosure, requestSession, signInHref, updateBrowserAccount, type AccountHonors } from './account.ts'
+import { pageHref } from './locale.ts'
+import { paperHref } from './paperRoutes.ts'
+import { problemHref } from './problems.ts'
 
 import en from './messages/en/account.json' with { type: 'json' }
 import zh from './messages/zh/account.json' with { type: 'json' }
@@ -281,6 +285,47 @@ test('account honors distinguish an expired session and rebind from unavailable 
   }
 })
 
+test('honor receipts decode when present and each links one step to its evidence', async t => {
+  const roundId = 'A'.repeat(4) + '0123456789abcdef0123'
+  const enriched: AccountHonors = {
+    ...linkedHonors,
+    papers: {
+      ...linkedHonors.papers, chartedEdges: { create: 1, local: 2, external: 10, derived: 4 },
+      latestEvidence: { targetKind: 'paper_round', roundId, role: 'curator', title: 'Round', at: verifiedAt },
+    },
+    milestones: [
+      { kind: 'first_verified_proof', visibility: 'public_named', at: verifiedAt,
+        evidence: { targetKind: 'problem', targetId: proof.problemId, pullRequestNumber: '42', proofSha: sha, verdict: 'disproved' } },
+      { kind: 'first_accepted_paper', visibility: 'public_pseudonymous', at: null, evidence: { targetKind: 'paper_round', targetId: roundId } },
+      { kind: 'first_independent_review', visibility: 'private_only', at: verifiedAt, evidence: { targetKind: 'paper_round', targetId: roundId } },
+    ],
+  }
+  const invalid = [
+    { ...enriched, papers: { ...enriched.papers, chartedEdges: { create: 1 } } },
+    { ...enriched, papers: { ...enriched.papers, latestEvidence: { ...enriched.papers.latestEvidence, role: 'author' } } },
+    { ...enriched, milestones: [{ ...enriched.milestones[0], evidence: { targetKind: 'commit', targetId: 'x' } }] },
+    { ...enriched, milestones: [{ ...enriched.milestones[0], evidence: { targetKind: 'problem', targetId: '' } }] },
+  ]
+  const responses = [enriched, ...invalid]
+  t.mock.method(globalThis, 'fetch', async () => Response.json(responses.shift()))
+  assert.deepEqual(await readAccountHonors(), { status: 'ok', honors: enriched })
+  for (const value of invalid) assert.deepEqual(await readAccountHonors(), { status: 'error' }, JSON.stringify(value))
+
+  const [proved, paper, review] = enriched.milestones.map(milestone => milestone.evidence!)
+  assert.equal(honorEvidenceHref('en', proved), problemHref('en', proof.problemId) + '#disproofs')
+  assert.equal(honorEvidenceHref('zh', { ...proved, verdict: 'proved' }), problemHref('zh', proof.problemId) + '#proofs')
+  assert.equal(honorEvidenceHref('en', paper), paperHref('en', { id: roundId.toLowerCase() }))
+  assert.equal(honorEvidenceHref('en', review, 'private_only'), pageHref('en', 'account/agent-activity'))
+  assert.equal(honorEvidenceHref('en', { targetKind: 'paper_activity', targetId: roundId }), pageHref('en', 'account/agent-activity'))
+  assert.equal(honorEvidenceHref('en', { targetKind: 'paper_round', targetId: '../secret' }), null)
+  assert.equal(honorEvidenceHref('en', { targetKind: 'problem', targetId: 'not a problem' }), null)
+  const latest = enriched.papers.latestEvidence!
+  assert.equal(paperEvidenceHref('zh', latest), paperHref('zh', { id: roundId.toLowerCase() }))
+  for (const role of ['reviewer', 'objector'] as const) {
+    assert.equal(paperEvidenceHref('en', { ...latest, role }), pageHref('en', 'account/agent-activity'))
+  }
+})
+
 test('connection calls carry the deployment and the requested access', () => {
   const origin = 'https://tenant.example:8443'
   for (const copy of [en, zh]) {
@@ -315,4 +360,46 @@ test('historical disclosure lookup reads only the named receipt for the current 
   await assert.rejects(readDisclosure(id, 'another-member', undefined, missing), /not_found/)
   const anotherReceipt = async () => Response.json({ ...recorded, id: '16273b09-d95c-4258-9093-9f178d5596c2' })
   await assert.rejects(readDisclosure(id, subject, undefined, anotherReceipt), /unexpected_receipt/)
+})
+
+test('visible browser presence renews one authenticated account, stops when hidden and releases in-flight work', async () => {
+  let state: DocumentVisibilityState = 'hidden'
+  const visibility = new class extends EventTarget {
+    get visibilityState() { return state }
+  }()
+  let next: (() => void) | undefined
+  const clock = {
+    setTimeout(fn: () => void, ms: number) { assert.equal(ms, 30_000); next = fn; return 1 },
+    clearTimeout() { next = undefined },
+  }
+  const signals: AbortSignal[] = []
+  const stop = startBrowserPresence('A/甲', visibility, clock, async (url, init) => {
+    assert.equal(url, '/api/v1/account/presence')
+    assert.equal(init?.method, 'POST')
+    assert.equal(init?.credentials, 'same-origin')
+    assert.equal(new Headers(init?.headers).get('x-chrono-expected-subject'), 'A%2F%E7%94%B2')
+    signals.push(init!.signal!)
+    return new Response(null, { status: 204 })
+  })
+  assert.equal(signals.length, 0)
+  state = 'visible'
+  visibility.dispatchEvent(new Event('visibilitychange'))
+  await Promise.resolve()
+  assert.equal(signals.length, 1)
+  next!()
+  assert.equal(signals.length, 2)
+  state = 'hidden'
+  visibility.dispatchEvent(new Event('visibilitychange'))
+  await Promise.resolve()
+  assert.equal(signals[1].aborted, true)
+  assert.equal(next, undefined)
+  state = 'visible'
+  visibility.dispatchEvent(new Event('visibilitychange'))
+  stop()
+  await Promise.resolve()
+  assert.equal(signals.length, 3)
+  assert.equal(signals[2].aborted, true)
+  assert.equal(next, undefined)
+  visibility.dispatchEvent(new Event('visibilitychange'))
+  assert.equal(signals.length, 3)
 })

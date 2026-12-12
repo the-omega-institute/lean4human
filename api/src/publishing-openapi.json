@@ -1417,7 +1417,19 @@
         "type": ["object", "null"],
         "properties": {
           "step": {"type": ["string", "null"]}, "errorCode": {"type": ["string", "null"]},
-          "httpStatus": {"type": ["integer", "null"]}, "requestId": {"type": ["string", "null"]}
+          "httpStatus": {"type": ["integer", "null"]}, "requestId": {"type": ["string", "null"]},
+          "generationFailure": {
+            "description": "Original template generation diagnostic while the creation outcome is unconfirmed. The current error fields describe the latest provisioning operation.",
+            "type": "object",
+            "properties": {
+              "errorCode": {"type": ["string", "null"]},
+              "httpStatus": {"type": ["integer", "null"]},
+              "requestId": {"type": ["string", "null"]},
+              "transportReason": {"enum": ["timeout", "connect", "request", null]}
+            },
+            "required": ["errorCode", "httpStatus", "requestId", "transportReason"],
+            "additionalProperties": false
+          }
         },
         "required": ["step", "errorCode", "httpStatus", "requestId"],
         "additionalProperties": false

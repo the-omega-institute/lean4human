@@ -1377,6 +1377,8 @@ struct DetailRow {
     tags: Vec<Tag>,
     #[serde(flatten)]
     literature: LiteratureRow,
+    #[serde(default)]
+    work_sources: Vec<Document>,
     repository: RepositoryRow,
     target: Target,
     title_erratum: Option<TitleErratum>,
@@ -1471,6 +1473,8 @@ struct ProblemDetail {
     subjects: Subjects,
     tags: Vec<Tag>,
     references: Vec<Reference>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    charted_works: Vec<ChartedWorkRef>,
     literature: Literature,
     repository: Repository,
     target: Target,
@@ -1480,6 +1484,72 @@ struct ProblemDetail {
     next_disproof_before: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     inscription: Option<ProofInscription>,
+}
+
+#[derive(Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+struct ChartedWorkRef {
+    work_id: String,
+    title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    locator: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source_url: Option<String>,
+    confirmed: bool,
+}
+
+// verus-boundary 821e5fbf57c4d25a35dcd4a28d45936ec70a5148fd44332b03c37d2578595b6a Builds the shared MongoDB locale, English and original bibliography fallback for work summaries and problem links.
+pub(crate) fn work_reference_text(
+    locale: &str,
+    reference: &str,
+    field: &str,
+    fallback: impl IntoIterator<Item = Bson>,
+) -> Document {
+    let candidates = [
+        format!("{reference}.translations.{locale}.{field}"),
+        format!("{reference}.translations.en.{field}"),
+        format!("{reference}.{field}"),
+    ]
+    .into_iter()
+    .map(Bson::from)
+    .chain(fallback)
+    .collect::<Vec<_>>();
+    doc! {"$ifNull":candidates}
+}
+
+// verus-boundary bef39c4ad55dd497747392b5ddb4929adcf64855052810aa6c8fd57c2811316c Decodes stored source and reference positions and retains the first occurrence of each verified work key.
+fn charted_works(row: &DetailRow) -> Vec<ChartedWorkRef> {
+    let mut seen = HashSet::new();
+    row.work_sources
+        .iter()
+        .filter_map(|source| {
+            let id = source.get_str("id").ok()?;
+            let confirmed = source.get_bool("confirmed").ok()?;
+            let work_id = policy::charted_work_id(
+                confirmed,
+                id.to_owned(),
+                format!("{id}.{}", row.problem_id),
+            );
+            if !seen.insert(work_id.clone()) {
+                return None;
+            }
+            Some(ChartedWorkRef {
+                work_id,
+                title: source.get_str("title").ok()?.to_owned(),
+                locator: source
+                    .get_str("locator")
+                    .ok()
+                    .filter(|text| !text.is_empty())
+                    .map(str::to_owned),
+                source_url: source
+                    .get_str("url")
+                    .ok()
+                    .filter(|url| external_url(url).is_some())
+                    .map(str::to_owned),
+                confirmed,
+            })
+        })
+        .collect()
 }
 
 // verus-boundary ea206c16fb6490cf0c2f029223181ce03728f196db44338c387b1824dc2079ba Decode URL components and apply external_url policy before exposing the parsed link.
@@ -1642,7 +1712,7 @@ async fn evidence_page(
     ),
     responses((status = 200, description = "Published problem details for the requested identifier", body = ProblemDetail), (status = 400, description = "Invalid detail query"), (status = 404, description = "No published problem for that identifier"), (status = 503, description = "Catalog unavailable"))
 )]
-// verus-boundary 10daa8c999980a239bbce4753558881473ffd4fc24af40b80bb5f9e698f35d7d Read a single ready problem and its evidence, then construct the localized HTTP response.
+// verus-boundary 0ed780af5c6d8ad7354d2d83ee2915aee646acea47bcbddbb350159b247aa5fe Read a single ready problem and its evidence, then construct the localized HTTP response.
 async fn detail(
     State(app): State<App>,
     Path(value): Path<String>,
@@ -1660,6 +1730,13 @@ async fn detail(
         "assumptions": translated(locale, "assumptions", doc! {"$ifNull": ["$frozen.assumptions", "$assumptions"]}),
         "leanStatement": {"$ifNull": ["$frozen.leanStatement", "$leanStatement"]},
         "repository.id": 1, "repository.installationId": 1, "target": 1, "titleErratum": 1,
+        "workSources":{"$map":{"input":{"$ifNull":["$workSources",[]]},"as":"source",
+            "in":{"$let":{"vars":{"ref":{"$arrayElemAt":["$references","$$source.ref"]}},
+                "in":{"id":"$$source.id","confirmed":"$$source.confirmed","url":"$$source.url",
+                    "title":work_reference_text(locale,"$$ref","citation",["$$source.citationKey".into(),"$problemId".into()]),
+                    "locator":work_reference_text(locale,"$$ref","locator",[Bson::Null])}
+            }}
+        }},
         "acceptedSolution": {"$cond": [
             {"$eq":[{"$type":"$publicEvidence.acceptedProof"},"object"]},
             {"githubId": "$publicEvidence.acceptedProof.author.githubId",
@@ -1736,6 +1813,7 @@ async fn detail(
         (EvidencePage::default(), EvidencePage::default())
     };
     let status = row.status;
+    let charted_works = charted_works(&row);
     let literature = row.literature.public(locale);
     literature.append_tags(&mut row.tags, status);
     let references = row
@@ -1770,6 +1848,7 @@ async fn detail(
         subjects: row.subjects.public(),
         tags: row.tags,
         references,
+        charted_works,
         literature,
         repository,
         target: row.target,
@@ -1792,6 +1871,7 @@ async fn detail(
         ProblemPage,
         ProblemSummary,
         ProblemDetail,
+        ChartedWorkRef,
         AcceptedSolution,
         AcceptedSolutionReceipt,
         TitleErratum,

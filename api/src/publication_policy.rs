@@ -3,6 +3,93 @@
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
+#[cfg_attr(verus_keep_ghost, verus_spec(total => ensures
+    total.is_some() <==> create as int + local as int + external_edges as int + derived as int <= u64::MAX as int,
+    total matches Some(value) ==> value as int == create as int + local as int + external_edges as int + derived as int,
+))]
+pub(crate) fn edge_counts_summary(
+    create: u64,
+    local: u64,
+    external_edges: u64,
+    derived: u64,
+) -> Option<u64> {
+    create
+        .checked_add(local)?
+        .checked_add(external_edges)?
+        .checked_add(derived)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(charted => ensures
+    charted == (create > 0 || local > 0 || external_edges > 0 || derived > 0),
+    create == 0 && (local > 0 || external_edges > 0 || derived > 0) ==> charted,
+))]
+pub(crate) fn has_charted_knowledge_edges(
+    create: u64,
+    local: u64,
+    external_edges: u64,
+    derived: u64,
+) -> bool {
+    create > 0 || local > 0 || external_edges > 0 || derived > 0
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(visible => ensures visible == has_decision_slot))]
+pub(crate) fn round_pseudonym_visible(has_decision_slot: bool) -> bool {
+    has_decision_slot
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(charted => ensures charted == (owner && accepted_phase)))]
+pub(crate) fn counts_toward_paper_honors(owner: bool, accepted_phase: bool) -> bool {
+    owner && accepted_phase
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(public => ensures
+    public == (listed_phase || (changes_requested && versioned)),
+))]
+pub(crate) fn round_in_public_directory(
+    listed_phase: bool,
+    changes_requested: bool,
+    versioned: bool,
+) -> bool {
+    listed_phase || (changes_requested && versioned)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(fields => ensures
+    fields.0 == ((create || local) && ready),
+    fields.1 == (create && !ready),
+    !(fields.0 && fields.1),
+))]
+pub(crate) fn topology_problem_fields(create: bool, local: bool, ready: bool) -> (bool, bool) {
+    ((create || local) && ready, create && !ready)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(take => ensures
+    take == match (candidate, current) {
+        (Some(a), Some(b)) => if a == b { preferred_round } else if latest { a > b } else { a < b },
+        (Some(_), None) => true,
+        (None, Some(_)) => false,
+        (None, None) => preferred_round,
+    },
+))]
+pub(crate) fn prefer_paper_evidence(
+    latest: bool,
+    candidate: Option<i64>,
+    current: Option<i64>,
+    preferred_round: bool,
+) -> bool {
+    match (candidate, current) {
+        (Some(a), Some(b)) if a != b => {
+            if latest {
+                a > b
+            } else {
+                a < b
+            }
+        }
+        (Some(_), None) => true,
+        (None, Some(_)) => false,
+        _ => preferred_round,
+    }
+}
+
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) enum QuotaRejection {
     Paused(i64),

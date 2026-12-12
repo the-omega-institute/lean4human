@@ -22,7 +22,7 @@ export function FindingResults({ findings, copy, points }: {
   })}</ul>
 }
 
-export function PublicAlias({ id, copy }: { id: string; copy: Copy }) {
+export function PublicAlias({ id, copy }: { id: string; copy: Pick<Copy, 'showAlias'> }) {
   if (id.length <= 17) return <code>{id}</code>
   return <details className="paper-alias">
     <summary aria-label={copy.showAlias.replace('{id}', id)}><code>{id.slice(0, 10)}…{id.slice(-6)}</code></summary>

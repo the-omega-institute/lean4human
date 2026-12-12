@@ -182,6 +182,28 @@ fn contributor_link_allowed(valid_id: bool, first_accepted: bool) -> (result: bo
     valid_id && first_accepted
 }
 
+// A knowledge-graph card shares only a public work with at least one charted edge
+// or public node, and never a private review record.
+fn work_share_allowed(public_work: bool, has_charted_content: bool, includes_private_review: bool) -> (result: bool)
+    ensures result == (public_work && has_charted_content && !includes_private_review),
+{
+    public_work && has_charted_content && !includes_private_review
+}
+
+#[derive(Debug)]
+enum SolutionRole { Unsettled, First, Followup }
+
+// A verified solution is the first inscription only when its SHA equals the accepted one.
+fn solution_history_role(has_accepted_sha: bool, matches_accepted_sha: bool) -> (result: SolutionRole)
+    ensures
+        (result is Unsettled) == (!has_accepted_sha),
+        (result is First) == (has_accepted_sha && matches_accepted_sha),
+        (result is Followup) == (has_accepted_sha && !matches_accepted_sha),
+{
+    use SolutionRole::*;
+    if !has_accepted_sha { Unsettled } else if matches_accepted_sha { First } else { Followup }
+}
+
 }
 
 #[verifier::external]
@@ -263,5 +285,13 @@ fn main() {
     for mask in 0..(1 << 2) {
         let result = contributor_link_allowed(bit(mask, 0), bit(mask, 1));
         println!("contributorLinkAllowed {mask} {result:?}");
+    }
+    for mask in 0..(1 << 3) {
+        let result = work_share_allowed(bit(mask, 0), bit(mask, 1), bit(mask, 2));
+        println!("workShareAllowed {mask} {result:?}");
+    }
+    for mask in 0..(1 << 2) {
+        let result = solution_history_role(bit(mask, 0), bit(mask, 1));
+        println!("solutionHistoryRole {mask} {result:?}");
     }
 }

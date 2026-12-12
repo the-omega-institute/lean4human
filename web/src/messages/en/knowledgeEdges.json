@@ -1,0 +1,21 @@
+{
+  "edge-create": "New open node",
+  "edge-local": "Linked site node",
+  "edge-external": "External theorem anchor",
+  "edge-derived": "Derivation edge",
+  "edgeCount-create-one": "{count} new open node",
+  "edgeCount-create-other": "{count} new open nodes",
+  "edgeCount-local-one": "{count} link to a site node",
+  "edgeCount-local-other": "{count} links to site nodes",
+  "edgeCount-external-one": "{count} external theorem anchor",
+  "edgeCount-external-other": "{count} external theorem anchors",
+  "edgeCount-derived-one": "{count} derivation edge",
+  "edgeCount-derived-other": "{count} derivation edges",
+  "edgeSummary-one": "{count} verified knowledge edge: {parts}",
+  "edgeSummary-other": "{count} verified knowledge edges: {parts}",
+  "edgeNone": "No verified knowledge edges yet",
+  "edgesLabel": "Knowledge edges by kind",
+  "curatorAlias": "Cartographer alias",
+  "addressedComments-one": "Adopted {count} public correction",
+  "addressedComments-other": "Adopted {count} public corrections"
+}

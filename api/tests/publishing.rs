@@ -1694,6 +1694,12 @@ async fn source_review_requires_an_independent_request_and_preserves_the_origina
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
+async fn same_publication_key_recovers_an_unconfirmed_pinned_read_and_admits_the_target() {
+    admin_publication(PublicationPath::PinnedReadRecovery).await;
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
 async fn source_correction_recovers_both_commits_and_invalidates_old_review() {
     admin_publication(PublicationPath::CorrectionRecovery).await;
 }
@@ -1762,6 +1768,7 @@ enum PublicationPath {
     InterruptedCreation,
     PublisherCallback,
     SourceReview,
+    PinnedReadRecovery,
     FailedReviewCorrection(usize, FailedCorrectionPath),
     CorrectionRecovery,
     TargetCorrectionRecovery,
@@ -1777,11 +1784,13 @@ async fn admin_publication(scenario: PublicationPath) {
 
     let interrupt_creation = scenario == PublicationPath::InterruptedCreation;
     let replace_target = scenario == PublicationPath::TargetCorrectionRecovery;
+    let replay_pinned_read = scenario == PublicationPath::PinnedReadRecovery;
     let failed_review = matches!(scenario, PublicationPath::FailedReviewCorrection(..));
     let correction_recovery = replace_target || scenario == PublicationPath::CorrectionRecovery;
     let site_review = matches!(
         scenario,
         PublicationPath::SourceReview
+            | PublicationPath::PinnedReadRecovery
             | PublicationPath::FailedReviewCorrection(..)
             | PublicationPath::CorrectionRecovery
             | PublicationPath::TargetCorrectionRecovery
@@ -1794,6 +1803,11 @@ async fn admin_publication(scenario: PublicationPath) {
     } else {
         github::Mock::default()
     }));
+    if replay_pinned_read {
+        let mut mock = github_state.lock().await;
+        mock.accept_allocated_name = true;
+        mock.target.unconfirmed_preparation_read = true;
+    }
     let reviewer_role = Arc::new(Mutex::new("admin"));
     let upstream = MockServer::start(
         Router::new()
@@ -1946,26 +1960,67 @@ async fn admin_publication(scenario: PublicationPath) {
             json!("by sorry")
         };
     }
-    let initial_draft = expect(
-        &app,
-        M::POST,
-        PROBLEMS,
-        &draft_headers,
-        initial_content,
-        201,
-    )
-    .await;
+    let direct_path = "/api/v1/problems/publications";
+    let direct_headers = || {
+        let mut headers = publish_agent();
+        headers.insert(
+            "idempotency-key",
+            "e922f18e-07f7-4132-8ab5-9cafd7009f15".parse().unwrap(),
+        );
+        headers
+    };
+    let initial_draft = if replay_pinned_read {
+        let failed = expect(
+            &app,
+            M::POST,
+            direct_path,
+            &direct_headers(),
+            content.clone(),
+            200,
+        )
+        .await;
+        assert_eq!(failed["stage"], "failed");
+        assert_eq!(failed["provisioning"]["step"], "awaiting_target");
+        assert_eq!(
+            failed["provisioning"]["errorCode"],
+            "target_read_unavailable"
+        );
+        assert_eq!(failed["repository"]["id"], github::REPOSITORY.to_string());
+        let github = github_state.lock().await;
+        assert_eq!(github.generate_calls, 1);
+        assert_eq!(github.target.mutations, 1);
+        assert_eq!(github.target.publication().1, lean_file.as_bytes());
+        failed
+    } else {
+        expect(
+            &app,
+            M::POST,
+            PROBLEMS,
+            &draft_headers,
+            initial_content,
+            201,
+        )
+        .await
+    };
     let id = initial_draft["id"].as_str().unwrap();
     let path = format!("{PROBLEMS}/{id}");
     let publish = format!("{path}/publish");
     let recover = format!("{path}/recover");
-    let name = initial_draft["problemIdPreview"].as_str().unwrap();
+    let name = initial_draft[if replay_pinned_read {
+        "problemId"
+    } else {
+        "problemIdPreview"
+    }]
+    .as_str()
+    .unwrap();
     assert!(name.ends_with("-AddingZeroPreservesN"));
-    github_state
-        .lock()
-        .await
-        .expect_repository(name, github::REPOSITORY);
-    let draft = if interrupt_creation {
+    if !replay_pinned_read {
+        github_state
+            .lock()
+            .await
+            .expect_repository(name, github::REPOSITORY);
+    }
+    let draft = if interrupt_creation || replay_pinned_read {
         initial_draft.clone()
     } else {
         assert_eq!(
@@ -1993,20 +2048,24 @@ async fn admin_publication(scenario: PublicationPath) {
         saved
     };
     let revision = draft["revision"].as_i64().unwrap();
-    expect(&app, M::POST, &recover, &h, Value::Null, 409).await;
-    let mut wrong_origin = h.clone();
-    wrong_origin.insert("origin", "https://other.example".parse().unwrap());
-    expect(&app, M::POST, &recover, &wrong_origin, Value::Null, 403).await;
     let event = publisher_completed(github::REPOSITORY);
     let secret = &env["GITHUB_REPOSITORY_WEBHOOK_SECRET"];
-    assert_eq!(deliver(&app, &event, secret).await, 204);
-    assert_eq!(
-        expect(&app, M::GET, &path, &h, Value::Null, 200).await,
-        draft
-    );
-    assert_eq!(github_state.lock().await.generate_calls, 0);
+    let mut wrong_origin = h.clone();
+    wrong_origin.insert("origin", "https://other.example".parse().unwrap());
+    if !replay_pinned_read {
+        expect(&app, M::POST, &recover, &h, Value::Null, 409).await;
+        expect(&app, M::POST, &recover, &wrong_origin, Value::Null, 403).await;
+        assert_eq!(deliver(&app, &event, secret).await, 204);
+        assert_eq!(
+            expect(&app, M::GET, &path, &h, Value::Null, 200).await,
+            draft
+        );
+        assert_eq!(github_state.lock().await.generate_calls, 0);
+    }
 
-    let published = if interrupt_creation {
+    let published = if replay_pinned_read {
+        draft.clone()
+    } else if interrupt_creation {
         let replica = connect().await;
         let first = publish_revision(&app, &h, &publish, 1, 200);
         let concurrent = async {
@@ -2028,6 +2087,10 @@ async fn admin_publication(scenario: PublicationPath) {
         let (failed, ()) = tokio::join!(first, concurrent);
         assert_eq!(failed["stage"], "failed");
         assert_eq!(failed["provisioning"]["errorCode"], "creation_unconfirmed");
+        assert_eq!(
+            failed["provisioning"]["generationFailure"]["errorCode"],
+            "creation_unconfirmed"
+        );
         assert_eq!(failed["repository"], Value::Null);
         failed
     } else {
@@ -2043,6 +2106,27 @@ async fn admin_publication(scenario: PublicationPath) {
     } else {
         publish_agent()
     };
+    if replay_pinned_read {
+        let replayed = expect(
+            &restarted,
+            M::POST,
+            direct_path,
+            &direct_headers(),
+            content.clone(),
+            200,
+        )
+        .await;
+        assert_eq!(replayed, published);
+        expect(
+            &restarted,
+            M::GET,
+            &format!("/api/v1/problems/{name}"),
+            &HeaderMap::new(),
+            Value::Null,
+            404,
+        )
+        .await;
+    }
     let recovered = expect(
         &restarted,
         M::POST,
@@ -2074,6 +2158,11 @@ async fn admin_publication(scenario: PublicationPath) {
             github::target_tests::BOUND
         )
     );
+    if replay_pinned_read {
+        let github = github_state.lock().await;
+        assert_eq!(github.target.mutations, 2);
+        assert_eq!(github.target.publication().1, lean_file.as_bytes());
+    }
     if site_review {
         let endpoint = format!("{path}/review");
         let context = expect(&restarted, M::GET, &endpoint, &h, Value::Null, 200).await;
@@ -3360,6 +3449,36 @@ async fn admin_publication(scenario: PublicationPath) {
             ordinary["workflow_run"]["head_branch"] = json!("feat/ordinary-proof");
             ordinary["workflow_run"]["conclusion"] = json!("skipped");
             assert_eq!(deliver(&restarted, &ordinary, secret).await, 204);
+        }
+        if replay_pinned_read {
+            let public = expect(
+                &restarted,
+                M::GET,
+                &format!("/api/v1/problems/{name}"),
+                &HeaderMap::new(),
+                Value::Null,
+                200,
+            )
+            .await;
+            assert_eq!(public["target"]["digest"], context["targetDigest"]);
+            assert_eq!(
+                public["target"]["baselineSha"],
+                github::target_tests::ADMITTED
+            );
+            assert_eq!(public["repository"]["id"], published["repository"]["id"]);
+            assert_eq!(ready["id"], published["id"]);
+            assert_eq!(ready["problemId"], name);
+            assert_eq!(github_state.lock().await.generate_calls, 1);
+            let replayed = expect(
+                &restarted,
+                M::POST,
+                direct_path,
+                &direct_headers(),
+                content.clone(),
+                200,
+            )
+            .await;
+            assert_eq!(replayed, ready);
         }
         let ready_context = expect(&restarted, M::GET, &endpoint, &h, Value::Null, 200).await;
         let rejected = expect(

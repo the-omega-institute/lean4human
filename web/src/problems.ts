@@ -281,7 +281,35 @@ type AcceptedSolution = {
   mergeUrl: string
 }
 
+// A paper work in the knowledge graph that charts this problem. workId is the
+// directory key, so the link opens that work's page.
+export type ChartedWork = {
+  workId: string
+  title: string
+  locator?: string | null
+  sourceUrl?: string | null
+  confirmed: boolean
+}
+
+const workIdPattern = /^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*$/
+
+function validChartedWork(value: unknown): value is ChartedWork {
+  if (!value || typeof value !== 'object') return false
+  const { workId, title, locator, sourceUrl, confirmed } = value as Partial<Record<keyof ChartedWork, unknown>>
+  return typeof workId === 'string' && workIdPattern.test(workId) && workId.length <= 200
+    && typeof title === 'string' && title.trim().length > 0 && typeof confirmed === 'boolean'
+    && (locator == null || typeof locator === 'string')
+    && (sourceUrl == null || (typeof sourceUrl === 'string' && /^https?:\/\//i.test(sourceUrl)))
+}
+
+// Keeps the readable entries of an optional upstream list. A malformed entry is
+// dropped so the rest of the problem page still renders.
+export function chartedWorkList(value: unknown): ChartedWork[] {
+  return Array.isArray(value) ? value.filter(validChartedWork) : []
+}
+
 export type ProblemDetail = Summary & {
+  chartedWorks?: ChartedWork[]
   acceptedSolution: AcceptedSolution | null
   statement: string
   source: string
@@ -514,6 +542,8 @@ export async function readProblem(
   if (!validLiterature(problem.literature)) throw new Error('Invalid literature record')
   if (!validInscription(problem.inscription, problem.status)) throw new Error('Invalid proof inscription')
   if (!validTags(problem.tags)) throw new Error('Invalid catalog tags')
+  // Replicas serving older builds omit the list; keep the field absent then.
+  if (problem.chartedWorks !== undefined) problem.chartedWorks = chartedWorkList(problem.chartedWorks)
   const accepted = problem.acceptedSolution
   if (accepted != null) {
     const root = problem.repository.url.replace(/\/$/, '')

@@ -299,6 +299,8 @@ enum Checkpoint {
     Preparing,
     CreatingRepository {
         intent: Intent,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        generation_failure: Option<Failure>,
     },
     VerifyingInitialTree {
         intent: Intent,
@@ -1481,7 +1483,7 @@ impl From<FailureCode> for AttemptError {
 }
 
 impl Attempt<'_> {
-    // verus-boundary cdab3dfb15a6743f1ce87e3a5282041d00e3cbcd16bded5235e9b45146f3e8df Executes the persisted checkpoint through GitHub, verifies initial_commit and records progress in MongoDB.
+    // verus-boundary 627f054e968f0fc7c4290b24b19f320cb1d73253523dcb1429a8690a4e5b42ba Executes the persisted checkpoint through GitHub, verifies initial_commit and records progress in MongoDB.
     async fn run(
         &mut self,
         saved_repository: Option<VerifiedRepository>,
@@ -1532,6 +1534,7 @@ impl Attempt<'_> {
                 // Only the writer of the durable intent may submit this creation request.
                 self.advance(Checkpoint::CreatingRepository {
                     intent: intent.clone(),
+                    generation_failure: None,
                 })
                 .await?;
                 let repository = match session.generate(&self.name, &intent.description).await {
@@ -1546,11 +1549,27 @@ impl Attempt<'_> {
                             .await
                             .map_err(Into::into);
                     }
-                    Err(error) => return Err(error.into()),
+                    Err(error) => {
+                        // Advance the revision so an earlier recovery read cannot overwrite this evidence.
+                        return self
+                            .persist(
+                                self.transition(
+                                    Checkpoint::CreatingRepository {
+                                        intent,
+                                        generation_failure: Some(error.clone()),
+                                    },
+                                    Some(error),
+                                )?,
+                                None,
+                                None,
+                            )
+                            .await
+                            .map_err(Into::into);
+                    }
                 };
                 (intent, repository, None)
             }
-            Checkpoint::CreatingRepository { intent } => {
+            Checkpoint::CreatingRepository { intent, .. } => {
                 if session.owner_id != intent.owner_id {
                     return Err(FailureCode::InstallationScope.into());
                 }
@@ -2118,7 +2137,7 @@ impl Attempt<'_> {
         .await
     }
 
-    // verus-boundary 72632a30adcbd78c1065ff5493c4fb3d4389e79e013383a675edcb98700c4a6e Translates the verified persist decision into BSON fields and performs the conditional MongoDB write.
+    // verus-boundary 35b0a3c1da9275fc57279c0781ba24cf42ae783a4b82c7f8bdb39603fa0e6ce9 Translates the verified persist decision into BSON fields and performs the conditional MongoDB write.
     async fn persist(
         &self,
         status: Status,
@@ -2192,6 +2211,7 @@ impl Attempt<'_> {
                     event = "problem_provisioning_failed",
                     problem_id = self.name,
                     checkpoint = checkpoint.as_deref(),
+                    request_id = crate::logging::http_request_id().try_get().ok().map(tracing::field::display),
                     revision = status.revision,
                     error_code = ?error.code,
                     http_status = error.http_status().map(|value| value.as_u16()),

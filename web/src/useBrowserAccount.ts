@@ -2,6 +2,7 @@ import { useCallback, useEffect, useReducer, useRef, useState } from 'react'
 import { resolveRoute } from './locale'
 import { accountChannelName, requestSession, updateBrowserAccount } from './account'
 import type { BrowserSession } from './account'
+import { startBrowserPresence } from './browserPresence'
 import { checkManagementAccess } from './permissions'
 
 export function useBrowserAccount(checkPermissions: boolean) {
@@ -32,6 +33,11 @@ export function useBrowserAccount(checkPermissions: boolean) {
       if (!request.signal.aborted) setCheckingSession(false)
     }
   }, [])
+
+  const observedSubject = !leaving && !error && !checkingSession ? session?.user?.subject : undefined
+  useEffect(() => {
+    if (observedSubject) return startBrowserPresence(observedSubject)
+  }, [observedSubject])
 
   const accessSession = checkPermissions && !checkingSession && !leaving && !error ? session : null
   useEffect(() => {

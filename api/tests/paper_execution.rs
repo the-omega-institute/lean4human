@@ -63,7 +63,7 @@ fn inventory(statement: &str) -> Value {
     let mut create = point("Theorem 1", statement, "create", None);
     create["disposition"]["publication"] = c;
     create["disposition"]["proposal"] = review_evidence(statement)["proposal"].clone();
-    json!({"title":TITLE, "paperIdentity":format!("https://paper.example/{id}"),"sourceUrl":url,
+    json!({"title":TITLE, "contentLicense":"CC-BY-4.0","paperIdentity":format!("https://paper.example/{id}"),"sourceUrl":url,
         "sourceSha256":mathesis_verifier::digest(&id.to_hex()),"points":[create,
         point("Corollary 2","The identity holds for n=1.","derived",Some("Theorem 1")),
         point("Lemma 3","The opposite identity holds.","local",Some(OLD)),

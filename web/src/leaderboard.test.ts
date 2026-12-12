@@ -1,6 +1,25 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { outsideBoardCounts, proofTotals, representativeTitle, watchLeaderboard, type Leaderboard, type LeaderboardState } from './leaderboard.ts'
+import { edgeSummaryText, shownEdges } from './knowledgeEdges.ts'
+import enEdges from './messages/en/knowledgeEdges.json' with { type: 'json' }
+import zhEdges from './messages/zh/knowledgeEdges.json' with { type: 'json' }
+import { paperList } from './papers.ts'
+
+test('the paper pillar reads charted edges from new replicas and falls back to item counts on old ones', () => {
+  const enriched = { id: 'r1', title: 'Zero new problems', status: 'completed', pointCount: 14,
+    edgeCounts: { create: 0, local: 0, external: 10, derived: 4 }, contributor: 'abc12345def6789090ef', addressedCommentCount: 2 }
+  const empty = { id: 'r2', title: 'Pending', status: 'pending', pointCount: 3, edgeCounts: { create: 0, local: 0, external: 0, derived: 0 } }
+  const old = { id: 'r3', title: 'Older replica', status: 'completed', pointCount: 5 }
+  const [charted, none, legacy] = paperList.parse({ papers: [enriched, empty, old], nextCursor: null }).papers
+  const edges = shownEdges(charted.edgeCounts)
+  assert.ok(edges)
+  assert.equal(edgeSummaryText(edges, 'zh', zhEdges), '核定 14 条知识关系：10 条外部定理锚定 · 4 条主从推导边')
+  assert.equal(edgeSummaryText(edges, 'en', enEdges), '14 verified knowledge edges: 10 external theorem anchors · 4 derivation edges')
+  assert.equal(shownEdges(none.edgeCounts), undefined)
+  assert.equal(shownEdges(legacy.edgeCounts), undefined)
+  assert.equal(legacy.pointCount, 5)
+})
 
 const start = Date.parse('2026-12-07T08:09:58.000Z')
 const first = {

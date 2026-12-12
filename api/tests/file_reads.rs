@@ -7,7 +7,7 @@ use crate::{
 };
 use axum::{
     extract::{Path, State},
-    http::HeaderMap,
+    http::{HeaderMap, StatusCode},
     routing::get,
     Json, Router,
 };
@@ -232,6 +232,13 @@ async fn exercise() {
     host.crash();
     let _ = active.release.send(true);
     other.send(&command);
+    let failure = other.read("github_pinned_file_read_failed");
+    assert!(
+        failure.contains(r#"stage="peer_connection""#)
+            || failure.contains(r#"stage="begin_transport""#),
+        "{failure}"
+    );
+    assert!(failure.contains(r#"path=takeover"#), "{failure}");
     assert_eq!(other.result(), json!({"error":"target_read_unavailable"}));
     assert!(requests.try_recv().is_err());
     let directory = client
@@ -311,8 +318,9 @@ async fn workspace_inputs_share_one_query_and_retry_only_validated_bytes() {
                     assert_eq!(vars["file2"], super::ANSWERS[1]);
                     counts.queries.fetch_add(1, SeqCst);
                     let mode = counts.mode.load(SeqCst);
+                    let diagnostics = [("x-github-request-id", "ABCD:1234")];
                     if mode == 4 {
-                        return Json(json!({"errors":[{"type":"FORBIDDEN"}]}));
+                        return (diagnostics, Json(json!({"errors":[{"type":"FORBIDDEN"}]})));
                     }
                     let mut registry = registry();
                     let mut answers = answers;
@@ -325,11 +333,11 @@ async fn workspace_inputs_share_one_query_and_retry_only_validated_bytes() {
                         let oid = digest(&SHA1_FOR_LEGACY_USE_ONLY,format!("blob {}\0{text}",text.len()).as_bytes());
                         commit[key] = json!({"path":vars[key],"mode":33188,"object":{
                             "oid":oid.as_ref().iter().map(|b|format!("{b:02x}")).collect::<String>(),
-                            "byteSize":text.len(),"text":text,"isBinary":false,"isTruncated":mode == 1 && key == "file2"
+                            "byteSize":text.len(),"text":text,"isBinary":false,"isTruncated":(mode == 1 && key == "file2") || mode >= 6
                         }});
                     }
-                    Json(json!({"data":{"repository":{"fullDatabaseId":if mode == 2 {"8"} else {"7"},"object":commit},
-                        "rateLimit":{"cost":1}}}))
+                    (diagnostics, Json(json!({"data":{"repository":{"fullDatabaseId":if mode == 2 {"8"} else {"7"},"object":commit},
+                        "rateLimit":{"cost":1}}})))
                 }
             }
         }))
@@ -339,17 +347,23 @@ async fn workspace_inputs_share_one_query_and_retry_only_validated_bytes() {
                 let counts = counts.clone();
                 let answers = answers.clone();
                 async move {
-                    if counts.mode.load(SeqCst) == 1 {
-                        assert_eq!(query["ref"], "b".repeat(40));
-                        assert_eq!(path, super::ANSWERS[1]);
-                    } else {
-                        assert_eq!(counts.mode.load(SeqCst), 4);
-                        assert_eq!(query["ref"], "c".repeat(40));
+                    let mode = counts.mode.load(SeqCst);
+                    match mode {
+                        1 => {
+                            assert_eq!(query["ref"], "b".repeat(40));
+                            assert_eq!(path, super::ANSWERS[1]);
+                        }
+                        4 => assert_eq!(query["ref"], "c".repeat(40)),
+                        6 | 7 => assert_eq!(query["ref"], "e".repeat(40)),
+                        _ => panic!("unexpected Contents request in mode {mode}"),
                     }
                     let text = if path == super::REGISTRY { registry() } else { answers };
                     assert_eq!(headers["authorization"],"Bearer scoped");
                     counts.contents.fetch_add(1,SeqCst);
-                    Json(json!({"path":path,"type":"file","encoding":"base64","content":STANDARD.encode(&text),"size":text.len()}))
+                    let status = if mode == 7 { StatusCode::BAD_GATEWAY } else { StatusCode::OK };
+                    let size = if mode == 6 { 0 } else { text.len() };
+                    (status, [("x-github-request-id", "CAFE:1234")],
+                        Json(json!({"path":path,"type":"file","encoding":"base64","content":STANDARD.encode(&text),"size":size})))
                 }
             }
         }));
@@ -404,9 +418,21 @@ async fn workspace_inputs_share_one_query_and_retry_only_validated_bytes() {
     verified.initial_commit_sha = "c".repeat(40);
     for mode in [2, 3] {
         counts.mode.store(mode, SeqCst);
-        assert!(super::workspace_base(&reader, &repo, &verified)
-            .await
-            .is_err());
+        let (result, logs) =
+            crate::logging::tests::capture(super::workspace_base(&reader, &repo, &verified)).await;
+        assert_eq!(result.unwrap_err().request_id(), Some("ABCD:1234"));
+        assert!(
+            logs.iter().any(|event| {
+                let fields = &event["fields"];
+                fields["event"] == "github_pinned_file_read_failed"
+                    && fields["stage"] == "workspace_identity"
+                    && fields["revision"] == verified.initial_commit_sha
+                    && fields["path"] == super::REGISTRY
+                    && fields["repository_id"] == 7
+                    && fields["github_request_id"] == "ABCD:1234"
+            }),
+            "{logs:?}"
+        );
     }
     counts.mode.store(4, SeqCst);
     assert_eq!(
@@ -428,6 +454,34 @@ async fn workspace_inputs_share_one_query_and_retry_only_validated_bytes() {
         (counts.queries.load(SeqCst), counts.contents.load(SeqCst)),
         (6, 4)
     );
+    verified.initial_commit_sha = "e".repeat(40);
+    let request_id = uuid::Uuid::new_v4();
+    for (mode, stage, status) in [
+        (6, "contents_validation", 200),
+        (7, "contents_response", 502),
+    ] {
+        counts.mode.store(mode, SeqCst);
+        let (result, logs) = crate::logging::tests::capture(
+            crate::logging::http_request_id()
+                .scope(request_id, super::workspace_base(&reader, &repo, &verified)),
+        )
+        .await;
+        assert_eq!(result.unwrap_err().request_id(), Some("CAFE:1234"));
+        assert!(
+            logs.iter().any(|event| {
+                let fields = &event["fields"];
+                fields["event"] == "github_pinned_file_read_failed"
+                    && fields["stage"] == stage
+                    && fields["repository_id"] == 7
+                    && fields["revision"] == verified.initial_commit_sha
+                    && fields["path"] == super::REGISTRY
+                    && fields["request_id"] == request_id.to_string()
+                    && fields["github_request_id"] == "CAFE:1234"
+                    && fields["http_status"] == status
+            }),
+            "{logs:?}"
+        );
+    }
     server.abort();
     assert!(server.await.unwrap_err().is_cancelled());
 }

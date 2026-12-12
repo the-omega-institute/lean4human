@@ -17,7 +17,7 @@
 
 ## 验证线上应用
 
-如本机已有资源清单，可在 `git rev-parse --path-format=absolute --git-common-dir` 返回的目录下查看 `lean4human/local-resources.md`。
+如有需要且清单存在，可查阅 `git rev-parse --path-format=absolute --git-common-dir` 返回目录下的 `lean4human/local-resources.md`。
 
 打开创建或更新响应中的 `url`。执行 Summary 中的状态命令，确认 `phase: ready`、Web 与 API 的就绪副本数分别达到固定副本数或各自扩缩容控制器的期望数，且 `route.serving: true`。用 `images.patch.json` 核对 `pods[].app_container.image_id` 中的运行镜像摘要。访问同一域名的 `/api/app`，核对发布的 `name`、`layout` 和 `theme`。
 
@@ -30,7 +30,11 @@
 1. 在负责仓的 Issue 写明谁遇到了什么问题、当前行为、目标和逐项可观察的验收结果。跨组件或有顺序依赖的工作用父路线图和 GitHub 子 Issue 关联。设计写入路线图，说明组件职责、状态和接口、失败后如何恢复，以及按什么顺序交付。已确认的上游缺陷在负责仓修复，本仓跟踪采用结果。
 2. 触及并发、持久状态、外部依赖的失败恢复、关键读写开销或发布门控，按复杂变更处理。合入 dev 前，在本地对受影响的生产入口分别做压力、故障和性能测试。预先固定样本、并发量、故障点、恢复后的业务断言、计时窗口及阈值。将可重复的场景接入对应的必需检查。PR 写明候选版本、执行命令、观察值和退出状态。CI 在自己的环境复验。
 3. 例如改动镜像晋级时，用受控的 GitHub 响应驱动真实选择逻辑，比较并发选择的返回值、分页失败后能否取得生产候选，以及每次选择的 P95。改动数据库查询时，则用本地数据库和代表性的记录量测受影响的查询。阈值和测量对象记入当前 Issue。
-4. 普通开发合入 `dev` 后完成适用的验收即可交付。改动触发 staging 部署时，在对应的 **Publish Nyx app** 运行核对 staging。作业检查路由、就绪副本和 Web、API 镜像摘要，并从本次部署的 HTTPS 地址读取首页、`/api/app` 和公开讨论列表。通过后上传 `staging-verified` 回执。按 Issue 的验收条件验证改动，在 PR 记录运行、提交和结果。如果验收期间 staging 换版，核对已完成的用例对应哪个版本，再在选定版本补验受影响的用例。
+4. 普通开发合入 `dev` 后，按 Issue 的条件完成适用的 staging 验收。改动触发 staging 部署时，在对应的 **Publish Nyx app** 运行核对 staging。作业检查路由、就绪副本和 Web、API 镜像摘要，并从本次部署的 HTTPS 地址读取首页、`/api/app` 和公开讨论列表。通过后上传 `staging-verified` 回执。
+
+   在 staging 做端到端实测，覆盖适用的真实登录、多账号协作、公开和受限业务路径。staging 验收仅在验收条件涉及登录态、多账号协作或 GitHub 操作时，才按需登录或复用已有登录。无需登录即可验证的路径可以直接验收。本机或 Docker 容器内已有且获授权的 `nyxid` 和 GitHub CLI（`gh`）环境均可按需使用。如有需要且清单存在，可查阅 `git rev-parse --path-format=absolute --git-common-dir` 返回目录下的 `lean4human/local-resources.md`。本机没有 Docker 或验收用不到 Docker 时，无需安装或启动 Docker。`ChronoAIProject/NyxID` 仓库保持只读。在 PR 记录运行、提交和结果。如果验收期间 staging 换版，核对已完成的用例对应哪个版本，再在选定版本补验受影响的用例。
+
+   验收通过后，逐项勾选并附证，以完成状态关闭对应的需求 Issue 和子 Issue。父路线图满足全部验收条件时也要附证关闭。回读 GitHub 确认关闭状态，然后结束本次开发任务。
 
 生产发布作为单独任务发起，明确这次要上线的改动范围。
 
@@ -44,7 +48,7 @@
    ```
 
 2. 从本仓 `release/current` 向 `main` 提 PR，链接 staging 验收运行并核对完整差异。检查将冻结提交的回执与候选合并结果比对。源码树相同，或冻结提交为其祖先且 FILEMAP 确认 Web、API、部署输入相同，才能复用镜像。检查通过后用 merge commit 合入。生产流程按原来两个 GHCR 摘要部署，回读生产路由、副本与镜像。
-3. 生产回读成功后，或明确取消本批并关闭未合的 PR 后，核对本批 PR、远端 ref 和原 `STAGED_SHA`，再释放候选。以下命令要求远端仍指向本次冻结的 SHA。若远端已前移，保留该分支并查明对应的发布。按实际验收结果关闭相关 Issue。
+3. 生产回读和验收通过后，附证关闭本批生产发布对应的 Issue。完成生产验收或明确取消本批并关闭未合的 PR 后，核对本批 PR、远端 ref 和原 `STAGED_SHA`，再释放候选。以下命令要求远端仍指向本次冻结的 SHA。若远端已前移，保留该分支并查明对应的发布。
 
    ```sh
    git push --force-with-lease="refs/heads/release/current:$STAGED_SHA" \
@@ -55,7 +59,7 @@
 
 1. 以当前 `main` 为基线创建 `hotfix/<事项>`，只带这项改动和它的必要依赖。新修复先通过 PR 合到 `dev`。功能已合入 dev 时，可将对应提交挑入 hotfix。核对相对 main 的完整差异，确认选中的改动能独立运行。如果功能 A 必须依赖仍待验收的 B，先解除依赖或等 A、B 一起发。
 2. 在 staging 测过该项后，从本仓 hotfix 分支向 `main` 提 PR，附上覆盖该项的 dev 部署运行和用例结果。检查核对当前 dev 和已验收的 dev 快照都包含本次改动。staging 可同时包含其他已合功能，所以还须在实际生产候选上验证单项用例。
-3. 检查通过后用 merge commit 合入。工作流根据已合 PR 自动选择单发路径，从落地的 main 提交构建、测试两个镜像，再用该对摘要部署 production。遇到 dev 缺项或试合并冲突时，先通过 PR 同步改动，取得新的 staging 验收记录，再继续。
+3. 检查通过后用 merge commit 合入。工作流根据已合 PR 自动选择单发路径，从落地的 main 提交构建、测试两个镜像，再用该对摘要部署 production。遇到 dev 缺项或试合并冲突时，先通过 PR 同步改动，取得新的 staging 验收记录，再继续。生产回读和验收通过后，附证关闭本次单发生产发布对应的 Issue。
 4. 若已有活跃的 `release/current`，在合入前用更新后的 main 核对整批候选。出现冲突或发布输入变化时，先将单发改动同步至 dev，重新验收包含该改动的批次，取消旧批并从新验收的 SHA 冻结。保留已上线的修复。
 
 ### 恢复发布

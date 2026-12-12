@@ -1,6 +1,36 @@
 //! Decisions over normalized inventory, review, moderation and assignment facts.
 #[cfg(verus_keep_ghost)]
-use vstd::prelude::*;
+use vstd::{prelude::*, string::StringSliceAdditionalSpecFns};
+
+/// Admissions and public projections recognize the exact license supplied by the contributor.
+#[cfg_attr(verus_keep_ghost, verus_spec(license => ensures
+    license.is_some() == (raw matches Some(s) && s.spec_bytes() == "CC-BY-4.0".spec_bytes()),
+    license matches Some(s) ==> s == "CC-BY-4.0",
+))]
+pub(crate) fn confirmed_content_license(raw: Option<&str>) -> Option<&'static str> {
+    let text = raw?;
+    let bytes = text.as_bytes();
+    let expected = "CC-BY-4.0".as_bytes();
+    if bytes.len() != expected.len() {
+        return None;
+    }
+    let mut i = 0;
+    #[cfg_attr(verus_keep_ghost, verus_spec(invariant
+        raw matches Some(s) && s.spec_bytes() == bytes@, expected@ == "CC-BY-4.0".spec_bytes(),
+        bytes@.len() == expected@.len(), i <= bytes@.len(),
+        forall|k:int| 0 <= k < i ==> #[trigger] bytes@[k] == expected@[k],
+        decreases bytes@.len() - i,
+    ))]
+    while i < bytes.len() {
+        if bytes[i] != expected[i] {
+            return None;
+        }
+        i += 1;
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! { assert(bytes@ == expected@); }
+    Some("CC-BY-4.0")
+}
 
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (nonblank && length <= limit && !disallowed_control)))]
 pub(crate) fn text(length: usize, limit: usize, nonblank: bool, disallowed_control: bool) -> bool {
@@ -72,6 +102,21 @@ pub(crate) fn review_material<T, E>(
         Ok(value) => Ok(Some(value)),
         Err(_) if matches!(purpose, MaterialUse::Read) => Ok(None),
         Err(error) => Err(error),
+    }
+}
+
+/// A recorded zero is distinct from a round with no execution receipt evidence.
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+    result.is_some() == (points >= 0 && (receipts.is_none() || (receipts matches Some(n) && 0 <= n <= points))),
+    result.is_some() ==> result == Some(receipts),
+))]
+pub(crate) fn overview_receipts(points: i32, receipts: Option<i32>) -> Option<Option<i32>> {
+    if points < 0 {
+        return None;
+    }
+    match receipts {
+        Some(n) if n < 0 || n > points => None,
+        _ => Some(receipts),
     }
 }
 
