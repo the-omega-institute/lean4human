@@ -2354,6 +2354,35 @@ mod tests {
         );
     }
 
+    #[test]
+    fn frozen_paper_citation_keeps_original_manuscript_bytes_and_digest() {
+        let frozen: super::Frozen = serde_json::from_value(json!({
+            "title": "Protocol safety",
+            "statement": "Messages are delivered at most once.",
+            "source": "A protocol specification",
+            "assumptions": "",
+            "leanStatement": "True",
+            "paperCitation": "RFC 9000\n\nSection 13.3\n"
+        }))
+        .unwrap();
+        let expected = concat!(
+            "# Protocol safety\n",
+            "\n## Original statement\n\nMessages are delivered at most once.\n",
+            "\n## Source or original work\n\nA protocol specification\n",
+            "\n## Definitions and assumptions\n\nNone supplied.\n",
+            "\n[Portal preparation and Lean input](lean/preparation/portal-publication/README.md)\n",
+            "\n## Original paper\n\nRFC 9000\n\nSection 13.3\n",
+        );
+        for template in [b"Pinned template guide\n".as_slice(), b"Different guide\n"] {
+            let manuscript = super::publication_manuscript(&frozen, template);
+            assert_eq!(manuscript, expected.as_bytes());
+            assert_eq!(
+                super::sha256(&manuscript),
+                "99dcc8cb9a16b87bc27f4e7ef679abacfbadf0209e58a52445d51e88671c2a56"
+            );
+        }
+    }
+
     #[tokio::test]
     async fn pinned_file_reads_share_only_valid_bytes_within_one_session() {
         use super::{file, ReadSession, Repository};

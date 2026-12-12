@@ -1131,7 +1131,7 @@ struct TagOptions {
     tags: Vec<TagOption>,
 }
 
-// verus-boundary c8b83566b24f13805f185539636ce054a6c501b7c8b400b0b656b7d22db5631b Decode filters and project the taxonomy snapshot using verified editorial priorities and option capacity.
+// verus-boundary 19408463a6c1afe2d8999514bee00191df6ef7e2eba35233f7f9d1055b46cea2 Decode filters and project the taxonomy snapshot using verified editorial priorities and option capacity.
 async fn tags(State(app): State<App>, RawQuery(raw): RawQuery) -> Result<Json<TagOptions>> {
     let mut locale = None;
     let mut filters = TagFilters::default();
@@ -1177,10 +1177,29 @@ async fn tags(State(app): State<App>, RawQuery(raw): RawQuery) -> Result<Json<Ta
             tag.key.as_str(),
         )
     });
-    let mut tags: Vec<_> = editorial
+    let limit = policy::editorial_options_limit(system.len());
+    let quota = policy::editorial_category_quota(limit, editorial_category_names().len());
+    let mut category_counts = BTreeMap::<TagCategory, usize>::new();
+    let mut reserved = Vec::with_capacity(limit.min(editorial.len()));
+    let mut remaining = Vec::new();
+    for (index, row) in editorial.iter().enumerate() {
+        if reserved.len() == limit {
+            break;
+        }
+        let count = category_counts.entry(row.option.tag.category).or_default();
+        if filters.option_priority(&row.option) || *count < quota {
+            reserved.push(index);
+            *count += 1;
+        } else if remaining.len() < limit {
+            remaining.push(index);
+        }
+    }
+    reserved.extend(remaining.into_iter().take(limit - reserved.len()));
+    reserved.sort_unstable();
+    let mut tags: Vec<_> = reserved
         .into_iter()
-        .take(policy::editorial_options_limit(system.len()))
-        .map(|row| {
+        .map(|index| {
+            let row = editorial[index];
             let mut option = row.option.clone();
             option
                 .aliases
@@ -1265,20 +1284,178 @@ pub(super) async fn refresh_taxonomy(app: &App) -> Result<()> {
         .map_err(|_| INVALID_RECORD)
 }
 
-// verus-boundary 27e18be734436c94cda94a348b7edccda13dec33a00aaf39acf0db1399121211 Decode the aggregation results for registered editorial tag options and their aliases.
+use TagCategory::{Form, Source, Subject};
+
+const EDITORIAL_TAG_SEEDS: &[(TagCategory, &str, &str, &str)] = &[
+    (Subject, "mathematics", "Mathematics", "数学"),
+    (
+        Subject,
+        "algorithms-complexity",
+        "Algorithms and complexity",
+        "算法与计算复杂性",
+    ),
+    (
+        Subject,
+        "distributed-systems",
+        "Distributed systems and protocols",
+        "分布式系统与共识协议",
+    ),
+    (
+        Subject,
+        "cryptography-security",
+        "Cryptography and security",
+        "密码学与安全归约",
+    ),
+    (
+        Subject,
+        "software-hardware-verification",
+        "Software and hardware verification",
+        "软硬件形式化规约",
+    ),
+    (
+        Subject,
+        "logic-type-theory",
+        "Logic and type theory",
+        "数理逻辑与类型论",
+    ),
+    (
+        Subject,
+        "game-theory-mechanism",
+        "Game theory and mechanism design",
+        "博弈论与机制设计",
+    ),
+    (
+        Subject,
+        "scientific-axioms",
+        "Scientific axiom systems",
+        "自然科学公理体系",
+    ),
+    (Source, "research-paper", "Research paper", "研究论文"),
+    (
+        Source,
+        "protocol-specification",
+        "Protocol or standard specification",
+        "协议与标准规范",
+    ),
+    (
+        Source,
+        "system-specification",
+        "System or architecture specification",
+        "系统与架构规约",
+    ),
+    (
+        Source,
+        "monograph",
+        "Monograph or technical report",
+        "专著与技术报告",
+    ),
+    (
+        Source,
+        "axiom-system",
+        "Axiomatic or logical framework",
+        "公理与逻辑体系",
+    ),
+    (
+        Form,
+        crate::tags::PROVED_IN_SOURCE,
+        "Proved in the original source",
+        "原文已证",
+    ),
+    (Form, crate::tags::CONJECTURE, "Conjecture", "猜想"),
+    (
+        Form,
+        crate::tags::OPEN_QUESTION,
+        "Open question",
+        "开放问题",
+    ),
+    (Form, "safety-invariant", "Safety invariant", "安全性不变量"),
+    (Form, "liveness-property", "Liveness property", "活性性质"),
+    (
+        Form,
+        "algorithm-correctness",
+        "Algorithm correctness",
+        "算法正确性",
+    ),
+    (
+        Form,
+        "cryptographic-reduction",
+        "Cryptographic reduction",
+        "密码学归约",
+    ),
+    (
+        Form,
+        "refinement-equivalence",
+        "Refinement and equivalence",
+        "精化与等价性",
+    ),
+];
+
+#[cfg(test)]
+mod taxonomy_tests {
+    use super::*;
+    use policy::portal::{SourceForm, SourceFormSelection};
+
+    #[test]
+    fn editorial_seeds_are_public_plain_text_and_descriptors_do_not_select_a_source_form() {
+        let mut keys = HashSet::new();
+        for &(category, key, en, zh) in EDITORIAL_TAG_SEEDS {
+            let mut tag = Tag {
+                category,
+                key: key.into(),
+                en: en.into(),
+                zh: zh.into(),
+            };
+            assert!(keys.insert((category, key)));
+            assert!(public_tag(&mut tag), "{key}");
+            assert_eq!(
+                (tag.key.as_str(), tag.en.as_str(), tag.zh.as_str()),
+                (key, en, zh)
+            );
+        }
+        assert_eq!(keys.len(), 21);
+
+        let descriptors: Vec<_> = EDITORIAL_TAG_SEEDS
+            .iter()
+            .filter(|(category, key, _, _)| {
+                *category == Form && crate::tags::source_form_from_key(key).is_none()
+            })
+            .map(|&(_, key, _, _)| key)
+            .collect();
+        assert_eq!(descriptors.len(), 5);
+        assert_eq!(
+            crate::tags::source_forms(descriptors.iter().copied()),
+            SourceFormSelection::Missing
+        );
+        for primary in [
+            SourceForm::ProvedInSource,
+            SourceForm::Conjecture,
+            SourceForm::OpenQuestion,
+            SourceForm::Definition,
+            SourceForm::Other,
+        ] {
+            assert_eq!(
+                crate::tags::source_forms(descriptors.iter().copied().chain([primary.key()])),
+                SourceFormSelection::One(primary)
+            );
+        }
+    }
+}
+
+// verus-boundary 47574bfec8a44baf800d0480a5d8e95631fa828a4ebd8601dd9f92dead2e8d69 Merge bilingual seeds with indexed editorial options and decode their aliases from the MongoDB aggregation.
 async fn editorial_tag_rows(collection: &Collection<Document>) -> Result<Vec<EditorialTagRow>> {
+    let seeds: Vec<_> = EDITORIAL_TAG_SEEDS
+        .iter()
+        .map(|&(category, key, en, zh)| {
+            doc! {"tags":{"category":category.as_str(),"key":key,"en":en,"zh":zh},"suggested":true}
+        })
+        .collect();
     let mut pipeline = vec![
         doc! {"$match": ready()},
         doc! {"$match":{"tagMigrationError":{"$exists":false}}},
         doc! {"$project": {"tags": 1, "tagKeyAliases": 1}},
         doc! {"$unwind": "$tags"},
         doc! {"$match":{"tags.category":{"$in":editorial_category_names()}}},
-        // Include the standard editorial choice even when the catalog has no problems.
-        doc! {"$unionWith": {"pipeline": [{"$documents": [{
-            "tags": {"category": "form", "key": crate::tags::PROVED_IN_SOURCE,
-                     "en": "Proved in the original source", "zh": "原文已证"},
-            "suggested": true
-        }]}]}},
+        doc! {"$unionWith": {"pipeline": [{"$documents": seeds}]}},
     ];
     let aliases = doc! {"$map": {
         "input": {"$filter": {
@@ -1712,7 +1889,7 @@ async fn evidence_page(
     ),
     responses((status = 200, description = "Published problem details for the requested identifier", body = ProblemDetail), (status = 400, description = "Invalid detail query"), (status = 404, description = "No published problem for that identifier"), (status = 503, description = "Catalog unavailable"))
 )]
-// verus-boundary 0ed780af5c6d8ad7354d2d83ee2915aee646acea47bcbddbb350159b247aa5fe Read a single ready problem and its evidence, then construct the localized HTTP response.
+// verus-boundary 9e514283af9dfc75509c5a2af53744298dd8f90bc3f2fea248d48f3ea1a126e1 Read a single ready problem, its evidence and reconciled work sources, then construct the localized HTTP response.
 async fn detail(
     State(app): State<App>,
     Path(value): Path<String>,
@@ -1723,6 +1900,7 @@ async fn detail(
     let query = detail_query(raw.as_deref())?;
     let locale = query.locale.unwrap_or(&LOCALES.default_locale);
     let collection = app.public_problems.evidence_collection(&app.store).await?;
+    crate::papers::work_sources::prepare(&app).await?;
     let mut projection = summary_projection(locale);
     projection.extend(doc! {
         "statement": translated(locale, "statement", doc! {"$ifNull": ["$frozen.statement", "$statement"]}),

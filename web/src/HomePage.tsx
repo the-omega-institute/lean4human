@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { ArrowRight, Award, BookOpen, EyeOff, FileSearch, Pickaxe, ScanLine, ScrollText, TrendingUp, Trophy } from 'lucide-react'
 import { agentQuickstartId, pageHref } from './locale'
@@ -15,7 +15,17 @@ import { AgentQuickstart } from './AgentQuickstart'
 import { FrontierMosaic, statusHref } from './FrontierMosaic'
 import { MathObservatory3D } from './MathObservatory3D'
 import type { BrowserAccount } from './useBrowserAccount'
+import type { LogicDomainKey } from './logicSpectrumModel'
 import './home.css'
+
+export const LogicSpectrumAtlas = lazy(() => import('./LogicSpectrumAtlas'))
+const scopeLabels = {
+  mathematics: 'scopeMath',
+  'algorithms-complexity': 'scopeAlgo',
+  'distributed-systems': 'scopeDist',
+  'cryptography-security': 'scopeCrypto',
+  'game-theory-mechanism': 'scopeAxiom',
+} satisfies Record<LogicDomainKey, string>
 
 type FeedRequest = { locale: Locale; subject: string | null }
 type Settled = 'proved' | 'disproved'
@@ -269,6 +279,10 @@ export function HomePage({ locale, account }: { locale: Locale; account: Browser
         <p className="home-eyebrow engraved-label">{copy.eyebrow}</p>
         <h1>{copy.headline}</h1>
         <p className="home-summary">{copy.intro}</p>
+        <nav className="home-scope" aria-label={copy.scopeLabel}>
+          {Object.entries(scopeLabels).map(([key, label]) => <a key={key}
+            href={catalogHref(locale, { ...allProblems, tags: [{ category: 'subject', key }] })}>{copy[label]}</a>)}
+        </nav>
         <div className="home-actions">
           <a className="primary-button" href={'#' + agentQuickstartId}>
             {copy.agentModeResearch}<ArrowRight size={16} aria-hidden="true" />
@@ -281,6 +295,9 @@ export function HomePage({ locale, account }: { locale: Locale; account: Browser
     </header>
     <LedgerTelemetry locale={locale} />
     <AgentQuickstart locale={locale} />
+    <Suspense fallback={<div className="logic-atlas-skeleton" aria-hidden="true" />}>
+      <LogicSpectrumAtlas locale={locale} surface="home" />
+    </Suspense>
     <DiscoveryJourney locale={locale} />
     <div className="home-directory">
       {!hasOpenProblems && examples}

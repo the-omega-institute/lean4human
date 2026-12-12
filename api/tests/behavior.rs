@@ -3710,7 +3710,7 @@ async fn catalog_filters_native_and_legacy_tags_across_categories() {
     )
     .await;
     let tags = options["tags"].as_array().unwrap();
-    assert_eq!(tags.len(), 18);
+    assert_eq!(tags.len(), 38);
     assert!(tags.contains(&json!({
         "category":"form", "key":"proved-in-source", "en":"Proved in the original source", "zh":"原文已证"
     })));
@@ -3753,7 +3753,7 @@ async fn catalog_filters_native_and_legacy_tags_across_categories() {
     let original_form = &options["tags"][0];
     assert_eq!(original_form["key"], "proved-in-source");
     assert_eq!(original_form["aliases"], json!(["source-proof"]));
-    assert_eq!(options["tags"].as_array().unwrap().len(), 18);
+    assert_eq!(options["tags"].as_array().unwrap().len(), 38);
     let page = expect(
         &app,
         M::GET,
@@ -5569,6 +5569,129 @@ async fn startup_failures_report_only_the_failed_operation() {
         load_application(&settings).await.err(),
         Some("initialize_database")
     );
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn taxonomy_seeds_both_locales_and_reserves_options_across_categories() {
+    use mongodb::bson::{doc, Document};
+
+    let (env, db) = mongo_fixture().await;
+    let app = Application::new(defaults(), &env).await.unwrap();
+    let guest = HeaderMap::new();
+    let paths = [
+        "/api/v1/problems/tags?locale=en",
+        "/api/v1/problems/tags?locale=zh",
+    ];
+    let categories = [
+        (
+            "subject",
+            &[
+                "mathematics",
+                "algorithms-complexity",
+                "distributed-systems",
+                "cryptography-security",
+                "software-hardware-verification",
+                "logic-type-theory",
+                "game-theory-mechanism",
+                "scientific-axioms",
+            ][..],
+        ),
+        (
+            "source",
+            &[
+                "research-paper",
+                "protocol-specification",
+                "system-specification",
+                "monograph",
+                "axiom-system",
+            ][..],
+        ),
+        (
+            "form",
+            &[
+                "proved-in-source",
+                "conjecture",
+                "open-question",
+                "safety-invariant",
+                "liveness-property",
+                "algorithm-correctness",
+                "cryptographic-reduction",
+                "refinement-equivalence",
+            ][..],
+        ),
+    ];
+    let protocol = json!({"category":"source", "key":"protocol-specification",
+        "en":"Protocol or standard specification", "zh":"协议与标准规范"});
+    let (english, chinese) = tokio::join!(
+        expect(&app, M::GET, paths[0], &guest, Value::Null, 200),
+        expect(&app, M::GET, paths[1], &guest, Value::Null, 200),
+    );
+    for response in [english, chinese] {
+        let options = response["tags"].as_array().unwrap();
+        assert_eq!(options.len(), 33);
+        for (category, keys) in categories {
+            let mut actual = options
+                .iter()
+                .filter(|tag| tag["category"] == category)
+                .map(|tag| tag["key"].as_str().unwrap())
+                .collect::<Vec<_>>();
+            actual.sort_unstable();
+            let mut expected = keys.to_vec();
+            expected.sort_unstable();
+            assert_eq!(actual, expected, "{category}");
+        }
+        assert!(options.contains(&protocol));
+    }
+
+    let rows = db.collection::<Document>("proofProblems");
+    let collections = (0..95)
+        .map(|index| {
+            doc! {"category":"collection",
+            "key":format!("collection-{index:03}"), "en":format!("Collection {index:03}"),
+            "zh":format!("专题 {index:03}")}
+        })
+        .collect::<Vec<_>>();
+    for (index, tags) in collections.chunks(20).enumerate() {
+        rows.insert_one(doc! {"stage":"ready", "title":"Collection fixture",
+        "problemId":format!("L4H-20261212-12010{index}-ABCD-Collections"),
+        "tags":tags, "tagKeyAliases":[]})
+            .await
+            .unwrap();
+    }
+    rows.insert_one(doc! {"stage":"ready", "title":"Specification fixture",
+    "problemId":"L4H-20261212-120105-ABCD-Specification", "tagKeyAliases":[], "tags":[
+        {"category":"subject", "key":"subject-extra", "en":"An extra subject", "zh":"补充学科"},
+        {"category":"source", "key":"source-extra", "en":"An extra source", "zh":"补充来源"},
+        {"category":"form", "key":"form-extra", "en":"An extra form", "zh":"补充形式"},
+    ]})
+    .await
+    .unwrap();
+    problems::refresh_taxonomy(&app).await.unwrap();
+
+    for path in paths {
+        let saturated = expect(&app, M::GET, path, &guest, Value::Null, 200).await;
+        let options = saturated["tags"].as_array().unwrap();
+        assert_eq!(options.len(), 100);
+        for category in ["subject", "source", "form"] {
+            assert!(options
+                .iter()
+                .any(|tag| tag["key"] == format!("{category}-extra")));
+        }
+        assert!(!options.iter().any(|tag| tag["key"] == "collection-094"));
+        let selected = expect(
+            &app,
+            M::GET,
+            &format!("{path}&tag.collection=collection-094"),
+            &guest,
+            Value::Null,
+            200,
+        )
+        .await;
+        assert_eq!(selected["tags"][0]["key"], "collection-094");
+        assert_eq!(selected["tags"].as_array().unwrap().len(), 100);
+    }
+    db.drop().await.unwrap();
 }
 
 #[tokio::test]

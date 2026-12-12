@@ -76,7 +76,7 @@ struct PaperPoint {
 #[derive(Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct Inventory {
-    /// Persistent citation URL shared by editions of a work, such as a DOI or arXiv abstract URL.
+    /// Persistent citation URL shared by versions of a work, such as a DOI, arXiv abstract, or official RFC URL.
     paper_identity: String,
     /// Immutable earlier round being corrected, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]

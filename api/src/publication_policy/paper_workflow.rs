@@ -627,18 +627,23 @@ pub(crate) fn finding_decision(
     }
 }
 
-/// A published article's identified origin or source of the question can
-/// contribute to its work. Later solution references serve a different role.
+/// An identified origin or source of the question can contribute to a work.
+/// Later solution references serve a different role.
 #[cfg_attr(verus_keep_ghost, verus_spec(eligible => ensures
-    eligible == (is_paper && (has_origin || source_role) && !later_solution)
+    eligible == (has_work_source && (has_origin || source_role) && !later_solution)
 ))]
 pub(crate) fn work_reference(
-    is_paper: bool,
+    has_work_source: bool,
     has_origin: bool,
     source_role: bool,
     later_solution: bool,
 ) -> bool {
-    is_paper && (has_origin || source_role) && !later_solution
+    has_work_source && (has_origin || source_role) && !later_solution
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (digits && leading_nonzero && 1 <= number_length <= 6)))]
+pub(crate) fn rfc_identifier(number_length: usize, digits: bool, leading_nonzero: bool) -> bool {
+    digits && leading_nonzero && (1..=6).contains(&number_length)
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
