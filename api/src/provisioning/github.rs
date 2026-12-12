@@ -1514,7 +1514,7 @@ impl<'a> ReadSession<'a> {
         Some(self.files.lock().unwrap().entry(key).or_default().clone())
     }
 
-    // verus-boundary fe38f57e6c6c86aca430c67c222bbd31a25e83e07155e4cce9828e25cf1e55c6 Sends the scoped GitHub GraphQL query and applies workspace_commit_matches to its immutable repository and commit evidence.
+    // verus-boundary 22354eab5b55680f37ad26c583fe647171129f441a7ba808298f237db455ff82 Sends the scoped GitHub GraphQL query and applies workspace_commit_matches to its immutable repository and commit evidence.
     pub(super) async fn workspace_files(
         &self,
         repo: &Repository,
@@ -1559,10 +1559,12 @@ impl<'a> ReadSession<'a> {
             REST_JSON_LIMIT,
         )))
         .await;
-        let Ok(mut body) = result else {
+        let Ok((mut body, response)) = result else {
             return Ok(None);
         };
-        let repository = body.pointer_mut("/data/repository").ok_or(code)?;
+        let repository = body
+            .pointer_mut("/data/repository")
+            .ok_or_else(|| response.clone())?;
         if !crate::repository_policy::workspace_commit_matches(
             repository["fullDatabaseId"]
                 .as_str()
@@ -1570,7 +1572,7 @@ impl<'a> ReadSession<'a> {
                 == Some(repo.id),
             repository["object"]["oid"] == revision,
         ) {
-            return Err(code.into());
+            return Err(response);
         }
         let commit = repository["object"].take();
         tracing::info!(
@@ -2882,22 +2884,24 @@ pub(crate) async fn decode_for<T: DeserializeOwned>(
         })
 }
 
-// verus-boundary 9888e2b762dca5307ec1ff541380e8bcb841e010fbc111b809255f712e76d53b Passes GitHub mutations to the bounded decoder with the mutation reply limit.
+// verus-boundary e0755c8e016a873d5822c5491eacbed8b0caae94556848dd81169167e644d226 Passes GitHub mutations to the bounded decoder with the mutation reply limit.
 async fn read_graphql(
     request: RequestBuilder,
     operation: &'static str,
     code: FailureCode,
 ) -> Result<Value, Failure> {
-    read_graphql_bounded(request, operation, code, ERROR_BODY_LIMIT).await
+    read_graphql_bounded(request, operation, code, ERROR_BODY_LIMIT)
+        .await
+        .map(|(body, _)| body)
 }
 
-// verus-boundary 769cb311cd9a357b60113832bd716be624ddc73bc48148136a1be587a50ca91f Checks HTTP and GraphQL provider errors and records quota observations from the bounded JSON body.
+// verus-boundary 33919928f88308e57d4a76e5d49b09dede50ee55920701cd660c98adc86122ac Checks HTTP and GraphQL provider errors and records quota observations from the bounded JSON body.
 async fn read_graphql_bounded(
     request: RequestBuilder,
     operation: &'static str,
     code: FailureCode,
     limit: usize,
-) -> Result<Value, Failure> {
+) -> Result<(Value, Failure), Failure> {
     let status = StatusCode::OK;
     let response =
         expect_status_for(send(request, code).await?, status, code, Some(operation)).await?;
@@ -2909,7 +2913,7 @@ async fn read_graphql_bounded(
             diagnostic.log(status, Some(operation), "graphql_error", reason);
             Err(diagnostic.failure)
         }
-        Ok(body) => Ok(body),
+        Ok(body) => Ok((body, diagnostic.failure)),
         Err(error) => {
             diagnostic.log(status, Some(operation), error.detail(), None);
             Err(error.failure(diagnostic.failure))

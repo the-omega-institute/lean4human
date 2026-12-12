@@ -8,6 +8,12 @@ use std::time::Instant;
 use summer::tracing::{event, Level};
 use uuid::Uuid;
 
+// verus-boundary 48af8a0aa052e282b5a53740923f3af2c3803aa528b2170bf224edfc26836c3b Declares the Tokio task-local key for the current HTTP request.
+pub(crate) fn http_request_id() -> &'static tokio::task::LocalKey<Uuid> {
+    tokio::task_local! { static REQUEST_ID: Uuid; }
+    &REQUEST_ID
+}
+
 /// A completed operation. Callers supply stable names so the same query works across replicas.
 // verus-boundary da8243c96429388d08c20148fb667729f0e2f4fdac7a205f3a4bc5ac408fc37e Emits the measured monotonic duration and the caller's operation and outcome to tracing.
 pub(crate) fn operation_timing(operation: &'static str, outcome: &'static str, started: Instant) {
@@ -36,7 +42,7 @@ pub(crate) async fn timed_result<T, E>(
     result
 }
 
-// verus-boundary 659b21558a42751f4cad48ba98e253baa7e0b043e65af64da3d337685b525d8a Reads matched Axum routes and credential-header presence, assigns a request ID and emits the level and diagnostic payload selected by request_log.
+// verus-boundary a59c236ddb3f5ce702cab3fea84df6d5b0123e15839e4fcc7cb1fbb48fa82b1c Reads matched Axum routes and credential-header presence, assigns a request ID and emits the level and diagnostic payload selected by request_log.
 pub(super) async fn request(mut request: Request, next: Next) -> Response {
     let started = Instant::now();
     let id = Uuid::new_v4();
@@ -65,7 +71,7 @@ pub(super) async fn request(mut request: Request, next: Next) -> Response {
             request.headers().contains_key(DELEGATION_HEADER),
         )
     });
-    let mut response = next.run(request).await;
+    let mut response = http_request_id().scope(id, next.run(request)).await;
     response.headers_mut().insert(
         "x-request-id",
         request_id.parse().expect("UUID is an ASCII header value"),

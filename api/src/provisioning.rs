@@ -2118,7 +2118,7 @@ impl Attempt<'_> {
         .await
     }
 
-    // verus-boundary 72632a30adcbd78c1065ff5493c4fb3d4389e79e013383a675edcb98700c4a6e Translates the verified persist decision into BSON fields and performs the conditional MongoDB write.
+    // verus-boundary 35b0a3c1da9275fc57279c0781ba24cf42ae783a4b82c7f8bdb39603fa0e6ce9 Translates the verified persist decision into BSON fields and performs the conditional MongoDB write.
     async fn persist(
         &self,
         status: Status,
@@ -2192,6 +2192,7 @@ impl Attempt<'_> {
                     event = "problem_provisioning_failed",
                     problem_id = self.name,
                     checkpoint = checkpoint.as_deref(),
+                    request_id = crate::logging::http_request_id().try_get().ok().map(tracing::field::display),
                     revision = status.revision,
                     error_code = ?error.code,
                     http_status = error.http_status().map(|value| value.as_u16()),
