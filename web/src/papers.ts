@@ -131,6 +131,22 @@ export type PlanResult = z.infer<typeof planResult>
 export type PaperListPage = z.infer<typeof paperList> & Partial<z.infer<typeof personalPaperList>>
 export type PaperComment = z.infer<typeof paperComment>
 export type PaperVersion = z.infer<typeof version>
+
+// The first page of /versions is newest first, scoped to the original file digest.
+export function publicRevision(paper: Paper, latest: PaperVersion | null | undefined) {
+  if (paper.status !== 'changes-requested' || !paper.canProposeRevision || !paper.canComment) return
+  if (latest === undefined) return 'loading'
+  if (!latest?.id) return 'unknown'
+  if (latest.id !== paper.id) return 'newer'
+  return latest.status === paper.status ? 'current' : 'unknown'
+}
+
+export function unresolvedPoints(points: Paper['points']) {
+  return points.flatMap(({ locator, locatorLabel, disposition }, index) =>
+    disposition?.kind === 'uncertain'
+      ? [{ number: index + 1, label: locatorLabel ?? locator, reason: disposition.reason }]
+      : [])
+}
 export type ActivityPage = z.infer<typeof activityList>
 export type EdgeCounts = z.infer<typeof edgeCounts>
 export type PaperSummary = z.infer<typeof summary>
