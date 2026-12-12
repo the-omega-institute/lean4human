@@ -432,9 +432,6 @@ function SolutionAcceptance({ problem, copy, locale }: { problem: ProblemDetail;
       <strong>{fillTemplate(copy.firstAcceptedBy, 'author', <FirstAuthorLogin locale={locale} author={accepted} />)}</strong>
       <a className="catalog-text-link" href={accepted.pullRequestUrl}>{copy.pullRequest} #{accepted.pullRequestNumber}</a>
       <ProblemTime locale={locale} label={copy.pullRequestCreatedAt} value={accepted.pullRequestCreatedAt} />
-      {problem.inscription && <a className="catalog-text-link" href={problem.inscription.commitUrl}>
-        {copy.commit} <code>{problem.inscription.proofSha.slice(0, 12)}</code>
-      </a>}
       <a className="catalog-text-link" href={accepted.mergeUrl} title={accepted.mergeSha}>
         {copy.mergeCommit} <code>{accepted.mergeSha.slice(0, 12)}</code>
       </a>

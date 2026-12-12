@@ -1359,7 +1359,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -2906,7 +2906,7 @@ checksum = "47e1ffaa40ddd1f3ed91f717a33c8c0ee23fff369e3aa8772b9605cc1d22f4c3"
 [[package]]
 name = "mathesis-proof-harness"
 version = "0.1.0"
-source = "git+https://github.com/the-omega-institute/mathesis?rev=329d0c57d69f4aeef1a07b9d0784ecd72be72f89#329d0c57d69f4aeef1a07b9d0784ecd72be72f89"
+source = "git+https://github.com/the-omega-institute/mathesis?rev=cf9d775bf15aa5f62dc9b0f89fcf0de95401c122#cf9d775bf15aa5f62dc9b0f89fcf0de95401c122"
 dependencies = [
  "chrono",
  "mathesis-verifier",
@@ -2923,7 +2923,7 @@ dependencies = [
 [[package]]
 name = "mathesis-verifier"
 version = "0.1.0"
-source = "git+https://github.com/the-omega-institute/mathesis?rev=329d0c57d69f4aeef1a07b9d0784ecd72be72f89#329d0c57d69f4aeef1a07b9d0784ecd72be72f89"
+source = "git+https://github.com/the-omega-institute/mathesis?rev=cf9d775bf15aa5f62dc9b0f89fcf0de95401c122#cf9d775bf15aa5f62dc9b0f89fcf0de95401c122"
 dependencies = [
  "axum",
  "chrono",
@@ -3693,7 +3693,7 @@ dependencies = [
  "quinn-udp",
  "rustc-hash",
  "rustls",
- "socket2 0.6.5",
+ "socket2 0.5.10",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
@@ -3732,9 +3732,9 @@ dependencies = [
  "cfg_aliases",
  "libc",
  "once_cell",
- "socket2 0.6.5",
+ "socket2 0.5.10",
  "tracing",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -4137,7 +4137,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -4881,7 +4881,7 @@ dependencies = [
  "getrandom 0.4.3",
  "once_cell",
  "rustix",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -5669,7 +5669,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]

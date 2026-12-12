@@ -69,6 +69,14 @@ const LATER_ARTIFACT: u64 = 123457;
 const TARGET: &str = "detlefs-a008365";
 const FIXED_TARGET: &str = "import Mathlib\n\ndef wishpool_target_prop : Prop := True\n";
 const DIGEST: &str = "f5348dbcb99e92f5d66f86af5a01e0de0ec68cb8a0ef86e3d9bbed18b11158b0";
+const NAMED_ANSWER_CHECKER: &str = "cf9d775bf15aa5f62dc9b0f89fcf0de95401c122";
+const NAMED_TARGET: &str = "import Mathlib\n-- mathesis-named-answer-v1: Nat.succ\n\
+    def wishpool_answer_type : Type := Nat\n\
+    def wishpool_answer_spec : wishpool_answer_type → Prop := fun n => n = 0\n";
+const NAMED_SOLUTION: &str = "import Target\n\
+    def wishpool_answer : wishpool_answer_type := 0\n\
+    theorem wishpool_solution : wishpool_answer_spec wishpool_answer := rfl\n";
+const KERNEL_LOG: &[u8] = b"original kernel result";
 
 #[tokio::test]
 async fn proof_reads_log_provider_failures_without_changing_outcomes() {
@@ -343,7 +351,7 @@ fn proof_documents(fixture: &Value, verdict: &str, identity: Value) -> (Value, V
         "comparison": {
             "backend": "lean-lake-comparator.v1", "sandboxed": true, "lean_kernel": true, "nanoda": true,
             "target_digest": DIGEST, "solution_digest": DIGEST, "toolchain": "fixture-toolchain",
-            "report_digest": hash(b"original kernel result")
+            "report_digest": hash(KERNEL_LOG)
         }
     });
     (plan, receipt)
@@ -360,118 +368,113 @@ fn proof_zip(plan: &Value, receipt: &Value, log: &[u8]) -> Vec<u8> {
     ])
 }
 
-#[test]
-fn named_answer_requires_the_frozen_contract_and_both_checker_pins() {
-    let mut fixture: Value = serde_json::from_str(MOCK).unwrap();
-    let mut run: Run = serde_json::from_value(fixture["attempt"].clone()).unwrap();
-    run.path = PROOF_WORKFLOW.into();
-    run.event = "pull_request_target".into();
-    let lean = "import Mathlib\n-- mathesis-named-answer-v1: Nat.succ\n\
-        def wishpool_answer_type : Type := Nat\n\
-        def wishpool_answer_spec : wishpool_answer_type → Prop := fun n => n = 0\n";
-    let solution = "import Target\n\
-        def wishpool_answer : wishpool_answer_type := 0\n\
-        theorem wishpool_solution : wishpool_answer_spec wishpool_answer := rfl\n";
-    let log = b"original kernel result";
-    let target_digest = hash(lean.as_bytes());
-    let mut registration = registration();
-    registration.target_digest = target_digest.clone();
-    let attempt = attempt(&registration);
+fn named_answer_fixture(mut fixture: Value) -> Value {
+    fixture["registry"]["harness_revision"] = json!(NAMED_ANSWER_CHECKER);
     fixture["registry"]["targets"][TARGET]["kind"] = json!("open-question");
-    fixture["registry"]["targets"][TARGET]["target_digest"] = json!(target_digest);
-    let (mut plan, mut receipt) = proof_documents(&fixture, "proved", original_identity());
+    fixture["registry"]["targets"][TARGET]["target_digest"] = json!(hash(NAMED_TARGET.as_bytes()));
+    fixture
+}
+
+fn named_answer_documents(fixture: &Value, identity: Value) -> (Value, Value) {
+    let target_digest = &fixture["registry"]["targets"][TARGET]["target_digest"];
+    let (mut plan, mut receipt) = proof_documents(fixture, "proved", identity);
+    plan["shards"][0]["upstream_mode"] = json!("disabled");
     let modules = BTreeMap::from([("Aux".into(), "import Target\n".into())]);
-    let solution_digest = mathesis_verifier::solution_digest(solution, &modules);
+    let solution_digest = mathesis_verifier::solution_digest(NAMED_SOLUTION, &modules);
     let input = &mut plan["shards"][0]["verification"];
-    input["target_digest"] = json!(target_digest);
-    input["target"] = json!(lean);
-    input["solution"] = json!(solution);
+    input["target_digest"] = target_digest.clone();
+    input["target"] = json!(NAMED_TARGET);
+    input["solution"] = json!(NAMED_SOLUTION);
     input["modules"] = json!(modules);
     for name in ["comparison", "receipt"] {
-        receipt[name]["target_digest"] = json!(target_digest);
+        receipt[name]["target_digest"] = target_digest.clone();
         receipt[name]["solution_digest"] = json!(solution_digest);
     }
     receipt["comparison"]["backend"] = json!("lean-lake-comparator.named-answer.v1");
     receipt["comparison"]["permitted_axioms"] = json!(mathesis_verifier::STANDARD_AXIOMS);
-    let parse =
-        |plan: &Value, receipt: &Value| read_proof_entries(&proof_zip(plan, receipt, log)).unwrap();
-    let (decoded, report, _) = parse(&plan, &receipt);
-    let input = &decoded.shards[0].verification;
-    let evidence = check_named_answer;
-    assert!(policy::named_answer_source(solution, solution));
-    assert!(!policy::named_answer_source(solution, solution.trim_end()));
-    let proved = Some(ProofVerdict::Proved);
-    assert!(evidence(true, true, true, lean, input, &report, proved));
-    for (topic, admission, checker) in [
-        (false, true, true),
-        (true, false, true),
-        (true, true, false),
-    ] {
-        assert!(!evidence(
-            topic, admission, checker, lean, input, &report, proved
-        ));
-    }
-    assert!(!evidence(
-        true,
-        true,
-        true,
-        FIXED_TARGET,
-        input,
-        &report,
-        proved
-    ));
-    assert!(!evidence(
-        true,
-        true,
-        true,
-        lean,
-        input,
-        &report,
-        Some(ProofVerdict::Disproved)
-    ));
+    (plan, receipt)
+}
 
-    let mut changed = plan.clone();
-    changed["shards"][0]["verification"]["modules"]["Aux"] = json!("changed helper");
-    let (different, _, _) = parse(&changed, &receipt);
-    assert!(!evidence(
-        true,
-        true,
-        true,
-        lean,
-        &different.shards[0].verification,
-        &report,
-        proved
-    ));
-    changed["shards"][0]["verification"]["solution"] = Value::Null;
-    let (missing, _, _) = parse(&changed, &receipt);
-    assert!(!evidence(
-        true,
-        true,
-        true,
-        lean,
-        &missing.shards[0].verification,
-        &report,
-        proved
-    ));
-    let mut altered_receipt = receipt.clone();
-    altered_receipt["comparison"]["permitted_axioms"] = json!(["propext"]);
-    let (_, altered, _) = parse(&plan, &altered_receipt);
-    assert!(!evidence(true, true, true, lean, input, &altered, proved));
-
-    let registry = || serde_json::from_value(fixture["registry"].clone()).unwrap();
-    let check = |target: &str| {
+#[test]
+fn named_answer_requires_the_frozen_contract_and_both_checker_pins() {
+    let fixture = named_answer_fixture(fork_fixture());
+    let registry = &fixture["registry"];
+    let mut run: Run = serde_json::from_value(fixture["attempt"].clone()).unwrap();
+    run.path = PROOF_WORKFLOW.into();
+    run.event = "pull_request_target".into();
+    let mut registration = registration();
+    registration.target_digest = hash(NAMED_TARGET.as_bytes());
+    let attempt = attempt(&registration);
+    let mut identity = original_identity();
+    identity["harness_revision"] = json!(NAMED_ANSWER_CHECKER);
+    let (plan, receipt) = named_answer_documents(&fixture, identity.clone());
+    let check = |run: &Run, registry: &Value, target: &str, plan: &Value, receipt: &Value, log: &[u8]| {
         check_archive(
             &attempt,
-            &run,
-            None,
-            registry(),
+            run,
+            attempt.check_pull(run).unwrap(),
+            serde_json::from_value(registry.clone()).unwrap(),
             target.as_bytes(),
-            parse(&plan, &receipt),
+            read_proof_entries(&proof_zip(plan, receipt, log)).unwrap(),
         )
-        .err()
     };
-    assert_eq!(check(lean), Some("receipt_evidence_mismatch"));
-    assert_eq!(check(FIXED_TARGET), Some("target_binding_mismatch"));
+    let (_, verdict, source) =
+        check(&run, registry, NAMED_TARGET, &plan, &receipt, KERNEL_LOG).unwrap();
+    assert_eq!(verdict.as_str(), "proved");
+    assert_eq!(source.as_deref(), Some(NAMED_SOLUTION));
+
+    assert_eq!(
+        check(&run, registry, FIXED_TARGET, &plan, &receipt, KERNEL_LOG).err(),
+        Some("target_binding_mismatch")
+    );
+    let mut legacy_registry = registry.clone();
+    legacy_registry["harness_revision"] = json!(SIX_HOUR_PROOF_CHECKER);
+    identity["harness_revision"] = json!(SIX_HOUR_PROOF_CHECKER);
+    let (legacy_plan, legacy_receipt) = named_answer_documents(&fixture, identity);
+    for (registry, plan, receipt) in [
+        (&legacy_registry, &plan, &receipt),
+        (registry, &legacy_plan, &legacy_receipt),
+    ] {
+        assert_eq!(
+            check(&run, registry, NAMED_TARGET, plan, receipt, KERNEL_LOG).err(),
+            Some("receipt_evidence_mismatch")
+        );
+    }
+
+    for (path, value) in [
+        ("/shards/0/verification/target", json!(FIXED_TARGET)),
+        ("/shards/0/verification/modules/Aux", json!("changed helper")),
+        ("/shards/0/verification/solution", Value::Null),
+    ] {
+        let mut changed = plan.clone();
+        *changed.pointer_mut(path).unwrap() = value;
+        assert_eq!(
+            check(&run, registry, NAMED_TARGET, &changed, &receipt, KERNEL_LOG).err(),
+            Some("receipt_evidence_mismatch"),
+            "{path}"
+        );
+    }
+    for (path, value) in [
+        ("/receipt/verdict", json!("disproved")),
+        ("/comparison/permitted_axioms", json!(["propext"])),
+    ] {
+        let mut changed = receipt.clone();
+        *changed.pointer_mut(path).unwrap() = value;
+        assert_eq!(
+            check(&run, registry, NAMED_TARGET, &plan, &changed, KERNEL_LOG).err(),
+            Some("receipt_evidence_mismatch"),
+            "{path}"
+        );
+    }
+    assert_eq!(
+        check(&run, registry, NAMED_TARGET, &plan, &receipt, b"changed kernel log").err(),
+        Some("receipt_evidence_mismatch")
+    );
+    run.event = "pull_request".into();
+    assert_eq!(
+        check(&run, registry, NAMED_TARGET, &plan, &receipt, KERNEL_LOG).err(),
+        Some("receipt_identity_mismatch")
+    );
 }
 
 #[test]
@@ -2908,6 +2911,36 @@ async fn receipt_delivery(verdict: &str) {
     app.store.db.drop().await.unwrap();
 }
 
+fn named_answer_workflow_fixture() -> String {
+    // Template #133 generated these changes to the registered staged workflow.
+    // The production receipt reader checks the resulting bytes against its pinned digest.
+    let inline_build = concat!(
+        "          image=\"$RUNNER_TEMP/proof-image\"\n",
+        "          baseline=\"$image\"\n",
+        "          if [ -d \"$image/mathlib/environment\" ]; then baseline=\"$image/mathlib\"; fi\n",
+        "          docker build -f checker/sdk/proof-harness/templates/Dockerfile \\\n",
+        "            -t mathesis-proof-environment \"$baseline\"\n",
+        "          if [ \"$baseline\" != \"$image\" ]; then\n",
+        "            python3 checker/sdk/proof-harness/templates/paper/release_cache.py \"$image\"\n",
+        "            docker build -f checker/sdk/proof-harness/templates/paper/Dockerfile \\\n",
+        "              -t mathesis-proof-environment \"$image\"\n",
+        "          fi\n",
+    );
+    let prepare = concat!(
+        "bash checker/sdk/proof-harness/templates/paper/prepare-environment.sh ",
+        "checker/sdk/proof-harness \"$RUNNER_TEMP/proof-image\""
+    );
+    include_str!("fixtures/mathesis/staged-paper-proof.yml")
+        .replace(RECEIPT_INDEX_CHECKER, NAMED_ANSWER_CHECKER)
+        .replace("timeout-minutes: 50", "timeout-minutes: 360")
+        .replacen(
+            &format!("        run: |\n          set -euo pipefail\n{inline_build}"),
+            &format!("        run: {prepare}\n"),
+            1,
+        )
+        .replace(inline_build, &format!("          {prepare}\n"))
+}
+
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
 async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archive() {
@@ -2920,6 +2953,7 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
     const FIRST_HEAD: &str = "6666666666666666666666666666666666666666";
     const NEW_BASE: &str = "7777777777777777777777777777777777777777";
     let fixture = fork_fixture();
+    let named_fixture = named_answer_fixture(fixture.clone());
     let mut run = fixture["attempt"].clone();
     run["event"] = json!("pull_request_target");
     run["path"] = json!(PROOF_WORKFLOW);
@@ -2978,7 +3012,13 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
         "policy_upgrade_enable_updates",
         "proof_during_policy_upgrade",
         "first_proof_after_upgrade",
+        "named_answer",
+        "named_answer_wrong_workflow",
+        "named_answer_wrong_pull",
+        "named_answer_wrong_solution",
     ] {
+        let named = scenario.starts_with("named_answer");
+        let fixture = if named { &named_fixture } else { &fixture };
         let permission = match scenario {
             "write_update"
             | "write_revoked"
@@ -3028,7 +3068,9 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
         let mut identity = original_identity();
         identity["base"] = json!(base);
         identity["contributor_id"] = json!(contributor);
-        let checker = if site_review {
+        let checker = if named {
+            NAMED_ANSWER_CHECKER
+        } else if site_review {
             VERIFIED_FORK_CHECKER
         } else if base != BASE {
             provisioning::UPDATE_CHECKER
@@ -3036,10 +3078,13 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
             CHECKER
         };
         identity["harness_revision"] = json!(checker);
-        let bytes = if upgrade {
-            upgrade_archive(&fixture, identity)
+        let bytes = if named {
+            let (plan, receipt) = named_answer_documents(fixture, identity);
+            proof_zip(&plan, &receipt, KERNEL_LOG)
+        } else if upgrade {
+            upgrade_archive(fixture, identity)
         } else {
-            archive_with_identity(&fixture, "proved", b"original kernel result", identity)
+            archive_with_identity(fixture, "proved", KERNEL_LOG, identity)
         };
         let mut artifact = artifact_metadata(fixture["artifact"].clone(), &bytes);
         artifact["name"] = json!("paper-proof-4-1");
@@ -3055,12 +3100,14 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
         if scenario == "owner_failed_lean" {
             run["conclusion"] = json!("failure");
         }
+        let fork_repository = run["head_repository"]["id"].as_u64().unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}/", listener.local_addr().unwrap());
         let app = receipt_app(&receipt_settings(), &origin).await;
         let posts = Arc::new(AtomicUsize::new(0));
         let downloads = Arc::new(AtomicUsize::new(0));
         let stale = Arc::new(AtomicBool::new(false));
+        let named_landed = Arc::new(AtomicBool::new(false));
         let regenerated = Arc::new(AtomicBool::new(false));
         let closed = Arc::new(AtomicUsize::new(0));
         let provider_requests = Arc::new(AtomicUsize::new(0));
@@ -3068,6 +3115,7 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
             let provider_requests = provider_requests.clone();
             let closed = closed.clone();
             let (posts, downloads, stale) = (posts.clone(), downloads.clone(), stale.clone());
+            let named_landed = named_landed.clone();
             let regenerated = regenerated.clone();
             let (run, source, job, other_job, artifact, bytes, canonical, registry) = (
                 run.clone(), source.clone(), job.clone(), other_job.clone(), artifact.clone(),
@@ -3126,6 +3174,15 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
                     return Json(source).into_response();
                 }
                 assert_eq!(request.method(), "GET");
+                if named && path == format!("/repositories/{fork_repository}/contents/lean/proofs/{TARGET}/Solution.lean") {
+                    assert_eq!(query, Some(format!("ref={HEAD}")));
+                    assert_eq!(request.headers()["accept"], "application/vnd.github.raw+json");
+                    return if scenario == "named_answer_wrong_solution" {
+                        NAMED_SOLUTION.trim_end()
+                    } else {
+                        NAMED_SOLUTION
+                    }.into_response();
+                }
                 let prefix = format!("/repos/{SLUG}");
                 let relative = path.strip_prefix(&prefix)
                     .or_else(|| path.strip_prefix(&format!("/repositories/{REPOSITORY}")))
@@ -3133,7 +3190,8 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
                 let json = match relative {
                     "" => json!({"id":REPOSITORY,"full_name":SLUG,"default_branch":"main","private":false}),
                     "/branches/main" => json!({"name":"main","protected":true,
-                        "commit":{"sha":if stale.load(Ordering::Relaxed) && scenario == "stale_base" { FIRST_MERGE } else { base }}}),
+                        "commit":{"sha":if named_landed.load(Ordering::Relaxed)
+                            || stale.load(Ordering::Relaxed) && scenario == "stale_base" { FIRST_MERGE } else { base }}}),
                     "/activity" => {
                         assert_eq!(query.as_deref(), Some("ref=refs%2Fheads%2Fmain&direction=desc&per_page=100"));
                         json!([{"ref":MAIN_REF,"before":if base == NEW_BASE { FIRST_MERGE } else { TREE },"after":base,"timestamp":
@@ -3153,6 +3211,9 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
                     "/pulls/4" => {
                         let mut pull = canonical;
                         if closed.load(Ordering::Relaxed) > 0 { pull["state"] = json!("closed"); }
+                        if scenario == "named_answer_wrong_pull" {
+                            pull["user"]["id"] = json!(999);
+                        }
                         pull["merge_commit_sha"] = json!(current_merge);
                         if stale.load(Ordering::Relaxed)
                             && matches!(scenario, "stale_head" | "advanced_head")
@@ -3184,6 +3245,25 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
                     }
                     path if path == format!("/compare/{base}...{HEAD}") =>
                         json!({"base_commit":{"sha":base},"merge_base_commit":{"sha":if scenario == "wrong_ancestor" { LATER_HEAD } else { base }}}),
+                    path if named && path == format!("/compare/{BASE}...{FIRST_MERGE}") => {
+                        assert_eq!(query.as_deref(), Some("per_page=100&page=1"));
+                        json!({
+                            "merge_base_commit":{"sha":BASE},
+                            "total_commits":2,
+                            "commits":[
+                                {"sha":HEAD,"parents":[{"sha":BASE}]},
+                                {"sha":FIRST_MERGE,"parents":[{"sha":BASE},{"sha":HEAD}]}
+                            ]
+                        })
+                    }
+                    path if named && path == format!("/commits/{FIRST_MERGE}/pulls") => {
+                        assert_eq!(query.as_deref(), Some("per_page=100"));
+                        let mut merged = canonical;
+                        merged["state"] = json!("closed");
+                        merged["merged_at"] = json!("2026-12-01T23:50:00Z");
+                        merged["merge_commit_sha"] = json!(FIRST_MERGE);
+                        json!([merged])
+                    }
                     path if base == NEW_BASE && path == format!("/compare/{BASE}...{NEW_BASE}") => {
                         assert_eq!(query.as_deref(), Some("per_page=100&page=1"));
                         json!({
@@ -3242,6 +3322,9 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
                     path if path == format!("/contents/{PROOF_WORKFLOW}") => {
                         let revision = query.as_deref().and_then(|value| value.strip_prefix("ref="));
                         assert!(revision == Some(base) || upgrade && revision == Some(HEAD));
+                        if named && scenario != "named_answer_wrong_workflow" {
+                            return named_answer_workflow_fixture().into_response();
+                        }
                         if site_review {
                             let version = if revision == Some(HEAD) { SITE_REVIEW_CHECKER } else { checker };
                             return include_str!("fixtures/mathesis/review-paper-proof.yml").replace(SITE_REVIEW_CHECKER, version).into_response();
@@ -3261,7 +3344,7 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
                     }
                     path if path == format!("/contents/lean/targets/{TARGET}/Target.lean") => {
                         assert_eq!(query, Some(format!("ref={BASE}")));
-                        return FIXED_TARGET.into_response();
+                        return if named { NAMED_TARGET } else { FIXED_TARGET }.into_response();
                     }
                     "/contents/lean/targets.json" => {
                         if site_review {
@@ -3289,6 +3372,10 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
                     path if path == format!("/actions/runs/{RUN}/attempts/1") => run,
                     path if path == format!("/actions/runs/{RUN}/attempts/1/jobs") => {
                         let mut contribution = job;
+                        if named {
+                            contribution["steps"][0]["number"] = json!(18);
+                            contribution["steps"][1]["number"] = json!(16);
+                        }
                         if scenario == "maintenance" || upgrade {
                             contribution["steps"][1]["conclusion"] = json!("skipped");
                         }
@@ -3320,13 +3407,20 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
                 .await
                 .unwrap();
         });
+        let mut problem = registration_document();
+        if named {
+            let target = problem.get_document_mut("target").unwrap();
+            target.insert("digest", hash(NAMED_TARGET.as_bytes()));
+            target.insert("proofPath", format!("lean/proofs/{TARGET}/Solution.lean"));
+        }
+        let binding = Registration::read(&problem).unwrap();
         app.store
             .db
             .collection("proofProblems")
-            .insert_one(registration_document())
+            .insert_one(problem)
             .await
             .unwrap();
-        let key = doc! {"_id": attempt(&registration()).key()};
+        let key = doc! {"_id": attempt(&binding).key()};
         let inbox = app.store.proof_attempts().await.unwrap();
         if base != BASE || scenario == "unmerged_prior_proof" {
             let binding = registration();
@@ -3341,10 +3435,10 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
             let first_author = if first_upgrade_landed { "999" } else { "234" };
             let original = if first_upgrade_landed {
                 first_identity["contributor_id"] = json!(999);
-                upgrade_archive(&fixture, first_identity)
+                upgrade_archive(fixture, first_identity)
             } else {
                 archive_with_identity(
-                    &fixture,
+                    fixture,
                     "proved",
                     b"original kernel result",
                     first_identity,
@@ -3399,7 +3493,7 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
                 identity["pull_request"] = json!(5);
                 identity["contributor_id"] = json!(999);
                 identity["harness_revision"] = json!(UPDATE_CHECKER);
-                let bytes = upgrade_archive(&fixture, identity);
+                let bytes = upgrade_archive(fixture, identity);
                 evidence.insert("artifactDigest", format!("sha256:{}", hash(&bytes)));
                 data.insert(
                     "archive",
@@ -3461,6 +3555,23 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
             );
         }
         match scenario {
+            "named_answer_wrong_workflow"
+            | "named_answer_wrong_pull"
+            | "named_answer_wrong_solution" => {
+                let reason = match scenario {
+                    "named_answer_wrong_workflow" => "topic_workflow_pin_mismatch",
+                    "named_answer_wrong_pull" => "canonical_pull_request_mismatch",
+                    _ => "solution_binding_mismatch",
+                };
+                assert_eq!(initial.get_str("receiptStatus").unwrap(), "unverified");
+                assert_eq!(initial.get_str("receiptReason").unwrap(), reason);
+                assert!(!initial.contains_key("verifiedReceipt"));
+                assert_eq!(posts.load(Ordering::Relaxed), 0);
+                let history =
+                    receipt_json(&app, &format!("/api/v1/problems/{PROBLEM_ID}/proofs")).await;
+                assert_eq!(history["status"], "unproved");
+                assert_eq!(history["proofs"], json!([]));
+            }
             "maintenance" | "owner_failed_lean" | "late_activity" => {
                 let reason = match scenario {
                     "maintenance" => "stock_proof_step_not_successful",
@@ -3632,6 +3743,56 @@ async fn stock_receipts_publish_only_the_current_candidate_and_retry_from_archiv
                     history["proofs"].as_array().unwrap().len(),
                     usize::from(!upgrade)
                 );
+                if named {
+                    let archived = initial.get_document("verifiedReceipt").unwrap();
+                    assert_eq!(
+                        &archived.get_binary_generic("archive").unwrap()[..],
+                        bytes.as_slice()
+                    );
+                    let citation = archived.get_document("citation").unwrap();
+                    let evidence = citation.get_document("receiptEvidence").unwrap();
+                    assert_eq!(
+                        evidence.get_str("checkerRevision").unwrap(),
+                        NAMED_ANSWER_CHECKER
+                    );
+                    assert_eq!(evidence.get_str("workflowRevision").unwrap(), BASE);
+                    assert_eq!(
+                        evidence.get_str("kernelLogSha256").unwrap(),
+                        hash(KERNEL_LOG)
+                    );
+                    let topic = citation.get_document("topicProof").unwrap();
+                    assert_eq!(
+                        topic.get_str("headRepository").unwrap(),
+                        fork_repository.to_string()
+                    );
+
+                    let proof = &history["proofs"][0];
+                    assert_eq!(
+                        proof["proofUrl"],
+                        format!("https://github.com/{SLUG}/commit/{HEAD}")
+                    );
+                    assert_eq!(proof["pullRequestNumber"], "4");
+                    assert_eq!(proof["author"]["githubId"], "234");
+                    assert_eq!(
+                        proof["runUrl"],
+                        format!("https://github.com/{SLUG}/actions/runs/{RUN}/attempts/1")
+                    );
+
+                    let detail_path = format!("/api/v1/problems/{PROBLEM_ID}");
+                    let before = receipt_json(&app, &detail_path).await;
+                    assert!(before["acceptedSolution"].is_null());
+                    named_landed.store(true, Ordering::Relaxed);
+                    recover_accepted_solutions(&app).await.unwrap();
+                    let landed = receipt_json(&app, &detail_path).await;
+                    let accepted = &landed["acceptedSolution"];
+                    assert_eq!(accepted["githubId"], "234");
+                    assert_eq!(accepted["pullRequestNumber"], "4");
+                    assert_eq!(
+                        accepted["mergeUrl"],
+                        format!("https://github.com/{SLUG}/commit/{FIRST_MERGE}")
+                    );
+                    assert_eq!(landed["inscription"]["proofSha"], HEAD);
+                }
             }
         }
         if permission.is_some() || matches!(scenario, "owner_update" | "unmerged_prior_proof") {
