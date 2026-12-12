@@ -184,6 +184,12 @@ async fn honors_http_boundaries_and_discovery() {
     assert_eq!(operation["operationId"], "readMyAccountHonors");
     assert_eq!(operation["security"], json!([{"BrowserSession":[]}]));
     assert!(nyx["paths"].get(HONORS).is_none());
+    let work_response = full["paths"]["/api/v1/paper-works/{id}"]["get"]["responses"]["200"]
+        ["description"]
+        .as_str()
+        .unwrap();
+    assert!(work_response.contains("topology"));
+    assert!(work_response.contains("edgeCounts"));
     for schema in [
         "PublicContributorProfile",
         "ContributorWork",

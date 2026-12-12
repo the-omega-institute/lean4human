@@ -304,7 +304,7 @@ fn topology(row: &Document) -> Result<Value> {
 
 #[utoipa::path(get,path="/api/v1/paper-works",operation_id="listPaperWorks",
 params(("q"=Option<String>, Query),("locale"=Option<String>, Query),("cursor"=Option<String>, Query)),
-responses((status=200,description="Public works grouped by bibliographic identity. Returns works, total and nextCursor. Counts use distinct ready problem IDs and current public rounds.")))]
+responses((status=200,description="Public works grouped by bibliographic identity. Returns works, total and nextCursor. Counts use distinct ready problem IDs and current public rounds. Each work includes edgeCounts for create, local, external and derived receipts from its latest charted public round.")))]
 // verus-boundary c57d96e41c8ba6c17d5730deb830fe9d50bfc1ecb38332baef98b44fdca099a3 Decodes public search parameters, executes the work aggregation and serializes its bounded page and total.
 pub(super) async fn list(
     State(app): State<App>,
@@ -343,7 +343,7 @@ pub(super) async fn list(
 
 #[utoipa::path(get,path="/api/v1/paper-works/{id}",operation_id="readPaperWork",
 params(("id"=String,Path),("locale"=Option<String>,Query),("status"=Option<String>,Query),("problemCursor"=Option<String>,Query),("roundCursor"=Option<String>,Query)),
-responses((status=200,description="A public work with independently pageable ready problems and submission rounds, located citations and current proof status."),(status=404,description="No visible source for this work.")))]
+responses((status=200,description="A public work with independently pageable ready problems and submission rounds, located citations and current proof status. Includes edgeCounts on the work and an optional topology with up to 200 edges from its latest charted public round."),(status=404,description="No visible source for this work.")))]
 // verus-boundary 1e198dfea2a854181d1bea38ef49d02b06f9cbe1fb4365cce98867b3d57a10f0 Decodes the public work ID and filters, then serializes the work with independent problem and round cursors.
 pub(super) async fn read(
     State(app): State<App>,
