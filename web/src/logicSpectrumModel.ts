@@ -1,14 +1,10 @@
 import type { GraphKind } from './knowledgeEdges.ts'
 import type { Locale } from './locale.ts'
+import { isActiveSubject, realmSubjects, type TagOption } from './problems.ts'
 
 export type AssayVerdictMode = 'proved' | 'disproved' | 'rejected'
 export type LogicEdgeKind = GraphKind
-export type LogicDomainKey =
-  | 'mathematics'
-  | 'algorithms-complexity'
-  | 'distributed-systems'
-  | 'cryptography-security'
-  | 'game-theory-mechanism'
+export type LogicDomainKey = keyof typeof realmSubjects
 
 type Point = Readonly<{ x: number; y: number }>
 type NodeId = 'work' | LogicEdgeKind
@@ -62,6 +58,7 @@ type DomainCopy = Readonly<{
   nodeLabels: NodeLabels
 }>
 type Specimen = Readonly<{
+  sources: readonly string[]
   proved: LeanExample
   disproved: LeanExample
   en: DomainCopy
@@ -71,166 +68,217 @@ type Specimen = Readonly<{
 // Each verdict shows a frozen variant of the claim. The rejected submission reuses
 // the proved target byte for byte while leaving its proof unfinished.
 const specimens = {
-  mathematics: {
+  'quantum-physics': {
+    sources: ['L4H-20261212-020925-6A24-LocalUnitaryEquivalenceToTheGeneralizedBellBasis',
+      'L4H-20261212-090805-9AA0-ChoiTraceCriterionForMatchedFiniteInstruments'],
     proved: {
-      targetLean: 'def Target : Prop := ∀ n : Nat, (n + n) % 2 = 0',
-      proofLean: 'theorem assay : Target := by\n  intro n\n  omega',
+      targetLean: `def Target : Prop :=
+  ∀ a b c d : Int,
+    ¬ (a*c = 1 ∧ a*d = 0 ∧
+       b*c = 0 ∧ b*d = 1)`,
+      proofLean: `theorem assay : Target := by
+  rintro a b c d ⟨hac, had, _, hbd⟩
+  have h : a*c*(b*d) = a*d*(b*c) := by
+    ac_rfl
+  rw [hac, hbd, had] at h
+  omega`,
     },
     disproved: {
-      targetLean: 'def Target : Prop := ∀ n : Nat, (n + n + 1) % 2 = 0',
-      proofLean: 'theorem assay : ¬ Target := by\n  intro h\n  exact (by decide : (0 + 0 + 1 : Nat) % 2 ≠ 0) (h 0)',
+      targetLean: `def Target : Prop :=
+  ∀ a b c d : Int,
+    ¬ (a*c = 1 ∧ a*d = 1 ∧
+       b*c = 1 ∧ b*d = 1)`,
+      proofLean: `theorem assay : ¬ Target := by
+  intro h
+  exact h 1 1 1 1 ⟨rfl, rfl, rfl, rfl⟩`,
     },
     en: {
-      title: 'Mathematics',
-      sourceKind: 'Textbook lemma',
-      informalClaim: 'Adding two copies of the same natural number gives an even number.',
-      blindSpot: 'An offset of one changes the parity. The statement must fix exactly which terms are added.',
-      proved: 'Lean proved that the sum leaves remainder 0 for every natural number.',
-      disproved: 'Lean proved the negation of the offset variant. At n = 0 the sum is 1, with remainder 1.',
-      nodeLabels: { work: 'Parity lemma', create: 'Even double', local: 'Remainder', external: 'Division lemma', derived: 'Odd successor' },
+      title: 'Quantum Physics & Quantum Information',
+      sourceKind: 'Bell states',
+      informalClaim: 'Can two independent qubits produce the Bell amplitudes (1, 0, 0, 1)?',
+      blindSpot: 'Superposition alone cannot tell us. In this unnormalized integer model, a product has amplitudes (ac, ad, bc, bd). Its diagonal products agree.',
+      proved: 'The Bell array has diagonal products 1 and 0. No integer factors can produce it.',
+      disproved: 'Four ones factor with a = b = c = d = 1. After normalization this is the separable state |+⟩ ⊗ |+⟩.',
+      nodeLabels: { work: 'Quantum states', create: 'Entanglement criterion', local: 'Bell nonlocality', external: 'Tensor products', derived: 'Separability test' },
     },
     zh: {
-      title: '数学',
-      sourceKind: '教材引理',
-      informalClaim: '把同一个自然数加两次，得到偶数。',
-      blindSpot: '多加 1 就会改变奇偶性。命题需要写清实际相加的项。',
-      proved: 'Lean 已证明，对每个自然数，两倍数除以 2 的余数都是 0。',
-      disproved: 'Lean 已证明加 1 版本的否定。取 n = 0，和为 1，余数为 1。',
-      nodeLabels: { work: '奇偶性引理', create: '偶数倍和', local: '余数', external: '除法引理', derived: '奇数后继' },
+      title: '量子物理与量子信息',
+      sourceKind: 'Bell 态',
+      informalClaim: '两个独立的量子比特能组成振幅为 (1, 0, 0, 1) 的 Bell 态吗？',
+      blindSpot: '仅凭叠加看不出纠缠。在这个未归一化的整数模型中，乘积态的振幅为 (ac, ad, bc, bd)，两条对角线上的乘积必然相等。',
+      proved: 'Bell 态的两条对角线乘积分别为 1 和 0，因此不存在这样的整数分解。',
+      disproved: '四个振幅全为 1 时，取 a = b = c = d = 1 即可分解。归一化后得到可分态 |+⟩ ⊗ |+⟩。',
+      nodeLabels: { work: '量子态文献', create: '纠缠判据', local: 'Bell 非局域性', external: '张量积与算子', derived: '可分态推论' },
     },
   },
-  'algorithms-complexity': {
+  'number-theory': {
+    sources: ['L4H-20261212-063052-92FE-ReciprocalSigmaPositiveThresholdCommonMinimum'],
     proved: {
-      targetLean: 'def candidate (left right : Nat) : Nat := min left right\n\ndef Target : Prop :=\n  ∀ left right : Nat, candidate left right ≤ left ∧ candidate left right ≤ right',
-      proofLean: 'theorem assay : Target := by\n  intro left right\n  exact ⟨Nat.min_le_left left right, Nat.min_le_right left right⟩',
+      targetLean: `def Target : Prop :=
+  ∀ k : Nat,
+    ((2*k+1)*(2*k+1) - 1) % 8 = 0`,
+      proofLean: `theorem assay : Target := by
+  intro k
+  induction k with
+  | zero => decide
+  | succ k ih =>
+    simp only [Nat.mul_add, Nat.add_mul,
+      Nat.mul_one, Nat.one_mul] at *
+    omega`,
     },
     disproved: {
-      targetLean: 'def candidate (left _right : Nat) : Nat := left\n\ndef Target : Prop :=\n  ∀ left right : Nat, candidate left right ≤ left ∧ candidate left right ≤ right',
-      proofLean: 'theorem assay : ¬ Target := by\n  intro h\n  exact (by decide : ¬ candidate 2 1 ≤ 1) (h 2 1).2',
+      targetLean: `def Target : Prop :=
+  ∀ n : Nat, n*n % 8 = 1 →
+    1 < n ∧ ∀ a b : Nat, n = a*b →
+      a = 1 ∨ b = 1`,
+      proofLean: `theorem assay : ¬ Target := by
+  intro h
+  have factor := (h 9 rfl).2 3 3 rfl
+  omega`,
     },
     en: {
-      title: 'Algorithms & Program Specs',
-      sourceKind: 'Program specification',
-      informalClaim: 'The routine returns a value no greater than either input.',
-      blindSpot: 'Examples with the smaller input first can miss an implementation that always returns the first input.',
-      proved: 'Lean proved both bounds for the implementation that returns the minimum.',
-      disproved: 'Lean proved the negation for the first-input implementation. On inputs 2 and 1 it returns 2, above 1.',
-      nodeLabels: { work: 'Minimum spec', create: 'Both bounds', local: 'Input order', external: 'Minimum lemma', derived: 'First-input bound' },
+      title: 'Number Theory & Arithmetic',
+      sourceKind: 'Quadratic residues',
+      informalClaim: 'Every odd natural number has square congruent to 1 modulo 8. Can this detect primes?',
+      blindSpot: 'A remainder captures just part of the arithmetic. Primality requires ruling out every nontrivial factorization.',
+      proved: 'Successive odd squares differ by 8(k + 1). Starting at 1, the remainder stays 1.',
+      disproved: '9² = 81 leaves remainder 1, yet 9 = 3 × 3 is composite.',
+      nodeLabels: { work: 'Divisor sums', create: 'Odd squares', local: 'Congruences', external: 'Modular arithmetic', derived: 'Residue test' },
     },
     zh: {
-      title: '算法与程序规约',
-      sourceKind: '程序规约',
-      informalClaim: '程序返回的值不大于任何一个输入。',
-      blindSpot: '若样例总把较小值放在前面，固定返回首个输入的实现也能通过样例。',
-      proved: 'Lean 已证明，返回最小值的实现满足两个上界。',
-      disproved: 'Lean 已证明固定返回首个输入的实现违反规约。输入 2 和 1 时返回 2，大于 1。',
-      nodeLabels: { work: '最小值规约', create: '两个上界', local: '输入次序', external: '最小值引理', derived: '首输入上界' },
+      title: '数论与算术结构',
+      sourceKind: '二次剩余',
+      informalClaim: '奇数的平方除以 8 都余 1。凭这个余数能判定素数吗？',
+      blindSpot: '同余只保留部分算术信息。要判定一个大于 1 的自然数为素数，还得排除所有非平凡分解。',
+      proved: '相邻奇数的平方相差 8(k + 1)。从 1 开始归纳，余数始终为 1。',
+      disproved: '9² = 81 除以 8 余 1，但 9 = 3 × 3 是合数。',
+      nodeLabels: { work: '约数和文献', create: '奇数平方', local: '同余关系', external: '模运算引理', derived: '余数判据' },
     },
   },
-  'distributed-systems': {
+  'mathematical-physics': {
+    sources: ['L4H-20261212-041632-8C6E-EvninFiniteBosonicSectorLargestEigenvalue'],
     proved: {
-      targetLean: `abbrev Overlap (a b c d : Fin 3) : Prop :=
-  ∃ voter : Fin 3, (voter = a ∨ voter = b) ∧ (voter = c ∨ voter = d)
-
-def Target : Prop :=
-  ∀ (a b c d : Fin 3), a ≠ b → c ≠ d → Overlap a b c d`,
-      proofLean: 'theorem assay : Target := by\n  unfold Target\n  decide',
+      targetLean: `def Target : Prop :=
+  ∀ n₀ n₁ n₂ N M : Nat,
+    n₀ + n₁ + n₂ = N →
+    n₁ + 2*n₂ = M →
+    M ≤ 2*N ∧ (M - n₁) % 2 = 0`,
+      proofLean: `theorem assay : Target := by
+  intro n₀ n₁ n₂ N M particles momentum
+  omega`,
     },
     disproved: {
-      targetLean: `abbrev Overlap (a b c d : Fin 4) : Prop :=
-  ∃ voter : Fin 4, (voter = a ∨ voter = b) ∧ (voter = c ∨ voter = d)
-
-def Target : Prop :=
-  ∀ (a b c d : Fin 4), a ≠ b → c ≠ d → Overlap a b c d`,
-      proofLean: 'theorem assay : ¬ Target := by\n  intro h\n  exact (by decide : ¬ Overlap 0 1 2 3) (h 0 1 2 3 (by decide) (by decide))',
+      targetLean: `def Target : Prop :=
+  ∀ a b c x y z : Nat,
+    a + b + c = x + y + z →
+    b + 2*c = y + 2*z →
+    a = x ∧ b = y ∧ c = z`,
+      proofLean: `theorem assay : ¬ Target := by
+  intro h
+  have same := h 1 0 1 0 2 0 rfl rfl
+  omega`,
     },
     en: {
-      title: 'Distributed Consensus Protocols',
-      sourceKind: 'Protocol specification',
-      informalClaim: 'Any two groups that can approve a decision share at least one voter.',
-      blindSpot: 'The guarantee depends on both the voting threshold and the size of the electorate.',
-      proved: 'Lean checked all pairs of distinct voters in a three-voter system and proved every pair of groups overlaps.',
-      disproved: 'With four voters, Lean verified that the groups {0, 1} and {2, 3} have no voter in common.',
-      nodeLabels: { work: 'Quorum rule', create: 'Shared voter', local: 'Voter count', external: 'Set intersection', derived: 'Overlapping approvals' },
+      title: 'Mathematical & Statistical Physics',
+      sourceKind: 'Bosonic sectors',
+      informalClaim: 'How much does fixing particle number N and momentum M tell us about a bosonic state?',
+      blindSpot: 'Each particle occupies a mode of momentum 0, 1 or 2. A bound on the sector can leave several occupation patterns possible.',
+      proved: 'M ≤ 2N, with equality when every particle occupies mode 2. M and n₁ have the same parity.',
+      disproved: 'Both (1, 0, 1) and (0, 2, 0) have N = M = 2. The two conserved quantities leave a choice.',
+      nodeLabels: { work: 'Boson spectra', create: 'Momentum bound', local: 'Conserved modes', external: 'Integer parity', derived: 'Sector parity' },
     },
     zh: {
-      title: '分布式共识协议',
-      sourceKind: '协议规约',
-      informalClaim: '任意两组有权批准决议的投票者至少有一名共同成员。',
-      blindSpot: '这项保证同时取决于批准门槛和投票者总数。',
-      proved: 'Lean 已检查三投票者系统中的全部二人小组，证明任意两组都有交集。',
-      disproved: '共有四名投票者时，Lean 验证了小组 {0, 1} 与 {2, 3} 没有共同成员。',
-      nodeLabels: { work: '法定人数规则', create: '共同投票者', local: '投票者人数', external: '集合交集', derived: '批准小组相交' },
+      title: '数学物理与统计力学',
+      sourceKind: '玻色子扇区',
+      informalClaim: '固定粒子数 N 与总动量 M，能确定玻色子的占据态吗？',
+      blindSpot: '三个模式的单粒子动量分别为 0、1、2。守恒量限定了扇区，同一扇区仍可能容纳不同的占据态。',
+      proved: 'M ≤ 2N，全部粒子占据模式 2 时取等号。M 与 n₁ 同奇偶。',
+      disproved: '(1, 0, 1) 与 (0, 2, 0) 都满足 N = M = 2。两条守恒律无法唯一确定占据态。',
+      nodeLabels: { work: '玻色谱文献', create: '动量上界', local: '守恒量', external: '整数奇偶性', derived: '扇区奇偶约束' },
     },
   },
-  'cryptography-security': {
+  'combinatorics-algebra': {
+    sources: ['L4H-20261212-065236-93CE-DesarguesDegreeFiveCayleyHostObstruction'],
     proved: {
-      targetLean: `def maskBit (bit mask : Bool) : Bool := bit != mask
-
-def Target : Prop :=
-  ∀ bit mask : Bool, maskBit (maskBit bit mask) mask = bit`,
-      proofLean: 'theorem assay : Target := by\n  unfold Target\n  decide',
+      targetLean: `def Target : Prop :=
+  ∀ v d edges : Nat,
+    2 * edges = v * d → (v * d) % 2 = 0`,
+      proofLean: `theorem assay : Target := by
+  intro v d edges handshake
+  omega`,
     },
     disproved: {
-      targetLean: `def maskBit (bit mask : Bool) : Bool := bit != mask
-
-def Target : Prop :=
-  ∀ bit first second : Bool, maskBit (maskBit bit first) second = bit`,
-      proofLean: 'theorem assay : ¬ Target := by\n  intro h\n  exact (by decide : maskBit (maskBit false true) false ≠ false) (h false true false)',
+      targetLean: `def Target : Prop :=
+  ∃ edges : Nat, 2 * edges = 15 * 5`,
+      proofLean: `theorem assay : ¬ Target := by
+  rintro ⟨edges, handshake⟩
+  omega`,
     },
     en: {
-      title: 'Cryptography & Security Reductions',
-      sourceKind: 'Cryptographic specification',
-      informalClaim: 'Applying the same XOR mask a second time recovers the original bit.',
-      blindSpot: 'Recovery requires matching masks. The claim covers recovery of one bit and makes no claim about secrecy.',
-      proved: 'Lean checked every bit and mask combination and proved exact recovery with the same mask.',
-      disproved: 'With input 0 and masks 1 then 0, the output is 1. Lean verified this counterexample.',
-      nodeLabels: { work: 'Bit masking', create: 'Bit recovery', local: 'Matching masks', external: 'XOR identities', derived: 'Two-step recovery' },
+      title: 'Combinatorics, Graphs & Symmetry',
+      sourceKind: 'Regular graphs',
+      informalClaim: 'Can a graph on 15 vertices have exactly five neighbours at every vertex?',
+      blindSpot: 'Each edge contributes twice to the degree sum. Even a highly symmetric Cayley graph must satisfy this counting law.',
+      proved: 'The handshake equation forces vd to be even. At least one of the vertex count and the degree is even.',
+      disproved: 'A degree sum of 75 would require 37½ edges. No natural number satisfies the equation.',
+      nodeLabels: { work: 'Cayley hosts', create: 'Degree parity', local: 'Regular graphs', external: 'Handshake lemma', derived: 'Odd order bound' },
     },
     zh: {
-      title: '密码学与安全归约',
-      sourceKind: '密码算法规约',
-      informalClaim: '对一个比特再应用一次相同的异或掩码，可以恢复原值。',
-      blindSpot: '恢复取决于两次掩码一致。命题只保证单个比特的恢复。',
-      proved: 'Lean 已检查比特和掩码的全部组合，证明同一掩码能准确恢复原值。',
-      disproved: '输入为 0，先用掩码 1，再用掩码 0，输出是 1。Lean 已验证这个反例。',
-      nodeLabels: { work: '比特掩码', create: '比特恢复', local: '掩码一致', external: '异或恒等式', derived: '两步恢复' },
+      title: '组合、图论与代数对称',
+      sourceKind: '正则图',
+      informalClaim: '一个有 15 个顶点的图，能让每个顶点恰好有 5 个邻点吗？',
+      blindSpot: '每条边在度数之和中恰好计两次。即使是高度对称的凯莱图，也必须满足这条计数规律。',
+      proved: '由握手等式可知 vd 为偶数。顶点数和度数中至少有一个是偶数。',
+      disproved: '度数之和为 75 就需要 37.5 条边，没有自然数能满足这个等式。',
+      nodeLabels: { work: '凯莱宿主图', create: '度数奇偶性', local: '正则图', external: '握手引理', derived: '奇数阶限制' },
     },
   },
-  'game-theory-mechanism': {
+  'analysis-information': {
+    sources: ['L4H-20261212-023728-6AF4-BalancedEndpointsMinimizeConfigurationalEntropy'],
     proved: {
-      targetLean: `def utility (value bid other : Int) : Int :=
-  if other ≤ bid then value - other else 0
-
-def Target : Prop :=
-  ∀ value bid other : Int, utility value bid other ≤ utility value value other`,
-      proofLean: 'theorem assay : Target := by\n  intro value bid other\n  unfold utility\n  split <;> split <;> omega',
+      targetLean: `def Target : Prop :=
+  ∀ a b s : Int, a + b = s →
+    s*s ≤ 2*(a*a + b*b)`,
+      proofLean: `theorem assay : Target := by
+  intro a b s h
+  subst s
+  have sq : 0 ≤ (a-b)*(a-b) := by
+    by_cases t : 0 ≤ a-b
+    · exact Int.mul_nonneg t t
+    · exact Int.mul_nonneg_of_nonpos_of_nonpos
+        (by omega) (by omega)
+  rw [Int.sub_mul, Int.mul_sub,
+    Int.mul_sub, Int.mul_comm b a] at sq
+  rw [Int.add_mul, Int.mul_add,
+    Int.mul_add, Int.mul_comm b a]
+  omega`,
     },
     disproved: {
-      targetLean: `def utility (value bid other : Int) : Int :=
-  if other ≤ bid then value - bid else 0
-
-def Target : Prop :=
-  ∀ value bid other : Int, utility value bid other ≤ utility value value other`,
-      proofLean: 'theorem assay : ¬ Target := by\n  intro h\n  exact (by decide : ¬ utility 5 4 3 ≤ utility 5 5 3) (h 5 4 3)',
+      targetLean: `def Target : Prop :=
+  ∀ a b s : Int, a + b = s →
+    2*(a*a + b*b) ≤ s*s`,
+      proofLean: `theorem assay : ¬ Target := by
+  intro h
+  have bound := h (-1) 3 2 rfl
+  omega`,
     },
     en: {
-      title: 'Game Mechanisms & Scientific Axioms',
-      sourceKind: 'Auction rule',
-      informalClaim: 'Bidding your true value gives at least as much payoff as any other bid in this auction.',
-      blindSpot: 'The claim depends on how the winner pays and how ties are resolved. Here a tie wins and a loss pays zero.',
-      proved: 'Lean proved the payoff bound when the winner pays the other bid.',
-      disproved: 'When the winner pays their own bid, with value 5 and opposing bid 3, bidding 4 pays off 1 while bidding 5 pays off 0. Lean verified the counterexample.',
-      nodeLabels: { work: 'Auction rule', create: 'Truthful bid', local: 'Tie rule', external: 'Utility order', derived: 'No gain from deviation' },
+      title: 'Analysis, Geometry & Information',
+      sourceKind: 'Collision energy',
+      informalClaim: 'With a fixed total weight, how small can the sum of two squares be?',
+      blindSpot: 'Equal weights minimize collision energy. For probabilities this maximizes Rényi-2 entropy. The quadratic bound also covers signed integers.',
+      proved: 'The gap is (a − b)². It vanishes exactly when a = b.',
+      disproved: 'Reversing the bound fails for a = −1 and b = 3. The proposed inequality would require 20 ≤ 4.',
+      nodeLabels: { work: 'Entropy study', create: 'Convex bound', local: 'Collision energy', external: 'Nonnegative squares', derived: 'Balanced weights' },
     },
     zh: {
-      title: '博弈机制与科学公理',
-      sourceKind: '拍卖规则',
-      informalClaim: '在这种拍卖中，按真实估值出价的收益至少与其他出价一样高。',
-      blindSpot: '结论取决于赢家怎么付款、平局怎么判。这里平局算赢，落败收益为 0。',
-      proved: '赢家按对手出价付款时，Lean 已证明其他出价的收益至多等于如实出价的收益。',
-      disproved: '赢家按自己出价付款时，估值为 5，对手出价为 3。出价 4 的收益为 1，如实出价的收益为 0。Lean 已验证这个反例。',
-      nodeLabels: { work: '拍卖规则', create: '如实出价', local: '平局规则', external: '收益比较', derived: '偏离无收益' },
+      title: '分析、几何与熵信息',
+      sourceKind: '碰撞能量',
+      informalClaim: '总权重固定时，两个权重的平方和最小能到多少？',
+      blindSpot: '权重均分时碰撞能量最小。对概率分布，这意味着二阶 Rényi 熵最大。平方和下界也适用于带符号的整数。',
+      proved: '右边减去左边恰好是 (a − b)²。仅当 a = b 时取等号。',
+      disproved: '反向不等式在 a = −1、b = 3 时变为 20 ≤ 4，反例成立。',
+      nodeLabels: { work: '构型熵文献', create: '凸性下界', local: '碰撞能量', external: '平方非负性', derived: '权重均分' },
     },
   },
 } satisfies Record<LogicDomainKey, Specimen>
@@ -240,7 +288,7 @@ const domainKeys = Object.keys(specimens) as LogicDomainKey[]
 export type LogicAssayReceipt = LeanExample & Readonly<{ verdict: AssayVerdictMode; receipt: string }>
 export type LogicSpectrumDomain = Pick<DomainCopy, 'title' | 'sourceKind' | 'informalClaim' | 'blindSpot'> & Readonly<{
   key: LogicDomainKey
-  subjectKey: LogicDomainKey
+  sources: readonly string[]
   assays: Readonly<Record<AssayVerdictMode, LogicAssayReceipt>>
   graph: ReturnType<typeof layoutLogicSpectrum>
 }>
@@ -249,7 +297,7 @@ function localizedDomain(key: LogicDomainKey, language: 'en' | 'zh'): LogicSpect
   const { proved, disproved, [language]: copy } = specimens[key]
   return {
     key,
-    subjectKey: key,
+    sources: specimens[key].sources,
     title: copy.title,
     sourceKind: copy.sourceKind,
     informalClaim: copy.informalClaim,
@@ -273,6 +321,14 @@ function localizedDomain(key: LogicDomainKey, language: 'en' | 'zh'): LogicSpect
 export function getLogicSpectrumDomains(locale: Locale): readonly LogicSpectrumDomain[] {
   const language = locale === 'zh' ? 'zh' : 'en'
   return domainKeys.map(key => localizedDomain(key, language))
+}
+
+export function selectPopulatedRealms(locale: Locale, tags: readonly TagOption[]) {
+  const active = new Map(tags.filter(isActiveSubject).map(tag => [tag.key, tag]))
+  return getLogicSpectrumDomains(locale).flatMap(domain => {
+    const subjects = realmSubjects[domain.key].flatMap(key => active.get(key) ?? [])
+    return subjects.length ? [{ ...domain, subjects, primary: subjects[0] }] : []
+  })
 }
 
 export function nextDomainIndex(current: number, key: string, total: number): number | null {

@@ -1,4 +1,4 @@
-import { Suspense, useEffect, useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { ComponentType } from 'react'
 import {
   ArrowRight, Award, Ban, CornerDownRight, EyeOff, FilePlus, FileSearch, Fingerprint, Gavel, Library, Link2, ListChecks,
@@ -9,7 +9,7 @@ import { InscriptionPlate } from './DiscoveryInscription'
 import { EdgeBreakdown } from './EdgeBreakdown'
 import { shownEdges } from './knowledgeEdges'
 import type { EdgeCounts } from './papers'
-import { LedgerTelemetry, LogicSpectrumAtlas } from './HomePage'
+import { FrontierAtlas, LedgerTelemetry, useFrontierTags } from './HomePage'
 import { MathObservatory3D } from './MathObservatory3D'
 import { pageHref } from './locale'
 import type { Locale } from './locale'
@@ -271,6 +271,7 @@ function CommunityRoles({ locale }: { locale: Locale }) {
 
 export function StoryPage({ locale }: { locale: Locale }) {
   const copy = messages(locale, 'story')
+  const frontier = useFrontierTags(locale)
   const tenets = [
     { name: copy.tenetChart, text: copy.tenetChartText },
     { name: copy.tenetAssay, text: copy.tenetAssayText },
@@ -318,9 +319,7 @@ export function StoryPage({ locale }: { locale: Locale }) {
       <p className="story-signoff">{copy.manifestoClose}</p>
     </section>
 
-    <Suspense fallback={<div className="logic-atlas-skeleton" aria-hidden="true" />}>
-      <LogicSpectrumAtlas locale={locale} surface="story" />
-    </Suspense>
+    <FrontierAtlas locale={locale} surface="story" frontier={frontier} />
     <FourActs locale={locale} />
     <CommunityRoles locale={locale} />
 

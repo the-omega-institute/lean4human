@@ -12,18 +12,22 @@ function catalog(locale: string, file: string): Record<string, string> {
   return JSON.parse(readFileSync(new URL('./messages/' + locale + '/' + file, import.meta.url), 'utf8'))
 }
 
-test('formal logic catalogs have matching keys and placeholders in both languages', () => {
+test('logical space catalogs have matching keys and placeholders in both languages', () => {
   const slots = (value: string) => (value.match(/\{[\w-]+\}/g) ?? []).sort()
   for (const file of ['home.json', 'story.json', 'problems.json', 'papers.json', 'leaderboard.json']) {
     const en = catalog('en', file)
     const zh = catalog('zh', file)
     assert.deepEqual(Object.keys(zh).sort(), Object.keys(en).sort(), file)
-    for (const key of Object.keys(en)) assert.deepEqual(slots(zh[key]), slots(en[key]), file + ':' + key)
+    for (const key of Object.keys(en)) {
+      assert.ok(en[key].trim() && zh[key].trim(), file + ':' + key)
+      assert.deepEqual(slots(zh[key]), slots(en[key]), file + ':' + key)
+    }
   }
 })
 
 test('public messages avoid stock contrasts and promotional clichés', () => {
   const banned = /不是[^。！？]*而是|赋能|革命性|颠覆|\b(?:world-class|revolutionary)\b|\bnot\b[^.!?]*,\s*but\b|\bit['’]s not\b[^.!?]*,\s*it['’]s\b/i
+  assert.doesNotMatch(readFileSync(new URL('../index.html', import.meta.url), 'utf8'), banned)
   for (const locale of ['zh', 'en']) {
     for (const file of readdirSync(new URL('./messages/' + locale, import.meta.url))) {
       if (!file.endsWith('.json')) continue
@@ -32,6 +36,33 @@ test('public messages avoid stock contrasts and promotional clichés', () => {
       }
     }
   }
+})
+
+test('the graph distinguishes mathematical and physical claims from experimental evidence', () => {
+  for (const [locale, space, quantum, physics, evidence] of [
+    ['en', 'logical space', 'quantum information', 'statistical mechanics', 'experiments'],
+    ['zh', '逻辑空间', '量子信息', '统计力学', '实验'],
+  ]) {
+    const home = catalog(locale, 'home.json')
+    const story = catalog(locale, 'story.json')
+    for (const heading of [home.eyebrow, home.frontierTitle, home.frontierAria, home.atlasTitle, story.eyebrow]) {
+      assert.ok(heading.toLowerCase().includes(space), heading)
+    }
+    for (const term of [quantum, physics, 'Target.lean', '¬P']) assert.ok(home.intro.includes(term), term)
+    assert.ok(story.holdsKernelText.toLowerCase().includes(evidence))
+    assert.ok(story.stopsDispositionText.includes('¬P'))
+  }
+})
+
+test('the frontier reads unfiltered localized tags and ignores invalid optional counts', async () => {
+  const signal = new AbortController().signal
+  const tags = await readTags('en', allProblems, signal, async (url, init) => {
+    assert.equal(url, '/api/v1/problems/tags?locale=en')
+    assert.equal(init?.signal, signal)
+    return Response.json({ tags: [1732, 0, -3, '42', null, undefined].map((problemCount, i) =>
+      ({ category: 'subject', key: String(i), en: 'Analysis', zh: '分析', problemCount })) })
+  })
+  assert.deepEqual(tags.map(tag => tag.problemCount), [1732, 0, undefined, undefined, undefined, undefined])
 })
 
 test('historical attribution uses only the cited names and year in each language', () => {
@@ -99,6 +130,10 @@ test('shareable page links use the explicit language and survive switching back 
   }
   assert.equal(pageHref('zh', 'account'), '/zh/account')
   for (const path of ['/api/auth/nyxid/login', '/assets/index.js', '/en/other']) assert.equal(isPortalPath(path), false)
+  const honors = new URL('https://app.test/zh/honors#honors-pillar-papers')
+  assert.equal(isPortalPath(honors.pathname), true)
+  assert.equal(resolveRoute(honors, null).page, 'leaderboard')
+  assert.equal(languageLocation(honors, 'en'), '/en/leaderboard#honors-pillar-papers')
 })
 
 test('published agent quickstart links open the home section in either language', () => {
