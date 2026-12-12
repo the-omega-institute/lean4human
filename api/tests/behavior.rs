@@ -428,6 +428,27 @@ async fn public_problem_openapi_lists_only_supported_statuses() {
         json!([{"BrowserSession": []}])
     );
     let list = &paths["/api/v1/problems"]["get"];
+    for (options, schema) in [("tags", "TagOptions"), ("subjects", "SubjectOptions")] {
+        let path = format!("/api/v1/problems/{options}");
+        assert_eq!(
+            paths[path]["get"]["responses"]["200"]["content"]["application/json"]["schema"]["$ref"],
+            format!("#/components/schemas/{schema}")
+        );
+    }
+    let schemas = &contract["components"]["schemas"];
+    let option = &schemas["TagOption"]["allOf"];
+    assert!(option[0]["properties"]["key"].is_object());
+    assert!(option[0].get("additionalProperties").is_none());
+    let fields = &option[1]["properties"];
+    assert_eq!(fields["problemCount"]["type"], "integer");
+    assert_eq!(fields["problemCount"]["minimum"], 0);
+    assert!(!option[1]["required"]
+        .as_array()
+        .is_some_and(|required| required.contains(&json!("problemCount"))));
+    assert_eq!(
+        schemas["SubjectOptions"]["allOf"][1]["properties"]["problemCounts"]["items"]["type"],
+        "integer"
+    );
     let parameters = list["parameters"].as_array().unwrap();
     let limit = parameters.iter().find(|p| p["name"] == "limit").unwrap();
     assert_eq!(limit["schema"]["minimum"], 1);
@@ -3204,15 +3225,16 @@ async fn public_catalog_only_shows_ready_problems_and_matching_proofs() {
     assert_eq!(
         subjects["subjects"],
         json!([
+            "Physical science",
             "Discrete mathematics",
-            "Computer science",
-            "Physical science"
+            "Computer science"
         ])
     );
     assert_eq!(
         subjects["subjectKeys"],
-        json!(["$legacy.Math", "Computing", "Physics"])
+        json!(["Physics", "$legacy.Math", "Computing"])
     );
+    assert_eq!(subjects["problemCounts"], json!([2, 1, 1]));
     let options = expect(
         &app,
         M::GET,
@@ -3224,7 +3246,7 @@ async fn public_catalog_only_shows_ready_problems_and_matching_proofs() {
     .await;
     assert_eq!(
         options["subjects"],
-        json!(["离散数学", "Computer science", "物理学"])
+        json!(["物理学", "离散数学", "Computer science"])
     );
     assert_eq!(options["subjectKeys"], subjects["subjectKeys"]);
     let by_key = expect(
@@ -3584,8 +3606,8 @@ async fn public_catalog_only_shows_ready_problems_and_matching_proofs() {
     let labels = selected["subjects"].as_array().unwrap();
     assert_eq!(keys.len(), 100);
     assert_eq!(labels.len(), keys.len());
-    assert_eq!(&keys[..2], &[json!("$legacy.Math"), json!("Physics")]);
-    assert_eq!(&labels[..2], &[json!("离散数学"), json!("物理学")]);
+    assert_eq!(&keys[..2], &[json!("Physics"), json!("$legacy.Math")]);
+    assert_eq!(&labels[..2], &[json!("物理学"), json!("离散数学")]);
     app.store.db.drop().await.unwrap();
 }
 
@@ -3710,9 +3732,9 @@ async fn catalog_filters_native_and_legacy_tags_across_categories() {
     )
     .await;
     let tags = options["tags"].as_array().unwrap();
-    assert_eq!(tags.len(), 38);
+    assert_eq!(tags.len(), 20);
     assert!(tags.contains(&json!({
-        "category":"form", "key":"proved-in-source", "en":"Proved in the original source", "zh":"原文已证"
+        "category":"form", "key":"proved-in-source", "en":"Proved in the original source", "zh":"原文已证", "problemCount":0
     })));
     for (category, expected) in [("status", 3), ("background", 5), ("contribution", 4)] {
         assert_eq!(
@@ -3724,13 +3746,13 @@ async fn catalog_filters_native_and_legacy_tags_across_categories() {
     }
     assert_eq!(
         tags[0],
-        json!({"category":"form","key":"conj-1-194877846526ead769063014ee20aadb1e0cf3df268b672435065bbafd1de8cd","en":"Conjecture","zh":"猜想","aliases":["$conj.1"]})
+        json!({"category":"form","key":"conj-1-194877846526ead769063014ee20aadb1e0cf3df268b672435065bbafd1de8cd","en":"Conjecture","zh":"猜想","aliases":["$conj.1"],"problemCount":1})
     );
     assert!(tags.contains(
-        &json!({"category":"collection","key":"integration-pilot","en":"Integration pilot","zh":"集成试点"})
+        &json!({"category":"collection","key":"integration-pilot","en":"Integration pilot","zh":"集成试点","problemCount":1})
     ));
     assert!(tags
-        .contains(&json!({"category":"subject","key":"arithmetic","en":"Arithmetic","zh":"算术"})));
+        .contains(&json!({"category":"subject","key":"arithmetic","en":"Arithmetic","zh":"算术","problemCount":1})));
     problems.update_one(doc! {"problemId":other}, doc! {"$push":{
         "tags":{"category":"form","key":"proved-in-source","en":"Proved in the original source","zh":"原文已证"},
         "tagKeyAliases":{"category":"form","key":"proved-in-source","alias":"source-proof"}
@@ -3753,7 +3775,8 @@ async fn catalog_filters_native_and_legacy_tags_across_categories() {
     let original_form = &options["tags"][0];
     assert_eq!(original_form["key"], "proved-in-source");
     assert_eq!(original_form["aliases"], json!(["source-proof"]));
-    assert_eq!(options["tags"].as_array().unwrap().len(), 38);
+    assert_eq!(original_form["problemCount"], 1);
+    assert_eq!(options["tags"].as_array().unwrap().len(), 20);
     let page = expect(
         &app,
         M::GET,
@@ -5583,65 +5606,30 @@ async fn taxonomy_seeds_both_locales_and_reserves_options_across_categories() {
         "/api/v1/problems/tags?locale=en",
         "/api/v1/problems/tags?locale=zh",
     ];
-    let categories = [
-        (
-            "subject",
-            &[
-                "mathematics",
-                "algorithms-complexity",
-                "distributed-systems",
-                "cryptography-security",
-                "software-hardware-verification",
-                "logic-type-theory",
-                "game-theory-mechanism",
-                "scientific-axioms",
-            ][..],
-        ),
-        (
-            "source",
-            &[
-                "research-paper",
-                "protocol-specification",
-                "system-specification",
-                "monograph",
-                "axiom-system",
-            ][..],
-        ),
-        (
-            "form",
-            &[
-                "proved-in-source",
-                "conjecture",
-                "open-question",
-                "safety-invariant",
-                "liveness-property",
-                "algorithm-correctness",
-                "cryptographic-reduction",
-                "refinement-equivalence",
-            ][..],
-        ),
-    ];
-    let protocol = json!({"category":"source", "key":"protocol-specification",
-        "en":"Protocol or standard specification", "zh":"协议与标准规范"});
     let (english, chinese) = tokio::join!(
         expect(&app, M::GET, paths[0], &guest, Value::Null, 200),
         expect(&app, M::GET, paths[1], &guest, Value::Null, 200),
     );
     for response in [english, chinese] {
         let options = response["tags"].as_array().unwrap();
-        assert_eq!(options.len(), 33);
-        for (category, keys) in categories {
-            let mut actual = options
-                .iter()
-                .filter(|tag| tag["category"] == category)
-                .map(|tag| tag["key"].as_str().unwrap())
-                .collect::<Vec<_>>();
-            actual.sort_unstable();
-            let mut expected = keys.to_vec();
-            expected.sort_unstable();
-            assert_eq!(actual, expected, "{category}");
-        }
-        assert!(options.contains(&protocol));
+        assert_eq!(options.len(), 15);
+        let (mut forms, system): (Vec<_>, Vec<_>) =
+            options.iter().partition(|tag| tag["category"] == "form");
+        forms.sort_unstable_by_key(|tag| tag["key"].as_str().unwrap());
+        assert_eq!(
+            forms,
+            [
+                &json!({"category":"form","key":"conjecture","en":"Conjecture","zh":"猜想","problemCount":0}),
+                &json!({"category":"form","key":"open-question","en":"Open question","zh":"开放问题","problemCount":0}),
+                &json!({"category":"form","key":"proved-in-source","en":"Proved in the original source","zh":"原文已证","problemCount":0}),
+            ]
+        );
+        assert!(system.iter().all(|tag| {
+            matches!(
+                tag["category"].as_str(),
+                Some("status" | "background" | "contribution")
+            ) && tag.get("problemCount").is_none()
+        }));
     }
 
     let rows = db.collection::<Document>("proofProblems");

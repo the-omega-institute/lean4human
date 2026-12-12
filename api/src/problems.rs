@@ -1033,6 +1033,7 @@ struct SubjectRow {
     #[serde(rename = "_id")]
     key: String,
     labels: HashMap<String, Option<String>>,
+    count: u64,
 }
 
 impl SubjectRow {
@@ -1049,8 +1050,17 @@ impl SubjectRow {
     }
 }
 
-// verus-boundary b6c225dab605623716fa1eeb84dd6f79a90a62fa701311ae1d01001191ae0c14 Obtain the taxonomy actor snapshot and encode the selected subject options for the HTTP query.
-async fn subjects(State(app): State<App>, RawQuery(raw): RawQuery) -> Result<Json<Subjects>> {
+#[derive(Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+struct SubjectOptions {
+    #[serde(flatten)]
+    labels: Subjects,
+    /// Distinct ready problems per subject, in the same order as subjectKeys.
+    problem_counts: Vec<u64>,
+}
+
+// verus-boundary 5a545da51643db568e4ce58fd075880c640925d1eddda2f438c433203abeb0f0 Rank ready subject options by selection and count before applying the API limit.
+async fn subjects(State(app): State<App>, RawQuery(raw): RawQuery) -> Result<Json<SubjectOptions>> {
     let mut locale = None;
     let mut filters = TagFilters::default();
     for (key, value) in params(raw.as_deref(), MAX_BROWSE_QUERY_BYTES)? {
@@ -1070,60 +1080,89 @@ async fn subjects(State(app): State<App>, RawQuery(raw): RawQuery) -> Result<Jso
         .map_err(|_| INVALID_RECORD)?;
     let locale = locale.unwrap_or(&LOCALES.default_locale);
     let mut rows: Vec<_> = snapshot.subjects.iter().collect();
-    // The cached rows are already in simple collation key order.
-    rows.sort_by_key(|row| !selected.contains(&row.key));
-    let (subject_keys, subjects) = rows
+    rows.sort_unstable_by_key(|row| {
+        (
+            !selected.contains(&row.key),
+            std::cmp::Reverse(row.count),
+            row.key.as_str(),
+        )
+    });
+    let ((subject_keys, subjects), problem_counts) = rows
         .into_iter()
         .filter_map(|row| {
             row.label(locale)
-                .map(|label| (row.key.clone(), label.to_owned()))
+                .map(|label| ((row.key.clone(), label.to_owned()), row.count))
         })
         .take(100)
         .unzip();
-    Ok(Json(Subjects {
-        subject_keys,
-        subjects,
+    Ok(Json(SubjectOptions {
+        labels: Subjects {
+            subject_keys,
+            subjects,
+        },
+        problem_counts,
     }))
 }
 
-// verus-boundary e268d3c86eb5fe35f62ad36a8e0f2876c12c735ff3bcde744458d80cee83ff39 Execute the MongoDB aggregation for localized subject keys and labels.
+// verus-boundary cedd581ccf83a5d2dbd7da6bd31f0e4908c1f5c499124d557ea16015239cba4c Execute the MongoDB aggregation for localized subject keys and labels.
 async fn subject_rows(collection: &Collection<Document>) -> Result<Vec<SubjectRow>> {
     // Any ready problem can supply a label. Choose one deterministic label per locale.
-    let mut group = doc! {"_id": "$subjects"};
+    let mut per_problem = doc! {"_id": {"problem": "$_id", "key": "$subjects"}};
+    let mut group = doc! {"_id": "$_id.key", "count": {"$sum": 1_i64}};
     let mut labels = doc! {};
     for locale in &LOCALES.locales {
         let code = &locale.code;
         let field = format!("label_{code}");
         labels.insert(code, format!("${field}"));
-        group.insert(field, doc! {"$max": subject_translation(code, "$subjects")});
+        per_problem.insert(
+            &field,
+            doc! {"$max": subject_translation(code, "$subjects")},
+        );
+        group.insert(field.clone(), doc! {"$max": format!("${field}")});
     }
     let pipeline = [
         doc! {"$match": ready()},
         doc! {"$match":{"tagMigrationError":{"$exists":false}}},
         doc! {"$unwind": "$subjects"},
         doc! {"$match": {"subjects": {"$type": "string", "$ne": ""}}},
+        doc! {"$group": per_problem},
         doc! {"$group": group},
-        doc! {"$project": {"labels": labels}},
+        doc! {"$project": {"labels": labels, "count": 1}},
     ];
-    let mut rows: Vec<SubjectRow> = collection
+    Ok(collection
         .aggregate(pipeline)
         .with_type()
         .collation(catalog_collation())
         .max_time(MAX_TIME)
         .await?
         .try_collect()
-        .await?;
-    rows.sort_unstable_by(|a, b| a.key.as_str().cmp(b.key.as_str()));
-    Ok(rows)
+        .await?)
 }
 
 #[derive(Clone, Deserialize, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
 struct TagOption {
     #[serde(flatten)]
+    #[schema(schema_with = tag_option_fields)]
     tag: Tag,
     /// Historical keys in this request that resolve to this category and tag.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     aliases: Vec<String>,
+    /// Distinct ready problems carrying this editorial tag. System tags omit this field.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    problem_count: Option<u64>,
+}
+
+// verus-boundary 467052e36c14be215be7ce1fdf85bdf2c378c00cf6d9bd83fa05b6e90031e507 Reuse the Tag fields in the flat OpenAPI option, allowing its aliases and count alongside them.
+fn tag_option_fields() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {
+    use utoipa::{openapi::schema::Schema, openapi::RefOr, PartialSchema};
+
+    let mut schema = Tag::schema();
+    if let RefOr::T(Schema::Object(tag)) = &mut schema {
+        tag.additional_properties = None;
+    }
+    schema
 }
 
 #[derive(Serialize, ToSchema)]
@@ -1131,7 +1170,7 @@ struct TagOptions {
     tags: Vec<TagOption>,
 }
 
-// verus-boundary 19408463a6c1afe2d8999514bee00191df6ef7e2eba35233f7f9d1055b46cea2 Decode filters and project the taxonomy snapshot using verified editorial priorities and option capacity.
+// verus-boundary 19d304b58f764512d56b954c512d39b5c41d9158fcb8ae84b9f218199ba5ae43 Decode filters and project the taxonomy snapshot using verified editorial priorities and option capacity.
 async fn tags(State(app): State<App>, RawQuery(raw): RawQuery) -> Result<Json<TagOptions>> {
     let mut locale = None;
     let mut filters = TagFilters::default();
@@ -1159,35 +1198,50 @@ async fn tags(State(app): State<App>, RawQuery(raw): RawQuery) -> Result<Json<Ta
         .map(|tag| TagOption {
             tag,
             aliases: vec![],
+            problem_count: None,
         })
         .collect();
-    let mut editorial: Vec<_> = snapshot.tags.iter().collect();
-    editorial.sort_unstable_by_key(|row| {
-        let tag = &row.option.tag;
-        let label = match language {
-            "en" => tag.en.as_str(),
-            "zh" => tag.zh.as_str(),
-            _ => "",
-        };
-        (
-            !filters.option_priority(&row.option),
-            !row.suggested.unwrap_or_default(),
-            tag.category.as_str(),
-            label,
-            tag.key.as_str(),
-        )
-    });
+    let mut editorial: Vec<_> = snapshot
+        .tags
+        .iter()
+        .map(|row| {
+            let tag = &row.option.tag;
+            let label = match language {
+                "en" => tag.en.as_str(),
+                "zh" => tag.zh.as_str(),
+                _ => "",
+            };
+            let tie_breakers = (
+                !row.suggested.unwrap_or_default(),
+                tag.category.as_str(),
+                label,
+                tag.key.as_str(),
+            );
+            (filters.option_priority(&row.option), tie_breakers, row)
+        })
+        .collect();
+    editorial.sort_unstable_by(
+        |&(left_selected, left_tie, left), &(right_selected, right_tie, right)| {
+            policy::editorial_tag_order(
+                left_selected,
+                left.option.problem_count.unwrap_or_default(),
+                right_selected,
+                right.option.problem_count.unwrap_or_default(),
+            )
+            .then_with(|| left_tie.cmp(&right_tie))
+        },
+    );
     let limit = policy::editorial_options_limit(system.len());
     let quota = policy::editorial_category_quota(limit, editorial_category_names().len());
     let mut category_counts = BTreeMap::<TagCategory, usize>::new();
     let mut reserved = Vec::with_capacity(limit.min(editorial.len()));
     let mut remaining = Vec::new();
-    for (index, row) in editorial.iter().enumerate() {
+    for (index, &(selected, _, row)) in editorial.iter().enumerate() {
         if reserved.len() == limit {
             break;
         }
         let count = category_counts.entry(row.option.tag.category).or_default();
-        if filters.option_priority(&row.option) || *count < quota {
+        if selected || *count < quota {
             reserved.push(index);
             *count += 1;
         } else if remaining.len() < limit {
@@ -1199,7 +1253,7 @@ async fn tags(State(app): State<App>, RawQuery(raw): RawQuery) -> Result<Json<Ta
     let mut tags: Vec<_> = reserved
         .into_iter()
         .map(|index| {
-            let row = editorial[index];
+            let (_, _, row) = editorial[index];
             let mut option = row.option.clone();
             option
                 .aliases
@@ -1284,77 +1338,9 @@ pub(super) async fn refresh_taxonomy(app: &App) -> Result<()> {
         .map_err(|_| INVALID_RECORD)
 }
 
-use TagCategory::{Form, Source, Subject};
+use TagCategory::Form;
 
 const EDITORIAL_TAG_SEEDS: &[(TagCategory, &str, &str, &str)] = &[
-    (Subject, "mathematics", "Mathematics", "数学"),
-    (
-        Subject,
-        "algorithms-complexity",
-        "Algorithms and complexity",
-        "算法与计算复杂性",
-    ),
-    (
-        Subject,
-        "distributed-systems",
-        "Distributed systems and protocols",
-        "分布式系统与共识协议",
-    ),
-    (
-        Subject,
-        "cryptography-security",
-        "Cryptography and security",
-        "密码学与安全归约",
-    ),
-    (
-        Subject,
-        "software-hardware-verification",
-        "Software and hardware verification",
-        "软硬件形式化规约",
-    ),
-    (
-        Subject,
-        "logic-type-theory",
-        "Logic and type theory",
-        "数理逻辑与类型论",
-    ),
-    (
-        Subject,
-        "game-theory-mechanism",
-        "Game theory and mechanism design",
-        "博弈论与机制设计",
-    ),
-    (
-        Subject,
-        "scientific-axioms",
-        "Scientific axiom systems",
-        "自然科学公理体系",
-    ),
-    (Source, "research-paper", "Research paper", "研究论文"),
-    (
-        Source,
-        "protocol-specification",
-        "Protocol or standard specification",
-        "协议与标准规范",
-    ),
-    (
-        Source,
-        "system-specification",
-        "System or architecture specification",
-        "系统与架构规约",
-    ),
-    (
-        Source,
-        "monograph",
-        "Monograph or technical report",
-        "专著与技术报告",
-    ),
-    (
-        Source,
-        "axiom-system",
-        "Axiomatic or logical framework",
-        "公理与逻辑体系",
-    ),
     (
         Form,
         crate::tags::PROVED_IN_SOURCE,
@@ -1368,85 +1354,15 @@ const EDITORIAL_TAG_SEEDS: &[(TagCategory, &str, &str, &str)] = &[
         "Open question",
         "开放问题",
     ),
-    (Form, "safety-invariant", "Safety invariant", "安全性不变量"),
-    (Form, "liveness-property", "Liveness property", "活性性质"),
-    (
-        Form,
-        "algorithm-correctness",
-        "Algorithm correctness",
-        "算法正确性",
-    ),
-    (
-        Form,
-        "cryptographic-reduction",
-        "Cryptographic reduction",
-        "密码学归约",
-    ),
-    (
-        Form,
-        "refinement-equivalence",
-        "Refinement and equivalence",
-        "精化与等价性",
-    ),
 ];
 
-#[cfg(test)]
-mod taxonomy_tests {
-    use super::*;
-    use policy::portal::{SourceForm, SourceFormSelection};
-
-    #[test]
-    fn editorial_seeds_are_public_plain_text_and_descriptors_do_not_select_a_source_form() {
-        let mut keys = HashSet::new();
-        for &(category, key, en, zh) in EDITORIAL_TAG_SEEDS {
-            let mut tag = Tag {
-                category,
-                key: key.into(),
-                en: en.into(),
-                zh: zh.into(),
-            };
-            assert!(keys.insert((category, key)));
-            assert!(public_tag(&mut tag), "{key}");
-            assert_eq!(
-                (tag.key.as_str(), tag.en.as_str(), tag.zh.as_str()),
-                (key, en, zh)
-            );
-        }
-        assert_eq!(keys.len(), 21);
-
-        let descriptors: Vec<_> = EDITORIAL_TAG_SEEDS
-            .iter()
-            .filter(|(category, key, _, _)| {
-                *category == Form && crate::tags::source_form_from_key(key).is_none()
-            })
-            .map(|&(_, key, _, _)| key)
-            .collect();
-        assert_eq!(descriptors.len(), 5);
-        assert_eq!(
-            crate::tags::source_forms(descriptors.iter().copied()),
-            SourceFormSelection::Missing
-        );
-        for primary in [
-            SourceForm::ProvedInSource,
-            SourceForm::Conjecture,
-            SourceForm::OpenQuestion,
-            SourceForm::Definition,
-            SourceForm::Other,
-        ] {
-            assert_eq!(
-                crate::tags::source_forms(descriptors.iter().copied().chain([primary.key()])),
-                SourceFormSelection::One(primary)
-            );
-        }
-    }
-}
-
-// verus-boundary 47574bfec8a44baf800d0480a5d8e95631fa828a4ebd8601dd9f92dead2e8d69 Merge bilingual seeds with indexed editorial options and decode their aliases from the MongoDB aggregation.
+// verus-boundary f4a7e96db07a032cd16239303fdcf26c67572953a7d97f6ac0ec56b443b20e90 Count distinct ready problems per editorial tag and merge their labels and aliases with the cold-start forms.
 async fn editorial_tag_rows(collection: &Collection<Document>) -> Result<Vec<EditorialTagRow>> {
     let seeds: Vec<_> = EDITORIAL_TAG_SEEDS
         .iter()
         .map(|&(category, key, en, zh)| {
-            doc! {"tags":{"category":category.as_str(),"key":key,"en":en,"zh":zh},"suggested":true}
+            doc! {"tags":{"category":category.as_str(),"key":key,"en":en,"zh":zh},"suggested":true,
+            "problemWeight":0_i64}
         })
         .collect();
     let mut pipeline = vec![
@@ -1455,6 +1371,15 @@ async fn editorial_tag_rows(collection: &Collection<Document>) -> Result<Vec<Edi
         doc! {"$project": {"tags": 1, "tagKeyAliases": 1}},
         doc! {"$unwind": "$tags"},
         doc! {"$match":{"tags.category":{"$in":editorial_category_names()}}},
+        doc! {"$group": {
+            "_id": {"problem":"$_id", "category":"$tags.category", "key":"$tags.key"},
+            "en": {"$max":"$tags.en"}, "zh": {"$max":"$tags.zh"},
+            "tagKeyAliases": {"$first":"$tagKeyAliases"}
+        }},
+        doc! {"$project": {
+            "_id": 0, "tagKeyAliases": 1, "problemWeight": {"$literal":1_i64},
+            "tags": {"category":"$_id.category", "key":"$_id.key", "en":"$en", "zh":"$zh"}
+        }},
         doc! {"$unionWith": {"pipeline": [{"$documents": seeds}]}},
     ];
     let aliases = doc! {"$map": {
@@ -1472,11 +1397,13 @@ async fn editorial_tag_rows(collection: &Collection<Document>) -> Result<Vec<Edi
             "_id": {"category": "$tags.category", "key": "$tags.key"},
             "en": {"$max": "$tags.en"}, "zh": {"$max": "$tags.zh"},
             "aliasSets": {"$addToSet": aliases},
-            "suggested": {"$max": "$suggested"}
+            "suggested": {"$max": "$suggested"},
+            "problemCount": {"$sum": "$problemWeight"}
         }},
         doc! {"$set": {"aliases": {"$reduce": {"input": "$aliasSets", "initialValue": [],
-            "in": {"$setUnion": ["$$value", "$$this"]}}}}},
-        doc! {"$project": {"_id": 0, "category": "$_id.category", "key": "$_id.key", "en": 1, "zh": 1, "aliases": 1, "suggested": 1}},
+        "in": {"$setUnion": ["$$value", "$$this"]}}}}},
+        doc! {"$project": {"_id": 0, "category": "$_id.category", "key": "$_id.key",
+        "en": 1, "zh": 1, "aliases": 1, "suggested": 1, "problemCount": 1}},
     ]);
     let mut rows: Vec<EditorialTagRow> = collection
         .aggregate(pipeline)
@@ -2064,7 +1991,8 @@ async fn detail(
         TagCategory,
         TagOptions,
         TagOption,
-        Subjects
+        Subjects,
+        SubjectOptions
     ))
 )]
 pub struct ProblemCatalog;

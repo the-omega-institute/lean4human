@@ -627,6 +627,34 @@ pub(crate) fn finding_decision(
     }
 }
 
+/// Editorial source kinds that can link a problem to a work without a resolver URL.
+#[cfg_attr(not(verus_keep_ghost), derive(serde::Deserialize))]
+#[cfg_attr(not(verus_keep_ghost), serde(rename_all = "kebab-case"))]
+pub(crate) enum WorkSourceTag {
+    ResearchPaper,
+    Arxiv,
+    ArxivPreprint,
+    ResearchNote,
+    DoctoralDissertation,
+    DoctoralThesis,
+    JournalProblem,
+    ResearchDossier,
+    ResearchPreregistration,
+    Monograph,
+    AxiomSystem,
+    ProtocolSpecification,
+    SystemSpecification,
+    Standard,
+    TechnicalReport,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(eligible => ensures
+    eligible == (source && kind.is_some()),
+))]
+pub(crate) fn work_source_tag(source: bool, kind: Option<WorkSourceTag>) -> bool {
+    source && kind.is_some()
+}
+
 /// An identified origin or source of the question can contribute to a work.
 /// Later solution references serve a different role.
 #[cfg_attr(verus_keep_ghost, verus_spec(eligible => ensures

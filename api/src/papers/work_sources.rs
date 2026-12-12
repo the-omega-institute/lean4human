@@ -2,10 +2,12 @@
 use super::*;
 use crate::publication_policy::paper_workflow::{
     arxiv_identifier, doi_identifier, rfc_identifier, work_identity, work_reference,
+    work_source_tag, WorkSourceTag,
 };
 use bson::Bson;
+use serde::de::value::{Error, StrDeserializer};
 
-pub(crate) const WORK_SOURCES_RULE: i32 = 2;
+pub(crate) const WORK_SOURCES_RULE: i32 = 3;
 
 // Boundary: parse a bibliographic URL before deriving any grouping key. Preserve
 // ordinary article URLs exactly apart from fragment locators and URL serialization.
@@ -166,7 +168,7 @@ pub(crate) fn round(row: &Document) -> Document {
     source
 }
 
-// verus-boundary fef43d30e5b58780c13c08649f8c9112b9de0eb7f176279780ab3e1a4c8bd555 Decodes source tags, origin and role fields from MongoDB and serializes only references eligible under work_reference.
+// verus-boundary 2f792641bd6e392b0a70c346c74db0218c0cf51fffc71001cbfd5db3a1543621 Decodes source tags, origin and role fields from MongoDB and serializes only references eligible under work_reference.
 pub(crate) fn references(row: &Document) -> Vec<Document> {
     let has_work_tag = row
         .get_array("tags")
@@ -174,17 +176,12 @@ pub(crate) fn references(row: &Document) -> Vec<Document> {
         .flatten()
         .filter_map(Bson::as_document)
         .any(|tag| {
-            tag.get_str("category").ok() == Some("source")
-                && matches!(
-                    tag.get_str("key").unwrap_or_default(),
-                    "research-paper"
-                        | "protocol-specification"
-                        | "system-specification"
-                        | "standard"
-                        | "technical-report"
-                        | "monograph"
-                        | "axiom-system"
-                )
+            work_source_tag(
+                tag.get_str("category").ok() == Some("source"),
+                tag.get_str("key").ok().and_then(|key| {
+                    WorkSourceTag::deserialize(StrDeserializer::<Error>::new(key)).ok()
+                }),
+            )
         });
     row.get_array("references")
         .into_iter()
@@ -479,6 +476,14 @@ mod tests {
         assert_eq!(indices(&row), [1, 2, 3]);
         for key in [
             "research-paper",
+            "arxiv",
+            "arxiv-preprint",
+            "research-note",
+            "doctoral-dissertation",
+            "doctoral-thesis",
+            "journal-problem",
+            "research-dossier",
+            "research-preregistration",
             "protocol-specification",
             "system-specification",
             "standard",

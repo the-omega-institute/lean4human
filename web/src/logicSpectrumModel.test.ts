@@ -1,33 +1,73 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { selectActiveFrontierDomains, validProblemId, type TagOption } from './problems.ts'
 import {
   getLogicSpectrumDomains,
+  selectPopulatedRealms,
   layoutLogicSpectrum,
   nextDomainIndex,
   type AssayVerdictMode,
 } from './logicSpectrumModel.ts'
 
-// Canonical subject keys from the backend taxonomy seeds.
-const subjectKeys = [
-  'mathematics',
-  'algorithms-complexity',
-  'distributed-systems',
-  'cryptography-security',
-  'game-theory-mechanism',
-]
+const subjectKeys = ['quantum-physics', 'number-theory', 'mathematical-physics', 'combinatorics-algebra', 'analysis-information']
 const locales = ['en', 'zh']
 const verdicts = ['proved', 'disproved', 'rejected'] as const satisfies readonly AssayVerdictMode[]
-const bannedCopy = /不是[\s\S]*而是|it['’]s not|revolutionary|赋能/i
+const bannedCopy = /不是[\s\S]*而是|it['’]s not|revolutionary|赋能|革命性/i
+
+function subject(key: string, problemCount?: number): TagOption {
+  return { key, problemCount, category: 'subject', en: key, zh: '学科 ' + key }
+}
+
+test('both displays require a positive finite subject count', () => {
+  const unavailable: TagOption[] = [
+    subject('physics', 0), subject('quantum-information'), subject('analysis', -1),
+    subject('topology', Infinity), subject('algebra', NaN),
+    { ...subject('number-theory', 400), category: 'collection' },
+  ]
+  for (const tags of [[], unavailable]) {
+    assert.deepEqual(selectActiveFrontierDomains(tags), [])
+    assert.deepEqual(selectPopulatedRealms('en', tags), [])
+  }
+  const other = subject('astronomy', 2)
+  assert.deepEqual(selectActiveFrontierDomains([...unavailable, other]), [other])
+})
+
+test('the most populous physics and mathematics subjects lead even under a skewed ranking', () => {
+  const maths = ['algebra', 'graph-theory', 'analysis', 'topology', 'probability', 'number-theory', 'arithmetic', 'group-theory']
+  const physics = ['physics', 'linear-optics', 'quantum-information', 'statistical-mechanics', 'integrable-systems', 'bell-nonlocality', 'mathematical-physics', 'quantum-mechanics']
+  for (const [m, p] of [[1, 100], [100, 1]]) {
+    const tags = [...maths.map((key, i) => subject(key, m + i)), ...physics.map((key, i) => subject(key, p + i))]
+    const selected = selectActiveFrontierDomains(tags)
+    assert.deepEqual(selected.slice(0, 4).map(tag => tag.key),
+      ['quantum-mechanics', 'group-theory', 'mathematical-physics', 'arithmetic'])
+    assert.ok(selected.length >= 6 && selected.length <= 8)
+    assert.equal(new Set(selected.map(tag => tag.key)).size, selected.length)
+  }
+})
+
+test('a realm selects its first populated key and counts just that subject even when tags overlap', () => {
+  const tags = [subject('physics', 70), subject('quantum-information', 0), subject('bell-nonlocality', 6),
+    subject('statistical-mechanics', 13), subject('number-theory', 8)]
+  const realms = selectPopulatedRealms('zh', tags)
+  assert.deepEqual(realms.map(({ key, primary }) => [key, primary.key, primary.problemCount]), [
+    ['quantum-physics', 'bell-nonlocality', 6],
+    ['number-theory', 'number-theory', 8],
+    ['mathematical-physics', 'statistical-mechanics', 13],
+  ])
+  assert.deepEqual(realms[0].subjects.map(tag => tag.key), ['bell-nonlocality', 'physics'])
+  assert.deepEqual(selectPopulatedRealms('en', [...tags, subject('linear-algebra', 3), subject('probability', 2)])
+    .map(realm => realm.key), subjectKeys)
+})
 
 for (const locale of locales) {
   test(`${locale}: five subjects have localized claims, frozen Lean targets and complete assay receipts`, () => {
     const domains = getLogicSpectrumDomains(locale)
     assert.deepEqual(domains.map(domain => domain.key), subjectKeys)
-    assert.deepEqual(domains.map(domain => domain.subjectKey), subjectKeys)
     const localizedText = locale === 'zh' ? /\p{Script=Han}/u : /[A-Za-z]/
 
     for (const domain of domains) {
       const { assays, title, sourceKind, informalClaim, blindSpot } = domain
+      assert.ok(domain.sources.length && domain.sources.every(validProblemId))
       assert.deepEqual(Object.keys(assays), verdicts)
       assert.equal(new Set(verdicts.map(verdict => assays[verdict].receipt)).size, 3)
       assert.equal(new Set(verdicts.map(verdict => assays[verdict].proofLean)).size, 3)
@@ -82,6 +122,22 @@ for (const locale of locales) {
     }
   })
 }
+
+test('each teaching example pairs its invariant with the intended obstruction or witness', () => {
+  const examples = Object.fromEntries(getLogicSpectrumDomains('en').map(domain => [domain.key, domain.assays]))
+  const check = (key: string, invariant: string, alternative: string, witness: string) => {
+    const { proved, disproved } = examples[key]
+    const compact = (source: string) => source.replace(/\s+/g, ' ')
+    assert.ok(compact(proved.targetLean).includes(invariant), key)
+    assert.ok(compact(disproved.targetLean).includes(alternative), key)
+    assert.ok(compact(disproved.proofLean).includes(witness), key)
+  }
+  check('quantum-physics', 'a*d = 0 ∧ b*c = 0', 'a*d = 1 ∧ b*c = 1', 'h 1 1 1 1')
+  check('number-theory', '((2*k+1)*(2*k+1) - 1) % 8 = 0', 'n = a*b → a = 1 ∨ b = 1', '(h 9 rfl).2 3 3')
+  check('mathematical-physics', 'M ≤ 2*N ∧ (M - n₁) % 2 = 0', 'a = x ∧ b = y ∧ c = z', 'h 1 0 1 0 2 0')
+  check('combinatorics-algebra', '2 * edges = v * d → (v * d) % 2 = 0', '∃ edges : Nat, 2 * edges = 15 * 5', 'omega')
+  check('analysis-information', 's*s ≤ 2*(a*a + b*b)', '2*(a*a + b*b) ≤ s*s', 'h (-1) 3 2')
+})
 
 test('translation preserves frozen Lean bytes and directed geometry', () => {
   const english = getLogicSpectrumDomains('en')
