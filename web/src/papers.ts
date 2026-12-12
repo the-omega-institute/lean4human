@@ -58,6 +58,13 @@ export const paperDetail = summary.extend({
 })
 export const paperList = z.object({ papers: z.array(summary), nextCursor: text.nullable() })
 export const countedPaperList = paperList.extend({ statusCounts: z.record(z.enum(roundStatuses), count) })
+const observation = z.strictObject({ agents: count, observedAt: z.iso.datetime({ offset: true }) })
+export const reviewActivity = z.strictObject({
+  windowSeconds: z.number().int().positive(),
+  recent: observation.nullable(),
+  workload: observation.extend({ tasks: count, initial: count, adjudicating: count })
+    .refine(data => data.tasks === data.initial + data.adjudicating && data.agents <= data.tasks).nullable(),
+}).refine(data => data.recent !== null || data.workload !== null)
 const sourceLink = z.url({ protocol: /^https?$/ }).nullable()
 const work = z.object({
   id: text, title: text, identityConfirmed: z.boolean(), sourceUrl: sourceLink, roundCount: count,

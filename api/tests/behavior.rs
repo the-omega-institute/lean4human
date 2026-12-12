@@ -4143,6 +4143,63 @@ async fn catalog_pages_only_by_canonical_ids_with_verified_evidence() {
 #[path = "publishing.rs"]
 mod publishing;
 
+const REVIEW_ACTIVITY: &str = "/api/v1/papers/review-activity";
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI and TEST_REDIS_URL"]
+async fn public_review_activity_distinguishes_unavailable_sources_from_zero() {
+    let (mut env, db) = mongo_fixture().await;
+    let guest = HeaderMap::new();
+    let down = Application::new(defaults(), &env).await.unwrap();
+    down.store
+        .db
+        .client()
+        .clone()
+        .shutdown()
+        .immediate(true)
+        .await;
+    let unavailable = expect(&down, M::GET, REVIEW_ACTIVITY, &guest, Value::Null, 503).await;
+    assert_eq!(unavailable["error"], "review_activity_unavailable");
+    crate::test_http::public_stats::enable_redis(&mut env);
+    let app = Application::new(defaults(), &env).await.unwrap();
+    let papers = papers::collection(&app).await.unwrap();
+    papers
+        .insert_one(
+            doc! {"title":"private title","owner":"private owner","status":"pending","slot":0,
+            "tickets":[{"id":"private ticket","account":"private account","claimed":true,
+            "expiresAt":DateTime::from_millis(DateTime::now().timestamp_millis()+60_000_i64)}]},
+        )
+        .await
+        .unwrap();
+    let sample = expect(&app, M::GET, REVIEW_ACTIVITY, &guest, Value::Null, 200).await;
+    assert_eq!(
+        sample,
+        json!({
+            "windowSeconds":90,
+            "recent":{"agents":0,"observedAt":sample["recent"]["observedAt"]},
+            "workload":{"agents":1,"tasks":1,"initial":1,"adjudicating":0,
+                "observedAt":sample["workload"]["observedAt"]},
+        })
+    );
+    for source in ["recent", "workload"] {
+        assert!(sample[source]["observedAt"]
+            .as_str()
+            .unwrap()
+            .ends_with('Z'));
+    }
+    app.store
+        .db
+        .client()
+        .clone()
+        .shutdown()
+        .immediate(true)
+        .await;
+    let partial = expect(&app, M::GET, REVIEW_ACTIVITY, &guest, Value::Null, 200).await;
+    assert_eq!(partial["recent"]["agents"], 0);
+    assert!(partial["workload"].is_null());
+    db.drop().await.unwrap();
+}
+
 async fn check_admin_dispatch(
     app: &App,
     admin: &HeaderMap,
@@ -4172,6 +4229,27 @@ async fn check_admin_dispatch(
     assert_eq!(empty["legacyInvitations"], 0);
     assert_eq!(empty["expiredTickets"], 0);
     assert_eq!(empty["tasks"], json!([]));
+    let guest = HeaderMap::new();
+    for query in [
+        "account=secret",
+        "roundId=private",
+        "page=1",
+        "windowSeconds=5",
+    ] {
+        expect(
+            app,
+            M::GET,
+            &format!("{REVIEW_ACTIVITY}?{query}"),
+            &guest,
+            Value::Null,
+            400,
+        )
+        .await;
+    }
+    let idle = expect(app, M::GET, REVIEW_ACTIVITY, &guest, Value::Null, 200).await;
+    assert_eq!(idle["workload"]["agents"], 0);
+    assert_eq!(idle["workload"]["tasks"], 0);
+    assert!(idle["recent"].is_null());
 
     let papers = papers::collection(app).await.unwrap();
     let anchor = now() as i64 * 1000 + 123;
@@ -4238,6 +4316,17 @@ async fn check_admin_dispatch(
         due(21).try_to_rfc3339_string().unwrap()
     );
     assert!(!first.to_string().contains("secret") && !second.to_string().contains("secret"));
+    for headers in [&guest, member, admin] {
+        let sample = expect(app, M::GET, REVIEW_ACTIVITY, headers, Value::Null, 200).await;
+        assert_eq!(
+            sample,
+            json!({
+                "windowSeconds":90,"recent":null,
+                "workload":{"agents":21,"tasks":22,"initial":21,"adjudicating":1,
+                    "observedAt":sample["workload"]["observedAt"]},
+            })
+        );
+    }
     for row in rows {
         let id = row.get_object_id("_id").unwrap();
         assert_eq!(papers.find_one(doc! {"_id":id}).await.unwrap(), Some(row));

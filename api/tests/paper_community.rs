@@ -106,6 +106,60 @@ async fn browser_and_agent_observations_share_accounts_across_replicas() {
     expect(&app, M::POST, PAPERS, &agent("failed"), json!({}), 422).await;
     let active = expect(&replica, M::GET, sample_path, &admin, Value::Null, 200).await;
     assert_eq!(active["activeAccounts"], 2);
+    assert_eq!(crate::presence::review_agents(&app).await.unwrap().0, 0);
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI and TEST_REDIS_URL"]
+async fn review_agent_activity_tracks_only_successful_requests_across_replicas() {
+    let mut env = mongo_settings();
+    crate::test_http::public_stats::enable_redis(&mut env);
+    let (app, _server) = fixture_on(env.clone()).await;
+    let (replica, _peer) = fixture_on(env).await;
+    let count = || async { crate::presence::review_agents(&replica).await.unwrap().0 };
+    expect(
+        &app,
+        M::POST,
+        CLAIM,
+        &browser(&app, "browser", None),
+        Value::Null,
+        403,
+    )
+    .await;
+    assert_eq!(count().await, 0);
+    assert!(claim(&app, "waiting").await["paper"].is_null());
+    assert_eq!(count().await, 1);
+    create(&app, "author", 'a').await;
+    let task = claim(&app, "reader").await;
+    assert_eq!(count().await, 2);
+    let report = ballot(&task);
+    expect(&app, M::POST, CAST, &agent("other"), report.clone(), 409).await;
+    assert_eq!(count().await, 2);
+
+    // The existing ticket survives a loss of all observations. Replaying its
+    // accepted report is also an authenticated request, counted once per account.
+    let redis = replica.public_stats.redis().unwrap();
+    redis.clear_review_presence().await;
+    assert_eq!(count().await, 0);
+    for target in [&replica, &app] {
+        let result = expect(target, M::POST, CAST, &agent("reader"), report.clone(), 200).await;
+        assert_eq!(result["recorded"], true);
+        assert_eq!(count().await, 1);
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn review_agent_activity_failure_preserves_assignment_and_report() {
+    let mut env = mongo_settings();
+    env.insert("REDIS_URL".into(), "redis://127.0.0.1:0".into());
+    let (app, _server) = fixture_on(env).await;
+    create(&app, "author", 'a').await;
+    let task = claim(&app, "reader").await;
+    assert!(task["assignmentId"].is_string());
+    let result = expect(&app, M::POST, CAST, &agent("reader"), ballot(&task), 200).await;
+    assert_eq!(result["recorded"], true);
+    assert!(crate::presence::review_agents(&app).await.is_none());
 }
 
 fn inventory(digit: char) -> Value {

@@ -215,8 +215,25 @@ impl SiteRedis {
         format!("{}:{kind:?}", self.channel)
     }
 
-    // verus-boundary f6fbecfbcdb17af479d1ab50e661a5dd8a7a40d38967055632050d51d5adf5be Runs an atomic expiry and distinct-account observation on the deployment-scoped Redis clock.
+    // verus-boundary ce71bff8d54b13236f93f3274d3fd72ea9450221b4a974f85770e573b0840728 Samples the existing deployment-wide browser and submission activity key.
     pub(crate) async fn presence(&self, owner: Option<&str>) -> RedisResult<(u64, i64)> {
+        self.recent_accounts("presence", owner).await
+    }
+
+    // verus-boundary b9ffaab4216adaa2c4eeed105175a14c4790a0b8dc479282cb7e5f9b48417ce6 Samples the independent review-agent activity key.
+    pub(crate) async fn review_presence(&self, owner: Option<&str>) -> RedisResult<(u64, i64)> {
+        self.recent_accounts("review-agents", owner).await
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn clear_review_presence(&self) {
+        self.execute::<()>(redis::cmd("DEL").arg(format!("{}:review-agents", self.channel)))
+            .await
+            .unwrap();
+    }
+
+    // verus-boundary 0def3747d6fd0581badc39ab2643da49cba04af2a8c6e714e0e8e8e1c8c4e2de Runs an atomic expiry and distinct-account observation on the deployment-scoped Redis clock.
+    async fn recent_accounts(&self, scope: &str, owner: Option<&str>) -> RedisResult<(u64, i64)> {
         const SAMPLE: &str = r#"
 local clock = redis.call('TIME')
 local now = tonumber(clock[1]) * 1000 + math.floor(tonumber(clock[2]) / 1000)
@@ -231,7 +248,7 @@ return {redis.call('ZCARD', KEYS[1]), now}
         let mut cmd = redis::cmd("EVAL");
         cmd.arg(SAMPLE)
             .arg(1)
-            .arg(format!("{}:presence", self.channel))
+            .arg(format!("{}:{scope}", self.channel))
             .arg(crate::presence::WINDOW_SECONDS);
         if let Some(member) = owner {
             cmd.arg(member);
@@ -507,6 +524,27 @@ mod tests {
         assert_eq!(reader.presence(None).await.unwrap().0, 1);
         let ttl: i64 = reader.execute(redis::cmd("PTTL").arg(&key)).await.unwrap();
         assert!((1..=90_000).contains(&ttl));
+
+        assert_eq!(reader.review_presence(None).await.unwrap().0, 0);
+        let (_, sampled) = writer.review_presence(Some("reader")).await.unwrap();
+        assert_eq!(reader.review_presence(Some("reader")).await.unwrap().0, 1);
+        assert_eq!(reader.presence(None).await.unwrap().0, 1);
+        let review_key = format!("{}:review-agents", writer.channel);
+        let ttl: i64 = reader
+            .execute(redis::cmd("PTTL").arg(&review_key))
+            .await
+            .unwrap();
+        assert!((1..=90_000).contains(&ttl));
+        writer
+            .execute::<()>(
+                redis::cmd("ZADD")
+                    .arg(&review_key)
+                    .arg(sampled - 90_000)
+                    .arg("reader"),
+            )
+            .await
+            .unwrap();
+        assert_eq!(reader.review_presence(None).await.unwrap().0, 0);
     }
 
     #[tokio::test]

@@ -2,7 +2,24 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { paperHref, paperReturnHref, parsePaperRoute, type PaperDirectoryRoute } from './paperRoutes.ts'
 import { watchPaperRefresh } from './usePaperRefresh.ts'
-import { progressChanged, submissionGroup } from './papers.ts'
+import { progressChanged, reviewActivity, submissionGroup } from './papers.ts'
+
+test('public review activity separates recent contacts, task holders and the two review stages', () => {
+  const observedAt = '2026-12-12T01:02:03.000Z'
+  const recent = { agents: 0, observedAt }
+  const workload = { agents: 2, tasks: 3, initial: 2, adjudicating: 1, observedAt }
+  for (const values of [{ recent, workload }, { recent: null, workload }, { recent, workload: null },
+    { recent: { agents: 4, observedAt }, workload: { agents: 0, tasks: 0, initial: 0, adjudicating: 0, observedAt } }]) {
+    const sample = { windowSeconds: 90, ...values }
+    assert.deepEqual(reviewActivity.parse(sample), sample)
+  }
+  for (const invalid of [{ recent: null, workload: null }, { recent: { ...recent, observedAt: 'unknown' } },
+    { workload: { ...workload, initial: 3 } }, { workload: { ...workload, agents: 4 } },
+    { recent: { ...recent, agents: -1 } }, { workload: { ...workload, account: 'private' } },
+    { roundId: 'private' }]) {
+    assert.equal(reviewActivity.safeParse({ recent, workload, windowSeconds: 90, ...invalid }).success, false)
+  }
+})
 
 test('my rounds separate work waiting on the author from in-flight and closed rounds', () => {
   for (const status of ['returned', 'blocked', 'changes-requested']) assert.equal(submissionGroup(status), 'authorAction')
