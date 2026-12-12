@@ -5,6 +5,8 @@ use crate::publishing::SourceReview;
 use crate::repository_policy::FailedReviewPull;
 use reqwest::Method;
 use std::future::Future;
+use std::ops::RangeInclusive;
+use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 
 const MAINTENANCE_JOB: &str = "Paper contribution checks";
 const EXTRACT_TARGET: &str = "Extract target statements for maintenance validation";
@@ -28,6 +30,11 @@ pub(crate) struct FailedReviewEvidence {
     harness_revision: String,
     workflow_digest: String,
     log_digest: String,
+}
+
+struct FailedMaintenance {
+    identity: (u64, u64, u64, u64),
+    target_step_seconds: Option<RangeInclusive<i64>>,
 }
 
 const PROPOSAL: &str = "lean/preparation/proposition/proposal.json";
@@ -611,7 +618,7 @@ fn ready_registry(
     ready
 }
 
-// verus-boundary cdba39cb3233753c269f14859e936b8f89513479664033a343773d5c2e2df22f Batch-reads the review files and registry at the failed head. Looks up the registered review branch and checks the original maintenance PR and its trusted workflow attempt.
+// verus-boundary 29f4e75d37e0960eeb2ea98aeb46b02ea918a082446242684c3ee5af9498719d Reads the pinned PR and files and checks the target diagnostics within the failed maintenance step.
 pub(super) async fn failed_review(
     reader: &ReadSession<'_>,
     repo: &Repository,
@@ -683,12 +690,13 @@ pub(super) async fn failed_review(
         workflow_digest: policy.proof_digest.into(),
         log_digest: String::new(),
     };
-    let (run_id, attempt, workflow_id, job_id) =
-        failed_maintenance(reader, repo, &branch, &evidence)
-            .await?
-            .ok_or(ADMISSION)?;
+    let failure = failed_maintenance(reader, repo, &branch, &evidence)
+        .await?
+        .ok_or(ADMISSION)?;
+    let (run_id, attempt, workflow_id, job_id) = failure.identity;
+    let step = failure.target_step_seconds.ok_or(ADMISSION)?;
     let log = maintenance_log(reader, repo, job_id).await?;
-    require(elaboration_diagnostic(&log), ADMISSION)?;
+    require(elaboration_diagnostic(&log, &step), ADMISSION)?;
     evidence.run_id = run_id;
     evidence.run_attempt = attempt;
     evidence.workflow_id = workflow_id;
@@ -697,13 +705,13 @@ pub(super) async fn failed_review(
     Ok(evidence)
 }
 
-// verus-boundary 04f5af50a72a679fd3040a6d9ab3f65692979b83f11c6c2ecbe18e93a95ca1ea Selects the newest maintenance attempt for the bound PR and reads its jobs or reuses the reserved result for that completed attempt.
+// verus-boundary 3ade1e20172b9ae45ec051ecb341d667ead5f4c982dfd76ae307514d00fee484 Reads the newest relevant attempt and its failed step time range or reuses a reserved job identity.
 async fn failed_maintenance(
     reader: &ReadSession<'_>,
     repo: &Repository,
     branch: &str,
     evidence: &FailedReviewEvidence,
-) -> Result<Option<(u64, u64, u64, u64)>, Failure> {
+) -> Result<Option<FailedMaintenance>, Failure> {
     let head = &evidence.head;
     for page in 1..=10 {
         let response = send(
@@ -786,7 +794,10 @@ async fn failed_maintenance(
                 && evidence.workflow_id == workflow
                 && evidence.job_id != 0
             {
-                return Ok(Some((id, attempt, workflow, evidence.job_id)));
+                return Ok(Some(FailedMaintenance {
+                    identity: (id, attempt, workflow, evidence.job_id),
+                    target_step_seconds: None,
+                }));
             }
             let jobs = maintenance_jobs(reader, repo, id, attempt).await?;
             let mut named = jobs["jobs"]
@@ -810,8 +821,11 @@ async fn failed_maintenance(
             if !failed {
                 return Ok(None);
             }
-            let job = failed_maintenance_job(&jobs, id, head)?;
-            return Ok(Some((id, attempt, workflow, job)));
+            let (job, target_step_seconds) = failed_maintenance_job(&jobs, id, head)?;
+            return Ok(Some(FailedMaintenance {
+                identity: (id, attempt, workflow, job),
+                target_step_seconds: Some(target_step_seconds),
+            }));
         }
         if !next {
             return Err(ADMISSION.into());
@@ -820,7 +834,7 @@ async fn failed_maintenance(
     Err(READ.into())
 }
 
-// verus-boundary bc916f31a26e1f03b82ed23fc26d463cc335c570b627662496bdd65f56b4c664 Checks the current PR identity and rechecks the maintenance attempt before writing the reserved revision.
+// verus-boundary 6bc6db4018635d2cb59fec7a2a6c480849119594e18badafd8e3b3c3f4165fb2 Rechecks the PR and the reserved job identity before writing a revision.
 pub(super) async fn failed_review_current(
     reader: &ReadSession<'_>,
     repo: &Repository,
@@ -839,15 +853,21 @@ pub(super) async fn failed_review_current(
         evidence.workflow_id,
         evidence.job_id,
     );
-    Ok(if found? == Some(expected) {
-        state
-    } else {
-        FailedReviewPull::Changed
-    })
+    Ok(
+        if found?.map(|failure| failure.identity) == Some(expected) {
+            state
+        } else {
+            FailedReviewPull::Changed
+        },
+    )
 }
 
-// verus-boundary 87540facb6d09e5939f0e6e8b949727041bccfd4ba59b4f0c4c2289f0e208b0d Maps attempt job records to the exact maintenance job and required workflow step conclusions.
-fn failed_maintenance_job(jobs: &Value, run: u64, head: &str) -> Result<u64, Failure> {
+// verus-boundary cb0374a443d09c0c564792616db0c13ea37a2820585089fed5ce8573c4d0a413 Validates the required GitHub job facts and reads the time range of the named failed step.
+fn failed_maintenance_job(
+    jobs: &Value,
+    run: u64,
+    head: &str,
+) -> Result<(u64, RangeInclusive<i64>), Failure> {
     let mut named = jobs["jobs"]
         .as_array()
         .ok_or(ADMISSION)?
@@ -879,7 +899,20 @@ fn failed_maintenance_job(jobs: &Value, run: u64, head: &str) -> Result<u64, Fai
         crate::repository_policy::failed_review_job(exact_job, exact_steps),
         ADMISSION,
     )?;
-    positive(&job["id"])
+    let target_step = steps
+        .iter()
+        .find(|step| step["name"] == EXTRACT_TARGET)
+        .ok_or(ADMISSION)?;
+    let second = |field: &str| {
+        let timestamp = target_step[field].as_str().ok_or(ADMISSION)?;
+        OffsetDateTime::parse(timestamp, &Rfc3339)
+            .map(|time| time.unix_timestamp())
+            .map_err(|_| ADMISSION)
+    };
+    let first = second("started_at")?;
+    let last = second("completed_at")?;
+    require(first <= last, ADMISSION)?;
+    Ok((positive(&job["id"])?, first..=last))
 }
 
 // verus-boundary f9e506b04e7c96a767dabb3332131e1481ad27014b5b3f9d2c27a4a5db9cca84 Reads the raw GitHub job log through its scoped API and strips credentials from the signed download.
@@ -907,8 +940,8 @@ async fn maintenance_log(
     read_bytes(response, 2 * 1024 * 1024).await
 }
 
-// verus-boundary ef59b56ad2126dbd6190626b1faf2629e5e5ebff4a40c7ac4424bcba4193375d Decodes the pinned maintenance log into the target location and severity fields checked by failed_review_diagnostic.
-fn elaboration_diagnostic(log: &[u8]) -> bool {
+// verus-boundary fbb418ae1ea47ad2236f593e29a03b36a7877106f6c3e8711b195696249ac93e Decodes diagnostics within the authenticated step time range for failed_review_diagnostic.
+fn elaboration_diagnostic(log: &[u8], step_seconds: &RangeInclusive<i64>) -> bool {
     let Ok(log) = std::str::from_utf8(log) else {
         return false;
     };
@@ -916,10 +949,15 @@ fn elaboration_diagnostic(log: &[u8]) -> bool {
     let mut maintenance_command = false;
     let mut elaborating = false;
     let mut diagnostic_directory = None;
-    for line in log
-        .lines()
-        .filter_map(|line| line.split_once("Z ").map(|(_, contents)| contents))
-    {
+    for line in log.lines().filter_map(|line| {
+        let (timestamp, contents) = line.split_once(' ')?;
+        let second = OffsetDateTime::parse(timestamp, &Rfc3339)
+            .ok()?
+            .unix_timestamp();
+        // The Jobs API reports whole seconds. Group boundaries separate
+        // neighboring steps that start or end in the same second.
+        step_seconds.contains(&second).then_some(contents)
+    }) {
         if let Some(group) = line.strip_prefix("##[group]") {
             reading_command = group == "Run set -euo pipefail";
             maintenance_command = false;
@@ -933,6 +971,7 @@ fn elaboration_diagnostic(log: &[u8]) -> bool {
             continue;
         }
         if line.starts_with("##[error]Process completed") {
+            reading_command = false;
             elaborating = false;
             diagnostic_directory = None;
             continue;
@@ -1032,6 +1071,14 @@ pub(in crate::provisioning) async fn failed_pull_state(
 mod tests {
     use super::*;
 
+    fn failed_target_step_seconds(sample: &Value) -> RangeInclusive<i64> {
+        let run = sample["run"]["id"].as_u64().unwrap();
+        let head = sample["identity"]["head"].as_str().unwrap();
+        failed_maintenance_job(&json!({"jobs": [sample["job"]]}), run, head)
+            .unwrap()
+            .1
+    }
+
     #[test]
     fn target_elaboration_reads_the_diagnostic_severity_at_its_position() {
         let sample: Vec<Value> = serde_json::from_str(include_str!(
@@ -1039,6 +1086,7 @@ mod tests {
         ))
         .unwrap();
         let log = sample[0]["log"].as_str().unwrap();
+        let step = failed_target_step_seconds(&sample[0]);
         let position = "/Target.lean:52:56: error:";
         assert!(log.contains(position));
         for (replacement, accepted) in [
@@ -1051,15 +1099,16 @@ mod tests {
         ] {
             let candidate = log.replace(position, replacement);
             assert_eq!(
-                elaboration_diagnostic(candidate.as_bytes()),
+                elaboration_diagnostic(candidate.as_bytes(), &step),
                 accepted,
                 "{replacement}"
             );
         }
-        assert!(elaboration_diagnostic(log.as_bytes()));
+        assert!(elaboration_diagnostic(log.as_bytes(), &step));
         assert!(!elaboration_diagnostic(
             log.replace("paper-elaborate /input", "other command")
-                .as_bytes()
+                .as_bytes(),
+            &step
         ));
     }
 
@@ -1070,6 +1119,7 @@ mod tests {
         ))
         .unwrap();
         let log = sample[0]["log"].as_str().unwrap();
+        let seconds = failed_target_step_seconds(&sample[0]);
         let (step, first) = log.rsplit_once("\n").unwrap();
         let (timestamp, diagnostic) = first.split_once("Z ").unwrap();
         let target = diagnostic
@@ -1099,9 +1149,12 @@ mod tests {
             let later = format!(
                 "{warning_log}\n{timestamp}Z {separator}\n{timestamp}Z {location}:16:23: error(lean.synthInstanceFailed): failed to synthesize instance"
             );
-            assert_eq!(elaboration_diagnostic(later.as_bytes()), should_accept);
+            assert_eq!(
+                elaboration_diagnostic(later.as_bytes(), &seconds),
+                should_accept
+            );
         }
-        assert!(!elaboration_diagnostic(warning_log.as_bytes()));
+        assert!(!elaboration_diagnostic(warning_log.as_bytes(), &seconds));
     }
 
     #[test]
@@ -1112,18 +1165,27 @@ mod tests {
         .unwrap();
         let logs = sample[0]["warningBeforeErrorLogs"].as_array().unwrap();
         assert_eq!(logs.len(), 3);
-        for log in logs {
-            let log = log.as_str().unwrap();
-            assert!(elaboration_diagnostic(log.as_bytes()));
+        for observed in logs {
+            let log = observed["log"].as_str().unwrap();
+            let first = observed["stepStartedSecond"].as_i64().unwrap();
+            let last = observed["stepCompletedSecond"].as_i64().unwrap();
+            let seconds = first..=last;
+            assert!(elaboration_diagnostic(log.as_bytes(), &seconds));
             assert!(!elaboration_diagnostic(
                 log.replace(
                     "##[group]Run set -euo pipefail",
                     "##[group]Run another step"
                 )
-                .as_bytes()
+                .as_bytes(),
+                &seconds
             ));
             assert!(!elaboration_diagnostic(
-                log.replace(":0: warning:", ":invalid: warning:").as_bytes()
+                log.replace(":0: warning:", ":invalid: warning:").as_bytes(),
+                &seconds
+            ));
+            assert!(!elaboration_diagnostic(
+                log.as_bytes(),
+                &(last + 1..=last + 5)
             ));
         }
     }
