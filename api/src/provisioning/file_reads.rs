@@ -61,7 +61,7 @@ pub(super) struct FileKey {
 }
 
 impl FileKey {
-    // verus-boundary 8dd76f48b8c616850299bf2c733591ffd9eaf58344e5f4af14a8353c40b33e8c Emits the failing read stage and the immutable GitHub file coordinates through tracing.
+    // verus-boundary 4cb76672dc3c03766456150ce22d739ce385e2b522ea314e42b5acb03608ca14 Emits the failing read stage and the immutable GitHub file coordinates through tracing.
     fn record_read_failure(&self, stage: &str) {
         summer::tracing::warn!(
             event = "github_pinned_file_read_failed",
@@ -71,6 +71,7 @@ impl FileKey {
             repository_id = self.repository,
             revision = %self.revision,
             path = %self.path,
+            request_id = crate::logging::http_request_id().try_get().ok().map(summer::tracing::field::display),
         );
     }
 }
