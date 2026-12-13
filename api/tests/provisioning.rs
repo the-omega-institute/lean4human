@@ -90,6 +90,7 @@ impl Default for MockRepository {
 #[derive(Default)]
 pub(crate) struct Mock {
     pub(crate) legacy: Option<Value>,
+    pub(crate) generation_conclusion: Option<&'static str>,
     pub(crate) submitted: bool,
     pub(crate) concurrent_pull: bool,
     pub(crate) lose_archive_response: bool,
@@ -233,12 +234,38 @@ pub(crate) async fn mock_github(
                 assert_eq!(auth, "Bearer inspect");
                 return Json(mock.legacy.clone().unwrap()).into_response();
             }
+            ("GET", "/repositories/77/commits/main") => {
+                assert_eq!(auth, "Bearer inspect");
+                return Json(
+                    json!({"sha":INPUT_COMMIT,"parents":[{"sha":INITIAL_COMMIT}],
+                    "files":[{"status":"added","filename":"problem.json","sha":OTHER_TREE}]}),
+                )
+                .into_response();
+            }
+            (
+                "GET",
+                "/repositories/77/actions/workflows/layer-lean4human-problem-input.yml/runs",
+            ) => {
+                assert_eq!(auth, "Bearer inspect");
+                assert_eq!(
+                    request_query.unwrap(),
+                    format!("event=push&head_sha={INPUT_COMMIT}&per_page=2")
+                );
+                return Json(
+                    json!({"workflow_runs":[{"head_sha":INPUT_COMMIT,"status":"completed",
+                    "conclusion":mock.generation_conclusion.unwrap()}]}),
+                )
+                .into_response();
+            }
             ("GET", "/repositories/77/pulls") => {
                 assert_eq!(auth, "Bearer inspect");
                 assert_eq!(request_query.as_deref(), Some("state=all&per_page=2"));
                 let mut pulls = vec![
                     json!({"number":1,"state":"closed","merged_at":"2026-12-01T00:00:00Z","base":{"repo":{"id":77},"ref":"main"}}),
                 ];
+                if mock.generation_conclusion.is_some() {
+                    pulls.clear();
+                }
                 if mock.submitted
                     || mock.concurrent_pull && mock.legacy.as_ref().unwrap()["archived"] == true
                 {

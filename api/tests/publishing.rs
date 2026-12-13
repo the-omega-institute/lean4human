@@ -2072,6 +2072,7 @@ async fn admin_publication(scenario: PublicationPath) {
         let full = format!("lean4human/{name}");
         let frozen = doc! {"title":"Add zero","statement":STATEMENT,"source":"Original formulation.",
         "assumptions":"n is a natural number.","leanStatement":github::target_tests::LEAN};
+        let correction = doc! {"previousRevision":"a".repeat(40),"showChineseTitle":true};
         let tree = "d".repeat(40);
         let marker = "Lean4Human publication legacy";
         let legacy = json!({"id":77, "owner":{"id":42,"login":"lean4human"},
@@ -2131,7 +2132,7 @@ async fn admin_publication(scenario: PublicationPath) {
         ] {
             problems.update_one(key.clone(),doc!{"$set":{
                 "repository.initialTreeSha": &pin, "provisioning.intent.template.treeSha": &pin,
-                "problemGeneration":{"manuscript":BOUND}
+                "problemGeneration":{"manuscript":BOUND}, "frozen.manuscript":&correction
             }}).await.unwrap();
             assert_eq!(replace(409).await["error"], reason);
         }
@@ -2146,7 +2147,7 @@ async fn admin_publication(scenario: PublicationPath) {
         assert_eq!(replace(409).await["error"], "repository_has_submissions");
         {
             let mut mock = github_state.lock().await;
-            assert_eq!(mock.legacy, Some(legacy));
+            assert_eq!(mock.legacy, Some(legacy.clone()));
             assert_eq!(mock.generate_calls, 0);
             mock.concurrent_pull = false;
             mock.lose_archive_response = true;
@@ -2164,8 +2165,15 @@ async fn admin_publication(scenario: PublicationPath) {
             json!({"id":"77","url":"https://github.com/lean4human/retired-77"})
         );
         assert_eq!(replace(200).await, replaced);
-        let row = problems.find_one(key).await.unwrap().unwrap();
+        let row = problems.find_one(key.clone()).await.unwrap().unwrap();
         assert_eq!(row.get_document("frozen").unwrap(), &frozen);
+        assert_eq!(
+            row.get_document("retiredRepository")
+                .unwrap()
+                .get_document("manuscript")
+                .unwrap(),
+            &correction
+        );
         assert!(!row.contains_key("problemGeneration"));
         assert!(!row.contains_key("target"));
         assert_eq!(
@@ -2183,6 +2191,89 @@ async fn admin_publication(scenario: PublicationPath) {
         assert_eq!(mock.input_puts.len(), 1);
         let payload: Value = serde_json::from_slice(&mock.input_puts[0]).unwrap();
         assert_eq!(payload["repository"], full);
+        assert_eq!(payload["manuscript"], Value::Null);
+        assert_eq!(payload["lean"], github::target_tests::LEAN);
+        drop(mock);
+
+        // Recreate a first input that carried a correction from a different repository.
+        let mut interrupted = held;
+        interrupted.insert("stage", "provisioning");
+        let mut history = row.get_document("retiredRepository").unwrap().clone();
+        history.insert("id", "76");
+        history.insert("revision", 0_i64);
+        history.insert("url", "https://github.com/lean4human/retired-76");
+        history.remove("manuscript");
+        interrupted.insert("retiredRepository", &history);
+        interrupted.remove("target");
+        interrupted.remove("problemGeneration");
+        let repository = interrupted.get_document_mut("repository").unwrap();
+        repository.remove("publicationCommitSha");
+        repository.insert("initialTreeSha", "c".repeat(40));
+        let status = interrupted.get_document_mut("provisioning").unwrap();
+        status.insert("step", "awaiting_target");
+        status
+            .get_document_mut("intent")
+            .unwrap()
+            .get_document_mut("template")
+            .unwrap()
+            .insert("treeSha", "c".repeat(40));
+        interrupted.insert(
+            "problemInput",
+            doc! {"base":"b".repeat(40),"blob":"e".repeat(40),
+            "commit":"cd67626490f3bc456d504726e75101b29c0292bd","correction":false},
+        );
+        problems
+            .replace_one(key.clone(), interrupted)
+            .await
+            .unwrap();
+        {
+            let mut mock = github_state.lock().await;
+            *mock = github::Mock::default();
+            mock.legacy = Some(legacy);
+            mock.generation_conclusion = Some("failure");
+        }
+        replace(409).await;
+        problems
+            .update_one(
+                key.clone(),
+                doc! {"$set":{"problemInput.blob":"d".repeat(40)}},
+            )
+            .await
+            .unwrap();
+        github_state.lock().await.generation_conclusion = Some("success");
+        replace(409).await;
+        {
+            let mut mock = github_state.lock().await;
+            assert_eq!(mock.archive_calls, 0);
+            mock.generation_conclusion = Some("failure");
+            mock.concurrent_pull = true;
+        }
+        assert_eq!(replace(409).await["error"], "repository_has_submissions");
+        let restored = problems.find_one(key.clone()).await.unwrap().unwrap();
+        assert_eq!(restored.get_str("stage").unwrap(), "provisioning");
+        github_state.lock().await.concurrent_pull = false;
+        let rebuilt = replace(200).await;
+        assert_eq!(rebuilt["retiredRepository"]["id"], "76");
+        assert_eq!(rebuilt["provisioning"]["step"], "awaiting_target");
+        assert_eq!(replace(200).await, rebuilt);
+        let result = problems.find_one(key).await.unwrap().unwrap();
+        assert_eq!(result.get_document("frozen").unwrap(), &frozen);
+        assert_eq!(result.get_document("retiredRepository").unwrap(), &history);
+        assert_eq!(
+            result
+                .get_document("failedReplacement")
+                .unwrap()
+                .get_str("id")
+                .unwrap(),
+            "77"
+        );
+        let mock = github_state.lock().await;
+        assert_eq!(mock.generate_calls, 1);
+        assert_eq!(mock.input_puts.len(), 1);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&mock.input_puts[0]).unwrap(),
+            payload
+        );
         drop(mock);
         app.store.db.drop().await.unwrap();
         return;

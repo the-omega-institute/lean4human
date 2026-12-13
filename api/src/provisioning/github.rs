@@ -500,30 +500,35 @@ pub(crate) struct Retirement<'a> {
     installation: String,
     pub(crate) archive: String,
     original: String,
-    admission: u64,
+    admission: Option<u64>,
+    failed_input: Option<mongodb::bson::Document>,
     archived: bool,
     renamed: bool,
 }
 
 impl super::ProblemProvisioner {
-    // verus-boundary 391c5a4ddf7fbdb2c8fbf51d5a66dab78c1b7594e4a6fa98c7a7fb0708684087 Checks the saved installation and GitHub repository against own_repository, then reads both pinned template trees.
+    // verus-boundary 5de066f288ddea921f3b6f568929c26da9db215e940843080ba49878a538f817 Checks the saved installation and GitHub repository against own_repository, then reads both pinned template trees.
     pub(crate) async fn retirement(
         &self,
         row: &mongodb::bson::Document,
-        admission: u64,
+        admission: Option<u64>,
         resuming: bool,
     ) -> Result<Retirement<'_>, Failure> {
         let conflict = FailureCode::RepositoryConflict;
         let saved: super::Publication =
             mongodb::bson::deserialize_from_document(row.clone()).map_err(|_| conflict)?;
-        let Some(super::Status {
-            checkpoint: super::Checkpoint::Ready { intent, .. },
-            ..
-        }) = saved.provisioning
-        else {
-            return Err(conflict.into());
-        };
         let old = saved.repository.ok_or(conflict)?;
+        let (intent, failed_input) = match saved.provisioning.ok_or(conflict)?.checkpoint {
+            super::Checkpoint::Ready { intent, .. } if admission.is_some() => (intent, None),
+            super::Checkpoint::AwaitingTarget { intent, .. } if admission.is_none() => {
+                let input = row.get_document("problemInput").map_err(|_| conflict)?;
+                if input.get_str("base").ok() != Some(&old.initial_commit_sha) {
+                    return Err(conflict.into());
+                }
+                (intent, Some(input.clone()))
+            }
+            _ => return Err(conflict.into()),
+        };
         if !valid_id(&old.id)
             || !valid_sha(&old.initial_tree_sha)
             || old.initial_tree_sha != intent.template.tree_sha
@@ -571,7 +576,7 @@ impl super::ProblemProvisioner {
         }
         if !state.archived && !row.contains_key("restoreRepository") {
             let next = session.reader.replacement_template().await?;
-            if old.initial_tree_sha == next.tree_sha {
+            if admission.is_some() && old.initial_tree_sha == next.tree_sha {
                 return Err(conflict.into());
             }
         }
@@ -581,6 +586,7 @@ impl super::ProblemProvisioner {
             archive,
             original: saved.problem_id,
             admission,
+            failed_input,
             archived: state.archived,
             renamed,
         })
@@ -588,7 +594,7 @@ impl super::ProblemProvisioner {
 }
 
 impl Retirement<'_> {
-    // verus-boundary bae3318f6f99e8e7cae40fe6e83bc8e7cab895810f69d05b9a8fa7dffe6958b4 Decodes the complete GitHub PR list and applies only_admission to the registered admission.
+    // verus-boundary 2230bfbf63acac30933f0c7b6faa49c01e92d66bcc4f902484f2ec804222aa2d Decodes the complete GitHub PR list and applies only_admission to the registered admission.
     pub(crate) async fn only_admission(&self) -> Result<bool, Failure> {
         let id = self.access.repository;
         let path = format!("repositories/{id}/pulls?state=all&per_page=2");
@@ -596,6 +602,45 @@ impl Retirement<'_> {
         let response = send(self.access.request(Method::GET, &path), error).await?;
         let more = has_next_page(response.headers()).ok_or(error)?;
         let pulls: Vec<Value> = decode(response, StatusCode::OK, error).await?;
+        let Some(admission) = self.admission else {
+            if !pulls.is_empty() || more {
+                return Ok(false);
+            }
+            let conflict = FailureCode::RepositoryConflict;
+            let input = self.failed_input.as_ref().ok_or(conflict)?;
+            let commit = input.get_str("commit").map_err(|_| conflict)?;
+            if !valid_sha(commit) {
+                return Err(conflict.into());
+            }
+            let head: Value = read(
+                self.access
+                    .request(Method::GET, &format!("repositories/{id}/commits/main")),
+                StatusCode::OK,
+                error,
+            )
+            .await?;
+            let files = head["files"].as_array().ok_or(error)?;
+            let parents = head["parents"].as_array().ok_or(error)?;
+            let runs: Value = read(self.access.request(Method::GET, &format!(
+                "repositories/{id}/actions/workflows/layer-lean4human-problem-input.yml/runs?event=push&head_sha={commit}&per_page=2"
+            )), StatusCode::OK, error).await?;
+            let runs = runs["workflow_runs"].as_array().ok_or(error)?;
+            if head["sha"] != commit
+                || parents.len() != 1
+                || parents[0]["sha"] != input.get_str("base").map_err(|_| conflict)?
+                || files.len() != 1
+                || files[0]["filename"] != "problem.json"
+                || files[0]["status"] != "added"
+                || files[0]["sha"] != input.get_str("blob").map_err(|_| conflict)?
+                || runs.len() != 1
+                || runs[0]["head_sha"] != commit
+                || runs[0]["status"] != "completed"
+                || runs[0]["conclusion"] != "failure"
+            {
+                return Err(conflict.into());
+            }
+            return Ok(true);
+        };
         let [pull] = pulls.as_slice() else {
             return if pulls.is_empty() {
                 Err(error.into())
@@ -604,7 +649,7 @@ impl Retirement<'_> {
             };
         };
         Ok(crate::repository_policy::only_admission(
-            self.admission,
+            admission,
             pull["number"].as_u64().ok_or(error)?,
             pull["state"] == "closed" && pull["merged_at"].is_string(),
             pull["base"]["repo"]["id"] == id && pull["base"]["ref"] == "main",

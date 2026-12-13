@@ -62,7 +62,7 @@ async fn submissions(a: &App, repository: &str) -> Result<bool> {
             .is_some())
 }
 
-// verus-boundary b5488e65473828b3fb855bb9c43b1533702a045adc02d950c1cd8c6d27db43ec Applies may_replace_repository to the authorized request, reserves the MongoDB revision and coordinates GitHub retirement, restoration and provisioning.
+// verus-boundary f36025b06ac6cfb072af452205c263935815aa096f7d7e6e3e7a542ae1b2180b Applies may_replace_repository to the authorized request, reserves the MongoDB revision and coordinates GitHub retirement, restoration and provisioning.
 pub(super) async fn submit(
     State(a): State<App>,
     headers: HeaderMap,
@@ -85,33 +85,30 @@ pub(super) async fn submit(
     let row = load(&a, id).await?;
     ensure_not_deleted(&row)?;
     let old = &request.repository_id;
-    if let Ok(history) = row.get_document("retiredRepository") {
+    for field in ["retiredRepository", "failedReplacement"] {
+        let Ok(history) = row.get_document(field) else {
+            continue;
+        };
         if history.get_str("id").ok() == Some(old)
             && history.get_i64("revision").ok() == Some(request.revision)
         {
             return Ok(view(row)?.into_response());
         }
-        return Err(CONFLICT);
     }
     let stage = row.get_str("stage").map_err(|_| BAD_DATA)?;
     let resuming = stage == "replacing";
+    let retry = row.contains_key("retiredRepository");
+    let previous_stage = if retry { "provisioning" } else { "ready" };
     let repo = row.get_document("repository").map_err(|_| CONFLICT)?;
     if !crate::repository_policy::may_replace_repository(
         administrator,
-        stage == "ready" || resuming,
+        stage == previous_stage || resuming,
         row.get_i64("revision").ok() == Some(request.revision),
         repo.get_str("id").ok() == Some(old) && publication_repository_url(&row, repo).is_some(),
-        row.contains_key("retiredRepository"),
+        row.contains_key("failedReplacement"),
     ) {
         return Err(CONFLICT);
     }
-    let target = row.get_document("target").map_err(|_| CONFLICT)?;
-    let admission = target
-        .get_i64("admissionPullRequest")
-        .ok()
-        .and_then(|n| u64::try_from(n).ok())
-        .filter(|n| *n > 0)
-        .ok_or(CONFLICT)?;
     let status = row.get_document("provisioning").map_err(|_| CONFLICT)?;
     let next =
         crate::repository_policy::next_revision(status.get_i64("revision").map_err(|_| BAD_DATA)?)
@@ -119,6 +116,36 @@ pub(super) async fn submit(
     let frozen: Frozen =
         bson::deserialize_from_document(row.get_document("frozen").map_err(|_| BAD_DATA)?.clone())
             .map_err(|_| BAD_DATA)?;
+    // A correction from an earlier repository cannot run on a fresh template.
+    // Rebuild once, only if that exact first input failed without producing a draft.
+    let (target, admission) = if retry {
+        let history = row
+            .get_document("retiredRepository")
+            .map_err(|_| CONFLICT)?;
+        let input = row.get_document("problemInput").map_err(|_| CONFLICT)?;
+        if frozen.manuscript.is_none()
+            || input.get_bool("correction").ok() != Some(false)
+            || repo.contains_key("publicationCommitSha")
+            || row.contains_key("target")
+            || row.contains_key("problemGeneration")
+            || row.contains_key("sourceReview")
+        {
+            return Err(CONFLICT);
+        }
+        guard.extend(doc! {"retiredRepository":history, "problemInput":input,
+            "target":{"$exists":false},"problemGeneration":{"$exists":false},"sourceReview":{"$exists":false}});
+        (history.get_document("target").map_err(|_| CONFLICT)?, None)
+    } else {
+        let target = row.get_document("target").map_err(|_| CONFLICT)?;
+        let pull = target
+            .get_i64("admissionPullRequest")
+            .ok()
+            .and_then(|n| u64::try_from(n).ok())
+            .filter(|n| *n > 0)
+            .ok_or(CONFLICT)?;
+        guard.extend(doc! {"target":target, "retiredRepository":{"$exists":false}, "problemInput":{"$exists":false}});
+        (target, Some(pull))
+    };
     if target.get_str("digest").ok()
         != Some(&mathesis_verifier::digest(&provisioning::lean_file(
             &frozen,
@@ -128,8 +155,8 @@ pub(super) async fn submit(
     }
     guard.extend(source_correction_idle());
     guard.extend(doc! {
-        "stage":stage, "repository":repo, "target":target, "provisioning":status,
-        "retiredRepository":{"$exists":false}, "problemInput":{"$exists":false},
+        "stage":stage, "repository":repo, "frozen":row.get_document("frozen").map_err(|_| BAD_DATA)?, "provisioning":status,
+        "failedReplacement":{"$exists":false},
         "publishedRevision":{"$type":"long"}, "problemId":problem_id(&row).ok_or(CONFLICT)?,
     });
     for key in [
@@ -209,7 +236,7 @@ pub(super) async fn submit(
                 .get_document_mut("$unset")
                 .map_err(|_| BAD_DATA)?
                 .insert("restoreRepository", "");
-            update.insert("$set", doc! {"stage":"ready"});
+            update.insert("$set", doc! {"stage":previous_stage});
         }
         if problems.update_one(guard, update).await?.matched_count != 1 {
             return Err(CONFLICT);
@@ -223,6 +250,14 @@ pub(super) async fn submit(
         "url":format!("https://github.com/{}/{}",provisioning::repository_owner(), retirement.archive),
     };
     let mut unset = unlock;
+    if let Some(manuscript) = row
+        .get_document("frozen")
+        .map_err(|_| BAD_DATA)?
+        .get("manuscript")
+    {
+        history.insert("manuscript", manuscript.clone());
+        unset.insert("frozen.manuscript", "");
+    }
     if let Some(replacement) = frozen.target_replacement {
         history.insert("targetReplacement", document(&replacement)?);
     }
@@ -233,6 +268,7 @@ pub(super) async fn submit(
         "sourceReview",
         "sourceReviewMergeAuthorized",
         "sourceCorrection",
+        "problemInput",
         "problemGeneration",
         "pendingPublisherRuns",
         "publicEvidence",
@@ -245,11 +281,16 @@ pub(super) async fn submit(
             }
         }
     }
+    let archive_field = if retry {
+        "failedReplacement"
+    } else {
+        "retiredRepository"
+    };
     let replacement = problems
         .find_one_and_update(
             guard,
             doc! {
-                "$set":{"stage":"provisioning","retiredRepository":history,
+                "$set":{"stage":"provisioning",archive_field:history,
                     "provisioning":{"step":"preparing_replacement","revision":next}},
                 "$inc":{"revision":1_i64},"$unset":unset,
             },

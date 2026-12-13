@@ -419,7 +419,7 @@
       "post": {
         "summary": "Retire a legacy repository and provision its replacement under the same problem ID",
         "operationId": "replaceProblemRepository",
-        "description": "Requires an organization administrator with problem.publish. Use revision and repository.id from the admin problem. Only a ready legacy repository with its recorded admission PR alone and no solution activity qualifies. The archive remains readable. A replacement requires fresh source review and admission. While replacing, resume with the same request. After retirement use recover for provisioning.",
+        "description": "Requires an organization administrator with problem.publish. Use revision and repository.id from the admin problem. Only a ready legacy repository with its recorded admission PR alone and no solution activity qualifies. The archive remains readable. A replacement requires fresh source review and admission. While replacing, resume with the same request. After retirement use recover for provisioning. A replacement whose first input carried an old manuscript correction and failed generation may be rebuilt once using its own ID and revision, only with that input still at main and no PRs or solution activity.",
         "security": [{"NyxIDProxy": [], "NyxIDDelegation": []}, {"NyxIDProxy": [], "NyxIDForwardedBearer": []}, {"BrowserSession": []}],
         "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/RepositoryReplacement"}}}},
         "responses": {
