@@ -31,7 +31,7 @@ struct Item {
     external: Option<workflow::ExternalEvidence>,
 }
 
-// verus-boundary fce6ade977df91ca6d4fabb3e172e33314c0ce1cf8942fac48868761ca35e82c Decodes the frozen BSON points, validates statement uniqueness and dependency resolution, obtains reviewed targets and constructs the stored plan and receipts.
+// verus-boundary 030566ecb0f5f28c2fa694d7940c4bad5c5688fdf4478727e704527db49dfbbc Decodes the frozen BSON points, validates statement uniqueness and dependency resolution, obtains reviewed targets and constructs the stored plan and receipts.
 fn prepare(round: &Document) -> Result<Vec<Item>> {
     let round_id = round.get_object_id("_id").map_err(|_| INVALID)?;
     let tree = round.get_document("treeScope").ok();
@@ -179,7 +179,7 @@ fn prepare(round: &Document) -> Result<Vec<Item>> {
 
 // An existing draft may already have been edited or published since the initial
 // insertion. Compare the stored origin and return its real ID without editing it.
-// verus-boundary 4e8d9d418fef44a3241b06fd7366d288f439c51d90c4b18e8a8f22605c487e92 Reads the numbered MongoDB record for the frozen draft and checks its origin and frozen content before reuse.
+// verus-boundary 11818a4f3e42017c8c2c2f1e82c75e23b35e9b1c19d6f358a9200ec25fab66fd Reads numbered rows and projects their BSON provenance, point, review and frozen content into share_number or exact request replay.
 async fn inspect_draft(c: &Collection<Document>, draft: &Document) -> Result<Option<Document>> {
     let request = field(draft, "publicationRequest")?;
     if let Some(own) = c
@@ -295,7 +295,7 @@ async fn insert_numbered(c: &Collection<Document>, source: &Document) -> Result<
     ))
 }
 
-// verus-boundary 49644b270d09f8eae9cebc85792030a33e72866e8ac3da08c4eb325f6e9ca475 Looks up an existing numbered publication before applying valid_new_slug and the verified draft insertion decision to its MongoDB write.
+// verus-boundary 13aef1a8e917308f16f82e60855c11f490b37fc6653cb6ce6f9ab8bbe4fa67d7 Resolves MongoDB drafts through the insertion decision and writes a local receipt for a separately owned publication.
 async fn handle_item(c: &Collection<Document>, item: &Item, commit: bool) -> Result<Document> {
     if item
         .external
@@ -375,7 +375,7 @@ fn executable_rounds() -> Document {
     ]}
 }
 
-// verus-boundary 4a0c376685be48b42f6c7c589454103d718f3416cd493977dc380cd5b6890e85 Loads the durable round and election, applies admitted, step and pending_item, and persists each materialization receipt with a guarded cursor advance.
+// verus-boundary 3a00146274649d1205eed5d193e928ea15ccc10300180c8240f9726ef81e2810 Loads the durable round and election, applies admitted, step and pending_item, and persists each materialization receipt with a guarded cursor advance.
 pub(crate) async fn execute(a: &App, id: ObjectId) -> Result<()> {
     let papers = super::collection(a).await?;
     let mut selection = executable_rounds();
