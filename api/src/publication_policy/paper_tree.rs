@@ -62,10 +62,10 @@ pub(crate) fn has_material(text: bool, source: bool, points: bool, children: boo
 
 /// A parent reviews the boundaries between children even if its pages match a leaf.
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
-    ok == (external && child_count == 0),
+    ok == (has_source && child_count == 0),
 ))]
-pub(crate) fn external_leaf(external: bool, child_count: usize) -> bool {
-    external && child_count == 0
+pub(crate) fn external_leaf(has_source: bool, child_count: usize) -> bool {
+    has_source && child_count == 0
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
