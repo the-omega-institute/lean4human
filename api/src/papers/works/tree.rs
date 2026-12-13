@@ -31,10 +31,20 @@ pub(in crate::papers) fn roots(
     if let Some((id, revision)) = edition {
         filter.extend(doc! {"treeScope.treeId":id, "treeScope.revision":revision});
     }
+    let mut root = doc! {"owner":1, "workSource":1,"status":1,"treeId":"$treeScope.treeId","revision":"$treeScope.revision",
+    "pins":{"$concatArrays":[["$_id"],"$treeScope.pinnedRoundIds"]}};
+    if edition.is_some() {
+        root.insert(
+            "revisionLocations",
+            doc! {"$cond":[{"$eq":["$status","changes-requested"]},
+            {"$map":{"input":{"$filter":{"input":{"$ifNull":["$findings",[]]},"as":"f",
+                "cond":{"$eq":["$$f.status","confirmed"]}}},"as":"f","in":"$$f.locator"}},
+            "$$REMOVE"]},
+        );
+    }
     vec![
         doc! {"$match":filter},
-        doc! {"$project":{"owner":1, "workSource":1,"status":1,"treeId":"$treeScope.treeId","revision":"$treeScope.revision",
-        "pins":{"$concatArrays":[["$_id"],"$treeScope.pinnedRoundIds"]}}},
+        doc! {"$project":root},
         doc! {"$lookup":{"from":"papers","localField":"pins","foreignField":"_id",
         "pipeline":[{"$match":visible},{"$project":{"_id":0,"node":"$treeScope.node","digest":"$treeScope.reviewDigest","status":1,
             "roundId":{"$toString":"$_id"},
@@ -254,6 +264,9 @@ fn render(root: &Value, view: &Value, node: &str, query: &Selection) -> Result<V
         "metrics":{"coverage":coverage(scope,spans)?,"points":{"verified":verified,"total":total},"problems":counts}});
     if let Some(text) = view["material"]["text"].as_str() {
         output["text"] = json!(text);
+    }
+    if let Some(locations) = root.get("revisionLocations") {
+        output["revisionLocations"] = locations.clone();
     }
     if let Some(source) = view["source"].as_object() {
         output["source"] = json!({"sourceUrl":source.get("sourceUrl"),"sourceSha256":source.get("sourceSha256"),"edition":source.get("edition")});
