@@ -283,6 +283,8 @@ pub(crate) mod assignment;
 pub(crate) mod paper_execution;
 #[path = "publication_policy/paper_workflow.rs"]
 pub(crate) mod paper_workflow;
+#[path = "publication_policy/paper_tree.rs"]
+pub(crate) mod paper_tree;
 #[path = "publication_policy/revisions.rs"]
 pub(crate) mod revisions;
 

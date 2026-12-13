@@ -11,6 +11,7 @@ mod dispatch_monitor;
 pub(crate) mod governance_policy;
 mod overview;
 mod settings;
+mod tree;
 pub(crate) mod work_sources;
 mod works;
 pub(crate) use community::{threshold as review_threshold, HonorRestriction};
@@ -1519,6 +1520,9 @@ async fn withdraw(
         governance_policy::publish,
         works::list,
         works::read,
+        tree::save,
+        tree::read,
+        tree::mine,
         corrections::list,
         corrections::post_comment,
         corrections::read_comment,
@@ -1526,6 +1530,10 @@ async fn withdraw(
     ),
     components(schemas(
         Inventory,
+        tree::TreeNode,
+        tree::TreeWrite,
+        tree::TreeMaterial,
+        tree::TreeSource,
         PaperPoint,
         SourceForm,
         Disposition,
@@ -1579,6 +1587,11 @@ pub(crate) fn routes() -> Router<App> {
         .route("/api/v1/papers", get(list).post(submit))
         .route("/api/v1/papers/{id}", get(read))
         .route("/api/v1/account/papers", get(mine))
+        .route(
+            "/api/v1/account/paper-trees",
+            get(tree::mine).post(tree::save),
+        )
+        .route("/api/v1/account/paper-trees/{id}", get(tree::read))
         .route(
             "/api/v1/account/paper-assignments",
             get(activity::assignments),
