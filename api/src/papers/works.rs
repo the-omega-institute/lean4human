@@ -80,7 +80,7 @@ fn round_rows(locale: &str, work: Option<&str>) -> Vec<Document> {
     ]
 }
 
-// verus-boundary a032e6a855c4a98f67593885b75b5b5371e6c53a78594ac94a911b8bd6b15cd6 Builds the MongoDB union, literal search and distinct work/entity grouping stages.
+// verus-boundary 61da7c3bbc0dd1d2f86c1e265c6a7453122c9de48d14e1385509fdf894ac5328 Builds the work aggregation with the tree entries allowed by tree_access.
 fn entities(locale: &str, id: Option<&str>, query: &str, paused: bool) -> Vec<Document> {
     let mut stages = direct_rows(locale, id);
     stages.push(doc! {"$unionWith":{"coll":"papers","pipeline":round_rows(locale,id)}});
@@ -324,7 +324,7 @@ fn topology(row: &Document) -> Result<Value> {
 #[utoipa::path(get,path="/api/v1/paper-works",operation_id="listPaperWorks",
 params(("q"=Option<String>, Query, description="Search by title, citation, DOI, arXiv identifier or RFC number, such as RFC 9000."),("locale"=Option<String>, Query),("cursor"=Option<String>, Query)),
 responses((status=200,description="Public works grouped by bibliographic identity. Returns works, total and nextCursor. Counts use distinct ready problem IDs and current public rounds. Each work includes edgeCounts for create, local, external and derived receipts from its latest charted public round.")))]
-// verus-boundary 31f120217fa9fca88af83f894d775b3b7f6ae74b902456069db69eb829b8d611 Decodes public search parameters, executes the work aggregation and serializes its bounded page and total.
+// verus-boundary 9dc4b02d6882cdbe1316670b682b711ecc2e9f661b27b62aa0585568f2328c72 Decodes public search parameters, executes the work aggregation and serializes its bounded page and total.
 pub(super) async fn list(
     State(app): State<App>,
     Query(query): Query<Browse>,
@@ -364,7 +364,7 @@ pub(super) async fn list(
 #[utoipa::path(get,path="/api/v1/paper-works/{id}",operation_id="readPaperWork",
 params(("id"=String,Path),("locale"=Option<String>,Query),("status"=Option<String>,Query),("problemCursor"=Option<String>,Query),("roundCursor"=Option<String>,Query),("treeCursor"=Option<String>,Query)),
 responses((status=200,description="A public work with independently pageable ready problems, submission rounds and authorized tree editions, located citations and current proof status. Includes edgeCounts on the work and an optional topology with up to 200 edges from its latest charted public round."),(status=404,description="No visible source for this work.")))]
-// verus-boundary cdccfdf8694e46f03ad870567d77a8529fb303fb218e25160dbc65e8bec9cf57 Decodes the public work ID and filters, then serializes the work with independent problem and round cursors.
+// verus-boundary 8f04e0eb04e273c22ea87ad66124e879bc3de0c1002412ea259bca2d1dbbb3fa Decodes the public work ID and filters, then serializes the work with independent problem and round cursors.
 pub(super) async fn read(
     State(app): State<App>,
     Path(id): Path<String>,

@@ -1597,7 +1597,7 @@ pub(crate) struct PaperCatalog;
 pub(crate) fn openapi() -> utoipa::openapi::OpenApi {
     PaperCatalog::openapi().merge_from(community::CommunityCatalog::openapi())
 }
-// verus-boundary 8d568fb5fe0e6c33726b7f1220e3536efcc616595805af5c901f693dcea91139 Register the paper and administrator observation routes in Axum.
+// verus-boundary 692beff78ff0a94edb58ec3d33965983b1ad9bffa6e4d0c2916c03165cbf0491 Registers the existing Paper routes and uses tree_access for additional tree endpoints.
 pub(crate) fn routes(paused: bool) -> Router<App> {
     let routes = Router::new()
         .route("/api/v1/admin/papers/overview", get(overview::read))

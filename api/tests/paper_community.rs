@@ -494,6 +494,17 @@ async fn tree_pause_keeps_the_original_work_problem_and_request_receipt_for_reco
     disabled.insert("PAPER_TREES_DISABLED".into(), "1".into());
     let (paused, _second) = fixture_on(disabled).await;
     expect(&paused, M::POST, base, &owner(), draft.clone(), 404).await;
+    let batch = json!({"requestId":uuid::Uuid::new_v4().to_string(),"node":"root",
+        "expectedRevision":1,"points":[sample["point"]],"contentLicense":"CC-BY-4.0"});
+    expect(
+        &paused,
+        M::POST,
+        &format!("{base}/{id}/points"),
+        &owner(),
+        batch,
+        404,
+    )
+    .await;
     expect(&paused, M::POST, &reviews, &owner(), payload.clone(), 404).await;
     expect(&paused, M::GET, &detail, &anon, Value::Null, 404).await;
     expect(&paused, M::GET, &work_url, &anon, Value::Null, 404).await;
@@ -528,8 +539,14 @@ async fn tree_pause_keeps_the_original_work_problem_and_request_receipt_for_reco
         expect(&fresh, M::GET, &detail, &anon, Value::Null, 200).await,
         published
     );
-    let replay = expect(&fresh, M::POST, &reviews, &owner(), payload, 200).await;
+    let replay = expect(&fresh, M::POST, &reviews, &owner(), payload.clone(), 200).await;
     assert_eq!(replay["id"], round["id"]);
+    let revoke = format!("{reviews}/{}/unpublish", round["id"].as_str().unwrap());
+    expect(&paused, M::POST, &revoke, &owner(), Value::Null, 200).await;
+    let after_revoke = expect(&fresh, M::POST, &reviews, &owner(), payload, 200).await;
+    assert_eq!(after_revoke["id"], round["id"]);
+    assert_eq!(after_revoke["treeScope"]["public"], false);
+    expect(&fresh, M::GET, &detail, &anon, Value::Null, 404).await;
     let resumed = expect(&fresh, M::POST, base, &owner(), draft, 200).await;
     assert_eq!(resumed["revision"], 2);
     assert_eq!(
