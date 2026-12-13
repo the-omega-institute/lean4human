@@ -475,6 +475,10 @@ pub(crate) async fn collection(a: &App) -> Result<&Collection<Document>> {
                     doc! {"owner":1,"inventoryKey":1},
                     doc! {"inventoryKey":{"$type":"string"}},
                 ),
+                unique(
+                    doc! {"owner":1,"treeRange":1},
+                    doc! {"treeRange":{"$type":"string"}},
+                ),
                 IndexModel::builder()
                     .keys(doc! {"status":1,"_id":1})
                     .build(),
