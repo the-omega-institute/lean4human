@@ -52,7 +52,7 @@ pub(super) struct TreeWrite {
     content_license: Option<String>,
 }
 
-// verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Converts wire keys, ordered child arrays and page coordinates to visit, in_range and complete decisions.
+// verus-boundary 05604cdada59a9da5b865a7e6439cb167cdbf4947b411550b21cf6b4c30bdf45 Converts wire keys, ordered child arrays and page coordinates to visit, in_range and complete decisions.
 fn validate_outline(nodes: &[TreeNode]) -> std::result::Result<Vec<usize>, JsonError> {
     if !policy::complete(nodes.len(), nodes.len()) {
         return Err(inventory_error("/nodes", "Provide 1 to 2048 nodes."));
@@ -130,7 +130,7 @@ struct Pin {
     bytes: i64,
 }
 
-// verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Opens the majority collection and installs unique revision and request indexes.
+// verus-boundary 0fcfb770fc369d4c2db53c11ccb4c60819e30d4ee2c5eceee1f3d740c503050b Opens the majority collection and installs unique revision and request indexes.
 async fn revisions(app: &App) -> Result<&Collection<Document>> {
     app.store
         .paper_trees
@@ -152,7 +152,7 @@ async fn revisions(app: &App) -> Result<&Collection<Document>> {
         .await
 }
 
-// verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Filters a stored private document down to the version manifest returned to the submitting subject.
+// verus-boundary a89b969228f2b5b2be31404e081b8f6401440c504396533cb8177fea05a647cf Filters a stored private document down to the version manifest returned to the submitting subject.
 fn manifest(row: &Document) -> Result<Value> {
     let mut public = row.get_document("manifest").map_err(|_| DATA)?.clone();
     for field in ["treeId", "revision", "requestId", "digest"] {
@@ -161,7 +161,7 @@ fn manifest(row: &Document) -> Result<Value> {
     Ok(json!(public))
 }
 
-// verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Looks up the subject's request and reads back the original write after a dropped response or duplicate-key failure.
+// verus-boundary 9e0bf082ba7df387ed1060ddb17f6b96a130c7960dd7b931959a923deecc124f Looks up the subject's request and reads back the original write after a dropped response or duplicate-key failure.
 async fn replay(
     c: &Collection<Document>,
     owner: &str,
@@ -176,7 +176,7 @@ async fn replay(
     manifest(&row).map(Some)
 }
 
-// verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Decodes revision references, preserves exact source bytes and applies has_material to the pinned outline.
+// verus-boundary fadae1a666b2ed4929627ccdd60de82eae6b3f66577076bd35a72ca8f3ea3f43 Decodes revision references, preserves exact source bytes and applies has_material to the pinned outline.
 fn build_manifest(
     input: &TreeWrite,
     previous: Option<&Document>,
@@ -318,7 +318,7 @@ fn build_manifest(
 #[utoipa::path(post,path="/api/v1/account/paper-trees",operation_id="savePaperTree",request_body=TreeWrite,
 security(("NyxIDProxy"=[]),("BrowserSession"=[])),
 responses((status=200,description="Owner-only immutable revision and material pins. Freeze records a snapshot without dispatching it."),(status=400,description="Invalid outline, range, edit, UUID or licence."),(status=409,description="Stale revision or conflicting request.")))]
-// verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Authenticates the writer, reads the head and serializes one revision with its idempotent receipt in a single journaled insert.
+// verus-boundary 487c2957dc0bba067d0cc4dd02d6964379f69ceaa16944f1707cc02300c2efd6 Authenticates the writer, reads the head and serializes one revision with its idempotent receipt in a single journaled insert.
 pub(super) async fn save(
     State(a): State<App>,
     h: HeaderMap,
@@ -401,7 +401,7 @@ pub(super) struct Selection {
 params(("id"=String,Path),("revision"=Option<i64>,Query),("node"=Option<String>,Query)),
 security(("NyxIDProxy"=[]),("BrowserSession"=[])),
 responses((status=200,description="Latest or pinned owner manifest, plus a requested node material if available."),(status=404,description="Unknown or inaccessible version.")))]
-// verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Queries the caller's immutable revision and joins only its selected material by the stored revision reference.
+// verus-boundary 3a67d26410e15199905e8e861e3b645a6e822e2e5d1f4fe0b10e05c72905d654 Queries the caller's immutable revision and joins only its selected material by the stored revision reference.
 pub(super) async fn read(
     State(a): State<App>,
     h: HeaderMap,
@@ -452,7 +452,7 @@ pub(super) struct Cursor {
 #[utoipa::path(get,path="/api/v1/account/paper-trees",operation_id="myPaperTrees",
 params(("after"=Option<String>,Query)),security(("NyxIDProxy"=[]),("BrowserSession"=[])),
 responses((status=200,description="Private tree heads in treeId order. Use nextCursor as after.")))]
-// verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Pages the authenticated author's newest revision for each tree using its compound index.
+// verus-boundary bdbebac95e67e919e3e10c267575dbcc440fe99cee46e3f5ebba3f67cb65d5ee Pages the authenticated author's newest revision for each tree using its compound index.
 pub(super) async fn mine(
     State(a): State<App>,
     h: HeaderMap,

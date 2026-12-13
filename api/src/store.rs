@@ -81,7 +81,7 @@ pub(crate) async fn client_options(
 }
 
 impl Store {
-    // verus-boundary ae17a81aa33b9c7022a49d3e7a66458344ae07f073597765c5d345a044f0b2b9 Parses MongoDB settings and applies configured_database to resolve the explicit or URI database before constructing the portal collections.
+    // verus-boundary 2d17a44774a0dcefdb4a6e38858e2c966f6e34c22888374ad6b6605bb446cb1a Parses MongoDB settings and applies configured_database to resolve the explicit or URI database before constructing the portal collections.
     pub async fn new(env: &Settings) -> std::result::Result<Self, Box<dyn Error>> {
         let client = Client::with_options(client_options(env).await?)?;
         let configured = env

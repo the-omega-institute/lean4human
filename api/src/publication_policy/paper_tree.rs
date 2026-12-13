@@ -26,10 +26,10 @@ pub(crate) fn complete(declared: usize, visited: usize) -> bool {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
-    ok == (text || external || points || children),
+    ok == (text || source || points || children),
 ))]
-pub(crate) fn has_material(text: bool, external: bool, points: bool, children: bool) -> bool {
-    text || external || points || children
+pub(crate) fn has_material(text: bool, source: bool, points: bool, children: bool) -> bool {
+    text || source || points || children
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
