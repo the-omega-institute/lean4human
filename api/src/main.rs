@@ -171,6 +171,7 @@ pub struct Application {
     proof_wakeup: tokio::sync::Notify,
     pull_wakeup: tokio::sync::Notify,
     paper_decisions: papers::decision::Decisions,
+    paper_trees_paused: bool,
     paper_dispatch: paper_dispatch::Dispatch,
     research_coordinator: live::coordinator::Coordinator,
     actor_network: actor_network::ActorNetwork,
@@ -273,6 +274,7 @@ impl Application {
             pull_wakeup: tokio::sync::Notify::new(),
             disclosure_requests: agent_disclosures::Requests::default(),
             paper_decisions: Default::default(),
+            paper_trees_paused: env.get("PAPER_TREES_DISABLED").is_some_and(|v| v == "1"),
             paper_dispatch: Default::default(),
             research_coordinator: Default::default(),
             actor_network,
@@ -324,7 +326,7 @@ fn register_routes(portal: &mut summer::app::AppBuilder, app: App) {
         .merge(problems::routes())
         .merge(votes::routes())
         .merge(publishing::routes())
-        .merge(papers::routes())
+        .merge(papers::routes(app.paper_trees_paused))
         .route(
             "/api/v1/admin/backups/catalog",
             get(catalog_backup::download),

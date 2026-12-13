@@ -81,10 +81,12 @@ fn round_rows(locale: &str, work: Option<&str>) -> Vec<Document> {
 }
 
 // verus-boundary a032e6a855c4a98f67593885b75b5b5371e6c53a78594ac94a911b8bd6b15cd6 Builds the MongoDB union, literal search and distinct work/entity grouping stages.
-fn entities(locale: &str, id: Option<&str>, query: &str) -> Vec<Document> {
+fn entities(locale: &str, id: Option<&str>, query: &str, paused: bool) -> Vec<Document> {
     let mut stages = direct_rows(locale, id);
     stages.push(doc! {"$unionWith":{"coll":"papers","pipeline":round_rows(locale,id)}});
-    stages.push(doc! {"$unionWith":{"coll":"papers","pipeline":tree::entries(locale,id)}});
+    if publication_policy::paper_tree::tree_access(paused, true) {
+        stages.push(doc! {"$unionWith":{"coll":"papers","pipeline":tree::entries(locale,id)}});
+    }
     if let Some(id) = id {
         stages.push(doc! {"$match":{"work":id}});
     }
@@ -340,6 +342,7 @@ pub(super) async fn list(
         locale,
         key.as_deref(),
         if key.is_some() { "" } else { term },
+        app.paper_trees_paused,
     );
     stages.extend(summaries());
     stages.push(
@@ -393,7 +396,7 @@ pub(super) async fn read(
         doc! {"$project":{"_id":0,"id":"$_id.key","title":1,"status":1,"treeId":1,"revision":1}},
     ];
     trees.extend(page("id", q.tree_cursor.as_deref()));
-    let mut stages = entities(locale, Some(&id), "");
+    let mut stages = entities(locale, Some(&id), "", app.paper_trees_paused);
     stages.push(
         doc! {"$facet":{"work":summaries(),"problems":problems,"rounds":rounds,"trees":trees}},
     );

@@ -183,7 +183,7 @@ async fn claim(
     Query(q): Query<ClaimOptions>,
 ) -> Result<Json<Value>> {
     let account = principal(&a, &h, true).await?;
-    let result = if q.trees {
+    let result = if publication_policy::paper_tree::tree_access(a.paper_trees_paused, q.trees) {
         crate::paper_dispatch::claim_with_options(&a, &account, true).await?
     } else {
         crate::paper_dispatch::claim(&a, &account).await?

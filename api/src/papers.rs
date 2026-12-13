@@ -1594,8 +1594,8 @@ pub(crate) fn openapi() -> utoipa::openapi::OpenApi {
     PaperCatalog::openapi().merge_from(community::CommunityCatalog::openapi())
 }
 // verus-boundary 8d568fb5fe0e6c33726b7f1220e3536efcc616595805af5c901f693dcea91139 Register the paper and administrator observation routes in Axum.
-pub(crate) fn routes() -> Router<App> {
-    Router::new()
+pub(crate) fn routes(paused: bool) -> Router<App> {
+    let routes = Router::new()
         .route("/api/v1/admin/papers/overview", get(overview::read))
         .route("/api/v1/admin/papers/dispatch", get(dispatch_monitor::read))
         .route(
@@ -1625,34 +1625,13 @@ pub(crate) fn routes() -> Router<App> {
             get(contributors::read),
         )
         .route("/api/v1/paper-works/{id}", get(works::read))
-        .route(
-            "/api/v1/paper-works/{id}/trees/{treeId}/{revision}",
-            get(works::tree::read),
-        )
-        .route(
-            "/api/v1/account/paper-trees/{id}/points",
-            get(tree::points::read).post(tree::points::save),
-        )
-        .route(
-            "/api/v1/account/paper-trees/requests/{key}",
-            get(tree::points::receipt),
-        )
         .route("/api/v1/papers", get(list).post(submit))
-        .route(
-            "/api/v1/account/paper-trees/{id}/reviews",
-            get(tree::review::receipt).post(tree::review::submit_node),
-        )
         .route(
             "/api/v1/account/paper-trees/{id}/reviews/{paper_id}/unpublish",
             post(tree::review::unpublish),
         )
         .route("/api/v1/papers/{id}", get(read))
         .route("/api/v1/account/papers", get(mine))
-        .route(
-            "/api/v1/account/paper-trees",
-            get(tree::mine).post(tree::save),
-        )
-        .route("/api/v1/account/paper-trees/{id}", get(tree::read))
         .route(
             "/api/v1/account/paper-assignments",
             get(activity::assignments),
@@ -1676,6 +1655,33 @@ pub(crate) fn routes() -> Router<App> {
             "/api/v1/papers/{id}/comments/{commentId}",
             get(corrections::read_comment),
         )
-        .merge(community::routes())
-        .layer(DefaultBodyLimit::max(1024 * 1024))
+        .merge(community::routes());
+    // Consent can still be revoked during a pause, before a later restart.
+    let routes = if publication_policy::paper_tree::tree_access(paused, true) {
+        routes
+            .route(
+                "/api/v1/paper-works/{id}/trees/{treeId}/{revision}",
+                get(works::tree::read),
+            )
+            .route(
+                "/api/v1/account/paper-trees/{id}/points",
+                get(tree::points::read).post(tree::points::save),
+            )
+            .route(
+                "/api/v1/account/paper-trees/requests/{key}",
+                get(tree::points::receipt),
+            )
+            .route(
+                "/api/v1/account/paper-trees/{id}/reviews",
+                get(tree::review::receipt).post(tree::review::submit_node),
+            )
+            .route(
+                "/api/v1/account/paper-trees",
+                get(tree::mine).post(tree::save),
+            )
+            .route("/api/v1/account/paper-trees/{id}", get(tree::read))
+    } else {
+        routes
+    };
+    routes.layer(DefaultBodyLimit::max(1024 * 1024))
 }
