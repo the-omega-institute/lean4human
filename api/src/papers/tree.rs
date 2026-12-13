@@ -370,7 +370,7 @@ fn build_manifest(
 #[utoipa::path(post,path="/api/v1/account/paper-trees",operation_id="savePaperTree",request_body=TreeWrite,
 security(("NyxIDProxy"=[]),("BrowserSession"=[])),
 responses((status=200,description="Owner-only immutable revision and material pins. Freeze records a snapshot without dispatching it."),(status=400,description="Invalid outline, range, edit, UUID or licence."),(status=409,description="Stale revision or conflicting request.")))]
-// verus-boundary 70abcf09bb7b428f6fc85c5be051c62c817916432b6079ce4924b27a2a30a632 Authenticates the writer, reads the head and serializes one revision with its idempotent receipt in a single journaled insert.
+// verus-boundary 12b3b023c2c224628b3a99d2ee0033bbf1dc91bd2d381739eb3a211fc59b75fc Authenticates the writer, reads the head and serializes one revision with its idempotent receipt in a single journaled insert.
 pub(super) async fn save(
     State(a): State<App>,
     h: HeaderMap,
@@ -494,7 +494,7 @@ pub(super) async fn all_points(a: &App, owner: &str, tree: &str, v: &Value) -> R
     Ok(out)
 }
 
-// verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Decodes a fixed Work URL's five coordinates using the same node and ObjectId wire formats.
+// verus-boundary 1e2c284ab985a36b2d6fd29698067afae763743e029718d5b479b0fc7b802709 Decodes a fixed Work URL's five coordinates using the same node and ObjectId wire formats.
 fn external_target(target: &str) -> Option<(&str, &str, i64, &str, &str)> {
     let mut fields = target.split(':');
     let (work, tree, revision, node, key) = (
@@ -518,7 +518,7 @@ fn external_target(target: &str) -> Option<(&str, &str, i64, &str, &str)> {
     Some((work, tree, n, node, key))
 }
 
-// verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Joins public Work grants to exact leaf revisions and calls approved for mathematical premises. Only the authorized coordinate and sealed digest enter the local graph.
+// verus-boundary 2d3287879d2acff55ec8c34483710d72006050d1318f7336c1e3dd6ca3e45cea Joins public Work grants to exact leaf revisions and calls approved for mathematical premises. Only the authorized coordinate and sealed digest enter the local graph.
 async fn resolve_targets(a: &App, items: &mut Vec<Value>) -> Result<bool> {
     let mut targets = BTreeMap::<String, bool>::new();
     for p in items.iter() {
@@ -640,7 +640,7 @@ fn bind_reviews(v: &mut Value, items: &[Value]) -> std::result::Result<(), JsonE
     Ok(())
 }
 
-// verus-boundary 8506d7f62e1a549b4fe54e85b59dfd1c53f7f5fd806a9679189a5522a1f6dd08 Loads a pinned version after caller authorization, resolves its graph and selects the requested node's points.
+// verus-boundary 2f0f0bb05830fe7e3c8801ba55a43b99ec902c4b201142ab50fd5cba62ed31c9 Loads a pinned version after caller authorization, resolves its graph and selects the requested node's points.
 pub(super) async fn review_material(
     a: &App,
     owner: &str,
