@@ -294,7 +294,12 @@ pub(super) async fn submission(State(app): State<App>, mut req: Request, next: N
     let area = format!("{method} {template}");
     let machine = auth::proxy_request(req.headers());
     let (mut parts, body) = req.into_parts();
-    let bytes = match to_bytes(body, 2 * 1024 * 1024).await {
+    let body_limit = if template.starts_with("/api/v1/account/paper-trees") {
+        1024 * 1024
+    } else {
+        2 * 1024 * 1024
+    };
+    let bytes = match to_bytes(body, body_limit).await {
         Ok(bytes) => bytes,
         Err(_) => return StatusCode::PAYLOAD_TOO_LARGE.into_response(),
     };

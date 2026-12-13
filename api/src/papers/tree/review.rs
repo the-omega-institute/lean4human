@@ -249,9 +249,10 @@ pub(in crate::papers) async fn submit_node(
     }
     scope.insert("children", refs);
     scope.insert("pinnedRoundIds", pinned);
+    let body_digest = text.map(material_digest);
     let source_digest = external["sourceSha256"]
         .as_str()
-        .or_else(|| snapshot["pins"][&q.node]["digest"].as_str())
+        .or(body_digest.as_deref())
         .unwrap_or(review);
     let mut row = doc! {"_id":ObjectId::new(),"owner":&owner,"submissionChannel":attribution,"inventoryKey":&key,
     "decisionSlot":&key,"decisionWork":"admit","approvalThreshold":initial.threshold,"reviewProtocol":FINDINGS_PROTOCOL,

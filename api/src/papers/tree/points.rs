@@ -102,7 +102,9 @@ fn validate(point: &Value, path: &str) -> std::result::Result<(), JsonError> {
             .and_then(Value::as_str)
             .filter(|s| checked_text(s, limit))
             .ok_or_else(|| err(field, "Missing or invalid point text."))?;
-        publishing::display_plain(text, &format!("{path}/{field}"))?;
+        if matches!(field, "key" | "locator" | "origin" | "reason") {
+            publishing::display_plain(text, &format!("{path}/{field}"))?;
+        }
     }
     if !point["statement"].as_object().is_some_and(|s| s.len() == 2)
         || serde_json::from_value::<SourceForm>(point["form"].clone()).is_err()
@@ -134,14 +136,17 @@ fn validate(point: &Value, path: &str) -> std::result::Result<(), JsonError> {
 fn apply_batch(node: &str, current: &mut Vec<Value>, batch: Vec<Value>, base: usize) -> Vec<Value> {
     let mut results = Vec::new();
     let mut seen = HashSet::new();
+    let mut bytes = serde_json::to_vec(current).expect("JSON array").len();
     for (i, mut p) in batch.into_iter().enumerate() {
         let key = p["key"].as_str().unwrap_or_default().to_owned();
         let mut receipt = json!({"index":i,"status":"rejected"});
+        if valid_key(&key) {
+            receipt["key"] = json!(key);
+        }
         if let Err((_, Json(error))) = validate(&p, &format!("/points/{i}")) {
             receipt["error"] = error["diagnostic"].clone();
             receipt["path"] = error["path"].clone();
         } else {
-            receipt["key"] = json!(key);
             let previous = current.iter().position(|item| item["key"] == key);
             if !seen.insert(key.clone())
                 || current
@@ -153,19 +158,21 @@ fn apply_batch(node: &str, current: &mut Vec<Value>, batch: Vec<Value>, base: us
                     json!("Duplicate key or locator. Include the subquestion in the locator.");
             } else {
                 p["node"] = json!(node);
-                let old = previous.map(|index| current.remove(index));
-                let pos = previous.unwrap_or(current.len());
-                current.insert(pos, p);
+                let removed = previous.map_or(0, |i| current[i].to_string().len());
+                let comma = usize::from(previous.is_none() && !current.is_empty());
+                let proposed = bytes - removed + p.to_string().len() + comma;
                 if policy::leaf_fits(
-                    current.len(),
-                    base.saturating_add(json!(current).to_string().len()),
+                    current.len() + usize::from(previous.is_none()),
+                    base.saturating_add(proposed),
                 ) {
+                    if let Some(index) = previous {
+                        current[index] = p;
+                    } else {
+                        current.push(p);
+                    }
+                    bytes = proposed;
                     receipt["status"] = json!("saved");
                 } else {
-                    current.remove(pos);
-                    if let Some(v) = old {
-                        current.insert(pos, v);
-                    }
                     receipt["error"] = json!("Split the leaf here (512 Points or 1 MiB maximum).");
                 }
             }
@@ -312,4 +319,75 @@ pub(in crate::papers) async fn read(
     Ok(Json(
         json!({"points":points,"nextOffset":next,"revision":q.revision}),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample(key: usize) -> Value {
+        let v: Value =
+            serde_json::from_str(include_str!("../../../../spec/paper-tree-cases.json")).unwrap();
+        let mut p = v["point"].clone();
+        p["key"] = json!(format!("p{key}"));
+        p["locator"] = json!(format!("Q1({key})"));
+        p
+    }
+
+    #[test]
+    fn mixed_batch_keeps_good_items_and_rejects_point_513() {
+        let mut rows = Vec::new();
+        let mut invalid = sample(1);
+        invalid["statement"]["zh"] = json!("  ");
+        let r = apply_batch(
+            "root",
+            &mut rows,
+            vec![sample(0), invalid, sample(2), sample(2)],
+            0,
+        );
+        assert_eq!(r[0]["status"], "saved");
+        assert_eq!(r[1]["path"], "/points/1/statement/zh");
+        assert_eq!(r[1]["key"], "p1");
+        assert_eq!(r[2]["status"], "saved");
+        assert_eq!(r[3]["status"], "conflict");
+        for i in (3..513).step_by(128) {
+            let batch = (i..(i + 128).min(513)).map(sample).collect();
+            assert!(apply_batch("root", &mut rows, batch, 0)
+                .iter()
+                .all(|r| r["status"] == "saved"));
+        }
+        assert_eq!(rows.len(), 512);
+        assert_eq!(
+            apply_batch("root", &mut rows, vec![sample(513)], 0)[0]["status"],
+            "rejected"
+        );
+        let mut changed = sample(0);
+        changed["assumptions"] = json!(r"\(n>0\)");
+        assert_eq!(
+            apply_batch("root", &mut rows, vec![changed], 0)[0]["status"],
+            "saved"
+        );
+        assert_eq!(rows.len(), 512);
+    }
+
+    #[test]
+    fn utf8_and_json_escapes_count_towards_each_leaf() {
+        for n in [0, 1, 127, 128, 129] {
+            assert_eq!(policy::batch_size(n), (1..=128).contains(&n));
+        }
+        for n in [65535, 65536, 65537] {
+            assert_eq!(policy::point_size(n), n <= 65536);
+        }
+        let mut p = sample(1);
+        p["quote"] = json!("中文\n\\alpha \"quoted\"");
+        let mut saved = p.clone();
+        saved["node"] = json!("root");
+        let bytes = json!([saved]).to_string().len();
+        for size in [1048575, 1048576, 1048577] {
+            let mut rows = Vec::new();
+            let results = apply_batch("root", &mut rows, vec![p.clone()], size - bytes);
+            assert_eq!(results[0]["status"] == "saved", size <= 1048576);
+            assert_eq!(rows.len(), usize::from(size <= 1048576));
+        }
+    }
 }

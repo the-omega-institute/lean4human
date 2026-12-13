@@ -143,6 +143,121 @@ async fn tree_votes_are_account_bound_and_children_cannot_approve_an_incomplete_
     assert_eq!(rejected["missing"], json!([[41, 50]]));
 }
 
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn private_tree_two_thousand_points_in_order_and_recoverable_batches() {
+    let cases: Value =
+        serde_json::from_str(include_str!("../../spec/paper-tree-cases.json")).unwrap();
+    let env = mongo_settings();
+    let (a, _s) = fixture_on(env.clone()).await;
+    let (b, _t) = fixture_on(env).await;
+    let h = browser(&a, "book-owner", None);
+    let path = "/api/v1/account/paper-trees";
+    let mut nodes = vec![json!({"key":"root","title":"Book","children":["I","II","appendix"]})];
+    for key in ["I", "II", "appendix"] {
+        let children: Vec<_> = cases["large"]["children"][key]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|k| k.to_string())
+            .collect();
+        nodes.push(json!({"key":key,"title":key,"children":children}));
+    }
+    for key in 1..=12 {
+        nodes.push(json!({"key":key.to_string(),"title":format!("Chapter {key}")}));
+    }
+    let request = || uuid::Uuid::new_v4().to_string();
+    let mut draft = json!({"requestId":request(),"expectedRevision":0,"nodes":nodes,"contentLicense":"CC-BY-4.0"});
+    let saved = expect(&a, M::POST, path, &h, draft.clone(), 200).await;
+    let id = saved["treeId"].as_str().unwrap();
+    let endpoint = format!("{path}/{id}/points");
+    let mut revision = 1;
+    let mut sequence = 0;
+    for (i, size) in cases["large"]["leafSizes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .enumerate()
+    {
+        let node = (i + 1).to_string();
+        let mut points = Vec::new();
+        for j in 1..=size.as_u64().unwrap() {
+            sequence += 1;
+            let mut point = cases["point"].clone();
+            let k = if sequence == 2000 { 1 } else { sequence }.to_string();
+            point["key"] = json!(format!("p{sequence}"));
+            point["locator"] = json!(format!("p. {} Q{j}", i + 1));
+            for lang in ["zh", "en"] {
+                point["statement"][lang] = json!(cases["large"]["statement"][lang]
+                    .as_str()
+                    .unwrap()
+                    .replace("{k}", &k));
+            }
+            points.push(point);
+        }
+        for batch in points.chunks(128) {
+            let key = request();
+            let input = json!({"requestId":key,"expectedRevision":revision,"node":node,"contentLicense":"CC-BY-4.0","points":batch});
+            let receipt = expect(&a, M::POST, &endpoint, &h, input.clone(), 200).await;
+            assert_eq!(receipt["results"].as_array().unwrap().len(), batch.len());
+            for row in receipt["results"].as_array().unwrap() {
+                assert_eq!(row["status"], "saved", "{row}");
+            }
+            revision += 1;
+            assert_eq!(receipt["revision"], revision);
+            let retry = expect(
+                &b,
+                M::GET,
+                &format!("{path}/requests/{key}"),
+                &h,
+                Value::Null,
+                200,
+            )
+            .await;
+            assert_eq!(retry, receipt);
+            assert_eq!(
+                expect(&b, M::POST, &endpoint, &h, input, 200).await,
+                receipt
+            );
+        }
+    }
+    draft["treeId"] = json!(id);
+    draft["freeze"] = json!(true);
+    draft["requestId"] = json!(request());
+    draft["expectedRevision"] = json!(revision);
+    let root = expect(&b, M::POST, path, &h, draft, 200).await;
+    assert_eq!(root["frozen"], true);
+    assert!(!root.to_string().contains("statement"));
+    let mut read = 0;
+    for node in 1..=12 {
+        let mut offset = 0;
+        loop {
+            let page = expect(
+                &a,
+                M::GET,
+                &format!(
+                    "{endpoint}?revision={}&node={node}&offset={offset}",
+                    revision + 1
+                ),
+                &h,
+                Value::Null,
+                200,
+            )
+            .await;
+            for item in page["points"].as_array().unwrap() {
+                read += 1;
+                assert_eq!(item["key"], format!("p{read}"));
+            }
+            let Some(next) = page["nextOffset"].as_u64() else {
+                break;
+            };
+            assert!(next > offset);
+            offset = next;
+        }
+    }
+    assert_eq!(read, 2000);
+}
+
 fn agent(name: &str) -> HeaderMap {
     let claims = json!({"iss":"https://issuer.test","aud":"portal","sub":name,"nyx_service_id":"service",
         "iat":now(),"exp":now()+60,"jti":ObjectId::new().to_hex()});

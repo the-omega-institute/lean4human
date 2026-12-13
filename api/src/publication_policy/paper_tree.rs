@@ -3,6 +3,13 @@
 use vstd::prelude::*;
 
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (count <= 32768 && bytes <= 33554432),
+))]
+pub(crate) fn graph_fits(count: i64, bytes: i64) -> bool {
+    count <= 32768 && bytes <= 33554432
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
     ok == (count > 0 && count <= 128),
 ))]
 pub(crate) fn batch_size(count: usize) -> bool {

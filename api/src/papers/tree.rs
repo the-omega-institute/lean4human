@@ -5,6 +5,16 @@ pub(super) mod points;
 mod relations;
 pub(super) mod review;
 
+// verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Encodes source and review hashes in the lowercase hex format used by the Paper review protocol.
+fn material_digest(s: &str) -> String {
+    use std::fmt::Write;
+    let mut value = String::with_capacity(64);
+    for byte in ring::digest::digest(&ring::digest::SHA256, s.as_bytes()).as_ref() {
+        write!(value, "{byte:02x}").unwrap();
+    }
+    value
+}
+
 // verus-boundary 9becc9fb27161282f583d33921e37cc789dcfbf72f9c787504474000784a7433 Checks ASCII wire keys using the existing text limit and the node key alphabet.
 fn valid_key(key: &str) -> bool {
     checked_text(key, 96)
@@ -310,11 +320,20 @@ fn build_manifest(
     }
     let mut node_pins = BTreeMap::<String, Pin>::new();
     let previous_pins = previous.and_then(|v| v.get_document("nodePins").ok());
+    let (mut graph_count, mut graph_bytes) = (0_i64, 0_i64);
     for node in ordered.iter().rev() {
         let children: Vec<_> = node.children.iter().map(|k| &node_pins[k]).collect();
         let metadata = json!({"node":node,"source":input.source,"author":input.author,"origin":input.origin,
             "paperIdentity":input.paper_identity,"contentLicense":input.content_license,"children":children});
         let point_pin = json!(point_pins.get(&node.key));
+        graph_count += point_pin["count"].as_i64().unwrap_or_default();
+        graph_bytes += point_pin["bytes"].as_i64().unwrap_or_default();
+        if !policy::graph_fits(graph_count, graph_bytes) {
+            return Err(inventory_error(
+                &format!("/nodes/{}", node.key),
+                "Split into volumes here (32,768 Points or 32 MiB of Point data per tree).",
+            ));
+        }
         let bytes = metadata.to_string().len() as i64
             + pins.get(&node.key).map_or(0, |p| p.bytes)
             + point_pin["bytes"].as_i64().unwrap_or_default();
@@ -508,7 +527,7 @@ fn bind_reviews(v: &mut Value, items: &[Value]) -> std::result::Result<(), JsonE
             points.get(key),
             children
         ]);
-        reviews.insert(key, auth::sha256(&material.to_string()));
+        reviews.insert(key, material_digest(&material.to_string()));
     }
     let reviews: Vec<_> = reviews
         .into_iter()

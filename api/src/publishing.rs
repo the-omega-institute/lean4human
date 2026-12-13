@@ -1804,14 +1804,31 @@ pub(crate) fn paper_publication(
     write_aliases(&mut row, &aliases)?;
     crate::papers::work_sources::write_problem_sources(&mut row);
     let get = |d: &Document, key: &str| d.get_str(key).map(str::to_owned).map_err(|_| BAD_DATA);
-    let citation = format!(
-        "{}\n\n{}\n\nFile SHA-256: {}\n\n{}\n\n{}\n",
-        get(round, "title")?,
-        get(round, "sourceUrl")?,
-        get(round, "sourceSha256")?,
-        get(point, "locator")?,
-        get(point, "quote")?
-    );
+    let citation = if let Ok(scope) = round.get_document("treeScope") {
+        let source = round
+            .get_str("sourceUrl")
+            .map(|s| format!("\n\n{s}"))
+            .unwrap_or_default();
+        format!(
+            "{}{source}\n\nPaper {} / {} / {}\n\nSHA-256: {}\n\n{}\n\n{}\n",
+            get(round, "title")?,
+            get(scope, "treeId")?,
+            scope.get_i64("revision").map_err(|_| BAD_DATA)?,
+            get(scope, "node")?,
+            get(round, "sourceSha256")?,
+            get(point, "locator")?,
+            get(point, "quote")?
+        )
+    } else {
+        format!(
+            "{}\n\n{}\n\nFile SHA-256: {}\n\n{}\n\n{}\n",
+            get(round, "title")?,
+            get(round, "sourceUrl")?,
+            get(round, "sourceSha256")?,
+            get(point, "locator")?,
+            get(point, "quote")?
+        )
+    };
     // Rebuild material for saved rounds even when their issued names use the old syntax.
     let slug = content
         .statement_slug(problem_ids::valid_new_slug)
