@@ -399,7 +399,8 @@ function Editor({ locale, subject, copy, route }: Props) {
               </select>
             </label> : <p>{preview.locator || copy.draftLocator}</p>}
             {preview.assumptions && <MathText text={preview.assumptions} confidential />}
-            <MathText text={preview.statement[locale] || preview.statement[locale === 'zh' ? 'en' : 'zh']} confidential />
+            <MathText text={locale === 'zh' ? preview.statement.zh || preview.statement.en
+              : preview.statement.en || preview.statement.zh} confidential />
           </>}
           {!isLeaf && <ol>{node.children.map(key => <li key={key}><button onClick={() => select(key)}>
             {nodes.find(n => n.key === key)?.title || copy.draftUntitled}</button></li>)}</ol>}
