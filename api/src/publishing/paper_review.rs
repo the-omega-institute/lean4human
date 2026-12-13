@@ -22,7 +22,7 @@ struct Materials {
 }
 
 impl Materials {
-    // verus-boundary 6f5e99e917f91aa3b660f5a124e626fc08df3c037f69447dec78a63ed51de71f Reconstructs and hashes the frozen publication, source quote and Lean bytes from the round and point BSON.
+    // verus-boundary 416f45e80d835debf7f0d3922b9a0efd8aac10a535df04cea937e0f969e9dd0d Reconstructs and hashes the frozen publication, source quote and Lean bytes from the round and point BSON.
     fn new(round: &Document, point: &Document, reviewed_form: Option<SourceForm>) -> Result<Self> {
         let decision = point.get_document("disposition").map_err(|_| INVALID)?;
         let publication = decision.get_document("publication").map_err(|_| INVALID)?;

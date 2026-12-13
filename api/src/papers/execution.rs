@@ -31,7 +31,7 @@ struct Item {
     external: Option<workflow::ExternalEvidence>,
 }
 
-// verus-boundary 30d35a8fed2f57050e6555a56449d490d9c8421722ed0ed7bbfc47fe44dd15dd Decodes the frozen BSON points, validates statement uniqueness and dependency resolution, obtains reviewed targets and constructs the stored plan and receipts.
+// verus-boundary fce6ade977df91ca6d4fabb3e172e33314c0ce1cf8942fac48868761ca35e82c Decodes the frozen BSON points, validates statement uniqueness and dependency resolution, obtains reviewed targets and constructs the stored plan and receipts.
 fn prepare(round: &Document) -> Result<Vec<Item>> {
     let round_id = round.get_object_id("_id").map_err(|_| INVALID)?;
     let tree = round.get_document("treeScope").ok();
@@ -167,7 +167,7 @@ fn prepare(round: &Document) -> Result<Vec<Item>> {
 
 // An existing draft may already have been edited or published since the initial
 // insertion. Compare the stored origin and return its real ID without editing it.
-// verus-boundary 632c7c2107041e1dea20f1a62edc75a0ec1f5989747dfafa9bffabfe42f9d71e Reads the numbered MongoDB record for the frozen draft and checks its origin and frozen content before reuse.
+// verus-boundary 4e8d9d418fef44a3241b06fd7366d288f439c51d90c4b18e8a8f22605c487e92 Reads the numbered MongoDB record for the frozen draft and checks its origin and frozen content before reuse.
 async fn inspect_draft(c: &Collection<Document>, draft: &Document) -> Result<Option<Document>> {
     let request = field(draft, "publicationRequest")?;
     if let Some(own) = c
@@ -301,7 +301,7 @@ async fn hold(
     Ok(())
 }
 
-// verus-boundary 66f3be52a713cb68fe078873959b39c1b8fa35d0ae464ba698d9aba94f303cc6 Builds the MongoDB predicate for active verified and materializing rounds.
+// verus-boundary d8adf312bc81a1c95eb8fbde424ad50e70ce79388523d82a5f4875039f1364be Builds the MongoDB predicate for active verified and materializing rounds.
 fn executable_rounds() -> Document {
     doc! {"status":{"$in":["verified","materializing"]},"$or":[
         {"treeScope":{"$exists":false},"active":true},
@@ -309,7 +309,7 @@ fn executable_rounds() -> Document {
     ]}
 }
 
-// verus-boundary 41eee38faa49b9dc66d5e8982a9b930798d5cd01dd64af52a8942eb1e74d5185 Loads the durable round and election, applies admitted, step and pending_item, and persists each materialization receipt with a guarded cursor advance.
+// verus-boundary 4a0c376685be48b42f6c7c589454103d718f3416cd493977dc380cd5b6890e85 Loads the durable round and election, applies admitted, step and pending_item, and persists each materialization receipt with a guarded cursor advance.
 pub(crate) async fn execute(a: &App, id: ObjectId) -> Result<()> {
     let papers = super::collection(a).await?;
     let mut selection = executable_rounds();

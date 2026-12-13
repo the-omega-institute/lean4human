@@ -53,7 +53,7 @@ pub(super) async fn leaf(
     Ok(points)
 }
 
-// verus-boundary 35f19d80f2a60b9e36e328f22af7092d1a8409f14eaf8126270eae14e8413b83 Parses each point and passes text, form, evidence and edge facts to the existing publication validators.
+// verus-boundary f5a849100a2458a831b5f03ea3b03e20ab0a9ef482cdcba690fe659af4e08a17 Parses each point and passes text, form, evidence and edge facts to the existing publication validators.
 fn validate(point: &Value, path: &str) -> std::result::Result<(), JsonError> {
     let err = |field: &str, hint: &str| inventory_error(&format!("{path}/{field}"), hint);
     if !policy::point_size(point.to_string().len()) {
@@ -132,7 +132,7 @@ fn validate(point: &Value, path: &str) -> std::result::Result<(), JsonError> {
     relations::validate_evidence(point, path)
 }
 
-// verus-boundary 7406fd5c09df384af0fa82aa99cdbd3897ab4953e9791ced495b934c8a5fc050 Formats per-item outcomes and delegates accumulated count and byte decisions to leaf_fits.
+// verus-boundary 0da432c5de158be129f39453d8b0582b561fd17ebbf56c824f1e5ee7fa20b6e7 Formats per-item outcomes and delegates accumulated count and byte decisions to leaf_fits.
 fn apply_batch(node: &str, current: &mut Vec<Value>, batch: Vec<Value>, base: usize) -> Vec<Value> {
     let mut results = Vec::new();
     let mut seen = HashSet::new();

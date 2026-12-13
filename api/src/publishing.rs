@@ -1772,7 +1772,7 @@ async fn create(State(a): State<App>, h: HeaderMap, body: Body<Content>) -> Resu
 
 /// Prepare the same validated, frozen publication as the authenticated publishing
 /// endpoint. The paper worker only persists it after an attested plan is due.
-// verus-boundary 7ae955734ecd70697d3e883dc75c196340a1d07c508d52172092f9f020835317 Decodes a paper round's BSON and builds the same validated frozen publication and citation used at intake.
+// verus-boundary 665264bae979ad2c77b1e70c1c0c4a1634dc255f2f1bcf3447c2a15d6cda3a4b Decodes a paper round's BSON and builds the same validated frozen publication and citation used at intake.
 pub(crate) fn paper_publication(
     input: &Document,
     round: &Document,

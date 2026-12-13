@@ -5,7 +5,7 @@ pub(super) mod points;
 mod relations;
 pub(super) mod review;
 
-// verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Encodes source and review hashes in the lowercase hex format used by the Paper review protocol.
+// verus-boundary 99481da6ea7312860fd28c21689406f028b147db4ad47de534bc529d1cfc2711 Encodes source and review hashes in the lowercase hex format used by the Paper review protocol.
 fn material_digest(s: &str) -> String {
     use std::fmt::Write;
     let mut value = String::with_capacity(64);
@@ -199,7 +199,7 @@ fn write_receipt(row: &Document) -> Result<Value> {
     manifest(row)
 }
 
-// verus-boundary fdc8a91e41bc8ea919f68a1a20322047d2165052aa2526474743fad93888d462 Decodes revision references, preserves exact source bytes and applies has_material to the pinned outline.
+// verus-boundary ada8f6bb49c6d647fe78560af719f68f8b456c37f77e6d6e2533c3fec23f5e96 Decodes revision references, preserves exact source bytes and applies has_material to the pinned outline.
 fn build_manifest(
     input: &TreeWrite,
     previous: Option<&Document>,
@@ -491,7 +491,7 @@ pub(super) async fn all_points(a: &App, owner: &str, tree: &str, v: &Value) -> R
     Ok(out)
 }
 
-// verus-boundary ef438860bd1f2fa7f91ed339b37f7e3cf0a67881805ed627a6cd249f1c58ced1 Encodes the actual review inputs bottom-up and binds each premise digest supplied by relations::analyze.
+// verus-boundary b4695f666e2d97d1d0deb66b42a7707d82f98e2d38a7a19c705d1c1e8e53946a Encodes the actual review inputs bottom-up and binds each premise digest supplied by relations::analyze.
 fn bind_reviews(v: &mut Value, items: &[Value]) -> std::result::Result<(), JsonError> {
     let graph = relations::analyze(items)?;
     let mut points = BTreeMap::<&str, Vec<&Value>>::new();
