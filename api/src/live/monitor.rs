@@ -320,11 +320,39 @@ mod tests {
             (23, 1, 21, 1)
         );
         assert_eq!(page.rows[0].alias, "anon-24");
+        let snapshot = serde_json::to_value(&page).unwrap();
+        assert_eq!(snapshot["intake"], "online");
+        assert_eq!(snapshot["stateCounts"], json!({
+            "waiting":22,"lost":1,"unknown":1,"received":1,"offered":0,"accepted":0
+        }));
+        assert_eq!(snapshot["waitingReasons"], json!({"recent":22}));
         assert_eq!(
             page.rows[0].heartbeat_at.as_deref(),
             Some("1970-01-02T00:00:00Z")
         );
         assert!(page.rows[0].expires_at.is_none());
+    }
+
+    #[test]
+    fn distinguish_unknown_from_confirmed_loss_and_no_observation() {
+        let filters = Filters { page: None, task: None, state: None };
+        for (count, intake) in ["none", "lost", "unknown", "online"].into_iter().enumerate() {
+            let rows = ["lost", "unknown", "offered"].into_iter().take(count)
+                .map(|state| observation::Row {
+                    alias: "anon".into(),
+                    tasks: vec!["proof".into()],
+                    state: state.into(),
+                    reason: "unknown".into(),
+                    heartbeat_at: None,
+                    decided_at: None,
+                    expires_at: None,
+                    task: None,
+                }).collect();
+            let (_, sample) = sessions(rows, &filters, 0).unwrap();
+            let value = serde_json::to_value(sample).unwrap();
+            assert_eq!(value["intake"], intake);
+            assert_eq!(value["waitingReasons"], json!({}));
+        }
     }
 
     #[tokio::test]

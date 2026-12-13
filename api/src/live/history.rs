@@ -405,6 +405,13 @@ mod tests {
         assert_eq!(proof["acceptedOffers"], 1);
         assert_eq!(proof["acceptanceRate"], 0.5);
         assert_eq!(proof["expired"]["events"], 2);
+        assert_eq!(proof["lastEventAt"]["expired"], date(now).try_to_rfc3339_string().unwrap());
+        assert_eq!(proof["lastEventAt"]["accepted"], date(DAY+4).try_to_rfc3339_string().unwrap());
+        assert_eq!(value["tasks"][1]["lastEventAt"]["offered"], Value::Null);
+        assert_eq!(value["lastReviewAt"]["expired"], date(DAY+2).try_to_rfc3339_string().unwrap());
+        assert_eq!(value["lastReviewAt"]["cancelled"], date(DAY+3).try_to_rfc3339_string().unwrap());
+        assert_eq!(value["windowStart"], date(DAY).try_to_rfc3339_string().unwrap());
+        assert_eq!(value["coverage"]["truncated"], true);
         assert_eq!(value["tasks"][1]["offered"]["events"], 0);
         assert_eq!(value["tasks"][1]["expired"]["events"], 1);
         assert!(value["tasks"][0]["acceptanceRate"].is_null());
