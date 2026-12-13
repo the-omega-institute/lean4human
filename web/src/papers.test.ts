@@ -1,8 +1,49 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { paperHref, paperReturnHref, parsePaperRoute, type PaperDirectoryRoute } from './paperRoutes.ts'
+import { paperHref, paperReturnHref, parsePaperRoute, treePath, type PaperDirectoryRoute } from './paperRoutes.ts'
 import { watchPaperRefresh } from './usePaperRefresh.ts'
-import { progressChanged, reviewActivity, submissionGroup } from './papers.ts'
+import { progressChanged, reviewActivity, submissionGroup, treePage } from './papers.ts'
+
+test('tree reading preserves version, filters and catalog origin while requesting only the pinned page', () => {
+  const treeId = '6b17ecd029676c97f0c62451'
+  const workId = 'arxiv.1'
+  const path = 'papers/works/' + workId + '/trees/' + treeId + '/9'
+  const from = { view: 'work' as const, workId, treeCursor: 't1', q: 'reference', cursor: 'c1' }
+  const tree = { treeId, revision: 9, workId, node: 'appendix', after: 513,
+    disposition: 'derived' as const, pending: 'false' as const, from }
+  const href = paperHref('zh', { tree })
+  const parsed = parsePaperRoute(path, new URL(href, 'https://test.invalid').search)!
+  assert.equal(paperHref('en', parsed), href.replace('/zh/', '/en/'))
+  assert.equal(treePath(parsed.tree!, true), '/api/v1/paper-works/' + workId + '/trees/' + treeId
+    + '/9?node=appendix&after=513&disposition=derived&pending=false')
+  const point = parsePaperRoute(path, '?point=A&node=appendix&after=513')!
+  assert.equal(paperHref('zh', point), '/zh/' + path + '?point=A')
+  for (const bad of ['?after=NaN', '?after=-1', '?pending=maybe', '?node=../', '?disposition=missing']) {
+    assert.equal(parsePaperRoute(path, bad), null)
+  }
+})
+
+test('one public page preserves a long relation list and unknown coverage without inflating work totals', () => {
+  const references = Array.from({ length: 201 }, (_, i) => 'p' + i)
+  const node = { title: 'Book', status: 'pending', revision: 1, pointCount: 0, pages: null }
+  const rows = [
+    { ...node, key: 'root', children: ['x'] }, { ...node, key: 'x', children: [], pointCount: 500 },
+  ]
+  const point = { key: 'a', locator: 'Theorem 1', node: 'x', statement: {zh:'猜想',en:'Conjecture'},
+    form: 'conjecture', reason: 'pending', disposition: 'uncertain', pending: true,
+    derive: ['p1'], cite: references, usedBy: [], citedBy: [] }
+  const page = { treeId: '6b17ecd029676c97f0c62451', revision: 2, rootStatus: 'pending', node: 'x',
+    nodes: rows, points: [point], nextCursor: 1, metrics: {
+      coverage: { checked: 0, total: null, missing: [] }, points: { verified: 31, total: 500 },
+      problems: { proved: 2, disproved: 1, unknown: 0, unproved: 10 },
+    } }
+  assert.deepEqual(treePage.parse(page), page)
+  assert.equal(treePage.safeParse({ ...page, nodes: rows.slice(0, 1) }).success, false)
+  assert.equal(treePage.safeParse({ ...page, node: 'root' }).success, false)
+  assert.equal(treePage.safeParse({ ...page, nodes: [rows[0], { ...rows[1], children: ['root'] }] }).success, false)
+  assert.equal(treePage.safeParse({ ...page, points: [{ ...point,
+    evidence: { target: 'javascript:alert(1)', leanDeclaration: 'A' } }] }).success, false)
+})
 import { moveSection, pointBatches, requestBytes, readPoints, pendingKey, resolveResults, pendingRequest,
   rememberRequest, recover, type Point } from './paperTree.ts'
 

@@ -7,7 +7,7 @@ import { SkillInvocation } from './SkillInvocation'
 import { Activity, ArrowDown, ArrowUpRight, BookOpenText, FilePenLine, Library, ListChecks, UserRound } from 'lucide-react'
 import type { BrowserAccount } from './useBrowserAccount'
 import { PaperAssignments } from './PaperAssignments'
-import { RoundCatalog, RoundRows, WorkCatalog, WorkDetail } from './PaperDirectory'
+import { RoundCatalog, RoundRows, TreeReader, WorkCatalog, WorkDetail } from './PaperDirectory'
 import { PaperProgress, PaperStatus } from './PaperProgress'
 import { ConsensusTally, FindingResults, PaperHistory, PublicAlias } from './PaperHistory'
 import { PaperInventory, PaperSubmission, ResultTarget, RoundProblems } from './PaperInventory'
@@ -423,6 +423,9 @@ export default function PapersPage({ locale, account, route, hash }: {
     if (!id && hash) document.getElementById(hash.slice(1))?.scrollIntoView({ block: 'start' })
   }, [id, hash])
   if (!route) return <main className="shell papers-page"><a className="back-link" href={href}>← {copy.back}</a><p role="alert">{copy.not_found}</p></main>
+  if (route.tree) return <main className="shell papers-page">
+    <TreeReader route={route.tree} locale={locale} copy={copy} />
+  </main>
   if (route.directory?.view === 'work') return <main className="shell papers-page">
     <WorkDetail route={route.directory} locale={locale} copy={copy} />
   </main>
