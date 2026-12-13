@@ -5,7 +5,11 @@ use crate::papers::tree as manuscript;
 use crate::publication_policy::work_tree as policy;
 
 // verus-boundary 2a675b55dd0bd4223b50aea278e75e874b3c4753198bdac50de26518fe05dc24 Projects only consenting root editions, joins their exact pinned reviews and uses the ready catalog for public receipt targets.
-fn roots(work: Option<&str>, edition: Option<(&str, i64)>, locale: &str) -> Vec<Document> {
+pub(in crate::papers) fn roots(
+    work: Option<&str>,
+    edition: Option<(&str, i64)>,
+    locale: &str,
+) -> Vec<Document> {
     let visible = doc! {
         "contentLicense":"CC-BY-4.0", "treeScope.node":{"$type":"string"},
         "$or":[{"status":{"$in":PUBLIC_STATES.to_vec()}},{"status":"changes-requested","decisionSlot":{"$type":"string"}}]
@@ -208,10 +212,12 @@ fn render(root: &Value, view: &Value, node: &str, query: &Selection) -> Result<V
                 .iter()
                 .filter_map(Value::as_str)
                 .filter(|target| {
-                    !target.contains(':')
-                        && view["relations"]["byKey"][*target]["node"]
-                            .as_str()
-                            .is_some_and(|key| chapters.contains_key(key))
+                    if target.contains(':') {
+                        return view["relations"]["byKey"].get(*target).is_some();
+                    }
+                    view["relations"]["byKey"][*target]["node"]
+                        .as_str()
+                        .is_some_and(|key| chapters.contains_key(key))
                 })
                 .collect();
             public[field] = json!(visible);
