@@ -644,9 +644,7 @@ pub(super) async fn update_service_account_grant(
 pub(crate) async fn read_administrator(a: &App, h: &HeaderMap) -> Result<String> {
     if auth::proxy_request(h) {
         let org = a.organization_id.as_deref().ok_or(MISSING)?;
-        return auth::grant_administrator(a, h, org)
-            .await
-            .map(|(_, subject)| subject);
+        return auth::monitoring_administrator(a, h, org).await;
     }
     let (_, actor) = administrator(a, h, &Method::GET).await?;
     auth::expected_subject(h, Some(&actor.user.subject), false, true)?;
