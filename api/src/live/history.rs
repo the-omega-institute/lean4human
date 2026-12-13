@@ -121,6 +121,7 @@ struct Event {
 struct Count {
     events: usize,
     accounts: HashSet<String>,
+    last_at: Option<i64>,
 }
 
 #[derive(Default)]
@@ -131,10 +132,11 @@ struct Totals {
 
 impl Totals {
     // verus-boundary 86843c0d1d0d1310b69797067b3ec66547acd6744cb9e7b718eae61a73cae380 Insert an observed event and its private account key into the local distinct set.
-    fn count(&mut self, kind: &str, account: &str) {
+    fn count(&mut self, kind: &str, account: &str, at: i64) {
         let c = self.counts.entry(kind.to_owned()).or_default();
         c.events += 1;
         c.accounts.insert(account.to_owned());
+        c.last_at = c.last_at.max(Some(at));
     }
 
     // verus-boundary 89b41a40170d05f6eca97c50b85c6c6d79cfd6651bb068df405dbef9917de682 Serialize anonymous event and distinct-account totals as JSON.
@@ -175,9 +177,9 @@ impl Summary {
             let account = event.account.as_deref().or(row.account.as_deref());
             let totals = self.tasks.entry(task.to_owned()).or_default();
             if event.kind != "cancel" && within(at) {
-                totals.count(&event.kind, account.ok_or(DATA)?);
+                totals.count(&event.kind, account.ok_or(DATA)?, at);
                 if event.kind == "empty" {
-                    totals.count("requests", account.ok_or(DATA)?);
+                    totals.count("requests", account.ok_or(DATA)?, at);
                 }
             }
             match event.kind.as_str() {
@@ -210,7 +212,7 @@ impl Summary {
                         return true;
                     }
                     if within(at) {
-                        totals.count("cancelled", owner);
+                        totals.count("cancelled", owner, at);
                     }
                     false
                 });
@@ -221,7 +223,7 @@ impl Summary {
                 self.tasks
                     .entry(task.to_owned())
                     .or_default()
-                    .count("expired", account);
+                    .count("expired", account, due);
             }
         }
         Ok(())
@@ -247,7 +249,8 @@ impl Summary {
                 json!((issued > 0).then(|| totals.accepted_offers as f64 / issued as f64));
             tasks.push(summary);
         }
-        let review = self.tasks.remove("tickets").unwrap_or_default().fields(&[
+        let tickets = self.tasks.remove("tickets").unwrap_or_default();
+        let review = tickets.fields(&[
             "requests",
             "empty",
             "issued",
@@ -256,7 +259,18 @@ impl Summary {
             "expired",
             "cancelled",
         ]);
+        let mut latest = json!({});
+        for name in ["requests", "empty", "issued", "resumed", "reports"] {
+            latest[name] = json!(tickets
+                .counts
+                .get(name)
+                .and_then(|c| c.last_at)
+                .map(|at| DateTime::from_millis(at).try_to_rfc3339_string())
+                .transpose()
+                .map_err(|_| DATA)?);
+        }
         Ok(json!({
+            "lastReviewAt":latest,
             "since": since.map(|d|d.try_to_rfc3339_string()).transpose().map_err(|_|DATA)?,
             "observedAt": DateTime::from_millis(self.now).try_to_rfc3339_string().map_err(|_|DATA)?,
             "windowSeconds": DAY / 1000, "complete":self.complete, "tasks":tasks,"review":review
@@ -359,7 +373,33 @@ mod tests {
                     .collect(),
             })
             .unwrap();
+        for at in [now, DAY + 2, DAY, now + 1] {
+            summary
+                .fold(Row {
+                    account: Some("private".into()),
+                    truncated: false,
+                    events: vec![
+                        deserialize_from_document(doc! {"kind":"empty","at":date(at)}).unwrap(),
+                    ],
+                })
+                .unwrap();
+        }
         let value = summary.render(None).unwrap();
+        assert_eq!(value["review"]["empty"]["events"], 2);
+        assert_eq!(
+            value["lastReviewAt"]["requests"],
+            date(now).try_to_rfc3339_string().unwrap()
+        );
+        assert_eq!(
+            value["lastReviewAt"]["empty"],
+            value["lastReviewAt"]["requests"]
+        );
+        assert_eq!(
+            value["lastReviewAt"]["reports"],
+            date(DAY + 3).try_to_rfc3339_string().unwrap()
+        );
+        assert!(value["lastReviewAt"]["resumed"].is_null());
+        assert!(!value.to_string().contains("private"));
         let proof = &value["tasks"][3];
         assert_eq!(proof["accepted"], json!({"events":2,"accounts":1}));
         assert_eq!(proof["acceptedOffers"], 1);

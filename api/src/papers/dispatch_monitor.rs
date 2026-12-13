@@ -22,7 +22,7 @@ struct Count {
     params(("page"=Option<u32>,Query,description="One-based page of 20 authenticated observations, sorted by temporary alias"),
         ("task"=Option<String>,Query,description="Subscription filter: review, revision, discovery, proof"),
         ("state"=Option<String>,Query,description="Session filter: waiting, offered, received, accepted, lost, unknown")),
-    security(("BrowserSession"=[])),
+    security(("BrowserSession"=[]),("NyxIDProxy"=[],"NyxIDDelegation"=[])),
     responses((status=200,body=crate::live::monitor::Sample,description="Administrator-only sample. Unavailable sources are null. Filters apply only to session rows and total."),
     (status=400,description="Invalid page, filter or query"),(status=401,description="Login required"),
     (status=403,description="Deployment administrator required"),(status=409,description="Browser account changed"),
@@ -33,7 +33,7 @@ pub(super) async fn research(
     headers: HeaderMap,
     Query(filters): Query<crate::live::monitor::Filters>,
 ) -> Result<Json<crate::live::monitor::Sample>> {
-    let subject = settings::administrator(&app, &headers, &Method::GET).await?;
+    let subject = permissions::read_administrator(&app, &headers).await?;
     crate::live::monitor::sample(&app, subject, filters, async {
         let row = workload(&app).await?;
         Ok(json!({"activeAgents":row.agents, "activeTasks":row.tasks, "observedAt":row.observed_at}))
@@ -190,7 +190,7 @@ pub(super) async fn review_activity(
 
 #[utoipa::path(get,path="/api/v1/admin/papers/dispatch",operation_id="readAdminPaperDispatch",
     params(("page"=Option<u32>,Query,description="One-based page in earliest-deadline order. Defaults to 1.")),
-    security(("BrowserSession"=[])),
+    security(("BrowserSession"=[]),("NyxIDProxy"=[],"NyxIDDelegation"=[])),
     responses((status=200,description="Administrator subject, actor state and load, observedAt, global distinct activeAgents, activeTasks, legacyInvitations and expiredTickets awaiting collection. page and pageSize describe up to 20 claimed live tasks with roundId, title, status, nullable issuedAt and expiresAt."),
     (status=400,description="Invalid page"),(status=401,description="Login required"),(status=403,description="Current deployment administrator required"),(status=409,description="Browser account changed"),(status=503,description="Dispatch observation unavailable")))]
 // verus-boundary 4ca57f038a9920772fd842da6d07422a8637e9bacdaea5b833af50049139e94a Checks the browser administrator and combines the dispatch owner reply with the verified page of MongoDB ticket counts and anonymous tasks.
@@ -199,7 +199,7 @@ pub(super) async fn read(
     h: HeaderMap,
     Query(q): Query<Filters>,
 ) -> Result<Json<Value>> {
-    let subject = settings::administrator(&a, &h, &Method::GET).await?;
+    let subject = permissions::read_administrator(&a, &h).await?;
     let page = q.page.unwrap_or(1);
     let skip = dispatch_offset(page).ok_or(BAD)?;
     let (actor, snapshot) =
