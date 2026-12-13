@@ -98,7 +98,7 @@ fn decision_key(tree: &str, key: &str, digest: &str, threshold: i32) -> String {
     auth::sha256(&json!(["tree-review-v1", tree, key, digest, threshold]).to_string())
 }
 
-// verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Encodes immutable external leaf evidence and resolved premise digests independently of the author's local tree and node names.
+// verus-boundary 81dcfd08399631e5f7b63ae0d6a2b6f2e7dfe957b08c42242a0114982dd9f5d3 Encodes immutable external leaf evidence and resolved premise digests independently of the author's local tree and node names.
 fn external_range(snapshot: &Value, node: &TreeNode, threshold: i32) -> Result<Option<String>> {
     let source = &snapshot["source"]["sourceSha256"];
     if !policy::external_leaf(source.is_string(), node.children.len()) {
@@ -194,7 +194,7 @@ async fn reply(a: &App, row: &Document) -> Result<Response> {
     responses((status=200,description="Private Paper review round, or the existing receipt for an unchanged node."),
     (status=400,description="Missing review evidence."),(status=409,description="Freeze first. Resolve missing premises, child votes or missing page ranges. For paper_range_already_submitted, keep the original node key for that material and range."),
     (status=429,description="The ordinary pending Paper limit also applies to tree nodes.")))]
-// verus-boundary 436c0e47f3e2f1d4815ff23eaf522daf68b70019e669c0544177432828fce6c0 Authenticates the owner, decodes the pinned material and admits a valid node using node_submission, approval_threshold, existing Paper slots and decision receipts.
+// verus-boundary 5d3773913adf7bdfb1564d6810e8e3e328a62c8a1fe0f9430bc9401c3bb40f62 Authenticates the owner, decodes the pinned material and admits a valid node using node_submission, approval_threshold, existing Paper slots and decision receipts.
 pub(in crate::papers) async fn submit_node(
     State(a): State<App>,
     h: HeaderMap,
