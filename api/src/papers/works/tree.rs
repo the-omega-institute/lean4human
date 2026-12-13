@@ -4,7 +4,7 @@ use super::*;
 use crate::papers::tree as manuscript;
 use crate::publication_policy::work_tree as policy;
 
-// verus-boundary 18e9c9377c13803aa2a2b7509d153c2e0dd791717eeb6f4a2b67568e7a4486ba Projects only consenting root editions, joins their exact pinned reviews and uses the ready catalog for public receipt targets.
+// verus-boundary 5b2eafbfb67ea2083b0fc1d9d95c161043bbfdb46f33e7e65bd1f81cbb2086ce Applies channel-specific root consent and joins pinned reviews and ready catalog receipts in the public MongoDB aggregation.
 pub(in crate::papers) fn roots(
     work: Option<&str>,
     edition: Option<(&str, i64)>,
