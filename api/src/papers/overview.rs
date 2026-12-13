@@ -22,7 +22,7 @@ struct Count {
     count: i64,
 }
 
-// verus-boundary f36435fb871897bef176d14565323173a8db48e5738a7b47d8273b62e1f64ae3 Converts the allow-listed MongoDB fields to reading text, a verified receipt count and the original detail route's visibility decision.
+// verus-boundary 83fe53569820fe22a8f5508aea2ae87c44c8bf80e5a16f86eb3b640ea5b459fb Converts the allow-listed MongoDB fields to reading text, a verified receipt count and the original detail route's visibility decision.
 fn round(row: &Document) -> Result<Value> {
     let mut result = reading_summary(row)?;
     let points = row.get_i32("pointCount").map_err(|_| DATA)?;
@@ -36,7 +36,7 @@ fn round(row: &Document) -> Result<Value> {
     let status = row.get_str("status").map_err(|_| DATA)?;
     result["publicDetail"] = json!(workflow::round_readable(
         false,
-        PUBLIC_STATES.contains(&status),
+        !row.contains_key("treeScope") && PUBLIC_STATES.contains(&status),
         corrections::comments_public(row),
     ));
     result["blockedReason"] = json!(row.get_str("blockedReason").ok());
@@ -65,7 +65,7 @@ pub(super) async fn read(
     }
     let concern = work_sources::prepare(&a).await?;
     let projection = doc! {
-        "title":1,"status":1,"pointCount":1,"paperIdentity":1,"sourceUrl":1,"decisionSlot":1,
+        "title":1,"status":1,"pointCount":1,"paperIdentity":1,"sourceUrl":1,"decisionSlot":1,"treeScope.node":1,
         "receiptCount":{"$cond":[{"$isArray":"$planResults"},{"$size":"$planResults"},Bson::Null]},
         "blockedReason":{"$cond":[{"$eq":["$status","blocked"]},"$blockedReason","$$REMOVE"]},
         "blockedLocator":{"$cond":[{"$eq":["$status","blocked"]},"$blockedLocator","$$REMOVE"]},
