@@ -49,7 +49,7 @@ fn round(row: &Document) -> Result<Value> {
     security(("BrowserSession"=[]),("NyxIDProxy"=[],"NyxIDDelegation"=[])),
     responses((status=200,description="Administrator subject, observedAt, totalRounds, submittedWorks and global statusCounts. Up to 20 newest matching papers carry their status, submission time, point count, recorded receipt count or null, whether the original detail is public, and any execution block. nextCursor continues the same filter."),
     (status=400,description="Invalid query"),(status=401,description="Login required"),(status=403,description="Current deployment administrator required"),(status=409,description="Browser account changed")))]
-// verus-boundary 3dfc8aad7d027d63886460d0b08dd86535fc4ed5ba6a52ed819df8e86a9518f3 Checks the current browser administrator and runs one bounded MongoDB facet over submitted rounds with their existing bibliographic identities.
+// verus-boundary 2f4bafd7f1c2708fff3f2a036fa0de9a24b314f61414281229324517ca56fce4 Checks the current deployment administrator and runs one bounded MongoDB facet over submitted rounds with their existing bibliographic identities.
 pub(super) async fn read(
     State(a): State<App>,
     h: HeaderMap,

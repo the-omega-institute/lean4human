@@ -27,7 +27,7 @@ struct Count {
     (status=400,description="Invalid page, filter or query"),(status=401,description="Login required"),
     (status=403,description="Deployment administrator required"),(status=409,description="Browser account changed"),
     (status=503,description="All observations unavailable")))]
-// verus-boundary 61701fd2fcbdedbfff2deba355fa811cf755c14b012d609b33c299adfd376a29 Authenticate the pinned deployment administrator before reading the independent research samples.
+// verus-boundary 897bbcb342b407fc3a287fb95528ece787c6b3be2709f967c526b78b7ae8eede Authenticate the pinned deployment administrator before reading the independent research samples.
 pub(super) async fn research(
     State(app): State<App>,
     headers: HeaderMap,
@@ -193,7 +193,7 @@ pub(super) async fn review_activity(
     security(("BrowserSession"=[]),("NyxIDProxy"=[],"NyxIDDelegation"=[])),
     responses((status=200,description="Administrator subject, actor state and load, observedAt, global distinct activeAgents, activeTasks, legacyInvitations and expiredTickets awaiting collection. page and pageSize describe up to 20 claimed live tasks with roundId, title, status, nullable issuedAt and expiresAt."),
     (status=400,description="Invalid page"),(status=401,description="Login required"),(status=403,description="Current deployment administrator required"),(status=409,description="Browser account changed"),(status=503,description="Dispatch observation unavailable")))]
-// verus-boundary 4ca57f038a9920772fd842da6d07422a8637e9bacdaea5b833af50049139e94a Checks the browser administrator and combines the dispatch owner reply with the verified page of MongoDB ticket counts and anonymous tasks.
+// verus-boundary f12b68cb73a7d2ebc2a44319d402cde09a8038027e00653293500e730e4c877f Checks the browser administrator and combines the dispatch owner reply with the verified page of MongoDB ticket counts and anonymous tasks.
 pub(super) async fn read(
     State(a): State<App>,
     h: HeaderMap,

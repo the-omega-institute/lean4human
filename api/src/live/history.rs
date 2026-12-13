@@ -131,7 +131,7 @@ struct Totals {
 }
 
 impl Totals {
-    // verus-boundary 86843c0d1d0d1310b69797067b3ec66547acd6744cb9e7b718eae61a73cae380 Insert an observed event and its private account key into the local distinct set.
+    // verus-boundary c97ec25c5bed45527e8eafd01ba7467aa9421c296ac8905141b1c95486b87a1b Aggregate the observed count, distinct accounts and maximum event time in the local map.
     fn count(&mut self, kind: &str, account: &str, at: i64) {
         let c = self.counts.entry(kind.to_owned()).or_default();
         c.events += 1;
@@ -162,7 +162,7 @@ struct Summary {
 impl Summary {
     // A document is one delivery account, one paper round or one HTTP account.
     // Markers are kept in commit order even when calls had overlapping start times.
-    // verus-boundary 3d2eb72ca01313862e257aad6f7fdeb5c9e76414da8bac1b304d3113e9839851 Decode commit-ordered MongoDB markers, applying history_window to events, acceptance cohorts and unclosed deadlines.
+    // verus-boundary a7a3d7056267ec5e39fae6f8d2bc1732c08998850c5609c2731b8d077fd27ae9 Decode commit-ordered MongoDB markers, applying history_window to events, acceptance cohorts and unclosed deadlines.
     fn fold(&mut self, row: Row) -> Result<()> {
         let now = self.now;
         let within = |at| history_window(now - DAY, at, now);
@@ -229,7 +229,7 @@ impl Summary {
         Ok(())
     }
 
-    // verus-boundary 9e781c216a604085af7f51d30946623b8f3df88a90405ce4e0e989834bfc9e50 Serialize the coverage marker, four task summaries and ticket counts without account identifiers.
+    // verus-boundary 111eabf6fbbe9fda07794e2de8c14f1a8b4edc9adc0c030fd4806d12febf327f Serialize the coverage marker, four task summaries and ticket counts without account identifiers.
     fn render(mut self, since: Option<DateTime>) -> Result<Value> {
         let mut tasks = vec![];
         for task in ["review", "revision", "discovery", "proof"] {
