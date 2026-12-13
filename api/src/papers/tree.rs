@@ -5,7 +5,7 @@ pub(super) mod points;
 mod relations;
 pub(super) mod review;
 
-// verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Checks ASCII wire keys using the existing text limit and the node key alphabet.
+// verus-boundary 9becc9fb27161282f583d33921e37cc789dcfbf72f9c787504474000784a7433 Checks ASCII wire keys using the existing text limit and the node key alphabet.
 fn valid_key(key: &str) -> bool {
     checked_text(key, 96)
         && key
@@ -63,7 +63,7 @@ pub(super) struct TreeWrite {
     content_license: Option<String>,
 }
 
-// verus-boundary 05604cdada59a9da5b865a7e6439cb167cdbf4947b411550b21cf6b4c30bdf45 Converts wire keys, ordered child arrays and page coordinates to visit, in_range and complete decisions.
+// verus-boundary acb0c83f5b18300d6aca62892ddf45fab7542410f0f74357d828b391958aa8c2 Converts wire keys, ordered child arrays and page coordinates to visit, in_range and complete decisions.
 fn validate_outline(nodes: &[TreeNode]) -> std::result::Result<Vec<usize>, JsonError> {
     if !policy::complete(nodes.len(), nodes.len()) {
         return Err(inventory_error("/nodes", "Provide 1 to 2048 nodes."));
@@ -166,7 +166,7 @@ fn manifest(row: &Document) -> Result<Value> {
     Ok(json!(public))
 }
 
-// verus-boundary 9e0bf082ba7df387ed1060ddb17f6b96a130c7960dd7b931959a923deecc124f Looks up the subject's request and reads back the original write after a dropped response or duplicate-key failure.
+// verus-boundary 800e7f24f73dbca255b5d31eca73c046a0aa5574eb888554a7da53c4ce62324d Looks up the subject's request and reads back the original write after a dropped response or duplicate-key failure.
 async fn replay(
     c: &Collection<Document>,
     owner: &str,
@@ -181,7 +181,7 @@ async fn replay(
     write_receipt(&row).map(Some)
 }
 
-// verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Selects a batch receipt or the original saved manifest for writes that replace an outline.
+// verus-boundary 96d2809c0178ca2ae47c2298f172cdc12fbd367d3b87c0d1fb64dd948c35e83b Selects a batch receipt or the original saved manifest for writes that replace an outline.
 fn write_receipt(row: &Document) -> Result<Value> {
     if let Some(receipt) = row.get("receipt") {
         return Ok(json!(receipt));
@@ -189,7 +189,7 @@ fn write_receipt(row: &Document) -> Result<Value> {
     manifest(row)
 }
 
-// verus-boundary fadae1a666b2ed4929627ccdd60de82eae6b3f66577076bd35a72ca8f3ea3f43 Decodes revision references, preserves exact source bytes and applies has_material to the pinned outline.
+// verus-boundary fdc8a91e41bc8ea919f68a1a20322047d2165052aa2526474743fad93888d462 Decodes revision references, preserves exact source bytes and applies has_material to the pinned outline.
 fn build_manifest(
     input: &TreeWrite,
     previous: Option<&Document>,
@@ -351,7 +351,7 @@ fn build_manifest(
 #[utoipa::path(post,path="/api/v1/account/paper-trees",operation_id="savePaperTree",request_body=TreeWrite,
 security(("NyxIDProxy"=[]),("BrowserSession"=[])),
 responses((status=200,description="Owner-only immutable revision and material pins. Freeze records a snapshot without dispatching it."),(status=400,description="Invalid outline, range, edit, UUID or licence."),(status=409,description="Stale revision or conflicting request.")))]
-// verus-boundary 487c2957dc0bba067d0cc4dd02d6964379f69ceaa16944f1707cc02300c2efd6 Authenticates the writer, reads the head and serializes one revision with its idempotent receipt in a single journaled insert.
+// verus-boundary 70abcf09bb7b428f6fc85c5be051c62c817916432b6079ce4924b27a2a30a632 Authenticates the writer, reads the head and serializes one revision with its idempotent receipt in a single journaled insert.
 pub(super) async fn save(
     State(a): State<App>,
     h: HeaderMap,
@@ -431,7 +431,7 @@ pub(super) async fn save(
     Ok(Json(receipt).into_response())
 }
 
-// verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Opens the exact owner and version requested and checks membership before loading the pinned body.
+// verus-boundary 045e70a991d2dca709dbaaa3d1542a93f5329dd88eb88836ef8b974a9f69d904 Opens the exact owner and version requested and checks membership before loading the pinned body.
 async fn at_revision(a: &App, owner: &str, tree: &str, revision: i64, node: &str) -> Result<Value> {
     let c = revisions(a).await?;
     let row = c
@@ -462,7 +462,7 @@ async fn at_revision(a: &App, owner: &str, tree: &str, revision: i64, node: &str
     Ok(v)
 }
 
-// verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Joins only pinned nonempty leaf records from the same tree in the frozen outline's traversal order.
+// verus-boundary f4dcae9b5e22063a05fc2a292ff1f4cfdbff6b9c2ecdd1f272e1755566a5fe59 Joins only pinned nonempty leaf records from the same tree in the frozen outline's traversal order.
 pub(super) async fn all_points(a: &App, owner: &str, tree: &str, v: &Value) -> Result<Vec<Value>> {
     let mut out = Vec::new();
     for node in v["nodes"].as_array().ok_or(DATA)? {
@@ -472,7 +472,7 @@ pub(super) async fn all_points(a: &App, owner: &str, tree: &str, v: &Value) -> R
     Ok(out)
 }
 
-// verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Encodes the actual review inputs bottom-up and binds each premise digest supplied by relations::analyze.
+// verus-boundary ef438860bd1f2fa7f91ed339b37f7e3cf0a67881805ed627a6cd249f1c58ced1 Encodes the actual review inputs bottom-up and binds each premise digest supplied by relations::analyze.
 fn bind_reviews(v: &mut Value, items: &[Value]) -> std::result::Result<(), JsonError> {
     let graph = relations::analyze(items)?;
     let mut points = BTreeMap::<&str, Vec<&Value>>::new();
@@ -520,7 +520,7 @@ fn bind_reviews(v: &mut Value, items: &[Value]) -> std::result::Result<(), JsonE
     Ok(())
 }
 
-// verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Loads a pinned version after caller authorization, resolves its graph and selects the requested node's points.
+// verus-boundary 8506d7f62e1a549b4fe54e85b59dfd1c53f7f5fd806a9679189a5522a1f6dd08 Loads a pinned version after caller authorization, resolves its graph and selects the requested node's points.
 pub(super) async fn review_material(
     a: &App,
     owner: &str,
@@ -547,7 +547,7 @@ pub(super) struct Selection {
 params(("id"=String,Path),("revision"=Option<i64>,Query),("node"=Option<String>,Query)),
 security(("NyxIDProxy"=[]),("BrowserSession"=[])),
 responses((status=200,description="Latest or pinned owner manifest, plus a requested node material if available."),(status=404,description="Unknown or inaccessible version.")))]
-// verus-boundary 3a67d26410e15199905e8e861e3b645a6e822e2e5d1f4fe0b10e05c72905d654 Queries the caller's immutable revision and joins only its selected material by the stored revision reference.
+// verus-boundary c41627be6bcf5f53f6ff2d67bd20ba22d82f37a90cfd823896b22dfff787002a Queries the caller's immutable revision and joins only its selected material by the stored revision reference.
 pub(super) async fn read(
     State(a): State<App>,
     h: HeaderMap,

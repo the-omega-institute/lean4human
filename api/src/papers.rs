@@ -1590,7 +1590,7 @@ pub(crate) struct PaperCatalog;
 pub(crate) fn openapi() -> utoipa::openapi::OpenApi {
     PaperCatalog::openapi().merge_from(community::CommunityCatalog::openapi())
 }
-// verus-boundary 58c32553e00b86f359d1d7119a5bf63e636aa75e82af4efd09c0675f33e103e6 Register the paper and administrator observation routes in Axum.
+// verus-boundary 0f80d513a8b668ba0073cd65f68b06e7228c84d10cf7ae9688394f4bce56c177 Register the paper and administrator observation routes in Axum.
 pub(crate) fn routes() -> Router<App> {
     Router::new()
         .route("/api/v1/admin/papers/overview", get(overview::read))

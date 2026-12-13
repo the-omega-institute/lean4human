@@ -26,7 +26,7 @@ pub(in crate::papers) struct Page {
     offset: usize,
 }
 
-// verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Reads the single material version named by the owner's view rather than joining against the live head.
+// verus-boundary 261dd76005efb369b9476c41263df1605ff47b1cac25dc10938b69707d6852e7 Reads the single material version named by the owner's view rather than joining against the live head.
 pub(super) async fn leaf(
     a: &App,
     owner: &str,
@@ -53,7 +53,7 @@ pub(super) async fn leaf(
     Ok(points)
 }
 
-// verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Parses each point and passes text, form, evidence and edge facts to the existing publication validators.
+// verus-boundary 35f19d80f2a60b9e36e328f22af7092d1a8409f14eaf8126270eae14e8413b83 Parses each point and passes text, form, evidence and edge facts to the existing publication validators.
 fn validate(point: &Value, path: &str) -> std::result::Result<(), JsonError> {
     let err = |field: &str, hint: &str| inventory_error(&format!("{path}/{field}"), hint);
     if !policy::point_size(point.to_string().len()) {
@@ -130,7 +130,7 @@ fn validate(point: &Value, path: &str) -> std::result::Result<(), JsonError> {
     relations::validate_evidence(point, path)
 }
 
-// verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Formats per-item outcomes and delegates accumulated count and byte decisions to leaf_fits.
+// verus-boundary 7406fd5c09df384af0fa82aa99cdbd3897ab4953e9791ced495b934c8a5fc050 Formats per-item outcomes and delegates accumulated count and byte decisions to leaf_fits.
 fn apply_batch(node: &str, current: &mut Vec<Value>, batch: Vec<Value>, base: usize) -> Vec<Value> {
     let mut results = Vec::new();
     let mut seen = HashSet::new();
@@ -175,7 +175,7 @@ fn apply_batch(node: &str, current: &mut Vec<Value>, batch: Vec<Value>, base: us
     results
 }
 
-// verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Inserts one point batch and all per-item receipts atomically, reusing the revision and request indexes across replicas.
+// verus-boundary b26da3d866e35fc7729475376cf0b1b88212c9bd9d3ebf11d8186d9f4f16790d Inserts one point batch and all per-item receipts atomically, reusing the revision and request indexes across replicas.
 #[utoipa::path(post,path="/api/v1/account/paper-trees/{id}/points",operation_id="savePaperPoints",
 params(("id"=String,Path)),request_body=Batch,
 security(("NyxIDProxy"=[]),("BrowserSession"=[])),
@@ -273,7 +273,7 @@ pub(in crate::papers) async fn save(
 #[utoipa::path(get,path="/api/v1/account/paper-trees/requests/{key}",operation_id="getPaperTreeReceipt",params(("key"=String,Path)),
 security(("NyxIDProxy"=[]),("BrowserSession"=[])),
 responses((status=200,description="Original author receipt retained with the immutable revision."),(status=404,description="No confirmed write for this account. Resend with the same key and input only.")))]
-// verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Returns only the original authenticated author's durable receipt.
+// verus-boundary 0afa7da2f83411658f27decfc4399ea8a97c89c7678b2ed67be341759e281f2d Returns only the original authenticated author's durable receipt.
 pub(in crate::papers) async fn receipt(
     State(a): State<App>,
     h: HeaderMap,
@@ -291,7 +291,7 @@ pub(in crate::papers) async fn receipt(
 #[utoipa::path(get,path="/api/v1/account/paper-trees/{id}/points",operation_id="readPaperPoints",
 params(("id"=String,Path),("revision"=i64,Query),("node"=String,Query),("offset"=Option<usize>,Query)),
 security(("NyxIDProxy"=[]),("BrowserSession"=[])),responses((status=200,description="Ordered Points in this immutable leaf. Advance offset with nextOffset."),(status=404,description="Unknown version or node.")))]
-// verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Uses retain_page with the explicit pinned revision and leaf in the authenticated author's workspace.
+// verus-boundary 67e79c25e5c34cb451961944bb6efefd1181403e9489bcc703031751a5816b12 Uses retain_page with the explicit pinned revision and leaf in the authenticated author's workspace.
 pub(in crate::papers) async fn read(
     State(a): State<App>,
     h: HeaderMap,

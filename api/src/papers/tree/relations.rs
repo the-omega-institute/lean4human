@@ -3,7 +3,7 @@
 use super::*;
 use crate::publication_policy::paper_relations::{premise, Premise};
 
-// verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Decodes the tree disposition into the existing Paper validators for Lean permalinks, public IDs, and creation material.
+// verus-boundary b95efb4e9a27c6102921f48eb175a3d0ae7a5b68f4a98b9e5f7a4d350443d159 Decodes the tree disposition into the existing Paper validators for Lean permalinks, public IDs, and creation material.
 pub(super) fn validate_evidence(point: &Value, path: &str) -> std::result::Result<(), JsonError> {
     let error = |field: &str, hint: &str| inventory_error(&format!("{path}/{field}"), hint);
     let kind: DispositionKind = serde_json::from_value(point["disposition"].clone())
@@ -100,7 +100,7 @@ struct Relations<'a> {
     digest: Option<String>,
 }
 
-// verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Indexes a fixed view by stable keys, maps DFS frames to premise decisions, and serializes only visible forward and reverse edges.
+// verus-boundary 318afe8a7a7238a30c01ae7a60d91b565673af230c9d31621375eedebbeb2808 Indexes a fixed view by stable keys, maps DFS frames to premise decisions, and serializes only visible forward and reverse edges.
 pub(super) fn analyze(points: &[Value]) -> std::result::Result<Value, JsonError> {
     let mut index = BTreeMap::new();
     let mut keys = Vec::with_capacity(points.len());

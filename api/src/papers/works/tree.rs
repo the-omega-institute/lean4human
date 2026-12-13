@@ -4,7 +4,7 @@ use super::*;
 use crate::papers::tree as manuscript;
 use crate::publication_policy::work_tree as policy;
 
-// verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Projects only consenting root editions, joins their exact pinned reviews and uses the ready catalog for public receipt targets.
+// verus-boundary 2a675b55dd0bd4223b50aea278e75e874b3c4753198bdac50de26518fe05dc24 Projects only consenting root editions, joins their exact pinned reviews and uses the ready catalog for public receipt targets.
 fn roots(work: Option<&str>, edition: Option<(&str, i64)>, locale: &str) -> Vec<Document> {
     let visible = doc! {
         "contentLicense":"CC-BY-4.0", "treeScope.node":{"$type":"string"},
@@ -36,7 +36,7 @@ fn roots(work: Option<&str>, edition: Option<(&str, i64)>, locale: &str) -> Vec<
     ]
 }
 
-// verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Converts consenting root editions and their ready receipts to the existing work entity grouping keys.
+// verus-boundary bebc88b27a39c1355ae897b6e481560f8d7da0223100010548f725b23512b128 Converts consenting root editions and their ready receipts to the existing work entity grouping keys.
 pub(super) fn entries(locale: &str, work: Option<&str>) -> Vec<Document> {
     let mut stages = roots(work, None, locale);
     stages.extend([
@@ -51,7 +51,7 @@ pub(super) fn entries(locale: &str, work: Option<&str>) -> Vec<Document> {
     stages
 }
 
-// verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Decodes inclusive page coordinates, sorts ranges and folds unseen suffixes from the verified uncovered policy into coverage and gaps.
+// verus-boundary 72a6b97a7c564c6265137feb2dada6aaf1c16aaf0f0c4f320e72aab58faa9a0a Decodes inclusive page coordinates, sorts ranges and folds unseen suffixes from the verified uncovered policy into coverage and gaps.
 fn coverage(scope: Option<[u32; 2]>, mut spans: Vec<[u32; 2]>) -> Result<Value> {
     spans.sort_unstable();
     let mut cursor = scope.map_or(1, |[first, _]| u64::from(first));
@@ -94,7 +94,7 @@ pub(in crate::papers) struct Selection {
     pending: Option<bool>,
 }
 
-// verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Encodes the chosen immutable edition, authorized point columns, grouped ready IDs and review status of the exact node pins.
+// verus-boundary cbb02f3428a593def2723e823947d4c882eec90060c1eda31381ba270b1896e9 Encodes the chosen immutable edition, authorized point columns, grouped ready IDs and review status of the exact node pins.
 fn render(root: &Value, view: &Value, node: &str, query: &Selection) -> Result<Value> {
     let chapters: BTreeMap<_, _> = root["chapters"]
         .as_array()
@@ -251,7 +251,7 @@ params(("id"=String,Path),("treeId"=String,Path),("revision"=i64,Path),("locale"
     ("node"=Option<String>,Query),("point"=Option<String>,Query),("after"=Option<usize>,Query),
     ("disposition"=Option<String>,Query),("pending"=Option<bool>,Query)),
 responses((status=200,description="A consenting fixed edition. Returns the outline, one node's text and 20 points per page, plus whole-edition coverage, verified point counts and distinct ready proof results. Set point to locate its page or nextCursor as after."),(status=404,description="No readable edition or location.")))]
-// verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Authorizes the exact public work and version in MongoDB, then selects a node from the immutable review snapshot.
+// verus-boundary c6de733f4efefb23e607b2413721ad61cdfb55aaea919960c482009b4c9800a3 Authorizes the exact public work and version in MongoDB, then selects a node from the immutable review snapshot.
 pub(in crate::papers) async fn read(
     State(app): State<App>,
     Path((work, tree, revision)): Path<(String, String, i64)>,

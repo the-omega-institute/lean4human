@@ -80,7 +80,7 @@ fn round_rows(locale: &str, work: Option<&str>) -> Vec<Document> {
     ]
 }
 
-// verus-boundary d974cb21359bdd033b502dd71547585cccc15482ee3150ecc3392602b6ccbce1 Builds the MongoDB union, literal search and distinct work/entity grouping stages.
+// verus-boundary a032e6a855c4a98f67593885b75b5b5371e6c53a78594ac94a911b8bd6b15cd6 Builds the MongoDB union, literal search and distinct work/entity grouping stages.
 fn entities(locale: &str, id: Option<&str>, query: &str) -> Vec<Document> {
     let mut stages = direct_rows(locale, id);
     stages.push(doc! {"$unionWith":{"coll":"papers","pipeline":round_rows(locale,id)}});
@@ -107,7 +107,7 @@ fn entities(locale: &str, id: Option<&str>, query: &str) -> Vec<Document> {
     stages
 }
 
-// verus-boundary e45fcbb6794b5d77a06fd7fedd9728682ad09ec12dce6dbcfe947aacbd908d74 Encodes per-work MongoDB counters over the already deduplicated round and problem IDs.
+// verus-boundary 02505aea91f90879ed3af9fb4b63f6d257ce7878338e1601699019207e412350 Encodes per-work MongoDB counters over the already deduplicated round and problem IDs.
 fn summaries() -> Vec<Document> {
     let mut group = doc! {"_id":"$_id.work","roundCount":{"$sum":{"$cond":[{"$eq":["$_id.kind","round"]},1,0]}},
     "treeCount":{"$sum":{"$cond":[{"$eq":["$_id.kind","edition"]},1,0]}},
@@ -361,7 +361,7 @@ pub(super) async fn list(
 #[utoipa::path(get,path="/api/v1/paper-works/{id}",operation_id="readPaperWork",
 params(("id"=String,Path),("locale"=Option<String>,Query),("status"=Option<String>,Query),("problemCursor"=Option<String>,Query),("roundCursor"=Option<String>,Query),("treeCursor"=Option<String>,Query)),
 responses((status=200,description="A public work with independently pageable ready problems, submission rounds and authorized tree editions, located citations and current proof status. Includes edgeCounts on the work and an optional topology with up to 200 edges from its latest charted public round."),(status=404,description="No visible source for this work.")))]
-// verus-boundary b1ea10e70970aa6ed17db3a0e4ece214270c53a7bd5af56ad714ba9288ed1bb1 Decodes the public work ID and filters, then serializes the work with independent problem and round cursors.
+// verus-boundary cdccfdf8694e46f03ad870567d77a8529fb303fb218e25160dbc65e8bec9cf57 Decodes the public work ID and filters, then serializes the work with independent problem and round cursors.
 pub(super) async fn read(
     State(app): State<App>,
     Path(id): Path<String>,
