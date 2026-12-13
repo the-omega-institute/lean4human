@@ -16,6 +16,15 @@ pub(in crate::papers) fn roots(
     };
     let mut filter = visible.clone();
     filter.extend(doc! {"treeScope.node":"root","treeScope.public":true,"treeScope.pinnedRoundIds":{"$type":"array"}});
+    // The editor obtains consent for publication only after root approval.
+    // Only signed API submissions explicitly authorize a pending edition.
+    filter.insert(
+        "$and",
+        vec![doc! {"$or":[
+            {"submissionChannel":"proxy"},
+            {"status":{"$in":["verified","materializing","completed"]}}
+        ]}],
+    );
     if let Some(id) = work {
         filter.insert("workSource.id", id);
     }
@@ -333,7 +342,7 @@ mod tests {
             doc!{"problemId":hidden,"title":"Private","stage":"draft"}
         ]).await.unwrap();
         papers.insert_many([
-            doc!{"_id":root,"owner":"owner","workSource":{"id":"work","title":"Edition","confirmed":false},
+            doc!{"_id":root,"owner":"owner","submissionChannel":"proxy","workSource":{"id":"work","title":"Edition","confirmed":false},
                 "status":"pending","contentLicense":"CC-BY-4.0","treeScope":{"node":"root","public":true,
                     "pinnedRoundIds":[child],"treeId":"tree","revision":2_i64}},
             doc!{"_id":child,"status":"verified","contentLicense":"CC-BY-4.0","treeScope":{"node":"chapter","public":false,"revision":1_i64},
