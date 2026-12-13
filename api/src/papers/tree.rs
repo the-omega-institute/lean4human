@@ -1,6 +1,17 @@
 //! Ordered, owner-private Paper revisions.
 use super::*;
 use crate::publication_policy::paper_tree as policy;
+pub(super) mod points;
+mod relations;
+pub(super) mod review;
+
+// verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Checks ASCII wire keys using the existing text limit and the node key alphabet.
+fn valid_key(key: &str) -> bool {
+    checked_text(key, 96)
+        && key
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+}
 
 #[derive(Serialize, Deserialize, ToSchema, Clone)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -59,13 +70,7 @@ fn validate_outline(nodes: &[TreeNode]) -> std::result::Result<Vec<usize>, JsonE
     }
     let mut positions = BTreeMap::new();
     for (i, node) in nodes.iter().enumerate() {
-        if !checked_text(&node.key, 96)
-            || !node
-                .key
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
-            || positions.insert(node.key.as_str(), i).is_some()
-        {
+        if !valid_key(&node.key) || positions.insert(node.key.as_str(), i).is_some() {
             return Err(inventory_error(
                 &format!("/nodes/{i}/key"),
                 "Use a unique ASCII letter, digit, hyphen or underscore key.",
@@ -173,7 +178,15 @@ async fn replay(
     if row.get_str("requestDigest").map_err(|_| DATA)? != digest {
         return Err(ApiError(StatusCode::CONFLICT, "idempotency_conflict"));
     }
-    manifest(&row).map(Some)
+    write_receipt(&row).map(Some)
+}
+
+// verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Selects a batch receipt or the original saved manifest for writes that replace an outline.
+fn write_receipt(row: &Document) -> Result<Value> {
+    if let Some(receipt) = row.get("receipt") {
+        return Ok(json!(receipt));
+    }
+    manifest(row)
 }
 
 // verus-boundary fadae1a666b2ed4929627ccdd60de82eae6b3f66577076bd35a72ca8f3ea3f43 Decodes revision references, preserves exact source bytes and applies has_material to the pinned outline.
@@ -194,6 +207,14 @@ fn build_manifest(
     };
     let keys: HashSet<_> = input.nodes.iter().map(|n| n.key.as_str()).collect();
     pins.retain(|k, _| keys.contains(k.as_str()));
+    let point_pins = previous
+        .and_then(|v| v.get_document("pointPins").ok())
+        .cloned()
+        .unwrap_or_default();
+    let point_pins: Document = point_pins
+        .into_iter()
+        .filter(|(k, _)| keys.contains(k.as_str()))
+        .collect();
     if let Some(edit) = &input.edit {
         if !keys.contains(edit.node.as_str()) {
             return Err(inventory_error("/edit/node", "Unknown node."));
@@ -260,6 +281,12 @@ fn build_manifest(
     let mut ordered = Vec::with_capacity(order.len());
     for i in order {
         let node = &input.nodes[i];
+        if !node.children.is_empty() && point_pins.contains_key(&node.key) {
+            return Err(inventory_error(
+                &format!("/nodes/{i}/children"),
+                "Move leaf Points before adding children.",
+            ));
+        }
         if input.freeze && node.title.is_empty() {
             return Err(inventory_error(
                 &format!("/nodes/{i}/title"),
@@ -270,7 +297,7 @@ fn build_manifest(
             && !policy::has_material(
                 pins.contains_key(&node.key),
                 input.source.is_some(),
-                false,
+                point_pins.contains_key(&node.key),
                 !node.children.is_empty(),
             )
         {
@@ -287,14 +314,20 @@ fn build_manifest(
         let children: Vec<_> = node.children.iter().map(|k| &node_pins[k]).collect();
         let metadata = json!({"node":node,"source":input.source,"author":input.author,"origin":input.origin,
             "paperIdentity":input.paper_identity,"contentLicense":input.content_license,"children":children});
-        let bytes = metadata.to_string().len() as i64 + pins.get(&node.key).map_or(0, |p| p.bytes);
-        if bytes > 1024 * 1024 {
+        let point_pin = json!(point_pins.get(&node.key));
+        let bytes = metadata.to_string().len() as i64
+            + pins.get(&node.key).map_or(0, |p| p.bytes)
+            + point_pin["bytes"].as_i64().unwrap_or_default();
+        if !policy::leaf_fits(
+            point_pin["count"].as_u64().unwrap_or_default() as usize,
+            bytes as usize,
+        ) {
             return Err(inventory_error(
                 &format!("/nodes/{}", node.key),
                 "Split this section at a paragraph before saving (1 MiB maximum).",
             ));
         }
-        let digest = auth::sha256(&json!([metadata, pins.get(&node.key)]).to_string());
+        let digest = auth::sha256(&json!([metadata, pins.get(&node.key), point_pin]).to_string());
         let version = previous_pins
             .and_then(|v| v.get_document(&node.key).ok())
             .filter(|v| v.get_str("digest").ok() == Some(digest.as_str()))
@@ -311,7 +344,7 @@ fn build_manifest(
     }
     let stored = json!({"nodes":ordered,"pins":pins,"nodePins":node_pins,"paperIdentity":input.paper_identity,"source":input.source,
         "frozen":input.freeze,"contentLicense":input.content_license,"author":input.author,"origin":input.origin,
-        "citationKey":citation_key});
+        "pointPins":point_pins,"citationKey":citation_key});
     serialize_to_document(&stored).map_err(|_| inventory_error("/nodes", "Unencodable outline."))
 }
 
@@ -370,10 +403,18 @@ pub(super) async fn save(
         .map(|r| r.get_document("manifest"))
         .transpose()
         .map_err(|_| DATA)?;
-    let snapshot = match build_manifest(&input, prior, next) {
+    let mut snapshot = match build_manifest(&input, prior, next) {
         Ok(v) => v,
         Err(error) => return Ok(error.into_response()),
     };
+    if input.freeze {
+        let mut v = json!(snapshot);
+        let items = all_points(&a, &owner, &tree, &v).await?;
+        if let Err(e) = bind_reviews(&mut v, &items) {
+            return Ok(e.into_response());
+        }
+        snapshot = serialize_to_document(&v).map_err(|_| DATA)?;
+    }
     let hash = auth::sha256(&serde_json::to_string(&snapshot).map_err(|_| DATA)?);
     let mut row = doc! {"_id":ObjectId::new(),"treeId":tree,"revision":next,"owner":&owner,"submissionChannel":channel,
     "manifest":snapshot,"requestId":&input.request_id,"requestDigest":&digest,"digest":hash};
@@ -388,6 +429,111 @@ pub(super) async fn save(
         Err(err) => return Err(err.into()),
     };
     Ok(Json(receipt).into_response())
+}
+
+// verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Opens the exact owner and version requested and checks membership before loading the pinned body.
+async fn at_revision(a: &App, owner: &str, tree: &str, revision: i64, node: &str) -> Result<Value> {
+    let c = revisions(a).await?;
+    let row = c
+        .find_one(doc! {"owner":owner,"treeId":tree,"revision":revision})
+        .projection(doc! {"points":0,"material":0})
+        .await?
+        .ok_or(MISSING)?;
+    let mut v = manifest(&row)?;
+    if !v["nodes"]
+        .as_array()
+        .ok_or(DATA)?
+        .iter()
+        .any(|n| n["key"] == node)
+    {
+        return Err(MISSING);
+    }
+    if let Some(pin) = v["pins"][node]["revision"].as_i64() {
+        let material = c
+            .find_one(doc! {"treeId":tree,"owner":owner,"revision":pin,"material.node":node})
+            .projection(doc! {"material":1})
+            .await?
+            .ok_or(DATA)?;
+        v["material"] = json!(material.get_document("material").map_err(|_| DATA)?);
+        if auth::sha256(v["material"]["text"].as_str().ok_or(DATA)?) != v["pins"][node]["digest"] {
+            return Err(DATA);
+        }
+    }
+    Ok(v)
+}
+
+// verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Joins only pinned nonempty leaf records from the same tree in the frozen outline's traversal order.
+pub(super) async fn all_points(a: &App, owner: &str, tree: &str, v: &Value) -> Result<Vec<Value>> {
+    let mut out = Vec::new();
+    for node in v["nodes"].as_array().ok_or(DATA)? {
+        let key = node["key"].as_str().ok_or(DATA)?;
+        out.extend(points::leaf(a, owner, tree, v, key).await?);
+    }
+    Ok(out)
+}
+
+// verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Encodes the actual review inputs bottom-up and binds each premise digest supplied by relations::analyze.
+fn bind_reviews(v: &mut Value, items: &[Value]) -> std::result::Result<(), JsonError> {
+    let graph = relations::analyze(items)?;
+    let mut points = BTreeMap::<&str, Vec<&Value>>::new();
+    for p in items {
+        let node = p["node"]
+            .as_str()
+            .ok_or_else(|| inventory_error("/points", "Missing leaf key."))?;
+        let key = p["key"]
+            .as_str()
+            .ok_or_else(|| inventory_error("/points", "Missing point key."))?;
+        points
+            .entry(node)
+            .or_default()
+            .push(&graph["byKey"][key]["digest"]);
+    }
+    let mut reviews = BTreeMap::<&str, String>::new();
+    for n in v["nodes"].as_array().unwrap().iter().rev() {
+        let key = n["key"].as_str().unwrap();
+        let children: Vec<_> = n["children"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|k| &reviews[k.as_str().unwrap()])
+            .collect();
+        let material = json!([
+            v["source"],
+            v["paperIdentity"],
+            v["author"],
+            v["origin"],
+            v["contentLicense"],
+            n["pages"],
+            v["pins"][key]["digest"],
+            points.get(key),
+            children
+        ]);
+        reviews.insert(key, auth::sha256(&material.to_string()));
+    }
+    let reviews: Vec<_> = reviews
+        .into_iter()
+        .map(|(k, v)| (k.to_owned(), v))
+        .collect();
+    for (node, hash) in reviews {
+        v["nodePins"][node]["reviewDigest"] = json!(hash);
+    }
+    Ok(())
+}
+
+// verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Loads a pinned version after caller authorization, resolves its graph and selects the requested node's points.
+pub(super) async fn review_material(
+    a: &App,
+    owner: &str,
+    tree: &str,
+    revision: i64,
+    node: &str,
+) -> Result<Value> {
+    let mut v = at_revision(a, owner, tree, revision, node).await?;
+    let mut points = all_points(a, owner, tree, &v).await?;
+    v["relations"] = relations::analyze(&points).map_err(|_| BAD)?;
+    points.retain(|p| p["node"] == node);
+    v["points"] = Value::Array(points);
+    Ok(v)
 }
 
 #[derive(Deserialize)]
@@ -421,24 +567,12 @@ pub(super) async fn read(
         .sort(doc! {"revision":-1})
         .await?
         .ok_or(MISSING)?;
-    let mut v = manifest(&row)?;
+    let v = manifest(&row)?;
     if let Some(key) = q.node {
-        if !v["nodes"]
-            .as_array()
-            .ok_or(DATA)?
-            .iter()
-            .any(|n| n["key"] == key)
-        {
-            return Err(MISSING);
-        }
-        if let Some(r) = v["pins"][&key]["revision"].as_i64() {
-            let material = c
-                .find_one(doc! {"treeId":tree,"owner":owner,"revision":r,"material.node":key})
-                .projection(doc! {"material":1})
-                .await?
-                .ok_or(DATA)?;
-            v["material"] = json!(material.get_document("material").map_err(|_| DATA)?);
-        }
+        let revision = v["revision"].as_i64().ok_or(DATA)?;
+        return at_revision(&a, &owner, &tree, revision, &key)
+            .await
+            .map(Json);
     }
     Ok(Json(v))
 }

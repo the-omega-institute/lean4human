@@ -106,10 +106,10 @@ fn render(root: &Value, view: &Value, node: &str, query: &Selection) -> Result<V
     let mut counts = json!({"proved":0,"unproved":0,"disproved":0,"unknown":0});
     for problem in root["ready"].as_array().ok_or(DATA)? {
         let id = problem["problemId"].as_str().ok_or(DATA)?;
-        let status = match problem["status"].as_str() {
-            Some(state @ ("proved" | "unproved" | "disproved")) => state,
-            _ => "unknown",
-        };
+        let status = problem["status"]
+            .as_str()
+            .filter(|s| matches!(*s, "proved" | "unproved" | "disproved"))
+            .unwrap_or("unknown");
         if ready.insert(id, status).is_none() {
             counts[status] = json!(counts[status].as_u64().ok_or(DATA)? + 1);
         }
