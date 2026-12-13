@@ -30,12 +30,12 @@ fn personal_connection(row: &Value, id: &str, slug: &str, origin: &str) -> bool 
     })
 }
 
-// verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Project the verified assertion without exposing the private personal profile.
+// verus-boundary 1fe1d04c1e709ce74ab3fa88bc17eedd30b6e7df32d6dbdbe55b31e073614179 Project the verified assertion without exposing the private personal profile.
 pub(crate) async fn account_assertion(a: &App, h: &HeaderMap) -> Result<Value> {
     Ok(account_connection(a, h).await?.0)
 }
 
-// verus-boundary a617c491ddcb362a66c7f7d5ffba612569cc0bf52450d0cb4368543ef5fe8e14 Verify the assertion and return the checked profile only for a personal service bound to this portal.
+// verus-boundary c3a3784eb78a5048bfea7f82db06646e235eca787cfee15b5283a2349107c00c Verify the assertion and return the checked profile only for a personal service bound to this portal.
 pub(super) async fn account_connection(
     a: &App,
     h: &HeaderMap,

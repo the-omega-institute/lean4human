@@ -1149,7 +1149,7 @@ pub(crate) async fn grant_administrator<'a>(
     Ok((issuer, subject))
 }
 
-// verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Authenticate a read-only account connection once, reusing its personal profile or checking a registered service delegation.
+// verus-boundary 8fcd3de4468e7f21db747c98f3dfef2be119292499c6887f514b2426ad08c609 Authenticate a read-only account connection once, reusing its personal profile or checking a registered service delegation.
 pub(crate) async fn monitoring_administrator(a: &App, h: &HeaderMap, org: &str) -> Result<String> {
     if h.contains_key("authorization") {
         return Err(BAD);
@@ -1169,7 +1169,7 @@ pub(crate) async fn monitoring_administrator(a: &App, h: &HeaderMap, org: &str) 
     Ok(subject)
 }
 
-// verus-boundary e2fe60dbf8dba80b193cade1d5d0f868ee63b924050cd383d4229dd77f587401 Verifies the delegation and fetches the exact live administrator membership for an already authenticated proxy assertion.
+// verus-boundary 874847fb8b5f412eedd0b6fc244b681c8d94b06dbc6e8d1f7c868a74861d69ad Verifies the delegation and fetches the exact live administrator membership for an already authenticated proxy assertion.
 async fn verified_grant_administrator<'a>(
     a: &'a App,
     org: &str,
@@ -1224,7 +1224,7 @@ async fn verified_grant_administrator<'a>(
     Ok((&provider.issuer, subject.to_owned()))
 }
 
-// verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Fetch the current exact organization membership for a verified delegation and bind the returned identity, role and revocation to the checked profile.
+// verus-boundary 785d4ab7555b6eb99470e2d5186b44d941e001927fff30044499db27cccbd629 Fetch the current exact organization membership for a verified delegation and bind the returned identity, role and revocation to the checked profile.
 async fn current_administrator(
     a: &App,
     org: &str,
