@@ -11,6 +11,7 @@ export type PaperDirectoryRoute =
   | { view: 'work'; workId: string; status?: typeof workProblemStatuses[number]; problemCursor?: string; roundCursor?: string; q?: string; cursor?: string }
 
 export type PaperRoute = {
+  draft?: { treeId?: string; revision?: number }
   directory?: PaperDirectoryRoute
   from?: PaperDirectoryRoute
   mine?: boolean
@@ -30,7 +31,8 @@ function directoryPath(route: PaperDirectoryRoute): string {
   return path + (query ? '?' + query : '')
 }
 
-export function paperPath({ directory, mine, id, commentId, disposition, from }: PaperRoute): string {
+export function paperPath({ directory, mine, id, commentId, disposition, from, draft }: PaperRoute): string {
+  if (draft) return '/papers/mine/drafts' + (draft.treeId ? '/' + draft.treeId : '') + (draft.revision ? '/' + draft.revision : '')
   if (directory) return directoryPath(directory)
   const parts = ['papers']
   if (mine) parts.push('mine')
@@ -69,6 +71,11 @@ function parseDirectory(path: string, params: URLSearchParams): PaperRoute | nul
 }
 
 export function parsePaperRoute(path: string, search: string): PaperRoute | null {
+  const draft = /^papers\/mine\/drafts(?:\/(new|[a-f\d]{24})(?:\/([1-9]\d*))?)?$/.exec(path)
+  if (draft) {
+    if (draft[2] && (draft[1] === 'new' || !Number.isSafeInteger(Number(draft[2])))) return null
+    return { mine: true, draft: { treeId: draft[1], revision: draft[2] ? Number(draft[2]) : undefined } }
+  }
   const params = new URLSearchParams(search)
   if (path === 'papers/rounds' || path.startsWith('papers/works/')) return parseDirectory(path, params)
   if (path === 'papers' && !params.has('id') && !params.has('view') && (params.has('q') || params.has('cursor'))) {

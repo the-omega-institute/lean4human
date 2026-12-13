@@ -282,6 +282,7 @@ export function WorkDetail({ route, locale, copy }: Props & { route: Route<'work
     <a className="back-link" href={directoryHref(locale, { view: 'works', q: route.q, cursor: route.cursor }) + '#work-' + route.workId}>← {copy.worksTab}</a>
     <PublicPage key={path} path={path} schema={paperWorkDetail} copy={copy}>{data => <>
       <h1>{data.work.title}</h1>
+      <p><a href={paperHref(locale, { draft: { treeId: 'new' } })}>{copy.draftNew}</a></p>
       {!data.work.identityConfirmed && <p>{copy.sourceUnconfirmed}</p>}
       {data.work.sourceUrl && <a href={data.work.sourceUrl} target="_blank" rel="noopener noreferrer">{copy.original} ↗</a>}
       <p>{copy.workCredit}{' '}<a href={contributionTermsHref(locale)}>{copy.contributionTerms}</a></p>

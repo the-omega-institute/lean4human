@@ -249,7 +249,7 @@ export function ownerActions(paper: Paper) {
   }
 }
 
-export async function paperRequest(path: string, subject: string | null, options: RequestInit = {}): Promise<unknown> {
+export async function paperRequest(path: string, subject: string | null, { receipt, ...options }: RequestInit & { receipt?: boolean } = {}): Promise<unknown> {
   const response = await fetch(path, {
     ...options, cache: 'no-store', credentials: subject ? 'same-origin' : 'omit',
     headers: { Accept: 'application/json', ...(subject ? expectedSubjectHeader(subject) : {}),
@@ -257,10 +257,13 @@ export async function paperRequest(path: string, subject: string | null, options
   })
   if (!response.ok) {
     const error = await response.json().catch(() => null)
-    throw Object.assign(new Error(typeof error?.error === 'string' ? error.error : 'unavailable'), { status: response.status })
+    throw Object.assign(new Error(typeof error?.error === 'string' ? error.error : 'unavailable'), {
+      status: response.status, path: typeof error?.path === 'string' ? error.path : undefined,
+      diagnostic: typeof error?.diagnostic === 'string' ? error.diagnostic : undefined,
+      missing: z.array(z.tuple([z.number(), z.number()])).safeParse(error?.missing).data,
+    })
   }
-  // A successful command is acknowledged by its HTTP status. Its callers use no response body.
-  if (options.method === 'POST') return
+  if (options.method === 'POST' && !receipt) return
   return response.json()
 }
 
