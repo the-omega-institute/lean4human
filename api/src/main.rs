@@ -630,7 +630,7 @@ async fn serve() -> std::result::Result<(), &'static str> {
         app.hot_problems.wait_for_shutdown(),
         app.research_board.wait_for_shutdown(),
     );
-    // Export the last metric, log and span batches before the process exits.
+    // Export the last metric and span batches before the process exits.
     telemetry.shutdown().await;
     provisioner.map_err(|_| "stop_github_actors")?;
     dispatch.map_err(|_| "stop_paper_dispatch")?;
