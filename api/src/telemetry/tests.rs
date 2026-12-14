@@ -445,7 +445,15 @@ fn process_exit_is_bounded_with_a_stalled_exporter() {
         lived < Duration::from_secs(3),
         "the process lived {lived:?}"
     );
-    collector.close();
+    // The bound held while an export was actually stuck: the span batch reached the collector.
+    let paths = collector.close();
+    assert!(paths.contains("/v1/traces"), "collector saw {paths:?}");
+    assert!(
+        paths
+            .iter()
+            .all(|p| p == "/v1/traces" || p == "/v1/metrics"),
+        "collector saw {paths:?}"
+    );
 }
 
 /// A collector that accepts connections, reports each request path and never answers.
