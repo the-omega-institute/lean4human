@@ -24,7 +24,7 @@ use std::{
     time::{Duration, Instant},
 };
 use summer::tracing::{self, field, Instrument as _, Span};
-use tracing_subscriber::{layer::Context, registry::LookupSpan, Layer};
+use tracing_subscriber::{filter::Targets, layer::Context, registry::LookupSpan, Layer};
 
 const SCOPE: &str = "lean4human-api";
 /// Seconds. The semantic-convention advice for `http.server.request.duration`, reused for every
@@ -159,9 +159,7 @@ impl Telemetry {
         }
         if let Some(provider) = &telemetry.traces {
             TRACES.store(true, Ordering::Relaxed);
-            portal.add_layer(SpansOnly(
-                tracing_opentelemetry::layer().with_tracer(provider.tracer(SCOPE)),
-            ));
+            portal.add_layer(trace_layer(provider));
         }
         telemetry
     }
@@ -182,6 +180,17 @@ impl Telemetry {
         })
         .await;
     }
+}
+
+/// The exporting trace layer. Only this crate's spans reach it: dependency spans, such as
+/// peer-to-peer connection or HTTP library spans with addresses and request URIs, never do.
+// verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Builds the span-only OpenTelemetry layer filtered to this crate's span targets.
+pub(crate) fn trace_layer<S>(provider: &SdkTracerProvider) -> impl Layer<S> + Send + Sync + 'static
+where
+    S: tracing::Subscriber + for<'a> LookupSpan<'a> + Send + Sync,
+{
+    SpansOnly(tracing_opentelemetry::layer().with_tracer(provider.tracer(SCOPE)))
+        .with_filter(Targets::new().with_target(env!("CARGO_CRATE_NAME"), tracing::Level::TRACE))
 }
 
 /// Whether request and client spans are created. False until a trace exporter starts.

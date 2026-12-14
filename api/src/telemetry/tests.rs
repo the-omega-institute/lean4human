@@ -250,7 +250,7 @@ async fn request_spans_carry_only_method_route_and_status() {
         .build();
     let subscriber = tracing_subscriber::registry()
         .with(SpansOnly(fields.clone()))
-        .with(tracing_opentelemetry::layer().with_tracer(provider.tracer(SCOPE)));
+        .with(trace_layer(&provider));
     let uri = format!("/api/v1/problems/{SECRET}?token={SECRET}");
     let response = routes(Http {
         traces: true,
@@ -296,6 +296,32 @@ async fn request_spans_carry_only_method_route_and_status() {
     let trace_id = server[0].span_context.trace_id();
     assert_ne!(trace_id, opentelemetry::TraceId::INVALID);
     assert_eq!(logged, trace_id.to_string());
+    provider.shutdown().unwrap();
+}
+
+#[test]
+fn only_this_crates_spans_are_exported() {
+    let exported = ExportedSpans::default();
+    let provider = SdkTracerProvider::builder()
+        .with_simple_exporter(exported.clone())
+        .build();
+    let dispatch =
+        tracing::Dispatch::new(tracing_subscriber::registry().with(trace_layer(&provider)));
+    tracing::dispatcher::with_default(&dispatch, || {
+        // Dependency spans can carry peer addresses, peer IDs and request URIs.
+        drop(tracing::debug_span!(target: "libp2p_swarm", "dial").entered());
+        drop(tracing::debug_span!(target: "tower_http::trace::on_request", "request").entered());
+        drop(tracing::debug_span!(target: "hyper_util::client", "connect").entered());
+        let _span = tracing::info_span!("http.server.request").entered();
+    });
+    let names: Vec<String> = exported
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|span| span.name.to_string())
+        .collect();
+    assert_eq!(names, ["http.server.request"]);
     provider.shutdown().unwrap();
 }
 
