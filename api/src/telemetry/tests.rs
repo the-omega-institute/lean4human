@@ -27,31 +27,31 @@ fn without_an_endpoint_every_signal_stays_off() {
     ]));
     assert_eq!(signals, Signals::default());
     let telemetry = Telemetry::build(signals, &Export::Environment);
-    assert!(telemetry.metrics.is_none() && telemetry.logs.is_none() && telemetry.traces.is_none());
+    assert!(telemetry.metrics.is_none() && telemetry.traces.is_none());
     assert!(!traces_enabled());
 }
 
 #[test]
-fn platform_settings_enable_metrics_and_logs_but_not_traces() {
+fn platform_settings_enable_metrics_and_traces_and_ignore_logs() {
     let platform = [
         ("OTEL_EXPORTER_OTLP_ENDPOINT", "http://collector:4318"),
         ("OTEL_EXPORTER_OTLP_PROTOCOL", "http/protobuf"),
         ("OTEL_METRICS_EXPORTER", "otlp"),
         ("OTEL_LOGS_EXPORTER", "otlp"),
-        ("OTEL_TRACES_EXPORTER", "none"),
+        ("OTEL_TRACES_EXPORTER", "otlp"),
     ];
+    // OTEL_LOGS_EXPORTER is ignored: logs stay on stdout and never leave over OTLP.
     let signals = Signals::from_env(&settings(&platform));
     assert_eq!(
         signals,
         Signals {
             metrics: true,
-            logs: true,
-            traces: false
+            traces: true
         }
     );
-    let mut granted = platform.to_vec();
-    granted[4] = ("OTEL_TRACES_EXPORTER", "otlp");
-    assert!(Signals::from_env(&settings(&granted)).traces);
+    let mut no_traces = platform.to_vec();
+    no_traces[4] = ("OTEL_TRACES_EXPORTER", "none");
+    assert!(!Signals::from_env(&settings(&no_traces)).traces);
     let mut disabled = platform.to_vec();
     disabled.push(("OTEL_SDK_DISABLED", "TRUE"));
     assert_eq!(Signals::from_env(&settings(&disabled)), Signals::default());
@@ -243,46 +243,6 @@ async fn request_spans_carry_only_method_route_and_status() {
     }
 }
 
-#[test]
-fn only_allowlisted_application_events_reach_the_log_bridge() {
-    let seen = SpanFields::default();
-    let subscriber = tracing_subscriber::registry().with(LogBridge(seen.clone()));
-    tracing::subscriber::with_default(subscriber, || {
-        tracing::info!(
-            event = "operation_timing",
-            operation = "x",
-            outcome = "ok",
-            duration_ms = 1.0
-        );
-        tracing::warn!(
-            event = "github_request_failed",
-            endpoint = "/repos/someone/private",
-            failure = "timeout"
-        );
-        tracing::warn!(
-            event = "problem_provisioning_failed",
-            problem_id = "p1",
-            path = "secret/file.lean"
-        );
-        tracing::error!(
-            event = "publisher_completion_recovery_failed",
-            code = SECRET
-        );
-        tracing::info!(token = SECRET, "message {SECRET}");
-        tracing::info!(target: "reqwest", event = "operation_timing", code = SECRET);
-    });
-    let seen = seen.0.lock().unwrap().clone();
-    assert_eq!(
-        seen,
-        [
-            ("event".into(), "\"operation_timing\"".into()),
-            ("operation".into(), "\"x\"".into()),
-            ("outcome".into(), "\"ok\"".into()),
-            ("duration_ms".into(), "1.0".into()),
-        ]
-    );
-}
-
 /// A collector that accepts connections, reports each request path and never answers.
 struct StalledCollector {
     endpoint: String,
@@ -353,7 +313,6 @@ async fn an_unresponsive_collector_never_blocks_recording() {
     let telemetry = Telemetry::build(
         Signals {
             metrics: true,
-            logs: true,
             traces: true,
         },
         &Export::Fixed {
@@ -361,15 +320,10 @@ async fn an_unresponsive_collector_never_blocks_recording() {
             timeout: Duration::from_millis(200),
         },
     );
-    let logs = telemetry.logs.as_ref().unwrap();
     let tracer = telemetry.traces.as_ref().unwrap().tracer(SCOPE);
-    let subscriber = tracing_subscriber::registry()
-        .with(LogBridge(
-            opentelemetry_appender_tracing::layer::OpenTelemetryTracingBridge::new(logs),
-        ))
-        .with(SpansOnly(
-            tracing_opentelemetry::layer().with_tracer(tracer),
-        ));
+    let subscriber = tracing_subscriber::registry().with(SpansOnly(
+        tracing_opentelemetry::layer().with_tracer(tracer),
+    ));
     let meter = telemetry.metrics.as_ref().unwrap().meter(SCOPE);
     let instruments = Instruments::new(&meter);
     let started = Instant::now();
@@ -391,11 +345,8 @@ async fn an_unresponsive_collector_never_blocks_recording() {
         recorded < Duration::from_secs(2),
         "recording waited for the exporter: {recorded:?}"
     );
-    // The batch exporters reached the stalled collector while recording continued.
-    collector.await_contact(
-        &["/v1/logs", "/v1/traces"],
-        Instant::now() + Duration::from_secs(15),
-    );
+    // The span batch exporter reached the stalled collector while recording continued.
+    collector.await_contact(&["/v1/traces"], Instant::now() + Duration::from_secs(15));
     let stopping = Instant::now();
     telemetry.shutdown().await;
     assert!(stopping.elapsed() < Duration::from_secs(20));

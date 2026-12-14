@@ -1,7 +1,8 @@
-//! OpenTelemetry metrics, logs and traces, configured only from the standard `OTEL_*` environment.
+//! OpenTelemetry metrics and traces, configured only from the standard `OTEL_*` environment.
+//! Logs are not exported over OTLP; they stay on stdout.
 //!
-//! Without an OTLP endpoint every signal stays disabled: no exporter, background thread, span or
-//! log record is created, and the instruments below record into the no-op global meter.
+//! Without an OTLP endpoint every signal stays disabled: no exporter, background thread or span
+//! is created, and the instruments below record into the no-op global meter.
 use axum::{
     extract::{MatchedPath, Request, State},
     middleware::Next,
@@ -12,10 +13,8 @@ use opentelemetry::{
     trace::{TraceContextExt as _, TracerProvider as _},
     KeyValue,
 };
-use opentelemetry_otlp::{LogExporter, MetricExporter, Protocol, SpanExporter, WithExportConfig};
-use opentelemetry_sdk::{
-    logs::SdkLoggerProvider, metrics::SdkMeterProvider, trace::SdkTracerProvider,
-};
+use opentelemetry_otlp::{MetricExporter, Protocol, SpanExporter, WithExportConfig};
+use opentelemetry_sdk::{metrics::SdkMeterProvider, trace::SdkTracerProvider};
 use std::{
     collections::HashMap,
     sync::{
@@ -46,11 +45,10 @@ static GAUGES: Gauges = Gauges {
     rate_limit: Mutex::new(Vec::new()),
 };
 
-/// Which signals export over OTLP.
+/// Which signals export over OTLP. Logs are never one of them: `OTEL_LOGS_EXPORTER` is ignored.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Signals {
     pub(crate) metrics: bool,
-    pub(crate) logs: bool,
     pub(crate) traces: bool,
 }
 
@@ -68,7 +66,6 @@ impl Signals {
         };
         Self {
             metrics: enabled("METRICS"),
-            logs: enabled("LOGS"),
             traces: enabled("TRACES"),
         }
     }
@@ -118,7 +115,6 @@ impl Export {
 #[derive(Default)]
 pub(crate) struct Telemetry {
     pub(crate) metrics: Option<SdkMeterProvider>,
-    pub(crate) logs: Option<SdkLoggerProvider>,
     pub(crate) traces: Option<SdkTracerProvider>,
 }
 
@@ -138,15 +134,6 @@ impl Telemetry {
                     .with_periodic_exporter(exporter)
                     .build()
             });
-        let logs = signals
-            .logs
-            .then(|| export.configure(LogExporter::builder().with_http(), "/v1/logs"))
-            .and_then(|builder| builder.build().inspect_err(|_| unavailable("logs")).ok())
-            .map(|exporter| {
-                SdkLoggerProvider::builder()
-                    .with_batch_exporter(exporter)
-                    .build()
-            });
         let traces = signals
             .traces
             .then(|| export.configure(SpanExporter::builder().with_http(), "/v1/traces"))
@@ -156,11 +143,7 @@ impl Telemetry {
                     .with_batch_exporter(exporter)
                     .build()
             });
-        Self {
-            metrics,
-            logs,
-            traces,
-        }
+        Self { metrics, traces }
     }
 
     /// Starts the signals selected by the environment and adds their tracing layers to Summer.
@@ -174,11 +157,6 @@ impl Telemetry {
             let instruments = instruments();
             *instruments.gauges.lock().unwrap() = observe_gauges(&provider.meter(SCOPE));
         }
-        if let Some(provider) = &telemetry.logs {
-            portal.add_layer(LogBridge(
-                opentelemetry_appender_tracing::layer::OpenTelemetryTracingBridge::new(provider),
-            ));
-        }
         if let Some(provider) = &telemetry.traces {
             TRACES.store(true, Ordering::Relaxed);
             portal.add_layer(SpansOnly(
@@ -191,14 +169,11 @@ impl Telemetry {
     /// Flushes and stops every provider so the last batch is exported before the process exits.
     // verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Runs the blocking SDK shutdown of each provider on a Tokio blocking thread.
     pub(crate) async fn shutdown(self) {
-        if self.metrics.is_none() && self.logs.is_none() && self.traces.is_none() {
+        if self.metrics.is_none() && self.traces.is_none() {
             return;
         }
         let _ = tokio::task::spawn_blocking(move || {
             if let Some(provider) = self.traces {
-                let _ = provider.shutdown();
-            }
-            if let Some(provider) = self.logs {
                 let _ = provider.shutdown();
             }
             if let Some(provider) = self.metrics {
@@ -704,97 +679,6 @@ fn mongo_error_type(error: &mongodb::error::Error) -> &'static str {
         ErrorKind::ServerSelection { .. } => "server_selection",
         ErrorKind::Authentication { .. } => "authentication",
         _ => "_OTHER",
-    }
-}
-
-/// Event fields that may leave the process as OTLP log attributes. They hold stable names,
-/// codes, counts, flags and durations. Events with any other field (paths, repositories, IDs of
-/// people or installations, free-form errors, messages) still go to stdout but are not bridged.
-const BRIDGED_FIELDS: [&str; 36] = [
-    "event",
-    "operation",
-    "outcome",
-    "duration_ms",
-    "request_id",
-    "method",
-    "route",
-    "status",
-    "code",
-    "stage",
-    "kind",
-    "error_code",
-    "failure",
-    "http_status",
-    "upstream_status",
-    "identity_header_present",
-    "delegation_header_present",
-    "catalog_stage",
-    "error_kind",
-    "mongodb_code",
-    "count",
-    "port",
-    "success",
-    "incremental",
-    "updated",
-    "retry_at_ms",
-    "rate_limit_reset",
-    "takeover",
-    "assigned",
-    "approval_threshold",
-    "approvals",
-    "threshold",
-    "window",
-    "total_problems",
-    "fallback",
-    "signal",
-];
-/// Events whose allowed field names carry a free-form debug value.
-const UNBRIDGED_EVENTS: [&str; 1] = ["publisher_completion_recovery_failed"];
-
-struct EventName(Option<String>);
-
-impl field::Visit for EventName {
-    // verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Captures the event field value of a tracing event.
-    fn record_str(&mut self, field: &field::Field, value: &str) {
-        if field.name() == "event" {
-            self.0 = Some(value.to_owned());
-        }
-    }
-    // verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Ignores non-string tracing fields.
-    fn record_debug(&mut self, _: &field::Field, _: &dyn std::fmt::Debug) {}
-}
-
-/// Whether a tracing event may be exported as an OTLP log record.
-// verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Checks the event target, its declared field names and its event name against the bridge allowlists.
-pub(crate) fn bridged(event: &tracing::Event<'_>) -> bool {
-    let metadata = event.metadata();
-    if !metadata.target().starts_with("chrono_app_api")
-        || !metadata
-            .fields()
-            .iter()
-            .all(|f| BRIDGED_FIELDS.contains(&f.name()))
-    {
-        return false;
-    }
-    let mut name = EventName(None);
-    event.record(&mut name);
-    name.0
-        .is_some_and(|name| !UNBRIDGED_EVENTS.contains(&name.as_str()))
-}
-
-/// Forwards only allowlisted application events to the OTLP log bridge.
-pub(crate) struct LogBridge<L>(pub(crate) L);
-
-impl<S, L> Layer<S> for LogBridge<L>
-where
-    S: tracing::Subscriber + for<'a> LookupSpan<'a>,
-    L: Layer<S>,
-{
-    // verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Passes an event to the wrapped log bridge when bridged accepts it.
-    fn on_event(&self, event: &tracing::Event<'_>, ctx: Context<'_, S>) {
-        if bridged(event) {
-            self.0.on_event(event, ctx);
-        }
     }
 }
 

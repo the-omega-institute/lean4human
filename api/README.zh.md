@@ -199,7 +199,7 @@ NyxID 发现文档列出发布管理操作。连接为每次调用注入新签�
 
 ## 遥测
 
-API 通过 OTLP 导出 OpenTelemetry 指标和日志，也可导出链路。配置只读取标准环境变量：`OTEL_EXPORTER_OTLP_ENDPOINT` 或分信号的 `OTEL_EXPORTER_OTLP_{METRICS,LOGS,TRACES}_ENDPOINT`、`OTEL_{METRICS,LOGS,TRACES}_EXPORTER`、`OTEL_SDK_DISABLED`、`OTEL_SERVICE_NAME`、`OTEL_RESOURCE_ATTRIBUTES`、`OTEL_EXPORTER_OTLP_HEADERS`、`OTEL_EXPORTER_OTLP_TIMEOUT`、`OTEL_METRIC_EXPORT_INTERVAL`，以及 `OTEL_BLRP_*` 和 `OTEL_BSP_*` 批量上限。代码里没有端点、请求头或令牌。传输方式是 HTTP protobuf。只有设置了端点，且该信号的导出器列表未设置或包含 `otlp` 时才导出，因此 `OTEL_TRACES_EXPORTER=none` 会关闭链路。未设置端点时行为与以前完全相同：不建导出器、后台线程、span，也不增加日志字段。SDK 默认资源保留服务名和 `OTEL_RESOURCE_ATTRIBUTES` 的全部属性。指标使用累计时序。
+API 通过 OTLP 导出 OpenTelemetry 指标和链路。配置只读取标准环境变量：`OTEL_EXPORTER_OTLP_ENDPOINT` 或分信号的 `OTEL_EXPORTER_OTLP_{METRICS,TRACES}_ENDPOINT`、`OTEL_{METRICS,TRACES}_EXPORTER`、`OTEL_SDK_DISABLED`、`OTEL_SERVICE_NAME`、`OTEL_RESOURCE_ATTRIBUTES`、`OTEL_EXPORTER_OTLP_HEADERS`、`OTEL_EXPORTER_OTLP_TIMEOUT`、`OTEL_METRIC_EXPORT_INTERVAL`，以及 `OTEL_BSP_*` 批量上限。代码里没有端点、请求头或令牌。传输方式是 HTTP protobuf。只有设置了端点，且该信号的导出器列表未设置或包含 `otlp` 时才导出，因此 `OTEL_TRACES_EXPORTER=none` 会关闭链路。未设置端点时行为与以前完全相同：不建导出器、后台线程、span，也不增加日志字段。SDK 默认资源保留服务名和 `OTEL_RESOURCE_ATTRIBUTES` 的全部属性。指标使用累计时序。
 
 | 类型 | 名称 | 属性 |
 | --- | --- | --- |
@@ -214,8 +214,8 @@ API 通过 OTLP 导出 OpenTelemetry 指标和日志，也可导出链路。配�
 
 所有时长直方图使用相同的固定分桶，从 5 毫秒到 10 秒。启用链路后，每个请求有一个名为 `方法 路由` 的服务端 span，Redis 命令和 GitHub 请求有子 span。该请求的 stdout 日志行也带上 span 的 `trace_id` 字段。对外请求不附带 `traceparent`，因为对方是第三方。
 
-只有本 crate 的事件、且全部字段名都在 `api/src/telemetry.rs` 白名单中时，日志记录才会离开进程。这些字段是名称、代码、计数、标志和时长。带路径、仓库、账号或安装 ID、自由格式错误或消息文本的事件只写 stdout。
+日志不经 OTLP 导出，`OTEL_LOGS_EXPORTER` 会被忽略。每条日志事件以一行 JSON 写入 stdout。部署方可能收集集群内所有容器的 stdout，因此要把日志行视为平台运维人员可读：切勿记录令牌、密钥、凭据或用户内容。
 
 遥测从不记录请求和响应正文、查询串、原始路径、cookie、`Authorization`、NyxID 身份和委托请求头、令牌、邮箱、用户 ID，以及用户或证明内容。span 不接收日志事件。`api/src/telemetry/tests.rs` 的测试发送这些请求头和查询串，并检查指标和 span 都不含这些值。
 
-导出不会阻塞请求。指标在内存中聚合，由后台线程按 `OTEL_METRIC_EXPORT_INTERVAL` 导出，默认 60 秒。日志和 span 进入有界队列，默认各 2048 条，满时丢弃。每次导出请求在 `OTEL_EXPORTER_OTLP_TIMEOUT` 后超时，默认 10 秒。测试让导出器连到一个只接受连接、从不回复的采集端，确认在日志和链路导出器已卡在该端时，span、日志事件和测量各 2 万次仍在 2 秒内记录完。收到 SIGTERM 后，服务先排空请求、停止 actor，再刷新并关闭各个 provider。
+导出不会阻塞请求。指标在内存中聚合，由后台线程按 `OTEL_METRIC_EXPORT_INTERVAL` 导出，默认 60 秒。span 进入有界队列，默认 2048 条，满时丢弃。每次导出请求在 `OTEL_EXPORTER_OTLP_TIMEOUT` 后超时，默认 10 秒。测试让导出器连到一个只接受连接、从不回复的采集端，确认在链路导出器已卡在该端时，span 和测量各 2 万次仍在 2 秒内记录完。收到 SIGTERM 后，服务先排空请求、停止 actor，再刷新并关闭各个 provider。
