@@ -27,6 +27,8 @@ use summer::tracing::{self, field, Instrument as _, Span};
 use tracing_subscriber::{filter::Targets, layer::Context, registry::LookupSpan, Layer};
 
 const SCOPE: &str = "lean4human-api";
+/// The longest the API waits for the final telemetry export when it stops.
+const SHUTDOWN_BUDGET: Duration = Duration::from_secs(5);
 /// Seconds. The semantic-convention advice for `http.server.request.duration`, reused for every
 /// duration histogram so all replicas export identical buckets.
 const DURATION_BUCKETS: [f64; 14] = [
@@ -165,20 +167,30 @@ impl Telemetry {
     }
 
     /// Flushes and stops every provider so the last batch is exported before the process exits.
+    /// Waits at most `SHUTDOWN_BUDGET` in total, well inside the pod's termination grace period;
+    /// an export still running after that is abandoned with the process.
     // verus-boundary 23ff14a0850407ff896ecdf5612b7b7b09707ec3eac4144140662074e510b26a Runs the blocking SDK shutdown of each provider on a Tokio blocking thread.
     pub(crate) async fn shutdown(self) {
+        self.shutdown_within(SHUTDOWN_BUDGET).await;
+    }
+
+    // verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Runs the blocking SDK shutdown of each provider on a Tokio blocking thread and stops waiting after the budget.
+    async fn shutdown_within(self, budget: Duration) {
         if self.metrics.is_none() && self.traces.is_none() {
             return;
         }
-        let _ = tokio::task::spawn_blocking(move || {
+        let stop = tokio::task::spawn_blocking(move || {
             if let Some(provider) = self.traces {
-                let _ = provider.shutdown();
+                let _ = provider.shutdown_with_timeout(budget);
             }
             if let Some(provider) = self.metrics {
-                let _ = provider.shutdown();
+                // The SDK ignores this timeout for metrics, so the wait below is the real bound.
+                let _ = provider.shutdown_with_timeout(budget);
             }
-        })
-        .await;
+        });
+        if tokio::time::timeout(budget, stop).await.is_err() {
+            tracing::warn!(event = "telemetry_shutdown_timed_out");
+        }
     }
 }
 

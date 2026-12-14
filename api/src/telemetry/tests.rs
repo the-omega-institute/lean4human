@@ -325,6 +325,37 @@ fn only_this_crates_spans_are_exported() {
     provider.shutdown().unwrap();
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn shutdown_stops_waiting_after_its_budget() {
+    let collector = StalledCollector::start();
+    let signals = Signals::from_env(&settings(&[(
+        "OTEL_EXPORTER_OTLP_ENDPOINT",
+        collector.endpoint.as_str(),
+    )]));
+    // Each export to the stalled collector waits its full 3 s timeout.
+    let telemetry = Telemetry::build(
+        signals,
+        &Export::Fixed {
+            endpoint: collector.endpoint.clone(),
+            timeout: Duration::from_secs(3),
+        },
+    );
+    let provider = telemetry.traces.clone().unwrap();
+    let dispatch =
+        tracing::Dispatch::new(tracing_subscriber::registry().with(trace_layer(&provider)));
+    tracing::dispatcher::with_default(&dispatch, || {
+        drop(tracing::info_span!("http.server.request").entered());
+    });
+    let meter = telemetry.metrics.as_ref().unwrap().meter(SCOPE);
+    Instruments::new(&meter)
+        .http_duration
+        .record(0.01, &http_attributes("GET", "/api/app", 200));
+    let stopping = Instant::now();
+    telemetry.shutdown_within(Duration::from_millis(300)).await;
+    let waited = stopping.elapsed();
+    assert!(waited < Duration::from_millis(1500), "{waited:?}");
+}
+
 /// A collector that accepts connections, reports each request path and never answers.
 struct StalledCollector {
     endpoint: String,
