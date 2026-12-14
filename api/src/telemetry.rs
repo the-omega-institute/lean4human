@@ -179,16 +179,22 @@ impl Telemetry {
         if self.metrics.is_none() && self.traces.is_none() {
             return;
         }
-        let stop = tokio::task::spawn_blocking(move || {
-            if let Some(provider) = self.traces {
-                let _ = provider.shutdown_with_timeout(budget);
-            }
-            if let Some(provider) = self.metrics {
-                // The SDK ignores this timeout for metrics, so the wait below is the real bound.
-                let _ = provider.shutdown_with_timeout(budget);
-            }
-        });
-        if tokio::time::timeout(budget, stop).await.is_err() {
+        // A plain thread, not Tokio's blocking pool: the runtime waits for blocking tasks when it
+        // stops, but not for this thread, so an export stuck past the budget never delays exit.
+        let (done, stopped) = tokio::sync::oneshot::channel();
+        let spawned = std::thread::Builder::new()
+            .name("telemetry-shutdown".into())
+            .spawn(move || {
+                if let Some(provider) = self.traces {
+                    let _ = provider.shutdown_with_timeout(budget);
+                }
+                if let Some(provider) = self.metrics {
+                    // The SDK ignores this timeout for metrics, so the wait below is the bound.
+                    let _ = provider.shutdown_with_timeout(budget);
+                }
+                let _ = done.send(());
+            });
+        if spawned.is_err() || tokio::time::timeout(budget, stopped).await.is_err() {
             tracing::warn!(event = "telemetry_shutdown_timed_out");
         }
     }

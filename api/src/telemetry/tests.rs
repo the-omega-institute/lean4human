@@ -356,6 +356,73 @@ async fn shutdown_stops_waiting_after_its_budget() {
     assert!(waited < Duration::from_millis(1500), "{waited:?}");
 }
 
+/// Set in the child copy of this test binary: the stalled collector's endpoint.
+const EXIT_CHILD: &str = "L4H_TELEMETRY_EXIT_CHILD";
+
+/// The child: a multi-thread runtime like `#[tokio::main]` exports to a stalled collector,
+/// stops telemetry within 300 ms, then drops the runtime and lets the process exit.
+fn stalled_exit_child(endpoint: String) {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let signals = Signals::from_env(&settings(&[(
+            "OTEL_EXPORTER_OTLP_ENDPOINT",
+            endpoint.as_str(),
+        )]));
+        // Each export to the stalled collector waits its full 20 s timeout.
+        let telemetry = Telemetry::build(
+            signals,
+            &Export::Fixed {
+                endpoint,
+                timeout: Duration::from_secs(20),
+            },
+        );
+        let provider = telemetry.traces.clone().unwrap();
+        let dispatch =
+            tracing::Dispatch::new(tracing_subscriber::registry().with(trace_layer(&provider)));
+        tracing::dispatcher::with_default(&dispatch, || {
+            drop(tracing::info_span!("http.server.request").entered());
+        });
+        let meter = telemetry.metrics.as_ref().unwrap().meter(SCOPE);
+        Instruments::new(&meter)
+            .http_duration
+            .record(0.01, &http_attributes("GET", "/api/app", 200));
+        telemetry.shutdown_within(Duration::from_millis(300)).await;
+    });
+    drop(runtime);
+}
+
+#[test]
+fn process_exit_is_bounded_with_a_stalled_exporter() {
+    if let Ok(endpoint) = std::env::var(EXIT_CHILD) {
+        return stalled_exit_child(endpoint);
+    }
+    let collector = StalledCollector::start();
+    let started = Instant::now();
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "telemetry::tests::process_exit_is_bounded_with_a_stalled_exporter",
+            "--test-threads=1",
+            "--quiet",
+        ])
+        .env(EXIT_CHILD, &collector.endpoint)
+        .stdout(std::process::Stdio::null())
+        .status()
+        .unwrap();
+    let lived = started.elapsed();
+    assert!(status.success(), "{status}");
+    // Start-up, the 300 ms budget and exit. A teardown that waits for the stalled export lives
+    // past 5 s (the SDK caps its own wait there), far beyond this bound.
+    assert!(
+        lived < Duration::from_secs(3),
+        "the process lived {lived:?}"
+    );
+    collector.close();
+}
+
 /// A collector that accepts connections, reports each request path and never answers.
 struct StalledCollector {
     endpoint: String,
