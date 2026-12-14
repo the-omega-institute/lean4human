@@ -312,6 +312,11 @@ fn only_this_crates_spans_are_exported() {
         drop(tracing::debug_span!(target: "libp2p_swarm", "dial").entered());
         drop(tracing::debug_span!(target: "tower_http::trace::on_request", "request").entered());
         drop(tracing::debug_span!(target: "hyper_util::client", "connect").entered());
+        // A crate whose name only starts with this crate's name is still a dependency.
+        drop(tracing::info_span!(target: "chrono_app_api_extra", "lookalike").entered());
+        drop(tracing::info_span!(target: "chrono_app_api_extra::peer", "lookalike").entered());
+        // This crate's own module paths, and its bare name, are exported.
+        drop(tracing::info_span!(target: "chrono_app_api", "crate").entered());
         let _span = tracing::info_span!("http.server.request").entered();
     });
     let names: Vec<String> = exported
@@ -321,8 +326,28 @@ fn only_this_crates_spans_are_exported() {
         .iter()
         .map(|span| span.name.to_string())
         .collect();
-    assert_eq!(names, ["http.server.request"]);
+    assert_eq!(names, ["crate", "http.server.request"]);
     provider.shutdown().unwrap();
+}
+
+#[test]
+fn own_target_is_this_crate_or_a_module_under_it() {
+    // The span targets above are literals; they test this crate only while its name is this.
+    assert_eq!(env!("CARGO_CRATE_NAME"), "chrono_app_api");
+    for (target, own) in [
+        ("chrono_app_api", true),
+        ("chrono_app_api::telemetry", true),
+        ("chrono_app_api::telemetry::tests", true),
+        ("chrono_app_api_extra", false),
+        ("chrono_app_api_extra::peer", false),
+        ("chrono_app_apix::y", false),
+        ("chrono_app_api:x", false),
+        ("chrono_app", false),
+        ("", false),
+        ("libp2p_swarm", false),
+    ] {
+        assert_eq!(own_target(target), own, "{target}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

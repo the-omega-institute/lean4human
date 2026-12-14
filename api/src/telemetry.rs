@@ -24,7 +24,7 @@ use std::{
     time::{Duration, Instant},
 };
 use summer::tracing::{self, field, Instrument as _, Span};
-use tracing_subscriber::{filter::Targets, layer::Context, registry::LookupSpan, Layer};
+use tracing_subscriber::{filter::filter_fn, layer::Context, registry::LookupSpan, Layer};
 
 const SCOPE: &str = "lean4human-api";
 /// The longest the API waits for the final telemetry export when it stops.
@@ -208,7 +208,16 @@ where
     S: tracing::Subscriber + for<'a> LookupSpan<'a> + Send + Sync,
 {
     SpansOnly(tracing_opentelemetry::layer().with_tracer(provider.tracer(SCOPE)))
-        .with_filter(Targets::new().with_target(env!("CARGO_CRATE_NAME"), tracing::Level::TRACE))
+        .with_filter(filter_fn(|meta| own_target(meta.target())))
+}
+
+/// Whether a span target belongs to this crate: exactly its name, or a module path under it.
+/// A bare prefix is not enough, so a dependency named like this crate plus a suffix never matches.
+// verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Compares a span target with this crate name exactly or as the name followed by "::".
+fn own_target(target: &str) -> bool {
+    target
+        .strip_prefix(env!("CARGO_CRATE_NAME"))
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with("::"))
 }
 
 /// Whether request and client spans are created. False until a trace exporter starts.
