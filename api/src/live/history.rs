@@ -331,6 +331,43 @@ mod tests {
     use mongodb::bson::{deserialize_from_document, oid::ObjectId};
 
     #[test]
+    fn claim_replies_are_per_call_and_independent_of_committed_tickets() {
+        let now = 2 * DAY;
+        let mut summary = Summary { now, truncated: false, tasks: HashMap::new() };
+        let dt = DateTime::from_millis;
+        let events = [
+            doc! {"kind":"requests","at":dt(now-1),"reply":"ticket"},
+            doc! {"kind":"requests","at":dt(now-2),"reply":"ticket"},
+            doc! {"kind":"empty","at":dt(now-3)},
+            doc! {"kind":"requests","at":dt(now-4),"reply":"restricted"},
+            doc! {"kind":"requests","at":dt(now-5),"reply":"unconfirmed"},
+            doc! {"kind":"requests","at":dt(now-6)},
+            doc! {"kind":"requests","at":dt(now-7),"reply":"future"},
+            doc! {"kind":"requests","at":dt(DAY),"reply":"ticket"},
+            doc! {"kind":"resumed","at":dt(now-2)},
+            doc! {"kind":"issued","at":dt(now-3),"id":"private","due":now+1},
+        ];
+        summary.fold(Row {
+            account: Some("private".into()),
+            truncated: false,
+            events: events.into_iter().map(|e| deserialize_from_document(e).unwrap()).collect(),
+        }).unwrap();
+        let v = summary.render(None, false).unwrap();
+        let outcomes = &v["claimReplies"];
+        assert_eq!(outcomes["ticket"], json!({
+            "events":2,"accounts":1,"lastAt":dt(now-1).try_to_rfc3339_string().unwrap()
+        }));
+        for name in ["empty", "restricted", "unconfirmed"] {
+            assert_eq!(outcomes[name]["events"], 1);
+        }
+        assert_eq!(outcomes["unclassified"]["events"], 2);
+        assert_eq!(v["review"]["requests"]["events"], 7);
+        assert_eq!(v["review"]["issued"]["events"], 1);
+        assert_eq!(v["review"]["resumed"]["events"], 1);
+        assert!(!v.to_string().contains("private"));
+    }
+
+    #[test]
     fn cross_window_accepts_are_not_new_offers_and_timeouts_need_no_sweep() {
         let now = 2 * DAY;
         let date = DateTime::from_millis;
