@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
-import { ArrowRight, ScrollText, ShieldCheck, Sparkles } from 'lucide-react'
+import { ArrowRight, Radio, ScrollText, ShieldCheck, Sparkles } from 'lucide-react'
+import { useResearchPresence } from './useResearchPresence'
 import {
   outsideBoardCounts, representativeTitle, watchLeaderboard,
   type Leaderboard, type LeaderboardState, type LeaderboardTotals, type RecentHighlight, type RepresentativeSolution,
@@ -243,6 +244,47 @@ function PublicPaperRounds({ locale, copy }: { locale: Locale; copy: Copy }) {
   </section>
 }
 
+function SessionCounts({ locale }: { locale: Locale }) {
+  const copy = messages(locale, 'home')
+  const { sample } = useResearchPresence()
+  if (typeof sample === 'string') return sample === 'loading' ? copy.sessionsLoading : copy.sessionsUnavailable
+  const numbers = new Intl.NumberFormat(locale)
+  return <>
+    <span>{copy.sessionsOnline} <strong>{numbers.format(sample.online)}</strong></span>
+    <span>{copy.sessionsWorking} <strong>{numbers.format(sample.working)}</strong></span>
+    <span>{copy.sessionsWaiting} <strong>{numbers.format(sample.waiting)}</strong></span>
+  </>
+}
+
+function AgentSignal({ locale }: { locale: Locale }) {
+  const title = messages(locale, 'home').sessionsTitle
+  const [open, setOpen] = useState(false)
+  const trigger = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    if (!open) return
+    function dismiss(event: KeyboardEvent) {
+      if (event.key === 'Escape') setOpen(false)
+    }
+    document.addEventListener('keydown', dismiss)
+    return () => document.removeEventListener('keydown', dismiss)
+  }, [open])
+  return <div className="agent-signal"
+    onPointerEnter={event => { if (event.pointerType === 'mouse') setOpen(true) }}
+    onPointerLeave={event => { if (event.pointerType === 'mouse') setOpen(false) }}>
+    <button type="button" ref={trigger} aria-label={title} aria-expanded={open}
+      aria-describedby={open ? 'agent-counts' : undefined}
+      onFocus={event => { if (event.currentTarget.matches(':focus-visible')) setOpen(true) }}
+      onBlur={() => setOpen(false)}
+      onClick={() => { trigger.current?.focus(); setOpen(true) }}>
+      <Radio size={21} aria-hidden="true" />
+    </button>
+    {open && <div id="agent-counts" role="tooltip">
+      {title}
+      <div role="status"><SessionCounts locale={locale} /></div>
+    </div>}
+  </div>
+}
+
 export function LeaderboardPage({ locale }: { locale: Locale }) {
   const copy = messages(locale, 'leaderboard')
   const [{ snapshot, status }, setState] = useState<LeaderboardState>({ snapshot: null, status: 'loading' })
@@ -264,7 +306,10 @@ export function LeaderboardPage({ locale }: { locale: Locale }) {
   const pillars = [['all', copy.pillarAll], ['nodes', copy.pillarNodes], ['papers', copy.pillarPapers]] as const
   return <main className="shell leaderboard" aria-labelledby="leaderboard-heading">
     <header className="leaderboard-heading">
-      <h1 id="leaderboard-heading" tabIndex={-1}>{copy.title}</h1>
+      <div className="leaderboard-title">
+        <h1 id="leaderboard-heading" tabIndex={-1}>{copy.title}</h1>
+        <AgentSignal locale={locale} />
+      </div>
       <p>{copy.scoring}</p>
       <nav className="leaderboard-participate" aria-label={copy.participate}>
         <a href={pageHref(locale, 'problems')}>{copy.solve}</a>

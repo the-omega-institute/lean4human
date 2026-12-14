@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useState } from 'react'
+import { useLayoutEffect, useState } from 'react'
 import { ArrowRight, Radio, RefreshCw } from 'lucide-react'
 import { agentPromptModes, buildAgentParticipationPrompt } from './agentPrompt'
 import type { AgentPromptMode } from './agentPrompt'
@@ -6,9 +6,8 @@ import { agentQuickstartId, pageHref } from './locale'
 import type { Locale } from './locale'
 import { messages } from './messages'
 import { allProblems, catalogHref } from './problems'
-import { readResearchPresence, type ResearchPresence } from './researchPresence'
+import { useResearchPresence } from './useResearchPresence'
 import { SkillInvocation } from './SkillInvocation'
-import { usePaperRefresh } from './usePaperRefresh'
 
 const modeCopy: Record<AgentPromptMode, readonly [string, string]> = {
   research: ['agentModeResearch', 'agentModeResearchHint'],
@@ -18,17 +17,7 @@ const modeCopy: Record<AgentPromptMode, readonly [string, string]> = {
 }
 
 function ResearchSessions({ locale, copy }: { locale: Locale, copy: Record<string, string> }) {
-  const [sample, setSample] = useState<ResearchPresence | 'loading' | 'unavailable'>('loading')
-  const read = useCallback(async (signal: AbortSignal) => {
-    try {
-      const next = await readResearchPresence(signal)
-      if (!signal.aborted) setSample(next)
-    } catch (error) {
-      if (!signal.aborted) setSample('unavailable')
-      throw error
-    }
-  }, [])
-  const retry = usePaperRefresh(read, true, 15_000)
+  const { sample, retry } = useResearchPresence()
   if (typeof sample === 'string') return <div className="research-sessions">
     {sample === 'loading' ? copy.sessionsLoading : <>
       <span role="status">{copy.sessionsUnavailable}</span>

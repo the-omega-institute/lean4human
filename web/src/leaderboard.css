@@ -1,5 +1,23 @@
 .leaderboard { max-width: 61rem; }
 .leaderboard-heading { padding-block: clamp(12px, 2.5vw, 36px) 20px; }
+.leaderboard-title { display: flex; align-items: center; gap: 6px; position: relative; }
+.leaderboard-title h1 { min-width: 0; overflow-wrap: anywhere; }
+.agent-signal button {
+  display: grid; place-items: center; width: 44px; height: 44px;
+  border: none; background: transparent; color: var(--text-accent); cursor: pointer;
+}
+.agent-signal button[aria-expanded=true] { background: var(--panel); border-radius: 50%; }
+.agent-signal [role=tooltip] {
+  position: absolute; inset-inline-start: 0; top: calc(50% + 21px); z-index: 5;
+  width: min(22rem, 100%); padding: 12px 16px; border-radius: 8px;
+  background: var(--panel); border: 1px solid var(--line); box-shadow: 0 6px 18px #0002;
+  color: var(--fg); font-size: .875rem; font-weight: 600;
+}
+.agent-signal [role=status] {
+  display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 6px; color: var(--muted); font-weight: 400;
+}
+.agent-signal strong { color: var(--fg); font-variant-numeric: tabular-nums; }
+.agent-signal span:first-child strong { color: var(--text-accent); }
 .leaderboard-heading h1 {
   margin-bottom: 6px; font: 650 var(--page-title)/1.12 var(--heading-font, var(--font));
   letter-spacing: -.035em;
