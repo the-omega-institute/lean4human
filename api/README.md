@@ -218,3 +218,26 @@ Retrieve the original edition independently, hash its file, check every section 
 A fresh reviewer examines an objection. A confirmed objection returns the round to the submitter with feedback. Three supporting reviews from distinct users, a resolved disposition for each point and no open objections move the round to `verified`. The author can withdraw before execution starts. The background worker picks up verified rounds on its next pass, preflights the plan, allocates problem IDs only for `create` items, and records each outcome. It automatically delivers the reviewed evidence against the actual repository commit and matching Lean target through the existing maintenance PR and default-branch admission checks. A `completed` inventory has item receipts. A `blocked` round releases the edition for a correction. The owner can read its reason and receipts and submit a revised inventory with `supersedes`. The original round continues delivery for allocated problem IDs. A new problem opens for proof contributions when its own `publicationStage` reaches `ready`. Direct problem publication retains its independent review endpoint, and proof or disproof still requires a verified solution receipt.
 
 Accepted rounds and confirmed corrections earn paper credit. Three credits raise the standard pending limit from one inventory to two. A moderator with `paper.moderate` can return a round, apply a paper-specific downgrade or ban using case evidence, and decide appeals. Existing problem IDs and proof contributions are preserved.
+
+## Telemetry
+
+The API exports OpenTelemetry metrics and logs over OTLP, and can export traces. It reads only the standard environment: `OTEL_EXPORTER_OTLP_ENDPOINT` or a per-signal `OTEL_EXPORTER_OTLP_{METRICS,LOGS,TRACES}_ENDPOINT`, `OTEL_{METRICS,LOGS,TRACES}_EXPORTER`, `OTEL_SDK_DISABLED`, `OTEL_SERVICE_NAME`, `OTEL_RESOURCE_ATTRIBUTES`, `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_EXPORTER_OTLP_TIMEOUT`, `OTEL_METRIC_EXPORT_INTERVAL` and the `OTEL_BLRP_*` and `OTEL_BSP_*` batch limits. The code contains no endpoint, header or token. Transport is HTTP with protobuf. A signal exports only when an endpoint is set and its exporter list is unset or contains `otlp`, so `OTEL_TRACES_EXPORTER=none` turns traces off. Without an endpoint the API behaves exactly as before: no exporter, background thread, span or extra log field. The SDK's default resource keeps the service name and every attribute from `OTEL_RESOURCE_ATTRIBUTES`. Metrics use cumulative temporality.
+
+| Signal | Name | Attributes |
+| --- | --- | --- |
+| Histogram, s | `http.server.request.duration` | `http.route` (the Axum route template, or `unmatched`), `http.request.method`, `http.response.status_code` |
+| Up-down counter | `http.server.active_requests` | `http.request.method` |
+| Histogram, s | `lean4human.operation.duration` | `lean4human.operation`, `lean4human.outcome`, from `logging::operation_timing` |
+| Histogram, s | `db.client.operation.duration` | `db.system.name` (`mongodb` or `redis`), `db.operation.name`, `db.collection.name` for MongoDB, `error.type` |
+| Histogram, s | `http.client.request.duration` | GitHub installation requests: `http.request.method`, `http.response.status_code`, `server.address`, `lean4human.github.operation`, `error.type` |
+| Gauge | `lean4human.websocket.active_connections` | none |
+| Gauge | `lean4human.paper_dispatch.queue.depth` | none; nonzero only on the replica that owns dispatch |
+| Gauge | `lean4human.github.rate_limit.remaining` | `github.rate_limit.resource` |
+
+Every duration histogram uses the same fixed buckets from 5 ms to 10 s. With traces enabled, each request gets one server span named `METHOD route`, and Redis commands and GitHub requests get child spans. The span's `trace_id` field also appears on that request's stdout log lines. Outbound requests carry no `traceparent`, because they go to third parties.
+
+Log records leave the process only for this crate's events whose field names are all on the allowlist in `api/src/telemetry.rs`. Those fields are names, codes, counts, flags and durations. Events with paths, repositories, account or installation IDs, free-form errors or a message stay on stdout only.
+
+Telemetry never records request or response bodies, query strings, raw paths, cookies, `Authorization`, the NyxID identity and delegation headers, tokens, emails, user IDs, or user or proof content. Spans do not receive log events. A test in `api/src/telemetry/tests.rs` sends these headers and a query string and checks that neither metrics nor spans contain them.
+
+Exporting never blocks a request. Metrics aggregate in memory and export from a background thread every `OTEL_METRIC_EXPORT_INTERVAL`, 60 s by default. Logs and spans enter bounded queues of 2,048 records by default and are dropped when a queue is full. Each export request times out after `OTEL_EXPORTER_OTLP_TIMEOUT`, 10 s by default. A test points the exporters at a collector that accepts connections and never replies, and checks that 20,000 log events and 20,000 measurements are recorded in under 2 s. On SIGTERM the server drains requests and stops its actors, then flushes and shuts down each provider.
