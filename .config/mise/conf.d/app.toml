@@ -2,3 +2,9 @@
 description = "Start, verify or stop the project-local Compose cluster"
 usage = 'arg "[action]" default="up"'
 run = 'sh infra/local/cluster.sh "$usage_action"'
+
+[tasks.app-install-web]
+hide = true
+sources = ["web/package.json", "web/package-lock.json"]
+outputs = ["web/node_modules/.package-lock.json"]
+run = "mise exec node@24 -- npm ci --prefix web"
