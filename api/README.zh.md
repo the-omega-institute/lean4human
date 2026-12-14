@@ -218,4 +218,4 @@ API 通过 OTLP 导出 OpenTelemetry 指标和日志，也可导出链路。配�
 
 遥测从不记录请求和响应正文、查询串、原始路径、cookie、`Authorization`、NyxID 身份和委托请求头、令牌、邮箱、用户 ID，以及用户或证明内容。span 不接收日志事件。`api/src/telemetry/tests.rs` 的测试发送这些请求头和查询串，并检查指标和 span 都不含这些值。
 
-导出不会阻塞请求。指标在内存中聚合，由后台线程按 `OTEL_METRIC_EXPORT_INTERVAL` 导出，默认 60 秒。日志和 span 进入有界队列，默认各 2048 条，满时丢弃。每次导出请求在 `OTEL_EXPORTER_OTLP_TIMEOUT` 后超时，默认 10 秒。测试让导出器连到一个只接受连接、从不回复的采集端，确认 2 万条日志事件和 2 万次测量在 2 秒内记录完。收到 SIGTERM 后，服务先排空请求、停止 actor，再刷新并关闭各个 provider。
+导出不会阻塞请求。指标在内存中聚合，由后台线程按 `OTEL_METRIC_EXPORT_INTERVAL` 导出，默认 60 秒。日志和 span 进入有界队列，默认各 2048 条，满时丢弃。每次导出请求在 `OTEL_EXPORTER_OTLP_TIMEOUT` 后超时，默认 10 秒。测试让导出器连到一个只接受连接、从不回复的采集端，确认在日志和链路导出器已卡在该端时，span、日志事件和测量各 2 万次仍在 2 秒内记录完。收到 SIGTERM 后，服务先排空请求、停止 actor，再刷新并关闭各个 provider。

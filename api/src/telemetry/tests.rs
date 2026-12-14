@@ -283,17 +283,73 @@ fn only_allowlisted_application_events_reach_the_log_bridge() {
     );
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn an_unresponsive_collector_never_blocks_logging() {
-    // Accepts connections and never answers, like a collector that has stalled.
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let endpoint = format!("http://{}", listener.local_addr().unwrap());
-    let held = std::thread::spawn(move || {
-        let mut open = Vec::new();
-        for stream in listener.incoming().take(64) {
-            open.push(stream);
+/// A collector that accepts connections, reports each request path and never answers.
+struct StalledCollector {
+    endpoint: String,
+    paths: std::sync::mpsc::Receiver<String>,
+    stop: Arc<AtomicBool>,
+    thread: std::thread::JoinHandle<()>,
+}
+
+impl StalledCollector {
+    fn start() -> Self {
+        use std::io::{BufRead as _, BufReader};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let (sender, paths) = std::sync::mpsc::channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopping = stop.clone();
+        let thread = std::thread::spawn(move || {
+            let mut held = Vec::new();
+            while !stopping.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((stream, _)) => {
+                        stream.set_nonblocking(false).unwrap();
+                        stream
+                            .set_read_timeout(Some(Duration::from_secs(1)))
+                            .unwrap();
+                        let mut line = String::new();
+                        let _ = BufReader::new(&stream).read_line(&mut line);
+                        if let Some(path) = line.split_whitespace().nth(1) {
+                            let _ = sender.send(path.to_owned());
+                        }
+                        held.push(stream);
+                    }
+                    Err(_) => std::thread::sleep(Duration::from_millis(5)),
+                }
+            }
+        });
+        Self {
+            endpoint,
+            paths,
+            stop,
+            thread,
         }
-    });
+    }
+
+    /// Waits until every path has been requested at least once.
+    fn await_contact(&self, expected: &[&str], deadline: Instant) -> Vec<String> {
+        let mut seen = Vec::new();
+        while !expected.iter().all(|path| seen.iter().any(|s| s == path)) {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match self.paths.recv_timeout(left) {
+                Ok(path) => seen.push(path),
+                Err(_) => panic!("collector saw only {seen:?}, expected {expected:?}"),
+            }
+        }
+        seen
+    }
+
+    fn close(self) {
+        self.stop.store(true, Ordering::Relaxed);
+        self.thread.join().unwrap();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unresponsive_collector_never_blocks_recording() {
+    let collector = StalledCollector::start();
     let telemetry = Telemetry::build(
         Signals {
             metrics: true,
@@ -301,40 +357,51 @@ async fn an_unresponsive_collector_never_blocks_logging() {
             traces: true,
         },
         &Export::Fixed {
-            endpoint,
+            endpoint: collector.endpoint.clone(),
             timeout: Duration::from_millis(200),
         },
     );
     let logs = telemetry.logs.as_ref().unwrap();
-    let subscriber = tracing_subscriber::registry().with(LogBridge(
-        opentelemetry_appender_tracing::layer::OpenTelemetryTracingBridge::new(logs),
-    ));
+    let tracer = telemetry.traces.as_ref().unwrap().tracer(SCOPE);
+    let subscriber = tracing_subscriber::registry()
+        .with(LogBridge(
+            opentelemetry_appender_tracing::layer::OpenTelemetryTracingBridge::new(logs),
+        ))
+        .with(SpansOnly(
+            tracing_opentelemetry::layer().with_tracer(tracer),
+        ));
+    let meter = telemetry.metrics.as_ref().unwrap().meter(SCOPE);
+    let instruments = Instruments::new(&meter);
     let started = Instant::now();
     tracing::subscriber::with_default(subscriber, || {
         for _ in 0..20_000 {
+            let _span = tracing::info_span!("http.server.request").entered();
             tracing::info!(
                 event = "operation_timing",
                 operation = "load",
                 outcome = "ok"
             );
+            instruments
+                .http_duration
+                .record(0.01, &http_attributes("GET", "/api/app", 200));
         }
     });
-    let meter = telemetry.metrics.as_ref().unwrap().meter(SCOPE);
-    let instruments = Instruments::new(&meter);
-    for _ in 0..20_000 {
-        instruments
-            .http_duration
-            .record(0.01, &http_attributes("GET", "/api/app", 200));
-    }
+    let recorded = started.elapsed();
     assert!(
-        started.elapsed() < Duration::from_secs(2),
-        "recording waited for the exporter: {:?}",
-        started.elapsed()
+        recorded < Duration::from_secs(2),
+        "recording waited for the exporter: {recorded:?}"
+    );
+    // The batch exporters reached the stalled collector while recording continued.
+    collector.await_contact(
+        &["/v1/logs", "/v1/traces"],
+        Instant::now() + Duration::from_secs(15),
     );
     let stopping = Instant::now();
     telemetry.shutdown().await;
     assert!(stopping.elapsed() < Duration::from_secs(20));
-    drop(held);
+    // Shutdown exported the final metrics to the same collector.
+    collector.await_contact(&["/v1/metrics"], Instant::now() + Duration::from_secs(5));
+    collector.close();
 }
 
 #[test]
