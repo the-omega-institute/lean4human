@@ -23,6 +23,8 @@ case ${1:-up} in
     *) echo 'Expected up, check or down' >&2; exit 2 ;;
 esac
 
+# The dependency volume needs a mount point inside the read-only web checkout.
+mkdir -p web/node_modules
 if [ ! -s "$L4H_STATE/nyxid.env" ]; then
     key=$(openssl rand -hex 32)
     printf 'ENCRYPTION_KEY=%s\n' "$key" >"$L4H_STATE/nyxid.env"
