@@ -169,12 +169,12 @@ impl Telemetry {
     /// Flushes and stops every provider so the last batch is exported before the process exits.
     /// Waits at most `SHUTDOWN_BUDGET` in total, well inside the pod's termination grace period;
     /// an export still running after that is abandoned with the process.
-    // verus-boundary fc843694d233ae0672360d8b9792be30f1af739f492f77718fad7b07b8ad970d Runs the blocking SDK shutdown of each provider on a Tokio blocking thread.
+    // verus-boundary fc843694d233ae0672360d8b9792be30f1af739f492f77718fad7b07b8ad970d Stops every provider within the fixed shutdown budget.
     pub(crate) async fn shutdown(self) {
         self.shutdown_within(SHUTDOWN_BUDGET).await;
     }
 
-    // verus-boundary 012401ccc9d89ec69195071741953ad12970a70553aa2db8157e9718c9495c9f Runs the blocking SDK shutdown of each provider on a Tokio blocking thread and stops waiting after the budget.
+    // verus-boundary 012401ccc9d89ec69195071741953ad12970a70553aa2db8157e9718c9495c9f Runs the blocking SDK shutdown of each provider on a dedicated thread and stops waiting after the budget.
     async fn shutdown_within(self, budget: Duration) {
         if self.metrics.is_none() && self.traces.is_none() {
             return;
