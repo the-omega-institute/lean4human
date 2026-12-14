@@ -150,7 +150,7 @@ impl Telemetry {
 
     /// Starts the signals selected by the environment and adds their tracing layers to Summer.
     /// Call once, before the Summer application is built.
-    // verus-boundary 8569ed981191303f29444cbc397ea9863f0194be12256ceff4de6f5f5df58714 Installs the built providers as the global meter provider and as Summer tracing layers.
+    // verus-boundary 07673047bc5944f50b8fba5d167a5d3123c3ef67e385724cff1be610f81e2c11 Installs the built providers as the global meter provider and as Summer tracing layers.
     pub(crate) fn start(env: &crate::Settings, portal: &mut summer::app::AppBuilder) -> Self {
         let telemetry = Self::build(Signals::from_env(env), &Export::Environment);
         if let Some(provider) = &telemetry.metrics {
@@ -169,12 +169,12 @@ impl Telemetry {
     /// Flushes and stops every provider so the last batch is exported before the process exits.
     /// Waits at most `SHUTDOWN_BUDGET` in total, well inside the pod's termination grace period;
     /// an export still running after that is abandoned with the process.
-    // verus-boundary 23ff14a0850407ff896ecdf5612b7b7b09707ec3eac4144140662074e510b26a Runs the blocking SDK shutdown of each provider on a Tokio blocking thread.
+    // verus-boundary fc843694d233ae0672360d8b9792be30f1af739f492f77718fad7b07b8ad970d Runs the blocking SDK shutdown of each provider on a Tokio blocking thread.
     pub(crate) async fn shutdown(self) {
         self.shutdown_within(SHUTDOWN_BUDGET).await;
     }
 
-    // verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Runs the blocking SDK shutdown of each provider on a Tokio blocking thread and stops waiting after the budget.
+    // verus-boundary 012401ccc9d89ec69195071741953ad12970a70553aa2db8157e9718c9495c9f Runs the blocking SDK shutdown of each provider on a Tokio blocking thread and stops waiting after the budget.
     async fn shutdown_within(self, budget: Duration) {
         if self.metrics.is_none() && self.traces.is_none() {
             return;
@@ -196,7 +196,7 @@ impl Telemetry {
 
 /// The exporting trace layer. Only this crate's spans reach it: dependency spans, such as
 /// peer-to-peer connection or HTTP library spans with addresses and request URIs, never do.
-// verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Builds the span-only OpenTelemetry layer filtered to this crate's span targets.
+// verus-boundary 8795d11410568e0e7ba0a3cf59e35b981b20ef8a6aed84fdb93d0dcccb330c2b Builds the span-only OpenTelemetry layer filtered to this crate's span targets.
 pub(crate) fn trace_layer<S>(provider: &SdkTracerProvider) -> impl Layer<S> + Send + Sync + 'static
 where
     S: tracing::Subscriber + for<'a> LookupSpan<'a> + Send + Sync,

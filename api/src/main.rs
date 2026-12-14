@@ -520,7 +520,7 @@ async fn rebuild_evidence(id: Option<&str>) -> std::result::Result<(), &'static 
     Ok(())
 }
 
-// verus-boundary 1bc0addfb791f731728087dca4f2cd3b83bdf6444fdb7db67810569c1a37aaf1 Start and stop the server, actors, and background MongoDB index initialization tasks.
+// verus-boundary 855bf76896f1ab0cf9151c22e11d42d4b8cff04caff20ca2e3afb48973be4680 Start and stop the server, actors, and background MongoDB index initialization tasks.
 async fn serve() -> std::result::Result<(), &'static str> {
     let env = env::vars().collect::<Settings>();
     provisioning::github::configure_repository_owner(
