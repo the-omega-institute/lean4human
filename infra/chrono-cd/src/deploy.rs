@@ -132,6 +132,11 @@ fn org_matches(live: &Value, desired: &Value) -> Result<bool> {
     ))
 }
 
+// verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Reads whether a service that requests OTLP declares an OTLP object in its live spec.
+fn otlp_matches(live: &Value, desired: &Value) -> bool {
+    desired.get("otlp").is_none() || live.get("otlp").is_some_and(Value::is_object)
+}
+
 // verus-boundary bede912d3350b0fcb1205719a3b5a22f50e1c370103bd765609a994baa0557d2 Reads the live and requested capacity fields for the verified rollout capacity predicate.
 fn capacity_matches(live: &Value, expected: &Value) -> bool {
     rollout::capacity_matches(
@@ -173,7 +178,10 @@ pub fn update_spec(current: &Value, services: &Value) -> Result<Value> {
         let live = live.as_object_mut().context("invalid live service")?;
         live.insert("image".into(), Value::from(image));
         if let Some(otlp) = desired.get("otlp") {
-            live.insert("otlp".into(), otlp.clone());
+            // Keep settings already declared on the live service; add the default otherwise.
+            if !live.get("otlp").is_some_and(Value::is_object) {
+                live.insert("otlp".into(), otlp.clone());
+            }
         }
         if live.get("autoscaling").is_some_and(|v| !v.is_null()) {
             live.remove("replicas");
@@ -383,7 +391,7 @@ impl Session<'_> {
                 let live = &view["spec"]["services"][name];
                 matches.push(rollout::service_matches(
                     live["image"] == service["image"],
-                    capacity_matches(live, &spec["services"][name]),
+                    capacity_matches(live, &spec["services"][name]) && otlp_matches(live, service),
                     org_matches(live, service)?,
                 ));
             }
@@ -439,6 +447,10 @@ impl Session<'_> {
             ensure!(
                 capacity_matches(live, &spec["services"][name]),
                 "{name} live replicas or autoscaling capacity differ from the requested spec"
+            );
+            ensure!(
+                otlp_matches(live, service),
+                "{name} live spec lacks the requested OTLP declaration"
             );
             ensure!(
                 org_matches(live, service)?,
