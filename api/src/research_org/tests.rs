@@ -32,7 +32,7 @@ async fn withdrawn_grants_hide_details_and_recompute_places_without_next_snapsho
     let contributions = db.collection::<Document>(CONTRIBUTIONS);
     let problems = db.collection::<Document>("proofProblems");
     let mut ids = vec![];
-    for (i, count) in [2, 2, 1].into_iter().enumerate() {
+    for (i, count) in [41, 41, 18].into_iter().enumerate() {
         let id = ObjectId::new().to_hex();
         ids.push(id.clone());
         profiles
@@ -47,7 +47,7 @@ async fn withdrawn_grants_hide_details_and_recompute_places_without_next_snapsho
             .await
             .unwrap();
         for j in 0..count {
-            let problem = format!("L4H-20261209-12000{j}-ABC{i}-Formal");
+            let problem = format!("L4H-20261209-1200{j:02}-ABC{i}-Formal");
             let receipt = ObjectId::new();
             problems.insert_one(doc!{"stage":"ready","problemId":&problem,
                 "acceptedSolution":{"proofId":receipt},"publicEvidence":{"acceptedProof":{"author":{"githubId":&github}}}}).await.unwrap();
@@ -82,7 +82,13 @@ async fn withdrawn_grants_hide_details_and_recompute_places_without_next_snapsho
     assert_eq!(before["formalizations"][1]["rank"], 1);
     assert_eq!(before["formalizations"][2]["rank"], 3);
     assert_eq!(before["openResolutions"], json!([]));
-    assert_eq!(read(&path, StatusCode::OK).await["total"], 2);
+    let first = read(&path, StatusCode::OK).await;
+    assert_eq!(first["total"], 41);
+    assert_eq!(first["entries"].as_array().unwrap().len(), 20);
+    assert_eq!(first["nextOffset"], 20);
+    let last = read(&format!("{path}?offset=40"), StatusCode::OK).await;
+    assert_eq!(last["entries"].as_array().unwrap().len(), 1);
+    assert_eq!(last["nextOffset"], Value::Null);
     affiliations
         .update_one(
             doc! {"terms.id":&ids[0]},
@@ -90,10 +96,34 @@ async fn withdrawn_grants_hide_details_and_recompute_places_without_next_snapsho
         )
         .await
         .unwrap();
-    let after = read(board, StatusCode::OK).await;
-    assert_eq!(after["formalizations"].as_array().unwrap().len(), 2);
-    assert_eq!(after["formalizations"][1]["rank"], 2);
-    assert_eq!(read(&path, StatusCode::OK).await["total"], 0);
+    use futures_util::{stream, StreamExt};
+    let mut delays = stream::iter(0..32)
+        .map(|n| {
+            let url = if n % 2 == 0 { board } else { path.as_str() };
+            let read = &read;
+            async move {
+                let start = std::time::Instant::now();
+                let after = read(url, StatusCode::OK).await;
+                let elapsed = start.elapsed();
+                if url == board {
+                    assert_eq!(after["formalizations"].as_array().unwrap().len(), 2);
+                    assert_eq!(after["formalizations"][1]["rank"], 2);
+                } else {
+                    assert_eq!(after["total"], 0);
+                    assert_eq!(after["entries"], json!([]));
+                }
+                elapsed
+            }
+        })
+        .buffer_unordered(8)
+        .collect::<Vec<_>>()
+        .await;
+    delays.sort_unstable();
+    eprintln!(
+        "100 receipts, 32 reads, concurrency 8, p95={:?}",
+        delays[30]
+    );
+    assert!(delays[30] < problems::MAX_TIME);
     profiles
         .update_one(doc! {"_id":&ids[0]}, doc! {"$set":{"published":false}})
         .await
