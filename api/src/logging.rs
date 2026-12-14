@@ -15,7 +15,7 @@ pub(crate) fn http_request_id() -> &'static tokio::task::LocalKey<Uuid> {
 }
 
 /// A completed operation. Callers supply stable names so the same query works across replicas.
-// verus-boundary da8243c96429388d08c20148fb667729f0e2f4fdac7a205f3a4bc5ac408fc37e Emits the measured monotonic duration and the caller's operation and outcome to tracing.
+// verus-boundary 3189727155eeaab96b9383cb025d217085330ef7fdb118b28d9886cfdbf9dc35 Emits the measured monotonic duration and the caller's operation and outcome to tracing.
 pub(crate) fn operation_timing(operation: &'static str, outcome: &'static str, started: Instant) {
     let elapsed = started.elapsed();
     crate::telemetry::operation(operation, outcome, elapsed);

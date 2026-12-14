@@ -319,7 +319,7 @@ impl Application {
         }))
     }
 }
-// verus-boundary 080f176a7ff673ab1f0ed691aeb6b866b50c114b9d5306b5b68448be750280c9 Wires the portal's Axum routes, response headers, diagnostic middleware and application components into Summer.
+// verus-boundary 168b5e420330b067661e6f680f66d3b2bc4c74bf7c4018e6b4273179ee221e1a Wires the portal's Axum routes, response headers, diagnostic middleware and application components into Summer.
 fn register_routes(portal: &mut summer::app::AppBuilder, app: App) {
     let routes = catalog::routes()
         .route("/api/auth/nyxid/login", get(auth::login))
@@ -520,7 +520,7 @@ async fn rebuild_evidence(id: Option<&str>) -> std::result::Result<(), &'static 
     Ok(())
 }
 
-// verus-boundary 658d84c80d860e417497d7d701b5f11ec5a745016c94f58745c9b43873051175 Start and stop the server, actors, and background MongoDB index initialization tasks.
+// verus-boundary 1bc0addfb791f731728087dca4f2cd3b83bdf6444fdb7db67810569c1a37aaf1 Start and stop the server, actors, and background MongoDB index initialization tasks.
 async fn serve() -> std::result::Result<(), &'static str> {
     let env = env::vars().collect::<Settings>();
     provisioning::github::configure_repository_owner(

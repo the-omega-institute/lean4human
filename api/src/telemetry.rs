@@ -53,7 +53,7 @@ pub(crate) struct Signals {
 }
 
 impl Signals {
-    // verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Reads the standard OTEL_* settings and applies signal_enabled to each signal.
+    // verus-boundary 80f652e45bc2952c82a4adf33953ad3bcf9b39fbbf1eba2f83d3fe5267e55dad Reads the standard OTEL_* settings and applies signal_enabled to each signal.
     pub(crate) fn from_env(env: &crate::Settings) -> Self {
         let get = |name: &str| env.get(name).map(String::as_str);
         let enabled = |signal: &str| {
@@ -73,7 +73,7 @@ impl Signals {
 
 /// A signal exports only when the SDK is not disabled, its exporter list names `otlp` (the
 /// specification default when unset) and an OTLP endpoint is configured for it.
-// verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Compares the OTEL_SDK_DISABLED, OTEL_*_EXPORTER and OTLP endpoint settings for one signal.
+// verus-boundary 9bc9e91fe33511579f8cb748dec926a288f91699f7e6c52f1e5d44ae1ba0c0f5 Compares the OTEL_SDK_DISABLED, OTEL_*_EXPORTER and OTLP endpoint settings for one signal.
 pub(crate) fn signal_enabled(
     sdk_disabled: Option<&str>,
     exporter: Option<&str>,
@@ -98,7 +98,7 @@ pub(crate) enum Export {
 }
 
 impl Export {
-    // verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Applies the OTLP HTTP protobuf transport and, in tests only, a fixed endpoint and timeout.
+    // verus-boundary d07764672dde6a3c1b925b7f168b9972fd08257bd4640c8a4a8f9262f6df7937 Applies the OTLP HTTP protobuf transport and, in tests only, a fixed endpoint and timeout.
     fn configure<B: WithExportConfig>(&self, builder: B, _path: &str) -> B {
         let builder = builder.with_protocol(Protocol::HttpBinary);
         match self {
@@ -120,7 +120,7 @@ pub(crate) struct Telemetry {
 
 impl Telemetry {
     /// Builds the enabled providers. A signal whose exporter cannot be built stays disabled.
-    // verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Builds the OTLP exporters and SDK providers for the selected signals, keeping the SDK's environment resource.
+    // verus-boundary 0d0ed2e05230f5aae9dab1eb1326c256c8156318b7ecccefc621ae4184199047 Builds the OTLP exporters and SDK providers for the selected signals, keeping the SDK's environment resource.
     pub(crate) fn build(signals: Signals, export: &Export) -> Self {
         let unavailable = |signal: &'static str| {
             tracing::warn!(event = "telemetry_exporter_unavailable", signal);
@@ -148,7 +148,7 @@ impl Telemetry {
 
     /// Starts the signals selected by the environment and adds their tracing layers to Summer.
     /// Call once, before the Summer application is built.
-    // verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Installs the built providers as the global meter provider and as Summer tracing layers.
+    // verus-boundary 8569ed981191303f29444cbc397ea9863f0194be12256ceff4de6f5f5df58714 Installs the built providers as the global meter provider and as Summer tracing layers.
     pub(crate) fn start(env: &crate::Settings, portal: &mut summer::app::AppBuilder) -> Self {
         let telemetry = Self::build(Signals::from_env(env), &Export::Environment);
         if let Some(provider) = &telemetry.metrics {
@@ -167,7 +167,7 @@ impl Telemetry {
     }
 
     /// Flushes and stops every provider so the last batch is exported before the process exits.
-    // verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Runs the blocking SDK shutdown of each provider on a Tokio blocking thread.
+    // verus-boundary 23ff14a0850407ff896ecdf5612b7b7b09707ec3eac4144140662074e510b26a Runs the blocking SDK shutdown of each provider on a Tokio blocking thread.
     pub(crate) async fn shutdown(self) {
         if self.metrics.is_none() && self.traces.is_none() {
             return;
@@ -185,7 +185,7 @@ impl Telemetry {
 }
 
 /// Whether request and client spans are created. False until a trace exporter starts.
-// verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Reads the process-wide flag set when the trace provider starts.
+// verus-boundary d4805fe08dec60c9100af2c03bc1b0335916f3b3bdfaa79f1a2aaf2dcc02ba63 Reads the process-wide flag set when the trace provider starts.
 pub(crate) fn traces_enabled() -> bool {
     TRACES.load(Ordering::Relaxed)
 }
@@ -200,7 +200,7 @@ pub(crate) struct Instruments {
 }
 
 impl Instruments {
-    // verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Creates the OpenTelemetry instruments on the supplied meter.
+    // verus-boundary da453ac0172c437397b78ec4549338245b8bf96c3eed12ddd3eb6c23e387dcb8 Creates the OpenTelemetry instruments on the supplied meter.
     pub(crate) fn new(meter: &Meter) -> Self {
         let histogram = |name: &'static str, description: &'static str| {
             meter
@@ -237,7 +237,7 @@ impl Instruments {
     }
 }
 
-// verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Returns the process instruments, created from the global meter provider on first use.
+// verus-boundary e05ef5692f1738e46a4481a8d3a6c6fabfa34af7d659528f98e464b1d9220b34 Returns the process instruments, created from the global meter provider on first use.
 fn instruments() -> &'static Instruments {
     INSTRUMENTS.get_or_init(|| Instruments::new(&opentelemetry::global::meter(SCOPE)))
 }
@@ -248,7 +248,7 @@ struct Gauges {
     rate_limit: Mutex<Vec<(String, i64)>>,
 }
 
-// verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Registers OpenTelemetry gauge callbacks that read the shared WebSocket, dispatch and GitHub quota values.
+// verus-boundary 924206ea3ee36483e7ce42d9f9508b162e508687eea41de36c97456729caff89 Registers OpenTelemetry gauge callbacks that read the shared WebSocket, dispatch and GitHub quota values.
 fn observe_gauges(meter: &Meter) -> Vec<ObservableGauge<i64>> {
     vec![
         meter
@@ -290,12 +290,12 @@ fn observe_gauges(meter: &Meter) -> Vec<ObservableGauge<i64>> {
 }
 
 /// Lets the WebSocket gauge read open connections from the shared connection semaphore.
-// verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Stores the live connection semaphore and its capacity for the gauge callback.
+// verus-boundary 11414a4c7023cc1a68d166ebbe883ff280e046b602ee5008272ecb0a023ad03f Stores the live connection semaphore and its capacity for the gauge callback.
 pub(crate) fn watch_websockets(slots: Arc<tokio::sync::Semaphore>, total: usize) {
     let _ = GAUGES.websocket.set((slots, total));
 }
 
-// verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Stores the dispatch queue length for the gauge callback.
+// verus-boundary 8c070b62451f0a9d68bb8106daffd380e74a09bdb5f488575e3142ea1541e122 Stores the dispatch queue length for the gauge callback.
 pub(crate) fn dispatch_queue_depth(depth: usize) {
     GAUGES
         .dispatch_queue
@@ -303,7 +303,7 @@ pub(crate) fn dispatch_queue_depth(depth: usize) {
 }
 
 /// The `http.request.method` value: a known method or `_OTHER`, never caller-chosen text.
-// verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Maps an HTTP method to the bounded semantic-convention set.
+// verus-boundary 1b6a1dcad1598fe9df3721ce527dbeb9c106cc57934834c4edb799fca15da217 Maps an HTTP method to the bounded semantic-convention set.
 pub(crate) fn method_label(method: &axum::http::Method) -> &'static str {
     match method.as_str() {
         "GET" => "GET",
@@ -321,7 +321,7 @@ pub(crate) fn method_label(method: &axum::http::Method) -> &'static str {
 
 /// Request metric attributes. The route is Axum's matched template, so IDs in the path, the
 /// query string and every header stay out of the label set.
-// verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Assembles the semantic-convention attributes from the route template, method and status.
+// verus-boundary 99aaa26cf18fc8e7d19ce6cef2b8121e3385cb417ec9dbc7c7021f603238c692 Assembles the semantic-convention attributes from the route template, method and status.
 pub(crate) fn http_attributes(method: &'static str, route: &str, status: u16) -> [KeyValue; 3] {
     [
         KeyValue::new("http.request.method", method),
@@ -338,7 +338,7 @@ pub(crate) struct Http {
 }
 
 impl Http {
-    // verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Reads the process instruments and trace flag for the HTTP middleware.
+    // verus-boundary c98352ca1f6bef412329088262669e758cfd41b7b3f062589dc8e8ced560242e Reads the process instruments and trace flag for the HTTP middleware.
     pub(crate) fn current() -> Self {
         Self {
             traces: traces_enabled(),
@@ -350,7 +350,7 @@ impl Http {
 struct Active(&'static Instruments, [KeyValue; 1]);
 
 impl Drop for Active {
-    // verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Decrements the active request counter when the request completes or is cancelled.
+    // verus-boundary bb78c458ceeade5de1c39a516f560743c98072ae58a1f29597cf4427eddaf3b1 Decrements the active request counter when the request completes or is cancelled.
     fn drop(&mut self) {
         self.0.http_active.add(-1, &self.1);
     }
@@ -358,7 +358,7 @@ impl Drop for Active {
 
 /// Records request duration and active requests, and opens one server span per request when
 /// traces are enabled. Reads only the method, the matched route template and the status code.
-// verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Measures the Axum request, records the OpenTelemetry instruments and wraps the handler in a server span.
+// verus-boundary babf389f58dce29a78db39a4b780e07e44bd627f2c82e53b876d6ec377b7e96b Measures the Axum request, records the OpenTelemetry instruments and wraps the handler in a server span.
 pub(crate) async fn http(State(http): State<Http>, request: Request, next: Next) -> Response {
     let started = Instant::now();
     let method = method_label(request.method());
@@ -402,7 +402,7 @@ pub(crate) async fn http(State(http): State<Http>, request: Request, next: Next)
 }
 
 /// Records an operation timed by `logging::operation_timing`. Callers pass static names.
-// verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Records the operation duration histogram with its static operation and outcome names.
+// verus-boundary d30f54450baa53e7d396a3bb4426f8d3e126b2c63462c39bde8b77c03c4be5ae Records the operation duration histogram with its static operation and outcome names.
 pub(crate) fn operation(operation: &'static str, outcome: &'static str, elapsed: Duration) {
     instruments().operation_duration.record(
         elapsed.as_secs_f64(),
@@ -414,7 +414,7 @@ pub(crate) fn operation(operation: &'static str, outcome: &'static str, elapsed:
 }
 
 /// A child span for a Redis command, or a disabled span when traces are off.
-// verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Creates a database client span with the static command name when traces are enabled.
+// verus-boundary 1eeb96725d1d0b9fbd3669ea455918c0f3fdbfa2bfdce31ebb9ccf259c53acb3 Creates a database client span with the static command name when traces are enabled.
 pub(crate) fn redis_span(operation: &'static str) -> Span {
     if traces_enabled() {
         tracing::info_span!(
@@ -430,7 +430,7 @@ pub(crate) fn redis_span(operation: &'static str) -> Span {
 }
 
 /// A child span for a GitHub API request, or a disabled span when traces are off.
-// verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Creates an HTTP client span with the method and static operation name when traces are enabled.
+// verus-boundary 0938a3fc4654fd2794f59ee701137767a020aa714d10edf5b423abd86cfa2199 Creates an HTTP client span with the method and static operation name when traces are enabled.
 pub(crate) fn github_span(method: &axum::http::Method, operation: &'static str) -> Span {
     if traces_enabled() {
         let method = method_label(method);
@@ -448,7 +448,7 @@ pub(crate) fn github_span(method: &axum::http::Method, operation: &'static str) 
 }
 
 /// A Redis command name such as `GET` or `EVAL`. Keys and arguments are never read.
-// verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Reads the first Redis argument and keeps it only when it looks like a command name.
+// verus-boundary 489a030d663a11ab289c84f726c62950e5ae68f3a893f29dd4e0bedc809cd736 Reads the first Redis argument and keeps it only when it looks like a command name.
 pub(crate) fn redis_command(cmd: &redis::Cmd) -> &'static str {
     const KNOWN: [&str; 24] = [
         "DEL", "EVAL", "EVALSHA", "EXISTS", "EXPIRE", "GET", "HGET", "HGETALL", "HSET", "INCR",
@@ -467,7 +467,7 @@ pub(crate) fn redis_command(cmd: &redis::Cmd) -> &'static str {
 }
 
 /// Records one Redis command made through the shared connection manager.
-// verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Records the database client histogram for a Redis command and its error flag.
+// verus-boundary d0ab3c683b13baf43bb90ce91774d7c67530912250280bc7033c132fd2f620e8 Records the database client histogram for a Redis command and its error flag.
 pub(crate) fn redis(operation: &'static str, failed: bool, elapsed: Duration) {
     let mut attributes = vec![
         KeyValue::new("db.system.name", "redis"),
@@ -483,7 +483,7 @@ pub(crate) fn redis(operation: &'static str, failed: bool, elapsed: Duration) {
 
 /// Records one GitHub API call. `operation` is one of the fixed diagnostic operation names;
 /// `failure` names a transport or admission failure that produced no HTTP status.
-// verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Records the HTTP client histogram for a GitHub request with its method, status or failure class.
+// verus-boundary 400a0ad2c3c33c3f6b35d9ffeb8460c50e56e6294db6424273d7ab632821a887 Records the HTTP client histogram for a GitHub request with its method, status or failure class.
 pub(crate) fn github(
     operation: &'static str,
     method: &axum::http::Method,
@@ -514,7 +514,7 @@ pub(crate) fn github(
 }
 
 /// Keeps the latest GitHub quota remaining per rate-limit resource for the gauge.
-// verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Stores the reported remaining quota under a bounded resource name.
+// verus-boundary 1583daf3d48bdf24f9bc5c4f18f6558a77d23e28e0f054883223f49a47410e44 Stores the reported remaining quota under a bounded resource name.
 pub(crate) fn github_rate_limit(resource: Option<&str>, remaining: Option<u64>) {
     let (Some(resource), Some(remaining)) = (resource, remaining) else {
         return;
@@ -547,7 +547,7 @@ struct MongoCommands {
 }
 
 impl MongoCommands {
-    // verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Interns a collection name from the started command, capping distinct names and in-flight entries.
+    // verus-boundary f02df2a8923359dc539bc4a0dca2d76761dd44e13df7e0e012b937144aa5fe91 Interns a collection name from the started command, capping distinct names and in-flight entries.
     fn start(&mut self, request_id: i32, collection: Option<&str>) {
         let Some(collection) = collection.filter(|name| {
             !name.is_empty()
@@ -577,7 +577,7 @@ impl MongoCommands {
 
 /// The collection a command targets: the string value of its first key, or `collection` for
 /// `getMore`.
-// verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Reads the collection name field of a MongoDB command document.
+// verus-boundary 1f75987e33d34799a7048e4a4d4158a30743728b837da26b60020e6cede8b530 Reads the collection name field of a MongoDB command document.
 fn command_collection<'a>(
     command_name: &str,
     command: &'a mongodb::bson::Document,
@@ -590,7 +590,7 @@ fn command_collection<'a>(
 
 /// A MongoDB command event handler when OTLP metrics are enabled, otherwise none so the driver
 /// keeps command monitoring off.
-// verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Builds the MongoDB driver command callback that records database client durations.
+// verus-boundary a4d1f979361126bf08a6425bc841c80b8fb78351e05deae69d4d62fd409eec89 Builds the MongoDB driver command callback that records database client durations.
 pub(crate) fn mongo_command_handler(
 ) -> Option<mongodb::event::EventHandler<mongodb::event::command::CommandEvent>> {
     use mongodb::event::command::CommandEvent;
@@ -638,7 +638,7 @@ pub(crate) fn mongo_command_handler(
     ))
 }
 
-// verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Maps a MongoDB command name to a bounded set of operation names.
+// verus-boundary 324c3a3de451d3456ca05a920e30b02e227c6bebf30f0ace1b330c6c0ba8c20b Maps a MongoDB command name to a bounded set of operation names.
 fn mongo_operation(name: &str) -> &'static str {
     const KNOWN: [&str; 20] = [
         "aggregate",
@@ -669,7 +669,7 @@ fn mongo_operation(name: &str) -> &'static str {
         .unwrap_or("_OTHER")
 }
 
-// verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Classifies a MongoDB driver error into a bounded error.type value.
+// verus-boundary 24e3af6041de9126d02d0ac6c8e30b51c6b96f2045186f12780c28f54741de12 Classifies a MongoDB driver error into a bounded error.type value.
 fn mongo_error_type(error: &mongodb::error::Error) -> &'static str {
     use mongodb::error::ErrorKind;
     match error.kind.as_ref() {
@@ -691,11 +691,11 @@ where
     S: tracing::Subscriber + for<'a> LookupSpan<'a>,
     L: Layer<S>,
 {
-    // verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Forwards layer registration to the wrapped trace layer.
+    // verus-boundary 876150f75a595b5ac08281c725f7f08f6dab4d77151453be958623c090272369 Forwards layer registration to the wrapped trace layer.
     fn on_layer(&mut self, subscriber: &mut S) {
         self.0.on_layer(subscriber);
     }
-    // verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Forwards span creation to the wrapped trace layer.
+    // verus-boundary b0d5e256af17a8f6fb4b508e0c4c697e9d9bc99b35d87bdc2a3887768895e0b3 Forwards span creation to the wrapped trace layer.
     fn on_new_span(
         &self,
         attrs: &tracing::span::Attributes<'_>,
@@ -704,7 +704,7 @@ where
     ) {
         self.0.on_new_span(attrs, id, ctx);
     }
-    // verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Forwards recorded span fields to the wrapped trace layer.
+    // verus-boundary 573be67c4038847d6da735b987b03fc337fe419f6beb87c5ac5fc0fae5df3ae1 Forwards recorded span fields to the wrapped trace layer.
     fn on_record(
         &self,
         id: &tracing::span::Id,
@@ -713,7 +713,7 @@ where
     ) {
         self.0.on_record(id, values, ctx);
     }
-    // verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Forwards span links to the wrapped trace layer.
+    // verus-boundary 312991d160baacae8ea16eab36e6065ba599f1110ac0bf64b63648f6a4aa8c9f Forwards span links to the wrapped trace layer.
     fn on_follows_from(
         &self,
         id: &tracing::span::Id,
@@ -722,19 +722,19 @@ where
     ) {
         self.0.on_follows_from(id, follows, ctx);
     }
-    // verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Forwards span entry to the wrapped trace layer.
+    // verus-boundary c4374cf9c419aef141dc31a7c86e0a1f06c0899e994e06c3414e5c572975ac3a Forwards span entry to the wrapped trace layer.
     fn on_enter(&self, id: &tracing::span::Id, ctx: Context<'_, S>) {
         self.0.on_enter(id, ctx);
     }
-    // verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Forwards span exit to the wrapped trace layer.
+    // verus-boundary 284c5bc986b48967bea3507112d0f0c93c3b8ef1d2427d449775694ca55d57a3 Forwards span exit to the wrapped trace layer.
     fn on_exit(&self, id: &tracing::span::Id, ctx: Context<'_, S>) {
         self.0.on_exit(id, ctx);
     }
-    // verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Forwards span close to the wrapped trace layer.
+    // verus-boundary ed6ab36dabe5e42fc9e1efdee14c2d53cda59bb72415babf5b44d8becd9320d3 Forwards span close to the wrapped trace layer.
     fn on_close(&self, id: tracing::span::Id, ctx: Context<'_, S>) {
         self.0.on_close(id, ctx);
     }
-    // verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Forwards span ID changes to the wrapped trace layer.
+    // verus-boundary 2936b4e1b31b36d9059118b1e0b3e411396bc4d33246d48bbc4ed6eedb4a2622 Forwards span ID changes to the wrapped trace layer.
     fn on_id_change(&self, old: &tracing::span::Id, new: &tracing::span::Id, ctx: Context<'_, S>) {
         self.0.on_id_change(old, new, ctx);
     }

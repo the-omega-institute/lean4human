@@ -56,7 +56,7 @@ pub struct Store {
     pull_work: OnceCell<Collection<Document>>,
     proof_records: OnceCell<Collection<proofs::ProofRecord>>,
 }
-// verus-boundary 72093813090c1bc6263b4ee3652cbfc2f4549765b17df8b750e49c5f646c6a79 Parses driver options and the environment value, applying verified mongo_pool_size before the shared MongoDB client is constructed.
+// verus-boundary 244708ed649d085a405aa11e5228242fc266ddb9f5856e2f0efe3b169040dcef Parses driver options and the environment value, applying verified mongo_pool_size before the shared MongoDB client is constructed.
 pub(crate) async fn client_options(
     env: &Settings,
 ) -> std::result::Result<ClientOptions, Box<dyn Error>> {

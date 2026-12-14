@@ -2769,7 +2769,7 @@ fn github_api_path(path: &str) -> &str {
     }
 }
 
-// verus-boundary 5e5b50a332a18a736ccd76c01a154441d7007b0cfaceaf038582ae8332b9d8c1 Logs quota_rejection outcomes before external I/O and records the reqwest request and response outcomes.
+// verus-boundary 5f9f40b07fb21bdc15f79c0e153c0aa00a7219b4f7f606f5ce35a8cec0778b61 Logs quota_rejection outcomes before external I/O and records the reqwest request and response outcomes.
 async fn send_logged(
     request: RequestBuilder,
     code: FailureCode,
