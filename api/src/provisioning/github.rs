@@ -2834,6 +2834,13 @@ async fn send_logged(
                 ..code.into()
             };
             crate::logging::operation_timing(operation, failure, admission_started);
+            crate::telemetry::github(
+                operation,
+                &method,
+                None,
+                Some(failure),
+                admission_started.elapsed(),
+            );
             tracing::warn!(
                 event = "github_request_failed",
                 error_code = ?blocked.code,
@@ -2852,7 +2859,11 @@ async fn send_logged(
         .get(reqwest::header::AUTHORIZATION)
         .cloned();
     let started = std::time::Instant::now();
-    let mut response = client.execute(request).await.inspect_err(|cause| {
+    let mut response = tracing::Instrument::instrument(
+        client.execute(request),
+        crate::telemetry::github_span(&method, operation),
+    )
+    .await.inspect_err(|cause| {
         let failure = if cause.is_timeout() {
             "timeout"
         } else if cause.is_connect() {
@@ -2860,6 +2871,7 @@ async fn send_logged(
         } else {
             "request"
         };
+        crate::telemetry::github(operation, &method, None, Some(failure), started.elapsed());
         tracing::info!(
             event = "operation_timing",
             operation,
@@ -2904,6 +2916,8 @@ async fn send_logged(
         response.extensions_mut().insert(gate);
     }
     let diagnostic = ResponseDiagnostics::new(code, &response);
+    crate::telemetry::github(operation, &method, Some(status), None, started.elapsed());
+    crate::telemetry::github_rate_limit(diagnostic.resource.as_deref(), diagnostic.remaining);
     tracing::info!(
         event = "operation_timing",
         operation,

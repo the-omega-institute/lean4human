@@ -419,9 +419,17 @@ return {redis.call('ZCARD', KEYS[1]), now}
         &self,
         cmd: &mut redis::Cmd,
     ) -> RedisResult<T> {
-        tokio::time::timeout(COMMAND_TIMEOUT, cmd.query_async(&mut self.commands.clone()))
-            .await
-            .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))?
+        use summer::tracing::Instrument as _;
+        let operation = crate::telemetry::redis_command(cmd);
+        let started = std::time::Instant::now();
+        let result =
+            tokio::time::timeout(COMMAND_TIMEOUT, cmd.query_async(&mut self.commands.clone()))
+                .instrument(crate::telemetry::redis_span(operation))
+                .await
+                .map_err(|_| redis::RedisError::from(io::Error::from(io::ErrorKind::TimedOut)))
+                .and_then(|result| result);
+        crate::telemetry::redis(operation, result.is_err(), started.elapsed());
+        result
     }
 
     // verus-boundary 9312189912b63837d38d0e256fcbf5e5d94c3224f54f86d116eb0429f78d8282 Signal receipt window changes over the deployment-scoped Redis channel.

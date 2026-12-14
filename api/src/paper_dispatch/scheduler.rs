@@ -337,6 +337,7 @@ impl AssignmentActor {
                     .await;
             });
         }
+        crate::telemetry::dispatch_queue_depth(self.queue.len());
     }
 
     // verus-boundary a7eb934e1103cb7368d49530d9775287c592d72e9fc0228e95b6a9928277ae12 Requeues actor requests waiting for a slot released by another reservation.

@@ -77,6 +77,7 @@ pub(crate) async fn client_options(
     );
     opts.server_selection_timeout = Some(Duration::from_millis(3500));
     opts.max_idle_time = Some(Duration::from_secs(60));
+    opts.command_event_handler = crate::telemetry::mongo_command_handler();
     Ok(opts)
 }
 

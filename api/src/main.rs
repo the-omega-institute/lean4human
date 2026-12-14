@@ -41,6 +41,7 @@ mod stats_redis;
 mod store;
 mod tag_filter_budget;
 mod tags;
+mod telemetry;
 #[cfg(test)]
 #[path = "../tests/http.rs"]
 mod test_http;
@@ -365,6 +366,10 @@ fn register_routes(portal: &mut summer::app::AppBuilder, app: App) {
             ingress::admit,
         ))
         .layer(axum::middleware::from_fn(logging::request))
+        .layer(axum::middleware::from_fn_with_state(
+            telemetry::Http::current(),
+            telemetry::http,
+        ))
         .layer(axum::middleware::from_fn(response_headers))
         .with_state(app.clone());
     portal
@@ -524,14 +529,18 @@ async fn serve() -> std::result::Result<(), &'static str> {
     .map_err(|_| "invalid_github_repository_owner")?;
     let mut portal = summer::App::new();
     portal.use_config_str(include_str!("../config/app.toml"));
+    let telemetry = telemetry::Telemetry::start(&env, &mut portal);
     let app = match load_application(&env).await {
         Ok(app) => app,
         Err(stage) => {
             // Install the configured formatter even when the application cannot start.
-            portal.build().await.map_err(|_| "initialize_runtime")?;
+            let built = portal.build().await;
+            telemetry.shutdown().await;
+            built.map_err(|_| "initialize_runtime")?;
             return Err(stage);
         }
     };
+    telemetry::watch_websockets(app.live_slots.clone(), live::MAX_CONNECTIONS);
     register_routes(&mut portal, app.clone());
     let runtime = portal.build().await.map_err(|_| "initialize_runtime")?;
     let api = summer_web::finalize_router(&runtime, "");
@@ -621,6 +630,8 @@ async fn serve() -> std::result::Result<(), &'static str> {
         app.hot_problems.wait_for_shutdown(),
         app.research_board.wait_for_shutdown(),
     );
+    // Export the last metric, log and span batches before the process exits.
+    telemetry.shutdown().await;
     provisioner.map_err(|_| "stop_github_actors")?;
     dispatch.map_err(|_| "stop_paper_dispatch")?;
     coordinator.map_err(|_| "stop_research_coordinator")?;
