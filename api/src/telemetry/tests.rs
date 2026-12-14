@@ -37,20 +37,42 @@ fn platform_settings_enable_metrics_and_traces_and_ignore_logs() {
         ("OTEL_EXPORTER_OTLP_ENDPOINT", "http://collector:4318"),
         ("OTEL_EXPORTER_OTLP_PROTOCOL", "http/protobuf"),
         ("OTEL_METRICS_EXPORTER", "otlp"),
-        ("OTEL_LOGS_EXPORTER", "otlp"),
         ("OTEL_TRACES_EXPORTER", "otlp"),
     ];
-    // OTEL_LOGS_EXPORTER is ignored: logs stay on stdout and never leave over OTLP.
-    let signals = Signals::from_env(&settings(&platform));
-    assert_eq!(
-        signals,
-        Signals {
-            metrics: true,
-            traces: true
-        }
-    );
+    let both = Signals {
+        metrics: true,
+        traces: true,
+    };
+    // Varying only the log settings never changes the selection: logs stay on stdout.
+    for logs in [
+        &[][..],
+        &[("OTEL_LOGS_EXPORTER", "otlp")],
+        &[("OTEL_LOGS_EXPORTER", "none")],
+        &[
+            ("OTEL_LOGS_EXPORTER", "otlp"),
+            (
+                "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT",
+                "http://logs:4318/v1/logs",
+            ),
+        ],
+    ] {
+        let mut env = platform.to_vec();
+        env.extend_from_slice(logs);
+        assert_eq!(Signals::from_env(&settings(&env)), both, "{logs:?}");
+    }
+    // A logs-only endpoint enables nothing.
+    let logs_only = settings(&[
+        (
+            "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT",
+            "http://logs:4318/v1/logs",
+        ),
+        ("OTEL_METRICS_EXPORTER", "otlp"),
+        ("OTEL_LOGS_EXPORTER", "otlp"),
+        ("OTEL_TRACES_EXPORTER", "otlp"),
+    ]);
+    assert_eq!(Signals::from_env(&logs_only), Signals::default());
     let mut no_traces = platform.to_vec();
-    no_traces[4] = ("OTEL_TRACES_EXPORTER", "none");
+    no_traces[3] = ("OTEL_TRACES_EXPORTER", "none");
     assert!(!Signals::from_env(&settings(&no_traces)).traces);
     let mut disabled = platform.to_vec();
     disabled.push(("OTEL_SDK_DISABLED", "TRUE"));
@@ -247,6 +269,7 @@ async fn request_spans_carry_only_method_route_and_status() {
 struct StalledCollector {
     endpoint: String,
     paths: std::sync::mpsc::Receiver<String>,
+    seen: Vec<String>,
     stop: Arc<AtomicBool>,
     thread: std::thread::JoinHandle<()>,
 }
@@ -283,51 +306,69 @@ impl StalledCollector {
         Self {
             endpoint,
             paths,
+            seen: Vec::new(),
             stop,
             thread,
         }
     }
 
-    /// Waits until every path has been requested at least once.
-    fn await_contact(&self, expected: &[&str], deadline: Instant) -> Vec<String> {
-        let mut seen = Vec::new();
-        while !expected.iter().all(|path| seen.iter().any(|s| s == path)) {
+    /// Waits until every path has been requested at least once since the collector started.
+    fn await_contact(&mut self, expected: &[&str], deadline: Instant) {
+        while !expected
+            .iter()
+            .all(|path| self.seen.iter().any(|s| s == path))
+        {
             let left = deadline.saturating_duration_since(Instant::now());
             match self.paths.recv_timeout(left) {
-                Ok(path) => seen.push(path),
-                Err(_) => panic!("collector saw only {seen:?}, expected {expected:?}"),
+                Ok(path) => self.seen.push(path),
+                Err(_) => panic!("collector saw only {:?}, expected {expected:?}", self.seen),
             }
         }
-        seen
     }
 
-    fn close(self) {
+    /// Stops accepting connections and returns every distinct path that was requested.
+    fn close(mut self) -> std::collections::BTreeSet<String> {
         self.stop.store(true, Ordering::Relaxed);
         self.thread.join().unwrap();
+        self.seen.extend(self.paths.try_iter());
+        self.seen.into_iter().collect()
     }
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_unresponsive_collector_never_blocks_recording() {
-    let collector = StalledCollector::start();
+    let mut collector = StalledCollector::start();
+    // The platform may ask for OTLP logs too; only metrics and traces may reach the collector.
+    let signals = Signals::from_env(&settings(&[
+        ("OTEL_EXPORTER_OTLP_ENDPOINT", collector.endpoint.as_str()),
+        (
+            "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT",
+            collector.endpoint.as_str(),
+        ),
+        ("OTEL_LOGS_EXPORTER", "otlp"),
+    ]));
     let telemetry = Telemetry::build(
-        Signals {
-            metrics: true,
-            traces: true,
-        },
+        signals,
         &Export::Fixed {
             endpoint: collector.endpoint.clone(),
             timeout: Duration::from_millis(200),
         },
     );
     let tracer = telemetry.traces.as_ref().unwrap().tracer(SCOPE);
-    let subscriber = tracing_subscriber::registry().with(SpansOnly(
+    let dispatch = tracing::Dispatch::new(tracing_subscriber::registry().with(SpansOnly(
         tracing_opentelemetry::layer().with_tracer(tracer),
-    ));
+    )));
     let meter = telemetry.metrics.as_ref().unwrap().meter(SCOPE);
     let instruments = Instruments::new(&meter);
+    // Fill more than one span batch so the exporter reaches the stalled collector first.
+    tracing::dispatcher::with_default(&dispatch, || {
+        for _ in 0..1_024 {
+            let _span = tracing::info_span!("http.server.request").entered();
+        }
+    });
+    collector.await_contact(&["/v1/traces"], Instant::now() + Duration::from_secs(15));
     let started = Instant::now();
-    tracing::subscriber::with_default(subscriber, || {
+    tracing::dispatcher::with_default(&dispatch, || {
         for _ in 0..20_000 {
             let _span = tracing::info_span!("http.server.request").entered();
             tracing::info!(
@@ -345,14 +386,17 @@ async fn an_unresponsive_collector_never_blocks_recording() {
         recorded < Duration::from_secs(2),
         "recording waited for the exporter: {recorded:?}"
     );
-    // The span batch exporter reached the stalled collector while recording continued.
-    collector.await_contact(&["/v1/traces"], Instant::now() + Duration::from_secs(15));
     let stopping = Instant::now();
     telemetry.shutdown().await;
     assert!(stopping.elapsed() < Duration::from_secs(20));
     // Shutdown exported the final metrics to the same collector.
     collector.await_contact(&["/v1/metrics"], Instant::now() + Duration::from_secs(5));
-    collector.close();
+    let paths = collector.close();
+    assert_eq!(
+        paths,
+        ["/v1/metrics", "/v1/traces"].map(String::from).into(),
+        "no other signal, logs included, may reach the collector"
+    );
 }
 
 #[test]
