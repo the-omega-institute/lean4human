@@ -3,6 +3,7 @@ use axum::{body::Body, routing::get, Router};
 use opentelemetry_sdk::{
     error::OTelSdkResult,
     metrics::{data::ResourceMetrics, exporter::PushMetricExporter, Temporality},
+    trace::{SpanData, SpanExporter},
 };
 use std::sync::Arc;
 use summer::tracing::instrument::WithSubscriber as _;
@@ -229,10 +230,27 @@ impl<S: tracing::Subscriber> Layer<S> for SpanFields {
     }
 }
 
+/// Keeps every finished span so a test can read the trace IDs the SDK would export.
+#[derive(Clone, Debug, Default)]
+struct ExportedSpans(Arc<std::sync::Mutex<Vec<SpanData>>>);
+
+impl SpanExporter for ExportedSpans {
+    async fn export(&self, batch: Vec<SpanData>) -> OTelSdkResult {
+        self.0.lock().unwrap().extend(batch);
+        Ok(())
+    }
+}
+
 #[tokio::test]
 async fn request_spans_carry_only_method_route_and_status() {
     let fields = SpanFields::default();
-    let subscriber = tracing_subscriber::registry().with(SpansOnly(fields.clone()));
+    let exported = ExportedSpans::default();
+    let provider = SdkTracerProvider::builder()
+        .with_simple_exporter(exported.clone())
+        .build();
+    let subscriber = tracing_subscriber::registry()
+        .with(SpansOnly(fields.clone()))
+        .with(tracing_opentelemetry::layer().with_tracer(provider.tracer(SCOPE)));
     let uri = format!("/api/v1/problems/{SECRET}?token={SECRET}");
     let response = routes(Http {
         traces: true,
@@ -263,6 +281,22 @@ async fn request_spans_carry_only_method_route_and_status() {
     for (_, value) in &fields {
         assert!(!value.contains(SECRET), "{value}");
     }
+    // The request log's trace_id is the exported server span's trace ID, not a placeholder.
+    let logged = fields
+        .iter()
+        .find(|(name, _)| name == "trace_id")
+        .map(|(_, value)| value.clone())
+        .unwrap();
+    let spans = exported.0.lock().unwrap().clone();
+    let server: Vec<_> = spans
+        .iter()
+        .filter(|span| span.name == "GET /api/v1/problems/{problemId}")
+        .collect();
+    assert_eq!(server.len(), 1, "{spans:?}");
+    let trace_id = server[0].span_context.trace_id();
+    assert_ne!(trace_id, opentelemetry::TraceId::INVALID);
+    assert_eq!(logged, trace_id.to_string());
+    provider.shutdown().unwrap();
 }
 
 /// A collector that accepts connections, reports each request path and never answers.
