@@ -172,6 +172,9 @@ pub fn update_spec(current: &Value, services: &Value) -> Result<Value> {
         let org_ok = org_matches(live, desired)?;
         let live = live.as_object_mut().context("invalid live service")?;
         live.insert("image".into(), Value::from(image));
+        if let Some(otlp) = desired.get("otlp") {
+            live.insert("otlp".into(), otlp.clone());
+        }
         if live.get("autoscaling").is_some_and(|v| !v.is_null()) {
             live.remove("replicas");
         } else {

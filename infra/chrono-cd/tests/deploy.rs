@@ -374,6 +374,11 @@ fn fixed_replica_drift_is_repaired_and_autoscaling_resources_survive_for_both_se
         .unwrap()
         .remove("replicas");
     fixed["spec"]["services"]["demo-api"]["replicas"] = json!(1);
+    // Apps created before the API declared OTLP gain it on their next image update.
+    fixed["spec"]["services"]["demo-api"]
+        .as_object_mut()
+        .unwrap()
+        .remove("otlp");
     let mut io = Mock::new(vec![
         (200, fixed),
         (200, f.app.clone()),
@@ -384,6 +389,8 @@ fn fixed_replica_drift_is_repaired_and_autoscaling_resources_survive_for_both_se
     let writes = io.written();
     assert_eq!(writes[0].1["services"]["demo-web"]["replicas"], 2);
     assert_eq!(writes[0].1["services"]["demo-api"]["replicas"], 3);
+    assert_eq!(writes[0].1["services"]["demo-api"]["otlp"], json!({}));
+    assert!(writes[0].1["services"]["demo-web"].get("otlp").is_none());
     for (kind, engine) in [("web", "keda"), ("api", "")] {
         let name = format!("demo-{kind}");
         let service = &mut f.app["spec"]["services"][&name];

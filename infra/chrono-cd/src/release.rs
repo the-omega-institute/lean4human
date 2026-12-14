@@ -109,6 +109,10 @@ pub fn service_update(target: &Target, kind: &str, image: &str) -> Value {
     if kind == "api" && !target.org.is_empty() {
         service["env"] = json!({"NYXID_ORG_ID":target.org});
     }
+    if kind == "api" {
+        // The platform injects the standard OTEL_* exporter settings into this service.
+        service["otlp"] = json!({});
+    }
     service
 }
 
@@ -133,6 +137,9 @@ pub fn image_specs(target: &Target, digests: &Value) -> Result<(Value, Value)> {
         let mut patch = json!({"image":image});
         if let Some(env) = service.get("env") {
             patch["env"] = env.clone();
+        }
+        if let Some(otlp) = service.get("otlp") {
+            patch["otlp"] = otlp.clone();
         }
         service["port"] = json!(8080);
         service["routes"] = json!([route]);
