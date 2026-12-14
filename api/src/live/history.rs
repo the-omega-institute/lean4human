@@ -213,7 +213,7 @@ struct Summary {
 impl Summary {
     // A document is one delivery account, one paper round or one HTTP account.
     // Markers are kept in commit order even when calls had overlapping start times.
-    // verus-boundary 881e9633450a30380c21e5dada861b7d7656213920183055c4e104287e1a2063 Decode commit-ordered MongoDB markers, applying history_window to events, acceptance cohorts and unclosed deadlines.
+    // verus-boundary 3de012df72ddb7c07aa28baad8dd2de91cd26ed473b9fb9835268d77b72d048b Decode commit-ordered MongoDB markers, applying history_window to events, acceptance cohorts and unclosed deadlines.
     fn fold(&mut self, row: Row) -> Result<()> {
         let now = self.now;
         let within = |at| history_window(now - DAY, at, now);
@@ -232,10 +232,11 @@ impl Summary {
                 if event.kind == "empty" {
                     totals.count("requests", account.ok_or(DATA)?, at);
                 } else if event.kind == "requests" {
-                    let reply = match event.reply.as_deref() {
-                        Some(name @ ("ticket" | "restricted" | "unconfirmed")) => name,
-                        _ => "unclassified",
-                    };
+                    let reply = event
+                        .reply
+                        .as_deref()
+                        .filter(|name| matches!(*name, "ticket" | "restricted" | "unconfirmed"))
+                        .unwrap_or("unclassified");
                     totals.count(reply, account.ok_or(DATA)?, at);
                 }
             }
