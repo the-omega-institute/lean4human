@@ -174,7 +174,7 @@ impl Telemetry {
         self.shutdown_within(SHUTDOWN_BUDGET).await;
     }
 
-    // verus-boundary 012401ccc9d89ec69195071741953ad12970a70553aa2db8157e9718c9495c9f Runs the blocking SDK shutdown of each provider on a dedicated thread and stops waiting after the budget.
+    // verus-boundary 3e2234cce3590c5f67986ca2e7e73bda5513e8a2fdfe98e8afa1747e7e6ca7a3 Runs the blocking SDK shutdown of each provider on a dedicated thread and stops waiting after the budget.
     async fn shutdown_within(self, budget: Duration) {
         if self.metrics.is_none() && self.traces.is_none() {
             return;
@@ -202,7 +202,7 @@ impl Telemetry {
 
 /// The exporting trace layer. Only this crate's spans reach it: dependency spans, such as
 /// peer-to-peer connection or HTTP library spans with addresses and request URIs, never do.
-// verus-boundary 8795d11410568e0e7ba0a3cf59e35b981b20ef8a6aed84fdb93d0dcccb330c2b Builds the span-only OpenTelemetry layer filtered to this crate's span targets.
+// verus-boundary 820db928e8e28fca3aa24fe788e9ed88536db9fdb34f75b18b3b4d81ed56c205 Builds the span-only OpenTelemetry layer filtered to this crate's span targets.
 pub(crate) fn trace_layer<S>(provider: &SdkTracerProvider) -> impl Layer<S> + Send + Sync + 'static
 where
     S: tracing::Subscriber + for<'a> LookupSpan<'a> + Send + Sync,
@@ -213,7 +213,7 @@ where
 
 /// Whether a span target belongs to this crate: exactly its name, or a module path under it.
 /// A bare prefix is not enough, so a dependency named like this crate plus a suffix never matches.
-// verus-boundary 0000000000000000000000000000000000000000000000000000000000000000 Compares a span target with this crate name exactly or as the name followed by "::".
+// verus-boundary 8125247d4a478ac5563d093f64c94859ce510d881a839bf1dde9c3262c5c2304 Compares a span target with this crate name exactly or as the name followed by "::".
 fn own_target(target: &str) -> bool {
     target
         .strip_prefix(env!("CARGO_CRATE_NAME"))
