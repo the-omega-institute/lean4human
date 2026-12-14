@@ -542,19 +542,31 @@ async fn serve() -> std::result::Result<(), &'static str> {
     };
     telemetry::watch_websockets(app.live_slots.clone(), live::MAX_CONNECTIONS);
     register_routes(&mut portal, app.clone());
-    let runtime = portal.build().await.map_err(|_| "initialize_runtime")?;
-    let api = summer_web::finalize_router(&runtime, "");
-    let port = env
-        .get("PORT")
-        .map_or(Ok(3001), |p| p.parse::<u16>())
-        .map_err(|_| "parse_port")?;
-    let listener = tokio::net::TcpListener::bind(("0.0.0.0", port))
-        .await
-        .map_err(|_| "bind_listener")?;
-    let port = listener
-        .local_addr()
-        .map_err(|_| "read_listener_address")?
-        .port();
+    let started = async {
+        let runtime = portal.build().await.map_err(|_| "initialize_runtime")?;
+        let api = summer_web::finalize_router(&runtime, "");
+        let port = env
+            .get("PORT")
+            .map_or(Ok(3001), |p| p.parse::<u16>())
+            .map_err(|_| "parse_port")?;
+        let listener = tokio::net::TcpListener::bind(("0.0.0.0", port))
+            .await
+            .map_err(|_| "bind_listener")?;
+        let port = listener
+            .local_addr()
+            .map_err(|_| "read_listener_address")?
+            .port();
+        Ok::<_, &'static str>((runtime, api, listener, port))
+    }
+    .await;
+    // A failed start still exports what was recorded so far.
+    let (_runtime, api, listener, port) = match started {
+        Ok(started) => started,
+        Err(stage) => {
+            telemetry.shutdown().await;
+            return Err(stage);
+        }
+    };
     let background_app = app.clone();
     let indexes = tokio::spawn(async move {
         match background_app.store.initialize_catalog_indexes().await {
