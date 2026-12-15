@@ -254,7 +254,7 @@ impl Message<Assign> for AssignmentActor {
 }
 
 impl AssignmentActor {
-    // verus-boundary 44a6286bc5bb08f9202c4342d97d467684ff0fa441ab5963e006fd6f62045150 Dispatches to the lease and storage actors and applies preserve_uncertain to failures while reconciling a prior write.
+    // verus-boundary 036bf9ecd5f57fba094d970a2e225c5cbe8def70f384d7d429dc6cd08592a850 Dispatches to the lease and storage actors and applies preserve_uncertain to failures while reconciling a prior write.
     fn dispatch(&mut self, this: &ActorRef<Self>) {
         while self.active.try_join_next().is_some() {}
         while self.timers.try_join_next().is_some() {}
@@ -337,7 +337,6 @@ impl AssignmentActor {
                     .await;
             });
         }
-        crate::telemetry::dispatch_queue_depth(self.queue.len());
     }
 
     // verus-boundary a7eb934e1103cb7368d49530d9775287c592d72e9fc0228e95b6a9928277ae12 Requeues actor requests waiting for a slot released by another reservation.

@@ -1,5 +1,6 @@
 use super::*;
 use axum::{body::Body, routing::get, Router};
+use opentelemetry::metrics::MeterProvider as _;
 use opentelemetry_sdk::{
     error::OTelSdkResult,
     metrics::{data::ResourceMetrics, exporter::PushMetricExporter, Temporality},
@@ -378,7 +379,11 @@ async fn shutdown_stops_waiting_after_its_budget() {
     let stopping = Instant::now();
     telemetry.shutdown_within(Duration::from_millis(300)).await;
     let waited = stopping.elapsed();
+    let paths = collector.close();
     assert!(waited < Duration::from_millis(1500), "{waited:?}");
+    for expected in ["/v1/metrics", "/v1/traces"] {
+        assert!(paths.contains(expected), "collector saw {paths:?}");
+    }
 }
 
 /// Set in the child copy of this test binary: the stalled collector's endpoint.
@@ -619,4 +624,192 @@ fn database_labels_are_bounded_names_never_arguments() {
     cmd.arg(SECRET).arg(SECRET);
     assert_eq!(redis_command(&cmd), "SET");
     assert_eq!(redis_command(&redis::cmd(SECRET)), "_OTHER");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn metrics_only_shutdown_attempts_export_even_if_collector_stalls() {
+    let collector = StalledCollector::start();
+    let signals = Signals::from_env(&settings(&[
+        ("OTEL_EXPORTER_OTLP_ENDPOINT", collector.endpoint.as_str()),
+        ("OTEL_METRICS_EXPORTER", "otlp"),
+        ("OTEL_TRACES_EXPORTER", "none"),
+    ]));
+    let telemetry = Telemetry::build(
+        signals,
+        &Export::Fixed {
+            endpoint: collector.endpoint.clone(),
+            timeout: Duration::from_secs(3),
+        },
+    );
+    assert!(telemetry.traces.is_none());
+    let meter = telemetry.metrics.as_ref().unwrap().meter(SCOPE);
+    Instruments::new(&meter)
+        .http_duration
+        .record(0.02, &http_attributes("GET", "/api/v1/paper-works", 503));
+    let start = Instant::now();
+    telemetry.shutdown_within(Duration::from_millis(500)).await;
+    let elapsed = start.elapsed();
+    let paths = collector.close();
+    assert!(elapsed < Duration::from_millis(1500), "{elapsed:?}");
+    assert_eq!(paths, [String::from("/v1/metrics")].into_iter().collect());
+}
+
+#[test]
+fn saturation_is_visible_even_after_capacity_recovers() {
+    let exporter = Captured::default();
+    let provider = SdkMeterProvider::builder()
+        .with_periodic_exporter(exporter.clone())
+        .build();
+    let slots = Arc::new(tokio::sync::Semaphore::new(32));
+    let admission = Admission::new(&provider.meter(SCOPE), slots.clone(), 32);
+    let all = slots.try_acquire_many(32).unwrap();
+    admission.rejected.add(1, &[]);
+    provider.force_flush().unwrap();
+    drop(all);
+    provider.force_flush().unwrap();
+    let batches = exporter.0.lock().unwrap().clone();
+    for (batch, used) in batches.iter().zip([32, 0]) {
+        assert!(
+            batch.contains("lean4human.http.handlers.used")
+                && batch.contains("lean4human.capacity"),
+            "{batch}"
+        );
+        assert!(
+            batch.contains(&format!("value: {used},"))
+                || batch.contains(&format!("value: {used} }}")),
+            "{batch}"
+        );
+        assert!(
+            batch.contains("lean4human.http.handlers.rejected"),
+            "{batch}"
+        );
+    }
+    assert!(batches.len() >= 2);
+    provider.shutdown().unwrap();
+}
+
+#[tokio::test]
+async fn paper_list_503_metrics_distinguish_known_causes_without_exporting_arbitrary_codes() {
+    use axum::http::StatusCode;
+    let exporter = Captured::default();
+    let provider = SdkMeterProvider::builder()
+        .with_periodic_exporter(exporter.clone())
+        .build();
+    let instruments = Box::leak(Box::new(Instruments::new(&provider.meter(SCOPE))));
+    for code in [
+        "origin_busy",
+        "database_unavailable",
+        "invalid_paper_record",
+        "catalog_data_unavailable",
+        SECRET,
+    ] {
+        let router = Router::new()
+            .route(
+                "/api/v1/paper-works",
+                get(move || async move { crate::ApiError(StatusCode::SERVICE_UNAVAILABLE, code) }),
+            )
+            .layer(axum::middleware::from_fn_with_state(
+                Http {
+                    traces: false,
+                    instruments,
+                },
+                http,
+            ));
+        let response = router
+            .oneshot(sensitive_request("/api/v1/paper-works?locale=zh"))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let body = axum::body::to_bytes(response.into_body(), 1024)
+            .await
+            .unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&body).unwrap()["error"],
+            code
+        );
+    }
+    provider.force_flush().unwrap();
+    let data = exporter.0.lock().unwrap().join("\n");
+    for expected in [
+        "error.type",
+        "origin_busy",
+        "database_unavailable",
+        "invalid_paper_record",
+        "catalog_data_unavailable",
+        "other_503",
+    ] {
+        assert!(data.contains(expected), "missing {expected}");
+    }
+    assert!(!data.contains(SECRET));
+    provider.shutdown().unwrap();
+}
+
+#[tokio::test]
+async fn paper_list_busy_is_counted_only_when_admission_denies_the_request() {
+    use axum::http::StatusCode;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let exporter = Captured::default();
+    let provider = SdkMeterProvider::builder()
+        .with_periodic_exporter(exporter.clone())
+        .build();
+    let meter = provider.meter(SCOPE);
+    let instruments = Box::leak(Box::new(Instruments::new(&meter)));
+    let (limits, slots) = crate::ingress::Limits::with_test_meter(&meter);
+    let calls = Arc::new(AtomicUsize::new(0));
+    let seen = calls.clone();
+    let router = Router::new()
+        .route(
+            "/api/v1/paper-works",
+            get(move || async move {
+                seen.fetch_add(1, Ordering::SeqCst);
+                crate::ApiError(StatusCode::SERVICE_UNAVAILABLE, "database_unavailable")
+            }),
+        )
+        .layer(axum::middleware::from_fn_with_state(
+            limits,
+            crate::ingress::admit,
+        ))
+        .layer(axum::middleware::from_fn_with_state(
+            Http {
+                traces: false,
+                instruments,
+            },
+            http,
+        ));
+    let mut permits = Some(slots.try_acquire_many(32).unwrap());
+    for (expected, count) in [("origin_busy", 0), ("database_unavailable", 1)] {
+        let response = router
+            .clone()
+            .oneshot(sensitive_request("/api/v1/paper-works?locale=zh"))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let body = axum::body::to_bytes(response.into_body(), 1024)
+            .await
+            .unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&body).unwrap()["error"],
+            expected
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), count);
+        provider.force_flush().unwrap();
+        let batch = exporter.0.lock().unwrap().last().unwrap().clone();
+        assert!(batch.contains("origin_busy"));
+        assert_eq!(batch.contains("database_unavailable"), count == 1);
+        assert!(!batch.contains("other_503") && !batch.contains("locale=zh"));
+        let rejected = batch
+            .split("lean4human.http.handlers.rejected")
+            .nth(1)
+            .unwrap()
+            .split("Metric {")
+            .next()
+            .unwrap();
+        assert!(
+            rejected.contains("value: 1,") || rejected.contains("value: 1 }"),
+            "{rejected}"
+        );
+        drop(permits.take());
+        assert_eq!(slots.available_permits(), 32);
+    }
+    provider.shutdown().unwrap();
 }

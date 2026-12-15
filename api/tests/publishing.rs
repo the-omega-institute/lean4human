@@ -35,6 +35,13 @@ fn formula_syntax_in_plain_display_text() {
         "x  +\ty",
         "3 * 4",
         "n-1",
+        "x-y",
+        "α-z",
+        "α - z-relative",
+        "α-z-r",
+        "n-1-dimensional",
+        "α-z-relative entropy at z = 1",
+        "$α-z$-relative",
         "x / y",
         "2 / 3",
         "x₁+y₂",
@@ -50,6 +57,8 @@ fn formula_syntax_in_plain_display_text() {
         "Prize amounts from $5 to $10",
         "$数.学",
         "C++ and p-adic methods",
+        "Quantifying coherence of quantum channels based on the generalized α-z-relative Rényi entropy",
+        "The p-q-Laplacian",
         "A/B testing in the source file covering_theorem.lean",
         "URL query punctuation + & = # ? %",
         "Physica Scripta 101 (2026), 315210, DOI 10.1088/1402-4896/ae9148",
@@ -2469,6 +2478,20 @@ async fn admin_publication(scenario: PublicationPath) {
             "creation_unconfirmed"
         );
         assert_eq!(failed["repository"], Value::Null);
+        let confirmed = format!("{recover}?confirmedNoCreation=AB:42:05");
+        expect(&replica, M::POST, &confirmed, &h, Value::Null, 409).await;
+        *reviewer_role.lock().unwrap() = "member";
+        expect(
+            &replica,
+            M::POST,
+            &confirmed,
+            &publish_agent(),
+            Value::Null,
+            403,
+        )
+        .await;
+        *reviewer_role.lock().unwrap() = "admin";
+        assert_eq!(github_state.lock().await.generate_calls, 1);
         failed
     } else {
         publish_revision(&app, &publish_agent(), &publish, revision, 200).await

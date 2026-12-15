@@ -25,6 +25,18 @@ Open the `url` from the create or update response. Run the Summary’s status co
 
 Both environments use the project and app `apps/lean4human`. The `main` branch uses `CD_ORG` for production. The `dev` branch uses `STAGING_CD_ORG` for staging. Restrict each GitHub environment to its branch and store its own scoped `CHRONO_CD_API_KEY` there. Each app starts with two web replicas, three API replicas and its own MongoDB database. For CPU autoscaling in staging and production, the web minimum is two and the API minimum is three. Each service uses the maximum replica count granted to the organization by the platform. [Production](https://lean4human.org) · [Staging](https://lean4human-lean4human-staging.apps.nyxid.ai)
 
+### NyxID environments
+
+| Lean4Human environment | NyxID for sign-in and proxy requests | Connection to verify |
+| --- | --- | --- |
+| local | Local Compose NyxID on port 13921 by default | Local test account and service |
+| staging | Production NyxID | No catalog configured today. Default to the user's staging connection. |
+| production | Production NyxID | Prefer the official catalog for `https://lean4human.org` and retain existing connections. |
+
+The official catalog is optional. Read the target site's `/api/app`. When `agentService.catalogSlug` is present, verify the catalog ID, slug and destination and prefer that route. Without a catalog, default to the user's own connection for this site. Preserve explicitly selected personal, organization and delegated connections. Stop on a site, account or service mismatch without switching credentials.
+
+Both hosted environments use issuer `https://nyx-api.chrono-ai.fun` and keys from `https://api.nyxid.ai/.well-known/jwks.json`. Verify the destination, service ID and JWT audience separately for each site. The `lean4human` catalog entry targets production. For staging use a staging connection in production NyxID. Read the target site's `/api/app`, then request `/api/v1/me` through the matching connection and compare the subject and service ID.
+
 ### From requirements to staging
 
 1. Open an issue in the responsible repository with the affected user, current behavior, requirement and observable acceptance criteria. Use a parent roadmap and GitHub sub-issues for work spanning components or dependent deliveries. Record component ownership, state and interfaces, recovery and delivery order in the roadmap. Fix a confirmed upstream defect in the owning repository and track adoption here.
@@ -37,6 +49,14 @@ Both environments use the project and app `apps/lean4human`. The `main` branch u
    After acceptance passes, immediately check off each criterion, attach evidence, and close the corresponding requirement issue and sub-issues as `completed`. Do the same for the parent roadmap once all its criteria pass. Confirm the closures in GitHub and end the development task.
 
 Start a separate production release task that states which changes will go live. After release acceptance, close only the issues for that release.
+
+### Local cluster checks
+
+Before merging changes to sign-in, dispatch, idempotency, caches or subscriptions into dev, run `mise run app-dev check` with [local NyxID and isolated data](../README.md#run-lean4human-locally). Verify `/api/app` on ports 3001 through 3003. Use 5173 for HTTP and WebSocket rotation. Only connection failures before sending the request can fail over. Check the outcome of interrupted writes before retrying.
+
+The Compose project `lean4human-local` publishes loopback ports. Three independent APIs and Vite share the network namespace of local NyxID (13921) for a common issuer and actor loopback routing. The NyxID UI runs on 3000. A one-member MongoDB replica set supports transactions in separate databases. Redis uses AOF and noeviction. Preserve the volumes and credentials together. These checks cover process failures. Network partitions, database elections and Kubernetes autoscaling need separate environments.
+
+Exercise applicable paths with the same candidate and keys. Start sign-in on A, complete the callback on B and read the session on C. Check account isolation and logout. Race duplicate assertions and claims, verify a single durable effect, disconnect subscribers, interrupt the owner and verify the original task ID and current snapshot after takeover. When storage changes, interrupt each dedicated store and check failures and recovery. Use the [API workflow](../.github/workflows/api.yml) claims and dispatch cases with exclusive test stores. Record versions, ports, input size, concurrency, timing window, P95, fault and recovered state in the PR. Omit credentials. Resolve missing dependencies and unverified results before merging. Complete staging checks after merge.
 
 ### Release a batch
 

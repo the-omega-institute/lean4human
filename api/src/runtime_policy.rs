@@ -352,6 +352,22 @@ pub fn research_transition(
     (offered && receive) || (received && (accept || skip)) || (accepted && (skip || complete))
 }
 
+/// A session can work alongside other sessions, but the review slot and the
+/// daily discovery batch belong to the account.
+#[cfg_attr(verus_keep_ghost, verus_spec(allowed => ensures
+    allowed == (!recent && !in_flight && !(review && reviewing) && !(discovery && seen_today)),
+))]
+pub fn research_candidate_allowed(
+    recent: bool,
+    in_flight: bool,
+    review: bool,
+    reviewing: bool,
+    discovery: bool,
+    seen_today: bool,
+) -> bool {
+    !recent && !in_flight && !(review && reviewing) && !(discovery && seen_today)
+}
+
 /// Circular scheduling across four task categories, starting after the last one.
 #[cfg_attr(verus_keep_ghost, verus_spec(rank => requires
     index < 4, previous < 4,
@@ -432,6 +448,19 @@ pub(crate) fn origin_window_count(same_window: bool, used: u32, limit: u32) -> O
         Some(current + 1)
     } else {
         None
+    }
+}
+
+/// Only the two GETs used to start a private watcher can wait for admission.
+#[cfg_attr(verus_keep_ghost, verus_spec(seconds => ensures
+    (get && (access || dispatch)) ==> seconds == 2,
+    (!get || (!access && !dispatch)) ==> seconds == 0,
+))]
+pub(crate) fn research_wait_seconds(get: bool, access: bool, dispatch: bool) -> u64 {
+    if get && (access || dispatch) {
+        2
+    } else {
+        0
     }
 }
 

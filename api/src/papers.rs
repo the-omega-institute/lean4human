@@ -9,6 +9,7 @@ mod contributors;
 mod corrections;
 pub(crate) mod decision;
 mod dispatch_monitor;
+pub(crate) mod files;
 pub(crate) mod governance_policy;
 mod overview;
 mod settings;
@@ -542,9 +543,9 @@ fn edge_counts_projection() -> Document {
     doc! {"$cond":[{"$isArray":"$planResults"},counts,"$$REMOVE"]}
 }
 
-// verus-boundary 9cd34f7d645f6b8ebd44bc7c2cd6cba9dab5ca55bdd8f249c1b4be9bc061b162 Counts the stored correction links without returning their identifiers.
+// verus-boundary 15ea204322f607415c61706a1355d0d6d8442c81281a815176ced54639e46cae Counts MongoDB's public_corrections matches without returning their identifiers.
 fn addressed_count_projection() -> Document {
-    doc! {"$cond":[{"$isArray":"$addressedComments"},{"$size":"$addressedComments"},0]}
+    doc! {"$size":"$publicCorrections"}
 }
 
 // verus-boundary 4d2401f12e4b1cb971c6bb113562013c0dfed6de7d351e2a5e5493e5b02e00b6 Decodes the four MongoDB counters and checks their verified sum before exposing them.
@@ -592,9 +593,8 @@ fn add_round_graph(data: &mut Value, row: &Document) -> Result<()> {
     }
     Ok(())
 }
-// verus-boundary ff19ccdfd05b444ffa88f52220e2df6efbd944690221287ba08a4bb1debd8a78 Reads the BSON title and existing paper identifier or URL for the public summary.
-fn reading_summary(row: &Document) -> Result<Value> {
-    let mut data = summary(row)?;
+// verus-boundary 32ac40b35eb8450079aace143e2c6265328bc89ecd2ebbe74427f2285627154d Supplies the stored source URL or round identifier to the common reading_field prose filter.
+fn reading_title(row: &Document, data: &mut Value) -> Result<()> {
     let fallback = row
         .get_str("paperIdentity")
         .or_else(|_| row.get_str("sourceUrl"))
@@ -602,7 +602,14 @@ fn reading_summary(row: &Document) -> Result<Value> {
         .and_then(|raw| source_url(raw).ok())
         .map(|url| url.to_string())
         .unwrap_or(id(row)?);
-    reading_field(&mut data, "title", &fallback);
+    reading_field(data, "title", &fallback);
+    Ok(())
+}
+
+// verus-boundary 67f8e18da431eff0c62c8f6dd82d6c5e0060300d46e32bb75c19520b3d690cf8 Reads the BSON title and existing paper identifier or URL for the public summary.
+fn reading_summary(row: &Document) -> Result<Value> {
+    let mut data = summary(row)?;
+    reading_title(row, &mut data)?;
     add_round_graph(&mut data, row)?;
     Ok(data)
 }
@@ -862,13 +869,16 @@ fn summary_page(mut rows: Vec<Document>) -> Result<Value> {
     )
 }
 
-// verus-boundary e0ad6dd98e34a39eab6a6df4644cd86e90924d8121bec8a8ec0cf034fe3b5fd3 Reads a range of MongoDB paper summaries in descending round ID order.
+// verus-boundary b0f6903fcea09dc940288ed08cb0dba6dae0e21cccbefd56a0a2c9dbe5500f7e Reads a range of MongoDB paper summaries in descending round ID order.
 async fn page(c: &Collection<Document>, filter: Document) -> Result<Value> {
     let rows = c
-        .find(filter)
-        .projection(summary_projection())
-        .sort(doc! {"_id":-1})
-        .limit(PAGE as i64 + 1)
+        .aggregate([
+            doc! {"$match":filter},
+            doc! {"$sort":{"_id":-1}},
+            doc! {"$limit":PAGE as i64 + 1},
+            corrections::public_corrections(),
+            doc! {"$project":summary_projection()},
+        ])
         .await?
         .try_collect()
         .await?;
@@ -896,7 +906,7 @@ struct StatusCount {
     count: i64,
 }
 
-// verus-boundary 3c7d44c7e94a371745a581e4c609ee91ff7f6386505f875da9cc2df6b1255a90 Runs the public visibility query once and serializes its global counts and filtered page from the same MongoDB facet.
+// verus-boundary 20d690e298004ab1577d452e12e7f150ef58bc95bd44c270a7686453950453d8 Runs the public visibility query once and serializes its global counts and filtered page from the same MongoDB facet.
 async fn counted_page(
     c: &Collection<Document>,
     visible: Document,
@@ -905,10 +915,10 @@ async fn counted_page(
     let facet = c
         .aggregate([
             doc! {"$match":visible},
-            doc! {"$project":summary_projection()},
             doc! {"$facet":{
                 "counts":[{"$group":{"_id":"$status","count":{"$sum":1_i64}}}],
-                "papers":[{"$match":selected},{"$sort":{"_id":-1}},{"$limit":PAGE as i64 + 1}]
+                "papers":[{"$match":selected},{"$sort":{"_id":-1}},{"$limit":PAGE as i64 + 1},
+                    corrections::public_corrections(),{"$project":summary_projection()}]
             }},
         ])
         .with_type::<RoundFacet>()
@@ -958,25 +968,36 @@ struct ReadOptions {
 }
 
 #[utoipa::path(get,path="/api/v1/papers/{id}",operation_id="readPaperInventory",params(("id"=String,Path),("progress"=Option<bool>,Query,description="Return only status, history, receiptCount and isOwner for the same readable round.")),security((),("NyxIDProxy"=[]),("BrowserSession"=[])),responses((status=200,description="Public inventory with its current status and all points in source order. Versioned changes requested and superseded inventories remain publicly readable. Withdrawn and moderated inventories are readable only by their submitter. contentLicense applies only to the submitter’s original explanations and is null without a recorded grant. History contains the round creation time (submittedAt), recorded transitions (milestones with status and at), and review totals (supports, objections, and days grouped by UTC date). Missing review evidence is null. Undated receipts contribute only to totals. Reviewer reports, assignments and private feedback are excluded from public reads.")))]
-// verus-boundary 9fdd6023018167c96b05782a63c6321eb8c84c731aa5cc464bd7bbc5aa461767 Resolves the request identity and loads a MongoDB inventory, applies round_readable, private_feedback, public_findings and revisions rules, then serializes the permitted fields.
+// verus-boundary b36271c547a1f0f7ebdac6fb875f284d7578b7977a7d3ed6921660af887955a9 Resolves the request identity and loads a MongoDB inventory, applies round_readable, private_feedback, public_findings and revisions rules, then serializes the permitted fields.
 async fn read(
     State(a): State<App>,
     h: HeaderMap,
     Path(raw): Path<String>,
     Query(options): Query<ReadOptions>,
 ) -> Result<Json<Value>> {
-    let query = collection(&a).await?.find_one(doc! {"_id":parse_id(&raw)?});
-    let query = if options.progress {
-        query.projection(doc! {
+    let rounds = collection(&a).await?;
+    let filter = doc! {"_id":parse_id(&raw)?};
+    let row =
+        if options.progress {
+            rounds.find_one(filter).projection(doc! {
             "owner":1,"status":1,"decisionSlot":1,"milestones":1,"treeScope.node":1,
             "votes.approved":1,"votes.recordedAt":1,"votes.materialOnly":1,
             "approvals":1,"objections":1,
             "receiptCount":{"$cond":[{"$isArray":"$planResults"},{"$size":"$planResults"},null]}
-        })
-    } else {
-        query
-    };
-    let row = query.await?.ok_or(MISSING)?;
+        }).await?
+        } else {
+            rounds
+                .aggregate([
+                    doc! {"$match":filter},
+                    corrections::public_corrections(),
+                    doc! {"$set":{"addressedComments":{"$cond":[{"$isArray":"$addressedComments"},
+                    "$publicCorrections._id","$$REMOVE"]}}},
+                ])
+                .await?
+                .try_next()
+                .await?
+        }
+        .ok_or(MISSING)?;
     let public = !row.contains_key("treeScope")
         && PUBLIC_STATES.contains(&row.get_str("status").map_err(|_| DATA)?);
     let authenticated = h.contains_key("x-nyxid-identity-token")
@@ -1555,6 +1576,14 @@ async fn withdraw(
         works::list,
         works::read,
         works::tree::read,
+        files::prepare,
+        files::receipt,
+        files::withdraw,
+        files::send_bytes,
+        files::download,
+        tree::locations::read,
+        tree::locations::save,
+        tree::locations::receipt,
         tree::points::save,
         tree::points::read,
         tree::points::receipt,
@@ -1572,6 +1601,7 @@ async fn withdraw(
         tree::TreeWrite,
         tree::TreeMaterial,
         tree::TreeSource,
+        tree::locations::LocationWrite,
         tree::points::Batch,
         PaperPoint,
         SourceForm,
@@ -1597,7 +1627,7 @@ pub(crate) struct PaperCatalog;
 pub(crate) fn openapi() -> utoipa::openapi::OpenApi {
     PaperCatalog::openapi().merge_from(community::CommunityCatalog::openapi())
 }
-// verus-boundary 692beff78ff0a94edb58ec3d33965983b1ad9bffa6e4d0c2916c03165cbf0491 Registers the existing Paper routes and uses tree_access for additional tree endpoints.
+// verus-boundary 05ad4bf2b056cc58cc66f4b76fc7d33ffa6c48c0332202b848c52d3a76edbec7 Wires the authorized Axum tree routes and independent bounded PDF transfer to the paused or active application.
 pub(crate) fn routes(paused: bool) -> Router<App> {
     let routes = Router::new()
         .route("/api/v1/admin/papers/overview", get(overview::read))
@@ -1668,6 +1698,14 @@ pub(crate) fn routes(paused: bool) -> Router<App> {
                 get(works::tree::read),
             )
             .route(
+                "/api/v1/account/paper-trees/{id}/locations",
+                get(tree::locations::read).post(tree::locations::save),
+            )
+            .route(
+                "/api/v1/account/paper-trees/{id}/locations/requests/{key}",
+                get(tree::locations::receipt),
+            )
+            .route(
                 "/api/v1/account/paper-trees/{id}/points",
                 get(tree::points::read).post(tree::points::save),
             )
@@ -1687,5 +1725,7 @@ pub(crate) fn routes(paused: bool) -> Router<App> {
     } else {
         routes
     };
-    routes.layer(DefaultBodyLimit::max(1024 * 1024))
+    routes
+        .layer(DefaultBodyLimit::max(1024 * 1024))
+        .merge(files::routes(paused))
 }

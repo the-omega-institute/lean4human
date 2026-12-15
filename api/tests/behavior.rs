@@ -363,6 +363,9 @@ async fn nyxid_discovery_describes_proxy_calls() {
     let access = &paths["/api/v1/research/access"]["get"];
     assert_eq!(access["operationId"], "getResearchAccess");
     assert_eq!(access["security"], json!([{"NyxIDProxy":[]}]));
+    assert_eq!(access["parameters"][0]["name"], "session");
+    assert_eq!(access["parameters"][0]["in"], "query");
+    assert_eq!(access["parameters"][0]["required"], true);
     assert!(paths.get("/api/v1/research/dispatch").is_none());
     assert_eq!(paths["/api/app"]["get"]["operationId"], "getAppConfig");
     assert_eq!(
@@ -886,6 +889,37 @@ async fn public_catalog_inscription_and_overview_require_the_first_landed_receip
 }
 
 #[tokio::test]
+async fn local_nyxid_is_limited_to_loopback_in_cluster_builds() {
+    let mut env = settings();
+    for (base, local) in [
+        ("http://localhost:13001", true),
+        ("http://127.0.0.1:13001", true),
+        ("http://localhost.example.org", false),
+        ("http://localhost@remote.test", false),
+        ("http://user@localhost", false),
+    ] {
+        for (name, suffix) in [
+            ("NYXID_BASE_URL", ""),
+            (
+                "NYXID_OAUTH_DISCOVERY_URL",
+                "/.well-known/openid-configuration",
+            ),
+            ("NYXID_JWT_ISSUER", ""),
+            ("NYXID_JWKS_URL", "/.well-known/jwks.json"),
+        ] {
+            env.insert(name.into(), format!("{base}{suffix}"));
+        }
+        env.insert("NYXID_JWT_AUDIENCE".into(), ORIGIN.into());
+        env.insert("NYXID_SERVICE_ID".into(), "dev".into());
+        assert_eq!(
+            Application::new(defaults(), &env).await.is_ok(),
+            local && cfg!(all(feature = "local-cluster", debug_assertions)),
+            "{base}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn account_links_follow_the_hosted_deployment_identity() {
     let mut env = Settings::from([
         ("NYXID_SERVICE_ID".into(), "custom".into()),
@@ -920,6 +954,18 @@ async fn account_links_follow_the_hosted_deployment_identity() {
         config(a).await["agentService"],
         json!({"id":"canonical","catalogSlug":"studio"})
     );
+    let mut separate = env.clone();
+    separate.insert("NYXID_CATALOG_JWT_AUDIENCE".into(), "".into());
+    assert!(Application::new(defaults(), &separate).await.is_err());
+    separate.insert("NYXID_CATALOG_JWT_AUDIENCE".into(), ORIGIN.into());
+    let a = Application::new(defaults(), &separate).await.unwrap();
+    assert_eq!(config(a).await["agentService"]["id"], "canonical");
+    separate.insert("NYXID_ADDITIONAL_SERVICE_IDS".into(), "canonical".into());
+    assert!(Application::new(defaults(), &separate).await.is_err());
+    separate.remove("NYXID_ADDITIONAL_SERVICE_IDS");
+    separate.remove("NYXID_CATALOG_SERVICE_ID");
+    separate.remove("NYXID_CATALOG_SLUG");
+    assert!(Application::new(defaults(), &separate).await.is_err());
     env.insert("NYXID_JWT_ISSUER".into(), "https://id.example".into());
     let a = Application::new(defaults(), &env).await.unwrap();
     assert!(config(a).await.get("agentService").is_none());
@@ -1155,8 +1201,8 @@ async fn prepare_research_fixture(app: &App) {
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
-async fn research_live_pushes_public_candidates_and_recovers_current_state() {
-    use crate::live::tests::frame;
+async fn research_snapshot_filters_candidates_and_recovers_current_state() {
+    use crate::live::research_snapshot;
     use mongodb::bson::{doc, oid::ObjectId, Document};
 
     let (env, db) = mongo_fixture().await;
@@ -1187,23 +1233,17 @@ async fn research_live_pushes_public_candidates_and_recovers_current_state() {
         .await
         .unwrap();
     prepare_research_fixture(&app).await;
-    let server = MockServer::start(router(app.clone()).await.unwrap()).await;
-    let path = "/api/v1/research/live";
-    let mut first = server.live(path).await;
-    let mut second = server.live(path).await;
-    let mut expected = json!({"type":"research", "presenceVersion":1, "papers":[{"id":id.to_hex(), "status":"pending"}],
+    let mut expected = json!({"type":"research", "papers":[{"id":id.to_hex(), "status":"pending"}],
         "discoveryDay":crate::identity::now() / 86_400,
         "revisions":[{"id":latest.to_hex(),"status":"changes-requested"}],
         "problems":[{"problemId":proof,"status":"unproved"}]});
-    assert_eq!(frame(&mut first).await, expected);
-    assert_eq!(frame(&mut second).await, expected);
-    first.close(None).await.unwrap();
+    assert_eq!(research_snapshot(&app).await.unwrap().0, expected);
     papers
         .update_one(doc! {"_id":id}, doc! {"$set":{"status":"adjudicating"}})
         .await
         .unwrap();
     expected["papers"][0]["status"] = json!("adjudicating");
-    assert_eq!(frame(&mut second).await, expected);
+    assert_eq!(research_snapshot(&app).await.unwrap().0, expected);
     papers
         .update_one(doc! {"_id":id}, doc! {"$set":{"status":"withdrawn"}})
         .await
@@ -1213,75 +1253,33 @@ async fn research_live_pushes_public_candidates_and_recovers_current_state() {
         {"id":ObjectId::from_bytes([255;12]).to_hex(),"status":"changes-requested"},
         {"id":latest.to_hex(),"status":"changes-requested"}
     ]);
-    assert_eq!(frame(&mut second).await, expected);
-    let mut reconnect = server.live(path).await;
-    assert_eq!(frame(&mut reconnect).await, expected);
-    reconnect.close(None).await.unwrap();
+    assert_eq!(research_snapshot(&app).await.unwrap().0, expected);
     // A malformed ID must not be forwarded or turn a read error into an empty list.
     papers
         .insert_one(doc! {"_id":"malformed", "status":"pending", "owner":"hidden"})
         .await
         .unwrap();
-    assert_eq!(frame(&mut second).await, json!({"type":"unavailable"}));
+    assert!(research_snapshot(&app).await.is_err());
     papers.delete_one(doc! {"_id":"malformed"}).await.unwrap();
-    assert_eq!(frame(&mut second).await, expected);
-    second.close(None).await.unwrap();
+    assert_eq!(research_snapshot(&app).await.unwrap().0, expected);
     db.drop().await.unwrap();
 }
 
 #[tokio::test]
-#[ignore = "requires TEST_MONGODB_URI and TEST_REDIS_URL"]
-async fn research_stream_registers_only_declared_sessions_across_replicas() {
-    use crate::live::tests::{frame, Client};
-    use crate::test_http::public_stats::enable_redis;
-    use futures_util::{SinkExt, StreamExt};
-    use tokio_tungstenite::tungstenite::Message;
-    const SUMMARY: &str = "/api/v1/research/presence";
-    async fn declare(socket: &mut Client, session: &str, state: &str) {
-        let message = json!({"type":"presence","session":session,"state":state,"family":"gpt"});
-        socket
-            .send(Message::Text(message.to_string().into()))
-            .await
-            .unwrap();
-        // The following ping crosses the same stream after the declaration.
-        socket
-            .send(Message::Ping(Default::default()))
-            .await
-            .unwrap();
-        let reply = tokio::time::timeout(std::time::Duration::from_secs(5), socket.next()).await;
-        assert!(matches!(reply, Ok(Some(Ok(Message::Pong(_))))));
-    }
-    let (mut env, db) = mongo_fixture().await;
-    enable_redis(&mut env);
-    let a = Application::new(defaults(), &env).await.unwrap();
-    let b = Application::new(defaults(), &env).await.unwrap();
-    let first = MockServer::start(router(a.clone()).await.unwrap()).await;
-    let second = MockServer::start(router(b.clone()).await.unwrap()).await;
-    let mut old = first.live("/api/v1/research/live").await;
-    let mut new = second.live("/api/v1/research/live").await;
-    for socket in [&mut old, &mut new] {
-        assert_eq!(frame(socket).await["presenceVersion"], 1);
-    }
-    let headers = HeaderMap::new();
-    let read = |app| expect(app, M::GET, SUMMARY, &headers, Value::Null, 200);
-    assert_eq!(read(&a).await["online"], 0);
-    let id = uuid::Uuid::new_v4().to_string();
-    declare(&mut old, &id, "waiting").await;
-    assert_eq!(read(&b).await["waiting"], 1);
-    declare(&mut old, &id, "working").await;
-    assert_eq!(read(&b).await["working"], 1);
-    declare(&mut new, &id, "waiting").await;
-    declare(&mut old, &id, "waiting").await;
-    old.close(None).await.unwrap();
-    declare(&mut new, &id, "working").await;
-    let sample = read(&a).await;
-    assert_eq!(
-        sample,
-        json!({"online":1,"waiting":0,"working":1,"families":[],
-        "observedAt":sample["observedAt"],"familiesObservedAt":sample["familiesObservedAt"]})
-    );
-    new.close(None).await.unwrap();
-    db.drop().await.unwrap();
+async fn anonymous_research_endpoint_requires_nyxid_login() {
+    let app = Application::new(defaults(), &Settings::new())
+        .await
+        .unwrap();
+    let body = expect(
+        &app,
+        M::GET,
+        "/api/v1/research/live",
+        &HeaderMap::new(),
+        Value::Null,
+        401,
+    )
+    .await;
+    assert!(body.to_string().contains("nyxid login"));
 }
 
 pub(crate) struct MockServer {
@@ -1345,11 +1343,12 @@ async fn private_research_contract(a: &App, b: &App, signed_user: impl Fn(&str) 
         receiver: &MockServer,
         subject: &str,
         headers: HeaderMap,
-    ) -> (Client, Value, String) {
+        session: &str,
+    ) -> (Client, Value) {
         let (status, h, body) = call(
             issuer,
             M::GET,
-            "/api/v1/research/access",
+            &format!("/api/v1/research/access?session={session}"),
             headers,
             Value::Null,
         )
@@ -1358,7 +1357,8 @@ async fn private_research_contract(a: &App, b: &App, signed_user: impl Fn(&str) 
         assert_eq!(h["cache-control"], "no-store");
         assert_eq!(body["subject"], subject);
         assert_eq!(body["serviceId"], "service");
-        assert_eq!(body["version"], 1);
+        assert_eq!(body["version"], 2);
+        assert_eq!(body["session"], session);
         assert_eq!(body["expiresIn"], 30);
         let ticket = body["ticket"].as_str().unwrap();
         let mut url = receiver.url.join("/api/v1/research/dispatch").unwrap();
@@ -1372,44 +1372,93 @@ async fn private_research_contract(a: &App, b: &App, signed_user: impl Fn(&str) 
         let mut client = connect_async(request()).await.unwrap().0;
         assert!(matches!(connect_async(request()).await,
             Err(WsError::Http(reply)) if reply.status() == StatusCode::UNAUTHORIZED));
-        let session = uuid::Uuid::new_v4().to_string();
-        send(
-            &mut client,
+        let subscribe = |version: u32, id: &str| {
             json!({
-                "type":"subscribe","version":1,"requestId":"s1","tasks":["discovery"],
-                "session":session,"family":"undisclosed"
-            }),
-        )
-        .await;
+                "type":"subscribe","version":version,"requestId":"s1","tasks":["discovery"],
+                "session":id,"family":"undisclosed"
+            })
+        };
+        send(&mut client, subscribe(1, session)).await;
+        assert_eq!(frame(&mut client).await["code"], "unsupported_version");
+        send(&mut client, subscribe(2, &uuid::Uuid::new_v4().to_string())).await;
+        assert_eq!(frame(&mut client).await["code"], "invalid_request");
+        send(&mut client, subscribe(2, session)).await;
         assert_eq!(
             frame(&mut client).await,
             json!({
-                "type":"ready","version":1,"requestId":"s1","tasks":["discovery"]
+                "type":"ready","version":2,"requestId":"s1","tasks":["discovery"],"session":session
             })
         );
         let offer = frame(&mut client).await;
-        assert_eq!(offer["type"], "offer");
-        assert_eq!(offer["delivery"]["candidate"]["task"], "discovery");
         assert!(!offer.to_string().contains(ticket));
-        (client, offer["delivery"].clone(), session)
+        if offer["type"] == "idle" {
+            assert_eq!(offer, json!({"type":"idle"}));
+        } else {
+            assert_eq!(offer["type"], "offer");
+            assert_eq!(offer["delivery"]["candidate"]["task"], "discovery");
+        }
+        (client, offer["delivery"].clone())
     }
 
     prepare_research_fixture(a).await;
     prepare_research_fixture(b).await;
     let first = MockServer::start(router(a.clone()).await.unwrap()).await;
     let second = MockServer::start(router(b.clone()).await.unwrap()).await;
-    let (mut old, alice, _) = open(a, &second, "alice", signed_user("alice")).await;
-    let (mut other, bob, _) = open(b, &first, "bob", signed_user("bob")).await;
+    let headers = HeaderMap::new();
+    let presence = |app| {
+        expect(
+            app,
+            M::GET,
+            "/api/v1/research/presence",
+            &headers,
+            Value::Null,
+            200,
+        )
+    };
+    for (path, bearer) in [
+        ("/api/v1/research/live", None),
+        ("/api/v1/research/dispatch", None),
+        ("/api/v1/research/dispatch", Some("Bearer invalid")),
+        (
+            "/api/v1/research/dispatch",
+            Some("Bearer 6570f408-4185-4e51-977a-6d702ee48b19"),
+        ),
+    ] {
+        let mut url = first.url.join(path).unwrap();
+        url.set_scheme("ws").unwrap();
+        let mut request = url.as_str().into_client_request().unwrap();
+        if let Some(value) = bearer {
+            request
+                .headers_mut()
+                .insert("authorization", value.parse().unwrap());
+        }
+        assert!(matches!(connect_async(request).await,
+            Err(WsError::Http(reply)) if reply.status() == StatusCode::UNAUTHORIZED));
+    }
+    assert_eq!(presence(b).await["online"], 0);
+    let session = uuid::Uuid::new_v4().to_string();
+    let (mut old, alice) = open(a, &second, "alice", signed_user("alice"), &session).await;
+    assert_eq!(presence(a).await["online"], 1);
+    let (mut other, bob) = open(b, &first, "bob", signed_user("bob"), &session).await;
+    assert!(alice["deliveryId"].is_string() && bob["deliveryId"].is_string());
     assert_ne!(alice["deliveryId"], bob["deliveryId"]);
+    let sibling_id = uuid::Uuid::new_v4().to_string();
+    let (mut sibling, idle) = open(b, &first, "alice", signed_user("alice"), &sibling_id).await;
+    assert!(
+        idle.is_null(),
+        "discovery is limited to one per account per day"
+    );
     let received = json!({
         "type":"received","requestId":"r1","deliveryId":alice["deliveryId"]
     });
     send(&mut other, received.clone()).await;
     assert_eq!(frame(&mut other).await["code"], "unknown_delivery");
+    send(&mut sibling, received.clone()).await;
+    assert_eq!(frame(&mut sibling).await["code"], "unknown_delivery");
     send(&mut old, received.clone()).await;
     let receipt = frame(&mut old).await;
     assert_eq!(receipt["delivery"]["state"], "received");
-    let (mut active, resumed, session) = open(b, &first, "alice", signed_user("alice")).await;
+    let (mut active, resumed) = open(b, &first, "alice", signed_user("alice"), &session).await;
     assert_eq!(resumed, receipt["delivery"]);
     send(
         &mut old,
@@ -1423,9 +1472,22 @@ async fn private_research_contract(a: &App, b: &App, signed_user: impl Fn(&str) 
     assert_eq!(frame(&mut active).await["delivery"], resumed);
     send(&mut other, json!({"type":"status","requestId":"q1"})).await;
     assert_eq!(frame(&mut other).await["delivery"], bob);
+    send(&mut sibling, json!({"type":"status","requestId":"q1"})).await;
+    let status = frame(&mut sibling).await;
+    assert_eq!(status["action"], "status");
+    assert!(status["delivery"].is_null());
+    // Each status reply follows the initial subscription on its actor. The old
+    // socket is fenced, and the two accounts may reuse the same session UUID.
+    let sample = presence(b).await;
+    assert_eq!(
+        sample,
+        json!({"online":3,"waiting":1,"working":2,"families":[],
+        "observedAt":sample["observedAt"],"familiesObservedAt":sample["familiesObservedAt"]})
+    );
+    sibling.close(None).await.unwrap();
     let subscribe = |request: &str, task: &str| {
         json!({
-            "type":"subscribe","requestId":request,"version":1,"session":session,
+            "type":"subscribe","requestId":request,"version":2,"session":session,
             "family":"undisclosed","tasks":[task]
         })
     };
@@ -1444,15 +1506,12 @@ async fn private_research_contract(a: &App, b: &App, signed_user: impl Fn(&str) 
         ]})
         .await
         .unwrap();
-    let mut public = first.live("/api/v1/research/live").await;
-    let mut public_frame = frame(&mut public).await;
-    if public_frame["papers"] == json!([]) {
-        public_frame = frame(&mut public).await;
-    }
+    let (before, seats) = crate::live::research_snapshot(a).await.unwrap();
     assert_eq!(
-        public_frame["papers"],
+        before["papers"],
         json!([{"id":round.to_hex(),"status":"pending"}])
     );
+    assert_eq!(seats, [(0, 2)]);
     send(
         &mut active,
         json!({"type":"skip","requestId":"skip1","deliveryId":alice["deliveryId"]}),
@@ -1476,12 +1535,9 @@ async fn private_research_contract(a: &App, b: &App, signed_user: impl Fn(&str) 
     assert_eq!(wake["delivery"]["candidate"]["id"], round.to_hex());
     let ticket = papers.find_one(doc! {"_id":round}).await.unwrap().unwrap();
     assert_eq!(ticket.get_array("tickets").unwrap().len(), 2);
-    assert!(tokio::time::timeout(
-        std::time::Duration::from_millis(150),
-        futures_util::StreamExt::next(&mut public)
-    )
-    .await
-    .is_err());
+    let (after, seats) = crate::live::research_snapshot(b).await.unwrap();
+    assert_eq!(after["papers"], before["papers"]);
+    assert_eq!(seats, [(0, 1)]);
     for (action, state) in [
         ("received", "received"),
         ("accept", "accepted"),
@@ -1498,7 +1554,6 @@ async fn private_research_contract(a: &App, b: &App, signed_user: impl Fn(&str) 
     assert_eq!(frame(&mut active).await["requestId"], "s3");
     assert_eq!(frame(&mut active).await, json!({"type":"idle"}));
     papers.delete_one(doc! {"_id":round}).await.unwrap();
-    public.close(None).await.unwrap();
     active.close(None).await.unwrap();
     other.close(None).await.unwrap();
 }
@@ -1578,6 +1633,7 @@ async fn proxy_contract(redis_url: Option<String>) {
         ("NYXID_ADDITIONAL_SERVICE_IDS", "admin-service"),
         ("NYXID_CATALOG_SERVICE_ID", "catalog-id"),
         ("NYXID_CATALOG_SLUG", "studio"),
+        ("NYXID_CATALOG_JWT_AUDIENCE", ORIGIN),
         ("NYXID_SERVICE_ID", "service"),
         ("NYXID_JWT_ISSUER", "https://id.example"),
         ("NYXID_JWKS_URL", "https://id.example/keys"),
@@ -1636,14 +1692,42 @@ async fn proxy_contract(redis_url: Option<String>) {
     let mut catalog = claims.clone();
     catalog["nyx_service_id"] = json!("catalog-id");
     catalog["jti"] = json!("catalog-first");
+    expect(&a, M::GET, "/api/v1/me", &make(&catalog), Value::Null, 401).await;
+    catalog["aud"] = json!(ORIGIN);
     let response = call(&a, M::GET, "/api/v1/me", make(&catalog), Value::Null).await;
     assert_eq!(
         response.2,
         json!({"subject":"alice","serviceId":"catalog-id"})
     );
     expect(&a, M::GET, "/api/v1/me", &make(&catalog), Value::Null, 401).await;
+    let me = "/api/v1/me";
+    let mut probe = catalog.clone();
+    probe["jti"] = json!("other-issuer");
+    probe["iss"] = json!("https://staging-api.nyxid.ai");
+    expect(&a, M::GET, me, &make(&probe), Value::Null, 401).await;
+    let mut times = Vec::new();
+    for batch in 0..8 {
+        let requests = [0, 1, 2, 3].map(|i| {
+            let mut unique = catalog.clone();
+            unique["jti"] = json!(format!("catalog-{batch}-{i}"));
+            make(&unique)
+        });
+        let start = std::time::Instant::now();
+        futures_util::future::join_all(
+            requests
+                .iter()
+                .map(|h| expect(&a, M::GET, me, h, Value::Null, 200)),
+        )
+        .await;
+        times.push(start.elapsed());
+    }
+    times.sort_unstable();
+    eprintln!("32 catalog requests in 8 batches of 4, P95 {:?}", times[7]);
+    assert!(times[7] < Duration::from_millis(250));
     let mut admin = catalog.clone();
     admin["nyx_service_id"] = json!("admin-service");
+    expect(&a, M::GET, "/api/v1/me", &make(&admin), Value::Null, 401).await;
+    admin["aud"] = json!("portal");
     let response = expect(&a, M::GET, "/api/v1/me", &make(&admin), Value::Null, 200).await;
     assert_eq!(response["serviceId"], "admin-service");
     expect(&a, M::GET, "/api/v1/me", &make(&admin), Value::Null, 401).await;
@@ -1664,7 +1748,7 @@ async fn proxy_contract(redis_url: Option<String>) {
         assert_eq!(*body, json!({"error":"invalid_identity"}));
     }
 
-    let access = "/api/v1/research/access";
+    let access = "/api/v1/research/access?session=13083c05-2a7b-4874-bf86-ad7dd5ed77ff";
     let identity = |subject: &str| {
         let mut user = claims.clone();
         user["sub"] = json!(subject);
@@ -1673,6 +1757,22 @@ async fn proxy_contract(redis_url: Option<String>) {
     };
     let mut service = identity("agent");
     service["sa"] = json!(true);
+    for invalid in [
+        "/api/v1/research/access",
+        "/api/v1/research/access?session=13083c05-2A7B-4874-BF86-AD7DD5ED77FF",
+        "/api/v1/research/access?session=13083c05-2a7b-3874-bf86-ad7dd5ed77ff",
+        "/api/v1/research/access?session=13083c05-2a7b-4874-bf86-ad7dd5ed77ff&session=another",
+    ] {
+        expect(
+            &a,
+            M::GET,
+            invalid,
+            &make(&identity("alice")),
+            Value::Null,
+            400,
+        )
+        .await;
+    }
     expect(&a, M::GET, access, &HeaderMap::new(), Value::Null, 401).await;
     expect(&a, M::GET, access, &make(&service), Value::Null, 403).await;
     if e.contains_key("REDIS_URL") {
@@ -2625,6 +2725,7 @@ async fn public_catalog_snapshots_refresh_by_window_and_apply_durable_votes_loca
     let fixture = |problem_id, subject, key, published_at| {
         doc! {
             "problemId": problem_id, "stage": "ready", "title": subject,
+            "publicEvidence": {"version": 1_i64, "status": "unproved"},
             "publishedAt": DateTime::from_millis(published_at),
             "subjects": [subject],
             "tags": [{"category":"subject", "key":key, "en":subject, "zh":subject}],
@@ -3314,6 +3415,7 @@ async fn hot_snapshot_growth_matches_full_rebuild() {
         let batch = (begin..rows.min(begin + 1000)).map(|i| {
             doc! {
                 "problemId": key(i), "stage": "ready", "title": "A published test proposition",
+                "publicEvidence": {"version": 1_i64, "status": "unproved"},
                 "subjects": ["Geometry"], "tags": [], "references": [],
                 "publishedAt": DateTime::from_millis(i as i64),
                 "repository": {"id": i.to_string(), "installationId": "77"},
@@ -3346,12 +3448,20 @@ async fn hot_snapshot_growth_matches_full_rebuild() {
         "collation":{"locale":"simple"}, "cursor":{}}, "verbosity":"executionStats"})
         .await
         .unwrap();
-    for stage in plan
-        .get_array("stages")
+    let stages = plan.get_array("stages").unwrap();
+    let stats = stages[0]
+        .as_document()
         .unwrap()
-        .iter()
-        .filter_map(|s| s.as_document())
-    {
+        .get_document("$cursor")
+        .unwrap()
+        .get_document("executionStats")
+        .unwrap();
+    let read = stats.get_i32("totalDocsExamined").unwrap();
+    assert!(
+        read <= 20,
+        "full board read {read} catalog documents for 20 open slots"
+    );
+    for stage in stages.iter().filter_map(|s| s.as_document()) {
         if let Ok(join) = stage.get_document("$lookup") {
             // Full rebuilds may fetch display data for the winners, but no
             // per-topic subquery should run once for every open problem.
@@ -3397,7 +3507,7 @@ async fn hot_snapshot_growth_matches_full_rebuild() {
         "{}",
         json!({"rows":rows,"samples":samples,"concurrent":1,"unit":"microseconds",
         "quantiles":["p50","p95","p99"],"full":quantiles(&mut full_times),"sparse":quantiles(&mut point_times),
-        "initialBytes":initial_bytes,"finalBytes":previous.len()})
+        "recentDocsExamined":read,"initialBytes":initial_bytes,"finalBytes":previous.len()})
     );
 }
 

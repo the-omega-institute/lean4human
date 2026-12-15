@@ -356,7 +356,7 @@ impl Reference {
         self.role.as_ref().and_then(Option::as_deref)
     }
 
-    // verus-boundary 60506894d82586eb94c68dd89fe62f3f95b1ba15e6e9d541966bf9eb4668315c Projects citation and locator translations into the public reference response for the requested locale.
+    // verus-boundary 13752e7b3a705fce249c13076e2c93f56e6fb74b185358eb74a1027993451766 Projects readable_plain translations and work_sources::identity from the source URL into the localized reference response.
     pub(crate) fn localized(&self, locale: &str) -> problems::Reference {
         let translations =
             || display_locales(locale).filter_map(|code| self.translations.get(code));
@@ -365,12 +365,19 @@ impl Reference {
                 .map(|text| text.citation.as_str())
                 .chain([self.citation.as_str()])
                 .find_map(readable_plain)
-                .unwrap_or(if locale == "zh" {
-                    "参考文献"
-                } else {
-                    "Reference"
+                .map(str::to_owned)
+                .or_else(|| {
+                    let id = crate::papers::work_sources::identity(self.url.as_deref()?, false)?;
+                    readable_plain(&id).map(str::to_owned)
                 })
-                .to_owned(),
+                .unwrap_or_else(|| {
+                    if locale == "zh" {
+                        "参考文献"
+                    } else {
+                        "Reference"
+                    }
+                    .to_owned()
+                }),
             locator: translations()
                 .map(|text| text.locator.as_str())
                 .chain(self.locator.as_deref())
@@ -387,9 +394,10 @@ impl Reference {
     }
 }
 
-// verus-boundary d51af77bcd75db9e95f1e0c483c655eb196c7d7db8225e7a0c620b2fc8238cf6 Projects stored references into API records using first_literature_role, replace_open_date, visible_claim and the catalog label selector.
+// verus-boundary 5e4dd7893c880ba303c9bcc9155ed5bacac1b75d8f172001cc0e33ae6e3a1285 Projects stored references into API records using first_literature_role, replace_open_date, visible_claim and the catalog label selector.
 pub(crate) fn literature(
     references: &[Reference],
+    original_authors: &[String],
     locale: &str,
     verified_sha: Option<&str>,
 ) -> problems::Literature {
@@ -443,6 +451,7 @@ pub(crate) fn literature(
     }
     let mut literature = problems::Literature {
         roles,
+        original_authors: original_authors.to_vec(),
         open_as_of: open_as_of.map(str::to_owned),
         contribution,
         origin,
@@ -2463,12 +2472,39 @@ async fn resume_same_review(
     Ok(provision(a, id, row).await?)
 }
 
-// verus-boundary 4f77e9d766917c2c004522474ae416cd9b3c2a100d41bb1622fe2212ba6d2f0d Authorizes explicit publication recovery, including lost generation events, against the current MongoDB record.
-async fn recover(State(a): State<App>, h: HeaderMap, Path(id): Path<String>) -> Result<Response> {
-    auth::publisher(&a, &h, Method::POST, &permissions::PUBLISH_PROBLEMS).await?;
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RecoveryQuery {
+    confirmed_no_creation: Option<String>,
+}
+
+// verus-boundary e7eeaf883550e441d7add3ac2faba9c5b191bec9c64883345470a3419b7c926f Authorizes explicit publication recovery, including lost generation events, against the current MongoDB record.
+async fn recover(
+    State(a): State<App>,
+    h: HeaderMap,
+    Path(id): Path<String>,
+    Query(query): Query<RecoveryQuery>,
+) -> Result<Response> {
+    let (_, role) =
+        auth::publisher_with_role(&a, &h, Method::POST, &permissions::PUBLISH_PROBLEMS).await?;
     let id = parse_id(&id)?;
     let row = load(&a, id).await?;
     ensure_not_deleted(&row)?;
+    if let Some(lookup) = query.confirmed_no_creation {
+        if !crate::publication_policy::confirm_absent_creation(
+            role.as_deref() == Some("admin"),
+            !lookup.is_empty(),
+        ) {
+            return Err(DENIED);
+        }
+        match a.problem_provisioner.resume_absent(id, &lookup).await {
+            Ok(_) => return Ok(view(load(&a, id).await?)?.into_response()),
+            Err(provisioning::ResumeError::Changed | provisioning::ResumeError::NotPublished) => {
+                return Err(REVISION_CONFLICT)
+            }
+            Err(provisioning::ResumeError::Database) => return Err(BAD_DATA),
+        }
+    }
     if let Ok(input) = row.get_document("problemInput") {
         return match a
             .problem_provisioner
@@ -2536,6 +2572,26 @@ async fn provision(a: &App, id: ObjectId, last_saved: Document) -> Result<Respon
 #[cfg(test)]
 mod evidence_tests {
     use super::*;
+    #[test]
+    fn original_authors_do_not_invent_a_proposal_or_replace_a_reference() {
+        let mut row = doc! {"targetRegistration": {"authors": ["Tong Niu", "B. Lee"]}};
+        let read = |row: &Document| json!(problems::projected_literature(row, "zh", None).unwrap());
+        assert_eq!(read(&row)["originalAuthors"], json!(["Tong Niu", "B. Lee"]));
+        assert!(read(&row).get("origin").is_none());
+        row.insert(
+            "references",
+            vec![doc! {"citation":"source", "origin":{"sourceYear":2026}}],
+        );
+        let public = read(&row);
+        assert_eq!(public["origin"]["sourceYear"], 2026);
+        assert_eq!(public["origin"]["referenceIndex"], 0);
+        assert_eq!(public["originalAuthors"][0], "Tong Niu");
+        row.insert("targetRegistration", doc! {"authors":["A", "$x$"]});
+        assert!(read(&row).get("originalAuthors").is_none());
+        row.remove("targetRegistration");
+        assert!(read(&row).get("originalAuthors").is_none());
+    }
+
     const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
     #[test]
     fn formula_permissions_use_the_entire_field_path() {
@@ -2641,7 +2697,7 @@ mod evidence_tests {
         let moved = checked(json!([other, basis]), &saved).unwrap();
         for locale in ["en", "zh"] {
             assert_eq!(
-                json!(literature(&moved, locale, None))["origin"],
+                json!(literature(&moved, &[], locale, None))["origin"],
                 json!({"proposers":["A. Author","B. Author"],"year":1957,"referenceIndex":1})
             );
         }
@@ -2653,7 +2709,7 @@ mod evidence_tests {
             let mut replaced = basis.clone();
             replaced[field] = json!(value);
             let changed = checked(json!([replaced]), &saved).unwrap();
-            assert!(json!(literature(&changed, "en", None))
+            assert!(json!(literature(&changed, &[], "en", None))
                 .get("origin")
                 .is_none());
         }
@@ -2686,7 +2742,10 @@ mod evidence_tests {
             ),
         ] {
             let refs = checked(json!([reference(partial)]), &[]).unwrap();
-            assert_eq!(json!(literature(&refs, "en", None))["origin"], expected);
+            assert_eq!(
+                json!(literature(&refs, &[], "en", None))["origin"],
+                expected
+            );
         }
         for origin in [
             json!({}),
@@ -2714,11 +2773,11 @@ mod evidence_tests {
         let input = json!([{"citation":"Survey","locator":"Thm. 3","role":"open-as-of","asOf":"2024-02-29",
             "contribution":{"kind":"open-resolution","proofSha":SHA,"explanation":{"en":"Same assumptions","zh":"假设一致"}}}]);
         let refs = checked(input.clone(), &[]).unwrap();
-        let record = literature(&refs, "zh", Some(SHA));
+        let record = literature(&refs, &[], "zh", Some(SHA));
         assert_eq!(record.open_as_of.as_deref(), Some("2024-02-29"));
         assert_eq!(record.contribution.unwrap().explanation, "假设一致");
-        assert!(literature(&refs, "en", None).contribution.is_none());
-        assert!(literature(&refs, "zh", Some("another"))
+        assert!(literature(&refs, &[], "en", None).contribution.is_none());
+        assert!(literature(&refs, &[], "zh", Some("another"))
             .contribution
             .is_none());
         for (field, value) in [
@@ -2765,7 +2824,7 @@ mod evidence_tests {
         assert_eq!(incoming[0].role(), None);
         assert_eq!(incoming[1].role(), Some("written-proof"));
         assert_eq!(
-            literature(&incoming, "en", Some(SHA))
+            literature(&incoming, &[], "en", Some(SHA))
                 .contribution
                 .unwrap()
                 .reference_index,

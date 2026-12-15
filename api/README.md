@@ -56,6 +56,8 @@ Have the NyxID catalog publisher register the deployment’s HTTPS origin as the
 
 Set the API environment variables `NYXID_CATALOG_SLUG` and `NYXID_CATALOG_SERVICE_ID` to the published slug and canonical catalog ID. Keep the existing custom connection’s `NYXID_SERVICE_ID`. A catalog-only deployment can set it to the same catalog ID. After restart, `GET /api/app` exposes `agentService.catalogSlug` and a user signed in with hosted NyxID can start setup from Account. The API checks the current subject and personal connections before directing the browser to NyxID. Verify the entire path with an ordinary account. The user grants their own connection UUID to their key. Calling `/api/v1/me` through that connection should return the catalog ID in `serviceId`. The API checks the signature, audience and replay state for each trusted ID.
 
+Lean4Human uses local NyxID for local development and production NyxID for both staging and production. See [NyxID environments](../docs/deployment.md#nyxid-environments) for the matching connections. When the production catalog signs for the site origin and existing services use a platform hostname, keep `NYXID_JWT_AUDIENCE` and set `NYXID_CATALOG_JWT_AUDIENCE` for the catalog. This override requires a catalog ID distinct from the primary and additional service IDs. All services use the deployment’s issuer and keys. Verify the subject and service ID through both the catalog and existing connections. To roll back, remove the new catalog settings together.
+
 ## Configure and verify the API
 
 Use Bash, curl and jq on your machine. Set `APP_SPEC` to the release artifact's `app.json` file and `CD_APP_PATH` to the application path shown in the workflow Summary. Organization paths include `?org_id=…`. Keep `APP_URL`, `SERVICE_ID` and `SERVICE_SLUG` from registration. Use the discovery document of the NyxID instance that owns the connection. The following example uses the official instance.
@@ -128,6 +130,8 @@ The API creates a GitHub App client from `GITHUB_APP_ID`, `GITHUB_APP_INSTALLATI
 Set `L4H_PUBLISHER_ORG_ID` to the NyxID organization whose current admins can publish. This value is the NyxID organization ID. The GitHub App ID and its installation ID identify the App and its installation on the GitHub organization `lean4human`. Account linking uses `GITHUB_APP_CLIENT_ID` and `GITHUB_APP_CLIENT_SECRET` for user authorization. [GitHub account linking](oauth.md#link-a-github-account)
 
 `POST /api/v1/admin/problems/{id}/publish` freezes the saved revision, assigns the permanent number, and starts provisioning. Repeating the same draft ID and revision reads the numbered record. `POST /api/v1/admin/problems/{id}/recover` retries from the saved checkpoint using the same BSON ObjectId and number. After an ambiguous GitHub response, the service checks the repository identity and matches the GitHub description to the saved creation identifier. If GitHub supplies a template ID, it must also match the pin. If GitHub returns 404, the service keeps the intent and reports `creation_unconfirmed`. Recovery checks the same name again. Check the remote outcome when an interruption may have occurred between saving the intent and sending the request.
+
+After independently verifying that the original generation ended without creating a repository, an organization administrator with publishing permission can add `?confirmedNoCreation=<requestId>` to recovery. Use the latest 404 `creation_unconfirmed` lookup request ID. Timeouts, missing audit events or lookup failures alone are insufficient. A stale confirmation returns 409. The service checks the repository again. It verifies any existing repository against the original marker and tree. If absent, only the replica winning the conditional write can retry with the original marker and the same template at its current pin. An ambiguous write retains its own failure. Ordinary recovery still reconciles by name.
 
 The NyxID discovery document lists the publisher operations. The connection uses a fresh signed identity assertion on each call and injects a short-lived `X-NyxID-Delegation-Token` with `account:read`. The portal checks the token against `/api/v1/users/me/authorization` and `/api/v1/orgs/{id}/authorization` for the active signed subject and its current organization role. If the delegation header is absent, a forwarded NyxID bearer can establish the same role after `/oauth/userinfo` confirms the subject. Browser mutations require the session and same origin. Omit `X-Chrono-Expected-Subject` on proxy calls.
 
@@ -227,14 +231,13 @@ The API exports OpenTelemetry metrics and traces over OTLP. It reads only the st
 | --- | --- | --- |
 | Histogram, s | `http.server.request.duration` | `http.route` (the Axum route template, or `unmatched`), `http.request.method`, `http.response.status_code` |
 | Up-down counter | `http.server.active_requests` | `http.request.method` |
-| Histogram, s | `lean4human.operation.duration` | `lean4human.operation`, `lean4human.outcome`, from `logging::operation_timing` |
+| Gauge | `lean4human.http.handlers.used` | Occupied handler slots per replica, with `lean4human.capacity` as the limit |
+| Counter | `lean4human.http.handlers.rejected` | Requests rejected with `origin_busy` when no handler was available |
 | Histogram, s | `db.client.operation.duration` | `db.system.name` (`mongodb` or `redis`), `db.operation.name`, `db.collection.name` for MongoDB, `error.type` |
-| Histogram, s | `http.client.request.duration` | GitHub installation requests: `http.request.method`, `http.response.status_code`, `server.address`, `lean4human.github.operation`, `error.type` |
-| Gauge | `lean4human.websocket.active_connections` | none |
-| Gauge | `lean4human.paper_dispatch.queue.depth` | none; nonzero only on the replica that owns dispatch |
-| Gauge | `lean4human.github.rate_limit.remaining` | `github.rate_limit.resource` |
 
-Every duration histogram uses the same fixed buckets from 5 ms to 10 s. With traces enabled, each request gets one server span named `METHOD route`, and Redis commands and GitHub requests get child spans. The span's `trace_id` field also appears on that request's stdout log lines. Outbound requests carry no `traceparent`, because they go to third parties.
+For a 503 on `/api/v1/paper-works`, the request duration histogram also includes `error.type`. The only values are `origin_busy`, `database_unavailable`, `invalid_paper_record`, `catalog_data_unavailable` and `other_503`. A gateway error before the API receives a request will have no corresponding API sample.
+
+Every duration histogram uses the same fixed buckets from 5 ms to 10 s. With traces enabled, each request gets one server span named `METHOD route`, and instrumented Redis commands get child spans. The span's `trace_id` field also appears on that request's stdout log lines. Outbound requests carry no `traceparent`, because they go to third parties.
 
 Logs are not exported over OTLP, and `OTEL_LOGS_EXPORTER` is ignored. Every log event is written to stdout as one JSON line. A deployment may collect stdout from every container on the cluster, so treat log lines as readable by its operators: never log tokens, keys, credentials or user content.
 

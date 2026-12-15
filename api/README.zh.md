@@ -58,6 +58,8 @@ console.log(response.status, result.id, result.identity_propagation_mode, result
 
 在 API 服务的环境配置中设置 `NYXID_CATALOG_SLUG` 和 `NYXID_CATALOG_SERVICE_ID`，分别填写已发布条目的 slug 和规范 ID。已有自定义连接继续使用原 `NYXID_SERVICE_ID`。仅使用目录的新部署可将它填为同一个目录 ID。API 为每个受信任 ID 核对签名、受众和断言重放。重启后，`GET /api/app` 返回 `agentService.catalogSlug`，用官方 NyxID 登录的用户可从「账户」主动接入。API 核对当前主体和个人连接，再引导用户前往 NyxID。用普通账号从该入口验证完整流程。新用户的个人连接 UUID 用于授权自己的 Key。通过该连接访问 `/api/v1/me`，返回的 `serviceId` 应为目录 ID。
 
+Lean4Human 本地使用本地 NyxID，预发布和生产都使用正式 NyxID。[环境选择](../docs/deployment.zh.md#nyxid-环境选择)列出各站点对应的连接。如果生产目录签名使用站点域名，而旧连接使用平台域名，保留 `NYXID_JWT_AUDIENCE`，只为目录设置 `NYXID_CATALOG_JWT_AUDIENCE`。此时目录 ID 必须与主服务和附加服务 ID 分开。各服务共用本站的签发方和公钥。分别回读目录和原连接的主体、服务 ID。回退时一并撤销新增的目录设置。
+
 ## 配置 API 并验证调用
 
 以下命令在本机的 Bash 中执行，需要 curl 和 jq。使用服务连接所属 NyxID 实例的公开 OIDC 文档。官方实例的文档位于 `https://api.nyxid.ai/.well-known/openid-configuration`。将 `APP_SPEC` 设为本次发布工件中 `app.json` 的路径，`CD_APP_PATH` 设为运行 Summary 中的应用操作路径，组织路径须保留 `?org_id=…`。先把上一步的应用根地址、连接 ID 和 slug 分别赋给 `APP_URL`、`SERVICE_ID` 和 `SERVICE_SLUG`。
@@ -130,6 +132,8 @@ API 通过 `GITHUB_APP_ID`、`GITHUB_APP_INSTALLATION_ID` 和多行 PEM 密钥 `
 将 `L4H_PUBLISHER_ORG_ID` 设置为可发布命题的 NyxID 组织 ID。GitHub App ID 和安装 ID 对应 App 及其在 GitHub 组织 `lean4human` 的安装。账户绑定使用 `GITHUB_APP_CLIENT_ID` 和 `GITHUB_APP_CLIENT_SECRET` 完成用户授权。[绑定 GitHub 账户](oauth.zh.md#绑定-github-账户)
 
 `POST /api/v1/admin/problems/{id}/publish` 冻结已保存的草稿版本，分配永久题号并启动建仓。重复发送同一草稿 ID 和版本会返回已编号记录。`POST /api/v1/admin/problems/{id}/recover` 使用原 BSON ObjectId 和题号从已保存的步骤继续。建仓响应不明时，服务核对仓库身份和简介中的创建标识。GitHub 返回模板 ID 时，该值也须与已固定的模板 ID 一致。GitHub 返回 404 时，服务保留建仓意图并报告 `creation_unconfirmed`。恢复时会再次核对同一仓库。若服务可能在记录意图后、发送请求前退出，处置前需先核实远端结果。
+
+只有在独立核实原生成请求已经结束且未创建仓库后，拥有发布权限的组织管理员才可在原恢复请求中附带 `?confirmedNoCreation=<requestId>`，值取自最近一次原仓读取返回的 `creation_unconfirmed` 404。这个参数声明管理员已核实原写入结局。仅凭读仓 404、超时或未查到事件不能作此声明。旧记录不匹配返回 409。服务再次读取同名仓，已有仓按原创建标识和根树核验，仍缺仓时仅条件写成功的副本可用原标识从同一模板的当前固定版本生成。补建响应不明时保留新的失败记录，普通恢复继续只查原仓。
 
 NyxID 发现文档列出发布管理操作。连接为每次调用注入新签名断言和带 `account:read` 的短期 `X-NyxID-Delegation-Token`。门户通过 `/api/v1/users/me/authorization` 和 `/api/v1/orgs/{id}/authorization` 核对签名主体的活跃账号和当前组织角色。无委托头时，门户也可用 NyxID 转发的 bearer，经 `/oauth/userinfo` 核对主体后查询当前角色。浏览器写请求需登录并校验同源。代理调用省略 `X-Chrono-Expected-Subject`。
 
@@ -205,14 +209,11 @@ API 通过 OTLP 导出 OpenTelemetry 指标和链路。配置只读取标准环�
 | --- | --- | --- |
 | 直方图，秒 | `http.server.request.duration` | `http.route`（Axum 路由模板，未匹配为 `unmatched`）、`http.request.method`、`http.response.status_code` |
 | 增减计数器 | `http.server.active_requests` | `http.request.method` |
-| 直方图，秒 | `lean4human.operation.duration` | `lean4human.operation`、`lean4human.outcome`，来自 `logging::operation_timing` |
+| 仪表 | `lean4human.http.handlers.used` | 单副本已占用的处理槽位，`lean4human.capacity` 表示上限 |
+| 计数器 | `lean4human.http.handlers.rejected` | 因无可用槽位返回 `origin_busy` 的请求数 |
 | 直方图，秒 | `db.client.operation.duration` | `db.system.name`（`mongodb` 或 `redis`）、`db.operation.name`、MongoDB 的 `db.collection.name`、`error.type` |
-| 直方图，秒 | `http.client.request.duration` | GitHub 安装凭据请求：`http.request.method`、`http.response.status_code`、`server.address`、`lean4human.github.operation`、`error.type` |
-| 仪表 | `lean4human.websocket.active_connections` | 无 |
-| 仪表 | `lean4human.paper_dispatch.queue.depth` | 无；只有负责分发的副本上非零 |
-| 仪表 | `lean4human.github.rate_limit.remaining` | `github.rate_limit.resource` |
 
-所有时长直方图使用相同的固定分桶，从 5 毫秒到 10 秒。启用链路后，每个请求有一个名为 `方法 路由` 的服务端 span，Redis 命令和 GitHub 请求有子 span。该请求的 stdout 日志行也带上 span 的 `trace_id` 字段。对外请求不附带 `traceparent`，因为对方是第三方。
+所有时长直方图使用相同的固定分桶，从 5 毫秒到 10 秒。启用链路后，每个请求有一个名为 `方法 路由` 的服务端 span，已接入的 Redis 命令有子 span。该请求的 stdout 日志行也带上 span 的 `trace_id` 字段。对外请求不附带 `traceparent`，因为对方是第三方。
 
 日志不经 OTLP 导出，`OTEL_LOGS_EXPORTER` 会被忽略。每条日志事件以一行 JSON 写入 stdout。部署方可能收集集群内所有容器的 stdout，因此要把日志行视为平台运维人员可读：切勿记录令牌、密钥、凭据或用户内容。
 

@@ -9,7 +9,7 @@ use axum::{
     response::Response,
 };
 use opentelemetry::{
-    metrics::{Histogram, Meter, MeterProvider as _, ObservableGauge, UpDownCounter},
+    metrics::{Counter, Histogram, Meter, ObservableGauge, UpDownCounter},
     trace::{TraceContextExt as _, TracerProvider as _},
     KeyValue,
 };
@@ -18,7 +18,7 @@ use opentelemetry_sdk::{metrics::SdkMeterProvider, trace::SdkTracerProvider};
 use std::{
     collections::HashMap,
     sync::{
-        atomic::{AtomicBool, AtomicI64, Ordering},
+        atomic::{AtomicBool, Ordering},
         Arc, Mutex, OnceLock,
     },
     time::{Duration, Instant},
@@ -41,12 +41,6 @@ const MAX_INFLIGHT_COMMANDS: usize = 4096;
 static TRACES: AtomicBool = AtomicBool::new(false);
 static METRICS: AtomicBool = AtomicBool::new(false);
 static INSTRUMENTS: OnceLock<Instruments> = OnceLock::new();
-static GAUGES: Gauges = Gauges {
-    websocket: OnceLock::new(),
-    dispatch_queue: AtomicI64::new(0),
-    rate_limit: Mutex::new(Vec::new()),
-};
-
 /// Which signals export over OTLP. Logs are never one of them: `OTEL_LOGS_EXPORTER` is ignored.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Signals {
@@ -150,14 +144,12 @@ impl Telemetry {
 
     /// Starts the signals selected by the environment and adds their tracing layers to Summer.
     /// Call once, before the Summer application is built.
-    // verus-boundary 07673047bc5944f50b8fba5d167a5d3123c3ef67e385724cff1be610f81e2c11 Installs the built providers as the global meter provider and as Summer tracing layers.
+    // verus-boundary cbe12b83eecb9d6328b1d77b77ea1ceab24ab89fb62067d6c9d10209634c32bb Installs the built providers as the global meter provider and as Summer tracing layers.
     pub(crate) fn start(env: &crate::Settings, portal: &mut summer::app::AppBuilder) -> Self {
         let telemetry = Self::build(Signals::from_env(env), &Export::Environment);
         if let Some(provider) = &telemetry.metrics {
             opentelemetry::global::set_meter_provider(provider.clone());
             METRICS.store(true, Ordering::Relaxed);
-            let instruments = instruments();
-            *instruments.gauges.lock().unwrap() = observe_gauges(&provider.meter(SCOPE));
         }
         if let Some(provider) = &telemetry.traces {
             TRACES.store(true, Ordering::Relaxed);
@@ -174,28 +166,59 @@ impl Telemetry {
         self.shutdown_within(SHUTDOWN_BUDGET).await;
     }
 
-    // verus-boundary 3e2234cce3590c5f67986ca2e7e73bda5513e8a2fdfe98e8afa1747e7e6ca7a3 Runs the blocking SDK shutdown of each provider on a dedicated thread and stops waiting after the budget.
+    // verus-boundary 4ee9f0de22780c148b6ab440ea6ca6710b3af985b3b573991eeb02b72b583bd3 Runs the blocking SDK shutdown of each provider on a dedicated thread and stops waiting after the budget.
     async fn shutdown_within(self, budget: Duration) {
         if self.metrics.is_none() && self.traces.is_none() {
             return;
         }
-        // A plain thread, not Tokio's blocking pool: the runtime waits for blocking tasks when it
-        // stops, but not for this thread, so an export stuck past the budget never delays exit.
-        let (done, stopped) = tokio::sync::oneshot::channel();
-        let spawned = std::thread::Builder::new()
-            .name("telemetry-shutdown".into())
-            .spawn(move || {
-                if let Some(provider) = self.traces {
-                    let _ = provider.shutdown_with_timeout(budget);
+        // Start both flushes before waiting. One stalled signal must not consume
+        // the other signal's last chance to export. The runtime waits for Tokio
+        // blocking tasks at exit, so use detached threads under one deadline.
+        let deadline = tokio::time::Instant::now() + budget;
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let expected = usize::from(self.traces.is_some()) + usize::from(self.metrics.is_some());
+        if let Some(provider) = self.traces {
+            let done = tx.clone();
+            if std::thread::Builder::new()
+                .name("trace-shutdown".into())
+                .spawn(move || {
+                    let _ = done.send(provider.shutdown_with_timeout(budget).is_ok());
+                })
+                .is_err()
+            {
+                tracing::warn!(event = "trace_shutdown_start_failed");
+            }
+        }
+        if let Some(provider) = self.metrics {
+            let done = tx.clone();
+            if std::thread::Builder::new()
+                .name("metric-shutdown".into())
+                .spawn(move || {
+                    let _ = done.send(provider.shutdown_with_timeout(budget).is_ok());
+                })
+                .is_err()
+            {
+                tracing::warn!(event = "metric_shutdown_start_failed");
+            }
+        }
+        drop(tx);
+        let mut completed = 0;
+        while completed < expected {
+            let ok = match tokio::time::timeout_at(deadline, rx.recv()).await {
+                Ok(Some(ok)) => ok,
+                Ok(None) => {
+                    tracing::warn!(event = "telemetry_shutdown_incomplete");
+                    break;
                 }
-                if let Some(provider) = self.metrics {
-                    // The SDK ignores this timeout for metrics, so the wait below is the bound.
-                    let _ = provider.shutdown_with_timeout(budget);
+                Err(_) => {
+                    tracing::warn!(event = "telemetry_shutdown_timed_out");
+                    break;
                 }
-                let _ = done.send(());
-            });
-        if spawned.is_err() || tokio::time::timeout(budget, stopped).await.is_err() {
-            tracing::warn!(event = "telemetry_shutdown_timed_out");
+            };
+            completed += 1;
+            if !ok {
+                tracing::warn!(event = "telemetry_shutdown_failed");
+            }
         }
     }
 }
@@ -229,14 +252,11 @@ pub(crate) fn traces_enabled() -> bool {
 pub(crate) struct Instruments {
     http_duration: Histogram<f64>,
     http_active: UpDownCounter<i64>,
-    operation_duration: Histogram<f64>,
     db_duration: Histogram<f64>,
-    github_duration: Histogram<f64>,
-    gauges: Mutex<Vec<ObservableGauge<i64>>>,
 }
 
 impl Instruments {
-    // verus-boundary da453ac0172c437397b78ec4549338245b8bf96c3eed12ddd3eb6c23e387dcb8 Creates the OpenTelemetry instruments on the supplied meter.
+    // verus-boundary 81ee1e8d87c478557b2b07432194707b6bf2cfe3b72b2c33df6d9871dbd0bdf7 Creates the OpenTelemetry instruments on the supplied meter.
     pub(crate) fn new(meter: &Meter) -> Self {
         let histogram = |name: &'static str, description: &'static str| {
             meter
@@ -256,19 +276,10 @@ impl Instruments {
                 .with_unit("{request}")
                 .with_description("Number of active HTTP server requests.")
                 .build(),
-            operation_duration: histogram(
-                "lean4human.operation.duration",
-                "Duration of named internal operations.",
-            ),
             db_duration: histogram(
                 "db.client.operation.duration",
                 "Duration of database client operations.",
             ),
-            github_duration: histogram(
-                "http.client.request.duration",
-                "Duration of outbound GitHub API requests.",
-            ),
-            gauges: Mutex::new(Vec::new()),
         }
     }
 }
@@ -278,64 +289,31 @@ fn instruments() -> &'static Instruments {
     INSTRUMENTS.get_or_init(|| Instruments::new(&opentelemetry::global::meter(SCOPE)))
 }
 
-struct Gauges {
-    websocket: OnceLock<(Arc<tokio::sync::Semaphore>, usize)>,
-    dispatch_queue: AtomicI64,
-    rate_limit: Mutex<Vec<(String, i64)>>,
+/// Handler slots exclude health checks and requests waiting for admission.
+pub(crate) struct Admission {
+    _used: ObservableGauge<i64>,
+    pub(crate) rejected: Counter<u64>,
 }
 
-// verus-boundary 924206ea3ee36483e7ce42d9f9508b162e508687eea41de36c97456729caff89 Registers OpenTelemetry gauge callbacks that read the shared WebSocket, dispatch and GitHub quota values.
-fn observe_gauges(meter: &Meter) -> Vec<ObservableGauge<i64>> {
-    vec![
-        meter
-            .i64_observable_gauge("lean4human.websocket.active_connections")
-            .with_unit("{connection}")
-            .with_description("Open live WebSocket connections on this replica.")
-            .with_callback(|observer| {
-                if let Some((slots, total)) = GAUGES.websocket.get() {
-                    let open = total.saturating_sub(slots.available_permits());
-                    observer.observe(open as i64, &[]);
-                }
-            })
-            .build(),
-        meter
-            .i64_observable_gauge("lean4human.paper_dispatch.queue.depth")
-            .with_unit("{account}")
-            .with_description("Accounts waiting for a paper dispatch worker on this replica.")
-            .with_callback(|observer| {
-                observer.observe(GAUGES.dispatch_queue.load(Ordering::Relaxed), &[]);
-            })
-            .build(),
-        meter
-            .i64_observable_gauge("lean4human.github.rate_limit.remaining")
+impl Admission {
+    // verus-boundary 5c367dadd1263161d320d9a5836e6705d54ac8a0c6a457289baeef0cf0338491 Observes the HTTP semaphore and records rejected admissions.
+    pub(crate) fn new(meter: &Meter, slots: Arc<tokio::sync::Semaphore>, capacity: usize) -> Self {
+        let _used = meter
+            .i64_observable_gauge("lean4human.http.handlers.used")
             .with_unit("{request}")
-            .with_description("Latest GitHub API quota remaining for the installation credential.")
-            .with_callback(|observer| {
-                for (resource, remaining) in GAUGES.rate_limit.lock().unwrap().iter() {
-                    observer.observe(
-                        *remaining,
-                        &[KeyValue::new(
-                            "github.rate_limit.resource",
-                            resource.clone(),
-                        )],
-                    );
-                }
+            .with_callback(move |observer| {
+                observer.observe(
+                    capacity.saturating_sub(slots.available_permits()) as i64,
+                    &[KeyValue::new("lean4human.capacity", capacity as i64)],
+                );
             })
-            .build(),
-    ]
-}
-
-/// Lets the WebSocket gauge read open connections from the shared connection semaphore.
-// verus-boundary 11414a4c7023cc1a68d166ebbe883ff280e046b602ee5008272ecb0a023ad03f Stores the live connection semaphore and its capacity for the gauge callback.
-pub(crate) fn watch_websockets(slots: Arc<tokio::sync::Semaphore>, total: usize) {
-    let _ = GAUGES.websocket.set((slots, total));
-}
-
-// verus-boundary 8c070b62451f0a9d68bb8106daffd380e74a09bdb5f488575e3142ea1541e122 Stores the dispatch queue length for the gauge callback.
-pub(crate) fn dispatch_queue_depth(depth: usize) {
-    GAUGES
-        .dispatch_queue
-        .store(i64::try_from(depth).unwrap_or(i64::MAX), Ordering::Relaxed);
+            .build();
+        let rejected = meter
+            .u64_counter("lean4human.http.handlers.rejected")
+            .with_unit("{request}")
+            .build();
+        Self { _used, rejected }
+    }
 }
 
 /// The `http.request.method` value: a known method or `_OTHER`, never caller-chosen text.
@@ -393,8 +371,8 @@ impl Drop for Active {
 }
 
 /// Records request duration and active requests, and opens one server span per request when
-/// traces are enabled. Reads only the method, the matched route template and the status code.
-// verus-boundary babf389f58dce29a78db39a4b780e07e44bd627f2c82e53b876d6ec377b7e96b Measures the Axum request, records the OpenTelemetry instruments and wraps the handler in a server span.
+/// traces are enabled. For a 503 only, classify the typed API error without reading the body.
+// verus-boundary a228f08632b938b15591ee14bbd8daa7b898476d797f747c153a537b5354d037 Converts Axum response metadata to bounded OTLP request metrics and wraps the handler in a server span.
 pub(crate) async fn http(State(http): State<Http>, request: Request, next: Next) -> Response {
     let started = Instant::now();
     let method = method_label(request.method());
@@ -430,23 +408,25 @@ pub(crate) async fn http(State(http): State<Http>, request: Request, next: Next)
     .await;
     let status = response.status().as_u16();
     span.record("http.response.status_code", status);
-    http.instruments.http_duration.record(
-        started.elapsed().as_secs_f64(),
-        &http_attributes(method, route, status),
-    );
+    let elapsed = started.elapsed().as_secs_f64();
+    let attrs = http_attributes(method, route, status);
+    if status == 503 && route == "/api/v1/paper-works" {
+        let cause = match response.extensions().get::<crate::ApiError>().map(|e| e.1) {
+            Some("origin_busy") => "origin_busy",
+            Some("database_unavailable") => "database_unavailable",
+            Some("invalid_paper_record") => "invalid_paper_record",
+            Some("catalog_data_unavailable") => "catalog_data_unavailable",
+            _ => "other_503",
+        };
+        let [method, route, status] = attrs;
+        http.instruments.http_duration.record(
+            elapsed,
+            &[method, route, status, KeyValue::new("error.type", cause)],
+        );
+    } else {
+        http.instruments.http_duration.record(elapsed, &attrs);
+    }
     response
-}
-
-/// Records an operation timed by `logging::operation_timing`. Callers pass static names.
-// verus-boundary d30f54450baa53e7d396a3bb4426f8d3e126b2c63462c39bde8b77c03c4be5ae Records the operation duration histogram with its static operation and outcome names.
-pub(crate) fn operation(operation: &'static str, outcome: &'static str, elapsed: Duration) {
-    instruments().operation_duration.record(
-        elapsed.as_secs_f64(),
-        &[
-            KeyValue::new("lean4human.operation", operation),
-            KeyValue::new("lean4human.outcome", outcome),
-        ],
-    );
 }
 
 /// A child span for a Redis command, or a disabled span when traces are off.
@@ -459,24 +439,6 @@ pub(crate) fn redis_span(operation: &'static str) -> Span {
             otel.kind = "client",
             db.system.name = "redis",
             db.operation.name = operation,
-        )
-    } else {
-        Span::none()
-    }
-}
-
-/// A child span for a GitHub API request, or a disabled span when traces are off.
-// verus-boundary 0938a3fc4654fd2794f59ee701137767a020aa714d10edf5b423abd86cfa2199 Creates an HTTP client span with the method and static operation name when traces are enabled.
-pub(crate) fn github_span(method: &axum::http::Method, operation: &'static str) -> Span {
-    if traces_enabled() {
-        let method = method_label(method);
-        tracing::info_span!(
-            "http.client.request",
-            otel.name = format!("{method} {operation}"),
-            otel.kind = "client",
-            http.request.method = method,
-            server.address = "api.github.com",
-            lean4human.github.operation = operation,
         )
     } else {
         Span::none()
@@ -515,63 +477,6 @@ pub(crate) fn redis(operation: &'static str, failed: bool, elapsed: Duration) {
     instruments()
         .db_duration
         .record(elapsed.as_secs_f64(), &attributes);
-}
-
-/// Records one GitHub API call. `operation` is one of the fixed diagnostic operation names;
-/// `failure` names a transport or admission failure that produced no HTTP status.
-// verus-boundary 400a0ad2c3c33c3f6b35d9ffeb8460c50e56e6294db6424273d7ab632821a887 Records the HTTP client histogram for a GitHub request with its method, status or failure class.
-pub(crate) fn github(
-    operation: &'static str,
-    method: &axum::http::Method,
-    status: Option<u16>,
-    failure: Option<&'static str>,
-    elapsed: Duration,
-) {
-    let mut attributes = vec![
-        KeyValue::new("http.request.method", method_label(method)),
-        KeyValue::new("server.address", "api.github.com"),
-        KeyValue::new("lean4human.github.operation", operation),
-    ];
-    if let Some(status) = status {
-        attributes.push(KeyValue::new(
-            "http.response.status_code",
-            i64::from(status),
-        ));
-        if status >= 400 {
-            attributes.push(KeyValue::new("error.type", status.to_string()));
-        }
-    }
-    if let Some(failure) = failure {
-        attributes.push(KeyValue::new("error.type", failure));
-    }
-    instruments()
-        .github_duration
-        .record(elapsed.as_secs_f64(), &attributes);
-}
-
-/// Keeps the latest GitHub quota remaining per rate-limit resource for the gauge.
-// verus-boundary 1583daf3d48bdf24f9bc5c4f18f6558a77d23e28e0f054883223f49a47410e44 Stores the reported remaining quota under a bounded resource name.
-pub(crate) fn github_rate_limit(resource: Option<&str>, remaining: Option<u64>) {
-    let (Some(resource), Some(remaining)) = (resource, remaining) else {
-        return;
-    };
-    let resource = if !resource.is_empty()
-        && resource.len() <= 32
-        && resource
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b == b'_')
-    {
-        resource
-    } else {
-        "_OTHER"
-    };
-    let remaining = i64::try_from(remaining).unwrap_or(i64::MAX);
-    let mut values = GAUGES.rate_limit.lock().unwrap();
-    if let Some(entry) = values.iter_mut().find(|(name, _)| name == resource) {
-        entry.1 = remaining;
-    } else if values.len() < 16 {
-        values.push((resource.to_owned(), remaining));
-    }
 }
 
 /// MongoDB command monitoring for `db.client.operation.duration`. Only the command name and the

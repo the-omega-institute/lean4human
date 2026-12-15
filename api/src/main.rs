@@ -122,9 +122,13 @@ impl From<ApiError> for JsonError {
     }
 }
 impl IntoResponse for ApiError {
-    // verus-boundary 685c69efd9d1c25d8988e8e145f3ef5d635066aba823efbf1703b73781d19a74 Hands the serialized JsonError to Axum's IntoResponse implementation.
+    // verus-boundary c6435aa38a8751ed4e5952e1e7bfa2949a3eb2995db5b6a751fd59c52045902e Serializes JsonError through Axum and attaches the typed 503 to response extensions for telemetry.
     fn into_response(self) -> Response {
-        JsonError::from(self).into_response()
+        let mut response = JsonError::from(self).into_response();
+        if self.0 == StatusCode::SERVICE_UNAVAILABLE {
+            response.extensions_mut().insert(self);
+        }
+        response
     }
 }
 impl From<mongodb::error::Error> for ApiError {
@@ -177,12 +181,13 @@ pub struct Application {
     pull_wakeup: tokio::sync::Notify,
     paper_decisions: papers::decision::Decisions,
     paper_trees_paused: bool,
+    paper_files: papers::files::Storage,
     paper_dispatch: paper_dispatch::Dispatch,
     research_coordinator: live::coordinator::Coordinator,
     actor_network: actor_network::ActorNetwork,
 }
 impl Application {
-    // verus-boundary 3fa5e4c20255d06dc2b15f5bdc9aa3f72dd32d3cf745f4ff5eb6aeb934586e51 Builds providers, MongoDB stores and actors from environment settings, applying public_service, organization_config and separate_webhook_secrets and preserving startup-stage diagnostics.
+    // verus-boundary d6cc5d0a3cc84354844ade585f36d7320f1295dfd19d9839dc89f8dff66dff7b Builds service clients, MongoDB stores, PDF storage and actors using existing organization and configuration checks.
     async fn new(config: Value, env: &Settings) -> std::result::Result<App, &'static str> {
         let mut config = catalog::AppConfig::parse(config, env).map_err(|_| "app_config")?;
         let agent_service =
@@ -206,7 +211,8 @@ impl Application {
                 b.discovery.origin().ascii_serialization()
             })
         });
-        let org_base = identity::endpoint(&base, false).map_err(|_| "nyxid_origin")?;
+        let org_base =
+            identity::endpoint(&base, identity::LOCAL_CLUSTER).map_err(|_| "nyxid_origin")?;
         let deployed_org = env.get("NYXID_ORG_ID");
         let publisher_org = env.get("L4H_PUBLISHER_ORG_ID");
         let organization_id = deployed_org.or(publisher_org).cloned();
@@ -280,6 +286,7 @@ impl Application {
             disclosure_requests: agent_disclosures::Requests::default(),
             paper_decisions: Default::default(),
             paper_trees_paused: env.get("PAPER_TREES_DISABLED").is_some_and(|v| v == "1"),
+            paper_files: papers::files::Storage::new(env)?,
             paper_dispatch: Default::default(),
             research_coordinator: Default::default(),
             actor_network,
@@ -520,7 +527,7 @@ async fn rebuild_evidence(id: Option<&str>) -> std::result::Result<(), &'static 
     Ok(())
 }
 
-// verus-boundary 855bf76896f1ab0cf9151c22e11d42d4b8cff04caff20ca2e3afb48973be4680 Start and stop the server, actors, and background MongoDB index initialization tasks.
+// verus-boundary 613038f771aafdea10524cb879ef7fdd155127f93753afc175a2c32d360b0bcb Start and stop the server, actors, and background MongoDB index initialization tasks.
 async fn serve() -> std::result::Result<(), &'static str> {
     let env = env::vars().collect::<Settings>();
     provisioning::github::configure_repository_owner(
@@ -540,7 +547,6 @@ async fn serve() -> std::result::Result<(), &'static str> {
             return Err(stage);
         }
     };
-    telemetry::watch_websockets(app.live_slots.clone(), live::MAX_CONNECTIONS);
     register_routes(&mut portal, app.clone());
     let started = async {
         let runtime = portal.build().await.map_err(|_| "initialize_runtime")?;
