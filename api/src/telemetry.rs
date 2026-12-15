@@ -49,7 +49,7 @@ pub(crate) struct Signals {
 }
 
 impl Signals {
-    // verus-boundary 80f652e45bc2952c82a4adf33953ad3bcf9b39fbbf1eba2f83d3fe5267e55dad Reads the standard OTEL_* settings and applies signal_enabled to each signal.
+    // verus-boundary 6e5579ae2fb4e49fb3db1082eb2d78956f1a4ee39e1720d612f20d96a3036014 Reads OTEL settings and requires explicit trace exporter selection.
     pub(crate) fn from_env(env: &crate::Settings) -> Self {
         let get = |name: &str| env.get(name).map(String::as_str);
         let enabled = |signal: &str| {
@@ -62,13 +62,14 @@ impl Signals {
         };
         Self {
             metrics: enabled("METRICS"),
-            traces: enabled("TRACES"),
+            // A shared endpoint alone must never opt a metrics-only app into tracing.
+            traces: get("OTEL_TRACES_EXPORTER").is_some() && enabled("TRACES"),
         }
     }
 }
 
-/// A signal exports only when the SDK is not disabled, its exporter list names `otlp` (the
-/// specification default when unset) and an OTLP endpoint is configured for it.
+/// Check the common SDK, exporter list and endpoint rules. The caller separately
+/// requires an explicit exporter list for traces.
 // verus-boundary 9bc9e91fe33511579f8cb748dec926a288f91699f7e6c52f1e5d44ae1ba0c0f5 Compares the OTEL_SDK_DISABLED, OTEL_*_EXPORTER and OTLP endpoint settings for one signal.
 pub(crate) fn signal_enabled(
     sdk_disabled: Option<&str>,
@@ -485,15 +486,14 @@ pub(crate) fn redis(operation: &'static str, failed: bool, elapsed: Duration) {
 struct MongoPool {
     ready: std::collections::HashSet<u32>,
     used: std::collections::HashSet<u32>,
-    pending: u64,
 }
 
-// verus-boundary fcd792c4331649b2f0f8e4a2ba5ea0f4fb799efb7fda9b2af499ae9208e96fa5 Translates MongoDB CMAP events to bounded OpenTelemetry pool measurements.
+// verus-boundary 03ffbf72d29d2a3e0cc3ddd32a9e2a11c8989dd8d31a72691fc02edf572a3f1c Translates MongoDB CMAP events to bounded OpenTelemetry pool measurements.
 pub(crate) fn mongo_pool_handler(
     meter: &Meter,
     max: u32,
 ) -> mongodb::event::EventHandler<mongodb::event::cmap::CmapEvent> {
-    use mongodb::event::cmap::{CmapEvent as E, ConnectionCheckoutFailedReason};
+    use mongodb::event::cmap::CmapEvent as E;
     use mongodb::options::ServerAddress;
     let count = meter
         .u64_gauge("db.client.connection.count")
@@ -503,17 +503,11 @@ pub(crate) fn mongo_pool_handler(
         .u64_gauge("db.client.connection.max")
         .with_unit("{connection}")
         .build();
-    let pending = meter
-        .u64_gauge("db.client.connection.pending_requests")
-        .with_unit("{request}")
-        .build();
+    // A cancelled checkout can omit its terminal event. Starts cannot measure
+    // queue depth, and the pinned driver reports failures without a timeout cause.
     let failures = meter
         .u64_counter("lean4human.mongodb.checkout.failures")
         .with_unit("{failure}")
-        .build();
-    let timeouts = meter
-        .u64_counter("db.client.connection.timeouts")
-        .with_unit("{timeout}")
         .build();
     let wait = meter
         .f64_histogram("db.client.connection.wait_time")
@@ -527,7 +521,6 @@ pub(crate) fn mongo_pool_handler(
             E::PoolClosed(e) => &e.address,
             E::ConnectionReady(e) => &e.address,
             E::ConnectionClosed(e) => &e.address,
-            E::ConnectionCheckoutStarted(e) => &e.address,
             E::ConnectionCheckoutFailed(e) => &e.address,
             E::ConnectionCheckedOut(e) => &e.address,
             E::ConnectionCheckedIn(e) => &e.address,
@@ -557,13 +550,7 @@ pub(crate) fn mongo_pool_handler(
                 pool.ready.remove(&e.connection_id);
                 pool.used.remove(&e.connection_id);
             }
-            E::ConnectionCheckoutStarted(_) => {
-                pool.pending += 1;
-                pending.record(pool.pending, base);
-                return;
-            }
             E::ConnectionCheckedOut(e) => {
-                pool.pending = pool.pending.saturating_sub(1);
                 pool.ready.insert(e.connection_id);
                 pool.used.insert(e.connection_id);
                 wait.record(e.duration.as_secs_f64(), base);
@@ -571,12 +558,9 @@ pub(crate) fn mongo_pool_handler(
             E::ConnectionCheckedIn(e) => {
                 pool.used.remove(&e.connection_id);
             }
-            E::ConnectionCheckoutFailed(e) => {
-                pool.pending = pool.pending.saturating_sub(1);
+            E::ConnectionCheckoutFailed(_) => {
                 failures.add(1, base);
-                if matches!(e.reason, ConnectionCheckoutFailedReason::Timeout) {
-                    timeouts.add(1, base);
-                }
+                return;
             }
             E::PoolClosed(_) => {
                 *pool = MongoPool::default();
@@ -586,7 +570,6 @@ pub(crate) fn mongo_pool_handler(
         let closed = matches!(event, E::PoolClosed(_));
         let used = pool.used.len() as u64;
         capacity.record(if closed { 0 } else { u64::from(max) }, base);
-        pending.record(pool.pending, base);
         count.record(used, &attrs);
         attrs[2] = KeyValue::new("db.client.connection.state", "idle");
         count.record(pool.ready.len() as u64 - used, &attrs);

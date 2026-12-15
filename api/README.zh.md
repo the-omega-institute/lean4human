@@ -203,7 +203,7 @@ NyxID 发现文档列出发布管理操作。连接为每次调用注入新签�
 
 ## 遥测
 
-API 通过 OTLP 导出 OpenTelemetry 指标和链路。配置只读取标准环境变量：`OTEL_EXPORTER_OTLP_ENDPOINT` 或分信号的 `OTEL_EXPORTER_OTLP_{METRICS,TRACES}_ENDPOINT`、`OTEL_{METRICS,TRACES}_EXPORTER`、`OTEL_SDK_DISABLED`、`OTEL_SERVICE_NAME`、`OTEL_RESOURCE_ATTRIBUTES`、`OTEL_EXPORTER_OTLP_HEADERS`、`OTEL_EXPORTER_OTLP_TIMEOUT`、`OTEL_METRIC_EXPORT_INTERVAL`，以及 `OTEL_BSP_*` 批量上限。代码里没有端点、请求头或令牌。传输方式是 HTTP protobuf。只有设置了端点，且该信号的导出器列表未设置或包含 `otlp` 时才导出，因此 `OTEL_TRACES_EXPORTER=none` 会关闭链路。未设置端点时行为与以前完全相同：不建导出器、后台线程、span，也不增加日志字段。SDK 默认资源保留服务名和 `OTEL_RESOURCE_ATTRIBUTES` 的全部属性。指标使用累计时序。
+API 通过 OTLP 导出 OpenTelemetry 指标和链路。配置只读取标准环境变量：`OTEL_EXPORTER_OTLP_ENDPOINT` 或分信号的 `OTEL_EXPORTER_OTLP_{METRICS,TRACES}_ENDPOINT`、`OTEL_{METRICS,TRACES}_EXPORTER`、`OTEL_SDK_DISABLED`、`OTEL_SERVICE_NAME`、`OTEL_RESOURCE_ATTRIBUTES`、`OTEL_EXPORTER_OTLP_HEADERS`、`OTEL_EXPORTER_OTLP_TIMEOUT`、`OTEL_METRIC_EXPORT_INTERVAL`，以及 `OTEL_BSP_*` 批量上限。代码里没有端点、请求头或令牌。传输方式是 HTTP protobuf。每个信号都需要配置端点。指标默认通过 OTLP 导出。链路还需要在 `OTEL_TRACES_EXPORTER` 中明确指定 `otlp`，未设置、留空或设为 `none` 时均不导出链路。未设置端点时行为与以前完全相同：不建导出器、后台线程、span，也不增加日志字段。SDK 默认资源保留服务名和 `OTEL_RESOURCE_ATTRIBUTES` 的全部属性。指标使用累计时序。
 
 | 类型 | 名称 | 属性 |
 | --- | --- | --- |

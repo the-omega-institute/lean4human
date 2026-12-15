@@ -82,6 +82,89 @@ fn platform_settings_enable_metrics_and_traces_and_ignore_logs() {
 }
 
 #[test]
+fn trace_export_requires_an_explicit_otlp_selector_and_endpoint() {
+    let endpoint = (
+        "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
+        "http://unused.invalid/v1/traces",
+    );
+    for selector in [
+        None,
+        Some(""),
+        Some("none"),
+        Some("console"),
+        Some("not-otlp"),
+    ] {
+        let mut pairs = vec![endpoint];
+        if let Some(value) = selector {
+            pairs.push(("OTEL_TRACES_EXPORTER", value));
+        }
+        assert_eq!(Signals::from_env(&settings(&pairs)), Signals::default());
+    }
+    let opt_in = ("OTEL_TRACES_EXPORTER", "console, otlp");
+    assert_eq!(Signals::from_env(&settings(&[opt_in])), Signals::default());
+    assert_eq!(
+        Signals::from_env(&settings(&[endpoint, opt_in])),
+        Signals {
+            metrics: false,
+            traces: true
+        }
+    );
+}
+
+#[tokio::test]
+async fn shared_endpoint_records_metrics_without_implicit_traces() {
+    let shared = ("OTEL_EXPORTER_OTLP_ENDPOINT", "http://unused.invalid");
+    for pairs in [
+        vec![shared],
+        vec![
+            shared,
+            ("OTEL_METRICS_EXPORTER", "otlp"),
+            ("OTEL_LOGS_EXPORTER", "otlp"),
+        ],
+        vec![shared, ("OTEL_TRACES_EXPORTER", "none")],
+        vec![(
+            "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT",
+            "http://unused.invalid/v1/metrics",
+        )],
+    ] {
+        let signals = Signals::from_env(&settings(&pairs));
+        assert_eq!(
+            signals,
+            Signals {
+                metrics: true,
+                traces: false
+            }
+        );
+        let exporter = Captured::default();
+        let provider = SdkMeterProvider::builder()
+            .with_periodic_exporter(exporter.clone())
+            .build();
+        let instruments = Box::leak(Box::new(Instruments::new(&provider.meter(SCOPE))));
+        let fields = SpanFields::default();
+        let subscriber = tracing_subscriber::registry().with(SpansOnly(fields.clone()));
+        let response = async {
+            assert!(redis_span("GET").is_disabled());
+            routes(Http {
+                traces: signals.traces,
+                instruments,
+            })
+            .oneshot(sensitive_request("/api/v1/problems/example"))
+            .await
+            .unwrap()
+        }
+        .with_subscriber(subscriber)
+        .await;
+        assert_eq!(response.status(), 200);
+        assert!(fields.0.lock().unwrap().is_empty());
+        provider.force_flush().unwrap();
+        let data = exporter.0.lock().unwrap().join("\n");
+        assert!(data.contains("http.server.request.duration"));
+        assert!(data.contains("/api/v1/problems/{problemId}"));
+        provider.shutdown().unwrap();
+    }
+}
+
+#[test]
 fn signal_rules_cover_unset_lists_and_signal_endpoints() {
     assert!(signal_enabled(None, None, None, Some("http://c:4318")));
     assert!(signal_enabled(
@@ -354,10 +437,10 @@ fn own_target_is_this_crate_or_a_module_under_it() {
 #[tokio::test(flavor = "multi_thread")]
 async fn shutdown_stops_waiting_after_its_budget() {
     let collector = StalledCollector::start();
-    let signals = Signals::from_env(&settings(&[(
-        "OTEL_EXPORTER_OTLP_ENDPOINT",
-        collector.endpoint.as_str(),
-    )]));
+    let signals = Signals::from_env(&settings(&[
+        ("OTEL_EXPORTER_OTLP_ENDPOINT", collector.endpoint.as_str()),
+        ("OTEL_TRACES_EXPORTER", "otlp"),
+    ]));
     // Each export to the stalled collector waits its full 3 s timeout.
     let telemetry = Telemetry::build(
         signals,
@@ -397,10 +480,10 @@ fn stalled_exit_child(endpoint: String) {
         .build()
         .unwrap();
     runtime.block_on(async {
-        let signals = Signals::from_env(&settings(&[(
-            "OTEL_EXPORTER_OTLP_ENDPOINT",
-            endpoint.as_str(),
-        )]));
+        let signals = Signals::from_env(&settings(&[
+            ("OTEL_EXPORTER_OTLP_ENDPOINT", endpoint.as_str()),
+            ("OTEL_TRACES_EXPORTER", "otlp"),
+        ]));
         // Each export to the stalled collector waits its full 20 s timeout.
         let telemetry = Telemetry::build(
             signals,
@@ -537,6 +620,7 @@ async fn an_unresponsive_collector_never_blocks_recording() {
     // The platform may ask for OTLP logs too; only metrics and traces may reach the collector.
     let signals = Signals::from_env(&settings(&[
         ("OTEL_EXPORTER_OTLP_ENDPOINT", collector.endpoint.as_str()),
+        ("OTEL_TRACES_EXPORTER", "otlp"),
         (
             "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT",
             collector.endpoint.as_str(),
@@ -868,10 +952,18 @@ impl PushMetricExporter for PoolExport {
 }
 
 #[test]
-fn mongo_pool_exports_per_server_counts_wait_and_timeout_without_addresses() {
+fn mongo_pool_ignores_abandoned_checkouts_and_reports_observed_failures() {
     use mongodb::event::{cmap::*, EventHandler};
     let exporter = PoolExport::default();
     let provider = SdkMeterProvider::builder()
+        .with_view(|instrument| {
+            // The SDK can omit unused counters from every exported batch.
+            assert!(!matches!(
+                instrument.name(),
+                "db.client.connection.pending_requests" | "db.client.connection.timeouts"
+            ));
+            None
+        })
         .with_periodic_exporter(exporter.clone())
         .build();
     let EventHandler::Callback(send) = mongo_pool_handler(&provider.meter(SCOPE), 8) else {
@@ -904,6 +996,14 @@ fn mongo_pool_exports_per_server_counts_wait_and_timeout_without_addresses() {
             json!({})
         );
     }
+    // The first checkout on this pool was cancelled after starting. Only the
+    // second checkout produces a terminal event. The other server is still waiting.
+    event!(
+        ConnectionCheckoutStarted,
+        ConnectionCheckoutStartedEvent,
+        SECRET,
+        json!({})
+    );
     let mut out: ConnectionCheckedOutEvent =
         serde_json::from_value(json!({"connectionId":1})).unwrap();
     out.address = mongodb::options::ServerAddress::parse(SECRET).unwrap();
@@ -914,12 +1014,11 @@ fn mongo_pool_exports_per_server_counts_wait_and_timeout_without_addresses() {
     assert_eq!(v["db.client.connection.count/mongo-0/used"], 1.);
     assert_eq!(v["db.client.connection.count/idle/mongo-1"], 1.);
     assert_eq!(v["db.client.connection.wait_time/mongo-0"], 0.125);
-    assert_eq!(v["db.client.connection.pending_requests/mongo-1"], 1.);
     event!(
         ConnectionCheckoutFailed,
         ConnectionCheckoutFailedEvent,
         "secondary",
-        json!({"reason":"timeout"})
+        json!({"reason":"connectionError"})
     );
     event!(
         ConnectionCheckedIn,
@@ -928,7 +1027,16 @@ fn mongo_pool_exports_per_server_counts_wait_and_timeout_without_addresses() {
         json!({"connectionId":1})
     );
     let v = snapshot();
-    assert_eq!(v["db.client.connection.timeouts/mongo-1"], 1.);
+    assert_eq!(v["db.client.connection.count/mongo-0/used"], 0.);
+    assert_eq!(v["db.client.connection.count/idle/mongo-0"], 1.);
+    assert!(
+        !v.keys()
+            .any(|key| key.starts_with("db.client.connection.pending_requests/")),
+        "{v:?}"
+    );
+    assert!(!v
+        .keys()
+        .any(|key| key.starts_with("db.client.connection.timeouts/")));
     assert_eq!(v["lean4human.mongodb.checkout.failures/mongo-1"], 1.);
     event!(
         ConnectionCheckoutStarted,
@@ -944,8 +1052,6 @@ fn mongo_pool_exports_per_server_counts_wait_and_timeout_without_addresses() {
     );
     let v = snapshot();
     assert_eq!(v["lean4human.mongodb.checkout.failures/mongo-1"], 2.);
-    assert_eq!(v["db.client.connection.timeouts/mongo-1"], 1.);
-    assert_eq!(v["db.client.connection.pending_requests/mongo-1"], 0.);
     assert_eq!(v["db.client.connection.count/mongo-0/used"], 0.);
     assert_eq!(v["db.client.connection.count/idle/mongo-0"], 1.);
     event!(

@@ -225,7 +225,7 @@ Accepted rounds and confirmed corrections earn paper credit. Three credits raise
 
 ## Telemetry
 
-The API exports OpenTelemetry metrics and traces over OTLP. It reads only the standard environment: `OTEL_EXPORTER_OTLP_ENDPOINT` or a per-signal `OTEL_EXPORTER_OTLP_{METRICS,TRACES}_ENDPOINT`, `OTEL_{METRICS,TRACES}_EXPORTER`, `OTEL_SDK_DISABLED`, `OTEL_SERVICE_NAME`, `OTEL_RESOURCE_ATTRIBUTES`, `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_EXPORTER_OTLP_TIMEOUT`, `OTEL_METRIC_EXPORT_INTERVAL` and the `OTEL_BSP_*` batch limits. The code contains no endpoint, header or token. Transport is HTTP with protobuf. A signal exports only when an endpoint is set and its exporter list is unset or contains `otlp`, so `OTEL_TRACES_EXPORTER=none` turns traces off. Without an endpoint the API behaves exactly as before: no exporter, background thread, span or extra log field. The SDK's default resource keeps the service name and every attribute from `OTEL_RESOURCE_ATTRIBUTES`. Metrics use cumulative temporality.
+The API exports OpenTelemetry metrics and traces over OTLP. It reads only the standard environment: `OTEL_EXPORTER_OTLP_ENDPOINT` or a per-signal `OTEL_EXPORTER_OTLP_{METRICS,TRACES}_ENDPOINT`, `OTEL_{METRICS,TRACES}_EXPORTER`, `OTEL_SDK_DISABLED`, `OTEL_SERVICE_NAME`, `OTEL_RESOURCE_ATTRIBUTES`, `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_EXPORTER_OTLP_TIMEOUT`, `OTEL_METRIC_EXPORT_INTERVAL` and the `OTEL_BSP_*` batch limits. The code contains no endpoint, header or token. Transport is HTTP with protobuf. Each signal requires a shared or signal-specific endpoint. Metrics default to OTLP when the metrics exporter list is unset. Traces require an explicit `otlp` entry in `OTEL_TRACES_EXPORTER`, even with a trace-specific endpoint. An unset, empty or `none` trace selector keeps tracing off. Without an endpoint the API behaves exactly as before: no exporter, background thread, span or extra log field. The SDK's default resource keeps the service name and every attribute from `OTEL_RESOURCE_ATTRIBUTES`. Metrics use cumulative temporality.
 
 | Signal | Name | Attributes |
 | --- | --- | --- |
@@ -236,12 +236,12 @@ The API exports OpenTelemetry metrics and traces over OTLP. It reads only the st
 | Histogram, s | `db.client.operation.duration` | `db.system.name` (`mongodb` or `redis`), `db.operation.name`, `db.collection.name` for MongoDB, `error.type` |
 | Gauge | `db.client.connection.count` | Ready MongoDB connections by `db.client.connection.state` (used or idle) |
 | Gauge | `db.client.connection.max` | Configured per-server capacity, zero after pool closure |
-| Gauge | `db.client.connection.pending_requests` | Outstanding checkout starts observed by the driver |
 | Histogram, s | `db.client.connection.wait_time` | Successful checkout latency, including connection establishment |
-| Counter | `db.client.connection.timeouts` | Explicit driver checkout timeouts |
-| Counter | `lean4human.mongodb.checkout.failures` | All failed checkouts, including timeouts |
+| Counter | `lean4human.mongodb.checkout.failures` | Checkout failures reported by the driver |
 
-For each API process and `db.client.connection.pool.name`, divide the used count by the nonzero maximum to measure utilization. Pool slots (mongo-0 through mongo-31) are process-local, reusable and exclude server addresses. Additional pools are ignored. Compare checkout P95/P99 with command latency. Pending is an estimate because cancellation can omit a terminal event. The pinned driver reports connection errors on checkout failure, so monitor total failures even when the timeout series is absent. A missing series does not prove zero timeouts.
+For each API process and `db.client.connection.pool.name`, divide the used count by the nonzero maximum to measure utilization. Pool slots (mongo-0 through mongo-31) are process-local, reusable and exclude server addresses. Additional pools are ignored. Compare checkout P95/P99 with command latency.
+
+MongoDB 3.10.2 can omit the completion event for a cancelled checkout and reports checkout errors as connection errors. The API therefore omits the pending-request gauge and checkout-timeout counter. HTTP deadlines are separate from driver failures.
 
 For a 503 on `/api/v1/paper-works`, the request duration histogram also includes `error.type`. The only values are `origin_busy`, `database_unavailable`, `invalid_paper_record`, `catalog_data_unavailable` and `other_503`. A gateway error before the API receives a request will have no corresponding API sample.
 
