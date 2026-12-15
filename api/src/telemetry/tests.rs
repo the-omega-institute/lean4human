@@ -813,3 +813,149 @@ async fn paper_list_busy_is_counted_only_when_admission_denies_the_request() {
     }
     provider.shutdown().unwrap();
 }
+
+#[derive(Clone, Default)]
+struct PoolExport(Arc<Mutex<HashMap<String, f64>>>);
+
+impl PushMetricExporter for PoolExport {
+    async fn export(&self, metrics: &ResourceMetrics) -> OTelSdkResult {
+        use opentelemetry_sdk::metrics::data::{AggregatedMetrics as A, MetricData as D};
+        let mut values = self.0.lock().unwrap();
+        values.clear();
+        for metric in metrics.scope_metrics().flat_map(|s| s.metrics()) {
+            let key = |attrs: Vec<&KeyValue>| {
+                let mut parts = vec![metric.name().to_string()];
+                for attr in attrs {
+                    assert!(!attr.value.to_string().contains(SECRET));
+                    if attr.key.as_str() != "db.system.name" {
+                        parts.push(attr.value.to_string());
+                    }
+                }
+                parts[1..].sort();
+                parts.join("/")
+            };
+            match metric.data() {
+                A::U64(D::Gauge(g)) => {
+                    for p in g.data_points() {
+                        values.insert(key(p.attributes().collect()), p.value() as f64);
+                    }
+                }
+                A::U64(D::Sum(s)) => {
+                    for p in s.data_points() {
+                        values.insert(key(p.attributes().collect()), p.value() as f64);
+                    }
+                }
+                A::F64(D::Histogram(h)) => {
+                    for p in h.data_points() {
+                        assert_eq!(p.count(), 1);
+                        values.insert(key(p.attributes().collect()), p.sum());
+                    }
+                }
+                _ => panic!("unexpected instrument"),
+            }
+        }
+        Ok(())
+    }
+    fn force_flush(&self) -> OTelSdkResult {
+        Ok(())
+    }
+    fn shutdown_with_timeout(&self, _: Duration) -> OTelSdkResult {
+        Ok(())
+    }
+    fn temporality(&self) -> Temporality {
+        Temporality::Cumulative
+    }
+}
+
+#[test]
+fn mongo_pool_exports_per_server_counts_wait_and_timeout_without_addresses() {
+    use mongodb::event::{cmap::*, EventHandler};
+    let exporter = PoolExport::default();
+    let provider = SdkMeterProvider::builder()
+        .with_periodic_exporter(exporter.clone())
+        .build();
+    let EventHandler::Callback(send) = mongo_pool_handler(&provider.meter(SCOPE), 8) else {
+        panic!()
+    };
+    let snapshot = || {
+        provider.force_flush().unwrap();
+        exporter.0.lock().unwrap().clone()
+    };
+    macro_rules! event {
+        ($kind:ident, $ty:ty, $host:expr, $json:expr) => {{
+            let mut e: $ty = serde_json::from_value($json).unwrap();
+            e.address = mongodb::options::ServerAddress::parse($host).unwrap();
+            send(CmapEvent::$kind(e));
+        }};
+    }
+    use serde_json::json;
+    for host in [SECRET, "secondary"] {
+        event!(PoolCreated, PoolCreatedEvent, host, json!({}));
+        event!(
+            ConnectionReady,
+            ConnectionReadyEvent,
+            host,
+            json!({"connectionId":1})
+        );
+        event!(
+            ConnectionCheckoutStarted,
+            ConnectionCheckoutStartedEvent,
+            host,
+            json!({})
+        );
+    }
+    let mut out: ConnectionCheckedOutEvent =
+        serde_json::from_value(json!({"connectionId":1})).unwrap();
+    out.address = mongodb::options::ServerAddress::parse(SECRET).unwrap();
+    out.duration = Duration::from_millis(125);
+    send(CmapEvent::ConnectionCheckedOut(out));
+    let v = snapshot();
+    assert_eq!(v["db.client.connection.max/mongo-0"], 8.);
+    assert_eq!(v["db.client.connection.count/mongo-0/used"], 1.);
+    assert_eq!(v["db.client.connection.count/idle/mongo-1"], 1.);
+    assert_eq!(v["db.client.connection.wait_time/mongo-0"], 0.125);
+    assert_eq!(v["db.client.connection.pending_requests/mongo-1"], 1.);
+    event!(
+        ConnectionCheckoutFailed,
+        ConnectionCheckoutFailedEvent,
+        "secondary",
+        json!({"reason":"timeout"})
+    );
+    event!(
+        ConnectionCheckedIn,
+        ConnectionCheckedInEvent,
+        SECRET,
+        json!({"connectionId":1})
+    );
+    let v = snapshot();
+    assert_eq!(v["db.client.connection.timeouts/mongo-1"], 1.);
+    assert_eq!(v["lean4human.mongodb.checkout.failures/mongo-1"], 1.);
+    event!(
+        ConnectionCheckoutStarted,
+        ConnectionCheckoutStartedEvent,
+        "secondary",
+        json!({})
+    );
+    event!(
+        ConnectionCheckoutFailed,
+        ConnectionCheckoutFailedEvent,
+        "secondary",
+        json!({"reason":"connectionError"})
+    );
+    let v = snapshot();
+    assert_eq!(v["lean4human.mongodb.checkout.failures/mongo-1"], 2.);
+    assert_eq!(v["db.client.connection.timeouts/mongo-1"], 1.);
+    assert_eq!(v["db.client.connection.pending_requests/mongo-1"], 0.);
+    assert_eq!(v["db.client.connection.count/mongo-0/used"], 0.);
+    assert_eq!(v["db.client.connection.count/idle/mongo-0"], 1.);
+    event!(
+        ConnectionClosed,
+        ConnectionClosedEvent,
+        SECRET,
+        json!({"connectionId":1,"reason":"idle"})
+    );
+    event!(PoolClosed, PoolClosedEvent, "secondary", json!({}));
+    let v = snapshot();
+    assert_eq!(v["db.client.connection.count/idle/mongo-0"], 0.);
+    assert_eq!(v["db.client.connection.max/mongo-1"], 0.);
+}

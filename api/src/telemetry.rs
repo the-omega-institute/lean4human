@@ -479,6 +479,123 @@ pub(crate) fn redis(operation: &'static str, failed: bool, elapsed: Duration) {
         .record(elapsed.as_secs_f64(), &attributes);
 }
 
+/// Process-local slot labels keep server addresses out of telemetry. Keep ready
+/// connection IDs across a clear until the driver checks them in or closes them.
+#[derive(Default)]
+struct MongoPool {
+    ready: std::collections::HashSet<u32>,
+    used: std::collections::HashSet<u32>,
+    pending: u64,
+}
+
+// verus-boundary fcd792c4331649b2f0f8e4a2ba5ea0f4fb799efb7fda9b2af499ae9208e96fa5 Translates MongoDB CMAP events to bounded OpenTelemetry pool measurements.
+pub(crate) fn mongo_pool_handler(
+    meter: &Meter,
+    max: u32,
+) -> mongodb::event::EventHandler<mongodb::event::cmap::CmapEvent> {
+    use mongodb::event::cmap::{CmapEvent as E, ConnectionCheckoutFailedReason};
+    use mongodb::options::ServerAddress;
+    let count = meter
+        .u64_gauge("db.client.connection.count")
+        .with_unit("{connection}")
+        .build();
+    let capacity = meter
+        .u64_gauge("db.client.connection.max")
+        .with_unit("{connection}")
+        .build();
+    let pending = meter
+        .u64_gauge("db.client.connection.pending_requests")
+        .with_unit("{request}")
+        .build();
+    let failures = meter
+        .u64_counter("lean4human.mongodb.checkout.failures")
+        .with_unit("{failure}")
+        .build();
+    let timeouts = meter
+        .u64_counter("db.client.connection.timeouts")
+        .with_unit("{timeout}")
+        .build();
+    let wait = meter
+        .f64_histogram("db.client.connection.wait_time")
+        .with_unit("s")
+        .with_boundaries(DURATION_BUCKETS.to_vec())
+        .build();
+    let pools = Mutex::new(HashMap::<ServerAddress, (usize, MongoPool)>::new());
+    mongodb::event::EventHandler::callback(move |event: E| {
+        let address = match &event {
+            E::PoolCreated(e) => &e.address,
+            E::PoolClosed(e) => &e.address,
+            E::ConnectionReady(e) => &e.address,
+            E::ConnectionClosed(e) => &e.address,
+            E::ConnectionCheckoutStarted(e) => &e.address,
+            E::ConnectionCheckoutFailed(e) => &e.address,
+            E::ConnectionCheckedOut(e) => &e.address,
+            E::ConnectionCheckedIn(e) => &e.address,
+            _ => return,
+        };
+        let Ok(mut pools) = pools.lock() else { return };
+        if matches!(event, E::PoolCreated(_)) {
+            let Some(slot) = (0..32).find(|n| !pools.values().any(|(i, _)| i == n)) else {
+                return;
+            };
+            pools.insert(address.clone(), (slot, MongoPool::default()));
+        }
+        let Some((slot, pool)) = pools.get_mut(address) else {
+            return;
+        };
+        let mut attrs = [
+            KeyValue::new("db.system.name", "mongodb"),
+            KeyValue::new("db.client.connection.pool.name", format!("mongo-{slot}")),
+            KeyValue::new("db.client.connection.state", "used"),
+        ];
+        let base = &attrs[..2];
+        match &event {
+            E::ConnectionReady(e) => {
+                pool.ready.insert(e.connection_id);
+            }
+            E::ConnectionClosed(e) => {
+                pool.ready.remove(&e.connection_id);
+                pool.used.remove(&e.connection_id);
+            }
+            E::ConnectionCheckoutStarted(_) => {
+                pool.pending += 1;
+                pending.record(pool.pending, base);
+                return;
+            }
+            E::ConnectionCheckedOut(e) => {
+                pool.pending = pool.pending.saturating_sub(1);
+                pool.ready.insert(e.connection_id);
+                pool.used.insert(e.connection_id);
+                wait.record(e.duration.as_secs_f64(), base);
+            }
+            E::ConnectionCheckedIn(e) => {
+                pool.used.remove(&e.connection_id);
+            }
+            E::ConnectionCheckoutFailed(e) => {
+                pool.pending = pool.pending.saturating_sub(1);
+                failures.add(1, base);
+                if matches!(e.reason, ConnectionCheckoutFailedReason::Timeout) {
+                    timeouts.add(1, base);
+                }
+            }
+            E::PoolClosed(_) => {
+                *pool = MongoPool::default();
+            }
+            _ => {}
+        }
+        let closed = matches!(event, E::PoolClosed(_));
+        let used = pool.used.len() as u64;
+        capacity.record(if closed { 0 } else { u64::from(max) }, base);
+        pending.record(pool.pending, base);
+        count.record(used, &attrs);
+        attrs[2] = KeyValue::new("db.client.connection.state", "idle");
+        count.record(pool.ready.len() as u64 - used, &attrs);
+        if closed {
+            pools.remove(address);
+        }
+    })
+}
+
 /// MongoDB command monitoring for `db.client.operation.duration`. Only the command name and the
 /// collection name are read from a started command; documents, filters and replies are not.
 #[derive(Default)]

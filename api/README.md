@@ -234,6 +234,14 @@ The API exports OpenTelemetry metrics and traces over OTLP. It reads only the st
 | Gauge | `lean4human.http.handlers.used` | Occupied handler slots per replica, with `lean4human.capacity` as the limit |
 | Counter | `lean4human.http.handlers.rejected` | Requests rejected with `origin_busy` when no handler was available |
 | Histogram, s | `db.client.operation.duration` | `db.system.name` (`mongodb` or `redis`), `db.operation.name`, `db.collection.name` for MongoDB, `error.type` |
+| Gauge | `db.client.connection.count` | Ready MongoDB connections by `db.client.connection.state` (used or idle) |
+| Gauge | `db.client.connection.max` | Configured per-server capacity, zero after pool closure |
+| Gauge | `db.client.connection.pending_requests` | Outstanding checkout starts observed by the driver |
+| Histogram, s | `db.client.connection.wait_time` | Successful checkout latency, including connection establishment |
+| Counter | `db.client.connection.timeouts` | Explicit driver checkout timeouts |
+| Counter | `lean4human.mongodb.checkout.failures` | All failed checkouts, including timeouts |
+
+For each API process and `db.client.connection.pool.name`, divide the used count by the nonzero maximum to measure utilization. Pool slots (mongo-0 through mongo-31) are process-local, reusable and exclude server addresses. Additional pools are ignored. Compare checkout P95/P99 with command latency. Pending is an estimate because cancellation can omit a terminal event. The pinned driver reports connection errors on checkout failure, so monitor total failures even when the timeout series is absent. A missing series does not prove zero timeouts.
 
 For a 503 on `/api/v1/paper-works`, the request duration histogram also includes `error.type`. The only values are `origin_busy`, `database_unavailable`, `invalid_paper_record`, `catalog_data_unavailable` and `other_503`. A gateway error before the API receives a request will have no corresponding API sample.
 
