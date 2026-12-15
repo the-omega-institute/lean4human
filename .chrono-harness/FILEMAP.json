@@ -256,6 +256,7 @@
     {"path": "docs/architecture.zh.md", "owner": "host", "surface": "documentation", "cost": "unmeasured", "edges": []},
     {"path": "docs/brand-audit-and-strategy.md", "owner": "host", "surface": "documentation", "cost": "unmeasured", "edges": []},
     {"path": "docs/brand-audit-and-strategy.zh.md", "owner": "host", "surface": "documentation", "cost": "unmeasured", "edges": []},
+    {"path": "docs/promo-video.zh.md", "owner": "host", "surface": "documentation", "cost": "unmeasured", "edges": []},
     {"path": "docs/deployment.md", "owner": "host", "surface": "documentation", "cost": "unmeasured", "edges": []},
     {"path": "docs/deployment.zh.md", "owner": "host", "surface": "documentation", "cost": "unmeasured", "edges": []},
     {"path": "docs/identity.md", "owner": "host", "surface": "documentation", "cost": "unmeasured", "edges": []},
