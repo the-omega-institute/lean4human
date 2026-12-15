@@ -53,6 +53,16 @@
 - 派生应用复用账号外壳渲染账号中心、组织权限管理与权限指南。宿主的产品路由与账号子页面可读取同一浏览器会话。
 - 本地开发入口用独立卷保留 MongoDB 和 Redis 数据，重启后仍可读取讨论并复用本地身份。
 
+## 主站本地可靠性实验
+
+`lean4human/reliability-lab`
+
+主站维护者通过[隔离实验入口](../docs/reliability-lab.zh.md)在本机复现带负载的进程、存储与网络故障，判断候选能否恢复。
+
+- 日常开发集群保持独立。优化构建经受信任的本地 HTTPS 使用两个实验账号，签发方、证书和账号绑定均须有效。
+- 对固定样本分开记录计划、发送、业务完成、拒绝和未知结果。欠载、未观察到注入或缺少回读时不能通过。
+- 中断已受理的写入后核对持久记录。投票重试只计一次，原断言不能重放，任务接管仍返回原 ID。分别核实扩缩容、切主和空库恢复。
+
 ## 应用站点配色
 
 `app/appearance`
@@ -78,6 +88,8 @@
 ## 浏览器登录和服务注册
 
 `app/nyxid-account`
+
+官方目录可选。优先使用与本站匹配的官方目录连接，未配置时默认使用用户自己的同站点连接。预发布当前未配置官方目录。保留用户明确选择的旧连接和需要单独委托的操作。
 
 本地开发使用本地 NyxID。预发布和生产都使用正式 NyxID，各自验证本站的服务 ID 和受众。生产官方目录连接无需委托即可调用 `GET /api/v1/me` 核对主体和目录 ID。原有自定义连接保留各自的受众和个人委托校验。[环境选择](../docs/deployment.zh.md#nyxid-环境选择)
 
@@ -293,6 +305,7 @@ AI <-> research-watch 0.8.0 <-> 核对代次后投递 <--- researchDeliveries
 - 中英文首页最多展示 20 道已经公开且待证明的题，按累计票数、发布时间和正式题号降序排列。题名和标签按所选语言显示，缺译时依次使用英文和原文。热门待证榜由常驻 Kameo actor 在启动与 UTC 整十分钟窗口聚合维护。匿名请求读取本机最近完成的内存快照。后台计算和其他副本持有的构建租约均允许读者继续取得已发布的结果。启用 Redis 后，已确认的选票、结题、发题、撤题和元数据编辑在健康三副本上十秒内更新公开前 20 名。每批最多记录 64 个投票变更题号，超限时重建。定时校准覆盖漏发通知。登录用户跨副本刷新时，通过投票索引读回本页最多 20 道题的最新票数和本人投票状态。每道题链接到详情，首页提供完整题库入口。[聚合 Actor #289](https://github.com/the-omega-institute/lean4human/issues/289)
 - 首页从同语言题库分别取第一道已证明题和已否证题，展示题名、标签与状态入口。待证榜为空时先读已结题示例。某类读取失败可单独重试，暂无示例的类别仍可浏览。[首页结果示例 #104](https://github.com/the-omega-institute/lean4human/issues/104)
 - 登录 NyxID 后，每个账号可为每道题投一票。用户可在首页或任何待验证命题的详情投票，包括热门榜外的命题。同源会话提交投票，并发和重试只计一次。两处刷新后均读回总票数和当前账号的投票状态。[详情投票 #246](https://github.com/the-omega-institute/lean4human/issues/246)
+- 投票断连或收到 502、503、504 时，首页和详情页按原账号与题号回读一次。仅在本人已投时确认，取消、换号或结果未知时不能显示成功，不自动重送投票。
 - 草稿和已证明或已否证的题不能接收新投票。证明与否证继续以已验证的证据为准。[投票 #76](https://github.com/the-omega-institute/lean4human/issues/76)
 
 ## 匿名访问高峰时读取公开题库
@@ -387,6 +400,8 @@ AI <-> research-watch 0.8.0 <-> 核对代次后投递 <--- researchDeliveries
 - 两种语言的投稿入口可定位协议。读者从具体清单或纠错核对授权、公开署名与版本链接，可在遵守许可条件时改编和发表后续论文，包括商业出版。引用原文、使用第三方材料和题仓代码时分别查其出处及许可。论文作者、清单代号和形式化贡献者按实际贡献署名。独立核验者保持匿名。[路线图与验收](https://github.com/the-omega-institute/lean4human/issues/1029)
 
 - 读取已受理清单时按保存的原文重建核验提取稿与 Lean 目标，并以实际字节计算摘要。个别新建条目的材料无法重建时，详情标出缺口，保留轮次、引文与可用回执。新投稿仍执行当前展示校验，独立核验须取得完整材料。
+Paper 的[可选补交、扩展检索和关注](paper-supplements.zh.md)只在独立入口使用。原目录、投稿与核验没有新增前置条件。
+
 - 访客通过 `GET /api/v1/paper-works`，按题名、引文、DOI、arXiv 或 RFC 标识或受支持的来源 URL，跨清单与已就绪题目检索可公开归属的作品。同一标识的不同写法与受支持的链接归一为同一个 `doi:`、`arxiv:` 或 `rfc:` 作品键，RFC 链接包括 RFC Editor 与 IETF Datatracker。作品详情列出当前公开轮次，以及去重后的已就绪题号、证明状态和原文定位。身份待确认的来源保留各自记录。最后一条公开来源撤下后，目录及作品链接同步撤下。MongoDB 副本集使用快照读取，独立开发数据库使用同一聚合与多数读关注。旧写者退出后可用既有 `rebuild-public-evidence` 重新核对书目标识。[来源检索 #938](https://github.com/the-omega-institute/lean4human/issues/938)
 - 按原始出处引用派生作品来源。适用条件为来源 URL 可归一为 `doi:`、`arxiv:` 或 `rfc:` 标识，或 `source` 标签为 `research-paper`、`arxiv`、`arxiv-preprint`、`research-note`、`doctoral-dissertation`、`doctoral-thesis`、`journal-problem`、`research-dossier`、`research-preregistration`、`monograph`、`axiom-system`，或既有规约类 `protocol-specification`、`system-specification`、`standard`、`technical-report`。后续解答引用排除在外。清单与已就绪题目按同一规范标识共用作品键。派生来源以 `workSourcesRule: 3` 幂等对账，每批最多 128 条、8 MiB，并在写入时核对记录版本，保全并发编辑、既有 `doi:` 和 `arxiv:` 作品键及冻结发布原稿的字节。[作品来源分类 #1072](https://github.com/the-omega-institute/lean4human/issues/1072) · [跨领域作品与 RFC #1074](https://github.com/the-omega-institute/lean4human/issues/1074) · [第四期路线图 #1077](https://github.com/the-omega-institute/lean4human/issues/1077) · [主站审计与规格 #1116](https://github.com/the-omega-institute/lean4human/issues/1116) · [科学来源资格 #1118](https://github.com/the-omega-institute/lean4human/issues/1118) · [逻辑空间路线图 #1122](https://github.com/the-omega-institute/lean4human/issues/1122)
 

@@ -141,6 +141,16 @@
       ]
     },
     {
+      "id": "lean4human/reliability-lab",
+      "title": "Verify recovery under load in a local cluster",
+      "behavior": "Maintainers exercise process, storage and network failures on a fixed candidate with isolated local traffic.",
+      "acceptance": [
+        "An isolated release build uses a trusted local HTTPS issuer and two lab accounts without reusing the development cluster.",
+        "Report scheduled, sent, successful, rejected and unknown requests. Under-delivery, missing injection evidence or missing read-back cannot pass.",
+        "Reconcile durable writes after interruption. Retries count one vote, claimed assertions cannot replay, and takeover preserves the original task ID. Verify scaling, failover and restore into an empty target separately."
+      ]
+    },
+    {
       "id": "app/appearance",
       "title": "Apply the site palette",
       "behavior": "Maintainers select the deployed site palette in app.config.json.",
@@ -172,7 +182,7 @@
         "After a user chooses to add the site in Account, the API reuses their personal catalog connection or requests a NyxID hosted confirmation link for this deployment. Text chat can explicitly use the visitor's granted services through NyxAgent MCP to post and read a private thread. Browser sign-in and page tools remain independently available.",
         "A configured confidential OAuth client supports authorization code with PKCE, displays the verified subject and signs out.",
         "NyxID discovers public and proxy-authorized operations from the registered OpenAPI URL. Browser-session-only operations remain in the full HTTP reference. An authorized agent can verify its subject and service ID and read the public discussion feed through its connection.",
-        "Local development uses local NyxID. Staging and production both use production NyxID with site-specific destinations, service IDs and audiences. The production catalog connection can verify its subject and published catalog ID at GET /api/v1/me without delegation. A distinct catalog audience leaves existing custom service audiences and personal delegation checks intact."
+        "Local development uses local NyxID. Staging and production both use production NyxID with site-specific destinations, service IDs and audiences. The official catalog is optional. Prefer a verified matching catalog route when configured. Otherwise default to the user's own connection for this site, as on staging today. Preserve explicitly selected connections and delegated operations. The production catalog connection can verify its subject and published catalog ID at GET /api/v1/me without delegation. A distinct catalog audience leaves existing custom service audiences and personal delegation checks intact."
       ]
     },
     {
