@@ -156,6 +156,7 @@ async fn shared_endpoint_records_metrics_without_implicit_traces() {
         .await;
         assert_eq!(response.status(), 200);
         assert!(fields.0.lock().unwrap().is_empty());
+        assert_eq!(fields.1.load(std::sync::atomic::Ordering::SeqCst), 0);
         provider.force_flush().unwrap();
         let data = exporter.0.lock().unwrap().join("\n");
         assert!(data.contains("http.server.request.duration"));
@@ -281,7 +282,10 @@ async fn request_metrics_use_the_route_template_and_no_request_data() {
 
 /// Records every span field name and value a trace layer would receive.
 #[derive(Clone, Default)]
-struct SpanFields(Arc<std::sync::Mutex<Vec<(String, String)>>>);
+struct SpanFields(
+    Arc<std::sync::Mutex<Vec<(String, String)>>>,
+    Arc<std::sync::atomic::AtomicUsize>,
+);
 
 impl field::Visit for SpanFields {
     fn record_debug(&mut self, field: &field::Field, value: &dyn std::fmt::Debug) {
@@ -299,6 +303,7 @@ impl<S: tracing::Subscriber> Layer<S> for SpanFields {
         _: &tracing::span::Id,
         _: Context<'_, S>,
     ) {
+        self.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         attrs.record(&mut self.clone());
     }
     fn on_record(
@@ -345,6 +350,7 @@ async fn request_spans_carry_only_method_route_and_status() {
     .await
     .unwrap();
     assert_eq!(response.status(), 200);
+    assert_eq!(fields.1.load(std::sync::atomic::Ordering::SeqCst), 1);
     let fields = fields.0.lock().unwrap().clone();
     let names: Vec<&str> = fields.iter().map(|(name, _)| name.as_str()).collect();
     assert_eq!(
@@ -716,7 +722,6 @@ async fn metrics_only_shutdown_attempts_export_even_if_collector_stalls() {
     let signals = Signals::from_env(&settings(&[
         ("OTEL_EXPORTER_OTLP_ENDPOINT", collector.endpoint.as_str()),
         ("OTEL_METRICS_EXPORTER", "otlp"),
-        ("OTEL_TRACES_EXPORTER", "none"),
     ]));
     let telemetry = Telemetry::build(
         signals,
@@ -772,14 +777,92 @@ fn saturation_is_visible_even_after_capacity_recovers() {
     provider.shutdown().unwrap();
 }
 
+#[derive(Default, Clone, Debug)]
+struct RequestSnapshot {
+    causes: HashMap<String, u64>,
+    active: Vec<i64>,
+    rejected: u64,
+    invalid: Vec<String>,
+}
+
+#[derive(Default, Clone)]
+struct RequestExport(Arc<Mutex<RequestSnapshot>>);
+
+impl PushMetricExporter for RequestExport {
+    async fn export(&self, metrics: &ResourceMetrics) -> OTelSdkResult {
+        use opentelemetry_sdk::metrics::data::{AggregatedMetrics as A, MetricData as D};
+        let mut snapshot = RequestSnapshot::default();
+        for metric in metrics.scope_metrics().flat_map(|s| s.metrics()) {
+            match (metric.name(), metric.data()) {
+                ("http.server.request.duration", A::F64(D::Histogram(h))) => {
+                    for p in h.data_points() {
+                        let attrs: HashMap<_, _> = p
+                            .attributes()
+                            .map(|a| (a.key.as_str(), a.value.to_string()))
+                            .collect();
+                        let cause = attrs.get("error.type").cloned().unwrap_or_default();
+                        if attrs.len() != 4
+                            || p.attributes().count() != 4
+                            || attrs.get("http.request.method").map(String::as_str) != Some("GET")
+                            || attrs.get("http.route").map(String::as_str)
+                                != Some("/api/v1/paper-works")
+                            || attrs.get("http.response.status_code").map(String::as_str)
+                                != Some("503")
+                            || snapshot.causes.insert(cause, p.count()).is_some()
+                        {
+                            snapshot
+                                .invalid
+                                .push("unexpected duration attributes".to_owned());
+                        }
+                    }
+                }
+                ("http.server.active_requests", A::I64(D::Sum(s))) => {
+                    snapshot.active.extend(s.data_points().map(|p| p.value()));
+                }
+                ("lean4human.http.handlers.rejected", A::U64(D::Sum(s))) => {
+                    snapshot.rejected = s.data_points().map(|p| p.value()).sum();
+                }
+                _ => {}
+            }
+        }
+        if format!("{metrics:?}").contains(SECRET) {
+            snapshot.invalid.push("private marker".to_owned());
+        }
+        *self.0.lock().unwrap() = snapshot;
+        Ok(())
+    }
+    fn force_flush(&self) -> OTelSdkResult {
+        Ok(())
+    }
+    fn shutdown_with_timeout(&self, _: Duration) -> OTelSdkResult {
+        Ok(())
+    }
+    fn temporality(&self) -> Temporality {
+        Temporality::Cumulative
+    }
+}
+
+impl RequestExport {
+    fn check(&self, provider: &SdkMeterProvider, causes: &HashMap<String, u64>, rejected: u64) {
+        provider.force_flush().unwrap();
+        let snapshot = self.0.lock().unwrap().clone();
+        assert!(snapshot.invalid.is_empty(), "{snapshot:?}");
+        assert_eq!(&snapshot.causes, causes);
+        assert_eq!(snapshot.rejected, rejected);
+        if !causes.is_empty() {
+            assert_eq!(snapshot.active, [0]);
+        }
+    }
+}
 #[tokio::test]
 async fn paper_list_503_metrics_distinguish_known_causes_without_exporting_arbitrary_codes() {
     use axum::http::StatusCode;
-    let exporter = Captured::default();
+    let exporter = RequestExport::default();
     let provider = SdkMeterProvider::builder()
         .with_periodic_exporter(exporter.clone())
         .build();
     let instruments = Box::leak(Box::new(Instruments::new(&provider.meter(SCOPE))));
+    let mut causes = HashMap::new();
     for code in [
         "origin_busy",
         "database_unavailable",
@@ -811,20 +894,10 @@ async fn paper_list_503_metrics_distinguish_known_causes_without_exporting_arbit
             serde_json::from_slice::<serde_json::Value>(&body).unwrap()["error"],
             code
         );
+        let cause = if code == SECRET { "other_503" } else { code };
+        causes.insert(cause.to_owned(), 1);
+        exporter.check(&provider, &causes, 0);
     }
-    provider.force_flush().unwrap();
-    let data = exporter.0.lock().unwrap().join("\n");
-    for expected in [
-        "error.type",
-        "origin_busy",
-        "database_unavailable",
-        "invalid_paper_record",
-        "catalog_data_unavailable",
-        "other_503",
-    ] {
-        assert!(data.contains(expected), "missing {expected}");
-    }
-    assert!(!data.contains(SECRET));
     provider.shutdown().unwrap();
 }
 
@@ -832,7 +905,7 @@ async fn paper_list_503_metrics_distinguish_known_causes_without_exporting_arbit
 async fn paper_list_busy_is_counted_only_when_admission_denies_the_request() {
     use axum::http::StatusCode;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    let exporter = Captured::default();
+    let exporter = RequestExport::default();
     let provider = SdkMeterProvider::builder()
         .with_periodic_exporter(exporter.clone())
         .build();
@@ -860,6 +933,8 @@ async fn paper_list_busy_is_counted_only_when_admission_denies_the_request() {
             },
             http,
         ));
+    let mut causes = HashMap::new();
+    exporter.check(&provider, &causes, 0);
     let mut permits = Some(slots.try_acquire_many(32).unwrap());
     for (expected, count) in [("origin_busy", 0), ("database_unavailable", 1)] {
         let response = router
@@ -876,22 +951,8 @@ async fn paper_list_busy_is_counted_only_when_admission_denies_the_request() {
             expected
         );
         assert_eq!(calls.load(Ordering::SeqCst), count);
-        provider.force_flush().unwrap();
-        let batch = exporter.0.lock().unwrap().last().unwrap().clone();
-        assert!(batch.contains("origin_busy"));
-        assert_eq!(batch.contains("database_unavailable"), count == 1);
-        assert!(!batch.contains("other_503") && !batch.contains("locale=zh"));
-        let rejected = batch
-            .split("lean4human.http.handlers.rejected")
-            .nth(1)
-            .unwrap()
-            .split("Metric {")
-            .next()
-            .unwrap();
-        assert!(
-            rejected.contains("value: 1,") || rejected.contains("value: 1 }"),
-            "{rejected}"
-        );
+        causes.insert(expected.to_owned(), 1);
+        exporter.check(&provider, &causes, 1);
         drop(permits.take());
         assert_eq!(slots.available_permits(), 32);
     }
@@ -931,7 +992,10 @@ impl PushMetricExporter for PoolExport {
                 }
                 A::F64(D::Histogram(h)) => {
                     for p in h.data_points() {
-                        assert_eq!(p.count(), 1);
+                        values.insert(
+                            format!("{}:count", key(p.attributes().collect())),
+                            p.count() as f64,
+                        );
                         values.insert(key(p.attributes().collect()), p.sum());
                     }
                 }
@@ -1014,6 +1078,7 @@ fn mongo_pool_ignores_abandoned_checkouts_and_reports_observed_failures() {
     assert_eq!(v["db.client.connection.count/mongo-0/used"], 1.);
     assert_eq!(v["db.client.connection.count/idle/mongo-1"], 1.);
     assert_eq!(v["db.client.connection.wait_time/mongo-0"], 0.125);
+    assert_eq!(v["db.client.connection.wait_time/mongo-0:count"], 1.);
     event!(
         ConnectionCheckoutFailed,
         ConnectionCheckoutFailedEvent,
@@ -1064,4 +1129,76 @@ fn mongo_pool_ignores_abandoned_checkouts_and_reports_observed_failures() {
     let v = snapshot();
     assert_eq!(v["db.client.connection.count/idle/mongo-0"], 0.);
     assert_eq!(v["db.client.connection.max/mongo-1"], 0.);
+    // Late connection events can outlive a closed pool even without overlap.
+    event!(PoolClosed, PoolClosedEvent, SECRET, json!({}));
+    event!(PoolCreated, PoolCreatedEvent, SECRET, json!({}));
+    event!(
+        ConnectionCheckedOut,
+        ConnectionCheckedOutEvent,
+        SECRET,
+        json!({"connectionId":1})
+    );
+    let v = snapshot();
+    assert_eq!(v["db.client.connection.count/mongo-0/used"], 0.);
+    assert_eq!(v["lean4human.mongodb.pool.ambiguous/mongo-0"], 1.);
+    // The driver provides no generation ID when two pools overlap.
+    event!(PoolCreated, PoolCreatedEvent, "independent", json!({}));
+    let assert_quarantined = || {
+        let v = snapshot();
+        assert_eq!(v["lean4human.mongodb.pool.ambiguous/mongo-0"], 1.);
+        assert_eq!(v["db.client.connection.max/mongo-0"], 0.);
+        assert_eq!(v["db.client.connection.count/mongo-0/used"], 0.);
+        assert_eq!(v["db.client.connection.count/idle/mongo-0"], 0.);
+        assert_eq!(v["db.client.connection.wait_time/mongo-0:count"], 1.);
+        assert_eq!(v["db.client.connection.max/mongo-2"], 8.);
+        assert_eq!(v["lean4human.mongodb.pool.ambiguous/mongo-2"], 0.);
+    };
+    event!(PoolCreated, PoolCreatedEvent, SECRET, json!({}));
+    assert_quarantined();
+    event!(
+        ConnectionReady,
+        ConnectionReadyEvent,
+        SECRET,
+        json!({"connectionId":1})
+    );
+    event!(PoolClosed, PoolClosedEvent, SECRET, json!({}));
+    assert_quarantined();
+    event!(
+        ConnectionReady,
+        ConnectionReadyEvent,
+        SECRET,
+        json!({"connectionId":2})
+    );
+    let v = snapshot();
+    assert_eq!(v["db.client.connection.max/mongo-0"], 0.);
+    assert_eq!(v["db.client.connection.count/mongo-0/used"], 0.);
+    assert_eq!(v["db.client.connection.count/idle/mongo-0"], 0.);
+    assert_eq!(v["lean4human.mongodb.pool.ambiguous/mongo-0"], 1.);
+    event!(PoolClosed, PoolClosedEvent, SECRET, json!({}));
+    assert_quarantined();
+    event!(PoolCreated, PoolCreatedEvent, SECRET, json!({}));
+    event!(
+        ConnectionReady,
+        ConnectionReadyEvent,
+        SECRET,
+        json!({"connectionId":1})
+    );
+    event!(
+        ConnectionCheckedOut,
+        ConnectionCheckedOutEvent,
+        SECRET,
+        json!({"connectionId":1})
+    );
+    event!(
+        ConnectionClosed,
+        ConnectionClosedEvent,
+        SECRET,
+        json!({"connectionId":1,"reason":"error"})
+    );
+    assert_quarantined();
+    let v = snapshot();
+    assert_eq!(v["lean4human.mongodb.pool.ambiguous/mongo-0"], 1.);
+    assert_eq!(v["db.client.connection.max/mongo-0"], 0.);
+    assert_eq!(v["db.client.connection.count/idle/mongo-0"], 0.);
+    provider.shutdown().unwrap();
 }

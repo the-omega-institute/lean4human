@@ -484,17 +484,21 @@ pub(crate) fn redis(operation: &'static str, failed: bool, elapsed: Duration) {
 /// connection IDs across a clear until the driver checks them in or closes them.
 #[derive(Default)]
 struct MongoPool {
+    created: bool,
+    closed: bool,
+    ambiguous: bool,
     ready: std::collections::HashSet<u32>,
     used: std::collections::HashSet<u32>,
 }
 
-// verus-boundary 03ffbf72d29d2a3e0cc3ddd32a9e2a11c8989dd8d31a72691fc02edf572a3f1c Translates MongoDB CMAP events to bounded OpenTelemetry pool measurements.
+// verus-boundary 07c94d002ea4a1109f3e21d6fffb7c7808c633c0ee63fa08d0b49c3a42527aaa Translates MongoDB CMAP events to bounded OpenTelemetry pool measurements.
 pub(crate) fn mongo_pool_handler(
     meter: &Meter,
     max: u32,
 ) -> mongodb::event::EventHandler<mongodb::event::cmap::CmapEvent> {
     use mongodb::event::cmap::CmapEvent as E;
     use mongodb::options::ServerAddress;
+    let ambiguous = meter.u64_gauge("lean4human.mongodb.pool.ambiguous").build();
     let count = meter
         .u64_gauge("db.client.connection.count")
         .with_unit("{connection}")
@@ -527,7 +531,7 @@ pub(crate) fn mongo_pool_handler(
             _ => return,
         };
         let Ok(mut pools) = pools.lock() else { return };
-        if matches!(event, E::PoolCreated(_)) {
+        if matches!(event, E::PoolCreated(_)) && !pools.contains_key(address) {
             let Some(slot) = (0..32).find(|n| !pools.values().any(|(i, _)| i == n)) else {
                 return;
             };
@@ -542,6 +546,25 @@ pub(crate) fn mongo_pool_handler(
             KeyValue::new("db.client.connection.state", "used"),
         ];
         let base = &attrs[..2];
+        // A cancelled checkout can finish after PoolClosed. CMAP does not
+        // identify the generation, so never reuse an address within this client.
+        if matches!(event, E::PoolCreated(_)) {
+            pool.ambiguous = pool.created;
+            pool.created = true;
+        } else if pool.closed || pool.ambiguous {
+            return;
+        }
+        if pool.ambiguous {
+            pool.ready.clear();
+            pool.used.clear();
+            ambiguous.record(1, base);
+            capacity.record(0, base);
+            count.record(0, &attrs);
+            attrs[2] = KeyValue::new("db.client.connection.state", "idle");
+            count.record(0, &attrs);
+            return;
+        }
+        ambiguous.record(0, base);
         match &event {
             E::ConnectionReady(e) => {
                 pool.ready.insert(e.connection_id);
@@ -563,7 +586,9 @@ pub(crate) fn mongo_pool_handler(
                 return;
             }
             E::PoolClosed(_) => {
-                *pool = MongoPool::default();
+                pool.closed = true;
+                pool.ready.clear();
+                pool.used.clear();
             }
             _ => {}
         }
@@ -573,9 +598,6 @@ pub(crate) fn mongo_pool_handler(
         count.record(used, &attrs);
         attrs[2] = KeyValue::new("db.client.connection.state", "idle");
         count.record(pool.ready.len() as u64 - used, &attrs);
-        if closed {
-            pools.remove(address);
-        }
     })
 }
 

@@ -239,7 +239,9 @@ The API exports OpenTelemetry metrics and traces over OTLP. It reads only the st
 | Histogram, s | `db.client.connection.wait_time` | Successful checkout latency, including connection establishment |
 | Counter | `lean4human.mongodb.checkout.failures` | Checkout failures reported by the driver |
 
-For each API process and `db.client.connection.pool.name`, divide the used count by the nonzero maximum to measure utilization. Pool slots (mongo-0 through mongo-31) are process-local, reusable and exclude server addresses. Additional pools are ignored. Compare checkout P95/P99 with command latency.
+A late connection event can arrive after a pool closes. If a server address is reused, the driver cannot distinguish generations. The API sets `lean4human.mongodb.pool.ambiguous` to 1, zeros counts and capacity, and suppresses further pool measurements for that address until the client is recreated. Exclude these slots from capacity decisions. Other addresses remain independent.
+
+For each API process and `db.client.connection.pool.name`, divide the used count by the nonzero maximum to measure utilization. Pool slots (mongo-0 through mongo-31) are process-local, reserved for the client lifetime and exclude server addresses. Additional pools are ignored. Compare checkout P95/P99 with command latency.
 
 MongoDB 3.10.2 can omit the completion event for a cancelled checkout and reports checkout errors as connection errors. The API therefore omits the pending-request gauge and checkout-timeout counter. HTTP deadlines are separate from driver failures.
 
