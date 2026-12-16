@@ -66,7 +66,7 @@ function VerifiedRow({ locale, example }: { locale: Locale; example: ProblemSumm
 function LatestResults({ locale }: { locale: Locale }) {
   const copy = messages(locale, 'home')
   const t = messages(locale, 'problems')
-  const [load] = useState(() => (signal: AbortSignal) => browseProblems(locale, latestOriginals, signal))
+  const [load] = useState(() => (signal: AbortSignal) => browseProblems(locale, { ...latestOriginals, limit: 30 }, signal))
   const { result, retry } = useCatalogRequest(load)
   return <section className="home-latest" aria-labelledby="latest-heading">
     <header className="home-section-heading">
@@ -343,7 +343,7 @@ export function HomePage({ locale, account }: { locale: Locale; account: Browser
           <div><h3>{copy.empty}</h3><p>{copy.emptyHint}</p></div>
         </div>}
         {feed && feed.problems.length > 0 && <ol className="home-problems" aria-busy={refreshing}>
-          {feed.problems.map((problem, index) => {
+          {feed.problems.slice(0, 10).map((problem, index) => {
             const voted = subject !== null && currentFeed && problem.voted
             const pending = submitting === problem.problemId
             return <li key={problem.problemId} className="home-problem">

@@ -599,6 +599,12 @@ test('catalog shortcuts keep the default and published classic collection when p
 test('latest results keep the receipt cursor across locales and reset it on edits', async () => {
   const before = '1765000000:L4H-20261202-120102-ABCD-Example'
   const [latest] = catalogCollections([])
+  const home = { ...latest, q: '', limit: 30 }
+  assert.equal(catalogHref('en', home), catalogHref('en', { ...latest, q: '' }))
+  await browseProblems('en', home, new AbortController().signal, async url => {
+    assert.equal(new URL(String(url), 'https://app.test').searchParams.get('limit'), '30')
+    return Response.json({ problems: [], nextBefore: null, previousAfter: null })
+  })
   const href = catalogHref('zh', { ...latest, q: 'graph', before })
   const { filters } = catalogRoute(href)
   assert.equal(filters.before, before)
@@ -606,6 +612,7 @@ test('latest results keep the receipt cursor across locales and reset it on edit
   await browseProblems('en', filters, new AbortController().signal, async url => {
     const params = new URL(String(url), 'https://app.test').searchParams
     assert.equal(params.get('sort'), 'resolved')
+    assert.equal(params.has('limit'), false)
     assert.equal(params.get('before'), before)
     assert.deepEqual(params.getAll('tag.status'), ['proved', 'disproved'])
     assert.equal(params.get('literatureSolution'), 'unrecorded')
