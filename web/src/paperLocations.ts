@@ -23,10 +23,16 @@ const file = z.object({
   url: z.string().refine(url => paperFileUrl(url) !== undefined),
   sha256: z.string().regex(/^[0-9a-f]{64}$/), pageCount: integer.positive(),
 }).refine(f => f.url.endsWith('/' + f.sha256 + '.pdf') || f.url === '/api/paper-files/' + f.sha256)
+// Keep the exact lookup string, including the UUID forms accepted by the API.
+const dashedUuid = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
+export const pdfRequestId = z.string().regex(new RegExp(
+  '^(?:[0-9a-f]{32}|(?:urn:uuid:)?' + dashedUuid + '|[{]' + dashedUuid + '[}])$', 'i',
+))
 export const privateLocations = z.object({
   treeId: key, revision: integer, node: key, locationRevision: integer,
   pdfUploadEnabled: z.boolean().default(false),
-  pendingPdfRequestId: z.uuid().nullish(),
+  pendingPdfRequestId: pdfRequestId.nullish(),
+  pendingPdfCleanupId: z.string().regex(/^[a-f0-9]{24}$/).nullish(),
   pdf: file.nullish(),
   locations: z.array(position.extend({target: z.union([reference, z.object({ pointKey: key })])})),
   references: z.array(z.object({target: reference, title: z.string(), locator: z.string().nullish()})).default([]),
@@ -35,7 +41,7 @@ export const locationReceipt = z.object({
   treeId: key, revision: integer, node: key, locationRevision: integer, requestId: z.uuid(), count: integer,
 })
 export const fileReceipt = z.object({
-  uploadId: key, requestId: z.uuid(), revision: integer, status: z.enum(['pending','transferring','ready','withdrawn']),
+  uploadId: key, requestId: pdfRequestId, revision: integer, status: z.enum(['pending','transferring','ready','withdrawn']),
   sha256: z.string(), pdf: file.nullish(),
 })
 // A repeated PUT lets the API verify an interrupted transfer against storage.

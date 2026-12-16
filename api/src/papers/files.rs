@@ -245,6 +245,29 @@ pub(in crate::papers) async fn pending_request(
         .transpose()
 }
 
+// verus-boundary 7ec7eb77d0b994f2d479d876df2e0e01e93bcaec1f07ee7eb439db52e24b71d0 Fetches an inactive receipt for the original owner to retry cleanup without publishing any file metadata.
+pub(in crate::papers) async fn pending_cleanup(
+    a: &App,
+    owner: &str,
+    tree: &str,
+    revision: i64,
+    sha: &str,
+) -> Result<Option<String>> {
+    let mut filter = edition(owner, tree, revision);
+    filter.extend(doc!{"active":false,"status":"withdrawn","deletePending":true,"sha256":sha,"cdn":a.paper_files.cdn.is_some()});
+    let row = records(a)
+        .await?
+        .find_one(filter)
+        .projection(doc! {"_id":1})
+        .await?;
+    row.map(|r| {
+        r.get_object_id("_id")
+            .map(|id| id.to_hex())
+            .map_err(|_| DATA)
+    })
+    .transpose()
+}
+
 #[derive(Deserialize, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Upload {
@@ -869,6 +892,25 @@ mod tests {
             assert!(!saved.get_bool("active").unwrap());
             assert_eq!(saved.get_object_id("createAttempt").unwrap(), attempt);
         }
+        assert_eq!(
+            pending_cleanup(&a, "writer", "tree", 1, &sha)
+                .await
+                .unwrap(),
+            Some(id.to_hex())
+        );
+        for (author, tree, rev, digest) in [
+            ("other", "tree", 1, sha.as_str()),
+            ("writer", "other", 1, &sha),
+            ("writer", "tree", 2, &sha),
+            ("writer", "tree", 1, "different"),
+        ] {
+            assert_eq!(
+                pending_cleanup(&a, author, tree, rev, digest)
+                    .await
+                    .unwrap(),
+                None
+            );
+        }
         // A late precondition failure identifies reuse. The existing catalog
         // object must not be claimed or deleted on a later cleanup attempt.
         c.update_one(
@@ -880,6 +922,12 @@ mod tests {
         assert_eq!(remove(&a, &row).await.unwrap().0["status"], "withdrawn");
         assert_eq!(
             pending_request(&a, "writer", "tree", 1, &sha)
+                .await
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            pending_cleanup(&a, "writer", "tree", 1, &sha)
                 .await
                 .unwrap(),
             None

@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { pdfRequestId } from './paperLocations.ts'
 import { paperRequest } from './papers.ts'
 
 export const base = '/api/v1/account/paper-trees'
@@ -146,7 +147,8 @@ export async function readChapter(subject: string, id: string, node: string, ver
 export const pendingKey = (subject: string) => 'paper-tree:pending:' + subject
 
 export function pendingRequest(subject: string) {
-  try { return z.uuid().safeParse(sessionStorage.getItem(pendingKey(subject))).data } catch { return }
+  const schema = subject.includes(':pdf:') ? pdfRequestId : z.uuid()
+  try { return schema.safeParse(sessionStorage.getItem(pendingKey(subject))).data } catch { return }
 }
 
 export function rememberRequest(subject: string, requestId: string, resolved: boolean) {

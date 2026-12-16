@@ -306,7 +306,7 @@ async fn references(
 #[utoipa::path(get,path="/api/v1/account/paper-trees/{id}/locations",operation_id="readPaperLocations",
 params(("id"=String,Path),("revision"=i64,Query),("node"=String,Query)),security(("NyxIDProxy"=[]),("BrowserSession"=[])),
 responses((status=200,description="Own chapter positions, current location revision and authorized original references."),(status=404,description="Inaccessible revision.")))]
-// verus-boundary 111205477f0995bda1dbc1b6967c5ecd8504d76a0664fa4ce1e681469ca0acc2 Authenticates the editor and returns one chapter's positions, file, configured upload availability and source data.
+// verus-boundary 88d42b0fb7a7f6621f3c5e08875b19378a005838951b9fee7c23951207cbef96 Authenticates the editor and returns one chapter's positions, file, configured upload availability and source data.
 pub(in crate::papers) async fn read(
     State(a): State<App>,
     h: HeaderMap,
@@ -327,8 +327,11 @@ pub(in crate::papers) async fn read(
     data["references"] = json!(references(&a, &view, "en", None).await?);
     if let Some(pdf) = files::reader(&a, &owner, &tree, q.revision, &view).await? {
         data["pdf"] = pdf;
-    } else if a.paper_files.enabled && !a.paper_trees_paused {
+    }
+    if a.paper_files.enabled && !a.paper_trees_paused {
         if let Some(sha) = files::original_sha(&view) {
+            data["pendingPdfCleanupId"] =
+                json!(files::pending_cleanup(&a, &owner, &tree, q.revision, sha).await?);
             data["pendingPdfRequestId"] =
                 json!(files::pending_request(&a, &owner, &tree, q.revision, sha).await?);
         }

@@ -114,6 +114,7 @@
   "pdfGrant": "我有权公开分发这份 PDF。任何持有链接的人都能读取。",
   "pdfUpload": "公开上传 PDF",
   "pdfDone": "本版 PDF 已公开",
+  "pdfRetryCleanup": "重试清理已撤回的 PDF",
   "pdfWithdraw": "撤回 PDF",
   "pdfWithdrawn": "PDF 已撤回",
   "pdfPending": "上传结果待确认。请用同一文件重试。如果仍无法确认，请先撤回再重新上传。",

@@ -114,6 +114,7 @@
   "pdfGrant": "I can distribute this PDF publicly. Anyone with its link can read it.",
   "pdfUpload": "Upload public PDF",
   "pdfDone": "PDF published for this revision",
+  "pdfRetryCleanup": "Retry cleanup for a withdrawn PDF",
   "pdfWithdraw": "Withdraw PDF",
   "pdfWithdrawn": "PDF withdrawn",
   "pdfPending": "Upload awaiting confirmation. Retry with the same file. If it remains unconfirmed, withdraw the upload before starting a new one.",

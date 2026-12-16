@@ -52,11 +52,12 @@ export function PaperLocationEditor({node, head, text, rows, subject, copy, onDi
       if (next.treeId !== treeId || next.revision !== revision || next.node !== node) throw Error()
       setData(next)
       setLocations(next.locations)
-      const pending = next.pendingPdfRequestId ?? pendingRequest(fileScope)
+      setPendingFile('')
+      const pending = next.pendingPdfRequestId ?? (next.pendingPdfCleanupId ? undefined : pendingRequest(fileScope))
+      setUpload(pending ?? '')
       if (pdfMode && pending && !next.pdf && next.pdfUploadEnabled) {
-        setUpload(pending)
         rememberRequest(fileScope, pending, false)
-        paperRequest(filePath + '/requests/' + pending, subject, {signal}).then(result => {
+        paperRequest(filePath + '/requests/' + encodeURIComponent(pending), subject, {signal}).then(result => {
           const receipt = fileReceipt.parse(result)
           if (signal.aborted || receipt.requestId !== pending || receipt.revision !== revision) return
           if (receipt.status === 'withdrawn' || receipt.status === 'ready') {
@@ -154,7 +155,7 @@ export function PaperLocationEditor({node, head, text, rows, subject, copy, onDi
       const sha256 = await pdfDigest(file, head.pdfSha256)
       const operation = {requestId, revision, size:file.size, sha256, authorization:copy.pdfGrant}
       rememberRequest(fileScope,requestId,false)
-      const lookup = () => paperRequest(filePath + '/requests/' + requestId,subject)
+      const lookup = () => paperRequest(filePath + '/requests/' + encodeURIComponent(requestId),subject)
       const start = () => paperRequest(filePath,subject,{method:'POST',receipt:true,body:JSON.stringify(operation)})
       const check = (value:unknown) => {
         const receipt = fileReceipt.parse(value)
@@ -186,15 +187,15 @@ export function PaperLocationEditor({node, head, text, rows, subject, copy, onDi
       } else { rememberRequest(fileScope,requestId,true); setUpload(''); setError(status === 413 ? copy.pdfTooLarge : copy.unavailable) }
     } finally {setBusy(false)}
   }
-  async function withdraw() {
-    if (!window.confirm(copy.pdfWithdraw + '?')) return
+  async function withdraw(cleanupId?: string) {
+    if (busy || !window.confirm((cleanupId ? copy.pdfRetryCleanup : copy.pdfWithdraw) + '?')) return
     setBusy(true)
     setError('')
     try {
-      const id = data?.pdf?.uploadId ?? pendingFile
+      const id = cleanupId ?? data?.pdf?.uploadId ?? pendingFile
       if (!id) throw Error()
       await paperRequest(filePath+'/'+id+'/withdraw',subject,{method:'POST',body:'{}'})
-      if (upload) rememberRequest(fileScope,upload,true)
+      if (upload && !cleanupId) rememberRequest(fileScope,upload,true)
       setUpload('')
       setPendingFile('')
       setGrant(false)
@@ -241,13 +242,14 @@ export function PaperLocationEditor({node, head, text, rows, subject, copy, onDi
             <label className="draft-license"><input type="checkbox" checked={draw} onChange={e => setDraw(e.target.checked)} />{copy.locationsDraw}</label>
             <button onClick={() => markPage(page)}>{copy.locationsPage}</button>
           </>}
-          <button disabled={isDirty} onClick={withdraw}>{copy.pdfWithdraw}</button>
+          <button disabled={isDirty} onClick={() => withdraw()}>{copy.pdfWithdraw}</button>
         </div>}
-        {pendingFile && !data.pdf && <button disabled={isDirty} onClick={withdraw}>{copy.pdfWithdraw}</button>}
+        {data.pendingPdfCleanupId && <button disabled={isDirty} onClick={() => withdraw(data.pendingPdfCleanupId!)}>{copy.pdfRetryCleanup}</button>}
+        {pendingFile && !data.pdf && <button disabled={isDirty} onClick={() => withdraw()}>{copy.pdfWithdraw}</button>}
         {pdfMode && (data.pdf || file) && <PaperPdf key={data.pdf?.url} source={data.pdf?.url} file={data.pdf ? undefined : file} onPreview={setPreviewed}
           copy={copy} page={page} changePage={setPage} positions={locations} active={active} select={choose}
           numbers={new Map(locations.map((r,i) => [r.id,i+1]))} draw={draw ? markPage : undefined} />}
-        {file && file===previewed && head.frozen && !data.pdf && data.pdfUploadEnabled && <>
+        {file && file===previewed && head.frozen && !data.pdf && !data.pendingPdfCleanupId && data.pdfUploadEnabled && <>
           <label className="draft-license"><input type="checkbox" checked={grant}
             onChange={e => setGrant(e.target.checked)} />{copy.pdfGrant}</label>
           <button disabled={!grant || isDirty} onClick={publish}><Upload size={16}/>{upload ? copy.draftRecover : copy.pdfUpload}</button>

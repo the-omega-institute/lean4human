@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { paperHref, paperReturnHref, parsePaperRoute, treePath, workStatusHref, type PaperDirectoryRoute } from './paperRoutes.ts'
 import { watchPaperRefresh } from './usePaperRefresh.ts'
-import { archiveReading, catalogUrl, needsPdfBytes } from './paperLocations.ts'
+import { archiveReading, catalogUrl, fileReceipt, needsPdfBytes } from './paperLocations.ts'
 import { discoveryUrl, changeFilter, discoveredWorks, referenceText, updateUrl, followFilter, panelRoute, discoveryError } from './paperDiscoveryModel.ts'
 
 test('an unavailable text index is distinct from an invalid query or an empty page', () => {
@@ -310,6 +310,20 @@ test('recovery is bound to the account and the original request, never to a cach
     if (previous) Object.defineProperty(globalThis, 'sessionStorage', previous)
     else Reflect.deleteProperty(globalThis, 'sessionStorage')
   })
+  const scope = 'user:pdf:edition:1'
+  const canonical = crypto.randomUUID()
+  const handle = 'a'.repeat(24)
+  for (const key of [canonical, canonical.replaceAll('-', ''), '{' + canonical + '}', 'urn:uuid:' + canonical]) {
+    assert.equal(pendingRequest(scope), undefined)
+    const old = privateLocations.parse({treeId:'example',revision:1,node:'root',locationRevision:0,locations:[],pendingPdfRequestId:key,pendingPdfCleanupId:handle})
+    assert.equal(old.pdf, undefined)
+    assert.equal(old.pendingPdfCleanupId, handle)
+    const result = fileReceipt.parse({uploadId:handle,requestId:old.pendingPdfRequestId,revision:1,status:'transferring',sha256:'a'.repeat(64)})
+    rememberRequest(scope,result.requestId,false)
+    assert.equal(pendingRequest(scope),key)
+    assert.equal(decodeURIComponent(encodeURIComponent(result.requestId)),key)
+    rememberRequest(scope,key,true)
+  }
   const requestId = crypto.randomUUID()
   const reply = { treeId: '6b17ecd029676c97f0c62451', requestId, revision: 18 }
   rememberRequest('a', requestId, false)
