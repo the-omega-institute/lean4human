@@ -35,6 +35,20 @@ pub(crate) async fn account_assertion(a: &App, h: &HeaderMap) -> Result<Value> {
     Ok(account_connection(a, h).await?.0)
 }
 
+// verus-boundary 24972f5e9b2dd30655598d27a785b5302d7919e56a71d7eb3f0981c4c3c1ca51 Extract only the verified display name for this subscription using research_name and display_chars.
+pub(crate) async fn research_identity(a: &App, h: &HeaderMap) -> Result<(Value, String)> {
+    let (assertion, profile) = account_connection(a, h).await?;
+    let profile_name = profile
+        .as_ref()
+        .and_then(|(p, _)| p["display_name"].as_str())
+        .unwrap_or_default()
+        .trim();
+    let signed_name = assertion["name"].as_str().unwrap_or_default().trim();
+    let name = policy::research_name(profile_name, signed_name);
+    let display = policy::display_chars(name).into_iter().collect();
+    Ok((assertion, display))
+}
+
 // verus-boundary c3a3784eb78a5048bfea7f82db06646e235eca787cfee15b5283a2349107c00c Verify the assertion and return the checked profile only for a personal service bound to this portal.
 pub(super) async fn account_connection(
     a: &App,

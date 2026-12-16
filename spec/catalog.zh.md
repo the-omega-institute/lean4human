@@ -286,6 +286,8 @@ AI <-> research-watch 0.8.0 <-> 核对代次后投递 <--- researchDeliveries
 
 [管理员在线名单 #1632](https://github.com/the-omega-institute/lean4human/issues/1632) 在中英文论文管理页显示当前有效的科研会话。只读 `GET /api/v1/admin/research/presence` 复用当前组织管理员的浏览器会话与预期主体校验，或本人的 NyxID `account:read` 委托。响应禁止缓存。只接受可选的正整数 `page`，默认 1，每页 20 条。返回查询者 `subject`、Redis 采样时间 `observedAt`、全局 `online`、`page`、`pageSize` 和 `rows`。每行由专用脱敏账号代号 `accountRef` 和接收器会话 UUID `session` 共同标识，`state` 为持有待办的 working 或空闲的 waiting，`renewedAt` 是最近续租时间。工作状态不表示持续推理。每页独立采样，续租不影响顺序。失联最长保留 60 秒。读取失败或本页明细不完整返回 503，页面清空旧样本。原调度监控和公开汇总均不返回此名单、账号代号或会话 UUID。
 
+[管理员显示 NyxID 名称 #1661](https://github.com/the-omega-institute/lean4human/issues/1661) 为每行增加可空的 `displayName`。接收器认证时优先使用主体匹配的 NyxID 个人资料 `display_name`，其次使用已签名的 `name`，去除首尾空白后最多保留 120 个 Unicode 标量。不可用时显示账号代号。同页不同账号重名时并列代号，保留会话 UUID。名称随一次性票据核销后绑定本次连接，重连时更新，离线或过期清理。客户端不能自行填写，公开在线统计不提供该字段。
+
 [路线图 #1260](https://github.com/the-omega-institute/lean4human/issues/1260) 在现有论文管理页提供只读监控。浏览器管理员使用 `GET /api/v1/admin/research/dispatch`，校验当前组织权限与预期主体。接口不缓存，不获取调度权、领取、延长或撤销任务。可选参数 `task` 按四类订阅筛选，`state` 取 waiting、offered、received、accepted、lost 或 unknown，`page` 从 1 开始，每页 20 行。筛选只影响明细和匹配数。用连接期随机代号排序，不披露其他账号、票据、操作凭证或原始消息。
 
 | 来源 | 管理员可以核对的结果 | 边界 |

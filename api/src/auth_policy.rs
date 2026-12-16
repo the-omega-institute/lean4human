@@ -530,6 +530,19 @@ pub fn flow_language(candidate: Option<&str>) -> Option<&str> {
     }
 }
 
+/// Inputs are trimmed names from the current verified profile and signed identity.
+#[cfg_attr(verus_keep_ghost, verus_spec(name => ensures
+    profile@.len() > 0 ==> name@ == profile@,
+    profile@.len() == 0 ==> name@ == signed@,
+))]
+pub fn research_name<'a>(profile: &'a str, signed: &'a str) -> &'a str {
+    if profile.is_empty() {
+        signed
+    } else {
+        profile
+    }
+}
+
 /// Return a prefix of at most 120 Unicode scalar values, even for multibyte names.
 #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
     result@ == value@.take(if value@.len() <= 120 { value@.len() as int } else { 120 }),

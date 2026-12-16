@@ -39,12 +39,16 @@ pub(crate) struct Binding {
 const ISSUE: &str = r#"
 redis.call('SET', KEYS[1], ARGV[1], 'EX', ARGV[3])
 redis.call('SET', KEYS[2], ARGV[2], 'EX', ARGV[3])
+if ARGV[4] ~= '' then redis.pcall('SET', KEYS[3], ARGV[4], 'EX', ARGV[3]) end
 return 1
 "#;
 const REDEEM: &str = r#"
 if redis.call('GET', KEYS[1]) ~= ARGV[1] or redis.call('GET', KEYS[2]) ~= ARGV[2] then return 0 end
 redis.call('DEL', KEYS[1], KEYS[2])
 redis.call('SET', KEYS[3], ARGV[3], 'EX', ARGV[4])
+-- Only the winning socket receives this ticket's optional verified name.
+local name = redis.pcall('GETDEL', KEYS[7])
+if type(name) == 'string' then redis.pcall('SET', KEYS[8], name, 'EX', ARGV[4]) end
 -- Invalidate the old observation before the new socket can subscribe.
 -- A broken monitoring key must not invalidate the credential exchange.
 local route = ARGV[5]
@@ -54,25 +58,29 @@ redis.pcall('ZREM', KEYS[6], route)
 return 1
 "#;
 const RELEASE: &str = r#"
+redis.pcall('DEL', KEYS[2])
 if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) end
 return 0
 "#;
 
-// verus-boundary 4d776749e9d2daf6c7680e8de73cc38d281f0f926926e7baf5c3a9b8f91c0bbe Store the UUID ticket digest and its authenticated account and session association in Redis with the short TTL.
-async fn issue(redis: &SiteRedis, account: &str, session: Uuid) -> Result<String> {
+// verus-boundary 210fa5344d90f15b76cfd8d4d58bc646bbbb67b2969d326296cd0b641aefcd80 Store the UUID ticket digest and its authenticated account and session association in Redis with the short TTL.
+async fn issue(redis: &SiteRedis, account: &str, session: Uuid, name: &str) -> Result<String> {
     let ticket = Uuid::new_v4().to_string();
     let digest = auth::sha256(&ticket);
     let target = format!("{account}:{session}");
     redis
-        .execute::<()>(
+        .execute_as::<()>(
+            "session",
             redis::cmd("EVAL")
                 .arg(ISSUE)
-                .arg(2)
+                .arg(3)
                 .arg(redis.dispatch_key("ticket", &digest))
                 .arg(redis.dispatch_key("pending", &auth::sha256(&target)))
+                .arg(redis.dispatch_key("ticket-name", &digest))
                 .arg(target)
                 .arg(digest)
-                .arg(TICKET_SECONDS),
+                .arg(TICKET_SECONDS)
+                .arg(name),
         )
         .await
         .map_err(|_| UNAVAILABLE)?;
@@ -87,7 +95,7 @@ async fn issue(redis: &SiteRedis, account: &str, session: Uuid) -> Result<String
     (status=400,description="Exactly one canonical session UUIDv4 is required"),
     (status=401,description="Invalid assertion"),(status=403,description="Individual account required"),
     (status=503,description="Identity or dispatch unavailable")))]
-// verus-boundary 14dd85710f0b92eeb45f3ff6bf4b970782d09b5a05b183850ca909c088f1b2fa Parse the session, verify the NyxID identity, apply paper_account and serialize the one-use ticket.
+// verus-boundary f1a0dea5dc1019bbf1619c20158c66393e1f84b0b413e591ea2fa057c6795ee7 Parse the session, verify the NyxID identity, apply paper_account and serialize the one-use ticket.
 pub(crate) async fn access(
     State(app): State<App>,
     method: Method,
@@ -102,7 +110,7 @@ pub(crate) async fn access(
         .and_then(|s| s.strip_prefix("session="))
         .and_then(canonical_uuid)
         .ok_or_else(|| crate::invalid("invalid_access_request"))?;
-    let c = auth::account_assertion(&app, &headers).await?;
+    let (c, name) = auth::research_identity(&app, &headers).await?;
     if !auth_policy::paper_account(true, c["sa"] == true, true) {
         return Err(crate::DENIED);
     }
@@ -116,7 +124,7 @@ pub(crate) async fn access(
         subject: subject.into(),
         service_id: service_id.into(),
         session: session.to_string(),
-        ticket: issue(&redis, &account, session).await?,
+        ticket: issue(&redis, &account, session, &name).await?,
         expires_in: TICKET_SECONDS,
     }))
 }
@@ -139,14 +147,14 @@ fn bearer(headers: &HeaderMap) -> Result<&str> {
     Ok(token)
 }
 
-// verus-boundary e88e9b64c53401a0eee2950304df7becc866c6bc390b84d3da28731a5b287945 Derive the scoped presence key and redeem the session ticket using Redis generation-fenced Lua.
+// verus-boundary 572837d532f66612f3ef29c19b07ee915243ed76c694efa138995d81dd79512f Derive the scoped presence key and redeem the session ticket using Redis generation-fenced Lua.
 async fn redeem(redis: &SiteRedis, ticket: &str) -> Result<Binding> {
     let digest = auth::sha256(ticket);
     let key = redis.dispatch_key("ticket", &digest);
     // The first read discovers the other keys. The script rechecks everything
     // on the same Redis shard before publishing the new connection generation.
     let target = redis
-        .execute::<Option<String>>(redis::cmd("GET").arg(&key))
+        .execute_as::<Option<String>>("session", redis::cmd("GET").arg(&key))
         .await
         .map_err(|_| UNAVAILABLE)?
         .ok_or(BAD_TICKET)?;
@@ -161,14 +169,17 @@ async fn redeem(redis: &SiteRedis, ticket: &str) -> Result<Binding> {
     let presence_id = uuid::Builder::from_random_bytes(bytes).into_uuid();
     let generation = Uuid::new_v4().to_string();
     let won = redis
-        .execute::<bool>(
+        .execute_as::<bool>(
+            "session",
             redis::cmd("EVAL")
                 .arg(REDEEM)
-                .arg(6)
+                .arg(8)
                 .arg(key)
                 .arg(redis.dispatch_key("pending", &route))
                 .arg(redis.dispatch_key("active", &route))
                 .arg(&super::observation::keys(redis)[..])
+                .arg(redis.dispatch_key("ticket-name", &digest))
+                .arg(redis.dispatch_key("active-name", &generation))
                 .arg(&target)
                 .arg(digest)
                 .arg(&generation)
@@ -218,15 +229,17 @@ impl Binding {
             .map(|current| current == self.generation)
     }
 
-    // verus-boundary 85b1f99211f3e59f19d29afdd28d26bfb48bbc6bd4e405ab2292f8ca47432257 Execute the owner-conditional Redis deletion at socket shutdown.
+    // verus-boundary e158fa84f22ebf551de5bd31a9b61e91906e30aac31dcf4450504715ca5cc93c Execute the owner-conditional Redis deletion at socket shutdown.
     pub(crate) async fn release(&self) {
         let _ = self
             .redis
-            .execute::<()>(
+            .execute_as::<()>(
+                "session",
                 redis::cmd("EVAL")
                     .arg(RELEASE)
-                    .arg(1)
+                    .arg(2)
                     .arg(self.redis.dispatch_key("active", &self.route))
+                    .arg(self.redis.dispatch_key("active-name", &self.generation))
                     .arg(&self.generation),
             )
             .await;
@@ -263,7 +276,7 @@ mod tests {
             let account = auth::account_key("issuer", &format!("user-{i}"));
             let binding = redeem(
                 &redis,
-                &issue(&redis, &account, Uuid::new_v4()).await.unwrap(),
+                &issue(&redis, &account, Uuid::new_v4(), "").await.unwrap(),
             )
             .await
             .unwrap();
@@ -338,7 +351,7 @@ mod tests {
             .unwrap();
         let extra = redeem(
             &redis,
-            &issue(&redis, &first, Uuid::new_v4()).await.unwrap(),
+            &issue(&redis, &first, Uuid::new_v4(), "").await.unwrap(),
         )
         .await
         .unwrap();
@@ -416,7 +429,7 @@ mod tests {
         let redis = app.public_stats.redis().unwrap();
         let account = auth::account_key("issuer", "first");
         let session = Uuid::new_v4();
-        let binding = redeem(&redis, &issue(&redis, &account, session).await.unwrap())
+        let binding = redeem(&redis, &issue(&redis, &account, session, "").await.unwrap())
             .await
             .unwrap();
         let candidates = ["a", "b"].map(|id| Candidate {
@@ -457,7 +470,7 @@ mod tests {
         let other = offer(&app, "third", &reversed).await.unwrap().unwrap();
         assert_eq!(other.candidate.id, "a");
         assert_ne!(other.delivery_id, original.delivery_id);
-        let replacement = redeem(&redis, &issue(&redis, &account, session).await.unwrap())
+        let replacement = redeem(&redis, &issue(&redis, &account, session, "").await.unwrap())
             .await
             .unwrap();
         assert!(inactive_deliveries(&app).await.is_empty());
@@ -513,7 +526,7 @@ mod tests {
         let b = SiteRedis::new(&url, &db, ca.as_deref()).unwrap();
         let account = auth::account_key("issuer", "subscriber");
         let session = Uuid::new_v4();
-        let binding = redeem(&b, &issue(&a, &account, session).await.unwrap())
+        let binding = redeem(&b, &issue(&a, &account, session, "").await.unwrap())
             .await
             .unwrap();
         let mut tracker = Tracker::new();
@@ -570,7 +583,7 @@ mod tests {
             .write(&binding, &tasks, Some(&delivery), "disconnected")
             .await;
         assert_eq!(read(&a, "all").await.unwrap()[0].0.reason, "disconnected");
-        let successor = redeem(&a, &issue(&b, &account, session).await.unwrap())
+        let successor = redeem(&a, &issue(&b, &account, session, "").await.unwrap())
             .await
             .unwrap();
         tracker
@@ -604,14 +617,31 @@ mod tests {
         let alice = auth::account_key("issuer", "alice");
         let bob = auth::account_key("issuer", "bob");
         let session = Uuid::new_v4();
-        let stale = issue(&a, &alice, session).await.unwrap();
-        let ticket = issue(&a, &alice, session).await.unwrap();
-        let sibling_ticket = issue(&b, &alice, Uuid::new_v4()).await.unwrap();
+        let stale = issue(&a, &alice, session, "Superseded").await.unwrap();
+        let ticket = issue(&a, &alice, session, "First").await.unwrap();
+        let sibling_ticket = issue(&b, &alice, Uuid::new_v4(), "").await.unwrap();
         assert!(redeem(&b, &stale).await.is_err());
         assert!(redeem(&other, &ticket).await.is_err());
         let (left, right) = tokio::join!(redeem(&a, &ticket), redeem(&b, &ticket));
         assert_ne!(left.is_ok(), right.is_ok());
         let old = left.or(right).unwrap();
+        let read_name = |binding: &Binding| {
+            let key = b.dispatch_key("active-name", &binding.generation);
+            let reader = &b;
+            async move {
+                reader
+                    .execute::<Option<String>>(redis::cmd("GET").arg(key))
+                    .await
+                    .unwrap()
+            }
+        };
+        assert_eq!(read_name(&old).await.as_deref(), Some("First"));
+        assert!(!a
+            .execute::<bool>(
+                redis::cmd("EXISTS").arg(a.dispatch_key("ticket-name", &auth::sha256(&ticket)))
+            )
+            .await
+            .unwrap());
         assert_eq!(old.account, alice);
         assert_eq!(old.valid().await, Some(true));
         assert_eq!(old.session, session);
@@ -627,13 +657,13 @@ mod tests {
         let rows = read(&b, "all").await.unwrap();
         assert_eq!(rows.len(), 2);
         assert_ne!(rows[0].0.alias, rows[1].0.alias);
-        let different = redeem(&a, &issue(&b, &bob, session).await.unwrap())
+        let different = redeem(&a, &issue(&b, &bob, session, "").await.unwrap())
             .await
             .unwrap();
         assert_eq!(different.account, bob);
         assert_ne!(different.route, old.route);
         assert_ne!(different.presence_id, old.presence_id);
-        let next = issue(&b, &alice, session).await.unwrap();
+        let next = issue(&b, &alice, session, "Updated").await.unwrap();
         assert_eq!(old.valid().await, Some(true));
         let active = redeem(&a, &next).await.unwrap();
         assert_eq!(active.route, old.route);
@@ -646,9 +676,11 @@ mod tests {
         assert_eq!(rows[0].0.tasks, review);
         assert!(rows[0].0.heartbeat_at.is_some());
         old.release().await;
+        assert!(read_name(&old).await.is_none());
+        assert_eq!(read_name(&active).await.as_deref(), Some("Updated"));
         assert_eq!(active.valid().await, Some(true));
         assert_eq!(different.valid().await, Some(true));
-        let timed_out = issue(&b, &alice, session).await.unwrap();
+        let timed_out = issue(&b, &alice, session, "").await.unwrap();
         let key = a.dispatch_key("ticket", &auth::sha256(&timed_out));
         let ttl = a
             .execute::<i64>(redis::cmd("PTTL").arg(&key))
@@ -660,6 +692,7 @@ mod tests {
             .unwrap();
         assert!(redeem(&a, &timed_out).await.is_err());
         active.release().await;
+        assert!(read_name(&active).await.is_none());
         assert_eq!(active.valid().await, None);
         assert_eq!(different.valid().await, Some(true));
         assert_eq!(sibling.valid().await, Some(true));

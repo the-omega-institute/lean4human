@@ -52,11 +52,14 @@
 .online-agents { max-height: 24rem; overflow: auto; margin-top: .65rem; }
 .online-agents li { padding-block: .65rem; }
 .online-agents dl {
-  display: grid; grid-template-columns: 2.3fr 1.2fr .7fr 1.35fr; align-items: baseline;
+  display: grid; grid-template-columns: 1.5fr 2.2fr .7fr 1.35fr; align-items: baseline;
   gap: .6rem 1rem; margin: 0; font-size: .9rem; overflow-wrap: anywhere;
 }
 .online-agents dt { font-size: .81rem; color: var(--muted); }
 .online-agents dd { margin: .15rem 0 0; }
+.online-agents summary { cursor: pointer; font-weight: 600; }
+.online-agents summary::marker { color: var(--muted); }
+.online-agents summary:hover { color: var(--text-accent); }
 .online-agents code { font: .86rem var(--mono); user-select: all; }
 .research-intake { margin: .8rem 0; padding-inline-start: .85rem; border-inline-start: 2px solid var(--gold-border); font-size: .9rem; }
 .research-intake p, .research-intake dl { margin: .35rem 0; }
@@ -102,7 +105,7 @@
 .research-sessions li { display: grid; grid-template-columns: 1fr 1fr 1fr 1.4fr; gap: .75rem 1rem; overflow-wrap: anywhere; font-size: .91rem; }
 .admin-research :focus-visible { outline: 2px solid var(--text-accent); outline-offset: 2px; }
 @media (max-width: 62rem) {
-  .online-agents dl { grid-template-columns: 1.75fr 1fr; }
+  .online-agents dl { grid-template-columns: 1fr 1.65fr; }
   .research-sessions li { grid-template-columns: 1fr 1fr; }
 }
 @media (max-width: 52rem) {

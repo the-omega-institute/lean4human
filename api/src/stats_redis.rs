@@ -121,7 +121,7 @@ for _, id in ipairs(ids) do
     local key = prefix .. id
     local detail = redis.call('GET', key)
     if not detail then return redis.error_reply('missing presence') end
-    local session, ref, state = string.match(detail, '^[^:]+:([^:]+):([%w_-]+):([01])$')
+    local owner, session, ref, state = string.match(detail, '^([^:]+):([^:]+):([%w_-]+):([01])$')
     if not session or #ref ~= 16 then return redis.error_reply('invalid presence') end
     local expires = tonumber(redis.call('ZSCORE', KEYS[1], id))
     local working = tonumber(redis.call('ZSCORE', KEYS[2], id))
@@ -132,6 +132,8 @@ for _, id in ipairs(ids) do
     table.insert(rows, ref)
     table.insert(rows, tonumber(state))
     table.insert(rows, expires - ttl)
+    local name = redis.pcall('GET', ARGV[4] .. owner)
+    table.insert(rows, type(name) == 'string' and name or false)
 end
 return {now, online, rows}
 "#;
@@ -456,13 +458,13 @@ impl SiteRedis {
         })
     }
 
-    // verus-boundary d63f46fdfa86ca1fb0f66098e9d5e1979215e4a936f0fe9a094f25097cb2b43a Read one Redis-clock page and validate canonical UUIDv4 values before decoding the admin response.
+    // verus-boundary aef6f72cfbc9dd2f397e25041c17a0433f89fbc26d2a3a75773a615dfe017bf0 Read one Redis-clock page and validate canonical UUIDv4 values before decoding the admin response.
     pub(crate) async fn admin_research_presence(
         &self,
         offset: usize,
         limit: usize,
-    ) -> RedisResult<(i64, u64, Vec<(String, String, bool, i64)>)> {
-        type Sample = (i64, u64, Vec<(String, String, bool, i64)>);
+    ) -> RedisResult<(i64, u64, Vec<(String, String, bool, i64, Option<String>)>)> {
+        type Sample = (i64, u64, Vec<(String, String, bool, i64, Option<String>)>);
         let sample: Sample = self
             .execute_as(
                 "presence",
@@ -474,10 +476,11 @@ impl SiteRedis {
                     .arg(format!("{}:research:order", self.channel))
                     .arg(offset)
                     .arg(limit)
-                    .arg(RESEARCH_TTL_MS),
+                    .arg(RESEARCH_TTL_MS)
+                    .arg(self.dispatch_key("active-name", "")),
             )
             .await?;
-        for (session, _, _, _) in &sample.2 {
+        for (session, _, _, _, _) in &sample.2 {
             let id = Uuid::parse_str(session).map_err(|_| invalid_reply())?;
             if id.get_version_num() != 4
                 || id.get_variant() != uuid::Variant::RFC4122
@@ -858,7 +861,8 @@ mod tests {
                 raw.to_string(),
                 first.account_ref.clone(),
                 true,
-                expires - 60_000
+                expires - 60_000,
+                None
             )
         );
         assert!(new(Renew, false).await.unwrap());
@@ -919,7 +923,7 @@ mod tests {
         let (_, count, last) = b.admin_research_presence(20, 20).await.unwrap();
         assert_eq!((count, last.len()), (21, 1));
         rows.extend(last);
-        for ((session, account, working, _), (_, owner)) in rows.iter().zip(&leases) {
+        for ((session, account, working, _, _), (_, owner)) in rows.iter().zip(&leases) {
             assert_eq!(session, &owner.session.to_string());
             assert_eq!(account, &owner.account_ref);
             assert!(!working);

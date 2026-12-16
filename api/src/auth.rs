@@ -1,6 +1,6 @@
 mod personal;
 pub mod service_setup;
-pub(crate) use personal::account_assertion;
+pub(crate) use personal::{account_assertion, research_identity};
 
 use super::*;
 use crate::auth_policy as policy;
