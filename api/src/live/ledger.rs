@@ -286,7 +286,7 @@ pub(crate) async fn offer(
     fenced_offer(app, &route, choices, DateTime::MAX).await
 }
 
-// verus-boundary 64e65f2e72f235c7da9588ec877fa19031dd5c1b620ae25b3f2a512cf2638e65 Apply research_candidate_allowed, research_rank and research_position to the eligible choices and store one MongoDB delivery under owner deadline and account version guards.
+// verus-boundary 639b9f287a3c3b56978075fe3d2e4581c5c50381fe764dde5a232e6c7d31b625 Apply research_candidate_allowed, research_rank and research_position to the eligible choices and store one MongoDB delivery under owner deadline and account version guards.
 pub(super) async fn fenced_offer(
     app: &App,
     route: &Route,
@@ -295,7 +295,11 @@ pub(super) async fn fenced_offer(
 ) -> Result<Option<Delivery>> {
     let rows = app.store.durable_collection(COLLECTION);
     for _ in 0..RETRIES {
+        #[cfg(all(test, feature = "dispatch-load"))]
+        let read_timer = super::coordinator::sample::start("account_read");
         let row = read(app, route, None).await?.ok_or(DATA)?;
+        #[cfg(all(test, feature = "dispatch-load"))]
+        drop(read_timer);
         let active: Vec<_> = row
             .delivery
             .iter()
@@ -380,6 +384,8 @@ pub(super) async fn fenced_offer(
                     {"$ifNull":["$dispatchEvents",[]]}, [offered]]},-super::history::LIMIT]},
                 "cursor":{"$mergeObjects":["$cursor",{task:{"$literal":&candidate.event_id}}]}
         }}];
+        #[cfg(all(test, feature = "dispatch-load"))]
+        let _write = super::coordinator::sample::start("account_write");
         if let Some(saved) = rows
             .find_one_and_update(guard, update)
             .return_document(mongodb::options::ReturnDocument::After)
@@ -763,6 +769,66 @@ mod tests {
             Err("request_conflict")
         );
         assert_eq!(current(&a, &owner).await.unwrap(), Some(next));
+        db.drop().await.unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_MONGODB_URI"]
+    async fn expired_binding_blocks_offers_and_completion_replay_until_reconnect() {
+        let (env, db) = mongo_fixture().await;
+        let app = Application::new(defaults(), &env).await.unwrap();
+        let route = test_route("owner");
+        let first = offer(&app, &route.account, &[item("proof", "p")])
+            .await
+            .unwrap()
+            .unwrap();
+        let id = &first.delivery_id;
+        for action in ["received", "accept"] {
+            apply(&app, &route, action, id, action)
+                .await
+                .unwrap()
+                .unwrap();
+        }
+        let done = apply(&app, &route, "done", id, "complete")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(done.state, "completed");
+
+        app.store
+            .durable_collection(COLLECTION)
+            .update_one(
+                doc! {"_id":&route.account},
+                doc! {"$set":{"bindings.0.until":DateTime::from_millis(0)}},
+            )
+            .await
+            .unwrap();
+        let choices = [item("proof", "q")];
+        let denied = fenced_offer(&app, &route, &choices, DateTime::MAX)
+            .await
+            .unwrap_err();
+        assert_eq!(denied.1, DATA.1);
+        let replay = apply(&app, &route, "done", id, "complete")
+            .await
+            .unwrap_err();
+        assert_eq!(replay.1, DATA.1);
+
+        let resumed = Route {
+            generation: "replacement".into(),
+            ..route
+        };
+        register(&app, &resumed, async || Ok(900_000)).await.unwrap();
+        assert_eq!(current(&app, &resumed).await.unwrap(), None);
+        let next = fenced_offer(&app, &resumed, &choices, DateTime::MAX)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(next.candidate, choices[0]);
+        assert_eq!(
+            apply(&app, &resumed, "done", id, "complete").await.unwrap(),
+            Ok(done)
+        );
+        assert_eq!(current(&app, &resumed).await.unwrap(), Some(next));
         db.drop().await.unwrap();
     }
 

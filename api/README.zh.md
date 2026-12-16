@@ -125,6 +125,18 @@ API 在 MongoDB 的 `discussionThreads` 集合保存话题，每个话题及其�
 
 在 `api/` 目录运行 `cargo test --locked`。启动本地 MongoDB 和启用 AOF 的 Redis，按本地端口设置 `TEST_MONGODB_URI=mongodb://127.0.0.1:27018` 和 `TEST_REDIS_URL=redis://127.0.0.1:26379`，再执行 [API 工作流](../.github/workflows/api.yml)中的两条数据库测试命令。第一条独占测试数据库服务，记录 1,000 题场景的各项耗时。第二条并行运行其余数据库行为测试。CI 启动这两个服务，再通过实际 API 镜像读取公开话题列表。
 
+### 本地首次派单对照
+
+在 `api/` 使用上面的两个回环地址和独占的测试服务。选择不会跨 UTC 午夜的时段，保证 discovery 候选不变。
+
+```sh
+L4H_DISPATCH_LOAD=1 cargo test --locked --features dispatch-load auth::tests::dispatch_load::compare -- --ignored --exact --nocapture
+```
+
+每轮 2,400 个模拟身份访问同一进程中的三个 API 实例，共享一个持有者，最多 600 个在途。每十人中一人在确认后跨实例重连。七个速率各重复三次，交替比较串行与八路并发。任何未完成、重复投递号或恢复错误都会使测试失败。跨进程接管另见 `two_replicas_share_a_mailbox_and_recover_after_owner_exit`。
+
+每行 JSON 对应一轮。实际入场和完成速率从计划起点分别计至最后入场和整批结束。客户端 `ms` 按毫秒统计，`queue` 从计划到实际入场，`ready_to_offer` 从收到就绪到收到首单。服务端以微秒计，`lookup` 查持有者，`queue` 从本机发至邮箱到执行，`owner` 包含续租及账本，`ledger` 包含账号读写。数据库计时包括驱动等待。`ws_send` 只测写套接字，含重连，不能与其他分位数相加。
+
 ## 为编号命题创建证明仓库
 
 API 通过 `GITHUB_APP_ID`、`GITHUB_APP_INSTALLATION_ID` 和多行 PEM 密钥 `GITHUB_APP_PRIVATE_KEY` 创建 GitHub App 客户端。安装必须属于 `L4H_GITHUB_ORGANIZATION` 指定的组织（默认 `lean4human`，staging 使用 `lean4human-staging`） 并覆盖包括新仓在内的全部仓库。建仓令牌只申请 Repository creation 写入、Contents 读取和 Metadata 读取权限。源仓必须启用公开 GitHub 模板。[GitHub 模板生成接口](https://docs.github.com/en/rest/repos/repos#create-a-repository-using-a-template)
