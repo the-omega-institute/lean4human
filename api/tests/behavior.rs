@@ -1642,6 +1642,12 @@ mod dispatch_load {
         day: u64,
     }
 
+    fn http_error(status: u16, body: &[u8]) -> String {
+        let parsed = serde_json::from_slice::<Value>(body).unwrap_or_default();
+        let reason = parsed["error"].as_str().unwrap_or("unknown");
+        format!("http_{status}.{reason}")
+    }
+
     impl Participant {
         async fn open(&self, trace: &mut Trace) -> Outcome<(Client, Value)> {
             let retry = usize::from(trace.reconnect);
@@ -1667,7 +1673,8 @@ mod dispatch_load {
                 .await
                 .map_err(|_| "http")?;
             if reply.status() != StatusCode::OK {
-                return Err(format!("http_{}", reply.status().as_u16()));
+                let status = reply.status().as_u16();
+                return Err(http_error(status, &reply.bytes().await.unwrap_or_default()));
             }
             let access: Value = reply.json().await.map_err(|_| "invalid_json")?;
             if access["subject"] != subject
@@ -1690,7 +1697,13 @@ mod dispatch_load {
                 "authorization",
                 format!("Bearer {ticket}").parse().map_err(|_| "ticket")?,
             );
-            let (mut socket, _) = connect_async(req).await.map_err(|_| "websocket")?;
+            let (mut socket, _) = connect_async(req).await.map_err(|error| match error {
+                tokio_tungstenite::tungstenite::Error::Http(reply) => http_error(
+                    reply.status().as_u16(),
+                    reply.body().as_deref().unwrap_or_default(),
+                ),
+                _ => "websocket".to_owned(),
+            })?;
             let upgraded = Instant::now();
             if !trace.reconnect {
                 trace.elapsed.insert("upgrade", upgraded - access_at);

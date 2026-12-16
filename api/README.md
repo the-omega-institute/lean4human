@@ -128,7 +128,7 @@ From the `api/` directory run `cargo test --locked`. With local MongoDB and AOF-
 From `api/`, use the two loopback settings above with dedicated test services. Avoid crossing UTC midnight so the discovery candidate stays fixed.
 
 ```sh
-L4H_DISPATCH_LOAD=1 cargo test --locked --features dispatch-load auth::tests::dispatch_load::compare -- --ignored --exact --nocapture
+L4H_DISPATCH_LOAD=1 cargo test --release --locked --features dispatch-load auth::tests::dispatch_load::compare -- --ignored --exact --nocapture
 ```
 
 Each sample sends 2,400 simulated identities to three in-process API instances sharing one owner, with at most 600 flows in flight. Every tenth participant reconnects to another instance after acknowledgement. The test alternates serial and eight-way execution at seven rates over three repetitions. Incomplete flows, duplicate delivery IDs and recovery errors fail the test. The separate `two_replicas_share_a_mailbox_and_recover_after_owner_exit` test covers cross-process takeover.

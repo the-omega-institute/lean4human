@@ -130,7 +130,7 @@ API 在 MongoDB 的 `discussionThreads` 集合保存话题，每个话题及其�
 在 `api/` 使用上面的两个回环地址和独占的测试服务。选择不会跨 UTC 午夜的时段，保证 discovery 候选不变。
 
 ```sh
-L4H_DISPATCH_LOAD=1 cargo test --locked --features dispatch-load auth::tests::dispatch_load::compare -- --ignored --exact --nocapture
+L4H_DISPATCH_LOAD=1 cargo test --release --locked --features dispatch-load auth::tests::dispatch_load::compare -- --ignored --exact --nocapture
 ```
 
 每轮 2,400 个模拟身份访问同一进程中的三个 API 实例，共享一个持有者，最多 600 个在途。每十人中一人在确认后跨实例重连。七个速率各重复三次，交替比较串行与八路并发。任何未完成、重复投递号或恢复错误都会使测试失败。跨进程接管另见 `two_replicas_share_a_mailbox_and_recover_after_owner_exit`。

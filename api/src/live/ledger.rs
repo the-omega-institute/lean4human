@@ -817,7 +817,9 @@ mod tests {
             generation: "replacement".into(),
             ..route
         };
-        register(&app, &resumed, async || Ok(900_000)).await.unwrap();
+        register(&app, &resumed, async || Ok(900_000))
+            .await
+            .unwrap();
         assert_eq!(current(&app, &resumed).await.unwrap(), None);
         let next = fenced_offer(&app, &resumed, &choices, DateTime::MAX)
             .await
