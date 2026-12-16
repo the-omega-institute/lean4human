@@ -290,6 +290,80 @@ async fn paper_discovery_progress_counts_sources_across_cursor_batches() {
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
+async fn paper_discovery_progress_rechecks_the_same_day_cursor_prefix() {
+    let app = Application::new(defaults(), &mongo_settings())
+        .await
+        .unwrap();
+    let problems = app
+        .public_problems
+        .evidence_collection(&app.store)
+        .await
+        .unwrap();
+    let records = app.store.durable_collection(crate::store::PROOF_RECORDS);
+    let order = app.store.durable_collection("paperWorkOrder");
+    for i in 1..=22 {
+        let key = format!("L4H-20261211-145831-AE70-SameDay{i}");
+        let id = ObjectId::parse_str(format!("67000000{i:016x}")).unwrap();
+        let repo = i.to_string();
+        let mut row = doc! {"stage":"ready","problemId":&key,"title":"Example",
+        "proofDecision":id,"publicEvidence":{"version":1_i64,"status":"proved"},
+        "repository":{"id":&repo,"installationId":"456"},
+        "target":{"id":"proposition","digest":VERIFIED_DIGEST,"baselineSha":"a".repeat(40)},
+        "references":[{"role":"open-as-of","url":format!("https://doi.org/10.1234/day-{i}"),
+            "citation":format!("Work {i}")}]};
+        crate::papers::work_sources::write_problem_sources(&mut row);
+        problems.insert_one(row).await.unwrap();
+        records.insert_one(doc!{"_id":id,"problemId":&key,"repositoryId":repo,"installationId":"456",
+            "targetId":"proposition","targetDigest":VERIFIED_DIGEST,"baselineSha":"a".repeat(40),
+            "runId":i.to_string(),"runAttempt":1_i64,"pullRequestNumber":"2","verdict":"proved",
+            "proofSha":format!("{i:040x}"),"receiptEvidence":verified_receipt_fixture()}).await.unwrap();
+    }
+    let path = "/api/v1/paper-discovery?sort=progress";
+    let h = HeaderMap::new();
+    let first = expect(&app, M::GET, path, &h, Value::Null, 200).await;
+    let next = format!("{path}&cursor={}", first["nextCursor"].as_str().unwrap());
+    let second = expect(&app, M::GET, &next, &h, Value::Null, 200).await;
+    assert_eq!(second["works"].as_array().unwrap().len(), 2);
+    assert!(first["works"][19]["id"].as_str() < second["works"][0]["id"].as_str());
+    let problem = |i: usize| first["works"][i]["matchedProblemIds"][0].as_str().unwrap();
+    // The cold and warm paths must both move a stale earlier work past the anchor.
+    records
+        .delete_one(doc! {"problemId":problem(0)})
+        .await
+        .unwrap();
+    let moved = expect(&app, M::GET, &next, &h, Value::Null, 200).await;
+    assert_eq!(moved["total"], 22);
+    assert_eq!(moved["works"].as_array().unwrap().len(), 3);
+    assert_eq!(moved["works"][2]["id"], first["works"][0]["id"]);
+    assert!(moved["works"][2]["progressAt"].is_null());
+    order.delete_many(doc! {}).await.unwrap();
+    assert_eq!(
+        moved,
+        expect(&app, M::GET, &next, &h, Value::Null, 200).await
+    );
+    assert_eq!(order.count_documents(doc! {}).await.unwrap(), 3);
+    // A missing key for the stale pointer must not be repaired using its date.
+    let refreshed = expect(&app, M::GET, path, &h, Value::Null, 200).await;
+    assert_eq!(refreshed["works"][0], first["works"][1]);
+    assert_eq!(order.count_documents(doc! {}).await.unwrap(), 22);
+    records
+        .delete_one(doc! {"problemId":problem(19)})
+        .await
+        .unwrap();
+    expect(&app, M::GET, &next, &h, Value::Null, 400).await;
+    order.delete_many(doc! {}).await.unwrap();
+    app.store
+        .db
+        .run_command(doc! {"collMod":"paperWorkOrder",
+        "validator":{"_id":{"$type":"objectId"}}})
+        .await
+        .unwrap();
+    expect(&app, M::GET, path, &h, Value::Null, 503).await;
+    app.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
 async fn paper_discovery_progress_groups_before_filtering_and_rechecks_the_latest_pointer() {
     let app = Application::new(defaults(), &mongo_settings())
         .await
