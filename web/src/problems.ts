@@ -549,8 +549,9 @@ function validateProofStatus(status: unknown) {
   }
 }
 
-export async function browseProblems(locale: Locale, filters: ProblemFilters, signal: AbortSignal, request = fetch) {
-  const page = await get<ProblemPage>(endpoint + filterQuery(filters, locale), signal, request)
+export async function browseProblems(locale: Locale, filters: ProblemFilters & { limit?: number }, signal: AbortSignal, request = fetch) {
+  const limit = filters.limit === undefined ? '' : '&limit=' + filters.limit
+  const page = await get<ProblemPage>(endpoint + filterQuery(filters, locale) + limit, signal, request)
   for (const problem of page.problems) {
     validateProofStatus(problem?.status)
     if (!validLiterature(problem.literature)) throw new Error('Invalid literature record')
