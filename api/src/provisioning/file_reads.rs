@@ -158,7 +158,7 @@ impl FileRoutes {
         self.read_target(key, None, fetch).await
     }
 
-    // verus-boundary e0680c4923d9ba3f581f4ecd1d4ac4dfb2f6b302dea62cf0ac2f1b2a514e9aad Reads scoped Redis once, then directs a delegated miss to its caller without sharing a mailbox or cache fill.
+    // verus-boundary 5e8009b402f1fbc2f1f36f3f0306de9bdc9afbf1e603fe6ac3087f132a3bb23a Reads scoped Redis once, then directs a delegated miss to its caller without sharing a mailbox or cache fill.
     pub(super) async fn read_target<F: Future<Output = Contents>>(
         &self,
         key: FileKey,
@@ -167,7 +167,16 @@ impl FileRoutes {
     ) -> Contents {
         let mut cache = self.cache.as_ref().map(|redis| RedisFile::new(redis, &key));
         if let Some(entry) = &cache {
-            match entry.load().await {
+            let lookup = entry.load().await;
+            crate::telemetry::cache_lookup(
+                "pinned_file",
+                match &lookup {
+                    Ok(Some(_)) => "hit",
+                    Ok(None) => "miss",
+                    Err(_) => "error",
+                },
+            );
+            match lookup {
                 Ok(Some(bytes)) => {
                     summer::tracing::info!(event="github_pinned_file_read", source="redis", scope=?key.scope, repository_id=key.repository);
                     return Ok(bytes);
@@ -175,6 +184,8 @@ impl FileRoutes {
                 Err(_) => cache = None,
                 Ok(None) => {}
             }
+        } else {
+            crate::telemetry::cache_lookup("pinned_file", "bypass");
         }
         if let Some(target) = target {
             let (isolated, fetch) = target.route(fetch).await;

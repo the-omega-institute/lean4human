@@ -250,6 +250,39 @@ pub(crate) fn traces_enabled() -> bool {
     TRACES.load(Ordering::Relaxed)
 }
 
+struct CacheLookups(Counter<u64>);
+
+impl CacheLookups {
+    // verus-boundary 22c01de1049a954fc80ff372af4aed7105199bf3d1be825d1c8ae917678c5fa6 Creates the fixed GitHub cache lookup counter from the supplied meter.
+    fn new(meter: &Meter) -> Self {
+        Self(
+            meter
+                .u64_counter("lean4human.cache.lookups")
+                .with_unit("{lookup}")
+                .build(),
+        )
+    }
+
+    // verus-boundary 8b1415d8dd8546ec7ef0fe5793b09fdbd7c6f5fac339242d68a37aa3f87f302e Records a fixed set of cache and outcome labels on the supplied meter.
+    fn record(&self, cache: &'static str, outcome: &'static str) {
+        self.0.add(
+            1,
+            &[
+                KeyValue::new("cache", cache),
+                KeyValue::new("outcome", outcome),
+            ],
+        );
+    }
+}
+
+// verus-boundary 381e4f9840fd1b11b3b5671fdda4bf4b9584d0d726579fd1ed38c7a81896e26a Uses one process-wide counter for pinned files and commit ancestry.
+pub(crate) fn cache_lookup(cache: &'static str, outcome: &'static str) {
+    static LOOKUPS: OnceLock<CacheLookups> = OnceLock::new();
+    LOOKUPS
+        .get_or_init(|| CacheLookups::new(&opentelemetry::global::meter(SCOPE)))
+        .record(cache, outcome);
+}
+
 pub(crate) struct Instruments {
     http_duration: Histogram<f64>,
     http_active: UpDownCounter<i64>,
