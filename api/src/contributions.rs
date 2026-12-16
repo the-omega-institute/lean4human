@@ -119,17 +119,23 @@ pub(crate) struct ContributionPage {
     next_cursor: Option<String>,
 }
 
-// verus-boundary aa6570a76292238bdae72f25652c529337fedd0e3569eb95f59c87cbb614cd98 Encode the author receipt join, grouping and ordered page as a MongoDB pipeline.
+// verus-boundary d645a4811617519d7c328fdff2ba766a8922d365ddffd3ee83457b017928f043 Encode the ordered author keys and per-PR receipt and catalog joins as a MongoDB pipeline.
 fn pipeline(github_id: &str, after: Option<(&str, &str)>, locale: &str) -> Vec<Document> {
-    let mut filter = proofs::author_receipts(github_id);
+    let mut filter = doc! { "author.githubId": github_id };
     if let Some((repository_id, pull_request_number)) = after {
         filter.insert("$or", [
             doc! { "repositoryId": { "$gt": repository_id } },
             doc! { "repositoryId": repository_id, "pullRequestNumber": { "$gt": pull_request_number } },
         ]);
     }
-    vec![
-        doc! { "$match": filter },
+    // Only keys are needed to order PRs. Verify every receipt of each visited PR
+    // before choosing its representative, even when a run predates the latest one.
+    let representative = vec![
+        doc! { "$match": proofs::author_receipts(github_id) },
+        doc! { "$match": { "$expr": { "$and": [
+            { "$eq": ["$repositoryId", "$$repo"] },
+            { "$eq": ["$pullRequestNumber", "$$pr"] },
+        ] } } },
         proofs::author_problem_lookup(doc! {
             "title": 1, "titleCandidates": problems::plain_candidates(locale, "title", "$title"), "repository.url": 1,
             "acceptedSolution": 1, "tags": 1,
@@ -146,15 +152,21 @@ fn pipeline(github_id: &str, after: Option<(&str, &str)>, locale: &str) -> Vec<D
             "firstAccepted": proofs::accepted_solution("$problem.acceptedSolution.proofId", "$problem.acceptedSolution.mergeSha", "$problem.repository.url"),
             "verdict": 1, "tags": "$problem.tags",
         } },
-        // Keep the accepted receipt of a first-solution PR. Other PRs use the latest verified run.
-        doc! { "$group": {
-            "_id": { "repositoryId": "$repositoryId", "pullRequestNumber": "$pullRequestNumber" },
-            "proof": { "$top": {
-                "sortBy": { "firstAccepted": -1, "numericRun": -1, "runAttempt": -1, "proofSha": 1, "problemId": 1 },
-                "output": "$$ROOT",
-            } },
-        } },
+        doc! { "$sort": { "firstAccepted": -1, "numericRun": -1, "runAttempt": -1, "proofSha": 1, "problemId": 1 } },
+        doc! { "$limit": 1 },
+    ];
+    vec![
+        doc! { "$match": filter },
+        doc! { "$group": { "_id": { "repositoryId": "$repositoryId", "pullRequestNumber": "$pullRequestNumber" } } },
         doc! { "$sort": { "_id.repositoryId": 1, "_id.pullRequestNumber": 1 } },
+        doc! { "$lookup": {
+            "from": store::PROOF_RECORDS,
+            "let": { "repo": "$_id.repositoryId", "pr": "$_id.pullRequestNumber" },
+            "pipeline": representative,
+            "as": "proof",
+        } },
+        // Unwind drops invalid or unpublished groups before counting the lookahead.
+        doc! { "$unwind": "$proof" },
         doc! { "$limit": (PAGE_SIZE + 1) as i64 },
         doc! { "$replaceWith": "$proof" },
     ]
