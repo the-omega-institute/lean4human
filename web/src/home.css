@@ -200,7 +200,10 @@
 }
 .home-section-heading { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 3px 12px; margin-bottom: 10px; }
 .home-section-heading p, .home-section-note { margin-top: 3px; color: var(--muted); font-size: 13px; }
-.home-ranking { min-width: 0; }
+.home-latest, .home-sidebar, .home-ranking { min-width: 0; }
+.home-sidebar { display: grid; gap: 24px; }
+.home-latest .home-problem-title { font-size: 17px; }
+.home-latest .catalog-text-link { font-size: 13px; }
 .home-session, .home-feedback { margin-bottom: 8px; color: var(--muted); }
 .home-sign-in, .home-session a, .home-retry { color: var(--text-accent); text-decoration: underline; text-underline-offset: 3px; }
 .home-sign-in { display: inline-flex; align-items: center; min-height: 28px; font-size: 13px; }
@@ -214,7 +217,7 @@
 .home-problems { border-top: 1px solid var(--line); }
 .home-problem {
   display: grid;
-  grid-template-columns: 2ch minmax(0, 1fr) auto;
+  grid-template-columns: 2ch minmax(0, 1fr);
   align-items: baseline;
   gap: 10px;
   padding: 10px 0;
@@ -226,7 +229,7 @@
 .home-problem-meta { display: flex; flex-wrap: wrap; align-items: baseline; gap: 1px 12px; margin-top: 3px; font-size: 12px; overflow-wrap: anywhere; }
 .home-problem-id { color: var(--subtle); font: 12px/1.5 var(--mono); }
 .home-subjects { color: var(--muted); }
-.home-vote { display: flex; flex-wrap: wrap; align-items: center; justify-content: end; gap: 6px; }
+.home-vote { grid-column: 2; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .problem-vote-count { color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
 .detail-vote { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 8px; color: var(--muted); }
 .home-vote button { min-height: 32px; padding: 5px 9px; gap: 4px; }
@@ -290,7 +293,6 @@
   .home-stat-label { font-size: .75rem; }
   .home-actions :is(.primary-button, .secondary-button) { flex: 1 1 auto; padding-inline: 9px; }
   .home-problem { gap: 6px; }
-  .home-vote { flex-direction: column; align-items: end; }
   .home-examples { padding-inline: 14px; }
   .home-steps { grid-template-columns: minmax(0, 1fr); }
   .home-step + .home-step { border-inline-start: 0; border-top: 1px solid var(--line); }

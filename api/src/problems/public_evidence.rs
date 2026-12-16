@@ -9,7 +9,7 @@ use mongodb::{
 
 /// Evaluate the same frozen-target, verdict, annotation and author checks as the public API.
 /// The caller may stage a proposed decision, acceptance, publication or metadata edit first.
-// verus-boundary f8d00aee243dea56c9b7631957c62bce4aa104123932a65683b091a66eb1312a Projects the verified MongoDB conclusion, accepted target receipt and literature contribution into a compact BSON document.
+// verus-boundary a26ada62405049f7322f0cc09e6820a6df03375f6844653495fd0c2f87be2996 Project the verified decision and its receipt time alongside the independent accepted proof and literature fields.
 fn evidence_stages() -> [Document; 4] {
     [
         proofs::with_proof_decision(),
@@ -19,6 +19,10 @@ fn evidence_stages() -> [Document; 4] {
             "publicEvidence":1, "publicEvidenceFence":1, "changedSource":1,
             "evidence": {
                 "status":{"$ifNull":[proofs::decision_verdict(),"unproved"]},
+                "resolvedAt":{"$convert":{
+                    "input":{"$arrayElemAt":["$proofConclusion._id",0]},
+                    "to":"date","onNull":"$$REMOVE","onError":"$$REMOVE"
+                }},
                 "acceptedProof":{"$let":{
                     "vars":{"receipt":{"$arrayElemAt":["$acceptedSolutionReceipt",0]}},
                     "in":{"$cond":[{"$eq":[{"$type":"$$receipt"},"object"]},
@@ -179,10 +183,17 @@ async fn rebuild(store: &store::Store, selection: Document) -> Result<()> {
         .await
 }
 
-// verus-boundary 81a80bd19742635b38f5645804ba2ba3855a40aeba0b5f378b890378cd6493e8 Selects ready MongoDB rows without a public evidence version for the resumable rebuild.
+// verus-boundary eb8c517dde0f15e6da5fbdd503ca59067182165ae406aca17d651842f4e5625b Select ready rows missing evidence or a settled decision time for the resumable MongoDB rebuild.
 pub(crate) async fn backfill(store: &store::Store) -> Result<()> {
     let mut missing = super::ready();
-    missing.insert("publicEvidence.version", doc! {"$exists":false});
+    missing.insert(
+        "$or",
+        vec![
+            doc! {"publicEvidence.version":{"$exists":false}},
+            doc! {"publicEvidence.status":{"$in":["proved","disproved"]},
+            "publicEvidence.resolvedAt":{"$exists":false}},
+        ],
+    );
     rebuild(store, missing).await
 }
 

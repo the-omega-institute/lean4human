@@ -119,7 +119,7 @@ pub struct PublicProblems {
 }
 
 impl PublicProblems {
-    // verus-boundary 6b68dfa0e5919e655fe21549bd2e3f23487e8c841b5c07dd28e0753c198755ed Open the majority-read MongoDB collection and initialize its public catalog indexes.
+    // verus-boundary 938ec12bf34ea699a4931004bcec2571d79acd5ef72ac3e25f7569bb9208825b Open the majority-read MongoDB collection and initialize its public catalog indexes.
     pub(crate) async fn collection(
         &self,
         store: &store::Store,
@@ -136,6 +136,7 @@ impl PublicProblems {
                     ("public_ready_problem_id_order", doc! {"stage":1, "problemId":-1}),
                     ("public_hot_recent", doc! {"stage":1, "publicEvidence.status":1, "publishedAt":-1, "problemId":-1}),
                     ("public_status_problem_id_order", doc! {"stage":1, "publicEvidence.status":1, "problemId":-1}),
+                    ("public_resolved_order", doc! {"stage":1, "publicEvidence.resolvedAt":-1, "problemId":-1}),
                     ("public_tag_problem_id_order", doc! {"stage":1, "tags.key":1, "tags.category":1, "problemId":-1}),
                     ("public_alias_problem_id_order", doc! {"stage":1, "tagKeyAliases.alias":1, "tagKeyAliases.category":1, "problemId":-1}),
                 ].map(|(name, keys)| IndexModel::builder()
@@ -226,8 +227,8 @@ struct Browse {
     without_literature_solution: bool,
     tags: TagFilters,
     direction: policy::Direction,
-    before: Option<String>,
-    after: Option<String>,
+    by_resolution: bool,
+    cursor: Option<(Option<DateTime>, String)>,
     limit: usize,
 }
 
@@ -385,7 +386,7 @@ pub(super) fn catalog_search(raw: Option<&str>) -> bool {
 }
 
 impl Browse {
-    // verus-boundary c0ab44c9720c0cd0a27a11605876503d003a75498e4a19b27d54cbf16f5d5972 Decode the catalog query and apply page_limit, direction and default_unproved before executing it.
+    // verus-boundary a7ddcb2307d52cf9079f6ce30d6a3363098ac713de62e9d93092bd6ca60ee194 Decode catalog cursors and apply direction, page_limit, default_unproved and catalog_order_allowed.
     fn parse(raw: Option<&str>) -> Result<Self> {
         let mut browse = Self {
             locale: &LOCALES.default_locale,
@@ -393,11 +394,12 @@ impl Browse {
             without_literature_solution: false,
             tags: TagFilters::default(),
             direction: policy::Direction::Initial,
-            before: None,
-            after: None,
+            by_resolution: false,
+            cursor: None,
             limit: 20,
         };
         let mut seen = std::collections::HashSet::new();
+        let mut cursor = None;
         for (key, value) in params(raw, MAX_BROWSE_QUERY_BYTES)? {
             if matches!(key.as_ref(), "subject" | "status" | "background")
                 || key.starts_with("tag.")
@@ -414,14 +416,8 @@ impl Browse {
                     browse.without_literature_solution = true
                 }
                 "q" => browse.query = bounded(&value, 120)?.to_owned(),
-                "before" | "after" if crate::problem_ids::valid(&value) => {
-                    let cursor = if key == "before" {
-                        &mut browse.before
-                    } else {
-                        &mut browse.after
-                    };
-                    *cursor = Some(value.into_owned());
-                }
+                "sort" if value == "resolved" => browse.by_resolution = true,
+                "before" | "after" => cursor = Some(value.into_owned()),
                 "limit" if value.len() <= 19 && value.bytes().all(|byte| byte.is_ascii_digit()) => {
                     browse.limit = value
                         .parse::<usize>()
@@ -433,8 +429,21 @@ impl Browse {
                 _ => return Err(INVALID_QUERY),
             }
         }
-        browse.direction = policy::direction(browse.after.is_some(), browse.before.is_some())
+        browse.direction = policy::direction(seen.contains("after"), seen.contains("before"))
             .ok_or(INVALID_QUERY)?;
+        if let Some(value) = cursor {
+            let (at, id) = if browse.by_resolution {
+                let (seconds, id) = value.split_once(':').ok_or(INVALID_QUERY)?;
+                let seconds = seconds.parse::<u32>().map_err(|_| INVALID_QUERY)?;
+                (Some(DateTime::from_millis(i64::from(seconds) * 1000)), id)
+            } else {
+                (None, value.as_str())
+            };
+            if !crate::problem_ids::valid(id) {
+                return Err(INVALID_QUERY);
+            }
+            browse.cursor = Some((at, id.to_owned()));
+        }
         let has_new_group = browse
             .tags
             .system
@@ -447,10 +456,21 @@ impl Browse {
             // Historical bare, tag-only and background= links defaulted to unresolved.
             browse.tags.push("status", "unproved")?;
         }
+        let statuses = browse.tags.system.get(&TagCategory::Status);
+        if !policy::portal::catalog_order_allowed(
+            browse.by_resolution,
+            statuses.is_some_and(|keys| !keys.is_empty()),
+            statuses.is_some_and(|keys| {
+                keys.iter()
+                    .any(|key| !matches!(key.as_str(), "proved" | "disproved"))
+            }),
+        ) {
+            return Err(INVALID_QUERY);
+        }
         Ok(browse)
     }
 
-    // verus-boundary 21c9d5873cf192f964a1071547b88fc409ca072d76db2f3541570f546bcdff2f Encode excluded_solution_roles, selected tags, locale and literal search text as MongoDB predicates.
+    // verus-boundary e1ad9d736f20f3bb68e107726507c49c05342b6e0403da2e0badf802b58aa0b7 Encode excluded_solution_roles, selected tags, locale and literal search text as MongoDB predicates.
     fn filter(&self) -> Document {
         let mut filter = published_evidence();
         if let Some((proof, solution)) =
@@ -472,11 +492,8 @@ impl Browse {
                 doc! {"$in":keys},
             );
         }
-        if let Some(cursor) = &self.before {
-            filter.insert("problemId", doc! {"$lt":cursor});
-        }
-        if let Some(cursor) = &self.after {
-            filter.insert("problemId", doc! {"$gt":cursor});
+        if self.by_resolution {
+            filter.insert("publicEvidence.resolvedAt", doc! {"$type":"date"});
         }
         if !self.tags.groups.is_empty() {
             filter.extend(self.tags.catalog_match());
@@ -504,6 +521,21 @@ impl Browse {
                 matches.push(id);
             }
             filter.insert("$or", matches);
+        }
+        if let Some((at, id)) = &self.cursor {
+            let op = if matches!(self.direction, policy::Direction::Newer) {
+                "$gt"
+            } else {
+                "$lt"
+            };
+            let bound = match at {
+                Some(time) => doc! {"$or":[
+                    {"publicEvidence.resolvedAt":{op:time}},
+                    {"publicEvidence.resolvedAt":time, "problemId":{op:id}}
+                ]},
+                None => doc! {"problemId": {op:id}},
+            };
+            filter = doc! {"$and":[filter, bound]};
         }
         filter
     }
@@ -774,6 +806,7 @@ pub(crate) fn publication_time() -> Document {
 #[serde(rename_all = "camelCase")]
 struct SummaryRow {
     problem_id: String,
+    resolved_at: Option<DateTime>,
     title: Vec<Option<String>>,
     published_at: Option<String>,
     #[serde(flatten)]
@@ -863,11 +896,12 @@ struct ProblemPage {
     previous_after: Option<String>,
 }
 
-// verus-boundary c3cb02f1239bd6363a6e93ae199c12a3c82caa34bb7f272bb1c5bb80b610ef5e Select the published evidence and localized fields in a single MongoDB find projection.
+// verus-boundary 52743bc2555a9e7ec512f18b945cb4a4adc58cb2e1d7a0e9b7295c4391da3580 Select the published evidence and localized fields in a single MongoDB find projection.
 fn summary_projection(locale: &str) -> Document {
     doc! {
         "_id": 0, "problemId": 1, "title": plain_candidates(locale, "title", "$title"),
         "publishedAt": publication_time(),
+        "resolvedAt": "$publicEvidence.resolvedAt",
         "subjectKeys": {"$cond":["$tagMigrationError",[],{"$ifNull":["$subjects",[]]}]},
         "subjects": {"$cond":["$tagMigrationError",[],translated_subjects(locale)]},
         "tags": {"$cond":["$tagMigrationError",[],{"$ifNull":["$tags",[]]}]},
@@ -887,6 +921,7 @@ fn summary_projection(locale: &str) -> Document {
         ("subject" = Option<Vec<String>>, Query, style = Form, explode = true, description = "Up to eight repeated stable subjectKeys, matched by union. Each key can be up to 192 UTF-8 bytes or 80 Unicode characters."),
         ("tag.status" = Option<Vec<String>>, Query, style = Form, explode = true, description = "Lean result keys: unproved, proved, disproved. Use all alone to select every status."),
         ("literatureSolution" = Option<String>, Query, description = "Use unrecorded to exclude problems with a written-proof or prior-solution reference. Can be combined with source form, Lean status, search and cursors."),
+        ("sort" = Option<String>, Query, description = "Use resolved with proved and/or disproved status to order by the deciding receipt timestamp, newest first. Pass page cursors unchanged."),
         ("tag.background" = Option<Vec<String>>, Query, style = Form, explode = true, description = "Literature roles or unknown. Repeated keys in this category match any."),
         ("tag.contribution" = Option<Vec<String>>, Query, style = Form, explode = true, description = "Verified contribution kinds. Repeated keys in this category match any."),
         ("tag.subject" = Option<Vec<String>>, Query, style = Form, explode = true, description = "Repeated subject keys match any within this category. Every selected category must match (up to eight keys total)."),
@@ -899,20 +934,26 @@ fn summary_projection(locale: &str) -> Document {
     ),
     responses((status = 200, description = "Page of published problems matching the requested filters", body = ProblemPage), (status = 400, description = "Invalid catalog query"), (status = 503, description = "Catalog unavailable"))
 )]
-// verus-boundary 0577c6d3f4b86b29248da451d3d638eaae783b7d476a6eff1fffb0a884bbe137 Read an indexed MongoDB page of published summaries and produce the verified pagination cursors.
+// verus-boundary 6e8e1b380d6ed067bda6a76c00689663689ab9df94c4b1ea8816eeeb0bf40f71 Read an indexed MongoDB page of published summaries and produce the verified pagination cursors.
 async fn list(State(app): State<App>, RawQuery(raw): RawQuery) -> CatalogResult<Json<ProblemPage>> {
     let browse = Browse::parse(raw.as_deref()).map_err(|e| CatalogFailure::data("query", e))?;
+    let read = crate::telemetry::phase("problems", "read");
     let collection = app.public_problems.evidence_collection(&app.store).await?;
     let sort = if matches!(browse.direction, policy::Direction::Newer) {
         1
     } else {
         -1
     };
+    let order = if browse.by_resolution {
+        doc! {"publicEvidence.resolvedAt":sort, "problemId":sort}
+    } else {
+        doc! {"problemId":sort}
+    };
     let mut rows: Vec<SummaryRow> = collection
         .clone_with_type()
         .find(browse.filter())
         .projection(summary_projection(browse.locale))
-        .sort(doc! {"problemId":sort})
+        .sort(order)
         .limit(browse.limit as i64 + 1)
         .collation(catalog_collation())
         .max_time(MAX_TIME)
@@ -921,24 +962,26 @@ async fn list(State(app): State<App>, RawQuery(raw): RawQuery) -> CatalogResult<
         .try_collect()
         .await
         .map_err(|e| CatalogFailure::mongo("read_cursor", e))?;
+    drop(read);
     let more = crate::pagination::retain_page(&mut rows, browse.limit).is_some();
     if matches!(browse.direction, policy::Direction::Newer) {
         rows.reverse();
     }
-    let problems = rows
-        .into_iter()
-        .map(|row| ProblemSummary::from_row(row, browse.locale))
-        .collect::<Result<Vec<_>>>()
-        .map_err(|e| CatalogFailure::data("summary", e))?;
-    let cursors = policy::page_cursors(&browse.direction, !problems.is_empty(), more);
-    let next_before = problems
-        .last()
-        .filter(|_| cursors.older)
-        .map(|problem| problem.problem_id.clone());
-    let previous_after = problems
-        .first()
-        .filter(|_| cursors.newer)
-        .map(|problem| problem.problem_id.clone());
+    let cursors = policy::page_cursors(&browse.direction, !rows.is_empty(), more);
+    let cursor = |row: &SummaryRow| match row.resolved_at.filter(|_| browse.by_resolution) {
+        Some(at) => format!("{}:{}", at.timestamp_millis() / 1000, row.problem_id),
+        None => row.problem_id.clone(),
+    };
+    let next_before = rows.last().filter(|_| cursors.older).map(cursor);
+    let previous_after = rows.first().filter(|_| cursors.newer).map(cursor);
+    let problems = {
+        let _enrich = crate::telemetry::phase("problems", "enrich");
+        rows.into_iter()
+            .map(|row| ProblemSummary::from_row(row, browse.locale))
+            .collect::<Result<Vec<_>>>()
+            .map_err(|e| CatalogFailure::data("summary", e))?
+    };
+    let _prepare = crate::telemetry::phase("problems", "prepare");
     Ok(Json(ProblemPage {
         problems,
         next_before,

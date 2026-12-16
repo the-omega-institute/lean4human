@@ -167,6 +167,7 @@ export type ProblemFilters = {
   q: string
   tags: TagFilter[]
   literatureSolution?: 'unrecorded'
+  sort?: 'resolved'
   before?: string
   after?: string
 }
@@ -361,15 +362,20 @@ export function problemFormula({ problemId, target }: Pick<ProblemDetail, 'probl
     formula.targetId === target.id, formula.baselineSha === target.baselineSha, formula.digest === target.digest))?.latex
 }
 
-const unansweredOriginals = {
-  q: '',
-  tags: [
-    { category: 'form', key: 'conjecture' },
-    { category: 'form', key: 'open-question' },
-    { category: 'status', key: 'unproved' },
-  ],
-  literatureSolution: 'unrecorded',
+const originalForms: TagFilter[] = [
+  { category: 'form', key: 'conjecture' },
+  { category: 'form', key: 'open-question' },
+]
+
+export const latestOriginals = {
+  q: '', sort: 'resolved', literatureSolution: 'unrecorded',
+  tags: [...originalForms, { category: 'status', key: 'proved' }, { category: 'status', key: 'disproved' }],
 } satisfies ProblemFilters
+
+function settledOnly(tags: TagFilter[]) {
+  const statuses = tags.filter(tag => tag.category === 'status')
+  return statuses.length > 0 && statuses.every(tag => tag.key === 'proved' || tag.key === 'disproved')
+}
 
 const endpoint = '/api/v1/problems'
 const contributionSuffix = '/contribute'
@@ -397,8 +403,9 @@ export function problemRoute(url: URL) {
   const explicitScope = [...params.keys()].some(key =>
     key.startsWith('tag.') || ['status', 'background', 'subject', 'literatureSolution'].includes(key))
   if (!explicitScope) {
-    appendTagParams(params, unansweredOriginals.tags)
-    params.set('literatureSolution', unansweredOriginals.literatureSolution)
+    appendTagParams(params, latestOriginals.tags)
+    params.set('literatureSolution', latestOriginals.literatureSolution)
+    if (!params.has('sort')) params.set('sort', latestOriginals.sort)
   }
   // Keep each legacy subject in its original cross-category OR group.
   const tags: TagFilter[] = []
@@ -430,12 +437,20 @@ export function problemRoute(url: URL) {
       else if (params.getAll('tag.' + category).includes(key) && !(category === 'status' && key === 'all')) invalidTags = true
     }
   }
+  const sorts = params.getAll('sort')
+  if (sorts.length && (sorts.length !== 1 || sorts[0] !== 'resolved' || !settledOnly(tags))) invalidTags = true
+  function cursor(value: string | null) {
+    if (!sorts.length) return canonicalId(value)
+    const parts = value?.split(':')
+    return parts?.length === 2 && /^\d{1,10}$/.test(parts[0]) && validProblemId(parts[1]) ? value! : undefined
+  }
   const filters: ProblemFilters = {
     q: (params.get('q') ?? '').trim(),
     tags,
+    ...(sorts.length > 0 && { sort: 'resolved' as const }),
     ...(solutionValues[0] === 'unrecorded' && { literatureSolution: 'unrecorded' as const }),
-    before: canonicalId(params.get('before')),
-    after: params.has('before') ? undefined : canonicalId(params.get('after')),
+    before: cursor(params.get('before')),
+    after: params.has('before') ? undefined : cursor(params.get('after')),
   }
   const detail = url.pathname.split('/').slice(3).join('/')
   const contribute = detail.endsWith(contributionSuffix)
@@ -452,6 +467,7 @@ function filterQuery(filters: ProblemFilters, locale?: Locale) {
   if (locale) params.set('locale', locale)
   if (!filters.tags.some(tag => tag.category === 'status')) params.set('tag.status', 'all')
   if (filters.literatureSolution) params.set('literatureSolution', filters.literatureSolution)
+  if (filters.sort && settledOnly(filters.tags)) params.set('sort', filters.sort)
   if (filters.q) params.set('q', filters.q)
   appendTagParams(params, filters.tags)
   if (filters.before) params.set('before', filters.before)
@@ -480,11 +496,10 @@ export function removeTagFilter(locale: Locale, filters: ProblemFilters, tag: Ta
 
 export function catalogCollections(available: ProblemTag[]) {
   const classic = available.find(tag => tag.category === 'collection' && tag.key === 'classic-problems')
-  const collections: ({ name: string } & Pick<ProblemFilters, 'tags' | 'literatureSolution'>)[] = [{
-    name: 'unansweredOriginals',
-    tags: unansweredOriginals.tags,
-    literatureSolution: unansweredOriginals.literatureSolution,
-  }]
+  const collections: ({ name: string } & Omit<ProblemFilters, 'q'>)[] = [
+    { name: 'latestOriginals', ...latestOriginals },
+    { name: 'unansweredOriginals', tags: [...originalForms, { category: 'status', key: 'unproved' }], literatureSolution: 'unrecorded' },
+  ]
   if (classic) collections.push({ name: 'classicProblems', tags: [classic] })
   return collections
 }
