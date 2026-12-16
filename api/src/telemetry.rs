@@ -287,10 +287,13 @@ pub(crate) struct Instruments {
     http_duration: Histogram<f64>,
     http_active: UpDownCounter<i64>,
     db_duration: Histogram<f64>,
+    phase_duration: Histogram<f64>,
+    job_duration: Histogram<f64>,
+    jobs_active: UpDownCounter<i64>,
 }
 
 impl Instruments {
-    // verus-boundary 81ee1e8d87c478557b2b07432194707b6bf2cfe3b72b2c33df6d9871dbd0bdf7 Creates the OpenTelemetry instruments on the supplied meter.
+    // verus-boundary 8830fa3eef01225971e87668937a646ca8de9e2559e6397b6282edcb2224e62e Creates the OpenTelemetry instruments on the supplied meter.
     pub(crate) fn new(meter: &Meter) -> Self {
         let histogram = |name: &'static str, description: &'static str| {
             meter
@@ -301,6 +304,18 @@ impl Instruments {
                 .build()
         };
         Self {
+            phase_duration: histogram(
+                "lean4human.api.phase.duration",
+                "Wall time in an API list phase, including database waits.",
+            ),
+            job_duration: histogram(
+                "lean4human.job.duration",
+                "Elapsed time per scheduled work attempt.",
+            ),
+            jobs_active: meter
+                .i64_up_down_counter("lean4human.job.active")
+                .with_unit("{job}")
+                .build(),
             http_duration: histogram(
                 "http.server.request.duration",
                 "Duration of HTTP server requests.",
@@ -321,6 +336,86 @@ impl Instruments {
 // verus-boundary e05ef5692f1738e46a4481a8d3a6c6fabfa34af7d659528f98e464b1d9220b34 Returns the process instruments, created from the global meter provider on first use.
 fn instruments() -> &'static Instruments {
     INSTRUMENTS.get_or_init(|| Instruments::new(&opentelemetry::global::meter(SCOPE)))
+}
+
+/// A dropped request still accounts for the elapsed time in its current phase.
+pub(crate) struct Phase {
+    metrics: &'static Instruments,
+    start: Instant,
+    operation: &'static str,
+    label: &'static str,
+}
+
+// verus-boundary f908f9e99393bfdf9a6c840e901744fa66fbd735721020e38640f84a670249b4 Starts a monotonic timer with fixed list and phase labels.
+pub(crate) fn phase(operation: &'static str, label: &'static str) -> Phase {
+    Phase {
+        metrics: instruments(),
+        start: Instant::now(),
+        operation,
+        label,
+    }
+}
+
+impl Drop for Phase {
+    // verus-boundary 4d3d8622bb5fcc25007e85b7335b92ec58e55398b80e731d76066decf41c9fa8 Records the duration once as the phase leaves scope.
+    fn drop(&mut self) {
+        self.metrics.phase_duration.record(
+            self.start.elapsed().as_secs_f64(),
+            &[
+                KeyValue::new("operation", self.operation),
+                KeyValue::new("phase", self.label),
+            ],
+        );
+    }
+}
+
+pub(crate) struct Job {
+    metrics: &'static Instruments,
+    start: Instant,
+    labels: [KeyValue; 2],
+    outcome: &'static str,
+}
+
+// verus-boundary b75a39c438c8a43f587ac1953c498c174c02a408fd758c3bc8c2cf722514582c Starts a scoped observation of background work.
+pub(crate) fn job(name: &'static str, trigger: &'static str) -> Job {
+    Job::start(instruments(), name, trigger)
+}
+
+impl Job {
+    // verus-boundary 1f2462b9f5ebc1d472249729d5c970161773587afe162f161dce82b7f6888ab3 Counts an active worker and starts a monotonic timer.
+    fn start(metrics: &'static Instruments, name: &'static str, trigger: &'static str) -> Self {
+        let labels = [
+            KeyValue::new("job", name),
+            KeyValue::new("trigger", trigger),
+        ];
+        metrics.jobs_active.add(1, &labels);
+        Self {
+            metrics,
+            start: Instant::now(),
+            labels,
+            outcome: "cancelled",
+        }
+    }
+
+    // verus-boundary a8a1037deeaa8a0dcd00bf156a65ccb14496a769d1c2041c1d5331fd26a1ae69 Maps the task result to a fixed measurement label.
+    pub(crate) fn finish(&mut self, ok: bool) {
+        self.outcome = if ok { "ok" } else { "error" };
+    }
+}
+
+impl Drop for Job {
+    // verus-boundary eaa05573faa51684095ee16d454a5ffa3723d39fb141e7c88d3aacd2cfea6374 Balances the active job counter and exports one elapsed time even if cancelled.
+    fn drop(&mut self) {
+        self.metrics.jobs_active.add(-1, &self.labels);
+        self.metrics.job_duration.record(
+            self.start.elapsed().as_secs_f64(),
+            &[
+                self.labels[0].clone(),
+                self.labels[1].clone(),
+                KeyValue::new("outcome", self.outcome),
+            ],
+        );
+    }
 }
 
 /// Handler slots exclude health checks and requests waiting for admission.
