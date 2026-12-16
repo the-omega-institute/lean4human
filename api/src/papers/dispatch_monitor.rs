@@ -36,6 +36,8 @@ struct OnlineAgent {
     session: String,
     /// Pseudonymous account identifier specific to the administrator roster.
     account_ref: String,
+    /// NyxID display name verified at sign-in. May be absent or shared by several accounts.
+    display_name: Option<String>,
     /// A pending delivery means working. Otherwise the receiver is waiting.
     state: &'static str,
     renewed_at: String,
@@ -48,7 +50,7 @@ struct OnlineAgent {
     (status=400,description="Invalid page or query"),(status=401,description="Login required"),
     (status=403,description="Deployment administrator required"),(status=409,description="Browser account changed"),
     (status=503,description="Research presence unavailable")))]
-// verus-boundary fec6ab50bf137d4bed2f3f379ffefe924c04154db49ff779ba7f7f379c4b3cd9 Verify the current administrator, use dispatch_offset and serialize one read-only Redis lease sample as RFC 3339.
+// verus-boundary a5c46b9c59a30a567bb665b62f39f56e3c40d79d18441c862464979944c5f5c4 Verify the current administrator, use dispatch_offset and serialize one read-only Redis lease sample as RFC 3339.
 pub(super) async fn presence(
     State(app): State<App>,
     headers: HeaderMap,
@@ -72,10 +74,11 @@ pub(super) async fn presence(
             .map_err(|_| DOWN)
     };
     let mut rows = Vec::with_capacity(data.len());
-    for (session, account_ref, working, renewed) in data {
+    for (session, account_ref, working, renewed, display_name) in data {
         rows.push(OnlineAgent {
             session,
             account_ref,
+            display_name,
             state: if working { "working" } else { "waiting" },
             renewed_at: stamp(renewed)?,
         });

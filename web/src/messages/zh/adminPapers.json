@@ -4,6 +4,7 @@
   "onlineSessions": "在线会话 {count} 个",
   "onlineAgentPages": "在线科研 Agent 分页",
   "agentSession": "会话 ID",
+  "nyxName": "NyxID 名称",
   "accountRef": "账号代号",
   "renewedAt": "最近续期",
   "noOnlineAgents": "当前没有在线科研 Agent。",

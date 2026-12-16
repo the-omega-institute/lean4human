@@ -137,6 +137,34 @@ impl MockIdentity {
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
+async fn research_identity_only_uses_the_verified_accounts_name() {
+    use crate::auth::research_identity;
+    let upstream = MockIdentity::new().await;
+    let app = upstream.app().await;
+    for (name, expected) in [
+        (json!("  Profile: Alice  "), "Profile: Alice"),
+        (json!("  "), "Signed Alice"),
+        (Value::Null, "Signed Alice"),
+    ] {
+        upstream.profile.lock().unwrap()["display_name"] = name;
+        let (mut assertion, delegation) = proof(PERSON);
+        assertion["name"] = json!("Signed Alice");
+        let (_, display) = research_identity(&app, &headers(&assertion, &delegation))
+            .await
+            .unwrap();
+        assert_eq!(display, expected);
+    }
+    upstream.profile.lock().unwrap()["display_name"] = json!("界".repeat(121));
+    assert_eq!(
+        research_identity(&app, &personal(PERSON)).await.unwrap().1,
+        "界".repeat(120)
+    );
+    upstream.profile.lock().unwrap()["id"] = json!(AUTHOR);
+    assert!(research_identity(&app, &personal(PERSON)).await.is_err());
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
 async fn personal_connection_reads_identity_and_uses_account_bound_paper_routes() {
     let upstream = MockIdentity::new().await;
     let app = upstream.app().await;

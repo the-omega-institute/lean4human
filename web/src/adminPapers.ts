@@ -21,12 +21,25 @@ export function researchSessionKey(row: { accountRef: string; session: string })
 export const researchPresenceSchema = z.object({
   subject: z.string(), observedAt: time, online: count, page: z.int().positive(), pageSize: z.literal(20),
   rows: z.array(z.object({
-    session: z.uuidv4().lowercase(), accountRef: z.base64url().length(16),
+    session: z.uuidv4().lowercase(), accountRef: z.base64url().length(16), displayName: z.string().nullish(),
     state: z.enum(['working', 'waiting']), renewedAt: time,
   })),
 }).refine(({ page, pageSize, online, rows }) =>
   rows.length === Math.min(pageSize, Math.max(0, online - (page - 1) * pageSize))
   && new Set(rows.map(researchSessionKey)).size === rows.length)
+
+type ResearchSession = z.infer<typeof researchPresenceSchema>['rows'][number]
+
+function nyxName({ displayName }: ResearchSession) {
+  const name = displayName?.replace(/\p{Bidi_Control}/gu, '').replace(/\s+/gu, ' ').trim().normalize()
+  return name && /[^\s\p{Default_Ignorable_Code_Point}\p{Cc}]/u.test(name) ? name : null
+}
+
+export function researchAccountLabel(row: ResearchSession, rows: ResearchSession[]) {
+  const name = nyxName(row)
+  const shared = name !== null && rows.some(other => other.accountRef !== row.accountRef && nyxName(other) === name)
+  return { name, shared }
+}
 
 export function researchPresencePath(page: number) {
   return '/api/v1/admin/research/presence?page=' + page

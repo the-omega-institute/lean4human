@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
   claimReplyRows, dispatchSchema, latestDelivery, overviewQuery, overviewSchema, presenceSchema, researchPath,
-  researchPresencePath, researchPresenceSchema, researchPresenceView, researchSchema, researchTasks,
+  researchAccountLabel, researchPresencePath, researchPresenceSchema, researchPresenceView, researchSchema, researchTasks,
 } from './adminPapers.ts'
 import { readAccountSample } from './account.ts'
 import { taskCountdown } from './paperAssignmentModel.ts'
@@ -326,10 +326,32 @@ test('online research sessions use a fresh admin sample bound to the current acc
   }
 })
 
-test('online research sessions can share a client UUID across different accounts', () => {
-  const rows = [onlineSession, { ...onlineSession, accountRef: '0123456789abcdef', state: 'waiting' }]
+test('online research sessions distinguish accounts even with the same NyxID name and client UUID', () => {
+  const named = { ...onlineSession, displayName: '林晓' }
+  const rows = [named, { ...named, accountRef: '0123456789abcdef', state: 'waiting' }]
   const sample = researchPresenceSchema.parse({ ...onlinePage, online: 22, rows })
   assert.deepEqual(researchPresenceView(2, { data: sample, loading: false }).data?.rows, rows)
+  for (const row of sample.rows) {
+    assert.deepEqual(researchAccountLabel(row, sample.rows), { name: '林晓', shared: true })
+  }
+})
+
+test('online research names keep repeated sessions of one account together and fall back on missing names', async () => {
+  const named = { ...onlineSession, displayName: '  René 李  ' }
+  const rows = [named, { ...named, session: 'c9db3be5-443d-4697-83d0-25f2e767d193' }]
+  const read = (rows: unknown[]) => readAccountSample(researchPresencePath(1), researchPresenceSchema, subject, signal,
+    async () => Response.json({ ...onlinePage, page: 1, online: rows.length, rows }))
+  const data = await read(rows)
+  assert.deepEqual(researchAccountLabel(data.rows[0], data.rows), { name: 'René 李', shared: false })
+  assert.equal(researchPresenceView(1, { data, loading: true }).data, undefined)
+  for (const displayName of [null, undefined, '', '  ', '\u200b']) {
+    const sample = await read([{ ...onlineSession, displayName }])
+    assert.equal(researchAccountLabel(sample.rows[0], sample.rows).name, null)
+    assert.equal(sample.rows[0].accountRef, onlineSession.accountRef)
+  }
+  await assert.rejects(read([{ ...onlineSession, displayName: { name: 'not a name' } }]))
+  await assert.rejects(readAccountSample(researchPresencePath(1), researchPresenceSchema, 'other', signal,
+    async () => Response.json(data)), /accountChanged/)
 })
 
 test('online research sessions distinguish refresh, an empty page, confirmed zero and unreadable details', () => {
