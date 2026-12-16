@@ -2,24 +2,114 @@
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
-/// An identity-only flow never grants delegated access. Without a shorter
-/// provider lifetime, limit the local delegation to eight hours.
+/// Respect a shorter provider lifetime and cap each access token at eight hours.
 #[cfg_attr(verus_keep_ghost, verus_spec(ttl => ensures
     ttl <= 28800,
-    !delegate ==> ttl == 0,
-    delegate ==> ttl == match expires_in {
+    ttl == match expires_in {
         Some(seconds) if seconds < 28800 => seconds,
         _ => 28800u64,
     },
 ))]
-pub fn grant_lifetime(delegate: bool, expires_in: Option<u64>) -> u64 {
-    if !delegate {
-        return 0;
-    }
+pub fn grant_lifetime(expires_in: Option<u64>) -> u64 {
     match expires_in {
         Some(seconds) if seconds < 28_800 => seconds,
         _ => 28_800,
     }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (delegate && renew),
+))]
+pub fn renewal_consent(delegate: bool, renew: bool) -> bool {
+    delegate && renew
+}
+
+/// Never infer a refresh lifetime from an access token or from a missing TTL.
+#[cfg_attr(verus_keep_ghost, verus_spec(ttl => ensures
+    ttl <= 15897600,
+    ttl == match expires_in {
+        Some(s) if valid && access_ttl > 0 && access_ttl < s <= 15897600 => s,
+        _ => 0u64,
+    },
+))]
+pub fn refresh_lifetime(valid: bool, access_ttl: u64, expires_in: Option<u64>) -> u64 {
+    match expires_in {
+        Some(s) if valid && access_ttl > 0 && access_ttl < s && s <= 15_897_600 => s,
+        _ => 0,
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum GrantAction {
+    Use,
+    Recheck,
+    Refresh,
+    Expired,
+    Suspended,
+    Claimed,
+}
+
+/// A claimed refresh is spent even if the process died before receiving a reply.
+/// A revocation can be cleared only by checking a still valid access token.
+#[cfg_attr(verus_keep_ghost, verus_spec(action => ensures
+    (action is Claimed) == claimed,
+    (action is Suspended) == (!claimed && recheck && access <= now),
+    (action is Recheck) == (!claimed && recheck && now < access),
+    (action is Use) == (!claimed && !recheck && now < access),
+    (action is Refresh) == (!claimed && !recheck && access <= now && now < refresh),
+    (action is Expired) == (!claimed && !recheck && access <= now && refresh <= now),
+))]
+pub fn grant_action(
+    now: u64,
+    access: u64,
+    refresh: u64,
+    recheck: bool,
+    claimed: bool,
+) -> GrantAction {
+    if claimed {
+        GrantAction::Claimed
+    } else if recheck {
+        if now < access {
+            GrantAction::Recheck
+        } else {
+            GrantAction::Suspended
+        }
+    } else if now < access {
+        GrantAction::Use
+    } else if now < refresh {
+        GrantAction::Refresh
+    } else {
+        GrantAction::Expired
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(status => ensures
+    status == match action {
+        GrantAction::Use => if renewable { "renewable" } else { "temporary" },
+        GrantAction::Refresh => "renewable",
+        GrantAction::Expired => "expired",
+        _ => "unavailable",
+    },
+))]
+pub fn delegation_status(action: GrantAction, renewable: bool) -> &'static str {
+    match action {
+        GrantAction::Use if !renewable => "temporary",
+        GrantAction::Use | GrantAction::Refresh => "renewable",
+        GrantAction::Expired => "expired",
+        _ => "unavailable",
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (changed && same_account && live),
+))]
+pub fn valid_rotation(changed: bool, same_account: bool, live: bool) -> bool {
+    changed && same_account && live
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (matched == 1),))]
+pub fn version_matched(matched: u64) -> bool {
+    matched == 1
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures

@@ -214,6 +214,30 @@ impl PushMetricExporter for Captured {
     }
 }
 
+#[test]
+fn github_cache_metrics_include_both_read_paths_and_all_outcomes() {
+    let exporter = Captured::default();
+    let provider = SdkMeterProvider::builder()
+        .with_periodic_exporter(exporter.clone())
+        .build();
+    let lookups = CacheLookups::new(&provider.meter(SCOPE));
+    for cache in ["pinned_file", "ancestry"] {
+        for outcome in ["hit", "miss", "bypass", "error"] {
+            lookups.record(cache, outcome);
+        }
+    }
+    provider.force_flush().unwrap();
+    let batch = exporter.0.lock().unwrap()[0].clone();
+    assert!(batch.contains("lean4human.cache.lookups"));
+    for cache in ["pinned_file", "ancestry"] {
+        assert_eq!(batch.matches(cache).count(), 4);
+    }
+    for outcome in ["hit", "miss", "bypass", "error"] {
+        assert_eq!(batch.matches(outcome).count(), 2);
+    }
+    provider.shutdown().unwrap();
+}
+
 fn sensitive_request(uri: &str) -> axum::http::Request<Body> {
     axum::http::Request::builder()
         .uri(uri)
