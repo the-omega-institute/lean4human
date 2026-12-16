@@ -259,7 +259,7 @@ impl Session {
         ))
     }
 
-    // verus-boundary 91312988a783c5a5fd0d2030e57f03d9bd0b2cf46efc1f4f68484c25c794576b Check the Redis connection generation before sending a bounded JSON reply over Axum.
+    // verus-boundary 42295edfff5494a11de104941282a8b6559bd2c3800a8daad9835b8d7716df11 Check the Redis connection generation before sending a bounded JSON reply over Axum.
     async fn send(&self, socket: &mut Writer, msg: Value) -> Option<()> {
         let active = self.identity.valid().await?;
         let reply = if active {
@@ -271,6 +271,8 @@ impl Session {
         if text.len() > 1024 {
             return None;
         }
+        #[cfg(all(test, feature = "dispatch-load"))]
+        let _send = (reply["type"] == "offer").then(|| coordinator::sample::start("ws_send"));
         time::timeout(
             Duration::from_secs(10),
             socket.send(Message::Text(text.into())),

@@ -1,5 +1,6 @@
 //! Cross-replica Kameo mailbox for authenticated research offers.
 use super::ledger::{self, Candidate, Delivery, Route};
+use crate::runtime_policy::{research_offer_action, OfferAction};
 use crate::{ApiError, App, Application, Result, StatusCode};
 use kameo::prelude::*;
 use mongodb::{
@@ -28,12 +29,55 @@ struct Node {
     id: String,
     endpoint: Document,
     actor: ActorRef<Scheduler>,
+    claim: tokio::sync::Mutex<()>,
 }
 
 #[derive(RemoteActor)]
 struct Scheduler {
     app: Weak<Application>,
     id: String,
+    offers: Offers,
+}
+
+#[derive(Default)]
+struct Offers {
+    tasks: tokio::task::JoinSet<()>,
+    accounts: std::collections::HashMap<tokio::task::Id, String>,
+}
+
+impl Offers {
+    // verus-boundary ae84a28978728be8516546bee0d4206ecaba30423a5fa8093ea7e3c7627e6582 Apply research_offer_action to the Tokio task set and release finished account slots by task ID.
+    async fn run(
+        &mut self,
+        account: String,
+        candidates: usize,
+        job: impl std::future::Future<Output = ()> + Send + 'static,
+    ) {
+        #[cfg(not(all(test, feature = "dispatch-load")))]
+        let serial = false;
+        #[cfg(all(test, feature = "dispatch-load"))]
+        let serial = sample::SERIAL.load(std::sync::atomic::Ordering::Relaxed);
+        loop {
+            let same_account = self.accounts.values().any(|a| a == &account);
+            match research_offer_action(candidates, self.tasks.len(), same_account, serial) {
+                OfferAction::Inline => return job.await,
+                OfferAction::Spawn => {
+                    let id = self.tasks.spawn(job).id();
+                    self.accounts.insert(id, account);
+                    return;
+                }
+                OfferAction::Wait => {
+                    // Joining by task ID also releases a slot on panic.
+                    let id = match self.tasks.join_next_with_id().await {
+                        Some(Ok((id, ()))) => id,
+                        Some(Err(error)) => error.id(),
+                        None => unreachable!("waiting requires an active offer"),
+                    };
+                    self.accounts.remove(&id);
+                }
+            }
+        }
+    }
 }
 
 // Compact event identifiers keep even the largest public snapshot in one RPC.
@@ -41,6 +85,9 @@ struct Scheduler {
 struct Request {
     route: Route,
     events: Vec<String>,
+    #[cfg(all(test, feature = "dispatch-load"))]
+    #[serde(skip)]
+    enqueued: Option<std::time::Instant>,
 }
 
 impl Actor for Scheduler {
@@ -51,52 +98,98 @@ impl Actor for Scheduler {
     async fn on_start(args: Self, _: ActorRef<Self>) -> std::result::Result<Self, Infallible> {
         Ok(args)
     }
+
+    // verus-boundary d563a32f1fb053f4f087f0e996c72ede471f4f08c489cad90f50ae04a66f1f22 Join all delegated MongoDB operations before the actor reports shutdown.
+    async fn on_stop(
+        &mut self,
+        _: WeakActorRef<Self>,
+        _: kameo::error::ActorStopReason,
+    ) -> std::result::Result<(), Infallible> {
+        while self.offers.tasks.join_next().await.is_some() {}
+        Ok(())
+    }
 }
 
 #[remote_message]
 impl Message<Request> for Scheduler {
-    type Reply = std::result::Result<Option<Delivery>, ()>;
+    type Reply = DelegatedReply<std::result::Result<Option<Delivery>, ()>>;
 
-    // verus-boundary deb29300a01bafbec1111268284ec0b91fc98e1892c17f1238b49c41844f0f9a Renew the conditional MongoDB owner lease and decode Kameo event identifiers for the time-fenced ledger call.
-    async fn handle(&mut self, msg: Request, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
-        let app = self.app.upgrade().ok_or(())?;
-        let row = app
-            .store
-            .durable_collection("researchDispatch")
-            .find_one_and_update(
-                doc! {"_id":OWNER,"instance":&self.id,"$expr":{"$gt":["$until","$$NOW"]}},
-                // Check ownership on every offer, but avoid a second journaled
-                // write for each arrival in a burst while the lease is fresh.
-                vec![doc! {"$set":{"until":{"$cond":[
-                    {"$lte":["$until",{"$add":["$$NOW",LEASE_MS / 2]}]},
-                    {"$add":["$$NOW",LEASE_MS]},"$until"
-                ]}}}],
-            )
-            .return_document(ReturnDocument::After)
-            .await
-            .map_err(|_| ())?
-            .ok_or(())?;
-        let until = *row.get_datetime("until").map_err(|_| ())?;
-        let mut choices = Vec::with_capacity(msg.events.len());
-        for event_id in msg.events {
-            let mut parts = event_id.split(':');
-            let task = parts.next().ok_or(())?.to_owned();
-            let id = parts.next().ok_or(())?.to_owned();
-            choices.push(Candidate { task, id, event_id });
-        }
-        ledger::fenced_offer(&app, &msg.route, &choices, until)
-            .await
-            .map_err(|_| ())
+    // verus-boundary c1bd3c5c4bc0fcffd0b39ae22f24ecfe903962eb7a991f7112de402b8f9a3dcc Route the Kameo reply through the scheduled operation after the ledger responds.
+    async fn handle(&mut self, msg: Request, ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        let (deferred, reply) = ctx.reply_sender();
+        let app = self.app.clone();
+        let id = self.id.clone();
+        self.offers
+            .run(msg.route.account.clone(), msg.events.len(), async move {
+                let result = execute(app, id, msg).await;
+                if let Some(tx) = reply {
+                    tx.send(result);
+                }
+            })
+            .await;
+        deferred
     }
 }
 
+// verus-boundary f53eb9e1df14aa22e0f0a8a1842eed38246b9f174eded48e150a714497202354 Renew the conditional MongoDB owner lease and decode Kameo event identifiers for the time-fenced ledger call.
+async fn execute(
+    app: Weak<Application>,
+    id: String,
+    msg: Request,
+) -> std::result::Result<Option<Delivery>, ()> {
+    #[cfg(all(test, feature = "dispatch-load"))]
+    let _owner = sample::start("owner");
+    #[cfg(all(test, feature = "dispatch-load"))]
+    if let Some(start) = msg.enqueued {
+        sample::observe("queue", start.elapsed());
+    }
+    let app = app.upgrade().ok_or(())?;
+    #[cfg(all(test, feature = "dispatch-load"))]
+    let lease = sample::start("lease");
+    let row = app
+        .store
+        .durable_collection("researchDispatch")
+        .find_one_and_update(
+            doc! {"_id":OWNER,"instance":&id,"$expr":{"$gt":["$until","$$NOW"]}},
+            // Check ownership on every offer, but avoid a second journaled
+            // write for each arrival in a burst while the lease is fresh.
+            vec![doc! {"$set":{"until":{"$cond":[
+                {"$lte":["$until",{"$add":["$$NOW",LEASE_MS / 2]}]},
+                {"$add":["$$NOW",LEASE_MS]},"$until"
+            ]}}}],
+        )
+        .return_document(ReturnDocument::After)
+        .await
+        .map_err(|_| ())?
+        .ok_or(())?;
+    let until = *row.get_datetime("until").map_err(|_| ())?;
+    #[cfg(all(test, feature = "dispatch-load"))]
+    drop(lease);
+    let mut choices = Vec::with_capacity(msg.events.len());
+    for event_id in msg.events {
+        let mut parts = event_id.split(':');
+        let task = parts.next().ok_or(())?.to_owned();
+        let id = parts.next().ok_or(())?.to_owned();
+        choices.push(Candidate { task, id, event_id });
+    }
+    #[cfg(all(test, feature = "dispatch-load"))]
+    let _ledger = sample::start("ledger");
+    ledger::fenced_offer(&app, &msg.route, &choices, until)
+        .await
+        .map_err(|_| ())
+}
 impl Coordinator {
-    // verus-boundary 4cf585f49fca5e87d42e311e9c7587fedeefa5205d46225098586f9967c2f649 Stop and join this application’s private Kameo mailbox.
+    // verus-boundary 5e8ca7e680c83711e6bce332b168a01f567b8c1d7f6e6348786523faed718578 Stop and join this application’s private Kameo mailbox.
     pub(crate) async fn shutdown(&self) -> Result<()> {
         if let Some(node) = self.0.get() {
             let result = node.actor.stop_gracefully().await;
-            node.actor.wait_for_shutdown().await;
-            // Even an interrupted MongoDB operation remains fenced until its deadline.
+            // Mailbox closure alone can precede the join in on_stop.
+            if !matches!(
+                node.actor.wait_for_shutdown_result().await,
+                Ok(kameo::error::ActorStopReason::Normal)
+            ) {
+                return Err(DOWN);
+            }
             result.map_err(|_| DOWN)?;
         }
         Ok(())
@@ -104,7 +197,7 @@ impl Coordinator {
 }
 
 impl Node {
-    // verus-boundary caebd56904f1e1450aa09e9405f2ef143b7ff894e39b4af22eee05ee1e608696 Prepare the ledger index and publish the private actor reference through the existing Kameo peer.
+    // verus-boundary 35420fcd40da85cc249a65d1d59d1463e67495c6fd9517db55c038a62bcc568a Prepare the ledger index and publish the private actor reference through the existing Kameo peer.
     async fn start(app: &App) -> Result<Self> {
         ledger::prepare(app).await?;
         let peer = app.actor_network.peer().await.map_err(|_| DOWN)?;
@@ -112,6 +205,7 @@ impl Node {
         let actor = Scheduler::spawn(Scheduler {
             app: Arc::downgrade(app),
             id: id.clone(),
+            offers: Offers::default(),
         });
         let mut endpoint = peer.endpoint(&actor).await.map_err(|_| DOWN)?;
         endpoint.insert("instance", &id);
@@ -121,16 +215,21 @@ impl Node {
             id,
             actor,
             endpoint,
+            claim: tokio::sync::Mutex::new(()),
         })
     }
 
-    // verus-boundary c7c5b4d13f904bf544aa15caf493550a4ce57a95eaac309d3100f1e575a343cc Select the current MongoDB endpoint or atomically replace an expired lease using server time.
+    // verus-boundary 299ee89bc69b68b292ae2e531b2354ec8307dc5392e4cb84a799593949c30f4e Select the current MongoDB endpoint or atomically replace an expired lease using server time.
     async fn owner(&self, app: &App) -> Result<Document> {
         let directory = app.store.durable_collection("researchDispatch");
-        if let Some(row) = directory
-            .find_one(doc! {"_id":OWNER,"$expr":{"$gt":["$until","$$NOW"]}})
-            .await?
-        {
+        let current = || directory.find_one(doc! {"_id":OWNER,"$expr":{"$gt":["$until","$$NOW"]}});
+        if let Some(row) = current().await? {
+            return Ok(row);
+        }
+        // A cold burst can observe the same missing lease. Only the first
+        // waiter needs to attempt the upsert if another request has won.
+        let _claim = self.claim.lock().await;
+        if let Some(row) = current().await? {
             return Ok(row);
         }
         // A competing insertion may win. Compare the current deadline inside
@@ -153,7 +252,7 @@ impl Node {
         }
     }
 
-    // verus-boundary bdd5876480d2e4bca87faa9ca469a0a2797b034a01367596500fb9ea12bc7667 Send directly or decode and dial the MongoDB-selected Kameo reference and relay the reply.
+    // verus-boundary 02677b63a4c23774c3eb4262db0370dbd28adc3701c936d86be9b2f2cd527c63 Send directly or decode and dial the MongoDB-selected Kameo reference and relay the reply.
     async fn send(&self, app: &App, owner: &Document, msg: &Request) -> Result<Option<Delivery>> {
         if owner.get_str("instance").map_err(|_| DOWN)? == self.id {
             return self
@@ -161,6 +260,8 @@ impl Node {
                 .ask(Request {
                     route: msg.route.clone(),
                     events: msg.events.clone(),
+                    #[cfg(all(test, feature = "dispatch-load"))]
+                    enqueued: Some(std::time::Instant::now()),
                 })
                 .await
                 .map_err(|_| DOWN);
@@ -184,7 +285,7 @@ impl Node {
 const UNREACHABLE: ApiError =
     ApiError(StatusCode::SERVICE_UNAVAILABLE, "research_host_unreachable");
 
-// verus-boundary 5d987c247f4365f3bdfe5d916cc17635f74169da783133155a930a08992a5cc4 Initialize a single mailbox, relay offers, and read the durable ledger after an uncertain transport reply.
+// verus-boundary f14b2a18b6878f72c7af78d2065682cdabce2bf1862406d4bf60f4a25bfb6821 Initialize a single mailbox, relay offers, and read the durable ledger after an uncertain transport reply.
 pub(super) async fn offer(
     app: &App,
     route: &Route,
@@ -202,8 +303,14 @@ pub(super) async fn offer(
     let msg = Request {
         route: route.clone(),
         events: choices.into_iter().map(|c| c.event_id).collect(),
+        #[cfg(all(test, feature = "dispatch-load"))]
+        enqueued: None,
     };
+    #[cfg(all(test, feature = "dispatch-load"))]
+    let lookup = sample::start("lookup");
     let owner = node.owner(app).await?;
+    #[cfg(all(test, feature = "dispatch-load"))]
+    drop(lookup);
     let result = match node.send(app, &owner, &msg).await {
         // Dial failed before sending anything. Wait out that incarnation's
         // maximum lease exactly once, then use the winning endpoint.
@@ -219,6 +326,67 @@ pub(super) async fn offer(
     }
 }
 
+#[cfg(all(test, feature = "dispatch-load"))]
+pub(crate) use sample::{begin_sample, end_sample};
+
+// In-process load experiment only. No timestamps cross the RPC boundary.
+#[cfg(test)]
+#[cfg(feature = "dispatch-load")]
+pub(crate) mod sample {
+    use serde_json::{json, Value};
+    use std::{
+        collections::BTreeMap,
+        sync::{
+            atomic::{AtomicBool, Ordering},
+            Mutex,
+        },
+        time::{Duration, Instant},
+    };
+
+    pub(super) static SERIAL: AtomicBool = AtomicBool::new(false);
+    type Samples = BTreeMap<&'static str, Vec<u64>>;
+    static TIMES: Mutex<Option<Samples>> = Mutex::new(None);
+
+    pub(crate) fn begin_sample(parallelism: usize) {
+        assert!(matches!(parallelism, 1 | 8));
+        assert!(TIMES.lock().unwrap().replace(Samples::new()).is_none());
+        SERIAL.store(parallelism == 1, Ordering::Relaxed);
+    }
+
+    pub(crate) fn end_sample() -> Value {
+        SERIAL.store(false, Ordering::Relaxed);
+        let mut summary = json!({});
+        for (name, mut times) in TIMES.lock().unwrap().take().unwrap() {
+            times.sort_unstable();
+            let p = |pct: usize| times[(times.len() * pct).div_ceil(100) - 1];
+            summary[name] = json!({"n":times.len(),"p50_us":p(50),"p95_us":p(95),
+                "p99_us":p(99),"sum_us":times.iter().sum::<u64>()});
+        }
+        summary
+    }
+
+    pub(super) fn observe(name: &'static str, elapsed: Duration) {
+        if let Some(times) = TIMES.lock().unwrap().as_mut() {
+            times
+                .entry(name)
+                .or_default()
+                .push(elapsed.as_micros() as u64);
+        }
+    }
+
+    pub(crate) struct Timer(&'static str, Instant);
+
+    pub(crate) fn start(name: &'static str) -> Timer {
+        Timer(name, Instant::now())
+    }
+
+    impl Drop for Timer {
+        fn drop(&mut self) {
+            observe(self.0, self.1.elapsed());
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -226,6 +394,51 @@ mod tests {
     use mongodb::bson::oid::ObjectId;
     use serde_json::{json, Value};
     use std::{collections::HashSet, io::BufRead, time::Instant};
+
+    #[tokio::test]
+    async fn independent_offers_overlap_but_conflicts_and_capacity_wait() {
+        use futures_util::FutureExt;
+        use tokio::sync::oneshot;
+
+        let mut offers = Offers::default();
+        let mut permits = Vec::new();
+        for i in 0..8 {
+            let (release, held) = oneshot::channel();
+            let (started, ready) = oneshot::channel();
+            offers
+                .run(i.to_string(), 1, async move {
+                    started.send(()).unwrap();
+                    held.await.unwrap();
+                })
+                .now_or_never()
+                .expect("independent offer was serialized");
+            ready.await.unwrap();
+            permits.push(release);
+            assert!(offers.run("0".into(), 1, async {}).now_or_never().is_none());
+            assert!(offers
+                .run("other".into(), 2, async {})
+                .now_or_never()
+                .is_none());
+        }
+        assert!(offers.run("8".into(), 1, async {}).now_or_never().is_none());
+        permits.pop().unwrap().send(()).unwrap();
+        offers.run("8".into(), 1, async {}).await;
+        for permit in permits {
+            permit.send(()).unwrap();
+        }
+        let (release, held) = oneshot::channel();
+        let (started, ready) = oneshot::channel();
+        let mut exclusive = std::pin::pin!(offers.run("0".into(), 2, async {
+            started.send(()).unwrap();
+            held.await.unwrap();
+        }));
+        tokio::select! {
+            _ = &mut exclusive => panic!("multi-candidate offer returned before its write"),
+            _ = ready => {}
+        }
+        release.send(()).unwrap();
+        exclusive.await;
+    }
 
     fn proofs() -> Vec<Candidate> {
         (0..100)

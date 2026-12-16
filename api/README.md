@@ -123,6 +123,20 @@ The API stores a thread and its replies in one MongoDB document in `discussionTh
 
 From the `api/` directory run `cargo test --locked`. With local MongoDB and AOF-enabled Redis running, set `TEST_MONGODB_URI=mongodb://127.0.0.1:27018` and `TEST_REDIS_URL=redis://127.0.0.1:26379` for the local ports, then run the database tests as shown in the [API workflow](../.github/workflows/api.yml). It measures the 1,000-problem fixture with exclusive use of the test services and runs the remaining database tests in parallel. CI provisions both services and also reads the public feed through the built API container.
 
+### Local first-offer comparison
+
+From `api/`, use the two loopback settings above with dedicated test services. Avoid crossing UTC midnight so the discovery candidate stays fixed.
+
+```sh
+L4H_DISPATCH_LOAD=1 cargo test --release --locked --features dispatch-load auth::tests::dispatch_load::compare -- --ignored --exact --nocapture
+```
+
+Each instance completes one flow with a separate identity before timing. Set `L4H_DISPATCH_LOAD=cold` to include first-use setup in every sample.
+
+Each sample sends 2,400 simulated identities to three in-process API instances sharing one owner, with at most 600 flows in flight. Every tenth participant reconnects to another instance after acknowledgement. The test alternates serial and eight-way execution at seven rates over three repetitions. Incomplete flows, duplicate delivery IDs and recovery errors fail the test. The separate `two_replicas_share_a_mailbox_and_recover_after_owner_exit` test covers cross-process takeover.
+
+Each JSON line reports one sample. Admission and completion rates start at the plan origin and end at the last admission and batch drain respectively. Client `ms` includes admission lag (`queue`) and time between receiving ready and the first offer (`ready_to_offer`). Server times are microseconds. `lookup` locates the owner, `queue` spans local mailbox submission to execution, `owner` includes the lease and ledger, and `ledger` includes account reads and writes. Database timings include driver waits. `ws_send` measures socket writes including reconnects. Percentiles are not additive.
+
 ## Provisioning a numbered problem repository
 
 The API creates a GitHub App client from `GITHUB_APP_ID`, `GITHUB_APP_INSTALLATION_ID` and the multiline PEM secret `GITHUB_APP_PRIVATE_KEY`. Set all three in the API service or leave the feature unconfigured. The installation must belong to `L4H_GITHUB_ORGANIZATION` (default `lean4human`, staging `lean4human-staging`) and cover all repositories including new ones. The creation token requests Repository creation write, Contents read and Metadata read. Hook setup uses a second token with Webhooks write on the verified repository ID alone. The source must be a public GitHub template. [GitHub template generation](https://docs.github.com/en/rest/repos/repos#create-a-repository-using-a-template) · [Repository webhooks](https://docs.github.com/en/rest/repos/webhooks#create-a-repository-webhook)

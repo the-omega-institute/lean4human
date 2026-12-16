@@ -1558,6 +1558,562 @@ async fn private_research_contract(a: &App, b: &App, signed_user: impl Fn(&str) 
     other.close(None).await.unwrap();
 }
 
+#[cfg(feature = "dispatch-load")]
+mod dispatch_load {
+    use super::*;
+    use crate::live::{coordinator, tests::Client};
+    use futures_util::{SinkExt, StreamExt};
+    use std::collections::{BTreeMap, HashSet};
+    use tokio::time::{sleep_until, timeout_at, Duration, Instant};
+    use tokio_tungstenite::{
+        connect_async,
+        tungstenite::{client::IntoClientRequest, Message},
+    };
+
+    const USERS: usize = 2400;
+    const LIMIT: usize = 600;
+    const REPLICAS: usize = 3;
+    const TIMEOUT: Duration = Duration::from_secs(30);
+    const SEED: u64 = 1579;
+    type Outcome<T> = std::result::Result<T, String>;
+
+    // Each one-second bucket is reproducible across repeats and worker counts.
+    // At 450/s the last 150 users occupy one third of a second.
+    fn arrivals(rate: usize) -> Vec<Duration> {
+        let mut seed = SEED;
+        let mut plan = Vec::with_capacity(USERS);
+        for first in (0..USERS).step_by(rate) {
+            let count = rate.min(USERS - first);
+            let width = (count * 1_000_000 / rate) as u64;
+            for _ in 0..count {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                plan.push(
+                    Duration::from_secs((first / rate) as u64)
+                        + Duration::from_micros(seed % width),
+                );
+            }
+            plan[first..].sort_unstable();
+        }
+        plan
+    }
+
+    #[derive(Default)]
+    struct Trace {
+        stage: &'static str,
+        elapsed: BTreeMap<&'static str, Duration>,
+        delivery: Option<String>,
+        reconnect: bool,
+        recovered: bool,
+        error: Option<String>,
+    }
+
+    async fn frame(socket: &mut Client) -> Outcome<Value> {
+        loop {
+            match socket.next().await {
+                Some(Ok(Message::Text(text))) => {
+                    let value: Value = serde_json::from_str(&text).map_err(|_| "invalid_json")?;
+                    if value["type"] == "error" {
+                        return Err(value["code"].as_str().unwrap_or("server_error").into());
+                    }
+                    return Ok(value);
+                }
+                // Tungstenite queues the corresponding Pong on read.
+                Some(Ok(Message::Ping(_))) => socket.flush().await.map_err(|_| "pong")?,
+                Some(Ok(Message::Pong(_))) => (),
+                Some(Err(_)) => return Err("read".into()),
+                _ => return Err("closed_or_invalid_frame".into()),
+            }
+        }
+    }
+
+    async fn send(socket: &mut Client, body: Value) -> Outcome<()> {
+        socket
+            .send(Message::text(body.to_string()))
+            .await
+            .map_err(|_| "write".into())
+    }
+
+    struct Participant {
+        http: reqwest::Client,
+        endpoints: Arc<Vec<Url>>,
+        index: usize,
+        day: u64,
+    }
+
+    fn http_error(status: u16, body: &[u8]) -> String {
+        let parsed = serde_json::from_slice::<Value>(body).unwrap_or_default();
+        let reason = parsed["error"].as_str().unwrap_or("unknown");
+        format!("http_{status}.{reason}")
+    }
+
+    impl Participant {
+        async fn open(&self, trace: &mut Trace) -> Outcome<(Client, Value)> {
+            let retry = usize::from(trace.reconnect);
+            let base = &self.endpoints[(self.index + retry) % REPLICAS];
+            let subject = format!("load-{}", self.index);
+            let session = uuid::Builder::from_random_bytes((self.index as u128).to_be_bytes())
+                .into_uuid()
+                .to_string();
+            let request = if trace.reconnect { "s2" } else { "s1" };
+            trace.stage = "access";
+            let started = Instant::now();
+            let issued = now();
+            let token = signed(&json!({
+                "iss":"https://id.example", "aud":"portal", "nyx_service_id":"service",
+                "sub":subject, "iat":issued, "exp":issued+60, "jti":format!("{subject}-{request}")
+            }));
+            let reply = self
+                .http
+                .get(base.join("api/v1/research/access").unwrap())
+                .query(&[("session", &session)])
+                .header(IDENTITY_HEADER, token)
+                .send()
+                .await
+                .map_err(|_| "http")?;
+            if reply.status() != StatusCode::OK {
+                let status = reply.status().as_u16();
+                return Err(http_error(status, &reply.bytes().await.unwrap_or_default()));
+            }
+            let access: Value = reply.json().await.map_err(|_| "invalid_json")?;
+            if access["subject"] != subject
+                || access["serviceId"] != "service"
+                || access["session"] != session
+                || access["version"] != 2
+            {
+                return Err("wrong_binding".into());
+            }
+            let ticket = access["ticket"].as_str().ok_or("missing_ticket")?;
+            let access_at = Instant::now();
+            if !trace.reconnect {
+                trace.elapsed.insert("access", access_at - started);
+            }
+            trace.stage = "upgrade";
+            let mut ws = base.join("api/v1/research/dispatch").unwrap();
+            ws.set_scheme("ws").unwrap();
+            let mut req = ws.as_str().into_client_request().unwrap();
+            req.headers_mut().insert(
+                "authorization",
+                format!("Bearer {ticket}").parse().map_err(|_| "ticket")?,
+            );
+            let (mut socket, _) = connect_async(req).await.map_err(|error| match error {
+                tokio_tungstenite::tungstenite::Error::Http(reply) => http_error(
+                    reply.status().as_u16(),
+                    reply.body().as_deref().unwrap_or_default(),
+                ),
+                _ => "websocket".to_owned(),
+            })?;
+            let upgraded = Instant::now();
+            if !trace.reconnect {
+                trace.elapsed.insert("upgrade", upgraded - access_at);
+            }
+            trace.stage = "ready";
+            send(
+                &mut socket,
+                json!({
+                    "type":"subscribe","version":2,"session":session,"requestId":request,
+                    "family":"undisclosed","tasks":["discovery"]
+                }),
+            )
+            .await?;
+            let ready = frame(&mut socket).await?;
+            let ready_at = Instant::now();
+            if ready
+                != json!({"type":"ready","version":2,"session":session,
+                "requestId":request,"tasks":["discovery"]})
+            {
+                return Err("unexpected_ready".into());
+            }
+            if !trace.reconnect {
+                trace
+                    .elapsed
+                    .insert("subscribe_to_ready", ready_at - upgraded);
+            }
+            trace.stage = "offer";
+            let offer = frame(&mut socket).await?;
+            let offered = Instant::now();
+            let delivery = &offer["delivery"];
+            if offer["type"] != "offer"
+                || delivery["candidate"]["task"] != "discovery"
+                || delivery["candidate"]["id"] != self.day.to_string()
+            {
+                return Err("unexpected_offer".into());
+            }
+            if trace.reconnect {
+                trace
+                    .elapsed
+                    .insert("reconnect_to_offer", offered - started);
+            } else {
+                trace.elapsed.insert("ready_to_offer", offered - ready_at);
+            }
+            Ok((socket, delivery.clone()))
+        }
+
+        async fn exchange(&self, trace: &mut Trace) -> Outcome<Client> {
+            let (mut socket, offer) = self.open(trace).await?;
+            let id = offer["deliveryId"].as_str().ok_or("missing_id")?;
+            if id.is_empty() || offer["state"] != "offered" {
+                return Err("invalid_delivery".into());
+            }
+            trace.delivery = Some(id.to_owned());
+            for (action, state) in [
+                ("received", "received"),
+                ("accept", "accepted"),
+                ("complete", "completed"),
+            ] {
+                trace.stage = action;
+                let sent = Instant::now();
+                send(
+                    &mut socket,
+                    json!({"type":action,"requestId":action,"deliveryId":id}),
+                )
+                .await?;
+                let receipt = frame(&mut socket).await?;
+                if receipt["type"] != "receipt"
+                    || receipt["action"] != action
+                    || receipt["requestId"] != action
+                    || receipt["delivery"]["deliveryId"] != id
+                    || receipt["delivery"]["state"] != state
+                {
+                    return Err("wrong_receipt".into());
+                }
+                trace.elapsed.insert(action, sent.elapsed());
+                if action == "received" && self.index.is_multiple_of(10) {
+                    trace.reconnect = true;
+                    trace.stage = "close";
+                    socket.close(None).await.map_err(|_| "disconnect")?;
+                    drop(socket);
+                    let (new_socket, resumed) = self.open(trace).await?;
+                    if resumed["deliveryId"] != id {
+                        return Err("changed_id".into());
+                    }
+                    if resumed != receipt["delivery"] {
+                        return Err("changed_delivery".into());
+                    }
+                    trace.recovered = true;
+                    socket = new_socket;
+                }
+            }
+            Ok(socket)
+        }
+
+        async fn run(self, epoch: Instant, planned: Duration) -> Trace {
+            let mut trace = Trace::default();
+            let admitted = Instant::now();
+            trace.elapsed.insert("planned_at", planned);
+            trace.elapsed.insert("admitted_at", admitted - epoch);
+            trace.elapsed.insert("queue", admitted - (epoch + planned));
+            match timeout_at(admitted + TIMEOUT, self.exchange(&mut trace)).await {
+                Ok(Ok(mut socket)) => {
+                    let finished = Instant::now();
+                    trace.elapsed.insert("completed_at", finished - epoch);
+                    trace
+                        .elapsed
+                        .insert("admitted_to_complete", finished - admitted);
+                    trace
+                        .elapsed
+                        .insert("planned_to_complete", finished - (epoch + planned));
+                    // Completion is the validated receipt, independent of close.
+                    let _ = timeout_at(admitted + TIMEOUT, socket.close(None)).await;
+                }
+                Ok(Err(reason)) => trace.error = Some(reason),
+                Err(_) => trace.error = Some("timeout".into()),
+            }
+            trace.elapsed.insert("ended_at", epoch.elapsed());
+            trace
+        }
+    }
+
+    fn percentiles(mut samples: Vec<Duration>) -> Value {
+        samples.sort_unstable();
+        let n = samples.len();
+        let ms = |p: usize| samples[(n * p).div_ceil(100) - 1].as_secs_f64() * 1000.;
+        json!({"n":n, "p50":ms(50), "p95":ms(95), "p99":ms(99), "max":ms(100)})
+    }
+
+    fn summarize(traces: Vec<Trace>) -> (Value, bool) {
+        let mut stages = BTreeMap::<_, Vec<_>>::new();
+        let mut errors = BTreeMap::<_, usize>::new();
+        let mut ids = HashSet::new();
+        let mut duplicates = 0;
+        let mut reconnects = 0;
+        let mut recovered = 0;
+        let mut changed_ids = 0;
+        let mut timeouts = 0;
+        let mut completed = 0;
+        for trace in traces {
+            for (name, elapsed) in trace.elapsed {
+                stages.entry(name).or_default().push(elapsed);
+            }
+            if let Some(id) = trace.delivery {
+                duplicates += usize::from(!ids.insert(id));
+            }
+            reconnects += usize::from(trace.reconnect);
+            recovered += usize::from(trace.recovered);
+            if let Some(reason) = trace.error {
+                timeouts += usize::from(reason == "timeout");
+                changed_ids += usize::from(reason == "changed_id");
+                let phase = if trace.reconnect && !trace.recovered {
+                    "reconnect."
+                } else {
+                    ""
+                };
+                *errors
+                    .entry(format!("{phase}{}.{reason}", trace.stage))
+                    .or_default() += 1;
+            } else {
+                completed += 1;
+            }
+        }
+        // Both rates start at the plan origin. Drain includes failed and timed-out attempts.
+        let admitted = stages["admitted_at"].len();
+        let arrival = stages["admitted_at"].iter().max().unwrap().as_secs_f64();
+        let drain = stages["ended_at"].iter().max().unwrap().as_secs_f64();
+        let timings: BTreeMap<_, _> = stages
+            .into_iter()
+            .map(|(name, values)| (name, percentiles(values)))
+            .collect();
+        let valid = completed == USERS && ids.len() == USERS && recovered == USERS / 10;
+        let result = json!({
+            "planned":USERS, "admitted":admitted, "completed":completed,
+            "incomplete":USERS-completed, "timeouts":timeouts, "errors":errors,
+            "reconnects":reconnects, "recovered":recovered, "changed_ids":changed_ids,
+            "distinct_ids":ids.len(), "duplicate_ids":duplicates,
+            "completion_ratio":completed as f64 / USERS as f64,
+            "admitted_per_s":admitted as f64 / arrival,
+            "completed_per_s":completed as f64 / drain,
+            "elapsed_s":drain, "ms":timings
+        });
+        (result, valid)
+    }
+
+    fn local_settings() -> Settings {
+        let mut env = mongo_settings();
+        let mut mongo = Url::parse(&env["MONGODB_URI"]).expect("TEST_MONGODB_URI");
+        let mut redis = Url::parse(&std::env::var("TEST_REDIS_URL").expect("TEST_REDIS_URL"))
+            .expect("TEST_REDIS_URL");
+        assert_eq!(mongo.scheme(), "mongodb");
+        assert!(matches!(redis.scheme(), "redis" | "rediss"));
+        for url in [&mut mongo, &mut redis] {
+            match url.host_str() {
+                Some("localhost") => url.set_host(Some("127.0.0.1")).unwrap(),
+                Some("127.0.0.1" | "[::1]") => (),
+                _ => panic!("dispatch load requires loopback addresses"),
+            }
+        }
+        // A local seed must never discover and follow other replica set hosts.
+        if mongo.path().is_empty() {
+            mongo.set_path("/");
+        }
+        let direct = mongo
+            .query_pairs()
+            .find(|(k, _)| k.eq_ignore_ascii_case("directConnection"))
+            .map(|(_, value)| value.into_owned());
+        if let Some(value) = direct {
+            assert_eq!(value, "true");
+        } else {
+            mongo
+                .query_pairs_mut()
+                .append_pair("directConnection", "true");
+        }
+        env.insert("MONGODB_URI".into(), mongo.to_string());
+        env.insert("REDIS_URL".into(), redis.to_string());
+        if let Ok(ca) = std::env::var("TEST_REDIS_CA_FILE") {
+            env.insert("REDIS_CA_FILE".into(), ca);
+        }
+        for (key, value) in [
+            ("NYXID_SERVICE_ID", "service"),
+            ("NYXID_JWT_ISSUER", "https://id.example"),
+            ("NYXID_JWKS_URL", "https://id.example/keys"),
+            ("NYXID_JWT_AUDIENCE", "portal"),
+        ] {
+            env.insert(key.into(), value.into());
+        }
+        env
+    }
+
+    async fn clear_redis(app: &App) -> redis::RedisResult<()> {
+        let redis = app.public_stats.redis().unwrap();
+        let key = redis.dispatch_key("", "");
+        let prefix = key.strip_suffix("dispatch:v2::").unwrap();
+        let mut cursor = 0_u64;
+        loop {
+            let (next, keys): (u64, Vec<String>) = redis
+                .execute(
+                    redis::cmd("SCAN")
+                        .arg(cursor)
+                        .arg("MATCH")
+                        .arg(format!("{prefix}*"))
+                        .arg("COUNT")
+                        .arg(512),
+                )
+                .await?;
+            if !keys.is_empty() {
+                assert!(keys.iter().all(|k| k.starts_with(prefix)));
+                redis.execute::<usize>(redis::cmd("DEL").arg(&keys)).await?;
+            }
+            if next == 0 {
+                return Ok(());
+            }
+            cursor = next;
+        }
+    }
+
+    async fn sample(
+        round: usize,
+        rate: usize,
+        parallelism: usize,
+        day: u64,
+        plan: &[Duration],
+        cold: bool,
+    ) -> bool {
+        let env = local_settings();
+        let keys = MockServer::start(Router::new().route("/keys", get(jwks))).await;
+        let http = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        // As in proxy_contract, distinct routers and pools share one local
+        // mailbox. cfg(test) has no inter-process libp2p transport.
+        let coordinator = coordinator::Coordinator::default();
+        let mut apps = Vec::new();
+        let mut servers = Vec::new();
+        for _ in 0..REPLICAS {
+            let mut app = Application::new(defaults(), &env).await.unwrap();
+            let state = Arc::get_mut(&mut app).unwrap();
+            state.identity.test_key_url(keys.url.join("keys").unwrap());
+            state.http = http.clone();
+            state.research_coordinator = coordinator.clone();
+            prepare_research_fixture(&app).await;
+            servers.push(MockServer::start(router(app.clone()).await.unwrap()).await);
+            apps.push(app);
+        }
+        let endpoints: Arc<Vec<Url>> = Arc::new(
+            servers
+                .iter()
+                .map(|server| server.url.clone())
+                .collect::<Vec<_>>(),
+        );
+        // Exercise startup separately. The measured accounts must start
+        // with no history and the same candidate on each replica.
+        let warmups = if cold { 0 } else { REPLICAS };
+        for index in USERS..USERS + warmups {
+            let warm = Participant {
+                http: http.clone(),
+                endpoints: endpoints.clone(),
+                index,
+                day,
+            }
+            .run(Instant::now(), Duration::ZERO)
+            .await;
+            assert_eq!(warm.error, None, "warmup failed at {}", warm.stage);
+        }
+        let slots = Arc::new(tokio::sync::Semaphore::new(LIMIT));
+        let mut clients = tokio::task::JoinSet::new();
+        let mut peak = 0;
+        coordinator::begin_sample(parallelism);
+        let epoch = Instant::now();
+        for (index, &planned) in plan.iter().enumerate() {
+            sleep_until(epoch + planned).await;
+            let permit = slots.clone().acquire_owned().await.unwrap();
+            peak = peak.max(LIMIT - slots.available_permits());
+            let participant = Participant {
+                http: http.clone(),
+                endpoints: endpoints.clone(),
+                index,
+                day,
+            };
+            clients.spawn(async move {
+                let _permit = permit;
+                participant.run(epoch, planned).await
+            });
+        }
+        let mut traces = Vec::with_capacity(USERS);
+        while let Some(trace) = clients.join_next().await {
+            traces.push(trace.unwrap());
+        }
+        drop(http);
+        for app in &apps {
+            // Axum releases a slot only after the connection actor has exited.
+            let _all = app
+                .live_slots
+                .acquire_many(crate::live::MAX_CONNECTIONS as u32)
+                .await
+                .unwrap();
+        }
+        coordinator.shutdown().await.unwrap();
+        let server = coordinator::end_sample();
+        let (client, valid) = summarize(traces);
+        println!(
+            "{}",
+            json!({
+                "round":round, "target_per_s":rate, "parallelism":parallelism,
+                "replicas":REPLICAS, "limit":LIMIT, "peak":peak, "cold":cold,
+                "seed":SEED, "day":day, "timeout_s":TIMEOUT.as_secs(),
+                "client":client, "server":server, "valid":valid
+            })
+        );
+        servers.push(keys);
+        for mut server in servers {
+            server.task.abort();
+            let _ = (&mut server.task).await;
+        }
+        for app in &apps {
+            app.actor_network.shutdown().await;
+            let _ = tokio::join!(
+                app.leaderboard.stop_gracefully(),
+                app.catalog_taxonomy.stop_gracefully(),
+                app.hot_problems.stop_gracefully(),
+                app.research_board.stop_gracefully(),
+            );
+            tokio::join!(
+                app.leaderboard.wait_for_shutdown(),
+                app.catalog_taxonomy.wait_for_shutdown(),
+                app.hot_problems.wait_for_shutdown(),
+                app.research_board.wait_for_shutdown(),
+            );
+        }
+        let mongo = apps[0].store.db.drop().await;
+        let redis = clear_redis(&apps[0]).await;
+        mongo.unwrap();
+        redis.unwrap();
+        assert_ne!(client["completed"], 0, "no completed flows in sample");
+        valid
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "requires L4H_DISPATCH_LOAD=1 or cold, loopback TEST_MONGODB_URI and TEST_REDIS_URL"]
+    async fn compare() {
+        let cold = match std::env::var("L4H_DISPATCH_LOAD").as_deref() {
+            Ok("1") => false,
+            Ok("cold") => true,
+            _ => panic!("set L4H_DISPATCH_LOAD=1 or cold"),
+        };
+        assert!(std::env::var_os("L4H_DISPATCH_TEST_PEER").is_none());
+        LazyLock::force(&SIGNER);
+        let day = now() / 86_400;
+        let mut invalid = 0;
+        for round in 1..=3 {
+            for (index, rate) in [100, 200, 300, 400, 450, 500, 600].into_iter().enumerate() {
+                let plan = arrivals(rate);
+                let order = if (round + index) % 2 == 1 {
+                    [1, 8]
+                } else {
+                    [8, 1]
+                };
+                for parallelism in order {
+                    if !sample(round, rate, parallelism, day, &plan, cold).await {
+                        invalid += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(invalid, 0, "invalid dispatch load samples");
+    }
+}
+
 async fn proxy_contract(redis_url: Option<String>) {
     use std::sync::atomic::{AtomicUsize, Ordering};
     let calls = Arc::new(AtomicUsize::new(0));
