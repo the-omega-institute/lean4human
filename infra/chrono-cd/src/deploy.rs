@@ -147,6 +147,29 @@ fn package(image: &str) -> &str {
     image.split([':', '@']).next().unwrap_or("")
 }
 
+/// A separately provisioned stats service shares the API digest. Creation stays
+/// explicit per environment, and all other service specifications stay pinned.
+// verus-boundary ff02930ded98e010cbe7e46257dfa5e036d61a91b3057b3a51008a28d4d77b27 Reads the optional role and applies valid_stats_service before sharing the API image in deployment and scope generation.
+pub(crate) fn linked_stats(target: &Target, current: &Value) -> Result<Option<String>> {
+    let name = format!("{}-stats", target.prefix);
+    let live = &current["spec"]["services"][&name];
+    if live["args"] != json!(["stats-worker"]) {
+        return Ok(None);
+    }
+    let expected = format!("{}-api", target.image_prefix);
+    ensure!(
+        policy::valid_stats_service(
+            live["image"].as_str().map(package) == Some(expected.as_str()),
+            live["command"].is_null() || live["command"] == json!([]),
+            live["expose"] == "none" && (live["routes"].is_null() || live["routes"] == json!([])),
+            live["replicas"] == 1 && live["autoscaling"].is_null(),
+            live["otlp"].is_object() && live["otlp"]["traces"] != true,
+        ),
+        "Invalid private stats worker specification for {name}"
+    );
+    Ok(Some(name))
+}
+
 // verus-boundary ea4725198a7ffeaa882eb783e2c5d6d13b152ccc199e738b9848f7334f2cdc6f Decodes a chrono-cd JSON object or reports a protocol error.
 fn object(value: &Value) -> Result<&Map<String, Value>> {
     value
@@ -366,7 +389,7 @@ impl Session<'_> {
         .to_owned())
     }
 
-    // verus-boundary 9092282c1077d8c0cc154a39c5f6c074f52e4c212400e368a05aa70903c9ff57 Coordinates the conditional PUT, wait and readback using write_allowed, next_generation, same_rollout and the verified service observations.
+    // verus-boundary 0c29289d7b2311b002c4f75f135ffd609caf50a64fba82737dab0ac25c78426f Coordinates the conditional PUT, wait and readback using write_allowed, next_generation, same_rollout and the verified service observations.
     fn roll(
         &mut self,
         current: Option<&Value>,
@@ -374,22 +397,18 @@ impl Session<'_> {
         spec: &Value,
         wait: Duration,
     ) -> Result<(Value, Value)> {
-        let mut matches = Vec::new();
+        let mut all_match = true;
         if let Some(view) = current {
             for (name, service) in object(desired)? {
                 let live = &view["spec"]["services"][name];
-                matches.push(rollout::service_matches(
+                all_match &= rollout::service_matches(
                     live["image"] == service["image"],
                     capacity_matches(live, &spec["services"][name]),
                     org_matches(live, service)?,
-                ));
+                );
             }
         }
-        let needs_write = policy::apply(
-            current.is_some(),
-            matches.first().copied().unwrap_or(false),
-            matches.get(1).copied().unwrap_or(true),
-        );
+        let needs_write = policy::apply(current.is_some(), all_match);
         let applied;
         let accepted = if rollout::write_allowed(self.verify_only, needs_write) {
             let previous = current.map_or(0, |v| integer(&v["generation"]));
@@ -433,6 +452,15 @@ impl Session<'_> {
         );
         for (name, service) in object(desired)? {
             let live = &actual["spec"]["services"][name];
+            if name == &format!("{}-stats", self.target.prefix) {
+                let mut observed = object(live)?.clone();
+                observed.remove("image_digest");
+                ensure!(
+                    linked_stats(self.target, &actual)?.as_ref() == Some(name)
+                        && observed == *object(&spec["services"][name])?,
+                    "Statistics worker configuration changed during deployment"
+                );
+            }
             ensure!(
                 capacity_matches(live, &spec["services"][name]),
                 "{name} live replicas or autoscaling capacity differ from the requested spec"
@@ -470,7 +498,7 @@ impl Session<'_> {
     }
 }
 
-// verus-boundary 5e319baaa117309e84a1620451192ca140886c59b68a16a1acf4e09bf224ffbf Decodes the manifest and requested generation, coordinates registry and cluster I/O using the verified transition and rollout predicates and serializes the receipt.
+// verus-boundary 8dd3be15420f769ba3ed31d95505934a27ca0edc79ec0bc93aa794cdf4a41a42 Decodes the manifest and requested generation, coordinates registry and cluster I/O using the verified transition and rollout predicates and serializes the receipt.
 pub fn deploy(
     target: &Target,
     key: &str,
@@ -512,7 +540,7 @@ pub fn deploy(
     }
     let api_name = format!("{}-api", target.prefix);
     let api_package = format!("{}-api", target.image_prefix);
-    let api_image = services[&api_name]["image"]
+    let api_image = manifest["services"][&api_name]["image"]
         .as_str()
         .context("missing API image")?;
     let target_format = session.replay_format(api_image)?;
@@ -614,6 +642,9 @@ pub fn deploy(
         }
     }
     let spec = if let Some(current) = &current {
+        if let Some(name) = linked_stats(target, current)? {
+            services[&name] = json!({"image":api_image,"replicas":1});
+        }
         update_spec(current, &services)?
     } else {
         manifest.clone()

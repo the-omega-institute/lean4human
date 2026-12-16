@@ -32,10 +32,24 @@ pub fn missing(allow: bool, status: u32, app_missing: bool) -> bool {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
-    r == (!present || !web_matches || !api_matches),
+    r == (!present || !all_services_match),
 ))]
-pub fn apply(present: bool, web_matches: bool, api_matches: bool) -> bool {
-    !present || !web_matches || !api_matches
+pub fn apply(present: bool, all_services_match: bool) -> bool {
+    !present || !all_services_match
+}
+
+/// A matching name alone never opts a service into release management.
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    r == (api_image && default_entrypoint && private && fixed_one && metrics),
+))]
+pub fn valid_stats_service(
+    api_image: bool,
+    default_entrypoint: bool,
+    private: bool,
+    fixed_one: bool,
+    metrics: bool,
+) -> bool {
+    api_image && default_entrypoint && private && fixed_one && metrics
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures

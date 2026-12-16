@@ -1497,11 +1497,14 @@ fn mounted_tuning_respects_the_platform_and_only_matches_route_templates() {
     assert!(Tuning::load(&env).is_err());
     std::fs::write(
         &path,
-        r#"{"metric_export_interval_ms":15000,"export_timeout_ms":3000,
+        r#"{"participation_interval_seconds":120,"participation_batch_size":128,"participation_batch_pause_ms":35,"metric_export_interval_ms":15000,"export_timeout_ms":3000,
         "shutdown_timeout_ms":2000,"additional_error_routes":["/api/v1/items/{id}"]}"#,
     )
     .unwrap();
     let config = Tuning::load(&env).unwrap();
+    assert_eq!(config.participation_interval_seconds, Some(120));
+    assert_eq!(config.participation_batch_size, Some(128));
+    assert_eq!(config.participation_batch_pause_ms, Some(35));
     assert_eq!(config.metric_export_interval_ms, Some(15000));
     assert_eq!(
         config.timeout(&env, "METRICS"),
@@ -1534,6 +1537,12 @@ fn mounted_tuning_respects_the_platform_and_only_matches_route_templates() {
         r#"{"endpoint":"not-permitted"}"#,
         r#"{"traces":true}"#,
         r#"{"metric_export_interval_ms":0}"#,
+        r#"{"participation_batch_size":127}"#,
+        r#"{"participation_batch_size":1025}"#,
+        r#"{"participation_batch_pause_ms":0}"#,
+        r#"{"participation_batch_pause_ms":101}"#,
+        r#"{"participation_interval_seconds":59}"#,
+        r#"{"participation_interval_seconds":601}"#,
         r#"{"shutdown_timeout_ms":5001}"#,
         r#"{"export_timeout_ms":0}"#,
         r#"{"additional_error_routes":["/items?x=1"]}"#,
@@ -1619,4 +1628,85 @@ fn mounted_interval_reaches_the_collector_before_shutdown() {
     let _ = collector.close();
     assert!(status.success());
     assert_eq!(observed.unwrap(), "/v1/metrics");
+}
+
+#[test]
+fn participation_snapshot_exports_only_aggregate_gauges() {
+    let exporter = PoolExport::default();
+    let provider = SdkMeterProvider::builder()
+        .with_periodic_exporter(exporter.clone())
+        .build();
+    let meter = provider.meter(SCOPE);
+    let date = mongodb::bson::DateTime::from_millis(1234000);
+    for n in [3, 2] {
+        business::record(
+            &meter,
+            &mongodb::bson::doc! {
+                "published":date,"started":date,"incomplete":false,
+                "counts":{"dau":n,"mau":5_i64,"new":1,"account":SECRET}
+            },
+        );
+    }
+    provider.force_flush().unwrap();
+    let values = exporter.0.lock().unwrap();
+    assert_eq!(values.len(), 10);
+    assert_eq!(values["lean4human.participation.dau"], 2.0);
+    assert_eq!(values["lean4human.participation.mau"], 5.0);
+    assert_eq!(values["lean4human.participation.updated_at"], 1234.0);
+    assert!(values
+        .keys()
+        .all(|k| k.starts_with("lean4human.participation.") && !k.contains('/')));
+}
+
+#[tokio::test]
+async fn stats_worker_requires_explicit_database_settings() {
+    for key in ["MONGODB_URI", "MONGODB_DATABASE", "MONGODB_MAX_POOL_SIZE"] {
+        let mut env = settings(&[
+            ("MONGODB_URI", "mongodb://127.0.0.1:1"),
+            ("MONGODB_DATABASE", "test"),
+            ("MONGODB_MAX_POOL_SIZE", "2"),
+        ]);
+        env.remove(key);
+        assert_eq!(
+            business::run(env).await,
+            Err("stats_database_not_configured")
+        );
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn stats_worker_exports_valid_catalog_snapshots_without_mutating_them() {
+    use mongodb::bson::{doc, Document};
+    let (env, db) = crate::auth::tests::mongo_fixture().await;
+    let store = Arc::new(crate::store::Store::new(&env).await.unwrap());
+    let ledger = crate::problems::overview_view::LedgerView::new(store);
+    let exporter = PoolExport::default();
+    let provider = SdkMeterProvider::builder()
+        .with_periodic_exporter(exporter.clone())
+        .build();
+    let meter = provider.meter("lean4human-stats");
+    let snapshots = db.collection::<Document>("catalogSnapshots");
+    assert!(ledger.record_metrics(&meter).await.is_err());
+    let sample = doc! {"_id":"overview", "published":{
+        "totalProblems":10, "provedProblems":6, "disprovedProblems":1,
+        "unprovedProblems":3, "inscribedDiscoverers":4, "updatedAt":"2026-01-01T00:00:00Z"
+    }};
+    snapshots.insert_one(sample.clone()).await.unwrap();
+    ledger.record_metrics(&meter).await.unwrap();
+    provider.force_flush().unwrap();
+    {
+        let values = exporter.0.lock().unwrap();
+        assert_eq!(values.len(), 6);
+        assert_eq!(values["lean4human.catalog.total"], 10.0);
+        assert_eq!(values["lean4human.catalog.undecided"], 3.0);
+        assert_eq!(values["lean4human.catalog.updated_at"], 1767225600.0);
+    }
+    assert_eq!(snapshots.find_one(doc! {}).await.unwrap().unwrap(), sample);
+    snapshots
+        .update_one(doc! {}, doc! {"$set":{"published.totalProblems":1}})
+        .await
+        .unwrap();
+    assert!(ledger.record_metrics(&meter).await.is_err());
+    db.drop().await.unwrap();
 }

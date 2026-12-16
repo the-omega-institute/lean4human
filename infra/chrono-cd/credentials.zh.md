@@ -2,7 +2,7 @@
 
 [English](credentials.md) · **简体中文**
 
-用自己已登录的 NyxID 账号创建一把限期 Agent Key。它只能读取指定应用和部署状态，并提交该应用的镜像更新。NyxID 会核对项目名、应用名、查询参数和 PUT 请求体。两个镜像字段允许字符串，NyxID 当前的字符串规则只支持长度上限；Actions 根据本仓包名及本次构建产生的摘要构造镜像地址。持有这把 Key 的人可以替换这两个服务的代码，应按生产部署凭据保管。[NyxID 操作范围](https://github.com/ChronoAIProject/NyxID/blob/34d0fed24694e82b33c22e73a63527e1b6b59d06/docs/AGENT_OPERATION_SCOPES.md)
+用自己已登录的 NyxID 账号创建一把限期 Agent Key。它只能读取指定应用和部署状态，并提交该应用的镜像更新。NyxID 会核对项目名、应用名、查询参数和 PUT 请求体。Web 和 API 的镜像字段允许字符串。关联私有统计 Worker 后，仅额外允许修改其镜像，其他字段保持固定，NyxID 当前的字符串规则只支持长度上限；Actions 根据本仓包名及本次构建产生的摘要构造镜像地址。持有这把 Key 的人可以替换受管服务的代码，应按生产部署凭据保管。[NyxID 操作范围](https://github.com/ChronoAIProject/NyxID/blob/34d0fed24694e82b33c22e73a63527e1b6b59d06/docs/AGENT_OPERATION_SCOPES.md)
 
 ## 确定目标
 

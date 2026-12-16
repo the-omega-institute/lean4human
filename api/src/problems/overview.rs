@@ -25,6 +25,22 @@ enum Claim {
     Wait(Duration),
 }
 
+// verus-boundary 5e7166fabf8331b41a3ea9b7809c0475c7616c267084429c02111453db6ad608 Checks persisted counts against overview_totals_consistent and ledger_discoverers before exposing a publication.
+fn validate_counts(view: &CatalogOverview) -> Result<()> {
+    if !crate::catalog_policy::overview_totals_consistent(
+        view.total_problems,
+        view.unproved_problems,
+        view.proved_problems,
+        view.disproved_problems,
+    ) || !crate::catalog_policy::portal::ledger_discoverers(
+        view.inscribed_discoverers,
+        view.total_problems,
+    ) {
+        return Err(INVALID_RECORD);
+    }
+    Ok(())
+}
+
 /// The MongoDB publication is also the Redis wire payload. Legacy rows have
 /// one committed publication per window and start at sequence zero.
 #[derive(Deserialize, Serialize)]
@@ -37,7 +53,7 @@ struct Publication {
 }
 
 impl Publication {
-    // verus-boundary c8f728d97593bf44acc9301b3b0d5ef8f500a7193e2bb423624b81b9d7245f33 Decode the publication order through ledger_version and publish the validated counts to the local watch feed.
+    // verus-boundary d7cf99b293a3b3149edaac8cb776e86d35cab5d80e05f986aa5cefde6f955ead Decode the publication order through ledger_version and publish the validated counts to the local watch feed.
     fn observe(&self, feed: &crate::live::Feed, expected_window: i64) -> Result<()> {
         let sequence = self.publication_sequence;
         let version =
@@ -46,17 +62,7 @@ impl Publication {
         let expected = crate::catalog_policy::portal::ledger_version(expected_window, sequence)
             .ok_or(INVALID_RECORD)?;
         let view = &self.published;
-        if !crate::catalog_policy::overview_totals_consistent(
-            view.total_problems,
-            view.unproved_problems,
-            view.proved_problems,
-            view.disproved_problems,
-        ) || !crate::catalog_policy::portal::ledger_discoverers(
-            view.inscribed_discoverers,
-            view.total_problems,
-        ) {
-            return Err(INVALID_RECORD);
-        }
+        validate_counts(view)?;
         feed.observe(version, expected, view);
         Ok(())
     }
@@ -94,6 +100,27 @@ impl LedgerView {
             .await?
             .and_then(|view| view.published)
             .ok_or(INVALID_RECORD)
+    }
+
+    // verus-boundary a4d6c0770f7b083c67a45d625dfdd9930eae5e8eab0a5c8829acccc1fcd99db5 Reads the existing publication without claiming its lease or rebuilding the catalog.
+    pub(crate) async fn record_metrics(&self, meter: &opentelemetry::metrics::Meter) -> Result<()> {
+        let view = self.read().await?;
+        validate_counts(&view)?;
+        let time = DateTime::parse_rfc3339_str(&view.updated_at).map_err(|_| INVALID_RECORD)?;
+        for (name, count) in [
+            ("total", view.total_problems),
+            ("proved", view.proved_problems),
+            ("disproved", view.disproved_problems),
+            ("undecided", view.unproved_problems),
+            ("discoverers", view.inscribed_discoverers),
+            ("updated_at", (time.timestamp_millis() / 1000).max(0) as u64),
+        ] {
+            meter
+                .u64_gauge(format!("lean4human.catalog.{name}"))
+                .build()
+                .record(count, &[]);
+        }
+        Ok(())
     }
 
     // verus-boundary e3d32010ee7fc5be426ddd733579185c9524c91d2a16c422cbd9671c76fb1cb7 Execute the atomic MongoDB lease update, observe its snapshot and apply ledger_waits_for_boundary to the returned terms.

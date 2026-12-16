@@ -57,6 +57,10 @@
 
 本仓的两个环境使用同一项目名和应用名（`apps/lean4human`）。`main` 使用 `CD_ORG` 发布到 production，`dev` 使用 `STAGING_CD_ORG` 发布到 staging。每个 GitHub Environment 只允许对应分支，分别保存自己的 `CHRONO_CD_API_KEY`。两套应用各有独立的 MongoDB，首次创建时运行 2 个 Web 副本和 3 个 API 副本。预发布和生产启用 CPU 自动扩缩容时，Web 下限为 2，API 下限为 3，各服务的上限取平台授予该组织的副本上限。[生产站点](https://lean4human.org) · [预发布站点](https://lean4human-lean4human-staging.apps.nyxid.ai)
 
+### 可选统计 Worker
+
+在需要的环境中按[统计配置](../../api/README.zh.md#可选的参与和题库指标)首次创建 `<服务前缀>-stats`，选择包含该命令的 API 镜像，再同步部署授权。GitHub Actions 仍构建两个镜像。自动部署在同一次更新中给 API 和 Worker 设置相同的 API 镜像摘要，随后校验两个服务，无需定时触发工作流。Worker 保留默认入口，指定 `args: ["stats-worker"]`、单副本、`expose: "none"`、无路由，启用 OTLP 且关闭链路。未创建 Worker 的环境保持原样。手动双镜像补丁不会更新 Worker。回退到没有该命令的旧版本前先移除 Worker 并同步部署授权。
+
 ## 更新与恢复
 
 对单独部署的实例，在 **Publish Nyx app** 选择相同的项目、应用和组织。修改 Web 或 API 容量配置后，在下次自动发布前按线上规格刷新已有部署 Key 的精确作用域。固定模式下，Web 目标为 2，API 为 3。对启用自动扩缩容的服务，Key 锁定线上配置的策略与资源。给滚动发布留足组织 Pod、CPU 和内存配额。[刷新已有部署 Key](credentials.zh.md)

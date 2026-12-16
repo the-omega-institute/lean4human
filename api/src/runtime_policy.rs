@@ -549,3 +549,46 @@ pub fn share_public_response(
 ) -> bool {
     public_route && read && !identified && status == 200 && !reserved_response
 }
+
+/// Bound the query frequency and the maximum delay between participation snapshots.
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (60 <= seconds && seconds <= 600)))]
+pub fn participation_interval(seconds: u32) -> bool {
+    (60..=600).contains(&seconds)
+}
+
+/// Require both an active exporter and an explicit statistics interval.
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (exporting && configured)))]
+pub fn participation_enabled(exporting: bool, configured: bool) -> bool {
+    exporting && configured
+}
+
+/// UTC+8 calendar days. Replay one minute for late commits, at most one day
+/// after an outage, never before the start of observation.
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+    result.is_some() == (0 <= start <= previous <= now <= 253402300799999),
+    result.is_some() ==> (
+        result.unwrap().0 == (now + 28800000) / 86400000 &&
+        result.unwrap().1 >= start && result.unwrap().1 >= previous - 60000 &&
+        result.unwrap().1 >= now - 86400000 &&
+        (result.unwrap().1 == start || result.unwrap().1 == previous - 60000 || result.unwrap().1 == now - 86400000) &&
+        result.unwrap().2 == (previous < now - 86400000)
+    )
+))]
+pub fn participation_window(start: i64, previous: i64, now: i64) -> Option<(i64, i64, bool)> {
+    if start < 0 || previous < start || now < previous || now > 253402300799999 {
+        return None;
+    }
+    let floor = now - 86_400_000;
+    let overlap = previous - 60_000;
+    let lower = if floor > overlap { floor } else { overlap };
+    let from = if start > lower { start } else { lower };
+    Some(((now + 28_800_000) / 86_400_000, from, previous < floor))
+}
+
+/// Limit each merge and yield between batches on the shared database.
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (128 <= size <= 1024 && 1 <= pause_ms <= 100)
+))]
+pub fn participation_pacing(size: u32, pause_ms: u32) -> bool {
+    (128..=1024).contains(&size) && (1..=100).contains(&pause_ms)
+}

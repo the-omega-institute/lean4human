@@ -57,6 +57,10 @@ Every PR gets a `check` covering affected components and harness setup. Dev buil
 
 Both environments use the project and app `apps/lean4human`. The `main` branch uses `CD_ORG` for production. The `dev` branch uses `STAGING_CD_ORG` for staging. Restrict each GitHub environment to its branch and store its own scoped `CHRONO_CD_API_KEY` there. Each app starts with two web replicas, three API replicas and its own MongoDB database. For CPU autoscaling in staging and production, the web minimum is two and the API minimum is three. Each service uses the maximum replica count granted to the organization by the platform. [Production](https://lean4human.org) · [Staging](https://lean4human-lean4human-staging.apps.nyxid.ai)
 
+### Optional stats worker
+
+Provision `<service-prefix>-stats` once in each intended environment using the [worker settings](../../api/README.md#optional-participation-and-catalog-metrics). Use an API digest containing the command. Refresh the exact deployment scope after provisioning. GitHub Actions builds two images. The automatic deploy step uses the API digest for both roles in a single generation, then verifies both workloads. No scheduled workflow is needed. The worker must keep the default entrypoint, `args: ["stats-worker"]`, one fixed replica, `expose: "none"`, no routes and OTLP without traces. Its absence does not enable it. The manual two-image patch does not update a worker. Before reverting to a version without the command, remove the worker and refresh the scope.
+
 ## Updates and recovery
 
 For a separately managed instance, choose the same project, app and organization in **Publish Nyx app**. After changing either service’s capacity policy and before the next automatic release, refresh the deployment key’s exact scope from the live spec. For fixed capacity it pins two web or three API replicas. For an autoscaled service it pins the configured scaling policy and resources. Check that the organization has enough pod, CPU and memory quota for the rollout. [Refresh an existing key](credentials.md)

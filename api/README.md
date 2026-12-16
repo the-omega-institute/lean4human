@@ -249,6 +249,22 @@ Use a regular file no larger than 16 KiB. All fields are optional. The interval 
 
 The API reads this file once at startup. Roll out a new service revision after editing it and check the next export from each replica. Image updates retain the existing file and path. Remove both to revert to environment settings alone.
 
+### Optional participation and catalog metrics
+
+Run the existing API image as a separate private service with `args: ["stats-worker"]`, one replica, `expose: "none"` and no port or routes. The worker runs continuously. It does not start HTTP handlers or dispatch jobs. Starting the API without arguments never starts the worker.
+
+Bind the MongoDB add-on through `MONGODB_URI` and `MONGODB_DATABASE`. Set `MONGODB_MAX_POOL_SIZE` explicitly, initially 2 per server. Enable OTLP metrics and set `L4H_OTLP_CONFIG_PATH` to a mounted JSON file containing `{"participation_interval_seconds":300}`. The worker requires an interval of 60–600 seconds and a metrics exporter. It disables tracing. Keep this configuration on the worker. Roll the worker after editing the file.
+
+The optional settings `participation_batch_size` (128–1,024 source documents, default 256) and `participation_batch_pause_ms` (1–100 ms, default 20) pace writes to the shared database. Lower the batch size or increase the pause if request latency rises. Check that each refresh finishes within the 40-second budget. The worker advances its cursor only after both event projections and the aggregate counts succeed. A timeout can leave partial writes. The next refresh merges them idempotently.
+
+Provision this optional service separately after verifying the selected API digest supports the command. Refresh the exact deployment scope before the next automated release. Name it `<service-prefix>-stats`. The automatic deploy job updates its image together with the API, preserving its configuration. Check the running digest and the age of the exported snapshot. Roll back both services to a compatible digest together. Before reverting to an older image without this command, remove the worker and refresh the deployment scope. Existing snapshots are retained.
+
+* `lean4human.participation.dau` counts distinct accounts with accepted or completed deliveries, issued reviews or submitted reports today in Singapore time. `mau` covers today and the previous 29 calendar days. `new` counts first observed participation since tracking began. Page views and registrations do not count.
+* For day 1 or 7 retention, divide `retained_d1` by `cohort_d1` or `retained_d7` by `cohort_d7`. These cohorts first participated one or seven days ago. The numerator counts those active again today. Leave an empty cohort undefined. Today's figures are partial.
+* Select the freshest replica by `updated_at` for each environment. Never sum replicas. `started_at` and `updated_at` are Unix seconds. No history is backfilled before observation starts. A refresh failure leaves the previous snapshot intact. Check its age and the `participation_refresh_failed` log. A known gap over a day or possible event history truncation sets a persistent `incomplete` flag. Bounded histories and late events can still cause undercounts.
+* MongoDB stores a hashed account key, first and last days and recent active days in `participationAccounts`. Active days are trimmed on the next activity. Disabling collection preserves this state and the lease and counts in `participationSnapshots`. Only aggregate gauges leave the service.
+* `lean4human.catalog.{total,proved,disproved,undecided,discoverers,updated_at}` reuses the validated problem snapshot on its own schedule. The worker reads one published document per interval without rebuilding the catalog.
+
 ### Change the API tuning file
 
 Use the `chrono-cd` skill to prepare a **staging-only** change. For example:

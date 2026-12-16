@@ -158,3 +158,41 @@ fn organization_scope_binds_queries_and_the_first_create_spec_to_the_same_owner(
     extra["registry_credential"] = json!({});
     assert!(scope_inputs(&org, &extra, &listed).is_err());
 }
+
+#[test]
+fn only_a_private_stats_worker_sharing_the_api_package_can_follow_a_release() {
+    let t = target(ORG);
+    let mut live = current(&t);
+    let worker = json!({
+        "image":live["spec"]["services"]["sample-api"]["image"],
+        "args":["stats-worker"],"replicas":1,"expose":"none","otlp":{},
+        "env":{"MONGODB_MAX_POOL_SIZE":"2","L4H_OTLP_CONFIG_PATH":"/etc/app/stats.json"}
+    });
+    live["spec"]["services"]["sample-stats"] = worker.clone();
+    let scoped = scope_inputs(&t, &live, &endpoints()).unwrap();
+    let services = &scoped["put"]["body"]["properties"]["services"];
+    let fields = &services["properties"]["sample-stats"]["properties"];
+    assert_eq!(fields["image"], json!({"type":"string","max_length":512}));
+    for key in ["args", "replicas", "expose", "otlp", "env"] {
+        assert_eq!(fields[key], json!({"type":"exact","value":worker[key]}));
+    }
+    for (field, value) in [
+        ("image", json!("ghcr.io/other/api:latest")),
+        ("expose", json!("public")),
+        ("routes", json!(["/"])),
+        ("replicas", json!(2)),
+        ("command", json!(["other"])),
+        ("otlp", json!({"traces":true})),
+        ("autoscaling", json!({})),
+    ] {
+        let mut invalid = live.clone();
+        invalid["spec"]["services"]["sample-stats"][field] = value;
+        assert!(scope_inputs(&t, &invalid, &endpoints()).is_err());
+    }
+    live["spec"]["services"]["sample-stats"]["args"] = json!(["other"]);
+    let scoped = scope_inputs(&t, &live, &endpoints()).unwrap();
+    assert_eq!(
+        scoped["put"]["body"]["properties"]["services"]["properties"]["sample-stats"]["type"],
+        "exact"
+    );
+}

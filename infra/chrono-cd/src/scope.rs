@@ -1,5 +1,5 @@
-//! Bind a deployment credential to the selected app and its two writable image fields.
-use crate::deploy::{app_identity, update_spec};
+//! Bind a deployment credential to the selected app and its managed image fields.
+use crate::deploy::{app_identity, linked_stats, update_spec};
 use crate::policy;
 use crate::release::{manifest_digests, service_update, target_from_environment, Target};
 use anyhow::{ensure, Context, Result};
@@ -28,7 +28,7 @@ fn pin_fields(value: &Value) -> Result<Map<String, Value>> {
         .collect())
 }
 
-// verus-boundary b235873004c7554e894162b8835ad8c9544a5e13008b6a9ecfdbc4d711a38322 Translates chrono-cd JSON and operation listings into NyxID rules using app_identity, update_spec, manifest_digests, scoped_service and scoped_operation.
+// verus-boundary c035a9fa71c195ff388704d1f24b7dfda71cddf83bfa77ef636b6c0457079dee Translates chrono-cd JSON and operation listings into NyxID rules using app_identity, update_spec, manifest_digests, scoped_service and scoped_operation.
 pub fn scope_inputs(target: &Target, baseline: &Value, listings: &Value) -> Result<Value> {
     let listings = listings
         .as_array()
@@ -58,8 +58,8 @@ pub fn scope_inputs(target: &Target, baseline: &Value, listings: &Value) -> Resu
         baseline.clone()
     };
     let mut services = pin_fields(&spec["services"])?;
-    for kind in ["web", "api"] {
-        let name = format!("{}-{kind}", target.prefix);
+    let managed = ["web", "api"].map(|kind| format!("{}-{kind}", target.prefix));
+    for name in managed.into_iter().chain(linked_stats(target, baseline)?) {
         let mut fields = pin_fields(&spec["services"][&name])?;
         fields.insert("image".into(), json!({"type":"string","max_length":512}));
         services.insert(name, closed(fields));

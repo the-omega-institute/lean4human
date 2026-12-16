@@ -3,6 +3,8 @@
 //!
 //! Without an OTLP endpoint every signal stays disabled: no exporter, background thread or span
 //! is created, and the instruments below record into the no-op global meter.
+pub(crate) mod business;
+
 use axum::{
     extract::{MatchedPath, Request, State},
     middleware::Next,
@@ -46,6 +48,9 @@ const MAX_INFLIGHT_COMMANDS: usize = 4096;
 #[derive(Default, serde::Deserialize)]
 #[serde(deny_unknown_fields, default)]
 struct Tuning {
+    participation_interval_seconds: Option<u32>,
+    participation_batch_size: Option<u32>,
+    participation_batch_pause_ms: Option<u32>,
     metric_export_interval_ms: Option<u32>,
     export_timeout_ms: Option<u32>,
     shutdown_timeout_ms: Option<u32>,
@@ -64,7 +69,7 @@ impl Tuning {
         })
     }
 
-    // verus-boundary 10eb5c7b61f6ee4408f3a690991985722859c1ced209659d035e168711f9a989 Reads the optional mounted JSON and validates SDK timings and Axum route templates.
+    // verus-boundary 1140d64efeae345f7b4392dd4cbbd2456b1fc48603909180d7837d0cbc8f4953 Reads the optional mounted JSON and validates SDK timings and Axum route templates.
     fn load(env: &crate::Settings) -> Result<Self, ()> {
         let Some(path) = env.get("L4H_OTLP_CONFIG_PATH") else {
             return Ok(Self::default());
@@ -91,7 +96,14 @@ impl Tuning {
             return Err(());
         }
         let mut config: Self = serde_json::from_slice(&raw).map_err(|_| ())?;
-        if config.metric_export_interval_ms.is_some_and(|ms| ms < 1000)
+        if config
+            .participation_interval_seconds
+            .is_some_and(|s| !crate::runtime_policy::participation_interval(s))
+            || !crate::runtime_policy::participation_pacing(
+                config.participation_batch_size.unwrap_or(256),
+                config.participation_batch_pause_ms.unwrap_or(20),
+            )
+            || config.metric_export_interval_ms.is_some_and(|ms| ms < 1000)
             || config.export_timeout_ms == Some(0)
             || config
                 .shutdown_timeout_ms

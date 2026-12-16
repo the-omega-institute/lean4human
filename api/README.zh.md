@@ -223,16 +223,33 @@ API 通过 OTLP 导出 OpenTelemetry 指标和链路。平台通过以下标准�
 
 示例中的路径仅作演示，请换成实际的 Axum 路由模板。HTTP 中间件已记录所覆盖路由的耗时和状态码。`additional_error_routes` 只为指定模板的 503 和 504 响应增加预定义的 `error.type` 分类。三个内置列表接口保留原有分类。配置文件不能定义标签、导出请求内容、更改采集端身份或开通链路权限。新增业务指标仍需在代码中调用现有的采集函数或添加埋点。
 
-使用不超过 16 KiB 的普通文件，不要写入密钥。所有字段均可选，时间单位为毫秒。
+使用不超过 16 KiB 的普通文件，不要写入密钥。所有字段均可选。后缀为 `_ms` 的时间单位是毫秒。
 
 | 字段 | 取值和用途 |
 | --- | --- |
+| `participation_interval_seconds` | 独立统计 Worker 必填，60 到 600 秒。API 不启动统计任务 |
 | `metric_export_interval_ms` | 指标导出间隔，至少 1,000 |
 | `export_timeout_ms` | 单次导出超时，必须大于 0 |
 | `shutdown_timeout_ms` | 关闭时等待导出的时间，范围为 1 到 5,000 |
 | `additional_error_routes` | 需补充错误分类的路由模板数组 |
 
 `OTEL_METRIC_EXPORT_INTERVAL` 和 `OTEL_EXPORTER_OTLP_TIMEOUT` 优先于文件中的对应值。即使环境变量为空或格式有误，也交由 SDK 处理。未设置文件路径时沿用原有行为。文件不可读、JSON 格式错误、含有未知字段或任一设置无效时，API 会记录 `invalid_otlp_config` 警告并忽略整份文件。
+
+### 可选的参与和题库指标
+
+使用 API 镜像单独部署后台服务，设置 `args: ["stats-worker"]`、单副本和 `expose: "none"`，不配置端口或路由。该进程持续运行，不启动 HTTP 接口或任务分发。无参数启动 API 不会启动统计任务。
+
+通过 MongoDB 插件注入 `MONGODB_URI` 和 `MONGODB_DATABASE`，显式设置 `MONGODB_MAX_POOL_SIZE`，建议初始值为每台服务器 2 个连接。为 Worker 启用 OTLP 指标，用 `L4H_OTLP_CONFIG_PATH` 指向挂载的 JSON 文件，内容为 `{"participation_interval_seconds":300}`。Worker 要求配置 60 到 600 秒的间隔并开启指标导出，链路导出始终关闭。修改文件后滚动更新 Worker。
+
+可通过 `participation_batch_size`（每批 128 到 1,024 份来源文档，默认 256）和 `participation_batch_pause_ms`（批间等待 1 到 100 毫秒，默认 20）控制共享数据库的写入节奏。请求延迟升高时可调小批次或延长间隔，需检查整轮能在 40 秒内完成。两个来源的事件处理及汇总全部成功后才推进游标。超时可能留下部分写入，重试时重复事件会去重。
+
+确认选定的 API 镜像支持该命令后，单独创建该服务。下次自动发布前同步部署授权中固定的服务配置。服务名应为 `<服务前缀>-stats`。自动发布时 Worker 与 API 一起更新到同一镜像摘要，保留各自配置。检查运行摘要及统计快照时间。回滚时两个服务一起恢复到兼容版本。如果旧版本不含该命令，须先移除 Worker 并同步部署授权。已有统计快照会保留。
+
+* `lean4human.participation.dau` 按新加坡自然日统计接受或完成投递、领取论文评审或提交报告的去重账号数。`mau` 覆盖当天及之前 29 天。`new` 统计从启用观察以来首次参与且首次参与发生在今天的账号。仅浏览或注册不计入。
+* 次日和第七日留存分别用 `retained_d1 / cohort_d1` 和 `retained_d7 / cohort_d7` 计算。分母是一天前或七天前首次参与的人数，分子是其中今天再次参与的人数。分母为零时留空。当天数据会继续变化。
+* 每个环境按 `updated_at` 选择最新副本，切勿跨副本求和。`started_at` 和 `updated_at` 为 Unix 秒。系统不回填首次观察之前的记录。刷新失败保留旧快照，请检查快照时间和 `participation_refresh_failed` 日志。已知中断超过一天或历史可能被截断时，`incomplete` 会持续为 1。迟到事件和有限的历史记录仍可能导致少计。
+* MongoDB 的 `participationAccounts` 保存账号散列值、首次及最近参与日期和最近的活跃日期。下次参与时裁剪旧日期。关闭统计会保留这些数据以及 `participationSnapshots` 中的租约和汇总。对外只导出汇总指标。
+* `lean4human.catalog.{total,proved,disproved,undecided,discoverers,updated_at}` 沿用现有题库快照及更新周期，每轮仅读取已发布的一份快照，不重新计算题库。
 
 ### 修改 API 的 OTLP 配置文件
 

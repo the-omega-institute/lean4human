@@ -2,7 +2,7 @@
 
 **English** · [简体中文](credentials.zh.md)
 
-Use your signed-in NyxID account to create an expiring Agent Key. Restrict it to reading one app, reading its status and updating its images. NyxID checks the project, app, query parameters and `PUT` request body. The two image fields accept strings with a length limit. Actions constructs the references from your repository's package names and the build digests. Holders of this key can replace both services' code. [NyxID operation scopes](https://github.com/ChronoAIProject/NyxID/blob/34d0fed24694e82b33c22e73a63527e1b6b59d06/docs/AGENT_OPERATION_SCOPES.md)
+Use your signed-in NyxID account to create an expiring Agent Key. Restrict it to reading one app, reading its status and updating its images. NyxID checks the project, app, query parameters and `PUT` request body. The Web and API image fields accept strings with a length limit. When a private stats worker is linked, its image is also writable. All other worker fields stay pinned. Actions constructs the references from your repository's package names and the build digests. Holders of this key can replace the code of each managed service. [NyxID operation scopes](https://github.com/ChronoAIProject/NyxID/blob/34d0fed24694e82b33c22e73a63527e1b6b59d06/docs/AGENT_OPERATION_SCOPES.md)
 
 ## Select the target
 

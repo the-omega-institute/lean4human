@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, time::Duration};
 use uuid::Uuid;
 
-pub(super) const COLLECTION: &str = "researchDeliveries";
+pub(crate) const COLLECTION: &str = "researchDeliveries";
 const DATA: ApiError = ApiError(
     StatusCode::SERVICE_UNAVAILABLE,
     "research_delivery_unavailable",

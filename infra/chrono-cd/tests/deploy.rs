@@ -754,3 +754,65 @@ fn live_otlp_settings_are_kept_on_update() {
     assert_eq!(api["files"], files);
     assert_eq!(api["env"]["L4H_OTLP_CONFIG_PATH"], "/etc/app/otlp.json");
 }
+
+#[test]
+fn stats_follows_the_api_digest_and_only_enabled_targets_require_its_ready_pod() {
+    let mut f = Fixture::new(ORG);
+    let api = f.app["spec"]["services"]["demo-api"].clone();
+    let worker = json!({
+        "image":api["image"],"image_digest":api["image_digest"],"args":["stats-worker"],
+        "replicas":1,"expose":"none","otlp":{},"env":{"MONGODB_MAX_POOL_SIZE":"2"},
+        "files":[{"path":"/etc/app/stats.json","content":"{}"}]
+    });
+    f.app["spec"]["services"]["demo-stats"] = worker.clone();
+    let pod = json!({"ready":true,"app_container":{"image_id":api["image"]}});
+    f.status["services"]["demo-stats"] =
+        json!({"phase":"ready","replicas":1,"ready":1,"updated":1,"pods":[pod]});
+    let old_digest = format!("sha256:{}", "e".repeat(64));
+    let old_image = format!("{}-api@{old_digest}", f.target.image_prefix);
+    for change_api in [true, false] {
+        let mut before = f.app.clone();
+        before["generation"] = json!(2);
+        for name in ["demo-stats", "demo-api"] {
+            if name == "demo-api" && !change_api {
+                continue;
+            }
+            before["spec"]["services"][name]["image"] = json!(old_image);
+            before["spec"]["services"][name]["image_digest"] = json!(old_digest);
+        }
+        let mut io = Mock::new(vec![
+            (200, before),
+            (200, f.app.clone()),
+            (200, f.status.clone()),
+            (200, f.app.clone()),
+        ]);
+        f.run(&mut io, None).unwrap();
+        let writes = io.written();
+        assert_eq!(writes.len(), 1);
+        let services = &writes[0].1["services"];
+        assert_eq!(services["demo-stats"]["image"], api["image"]);
+        assert_eq!(
+            services["demo-stats"]["image"],
+            services["demo-api"]["image"]
+        );
+        for field in ["args", "env", "files", "replicas", "expose", "otlp"] {
+            assert_eq!(services["demo-stats"][field], worker[field]);
+        }
+    }
+    f.verify(f.status.clone(), f.app.clone()).unwrap();
+    let mut stale = f.status.clone();
+    stale["services"]["demo-stats"]["pods"][0]["app_container"]["image_id"] = json!(old_image);
+    assert!(f.verify(stale, f.app.clone()).is_err());
+    let mut missing = f.status.clone();
+    missing["services"]
+        .as_object_mut()
+        .unwrap()
+        .remove("demo-stats");
+    assert!(f.verify(missing, f.app.clone()).is_err());
+    let mut changed_file = f.app.clone();
+    changed_file["spec"]["services"]["demo-stats"]["files"][0]["content"] = json!("changed");
+    assert!(f.verify(f.status.clone(), changed_file).is_err());
+    let mut wrong_role = f.app.clone();
+    wrong_role["spec"]["services"]["demo-stats"]["args"] = json!([]);
+    assert!(f.verify(f.status.clone(), wrong_role).is_err());
+}

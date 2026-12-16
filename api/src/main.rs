@@ -479,7 +479,7 @@ async fn load_application(env: &Settings) -> std::result::Result<App, &'static s
 }
 
 #[tokio::main]
-// verus-boundary 8283ddb51cd54de03d0ef7486c6c639d5f9b029edfb1fc2f6c08a24a07446e17 Sets the process TLS provider, dispatches CLI arguments to serving or repair, validates a single problem ID with the production parser, and reports the outcome.
+// verus-boundary d1bc7c89d74da80b2cc229654aff5c8393b3b366718e871ee41ce239d2047d9d Sets the process TLS provider, dispatches CLI arguments to serving, statistics or repair, validates a single problem ID with the production parser, and reports the outcome.
 async fn main() -> std::process::ExitCode {
     // MongoDB and the HTTP stack enable different rustls providers. Select one
     // before either command constructs a client, preserving any existing default.
@@ -487,11 +487,12 @@ async fn main() -> std::process::ExitCode {
     let arguments: Vec<String> = env::args().skip(1).collect();
     let result = match arguments.as_slice() {
         [] => serve().await,
+        [cmd] if cmd == "stats-worker" => telemetry::business::run(env::vars().collect()).await,
         [cmd] if cmd == "rebuild-public-evidence" => rebuild_evidence(None).await,
         [cmd, id] if cmd == "rebuild-public-evidence" && problem_ids::valid(id) => {
             rebuild_evidence(Some(id)).await
         }
-        _ => Err("usage: chrono-app-api [rebuild-public-evidence [PROBLEM_ID]]"),
+        _ => Err("usage: chrono-app-api [stats-worker | rebuild-public-evidence [PROBLEM_ID]]"),
     };
     match result {
         Ok(()) => std::process::ExitCode::SUCCESS,
