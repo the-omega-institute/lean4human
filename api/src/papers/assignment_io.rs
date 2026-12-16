@@ -165,7 +165,7 @@ fn available(row: &Document, claimed: i32) -> Result<i64> {
 /// Fold expired tickets into counters before reusing the slots. A ticket ID can match
 /// this atomic removal only once. Closing a round and a concurrent sweep may both
 /// see the same ticket without producing a second debit.
-// verus-boundary 67c0982b7e1e4bf5d5bfb44f80f8a3cfcab6125bd4aa75aad2bc2c81e9e09536 Applies the verified timeout decision by atomically removing the observed ticket and updating its owner's penalty.
+// verus-boundary 0766c2a05ed2dae777135d4d8a6eaf381014adcf22ed4a52733ed1743c4d010d Applies the verified timeout decision by atomically removing the observed ticket and updating its owner's penalty.
 async fn collect_expired(
     rounds: &Collection<Document>,
     now: DateTime,
@@ -197,11 +197,16 @@ async fn collect_expired(
                 let account = text_field(ticket, "account")?;
                 increment.insert(format!("reviewTimeouts.{account}"), debit);
             }
+            // Repeated expiries have no round-wide limit. Bound only the per-ticket
+            // detail, retaining the original lifetime debit counter independently.
+            let expiry = doc! {"id":id,"account":text_field(ticket,"account")?,
+            "expiresAt":DateTime::from_millis(deadline),"timeoutPenalty":i32::from(marked)};
             rounds
                 .update_one(
                     doc! {"_id":round,"tickets":{"$elemMatch":{"id":id,"expiresAt":{"$lte":now}}},
                     "$expr":lease_valid},
-                    doc! {"$pull":{"tickets":{"id":id}},"$inc":increment},
+                    doc! {"$pull":{"tickets":{"id":id}},"$inc":increment,
+                    "$push":{"reviewExpirations":history::push(expiry)}},
                 )
                 .await?;
         }

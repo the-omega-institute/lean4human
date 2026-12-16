@@ -550,9 +550,10 @@ return {redis.call('ZCARD', KEYS[1]), now}
         result
     }
 
-    // verus-boundary 9312189912b63837d38d0e256fcbf5e5d94c3224f54f86d116eb0429f78d8282 Signal receipt window changes over the deployment-scoped Redis channel.
+    // verus-boundary 67c4113764763c9f7708fe52cb500e611daf8e359a80c015a203ff5d484d97b0 Signal receipt window changes over the deployment-scoped Redis channel.
     pub(crate) async fn receipts_changed(&self) -> RedisResult<()> {
-        self.execute::<i64>(
+        self.execute_as::<i64>(
+            "coordination",
             redis::cmd("PUBLISH")
                 .arg(&self.channel)
                 .arg(Notice::Receipts.encode()?),
@@ -561,20 +562,24 @@ return {redis.call('ZCARD', KEYS[1]), now}
         .map(drop)
     }
 
-    // verus-boundary 7ac3bae8c77bdb297bc8f23bbbae5931a3ef96e75b1220fa5d8d03f14b2cc9df Publish the catalog notification or mark the shared feed dirty according to shared_stats_payload.
+    // verus-boundary 4ae89f6a28db61af91d342537f5ec6c13ef2d57a7f2051907d930f9d57f31c9f Publish the catalog notification or mark the shared feed dirty according to shared_stats_payload.
     pub(crate) async fn invalidate(&self, kind: FeedKind) -> RedisResult<()> {
         if !crate::catalog_policy::shared_stats_payload(kind) {
             let notice = Notice::Invalidated(kind).encode()?;
             return self
-                .execute(redis::cmd("PUBLISH").arg(&self.channel).arg(notice))
+                .execute_as(
+                    "coordination",
+                    redis::cmd("PUBLISH").arg(&self.channel).arg(notice),
+                )
                 .await;
         }
         self.invalidate_id(kind, "").await
     }
 
-    // verus-boundary 97810a2824afc75882d7380e7ca097c042715a4d49a8f9b05b8290b4010d8265 Use Redis server-side comparison to elect one refresh initiator for this feed and UTC window.
+    // verus-boundary 790ea16afb21d5b09e9e01716b59192d1004d5cc5e85755183bb7914aa480ba0 Use Redis server-side comparison to elect one refresh initiator for this feed and UTC window.
     pub(crate) async fn calibrate(&self, kind: FeedKind, window: i64) -> RedisResult<bool> {
-        self.execute(
+        self.execute_as(
+            "coordination",
             redis::cmd("EVAL")
                 .arg(CALIBRATE)
                 .arg(1)
@@ -592,9 +597,10 @@ return {redis.call('ZCARD', KEYS[1]), now}
         self.invalidate_id(FeedKind::Hot, problem_id).await
     }
 
-    // verus-boundary c1e4344bd36aecae31432b616c80a9b67a08f663bfbfa981a88cd966d71eb973 Atomically merge bounded changed IDs in Redis and signal the first dirty transition.
+    // verus-boundary 377cd08f859149a425e27229da102d9db7c2a38acaff20b8febaaf04fb5cf5f1 Atomically merge bounded changed IDs in Redis and signal the first dirty transition.
     async fn invalidate_id(&self, kind: FeedKind, id: &str) -> RedisResult<()> {
-        self.execute(
+        self.execute_as(
+            "coordination",
             redis::cmd("EVAL")
                 .arg(INVALIDATE)
                 .arg(1)
@@ -608,12 +614,13 @@ return {redis.call('ZCARD', KEYS[1]), now}
         .await
     }
 
-    // verus-boundary d7c1fe3ba41f0dcc25aca898e7c1b07929404b4069d37bf0f1778bb01ea48828 Claim the Redis lease and decode its complete snapshot, pending work, or remaining lease duration.
+    // verus-boundary b16c2b6571fda5aa73289157f17854295ca4803b5198013ca8f5286978c12423 Claim the Redis lease and decode its complete snapshot, pending work, or remaining lease duration.
     pub(crate) async fn claim(&self, kind: FeedKind) -> RedisResult<Claim> {
         let key = self.key(kind);
         let owner = Uuid::new_v4().to_string();
         let (status, wait, epoch, revision, bytes, ids, failed_revision): ClaimReply = self
-            .execute(
+            .execute_as(
+                "coordination",
                 redis::cmd("EVAL")
                     .arg(CLAIM)
                     .arg(2)
@@ -646,10 +653,11 @@ return {redis.call('ZCARD', KEYS[1]), now}
         }
     }
 
-    // verus-boundary 34753d92cb8a4763a51196bddf805b39adadb092c4db08205ab157a80b2ee9f2 Atomically extend the Redis lease for its matching active owner and epoch.
+    // verus-boundary be3b631885df5bc0ff3f3d0e15f22ce1a54110372455f593bf1da7c2efd36209 Atomically extend the Redis lease for its matching active owner and epoch.
     pub(crate) async fn renew(&self, ticket: &Ticket) -> RedisResult<bool> {
         let key = self.key(ticket.kind);
-        self.execute(
+        self.execute_as(
+            "coordination",
             redis::cmd("EVAL")
                 .arg(RENEW)
                 .arg(2)
@@ -682,10 +690,11 @@ return {redis.call('ZCARD', KEYS[1]), now}
         self.finish(ticket, &[], LEASE.as_millis() as u64).await
     }
 
-    // verus-boundary 45dd8a59d7bfdba46a15ad0df420c2341a0ecfd98f70f61349480145c0d5d576 Commit a success or failure through the same token and epoch comparison and Redis publication channel.
+    // verus-boundary a1c0d288598836b0699cad2026522cf51bafa566b6480a22854146f9b05161d7 Commit a success or failure through the same token and epoch comparison and Redis publication channel.
     async fn finish(&self, ticket: &Ticket, bytes: &[u8], cooldown_ms: u64) -> RedisResult<bool> {
         let key = self.key(ticket.kind);
-        self.execute(
+        self.execute_as(
+            "coordination",
             redis::cmd("EVAL")
                 .arg(PUBLISH)
                 .arg(2)
@@ -701,7 +710,7 @@ return {redis.call('ZCARD', KEYS[1]), now}
         .await
     }
 
-    // verus-boundary 5fa2249fc4d0416fdc209cfd1343e4fc6a7b6494e2bb924f0d11b06a9e0517ec Read the Redis hash fields in one command and validate the snapshot wire shape.
+    // verus-boundary 7fa929c50db7f5c6264670fe8ec40bd9ea75dd7526ee48f5573a2a75a808bfa4 Read the Redis hash fields in one command and validate the snapshot wire shape.
     pub(crate) async fn latest(&self, kind: FeedKind) -> RedisResult<Option<SharedSnapshot>> {
         let (epoch, revision, body, failed_revision): (
             Option<String>,
@@ -709,12 +718,15 @@ return {redis.call('ZCARD', KEYS[1]), now}
             Option<Vec<u8>>,
             Option<u64>,
         ) = self
-            .execute(redis::cmd("HMGET").arg(self.key(kind)).arg(&[
-                "epoch",
-                "revision",
-                "body",
-                "failedRevision",
-            ]))
+            .execute_as(
+                "statistics",
+                redis::cmd("HMGET").arg(self.key(kind)).arg(&[
+                    "epoch",
+                    "revision",
+                    "body",
+                    "failedRevision",
+                ]),
+            )
             .await?;
         match (epoch, revision, body) {
             (Some(epoch), Some(revision), Some(bytes)) => Ok(Some(SharedSnapshot {

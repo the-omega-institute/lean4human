@@ -260,6 +260,248 @@ mod paper_supplements;
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
+async fn paper_discovery_progress_counts_sources_across_cursor_batches() {
+    let app = Application::new(defaults(), &mongo_settings())
+        .await
+        .unwrap();
+    let problems = app
+        .public_problems
+        .evidence_collection(&app.store)
+        .await
+        .unwrap();
+    let rows = (0..=513).map(|i| {
+        let mut row = doc! {"stage":"ready","problemId":format!("L4H-20261211-145831-AE70-Batch{i}"),
+            "title":"Problem","publicEvidence":{"version":1_i64,"status":"unproved"}};
+        if i != 0 {
+            row.insert("references", vec![doc! {"role":"open-as-of",
+                "url":format!("https://doi.org/10.1234/source-{i}"),"citation":format!("Work {i}")}]);
+        }
+        crate::papers::work_sources::write_problem_sources(&mut row);
+        row
+    });
+    problems.insert_many(rows).await.unwrap();
+    let url = "/api/v1/paper-discovery?sort=progress&facet=problemStatus";
+    let page = expect(&app, M::GET, url, &HeaderMap::new(), Value::Null, 200).await;
+    assert_eq!(page["total"], 513);
+    assert_eq!(page["facets"]["problemStatus"]["options"][0]["count"], 513);
+    assert!(page["nextCursor"].is_string());
+    app.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn paper_discovery_progress_rechecks_the_same_day_cursor_prefix() {
+    let app = Application::new(defaults(), &mongo_settings())
+        .await
+        .unwrap();
+    let problems = app
+        .public_problems
+        .evidence_collection(&app.store)
+        .await
+        .unwrap();
+    let records = app.store.durable_collection(crate::store::PROOF_RECORDS);
+    let order = app.store.durable_collection("paperWorkOrder");
+    for i in 1..=22 {
+        let key = format!("L4H-20261211-145831-AE70-SameDay{i}");
+        let id = ObjectId::parse_str(format!("67000000{i:016x}")).unwrap();
+        let repo = i.to_string();
+        let mut row = doc! {"stage":"ready","problemId":&key,"title":"Example",
+        "proofDecision":id,"publicEvidence":{"version":1_i64,"status":"proved"},
+        "repository":{"id":&repo,"installationId":"456"},
+        "target":{"id":"proposition","digest":VERIFIED_DIGEST,"baselineSha":"a".repeat(40)},
+        "references":[{"role":"open-as-of","url":format!("https://doi.org/10.1234/day-{i}"),
+            "citation":format!("Work {i}")}]};
+        crate::papers::work_sources::write_problem_sources(&mut row);
+        problems.insert_one(row).await.unwrap();
+        records.insert_one(doc!{"_id":id,"problemId":&key,"repositoryId":repo,"installationId":"456",
+            "targetId":"proposition","targetDigest":VERIFIED_DIGEST,"baselineSha":"a".repeat(40),
+            "runId":i.to_string(),"runAttempt":1_i64,"pullRequestNumber":"2","verdict":"proved",
+            "proofSha":format!("{i:040x}"),"receiptEvidence":verified_receipt_fixture()}).await.unwrap();
+    }
+    let path = "/api/v1/paper-discovery?sort=progress";
+    let h = HeaderMap::new();
+    let first = expect(&app, M::GET, path, &h, Value::Null, 200).await;
+    let next = format!("{path}&cursor={}", first["nextCursor"].as_str().unwrap());
+    let second = expect(&app, M::GET, &next, &h, Value::Null, 200).await;
+    assert_eq!(second["works"].as_array().unwrap().len(), 2);
+    assert!(first["works"][19]["id"].as_str() < second["works"][0]["id"].as_str());
+    let problem = |i: usize| first["works"][i]["matchedProblemIds"][0].as_str().unwrap();
+    // The cold and warm paths must both move a stale earlier work past the anchor.
+    records
+        .delete_one(doc! {"problemId":problem(0)})
+        .await
+        .unwrap();
+    let moved = expect(&app, M::GET, &next, &h, Value::Null, 200).await;
+    assert_eq!(moved["total"], 22);
+    assert_eq!(moved["works"].as_array().unwrap().len(), 3);
+    assert_eq!(moved["works"][2]["id"], first["works"][0]["id"]);
+    assert!(moved["works"][2]["progressAt"].is_null());
+    order.delete_many(doc! {}).await.unwrap();
+    assert_eq!(
+        moved,
+        expect(&app, M::GET, &next, &h, Value::Null, 200).await
+    );
+    assert_eq!(order.count_documents(doc! {}).await.unwrap(), 3);
+    // A missing key for the stale pointer must not be repaired using its date.
+    let refreshed = expect(&app, M::GET, path, &h, Value::Null, 200).await;
+    assert_eq!(refreshed["works"][0], first["works"][1]);
+    assert_eq!(order.count_documents(doc! {}).await.unwrap(), 22);
+    records
+        .delete_one(doc! {"problemId":problem(19)})
+        .await
+        .unwrap();
+    expect(&app, M::GET, &next, &h, Value::Null, 400).await;
+    order.delete_many(doc! {}).await.unwrap();
+    app.store
+        .db
+        .run_command(doc! {"collMod":"paperWorkOrder",
+        "validator":{"_id":{"$type":"objectId"}}})
+        .await
+        .unwrap();
+    expect(&app, M::GET, path, &h, Value::Null, 503).await;
+    app.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn paper_discovery_progress_groups_before_filtering_and_rechecks_the_latest_pointer() {
+    let app = Application::new(defaults(), &mongo_settings())
+        .await
+        .unwrap();
+    let problems = app
+        .public_problems
+        .evidence_collection(&app.store)
+        .await
+        .unwrap();
+    let records = app.store.durable_collection(crate::store::PROOF_RECORDS);
+    let receipt = |day: u32| ObjectId::parse_str(format!("{:08x}{day:016x}", day * 86400)).unwrap();
+    for (day, status) in [(1, "proved"), (2, "disproved"), (3, "unproved")] {
+        let key = format!("L4H-20261211-145831-AE70-Grouped{day}");
+        let repo = day.to_string();
+        let mut row = doc! {"stage":"ready","problemId":&key,"title":"Example",
+        "publicEvidence":{"version":1_i64,"status":status},"repository":{"id":&repo,"installationId":"456"},
+        "target":{"id":"proposition","digest":VERIFIED_DIGEST,"baselineSha":"a".repeat(40)},
+        "references":[{"role":"open-as-of","url":"https://doi.org/10.1234/grouped","citation":"A shared source"}]};
+        if status != "unproved" {
+            row.insert("proofDecision", receipt(day));
+            records.insert_one(doc!{"_id":receipt(day),"problemId":&key,"repositoryId":repo,"installationId":"456",
+                "targetId":"proposition","targetDigest":VERIFIED_DIGEST,"baselineSha":"a".repeat(40),
+                "runId":day.to_string(),"runAttempt":1_i64,"pullRequestNumber":"2","verdict":status,
+                "proofSha":format!("{day:040x}"),"receiptEvidence":verified_receipt_fixture()}).await.unwrap();
+        }
+        crate::papers::work_sources::write_problem_sources(&mut row);
+        problems.insert_one(row).await.unwrap();
+    }
+    let path = "/api/v1/paper-discovery?sort=progress&problemStatus=unproved&facet=problemStatus";
+    let h = HeaderMap::new();
+    for day in [2, 1] {
+        if day == 1 {
+            records
+                .update_one(doc! {"_id":receipt(2)}, doc! {"$set":{"targetId":"other"}})
+                .await
+                .unwrap();
+        }
+        let result = expect(&app, M::GET, path, &h, Value::Null, 200).await;
+        let full = expect(
+            &app,
+            M::GET,
+            &format!("{path}&dateField=progress"),
+            &h,
+            Value::Null,
+            200,
+        )
+        .await;
+        assert_eq!(result, full);
+        assert_eq!(result["total"], 1);
+        assert_eq!(result["works"][0]["matchedProblemCount"], 1);
+        assert_eq!(
+            result["works"][0]["progressAt"],
+            crate::proofs::verified_at(receipt(day))
+        );
+        let options = result["facets"]["problemStatus"]["options"]
+            .as_array()
+            .unwrap();
+        assert_eq!(options.len(), 3);
+        assert!(options.iter().all(|option| option["count"] == 1));
+    }
+    app.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn paper_discovery_progress_uses_only_the_bound_decision() {
+    let app = Application::new(defaults(), &mongo_settings())
+        .await
+        .unwrap();
+    let problems = app
+        .public_problems
+        .evidence_collection(&app.store)
+        .await
+        .unwrap();
+    let records = app.store.durable_collection(crate::store::PROOF_RECORDS);
+    let id = |day: u32| ObjectId::parse_str(format!("{:08x}{:016x}", day * 86400, day)).unwrap();
+    let key = |i| format!("L4H-20261211-145831-AE70-Decision{i}");
+    for i in 1..=7 {
+        let mut row = doc! {"stage":"ready","problemId":key(i),"title":"Problem",
+        "publicEvidence":{"version":1_i64,"status":"proved"},"repository":{"id":"123","installationId":"456"},
+        "target":{"id":"proposition","digest":VERIFIED_DIGEST,"baselineSha":"a".repeat(40)},
+        "references":[{"role":"open-as-of","url":format!("https://doi.org/10.1234/work-{i}"),"citation":format!("Work {i}")}]};
+        match i {
+            1 => {
+                row.insert("proofDecision", id(5));
+            }
+            2 => {} // Only this problem may use the historical unscoped receipt.
+            3 => {
+                row.insert("proofDecision", id(5));
+            } // points to problem 1
+            4 => {
+                row.insert("proofDecision", mongodb::bson::Bson::Null);
+            }
+            5 => {
+                row.insert("proofDecision", id(1));
+            } // wrong target
+            6 => {
+                row.insert("proofDecision", id(6));
+            } // wrong verdict
+            _ => {
+                row.insert("proofDecision", id(7));
+            } // invalid evidence
+        }
+        crate::papers::work_sources::write_problem_sources(&mut row);
+        problems.insert_one(row).await.unwrap();
+    }
+    for day in [5, 3, 1, 2, 6, 7] {
+        let mut receipt = doc! {"_id":id(day),"repositoryId":"123","installationId":"456",
+        "targetId":if day == 1 {"other"} else {"proposition"},"targetDigest":VERIFIED_DIGEST,
+        "baselineSha":"a".repeat(40),"runId":day.to_string(),"runAttempt":1_i64,
+        "pullRequestNumber":"2","verdict":if day == 6 {"disproved"} else {"proved"},
+        "proofSha":format!("{day:040x}"),"receiptEvidence":verified_receipt_fixture()};
+        if day == 5 {
+            receipt.insert("problemId", key(1));
+        }
+        if day == 7 {
+            receipt.remove("receiptEvidence");
+        }
+        records.insert_one(receipt).await.unwrap();
+    }
+    let url = "/api/v1/paper-discovery?sort=progress&facet=problemStatus&problemStatus=proved";
+    let page = expect(&app, M::GET, url, &HeaderMap::new(), Value::Null, 200).await;
+    assert_eq!(page["total"], 7);
+    assert_eq!(page["facets"]["problemStatus"]["options"][0]["count"], 7);
+    let works = page["works"].as_array().unwrap();
+    for (work, problem, day) in [(&works[0], 1, 5), (&works[1], 2, 2)] {
+        assert_eq!(work["matchedProblemIds"][0], key(problem));
+        assert_eq!(work["progressAt"], crate::proofs::verified_at(id(day)));
+    }
+    assert!(works[2..].iter().all(|work| work["progressAt"].is_null()));
+    assert!(works[2..]
+        .windows(2)
+        .all(|w| w[0]["id"].as_str() < w[1]["id"].as_str()));
+    app.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
 async fn paper_discovery_updates_recheck_receipts_and_never_publish_private_parameters() {
     use axum::body::{to_bytes, Body};
     use tower::ServiceExt;
@@ -3048,6 +3290,54 @@ async fn public_catalogue(
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
+async fn public_catalogue_cursor_tracks_withdrawal_of_the_only_next_round() {
+    let (app, _server) = fixture().await;
+    let rounds = app.store.db.collection::<Document>("papers");
+    let mut ids: Vec<_> = (0..21).map(|_| ObjectId::new()).collect();
+    ids.sort_unstable_by(|a, b| b.cmp(a));
+    rounds.insert_many(ids.iter().map(|id| doc! {
+        "_id": *id, "owner":id.to_hex(), "title":"Inventory", "status":"pending", "pointCount":1
+    })).await.unwrap();
+    let keys: Vec<_> = ids.iter().map(|id| id.to_hex()).collect();
+    let first = format!("{PAPERS}?includeCounts=true&status=pending");
+    let next = format!("{first}&before={}", keys[19]);
+    let anonymous = HeaderMap::new();
+    // Each request may observe either side of the write, even across the same cursor.
+    let read = async |tail: bool| {
+        let path = if tail { &next } else { &first };
+        let page = expect(&app, M::GET, path, &anonymous, Value::Null, 200).await;
+        let n = page["statusCounts"]["pending"].as_u64().unwrap() as usize;
+        assert!(matches!(n, 20 | 21));
+        let expected = if tail { &keys[20..n] } else { &keys[..20] };
+        let rows = page["papers"].as_array().unwrap();
+        assert_eq!(rows.len(), expected.len());
+        for (row, key) in rows.iter().zip(expected) {
+            assert_eq!(row["id"], *key);
+            assert_eq!(row["status"], "pending");
+        }
+        let cursor = if !tail && n == 21 {
+            json!(keys[19])
+        } else {
+            Value::Null
+        };
+        assert_eq!(page.get("nextCursor"), Some(&cursor));
+        n
+    };
+    assert_eq!(tokio::join!(read(false), read(true)), (21, 21));
+    let withdraw = async {
+        rounds
+            .update_one(doc! {"_id":ids[20]}, doc! {"$set":{"status":"withdrawn"}})
+            .await
+            .unwrap()
+    };
+    let (write, _, _) = tokio::join!(withdraw, read(false), read(true));
+    assert_eq!(write.modified_count, 1);
+    assert_eq!(tokio::join!(read(false), read(true)), (20, 20));
+    app.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
 async fn public_catalogue_counts_all_current_phases_before_filtering_and_paging() {
     let (app, _server) = fixture().await;
     let anonymous = HeaderMap::new();
@@ -3307,8 +3597,54 @@ async fn timeout_debits_once_across_parallel_account_reads_and_old_tickets_keep_
     assert_eq!(late.0, StatusCode::CONFLICT);
     assert_eq!(read, (-1, 1));
     assert_eq!(repeated, read);
+    let status = |task: &Value| {
+        format!(
+            "/api/v1/account/agent-activity/{round}/review?assignmentId={}",
+            task["assignmentId"].as_str().unwrap()
+        )
+    };
+    let before = expect(
+        &app,
+        M::GET,
+        &status(&new),
+        &agent("new-reader"),
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(
+        before,
+        json!({
+            "assignmentId":new["assignmentId"],"status":"expired","reason":"deadline",
+            "endedAt":DateTime::from_millis(1).try_to_rfc3339_string().unwrap(),
+            "timeoutCharged":true,"hasReceipt":false
+        })
+    );
     let replacement = claim(&app, "new-reader").await;
     assert_ne!(replacement["assignmentId"], new["assignmentId"]);
+    assert_eq!(
+        expect(
+            &app,
+            M::GET,
+            &status(&new),
+            &agent("new-reader"),
+            Value::Null,
+            200
+        )
+        .await,
+        before
+    );
+    let legacy = expect(
+        &app,
+        M::GET,
+        &status(&old),
+        &agent("old-reader"),
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(legacy["status"], "expired");
+    assert_eq!(legacy["timeoutCharged"], false);
     assert_eq!(personal_balance(&app, "new-reader").await, (-1, 1));
     assert_eq!(personal_balance(&app, "frequent").await, (2, 1));
     assert_eq!(personal_balance(&app, "old-reader").await, (0, 1));
@@ -5389,4 +5725,170 @@ async fn paper_works_page_distinct_sources_during_reconciliation() {
         }
     }
     app.store.db.drop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires isolated TEST_MONGODB_URI with database profiling"]
+async fn paper_works_scale_and_refresh() {
+    use futures_util::future::join_all;
+    use std::time::{Duration, Instant};
+
+    // The shared CI job runs ignored tests concurrently. Opt in to the full matrix.
+    let full = std::env::var("WORKS_BATCHES");
+    let batches = full.as_ref().map_or(1, |v| v.parse::<usize>().unwrap());
+    assert!((1..=100).contains(&batches));
+    let (env, db) = mongo_fixture().await;
+    let app = Application::new(defaults(), &env).await.unwrap();
+    app.store.initialize_catalog_indexes().await.unwrap();
+    let problems = app
+        .public_problems
+        .evidence_collection(&app.store)
+        .await
+        .unwrap();
+    let server = MockServer::start(crate::router(app.clone()).await.unwrap()).await;
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(30))
+        .build()
+        .unwrap();
+    let mut ids = Vec::new();
+    let mut matches = Vec::new();
+    let mut window = DateTime::now();
+    for rows in [350_usize, 2500, 5000, 10000] {
+        if rows > 350 && full.is_err() {
+            break;
+        }
+        for begin in (ids.len()..rows).step_by(500) {
+            let mut docs = Vec::new();
+            for i in begin..rows.min(begin + 500) {
+                let title = if i % 10 == 0 { "Geometry" } else { "Algebra" };
+                let mut row = doc! {
+                    "problemId":format!("L4H-20261211-145831-{i:04X}-DistinctArticle"),
+                    "stage":"ready","title":"Question","revision":1,
+                    "publicEvidence":{"status":"unproved","version":1_i64},
+                    "tags":[{"category":"source","key":"research-paper"}],
+                    "references":[{"role":"open-as-of","citation":format!("{title} {i}"),
+                        "url":format!("https://doi.org/10.1234/distinct{i}")}]
+                };
+                crate::papers::work_sources::write_problem_sources(&mut row);
+                let key = row.get_array("workSources").unwrap()[0]
+                    .as_document()
+                    .unwrap()
+                    .get_str("id")
+                    .unwrap()
+                    .to_owned();
+                if i % 10 == 0 {
+                    matches.push(key.clone());
+                }
+                ids.push(key);
+                docs.push(row);
+            }
+            problems.insert_many(docs).await.unwrap();
+        }
+        ids.sort_unstable();
+        matches.sort_unstable();
+        let mut cases = vec![("default", 4_usize)];
+        if rows >= 5000 {
+            cases.push(("default", 8));
+        }
+        if rows == 5000 {
+            cases.push(("refresh", 8));
+        }
+        if rows == 10000 {
+            cases.extend([("default", 16), ("search", 8), ("deep", 8)]);
+        }
+        for (case, concurrency) in cases {
+            let mut url = server.url.join("/api/v1/paper-works?locale=zh").unwrap();
+            let expected = if case == "search" { &matches } else { &ids };
+            let offset = if case == "deep" { rows - 20 } else { 0 };
+            if case == "search" {
+                url.query_pairs_mut().append_pair("q", "Geometry");
+            }
+            if case == "deep" {
+                // Use the actual canonical ID before the final page as a keyset cursor.
+                url.query_pairs_mut()
+                    .append_pair("cursor", &ids[offset - 1]);
+            }
+            let fetch = || async {
+                let start = Instant::now();
+                let response = client.get(url.clone()).send().await.unwrap();
+                let status = response.status();
+                let bytes = response.bytes().await.unwrap();
+                let us = start.elapsed().as_micros();
+                assert_eq!(status.as_u16(), 200, "{case} {rows} {bytes:?}");
+                let body: Value = serde_json::from_slice(&bytes).unwrap();
+                assert_eq!(body["total"], expected.len());
+                let page = body["works"].as_array().unwrap();
+                assert_eq!(page.len(), 20);
+                for (item, id) in page.iter().zip(&expected[offset..]) {
+                    assert_eq!(item["id"].as_str(), Some(id.as_str()));
+                    assert_eq!(item["problemCounts"]["unproved"], 1);
+                }
+                if case == "deep" {
+                    assert!(body["nextCursor"].is_null());
+                } else {
+                    assert_eq!(body["nextCursor"].as_str(), Some(expected[19].as_str()));
+                }
+                us
+            };
+            fetch().await;
+            let mut times = Vec::new();
+            let mut refresh_us = Vec::new();
+            let start = Instant::now();
+            for _ in 0..batches {
+                let reads = join_all((0..concurrency).map(|_| fetch()));
+                if case == "refresh" {
+                    window = next_snapshot_window(window);
+                    let refresh = async {
+                        let tick = Instant::now();
+                        let (ledger, board) = tokio::join!(
+                            app.catalog_overview.refresh(window),
+                            app.leaderboard.ask(snapshots::RefreshAt(window)).send()
+                        );
+                        ledger.unwrap();
+                        board.unwrap();
+                        tick.elapsed().as_micros()
+                    };
+                    let (samples, duration) = tokio::join!(reads, refresh);
+                    times.extend(samples);
+                    refresh_us.push(duration);
+                } else {
+                    times.extend(reads.await);
+                }
+            }
+            let elapsed = start.elapsed().as_secs_f64();
+            times.sort_unstable();
+            let q = |percent: usize| times[(percent * times.len()).div_ceil(100) - 1];
+            println!(
+                "works_scale {}",
+                json!({"rows":rows,"case":case,"concurrency":concurrency,
+                "n":times.len(),"rps":times.len() as f64 / elapsed,"p50_us":q(50),"p95_us":q(95),
+                "p99_us":q(99),"max_us":q(100),"refresh_us":refresh_us,"times_us":times})
+            );
+            if case == "refresh" || (case == "default" && concurrency != 4) {
+                continue;
+            }
+            // Profile a separate request, excluding profiler overhead from the latency samples.
+            let profiles = db.collection::<Document>("system.profile");
+            profiles.drop().await.unwrap();
+            db.run_command(doc! {"profile":2,"filter":{"command.aggregate":"proofProblems"}})
+                .await
+                .unwrap();
+            fetch().await;
+            db.run_command(doc! {"profile":0}).await.unwrap();
+            let plan = profiles
+                .find_one(doc! {"command.aggregate":"proofProblems","command.pipeline.$facet.works":{"$exists":true}})
+                .sort(doc! {"$natural":-1}).await.unwrap().unwrap();
+            println!(
+                "works_plan {}",
+                json!({"rows":rows,"case":case,"plan":plan.get("planSummary"),
+                "docs":plan.get("docsExamined"),"keys":plan.get("keysExamined"),
+                "sort":plan.get("hasSortStage"),"ms":plan.get("millis")})
+            );
+        }
+    }
+    drop(server);
+    db.drop().await.unwrap();
+    app.store.db.client().clone().shutdown().await;
+    db.client().clone().shutdown().await;
 }

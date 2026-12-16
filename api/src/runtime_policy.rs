@@ -352,6 +352,40 @@ pub fn research_transition(
     (offered && receive) || (received && (accept || skip)) || (accepted && (skip || complete))
 }
 
+pub enum OfferAction {
+    Wait,
+    Inline,
+    Spawn,
+}
+
+/// Only a singleton skips the shared load snapshot. Run all other requests
+/// exclusively, including the empty-set check for an existing delivery.
+#[cfg_attr(verus_keep_ghost, verus_spec(action => ensures
+    matches!(action, OfferAction::Spawn) == (candidates == 1 && !serial && active < 8 && !same_account),
+    matches!(action, OfferAction::Inline) == ((candidates != 1 || serial) && active == 0),
+    matches!(action, OfferAction::Wait) == (if candidates == 1 && !serial {
+        active >= 8 || same_account
+    } else { active > 0 }),
+))]
+pub fn research_offer_action(
+    candidates: usize,
+    active: usize,
+    same_account: bool,
+    serial: bool,
+) -> OfferAction {
+    if candidates != 1 || serial {
+        if active == 0 {
+            OfferAction::Inline
+        } else {
+            OfferAction::Wait
+        }
+    } else if active >= 8 || same_account {
+        OfferAction::Wait
+    } else {
+        OfferAction::Spawn
+    }
+}
+
 /// A session can work alongside other sessions, but the review slot and the
 /// daily discovery batch belong to the account.
 #[cfg_attr(verus_keep_ghost, verus_spec(allowed => ensures
@@ -451,7 +485,28 @@ pub(crate) fn origin_window_count(same_window: bool, used: u32, limit: u32) -> O
     }
 }
 
-/// Only the two GETs used to start a private watcher can wait for admission.
+/// Leave one handler available to other routes when all list reads are slow.
+#[cfg_attr(verus_keep_ghost, verus_spec(n => ensures
+    capacity == 0 ==> n == 0,
+    capacity > 0 ==> n + 1 == capacity,
+))]
+pub(crate) fn page_read_slots(capacity: usize) -> usize {
+    capacity.saturating_sub(1)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(seconds => ensures
+    (read && page) ==> seconds == 2,
+    (!read || !page) ==> seconds == 0,
+))]
+pub(crate) fn page_wait_seconds(read: bool, page: bool) -> u64 {
+    if read && page {
+        2
+    } else {
+        0
+    }
+}
+
+/// Only the two GETs used to start a private watcher can wait for general admission.
 #[cfg_attr(verus_keep_ghost, verus_spec(seconds => ensures
     (get && (access || dispatch)) ==> seconds == 2,
     (!get || (!access && !dispatch)) ==> seconds == 0,

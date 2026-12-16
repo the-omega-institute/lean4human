@@ -125,6 +125,20 @@ API 在 MongoDB 的 `discussionThreads` 集合保存话题，每个话题及其�
 
 在 `api/` 目录运行 `cargo test --locked`。启动本地 MongoDB 和启用 AOF 的 Redis，按本地端口设置 `TEST_MONGODB_URI=mongodb://127.0.0.1:27018` 和 `TEST_REDIS_URL=redis://127.0.0.1:26379`，再执行 [API 工作流](../.github/workflows/api.yml)中的两条数据库测试命令。第一条独占测试数据库服务，记录 1,000 题场景的各项耗时。第二条并行运行其余数据库行为测试。CI 启动这两个服务，再通过实际 API 镜像读取公开话题列表。
 
+### 本地首次派单对照
+
+在 `api/` 使用上面的两个回环地址和独占的测试服务。选择不会跨 UTC 午夜的时段，保证 discovery 候选不变。
+
+```sh
+L4H_DISPATCH_LOAD=1 cargo test --release --locked --features dispatch-load auth::tests::dispatch_load::compare -- --ignored --exact --nocapture
+```
+
+计时前各实例用独立身份完成一次流程。设为 `L4H_DISPATCH_LOAD=cold` 时，每轮都把首次初始化计入测量。
+
+每轮 2,400 个模拟身份访问同一进程中的三个 API 实例，共享一个持有者，最多 600 个在途。每十人中一人在确认后跨实例重连。七个速率各重复三次，交替比较串行与八路并发。任何未完成、重复投递号或恢复错误都会使测试失败。跨进程接管另见 `two_replicas_share_a_mailbox_and_recover_after_owner_exit`。
+
+每行 JSON 对应一轮。实际入场和完成速率从计划起点分别计至最后入场和整批结束。客户端 `ms` 按毫秒统计，`queue` 从计划到实际入场，`ready_to_offer` 从收到就绪到收到首单。服务端以微秒计，`lookup` 查持有者，`queue` 从本机发至邮箱到执行，`owner` 包含续租及账本，`ledger` 包含账号读写。数据库计时包括驱动等待。`ws_send` 只测写套接字，含重连，不能与其他分位数相加。
+
 ## 为编号命题创建证明仓库
 
 API 通过 `GITHUB_APP_ID`、`GITHUB_APP_INSTALLATION_ID` 和多行 PEM 密钥 `GITHUB_APP_PRIVATE_KEY` 创建 GitHub App 客户端。安装必须属于 `L4H_GITHUB_ORGANIZATION` 指定的组织（默认 `lean4human`，staging 使用 `lean4human-staging`） 并覆盖包括新仓在内的全部仓库。建仓令牌只申请 Repository creation 写入、Contents 读取和 Metadata 读取权限。源仓必须启用公开 GitHub 模板。[GitHub 模板生成接口](https://docs.github.com/en/rest/repos/repos#create-a-repository-using-a-template)
@@ -209,15 +223,116 @@ NyxID 发现文档列出发布管理操作。连接为每次调用注入新签�
 
 ## 遥测
 
-API 通过 OTLP 导出 OpenTelemetry 指标和链路。配置只读取标准环境变量：`OTEL_EXPORTER_OTLP_ENDPOINT` 或分信号的 `OTEL_EXPORTER_OTLP_{METRICS,TRACES}_ENDPOINT`、`OTEL_{METRICS,TRACES}_EXPORTER`、`OTEL_SDK_DISABLED`、`OTEL_SERVICE_NAME`、`OTEL_RESOURCE_ATTRIBUTES`、`OTEL_EXPORTER_OTLP_HEADERS`、`OTEL_EXPORTER_OTLP_TIMEOUT`、`OTEL_METRIC_EXPORT_INTERVAL`，以及 `OTEL_BSP_*` 批量上限。代码里没有端点、请求头或令牌。传输方式是 HTTP protobuf。每个信号都需要配置端点。指标默认通过 OTLP 导出。链路还需要在 `OTEL_TRACES_EXPORTER` 中明确指定 `otlp`，未设置、留空或设为 `none` 时均不导出链路。未设置端点时行为与以前完全相同：不建导出器、后台线程、span，也不增加日志字段。SDK 默认资源保留服务名和 `OTEL_RESOURCE_ATTRIBUTES` 的全部属性。指标使用累计时序。
+API 通过 OTLP 导出 OpenTelemetry 指标和链路。平台通过以下标准环境变量提供配置。`OTEL_EXPORTER_OTLP_ENDPOINT` 或分信号的 `OTEL_EXPORTER_OTLP_{METRICS,TRACES}_ENDPOINT`、`OTEL_{METRICS,TRACES}_EXPORTER`、`OTEL_SDK_DISABLED`、`OTEL_SERVICE_NAME`、`OTEL_RESOURCE_ATTRIBUTES`、`OTEL_EXPORTER_OTLP_HEADERS`、`OTEL_EXPORTER_OTLP_TIMEOUT`、`OTEL_METRIC_EXPORT_INTERVAL`，以及 `OTEL_BSP_*` 批量上限。代码里没有端点、请求头或令牌。传输方式是 HTTP protobuf。每个信号都需要配置端点。未设置指标导出器列表时，默认通过 OTLP 导出指标。链路还需要在 `OTEL_TRACES_EXPORTER` 中明确指定 `otlp`，未设置、留空或设为 `none` 时均不导出链路。未设置端点时行为与以前完全相同：不建导出器、后台线程、span，也不增加日志字段。SDK 默认资源保留服务名和 `OTEL_RESOURCE_ATTRIBUTES` 的全部属性。指标使用累计时序。
+
+### 在 Chrono-CD 中配置遥测
+
+标准 SDK 设置放在 API 服务的 `env` 中。若要在同一份文件里调整导出时间和错误分类，可把下面的字段合并到现有服务配置中。保留其他环境变量、挂载文件和平台管理的 OTLP 声明。
+
+```json
+{
+  "env": { "L4H_OTLP_CONFIG_PATH": "/etc/app/otlp.json" },
+  "files": [
+    {
+      "path": "/etc/app/otlp.json",
+      "content": "{\"metric_export_interval_ms\":15000,\"export_timeout_ms\":3000,\"shutdown_timeout_ms\":2000,\"additional_error_routes\":[\"/api/v1/items/{id}\"]}"
+    }
+  ]
+}
+```
+
+示例中的路径仅作演示，请换成实际的 Axum 路由模板。HTTP 中间件已记录所覆盖路由的耗时和状态码。`additional_error_routes` 只为指定模板的 503 和 504 响应增加预定义的 `error.type` 分类。三个内置列表接口保留原有分类。配置文件不能定义标签、导出请求内容、更改采集端身份或开通链路权限。新增业务指标仍需在代码中调用现有的采集函数或添加埋点。
+
+使用不超过 16 KiB 的普通文件，不要写入密钥。所有字段均可选，时间单位为毫秒。
+
+| 字段 | 取值和用途 |
+| --- | --- |
+| `metric_export_interval_ms` | 指标导出间隔，至少 1,000 |
+| `export_timeout_ms` | 单次导出超时，必须大于 0 |
+| `shutdown_timeout_ms` | 关闭时等待导出的时间，范围为 1 到 5,000 |
+| `additional_error_routes` | 需补充错误分类的路由模板数组 |
+
+`OTEL_METRIC_EXPORT_INTERVAL` 和 `OTEL_EXPORTER_OTLP_TIMEOUT` 优先于文件中的对应值。即使环境变量为空或格式有误，也交由 SDK 处理。未设置文件路径时沿用原有行为。文件不可读、JSON 格式错误、含有未知字段或任一设置无效时，API 会记录 `invalid_otlp_config` 警告并忽略整份文件。
+
+### 修改 API 的 OTLP 配置文件
+
+API 只在启动时读取一次。修改后需要滚动更新服务。单独更新镜像会保留文件和路径。可先让 `chrono-cd` 技能准备变更方案。
+
+> 请只读取 Staging 的 API 配置，拟定将指标导出间隔改为 15 秒的方案。检查环境变量是否覆盖该设置，保留其他文件及配置，给出脱敏后的差异和回退步骤，等待批准后再部署。
+
+1. **确认环境。** 核对组织、项目、应用和 API 服务，确认当前镜像支持配置文件。用 `GET api/v1/projects/PROJECT/apps/APP?org_id=ORG_ID` 读取应用。在本地保留 `generation`、原路径和原文件内容，供回退使用。保留 OTLP 授权、导出地址、身份和密钥。
+2. **编辑文件。** 首次挂载时选择未占用的路径，将 `env.L4H_OTLP_CONFIG_PATH` 设为同一路径。已有文件时，解析对应条目的 `content` 字符串，只修改目标字段，再将 JSON 编码一次。例如，将 `metric_export_interval_ms` 设为 `15000`。若已设置 `OTEL_METRIC_EXPORT_INTERVAL`，先与运维人员确认如何处理覆盖关系。
+3. **应用复核后的变更。** 向同一应用地址发送 JSON Merge Patch 请求，使用 `PATCH` 和 `If-Match: <generation>`。在 `services.<api-service>` 下提交完整的新 `files` 数组和发生变化的 `env` 键。数组会整体替换，务必保留其他文件。若返回 409，重新读取最新配置并生成补丁，勿重放旧数组。
+4. **验证滚动更新。** 文件内容变更会更新 Pod 模板。核对响应中的新 `generation`，通过 `GET api/v1/projects/PROJECT/apps/APP/status?org_id=ORG_ID` 确认已更新、已就绪副本数均达到目标值。检查启动日志有无 `invalid_otlp_config`。等待两个导出周期，用下文的时间戳查询检查每个新副本是否有新样本。若要观察导出频率，将 `step` 设为 `15s` 并保留全部 `.values`。Chrono-CD 会将更小的步长调整至 15 秒。查询可能漏掉两次采样间的导出，精确间隔以采集端记录为准。
+5. **必要时回退。** 重新读取应用，基于最新 `generation` 恢复原路径和内容。若本次首次挂载，只从当前数组移除这一个条目，并将 `env.L4H_OTLP_CONFIG_PATH` 设为 JSON `null`。再次核对就绪状态和样本时间。生产环境单独配置和发布。
+
+### 用 chrono-cd 技能查询 API 指标
+
+使用目标环境的只读权限，告诉 Agent 要查的环境、服务、时间范围和问题。例如可以这样提问。
+
+> 请用 chrono-cd 只读查询 Staging API 的 OTLP 指标。查看过去一小时每五分钟各路由按状态码统计的请求量，以及各路由的 P95 和 P99。比较公开作品列表的读取和准备耗时。注明时区、样本数、缺失序列和结果是否完整。
+
+如需复现查询，请使用已登录的 NyxID CLI 和 `jq`，按部署设置 `PROJECT`、`APP`、`SERVICE` 和 `ORG_ID`。`ORG_ID` 使用该环境的组织 UUID。以下命令在同一个 Bash 会话中执行，只读取遥测数据。
+
+```bash
+set -o pipefail
+base="api/v1/projects/${PROJECT:?}/apps/${APP:?}/telemetry"
+scope="org_id=${ORG_ID:?}"
+nyxid proxy request chrono-cd "$base/schema?$scope" --output json |
+  jq -r '.metrics.names[] | select(test("^(lean4human|http|db)[.]"))'
+
+api_metrics() {
+  local query
+  query=$(jq -rn --arg q "$1" '$q | @uri') || return 1
+  nyxid proxy request chrono-cd \
+    "$base/metrics?$scope&service=${SERVICE:?}&step=60s&query=$query" \
+    --output json |
+    jq '{partial, latest: [.series[] | {labels: .metric, sample: .values[-1]}]}'
+}
+```
+
+以实际返回的指标名为准。包含点号的名称用 `__name__` 匹配，含点号的标签名加引号。函数显示每条序列最后一个查询步的值。检查样本新鲜度时，只比较当前提供服务的副本。要查看完整时间段，请保留 `.values` 而非只取 `.values[-1]`，并传入经 URL 编码的 RFC 3339 时间参数 `start` 和 `end`。
+
+```bash
+# Request counts by route and HTTP status over a rolling five minutes.
+api_metrics 'sum by ("http.route","http.response.status_code") (increase({__name__="http.server.request.duration_count","chrono.source"="otlp"}[5m]))'
+
+# Latency in seconds. Combine the replica buckets before taking each percentile.
+for quantile in 0.95 0.99; do
+  api_metrics "histogram_quantile($quantile, sum by (le,\"http.route\") (rate({__name__=\"http.server.request.duration_bucket\",\"chrono.source\"=\"otlp\"}[5m])))"
+done
+
+# The value is the latest export time in Unix seconds for each replica.
+api_metrics 'max by (pod) (timestamp({__name__="lean4human.http.handlers.peak","chrono.source"="otlp"}))'
+
+# Compare phases of the public works list.
+api_metrics 'histogram_quantile(0.95, sum by (le,phase) (rate({__name__="lean4human.api.phase.duration_bucket","chrono.source"="otlp",operation="paper_works"}[5m])))'
+```
+
+- 在请求量查询的选择器中加入 `"http.response.status_code"="429"` 即可统计 API 返回的限流响应。请求若在到达 API 前被拒绝，需另查负载均衡器指标。
+- 先合并各副本的直方图分桶，再计算分位数，单位为秒。分位数为估算值，需同时查看相同路由、相同时间段的请求数。读取阶段包含数据库等待时间。
+- 若 `partial=true` 或缺少样本，先检查环境、服务、流量和最近导出时间，再考虑扩大查询范围。请勿分享原始响应、凭据或租户标识。
+
+### 指标说明
 
 | 类型 | 名称 | 属性 |
 | --- | --- | --- |
 | 直方图，秒 | `http.server.request.duration` | `http.route`（Axum 路由模板，未匹配为 `unmatched`）、`http.request.method`、`http.response.status_code` |
 | 增减计数器 | `http.server.active_requests` | `http.request.method` |
 | 仪表 | `lean4human.http.handlers.used` | 单副本已占用的处理槽位，`lean4human.capacity` 表示上限 |
+| 仪表 | `lean4human.http.handlers.peak` | 各副本自上次采集以来的并发峰值，含请求进入时的采样 |
+| 直方图，秒 | `lean4human.api.phase.duration` | 列表操作 `operation` 和阶段 `phase`，包括读取、准备及题目摘要的补充处理 |
+| 直方图，秒 | `lean4human.job.duration` | 统计任务 `job`、触发方式 `trigger` 和结果 `outcome` |
+| 增减计数器 | `lean4human.job.active` | 按任务和触发方式统计正在执行的任务 |
+| 计数器 | `lean4human.cache.lookups` | 按 `cache` 和 `outcome` 统计文件与提交祖先关系缓存的命中、未命中、错误或绕过次数 |
 | 计数器 | `lean4human.http.handlers.rejected` | 因无可用槽位返回 `origin_busy` 的请求数 |
 | 直方图，秒 | `db.client.operation.duration` | `db.system.name`（`mongodb` 或 `redis`）、`db.operation.name`、MongoDB 的 `db.collection.name`、`error.type` |
+| 仪表 | `db.client.connection.count` | MongoDB 就绪连接数，按 `db.client.connection.state` 区分使用中和空闲 |
+| 仪表 | `db.client.connection.max` | 每台服务器的连接池上限，池关闭后为 0 |
+| 直方图，秒 | `db.client.connection.wait_time` | 成功取得连接的等待时间，含建立连接的时间 |
+| 计数器 | `lean4human.mongodb.checkout.failures` | 驱动报告的获取连接失败次数 |
+
+在同一 API 进程和同一 `db.client.connection.pool.name` 内，用使用中的连接数除以非零上限来计算连接池使用率。`mongo-0` 至 `mongo-31` 仅在进程内有效，不含服务器地址。若连接池关闭后仍有事件到达且服务器地址被复用，驱动可能无法区分新旧连接池。`lean4human.mongodb.pool.ambiguous` 为 1 时，计数与上限会清零，客户端重建前不要用该池判断容量。将获取连接的 P95 和 P99 与数据库命令耗时对照，区分等待连接和执行命令的开销。
 
 所有时长直方图使用相同的固定分桶，从 5 毫秒到 10 秒。启用链路后，每个请求有一个名为 `方法 路由` 的服务端 span，已接入的 Redis 命令有子 span。该请求的 stdout 日志行也带上 span 的 `trace_id` 字段。对外请求不附带 `traceparent`，因为对方是第三方。
 

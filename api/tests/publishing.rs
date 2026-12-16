@@ -1791,7 +1791,34 @@ async fn problem_input_completion_is_scoped_and_survives_restarts() {
     assert_eq!(saved.get_str("workflowId").unwrap(), "18");
     assert!(!saved.get_bool("correction").unwrap());
 
-    // A later request supersedes this signed event. Its worker may only discard the stale event.
+    // Replicas may see retries out of order. Retain exactly one notification per attempt.
+    let peers = [app.clone(), connect().await, connect().await];
+    let attempts: Vec<_> = (1..=8)
+        .map(|n| {
+            let mut retry = event.clone();
+            retry["workflow_run"]["run_attempt"] = json!(n);
+            retry
+        })
+        .collect();
+    let deliveries = peers.iter().enumerate().flat_map(|(i, peer)| {
+        let events = &attempts;
+        (0..events.len()).map(move |j| deliver(peer, &events[(i + j) % events.len()], secret))
+    });
+    let results = futures_util::future::join_all(deliveries).await;
+    assert_eq!(results, vec![202; 24]);
+    let pending = records.find_one(doc! {"_id":id}).await.unwrap().unwrap();
+    let mut stored: Vec<_> = pending
+        .get_array("pendingPublisherRuns")
+        .unwrap()
+        .iter()
+        .map(|entry| entry.as_document().unwrap().get_i64("runAttempt").unwrap())
+        .collect();
+    stored.sort_unstable();
+    assert_eq!(stored, (1..=8).collect::<Vec<_>>());
+    drop(peers);
+
+    // A later request supersedes every queued attempt. Competing workers must
+    // discard only the stale notifications and preserve the replacement input.
     records
         .update_one(
             doc! {"_id":id},
@@ -1803,8 +1830,26 @@ async fn problem_input_completion_is_scoped_and_survives_restarts() {
         .await
         .unwrap();
     let restarted = connect().await;
-    verify_pending_publishers(&restarted).await;
+    let peer = connect().await;
+    tokio::join!(
+        verify_pending_publishers(&restarted),
+        verify_pending_publishers(&peer)
+    );
     let row = records.find_one(doc! {"_id":id}).await.unwrap().unwrap();
+    assert_eq!(
+        row.get_document("problemInput")
+            .unwrap()
+            .get_str("blob")
+            .unwrap(),
+        "c".repeat(40)
+    );
+    assert_eq!(
+        row.get_document("repository")
+            .unwrap()
+            .get_str("publicationCommitSha")
+            .unwrap(),
+        "d".repeat(40)
+    );
     assert!(row.get_array("pendingPublisherRuns").unwrap().is_empty());
     event["workflow_run"]["run_attempt"] = json!(2);
     event.as_object_mut().unwrap().remove("installation");
