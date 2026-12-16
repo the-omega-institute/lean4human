@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { ArrowLeft, ArrowRight, ArrowUpRight, RefreshCw } from 'lucide-react'
 import type { z } from 'zod'
 import {
-  dispatchSchema, overviewQuery, overviewSchema, presenceSchema, researchPath, researchPresencePath,
+  dispatchSchema, overviewQuery, overviewSchema, presenceSchema, researchAccountLabel, researchPath, researchPresencePath,
   researchPresenceSchema, researchPresenceView, researchSchema, researchSessionKey, type ResearchFilters,
 } from './adminPapers'
 import { ResearchDispatch, SessionPages } from './ResearchDispatch'
@@ -127,6 +127,21 @@ function TaskList({ data, receivedAt, locale, copy }: { data: DispatchData; rece
   </ol>
 }
 
+type OnlineRow = z.infer<typeof researchPresenceSchema>['rows'][number]
+
+function ResearchAccount({ row, rows, copy }: { row: OnlineRow; rows: OnlineRow[]; copy: Copy }) {
+  const { name, shared } = researchAccountLabel(row, rows)
+  const alias = <code translate="no">{row.accountRef}</code>
+  if (!name) return <div><dt>{copy.accountRef}</dt><dd>{alias}</dd></div>
+  return <div>
+    <dt>{copy.nyxName}</dt>
+    <dd><details open={shared}>
+      <summary><bdi translate="no">{name}</bdi><span className="visually-hidden"> {copy.accountRef}</span></summary>
+      <small>{copy.accountRef} {alias}</small>
+    </details></dd>
+  </div>
+}
+
 function OnlineAgents({ locale, subject, onAccessError }: { locale: Locale; subject: string; onAccessError: AccessError }) {
   const copy = messages(locale, 'adminPapers')
   const [page, setPage] = useState(1)
@@ -151,8 +166,8 @@ function OnlineAgents({ locale, subject, onAccessError }: { locale: Locale; subj
     {data && data.rows.length > 0 && <ol className="admin-round-list online-agents" role="list" tabIndex={0}
       aria-label={copy.onlineAgents}>
       {data.rows.map(row => <li key={researchSessionKey(row)}><dl>
+        <ResearchAccount row={row} rows={data.rows} copy={copy} />
         <div><dt>{copy.agentSession}</dt><dd><code>{row.session}</code></dd></div>
-        <div><dt>{copy.accountRef}</dt><dd><code>{row.accountRef}</code></dd></div>
         <div><dt>{copy.stateFilter}</dt>
           <dd className={row.state === 'working' ? 'research-accepted' : undefined}>{copy[row.state]}</dd></div>
         <div><dt>{copy.renewedAt}</dt>
