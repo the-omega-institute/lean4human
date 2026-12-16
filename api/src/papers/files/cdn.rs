@@ -191,7 +191,7 @@ impl Storage {
     }
 }
 
-// verus-boundary 282a95cdb4c55a66a678b34f0739d6f6cda4af36483751313623c756dc5f6c80 Decodes the effective limit from the scoped listing and rejects disabled storage or a missing field.
+// verus-boundary 622009b21d4e764f0db47161ab49354795e3e2479a1c63514e032d2b74f0c80e Decodes the effective limit from the scoped listing and rejects disabled storage or a missing field.
 async fn listing_limit(mut reply: reqwest::Response) -> Result<u64> {
     #[derive(serde::Deserialize)]
     struct Listing {
@@ -210,7 +210,8 @@ async fn listing_limit(mut reply: reqwest::Response) -> Result<u64> {
         bytes.extend_from_slice(&chunk);
     }
     let listing: Listing = serde_json::from_slice(&bytes).map_err(|_| UNAVAILABLE)?;
-    if listing.objects.len() > 1 {
+    // Match the transport contract, independently of the smaller local parser bound.
+    if listing.objects.len() > 1 || listing.max_object_bytes.get() > (5_u64 << 30) {
         return Err(UNAVAILABLE);
     }
     Ok(listing.max_object_bytes.get())
@@ -295,6 +296,7 @@ mod tests {
             json!(-1),
             json!("1073741824"),
             json!(1.5),
+            json!((5_u64 << 30) + 1),
         ] {
             let data = json!({"objects":[],"max_object_bytes":bad}).to_string();
             assert_eq!(
