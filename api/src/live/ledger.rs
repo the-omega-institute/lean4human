@@ -218,16 +218,21 @@ pub(crate) async fn preferred_review(app: &App, account: &str) -> Result<Option<
     }
 }
 
-// verus-boundary 1fc17a67d500f9685a545185b4b62fb8f850bd7280b4b51a6acd7f01a81efcac Create the MongoDB index for the active delivery aggregation.
+// verus-boundary 94f9bbe20b383aaaf2d3dec2e8f6858b985016aea583ebaef2dd8b78dba9f72a Create the MongoDB index for the active delivery aggregation.
 pub(crate) async fn prepare(app: &App) -> Result<()> {
-    let index = mongodb::IndexModel::builder()
-        .keys(doc! {
-            "delivery.candidate.event_id":1, "delivery.state":1, "delivery.expiresAt":1
+    app.delivery_index
+        .get_or_try_init(|| async {
+            let index = mongodb::IndexModel::builder()
+                .keys(doc! {
+                    "delivery.candidate.event_id":1, "delivery.state":1, "delivery.expiresAt":1
+                })
+                .build();
+            app.store
+                .durable_collection(COLLECTION)
+                .create_index(index)
+                .await?;
+            Ok::<_, ApiError>(())
         })
-        .build();
-    app.store
-        .durable_collection(COLLECTION)
-        .create_index(index)
         .await?;
     Ok(())
 }

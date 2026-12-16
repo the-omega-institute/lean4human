@@ -110,12 +110,17 @@ pub struct ReplayGuard {
 }
 
 impl ReplayGuard {
-    // verus-boundary 6ccc8d7c91a31660e848af30034a230e40034e10659b4ccc1da409df5ba37469 Forward startup preparation to the MongoDB backend which owns the TTL index.
-    pub(crate) async fn prepare_index(&self) -> Result<()> {
-        match &self.backend {
-            Backend::Mongo(store) => store.prepare().await,
-            Backend::Redis(_) => Ok(()),
+    // verus-boundary 3105e4f8413fdebf389ec43716f3638cd6816ff4eb74ba2dad5da6091abe89e4 Forward startup preparation to the MongoDB backend which owns the TTL index.
+    pub(crate) async fn prepare_index(&self, db: &mongodb::Database) -> Result<()> {
+        if let Backend::Mongo(store) = &self.backend {
+            store.prepare().await?;
+            // Create the empty collection only. The first authenticated
+            // claim still selects and checks the backend atomically.
+            db.create_collection(self.bindings.name())
+                .await
+                .map_err(|_| DOWN)?;
         }
+        Ok(())
     }
 
     // verus-boundary fc94daf8cf74e80e9cedca52728770326ecb5c84e26670b1476ae95186b49184 Parses the provider and replica acknowledgements, opens the selected MongoDB or Redis client and its journaled provider binding.
@@ -243,7 +248,7 @@ mod tests {
             .create_index(IndexModel::builder().keys(doc! {"expiresAt":1}).build())
             .await
             .unwrap();
-        assert!(guard.prepare_index().await.is_err());
+        assert!(guard.prepare_index(&db).await.is_err());
         assert_eq!(guard.bindings.count_documents(doc! {}).await.unwrap(), 0);
         assert_eq!(claims.count_documents(doc! {}).await.unwrap(), 0);
         claims.drop_index(conflicting.index_name).await.unwrap();
@@ -255,6 +260,17 @@ mod tests {
             BAD.1
         );
         assert_eq!(claims.count_documents(doc! {}).await.unwrap(), 1);
+        db.drop().await.unwrap();
+        let fresh = ReplayGuard::new(&db, &Settings::new()).unwrap();
+        fresh.prepare_index(&db).await.unwrap();
+        fresh.prepare_index(&db).await.unwrap();
+        assert!(db
+            .list_collection_names()
+            .await
+            .unwrap()
+            .contains(&fresh.bindings.name().to_owned()));
+        assert_eq!(fresh.bindings.count_documents(doc! {}).await.unwrap(), 0);
+        assert_eq!(claims.count_documents(doc! {}).await.unwrap(), 0);
         db.drop().await.unwrap();
     }
 

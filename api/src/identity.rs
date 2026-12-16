@@ -168,10 +168,10 @@ pub struct Verifier {
     keys: Keys,
 }
 impl Verifier {
-    // verus-boundary 4386697fda7f0a9f3014e363e56a0b0b808c7029a3055d87134658e8620769eb Forward the optional proxy's index preparation to its replay backend.
-    pub(crate) async fn prepare_index(&self) -> Result<()> {
+    // verus-boundary e8768fe0a7527ae0b4ce2b62dbcb240ed96bc7e9d91df7d6b213591bf9a1eb19 Forward the optional proxy's index preparation to its replay backend.
+    pub(crate) async fn prepare_index(&self, db: &mongodb::Database) -> Result<()> {
         if let Some(proxy) = &self.proxy {
-            proxy.replay.prepare_index().await?;
+            proxy.replay.prepare_index(db).await?;
         }
         Ok(())
     }
