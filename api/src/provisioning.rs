@@ -736,7 +736,7 @@ impl ProblemProvisioner {
 
     // A generated manuscript doesn't exist yet when the input push arrives. A correction
     // also has an older manuscript, so neither path can bind to publicationCommitSha.
-    // verus-boundary b1f15885ea59111ca325dbea849baa7389ec14f9ec4e6ba145c73e3df266c361 Matches the registered repository and installation and atomically enqueues one signed attempt on the pending input document in MongoDB.
+    // verus-boundary 51152b33415f53a5491b339a6518317518c694fb92482ce54aab102375412493 Matches the registered repository and installation and atomically enqueues one signed attempt on the pending input document in MongoDB.
     async fn problem_input_completed(
         &self,
         repository_id: u64,
@@ -755,7 +755,9 @@ impl ProblemProvisioner {
             .problems
             .clone_with_type::<Document>()
             .find(filter.clone())
-            .projection(doc! {"repository.installationId":1,"problemInput":1})
+            .projection(
+                doc! {"repository.installationId":1,"problemInput":1,"problemGeneration.commit":1},
+            )
             .limit(2)
             .await
             .map_err(|_| ResumeError::Database)?;
@@ -777,6 +779,17 @@ impl ProblemProvisioner {
         let input = row
             .get_document("problemInput")
             .map_err(|_| ResumeError::Database)?;
+        if !crate::repository_policy::current_input_event(
+            input
+                .get_str("commit")
+                .map_or(!input.contains_key("commit"), |head| head == run.head),
+            row.get_document("problemGeneration")
+                .and_then(|g| g.get_str("commit"))
+                .ok()
+                == Some(run.head),
+        ) {
+            return Ok(false);
+        }
         let pending = doc! {
             "event":run.event,"repositoryId":repository_id.to_string(),"installationId":installation,
             "runId":run.id.to_string(),"runAttempt":run.attempt,"workflowId":run.workflow.to_string(),
@@ -787,7 +800,11 @@ impl ProblemProvisioner {
         };
         filter.extend(doc! {
             "_id":row.get_object_id("_id").map_err(|_| ResumeError::Database)?,
-            "repository.installationId":installation,"problemInput":input,
+            "repository.installationId":installation,
+            "problemInput.base":input.get_str("base").map_err(|_| ResumeError::Database)?,
+            "problemInput.blob":input.get_str("blob").map_err(|_| ResumeError::Database)?,
+            "problemInput.correction":input.get_bool("correction").map_err(|_| ResumeError::Database)?,
+            "$or":[{"problemInput.commit":run.head},{"problemInput.commit":{"$exists":false}}],
         });
         let result = self
             .problems
