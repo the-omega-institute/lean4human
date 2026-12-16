@@ -775,3 +775,61 @@ async fn doi_search_keeps_primary_related_and_citing_works_separate() {
     }
     app.store.db.drop().await.unwrap();
 }
+
+// One indexed base key can yield provisional IDs on both sides of a cursor.
+// Compare against the full search aggregation, which matches this entire fixture.
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn unfiltered_works_page_keeps_only_selected_keys_and_current_visibility() {
+    let (app, _server) = fixture_on(mongo_settings()).await;
+    let problems = app
+        .public_problems
+        .evidence_collection(&app.store)
+        .await
+        .unwrap();
+    let mut docs = Vec::new();
+    for i in 0..23 {
+        let mut row = doc! {
+            "problemId":format!("L4H-20261211-145831-{i:04X}-SharedArticle"),
+            "stage":"ready","title":"Question","revision":1,
+            "publicEvidence":{"status":"unproved","version":1_i64},
+            "tags":[{"category":"source","key":"research-paper"}],
+            "references":[
+                {"role":"open-as-of","citation":"WorkFixture provisional"},
+                {"role":"open-as-of","citation":"WorkFixture DOI","url":"https://doi.org/10.1234/common"},
+            ]
+        };
+        crate::papers::work_sources::write_problem_sources(&mut row);
+        docs.push(row);
+    }
+    problems.insert_many(docs).await.unwrap();
+    let anon = HeaderMap::new();
+    let mut path = format!("{WORKS}?locale=en");
+    for size in [20, 4, 0] {
+        let actual = expect(&app, M::GET, &path, &anon, Value::Null, 200).await;
+        let reference = expect(
+            &app,
+            M::GET,
+            &format!("{path}&q=WorkFixture"),
+            &anon,
+            Value::Null,
+            200,
+        )
+        .await;
+        assert_eq!(actual, reference);
+        assert_eq!(actual["total"], 24);
+        let rows = actual["works"].as_array().unwrap();
+        assert_eq!(rows.len(), size);
+        if let Some(last) = rows.last() {
+            path = format!("{WORKS}?locale=en&cursor={}", last["id"].as_str().unwrap());
+        }
+    }
+    problems
+        .update_many(doc! {}, doc! {"$set":{"stage":"draft"}})
+        .await
+        .unwrap();
+    let hidden = expect(&app, M::GET, WORKS, &anon, Value::Null, 200).await;
+    assert_eq!(hidden["total"], 0);
+    assert_eq!(hidden["works"], json!([]));
+    app.store.db.drop().await.unwrap();
+}

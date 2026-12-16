@@ -486,17 +486,9 @@ pub(super) async fn cross_sources(
 
 // Only unfiltered ID-order pages may be sliced before matching. A round or a
 // consenting edition contributes its own work key even when no receipt is ready.
-// verus-boundary 88af918460b9675d0f26db6113b653f51e57ea4204803a39c4da2069cf2de988 Read a bounded page and total of distinct ready reference, public round and authorized tree keys.
+// verus-boundary d7c606a15c30bf6bea30d5a3f5ee5c603e70f7ceba7b7c7ef61d8a4c488232f5 Read a bounded page and total of distinct ready reference, public round and authorized tree keys.
 async fn page_keys(app: &App, s: &Search, excluded: &[String]) -> Result<(Vec<String>, u64)> {
-    let mut stages = direct_rows(s.locale, None);
-    stages.push(doc! {"$project":{"_id":0,"work":1}});
-    stages.push(doc!{"$unionWith":{"coll":"papers","pipeline":[
-        {"$match":corrections::public_filter(&["changes-requested"])},{"$project":{"_id":0,"work":"$workSource.id"}}]}});
-    if publication_policy::paper_tree::tree_access(app.paper_trees_paused, true) {
-        let mut editions = tree::roots(None, None, s.locale);
-        editions.push(doc! {"$project":{"_id":0,"work":"$workSource.id"}});
-        stages.push(doc! {"$unionWith":{"coll":"papers","pipeline":editions}});
-    }
+    let mut stages = visible_keys(s.locale, app.paper_trees_paused);
     if !excluded.is_empty() {
         stages.push(doc! {"$match":{"work":{"$nin":excluded}}});
     }
