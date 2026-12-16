@@ -168,6 +168,14 @@ pub struct Verifier {
     keys: Keys,
 }
 impl Verifier {
+    // verus-boundary 4386697fda7f0a9f3014e363e56a0b0b808c7029a3055d87134658e8620769eb Forward the optional proxy's index preparation to its replay backend.
+    pub(crate) async fn prepare_index(&self) -> Result<()> {
+        if let Some(proxy) = &self.proxy {
+            proxy.replay.prepare_index().await?;
+        }
+        Ok(())
+    }
+
     // verus-boundary 33359b2e6c738638430c4886dc0fbf9f68b1ccb63ba9bb45c5024a3c258b96ed Reads the initialization state of the optional proxy service registry.
     pub fn configured(&self) -> bool {
         self.proxy.is_some()

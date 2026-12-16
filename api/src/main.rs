@@ -190,7 +190,7 @@ pub struct Application {
     actor_network: actor_network::ActorNetwork,
 }
 impl Application {
-    // verus-boundary d6cc5d0a3cc84354844ade585f36d7320f1295dfd19d9839dc89f8dff66dff7b Builds service clients, MongoDB stores, PDF storage and actors using existing organization and configuration checks.
+    // verus-boundary 8c570af442e27471799dc4b4882fa567de615e381ac424cf0175015a8a0c0bca Builds service clients, MongoDB stores, PDF storage and actors using existing organization and configuration checks.
     async fn new(config: Value, env: &Settings) -> std::result::Result<App, &'static str> {
         let mut config = catalog::AppConfig::parse(config, env).map_err(|_| "app_config")?;
         let agent_service =
@@ -266,6 +266,12 @@ impl Application {
         }
         let identity = identity::Verifier::new(env, &store.db, agent_service.as_ref())
             .map_err(|_| "identity_verifier_config")?;
+        // A first wave of research connections would otherwise hold the
+        // ingress slots while building the assertion TTL index. A failed
+        // preparation leaves the OnceCell empty for the normal claim path.
+        if shared && identity.prepare_index().await.is_err() {
+            tracing::warn!(event = "assertion_index_unavailable");
+        }
         let public_problems = Arc::new(problems::PublicProblems::default());
         let problem_votes = Arc::new(votes::ProblemVotes::default());
         let leaderboard_feed = live::Feed::default();

@@ -21,8 +21,8 @@ impl MongoClaims {
         }
     }
 
-    // verus-boundary 249c8ac721fb80c995586ff4eb1e6510cede47dc5168bb96600e2ddf907c9d8b Installs the TTL index, executes the atomic scoped MongoDB claim and applies claimed_assertion to the acknowledged receipt and clocks.
-    pub async fn claim(&self, scope: &Document, id: &str, expires: u64) -> Result<()> {
+    // verus-boundary 856fcb504109e26ed6567e59b93f402ce41ea3b45dd327eb4133e14830b2ca53 Use the existing OnceCell to create the MongoDB TTL index and propagate driver errors.
+    async fn prepare(&self) -> Result<()> {
         self.index
             .get_or_try_init(|| async {
                 self.claims
@@ -37,7 +37,12 @@ impl MongoClaims {
                     .map_err(|_| DOWN)
             })
             .await?;
+        Ok(())
+    }
 
+    // verus-boundary dc82332127e8ef83b6e3c19218568ef70d3734d48e13c070210d5b9138b9e80d Ensure the TTL index exists, execute the atomic MongoDB claim and apply claimed_assertion to its receipt and clocks.
+    pub async fn claim(&self, scope: &Document, id: &str, expires: u64) -> Result<()> {
+        self.prepare().await?;
         let expires_millis =
             i64::try_from(expires.checked_mul(1000).ok_or(BAD)?).map_err(|_| BAD)?;
         let deadline = DateTime::from_millis(expires_millis);
@@ -105,6 +110,14 @@ pub struct ReplayGuard {
 }
 
 impl ReplayGuard {
+    // verus-boundary 6ccc8d7c91a31660e848af30034a230e40034e10659b4ccc1da409df5ba37469 Forward startup preparation to the MongoDB backend which owns the TTL index.
+    pub(crate) async fn prepare_index(&self) -> Result<()> {
+        match &self.backend {
+            Backend::Mongo(store) => store.prepare().await,
+            Backend::Redis(_) => Ok(()),
+        }
+    }
+
     // verus-boundary fc94daf8cf74e80e9cedca52728770326ecb5c84e26670b1476ae95186b49184 Parses the provider and replica acknowledgements, opens the selected MongoDB or Redis client and its journaled provider binding.
     pub fn new(
         db: &mongodb::Database,
@@ -216,6 +229,34 @@ mod tests {
     use super::*;
     use futures_util::{stream, TryStreamExt};
     use std::time::Instant;
+
+    #[tokio::test]
+    #[ignore = "requires TEST_MONGODB_URI"]
+    async fn index_preparation_does_not_bind_and_a_failed_attempt_can_recover() {
+        let client = mongodb::Client::with_uri_str(std::env::var("TEST_MONGODB_URI").unwrap())
+            .await
+            .unwrap();
+        let db = client.database(&format!("prepare_claim_{}", ObjectId::new()));
+        let guard = ReplayGuard::new(&db, &Settings::new()).unwrap();
+        let claims = db.collection::<Document>("nyxAssertionClaims");
+        let conflicting = claims
+            .create_index(IndexModel::builder().keys(doc! {"expiresAt":1}).build())
+            .await
+            .unwrap();
+        assert!(guard.prepare_index().await.is_err());
+        assert_eq!(guard.bindings.count_documents(doc! {}).await.unwrap(), 0);
+        assert_eq!(claims.count_documents(doc! {}).await.unwrap(), 0);
+        claims.drop_index(conflicting.index_name).await.unwrap();
+        let scope = doc! {"service":"prepare"};
+        let until = now() + 60;
+        guard.claim(&scope, "once", until).await.unwrap();
+        assert_eq!(
+            guard.claim(&scope, "once", until).await.unwrap_err().1,
+            BAD.1
+        );
+        assert_eq!(claims.count_documents(doc! {}).await.unwrap(), 1);
+        db.drop().await.unwrap();
+    }
 
     #[tokio::test]
     #[ignore = "requires TEST_MONGODB_URI"]
