@@ -1611,7 +1611,7 @@ fn include_paper_origin(value: &mut Value, row: &Document) -> Result<()> {
     Ok(())
 }
 
-// verus-boundary f2d4f61e693d70a2ba5d06e7334f1e00781b7a08fe109c57274840ecf4d818fd Renders localized MongoDB fields, canonical tags, preview names and revision-bound repository links.
+// verus-boundary dd85f20c52f43e6635354ee056add1077071e0162093342254483b604572f804 Renders localized MongoDB fields, canonical tags, preview names and revision-bound repository links.
 fn localized_view(row: Document, locale: &str) -> Result<Json<Value>> {
     let mut value = summary(&row)?;
     include_paper_origin(&mut value, &row)?;
@@ -1694,6 +1694,58 @@ fn localized_view(row: Document, locale: &str) -> Result<Json<Value>> {
             }
             observed
         });
+    if let (Some(progress), Some((input, base, blob, correction))) = (
+        value["provisioning"].as_object_mut(),
+        row.get_document("problemInput").ok().and_then(|input| {
+            Some((
+                input,
+                input.get_str("base").ok()?,
+                input.get_str("blob").ok()?,
+                input.get_bool("correction").ok()?,
+            ))
+        }),
+    ) {
+        let commit = input.get_str("commit").ok();
+        let mut pending = json!({
+            "base": base, "blob": blob, "commit": commit, "correction": correction,
+            "reissued": input.get_bool("reissued").unwrap_or(false),
+        });
+        let diagnostic = input.get_document("failure").ok().and_then(|failure| {
+            let error = failure.get_document("error").ok()?;
+            let mut diagnostic = json!({"error":{
+                "code": error.get_str("code").ok()?,
+                "httpStatus": error.get_i32("httpStatus").ok(),
+                "requestId": error.get_str("requestId").ok(),
+            }});
+            if failure.contains_key("event") {
+                // A delayed workflow may refer to a previous input on this repository.
+                let event = failure.get_document("event").ok()?;
+                if event.get_str("base").ok()? != base
+                    || event.get_str("blob").ok()? != blob
+                    || event.get_bool("correction").ok()? != correction
+                    || commit.is_some_and(|sha| event.get_str("head").ok() != Some(sha))
+                {
+                    return None;
+                }
+                diagnostic["stage"] = json!("verify_generation");
+                diagnostic["event"] = json!({
+                    "runId": event.get_str("runId").ok()?,
+                    "runAttempt": event.get_i64("runAttempt").ok()?,
+                });
+            } else {
+                let stage = failure.get_str("stage").ok()?;
+                if !matches!(stage, "recover_input" | "put_input") {
+                    return None;
+                }
+                diagnostic["stage"] = json!(stage);
+            }
+            Some(diagnostic)
+        });
+        if let Some(failure) = diagnostic {
+            pending["failure"] = failure;
+        }
+        progress.insert("pendingInput".into(), pending);
+    }
     value["repository"] = row
         .get_document("repository")
         .ok()
@@ -2488,9 +2540,10 @@ async fn resume_same_review(
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct RecoveryQuery {
     confirmed_no_creation: Option<String>,
+    confirmed_no_input: Option<String>,
 }
 
-// verus-boundary e7eeaf883550e441d7add3ac2faba9c5b191bec9c64883345470a3419b7c926f Authorizes explicit publication recovery, including lost generation events, against the current MongoDB record.
+// verus-boundary 044634f057bb611f819fcca3e556fc5df40905d180bebd1f8e843015d5e21302 Authorizes explicit publication recovery, including lost generation events, against the current MongoDB record.
 async fn recover(
     State(a): State<App>,
     h: HeaderMap,
@@ -2502,6 +2555,41 @@ async fn recover(
     let id = parse_id(&id)?;
     let row = load(&a, id).await?;
     ensure_not_deleted(&row)?;
+    if let Some(blob) = query.confirmed_no_input {
+        let admin = role.as_deref() == Some("admin");
+        if !admin {
+            return Err(DENIED);
+        }
+        let input = row
+            .get_document("problemInput")
+            .map_err(|_| REVISION_CONFLICT)?;
+        if query.confirmed_no_creation.is_some()
+            || !crate::repository_policy::confirm_absent_input(
+                admin,
+                input.get_bool("correction").ok() == Some(true),
+                input.get_str("blob").ok() == Some(blob.as_str()),
+                input.contains_key("commit"),
+                input.contains_key("reissued"),
+            )
+        {
+            return Err(REVISION_CONFLICT);
+        }
+        return match a
+            .problem_provisioner
+            .reissue_correction(id, &row, input)
+            .await
+        {
+            Ok(true) => Ok((StatusCode::ACCEPTED, view(load(&a, id).await?)?).into_response()),
+            Ok(false) => Err(REVISION_CONFLICT),
+            Err(error) => Ok((
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({
+                    "error":"provisioning_unavailable","provider":error
+                })),
+            )
+                .into_response()),
+        };
+    }
     if let Some(lookup) = query.confirmed_no_creation {
         if !crate::publication_policy::confirm_absent_creation(
             role.as_deref() == Some("admin"),
@@ -2525,13 +2613,19 @@ async fn recover(
         {
             Ok(true) => Ok(view(load(&a, id).await?)?.into_response()),
             Ok(false) => Ok((StatusCode::ACCEPTED, view(row)?).into_response()),
-            Err(error) => Ok((
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(json!({
-                    "error":"provisioning_unavailable","provider":error
-                })),
-            )
-                .into_response()),
+            Err(error) => {
+                a.store.problems_with_decisions().update_one(
+                    doc! {"_id":id, "problemInput":input},
+                    doc! {"$set":{"problemInput.failure":{"stage":"recover_input","error":document(&error)?}}},
+                ).await?;
+                Ok((
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    Json(json!({
+                        "error":"provisioning_unavailable","provider":error
+                    })),
+                )
+                    .into_response())
+            }
         };
     }
     if source_correction::pending(&row) {
@@ -2605,6 +2699,84 @@ mod evidence_tests {
     }
 
     const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
+
+    #[test]
+    fn pending_input_limits_generation_diagnostics_to_the_current_push() {
+        let blob = "a".repeat(40);
+        let commit = "b".repeat(40);
+        let event = doc! {
+            "base":SHA, "blob":&blob, "correction":false, "head":&commit,
+            "runId":"49405156516", "runAttempt":1_i64, "installationId":"private"
+        };
+        let render = |event: Document| {
+            let row = doc! {
+                "_id":ObjectId::new(), "stage":"provisioning",
+                "provisioning":{"step":"awaiting_target", "error":{"code":"previous"}},
+                "problemInput":{
+                    "base":SHA, "blob":&blob, "correction":false, "commit":&commit,
+                    "private":"hidden", "failure":{"event":event, "error":{
+                        "code":"target_read_unavailable", "httpStatus":502, "requestId":"trace",
+                        "retryAt":10_i64, "proofReadReason":"hidden"
+                    }}
+                }
+            };
+            localized_view(row, "zh").unwrap().0["provisioning"].clone()
+        };
+        let progress = render(event.clone());
+        assert_eq!(progress["errorCode"], "previous");
+        assert_eq!(
+            progress["pendingInput"],
+            json!({
+                "base":SHA, "blob":blob, "commit":commit, "correction":false, "reissued":false,
+                "failure":{"stage":"verify_generation",
+                    "event":{"runId":"49405156516", "runAttempt":1},
+                    "error":{"code":"target_read_unavailable", "httpStatus":502, "requestId":"trace"}}
+            })
+        );
+        for key in ["base", "blob", "head", "correction"] {
+            let mut stale = event.clone();
+            if key == "correction" {
+                stale.insert(key, true);
+            } else {
+                stale.insert(key, "c".repeat(40));
+            }
+            assert!(render(stale)["pendingInput"].get("failure").is_none());
+        }
+    }
+
+    #[test]
+    fn pending_correction_exposes_unknown_commit_and_failure_without_a_run() {
+        let mut row = doc! {
+            "_id":ObjectId::new(), "stage":"provisioning",
+            "provisioning":{"step":"awaiting_target","generationFailure":{"code":"creation_unconfirmed"}}
+        };
+        for stage in ["recover_input", "put_input"] {
+            row.insert(
+                "problemInput",
+                doc! {
+                    "base":SHA, "blob":"d".repeat(40), "correction":true, "reissued":true,
+                    "failure":{"stage":stage,"error":{"code":"target_workspace_conflict"}}
+                },
+            );
+            let progress = &view(row.clone()).unwrap().0["provisioning"];
+            assert_eq!(
+                progress["pendingInput"],
+                json!({
+                    "base":SHA,"blob":"d".repeat(40),"commit":null,"correction":true,"reissued":true,
+                    "failure":{"stage":stage,"error":{
+                        "code":"target_workspace_conflict","httpStatus":null,"requestId":null}}
+                })
+            );
+        }
+        row.remove("problemInput");
+        let progress = &view(row).unwrap().0["provisioning"];
+        assert!(progress.get("pendingInput").is_none());
+        assert_eq!(
+            progress["generationFailure"]["errorCode"],
+            "creation_unconfirmed"
+        );
+    }
+
     #[test]
     fn formula_permissions_use_the_entire_field_path() {
         let math = "$x$";
