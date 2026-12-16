@@ -403,14 +403,23 @@
       "post": {
         "summary": "Resume provisioning for the original publication by its internal ID",
         "operationId": "recoverProblemPublication",
-        "parameters": [{"in":"query","name":"confirmedNoCreation","schema":{"type":"string","minLength":1},"description":"Organization administrators only. Supply the requestId from the most recent creation_unconfirmed repository lookup (404) only after independently confirming that the original generation finished without creating a repository. A timeout or 404 alone is insufficient. A stale lookup returns 409. Omit for normal reconciliation."}],
+        "parameters": [
+          {"in":"query","name":"confirmedNoCreation","schema":{"type":"string","minLength":1},"description":"Organization administrators only. Supply the requestId from the most recent creation_unconfirmed repository lookup (404) only after independently confirming that the original generation finished without creating a repository. A timeout or 404 alone is insufficient. A stale lookup returns 409. Omit for normal reconciliation."},
+          {
+            "in": "query",
+            "name": "confirmedNoInput",
+            "schema": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
+            "description": "An organization administrator with problem.publish may supply the current provisioning.pendingInput.blob only after independently verifying that the previous problem.json PUT ended without writing. This permits one repeat of the identical correction while commit is null, reissued is false and main still points to base. A timeout or an unchanged main alone is insufficient. Omit both confirmation parameters for ordinary recovery."
+          }
+        ],
         "security": [{"NyxIDProxy": [], "NyxIDDelegation": []}, {"NyxIDProxy": [], "NyxIDForwardedBearer": []}, {"BrowserSession": []}, {"NyxIDServiceAccount": []}],
         "responses": {
           "200": {"description": "The existing publication and current provisioning state, including any recorded provider failure. Recovery uses the original published revision and repository name.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AdminProblem"}}}},
+          "202": {"description": "The pending input has no new commit or completed run yet, or the one-time correction reissue was accepted. Ordinary recovery reconciles a pending input without another PUT.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AdminProblem"}}}},
           "401": {"description": "Provide a browser session, a signed NyxID proxy identity with matching authorization, or a current scoped service account token.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
-          "403": {"description": "The caller must have the organization permission for this operation. Browser mutations require the same origin.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
+          "403": {"description": "Requires problem.publish and, for a confirmation, organization administrator status. Browser mutations require the same origin.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
           "404": {"description": "The internal problem ID does not exist.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
-          "409": {"description": "The browser account changed or the problem has no frozen publication.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
+          "409": {"description": "The browser account changed, the frozen publication is missing or the confirmation is invalid or stale. A correction cannot be reissued if main moved from base, the input commit is known or the reissue was already claimed.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
           "503": {"$ref": "#/components/responses/AdminProblemUnavailable"}
         }
       }
@@ -1446,6 +1455,48 @@
         "properties": {
           "step": {"type": ["string", "null"]}, "errorCode": {"type": ["string", "null"]},
           "httpStatus": {"type": ["integer", "null"]}, "requestId": {"type": ["string", "null"]},
+          "pendingInput": {
+            "description": "Present while the portal is reconciling a problem.json write or its manuscript generation. Removed when the receipt is applied.",
+            "type": "object",
+            "readOnly": true,
+            "properties": {
+              "base": {"type": "string", "pattern": "^[0-9a-f]{40}$", "description": "Expected main commit before this input."},
+              "blob": {"type": "string", "pattern": "^[0-9a-f]{40}$", "description": "Git blob ID of the exact problem.json bytes for this input."},
+              "commit": {"type": ["string", "null"], "pattern": "^[0-9a-f]{40}$", "description": "Input commit, or null while the write outcome is unknown."},
+              "correction": {"type": "boolean", "description": "True for a correction and false for a first manuscript."},
+              "reissued": {"type": "boolean", "description": "True once the one-time correction reissue has been claimed."},
+              "failure": {
+                "type": "object",
+                "description": "Recorded failure for this input, with the matching workflow attempt when available.",
+                "properties": {
+                  "stage": {"enum": ["put_input", "recover_input", "verify_generation"]},
+                  "event": {
+                    "type": "object",
+                    "properties": {
+                      "runId": {"type": "string", "pattern": "^[1-9][0-9]*$"},
+                      "runAttempt": {"type": "integer", "minimum": 1}
+                    },
+                    "required": ["runId", "runAttempt"],
+                    "additionalProperties": false
+                  },
+                  "error": {
+                    "type": "object",
+                    "properties": {
+                      "code": {"type": "string"},
+                      "httpStatus": {"type": ["integer", "null"]},
+                      "requestId": {"type": ["string", "null"]}
+                    },
+                    "required": ["code", "httpStatus", "requestId"],
+                    "additionalProperties": false
+                  }
+                },
+                "required": ["stage", "error"],
+                "additionalProperties": false
+              }
+            },
+            "required": ["base", "blob", "commit", "correction", "reissued"],
+            "additionalProperties": false
+          },
           "generationFailure": {
             "description": "Original template generation diagnostic while the creation outcome is unconfirmed. The current error fields describe the latest provisioning operation.",
             "type": "object",

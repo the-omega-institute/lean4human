@@ -143,7 +143,13 @@ NyxID 发现文档列出发布管理操作。连接为每次调用注入新签�
 
 写入首次题目发布提交前，API 自动为已核验的题仓开通 GitHub Pages，将发布源设为 **GitHub Actions**。如果仓库的 Website 为空，API 会填入 GitHub 返回的 Pages 网址，读者可以从仓库的 About 区域打开论文。App 安装需要 Pages 和 Administration 写入权限，API 只对该题仓 ID 申请这两项权限。开通失败后，发布恢复接口会先检查同一站点，再继续初始化。网站由模板自带的 Pages 工作流部署。[GitHub Pages API](https://docs.github.com/en/rest/pages/pages#create-a-github-pages-site)
 
-配置 webhook 后，站点将发布的原稿、`lean/preparation/portal-publication/` 下的冻结文件及正式的 `lean/targets/proposition/Target.lean` 写入已核验的题仓，绑定题仓身份，并在题仓含有 FILEMAP 时登记新增路径。随后程序将原稿所在的实际提交 SHA、原稿路径和摘要、Lean 摘要、来源归功及中英双语题目说明写入 `lean/targets.json`。两次提交均核对写入前的分支提交，写权限限于该题仓。中断恢复会先核对已保存的输入及仓库内容，遇到冲突则报错。
+模板声明支持 `problem.json` 时，站点写入该文件，由 GitHub Actions 生成原稿并登记目标。写入结果或生成回执待确认时，`GET /api/v1/admin/problems/{id}` 返回 `provisioning.pendingInput`。其中 `base` 是写入前的 `main` 提交，`blob` 是本次输入文件的 Git 对象 ID，`commit` 是输入提交，未知时为 `null`。`correction` 标明是否为校正，`reissued` 标明是否已认领本轮唯一一次补发。
+
+如有失败记录，`pendingInput.failure.stage` 标明写入（`put_input`）、恢复（`recover_input`）或生成核验（`verify_generation`）阶段。诊断见 `failure.error` 下的 `code`、`httpStatus` 和 `requestId`。只有匹配本轮输入的工作流失败记录才含 `failure.event` 下的 `runId` 和 `runAttempt`。采纳回执后，站点移除 `pendingInput`。已登记的稿件等待来源审核时仍可显示 `awaiting_target`，可从 `GET /api/v1/admin/problems/{id}/review` 核对稿件提交和目标摘要。
+
+普通 `POST /api/v1/admin/problems/{id}/recover` 只核对待确认的输入，不重复 PUT。尚未找到新输入或运行结果时返回 202。只有具备 `problem.publish` 权限的组织管理员，独立核实原 PUT 已结束且未写入后，才能附加 `?confirmedNoInput=<blob>`，值取本轮 `pendingInput.blob` 的 40 位小写十六进制串。仅凭超时或分支未变化无法确认原请求结果。仅当 `correction` 为真、`commit` 为 `null`、`reissued` 为假且 `main` 仍指向 `base` 时，服务才受理一次相同校正的补发并返回 202。确认参数无效、过期或输入不符合条件时返回 409，权限不足时返回 403。
+
+模板未声明这项协议时，站点将发布的原稿、`lean/preparation/portal-publication/` 下的冻结文件及正式的 `lean/targets/proposition/Target.lean` 写入已核验的题仓，绑定题仓身份，并在题仓含有 FILEMAP 时登记新增路径。随后程序将原稿所在的实际提交 SHA、原稿路径和摘要、Lean 摘要、来源归功及中英双语题目说明写入 `lean/targets.json`。两次提交均核对写入前的分支提交，写权限限于该题仓。中断恢复会先核对已保存的输入及仓库内容，遇到冲突则报错。
 
 管理员可在草稿的 `translations` 对象中填写译文。例如 `"translations": {"en": {"title": "Two is even"}, "zh": {"title": "二是偶数", "statement": "自然数二是偶数。"}}`。每个已登记的语言可分别提供题名、陈述、假设和来源。通过 `GET /api/v1/admin/problems/{id}?locale=zh` 读取草稿，`preview` 返回读者会看到的内容，`content` 返回可编辑的字段。发布后，向元数据 PATCH 端点提交当前版本、题名、标签、文献及完整的译文对象即可补译。省略译文对象会保留已有译文，传入空对象会清空译文。
 
