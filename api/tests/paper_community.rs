@@ -3653,6 +3653,73 @@ async fn timeout_debits_once_across_parallel_account_reads_and_old_tickets_keep_
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
+async fn expiring_the_513th_review_keeps_the_debit_after_detail_eviction() {
+    let env = mongo_settings();
+    let (app, _server) = fixture_on(env.clone()).await;
+    let (peer, _peer_server) = fixture_on(env).await;
+    let paper = create(&app, "author", 'a').await;
+    let round = ObjectId::parse_str(paper["id"].as_str().unwrap()).unwrap();
+    let task = claim(&app, "reader").await;
+    let ticket = task["assignmentId"].as_str().unwrap();
+    let account = crate::auth::sha256(&json!(["https://issuer.test", "reader"]).to_string());
+    // Evict the only charged history entry while retaining its lifetime debit.
+    let history: Vec<_> = (0..512)
+        .map(|i| {
+            doc! {
+                "id":format!("past-{i}"), "account":&account,
+                "expiresAt":DateTime::from_millis(i+1), "timeoutPenalty":i32::from(i==0)
+            }
+        })
+        .collect();
+    let rounds = app.store.db.collection::<Document>("papers");
+    let changed = rounds
+        .update_one(
+            doc! {"_id":round,"tickets.id":ticket},
+            doc! {"$set":{"reviewExpirations":history,"reviewTimeouts":{&account:1_i64},
+            "tickets.$.expiresAt":DateTime::from_millis(513)}},
+        )
+        .await
+        .unwrap();
+    assert_eq!(changed.modified_count, 1);
+    let path =
+        |id: &str| format!("/api/v1/account/agent-activity/{round}/review?assignmentId={id}");
+    let read = async |node: &App, id: &str, code| {
+        expect(node, M::GET, &path(id), &agent("reader"), Value::Null, code).await
+    };
+    assert_eq!(read(&peer, "past-0", 200).await["timeoutCharged"], true);
+    let (balance, late, replacement) = tokio::join!(
+        personal_balance(&peer, "reader"),
+        call(&peer, M::POST, CAST, agent("reader"), ballot(&task)),
+        claim(&app, "reader")
+    );
+    assert_eq!(balance.0, -2);
+    assert_eq!(late.0, StatusCode::CONFLICT);
+    let next = replacement["assignmentId"].as_str().unwrap();
+    assert_ne!(ticket, next);
+    let saved = rounds.find_one(doc! {"_id":round}).await.unwrap().unwrap();
+    assert_eq!(saved.get_array("reviewExpirations").unwrap().len(), 512);
+    assert_eq!(
+        saved
+            .get_document("reviewTimeouts")
+            .unwrap()
+            .get_i64(&account)
+            .unwrap(),
+        2
+    );
+    for node in [&app, &peer] {
+        read(node, "past-0", 404).await;
+        assert_eq!(read(node, "past-1", 200).await["timeoutCharged"], false);
+        let expired = read(node, ticket, 200).await;
+        assert_eq!(expired["status"], "expired");
+        assert_eq!(expired["timeoutCharged"], true);
+        assert_eq!(read(node, next, 200).await["status"], "active");
+        assert_eq!(personal_balance(node, "reader").await.0, -2);
+    }
+    app.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
 async fn redundant_initial_and_adjudication_tickets_cancel_without_penalizing_the_spare() {
     let (app, _server) = fixture().await;
     let paper = create(&app, "author", 'a').await;
