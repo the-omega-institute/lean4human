@@ -84,6 +84,51 @@ pub(crate) fn collect_timeout(deadline: Option<i64>, marked: bool, now: i64) -> 
     }
 }
 
+/// A report retires other live tickets only when it closes the current phase.
+#[cfg_attr(verus_keep_ghost, verus_spec(revoked => ensures
+    revoked <==> closes && !submitted && now < deadline,
+    revoked ==> now < deadline && !submitted,
+))]
+pub(crate) fn revoked_by_report(closes: bool, submitted: bool, deadline: i64, now: i64) -> bool {
+    closes && !submitted && now < deadline
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) enum TicketState {
+    Active,
+    Submitted,
+    Revoked,
+    Expired,
+}
+
+/// All inputs refer to the same authenticated account, round and ticket.
+/// An archived timeout and a still-present overdue ticket have the same outcome.
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    r is None <==> !submitted && !revoked && !expired && !active,
+    (r matches Some(TicketState::Submitted)) <==> submitted,
+    (r matches Some(TicketState::Revoked)) <==> !submitted && revoked,
+    (r matches Some(TicketState::Expired)) <==> !submitted && !revoked && expired,
+    (r matches Some(TicketState::Active)) <==> !submitted && !revoked && !expired && active,
+))]
+pub(crate) fn ticket_state(
+    submitted: bool,
+    revoked: bool,
+    expired: bool,
+    active: bool,
+) -> Option<TicketState> {
+    if submitted {
+        Some(TicketState::Submitted)
+    } else if revoked {
+        Some(TicketState::Revoked)
+    } else if expired {
+        Some(TicketState::Expired)
+    } else if active {
+        Some(TicketState::Active)
+    } else {
+        None
+    }
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
     r is Some <==> earned >= 0 && missed >= 0,
     r matches Some(balance) ==> balance == earned as int - missed as int,
