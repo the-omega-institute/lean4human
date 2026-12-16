@@ -131,6 +131,8 @@ From `api/`, use the two loopback settings above with dedicated test services. A
 L4H_DISPATCH_LOAD=1 cargo test --release --locked --features dispatch-load auth::tests::dispatch_load::compare -- --ignored --exact --nocapture
 ```
 
+Each instance completes one flow with a separate identity before timing. Set `L4H_DISPATCH_LOAD=cold` to include first-use setup in every sample.
+
 Each sample sends 2,400 simulated identities to three in-process API instances sharing one owner, with at most 600 flows in flight. Every tenth participant reconnects to another instance after acknowledgement. The test alternates serial and eight-way execution at seven rates over three repetitions. Incomplete flows, duplicate delivery IDs and recovery errors fail the test. The separate `two_replicas_share_a_mailbox_and_recover_after_owner_exit` test covers cross-process takeover.
 
 Each JSON line reports one sample. Admission and completion rates start at the plan origin and end at the last admission and batch drain respectively. Client `ms` includes admission lag (`queue`) and time between receiving ready and the first offer (`ready_to_offer`). Server times are microseconds. `lookup` locates the owner, `queue` spans local mailbox submission to execution, `owner` includes the lease and ledger, and `ledger` includes account reads and writes. Database timings include driver waits. `ws_send` measures socket writes including reconnects. Percentiles are not additive.

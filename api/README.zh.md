@@ -133,6 +133,8 @@ API 在 MongoDB 的 `discussionThreads` 集合保存话题，每个话题及其�
 L4H_DISPATCH_LOAD=1 cargo test --release --locked --features dispatch-load auth::tests::dispatch_load::compare -- --ignored --exact --nocapture
 ```
 
+计时前各实例用独立身份完成一次流程。设为 `L4H_DISPATCH_LOAD=cold` 时，每轮都把首次初始化计入测量。
+
 每轮 2,400 个模拟身份访问同一进程中的三个 API 实例，共享一个持有者，最多 600 个在途。每十人中一人在确认后跨实例重连。七个速率各重复三次，交替比较串行与八路并发。任何未完成、重复投递号或恢复错误都会使测试失败。跨进程接管另见 `two_replicas_share_a_mailbox_and_recover_after_owner_exit`。
 
 每行 JSON 对应一轮。实际入场和完成速率从计划起点分别计至最后入场和整批结束。客户端 `ms` 按毫秒统计，`queue` 从计划到实际入场，`ready_to_offer` 从收到就绪到收到首单。服务端以微秒计，`lookup` 查持有者，`queue` 从本机发至邮箱到执行，`owner` 包含续租及账本，`ledger` 包含账号读写。数据库计时包括驱动等待。`ws_send` 只测写套接字，含重连，不能与其他分位数相加。

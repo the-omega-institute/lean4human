@@ -1966,6 +1966,7 @@ mod dispatch_load {
         parallelism: usize,
         day: u64,
         plan: &[Duration],
+        cold: bool,
     ) -> bool {
         let env = local_settings();
         let keys = MockServer::start(Router::new().route("/keys", get(jwks))).await;
@@ -1989,12 +1990,26 @@ mod dispatch_load {
             servers.push(MockServer::start(router(app.clone()).await.unwrap()).await);
             apps.push(app);
         }
-        let endpoints = Arc::new(
+        let endpoints: Arc<Vec<Url>> = Arc::new(
             servers
                 .iter()
                 .map(|server| server.url.clone())
                 .collect::<Vec<_>>(),
         );
+        // Exercise startup separately. The measured accounts must start
+        // with no history and the same candidate on each replica.
+        let warmups = if cold { 0 } else { REPLICAS };
+        for index in USERS..USERS + warmups {
+            let warm = Participant {
+                http: http.clone(),
+                endpoints: endpoints.clone(),
+                index,
+                day,
+            }
+            .run(Instant::now(), Duration::ZERO)
+            .await;
+            assert_eq!(warm.error, None, "warmup failed at {}", warm.stage);
+        }
         let slots = Arc::new(tokio::sync::Semaphore::new(LIMIT));
         let mut clients = tokio::task::JoinSet::new();
         let mut peak = 0;
@@ -2035,7 +2050,7 @@ mod dispatch_load {
             "{}",
             json!({
                 "round":round, "target_per_s":rate, "parallelism":parallelism,
-                "replicas":REPLICAS, "limit":LIMIT, "peak":peak,
+                "replicas":REPLICAS, "limit":LIMIT, "peak":peak, "cold":cold,
                 "seed":SEED, "day":day, "timeout_s":TIMEOUT.as_secs(),
                 "client":client, "server":server, "valid":valid
             })
@@ -2069,9 +2084,13 @@ mod dispatch_load {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    #[ignore = "requires L4H_DISPATCH_LOAD=1, loopback TEST_MONGODB_URI and TEST_REDIS_URL"]
+    #[ignore = "requires L4H_DISPATCH_LOAD=1 or cold, loopback TEST_MONGODB_URI and TEST_REDIS_URL"]
     async fn compare() {
-        assert_eq!(std::env::var("L4H_DISPATCH_LOAD").as_deref(), Ok("1"));
+        let cold = match std::env::var("L4H_DISPATCH_LOAD").as_deref() {
+            Ok("1") => false,
+            Ok("cold") => true,
+            _ => panic!("set L4H_DISPATCH_LOAD=1 or cold"),
+        };
         assert!(std::env::var_os("L4H_DISPATCH_TEST_PEER").is_none());
         LazyLock::force(&SIGNER);
         let day = now() / 86_400;
@@ -2085,7 +2104,7 @@ mod dispatch_load {
                     [8, 1]
                 };
                 for parallelism in order {
-                    if !sample(round, rate, parallelism, day, &plan).await {
+                    if !sample(round, rate, parallelism, day, &plan, cold).await {
                         invalid += 1;
                     }
                 }

@@ -29,6 +29,7 @@ struct Node {
     id: String,
     endpoint: Document,
     actor: ActorRef<Scheduler>,
+    claim: tokio::sync::Mutex<()>,
 }
 
 #[derive(RemoteActor)]
@@ -196,7 +197,7 @@ impl Coordinator {
 }
 
 impl Node {
-    // verus-boundary 2508cfa0c9cbed46c20876321c830796db67da9eb3383bd57c74f9ae2b481deb Prepare the ledger index and publish the private actor reference through the existing Kameo peer.
+    // verus-boundary 35420fcd40da85cc249a65d1d59d1463e67495c6fd9517db55c038a62bcc568a Prepare the ledger index and publish the private actor reference through the existing Kameo peer.
     async fn start(app: &App) -> Result<Self> {
         ledger::prepare(app).await?;
         let peer = app.actor_network.peer().await.map_err(|_| DOWN)?;
@@ -214,16 +215,21 @@ impl Node {
             id,
             actor,
             endpoint,
+            claim: tokio::sync::Mutex::new(()),
         })
     }
 
-    // verus-boundary c7c5b4d13f904bf544aa15caf493550a4ce57a95eaac309d3100f1e575a343cc Select the current MongoDB endpoint or atomically replace an expired lease using server time.
+    // verus-boundary 299ee89bc69b68b292ae2e531b2354ec8307dc5392e4cb84a799593949c30f4e Select the current MongoDB endpoint or atomically replace an expired lease using server time.
     async fn owner(&self, app: &App) -> Result<Document> {
         let directory = app.store.durable_collection("researchDispatch");
-        if let Some(row) = directory
-            .find_one(doc! {"_id":OWNER,"$expr":{"$gt":["$until","$$NOW"]}})
-            .await?
-        {
+        let current = || directory.find_one(doc! {"_id":OWNER,"$expr":{"$gt":["$until","$$NOW"]}});
+        if let Some(row) = current().await? {
+            return Ok(row);
+        }
+        // A cold burst can observe the same missing lease. Only the first
+        // waiter needs to attempt the upsert if another request has won.
+        let _claim = self.claim.lock().await;
+        if let Some(row) = current().await? {
             return Ok(row);
         }
         // A competing insertion may win. Compare the current deadline inside
