@@ -1652,6 +1652,51 @@ async fn contributor_cache_evicts_one_author_and_preserves_private_receipts() {
     tokio::join!(reader_client.shutdown(), db.client().clone().shutdown());
 }
 
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn contributions_recover_after_receipt_query_failure_and_isolate_pr_authors() {
+    let (env, db) = mongo_fixture().await;
+    let source = db.collection::<Document>("receiptSource");
+    let (problem, mut other) = proof_pair(1, 4, FORMAL, "77", &[], "proved");
+    let mut mine = other.clone();
+    mine.remove("_id");
+    mine.insert("author", doc! {"githubId":"42","login":"ada"});
+    mine.insert("proofSha", "a".repeat(40));
+    other.insert("runId", "99");
+    source.insert_many([mine, other]).await.unwrap();
+    db.collection::<Document>("proofProblems")
+        .insert_one(problem)
+        .await
+        .unwrap();
+    db.collection::<Document>("githubIdentities")
+        .insert_one(binding())
+        .await
+        .unwrap();
+    db.run_command(doc! {
+        "create":"proofRecords", "viewOn":"receiptSource",
+        "pipeline":[{"$set":{"runId":{"$toString":{"$toInt":"$runId"}}}}]
+    })
+    .await
+    .unwrap();
+    let app = Application::new(defaults(), &env).await.unwrap();
+    let account = browser(&app, "ada", None);
+    let page = "/api/v1/account/contributions";
+    let set_run = |id: &'static str| {
+        source.update_one(doc! {"author.githubId":"42"}, doc! {"$set":{"runId":id}})
+    };
+    assert_eq!(set_run("broken").await.unwrap().modified_count, 1);
+    assert_eq!(
+        expect(&app, M::GET, page, &account, Value::Null, 503).await["error"],
+        "database_unavailable"
+    );
+    assert_eq!(set_run("1").await.unwrap().modified_count, 1);
+    let result = expect(&app, M::GET, page, &account, Value::Null, 200).await;
+    assert_eq!(result["contributions"].as_array().unwrap().len(), 1);
+    assert_eq!(result["contributions"][0]["proofSha"], "a".repeat(40));
+    assert_eq!(result["contributions"][0]["firstAccepted"], false);
+    db.drop().await.unwrap();
+}
+
 const SCALE_AUTHOR: &str = "1593871";
 
 async fn seed_honors_scale(db: &mongodb::Database) {
@@ -1841,6 +1886,45 @@ async fn honors_scale_1000_problems_750_solutions_for_one_author() {
     scale_timing("profile_page_2", started);
     assert_eq!(next["works"][0]["title"], "图论命题 730");
     assert_eq!(next["summary"], first["summary"]);
+
+    let page = "/api/v1/account/contributions?locale=zh";
+    let started = Instant::now();
+    let first = expect(&app, M::GET, page, &account, Value::Null, 200).await;
+    scale_timing("contributions_first", started);
+    assert_eq!(first["contributions"].as_array().unwrap().len(), 20);
+    assert_eq!(first["contributions"][0]["problemTitle"], "图论命题 1");
+    assert_eq!(first["contributions"][0]["firstAccepted"], true);
+    let cursor = first["nextCursor"].as_str().unwrap();
+    let started = Instant::now();
+    let second = expect(
+        &app,
+        M::GET,
+        &format!("{page}&cursor={cursor}"),
+        &account,
+        Value::Null,
+        200,
+    )
+    .await;
+    scale_timing("contributions_second", started);
+    let mut ids: Vec<_> = (1..=750).map(|id| id.to_string()).collect();
+    ids.sort();
+    for (row, expected) in [
+        first["contributions"].as_array().unwrap(),
+        second["contributions"].as_array().unwrap(),
+    ]
+    .into_iter()
+    .flatten()
+    .zip(&ids)
+    {
+        assert_eq!(row["repositoryId"], *expected);
+    }
+    assert_eq!(second["contributions"].as_array().unwrap().len(), 20);
+    let started = Instant::now();
+    let readers = (0..4).map(|_| expect(&app, M::GET, page, &account, Value::Null, 200));
+    for result in futures_util::future::join_all(readers).await {
+        assert_eq!(result, first);
+    }
+    scale_timing("contributions_four_readers", started);
 
     let started = Instant::now();
     let (status, headers, honors) = call(&app, M::GET, HONORS, account, Value::Null).await;
