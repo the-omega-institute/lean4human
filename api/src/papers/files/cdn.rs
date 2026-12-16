@@ -191,12 +191,31 @@ impl Storage {
     }
 }
 
-// verus-boundary 39d7556607edec5bb5474e303af59272420ab8c49d81f379b11cb74428653b3c Decodes the effective limit from the scoped listing and rejects disabled storage or a missing field.
+// verus-boundary cb5ea3574fb13a730f3c3c2946796321ef38167900b6b888cd84b96a2c96073b Decodes the effective limit from the scoped listing and rejects disabled storage or a missing field.
 async fn listing_limit(mut reply: reqwest::Response) -> Result<u64> {
+    #[derive(serde::Deserialize)]
+    struct ListedObject {
+        path: String,
+        #[serde(rename = "size")]
+        _size: u64,
+        #[serde(rename = "md5")]
+        _md5: String,
+        #[serde(rename = "content_type")]
+        _content_type: String,
+        #[serde(rename = "cache_control")]
+        _cache_control: String,
+        #[serde(rename = "updated_at")]
+        _updated_at: String,
+        #[serde(rename = "url")]
+        _url: String,
+        // Require a named object while allowing future listing fields.
+        #[serde(flatten)]
+        _extra: std::collections::BTreeMap<String, serde::de::IgnoredAny>,
+    }
     #[derive(serde::Deserialize)]
     struct Listing {
         max_object_bytes: std::num::NonZeroU64,
-        objects: Vec<std::collections::BTreeMap<String, serde::de::IgnoredAny>>,
+        objects: Vec<ListedObject>,
     }
     if reply.status() != StatusCode::OK {
         return Err(UNAVAILABLE);
@@ -215,7 +234,16 @@ async fn listing_limit(mut reply: reqwest::Response) -> Result<u64> {
     }
     let listing: Listing = serde_json::from_slice(&bytes).map_err(|_| UNAVAILABLE)?;
     // Match the transport contract, independently of the smaller local parser bound.
-    if listing.objects.len() > 1 || listing.max_object_bytes.get() > (5_u64 << 30) {
+    if listing.objects.len() > 1
+        || listing.max_object_bytes.get() > (5_u64 << 30)
+        || listing.objects.iter().any(|entry| {
+            !entry.path.starts_with("papers/")
+                || entry
+                    .path
+                    .split('/')
+                    .any(|part| matches!(part, "" | "." | ".."))
+        })
+    {
         return Err(UNAVAILABLE);
     }
     Ok(listing.max_object_bytes.get())
@@ -275,8 +303,28 @@ mod tests {
             let data = json!({"objects":[],"max_object_bytes":n}).to_string();
             assert_eq!(listing_limit(reply(200, data)).await.unwrap(), n);
         }
-        let valid = r#"  {"objects":[{"path":"papers/sample.pdf"}],"max_object_bytes":42}"#;
-        assert_eq!(listing_limit(reply(200, valid.into())).await.unwrap(), 42);
+        let entry = json!({"path":"papers/sample.pdf","size":42,"md5":"digest",
+            "content_type":"application/pdf","cache_control":"public","updated_at":"2026-01-01T00:00:00Z",
+            "url":"https://example.invalid/papers/sample.pdf","extra":true});
+        let page = |item: Value| json!({"objects":[item],"max_object_bytes":42}).to_string();
+        assert_eq!(
+            listing_limit(reply(200, page(entry.clone())))
+                .await
+                .unwrap(),
+            42
+        );
+        for (key, bad) in [
+            ("path", json!("other/sample.pdf")),
+            ("path", json!("papers/../other.pdf")),
+            ("size", json!("42")),
+            ("size", json!(-1)),
+            ("url", json!(false)),
+            ("md5", json!(null)),
+        ] {
+            let mut invalid = entry.clone();
+            invalid[key] = bad;
+            assert!(listing_limit(reply(200, page(invalid))).await.is_err());
+        }
         for code in [201, 204, 206, 302, 403, 429, 503] {
             let data = json!({"objects":[],"max_object_bytes":217_000_000}).to_string();
             assert_eq!(
@@ -290,6 +338,10 @@ mod tests {
             r#"{"objects":[]}"#,
             r#"{"max_object_bytes":1}"#,
             r#"{"objects":[{},{}],"max_object_bytes":1}"#,
+            r#"{"objects":[{}],"max_object_bytes":217000000}"#,
+            r#"{"objects":[{"path":"papers/test.pdf"}],"max_object_bytes":217000000}"#,
+            r#"{"objects":[false],"max_object_bytes":217000000}"#,
+            r#"{"objects":[["papers/test.pdf",1,"","","","",""]],"max_object_bytes":217000000}"#,
             r#"[217000000,[]]"#,
             r#"{"max_object_bytes":217000000,"objects":[null]}"#,
             r#"{"max_object_bytes":217000000,"objects":[[]]}"#,
