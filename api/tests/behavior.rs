@@ -1360,6 +1360,7 @@ async fn private_research_contract(a: &App, b: &App, signed_user: impl Fn(&str) 
         assert_eq!(body["version"], 2);
         assert_eq!(body["session"], session);
         assert_eq!(body["expiresIn"], 30);
+        assert_eq!(body.as_object().unwrap().len(), 6);
         let ticket = body["ticket"].as_str().unwrap();
         let mut url = receiver.url.join("/api/v1/research/dispatch").unwrap();
         url.set_scheme("ws").unwrap();
@@ -1497,9 +1498,15 @@ async fn private_research_contract(a: &App, b: &App, signed_user: impl Fn(&str) 
     assert_eq!(rows.len(), 3);
     let waiting = rows.iter().find(|r| r["session"] == sibling_id).unwrap();
     assert_eq!(waiting["state"], "waiting");
+    assert_eq!(waiting["displayName"], "林:甲 𠀀");
     let mut owners = std::collections::HashSet::new();
     for row in rows {
-        assert_eq!(row.as_object().unwrap().len(), 4);
+        assert_eq!(row.as_object().unwrap().len(), 5);
+        if row["accountRef"] == waiting["accountRef"] {
+            assert_eq!(row["displayName"], waiting["displayName"]);
+        } else {
+            assert_eq!(row.get("displayName"), Some(&Value::Null));
+        }
         let renewed = DateTime::parse_rfc3339_str(row["renewedAt"].as_str().unwrap()).unwrap();
         assert!((0..60_000).contains(&(sampled.timestamp_millis() - renewed.timestamp_millis())));
         let owner = row["accountRef"].as_str().unwrap();
@@ -2347,6 +2354,11 @@ async fn proxy_contract(redis_url: Option<String>) {
     let identity = |subject: &str| {
         let mut user = claims.clone();
         user["sub"] = json!(subject);
+        user["name"] = json!(if subject == "alice" {
+            " 林:甲 𠀀 "
+        } else {
+            "  "
+        });
         user["jti"] = json!(ObjectId::new().to_hex());
         user
     };
