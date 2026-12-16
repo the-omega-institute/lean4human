@@ -38,9 +38,110 @@ pub(in crate::provisioning) fn supports_input(tree: &GitTree) -> Result<bool, Fa
 }
 
 impl ProblemProvisioner {
+    // verus-boundary 0897a4f645630c303104711cd05141cf0f767288fe31346a09ef0b975720aca3 Rebuilds the reserved correction and conditionally claims a single administrator-confirmed PUT.
+    pub(crate) async fn reissue_correction(
+        &self,
+        id: ObjectId,
+        row: &Document,
+        input: &Document,
+    ) -> Result<bool, Failure> {
+        let mut filter = doc! {
+            "_id": id, "problemInput":input, "provisioning.step":"awaiting_target",
+            "sourceCorrection.changes":{"$exists":true},
+            "revision":row.get_i64("revision").map_err(|_| WORKSPACE)?,
+        };
+        let Some(pending) = self
+            .publisher_attempt(filter.clone())
+            .await
+            .map_err(|_| READ)?
+        else {
+            return Ok(false);
+        };
+        let verified = &pending.verified;
+        let frozen = crate::publishing::correction_input(row).map_err(|_| WORKSPACE)?;
+        let base = input.get_str("base").map_err(|_| WORKSPACE)?;
+        let blob = input.get_str("blob").map_err(|_| WORKSPACE)?;
+        let previous = frozen.manuscript.as_ref().ok_or(WORKSPACE)?;
+        require(
+            verified.publication_commit_sha.as_deref() == Some(&previous.previous_revision),
+            WORKSPACE,
+        )?;
+        let github = self
+            .github
+            .as_ref()
+            .ok_or(FailureCode::GithubAppNotConfigured)?;
+        let session = github.installation().await?;
+        require(
+            crate::repository_policy::installation_scope(
+                session.owner_id == pending.intent.owner_id,
+                session.installation_id == verified.installation_id,
+            ),
+            FailureCode::InstallationScope,
+        )?;
+        let repo = pending
+            .attempt
+            .read_repository(&session.reader, &pending.intent, verified)
+            .await?;
+        let head = session.reader.initial_commit(&repo).await?;
+        if head.sha != base {
+            return Ok(false);
+        }
+        let tree = git_tree(&session.reader, &repo, &head.commit.tree.sha).await?;
+        let old = tree.regular_blob_oid(PATH)?;
+        let bytes = encode(&repo.full_name, base, &verified.initial_tree_sha, &frozen)?;
+        if !crate::repository_policy::reissue_problem_input(
+            head.sha == base,
+            git_blob_oid(&bytes) == blob,
+            old.is_some(),
+            old != Some(blob),
+        ) {
+            return Ok(false);
+        }
+        let token = session.problem_input_token(&repo).await?;
+        filter.extend(pending.attempt.filter);
+        let collection = self.problems.clone_with_type::<Document>();
+        let result = collection
+            .update_one(
+                filter,
+                doc! {
+                    "$set":{"problemInput.reissued":true},
+                    "$unset":{"problemInput.failure":""}
+                },
+            )
+            .await
+            .map_err(|_| READ)?;
+        if result.matched_count != 1 {
+            return Ok(false);
+        }
+        let selector = doc! {
+            "_id":id,"problemInput.base":base,"problemInput.blob":blob,
+            "problemInput.correction":true,"problemInput.reissued":true,
+            "problemInput.commit":{"$exists":false}
+        };
+        let sha =
+            match session
+                .put_problem_input(&repo, &token, &bytes, old, base)
+                .await
+            {
+                Ok(sha) => sha,
+                Err(error) => {
+                    let failure = mongodb::bson::serialize_to_document(&error).map_err(|_| READ)?;
+                    collection.update_one(selector, doc!{
+                    "$set":{"problemInput.failure":{"stage":"put_input","error":failure}}
+                }).await.map_err(|_| READ)?;
+                    return Err(error);
+                }
+            };
+        collection
+            .update_one(selector, doc! {"$set":{"problemInput.commit":sha}})
+            .await
+            .map_err(|_| READ)?;
+        Ok(true)
+    }
+
     // Explicit admin recovery is allowed to locate a lost workflow notification.
     // It must not write the input again, including after a lost PUT response.
-    // verus-boundary 8dd0f2f5610f22c18bd1a3de9530064636b87ad773d1770da46790aca130e9da Looks up the original input push and workflow attempt for an authorized recovery without rewriting the file.
+    // verus-boundary e95f8c10e5011238dc423a41436baff9873b33b88e9caccb467dc3a0f00b650e Looks up the original input push and workflow attempt for an authorized recovery without rewriting the file.
     pub(crate) async fn recover_problem_input(
         &self,
         app: &crate::App,
@@ -72,15 +173,25 @@ impl ProblemProvisioner {
         let commit = if let Ok(sha) = input.get_str("commit") {
             commit_sha(&Value::String(sha.to_owned()))?.to_owned()
         } else {
+            let base = input.get_str("base").map_err(|_| WORKSPACE)?;
+            let head = reader.initial_commit(&repo).await?;
+            if head.sha == base {
+                return Ok(false);
+            }
             let history = repository_json(
                 &reader,
                 &repo,
-                "commits?sha=refs%2Fheads%2Fmain&path=problem.json&per_page=1",
+                &format!("commits?sha={}&path=problem.json&per_page=1", head.sha),
             )
             .await?;
             let Some(last) = history.as_array().ok_or(READ)?.first() else {
                 return Ok(false);
             };
+            require(
+                matches!(last["parents"].as_array().map(Vec::as_slice),
+                Some([parent]) if parent["sha"] == base),
+                WORKSPACE,
+            )?;
             commit_sha(&last["sha"])?.to_owned()
         };
         let result = repository_json(
@@ -197,7 +308,7 @@ impl ProblemProvisioner {
         require(applied.matched_count == 1, READ)
     }
 
-    // verus-boundary cf85928243cec1dd8a0da8523463cca5ad13482d44a82833b5af62cf6c6b310c Claims a MongoDB input before one scoped GitHub PUT and saves its observed commit or rejection.
+    // verus-boundary d8c67e49f287a73c7bd78e20c0301b3ab687da9a1662d6d9911df034e117aa3c Claims a MongoDB input before one scoped GitHub PUT and saves its observed commit or rejection.
     pub(in crate::provisioning) async fn write_problem_input(
         &self,
         mut filter: Document,
@@ -251,7 +362,13 @@ impl ProblemProvisioner {
         let result = session
             .put_problem_input(repo, &token, &bytes, previous.as_deref(), &head.sha)
             .await;
-        filter.insert("problemInput", input);
+        // A completion event can add diagnostics while the PUT is in flight.
+        filter.remove("problemInput");
+        filter.extend(doc! {
+            "problemInput.base":&head.sha, "problemInput.blob":&blob,
+            "problemInput.correction":correction, "problemInput.commit":{"$exists":false},
+            "problemInput.reissued":{"$exists":false},
+        });
         match result {
             Ok(sha) => {
                 collection

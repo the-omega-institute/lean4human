@@ -437,6 +437,38 @@ pub(crate) fn problem_input_status(update: bool) -> u16 {
     }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (admin && correction && same_blob && !committed && !reissued),
+))]
+pub(crate) fn confirm_absent_input(
+    admin: bool,
+    correction: bool,
+    same_blob: bool,
+    committed: bool,
+    reissued: bool,
+) -> bool {
+    admin && correction && same_blob && !committed && !reissued
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (same_head && same_input && previous_file && changed),
+))]
+pub(crate) fn reissue_problem_input(
+    same_head: bool,
+    same_input: bool,
+    previous_file: bool,
+    changed: bool,
+) -> bool {
+    same_head && same_input && previous_file && changed
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (current && !previous),
+))]
+pub(crate) fn current_input_event(current: bool, previous: bool) -> bool {
+    current && !previous
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(confirmed => ensures
     confirmed == (regular_file && exact_path && exact_blob && single_expected_parent
         && valid_commit && distinct_commit),

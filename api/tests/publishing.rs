@@ -1851,6 +1851,12 @@ async fn source_correction_recovers_both_commits_and_invalidates_old_review() {
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
+async fn pending_input_recovery_does_not_reuse_the_previous_correction() {
+    admin_publication(PublicationPath::InputRecovery).await;
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
 async fn target_correction_recovers_and_requires_new_review_and_admission() {
     admin_publication(PublicationPath::TargetCorrectionRecovery).await;
 }
@@ -1917,6 +1923,7 @@ enum PublicationPath {
     PinnedReadRecovery,
     FailedReviewCorrection(usize, FailedCorrectionPath),
     CorrectionRecovery,
+    InputRecovery,
     TargetCorrectionRecovery,
     ChineseAssumptionsCorrection,
     TitleCorrection,
@@ -1926,6 +1933,292 @@ enum PublicationPath {
 #[ignore = "requires TEST_MONGODB_URI"]
 async fn administrator_archives_only_uncontested_problems() {
     admin_publication(PublicationPath::Archive).await;
+}
+
+async fn recover_next_input(
+    mut app: App,
+    github_state: Arc<tokio::sync::Mutex<crate::provisioning::tests::Mock>>,
+    role: &Mutex<&str>,
+    secret: &str,
+    h: &HeaderMap,
+    path: &str,
+    corrected: &Value,
+) {
+    use crate::provisioning::tests as github;
+    use axum::{body::to_bytes, extract::Request, extract::State, response::IntoResponse};
+
+    const OLD_INPUT: &str = "1e8c1827cb32530c1c41989c6d69a4335f2efe44";
+    const OLD_BLOB: &str = "22c71d2f0d703f2986b06cd5c2692afa6ca9b28a";
+    const OLD_BASE: &str = "d9c90a807b7d2e3e45593264857db389642bfa77";
+    const NEW_INPUT: &str = "42d3919c440c8c5c7dcbe44175abf5242e27f23e";
+    const BASE: &str = "6666000066660000666600006666000066660000";
+    let problems = app
+        .store
+        .db
+        .collection::<mongodb::bson::Document>("proofProblems");
+    let key = doc! {"_id":ObjectId::parse_str(path.rsplit('/').next().unwrap()).unwrap()};
+    let receipt = doc! {
+        "base":OLD_BASE,"blob":OLD_BLOB,"commit":OLD_INPUT,
+        "manuscript":github::target_tests::CORRECTED,"runId":"49517341197",
+        "runAttempt":1_i64,"workflowId":"454881065"
+    };
+    problems
+        .update_one(key.clone(), doc! {"$set":{"problemGeneration":&receipt}})
+        .await
+        .unwrap();
+    let row = problems.find_one(key.clone()).await.unwrap().unwrap();
+    let initial = row
+        .get_document("repository")
+        .unwrap()
+        .get_str("initialTreeSha")
+        .unwrap()
+        .to_owned();
+
+    // Keep the registered manuscript and expose the topic's problem.json workflow.
+    // The second correction reaches the provider, which does not apply the PUT.
+    #[derive(Default)]
+    struct InputMock {
+        interrupted: Option<Value>,
+        writes: Vec<Value>,
+        drift: bool,
+        history_queries: usize,
+        run_queries: usize,
+    }
+    let state = Arc::new(Mutex::new(InputMock::default()));
+    let gate = Arc::new(github::Gate::default());
+    let provider = MockServer::start(Router::new().fallback({
+        let state = state.clone();
+        let gate = gate.clone();
+        move |request: Request| {
+            let state = state.clone();
+            let gate = gate.clone();
+            let github_state = github_state.clone();
+            let initial = initial.clone();
+            async move {
+                let uri = request.uri().clone();
+                let path = uri.path();
+                if path.ends_with("/commits/main") && state.lock().unwrap().drift {
+                    return Json(json!({"sha":"f".repeat(40),"parents":[{"sha":BASE}],
+                        "commit":{"tree":{"sha":"5".repeat(40)}}})).into_response();
+                }
+                if let Some((_, tree)) = path.split_once("/git/trees/") {
+                    let entries = if tree == initial {
+                        json!([
+                            {"path":".github/problem-input.json","mode":"100644","type":"blob","sha":"2345c254469db3a5cd6b957988b83a80a0df1bb0"},
+                            {"path":".github/problem-input.cjs","mode":"100644","type":"blob","sha":"a".repeat(40)},
+                            {"path":".github/workflows/layer-lean4human-problem-input.yml","mode":"100644","type":"blob","sha":"b".repeat(40)}
+                        ])
+                    } else {
+                        json!([{"path":"problem.json","mode":"100644","type":"blob","sha":OLD_BLOB}])
+                    };
+                    return Json(json!({"sha":tree,"truncated":false,"tree":entries})).into_response();
+                }
+                if request.method() == M::PUT && path.ends_with("/contents/problem.json") {
+                    use base64::{engine::general_purpose::STANDARD, Engine};
+                    assert_eq!(request.headers()["authorization"], "Bearer mock-target-contents-token");
+                    let body = to_bytes(request.into_body(), 1 << 20).await.unwrap();
+                    let put: Value = serde_json::from_slice(&body).unwrap();
+                    assert_eq!(put["sha"], OLD_BLOB);
+                    assert_eq!(put["branch"], "main");
+                    assert_eq!(put["message"], "Publish Lean4Human problem.json");
+                    let bytes = STANDARD.decode(put["content"].as_str().unwrap()).unwrap();
+                    let problem: Value = serde_json::from_slice(&bytes).unwrap();
+                    assert_eq!(problem["base"], BASE);
+                    assert_eq!(problem["manuscript"]["previousRevision"], github::target_tests::CORRECTED);
+                    assert_eq!(problem["title"], "Second correction");
+                    {
+                        let mut mock = state.lock().unwrap();
+                        if mock.interrupted.is_none() {
+                            mock.interrupted = Some(put);
+                            return axum::http::StatusCode::BAD_GATEWAY.into_response();
+                        }
+                        mock.writes.push(put);
+                        if mock.writes.len() > 1 {
+                            return axum::http::StatusCode::CONFLICT.into_response();
+                        }
+                    }
+                    let header = format!("blob {}\0", bytes.len());
+                    let hash = ring::digest::digest(&ring::digest::SHA1_FOR_LEGACY_USE_ONLY,
+                        &[header.as_bytes(), &bytes].concat());
+                    let blob: String = hash.as_ref().iter().map(|b|format!("{b:02x}")).collect();
+                    gate.submitted.notify_one();
+                    gate.release.notified().await;
+                    return Json(json!({"content":{"type":"file","path":"problem.json","sha":blob},
+                        "commit":{"sha":NEW_INPUT,"parents":[{"sha":BASE}]}})).into_response();
+                }
+                if path.ends_with("/commits") && uri.query().unwrap_or("").contains("path=problem.json") {
+                    state.lock().unwrap().history_queries += 1;
+                    return Json(json!([{"sha":OLD_INPUT,"parents":[{"sha":OLD_BASE}]}])).into_response();
+                }
+                let old_run = json!({"id":49517341197_u64,"run_attempt":1,"workflow_id":454881065,
+                    "head_sha":OLD_INPUT,"head_branch":"main","event":"push",
+                    "repository":{"id":github::REPOSITORY},"head_repository":{"id":github::REPOSITORY},
+                    "path":".github/workflows/layer-lean4human-problem-input.yml",
+                    "status":"completed","conclusion":"success"});
+                if path.ends_with("/actions/workflows/layer-lean4human-problem-input.yml/runs") {
+                    state.lock().unwrap().run_queries += 1;
+                    return Json(json!({"workflow_runs":[old_run]})).into_response();
+                }
+                if path.ends_with("/actions/runs/49517341197/attempts/1") {
+                    return Json(old_run).into_response();
+                }
+                if path.ends_with("/actions/runs/49517341197/attempts/1/jobs") {
+                    return Json(json!({"total_count":1,"jobs":[{"name":"Generate and register manuscript",
+                        "run_id":49517341197_u64,"run_attempt":1,"head_sha":OLD_INPUT,"status":"completed",
+                        "conclusion":"success","steps":[{"name":"Generate manuscript and registry","conclusion":"success"}]}]})).into_response();
+                }
+                if path.ends_with(&format!("/commits/{OLD_INPUT}")) {
+                    return Json(json!({"sha":OLD_INPUT,"parents":[{"sha":OLD_BASE}],
+                        "author":{"id":363727369,"login":"lean4human[bot]","type":"Bot"},
+                        "commit":{"verification":{"verified":true},"message":"Publish Lean4Human problem.json"},
+                        "files":[{"filename":"problem.json","status":"modified","sha":OLD_BLOB}]})).into_response();
+                }
+                if path.ends_with("/commits/refs%2Fheads%2Fmain") {
+                    return Json(json!({"sha":BASE,
+                        "parents":[{"sha":github::target_tests::CORRECTED}]})).into_response();
+                }
+                github::mock_github(State(github_state), request).await
+            }
+        }
+    })).await;
+    Arc::get_mut(&mut app)
+        .unwrap()
+        .problem_provisioner
+        .set_test_origin(provider.url.clone());
+    let next = json!({"revision":corrected["revision"],"sourceRevision":corrected["sourceRevision"],
+        "targetDigest":corrected["targetDigest"],"changes":{"en":{"title":"Second correction"}}});
+    let lost = admin_request(
+        &app,
+        M::POST,
+        &format!("{path}/source-correction"),
+        h,
+        next,
+        503,
+    )
+    .await;
+    assert_eq!(lost["error"], "source_correction_unavailable");
+    let before = problems.find_one(key.clone()).await.unwrap().unwrap();
+    let input = before.get_document("problemInput").unwrap();
+    assert!(input.get_bool("correction").unwrap());
+    assert!(!input.contains_key("commit"));
+    let recover = format!("{path}/recover");
+    admin_request(&app, M::POST, &recover, h, Value::Null, 202).await;
+    assert_eq!(state.lock().unwrap().run_queries, 0);
+    assert_eq!(state.lock().unwrap().history_queries, 0);
+    let after = problems.find_one(key.clone()).await.unwrap().unwrap();
+    assert_eq!(after.get_document("problemInput").unwrap(), input);
+    assert_eq!(after.get_document("problemGeneration").unwrap(), &receipt);
+    let current = admin_request(&app, M::GET, path, h, Value::Null, 200).await;
+    let pending = &current["provisioning"]["pendingInput"];
+    assert_eq!(pending["base"], BASE);
+    assert_eq!(pending["blob"], input.get_str("blob").unwrap());
+    assert_ne!(pending["blob"], OLD_BLOB);
+    assert_eq!(pending["correction"], true);
+    assert_eq!(pending.get("commit"), Some(&Value::Null));
+    let review = admin_request(&app, M::GET, &format!("{path}/review"), h, Value::Null, 200).await;
+    assert_eq!(review["state"], "correction_pending");
+    assert_eq!(review["sourceRevision"], corrected["sourceRevision"]);
+    assert_eq!(review["targetDigest"], corrected["targetDigest"]);
+    let confirm = format!(
+        "{recover}?confirmedNoInput={}",
+        pending["blob"].as_str().unwrap()
+    );
+    for wrong in [BASE, OLD_BLOB] {
+        let stale = format!("{recover}?confirmedNoInput={wrong}");
+        admin_request(&app, M::POST, &stale, h, Value::Null, 409).await;
+    }
+    *role.lock().unwrap() = "member";
+    let member = agent("agent-publisher", Some("agent-admin"));
+    admin_request(&app, M::POST, &confirm, &member, Value::Null, 403).await;
+    *role.lock().unwrap() = "admin";
+    for change in [doc! {"correction":false}, doc! {"commit":NEW_INPUT}] {
+        let mut rejected = input.clone();
+        rejected.extend(change);
+        problems
+            .update_one(key.clone(), doc! {"$set":{"problemInput":rejected}})
+            .await
+            .unwrap();
+        admin_request(&app, M::POST, &confirm, h, Value::Null, 409).await;
+    }
+    problems
+        .update_one(key.clone(), doc! {"$set":{"problemInput":input}})
+        .await
+        .unwrap();
+
+    // A different main does not authorize a write. Its latest problem.json
+    // belongs to the previous generation, so even its successful run is irrelevant.
+    state.lock().unwrap().drift = true;
+    admin_request(&app, M::POST, &confirm, h, Value::Null, 409).await;
+    let conflict = admin_request(&app, M::POST, &recover, h, Value::Null, 503).await;
+    assert_eq!(conflict["provider"]["code"], "target_workspace_conflict");
+    {
+        let mut mock = state.lock().unwrap();
+        assert_eq!(mock.history_queries, 1);
+        assert_eq!(mock.run_queries, 0);
+        assert!(mock.writes.is_empty());
+        mock.drift = false;
+    }
+    let mut event = publisher_completed(github::REPOSITORY);
+    let run = &mut event["workflow_run"];
+    run["event"] = json!("push");
+    run["path"] = json!(".github/workflows/layer-lean4human-problem-input.yml");
+    run["id"] = json!(49517341197_u64);
+    run["workflow_id"] = json!(454881065);
+    run["head_sha"] = json!(OLD_INPUT);
+    assert_eq!(deliver(&app, &event, secret).await, 204);
+    event["workflow_run"]["id"] = json!(49517341198_u64);
+    event["workflow_run"]["head_sha"] = json!(NEW_INPUT);
+
+    // Deliver the current callback before GitHub acknowledges the conditional PUT.
+    let callback = async {
+        gate.submitted.notified().await;
+        admin_request(&app, M::POST, &confirm, h, Value::Null, 409).await;
+        let accepted = deliver(&app, &event, secret).await;
+        gate.release.notify_one();
+        assert_eq!(accepted, 202);
+    };
+    let requests = futures_util::future::join_all((0..8).map(|_| {
+        let (app, h, url) = (app.clone(), h.clone(), confirm.clone());
+        tokio::spawn(async move {
+            let start = std::time::Instant::now();
+            let status = call(&app, M::POST, &url, h, Value::Null).await.0.as_u16();
+            (start.elapsed(), status)
+        })
+    }));
+    let limit = Duration::from_secs(30);
+    let (results, ()) = tokio::time::timeout(limit, async { tokio::join!(requests, callback) })
+        .await
+        .unwrap();
+    let mut batch: Vec<_> = results.into_iter().map(|task| task.unwrap()).collect();
+    batch.sort_unstable();
+    let p95 = batch[(batch.len() * 95).div_ceil(100) - 1].0;
+    eprintln!(
+        "confirmedNoInput n={} p95={p95:?} results={batch:?}",
+        batch.len()
+    );
+    assert!(p95 < limit);
+    assert_eq!(batch.iter().filter(|(_, status)| *status == 202).count(), 1);
+    assert_eq!(batch.iter().filter(|(_, status)| *status == 409).count(), 7);
+    admin_request(&app, M::POST, &confirm, h, Value::Null, 409).await;
+    assert_eq!(deliver(&app, &event, secret).await, 202);
+    let saved = problems.find_one(key).await.unwrap().unwrap();
+    let active = saved.get_document("problemInput").unwrap();
+    assert_eq!(active.get_str("commit").unwrap(), NEW_INPUT);
+    assert!(active.get_bool("reissued").unwrap());
+    assert!(!active.contains_key("failure"));
+    assert_eq!(saved.get_document("problemGeneration").unwrap(), &receipt);
+    let inbox = saved.get_array("pendingPublisherRuns").unwrap();
+    assert_eq!(inbox.len(), 1);
+    let queued = inbox[0].as_document().unwrap();
+    assert_eq!(queued.get_str("head").unwrap(), NEW_INPUT);
+    assert_eq!(
+        queued.get_str("blob").unwrap(),
+        input.get_str("blob").unwrap()
+    );
+    let mock = state.lock().unwrap();
+    assert_eq!(mock.writes.len(), 1);
+    assert_eq!(mock.writes.first(), mock.interrupted.as_ref());
+    assert_eq!(mock.run_queries, 0);
 }
 
 async fn admin_publication(scenario: PublicationPath) {
@@ -1945,6 +2238,7 @@ async fn admin_publication(scenario: PublicationPath) {
             | PublicationPath::PinnedReadRecovery
             | PublicationPath::FailedReviewCorrection(..)
             | PublicationPath::CorrectionRecovery
+            | PublicationPath::InputRecovery
             | PublicationPath::TargetCorrectionRecovery
             | PublicationPath::ChineseAssumptionsCorrection
             | PublicationPath::TitleCorrection
@@ -2606,6 +2900,28 @@ async fn admin_publication(scenario: PublicationPath) {
             .unwrap()
             .starts_with("site-review-"));
         let correction_path = format!("{path}/source-correction");
+        if scenario == PublicationPath::InputRecovery {
+            let first = json!({
+                "revision":context["revision"],"sourceRevision":context["sourceRevision"],
+                "targetDigest":context["targetDigest"],"changes":{"en":{"title":"First correction"}}
+            });
+            expect(&restarted, M::POST, &correction_path, &h, first, 200).await;
+            let corrected = expect(&restarted, M::GET, &endpoint, &h, Value::Null, 200).await;
+            assert_eq!(corrected["sourceRevision"], github::target_tests::CORRECTED);
+            assert_eq!(corrected["state"], "awaiting_review");
+            Box::pin(recover_next_input(
+                connect().await,
+                github_state,
+                &reviewer_role,
+                secret,
+                &h,
+                &path,
+                &corrected,
+            ))
+            .await;
+            restarted.store.db.drop().await.unwrap();
+            return;
+        }
         let error = expect(&restarted, M::POST, &correction_path, &publish_agent(), json!({
             "revision":context["revision"],"sourceRevision":context["sourceRevision"],"targetDigest":context["targetDigest"],
             "changes":{"zh":{"source":format!("Target SHA-256: {}", "f".repeat(64))}}
