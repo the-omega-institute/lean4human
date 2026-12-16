@@ -102,7 +102,8 @@ async fn seed(app: &App, start: usize, rows: usize) {
                     "problemId":format!("L4H-20261211-145831-{i:06X}-DistinctArticle"),
                     "stage":"ready","title":"Question","revision":1,
                     "publicEvidence":{"status":"unproved","version":1_i64},
-                    "tags":[{"category":"source","key":"research-paper"}],
+                    "subjects":[],
+                    "tags":[{"category":"source","key":"research-paper","en":"Research paper","zh":"研究论文"}],
                     "references":[{"role":"open-as-of","citation":format!("{label} {i}"),
                         "url":format!("https://doi.org/10.1234/distinct{i}")}]
                 };
@@ -384,6 +385,11 @@ async fn directory_cost_and_visibility() {
             break;
         }
         seed(&app, ids.len(), rows).await;
+        if ids.is_empty() {
+            // Exercise background readers before measuring directory requests.
+            crate::problems::refresh_taxonomy(&app).await.unwrap();
+            crate::votes::build_shared(&app, None).await.unwrap();
+        }
         ids.extend((ids.len()..rows).map(work_id));
         ids.sort_unstable();
         let mut search: Vec<_> = (0..rows).step_by(10).map(work_id).collect();
@@ -1003,7 +1009,8 @@ async fn unfiltered_works_page_keeps_only_selected_keys_and_current_visibility()
             "problemId":format!("L4H-20261211-145831-{i:04X}-SharedArticle"),
             "stage":"ready","title":"Question","revision":1,
             "publicEvidence":{"status":"unproved","version":1_i64},
-            "tags":[{"category":"source","key":"research-paper"}],
+            "subjects":[],
+            "tags":[{"category":"source","key":"research-paper","en":"Research paper","zh":"研究论文"}],
             "references":[
                 {"role":"open-as-of","citation":"WorkFixture provisional"},
                 {"role":"open-as-of","citation":"WorkFixture later","url":"https://doi.org/10.1234/common","locator":"B"},
@@ -1014,6 +1021,8 @@ async fn unfiltered_works_page_keeps_only_selected_keys_and_current_visibility()
         docs.push(row);
     }
     problems.insert_many(docs).await.unwrap();
+    crate::problems::refresh_taxonomy(&app).await.unwrap();
+    crate::votes::build_shared(&app, None).await.unwrap();
     let anon = HeaderMap::new();
     let mut path = format!("{WORKS}?locale=en");
     let common = crate::auth::sha256("doi:10.1234/common");
