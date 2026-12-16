@@ -64,20 +64,16 @@ impl Storage {
             .header("X-API-Key", self.key.clone())
     }
 
-    // verus-boundary 80069035ecbdfb7da5b0924abae18d9a8db702eb018816d3c695544d8d36caf7 Reads one scoped listing for upload limits using the existing object read permission.
+    // verus-boundary 51621e2b540cd22488c57d346b30eeacbdc19b8d411ff6c0254873d7c3776878 Reads one scoped listing for upload limits using the existing object read permission.
     pub(super) async fn file_limit(&self, http: &reqwest::Client) -> Result<u64> {
-        let data = self
+        let reply = self
             .call(http, Method::GET, "objects")
             .query(&[("limit", "1"), ("prefix", "papers/")])
             .timeout(Duration::from_secs(5))
             .send()
             .await
-            .and_then(reqwest::Response::error_for_status)
-            .map_err(|_| UNAVAILABLE)?
-            .json::<Value>()
-            .await
             .map_err(|_| UNAVAILABLE)?;
-        listing_limit(&data)
+        listing_limit(reply).await
     }
 
     // verus-boundary 114cf6e21467718e22a68f357d70c4e52a4a5a86cdc949c4adf8f724b8fe6721 Reconciles the signed upload with the bound storage URL and reports usage.
@@ -195,12 +191,29 @@ impl Storage {
     }
 }
 
-// verus-boundary bea025a74d0d27120a83a4e84d13e849009b2bf8ac0a68d0b7b489cc08d95447 Decodes the effective limit from the scoped listing and rejects disabled storage or a missing field.
-fn listing_limit(data: &Value) -> Result<u64> {
-    data["max_object_bytes"]
-        .as_u64()
-        .filter(|n| *n > 0)
-        .ok_or(UNAVAILABLE)
+// verus-boundary 282a95cdb4c55a66a678b34f0739d6f6cda4af36483751313623c756dc5f6c80 Decodes the effective limit from the scoped listing and rejects disabled storage or a missing field.
+async fn listing_limit(mut reply: reqwest::Response) -> Result<u64> {
+    #[derive(serde::Deserialize)]
+    struct Listing {
+        max_object_bytes: std::num::NonZeroU64,
+        objects: Vec<serde::de::IgnoredAny>,
+    }
+    if reply.status() != StatusCode::OK {
+        return Err(UNAVAILABLE);
+    }
+    // Only a single listing entry was requested. Bound the response before decoding it.
+    let mut bytes = Vec::new();
+    while let Some(chunk) = reply.chunk().await.map_err(|_| UNAVAILABLE)? {
+        if bytes.len() + chunk.len() > 64 * 1024 {
+            return Err(UNAVAILABLE);
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    let listing: Listing = serde_json::from_slice(&bytes).map_err(|_| UNAVAILABLE)?;
+    if listing.objects.len() > 1 {
+        return Err(UNAVAILABLE);
+    }
+    Ok(listing.max_object_bytes.get())
 }
 
 // verus-boundary ed330213c729c79a7e96e855ab1890db66a4ccd827dfc0965981fd90856e82d3 Decodes the exact bound URL and checks remote metadata with pdf_object.
@@ -244,28 +257,54 @@ mod tests {
         ])
     }
 
-    #[test]
-    fn upload_limit_tracks_the_effective_grant_and_fails_closed() {
+    #[tokio::test]
+    async fn upload_limit_tracks_the_effective_grant_and_fails_closed() {
+        let reply = |code: u16, raw: String| -> reqwest::Response {
+            axum::http::Response::builder()
+                .status(code)
+                .body(raw)
+                .unwrap()
+                .into()
+        };
         for n in [1_u64, 100_000_000, 217_000_000, 1 << 30, 5 << 30] {
-            assert_eq!(
-                listing_limit(&json!({"objects":[],"max_object_bytes":n})).unwrap(),
-                n
-            );
+            let data = json!({"objects":[],"max_object_bytes":n}).to_string();
+            assert_eq!(listing_limit(reply(200, data)).await.unwrap(), n);
         }
-        for bad in [
-            json!({}),
-            json!({"max_bytes":1073741824}),
-            json!({"max_object_bytes":null}),
-            json!({"max_object_bytes":0}),
-            json!({"max_object_bytes":-1}),
-            json!({"max_object_bytes":"1073741824"}),
-            json!({"max_object_bytes":1.5}),
-        ] {
+        for code in [201, 204, 206, 302, 403, 429, 503] {
+            let data = json!({"objects":[],"max_object_bytes":217_000_000}).to_string();
             assert_eq!(
-                listing_limit(&bad).unwrap_err().0,
+                listing_limit(reply(code, data)).await.unwrap_err().0,
                 StatusCode::SERVICE_UNAVAILABLE
             );
         }
+        for raw in [
+            r#"{"objects":[],"max_object_bytes":0,"max_object_bytes":217000000}"#,
+            r#"{"objects":[],"max_object_bytes":217000000,"max_object_bytes":0}"#,
+            r#"{"objects":[]}"#,
+            r#"{"max_object_bytes":1}"#,
+            r#"{"objects":[{},{}],"max_object_bytes":1}"#,
+        ] {
+            assert_eq!(
+                listing_limit(reply(200, raw.into())).await.unwrap_err().0,
+                StatusCode::SERVICE_UNAVAILABLE
+            );
+        }
+        for bad in [
+            json!(null),
+            json!(0),
+            json!(-1),
+            json!("1073741824"),
+            json!(1.5),
+        ] {
+            let data = json!({"objects":[],"max_object_bytes":bad}).to_string();
+            assert_eq!(
+                listing_limit(reply(200, data)).await.unwrap_err().0,
+                StatusCode::SERVICE_UNAVAILABLE
+            );
+        }
+        let large =
+            json!({"objects":[],"max_object_bytes":42,"data":"x".repeat(65536)}).to_string();
+        assert!(listing_limit(reply(200, large)).await.is_err());
     }
 
     #[test]
