@@ -30,6 +30,8 @@
   box-shadow: 0 0 10px color-mix(in srgb, var(--accent) 55%, transparent);
 }
 .main-nav a:hover { color: var(--text-accent); }
+.home-nav a { white-space: nowrap; }
+.home-nav a[target="_blank"] { gap: 3px; grid-column: 1 / -1; }
 .portal-tools { margin-inline-start: auto; gap: clamp(8px, 1.3vw, 18px); }
 .header-menu { position: relative; min-width: 0; color: var(--fg); }
 .header-menu-trigger {
@@ -118,6 +120,16 @@
   .language-name, .menu-chevron { display: none; }
   .language-selector .header-menu-trigger { min-width: 44px; gap: 3px; padding-inline: 4px; }
 }
+@media (64rem < width <= 80rem) {
+  :root:where(:lang(en):has(.home-nav)) { scroll-padding-block-start: 100px; }
+  .home-nav:lang(en) { order: 1; width: 100%; min-height: 40px; border-top: 1px solid var(--line); }
+  .topbar-inner:lang(en):has(.home-nav) :is(.portal-brand, .portal-tools) { min-height: 44px; }
+}
+@media (max-width: 48rem) {
+  .home-nav { flex-wrap: wrap; row-gap: 0; justify-content: space-around; }
+  .home-nav a { min-height: 36px; }
+  :root:where(:has(.home-nav)) { scroll-padding-block-start: 144px; }
+}
 @media (pointer: coarse) {
   .portal-brand, .main-nav a, .header-menu-trigger, .header-menu-panel :is(a, button) { min-height: 44px; }
   .main-nav a, .header-menu-trigger { min-width: 44px; justify-content: center; }
@@ -127,10 +139,11 @@
   :lang(en) .main-nav { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0; }
   :lang(en) .main-nav a { justify-content: center; min-height: 32px; font-size: .8125rem; }
   :root:lang(en) { scroll-padding-block-start: 120px; }
+  :root:lang(en):where(:has(.home-nav)) { scroll-padding-block-start: 156px; }
 }
 /* Landscape phones: a pinned bar would take a third of the screen. */
 @media (max-height: 30rem) {
   .topbar { position: relative; }
-  :root { scroll-padding-block-start: 0; }
+  :root:lang(en), :root { scroll-padding-block-start: 0; }
 }
 @media (prefers-reduced-motion: reduce) { .menu-chevron { transition: none; } }
