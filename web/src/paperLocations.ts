@@ -37,6 +37,10 @@ export const fileReceipt = z.object({
   uploadId: key, requestId: z.uuid(), revision: integer, status: z.enum(['pending','transferring','ready','withdrawn']),
   sha256: z.string(), pdf: file.nullish(),
 })
+// A repeated PUT lets the API verify an interrupted transfer against storage.
+export function needsPdfBytes(status: z.infer<typeof fileReceipt>['status']) {
+  return status === 'pending' || status === 'transferring'
+}
 export const reading = z.object({
   locationRevision: integer, pdf: file.nullish(),
   locations: z.array(position.extend({problemId: z.string(), pointKey: key.nullish(), locator: z.string()})),

@@ -76,30 +76,28 @@ impl Storage {
         listing_limit(reply).await
     }
 
-    // verus-boundary 114cf6e21467718e22a68f357d70c4e52a4a5a86cdc949c4adf8f724b8fe6721 Reconciles the signed upload with the bound storage URL and reports usage.
+    // verus-boundary 263286448d74a56fa643bba77fdb467958096b7e28faac703777c6d7077850e7 Reconciles the signed upload with the bound storage URL and reports usage.
     pub(super) async fn write(
         &self,
         http: &reqwest::Client,
         sha: &str,
         bytes: Bytes,
-        first: bool,
+        pending: Option<(&Collection<Document>, Document)>,
         ownership: &Collection<Document>,
     ) -> Result<()> {
         let path = format!("papers/{sha}.pdf");
         let size = bytes.len();
         let checksum = STANDARD.encode(Md5::digest(&bytes));
         let mut created = false;
-        if first {
+        if let Some((receipts, mut filter)) = pending {
             let reply=self.call(http,Method::POST,"uploads").json(&json!({"files":[{
                 "path":path,"content_type":"application/pdf","size":size,"md5":checksum,"cache_control":"public, max-age=60"
             }]})).send().await.map_err(|_|UNAVAILABLE)?;
             if reply.status() != StatusCode::CONFLICT {
-                let data = reply
-                    .error_for_status()
-                    .map_err(|_| UNAVAILABLE)?
-                    .json::<Value>()
-                    .await
-                    .map_err(|_| UNAVAILABLE)?;
+                if reply.status() != StatusCode::OK {
+                    return Err(UNAVAILABLE);
+                }
+                let data = reply.json::<Value>().await.map_err(|_| UNAVAILABLE)?;
                 let link = &data["uploads"][0];
                 if link["path"] != path || link["method"] != "PUT" {
                     return Err(UNAVAILABLE);
@@ -112,13 +110,18 @@ impl Storage {
                 for (name, value) in link["headers"].as_object().ok_or(UNAVAILABLE)? {
                     put = put.header(name, value.as_str().ok_or(UNAVAILABLE)?);
                 }
-                let put = put
-                    .body(bytes.clone())
-                    .send()
-                    .await
-                    .map_err(|_| UNAVAILABLE)?;
-                if put.status() != StatusCode::PRECONDITION_FAILED {
-                    put.error_for_status().map_err(|_| UNAVAILABLE)?;
+                // Keep the receipt pending until a complete request exists. A
+                // retry after this compare-and-set can only verify stored bytes.
+                let request = put.body(bytes.clone()).build().map_err(|_| UNAVAILABLE)?;
+                filter.insert("status", "pending");
+                let claimed = receipts
+                    .update_one(filter, doc! {"$set":{"status":"transferring"}})
+                    .await?;
+                if claimed.matched_count != 1 {
+                    return Err(MISSING);
+                }
+                let put = http.execute(request).await.map_err(|_| UNAVAILABLE)?;
+                if created_by_put(put.status())? {
                     // Persist ownership before the object list or usage report
                     // can fail. A recovered upload can then be withdrawn.
                     ownership
@@ -133,16 +136,16 @@ impl Storage {
         }
         // Retrying a transfer never issues a second PUT. Only a matching
         // object can finish a previously interrupted receipt.
-        let objects = self
+        let listing = self
             .call(http, Method::GET, "objects")
             .query(&[("prefix", &path)])
             .send()
             .await
-            .and_then(reqwest::Response::error_for_status)
-            .map_err(|_| UNAVAILABLE)?
-            .json::<Value>()
-            .await
             .map_err(|_| UNAVAILABLE)?;
+        if listing.status() != StatusCode::OK {
+            return Err(UNAVAILABLE);
+        }
+        let objects = listing.json::<Value>().await.map_err(|_| UNAVAILABLE)?;
         let url = confirmed_url(&objects, &self.base_url, &path, size, &checksum)?;
         // A catalog object belongs to its existing publisher. Check its actual
         // content before sharing it and never claim ownership after a conflict.
@@ -152,8 +155,10 @@ impl Storage {
                 .timeout(Duration::from_secs(90))
                 .send()
                 .await
-                .and_then(reqwest::Response::error_for_status)
                 .map_err(|_| UNAVAILABLE)?;
+            if remote.status() != StatusCode::OK {
+                return Err(UNAVAILABLE);
+            }
             let mut offset = 0;
             while let Some(chunk) = remote.chunk().await.map_err(|_| UNAVAILABLE)? {
                 let end = offset + chunk.len();
@@ -166,13 +171,13 @@ impl Storage {
                 return Err(CONFLICT);
             }
         }
-        self.call(http, Method::POST, "uploads/complete")
+        let completion = self
+            .call(http, Method::POST, "uploads/complete")
             .json(&json!({}))
             .send()
             .await
-            .and_then(reqwest::Response::error_for_status)
             .map_err(|_| UNAVAILABLE)?;
-        Ok(())
+        confirm_completion(completion.status())
     }
 
     // verus-boundary 34d5628290a6a3da2b663fd6366e3ae8af0e436b355d1bd7b0b1dcc64aadf6bf Calls the object deletion API and maps its HTTP status to a retryable result.
@@ -270,11 +275,42 @@ fn confirmed_url(data: &Value, base: &str, path: &str, size: usize, md5: &str) -
         .ok_or(UNAVAILABLE)
 }
 
+// verus-boundary d6692c49f68b1dd27f4ffa937d572643ad1544393156d6759da5451ae9c1e7df Classifies the HTTP response before recording storage ownership.
+fn created_by_put(status: StatusCode) -> Result<bool> {
+    match status {
+        StatusCode::PRECONDITION_FAILED => Ok(false),
+        StatusCode::OK | StatusCode::CREATED | StatusCode::NO_CONTENT => Ok(true),
+        _ => Err(UNAVAILABLE),
+    }
+}
+
+// verus-boundary 84980382d56a4d6970a51ad29edd8c9dfc6ba402de90dfbd77dab991e2db4720 Checks the completion endpoint's acknowledgement before publishing a receipt.
+fn confirm_completion(status: StatusCode) -> Result<()> {
+    if status != StatusCode::ACCEPTED {
+        return Err(UNAVAILABLE);
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     const SITE: &str = "11111111-1111-4111-8111-111111111111";
     const FILES: &str = "22222222-2222-4222-8222-222222222222";
+
+    #[test]
+    fn redirects_cannot_claim_an_object_or_confirm_a_transfer() {
+        for status in [301, 302, 303, 307, 308, 401, 500] {
+            let code = StatusCode::from_u16(status).unwrap();
+            assert!(created_by_put(code).is_err());
+            assert!(confirm_completion(code).is_err());
+        }
+        assert!(!created_by_put(StatusCode::PRECONDITION_FAILED).unwrap());
+        assert!(created_by_put(StatusCode::OK).unwrap());
+        assert!(created_by_put(StatusCode::ACCEPTED).is_err());
+        assert!(confirm_completion(StatusCode::OK).is_err());
+        assert!(confirm_completion(StatusCode::ACCEPTED).is_ok());
+    }
 
     fn settings(site: &str, files: &str) -> Settings {
         Settings::from([

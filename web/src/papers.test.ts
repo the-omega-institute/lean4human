@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { paperHref, paperReturnHref, parsePaperRoute, treePath, workStatusHref, type PaperDirectoryRoute } from './paperRoutes.ts'
 import { watchPaperRefresh } from './usePaperRefresh.ts'
-import { archiveReading, catalogUrl } from './paperLocations.ts'
+import { archiveReading, catalogUrl, needsPdfBytes } from './paperLocations.ts'
 import { discoveryUrl, changeFilter, discoveredWorks, referenceText, updateUrl, followFilter, panelRoute, discoveryError } from './paperDiscoveryModel.ts'
 
 test('an unavailable text index is distinct from an invalid query or an empty page', () => {
@@ -730,4 +730,12 @@ test('unresolved points keep source numbers, labels and evidence even with no ob
     { number: 4, label: 'A', reason: 'missing scope' },
   ])
   assert.deepEqual(unresolvedPoints([]), [])
+})
+
+
+test('recovery resends verified bytes for interrupted transfers only while active', () => {
+  assert.equal(needsPdfBytes('pending'), true)
+  assert.equal(needsPdfBytes('transferring'), true)
+  assert.equal(needsPdfBytes('ready'), false)
+  assert.equal(needsPdfBytes('withdrawn'), false)
 })

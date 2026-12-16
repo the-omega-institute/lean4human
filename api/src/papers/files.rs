@@ -4,7 +4,7 @@ use super::community::text_field;
 use super::*;
 use crate::publication_policy::paper_tree as policy;
 use axum::{
-    body::{to_bytes, Body, Bytes},
+    body::{Body, Bytes},
     routing::{get, post, put},
 };
 use futures_util::io::{AsyncReadExt, AsyncWriteExt};
@@ -339,10 +339,31 @@ fn inspect(bytes: &[u8], size: i64, sha: &str) -> Result<i64> {
     Ok(count as i64)
 }
 
+// verus-boundary f98484f9b3ea36fa54fc9ea7840351ec8e88f27613ef7898217cb7d93af8b82c Reads the request stream up to its receipt size and distinguishes transport interruption from excess bytes.
+async fn read_upload(body: Body, size: usize) -> Result<Bytes> {
+    use futures_util::StreamExt;
+    let mut stream = body.into_data_stream();
+    let mut bytes = Vec::new();
+    while let Some(chunk) = stream.next().await {
+        let part = chunk.map_err(|_| UNAVAILABLE)?;
+        if part.len() > size - bytes.len() {
+            return Err(TOO_BIG);
+        }
+        if bytes.is_empty() && !part.is_empty() {
+            bytes.try_reserve_exact(size).map_err(|_| UNAVAILABLE)?;
+        }
+        bytes.extend_from_slice(&part);
+    }
+    if bytes.len() != size {
+        return Err(INVALID);
+    }
+    Ok(Bytes::from(bytes))
+}
+
 #[utoipa::path(put,path="/api/paper-files/{upload}",operation_id="uploadPaperPdf",
     params(("upload"=String,Path)),request_body(content=String,content_type="application/pdf"),security(("BrowserSession"=[])),
     responses((status=200,description="Author's verified PDF receipt."),(status=400,description="Unreadable PDF."),(status=413,description="PDF exceeds the object storage limit.")))]
-// verus-boundary 3df65b21a22edfca84416d8717069bc186e9d687ed0028eb1e5194290f2e61ba Accepts bounded browser bytes, runs the PDF parser and reconciles the conditional storage update with current authorization.
+// verus-boundary eaf2d3c1321e0236b797abe3f33731938873f56b4ae3cab773a927f8f979b817 Accepts bounded browser bytes, runs the PDF parser and reconciles the conditional storage update with current authorization.
 pub(crate) async fn send_bytes(
     State(a): State<App>,
     h: HeaderMap,
@@ -379,7 +400,7 @@ pub(crate) async fn send_bytes(
         .map_err(|_| UNAVAILABLE)?;
     enforce_limit(&a, size as u64).await?;
     // Limit the transfer to the approved receipt even if the configured cap is larger.
-    let bytes = to_bytes(body, size as usize).await.map_err(|_| TOO_BIG)?;
+    let bytes = read_upload(body, size as usize).await?;
     let raw = bytes.clone();
     let expected = sha.clone();
     // A cancelled request must not free parser capacity while the blocking task still runs.
@@ -451,7 +472,7 @@ async fn release(a: &App, lease: Document) -> Result<()> {
     Ok(())
 }
 
-// verus-boundary 2479ad24c8c57de3ad32e1c4bc986f1efd2a0cacfd3730908156334c492437cf Writes one new object or reuses existing bytes and then binds the independent edition receipt.
+// verus-boundary 3a1d3fd64c4df59396abac441462111e1be36f6e3262bc616044faadb7617265 Writes one new object or reuses existing bytes and then binds the independent edition receipt.
 async fn activate(
     a: &App,
     c: &Collection<Document>,
@@ -470,14 +491,14 @@ async fn activate(
     // Reuse a published reference without signing a second PUT.
     if c.find_one(doc! {"url":url,"active":true}).await?.is_none() {
         if let Some(storage) = &a.paper_files.cdn {
-            let mut pending = filter.clone();
-            pending.insert("status", "pending");
-            let first = c
-                .update_one(pending, doc! {"$set":{"status":"transferring"}})
-                .await?
-                .matched_count
-                == 1;
-            storage.write(&a.http, sha, bytes, first, &objects).await?;
+            let pending = match text_field(&row, "status")? {
+                "pending" => Some((c, filter.clone())),
+                "transferring" => None,
+                _ => return Err(DATA),
+            };
+            storage
+                .write(&a.http, sha, bytes, pending, &objects)
+                .await?;
         } else {
             let bucket = a.store.db.gridfs_bucket(None);
             if bucket.find_one(doc! {"_id":sha}).await?.is_none() {
@@ -643,6 +664,30 @@ pub(in crate::papers) async fn revoke(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn only_excess_bytes_are_too_large() {
+        let interrupted = Body::from_stream(futures_util::stream::iter([
+            Ok(Bytes::from_static(b"ab")),
+            Err(std::io::Error::from(std::io::ErrorKind::Interrupted)),
+        ]));
+        assert_eq!(
+            read_upload(interrupted, 3).await.unwrap_err().0,
+            UNAVAILABLE.0
+        );
+        assert_eq!(
+            read_upload(Body::from("ab"), 3).await.unwrap_err().0,
+            INVALID.0
+        );
+        assert_eq!(
+            read_upload(Body::from("abcd"), 3).await.unwrap_err().0,
+            TOO_BIG.0
+        );
+        assert_eq!(
+            read_upload(Body::from("abc"), 3).await.unwrap().as_ref(),
+            b"abc"
+        );
+    }
 
     #[test]
     fn upload_policy_rejects_oversize_or_unauthorized_files() {
@@ -951,7 +996,7 @@ mod tests {
         assert_eq!(result, ready);
         let read = || download(State(a.clone()), Path(sha.clone()));
         assert_eq!(
-            to_bytes(
+            axum::body::to_bytes(
                 read().await.unwrap().into_body(),
                 LOCAL_PREVIEW_LIMIT as usize
             )

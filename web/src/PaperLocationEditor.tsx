@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Highlighter, Plus, Save, Trash2, Upload } from 'lucide-react'
 import { base, pdfDigest, pendingRequest, readChapter, rememberRequest, type Point, type Snapshot } from './paperTree'
 import { paperRequest } from './papers'
-import { byteRange, excerpt, fileReceipt, locationReceipt, privateLocations, type LocationData, type Rect } from './paperLocations'
+import { byteRange, excerpt, fileReceipt, needsPdfBytes, locationReceipt, privateLocations, type LocationData, type Rect } from './paperLocations'
 import { PaperPdf } from './PaperPdf'
 import './paperReading.css'
 
@@ -162,7 +162,7 @@ export function PaperLocationEditor({node, head, text, rows, subject, copy, onDi
       let receipt = check(await (upload ? lookup().catch(e => { if (e.status === 404) return start(); throw e }) : start()))
       submitted = true
       setPendingFile(receipt.uploadId)
-      if (receipt.status === 'pending') {
+      if (needsPdfBytes(receipt.status)) {
         receipt = check(await paperRequest('/api/paper-files/' + receipt.uploadId,subject,{method:'PUT',body:file}))
       }
       if (receipt.status === 'withdrawn') {
