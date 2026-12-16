@@ -175,8 +175,8 @@ struct ClaimOptions {
     trees: bool,
 }
 
-#[utoipa::path(post,path="/api/v1/papers/review-task",operation_id="claimIndependentPaperReview",params(("trees"=Option<bool>,Query,description="Set true to also review frozen Paper tree nodes. Check the node, its direct children and every point. A tree report must include the assigned reviewDigest.")),security(("NyxIDProxy"=[])),responses((status=200,description="Return the caller's active assignment or assign this caller a random eligible round for two hours. A null paper means no eligible round was available.")))]
-// verus-boundary 6ac5835489b120aabf3f3227e2f55e2735727fd67b6910ed0e10e49da958aa48 Authenticates a reader and forwards tree_access to the existing assignment actor.
+#[utoipa::path(post,path="/api/v1/papers/review-task",operation_id="claimIndependentPaperReview",params(("trees"=Option<bool>,Query,description="Set true to also review frozen Paper tree nodes. Check the node, its direct children and every point. A tree report must include the assigned reviewDigest.")),security(("NyxIDProxy"=[])),responses((status=200,description="Return the caller's active assignment or assign a random eligible round for up to two hours. expiresAt is the latest deadline. A phase change can revoke a ticket earlier. Save paper.id and assignmentId for readMyPaperReview. A null paper means no eligible round was available.")))]
+// verus-boundary 1ab462f8f77e44f5ea7bb33e38b7473771807476994b1b4490c418dc04f218cf Authenticates a reader and forwards tree_access to the existing assignment actor.
 async fn claim(
     State(a): State<App>,
     h: HeaderMap,
@@ -318,7 +318,7 @@ fn review_findings(
 }
 
 #[utoipa::path(post,path="/api/v1/papers/reviews",operation_id="reviewPaperInventory",request_body=PaperReport,security(("NyxIDProxy"=[])),responses((status=200,description="Assigned report recorded. Answer every assigned pending finding by ID on findings-v1 rounds. Earlier rounds use objectionResponse."),(status=409,description="Expired, changed or unassigned round")))]
-// verus-boundary c51bd630b5ad02492cbc843808d46f2b19a860e316da94c66aab6c8a416ad43f Authenticates a signed review, applies the verified ballot history, eligibility, budget and decision rules and atomically writes the result to MongoDB.
+// verus-boundary 707ca0f7d506236e3210c22c4bb7372f95b66a123d339ef8bdf770130cd8459a Authenticates a signed review, applies the verified ballot history, eligibility, budget and decision rules and atomically writes the result to MongoDB.
 async fn review(
     State(a): State<App>,
     h: HeaderMap,
@@ -604,18 +604,39 @@ async fn review(
             PaperDecision::Continue => {}
         }
         let electing = set.get_str("decisionWork").ok() == Some("select");
-        let retired = if electing || set.contains_key("status") {
+        let closes = electing || set.contains_key("status");
+        let retired = if closes {
             cancellable_tickets(now)
         } else {
             doc! {"id":&report.assignment_id}
         };
         let saved_status = set.get_str("status").unwrap_or(state).to_owned();
         let mut receipts = doc! {"votes":&vote};
+        // reviewRevision guards this exact set of tickets, including concurrent claims.
+        let mut revoked = Vec::new();
+        for ticket in tickets {
+            let id = text_field(ticket, "id")?;
+            let deadline = ticket.get_datetime("expiresAt").map_err(|_| DATA)?;
+            if publication_policy::assignment::revoked_by_report(
+                closes,
+                id == report.assignment_id,
+                deadline.timestamp_millis(),
+                now.timestamp_millis(),
+            ) {
+                revoked.push(doc! {
+                    "id":id,"account":text_field(ticket,"account")?,"endedAt":now,
+                    "reason":if electing { "decision_pending" } else { &saved_status },
+                });
+            }
+        }
+        if !revoked.is_empty() {
+            receipts.insert("reviewRevocations", doc! {"$each":revoked});
+        }
         receipts.insert(
             "dispatchEvents",
             crate::live::history::push(doc! {
                 "kind":"reports","id":&report.assignment_id,"account":&key,"at":now,
-                "close":electing || set.contains_key("status")
+                "close":closes
             }),
         );
         if saved_status != state {

@@ -218,11 +218,11 @@ pub(crate) async fn upgrade(
 }
 
 impl Binding {
-    // verus-boundary 7188982759c00325476b29c88fb5d008bc8981ba464a75fdee15d137e13ec462 Read the active Redis generation, distinguishing missing evidence from a verified takeover.
+    // verus-boundary c89455bc7368d692caba05f52508078c4658cead0eb7948a7f666a367bb4ba46 Read the active Redis generation, distinguishing missing evidence from a verified takeover.
     pub(crate) async fn valid(&self) -> Option<bool> {
         let key = self.redis.dispatch_key("active", &self.route);
         self.redis
-            .execute::<Option<String>>(redis::cmd("GET").arg(key))
+            .execute_as::<Option<String>>("session", redis::cmd("GET").arg(key))
             .await
             .ok()
             .flatten()

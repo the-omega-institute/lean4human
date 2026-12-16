@@ -18,6 +18,8 @@ pub(super) struct Limits {
     in_flight: Arc<Semaphore>,
     admission: crate::telemetry::Admission,
     research_waiters: Semaphore,
+    page_requests: Semaphore,
+    page_reads: Semaphore,
     epoch: Instant,
     catalog: Mutex<(u64, u32)>,
     votes: Mutex<(u64, u32)>,
@@ -25,7 +27,7 @@ pub(super) struct Limits {
 }
 
 impl Limits {
-    // verus-boundary 16b8173925f95c413fa2de01a932a5a439430a463718ce8af24d9f0076affea3 Allocates the process-local handler and waiter semaphores, clock and route counters when the Axum router is created.
+    // verus-boundary 4e24259fb6382207c872a4815ff8b07299c94e0861fa918e43ba4052d2d48462 Allocates process-local handler, waiter and page_read_slots semaphores, clock and route counters for Axum.
     pub(super) fn new(public_problems: Arc<crate::problems::PublicProblems>) -> Self {
         const CAPACITY: usize = 32;
         let in_flight = Arc::new(Semaphore::new(CAPACITY));
@@ -38,6 +40,8 @@ impl Limits {
             public_problems,
             in_flight,
             admission,
+            page_requests: Semaphore::new(CAPACITY),
+            page_reads: Semaphore::new(runtime_policy::page_read_slots(CAPACITY)),
             // A simultaneous start of 50 watchers can fill 32 handlers.
             research_waiters: Semaphore::new(18),
             epoch: Instant::now(),
@@ -62,7 +66,7 @@ impl Limits {
     }
 }
 
-// verus-boundary 095ada7f1a958af508598f2a77c38ba3e3018341d579d436ac5215607bcecffe Acquires Tokio permits using research_wait_seconds and runs the Axum handler within the original origin_deadline_seconds budget.
+// verus-boundary 937f60deec8c5a5d3565213bfd551d86b32eaada77fa749131143824b95374e6 Acquires Tokio permits using page_wait_seconds and research_wait_seconds and runs the Axum handler within the original origin_deadline_seconds budget.
 pub(super) async fn admit(State(limits): State<Arc<Limits>>, req: Request, next: Next) -> Response {
     let route = req
         .extensions()
@@ -102,6 +106,28 @@ pub(super) async fn admit(State(limits): State<Arc<Limits>>, req: Request, next:
         limits.admission.rejected.add(1, &[]);
         ApiError(StatusCode::SERVICE_UNAVAILABLE, "origin_busy").into_response()
     };
+    // Waiting for a list read must not consume a handler needed by unrelated
+    // requests. Both permits are released on cancellation or early return.
+    let wait = runtime_policy::page_wait_seconds(
+        matches!(*req.method(), Method::GET | Method::HEAD),
+        route == "/api/v1/problems",
+    );
+    let _page = if wait > 0 {
+        let Ok(request) = limits.page_requests.try_acquire() else {
+            return busy();
+        };
+        let Ok(Ok(read)) = tokio::time::timeout_at(
+            started + Duration::from_secs(wait),
+            limits.page_reads.acquire(),
+        )
+        .await
+        else {
+            return busy();
+        };
+        Some((request, read))
+    } else {
+        None
+    };
     let _slot = match limits.in_flight.try_acquire() {
         Ok(slot) => slot,
         Err(_) => {
@@ -127,6 +153,7 @@ pub(super) async fn admit(State(limits): State<Arc<Limits>>, req: Request, next:
             slot
         }
     };
+    let _handler = limits.admission.admitted();
     let deadline = runtime_policy::origin_deadline_seconds(
         matches!(*req.method(), Method::GET | Method::HEAD),
         route == "/api/v1/admin/backups/catalog",
@@ -165,6 +192,86 @@ mod tests {
     async fn call(router: &Router, path: &str) -> Response {
         let request = HttpRequest::get(path).body(Body::empty()).unwrap();
         router.clone().oneshot(request).await.unwrap()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn slow_problem_pages_leave_capacity_for_other_reads_and_recover() {
+        const PAGE: &str = "/api/v1/problems";
+        let limits = Arc::new(Limits::new(Default::default()));
+        let router = Router::new()
+            .route(
+                PAGE,
+                get(|| async { tokio::time::sleep(Duration::from_millis(500)).await }),
+            )
+            .route("/api/app", get(|| async {}))
+            .route(
+                "/other",
+                get(|| async { std::future::pending::<()>().await }),
+            )
+            .route("/api/v1/problems/tags", get(|| async {}))
+            .route("/api/auth/nyxid/session", get(|| async {}))
+            .route("/api/healthz", get(|| async {}))
+            .layer(axum::middleware::from_fn_with_state(limits.clone(), admit));
+        let mut pending = Vec::new();
+        for _ in 0..32 {
+            let mut page = Box::pin(call(&router, PAGE));
+            assert!(futures_util::poll!(&mut page).is_pending());
+            pending.push(page);
+        }
+        let started = Instant::now();
+        assert_eq!(
+            call(&router, PAGE).await.status(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        for path in [
+            "/api/app",
+            "/api/v1/problems/tags",
+            "/api/auth/nyxid/session",
+            "/api/healthz",
+        ] {
+            assert_eq!(call(&router, path).await.status(), StatusCode::OK, "{path}");
+        }
+        assert_eq!(started.elapsed(), Duration::ZERO);
+        assert_eq!(limits.in_flight.available_permits(), 1);
+        let mut other = Box::pin(call(&router, "/other"));
+        assert!(futures_util::poll!(&mut other).is_pending());
+        assert_eq!(limits.in_flight.available_permits(), 0);
+        assert_eq!(
+            call(&router, "/api/app").await.status(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        assert_eq!(call(&router, "/api/healthz").await.status(), StatusCode::OK);
+        drop(other);
+        assert_eq!(call(&router, "/api/app").await.status(), StatusCode::OK);
+        let completed = futures_util::future::join_all(pending).await;
+        assert!(completed.iter().all(|v| v.status() == StatusCode::OK));
+        assert_eq!(started.elapsed(), Duration::from_secs(1));
+        assert_eq!(limits.in_flight.available_permits(), 32);
+        assert_eq!(call(&router, PAGE).await.status(), StatusCode::OK);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn page_queue_respects_deadline_cancellation_and_head() {
+        const PAGE: &str = "/api/v1/problems";
+        let limits = Arc::new(Limits::new(Default::default()));
+        let router = Router::new()
+            .route(PAGE, get(|| async {}))
+            .layer(axum::middleware::from_fn_with_state(limits.clone(), admit));
+        let full = limits.page_reads.acquire_many(31).await.unwrap();
+        let mut queued = Box::pin(call(&router, PAGE));
+        assert!(futures_util::poll!(&mut queued).is_pending());
+        assert_eq!(limits.page_requests.available_permits(), 31);
+        drop(queued);
+        assert_eq!(limits.page_requests.available_permits(), 32);
+        let start = Instant::now();
+        let req = HttpRequest::head(PAGE).body(Body::empty()).unwrap();
+        let response = router.clone().oneshot(req).await.unwrap();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(start.elapsed(), Duration::from_secs(2));
+        assert_eq!(limits.page_requests.available_permits(), 32);
+        assert_eq!(limits.in_flight.available_permits(), 32);
+        drop(full);
+        assert_eq!(call(&router, PAGE).await.status(), StatusCode::OK);
     }
 
     #[tokio::test(start_paused = true)]
@@ -217,6 +324,52 @@ mod tests {
             call(&router, "/api/v1/problems/example").await.status(),
             StatusCode::OK
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn paper_works_share_catalog_budget_and_recover_after_saturation() {
+        let limits = Arc::new(Limits::new(Default::default()));
+        let router = Router::new()
+            .route("/api/v1/problems", get(|| async {}))
+            .route("/api/v1/paper-works", get(|| async {}))
+            .route("/api/v1/paper-works/{id}", get(|| async {}))
+            .layer(axum::middleware::from_fn_with_state(limits.clone(), admit));
+        let search = "/api/v1/problems?q=math";
+        let detail = "/api/v1/paper-works/example";
+        let page = "/api/v1/paper-works?cursor=example";
+        for _ in 0..2 {
+            for _ in 0..63 {
+                assert_eq!(call(&router, search).await.status(), StatusCode::OK);
+            }
+            assert_eq!(
+                call(&router, "/api/v1/paper-works?q=math").await.status(),
+                StatusCode::OK
+            );
+            assert_eq!(
+                call(&router, detail).await.status(),
+                StatusCode::TOO_MANY_REQUESTS
+            );
+            assert_eq!(call(&router, page).await.status(), StatusCode::OK);
+
+            let full = limits.in_flight.acquire_many(32).await.unwrap();
+            let limited = call(&router, detail).await;
+            assert_eq!(limited.status(), StatusCode::TOO_MANY_REQUESTS);
+            assert_eq!(limited.headers()[RETRY_AFTER], "1");
+            assert_eq!(
+                call(&router, page).await.status(),
+                StatusCode::SERVICE_UNAVAILABLE
+            );
+            drop(full);
+            assert_eq!(call(&router, page).await.status(), StatusCode::OK);
+            tokio::time::advance(Duration::from_millis(999)).await;
+            assert_eq!(
+                call(&router, search).await.status(),
+                StatusCode::TOO_MANY_REQUESTS
+            );
+            tokio::time::advance(Duration::from_millis(1)).await;
+            assert_eq!(call(&router, detail).await.status(), StatusCode::OK);
+            tokio::time::advance(Duration::from_secs(1)).await;
+        }
     }
 
     #[tokio::test(start_paused = true)]

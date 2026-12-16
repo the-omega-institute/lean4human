@@ -103,11 +103,12 @@ impl<'a> RedisFile<'a> {
         hash.finish()
     }
 
-    // verus-boundary 5998991c07315adc143ec16cf13ec5a0146d55c3e940a66f092b8fe36becf762 Read at most one byte past the envelope bound without modifying its Redis expiry and verify the key-bound digest.
+    // verus-boundary c729ab7a67bd150da889b75605ff2e05405a721bdc148c0cc522726258e5930a Read at most one byte past the envelope bound without modifying its Redis expiry and verify the key-bound digest.
     pub(super) async fn load(&self) -> redis::RedisResult<Option<Vec<u8>>> {
         let bytes: Vec<u8> = self
             .redis
-            .execute(
+            .execute_as(
+                "cache",
                 redis::cmd("GETRANGE")
                     .arg(&self.key)
                     .arg(0)
@@ -130,7 +131,7 @@ impl<'a> RedisFile<'a> {
         self.store(body, false).await;
     }
 
-    // verus-boundary 2ff32f79401ad0f3e79907a035552f78e50aaae81dd8115a58024f73f414c15b Write checked bytes with an expiry, replacing only mutable branch validators.
+    // verus-boundary c8f056d95df6e3f8e5dfa227b7ef86ec3860a34a958734373e5fee1cfc64fa2b Write checked bytes with an expiry, replacing only mutable branch validators.
     pub(super) async fn store(&self, body: &[u8], replace: bool) {
         if body_fits(0, body.len(), MAX_COMPLETED_FILE) {
             let checksum = self.checksum(body);
@@ -142,7 +143,7 @@ impl<'a> RedisFile<'a> {
             }
             let _: redis::RedisResult<Option<String>> = self
                 .redis
-                .execute(command.arg("EX").arg(REDIS_LIFETIME_SECONDS))
+                .execute_as("cache", command.arg("EX").arg(REDIS_LIFETIME_SECONDS))
                 .await;
         }
     }

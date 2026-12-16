@@ -122,10 +122,13 @@ impl From<ApiError> for JsonError {
     }
 }
 impl IntoResponse for ApiError {
-    // verus-boundary c6435aa38a8751ed4e5952e1e7bfa2949a3eb2995db5b6a751fd59c52045902e Serializes JsonError through Axum and attaches the typed 503 to response extensions for telemetry.
+    // verus-boundary e096748dcb22a65f35d96ce621e26546d863475df8baf65b4dc4d6fdcc8a712d Serializes JsonError through Axum and attaches typed 503 and 504 errors to response extensions for telemetry.
     fn into_response(self) -> Response {
         let mut response = JsonError::from(self).into_response();
-        if self.0 == StatusCode::SERVICE_UNAVAILABLE {
+        if matches!(
+            self.0,
+            StatusCode::SERVICE_UNAVAILABLE | StatusCode::GATEWAY_TIMEOUT
+        ) {
             response.extensions_mut().insert(self);
         }
         response
@@ -162,6 +165,7 @@ pub struct Application {
     leaderboard: ActorRef<leaderboard::ContributorBoard>,
     research_board: ActorRef<research_org::Board>,
     research_indexes: tokio::sync::OnceCell<()>,
+    delivery_index: tokio::sync::OnceCell<()>,
     research_affiliation_changes: tokio::sync::broadcast::Sender<String>,
     contributor_profiles: contributors::ContributorProfiles,
     catalog_overview: problems::overview_view::LedgerView,
@@ -187,7 +191,7 @@ pub struct Application {
     actor_network: actor_network::ActorNetwork,
 }
 impl Application {
-    // verus-boundary d6cc5d0a3cc84354844ade585f36d7320f1295dfd19d9839dc89f8dff66dff7b Builds service clients, MongoDB stores, PDF storage and actors using existing organization and configuration checks.
+    // verus-boundary 8add3b812c1170b28452eba91618c7add7022afa09c6fbf679eccb690f3ff243 Builds service clients, MongoDB stores, PDF storage and actors using existing organization and configuration checks.
     async fn new(config: Value, env: &Settings) -> std::result::Result<App, &'static str> {
         let mut config = catalog::AppConfig::parse(config, env).map_err(|_| "app_config")?;
         let agent_service =
@@ -272,7 +276,7 @@ impl Application {
             leaderboard_feed.clone(),
             shared,
         ));
-        Ok(Arc::new(Self {
+        let app = Arc::new(Self {
             config,
             spec,
             problem_provisioner,
@@ -301,6 +305,7 @@ impl Application {
             leaderboard,
             research_board: research_org::Board::spawn(research_org::Source(store.clone())),
             research_indexes: Default::default(),
+            delivery_index: Default::default(),
             research_affiliation_changes: tokio::sync::broadcast::channel(128).0,
             contributor_profiles: contributors::ContributorProfiles::new(store.clone(), 1024),
             catalog_taxonomy: problems::CatalogTaxonomyBoard::spawn(problems::TaxonomySource(
@@ -323,7 +328,18 @@ impl Application {
             live_slots: Arc::new(tokio::sync::Semaphore::new(live::MAX_CONNECTIONS)),
             public_problems,
             problem_votes,
-        }))
+        });
+        // Avoid holding admission slots for database setup on the first
+        // wave. The original request paths retry failed initializations.
+        if shared && app.identity.configured() {
+            if app.identity.prepare_index(&app.store.db).await.is_err() {
+                tracing::warn!(event = "assertion_index_unavailable");
+            }
+            if live::ledger::prepare(&app).await.is_err() {
+                tracing::warn!(event = "delivery_index_unavailable");
+            }
+        }
+        Ok(app)
     }
 }
 // verus-boundary 168b5e420330b067661e6f680f66d3b2bc4c74bf7c4018e6b4273179ee221e1a Wires the portal's Axum routes, response headers, diagnostic middleware and application components into Summer.

@@ -123,6 +123,20 @@ The API stores a thread and its replies in one MongoDB document in `discussionTh
 
 From the `api/` directory run `cargo test --locked`. With local MongoDB and AOF-enabled Redis running, set `TEST_MONGODB_URI=mongodb://127.0.0.1:27018` and `TEST_REDIS_URL=redis://127.0.0.1:26379` for the local ports, then run the database tests as shown in the [API workflow](../.github/workflows/api.yml). It measures the 1,000-problem fixture with exclusive use of the test services and runs the remaining database tests in parallel. CI provisions both services and also reads the public feed through the built API container.
 
+### Local first-offer comparison
+
+From `api/`, use the two loopback settings above with dedicated test services. Avoid crossing UTC midnight so the discovery candidate stays fixed.
+
+```sh
+L4H_DISPATCH_LOAD=1 cargo test --release --locked --features dispatch-load auth::tests::dispatch_load::compare -- --ignored --exact --nocapture
+```
+
+Each instance completes one flow with a separate identity before timing. Set `L4H_DISPATCH_LOAD=cold` to include first-use setup in every sample.
+
+Each sample sends 2,400 simulated identities to three in-process API instances sharing one owner, with at most 600 flows in flight. Every tenth participant reconnects to another instance after acknowledgement. The test alternates serial and eight-way execution at seven rates over three repetitions. Incomplete flows, duplicate delivery IDs and recovery errors fail the test. The separate `two_replicas_share_a_mailbox_and_recover_after_owner_exit` test covers cross-process takeover.
+
+Each JSON line reports one sample. Admission and completion rates start at the plan origin and end at the last admission and batch drain respectively. Client `ms` includes admission lag (`queue`) and time between receiving ready and the first offer (`ready_to_offer`). Server times are microseconds. `lookup` locates the owner, `queue` spans local mailbox submission to execution, `owner` includes the lease and ledger, and `ledger` includes account reads and writes. Database timings include driver waits. `ws_send` measures socket writes including reconnects. Percentiles are not additive.
+
 ## Provisioning a numbered problem repository
 
 The API creates a GitHub App client from `GITHUB_APP_ID`, `GITHUB_APP_INSTALLATION_ID` and the multiline PEM secret `GITHUB_APP_PRIVATE_KEY`. Set all three in the API service or leave the feature unconfigured. The installation must belong to `L4H_GITHUB_ORGANIZATION` (default `lean4human`, staging `lean4human-staging`) and cover all repositories including new ones. The creation token requests Repository creation write, Contents read and Metadata read. Hook setup uses a second token with Webhooks write on the verified repository ID alone. The source must be a public GitHub template. [GitHub template generation](https://docs.github.com/en/rest/repos/repos#create-a-repository-using-a-template) · [Repository webhooks](https://docs.github.com/en/rest/repos/webhooks#create-a-repository-webhook)
@@ -231,13 +245,101 @@ Accepted rounds and confirmed corrections earn paper credit. Three credits raise
 
 ## Telemetry
 
-The API exports OpenTelemetry metrics and traces over OTLP. It reads only the standard environment: `OTEL_EXPORTER_OTLP_ENDPOINT` or a per-signal `OTEL_EXPORTER_OTLP_{METRICS,TRACES}_ENDPOINT`, `OTEL_{METRICS,TRACES}_EXPORTER`, `OTEL_SDK_DISABLED`, `OTEL_SERVICE_NAME`, `OTEL_RESOURCE_ATTRIBUTES`, `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_EXPORTER_OTLP_TIMEOUT`, `OTEL_METRIC_EXPORT_INTERVAL` and the `OTEL_BSP_*` batch limits. The code contains no endpoint, header or token. Transport is HTTP with protobuf. Each signal requires a shared or signal-specific endpoint. Metrics default to OTLP when the metrics exporter list is unset. Traces require an explicit `otlp` entry in `OTEL_TRACES_EXPORTER`, even with a trace-specific endpoint. An unset, empty or `none` trace selector keeps tracing off. Without an endpoint the API behaves exactly as before: no exporter, background thread, span or extra log field. The SDK's default resource keeps the service name and every attribute from `OTEL_RESOURCE_ATTRIBUTES`. Metrics use cumulative temporality.
+The API exports OpenTelemetry metrics and traces over OTLP. Platform settings come from the standard environment variables `OTEL_EXPORTER_OTLP_ENDPOINT` or a per-signal `OTEL_EXPORTER_OTLP_{METRICS,TRACES}_ENDPOINT`, `OTEL_{METRICS,TRACES}_EXPORTER`, `OTEL_SDK_DISABLED`, `OTEL_SERVICE_NAME`, `OTEL_RESOURCE_ATTRIBUTES`, `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_EXPORTER_OTLP_TIMEOUT`, `OTEL_METRIC_EXPORT_INTERVAL` and the `OTEL_BSP_*` batch limits. The code contains no endpoint, header or token. Transport is HTTP with protobuf. Each signal requires a shared or signal-specific endpoint. Metrics default to OTLP when the metrics exporter list is unset. Traces require an explicit `otlp` entry in `OTEL_TRACES_EXPORTER`, even with a trace-specific endpoint. An unset, empty or `none` trace selector keeps tracing off. Without an endpoint the API behaves exactly as before: no exporter, background thread, span or extra log field. The SDK's default resource keeps the service name and every attribute from `OTEL_RESOURCE_ATTRIBUTES`. Metrics use cumulative temporality.
+
+### Optional tuning in Chrono-CD
+
+Use the API service's `env` for standard SDK settings. To manage timing and extra error classification together, merge the following fields into the existing service spec. Keep the service's other environment variables, files and platform-managed OTLP declaration.
+
+```json
+{
+  "env": { "L4H_OTLP_CONFIG_PATH": "/etc/app/otlp.json" },
+  "files": [
+    {
+      "path": "/etc/app/otlp.json",
+      "content": "{\"metric_export_interval_ms\":15000,\"export_timeout_ms\":3000,\"shutdown_timeout_ms\":2000,\"additional_error_routes\":[\"/api/v1/items/{id}\"]}"
+    }
+  ]
+}
+```
+
+The example route is illustrative. Use exact Axum route templates. The HTTP middleware already measures duration and status on every route it wraps. Extra templates add the existing bounded `error.type` classification for 503 and 504 responses. The three built-in list routes retain their classification. The file cannot define labels, export request data, change collector identity or grant tracing. A new business measurement still needs an instrument or a call to an existing helper.
+
+Use a regular file no larger than 16 KiB. All fields are optional. The interval must be at least 1,000 ms, the export timeout must be positive and the shutdown budget must be 1–5,000 ms. Standard interval and timeout environment variables take priority over the corresponding file values. Even an empty or malformed environment variable leaves that setting to the SDK. If the path is unset the existing defaults apply. An unreadable file, malformed JSON, an unknown field or an invalid setting produces an `invalid_otlp_config` warning and discards the whole file. Keep secrets out of plain files.
+
+The API reads this file once at startup. Roll out a new service revision after editing it and check the next export from each replica. Image updates retain the existing file and path. Remove both to revert to environment settings alone.
+
+### Change the API tuning file
+
+Use the `chrono-cd` skill to prepare a **staging-only** change. For example:
+
+> Read the current staging API configuration. Propose changing only the metric export interval to 15 seconds. Check for an environment override, preserve all other files and settings, and show a redacted diff and rollback plan. Wait for deployment approval.
+
+1. **Check the target.** Confirm the organization, project, app, API service and deployed image support for this file. Read `GET api/v1/projects/PROJECT/apps/APP?org_id=ORG_ID`. Keep the generation and previous path and content locally for rollback. Leave the OTLP grant, exporter destinations, identity and secrets alone.
+2. **Edit the JSON.** On first use, choose an unused path and set `env.L4H_OTLP_CONFIG_PATH` to that exact path. Otherwise edit the existing entry at that path. Decode its `content` string, change only the intended fields, then encode the JSON once. For example, set `metric_export_interval_ms` to `15000` for 15 seconds. Check `OTEL_METRIC_EXPORT_INTERVAL` first. If set, it takes precedence. Resolve any override with the operator before proceeding.
+3. **Apply the reviewed change.** Send a JSON merge `PATCH` to the same app URL with `If-Match: <generation>`. Under `services.<api-service>`, include the complete updated `files` array and only the changed `env` keys. Arrays are replaced wholesale. Preserve every unrelated file. On a 409, read the latest version and rebuild the patch. Never replay an old array.
+4. **Verify the rollout.** A file content change updates the Pod template. Confirm the new generation on the app response. Compare the service's ready and updated replica counts with the desired count via `GET api/v1/projects/PROJECT/apps/APP/status?org_id=ORG_ID`. Look for `invalid_otlp_config` in startup logs. After two export intervals, use the queries below to check fresh samples from each replica. The helper below checks freshness. To inspect cadence, use the timestamp query with `step=15s` and retain all `.values`. Chrono-CD rounds smaller steps up to 15 seconds. Query steps can miss exports, so use collector-side observations for exact timing. No image build is needed for these settings.
+5. **Roll back if needed.** Re-read the app and patch the previous file content and path against the new generation. For a first-time mount, remove just that entry from the current array and set `env.L4H_OTLP_CONFIG_PATH` to JSON `null`. Verify readiness and metric freshness again. Production has its own configuration and rollout.
+
+### Query API metrics with the chrono-cd skill
+
+Use the `chrono-cd` skill with read access to the intended environment. Give the agent the environment, service, time range and question. For example:
+
+> Use chrono-cd in read-only mode for the staging API. Discover its OTLP metrics. For the last hour, show the five-minute request counts by route and status, plus P95 and P99 by route. Compare the read and prepare phases for paper works. Report the time zone, sample counts, missing series and partial results.
+
+To reproduce the queries, use a signed-in NyxID CLI and `jq`. Set `PROJECT`, `APP`, `SERVICE` and `ORG_ID` from the selected deployment. Use the organization UUID for that environment. Run the following blocks in the same Bash session. The examples only read telemetry.
+
+```bash
+set -o pipefail
+base="api/v1/projects/${PROJECT:?}/apps/${APP:?}/telemetry"
+scope="org_id=${ORG_ID:?}"
+nyxid proxy request chrono-cd "$base/schema?$scope" --output json |
+  jq -r '.metrics.names[] | select(test("^(lean4human|http|db)[.]"))'
+
+api_metrics() {
+  local query
+  query=$(jq -rn --arg q "$1" '$q | @uri') || return 1
+  nyxid proxy request chrono-cd \
+    "$base/metrics?$scope&service=${SERVICE:?}&step=60s&query=$query" \
+    --output json |
+    jq '{partial, latest: [.series[] | {labels: .metric, sample: .values[-1]}]}'
+}
+```
+
+Use the exact names returned by the schema. For dotted names, match `__name__` and quote dotted labels. The helper shows each series at its last query step. Use the timestamp query below for sample freshness and compare only currently serving replicas. To inspect a whole window, retain `.values` instead of `.values[-1]` and supply URL-encoded RFC 3339 `start` and `end` parameters.
+
+```bash
+# Request counts by route and HTTP status over a rolling five minutes.
+api_metrics 'sum by ("http.route","http.response.status_code") (increase({__name__="http.server.request.duration_count","chrono.source"="otlp"}[5m]))'
+
+# Latency in seconds. Combine the replica buckets before taking each percentile.
+for quantile in 0.95 0.99; do
+  api_metrics "histogram_quantile($quantile, sum by (le,\"http.route\") (rate({__name__=\"http.server.request.duration_bucket\",\"chrono.source\"=\"otlp\"}[5m])))"
+done
+
+# The value is the latest export time in Unix seconds for each replica.
+api_metrics 'max by (pod) (timestamp({__name__="lean4human.http.handlers.peak","chrono.source"="otlp"}))'
+
+# Compare phases of the public works list.
+api_metrics 'histogram_quantile(0.95, sum by (le,phase) (rate({__name__="lean4human.api.phase.duration_bucket","chrono.source"="otlp",operation="paper_works"}[5m])))'
+```
+
+- Add the matcher `"http.response.status_code"="429"` inside the selector braces to isolate application rate limiting. Check load balancer telemetry separately for requests rejected upstream.
+- Compare percentiles with sample counts for the same route and window. Histogram percentiles are estimates. The read phase includes database waits.
+- Treat `partial=true` or missing samples as inconclusive. Check the environment, service, traffic and last export before widening the window. Avoid sharing raw responses, credentials or tenant identifiers.
+
+### Instruments
 
 | Signal | Name | Attributes |
 | --- | --- | --- |
 | Histogram, s | `http.server.request.duration` | `http.route` (the Axum route template, or `unmatched`), `http.request.method`, `http.response.status_code` |
 | Up-down counter | `http.server.active_requests` | `http.request.method` |
 | Gauge | `lean4human.http.handlers.used` | Occupied handler slots per replica, with `lean4human.capacity` as the limit |
+| Gauge | `lean4human.http.handlers.peak` | Highest observed occupancy per replica since the previous collection, including a sample at admission |
+| Histogram, s | `lean4human.api.phase.duration` | List `operation` (problems, papers or paper_works) and `phase` (read, prepare, or enrich for problem summaries) |
+| Histogram, s | `lean4human.job.duration` | Statistics `job`, `trigger` (event, periodic or unknown) and `outcome` (ok, error or cancelled) |
+| Up-down counter | `lean4human.job.active` | Active work by job and trigger |
+| Counter | `lean4human.cache.lookups` | Pinned file and ancestry caches by `cache` and `outcome` (hit, miss, error or bypass) |
 | Counter | `lean4human.http.handlers.rejected` | Requests rejected with `origin_busy` when no handler was available |
 | Histogram, s | `db.client.operation.duration` | `db.system.name` (`mongodb` or `redis`), `db.operation.name`, `db.collection.name` for MongoDB, `error.type` |
 | Gauge | `db.client.connection.count` | Ready MongoDB connections by `db.client.connection.state` (used or idle) |
@@ -249,9 +351,13 @@ A late connection event can arrive after a pool closes. If a server address is r
 
 For each API process and `db.client.connection.pool.name`, divide the used count by the nonzero maximum to measure utilization. Pool slots (mongo-0 through mongo-31) are process-local, reserved for the client lifetime and exclude server addresses. Additional pools are ignored. Compare checkout P95/P99 with command latency.
 
-MongoDB 3.10.2 can omit the completion event for a cancelled checkout and reports checkout errors as connection errors. The API therefore omits the pending-request gauge and checkout-timeout counter. HTTP deadlines are separate from driver failures.
+MongoDB 3.11.0 can omit the completion event for a cancelled checkout and reports checkout errors as connection errors. The API therefore omits the pending-request gauge and checkout-timeout counter. HTTP deadlines are separate from driver failures.
 
-For a 503 on `/api/v1/paper-works`, the request duration histogram also includes `error.type`. The only values are `origin_busy`, `database_unavailable`, `invalid_paper_record`, `catalog_data_unavailable` and `other_503`. A gateway error before the API receives a request will have no corresponding API sample.
+On the public problems, papers and paper-works lists, HTTP 503 samples include a bounded `error.type` of `origin_busy`, `database_unavailable`, `invalid_paper_record`, `catalog_data_unavailable` or `other_503`. HTTP 504 uses `origin_timeout` or `other_504`. Count HTTP 429 from the same histogram by status. A gateway refusal before the API receives a request has no API sample.
+
+Phase durations cover elapsed work up to scope exit, including incomplete phases. Preparation ends before response serialization. Compare their timing with the hot, honors, taxonomy and ledger jobs. Coalesced events use an unknown trigger when the source cannot be established. A sampled gauge can miss short bursts. Handler peaks carry current occupancy into the next interval and reset on SDK collection, even if the exporter fails. The three list operations use seven phase pairs. The two caches use at most eight outcome series per process. Local boards time elected loads once, including startup. Shared boards time the source build separately from publication. Job metrics cover hot, honors, contributors, taxonomy, ledger and organizations. Triggers are periodic, event or unknown. The duration outcome is ok, error or cancelled.
+
+Redis operations carry `lean4human.redis.purpose`. Treat session, presence and coordination operations separately from caching. Calculate each cache hit ratio as hits divided by hits plus misses over the same interval. Leave the ratio undefined when there were no completed lookups. Measure provider-wide hit rates separately.
 
 Every duration histogram uses the same fixed buckets from 5 ms to 10 s. With traces enabled, each request gets one server span named `METHOD route`, and instrumented Redis commands get child spans. The span's `trace_id` field also appears on that request's stdout log lines. Outbound requests carry no `traceparent`, because they go to third parties.
 

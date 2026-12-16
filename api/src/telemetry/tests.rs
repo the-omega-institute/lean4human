@@ -737,6 +737,7 @@ fn database_labels_are_bounded_names_never_arguments() {
     let mut cmd = redis::cmd("set");
     cmd.arg(SECRET).arg(SECRET);
     assert_eq!(redis_command(&cmd), "SET");
+    assert_eq!(redis_command(&redis::cmd("eval_ro")), "EVAL_RO");
     assert_eq!(redis_command(&redis::cmd(SECRET)), "_OTHER");
 }
 
@@ -804,6 +805,7 @@ fn saturation_is_visible_even_after_capacity_recovers() {
 #[derive(Default, Clone, Debug)]
 struct RequestSnapshot {
     causes: HashMap<String, u64>,
+    responses: HashMap<(String, String, String), u64>,
     active: Vec<i64>,
     rejected: u64,
     invalid: Vec<String>,
@@ -825,6 +827,17 @@ impl PushMetricExporter for RequestExport {
                             .map(|a| (a.key.as_str(), a.value.to_string()))
                             .collect();
                         let cause = attrs.get("error.type").cloned().unwrap_or_default();
+                        snapshot.responses.insert(
+                            (
+                                attrs.get("http.route").cloned().unwrap_or_default(),
+                                attrs
+                                    .get("http.response.status_code")
+                                    .cloned()
+                                    .unwrap_or_default(),
+                                cause.clone(),
+                            ),
+                            p.count(),
+                        );
                         if attrs.len() != 4
                             || p.attributes().count() != 4
                             || attrs.get("http.request.method").map(String::as_str) != Some("GET")
@@ -1225,4 +1238,385 @@ fn mongo_pool_ignores_abandoned_checkouts_and_reports_observed_failures() {
     assert_eq!(v["db.client.connection.max/mongo-0"], 0.);
     assert_eq!(v["db.client.connection.count/idle/mongo-0"], 0.);
     provider.shutdown().unwrap();
+}
+
+#[tokio::test]
+async fn pressure_observations_are_bounded_and_recover_after_collection() {
+    use axum::http::StatusCode;
+    let exporter = Captured::default();
+    let provider = SdkMeterProvider::builder()
+        .with_periodic_exporter(exporter.clone())
+        .build();
+    let meter = provider.meter(SCOPE);
+    let metrics: &'static Instruments = Box::leak(Box::new(Instruments::new(&meter)));
+    let slots = Arc::new(tokio::sync::Semaphore::new(8));
+    let admission = Admission::new(&meter, slots.clone(), 8);
+    {
+        let _held = slots.try_acquire_many(7).unwrap();
+        let _handlers: Vec<_> = (0..7).map(|_| admission.admitted()).collect();
+    }
+    metrics.redis(
+        redis_command(&redis::cmd("get")),
+        "session",
+        false,
+        Duration::from_millis(2),
+    );
+    metrics.redis(
+        redis_command(&redis::cmd(SECRET)),
+        "cache",
+        true,
+        Duration::from_millis(4),
+    );
+    for (path, status, code) in [
+        ("/api/v1/problems", StatusCode::TOO_MANY_REQUESTS, SECRET),
+        (
+            "/api/v1/problems",
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unavailable",
+        ),
+        (
+            "/api/v1/papers",
+            StatusCode::GATEWAY_TIMEOUT,
+            "origin_timeout",
+        ),
+        ("/api/v1/paper-works", StatusCode::GATEWAY_TIMEOUT, SECRET),
+        ("/api/v1/papers", StatusCode::SERVICE_UNAVAILABLE, SECRET),
+    ] {
+        let app = Router::new()
+            .route(
+                path,
+                get(move || async move { crate::ApiError(status, code) }),
+            )
+            .layer(axum::middleware::from_fn_with_state(
+                Http {
+                    traces: false,
+                    instruments: metrics,
+                },
+                http,
+            ));
+        let response = app.oneshot(sensitive_request(path)).await.unwrap();
+        assert_eq!(response.status(), status);
+    }
+    for result in [Some(true), Some(false), None] {
+        let mut task = Job::start(metrics, "ledger", "periodic");
+        if let Some(ok) = result {
+            task.finish(ok);
+        }
+    }
+    drop(Phase {
+        metrics,
+        start: Instant::now(),
+        operation: "problems",
+        label: "read",
+    });
+    provider.force_flush().unwrap();
+    provider.force_flush().unwrap();
+    let held = slots.try_acquire_many(8).unwrap();
+    let handlers: Vec<_> = (0..8).map(|_| admission.admitted()).collect();
+    provider.force_flush().unwrap();
+    drop(handlers);
+    drop(held);
+    provider.force_flush().unwrap();
+    provider.force_flush().unwrap();
+    let batches = exporter.0.lock().unwrap().clone();
+    for (i, n) in [7, 0, 8, 8, 0].into_iter().enumerate() {
+        let batch = &batches[i];
+        let peak = batch
+            .split("lean4human.http.handlers.peak")
+            .nth(1)
+            .unwrap()
+            .split("Metric {")
+            .next()
+            .unwrap();
+        assert!(
+            peak.contains(&format!("value: {n},")) || peak.contains(&format!("value: {n} }}")),
+            "{peak}"
+        );
+        assert!(!batch.contains(SECRET));
+        for name in [
+            "lean4human.api.phase.duration",
+            "lean4human.job.duration",
+            "lean4human.job.active",
+            "cancelled",
+            "periodic",
+            "database_unavailable",
+            "origin_timeout",
+            "other_504",
+            "429",
+            "lean4human.redis.purpose",
+            "session",
+            "_OTHER",
+            "other_503",
+        ] {
+            assert!(batch.contains(name), "missing {name}");
+        }
+    }
+    provider.shutdown().unwrap();
+}
+
+#[test]
+fn peak_collection_keeps_cross_thread_admissions_until_release() {
+    use std::sync::Barrier;
+    let exporter = Captured::default();
+    let provider = SdkMeterProvider::builder()
+        .with_periodic_exporter(exporter.clone())
+        .build();
+    let admission = Admission::new(
+        &provider.meter(SCOPE),
+        Arc::new(tokio::sync::Semaphore::new(32)),
+        32,
+    );
+    let gate = Barrier::new(2);
+    let flushed = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let held = admission.admitted();
+            gate.wait();
+            gate.wait();
+            drop(held);
+        });
+        gate.wait();
+        let flushed = provider.force_flush();
+        gate.wait();
+        flushed
+    });
+    flushed.unwrap();
+    provider.force_flush().unwrap();
+    provider.force_flush().unwrap();
+    let batches = exporter.0.lock().unwrap().clone();
+    for (batch, high) in batches.iter().zip([1, 1, 0]) {
+        let point = batch
+            .split("lean4human.http.handlers.peak")
+            .nth(1)
+            .unwrap()
+            .split("Metric {")
+            .next()
+            .unwrap();
+        assert!(
+            point.contains(&format!("value: {high},"))
+                || point.contains(&format!("value: {high} }}")),
+            "{point}"
+        );
+    }
+    assert_eq!(batches.len(), 3);
+    provider.shutdown().unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn ingress_throttle_and_deadline_are_exported() {
+    use axum::http::StatusCode;
+    let exporter = RequestExport::default();
+    let provider = SdkMeterProvider::builder()
+        .with_periodic_exporter(exporter.clone())
+        .build();
+    let meter = provider.meter(SCOPE);
+    let (limits, slots) = crate::ingress::Limits::with_test_meter(&meter);
+    let router = Router::new()
+        .route("/api/auth/nyxid/session", get(|| async {}))
+        .route(
+            "/api/v1/papers",
+            get(|| async {
+                tokio::time::sleep(Duration::from_secs(60)).await;
+            }),
+        )
+        .layer(axum::middleware::from_fn_with_state(
+            limits,
+            crate::ingress::admit,
+        ))
+        .layer(axum::middleware::from_fn_with_state(
+            Http {
+                traces: false,
+                instruments: Box::leak(Box::new(Instruments::new(&meter))),
+            },
+            http,
+        ));
+    for n in 0..65 {
+        let response = router
+            .clone()
+            .oneshot(sensitive_request("/api/auth/nyxid/session"))
+            .await
+            .unwrap();
+        assert_eq!(
+            response.status(),
+            if n < 64 {
+                StatusCode::OK
+            } else {
+                StatusCode::TOO_MANY_REQUESTS
+            }
+        );
+    }
+    let response = router
+        .oneshot(sensitive_request("/api/v1/papers"))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::GATEWAY_TIMEOUT);
+    assert_eq!(slots.available_permits(), 32);
+    provider.force_flush().unwrap();
+    let snapshot = exporter.0.lock().unwrap().clone();
+    assert_eq!(
+        snapshot.responses,
+        HashMap::from([
+            (
+                (
+                    "/api/auth/nyxid/session".into(),
+                    "200".into(),
+                    String::new()
+                ),
+                64
+            ),
+            (
+                (
+                    "/api/auth/nyxid/session".into(),
+                    "429".into(),
+                    String::new()
+                ),
+                1
+            ),
+            (
+                (
+                    "/api/v1/papers".into(),
+                    "504".into(),
+                    "origin_timeout".into()
+                ),
+                1
+            ),
+        ])
+    );
+    assert!(!snapshot
+        .invalid
+        .iter()
+        .any(|reason| reason == "private marker"));
+    provider.shutdown().unwrap();
+}
+
+#[test]
+fn mounted_tuning_respects_the_platform_and_only_matches_route_templates() {
+    let dir = std::env::temp_dir().join(format!("l4h-tuning-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("otlp.json");
+    let mut env = settings(&[("L4H_OTLP_CONFIG_PATH", path.to_str().unwrap())]);
+    assert!(Tuning::load(&env).is_err());
+    std::fs::write(
+        &path,
+        r#"{"metric_export_interval_ms":15000,"export_timeout_ms":3000,
+        "shutdown_timeout_ms":2000,"additional_error_routes":["/api/v1/items/{id}"]}"#,
+    )
+    .unwrap();
+    let config = Tuning::load(&env).unwrap();
+    assert_eq!(config.metric_export_interval_ms, Some(15000));
+    assert_eq!(
+        config.timeout(&env, "METRICS"),
+        Some(Duration::from_secs(3))
+    );
+    assert_eq!(config.shutdown_timeout_ms, Some(2000));
+    assert!(config.detailed_errors("/api/v1/papers"));
+    assert!(config.detailed_errors("/api/v1/items/{id}"));
+    assert!(!config.detailed_errors("/api/v1/items/7"));
+    assert!(!config.detailed_errors("unmatched"));
+    assert_eq!(Signals::from_env(&env), Signals::default());
+    env.insert("OTEL_EXPORTER_OTLP_METRICS_TIMEOUT".into(), "2500".into());
+    env.insert("OTEL_METRIC_EXPORT_INTERVAL".into(), String::new());
+    assert!(Tuning::load(&env)
+        .unwrap()
+        .metric_export_interval_ms
+        .is_none());
+    env.insert("OTEL_METRIC_EXPORT_INTERVAL".into(), "18000".into());
+    let overridden = Tuning::load(&env).unwrap();
+    assert_eq!(overridden.metric_export_interval_ms, None);
+    assert_eq!(overridden.timeout(&env, "METRICS"), None);
+    assert_eq!(
+        overridden.timeout(&env, "TRACES"),
+        Some(Duration::from_secs(3))
+    );
+    env.insert("OTEL_EXPORTER_OTLP_TIMEOUT".into(), "4000".into());
+    assert_eq!(overridden.timeout(&env, "TRACES"), None);
+    for bad in [
+        "{",
+        r#"{"endpoint":"not-permitted"}"#,
+        r#"{"traces":true}"#,
+        r#"{"metric_export_interval_ms":0}"#,
+        r#"{"shutdown_timeout_ms":5001}"#,
+        r#"{"export_timeout_ms":0}"#,
+        r#"{"additional_error_routes":["/items?x=1"]}"#,
+    ] {
+        std::fs::write(&path, bad).unwrap();
+        assert!(Tuning::load(&env).is_err());
+    }
+    std::fs::write(
+        &path,
+        format!("{{}}{}", " ".repeat(MAX_TUNING_BYTES as usize)),
+    )
+    .unwrap();
+    assert!(Tuning::load(&env).is_err());
+    std::fs::write(&path, SECRET).unwrap();
+    let mut warning = Vec::new();
+    let fallback = Tuning::read_or_default(&env, &mut warning);
+    assert_eq!(fallback.export_timeout_ms, None);
+    assert_eq!(
+        String::from_utf8(warning).unwrap(),
+        "{\"level\":\"WARN\",\"event\":\"invalid_otlp_config\"}\n"
+    );
+    std::fs::remove_file(path).unwrap();
+    env.insert("L4H_OTLP_CONFIG_PATH".into(), dir.to_str().unwrap().into());
+    assert!(Tuning::load(&env).is_err());
+    std::fs::remove_dir(dir).unwrap();
+    let defaults = Tuning::load(&crate::Settings::new()).unwrap();
+    assert!(!defaults.detailed_errors("/api/v1/items/{id}"));
+    assert!(defaults.detailed_errors("/api/v1/paper-works"));
+}
+
+#[test]
+fn mounted_interval_reaches_the_collector_before_shutdown() {
+    const CHILD: &str = "L4H_TEST_MOUNTED_INTERVAL";
+    if std::env::var_os(CHILD).is_some() {
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let env = std::env::vars().collect::<crate::Settings>();
+        let mut portal = summer::App::new();
+        let sdk = Telemetry::start(&env, &mut portal);
+        assert!(sdk.traces.is_none());
+        Instruments::new(&sdk.metrics.as_ref().unwrap().meter(SCOPE))
+            .http_duration
+            .record(0.01, &http_attributes("GET", "/api/app", 200));
+        // Wait for the parent to confirm a periodic export before any shutdown flush.
+        let mut line = String::new();
+        std::io::stdin().read_line(&mut line).unwrap();
+        assert_eq!(line.trim(), "exported");
+        return;
+    }
+    let collector = StalledCollector::start();
+    let path = std::env::temp_dir().join(format!("l4h-export-{}.json", std::process::id()));
+    let mut file = std::fs::File::create_new(&path).unwrap();
+    use std::io::Write as _;
+    file.write_all(br#"{"metric_export_interval_ms":1000,"export_timeout_ms":250}"#)
+        .unwrap();
+    drop(file);
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "telemetry::tests::mounted_interval_reaches_the_collector_before_shutdown",
+            "--quiet",
+        ])
+        .env_clear()
+        .env(CHILD, "1")
+        .env("L4H_OTLP_CONFIG_PATH", &path)
+        .env("OTEL_EXPORTER_OTLP_ENDPOINT", &collector.endpoint)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let observed = collector.paths.recv_timeout(Duration::from_secs(5));
+    let _ = child.stdin.take().unwrap().write_all(b"exported\n");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            break child.wait().unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    std::fs::remove_file(path).unwrap();
+    let _ = collector.close();
+    assert!(status.success());
+    assert_eq!(observed.unwrap(), "/v1/metrics");
 }

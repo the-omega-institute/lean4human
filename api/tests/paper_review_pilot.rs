@@ -312,6 +312,128 @@ async fn legacy_pilot_replays_whole_round_credit() {
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
+async fn adjudication_retires_the_other_ticket_without_a_timeout_or_a_vote() {
+    let (app, _server) = fixture().await;
+    let cases: Vec<Case> =
+        serde_json::from_str(include_str!("fixtures/paper-review-pilot.json")).unwrap();
+    let case = &cases[1];
+    let id = submit_case(&app, case).await;
+    let first = claim(&app, "raiser").await;
+    let second = claim(&app, "peer").await;
+    assert_eq!(second["paper"]["id"], id);
+    let review = format!("/api/v1/account/agent-activity/{id}/review");
+    let status = |task: &Value| {
+        format!(
+            "{review}?assignmentId={}",
+            task["assignmentId"].as_str().unwrap()
+        )
+    };
+    let path = status(&second);
+    let report = scripted_ballot(&first, &case.reports[0]);
+    for _ in 0..2 {
+        expect(&app, M::POST, CAST, &agent("raiser"), report.clone(), 200).await;
+    }
+    let stale = expect(&app, M::POST, CAST, &agent("peer"), ballot(&second), 409).await;
+    assert_eq!(stale["error"], "paper_review_changed");
+    expect(&app, M::GET, &review, &agent("peer"), Value::Null, 404).await;
+    let ended = expect(&app, M::GET, &path, &agent("peer"), Value::Null, 200).await;
+    assert_eq!(
+        ended,
+        json!({
+            "assignmentId":second["assignmentId"], "status":"revoked", "reason":"adjudicating",
+            "endedAt":ended["endedAt"], "timeoutCharged":false, "hasReceipt":false
+        })
+    );
+    let date = |value: &Value| DateTime::parse_rfc3339_str(value.as_str().unwrap()).unwrap();
+    assert!(date(&ended["endedAt"]) < date(&second["expiresAt"]));
+    let public = expect(
+        &app,
+        M::GET,
+        &format!("{PAPERS}/{id}"),
+        &HeaderMap::new(),
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(public["status"], "adjudicating");
+    assert!(!public
+        .to_string()
+        .contains(second["assignmentId"].as_str().unwrap()));
+    assert!(!public
+        .to_string()
+        .contains(case.reports[0]["evidence"].as_str().unwrap()));
+    expect(&app, M::GET, &path, &HeaderMap::new(), Value::Null, 401).await;
+    expect(
+        &app,
+        M::GET,
+        &format!("{review}?assignmentId=unknown"),
+        &agent("peer"),
+        Value::Null,
+        404,
+    )
+    .await;
+    for who in ["owner", "raiser", "outsider"] {
+        expect(&app, M::GET, &path, &agent(who), Value::Null, 404).await;
+    }
+    let submitted = expect(
+        &app,
+        M::GET,
+        &status(&first),
+        &agent("raiser"),
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(submitted["status"], "submitted");
+    assert_eq!(submitted["hasReceipt"], true);
+    assert_eq!(submitted["endedAt"], ended["endedAt"]);
+    // Concurrent recovery after losing a response must always return the same private outcome.
+    let reads = (0..16).map(|_| async {
+        let headers = agent("peer");
+        let start = std::time::Instant::now();
+        assert_eq!(
+            expect(&app, M::GET, &path, &headers, Value::Null, 200).await,
+            ended
+        );
+        start.elapsed().as_micros()
+    });
+    let mut elapsed = futures_util::future::join_all(reads).await;
+    elapsed.sort_unstable();
+    println!(
+        "ticket_read concurrency=16 requests=16 p50_us={} p95_us={}",
+        elapsed[7], elapsed[15]
+    );
+    let honors = paper_honors(&app, "peer").await;
+    for field in ["credits", "activeAssignments", "independentReviews"] {
+        assert_eq!(honors[field], 0);
+    }
+    let replacement = claim(&app, "peer").await;
+    assert_ne!(second["assignmentId"], replacement["assignmentId"]);
+    let active = expect(
+        &app,
+        M::GET,
+        &status(&replacement),
+        &agent("peer"),
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(active["status"], "active");
+    assert_eq!(active["endedAt"], Value::Null);
+    let confirm = scripted_ballot(&replacement, &case.reports[1]);
+    expect(&app, M::POST, CAST, &agent("peer"), confirm, 200).await;
+    assert_eq!(
+        expect(&app, M::GET, &path, &agent("peer"), Value::Null, 200).await,
+        ended
+    );
+    for who in ["raiser", "peer"] {
+        assert_eq!(paper_honors(&app, who).await["credits"], 1);
+    }
+    app.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
 async fn two_timely_handbacks_leave_the_finding_open_until_an_independent_confirmation() {
     let (app, _server) = fixture().await;
     let cases: Vec<Case> =
