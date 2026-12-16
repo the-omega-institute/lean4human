@@ -191,12 +191,12 @@ impl Storage {
     }
 }
 
-// verus-boundary 622009b21d4e764f0db47161ab49354795e3e2479a1c63514e032d2b74f0c80e Decodes the effective limit from the scoped listing and rejects disabled storage or a missing field.
+// verus-boundary 39d7556607edec5bb5474e303af59272420ab8c49d81f379b11cb74428653b3c Decodes the effective limit from the scoped listing and rejects disabled storage or a missing field.
 async fn listing_limit(mut reply: reqwest::Response) -> Result<u64> {
     #[derive(serde::Deserialize)]
     struct Listing {
         max_object_bytes: std::num::NonZeroU64,
-        objects: Vec<serde::de::IgnoredAny>,
+        objects: Vec<std::collections::BTreeMap<String, serde::de::IgnoredAny>>,
     }
     if reply.status() != StatusCode::OK {
         return Err(UNAVAILABLE);
@@ -208,6 +208,10 @@ async fn listing_limit(mut reply: reqwest::Response) -> Result<u64> {
             return Err(UNAVAILABLE);
         }
         bytes.extend_from_slice(&chunk);
+    }
+    // Serde also accepts positional arrays for structs. Only accept named fields.
+    if bytes.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
+        return Err(UNAVAILABLE);
     }
     let listing: Listing = serde_json::from_slice(&bytes).map_err(|_| UNAVAILABLE)?;
     // Match the transport contract, independently of the smaller local parser bound.
@@ -271,6 +275,8 @@ mod tests {
             let data = json!({"objects":[],"max_object_bytes":n}).to_string();
             assert_eq!(listing_limit(reply(200, data)).await.unwrap(), n);
         }
+        let valid = r#"  {"objects":[{"path":"papers/sample.pdf"}],"max_object_bytes":42}"#;
+        assert_eq!(listing_limit(reply(200, valid.into())).await.unwrap(), 42);
         for code in [201, 204, 206, 302, 403, 429, 503] {
             let data = json!({"objects":[],"max_object_bytes":217_000_000}).to_string();
             assert_eq!(
@@ -284,6 +290,9 @@ mod tests {
             r#"{"objects":[]}"#,
             r#"{"max_object_bytes":1}"#,
             r#"{"objects":[{},{}],"max_object_bytes":1}"#,
+            r#"[217000000,[]]"#,
+            r#"{"max_object_bytes":217000000,"objects":[null]}"#,
+            r#"{"max_object_bytes":217000000,"objects":[[]]}"#,
         ] {
             assert_eq!(
                 listing_limit(reply(200, raw.into())).await.unwrap_err().0,
