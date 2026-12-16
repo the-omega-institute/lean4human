@@ -356,13 +356,13 @@ fn selected_decision(decision: &str) -> Document {
     ]}
 }
 
-// verus-boundary d6cf87f4b707c44dec4457d13aaf87afa1843352e48ca16de922026323d318d9 Constructs the MongoDB receipt lookup for the catalog proof decision.
+// verus-boundary e46c8267029cf19ab9e1ce17e9100785d9c971108e8f81c75a8d20adfae2a831 Constructs the MongoDB receipt lookup for the catalog proof decision.
 pub(crate) fn with_proof_decision() -> Document {
     receipt_lookup(
         "proofConclusion",
         doc! {"decision": "$proofDecision"},
         selected_decision("$$decision"),
-        doc! {"_id": 0, "verdict": 1},
+        doc! {"_id": 1, "verdict": 1},
     )
 }
 

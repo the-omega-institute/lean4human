@@ -2160,6 +2160,88 @@ fn catalog_scale_id(seq: u64) -> String {
     format!("L4H-20261209-120000-{seq:04X}-Catalog")
 }
 
+const LATEST_RESULTS: &str = "locale=zh&sort=resolved&tag.form=conjecture&tag.form=open-question&tag.status=proved&tag.status=disproved&literatureSolution=unrecorded";
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn catalog_latest_results_follow_decisions_even_without_an_inscription() {
+    let (env, db) = mongo_fixture().await;
+    for (seq, second, verdict, form) in [
+        (1, 12, "disproved", "open-question"),
+        (2, 10, "proved", "conjecture"),
+        (3, 10, "proved", "open-question"),
+        (4, 13, "disproved", "conjecture"),
+        (5, 14, "proved", "other"),
+    ] {
+        let (mut problem, proof) =
+            proof_pair(seq, second, &catalog_scale_id(seq), "42", &[form], verdict);
+        problem.insert(
+            "tags",
+            vec![doc! {"category":"form","key":form,"en":form,"zh":form}],
+        );
+        if seq == 1 {
+            problem.remove("acceptedSolution");
+        }
+        if seq == 4 {
+            problem.insert(
+                "references",
+                vec![doc! {"citation":"Answer","locator":"p. 1","role":"prior-solution"}],
+            );
+        }
+        db.collection::<Document>("proofProblems")
+            .insert_one(problem)
+            .await
+            .unwrap();
+        db.collection::<Document>("proofRecords")
+            .insert_one(proof)
+            .await
+            .unwrap();
+    }
+    let app = Application::new(defaults(), &env).await.unwrap();
+    let headers = HeaderMap::new();
+    let path = format!("/api/v1/problems?{LATEST_RESULTS}&limit=2&q=%E4%B8%AD%E6%96%87");
+    let page = expect(&app, M::GET, &path, &headers, Value::Null, 200).await;
+    assert_eq!(page["problems"][0]["problemId"], catalog_scale_id(1));
+    assert!(page["problems"][0]["inscription"].is_null());
+    assert_eq!(page["problems"][1]["problemId"], catalog_scale_id(3));
+    let before = page["nextBefore"].as_str().unwrap();
+    assert_eq!(before, format!("10:{}", catalog_scale_id(3)));
+    let older = expect(
+        &app,
+        M::GET,
+        &format!("{path}&before={before}"),
+        &headers,
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(older["problems"][0]["problemId"], catalog_scale_id(2));
+    assert!(older["nextBefore"].is_null());
+    let after = older["previousAfter"].as_str().unwrap();
+    let newer = expect(
+        &app,
+        M::GET,
+        &format!("{path}&after={after}"),
+        &headers,
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(newer, page);
+    for suffix in ["&before=bad", "&sort=resolved", "&tag.status=unproved"] {
+        expect(
+            &app,
+            M::GET,
+            &format!("{path}{suffix}"),
+            &headers,
+            Value::Null,
+            400,
+        )
+        .await;
+    }
+    db.drop().await.unwrap();
+}
+
 // Interleave settled and open problems across the full key range. Every request
 // sees the same 10,000 canonical rows, including real proof records for 7,500.
 async fn seed_catalog_scale(db: &mongodb::Database) {
@@ -2232,9 +2314,15 @@ async fn catalog_scale_10000_problems_indexed_pages() {
     let client = reqwest::Client::new();
     let unanswered = "locale=zh&tag.form=conjecture&tag.form=open-question&tag.status=unproved&literatureSolution=unrecorded";
     let next_page = format!("{unanswered}&before={}", catalog_scale_id(5000));
+    let older_results = format!(
+        "{LATEST_RESULTS}&before=1765000000:{}",
+        catalog_scale_id(5001)
+    );
     let paths = [
         ("api_default", "locale=zh", 4),
-        ("catalog_default", unanswered, 4),
+        ("latest", LATEST_RESULTS, 1),
+        ("latest_cursor", older_results.as_str(), 1),
+        ("unanswered", unanswered, 4),
         ("catalog_cursor", next_page.as_str(), 4),
         ("all", "locale=zh&tag.status=all", 1),
         (
@@ -2260,7 +2348,14 @@ async fn catalog_scale_10000_problems_indexed_pages() {
             .rev()
             .filter(|seq| seq % multiple == 0)
             .filter(|seq| match name {
-                "catalog_default" | "catalog_cursor" => {
+                "latest" | "latest_cursor" => {
+                    (name != "latest_cursor" || *seq < 5001)
+                        && seq % 4 != 0
+                        && seq % 3 != 2
+                        && seq % 5 != 0
+                        && seq % 7 != 0
+                }
+                "unanswered" | "catalog_cursor" => {
                     (name != "catalog_cursor" || *seq < 5000)
                         && seq % 3 != 2
                         && seq % 5 != 0
@@ -2286,10 +2381,13 @@ async fn catalog_scale_10000_problems_indexed_pages() {
                 .map(|row| row["problemId"].as_str().unwrap())
                 .collect();
             assert_eq!(ids, expected, "{name}");
-            assert_eq!(
-                json["nextBefore"].as_str(),
-                expected.last().map(String::as_str)
-            );
+            let last = expected.last().unwrap();
+            let cursor = if name.starts_with("latest") {
+                format!("1765000000:{last}")
+            } else {
+                last.clone()
+            };
+            assert_eq!(json["nextBefore"], cursor);
             elapsed
         };
         fetch().await;
