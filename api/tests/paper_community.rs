@@ -3290,6 +3290,54 @@ async fn public_catalogue(
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
+async fn public_catalogue_cursor_tracks_withdrawal_of_the_only_next_round() {
+    let (app, _server) = fixture().await;
+    let rounds = app.store.db.collection::<Document>("papers");
+    let mut ids: Vec<_> = (0..21).map(|_| ObjectId::new()).collect();
+    ids.sort_unstable_by(|a, b| b.cmp(a));
+    rounds.insert_many(ids.iter().map(|id| doc! {
+        "_id": *id, "owner":id.to_hex(), "title":"Inventory", "status":"pending", "pointCount":1
+    })).await.unwrap();
+    let keys: Vec<_> = ids.iter().map(|id| id.to_hex()).collect();
+    let first = format!("{PAPERS}?includeCounts=true&status=pending");
+    let next = format!("{first}&before={}", keys[19]);
+    let anonymous = HeaderMap::new();
+    // Each request may observe either side of the write, even across the same cursor.
+    let read = async |tail: bool| {
+        let path = if tail { &next } else { &first };
+        let page = expect(&app, M::GET, path, &anonymous, Value::Null, 200).await;
+        let n = page["statusCounts"]["pending"].as_u64().unwrap() as usize;
+        assert!(matches!(n, 20 | 21));
+        let expected = if tail { &keys[20..n] } else { &keys[..20] };
+        let rows = page["papers"].as_array().unwrap();
+        assert_eq!(rows.len(), expected.len());
+        for (row, key) in rows.iter().zip(expected) {
+            assert_eq!(row["id"], *key);
+            assert_eq!(row["status"], "pending");
+        }
+        let cursor = if !tail && n == 21 {
+            json!(keys[19])
+        } else {
+            Value::Null
+        };
+        assert_eq!(page.get("nextCursor"), Some(&cursor));
+        n
+    };
+    assert_eq!(tokio::join!(read(false), read(true)), (21, 21));
+    let withdraw = async {
+        rounds
+            .update_one(doc! {"_id":ids[20]}, doc! {"$set":{"status":"withdrawn"}})
+            .await
+            .unwrap()
+    };
+    let (write, _, _) = tokio::join!(withdraw, read(false), read(true));
+    assert_eq!(write.modified_count, 1);
+    assert_eq!(tokio::join!(read(false), read(true)), (20, 20));
+    app.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
 async fn public_catalogue_counts_all_current_phases_before_filtering_and_paging() {
     let (app, _server) = fixture().await;
     let anonymous = HeaderMap::new();
