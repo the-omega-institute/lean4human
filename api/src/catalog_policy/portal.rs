@@ -460,6 +460,13 @@ pub(crate) fn credited_contribution(sha: bool, verdict: bool, repository: bool) 
     sha && verdict && repository
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (!by_resolution || (has_status && !other)),
+))]
+pub(crate) fn catalog_order_allowed(by_resolution: bool, has_status: bool, other: bool) -> bool {
+    !by_resolution || (has_status && !other)
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(roles => ensures
     roles.is_some() == unrecorded,
     roles matches Some((proof, solution)) ==> proof == "written-proof" && solution == "prior-solution",

@@ -359,7 +359,11 @@ test('default, legacy and shared scopes select the same tags in both languages',
     const browse = (query: string) => problemRoute(new URL(query, origin)).filters
     const pending = [{ category: 'status', key: 'unproved' }]
     const initial = browse(origin.href)
-    assert.deepEqual(initial.tags, [{ category: 'form', key: 'conjecture' }, { category: 'form', key: 'open-question' }, ...pending])
+    assert.deepEqual(initial.tags, [
+      { category: 'form', key: 'conjecture' }, { category: 'form', key: 'open-question' },
+      { category: 'status', key: 'proved' }, { category: 'status', key: 'disproved' },
+    ])
+    assert.equal(initial.sort, 'resolved')
     assert.equal(initial.literatureSolution, 'unrecorded')
     assert.deepEqual(browse('?q=graph'), { ...initial, q: 'graph' })
     assert.equal(browse('?tag.status=all').literatureSolution, undefined)
@@ -582,13 +586,37 @@ test('catalog shortcuts keep the default and published classic collection when p
   const conjecture = { key: 'conjecture', category: 'form', en: 'Conjecture', zh: '猜想' } as const
   const question = { key: 'open-question', category: 'form', en: 'Question', zh: '原文提问' } as const
   const classic = { key: 'classic-problems', category: 'collection', en: 'Classic problems', zh: '经典名题' } as const
-  const [unanswered] = catalogCollections([])
+  const [latest, unanswered] = catalogCollections([])
+  assert.equal(latest.name, 'latestOriginals')
   assert.equal(unanswered.name, 'unansweredOriginals')
-  assert.deepEqual(catalogCollections([paper]), [unanswered])
-  assert.deepEqual(catalogCollections([{ ...classic, category: 'subject' }]), [unanswered])
+  assert.deepEqual(catalogCollections([paper]), [latest, unanswered])
+  assert.deepEqual(catalogCollections([{ ...classic, category: 'subject' }]), [latest, unanswered])
   assert.deepEqual(catalogCollections([paper, conjecture, question, classic]), [
-    unanswered, { name: 'classicProblems', tags: [classic] },
+    latest, unanswered, { name: 'classicProblems', tags: [classic] },
   ])
+})
+
+test('latest results keep the receipt cursor across locales and reset it on edits', async () => {
+  const before = '1765000000:L4H-20261202-120102-ABCD-Example'
+  const [latest] = catalogCollections([])
+  const href = catalogHref('zh', { ...latest, q: 'graph', before })
+  const { filters } = catalogRoute(href)
+  assert.equal(filters.before, before)
+  assert.deepEqual(catalogRoute(catalogHref('en', filters)).filters, filters)
+  await browseProblems('en', filters, new AbortController().signal, async url => {
+    const params = new URL(String(url), 'https://app.test').searchParams
+    assert.equal(params.get('sort'), 'resolved')
+    assert.equal(params.get('before'), before)
+    assert.deepEqual(params.getAll('tag.status'), ['proved', 'disproved'])
+    assert.equal(params.get('literatureSolution'), 'unrecorded')
+    return Response.json({ problems: [], nextBefore: null, previousAfter: before })
+  })
+  const narrowed = catalogRoute(removeTagFilter('en', filters, { category: 'status', key: 'proved' })).filters
+  assert.equal(narrowed.before, undefined)
+  assert.equal(narrowed.sort, 'resolved')
+  const mixed = addTagFilter('en', narrowed, { category: 'status', key: 'unproved' })!
+  assert.equal(catalogRoute(mixed).filters.sort, undefined)
+  assert.equal(catalogRoute(href + '&sort=resolved').invalidTags, true)
 })
 
 test('unanswered originals link keeps both source forms and excludes recorded solutions on every page', async () => {
